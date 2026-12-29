@@ -15,11 +15,18 @@
  */
 
 import { Operator } from '@/constants/agent';
-import { isExaOperator } from '../exa-tool-name';
+import { isExaOperator, isExaToolRecord } from '../exa-tool-name';
 import { isGainflowOperator } from '../gainflow-tool-name';
 import { isOctenOperator } from '../octen-tool-name';
-import { isOneCLIOperator } from '../onecli-tool-name';
-import { isPerplexityOperator } from '../perplexity-tool-name';
+import { isOneCLIOperator, isOneCLIToolRecord } from '../onecli-tool-name';
+import {
+  embeddedToolName,
+  isPerplexityOperator,
+} from '../perplexity-tool-name';
+import {
+  isScrapeDoOperator,
+  isScrapeDoToolRecord,
+} from '../scrapedo-tool-name';
 import { isSerpWizOperator } from '../serpwiz-tool-name';
 import { isTinyFishOperator } from '../tinyfish-tool-name';
 
@@ -44,9 +51,21 @@ export function isApiKeyRequiredOperator(value: unknown): boolean {
     isExaOperator(value) ||
     isGainflowOperator(value) ||
     isOctenOperator(value) ||
+    isScrapeDoOperator(value) ||
     isSerpWizOperator(value) ||
     isTinyFishOperator(value) ||
     isOneCLIOperator(value)
+  );
+}
+
+// The run falls back to a tool's function name, so a record without a known
+// component can still be one of these tools.
+export function isApiKeyRequiredTool(tool: unknown): boolean {
+  return (
+    isApiKeyRequiredOperator(embeddedToolName(tool)) ||
+    isExaToolRecord(tool) ||
+    isOneCLIToolRecord(tool) ||
+    isScrapeDoToolRecord(tool)
   );
 }
 

@@ -477,6 +477,69 @@ export default {
       attachFolderFailed:
         '数据集已创建，但文件夹关联失败；请进入数据集重新添加来源。',
       folderPathRequired: '请先选择本地文件夹',
+      localSource: {
+        recursive: '包含子文件夹',
+        importMode: '导入方式',
+        importReference: '原处索引',
+        importCopy: '复制到知识库',
+        ignorePatterns: '忽略规则',
+        ignorePlaceholder: '用逗号分隔，例如 node_modules, *.tmp',
+        previewTitle: '文件夹预览',
+        previewLoading: '正在预览文件夹…',
+        previewSummary: '待索引 {{count}} 个文件，共 {{size}}',
+        previewSkipped:
+          '跳过 {{count}} 个（二进制 {{binary}}、视频 {{video}}、超限 {{oversized}}、云占位 {{cloud}}）',
+        previewTopDirs: '体积最大的目录',
+        previewUnavailable: '无法预览该文件夹',
+        panelTitle: '本地文件夹源',
+        scanNow: '立即扫描',
+        editSettings: '编辑规则',
+        saveSettings: '保存规则',
+        intervalLabel: '兜底扫描间隔（分钟）',
+        unbind: '移除文件夹源',
+        unbindConfirmTitle: '移除本地文件夹源？',
+        unbindConfirmBody:
+          '将删除本知识库中来自该文件夹的已索引文档并解除绑定，不会删除磁盘上的原文件。',
+        unreachableTitle: '文件夹当前不可访问',
+        unreachableBody:
+          '外置磁盘可能未挂载或路径已移动；已有索引与本地原文件不会被删除，重新挂载后会自动恢复。',
+        replacedTitle: '存储卷已更换',
+        replacedBody:
+          '该路径对应的磁盘卷与建源时不同。确认这是你原来的数据目录（或选择新目录）后再重建索引，避免误扫其他同名盘。',
+        rebuildConfirm: '确认并重建',
+        volumePathLabel: '源文件夹路径',
+        progressAdded: '新增 {{count}}',
+        progressUpdated: '更新 {{count}}',
+        progressSkipped: '跳过 {{count}}',
+        progressFailed: '失败 {{count}}',
+        etaEstimating: '估算中…',
+        etaStalled: '长时间无推进，仍在等待文件完成',
+        etaDone: '已完成',
+        etaRough: '约 {{time}}（粗略估算）',
+        etaGood: '约 {{time}}',
+        waitingOn: '正在处理',
+        progressError: '上次同步出错',
+        skipLedgerTitle: '跳过账本（{{count}}）',
+        skipReason_binary: '二进制',
+        skipReason_video: '视频',
+        skipReason_oversized: '超出大小限制',
+        skipReason_unsupported: '不支持格式',
+        skipReason_cloud_placeholder: 'iCloud 云占位',
+        attachRolledBack:
+          '本地文件夹关联失败，已自动删除刚创建的空数据集：{{reason}}',
+        rebuildTriggered: '已开始重建扫描',
+        scanTriggered: '已开始扫描',
+        shrinkPreviewHint:
+          '新规则将移除 {{count}} 个已索引文档（磁盘文件不动）',
+        removalEstimateUnavailable: '暂时无法估算将移除的已索引文档数',
+        shrinkConfirmBody:
+          '此修改会移除 {{total}} 个已索引文档中的 {{removed}} 个（磁盘文件不会被删除）。确认继续？',
+        shrinkConfirmOk: '确认移除并保存',
+        shrinkCancel: '取消',
+        watcherDegradedTitle: '实时文件监听部分降级',
+        watcherDegradedBody:
+          '部分目录无法挂接实时监听，仍在通过定时兜底扫描收敛。',
+      },
     },
     knowledgeDetails: {
       infoFields: {
@@ -527,7 +590,7 @@ export default {
       metadata: {
         fields: '字段',
         selectFiles: '已选择 {{count}} 个文件',
-        fieldNameInvalid: '字段名称只能包含字母或下划线。',
+        fieldNameInvalid: '字段名称只能包含字母、中文或下划线。',
         builtIn: '内置解析模板',
         generation: '生成',
         toMetadataSettingTip: '在配置中设置自动元数据',
@@ -1166,6 +1229,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       chatSupport: '聊天支持',
       replyInstantly: '我们通常会即时回复',
       typeYourMessage: '输入消息...',
+      acceptPrediction: '按 Tab 或 → 采纳，按 Esc 忽略。{{suggestion}}',
       messagePlaceholder: '请输入消息...',
       addPhotosAndFiles: '添加照片和文件',
       exit: '退出',
@@ -1511,6 +1575,10 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       keirolabsApiKeyMessage: '请输入你的 Keirolabs API Key',
       linkupApiKeyTip: '选择 Linkup 后，将使用其搜索结果补充知识库检索。',
       linkupApiKeyMessage: '请输入你的 Linkup API Key',
+      octenApiKeyTip: '选择 Octen 后，将使用其网页搜索摘要补充知识库检索。',
+      octenApiKeyMessage: '请输入你的 Octen API Key',
+      olostepApiKeyTip: '选择 Olostep 后，将使用其搜索结果补充知识库检索。',
+      olostepApiKeyMessage: '请输入你的 Olostep API Key',
       parallelApiKeyTip: '选择 Parallel 后，将使用其搜索摘录补充知识库检索。',
       parallelApiKeyMessage: '请输入你的 Parallel API Key',
       perplexityApiKeyTip:
@@ -3992,6 +4060,19 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       specStreamExtractUrl: '网页地址',
       specStreamExtractUrlTip:
         '要读取页面或文档的完整 HTTP 或 HTTPS 地址。作为智能体工具时，由智能体提供地址。',
+      scrapeDoExtract: 'Scrape.do 网页读取',
+      scrapeDoExtractDescription:
+        '使用 Scrape.do API 读取单个网页，以 Markdown 返回标题和正文。需要配置 API Key。',
+      scrapeDoApiKeyTip: '必填。请输入 Scrape.do API Key。',
+      scrapeDoExtractUrl: '网页地址',
+      scrapeDoExtractUrlTip:
+        '要读取页面的完整 HTTP 或 HTTPS 地址。作为智能体工具时，由智能体提供地址。',
+      scrapeDoRender: '渲染 JavaScript',
+      scrapeDoRenderTip:
+        '在浏览器中打开页面并运行 JavaScript 后再读取。每次请求消耗更多 Scrape.do 额度。',
+      scrapeDoSuper: '住宅和移动代理',
+      scrapeDoSuperTip:
+        '通过住宅和移动代理发送请求。每次请求消耗更多 Scrape.do 额度。',
       anySearchSearch: 'AnySearch',
       anySearchSearchDescription:
         '通过 AnySearch 进行网页与垂直领域搜索：通用网页结果，或金融、学术、代码、法律等垂直领域。无需 API Key 即可使用。',

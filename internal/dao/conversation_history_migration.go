@@ -30,8 +30,8 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/common"
-	"ragflow/internal/entity"
 	"ragflow/internal/migration/progress"
+	"ragflow/internal/service/historycodec"
 )
 
 // conversationHistoryTargetVersion is the first version that stored messages
@@ -316,7 +316,7 @@ func splitLegacyReferences(raw json.RawMessage) ([]json.RawMessage, error) {
 
 // messageHistoryRows maps decoded legacy messages to their SQL values.
 func messageHistoryRows(conversationID string, raw json.RawMessage) ([]map[string]interface{}, error) {
-	messages, err := entity.ParseConversationHistory(conversationID, raw)
+	messages, err := historycodec.ParseConversationHistory(conversationID, raw)
 	if err != nil {
 		return nil, err
 	}

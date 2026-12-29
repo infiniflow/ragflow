@@ -77,6 +77,10 @@ class Document(Base):
         if res.get("code") != 0:
             raise Exception(res["message"])  # noqa: TRY002
 
+        # The server omits an empty metadata map after an explicit clear.
+        if update_message.get("meta_fields") == {}:
+            self.meta_fields = _DocumentMetadata({})
+
         # The server omits missing or unavailable events. A cached event may
         # belong to a previous run even when ingestion_status is unchanged.
         self.latest_ingestion_event = None

@@ -372,6 +372,8 @@ const apiEndpoints = {
   chatsRelatedQuestions: `${restAPIv1}/chat/recommendation`,
 
   // next chat
+  chatbotPrediction: (chatId: string, sessionId: string, turnId: string) =>
+    `${restAPIv1}/chatbots/${encodeURIComponent(chatId)}/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/prediction`,
   fetchExternalChatInfo: (id: string) => `${restAPIv1}/chatbots/${id}/info`,
 
   // local folder source (desktop build only; the route is absent elsewhere)
@@ -379,6 +381,9 @@ const apiEndpoints = {
     `${restAPIv1}/datasets/${datasetId}/local-source`,
   scanLocalFolderSource: (datasetId: string) =>
     `${restAPIv1}/datasets/${datasetId}/local-source/scan`,
+  rebuildLocalFolderSource: (datasetId: string) =>
+    `${restAPIv1}/datasets/${datasetId}/local-source/rebuild`,
+  previewLocalFolderSource: `${restAPIv1}/system/local-source/preview`,
 
   // file manager
   listFile: `${restAPIv1}/files`,

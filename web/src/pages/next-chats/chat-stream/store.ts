@@ -38,6 +38,7 @@ import {
 } from './utils';
 
 export type QueuedMessage = ChatCompletionStreamParams & {
+  refreshTitle: (chatId: string) => void;
   clientMessageId: string;
   chatId: string;
   userId: string;
@@ -63,6 +64,7 @@ export type QueuedMessage = ChatCompletionStreamParams & {
 };
 
 export type ChatStreamSession = {
+  prediction?: { turnId: string; text?: string };
   queue?: QueuedMessage[];
   paused?: boolean;
   dispatchBlocked?: boolean;
@@ -140,6 +142,15 @@ function evictIdleSessions(
     delete next[id];
   });
   return next;
+}
+
+function predictionForMessages(
+  prediction: ChatStreamSession['prediction'],
+  messages: IMessage[],
+) {
+  return prediction?.turnId === messages.at(-1)?.turn_id
+    ? prediction
+    : undefined;
 }
 
 export const useChatStreamStore = create<ChatStreamState>()(
@@ -231,6 +242,10 @@ export const useChatStreamStore = create<ChatStreamState>()(
                   ...state.sessions,
                   [conversationId]: {
                     ...(previous ?? createSession('')),
+                    prediction: predictionForMessages(
+                      previous?.prediction,
+                      messages,
+                    ),
                     messages: mergeLocalFiles(
                       messages,
                       previous?.messages ?? [],
@@ -259,6 +274,7 @@ export const useChatStreamStore = create<ChatStreamState>()(
                   ...state.sessions,
                   [conversationId]: {
                     ...previous,
+                    prediction: undefined,
                     messages: [
                       ...previous.messages,
                       ...buildQuestionAndPlaceholder(message),
@@ -300,6 +316,7 @@ export const useChatStreamStore = create<ChatStreamState>()(
                 ...state.sessions,
                 [conversationId]: {
                   ...previous,
+                  prediction: undefined,
                   isStreaming: true,
                   dispatchBlocked: false,
                   paused: previous.queue?.length ? previous.paused : false,
@@ -431,12 +448,19 @@ export const useChatStreamStore = create<ChatStreamState>()(
           (state) => {
             const previous = state.sessions[conversationId];
             if (!previous) return state;
+            const messages = previous.messages.filter(
+              (x) => x.id !== messageId,
+            );
             return {
               sessions: {
                 ...state.sessions,
                 [conversationId]: {
                   ...previous,
-                  messages: previous.messages.filter((x) => x.id !== messageId),
+                  messages,
+                  prediction: predictionForMessages(
+                    previous.prediction,
+                    messages,
+                  ),
                   // Close the session right here instead of waiting for the
                   // reader's endStream, so the abort's trailing flush can't
                   // write the deleted answer back into the list.

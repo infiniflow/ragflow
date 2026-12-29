@@ -32,6 +32,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
+	"ragflow/internal/service/historycodec"
 )
 
 const (
@@ -290,7 +291,7 @@ func (s *AgentService) ListAgentSessions(ctx context.Context, agentID string, re
 		}
 	}
 
-	sessionDAO := dao.NewChatSessionDAO()
+	sessionDAO := NewChatSessionHistoryStore()
 
 	if req.ExpUserID != "" {
 		total, rows, err := sessionDAO.ListAgentSessionNames(ctx, dao.DB, agentID, req.ExpUserID, req.Page, req.PageSize)
@@ -309,20 +310,22 @@ func (s *AgentService) ListAgentSessions(ctx context.Context, agentID string, re
 		return nil, common.CodeArgumentError, err
 	}
 
-	total, sessions, err := sessionDAO.ListAgentSessions(ctx, dao.DB, dao.ListAgentSessionsParams{
-		AgentID:        agentID,
-		Page:           req.Page,
-		PageSize:       req.PageSize,
-		OrderBy:        req.OrderBy,
-		Desc:           req.Desc,
-		SessionID:      req.SessionID,
-		UserID:         req.UserID,
+	total, sessions, err := sessionDAO.ListAgentSessions(ctx, dao.DB, ListAgentSessionsParams{
+		ListAgentSessionsParams: dao.ListAgentSessionsParams{
+			AgentID:   agentID,
+			Page:      req.Page,
+			PageSize:  req.PageSize,
+			OrderBy:   req.OrderBy,
+			Desc:      req.Desc,
+			SessionID: req.SessionID,
+			UserID:    req.UserID,
+			Keywords:  req.Keywords,
+			FromDate:  fromDate,
+			ToDate:    toDate,
+			ExpUserID: req.ExpUserID,
+		},
 		NoHistory:      req.NoHistory,
-		HistoryOptions: sessionHistoryOptions(entity.ConversationHistoryOptions{IncludeReference: req.IncludeReference, IncludePrompt: req.IncludePrompt}),
-		Keywords:       req.Keywords,
-		FromDate:       fromDate,
-		ToDate:         toDate,
-		ExpUserID:      req.ExpUserID,
+		HistoryOptions: sessionHistoryOptions(historycodec.ConversationHistoryOptions{IncludeReference: req.IncludeReference, IncludePrompt: req.IncludePrompt}),
 	})
 	if err != nil {
 		return nil, common.CodeServerError, err
@@ -342,7 +345,7 @@ func (s *AgentService) ListAgentSessions(ctx context.Context, agentID string, re
 }
 
 // GetAgentSession fetches a single conversation belonging to agentID.
-func (s *AgentService) GetAgentSession(ctx context.Context, agentID, sessionID string, includeDSL bool, options ...entity.ConversationHistoryOptions) (*entity.API4Conversation, common.ErrorCode, error) {
+func (s *AgentService) GetAgentSession(ctx context.Context, agentID, sessionID string, includeDSL bool, options ...historycodec.ConversationHistoryOptions) (*entity.API4Conversation, common.ErrorCode, error) {
 	if sessionID == "" {
 		return nil, common.CodeArgumentError, fmt.Errorf("session_id is required")
 	}

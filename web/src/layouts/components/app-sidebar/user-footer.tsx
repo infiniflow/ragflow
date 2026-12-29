@@ -30,7 +30,7 @@ import {
   EnterpriseHeaderTicketsLink,
   EnterpriseHeaderUpgradeBadge,
 } from '@/ee/layouts/components/header-enterprise';
-import { IS_DESKTOP_BUILD } from '@/constants/build-target';
+import { useIsDesktopRuntime } from '@/hooks/use-is-desktop';
 import { useNavigatePage } from '@/hooks/logic-hooks/navigate-hooks';
 import { useLogout } from '@/hooks/use-login-request';
 import {
@@ -79,6 +79,7 @@ function AccountApiMenuItem({
 
 export function UserFooter() {
   const { t } = useTranslation();
+  const isDesktop = useIsDesktopRuntime();
   const { navigateToUserSettingProfile, navigateToUserSettingApi } =
     useNavigatePage();
   const { logout } = useLogout();
@@ -179,7 +180,7 @@ export function UserFooter() {
 
             <DropdownMenuSeparator />
             <ThemeOptions />
-            {!IS_DESKTOP_BUILD && (
+            {!isDesktop && (
               <>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
