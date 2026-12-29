@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"ragflow/internal/agent/runtime"
@@ -153,7 +154,7 @@ func buildParallelItemWorkflow(
 ) (*compose.Workflow[map[string]any, map[string]any], error) {
 	// Only whole outputs identify a complete set of hits. An indexed field
 	// or a downstream Agent response cannot vouch for the other candidates.
-	exportedRetrievals := make(map[string]bool)
+	exportedRetrievals := make(map[string][]string)
 	for _, ref := range outputRefs {
 		id, field, ok := strings.Cut(ref, "@")
 		if !ok || !members[id] || !strings.EqualFold(strings.TrimSpace(c.Components[id].Obj.ComponentName), "Retrieval") {
@@ -161,7 +162,9 @@ func buildParallelItemWorkflow(
 		}
 		switch field {
 		case "formalized_content", "chunks", "json":
-			exportedRetrievals[id] = true
+			if !slices.Contains(exportedRetrievals[id], field) {
+				exportedRetrievals[id] = append(exportedRetrievals[id], field)
+			}
 		}
 	}
 	sub, err := buildSubWorkflow(ctx, c, members, parallelID, nil, exportedRetrievals)
@@ -211,7 +214,7 @@ func buildParallelItemWorkflow(
 				out[cpnID] = cp
 			}
 			// Completed items are restored from their results, without their local state.
-			if refs := localState.ParallelRetrievals(); len(refs) > 0 {
+			if refs := localState.ParallelRetrievals(out); len(refs) > 0 {
 				out[parallelItemReferencesKey] = refs
 			}
 			return out, nil

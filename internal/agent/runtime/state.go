@@ -929,15 +929,40 @@ func (s *CanvasState) SaveParallelRetrieval(id string, chunks, docs []map[string
 	byNode[id] = map[string]any{"chunks": copyRetrievalList(chunks), "doc_aggs": copyRetrievalList(docs)}
 }
 
-// ParallelRetrievals returns exported sources in node ID order, independent
-// of the order in which sibling Retrieval nodes finished.
-func (s *CanvasState) ParallelRetrievals() []any {
+// CaptureParallelRetrievalOutputs snapshots only the fields selected for export
+// before downstream components can reassign them.
+func (s *CanvasState) CaptureParallelRetrievalOutputs(export *ParallelRetrievalExport, outputs map[string]any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	byNode, _ := s.Retrieval["parallel_outputs"].(map[string]any)
+	source, _ := byNode[export.ID].(map[string]any)
+	if source == nil {
+		return
+	}
+	original := make(map[string]any, len(export.Fields))
+	for _, field := range export.Fields {
+		original[field] = cloneJSONValue(outputs[field])
+	}
+	source["original"] = original
+}
+
+// ParallelRetrievals returns sources in node ID order when at least one
+// complete export still matches the original retrieval.
+func (s *CanvasState) ParallelRetrievals(item map[string]any) []any {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	byNode, _ := s.Retrieval["parallel_outputs"].(map[string]any)
 	var refs []any
 	for _, id := range slices.Sorted(maps.Keys(byNode)) {
-		refs = append(refs, byNode[id])
+		source := byNode[id].(map[string]any)
+		original, _ := source["original"].(map[string]any)
+		outputs, _ := item[id].(map[string]any)
+		for field, value := range original {
+			if reflect.DeepEqual(outputs[field], value) {
+				refs = append(refs, map[string]any{"chunks": source["chunks"], "doc_aggs": source["doc_aggs"]})
+				break
+			}
+		}
 	}
 	return refs
 }

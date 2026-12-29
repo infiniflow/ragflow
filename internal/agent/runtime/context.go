@@ -90,11 +90,16 @@ type deferredNodeRegistry struct {
 	completions map[string]func(err error)
 }
 
+// ParallelRetrievalExport identifies the whole outputs selected from one Retrieval node.
+type ParallelRetrievalExport struct {
+	ID     string
+	Fields []string
+}
+
 // ComponentExecutionOptions carries compile-time graph decisions into a
 // component invocation without leaking internal flags into DSL parameters.
 type ComponentExecutionOptions struct {
-	// ParallelRetrievalID is set only on a Retrieval whose full output leaves the item.
-	ParallelRetrievalID        string
+	ParallelRetrieval          *ParallelRetrievalExport
 	DeferAgentToMessage        bool
 	ShareAgentResult           bool
 	DeferLLMToMessage          bool

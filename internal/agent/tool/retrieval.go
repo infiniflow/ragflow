@@ -253,8 +253,8 @@ func (r *RetrievalTool) InvokableRun(ctx context.Context, argumentsInJSON string
 		refs := referenceChunksFromRetrieval(chunks)
 		docs := referenceDocAggsFromRetrieval(chunks)
 		state.SetRetrievalReferences(refs, docs)
-		if id := runtime.ComponentExecutionOptionsFromContext(ctx).ParallelRetrievalID; id != "" && err == nil {
-			state.SaveParallelRetrieval(id, refs, docs)
+		if export := runtime.ComponentExecutionOptionsFromContext(ctx).ParallelRetrieval; export != nil && err == nil {
+			state.SaveParallelRetrieval(export.ID, refs, docs)
 		}
 	}
 	if err != nil {

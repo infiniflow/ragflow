@@ -127,6 +127,70 @@ func TestParallelRetrievalReferences(t *testing.T) {
 	}
 }
 
+func TestParallelRetrievalReassignedOutput(t *testing.T) {
+	for _, tc := range []struct {
+		name, field, operator, alsoExport string
+	}{
+		{"cleared text", "formalized_content", "clear", ""},
+		{"replaced text", "formalized_content", "set", ""},
+		{"cleared json", "json", "clear", ""},
+		{"replaced chunks", "chunks", "overwrite", ""},
+		{"intact second export", "formalized_content", "clear", "json"},
+		{"intact alias", "json", "clear", "chunks"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := parallelRetrievalCanvas(t, tc.field)
+			if tc.alsoExport != "" {
+				outputs := c.Components["parallel"].Obj.Params["outputs"].(map[string]any)
+				outputs["hits"] = map[string]any{"ref": "search@" + tc.alsoExport}
+			}
+			search := c.Components["search"]
+			search.Downstream = []string{"assign"}
+			c.Components["search"] = search
+			c.Components["assign"] = CanvasComponent{Obj: CanvasComponentObj{ComponentName: "VariableAssigner", Params: map[string]any{
+				"variables": []any{map[string]any{"variable": "search@" + tc.field, "operator": tc.operator, "parameter": "other@" + tc.field}},
+			}}, Upstream: []string{"search"}}
+			c.NodeParents["assign"] = "parallel"
+			compiled, err := Compile(t.Context(), c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state := NewCanvasState("run", "session")
+			state.Sys["items"] = []any{"rail"}
+			out, err := compiled.Workflow.Invoke(withState(t.Context(), state), map[string]any{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			batch := out["parallel"].(map[string]any)
+			value := batch["notes"].([]any)[0]
+			switch tc.field {
+			case "formalized_content":
+				if (tc.operator == "clear" && value != "") || (tc.operator == "set" && !strings.Contains(value.(string), "evidence-private")) {
+					t.Fatalf("unexpected text after assignment: %v", value)
+				}
+			case "json":
+				if len(value.([]any)) != 0 {
+					t.Fatalf("expected cleared array, got %v", value)
+				}
+			case "chunks":
+				if runtime.ValueAtPath(value, "0.content") != "evidence-private" {
+					t.Fatalf("expected replacement chunks, got %v", value)
+				}
+			}
+			if tc.alsoExport == "" {
+				if ref := state.GetRetrievalReference(); ref != nil {
+					t.Fatalf("changed export %v still published sources: %v", value, ref)
+				}
+				return
+			}
+			chunks := state.GetRetrievalChunks()
+			if runtime.ValueAtPath(batch["hits"], "0.0.content") != "evidence-rail" || len(chunks) != 1 || chunks[0]["content"] != "evidence-rail" {
+				t.Fatalf("lost intact export: %v, %v", batch["hits"], chunks)
+			}
+		})
+	}
+}
+
 func TestParallelRetrievalPartialOutput(t *testing.T) {
 	compiled, err := Compile(t.Context(), parallelRetrievalCanvas(t, "json.0.content"))
 	if err != nil {

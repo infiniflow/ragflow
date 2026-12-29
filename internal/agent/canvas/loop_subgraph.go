@@ -182,7 +182,7 @@ func buildSubWorkflow(
 	members map[string]bool,
 	loopID string,
 	initValues map[string]initVarSpec,
-	exportedRetrievals map[string]bool,
+	exportedRetrievals map[string][]string,
 ) (*compose.Workflow[map[string]any, map[string]any], error) {
 	_ = ctx
 	sub := compose.NewWorkflow[map[string]any, map[string]any]()
@@ -256,8 +256,8 @@ func buildSubWorkflow(
 			return nil, fmt.Errorf("agent: loop %q member %q has empty component_name", loopID, cpnID)
 		}
 		nodeOpts := resolveComponentExecutionOptions(c, cpnID, name)
-		if exportedRetrievals[cpnID] {
-			nodeOpts.ParallelRetrievalID = cpnID
+		if fields := exportedRetrievals[cpnID]; len(fields) > 0 {
+			nodeOpts.ParallelRetrieval = &runtime.ParallelRetrievalExport{ID: cpnID, Fields: fields}
 		}
 		body, err := buildNodeBodyWithOptions(ctx, cpnID, name, c.Components[cpnID].DisplayName, c.Components[cpnID].Obj.Params, nodeOpts)
 		if err != nil {
