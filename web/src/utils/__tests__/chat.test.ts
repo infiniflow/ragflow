@@ -337,6 +337,8 @@ describe('angle brackets in assistant text (#23551)', () => {
     ['<nav>Menu</nav>', '<nav>Menu</nav>'],
     ['<footer>End</footer>', '<footer>End</footer>'],
     ['  > indented quote', '  &gt; indented quote'],
+    ['<br>\n> quote', '<br>\n&gt; quote'],
+    ['<br>> mid', '<br>> mid'],
     [
       '<a href="https://example.com" title="a<b">link</a>',
       '<a href="https://example.com" title="a<b">link</a>',

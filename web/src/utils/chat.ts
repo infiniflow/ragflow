@@ -274,10 +274,19 @@ export function escapeUnmatchedAngleBrackets(content: string): string {
     }
   });
 
+  // Carry the current line start across text segments and retained markup.
+  // Looking backward from each segment rescans earlier content, which is
+  // quadratic when many retained tags split the text.
+  let lineStart = 0;
+  const noteNewlines = (from: number, to: number) => {
+    for (let i = to - 1; i >= from; i--) {
+      if (content[i] === '\n') {
+        lineStart = i + 1;
+        return;
+      }
+    }
+  };
   const escapeText = (start: number, end: number) => {
-    // Scan forward once. Searching backward for the previous newline at every
-    // '>' is quadratic on a long line.
-    let lineStart = start === 0 ? 0 : content.lastIndexOf('\n', start - 1) + 1;
     let escaped = '';
     for (let i = start; i < end; i++) {
       const ch = content[i];
@@ -305,7 +314,9 @@ export function escapeUnmatchedAngleBrackets(content: string): string {
     const markup = kept[i];
     if (markup === undefined) return;
     result += escapeText(lastIndex, match.index) + markup;
-    lastIndex = match.index + match[0].length;
+    const markupEnd = match.index + match[0].length;
+    noteNewlines(match.index, markupEnd);
+    lastIndex = markupEnd;
   });
   return result + escapeText(lastIndex, content.length);
 }
