@@ -102,30 +102,35 @@ func (notes docxNotes) inlineParagraph(el *docxIRElement, inCell bool) {
 	line := strings.TrimSpace(joinDOCXIRRuns(runs))
 	inText := inCell || line == "" || strings.EqualFold(strings.TrimSpace(el.Style), "Caption") ||
 		el.Type == "paragraph" && docxSentence.MatchString(line)
-	found := false
-	for i, run := range runs {
+	var out []docxIRRun
+	last := -1 // position of the latest note in out
+	for _, run := range runs {
+		n := len(out)
 		ref := run.Type + string(run.NoteID)
-		text := notes[ref]
-		if text == "" {
+		if text := notes[ref]; text != "" {
+			delete(notes, ref)
+			text = "(" + text + ")"
+			if !inText {
+				el.Notes = strings.TrimSpace(el.Notes + " " + text)
+				continue
+			}
+			if n > 0 && docxTextEnd.MatchString(out[n-1].Text) {
+				text = " " + text
+			}
+			out = append(out, docxIRRun{Type: "text", Text: text})
+			last = n
 			continue
 		}
-		delete(notes, ref)
-		text = "(" + text + ")"
-		if !inText {
-			el.Notes = strings.TrimSpace(el.Notes + " " + text)
-			continue
+		if run.Text == "" && len(run.Content) == 0 && run.Type != "line_break" && run.Type != "image" {
+			continue // shows nothing, such as a second reference to a note
 		}
-		if i > 0 && docxTextEnd.MatchString(runs[i-1].Text) {
-			text = " " + text
+		if last >= 0 && last == n-1 && docxWordStart.MatchString(run.Text) {
+			out[last].Text += " "
 		}
-		if i+1 < len(runs) && docxWordStart.MatchString(runs[i+1].Text) {
-			text += " "
-		}
-		runs[i] = docxIRRun{Type: "text", Text: text}
-		found = true
+		out = append(out, run)
 	}
-	if found {
-		el.Content, _ = json.Marshal(runs)
+	if last >= 0 {
+		el.Content, _ = json.Marshal(out)
 	}
 }
 

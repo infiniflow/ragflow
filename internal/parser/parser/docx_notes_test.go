@@ -73,6 +73,8 @@ func TestBuildDOCXJSONSections_Notes(t *testing.T) {
 			[]string{"Terms", "(Half price Ten)"}},
 		{"second reference", []string{paragraph(text("Terms"), foot), paragraph(text("Dates"), foot), refundable},
 			[]string{"Terms", "(Refundable)", "Dates"}},
+		{"second reference beside the first", []string{paragraph(text("Terms"), foot, foot, text(""), text("apply"), foot, end, text(".")), refundable, friday},
+			[]string{"Terms (Refundable) apply (Until Friday)."}},
 		{"unused note and missing note", []string{paragraph(text("Terms"), end), refundable},
 			[]string{"Terms"}},
 		{"comment", []string{paragraph(text("Terms"), end), `{"type":"endnote","id":2,"marker":"Comment (Ann)","content":[` + paragraph(text("Check this")) + `]}`},
