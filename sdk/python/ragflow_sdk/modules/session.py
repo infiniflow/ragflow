@@ -27,12 +27,16 @@ class Session(Base):
         self.id = None
         self.name = "New session"
         self.messages = [{"role": "assistant", "content": "Hi! I am your assistant, can I help you?"}]
+        # Default to an unknown type so ask()/update() raise their intended
+        # errors instead of AttributeError when the payload carries neither
+        # a chat_id nor an agent_id (or both are null).
+        self.chat_id = None
+        self.agent_id = None
+        self.__session_type = None
         for key, value in res_dict.items():
             if key == "chat_id" and value is not None:
-                self.chat_id = None
                 self.__session_type = "chat"
             if key == "agent_id" and value is not None:
-                self.agent_id = None
                 self.__session_type = "agent"
         super().__init__(rag, res_dict)
 
@@ -233,6 +237,11 @@ class Session(Base):
         return res
 
     def update(self, update_message):
+        if self.__session_type != "chat":
+            raise Exception(  # noqa: TRY002
+                "Session.update is only supported for chat sessions, "
+                f"got session type: {self.__session_type}"
+            )
         res = self.patch(f"/chats/{self.chat_id}/sessions/{self.id}", update_message)
         res = res.json()
         if res.get("code") != 0:
