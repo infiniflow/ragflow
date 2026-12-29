@@ -27,6 +27,7 @@ import (
 
 	enginetypes "ragflow/internal/engine/types"
 	"ragflow/internal/entity"
+	"ragflow/internal/ingestion/component"
 	"ragflow/internal/server/config"
 )
 
@@ -96,13 +97,13 @@ func TestMemoryEntitiesFromItemsAggregatesMentions(t *testing.T) {
 
 func TestSplitMemoryWindowsCutsAtTurnAndSentenceBoundaries(t *testing.T) {
 	short := "User Input: hi\nAgent Response: hello"
-	if windows := splitMemoryWindows(short, config.DefaultMemoryIngestConfig().WindowChars); len(windows) != 1 {
+	if windows := splitMemoryWindowsForTest(short, config.DefaultMemoryIngestConfig().WindowChars); len(windows) != 1 {
 		t.Fatalf("short windows = %v", windows)
 	}
 
 	turn := "User Input: " + strings.Repeat("a", 40) + "\nAgent Response: " + strings.Repeat("b", 40)
 	long := strings.Join([]string{turn, turn, turn, turn}, "\n\n")
-	windows := splitMemoryWindows(long, 100)
+	windows := splitMemoryWindowsForTest(long, 100)
 	if len(windows) < 2 {
 		t.Fatalf("long windows = %d, want more than one", len(windows))
 	}
@@ -125,11 +126,11 @@ func TestSplitMemoryWindowsKeepsUTF8(t *testing.T) {
 	for _, stop := range []string{"。", "！", "？"} {
 		text := "甲乙" + stop + "丙丁戊己"
 		want := []string{"甲乙" + stop, "丙丁戊己"}
-		if got := splitMemoryWindows(text, 4); !reflect.DeepEqual(got, want) {
+		if got := splitMemoryWindowsForTest(text, 4); !reflect.DeepEqual(got, want) {
 			t.Errorf("split %q = %v, want %v", text, got, want)
 		}
 	}
-	if got := splitMemoryWindows("甲🙂乙丙", 2); !reflect.DeepEqual(got, []string{"甲🙂", "乙丙"}) {
+	if got := splitMemoryWindowsForTest("甲🙂乙丙", 2); !reflect.DeepEqual(got, []string{"甲🙂", "乙丙"}) {
 		t.Fatalf("hard cut split UTF-8 or exceeded the rune cap: %v", got)
 	}
 }
@@ -140,16 +141,27 @@ func TestMemoryWindowSourcesUseStoredRawByteOffsets(t *testing.T) {
 		{UserInput: "戊己！庚辛", AgentResponse: "四五六", CreatedAt: "2026-03-01 10:00:00"},
 	}}
 	stored := buildRawMessage(42, "mem", msg)["content"].(string)
-	windows := splitMemoryWindows(stored, 40)
-	sources := memoryWindowSources("task-1", stored, msg.turns(), windows)
+	turnModels := toComponentTranscriptTurns(msg.turns())
+	units := component.BuildMemoryTranscriptUnits(stored, turnModels)
+	windows := component.SplitConversationWindows(stored, units, component.MemoryWindowOptions{WindowChars: 40})
+	sources := component.BuildMemoryWindowSources("task-1", stored, units, windows)
 	if len(sources) != len(windows) || len(sources) < 2 {
 		t.Fatalf("sources = %v, want one per window", sources)
 	}
 	for _, source := range sources {
-		if got := stored[source.StartByte:source.EndByte]; got != source.windowText || !utf8.ValidString(got) {
-			t.Fatalf("byte range %d:%d reads %q, want %q", source.StartByte, source.EndByte, got, source.windowText)
+		if got := stored[source.StartByte:source.EndByte]; got != source.WindowText || !utf8.ValidString(got) {
+			t.Fatalf("byte range %d:%d reads %q, want %q", source.StartByte, source.EndByte, got, source.WindowText)
 		}
 	}
+}
+
+func splitMemoryWindowsForTest(conversation string, budget int) []string {
+	windows := component.SplitConversationWindows(conversation, nil, component.MemoryWindowOptions{WindowChars: budget})
+	out := make([]string, 0, len(windows))
+	for _, window := range windows {
+		out = append(out, window.Text)
+	}
+	return out
 }
 
 func firstRunes(text string, n int) string {

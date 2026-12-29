@@ -840,7 +840,10 @@ func TestEditChunkExtra(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			doc, kb := editDerivedEntity()
-			extra := types.MergeChunkEmbeddingInput(map[string]any{"source": "keep", "layout": "sheet"}, types.ChunkEmbeddingInput{Title: "old", Fields: []string{"text"}})
+			extra := map[string]any{
+				"source": "keep", "layout": "sheet",
+				"embedding_input": types.ChunkEmbeddingInput{Title: "old", Fields: []string{"text"}},
+			}
 			existing := map[string]any{"content_with_weight": "old", "extra": extra}
 			if tc.image {
 				if err := entity.SetChunkImageRefs(existing, []entity.ChunkImageRef{{ImageID: "kb-1-x", TextOffset: 1}}); err != nil {
@@ -854,8 +857,6 @@ func TestEditChunkExtra(t *testing.T) {
 			}
 			svc := editDerivedSvc(t, editDerivedDSL(t), nil, func(m map[string]any) {
 				if tc.embed {
-					in, _ := m["extra"].(map[string]any)
-					m["extra"] = types.MergeChunkEmbeddingInput(in, types.ChunkEmbeddingInput{Title: "fresh", Fields: []string{"text"}})
 					m["q_1_vec"] = []float64{1}
 				}
 			}, nil)
@@ -874,8 +875,11 @@ func checkChunkExtraEdit(t *testing.T, existing, d map[string]any, image, embed 
 		t.Fatalf("lost metadata: %v", got)
 	}
 	input, err := types.ReadChunkEmbeddingInput(got)
-	if err != nil || (input != nil) != embed || input != nil && input.Title != "fresh" {
+	if err != nil || input != nil {
 		t.Fatalf("embedding input = %v, err = %v", input, err)
+	}
+	if _, exists := d["q_1_vec"]; exists != embed {
+		t.Fatalf("unexpected embedding vector: %v", d["q_1_vec"])
 	}
 	if image {
 		refs := entity.StoredChunkImageRefs(d)
@@ -891,7 +895,12 @@ func checkChunkExtraEdit(t *testing.T, existing, d map[string]any, image, embed 
 
 func TestEditChunkExtraClearsLastSetting(t *testing.T) {
 	doc, kb := editDerivedEntity()
-	existing := map[string]any{"content_with_weight": "old", "extra": types.MergeChunkEmbeddingInput(nil, types.ChunkEmbeddingInput{Title: "old", Fields: []string{"text"}})}
+	existing := map[string]any{
+		"content_with_weight": "old",
+		"extra": map[string]any{
+			"embedding_input": types.ChunkEmbeddingInput{Title: "old", Fields: []string{"text"}},
+		},
+	}
 	update := map[string]any{"content_with_weight": "edited"}
 	svc := editDerivedSvc(t, editDerivedDSL(t), nil, nil, nil)
 	if err := svc.deriveFieldsFromDSL(t.Context(), doc, kb, "English", update, existing); err != nil {

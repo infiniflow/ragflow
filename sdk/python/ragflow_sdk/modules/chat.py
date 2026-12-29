@@ -51,9 +51,21 @@ class Chat(Base):
         raise Exception(res.get("message"))
 
     def list_sessions(
-        self, page: int = 1, page_size: int = 30, orderby: str = "create_time", desc: bool = True, id: str | None = None, name: str | None = None, user_id: str | None = None
+        self,
+        page: int = 1,
+        page_size: int = 30,
+        orderby: str = "create_time",
+        desc: bool = True,
+        id: str | None = None,
+        name: str | None = None,
+        user_id: str | None = None,
+        *,
+        include_history: bool = True,
     ) -> list[Session]:
-        res = self.get(f"/chats/{self.id}/sessions", {"page": page, "page_size": page_size, "orderby": orderby, "desc": desc, "id": id, "name": name, "user_id": user_id})
+        params = {"page": page, "page_size": page_size, "orderby": orderby, "desc": desc, "id": id, "name": name, "user_id": user_id}
+        if not include_history:
+            params["include_history"] = False
+        res = self.get(f"/chats/{self.id}/sessions", params)
         res = res.json()
         if res.get("code") == 0:
             result_list = []

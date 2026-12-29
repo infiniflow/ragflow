@@ -24,11 +24,14 @@ package charset
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"io"
 	"mime"
 	"regexp"
+	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/saintfish/chardet"
@@ -87,15 +90,14 @@ func CharsetEncoding(charset string) (encoding.Encoding, bool) {
 	return nil, false
 }
 
-// decodeWithCharset decodes payload under one charset label, rejecting the
-// result when it produces replacement runes (U+FFFD). An empty label is
-// treated as utf-8.
+// decodeWithCharset decodes payload under one charset label, validating UTF-8
+// byte sequences directly for utf-8 and rejecting non-UTF-8 decodes that
+// produce replacement runes (U+FFFD). An empty label is treated as utf-8.
 func decodeWithCharset(payload []byte, charset string) (string, error) {
 	switch canonicalCharsetLabel(charset) {
 	case "utf8", "":
-		s := string(payload)
-		if !strings.ContainsRune(s, '\ufffd') {
-			return s, nil
+		if utf8.Valid(payload) {
+			return string(payload), nil
 		}
 		return "", fmt.Errorf("invalid utf-8")
 	}
@@ -228,6 +230,100 @@ func detectedCharset(results []chardet.Result) string {
 		return strings.ToLower(res.Charset)
 	}
 	return ""
+}
+
+// nonLatinCharsets maps chardet's names for the Cyrillic, Greek, Arabic and
+// Hebrew charsets to decoder labels. chardet gives the ISO name to every Greek
+// or Hebrew file without bytes 0x80-0x9F, so that name stands for the Windows
+// code page too. Both have the same letters, except for the Greek "Ά" (see
+// isISOGreek), and Windows has "₪" where ISO-8859-8 has "¤".
+var nonLatinCharsets = map[string]string{
+	"windows-1251": "windows-1251",
+	"KOI8-R":       "koi8-r",
+	"ISO-8859-5":   "iso-8859-5",
+	"ISO-8859-6":   "iso-8859-6",
+	"windows-1256": "windows-1256",
+	"ISO-8859-7":   "windows-1253",
+	"windows-1253": "windows-1253",
+	"ISO-8859-8":   "windows-1255",
+	"ISO-8859-8-I": "windows-1255",
+	"windows-1255": "windows-1255",
+}
+
+// looksLatin reports whether text, decoded as ISO-8859-1, is spelled like a
+// Latin language: accented letters share words with ASCII ones, as in "créé".
+// Cyrillic, Greek, Arabic and Hebrew words have no ASCII letters and come out
+// like "Ïðèâåò". Latin languages have such words too, but hardly any longer
+// than two letters ("þá"), so only longer words count. A single one is not
+// enough: it can be "áéíóú".
+func looksLatin(text string) bool {
+	mixed, accented, last := 0, 0, ""
+	for word := range strings.FieldsFuncSeq(text, func(r rune) bool { return !unicode.IsLetter(r) }) {
+		hasASCII := strings.ContainsFunc(word, func(r rune) bool { return r < utf8.RuneSelf })
+		hasAccented := strings.ContainsFunc(word, func(r rune) bool { return r >= utf8.RuneSelf })
+		switch {
+		case hasASCII && hasAccented:
+			mixed++
+		case hasAccented && utf8.RuneCountInString(word) > 2 && word != last:
+			accented++
+			last = word
+		}
+	}
+	return accented <= max(mixed, 1)
+}
+
+// greekAlphaWord matches words such as "Άρθρο". A Greek word has one accent, so
+// "Άμήλα", which is "¶μήλα" read as ISO-8859-7, does not match, and neither does
+// a list item such as "¶α)".
+var greekAlphaWord = regexp.MustCompile(`Ά[α-ω]{2,}(?:\P{L}|$)`)
+
+// isISOGreek reports whether Greek data is ISO-8859-7 rather than Windows-1253.
+// Both have the same letters except "Ά", which the wrong one reads as "¶" or "’",
+// so the right one gives more words that start with "Ά".
+func isISOGreek(data []byte) bool {
+	iso, _ := decodeWithCharset(data, "iso-8859-7")
+	windows, _ := decodeWithCharset(data, "windows-1253")
+	return len(greekAlphaWord.FindAllString(iso, -1)) > len(greekAlphaWord.FindAllString(windows, -1))
+}
+
+// detectNonLatinCharsets lists the nonLatinCharsets chardet finds in data, best
+// first. Their confidence is not compared with charsetDetectConfidence: most
+// Cyrillic and Greek files score far below it.
+func detectNonLatinCharsets(data []byte) []string {
+	// Skip leading ASCII: it could fill the sample and tells nothing.
+	sample := bytes.TrimLeftFunc(data, func(r rune) bool { return r < utf8.RuneSelf })
+	results, err := chardet.NewTextDetector().DetectAll(sample[:min(len(sample), 1024)])
+	if err != nil {
+		return nil
+	}
+	// chardet returns equal scores in random order, so put windows-125x first.
+	slices.SortFunc(results, func(a, b chardet.Result) int {
+		return cmp.Or(cmp.Compare(b.Confidence, a.Confidence), strings.Compare(b.Charset, a.Charset))
+	})
+	var labels []string
+	for _, res := range results {
+		if label, ok := nonLatinCharsets[res.Charset]; ok {
+			if res.Charset == "ISO-8859-7" && isISOGreek(data) {
+				labels = append(labels, "iso-8859-7")
+			}
+			labels = append(labels, label)
+		}
+	}
+	return labels
+}
+
+// decodeNonLatinFallback checks the result of the fallback chain. iso-8859-1
+// accepts any bytes, so another alphabet ends up there too. If decoded is not
+// spelled like a Latin language, the first of the nonLatinCharsets that fits data
+// replaces it. Any other result is returned unchanged.
+func decodeNonLatinFallback(data []byte, decoded, label string) (string, string) {
+	if label != "iso-8859-1" || looksLatin(decoded) {
+		return decoded, label
+	}
+	if text, detected, ok := decodeFirstCharsetMatch(data, detectNonLatinCharsets(data)); ok {
+		return text, detected
+	}
+	return decoded, label
 }
 
 var (
@@ -631,6 +727,7 @@ func decodeLegacyCharset(data []byte, language string) ([]byte, string) {
 	}
 
 	if decoded, label, ok := decodeFirstCharsetMatch(data, fallbackCharsetLabels); ok {
+		decoded, label = decodeNonLatinFallback(data, decoded, label)
 		return []byte(decoded), label
 	}
 	return data, ""

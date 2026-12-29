@@ -278,13 +278,15 @@ func buildWikiMapPrompt(docID string, batch []common.Chunk, parserConfig any, la
 		if rules := wikiTemplateCustomRules(cfg, language); rules != "" {
 			customRules = rules
 		}
+		// Keep the localization semantics used by the versioned MAP cache.
+		typeLanguage := common.NormalizeGuidanceLanguage(language)
 		if ent := wikiTemplateFields(cfg, "entity"); len(ent) > 0 {
-			if s := wikiTypeGuidance(ent, language); s != "" {
+			if s := common.RenderTypeGuidance(ent, typeLanguage, common.Localize); s != "" {
 				entityTypeRules = s
 			}
 		}
 		if rel := wikiTemplateFields(cfg, "relation"); len(rel) > 0 {
-			if s := wikiTypeGuidance(rel, language); s != "" {
+			if s := common.RenderTypeGuidance(rel, typeLanguage, common.Localize); s != "" {
 				relationTypeRules = s
 			}
 		}
@@ -372,20 +374,7 @@ func wikiTemplateFields(parserConfig map[string]any, section string) []any {
 			cfg = configSectionFrom(parserConfig, "claim", "ClaimSpecification", "claim_specification", "claimSpecification")
 		}
 	}
-	if len(cfg) == 0 {
-		return nil
-	}
-	if fields, ok := cfg["fields"].([]any); ok {
-		return fields
-	}
-	if fields, ok := cfg["fields"].([]map[string]any); ok {
-		out := make([]any, 0, len(fields))
-		for _, f := range fields {
-			out = append(out, f)
-		}
-		return out
-	}
-	return nil
+	return common.TemplateFields(cfg)
 }
 
 func configSectionFrom(parserConfig map[string]any, keys ...string) map[string]any {
@@ -400,41 +389,6 @@ func configSectionFrom(parserConfig map[string]any, keys ...string) map[string]a
 		}
 	}
 	return nil
-}
-
-func normalizeWikiGuidanceLanguage(language string) string {
-	switch strings.ToLower(strings.TrimSpace(language)) {
-	case "chinese", "zh":
-		return "zh"
-	case "english", "en":
-		return "en"
-	default:
-		return language
-	}
-}
-
-func wikiTypeGuidance(fields []any, language string) string {
-	language = normalizeWikiGuidanceLanguage(language)
-	var lines []string
-	for _, raw := range fields {
-		field, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		typeName := strings.TrimSpace(firstString(field["type"]))
-		if typeName == "" {
-			continue
-		}
-		line := typeName
-		if description := strings.TrimSpace(common.Localize(field["description"], language)); description != "" {
-			line += ": " + description
-		}
-		if rule := strings.TrimSpace(common.Localize(field["rule"], language)); rule != "" {
-			line += "\n" + rule
-		}
-		lines = append(lines, line)
-	}
-	return strings.Join(lines, "\n")
 }
 
 func wikiJoinFields(fields []any, key, separator string) string {
