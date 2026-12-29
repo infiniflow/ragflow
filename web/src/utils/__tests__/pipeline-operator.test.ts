@@ -173,6 +173,33 @@ describe('Parser nested setups compatibility', () => {
   });
 });
 
+describe('Parser remove_toc round trip for Word and HTML', () => {
+  const roundTrip = (config: Record<string, any>): Record<string, any> =>
+    JSON.parse(
+      JSON.stringify(
+        transformFormConfigToApi(
+          'Parser',
+          transformApiConfigToForm('Parser', config),
+        ),
+      ),
+    );
+
+  it.each([true, false])('keeps a saved remove_toc of %s', (removeToc) => {
+    const saved = roundTrip({
+      docx: { remove_toc: removeToc },
+      html: { remove_toc: removeToc },
+    });
+    expect(saved.docx.remove_toc).toBe(removeToc);
+    expect(saved.html.remove_toc).toBe(removeToc);
+  });
+
+  it('does not add remove_toc to a config without it', () => {
+    const saved = roundTrip({ docx: {}, html: {} });
+    expect(saved.docx).not.toHaveProperty('remove_toc');
+    expect(saved.html).not.toHaveProperty('remove_toc');
+  });
+});
+
 describe('buildOperatorNode dataset-level metadata precedence', () => {
   it('seeds the extractor metadata toggle from the dataset-level object', () => {
     const node = buildOperatorNode(extractorNode, {

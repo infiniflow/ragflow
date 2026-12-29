@@ -1,6 +1,7 @@
 import { FileType } from '@/constants/file';
 import { pickAdditionalParserSetupParams } from '@/ee/utils/parser-setup-params';
 import omit from 'lodash/omit';
+import pick from 'lodash/pick';
 import { ParserFormSchemaType } from '../form/parser-form';
 import { normalizeParserFormValues } from '../form/parser-form/utils';
 
@@ -119,15 +120,19 @@ export function transformParserParams(params: ParserFormSchemaType) {
           };
           break;
         case FileType.Docx:
+          // The form has no switch for remove_toc here, but a template can set it
+          // (Book does): keep the saved value, or saving the form drops it.
           filteredSetup = {
             ...filteredSetup,
             remove_header_footer: cur.remove_header_footer || false,
+            ...pick(cur, 'remove_toc'),
           };
           break;
         case FileType.Html:
           filteredSetup = {
             ...filteredSetup,
             remove_header_footer: cur.remove_header_footer || false,
+            ...pick(cur, 'remove_toc'),
           };
           break;
         case FileType.Audio:
