@@ -202,7 +202,7 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 			// inflating item.Grid with a spurious empty row that R-based
 			// grouping never produces. See table_construct.go DropAllEmptyRows
 			// for the matching per-page fix.
-			if len(anchor.Grid) > 0 && HasText(anchor.Grid) {
+			if len(anchor.Grid) > 0 && HasText(anchor.Grid) && !anchor.KeepGrid {
 				anchor.Grid = DropAllEmptyRows(anchor.Grid)
 				anchor.Grid = CleanupOrphanColumns(anchor.Grid)
 				anchor.Grid = CleanupOrphanRows(anchor.Grid)

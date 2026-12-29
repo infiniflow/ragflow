@@ -158,6 +158,8 @@ deepdoc:
   dla: 'deepdoc'
   ocr_det: 'deepdoc'
   ocr_rec: 'deepdoc'
+  # The table-structure model: 'deepdoc' (default) or 'lynxtsr'. LynxTSR is more accurate and slower, and needs
+  # lynxtsr_splitter.ort and lynxtsr_merger.ort next to the DeepDoc models.
   table_builder: 'deepdoc'
 user_default_llm:
   default_models:

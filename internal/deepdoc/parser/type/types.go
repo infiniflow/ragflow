@@ -247,6 +247,10 @@ type TableItem struct {
 	// builder, so no phantom-column cleanup (gridToStreamCells) is applied and no
 	// OCR text is appended. Generation-based table builders set it.
 	RenderFromGrid bool
+	// KeepGrid marks a Grid that is complete as it is. Its empty rows and columns
+	// belong to the table, so the cleanup of falsely detected ones is skipped,
+	// and its spans are the ones recorded in ColSpan and RowSpan.
+	KeepGrid bool
 	// VHPageSpans, when set by MergeTablesAcrossPages for a cross-page V/H
 	// table, records each source page's slice of the flat Cells and the crop
 	// transform for that page. The EE renderer uses it to overlay each page's

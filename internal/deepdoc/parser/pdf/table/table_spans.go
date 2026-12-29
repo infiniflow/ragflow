@@ -195,6 +195,29 @@ func CalSpans(rows [][]pdf.TSRCell) (map[[2]int][2]int, map[[2]int]bool) {
 	return spanInfo, covered
 }
 
+// recordedSpans is CalSpans for a grid whose cells carry their own spans.
+func recordedSpans(rows [][]pdf.TSRCell) (map[[2]int][2]int, map[[2]int]bool) {
+	spanInfo := make(map[[2]int][2]int)
+	covered := make(map[[2]int]bool)
+	for i, row := range rows {
+		for j, cell := range row {
+			cs, rs := max(cell.ColSpan, 1), max(cell.RowSpan, 1)
+			if cs*rs == 1 || covered[[2]int{i, j}] {
+				continue
+			}
+			spanInfo[[2]int{i, j}] = [2]int{cs, rs}
+			for r := i; r < min(i+rs, len(rows)); r++ {
+				for c := j; c < min(j+cs, len(rows[r])); c++ {
+					if r != i || c != j {
+						covered[[2]int{r, c}] = true
+					}
+				}
+			}
+		}
+	}
+	return spanInfo, covered
+}
+
 // MarkCoveredCells tags every cell covered by a span with a "covered" label
 // so downstream consumers (HTML rendering and RowsToStrings) can omit them;
 // a span merges covered columns into one rendered cell.

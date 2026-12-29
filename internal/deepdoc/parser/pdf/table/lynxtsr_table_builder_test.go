@@ -1,0 +1,229 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+package table
+
+import (
+	"context"
+	"errors"
+	"image"
+	"strings"
+	"testing"
+
+	pdf "ragflow/internal/deepdoc/parser/pdf/type"
+	"ragflow/internal/deepdoc/parser/pdf/util"
+	doctype "ragflow/internal/deepdoc/parser/type"
+)
+
+var _ pdf.TableBuilder = (*LynxTSRTableBuilder)(nil)
+
+// fakeGrid answers with a fixed grid and keeps the picture it was given.
+type fakeGrid struct {
+	grid StructureGrid
+	err  error
+	seen image.Rectangle
+}
+
+func (f *fakeGrid) TableGrid(_ context.Context, img image.Image) (StructureGrid, error) {
+	f.seen = img.Bounds()
+	return f.grid, f.err
+}
+
+// buildLynxTable runs a table of 300 x 200 pixels, at (100, 80) on its page and
+// at 2 pixels a point, through the builder to HTML. Text boxes are given in
+// pixels of the table itself.
+func buildLynxTable(t *testing.T, client gridClient, texts []pdf.TextBox) (string, pdf.TableItem) {
+	t.Helper()
+	const x, y, w, h, scale = 100, 80, 300, 200, 2
+	page := image.NewRGBA(image.Rect(0, 0, 600, 500))
+	match := pdf.TableMatch{Region: pdf.DLARegion{X0: x, Y0: y, X1: x + w, Y1: y + h, Label: "table"}}
+	crop, err := util.CropImageRegion(page, match.Region)
+	if err != nil {
+		t.Fatal(err)
+	}
+	boxes := make([]pdf.TextBox, len(texts))
+	for i, b := range texts {
+		b.X0, b.X1, b.Top, b.Bottom = (b.X0+x)/scale, (b.X1+x)/scale, (b.Top+y)/scale, (b.Bottom+y)/scale
+		b.LayoutType = pdf.LayoutTypeTable
+		boxes[i] = b
+		match.BoxIdx = append(match.BoxIdx, i)
+	}
+	item := NewLynxTSRTableBuilder(client, nil).BuildTable(context.Background(), scale, crop, match, boxes)
+	cells := CellSliceToPageSpace(item.Cells, item.CropOffX, item.CropOffY, item.Scale)
+	return ConstructTable(cells, boxes, "", &item), item
+}
+
+// lynxGrid is a grid over the picture the model sees: the table and a margin of
+// lynxTSRMarginPx on each side.
+func lynxGrid(rows, cols []float64, merged ...StructureCell) StructureGrid {
+	g := StructureGrid{}
+	for _, v := range rows {
+		g.RowEdges = append(g.RowEdges, v+lynxTSRMarginPx)
+	}
+	for _, v := range cols {
+		g.ColEdges = append(g.ColEdges, v+lynxTSRMarginPx)
+	}
+	taken := map[[2]int]bool{}
+	for _, c := range merged {
+		for r := c.Row; r < c.Row+c.RowSpan; r++ {
+			for k := c.Col; k < c.Col+c.ColSpan; k++ {
+				taken[[2]int{r, k}] = true
+			}
+		}
+	}
+	g.Cells = append(g.Cells, merged...)
+	for r := range len(rows) - 1 {
+		for k := range len(cols) - 1 {
+			if !taken[[2]int{r, k}] {
+				g.Cells = append(g.Cells, StructureCell{r, k, 1, 1})
+			}
+		}
+	}
+	return g
+}
+
+func textAt(x0, top float64, text string) pdf.TextBox {
+	return pdf.TextBox{X0: x0, X1: x0 + 30, Top: top, Bottom: top + 12, Text: text}
+}
+
+func compactHTML(s string) string {
+	return strings.NewReplacer("\n", "", " >", ">", "  ", " ").Replace(s)
+}
+
+func TestLynxTSRTableBuilderSeesOnlyTheTable(t *testing.T) {
+	client := &fakeGrid{grid: lynxGrid([]float64{0, 100, 200}, []float64{0, 300})}
+	buildLynxTable(t, client, []pdf.TextBox{textAt(10, 10, "a")})
+	// The crop has 30 pixels of the page on each side, and a caption or a note
+	// in them would be read as a row.
+	if w, h := client.seen.Dx(), client.seen.Dy(); w != 300+2*lynxTSRMarginPx || h != 200+2*lynxTSRMarginPx {
+		t.Fatalf("the model was given %d x %d pixels, want the table with %d on each side", w, h, lynxTSRMarginPx)
+	}
+}
+
+func TestLynxTSRTableBuilderKeepsEmptyRowsAndColumns(t *testing.T) {
+	client := &fakeGrid{grid: lynxGrid([]float64{0, 40, 80, 120, 160, 200}, []float64{0, 60, 120, 180, 240, 300})}
+	html, item := buildLynxTable(t, client, []pdf.TextBox{textAt(5, 5, "name"), textAt(65, 5, "mark"), textAt(5, 85, "alone")})
+	if got := strings.Count(html, "<tr>"); got != 5 {
+		t.Errorf("%d rows, want all 5: %s", got, html)
+	}
+	if got := strings.Count(html, "<td") + strings.Count(html, "<th"); got != 25 {
+		t.Errorf("%d cells, want all 25: %s", got, html)
+	}
+	// "alone" is the only text of its row. The orphan cleanup would move it.
+	if item.Grid[2][0].Text != "alone" {
+		t.Errorf("row 2 holds %q, want its own text", item.Grid[2][0].Text)
+	}
+}
+
+func TestLynxTSRTableBuilderMergedCells(t *testing.T) {
+	client := &fakeGrid{grid: lynxGrid([]float64{0, 50, 100, 150, 200}, []float64{0, 100, 200, 300},
+		StructureCell{0, 0, 2, 1}, StructureCell{0, 1, 1, 2})}
+	html, item := buildLynxTable(t, client, []pdf.TextBox{
+		textAt(10, 40, "item"), textAt(185, 10, "price"), textAt(110, 60, "low"), textAt(210, 60, "high"),
+		textAt(50, 110, "b"), textAt(10, 110, "a"), textAt(10, 130, "c"), // out of order, on two lines
+		textAt(110, 110, "1"), textAt(210, 110, "2"),
+	})
+	html = compactHTML(html)
+	for _, want := range []string{`rowspan=2>item<`, `colspan=2>price<`, `>low<`, `>high<`, `>a b c<`} {
+		if !strings.Contains(strings.ReplaceAll(html, `"`, ""), want) {
+			t.Errorf("no %q in %s", want, html)
+		}
+	}
+	if item.HeaderRows != 2 {
+		t.Errorf("%d header rows, want 2: the merged header cells reach into the second row", item.HeaderRows)
+	}
+}
+
+func TestLynxTSRTableBuilderModelFailure(t *testing.T) {
+	html, item := buildLynxTable(t, &fakeGrid{err: errors.New("no model")}, []pdf.TextBox{textAt(10, 10, "a")})
+	if len(item.Cells) != 0 || item.KeepGrid {
+		t.Errorf("a failed model left a grid: %+v", item)
+	}
+	if len(item.Positions) == 0 {
+		t.Error("the table's place on the page is lost")
+	}
+	_ = html
+}
+
+type countingBuilder struct{ calls int }
+
+func (c *countingBuilder) BuildTable(context.Context, float64, image.Image, pdf.TableMatch, []pdf.TextBox) pdf.TableItem {
+	c.calls++
+	return pdf.TableItem{}
+}
+
+func TestLynxTSRTableBuilderLeavesRotatedTables(t *testing.T) {
+	client, fallback := &fakeGrid{}, &countingBuilder{}
+	ctx := doctype.WithTableBuildMeta(context.Background(), 0, doctype.TableRotation{Angle: 90, OrigW: 10, OrigH: 10})
+	NewLynxTSRTableBuilder(client, fallback).BuildTable(ctx, 1, image.NewRGBA(image.Rect(0, 0, 10, 10)), pdf.TableMatch{}, nil)
+	if fallback.calls != 1 || !client.seen.Empty() {
+		t.Errorf("fallback called %d times, model given %v", fallback.calls, client.seen)
+	}
+}
+
+func TestStructureGridHeaderRows(t *testing.T) {
+	five := []float64{0, 1, 2, 3, 4, 5}
+	for _, c := range []struct {
+		name string
+		grid StructureGrid
+		want int
+	}{
+		{"no merged cell", lynxGrid(five, five), 1},
+		{"a cell over two rows", lynxGrid(five, five, StructureCell{0, 0, 2, 1}), 2},
+		{"a cell over two columns names the row under it", lynxGrid(five, five, StructureCell{0, 1, 1, 2}), 2},
+		{"longer than half of the table", lynxGrid(five, five, StructureCell{0, 0, 3, 1}), 0},
+		{"a body cell is no header", lynxGrid(five, five, StructureCell{2, 0, 3, 1}), 1},
+		{"one row", lynxGrid([]float64{0, 1}, five), 0},
+	} {
+		if got := c.grid.headerRows(); got != c.want {
+			t.Errorf("%s: %d header rows, want %d", c.name, got, c.want)
+		}
+	}
+}
+
+// TestLynxTSRTableAcrossPages joins a table with its continuation on the next
+// page, which repeats the header. Every row of both pages stays, also the empty
+// one, and the merged cells of the second page keep their spans.
+func TestLynxTSRTableAcrossPages(t *testing.T) {
+	part := func(page int, top, bottom float64, texts []pdf.TextBox, merged ...StructureCell) pdf.TableItem {
+		client := &fakeGrid{grid: lynxGrid([]float64{0, 50, 100, 150, 200}, []float64{0, 100, 200, 300}, merged...)}
+		_, item := buildLynxTable(t, client, append([]pdf.TextBox{
+			textAt(10, 10, "name"), textAt(110, 10, "from"), textAt(210, 10, "to"),
+		}, texts...))
+		item.Page = page
+		item.RegionLeft, item.RegionRight, item.RegionTop, item.RegionBottom = 50, 200, top, bottom
+		item.Positions = []pdf.Position{{PageNumbers: []int{page}, Left: 50, Right: 200, Top: top, Bottom: bottom}}
+		return item
+	}
+	heights, line := map[int]float64{0: 800, 1: 800}, map[int]float64{0: 10, 1: 10}
+	got := MergeTablesAcrossPages([]pdf.TableItem{
+		part(0, 690, 790, []pdf.TextBox{textAt(10, 60, "a"), textAt(110, 60, "1"), textAt(210, 60, "2"), textAt(10, 160, "b"), textAt(110, 160, "3")}),
+		part(1, 10, 110, []pdf.TextBox{textAt(10, 60, "c"), textAt(150, 60, "both"), textAt(10, 110, "d"), textAt(10, 160, "e")}, StructureCell{1, 1, 1, 2}),
+	}, line, heights, nil)
+	if len(got) != 1 {
+		t.Fatalf("%d tables, want the two parts joined", len(got))
+	}
+	html := compactHTML(strings.ReplaceAll(ConstructTable(got[0].Cells, nil, "", &got[0]), `"`, ""))
+	if n := strings.Count(html, "<tr>"); n != 7 {
+		t.Errorf("%d rows, want 4 of the first page and 3 of the second: %s", n, html)
+	}
+	if n := strings.Count(html, ">name<"); n != 1 {
+		t.Errorf("the header appears %d times: %s", n, html)
+	}
+	if !strings.Contains(html, "colspan=2>both<") {
+		t.Errorf("the merged cell of the second page lost its span: %s", html)
+	}
+}

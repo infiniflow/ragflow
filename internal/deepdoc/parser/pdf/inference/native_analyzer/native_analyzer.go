@@ -36,6 +36,8 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"os"
+	"path/filepath"
 
 	"ragflow/internal/common"
 	"ragflow/internal/deepdoc/native"
@@ -82,7 +84,39 @@ func NewAnalyzer(modelDir string, dropScore float64) (*NativeAnalyzer, error) {
 	}
 	a := &NativeAnalyzer{modelDir: modelDir, dropScore: dropScore}
 	a.table = tbl.NewDeepDocTableBuilder(a)
+	if tableBuilder == TableBuilderLynxTSR {
+		a.table = tbl.NewLynxTSRTableBuilder(a, a.table)
+	}
 	return a, nil
+}
+
+// The table builders the deepdoc.table_builder setting can name.
+const (
+	TableBuilderDeepDoc = "deepdoc" // the default: DeepDoc's own detection model
+	TableBuilderLynxTSR = "lynxtsr" // LynxTSR, whose model files are installed separately
+)
+
+// tableBuilder is set once at startup, before any analyzer is built.
+var tableBuilder = TableBuilderDeepDoc
+
+// SelectTableBuilder chooses the table builder of every analyzer built after
+// it. An empty name means the default. It fails on an unknown name, and when
+// the chosen model's files are missing.
+func SelectTableBuilder(name, modelDir string) error {
+	switch name {
+	case "", TableBuilderDeepDoc:
+		tableBuilder = TableBuilderDeepDoc
+		return nil
+	case TableBuilderLynxTSR:
+		for _, file := range []string{native.LynxTSRSplitterFile, native.LynxTSRMergerFile} {
+			if _, err := os.Stat(filepath.Join(modelDir, file)); err != nil {
+				return fmt.Errorf("table builder %q: %w", name, err)
+			}
+		}
+		tableBuilder = TableBuilderLynxTSR
+		return nil
+	}
+	return fmt.Errorf("unknown table builder %q: use %q or %q", name, TableBuilderDeepDoc, TableBuilderLynxTSR)
 }
 
 // NewAnalyzerWithTable builds a NativeAnalyzer with an injected table builder.
@@ -226,6 +260,23 @@ func (a *NativeAnalyzer) TSR(ctx context.Context, img image.Image) ([]deepdoctyp
 		return nil, err
 	}
 	return tsrCells(res), nil
+}
+
+// TableGrid reads the structure of a cropped table image with LynxTSR.
+func (a *NativeAnalyzer) TableGrid(ctx context.Context, img image.Image) (tbl.StructureGrid, error) {
+	ni, err := native.FromImage(img)
+	if err != nil {
+		return tbl.StructureGrid{}, err
+	}
+	res, err := native.RunLynxTSR(ctx, a.modelDir, ni)
+	if err != nil {
+		return tbl.StructureGrid{}, err
+	}
+	grid := tbl.StructureGrid{RowEdges: res.RowEdges, ColEdges: res.ColEdges, Cells: make([]tbl.StructureCell, len(res.Cells))}
+	for i, c := range res.Cells {
+		grid.Cells[i] = tbl.StructureCell(c)
+	}
+	return grid, nil
 }
 
 // OCRDetect detects text regions (quad boxes) in a cropped image.
