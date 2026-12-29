@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"ragflow/internal/common"
 	"strings"
 )
 
@@ -39,10 +40,13 @@ type waferModelList struct {
 	} `json:"data"`
 }
 
+// NewWaferModel creates a Wafer driver. Wafer is a hosted API, so requests go
+// through the strict SSRF guard: a base URL that resolves to a private or
+// loopback address is refused unless ALLOW_ANY_HOST is set.
 func NewWaferModel(baseURL map[string]string, urlSuffix URLSuffix) *WaferModel {
-	return &WaferModel{
-		OpenAIAPICompatibleModel: NewOpenAIAPICompatibleModel(baseURL, urlSuffix),
-	}
+	model := NewOpenAIAPICompatibleModel(baseURL, urlSuffix)
+	model.baseModel.httpClient = common.GetSSRFHTTPClient()
+	return &WaferModel{OpenAIAPICompatibleModel: model}
 }
 
 func (m *WaferModel) Name() string {

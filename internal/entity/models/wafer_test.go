@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"ragflow/internal/common"
+	"strings"
 	"testing"
 )
 
@@ -176,5 +177,27 @@ func TestWaferListModelsReadsEachModelsLimits(t *testing.T) {
 		if !model.ModelTypesInferred {
 			t.Errorf("%s: types must stay marked as inferred, so the bundled catalog's types apply", model.Name)
 		}
+	}
+}
+
+func TestWaferRefusesAPrivateBaseURL(t *testing.T) {
+	t.Setenv(common.EnvAllowAnyHost, "")
+	reached := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached = true
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{"id": "GLM-5.3"}}})
+	}))
+	defer srv.Close()
+
+	model := newWaferForTest(srv.URL)
+	if _, err := model.ListModels(t.Context(), &APIConfig{ApiKey: &testAPIKey}); err == nil || !strings.Contains(err.Error(), "non-public address") {
+		t.Errorf("ListModels on a loopback base URL: err=%v, want a non-public address refusal", err)
+	}
+	_, err := model.ChatWithMessages(t.Context(), "GLM-5.3", []Message{{Role: "user", Content: "ping"}}, &APIConfig{ApiKey: &testAPIKey}, nil, &common.ModelUsage{})
+	if err == nil || !strings.Contains(err.Error(), "non-public address") {
+		t.Errorf("ChatWithMessages on a loopback base URL: err=%v, want a non-public address refusal", err)
+	}
+	if reached {
+		t.Error("the loopback server was reached")
 	}
 }
