@@ -799,7 +799,7 @@ func (s *BotService) ChatbotPrediction(ctx context.Context, dialogID, sessionID,
 	if err != nil || validateChatDatasetAccess(ctx, dialog.KBIDs) != nil {
 		return "", errTurnHidden
 	}
-	session, err := s.chatDAO.GetBySessionIDAndChatID(ctx, dao.DB, sessionID, dialogID, entity.ConversationHistoryOptions{NoHistory: true})
+	session, err := s.chatDAO.GetBySessionIDAndChatID(ctx, dao.DB, sessionID, dialogID, historycodec.ConversationHistoryOptions{NoHistory: true})
 	if err != nil || session.Source != entity.ChatSessionSourceEmbedWeb || session.UserID == nil || *session.UserID != permission.UserIDFromContext(ctx) {
 		return "", errTurnHidden
 	}
