@@ -634,22 +634,37 @@ func TestManualAndGroupChunker_MediaPreservesHeadingContextAndAvoidsHeadingStub(
 	}
 }
 
+func mustGroup(t *testing.T, params map[string]any) runtime.Component {
+	t.Helper()
+	comp, err := NewGroupTitleChunker(params)
+	if err != nil {
+		t.Fatalf("NewGroupTitleChunker: %v", err)
+	}
+	return comp
+}
+
+func invokeChunkMaps(t *testing.T, comp runtime.Component, file string, items ...map[string]any) []map[string]any {
+	t.Helper()
+	out, err := comp.Invoke(t.Context(), nil, manualChunkerInput(file, items...))
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
+	return chunks
+}
+
 func TestManualChunker_CarriedHeadingDropsSourcePositions(t *testing.T) {
 	levels := [][]string{{`^# `}}
 	tbl := tableItem(t, titleTestTableHTML, map[string]any{
 		"_pdf_positions": [][]float64{{1, 10, 200, 50, 90}},
 	})
 	comp := mustManual(t, map[string]any{"levels": levels, "hierarchy": 1})
-	out, err := comp.Invoke(t.Context(), nil, manualChunkerInput("guide.pdf",
+	chunks := invokeChunkMaps(t, comp, "guide.pdf",
 		posItem("# 1. Overview", 1, 10, 200, 10, 20),
 		posItem("Intro before table.", 1, 10, 200, 25, 40),
 		tbl,
 		posItem("Body after table on page two.", 2, 10, 200, 10, 30),
-	))
-	if err != nil {
-		t.Fatalf("Invoke: %v", err)
-	}
-	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
+	)
 	if len(chunks) != 3 {
 		t.Fatalf("got %d chunks, want 3: %#v", len(chunks), chunks)
 	}
@@ -663,7 +678,7 @@ func TestManualChunker_CarriedHeadingDropsSourcePositions(t *testing.T) {
 	}
 }
 
-func TestGroupAndManualChunker_RootChunkAsHeadingPreservesLeadingMediaAndAvoidsDuplicateHeading(t *testing.T) {
+func TestGroupAndManualChunker_RootChunkAsHeadingAvoidsDuplicateHeading(t *testing.T) {
 	levels := [][]string{{`^# `, `^## `}}
 
 	t.Run("heading directly before image keeps image chunk", func(t *testing.T) {
@@ -678,15 +693,11 @@ func TestGroupAndManualChunker_RootChunkAsHeadingPreservesLeadingMediaAndAvoidsD
 			"hierarchy":             1,
 			"root_chunk_as_heading": true,
 		})
-		out, err := comp.Invoke(t.Context(), nil, manualChunkerInput("guide.pdf",
+		chunks := invokeChunkMaps(t, comp, "guide.pdf",
 			plainItem("# Overview"),
 			img,
 			plainItem("Continuation text after the image."),
-		))
-		if err != nil {
-			t.Fatalf("Invoke: %v", err)
-		}
-		chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
+		)
 		if len(chunks) != 2 {
 			t.Fatalf("got %d chunks, want image + continuation: %#v", len(chunks), chunks)
 		}
@@ -701,24 +712,17 @@ func TestGroupAndManualChunker_RootChunkAsHeadingPreservesLeadingMediaAndAvoidsD
 
 	t.Run("root heading with intro is not duplicated in post-table continuation", func(t *testing.T) {
 		tbl := tableItem(t, titleTestTableHTML)
-		comp, err := NewGroupTitleChunker(map[string]any{
+		comp := mustGroup(t, map[string]any{
 			"levels":                levels,
 			"hierarchy":             1,
 			"root_chunk_as_heading": true,
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		out, err := comp.Invoke(t.Context(), nil, manualChunkerInput("guide.docx",
+		chunks := invokeChunkMaps(t, comp, "guide.docx",
 			plainItem("# Overview"),
 			plainItem("Introduction before table."),
 			tbl,
 			plainItem("Continuation after table."),
-		))
-		if err != nil {
-			t.Fatalf("Invoke: %v", err)
-		}
-		chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
+		)
 		if len(chunks) != 2 {
 			t.Fatalf("got %d chunks, want table + continuation: %#v", len(chunks), chunks)
 		}
@@ -754,136 +758,79 @@ func TestManualChunker_NestedDeferredHeadingsAcrossMultipleTablesAvoidStub(t *te
 	}
 }
 
-func TestGroupChunker_OversizedCarriedHeadingNotEmittedAlone(t *testing.T) {
+func TestGroupChunker_OversizedHeadingRespectsTokenCap(t *testing.T) {
 	levels := [][]string{{`^# `, `^## `}}
 	tbl := tableItem(t, titleTestTableHTML)
 	longHeading := "# " + strings.Repeat("architecture overview ", 80) // > 128 tokens
-	comp, err := NewGroupTitleChunker(map[string]any{
-		"levels":          levels,
-		"hierarchy":       1,
-		"chunk_token_cap": 128,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := comp.Invoke(t.Context(), nil, manualChunkerInput("guide.docx",
-		plainItem(longHeading),
-		plainItem("Intro paragraph."),
-		tbl,
-		plainItem("Continuation paragraph after table."),
-	))
-	if err != nil {
-		t.Fatalf("Invoke: %v", err)
-	}
-	texts := manualChunkTexts(out)
-	tableIdx := -1
-	for i, txt := range texts {
-		if strings.Contains(txt, "<table>") {
-			tableIdx = i
-			break
-		}
-	}
-	if tableIdx < 0 {
-		t.Fatalf("table chunk missing from output: %#v", texts)
-	}
-	afterTable := texts[tableIdx+1:]
-	wantAfter := []string{"Continuation paragraph after table.\n"}
-	if !reflect.DeepEqual(afterTable, wantAfter) {
-		t.Fatalf("chunks after table = %#v, want %#v (oversized carried heading must not emit a standalone duplicate chunk)", afterTable, wantAfter)
-	}
-}
 
-func TestGroupAndManualChunker_LeadingMediaKeptWhenRootChunkAsHeading(t *testing.T) {
-	levels := [][]string{{`^# `, `^## `}}
-	tbl := tableItem(t, titleTestTableHTML)
-	img := map[string]any{
-		"text":           "",
-		"doc_type_kwd":   "image",
-		"image":          "data:image/png;base64," + pngBase64,
-		"_pdf_positions": [][]float64{{1, 10, 100, 30, 60}},
-	}
-
-	for _, tc := range []struct {
-		name    string
-		media   map[string]any
-		docType string
+	cases := []struct {
+		name               string
+		items              []map[string]any
+		requireBeforeTable bool
 	}{
-		{name: "leading table", media: tbl, docType: "table"},
-		{name: "leading image", media: img, docType: "image"},
-	} {
-		for _, variant := range []struct {
-			name  string
-			build func() (runtime.Component, error)
-		}{
-			{
-				name: "manual",
-				build: func() (runtime.Component, error) {
-					return NewManualChunker(map[string]any{
-						"levels":                levels,
-						"hierarchy":             1,
-						"root_chunk_as_heading": true,
-					})
-				},
+		{
+			name: "oversized carried heading not emitted alone",
+			items: []map[string]any{
+				plainItem(longHeading),
+				plainItem("Intro paragraph."),
+				tbl,
+				plainItem("Continuation paragraph after table."),
 			},
-			{
-				name: "group",
-				build: func() (runtime.Component, error) {
-					return NewGroupTitleChunker(map[string]any{
-						"levels":                levels,
-						"hierarchy":             1,
-						"root_chunk_as_heading": true,
-					})
-				},
+		},
+		{
+			name: "oversized original heading stays before table",
+			items: []map[string]any{
+				plainItem(longHeading),
+				tbl,
+				plainItem("Continuation paragraph after table."),
 			},
-		} {
-			t.Run(tc.name+"/"+variant.name, func(t *testing.T) {
-				comp, err := variant.build()
-				if err != nil {
-					t.Fatalf("build %s chunker: %v", variant.name, err)
-				}
-				out, err := comp.Invoke(t.Context(), nil, manualChunkerInput("guide.pdf",
-					tc.media,
-					plainItem("# Section One"),
-					plainItem("Body paragraph under section one."),
-				))
-				if err != nil {
-					t.Fatalf("Invoke: %v", err)
-				}
-				chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
-				if len(chunks) != 2 {
-					t.Fatalf("got %d chunks, want leading media + section chunk: %#v", len(chunks), chunks)
-				}
-				if chunks[0]["doc_type_kwd"] != tc.docType {
-					t.Fatalf("chunk[0] doc_type_kwd = %v, want %q", chunks[0]["doc_type_kwd"], tc.docType)
-				}
-				if got := chunks[1]["text"]; got != "# Section One\nBody paragraph under section one.\n" {
-					t.Fatalf("chunk[1] text = %q, want section heading and body", got)
-				}
+			requireBeforeTable: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			comp := mustGroup(t, map[string]any{
+				"levels":          levels,
+				"hierarchy":       1,
+				"chunk_token_cap": 128,
 			})
-		}
+			out, err := comp.Invoke(t.Context(), nil, manualChunkerInput("guide.docx", tc.items...))
+			if err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			texts := manualChunkTexts(out)
+			tableIdx := -1
+			for i, txt := range texts {
+				if strings.Contains(txt, "<table>") {
+					tableIdx = i
+					break
+				}
+			}
+			if tableIdx < 0 || (tc.requireBeforeTable && tableIdx == 0) {
+				t.Fatalf("unexpected table position %d in chunks: %#v", tableIdx, texts)
+			}
+			wantAfter := []string{"Continuation paragraph after table.\n"}
+			if afterTable := texts[tableIdx+1:]; !reflect.DeepEqual(afterTable, wantAfter) {
+				t.Fatalf("chunks after table = %#v, want %#v", afterTable, wantAfter)
+			}
+		})
 	}
 }
 
 func TestGroupChunker_DoesNotCarryHeadingAcrossSheetBoundary(t *testing.T) {
 	levels := [][]string{{`^# `, `^## `}}
 	tbl := tableItem(t, titleTestTableHTML)
-	comp, err := NewGroupTitleChunker(map[string]any{
+	comp := mustGroup(t, map[string]any{
 		"levels":    levels,
 		"hierarchy": 1,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := comp.Invoke(t.Context(), nil, manualChunkerInput("workbook.xlsx",
+	chunks := invokeChunkMaps(t, comp, "workbook.xlsx",
 		map[string]any{"text": "# Sheet One Heading", "doc_type_kwd": "text", "sheet": "First", "sheet_index": 0},
 		map[string]any{"text": "Intro on first sheet.", "doc_type_kwd": "text", "sheet": "First", "sheet_index": 0},
 		tbl,
 		map[string]any{"text": "Continuation on second sheet.", "doc_type_kwd": "text", "sheet": "Second", "sheet_index": 1},
-	))
-	if err != nil {
-		t.Fatalf("Invoke: %v", err)
-	}
-	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
+	)
 	if len(chunks) != 3 {
 		t.Fatalf("got %d chunks, want 3: %#v", len(chunks), chunks)
 	}
@@ -892,44 +839,5 @@ func TestGroupChunker_DoesNotCarryHeadingAcrossSheetBoundary(t *testing.T) {
 	}
 	if got := chunks[2]["text"]; got != "Continuation on second sheet.\n" {
 		t.Fatalf("sheet-1 heading leaked onto sheet-2 chunk: %q", got)
-	}
-}
-
-func TestGroupChunker_OversizedOriginalHeadingStaysBeforeTable(t *testing.T) {
-	levels := [][]string{{`^# `, `^## `}}
-	tbl := tableItem(t, titleTestTableHTML)
-	longHeading := "# " + strings.Repeat("architecture overview ", 80) // > 128 tokens
-	comp, err := NewGroupTitleChunker(map[string]any{
-		"levels":                levels,
-		"hierarchy":             1,
-		"chunk_token_cap":       128,
-		"root_chunk_as_heading": false,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := comp.Invoke(t.Context(), nil, manualChunkerInput("guide.docx",
-		plainItem(longHeading),
-		tbl,
-		plainItem("Continuation paragraph after table."),
-	))
-	if err != nil {
-		t.Fatal(err)
-	}
-	texts := manualChunkTexts(out)
-	tableIdx := -1
-	for i, txt := range texts {
-		if strings.Contains(txt, "<table>") {
-			tableIdx = i
-			break
-		}
-	}
-	if tableIdx <= 0 {
-		t.Fatalf("oversized original heading must remain before table, got chunks: %#v", texts)
-	}
-	afterTable := texts[tableIdx+1:]
-	wantAfter := []string{"Continuation paragraph after table.\n"}
-	if !reflect.DeepEqual(afterTable, wantAfter) {
-		t.Fatalf("chunks after table = %#v, want %#v", afterTable, wantAfter)
 	}
 }

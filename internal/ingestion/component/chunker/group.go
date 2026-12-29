@@ -220,10 +220,24 @@ func chunkFromRecords(parentCtx context.Context, db *gorm.DB, upstream schema.Ch
 	return out, nil
 }
 
-type openHeadingEntry struct {
-	rec      lineRecord
-	level    int
-	fromRoot bool
+type sectionGrouper struct {
+	p                *titleChunkerParam
+	records          []lineRecord
+	levels           []int
+	secIDs           []int
+	recordGroups     [][]lineRecord
+	currentGroup     []lineRecord
+	deferredHeadings []lineRecord
+	carriedRecs      []lineRecord
+	carriedLevels    []int
+	rootHeadingBound int
+	tkCnt            int
+	lastSID          int
+	currentHeading   bool
+	currentDeepest   int
+	deferredDeepest  int
+	interruptedMedia bool
+	interruptedSID   int
 }
 
 // groupRecords merges adjacent text records while staying inside the same
@@ -236,165 +250,184 @@ type openHeadingEntry struct {
 //     heading-only stub chunk (unless root_chunk_as_heading needs the leading
 //     group to stay as the root chunk).
 //   - If the pre-media group already holds body text, it is emitted as usual
-//     and the still-open ancestor headings (without source positions, excluding
-//     headings already supplied by the root chunk and bounded by ChunkTokenCap)
-//     are carried onto the post-media continuation of the same section so text
-//     after a table or figure never loses its governing headings.
+//     and the still-open ancestor headings (tracked via pushOpenHeading without
+//     source positions, excluding headings already supplied by the root chunk
+//     and bounded by ChunkTokenCap) are carried onto the post-media
+//     continuation of the same section so text after a table or figure keeps
+//     its governing headings.
 func groupRecords(records []lineRecord, levels []int, secIDs []int, p *titleChunkerParam) [][]lineRecord {
 	if len(records) == 0 {
 		return nil
 	}
-	var recordGroups [][]lineRecord
-	var currentGroup []lineRecord
-	var deferredHeadings []lineRecord
-	var carried []openHeadingEntry
-	tkCnt := 0
-	lastSID := -2
-	currentHeadingOnly := false
-	currentDeepestHeading := 0
-	deferredDeepestHeading := 0
-	interruptedByMedia := false
-	interruptedSID := -2
-
-	emitGroup := func(g []lineRecord) {
-		if len(g) == 0 {
-			return
-		}
-		isRoot := len(recordGroups) == 0
-		recordGroups = append(recordGroups, append([]lineRecord(nil), g...))
-		if isRoot && p.RootChunkAsHeading {
-			for k := range carried {
-				carried[k].fromRoot = true
-			}
-		}
+	g := sectionGrouper{
+		p:              p,
+		records:        records,
+		levels:         levels,
+		secIDs:         secIDs,
+		lastSID:        -2,
+		interruptedSID: -2,
 	}
-
 	for i, rec := range records {
-		secID := secIDs[i]
-		lvl := bodyLevel
-		if i < len(levels) {
-			lvl = levels[i]
-		}
 		if !rec.isText() {
-			if len(currentGroup) > 0 {
-				deferRootBlocked := p.RootChunkAsHeading && len(recordGroups) == 0
-				canMergeWithContinuation := tkCnt < minGroupTokens || p.ChunkTokenCap <= 0 || tkCnt < p.ChunkTokenCap
-				if currentHeadingOnly && !deferRootBlocked && canMergeWithContinuation && hasFollowingSameSectionContinuation(records, levels, secIDs, i, lastSID, currentDeepestHeading, currentGroup[0]) {
-					deferredHeadings = append(deferredHeadings, currentGroup...)
-					if currentDeepestHeading > deferredDeepestHeading {
-						deferredDeepestHeading = currentDeepestHeading
-					}
-				} else {
-					emitGroup(currentGroup)
-				}
-				interruptedByMedia = true
-				interruptedSID = lastSID
-			}
-			recordGroups = append(recordGroups, []lineRecord{rec})
-			currentGroup = currentGroup[:0]
-			tkCnt = 0
-			lastSID = -2
-			currentHeadingOnly = false
-			currentDeepestHeading = 0
+			g.handleMedia(i, rec)
 			continue
 		}
-		text := trim(rec.text)
-		if text == "" {
-			continue
-		}
-		tokenCount := tokenizer.NumTokensFromString(text)
-		isHeading := lvl > 0 && lvl < bodyLevel
-
-		if len(currentGroup) == 0 && interruptedByMedia {
-			if secID == interruptedSID {
-				if len(deferredHeadings) > 0 && sameSheetMeta(rec, deferredHeadings[0]) {
-					currentGroup = append(currentGroup, deferredHeadings...)
-					for _, h := range deferredHeadings {
-						tkCnt += tokenizer.NumTokensFromString(trim(h.text))
-					}
-					currentHeadingOnly = true
-					currentDeepestHeading = deferredDeepestHeading
-					deferredHeadings = deferredHeadings[:0]
-					deferredDeepestHeading = 0
-					lastSID = secID
-				} else {
-					if len(deferredHeadings) > 0 {
-						emitGroup(deferredHeadings)
-						deferredHeadings = deferredHeadings[:0]
-						deferredDeepestHeading = 0
-					}
-					if len(carried) > 0 {
-						prefix, prefixTokens, prefixDeepest := selectCarriedHeadings(carried, lvl, p.ChunkTokenCap, p.RootChunkAsHeading, rec)
-						if len(prefix) > 0 {
-							currentGroup = append(currentGroup, prefix...)
-							tkCnt = prefixTokens
-							currentHeadingOnly = true
-							currentDeepestHeading = prefixDeepest
-							lastSID = secID
-						}
-					}
-				}
-			} else if len(deferredHeadings) > 0 {
-				emitGroup(deferredHeadings)
-				deferredHeadings = deferredHeadings[:0]
-				deferredDeepestHeading = 0
-			}
-			interruptedByMedia = false
-			interruptedSID = -2
-		}
-
-		// group_chunker.build_chunks: `cap = self.param.chunk_token_cap or 0`,
-		// then `merge_ceiling_ok = cap <= 0 or tk_cnt < cap`. A non-positive cap
-		// therefore disables the ceiling instead of falling back to some default.
-		cap := p.ChunkTokenCap
-		mergeCeilingOK := cap <= 0 || tkCnt < cap
-		shouldMerge := len(currentGroup) > 0 &&
-			currentGroup[0].isText() &&
-			(tkCnt < minGroupTokens || (mergeCeilingOK && secID == lastSID))
-		if shouldMerge {
-			currentGroup = append(currentGroup, rec)
-			tkCnt += tokenCount
-			if !isHeading {
-				currentHeadingOnly = false
-			} else if lvl > currentDeepestHeading {
-				currentDeepestHeading = lvl
-			}
-		} else {
-			if len(currentGroup) > 0 {
-				emitGroup(currentGroup)
-			}
-			currentGroup = []lineRecord{rec}
-			tkCnt = tokenCount
-			currentHeadingOnly = isHeading
-			if isHeading {
-				currentDeepestHeading = lvl
-			} else {
-				currentDeepestHeading = 0
-			}
-		}
-		if isHeading {
-			carried = pushOpenHeading(carried, rec, lvl)
-		}
-		lastSID = secID
+		g.handleText(i, rec)
 	}
-	if len(deferredHeadings) > 0 {
-		emitGroup(deferredHeadings)
-	}
-	if len(currentGroup) > 0 {
-		emitGroup(currentGroup)
-	}
-	return recordGroups
+	g.flushDeferred()
+	g.emit(g.currentGroup)
+	return g.recordGroups
 }
 
-func pushOpenHeading(entries []openHeadingEntry, rec lineRecord, lvl int) []openHeadingEntry {
-	n := len(entries)
-	for n > 0 && entries[n-1].level >= lvl {
-		n--
+func (g *sectionGrouper) levelAt(i int) int {
+	if i < len(g.levels) {
+		return g.levels[i]
 	}
-	ctxRec := rec
-	ctxRec.pdfPositions = nil
-	ctxRec.positions = nil
-	return append(entries[:n], openHeadingEntry{rec: ctxRec, level: lvl})
+	return bodyLevel
+}
+
+func (g *sectionGrouper) emit(grp []lineRecord) {
+	if len(grp) == 0 {
+		return
+	}
+	isRoot := len(g.recordGroups) == 0
+	g.recordGroups = append(g.recordGroups, append([]lineRecord(nil), grp...))
+	if isRoot && g.p.RootChunkAsHeading {
+		g.rootHeadingBound = len(g.carriedRecs)
+	}
+}
+
+func (g *sectionGrouper) flushDeferred() {
+	if len(g.deferredHeadings) == 0 {
+		return
+	}
+	g.emit(g.deferredHeadings)
+	g.deferredHeadings = g.deferredHeadings[:0]
+	g.deferredDeepest = 0
+}
+
+func (g *sectionGrouper) shouldDeferHeadings(mediaIdx int) bool {
+	if !g.currentHeading || (g.p.RootChunkAsHeading && len(g.recordGroups) == 0) {
+		return false
+	}
+	if g.tkCnt >= minGroupTokens && g.p.ChunkTokenCap > 0 && g.tkCnt >= g.p.ChunkTokenCap {
+		return false
+	}
+	return hasFollowingSameSectionContinuation(
+		g.records, g.levels, g.secIDs, mediaIdx, g.lastSID, g.currentDeepest, g.currentGroup[0],
+	)
+}
+
+func (g *sectionGrouper) handleMedia(i int, rec lineRecord) {
+	if len(g.currentGroup) > 0 {
+		if g.shouldDeferHeadings(i) {
+			g.deferredHeadings = append(g.deferredHeadings, g.currentGroup...)
+			if g.currentDeepest > g.deferredDeepest {
+				g.deferredDeepest = g.currentDeepest
+			}
+		} else {
+			g.emit(g.currentGroup)
+		}
+		g.interruptedMedia = true
+		g.interruptedSID = g.lastSID
+	}
+	g.recordGroups = append(g.recordGroups, []lineRecord{rec})
+	g.currentGroup = g.currentGroup[:0]
+	g.tkCnt = 0
+	g.lastSID = -2
+	g.currentHeading = false
+	g.currentDeepest = 0
+}
+
+func (g *sectionGrouper) restoreAfterMedia(rec lineRecord, secID, lvl int) {
+	if len(g.currentGroup) > 0 || !g.interruptedMedia {
+		return
+	}
+	sameSection := secID == g.interruptedSID
+	g.interruptedMedia = false
+	g.interruptedSID = -2
+	if !sameSection {
+		g.flushDeferred()
+		return
+	}
+	if len(g.deferredHeadings) > 0 && sameSheetMeta(rec, g.deferredHeadings[0]) {
+		g.currentGroup = append(g.currentGroup, g.deferredHeadings...)
+		for _, h := range g.deferredHeadings {
+			g.tkCnt += tokenizer.NumTokensFromString(trim(h.text))
+		}
+		g.currentHeading = true
+		g.currentDeepest = g.deferredDeepest
+		g.deferredHeadings = g.deferredHeadings[:0]
+		g.deferredDeepest = 0
+		g.lastSID = secID
+		return
+	}
+	g.flushDeferred()
+	if len(g.carriedRecs) == 0 {
+		return
+	}
+	prefix, prefixTokens, prefixDeepest := selectCarriedHeadings(
+		g.carriedRecs, g.carriedLevels, g.rootHeadingBound, lvl, g.p.ChunkTokenCap, g.p.RootChunkAsHeading, rec,
+	)
+	if len(prefix) == 0 {
+		return
+	}
+	g.currentGroup = append(g.currentGroup, prefix...)
+	g.tkCnt = prefixTokens
+	g.currentHeading = true
+	g.currentDeepest = prefixDeepest
+	g.lastSID = secID
+}
+
+// canMergeText checks group_chunker's section and token-cap rules.
+// A non-positive ChunkTokenCap disables the ceiling instead of falling back to a default.
+func (g *sectionGrouper) canMergeText(secID int) bool {
+	if len(g.currentGroup) == 0 || !g.currentGroup[0].isText() {
+		return false
+	}
+	if g.tkCnt < minGroupTokens {
+		return true
+	}
+	mergeCeilingOK := g.p.ChunkTokenCap <= 0 || g.tkCnt < g.p.ChunkTokenCap
+	return mergeCeilingOK && secID == g.lastSID
+}
+
+func (g *sectionGrouper) handleText(i int, rec lineRecord) {
+	text := trim(rec.text)
+	if text == "" {
+		return
+	}
+	secID := g.secIDs[i]
+	lvl := g.levelAt(i)
+	g.restoreAfterMedia(rec, secID, lvl)
+
+	tokenCount := tokenizer.NumTokensFromString(text)
+	isHeading := lvl > 0 && lvl < bodyLevel
+	if g.canMergeText(secID) {
+		g.currentGroup = append(g.currentGroup, rec)
+		g.tkCnt += tokenCount
+		if !isHeading {
+			g.currentHeading = false
+		} else if lvl > g.currentDeepest {
+			g.currentDeepest = lvl
+		}
+	} else {
+		g.emit(g.currentGroup)
+		g.currentGroup = []lineRecord{rec}
+		g.tkCnt = tokenCount
+		g.currentHeading = isHeading
+		g.currentDeepest = 0
+		if isHeading {
+			g.currentDeepest = lvl
+		}
+	}
+	if isHeading {
+		g.carriedRecs, g.carriedLevels = pushOpenHeading(g.carriedRecs, g.carriedLevels, rec, lvl)
+		if g.rootHeadingBound > len(g.carriedRecs)-1 {
+			g.rootHeadingBound = len(g.carriedRecs) - 1
+		}
+	}
+	g.lastSID = secID
 }
 
 // sameSheetMeta reports whether two records share the same spreadsheet sheet
@@ -417,48 +450,39 @@ func sameSheetMeta(a, b lineRecord) bool {
 // root_chunk_as_heading and trimming shallowest ancestors when the copied
 // prefix would meet or exceed tokenCap (so copied context never forces a
 // standalone heading-only chunk).
-func selectCarriedHeadings(entries []openHeadingEntry, lvl, tokenCap int, skipRoot bool, target lineRecord) ([]lineRecord, int, int) {
-	var eligible []openHeadingEntry
-	for _, e := range entries {
-		if e.level >= lvl {
+func selectCarriedHeadings(recs []lineRecord, levels []int, rootBound, lvl, tokenCap int, skipRoot bool, target lineRecord) ([]lineRecord, int, int) {
+	startIdx := 0
+	if skipRoot && rootBound > startIdx {
+		startIdx = rootBound
+	}
+	var out []lineRecord
+	var tokens []int
+	total := 0
+	deepest := 0
+	for i := startIdx; i < len(recs); i++ {
+		if levels[i] >= lvl {
 			break
 		}
-		if skipRoot && e.fromRoot {
+		if !sameSheetMeta(recs[i], target) {
 			continue
 		}
-		if !sameSheetMeta(e.rec, target) {
-			continue
+		tok := tokenizer.NumTokensFromString(trim(recs[i].text))
+		out = append(out, recs[i])
+		tokens = append(tokens, tok)
+		total += tok
+		if levels[i] > deepest {
+			deepest = levels[i]
 		}
-		eligible = append(eligible, e)
 	}
-	if len(eligible) == 0 {
+	trimStart := 0
+	for tokenCap > 0 && trimStart < len(out) && total >= tokenCap {
+		total -= tokens[trimStart]
+		trimStart++
+	}
+	if trimStart >= len(out) {
 		return nil, 0, 0
 	}
-	tokens := make([]int, len(eligible))
-	total := 0
-	for i, e := range eligible {
-		tokens[i] = tokenizer.NumTokensFromString(trim(e.rec.text))
-		total += tokens[i]
-	}
-	start := 0
-	if tokenCap > 0 {
-		for start < len(eligible) && total >= tokenCap {
-			total -= tokens[start]
-			start++
-		}
-	}
-	if start >= len(eligible) {
-		return nil, 0, 0
-	}
-	out := make([]lineRecord, 0, len(eligible)-start)
-	deepest := 0
-	for _, e := range eligible[start:] {
-		out = append(out, e.rec)
-		if e.level > deepest {
-			deepest = e.level
-		}
-	}
-	return out, total, deepest
+	return out[trimStart:], total, deepest
 }
 
 // hasFollowingSameSectionContinuation reports whether the first non-empty text
@@ -541,7 +565,6 @@ func buildChunksFromRecordGroups(groups [][]lineRecord, prefixes []string, p *ti
 		outPrefixes = make([]string, 0, len(groups))
 	}
 	seen := map[int]bool{}
-	firstChunkIsText := false
 	for i, g := range groups {
 		if len(g) == 0 {
 			continue
@@ -552,9 +575,6 @@ func buildChunksFromRecordGroups(groups [][]lineRecord, prefixes []string, p *ti
 		// taken verbatim — it emits records[0]["text"] unchanged instead of the
 		// group join, which would append a trailing newline.
 		first := g[0]
-		if len(chunks) == 0 {
-			firstChunkIsText = first.isText()
-		}
 		joined, figures := joinGroupText(g, seen)
 		chunkText := removeTag(joined)
 		if !first.isText() {
@@ -651,7 +671,7 @@ func buildChunksFromRecordGroups(groups [][]lineRecord, prefixes []string, p *ti
 			outPrefixes = append(outPrefixes, prefixes[i])
 		}
 	}
-	if p.RootChunkAsHeading && len(chunks) > 1 && firstChunkIsText {
+	if p.RootChunkAsHeading && len(chunks) > 1 {
 		rootText := toString(chunks[0]["text"])
 		for i := 1; i < len(chunks); i++ {
 			figures, _ := chunks[i][schema.ChunkFiguresKey].([]schema.ChunkFigure)
