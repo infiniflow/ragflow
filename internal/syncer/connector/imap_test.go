@@ -195,20 +195,41 @@ func TestIMAPValidate(t *testing.T) {
 	}
 }
 
-func runSingleDocIMAPBatch(t *testing.T, connector *IMAPConnector, req SyncRequest, wantSourceID string) SyncBatch {
+func fetchNextIMAPDoc(
+	t *testing.T,
+	connector *IMAPConnector,
+	start, end time.Time,
+	resume *SyncCheckpoint,
+	wantSourceID string,
+) (SyncBatch, imapCursor) {
 	t.Helper()
-	session, err := connector.OpenSync(context.Background(), req)
-	if err != nil {
-		t.Fatalf("OpenSync failed: %v", err)
+	ctx := t.Context()
+	req := SyncRequest{
+		WindowStart: &start,
+		WindowEnd:   end,
+		Resume:      resume,
 	}
-	batch, err := session.NextBatch(context.Background())
-	if err != nil {
-		t.Fatalf("NextBatch failed: %v", err)
+	session, openErr := connector.OpenSync(ctx, req)
+	if openErr != nil {
+		t.Fatalf("open IMAP sync: %v", openErr)
 	}
-	if len(batch.Documents) != 1 || batch.Documents[0].SourceID != wantSourceID {
-		t.Fatalf("batch documents = %v, want single %s", batch.Documents, wantSourceID)
+	defer func() {
+		if closeErr := session.Close(); closeErr != nil {
+			t.Fatalf("close IMAP sync: %v", closeErr)
+		}
+	}()
+	batch, nextErr := session.NextBatch(ctx)
+	if nextErr != nil {
+		t.Fatalf("read IMAP batch: %v", nextErr)
 	}
-	return batch
+	gotIDs := make([]string, 0, len(batch.Documents))
+	for _, doc := range batch.Documents {
+		gotIDs = append(gotIDs, doc.SourceID)
+	}
+	if len(gotIDs) != 1 || gotIDs[0] != wantSourceID {
+		t.Fatalf("IMAP batch source IDs = %v, want [%s]", gotIDs, wantSourceID)
+	}
+	return batch, decodeIMAPCursor(t, batch.Checkpoint)
 }
 
 func decodeIMAPCursor(t *testing.T, cp *SyncCheckpoint) imapCursor {
@@ -245,11 +266,7 @@ func TestIMAPSyncInitialBatchAndResume(t *testing.T) {
 	}
 	connector := newTestIMAPConnector(client, 1)
 
-	batch1 := runSingleDocIMAPBatch(t, connector, SyncRequest{
-		WindowStart: &start,
-		WindowEnd:   end,
-	}, "<msg1@example.com>")
-	cursor := decodeIMAPCursor(t, batch1.Checkpoint)
+	batch1, cursor := fetchNextIMAPDoc(t, connector, start, end, nil, "<msg1@example.com>")
 	if len(client.searchCalls) != 1 {
 		t.Fatalf("searchCalls = %d, want 1", len(client.searchCalls))
 	}
@@ -265,11 +282,7 @@ func TestIMAPSyncInitialBatchAndResume(t *testing.T) {
 	}
 
 	client.fetched = nil
-	runSingleDocIMAPBatch(t, connector, SyncRequest{
-		WindowStart: &start,
-		WindowEnd:   end,
-		Resume:      batch1.Checkpoint,
-	}, "<msg2@example.com>")
+	fetchNextIMAPDoc(t, connector, start, end, batch1.Checkpoint, "<msg2@example.com>")
 	assertSingleIMAPFetch(t, client.fetched, 2)
 }
 
@@ -290,11 +303,7 @@ func TestIMAPSyncResumeAtMailboxBoundary(t *testing.T) {
 	connector := newTestIMAPConnector(client, 1)
 	connector.mailboxes = []string{"INBOX", "Archive"}
 
-	batch1 := runSingleDocIMAPBatch(t, connector, SyncRequest{
-		WindowStart: &start,
-		WindowEnd:   end,
-	}, "<msg1@example.com>")
-	cursor := decodeIMAPCursor(t, batch1.Checkpoint)
+	batch1, cursor := fetchNextIMAPDoc(t, connector, start, end, nil, "<msg1@example.com>")
 	if cursor.CurrentMailbox != nil {
 		t.Fatalf("cursor.CurrentMailbox = %+v, want nil when current mailbox has no remaining emails", cursor.CurrentMailbox)
 	}
@@ -309,14 +318,9 @@ func TestIMAPSyncResumeAtMailboxBoundary(t *testing.T) {
 	}
 	resumedConnector := newTestIMAPConnector(resumedClient, 1)
 	resumedConnector.mailboxes = []string{"INBOX", "Archive"}
-	batch2 := runSingleDocIMAPBatch(t, resumedConnector, SyncRequest{
-		WindowStart: &start,
-		WindowEnd:   end,
-		Resume:      batch1.Checkpoint,
-	}, "<msg2@example.com>")
+	_, finalCursor := fetchNextIMAPDoc(t, resumedConnector, start, end, batch1.Checkpoint, "<msg2@example.com>")
 	assertSingleIMAPFetch(t, resumedClient.fetched, 2)
 
-	finalCursor := decodeIMAPCursor(t, batch2.Checkpoint)
 	if finalCursor.HasMore || finalCursor.CurrentMailbox != nil {
 		t.Fatalf("final cursor = %+v, want HasMore=false CurrentMailbox=nil", finalCursor)
 	}
