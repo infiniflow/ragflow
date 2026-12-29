@@ -281,6 +281,32 @@ func TestBuildQueryStringQuery(t *testing.T) {
 	}
 }
 
+func TestBuildQueryStringQueryKeepCase(t *testing.T) {
+	// Default: the query_string lowercase fold applies — letters fold while
+	// query-string operators and non-letter characters (wildcards, quotes)
+	// pass through unchanged.
+	folded := esoscommon.BuildQueryStringQuery(&types.MatchTextExpr{MatchingText: "*AURORA* AND nebula"}, false, false)
+	qs, _ := folded["query_string"].(map[string]interface{})
+	if qs == nil {
+		t.Fatalf("expected query_string clause, got %v", folded)
+	}
+	if q, _ := qs["query"].(string); q != "*aurora* AND nebula" {
+		t.Errorf("default fold: expected %q, got %q", "*aurora* AND nebula", q)
+	}
+
+	// KeepCase=true skips the fold — wildcard patterns like *AURORA* reach
+	// the engine with their original case so case-sensitive keyword matches
+	// keep working.
+	kept := esoscommon.BuildQueryStringQuery(&types.MatchTextExpr{MatchingText: "*AURORA* AND nebula", KeepCase: true}, false, false)
+	qs, _ = kept["query_string"].(map[string]interface{})
+	if qs == nil {
+		t.Fatalf("expected query_string clause, got %v", kept)
+	}
+	if q, _ := qs["query"].(string); q != "*AURORA* AND nebula" {
+		t.Errorf("KeepCase=true must preserve the original casing, got %q", q)
+	}
+}
+
 func TestParseOrderByExpr(t *testing.T) {
 	q := esoscommon.ParseOrderByExpr(&types.OrderByExpr{Fields: []types.OrderByField{{Field: "a", Type: types.SortAsc}}})
 	if q == nil {
