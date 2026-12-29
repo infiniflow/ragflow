@@ -582,11 +582,8 @@ func decodeToUTF8(data []byte, hint, language string) ([]byte, string) {
 	// 3. XML declaration check (e.g. <?xml version="1.0" encoding="GB2312"?> in EPUB XHTML).
 	// Evaluated before the UTF-8 fast-path so that 7-bit ASCII-compatible escape encodings
 	// like HZ-GB-2312 declared in XML are decoded rather than treated as valid ASCII UTF-8.
-	xmlEnc := declaredXMLEncoding(data)
-	if xmlEnc != "" && canonicalCharsetLabel(xmlEnc) != "utf8" && isRecognizedCharset(xmlEnc) {
-		if decoded, err := decodeWithCharset(data, xmlEnc); err == nil {
-			return []byte(decoded), canonicalCharsetLabel(xmlEnc)
-		}
+	if decoded, label, ok := decodeExplicitHint(data, declaredXMLEncoding(data)); ok {
+		return decoded, label
 	}
 
 	// 3b. HTML meta charset for 7-bit escape encodings (ISO-2022-JP, HZ-GB-2312).
@@ -615,27 +612,26 @@ func decodeToUTF8(data []byte, hint, language string) ([]byte, string) {
 		}
 	}
 
-	// 6. Dataset language, unless the detector is confident in another CJK encoding.
+	return decodeLegacyCharset(data, language)
+}
+
+func decodeLegacyCharset(data []byte, language string) ([]byte, string) {
 	detected := detectCharsets(data)
-	if preferred := charsetForLanguage(language); preferred != "" && !overridesLanguageCharset(detected, preferred) {
+	preferred := charsetForLanguage(language)
+	if preferred != "" && !overridesLanguageCharset(detected, preferred) {
 		if decoded, err := decodeWithCharset(data, preferred); err == nil {
 			return []byte(decoded), preferred
 		}
 	}
 
-	// 7. Statistical detection with chardet (confidence >= 90)
 	if label := detectedCharset(detected); label != "" {
 		if decoded, err := decodeWithCharset(data, label); err == nil {
 			return []byte(decoded), label
 		}
 	}
 
-	// 8. Fallback chain: gb18030 -> big5 -> shift_jis -> euc-kr -> iso-8859-1
 	if decoded, label, ok := decodeFirstCharsetMatch(data, fallbackCharsetLabels); ok {
 		return []byte(decoded), label
 	}
-
-	// Defensive fallback: unreachable for non-empty input as terminal ISO-8859-1
-	// accepts every byte sequence without producing replacement runes.
 	return data, ""
 }
