@@ -17,8 +17,10 @@
 package component
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/cloudwego/eino/schema"
 
@@ -61,7 +63,8 @@ func (m *roundLimitedChatModel) fitAnySearchInput(input []*schema.Message) ([]*s
 			}
 		}
 	}
-	var candidates []int
+	type candidate struct{ index, tokens int }
+	var candidates []candidate
 	for i, msg := range input {
 		if msg == nil || msg.Role != schema.Tool {
 			continue
@@ -71,14 +74,14 @@ func (m *roundLimitedChatModel) fitAnySearchInput(input []*schema.Message) ([]*s
 			name = names[msg.ToolCallID]
 		}
 		if name == "anysearch_search" || name == "anysearch_discover" || name == "anysearch_extract" {
-			candidates = append(candidates, i)
+			candidates = append(candidates, candidate{index: i})
 		}
 	}
 	if len(candidates) == 0 {
 		return input, nil
 	}
 	budget := int(float64(m.contextLength)*0.97) - m.outputTokens - m.toolSchemaTokens
-	fits := func(messages []*schema.Message) bool {
+	requestTokens := func(messages []*schema.Message) (int, error) {
 		// Estimate text as in chat.FitMessages; image tokens depend on the
 		// provider and image dimensions, not the length of their data URI.
 		textOnly := make([]*schema.Message, len(messages))
@@ -96,26 +99,41 @@ func (m *roundLimitedChatModel) fitAnySearchInput(input []*schema.Message) ([]*s
 			textOnly[i] = &copied
 		}
 		encoded, err := json.Marshal(textOnly)
-		return err == nil && tokenizer.NumTokensFromString(string(encoded)) <= budget
+		if err != nil {
+			return 0, err
+		}
+		return tokenizer.NumTokensFromString(string(encoded)), nil
 	}
-	if fits(input) {
+	used, err := requestTokens(input)
+	if err != nil {
+		return nil, err
+	}
+	if used <= budget {
 		return input, nil
 	}
+	// Rank the serialized observations in the same unit as the model's budget.
+	for i, c := range candidates {
+		encoded, _ := json.Marshal(input[c.index].Content) // a string always marshals
+		candidates[i].tokens = tokenizer.NumTokensFromString(string(encoded))
+	}
+	slices.SortStableFunc(candidates, func(a, b candidate) int { return cmp.Compare(b.tokens, a.tokens) })
 	fitted := append([]*schema.Message(nil), input...)
-	for len(candidates) > 0 {
-		largest := 0
-		for i := range candidates {
-			if len(fitted[candidates[i]].Content) > len(fitted[candidates[largest]].Content) {
-				largest = i
-			}
-		}
-		index := candidates[largest]
-		candidates = append(candidates[:largest], candidates[largest+1:]...)
+	for _, c := range candidates {
+		index := c.index
 		copied := *fitted[index]
 		copied.Content = `{"_ERROR":"AnySearch output omitted because the selected model has insufficient remaining context. Request fewer results or split the batch."}`
 		fitted[index] = &copied
-		if fits(fitted) {
+		remaining, err := requestTokens(fitted)
+		if err != nil {
+			return nil, err
+		}
+		if remaining <= budget {
 			return fitted, nil
+		}
+		if remaining < used {
+			used = remaining
+		} else {
+			fitted[index] = input[index]
 		}
 	}
 	return nil, fmt.Errorf("agent: messages and tool definitions exceed the selected model context after omitting AnySearch output; shorten the conversation or select a larger context window")
