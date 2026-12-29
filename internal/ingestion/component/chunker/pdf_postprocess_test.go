@@ -153,12 +153,16 @@ func TestGeneralChunkerUploadsPDFFiguresWithVisionDisabled(t *testing.T) {
 			}
 			id, _ := images[0]["id"].(string)
 			gotBytes := uploaded[id]
-			if tc.wantPNG {
-				if !bytes.HasPrefix(gotBytes, []byte("\x89PNG")) {
-					t.Fatalf("uploaded %s: want PNG bytes, got %d bytes", tc.name, len(gotBytes))
+			wantBytes := tc.data
+			if tc.wantPNG || ref.MIME == "image/png" {
+				// The sink can rasterize a figure before the chunker reads it.
+				wantBytes = cache.entries[ref.SHA256]
+				if !bytes.HasPrefix(wantBytes, []byte("\x89PNG")) {
+					t.Fatalf("cached %s: want PNG bytes, got %d bytes", tc.name, len(wantBytes))
 				}
-			} else if !bytes.Equal(gotBytes, tc.data) {
-				t.Fatalf("uploaded %s: got %d bytes, want %d", tc.name, len(gotBytes), len(tc.data))
+			}
+			if !bytes.Equal(gotBytes, wantBytes) {
+				t.Fatalf("uploaded %s: got %d bytes, want %d", tc.name, len(gotBytes), len(wantBytes))
 			}
 		})
 	}
