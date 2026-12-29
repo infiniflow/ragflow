@@ -16,6 +16,7 @@
 
 import type { DSLComponents } from '@/interfaces/database/agent';
 import { ParseType } from '@/constants/knowledge';
+import { showPermissionField } from '@/ee/constants/feature-flags';
 import {
   useFetchDatasetPipelineConfiguration,
   useUpdateKnowledge,
@@ -111,6 +112,9 @@ export const useSaveDatasetSetting = (components?: DSLComponents) => {
       parserConfigDefaults?: Record<string, any>,
     ) => {
       const payload: Record<string, any> = { ...values };
+      if (!showPermissionField) {
+        delete payload.permission;
+      }
 
       // Apply forward transforms to parser_config if in pipeline mode. Each node
       // (e.g. Extractor:AutoExtractDefault) already carries its own modular
