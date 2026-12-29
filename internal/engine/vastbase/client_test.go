@@ -189,12 +189,7 @@ func TestGetTypeAndSupportsPageRank(t *testing.T) {
 // TestAdjustChunkPagerankSQL pins the clamped pagerank UPDATE and the
 // rejection of invalid table names.
 func TestAdjustChunkPagerankSQL(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	engine := newEngineWithDB(config.VastbaseConfig{DBCompatibility: compatPG}, db)
+	engine, mock := newMockVastbaseEngine(t)
 
 	mock.ExpectExec(regexp.QuoteMeta(
 		`UPDATE "t1" SET pagerank_fea = GREATEST($1, LEAST($2, COALESCE(pagerank_fea, 0) + $3)) WHERE id = $4 AND kb_id = $5`)).
@@ -232,4 +227,14 @@ func TestQuoteIdentEscapesDoubleQuotes(t *testing.T) {
 	if got := quoteIdent(`we"ird`); got != `"we""ird"` {
 		t.Fatalf("quoteIdent = %q", got)
 	}
+}
+
+func newMockVastbaseEngine(t *testing.T) (*Engine, sqlmock.Sqlmock) {
+	t.Helper()
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return newEngineWithDB(config.VastbaseConfig{DBCompatibility: compatPG}, db), mock
 }

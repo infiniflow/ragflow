@@ -67,6 +67,25 @@ func (s *sqlArgs) embedFilter(filterSQL string, filterArgs []interface{}) string
 	return shifted
 }
 
+func defaultChunkFields(req *types.SearchRequest, columns map[string]columnMeta) []string {
+	fields := []string{"doc_id", "docnm_kwd", "kb_id", "content_with_weight", "doc_type_kwd", "img_id", "position_int"}
+	if !req.IncludeUnavailable {
+		return fields
+	}
+	parentID, _ := req.Filter["id"].(string)
+	docID, _ := req.Filter["doc_id"].(string)
+	if parentID != "" && docID != "" {
+		fields = append(fields, "extra", "available_int", "chunk_order_int")
+	}
+	// Parent promotion also needs the stored embedding for the dataset's model.
+	for column := range columns {
+		if vectorColumnPattern.MatchString(column) {
+			fields = append(fields, column)
+		}
+	}
+	return fields
+}
+
 // Search dispatches filter, BM25, cosine and hybrid searches over the requested tables.
 func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
 	if req == nil || len(req.IndexNames) == 0 {
@@ -125,21 +144,7 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 		if len(fields) == 0 {
 			switch {
 			case kind == "chunk" && !scored:
-				// Parent promotion reads unavailable rows and needs the stored
-				// embedding, whose column depends on the dataset's model.
-				fields = []string{"doc_id", "docnm_kwd", "kb_id", "content_with_weight", "doc_type_kwd", "img_id", "position_int"}
-				if req.IncludeUnavailable {
-					parentID, _ := req.Filter["id"].(string)
-					docID, _ := req.Filter["doc_id"].(string)
-					if parentID != "" && docID != "" {
-						fields = append(fields, "extra", "available_int", "chunk_order_int")
-					}
-					for column := range columns {
-						if vectorColumnPattern.MatchString(column) {
-							fields = append(fields, column)
-						}
-					}
-				}
+				fields = defaultChunkFields(req, columns)
 			case kind == "skill":
 				fields = []string{"*"}
 			}

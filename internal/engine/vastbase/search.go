@@ -69,6 +69,19 @@ func (s *sqlArgs) embedFilter(filterSQL string, filterArgs []interface{}) string
 	return shifted
 }
 
+func defaultSearchFields(req *types.SearchRequest, kind string, scored bool) []string {
+	if len(req.SelectFields) != 0 || kind != "chunk" || scored || !req.IncludeUnavailable {
+		return req.SelectFields
+	}
+	parentID, _ := req.Filter["id"].(string)
+	docID, _ := req.Filter["doc_id"].(string)
+	if parentID == "" || docID == "" {
+		return req.SelectFields
+	}
+	// Promote the matched child to the stored passage and its inline images.
+	return []string{"doc_id", "docnm_kwd", "kb_id", "content_with_weight", "doc_type_kwd", "img_id", "position_int", "extra", "available_int", "chunk_order_int"}
+}
+
 // Search executes filter, full-text, vector, or hybrid search. Chunk and skill
 // tables pick the full-text dialect by compatibility mode: B mode uses the
 // ParadeDB-style bm25 operator @~@ with one scan per column (UNION ALL, never
@@ -127,15 +140,7 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 			continue
 		}
 		kind := tableKind(tableName, req.KbIDs...)
-		fields := req.SelectFields
-		if len(fields) == 0 && kind == "chunk" && !scored && req.IncludeUnavailable {
-			parentID, _ := req.Filter["id"].(string)
-			docID, _ := req.Filter["doc_id"].(string)
-			if parentID != "" && docID != "" {
-				// Promote the matched child to the stored passage and its inline images.
-				fields = []string{"doc_id", "docnm_kwd", "kb_id", "content_with_weight", "doc_type_kwd", "img_id", "position_int", "extra", "available_int", "chunk_order_int"}
-			}
-		}
+		fields := defaultSearchFields(req, kind, scored)
 		output := buildSearchOutput(fields, kind, columns, scored, hiddenSortFields)
 		if len(output) == 0 {
 			continue
