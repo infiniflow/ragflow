@@ -57,6 +57,7 @@ export const OperatorIconMap = {
   [Operator.Begin]: 'house-plus',
   [Operator.Categorize]: 'a-QuestionClassification',
   [Operator.Message]: 'reply',
+  [Operator.MemoryMessage]: 'reply',
   [Operator.Iteration]: 'loop',
   [Operator.Switch]: 'condition',
   [Operator.Code]: 'code-set',

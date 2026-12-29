@@ -1350,7 +1350,7 @@ export const NodeMap = {
   // The memory pipeline's message node: Begin feeds it the conversation of the
   // memory task, and it cuts that conversation into the windows the compiler
   // batches over. It is not a begin node — Begin is.
-  [Operator.MemoryMessage]: 'messageNode',
+  [Operator.MemoryMessage]: 'memoryMessageNode',
   [Operator.DataOperations]: 'dataOperationsNode',
   [Operator.ListOperations]: 'listOperationsNode',
   [Operator.VariableAssigner]: 'variableAssignerNode',
