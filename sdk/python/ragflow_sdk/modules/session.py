@@ -16,6 +16,7 @@
 
 import json
 import logging
+from contextlib import closing
 
 from .base import Base
 
@@ -78,6 +79,12 @@ class Session(Base):
             Additional fields forwarded verbatim to the completion endpoint
             (e.g. ``session_id``, ``files``, ``user_id``, ``custom_header``).
             See the HTTP API reference for the full list.
+
+        Raises
+        ------
+        requests.HTTPError
+            When iterating a streaming answer, if the HTTP response has a
+            4xx or 5xx status. Close the iterator if you stop reading early.
         """
         if inputs is not None:
             kwargs["inputs"] = inputs
@@ -104,6 +111,19 @@ class Session(Base):
             raise Exception(f"Unknown session type: {self.__session_type}")  # noqa: TRY002
 
         if stream:
+            yield from self._iter_stream(res)
+        else:
+            try:
+                json_data = res.json()
+            except ValueError:
+                raise Exception(f"Invalid response {res}")  # noqa: TRY002
+            if json_data.get("code", 0) != 0:
+                raise Exception(json_data.get("message", "Unknown API error"))  # noqa: TRY002
+            yield self._structure_answer(json_data["data"])
+
+    def _iter_stream(self, res):
+        with closing(res):
+            res.raise_for_status()
             # SSE is UTF-8 by spec (HTML5 §9.2.1), but requests decodes with the
             # response encoding, which falls back to ISO-8859-1 when the
             # Content-Type omits a charset parameter. Decode the raw bytes here
@@ -156,14 +176,6 @@ class Session(Base):
                     yield message
                 else:
                     yield self._structure_answer(json_data["data"])
-        else:
-            try:
-                json_data = res.json()
-            except ValueError:
-                raise Exception(f"Invalid response {res}")  # noqa: TRY002
-            if json_data.get("code", 0) != 0:
-                raise Exception(json_data.get("message", "Unknown API error"))  # noqa: TRY002
-            yield self._structure_answer(json_data["data"])
 
     def _structure_answer(self, json_data):
         """Construct a Message object from streaming or non-streaming response payloads."""

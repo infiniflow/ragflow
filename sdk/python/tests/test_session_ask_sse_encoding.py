@@ -15,9 +15,11 @@ SSE bytes as UTF-8 even when the response Content-Type omits a charset.
 from __future__ import annotations
 
 import json
+from io import BytesIO
 from types import SimpleNamespace
 
 import pytest
+import requests
 
 _UNICODE_ANSWER = "你好, café! 🚀"
 
@@ -25,10 +27,10 @@ _UNICODE_ANSWER = "你好, café! 🚀"
 def _build_response(body: bytes, content_type: str):
     """Build a minimal ``requests.Response``-shaped object for stubbing."""
 
-    response = SimpleNamespace()
+    response = requests.Response()
     response.status_code = 200
     response.headers = {"Content-Type": content_type}
-    response.content = body
+    response.raw = BytesIO(body)
     response.encoding = None
 
     def _iter_lines(chunk_size=1, decode_unicode=False, delimiter=None):
@@ -190,7 +192,6 @@ def test_agent_stream_keeps_event_intact_when_answer_contains_u0085():
     import threading
     from http.server import BaseHTTPRequestHandler, HTTPServer
 
-    import requests
     from ragflow_sdk.modules.session import Session
 
     answer = "first\u0085second"
