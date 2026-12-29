@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package connector
@@ -73,7 +73,7 @@ type JiraConnector struct {
 	download              func(ctx context.Context, rawURL string) ([]byte, error)
 }
 
-// NewJiraConnector creates a Jira connector from Python-compatible config.
+// NewJiraConnector creates a Jira connector from connector config.
 func NewJiraConnector(config map[string]any) (*JiraConnector, error) {
 	credentials := configAnyMap(config["credentials"])
 	baseURL := strings.TrimRight(strings.TrimSpace(stringConfig(config["base_url"])), "/")
@@ -938,30 +938,40 @@ func jiraBodyText(value any) string {
 	case string:
 		return strings.TrimSpace(typed)
 	case map[string]any:
-		var parts []string
-		jiraWalkADF(typed, &parts)
-		return strings.TrimSpace(strings.Join(parts, "\n"))
+		var body strings.Builder
+		jiraWalkADF(typed, &body)
+		return strings.TrimSpace(body.String())
 	default:
 		return strings.TrimSpace(fmt.Sprint(value))
 	}
 }
 
-func jiraWalkADF(value any, parts *[]string) {
+func jiraWalkADF(value any, body *strings.Builder) {
 	switch typed := value.(type) {
 	case map[string]any:
-		if typed["type"] == "text" {
-			if text := stringConfig(typed["text"]); text != "" {
-				*parts = append(*parts, text)
-			}
+		kind, _ := typed["type"].(string)
+		switch kind {
+		case "text":
+			text, _ := typed["text"].(string)
+			body.WriteString(text)
+			return
+		case "hardBreak":
+			body.WriteByte('\n')
+			return
 		}
 		if children, ok := typed["content"].([]any); ok {
-			for _, child := range children {
-				jiraWalkADF(child, parts)
+			jiraWalkADF(children, body)
+			// Child-bearing ADF blocks need a boundary; their text runs do not.
+			if body.Len() > 0 && !strings.HasSuffix(body.String(), "\n") {
+				body.WriteByte('\n')
 			}
+		} else if kind != "" && body.Len() > 0 && !strings.HasSuffix(body.String(), " ") && !strings.HasSuffix(body.String(), "\n") {
+			// Unsupported inline atoms must not join the surrounding words.
+			body.WriteByte(' ')
 		}
 	case []any:
 		for _, child := range typed {
-			jiraWalkADF(child, parts)
+			jiraWalkADF(child, body)
 		}
 	}
 }

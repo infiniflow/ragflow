@@ -15,67 +15,25 @@
  */
 
 import { render, screen } from '@testing-library/react';
-import { createRef } from 'react';
+
 import { SettingsFormLayout } from './settings-form-layout';
 
 describe('SettingsFormLayout', () => {
-  it('separates the fixed header and actions from the scrollable content', () => {
-    const scrollContainerRef = createRef<HTMLDivElement>();
+  it('keeps the reading column for settings forms by default', () => {
+    render(<SettingsFormLayout>body</SettingsFormLayout>);
 
-    render(
-      <form data-testid="settings-form">
-        <SettingsFormLayout
-          data-testid="settings-layout"
-          aria-label="Settings"
-          className="custom-layout"
-          header={<div>Settings title</div>}
-          actions={<button type="submit">Save</button>}
-          scrollContainerRef={scrollContainerRef}
-        >
-          <div data-testid="settings-content">Form fields</div>
-        </SettingsFormLayout>
-      </form>,
-    );
-
-    const layout = screen.getByTestId('settings-layout');
-    const header = screen.getByText('Settings title');
-    const content = screen.getByTestId('settings-content');
-    const scrollContainer = content.parentElement;
-    const saveButton = screen.getByRole('button', { name: 'Save' });
-    const footer = saveButton.closest('footer');
-
-    expect(layout).toHaveClass(
-      'mx-auto',
-      'w-full',
-      'max-w-5xl',
-      'custom-layout',
-    );
-    expect(layout).toHaveAttribute('aria-label', 'Settings');
-    expect(header.parentElement).toHaveClass('shrink-0', 'px-5');
-    expect(scrollContainer).toHaveClass(
-      'min-h-0',
-      'flex-1',
-      'flex-col',
-      'overflow-y-auto',
-      'scrollbar-auto',
-    );
-    expect(scrollContainerRef.current).toBe(scrollContainer);
-    expect(scrollContainer).not.toContainElement(header);
-    expect(footer).toHaveClass('shrink-0', 'p-5');
-    expect(scrollContainer).not.toContainElement(saveButton);
-    expect(screen.getByTestId('settings-form')).toContainElement(footer);
+    expect(screen.getByText('body')).toHaveClass('max-w-[780px]');
   });
 
-  it('omits the optional header and footer', () => {
-    const { container } = render(
-      <SettingsFormLayout>
-        <div>Form fields</div>
+  it('lets a canvas drop the reading column and take the full width', () => {
+    render(
+      <SettingsFormLayout contentClassName="max-w-none">
+        body
       </SettingsFormLayout>,
     );
 
-    expect(container.querySelector('footer')).not.toBeInTheDocument();
-    expect(screen.getByText('Form fields').parentElement).toHaveClass(
-      'overflow-y-auto',
-    );
+    const column = screen.getByText('body');
+    expect(column).toHaveClass('max-w-none');
+    expect(column).not.toHaveClass('max-w-[780px]');
   });
 });

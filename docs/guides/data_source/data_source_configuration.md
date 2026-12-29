@@ -92,7 +92,15 @@ The SharePoint data source is used to synchronize SharePoint site document libra
 - **Tenant ID**: Fill in the Microsoft Entra ID tenant ID.
 - **Client ID**: Fill in the client ID from the app registration.
 - **Client secret**: Fill in the client secret from the app registration.
+- **Folder paths (optional)**: Start each path with the document library name or its URL alias (for example, `/Shared Documents/ProjectA`). Leave empty to synchronize the entire site.
+- **Include subfolders**: Choose whether to recursively synchronize files inside nested subfolders when folder paths are configured (enabled by default).
 - **Sync deleted files**: After this is enabled, content deleted from the external system is removed from the Dataset index.
+
+Changing the site, selected folders, or recursion can trigger a full scan. With **Sync deleted files** enabled, the next prune after a successful sync of the new selection removes previously indexed documents outside it from the Dataset. SharePoint files remain unchanged.
+
+Before upgrading, stop all workers and writers and take a verified backup of the metadata database and associated storage. Run migration 000030 and verify every worker runs the upgraded build before enabling folder selection. Older workers can import files from the entire site. Folder selection does not restrict the app's SharePoint permissions.
+
+For rollback, pause scoped connectors and drain active tasks. Prefer a replacement build that supports the current database version and folder selection. An older binary rejects database version 000030. To return to the previous release, stop writers and restore a consistent pre-upgrade backup, accounting for changes since that backup. Verify the restored database version and keep scoped connectors disabled. Do not bypass the version check. If an older worker ran, audit the Dataset and remove any unintended imports before restoring access.
 
 ![SharePoint](https://raw.githubusercontent.com/infiniflow/ragflow-docs/2ee87008723d56cb6ebf0e9c92f6ef2ad1a45254/images/SharePoint.jpg)
 
@@ -167,6 +175,8 @@ The S3 data source is used to synchronize files in an object storage bucket to a
 - **Addressing style**: Select virtual-hosted style or path style in S3-compatible mode.
 - **Endpoint URL**: Fill in the endpoint address in S3-compatible mode.
 - **Sync deleted files**: After this is enabled, content deleted from the external system is removed from the Dataset index.
+
+For S3-compatible storage, the endpoint must use HTTPS. By default, its hostname must resolve only to public IP addresses. To allow a private HTTPS endpoint, set `ALLOW_ANY_HOST=true` in the RAGFlow backend environment and restart the backend. Note that this is a deployment-wide setting rather than an S3-specific option, so only enable it in trusted environments. Plain HTTP is rejected in both configurations.
 
 ![S3 connector configuration](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/data_source_s3_configuration.jpg)
 

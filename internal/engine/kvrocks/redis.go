@@ -167,29 +167,10 @@ func Init(ctx context.Context) error {
 			return
 		}
 
-		client := redis.NewClient(&redis.Options{
-			Addr:     fmt.Sprintf("%s:%d", kvrocksConfig.Host, kvrocksConfig.Port),
-			Password: kvrocksConfig.Password,
-			DB:       kvrocksConfig.DB,
-		})
-
-		// Test connection
-		redisCtx, cancel := context.WithTimeout(ctx, server.DefaultConnectTimeout)
-		defer cancel()
-
-		if err := client.Ping(redisCtx).Err(); err != nil {
-			initErr = fmt.Errorf("failed to connect to Kvrocks: %w", err)
+		globalClient, initErr = Dial(ctx, kvrocksConfig)
+		if initErr != nil {
 			return
 		}
-
-		globalClient = &Client{
-			client:           client,
-			config:           kvrocksConfig,
-			luaDeleteIfEqual: redis.NewScript(luaDeleteIfEqualScript),
-			luaTokenBucket:   redis.NewScript(luaTokenBucketScript),
-			luaMediaPut:      redis.NewScript(luaMediaPutScript),
-		}
-
 		common.Info("Kvrocks client initialized",
 			zap.String("host", kvrocksConfig.Host),
 			zap.Int("port", kvrocksConfig.Port),
@@ -197,6 +178,18 @@ func Init(ctx context.Context) error {
 		)
 	})
 	return initErr
+}
+
+// Dial opens a client with its own connection pool.
+func Dial(ctx context.Context, cfg config.KvrocksConfig) (*Client, error) {
+	client := redis.NewClient(&redis.Options{Addr: fmt.Sprintf("%s:%d", cfg.Host, cfg.Port), Password: cfg.Password, DB: cfg.DB})
+	check, cancel := context.WithTimeout(ctx, server.DefaultConnectTimeout)
+	defer cancel()
+	if err := client.Ping(check).Err(); err != nil {
+		client.Close()
+		return nil, fmt.Errorf("failed to connect to Kvrocks: %w", err)
+	}
+	return &Client{client: client, config: cfg, luaDeleteIfEqual: redis.NewScript(luaDeleteIfEqualScript), luaTokenBucket: redis.NewScript(luaTokenBucketScript), luaMediaPut: redis.NewScript(luaMediaPutScript)}, nil
 }
 
 // Get gets global Redis client instance
@@ -494,6 +487,26 @@ func (r *Client) SetNX(ctx context.Context, key string, value string, exp time.D
 		return false, fmt.Errorf("set key %q if absent: %w", key, err)
 	}
 	return result == "OK", nil
+}
+
+var renewOwnedKey = redis.NewScript(`
+if redis.call('get',KEYS[1]) ~= ARGV[1] then return 0 end
+return redis.call('pexpire',KEYS[1],ARGV[2])`)
+
+// UpdateLease changes the TTL only if the entire lease value still matches.
+// A zero TTL releases the lease.
+func (r *Client) UpdateLease(ctx context.Context, key, value string, ttl time.Duration) (bool, error) {
+	if r == nil || r.client == nil {
+		return false, errors.New("kvrocks client is not initialized")
+	}
+	if ttl == 0 {
+		return r.DeleteIfEqual(ctx, key, value)
+	}
+	if ttl < time.Millisecond {
+		return false, errors.New("invalid lease duration")
+	}
+	n, err := renewOwnedKey.Run(ctx, r.client, []string{key}, value, ttl.Milliseconds()).Int()
+	return n == 1, err
 }
 
 // SAdd adds member to set

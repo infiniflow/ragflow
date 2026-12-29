@@ -154,7 +154,7 @@ func (m *MistralModel) OCRFile(ctx context.Context, modelName *string, content [
 		defer cleanup()
 		document = map[string]any{"type": "document_url", "document_url": signedURL}
 	default:
-		mimeType := mistralOCRMimeType(content)
+		mimeType := ocrMIMEType(content)
 		dataURL := fmt.Sprintf("data:%s;base64,%s", mimeType, base64.StdEncoding.EncodeToString(content))
 		if strings.HasPrefix(mimeType, "image/") {
 			document = map[string]any{"type": "image_url", "image_url": dataURL}
@@ -190,10 +190,10 @@ func (m *MistralModel) OCRFile(ctx context.Context, modelName *string, content [
 	return result.fileResponse()
 }
 
-// mistralOCRCredentials returns apiConfig with the bare Mistral key. Instances
-// created by Python's "Mistral OCR" factory store a JSON api_key:
+// mistralOCRCredentials returns apiConfig with the bare Mistral key. Legacy
+// "Mistral OCR" instances store a JSON api_key:
 // {"MISTRAL_OCR_API_KEY", "MISTRAL_OCR_BASE_URL", ...} when provisioned from
-// the environment, or {"api_key", "mistral_ocr_base_url", ...} from its form.
+// the environment, or {"api_key", "mistral_ocr_base_url", ...} from the UI form.
 // The key is read from it, and its base URL is used when the instance has none.
 func mistralOCRCredentials(apiConfig *APIConfig) *APIConfig {
 	if apiConfig == nil || apiConfig.ApiKey == nil {
@@ -213,28 +213,6 @@ func mistralOCRCredentials(apiConfig *APIConfig) *APIConfig {
 		}
 	}
 	return &resolved
-}
-
-// mistralOCRPDFHeaderWindow is how far into the file a PDF header may start;
-// PDF readers accept leading bytes before %PDF- within the first kilobyte.
-const mistralOCRPDFHeaderWindow = 1024
-
-// mistralOCRMimeType returns the bare media type of content for the OCR data
-// URL. Image signatures are trusted first; otherwise PDFs are recognised even
-// when bytes precede the header, which content sniffing alone reports as
-// text/plain.
-func mistralOCRMimeType(content []byte) string {
-	mediaType, _, err := mime.ParseMediaType(http.DetectContentType(content))
-	if err == nil && strings.HasPrefix(mediaType, "image/") {
-		return mediaType
-	}
-	if bytes.Contains(content[:min(len(content), mistralOCRPDFHeaderWindow)], []byte("%PDF-")) {
-		return "application/pdf"
-	}
-	if err != nil {
-		return "application/octet-stream"
-	}
-	return mediaType
 }
 
 // mistralOCRImageExtensions are common image formats, sent to /v1/ocr as
@@ -284,7 +262,7 @@ func (m *MistralModel) mistralOCRUpload(ctx context.Context, baseURL string, aut
 	filesURL := joinURL(baseURL, m.baseModel.URLSuffix.Files)
 
 	filename := "document"
-	if extensions, _ := mime.ExtensionsByType(mistralOCRMimeType(content)); len(extensions) > 0 {
+	if extensions, _ := mime.ExtensionsByType(ocrMIMEType(content)); len(extensions) > 0 {
 		filename += extensions[0]
 	}
 	var form bytes.Buffer
@@ -441,4 +419,11 @@ func (p mistralOCRPage) resolvedMarkdown(tables map[string]string) string {
 		return link
 	})
 	return strings.TrimSpace(mistralOCRBlankLines.ReplaceAllString(md, "\n\n"))
+}
+
+// ResolveImageOCREndpoint implements ImageOCREndpointResolver: a credential
+// endpoint wins; a bare key falls back to the catalog URL map.
+func (m *MistralModel) ResolveImageOCREndpoint(apiConfig *APIConfig) (string, error) {
+	resolved := mistralOCRCredentials(apiConfig)
+	return m.baseModel.GetBaseURL(resolved)
 }

@@ -6,8 +6,10 @@
   "type": "module",
   "scripts": {
     "build": "vite build --mode production",
+    "build:desktop": "vite build --mode desktop --outDir dist-desktop",
     "build-storybook": "storybook build",
     "dev": "vite --host",
+    "dev:desktop": "vite --host --mode desktop",
     "format": "oxfmt src",
     "format:check": "oxfmt --check src",
     "lint": "oxlint src",
@@ -194,7 +196,7 @@
     "terser-webpack-plugin": "^5.6.1",
     "ts-node": "^10.9.2",
     "typescript": "^5.9.3",
-    "vite": "^7.3.7",
+    "vite": "^7.3.8",
     "vite-plugin-html": "^3.2.2",
     "vite-plugin-static-copy": "^3.1.4",
     "vite-svg-loader": "^5.1.0"

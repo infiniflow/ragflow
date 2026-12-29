@@ -40,6 +40,7 @@ type ConversationMessage struct {
 	ConversationID string `gorm:"column:conversation_id;primaryKey;size:32;index:,composite:message_lookup,priority:1" json:"conversation_id"`
 	Position       int    `gorm:"column:position;primaryKey;autoIncrement:false;index:,composite:message_lookup,priority:4" json:"position"`
 	ConversationMessageFields
+	TurnView     *string     `gorm:"column:turn_view;size:131072" json:"-"`
 	Conversation ChatSession `gorm:"foreignKey:ConversationID;references:ID;constraint:OnDelete:CASCADE" json:"-"`
 }
 

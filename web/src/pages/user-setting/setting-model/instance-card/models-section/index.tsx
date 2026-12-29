@@ -30,8 +30,6 @@ import {
   ListMinus,
   ListPlus,
   Loader2,
-  LogIn,
-  LogOut,
   MoreHorizontal,
   Plus,
   Search,

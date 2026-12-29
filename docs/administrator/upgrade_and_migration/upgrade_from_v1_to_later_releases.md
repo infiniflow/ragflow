@@ -11,7 +11,7 @@ sidebar_custom_props: {
 # Upgrade from v1.x to Later Releases
 
 :::info Version scope
-This document applies to MySQL-based RAGFlow `v1.0.0-rc1` and later Docker deployments. To upgrade from an earlier release, first follow [Upgrade from v0.x to v1.x](./upgrade_from_v0_to_v1.md).
+Use this guide after completing the v1 migration, on `v1.0.0-rc1`, `v1.0.0`, or a later release. It covers MySQL-based Docker deployments. For the first upgrade from v0.x, follow [Upgrade from v0.x to v1.x](./upgrade_from_v0_to_v1.md).
 :::
 
 The commands below start one application instance. For a custom multi-replica deployment, use the orchestration platform's documentation to reduce it to one application instance before migration and restore the remaining instances only after migration succeeds.
@@ -40,8 +40,6 @@ Install the target release files and merge the required settings into its `docke
 ```bash
 docker compose -p docker -f docker/docker-compose.yml up -d
 ```
-
-Migration updates existing data for the target release. Do not manually change the database migration version to skip this work. See [Database Change Log](./database_change_log.md) for details.
 
 To apply migrations separately, ensure the metadata backend is ready and run `docker compose -p docker -f docker/docker-compose.yml run --rm ragflow-cpu --migrate` before starting the services.
 

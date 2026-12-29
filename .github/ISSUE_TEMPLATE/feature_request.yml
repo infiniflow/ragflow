@@ -25,12 +25,21 @@ body:
     validations:
       required: false
   - type: textarea
+    id: today
+    attributes:
+      label: What do you do today instead?
+      description: The workaround you use now, or what you cannot do at all. This separates a real gap from a setting or an existing feature that is hard to find.
+    validations:
+      required: true
+  - type: textarea
+    id: feature
     attributes:
       label: Describe the feature you'd like
       description: A clear and concise description of what you want to happen.
     validations:
       required: true
   - type: textarea
+    id: implementation
     attributes:
       label: Describe implementation you've considered
       description: A clear and concise description of implementation you've considered or investigated.

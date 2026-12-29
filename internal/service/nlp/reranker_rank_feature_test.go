@@ -1,16 +1,18 @@
-// Copyright 2025 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2025 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package nlp
 
@@ -268,6 +270,18 @@ func TestApplyRankFeatureScores_PagerankOnlyQueryNoDivZero(t *testing.T) {
 			t.Fatalf("non-finite score leaked: %v", got)
 		}
 	}
+}
+
+func TestApplyRankFeatureScores_WeightsBelowOne(t *testing.T) {
+	// Equal base scores should favor the document aligned with the stronger query tag.
+	query := map[string]float64{"finance": 0.75, "insurance": 0.25}
+	chunks := []map[string]interface{}{
+		{common.TAG_FLD: map[string]float64{"finance": 0.25, "insurance": 0.75}},
+		{common.TAG_FLD: map[string]float64{"finance": 0.75, "insurance": 0.25}},
+	}
+	got := applyRankFeatureScores(chunks, []float64{0, 0}, query)
+	// The two cosine similarities are 0.6 and 1, scaled by 10.
+	assertRankFeatureScores(t, got, []float64{6, 10})
 }
 
 func TestApplyRankFeatureScores_Formula(t *testing.T) {

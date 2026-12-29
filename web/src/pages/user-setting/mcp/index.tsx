@@ -37,7 +37,7 @@ import { useExitMcpSelectionWithoutOwner } from '@/ee/pages/user-setting/mcp/use
 import { useListMcpServer } from '@/hooks/use-mcp-request';
 import { pick } from 'lodash';
 import {
-  Download,
+  FileInput,
   LayoutList,
   ListChecks,
   Plus,
@@ -165,7 +165,7 @@ export default function McpServer() {
               }
             >
               <Button variant="outline" onClick={showImportModal}>
-                <Download className="size-3.5" />
+                <FileInput className="size-3.5" />
                 {t('mcp.import')}
               </Button>
               <Button
@@ -180,88 +180,92 @@ export default function McpServer() {
         </header>
       }
     >
-      <div className="h-full p-5 overflow-x-hidden overflow-y-auto">
+      <div className="h-full flex flex-col overflow-hidden">
         {data.mcp_servers?.length ? (
           <>
-            {isSelectionMode && (
-              <McpSelectionBarGuard mcpList={data.mcp_servers}>
-                <section className="pb-5 flex items-center">
-                  <Checkbox
-                    id="all"
-                    checked={selectAllChecked}
-                    onCheckedChange={handleSelectAll}
-                  />
-                  <Label
-                    className="pl-2 text-text-primary cursor-pointer"
-                    htmlFor="all"
-                  >
-                    {t('common.selectAll')}
-                  </Label>
-                  <span className="text-text-secondary pr-10 pl-5">
-                    {t('mcp.selected')} {selectedList.length}
-                  </span>
-                  <div className="flex gap-10 items-center">
-                    <Button variant={'secondary'} onClick={handleExportMcp}>
-                      <Upload className="size-3.5"></Upload>
-                      {t('mcp.export')}
-                    </Button>
-                    <ConfirmDeleteDialog
-                      onOk={handleDelete}
-                      title={t('common.delete') + ' ' + t('mcp.mcpServers')}
-                      content={{
-                        title: t('common.deleteThem'),
-                        node: (
-                          <ConfirmDeleteDialogNode
-                            name={`${t('mcp.selected')} ${selectedList.length} ${t('mcp.mcpServers')}`}
-                          ></ConfirmDeleteDialogNode>
-                        ),
-                      }}
+            <div className="flex-1 min-h-0 p-5 overflow-x-hidden overflow-y-auto">
+              {isSelectionMode && (
+                <McpSelectionBarGuard mcpList={data.mcp_servers}>
+                  <section className="pb-5 flex items-center">
+                    <Checkbox
+                      id="all"
+                      checked={selectAllChecked}
+                      onCheckedChange={handleSelectAll}
+                    />
+                    <Label
+                      className="pl-2 text-text-primary cursor-pointer"
+                      htmlFor="all"
                     >
-                      <Button variant={'danger'}>
-                        <Trash2 className="size-3.5 cursor-pointer" />
-                        {t('common.delete')}
+                      {t('common.selectAll')}
+                    </Label>
+                    <span className="text-text-secondary pr-10 pl-5">
+                      {t('mcp.selected')} {selectedList.length}
+                    </span>
+                    <div className="flex gap-10 items-center">
+                      <Button variant={'secondary'} onClick={handleExportMcp}>
+                        <Upload className="size-3.5"></Upload>
+                        {t('mcp.export')}
                       </Button>
-                    </ConfirmDeleteDialog>
-                  </div>
-                </section>
-              </McpSelectionBarGuard>
-            )}
-            <CardContainer>
-              {data.mcp_servers.map((item) => (
-                <McpCard
-                  key={item.id}
-                  data={item}
-                  selectedList={selectedList}
-                  handleSelectChange={handleSelectChange}
-                  showEditModal={showEditModal}
-                  showPrivilegeModal={handShowPrivilegeModal(item)}
-                  isSelectionMode={isSelectionMode}
-                />
-              ))}
-            </CardContainer>
-            <div className="mt-8">
+                      <ConfirmDeleteDialog
+                        onOk={handleDelete}
+                        title={t('common.delete') + ' ' + t('mcp.mcpServers')}
+                        content={{
+                          title: t('common.deleteThem'),
+                          node: (
+                            <ConfirmDeleteDialogNode
+                              name={`${t('mcp.selected')} ${selectedList.length} ${t('mcp.mcpServers')}`}
+                            ></ConfirmDeleteDialogNode>
+                          ),
+                        }}
+                      >
+                        <Button variant={'danger'}>
+                          <Trash2 className="size-3.5 cursor-pointer" />
+                          {t('common.delete')}
+                        </Button>
+                      </ConfirmDeleteDialog>
+                    </div>
+                  </section>
+                </McpSelectionBarGuard>
+              )}
+              <CardContainer>
+                {data.mcp_servers.map((item) => (
+                  <McpCard
+                    key={item.id}
+                    data={item}
+                    selectedList={selectedList}
+                    handleSelectChange={handleSelectChange}
+                    showEditModal={showEditModal}
+                    showPrivilegeModal={handShowPrivilegeModal(item)}
+                    isSelectionMode={isSelectionMode}
+                  />
+                ))}
+              </CardContainer>
+            </div>
+            <footer className="mt-4 px-5 pb-5">
               <RAGFlowPagination
                 {...pick(pagination, 'current', 'pageSize')}
                 total={pagination.total || 0}
                 onChange={handlePageChange}
               ></RAGFlowPagination>
-            </div>
+            </footer>
           </>
         ) : (
-          <McpEmptyStateGuard
-            mcpList={data.mcp_servers}
-            addButton={
-              <Button variant="outline">
-                <Plus />
-                {t('empty.addNow')}
-              </Button>
-            }
-            onClickAdd={showEditModal('')}
-          >
-            <div className="text-text-secondary text-sm">
-              {t('empty.noMCP')}
-            </div>
-          </McpEmptyStateGuard>
+          <div className="h-full p-5 overflow-x-hidden overflow-y-auto">
+            <McpEmptyStateGuard
+              mcpList={data.mcp_servers}
+              addButton={
+                <Button variant="outline">
+                  <Plus />
+                  {t('empty.addNow')}
+                </Button>
+              }
+              onClickAdd={showEditModal('')}
+            >
+              <div className="text-text-secondary text-sm">
+                {t('empty.noMCP')}
+              </div>
+            </McpEmptyStateGuard>
+          </div>
         )}
       </div>
 

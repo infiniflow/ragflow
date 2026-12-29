@@ -70,19 +70,20 @@ func (e *Enhancer) FilterDocuments(
 	if e == nil || e.metadataSvc == nil {
 		return nil, fmt.Errorf("metadata service is not configured")
 	}
-	metadata, err := e.metadataSvc.GetFlattedMetaByKBs(ctx, kbIDs)
-	if err != nil {
-		return nil, err
-	}
-	docIDs := service.ApplyMetaDataFilter(
+	// The store is read lazily: a manual filter the push-down can answer
+	// narrows the search without loading every metadata row.
+	docIDs, err := service.ApplyMetaDataFilterWithLoader(
 		ctx,
 		filter,
-		metadata,
+		e.metadataSvc.Loader(kbIDs),
 		query,
 		&service.ChatModelRef{TenantID: tenantID, Model: chatModel},
 		baseDocIDs,
 		kbIDs,
 	)
+	if err != nil {
+		return nil, err
+	}
 	// nil means the metadata could not narrow the search -- an auto/semi_auto
 	// filter that produced no conditions, or one refused because the value space
 	// did not fit the model's context. The scope the caller already asked for

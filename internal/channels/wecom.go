@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 package channels
 
 import (
@@ -62,6 +64,14 @@ var (
 	weComRequestSequence    atomic.Uint64
 )
 
+type retryableWeComSendError struct {
+	err error
+}
+
+func (e *retryableWeComSendError) Error() string   { return e.err.Error() }
+func (e *retryableWeComSendError) Unwrap() error   { return e.err }
+func (e *retryableWeComSendError) Retryable() bool { return true }
+
 type wecomAccount struct {
 	AccountID      string
 	ConnectionType string
@@ -96,6 +106,7 @@ type wecomChannel struct {
 	tokenExpiry time.Time
 
 	retryAttempts int
+	admission     func(context.Context) (context.Context, func(), error)
 }
 
 type wecomAPIResponse struct {
@@ -152,8 +163,8 @@ func newWeComChannelFromConfig(accountID string, cfg map[string]any) (*wecomChan
 		connectionType = "webhook"
 	}
 	if connectionType != "websocket" {
-		// Python treats every non-websocket value as webhook. Keep the same
-		// effective runtime path while still applying webhook validation.
+		// Treat every non-websocket value as webhook while still applying
+		// webhook validation.
 		connectionType = "webhook"
 	}
 
@@ -333,7 +344,18 @@ func (c *wecomChannel) Send(ctx context.Context, msg core.OutgoingMessage) error
 	if c.account.ConnectionType == "websocket" {
 		return c.sendWebSocketMessage(msg)
 	}
-	return redactURLError(c.sendApplicationMessage(ctx, msg))
+	err := c.sendApplicationMessage(ctx, msg)
+	if err == nil {
+		return nil
+	}
+	// Rebuilding a *url.Error to remove credentials also drops the
+	// pre-dispatch retry marker used by the callback handler.
+	retryable := isRetryableChannelMessageError(err)
+	err = redactURLError(err)
+	if retryable && !isRetryableChannelMessageError(err) {
+		return &retryableWeComSendError{err: err}
+	}
+	return err
 }
 
 func (c *wecomChannel) runWebSocket(ctx context.Context) {
@@ -522,7 +544,9 @@ func (c *wecomChannel) handleWebSocketMessage(ctx context.Context, raw map[strin
 		chatType = "group"
 	}
 	text := weComRawStringValue(weComMapValue(body["text"])["content"])
-	c.handleTextMessage(ctx, chatID, senderID, messageID, text, chatType, raw)
+	if err := c.handleTextMessage(ctx, chatID, senderID, messageID, text, chatType, raw); err != nil {
+		common.Error("wecom: websocket message handler error", err, zap.String("account_id", c.account.AccountID))
+	}
 }
 
 // StreamEnabled reports whether this account asked for streaming replies. Streaming needs
@@ -662,7 +686,7 @@ func (c *wecomChannel) sendApplicationMessage(ctx context.Context, msg core.Outg
 	}
 	accessToken, err := c.getAccessToken(ctx)
 	if err != nil {
-		return err
+		return &retryableWeComSendError{err: err}
 	}
 	endpoint, err := url.Parse(c.account.APIBaseURL + "/message/send")
 	if err != nil {
@@ -685,10 +709,27 @@ func (c *wecomChannel) sendApplicationMessage(ctx context.Context, msg core.Outg
 	if response.ErrCode != 0 {
 		if response.ErrCode == 40014 || response.ErrCode == 42001 {
 			c.clearAccessToken()
+			return &retryableWeComSendError{err: fmt.Errorf("WeCom message/send failed: errcode=%d errmsg=%s", response.ErrCode, response.ErrMsg)}
 		}
 		return fmt.Errorf("WeCom message/send failed: errcode=%d errmsg=%s", response.ErrCode, response.ErrMsg)
 	}
 	return nil
+}
+
+func (c *wecomChannel) setMessageAdmission(admit func(context.Context) (context.Context, func(), error)) {
+	c.mu.Lock()
+	c.admission = admit
+	c.mu.Unlock()
+}
+
+func (c *wecomChannel) admitMessage(ctx context.Context) (context.Context, func(), error) {
+	c.mu.Lock()
+	admit := c.admission
+	c.mu.Unlock()
+	if admit == nil {
+		return ctx, func() {}, nil
+	}
+	return admit(ctx)
 }
 
 func (c *wecomChannel) getAccessToken(ctx context.Context) (string, error) {
@@ -763,15 +804,18 @@ func (c *wecomChannel) requestJSON(ctx context.Context, method, endpoint string,
 	return nil
 }
 
-func (c *wecomChannel) handleTextMessage(ctx context.Context, chatID, senderID, messageID, text, chatType string, raw map[string]any) {
+// handleTextMessage dispatches one inbound text message. The returned error is
+// the bridge failure, i.e. no reply was produced; callers use it to decide
+// whether a retried callback may safely run the message again.
+func (c *wecomChannel) handleTextMessage(ctx context.Context, chatID, senderID, messageID, text, chatType string, raw map[string]any) error {
 	if strings.TrimSpace(text) == "" {
-		return
+		return nil
 	}
 	c.mu.Lock()
 	handler := c.handler
 	c.mu.Unlock()
 	if handler == nil {
-		return
+		return nil
 	}
 	if err := handler(ctx, core.IncomingMessage{
 		Channel:   c.ChannelID(),
@@ -784,7 +828,9 @@ func (c *wecomChannel) handleTextMessage(ctx context.Context, chatID, senderID, 
 		Raw:       raw,
 	}); err != nil {
 		common.Error("wecom: message handler error", err, zap.String("account_id", c.account.AccountID))
+		return err
 	}
+	return nil
 }
 
 func parseWeComInt(value any, field string) (int64, error) {
@@ -827,8 +873,8 @@ func weComStringValue(value any) string {
 	return strings.TrimSpace(fmt.Sprint(value))
 }
 
-// weComRawStringValue mirrors Python's str(value or "") conversion for
-// message fields without changing user-visible whitespace.
+// weComRawStringValue converts a message field to a string, returning "" for
+// nil without changing user-visible whitespace.
 func weComRawStringValue(value any) string {
 	if value == nil {
 		return ""

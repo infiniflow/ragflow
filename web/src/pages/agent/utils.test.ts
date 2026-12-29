@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { RAGFlowNodeType } from '@/interfaces/database/agent';
 import { FileType } from '@/constants/file';
 import { normalizeParserConfig } from '@/hooks/parser-config-utils';
@@ -20,27 +36,27 @@ import {
 import { graphToDsl, initialEmptyDsl } from './utils/dsl-bridge';
 
 describe('transformParserParams instance selector', () => {
-  it('preserves layout_recognizer for a MinerU instance through save', () => {
-    const config = {
-      'Parser:primary': {
-        pdf: {
-          parse_method: 'mineru',
-          layout_recognizer: '286b073823dc4984b213e1382e6961ee',
+  it.each(['mineru', 'xiaomiocr'])(
+    'preserves the engine and instance selector for %s through save',
+    (engine) => {
+      const config = {
+        'Parser:primary': {
+          pdf: {
+            parse_method: engine,
+            layout_recognizer: '286b073823dc4984b213e1382e6961ee',
+          },
         },
-      },
-    };
-    const form = transformSavedParserConfigToForm(config)!;
-    const saved = Object.fromEntries(
-      Object.entries(form).map(([id, values]) => [
-        id,
-        transformParserParams(FormSchema.parse(values)),
-      ]),
-    );
-    expect(saved['Parser:primary'].pdf).toMatchObject({
-      parse_method: 'mineru',
-      layout_recognizer: '286b073823dc4984b213e1382e6961ee',
-    });
-  });
+      };
+      const form = transformSavedParserConfigToForm(config)!;
+      const saved = Object.fromEntries(
+        Object.entries(form).map(([id, values]) => [
+          id,
+          transformParserParams(FormSchema.parse(values)),
+        ]),
+      );
+      expect(saved['Parser:primary']).toMatchObject(config['Parser:primary']);
+    },
+  );
 });
 
 describe('transformParserParams MinerU settings', () => {
@@ -204,7 +220,7 @@ describe('transformParserParams markdown settings', () => {
   });
 });
 
-it('drops the saved Markdown TOC switch when saving a parser canvas', () => {
+it('drops retired parser options when saving a canvas without opening the parser', () => {
   const node = {
     id: 'Parser:test',
     type: 'ragNode',
@@ -215,7 +231,20 @@ it('drops the saved Markdown TOC switch when saving a parser canvas', () => {
       form: {
         setups: [
           { fileFormat: FileType.TextMarkdown, remove_toc: true },
-          { fileFormat: FileType.PDF, remove_toc: true },
+          {
+            fileFormat: FileType.PDF,
+            remove_toc: true,
+            parse_method: 'TCADP Parser',
+            table_result_type: '1',
+          },
+          {
+            fileFormat: FileType.Spreadsheet,
+            parse_method: 'TCADP Parser',
+            tcadp_api_key: 'unused',
+            tcadp_apiserver: 'unused',
+            table_result_type: '1',
+            markdown_image_response_type: '1',
+          },
         ],
       },
     },
@@ -225,12 +254,25 @@ it('drops the saved Markdown TOC switch when saving a parser canvas', () => {
 
   expect(saved.graph?.nodes[0].data.form?.setups).toEqual([
     { fileFormat: FileType.TextMarkdown },
-    { fileFormat: FileType.PDF, remove_toc: true },
+    {
+      fileFormat: FileType.PDF,
+      remove_toc: true,
+      parse_method: 'TCADP Parser',
+      table_result_type: '1',
+    },
+    { fileFormat: FileType.Spreadsheet },
   ]);
   expect(saved.components[node.id].obj.params).toMatchObject({
     markdown: { order_index: 0 },
-    pdf: { remove_toc: true },
+    pdf: {
+      remove_toc: true,
+      parse_method: 'TCADP Parser',
+      table_result_type: '1',
+    },
   });
+  expect(saved.components[node.id].obj.params.spreadsheet).not.toHaveProperty(
+    'parse_method',
+  );
 });
 
 describe('transformParserParams vision settings', () => {

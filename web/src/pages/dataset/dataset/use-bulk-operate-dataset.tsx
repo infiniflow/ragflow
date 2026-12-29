@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { Modal } from '@/components/ui/modal/modal';
 import { FileType } from '@/constants/file';
 import { useExtraBulkActions } from '@/ee/pages/dataset/dataset/use-extra-bulk-actions';
@@ -14,6 +30,7 @@ import {
 import { IDocumentInfo } from '@/interfaces/database/document';
 import { omit } from 'lodash';
 import {
+  Loader2,
   LucideCircleX,
   LucideCylinder,
   LucidePlayCircle,
@@ -21,7 +38,7 @@ import {
   LucideToggleRight,
   LucideTrash2,
 } from 'lucide-react';
-import { useCallback } from 'react';
+import { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router';
 import { toast } from 'sonner';
@@ -30,6 +47,54 @@ import { DocumentType, ParserGapReason } from './constant';
 import { buildParserGapModalContent } from './parser-gap-content';
 import { useParserGapValidation } from './use-parser-gap-validation';
 import { isDocumentProcessing } from './utils';
+
+function buildBulkRunActionItems({
+  runLabel,
+  cancelLabel,
+  runLoading,
+  pendingRunAction,
+  onRun,
+  onCancel,
+}: {
+  runLabel: string;
+  cancelLabel: string;
+  runLoading: boolean;
+  pendingRunAction: number | null;
+  onRun: () => void;
+  onCancel: () => void;
+}) {
+  const guardClick = (handler: () => void) => () => {
+    if (!runLoading) {
+      handler();
+    }
+  };
+  return [
+    {
+      id: 'run',
+      label: runLabel,
+      icon:
+        runLoading && pendingRunAction === 1 ? (
+          <Loader2 className="animate-spin" />
+        ) : (
+          <LucidePlayCircle />
+        ),
+      disabled: runLoading,
+      onClick: guardClick(onRun),
+    },
+    {
+      id: 'cancel',
+      label: cancelLabel,
+      icon:
+        runLoading && pendingRunAction === 2 ? (
+          <Loader2 className="animate-spin" />
+        ) : (
+          <LucideCircleX />
+        ),
+      disabled: runLoading,
+      onClick: guardClick(onCancel),
+    },
+  ];
+}
 
 export function useBulkOperateDataset({
   rowSelection,
@@ -47,13 +112,26 @@ export function useBulkOperateDataset({
   const { id } = useParams();
   const datasetEditButtonDisabled = useDatasetEditButtonDisabled();
 
-  const { runDocumentByIds } = useRunDocument();
+  const { runDocumentByIds, loading: runLoading } = useRunDocument();
+  const [pendingRunAction, setPendingRunAction] = useState<number | null>(null);
   const { setDocumentStatus } = useSetDocumentStatus();
   const { removeDocument } = useRemoveDocument();
   const { findDocumentParseGaps } = useParserGapValidation();
   const extraBulkActions = useExtraBulkActions(
     handShowPrivilegeModal,
     selectedRowKeys,
+  );
+
+  const executeRun = useCallback(
+    async (documentIds: string[], run: number) => {
+      setPendingRunAction(run);
+      try {
+        await runDocumentByIds({ documentIds, run });
+      } finally {
+        setPendingRunAction(null);
+      }
+    },
+    [runDocumentByIds],
   );
 
   const runDocument = useCallback(
@@ -127,19 +205,16 @@ export function useBulkOperateDataset({
             cancelText: t('common.cancel'),
             closable: false,
             onOk: async () => {
-              await runDocumentByIds({ documentIds: validIds, run });
+              await executeRun(validIds, run);
             },
           });
           return;
         }
       }
 
-      await runDocumentByIds({
-        documentIds: nonVirtualKeys,
-        run,
-      });
+      await executeRun(nonVirtualKeys, run);
     },
-    [documents, runDocumentByIds, selectedRowKeys, t, findDocumentParseGaps],
+    [documents, executeRun, findDocumentParseGaps, selectedRowKeys, t],
   );
 
   // Wired straight to the run button's onClick: keep it parameterless so the
@@ -206,18 +281,14 @@ export function useBulkOperateDataset({
   }, [selectedRowKeys, removeDocument, documents, t, setRowSelection]);
 
   const list = [
-    {
-      id: 'run',
-      label: t('knowledgeDetails.run'),
-      icon: <LucidePlayCircle />,
-      onClick: handleRunClick,
-    },
-    {
-      id: 'cancel',
-      label: t('knowledgeDetails.cancel'),
-      icon: <LucideCircleX />,
-      onClick: handleCancelClick,
-    },
+    ...buildBulkRunActionItems({
+      runLabel: t('knowledgeDetails.run'),
+      cancelLabel: t('knowledgeDetails.cancel'),
+      runLoading,
+      pendingRunAction,
+      onRun: handleRunClick,
+      onCancel: handleCancelClick,
+    }),
     ...extraBulkActions,
     {
       id: 'enabled',

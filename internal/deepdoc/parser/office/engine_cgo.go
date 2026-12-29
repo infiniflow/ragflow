@@ -1,18 +1,20 @@
-//go:build cgo
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
-//
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-//
-//     http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//go:build cgo
 
 package office
 
@@ -35,8 +37,7 @@ import (
 // is returned separately so the Markdown path can fail loud when only the
 // Markdown view fails. If EVERY view fails there is nothing to recover, so err
 // is set to the joined view errors instead of three empty strings that
-// downstream code would silently treat as "empty document" (PR review
-// Finding 1).
+// downstream code would silently treat as "empty document".
 func OpenAndExtract(data []byte, format string) (irJSON, markdown, plainText string, mdErr error, err error) {
 	doc, openErr := officeOxide.OpenFromBytes(data, format)
 	if openErr != nil {
@@ -50,7 +51,7 @@ func OpenAndExtract(data []byte, format string) (irJSON, markdown, plainText str
 
 	// Every view failed: nothing to salvage, so report the combined failures
 	// rather than returning three empty strings that downstream code would
-	// silently treat as an empty document (PR review Finding 1).
+	// silently treat as an empty document.
 	if irJSON == "" && markdown == "" && plainText == "" {
 		return "", "", "", mdErr, fmt.Errorf(
 			"office_oxide %s: all text views failed: %w",

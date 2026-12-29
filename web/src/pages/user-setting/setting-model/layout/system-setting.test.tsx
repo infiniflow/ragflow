@@ -134,7 +134,10 @@ describe('SystemSetting — OCR default model', () => {
 
     expect(mockSetDefaultModel).toHaveBeenCalledTimes(1);
     expect(mockSetDefaultModel).toHaveBeenCalledWith(
-      expect.objectContaining({ model_type: 'ocr' }),
+      expect.objectContaining({
+        model_type: 'ocr',
+        model_id: 'paddleocr@default@PaddleOCR',
+      }),
     );
   });
 

@@ -171,8 +171,8 @@ func bpeCandidatePaths(bpeURL string) []string {
 		// installation root under its sha1 name.
 		add(filepath.Join(root, cacheName))
 		// download_deps.py writes the table into deps/ under its
-		// download name; a developer checkout that has run it but never
-		// started the Python side only has this copy.
+		// download name; a developer checkout that has run it only has
+		// this copy.
 		add(filepath.Join(root, "deps", bundledName))
 	}
 

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package document
 
 import (
@@ -5,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 
 	"ragflow/internal/common"
@@ -153,6 +170,81 @@ func TestBatchUpdateDocumentMetadatasTreatsNullAsAClear(t *testing.T) {
 	if _, ok := types["author"]; ok {
 		t.Fatalf("types = %#v, want author dropped with the field", types)
 	}
+}
+
+func TestFilterDocumentIDsByMetadataCondition(t *testing.T) {
+	pushServiceDB(t, setupServiceTestDB(t))
+	insertTestKB(t, "kb-1", "tenant-1", 3, 0, 0)
+	for _, id := range []string{"alice", "bob", "untagged"} {
+		insertNamedTestDoc(t, id, "kb-1", id+".pdf", 0, 0)
+	}
+	// "untagged" has no metadata row at all.
+	engine := newMetadataDocEngine(map[string]map[string]interface{}{
+		"alice": {"author": "alice", "tags": []interface{}{"foo", "bar"}},
+		"bob":   {"author": "bob", "tags": []interface{}{"bar"}},
+	}, map[string]string{"alice": "kb-1", "bob": "kb-1"})
+	svc := testDocumentService(t)
+	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
+
+	is := func(name, value string) map[string]interface{} {
+		return map[string]interface{}{"name": name, "comparison_operator": "is", "value": value}
+	}
+	empty := func(name string) map[string]interface{} {
+		return map[string]interface{}{"name": name, "comparison_operator": "empty"}
+	}
+	all := []string{"alice", "bob", "untagged"}
+	tests := []struct {
+		name       string
+		logic      string
+		conditions []interface{}
+		want       []string
+		wantCode   common.ErrorCode
+	}{
+		{name: "all conditions match", conditions: []interface{}{is("tags", "bar"), is("author", "alice")}, want: []string{"alice"}},
+		{name: "no match", conditions: []interface{}{is("author", "carol")}, want: []string{}},
+		{name: "empty finds a document without metadata", conditions: []interface{}{empty("author")}, want: []string{"untagged"}},
+		{name: "and/empty on a key no document has", logic: "and", conditions: []interface{}{empty("note")}, want: all},
+		{name: "or/empty on a key no document has", logic: "or", conditions: []interface{}{empty("note")}, want: all},
+		{name: "and/empty on a key no document has with another condition", logic: "and", conditions: []interface{}{empty("note"), is("author", "alice")}, want: []string{"alice"}},
+		{name: "or/empty on a key no document has with another condition", logic: "or", conditions: []interface{}{empty("note"), is("author", "alice")}, want: all},
+		{name: "range without a value", conditions: []interface{}{map[string]interface{}{"name": "author", "comparison_operator": ">"}}, wantCode: common.CodeDataError},
+		{name: "condition without a name", conditions: []interface{}{map[string]interface{}{"value": "alice"}}, wantCode: common.CodeDataError},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, code, err := svc.FilterDocumentIDsByMetadataCondition(t.Context(), "kb-1", map[string]interface{}{"logic": tt.logic, "conditions": tt.conditions})
+			slices.Sort(got)
+			if code != tt.wantCode || (err != nil) != (tt.wantCode != common.CodeSuccess) || !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("got %#v, code=%v, err=%v; want %#v, code=%v", got, code, err, tt.want, tt.wantCode)
+			}
+		})
+	}
+
+	svc.docEngine = engine
+	for name, condition := range map[string]map[string]interface{}{
+		"conditions as an object":      {"conditions": is("author", "alice")},
+		"conditions as a string":       {"conditions": "author"},
+		"conditions as a number":       {"conditions": 1.0},
+		"condition without conditions": is("author", "alice"),
+		"misspelt conditions":          {"condition": []interface{}{is("author", "alice")}},
+		"only logic":                   {"logic": "and"},
+	} {
+		t.Run("rejected/"+name, func(t *testing.T) {
+			got, code, err := svc.FilterDocumentIDsByMetadataCondition(t.Context(), "kb-1", condition)
+			_, batchCode, batchErr := svc.BatchUpdateDocumentMetadatas(documentTestContext(t.Context()), "kb-1", &MetadataSelector{MetadataCondition: condition}, []MetadataUpdate{{Key: "author", Value: "carol"}}, nil)
+			if err == nil || code != common.CodeDataError || batchErr == nil || batchCode != common.CodeDataError {
+				t.Fatalf("got %#v, code=%v, err=%v; batch update: code=%v, err=%v; want both to answer %v", got, code, err, batchCode, batchErr, common.CodeDataError)
+			}
+		})
+	}
+
+	t.Run("batch update", func(t *testing.T) {
+		selector := &MetadataSelector{MetadataCondition: map[string]interface{}{"conditions": []interface{}{is("author", "bob")}}}
+		result, _, err := svc.BatchUpdateDocumentMetadatas(documentTestContext(t.Context()), "kb-1", selector, []MetadataUpdate{{Key: "author", Value: "carol"}}, nil)
+		if err != nil || result.MatchedDocs != 1 || engine.records["alice"]["author"] != "alice" || engine.records["bob"]["author"] != "carol" {
+			t.Fatalf("result=%#v err=%v metadata=%#v, want only bob updated", result, err, engine.records)
+		}
+	})
 }
 
 func TestMetadataDeleteKeysDedupesAndTrims(t *testing.T) {

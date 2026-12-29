@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package service
 
 import (
@@ -47,4 +63,32 @@ func (p *MessageQueueTaskPublisher) PublishTaskMessage(subject string, msg commo
 		return err
 	}
 	return msgQueueEngine.PublishTask(subject, payload)
+}
+
+// SyncerTaskPublisher is the message-queue capability the syncer subscribes to.
+type SyncerTaskPublisher interface {
+	PublishSyncerTask(taskID string) error
+}
+
+// PublishSyncerTasks queues the sync tasks a binding change created. A task row
+// alone only gets picked up at the next process start, so every path that
+// creates one has to publish it here — without this a newly bound dataset waits
+// for a restart before anything is scanned.
+func PublishSyncerTasks(taskIDs []string) {
+	if len(taskIDs) == 0 {
+		return
+	}
+	publisher, ok := engine.GetMessageQueueEngine().(SyncerTaskPublisher)
+	if !ok {
+		common.Warn("syncer task publisher is not configured")
+		return
+	}
+	for _, taskID := range taskIDs {
+		if taskID == "" {
+			continue
+		}
+		if err := publisher.PublishSyncerTask(taskID); err != nil {
+			common.Warn("syncer task publish failed: " + taskID + ": " + err.Error())
+		}
+	}
 }

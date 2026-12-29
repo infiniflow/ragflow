@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package wiki
 
 import (
@@ -92,18 +108,6 @@ Rules:
 - Every topic must cite a supporting chunk with source_chunk_id.
 - Return empty arrays [] for categories with no findings.
 - Return ONLY the JSON object, no markdown fences, no commentary.`
-
-const wikiReduceUserTemplate = `## Reduced input
-Document id: {doc_id}
-{
-  "entities": {entities},
-  "concepts": {concepts},
-  "claims": {claims},
-  "relations": {relations},
-  "topics": {topics}
-}
-
-Normalize duplicates, merge aliases and provenance, and return the same schema.`
 
 const wikiPlanBatchUserTemplate = `## Knowledge base context
 Document id: {doc_id}
@@ -202,6 +206,7 @@ Write in the same language as the source text. Do not translate content.
 
 # Page structure
 {template_example}
+{template_instruction}
 
 # Wikilinks
 - Use [[slug]] or [[slug|display text]] to cross-link.
@@ -218,7 +223,7 @@ Generate the complete page as a replacement. Page identity action: {action}.
 - Type: {page_type}
 
 ## Available pages (ONLY use these slugs for [[wikilinks]])
-{all_plan_slugs}
+{available_pages}
 
 ## Related KB pages (cross-link only those that are also in the available pages list above)
 {related_kb_pages}
@@ -273,13 +278,15 @@ func buildWikiMapPrompt(docID string, batch []common.Chunk, parserConfig any, la
 		if rules := wikiTemplateCustomRules(cfg, language); rules != "" {
 			customRules = rules
 		}
+		// Keep the localization semantics used by the versioned MAP cache.
+		typeLanguage := common.NormalizeGuidanceLanguage(language)
 		if ent := wikiTemplateFields(cfg, "entity"); len(ent) > 0 {
-			if s := wikiTypeGuidance(ent, language); s != "" {
+			if s := common.RenderTypeGuidance(ent, typeLanguage, common.Localize); s != "" {
 				entityTypeRules = s
 			}
 		}
 		if rel := wikiTemplateFields(cfg, "relation"); len(rel) > 0 {
-			if s := wikiTypeGuidance(rel, language); s != "" {
+			if s := common.RenderTypeGuidance(rel, typeLanguage, common.Localize); s != "" {
 				relationTypeRules = s
 			}
 		}
@@ -317,13 +324,18 @@ func buildWikiMapPrompt(docID string, batch []common.Chunk, parserConfig any, la
 	return user, ids
 }
 
-func buildWikiRefineWriterSystem(example string) string {
+func buildWikiRefineWriterSystem(example, instruction string) string {
 	body := strings.TrimSpace(example)
 	if body == "" {
 		body = wikiRefineWriterExample
 	}
+	extra := strings.TrimSpace(instruction)
+	if extra != "" {
+		extra = "# Additional instructions\n" + extra
+	}
 	return renderWikiTemplate(wikiRefineWriterSystemTemplate, map[string]string{
-		"template_example": body,
+		"template_example":     body,
+		"template_instruction": extra,
 	})
 }
 
@@ -362,20 +374,7 @@ func wikiTemplateFields(parserConfig map[string]any, section string) []any {
 			cfg = configSectionFrom(parserConfig, "claim", "ClaimSpecification", "claim_specification", "claimSpecification")
 		}
 	}
-	if len(cfg) == 0 {
-		return nil
-	}
-	if fields, ok := cfg["fields"].([]any); ok {
-		return fields
-	}
-	if fields, ok := cfg["fields"].([]map[string]any); ok {
-		out := make([]any, 0, len(fields))
-		for _, f := range fields {
-			out = append(out, f)
-		}
-		return out
-	}
-	return nil
+	return common.TemplateFields(cfg)
 }
 
 func configSectionFrom(parserConfig map[string]any, keys ...string) map[string]any {
@@ -390,41 +389,6 @@ func configSectionFrom(parserConfig map[string]any, keys ...string) map[string]a
 		}
 	}
 	return nil
-}
-
-func normalizeWikiGuidanceLanguage(language string) string {
-	switch strings.ToLower(strings.TrimSpace(language)) {
-	case "chinese", "zh":
-		return "zh"
-	case "english", "en":
-		return "en"
-	default:
-		return language
-	}
-}
-
-func wikiTypeGuidance(fields []any, language string) string {
-	language = normalizeWikiGuidanceLanguage(language)
-	var lines []string
-	for _, raw := range fields {
-		field, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		typeName := strings.TrimSpace(firstString(field["type"]))
-		if typeName == "" {
-			continue
-		}
-		line := typeName
-		if description := strings.TrimSpace(common.Localize(field["description"], language)); description != "" {
-			line += ": " + description
-		}
-		if rule := strings.TrimSpace(common.Localize(field["rule"], language)); rule != "" {
-			line += "\n" + rule
-		}
-		lines = append(lines, line)
-	}
-	return strings.Join(lines, "\n")
 }
 
 func wikiJoinFields(fields []any, key, separator string) string {

@@ -187,10 +187,8 @@ func TestOpenAI_MergeThenBuild_AllGenerationParamsReachChatConfig(t *testing.T) 
 
 // bindToolsFires pins the condition logic at chat_pipeline.go:241 — the
 // BindTools block fires only when BOTH toolcall_session AND tools are
-// present AND non-nil. Mirrors Python's `if toolcall_session and
-// tools:` (dialog_service.py:584-585), which short-circuits to false
-// on None. Without the explicit nil-check in the Go code, a present-
-// with-nil value would flip hasSession/hasTools to true and call
+// present AND non-nil. Without the explicit nil-check in the Go code, a
+// present-with-nil value would flip hasSession/hasTools to true and call
 // BindTools(nil, nil) — a no-op in the generic wrapper but a behavior
 // change vs. Python's truthy short-circuit.
 func bindToolsFires(kwargs map[string]interface{}) bool {
@@ -293,7 +291,10 @@ func TestOpenAI_SystemPrompt(t *testing.T) {
 // when metadata_condition is absent. Mirrors Python's `if
 // metadata_condition:` guard at openai_api.py:290 — nil → no filter.
 func TestOpenAI_MetadataConditionToDocIDs_NoCondition(t *testing.T) {
-	got := MetadataConditionToDocIDs(nil, nil)
+	got, err := MetadataConditionToDocIDs(nil, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	if got != "" {
 		t.Fatalf("expected empty string for nil condition, got %q", got)
 	}
@@ -308,7 +309,10 @@ func TestOpenAI_MetadataConditionToDocIDs_NoKBs(t *testing.T) {
 		"logic":      "and",
 		"conditions": []interface{}{map[string]interface{}{"name": "author", "comparison_operator": "is", "value": "x"}},
 	}
-	got := MetadataConditionToDocIDs(nil, cond)
+	got, err := MetadataConditionToDocIDs(nil, cond, nil, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	if got != "-999" {
 		t.Fatalf("expected sentinel \"-999\" for empty metadata with conditions, got %q", got)
 	}

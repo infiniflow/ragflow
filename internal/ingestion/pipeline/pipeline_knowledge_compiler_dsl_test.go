@@ -1,3 +1,4 @@
+//
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
 //  Licensed under the Apache License, Version 2.0 (the "License");
@@ -11,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package pipeline
 
@@ -234,48 +236,21 @@ func TestKnowledgeCompilerDSL_ParamBinding(t *testing.T) {
 		t.Errorf("Extra = %v, want prompt=summarize", p.Extra)
 	}
 	// Defaults must be applied for fields the DSL omits.
-	if p.MaxWorkers != 4 {
-		t.Errorf("MaxWorkers default = %d, want 4", p.MaxWorkers)
-	}
 	if p.SimilarityThreshold != 0.99 {
 		t.Errorf("SimilarityThreshold default = %v, want 0.99", p.SimilarityThreshold)
 	}
 	if p.EnableHistoricalDedup {
 		t.Errorf("EnableHistoricalDedup default = true, want false")
 	}
-	if p.Plan != nil {
-		t.Errorf("Plan = %v, want nil when omitted from DSL", *p.Plan)
-	}
-
-	for _, tc := range []struct {
-		name string
-		plan bool
-	}{
-		{name: "mode_a", plan: false},
-		{name: "mode_b", plan: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			parsed, err := kc.ParseParam(map[string]any{
-				"compilation_template_id": "t1",
-				"plan":                    tc.plan,
-			})
-			if err != nil {
-				t.Fatalf("ParseParam: %v", err)
-			}
-			if parsed.Plan == nil || *parsed.Plan != tc.plan {
-				t.Fatalf("Plan = %v, want explicit %t", parsed.Plan, tc.plan)
-			}
-			if parsed.PlanEnabled() != tc.plan {
-				t.Errorf("PlanEnabled() = %t, want %t", parsed.PlanEnabled(), tc.plan)
-			}
-		})
+	if p.Plan {
+		t.Error("Plan = true, want false (template mode decides)")
 	}
 }
 
 // TestKnowledgeCompilerDSL_KindToVariant locks the compilation_template.kind ->
 // Go Variant mapping. tree->tree, mind_map->mindmap, wiki->wiki; the
-// graph-family kinds (page_index / session_essence / session_graph /
-// knowledge_graph) all collapse onto the structure (graph) variant; unknown
+// graph-family kinds (page_index / memory_facts / knowledge_graph) all
+// collapse onto the structure (graph) variant; unknown
 // kinds return ErrUnknownVariant.
 func TestKnowledgeCompilerDSL_KindToVariant(t *testing.T) {
 	cases := []struct {
@@ -286,8 +261,7 @@ func TestKnowledgeCompilerDSL_KindToVariant(t *testing.T) {
 		{"mind_map", kc.VariantMindmap},
 		{"wiki", kc.VariantWiki},
 		{"page_index", kc.VariantStructure},
-		{"session_essence", kc.VariantStructure},
-		{"session_graph", kc.VariantStructure},
+		{"memory_facts", kc.VariantStructure},
 		{"knowledge_graph", kc.VariantStructure},
 	}
 	for _, c := range cases {

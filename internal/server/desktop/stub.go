@@ -22,6 +22,8 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/alecthomas/kingpin/v2"
+
 	"ragflow/internal/server/bootstrap"
 )
 
@@ -41,3 +43,19 @@ func StartUIServer(_ context.Context, arguments *bootstrap.ServerArgs) error {
 	}
 	return nil
 }
+
+// RegisterSettingsFlag is a no-op here: a server has no working directory to
+// choose, so the flag does not exist in its --help.
+func RegisterSettingsFlag(*kingpin.Application, *bootstrap.ServerArgs) {}
+
+func PrintSettingsFlagHelp() {}
+
+// SetDesktopShutdownCancel is a no-op on the server build: server shutdown is
+// driven by its own signal and admin lifecycle, not a desktop endpoint.
+func SetDesktopShutdownCancel(context.CancelFunc) {}
+
+// ReportDesktopStartupError is a no-op on the server build.
+func ReportDesktopStartupError(*bootstrap.ServerArgs, error) {}
+
+// EnsureLocalSourceTables is a no-op on the server build.
+func EnsureLocalSourceTables(context.Context) error { return nil }

@@ -97,11 +97,11 @@ const SkillCard: React.FC<SkillCardProps> = ({
                     <TooltipTrigger asChild>
                       <AlertDialogTrigger asChild>
                         <Button
-                          variant="ghost"
+                          variant="delete"
                           size="icon-xs"
                           onClick={(e: React.MouseEvent) => e.stopPropagation()}
                         >
-                          <Trash2 className="size-4 text-state-error" />
+                          <Trash2 className="size-4" />
                         </Button>
                       </AlertDialogTrigger>
                     </TooltipTrigger>

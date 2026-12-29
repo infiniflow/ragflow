@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package parser
@@ -46,8 +46,7 @@ import (
 )
 
 // EmailParser parses .eml (RFC 5322 email) and .msg (Outlook OLE2) files
-// into structured JSON output. Mirrors Python's _email() method in
-// rag/flow/parser/parser.py, whose .msg branch uses extract_msg.
+// into structured JSON output.
 type EmailParser struct {
 	fields []string
 }
@@ -315,29 +314,24 @@ func parseEMLWithError(r io.Reader, fields []string) (map[string]any, error) {
 			meta[keyLower] = val
 		}
 	}
-	// Always emit metadata to match the Python flow parser contract
-	// (rag/flow/parser/parser.py:_email), which unconditionally builds a
-	// metadata dict and collects every non-basic header into it regardless
-	// of whether "metadata" is present in the configured fields.
+	// Always emit metadata and collect every non-basic header into it,
+	// regardless of whether "metadata" is present in the configured fields.
 	content["metadata"] = meta
 
 	// Body and attachments — readMailBody walks all multipart parts
 	// and collects text/html bodies alongside attachment parts whose
 	// Content-Disposition starts with "attachment".
 	needAttachments := target["attachments"]
-	// Attachments are extracted independently of "body" (mirrors the Python
-	// flow parser _email, whose attachment block is separate from the body
-	// block). Walk the body whenever either is requested, then gate each key
-	// by its own field so text/text_html stay absent when "body" is not in
-	// fields while attachments are still extracted when "attachments" is.
+	// Attachments are extracted independently of "body". Walk the MIME tree
+	// whenever either is requested, then gate each key by its own field so
+	// text/text_html stay absent when "body" is not in fields while
+	// attachments are still extracted when "attachments" is.
 	if target["body"] || needAttachments {
 		contentType := msg.Header.Get("Content-Type")
 		cte := msg.Header.Get("Content-Transfer-Encoding")
 		bodyText, bodyHTML, attachments := readMailBody(body, contentType, cte, needAttachments)
-		// Always emit text/text_html when "body" is requested, to match the
-		// Python flow parser contract (rag/flow/parser/parser.py:_email),
-		// which sets both unconditionally (empty string for a missing part)
-		// rather than omitting the key.
+		// Always emit both "text" and "text_html" when "body" is requested
+		// (using an empty string for a missing part) rather than omitting keys.
 		if target["body"] {
 			content["text"] = bodyText
 			content["text_html"] = bodyHTML
@@ -382,8 +376,7 @@ func declaredMessageCharset(contentType string, body io.Reader) string {
 // readMailBody reads the body of an email message, handling
 // multipart/alternative, multipart/mixed, and single-part content
 // types. Returns (textBody, htmlBody, attachments).
-// When collectAttachments is true, non-text parts with Content-Disposition
-// starting with "attachment" are collected.
+// When collectAttachments is false, skip explicitly attached parts and their children.
 func readMailBody(body io.Reader, contentType, cte string, collectAttachments bool) (string, string, []map[string]any) {
 	var attachments []map[string]any
 
@@ -418,6 +411,10 @@ func readMailBody(body io.Reader, contentType, cte string, collectAttachments bo
 		if err != nil {
 			break
 		}
+		attachment := isAttachmentPart(part)
+		if attachment && !collectAttachments {
+			continue
+		}
 		partCT := part.Header.Get("Content-Type")
 		partMedia, partParams, _ := mime.ParseMediaType(partCT)
 
@@ -435,8 +432,7 @@ func readMailBody(body io.Reader, contentType, cte string, collectAttachments bo
 			continue
 		}
 
-		// Check if this part is an attachment.
-		if collectAttachments && isAttachmentPart(part) {
+		if attachment {
 			raw, _ := io.ReadAll(part)
 			raw = decodeCTE(raw, part.Header.Get("Content-Transfer-Encoding"))
 
@@ -455,7 +451,7 @@ func readMailBody(body io.Reader, contentType, cte string, collectAttachments bo
 
 		// An untyped body part defaults to text/plain, except inside
 		// multipart/digest where the default is message/rfc822 (RFC 2046 §5.1).
-		if partCT == "" && mediaType != "multipart/digest" && !isAttachmentPart(part) {
+		if partCT == "" && mediaType != "multipart/digest" {
 			partMedia = "text/plain"
 		}
 		raw, _ := io.ReadAll(part)
@@ -472,20 +468,17 @@ func readMailBody(body io.Reader, contentType, cte string, collectAttachments bo
 	return strings.Join(textParts, "\n"), strings.Join(htmlParts, "\n"), attachments
 }
 
-// isAttachmentPart checks whether a multipart part should be treated as
-// an attachment (Content-Disposition starts with "attachment"). Mirrors
-// Python's check in _email().
+var nonBase64Re = regexp.MustCompile(`[^A-Za-z0-9+/=]+`)
+
 // decodeCTE decodes Content-Transfer-Encoding (base64, quoted-printable, etc.).
-// Mirrors Python part.get_payload(decode=True).
 func decodeCTE(raw []byte, cte string) []byte {
 	switch strings.ToLower(strings.TrimSpace(cte)) {
 	case "base64":
-		// Real-world MIME base64 is often line-wrapped (~76 chars per line).
-		// Remove all whitespace before decoding; base64.StdEncoding.DecodeString
-		// strictly rejects interior whitespace.
-		cleanRaw := bytes.ReplaceAll(raw, []byte("\n"), nil)
-		cleanRaw = bytes.ReplaceAll(cleanRaw, []byte("\r"), nil)
-		d, err := base64.StdEncoding.DecodeString(string(cleanRaw))
+		d, err := base64.StdEncoding.AppendDecode(nil, raw)
+		if err != nil {
+			// RFC 2045 section 6.8 ignores characters outside the base64 alphabet.
+			d, err = base64.StdEncoding.AppendDecode(d[:0], nonBase64Re.ReplaceAll(raw, nil))
+		}
 		if err != nil {
 			return raw
 		}
@@ -502,16 +495,47 @@ func decodeCTE(raw []byte, cte string) []byte {
 	}
 }
 
+// isAttachmentPart reports whether a multipart part should be treated as
+// an attachment: its Content-Disposition is "attachment", or it is a named
+// file that is not readable as body text. Apple Mail marks an attached PDF or
+// Office file "inline", and some senders write no disposition at all. An
+// inline image, such as a logo in a signature, is not an attachment.
+//
+// The disposition type is read up to the first ";" so that a parameter the
+// mime package rejects, such as an unquoted filename with a space in it, does
+// not hide the attachment.
 func isAttachmentPart(part *multipart.Part) bool {
-	disp := part.Header.Get("Content-Disposition")
-	if disp == "" {
+	dispType, _, _ := strings.Cut(part.Header.Get("Content-Disposition"), ";")
+	if strings.EqualFold(strings.TrimSpace(dispType), "attachment") {
+		return true
+	}
+	partMedia, _, _ := mime.ParseMediaType(part.Header.Get("Content-Type"))
+	switch {
+	case partMedia == "", partMedia == "text/plain", partMedia == "text/html",
+		strings.HasPrefix(partMedia, "multipart/"), strings.HasPrefix(partMedia, "image/"):
 		return false
 	}
-	dispType, _, err := mime.ParseMediaType(disp)
-	if err != nil {
-		return false
+	return attachmentFilename(part) != defaultAttachmentName
+}
+
+// defaultAttachmentName names an attachment whose headers give no filename.
+const defaultAttachmentName = "attachment.bin"
+
+// rawFilenameRe and rawNameRe find the filename in a Content-Disposition and a
+// Content-Type that the mime package cannot parse. A value with quotes inside
+// it is read up to the next ";".
+var (
+	rawFilenameRe = regexp.MustCompile(`(?i);\s*filename\s*=\s*(?:"([^"]*)"\s*(?:;|$)|([^;]+))`)
+	rawNameRe     = regexp.MustCompile(`(?i);\s*name\s*=\s*(?:"([^"]*)"\s*(?:;|$)|([^;]+))`)
+)
+
+// rawFilename returns the filename that re finds in header.
+func rawFilename(re *regexp.Regexp, header string) string {
+	m := re.FindStringSubmatch(header)
+	if m == nil {
+		return ""
 	}
-	return strings.EqualFold(dispType, "attachment")
+	return strings.TrimSpace(m[1] + m[2])
 }
 
 // attachmentFilename extracts a filename from the part's
@@ -527,15 +551,22 @@ func attachmentFilename(part *multipart.Part) string {
 		if fn := params["filename"]; fn != "" {
 			return filepath.Base(decodeHeaderWord(fn))
 		}
+	} else if fn := rawFilename(rawFilenameRe, part.Header.Get("Content-Disposition")); fn != "" {
+		return filepath.Base(decodeHeaderWord(fn))
 	}
 	ct := part.Header.Get("Content-Type")
 	if ct != "" {
-		_, params, _ := mime.ParseMediaType(ct)
+		_, params, err := mime.ParseMediaType(ct)
 		if name, ok := params["name"]; ok {
 			return decodeHeaderWord(name)
 		}
+		if err != nil {
+			if name := rawFilename(rawNameRe, ct); name != "" {
+				return filepath.Base(decodeHeaderWord(name))
+			}
+		}
 	}
-	return "attachment.bin"
+	return defaultAttachmentName
 }
 
 // decodeMailPayload attempts charset decoding using the unified DecodeToUTF8 helper.
@@ -548,10 +579,8 @@ func decodeMailPayload(payload []byte, charset string) string {
 }
 
 // parseMSG parses an Outlook .msg (OLE2 compound document) file using the
-// gomsg library, mirroring the Python flow parser's _email() .msg branch
-// (rag/flow/parser/parser.py), which parses via extract_msg. The output map
-// shares the same field shape as parseEML so the downstream json/text
-// assembly in ParseWithResult is reused unchanged.
+// gomsg library. The output map shares the same field shape as parseEML so
+// the downstream json/text assembly in ParseWithResult is reused unchanged.
 func parseMSG(data []byte, fields []string) (map[string]any, error) {
 	target := targetFieldsSet(fields)
 
@@ -581,19 +610,17 @@ func parseMSG(data []byte, fields []string) (map[string]any, error) {
 		content["subject"] = msg.Subject
 	}
 
-	// Always emit metadata to match the Python flow parser contract, which
-	// unconditionally builds a {message_id, in_reply_to} metadata dict for
-	// .msg files regardless of whether "metadata" is in the configured fields.
-	// Empty values are emitted as nil (JSON null) to match extract_msg's None.
+	// Always emit the {message_id, in_reply_to} metadata map for .msg files
+	// regardless of whether "metadata" is in the configured fields, using nil
+	// (JSON null) for empty values.
 	content["metadata"] = map[string]any{
 		"message_id":  orNil(msg.MessageID),
 		"in_reply_to": orNil(msg.InReplyTo),
 	}
 
 	if target["body"] {
-		// Mirror Python: prefer the plain body, fall back to the HTML body
-		// when the plain body is empty. The .msg branch emits only "text"
-		// (never "text_html"), matching the Python _email .msg contract exactly.
+		// Prefer the plain body and fall back to the HTML body when the plain
+		// body is empty. The .msg branch emits only "text" (never "text_html").
 		text := msg.Body
 		if strings.TrimSpace(text) == "" && len(msg.BodyHTML) > 0 {
 			text = string(msg.BodyHTML)
@@ -725,10 +752,7 @@ func recoverParse(fn func() ParseResult) (res ParseResult, panicked bool) {
 
 // rechunkEmailAttachments re-parses each email attachment by its file
 // extension and folds the extracted text back into the same document so
-// attachment content becomes retrievable. This mirrors the user-oriented
-// behaviour of Python's legacy rag/app/email.py, which re-chunks every
-// attachment via naive_chunk and merges the resulting chunks into the same
-// document.
+// attachment content becomes retrievable.
 //
 // KNOWN LIMITATION: re-chunk uses the text-only, default-config parser
 // returned by GetTextOnlyParser (and, for a nested email, only the
@@ -736,8 +760,7 @@ func recoverParse(fn func() ParseResult) (res ParseResult, panicked bool) {
 // model). The extracted attachment text may therefore differ from ingesting
 // the same file as a standalone document through the pipeline's
 // tenant/setup-configured parser. This is a deliberate, best-effort
-// approximation for making attachment content retrievable (the same
-// simplification Python's email.py naive_chunk makes), not a correctness
+// approximation for making attachment content retrievable, not a correctness
 // bug; threading the full tenant/setup config into re-chunk is intentionally
 // out of scope here.
 //

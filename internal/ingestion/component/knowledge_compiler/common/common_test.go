@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package common
 
 import (
@@ -60,6 +76,45 @@ func TestRepairJSONTextRepairsMalformedResponse(t *testing.T) {
 	}
 	if parsed["id"] != "root" {
 		t.Errorf("repaired id = %v, want root", parsed["id"])
+	}
+}
+
+type replyChat struct{ reply string }
+
+func (c replyChat) Chat(context.Context, ChatRequest) (*ChatResponse, error) {
+	return &ChatResponse{Content: c.reply}, nil
+}
+
+// A reply that drops the {"items": [...]} wrapper is still the extraction
+// contract for the callers that declare a homogeneous item list; unmarshalling
+// it as a map used to fail for every array with two or more items, discarding a
+// valid extraction after six attempts. Accepting an array is opt-in: GenJSON
+// stays object-only so a wrapper the prompt never asked for still retries.
+func TestGenJSONOrArrayAcceptsTopLevelArray(t *testing.T) {
+	const reply = `[{"type": "person", "name": "Ada"}, {"type": "person", "name": "Bob"}]`
+	m, err := GenJSONOrArray(context.Background(), replyChat{reply: reply}, ChatRequest{}, 0)
+	if err != nil {
+		t.Fatalf("GenJSONOrArray: %v", err)
+	}
+	items, ok := m["items"].([]any)
+	if !ok || len(items) != 2 {
+		t.Fatalf("items = %v, want the two array entries", m["items"])
+	}
+}
+
+func TestResponseShapeClassification(t *testing.T) {
+	cases := map[string]string{
+		"":                              "empty",
+		"   \n":                         "empty",
+		"```json\n{}\n```":              "fenced",
+		`{"items": []}`:                 "object",
+		`[{"type": "place"}]`:           "array",
+		"Here is the JSON: {\"items\":": "prose",
+	}
+	for raw, want := range cases {
+		if got := responseShape(raw); got != want {
+			t.Errorf("responseShape(%q) = %q, want %q", raw, got, want)
+		}
 	}
 }
 
@@ -210,6 +265,32 @@ func TestLocalize(t *testing.T) {
 	// Nested map values localize recursively (list under lang key).
 	if got := Localize(map[string]any{"en": []any{"x", "y"}}, "zh"); got != "1. x\n2. y" {
 		t.Fatalf("nested en fallback: %q", got)
+	}
+}
+
+func TestLocalizeGuidanceLanguageFallback(t *testing.T) {
+	for _, tc := range []struct {
+		value any
+		want  string
+	}{
+		{map[string]any{"Chinese": "exact", "zh": "short", "en": "fallback"}, "exact"},
+		{map[string]string{"Chinese": "exact", "zh": "short", "en": "fallback"}, "exact"},
+		{map[string]any{"Chinese": "", "zh": "short", "en": "fallback"}, "short"},
+		{map[string]string{"Chinese": "  ", "zh": "short", "en": "fallback"}, "short"},
+		{map[string]any{"Chinese": "  ", "zh": []any{"a", "b"}}, "1. a\n2. b"},
+		{map[string]any{"Chinese": []any{map[string]any{}}, "zh": "Keep dates."}, "Keep dates."},
+		{map[string]any{"Chinese": []any{[]any{}}, "en": "Keep names."}, "Keep names."},
+		{map[string]any{"Chinese": []any{map[string]any{}, "a", []any{}, "b"}, "zh": "unused"}, "1. a\n2. b"},
+		{[]any{map[string]any{}, []any{}, nil}, ""},
+		{[]any{"[]", "map[]"}, "1. []\n2. map[]"},
+		{[]any{"Step", 2, []string{}, map[string]string{}}, "1. Step\n2. 2"},
+		{map[string]any{"Chinese": nil, "zh": "  ", "en": "fallback"}, "fallback"},
+		{map[string]string{"Chinese": "", "zh": "", "en": "fallback"}, "fallback"},
+		{map[string]string{"Chinese": "  ", "zh": "", "fr": "other"}, ""},
+	} {
+		if got := LocalizeGuidance(tc.value, "Chinese"); got != tc.want {
+			t.Errorf("LocalizeGuidance(%#v, Chinese) = %q, want %q", tc.value, got, tc.want)
+		}
 	}
 }
 

@@ -17,7 +17,6 @@
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { cn } from '@/lib/utils';
-import { BrushCleaning } from 'lucide-react';
 import { ReactNode, useId } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -31,6 +30,13 @@ export type BulkOperateItemType = {
   label: ReactNode;
   icon: ReactNode;
   onClick(): void;
+  /**
+   * A blocked bulk action: rendered disabled rather than hidden, with `title`
+   * saying why. A disappeared button reads as a bug; a disabled one reads as a
+   * rule.
+   */
+  disabled?: boolean;
+  title?: string;
 };
 
 type BulkOperateBarProps = {
@@ -72,7 +78,6 @@ export function BulkOperateBar({
               >
                 {t('common.selected')}: {count}{' '}
                 {unit ?? t('knowledgeDetails.files')}
-                <BrushCleaning className="size-[1em]" />
               </p>
 
               <Separator
@@ -89,6 +94,8 @@ export function BulkOperateBar({
                   <Button
                     variant={isDeleteItem ? 'danger' : 'outline'}
                     className="rounded-full"
+                    disabled={x.disabled}
+                    title={x.title}
                     onClick={isDeleteItem ? () => {} : x.onClick}
                     role="menuitem"
                   >

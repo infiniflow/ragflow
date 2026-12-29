@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import type { OoxmlPackage } from '@extend-ai/react-docx';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -787,6 +803,203 @@ export function normalizeDocxPictureFills(pkg: OoxmlPackage): boolean {
       content: serializer.serializeToString(types),
     });
   }
+  return true;
+}
+
+// --- Large inline images in flowing text paragraphs ---
+//
+// When a paragraph spans a page break, @extend-ai/react-docx switches it to its
+// wrapped-pretext renderer, which places every line at a fixed line height and
+// measures an inline image as a text-width placeholder. The image is still
+// drawn at its full pixel height, so the following lines are stacked on top of
+// it (text covers the picture). Splitting a paragraph that mixes text with a
+// large inline (non-floating) picture puts the picture in its own paragraph,
+// where both the text paragraphs and the picture paragraph flow and paginate
+// with their real heights.
+
+const INLINE_BLOCK_IMAGE_MIN_HEIGHT_PX = 42; // ~2 lines of 12pt text
+const INLINE_SPLIT_PARENT_NAMES = new Set([
+  'body',
+  'tc',
+  'txbxContent',
+  'sdtContent',
+]);
+const INLINE_SPLIT_PASSTHROUGH_NAMES = new Set([
+  'proofErr',
+  'bookmarkStart',
+  'bookmarkEnd',
+]);
+
+// Height in px of a DrawingML inline picture inside a run child, if the child
+// is such a picture; floating (`wp:anchor`) pictures are left alone.
+function inlineDrawingHeightPx(child: Element) {
+  if (child.namespaceURI !== W || child.localName !== 'drawing') {
+    return undefined;
+  }
+  const inline = child.getElementsByTagNameNS(WP, 'inline')[0];
+  const extent = inline?.getElementsByTagNameNS(WP, 'extent')[0];
+  const cy = Number(extent?.getAttribute('cy'));
+  return Number.isFinite(cy) ? cy / EMU_PER_PX : undefined;
+}
+
+function hasVisibleText(nodes: Element[]) {
+  return nodes.some((node) =>
+    [...node.getElementsByTagNameNS(W, 't')].some(
+      (text) => (text.textContent ?? '').trim().length > 0,
+    ),
+  );
+}
+
+// Split paragraphs that mix text with a large inline picture so the picture
+// gets its own paragraph. Returns whether the document was changed.
+export function normalizeDocxInlineImages(pkg: OoxmlPackage): boolean {
+  const part = pkg.parts.get('word/document.xml');
+  if (!part || !part.content.includes('inline')) return false;
+  const doc = parseXml(part.content);
+  if (!doc) return false;
+
+  let changed = false;
+  for (const paragraph of [...doc.getElementsByTagNameNS(W, 'p')]) {
+    const parent = paragraph.parentNode as Element | null;
+    if (!parent || !INLINE_SPLIT_PARENT_NAMES.has(parent.localName)) continue;
+    const pPr = [...paragraph.children].find(
+      (child) => child.namespaceURI === W && child.localName === 'pPr',
+    );
+    // Splitting a numbered paragraph would duplicate its number on every piece.
+    if (pPr?.getElementsByTagNameNS(W, 'numPr').length) continue;
+
+    // Pieces are run lists; a large inline picture run becomes its own piece.
+    const pieces: Element[][] = [];
+    let current: Element[] = [];
+    let sawLargeImage = false;
+    let unsupported = false;
+
+    const flushText = () => {
+      if (current.length) pieces.push(current);
+      current = [];
+    };
+    const cloneRun = (source: Element, parts: Element[]) => {
+      const run = source.cloneNode(false) as Element;
+      for (const part of parts) run.appendChild(part);
+      return run;
+    };
+
+    for (const child of [...paragraph.children]) {
+      if (child === pPr) continue;
+      if (
+        child.namespaceURI === W &&
+        INLINE_SPLIT_PASSTHROUGH_NAMES.has(child.localName)
+      ) {
+        current.push(child.cloneNode(true) as Element);
+        continue;
+      }
+      if (child.namespaceURI !== W || child.localName !== 'r') {
+        // Hyperlinks, tracked changes, fields, ... keep the original paragraph.
+        unsupported = true;
+        break;
+      }
+      const runChildren = [...child.children];
+      if (
+        !runChildren.some(
+          (node) =>
+            (inlineDrawingHeightPx(node) ?? 0) >=
+            INLINE_BLOCK_IMAGE_MIN_HEIGHT_PX,
+        )
+      ) {
+        current.push(child.cloneNode(true) as Element);
+        continue;
+      }
+
+      // A run can hold text and a picture together; keep the rPr with each part.
+      const rPr = runChildren.find(
+        (node) => node.namespaceURI === W && node.localName === 'rPr',
+      );
+      let pending: Element[] = [];
+      const flushPending = () => {
+        if (!pending.length) return;
+        current.push(
+          cloneRun(child, [
+            ...(rPr ? [rPr.cloneNode(true) as Element] : []),
+            ...pending,
+          ]),
+        );
+        pending = [];
+      };
+      for (const node of runChildren) {
+        if (node === rPr) continue;
+        const height = inlineDrawingHeightPx(node);
+        if (
+          height !== undefined &&
+          height >= INLINE_BLOCK_IMAGE_MIN_HEIGHT_PX
+        ) {
+          flushPending();
+          flushText();
+          pieces.push([
+            cloneRun(child, [
+              ...(rPr ? [rPr.cloneNode(true) as Element] : []),
+              node.cloneNode(true) as Element,
+            ]),
+          ]);
+          sawLargeImage = true;
+          continue;
+        }
+        pending.push(node.cloneNode(true) as Element);
+      }
+      flushPending();
+    }
+    flushText();
+
+    if (unsupported || !sawLargeImage) continue;
+    if (pieces.length < 2 || !pieces.some(hasVisibleText)) continue;
+
+    pieces.forEach((nodes, index) => {
+      const piece = paragraph.cloneNode(false) as Element;
+      const piecePPr = pPr?.cloneNode(true) as Element | undefined;
+      if (piecePPr) {
+        // A trailing section break must only stay on the last piece.
+        if (index < pieces.length - 1) {
+          for (const sectPr of [
+            ...piecePPr.getElementsByTagNameNS(W, 'sectPr'),
+          ]) {
+            sectPr.remove();
+          }
+        }
+        // Inline pictures did not carry paragraph spacing; keep before spacing
+        // on the first piece and after spacing on the last one.
+        if (index > 0 || index < pieces.length - 1) {
+          let spacing = [...piecePPr.children].find(
+            (node) => node.namespaceURI === W && node.localName === 'spacing',
+          );
+          if (!spacing) {
+            spacing = element(doc, W, 'w:spacing');
+            piecePPr.appendChild(spacing);
+          }
+          if (index > 0) {
+            spacing.removeAttributeNS(W, 'before');
+            spacing.removeAttributeNS(W, 'beforeLines');
+            spacing.removeAttributeNS(W, 'beforeAutospacing');
+            spacing.setAttributeNS(W, 'w:before', '0');
+            spacing.setAttributeNS(W, 'w:beforeLines', '0');
+          }
+          if (index < pieces.length - 1) {
+            spacing.removeAttributeNS(W, 'after');
+            spacing.removeAttributeNS(W, 'afterLines');
+            spacing.removeAttributeNS(W, 'afterAutospacing');
+            spacing.setAttributeNS(W, 'w:after', '0');
+            spacing.setAttributeNS(W, 'w:afterLines', '0');
+          }
+        }
+        piece.appendChild(piecePPr);
+      }
+      for (const node of nodes) piece.appendChild(node);
+      parent.insertBefore(piece, paragraph);
+    });
+    parent.removeChild(paragraph);
+    changed = true;
+  }
+
+  if (!changed) return false;
+  part.content = new XMLSerializer().serializeToString(doc);
   return true;
 }
 

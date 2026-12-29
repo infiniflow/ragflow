@@ -14,15 +14,12 @@
 //  limitations under the License.
 //
 
-// The chunk_agg navigation-tree router, the Go mirror of Python
-// dataset_api_service.py `_search_layers_nav_chunk_agg` under the default
-// _NAV_TREE_ROUTER = "chunk_agg". Where the nav_doc router descends compiled
-// nav rows, chunk_agg routes documents by aggregating raw-chunk retrieval hits:
-// every document that surfaces a relevant chunk is scored with a PageIndex
-// DocScore and returned with its nav_doc summary.
+// The chunk_agg navigation-tree router. Where the nav_doc router descends
+// compiled nav rows, chunk_agg routes documents by aggregating raw-chunk
+// retrieval hits: every document that surfaces a relevant chunk is scored with
+// a PageIndex DocScore and returned with its nav_doc summary.
 //
-// It lives in the nav service package (not the agentic harness) because the
-// Python source of this logic is dataset_api_service.py, not harness/. The
+// It lives in the nav service package rather than the agentic harness so the
 // harness tool layer only consumes it through the agentic NavTreeRouter
 // interface and supplies the retriever/summariser via dependency injection.
 
@@ -121,21 +118,18 @@ func rankedAggregates(agg map[string]*chunkAggregate) []*chunkAggregate {
 // the navigation_tree retrieval contract.
 //
 // The error is part of the contract: a retrieval FAILURE must not be reported as
-// an empty route. Python's _search_layers_nav_chunk_agg returns
-// ok=False/SERVER_ERROR on a retrieval exception and reserves ok=True/total=0
-// for "the pool aggregated to nothing", and the orchestrator picks its fallback
-// from exactly that distinction.
+// an empty route. Backend errors are returned to the caller while an empty
+// non-nil result is reserved for "the pool aggregated to nothing", because the
+// orchestrator chooses its fallback based on that distinction.
 type ChunkRetriever func(ctx context.Context, tenantID, kbID, query string, docScope []string, topN int, vecWeight float64) ([]map[string]any, error)
 
 // DocSummarizer loads the nav_doc "description" (the document's overall summary)
-// for a set of doc_ids, mirroring Python _nav_doc_summaries. Injected for the
-// same reason as ChunkRetriever.
+// for a set of doc_ids. Injected for the same reason as ChunkRetriever.
 type DocSummarizer func(ctx context.Context, tenantID, kbID string, docIDs []string) map[string]string
 
 // ChunkAggRouter is a NavTreeRouter that routes documents by aggregating
-// raw-chunk retrieval hits (Python default _NAV_TREE_ROUTER="chunk_agg"). It
-// returns the top documents by PageIndex docScore, each labelled with its
-// nav_doc summary.
+// raw-chunk retrieval hits (the default chunk_agg router). It returns the top
+// documents by PageIndex docScore, each labelled with its nav_doc summary.
 type ChunkAggRouter struct {
 	Retrieve  ChunkRetriever
 	Summarize DocSummarizer
@@ -195,7 +189,7 @@ func NewChunkAggRouter(retrieve ChunkRetriever, summarize DocSummarizer) *ChunkA
 }
 
 // ChunkAggSummarize adapts the nav service into the chunk_agg summarize leg,
-// reading each routed document's nav_doc summary (Python _nav_doc_summaries).
+// reading each routed document's nav_doc summary.
 func ChunkAggSummarize() DocSummarizer {
 	return func(ctx context.Context, tenantID, kbID string, docIDs []string) map[string]string {
 		ns := GetNavService()

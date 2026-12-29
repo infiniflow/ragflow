@@ -212,6 +212,7 @@ func TestTokenizerComponent_Invoke_NilChunks(t *testing.T) {
 }
 
 func TestTokenizerComponent_Invoke_EmbeddingOnly(t *testing.T) {
+	extra := map[string]any{"cad": map[string]any{"sheet_id": "sheet-1"}}
 	cIntf, err := NewTokenizerComponentWithResolver(map[string]any{
 		"search_method": []any{"embedding"},
 	}, func(ctx context.Context, _, _ string) (Embedder, string, error) {
@@ -224,20 +225,29 @@ func TestTokenizerComponent_Invoke_EmbeddingOnly(t *testing.T) {
 		"name":          "doc.pdf",
 		"kb_id":         "kb-1",
 		"output_format": "chunks",
-		"chunks":        []map[string]any{{"text": "alpha bravo"}},
+		"chunks": []map[string]any{
+			{"text": "alpha bravo"},
+			{"text": "charlie delta", "extra": extra},
+		},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
 	got, _ := schema.ChunkCarrierToMaps(out["chunks"])
-	if len(got) != 1 {
-		t.Fatalf("chunks len = %d, want 1", len(got))
+	if len(got) != 2 {
+		t.Fatalf("chunks len = %d, want 2", len(got))
 	}
 	if got[0]["q_4_vec"] == nil {
 		t.Fatalf("q_4_vec missing: %v", got[0])
 	}
 	if got[0]["content_ltks"] != nil || got[0]["content_sm_ltks"] != nil {
 		t.Fatalf("embedding-only mode should not emit full-text tokens: %v", got[0])
+	}
+	if _, exists := got[0]["extra"]; exists {
+		t.Fatalf("tokenizer wrote extra: %v", got[0]["extra"])
+	}
+	if !reflect.DeepEqual(got[1]["extra"], extra) {
+		t.Fatalf("tokenizer changed extra: %v", got[1]["extra"])
 	}
 	if out["embedding_token_consumption"] == nil {
 		t.Fatal("embedding_token_consumption missing")
@@ -442,11 +452,11 @@ func TestValidateTokenizerOutputs_EmbeddingMissingReturnsError(t *testing.T) {
 func TestExportAndClearTokenizerChunks_TermFieldsRequireVector(t *testing.T) {
 	for _, field := range []string{"questions", "keywords"} {
 		ck := schema.ChunkDoc{Questions: []string{"who"}, Keywords: []string{"name"}}
-		for _, raw := range []string{"[]", `["invalid"]`} {
-			ck.Extra = map[string]json.RawMessage{"q_1_vec": json.RawMessage(raw)}
+		for _, raw := range []any{[]float64{}, []string{"invalid"}} {
+			ck.Fields = map[string]any{"q_1_vec": raw}
 			_, err := exportAndClearTokenizerChunks([]schema.ChunkDoc{ck}, []string{"embedding"}, []string{field}, "kb")
 			if err == nil || !strings.Contains(err.Error(), "missing embedding vector") {
-				t.Fatalf("field %s with vector %s: got %v", field, raw, err)
+				t.Fatalf("field %s with vector %v: got %v", field, raw, err)
 			}
 		}
 	}
@@ -454,8 +464,8 @@ func TestExportAndClearTokenizerChunks_TermFieldsRequireVector(t *testing.T) {
 
 func TestExportAndClearTokenizerChunks_PreservesOrderTermsAndVector(t *testing.T) {
 	chunks := []schema.ChunkDoc{
-		{Text: "first", Questions: []string{"who"}, Extra: map[string]json.RawMessage{
-			"q_1_vec": json.RawMessage(`["invalid"]`), "q_2_vec": json.RawMessage(`[1,2]`),
+		{Text: "first", Questions: []string{"who"}, Fields: map[string]any{
+			"q_1_vec": []string{"invalid"}, "q_2_vec": []float64{1, 2},
 		}},
 		{Text: "second", Keywords: []string{"name"}},
 	}

@@ -47,12 +47,14 @@ var jsonTextColumns = map[string]bool{
 
 var memoryFieldToColumn = map[string]string{
 	"message_type": "message_type_kwd",
+	"fact_type":    "fact_type_kwd",
 	"status":       "status_int",
 	"content":      "content_ltks",
 }
 
 var memoryColumnToField = map[string]string{
 	"message_type_kwd": "message_type",
+	"fact_type_kwd":    "fact_type",
 	"status_int":       "status",
 	"content_ltks":     "content",
 }
@@ -289,6 +291,15 @@ func (e *Engine) encodeUpdateValue(kind, columnName string, value interface{}) (
 		return value, nil
 	}
 	if kind == "chunk" && value != nil {
+		// The PDF chunker attaches an array of bookmarks to the first
+		// chunk. The driver needs JSON text for this dynamic TEXT column.
+		if columnName == "__outline__" {
+			switch value.(type) {
+			case []any, []map[string]any:
+				encoded, err := json.Marshal(value)
+				return string(encoded), err
+			}
+		}
 		if chunkKeywordField(columnName) {
 			return encodeKeywords(value)
 		}

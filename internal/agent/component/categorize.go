@@ -60,7 +60,7 @@ type CategorizeParam struct {
 	BaseURL                  string
 }
 
-// CategorizeOutput mirrors the outputs map (per plan §2.11.3 row 6):
+// CategorizeOutput mirrors the outputs map:
 //
 //	"category" string             — chosen category name (or default if
 //	                                model returned something not in list)
@@ -87,9 +87,17 @@ func (c *CategorizeComponent) Invoke(ctx context.Context, db *gorm.DB, inputs ma
 	p := mergeCategorizeParam(c.param, inputs)
 	var err error
 	var modelType entity.ModelType
-	p.ModelID, p.Driver, p.APIKey, p.BaseURL, _, modelType, err = resolveModelRefWithType(ctx, db, p.ModelID, p.Driver, p.APIKey, p.BaseURL, entity.ModelTypeChat|entity.ModelTypeDecision)
+	var memberModelID string
+	originalModelID := p.ModelID
+	fo := chatGroupFailover{modelRef: originalModelID, driver: p.Driver, apiKey: p.APIKey, baseURL: p.BaseURL}
+	p.ModelID, p.Driver, p.APIKey, p.BaseURL, memberModelID, modelType, err = resolveModelRefWithType(ctx, db, p.ModelID, p.Driver, p.APIKey, p.BaseURL, entity.ModelTypeChat|entity.ModelTypeDecision)
 	if err != nil {
 		return nil, err
+	}
+	if state, stateErr := runtime.GetStateFromContext(ctx); stateErr == nil && state != nil {
+		if tid, ok := state.GetSysString("tenant_id"); ok {
+			fo.tenantID = tid
+		}
 	}
 	if modelType == 0 && isDecisionOnlyDriver(p.Driver) {
 		// The type could not be resolved (an unregistered model name with an
@@ -129,13 +137,13 @@ func (c *CategorizeComponent) Invoke(ctx context.Context, db *gorm.DB, inputs ma
 		if sysPrompt == "" {
 			sysPrompt = buildCategorizeSystemPrompt(p)
 		}
-		resp, invokeErr := getDefaultChatInvoker().Invoke(ctx, db, ChatInvokeRequest{
-			Driver: p.Driver, ModelName: p.ModelID, APIKey: p.APIKey, BaseURL: p.BaseURL,
+		resp, _, invokeErr := invokeChatWithGroupFailover(ctx, db, fo, getDefaultChatInvoker(), ChatInvokeRequest{
+			Driver: p.Driver, ModelName: p.ModelID, APIKey: p.APIKey, BaseURL: p.BaseURL, ModelID: memberModelID,
 			Messages: []schema.Message{
 				{Role: schema.System, Content: sysPrompt},
 				{Role: schema.User, Content: buildCategorizePrompt(history)},
 			},
-		})
+		}, failoverCanRetry)
 		err = invokeErr
 		if err == nil {
 			chosen, score = pickCategory(resp.Content, p.Categories, p.DefaultCategory)

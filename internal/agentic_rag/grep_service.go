@@ -187,7 +187,7 @@ func (g *GrepAdapter) fetchScoped(
 		KbIDs:        req.DatasetIDs,
 		Limit:        deepReadFetchLimit,
 		Filter:       filter,
-		SelectFields: selectFields,
+		SelectFields: selectFieldsWithTOCMarker(selectFields),
 		OrderBy:      sortExprFromFields(sortFields),
 	})
 	if err != nil {
@@ -204,6 +204,9 @@ func (g *GrepAdapter) fetchScoped(
 
 	out := make([]runtime.RetrievalChunk, 0, len(res.Chunks))
 	for _, raw := range res.Chunks {
+		if enginetypes.IsRetiredPageIndexRow(raw) {
+			continue
+		}
 		content := ""
 		if withFullContent {
 			content = contentWithWeightFromRaw(raw)
@@ -274,7 +277,7 @@ func (g *GrepAdapter) Grep(ctx context.Context, req runtime.GrepRequest) ([]runt
 			KbIDs:        req.DatasetIDs,
 			Pattern:      req.Pattern,
 			Sort:         sortExprFromFields(req.Sort), // same reading order as list_chunks
-			SelectFields: req.SelectFields,
+			SelectFields: selectFieldsWithTOCMarker(req.SelectFields),
 			Filter:       filter,
 		})
 		if err != nil {
@@ -609,7 +612,7 @@ func engineCallContext(ctx context.Context) (context.Context, context.CancelFunc
 	if ctx.Err() == nil {
 		return context.WithCancel(ctx)
 	}
-	return context.WithCancel(context.WithoutCancel(ctx))
+	return recoveryContext(ctx)
 }
 
 // translateGrepChunks converts regexp-search result maps into RetrievalChunk.
@@ -657,6 +660,9 @@ var (
 func translateGrepChunks(chunks []map[string]interface{}) []runtime.RetrievalChunk {
 	out := make([]runtime.RetrievalChunk, 0, len(chunks))
 	for _, raw := range chunks {
+		if enginetypes.IsRetiredPageIndexRow(raw) {
+			continue
+		}
 		out = append(out, runtime.RetrievalChunk{
 			ID:           runtime.FirstStringFromMap(raw, "id", "_id"),
 			Content:      contentWithWeightFromRaw(raw),
@@ -668,6 +674,16 @@ func translateGrepChunks(chunks []map[string]interface{}) []runtime.RetrievalChu
 		})
 	}
 	return out
+}
+
+func selectFieldsWithTOCMarker(fields []string) []string {
+	if len(fields) == 0 {
+		return grepChunksSelectFields
+	}
+	if !slices.Contains(fields, "toc_kwd") {
+		return append(slices.Clone(fields), "toc_kwd")
+	}
+	return fields
 }
 
 // contentWithWeightFromRaw returns the chunk's content string, preferring

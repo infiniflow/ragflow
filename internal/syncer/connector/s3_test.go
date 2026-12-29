@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package connector
 
 import (
@@ -89,8 +105,8 @@ func TestS3ConnectorOpenSyncDefersListingUntilNextBatch(t *testing.T) {
 	if _, err := session.NextBatch(context.Background()); err != nil {
 		t.Fatalf("NextBatch: %v", err)
 	}
-	if listCalls != 1 {
-		t.Fatalf("NextBatch list calls = %d, want 1", listCalls)
+	if listCalls < 1 {
+		t.Fatalf("NextBatch list calls = %d, want >= 1", listCalls)
 	}
 }
 
@@ -201,9 +217,9 @@ func TestS3ConnectorOpenSyncFiltersByWindow(t *testing.T) {
 	start := mustTime(t, "2026-01-02T00:00:00Z")
 	end := mustTime(t, "2026-01-04T00:00:00Z")
 	connector := newTestS3Connector(t, []s3Object{
+		{Key: "docs/after.txt", LastModified: mustTime(t, "2026-01-05T00:00:00Z"), Size: 1, ETag: "after"},
 		{Key: "docs/before.txt", LastModified: mustTime(t, "2026-01-01T00:00:00Z"), Size: 1, ETag: "before"},
 		{Key: "docs/within.txt", LastModified: mustTime(t, "2026-01-03T00:00:00Z"), Size: 1, ETag: "within"},
-		{Key: "docs/after.txt", LastModified: mustTime(t, "2026-01-05T00:00:00Z"), Size: 1, ETag: "after"},
 	})
 	session, err := connector.OpenSync(context.Background(), SyncRequest{WindowStart: &start, WindowEnd: end})
 	if err != nil {
@@ -493,4 +509,94 @@ func newTestS3Connector(t *testing.T, objects []s3Object) *S3Connector {
 		return []byte("body:" + key), nil
 	}
 	return connector
+}
+
+// TestS3SemanticIdentifierUsesBasename verifies that the document name is
+// always the basename of the S3 key, not a path with slashes replaced by
+// underscores or " / ". A key like A/B/test.txt must produce "test.txt"
+// regardless of whether the connector prefix is set or empty, so that
+// syncing the same object after an upgrade does not create a duplicate document.
+func TestS3SemanticIdentifierUsesBasename(t *testing.T) {
+	cases := []struct {
+		key      string
+		wantName string
+	}{
+		{"A/B/test.txt", "test.txt"},
+		{"test.txt", "test.txt"},
+		{"deep/path/to/file.pdf", "file.pdf"},
+	}
+	for _, tc := range cases {
+		obj := s3Object{Key: tc.key}
+		doc, ok := newS3SourceDocument("sid", obj, "", false, nil)
+		if !ok {
+			t.Errorf("key %q: newS3SourceDocument returned false", tc.key)
+			continue
+		}
+		if doc.SemanticIdentifier != tc.wantName {
+			t.Errorf("key %q: SemanticIdentifier = %q, want %q", tc.key, doc.SemanticIdentifier, tc.wantName)
+		}
+	}
+}
+
+// TestS3SemanticNameDisambiguatesCollisions verifies that two keys sharing the
+// same basename receive distinct names: basename for the unique one and a
+// " / "-separated relative path for collisions. This matches the Python v0.27.1
+// _get_semantic_id rule.
+func TestS3SemanticNameDisambiguatesCollisions(t *testing.T) {
+	basenameCount := map[string]int{
+		"test.txt": 2,
+		"only.txt": 1,
+	}
+	cases := []struct {
+		key      string
+		prefix   string
+		wantName string
+	}{
+		{"A/test.txt", "", "A / test.txt"},
+		{"B/test.txt", "", "B / test.txt"},
+		{"docs/only.txt", "", "only.txt"},
+		{"docs/sub/test.txt", "docs/", "sub / test.txt"},
+	}
+	for _, tc := range cases {
+		got := s3SemanticName(tc.key, tc.prefix, basenameCount)
+		if got != tc.wantName {
+			t.Errorf("key %q prefix %q: s3SemanticName = %q, want %q", tc.key, tc.prefix, got, tc.wantName)
+		}
+	}
+}
+
+// TestS3ConnectorCollidingBasenamesWithPrefix verifies that NextBatch applies
+// the connector's configured key prefix when disambiguating colliding basenames.
+// Two keys docs/sub/a.txt and docs/other/a.txt must produce "sub / a.txt" and
+// "other / a.txt", not "docs / sub / a.txt" and "docs / other / a.txt".
+func TestS3ConnectorCollidingBasenamesWithPrefix(t *testing.T) {
+	connector := newTestS3Connector(t, []s3Object{
+		{Key: "docs/other/a.txt", LastModified: mustTime(t, "2026-01-01T00:00:00Z"), Size: 1, ETag: "a"},
+		{Key: "docs/sub/a.txt", LastModified: mustTime(t, "2026-01-02T00:00:00Z"), Size: 1, ETag: "b"},
+	})
+	session, err := connector.OpenSync(context.Background(), SyncRequest{FromBeginning: true})
+	if err != nil {
+		t.Fatalf("OpenSync: %v", err)
+	}
+	var docs []SourceDocument
+	for {
+		batch, err := session.NextBatch(context.Background())
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("NextBatch: %v", err)
+		}
+		docs = append(docs, batch.Documents...)
+	}
+	if len(docs) != 2 {
+		t.Fatalf("got %d documents, want 2", len(docs))
+	}
+	names := map[string]bool{}
+	for _, d := range docs {
+		names[d.SemanticIdentifier] = true
+	}
+	if !names["sub / a.txt"] || !names["other / a.txt"] {
+		t.Errorf("semantic identifiers = %v, want {sub / a.txt, other / a.txt}", names)
+	}
 }

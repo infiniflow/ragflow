@@ -88,7 +88,7 @@ func runTurn(t *testing.T, conv *conversation, agent adk.Agent, messages ...adk.
 	t.Helper()
 	head := conv.head(context.Background())
 	iter := conv.runner(context.Background(), agent, false).Run(context.Background(), messages)
-	final, _, err := consumeAgentEvents(context.Background(), iter, noopDelta, nil, nil, nil)
+	final, _, err := consumeAgentEvents(context.Background(), iter, Input{OnDelta: noopDelta})
 	if err != nil {
 		conv.discardFailedTurn(context.Background(), head)
 	}
@@ -278,7 +278,7 @@ func TestRunPreservesUserImageAttachments(t *testing.T) {
 		MaxIterations: 2,
 		OnDelta:       func(string, string) {},
 	})
-	if err != nil || answer == "" || !seenImage {
-		t.Fatalf("Run: answer=%q err=%v seenImage=%v", answer, err, seenImage)
+	if err != nil || answer.Answer == "" || !seenImage {
+		t.Fatalf("Run: answer=%q err=%v seenImage=%v", answer.Answer, err, seenImage)
 	}
 }

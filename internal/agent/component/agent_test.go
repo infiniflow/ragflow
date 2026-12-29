@@ -1488,6 +1488,83 @@ func TestAgent_CanvasSubAgentToolNamesAreUniqueAfterNormalization(t *testing.T) 
 	}
 }
 
+func TestAgenticSearchCitationScope(t *testing.T) {
+	previous := agenttool.GetRetrievalService()
+	t.Cleanup(func() { agenttool.SetRetrievalService(previous) })
+	agenttool.SetRetrievalService(&fakeAgentRetrievalService{chunks: []agenttool.RetrievalChunk{
+		{ID: "c1", DocumentID: "d1", DocumentName: "Guide", Content: "Shuttle schedule"},
+		{ID: "c2", DocumentID: "d1", DocumentName: "Guide", Content: "Shuttle fares"},
+		{ID: "c3", DocumentID: "d2", DocumentName: "Map", Content: "Shuttle stops"},
+		{ID: "c4", DocumentID: "d3", DocumentName: "Child", Content: "Ferry schedule"},
+	}})
+	for _, tc := range []struct {
+		name   string
+		cite   bool
+		answer string
+	}{
+		{"disabled", false, "answer"},
+		{"no marker", true, "answer"},
+		{"selected", true, "answer [ID:c1]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inv := &groundingStreamingInvoker{groundingTestInvoker: groundingTestInvoker{responses: []string{tc.answer}}}
+			prev := getDefaultChatInvoker()
+			t.Cleanup(func() { SetDefaultChatInvoker(prev) })
+			SetDefaultChatInvoker(inv)
+			state := runtime.NewCanvasState("run", "session")
+			state.SeedIdentity("user", "tenant")
+			withAgentRunner(t, func(ctx context.Context, _ AgentParam) (*schema.Message, error) {
+				keyword := "shuttle"
+				if subAgentDepth(ctx) > 0 {
+					keyword = "ferry"
+				}
+				search := agenttool.NewAgenticSearchTool("hybrid_search")
+				out, err := search.InvokableRun(ctx, `{"query":"route","kb_ids":["kb"],"keywords":"`+keyword+`"}`)
+				if err != nil || !strings.Contains(strings.ToLower(out), keyword) {
+					t.Fatalf("search = %q, err = %v", out, err)
+				}
+				if subAgentDepth(ctx) > 0 {
+					if sources := chunksFromState(ctx); len(sources) != 0 {
+						t.Errorf("unexpected child grounding sources: %v", sources)
+					}
+					return &schema.Message{Role: schema.Assistant, Content: "child answer"}, nil
+				}
+				child := &subAgentTool{spec: SubAgentTool{Name: "child", Param: AgentParam{ModelID: "stub", MaxRounds: 1, Cite: true}}}
+				if got, err := child.InvokableRun(ctx, `{"user_prompt":"route"}`); err != nil || got != "child answer" {
+					t.Errorf("child answer = %q, err = %v", got, err)
+				}
+				return &schema.Message{Role: schema.Assistant, Content: "answer"}, nil
+			})
+			c := NewAgentComponent(AgentParam{ModelID: "stub", Cite: tc.cite})
+			out, err := c.Invoke(runtime.WithState(t.Context(), state), nil, map[string]any{"user_prompt": "route"})
+			if err != nil || out["content"] != tc.answer {
+				t.Fatalf("answer = %v, err = %v", out, err)
+			}
+			if tc.cite {
+				if inv.calls != 1 || len(inv.lastReq.Messages) == 0 {
+					t.Fatalf("expected only parent grounding, got %d calls", inv.calls)
+				}
+				prompt := inv.lastReq.Messages[0].Content
+				if !strings.Contains(prompt, "ID: c1") || !strings.Contains(prompt, "ID: c3") || strings.Contains(prompt, "ID: c4") {
+					t.Errorf("unexpected parent grounding prompt: %s", prompt)
+				}
+			} else if inv.calls != 0 {
+				t.Errorf("unexpected grounding calls: %d", inv.calls)
+			}
+			if tc.answer == "answer" {
+				if refs := state.GetRetrievalReference(); refs != nil {
+					t.Errorf("uncited references = %v", refs)
+				}
+				return
+			}
+			chunks, docs := state.GetRetrievalChunks(), state.GetRetrievalDocAggs()
+			if len(chunks) != 1 || chunks[0]["id"] != "c1" || len(docs) != 1 || docs["d1"]["count"] != 1 {
+				t.Errorf("published references = %v", state.GetRetrievalReference())
+			}
+		})
+	}
+}
+
 func TestAgent_SubAgentToolInvokableRunCallsChildAgent(t *testing.T) {
 	var got AgentParam
 	withAgentRunner(t, func(_ context.Context, p AgentParam) (*schema.Message, error) {
@@ -1693,6 +1770,163 @@ func TestAgentDisabledTemperatureAndTopP(t *testing.T) {
 	}
 }
 
+type recordingRetrievalService struct {
+	datasetIDs []string
+}
+
+func (s *recordingRetrievalService) Search(_ context.Context, _ *gorm.DB, req agenttool.RetrievalRequest) ([]agenttool.RetrievalChunk, error) {
+	s.datasetIDs = req.DatasetIDs
+	return nil, nil
+}
+
+func TestAgentRetrievalCanvasInstances(t *testing.T) {
+	previous := agenttool.GetRetrievalService()
+	fake := &recordingRetrievalService{}
+	agenttool.SetRetrievalService(fake)
+	defer agenttool.SetRetrievalService(previous)
+
+	datasets := []string{"faq", "instructions", "other"}
+	for _, tc := range []struct {
+		name      string
+		functions []string
+		want      []string
+	}{
+		{"defaults", []string{"", "", ""}, []string{"search_my_dateset", "search_my_dateset_2", "search_my_dateset_3"}},
+		{"reserved suffix", []string{"", "", "search_my_dateset_2"}, []string{"search_my_dateset", "search_my_dateset_3", "search_my_dateset_2"}},
+		{"repeated name", []string{"lookup", "lookup", "lookup"}, []string{"lookup", "lookup_2", "lookup_3"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var objects []any
+			for i, kb := range datasets {
+				objects = append(objects, map[string]any{
+					"component_name": "Retrieval",
+					"function_name":  tc.functions[i],
+					"params":         map[string]any{"kb_ids": []any{kb}, "retrieval_from": "dataset"},
+				})
+			}
+			p := agentParamFromMap(map[string]any{"tools": objects})
+			tools, err := buildAgentTools(t.Context(), p)
+			if err != nil {
+				t.Fatalf("buildAgentTools: %v (tools %v, params %v)", err, p.Tools, p.ToolParams)
+			}
+			if len(tools) != len(tc.want) {
+				t.Fatalf("got %d tools, want %d", len(tools), len(tc.want))
+			}
+			for i, want := range tc.want {
+				info, err := tools[i].Info(t.Context())
+				if err != nil || info.Name != want {
+					t.Fatalf("tool %d: got %+v, %v, want %s", i, info, err, want)
+				}
+				fake.datasetIDs = nil
+				if _, err := tools[i].(einotool.InvokableTool).InvokableRun(t.Context(), `{"query":"test"}`); err != nil {
+					t.Fatal(err)
+				}
+				if len(fake.datasetIDs) != 1 || fake.datasetIDs[0] != datasets[i] {
+					t.Fatalf("%s searched %v, want %s", want, fake.datasetIDs, datasets[i])
+				}
+			}
+		})
+	}
+}
+
+func TestAgentRetrievalMixedCanvasNames(t *testing.T) {
+	retrieval := map[string]any{"component_name": "Retrieval", "params": map[string]any{"kb_ids": []any{"faq"}}}
+	wiki := map[string]any{"component_name": "Wikipedia", "function_name": "search_my_dateset"}
+	for _, tc := range []struct {
+		name  string
+		items []any
+		want  []string
+	}{
+		{"string first", []any{"retrieval", retrieval}, []string{"search_my_dateset", "search_my_dateset_2"}},
+		{"string last", []any{retrieval, "retrieval"}, []string{"search_my_dateset", "search_my_dateset_2"}},
+		{"lookup key only", []any{wiki, retrieval}, []string{"wikipedia_search", "search_my_dateset"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := agentParamFromMap(map[string]any{"tools": tc.items})
+			tools, err := buildAgentTools(t.Context(), p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(tools) != len(tc.want) {
+				t.Fatalf("got %d tools", len(tools))
+			}
+			for i, tool := range tools {
+				info, err := tool.Info(t.Context())
+				if err != nil || info.Name != tc.want[i] {
+					t.Fatalf("tool %d: got %+v, %v, want %s", i, info, err, tc.want[i])
+				}
+				kb, hasKB := p.ToolParams[strings.ToLower(p.Tools[i])]["kb_ids"]
+				_, isObject := tc.items[i].(map[string]any)
+				ids, _ := kb.([]any)
+				if hasKB != (isObject && info.Name != "wikipedia_search") || (hasKB && (len(ids) != 1 || ids[0] != "faq")) {
+					t.Fatalf("unexpected dataset binding for %s: %v", info.Name, p.ToolParams)
+				}
+			}
+		})
+	}
+}
+
+func TestAgentRetrievalConfiguredNames(t *testing.T) {
+	previous := agenttool.GetRetrievalService()
+	fake := &recordingRetrievalService{}
+	agenttool.SetRetrievalService(fake)
+	defer agenttool.SetRetrievalService(previous)
+	retrieval := map[string]any{"component_name": "Retrieval", "params": map[string]any{"kb_ids": []any{"faq"}}}
+	dataset := map[string]any{"component_name": "Retrieval", "params": map[string]any{"dataset_ids": []any{"faq"}}}
+	child := map[string]any{"component_name": "Agent", "function_name": "search_my_dateset_2"}
+	named := map[string]any{"retrieval": map[string]any{"function_name": "lookup_instructions", "kb_ids": []any{"instructions"}}}
+	override := map[string]any{"kb_ids": []any{"instructions"}}
+	other := map[string]any{"component_name": "search_my_dataset", "params": map[string]any{"kb_ids": []any{"inline"}}}
+	for _, tc := range []struct {
+		items     []any
+		overrides map[string]any
+		names     []string
+		datasets  []string
+	}{
+		{[]any{dataset}, map[string]any{"retrieval": override}, []string{"search_my_dateset"}, []string{"instructions"}},
+		{[]any{retrieval}, map[string]any{"retrieval": map[string]any{"dataset_ids": []any{"instructions"}}}, []string{"search_my_dateset"}, []string{"instructions"}},
+		{[]any{retrieval, dataset}, map[string]any{"search_my_dateset_2": named["retrieval"]}, []string{"search_my_dateset", "lookup_instructions"}, []string{"faq", "instructions"}},
+		{[]any{retrieval, dataset, retrieval}, map[string]any{"search_my_dateset_2": map[string]any{"function_name": "search_my_dateset_3"}}, []string{"search_my_dateset", "search_my_dateset_3", "search_my_dateset_4"}, []string{"faq", "faq", "faq"}},
+		{[]any{retrieval, dataset, retrieval}, map[string]any{"search_my_dateset_3": map[string]any{"function_name": "search_my_dateset_2", "dataset_ids": []any{"last"}}}, []string{"search_my_dateset", "search_my_dateset_4", "search_my_dateset_2"}, []string{"faq", "faq", "last"}},
+		{[]any{retrieval, dataset, retrieval}, map[string]any{
+			"search_my_dateset_2": map[string]any{"function_name": "search_my_dateset_3", "kb_ids": []any{"second"}},
+			"search_my_dateset_3": map[string]any{"function_name": "search_my_dateset_2", "dataset_ids": []any{"last"}},
+		}, []string{"search_my_dateset", "search_my_dateset_3", "search_my_dateset_2"}, []string{"faq", "second", "last"}},
+		{[]any{retrieval, "retrieval"}, named, []string{"search_my_dateset", "lookup_instructions"}, []string{"faq", "instructions"}},
+		{[]any{"retrieval", retrieval}, named, []string{"lookup_instructions", "search_my_dateset"}, []string{"instructions", "faq"}},
+		{[]any{retrieval, retrieval, child}, nil, []string{"search_my_dateset", "search_my_dateset_3", "search_my_dateset_2"}, []string{"faq", "faq"}},
+		{[]any{retrieval, retrieval}, map[string]any{"search_my_dateset_2": override}, []string{"search_my_dateset", "search_my_dateset_2"}, []string{"faq", "instructions"}},
+		{[]any{retrieval, other}, map[string]any{
+			"retrieval":         map[string]any{"function_name": "lookup_first", "kb_ids": []any{"first"}},
+			"search_my_dataset": map[string]any{"function_name": "lookup_second", "kb_ids": []any{"second"}},
+		}, []string{"lookup_first", "lookup_second"}, []string{"first", "second"}},
+		{[]any{retrieval, "retrieval"}, map[string]any{"retrieval": override}, []string{"search_my_dateset", "search_my_dateset_2"}, []string{"faq", "instructions"}},
+	} {
+		p := agentParamFromMap(map[string]any{"tools": tc.items, "tool_params": tc.overrides})
+		tools, err := buildAgentTools(t.Context(), p)
+		if err != nil || len(tools) != len(tc.names) {
+			t.Errorf("build tools %v: %v, count %d", tc.names, err, len(tools))
+			continue
+		}
+		for i, tool := range tools {
+			info, err := tool.Info(t.Context())
+			if err != nil || info.Name != tc.names[i] {
+				t.Errorf("tool %d: got %+v, %v, want %s", i, info, err, tc.names[i])
+			}
+			if i < len(tc.datasets) {
+				fake.datasetIDs = nil
+				if _, err := tool.(einotool.InvokableTool).InvokableRun(t.Context(), `{"query":"test"}`); err != nil {
+					t.Fatal(err)
+				}
+				ids := fake.datasetIDs
+				if len(ids) != 1 || ids[0] != tc.datasets[i] {
+					t.Errorf("tool %d: got %v want %s", i, ids, tc.datasets[i])
+				}
+			}
+		}
+	}
+}
+
 func TestAgent_MultipleRetrievalToolsUseFunctionName(t *testing.T) {
 	p := AgentParam{
 		Tools: []string{"search_archa_metodika", "search_archa_data"},
@@ -1730,6 +1964,152 @@ func TestAgent_MultipleRetrievalToolsUseFunctionName(t *testing.T) {
 		names[info.Name] = true
 	}
 	if !names["search_archa_metodika"] || !names["search_archa_data"] {
+		t.Fatalf("expected distinct retrieval tool names, got %v", names)
+	}
+}
+
+func TestAgent_CanvasAliasToolKeepsCanonicalToolParams(t *testing.T) {
+	cases := []struct {
+		name      string
+		component string
+		key       string
+		args      string
+		wantErr   string
+	}{
+		// A 2001-rune query fails after the key check and before any request.
+		{"tinyfish", "TinyFishSearch", "tinyfish", `{"query":"` + strings.Repeat("a", 2001) + `"}`, "query must be at most"},
+		// An unknown time_range fails after the key check and before any request.
+		{"octen", "OctenSearch", "octen", `{"query":"ragflow","time_range":"bogus"}`, "time_range"},
+		// An unknown freshness fails after the key check and before any request.
+		{"gainflow", "GainflowSearch", "gainflow", `{"query":"ragflow","freshness":"bogus"}`, "freshness"},
+		// An unknown time_period fails after the key check and before any request.
+		{"serpwiz", "SerpWizSearch", "serpwiz", `{"query":"ragflow","time_period":"bogus"}`, "time_period"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := agentParamFromMap(map[string]any{
+				"tools": []any{map[string]any{"component_name": tc.component}},
+				"tool_params": map[string]any{
+					tc.key: map[string]any{"api_key": "configured-key"},
+				},
+			})
+			tools, err := buildAgentTools(t.Context(), p)
+			if err != nil {
+				t.Fatalf("buildAgentTools: %v", err)
+			}
+			if len(tools) != 1 {
+				t.Fatalf("len(tools) = %d, want 1", len(tools))
+			}
+			invokable, ok := tools[0].(einotool.InvokableTool)
+			if !ok {
+				t.Fatalf("tool %T is not invokable", tools[0])
+			}
+			out, err := invokable.InvokableRun(t.Context(), tc.args)
+			if err != nil {
+				t.Fatalf("InvokableRun: %v", err)
+			}
+			if strings.Contains(out, "api_key is required") {
+				t.Fatalf("canonical tool_params key was dropped: %s", out)
+			}
+			if !strings.Contains(out, tc.wantErr) {
+				t.Fatalf("output = %s, want error containing %q", out, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestAgent_OneCLIToolBuildsFromCanvasToolRecord(t *testing.T) {
+	cases := map[string]map[string]any{
+		// The shape the Agent form saves: the session token sits in the tool's
+		// own params under api_key.
+		"tool record params": {
+			"tools": []any{map[string]any{
+				"component_name": "OneCLIRequest",
+				"name":           "OneCLI",
+				"params": map[string]any{
+					"api_key": "oc_agent_configured-token",
+					"api_url": "",
+				},
+			}},
+		},
+		// The Canvas alias keeps settings stored under the registry name.
+		"canonical tool_params": {
+			"tools": []any{map[string]any{"component_name": "OneCLIRequest"}},
+			"tool_params": map[string]any{
+				"onecli": map[string]any{"api_key": "oc_agent_configured-token"},
+			},
+		},
+	}
+	for name, params := range cases {
+		t.Run(name, func(t *testing.T) {
+			tools, err := buildAgentTools(t.Context(), agentParamFromMap(params))
+			if err != nil {
+				t.Fatalf("buildAgentTools: %v", err)
+			}
+			if len(tools) != 1 {
+				t.Fatalf("len(tools) = %d, want 1", len(tools))
+			}
+			info, err := tools[0].Info(t.Context())
+			if err != nil {
+				t.Fatalf("tool.Info: %v", err)
+			}
+			if info.Name != "onecli_request" {
+				t.Fatalf("tool name = %q, want onecli_request", info.Name)
+			}
+			invokable, ok := tools[0].(einotool.InvokableTool)
+			if !ok {
+				t.Fatalf("tool %T is not invokable", tools[0])
+			}
+			// A plain http address fails after the token check and before any request.
+			out, err := invokable.InvokableRun(t.Context(), `{"url":"http://api.example.test/"}`)
+			if err != nil {
+				t.Fatalf("InvokableRun: %v", err)
+			}
+			if strings.Contains(out, "session token") {
+				t.Fatalf("the configured session token was dropped: %s", out)
+			}
+			if !strings.Contains(out, "must start with https://") {
+				t.Fatalf("output = %s, want the https error", out)
+			}
+		})
+	}
+}
+
+func TestAgent_RetrievalToolsNamedLikeTinyFishAliasesStayDistinct(t *testing.T) {
+	p := AgentParam{
+		Tools: []string{"tinyfish", "tinyfish_search"},
+		ToolParams: map[string]map[string]any{
+			"tinyfish": {
+				"component_name": "Retrieval",
+				"function_name":  "tinyfish",
+				"description":    "First retrieval.",
+				"kb_ids":         []any{"kb-a"},
+			},
+			"tinyfish_search": {
+				"component_name": "Retrieval",
+				"function_name":  "tinyfish_search",
+				"description":    "Second retrieval.",
+				"kb_ids":         []any{"kb-b"},
+			},
+		},
+		MaxRounds: 1,
+	}
+	tools, err := buildAgentTools(t.Context(), p)
+	if err != nil {
+		t.Fatalf("buildAgentTools: %v", err)
+	}
+	if len(tools) != 2 {
+		t.Fatalf("len(tools) = %d, want 2", len(tools))
+	}
+	names := make(map[string]bool)
+	for _, tool := range tools {
+		info, err := tool.Info(t.Context())
+		if err != nil {
+			t.Fatalf("tool.Info: %v", err)
+		}
+		names[info.Name] = true
+	}
+	if !names["tinyfish"] || !names["tinyfish_search"] {
 		t.Fatalf("expected distinct retrieval tool names, got %v", names)
 	}
 }

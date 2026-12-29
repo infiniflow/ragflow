@@ -34,8 +34,7 @@ import (
 )
 
 // migrationDBVersionMarker is the system_settings key that records how far the
-// database has been migrated. It is shared with tools/scripts/mysql_migration.py
-// so the Python and Go migrations can skip work the other has already done.
+// database has been migrated so subsequent runs can skip already-applied work.
 const migrationDBVersionMarker = "mysql_migration.database.version"
 
 // modelMigrationBaseVersion is the version the base tenant model table

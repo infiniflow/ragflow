@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 package channels
 
 import (
@@ -214,6 +216,90 @@ func TestGatewayHealthURLRejectsRemoteHost(t *testing.T) {
 	if got := gatewayHealthURL(); got != "" {
 		t.Fatalf("gatewayHealthURL() = %q, want empty URL for a non-loopback host", got)
 	}
+}
+
+func TestThinkingNotifierOnlySendsForWeCom(t *testing.T) {
+	msg := core.IncomingMessage{ChatID: "user-1", MessageID: "message-1"}
+	wecom := &recordingChannel{channelID: "wecom"}
+	notify := thinkingNotifier(t.Context(), wecom, msg)
+	if notify == nil {
+		t.Fatal("WeCom must have a thinking notifier")
+	}
+	if err := notify(); err != nil {
+		t.Fatalf("thinking notifier error = %v", err)
+	}
+	if len(wecom.sent) != 1 || wecom.sent[0].ChatID != msg.ChatID ||
+		wecom.sent[0].Text != thinkingPlaceholder || wecom.sent[0].ReplyToMessageID != msg.MessageID {
+		t.Fatalf("thinking message = %+v", wecom.sent)
+	}
+
+	if notify := thinkingNotifier(t.Context(), &recordingChannel{channelID: "telegram"}, msg); notify != nil {
+		t.Fatal("non-WeCom channels must not send the thinking placeholder")
+	}
+}
+
+func TestSendChannelAnswerRetriesWeComFinalDelivery(t *testing.T) {
+	ch := &recordingChannel{
+		channelID:  "wecom",
+		sendErrors: []error{retryableChannelSendTestError{}, retryableChannelSendTestError{}},
+	}
+	msg := core.OutgoingMessage{ChatID: "user-1", Text: "answer", ReplyToMessageID: "message-1"}
+	if err := sendChannelAnswer(t.Context(), ch, msg); err != nil {
+		t.Fatalf("sendChannelAnswer() error = %v", err)
+	}
+	if ch.sendCalls != weComFinalSendAttempts {
+		t.Fatalf("send calls = %d, want %d", ch.sendCalls, weComFinalSendAttempts)
+	}
+	if len(ch.sent) != 1 || ch.sent[0] != msg {
+		t.Fatalf("sent messages = %+v", ch.sent)
+	}
+}
+
+func TestSendChannelAnswerMarksExhaustedRetriesNonRetryable(t *testing.T) {
+	ch := &recordingChannel{
+		channelID: "wecom",
+		sendErrors: []error{
+			retryableChannelSendTestError{},
+			retryableChannelSendTestError{},
+			retryableChannelSendTestError{},
+		},
+	}
+	err := sendChannelAnswer(t.Context(), ch, core.OutgoingMessage{ChatID: "user-1", Text: "answer"})
+	if err == nil {
+		t.Fatal("sendChannelAnswer() succeeded after every delivery attempt failed")
+	}
+	if isRetryableChannelMessageError(err) {
+		t.Fatalf("exhausted final delivery remained retryable: %v", err)
+	}
+	if ch.sendCalls != weComFinalSendAttempts {
+		t.Fatalf("send calls = %d, want %d", ch.sendCalls, weComFinalSendAttempts)
+	}
+}
+
+type retryableChannelSendTestError struct{}
+
+func (retryableChannelSendTestError) Error() string   { return "retryable send failure" }
+func (retryableChannelSendTestError) Retryable() bool { return true }
+
+type recordingChannel struct {
+	channelID  string
+	sendErrors []error
+	sendCalls  int
+	sent       []core.OutgoingMessage
+}
+
+func (c *recordingChannel) ChannelID() string                     { return c.channelID }
+func (c *recordingChannel) AccountID() string                     { return "account-1" }
+func (c *recordingChannel) SetMessageHandler(core.MessageHandler) {}
+func (c *recordingChannel) Start(context.Context) error           { return nil }
+func (c *recordingChannel) Stop(context.Context) error            { return nil }
+func (c *recordingChannel) Send(_ context.Context, msg core.OutgoingMessage) error {
+	c.sendCalls++
+	if len(c.sendErrors) >= c.sendCalls {
+		return c.sendErrors[c.sendCalls-1]
+	}
+	c.sent = append(c.sent, msg)
+	return nil
 }
 
 func TestGatewayReachableUsesSafeLoopbackProbe(t *testing.T) {

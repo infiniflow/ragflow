@@ -93,7 +93,15 @@ func retryObjectOp(ctx context.Context, attempts int, onRetry func(), op func() 
 // destination is removed best-effort under a detached 30s context derived via
 // context.WithoutCancel — so cleanup survives a parent canceled during the
 // source removal — and the move reports failure.
-func moveWithRollback(ctx context.Context, srcBucket, srcPath, destBucket, destPath string, copyFn func() bool, removeSrc, removeDest func(context.Context) error) bool {
+//
+// Moving an object onto itself is a no-op that succeeds only when the object
+// exists. It must not go through copy-then-remove: the remove would delete
+// the object the copy just wrote, and some backends reject a self-copy
+// outright. existsFn answers the existence question for that case.
+func moveWithRollback(ctx context.Context, srcBucket, srcPath, destBucket, destPath string, existsFn, copyFn func() bool, removeSrc, removeDest func(context.Context) error) bool {
+	if srcBucket == destBucket && srcPath == destPath {
+		return existsFn()
+	}
 	if !copyFn() {
 		return false
 	}
