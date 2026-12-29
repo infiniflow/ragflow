@@ -31,6 +31,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf16"
 
 	"github.com/xuri/excelize/v2"
 )
@@ -181,20 +183,53 @@ func parseMarkdownTables(content string) []xlsxTable {
 }
 
 // sanitizeSheetName clamps a title to Excel's sheet-name rules
-// (max 31 characters, no / \ * ? [ ] :) and falls back to "Table_N".
+// (max 31 characters, no / \ * ? [ ] :, no single quote at either end)
+// and falls back to "Table_N".
 func sanitizeSheetName(title string, index int) string {
 	name := title
 	if name == "" {
 		name = fmt.Sprintf("Table_%d", index+1)
 	}
-	if runes := []rune(name); len(runes) > 31 {
-		name = string(runes[:31])
+	if runes := []rune(name); len(runes) > excelize.MaxSheetNameLength {
+		name = string(runes[:excelize.MaxSheetNameLength])
 	}
 	name = strings.NewReplacer("/", "_", "\\", "_", "*", "", "?", "", "[", "", "]", "", ":", "").Replace(name)
+	name = truncateSheetName(name, excelize.MaxSheetNameLength)
+	name = strings.Trim(name, "'")
 	if strings.TrimSpace(name) == "" {
 		name = fmt.Sprintf("Table_%d", index+1)
 	}
 	return name
+}
+
+// truncateSheetName cuts name to at most limit UTF-16 code units, the unit
+// in which Excel and Excelize count the sheet-name limit: an emoji takes two.
+func truncateSheetName(name string, limit int) string {
+	units := 0
+	for i, r := range name {
+		units += utf16.RuneLen(r)
+		if units > limit {
+			return name[:i]
+		}
+	}
+	return name
+}
+
+// foldSheetName returns the same key for names that strings.EqualFold, which
+// Excelize uses to look up a sheet, considers equal. strings.ToLower does not:
+// it keeps "σ" and "ς" apart.
+func foldSheetName(name string) string {
+	return strings.Map(func(r rune) rune {
+		// SimpleFold goes through the equal runes upwards and then starts over
+		// at the smallest one.
+		for {
+			next := unicode.SimpleFold(r)
+			if next <= r {
+				return next
+			}
+			r = next
+		}
+	}, name)
 }
 
 // WriteXLSX converts Markdown content into an Excel workbook: each
@@ -209,32 +244,31 @@ func WriteXLSX(content string, _ XLSXOptions) ([]byte, error) {
 		tables = []xlsxTable{{sheetName: "Data", rows: [][]any{{content}}}}
 	}
 	used := make(map[string]bool)
-	for _, t := range tables {
+	for i, t := range tables {
 		name := t.sheetName
 		// Ensure unique sheet names: on collision append _1, _2, ...
-		// to the original name, truncating it in characters so the
-		// final name stays within the 31-character limit. Keys are
-		// lowercased because Excel and Excelize resolve sheet names
-		// case-insensitively: with a case-sensitive map, "Report"
-		// followed by "report" would alias to the same sheet and the
-		// second table would overwrite the first.
-		key := strings.ToLower(name)
-		original := []rune(name)
+		// to the original name, truncating it so the final name
+		// stays within the 31-character limit. Keys are case-folded
+		// because Excel and Excelize resolve sheet names
+		// case-insensitively: otherwise "Report" followed by "report"
+		// would alias to the same sheet and the second table would
+		// overwrite the first.
+		key := foldSheetName(name)
+		original := name
 		for counter := 1; used[key]; counter++ {
 			suffix := "_" + strconv.Itoa(counter)
-			trim := 31 - len(suffix)
-			if trim < 1 {
-				trim = 1
-			}
-			base := original
-			if len(base) > trim {
-				base = base[:trim]
-			}
-			name = string(base) + suffix
-			key = strings.ToLower(name)
+			trim := max(excelize.MaxSheetNameLength-len(suffix), 1)
+			name = truncateSheetName(original, trim) + suffix
+			key = foldSheetName(name)
 		}
 		used[key] = true
-		if _, err := f.NewSheet(name); err != nil {
+		if i == 0 {
+			// Reuse the default sheet. Deleting it at the end would
+			// drop a table that is itself named "Sheet1".
+			if err := f.SetSheetName("Sheet1", name); err != nil {
+				return nil, fmt.Errorf("xlsx: rename default sheet to %q: %w", name, err)
+			}
+		} else if _, err := f.NewSheet(name); err != nil {
 			return nil, fmt.Errorf("xlsx: new sheet %q: %w", name, err)
 		}
 
@@ -255,10 +289,6 @@ func WriteXLSX(content string, _ XLSXOptions) ([]byte, error) {
 			}
 			row++
 		}
-	}
-	// Drop the default sheet; the workbook always has real sheets here.
-	if err := f.DeleteSheet("Sheet1"); err != nil {
-		return nil, fmt.Errorf("xlsx: delete default sheet: %w", err)
 	}
 
 	var buf bytes.Buffer
