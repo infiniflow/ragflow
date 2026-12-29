@@ -22,19 +22,15 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/alicebob/miniredis/v2"
-
 	"ragflow/internal/dao"
-	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
-	"ragflow/internal/server/config"
+	"ragflow/internal/testutil/kvrockstest"
 )
 
 func configureChatAssistantModel(t *testing.T, handler http.HandlerFunc) {
@@ -173,13 +169,7 @@ func TestChatPredictionAccess(t *testing.T) {
 func TestChatPredictionDeduplication(t *testing.T) {
 	s, ctx := turnTestSession(t, AsyncChatResult{Final: true, Answer: "Answer"})
 	turn := saveAssistantTurn(t, s, ctx, "Question", "")
-	redis := miniredis.RunT(t)
-	port, _ := strconv.Atoi(redis.Port())
-	kv, err := kvrocks.Dial(ctx, config.KvrocksConfig{Host: redis.Host(), Port: port})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer kv.GetClient().Close()
+	_, kv := kvrockstest.New(t)
 	var calls atomic.Int32
 	configureChatAssistantModel(t, func(w http.ResponseWriter, _ *http.Request) {
 		if calls.Add(1) == 1 {

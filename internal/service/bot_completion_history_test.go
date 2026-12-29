@@ -1225,8 +1225,14 @@ func TestChatChannelAutomaticTitle(t *testing.T) {
 	}
 	ctx = context.WithValue(ctx, channelChatSessionContextKey{}, channelChatSession{sessionID: session.ID, name: channelName})
 	ctx = WithTurnOptions(ctx, TurnOptions{})
-	if _, err := s.ChatCompletions(ctx, "chat", session.ID, nil, q, nil, "", nil, nil, false, true, make(chan string, 16)); err != nil {
+	stream := make(chan string, 16)
+	if _, err := s.ChatCompletions(ctx, "chat", session.ID, nil, q, nil, "", nil, nil, false, true, stream); err != nil {
 		t.Fatal(err)
+	}
+	for len(stream) > 0 {
+		if strings.Contains(<-stream, `"title_pending"`) {
+			t.Fatal("unexpected title hint on channel stream")
+		}
 	}
 	waitForChatTitle(t, session.ID, "(channel: Ops (West) Team) 维修报告")
 }

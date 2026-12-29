@@ -455,6 +455,7 @@ func (s *ChatSessionService) runCompletion(w *completionWriter, dialog *entity.C
 	if w.native && w.stream != nil {
 		turn.LastSeq++
 	}
+	var titlePending bool
 	if err := s.saveTurn(w.ctx, turn, message, frame.View); err != nil {
 		if turn.ActiveSession != nil {
 			execution.recordPending(true)
@@ -463,7 +464,7 @@ func (s *ChatSessionService) runCompletion(w *completionWriter, dialog *entity.C
 			return w.fail(err)
 		}
 	} else {
-		frame.TitlePending = s.startChatSessionTitle(w.ctx, w.session, turn)
+		titlePending = s.startChatSessionTitle(w.ctx, w.session, turn)
 	}
 	if w.native {
 		if turn.Phase == "deleted" {
@@ -483,6 +484,7 @@ func (s *ChatSessionService) runCompletion(w *completionWriter, dialog *entity.C
 		frame.Saved, frame.Released = &turn.Saved, &released
 		frame.View.Phase = turn.Phase
 		if w.stream != nil {
+			frame.TitlePending = titlePending
 			turn.LastSeq--
 		}
 	} else if runErr != nil {
