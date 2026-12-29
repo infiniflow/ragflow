@@ -279,7 +279,8 @@ func forEachDOCXTableImage(el docxIRElement, visit func(docxTableImage) bool) bo
 // whose authors left the caption paragraph in the Normal style.
 var docxFigureLabel = regexp.MustCompile(`(?i)^(?:图\s*[0-9一二三四五六七八九十]+|fig(?:ure)?\.?\s*[0-9]+)(?:[.：:、\s-]|$)`)
 
-var docxTableLabel = regexp.MustCompile(`(?i)^(?:表|tab)`)
+// docxTableLabel matches "Table 1", "Tabelle 2", "Tab. 3", "TABLE IV" or "表1".
+var docxTableLabel = regexp.MustCompile(`(?i)^(?:表|tab\pL*\.?)\s*(?:[0-9一二三四五六七八九十]|[ivx]+\b)`)
 
 const docxPanelLabel = `第[一二三四五六七八九十百零〇两0-9]+\p{Han}`
 

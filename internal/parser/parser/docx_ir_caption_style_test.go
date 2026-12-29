@@ -155,6 +155,14 @@ func TestBuildDOCXJSONSections_CaptionOfPictureStaysInPlace(t *testing.T) {
 			[]string{picture, caption("表1 费用"), text("", "单位：万元"), table},
 			[]string{"picture", "单位：万元", "[表1 费用]"},
 		},
+		"other table labels below a picture": {
+			[]string{picture, caption("Tab. 1 Costs"), costs, table, picture, caption("表1费用"), costs, table, picture, caption("TABLE II. SALES"), sales, table},
+			[]string{"picture", "Costs fell.", "[Tab. 1 Costs]", "picture", "Costs fell.", "[表1费用]", "picture", "Sales rose.", "[TABLE II. SALES]"},
+		},
+		"picture captions that only look like a table label": {
+			[]string{picture, caption("表面处理后的样品"), costs, picture, caption("Tablets on a desk"), costs, table},
+			[]string{"picture", "表面处理后的样品", "Costs fell.", "picture", "Tablets on a desk", "Costs fell.", "[]"},
+		},
 		"a picture and a table": {
 			[]string{picture, caption("Figure 1: Sales"), caption("Costs"), table},
 			[]string{"picture", "Figure 1: Sales", "[Costs]"},
