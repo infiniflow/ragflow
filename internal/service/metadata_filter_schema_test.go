@@ -157,6 +157,71 @@ func TestBuildMetaFilterSchema(t *testing.T) {
 	}
 }
 
+func TestMetaFilterEnumStopsAtTheLimit(t *testing.T) {
+	values := make([]string, metaFilterEnumLimit)
+	for i := range values {
+		values[i] = fmt.Sprintf("v%d", i)
+	}
+
+	var enum metaFilterEnum
+	enum.add(values)
+	enum.add(values)
+	if enum.open || !slices.Equal(enum.values, values) {
+		t.Fatalf("an enum at the limit: open = %v with %d values, want it closed with %d", enum.open, len(enum.values), len(values))
+	}
+	enum.add([]string{"one more", "and another"})
+	if !enum.open || len(enum.values) != metaFilterEnumLimit {
+		t.Fatalf("an enum over the limit: open = %v with %d values, want it open with %d", enum.open, len(enum.values), metaFilterEnumLimit)
+	}
+
+	open := metaFilterEnum{open: true}
+	open.add(values)
+	if len(open.values) != 0 {
+		t.Fatalf("an open enum collected %d values", len(open.values))
+	}
+}
+
+// TestBuildMetaFilterSchema_ConflictingScalarTypes pins that the schema does not
+// depend on the order of the datasets.
+func TestBuildMetaFilterSchema_ConflictingScalarTypes(t *testing.T) {
+	declared := map[string][]common.MetadataFieldDef{
+		"kb-1": {
+			{Key: "score", Type: "string"},
+			{Key: "released", Type: "time"},
+			{Key: "year", Type: "number"},
+			{Key: "pages", Type: " Number "},
+			{Key: "labels", Type: "string"},
+			{Key: "topics", Type: "string"},
+		},
+		"kb-2": {
+			{Key: "score", Type: "number"},
+			{Key: "released", Type: "string"},
+			{Key: "year", Type: "number"},
+			{Key: "pages"},
+			{Key: "labels", Type: "number"},
+			{Key: "topics", Type: "number"},
+		},
+		"kb-3": {{Key: "labels", Type: "list"}},
+	}
+	rows := []entity.DatasetMetadataField{
+		{KBID: "kb-2", Key: "score", Type: common.MetadataTypeNumber},
+		{KBID: "kb-1", Key: "topics", Type: common.MetadataTypeList},
+	}
+	want := metaFilterSchema{
+		"year": {Type: "number", Operators: metaFilterNumberOperators},
+		// A declaration without a type does not conflict.
+		"pages": {Type: "number", Operators: metaFilterNumberOperators},
+		// A declared or recorded list wins over every scalar.
+		"labels": {Type: "list", Operators: metaFilterListOperators},
+		"topics": {Type: "list", Operators: metaFilterListOperators},
+	}
+	for _, found := range [][]string{{"kb-1", "kb-2", "kb-3"}, {"kb-3", "kb-2", "kb-1"}} {
+		if got := buildMetaFilterSchema(found, declared, rows); !reflect.DeepEqual(got, want) {
+			t.Errorf("buildMetaFilterSchema(%v) =\n%#v\nwant\n%#v", found, got, want)
+		}
+	}
+}
+
 func TestMetaFilterSchemaNarrow(t *testing.T) {
 	schema := metaFilterSchema{
 		"author":    {Type: "string", Operators: metaFilterStringOperators},
@@ -217,10 +282,14 @@ func TestValidateGeneratedMetaFilter(t *testing.T) {
 		{name: "value outside the enum", filters: MetaFilterResult{Conditions: []MetaFilterCondition{{Key: "status", Op: "in", Value: []interface{}{"final", "archived"}}}}, wantErr: "not in the field's enum"},
 		{name: "enum set with a member of another type", filters: MetaFilterResult{Conditions: []MetaFilterCondition{{Key: "status", Op: "in", Value: []interface{}{"Draft", 123.0}}}}, wantErr: "not in the field's enum"},
 		{name: "enum set with a null member", filters: MetaFilterResult{Conditions: []MetaFilterCondition{{Key: "status", Op: "not in", Value: []interface{}{"Draft", nil}}}}, wantErr: "requires non-empty scalar values"},
+		{name: "enum set with a blank member", filters: MetaFilterResult{Conditions: []MetaFilterCondition{{Key: "status", Op: "in", Value: []interface{}{"Draft", " "}}}}, wantErr: "requires non-empty scalar values"},
+		{name: "enum set with an object member", filters: MetaFilterResult{Conditions: []MetaFilterCondition{{Key: "status", Op: "in", Value: []interface{}{"Draft", map[string]interface{}{"value": "final"}}}}}, wantErr: "requires non-empty scalar values"},
 		{name: "enum value that is an object", filters: MetaFilterResult{Conditions: []MetaFilterCondition{{Key: "status", Op: "=", Value: map[string]interface{}{"value": "final"}}}}, wantErr: "requires non-empty scalar values"},
 		{name: "empty set", filters: MetaFilterResult{Conditions: []MetaFilterCondition{{Key: "year", Op: "in", Value: []interface{}{}}}}, wantErr: "requires a value"},
 		{name: "number set with a boolean", filters: MetaFilterResult{Conditions: []MetaFilterCondition{{Key: "year", Op: "in", Value: []interface{}{"1", false}}}}, wantErr: "not a number"},
 		{name: "number set with a null member", filters: MetaFilterResult{Conditions: []MetaFilterCondition{{Key: "year", Op: "in", Value: []interface{}{1.0, nil}}}}, wantErr: "requires non-empty scalar values"},
+		{name: "number set with a blank member", filters: MetaFilterResult{Conditions: []MetaFilterCondition{{Key: "year", Op: "not in", Value: []interface{}{2020.0, ""}}}}, wantErr: "requires non-empty scalar values"},
+		{name: "number set with an object member", filters: MetaFilterResult{Conditions: []MetaFilterCondition{{Key: "year", Op: "not in", Value: []interface{}{2020.0, map[string]interface{}{"value": 2021.0}}}}}, wantErr: "requires non-empty scalar values"},
 		{name: "number that is not finite", filters: MetaFilterResult{Conditions: []MetaFilterCondition{{Key: "year", Op: "<", Value: "inf"}}}, wantErr: "not a number"},
 		{
 			name:      "numbers and numeric strings in a set",

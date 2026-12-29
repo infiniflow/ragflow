@@ -89,7 +89,8 @@ func (s *MetadataService) metaFilterSchema(ctx context.Context, kbIDs []string) 
 	return buildMetaFilterSchema(found, declared, rows), nil
 }
 
-// metaFilterEnum collects the enum of one key across datasets.
+// metaFilterEnum collects the enum of one key across datasets. An open enum
+// accepts any value, so it collects nothing more.
 type metaFilterEnum struct {
 	values []string
 	open   bool
@@ -98,14 +99,22 @@ type metaFilterEnum struct {
 func (e *metaFilterEnum) add(values []string) {
 	added := false
 	for _, value := range values {
+		if e.open {
+			return
+		}
 		value = strings.TrimSpace(value)
 		if value == "" {
 			continue
 		}
 		added = true
-		if !slices.Contains(e.values, value) {
-			e.values = append(e.values, value)
+		if slices.Contains(e.values, value) {
+			continue
 		}
+		if len(e.values) == metaFilterEnumLimit {
+			e.open = true
+			return
+		}
+		e.values = append(e.values, value)
 	}
 	if !added {
 		e.open = true
@@ -118,6 +127,9 @@ func (e *metaFilterEnum) add(values []string) {
 //   - A key is offered when a found dataset declares it or records a type for it.
 //   - The type is the one GetMetadataFieldTypes resolves; a key declared
 //     without a type is a string field, the default every reader applies.
+//   - A key declared with different scalar types is left out, unless a list wins:
+//     no single type fits its values, and the first one would depend on the order
+//     of the datasets.
 //   - The first non-empty description wins, capped like every prompt field.
 //   - The enum is trimmed and de-duplicated, and it is the union of the declared
 //     ones only while every dataset that knows the key declares one: a dataset
@@ -140,6 +152,8 @@ func buildMetaFilterSchema(found []string, declared map[string][]common.Metadata
 		return enums[key]
 	}
 	descriptions := make(map[string]string)
+	scalarTypes := make(map[string]string)
+	conflicting := make(map[string]bool)
 	for _, kbID := range found {
 		declaredHere := make(map[string]bool)
 		for _, field := range declared[kbID] {
@@ -150,6 +164,14 @@ func buildMetaFilterSchema(found []string, declared map[string][]common.Metadata
 			declaredHere[key] = true
 			if description := strings.TrimSpace(field.Description); description != "" && descriptions[key] == "" {
 				descriptions[key] = description
+			}
+			fieldType := strings.ToLower(strings.TrimSpace(field.Type))
+			if common.IsMetadataValueType(fieldType) && fieldType != common.MetadataTypeList {
+				if first := scalarTypes[key]; first == "" {
+					scalarTypes[key] = fieldType
+				} else if first != fieldType {
+					conflicting[key] = true
+				}
 			}
 			enumOf(key).add(field.Enum)
 		}
@@ -166,8 +188,11 @@ func buildMetaFilterSchema(found []string, declared map[string][]common.Metadata
 		if fieldType == "" {
 			fieldType = common.MetadataTypeString
 		}
+		if conflicting[key] && fieldType != common.MetadataTypeList {
+			continue
+		}
 		field := metaFilterField{Type: fieldType, Description: capMetaFilterDescription(descriptions[key])}
-		closed := !enum.open && len(enum.values) > 0 && len(enum.values) <= metaFilterEnumLimit
+		closed := !enum.open && len(enum.values) > 0
 		if closed && (fieldType == common.MetadataTypeString || fieldType == common.MetadataTypeList) {
 			field.Enum = enum.values
 		}
