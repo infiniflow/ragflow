@@ -17,7 +17,6 @@
 package pipeline
 
 import (
-	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -33,6 +32,10 @@ func ExtractPayload(dsl string, out map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	return extractPayload(terminalIDs, out)
+}
+
+func extractPayload(terminalIDs []string, out map[string]any) (map[string]any, error) {
 	if len(terminalIDs) != 1 {
 		return nil, fmt.Errorf("pipeline requires exactly 1 terminal, got %d: %v", len(terminalIDs), terminalIDs)
 	}
@@ -55,23 +58,26 @@ func ExtractPayload(dsl string, out map[string]any) (map[string]any, error) {
 // connections (terminals / sinks). Disconnected canvas components are not part
 // of a run and therefore must not affect terminal selection.
 func TerminalComponentIDs(raw []byte) ([]string, error) {
-	var tpl map[string]any
-	if err := json.Unmarshal(raw, &tpl); err != nil {
+	root, err := UnwrapCanvasDSL(raw)
+	if err != nil {
 		return nil, fmt.Errorf("unmarshal canvas dsl: %w", err)
 	}
-	root := tpl
-	if nested, ok := tpl["dsl"].(map[string]any); ok {
-		root = nested
-	}
+	ids, _, err := resolveTerminals(root)
+	return ids, err
+}
+
+// resolveTerminals uses the same reachable graph for payload selection and
+// deciding whether an intermediate Tokenizer needs its vectors inline.
+func resolveTerminals(root map[string]any) ([]string, bool, error) {
 	components, ok := root["components"].(map[string]any)
 	if !ok {
-		return nil, fmt.Errorf("canvas dsl missing components map")
+		return nil, false, fmt.Errorf("canvas dsl missing components map")
 	}
 	roots := make([]string, 0, 2)
 	for id, rawComp := range components {
 		comp, ok := rawComp.(map[string]any)
 		if !ok {
-			return nil, fmt.Errorf("component %q has invalid type %T", id, rawComp)
+			return nil, false, fmt.Errorf("component %q has invalid type %T", id, rawComp)
 		}
 		// File starts a document pipeline and MemoryMessage starts a memory
 		// pipeline; Begin is the agent canvas entry. All three have no
@@ -90,44 +96,32 @@ func TerminalComponentIDs(raw []byte) ([]string, error) {
 		}
 	}
 
-	reachable := make(map[string]bool, len(components))
-	queue := append([]string(nil), roots...)
-	for len(queue) > 0 {
+	var terminals, tokenizers []string
+	visited := make(map[string]bool, len(components))
+	for queue := roots; len(queue) > 0; {
 		id := queue[0]
 		queue = queue[1:]
-		if reachable[id] {
+		comp, ok := components[id].(map[string]any)
+		if !ok || visited[id] {
 			continue
 		}
-		if _, ok := components[id]; !ok {
-			continue
+		visited[id] = true
+		if componentName(comp) == "tokenizer" {
+			tokenizers = append(tokenizers, id)
 		}
-		reachable[id] = true
-		comp := components[id].(map[string]any)
-		if downstream, ok := comp["downstream"].([]any); ok {
-			for _, rawChild := range downstream {
-				if child, ok := rawChild.(string); ok {
-					queue = append(queue, child)
-				}
-			}
-		}
-	}
-
-	terminals := make([]string, 0, len(reachable))
-	for id := range reachable {
-		comp := components[id].(map[string]any)
-		switch downstream := comp["downstream"].(type) {
-		case nil:
+		downstream, ok := comp["downstream"].([]any)
+		if comp["downstream"] == nil || (ok && len(downstream) == 0) {
 			terminals = append(terminals, id)
-		case []any:
-			if len(downstream) == 0 {
-				terminals = append(terminals, id)
+		}
+		for _, child := range downstream {
+			if childID, ok := child.(string); ok {
+				queue = append(queue, childID)
 			}
-		default:
-			// Non-slice downstream means the component is connected; ignore it here.
 		}
 	}
 	sort.Strings(terminals)
-	return terminals, nil
+	terminalTokenizer := len(terminals) == 1 && len(tokenizers) == 1 && terminals[0] == tokenizers[0]
+	return terminals, terminalTokenizer, nil
 }
 
 func componentName(comp map[string]any) string {

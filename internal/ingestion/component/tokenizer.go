@@ -403,104 +403,78 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, targetID
 		return nil, 0, fmt.Errorf("tokenizer: embedding requested but encoder resolution returned nil")
 	}
 
-	// Count only chunks that need vectors before starting progress reporting.
-	positions := make([]int, 0, len(chunks))
-	fieldsResolvedNoText := 0
-	for i, ck := range chunks {
-		raw := concatFields(ck, c.param.Fields)
-		if raw == "" {
-			fieldsResolvedNoText++
-		} else if cleanEmbedText(raw) != "" {
-			positions = append(positions, i)
-		}
-	}
-	if fieldsResolvedNoText > 0 {
-		common.Warn("Tokenizer: configured fields produced no text for some chunks; they were skipped",
-			zap.Strings("fields", c.param.Fields), zap.Int("chunks", fieldsResolvedNoText), zap.Int("total_chunks", len(chunks)))
-	}
-	if len(positions) == 0 {
-		return chunks, 0, nil
-	}
-	trimmedName := strings.TrimSpace(name)
-	var titleVec []float64
-	var tokenCount int
-	if trimmedName == "" {
-		common.Warn("Tokenizer: empty name provided from upstream, embedding will skip title weighting")
-	} else {
-		// Encode the raw name verbatim (no TrimSpace) so the embedding matches
-		// the upstream tokenizer contract, which passes the name through without
-		// trimming. The empty-name guard above still uses TrimSpace to match the
-		// upstream empty-name check.
-		finish := runtime.TrackIO(ctx, "Tokenizer", "Embedding title", "chunks=1")
-		titleResults, err := embedder.Encode(ctx, []string{name})
-		finish()
-		if err != nil {
-			return nil, 0, fmt.Errorf("tokenizer: encode title: %w", err)
-		}
-		if len(titleResults) != 1 {
-			return nil, 0, fmt.Errorf("tokenizer: encode title returned %d vectors for 1 chunk", len(titleResults))
-		}
-		titleVec = titleResults[0].Vector
-		tokenCount = titleResults[0].TokenCount
-		if err := validateEmbedding(titleVec); err != nil {
-			return nil, 0, fmt.Errorf("tokenizer: merge vectors: %w", err)
-		}
-	}
-
-	batchSize := embedder.BatchSize()
-	if batchSize <= 0 {
-		return nil, 0, fmt.Errorf("tokenizer: embedder reported non-positive batch size %d", batchSize)
-	}
 	refs := indexEmbeddings(ctx)
-	weight := c.param.FilenameEmbdWeight
-	if refs != nil {
-		refs.inputs = make([]embeddingInput, len(chunks))
-		refs.embedder = embedder
-		refs.batchSize = batchSize
-		refs.title = titleVec
-		refs.weight = weight
-	}
-	run := chunkEmbeddingRun{embedder: embedder, chunks: chunks, store: store, refs: refs, title: titleVec, weight: weight}
-	total := uint32(len(positions))
-	counter := progress.NewCounter(ctx, progress.UnitChunkEmbed, total, progress.Window{Span: 1})
-	var completed uint32
-	emptyAfterTrim := 0
+	run := chunkEmbeddingRun{embedder: embedder, chunks: chunks, store: store, refs: refs, weight: c.param.FilenameEmbdWeight}
+	total := uint32(len(chunks))
+	var counter *progress.Counter
+	var batchSize, tokenCount, fieldsResolvedNoText, emptyAfterTrim int
 	// Cache probes are independent of the model's input limit. Pack misses
 	// across probes to keep provider requests full on partially cached runs.
 	const probeSize = 32
-	pending := make([]embeddingInput, 0, min(batchSize, len(positions))+probeSize)
 	inputs := make([]embeddingInput, 0, probeSize)
-	for start := 0; start < len(positions); start += probeSize {
+	var pending []embeddingInput
+	for next := 0; next < len(chunks); {
 		if err := ctx.Err(); err != nil {
 			return nil, 0, err
 		}
-		end := min(start+probeSize, len(positions))
 		inputs = inputs[:0]
-		for _, i := range positions[start:end] {
-			ck := &chunks[i]
-			text := cleanEmbedText(concatFields(*ck, c.param.Fields))
-			trimmed := trimForEmbedding(embedder, text)
-			// A provider can reject the entire batch on a single empty input.
-			// Let the encoder's over-limit handling cut the original instead.
+		for next < len(chunks) && len(inputs) < probeSize {
+			i := next
+			next++
+			raw := concatFields(chunks[i], c.param.Fields)
+			if raw == "" {
+				fieldsResolvedNoText++
+			} else if text := cleanEmbedText(raw); text != "" {
+				inputs = append(inputs, embeddingInput{index: i, text: text})
+			}
+		}
+		if len(inputs) == 0 && len(pending) == 0 {
+			break
+		}
+		// Skip the title request entirely when no chunk needs a vector.
+		if counter == nil {
+			batchSize = embedder.BatchSize()
+			if batchSize <= 0 {
+				return nil, 0, fmt.Errorf("tokenizer: embedder reported non-positive batch size %d", batchSize)
+			}
+			tokenCount, err = run.initTitle(ctx, name)
+			if err != nil {
+				return nil, 0, err
+			}
+			counter = progress.NewCounter(ctx, progress.UnitChunkEmbed, total, progress.Window{Span: 1})
+			pending = make([]embeddingInput, 0, min(batchSize, len(chunks))+probeSize)
+			if refs != nil {
+				refs.inputs = make([]embeddingInput, len(chunks))
+				refs.embedder, refs.batchSize = embedder, batchSize
+				refs.title, refs.weight = run.title, run.weight
+			}
+		}
+		// Previous model calls can adjust the limit for this window.
+		for i := range inputs {
+			input := &inputs[i]
+			trimmed := trimForEmbedding(embedder, input.text)
 			if strings.TrimSpace(trimmed) == "" {
 				emptyAfterTrim++
-				trimmed = text
+			} else {
+				input.text = trimmed
 			}
-			input := embeddingInput{index: i, text: trimmed}
 			if refs != nil || store != nil {
-				input.key = chunkcache.Key("emb:v2", embdID, ck.ID, trimmed)
+				input.key = chunkcache.Key("emb:v2", embdID, chunks[input.index].ID, input.text)
 			}
-			inputs = append(inputs, input)
+			if refs != nil && input.key != "" {
+				refs.inputs[input.index] = *input
+			}
 		}
 		misses, err := run.lookup(ctx, inputs)
 		if err != nil {
 			return nil, 0, err
 		}
-		completed += uint32(len(inputs) - len(misses))
 		pending = append(pending, misses...)
+		// Skipped rows and cache hits are complete. Only model inputs remain.
+		completed := uint32(next - len(pending))
 		processed := 0
 		for batch := range slices.Chunk(pending, batchSize) {
-			if len(batch) < batchSize && end < len(positions) {
+			if len(batch) < batchSize && next < len(chunks) {
 				break
 			}
 			tokens, err := run.encode(ctx, batch)
@@ -517,11 +491,17 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, targetID
 			counter.Report(completed, total)
 		}
 	}
+	if fieldsResolvedNoText > 0 {
+		common.Warn("Tokenizer: configured fields produced no text for some chunks; they were skipped",
+			zap.Strings("fields", c.param.Fields), zap.Int("chunks", fieldsResolvedNoText), zap.Int("total_chunks", len(chunks)))
+	}
 	if emptyAfterTrim > 0 {
 		common.Warn("Tokenizer: embedder returned no text after trimming; embedded the untrimmed text instead",
 			zap.Int("chunks", emptyAfterTrim), zap.Int("total_chunks", len(chunks)))
 	}
-	counter.Finish()
+	if counter != nil {
+		counter.Finish()
+	}
 	return chunks, tokenCount, nil
 }
 
@@ -540,15 +520,32 @@ type chunkEmbeddingRun struct {
 	weight   float64
 }
 
+func (r *chunkEmbeddingRun) initTitle(ctx context.Context, name string) (int, error) {
+	if strings.TrimSpace(name) == "" {
+		common.Warn("Tokenizer: empty name provided from upstream, embedding will skip title weighting")
+		return 0, nil
+	}
+	// Only the blank check trims whitespace. Encode the original title.
+	finish := runtime.TrackIO(ctx, "Tokenizer", "Embedding title", "chunks=1")
+	results, err := r.embedder.Encode(ctx, []string{name})
+	finish()
+	if err != nil {
+		return 0, fmt.Errorf("tokenizer: encode title: %w", err)
+	}
+	if len(results) != 1 {
+		return 0, fmt.Errorf("tokenizer: encode title returned %d vectors for 1 chunk", len(results))
+	}
+	r.title = results[0].Vector
+	if err := validateEmbedding(r.title); err != nil {
+		return 0, fmt.Errorf("tokenizer: merge vectors: %w", err)
+	}
+	return results[0].TokenCount, nil
+}
+
 // lookup compacts this window in place, returning only inputs for the model.
 func (r *chunkEmbeddingRun) lookup(ctx context.Context, inputs []embeddingInput) ([]embeddingInput, error) {
 	if r.refs != nil {
-		if err := r.refs.probe(ctx, inputs); err != nil {
-			return nil, err
-		}
-		return slices.DeleteFunc(inputs, func(input embeddingInput) bool {
-			return r.refs.has(input.index)
-		}), nil
+		return r.refs.probe(ctx, inputs)
 	}
 	misses := inputs[:0]
 	for _, input := range inputs {
@@ -1025,7 +1022,7 @@ func exportAndClearTokenizerChunks(chunks []schema.ChunkDoc, searchMethods, fiel
 		}
 		// Questions and keywords may be embedding inputs. Check before exportTerms moves them.
 		deferred := refs.has(i)
-		wantVector := needEmbedding && !deferred && requiresEmbeddingVector(*ck, fields)
+		wantVector := needEmbedding && !deferred && (hasEmbeddingVector(ck.Fields) || requiresEmbeddingVector(*ck, fields))
 		exportTerms(ck)
 		rows[i] = ck.ToMap()
 		if deferred {

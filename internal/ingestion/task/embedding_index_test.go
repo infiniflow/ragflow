@@ -305,7 +305,7 @@ func TestTerminalTokenizerRetriesCacheOperations(t *testing.T) {
 			var failed atomic.Bool
 			store.Server().SetPreHook(func(p *server.Peer, cmd string, args ...string) bool {
 				if strings.EqualFold(cmd, command) && failed.CompareAndSwap(false, true) {
-					p.WriteError("ERR temporary cache error")
+					p.WriteError("LOADING Redis is loading the dataset in memory")
 					return true
 				}
 				return false
@@ -356,7 +356,7 @@ func TestTerminalTokenizerStopsOnFailedRepairWrite(t *testing.T) {
 		return int64(len(deleted)), nil
 	})
 	_, err = svc.processOutput(ctx, out, time.Now())
-	if err == nil || !strings.Contains(err.Error(), "failed repair") || writes.Load() != 3 || !slices.Equal(model.inputs, []string{"doc.pdf", "alpha", "bravo", "charlie", "bravo"}) {
+	if err == nil || !strings.Contains(err.Error(), "failed repair") || writes.Load() != 1 || !slices.Equal(model.inputs, []string{"doc.pdf", "alpha", "bravo", "charlie", "bravo"}) {
 		t.Fatalf("writes=%d inputs=%v error=%v", writes.Load(), model.inputs, err)
 	}
 	if !slices.Equal(inserted, []string{"a", "skip"}) || !slices.Equal(deleted, inserted) {
@@ -384,7 +384,7 @@ func TestTerminalTokenizerStopsOnPersistentCacheFailure(t *testing.T) {
 		t.Fatal("incomplete insert")
 		return nil, nil
 	})
-	if _, err := svc.processOutput(ctx, out, time.Now()); err == nil || !strings.Contains(err.Error(), "persistent error") || reads.Load() != 3 || len(model.inputs) != 4 {
+	if _, err := svc.processOutput(ctx, out, time.Now()); err == nil || !strings.Contains(err.Error(), "persistent error") || reads.Load() != 1 || len(model.inputs) != 4 {
 		t.Fatalf("reads=%d inputs=%v error=%v", reads.Load(), model.inputs, err)
 	}
 }

@@ -582,7 +582,7 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, pipelineOutput map
 
 	// Compilation products are derived artifacts and must not inflate the
 	// document's source chunk counter shown by the document list API.
-	chunkCount := countOriginalChunkIDs(chunks)
+	sourceIDs := originalChunkIDs(chunks)
 
 	builtInMetadata, autoMetaEnabled := builtInMetadataFromParserConfig(
 		s.taskCtx.Doc.ParserConfig,
@@ -605,8 +605,8 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, pipelineOutput map
 		TenantID:              s.taskCtx.Tenant.ID,
 		Metadata:              metadata,
 		ManagedMetadataKeys:   managedMetadataKeys,
-		ChunkCount:            chunkCount,
-		OriginalChunkIDs:      originalChunkIDs(chunks),
+		ChunkCount:            len(sourceIDs),
+		OriginalChunkIDs:      sourceIDs,
 		WrittenChunkIDs:       writtenChunkIDs(indexChunks),
 		DatasetVersion:        s.historyAnchor.Version(),
 		TokenConsumption:      embeddingTokenConsumption + s.indexWriter.embeddings.RecoveryTokens(),
@@ -804,19 +804,8 @@ func docNameValue(name *string) string {
 	return *name
 }
 
-// countOriginalChunkIDs returns the number of distinct source chunk IDs in the
-// slice. Knowledge-compiler products are also emitted as index chunks, but
-// carry compile_kwd and must not be included in the document's chunk_count.
-// After ProcessChunksForPipeline, every chunk carries an "id" field computed
-// from xxhash(text+docID). Chunks with identical text share the same id and
-// the search engine treats them as upserts, so the effective stored chunk count
-// is the number of unique ids — not len(chunks). Mirrors the index-side
-// deduplication that happens at write time.
-func countOriginalChunkIDs(chunks []map[string]any) int {
-	return len(originalChunkIDs(chunks))
-}
-
-// originalChunkIDs lists the source chunk ids of a run in first-seen order.
+// originalChunkIDs lists unique source IDs in first-seen order. Identical
+// chunks are upserts in the index and contribute only once to the count.
 func originalChunkIDs(chunks []map[string]any) []string {
 	ids := make([]string, 0, len(chunks))
 	seen := make(map[string]struct{}, len(chunks))
@@ -911,8 +900,7 @@ func (s *PipelineExecutor) recordDocumentWikiStagingVersions(ctx context.Context
 	}
 	rows := make([]map[string]any, 0)
 	for _, chunk := range chunks {
-		switch enginetypes.CompilationRowType(chunk) {
-		case "wiki_page", "wiki_section":
+		if enginetypes.IsWikiStagingRow(chunk) {
 			rows = append(rows, chunk)
 		}
 	}
@@ -1650,7 +1638,7 @@ func (s *PipelineExecutor) runPipelineWithDSL(ctx context.Context, dsl string) (
 
 	logDSL := s.buildLogDSL(dsl, output)
 
-	payload, err := pipelinepkg.ExtractPayload(dsl, output)
+	payload, err := pipe.ExtractPayload(output)
 	if err != nil {
 		return nil, dsl, err
 	}

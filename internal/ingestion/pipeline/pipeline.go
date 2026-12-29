@@ -47,6 +47,9 @@ type Pipeline struct {
 	runID      string // ingestion run identity (pipeline operation log id)
 	documentID string // owning document; numeric progress is mirrored back to
 	// the document table for existing status projections.
+	terminalIDs       []string
+	terminalTokenizer bool
+
 	canvas  *canvas.Canvas
 	tracker *canvas.RunTracker       // optional injected; nil -> resolve at Run
 	kv      *kvrocks.Client          // optional; nil -> no tracker fallback (unit/test runs)
@@ -140,9 +143,15 @@ func NewPipelineFromDSL(dsl []byte, taskID string, opts ...PipelineOption) (*Pip
 	if err := ValidatePipeline(cnv); err != nil {
 		return nil, err
 	}
+	terminalIDs, terminalTokenizer, err := resolveTerminals(canvasDSL)
+	if err != nil {
+		return nil, err
+	}
 	p := &Pipeline{
-		taskID: taskID,
-		canvas: cnv,
+		terminalIDs:       terminalIDs,
+		terminalTokenizer: terminalTokenizer,
+		taskID:            taskID,
+		canvas:            cnv,
 	}
 	for _, o := range opts {
 		o(p)
@@ -201,16 +210,15 @@ func ValidatePipelineDSL(dsl map[string]any) error {
 // consumed only by the document index writer. Intermediate consumers need
 // the actual vectors in their component inputs.
 func (p *Pipeline) HasTerminalTokenizer() bool {
-	found := false
-	for _, node := range p.canvas.Components {
-		if strings.EqualFold(node.Obj.ComponentName, schema.ComponentNameTokenizer) {
-			if found || len(node.Downstream) > 0 {
-				return false
-			}
-			found = true
-		}
+	return p.terminalTokenizer
+}
+
+// ExtractPayload selects the output of the terminal resolved at compile time.
+func (p *Pipeline) ExtractPayload(out map[string]any) (map[string]any, error) {
+	if out == nil {
+		return nil, nil
 	}
-	return found
+	return extractPayload(p.terminalIDs, out)
 }
 
 // WithComponentFactory installs an instance-scoped factory override for this

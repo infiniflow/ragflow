@@ -17,6 +17,7 @@
 package component
 
 import (
+	"context"
 	"math"
 	"slices"
 	"strconv"
@@ -25,6 +26,48 @@ import (
 	"ragflow/internal/ingestion/chunkcache"
 	"ragflow/internal/ingestion/component/schema"
 )
+
+// The model's input limit can change after a batch reports its token usage.
+type calibratedTrimmer struct{ *stubEmbedder }
+
+func (e calibratedTrimmer) Trim(text string) (string, int) {
+	if e.calls.Load() > 0 {
+		return text[:1], 1
+	}
+	return text, len(text)
+}
+
+func TestEmbedChunksSkipsProgressWhenNoTextIsEligible(t *testing.T) {
+	comp, model := withStubEmbedder(t, 2)
+	var details []detailObservation
+	var fractions []fractionObservation
+	ctx := boundDetailContext(t, "Tokenizer", &fractions, &details)
+	chunks := []schema.ChunkDoc{{Text: "<table></table>"}, {Text: " "}}
+	if _, _, err := comp.embedChunks(ctx, "tenant", "kb", false, "doc.md", chunks, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(details) != 0 || len(fractions) != 0 || len(model.callInputs) != 0 {
+		t.Fatalf("unexpected embedding work: details=%v fractions=%v requests=%v", details, fractions, model.callInputs)
+	}
+}
+
+func TestEmbedChunksUsesCurrentLimitForEachWindow(t *testing.T) {
+	t.Setenv("TOKENIZER_EMBEDDING_BATCH_SIZE", "16")
+	comp, model := withStubEmbedder(t, 2)
+	comp.resolver = func(context.Context, string, string) (Embedder, string, error) {
+		return calibratedTrimmer{model}, "model", nil
+	}
+	chunks := make([]schema.ChunkDoc, 33)
+	for i := range chunks {
+		chunks[i].Text = "body"
+	}
+	if _, _, err := comp.embedChunks(t.Context(), "tenant", "kb", false, "", chunks, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := model.callInputs[len(model.callInputs)-1]; !slices.Equal(got, []string{"b"}) {
+		t.Fatalf("last request used a stale model limit: %v", got)
+	}
+}
 
 func TestEmbeddingCachePacksMissesAcrossProbeWindows(t *testing.T) {
 	t.Setenv("TOKENIZER_EMBEDDING_BATCH_SIZE", "3")

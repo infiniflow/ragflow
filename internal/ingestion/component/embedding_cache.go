@@ -26,7 +26,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cenkalti/backoff/v5"
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
 
@@ -124,92 +123,50 @@ func (refs *IndexEmbeddings) has(i int) bool {
 	return refs != nil && i < len(refs.inputs) && refs.inputs[i].key != ""
 }
 
-// Retry only cache I/O. A failed SET must never repeat the model request.
-func retryEmbeddingCache(ctx context.Context, command string, op func() error) error {
-	retries := 0
-	_, err := backoff.Retry(ctx, func() (struct{}, error) {
-		if err := ctx.Err(); err != nil {
-			return struct{}{}, err
-		}
-		return struct{}{}, op()
-	}, backoff.WithMaxTries(3), backoff.WithBackOff(backoff.NewConstantBackOff(100*time.Millisecond)),
-		backoff.WithNotify(func(_ error, delay time.Duration) {
-			retries++
-			common.WarnCtx(ctx, "Retrying embedding cache operation",
-				zap.String("command", command), zap.Int("retry", retries), zap.Duration("delay", delay))
-		}))
-	return err
-}
-
-// Exec drains the pipeline even on failure. Queue fresh commands on each try.
-func (refs *IndexEmbeddings) pipeline(ctx context.Context, command string, queue func(redis.Pipeliner)) error {
-	return retryEmbeddingCache(ctx, command, func() error {
-		pipe := refs.client.GetClient().Pipeline()
-		queue(pipe)
-		_, err := pipe.Exec(ctx)
-		return err
-	})
-}
-
 // A pipelined TTL checks existence without transferring vectors. Renew only
 // entries in their last hour so a long run can still read them at index time.
-func (refs *IndexEmbeddings) probe(ctx context.Context, inputs []embeddingInput) error {
+func (refs *IndexEmbeddings) probe(ctx context.Context, inputs []embeddingInput) ([]embeddingInput, error) {
 	ttls := make([]*redis.DurationCmd, len(inputs))
-	err := refs.pipeline(ctx, "TTL", func(pipe redis.Pipeliner) {
-		for i, input := range inputs {
-			if input.key != "" {
-				ttls[i] = pipe.TTL(ctx, input.key)
-			}
+	pipe := refs.client.GetClient().Pipeline()
+	for i, input := range inputs {
+		if input.key != "" {
+			ttls[i] = pipe.TTL(ctx, input.key)
 		}
-	})
-	if err != nil {
-		return fmt.Errorf("probe embedding cache: %w", err)
+	}
+	if _, err := pipe.Exec(ctx); err != nil {
+		return nil, fmt.Errorf("probe embedding cache: %w", err)
 	}
 	renewals := make(map[int]*redis.BoolCmd)
 	for i, ttl := range ttls {
-		if ttl == nil || ttl.Val() == -2 { // TTL returns -2 for an absent key.
-			continue
-		}
-		if ttl.Val() >= 0 && ttl.Val() <= time.Hour {
-			renewals[i] = nil
-			continue
-		}
-		refs.inputs[inputs[i].index] = inputs[i]
-	}
-	if len(renewals) == 0 {
-		return nil
-	}
-	err = refs.pipeline(ctx, "EXPIRE", func(pipe redis.Pipeliner) {
-		for i := range renewals {
+		if ttl != nil && ttl.Val() >= 0 && ttl.Val() <= time.Hour {
 			renewals[i] = pipe.Expire(ctx, inputs[i].key, chunkcache.TTL)
 		}
-	})
-	if err != nil {
-		return fmt.Errorf("renew embedding cache: %w", err)
 	}
-	for i, renewed := range renewals {
-		if renewed.Val() {
-			refs.inputs[inputs[i].index] = inputs[i]
+	if len(renewals) > 0 {
+		if _, err := pipe.Exec(ctx); err != nil {
+			return nil, fmt.Errorf("renew embedding cache: %w", err)
 		}
 	}
-	return nil
+	misses := inputs[:0]
+	for i, ttl := range ttls {
+		// A key can expire between TTL and EXPIRE.
+		renewed := renewals[i]
+		if ttl == nil || ttl.Val() == -2 || (renewed != nil && !renewed.Val()) {
+			misses = append(misses, inputs[i])
+		}
+	}
+	return misses, nil
 }
 
 func (refs *IndexEmbeddings) save(ctx context.Context, inputs []embeddingInput, results []EmbeddingResult) error {
-	err := refs.pipeline(ctx, "SET", func(pipe redis.Pipeliner) {
-		for i, input := range inputs {
-			if input.key != "" {
-				pipe.Set(ctx, input.key, encodeEmbedding(results[i].Vector), chunkcache.TTL)
-			}
-		}
-	})
-	if err != nil {
-		return fmt.Errorf("save embedding batch: %w", err)
-	}
-	for _, input := range inputs {
+	pipe := refs.client.GetClient().Pipeline()
+	for i, input := range inputs {
 		if input.key != "" {
-			refs.inputs[input.index] = input
+			pipe.Set(ctx, input.key, encodeEmbedding(results[i].Vector), chunkcache.TTL)
 		}
+	}
+	if _, err := pipe.Exec(ctx); err != nil {
+		return fmt.Errorf("save embedding batch: %w", err)
 	}
 	return nil
 }
@@ -231,17 +188,12 @@ func (refs *IndexEmbeddings) loadVectors(ctx context.Context, inputs []embedding
 	if len(keys) == 0 {
 		return nil, nil
 	}
-	var values []any
-	err := retryEmbeddingCache(ctx, "MGET", func() error {
-		var err error
-		values, err = refs.client.GetClient().MGet(ctx, keys...).Result()
-		if err == nil && len(values) != len(keys) {
-			return fmt.Errorf("MGET returned %d values for %d keys", len(values), len(keys))
-		}
-		return err
-	})
+	values, err := refs.client.GetClient().MGet(ctx, keys...).Result()
 	if err != nil {
 		return nil, fmt.Errorf("load embedding batch: %w", err)
+	}
+	if len(values) != len(keys) {
+		return nil, fmt.Errorf("MGET returned %d values for %d keys", len(values), len(keys))
 	}
 	missing := unique[:0]
 	invalid := 0
@@ -306,8 +258,7 @@ func (refs *IndexEmbeddings) LoadBatch(ctx context.Context, start int, rows []ma
 			continue
 		}
 		// Wiki staging snapshots consume the original row after all writes.
-		kind := enginetypes.CompilationRowType(rows[i])
-		if kind != "wiki_page" && kind != "wiki_section" {
+		if !enginetypes.IsWikiStagingRow(rows[i]) {
 			batch[i] = maps.Clone(rows[i])
 		}
 		common.PutVectorColumn(batch[i], vectors[input.key])

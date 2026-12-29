@@ -1447,53 +1447,18 @@ func TestPipelineExecutorRunPipelineWithDSLForwardsSink(t *testing.T) {
 	}
 }
 
-func TestCountOriginalChunkIDs(t *testing.T) {
-	// Empty list
-	if n := countOriginalChunkIDs(nil); n != 0 {
-		t.Fatalf("nil chunks: got %d, want 0", n)
+func TestOriginalChunkIDs(t *testing.T) {
+	if ids := originalChunkIDs(nil); len(ids) != 0 {
+		t.Fatalf("empty input returned %v", ids)
 	}
-
-	// All unique
 	chunks := []map[string]any{
-		{"id": "a"},
-		{"id": "b"},
-		{"id": "c"},
-	}
-	if n := countOriginalChunkIDs(chunks); n != 3 {
-		t.Fatalf("all unique: got %d, want 3", n)
-	}
-
-	// Duplicates present — this is the key case
-	chunks = []map[string]any{
-		{"id": "x"},
-		{"id": "y"},
-		{"id": "x"}, // duplicate of [0]
-		{"id": "z"},
-		{"id": "y"}, // duplicate of [1]
-	}
-	if n := countOriginalChunkIDs(chunks); n != 3 {
-		t.Fatalf("with duplicates: got %d, want 3", n)
-	}
-
-	// Missing id fields are skipped
-	chunks = []map[string]any{
-		{"id": "one"},
-		{"text": "no id"},
-		{"id": "two"},
-	}
-	if n := countOriginalChunkIDs(chunks); n != 2 {
-		t.Fatalf("mixed present/absent ids: got %d, want 2", n)
-	}
-
-	// Compiler products are stored as chunks too, but are derived artifacts.
-	chunks = []map[string]any{
-		{"id": "source-1"},
-		{"id": "source-2"},
+		{"id": "b"}, {"id": "a"}, {"id": "b"}, {"text": "no id"},
 		{"id": "wiki-page-1", "compile_kwd": "wiki_page"},
 		{"id": "wiki-section-1", "compile_kwd": "wiki_section"},
+		{"id": "c"}, {"id": "a"},
 	}
-	if n := countOriginalChunkIDs(chunks); n != 2 {
-		t.Fatalf("compiler products: got %d, want 2", n)
+	if ids := originalChunkIDs(chunks); !slices.Equal(ids, []string{"b", "a", "c"}) {
+		t.Fatalf("expected unique source IDs in first-seen order, got %v", ids)
 	}
 }
 
@@ -1531,7 +1496,7 @@ func TestWrittenChunkIDsCoversEveryRowTheRunWrote(t *testing.T) {
 
 	// The document counter keeps counting source chunks only: parent rows and
 	// compiled products are derived artifacts.
-	if n := countOriginalChunkIDs(chunks); n != 1 {
+	if n := len(originalChunkIDs(chunks)); n != 1 {
 		t.Fatalf("source chunk count = %d, want 1", n)
 	}
 }
