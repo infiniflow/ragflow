@@ -5865,6 +5865,7 @@ Important structured information may include: names, dates, locations, events, k
 
       createTime: 'Create time',
       lastLoginTime: 'Last login time',
+      usersLoadFailed: 'Failed to load users. Refresh the page and try again.',
       sortDirection: 'Sort direction',
       lastUpdateTime: 'Last update time',
 

@@ -148,8 +148,11 @@ function AdminUserManagement() {
     resetFilters,
     search,
     isLoading,
+    isError,
   } = useAdminUsers();
+  const [searchText, setSearchText] = useState('');
   function handleSearch(event: React.ChangeEvent<HTMLInputElement>) {
+    setSearchText(event.target.value);
     search(event.target.value);
   }
 
@@ -468,6 +471,7 @@ function AdminUserManagement() {
                 <Input
                   className="pl-10 h-10 bg-bg-input border-border-button"
                   placeholder={t('header.search')}
+                  value={searchText}
                   onChange={handleSearch}
                 />
               </div>
@@ -500,6 +504,7 @@ function AdminUserManagement() {
               <DataTableContent
                 table={table}
                 loading={isLoading && !users}
+                emptyContent={isError ? t('admin.usersLoadFailed') : undefined}
                 columnsLength={columnDefs.length}
                 rowClassName="group/row"
               />

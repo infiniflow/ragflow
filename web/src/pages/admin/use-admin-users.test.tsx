@@ -167,3 +167,19 @@ it('keeps the requested page when the server returns an application error', asyn
   expect(result.current.params.page).toBe(2);
   expect(result.current.users).toBeUndefined();
 });
+
+it('keeps the total after a failed page but not after a failed search', async () => {
+  const { result } = renderUsers();
+  await waitFor(() => expect(result.current.total).toBe(47));
+  fetchUsers.mockRejectedValueOnce(new Error('offline'));
+  act(() => result.current.changePage(2, 10));
+  await waitFor(() => expect(result.current.isError).toBe(true));
+  expect(result.current.total).toBe(47);
+  act(() => result.current.changePage(3, 10));
+  await waitFor(() => expect(result.current.users?.[0].id).toBe('3'));
+  expect(result.current.isError).toBe(false);
+  fetchUsers.mockRejectedValueOnce(new Error('offline'));
+  act(() => result.current.changeFilters({ status: 'inactive' }));
+  await waitFor(() => expect(result.current.isError).toBe(true));
+  expect(result.current.total).toBe(0);
+});

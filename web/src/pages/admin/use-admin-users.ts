@@ -16,7 +16,7 @@
 
 import type { ListUsersParams } from '@/interfaces/request/admin';
 import { listUsers } from '@/services/admin-service';
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { hashKey, keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useDebounceFn } from 'ahooks';
 import { useState } from 'react';
 
@@ -45,7 +45,20 @@ export function useAdminUsers() {
     placeholderData: keepPreviousData,
   });
 
-  const total = query.data?.total ?? 0;
+  // Keep the count when a page fails to load, but only for the same filters.
+  const { page: _page, page_size: _pageSize, ...filters } = params;
+  const filterKey = hashKey([filters]);
+  const [lastCount, setLastCount] = useState({ filterKey, total: 0 });
+  if (
+    query.data &&
+    !query.isPlaceholderData &&
+    (lastCount.filterKey !== filterKey || lastCount.total !== query.data.total)
+  ) {
+    setLastCount({ filterKey, total: query.data.total });
+  }
+  const total =
+    query.data?.total ??
+    (lastCount.filterKey === filterKey ? lastCount.total : 0);
   // A mutation can remove the last match on this page. Only use a
   // settled response for this request when correcting the page.
   const lastPage = Math.max(1, Math.ceil(total / params.page_size));
@@ -88,5 +101,6 @@ export function useAdminUsers() {
     search,
     users: query.isPlaceholderData ? undefined : query.data?.data,
     isLoading: query.isFetching,
+    isError: query.isError,
   };
 }
