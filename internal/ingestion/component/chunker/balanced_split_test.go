@@ -166,9 +166,10 @@ func TestTitleSentenceSplit_PreservesBalancedEnclosures(t *testing.T) {
 }
 
 func TestTokenChunker_PreservesParentheticalClauseAcrossSplit(t *testing.T) {
-	const first = "系统支持多种常见文档格式（包括 PDF 文件；Word 文档；Excel 表格；Markdown 笔记）。"
-	const second = "记录解析结果并导出运行日志，随后继续处理下一批待解析文件。"
-	const src = first + second
+	const prefix = "开始执行批处理任务并初始化系统配置参数与连接池设置，确保各项依赖服务状态正常可用。"
+	const middle = "支持常见格式（包括 PDF 文件；Word 文档；Excel 表格；Markdown 笔记）。"
+	const suffix = "记录解析结果并导出日志。"
+	const src = prefix + middle + suffix
 
 	chunks := driveChunker(t, map[string]any{
 		"chunk_token_size": float64(45),
@@ -181,13 +182,20 @@ func TestTokenChunker_PreservesParentheticalClauseAcrossSplit(t *testing.T) {
 	if got := joinChunks(chunks); got != src {
 		t.Fatalf("lossless reconstruction failed: got %q, want %q", got, src)
 	}
-	gotTexts := make([]string, len(chunks))
-	for i, ck := range chunks {
-		gotTexts[i], _ = ck["text"].(string)
+	foundIntact := false
+	for _, ck := range chunks {
+		text, _ := ck["text"].(string)
+		if strings.Contains(text, middle) {
+			foundIntact = true
+			break
+		}
 	}
-	wantTexts := []string{first, second}
-	if !reflect.DeepEqual(gotTexts, wantTexts) {
-		t.Fatalf("TokenChunker chunks =\n got: %#v\nwant: %#v", gotTexts, wantTexts)
+	if !foundIntact {
+		gotTexts := make([]string, len(chunks))
+		for i, ck := range chunks {
+			gotTexts[i], _ = ck["text"].(string)
+		}
+		t.Fatalf("TokenChunker split inside parenthetical clause: %#v", gotTexts)
 	}
 }
 

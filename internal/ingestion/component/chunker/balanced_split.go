@@ -87,72 +87,52 @@ func closerSlot(r rune) int {
 	}
 }
 
-// closedEnclosureSpans returns sorted, non-overlapping [openByte, closeByte]
-// byte spans for properly matched bracket and directional quote pairs in text.
-//
-// Unclosed openers are dropped at blank lines ("\n\n") and at end of text so a
-// stray opener cannot suppress sentence splitting across the rest of a
-// document. ASCII straight quotes (' and ") are intentionally excluded, and a
-// curly right single quote (U+2019) flanked by letters is treated as an
-// apostrophe rather than a closing quote. Pending openers are indexed by slot
-// so unmatched closers are skipped in O(1) time and the whole scan runs in
-// amortized O(len(text)) time.
-func closedEnclosureSpans(text string) [][2]int {
-	type openEntry struct {
-		slot int
-		pos  int
+type enclosureOpen struct {
+	slot int
+	pos  int
+}
+
+type enclosureStack struct {
+	entries []enclosureOpen
+	bySlot  [enclosureSlotCount][]int
+}
+
+func (s *enclosureStack) clear() {
+	s.entries = s.entries[:0]
+	for slot := range s.bySlot {
+		s.bySlot[slot] = s.bySlot[slot][:0]
 	}
-	var stack []openEntry
-	var bySlot [enclosureSlotCount][]int
-	var spans [][2]int
+}
 
-	clearStack := func() {
-		stack = stack[:0]
-		for s := range bySlot {
-			bySlot[s] = bySlot[s][:0]
-		}
+func (s *enclosureStack) push(slot, pos int) {
+	s.bySlot[slot] = append(s.bySlot[slot], len(s.entries))
+	s.entries = append(s.entries, enclosureOpen{slot: slot, pos: pos})
+}
+
+func (s *enclosureStack) close(slot, pos int) ([2]int, bool) {
+	positions := s.bySlot[slot]
+	if len(positions) == 0 {
+		return [2]int{}, false
 	}
-
-	prevNewline := false
-	var prevRune rune
-	for i := 0; i < len(text); {
-		r, size := utf8.DecodeRuneInString(text[i:])
-		if r == '\n' {
-			if prevNewline {
-				clearStack()
-			}
-			prevNewline = true
-			prevRune = r
-			i += size
-			continue
-		}
-		if r != ' ' && r != '\t' && r != '\r' {
-			prevNewline = false
-		}
-
-		if slot := openerSlot(r); slot >= 0 {
-			bySlot[slot] = append(bySlot[slot], len(stack))
-			stack = append(stack, openEntry{slot: slot, pos: i})
-		} else if slot := closerSlot(r); slot >= 0 {
-			isWordApostrophe := false
-			if r == '’' && isApostropheWordLetter(prevRune) && i+size < len(text) {
-				nextRune, _ := utf8.DecodeRuneInString(text[i+size:])
-				isWordApostrophe = isApostropheWordLetter(nextRune)
-			}
-			if !isWordApostrophe && len(bySlot[slot]) > 0 {
-				j := bySlot[slot][len(bySlot[slot])-1]
-				spans = append(spans, [2]int{stack[j].pos, i})
-				for k := len(stack) - 1; k >= j; k-- {
-					s := stack[k].slot
-					bySlot[s] = bySlot[s][:len(bySlot[s])-1]
-				}
-				stack = stack[:j]
-			}
-		}
-		prevRune = r
-		i += size
+	j := positions[len(positions)-1]
+	span := [2]int{s.entries[j].pos, pos}
+	for k := len(s.entries) - 1; k >= j; k-- {
+		sl := s.entries[k].slot
+		s.bySlot[sl] = s.bySlot[sl][:len(s.bySlot[sl])-1]
 	}
+	s.entries = s.entries[:j]
+	return span, true
+}
 
+func isCurlyWordApostrophe(r, prevRune rune, rest string) bool {
+	if r != '’' || !isApostropheWordLetter(prevRune) || rest == "" {
+		return false
+	}
+	nextRune, _ := utf8.DecodeRuneInString(rest)
+	return isApostropheWordLetter(nextRune)
+}
+
+func mergeEnclosureSpans(spans [][2]int) [][2]int {
 	if len(spans) <= 1 {
 		return spans
 	}
@@ -163,16 +143,59 @@ func closedEnclosureSpans(text string) [][2]int {
 		return spans[i][1] > spans[j][1]
 	})
 	merged := spans[:0]
-	for _, s := range spans {
-		if n := len(merged); n > 0 && s[0] <= merged[n-1][1] {
-			if s[1] > merged[n-1][1] {
-				merged[n-1][1] = s[1]
+	for _, sp := range spans {
+		if n := len(merged); n > 0 && sp[0] <= merged[n-1][1] {
+			if sp[1] > merged[n-1][1] {
+				merged[n-1][1] = sp[1]
 			}
 			continue
 		}
-		merged = append(merged, s)
+		merged = append(merged, sp)
 	}
 	return merged
+}
+
+// closedEnclosureSpans returns sorted, non-overlapping [openByte, closeByte]
+// byte spans for properly matched bracket and directional quote pairs in text.
+//
+// Unclosed openers are dropped at blank lines ("\n\n") and at end of text so a
+// stray opener cannot suppress sentence splitting across the rest of a
+// document. ASCII straight quotes (' and ") are intentionally excluded, and a
+// curly right single quote (U+2019) flanked by non-CJK letters is treated as an
+// apostrophe rather than a closing quote. Pending openers are indexed by slot
+// so unmatched closers are skipped in O(1) time and the whole scan runs in
+// amortized O(len(text)) time.
+func closedEnclosureSpans(text string) [][2]int {
+	var stack enclosureStack
+	var spans [][2]int
+
+	prevNewline := false
+	var prevRune rune
+	for i := 0; i < len(text); {
+		r, size := utf8.DecodeRuneInString(text[i:])
+		if r == '\n' {
+			if prevNewline {
+				stack.clear()
+			}
+			prevNewline = true
+			prevRune = r
+			i += size
+			continue
+		}
+		if r != ' ' && r != '\t' && r != '\r' {
+			prevNewline = false
+		}
+		if slot := openerSlot(r); slot >= 0 {
+			stack.push(slot, i)
+		} else if slot := closerSlot(r); slot >= 0 && !isCurlyWordApostrophe(r, prevRune, text[i+size:]) {
+			if span, ok := stack.close(slot, i); ok {
+				spans = append(spans, span)
+			}
+		}
+		prevRune = r
+		i += size
+	}
+	return mergeEnclosureSpans(spans)
 }
 
 // findBalancedSplitIndices returns all matches of pattern in text whose start
