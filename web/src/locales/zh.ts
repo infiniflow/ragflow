@@ -1237,6 +1237,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       chatSupport: '聊天支持',
       replyInstantly: '我们通常会即时回复',
       typeYourMessage: '输入消息...',
+      acceptPrediction: '按 Tab 或 → 采纳，按 Esc 忽略。{{suggestion}}',
       messagePlaceholder: '请输入消息...',
       addPhotosAndFiles: '添加照片和文件',
       exit: '退出',
@@ -1582,6 +1583,8 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       keirolabsApiKeyMessage: '请输入你的 Keirolabs API Key',
       linkupApiKeyTip: '选择 Linkup 后，将使用其搜索结果补充知识库检索。',
       linkupApiKeyMessage: '请输入你的 Linkup API Key',
+      octenApiKeyTip: '选择 Octen 后，将使用其网页搜索摘要补充知识库检索。',
+      octenApiKeyMessage: '请输入你的 Octen API Key',
       olostepApiKeyTip: '选择 Olostep 后，将使用其搜索结果补充知识库检索。',
       olostepApiKeyMessage: '请输入你的 Olostep API Key',
       parallelApiKeyTip: '选择 Parallel 后，将使用其搜索摘录补充知识库检索。',
@@ -4065,6 +4068,19 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       specStreamExtractUrl: '网页地址',
       specStreamExtractUrlTip:
         '要读取页面或文档的完整 HTTP 或 HTTPS 地址。作为智能体工具时，由智能体提供地址。',
+      scrapeDoExtract: 'Scrape.do 网页读取',
+      scrapeDoExtractDescription:
+        '使用 Scrape.do API 读取单个网页，以 Markdown 返回标题和正文。需要配置 API Key。',
+      scrapeDoApiKeyTip: '必填。请输入 Scrape.do API Key。',
+      scrapeDoExtractUrl: '网页地址',
+      scrapeDoExtractUrlTip:
+        '要读取页面的完整 HTTP 或 HTTPS 地址。作为智能体工具时，由智能体提供地址。',
+      scrapeDoRender: '渲染 JavaScript',
+      scrapeDoRenderTip:
+        '在浏览器中打开页面并运行 JavaScript 后再读取。每次请求消耗更多 Scrape.do 额度。',
+      scrapeDoSuper: '住宅和移动代理',
+      scrapeDoSuperTip:
+        '通过住宅和移动代理发送请求。每次请求消耗更多 Scrape.do 额度。',
       anySearchSearch: 'AnySearch',
       anySearchSearchDescription:
         '通过 AnySearch 进行网页与垂直领域搜索：通用网页结果，或金融、学术、代码、法律等垂直领域。无需 API Key 即可使用。',

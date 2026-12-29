@@ -73,10 +73,7 @@ func TestDeleteDatasetProjectsDocumentColumns(t *testing.T) {
 	if err := store.Put(t.Context(), "kb-1", "tracked", []byte("content")); err != nil {
 		t.Fatal(err)
 	}
-	factory := storage.GetStorageFactory()
-	previous := factory.GetStorage()
-	factory.SetStorage(store)
-	t.Cleanup(func() { factory.SetStorage(previous) })
+	useStorage(t, store)
 
 	kb, err := dao.NewKnowledgebaseDAO().GetByID(t.Context(), db, "kb-1")
 	if err != nil {

@@ -140,6 +140,49 @@ When `extra_body.reference` is `true`, the streamed final chunk may include `cho
 
 When `extra_body.reference_metadata.include` is `true`, each reference chunk may include a `document_metadata` object in both streaming and non-streaming responses.
 
+## MODEL DISCOVERY
+
+---
+
+### List models
+
+```python
+RAGFlow.list_models(model_type: str | None = None) -> list[dict[str, Any]]
+```
+
+Lists models visible to the current user on provider instances configured in the current tenant. Both the model and its instance must be active. This excludes built-in entries without a tenant-configured instance. Listing models does not check whether the provider is online.
+
+#### Parameters
+
+##### model_type: `str | None`
+
+Omit this parameter to include all model types. To filter by one capability, pass `chat`, `embedding`, `asr`, `vlm`, `rerank`, `tts`, `ocr`, `decision`, or `scoring`. The aliases `speech2text` for `asr` and `vision` or `image2text` for `vlm` are also accepted.
+
+#### Returns
+
+A list of dictionaries with fields including `model_id`, `name`, `provider_name`, `instance_name`, and `model_type`. A model can support multiple capabilities. Models with the same name on different instances appear as separate entries. An empty list means no models matched.
+
+An unsupported type raises `ValueError`. An API error raises `ragflow_sdk.ragflow.RAGFlowError` with the server's message when available.
+
+#### Examples
+
+```python
+from ragflow_sdk import RAGFlow
+
+rag_object = RAGFlow(api_key="<YOUR_API_KEY>", base_url="http://<YOUR_BASE_URL>:9380")
+models = rag_object.list_models(model_type="chat")
+for model in models:
+    print(model["model_id"], model["provider_name"], model["instance_name"], model["name"])
+```
+
+Pass the selected model's `model_id` as `llm_id` to create a chat assistant. This example uses the first available chat model.
+
+```python
+if models:
+    model = models[0]
+    assistant = rag_object.create_chat("assistant", llm_id=model["model_id"])
+```
+
 ## DATASET MANAGEMENT
 
 ---
@@ -613,6 +656,7 @@ The field by which documents should be sorted. Available options:
 
 - `"create_time"` (default)
 - `"update_time"`
+- `"name"`
 
 ##### desc: `bool`
 
@@ -683,6 +727,19 @@ for doc in dataset.list_documents(
 ):
     print(doc)
 ```
+
+---
+
+### Iterate over documents
+
+`DataSet.iter_documents()` yields `Document` objects in server order. It accepts the same filters, ordering and `page_size` as [`list_documents`](#list-documents), all as keyword arguments. It starts at page 1. Use `list_documents(page=...)` for a single page.
+
+```python
+for doc in dataset.iter_documents(keywords="report", page_size=20, orderby="name", desc=False):
+    print(doc.id, doc.name)
+```
+
+The iterator copies the selected document IDs when you call it and requests pages as needed. The server applies `create_time_from` and `create_time_to` after paging, so a short or empty page can precede a match. The iterator uses the [row count](./http_api_reference.md#list-documents) to decide when to stop. It preserves repeated rows for documents linked to multiple files. As with offset pagination in `list_documents`, ties in the sort field or changes to the dataset between requests can cause rows to repeat or be skipped. A failed request raises an exception during iteration.
 
 ---
 
@@ -1505,7 +1562,9 @@ Chat.list_sessions(
     desc: bool = True,
     id: str = None,
     name: str = None,
-    user_id: str = None
+    user_id: str = None,
+    *,
+    include_history: bool = True
 ) -> list[Session]
 ```
 
@@ -1543,6 +1602,10 @@ The name of the chat session to retrieve. Defaults to `None`.
 ##### user_id: `str`
 
 The optional user-defined ID to filter sessions by. Defaults to `None`.
+
+##### include_history: `bool`
+
+Set `include_history=False` to list session metadata without loading the conversation history. Each returned session has an empty `messages` list. Defaults to `True`.
 
 #### Returns
 
@@ -1686,6 +1749,8 @@ Returns an iterator of `Message` objects. The request starts when you consume th
 - With `stream=False`, use `next()` to read the single response.
 - With `stream=True`, iterate over the responses as they arrive.
 
+If the server cancels an agent run, iterating over the stream raises `RuntimeError`. Treat any text already received as partial. Catch the exception inside the conversation loop to ask another question in the same session.
+
 When an agent pauses for input, the stream yields a `Message` whose `waiting_for_user` attribute is a dictionary containing the server-provided `cpn_id` and, when provided, `tips` and `inputs`. Normally `cpn_id` identifies the component that requested input. For a raw interrupt, it can contain error text instead, so do not assume it is a valid component ID. The message content is the prompt text or an empty string. Check `message.waiting_for_user is not None` before skipping empty messages. Other messages have `waiting_for_user=None`.
 
 The following shows the attributes of a `Message` object:
@@ -1743,17 +1808,20 @@ while True:
     print("\n==== Miss R ====\n")
 
     cont = ""
-    for ans in session.ask(question, stream=True):
-        if ans.waiting_for_user is not None:
-            # A pause prompt is independent of the cumulative answer.
-            print()
-            if ans.content:
-                print(ans.content)
-            if ans.waiting_for_user.get("inputs"):
-                print("Requested inputs:", ans.waiting_for_user["inputs"])
-            continue
-        print(ans.content[len(cont):], end='', flush=True)
-        cont = ans.content
+    try:
+        for ans in session.ask(question, stream=True):
+            if ans.waiting_for_user is not None:
+                # A pause prompt is independent of the cumulative answer.
+                print()
+                if ans.content:
+                    print(ans.content)
+                if ans.waiting_for_user.get("inputs"):
+                    print("Requested inputs:", ans.waiting_for_user["inputs"])
+                continue
+            print(ans.content[len(cont):], end='', flush=True)
+            cont = ans.content
+    except RuntimeError as exc:
+        print(f"\nStream interrupted. {exc}")
 ```
 
 Use Begin inputs and request trace output:

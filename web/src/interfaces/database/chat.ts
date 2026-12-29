@@ -91,6 +91,7 @@ export interface PromptConfig {
   firecrawl_api_key?: string;
   keirolabs_api_key?: string;
   linkup_api_key?: string;
+  octen_api_key?: string;
   olostep_api_key?: string;
   parallel_api_key?: string;
   perplexity_api_key?: string;
@@ -259,6 +260,7 @@ export interface TurnView {
 }
 
 export interface ChatTurn {
+  title_pending?: boolean;
   id?: string;
   mode_fallback?: { reason: string; actual_mode: string };
   queue_enabled?: boolean;

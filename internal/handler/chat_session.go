@@ -29,9 +29,9 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"ragflow/internal/common"
-	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	"ragflow/internal/service"
+	"ragflow/internal/service/historycodec"
 )
 
 // ChatSessionHandler chat session (conversation) handler
@@ -48,8 +48,8 @@ func NewChatSessionHandler(chatSessionService *service.ChatSessionService, userS
 	}
 }
 
-func sessionHistoryQuery(c *gin.Context) (entity.ConversationHistoryOptions, error) {
-	var options entity.ConversationHistoryOptions
+func sessionHistoryQuery(c *gin.Context) (historycodec.ConversationHistoryOptions, error) {
+	var options historycodec.ConversationHistoryOptions
 	for name, target := range map[string]*bool{
 		"include_reference": &options.IncludeReference,
 		"include_prompt":    &options.IncludePrompt,

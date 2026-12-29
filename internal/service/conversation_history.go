@@ -24,6 +24,7 @@ import (
 
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/service/historycodec"
 	"ragflow/internal/transaction"
 )
 
@@ -43,12 +44,45 @@ type ConversationHistoryUpdate struct {
 	Feedback          map[string]interface{}
 }
 
-func loadHistory(ctx context.Context, db *gorm.DB, table string, ids []string, options entity.ConversationHistoryOptions) (map[string]json.RawMessage, error) {
-	rows, err := dao.ReadConversationHistory(ctx, db, table, ids, options)
+func hydrateChatSessions(ctx context.Context, db *gorm.DB, sessions []*entity.ChatSession, options historycodec.ConversationHistoryOptions) error {
+	if options.NoHistory {
+		return nil
+	}
+	ids := make([]string, 0, len(sessions))
+	for _, session := range sessions {
+		ids = append(ids, session.ID)
+	}
+	messages, err := loadHistory(ctx, db, conversationMessageTable, ids, options)
+	if err != nil {
+		return err
+	}
+	for _, session := range sessions {
+		session.Message = messages[session.ID]
+	}
+	return nil
+}
+
+func hydrateAPIConversations(ctx context.Context, db *gorm.DB, sessions []*entity.API4Conversation, options historycodec.ConversationHistoryOptions) error {
+	ids := make([]string, 0, len(sessions))
+	for _, session := range sessions {
+		ids = append(ids, session.ID)
+	}
+	messages, err := loadHistory(ctx, db, apiConversationMessageTable, ids, options)
+	if err != nil {
+		return err
+	}
+	for _, session := range sessions {
+		session.Message = messages[session.ID]
+	}
+	return nil
+}
+
+func loadHistory(ctx context.Context, db *gorm.DB, table string, ids []string, options historycodec.ConversationHistoryOptions) (map[string]json.RawMessage, error) {
+	rows, err := dao.ReadConversationHistory(ctx, db, table, ids, dao.ConversationHistoryProjection{Reference: options.IncludeReference, Prompt: options.IncludePrompt, Usage: options.IncludeUsage, ElapsedMs: options.IncludeElapsedMs})
 	if err != nil {
 		return nil, err
 	}
-	return entity.AssembleConversationHistory(ids, rows, options)
+	return historycodec.AssembleConversationHistory(ids, rows, options)
 }
 
 func chatTurnView(ctx context.Context, db *gorm.DB, sessionID, turnID string) (json.RawMessage, entity.JSONSlice, error) {
@@ -74,7 +108,7 @@ func historyMutation(update ConversationHistoryUpdate) transaction.ConversationH
 			if err != nil {
 				return entity.ConversationMessageFields{}, err
 			}
-			return entity.FlattenConversationMessage(raw)
+			return historycodec.FlattenConversationMessage(raw)
 		}
 	}
 	mutation.Receipt = func(existing *entity.ChatTurn) error {
@@ -86,7 +120,7 @@ func historyMutation(update ConversationHistoryUpdate) transaction.ConversationH
 	}
 	if update.History != nil {
 		mutation.History = func(rows []entity.ConversationMessage) error {
-			history, err := entity.AssembleConversationHistory([]string{update.Turn.SessionID}, rows, entity.ConversationHistoryOptions{})
+			history, err := historycodec.AssembleConversationHistory([]string{update.Turn.SessionID}, rows, historycodec.ConversationHistoryOptions{})
 			if err != nil {
 				return err
 			}

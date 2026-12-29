@@ -122,21 +122,6 @@ func (dao *API4ConversationDAO) Stats(ctx context.Context, db *gorm.DB, tenantID
 	return rows, err
 }
 
-func (dao *API4ConversationDAO) GetBySessionID(ctx context.Context, db *gorm.DB, sessionID, agentID string, options ...entity.ConversationHistoryOptions) (*entity.API4Conversation, error) {
-	historyOptions := entity.ConversationHistoryOptions{}
-	if len(options) > 0 {
-		historyOptions = options[0]
-	}
-	result, err := dao.GetMetadataBySessionID(ctx, db, sessionID, agentID)
-	if err != nil || result == nil {
-		return result, err
-	}
-	if err := hydrateAPIConversations(ctx, db, []*entity.API4Conversation{result}, historyOptions); err != nil {
-		return nil, err
-	}
-	return result, nil
-}
-
 // GetMetadataBySessionID loads session metadata without the runtime state or transcript.
 func (dao *API4ConversationDAO) GetMetadataBySessionID(ctx context.Context, db *gorm.DB, sessionID, agentID string) (*entity.API4Conversation, error) {
 	return dao.getSession(ctx, db.Omit("runtime_state"), sessionID, agentID)
@@ -161,11 +146,7 @@ func (dao *API4ConversationDAO) getSession(ctx context.Context, db *gorm.DB, ses
 
 // GetByID returns a conversation without requiring the caller to know its
 // agent. It is used when the session itself is the authorization resource.
-func (dao *API4ConversationDAO) GetByID(ctx context.Context, db *gorm.DB, id string, options ...entity.ConversationHistoryOptions) (*entity.API4Conversation, error) {
-	historyOptions := entity.ConversationHistoryOptions{}
-	if len(options) > 0 {
-		historyOptions = options[0]
-	}
+func (dao *API4ConversationDAO) GetByID(ctx context.Context, db *gorm.DB, id string) (*entity.API4Conversation, error) {
 	var result entity.API4Conversation
 	tx := db.WithContext(ctx).Session(&gorm.Session{QueryFields: true}).Take(&result, "id = ?", id)
 	if tx.Error != nil {
@@ -173,9 +154,6 @@ func (dao *API4ConversationDAO) GetByID(ctx context.Context, db *gorm.DB, id str
 			return nil, nil
 		}
 		return nil, tx.Error
-	}
-	if err := hydrateAPIConversations(ctx, db, []*entity.API4Conversation{&result}, historyOptions); err != nil {
-		return nil, err
 	}
 	return &result, nil
 }

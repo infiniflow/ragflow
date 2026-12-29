@@ -27,11 +27,13 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
+	enginetypes "ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	pipelinepkg "ragflow/internal/ingestion/pipeline"
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
 	"ragflow/internal/service"
+	"ragflow/internal/service/chunkversion"
 	"ragflow/internal/storage"
 
 	"go.uber.org/zap"
@@ -867,8 +869,18 @@ func (d *DatasetService) CleanupDatasetExternal(ctx context.Context, plan Datase
 		common.Error("Dataset cleanup could not check bucket", err, zap.String("dataset", plan.DatasetName), zap.String("kb_id", plan.KBID))
 	} else if !exists {
 		common.Warn("Dataset bucket already missing", zap.String("dataset", plan.DatasetName), zap.String("kb_id", plan.KBID))
-	} else if err := storageImpl.RemoveBucket(cleanupCtx, plan.KBID); err != nil {
+	} else if kept, err := storage.RemoveLogicalBucket(cleanupCtx, storageImpl, plan.KBID); err != nil {
 		common.Error("Dataset cleanup could not remove bucket", err, zap.String("dataset", plan.DatasetName), zap.String("kb_id", plan.KBID))
+	} else if kept {
+		// A shared physical bucket is refused, not missing. Its objects above are
+		// this dataset's own and are already gone; the bucket holds other
+		// datasets' objects, so keeping it is the outcome, not a failure to clean
+		// up. Its chunk images still have to go with the dataset, and the chunk
+		// index that names them is dropped below, so read it while it is there.
+		common.Info("Kept shared dataset bucket", zap.String("dataset", plan.DatasetName), zap.String("kb_id", plan.KBID))
+		d.removeChunkImages(cleanupCtx, storageImpl, plan)
+	} else {
+		common.Info("Removed dataset bucket", zap.String("dataset", plan.DatasetName), zap.String("kb_id", plan.KBID))
 	}
 	d.deleteDatasetEngineData(cleanupCtx, &entity.Knowledgebase{ID: plan.KBID, TenantID: plan.TenantID})
 	// The metadata values of the removed documents live in the document engine,
@@ -1295,4 +1307,69 @@ func (d *DatasetService) stopDatasetIngestionTasks(ctx context.Context, kb *enti
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
+}
+
+// chunkImageBatchSize bounds one page of the chunk walk below. The walk itself
+// carries no offset, so this is a bound on one response, not on the scan: a
+// document whose chunks exceed the engine's result window is still walked to
+// the end.
+const chunkImageBatchSize = 1000
+
+// removeChunkImages deletes the images the dataset's documents stored in its
+// bucket. Only a kept (shared) bucket needs this: an ordinary bucket takes the
+// images with it when it is removed. The chunk index is the only record of an
+// img_id, so the caller runs this before the engine cleanup drops it.
+//
+// The walk mirrors the document service's chunk-image cleanup: a filter-only
+// walk per document with hidden and unavailable rows included, compiled rows
+// skipped (a product keeps its picture with the product), and the object key
+// decoded by the same chunkversion.ImageObjectName / common.FirstEngineString
+// rule.
+func (d *DatasetService) removeChunkImages(ctx context.Context, storageImpl storage.Storage, plan DatasetCleanupPlan) {
+	if d.docEngine == nil || len(plan.DocIDs) == 0 {
+		return
+	}
+	indexName := fmt.Sprintf("ragflow_%s", plan.TenantID)
+	keys := make([]string, 0, len(plan.DocIDs))
+	seen := make(map[string]struct{}, len(plan.DocIDs))
+	for _, docID := range plan.DocIDs {
+		err := engine.WalkRows(ctx, d.docEngine, &enginetypes.SearchRequest{
+			IndexNames:         []string{indexName},
+			KbIDs:              []string{plan.KBID},
+			IncludeUnavailable: true,
+			Limit:              chunkImageBatchSize,
+			SelectFields:       []string{"id", "img_id", "compile_kwd", "type_kwd"},
+			Filter:             map[string]any{"doc_id": []string{docID}},
+		}, func(rows []map[string]any) error {
+			for _, row := range rows {
+				// A compiled product keeps its picture with the product row; a
+				// navigation row owns no image.
+				if enginetypes.IsNavigationRow(row) || strings.TrimSpace(common.FirstEngineString(row["compile_kwd"])) != "" {
+					continue
+				}
+				imgID := common.FirstEngineString(row["img_id"])
+				if imgID == "" {
+					continue
+				}
+				key := chunkversion.ImageObjectName(plan.KBID, imgID)
+				if _, dup := seen[key]; dup {
+					continue
+				}
+				seen[key] = struct{}{}
+				keys = append(keys, key)
+			}
+			return nil
+		})
+		if err != nil {
+			common.Error("Dataset cleanup could not find chunk images", err, zap.String("dataset", plan.DatasetName), zap.String("kb_id", plan.KBID), zap.String("doc_id", docID))
+		}
+	}
+	if len(keys) == 0 {
+		return
+	}
+	if err := storage.RemoveMany(ctx, storageImpl, plan.KBID, keys); err != nil {
+		common.Error("Dataset cleanup could not remove chunk images", err, zap.String("dataset", plan.DatasetName), zap.String("kb_id", plan.KBID), zap.Int("images", len(keys)))
+		return
+	}
+	common.Info("Removed dataset chunk images", zap.String("dataset", plan.DatasetName), zap.String("kb_id", plan.KBID), zap.Int("images", len(keys)))
 }

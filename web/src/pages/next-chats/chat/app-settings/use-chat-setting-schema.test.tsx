@@ -116,3 +116,28 @@ describe('AnySearch settings schema', () => {
     }
   });
 });
+
+describe('Octen settings schema', () => {
+  it('keeps the Octen key on save and requires it', () => {
+    const { result } = renderHook(useChatSettingSchema);
+    const save = (keys: Record<string, string>) =>
+      result.current.safeParse({
+        ...DefaultSettings,
+        prompt_config: {
+          ...DefaultSettings.prompt_config,
+          web_search_provider: WebSearchProvider.Octen,
+          ...keys,
+        },
+      });
+
+    expect(save({ octen_api_key: 'octen-test' }).data?.prompt_config).toEqual(
+      expect.objectContaining({
+        web_search_provider: 'octen',
+        octen_api_key: 'octen-test',
+      }),
+    );
+    expect(save({ tavily_api_key: 'other-key' }).error?.issues).toEqual([
+      expect.objectContaining({ path: ['prompt_config', 'octen_api_key'] }),
+    ]);
+  });
+});
