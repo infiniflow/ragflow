@@ -1,5 +1,7 @@
 # AGENTS.md
 
+When working in the enterprise repository, also read [AGENTS-ee.md](AGENTS-ee.md) in this directory and follow its EE-specific rules.
+
 This file provides guidance to Claude Code (claude.ai/code) when working with the RAGFlow frontend (`web/`).
 
 ## Project Overview
