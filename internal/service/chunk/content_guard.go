@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
-	"unicode/utf8"
 
 	"ragflow/internal/common"
 )
@@ -140,12 +139,7 @@ func shortImageSource(source string) string {
 	if len(source) <= maxReportedImageSource {
 		return source
 	}
-	// Back up to a character boundary: a URL with non-ASCII path segments
-	// would otherwise be cut inside a multi-byte character and the rejection
-	// message would carry invalid UTF-8.
-	end := maxReportedImageSource
-	for end > 0 && !utf8.RuneStart(source[end]) {
-		end--
-	}
-	return source[:end] + "…"
+	// Drop the character the cut splits: a URL can have non-ASCII path
+	// segments, and the rejection message has to stay valid UTF-8.
+	return strings.ToValidUTF8(source[:maxReportedImageSource], "") + "…"
 }
