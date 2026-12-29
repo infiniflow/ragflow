@@ -2377,7 +2377,7 @@ func agentToolsFrom(inputs map[string]any, name string, overrides map[string]map
 			key := strings.ToLower(strings.TrimSpace(toolName))
 			if _, object := item.(map[string]any); object && normalized[key] != nil && !stringsWithParams[key] && params[key] == nil {
 				if agenttool.RetrievalFunctionName(component, function) != "" {
-					maps.Copy(toolParams, normalized[key])
+					applyRetrievalOverrides(toolParams, normalized[key])
 					function, _ = stringFrom(toolParams, "function_name")
 				} else {
 					// Keep the existing whole-map override for non-retrieval tools.
@@ -2401,18 +2401,57 @@ func agentToolsFrom(inputs map[string]any, name string, overrides map[string]map
 				params[key] = toolParams
 			}
 		}
-		// Reserve explicit names first, including ones later in the Canvas list.
+		if len(duplicates) == 0 {
+			return out, params, subAgents, true
+		}
+		// Resolve stable lookup keys first. A later override may explicitly
+		// claim an earlier generated function name.
+		for _, subAgent := range subAgents {
+			advertised[strings.ToLower(subAgent.Name)] = struct{}{}
+		}
 		for _, dup := range duplicates {
-			alias := uniqueAgentToolName(dup.name, reserved)
-			reserved[alias] = struct{}{}
-			maps.Copy(dup.params, normalized[alias])
-			dup.params["function_name"] = alias
-			out[dup.index] = alias
-			params[alias] = dup.params
+			key := uniqueAgentToolName(dup.name, reserved)
+			reserved[key] = struct{}{}
+			out[dup.index] = key
+			params[key] = dup.params
+
+			cfg := normalized[key]
+			applyRetrievalOverrides(dup.params, cfg)
+			function, _ := stringFrom(cfg, "function_name")
+			visible := strings.ToLower(strings.TrimSpace(function))
+			if _, taken := advertised[visible]; visible == "" || taken {
+				delete(dup.params, "function_name")
+				continue
+			}
+			advertised[visible] = struct{}{}
+		}
+		maps.Copy(reserved, advertised)
+		for _, dup := range duplicates {
+			if _, configured := dup.params["function_name"]; configured {
+				continue
+			}
+			name := out[dup.index]
+			if _, taken := advertised[name]; taken {
+				name = uniqueAgentToolName(dup.name, reserved)
+				reserved[name] = struct{}{}
+			}
+			dup.params["function_name"] = name
 		}
 		return out, params, subAgents, true
 	}
 	return nil, nil, nil, false
+}
+
+func applyRetrievalOverrides(params, overrides map[string]any) {
+	// Both fields select the same datasets. An inherited dataset_ids
+	// would otherwise take precedence over a new kb_ids in the factory.
+	_, datasets := overrides["dataset_ids"]
+	_, kb := overrides["kb_ids"]
+	if datasets || kb {
+		delete(params, "dataset_ids")
+		delete(params, "kb_ids")
+	}
+	maps.Copy(params, overrides)
 }
 
 func subAgentToolObject(item map[string]any) (SubAgentTool, bool) {

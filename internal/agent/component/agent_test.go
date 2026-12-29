@@ -1872,6 +1872,7 @@ func TestAgentRetrievalConfiguredNames(t *testing.T) {
 	agenttool.SetRetrievalService(fake)
 	defer agenttool.SetRetrievalService(previous)
 	retrieval := map[string]any{"component_name": "Retrieval", "params": map[string]any{"kb_ids": []any{"faq"}}}
+	dataset := map[string]any{"component_name": "Retrieval", "params": map[string]any{"dataset_ids": []any{"faq"}}}
 	child := map[string]any{"component_name": "Agent", "function_name": "search_my_dateset_2"}
 	named := map[string]any{"retrieval": map[string]any{"function_name": "lookup_instructions", "kb_ids": []any{"instructions"}}}
 	override := map[string]any{"kb_ids": []any{"instructions"}}
@@ -1882,6 +1883,15 @@ func TestAgentRetrievalConfiguredNames(t *testing.T) {
 		names     []string
 		datasets  []string
 	}{
+		{[]any{dataset}, map[string]any{"retrieval": override}, []string{"search_my_dateset"}, []string{"instructions"}},
+		{[]any{retrieval}, map[string]any{"retrieval": map[string]any{"dataset_ids": []any{"instructions"}}}, []string{"search_my_dateset"}, []string{"instructions"}},
+		{[]any{retrieval, dataset}, map[string]any{"search_my_dateset_2": named["retrieval"]}, []string{"search_my_dateset", "lookup_instructions"}, []string{"faq", "instructions"}},
+		{[]any{retrieval, dataset, retrieval}, map[string]any{"search_my_dateset_2": map[string]any{"function_name": "search_my_dateset_3"}}, []string{"search_my_dateset", "search_my_dateset_3", "search_my_dateset_4"}, []string{"faq", "faq", "faq"}},
+		{[]any{retrieval, dataset, retrieval}, map[string]any{"search_my_dateset_3": map[string]any{"function_name": "search_my_dateset_2", "dataset_ids": []any{"last"}}}, []string{"search_my_dateset", "search_my_dateset_4", "search_my_dateset_2"}, []string{"faq", "faq", "last"}},
+		{[]any{retrieval, dataset, retrieval}, map[string]any{
+			"search_my_dateset_2": map[string]any{"function_name": "search_my_dateset_3", "kb_ids": []any{"second"}},
+			"search_my_dateset_3": map[string]any{"function_name": "search_my_dateset_2", "dataset_ids": []any{"last"}},
+		}, []string{"search_my_dateset", "search_my_dateset_3", "search_my_dateset_2"}, []string{"faq", "second", "last"}},
 		{[]any{retrieval, "retrieval"}, named, []string{"search_my_dateset", "lookup_instructions"}, []string{"faq", "instructions"}},
 		{[]any{"retrieval", retrieval}, named, []string{"lookup_instructions", "search_my_dateset"}, []string{"instructions", "faq"}},
 		{[]any{retrieval, retrieval, child}, nil, []string{"search_my_dateset", "search_my_dateset_3", "search_my_dateset_2"}, []string{"faq", "faq"}},
