@@ -157,10 +157,7 @@ func PageSize(pdfData []byte, pageIdx int) (float64, float64, error) {
 // PageSizes reads requested zero-based pages from one open document. Failed
 // pages are omitted; valid sizes and the document page count remain available.
 func PageSizes(ctx context.Context, pdfData []byte, pageIndexes []int) (sizes map[int][2]float64, count int, err error) {
-	pdfsync.With(func() {
-		if err = ctx.Err(); err != nil {
-			return
-		}
+	lockErr := pdfsync.WithContext(ctx, func() {
 		Init()
 		data := C.CBytes(pdfData)
 		defer C.free(data)
@@ -198,24 +195,32 @@ func PageSizes(ctx context.Context, pdfData []byte, pageIndexes []int) (sizes ma
 			sizes[index] = [2]float64{width, height}
 		}
 	})
+	if lockErr != nil {
+		return nil, 0, lockErr
+	}
 	return
 }
 
 // RenderPage renders a single page of a PDF to an *image.RGBA at the given DPI.
 // pdfData is the raw PDF bytes, pageIdx is 0-based.
 func RenderPage(pdfData []byte, pageIdx int, dpi float64) (*image.RGBA, error) {
-	return renderBitmap(pdfData, pageIdx, dpi, nil)
+	return RenderPageContext(context.Background(), pdfData, pageIdx, dpi)
+}
+
+// RenderPageContext allows cancellation while waiting to render a page.
+func RenderPageContext(ctx context.Context, pdfData []byte, pageIdx int, dpi float64) (*image.RGBA, error) {
+	return renderBitmap(ctx, pdfData, pageIdx, dpi, nil)
 }
 
 // RenderRegion renders only the intersection of r and the rotated page.
 // r uses pixels at the requested DPI, with its origin at the displayed top left.
 // The returned bitmap starts at (0,0).
 func RenderRegion(pdfData []byte, pageIdx int, dpi float64, r image.Rectangle) (*image.RGBA, error) {
-	return renderBitmap(pdfData, pageIdx, dpi, &r)
+	return renderBitmap(context.Background(), pdfData, pageIdx, dpi, &r)
 }
 
-func renderBitmap(pdfData []byte, pageIdx int, dpi float64, region *image.Rectangle) (out *image.RGBA, err error) {
-	pdfsync.With(func() {
+func renderBitmap(ctx context.Context, pdfData []byte, pageIdx int, dpi float64, region *image.Rectangle) (out *image.RGBA, err error) {
+	lockErr := pdfsync.WithContext(ctx, func() {
 		Init()
 		_, page, pw, ph, closeAll, e := openPage(pdfData, pageIdx)
 		if e != nil {
@@ -295,6 +300,9 @@ func renderBitmap(pdfData []byte, pageIdx int, dpi float64, region *image.Rectan
 		}
 		out = img
 	})
+	if lockErr != nil {
+		return nil, lockErr
+	}
 	return
 }
 

@@ -59,7 +59,7 @@ func recognizePDFPages(ctx context.Context, provider string, content []byte, opt
 		size := sizes[i]
 		// Bound the bitmap at render time, before allocating memory for large sheets.
 		dpi := math.Min(150, 72*ocrPageMaxEdge/math.Max(size[0], size[1]))
-		page, err := pdfium.RenderPage(content, i, dpi)
+		page, err := pdfium.RenderPageContext(ctx, content, i, dpi)
 		if err != nil {
 			return nil, fmt.Errorf("%s render page %d: %w", provider, i+1, err)
 		}

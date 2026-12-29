@@ -1847,10 +1847,16 @@ func defaultSelectedPDFOCRProvider(ctx context.Context, db *gorm.DB, tenantID, s
 		}
 		return "Mistral OCR"
 	case "xinference":
-		// Only the TeleOCR catalog entry is unambiguous in a composite
-		// name. A tenant model ID has already been resolved as OCR.
+		// A deployment UID need not match the TeleOCR catalog entry.
+		// Resolve custom names against the selected instance's OCR models
+		// so a vision model on another instance can use the same UID.
 		if modelName != "" && !strings.EqualFold(modelName, "TeleOCR") {
-			return ""
+			if db == nil || tenantID == "" {
+				return ""
+			}
+			if _, _, _, _, _, err := resolveModelConfig(ctx, db, tenantID, entity.ModelTypeOCR, selector); err != nil {
+				return ""
+			}
 		}
 		return "Xinference"
 	case "minicpm-ocr":
