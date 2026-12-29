@@ -142,7 +142,7 @@ func (s *ChatSessionService) TurnView(ctx context.Context, chatID, sessionID, id
 	if err != nil || !turnEnabled(chat.TenantID, "view") || validateChatDatasetAccess(ctx, chat.KBIDs) != nil {
 		return nil, errTurnHidden
 	}
-	raw, datasets, err := dao.ChatTurnView(ctx, dao.DB, sessionID, id)
+	raw, datasets, err := chatTurnView(ctx, dao.DB, sessionID, id)
 	if err != nil || len(raw) > maxTurnView || validateChatDatasetAccess(ctx, datasets) != nil {
 		return nil, errTurnHidden
 	}

@@ -698,7 +698,7 @@ func parseChatbotTurns(raw json.RawMessage) []map[string]any {
 
 func (s *BotService) persistChatbotQuestion(ctx context.Context, session *entity.ChatSession, question, modelRef string, turn *entity.ChatTurn, receivedAt float64) error {
 	message := map[string]interface{}{"role": "user", "content": question, "id": turn.MessageID, "turn_id": turn.ID, "turn_model_ref": modelRef, "status": turnStarting, "created_at": receivedAt}
-	updates := map[string]interface{}{"history_update": dao.ConversationHistoryUpdate{Message: message, Turn: turn, History: &session.Message}}
+	updates := map[string]interface{}{"history_update": ConversationHistoryUpdate{Message: message, Turn: turn, History: &session.Message}}
 	if session.Name == nil || *session.Name == embedWebSessionNamePrefix {
 		updates["name"] = gorm.Expr("CASE WHEN name IS NULL OR name = ? THEN ? ELSE name END", embedWebSessionNamePrefix, embedWebSessionName(question))
 	}

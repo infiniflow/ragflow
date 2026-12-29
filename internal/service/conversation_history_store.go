@@ -56,3 +56,16 @@ func (s *APIConversationHistoryStore) Create(ctx context.Context, db *gorm.DB, r
 		return entity.ParseConversationHistory(row.ID, row.Message)
 	})
 }
+func (s *ChatSessionHistoryStore) UpdateByID(ctx context.Context, db *gorm.DB, id string, updates map[string]interface{}) error {
+	history, targeted := updates["history_update"].(ConversationHistoryUpdate)
+	delete(updates, "history_update")
+	var mutation *transaction.ConversationHistoryUpdate
+	if targeted {
+		value := historyMutation(history)
+		mutation = &value
+	}
+	return transaction.UpdateChatSessionHistory(ctx, db, s.ChatSessionDAO, id, updates, mutation)
+}
+func (s *APIConversationHistoryStore) UpdateHistory(ctx context.Context, db *gorm.DB, id, agentID string, updates map[string]interface{}, history ConversationHistoryUpdate) error {
+	return transaction.UpdateAPIConversationHistory(ctx, db, s.API4ConversationDAO, id, agentID, updates, historyMutation(history))
+}

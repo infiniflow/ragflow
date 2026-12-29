@@ -51,6 +51,15 @@ type Options struct {
 	APIAddr string
 	// AdminAddr is the host:port of the admin server, e.g. 127.0.0.1:9381.
 	AdminAddr string
+	// DisableAdmin returns 404 for admin paths instead of proxying them to a
+	// listener that does not run in this build.
+	DisableAdmin bool
+	// ContentSecurityPolicy, when non-empty, is set on static and HTML responses.
+	ContentSecurityPolicy string
+	// LoopbackHostOnly refuses requests whose Host header is not loopback. It
+	// stops DNS rebinding: a remote hostname resolving to 127.0.0.1 cannot load
+	// the UI or call the API through this listener.
+	LoopbackHostOnly bool
 }
 
 // New builds the handler: proxied API and admin, static bundle for the rest.
@@ -66,9 +75,23 @@ func New(opts Options) (http.Handler, error) {
 	admin := reverseProxy(opts.AdminAddr)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		if opts.ContentSecurityPolicy != "" {
+			w.Header().Set("Content-Security-Policy", opts.ContentSecurityPolicy)
+		}
+		if opts.LoopbackHostOnly && !IsLoopbackHost(r.Host) {
+			http.Error(w, "forbidden host", http.StatusForbidden)
+			return
+		}
 		p := r.URL.Path
 		switch {
 		case isAdminPath(p):
+			if opts.DisableAdmin {
+				http.NotFound(w, r)
+				return
+			}
 			admin.ServeHTTP(w, r)
 		case isAPIPath(p):
 			api.ServeHTTP(w, r)
@@ -76,6 +99,23 @@ func New(opts Options) (http.Handler, error) {
 			static.ServeHTTP(w, r)
 		}
 	}), nil
+}
+
+// IsLoopbackHost reports whether a Host header value (with or without a port)
+// names the local machine.
+func IsLoopbackHost(hostport string) bool {
+	host := hostport
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		host = h
+	} else {
+		host = strings.Trim(hostport, "[]")
+	}
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // Listen serves the UI on addr. A port of 0 asks the OS for a free one, which is

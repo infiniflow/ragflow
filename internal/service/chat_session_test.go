@@ -115,7 +115,7 @@ func (f *fakeSessionStore) UpdateByID(ctx context.Context, db *gorm.DB, id strin
 	if !ok {
 		return gorm.ErrRecordNotFound
 	}
-	if history, ok := updates["history_update"].(dao.ConversationHistoryUpdate); ok {
+	if history, ok := updates["history_update"].(ConversationHistoryUpdate); ok {
 		messages := parseMessages(s.Message)
 		if history.DeleteMessageID != "" {
 			for i, message := range messages {

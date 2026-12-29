@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"ragflow/internal/entity"
-	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -66,30 +65,23 @@ func (dao *API4ConversationDAO) Create(ctx context.Context, db *gorm.DB, conv *e
 	})
 }
 
-// UpdateHistory locks the parent before writing only the addressed child rows.
-func (dao *API4ConversationDAO) UpdateHistory(ctx context.Context, db *gorm.DB, sessionID, agentID string, updates map[string]interface{}, history ConversationHistoryUpdate) error {
-	if updates == nil {
-		updates = make(map[string]interface{})
+// UpdateBySessionID locks and updates one agent session inside the caller transaction.
+func (dao *API4ConversationDAO) UpdateBySessionID(ctx context.Context, db *gorm.DB, sessionID, agentID string, updates map[string]interface{}) error {
+	updates, err := prepareSessionUpdate(updates)
+	if err != nil {
+		return err
 	}
-	for key := range updates {
-		switch key {
-		case "message", "Message", "messages", "Messages", "reference", "Reference":
-			return errors.New("does not support")
-		}
+	tx := db.WithContext(ctx)
+
+	query := tx.Session(&gorm.Session{SkipHooks: true}).Model(&entity.API4Conversation{}).Where("id = ? AND dialog_id = ?", sessionID, agentID)
+	var parent entity.API4Conversation
+	if err := query.Session(&gorm.Session{}).Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Take(&parent).Error; err != nil {
+		return err
 	}
-	now := time.Now().Local()
-	updates["update_time"], updates["update_date"] = now.UnixMilli(), now.Truncate(time.Second)
-	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		query := tx.Session(&gorm.Session{SkipHooks: true}).Model(&entity.API4Conversation{}).Where("id = ? AND dialog_id = ?", sessionID, agentID)
-		var parent entity.API4Conversation
-		if err := query.Session(&gorm.Session{}).Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Take(&parent).Error; err != nil {
-			return err
-		}
-		if err := query.Updates(updates).Error; err != nil {
-			return err
-		}
-		return updateConversationHistory(ctx, tx, apiConversationMessageTable, sessionID, history)
-	})
+	if err := query.Updates(updates).Error; err != nil {
+		return err
+	}
+	return nil
 }
 
 // Stats returns daily conversation aggregates for a tenant.
