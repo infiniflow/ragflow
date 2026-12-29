@@ -42,8 +42,9 @@ type performRequest func(*http.Request) (*http.Response, error)
 
 // ChunkWalker uses the engine's transport and filter dialect for cursor scans.
 type ChunkWalker struct {
-	Perform    performRequest
-	BuildQuery func(map[string]any, []string, bool, bool) map[string]any
+	Perform         performRequest
+	BuildQuery      func(map[string]any, []string, bool, bool) map[string]any
+	AddVectorFields func(map[string]any, []string)
 }
 
 var _ types.RowWalker = ChunkWalker{}
@@ -59,17 +60,20 @@ func (w ChunkWalker) Walk(ctx context.Context, req *types.SearchRequest, visit f
 	}
 	skill, memory := classifyIndexRoles(req.IndexNames)
 	query := w.BuildQuery(req.Filter, req.KbIDs, skill, memory)
-	return Scroll(ctx, w.Perform, req.IndexNames, query, req.SelectFields, visit)
+	return w.Scroll(ctx, req.IndexNames, query, req.SelectFields, visit)
 }
 
 // Scroll visits one page at a time and clears the last cursor even on failure.
-func Scroll(ctx context.Context, perform performRequest, indices []string, query map[string]any, fields []string, visit func([]map[string]any) error) error {
+func (w ChunkWalker) Scroll(ctx context.Context, indices []string, query map[string]any, fields []string, visit func([]map[string]any) error) error {
 	if query == nil {
 		query = map[string]any{"match_all": map[string]any{}}
 	}
 	search := map[string]any{"size": 1000, "query": query}
 	if len(fields) > 0 {
 		search["_source"] = fields
+		if w.AddVectorFields != nil {
+			w.AddVectorFields(search, fields)
+		}
 	}
 	fetch := func(ctx context.Context, id string) (scrollPage, error) {
 		path := "/_search/scroll"
@@ -82,7 +86,7 @@ func Scroll(ctx context.Context, perform performRequest, indices []string, query
 			}
 			body = search
 		}
-		res, err := scrollRequest(ctx, perform, http.MethodPost, path, body)
+		res, err := scrollRequest(ctx, w.Perform, http.MethodPost, path, body)
 		if err != nil {
 			return scrollPage{}, fmt.Errorf("scroll request: %w", err)
 		}
@@ -103,7 +107,7 @@ func Scroll(ctx context.Context, perform performRequest, indices []string, query
 	clear := func(ctx context.Context, id string) {
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		res, err := scrollRequest(ctx, perform, http.MethodDelete, "/_search/scroll", map[string]any{"scroll_id": []string{id}})
+		res, err := scrollRequest(ctx, w.Perform, http.MethodDelete, "/_search/scroll", map[string]any{"scroll_id": []string{id}})
 		if err == nil {
 			defer res.Body.Close()
 			_, _ = io.Copy(io.Discard, res.Body)

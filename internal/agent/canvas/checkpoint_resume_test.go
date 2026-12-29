@@ -19,11 +19,136 @@ package canvas
 import (
 	"context"
 	"encoding/json"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	_ "ragflow/internal/agent/component"
+	"ragflow/internal/agent/runtime"
+
 	"github.com/cloudwego/eino/compose"
+	"gorm.io/gorm"
 )
+
+type checkpointSearch struct{ calls atomic.Int32 }
+
+func (s *checkpointSearch) Search(_ context.Context, _ *gorm.DB, req runtime.RetrievalRequest) ([]runtime.RetrievalChunk, error) {
+	s.calls.Add(1)
+	return []runtime.RetrievalChunk{{
+		ID: "chunk-" + req.Query, Content: "evidence-" + req.Query,
+		DocumentID: "doc-" + req.Query, DocumentName: req.Query,
+	}}, nil
+}
+
+func retrievalResumeCanvas() *Canvas {
+	retrieval := func(query string) CanvasComponentObj {
+		return CanvasComponentObj{ComponentName: "Retrieval", Params: map[string]any{
+			"retrieval_from": "dataset", "kb_ids": []any{"kb"}, "query": query,
+		}}
+	}
+	input := CanvasComponentObj{ComponentName: "UserFillUp", Params: map[string]any{
+		"inputs": map[string]any{"value": map[string]any{"type": "line"}},
+	}}
+	return &Canvas{Components: map[string]CanvasComponent{
+		"first":   {Obj: retrieval("rail"), Downstream: []string{"ask"}},
+		"ask":     {Obj: input, Upstream: []string{"first"}, Downstream: []string{"second"}},
+		"second":  {Obj: retrieval("air"), Upstream: []string{"ask"}, Downstream: []string{"confirm"}},
+		"confirm": {Obj: input, Upstream: []string{"second"}, Downstream: []string{"use"}},
+		"use": {Obj: CanvasComponentObj{ComponentName: "StringTransform", Params: map[string]any{
+			"method": "merge", "script": "{{first@formalized_content}}:{{confirm@value}}", "delimiters": []any{"|"},
+		}}, Upstream: []string{"confirm"}},
+	}}
+}
+
+func assertRetrievalSources(t *testing.T, state *CanvasState, step int, queries []string) {
+	t.Helper()
+	chunks, docs := state.GetRetrievalChunks(), state.GetRetrievalDocAggs()
+	if len(chunks) != len(queries) || len(docs) != len(queries) {
+		t.Errorf("step %d: want %d chunks and documents, got %v", step, len(queries), state.GetRetrievalReference())
+		return
+	}
+	for i, query := range queries {
+		if chunks[i]["id"] != "chunk-"+query || chunks[i]["content"] != "evidence-"+query || docs["doc-"+query]["doc_name"] != query {
+			t.Errorf("step %d: missing source for %s: %v", step, query, state.GetRetrievalReference())
+		}
+	}
+}
+
+func TestResumePreservesRetrievalReferences(t *testing.T) {
+	previous := runtime.GetRetrievalService()
+	search := &checkpointSearch{}
+	runtime.SetRetrievalService(search)
+	t.Cleanup(func() { runtime.SetRetrievalService(previous) })
+
+	c := retrievalResumeCanvas()
+	store, _ := newTestStore(t, time.Minute)
+	var interruptID string
+	for step, want := range [][]string{{"rail"}, {"rail", "air"}, {"rail", "air"}} {
+		state := NewCanvasState("run", "session")
+		ctx := WithState(t.Context(), state)
+		if step > 0 {
+			ctx = compose.ResumeWithData(ctx, interruptID, "answer")
+		}
+		compiled, err := Compile(ctx, c, WithCheckPointStore(store))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = compiled.Workflow.Invoke(ctx, map[string]any{}, compose.WithCheckPointID("run"))
+		if step < 2 {
+			interruptID = FirstInterruptID(ExtractInterruptContexts(err))
+			if !IsInterruptError(err) || interruptID == "" {
+				t.Fatalf("step %d: expected input interrupt, got %v", step, err)
+			}
+		} else {
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, _ := state.GetVar("use@result")
+			text, _ := result.(string)
+			if !strings.Contains(text, "evidence-rail") || !strings.HasSuffix(text, ":answer") {
+				t.Fatalf("unexpected resumed result: %v", result)
+			}
+		}
+		if calls := search.calls.Load(); int(calls) != len(want) {
+			t.Fatalf("step %d: got %d searches, want %d", step, calls, len(want))
+		}
+		assertRetrievalSources(t, state, step, want)
+	}
+}
+
+func TestRetrievalCheckpointIsolatesConcurrentNodeUpdates(t *testing.T) {
+	request := NewCanvasState("run", "session")
+	checkpoint := NewCanvasState("run", "session")
+	ctx := WithState(t.Context(), request)
+	add := func(state *CanvasState, text string) {
+		state.SetAgenticSearchReferences(
+			[]map[string]any{{"id": "hit", "chunk_id": "hit", "content": text}},
+			[]map[string]any{{"doc_name": text}},
+			map[string][]string{"hit": {text}},
+		)
+	}
+	add(request, "first")
+	if _, err := statePost(ctx, map[string]any{"__cpn_id__": "search"}, checkpoint); err != nil {
+		t.Fatal(err)
+	}
+	// A sibling starts after a tool publishes more evidence but before its post-handler runs.
+	add(request, "second")
+	if _, err := statePre(ctx, nil, checkpoint); err != nil {
+		t.Fatal(err)
+	}
+	if chunks := request.GetRetrievalChunks(); len(chunks) != 1 || chunks[0]["content"] != "first\nsecond" {
+		t.Fatalf("lost live update: %v", chunks)
+	}
+	if chunks := checkpoint.GetRetrievalChunks(); len(chunks) != 1 || chunks[0]["content"] != "first" || len(checkpoint.GetRetrievalDocAggs()) != 1 {
+		t.Fatalf("live update leaked into checkpoint: %v", checkpoint.GetRetrievalReference())
+	}
+	// The checkpoint must still accept the excerpt published only in the request.
+	add(checkpoint, "second")
+	if chunks := checkpoint.GetRetrievalChunks(); len(chunks) != 1 || chunks[0]["content"] != "first\nsecond" {
+		t.Fatalf("unexpected checkpoint excerpts: %v", chunks)
+	}
+}
 
 func TestLoopResumePreservesLargeVariable(t *testing.T) {
 	const searchID = "11099848653006015581"

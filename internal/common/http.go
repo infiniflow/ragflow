@@ -25,14 +25,17 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 )
 
 const (
@@ -105,6 +108,18 @@ func GetSSRFHTTPClient() *http.Client {
 }
 
 func newSSRFHTTPClient() *http.Client {
+	t := newSSRFTransport()
+
+	var rt http.RoundTripper = t
+	rt = &strictSSRFTransport{base: rt}
+	rt = NewProviderLoggingTransport(rt)
+	return &http.Client{Transport: rt}
+}
+
+// newSSRFTransport builds the transport the SSRF client uses: the standard
+// dialer with the address check in its Control hook, and no proxy, because a
+// proxy resolves the target itself.
+func newSSRFTransport() *http.Transport {
 	var t *http.Transport
 	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
 		t = dt.Clone()
@@ -118,10 +133,61 @@ func newSSRFHTTPClient() *http.Client {
 	t.ResponseHeaderTimeout = ProviderResponseHeaderTimeout(ssrfResponseHeaderTimeoutDefault)
 	t.TLSHandshakeTimeout = 30 * time.Second
 
-	var rt http.RoundTripper = t
-	rt = &strictSSRFTransport{base: rt}
-	rt = NewProviderLoggingTransport(rt)
-	return &http.Client{Transport: rt}
+	// Validate the address the socket is about to reach. net.Dialer.Control runs
+	// after the hostname is resolved and before the connect, so the IP checked
+	// there is the IP dialed: a hostname that resolves differently between the
+	// request-level check and the connect cannot reach an address the guard
+	// refuses. The standard dialer keeps its own family scheduling, dial budget
+	// and socket ownership, so nothing here reimplements it.
+	t.DialContext = (&net.Dialer{
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+		Control:   ssrfDialControl,
+	}).DialContext
+	// A proxied request is dialed to the proxy, which resolves the target
+	// itself, so the hook would never see the address the request ends up at.
+	// Clearing the proxy changes the egress of every caller of this client, so
+	// say once which variable was ignored rather than switching silently.
+	if proxyVar := ssrfProxyVariable(); proxyVar != "" {
+		noteSSRFProxyBypass(proxyVar)
+	}
+	t.Proxy = nil
+
+	return t
+}
+
+var noteSSRFProxyBypassOnce sync.Once
+
+// ssrfProxyVariable names the environment variable that would have supplied a
+// proxy for this client, so the warning can say what was ignored.
+func ssrfProxyVariable() string {
+	for _, name := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
+		if strings.TrimSpace(os.Getenv(name)) != "" {
+			return name
+		}
+	}
+	return ""
+}
+
+// noteSSRFProxyBypass logs once that a configured proxy does not apply to the
+// SSRF client, which is the price of validating the address that is dialed.
+func noteSSRFProxyBypass(name string) {
+	noteSSRFProxyBypassOnce.Do(func() {
+		logSSRFProxyBypass(name)
+	})
+}
+
+// logSSRFProxyBypass writes the warning through the logger InitLogger sets up.
+// zap.L() is not wired in this service, so a message sent there would never be
+// seen; the global is kept only as a fallback for a caller that runs before
+// InitLogger.
+func logSSRFProxyBypass(name string) {
+	const msg = "SSRF HTTP client dials directly: the configured proxy is not used, so the address checked is the address dialed"
+	if Logger != nil {
+		Logger.Warn(msg, zap.String("variable", name))
+		return
+	}
+	zap.L().Warn(msg, zap.String("variable", name))
 }
 
 func GetSchemeSafeHTTPClient() *http.Client {
@@ -491,6 +557,28 @@ var AssertURLSafeWithContext = func(ctx context.Context, rawURL string) (hostnam
 	return assertURLSafe(rawURL, func(host string) ([]string, error) {
 		return net.DefaultResolver.LookupHost(ctx, host)
 	})
+}
+
+// ssrfDialControl validates the concrete address a dial is about to connect to.
+// net.Dialer calls it after the hostname is resolved and before the connect,
+// which is the one point where the checked address and the dialed address are
+// the same by construction.
+func ssrfDialControl(_, address string, _ syscall.RawConn) error {
+	if allowAnyHost() {
+		return nil
+	}
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return fmt.Errorf("ssrf guard: cannot read the dial address %q: %w", address, err)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return fmt.Errorf("ssrf guard: the dial address %q is not an IP address", address)
+	}
+	if !IsGlobalIP(effectiveIP(ip)) {
+		return fmt.Errorf("ssrf guard: refusing to connect to a non-public address (%s)", ip.String())
+	}
+	return nil
 }
 
 func assertURLSafe(rawURL string, lookup func(string) ([]string, error)) (hostname, resolvedIP string, err error) {

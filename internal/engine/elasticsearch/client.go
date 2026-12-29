@@ -48,9 +48,13 @@ type Engine struct {
 
 func newEngineWithClient(client *elasticsearch.Client, cfg *config.ElasticsearchConfig) *Engine {
 	return &Engine{
-		ChunkWalker: esoscommon.ChunkWalker{Perform: client.Perform, BuildQuery: buildBoolQueryFromCondition},
-		client:      client,
-		config:      cfg,
+		ChunkWalker: esoscommon.ChunkWalker{
+			Perform:         client.Perform,
+			BuildQuery:      buildBoolQueryFromCondition,
+			AddVectorFields: addVectorFields,
+		},
+		client: client,
+		config: cfg,
 	}
 }
 

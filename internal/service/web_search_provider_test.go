@@ -29,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"ragflow/internal/service/octen"
 	"ragflow/internal/service/youcom"
 )
 
@@ -629,6 +630,7 @@ func TestResolveWebSearchProviderSelectsKeyedProviders(t *testing.T) {
 		{provider: "exa", apiKeyName: "exa_api_key", apiKey: "exa-test"},
 		{provider: "firecrawl", apiKeyName: "firecrawl_api_key", apiKey: "firecrawl-test"},
 		{provider: "linkup", apiKeyName: "linkup_api_key", apiKey: "linkup-test"},
+		{provider: "octen", apiKeyName: "octen_api_key", apiKey: "octen-test"},
 		{provider: "parallel", apiKeyName: "parallel_api_key", apiKey: "parallel-test"},
 		{provider: "perplexity", apiKeyName: "perplexity_api_key", apiKey: "pplx-test"},
 		{provider: "search1api", apiKeyName: "search1api_api_key", apiKey: "search1api-test"},
@@ -1589,6 +1591,76 @@ func TestRetrieveTaplineWebSearchHidesQueryInTransportErrors(t *testing.T) {
 	_, err = retrieveTaplineWebSearch(canceled, taplineWebSearchHTTPClient, server.URL, "tapline-test", "private question")
 	if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "private") {
 		t.Fatalf("error = %v, want a bare context.Canceled", err)
+	}
+}
+
+func TestOctenWebSearchDispatchesConfiguredProvider(t *testing.T) {
+	original := octenWebSearchHTTPClient
+	t.Cleanup(func() { octenWebSearchHTTPClient = original })
+	provider := resolveWebSearchProvider(map[string]interface{}{
+		"web_search_provider": "octen", "octen_api_key": "octen-test", "tavily_api_key": "other-test",
+	})
+
+	var sent *http.Request
+	var sentBody []byte
+	octenWebSearchHTTPClient = &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		sent = r
+		sentBody, _ = io.ReadAll(r.Body)
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"code": 0, "msg": "success", "data": {"results": [
+			{"title": "No highlight", "url": "https://example.com/empty", "highlight": " \t\n"},
+			{"title": "RAGFlow", "url": "https://example.com/ragflow", "highlight": "An open-source RAG engine.", "authors": "RAGFlow"}
+		]}, "meta": {"latency": 108}}`))}, nil
+	})}
+
+	payload, err := retrieveWebSearchWithTavily(t.Context(), provider, "What is RAGFlow?", func(context.Context, string, string) (map[string]interface{}, error) {
+		return nil, errors.New("unexpected Tavily fallback")
+	})
+	if err != nil {
+		t.Fatalf("dispatch Octen web search: %v", err)
+	}
+	assertWebSearchChunk(t, payload, "octen-https://example.com/ragflow", "RAGFlow", "An open-source RAG engine.")
+
+	if got := sent.Method + " " + sent.URL.String(); got != "POST https://api.octen.ai/search" {
+		t.Errorf("request = %q", got)
+	}
+	if auth := sent.Header.Get("Authorization"); auth != "Bearer octen-test" {
+		t.Errorf("Authorization = %q", auth)
+	}
+	if want := `{"query":"What is RAGFlow?","count":6,"highlight":{"enable":true}}`; string(sentBody) != want {
+		t.Errorf("body = %s, want %s", sentBody, want)
+	}
+}
+
+// Exact messages show that the key, URL, query and response text stay out of
+// the error, because callers log it. One request per case shows that the
+// production client does not follow redirects.
+func TestOctenWebSearchClientRedactsFailures(t *testing.T) {
+	answer := func(status int, header http.Header, body string) roundTripperFunc {
+		return func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(body))}, nil
+		}
+	}
+	for want, respond := range map[string]roundTripperFunc{
+		"octen: HTTP status 302":           answer(http.StatusFound, http.Header{"Location": {"https://redirect.invalid/"}}, ""),
+		"octen: HTTP status 401":           answer(http.StatusUnauthorized, nil, `{"code": 401, "msg": "upstream-text"}`),
+		"octen: search failed (code 4031)": answer(http.StatusOK, nil, `{"code": 4031, "msg": "upstream-text"}`),
+		"octen: request failed": func(r *http.Request) (*http.Response, error) {
+			return nil, fmt.Errorf("dial %s with %s", r.URL, r.Header.Get("Authorization"))
+		},
+		"octen: context canceled": func(*http.Request) (*http.Response, error) {
+			return nil, context.Canceled
+		},
+	} {
+		requests := 0
+		client := *octenWebSearchHTTPClient
+		client.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+			requests++
+			return respond(r)
+		})
+		_, err := retrieveOctenWebSearch(t.Context(), &client, octen.SearchEndpoint, "octen-test", "private question")
+		if err == nil || err.Error() != want || requests != 1 {
+			t.Errorf("error = %v after %d requests, want %q after 1", err, requests, want)
+		}
 	}
 }
 

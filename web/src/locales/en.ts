@@ -1338,6 +1338,8 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       chatSupport: 'Chat Support',
       replyInstantly: 'We typically reply instantly',
       typeYourMessage: 'Type your message...',
+      acceptPrediction:
+        'Use suggested draft (Tab or →). Press Esc to dismiss. {{suggestion}}',
       messagePlaceholder: 'Type your message here...',
       addPhotosAndFiles: 'Add photos and files',
       exit: 'Exit',
@@ -1701,6 +1703,9 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       linkupApiKeyTip:
         'When Linkup is selected, its web results supplement dataset retrieval.',
       linkupApiKeyMessage: 'Please enter your Linkup API Key',
+      octenApiKeyTip:
+        'When Octen is selected, its web search highlights supplement dataset retrieval.',
+      octenApiKeyMessage: 'Please enter your Octen API Key',
       olostepApiKeyTip:
         'When Olostep is selected, its web results supplement dataset retrieval.',
       olostepApiKeyMessage: 'Please enter your Olostep API Key',

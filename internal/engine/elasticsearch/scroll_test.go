@@ -103,6 +103,37 @@ func TestWalkRejectsIncompleteScroll(t *testing.T) {
 	}
 }
 
+func TestWalkRequestsVectorFields(t *testing.T) {
+	var body map[string]any
+	engine := newSearchErrorEngine(t, func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodDelete {
+			return searchErrorResponse(http.StatusOK, `{"succeeded":true}`), nil
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		return searchErrorResponse(http.StatusOK, `{"_scroll_id":"c1","timed_out":false,"_shards":{"failed":0},
+			"hits":{"hits":[{"_id":"a","_source":{"doc_id":"doc"},"fields":{"q_2_vec":[[1,2]]}}]}}`), nil
+	})
+	req := &types.SearchRequest{IndexNames: []string{"ragflow_tenant"}, SelectFields: []string{"doc_id", "q_*_vec"}}
+	var rows []map[string]any
+	if err := engine.Walk(t.Context(), req, func(page []map[string]any) error {
+		rows = append(rows, page...)
+		return types.ErrStopWalk
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(body["_source"], []any{"doc_id", "q_*_vec"}) {
+		t.Fatalf("_source = %v, want all selected fields", body["_source"])
+	}
+	if !reflect.DeepEqual(body["fields"], []any{"q_*_vec"}) {
+		t.Fatalf("fields = %v, want only the vector projection", body["fields"])
+	}
+	if len(rows) != 1 || rows[0]["doc_id"] != "doc" || !reflect.DeepEqual(rows[0]["q_2_vec"], []any{1.0, 2.0}) {
+		t.Fatalf("expected a row with its source and unwrapped vector, got %v", rows)
+	}
+}
+
 // TestWalkMetadataScansWithScrollNotOffset pins the metadata scan on the doc-meta
 // index: SearchMetadata's from/size paging is refused past
 // index.max_result_window, so a caller that must read the whole store has to be

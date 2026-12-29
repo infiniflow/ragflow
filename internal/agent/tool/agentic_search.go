@@ -155,6 +155,7 @@ type SearchEvidence struct {
 }
 
 type searchHit struct {
+	index    int
 	original string
 	excerpts []string
 }
@@ -182,6 +183,11 @@ func (e *SearchEvidence) add(chunks []RetrievalChunk, originals []string) {
 			original = originals[i]
 		}
 		if hit, ok := e.byID[c.ID]; ok {
+			if len(c.ImageRefs) > 0 {
+				// The first hit's image slice may still be held by a caller of Chunks.
+				first := &e.chunks[hit.index]
+				first.ImageRefs = runtime.MergeImageRefs(slices.Clone(first.ImageRefs), c.ImageRefs)
+			}
 			// Compare before highlighting. Image descriptions can differ
 			// between queries even when the chunk ID is identical.
 			if hit.original == c.Content {
@@ -194,7 +200,7 @@ func (e *SearchEvidence) add(chunks []RetrievalChunk, originals []string) {
 			}
 			continue
 		}
-		e.byID[c.ID] = &searchHit{original: original, excerpts: []string{c.Content}}
+		e.byID[c.ID] = &searchHit{index: len(e.chunks), original: original, excerpts: []string{c.Content}}
 		e.chunks = append(e.chunks, c)
 	}
 }

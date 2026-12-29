@@ -37,7 +37,7 @@ func (e *Engine) WalkMetadata(ctx context.Context, tenantID string, kbIDs []stri
 
 	query := e.buildMetadataQueryFromCondition(map[string]any{"kb_id": kbIDs})
 	index := esoscommon.BuildMetadataIndexName(tenantID)
-	return esoscommon.Scroll(ctx, e.client.Perform, []string{index}, query, nil, visit)
+	return e.ChunkWalker.Scroll(ctx, []string{index}, query, nil, visit)
 }
 
 var _ types.MetadataRowWalker = (*Engine)(nil)
