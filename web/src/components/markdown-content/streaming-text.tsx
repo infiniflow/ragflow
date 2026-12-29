@@ -14,75 +14,47 @@
  *  limitations under the License.
  */
 
-import { memo, useEffect, useState } from 'react';
+import { memo, useState } from 'react';
 
-const ActiveFadeTailWindow = 14;
-const SettleDelayMs = 240;
+import styles from './index.module.less';
 
-interface StreamingTextProps {
-  text: string;
-  streaming: boolean;
-}
+// Bound the number of inline runs even during uninterrupted high-rate streams.
+const MaxActiveRuns = 32;
 
-/**
- * Gives newly streamed characters a soft fade-in reveal (Claude / Gemini feel)
- * without re-animating settled text or accumulating per-character DOM nodes:
- * - Only characters after the settled cursor inside the active trailing window
- *   render as keyed fade spans (`motion-safe:animate-chat-char-in`).
- * - Once characters finish fading in (or streaming stops), they merge invisibly
- *   back into plain text.
- */
 export const StreamingText = memo(function StreamingText({
   text,
-  streaming,
-}: StreamingTextProps) {
-  const [settledLen, setSettledLen] = useState<number>(() =>
-    streaming ? Math.max(0, text.length - ActiveFadeTailWindow) : text.length,
-  );
-
-  useEffect(() => {
-    if (!streaming) return;
-
-    const timer = window.setTimeout(() => {
-      setSettledLen(text.length);
-    }, SettleDelayMs);
-
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [streaming, text]);
-
-  if (!streaming) {
-    return <>{text}</>;
+}: {
+  text: string;
+}) {
+  // A newly mounted Markdown leaf may already contain restored text.
+  // Animate only subsequent appends, keeping each run's key stable.
+  const [{ previous, offsets }, setRuns] = useState(() => ({
+    previous: text,
+    offsets: [text.length],
+  }));
+  if (previous !== text) {
+    setRuns({
+      previous: text,
+      offsets: text.startsWith(previous)
+        ? [...offsets.slice(-MaxActiveRuns), text.length]
+        : [text.length],
+    });
   }
 
-  let effectiveSettled = Math.min(
-    text.length,
-    Math.max(settledLen, text.length - ActiveFadeTailWindow),
-  );
-  // Never slice between a UTF-16 high/low surrogate pair (e.g. emoji).
-  if (effectiveSettled > 0 && effectiveSettled < text.length) {
-    const code = text.charCodeAt(effectiveSettled);
-    if (code >= 0xdc00 && code <= 0xdfff) {
-      effectiveSettled -= 1;
-    }
+  function settleRuns() {
+    setRuns({ previous: text, offsets: [text.length] });
   }
-  if (effectiveSettled >= text.length) {
-    return <>{text}</>;
-  }
-
-  const prefix = text.slice(0, effectiveSettled);
-  const tailChars = Array.from(text.slice(effectiveSettled));
 
   return (
     <>
-      {prefix}
-      {tailChars.map((char, offset) => (
+      {text.slice(0, offsets[0])}
+      {offsets.slice(1).map((to, index) => (
         <span
-          key={effectiveSettled + offset}
-          className="motion-safe:animate-chat-char-in"
+          key={offsets[index]}
+          onAnimationEnd={to === text.length ? settleRuns : undefined}
+          className={`${styles.streamingText} motion-safe:animate-chat-char-in`}
         >
-          {char}
+          {text.slice(offsets[index], to)}
         </span>
       ))}
     </>
