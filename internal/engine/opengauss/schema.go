@@ -114,7 +114,27 @@ var chunkColumns = []columnDefinition{
 	{"mom_with_weight", "text", "''"},
 }
 
-var memoryColumns = []columnDefinition{
+// memoryExtraColumns are the row fields extraction, consolidation and the
+// validity/occurrence filters read. They are appended to fresh memory tables and
+// ensured on existing ones by CreateChunkStore: normalizeMemory drops any field
+// the schema does not declare, so without these columns every write lost meta,
+// fact_type, the occurrence window, consolidation marks and the numeric
+// validity companions.
+var memoryExtraColumns = []columnDefinition{
+	{"mentioned_at", "varchar(64)", "''"},
+	{"occurred_start", "varchar(64)", "''"},
+	{"occurred_end", "varchar(64)", "''"},
+	{"occurred_start_flt", "double precision", "0.0"},
+	{"occurred_end_flt", "double precision", "0.0"},
+	{"valid_at_flt", "double precision", "0.0"},
+	{"invalid_at_flt", "double precision", "0.0"},
+	{"meta", "text", "''"},
+	{"fact_type_kwd", "varchar(64)", "''"},
+	{"consolidated_at", "varchar(64)", "''"},
+	{"consolidation_failed_at", "varchar(64)", "''"},
+}
+
+var memoryColumns = append([]columnDefinition{
 	{"id", "varchar(256)", "''"},
 	{"message_id", "varchar(256)", "''"},
 	{"message_type_kwd", "varchar(64)", "''"},
@@ -130,7 +150,7 @@ var memoryColumns = []columnDefinition{
 	{"status_int", "integer", "1"},
 	{"content_ltks", "text", "''"},
 	{"tokenized_content_ltks", "text", "''"},
-}
+}, memoryExtraColumns...)
 
 // Metadata tables store one row per document.
 var metadataColumns = []columnDefinition{
@@ -192,6 +212,13 @@ func (e *Engine) CreateChunkStore(ctx context.Context, baseName, datasetID strin
 	case strings.HasPrefix(baseName, "memory_"):
 		if err := e.ensureTable(ctx, baseName, memoryColumns, false); err != nil {
 			return err
+		}
+		// A memory table created before the consolidation/occurrence columns
+		// upgrades in place; ensureTable no-ops on an existing table.
+		for _, column := range memoryExtraColumns {
+			if err := e.ensureColumn(ctx, baseName, column); err != nil {
+				return err
+			}
 		}
 		if err := e.ensureBM25Index(ctx, baseName, "tokenized_content_ltks"); err != nil {
 			return err

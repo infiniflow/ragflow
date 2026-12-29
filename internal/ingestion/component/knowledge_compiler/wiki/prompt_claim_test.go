@@ -1,12 +1,26 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package wiki
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
-	"gopkg.in/yaml.v3"
+	"ragflow/internal/ingestion/component/knowledge_compiler/internal/templatetest"
 )
 
 func TestWikiMapPromptClaimGuidance(t *testing.T) {
@@ -75,28 +89,7 @@ func TestWikiMapPromptConceptGuidance(t *testing.T) {
 }
 
 func TestWikiMapPromptUsesBuiltinClaimGuidance(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "..", "knowledge_compile", "templates", "wiki.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var template struct {
-		Config map[string]any `yaml:"config"`
-	}
-	if err := yaml.Unmarshal(data, &template); err != nil {
-		t.Fatal(err)
-	}
-	fields := wikiTemplateFields(template.Config, "claim")
-	if len(fields) == 0 {
-		t.Fatal("builtin wiki template has no claim fields")
-	}
-	prompt, _ := buildWikiMapPrompt("doc-1", nil, template.Config, "English")
-	for _, key := range []string{"statement", "subject"} {
-		guidance, ok := fields[0].(map[string]any)[key].(string)
-		if !ok || strings.TrimSpace(guidance) == "" {
-			t.Fatalf("builtin claim has no %s guidance", key)
-		}
-		if !strings.Contains(prompt, strings.TrimSpace(guidance)) {
-			t.Errorf("MAP prompt missing builtin claim %s guidance %q", key, guidance)
-		}
-	}
+	cfg := templatetest.LoadConfig(t, "wiki.yaml")
+	prompt, _ := buildWikiMapPrompt("doc-1", nil, cfg, "English")
+	templatetest.CheckFields(t, cfg, "claim", prompt, "statement", "subject")
 }

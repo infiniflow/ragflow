@@ -14,8 +14,7 @@
 //  limitations under the License.
 //
 
-// Tokenizer ingestion component (Phase 2.4 of
-// port-rag-flow-pipeline-to-go.md §4). It computes (a) full-text token
+// Tokenizer ingestion component. It computes (a) full-text token
 // counts via the Go tokenizer package and (b) embedding vectors via
 // the tenant's embedding model.
 //
@@ -44,10 +43,9 @@
 //	the resolution path depends on tenant/DAO context that lives
 //	in `internal/service`, and importing `internal/service` from
 //	`internal/ingestion/component` would invert the dependency
-//	direction (plan §3 import graph: ingestion → agent/runtime
-//	only). The injection point is `DefaultEmbedderResolver`
-//	(package-level var); the ingestion task package wires it in
-//	its init() and tests inject a stub via the test-only
+//	direction (ingestion depends on agent/runtime only). The injection point is
+//	`DefaultEmbedderResolver` (package-level var); the ingestion task package
+//	wires it in its init() and tests inject a stub via the test-only
 //	NewTokenizerComponentWithResolver. When no resolver is
 //	available the component short-circuits the embedding branch
 //
@@ -55,17 +53,12 @@
 //
 //		side enforces via `LLMBundle` constructor.
 //
-//	  - BATCHED EMBEDDING (plan §AD-5a): matched. The path
-//	    chunks calls by `settings.EMBEDDING_BATCH_SIZE` (default 16)
-//	    and uses an async semaphore (`embed_limiter`). The Go port
-//	    issues ONE `Encode([]string)` call with the entire chunk
-//	    list (AD-5a calls out "embedding calls batched, not fanned").
-//	    Drivers that need to chunk internally can do so — the wire
-//	    call is one round-trip.
+//	  - BATCHED EMBEDDING: issues ONE `Encode([]string)` call with the entire
+//	    chunk list rather than fanning out per chunk. Drivers that need to chunk
+//	    internally can do so — the wire call is one round-trip.
 //
-//	  - TRACKING: TrackProgress, TrackElapsed. See
-//	    `internal/agent/runtime/helpers.go` (plan Â§1 Phase 1).
-//	    `internal/agent/runtime/helpers.go` (plan §1 Phase 1).
+//	  - TRACKING: TrackProgress, TrackElapsed (see
+//	    `internal/agent/runtime/helpers.go`).
 //
 //	  - WHAT IS NOT PORTED:
 //
@@ -216,6 +209,12 @@ func cleanEmbedText(raw string) string {
 // embedding cache on, so a KB whose embedding model changes yields a different
 // key and never serves a stale vector.
 type EmbedderResolver func(ctx context.Context, tenantID, kbID string) (Embedder, string, error)
+
+// DefaultMemoryEmbedderResolver is the production embedder resolver for memory
+// pipelines. A memory has its own embedding model, exactly like a knowledgebase,
+// but no kb_id: the Tokenizer hands it the memory id instead. Same contract and
+// wiring point as DefaultEmbedderResolver.
+var DefaultMemoryEmbedderResolver EmbedderResolver
 
 // DefaultEmbedderResolver is the production embedder resolver. It is nil in
 // this leaf package — which must not import internal/service (see the
@@ -415,8 +414,8 @@ func (c *TokenizerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 		ck.ChunkOrderInt = intPtr(i)
 		// The Tokenizer owns the *_tks fields: drop inherited ones so they
 		// never outlive the terms they were built from.
-		delete(ck.Extra, "question_tks")
-		delete(ck.Extra, "important_tks")
+		delete(ck.Fields, "question_tks")
+		delete(ck.Fields, "important_tks")
 		ck.Questions = cleanTerms(ck.Questions, strings.TrimSpace)
 		ck.Keywords = cleanTerms(ck.Keywords, sanitizeKeywordTerm)
 	}
@@ -432,15 +431,29 @@ func (c *TokenizerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 	out := map[string]any{}
 	copyPipelineControlValues(out, inputs)
 
-	if shouldHaveEmbedding(c.param.SearchMethod, kbID) {
-		embedded, tokenCount, err := c.embedChunks(ctx, tenantID, kbID, name, chunks, chunkcache.Client())
+	// Embedding requires an embedding-model owner: it is the knowledgebase for a
+	// document pipeline and the memory for a memory pipeline, which has no kb_id
+	// at all. A canvas-debug (dry-run) run has neither, so embedding is skipped
+	// there — debug only exercises parse+chunk and must stay side-effect free.
+	memoryID := globals.GlobalOrInput(ctx, inputs, "memory_id", "")
+	embedTargetID, embedTargetIsMemory := kbID, false
+	if embedTargetID == "" && strings.TrimSpace(memoryID) != "" {
+		embedTargetID, embedTargetIsMemory = strings.TrimSpace(memoryID), true
+	}
+
+	if shouldHaveEmbedding(c.param.SearchMethod, embedTargetID) {
+		embedded, tokenCount, err := c.embedChunks(ctx, tenantID, embedTargetID, embedTargetIsMemory, name, chunks, chunkcache.Client())
 		if err != nil {
 			return nil, err
 		}
 		chunks = embedded
 		out["embedding_token_consumption"] = tokenCount
 	}
-	rows, err := exportAndClearTokenizerChunks(chunks, c.param.SearchMethod, c.param.Fields, kbID)
+	// Upstream's exportAndClearTokenizerChunks validates and exports in one pass;
+	// it decides embeddability on the owner it is given, so it takes the resolved
+	// target — the knowledgebase for a document pipeline, the memory for a memory
+	// pipeline, which has no kb_id at all.
+	rows, err := exportAndClearTokenizerChunks(chunks, c.param.SearchMethod, c.param.Fields, embedTargetID)
 	if err != nil {
 		return nil, err
 	}
@@ -461,20 +474,24 @@ func copyPipelineControlValues(output, input map[string]any) {
 	}
 }
 
-func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, kbID, name string, chunks []schema.ChunkDoc, store chunkcache.Store) ([]schema.ChunkDoc, int, error) {
+func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, targetID string, targetIsMemory bool, name string, chunks []schema.ChunkDoc, store chunkcache.Store) ([]schema.ChunkDoc, int, error) {
 	if len(chunks) == 0 {
 		return chunks, 0, nil
 	}
 	// An explicit (test-only) resolver wins; production wiring leaves it nil
-	// and falls back to the injected DefaultEmbedderResolver.
+	// and falls back to the injected resolver for the target family.
 	resolver := c.resolver
 	if resolver == nil {
-		resolver = DefaultEmbedderResolver
+		if targetIsMemory {
+			resolver = DefaultMemoryEmbedderResolver
+		} else {
+			resolver = DefaultEmbedderResolver
+		}
 	}
 	if resolver == nil {
 		return nil, 0, fmt.Errorf("tokenizer: embedding requested but no embedder resolver configured")
 	}
-	embedder, embdID, err := resolver(ctx, tenantID, kbID)
+	embedder, embdID, err := resolver(ctx, tenantID, targetID)
 	if err != nil {
 		return nil, 0, fmt.Errorf("tokenizer: resolve embedder: %w", err)
 	}
@@ -550,7 +567,7 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, kbID, na
 			emptyAfterTrim++
 			trunc = txt
 		}
-		if chunkID, ok := ck.GetExtraString("id"); ok && embdID != "" && store != nil {
+		if chunkID := ck.ID; chunkID != "" && embdID != "" && store != nil {
 			if cached, hit := chunkcache.Get(ctx, store, chunkcache.Key("emb", embdID, chunkID, trunc)); hit {
 				var vec []float64
 				if err := json.Unmarshal([]byte(cached), &vec); err == nil && len(vec) > 0 {
@@ -668,9 +685,7 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, kbID, na
 		} else if len(re.content) > 0 {
 			merged = re.content
 		}
-		if err := chunks[i].SetExtraValue(common.VectorColumnName(len(merged)), merged); err != nil {
-			return nil, 0, fmt.Errorf("tokenizer: vector marshal: %w", err)
-		}
+		chunks[i].SetField(common.VectorColumnName(len(merged)), merged)
 		// Backfill the per-chunk cache only for freshly embedded content; cache
 		// hits are left untouched. The key intentionally omits title weighting:
 		// the content vector is title-weight independent, so identical chunk
@@ -679,7 +694,7 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, kbID, na
 		// that alters the embedded input forces a fresh embed rather than serving
 		// a stale vector.
 		if !re.isHit {
-			if chunkID, ok := chunks[i].GetExtraString("id"); ok && embdID != "" && store != nil {
+			if chunkID := chunks[i].ID; chunkID != "" && embdID != "" && store != nil {
 				if b, merr := json.Marshal(re.content); merr == nil {
 					chunkcache.Set(ctx, store, chunkcache.Key("emb", embdID, chunkID, re.trunc), string(b))
 				}
@@ -688,11 +703,6 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, kbID, na
 	}
 	return chunks, tokenCount, nil
 }
-
-// defaultEmbeddingTokenLimit is the safe fallback used when an embedder reports
-// no token limit at all. It is deliberately conservative: overshooting a model's
-// window is a rejected request, while undershooting only truncates.
-const defaultEmbeddingTokenLimit = tokenizer.EmbeddingTokenLimitDefault
 
 // truncateForEmbedding keeps the first `limit` cl100k tokens of text so it fits
 // the embedding model's limit.
@@ -926,7 +936,7 @@ func cleanTerms(terms []string, clean func(string) string) []string {
 // exportTerms is the single exit of the extracted terms: it writes them under
 // their index field names, replacing whatever the chunk carried, and clears the
 // pipeline-internal fields so only the index form leaves the Tokenizer.
-func exportTerms(ck *schema.ChunkDoc) error {
+func exportTerms(ck *schema.ChunkDoc) {
 	for _, f := range []struct {
 		terms *[]string
 		key   string
@@ -934,15 +944,12 @@ func exportTerms(ck *schema.ChunkDoc) error {
 		{&ck.Questions, "question_kwd"},
 		{&ck.Keywords, "important_kwd"},
 	} {
-		delete(ck.Extra, f.key)
+		delete(ck.Fields, f.key)
 		if len(*f.terms) > 0 {
-			if err := ck.SetExtraValue(f.key, *f.terms); err != nil {
-				return fmt.Errorf("%s marshal: %w", f.key, err)
-			}
+			ck.SetField(f.key, *f.terms)
 		}
 		*f.terms = nil
 	}
-	return nil
 }
 
 // tokenizeChunks annotates each chunk with title_tks, content_ltks,
@@ -975,18 +982,14 @@ func tokenizeChunks(chunks []schema.ChunkDoc, titleStem string, language string)
 			if err != nil {
 				return fmt.Errorf("tokenizer: question tokenize: %w", err)
 			}
-			if err = ck.SetExtraValue("question_tks", qt); err != nil {
-				return fmt.Errorf("tokenizer: question tokens marshal: %w", err)
-			}
+			ck.SetField("question_tks", qt)
 		}
 		if kw := strings.Join(ck.Keywords, ","); kw != "" {
 			it, err := tok.Tokenize(kw)
 			if err != nil {
 				return fmt.Errorf("tokenizer: keyword tokenize: %w", err)
 			}
-			if err = ck.SetExtraValue("important_tks", it); err != nil {
-				return fmt.Errorf("tokenizer: keyword tokens marshal: %w", err)
-			}
+			ck.SetField("important_tks", it)
 		}
 		// Keep Go: skip whitespace-only summaries so they don't shadow
 		// the real Text. truthy check treats
@@ -1009,7 +1012,11 @@ func tokenizeChunks(chunks []schema.ChunkDoc, titleStem string, language string)
 			}
 			ck.ContentSmLtks = smt
 		} else if t := schema.ContextualText(*ck); strings.TrimSpace(t) != "" {
-			tt, err := tok.Tokenize(t)
+			bodyTok := tok
+			if lang, ok := ck.StringField(schema.BodyLanguageKey); ok {
+				bodyTok = tokenizer.New(lang)
+			}
+			tt, err := bodyTok.Tokenize(t)
 			if err != nil {
 				return fmt.Errorf("tokenizer: text tokenize: %w", err)
 			}
@@ -1017,7 +1024,7 @@ func tokenizeChunks(chunks []schema.ChunkDoc, titleStem string, language string)
 				tt = t
 			}
 			ck.ContentLtks = tt
-			smt, err := tok.FineGrainedTokenize(tt)
+			smt, err := bodyTok.FineGrainedTokenize(tt)
 			if err != nil {
 				return fmt.Errorf("tokenizer: text fine-grain: %w", err)
 			}
@@ -1049,11 +1056,11 @@ func concatFields(ck schema.ChunkDoc, fields []string) string {
 		case "summary":
 			b.WriteString(ck.Summary)
 		default:
-			if s, ok := ck.GetExtraString(f); ok {
+			if s, ok := ck.StringField(f); ok {
 				b.WriteString(s)
 				continue
 			}
-			if values, ok := ck.GetExtraStringSlice(f); ok {
+			if values, ok := ck.StringsField(f); ok {
 				b.WriteString(strings.Join(values, "\n"))
 			}
 		}
@@ -1082,9 +1089,7 @@ func exportAndClearTokenizerChunks(chunks []schema.ChunkDoc, searchMethods, fiel
 		}
 		// Questions and keywords may be embedding inputs. Check before exportTerms moves them.
 		wantVector := needEmbedding && requiresEmbeddingVector(*ck, fields)
-		if err := exportTerms(ck); err != nil {
-			return nil, fmt.Errorf("tokenizer: chunk[%d] terms: %w", i, err)
-		}
+		exportTerms(ck)
 		rows[i] = ck.ToMap()
 		if wantVector && !hasEmbeddingVector(rows[i]) {
 			return nil, fmt.Errorf("tokenizer: chunk[%d] missing embedding vector", i)
@@ -1137,9 +1142,8 @@ func cloneInputs(m map[string]any) map[string]any {
 
 func intPtr(v int) *int { return &v }
 
-// init registers Tokenizer under CategoryIngestion (plan §4
-// Phase 2.4). The metadata drives Phase 4's GET /api/v1/components
-// listing.
+// init registers Tokenizer under CategoryIngestion. The metadata drives the
+// GET /api/v1/components listing.
 func init() {
 	c := &TokenizerComponent{}
 	runtime.MustRegister(ComponentNameTokenizer, runtime.CategoryIngestion,

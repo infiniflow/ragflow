@@ -143,7 +143,14 @@ func (s *MetadataService) SearchMetadata(ctx context.Context, kbID, tenantID str
 // SearchMetadataByKBs searches each tenant's metadata store, with size as the
 // per-tenant limit and the KB filter scoped to that tenant.
 func (s *MetadataService) SearchMetadataByKBs(ctx context.Context, kbIDs []string, size int) (*SearchMetadataResponse, error) {
+	return s.searchMetadataByKBs(ctx, kbIDs, size, nil)
+}
+
+func (s *MetadataService) searchMetadataByKBs(ctx context.Context, kbIDs []string, size int, docIDs []string) (*SearchMetadataResponse, error) {
 	if len(kbIDs) == 0 {
+		return &SearchMetadataResponse{MetadataRecords: []map[string]interface{}{}}, nil
+	}
+	if docIDs != nil && len(docIDs) == 0 {
 		return &SearchMetadataResponse{MetadataRecords: []map[string]interface{}{}}, nil
 	}
 
@@ -161,6 +168,9 @@ func (s *MetadataService) SearchMetadataByKBs(ctx context.Context, kbIDs []strin
 				"kb_id": group.KBIDs,
 			},
 		}
+		if docIDs != nil {
+			searchReq.Filter["id"] = docIDs
+		}
 		searchResult, err := s.docEngine.SearchMetadata(ctx, searchReq)
 		if err != nil {
 			return nil, fmt.Errorf("metadata search for tenant %s failed: %w", group.TenantID, err)
@@ -175,8 +185,7 @@ func (s *MetadataService) SearchMetadataByKBs(ctx context.Context, kbIDs []strin
 	return response, nil
 }
 
-// metadataScanPageSize is the page size of a full metadata scan. It mirrors
-// Python's DocMetadataService.get_flatted_meta_by_kbs.
+// metadataScanPageSize is the page size of a full metadata scan.
 const metadataScanPageSize = 1000
 
 // searchAllMetadataByKBs reads every metadata row of the given datasets: via
@@ -328,7 +337,33 @@ func (s *MetadataService) GetFlattedMetaByKBs(ctx context.Context, kbIDs []strin
 	if len(kbIDs) == 0 || s == nil || s.docEngine == nil {
 		return make(common.MetaData), nil
 	}
-	result, err := s.SearchMetadataByKBs(ctx, kbIDs, metadataFlatReadLimit)
+	return s.getFlattedMetaByKBs(ctx, kbIDs, nil)
+}
+
+// GetFlattedMetaByKBsForDocuments returns flattened metadata only for the
+// supplied document IDs. Callers must resolve those IDs through document
+// authorization before calling this method.
+func (s *MetadataService) GetFlattedMetaByKBsForDocuments(ctx context.Context, kbIDs, docIDs []string) (common.MetaData, error) {
+	if len(docIDs) == 0 {
+		return make(common.MetaData), nil
+	}
+	return s.getFlattedMetaByKBs(ctx, kbIDs, docIDs)
+}
+
+func (s *MetadataService) getFlattedMetaByKBs(ctx context.Context, kbIDs, docIDs []string) (common.MetaData, error) {
+	if len(kbIDs) == 0 || s == nil || s.docEngine == nil {
+		return make(common.MetaData), nil
+	}
+	if docIDs != nil && len(docIDs) == 0 {
+		return make(common.MetaData), nil
+	}
+
+	limit := metadataFlatReadLimit
+	if engine.Type(s.docEngine) == engine.EngineOpenGauss {
+		// Read each tenant's complete result in one repeatable-read snapshot.
+		limit = math.MaxInt
+	}
+	result, err := s.searchMetadataByKBs(ctx, kbIDs, limit, docIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -431,7 +466,7 @@ func flattenMetadataRecords(records []map[string]interface{}) (common.MetaData, 
 					}
 				}
 			case float64:
-				// Numeric value - convert to string (matching Python's str())
+				// Numeric value - convert to string
 				strVal := strconv.FormatFloat(v, 'f', -1, 64)
 				if _, exists := valueMap[strVal]; !exists {
 					valueMap[strVal] = []string{docID}

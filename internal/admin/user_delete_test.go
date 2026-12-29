@@ -39,7 +39,7 @@ func TestDeleteUserPreservesAdminRestrictions(t *testing.T) {
 			if err := db.Create(user).Error; err != nil {
 				t.Fatal(err)
 			}
-			if _, err := NewService().DeleteUser(t.Context(), user.Email); err == nil || !strings.Contains(err.Error(), tt.want) {
+			if _, err := NewService().DeleteUser(t.Context(), user.ID); err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("error=%v", err)
 			}
 			if _, err := dao.NewUserDAO().GetByID(t.Context(), db, user.ID); err != nil {
@@ -78,7 +78,7 @@ func TestDeleteUserCleanupWarningsPrecedeDone(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, err := NewService().DeleteUser(t.Context(), user.Email)
+	result, err := NewService().DeleteUser(t.Context(), user.ID)
 	if err != nil {
 		t.Fatalf("DeleteUser: %v", err)
 	}

@@ -743,9 +743,9 @@ func (s *UserService) upsertOAuthUser(ctx context.Context, channel string, info 
 	if info.Avatar != "" {
 		avatar = &info.Avatar
 	}
-	user, err := s.createUserAccount(ctx, info.Email, nickname, nil, avatar, channel)
+	user, code, err := s.createUserAccount(ctx, info.Email, nickname, nil, avatar, channel)
 	if err != nil {
-		return nil, false, common.CodeServerError, err
+		return nil, false, code, err
 	}
 	return user, true, common.CodeSuccess, nil
 }

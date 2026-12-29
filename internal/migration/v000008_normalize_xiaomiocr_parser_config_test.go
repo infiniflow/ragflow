@@ -28,8 +28,10 @@ func TestMigrateXiaomiOCRPDFConfigs(t *testing.T) {
 	if err := db.AutoMigrate(&entity.DatabaseVersion{}, &entity.Knowledgebase{}, &entity.Document{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := recordVersion(db, 7, "Record the documents a version's pages were built from"); err != nil {
-		t.Fatal(err)
+	for id := 0; id <= 7; id++ {
+		if err := recordVersion(db, id, "Prior database version"); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	const selector = "SeerRay-Lab/Xiaomi-OCR-0@default@XiaomiOCR"
@@ -58,7 +60,11 @@ func TestMigrateXiaomiOCRPDFConfigs(t *testing.T) {
 	if err := Migrate(t.Context(), db); err != nil {
 		t.Fatal(err)
 	}
-	if latest, initialized, err := readVersion(t.Context(), db); latest != 8 || !initialized || err != nil {
+	// Migrate raises the marker to the newest step, and this branch ships steps
+	// after 000008 (upstream's 000009/000010/000011 plus the zero-copy
+	// 000012/000013), so pin the marker to the application's own version rather
+	// than a literal.
+	if latest, initialized, err := readVersion(t.Context(), db); latest != appDatabaseVersion || !initialized || err != nil {
 		t.Fatalf("migration version = %d, initialized = %t, err = %v", latest, initialized, err)
 	}
 

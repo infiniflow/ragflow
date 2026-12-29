@@ -64,11 +64,18 @@ func (dao *TenantDAO) GetByID(ctx context.Context, db *gorm.DB, id string) (*ent
 // Create creates a new tenant
 func (dao *TenantDAO) Create(ctx context.Context, db *gorm.DB, tenant *entity.Tenant) error {
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := initializeTenantDefaultRoleEE(ctx, tx, tenant); err != nil {
-			return err
-		}
-		return tx.Create(tenant).Error
+		return dao.CreateInTx(ctx, tx, tenant)
 	})
+}
+
+// CreateInTx creates a tenant inside an existing transaction without opening a
+// nested one. Role initialization must run before the tenant insert because it
+// fills in DefaultRoleID and RoleID.
+func (dao *TenantDAO) CreateInTx(ctx context.Context, tx *gorm.DB, tenant *entity.Tenant) error {
+	if err := initializeTenantDefaultRoleEE(ctx, tx, tenant); err != nil {
+		return err
+	}
+	return tx.Create(tenant).Error
 }
 
 // GetAllIDs returns the IDs of all active tenants.

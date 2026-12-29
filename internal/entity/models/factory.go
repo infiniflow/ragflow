@@ -241,6 +241,8 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewWiroModel(baseURL, urlSuffix), nil
 	case "crusoe":
 		return NewCrusoeModel(baseURL, urlSuffix), nil
+	case "martllm":
+		return NewMartLLMModel(baseURL, urlSuffix), nil
 	case "hopbase":
 		return NewHopBaseModel(baseURL, urlSuffix), nil
 	case "greennode":
@@ -269,6 +271,8 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewAtmoRouterModel(baseURL, urlSuffix), nil
 	case "amd token lab":
 		return NewAMDTokenLabModel(baseURL, urlSuffix), nil
+	case "bf16":
+		return NewBF16Model(baseURL, urlSuffix), nil
 	default:
 		return NewDummyModel(baseURL, urlSuffix), nil
 	}

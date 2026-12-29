@@ -14,17 +14,12 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 package channels
 
 import (
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/sha1"
-	"crypto/subtle"
-	"encoding/base64"
-	"encoding/binary"
-	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -32,7 +27,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -46,13 +40,10 @@ import (
 const (
 	weComWebhookBodyLimit       = 1024 * 1024
 	weComWebhookShutdownTimeout = 5 * time.Second
-	weComPKCS7BlockSize         = 32
 )
 
 type wecomCrypto struct {
-	token     string
-	aesKey    []byte
-	receiveID string
+	crypto *common.WeComCallbackCrypto
 }
 
 type wecomEncryptedXML struct {
@@ -91,83 +82,18 @@ var sharedWeComWebhookServers = struct {
 }
 
 func newWeComCrypto(token, encodingAESKey, receiveID string) (*wecomCrypto, error) {
-	if len(encodingAESKey) != 43 {
-		return nil, fmt.Errorf("WeCom EncodingAESKey must be 43 characters, got %d", len(encodingAESKey))
-	}
-	aesKey, err := base64.StdEncoding.DecodeString(encodingAESKey + "=")
+	crypto, err := common.NewWeComCallbackCrypto(token, encodingAESKey, receiveID)
 	if err != nil {
-		return nil, fmt.Errorf("decode WeCom EncodingAESKey: %w", err)
+		return nil, err
 	}
-	if len(aesKey) != 32 {
-		return nil, fmt.Errorf("decoded WeCom AES key must be 32 bytes, got %d", len(aesKey))
-	}
-	return &wecomCrypto{
-		token:     token,
-		aesKey:    aesKey,
-		receiveID: receiveID,
-	}, nil
+	return &wecomCrypto{crypto: crypto}, nil
 }
 
 func (c *wecomCrypto) decrypt(signature, timestamp, nonce, encrypted string) ([]byte, error) {
-	if signature == "" || timestamp == "" || nonce == "" || encrypted == "" {
-		return nil, errors.New("missing WeCom signature parameters")
+	if c == nil || c.crypto == nil {
+		return nil, errors.New("WeCom callback crypto is not configured")
 	}
-	if !c.hasValidSignature(signature, timestamp, nonce, encrypted) {
-		return nil, errors.New("invalid WeCom message signature")
-	}
-	ciphertext, err := base64.StdEncoding.DecodeString(encrypted)
-	if err != nil {
-		return nil, fmt.Errorf("decode WeCom ciphertext: %w", err)
-	}
-	block, err := aes.NewCipher(c.aesKey)
-	if err != nil {
-		return nil, err
-	}
-	if len(ciphertext) == 0 || len(ciphertext)%block.BlockSize() != 0 {
-		return nil, errors.New("invalid WeCom ciphertext length")
-	}
-	plaintext := make([]byte, len(ciphertext))
-	cipher.NewCBCDecrypter(block, c.aesKey[:block.BlockSize()]).CryptBlocks(plaintext, ciphertext)
-	plaintext, err = removeWeComPKCS7Padding(plaintext)
-	if err != nil {
-		return nil, err
-	}
-	if len(plaintext) < 20 {
-		return nil, errors.New("invalid WeCom decrypted payload")
-	}
-	messageLength := int(binary.BigEndian.Uint32(plaintext[16:20]))
-	messageEnd := 20 + messageLength
-	if messageLength < 0 || messageEnd > len(plaintext) {
-		return nil, errors.New("invalid WeCom decrypted message length")
-	}
-	if receiveID := string(plaintext[messageEnd:]); c.receiveID != "" && receiveID != c.receiveID {
-		return nil, fmt.Errorf("WeCom receive ID mismatch: got %q", receiveID)
-	}
-	return plaintext[20:messageEnd], nil
-}
-
-func (c *wecomCrypto) hasValidSignature(signature, timestamp, nonce, encrypted string) bool {
-	parts := []string{c.token, timestamp, nonce, encrypted}
-	sort.Strings(parts)
-	hash := sha1.Sum([]byte(strings.Join(parts, "")))
-	expected := hex.EncodeToString(hash[:])
-	return subtle.ConstantTimeCompare([]byte(strings.ToLower(signature)), []byte(expected)) == 1
-}
-
-func removeWeComPKCS7Padding(payload []byte) ([]byte, error) {
-	if len(payload) == 0 {
-		return nil, errors.New("empty WeCom padded payload")
-	}
-	padding := int(payload[len(payload)-1])
-	if padding < 1 || padding > weComPKCS7BlockSize || padding > len(payload) {
-		return nil, errors.New("invalid WeCom PKCS#7 padding")
-	}
-	for _, value := range payload[len(payload)-padding:] {
-		if int(value) != padding {
-			return nil, errors.New("invalid WeCom PKCS#7 padding bytes")
-		}
-	}
-	return payload[:len(payload)-padding], nil
+	return c.crypto.Decrypt(signature, timestamp, nonce, encrypted)
 }
 
 func acquireWeComWebhookServer(channel *wecomChannel) (*wecomWebhookServer, error) {

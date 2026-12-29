@@ -27,7 +27,7 @@ var ErrDocumentNotFound = errors.New("document not found")
 
 // ErrIndexNotFound marks operations against a document-engine index that does
 // not exist yet (e.g. no chunks were ever indexed). Callers may treat it as a
-// tolerable no-op, mirroring Python's docStoreConn behavior.
+// tolerable no-op.
 var ErrIndexNotFound = errors.New("index does not exist")
 
 // SearchRequest unified search request for all engines
@@ -53,6 +53,12 @@ type SearchRequest struct {
 	// Sorting and ranking
 	OrderBy     *OrderByExpr       // Order by expression (asc/desc on fields)
 	RankFeature map[string]float64 // Rank features for learning to rank
+	// TrackScores asks the engine to compute relevance scores even when an
+	// explicit sort is given. ES and OpenSearch drop _score (report null) once a
+	// field sort is applied unless tracking is requested, so any caller that
+	// reads the per-hit relevance after sorting — memory's per-arm fusion, for
+	// one — must set this. It costs the scoring pass, so it stays opt-in.
+	TrackScores bool
 }
 
 // SearchResult unified search result for all engines
@@ -151,8 +157,17 @@ func (o *OrderByExpr) Desc(field string) *OrderByExpr {
 
 // MatchTextExpr represents a text match expression
 type MatchTextExpr struct {
-	Fields       []string               // Field names to search (with optional boost, e.g., "title_tks^10")
-	MatchingText string                 // Text to match
+	Fields       []string // Field names to search (with optional boost, e.g., "title_tks^10")
+	MatchingText string   // Text to match
+	// KeepCase disables the query_string lowercase fold the ES/OpenSearch
+	// engine applies by default. The fold exists because the *_tks/*_ltks
+	// token fields store pre-lowercased tokens while the whitespace search
+	// analyzer does not lowercase the query, so an unlowered proper noun
+	// silently matched nothing. A wildcard over keyword fields is the opposite
+	// case: keyword values are case-sensitive, so folding "*AURORA*" into
+	// "*aurora*" empties the result set on a real index even though the value
+	// exists. Default false keeps today's behaviour.
+	KeepCase     bool
 	TopN         int                    // Number of results to return
 	ExtraOptions map[string]interface{} // Additional options (e.g., minimum_should_match, filter)
 }

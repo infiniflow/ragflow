@@ -134,6 +134,7 @@ export enum LLMFactory {
   Synap = 'Synap',
   Wiro = 'Wiro AI',
   Crusoe = 'Crusoe',
+  MartLLM = 'MartLLM',
   HopBase = 'HopBase',
   GreenNode = 'GreenNode',
   Morse = 'Morse',
@@ -148,6 +149,7 @@ export enum LLMFactory {
   Vuto = 'Vuto',
   Infer = 'Infer',
   AMDTokenLab = 'AMD Token Lab',
+  BF16 = 'BF16',
 }
 
 // Please lowercase the file name
@@ -262,6 +264,7 @@ export const IconMap = {
   [LLMFactory.Synap]: 'synap',
   [LLMFactory.Wiro]: 'wiro',
   [LLMFactory.Crusoe]: 'crusoe',
+  [LLMFactory.MartLLM]: 'martllm',
   [LLMFactory.HopBase]: 'hopbase',
   [LLMFactory.GreenNode]: 'greennode',
   [LLMFactory.Morse]: 'morse',
@@ -276,6 +279,7 @@ export const IconMap = {
   [LLMFactory.Vuto]: 'vuto',
   [LLMFactory.Infer]: 'infer',
   [LLMFactory.AMDTokenLab]: 'amd-tokenlab',
+  [LLMFactory.BF16]: 'bf16',
 };
 
 /**
@@ -340,6 +344,7 @@ export const APIMapUrl = {
   [LLMFactory.Synap]: 'https://synap.linkrra.com/pricing',
   [LLMFactory.Wiro]: 'https://wiro.ai/panel/project/new',
   [LLMFactory.Crusoe]: 'https://console.crusoecloud.com',
+  [LLMFactory.MartLLM]: 'https://martllm.com/dashboard/keys',
   [LLMFactory.HopBase]: 'https://api.hop-base.com/login',
   [LLMFactory.Morse]: 'https://console.trymorse.ai',
   [LLMFactory.Scaleway]: 'https://console.scaleway.com/iam/api-keys',
@@ -353,6 +358,9 @@ export const APIMapUrl = {
   [LLMFactory.Vuto]: 'https://vuto.ai/console/keys',
   [LLMFactory.Infer]: 'https://infer.flow7.org/app#/keys',
   [LLMFactory.AMDTokenLab]: 'https://notebooks.amd.com/tokenlab',
+  [LLMFactory.RadeonCloud]:
+    'https://developer.amd.com.cn/login?source=W0f8Cqd9b&returnUrl=https%3A%2F%2Fdeveloper.amd.com.cn%2Fradeon%2Ftokenfactory',
+  [LLMFactory.BF16]: 'https://bf16.ai/dashboard/keys',
   [LLMFactory.MWS]:
     'https://mws.ru/docs/cloud-platform/gpt/general/inference-text.html',
   [LLMFactory.Anthropic]: 'https://console.anthropic.com/settings/keys',

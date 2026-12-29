@@ -22,10 +22,10 @@ The template description explains the function, applicable scenarios, and main p
 
 ## Open the Template Editor
 
-1. Open **Agent** and select **Compilation operator**.
+1. Open **Studio > Compilation**.
 2. Choose **Create from blank**. The **Add template** page opens directly.
 
-   ![Compilation operator category and Create from blank entry](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/usage-flow-standard-usage-flow.jpg)
+   ![Compilation category and Create from blank entry](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/usage-flow-standard-usage-flow.jpg)
 
 3. Enter **Name**, optionally enter **Description**, then choose **Template**.
 4. Complete **Global rules** and the settings that appear for the selected template type, then click **Save**. Use **Back** to return to the list without saving a new template.
@@ -40,7 +40,6 @@ Selects the knowledge artifact type to generate through knowledge compilation. T
 - Tree
 - PageIndex
 - Mindmap
-- Timeline
 - Wiki
 
 Different templates correspond to different knowledge organization methods and configuration items. After selecting a template, you can continue configuring the parameters for that template. The template is used to select the template type used by the knowledge compilation task.
@@ -53,7 +52,7 @@ The content controlled by global rules differs between templates. For example, G
 
 ## Re-chunk parser output
 
-For Graph, Mindmap, PageIndex, and Timeline templates, **Re-chunk parser output** controls whether source chunks are regrouped before compilation. Turn it on to show **Rechunking rules** and review or edit the grouping instructions. Specify how adjacent chunks may be combined and how topic and section boundaries should be preserved. The supplied rules preserve source order and require every source chunk to be used exactly once.
+For Graph, Mindmap, and PageIndex templates, **Re-chunk parser output** controls whether source chunks are regrouped before compilation. Turn it on to show **Rechunking rules** and review or edit the grouping instructions. Specify how adjacent chunks may be combined and how topic and section boundaries should be preserved. The supplied rules preserve source order and require every source chunk to be used exactly once.
 
 These settings affect compilation and do not replace the Chunker component. Click **Save** to save the template, then reparse a sample with the pipeline that references it to check the result.
 

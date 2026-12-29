@@ -31,6 +31,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"strings"
 	"testing"
 
 	"ragflow/internal/agent/runtime"
@@ -511,11 +512,9 @@ func TestNLPRetrievalAdapter_ResolveDatasetsUsesDatasetTenants(t *testing.T) {
 }
 
 func TestValidateEmbeddingModelsRejectsDifferentTenantModels(t *testing.T) {
-	firstID := "tenant-embedding-1"
-	secondID := "tenant-embedding-2"
 	err := validateEmbeddingModels(t.Context(), nil, []*entity.Knowledgebase{
-		{ID: "kb-1", TenantID: "tenant-1", TenantEmbdID: &firstID},
-		{ID: "kb-2", TenantID: "tenant-1", TenantEmbdID: &secondID},
+		{ID: "kb-1", TenantID: "tenant-1", EmbdID: "tenant-embedding-1"},
+		{ID: "kb-2", TenantID: "tenant-1", EmbdID: "tenant-embedding-2"},
 	})
 	if err == nil {
 		t.Fatal("expected different tenant embedding models to be rejected")
@@ -711,5 +710,19 @@ func TestResolveRankFeature_ReturnsDetachedCopy(t *testing.T) {
 	}
 	if _, ok := requested["injected"]; ok {
 		t.Fatalf("caller map gained a key through the result: %v", requested)
+	}
+}
+
+func TestImageDescriptionAgent(t *testing.T) {
+	c := translateChunk(map[string]any{"chunk_id": "p", "content_with_weight": "original", "matched_image_descriptions": []string{"ERR_10086"}, "image_refs": []entity.ChunkImageRef{{ImageID: "kb-A", MatchRank: 1}}})
+	out := renderChunks([]RetrievalChunk{c}, "ERR_10086")
+	refs := referenceChunksFromRetrieval([]RetrievalChunk{c})
+	narrowed, _ := narrowByKeywords([]RetrievalChunk{c}, "ERR_10086")
+	result, err := marshalSearchResult(narrowed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(result), "ERR_10086") || !strings.Contains(out, "ERR_10086") || refs[0]["content"] != "original" || len(entity.DecodeChunkImageRefs(refs[0])) == 0 {
+		t.Fatalf("content=%q refs=%v", out, refs[0]["image_refs"])
 	}
 }

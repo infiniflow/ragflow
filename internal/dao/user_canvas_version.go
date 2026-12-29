@@ -51,7 +51,7 @@ var ErrPipelineVersionMissing = errors.New("pipeline version missing or not owne
 var ErrPipelineVersionEmpty = errors.New("version information is missing")
 
 // userFacingVersionHint is appended to every Missing-state error so the runtime
-// parse path can surface a human-readable instruction (design section 6.2, C4).
+// parse path can surface a human-readable instruction.
 const userFacingVersionHint = "pipeline version does not exist. Please select a version again"
 
 // MaxCanvasVersions is the per-canvas cap on the number of DSL versions (K=64,
@@ -137,9 +137,9 @@ type SaveOrReplaceLatestVersionOptions struct {
 	Release      bool
 	SameDSL      func(entity.JSONMap) bool
 	// ForceNew bypasses the same-DSL in-place refresh so a manual Save always
-	// INSERTs a fresh version row (design §5.1: every manual Save yields a new
-	// version, even when the DSL is byte-identical to the previous one). When
-	// false, an unchanged DSL refreshes the latest row in place as before.
+	// INSERTs a fresh version row, even when the DSL is byte-identical to the
+	// previous one. When false, an unchanged DSL refreshes the latest row in
+	// place.
 	ForceNew bool
 }
 
@@ -198,16 +198,44 @@ func (dao *UserCanvasVersionDAO) ListByCanvasID(ctx context.Context, db *gorm.DB
 	return vs, err
 }
 
-// ListMetadataByCanvasIDs loads version metadata without reading DSL blobs.
-func (dao *UserCanvasVersionDAO) ListMetadataByCanvasIDs(ctx context.Context, db *gorm.DB, canvasIDs []string) ([]entity.UserCanvasVersion, error) {
+// ListMetadataByCanvasIDs loads version metadata; when includeDSL is true it
+// also loads DSL blobs for callers that validate pipeline DSL content.
+func (dao *UserCanvasVersionDAO) ListMetadataByCanvasIDs(ctx context.Context, db *gorm.DB, canvasIDs []string, includeDSL bool) ([]entity.UserCanvasVersion, error) {
 	if len(canvasIDs) == 0 {
 		return []entity.UserCanvasVersion{}, nil
 	}
+	columns := []string{"id", "user_canvas_id", "title", "alias"}
+	if includeDSL {
+		columns = append(columns, "dsl")
+	}
 	var versions []entity.UserCanvasVersion
-	err := db.WithContext(ctx).Select("id", "user_canvas_id", "title", "alias").
+	err := db.WithContext(ctx).Select(columns).
 		Where("user_canvas_id IN ?", canvasIDs).
 		Order("create_time DESC").Order("id ASC").Find(&versions).Error
 	return versions, err
+}
+
+// ListReferencedVersionIDs returns the subset of versionIDs that are pinned by
+// knowledgebase or document rows.
+func (dao *UserCanvasVersionDAO) ListReferencedVersionIDs(ctx context.Context, db *gorm.DB, versionIDs []string) (map[string]bool, error) {
+	referenced := make(map[string]bool)
+	if len(versionIDs) == 0 {
+		return referenced, nil
+	}
+	for _, table := range pipelineVersionReferenceTables {
+		var ids []string
+		if err := db.WithContext(ctx).
+			Table(table).
+			Where("pipeline_version_id IN ?", versionIDs).
+			Distinct().
+			Pluck("pipeline_version_id", &ids).Error; err != nil {
+			return nil, fmt.Errorf("list version references in %s: %w", table, err)
+		}
+		for _, id := range ids {
+			referenced[id] = true
+		}
+	}
+	return referenced, nil
 }
 
 // GetLatest returns the most recently created version of canvasID, or
@@ -260,7 +288,6 @@ func (dao *UserCanvasVersionDAO) LatestIDsByCanvasIDs(ctx context.Context, db *g
 
 // GetLatestReleased returns the most recently updated released version of
 // canvasID, or ErrUserCanvasVersionNotFound when nothing was ever published.
-// Mirrors the released-version lookup in Python's get_agent handler.
 func (dao *UserCanvasVersionDAO) GetLatestReleased(ctx context.Context, db *gorm.DB, canvasID string) (*entity.UserCanvasVersion, error) {
 	var v entity.UserCanvasVersion
 	err := db.WithContext(ctx).Where("user_canvas_id = ? AND `release` = ?", canvasID, true).
@@ -276,8 +303,7 @@ func (dao *UserCanvasVersionDAO) GetLatestReleased(ctx context.Context, db *gorm
 }
 
 // GetLatestReleaseTimes returns MAX(create_time) of released versions per
-// canvas for the given canvas IDs. Mirrors the release_time aggregation in
-// Python's UserCanvasService.get_list.
+// canvas for the given canvas IDs.
 func (dao *UserCanvasVersionDAO) GetLatestReleaseTimes(ctx context.Context, db *gorm.DB, canvasIDs []string) (map[string]int64, error) {
 	result := make(map[string]int64, len(canvasIDs))
 	if len(canvasIDs) == 0 {
@@ -322,15 +348,14 @@ func (dao *UserCanvasVersionDAO) DeleteTx(ctx context.Context, tx *gorm.DB, vers
 }
 
 // pipelineVersionReferenceTables are the tables that can pin a canvas
-// version through their pipeline_version_id column (design B4 sticky
-// snapshot). The reference scan on delete is scoped to exactly these
-// (design section 12 A4).
+// version through their pipeline_version_id column. The reference scan on
+// delete is scoped to exactly these tables.
 var pipelineVersionReferenceTables = []string{"knowledgebase", "document"}
 
 // CountPipelineVersionReferences returns how many rows across the version
 // reference tables pin the given version. Used by DeleteVersion so callers
 // can warn that deleting the version will leave those bindings in a Missing
-// state (design section 6.2 / A4).
+// state.
 func (dao *UserCanvasVersionDAO) CountPipelineVersionReferences(ctx context.Context, db *gorm.DB, versionID string) (int64, error) {
 	var total int64
 	for _, table := range pipelineVersionReferenceTables {
@@ -370,8 +395,8 @@ type UserCanvasVersionPatch struct {
 
 // UpdateTx updates mutable metadata fields of an existing version (alias,
 // title, description) without touching its DSL or creating a new version. It
-// is the backing store for the version PATCH endpoint (design G2/§4.4): alias
-// editing must never produce a new version row or alter the pinned DSL. When
+// is the backing store for the version PATCH endpoint: alias editing must never
+// produce a new version row or alter the pinned DSL. When
 // the patch is empty it is a no-op. Returns ErrUserCanvasVersionNotFound when
 // the target row does not exist.
 func (dao *UserCanvasVersionDAO) UpdateTx(ctx context.Context, tx *gorm.DB, id string, patch UserCanvasVersionPatch) error {

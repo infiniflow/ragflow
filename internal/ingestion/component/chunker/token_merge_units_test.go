@@ -1,16 +1,18 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package chunker
 
@@ -281,6 +283,66 @@ func TestMergeUnitsOverlapPrefixIsTagFree(t *testing.T) {
 			wantPrefix := string(vis[cut:])
 			if !strings.HasPrefix(got[1].Text, wantPrefix) {
 				t.Errorf("overlap prefix mismatch: got=%q wantPrefix=%q", got[1].Text, wantPrefix)
+			}
+		})
+	}
+}
+
+func TestTokenChunkerPreservesExtraOnSplit(t *testing.T) {
+	chunker, err := NewTokenChunker(map[string]any{"children_delimiters": []string{"。"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		input any
+		key   string
+	}{
+		{map[string]any{"annotation": "keep"}, "annotation"},
+		{"keep", "raw"},
+	} {
+		out, err := chunker.Invoke(t.Context(), nil, map[string]any{
+			"name": "doc.json", "output_format": "json",
+			"json": []map[string]any{{"text": "第一句。第二句。", "doc_type_kwd": "text", "extra": tc.input}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, _ := schema.ChunkCarrierToMaps(out["chunks"])
+		if len(rows) != 2 {
+			t.Fatalf("split returned %v", out)
+		}
+		for _, row := range rows {
+			extra, ok := row["extra"].(map[string]any)
+			if !ok || extra[tc.key] != "keep" {
+				t.Fatalf("extra = %#v", row["extra"])
+			}
+			extra[tc.key] = "changed"
+		}
+	}
+}
+
+func TestMergeChunkExtra(t *testing.T) {
+	for name, merge := range map[string]func([]schema.ChunkDoc) []schema.ChunkDoc{
+		"token":   func(units []schema.ChunkDoc) []schema.ChunkDoc { return mergeUnits(units, 100, 0, "") },
+		"general": func(units []schema.ChunkDoc) []schema.ChunkDoc { return mergeGeneralUnits(units, 100, 0, "") },
+		"docx":    func(units []schema.ChunkDoc) []schema.ChunkDoc { return mergeDOCXUnits(units, 100) },
+		"markdown": func(units []schema.ChunkDoc) []schema.ChunkDoc {
+			return mergeMarkdownUnits(markdownSplit{chunks: units, blockStarts: make([]bool, len(units)), shortHeadings: make([]bool, len(units))}, 100, 0)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := schema.ChunkDoc{Text: "a", Extra: map[string]any{"labels": []any{"one"}}}
+			b := schema.ChunkDoc{Text: "b", Extra: map[string]any{"labels": []any{"two"}}}
+			got := merge([]schema.ChunkDoc{{Text: "start"}, a, a, b})
+			if len(got) != 2 || got[0].Text != "startaa" || got[1].Text != "b" || got[0].Extra["labels"] == nil {
+				t.Fatalf("unexpected merged chunks: %v", chunkTexts(schema.ChunkDocsToMaps(got)))
+			}
+			got[0].Extra["labels"].([]any)[0] = "changed"
+			if a.Extra["labels"].([]any)[0] != "one" {
+				t.Error("merge mutated source metadata")
+			}
+			if mergeChunkMetadata(&a, b) {
+				t.Error("merged conflicting custom delimiter inputs")
 			}
 		})
 	}

@@ -14,16 +14,9 @@
  *  limitations under the License.
  */
 
+import { DataTableContent } from '@/components/data-table';
 import { RAGFlowPagination } from '@/components/ui/ragflow-pagination';
 import {
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
-import {
-  flexRender,
   getCoreRowModel,
   getFilteredRowModel,
   getPaginationRowModel,
@@ -77,6 +70,7 @@ export const DataSourceLogsTable = ({
     data: data || [],
     columns,
     manualPagination: true,
+    getRowId: (log) => log.id,
     getCoreRowModel: getCoreRowModel(),
     getPaginationRowModel: getPaginationRowModel(),
     getSortedRowModel: getSortedRowModel(),
@@ -100,49 +94,15 @@ export const DataSourceLogsTable = ({
         />
       }
     >
-      <TableHeader>
-        {table.getHeaderGroups().map((headerGroup) => (
-          <TableRow key={headerGroup.id}>
-            {headerGroup.headers.map((header) => (
-              <TableHead
-                key={header.id}
-                className={header.column.columnDef.meta?.headerClassName}
-              >
-                {flexRender(
-                  header.column.columnDef.header,
-                  header.getContext(),
-                )}
-              </TableHead>
-            ))}
-          </TableRow>
-        ))}
-      </TableHeader>
-      <TableBody className="relative min-w-[1280px] overflow-auto">
-        {table.getRowModel().rows?.length ? (
-          table.getRowModel().rows.map((row) => (
-            <TableRow
-              key={row.id}
-              data-state={row.getIsSelected() && 'selected'}
-              className="group"
-            >
-              {row.getVisibleCells().map((cell) => (
-                <TableCell
-                  key={cell.id}
-                  className={cell.column.columnDef.meta?.cellClassName}
-                >
-                  {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                </TableCell>
-              ))}
-            </TableRow>
-          ))
-        ) : (
-          <TableRow>
-            <TableCell colSpan={columns.length} className="h-24 text-center">
-              {t('common.noData')}
-            </TableCell>
-          </TableRow>
-        )}
-      </TableBody>
+      <DataTableContent
+        table={table}
+        columnsLength={columns.length}
+        bodyClassName="relative min-w-[1280px] overflow-auto"
+        rowClassName="group"
+        emptyContent={t('common.noData')}
+        applyColumnCellClassName
+        applyColumnHeaderClassName
+      />
     </PaginatedTableLayout>
   );
 };

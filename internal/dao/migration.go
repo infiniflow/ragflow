@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	"ragflow/internal/migration/progress"
 	"regexp"
 	"slices"
 	"sort"
@@ -32,53 +33,106 @@ import (
 	"gorm.io/gorm"
 )
 
+// migrateMemoryDecisionColumns renames the memory table's decision model columns.
+//
+// They were introduced as decision_llm_id / tenant_decision_llm_id while the
+// field was treated as a chat model, which it is not: a decision model is its own
+// model type, and chat, tenant and the agentic judge all name it decision_id. The
+// rename keeps an operator's configuration instead of letting AutoMigrate add the
+// correctly named columns empty.
+//
+// It runs before AutoMigrate and is idempotent: a fresh table has no old column
+// to rename, and a table that already carries the new name is left alone.
+func migrateMemoryDecisionColumns(ctx context.Context, db *gorm.DB) error {
+	if db == nil {
+		return nil
+	}
+	migrator := db.WithContext(ctx).Migrator()
+	if !migrator.HasTable(&entity.Memory{}) {
+		return nil
+	}
+	table := entity.Memory{}.TableName()
+	renames := [][2]string{
+		{"decision_llm_id", "decision_id"},
+		{"tenant_decision_llm_id", "tenant_decision_id"},
+	}
+	for _, rename := range renames {
+		oldColumn, newColumn := rename[0], rename[1]
+		if !migrator.HasColumn(&entity.Memory{}, oldColumn) {
+			continue
+		}
+		if migrator.HasColumn(&entity.Memory{}, newColumn) {
+			// A startup that skipped this step created the new column first. Copy
+			// what the old one holds rather than dropping the operator's choice;
+			// the orphan column stays, which AutoMigrate does not touch.
+			copySQL := fmt.Sprintf("UPDATE %s SET %s = %s WHERE %s IS NULL", table, newColumn, oldColumn, newColumn)
+			if err := db.WithContext(ctx).Exec(copySQL).Error; err != nil {
+				return fmt.Errorf("copy %s into %s: %w", oldColumn, newColumn, err)
+			}
+			common.Warn(fmt.Sprintf("memory: both %s and %s exist, copied the old values into %s and left %s in place", oldColumn, newColumn, newColumn, oldColumn))
+			continue
+		}
+		if err := migrator.RenameColumn(&entity.Memory{}, oldColumn, newColumn); err != nil {
+			return fmt.Errorf("rename %s to %s: %w", oldColumn, newColumn, err)
+		}
+		common.Info(fmt.Sprintf("memory: renamed %s to %s", oldColumn, newColumn))
+	}
+	return nil
+}
+
 // RunMigrations runs all manual database migrations
 // These are migrations that cannot be handled by AutoMigrate alone
 func RunMigrations(ctx context.Context, db *gorm.DB) error {
 	// Check if tenant_llm table has composite primary key and migrate to ID primary key
-	if err := migrateTenantLLMPrimaryKey(ctx, db); err != nil {
+	if err := runMigrationStep(ctx, db, "Migrate tenant_llm primary key", migrateTenantLLMPrimaryKey); err != nil {
 		return fmt.Errorf("failed to migrate tenant_llm primary key: %w", err)
 	}
 
 	// Rename columns (correct typos)
-	if err := renameColumnIfExists(ctx, db, &entity.Task{}, "process_duation", "process_duration"); err != nil {
+	if err := progress.RunStep(ctx, "Rename task.process_duation", func() error {
+		return renameColumnIfExists(ctx, db, &entity.Task{}, "process_duation", "process_duration")
+	}); err != nil {
 		return fmt.Errorf("failed to rename task.process_duation: %w", err)
 	}
-	if err := renameColumnIfExists(ctx, db, &entity.Document{}, "process_duation", "process_duration"); err != nil {
+	if err := progress.RunStep(ctx, "Rename document.process_duation", func() error {
+		return renameColumnIfExists(ctx, db, &entity.Document{}, "process_duation", "process_duration")
+	}); err != nil {
 		return fmt.Errorf("failed to rename document.process_duation: %w", err)
 	}
 
 	// Add unique index on user.email
-	if err := migrateAddUniqueEmail(ctx, db); err != nil {
+	if err := runMigrationStep(ctx, db, "Add unique index on user.email", migrateAddUniqueEmail); err != nil {
 		return fmt.Errorf("failed to add unique index on user.email: %w", err)
 	}
 
 	// Restore the SQL default on the legacy user.role_id column
-	if err := restoreLegacyUserRoleIDDefault(ctx, db); err != nil {
+	if err := runMigrationStep(ctx, db, "Restore default on user.role_id", restoreLegacyUserRoleIDDefault); err != nil {
 		return fmt.Errorf("failed to restore default on user.role_id: %w", err)
 	}
 
 	// Restore other business defaults that older Go releases removed while
 	// preserving the stored column shape. SET DEFAULT is metadata-only on MySQL.
-	if err := restoreLegacyColumnDefaults(ctx, db,
-		append(append([]legacyColumnDefault{}, legacyColumnDefaults...), legacyColumnDefaultsEE()...)); err != nil {
+	if err := progress.RunStep(ctx, "Restore column defaults", func() error {
+		return restoreLegacyColumnDefaults(ctx, db,
+			append(append([]legacyColumnDefault{}, legacyColumnDefaults...), legacyColumnDefaultsEE()...))
+	}); err != nil {
 		return fmt.Errorf("failed to restore legacy column defaults: %w", err)
 	}
 
 	// Add unique index on ingestion_task.document_id
-	if err := migrateIngestionTaskDocumentIDUnique(ctx, db); err != nil {
+	if err := runMigrationStep(ctx, db, "Add unique index on ingestion_task.document_id", migrateIngestionTaskDocumentIDUnique); err != nil {
 		return fmt.Errorf("failed to add unique index on ingestion_task.document_id: %w", err)
 	}
 
 	// Drop the legacy unique index on tenant_model_instance before api_key is
 	// widened: MySQL rebuilds the index on the ALTER, and the widened key
 	// exceeds the InnoDB length limit, so the upgrade aborts while it exists.
-	if err := dropLegacyTenantModelInstanceAPIKeyIndex(ctx, db); err != nil {
+	if err := runMigrationStep(ctx, db, "Drop legacy tenant_model_instance API key index", dropLegacyTenantModelInstanceAPIKeyIndex); err != nil {
 		return fmt.Errorf("failed to drop legacy tenant_model_instance api_key index: %w", err)
 	}
 
 	// Modify column types that AutoMigrate may not handle correctly
-	if err := modifyColumnTypes(ctx, db); err != nil {
+	if err := runMigrationStep(ctx, db, "Modify column types", modifyColumnTypes); err != nil {
 		return fmt.Errorf("failed to modify column types: %w", err)
 	}
 
@@ -88,46 +142,49 @@ func RunMigrations(ctx context.Context, db *gorm.DB) error {
 	// The widening reports a failed ALTER as fatal, and this check makes the
 	// ordering explicit: the backfill is refused outright when the column is
 	// still narrower than the bound, whichever step would have widened it.
-	if err := requireTenantModelInstanceAPIKeyWidened(ctx, db); err != nil {
+	if err := runMigrationStep(ctx, db, "Check tenant_model_instance API key width", requireTenantModelInstanceAPIKeyWidened); err != nil {
 		return fmt.Errorf("tenant_model_instance.api_key is not widened: %w", err)
 	}
 
-	if err := migrateColumnWidths(ctx, db); err != nil {
+	if err := runMigrationStep(ctx, db, "Widen columns", migrateColumnWidths); err != nil {
 		return fmt.Errorf("failed to widen columns: %w", err)
 	}
 
 	// Add case-insensitive unique constraint on knowledgebase (tenant_id, name)
-	if err := migrateKnowledgebaseNameUnique(ctx, db); err != nil {
+	if err := runMigrationStep(ctx, db, "Add unique index on knowledgebase name", migrateKnowledgebaseNameUnique); err != nil {
 		return fmt.Errorf("failed to add unique index on knowledgebase (tenant_id, name): %w", err)
 	}
 
 	// Add unique constraint on user_canvas (user_id, canvas_category, title)
-	if err := migrateUserCanvasTitleUnique(ctx, db); err != nil {
+	if err := runMigrationStep(ctx, db, "Add unique index on user_canvas title", migrateUserCanvasTitleUnique); err != nil {
 		return fmt.Errorf("failed to add unique index on user_canvas (user_id, canvas_category, title): %w", err)
 	}
 
-	if err := migrateGeneralChunkerParserConfigs(ctx, db); err != nil {
+	if err := runMigrationStep(ctx, db, "Migrate general chunker parser configs", migrateGeneralChunkerParserConfigs); err != nil {
 		return fmt.Errorf("failed to migrate general chunker parser configs: %w", err)
 	}
 
-	if err := migrateConnectorCredentials(ctx, db); err != nil {
+	if err := runMigrationStep(ctx, db, "Encrypt connector credentials", migrateConnectorCredentials); err != nil {
 		return fmt.Errorf("failed to encrypt connector credentials: %w", err)
 	}
 
 	// Backfill the tenant model tables from the legacy tenant_llm table.
-	if err := migrateModelData(ctx, db); err != nil {
+	if err := runMigrationStep(ctx, db, "Migrate tenant model data", migrateModelData); err != nil {
 		return fmt.Errorf("failed to migrate tenant model data: %w", err)
 	}
 
 	// Drop the tables left behind by the abandoned tenant-level model group
 	// feature. Failover is configured per conversation instead, so nothing
 	// read or wrote them any more.
-	if err := dropAbandonedModelGroupTables(ctx, db); err != nil {
+	if err := runMigrationStep(ctx, db, "Drop abandoned model group tables", dropAbandonedModelGroupTables); err != nil {
 		return fmt.Errorf("failed to drop abandoned model group tables: %w", err)
 	}
 
-	common.Info("All manual migrations completed successfully")
 	return nil
+}
+
+func runMigrationStep(ctx context.Context, db *gorm.DB, name string, run func(context.Context, *gorm.DB) error) error {
+	return progress.RunStep(ctx, name, func() error { return run(ctx, db) })
 }
 
 // dropAbandonedModelGroupTables removes tenant_model_group_mapping, and a
@@ -674,19 +731,51 @@ func migrateKnowledgebaseNameUnique(ctx context.Context, db *gorm.DB) error {
 		return nil
 	}
 
-	// Check for duplicate valid names before adding the index.
-	var duplicateCount int64
+	type duplicate struct {
+		ID       string `gorm:"column:id"`
+		TenantID string `gorm:"column:tenant_id"`
+		Name     string `gorm:"column:name"`
+		NameCI   string `gorm:"column:name_ci"`
+	}
+	var duplicates []duplicate
 	if err := db.WithContext(ctx).Raw(`
-		SELECT COUNT(*) FROM (
+		SELECT kb.id, kb.tenant_id, kb.name, duplicate_names.name_ci
+		FROM knowledgebase AS kb
+		INNER JOIN (
 			SELECT tenant_id, name_ci FROM knowledgebase
 			WHERE name_ci IS NOT NULL
 			GROUP BY tenant_id, name_ci HAVING COUNT(*) > 1
-		) AS duplicates
-	`).Scan(&duplicateCount).Error; err != nil {
-		return err
+		) AS duplicate_names ON duplicate_names.tenant_id = kb.tenant_id AND duplicate_names.name_ci = kb.name_ci
+		ORDER BY kb.tenant_id, kb.name_ci, kb.id
+	`).Scan(&duplicates).Error; err != nil {
+		return fmt.Errorf("find duplicate knowledgebase names: %w", err)
 	}
-	if duplicateCount > 0 {
-		return fmt.Errorf("found %d duplicate (tenant_id, name) pairs among valid knowledge bases; resolve these before the unique index can be created", duplicateCount)
+	seen := make(map[struct{ tenantID, nameCI string }]struct{}, len(duplicates))
+	renamed := 0
+	for _, duplicate := range duplicates {
+		key := struct{ tenantID, nameCI string }{duplicate.TenantID, duplicate.NameCI}
+		if _, ok := seen[key]; !ok {
+			seen[key] = struct{}{}
+			continue
+		}
+		name, err := uniqueMigrationName(duplicate.Name, duplicate.ID, entity.DatasetNameLimit, func(candidate string) (bool, error) {
+			var count int64
+			err := db.WithContext(ctx).Model(&entity.Knowledgebase{}).
+				Where("tenant_id = ? AND name_ci = LOWER(?) AND status = ? AND id <> ?", duplicate.TenantID, candidate, string(entity.StatusValid), duplicate.ID).
+				Count(&count).Error
+			return count > 0, err
+		})
+		if err != nil {
+			return fmt.Errorf("make duplicate knowledgebase %s name unique: %w", duplicate.ID, err)
+		}
+		if err := db.WithContext(ctx).Model(&entity.Knowledgebase{}).
+			Where("id = ?", duplicate.ID).Update("name", name).Error; err != nil {
+			return fmt.Errorf("rename duplicate knowledgebase %s: %w", duplicate.ID, err)
+		}
+		renamed++
+	}
+	if renamed > 0 {
+		common.Info("Renamed legacy duplicate knowledgebase names", zap.Int("count", renamed))
 	}
 
 	common.Info("Adding unique index on knowledgebase (tenant_id, name_ci)...")
@@ -718,18 +807,55 @@ func migrateUserCanvasTitleUnique(ctx context.Context, db *gorm.DB) error {
 		return nil
 	}
 
-	var duplicateCount int64
-	if err := db.WithContext(ctx).Raw(`
-		SELECT COUNT(*) FROM (
-			SELECT user_id, canvas_category, title FROM user_canvas
-			WHERE title IS NOT NULL
-			GROUP BY user_id, canvas_category, title HAVING COUNT(*) > 1
-		) AS duplicates
-	`).Scan(&duplicateCount).Error; err != nil {
-		return err
+	type duplicate struct {
+		ID             string `gorm:"column:id"`
+		UserID         string `gorm:"column:user_id"`
+		CanvasCategory string `gorm:"column:canvas_category"`
+		Title          string `gorm:"column:title"`
+		Normalized     string `gorm:"column:normalized_title"`
 	}
-	if duplicateCount > 0 {
-		return fmt.Errorf("found %d duplicate (user_id, canvas_category, title) groups in user_canvas; resolve these before the unique index can be created", duplicateCount)
+	var duplicates []duplicate
+	if err := db.WithContext(ctx).Raw(`
+		SELECT canvas.id, canvas.user_id, canvas.canvas_category, canvas.title, duplicate_titles.normalized_title
+		FROM user_canvas AS canvas
+		INNER JOIN (
+			SELECT user_id, canvas_category, LOWER(title) AS normalized_title FROM user_canvas
+			WHERE title IS NOT NULL
+			GROUP BY user_id, canvas_category, LOWER(title) HAVING COUNT(*) > 1
+		) AS duplicate_titles
+			ON duplicate_titles.user_id = canvas.user_id
+			AND duplicate_titles.canvas_category = canvas.canvas_category
+			AND duplicate_titles.normalized_title = LOWER(canvas.title)
+		ORDER BY canvas.user_id, canvas.canvas_category, LOWER(canvas.title), canvas.id
+	`).Scan(&duplicates).Error; err != nil {
+		return fmt.Errorf("find duplicate canvas titles: %w", err)
+	}
+	seen := make(map[struct{ userID, category, title string }]struct{}, len(duplicates))
+	renamed := 0
+	for _, duplicate := range duplicates {
+		key := struct{ userID, category, title string }{duplicate.UserID, duplicate.CanvasCategory, duplicate.Normalized}
+		if _, ok := seen[key]; !ok {
+			seen[key] = struct{}{}
+			continue
+		}
+		title, err := uniqueMigrationName(duplicate.Title, duplicate.ID, common.NameLimit255, func(candidate string) (bool, error) {
+			var count int64
+			err := db.WithContext(ctx).Model(&entity.UserCanvas{}).
+				Where("user_id = ? AND canvas_category = ? AND LOWER(title) = LOWER(?) AND id <> ?", duplicate.UserID, duplicate.CanvasCategory, candidate, duplicate.ID).
+				Count(&count).Error
+			return count > 0, err
+		})
+		if err != nil {
+			return fmt.Errorf("make duplicate canvas %s title unique: %w", duplicate.ID, err)
+		}
+		if err := db.WithContext(ctx).Model(&entity.UserCanvas{}).
+			Where("id = ?", duplicate.ID).Update("title", title).Error; err != nil {
+			return fmt.Errorf("rename duplicate canvas %s: %w", duplicate.ID, err)
+		}
+		renamed++
+	}
+	if renamed > 0 {
+		common.Info("Renamed legacy duplicate canvas titles", zap.Int("count", renamed))
 	}
 
 	common.Info("Adding unique index on user_canvas (user_id, canvas_category, title)...")
@@ -745,117 +871,54 @@ func migrateUserCanvasTitleUnique(ctx context.Context, db *gorm.DB) error {
 	return nil
 }
 
-// knowledgebaseParserConfigTargetVersion is the database version a completed
-// ingestion/parser config migration brings the database to. It is stored in
-// the shared system_settings migration marker and precedes the tenant-model
-// max_tokens backfill.
-const knowledgebaseParserConfigTargetVersion = "v1.0.0-rc2.dev1"
-
-// removedParserConfigKeys are the top level knowledgebase parser config keys the
-// cleanup deletes. raptor and graphrag moved out of the dataset
-// parser config, so the stored sections are dead data.
-var removedParserConfigKeys = []string{"raptor", "graphrag"}
-
-// migrateKnowledgebaseParserConfig deletes the retired raptor and graphrag
-// sections from knowledgebase.parser_config, leaving every other key of the
-// stored JSON untouched.
-//
-// It runs after AutoMigrate: the shared version marker is monotonic, and this
-// step's version sorts above the conversation split's, so running it any
-// earlier would mark that split as done on a database that has not run it yet.
-func migrateKnowledgebaseParserConfig(ctx context.Context, db *gorm.DB) error {
-	currentVersion, err := GetDatabaseMigrationVersion(ctx, db)
-	if err != nil {
-		return fmt.Errorf("read database migration version: %w", err)
+func uniqueMigrationName(name, id string, maxLength int, exists func(string) (bool, error)) (string, error) {
+	for attempt := 0; attempt < 1000; attempt++ {
+		suffix := fmt.Sprintf(" (%s)", id)
+		if attempt > 0 {
+			suffix = fmt.Sprintf(" (%s-%d)", id, attempt)
+		}
+		runes := []rune(name)
+		maxBaseLength := maxLength - len([]rune(suffix))
+		if maxBaseLength < 0 {
+			return "", fmt.Errorf("cannot fit id suffix into %d-character name", maxLength)
+		}
+		if len(runes) > maxBaseLength {
+			runes = runes[:maxBaseLength]
+		}
+		candidate := string(runes) + suffix
+		taken, err := exists(candidate)
+		if err != nil {
+			return "", err
+		}
+		if !taken {
+			return candidate, nil
+		}
 	}
-	if shouldSkipMigration(currentVersion, knowledgebaseParserConfigTargetVersion) {
-		common.Info("Knowledgebase parser configs already cleaned, skipping",
-			zap.String("current_version", currentVersion),
-			zap.String("target_version", knowledgebaseParserConfigTargetVersion))
-		return nil
-	}
-	if !db.WithContext(ctx).Migrator().HasTable("knowledgebase") {
-		return nil
-	}
-
-	common.Info("Running knowledgebase parser config migration",
-		zap.String("current_version", currentVersion),
-		zap.String("target_version", knowledgebaseParserConfigTargetVersion))
-	migrated, err := removeParserConfigKeys(ctx, db)
-	if err != nil {
-		return err
-	}
-	if err := setDatabaseMigrationVersion(ctx, db, knowledgebaseParserConfigTargetVersion); err != nil {
-		return fmt.Errorf("mark database migration version %s: %w", knowledgebaseParserConfigTargetVersion, err)
-	}
-	common.Info("Knowledgebase parser config migration completed",
-		zap.Int("knowledgebases", migrated),
-		zap.String("version", knowledgebaseParserConfigTargetVersion))
-	return nil
+	return "", fmt.Errorf("failed to generate unique name for record %s", id)
 }
 
-// knowledgebaseParserConfigRow reads one knowledgebase row's parser config as
-// raw text, so a malformed payload is skipped instead of failing the stage.
-type knowledgebaseParserConfigRow struct {
-	ID           string  `gorm:"column:id"`
-	ParserConfig *string `gorm:"column:parser_config"`
-}
-
-func removeParserConfigKeys(ctx context.Context, db *gorm.DB) (int, error) {
-	var migrated int
-	var rows []knowledgebaseParserConfigRow
-	result := db.WithContext(ctx).Model(&entity.Knowledgebase{}).
-		Select("id", "parser_config").Order("id").
-		FindInBatches(&rows, parserConfigMigrationBatchSize, func(batchDB *gorm.DB, _ int) error {
-			return batchDB.Transaction(func(tx *gorm.DB) error {
-				for _, row := range rows {
-					config, ok := parseParserConfig(row.ParserConfig)
-					if !ok || !dropRemovedParserConfigKeys(config) {
-						continue
-					}
-					if err := tx.Model(&entity.Knowledgebase{}).Where("id = ?", row.ID).
-						Update("parser_config", entity.JSONMap(config)).Error; err != nil {
-						return fmt.Errorf("update knowledgebase parser config %q: %w", row.ID, err)
-					}
-					migrated++
-				}
-				return nil
-			})
-		})
-	if result.Error != nil {
-		return migrated, fmt.Errorf("read knowledgebase parser configs: %w", result.Error)
-	}
-	return migrated, nil
-}
-
-// parseParserConfig decodes one stored parser config. It reports false for a
-// missing, empty or non-object payload, which no cleanup can apply to.
-func parseParserConfig(raw *string) (map[string]interface{}, bool) {
+// DecodeMigrationParserConfig accepts a JSON object or one string-wrapped
+// object. Preserve numbers in unrelated settings when rewriting the row.
+func DecodeMigrationParserConfig(raw *string) (entity.JSONMap, bool) {
 	if raw == nil {
 		return nil, false
 	}
 	trimmed := strings.TrimSpace(*raw)
-	if trimmed == "" {
+	if strings.HasPrefix(trimmed, `"`) {
+		if err := json.Unmarshal([]byte(trimmed), &trimmed); err != nil {
+			return nil, false
+		}
+	}
+	if !json.Valid([]byte(trimmed)) {
 		return nil, false
 	}
-	config := make(map[string]interface{})
-	if err := json.Unmarshal([]byte(trimmed), &config); err != nil {
+	decoder := json.NewDecoder(strings.NewReader(trimmed))
+	decoder.UseNumber()
+	var config entity.JSONMap
+	if err := decoder.Decode(&config); err != nil {
 		return nil, false
 	}
 	return config, true
-}
-
-// dropRemovedParserConfigKeys deletes the retired sections and reports whether
-// the config changed, so only rows that actually carry them are rewritten.
-func dropRemovedParserConfigKeys(config map[string]interface{}) bool {
-	removed := false
-	for _, key := range removedParserConfigKeys {
-		if _, ok := config[key]; ok {
-			delete(config, key)
-			removed = true
-		}
-	}
-	return removed
 }
 
 // modifyColumnTypes aligns columns whose stored type must match the shared
@@ -882,21 +945,20 @@ func modifyColumnTypes(ctx context.Context, db *gorm.DB) error {
 		// AutoMigrate therefore rewrote the column back to bigint immediately
 		// after this pass ran, and the two owners traded the column on every
 		// startup. AutoMigrate is the single owner now.
-		// tenant_llm.api_key mirrors Python's TextField(null=True).
+		// tenant_llm.api_key is a nullable text column.
 		{
 			table: "tenant_llm", column: "api_key",
 			columnType: "text", nullable: true,
 			definition: "text",
 		},
 		tenantModelInstanceAPIKeyColumnSpec,
-		// api_token.dialog_id mirrors Python's CharField(max_length=32, null=True).
+		// api_token.dialog_id is a nullable varchar(32) column.
 		{
 			table: "api_token", column: "dialog_id",
 			columnType: "varchar(32)", nullable: true,
 			definition: "varchar(32)",
 		},
-		// canvas_template.title/description mirror Python's JSONField, which is a
-		// nullable LONGTEXT.
+		// canvas_template.title/description are nullable LONGTEXT columns for JSON data.
 		{
 			table: "canvas_template", column: "title",
 			columnType: "longtext", nullable: true,
@@ -907,13 +969,13 @@ func modifyColumnTypes(ctx context.Context, db *gorm.DB) error {
 			columnType: "longtext", nullable: true,
 			definition: "longtext NULL",
 		},
-		// system_settings.value mirrors Python's EmptyStringTextField(null=False).
+		// system_settings.value is a non-nullable text column.
 		{
 			table: "system_settings", column: "value",
 			columnType: "text", nullable: false,
 			definition: "text NOT NULL",
 		},
-		// knowledgebase task timestamps mirror Python's DateTimeField.
+		// knowledgebase task timestamps are nullable datetime columns.
 		{
 			table: "knowledgebase", column: "raptor_task_finish_at",
 			columnType: "datetime", nullable: true,
@@ -927,6 +989,9 @@ func modifyColumnTypes(ctx context.Context, db *gorm.DB) error {
 	}
 	specs = append(specs, tenantModelIDColumnSpecs()...)
 
+	if err := migrateKnowledgebaseColumnsInstant(ctx, db); err != nil {
+		return err
+	}
 	return applyColumnSpecs(ctx, db, specs)
 }
 
@@ -940,10 +1005,10 @@ const tenantModelIDLength = 32
 // migrateTenantModelInstances, which copies tenant_llm keys into the column
 // with a raw INSERT — runs before AutoMigrate, so on an upgrade whose table
 // still holds the legacy varchar(512) a provider key longer than 512
-// characters (IONOS keys exceed 1,700, #22422) fails the INSERT in strict
-// mode and with it the whole startup, before AutoMigrate could converge the
-// entity's declaration; non-strict sessions truncate the key silently. The
-// target stays a bounded varchar(4096) (review of #22424) rather than TEXT,
+// characters (for example, IONOS keys exceeding 1,700 characters) fails the
+// INSERT in strict mode and with it the whole startup, before AutoMigrate
+// could converge the entity's declaration; non-strict sessions truncate the
+// key silently. The target stays a bounded varchar(4096) rather than TEXT,
 // so the column keeps a declared maximum; the legacy unique index that
 // would break the widening is dropped first (dropLegacyTenantModelInstanceAPIKeyIndex).
 // The spec is guarded like every other: it issues no DDL when the table or
@@ -1494,22 +1559,27 @@ type pendingColumnSpec struct {
 	nullable    bool
 }
 
-// applyColumnSpecs aligns consecutive specs on the same table with one ALTER.
-// Each separate ALTER rebuilds the table on MySQL, so a group of columns that
-// all need the same kind of change must be issued together. Specs that are
-// already converged are left out of the statement, and a failed non-strict
-// batch falls back to the original per-column attempts so one bad column cannot
-// suppress the others.
+// applyColumnSpecs aligns all specs on the same table with one ALTER, even when
+// they are not adjacent in the input. Each separate ALTER rebuilds the table on
+// MySQL, so the knowledgebase datetime specs and the tenant model-id specs on
+// that same table must share a single statement. Tables are visited in order of
+// first appearance so startup DDL stays deterministic. Specs that are already
+// converged are left out of the statement, and a failed non-strict batch falls
+// back to the original per-column attempts so one bad column cannot suppress
+// the others.
 func applyColumnSpecs(ctx context.Context, db *gorm.DB, specs []columnSpec) error {
-	for start := 0; start < len(specs); {
-		end := start + 1
-		for end < len(specs) && specs[end].table == specs[start].table {
-			end++
+	var tables []string
+	byTable := make(map[string][]columnSpec)
+	for _, spec := range specs {
+		if _, seen := byTable[spec.table]; !seen {
+			tables = append(tables, spec.table)
 		}
-		if err := applyColumnSpecGroup(ctx, db, specs[start:end]); err != nil {
+		byTable[spec.table] = append(byTable[spec.table], spec)
+	}
+	for _, table := range tables {
+		if err := applyColumnSpecGroup(ctx, db, byTable[table]); err != nil {
 			return err
 		}
-		start = end
 	}
 	return nil
 }

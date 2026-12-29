@@ -28,8 +28,6 @@
 // MultiBranch wiring (see canvas/multibranch.go). The eino
 // `compose.NewGraphMultiBranch` integration is a thin pass-through:
 // the routing decision lives here, MultiBranch just wires the edges.
-//
-// Mirrors the Python agent/component/switch.py behavior.
 package component
 
 import (
@@ -77,11 +75,10 @@ func (s *SwitchComponent) Name() string { return s.name }
 // list yields the default / end_cpn_ids routing described above.
 //
 // The "to" field in each condition group can be a single string
-// or a list of strings — Python's Switch routes to ALL targets
-// in the "to" list simultaneously. The Go port mirrors this by
-// returning "_next" as a []any (list of cpn_ids). The canvas
-// scheduler's MultiBranch condition consumes this list via
-// NewGraphMultiBranch so every declared target fires.
+// or a list of strings — Switch routes to ALL targets in the "to"
+// list simultaneously by returning "_next" as a []any (list of
+// cpn_ids). The canvas scheduler's MultiBranch condition consumes
+// this list via NewGraphMultiBranch so every declared target fires.
 func (s *SwitchComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	state, err := runtime.GetStateFromContext(ctx)
 	if err != nil {
@@ -117,10 +114,9 @@ func (s *SwitchComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 			if len(targets) == 0 {
 				targets = []string{"matched_" + strconv.Itoa(i)}
 			}
-			// Return all targets as a list. Python's Switch routes
-			// to every cpn_id in the "to" list; the canvas
-			// scheduler's MultiBranch condition uses
-			// NewGraphMultiBranch to fire all of them.
+			// Return all targets as a list so the canvas scheduler's
+			// MultiBranch condition fires every cpn_id in "to" via
+			// NewGraphMultiBranch.
 			nextAny := make([]any, len(targets))
 			for j, t := range targets {
 				nextAny[j] = t
@@ -132,7 +128,7 @@ func (s *SwitchComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 	// Wrapped as a list so the MultiBranch condition can consume it
 	// uniformly — the same shape the matched-condition path above
 	// returns, so an ELSE branch fanning out to several end_cpn_ids
-	// fires all of them (#22314).
+	// fires all of them.
 	nextAny := make([]any, len(defaultTargets))
 	for i, t := range defaultTargets {
 		nextAny[i] = t
@@ -181,9 +177,8 @@ func evaluateGroup(group map[string]any, state *runtime.CanvasState) (bool, erro
 		// An empty group must NOT match — otherwise a Switch with
 		// no clauses (or all skipped `cpn_id`s) routes to the empty
 		// group's `to` target before reaching the else / end_cpn_ids
-		// branch. Mirrors PR #15644: the Python `if all(res):` form
-		// was buggy for the same reason (all([]) is True) and was
-		// tightened to `if res and all(res):`. The Go fix is the
+		// branch. Mirrors Python's `if res and all(res):` tightening
+		// (since bare `all([])` is True). The Go fix is the
 		// empty-clauses short-circuit: an un-matchable group falls
 		// through to the next condition or the end targets.
 		return false, nil
@@ -286,10 +281,9 @@ func normalizeSwitchOperator(op string) string {
 }
 
 // switchGroupTargets returns all cpn_ids from the group's "to" field.
-// The "to" field can be a single string or a list of strings —
-// Python's Switch routes to ALL targets simultaneously, and the
-// Go port mirrors this via NewGraphMultiBranch in the canvas
-// scheduler. Returns nil when "to" is absent or empty.
+// The "to" field can be a single string or a list of strings — Switch
+// routes to ALL targets simultaneously via NewGraphMultiBranch in the
+// canvas scheduler. Returns nil when "to" is absent or empty.
 func switchGroupTargets(group map[string]any) []string {
 	if group == nil {
 		return nil
@@ -394,13 +388,11 @@ func evaluateClause(clause map[string]any, state *runtime.CanvasState) (bool, er
 	right := clause["right"]
 	lv := leftValue(left, state)
 
-	// Port of python PR #16320: for the four string operators,
-	// coerce nil on either side to "". In Python this avoids
-	// AttributeError on `.lower()`; in Go there's no crash (fmt
-	// renders nil as "<nil>"), but the Python post-fix semantic —
-	// where "foo" contains None is True — diverges from Go's
-	// "<nil>" rendering. Coercing to "" aligns the Go port with
-	// the Python workflow.
+	// For the four string operators, coerce nil on either side to "".
+	// In Python this avoids AttributeError on `.lower()`; in Go there's
+	// no crash (fmt renders nil as "<nil>"), but Python's semantic —
+	// where "foo" contains None is True — diverges from Go's "<nil>"
+	// rendering. Coercing to "" aligns the Go port with Python.
 	if op == "contains" || op == "not contains" || op == "start with" || op == "end with" {
 		if lv == nil {
 			lv = ""
@@ -468,7 +460,7 @@ func leftValue(left string, state *runtime.CanvasState) any {
 	if !runtime.VarRefPattern.MatchString(left) {
 		return left
 	}
-	resolved, err := runtime.ResolveTemplate(left, state)
+	resolved, err := runtime.ResolveTemplateOperand(left, state)
 	if err != nil {
 		// On resolution failure, return the raw string so == can still
 		// operate; we don't want a misconfigured ref to crash the run.
@@ -505,8 +497,8 @@ func equalValues(a, b any) bool {
 
 // equalFoldValues is the case-insensitive variant of equalValues.
 // Used by the "==" / "!=" operators in evaluateClause so user-facing
-// labels like "Hello" and "hello" compare equal — matches Python's
-// Categorize / Switch node semantics.
+// labels like "Hello" and "hello" compare equal (consistent with
+// Categorize / Switch node semantics).
 func equalFoldValues(a, b any) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil

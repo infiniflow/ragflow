@@ -93,28 +93,3 @@ func (p *recordingFileProvider) Search(_ context.Context, _ string, opts *filesy
 func (p *recordingFileProvider) Cat(context.Context, string) ([]byte, error) {
 	return nil, nil
 }
-
-//func TestSearchFilesPassesNumberAsLimit(t *testing.T) {
-//	provider := &recordingFileProvider{}
-//	engine := filesystem.NewEngine()
-//	engine.RegisterProvider(provider)
-//	cli := &CLI{
-//		ContextEngine: engine,
-//		Config: &CommandLineConfig{
-//			OutputFormat: OutputFormatJSON,
-//		},
-//	}
-//
-//	if err := cli.executeFilesystemInner("search foo files -n 20"); err != nil {
-//		t.Fatalf("executeFilesystemInner() error = %v", err)
-//	}
-//	if provider.searchOptions == nil {
-//		t.Fatal("file provider Search() was not called")
-//	}
-//	if provider.searchOptions.Limit != 20 {
-//		t.Errorf("SearchOptions.Limit = %d, want 20", provider.searchOptions.Limit)
-//	}
-//	if provider.searchOptions.TopK != 20 {
-//		t.Errorf("SearchOptions.TopK = %d, want 20", provider.searchOptions.TopK)
-//	}
-//}

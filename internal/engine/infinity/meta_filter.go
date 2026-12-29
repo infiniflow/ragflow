@@ -106,6 +106,12 @@ func (t *MetaFilterTranslator) Translate(flt map[string]interface{}) (string, er
 		}
 	}
 
+	if op != "empty" && op != "not empty" {
+		if literal, ok := unpairedParenOperand(op, value, flt); ok {
+			return "", fmt.Errorf("value %q cannot be pushed down: its parentheses do not pair up, and the SDK filter parser would regroup the predicate around them", literal)
+		}
+	}
+
 	switch op {
 	case "empty":
 		return t.translateEmpty(key), nil
@@ -399,6 +405,53 @@ func (t *MetaFilterTranslator) translateEndWith(key string, value interface{}, f
 	return fmt.Sprintf("(%s AND (%s OR %s))", fieldExistsPredicate("$."+key), scalar, array), nil
 }
 
+// unpairedParenOperand returns the first string operand whose parentheses do
+// not pair up. The Infinity Go SDK counts every '(' and ')' in the filter,
+// including those inside string literals, when it decides how to group the
+// expression. An unpaired one in a metadata value regroups the dataset-scoped
+// filter: `kb_id IN ('kb1') AND (... = 'draft (v2')` parses as `kb_id IN ()`
+// with the metadata predicate dropped, so the push-down returns an empty
+// result that callers treat as definitive. Paired parentheses leave the
+// grouping intact, so only unpaired ones decline the push-down.
+func unpairedParenOperand(op string, value interface{}, flt map[string]interface{}) (string, bool) {
+	var operands []interface{}
+	switch {
+	case op == "in" || op == "not in":
+		operands = csvOrList(value, flt)
+	default:
+		if list, ok := value.([]interface{}); ok {
+			operands = list
+		} else {
+			operands = []interface{}{value}
+		}
+	}
+	for _, operand := range operands {
+		text := fmt.Sprintf("%v", operand)
+		if !parenthesesPaired(text) {
+			return text, true
+		}
+	}
+	return "", false
+}
+
+// parenthesesPaired reports whether every ')' in s closes an earlier '(' and
+// every '(' is closed.
+func parenthesesPaired(s string) bool {
+	depth := 0
+	for _, r := range s {
+		switch r {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth < 0 {
+				return false
+			}
+		}
+	}
+	return depth == 0
+}
+
 // PlanPushdown translates every filter
 func PlanPushdown(filters []map[string]interface{}, logic string) ([]string, error) {
 	if logic != "and" && logic != "or" {
@@ -506,7 +559,7 @@ func coerceScalar(value interface{}, flt map[string]interface{}) interface{} {
 		return s
 	}
 
-	// Try to parse as int first (Python ast.literal_eval preserves int vs float)
+	// Try to parse as int first to preserve int vs float distinction
 	if parsed, err := strconv.ParseInt(s, 10, 64); err == nil {
 		return parsed
 	}
@@ -518,8 +571,8 @@ func coerceScalar(value interface{}, flt map[string]interface{}) interface{} {
 	return s
 }
 
-// coerceRangeValue handles range comparison values.
-// Mirrors Python: tries int first, then float, then string.
+// coerceRangeValue handles range comparison values by trying int first, then
+// float, then falling back to string.
 func coerceRangeValue(value interface{}, flt map[string]interface{}) interface{} {
 	if value == nil {
 		return nil
@@ -659,11 +712,9 @@ func isNumericZero(value interface{}) bool {
 	}
 }
 
-// isEmptyValue mirrors Python's `not value` truthiness for the small
-// set of types we receive in filter dicts. nil, empty strings, and
-// zero-length slices/maps are all considered "empty" — calling
-// fmt.Sprintf("%v", ...) on an empty slice or map produces "[]" or
-// "map[]", neither of which is the empty string, so a stringly-typed
+// isEmptyValue treats nil, empty strings, and zero-length slices/maps as
+// empty — calling fmt.Sprintf("%v", ...) on an empty slice or map produces
+// "[]" or "map[]", neither of which is the empty string, so a stringly-typed
 // guard would miss them.
 func isEmptyValue(value interface{}) bool {
 	if value == nil {

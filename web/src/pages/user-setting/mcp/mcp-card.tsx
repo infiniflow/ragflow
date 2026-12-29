@@ -14,20 +14,19 @@
  *  limitations under the License.
  */
 
+import { HomeCard } from '@/components/home-card';
 import { SharedBadge } from '@/components/shared-badge';
-import { Card, CardContent } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import { McpSelectionGuard } from '@/ee/pages/user-setting/mcp/mcp-selection-guard';
 import { IMcpServer } from '@/interfaces/database/mcp';
-import { formatDate } from '@/utils/date';
 import { isPlainObject } from 'lodash';
-import { useMemo } from 'react';
+import { MouseEventHandler, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { McpOperation } from './mcp-operation';
 import { UseBulkOperateMCPReturnType } from './use-bulk-operate-mcp';
 import { UseEditMcpReturnType } from './use-edit-mcp';
 
-export type DatasetCardProps = {
+export type McpCardProps = {
   data: IMcpServer;
   isSelectionMode: boolean;
 } & Pick<UseBulkOperateMCPReturnType, 'handleSelectChange' | 'selectedList'> &
@@ -42,7 +41,7 @@ export function McpCard({
   showEditModal,
   showPrivilegeModal,
   isSelectionMode,
-}: DatasetCardProps) {
+}: McpCardProps) {
   const { t } = useTranslation();
   const toolLength = useMemo(() => {
     const tools = data.variables?.tools;
@@ -51,56 +50,52 @@ export function McpCard({
     }
     return 0;
   }, [data.variables?.tools]);
-  const onCheckedChange = (checked: boolean) => {
-    if (typeof checked === 'boolean') {
-      handleSelectChange(data.id, checked);
-    }
-  };
+
+  const handleCheckedChange = useCallback(
+    (checked: boolean) => {
+      if (typeof checked === 'boolean') {
+        handleSelectChange(data.id, checked);
+      }
+    },
+    [data.id, handleSelectChange],
+  );
+
+  const handleCheckboxClick: MouseEventHandler<HTMLButtonElement> = useCallback(
+    (e) => {
+      e.stopPropagation();
+    },
+    [],
+  );
 
   return (
-    <Card key={data.id}>
-      <CardContent className="p-2.5 pt-2 group">
-        <section className="flex justify-between pb-2">
-          <h3 className="text-base font-normal truncate flex-1 text-text-primary">
-            {data.name}
-          </h3>
-          <div className="space-x-4">
-            {isSelectionMode ? (
-              <McpSelectionGuard mcp={data}>
-                <Checkbox
-                  checked={selectedList.includes(data.id)}
-                  onCheckedChange={onCheckedChange}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                  }}
-                />
-              </McpSelectionGuard>
-            ) : (
-              <McpOperation
-                mcp={data}
-                showEditModal={showEditModal}
-                showPrivilegeModal={showPrivilegeModal}
-              />
-            )}
-          </div>
-        </section>
-        <div className="flex justify-between items-end text-xs text-text-secondary">
-          <div className="w-full">
-            <div className="line-clamp-1 pb-1">
-              {toolLength} {t('mcp.cachedTools')}
-            </div>
-            <section className="flex items-center justify-between">
-              <p>{formatDate(data.update_date)}</p>
-              <SharedBadge
-                userId={data?.user_id}
-                ownerNickname={data?.nickname}
-              >
-                {data?.nickname}
-              </SharedBadge>
-            </section>
-          </div>
-        </div>
-      </CardContent>
-    </Card>
+    <HomeCard
+      data={{
+        name: data.name,
+        description: `${toolLength} ${t('mcp.cachedTools')}`,
+        update_time: data.update_date,
+      }}
+      moreDropdown={
+        isSelectionMode ? (
+          <McpSelectionGuard mcp={data}>
+            <Checkbox
+              checked={selectedList.includes(data.id)}
+              onCheckedChange={handleCheckedChange}
+              onClick={handleCheckboxClick}
+            />
+          </McpSelectionGuard>
+        ) : (
+          <McpOperation
+            mcp={data}
+            showEditModal={showEditModal}
+            showPrivilegeModal={showPrivilegeModal}
+          />
+        )
+      }
+      sharedBadge={
+        <SharedBadge userId={data?.user_id} ownerNickname={data?.nickname}>
+          {data?.nickname}
+        </SharedBadge>
+      }
+    />
   );
 }

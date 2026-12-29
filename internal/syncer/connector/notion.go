@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package connector
@@ -186,7 +186,8 @@ func (c *NotionConnector) readPage(ctx context.Context, page notionPage, request
 	updatedAt := parseNotionTime(page.LastEditedTime)
 	inWindow := request.FromBeginning || includeNotionUpdatedAt(updatedAt, request)
 	pagePath := c.buildPagePath(ctx, page, map[string]bool{})
-	blocks, children, attachments, err := c.readBlocks(ctx, page.ID, page.LastEditedTime, pagePath)
+	// An out-of-window page can still contain children that need syncing.
+	blocks, children, attachments, err := c.readBlocks(ctx, page.ID, page.LastEditedTime, pagePath, inWindow)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -232,7 +233,7 @@ func (c *NotionConnector) readPage(ctx context.Context, page notionPage, request
 	return documents, children, nil
 }
 
-func (c *NotionConnector) readBlocks(ctx context.Context, blockID, pageLastEditedTime, pagePath string) ([]notionTextBlock, []string, []SourceDocument, error) {
+func (c *NotionConnector) readBlocks(ctx context.Context, blockID, pageLastEditedTime, pagePath string, downloadAttachments bool) ([]notionTextBlock, []string, []SourceDocument, error) {
 	var blocks []notionTextBlock
 	var childPageIDs []string
 	var attachments []SourceDocument
@@ -253,6 +254,9 @@ func (c *NotionConnector) readBlocks(ctx context.Context, blockID, pageLastEdite
 				}
 				continue
 			case "file", "image", "pdf", "video", "audio":
+				if !downloadAttachments {
+					break
+				}
 				doc, label, err := c.attachmentDocument(ctx, block, blockObject, pageLastEditedTime, pagePath)
 				if err != nil {
 					return nil, nil, nil, err
@@ -262,6 +266,14 @@ func (c *NotionConnector) readBlocks(ctx context.Context, blockID, pageLastEdite
 				}
 				if label != "" {
 					blocks = append(blocks, notionTextBlock{ID: block.ID, Text: notionBlockLabel(block.Type) + ": " + label, Prefix: "\n"})
+				}
+			case "table_row":
+				if cells, _ := blockObject["cells"].([]any); len(cells) > 0 {
+					texts := make([]string, len(cells))
+					for i, cell := range cells {
+						texts[i] = extractNotionRichText(cell)
+					}
+					blocks = append(blocks, notionTextBlock{ID: block.ID, Text: "| " + strings.Join(texts, " | ") + " |", Prefix: "\n"})
 				}
 			case "child_database":
 				databaseBlocks, databaseChildren, err := c.readPagesFromDatabase(ctx, block.ID)
@@ -283,7 +295,7 @@ func (c *NotionConnector) readBlocks(ctx context.Context, blockID, pageLastEdite
 				if block.Type == "child_page" {
 					childPageIDs = append(childPageIDs, block.ID)
 				} else if block.Type != "child_database" {
-					nestedBlocks, nestedChildren, nestedAttachments, err := c.readBlocks(ctx, block.ID, pageLastEditedTime, pagePath)
+					nestedBlocks, nestedChildren, nestedAttachments, err := c.readBlocks(ctx, block.ID, pageLastEditedTime, pagePath, downloadAttachments)
 					if err != nil {
 						return nil, nil, nil, err
 					}

@@ -1,12 +1,30 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { Button } from '@/components/ui/button';
 import { RAGFlowTooltip } from '@/components/ui/tooltip';
 import { useVisibleIntegrationChildren } from '@/ee/hooks/use-visible-integration-children';
+import { useIsDesktopRuntime } from '@/hooks/use-is-desktop';
 import { cn } from '@/lib/utils';
 import { LucideChevronDown } from 'lucide-react';
-import { useCallback, useState, type PropsWithChildren } from 'react';
+import { useCallback, useMemo, useState, type PropsWithChildren } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation } from 'react-router';
 import {
+  filterIntegrationChildrenForDesktop,
   IntegrationChildren,
   IntegrationsNavItem,
   matchesPath,
@@ -207,8 +225,12 @@ export function CollapsibleNavGroup({
 }
 
 export function IntegrationsNavGroup() {
-  const integrationChildren =
-    useVisibleIntegrationChildren(IntegrationChildren);
+  const isDesktop = useIsDesktopRuntime();
+  const sourceChildren = useMemo(
+    () => filterIntegrationChildrenForDesktop(IntegrationChildren, isDesktop),
+    [isDesktop],
+  );
+  const integrationChildren = useVisibleIntegrationChildren(sourceChildren);
 
   return (
     <CollapsibleNavGroup

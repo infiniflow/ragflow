@@ -1,5 +1,3 @@
-//go:build integration
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -15,6 +13,8 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 //
+
+//go:build integration
 
 package opengauss
 
@@ -41,7 +41,8 @@ func envOr(name, fallback string) string {
 	return fallback
 }
 
-func TestOpenGaussStorageRoundTrip(t *testing.T) {
+func newIntegrationEngine(t *testing.T) *Engine {
+	t.Helper()
 	host := os.Getenv("RAGFLOW_TEST_OPENGAUSS_HOST")
 	if host == "" {
 		t.Skip("RAGFLOW_TEST_OPENGAUSS_HOST is not set")
@@ -61,6 +62,45 @@ func TestOpenGaussStorageRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = engine.Close() })
+	return engine
+}
+
+func TestOpenGaussPDFOutlineRoundTrip(t *testing.T) {
+	engine := newIntegrationEngine(t)
+	ctx := t.Context()
+	table := "og_pdf_" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	cleanupTestStore(t, func(ctx context.Context) error { return engine.DropChunkStore(ctx, table, "") })
+	outline := []any{map[string]any{"title": "Chapter 1", "depth": 1.0}}
+	first := map[string]any{"id": "first", "__outline__": outline}
+	second := map[string]any{"id": "second"}
+	check := func(id string, want []any) {
+		t.Helper()
+		row, err := engine.GetChunk(ctx, table, id, []string{"kb"})
+		if err != nil || row == nil {
+			t.Fatalf("get %s: %v, %v", id, row, err)
+		}
+		got := row.(map[string]any)["__outline__"]
+		if want == nil && (got == nil || got == "") {
+			return
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s outline = %#v, want %#v", id, got, want)
+		}
+	}
+	if _, err := engine.InsertChunks(ctx, []map[string]any{first, second}, table, "kb", ""); err != nil {
+		t.Fatal(err)
+	}
+	check("first", outline)
+	check("second", nil)
+	delete(first, "__outline__")
+	if _, err := engine.InsertChunks(ctx, []map[string]any{first}, table, "kb", ""); err != nil {
+		t.Fatal(err)
+	}
+	check("first", nil)
+}
+
+func TestOpenGaussStorageRoundTrip(t *testing.T) {
+	engine := newIntegrationEngine(t)
 	testStorageRoundTrip(t, engine)
 	t.Run("graph fields, template membership and scoped recall", func(t *testing.T) {
 		ctx := t.Context()

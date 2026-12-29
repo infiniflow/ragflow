@@ -42,7 +42,7 @@ type ListAgentSessionsParams struct {
 	UserID         string
 	TenantID       string
 	NoHistory      bool
-	HistoryOptions ConversationHistoryOptions
+	HistoryOptions entity.ConversationHistoryOptions
 	Keywords       string
 	FromDate       *time.Time
 	ToDate         *time.Time
@@ -55,8 +55,8 @@ func NewChatSessionDAO() *ChatSessionDAO {
 }
 
 // GetByID gets chat session by ID
-func (dao *ChatSessionDAO) GetByID(ctx context.Context, db *gorm.DB, id string, options ...ConversationHistoryOptions) (*entity.ChatSession, error) {
-	historyOptions := ConversationHistoryOptions{}
+func (dao *ChatSessionDAO) GetByID(ctx context.Context, db *gorm.DB, id string, options ...entity.ConversationHistoryOptions) (*entity.ChatSession, error) {
+	historyOptions := entity.ConversationHistoryOptions{}
 	if len(options) > 0 {
 		historyOptions = options[0]
 	}
@@ -72,8 +72,8 @@ func (dao *ChatSessionDAO) GetByID(ctx context.Context, db *gorm.DB, id string, 
 }
 
 // GetBySessionIDAndChatID gets a chat session by session ID and chat ID.
-func (dao *ChatSessionDAO) GetBySessionIDAndChatID(ctx context.Context, db *gorm.DB, sessionID, chatID string, options ...ConversationHistoryOptions) (*entity.ChatSession, error) {
-	historyOptions := ConversationHistoryOptions{}
+func (dao *ChatSessionDAO) GetBySessionIDAndChatID(ctx context.Context, db *gorm.DB, sessionID, chatID string, options ...entity.ConversationHistoryOptions) (*entity.ChatSession, error) {
+	historyOptions := entity.ConversationHistoryOptions{}
 	if len(options) > 0 {
 		historyOptions = options[0]
 	}
@@ -90,52 +90,32 @@ func (dao *ChatSessionDAO) GetBySessionIDAndChatID(ctx context.Context, db *gorm
 
 // Create creates a new chat session
 func (dao *ChatSessionDAO) Create(ctx context.Context, db *gorm.DB, conv *entity.ChatSession) error {
-	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(conv).Error; err != nil {
-			return err
-		}
-		return createHistory(ctx, tx, conversationMessageTable, "message", conv.ID, conv.Message)
-	})
+	return db.WithContext(ctx).Create(conv).Error
 }
 
 // UpdateByID updates a chat session by ID
 func (dao *ChatSessionDAO) UpdateByID(ctx context.Context, db *gorm.DB, id string, updates map[string]interface{}) error {
-	if updates == nil {
-		updates = make(map[string]interface{})
+	updates, err := prepareSessionUpdate(updates)
+	if err != nil {
+		return err
 	}
 
-	historyUpdate, targeted := updates["history_update"].(ConversationHistoryUpdate)
-	delete(updates, "history_update")
-	for key := range updates {
-		switch key {
-		case "message", "Message", "messages", "Messages", "reference", "Reference":
-			return errors.New("does not support")
+	tx := db.WithContext(ctx)
+
+	result := tx.Session(&gorm.Session{SkipHooks: true}).Model(&entity.ChatSession{}).Where("id = ?", id).Updates(updates)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		var count int64
+		if err := tx.Model(&entity.ChatSession{}).Where("id = ?", id).Count(&count).Error; err != nil {
+			return err
+		}
+		if count == 0 {
+			return gorm.ErrRecordNotFound
 		}
 	}
-
-	now := time.Now().Local()
-	updates["update_time"] = now.UnixMilli()
-	updates["update_date"] = now.Truncate(time.Second)
-
-	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		result := tx.Session(&gorm.Session{SkipHooks: true}).Model(&entity.ChatSession{}).Where("id = ?", id).Updates(updates)
-		if result.Error != nil {
-			return result.Error
-		}
-		if result.RowsAffected == 0 {
-			var count int64
-			if err := tx.Model(&entity.ChatSession{}).Where("id = ?", id).Count(&count).Error; err != nil {
-				return err
-			}
-			if count == 0 {
-				return gorm.ErrRecordNotFound
-			}
-		}
-		if targeted {
-			return updateConversationHistory(ctx, tx, conversationMessageTable, id, historyUpdate)
-		}
-		return nil
-	})
+	return nil
 }
 
 // DeleteByID deletes a chat session by ID (hard delete)
@@ -148,12 +128,15 @@ func (dao *ChatSessionDAO) DeleteByID(ctx context.Context, db *gorm.DB, id strin
 		if err := deleteHistory(ctx, tx, []string{conversationMessageTable}, []string{id}); err != nil {
 			return err
 		}
+		if err := DeleteChatTurns(tx, []string{id}); err != nil {
+			return err
+		}
 		return tx.Where("id = ?", id).Delete(&entity.ChatSession{}).Error
 	})
 }
 
 // ListByResourceIDs lists sessions for a chat, optionally restricted to sessionIDs.
-func (dao *ChatSessionDAO) ListByResourceIDs(ctx context.Context, db *gorm.DB, chatID string, sessionIDs []string, sessionID, name, sessionUserID string, terms []OrderTerm, page, pageSize int, options ...ConversationHistoryOptions) ([]*entity.ChatSession, int64, error) {
+func (dao *ChatSessionDAO) ListByResourceIDs(ctx context.Context, db *gorm.DB, chatID string, sessionIDs []string, sessionID, name, sessionUserID string, terms []OrderTerm, page, pageSize int, options ...entity.ConversationHistoryOptions) ([]*entity.ChatSession, int64, error) {
 	if sessionIDs != nil && len(sessionIDs) == 0 {
 		return []*entity.ChatSession{}, 0, nil
 	}
@@ -189,7 +172,7 @@ func (dao *ChatSessionDAO) ListByResourceIDs(ctx context.Context, db *gorm.DB, c
 	if err != nil {
 		return nil, 0, err
 	}
-	historyOptions := ConversationHistoryOptions{}
+	historyOptions := entity.ConversationHistoryOptions{}
 	if len(options) > 0 {
 		historyOptions = options[0]
 	}
@@ -225,7 +208,10 @@ func (dao *ChatSessionDAO) DeleteByDialogIDs(ctx context.Context, db *gorm.DB, d
 		if err := deleteHistory(ctx, tx, []string{conversationMessageTable}, ids); err != nil {
 			return err
 		}
-		result := tx.Unscoped().Where("dialog_id IN ?", dialogIDs).Delete(&entity.ChatSession{})
+		if err := DeleteChatTurns(tx, ids); err != nil {
+			return err
+		}
+		result := tx.Unscoped().Where("id IN ?", ids).Delete(&entity.ChatSession{})
 		rowsAffected = result.RowsAffected
 		return result.Error
 	})
@@ -355,4 +341,23 @@ func (dao *ChatSessionDAO) ListAgentSessions(ctx context.Context, db *gorm.DB, p
 	}
 
 	return total, sessions, nil
+}
+
+func prepareSessionUpdate(updates map[string]interface{}) (map[string]interface{}, error) {
+	if updates == nil {
+		updates = make(map[string]interface{})
+	}
+
+	for key := range updates {
+		switch key {
+		case "message", "Message", "messages", "Messages", "reference", "Reference":
+			return nil, errors.New("does not support")
+		}
+	}
+
+	now := time.Now().Local()
+	updates["update_time"] = now.UnixMilli()
+	updates["update_date"] = now.Truncate(time.Second)
+
+	return updates, nil
 }

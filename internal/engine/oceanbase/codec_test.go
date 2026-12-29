@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 
+	"ragflow/internal/entity"
 	"ragflow/internal/tokenizer"
 )
 
@@ -192,6 +193,23 @@ func TestDecodeChunkLiftsRequestedExtraFieldsOnly(t *testing.T) {
 	}
 	if _, ok := decoded["extra"]; ok {
 		t.Error("extra was returned although the projection did not ask for it")
+	}
+}
+
+func TestChunkImageRefsInOceanBaseExtra(t *testing.T) {
+	refs := []entity.ChunkImageRef{
+		{ImageID: "kb-figure1", TextOffset: 4, Caption: "图一", Page: 2},
+		{ImageID: "kb-figure2", TextOffset: 13},
+	}
+	document := map[string]any{"id": "chunk", "kb_id": "kb"}
+	entity.SetChunkImageRefs(document, refs)
+	encoded, err := normalizeChunk(document, fullChunkSchema())
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded := decodeLogicalRow(encoded, "chunk", &chunkExtraSelection{keepExtra: true})
+	if got := entity.StoredChunkImageRefs(decoded); !reflect.DeepEqual(got, refs) {
+		t.Fatalf("decoded refs = %#v, want %#v", got, refs)
 	}
 }
 

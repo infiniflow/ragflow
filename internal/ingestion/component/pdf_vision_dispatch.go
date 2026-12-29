@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package component
 
 import (
@@ -61,22 +77,18 @@ var (
 	errOCRResponseTerminal = errors.New("OCR response handling failed terminally")
 )
 
-// ocrFailoverCanRetry excludes accepted-task polling timeouts and
-// document-property failures from the flip-and-retry decision. Per-member
-// timeouts (inner contexts: mineruStreamParse, cloudCtx, ParseMinerUV1) are
-// NOT excluded - a hung member must still fail over; caller cancellation on
-// the outer context is handled by InvokeWithGroupFailover's ctx.Err() guard.
+// ocrFailoverCanRetry excludes document errors and tasks that cannot safely
+// be submitted again. A timeout alone can still indicate a hung member.
+// InvokeWithGroupFailover checks cancellation of the outer context.
 func ocrFailoverCanRetry(err error) bool {
 	if err == nil {
 		return false
 	}
-	// A rejected request (payload too large, unsupported parameter, HTTP 4xx
-	// other than the transient 408/429) would fail identically on any member,
-	// so it must not flip one inactive.
 	if modelModule.IsRequestRejected(err) {
 		return false
 	}
-	return !errors.Is(err, errOCRTaskPollTimeout) &&
+	return !errors.Is(err, modelModule.ErrPaddleOCRNoReplay) &&
+		!errors.Is(err, errOCRTaskPollTimeout) &&
 		!errors.Is(err, errMonkeyOCRNoTextualLayouts) &&
 		!errors.Is(err, errOCRResultNoText) &&
 		!errors.Is(err, errOCRResponseTerminal)
@@ -883,6 +895,13 @@ func monkeyOCRv2RequestTimeout(setup schema.ParserSetup, apiConfig *modelModule.
 	return time.Duration(seconds) * time.Second
 }
 
+// isArchiveImageEntry reports whether a ZIP member name looks like an image,
+// including Windows metafiles (EMF/WMF) that mime.TypeByExtension may not map.
+func isArchiveImageEntry(name string) bool {
+	ext := strings.ToLower(path.Ext(name))
+	return strings.HasPrefix(strings.ToLower(mime.TypeByExtension(ext)), "image/") || media.MetafileMIMEForExtension(ext) != ""
+}
+
 func monkeyOCRv2ParseArchive(ctx context.Context, filename string, zipBytes []byte, budget *media.Budget) (parser.ParseResult, error) {
 	reader, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
 	if err != nil {
@@ -902,7 +921,7 @@ func monkeyOCRv2ParseArchive(ctx context.Context, filename string, zipBytes []by
 	var documentMarkdown *zip.File
 	images := make(map[string]*zip.File)
 	for _, file := range reader.File {
-		if strings.HasPrefix(strings.ToLower(mime.TypeByExtension(path.Ext(file.Name))), "image/") {
+		if isArchiveImageEntry(file.Name) {
 			images[path.Base(file.Name)] = file
 		}
 		cleanName := strings.TrimPrefix(path.Clean(file.Name), "./")
@@ -979,7 +998,7 @@ func monkeyOCRv2LayoutResult(ctx context.Context, filename string, fileMeta map[
 			fields["doc_type_kwd"] = "image"
 			if section.image != "" {
 				fields["image"] = section.image
-			} else {
+			} else if section.omitted {
 				fields["media_omitted"] = true
 			}
 		case "table":
@@ -1014,6 +1033,7 @@ func monkeyOCRv2LayoutResult(ctx context.Context, filename string, fileMeta map[
 }
 
 type monkeyOCRv2Section struct {
+	omitted  bool // An explicit image link failed or exceeded the budget.
 	text     string
 	image    string
 	layout   string
@@ -1101,6 +1121,7 @@ func monkeyOCRv2ImageSections(section monkeyOCRv2Section, matches [][]int, image
 		}
 		if image != "" || item.hasCropRegion() {
 			item.layout, item.image = "figure", image
+			item.omitted = image == ""
 		} else if strings.TrimSpace(item.text) != "" {
 			item.layout = "text"
 		} else {
@@ -1133,9 +1154,7 @@ func monkeyOCRv2LayoutPosition(object map[string]any) (int, []any) {
 
 // monkeyOCRv2EmbeddedImage resolves a markdown image reference against the
 // ZIP's images and returns the base64 payload for an ImageItem, charged to the
-// shared embedded-media budget. When the budget omits the payload the alt
-// text is kept without the image link: the chunker crops the region on
-// demand from the source PDF (issue #21214).
+// shared embedded-media budget. An omitted link keeps its alt text and position.
 func monkeyOCRv2EmbeddedImage(target string, images map[string]*zip.File, budget *media.Budget) string {
 	target = strings.Trim(strings.TrimSpace(target), `"'`)
 	if len(target) >= len("data:") && strings.EqualFold(target[:len("data:")], "data:") {
@@ -1308,9 +1327,9 @@ func dispatchMinerUPDF(
 		parseMethod := mineruAPIParseMethod(getStringOr(setup, "mineru_parse_method", ""))
 		// MinerU's language is an OCR engine parameter, not the caption language:
 		// mineru_lang wins, then the family lang, then the engine's own default.
-		// That default used to arrive implicitly through defaultSetups() - which
-		// also fed captions, so a knowledge base that never chose a language got
-		// Chinese captions (issue #20727). Keeping it here confines it to the engine.
+		// Keeping that fallback here rather than in defaultSetups() confines it
+		// to the OCR engine so captions fall back to the knowledge base
+		// language instead.
 		lang := common.FirstNonEmpty(getStringOr(setup, "mineru_lang", ""), getStringOr(setup, "lang", ""))
 		if lang == "" {
 			lang = minerUDefaultLanguage
@@ -1690,9 +1709,15 @@ var resolvePaddleOCRModelForDispatch = defaultResolvePaddleOCRModelForDispatch
 
 func defaultResolvePaddleOCRModelForDispatch(ctx context.Context, db *gorm.DB, tenantID, modelID string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
 	if strings.TrimSpace(modelID) != "" && !strings.Contains(modelID, "@") {
+		if db == nil {
+			return nil, "", "", nil, fmt.Errorf("selected PaddleOCR model requires a database")
+		}
 		resolved, err := resolveModelConfigByRef(ctx, db, tenantID, entity.ModelTypeOCR, modelID)
 		if err != nil {
 			return nil, "", "", nil, err
+		}
+		if resolved.instance.ProviderID != resolved.model.ProviderID {
+			return nil, "", "", nil, fmt.Errorf("PaddleOCR instance does not belong to the model provider")
 		}
 		return resolved.driver, resolved.model.ModelName, resolved.model.ID, resolved.apiConfig, nil
 	}
@@ -1711,9 +1736,7 @@ func dispatchPaddleOCRPdf(
 	setup schema.ParserSetup,
 	modelID string,
 ) (parser.ParseResult, error) {
-	// Group failover: resolution and timeout setup run once per attempt and
-	// their errors are terminal; only the OCRFile invocation failure flips a
-	// gp- reference's current member inactive and replays once.
+	// Resolve each member separately. A rejected PDF must not retire the member.
 	type paddleOCRTarget struct {
 		driver    modelModule.ModelDriver
 		modelName string
@@ -1748,7 +1771,7 @@ func dispatchPaddleOCRPdf(
 			}
 			result = parser.OCRPDFResult(ctx, "PaddleOCR", filename, binary, resp)
 			return nil
-		}, func(t *paddleOCRTarget) string { return t.modelID }, nil)
+		}, func(t *paddleOCRTarget) string { return t.modelID }, ocrFailoverCanRetry)
 	if err != nil {
 		return parser.ParseResult{}, err
 	}
@@ -2547,7 +2570,7 @@ func mineruContentItemToJSONBudget(item map[string]any, images map[string]*zip.F
 	// appending a second model description.
 	if typ == "image" || typ == "chart" {
 		if desc, _ := item["vlm_description"].(string); strings.TrimSpace(desc) != "" {
-			jsonItem[backendDescribedKey] = true
+			jsonItem["vlm_caption"] = mineruFigureCaption(item, typ)
 		}
 	}
 	// Page identity does not depend on geometry: it drives table placement and
@@ -2595,6 +2618,12 @@ func mineruZipOnlyFigureSkipped(item map[string]any, images map[string]*zip.File
 	return imgPath != "" && mineruZipImageFile(images, imgPath) != nil
 }
 
+func mineruFigureCaption(item map[string]any, typ string) string {
+	parts := append([]string(nil), stringSlice(item[typ+"_caption"])...)
+	parts = append(parts, stringSlice(item[typ+"_footnote"])...)
+	return strings.Join(parts, "\n")
+}
+
 // mineruItemText assembles the searchable text MinerU attaches to one
 // content_list item before it is converted into a parser JSON item.
 func mineruItemText(item map[string]any, typ string) string {
@@ -2606,15 +2635,8 @@ func mineruItemText(item map[string]any, typ string) string {
 		}
 		parts = append(parts, stringSlice(item["table_caption"])...)
 		parts = append(parts, stringSlice(item["table_footnote"])...)
-	case "image":
-		parts = append(parts, stringSlice(item["image_caption"])...)
-		parts = append(parts, stringSlice(item["image_footnote"])...)
-		if desc, ok := item["vlm_description"].(string); ok && strings.TrimSpace(desc) != "" {
-			parts = append(parts, desc)
-		}
-	case "chart":
-		parts = append(parts, stringSlice(item["chart_caption"])...)
-		parts = append(parts, stringSlice(item["chart_footnote"])...)
+	case "image", "chart":
+		parts = append(parts, mineruFigureCaption(item, typ))
 		if desc, ok := item["vlm_description"].(string); ok && strings.TrimSpace(desc) != "" {
 			parts = append(parts, desc)
 		}
@@ -2662,7 +2684,7 @@ func mineruItemPositions(item map[string]any, pageSizes map[int][2]float64) [][]
 // mineruBBoxPosition converts a content_list bbox ([x0, top, x1, bottom],
 // 0-1000 normalized) into the 1-based [page, left, right, top, bottom] row in
 // PDF points. The page size is required: emitting the normalized values as-is
-// misaligns jump-to-source highlights (issues #21220, #21488).
+// misaligns jump-to-source highlights.
 func mineruBBoxPosition(pageRaw, bboxRaw any, pageSizes map[int][2]float64) []any {
 	pageIdx, ok := mineruJSONInt(pageRaw)
 	if !ok || pageIdx < 0 {

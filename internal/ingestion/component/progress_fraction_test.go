@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 // Fraction instrumentation tests pin the component-side progress signal:
 // the extractor's phase windows stay monotonic across sequential phases,
 // awaitFutures reports every settled job, and the tokenizer's embedding
@@ -155,7 +171,7 @@ func TestEmbedChunks_ReportsBatchFractions(t *testing.T) {
 		chunkWithID("c4", "delta"),
 	}
 
-	if _, _, err := comp.embedChunks(ctx, "tenant", "kb", "", chunks, newMemCacheStore()); err != nil {
+	if _, _, err := comp.embedChunks(ctx, "tenant", "kb", false, "", chunks, newMemCacheStore()); err != nil {
 		t.Fatalf("embedChunks: %v", err)
 	}
 	if stub.calls.Load() != 2 {
@@ -182,7 +198,7 @@ func TestEmbedChunks_CountsCacheHitsAsDone(t *testing.T) {
 
 	warm := []schema.ChunkDoc{chunkWithID("c1", "alpha"), chunkWithID("c2", "beta")}
 	store := newMemCacheStore()
-	if _, _, err := comp.embedChunks(t.Context(), "tenant", "kb", "", warm, store); err != nil {
+	if _, _, err := comp.embedChunks(t.Context(), "tenant", "kb", false, "", warm, store); err != nil {
 		t.Fatalf("warm embedChunks: %v", err)
 	}
 
@@ -191,7 +207,7 @@ func TestEmbedChunks_CountsCacheHitsAsDone(t *testing.T) {
 	chunks := append(append([]schema.ChunkDoc(nil), warm...),
 		chunkWithID("c3", "gamma"), chunkWithID("c4", "delta"))
 
-	if _, _, err := comp.embedChunks(ctx, "tenant", "kb", "", chunks, store); err != nil {
+	if _, _, err := comp.embedChunks(ctx, "tenant", "kb", false, "", chunks, store); err != nil {
 		t.Fatalf("embedChunks: %v", err)
 	}
 
@@ -220,13 +236,13 @@ func TestEmbedChunks_AllCacheHitsReportsCompletion(t *testing.T) {
 
 	store := newMemCacheStore()
 	chunks := []schema.ChunkDoc{chunkWithID("c1", "alpha"), chunkWithID("c2", "beta")}
-	if _, _, err := comp.embedChunks(t.Context(), "tenant", "kb", "", chunks, store); err != nil {
+	if _, _, err := comp.embedChunks(t.Context(), "tenant", "kb", false, "", chunks, store); err != nil {
 		t.Fatalf("warm embedChunks: %v", err)
 	}
 
 	rec := &fractionRecorder{}
 	ctx := rec.context(t, "Tokenizer:abc")
-	if _, _, err := comp.embedChunks(ctx, "tenant", "kb", "", chunks, store); err != nil {
+	if _, _, err := comp.embedChunks(ctx, "tenant", "kb", false, "", chunks, store); err != nil {
 		t.Fatalf("embedChunks: %v", err)
 	}
 
