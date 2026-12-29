@@ -480,10 +480,16 @@ func TestFilterDocIDsByMetaPushdownSurfacesTheEngineContract(t *testing.T) {
 	if hitEng.gotLogic != "or" {
 		t.Errorf("engine logic = %q, want or", hitEng.gotLogic)
 	}
+}
 
-	// The engines only know the lower-case spelling.
-	if _, ok := hitSvc.FilterDocIDsByMetaPushdown(context.Background(), []string{"kb1"}, filters, "AND"); !ok || hitEng.gotLogic != "and" {
-		t.Errorf("engine logic = %q ok=%v, want and", hitEng.gotLogic, ok)
+// TestFilterDocIDsByMetaPushdownNormalizesLogic: the engines only know the lower-case
+// spelling and answer "not viable" to any other one.
+func TestFilterDocIDsByMetaPushdownNormalizesLogic(t *testing.T) {
+	eng := &pushdownDocEngine{ids: []string{"d1"}}
+	conditions := []map[string]any{{"key": "author", "op": "is", "value": "Luo"}}
+	_, ok := NewMetadataServiceForTest(nil, eng).FilterDocIDsByMetaPushdown(t.Context(), []string{"kb1"}, conditions, "AND")
+	if !ok || eng.gotLogic != "and" {
+		t.Errorf("engine logic = %q ok=%v, want and", eng.gotLogic, ok)
 	}
 }
 
