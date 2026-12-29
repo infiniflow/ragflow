@@ -31,7 +31,7 @@ import (
 	"time"
 
 	"ragflow/internal/agentic_rag"
-	"ragflow/internal/common"
+	"ragflow/internal/service/octen"
 	"ragflow/internal/service/youcom"
 )
 
@@ -68,7 +68,6 @@ const (
 	firecrawlWebSearchEndpoint  = "https://api.firecrawl.dev/v2/search"
 	keirolabsWebSearchEndpoint  = "https://api.keirolabs.cloud/api/v2/search/lite"
 	linkupWebSearchEndpoint     = "https://api.linkup.so/v1/search"
-	octenWebSearchEndpoint      = "https://api.octen.ai/search"
 	olostepWebSearchEndpoint    = "https://api.olostep.com/v1/searches"
 	parallelWebSearchEndpoint   = "https://api.parallel.ai/v1/search"
 	perplexityWebSearchEndpoint = "https://api.perplexity.ai/search"
@@ -82,9 +81,6 @@ const (
 	// keeps the web block in a prompt the size of one corpus chunk set — the
 	// point is to give the model something to cite, not to mirror a full SERP.
 	webSearchResultCount = 6
-	// octenWebSearchMaxQueryRunes is the Octen /search limit on query length,
-	// counted in characters; a longer query is rejected with HTTP 400.
-	octenWebSearchMaxQueryRunes = 500
 	// exaWebSearchMaxCharacters caps the page text Exa returns per hit: Exa
 	// bills for extracted content and an uncapped page would swamp the prompt.
 	exaWebSearchMaxCharacters = 2000
@@ -186,7 +182,7 @@ var webSearchProviders = map[string]webSearchProviderSpec{
 	},
 	webSearchProviderOcten: {
 		client:   &octenWebSearchHTTPClient,
-		endpoint: octenWebSearchEndpoint,
+		endpoint: octen.SearchEndpoint,
 		retrieve: retrieveOctenWebSearch,
 	},
 	webSearchProviderOlostep: {
@@ -964,10 +960,16 @@ func retrieveLinkupWebSearch(
 
 // --- Octen ------------------------------------------------------------------
 
-type octenWebSearchResult struct {
-	Title     string `json:"title"`
-	URL       string `json:"url"`
-	Highlight string `json:"highlight"`
+// octenFetcher adapts the shared request helper to the octen leaf package and
+// keeps the key, URL and query out of the errors callers log.
+func octenFetcher(client *http.Client) octen.Fetcher {
+	return func(ctx context.Context, endpoint string, headers map[string]string, body []byte) ([]byte, error) {
+		responseBody, err := webSearchRequest(ctx, client, http.MethodPost, endpoint, headers, bytes.NewReader(body))
+		if err != nil {
+			return nil, redactWebSearchError("octen", err)
+		}
+		return responseBody, nil
+	}
 }
 
 func retrieveOctenWebSearch(
@@ -977,60 +979,19 @@ func retrieveOctenWebSearch(
 	apiKey string,
 	query string,
 ) (map[string]interface{}, error) {
-	// Highlights are on by default; the request sets them explicitly so the
-	// quoted text does not depend on a server-side default.
-	parameters := map[string]interface{}{
-		"query":     common.TruncateRunes(query, octenWebSearchMaxQueryRunes),
-		"count":     webSearchResultCount,
-		"highlight": map[string]bool{"enable": true},
-	}
-	requestBody, err := json.Marshal(parameters)
-	if err != nil {
-		return nil, fmt.Errorf("octen: marshal request: %w", err)
-	}
-
-	responseBody, err := webSearchRequest(ctx, client, http.MethodPost, endpoint, map[string]string{
-		"Accept":        "application/json",
-		"Authorization": "Bearer " + apiKey,
-		"Content-Type":  "application/json",
-		"User-Agent":    "ragflow-web-search",
-	}, bytes.NewReader(requestBody))
-	if err != nil {
-		return nil, redactWebSearchError("octen", err)
-	}
-	results, err := decodeOctenWebSearchResults(responseBody)
+	results, err := octen.Search(ctx, octenFetcher(client), octen.Request{
+		Endpoint: endpoint,
+		APIKey:   apiKey,
+		Query:    query,
+		Count:    webSearchResultCount,
+	})
 	if err != nil {
 		return nil, err
 	}
 
-	return buildWebSearchPayload("octen", results, func(result octenWebSearchResult) webSearchHit {
-		return webSearchHit{
-			Title:   result.Title,
-			URL:     result.URL,
-			Content: result.Highlight,
-		}
+	return buildWebSearchPayload("octen", results, func(result octen.Result) webSearchHit {
+		return webSearchHit{Title: result.Title, URL: result.URL, Content: result.Highlight}
 	}), nil
-}
-
-// decodeOctenWebSearchResults reads data.results. Octen reports a failure as a
-// non-zero code, and only that code reaches the error, never the message text.
-func decodeOctenWebSearchResults(responseBody []byte) ([]octenWebSearchResult, error) {
-	var response struct {
-		Code *int            `json:"code"`
-		Data json.RawMessage `json:"data"`
-	}
-	errEnvelope := errors.New("octen: response must be an object with an integer code and a data object")
-	if err := json.Unmarshal(responseBody, &response); err != nil || response.Code == nil {
-		return nil, errEnvelope
-	}
-	if *response.Code != 0 {
-		return nil, fmt.Errorf("octen: search failed (code %d)", *response.Code)
-	}
-	var data map[string]json.RawMessage
-	if err := json.Unmarshal(response.Data, &data); err != nil || data == nil {
-		return nil, errEnvelope
-	}
-	return decodeWebSearchResultsField[octenWebSearchResult](data, "octen", "results")
 }
 
 // --- Olostep ----------------------------------------------------------------

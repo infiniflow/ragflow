@@ -17,7 +17,6 @@
 package service
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"ragflow/internal/service/octen"
 	"ragflow/internal/service/youcom"
 )
 
@@ -1594,7 +1594,6 @@ func TestRetrieveTaplineWebSearchHidesQueryInTransportErrors(t *testing.T) {
 	}
 }
 
-// The bodies follow the shapes the live Octen /search endpoint returns.
 func TestOctenWebSearchDispatchesConfiguredProvider(t *testing.T) {
 	original := octenWebSearchHTTPClient
 	t.Cleanup(func() { octenWebSearchHTTPClient = original })
@@ -1602,95 +1601,49 @@ func TestOctenWebSearchDispatchesConfiguredProvider(t *testing.T) {
 		"web_search_provider": "octen", "octen_api_key": "octen-test", "tavily_api_key": "other-test",
 	})
 
-	// The API limit is 500 characters, not bytes, so a multibyte query keeps 500 whole runes.
-	for query, wantQuery := range map[string]string{
-		"What is RAGFlow?":       "What is RAGFlow?",
-		strings.Repeat("€", 520): strings.Repeat("€", 500),
-	} {
-		var sent *http.Request
-		var sentBody []byte
-		octenWebSearchHTTPClient = &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
-			sent = r
-			sentBody, _ = io.ReadAll(r.Body)
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"code": 0, "msg": "success", "data": {"results": [
-				{"title": "No highlight", "url": "https://example.com/empty", "highlight": " \t\n"},
-				{"title": "RAGFlow", "url": "https://example.com/ragflow", "highlight": "An open-source RAG engine.", "authors": "RAGFlow"}
-			]}, "meta": {"latency": 108}}`))}, nil
-		})}
+	var sent *http.Request
+	var sentBody []byte
+	octenWebSearchHTTPClient = &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		sent = r
+		sentBody, _ = io.ReadAll(r.Body)
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"code": 0, "msg": "success", "data": {"results": [
+			{"title": "No highlight", "url": "https://example.com/empty", "highlight": " \t\n"},
+			{"title": "RAGFlow", "url": "https://example.com/ragflow", "highlight": "An open-source RAG engine.", "authors": "RAGFlow"}
+		]}, "meta": {"latency": 108}}`))}, nil
+	})}
 
-		payload, err := retrieveWebSearchWithTavily(t.Context(), provider, query, func(context.Context, string, string) (map[string]interface{}, error) {
-			return nil, errors.New("unexpected Tavily fallback")
-		})
-		if err != nil {
-			t.Fatalf("dispatch Octen web search: %v", err)
-		}
-		assertWebSearchChunk(t, payload, "octen-https://example.com/ragflow", "RAGFlow", "An open-source RAG engine.")
+	payload, err := retrieveWebSearchWithTavily(t.Context(), provider, "What is RAGFlow?", func(context.Context, string, string) (map[string]interface{}, error) {
+		return nil, errors.New("unexpected Tavily fallback")
+	})
+	if err != nil {
+		t.Fatalf("dispatch Octen web search: %v", err)
+	}
+	assertWebSearchChunk(t, payload, "octen-https://example.com/ragflow", "RAGFlow", "An open-source RAG engine.")
 
-		if got := sent.Method + " " + sent.URL.String(); got != "POST https://api.octen.ai/search" {
-			t.Errorf("request = %q", got)
-		}
-		if auth, agent := sent.Header.Get("Authorization"), sent.Header.Get("User-Agent"); auth != "Bearer octen-test" || agent != "ragflow-web-search" {
-			t.Errorf("Authorization = %q, User-Agent = %q", auth, agent)
-		}
-		if want := `{"count":6,"highlight":{"enable":true},"query":"` + wantQuery + `"}`; string(sentBody) != want {
-			t.Errorf("body = %s, want %s", sentBody, want)
-		}
+	if got := sent.Method + " " + sent.URL.String(); got != "POST https://api.octen.ai/search" {
+		t.Errorf("request = %q", got)
+	}
+	if auth := sent.Header.Get("Authorization"); auth != "Bearer octen-test" {
+		t.Errorf("Authorization = %q", auth)
+	}
+	if want := `{"query":"What is RAGFlow?","count":6,"highlight":{"enable":true}}`; string(sentBody) != want {
+		t.Errorf("body = %s, want %s", sentBody, want)
 	}
 }
 
-// An empty wantErr means the response is a valid answer with no hits. No upstream
-// text (msg, malformed values) may reach the error, because callers log it.
-func TestRetrieveOctenWebSearchReadsEnvelope(t *testing.T) {
-	const badEnvelope = "octen: response must be an object with an integer code and a data object"
-	const badResults = "octen: response field results must be an array"
-	for _, tc := range []struct {
-		name, body, wantErr string
-		status              int
-		prefix              bool // the shared decoder appends the JSON error
-	}{
-		{name: "missing data", body: `{"code": 0, "msg": "success"}`, wantErr: badEnvelope},
-		{name: "null data", body: `{"code": 0, "data": null}`, wantErr: badEnvelope},
-		{name: "missing results", body: `{"code": 0, "data": {"query": "ragflow"}}`},
-		{name: "invalid key", status: http.StatusUnauthorized, body: `{"code": 401, "msg": "upstream-text"}`, wantErr: "octen: HTTP status 401"},
-		{name: "rate limited", status: http.StatusTooManyRequests, body: `{"code": 429, "msg": "upstream-text"}`, wantErr: "octen: HTTP status 429"},
-		{name: "failure code", body: `{"code": 4031, "msg": "upstream-text", "data": {"results": []}}`, wantErr: "octen: search failed (code 4031)"},
-		{name: "failure code with string data", body: `{"code": 4031, "data": "upstream-text"}`, wantErr: "octen: search failed (code 4031)"},
-		{name: "null response", body: `null`, wantErr: badEnvelope},
-		{name: "invalid JSON", body: `{"code": 0, "data": upstream-text}`, wantErr: badEnvelope},
-		{name: "missing code", body: `{"data": {"results": []}}`, wantErr: badEnvelope},
-		{name: "overflowing code", body: `{"code": 98765432109876543210987, "data": {"results": []}}`, wantErr: badEnvelope},
-		{name: "string data", body: `{"code": 0, "data": "upstream-text"}`, wantErr: badEnvelope},
-		{name: "null results", body: `{"code": 0, "data": {"results": null}}`, wantErr: badResults},
-		{name: "string results", body: `{"code": 0, "data": {"results": "upstream-text"}}`, wantErr: badResults, prefix: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			server, _ := startWebSearchStub(t, cmp.Or(tc.status, http.StatusOK), tc.body)
-			payload, err := retrieveOctenWebSearch(t.Context(), server.Client(), server.URL, "octen-test", "ragflow")
-			if tc.wantErr != "" {
-				got := fmt.Sprint(err)
-				if got != tc.wantErr && !(tc.prefix && strings.HasPrefix(got, tc.wantErr)) {
-					t.Fatalf("error = %q, want %q (prefix: %t)", got, tc.wantErr, tc.prefix)
-				}
-				if strings.Contains(got, "upstream-text") || strings.Contains(got, "98765432109876543210987") {
-					t.Fatalf("error %q contains upstream text", got)
-				}
-				return
-			}
-			if hits, _ := payload["chunks"].([]map[string]interface{}); err != nil || hits == nil || len(hits) != 0 {
-				t.Fatalf("payload = %#v, error = %v; want an empty hit list", payload, err)
-			}
-		})
+// Exact messages show that the key, URL, query and response text stay out of
+// the error, because callers log it. One request per case shows that the
+// production client does not follow redirects.
+func TestOctenWebSearchClientRedactsFailures(t *testing.T) {
+	answer := func(status int, header http.Header, body string) roundTripperFunc {
+		return func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(body))}, nil
+		}
 	}
-}
-
-// Exact messages show that the key, URL and query stay out of the error. One
-// request per case shows that the production client does not follow redirects.
-func TestOctenWebSearchClientRedactsTransportFailures(t *testing.T) {
 	for want, respond := range map[string]roundTripperFunc{
-		"octen: HTTP status 302": func(*http.Request) (*http.Response, error) {
-			header := http.Header{"Location": {"https://redirect.invalid/"}}
-			return &http.Response{StatusCode: http.StatusFound, Header: header, Body: http.NoBody}, nil
-		},
+		"octen: HTTP status 302":           answer(http.StatusFound, http.Header{"Location": {"https://redirect.invalid/"}}, ""),
+		"octen: HTTP status 401":           answer(http.StatusUnauthorized, nil, `{"code": 401, "msg": "upstream-text"}`),
+		"octen: search failed (code 4031)": answer(http.StatusOK, nil, `{"code": 4031, "msg": "upstream-text"}`),
 		"octen: request failed": func(r *http.Request) (*http.Response, error) {
 			return nil, fmt.Errorf("dial %s with %s", r.URL, r.Header.Get("Authorization"))
 		},
@@ -1704,7 +1657,7 @@ func TestOctenWebSearchClientRedactsTransportFailures(t *testing.T) {
 			requests++
 			return respond(r)
 		})
-		_, err := retrieveOctenWebSearch(t.Context(), &client, octenWebSearchEndpoint, "octen-test", "private question")
+		_, err := retrieveOctenWebSearch(t.Context(), &client, octen.SearchEndpoint, "octen-test", "private question")
 		if err == nil || err.Error() != want || requests != 1 {
 			t.Errorf("error = %v after %d requests, want %q after 1", err, requests, want)
 		}

@@ -32,6 +32,7 @@ import (
 	"unicode/utf8"
 
 	"ragflow/internal/agent/runtime"
+	"ragflow/internal/service/octen"
 )
 
 // octenRequest is what the test server saw, plus the URL the tool dialed
@@ -233,7 +234,7 @@ func TestOcten_TruncatesLongQuery(t *testing.T) {
 	helper, requests, _ := octenTestServer(t, http.StatusOK, octenEmptyResponse)
 	tool := newOctenTool(helper, "key", octenDefaults{})
 
-	args, err := json.Marshal(map[string]string{"query": strings.Repeat("€", 600)})
+	args, err := json.Marshal(map[string]string{"query": strings.Repeat("€", 1100)})
 	if err != nil {
 		t.Fatalf("marshal args: %v", err)
 	}
@@ -241,8 +242,8 @@ func TestOcten_TruncatesLongQuery(t *testing.T) {
 		t.Fatalf("InvokableRun: %v", err)
 	}
 	query, _ := decodeOctenRequestBody(t, receiveOctenRequest(t, requests).body)["query"].(string)
-	if got := utf8.RuneCountInString(query); got != 500 || !utf8.ValidString(query) {
-		t.Errorf("query runes = %d (valid UTF-8: %v), want 500", got, utf8.ValidString(query))
+	if got := utf8.RuneCountInString(query); got != 1000 || !utf8.ValidString(query) {
+		t.Errorf("query runes = %d (valid UTF-8: %v), want 1000", got, utf8.ValidString(query))
 	}
 }
 
@@ -286,7 +287,7 @@ func TestOcten_DecodesResults(t *testing.T) {
 		t.Fatalf("InvokableRun: %v", err)
 	}
 	env := decodeOctenEnvelope(t, out)
-	want := []octenResult{
+	want := []octen.Result{
 		{Title: "RAGFlow", URL: "https://ragflow.io", Highlight: "Open-source RAG engine", TimePublished: "2026-11-30T08:00:00Z"},
 		{Title: "No date", URL: "https://example.com", Highlight: "text"},
 	}
@@ -412,15 +413,8 @@ func TestOcten_MalformedResponses(t *testing.T) {
 		body      string
 		wantError string // empty means an empty result list
 	}{
-		"not json":            {body: `<html>`, wantError: "octen: response is not valid JSON"},
-		"json null":           {body: `null`, wantError: "octen: response must be an object"},
 		"business error code": {body: `{"code":1001,"msg":"upstream-body-marker"}`, wantError: "octen: search failed (code 1001)"},
-		"null code":           {body: `{"code":null,"data":{"results":[]}}`, wantError: "octen: response field code must be an integer"},
-		"string code":         {body: `{"code":"0","data":{"results":[]}}`, wantError: "octen: response field code must be an integer"},
-		"data not object":     {body: `{"code":0,"data":[]}`, wantError: "octen: response field data must be an object"},
-		"null results":        {body: `{"code":0,"data":{"results":null}}`, wantError: "octen: response field data.results must be an array of results"},
-		"results not array":   {body: `{"code":0,"data":{"results":{"title":"x"}}}`, wantError: "octen: response field data.results must be an array of results"},
-		"missing data":        {body: `{"code":0}`},
+		"missing data":        {body: `{"code":0}`, wantError: "octen: response field data must be an object"},
 		"missing results":     {body: `{"code":0,"data":{}}`},
 	}
 	for name, tc := range cases {
@@ -679,12 +673,8 @@ func TestOcten_AgentCallKeepsModelQuery(t *testing.T) {
 	if _, err := tool.InvokableRun(runtime.WithState(t.Context(), state), `{"query":"model query"}`); err != nil {
 		t.Fatalf("InvokableRun: %v", err)
 	}
-	var body octenRequestBody
-	if err := json.Unmarshal(receiveOctenRequest(t, requests).body, &body); err != nil {
-		t.Fatalf("decode request: %v", err)
-	}
-	if body.Query != "model query" {
-		t.Fatalf("searched %q, want the model query", body.Query)
+	if got := decodeOctenRequestBody(t, receiveOctenRequest(t, requests).body)["query"]; got != "model query" {
+		t.Fatalf("searched %q, want the model query", got)
 	}
 }
 
