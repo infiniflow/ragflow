@@ -286,8 +286,11 @@ func (dao *DocumentDAO) ListByKBIDWithOptions(ctx context.Context, db *gorm.DB, 
 		orderBy += " ASC"
 	}
 
+	// A document can have multiple file links. Order tied rows before paging.
 	err := listQuery.
 		Order(orderBy).
+		Order(clause.OrderByColumn{Column: clause.Column{Table: "document", Name: "id"}, Desc: opts.Desc}).
+		Order(clause.OrderByColumn{Column: clause.Column{Table: "file2document", Name: "id"}, Desc: opts.Desc}).
 		Offset(opts.Offset).
 		Limit(opts.Limit).
 		Scan(&documents).Error
