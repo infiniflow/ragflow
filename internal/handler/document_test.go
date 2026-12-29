@@ -1940,6 +1940,17 @@ func TestListDocumentsHandlerAppliesMetadataCondition(t *testing.T) {
 		})
 	}
 
+	rejected := func(condition, message string) func(*testing.T) {
+		return func(t *testing.T) {
+			fake := &fakeDocumentService{conditionErr: errors.New("unusable condition")}
+			c, w := setupHandlerAccessContext(http.MethodGet, "/api/v1/datasets/ds-1/documents?metadata_condition="+url.QueryEscape(condition), "")
+			c.Params = gin.Params{{Key: "dataset_id", Value: "ds-1"}}
+			(&DocumentHandler{documentService: fake}).ListDocuments(c)
+			if body := w.Body.String(); fake.listOpts.KbID != "" || !strings.Contains(body, `"code":102`) || !strings.Contains(body, message) {
+				t.Fatalf("listed %#v, response = %s, want code 102, %q and no listing", fake.listOpts, body, message)
+			}
+		}
+	}
 	for name, condition := range map[string]string{
 		"valid condition":              barByAlice,
 		"conditions as an object":      `{"conditions":{"name":"author","comparison_operator":"is","value":"alice"}}`,
@@ -1949,15 +1960,14 @@ func TestListDocumentsHandlerAppliesMetadataCondition(t *testing.T) {
 		"misspelt conditions":          `{"condition":[{"name":"author","comparison_operator":"is","value":"alice"}]}`,
 		"only logic":                   `{"logic":"and"}`,
 	} {
-		t.Run("rejected by the service/"+name, func(t *testing.T) {
-			fake := &fakeDocumentService{conditionErr: errors.New("unusable condition")}
-			c, w := setupHandlerAccessContext(http.MethodGet, "/api/v1/datasets/ds-1/documents?metadata_condition="+url.QueryEscape(condition), "")
-			c.Params = gin.Params{{Key: "dataset_id", Value: "ds-1"}}
-			(&DocumentHandler{documentService: fake}).ListDocuments(c)
-			if body := w.Body.String(); fake.listOpts.KbID != "" || !strings.Contains(body, `"code":102`) || !strings.Contains(body, "unusable condition") {
-				t.Fatalf("listed %#v, response = %s, want code 102 and no listing", fake.listOpts, body)
-			}
-		})
+		t.Run("rejected by the service/"+name, rejected(condition, "unusable condition"))
+	}
+	for condition, message := range map[string]string{
+		`{"conditions":`: "metadata_condition must be valid JSON",
+		`[]`:             "metadata_condition must be an object.",
+		`null`:           "metadata_condition must be an object.",
+	} {
+		t.Run("rejected by the handler/"+condition, rejected(condition, message))
 	}
 }
 
