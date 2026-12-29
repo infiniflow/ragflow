@@ -17,9 +17,12 @@
 package wiki
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"ragflow/internal/ingestion/component/knowledge_compiler/common"
 )
 
 func TestParseOutline_Basic(t *testing.T) {
@@ -211,6 +214,188 @@ func TestBuildWikiPageProducts_MultiPage(t *testing.T) {
 	}
 	if ids, _ := page.Meta["source_doc_ids"].([]string); len(ids) != 1 || ids[0] != "d1" {
 		t.Fatalf("page source_doc_ids = %#v, want d1", page.Meta["source_doc_ids"])
+	}
+}
+
+func dropWikiPageProduct(products []common.Product, slug string) []common.Product {
+	surviving := make([]common.Product, 0, len(products))
+	for _, product := range products {
+		if kind, _ := product.Meta["kind"].(string); kind == "page" && product.Meta["slug"] == slug {
+			continue
+		}
+		surviving = append(surviving, product)
+	}
+	return surviving
+}
+
+func TestRemoveLinksToDroppedWikiPages(t *testing.T) {
+	pages := []wikiPageResult{
+		{
+			Slug:     "concept/身份证",
+			Title:    "身份证",
+			PageType: "concept",
+			Content: "# 身份证\n\n办理需实名[手机号](artifact/kb/concept/手机号)，" +
+				"也见[手机号](artifact/kb/entity/手机号)。\n\n## 材料\n\n联系[手机号](artifact/kb/concept/手机号)。\n",
+			Outlinks:       []string{"concept/手机号", "entity/手机号"},
+			RelatedKBPages: []string{"concept/手机号", "entity/手机号"},
+		},
+		{Slug: "entity/手机号", Title: "手机号", PageType: "entity", Content: "# 手机号\n\n号码。"},
+		{Slug: "concept/手机号", Title: "手机号", PageType: "concept", Content: "# 手机号\n\n概念。"},
+	}
+	products := buildWikiPageProducts("tenant", "doc-1", pages)
+	surviving := dropWikiPageProduct(products, "concept/手机号")
+
+	dropped := droppedWikiPageSlugs(surviving, pages)
+	if _, ok := dropped["concept/手机号"]; !ok || len(dropped) != 1 {
+		t.Fatalf("dropped slugs = %#v, want only concept/手机号", dropped)
+	}
+	cleaned := removeLinksToDroppedWikiPages(surviving, dropped, "kb")
+	var idCardPage, idCardSection *common.Product
+	for i := range cleaned {
+		product := &cleaned[i]
+		kind, _ := product.Meta["kind"].(string)
+		if kind == "page" && product.Meta["slug"] == "concept/身份证" {
+			idCardPage = product
+		}
+		if kind == "section" && product.Meta["page_slug"] == "concept/身份证" {
+			idCardSection = product
+		}
+	}
+	if idCardPage == nil || idCardSection == nil {
+		t.Fatalf("missing surviving page/section products: page=%v section=%v", idCardPage, idCardSection)
+	}
+	if strings.Contains(idCardPage.Content, "artifact/kb/concept/手机号") {
+		t.Fatalf("dead concept link survived in page content: %q", idCardPage.Content)
+	}
+	if !strings.Contains(idCardPage.Content, "办理需实名手机号") || !strings.Contains(idCardPage.Content, "(artifact/kb/entity/手机号)") {
+		t.Fatalf("page content should keep the label and the surviving entity link: %q", idCardPage.Content)
+	}
+	if strings.Contains(idCardSection.Content, "artifact/kb/concept/手机号") {
+		t.Fatalf("dead concept link survived in section content: %q", idCardSection.Content)
+	}
+	for _, field := range []string{"outlinks", "related_kb_pages"} {
+		got, _ := idCardPage.Meta[field].([]string)
+		if len(got) != 1 || got[0] != "entity/手机号" {
+			t.Fatalf("page meta[%s] = %#v, want only entity/手机号", field, got)
+		}
+	}
+}
+
+func TestRemoveLinksKeepsLinkToSurvivingPageWithSameSlug(t *testing.T) {
+	pages := []wikiPageResult{
+		{
+			Slug:     "entity/身份证",
+			Title:    "身份证",
+			PageType: "entity",
+			Content:  "See [手机号](artifact/kb/entity/手机号) and [手机号](artifact/kb/concept/手机号).",
+			Outlinks: []string{"entity/手机号", "concept/手机号"},
+		},
+		{Slug: "entity/手机号", Title: "手机号", PageType: "entity", Content: "# 手机号"},
+		{Slug: "concept/手机号", Title: "手机号", PageType: "concept", Content: "# 手机号"},
+	}
+	products := buildWikiPageProducts("tenant", "doc-1", pages)
+	surviving := dropWikiPageProduct(products, "concept/手机号")
+	dropped := droppedWikiPageSlugs(surviving, pages)
+	if len(dropped) != 1 {
+		t.Fatalf("dropped slugs = %#v, want one dropped page so cleanup runs", dropped)
+	}
+	cleaned := removeLinksToDroppedWikiPages(surviving, dropped, "kb")
+	for _, product := range cleaned {
+		if kind, _ := product.Meta["kind"].(string); kind == "page" && product.Meta["slug"] == "entity/身份证" {
+			if !strings.Contains(product.Content, "(artifact/kb/entity/手机号)") {
+				t.Fatalf("link to a surviving page must not be stripped: %q", product.Content)
+			}
+			if strings.Contains(product.Content, "artifact/kb/concept/手机号") {
+				t.Fatalf("dropped page link must be stripped: %q", product.Content)
+			}
+		}
+	}
+}
+
+func TestRemoveLinksKeepsHistoricallyIndexedPage(t *testing.T) {
+	pages := []wikiPageResult{
+		{
+			Slug:     "concept/身份证",
+			Title:    "身份证",
+			PageType: "concept",
+			Content:  "见[手机号](artifact/kb/concept/手机号)。",
+			Outlinks: []string{"concept/手机号"},
+		},
+		{Slug: "concept/手机号", Title: "手机号", PageType: "concept", Content: "# 手机号\n\n概念。"},
+	}
+	products := buildWikiPageProducts("tenant", "doc-1", pages)
+	surviving := dropWikiPageProduct(products, "concept/手机号")
+	dropped := droppedWikiPageSlugs(surviving, pages)
+	if len(dropped) != 1 {
+		t.Fatalf("dropped slugs before historical lookup = %#v, want one", dropped)
+	}
+	deps := common.Deps{WikiPages: wikiStoreStub{slugHit: &common.WikiPageCandidate{Slug: "concept/手机号", Title: "手机号"}}}
+	dropped = filterHistoricallyIndexedWikiPageSlugs(context.Background(), deps, "tenant", "kb", dropped)
+	if len(dropped) != 0 {
+		t.Fatalf("historically indexed slug must not be treated as dropped: %#v", dropped)
+	}
+	cleaned := removeLinksToDroppedWikiPages(surviving, dropped, "kb")
+	for _, product := range cleaned {
+		if kind, _ := product.Meta["kind"].(string); kind == "page" && product.Meta["slug"] == "concept/身份证" {
+			if !strings.Contains(product.Content, "(artifact/kb/concept/手机号)") {
+				t.Fatalf("link to historically indexed page must not be stripped: %q", product.Content)
+			}
+			if links, _ := product.Meta["outlinks"].([]string); len(links) != 1 || links[0] != "concept/手机号" {
+				t.Fatalf("outlinks to historically indexed page = %#v, want unchanged", links)
+			}
+		}
+	}
+}
+
+func TestUnlinkDeadWikiMarkdownLinksIgnoresUnrelatedTargets(t *testing.T) {
+	dropped := map[string]struct{}{"concept/手机号": {}, "concept/beta": {}}
+	cases := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{
+			name:    "external link untouched",
+			content: "[官网](https://example.com/a)",
+			want:    "[官网](https://example.com/a)",
+		},
+		{
+			name:    "other dataset untouched",
+			content: "[手机号](artifact/other-kb/concept/手机号)",
+			want:    "[手机号](artifact/other-kb/concept/手机号)",
+		},
+		{
+			name:    "plain kb path form unlinked",
+			content: "[手机号](kb/concept/手机号)",
+			want:    "手机号",
+		},
+		{
+			name:    "percent-encoded artifact target unlinked",
+			content: "[手机号](artifact/kb/concept/手机%E5%8F%B7)",
+			want:    "手机号",
+		},
+		{
+			name:    "flat label target unlinked",
+			content: "See [Beta](artifact/kb/concept/beta).",
+			want:    "See Beta.",
+		},
+		{
+			name:    "bracketed label target unlinked",
+			content: "See [Beta [v1]](artifact/kb/concept/beta).",
+			want:    "See Beta [v1].",
+		},
+		{
+			name:    "empty content",
+			content: "  ",
+			want:    "  ",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := unlinkDeadWikiMarkdownLinks(tc.content, "kb", dropped); got != tc.want {
+				t.Fatalf("unlinkDeadWikiMarkdownLinks(%q) = %q, want %q", tc.content, got, tc.want)
+			}
+		})
 	}
 }
 
