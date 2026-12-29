@@ -732,7 +732,7 @@ func scheduleConnectorTask(ctx context.Context, tx *gorm.DB, connector *entity.C
 			// Widen it instead of reporting the full scan as scheduled.
 			result := tx.WithContext(ctx).Model(&entity.SyncLogs{}).
 				Where("id = ? AND status = ?", scheduled.ID, string(entity.TaskStatusSchedule)).
-				Updates(map[string]any{"from_beginning": "1", "poll_range_start": nil})
+				Updates(map[string]any{"from_beginning": "1", "poll_range_start": nil, "create_time": time.Now().UnixMilli()})
 			if result.Error != nil {
 				return "", false, false, result.Error
 			}
