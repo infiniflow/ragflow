@@ -76,3 +76,14 @@ func envelopeSlice(envelope map[string]any, key string) []any {
 		return []any{}
 	}
 }
+
+// componentErrorOutputs maps a tool envelope's _ERROR field to Canvas outputs,
+// so API failures stay visible as formalized_content instead of failing the
+// node. ok is false when the envelope carries no error.
+func componentErrorOutputs(envelope map[string]any) (map[string]any, bool) {
+	msg, ok := envelope["_ERROR"].(string)
+	if !ok || msg == "" {
+		return nil, false
+	}
+	return map[string]any{"formalized_content": msg, "json": map[string]any{"_ERROR": msg}}, true
+}

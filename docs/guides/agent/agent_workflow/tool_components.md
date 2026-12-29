@@ -1104,8 +1104,8 @@ More Famulor integrations: [github.com/Famulor-SI](https://github.com/Famulor-SI
 | Field | Type | Required | Default Value | Description |
 | --- | --- | --- | --- | --- |
 | api_key | string | Yes | Empty | Famulor API key. It is cleared when the workflow is exported. |
-| operation | string | No | `list_operations` | Default operation. A model call can choose another operation. |
-| id | string | No | Empty | Resource id for `get_*` operations, or the campaign id for the campaign lead operations. |
+| operation | string | No | `list_operations` | Default operation. A model call can choose another operation. The standalone component offers every operation except `create_lead`, `add_campaign_leads`, and `update_campaign_lead`, whose payload only an Agent's model supplies. |
+| id | string | No | Empty | Prefills the argument when a call leaves it blank. Resource id for `get_*` operations, or the campaign id for the campaign lead operations. |
 | lead_id | string | No | Empty | Campaign lead id for `get_campaign_lead` and `update_campaign_lead`. |
 | assistant_id | string | No | Empty | Assistant id, required for `create_call`. |
 | to_number | string | No | Empty | Destination number in E.164 format for `create_call`. |

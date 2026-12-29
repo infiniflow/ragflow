@@ -544,6 +544,13 @@ export enum FamulorOperation {
   CreateCall = 'create_call',
 }
 
+// Lead writes need payload fields only the Agent's model supplies.
+export const FamulorAgentOnlyOperations: FamulorOperation[] = [
+  FamulorOperation.CreateLead,
+  FamulorOperation.AddCampaignLeads,
+  FamulorOperation.UpdateCampaignLead,
+];
+
 export const initialFamulorValues = {
   query: AgentGlobals.SysQuery,
   api_key: '',

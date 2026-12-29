@@ -17,13 +17,16 @@
 package tool
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type famulorRecorded struct {
@@ -357,6 +360,123 @@ func TestBuildFamulorTool_NodeParams(t *testing.T) {
 	} {
 		if _, err := BuildByName("famulor", params); err == nil {
 			t.Errorf("BuildByName(famulor, %v) succeeded, want error", params)
+		}
+	}
+}
+
+func TestFamulor_StructuredArgsAreStringsInSchema(t *testing.T) {
+	info, err := newFamulorTool(nil, "", famulorDefaults{}).Info(t.Context())
+	if err != nil {
+		t.Fatalf("Info: %v", err)
+	}
+	js, err := info.ParamsOneOf.ToJSONSchema()
+	if err != nil {
+		t.Fatalf("ToJSONSchema: %v", err)
+	}
+	raw, _ := json.Marshal(js)
+	var parsed struct {
+		Properties map[string]struct {
+			Type string `json:"type"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatalf("decode schema: %v", err)
+	}
+	for _, name := range []string{"tags", "custom_fields", "leads", "lead", "variables"} {
+		if got := parsed.Properties[name].Type; got != "string" {
+			t.Errorf("schema type of %s = %q, want string", name, got)
+		}
+	}
+}
+
+func TestFamulor_NodeDefaultsPrefillBlankArguments(t *testing.T) {
+	srv, rec := newFamulorTestServer(t, http.StatusOK, `{"data":{}}`, nil)
+	f := newFamulorForTest(srv, "fam_test-key", famulorDefaults{Operation: "get_campaign_lead", ID: "k-1", LeadID: "l-1"})
+	if env := runFamulor(t, f, `{}`); env.Error != "" || rec.path != "/api/v1/campaigns/k-1/leads/l-1" {
+		t.Fatalf("node ids: env=%+v path=%s", env, rec.path)
+	}
+	// A model argument wins over the node setting.
+	f = newFamulorForTest(srv, "fam_test-key", famulorDefaults{Operation: "list_calls", AssistantID: "a-node", Search: "node"})
+	if env := runFamulor(t, f, `{"search":"model"}`); env.Error != "" || !strings.Contains(rec.query, "assistant_id=a-node") || !strings.Contains(rec.query, "q=model") {
+		t.Fatalf("node filters: env=%+v query=%s", env, rec.query)
+	}
+	f = newFamulorForTest(srv, "fam_test-key", famulorDefaults{AllowWriteActions: true, AssistantID: "a-1", ToNumber: "+4930123456"})
+	if env := runFamulor(t, f, `{"operation":"create_call"}`); env.Error != "" || !strings.Contains(rec.body, `"to_number":"+4930123456"`) {
+		t.Fatalf("node create_call: env=%+v body=%s", env, rec.body)
+	}
+}
+
+func TestFamulor_TimeoutAdviceDependsOnWrite(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+		}
+	}))
+	t.Cleanup(srv.Close)
+	f := newFamulorForTest(srv, "fam_test-key", famulorDefaults{AllowWriteActions: true})
+	run := func(args string) string {
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
+		out, err := f.InvokableRun(ctx, args)
+		if err != nil {
+			t.Fatalf("InvokableRun: %v", err)
+		}
+		return out
+	}
+	if out := run(`{"operation":"get_balance"}`); !strings.Contains(out, "retry") {
+		t.Fatalf("read timeout = %s, want retry advice", out)
+	}
+	out := run(`{"operation":"create_call","assistant_id":"a-1","to_number":"+4930123456"}`)
+	if strings.Contains(out, "; retry") || !strings.Contains(out, "do not repeat it") {
+		t.Fatalf("write timeout = %s, want no-retry advice", out)
+	}
+}
+
+func TestFamulor_KeepsLargeIntegersExact(t *testing.T) {
+	srv, rec := newFamulorTestServer(t, http.StatusOK, `{"data":{}}`, nil)
+	f := newFamulorForTest(srv, "fam_test-key", famulorDefaults{AllowWriteActions: true})
+	env := runFamulor(t, f, `{"operation":"create_lead","phone":"+4930123456","custom_fields":"{\"crm_id\":9007199254740993}"}`)
+	if env.Error != "" || !strings.Contains(rec.body, "9007199254740993") {
+		t.Fatalf("env=%+v body=%s", env, rec.body)
+	}
+	if !f.ComponentSpec().PreserveJSONNumbers {
+		t.Fatal("PreserveJSONNumbers = false, want exact integers in Canvas outputs")
+	}
+}
+
+func TestFamulor_CanvasNodeOffersOnlyCompletableOperations(t *testing.T) {
+	form := newFamulorTool(nil, "", famulorDefaults{}).ComponentSpec().InputForm["operation"].(map[string]any)
+	options := form["options"].([]string)
+	for _, hidden := range []string{"create_lead", "add_campaign_leads", "update_campaign_lead"} {
+		if slices.Contains(options, hidden) {
+			t.Errorf("Canvas node offers %s, whose payload its form cannot collect", hidden)
+		}
+	}
+	for _, kept := range []string{"list_calls", "get_call", "create_call"} {
+		if !slices.Contains(options, kept) {
+			t.Errorf("Canvas node lacks %s", kept)
+		}
+	}
+	if len(famulorOperationNames) != len(famulorBuilders)+1 {
+		t.Fatalf("%d operations but %d request builders", len(famulorOperationNames), len(famulorBuilders))
+	}
+}
+
+func TestBuildFamulorTool_NodeTextParams(t *testing.T) {
+	built, err := BuildByName("famulor", map[string]any{
+		"api_key": "fam_node", "id": " k-1 ", "lead_id": "l-1", "assistant_id": "a-1", "to_number": "+4930123456", "search": "anna",
+	})
+	if err != nil {
+		t.Fatalf("BuildByName: %v", err)
+	}
+	d := built.(*FamulorTool).defaults
+	if d.ID != "k-1" || d.LeadID != "l-1" || d.AssistantID != "a-1" || d.ToNumber != "+4930123456" || d.Search != "anna" {
+		t.Fatalf("defaults = %+v", d)
+	}
+	for _, key := range []string{"id", "lead_id", "assistant_id", "to_number", "search"} {
+		if _, err := BuildByName("famulor", map[string]any{key: 7}); err == nil {
+			t.Errorf("BuildByName(famulor, {%s: 7}) succeeded, want error", key)
 		}
 	}
 }

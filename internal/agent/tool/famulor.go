@@ -29,6 +29,8 @@ import (
 	"strconv"
 	"strings"
 
+	"ragflow/internal/common"
+
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 )
@@ -119,6 +121,14 @@ var famulorOperationNames = func() []string {
 	return names
 }()
 
+// famulorCanvasOperationNames are the operations the standalone Canvas node
+// offers. The lead writes need payload fields (phone, email, name, tags,
+// custom_fields, leads) that the node form does not collect, so they are only
+// available to the Agent tool, where the model supplies them.
+var famulorCanvasOperationNames = slices.DeleteFunc(slices.Clone(famulorOperationNames), func(name string) bool {
+	return name == famulorOpCreateLead || name == famulorOpAddCampaignLeads || name == famulorOpUpdateCampaignLead
+})
+
 var famulorIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`)
 
 // famulorArgs is the JSON shape the model sends into InvokableRun and the
@@ -141,19 +151,45 @@ type famulorArgs struct {
 	Phone         string          `json:"phone,omitempty" doc:"Lead phone number in E.164 format, for the lead write operations."`
 	Email         string          `json:"email,omitempty" doc:"Lead email address, for the lead write operations."`
 	Name          string          `json:"name,omitempty" doc:"Lead name, for the lead write operations."`
-	Tags          json.RawMessage `json:"tags,omitempty" doc:"Lead tags as a JSON array of strings, or comma-separated text."`
-	CustomFields  json.RawMessage `json:"custom_fields,omitempty" doc:"Lead custom fields as the text of a JSON object."`
-	Leads         json.RawMessage `json:"leads,omitempty" doc:"For add_campaign_leads: the text of a JSON array of lead objects, each with phone, and optionally name, email, and variables."`
+	Tags          json.RawMessage `json:"tags,omitempty" doc:"Lead tags as a JSON array of strings, or comma-separated text." type:"string"`
+	CustomFields  json.RawMessage `json:"custom_fields,omitempty" doc:"Lead custom fields as the text of a JSON object." type:"string"`
+	Leads         json.RawMessage `json:"leads,omitempty" doc:"For add_campaign_leads: the text of a JSON array of lead objects, each with phone, and optionally name, email, and variables." type:"string"`
 	ToNumber      string          `json:"to_number,omitempty" doc:"Destination phone number in E.164 format for create_call, e.g. +4930123456."`
 	PhoneNumberID string          `json:"phone_number_id,omitempty" doc:"Optional caller ID (one of your phone numbers) for create_call."`
-	Lead          json.RawMessage `json:"lead,omitempty" doc:"Optional contact context for create_call, as the text of a JSON object."`
-	Variables     json.RawMessage `json:"variables,omitempty" doc:"Optional call variables for create_call, as the text of a JSON object."`
+	Lead          json.RawMessage `json:"lead,omitempty" doc:"Optional contact context for create_call, as the text of a JSON object." type:"string"`
+	Variables     json.RawMessage `json:"variables,omitempty" doc:"Optional call variables for create_call, as the text of a JSON object." type:"string"`
 }
 
+// famulorDefaults holds the node settings. Operation, Limit, and
+// AllowWriteActions are node defaults; the id-like fields and search prefill
+// the matching model argument when the model leaves it blank.
 type famulorDefaults struct {
 	Operation         string
 	Limit             int
 	AllowWriteActions bool
+	ID                string
+	LeadID            string
+	AssistantID       string
+	ToNumber          string
+	Search            string
+}
+
+// apply fills blank model arguments from the node settings.
+func (d famulorDefaults) apply(args *famulorArgs) {
+	for _, pair := range []struct {
+		target   *string
+		fallback string
+	}{
+		{&args.ID, d.ID},
+		{&args.LeadID, d.LeadID},
+		{&args.AssistantID, d.AssistantID},
+		{&args.ToNumber, d.ToNumber},
+		{&args.Search, d.Search},
+	} {
+		if strings.TrimSpace(*pair.target) == "" {
+			*pair.target = strings.TrimSpace(pair.fallback)
+		}
+	}
 }
 
 type famulorEnvelope struct {
@@ -198,12 +234,13 @@ func (f *FamulorTool) Info(_ context.Context) (*schema.ToolInfo, error) {
 // ComponentSpec returns the Famulor Canvas surface.
 func (f *FamulorTool) ComponentSpec() ComponentSpec {
 	spec := BuildComponentSpec(famulorArgs{})
+	spec.PreserveJSONNumbers = true
 	spec.Outputs = map[string]string{
 		"formalized_content": "Famulor result as JSON text for downstream prompts.",
 		"json":               "Famulor result object.",
 	}
 	spec.InputForm = map[string]any{
-		"operation":           map[string]any{"name": "Operation", "type": "options", "value": famulorOpListOperations, "options": famulorOperationNames},
+		"operation":           map[string]any{"name": "Operation", "type": "options", "value": famulorOpListOperations, "options": famulorCanvasOperationNames},
 		"id":                  map[string]any{"name": "ID", "type": "line"},
 		"lead_id":             map[string]any{"name": "Lead ID", "type": "line"},
 		"assistant_id":        map[string]any{"name": "Assistant ID", "type": "line"},
@@ -218,8 +255,8 @@ func (f *FamulorTool) ComponentSpec() ComponentSpec {
 // BuildComponentOutputs converts the tool envelope into Canvas outputs.
 // API failures stay visible as formalized_content instead of failing the node.
 func (f *FamulorTool) BuildComponentOutputs(envelope map[string]any) map[string]any {
-	if msg, ok := envelope["_ERROR"].(string); ok && msg != "" {
-		return map[string]any{"formalized_content": msg, "json": map[string]any{"_ERROR": msg}}
+	if outputs, ok := componentErrorOutputs(envelope); ok {
+		return outputs
 	}
 	encoded, err := json.Marshal(envelope)
 	if err != nil {
@@ -260,11 +297,12 @@ func (f *FamulorTool) InvokableRun(ctx context.Context, argsJSON string, _ ...to
 		return famulorErrJSON(operation, errors.New("famulor: API key is missing; set the node's api_key")), nil
 	}
 
-	path, query, body, err := buildFamulorRequest(op, args, f.defaults.Limit)
+	f.defaults.apply(&args)
+	req, err := buildFamulorRequest(op, args, f.defaults.Limit)
 	if err != nil {
 		return famulorErrJSON(operation, err), nil
 	}
-	status, raw, err := f.doFamulor(ctx, op.Method, path, query, body)
+	status, raw, err := f.doFamulor(ctx, op, req)
 	if err != nil {
 		return famulorErrJSON(operation, err), nil
 	}
@@ -327,14 +365,29 @@ func famulorLimit(args famulorArgs, fallback int) int {
 	return min(limit, famulorMaxLimit)
 }
 
+// famulorDecode decodes one JSON value and keeps numbers as json.Number, so
+// large integers in custom fields or variables are not rounded through float64.
+func famulorDecode(raw []byte) (any, error) {
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.UseNumber()
+	var value any
+	if err := dec.Decode(&value); err != nil {
+		return nil, err
+	}
+	if dec.More() {
+		return nil, errors.New("famulor: trailing data after JSON value")
+	}
+	return value, nil
+}
+
 // famulorJSONValue decodes an argument that may be JSON text or JSON itself.
 func famulorJSONValue(name string, raw json.RawMessage) (any, bool, error) {
 	text := strings.TrimSpace(string(raw))
 	if text == "" || text == "null" {
 		return nil, false, nil
 	}
-	var value any
-	if err := json.Unmarshal(raw, &value); err != nil {
+	value, err := famulorDecode(raw)
+	if err != nil {
 		return nil, false, fmt.Errorf("famulor: %s must be valid JSON", name)
 	}
 	if text, ok := value.(string); ok {
@@ -342,8 +395,8 @@ func famulorJSONValue(name string, raw json.RawMessage) (any, bool, error) {
 		if text == "" {
 			return nil, false, nil
 		}
-		var inner any
-		if err := json.Unmarshal([]byte(text), &inner); err != nil {
+		inner, err := famulorDecode([]byte(text))
+		if err != nil {
 			return text, true, nil
 		}
 		return inner, true, nil
@@ -416,171 +469,228 @@ func famulorLeadFields(args famulorArgs) (map[string]any, error) {
 	return fields, nil
 }
 
-// buildFamulorRequest maps one operation and its arguments to a path, query,
-// and body. Only the curated paths in famulorOperations are ever requested.
-func buildFamulorRequest(op famulorOperation, args famulorArgs, defaultLimit int) (string, url.Values, []byte, error) {
-	query := url.Values{}
-	page := func() {
-		query.Set("limit", strconv.Itoa(famulorLimit(args, defaultLimit)))
-		if offset, ok := famulorLooseInt(args.Offset); ok && offset > 0 {
-			query.Set("offset", strconv.Itoa(offset))
-		}
-	}
-	setIf := func(key, value string) {
-		if value = strings.TrimSpace(value); value != "" {
-			query.Set(key, value)
-		}
-	}
-	encode := func(v any) ([]byte, error) {
-		body, err := json.Marshal(v)
-		if err != nil {
-			return nil, fmt.Errorf("famulor: encode request: %w", err)
-		}
-		if len(body) > famulorMaxRequestBytes {
-			return nil, errors.New("famulor: request body too large")
-		}
-		return body, nil
-	}
+// famulorRequest is the path, query, and body of one curated API call.
+type famulorRequest struct {
+	path  string
+	query url.Values
+	body  []byte
+}
 
-	switch op.Name {
-	case famulorOpGetAccount, famulorOpGetBalance:
-		return op.Path, query, nil, nil
-	case famulorOpListAssistants, famulorOpListKnowledgeBases:
-		page()
-		return op.Path, query, nil, nil
-	case famulorOpListCalls:
-		page()
-		setIf("assistant_id", args.AssistantID)
-		setIf("campaign_id", args.CampaignID)
-		setIf("status", args.Status)
-		setIf("direction", strings.ToLower(args.Direction))
-		setIf("q", args.Search)
-		return op.Path, query, nil, nil
-	case famulorOpListCampaigns:
-		page()
-		setIf("status", args.Status)
-		return op.Path, query, nil, nil
-	case famulorOpListLeads:
-		page()
-		setIf("search", args.Search)
-		setIf("campaign_id", args.CampaignID)
-		return op.Path, query, nil, nil
-	case famulorOpListPhoneNumbers:
-		page()
-		setIf("assistant_id", args.AssistantID)
-		setIf("status", args.Status)
-		return op.Path, query, nil, nil
-	case famulorOpListVoices, famulorOpListHistory:
-		page()
-		setIf("search", args.Search)
-		return op.Path, query, nil, nil
-	case famulorOpGetAssistant, famulorOpGetCall, famulorOpGetCampaign, famulorOpGetPhoneNumber, famulorOpGetKnowledgeBase:
-		id, err := famulorID("id", args.ID)
-		if err != nil {
-			return "", nil, nil, err
+// famulorBuilder maps one operation's arguments to its request.
+type famulorBuilder func(op famulorOperation, args famulorArgs, defaultLimit int) (famulorRequest, error)
+
+// famulorFilter copies one optional argument into the query string.
+type famulorFilter struct {
+	key   string
+	value func(famulorArgs) string
+}
+
+var (
+	famulorFilterAssistant = famulorFilter{"assistant_id", func(a famulorArgs) string { return a.AssistantID }}
+	famulorFilterCampaign  = famulorFilter{"campaign_id", func(a famulorArgs) string { return a.CampaignID }}
+	famulorFilterStatus    = famulorFilter{"status", func(a famulorArgs) string { return a.Status }}
+	famulorFilterDirection = famulorFilter{"direction", func(a famulorArgs) string { return strings.ToLower(a.Direction) }}
+	famulorFilterSearch    = famulorFilter{"search", func(a famulorArgs) string { return a.Search }}
+	famulorFilterQuery     = famulorFilter{"q", func(a famulorArgs) string { return a.Search }}
+)
+
+// famulorBuilders is the request table. Only the curated paths in
+// famulorOperations are ever requested.
+var famulorBuilders = map[string]famulorBuilder{
+	famulorOpGetAccount:         famulorPlain,
+	famulorOpGetBalance:         famulorPlain,
+	famulorOpListAssistants:     famulorList(),
+	famulorOpListKnowledgeBases: famulorList(),
+	famulorOpListCalls:          famulorList(famulorFilterAssistant, famulorFilterCampaign, famulorFilterStatus, famulorFilterDirection, famulorFilterQuery),
+	famulorOpListCampaigns:      famulorList(famulorFilterStatus),
+	famulorOpListLeads:          famulorList(famulorFilterSearch, famulorFilterCampaign),
+	famulorOpListPhoneNumbers:   famulorList(famulorFilterAssistant, famulorFilterStatus),
+	famulorOpListVoices:         famulorList(famulorFilterSearch),
+	famulorOpListHistory:        famulorList(famulorFilterSearch),
+	famulorOpGetAssistant:       famulorGetByID,
+	famulorOpGetCall:            famulorGetByID,
+	famulorOpGetCampaign:        famulorGetByID,
+	famulorOpGetPhoneNumber:     famulorGetByID,
+	famulorOpGetKnowledgeBase:   famulorGetByID,
+	famulorOpListCampaignLeads:  famulorListByID(famulorFilterStatus),
+	famulorOpGetCampaignLead:    famulorGetCampaignLead,
+	famulorOpCreateLead:         famulorBuildCreateLead,
+	famulorOpAddCampaignLeads:   famulorBuildAddCampaignLeads,
+	famulorOpUpdateCampaignLead: famulorBuildUpdateCampaignLead,
+	famulorOpCreateCall:         famulorBuildCreateCall,
+}
+
+// buildFamulorRequest looks up the operation's builder and runs it.
+func buildFamulorRequest(op famulorOperation, args famulorArgs, defaultLimit int) (famulorRequest, error) {
+	build, ok := famulorBuilders[op.Name]
+	if !ok {
+		return famulorRequest{}, fmt.Errorf("famulor: unsupported operation %q", op.Name)
+	}
+	return build(op, args, defaultLimit)
+}
+
+func famulorPlain(op famulorOperation, _ famulorArgs, _ int) (famulorRequest, error) {
+	return famulorRequest{path: op.Path, query: url.Values{}}, nil
+}
+
+// famulorPage returns the limit and offset query of a list call.
+func famulorPage(args famulorArgs, defaultLimit int, filters []famulorFilter) url.Values {
+	query := url.Values{}
+	query.Set("limit", strconv.Itoa(famulorLimit(args, defaultLimit)))
+	if offset, ok := famulorLooseInt(args.Offset); ok && offset > 0 {
+		query.Set("offset", strconv.Itoa(offset))
+	}
+	for _, filter := range filters {
+		if value := strings.TrimSpace(filter.value(args)); value != "" {
+			query.Set(filter.key, value)
 		}
-		return strings.Replace(op.Path, "{id}", id, 1), query, nil, nil
-	case famulorOpListCampaignLeads:
-		id, err := famulorID("id", args.ID)
-		if err != nil {
-			return "", nil, nil, err
-		}
-		page()
-		setIf("status", args.Status)
-		return strings.Replace(op.Path, "{id}", id, 1), query, nil, nil
-	case famulorOpGetCampaignLead:
-		path, err := famulorCampaignLeadPath(op.Path, args)
-		return path, query, nil, err
-	case famulorOpCreateLead:
-		fields, err := famulorLeadFields(args)
-		if err != nil {
-			return "", nil, nil, err
-		}
-		if _, hasPhone := fields["phone"]; !hasPhone {
-			if _, hasEmail := fields["email"]; !hasEmail {
-				return "", nil, nil, errors.New("famulor: create_lead needs phone or email")
-			}
-		}
-		body, err := encode(fields)
-		return op.Path, query, body, err
-	case famulorOpAddCampaignLeads:
-		id, err := famulorID("id", args.ID)
-		if err != nil {
-			return "", nil, nil, err
-		}
-		var payload any
-		if leads, ok, err := famulorJSONValue("leads", args.Leads); err != nil {
-			return "", nil, nil, err
-		} else if ok {
-			list, isList := leads.([]any)
-			if !isList || len(list) == 0 {
-				return "", nil, nil, errors.New("famulor: leads must be a non-empty JSON array")
-			}
-			payload = list
-		} else {
-			fields, err := famulorLeadFields(args)
-			if err != nil {
-				return "", nil, nil, err
-			}
-			if _, hasPhone := fields["phone"]; !hasPhone {
-				return "", nil, nil, errors.New("famulor: add_campaign_leads needs leads or phone")
-			}
-			payload = fields
-		}
-		body, err := encode(payload)
-		return strings.Replace(op.Path, "{id}", id, 1), query, body, err
-	case famulorOpUpdateCampaignLead:
-		path, err := famulorCampaignLeadPath(op.Path, args)
-		if err != nil {
-			return "", nil, nil, err
-		}
-		fields, err := famulorLeadFields(args)
-		if err != nil {
-			return "", nil, nil, err
-		}
-		if len(fields) == 0 {
-			return "", nil, nil, errors.New("famulor: update_campaign_lead needs at least one of phone, email, name, tags, custom_fields")
-		}
-		body, err := encode(fields)
-		return path, query, body, err
-	case famulorOpCreateCall:
-		assistantID := strings.TrimSpace(args.AssistantID)
-		if assistantID == "" {
-			return "", nil, nil, errors.New("famulor: assistant_id is required for create_call")
-		}
-		if _, err := famulorID("assistant_id", assistantID); err != nil {
-			return "", nil, nil, err
-		}
-		toNumber := strings.TrimSpace(args.ToNumber)
-		if toNumber == "" {
-			return "", nil, nil, errors.New("famulor: to_number is required for create_call")
-		}
-		payload := map[string]any{"assistant_id": assistantID, "to_number": toNumber}
-		if v := strings.TrimSpace(args.PhoneNumberID); v != "" {
-			if _, err := famulorID("phone_number_id", v); err != nil {
-				return "", nil, nil, err
-			}
-			payload["phone_number_id"] = v
-		}
-		if lead, ok, err := famulorObject("lead", args.Lead); err != nil {
-			return "", nil, nil, err
-		} else if ok {
-			payload["lead"] = lead
-		}
-		if variables, ok, err := famulorObject("variables", args.Variables); err != nil {
-			return "", nil, nil, err
-		} else if ok {
-			payload["variables"] = variables
-		}
-		body, err := encode(payload)
-		return op.Path, query, body, err
-	default:
-		return "", nil, nil, fmt.Errorf("famulor: unsupported operation %q", op.Name)
+	}
+	return query
+}
+
+func famulorList(filters ...famulorFilter) famulorBuilder {
+	return func(op famulorOperation, args famulorArgs, defaultLimit int) (famulorRequest, error) {
+		return famulorRequest{path: op.Path, query: famulorPage(args, defaultLimit, filters)}, nil
 	}
 }
 
-func famulorCampaignLeadPath(template string, args famulorArgs) (string, error) {
+func famulorListByID(filters ...famulorFilter) famulorBuilder {
+	return func(op famulorOperation, args famulorArgs, defaultLimit int) (famulorRequest, error) {
+		path, err := famulorIDPath(op.Path, args)
+		if err != nil {
+			return famulorRequest{}, err
+		}
+		return famulorRequest{path: path, query: famulorPage(args, defaultLimit, filters)}, nil
+	}
+}
+
+func famulorGetByID(op famulorOperation, args famulorArgs, _ int) (famulorRequest, error) {
+	path, err := famulorIDPath(op.Path, args)
+	return famulorRequest{path: path, query: url.Values{}}, err
+}
+
+func famulorGetCampaignLead(op famulorOperation, args famulorArgs, _ int) (famulorRequest, error) {
+	path, err := famulorCampaignLeadPath(op.Path, args)
+	return famulorRequest{path: path, query: url.Values{}}, err
+}
+
+func famulorBuildCreateLead(op famulorOperation, args famulorArgs, _ int) (famulorRequest, error) {
+	fields, err := famulorLeadFields(args)
+	if err != nil {
+		return famulorRequest{}, err
+	}
+	_, hasPhone := fields["phone"]
+	_, hasEmail := fields["email"]
+	if !hasPhone && !hasEmail {
+		return famulorRequest{}, errors.New("famulor: create_lead needs phone or email")
+	}
+	return famulorWithBody(op.Path, fields)
+}
+
+func famulorBuildAddCampaignLeads(op famulorOperation, args famulorArgs, _ int) (famulorRequest, error) {
+	path, err := famulorIDPath(op.Path, args)
+	if err != nil {
+		return famulorRequest{}, err
+	}
+	leads, ok, err := famulorJSONValue("leads", args.Leads)
+	if err != nil {
+		return famulorRequest{}, err
+	}
+	if ok {
+		list, isList := leads.([]any)
+		if !isList || len(list) == 0 {
+			return famulorRequest{}, errors.New("famulor: leads must be a non-empty JSON array")
+		}
+		return famulorWithBody(path, list)
+	}
+	fields, err := famulorLeadFields(args)
+	if err != nil {
+		return famulorRequest{}, err
+	}
+	if _, hasPhone := fields["phone"]; !hasPhone {
+		return famulorRequest{}, errors.New("famulor: add_campaign_leads needs leads or phone")
+	}
+	return famulorWithBody(path, fields)
+}
+
+func famulorBuildUpdateCampaignLead(op famulorOperation, args famulorArgs, _ int) (famulorRequest, error) {
+	path, err := famulorCampaignLeadPath(op.Path, args)
+	if err != nil {
+		return famulorRequest{}, err
+	}
+	fields, err := famulorLeadFields(args)
+	if err != nil {
+		return famulorRequest{}, err
+	}
+	if len(fields) == 0 {
+		return famulorRequest{}, errors.New("famulor: update_campaign_lead needs at least one of phone, email, name, tags, custom_fields")
+	}
+	return famulorWithBody(path, fields)
+}
+
+func famulorBuildCreateCall(op famulorOperation, args famulorArgs, _ int) (famulorRequest, error) {
+	payload := map[string]any{}
+	for _, required := range []struct{ key, value string }{
+		{"assistant_id", args.AssistantID},
+		{"to_number", args.ToNumber},
+	} {
+		value := strings.TrimSpace(required.value)
+		if value == "" {
+			return famulorRequest{}, fmt.Errorf("famulor: %s is required for create_call", required.key)
+		}
+		payload[required.key] = value
+	}
+	if _, err := famulorID("assistant_id", args.AssistantID); err != nil {
+		return famulorRequest{}, err
+	}
+	if v := strings.TrimSpace(args.PhoneNumberID); v != "" {
+		if _, err := famulorID("phone_number_id", v); err != nil {
+			return famulorRequest{}, err
+		}
+		payload["phone_number_id"] = v
+	}
+	if err := famulorSetObjects(payload, map[string]json.RawMessage{"lead": args.Lead, "variables": args.Variables}); err != nil {
+		return famulorRequest{}, err
+	}
+	return famulorWithBody(op.Path, payload)
+}
+
+// famulorSetObjects copies each optional JSON object argument into payload.
+func famulorSetObjects(payload map[string]any, objects map[string]json.RawMessage) error {
+	for name, raw := range objects {
+		object, ok, err := famulorObject(name, raw)
+		if err != nil {
+			return err
+		}
+		if ok {
+			payload[name] = object
+		}
+	}
+	return nil
+}
+
+// famulorWithBody encodes a request body within the size limit.
+func famulorWithBody(path string, payload any) (famulorRequest, error) {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return famulorRequest{}, fmt.Errorf("famulor: encode request: %w", err)
+	}
+	if len(body) > famulorMaxRequestBytes {
+		return famulorRequest{}, errors.New("famulor: request body too large")
+	}
+	return famulorRequest{path: path, query: url.Values{}, body: body}, nil
+}
+
+func famulorIDPath(template string, args famulorArgs) (string, error) {
 	id, err := famulorID("id", args.ID)
+	if err != nil {
+		return "", err
+	}
+	return strings.Replace(template, "{id}", id, 1), nil
+}
+
+func famulorCampaignLeadPath(template string, args famulorArgs) (string, error) {
+	path, err := famulorIDPath(template, args)
 	if err != nil {
 		return "", err
 	}
@@ -588,27 +698,26 @@ func famulorCampaignLeadPath(template string, args famulorArgs) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	path := strings.Replace(template, "{id}", id, 1)
 	return strings.Replace(path, "{lead_id}", leadID, 1), nil
 }
 
-func (f *FamulorTool) doFamulor(ctx context.Context, method, path string, query url.Values, body []byte) (int, []byte, error) {
-	endpoint := strings.TrimRight(f.baseURL, "/") + path
-	if len(query) > 0 {
-		endpoint += "?" + query.Encode()
+func (f *FamulorTool) doFamulor(ctx context.Context, op famulorOperation, req famulorRequest) (int, []byte, error) {
+	endpoint := strings.TrimRight(f.baseURL, "/") + req.path
+	if len(req.query) > 0 {
+		endpoint += "?" + req.query.Encode()
 	}
 	headers := map[string]string{
 		"Accept":        "application/json",
 		"Authorization": "Bearer " + f.apiKey,
 		"User-Agent":    "ragflow-famulor/0.1.0",
 	}
-	resp, err := f.helper.Do(ctx, method, endpoint, string(body), "application/json", headers)
+	resp, err := f.helper.Do(ctx, op.Method, endpoint, string(req.body), "application/json", headers)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return 0, nil, errors.New("famulor: the call was canceled")
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
-			return 0, nil, errors.New("famulor: the Famulor API gave no answer in time; retry")
+			return 0, nil, famulorTimeoutError(op)
 		}
 		return 0, nil, errors.New("famulor: could not reach the Famulor API; check network access")
 	}
@@ -621,6 +730,16 @@ func (f *FamulorTool) doFamulor(ctx context.Context, method, path string, query 
 		return resp.StatusCode, nil, errors.New("famulor: response too large")
 	}
 	return resp.StatusCode, raw, nil
+}
+
+// famulorTimeoutError keeps retry advice to reads. A write that timed out may
+// already have been applied (a lead created, a call placed), so the model is
+// told to check with a read operation instead of repeating it.
+func famulorTimeoutError(op famulorOperation) error {
+	if op.Write {
+		return fmt.Errorf("famulor: the Famulor API gave no answer in time; %s may already have been applied, so do not repeat it. Check the result with a read operation first", op.Name)
+	}
+	return errors.New("famulor: the Famulor API gave no answer in time; retry")
 }
 
 func famulorStatusError(status int, raw []byte) error {
@@ -654,25 +773,21 @@ func famulorErrorDetail(raw []byte) string {
 	if err := json.Unmarshal(raw, &body); err != nil {
 		return ""
 	}
+	detail := ""
 	for _, key := range []string{"message", "error", "detail"} {
-		switch v := body[key].(type) {
-		case string:
-			return truncateRunes(v, 300)
-		case map[string]any:
-			if msg, ok := v["message"].(string); ok {
-				return truncateRunes(msg, 300)
-			}
+		if nested, ok := body[key].(map[string]any); ok {
+			detail, _ = nested["message"].(string)
+		} else {
+			detail, _ = body[key].(string)
+		}
+		if detail != "" {
+			break
 		}
 	}
-	return ""
-}
-
-func truncateRunes(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
+	if short := common.TruncateRunes(detail, 300); short != detail {
+		return short + "..."
 	}
-	return string(r[:n]) + "..."
+	return detail
 }
 
 // redact removes the API key if a response echoes it.

@@ -14,16 +14,16 @@
  *  limitations under the License.
  */
 
-import { FormContainer } from "@/components/form-container";
-import { Form } from "@/components/ui/form";
-import { memo } from "react";
-import { initialFamulorValues } from "../../../constant";
-import { FormWrapper } from "../../components/form-wrapper";
+import { FormContainer } from '@/components/form-container';
+import { Form } from '@/components/ui/form';
+import { memo } from 'react';
+import { initialFamulorValues } from '../../../constant';
+import { FormWrapper } from '../../components/form-wrapper';
 import {
   FamulorWidgets,
   useFamulorFormPartialSchema,
-} from "../../famulor-form";
-import { useStandardToolForm } from "../use-tool-form";
+} from '../../famulor-form';
+import { useStandardToolForm } from '../use-tool-form';
 
 function FamulorForm() {
   const partialSchema = useFamulorFormPartialSchema();

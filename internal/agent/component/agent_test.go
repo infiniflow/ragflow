@@ -1885,24 +1885,7 @@ func TestAgent_OneCLIToolBuildsFromCanvasToolRecord(t *testing.T) {
 	}
 	for name, params := range cases {
 		t.Run(name, func(t *testing.T) {
-			tools, err := buildAgentTools(t.Context(), agentParamFromMap(params))
-			if err != nil {
-				t.Fatalf("buildAgentTools: %v", err)
-			}
-			if len(tools) != 1 {
-				t.Fatalf("len(tools) = %d, want 1", len(tools))
-			}
-			info, err := tools[0].Info(t.Context())
-			if err != nil {
-				t.Fatalf("tool.Info: %v", err)
-			}
-			if info.Name != "onecli_request" {
-				t.Fatalf("tool name = %q, want onecli_request", info.Name)
-			}
-			invokable, ok := tools[0].(einotool.InvokableTool)
-			if !ok {
-				t.Fatalf("tool %T is not invokable", tools[0])
-			}
+			invokable := buildSingleAgentTool(t, params, "onecli_request")
 			// A plain http address fails after the token check and before any request.
 			out, err := invokable.InvokableRun(t.Context(), `{"url":"http://api.example.test/"}`)
 			if err != nil {
@@ -1916,6 +1899,31 @@ func TestAgent_OneCLIToolBuildsFromCanvasToolRecord(t *testing.T) {
 			}
 		})
 	}
+}
+
+// buildSingleAgentTool builds the Agent's tools from params, checks that
+// there is exactly one with the model-facing name wantName, and returns it.
+func buildSingleAgentTool(t *testing.T, params map[string]any, wantName string) einotool.InvokableTool {
+	t.Helper()
+	tools, err := buildAgentTools(t.Context(), agentParamFromMap(params))
+	if err != nil {
+		t.Fatalf("buildAgentTools: %v", err)
+	}
+	if len(tools) != 1 {
+		t.Fatalf("len(tools) = %d, want 1", len(tools))
+	}
+	info, err := tools[0].Info(t.Context())
+	if err != nil {
+		t.Fatalf("tool.Info: %v", err)
+	}
+	if info.Name != wantName {
+		t.Fatalf("tool name = %q, want %s", info.Name, wantName)
+	}
+	invokable, ok := tools[0].(einotool.InvokableTool)
+	if !ok {
+		t.Fatalf("tool %T is not invokable", tools[0])
+	}
+	return invokable
 }
 
 func TestAgent_FamulorToolBuildsFromCanvasToolRecord(t *testing.T) {
@@ -1943,24 +1951,7 @@ func TestAgent_FamulorToolBuildsFromCanvasToolRecord(t *testing.T) {
 	}
 	for name, params := range cases {
 		t.Run(name, func(t *testing.T) {
-			tools, err := buildAgentTools(t.Context(), agentParamFromMap(params))
-			if err != nil {
-				t.Fatalf("buildAgentTools: %v", err)
-			}
-			if len(tools) != 1 {
-				t.Fatalf("len(tools) = %d, want 1", len(tools))
-			}
-			info, err := tools[0].Info(t.Context())
-			if err != nil {
-				t.Fatalf("tool.Info: %v", err)
-			}
-			if info.Name != "famulor" {
-				t.Fatalf("tool name = %q, want famulor", info.Name)
-			}
-			invokable, ok := tools[0].(einotool.InvokableTool)
-			if !ok {
-				t.Fatalf("tool %T is not invokable", tools[0])
-			}
+			invokable := buildSingleAgentTool(t, params, "famulor")
 			// A write stays blocked by the default node setting and sends nothing.
 			out, err := invokable.InvokableRun(t.Context(), `{"operation":"create_call","assistant_id":"a-1","to_number":"+4930123456"}`)
 			if err != nil {

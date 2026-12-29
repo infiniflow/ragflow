@@ -110,8 +110,8 @@ func (b *BattleTrainingTool) ComponentSpec() ComponentSpec {
 // BuildComponentOutputs converts the tool envelope into Canvas outputs.
 // API failures stay visible as formalized_content instead of failing the node.
 func (b *BattleTrainingTool) BuildComponentOutputs(envelope map[string]any) map[string]any {
-	if msg, ok := envelope["_ERROR"].(string); ok && msg != "" {
-		return map[string]any{"formalized_content": msg, "json": map[string]any{"_ERROR": msg}}
+	if outputs, ok := componentErrorOutputs(envelope); ok {
+		return outputs
 	}
 	items := envelope["items"]
 	encoded, err := json.Marshal(items)

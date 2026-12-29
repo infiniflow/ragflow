@@ -1280,26 +1280,33 @@ describe('collectCanvasIssues: required tool API key', () => {
     },
   );
 
+  // Builds an Agent node whose single embedded tool has the given alias, id,
+  // name, and params, and returns the checklist issues.
+  const collectEmbeddedToolIssues = (
+    alias: string,
+    toolId: string,
+    name: string,
+    params: Record<string, unknown>,
+  ) =>
+    collect({
+      nodes: [
+        makeNode('Agent:a1', 'Agent', {
+          llm_id: 'model-1',
+          tools: [{ component_name: alias, id: toolId, name, params }],
+        }),
+        makeNode('Tool:t1', 'Tool'),
+      ],
+      edges: [makeEdge('Agent:a1', 'Tool:t1', 'tool')],
+    });
+
   it('flags embedded Famulor tools when api_key is blank', () => {
     for (const alias of ['Famulor', 'famulor', ' famulor ']) {
-      const issues = collect({
-        nodes: [
-          makeNode('Agent:a1', 'Agent', {
-            llm_id: 'model-1',
-            tools: [
-              {
-                component_name: alias,
-                id: 'tool-fam',
-                name: 'Famulor',
-                params: { api_key: '', top_n: 20 },
-              },
-            ],
-          }),
-          makeNode('Tool:t1', 'Tool'),
-        ],
-        edges: [makeEdge('Agent:a1', 'Tool:t1', 'tool')],
-      });
-      expect(issues).toContainEqual(
+      expect(
+        collectEmbeddedToolIssues(alias, 'tool-fam', 'Famulor', {
+          api_key: '',
+          top_n: 20,
+        }),
+      ).toContainEqual(
         expect.objectContaining({
           nodeId: 'Tool:t1',
           toolId: 'tool-fam',
@@ -1318,24 +1325,12 @@ describe('collectCanvasIssues: required tool API key', () => {
       'serpwizsearch',
       ' serpwiz_search ',
     ]) {
-      const issues = collect({
-        nodes: [
-          makeNode('Agent:a1', 'Agent', {
-            llm_id: 'model-1',
-            tools: [
-              {
-                component_name: alias,
-                id: 'tool-sw',
-                name: 'SerpWiz',
-                params: { api_key: '', top_n: 10 },
-              },
-            ],
-          }),
-          makeNode('Tool:t1', 'Tool'),
-        ],
-        edges: [makeEdge('Agent:a1', 'Tool:t1', 'tool')],
-      });
-      expect(issues).toContainEqual(
+      expect(
+        collectEmbeddedToolIssues(alias, 'tool-sw', 'SerpWiz', {
+          api_key: '',
+          top_n: 10,
+        }),
+      ).toContainEqual(
         expect.objectContaining({
           nodeId: 'Tool:t1',
           toolId: 'tool-sw',

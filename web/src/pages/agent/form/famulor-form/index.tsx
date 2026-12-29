@@ -14,27 +14,31 @@
  *  limitations under the License.
  */
 
-import { SwitchFormField } from "@/components/switch-form-field";
-import { TopNFormField } from "@/components/top-n-item";
-import { Input } from "@/components/ui/input";
-import { RAGFlowFormItem } from "@/components/ragflow-form";
-import { useTranslate } from "@/hooks/common-hooks";
-import { memo, useMemo } from "react";
-import { z } from "zod";
-import { FamulorOperation, initialFamulorValues } from "../../constant";
-import { INextOperatorForm } from "../../interface";
-import { ApiKeyField } from "../components/api-key-field";
-import { SelectFormField } from "../components/labeled-select";
-import { StandardSearchNodeForm } from "../components/standard-search-node-form";
+import { SwitchFormField } from '@/components/switch-form-field';
+import { TopNFormField } from '@/components/top-n-item';
+import { Input } from '@/components/ui/input';
+import { RAGFlowFormItem } from '@/components/ragflow-form';
+import { useTranslate } from '@/hooks/common-hooks';
+import { memo, useMemo } from 'react';
+import { z } from 'zod';
+import {
+  FamulorAgentOnlyOperations,
+  FamulorOperation,
+  initialFamulorValues,
+} from '../../constant';
+import { INextOperatorForm } from '../../interface';
+import { ApiKeyField } from '../components/api-key-field';
+import { SelectFormField } from '../components/labeled-select';
+import { StandardSearchNodeForm } from '../components/standard-search-node-form';
 
 export function useFamulorFormPartialSchema() {
-  const { t } = useTranslate("flow");
+  const { t } = useTranslate('flow');
 
   return useMemo(
     () => ({
       api_key: z
         .string()
-        .refine((value) => value.trim().length > 0, t("apiKeyRequired")),
+        .refine((value) => value.trim().length > 0, t('apiKeyRequired')),
       operation: z.string().optional(),
       id: z.string().optional(),
       lead_id: z.string().optional(),
@@ -48,16 +52,24 @@ export function useFamulorFormPartialSchema() {
   );
 }
 
-export function FamulorWidgets() {
-  const { t } = useTranslate("flow");
+type FamulorWidgetsProps = {
+  // The standalone Canvas node cannot collect the lead write payloads, so it
+  // hides those operations; the Agent tool form keeps them for the model.
+  canvasNode?: boolean;
+};
+
+export function FamulorWidgets({ canvasNode = false }: FamulorWidgetsProps) {
+  const { t } = useTranslate('flow');
 
   const operationOptions = useMemo(
     () =>
-      Object.values(FamulorOperation).map((x) => ({
-        value: x,
-        label: x,
-      })),
-    [],
+      Object.values(FamulorOperation)
+        .filter((x) => !canvasNode || !FamulorAgentOnlyOperations.includes(x))
+        .map((x) => ({
+          value: x,
+          label: x,
+        })),
+    [canvasNode],
   );
 
   return (
@@ -65,50 +77,50 @@ export function FamulorWidgets() {
       <ApiKeyField placeholder="fam_..." required></ApiKeyField>
       <SelectFormField
         name="operation"
-        label={t("famulorOperation")}
-        tooltip={t("famulorOperationTip")}
+        label={t('famulorOperation')}
+        tooltip={t('famulorOperationTip')}
         options={operationOptions}
       />
       <RAGFlowFormItem
         name="id"
-        label={t("famulorId")}
-        tooltip={t("famulorIdTip")}
+        label={t('famulorId')}
+        tooltip={t('famulorIdTip')}
       >
         <Input></Input>
       </RAGFlowFormItem>
       <RAGFlowFormItem
         name="lead_id"
-        label={t("famulorLeadId")}
-        tooltip={t("famulorLeadIdTip")}
+        label={t('famulorLeadId')}
+        tooltip={t('famulorLeadIdTip')}
       >
         <Input></Input>
       </RAGFlowFormItem>
       <RAGFlowFormItem
         name="assistant_id"
-        label={t("famulorAssistantId")}
-        tooltip={t("famulorAssistantIdTip")}
+        label={t('famulorAssistantId')}
+        tooltip={t('famulorAssistantIdTip')}
       >
         <Input></Input>
       </RAGFlowFormItem>
       <RAGFlowFormItem
         name="to_number"
-        label={t("famulorToNumber")}
-        tooltip={t("famulorToNumberTip")}
+        label={t('famulorToNumber')}
+        tooltip={t('famulorToNumberTip')}
       >
         <Input placeholder="+4930123456"></Input>
       </RAGFlowFormItem>
       <RAGFlowFormItem
         name="search"
-        label={t("famulorSearch")}
-        tooltip={t("famulorSearchTip")}
+        label={t('famulorSearch')}
+        tooltip={t('famulorSearchTip')}
       >
         <Input></Input>
       </RAGFlowFormItem>
       <TopNFormField max={200}></TopNFormField>
       <SwitchFormField
         name="allow_write_actions"
-        label={t("famulorAllowWriteActions")}
-        tooltip={t("famulorAllowWriteActionsTip")}
+        label={t('famulorAllowWriteActions')}
+        tooltip={t('famulorAllowWriteActionsTip')}
       ></SwitchFormField>
     </>
   );
@@ -124,7 +136,7 @@ function FamulorForm({ node }: INextOperatorForm) {
       partialSchema={partialSchema}
       validateOnChange
     >
-      <FamulorWidgets></FamulorWidgets>
+      <FamulorWidgets canvasNode></FamulorWidgets>
     </StandardSearchNodeForm>
   );
 }
