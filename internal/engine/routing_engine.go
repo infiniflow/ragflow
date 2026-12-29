@@ -153,6 +153,33 @@ func (r *RoutingEngine) metadataRoutes(ctx context.Context, kbIDs []string) ([]d
 	return routes, nil
 }
 
+// chunkRoutes selects the engines for a chunk search. Dataset IDs route to the
+// engines that hold them. A search with no dataset IDs stays on the primary
+// engine unless it names a tenant chunk index, which can hold grouped datasets.
+func (r *RoutingEngine) chunkRoutes(ctx context.Context, kbIDs, indexNames []string) ([]datasetRoute, error) {
+	if len(kbIDs) > 0 {
+		return r.datasetRoutes(ctx, kbIDs)
+	}
+	if !searchesDatasetIndex(indexNames) {
+		return []datasetRoute{{engine: r.primary}}, nil
+	}
+	engines := r.allEngines()
+	routes := make([]datasetRoute, 0, len(engines))
+	for _, impl := range engines {
+		routes = append(routes, datasetRoute{engine: impl})
+	}
+	return routes, nil
+}
+
+func searchesDatasetIndex(indexNames []string) bool {
+	for _, name := range indexNames {
+		if strings.HasPrefix(name, "ragflow_") {
+			return true
+		}
+	}
+	return false
+}
+
 // datasetRoutes resolves every dataset placement once and groups the datasets
 // by the engine that holds them.
 func (r *RoutingEngine) datasetRoutes(ctx context.Context, datasetIDs []string) ([]datasetRoute, error) {
@@ -217,12 +244,7 @@ func (r *RoutingEngine) Search(ctx context.Context, req *types.SearchRequest) (*
 	if req == nil {
 		return r.primary.Search(ctx, req)
 	}
-	// Memory, skill and other non-dataset indexes live only on the primary
-	// engine and are searched without dataset IDs.
-	if len(req.KbIDs) == 0 {
-		return r.primary.Search(ctx, req)
-	}
-	routes, err := r.datasetRoutes(ctx, req.KbIDs)
+	routes, err := r.chunkRoutes(ctx, req.KbIDs, req.IndexNames)
 	if err != nil {
 		return nil, err
 	}
@@ -230,17 +252,21 @@ func (r *RoutingEngine) Search(ctx context.Context, req *types.SearchRequest) (*
 		return routes[0].engine.Search(ctx, req)
 	}
 	merged := &types.SearchResult{}
-	fetch := *req
-	if fetch.Limit <= 0 {
-		fetch.Limit = defaultSearchLimit
+	limit := req.Limit
+	if limit <= 0 {
+		limit = defaultSearchLimit
 	}
+	fetch := *req
+	fetch.Limit = limit
 	if req.Offset > 0 {
 		fetch.Offset = 0
-		fetch.Limit = req.Offset + fetch.Limit
+		fetch.Limit = req.Offset + limit
 	}
 	for _, route := range routes {
 		scoped := fetch
-		scoped.KbIDs = route.kbIDs
+		if len(route.kbIDs) > 0 {
+			scoped.KbIDs = route.kbIDs
+		}
 		part, err := route.engine.Search(ctx, &scoped)
 		if err != nil {
 			return nil, err
@@ -252,7 +278,7 @@ func (r *RoutingEngine) Search(ctx context.Context, req *types.SearchRequest) (*
 		merged.Total += part.Total
 	}
 	sortSearchChunks(merged.Chunks, req.OrderBy)
-	merged.Chunks = sliceChunks(merged.Chunks, req.Offset, req.Limit)
+	merged.Chunks = sliceChunks(merged.Chunks, req.Offset, limit)
 	return merged, nil
 }
 
@@ -577,15 +603,25 @@ func (r *RoutingEngine) KNNScores(ctx context.Context, chunks []map[string]inter
 	if len(r.groups) == 0 {
 		return r.primary.KNNScores(ctx, chunks, queryVector, topK)
 	}
+	ids := make([]string, 0, len(chunks))
+	for _, chunk := range chunks {
+		if kbID, _ := chunk["kb_id"].(string); strings.TrimSpace(kbID) != "" {
+			ids = append(ids, kbID)
+		}
+	}
+	names, err := r.groupNames(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
 	byEngine := map[DocEngine][]map[string]interface{}{}
 	var order []DocEngine
 	for _, chunk := range chunks {
 		kbID, _ := chunk["kb_id"].(string)
 		impl := r.primary
-		if strings.TrimSpace(kbID) != "" {
-			var err error
-			if impl, err = r.engineForDataset(ctx, kbID); err != nil {
-				return nil, err
+		if id := strings.TrimSpace(kbID); id != "" {
+			var routeErr error
+			if impl, routeErr = r.engineForGroup(names[id]); routeErr != nil {
+				return nil, routeErr
 			}
 		}
 		if _, ok := byEngine[impl]; !ok {

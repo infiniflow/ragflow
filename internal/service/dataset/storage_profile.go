@@ -17,10 +17,15 @@
 package dataset
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
+	"ragflow/internal/entity"
 	"ragflow/internal/server"
+	"ragflow/internal/service"
+
+	"gorm.io/gorm"
 )
 
 func requestedResourceGroup(resourceGroup, storageProfile *string) (*string, error) {
@@ -47,6 +52,43 @@ func requestedResourceGroup(resourceGroup, storageProfile *string) (*string, err
 		return nil, err
 	}
 	return &normalized, nil
+}
+
+func datasetStorageProfile(resourceGroup, storageProfile *string) (string, error) {
+	requested, err := requestedResourceGroup(resourceGroup, storageProfile)
+	if err != nil || requested == nil {
+		return "", err
+	}
+	return *requested, nil
+}
+
+func applyRequestedResourceGroup(req service.UpdateDatasetRequest, kb *entity.Knowledgebase, updates map[string]interface{}) error {
+	requested, err := requestedResourceGroup(req.ResourceGroup, req.StorageProfile)
+	if err != nil || requested == nil {
+		return err
+	}
+	if *requested != kb.StorageProfile && kb.DocNum > 0 {
+		return errResourceGroupLocked
+	}
+	updates["storage_profile"] = *requested
+	return nil
+}
+
+var errResourceGroupLocked = errors.New("resource_group cannot change after documents exist")
+
+func rejectResourceGroupChange(tx *gorm.DB, datasetID string, lockedKB entity.Knowledgebase, updates map[string]interface{}) error {
+	profileValue, ok := updates["storage_profile"].(string)
+	if !ok || profileValue == lockedKB.StorageProfile {
+		return nil
+	}
+	var documentCount int64
+	if err := tx.Model(&entity.Document{}).Where("kb_id = ?", datasetID).Count(&documentCount).Error; err != nil {
+		return fmt.Errorf("database operation failed: %w", err)
+	}
+	if lockedKB.DocNum > 0 || documentCount > 0 {
+		return errResourceGroupLocked
+	}
+	return nil
 }
 
 func normalizeStorageProfile(value string) (string, error) {

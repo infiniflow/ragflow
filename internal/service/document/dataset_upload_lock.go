@@ -73,6 +73,13 @@ func storageForUpload(kb *entity.Knowledgebase) (storage.Storage, error) {
 	return storage.StorageForProfile(kb.StorageProfile)
 }
 
+func assertSyncDatasetProfile(ctx context.Context, tx *gorm.DB, kb *entity.Knowledgebase) error {
+	if kb == nil {
+		return fmt.Errorf("dataset is required")
+	}
+	return assertDatasetProfileUnchanged(ctx, tx, kb.ID, kb.StorageProfile)
+}
+
 func lockDatasetRow(ctx context.Context, tx *gorm.DB, kbID string) error {
 	var locked entity.Knowledgebase
 	return tx.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).

@@ -417,6 +417,56 @@ func TestRoutingEngineUnscopedSearchStaysOnPrimary(t *testing.T) {
 	}
 }
 
+func TestRoutingEngineUnscopedDatasetSearchFansOut(t *testing.T) {
+	primary := &crossEngine{stubDocEngine: stubDocEngine{name: "primary"}}
+	grouped := &crossEngine{stubDocEngine: stubDocEngine{name: "ictihat"}}
+	routing := newCrossRouting(primary, grouped)
+	if _, err := routing.Search(context.Background(), &types.SearchRequest{IndexNames: []string{"ragflow_t"}, Limit: 10}); err != nil {
+		t.Fatal(err)
+	}
+	if primary.searches != 1 || grouped.searches != 1 {
+		t.Fatalf("searches primary=%d group=%d", primary.searches, grouped.searches)
+	}
+}
+
+func TestRoutingEngineCrossEngineSearchDefaultLimit(t *testing.T) {
+	primary := &limitEngine{stubDocEngine: stubDocEngine{name: "primary"}, hits: 30}
+	grouped := &limitEngine{stubDocEngine: stubDocEngine{name: "ictihat"}, hits: 30}
+	routing := NewRoutingEngine(primary, map[string]DocEngine{"ictihat": grouped}, func(_ context.Context, datasetID string) (string, error) {
+		if datasetID == "kb-ictihat" {
+			return "ictihat", nil
+		}
+		return "", nil
+	})
+	result, err := routing.Search(context.Background(), &types.SearchRequest{
+		IndexNames: []string{"ragflow_t"},
+		KbIDs:      []string{"kb-user", "kb-ictihat"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Chunks) != 30 {
+		t.Fatalf("merged chunks = %d, want 30", len(result.Chunks))
+	}
+}
+
+type limitEngine struct {
+	stubDocEngine
+	hits int
+}
+
+func (s *limitEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	n := s.hits
+	if req != nil && req.Limit > 0 && req.Limit < n {
+		n = req.Limit
+	}
+	chunks := make([]map[string]interface{}, n)
+	for i := range chunks {
+		chunks[i] = map[string]interface{}{"engine": s.name, "id": fmt.Sprintf("%s-%d", s.name, i)}
+	}
+	return &types.SearchResult{Chunks: chunks, Total: int64(n)}, nil
+}
+
 func TestRoutingEngineKNNScoresUseOwningEngine(t *testing.T) {
 	primary := &crossEngine{stubDocEngine: stubDocEngine{name: "primary"}}
 	grouped := &crossEngine{stubDocEngine: stubDocEngine{name: "ictihat"}}

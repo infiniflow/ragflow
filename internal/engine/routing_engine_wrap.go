@@ -45,12 +45,5 @@ func wrapResourceGroupEngines(_ context.Context, primary DocEngine, engineType s
 			Password: group.Elasticsearch.Password,
 		})
 	}
-	routing := NewRoutingEngine(primary, groups, lookupDatasetResourceGroup)
-	names := make([]string, 0, len(cfg.GetResourceGroups()))
-	for name := range cfg.GetResourceGroups() {
-		names = append(names, name)
-	}
-	routing.SetKnownGroups(names)
-	routing.SetBatchLookup(lookupDatasetResourceGroups)
-	return routing, nil
+	return finishResourceGroupEngine(primary, groups), nil
 }

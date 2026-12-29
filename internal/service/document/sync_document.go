@@ -386,7 +386,7 @@ func (s *DocumentService) insertSyncDocument(ctx context.Context, input service.
 	// uploaded it by hand, and a version that cannot be written must take the row
 	// with it rather than leave content no restore can reach.
 	if err = withSyncDocumentPublication(ctx, input, func(ctx context.Context, tx *gorm.DB) error {
-		if err := assertDatasetProfileUnchanged(ctx, tx, kb.ID, kb.StorageProfile); err != nil {
+		if err := assertSyncDatasetProfile(ctx, tx, kb); err != nil {
 			return err
 		}
 		if err := s.insertDocumentTx(ctx, tx, doc); err != nil {
@@ -437,7 +437,7 @@ func (s *DocumentService) updateSyncDocument(ctx context.Context, input service.
 	}
 	kb := &input.TaskContext.Knowledgebase
 	if err := withSyncDocumentPublication(ctx, input, func(ctx context.Context, tx *gorm.DB) error {
-		if err := assertDatasetProfileUnchanged(ctx, tx, kb.ID, kb.StorageProfile); err != nil {
+		if err := assertSyncDatasetProfile(ctx, tx, kb); err != nil {
 			return err
 		}
 		if err := s.documentDAO.UpdateByID(ctx, tx, doc.ID, updates); err != nil {

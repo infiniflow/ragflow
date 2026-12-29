@@ -115,14 +115,8 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 		}
 		simpleUpdates["language"] = language
 	}
-	if requested, profileErr := requestedResourceGroup(req.ResourceGroup, req.StorageProfile); profileErr != nil {
-		return nil, common.CodeDataError, profileErr
-	} else if requested != nil {
-		profile := *requested
-		if profile != kb.StorageProfile && kb.DocNum > 0 {
-			return nil, common.CodeDataError, errors.New("resource_group cannot change after documents exist")
-		}
-		simpleUpdates["storage_profile"] = profile
+	if err := applyRequestedResourceGroup(req, kb, simpleUpdates); err != nil {
+		return nil, common.CodeDataError, err
 	}
 	if req.Permission != nil {
 		permission := strings.TrimSpace(*req.Permission)
@@ -267,16 +261,13 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 		for key, value := range simpleUpdates {
 			updates[key] = value
 		}
-		if profileValue, ok := updates["storage_profile"].(string); ok && profileValue != lockedKB.StorageProfile {
-			var documentCount int64
-			if err := tx.Model(&entity.Document{}).Where("kb_id = ?", datasetID).Count(&documentCount).Error; err != nil {
-				txCode = common.CodeServerError
-				return fmt.Errorf("database operation failed: %w", err)
-			}
-			if lockedKB.DocNum > 0 || documentCount > 0 {
+		if err := rejectResourceGroupChange(tx, datasetID, *lockedKB, updates); err != nil {
+			if errors.Is(err, errResourceGroupLocked) {
 				txCode = common.CodeDataError
-				return errors.New("resource_group cannot change after documents exist")
+			} else {
+				txCode = common.CodeServerError
 			}
+			return err
 		}
 		if permissionValue, ok := updates["permission"].(string); ok {
 			if permissionValue != lockedKB.Permission {

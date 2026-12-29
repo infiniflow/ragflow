@@ -3341,6 +3341,9 @@ func HydrateChunkVectors(ctx context.Context, kbinfos map[string]interface{}, te
 	// zero-placeholder chunks, leaving them at zero similarity where they can
 	// never be cited.
 	svc := nlp.NewRetrievalService(docEngine, dao.NewDocumentDAO())
+	if len(kbIDs) == 0 {
+		kbIDs = chunkDatasetIDs(chunks)
+	}
 	if engine.Type(docEngine) != engine.EngineOpenGauss {
 		if dim <= 0 {
 			dim = firstChunkVectorDim(chunks)
@@ -3406,6 +3409,28 @@ func hydrateVectorBatch(ctx context.Context, svc *nlp.RetrievalService, chunks [
 		}
 	}
 	return hits, nil
+}
+
+// chunkDatasetIDs collects the dataset of each chunk so a vector fetch can
+// reach the engine that stores it.
+func chunkDatasetIDs(chunks []map[string]interface{}) []string {
+	seen := map[string]struct{}{}
+	var ids []string
+	for _, chunk := range chunks {
+		kb := common.FirstEngineString(chunk["kb_id"])
+		if kb == "" {
+			kb = common.FirstEngineString(chunk["dataset_id"])
+		}
+		if kb == "" {
+			continue
+		}
+		if _, ok := seen[kb]; ok {
+			continue
+		}
+		seen[kb] = struct{}{}
+		ids = append(ids, kb)
+	}
+	return ids
 }
 
 // chunkVector reads a chunk's embedding vector in the shapes the in-process

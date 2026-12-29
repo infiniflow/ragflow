@@ -604,6 +604,18 @@ func TestHydrateChunkVectors_NilKbinfosNoop(t *testing.T) {
 	}
 }
 
+func TestChunkDatasetIDs(t *testing.T) {
+	ids := chunkDatasetIDs([]map[string]interface{}{
+		{"kb_id": "kb-a"},
+		{"dataset_id": "kb-b"},
+		{"kb_id": "kb-a"},
+		{"id": "no-dataset"},
+	})
+	if len(ids) != 2 || ids[0] != "kb-a" || ids[1] != "kb-b" {
+		t.Fatalf("dataset ids = %v", ids)
+	}
+}
+
 // TestVectorSignalHelpers pins that a zero vector is NOT hydrated content:
 // hydration skips a chunk only when at least one element is non-zero, so a
 // placeholder of zeros must still be queued for the engine fetch. Without that,

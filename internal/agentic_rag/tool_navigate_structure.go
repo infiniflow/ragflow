@@ -844,6 +844,7 @@ func structureNodeLoader(ctx context.Context, datasetIDs, ids []string) []chunkW
 	}
 	req := &enginetypes.SearchRequest{
 		IndexNames:   IndexNamesFor(ctx, datasetIDs),
+		KbIDs:        datasetIDs,
 		SelectFields: []string{"content_with_weight", "docnm_kwd", "doc_id", "id"},
 		Filter:       map[string]interface{}{"id": ids},
 		Limit:        len(ids),

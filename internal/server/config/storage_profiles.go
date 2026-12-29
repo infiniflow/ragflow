@@ -54,75 +54,102 @@ func (c *Config) parseStorageProfiles(v *viper.Viper) error {
 	c.storageProfiles = map[string]StorageProfileConfig{}
 	c.resourceGroups = map[string]ResourceGroupConfig{}
 
-	if v.IsSet("storage_profiles") {
-		raw := v.GetStringMap("storage_profiles")
-		for name := range raw {
-			key := strings.ToLower(strings.TrimSpace(name))
-			if key == "" {
-				return fmt.Errorf("storage_profiles: empty profile name")
-			}
-			if len(key) > 64 {
-				return fmt.Errorf("storage_profiles.%s: name exceeds 64 characters", key)
-			}
-			sub := v.Sub("storage_profiles." + name)
-			if sub == nil {
-				return fmt.Errorf("storage_profiles.%s: invalid profile", key)
-			}
-			profile, err := parseStorageProfile("storage_profiles."+key, sub)
-			if err != nil {
-				return err
-			}
-			c.resourceGroups[key] = ResourceGroupConfig{Storage: profile}
-			c.storageProfiles[key] = profile
-		}
+	if err := c.parseStorageProfileSection(v); err != nil {
+		return err
 	}
+	return c.parseResourceGroupSection(v)
+}
 
-	if v.IsSet("resource_groups") {
-		raw := v.GetStringMap("resource_groups")
-		for name := range raw {
-			key := strings.ToLower(strings.TrimSpace(name))
-			if key == "" {
-				return fmt.Errorf("resource_groups: empty group name")
-			}
-			if len(key) > 64 {
-				return fmt.Errorf("resource_groups.%s: name exceeds 64 characters", key)
-			}
-			if _, exists := c.resourceGroups[key]; exists {
-				return fmt.Errorf("resource_groups.%s: name already used by storage_profiles", key)
-			}
-			sub := v.Sub("resource_groups." + name)
-			if sub == nil {
-				return fmt.Errorf("resource_groups.%s: invalid group", key)
-			}
-			storageSub := sub.Sub("storage")
-			if storageSub == nil {
-				return fmt.Errorf("resource_groups.%s: storage is required", key)
-			}
-			profile, err := parseStorageProfile("resource_groups."+key+".storage", storageSub)
-			if err != nil {
-				return err
-			}
-			group := ResourceGroupConfig{Storage: profile}
-			if sub.IsSet("elasticsearch") {
-				esSub := sub.Sub("elasticsearch")
-				if esSub == nil {
-					return fmt.Errorf("resource_groups.%s.elasticsearch: invalid section", key)
-				}
-				hosts := strings.TrimSpace(esSub.GetString("hosts"))
-				if hosts == "" {
-					return fmt.Errorf("resource_groups.%s.elasticsearch: hosts is required", key)
-				}
-				group.Elasticsearch = &ElasticsearchConfig{
-					Hosts:    hosts,
-					Username: esSub.GetString("username"),
-					Password: esSub.GetString("password"),
-				}
-			}
-			c.resourceGroups[key] = group
-			c.storageProfiles[key] = profile
+func (c *Config) parseStorageProfileSection(v *viper.Viper) error {
+	if !v.IsSet("storage_profiles") {
+		return nil
+	}
+	for name := range v.GetStringMap("storage_profiles") {
+		key, err := normalizeGroupName("storage_profiles", name)
+		if err != nil {
+			return err
 		}
+		sub := v.Sub("storage_profiles." + name)
+		if sub == nil {
+			return fmt.Errorf("storage_profiles.%s: invalid profile", key)
+		}
+		profile, err := parseStorageProfile("storage_profiles."+key, sub)
+		if err != nil {
+			return err
+		}
+		c.resourceGroups[key] = ResourceGroupConfig{Storage: profile}
+		c.storageProfiles[key] = profile
 	}
 	return nil
+}
+
+func (c *Config) parseResourceGroupSection(v *viper.Viper) error {
+	if !v.IsSet("resource_groups") {
+		return nil
+	}
+	for name := range v.GetStringMap("resource_groups") {
+		key, err := normalizeGroupName("resource_groups", name)
+		if err != nil {
+			return err
+		}
+		if _, exists := c.resourceGroups[key]; exists {
+			return fmt.Errorf("resource_groups.%s: name already used by storage_profiles", key)
+		}
+		group, err := parseResourceGroup(v, name, key)
+		if err != nil {
+			return err
+		}
+		c.resourceGroups[key] = group
+		c.storageProfiles[key] = group.Storage
+	}
+	return nil
+}
+
+func normalizeGroupName(section, name string) (string, error) {
+	key := strings.ToLower(strings.TrimSpace(name))
+	if key == "" {
+		if section == "storage_profiles" {
+			return "", fmt.Errorf("storage_profiles: empty profile name")
+		}
+		return "", fmt.Errorf("resource_groups: empty group name")
+	}
+	if len(key) > 64 {
+		return "", fmt.Errorf("%s.%s: name exceeds 64 characters", section, key)
+	}
+	return key, nil
+}
+
+func parseResourceGroup(v *viper.Viper, name, key string) (ResourceGroupConfig, error) {
+	sub := v.Sub("resource_groups." + name)
+	if sub == nil {
+		return ResourceGroupConfig{}, fmt.Errorf("resource_groups.%s: invalid group", key)
+	}
+	storageSub := sub.Sub("storage")
+	if storageSub == nil {
+		return ResourceGroupConfig{}, fmt.Errorf("resource_groups.%s: storage is required", key)
+	}
+	profile, err := parseStorageProfile("resource_groups."+key+".storage", storageSub)
+	if err != nil {
+		return ResourceGroupConfig{}, err
+	}
+	group := ResourceGroupConfig{Storage: profile}
+	if !sub.IsSet("elasticsearch") {
+		return group, nil
+	}
+	esSub := sub.Sub("elasticsearch")
+	if esSub == nil {
+		return ResourceGroupConfig{}, fmt.Errorf("resource_groups.%s.elasticsearch: invalid section", key)
+	}
+	hosts := strings.TrimSpace(esSub.GetString("hosts"))
+	if hosts == "" {
+		return ResourceGroupConfig{}, fmt.Errorf("resource_groups.%s.elasticsearch: hosts is required", key)
+	}
+	group.Elasticsearch = &ElasticsearchConfig{
+		Hosts:    hosts,
+		Username: esSub.GetString("username"),
+		Password: esSub.GetString("password"),
+	}
+	return group, nil
 }
 
 func parseStorageProfile(path string, sub *viper.Viper) (StorageProfileConfig, error) {

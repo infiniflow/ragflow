@@ -44,15 +44,15 @@ func (r *RoutingEngine) Walk(ctx context.Context, req *types.SearchRequest, visi
 	if req == nil {
 		return nil
 	}
-	if len(req.KbIDs) == 0 {
+	routes, err := r.chunkRoutes(ctx, req.KbIDs, req.IndexNames)
+	if err != nil {
+		return err
+	}
+	if len(routes) == 1 && len(req.KbIDs) == 0 && len(routes[0].kbIDs) == 0 && routes[0].engine == r.primary {
 		if walker, ok := r.primary.(types.RowWalker); ok {
 			return walker.Walk(ctx, req, visit)
 		}
 		return WalkRows(ctx, r.primary, req, visit)
-	}
-	routes, err := r.datasetRoutes(ctx, req.KbIDs)
-	if err != nil {
-		return err
 	}
 	stopped := false
 	wrapped := func(page []map[string]interface{}) error {
@@ -71,7 +71,9 @@ func (r *RoutingEngine) Walk(ctx context.Context, req *types.SearchRequest, visi
 		}
 		impl := route.engine
 		scoped := *req
-		scoped.KbIDs = route.kbIDs
+		if len(route.kbIDs) > 0 {
+			scoped.KbIDs = route.kbIDs
+		}
 		var walkErr error
 		if walker, ok := impl.(types.RowWalker); ok {
 			walkErr = walker.Walk(ctx, &scoped, wrapped)
@@ -174,16 +176,16 @@ func (r *RoutingEngine) SearchByRegexp(ctx context.Context, req *types.RegexpSea
 	if req == nil {
 		return nil, fmt.Errorf("regexp search request is required")
 	}
-	if len(req.KbIDs) == 0 {
-		searcher, ok := r.primary.(regexpSearcher)
+	routes, err := r.chunkRoutes(ctx, req.KbIDs, req.IndexNames)
+	if err != nil {
+		return nil, err
+	}
+	if len(routes) == 1 && len(routes[0].kbIDs) == 0 {
+		searcher, ok := routes[0].engine.(regexpSearcher)
 		if !ok {
 			return nil, fmt.Errorf("document engine does not support regexp search")
 		}
 		return searcher.SearchByRegexp(ctx, req)
-	}
-	routes, err := r.datasetRoutes(ctx, req.KbIDs)
-	if err != nil {
-		return nil, err
 	}
 	if len(routes) == 1 {
 		searcher, ok := routes[0].engine.(regexpSearcher)
@@ -199,7 +201,9 @@ func (r *RoutingEngine) SearchByRegexp(ctx context.Context, req *types.RegexpSea
 			return nil, fmt.Errorf("document engine does not support regexp search")
 		}
 		scoped := *req
-		scoped.KbIDs = route.kbIDs
+		if len(route.kbIDs) > 0 {
+			scoped.KbIDs = route.kbIDs
+		}
 		part, err := searcher.SearchByRegexp(ctx, &scoped)
 		if err != nil {
 			return nil, err

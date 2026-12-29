@@ -328,11 +328,9 @@ func (d *DatasetService) CreateDataset(ctx context.Context, req *service.CreateD
 	}
 	parserConfig = service.ApplyComponentScopedParserConfig(parserConfig, llmID)
 
-	storageProfile := ""
-	if requested, profileErr := requestedResourceGroup(req.ResourceGroup, req.StorageProfile); profileErr != nil {
+	storageProfile, profileErr := datasetStorageProfile(req.ResourceGroup, req.StorageProfile)
+	if profileErr != nil {
 		return nil, common.CodeDataError, profileErr
-	} else if requested != nil {
-		storageProfile = *requested
 	}
 
 	kb := &entity.Knowledgebase{
