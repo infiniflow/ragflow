@@ -671,6 +671,96 @@ func TestRunAgent_RealCanvas_WaitForUserResume(t *testing.T) {
 	}
 }
 
+func TestRunAgent_ResumeWithFiles(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	makeCanvasWithDSL(t, "files", "user-1", "tenant-1", "files-v1", map[string]any{
+		"globals": map[string]any{"sys.files": []any{}},
+		"components": map[string]any{
+			"begin": map[string]any{
+				"obj":        map[string]any{"component_name": "Begin", "params": map[string]any{"layout_recognize": "Plain Text"}},
+				"downstream": []any{"ask"},
+			},
+			"ask": map[string]any{
+				"obj":        map[string]any{"component_name": "UserFillUp"},
+				"upstream":   []any{"begin"},
+				"downstream": []any{"confirm"},
+			},
+			"confirm": map[string]any{
+				"obj":        map[string]any{"component_name": "UserFillUp"},
+				"upstream":   []any{"ask"},
+				"downstream": []any{"message"},
+			},
+			"message": map[string]any{
+				"obj":      map[string]any{"component_name": "Message", "params": map[string]any{"text": "files: {{sys.files}}"}},
+				"upstream": []any{"confirm"},
+			},
+		},
+	})
+
+	memory := storage.NewMemoryStorage()
+	factory := storage.GetStorageFactory()
+	previous := factory.GetStorage()
+	factory.SetStorage(memory)
+	t.Cleanup(func() { factory.SetStorage(previous) })
+	upload := func(name string) []map[string]any {
+		t.Helper()
+		if err := memory.Put(t.Context(), "user-1-downloads", name, []byte(name+" payload")); err != nil {
+			t.Fatal(err)
+		}
+		return []map[string]any{{"id": name, "name": name + ".txt", "mime_type": "text/plain", "created_by": "user-1"}}
+	}
+	first, second := upload("first"), upload("second")
+
+	tracker, mr := newRunTrackerForTest(t, time.Hour)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	svc := NewAgentServiceWithOptions(canvas.NewKvrocksCheckPointStoreWithClient(client, time.Hour), nil, tracker)
+	for _, tc := range []struct {
+		name                  string
+		start, reply, confirm []map[string]any
+		want                  string
+	}{
+		{"replace", first, nil, second, "second payload"},
+		{"add", nil, nil, second, "second payload"},
+		{"retain", first, nil, nil, "first payload"},
+		{"empty list", first, nil, []map[string]any{}, "first payload"},
+		{"retain replacement", first, second, nil, "second payload"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runUploadTurn(t, svc, tc.name, tc.start, 1)
+			runUploadTurn(t, svc, tc.name, tc.reply, 1)
+			messages := runUploadTurn(t, svc, tc.name, tc.confirm, 0)
+			if len(messages) != 1 || !strings.Contains(messages[0].Content, tc.want) {
+				t.Errorf("resumed message = %+v, want %q", messages, tc.want)
+			}
+			session := getAPIConversationForTest(t, db, tc.name)
+			globals, _ := session.RuntimeState["globals"].(map[string]any)
+			files, _ := globals["sys.files"].([]any)
+			if len(files) != 1 {
+				t.Fatalf("persisted sys.files = %#v, want one file", globals["sys.files"])
+			}
+			if content, ok := files[0].(string); !ok || !strings.Contains(content, tc.want) {
+				t.Errorf("persisted sys.files = %v, want only %q", files, tc.want)
+			}
+		})
+	}
+}
+
+func runUploadTurn(t *testing.T, svc *AgentService, sessionID string, files []map[string]any, wantForms int) []canvas.MessageEvent {
+	t.Helper()
+	ctx := WithAgentSessionID(serviceTestContext(t, "user-1", "tenant-1"), sessionID)
+	events, err := svc.RunAgent(ctx, "files", sessionID, "", "continue", files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages, waiting, errs, _, done := drainAgentEvents(t, events)
+	if len(errs) != 0 || !done || len(waiting) != wantForms {
+		t.Fatalf("waiting=%+v, want %d form(s), errors=%+v, done=%v", waiting, wantForms, errs, done)
+	}
+	return messages
+}
+
 func TestRunAgent_InterruptPersistsPartialAssistantHistory(t *testing.T) {
 	testDB := setupServiceTestDB(t)
 	if err := testDB.AutoMigrate(

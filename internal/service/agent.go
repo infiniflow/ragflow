@@ -2621,6 +2621,7 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 		if sessionID != "" {
 			state.SetSys("session_id", sessionID)
 		}
+		var invokeOpts []compose.Option
 		if rawFiles, ok := root["files"].([]map[string]interface{}); ok && len(rawFiles) > 0 {
 			// Only used for ParseAgentUploads (read-only); nil DocRemover means
 			// this FileService MUST NOT be used for DeleteFiles.
@@ -2632,6 +2633,7 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 				return nil, fmt.Errorf("parse agent files: %w", ferr)
 			}
 			state.SetSys("files", files)
+			invokeOpts = append(invokeOpts, withResumeUploads(files))
 		}
 		state.IncrementConversationTurns()
 		ctx2 = runtime.WithState(ctx2, state)
@@ -2704,9 +2706,8 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 		}
 
 		// Invoke.
-		var invokeOpts []compose.Option
 		if cpID != "" {
-			invokeOpts = []compose.Option{compose.WithCheckPointID(cpID)}
+			invokeOpts = append(invokeOpts, compose.WithCheckPointID(cpID))
 		}
 		if forceNewRun, _ := root["__force_new_run__"].(bool); forceNewRun {
 			// Completed checkpoints retain node state from the previous graph.
@@ -2883,6 +2884,17 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 		s.markRunSucceeded(ctx2, runID)
 		return state, nil
 	}
+}
+
+// The first resumed node copies checkpoint globals into the request state.
+// Replace the saved files before that copy, only when this turn supplied uploads.
+func withResumeUploads(files []string) compose.Option {
+	return compose.WithStateModifier(func(_ context.Context, _ compose.NodePath, saved any) error {
+		if state, ok := saved.(*canvas.CanvasState); ok {
+			state.SetSys("files", files)
+		}
+		return nil
+	})
 }
 
 func beginLayoutRecognize(c *canvas.Canvas) string {
