@@ -939,6 +939,92 @@ func TestCodeExec_LegacyDSLWrapperPreservesConfiguredLangAgainstNaturalLanguageI
 	if _, err := c.Invoke(debugCtx, nil, map[string]any{"lang": "English"}); err == nil || !strings.Contains(err.Error(), "invalid language") {
 		t.Fatalf("CodeExec.Invoke in component debug = %v, want invalid language error", err)
 	}
+
+	// When configured via primary "language", a discarded "language" input (empty,
+	// whitespace, nil, or excluded by script arguments) must not block a valid
+	// runtime "lang" override from clearing the configured "language".
+	primaryComp, err := New(componentNameCodeExec, map[string]any{
+		"language": "python",
+		"script":   "console.log('ok')",
+	})
+	if err != nil {
+		t.Fatalf("New(CodeExec with language): %v", err)
+	}
+	for _, tc := range []struct {
+		name   string
+		inputs map[string]any
+	}{
+		{name: "empty language with valid lang", inputs: map[string]any{"language": "", "lang": "javascript"}},
+		{name: "whitespace language with valid lang", inputs: map[string]any{"language": "   ", "lang": "javascript"}},
+		{name: "nil language with valid lang", inputs: map[string]any{"language": nil, "lang": "javascript"}},
+		{name: "natural-language primary with valid lang", inputs: map[string]any{"language": "English", "lang": "javascript"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder.req.Lang = ""
+			if _, err := primaryComp.Invoke(t.Context(), nil, tc.inputs); err != nil {
+				t.Fatalf("Invoke(%s): %v", tc.name, err)
+			}
+			if recorder.req.Lang != "nodejs" {
+				t.Fatalf("Invoke(%s) sandbox lang = %q, want nodejs", tc.name, recorder.req.Lang)
+			}
+		})
+	}
+
+	if _, err := primaryComp.Invoke(debugCtx, nil, map[string]any{"lang": "English"}); err == nil || !strings.Contains(err.Error(), "invalid language") {
+		t.Fatalf("CodeExec.Invoke(language=python) in component debug = %v, want invalid language error", err)
+	}
+}
+
+func TestCodeExec_MergeInputsLanguagePrecedence(t *testing.T) {
+	tests := []struct {
+		name     string
+		params   map[string]any
+		inputs   map[string]any
+		isDebug  bool
+		wantLang string
+	}{
+		{
+			name:     "ignores natural-language dataset lang in workflow mode",
+			params:   map[string]any{"lang": "python"},
+			inputs:   map[string]any{"lang": "Chinese"},
+			wantLang: "python",
+		},
+		{
+			name:     "discarded empty language does not block valid lang override",
+			params:   map[string]any{"language": "python"},
+			inputs:   map[string]any{"language": "", "lang": "javascript"},
+			wantLang: "nodejs",
+		},
+		{
+			name:     "argument-excluded language does not block valid lang override",
+			params:   map[string]any{"language": "python", "arguments": map[string]any{"language": "string"}},
+			inputs:   map[string]any{"language": "python", "lang": "javascript"},
+			wantLang: "nodejs",
+		},
+		{
+			name:     "surviving primary language takes precedence over alias lang",
+			params:   map[string]any{"lang": "nodejs"},
+			inputs:   map[string]any{"language": "python3", "lang": "javascript"},
+			wantLang: "python",
+		},
+		{
+			name:     "debug mode preserves invalid lang for fast-fail tool validation",
+			params:   map[string]any{"language": "python"},
+			inputs:   map[string]any{"lang": "English"},
+			isDebug:  true,
+			wantLang: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			merged := mergeCodeExecInputs(tt.params, tt.inputs, tt.isDebug)
+			got := agenttool.NormalizeCodeExecLang(stringParam(merged["language"]), stringParam(merged["lang"]))
+			if got != tt.wantLang {
+				t.Fatalf("resolved lang = %q, want %q (merged=%#v)", got, tt.wantLang, merged)
+			}
+		})
+	}
 }
 
 // countingInvoker records every call and returns an error every
