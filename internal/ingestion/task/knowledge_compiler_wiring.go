@@ -449,8 +449,7 @@ func wikiCompiledRows(output map[string]any) []map[string]any {
 		if !ok {
 			continue
 		}
-		compileKWD := enginetypes.CompilationRowType(row)
-		if compileKWD != "wiki_page" && compileKWD != "wiki_section" {
+		if !enginetypes.IsWikiStagingRow(row) {
 			continue
 		}
 		row["available_int"] = 0

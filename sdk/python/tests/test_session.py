@@ -16,6 +16,7 @@
 
 from unittest.mock import MagicMock
 
+import pytest
 from ragflow_sdk.modules.session import Session
 
 
@@ -127,6 +128,34 @@ def test_ask_agent_non_streaming_end_to_end():
     assert answers[0].id == "msg_agent_end_to_end"
     assert len(answers[0].reference) == 1
     assert answers[0].reference[0]["id"] == "chk_3"
+
+
+def test_agent_stream_raises_on_cancellation_after_partial_answer():
+    rag = MockRAG()
+    rag.post = MagicMock()
+    rag.post.return_value.iter_lines.side_effect = stream_lines(
+        [
+            'data: {"event":"message","data":{"content":"Partial"}}',
+            'data: {"event":"cancelled","data":{"message":"Stopped by user"}}',
+            "data:[DONE]",
+        ]
+    )
+    session = Session(rag, {"id": "s", "agent_id": "a"})
+    messages = session.ask("Start", stream=True)
+
+    assert next(messages).content == "Partial"
+    with pytest.raises(RuntimeError, match="Stopped by user"):
+        next(messages)
+
+
+def test_agent_stream_raises_on_cancellation_without_a_message():
+    rag = MockRAG()
+    rag.post = MagicMock()
+    rag.post.return_value.iter_lines.side_effect = stream_lines(['data: {"event":"cancelled","data":{}}', "data:[DONE]"])
+    session = Session(rag, {"id": "s", "agent_id": "a"})
+
+    with pytest.raises(RuntimeError, match="Agent run was cancelled"):
+        list(session.ask("Start", stream=True))
 
 
 def test_agent_stream_surfaces_input_request_after_text():

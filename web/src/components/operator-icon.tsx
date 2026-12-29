@@ -18,6 +18,7 @@ import { IconFontFill } from '@/components/icon-font';
 import SvgIcon from '@/components/svg-icon';
 import queritLogo from '@/assets/querit.png';
 import search1apiLogo from '@/assets/search1api.png';
+import scrapedoLogo from '@/assets/scrapedo.png';
 import searchapiLogo from '@/assets/searchapi.png';
 import serpwizLogo from '@/assets/svg/serpwiz.svg';
 import exaLogo from '@/assets/exa.png';
@@ -102,6 +103,7 @@ export const SVGIconMap = {
   [Operator.BattleTraining]: 'battle-training',
   [Operator.SpecStreamSearch]: 'specstream',
   [Operator.SpecStreamExtract]: 'specstream',
+  [Operator.ScrapeDoExtract]: 'scrapedo',
   [Operator.AnySearchSearch]: 'anysearch',
   [Operator.AnySearchDiscover]: 'anysearch',
   [Operator.OneCLIRequest]: 'onecli',
@@ -141,10 +143,16 @@ export const LogoIconMap: Partial<Record<Operator, string>> = {
   [Operator.TinyFishSearch]: tinyfishLogo,
   [Operator.SpecStreamSearch]: specstreamLogo,
   [Operator.SpecStreamExtract]: specstreamLogo,
+  [Operator.ScrapeDoExtract]: scrapedoLogo,
   [Operator.AnySearchSearch]: anySearchLogo,
   [Operator.AnySearchDiscover]: anySearchLogo,
   [Operator.AnySearchExtract]: anySearchLogo,
   [Operator.OneCLIRequest]: onecliLogo,
+};
+
+// Logos too dark for the dark theme get a light tile there.
+const LogoClassMap: Partial<Record<Operator, string>> = {
+  [Operator.ScrapeDoExtract]: 'dark:rounded-sm dark:bg-text-primary',
 };
 
 function ScoredSwitchMark({ className }: { className?: string }) {
@@ -203,7 +211,7 @@ const OperatorIcon = ({ name, className }: IProps) => {
       <img
         src={logo}
         alt=""
-        className={cn('size-5 object-contain', className)}
+        className={cn('size-5 object-contain', LogoClassMap[name], className)}
       />
     );
   }
