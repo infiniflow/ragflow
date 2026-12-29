@@ -1,5 +1,7 @@
 # RAGFlow Instructions
 
+When working in the enterprise repository, also read [AGENTS-ee.md](AGENTS-ee.md) in this directory and follow its EE-specific rules.
+
 Use this file as the local operating guide for the current codebase. Prefer the code and the current AGENTS.md over any older convention or remembered project shape.
 
 ## Core Stance
