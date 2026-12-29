@@ -462,14 +462,27 @@ func UpdateChunksByQuery(ctx context.Context, perform func(*http.Request) (*http
 		data, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
 		return fmt.Errorf("update chunks in %s: %s: %s", index, res.Status, data)
 	}
+	rawBody, err := io.ReadAll(res.Body)
+	if err != nil {
+		return fmt.Errorf("read update result for %s: %w", index, err)
+	}
+	var typed struct {
+		Updated   *int64            `json:"updated"`
+		TimedOut  bool              `json:"timed_out"`
+		Conflicts int64             `json:"version_conflicts"`
+		Failures  []json.RawMessage `json:"failures"`
+	}
+	if err := json.Unmarshal(rawBody, &typed); err != nil {
+		return fmt.Errorf("decode update result for %s: %w", index, err)
+	}
 	var result map[string]any
-	if err := json.NewDecoder(res.Body).Decode(&result); err != nil {
+	if err := json.Unmarshal(rawBody, &result); err != nil {
 		return fmt.Errorf("decode update result for %s: %w", index, err)
 	}
 	if err := CheckByQueryResult("", result, index, "update chunks by query"); err != nil {
 		return err
 	}
-	if _, ok := result["updated"].(float64); !ok {
+	if typed.Updated == nil {
 		return fmt.Errorf("update result for %s missing updated count", index)
 	}
 	return nil

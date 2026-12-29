@@ -205,7 +205,11 @@ func (e *Engine) UpdateMetadata(ctx context.Context, docID string, datasetID str
 		return err
 	}
 
-	if total, ok := updateResponse["total"].(float64); ok && total == 0 {
+	total, ok := updateResponse["total"].(float64)
+	if !ok {
+		return fmt.Errorf("opensearch update metadata by query response missing total (index %s)", indexName)
+	}
+	if total == 0 {
 		_, err := e.InsertMetadata(ctx, []map[string]interface{}{
 			{
 				"id":          docID,

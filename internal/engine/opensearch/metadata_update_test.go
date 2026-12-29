@@ -147,3 +147,21 @@ func TestInsertMetadataRejectsIncompleteOrNon2xxBulkResponses(t *testing.T) {
 		})
 	}
 }
+
+func TestUpdateMetadataRejectsMissingTotal(t *testing.T) {
+	bulkCalled := false
+	engine := newSearchErrorEngine(t, func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/_update_by_query") {
+			return searchErrorResponse(http.StatusOK, `{}`), nil
+		}
+		bulkCalled = true
+		return searchErrorResponse(http.StatusOK, `{"errors":false,"items":[]}`), nil
+	})
+	err := engine.UpdateMetadata(t.Context(), "doc-1", "kb-1", map[string]interface{}{"author": "alice"}, "t1")
+	if err == nil || !strings.Contains(err.Error(), "missing total") {
+		t.Fatalf("err = %v, want missing total error", err)
+	}
+	if bulkCalled {
+		t.Fatal("UpdateMetadata fell back to InsertMetadata despite missing total")
+	}
+}

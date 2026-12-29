@@ -137,6 +137,11 @@ func TestUpdateMetadataRejectsIncompleteByQueryResponse(t *testing.T) {
 			wantContains: []string{"2 version conflicts", "ragflow_doc_meta_t1"},
 		},
 		{
+			name:         "missing total does not silently report success",
+			ubqBody:      `{}`,
+			wantContains: []string{"missing total", "ragflow_doc_meta_t1"},
+		},
+		{
 			name:         "failures with total zero does not fall back to insert",
 			ubqBody:      `{"took":1,"total":0,"updated":0,"timed_out":false,"version_conflicts":0,"failures":[{"index":"ragflow_doc_meta_t1","id":"doc-1","status":400,"cause":{"type":"document_parsing_exception","reason":"failed to parse field [meta_fields.release_date]"}}]}`,
 			wantContains: []string{"1 failures", "ragflow_doc_meta_t1", "id=doc-1", "status=400", "failed to parse field"},

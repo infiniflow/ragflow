@@ -134,6 +134,20 @@ func TestCheckByQueryResult(t *testing.T) {
 			wantContains:       []string{"2 version conflicts", "ragflow_doc_meta_t1"},
 		},
 		{
+			name:               "version conflict without explicit updated count does not wrap ErrVersionConflict",
+			result:             map[string]interface{}{"version_conflicts": float64(1)},
+			wantErr:            true,
+			wantVersionConfErr: false,
+			wantContains:       []string{"1 version conflicts", "ragflow_doc_meta_t1"},
+		},
+		{
+			name:               "version conflict with malformed updated count does not wrap ErrVersionConflict",
+			result:             map[string]interface{}{"updated": "0", "version_conflicts": float64(1)},
+			wantErr:            true,
+			wantVersionConfErr: false,
+			wantContains:       []string{"1 version conflicts", "ragflow_doc_meta_t1"},
+		},
+		{
 			name:         "version conflict with failures preserves failure details and does not wrap pure ErrVersionConflict",
 			result:       map[string]interface{}{"total": float64(2), "updated": float64(0), "version_conflicts": float64(1), "failures": []interface{}{failureItem}},
 			wantErr:      true,

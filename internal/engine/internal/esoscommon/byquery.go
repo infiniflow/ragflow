@@ -18,6 +18,7 @@ package esoscommon
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	"ragflow/internal/engine/types"
@@ -148,7 +149,7 @@ func checkByQueryResult(engineName string, result map[string]interface{}, indexN
 			if failureSummary != "" {
 				return fmt.Errorf("%s reported %d version conflicts on %s; %s", prefix, conflicts, indexName, failureSummary)
 			}
-			if int64Field(result, "updated") == 0 && int64Field(result, "deleted") == 0 {
+			if isExplicitZeroWrites(result) {
 				return fmt.Errorf("%w: %s reported %d version conflicts on %s", types.ErrVersionConflict, prefix, conflicts, indexName)
 			}
 			return fmt.Errorf("%s reported %d version conflicts on %s", prefix, conflicts, indexName)
@@ -169,6 +170,40 @@ func formatByQueryFailureSummary(result map[string]interface{}, indexName string
 		return fmt.Sprintf("reported %d failures on %s (%s)", len(failures), indexName, detail)
 	}
 	return fmt.Sprintf("reported %d failures on %s", len(failures), indexName)
+}
+
+func exactInt64Field(m map[string]interface{}, key string) (int64, bool) {
+	raw, exists := m[key]
+	if !exists || raw == nil {
+		return 0, false
+	}
+	switch v := raw.(type) {
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v {
+			return 0, false
+		}
+		return int64(v), true
+	case int:
+		return int64(v), true
+	case int64:
+		return v, true
+	default:
+		return 0, false
+	}
+}
+
+func isExplicitZeroWrites(m map[string]interface{}) bool {
+	updated, ok := exactInt64Field(m, "updated")
+	if !ok || updated != 0 {
+		return false
+	}
+	if raw, exists := m["deleted"]; exists && raw != nil {
+		deleted, ok := exactInt64Field(m, "deleted")
+		if !ok || deleted != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func int64Field(m map[string]interface{}, key string) int64 {
