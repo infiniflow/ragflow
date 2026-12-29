@@ -28,37 +28,28 @@ import (
 )
 
 func TestMessageReferencePersistenceAndProjection(t *testing.T) {
-	for _, table := range []string{conversationMessageTable, apiConversationMessageTable} {
-		t.Run(table, func(t *testing.T) {
-			db, parent := setupHistoryTable(t, table)
-			if err := db.Table(parent).Create(map[string]interface{}{"id": "session", "dialog_id": "dialog", "user_id": "user"}).Error; err != nil {
+	runHistoryTableTests(t, func(t *testing.T, db *gorm.DB, table, parent string) {
+		if err := db.Table(parent).Create(map[string]interface{}{"id": "session", "dialog_id": "dialog", "user_id": "user"}).Error; err != nil {
+			t.Fatal(err)
+		}
+		for _, update := range []ConversationHistoryUpdate{
+			{Message: map[string]interface{}{"id": "turn", "role": "user", "content": "question"}},
+			{QuestionID: "turn", Message: map[string]interface{}{"id": "turn", "role": "assistant", "content": "answer", "prompt": "system prompt", "usage": map[string]interface{}{"total_tokens": 10}, "elapsed_ms": 50, "reference": map[string]interface{}{"chunks": []interface{}{map[string]interface{}{"id": "chunk"}}}}},
+		} {
+			var err error
+			if table == conversationMessageTable {
+				err = NewChatSessionHistoryStore().UpdateByID(t.Context(), db, "session", map[string]interface{}{"history_update": update})
+			} else {
+				err = NewAPIConversationHistoryStore().UpdateHistory(t.Context(), db, "session", "dialog", nil, update)
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
-			for _, update := range []ConversationHistoryUpdate{
-				{Message: map[string]interface{}{"id": "turn", "role": "user", "content": "question"}},
-				{QuestionID: "turn", Message: map[string]interface{}{"id": "turn", "role": "assistant", "content": "answer", "prompt": "system prompt", "usage": map[string]interface{}{"total_tokens": 10}, "elapsed_ms": 50, "reference": map[string]interface{}{"chunks": []interface{}{map[string]interface{}{"id": "chunk"}}}}},
-			} {
-				var err error
-				if table == conversationMessageTable {
-					err = NewChatSessionHistoryStore().UpdateByID(t.Context(), db, "session", map[string]interface{}{"history_update": update})
-				} else {
-					err = NewAPIConversationHistoryStore().UpdateHistory(t.Context(), db, "session", "dialog", nil, update)
-				}
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
-			for _, options := range []historycodec.ConversationHistoryOptions{
-				{},
-				{IncludeUsage: true, IncludeElapsedMs: true},
-				{IncludeReference: true},
-				{IncludePrompt: true},
-				{IncludeReference: true, IncludePrompt: true, IncludeUsage: true, IncludeElapsedMs: true},
-			} {
-				assertHistoryProjection(t, db, table, options)
-			}
-		})
-	}
+		}
+		for _, options := range []historycodec.ConversationHistoryOptions{{}, {IncludeUsage: true, IncludeElapsedMs: true}, {IncludeReference: true}, {IncludePrompt: true}, {IncludeReference: true, IncludePrompt: true, IncludeUsage: true, IncludeElapsedMs: true}} {
+			assertHistoryProjection(t, db, table, options)
+		}
+	})
 }
 
 func assertHistoryProjection(t *testing.T, db *gorm.DB, table string, options historycodec.ConversationHistoryOptions) {
@@ -101,24 +92,21 @@ func assertHistoryProjection(t *testing.T, db *gorm.DB, table string, options hi
 }
 
 func TestFlattenedMessagePersistence(t *testing.T) {
-	for _, table := range []string{conversationMessageTable, apiConversationMessageTable} {
-		t.Run(table, func(t *testing.T) {
-			db, parent := setupHistoryTable(t, table)
-			if err := db.Table(parent).Create(map[string]interface{}{"id": "session-1", "dialog_id": "dialog-1", "user_id": "user-1"}).Error; err != nil {
-				t.Fatal(err)
-			}
-			raw := json.RawMessage(`[{"id":"turn-1","role":"assistant","content":"searchable content","thumbup":false,"feedback":"bad","created_at":123.25,"attachment":"file-1","prompt":"system prompt","usage":{"prompt_tokens":896,"completion_tokens":71,"total_tokens":967},"elapsed_ms":4168.774506},{"id":"turn-2","role":"assistant","content":"agentic answer","usage":{"prompt_tokens":896,"completion_tokens":71,"total_tokens":967},"elapsed_ms":4168.774506}]`)
-			historyMessages, err := historycodec.ParseConversationHistory("session-1", raw)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := dao.InsertConversationMessages(t.Context(), db, table, historyMessages); err != nil {
-				t.Fatal(err)
-			}
-			assertFlattenedHistoryRows(t, db, table)
-			assertHistoryRoundTrip(t, db, table, raw)
-		})
-	}
+	runHistoryTableTests(t, func(t *testing.T, db *gorm.DB, table, parent string) {
+		if err := db.Table(parent).Create(map[string]interface{}{"id": "session-1", "dialog_id": "dialog-1", "user_id": "user-1"}).Error; err != nil {
+			t.Fatal(err)
+		}
+		raw := json.RawMessage(`[{"id":"turn-1","role":"assistant","content":"searchable content","thumbup":false,"feedback":"bad","created_at":123.25,"attachment":"file-1","prompt":"system prompt","usage":{"prompt_tokens":896,"completion_tokens":71,"total_tokens":967},"elapsed_ms":4168.774506},{"id":"turn-2","role":"assistant","content":"agentic answer","usage":{"prompt_tokens":896,"completion_tokens":71,"total_tokens":967},"elapsed_ms":4168.774506}]`)
+		historyMessages, err := historycodec.ParseConversationHistory("session-1", raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := dao.InsertConversationMessages(t.Context(), db, table, historyMessages); err != nil {
+			t.Fatal(err)
+		}
+		assertFlattenedHistoryRows(t, db, table)
+		assertHistoryRoundTrip(t, db, table, raw)
+	})
 }
 
 func assertFlattenedHistoryRows(t *testing.T, db *gorm.DB, table string) {
@@ -167,6 +155,16 @@ func assertHistoryRoundTrip(t *testing.T, db *gorm.DB, table string, raw json.Ra
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("loaded history = %s, want %s", histories["session-1"], raw)
+	}
+}
+
+func runHistoryTableTests(t *testing.T, test func(*testing.T, *gorm.DB, string, string)) {
+	t.Helper()
+	for _, table := range []string{conversationMessageTable, apiConversationMessageTable} {
+		t.Run(table, func(t *testing.T) {
+			db, parent := setupHistoryTable(t, table)
+			test(t, db, table, parent)
+		})
 	}
 }
 
