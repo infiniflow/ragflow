@@ -700,14 +700,24 @@ func dedupeByChunkID(rows []map[string]interface{}) []map[string]interface{} {
 // dropUndeclaredFields removes each row key that is not a column of the table
 // and that no mapping file declares, such as parser bookkeeping keys
 // (slide_number, __outline__). Infinity fails the whole batch on one unknown
-// column. A declared key that the table lacks is kept, so a stale table still
-// fails the insert instead of losing that value.
+// column. Check embeddings against the table before deleting any existing
+// rows. Infinity cannot roll back that delete if the insert fails.
 func (e *Engine) dropUndeclaredFields(tableName string, rows []map[string]interface{}, columns map[string]bool) error {
 	var declared map[string]bool
 	dropped := make(map[string]bool)
 	for _, row := range rows {
-		for key := range row {
-			if columns[key] || key == "chunk_data" || vectorColumnPattern.MatchString(key) {
+		for key, value := range row {
+			if dim, ok := common.VectorColumnDim(key); ok {
+				if !columns[key] {
+					return fmt.Errorf("missing vector column %s in table %s", key, tableName)
+				}
+				v := reflect.ValueOf(value)
+				if (v.Kind() != reflect.Slice && v.Kind() != reflect.Array) || v.Len() != dim {
+					return fmt.Errorf("expected %d values for vector column %s in table %s", dim, key, tableName)
+				}
+				continue
+			}
+			if columns[key] || key == "chunk_data" {
 				continue
 			}
 			if declared == nil {
