@@ -13,6 +13,30 @@
   "class": "greenpt",
   "models": [
     {
+      "name": "glm-5.4",
+      "context_length": 1000000,
+      "max_output": 128000,
+      "model_types": [
+        "chat",
+        "vision"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "deepseek-v4.1-flash-1214",
+      "context_length": 1000000,
+      "max_output": 262144,
+      "model_types": [
+        "chat",
+        "vision"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
       "name": "glm-5.2",
       "context_length": 1000000,
       "max_output": 128000,
