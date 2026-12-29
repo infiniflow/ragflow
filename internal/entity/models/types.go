@@ -787,7 +787,6 @@ func (r *RerankModel) Rerank(ctx context.Context, request RerankRequest, rerankC
 	effectiveMaxTokens := limiter.Limit(maxTokens)
 
 	queryTokens := counter.Count(request.Query)
-	documentBudget := max(effectiveMaxTokens-queryTokens, 0)
 
 	if mode == "raise_error" {
 		for i, document := range request.Documents {
@@ -797,6 +796,11 @@ func (r *RerankModel) Rerank(ctx context.Context, request RerankRequest, rerankC
 			}
 		}
 		return r.ModelDriver.Rerank(ctx, r.ModelName, request, r.APIConfig, rerankConfig, modelUsage)
+	}
+
+	documentBudget := effectiveMaxTokens - queryTokens
+	if documentBudget <= 0 {
+		return nil, fmt.Errorf("%w: rerank query has %d tokens, leaving no room for documents within the effective limit of %d", ErrRerankTokenLimitPolicy, queryTokens, effectiveMaxTokens)
 	}
 
 	// mode == "truncate": pre-cut each document to the window, then shrink and

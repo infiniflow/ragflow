@@ -82,17 +82,18 @@ func retryAfterHeader(value string, now time.Time) time.Duration {
 	return 0
 }
 
-// IsRequestRejected reports whether the failure is a client request
-// rejection: an HTTP 4xx payload refusal other than the transient 408/429
-// and the member-health 401/402/403. The payload itself was refused — too
-// long, malformed, unsupported parameter — so replaying it on another
-// model-group member would fail identically, and failover must not
-// deactivate a healthy member over it. 401/402/403, by contrast, speak
+// IsRequestRejected reports whether the request failed a local rerank token
+// policy check or the provider refused the payload (HTTP 4xx other than
+// 408/429 and 401/402/403). Neither indicates an unhealthy group member,
+// so failover must not deactivate one. 401/402/403, by contrast, speak
 // about the member (bad credentials, exhausted quota, forbidden model
 // access), so another member may well succeed and they stay flip-eligible.
 // Unclassified errors (drivers with bespoke HTTP handling) report false,
 // keeping the conservative flip behavior.
 func IsRequestRejected(err error) bool {
+	if errors.Is(err, ErrRerankTokenLimitPolicy) {
+		return true
+	}
 	var statusErr *APIStatusError
 	if !errors.As(err, &statusErr) {
 		return false
