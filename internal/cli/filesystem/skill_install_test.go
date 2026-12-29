@@ -22,10 +22,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"ragflow/internal/cli/filesystem/skill_hub/source"
@@ -189,10 +191,140 @@ func TestSkillUploadPreservesBundlePaths(t *testing.T) {
 	}
 }
 
-func TestSkillIgnoresNestedHousekeepingFiles(t *testing.T) {
-	for _, file := range []string{"logs/build.log", "examples/desktop.ini", "scripts/lib/debug.tmp"} {
-		if !shouldIgnore(file, defaultIgnorePatterns) {
-			t.Errorf("did not ignore %s", file)
+func TestSkillUploadPreservesIgnorePatternScope(t *testing.T) {
+	client := &skillTreeClient{folders: map[string]string{"version": "1.0.0"}, files: map[string]string{}}
+	files := []*SkillFile{
+		{Path: "app.log", Content: []byte("ignored")},
+		{Path: "data/app.log", Content: []byte("example")},
+		{Path: "examples/desktop.ini", Content: []byte("settings")},
+		{Path: "scripts/.DS_Store", Content: []byte("ignored")},
+	}
+	if err := NewSkillUploader(client, nil).uploadFiles(t.Context(), files, "version"); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"1.0.0/data/app.log": "example", "1.0.0/examples/desktop.ini": "settings"}
+	if !reflect.DeepEqual(client.files, want) {
+		t.Fatalf("uploaded %v, want %v", client.files, want)
+	}
+}
+
+func TestStageSkillBundleRejectsCaseCollisions(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	bundle := &source.SkillBundle{Name: "demo", Files: map[string][]byte{
+		"SKILL.md":          []byte("---\nname: demo\ndescription: test\n---\n"),
+		"src/Examples/a.md": []byte("one"),
+		"src/examples/b.md": []byte("two"),
+	}}
+	dir, _, err := stageSkillBundle(bundle)
+	if err == nil {
+		defer os.RemoveAll(dir)
+		t.Fatal("accepted case-only sibling folders")
+	}
+	if entries, err := os.ReadDir(tmp); err != nil || len(entries) != 0 {
+		t.Fatalf("staged files left behind: %v, %v", entries, err)
+	}
+}
+
+// reinstallClient exercises the actual listing, multipart upload and folder
+// operations with an existing skill. Track all changes by server-assigned ID.
+type reinstallClient struct {
+	*skillTreeClient
+	failure string
+}
+
+func (c *reinstallClient) UploadMultipart(endpoint, contentType string, body io.Reader) error {
+	if c.failure == "multipart" && len(c.files) == 1 {
+		return fmt.Errorf("upload interrupted")
+	}
+	return c.skillTreeClient.UploadMultipart(endpoint, contentType, body)
+}
+
+func (c *reinstallClient) Request(method, endpoint, auth string, headers map[string]string, body map[string]interface{}) (*HTTPResponse, error) {
+	ok := func(data any) (*HTTPResponse, error) {
+		b, err := json.Marshal(map[string]any{"code": 0, "data": data})
+		return &HTTPResponse{StatusCode: 200, Body: b}, err
+	}
+	switch {
+	case method == "GET":
+		u, err := url.Parse(endpoint)
+		if err != nil {
+			return nil, err
 		}
+		parent := c.folders[u.Query().Get("parent_id")]
+		var entries []map[string]string
+		for id, dir := range c.folders {
+			if dir != "." && path.Dir(dir) == parent {
+				entries = append(entries, map[string]string{"id": id, "name": path.Base(dir), "type": "folder"})
+			}
+		}
+		return ok(map[string]any{"files": entries, "total": len(entries)})
+	case method == "DELETE" && endpoint == "/files":
+		id := body["ids"].([]string)[0]
+		prefix := c.folders[id] + "/"
+		for key, dir := range c.folders {
+			if key == id || strings.HasPrefix(dir, prefix) {
+				delete(c.folders, key)
+			}
+		}
+		return ok(nil)
+	case endpoint == "/files/move":
+		id := body["src_file_ids"].([]string)[0]
+		name := body["new_name"].(string)
+		if (c.failure == "promotion" && name == "demo" && id != "old") || (c.failure == "backup" && id == "old") {
+			return &HTTPResponse{StatusCode: 200, Body: []byte(`{"code":1}`)}, nil
+		}
+		c.folders[id] = path.Join(path.Dir(c.folders[id]), name)
+		return ok(nil)
+	case body["name"] == "scripts":
+		if c.folders["old"] != "skills/default/demo" {
+			return nil, fmt.Errorf("old skill removed before upload")
+		}
+		switch c.failure {
+		case "folder":
+			return nil, fmt.Errorf("cannot create folder")
+		case "missing ID":
+			return ok(map[string]string{})
+		}
+	}
+	return c.skillTreeClient.Request(method, endpoint, auth, headers, body)
+}
+
+func TestForcedSkillUploadStagesBeforeReplacement(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "scripts"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{
+		"SKILL.md":       "---\nname: demo\ndescription: test\n---\n",
+		"scripts/run.sh": "run",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, failure := range []string{"folder", "missing ID", "multipart", "backup", "promotion", "success"} {
+		t.Run(failure, func(t *testing.T) {
+			tree := &skillTreeClient{folders: map[string]string{
+				"root": ".", "skills": "skills", "space": "skills/default",
+				"old": "skills/default/demo", "version": "skills/default/demo/1.0.0",
+			}, files: map[string]string{}}
+			client := &reinstallClient{tree, failure}
+			provider := NewFileProvider(client)
+			provider.rootID = "root"
+			uploader := NewSkillUploader(client, provider)
+			uploader.SetForce(true)
+			err := uploader.UploadSkill(t.Context(), dir, "1.0.0", "skills/default", "demo")
+			if failure != "success" {
+				if err == nil || len(tree.folders) != 5 || tree.folders["old"] != "skills/default/demo" || tree.folders["version"] == "" {
+					t.Fatalf("expected original installation after failure, got %v, %v", tree.folders, err)
+				}
+				return
+			}
+			newID, findErr := uploader.findFolder(t.Context(), "space", "demo")
+			if err != nil || findErr != nil || newID == "" || tree.folders["old"] != "" || len(tree.files) != 2 {
+				t.Fatalf("unexpected replacement: %v, %v, %v", tree.folders, tree.files, err)
+			}
+		})
 	}
 }

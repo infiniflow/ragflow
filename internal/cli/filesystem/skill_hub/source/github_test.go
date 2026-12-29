@@ -69,3 +69,30 @@ func TestGitHubSourcePreservesNestedSkillPaths(t *testing.T) {
 		t.Fatalf("got files %q, want %q", bundle.Files, want)
 	}
 }
+
+func TestSkillsShSourceKeepsWrappedManifest(t *testing.T) {
+	const root = "/repos/owner/repo/contents/demo"
+	source := NewSkillsShSource(&http.Client{Transport: githubResponses{
+		root:              `[{"type":"dir","name":"wrapper","path":"demo/wrapper"}]`,
+		root + "/wrapper": `[{"type":"file","name":"SKILL.md","path":"demo/wrapper/SKILL.md","download_url":"https://example.org/manifest"}]`,
+		"/manifest":       "---\nname: demo\ndescription: wrapped\n---\n",
+	}})
+	bundle, err := source.Fetch("owner/repo/demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bundle.Source != "skills-sh" || !strings.Contains(string(bundle.Files["wrapper/SKILL.md"]), "wrapped") {
+		t.Fatalf("unexpected bundle %+v", bundle)
+	}
+}
+
+func TestSkillsShManifestSelection(t *testing.T) {
+	files := map[string][]byte{"a/SKILL.md": nil, "b/SKILL.md": nil}
+	if hasSkillManifest(files) {
+		t.Fatal("accepted a repository of multiple skills as a single wrapped skill")
+	}
+	files["SKILL.md"] = nil
+	if !hasSkillManifest(files) {
+		t.Fatal("nested manifests hid the root skill")
+	}
+}

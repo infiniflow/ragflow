@@ -217,16 +217,8 @@ func (c *SkillInstallCommand) Execute(args []string) error {
 	}
 	defer os.RemoveAll(tempDir)
 
-	// 5. Force mode: delete existing skill first
-	if parsedArgs.Force && exists {
-		fmt.Printf("Force mode: removing existing skill '%s'...\n", bundle.Name)
-		if err := c.uninstallSkill(ctx, parsedArgs.SpaceID, bundle.Name); err != nil {
-			return fmt.Errorf("failed to remove existing skill: %w", err)
-		}
-		fmt.Println()
-	}
-
-	// 6. Install skill
+	// The uploader keeps the current skill and index in place until the
+	// replacement has been fully uploaded.
 	fmt.Printf("Installing skill '%s' to space '%s'...\n", bundle.Name, parsedArgs.SpaceID)
 	if err := c.installStagedSkill(ctx, parsedArgs.SpaceID, bundle, skillDir, parsedArgs.Force); err != nil {
 		return fmt.Errorf("failed to install skill: %w", err)
@@ -236,40 +228,6 @@ func (c *SkillInstallCommand) Execute(args []string) error {
 	return nil
 }
 
-// uninstallSkill removes an existing skill (for --force mode)
-func (c *SkillInstallCommand) uninstallSkill(ctx stdctx.Context, spaceID, skillName string) error {
-	var indexErr, folderErr error
-
-	// Delete index
-	if skillProv, ok := c.skillProvider.(*SkillProvider); ok {
-		if err := skillProv.DeleteSkill(ctx, spaceID, skillName); err != nil {
-			indexErr = fmt.Errorf("failed to delete search index: %w", err)
-			fmt.Printf("⚠ Warning: %v\n", indexErr)
-		} else {
-			fmt.Printf("✓ Search index deleted\n")
-		}
-	}
-
-	// Delete folder
-	if c.fileProvider != nil {
-		folderPath := fmt.Sprintf("skills/%s/%s", spaceID, skillName)
-		if err := c.fileProvider.DeleteFolderByPath(ctx, folderPath); err != nil {
-			folderErr = fmt.Errorf("failed to delete skill folder: %w", err)
-			fmt.Printf("⚠ Warning: %v\n", folderErr)
-		} else {
-			fmt.Printf("✓ Skill folder deleted\n")
-		}
-	}
-
-	// Return error if both failed
-	if indexErr != nil && folderErr != nil {
-		return fmt.Errorf("failed to uninstall: index (%w), folder (%w)", indexErr, folderErr)
-	}
-
-	return nil
-}
-
-// installSkill installs a skill bundle using existing SkillUploader.
 func (c *SkillInstallCommand) installSkill(ctx stdctx.Context, spaceID string, bundle *source.SkillBundle, force bool) error {
 	tempDir, skillDir, err := stageSkillBundle(bundle)
 	if err != nil {
@@ -302,10 +260,18 @@ func stageSkillBundle(bundle *source.SkillBundle) (string, string, error) {
 		path    string
 		content []byte
 	}
+	seen := make(skillPathSet)
 	stagedFiles := make([]stagedFile, 0, len(bundle.Files))
 	for relPath, content := range bundle.Files {
 		filePath, err := resolveSkillFilePath(skillDir, relPath)
 		if err != nil {
+			return fail(err)
+		}
+		rel, err := filepath.Rel(skillDir, filePath)
+		if err != nil {
+			return fail(err)
+		}
+		if err := seen.add(filepath.ToSlash(rel)); err != nil {
 			return fail(err)
 		}
 		stagedFiles = append(stagedFiles, stagedFile{path: filePath, content: content})

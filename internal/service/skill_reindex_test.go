@@ -20,6 +20,9 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"ragflow/internal/entity"
+	"ragflow/internal/storage"
 )
 
 // TestRecreateSkillIndexStopsOnDropFailure pins that a failed drop cannot be
@@ -60,5 +63,79 @@ func TestRecreateSkillIndexDropsBeforeCreating(t *testing.T) {
 	}
 	if e.dropCalls != 1 || e.createCalls != 1 {
 		t.Fatalf("drop/create = %d/%d, want 1/1", e.dropCalls, e.createCalls)
+	}
+}
+
+func TestSkillReindexReadsNestedVersionFiles(t *testing.T) {
+	db := setupServiceTestDB(t)
+	if err := db.AutoMigrate(&entity.File{}); err != nil {
+		t.Fatal(err)
+	}
+	pushServiceDB(t, db)
+	factory := storage.GetStorageFactory()
+	previous := factory.GetStorage()
+	objects := storage.NewMemoryStorage()
+	factory.SetStorage(objects)
+	t.Cleanup(func() { factory.SetStorage(previous) })
+
+	add := func(id, parent, name, content string) {
+		t.Helper()
+		file := entity.File{ID: id, Name: name, ParentID: parent, TenantID: "tenant", CreatedBy: "owner", Type: "folder"}
+		if content != "" {
+			file.Type = "file"
+			file.Location = &name
+			if err := objects.Put(t.Context(), parent, name, []byte(content)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := db.Create(&file).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("skill", "space", "fallback", "")
+	add("version", "skill", "2.0.0", "")
+	add("old-version", "skill", "1.0.0", "")
+	add("staging", "space", ".ragflow-install-pending", "")
+	add("stage-version", "staging", "3.0.0", "")
+	add("partial", "stage-version", "SKILL.md", "unfinished")
+	add("scripts", "version", "scripts", "")
+	add("lib", "scripts", "lib", "")
+	add("examples", "version", "Examples", "")
+	add("one", "scripts", "run.sh", "script")
+	add("two", "examples", "run.sh", "example")
+	add("deep", "lib", "utils.py", "helper")
+	add("bin", "lib", "image.png", "binary")
+	add("nested", "examples", "SKILL.md", "---\nname: demo\ndescription: wrapped\n---\n")
+	add("old", "old-version", "run.sh", "obsolete")
+	add("foreign", "scripts", "other.md", "unrelated")
+	if err := db.Model(&entity.File{}).Where("id = ?", "foreign").Update("tenant_id", "other").Error; err != nil {
+		t.Fatal(err)
+	}
+	read := func() *SkillInfo {
+		t.Helper()
+		skills, err := NewSkillIndexerService().getSkillsFromFileSystem(t.Context(), "tenant", "space", "space")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(skills) != 1 || skills[0].FolderID != "skill" {
+			t.Fatalf("expected only the installed skill, got %+v", skills)
+		}
+		return &skills[0]
+	}
+	info := read()
+	if info.Name != "demo" || info.Description != "wrapped" {
+		t.Errorf("missing wrapped manifest metadata: %+v", info)
+	}
+	for _, want := range []string{"=== scripts/run.sh ===\nscript", "=== Examples/run.sh ===\nexample", "=== scripts/lib/utils.py ===\nhelper"} {
+		if !strings.Contains(info.Content, want) {
+			t.Errorf("missing %q in %q", want, info.Content)
+		}
+	}
+	if strings.Contains(info.Content, "unrelated") || strings.Contains(info.Content, "binary") || strings.Contains(info.Content, "obsolete") {
+		t.Errorf("unexpected content %q", info.Content)
+	}
+	add("root", "version", "SKILL.md", "---\nname: root\ndescription: main\n---\n")
+	if got := read(); got.Name != "root" || got.Description != "main" {
+		t.Errorf("root manifest lost precedence: %+v", got)
 	}
 }
