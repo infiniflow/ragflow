@@ -53,6 +53,43 @@ func TestRestoredLoopNumberConditions(t *testing.T) {
 	}
 }
 
+func TestLoopScalarConditionsComparePreservedNumbersExactly(t *testing.T) {
+	id := json.Number("9007199254740993")
+	for _, tc := range []struct {
+		left  any
+		op    string
+		right any
+		want  bool
+	}{
+		{id, "=", float64(9007199254740992), false},
+		{id, "≠", json.Number("9007199254740992"), true},
+		{id, ">", " 9007199254740992 ", true},
+		{json.Number("-9007199254740993"), "<", int64(-9007199254740992), true},
+		{float64(9007199254740992), "≥", id, false},
+		{id, "≤", int64(9007199254740992), false},
+		{int64(9007199254740993), "=", id, true},
+		{id, "=", "9007199254740993", true},
+		{id, ">", "9007199254740992.5", true},
+		{json.Number("0.1"), "=", 0.1, true},
+		{id, "empty", nil, true},
+		{id, "not empty", nil, false},
+	} {
+		got, err := evaluateCondition(tc.left, tc.op, tc.right)
+		if err != nil || got != tc.want {
+			t.Errorf("%v %s %v = %v (%v), want %v", tc.left, tc.op, tc.right, got, err, tc.want)
+		}
+	}
+	for _, tc := range []struct{ left, right any }{
+		{json.Number("invalid"), id},
+		{id, "9007199254740993/1"},
+		{id, json.Number("1e400")},
+	} {
+		if _, err := evaluateCondition(tc.left, "=", tc.right); err == nil {
+			t.Errorf("%v = %v: expected invalid number error", tc.left, tc.right)
+		}
+	}
+}
+
 func TestLoopListConditionsComparePreservedNumbersExactly(t *testing.T) {
 	for _, tc := range []struct {
 		name string

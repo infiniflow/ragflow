@@ -38,6 +38,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
+	"math/big"
 	"ragflow/internal/common"
 	"slices"
 	"strings"
@@ -653,22 +655,8 @@ func evaluateCondition(varVal any, op string, value any) (bool, error) {
 		return evalStringOp(v, op, value)
 	case bool:
 		return evalBoolOp(v, op, value)
-	case int:
-		return evalNumberOp(float64(v), op, value)
-	case int32:
-		return evalNumberOp(float64(v), op, value)
-	case int64:
-		return evalNumberOp(float64(v), op, value)
-	case float32:
-		return evalNumberOp(float64(v), op, value)
-	case float64:
+	case int, int32, int64, float32, float64, json.Number:
 		return evalNumberOp(v, op, value)
-	case json.Number:
-		n, ok := common.ToFloat(v)
-		if !ok {
-			return false, fmt.Errorf("invalid loop condition number %q", v)
-		}
-		return evalNumberOp(n, op, value)
 	case map[string]any:
 		return evalDictOp(v, op, value)
 	case []any:
@@ -720,10 +708,19 @@ func evalBoolOp(b bool, op string, value any) (bool, error) {
 	return false, fmt.Errorf("invalid operator: %s (bool variable)", op)
 }
 
-func evalNumberOp(n float64, op string, value any) (bool, error) {
+func evalNumberOp(variable any, op string, value any) (bool, error) {
+	n, ok := common.ToFloat(variable)
+	if !ok {
+		return false, fmt.Errorf("invalid loop condition number %q", variable)
+	}
 	cmp, ok := common.ToFloat(value)
 	if !ok && !isNilOp(op) {
 		return false, fmt.Errorf("invalid operator: %s (number variable, non-numeric value)", op)
+	}
+	// Distinct checkpoint IDs can round to the same float64 from 2^53 on.
+	// In that case compare the exact ordering sign against zero.
+	if n == cmp && math.Abs(n) >= 1<<53 {
+		n, cmp = float64(loopNumberTieBreak(variable, value)), 0
 	}
 	switch op {
 	case "=":
@@ -744,6 +741,23 @@ func evalNumberOp(n float64, op string, value any) (bool, error) {
 		return value != nil, nil
 	}
 	return false, fmt.Errorf("invalid operator: %s (number variable)", op)
+}
+
+func loopNumberTieBreak(a, b any) int {
+	_, aPreserved := a.(json.Number)
+	_, bPreserved := b.(json.Number)
+	if !aPreserved && !bPreserved {
+		return 0
+	}
+	ar, br := runtime.ExactNumberRatio(a), runtime.ExactNumberRatio(b)
+	// Numeric conditions also accept strings validated by common.ToFloat.
+	if text, ok := b.(string); ok {
+		br, _ = new(big.Rat).SetString(strings.TrimSpace(text))
+	}
+	if ar == nil || br == nil {
+		return 0
+	}
+	return ar.Cmp(br)
 }
 
 func evalDictOp(m map[string]any, op string, _ any) (bool, error) {
