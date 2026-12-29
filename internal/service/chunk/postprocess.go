@@ -26,6 +26,7 @@ import (
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component"
 	"ragflow/internal/ingestion/pipeline"
@@ -236,11 +237,6 @@ func ProjectEngineRowToChunk(row map[string]any) map[string]any {
 		}
 	}
 	out["text"] = engineText(row)
-	if id := entity.SourceImageID(row); id != "" {
-		extra := cloneChunkExtra(row["extra"])
-		extra["source_image_id"] = id
-		out["extra"] = extra
-	}
 	// The Extractor's skip check looks for the keys themselves, so only feed
 	// keywords/questions the caller explicitly supplied. A stale stored value
 	// must not trip the skip check and block re-derivation from the new body;
@@ -253,24 +249,6 @@ func ProjectEngineRowToChunk(row map[string]any) map[string]any {
 		out["questions"] = stringListValue(v)
 	}
 	return out
-}
-
-func cloneChunkExtra(value any) map[string]any {
-	var extra map[string]any
-	switch value := value.(type) {
-	case map[string]any:
-		extra = value
-	case entity.JSONMap:
-		extra = map[string]any(value)
-	case string:
-		_ = json.Unmarshal([]byte(value), &extra)
-	case []byte:
-		_ = json.Unmarshal(value, &extra)
-	}
-	if extra == nil {
-		return map[string]any{}
-	}
-	return maps.Clone(extra)
 }
 
 // componentInputField reports whether an engine column is safe and useful to
@@ -604,19 +582,7 @@ func (s *ChunkService) deriveFieldsFromDSL(
 			return nil
 		}
 	}
-	row := make(map[string]any, len(existing)+len(d))
-	for k, v := range existing {
-		if bodyChanged && isDerivedColumn(k) {
-			if k == "extra" && entity.SourceImageID(existing) != "" {
-				row[k] = v
-			}
-			continue
-		}
-		row[k] = v
-	}
-	for k, v := range d {
-		row[k] = v
-	}
+	row := chunkEditRow(existing, d, bodyChanged)
 	// Skip placeholders added for absent stored columns on a metadata-only edit.
 	// They exist only in the component row (to short-circuit the Extractor) and
 	// must never be copied back into d as engine writes.
@@ -644,6 +610,10 @@ func (s *ChunkService) deriveFieldsFromDSL(
 		return fmt.Errorf("post-process: unexpected row count %d", len(updated))
 	}
 	for key, value := range updated[0] {
+		if key == "extra" {
+			d[key] = value
+			continue
+		}
 		if !isDerivedColumn(key) {
 			continue
 		}
@@ -733,6 +703,27 @@ func (s *ChunkService) deriveFieldsFromDSL(
 	return nil
 }
 
+func chunkEditRow(existing, d map[string]any, bodyChanged bool) map[string]any {
+	row := make(map[string]any, len(existing)+len(d))
+	for k, v := range existing {
+		if bodyChanged && isDerivedColumn(k) {
+			continue
+		}
+		row[k] = v
+	}
+	maps.Copy(row, d)
+	// Only the vector input belongs to the tokenizer. Keep producer metadata
+	// and any image offsets reanchored on the edited text.
+	if bodyChanged && row["extra"] != nil {
+		types.StripChunkEmbeddingInput(row)
+		if row["extra"] == nil {
+			// An omitted field would leave the old settings in a partial update.
+			row["extra"] = map[string]any{}
+		}
+	}
+	return row
+}
+
 // extractorDisabledFields reports which derived fields no enabled Extractor
 // phase is responsible for. Such fields must not be cleared on a body change:
 // the phase never re-derived them, so their stored values remain current.
@@ -775,13 +766,9 @@ func extractorDisabledFields(dsl, componentParams entity.JSONMap) (map[string]bo
 	if extractorParams == nil {
 		return all, nil
 	}
-	comp, err := component.NewExtractorComponent(extractorParams)
+	ext, err := component.NewExtractorForEdit(extractorParams)
 	if err != nil {
 		return nil, err
-	}
-	ext, ok := comp.(*component.ExtractorComponent)
-	if !ok {
-		return nil, fmt.Errorf("post-process: unexpected Extractor component type %T", comp)
 	}
 	p := ext.Param
 	return map[string]bool{
@@ -796,7 +783,7 @@ func isDerivedColumn(key string) bool {
 	switch key {
 	case "content_ltks", "content_sm_ltks", "title_tks", "title_sm_tks",
 		"important_tks", "question_tks", "summary", "important_kwd", "question_kwd",
-		"extra", common.TAG_FLD:
+		common.TAG_FLD:
 		return true
 	}
 	return common.IsVectorColumn(key)

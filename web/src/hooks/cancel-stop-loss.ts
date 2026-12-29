@@ -33,15 +33,51 @@ const cancelRequestedAt = new Map<string, number>();
 const userRequestedCancelIds = new Set<string>();
 // Latch: a retry is sent at most once per cancel request.
 const cancelRetrySent = new Set<string>();
+// Monotonic per-id cancel generation so a start response only clears markers
+// that existed before the start request was issued.
+let nextCancelGeneration = 1;
+const cancelGenerationById = new Map<string, number>();
 
 // Re-arming an id resets its window and clears the retry latch, so a new
 // cancel click starts from a clean slate.
 export const markCancelRequested = (documentIds: string[]) => {
   const now = Date.now();
+  const generation = nextCancelGeneration++;
   documentIds.forEach((id) => {
     cancelRequestedAt.set(id, now);
     userRequestedCancelIds.add(id);
     cancelRetrySent.delete(id);
+    cancelGenerationById.set(id, generation);
+  });
+};
+
+export const snapshotCancelGenerations = (documentIds: string[]) => {
+  const snapshot = new Map<string, number | undefined>();
+  documentIds.forEach((id) => {
+    snapshot.set(id, cancelGenerationById.get(id));
+  });
+  return snapshot;
+};
+
+// Drop stop-loss trackers for documents whose restart was accepted by the
+// server, so a stale overdue cancel marker can never re-send run=2 against the
+// new task. When expectedGenerations is given, any cancel recorded after the
+// start request began is preserved.
+export const clearCancelRequested = (
+  documentIds: string[],
+  expectedGenerations?: Map<string, number | undefined>,
+) => {
+  documentIds.forEach((id) => {
+    if (
+      expectedGenerations &&
+      cancelGenerationById.get(id) !== expectedGenerations.get(id)
+    ) {
+      return;
+    }
+    cancelRequestedAt.delete(id);
+    userRequestedCancelIds.delete(id);
+    cancelRetrySent.delete(id);
+    cancelGenerationById.delete(id);
   });
 };
 
@@ -75,6 +111,7 @@ export const observeStoppingDocuments = (
       cancelRequestedAt.delete(id);
       userRequestedCancelIds.delete(id);
       cancelRetrySent.delete(id);
+      cancelGenerationById.delete(id);
     }
   });
 

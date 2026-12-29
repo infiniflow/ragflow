@@ -21,6 +21,7 @@ package handler
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -32,29 +33,56 @@ import (
 	"ragflow/internal/service/billing"
 )
 
-// AuthMiddleware on desktop accepts an explicit Authorization token when one
-// is supplied (for local API clients), and otherwise runs as the single local
-// workspace owner because desktop has no login page.
+// isLoopbackDesktopPeer reports whether the request arrived from a trusted
+// local peer. The global desktop security middleware sets
+// desktop_loopback_verified after validating loopback Host/Origin; when a unit
+// test or direct route invocation calls the middleware without that global
+// chain, a loopback RemoteAddr is accepted directly (the desktop API socket
+// itself binds 127.0.0.1 only).
+func isLoopbackDesktopPeer(c *gin.Context) bool {
+	if v, ok := c.Get("desktop_loopback_verified"); ok && v == true {
+		return true
+	}
+	host, _, err := net.SplitHostPort(c.Request.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// finishLocalDesktopOwner authenticates the request as the single local
+// workspace owner (same identity used when no Authorization header is sent).
+func (h *AuthHandler) finishLocalDesktopOwner(c *gin.Context) {
+	ctx := c.Request.Context()
+	if dao.DB == nil {
+		common.Respond(c, http.StatusUnauthorized, 401, nil, "Missing Authorization header")
+		c.Abort()
+		return
+	}
+	identity, err := service.EnsureDesktopLocalIdentity(ctx)
+	if err != nil {
+		common.Respond(c, http.StatusInternalServerError, common.CodeServerError, nil, fmt.Sprintf("local desktop identity: %v", err))
+		c.Abort()
+		return
+	}
+	setAuthIdentity(c, identity)
+	c.Set("email", identity.User.Email)
+	c.Set("auth_via_api_token", false)
+	c.Next()
+}
+
+// AuthMiddleware on desktop accepts an explicit Authorization token when it
+// resolves (for local API clients). When no token is supplied — or when a local
+// browser sends a stale token cached in localStorage from a prior server
+// session — a loopback request runs as the single local workspace owner because
+// desktop has no login page.
 func (h *AuthHandler) AuthMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		ctx := c.Request.Context()
 		token := c.GetHeader("Authorization")
 		if token == "" {
-			if dao.DB == nil {
-				common.Respond(c, http.StatusUnauthorized, 401, nil, "Missing Authorization header")
-				c.Abort()
-				return
-			}
-			identity, err := service.EnsureDesktopLocalIdentity(ctx)
-			if err != nil {
-				common.Respond(c, http.StatusInternalServerError, common.CodeServerError, nil, fmt.Sprintf("local desktop identity: %v", err))
-				c.Abort()
-				return
-			}
-			setAuthIdentity(c, identity)
-			c.Set("email", identity.User.Email)
-			c.Set("auth_via_api_token", false)
-			c.Next()
+			h.finishLocalDesktopOwner(c)
 			return
 		}
 
@@ -63,6 +91,10 @@ func (h *AuthHandler) AuthMiddleware() gin.HandlerFunc {
 		if err != nil {
 			identity, code, err = h.userService.ResolveAPIToken(ctx, token)
 			if err != nil {
+				if isLoopbackDesktopPeer(c) {
+					h.finishLocalDesktopOwner(c)
+					return
+				}
 				common.Respond(c, http.StatusUnauthorized, code, nil, "Invalid access token")
 				c.Abort()
 				return

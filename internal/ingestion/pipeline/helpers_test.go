@@ -41,7 +41,6 @@ func repoRootFromPipelineTest(t *testing.T) string {
 func RequireTokenizerPool(t *testing.T) {
 	t.Helper()
 	if err := tokenizer.Init(&tokenizer.PoolConfig{
-		DictPath:       "/usr/share/infinity/resource",
 		MinSize:        1,
 		MaxSize:        2,
 		IdleTimeout:    30 * time.Second,

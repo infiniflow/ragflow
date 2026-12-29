@@ -1000,12 +1000,18 @@ prepare_web_bundle() {
     fi
     local target="$PROJECT_ROOT/internal/webui/dist"
 
-    if [ ! -f "$dist/index.html" ]; then
-        if [ -n "${RAGFLOW_SKIP_WEB:-}" ]; then
+    # RAGFLOW_SKIP_WEB is an explicit opt-out (e.g. iterating on Go only after
+    # intentionally building the bundle yourself). Without it we ALWAYS rebuild
+    # from current sources: reusing a pre-existing dist/index.html silently
+    # embeds stale routes/menus from an older branch or earlier build.
+    if [ -n "${RAGFLOW_SKIP_WEB:-}" ]; then
+        if [ ! -f "$dist/index.html" ]; then
             echo -e "${RED}Error: $label is missing and RAGFLOW_SKIP_WEB is set.${NC}" >&2
             echo "  Run 'cd web && npm run $npm_script' first, or unset RAGFLOW_SKIP_WEB." >&2
             return 1
         fi
+    else
+        rm -rf "$dist"
         build_web_bundle "$npm_script" "$dist" || return 1
     fi
 
@@ -2200,6 +2206,13 @@ run_go_tests_tagged() {
     if [ "$#" -eq 0 ]; then
         set -- ./...
     fi
+    # The integration job publishes MinIO on the runner's Docker host.
+    # Keep requests to that local port out of the runner's HTTP proxy.
+    if [[ "$tags" == "integration" && "${RAGFLOW_MINIO_HOST:-}" =~ ^host\.docker\.internal:[0-9]+$ ]]; then
+        local no_proxy_hosts="${NO_PROXY:-${no_proxy:-}}"
+        local -x NO_PROXY="${no_proxy_hosts:+$no_proxy_hosts,}$RAGFLOW_MINIO_HOST"
+    fi
+
     GOPROXY=${GOPROXY:-https://goproxy.cn,https://proxy.golang.org,direct} CGO_ENABLED=1 \
         CGO_CFLAGS="$CGO_CFLAGS" CGO_LDFLAGS="$CGO_LDFLAGS" \
         go test -tags "${tags} static${EXTRA_TAGS_SPACE}" -count=1 "$@"

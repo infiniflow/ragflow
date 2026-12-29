@@ -127,6 +127,7 @@ func (r *SyncRunner) Run(ctx context.Context, taskContext dao.SyncTaskContext, c
 			_ = session.Close()
 		}
 	}()
+	localProgressSessionBegin(taskContext, session)
 
 	// prepare sourceType, waterline, stats, resultChan
 	if checkpointState.Checkpoint != nil {
@@ -241,6 +242,10 @@ func (r *SyncRunner) Run(ctx context.Context, taskContext dao.SyncTaskContext, c
 			completeEnd = *oldest
 		}
 	}
+	// Commit the resolved scope only alongside its successful polling boundary.
+	if scoped, ok := session.(interface{ PollScope() string }); ok {
+		taskContext.Task.PollScope = scoped.PollScope()
+	}
 	nextTaskID, err := r.taskService.CompleteSync(ctx, taskContext, completeEnd, nextRetrySet, processedSources, stats)
 	if err != nil {
 		recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "sync", "[ERROR] Could not save sync completion")
@@ -266,6 +271,7 @@ func (r *SyncRunner) openSyncSession(ctx context.Context, taskContext dao.SyncTa
 		KBID:          taskContext.Knowledgebase.ID,
 		SourceType:    sourceType,
 		Fingerprints:  fingerprints,
+		PollScope:     taskContext.Task.PollScope,
 		FromBeginning: checkpointState.WindowStart == nil,
 		WindowStart:   checkpointState.WindowStart,
 		WindowEnd:     checkpointState.WindowEnd,
@@ -496,6 +502,11 @@ func (r *SyncRunner) prepareCheckpoint(ctx context.Context, taskContext dao.Sync
 	if err != nil {
 		return syncerconnector.SyncCheckpointState{}, err
 	}
+	// An unscoped drive cursor cannot certify the selected folders. Start a
+	// fresh window even when the old task had exhausted its restart budget.
+	if state != nil && taskContext.Connector.Source == "sharepoint" && state.Checkpoint != nil && strings.HasPrefix(state.Checkpoint.Cursor, "sharepoint_drive_") {
+		state = nil
+	}
 	if state != nil && !state.WindowEnd.IsZero() && state.TaskID == taskContext.Task.ID && state.ConnectorID == taskContext.Connector.ID && state.KBID == taskContext.Knowledgebase.ID {
 		if state.ConfigRevision != taskContext.Connector.ConfigRevision {
 			if state.RestartCount >= r.config.MaxAnchorRestartCount {
@@ -554,7 +565,12 @@ func applyStatsToCheckpointState(state *syncerconnector.SyncCheckpointState, sta
 func (r *SyncRunner) submitBatch(ctx context.Context, taskContext dao.SyncTaskContext, sourceType string, session syncerconnector.SyncSession, batch syncerconnector.SyncBatch) (pendingBatchResult, error) {
 	fetchSkips := &fetchSkipCollector{}
 	resultChan, err := r.queue.submit(ctx, func(jobCtx context.Context) (service.SyncStats, error) {
-		stats, skipped, err := r.processDocuments(jobCtx, taskContext, sourceType, session, batch.Documents)
+		var stats service.SyncStats
+		var skipped []syncerconnector.SourceDocument
+		var err error
+		runBatchWithSyncPriority(taskContext.Connector.Source, func() {
+			stats, skipped, err = r.processDocuments(jobCtx, taskContext, sourceType, session, batch.Documents)
+		})
 		fetchSkips.add(skipped)
 		message := fmt.Sprintf("Batch of %d files: %d added, %d updated, %d skipped", len(batch.Documents), stats.Added, stats.Updated, stats.Skipped)
 		if err != nil {
@@ -607,6 +623,7 @@ func (r *SyncRunner) processDocuments(ctx context.Context, taskContext dao.SyncT
 			}
 			lastCancelCheck = time.Now()
 		}
+		localProgressFileStart(taskContext, sourceDocument)
 		result, err := r.processDocumentWithRetry(ctx, taskContext, sourceType, session, sourceDocument)
 		if err != nil {
 			// A file whose type the parser cannot read is skipped, never fatal.
@@ -617,25 +634,40 @@ func (r *SyncRunner) processDocuments(ctx context.Context, taskContext dao.SyncT
 				stats.Skipped++
 				recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "file",
 					"[WARN] Skipped unsupported file "+sourceDocumentName(sourceDocument)+": "+err.Error())
+				recordLocalSyncSkip(taskContext, sourceDocument, "unsupported", err)
+				localProgressFileDone(taskContext, sourceDocument, service.DocumentUpsertResult{}, err)
 				continue
 			}
 			if errors.Is(err, service.ErrSourceDocumentTooLarge) {
 				stats.Skipped++
 				recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "file",
 					"[WARN] Skipped oversized file "+sourceDocumentName(sourceDocument)+": "+err.Error())
+				recordLocalSyncSkip(taskContext, sourceDocument, "oversized", err)
+				localProgressFileDone(taskContext, sourceDocument, service.DocumentUpsertResult{}, err)
 				continue
 			}
 			if errors.Is(err, service.ErrInvalidDocumentParser) {
 				stats.Skipped++
 				recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "file",
 					"[WARN] Skipped document with invalid parser "+sourceDocumentName(sourceDocument)+": "+err.Error())
+				recordLocalSyncSkip(taskContext, sourceDocument, "invalid_parser", err)
+				localProgressFileDone(taskContext, sourceDocument, service.DocumentUpsertResult{}, err)
 				continue
 			}
+			if isTransientSyncReadErr(err) {
+				// File changed while its bytes were being read (desktop torn-read
+				// guard): skip this revision and let the next scan re-read it.
+				stats.Skipped++
+				localProgressFileDone(taskContext, sourceDocument, service.DocumentUpsertResult{}, err)
+				continue
+			}
+			localProgressFileDone(taskContext, sourceDocument, service.DocumentUpsertResult{}, err)
 			if firstErr == nil {
 				firstErr = err
 			}
 			continue
 		}
+		localProgressFileDone(taskContext, sourceDocument, result, nil)
 		stats.AddResult(result)
 		recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "file", "File "+result.DocID+" "+result.Action)
 		if result.FetchSkipped {
@@ -728,12 +760,17 @@ func (r *SyncRunner) processDocument(ctx context.Context, taskContext dao.SyncTa
 	if stored == "" {
 		stored = resolved.StoredFingerprint
 	}
-	if identityPolicy == nil && sourceDocument.Fingerprint != "" && stored == sourceDocument.Fingerprint && resolved.StoredLocator == sourceDocument.Locator &&
+	if sourceDocument.Fingerprint != "" && stored == sourceDocument.Fingerprint && resolved.StoredLocator == sourceDocument.Locator &&
 		(resolved.StoredRevision == "" || resolved.StoredFingerprint == resolved.StoredRevision) {
-		// For a reference document the revision matches the source but the
-		// fingerprint column is the acknowledgement that file maintenance and
-		// parse preparation finished. A crash before that must not skip the sink.
-		return service.DocumentUpsertResult{DocID: resolved.DocID, Action: service.DocumentActionSkipped}, nil
+		if identityPolicy == nil {
+			// For a reference document the revision matches the source but the
+			// fingerprint column is the acknowledgement that file maintenance and
+			// parse preparation finished. A crash before that must not skip the sink.
+			return service.DocumentUpsertResult{DocID: resolved.DocID, Action: service.DocumentActionSkipped}, nil
+		}
+		if skipper, ok := identityPolicy.(service.UnchangedSkipper); ok && skipper.CanSkipUnchanged(sourceDocument, resolved) {
+			return service.DocumentUpsertResult{DocID: resolved.DocID, Action: service.DocumentActionSkipped}, nil
+		}
 	}
 
 	if len(sourceDocument.Blob) == 0 && sourceDocument.FetchRef != nil {

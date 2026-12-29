@@ -20,8 +20,11 @@ package syncer
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	fsconnector "ragflow/internal/syncer/connector/filesystem"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -33,24 +36,26 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/service"
-	syncerconnector "ragflow/internal/syncer/connector"
 )
 
 const (
-	localSourceDebounce = 3 * time.Second
-	// localSourceRescanTick is the safety net: it re-arms watches (a directory
-	// created while the watcher was down) and refreshes the availability state.
-	// It is cheap — one SELECT plus one stat per source — so it runs often
-	// enough that a dropped notification cannot hide for long.
+	// localSourceDebounce coalesces editor bursts after they settle.
+	localSourceDebounce = 800 * time.Millisecond
+	// localSourceMaxHold caps the sliding debounce window so a continuously
+	// written directory (active build logs, rsync) still syncs at least once
+	// every few seconds instead of deferring forever.
+	localSourceMaxHold = 5 * time.Second
+	// localSourceRescanTick checks availability and RefreshFreq cheaply (no
+	// directory tree walk) between full watch-set audits.
 	localSourceRescanTick = time.Minute
+	// localSourceWatchAuditTick diffs the full desired directory watch set
+	// against the armed watches, removing watches for deleted/moved folders and
+	// removed sources and picking up anything missed by Create events.
+	localSourceWatchAuditTick = 5 * time.Minute
 )
 
 var localSourceWatcherOnce sync.Once
 
-// startLocalSourceWatcher is the desktop build's answer to "the app was closed
-// for three days": an initial catch-up scan plus a filesystem watcher that only
-// lowers latency. The scan itself is the source of truth, so a dropped event
-// never leaves the index permanently stale.
 func startLocalSourceWatcher(ctx context.Context, _ *dao.SyncTaskDAO) {
 	localSourceWatcherOnce.Do(func() {
 		go runLocalSourceWatcher(ctx)
@@ -67,8 +72,6 @@ func runLocalSourceWatcher(ctx context.Context) {
 	}
 
 	state := newLocalSourceWatcherState()
-	// A source created after startup must be watched immediately, not after the
-	// next periodic re-check.
 	service.SetLocalSourceListener(func() {
 		select {
 		case state.kick <- struct{}{}:
@@ -79,106 +82,148 @@ func runLocalSourceWatcher(ctx context.Context) {
 
 	rescan := time.NewTicker(localSourceRescanTick)
 	defer rescan.Stop()
+	audit := time.NewTicker(localSourceWatchAuditTick)
+	defer audit.Stop()
 
+	var events <-chan fsnotify.Event
+	var errorsCh <-chan error
+	if watcher != nil {
+		events, errorsCh = watcher.Events, watcher.Errors
+	}
 	for {
-		var events <-chan fsnotify.Event
-		var errors <-chan error
-		if watcher != nil {
-			events = watcher.Events
-			errors = watcher.Errors
-		}
+		due := state.dueCh
 		select {
 		case <-ctx.Done():
 			return
 		case <-rescan.C:
+			state.refreshAvailability(ctx)
+		case <-audit.C:
 			state.reconcile(ctx, watcher)
 		case <-state.kick:
+			fsconnector.InvalidateFilesystemConnectorCache("")
 			state.reconcile(ctx, watcher)
-		case err := <-errors:
-			common.Warn("local source watcher: notification error", zap.Error(err))
-			state.scheduleAll(ctx)
-		case event := <-events:
-			state.observeEvent(ctx, watcher, event)
-		case <-state.due():
+		case err, ok := <-errorsCh:
+			if !ok {
+				errorsCh = nil
+				events = nil
+				common.Warn("local source watcher: notification channel closed; falling back to periodic scans")
+				continue
+			}
+			common.Warn("local source watcher: notification error (queue overflow?); scheduling a rescan", zap.Error(err))
+			state.markOverflow()
+			state.scheduleAllDebounced()
+		case ev, ok := <-events:
+			if !ok {
+				events = nil
+				continue
+			}
+			state.observeEvent(ctx, watcher, ev)
+		case <-due:
 			state.flush(ctx)
 		}
 	}
 }
 
-// localSourceWatcherState tracks the watched sources and the debounce timers.
 type localSourceWatcherState struct {
-	mu      sync.Mutex
-	sources map[string]localSourceRecord // connector ID -> source settings
-	pending map[string]time.Time         // connector ID -> earliest due time
-	timers  map[string]*time.Timer       // connector ID -> debounce timer
-	dueCh   chan struct{}
-	kick    chan struct{}
+	mu           sync.Mutex
+	sources      map[string]localSourceRecord // connector ID -> source settings
+	pending      map[string]time.Time         // connector ID -> next due time
+	firstPending map[string]time.Time         // connector ID -> first dirty time (for maxHold)
+	timers       map[string]*time.Timer       // connector ID -> debounce timer
+	matchers     map[string]*fsconnector.FilesystemIgnore
+	dueCh        chan struct{}
+	kick         chan struct{}
 }
 
 func newLocalSourceWatcherState() *localSourceWatcherState {
 	return &localSourceWatcherState{
-		sources: map[string]localSourceRecord{},
-		pending: map[string]time.Time{},
-		timers:  map[string]*time.Timer{},
-		dueCh:   make(chan struct{}, 1),
-		kick:    make(chan struct{}, 1),
+		sources:      map[string]localSourceRecord{},
+		pending:      map[string]time.Time{},
+		firstPending: map[string]time.Time{},
+		timers:       map[string]*time.Timer{},
+		matchers:     map[string]*fsconnector.FilesystemIgnore{},
+		dueCh:        make(chan struct{}, 1),
+		kick:         make(chan struct{}, 1),
 	}
 }
 
-func (s *localSourceWatcherState) due() <-chan struct{} { return s.dueCh }
-
-// reconcile performs the startup catch-up: it enumerates every local source,
-// marks the ones whose root cannot be read, schedules a sync for the ones with
-// no task in flight, and (re)arms the watcher.
-func (s *localSourceWatcherState) reconcile(ctx context.Context, watcher *fsnotify.Watcher) {
-	connectors, err := localSourceConnectors(ctx)
-	if err != nil {
-		common.Warn("local source watcher: list sources failed", zap.Error(err))
-		return
-	}
-
+func (s *localSourceWatcherState) matcherFor(record localSourceRecord) *fsconnector.FilesystemIgnore {
 	s.mu.Lock()
-	seen := map[string]struct{}{}
+	defer s.mu.Unlock()
+	if m, ok := s.matchers[record.id]; ok {
+		return m
+	}
+	m := fsconnector.CompileFilesystemIgnore(record.ignore, record.respectGitignore, record.allowHidden, record.root)
+	s.matchers[record.id] = m
+	return m
+}
+
+// reconcile performs startup catch-up and full watch-set reconciliation (Add
+// and Remove diffs against currently armed watches).
+func (s *localSourceWatcherState) syncSourceRecords(connectors []localSourceRecord) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seen := make(map[string]struct{}, len(connectors))
 	for _, record := range connectors {
 		seen[record.id] = struct{}{}
 		s.sources[record.id] = record
 	}
 	for id := range s.sources {
 		if _, ok := seen[id]; !ok {
+			localSourceWatchDegraded.Delete(id)
 			delete(s.sources, id)
+			delete(s.matchers, id)
+			if t, ok := s.timers[id]; ok {
+				t.Stop()
+				delete(s.timers, id)
+			}
+			delete(s.pending, id)
+			delete(s.firstPending, id)
 		}
 	}
-	s.mu.Unlock()
+}
 
-	for _, record := range connectors {
-		info, statErr := os.Stat(record.root)
-		if statErr != nil || !info.IsDir() {
-			if record.state != "unreachable" {
-				setLocalSourceState(ctx, record.id, "unreachable")
+func refreshLocalSourceAvailability(ctx context.Context, record localSourceRecord) bool {
+	if info, statErr := os.Stat(record.root); statErr != nil || !info.IsDir() {
+		if record.state != "unreachable" {
+			setLocalSourceState(ctx, record.id, "unreachable")
+		}
+		return false
+	}
+	if record.rootIdentity != "" {
+		current := fsconnector.RootIdentity(record.root)
+		if current == "" || current != record.rootIdentity {
+			if record.state != "replaced" {
+				setLocalSourceState(ctx, record.id, "replaced")
 			}
+			return false
+		}
+	}
+	if record.state != "" {
+		setLocalSourceState(ctx, record.id, "")
+	}
+	return true
+}
+
+func (s *localSourceWatcherState) reconcile(ctx context.Context, watcher *fsnotify.Watcher) {
+	connectors, err := localSourceConnectors(ctx)
+	if err != nil {
+		common.Warn("local source watcher: list sources failed", zap.Error(err))
+		return
+	}
+	s.syncSourceRecords(connectors)
+
+	desiredDirs := map[string]struct{}{}
+	for _, record := range connectors {
+		if !refreshLocalSourceAvailability(ctx, record) {
 			continue
 		}
-		if record.rootIdentity != "" {
-			current := syncerconnector.RootIdentity(record.root)
-			if current == "" || current != record.rootIdentity {
-				if record.state != "replaced" {
-					setLocalSourceState(ctx, record.id, "replaced")
-				}
-				continue
-			}
-		}
-		if record.state != "" {
-			setLocalSourceState(ctx, record.id, "")
-		}
 		if watcher != nil {
-			if err := watchSourcePath(watcher, record.root, record); err != nil {
-				common.Warn("local source watcher: could not watch root", zap.String("root", record.root), zap.Error(err))
-			}
+			m := s.matcherFor(record)
+			collectSourceWatchDirs(record, m, desiredDirs)
 		}
-		// Catch up on whatever happened while the process was not running. Only
-		// a RUNNING task blocks this. A SCHEDULE row is re-published once it is
-		// due: its earlier publication may have failed, but re-publishing a
-		// task that is still waiting for its interval would scan too early.
+		// Catch up on changes made while the app was closed. Only a RUNNING task
+		// blocks this.
 		if hasLocalSourceRunningTask(ctx, record.id) {
 			continue
 		}
@@ -190,10 +235,146 @@ func (s *localSourceWatcherState) reconcile(ctx context.Context, watcher *fsnoti
 		}
 		scheduleLocalSource(ctx, record.id)
 	}
+
+	if watcher != nil {
+		diffSourceWatches(watcher, connectors, desiredDirs)
+	}
 }
 
-// observeEvent turns a filesystem notification into a debounced schedule.
+// refreshAvailability runs on the frequent lightweight tick: it only stats
+// roots and refreshes availability/source_state without walking directory
+// trees or re-adding watches.
+func (s *localSourceWatcherState) refreshAvailability(ctx context.Context) {
+	connectors, err := localSourceConnectors(ctx)
+	if err != nil {
+		return
+	}
+	s.syncSourceRecords(connectors)
+	for _, record := range connectors {
+		refreshLocalSourceAvailability(ctx, record)
+	}
+}
+
+func pathWithinRoot(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+var localSourceWatchDegraded sync.Map // connector ID -> human-readable reason
+
+// LocalSourceWatchDegradedStatus reports whether live filesystem watching for
+// this connector currently has failures (and is falling back to periodic
+// scans), together with the reason for display in the UI.
+func LocalSourceWatchDegradedStatus(connectorID string) (bool, string) {
+	if v, ok := localSourceWatchDegraded.Load(connectorID); ok {
+		if s, ok := v.(string); ok && s != "" {
+			return true, s
+		}
+	}
+	return false, ""
+}
+
+func diffSourceWatches(watcher *fsnotify.Watcher, sources []localSourceRecord, desired map[string]struct{}) {
+	armed := map[string]struct{}{}
+	for _, p := range watcher.WatchList() {
+		armed[p] = struct{}{}
+	}
+	// Never touch watches outside the roots this watcher manages.
+	managed := func(p string) bool {
+		for _, rec := range sources {
+			if pathWithinRoot(rec.root, p) {
+				return true
+			}
+		}
+		return false
+	}
+	for p := range armed {
+		if managed(p) {
+			if _, keep := desired[p]; !keep {
+				if err := watcher.Remove(p); err != nil {
+					common.Warn("local source watcher: remove stale watch failed", zap.String("path", p), zap.Error(err))
+				}
+			}
+		}
+	}
+	addFailures := 0
+	failReasons := map[string]map[string]bool{}
+	recordFailure := func(p string, err error) {
+		for _, rec := range sources {
+			if pathWithinRoot(rec.root, p) {
+				if failReasons[rec.id] == nil {
+					failReasons[rec.id] = map[string]bool{}
+				}
+				failReasons[rec.id][err.Error()] = true
+			}
+		}
+	}
+	for p := range desired {
+		if _, ok := armed[p]; !ok {
+			if err := watcher.Add(p); err != nil {
+				addFailures++
+				recordFailure(p, err)
+			}
+		}
+	}
+	for _, rec := range sources {
+		if errs := failReasons[rec.id]; len(errs) > 0 {
+			msgs := make([]string, 0, len(errs))
+			for m := range errs {
+				msgs = append(msgs, m)
+			}
+			sort.Strings(msgs)
+			reason := fmt.Sprintf("live file watching failed for some directories (%s); periodic fallback scans still run", strings.Join(msgs, "; "))
+			localSourceWatchDegraded.Store(rec.id, reason)
+		} else {
+			localSourceWatchDegraded.Delete(rec.id)
+		}
+	}
+	if addFailures > 0 {
+		common.Warn("local source watcher: could not watch all directories; some directories fall back to periodic scans. On Linux raise fs.inotify.max_user_watches if ENOSPC; on macOS raise file descriptor limits.")
+	}
+}
+
+func collectSourceWatchDirs(record localSourceRecord, m *fsconnector.FilesystemIgnore, out map[string]struct{}) {
+	rootClean := filepath.Clean(record.root)
+	_ = filepath.WalkDir(rootClean, func(p string, entry os.DirEntry, err error) error {
+		if err != nil {
+			// Unreadable subtree: skip watch there, scan surfaces the error.
+			return nil
+		}
+		if !entry.IsDir() {
+			return nil
+		}
+		rel, relErr := filepath.Rel(rootClean, p)
+		if relErr != nil {
+			return nil
+		}
+		relSlash := filepath.ToSlash(rel)
+		if relSlash != "." {
+			if !record.recursive {
+				return filepath.SkipDir
+			}
+			if ignored, _ := m.Ignored(relSlash, entry.Name(), true); ignored {
+				return filepath.SkipDir
+			}
+		}
+		out[p] = struct{}{}
+		if relSlash == "." && !record.recursive {
+			return filepath.SkipDir
+		}
+		return nil
+	})
+}
+
+// observeEvent filters events, invalidates Carry digests immediately for dirty
+// paths, and records a maxHold-capped debounced sync.
 func (s *localSourceWatcherState) observeEvent(ctx context.Context, watcher *fsnotify.Watcher, event fsnotify.Event) {
+	// Drop pure metadata / read notifications (Access/Chmod) so hashing and
+	// reading files never self-trigger a sync.
+	if event.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Remove|fsnotify.Rename) == 0 {
+		return
+	}
+
 	s.mu.Lock()
 	records := make([]localSourceRecord, 0, len(s.sources))
 	for _, record := range s.sources {
@@ -201,58 +382,86 @@ func (s *localSourceWatcherState) observeEvent(ctx context.Context, watcher *fsn
 	}
 	s.mu.Unlock()
 
-	// A directory created under a recursive source must get watches too, but
-	// only when it is not excluded and recursion is enabled.
-	if event.Op&fsnotify.Create != 0 && watcher != nil {
-		if info, statErr := os.Stat(event.Name); statErr == nil && info.IsDir() {
-			for _, record := range records {
-				if !record.recursive {
-					continue
-				}
-				rel, relErr := filepath.Rel(record.root, event.Name)
-				if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-					continue
-				}
-				relSlash := filepath.ToSlash(rel)
-				if syncerconnector.FilesystemPathIgnored(record.ignore, relSlash, filepath.Base(event.Name)) {
-					continue
-				}
-				_ = watchSourcePath(watcher, event.Name, record)
-			}
-		}
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	for _, record := range records {
 		rel, err := filepath.Rel(record.root, event.Name)
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			continue
 		}
 		relSlash := filepath.ToSlash(rel)
-		if relSlash != "." && syncerconnector.FilesystemPathIgnored(record.ignore, relSlash, filepath.Base(event.Name)) {
-			continue
+		name := filepath.Base(event.Name)
+		m := s.matcherFor(record)
+
+		info, statErr := os.Stat(event.Name)
+		isDir := statErr == nil && info.IsDir()
+		ruleFile := name == ".gitignore" || name == ".ragflowignore"
+
+		if !ruleFile {
+			if ignored, _ := m.Ignored(relSlash, name, isDir); ignored {
+				continue
+			}
+			if !record.recursive && strings.Contains(relSlash, "/") {
+				continue
+			}
+		} else {
+			// An ignore-file edit changes admission: drop cached rules now.
+			m.InvalidateAll()
 		}
-		if !record.recursive && strings.Contains(relSlash, "/") {
-			continue
+
+		// Invalidate Carry content-hash entries right away (not after debounce)
+		// so any scan racing between event and flush cannot reuse stale hashes.
+		fsconnector.NotifyFilesystemChanged(record.root, event.Name, isDir, false)
+
+		// Arm watches for a newly created subdirectory subtree immediately.
+		if event.Op&fsnotify.Create != 0 && watcher != nil && record.recursive && isDir && relSlash != "." {
+			_ = filepath.WalkDir(event.Name, func(p string, d os.DirEntry, walkErr error) error {
+				if walkErr != nil || !d.IsDir() {
+					return nil
+				}
+				relToRoot, relErr := filepath.Rel(record.root, p)
+				if relErr != nil {
+					return nil
+				}
+				relToRootSlash := filepath.ToSlash(relToRoot)
+				if ignored, _ := m.Ignored(relToRootSlash, d.Name(), true); ignored {
+					return filepath.SkipDir
+				}
+				if err := watcher.Add(p); err != nil {
+					common.Warn("local source watcher: watch new directory failed", zap.String("path", p), zap.Error(err))
+				}
+				return nil
+			})
 		}
-		if _, exists := s.pending[record.id]; !exists {
-			s.pending[record.id] = time.Now().Add(localSourceDebounce)
+
+		s.mu.Lock()
+		now := time.Now()
+		first, exists := s.firstPending[record.id]
+		if !exists {
+			first = now
+			s.firstPending[record.id] = now
 		}
+		due := now.Add(localSourceDebounce)
+		if capAt := first.Add(localSourceMaxHold); due.After(capAt) {
+			due = capAt
+		}
+		s.pending[record.id] = due
 		if timer, ok := s.timers[record.id]; ok {
 			timer.Stop()
 		}
+		delay := time.Until(due)
+		if delay < 0 {
+			delay = 0
+		}
 		id := record.id
-		s.timers[id] = time.AfterFunc(localSourceDebounce, func() {
+		s.timers[id] = time.AfterFunc(delay, func() {
 			select {
 			case s.dueCh <- struct{}{}:
 			default:
 			}
 		})
+		s.mu.Unlock()
 	}
 }
 
-// flush schedules a sync for every source whose debounce window has elapsed.
 func (s *localSourceWatcherState) flush(ctx context.Context) {
 	s.mu.Lock()
 	ready := make([]string, 0, len(s.pending))
@@ -261,6 +470,11 @@ func (s *localSourceWatcherState) flush(ctx context.Context) {
 		if !now.Before(at) {
 			ready = append(ready, id)
 			delete(s.pending, id)
+			delete(s.firstPending, id)
+			if t, ok := s.timers[id]; ok {
+				t.Stop()
+				delete(s.timers, id)
+			}
 		}
 	}
 	s.mu.Unlock()
@@ -271,68 +485,58 @@ func (s *localSourceWatcherState) flush(ctx context.Context) {
 	}
 }
 
-// scheduleAll is the fallback when notifications are lost or overflow.
-func (s *localSourceWatcherState) scheduleAll(ctx context.Context) {
+// markOverflow invalidates cached content hashes for every watched source.
+func (s *localSourceWatcherState) markOverflow() {
 	s.mu.Lock()
+	roots := make([]string, 0, len(s.sources))
 	ids := make([]string, 0, len(s.sources))
-	for id := range s.sources {
-		ids = append(ids, id)
+	for _, rec := range s.sources {
+		roots = append(roots, rec.root)
+		ids = append(ids, rec.id)
 	}
 	s.mu.Unlock()
-	for _, id := range ids {
-		scheduleLocalSource(ctx, id)
+	for i, root := range roots {
+		fsconnector.NotifyFilesystemChanged(root, root, true, true)
+		localSourceWatchDegraded.Store(ids[i], "filesystem event queue overflowed; full rescan scheduled")
 	}
 }
 
-// watchSourcePath arms the watcher for one directory subtree following the
-// source's recursive and ignore settings. sourceRoot is the configured root,
-// used for relative paths so a newly created subdirectory is filtered by the
-// same patterns as the initial scan.
-func watchSourcePath(watcher *fsnotify.Watcher, walkRoot string, record localSourceRecord) error {
-	return filepath.Walk(walkRoot, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return nil
-		}
-		if !info.IsDir() {
-			return nil
-		}
-		rel, relErr := filepath.Rel(record.root, path)
-		if relErr != nil {
-			return nil
-		}
-		relSlash := filepath.ToSlash(rel)
-		if relSlash != "." {
-			if !record.recursive {
-				return filepath.SkipDir
+func (s *localSourceWatcherState) scheduleAllDebounced() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	due := time.Now().Add(localSourceMaxHold)
+	for id := range s.sources {
+		if _, ok := s.pending[id]; !ok {
+			s.pending[id] = due
+			s.firstPending[id] = time.Now()
+			if timer, ok := s.timers[id]; ok {
+				timer.Stop()
 			}
-			if syncerconnector.FilesystemPathIgnored(record.ignore, relSlash, info.Name()) {
-				return filepath.SkipDir
-			}
+			s.timers[id] = time.AfterFunc(localSourceMaxHold, func() {
+				select {
+				case s.dueCh <- struct{}{}:
+				default:
+				}
+			})
 		}
-		if watchErr := watcher.Add(path); watchErr != nil {
-			common.Warn("local source watcher: watch failed", zap.String("path", path), zap.Error(watchErr))
-		}
-		if relSlash == "." && !record.recursive {
-			return filepath.SkipDir
-		}
-		return nil
-	})
+	}
 }
 
 type localSourceRecord struct {
-	id           string
-	root         string
-	state        string
-	rootIdentity string
-	recursive    bool
-	ignore       []string
-	refreshFreq  int64
+	id               string
+	root             string
+	state            string
+	rootIdentity     string
+	recursive        bool
+	ignore           []string
+	respectGitignore bool
+	allowHidden      bool
+	refreshFreq      int64
 }
 
-// localSourceConnectors lists every local source that still needs watching.
 func localSourceConnectors(ctx context.Context) ([]localSourceRecord, error) {
 	var rows []entity.Connector
-	if err := dao.DB.WithContext(ctx).Where("source = ?", syncerconnector.SourceFilesystem).Find(&rows).Error; err != nil {
+	if err := dao.DB.WithContext(ctx).Where("source = ?", fsconnector.SourceFilesystem).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	records := make([]localSourceRecord, 0, len(rows))
@@ -348,28 +552,22 @@ func localSourceConnectors(ctx context.Context) ([]localSourceRecord, error) {
 		if root == "" {
 			continue
 		}
-		recursive, ignore := syncerconnector.FilesystemWatchOptions(config)
+		recursive, ignore, respectGitignore, allowHidden := fsconnector.SourceRules(config)
 		records = append(records, localSourceRecord{
-			id:           row.ID,
-			root:         root,
-			state:        row.SourceState,
-			rootIdentity: row.RootIdentity,
-			recursive:    recursive,
-			ignore:       ignore,
-			refreshFreq:  row.RefreshFreq,
+			id:               row.ID,
+			root:             root,
+			state:            row.SourceState,
+			rootIdentity:     row.RootIdentity,
+			recursive:        recursive,
+			ignore:           ignore,
+			respectGitignore: respectGitignore,
+			allowHidden:      allowHidden,
+			refreshFreq:      row.RefreshFreq,
 		})
 	}
 	return records, nil
 }
 
-// localSourceActive reports whether the source still needs watching.
-//
-// The scheduled state means "keep scanning" and is stored both as the numeric
-// task status and as the legacy word, so both are accepted. A failed scan counts
-// as active too: parking it is what turns one bad file into a permanently stale
-// dataset, because the parked row also drops out of the watch list and then
-// neither a filesystem change nor the periodic re-check can bring it back. A
-// local scan is a stat walk of the user's own disk, so retrying costs little.
 func localSourceActive(status string) bool {
 	status = strings.TrimSpace(status)
 	return status == string(entity.TaskStatusSchedule) ||
@@ -378,17 +576,12 @@ func localSourceActive(status string) bool {
 		status == string(entity.TaskStatusRunning)
 }
 
-// setLocalSourceState records the observed availability for the UI.
 func setLocalSourceState(ctx context.Context, connectorID, state string) {
 	if err := dao.NewConnectorDAO().UpdateByID(ctx, dao.DB, connectorID, map[string]interface{}{"source_state": state}); err != nil {
 		common.Warn("local source watcher: record state failed", zap.String("connector_id", connectorID), zap.Error(err))
 	}
 }
 
-// localSourceScheduledTaskDue reports whether the source already has a
-// scheduled sync task and whether that task is due under the connector's
-// refresh interval. A missing scheduled row is not an error: the caller creates
-// the first task.
 func localSourceScheduledTaskDue(ctx context.Context, record localSourceRecord) (bool, bool) {
 	var task entity.SyncLogs
 	err := dao.DB.WithContext(ctx).
@@ -408,9 +601,6 @@ func localSourceScheduledTaskDue(ctx context.Context, record localSourceRecord) 
 	return true, !time.Now().Before(dueAt)
 }
 
-// hasLocalSourceRunningTask reports whether a sync is actually running. A
-// SCHEDULE row alone is not proof the task reached the queue, so the watcher
-// must be allowed to publish it again.
 func hasLocalSourceRunningTask(ctx context.Context, connectorID string) bool {
 	var count int64
 	err := dao.DB.WithContext(ctx).Model(&entity.SyncLogs{}).
@@ -420,9 +610,6 @@ func hasLocalSourceRunningTask(ctx context.Context, connectorID string) bool {
 	return err == nil && count > 0
 }
 
-// scheduleLocalSource queues one sync task and publishes it. It only schedules
-// a source that is still an active filesystem connector: a debounce timer
-// queued before the user disabled or deleted the source is discarded.
 func scheduleLocalSource(ctx context.Context, connectorID string) {
 	taskIDs, err := dao.NewConnectorDAO().ScheduleLocalSourceTasks(ctx, dao.DB, connectorID)
 	if err != nil {

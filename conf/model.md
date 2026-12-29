@@ -207,6 +207,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **OrcaRouter** | Auto-routing layer |
 | **PPIO** | Edge AI platform |
 | **Qiniu** | Chinese cloud platform |
+| **Radeon Cloud** | AMD's OpenAI-compatible API for the China region, serving open-weight models (DeepSeek, Qwen, Gemma, MiniCPM, GLM and others); the chat model list is read live from `/v1/models` |
 | **Replicate** | Open-source model hosting |
 | **RuAPI** | OpenAI-compatible API gateway |
 | **Runcrate** | GPU cloud with an OpenAI-compatible inference API for open models |
