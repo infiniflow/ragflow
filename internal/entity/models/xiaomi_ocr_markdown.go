@@ -47,13 +47,17 @@ func xiaomiTableStart(line string) bool {
 	return strings.HasPrefix(line, "<fcel>") || strings.HasPrefix(line, "<ecel>")
 }
 
+func stopsXiaomiTable(line string) bool {
+	return openingCodeFence(line) != "" || isIndentedCodeLine(line)
+}
+
 func xiaomiTableEnd(lines []string, start int) int {
 	end := start + 1
 	rowClosed := strings.HasSuffix(strings.TrimSpace(lines[start]), "<nl>")
 	wrappedCell := false
 	for i := end; i < len(lines); i++ {
 		line := strings.TrimSpace(lines[i])
-		if openingCodeFence(lines[i]) != "" {
+		if stopsXiaomiTable(lines[i]) {
 			break
 		}
 		tag := xiaomiCellTag.FindStringIndex(line)

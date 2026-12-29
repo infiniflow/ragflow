@@ -70,6 +70,11 @@ func TestXiaomiOCRTableBoundaries(t *testing.T) {
 			"<fcel>A\n\nBetween tables.\n\n<fcel>B<nl>",
 			"\n<table><tr><td>A</td></tr></table>\n\n\nBetween tables.\n\n\n<table><tr><td>B</td></tr></table>\n",
 		},
+		{
+			"unterminated row before indented code block",
+			"<fcel>A\n    ```text\n    <fcel>example<nl>\n    ```",
+			"\n<table><tr><td>A</td></tr></table>\n\n    ```text\n    <fcel>example<nl>\n    ```",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := xiaomiOCRMarkdown(tc.input); got != tc.want {

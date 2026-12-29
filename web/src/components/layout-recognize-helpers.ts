@@ -16,6 +16,7 @@
 
 import { LLMFactory } from '@/constants/llm';
 import { parseModelValue } from '@/utils/llm-util';
+import { collapseInstanceModels } from './model-tree-utils';
 import type { TreeSelectNode } from './tree-select';
 
 export const deepDocProviderName = 'DeepDoc';
@@ -48,45 +49,15 @@ export function pdfEngineForProvider(provider: string): string | undefined {
   return undefined;
 }
 
-/**
- * Collapses the model layer for providers whose instances each carry a single
- * model (DeepDoc, MinerU), so selecting an instance is enough and the tree
- * shows the operator-defined instance name instead of a generic model name.
- * Instances with more than one model keep their model leaves: hiding the model
- * layer there would make two models on one instance indistinguishable.
- */
-export function collapseInstanceModels(
-  nodes: TreeSelectNode[],
-): TreeSelectNode[] {
-  const collapsedProviders = [deepDocProviderName, ...minerUProviderNames];
-  return nodes.map((node) => {
-    if (!collapsedProviders.includes(node.id) || !node.children?.length) {
-      return node;
-    }
-    return {
-      ...node,
-      children: node.children.map((instance) => {
-        const models = instance.children;
-        if (!models || models.length !== 1) return instance;
-        const model = models[0];
-        return {
-          id: model.id,
-          title: instance.title,
-          label: instance.label,
-          searchKeywords: instance.searchKeywords,
-          disabled: instance.disabled,
-        };
-      }),
-    };
-  });
-}
-
 export function buildPickerModelNodes(
   modelTree: TreeSelectNode[],
   hasInstanceField: boolean,
 ): { deepDocNodes: TreeSelectNode[]; otherNodes: TreeSelectNode[] } {
   const models = hasInstanceField
-    ? collapseInstanceModels(modelTree)
+    ? collapseInstanceModels(modelTree, [
+        deepDocProviderName,
+        ...minerUProviderNames,
+      ])
     : modelTree.filter(
         (node) => !wholePageOCREngines.includes(node.id.toLowerCase()),
       );
