@@ -318,23 +318,7 @@ func buildParallelOuterWorkflow(
 	collector := outer.AddLambdaNode(
 		collectKey,
 		compose.InvokableLambda(func(ctx context.Context, outputs []map[string]any) (map[string]any, error) {
-			state, err := GetStateFromContext(ctx)
-			if err != nil || state == nil {
-				return nil, fmt.Errorf("agent: parallel %q collector: no canvas state in context", key)
-			}
-			mergeParallelReferences(state, outputs)
-			out := map[string]any{
-				"__cpn_id__": key,
-				"_result":    outputs,
-			}
-			for outputName, ref := range outputRefs {
-				values := make([]any, 0, len(outputs))
-				for _, itemOut := range outputs {
-					values = append(values, resolveParallelItemRef(itemOut, ref))
-				}
-				out[outputName] = values
-			}
-			return out, nil
+			return collectParallelOutputs(ctx, key, outputRefs, outputs)
 		}),
 		compose.WithNodeName(collectKey),
 	)
@@ -342,6 +326,26 @@ func buildParallelOuterWorkflow(
 	outer.End().AddInput(collectKey)
 
 	return outer, nil
+}
+
+func collectParallelOutputs(ctx context.Context, key string, outputRefs map[string]string, outputs []map[string]any) (map[string]any, error) {
+	state, err := GetStateFromContext(ctx)
+	if err != nil || state == nil {
+		return nil, fmt.Errorf("agent: parallel %q collector: no canvas state in context", key)
+	}
+	mergeParallelReferences(state, outputs)
+	out := map[string]any{
+		"__cpn_id__": key,
+		"_result":    outputs,
+	}
+	for outputName, ref := range outputRefs {
+		values := make([]any, 0, len(outputs))
+		for _, itemOut := range outputs {
+			values = append(values, resolveParallelItemRef(itemOut, ref))
+		}
+		out[outputName] = values
+	}
+	return out, nil
 }
 
 func mergeParallelReferences(state *CanvasState, outputs []map[string]any) {

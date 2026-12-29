@@ -78,6 +78,21 @@ func parallelRetrievalCanvas(t *testing.T, field string) *Canvas {
 	}
 }
 
+func invokeParallelRetrieval(t *testing.T, c *Canvas, state *CanvasState, items ...any) (map[string]any, []any) {
+	t.Helper()
+	compiled, err := Compile(t.Context(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Sys["items"] = items
+	out, err := compiled.Workflow.Invoke(withState(t.Context(), state), map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch := out["parallel"].(map[string]any)
+	return batch, batch["notes"].([]any)
+}
+
 func TestParallelRetrievalReferences(t *testing.T) {
 	for _, field := range []string{"formalized_content", "json", "chunks"} {
 		t.Run(field, func(t *testing.T) {
@@ -87,34 +102,13 @@ func TestParallelRetrievalReferences(t *testing.T) {
 				search.Obj.ComponentName = "retrieval"
 				c.Components["search"] = search
 			}
-			compiled, err := Compile(t.Context(), c)
-			if err != nil {
-				t.Fatal(err)
-			}
 			state := NewCanvasState("run", "session")
 			state.SetRetrievalReferences([]map[string]any{{"id": "prior", "chunk_id": "prior"}}, nil)
-			state.Sys["items"] = []any{"rail", "empty", "bus", "rail"}
-			out, err := compiled.Workflow.Invoke(withState(t.Context(), state), map[string]any{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			parallel := out["parallel"].(map[string]any)
-			notes := parallel["notes"].([]any)
+			parallel, notes := invokeParallelRetrieval(t, c, state, "rail", "empty", "bus", "rail")
 			if len(notes) != 4 || (field == "formalized_content" && !strings.Contains(notes[2].(string), "evidence-bus")) {
 				t.Fatalf("notes = %#v", notes)
 			}
-			if _, ok := state.Snapshot()["search"]; ok {
-				t.Fatal("child outputs escaped the item")
-			}
-			for _, item := range parallel["_result"].([]map[string]any) {
-				for key := range item {
-					switch key {
-					case "item", "index", "other", "search":
-					default:
-						t.Fatalf("unexpected _result field %q", key)
-					}
-				}
-			}
+			assertParallelItemIsolation(t, state, parallel)
 			chunks := state.GetRetrievalChunks()
 			if len(chunks) != 3 || chunks[0]["chunk_id"] != "prior" || chunks[1]["content"] != "evidence-rail" || chunks[2]["chunk_id"] != "bus" {
 				t.Fatalf("want prior, rail, bus in order, got %v", chunks)
@@ -124,6 +118,22 @@ func TestParallelRetrievalReferences(t *testing.T) {
 				t.Fatalf("unexpected sources: %v", docs)
 			}
 		})
+	}
+}
+
+func assertParallelItemIsolation(t *testing.T, state *CanvasState, parallel map[string]any) {
+	t.Helper()
+	if _, ok := state.Snapshot()["search"]; ok {
+		t.Fatal("child outputs escaped the item")
+	}
+	for _, item := range parallel["_result"].([]map[string]any) {
+		for key := range item {
+			switch key {
+			case "item", "index", "other", "search":
+			default:
+				t.Fatalf("unexpected _result field %q", key)
+			}
+		}
 	}
 }
 
@@ -151,32 +161,10 @@ func TestParallelRetrievalReassignedOutput(t *testing.T) {
 				"variables": []any{map[string]any{"variable": "search@" + tc.field, "operator": tc.operator, "parameter": "other@" + tc.field}},
 			}}, Upstream: []string{"search"}}
 			c.NodeParents["assign"] = "parallel"
-			compiled, err := Compile(t.Context(), c)
-			if err != nil {
-				t.Fatal(err)
-			}
 			state := NewCanvasState("run", "session")
-			state.Sys["items"] = []any{"rail"}
-			out, err := compiled.Workflow.Invoke(withState(t.Context(), state), map[string]any{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			batch := out["parallel"].(map[string]any)
-			value := batch["notes"].([]any)[0]
-			switch tc.field {
-			case "formalized_content":
-				if (tc.operator == "clear" && value != "") || (tc.operator == "set" && !strings.Contains(value.(string), "evidence-private")) {
-					t.Fatalf("unexpected text after assignment: %v", value)
-				}
-			case "json":
-				if len(value.([]any)) != 0 {
-					t.Fatalf("expected cleared array, got %v", value)
-				}
-			case "chunks":
-				if runtime.ValueAtPath(value, "0.content") != "evidence-private" {
-					t.Fatalf("expected replacement chunks, got %v", value)
-				}
-			}
+			batch, notes := invokeParallelRetrieval(t, c, state, "rail")
+			value := notes[0]
+			assertReassignedRetrievalOutput(t, tc.field, tc.operator, value)
 			if tc.alsoExport == "" {
 				if ref := state.GetRetrievalReference(); ref != nil {
 					t.Fatalf("changed export %v still published sources: %v", value, ref)
@@ -191,18 +179,28 @@ func TestParallelRetrievalReassignedOutput(t *testing.T) {
 	}
 }
 
+func assertReassignedRetrievalOutput(t *testing.T, field, operator string, value any) {
+	t.Helper()
+	switch field {
+	case "formalized_content":
+		if (operator == "clear" && value != "") || (operator == "set" && !strings.Contains(value.(string), "evidence-private")) {
+			t.Fatalf("unexpected text after assignment: %v", value)
+		}
+	case "json":
+		if len(value.([]any)) != 0 {
+			t.Fatalf("expected cleared array, got %v", value)
+		}
+	case "chunks":
+		if runtime.ValueAtPath(value, "0.content") != "evidence-private" {
+			t.Fatalf("expected replacement chunks, got %v", value)
+		}
+	}
+}
+
 func TestParallelRetrievalPartialOutput(t *testing.T) {
-	compiled, err := Compile(t.Context(), parallelRetrievalCanvas(t, "json.0.content"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := parallelRetrievalCanvas(t, "json.0.content")
 	state := NewCanvasState("run", "session")
-	state.Sys["items"] = []any{"bus"}
-	out, err := compiled.Workflow.Invoke(withState(t.Context(), state), map[string]any{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	notes := out["parallel"].(map[string]any)["notes"].([]any)
+	_, notes := invokeParallelRetrieval(t, c, state, "bus")
 	if len(notes) != 1 || notes[0] != "evidence-bus" || state.GetRetrievalReference() != nil {
 		t.Fatalf("unexpected projection or sources: %v, %v", notes, state.GetRetrievalReference())
 	}
@@ -213,17 +211,8 @@ func TestParallelRetrievalHandledError(t *testing.T) {
 	params := c.Components["search"].Obj.Params
 	params["exception_method"] = "comment"
 	params["exception_default_value"] = "fallback"
-	compiled, err := Compile(t.Context(), c)
-	if err != nil {
-		t.Fatal(err)
-	}
 	state := NewCanvasState("run", "session")
-	state.Sys["items"] = []any{"bus", "invalid"}
-	out, err := compiled.Workflow.Invoke(withState(t.Context(), state), map[string]any{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	notes := out["parallel"].(map[string]any)["notes"].([]any)
+	_, notes := invokeParallelRetrieval(t, c, state, "bus", "invalid")
 	chunks := state.GetRetrievalChunks()
 	if len(notes) != 2 || notes[1] != nil || len(chunks) != 1 || chunks[0]["chunk_id"] != "bus" {
 		t.Fatalf("want only the successful source, got %v, %v", notes, chunks)

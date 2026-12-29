@@ -255,10 +255,7 @@ func buildSubWorkflow(
 		if name == "" {
 			return nil, fmt.Errorf("agent: loop %q member %q has empty component_name", loopID, cpnID)
 		}
-		nodeOpts := resolveComponentExecutionOptions(c, cpnID, name)
-		if fields := exportedRetrievals[cpnID]; len(fields) > 0 {
-			nodeOpts.ParallelRetrieval = &runtime.ParallelRetrievalExport{ID: cpnID, Fields: fields}
-		}
+		nodeOpts := resolveMemberExecutionOptions(c, cpnID, name, exportedRetrievals[cpnID])
 		body, err := buildNodeBodyWithOptions(ctx, cpnID, name, c.Components[cpnID].DisplayName, c.Components[cpnID].Obj.Params, nodeOpts)
 		if err != nil {
 			return nil, err
@@ -360,6 +357,14 @@ func buildSubWorkflow(
 	initNode.AddInput(compose.START)
 
 	return sub, nil
+}
+
+func resolveMemberExecutionOptions(c *Canvas, cpnID, name string, fields []string) runtime.ComponentExecutionOptions {
+	opts := resolveComponentExecutionOptions(c, cpnID, name)
+	if len(fields) > 0 {
+		opts.ParallelRetrieval = &runtime.ParallelRetrievalExport{ID: cpnID, Fields: fields}
+	}
+	return opts
 }
 
 func snapshotLoopVariables(ctx context.Context, loopID string) ([]byte, error) {
