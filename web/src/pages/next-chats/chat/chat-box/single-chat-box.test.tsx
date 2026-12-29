@@ -24,6 +24,10 @@ import {
   fetchSessionHistory,
 } from '@/services/chat-completion-stream';
 
+const mockTurnText = jest.fn();
+jest.mock('@/services/next-chat-service', () => ({
+  requestChatTurnText: (...args: unknown[]) => mockTurnText(...args),
+}));
 const mockHydrateFromServer = jest.fn();
 jest.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -105,13 +109,26 @@ jest.mock('../../hooks/use-create-conversation', () => ({
     createConversationBeforeUploadDocument: jest.fn(),
   }),
 }));
+const mockSetValue = jest.fn();
+let mockCompletedTurn: { sessionId: string; turnId: string } | undefined;
 jest.mock('../../hooks/use-send-chat-message', () => ({
   useSendMessage: () => ({
     value: '',
+
+    setValue: mockSetValue,
     scrollRef: { current: null },
     messageContainerRef: { current: null },
     sendLoading: false,
-    messages: mockMessages,
+    messages: mockCompletedTurn
+      ? [
+          {
+            role: 'assistant',
+            id: 'done',
+            turn_id: mockCompletedTurn.turnId,
+            content: 'Done',
+          },
+        ]
+      : mockMessages,
     isUploading: false,
     handleInputChange: jest.fn(),
     handlePressEnter: jest.fn(),
@@ -160,6 +177,43 @@ describe('SingleChatBox conversation hydration', () => {
     mockUseFetchChat.mockReturnValue({ data: { icon: '' } });
     mockNextMessageInput.mockClear();
     mockMessageItem.mockClear();
+  });
+
+  it('offers an editable draft in normal Chat without any setup', async () => {
+    jest.useFakeTimers();
+    try {
+      mockCompletedTurn = { sessionId: 'normal', turnId: 'turn' };
+      useChatStreamStore.getState().ensureSession('normal', 'chat-id');
+      useChatStreamStore
+        .getState()
+        .patchSession('normal', { prediction: { turnId: 'turn' } });
+      mockUseGetChatSearchParams.mockReturnValue({ conversationId: 'normal' });
+      mockUseFetchChat.mockReturnValue({ data: { id: 'chat-id' } });
+      mockTurnText.mockResolvedValueOnce('Add a table');
+      render(<SingleChatBox conversation={buildConversation('normal')} />);
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(301);
+      });
+      expect(mockTurnText).toHaveBeenCalledWith(
+        'chat-id',
+        'normal',
+        'turn',
+        'prediction',
+      );
+      const input = mockNextMessageInput.mock.calls.at(-1)![0];
+      expect(input.promptSuggestion).toBe('Add a table');
+      expect(mockSetValue).not.toHaveBeenCalled();
+      act(() => {
+        (input.onAcceptSuggestion as () => void)();
+      });
+      expect(mockSetValue).toHaveBeenCalledWith('Add a table');
+      expect(
+        useChatStreamStore.getState().sessions.normal.prediction?.text,
+      ).toBe('Add a table');
+    } finally {
+      mockCompletedTurn = undefined;
+      jest.useRealTimers();
+    }
   });
 
   it('checks a restored turn until release and loads the saved reply', async () => {

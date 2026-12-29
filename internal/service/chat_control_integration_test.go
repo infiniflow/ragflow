@@ -60,7 +60,7 @@ func TestChatTurnExecutorExit(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		defer cancel()
 		turn := newChatTurn("session", "tenant", "user", "question")
-		update := dao.ConversationHistoryUpdate{Turn: turn, Message: map[string]any{"id": turn.MessageID, "role": "user", "turn_id": turn.ID, "content": "question"}}
+		update := ConversationHistoryUpdate{Turn: turn, Message: map[string]any{"id": turn.MessageID, "role": "user", "turn_id": turn.ID, "content": "question"}}
 		if err := s.chatSessionDAO.UpdateByID(ctx, db, "session", map[string]any{"history_update": update}); err != nil {
 			t.Fatal(err)
 		}
@@ -160,7 +160,7 @@ func TestChatTurnControlAcrossInstances(t *testing.T) {
 	}
 	turn := newChatTurn(sess.ID, "owner", "owner", "question")
 	turn.Owner = a.control.instance
-	if err := a.chatSessionDAO.UpdateByID(ctx, db, sess.ID, map[string]any{"history_update": dao.ConversationHistoryUpdate{Turn: turn, Message: map[string]any{"role": "user", "content": "test", "id": turn.MessageID, "turn_id": turn.ID}}}); err != nil {
+	if err := a.chatSessionDAO.UpdateByID(ctx, db, sess.ID, map[string]any{"history_update": ConversationHistoryUpdate{Turn: turn, Message: map[string]any{"role": "user", "content": "test", "id": turn.MessageID, "turn_id": turn.ID}}}); err != nil {
 		t.Fatal(err)
 	}
 	run, e := a.startExecution(&completionWriter{turn: turn, native: true, ctx: ctx, stream: make(chan string)}, chat)

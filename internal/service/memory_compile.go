@@ -37,7 +37,6 @@
 package service
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -49,8 +48,6 @@ import (
 
 	"ragflow/internal/common"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
-	"ragflow/internal/ingestion/component/knowledge_compiler/structure"
-	"ragflow/internal/ingestion/component/progress"
 )
 
 // MemoryCompileKinds lists the built-in pipelines the memory feature runs, in
@@ -203,86 +200,6 @@ func withMemoryPromptOverrides(config map[string]any, mem *CreateMemoryResponse)
 	}
 	pinned["options"] = options
 	return pinned
-}
-
-// compileMemoryKind runs one memory pipeline over the conversation's windows.
-func (s *MemoryMessageService) compileMemoryKind(ctx context.Context, mem *CreateMemoryResponse, kind string, chunks []kccommon.Chunk, llmRef, taskID string, clock memoryConversationClock, windowSources map[string]memoryFactSource) ([]extractedMemory, error) {
-	template, err := builtinMemoryTemplate(kind)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errPermanentMemoryTask, err)
-	}
-	templateConfig := withObservationTime(map[string]any(template.Config), clock)
-	kccommon.GetMap(templateConfig, "options")["temperature"] = mem.Temperature
-	templateConfig = withMemoryPromptOverrides(templateConfig, mem)
-
-	deps, err := kccommon.ResolveDeps(ctx, mem.TenantID, llmRef, mem.EmbdID)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w: resolve compile deps: %w", errPermanentMemoryTask, errModelConfigUnavailable, err)
-	}
-	deps.TenantID = mem.TenantID
-	deps.DatasetID = memoryCompileScope(mem.ID)
-	deps.Progress = progress.Window{Span: 1}
-	if s.kvrocksClient != nil {
-		deps.MapCheckpoints = s.kvrocksClient
-	}
-
-	param := kccommon.Param{
-		LLMID:          llmRef,
-		EmbeddingModel: mem.EmbdID,
-		TemplateID:     template.ID,
-		TemplateConfig: templateConfig,
-		Variant:        kccommon.VariantStructure,
-		// One window per call. The windows are hindsight's 3000-character
-		// retain chunks; handing the whole conversation over in one window-packed
-		// batch makes the model summarise a hundred turns into a few dozen rows
-		// instead of extracting each claim, and a fact that was never written
-		// cannot be recalled later whatever the retrieval does.
-		ChunksPerBatch: 1,
-	}.Defaults()
-
-	inputs := kccommon.Inputs{
-		Chunks:         chunks,
-		DocID:          taskID,
-		LLMID:          llmRef,
-		EmbeddingModel: mem.EmbdID,
-		VariantSpecific: map[string]any{
-			"parser_config": templateConfig,
-		},
-	}
-
-	outputs, err := structure.Run(ctx, deps, param, inputs)
-	if err != nil {
-		return nil, fmt.Errorf("%w: pipeline %s: %w", errMemoryChatCall, kind, err)
-	}
-	items := memoryItemsFromProducts(outputs.Products, kind, taskID, clock.at, memoryScopeContext(mem), windowSources)
-	if len(items) > 0 || !memoryChunksHaveSubstance(chunks) {
-		return items, nil
-	}
-	// The extractor can answer with a valid but empty item list. The compiler
-	// accepts that (the JSON parsed, there was no error), the task completes
-	// with "No memory extracted from raw message.", and the window is then
-	// unanswerable for the rest of the run whatever the retrieval does. Measured
-	// on this box: the same window produced 8 facts on one call and 0 on the
-	// next, so the empty answer is a sampling outcome, not a property of the
-	// text. Re-reading the window is the only way to tell the two apart, and it
-	// costs one call only for the windows that would otherwise be lost.
-	//
-	// Only memory windows are retried: an empty section is a normal answer for
-	// tree/page_index/claim compilation (a heading chunk carries no claim), so
-	// the expectation is declared here rather than in the shared compiler.
-	for attempt := 1; attempt <= memoryEmptyExtractionRetries && len(items) == 0; attempt++ {
-		deps.MapCheckpointAttempt = attempt
-		common.Warn(fmt.Sprintf(
-			"memory: %s extracted nothing from %s (%d rune(s), attempt %d/%d), re-reading the window",
-			kind, taskID, memoryChunkRunes(chunks), attempt, memoryEmptyExtractionRetries,
-		))
-		outputs, err = structure.Run(ctx, deps, param, inputs)
-		if err != nil {
-			return nil, fmt.Errorf("%w: pipeline %s: %w", errMemoryChatCall, kind, err)
-		}
-		items = memoryItemsFromProducts(outputs.Products, kind, taskID, clock.at, memoryScopeContext(mem), windowSources)
-	}
-	return items, nil
 }
 
 const (

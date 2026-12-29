@@ -35,6 +35,7 @@ func registerPublicAgentRoutes(group *gin.RouterGroup, r *Router) {
 func registerBetaWorkflowRoutes(apiBetaAuth *gin.RouterGroup, r *Router) {
 	chatBotGroup := apiBetaAuth.Group("/chatbots")
 	chatBotGroup.POST("/:dialog_id/completions", r.botHandler.ChatbotCompletion)
+	chatBotGroup.POST("/:dialog_id/sessions/:session_id/turns/:turn_id/prediction", r.botHandler.ChatbotPrediction)
 	chatBotGroup.GET("/:dialog_id/info", r.botHandler.ChatbotInfo)
 
 	agentBotGroup := apiBetaAuth.Group("/agentbots")
