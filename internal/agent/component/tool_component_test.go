@@ -614,10 +614,10 @@ func TestToolBackedComponentExeSQLNumbersInLaterNodes(t *testing.T) {
 	state := runtime.NewCanvasState("r1", "t1")
 	state.SetVar("sql_0", "json", outputs["json"])
 	for expression, want := range map[string]string{
-		"{{ r.qty * 2 }}":                           "6.0",
-		"{{ r.amount * 2 }}":                        "0.5",
-		"{{ r.account + 1 }}":                       "9007199254740994",
-		"{{ r.uid }}":                               "11099848653006015581",
+		"{{ r.qty * 2 }}":     "6.0",
+		"{{ r.amount * 2 }}":  "0.5",
+		"{{ r.account + 1 }}": "9007199254740994",
+		"{{ r.uid }}":         "11099848653006015581",
 		"{% if r.zero %}yes{% else %}no{% endif %}": "no",
 	} {
 		got, err := runtime.ResolveTemplateJinja("{% for r in sql_0.json[0] %}"+expression+"{% endfor %}", state)
