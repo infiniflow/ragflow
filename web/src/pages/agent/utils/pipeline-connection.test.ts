@@ -105,10 +105,10 @@ describe('isValidPipelineConnection', () => {
     ).toBe(false);
   });
 
-  it('offers the memory entry after the document start node', () => {
+  it('does not feed the memory entry from a document node', () => {
     expect(
       isValidPipelineConnection(Operator.File, Operator.MemoryMessage),
-    ).toBe(true);
+    ).toBe(false);
   });
 
   it('enforces downstream stage order', () => {

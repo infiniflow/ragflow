@@ -131,8 +131,6 @@ func (s *MemoryMessageService) compileMemoryKindViaPipeline(
 				},
 				"llm_id":                 llmRef,
 				"embedding_model":        mem.EmbdID,
-				"temperature":            mem.Temperature,
-				"temperatureEnabled":     true,
 				"chunks_per_batch":       1,
 				"map_checkpoint_attempt": attempt,
 				"emit_compiled_products": true,

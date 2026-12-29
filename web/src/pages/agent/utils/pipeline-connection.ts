@@ -37,11 +37,12 @@ export interface PipelineNextOperators {
 
 const pipelineNextOperators: Partial<Record<Operator, Operator[]>> = {
   // Two families share one canvas: a document pipeline starts at a stored
-  // document (File), a memory pipeline starts at Begin (or File for the
-  // conversation entry on a manually built canvas), whose input is the
+  // document (File), a memory pipeline starts at Begin, whose input is the
   // conversation of the memory task rather than a node upstream of it.
+  // File -> MemoryMessage stays disabled: a canvas-approved edge could not
+  // execute until conversation forwarding from the document entry exists.
   [Operator.Begin]: [Operator.MemoryMessage],
-  [Operator.File]: [Operator.Parser, Operator.MemoryMessage],
+  [Operator.File]: [Operator.Parser],
   [Operator.MemoryMessage]: [Operator.Compiler],
   [Operator.Parser]: ChunkerOperators,
   [Operator.TokenChunker]: [
