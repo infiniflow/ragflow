@@ -480,6 +480,11 @@ func TestFilterDocIDsByMetaPushdownSurfacesTheEngineContract(t *testing.T) {
 	if hitEng.gotLogic != "or" {
 		t.Errorf("engine logic = %q, want or", hitEng.gotLogic)
 	}
+
+	// The engines only know the lower-case spelling.
+	if _, ok := hitSvc.FilterDocIDsByMetaPushdown(context.Background(), []string{"kb1"}, filters, "AND"); !ok || hitEng.gotLogic != "and" {
+		t.Errorf("engine logic = %q ok=%v, want and", hitEng.gotLogic, ok)
+	}
 }
 
 // TestFilterDocIDsByMetaPushdownGuards pins the guards: a missing engine, no datasets or
