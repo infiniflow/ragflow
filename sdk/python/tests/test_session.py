@@ -195,6 +195,24 @@ def test_agent_stream_surfaces_pause_without_tips():
     assert messages[0].waiting_for_user == {"cpn_id": "form"}
 
 
+def test_agent_stream_skips_non_object_json_events():
+    rag = MockRAG()
+    rag.post = MagicMock()
+    rag.post.return_value.iter_lines.side_effect = stream_lines(
+        [
+            "data: []",
+            'data: "ping"',
+            "data: 123",
+            'data: {"event":"message","data":{"content":"hello"}}',
+            "data:[DONE]",
+        ]
+    )
+    session = Session(rag, {"id": "s", "agent_id": "a"})
+    messages = list(session.ask("Start", stream=True))
+
+    assert [msg.content for msg in messages] == ["hello"]
+
+
 def test_chat_stream_still_filters_agent_input_requests():
     rag = MockRAG()
     rag.post = MagicMock()
