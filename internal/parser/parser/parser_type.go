@@ -170,6 +170,8 @@ func newParser(fileType utility.FileType, textOnly bool) (ParseResultProducer, e
 		return p, nil
 	case utility.FileTypeJSON:
 		return NewJSONParser(), nil
+	case utility.FileTypeXML:
+		return NewXMLParser(), nil
 	case utility.FileTypeEMAIL:
 		return NewEmailParser(), nil
 	case utility.FileTypeVISUAL:

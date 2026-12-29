@@ -1,0 +1,328 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+package parser
+
+import (
+	"strings"
+	"testing"
+
+	"golang.org/x/text/encoding/charmap"
+	"golang.org/x/text/encoding/simplifiedchinese"
+	"golang.org/x/text/encoding/unicode"
+
+	"ragflow/internal/utility"
+)
+
+func xmlTexts(t *testing.T, res ParseResult) []string {
+	t.Helper()
+	texts := make([]string, 0, len(res.JSON))
+	for i, item := range ItemsToMaps(res.JSON) {
+		if got, _ := item[DocTypeKey].(string); got != DocTypeText {
+			t.Errorf("item %d doc_type_kwd = %q, want %q", i, got, DocTypeText)
+		}
+		text, _ := item["text"].(string)
+		texts = append(texts, text)
+	}
+	return texts
+}
+
+func assertXMLTexts(t *testing.T, res ParseResult, want ...string) {
+	t.Helper()
+	if res.Err != nil {
+		t.Fatalf("ParseWithResult: %v", res.Err)
+	}
+	got := xmlTexts(t, res)
+	if len(got) != len(want) {
+		t.Fatalf("got %d items %#v, want %#v", len(got), got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("item %d = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+func TestGetParser_RoutesXML(t *testing.T) {
+	p, ft, err := GetParser(utility.FileTypeXML, nil)
+	if err != nil {
+		t.Fatalf("GetParser(FileTypeXML): %v", err)
+	}
+	if ft != utility.FileTypeXML {
+		t.Fatalf("effective type = %q, want %q", ft, utility.FileTypeXML)
+	}
+	if _, ok := p.(*XMLParser); !ok {
+		t.Fatalf("GetParser returned %T, want *XMLParser", p)
+	}
+}
+
+func TestXMLParser_RepeatingChildren(t *testing.T) {
+	data := []byte(`<?xml version="1.0"?>
+<catalog>
+  <book id="1">
+    <title>Go in Action</title>
+    <author>William Kennedy</author>
+    <year>2015</year>
+  </book>
+  <book id="2">
+    <title>The Go Programming Language</title>
+    <author>Alan Donovan</author>
+    <year>2015</year>
+  </book>
+</catalog>
+`)
+	res := NewXMLParser().ParseWithResult(t.Context(), "catalog.xml", data)
+	assertXMLTexts(t, res,
+		"id: 1\ntitle: Go in Action\nauthor: William Kennedy\nyear: 2015",
+		"id: 2\ntitle: The Go Programming Language\nauthor: Alan Donovan\nyear: 2015",
+	)
+}
+
+func TestXMLParser_RSSNestedWrappers(t *testing.T) {
+	data := []byte(`<rss version="2.0">
+  <channel>
+    <title>Example Feed</title>
+    <link>https://example.com/</link>
+    <item>
+      <title>First post</title>
+      <link>https://example.com/1</link>
+      <description>Hello world</description>
+    </item>
+    <item>
+      <title>Second post</title>
+      <link>https://example.com/2</link>
+    </item>
+  </channel>
+</rss>
+`)
+	res := NewXMLParser().ParseWithResult(t.Context(), "feed.rss.xml", data)
+	assertXMLTexts(t, res,
+		"title: First post\nlink: https://example.com/1\ndescription: Hello world",
+		"title: Second post\nlink: https://example.com/2",
+	)
+}
+
+func TestXMLParser_AtomNestedWrappers(t *testing.T) {
+	data := []byte(`<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Example Feed</title>
+  <entry>
+    <title>Atom-Powered Robots Run Amok</title>
+    <id>urn:uuid:1225c695-cfb8-4ebb-aaaa-80da344efa6a</id>
+  </entry>
+  <entry>
+    <title>Second entry</title>
+    <id>urn:uuid:2225c695-cfb8-4ebb-aaaa-80da344efa6a</id>
+  </entry>
+</feed>
+`)
+	res := NewXMLParser().ParseWithResult(t.Context(), "atom.xml", data)
+	assertXMLTexts(t, res,
+		"title: Atom-Powered Robots Run Amok\nid: urn:uuid:1225c695-cfb8-4ebb-aaaa-80da344efa6a",
+		"title: Second entry\nid: urn:uuid:2225c695-cfb8-4ebb-aaaa-80da344efa6a",
+	)
+}
+
+func TestXMLParser_SingleDocumentFlatten(t *testing.T) {
+	data := []byte(`<person id="p1">
+  <name>Alice</name>
+  <contact>
+    <email>alice@example.com</email>
+    <phone>555-0100</phone>
+  </contact>
+</person>
+`)
+	res := NewXMLParser().ParseWithResult(t.Context(), "person.xml", data)
+	assertXMLTexts(t, res,
+		"id: p1\nname: Alice\ncontact.email: alice@example.com\ncontact.phone: 555-0100",
+	)
+}
+
+func TestXMLParser_SingleRepeatingChildIsDocument(t *testing.T) {
+	data := []byte(`<catalog>
+  <book id="1">
+    <title>Solo</title>
+  </book>
+</catalog>
+`)
+	res := NewXMLParser().ParseWithResult(t.Context(), "solo.xml", data)
+	assertXMLTexts(t, res, "id: 1\ntitle: Solo")
+}
+
+func TestXMLParser_NamespacesUseLocalNames(t *testing.T) {
+	data := []byte(`<c:catalog xmlns:c="http://example.com/cat" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <c:book dc:id="1">
+    <c:title>Go</c:title>
+    <dc:creator>Kennedy</dc:creator>
+  </c:book>
+  <c:book dc:id="2">
+    <c:title>Rust</c:title>
+    <dc:creator>Klabnik</dc:creator>
+  </c:book>
+</c:catalog>
+`)
+	res := NewXMLParser().ParseWithResult(t.Context(), "ns.xml", data)
+	assertXMLTexts(t, res,
+		"id: 1\ntitle: Go\ncreator: Kennedy",
+		"id: 2\ntitle: Rust\ncreator: Klabnik",
+	)
+}
+
+func TestXMLParser_DefaultNamespace(t *testing.T) {
+	data := []byte(`<catalog xmlns="http://example.com/cat">
+  <book id="1"><title>Go</title></book>
+  <book id="2"><title>Rust</title></book>
+</catalog>
+`)
+	res := NewXMLParser().ParseWithResult(t.Context(), "xmlns.xml", data)
+	assertXMLTexts(t, res, "id: 1\ntitle: Go", "id: 2\ntitle: Rust")
+}
+
+func TestXMLParser_DecodesCharset(t *testing.T) {
+	src := `<?xml version="1.0" encoding="GB2312"?><root><msg>中文问题</msg></root>`
+	gbk, err := simplifiedchinese.GBK.NewEncoder().Bytes([]byte(src))
+	if err != nil {
+		t.Fatalf("GBK encode: %v", err)
+	}
+	latinSrc := `<?xml version="1.0" encoding="ISO-8859-1"?><root><city>München</city></root>`
+	latin1, err := charmap.ISO8859_1.NewEncoder().Bytes([]byte(latinSrc))
+	if err != nil {
+		t.Fatalf("ISO-8859-1 encode: %v", err)
+	}
+	utf16le, err := unicode.UTF16(unicode.LittleEndian, unicode.UseBOM).NewEncoder().Bytes([]byte(
+		`<?xml version="1.0" encoding="UTF-16"?><root><msg>中文问题</msg></root>`,
+	))
+	if err != nil {
+		t.Fatalf("UTF-16LE encode: %v", err)
+	}
+
+	cases := []struct {
+		name, encoding, want string
+		data                 []byte
+	}{
+		{"gbk", "gb2312", "msg: 中文问题", gbk},
+		{"iso-8859-1", "iso88591", "city: München", latin1},
+		{"utf-16le", "utf-16le", "msg: 中文问题", utf16le},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := NewXMLParser().ParseWithResult(t.Context(), "doc.xml", tc.data)
+			assertXMLTexts(t, res, tc.want)
+			if res.File["encoding"] != tc.encoding {
+				t.Errorf("encoding = %v, want %q", res.File["encoding"], tc.encoding)
+			}
+		})
+	}
+}
+
+func TestXMLParser_UTF8BOM(t *testing.T) {
+	data := []byte("\xef\xbb\xbf<root><item>a</item><item>b</item></root>")
+	res := NewXMLParser().ParseWithResult(t.Context(), "bom.xml", data)
+	assertXMLTexts(t, res, "a", "b")
+}
+
+func TestXMLParser_EmptyAndWhitespace(t *testing.T) {
+	p := NewXMLParser()
+	cases := []struct {
+		name string
+		data []byte
+		want string
+	}{
+		{"empty bytes", nil, ""},
+		{"whitespace only", []byte("  \n\t  "), ""},
+		{"empty root", []byte(`<root/>`), ""},
+		{"whitespace root", []byte(`<root>   </root>`), ""},
+		{"comment only", []byte(`<!-- nothing here -->`), ""},
+		{"empty repeating siblings", []byte(`<root><item> </item><item>  </item></root>`), ""},
+		{"skips empty sibling", []byte(`<root><item> </item><item>kept</item><item>  </item></root>`), "kept"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := p.ParseWithResult(t.Context(), "empty.xml", tc.data)
+			assertXMLTexts(t, res, tc.want)
+		})
+	}
+}
+
+func TestXMLParser_SkipsEmptyElementsInRecord(t *testing.T) {
+	data := []byte(`<book id="1"><title>Go</title><note>  </note><blurb/></book>`)
+	res := NewXMLParser().ParseWithResult(t.Context(), "book.xml", data)
+	assertXMLTexts(t, res, "id: 1\ntitle: Go")
+}
+
+func TestXMLParser_MalformedFallsBackToRawText(t *testing.T) {
+	p := NewXMLParser()
+	cases := []struct {
+		name, data string
+	}{
+		{"unclosed", `<catalog><book>`},
+		{"truncated", `<root><item>a</item>`},
+		{"not xml", `just plain text`},
+		{"mismatched tags", `<a></b>`},
+		{"unquoted attr", `<root id=1></root>`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := p.ParseWithResult(t.Context(), "bad.xml", []byte(tc.data))
+			if res.Err != nil {
+				t.Fatalf("malformed XML should not fail parse: %v", res.Err)
+			}
+			assertXMLTexts(t, res, strings.TrimSpace(tc.data))
+		})
+	}
+}
+
+func TestXMLParser_CDATAAndEntities(t *testing.T) {
+	data := []byte(`<root>
+  <item><title><![CDATA[Go & Rust]]></title></item>
+  <item><title>A &lt; B &amp; C</title></item>
+</root>`)
+	res := NewXMLParser().ParseWithResult(t.Context(), "cdata.xml", data)
+	assertXMLTexts(t, res, "title: Go & Rust", "title: A < B & C")
+}
+
+func TestXMLParser_PreservesChildOrderAndRepeatedFields(t *testing.T) {
+	data := []byte(`<book>
+  <title>Go</title>
+  <author>Ann</author>
+  <author id="2">Bob</author>
+  <year>2015</year>
+</book>`)
+	res := NewXMLParser().ParseWithResult(t.Context(), "book.xml", data)
+	assertXMLTexts(t, res, "title: Go\nauthor: Ann\nauthor.id: 2\nauthor: Bob\nyear: 2015")
+}
+
+func TestXMLParser_FileMetadata(t *testing.T) {
+	data := []byte(`<root><n>v</n></root>`)
+	res := NewXMLParser().ParseWithResult(t.Context(), "meta.xml", data)
+	if res.Err != nil {
+		t.Fatal(res.Err)
+	}
+	if res.File["name"] != "meta.xml" {
+		t.Errorf("name = %v, want meta.xml", res.File["name"])
+	}
+	if res.File["size"] != len(data) {
+		t.Errorf("size = %v, want %d", res.File["size"], len(data))
+	}
+	if res.File["encoding"] != "utf-8" {
+		t.Errorf("encoding = %v, want utf-8", res.File["encoding"])
+	}
+}
+
+func TestXMLParser_String(t *testing.T) {
+	if got := NewXMLParser().String(); got != "XMLParser" {
+		t.Errorf("String() = %q, want XMLParser", got)
+	}
+}

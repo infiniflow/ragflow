@@ -85,6 +85,9 @@ func TestGetFileType_ExistingFormats_NoRegression(t *testing.T) {
 		{"epub", "book.epub", FileTypeEPUB},
 		{"json", "data.json", FileTypeJSON},
 		{"jsonl", "data.jsonl", FileTypeJSON},
+		{"xml", "catalog.xml", FileTypeXML},
+		{"xml uppercase", "CATALOG.XML", FileTypeXML},
+		{"xml with path", "/path/to/feed.xml", FileTypeXML},
 		{"eml", "email.eml", FileTypeEMAIL},
 		{"msg", "email.msg", FileTypeEMAIL},
 		{"mp3", "audio.mp3", FileTypeAURAL},
@@ -101,6 +104,32 @@ func TestGetFileType_ExistingFormats_NoRegression(t *testing.T) {
 			got := GetFileType(tc.filename)
 			if got != tc.want {
 				t.Errorf("GetFileType(%q) = %q, want %q (regression)", tc.filename, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestGetFileType_XML pins parser dispatch for .xml. FilenameType still
+// admits the file in the document upload bucket; GetFileType must not
+// fall through to FileTypeOTHER, which would skip the XML parser.
+func TestGetFileType_XML(t *testing.T) {
+	cases := []struct {
+		filename string
+		want     FileType
+	}{
+		{"catalog.xml", FileTypeXML},
+		{"CATALOG.XML", FileTypeXML},
+		{"Feed.Xml", FileTypeXML},
+		{"path/to/rss.xml", FileTypeXML},
+		{"/abs/atom.xml", FileTypeXML},
+	}
+	for _, tc := range cases {
+		t.Run(tc.filename, func(t *testing.T) {
+			if got := GetFileType(tc.filename); got != tc.want {
+				t.Errorf("GetFileType(%q) = %q, want %q", tc.filename, got, tc.want)
+			}
+			if got := FilenameType(tc.filename); got != FileTypeDOC {
+				t.Errorf("FilenameType(%q) = %q, want %q (document upload bucket)", tc.filename, got, FileTypeDOC)
 			}
 		})
 	}

@@ -53,7 +53,7 @@ func resolveParserFamily(fileType utility.FileType) string {
 		return "spreadsheet"
 	case utility.FileTypeMarkdown:
 		return "markdown"
-	case utility.FileTypeTXT:
+	case utility.FileTypeTXT, utility.FileTypeXML:
 		return "text&code"
 	case utility.FileTypeVISUAL:
 		return "image"
@@ -312,6 +312,8 @@ func familyToExt(family string) utility.FileType {
 		return utility.FileTypeEPUB
 	case "json":
 		return utility.FileTypeJSON
+	case "xml":
+		return utility.FileTypeXML
 	case "video":
 		return utility.FileTypeVIDEO
 	case "email":

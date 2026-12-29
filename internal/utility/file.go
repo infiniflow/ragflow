@@ -42,6 +42,7 @@ const (
 	FileTypeTXT      FileType = "txt"
 	FileTypeEPUB     FileType = "epub"
 	FileTypeJSON     FileType = "json"
+	FileTypeXML      FileType = "xml"
 	FileTypeVIDEO    FileType = "video"
 	FileTypeEMAIL    FileType = "email"
 	FileTypeVISUAL   FileType = "visual"
@@ -144,6 +145,8 @@ func GetFileType(filename string) FileType {
 		return FileTypeEPUB
 	case "json", "jsonl", "ldjson":
 		return FileTypeJSON
+	case "xml":
+		return FileTypeXML
 	case "eml", "msg":
 		return FileTypeEMAIL
 	case "da", "wave", "wav", "mp3", "aac", "flac", "ogg",
