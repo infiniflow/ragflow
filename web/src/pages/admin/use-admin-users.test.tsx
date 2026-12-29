@@ -212,3 +212,15 @@ it('keeps the requested page while the refresh is paused offline', async () => {
   await waitFor(() => expect(result.current.users?.[0].id).toBe('5'));
   expect(result.current.params.page).toBe(5);
 });
+
+it('stays in the loading state on a page that is not cached while offline', async () => {
+  const { result } = renderUsers();
+  await waitFor(() => expect(result.current.total).toBe(47));
+  act(() => onlineManager.setOnline(false));
+  act(() => result.current.changePage(2, 10));
+  expect(result.current.users).toBeUndefined();
+  expect(result.current.isLoading).toBe(true);
+  act(() => onlineManager.setOnline(true));
+  await waitFor(() => expect(result.current.users?.[0].id).toBe('2'));
+  expect(result.current.isLoading).toBe(false);
+});

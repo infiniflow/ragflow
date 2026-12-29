@@ -96,7 +96,8 @@ export function useAdminUsers() {
     resetFilters,
     search,
     users: query.data?.data,
-    isLoading: query.isFetching,
+    // A request that is paused offline is pending but not fetching.
+    isLoading: query.isFetching || query.isPending,
     isError: query.isError,
   };
 }
