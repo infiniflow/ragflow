@@ -17,12 +17,39 @@
 package io
 
 import (
+	"bytes"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
 	"github.com/xuri/excelize/v2"
 )
+
+func TestWriteXLSX_KeepsTableNamedSheet1(t *testing.T) {
+	for _, names := range [][]string{{"Sheet1", "Summary"}, {"Summary", "Sheet1"}} {
+		t.Run(strings.Join(names, "_"), func(t *testing.T) {
+			content := "## " + names[0] + "\n| Value |\n|---|\n| first |\n\n## " + names[1] + "\n| Value |\n|---|\n| second |\n"
+			payload, err := WriteXLSX(content, XLSXOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f, err := excelize.OpenReader(bytes.NewReader(payload))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			if got := f.GetSheetList(); !slices.Equal(got, names) {
+				t.Fatalf("sheets = %v, want %v", got, names)
+			}
+			for i, want := range []string{"first", "second"} {
+				if got, err := f.GetCellValue(names[i], "A2"); err != nil || got != want {
+					t.Errorf("%s!A2 = %q (%v), want %q", names[i], got, err, want)
+				}
+			}
+		})
+	}
+}
 
 func TestWriteXLSX_ParsesTablesIntoSheets(t *testing.T) {
 	content := "Intro line.\n\nTable 1: Sales\n\n| Name | Amount |\n|---|---|\n| Alice | 1,234 |\n| Bob | 00123 |\n\n## Report\n\n| Q | Revenue |\n|---|---|\n| Q1 | 42.5 |\n"
