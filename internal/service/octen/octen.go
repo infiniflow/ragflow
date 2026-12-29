@@ -25,6 +25,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	"ragflow/internal/common"
 )
@@ -123,9 +124,13 @@ func decodeResults(body []byte) ([]Result, error) {
 	if !ok {
 		return []Result{}, nil
 	}
-	var results []Result
-	if err := json.Unmarshal(resultsValue, &results); err != nil || results == nil {
+	var items []*Result
+	if err := json.Unmarshal(resultsValue, &items); err != nil || items == nil || slices.Contains(items, nil) {
 		return nil, errors.New("octen: response field data.results must be an array of results")
+	}
+	results := make([]Result, len(items))
+	for i, item := range items {
+		results[i] = *item
 	}
 	return results, nil
 }

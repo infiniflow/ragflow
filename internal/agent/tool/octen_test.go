@@ -673,8 +673,14 @@ func TestOcten_AgentCallKeepsModelQuery(t *testing.T) {
 	if _, err := tool.InvokableRun(runtime.WithState(t.Context(), state), `{"query":"model query"}`); err != nil {
 		t.Fatalf("InvokableRun: %v", err)
 	}
-	if got := decodeOctenRequestBody(t, receiveOctenRequest(t, requests).body)["query"]; got != "model query" {
-		t.Fatalf("searched %q, want the model query", got)
+	var body struct {
+		Query string `json:"query"`
+	}
+	if err := json.Unmarshal(receiveOctenRequest(t, requests).body, &body); err != nil {
+		t.Fatalf("decode request: %v", err)
+	}
+	if body.Query != "model query" {
+		t.Fatalf("searched %q, want the model query", body.Query)
 	}
 }
 

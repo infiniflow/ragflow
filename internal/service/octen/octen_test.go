@@ -90,6 +90,7 @@ func TestSearchReadsResponse(t *testing.T) {
 		{name: "missing results", body: `{"code":0,"data":{"query":"q"}}`, want: []Result{}},
 		{name: "null results", body: `{"code":0,"data":{"results":null}}`, wantErr: badResults},
 		{name: "string results", body: `{"code":0,"data":{"results":"upstream-text"}}`, wantErr: badResults},
+		{name: "null result", body: `{"code":0,"data":{"results":[{"title":"RAGFlow"},null]}}`, wantErr: badResults},
 		{name: "missing data", body: `{"code":0,"msg":"upstream-text"}`, wantErr: badData},
 		{name: "null data", body: `{"code":0,"data":null}`, wantErr: badData},
 		{name: "string data", body: `{"code":0,"data":"upstream-text"}`, wantErr: badData},
