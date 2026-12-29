@@ -217,15 +217,25 @@ jobs:
 
       - name: Check database migration
         env:
-          BASE_COMMIT: ${{ github.event.pull_request.base.sha || github.event.before }}
+          EVENT_BASE_COMMIT: ${{ github.event.pull_request.base.sha || github.event.before }}
           SKIP_DATABASE_MIGRATION_CHECK: ${{ contains(github.event.pull_request.labels.*.name, 'skip-database-migration-check') }}
         run: |
           if [[ "$SKIP_DATABASE_MIGRATION_CHECK" == "true" ]]; then
             echo "Skipping database migration check (skip-database-migration-check label)"
-          elif [[ -n "$BASE_COMMIT" && ! "$BASE_COMMIT" =~ ^0+$ ]]; then
-            go run ./tools/migrationcheck "$BASE_COMMIT"
           else
-            go run ./tools/migrationcheck
+            BASE_COMMIT="${EVENT_BASE_COMMIT}"
+            if [[ "${GITHUB_EVENT_NAME}" == "pull_request" || "${GITHUB_EVENT_NAME}" == "pull_request_target" ]]; then
+              # The PR checkout is refs/pull/<n>/merge, whose first parent is the
+              # current base-branch tip. The event payload's base.sha can predate
+              # base-branch commits (notably when a run is re-run), which would
+              # report base-branch migration changes as edits to this PR.
+              BASE_COMMIT=$(git rev-parse HEAD^1)
+            fi
+            if [[ -n "$BASE_COMMIT" && ! "$BASE_COMMIT" =~ ^0+$ ]]; then
+              go run ./tools/migrationcheck "$BASE_COMMIT"
+            else
+              go run ./tools/migrationcheck
+            fi
           fi
 
   ragflow_go_tests:
