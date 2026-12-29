@@ -179,15 +179,7 @@ func (h *HuggingFaceModel) Embed(ctx context.Context, modelName *string, request
 		return nil, fmt.Errorf("failed to parse response: %w", err)
 	}
 
-	var embeddings []EmbeddingData
-	for _, dataElem := range parsed.Data {
-		var embeddingData EmbeddingData
-		embeddingData.Embedding = dataElem.Embedding
-		embeddingData.Index = dataElem.Index
-		embeddings = append(embeddings, embeddingData)
-	}
-
-	return embeddings, nil
+	return parsed.orderedEmbeddings(len(request.Texts))
 }
 
 func (h *HuggingFaceModel) Rerank(ctx context.Context, modelName *string, request RerankRequest, apiConfig *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {

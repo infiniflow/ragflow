@@ -151,20 +151,6 @@ func (v *VllmModel) ChatStreamlyWithSender(ctx context.Context, modelName string
 	})
 }
 
-// Encode encodes a list of texts into embeddings
-type vllmEmbeddingResponse struct {
-	ID   string `json:"id"`
-	Data []struct {
-		Index     int       `json:"index"`
-		Embedding []float64 `json:"embedding"`
-	} `json:"data"`
-	// llama-server and vLLM report the request's token usage alongside the vectors.
-	Usage struct {
-		PromptTokens int `json:"prompt_tokens"`
-		TotalTokens  int `json:"total_tokens"`
-	} `json:"usage"`
-}
-
 // Embed embeds a list of texts into embeddings
 func (v *VllmModel) Embed(ctx context.Context, modelName *string, request EmbedRequest, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
 	if err := v.baseModel.APIConfigCheck(apiConfig); err != nil {
@@ -234,17 +220,9 @@ func (v *VllmModel) Embed(ctx context.Context, modelName *string, request EmbedR
 		return nil, fmt.Errorf("vLLM embeddings API error: %s, body: %s", resp.Status, string(body))
 	}
 
-	var parsed vllmEmbeddingResponse
+	var parsed openaiEmbeddingResponse
 	if err = json.Unmarshal(body, &parsed); err != nil {
 		return nil, fmt.Errorf("failed to parse response: %w", err)
-	}
-
-	var embeddings []EmbeddingData
-	for _, dataElem := range parsed.Data {
-		var embeddingData EmbeddingData
-		embeddingData.Embedding = dataElem.Embedding
-		embeddingData.Index = dataElem.Index
-		embeddings = append(embeddings, embeddingData)
 	}
 
 	// The provider's own token count is the oracle the ingest path calibrates its
@@ -256,7 +234,7 @@ func (v *VllmModel) Embed(ctx context.Context, modelName *string, request EmbedR
 		TotalTokens:  parsed.Usage.TotalTokens,
 	}, "embedding")
 
-	return embeddings, nil
+	return parsed.orderedEmbeddings(len(request.Texts))
 }
 
 func (v *VllmModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {

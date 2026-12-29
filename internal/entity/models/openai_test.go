@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -543,5 +544,96 @@ func TestOpenAIAudioSpeechWithSenderStreamsSSEAudioDeltas(t *testing.T) {
 	}
 	if got := strings.Join(chunks, ""); got != "audio-bytes" {
 		t.Fatalf("streamed audio=%q, want audio-bytes", got)
+	}
+}
+
+func TestOpenAIEmbeddingInputOrder(t *testing.T) {
+	withSSRFBypass(t)
+	t.Setenv("TOKENIZER_EMBEDDING_BATCH_SIZE", "2")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Input  []string `json:"input"`
+			Inputs []string `json:"inputs"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		inputs := append(req.Input, req.Inputs...)
+		if len(inputs) != 2 {
+			t.Errorf("expected batches of two inputs, got %v", inputs)
+			return
+		}
+		// Return both vectors in reverse order, with indexes local to this batch.
+		data := []map[string]any{
+			{"index": 1, "embedding": []float64{float64(len(inputs[1]))}},
+			{"index": 0, "embedding": []float64{float64(len(inputs[0]))}},
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+	}))
+	defer server.Close()
+
+	urls := map[string]string{"default": server.URL}
+	suffix := URLSuffix{Embedding: "embeddings"}
+	for _, driver := range []ModelDriver{
+		newOpenAIForTest(server.URL),
+		NewOpenAIAPICompatibleModel(urls, suffix),
+		NewVllmModel(urls, suffix),
+		NewHuggingFaceModel(urls, suffix),
+		NewLmStudioModel(urls, suffix),
+		NewGreenNodeModel(urls, suffix),
+	} {
+		t.Run(driver.Name(), func(t *testing.T) {
+			model := newEmbedModel(t, driver, "", 8192)
+			name := "test-embedding"
+			model.ModelName = &name
+			texts := []string{"a", "bb", "ccc", "dddd"}
+			got, err := model.Embed(t.Context(), EmbedRequest{Texts: texts}, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != len(texts) {
+				t.Fatalf("got %d embeddings for %d inputs", len(got), len(texts))
+			}
+			for i, text := range texts {
+				if got[i].Index != i || !slices.Equal(got[i].Embedding, []float64{float64(len(text))}) {
+					t.Fatalf("input %q at index %d received %+v", text, i, got[i])
+				}
+			}
+		})
+	}
+}
+
+func TestOpenAIEmbeddingResponseIndexes(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		data    string
+		wantErr string
+	}{
+		{"unindexed", `[{"embedding":[11]},{"embedding":[22]}]`, ""},
+		{"duplicate zero", `[{"index":0,"embedding":[11]},{"index":0,"embedding":[22]}]`, "duplicate"},
+		{"negative", `[{"index":-1,"embedding":[11]},{"index":1,"embedding":[22]}]`, "out of range"},
+		{"out of range", `[{"index":2,"embedding":[11]},{"index":1,"embedding":[22]}]`, "out of range"},
+		{"mixed", `[{"embedding":[11]},{"index":1,"embedding":[22]}]`, "missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, `{"data":`+tc.data+`}`)
+			}))
+			defer server.Close()
+			driver := newOpenAIForTest(server.URL)
+			driver.baseModel.httpClient = server.Client()
+			apiKey, name := "test-key", "test-embedding"
+			got, err := driver.Embed(t.Context(), &name, EmbedRequest{Texts: []string{"a", "b"}}, &APIConfig{ApiKey: &apiKey}, nil, nil)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || got != nil {
+					t.Fatalf("got %v, %v, want no vectors and an error containing %q", got, err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || len(got) != 2 || got[0].Index != 0 || got[1].Index != 1 || !slices.Equal(got[0].Embedding, []float64{11}) || !slices.Equal(got[1].Embedding, []float64{22}) {
+				t.Fatalf("unindexed response lost input order: %v, %v", got, err)
+			}
+		})
 	}
 }
