@@ -64,3 +64,24 @@ func TestOAuthCallbackProviderErrorIsNotReflected(t *testing.T) {
 		}
 	}
 }
+
+func TestSSOCookiesAreSecureBehindTLSProxy(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for proto, want := range map[string]bool{"https": true, "http": false, "": false} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+		c.Request.Header.Set("X-Forwarded-Proto", proto)
+		setOAuthStateCookie(c, "oidc", "state", 60)
+		setOAuthAuthCookie(c, "token")
+		cookies := rec.Result().Cookies()
+		if len(cookies) != 2 {
+			t.Fatalf("got %d cookies, want 2", len(cookies))
+		}
+		for _, cookie := range cookies {
+			if cookie.Secure != want {
+				t.Errorf("X-Forwarded-Proto %q: %s Secure = %v, want %v", proto, cookie.Name, cookie.Secure, want)
+			}
+		}
+	}
+}

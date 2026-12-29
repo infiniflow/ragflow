@@ -28,6 +28,7 @@ import (
 	"testing"
 
 	jwt "github.com/golang-jwt/jwt/v5"
+	"gorm.io/gorm"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -302,5 +303,39 @@ func TestOIDCRejectsDeactivatedUser(t *testing.T) {
 	_, code, err := svc.OAuthCallback(ctx, "oidc", "c2", "s", "s", nil)
 	if err == nil || code != common.CodeForbidden {
 		t.Fatalf("deactivated login: code = %v, err = %v; want CodeForbidden", code, err)
+	}
+}
+
+// TestOIDCRejectsCollationEmailMatch checks that an account the database
+// returns for a differently accented address is not signed in.
+func TestOIDCRejectsCollationEmailMatch(t *testing.T) {
+	svc, m := newOIDCLoopFixture(t)
+	ctx := context.Background()
+	m.idTokClaim = jwt.MapClaims{"sub": "s-accent", "email": "jose@example.com", "email_verified": true}
+	m.userinfo = map[string]any{"sub": "s-accent", "email": "jose@example.com", "email_verified": true}
+	first, _, err := svc.OAuthCallback(ctx, "oidc", "c1", "s", "s", nil)
+	if err != nil {
+		t.Fatalf("first login: %v", err)
+	}
+
+	// SQLite has no accent-insensitive collation, so the query result carries
+	// the accented address MySQL would return.
+	if err := dao.DB.Callback().Query().After("gorm:query").Register("test:accent", func(tx *gorm.DB) {
+		if u, ok := tx.Statement.Dest.(*entity.User); ok {
+			u.Email = "josé@example.com"
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, code, err := svc.OAuthCallback(ctx, "oidc", "c2", "s", "s", nil)
+	if err == nil || code != common.CodeForbidden {
+		t.Fatalf("code = %v, err = %v; want CodeForbidden", code, err)
+	}
+	var stored entity.User
+	if err := dao.DB.First(&stored, "id = ?", first.User.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if *stored.AccessToken != *first.User.AccessToken {
+		t.Error("rejected login rotated the account's access token")
 	}
 }

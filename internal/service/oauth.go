@@ -103,7 +103,28 @@ const oauthMaxBodyBytes = 1 << 20
 // oauthHTTPClient talks to the configured identity provider. The provider may
 // sit on a private network, and the payloads carry client secrets and tokens,
 // so the client applies no private-host block and logs no payloads.
-var oauthHTTPClient = &http.Client{Timeout: oauthHTTPTimeout}
+var oauthHTTPClient = &http.Client{Timeout: oauthHTTPTimeout, CheckRedirect: rejectInsecureRedirect}
+
+// oauthMaxRedirects matches the net/http default limit.
+const oauthMaxRedirects = 10
+
+// rejectInsecureRedirect stops a redirect from HTTPS to another scheme, which
+// would send client secrets and tokens in cleartext.
+func rejectInsecureRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= oauthMaxRedirects {
+		return fmt.Errorf("stopped after %d redirects", oauthMaxRedirects)
+	}
+	if via[len(via)-1].URL.Scheme == "https" && req.URL.Scheme != "https" {
+		return fmt.Errorf("refusing redirect from https to %s", req.URL.Scheme)
+	}
+	return nil
+}
+
+// isHTTPS reports whether rawURL uses the https scheme.
+func isHTTPS(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	return err == nil && u.Scheme == "https"
+}
 
 // ---------------------------------------------------------------------------
 // OIDC discovery + JWKS caches
@@ -203,6 +224,14 @@ func fetchOIDCMetadata(ctx context.Context, issuer string) (*oidcMetadata, error
 	// OIDC Discovery 1.0 §4.3; a trailing slash difference is tolerated.
 	if strings.TrimRight(m.Issuer, "/") != strings.TrimRight(issuer, "/") {
 		return nil, fmt.Errorf("OIDC metadata issuer %q does not match configured issuer %q", m.Issuer, issuer)
+	}
+	// An issuer configured with HTTPS must not downgrade its endpoints.
+	if isHTTPS(issuer) {
+		for _, endpoint := range []string{m.AuthorizationEndpoint, m.TokenEndpoint, m.UserinfoEndpoint, m.JWKSURI} {
+			if endpoint != "" && !isHTTPS(endpoint) {
+				return nil, fmt.Errorf("OIDC metadata of HTTPS issuer %q lists non-HTTPS endpoint %q", issuer, endpoint)
+			}
+		}
 	}
 
 	oidcMetaMu.Lock()
@@ -722,6 +751,10 @@ func (s *UserService) upsertOAuthUser(ctx context.Context, channel string, info 
 		return nil, false, common.CodeServerError, fmt.Errorf("lookup user by email: %w", err)
 	}
 	if existing != nil {
+		// Accent-insensitive database collations also match a different address.
+		if common.NormalizeEmail(existing.Email) != common.NormalizeEmail(info.Email) {
+			return nil, false, common.CodeForbidden, fmt.Errorf("identity email does not exactly match the account email")
+		}
 		if existing.IsActive == "0" || existing.Status == nil || *existing.Status != "1" {
 			return nil, false, common.CodeForbidden, errOAuthUserDisabled
 		}

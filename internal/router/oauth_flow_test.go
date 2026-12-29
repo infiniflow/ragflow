@@ -30,6 +30,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -110,11 +111,18 @@ func startFlowIdP(t *testing.T, email string) string {
 	return base
 }
 
+// flowRedis lives as long as the process because kvrocks.Init connects its
+// global client only once.
+var flowRedis = sync.OnceValues(miniredis.Run)
+
 // setupFlowBackend points the global config, Kvrocks client and database at
 // in-process fakes and registers the community SSO routes on a gin engine.
 func setupFlowBackend(t *testing.T, issuer string) *gin.Engine {
 	t.Helper()
-	mr := miniredis.RunT(t)
+	mr, err := flowRedis()
+	if err != nil {
+		t.Fatalf("start miniredis: %v", err)
+	}
 	mr.RequireAuth(flowRedisPass)
 
 	cfgPath := filepath.Join(t.TempDir(), "service_conf.yaml")

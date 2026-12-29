@@ -54,6 +54,13 @@ func NewUserHandler(userService *service.UserService, userTenantService *service
 // HttpOnly so the SPA's JS can read it.
 const oauthAuthCookie = "ragflow_auth"
 
+// isSecureRequest reports whether the browser reached the server over HTTPS,
+// directly or through a proxy that terminates TLS. A spoofed header only marks
+// the sender's own cookies Secure.
+func isSecureRequest(c *gin.Context) bool {
+	return c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https")
+}
+
 // setOAuthAuthCookie writes the signed access token so the SPA can pick it
 // up after the redirect. Not HttpOnly so the SPA can copy it into its
 // Authorization header on subsequent fetches. The server checks the token
@@ -66,7 +73,7 @@ func setOAuthAuthCookie(c *gin.Context, token string) {
 		MaxAge:   60 * 60 * 24 * 7,
 		HttpOnly: false,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   c.Request.TLS != nil,
+		Secure:   isSecureRequest(c),
 	})
 }
 
@@ -311,7 +318,7 @@ func (h *UserHandler) Logout(c *gin.Context) {
 		MaxAge:   -1,
 		HttpOnly: false,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   c.Request.TLS != nil,
+		Secure:   isSecureRequest(c),
 	})
 
 	// Same as AuthMiddleware@auth.go

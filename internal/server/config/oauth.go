@@ -18,7 +18,15 @@
 
 package config
 
-import "github.com/spf13/viper"
+import (
+	"fmt"
+
+	"github.com/spf13/viper"
+)
+
+// reservedOAuthChannel is the path segment of the channel list route
+// /auth/login/channels, which shadows a login channel of the same name.
+const reservedOAuthChannel = "channels"
 
 // OAuthProvider describes a single configured SSO channel under the top-level
 // `oauth:` block of service_conf.yaml. Each key under `oauth:` becomes a
@@ -153,6 +161,9 @@ func (c *Config) ParseOAuthConfig(v *viper.Viper) error {
 		// A provider without credentials is a commented-out placeholder.
 		if p.ClientID == "" {
 			continue
+		}
+		if channel == reservedOAuthChannel {
+			return fmt.Errorf("oauth channel name %q is reserved, choose another name", channel)
 		}
 		// Sensible OIDC default so a minimal config still requests the claims
 		// the normalization step needs (email + profile).

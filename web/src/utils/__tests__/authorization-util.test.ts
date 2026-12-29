@@ -76,6 +76,22 @@ describe('storeAuthorizationFromSsoLogin', () => {
     expect(localStorage.getItem(UserInfo)).toBeNull();
   });
 
+  it('fetches a missing identity again on the next load', async () => {
+    localStorage.setItem(Authorization, 'sso-token');
+    const fetchMock = jest.fn().mockResolvedValue({
+      json: async () => ({ code: 0, data: { email: 'sso@example.com' } }),
+    });
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    await storeAuthorizationFromSsoLogin();
+    await storeAuthorizationFromSsoLogin();
+
+    expect(JSON.parse(localStorage.getItem(UserInfo)!).email).toBe(
+      'sso@example.com',
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('skips the identity when another login replaced the authorization meanwhile', async () => {
     window.history.replaceState(null, '', '/?sso_login=1');
     global.fetch = jest.fn().mockImplementation(async () => {

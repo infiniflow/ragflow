@@ -50,7 +50,7 @@ func setOAuthStateCookie(c *gin.Context, channel, state string, maxAgeSeconds in
 		MaxAge:   maxAgeSeconds,
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   c.Request.TLS != nil,
+		Secure:   isSecureRequest(c),
 	})
 }
 

@@ -760,3 +760,44 @@ func TestReadProviderBodyRejectsIncompleteBodies(t *testing.T) {
 		})
 	}
 }
+
+func TestOAuthClientRejectsHTTPSDowngrade(t *testing.T) {
+	var plainHits atomic.Int32
+	plain := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { plainHits.Add(1) }))
+	defer plain.Close()
+	secure := httptest.NewTLSServer(http.RedirectHandler(plain.URL, http.StatusTemporaryRedirect))
+	defer secure.Close()
+
+	client := *oauthHTTPClient
+	client.Transport = secure.Client().Transport
+	if resp, err := client.Get(secure.URL); err == nil {
+		resp.Body.Close()
+		t.Error("redirect from https to http was followed")
+	}
+	if plainHits.Load() != 0 {
+		t.Error("request reached the http endpoint")
+	}
+}
+
+func TestFetchOIDCMetadataRejectsHTTPSDowngrade(t *testing.T) {
+	resetOIDCCaches(t)
+	var base string
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, map[string]any{
+			"issuer":                 base,
+			"authorization_endpoint": base + "/authorize",
+			"token_endpoint":         "http://idp.example.com/token",
+			"jwks_uri":               base + "/jwks",
+		})
+	}))
+	defer ts.Close()
+	base = ts.URL
+
+	orig := oauthHTTPClient.Transport
+	oauthHTTPClient.Transport = ts.Client().Transport
+	defer func() { oauthHTTPClient.Transport = orig }()
+
+	if _, err := fetchOIDCMetadata(context.Background(), base); err == nil || !strings.Contains(err.Error(), "non-HTTPS endpoint") {
+		t.Fatalf("err = %v, want non-HTTPS endpoint rejection", err)
+	}
+}
