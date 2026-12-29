@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 
 	"ragflow/internal/common"
@@ -188,21 +189,31 @@ func TestFilterDocumentIDsByMetadataCondition(t *testing.T) {
 	is := func(name, value string) map[string]interface{} {
 		return map[string]interface{}{"name": name, "comparison_operator": "is", "value": value}
 	}
+	empty := func(name string) map[string]interface{} {
+		return map[string]interface{}{"name": name, "comparison_operator": "empty"}
+	}
+	all := []string{"alice", "bob", "untagged"}
 	tests := []struct {
 		name       string
+		logic      string
 		conditions []interface{}
 		want       []string
 		wantCode   common.ErrorCode
 	}{
 		{name: "all conditions match", conditions: []interface{}{is("tags", "bar"), is("author", "alice")}, want: []string{"alice"}},
 		{name: "no match", conditions: []interface{}{is("author", "carol")}, want: []string{}},
-		{name: "empty finds a document without metadata", conditions: []interface{}{map[string]interface{}{"name": "author", "comparison_operator": "empty"}}, want: []string{"untagged"}},
+		{name: "empty finds a document without metadata", conditions: []interface{}{empty("author")}, want: []string{"untagged"}},
+		{name: "and/empty on a key no document has", logic: "and", conditions: []interface{}{empty("note")}, want: all},
+		{name: "or/empty on a key no document has", logic: "or", conditions: []interface{}{empty("note")}, want: all},
+		{name: "and/empty on a key no document has with another condition", logic: "and", conditions: []interface{}{empty("note"), is("author", "alice")}, want: []string{"alice"}},
+		{name: "or/empty on a key no document has with another condition", logic: "or", conditions: []interface{}{empty("note"), is("author", "alice")}, want: all},
 		{name: "range without a value", conditions: []interface{}{map[string]interface{}{"name": "author", "comparison_operator": ">"}}, wantCode: common.CodeDataError},
 		{name: "condition without a name", conditions: []interface{}{map[string]interface{}{"value": "alice"}}, wantCode: common.CodeDataError},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, code, err := svc.FilterDocumentIDsByMetadataCondition(t.Context(), "kb-1", map[string]interface{}{"conditions": tt.conditions})
+			got, code, err := svc.FilterDocumentIDsByMetadataCondition(t.Context(), "kb-1", map[string]interface{}{"logic": tt.logic, "conditions": tt.conditions})
+			slices.Sort(got)
 			if code != tt.wantCode || (err != nil) != (tt.wantCode != common.CodeSuccess) || !reflect.DeepEqual(got, tt.want) {
 				t.Fatalf("got %#v, code=%v, err=%v; want %#v, code=%v", got, code, err, tt.want, tt.wantCode)
 			}

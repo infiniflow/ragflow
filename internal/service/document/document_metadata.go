@@ -870,8 +870,10 @@ func (s *DocumentService) patchDocumentMetadata(ctx context.Context, docID strin
 
 // FilterDocumentIDsByMetadataCondition returns the IDs of the dataset's documents
 // that match an API metadata_condition. The caller authorizes the dataset.
-// The IDs are never nil on success: the document list would read nil as "no
-// match", the batch update as "do not narrow".
+// An empty list means that no document matches. MetaFilter answers nil for a
+// condition that every document meets, but only without a document universe; with
+// the one read below the documents are listed. Callers must read nil as "do not
+// narrow", never as "no match".
 func (s *DocumentService) FilterDocumentIDsByMetadataCondition(ctx context.Context, datasetID string, condition map[string]interface{}) ([]string, common.ErrorCode, error) {
 	// ParseAndConvert parses incoming {name, comparison_operator, value}
 	// conditions, normalizes the operator, and preserves the (possibly

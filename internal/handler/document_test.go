@@ -1898,13 +1898,15 @@ func TestListDocumentsHandlerAppliesMetadataCondition(t *testing.T) {
 	dao.DB = setupHandlerAccessDB(t)
 
 	const barByAlice = `{"logic":"and","conditions":[{"name":"tags","comparison_operator":"is","value":"bar"},{"name":"author","comparison_operator":"is","value":"alice"}]}`
+	const emptyNote = `{"logic":"and","conditions":[{"name":"note","comparison_operator":"empty"}]}`
 	all := []string{"doc-1", "doc-2", "doc-3"}
 	tests := []struct {
 		name      string
 		condition string
 		query     string
-		matches   []string
-		wantIDs   []string
+		// matches is the answer of the service: nil for every document, an empty list for none.
+		matches []string
+		wantIDs []string
 		// skipped marks requests whose condition must not be evaluated.
 		skipped bool
 	}{
@@ -1912,6 +1914,9 @@ func TestListDocumentsHandlerAppliesMetadataCondition(t *testing.T) {
 		{name: "no matching document", condition: barByAlice, matches: []string{}, wantIDs: []string{}},
 		{name: "with requested IDs", condition: barByAlice, query: "&ids=doc-1&ids=doc-2", matches: []string{"doc-2", "doc-3"}, wantIDs: []string{"doc-2"}},
 		{name: "with a metadata filter", condition: barByAlice, query: "&metadata[lang][]=en", matches: []string{"doc-1", "doc-2"}, wantIDs: []string{"doc-2"}},
+		{name: "every document matches", condition: emptyNote, matches: nil, wantIDs: nil},
+		{name: "every document matches with requested IDs", condition: emptyNote, query: "&ids=doc-1&ids=doc-2", matches: nil, wantIDs: []string{"doc-1", "doc-2"}},
+		{name: "every document matches with a metadata filter", condition: emptyNote, query: "&ids=doc-1&ids=doc-2&metadata[lang][]=en", matches: nil, wantIDs: []string{"doc-2"}},
 		{name: "empty object", condition: `{}`, matches: []string{}, skipped: true},
 		{name: "empty conditions", condition: `{"logic":"and","conditions":[]}`, matches: []string{}, skipped: true},
 		{name: "null conditions", condition: `{"logic":"and","conditions":null}`, matches: []string{}, skipped: true},
@@ -1968,6 +1973,65 @@ func TestListDocumentsHandlerAppliesMetadataCondition(t *testing.T) {
 		`null`:           "metadata_condition must be an object.",
 	} {
 		t.Run("rejected by the handler/"+condition, rejected(condition, message))
+	}
+}
+
+// documentServiceWithoutEngine is the real service. Only the metadata of the listed
+// documents, which needs a document engine, is left out.
+type documentServiceWithoutEngine struct{ *document.DocumentService }
+
+func (documentServiceWithoutEngine) GetDocumentMetadataByIDs(context.Context, string, []string) (map[string]map[string]interface{}, error) {
+	return nil, nil
+}
+
+// No document has the field "note", so every document meets an empty condition on it.
+func TestListDocumentsHandlerEmptyConditionOnMissingKey(t *testing.T) {
+	isolateKnowledgeCompilePublisher(t)
+	previousDB := dao.DB
+	t.Cleanup(func() { dao.DB = previousDB })
+	dao.DB = setupHandlerAccessDB(t)
+	if err := dao.DB.AutoMigrate(&entity.File{}, &entity.File2Document{}, &entity.UserCanvas{}, &entity.IngestionTask{}, &entity.DatasetMetadataField{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	dao.DB.Create(&entity.Document{ID: "doc-2", KbID: "ds-1", ParserConfig: entity.JSONMap{}, CreatedBy: "user-1", Status: sptr("1")})
+	for _, id := range []string{"doc-1", "doc-2"} {
+		dao.DB.Create(&entity.File{ID: "file-" + id, TenantID: "tenant-1", Name: id})
+		dao.DB.Create(&entity.File2Document{ID: "link-" + id, FileID: sptr("file-" + id), DocumentID: sptr(id)})
+	}
+	h := &DocumentHandler{documentService: documentServiceWithoutEngine{document.NewDocumentService()}}
+
+	const note = `{"name":"note","comparison_operator":"empty"}`
+	const noteAndAuthor = note + `,{"name":"author","comparison_operator":"is","value":"alice"}`
+	all := []string{"doc-1", "doc-2"}
+	for _, tt := range []struct {
+		name       string
+		logic      string
+		conditions string
+		query      string
+		wantIDs    []string
+	}{
+		{name: "and", logic: "and", conditions: note, wantIDs: all},
+		{name: "or", logic: "or", conditions: note, wantIDs: all},
+		{name: "and with a requested ID", logic: "and", conditions: note, query: "&id=doc-2", wantIDs: []string{"doc-2"}},
+		{name: "or with requested IDs", logic: "or", conditions: note, query: "&ids=doc-1", wantIDs: []string{"doc-1"}},
+		{name: "and with a condition that no document meets", logic: "and", conditions: noteAndAuthor, wantIDs: []string{}},
+		{name: "or with a condition that no document meets", logic: "or", conditions: noteAndAuthor, wantIDs: all},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			condition := fmt.Sprintf(`{"logic":%q,"conditions":[%s]}`, tt.logic, tt.conditions)
+			c, w := setupHandlerAccessContext(http.MethodGet, "/api/v1/datasets/ds-1/documents?metadata_condition="+url.QueryEscape(condition)+tt.query, "")
+			c.Params = gin.Params{{Key: "dataset_id", Value: "ds-1"}}
+			h.ListDocuments(c)
+
+			gotIDs := []string{}
+			for _, doc := range listDocsResponse(t, w) {
+				gotIDs = append(gotIDs, fmt.Sprint(doc["id"]))
+			}
+			slices.Sort(gotIDs)
+			if !slices.Equal(gotIDs, tt.wantIDs) || !strings.Contains(w.Body.String(), `"code":0`) {
+				t.Fatalf("listed %v, want %v; response = %s", gotIDs, tt.wantIDs, w.Body.String())
+			}
+		})
 	}
 }
 

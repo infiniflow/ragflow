@@ -937,6 +937,10 @@ func (h *DocumentHandler) narrowByMetadataCondition(ctx context.Context, opts da
 	if err != nil {
 		return opts, err.Error()
 	}
+	// nil means that every document matches, an empty list that none does.
+	if conditionIDs == nil {
+		return opts, ""
+	}
 	if opts.DocIDFilterApplied {
 		requestedIDs := stringSet(opts.DocIDs)
 		conditionIDs = slices.DeleteFunc(conditionIDs, func(id string) bool { return !requestedIDs[id] })
