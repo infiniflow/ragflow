@@ -17,6 +17,7 @@
 package parser
 
 import (
+	"slices"
 	"testing"
 
 	"ragflow/internal/entity"
@@ -119,6 +120,82 @@ func TestBuildDOCXJSONSections_TableCaption_StyleWithoutTableEmittedAsText(t *te
 	}
 	if !docxHasText(sections, "孤立题注") {
 		t.Error("orphan Caption-styled paragraph must be emitted as a text section")
+	}
+}
+
+// The caption of a picture is text where the author put it: a report with
+// captioned pictures must not lose them, or show one as the title of a table.
+func TestBuildDOCXJSONSections_CaptionOfPictureStaysInPlace(t *testing.T) {
+	const (
+		picture = `{"type":"image","data":"iVBORw0KGgo="}`
+		table   = docxCaptionTableBody
+		blank   = `{"type":"paragraph","content":[]}`
+	)
+	text := func(style, value string) string {
+		return `{"type":"paragraph","style":"` + style + `","content":[{"type":"text","text":"` + value + `"}]}`
+	}
+	caption := func(value string) string { return text("Caption", value) }
+	heading := func(value string) string {
+		return `{"type":"heading","level":1,"content":[{"type":"text","text":"` + value + `"}]}`
+	}
+	sales, costs := text("", "Sales rose."), text("", "Costs fell.")
+	for name, tc := range map[string]struct {
+		elements []string
+		want     []string
+	}{
+		"two pictures, then a table": {
+			[]string{picture, caption("Figure 1: Sales"), sales, picture, blank, caption("Abbildung 2: Kosten"), costs, table},
+			[]string{"picture", "Figure 1: Sales", "Sales rose.", "picture", "Abbildung 2: Kosten", "Costs fell.", "[]"},
+		},
+		"caption above its picture": {
+			[]string{caption("Sales"), picture, table},
+			[]string{"Sales", "picture", "[]"},
+		},
+		"table title below a picture": {
+			[]string{picture, caption("表1 费用"), text("", "单位：万元"), table},
+			[]string{"picture", "单位：万元", "[表1 费用]"},
+		},
+		"a picture and a table": {
+			[]string{picture, caption("Figure 1: Sales"), caption("Costs"), table},
+			[]string{"picture", "Figure 1: Sales", "[Costs]"},
+		},
+		"grid of photos": {
+			[]string{table, caption("Figure 1: Sales"), table},
+			[]string{"[]", "Figure 1: Sales", "[]"},
+		},
+		"table on the page after a picture": {
+			[]string{picture, `{"type":"page_break"}`, caption("Costs"), table},
+			[]string{"picture", "[Costs]"},
+		},
+		"two captions above a table": {
+			[]string{caption("表1 费用"), caption("Table 1: Costs"), table},
+			[]string{"表1 费用", "[Table 1: Costs]"},
+		},
+		"caption below the last table": {
+			[]string{table, caption("Table 1: Costs"), costs},
+			[]string{"[]", "Table 1: Costs", "Costs fell."},
+		},
+		"contents list removed": {
+			[]string{text("", "Contents"), text("", "Sales .... 2"), text("", "Costs .... 3"), text("", "Two chapters."), heading("Sales"), picture, caption("Figure 1: Sales"), heading("Costs"), caption("Table 1: Costs"), table},
+			[]string{"Two chapters.", "Sales", "picture", "Figure 1: Sales", "Costs", "[Table 1: Costs]"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, _ := recordingMediaContext()
+			var got []string
+			for _, s := range buildDOCXJSONSectionsCore(docxCaptionTableIR(tc.elements...), newOfficeMediaSink(ctx, officeMediaFormatDOCX), docxSectionOptions{removeTOC: true}) {
+				if table, ok := s["table"].(*entity.TableData); ok {
+					got = append(got, "["+table.Caption+"]")
+				} else if s["doc_type_kwd"] == "image" {
+					got = append(got, "picture")
+				} else {
+					got = append(got, s["text"].(string))
+				}
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("reading = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
