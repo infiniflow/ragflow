@@ -91,6 +91,11 @@ func (h *Handler) Login(c *gin.Context) {
 	ctx := c.Request.Context()
 	var req service.EmailLoginRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			common.Respond(c, http.StatusRequestEntityTooLarge, common.CodeBadRequest, nil, "request body too large")
+			return
+		}
 		common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, err.Error())
 		return
 	}
@@ -1246,17 +1251,23 @@ func (h *Handler) ShutdownIngestor(c *gin.Context) {
 	common.RespondSuccess(c, gin.H{"task_id": taskID, "ingestor_id": req.IngestorID}, "Shutdown ingestor")
 }
 
+const (
+	maxReportServerIDLen = 128
+	maxReportHostLen     = 255
+	maxReportVersionLen  = 128
+)
+
 // Reports handle heartbeat reports from servers
 func (h *Handler) Reports(c *gin.Context) {
 	var req common.BaseMessage
 	if err := c.ShouldBindJSON(&req); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			common.Respond(c, http.StatusRequestEntityTooLarge, common.CodeBadRequest, nil, "request body too large")
+			return
+		}
 		common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Invalid request body: "+err.Error())
 		return
-	}
-
-	// Set default timestamp if not provided
-	if req.Timestamp.IsZero() {
-		req.Timestamp = time.Now()
 	}
 
 	// Only process heartbeat messages for now
@@ -1264,6 +1275,20 @@ func (h *Handler) Reports(c *gin.Context) {
 		common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Unsupported report type: "+string(req.MessageType))
 		return
 	}
+
+	req.ServerName = strings.TrimSpace(req.ServerName)
+	if req.ServerName == "" || len(req.ServerName) > maxReportServerIDLen {
+		common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Invalid server_id")
+		return
+	}
+	if len(req.Host) > maxReportHostLen || len(req.Version) > maxReportVersionLen || req.Port < 0 || req.Port > 65535 {
+		common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Invalid server metadata")
+		return
+	}
+
+	// Always stamp server receipt time so client clock skew or future timestamps
+	// cannot pin liveness checks or evade CleanupStaleStatuses.
+	req.Timestamp = time.Now()
 
 	// Handle the heartbeat
 	errCode, data, message := h.service.HandleHeartbeat(&req)

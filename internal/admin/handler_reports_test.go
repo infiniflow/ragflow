@@ -19,12 +19,15 @@
 package admin
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"ragflow/internal/common"
 
@@ -89,4 +92,154 @@ func TestReportsPreservesHeartbeatResponse(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReportsHardening(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	newTestAdminHandler := func(t *testing.T) http.Handler {
+		t.Helper()
+		previousStore := GlobalServerStore
+		GlobalServerStore = &ServerStore{servers: make(map[string]*common.BaseMessage)}
+		t.Cleanup(func() { GlobalServerStore = previousStore })
+
+		engine := gin.New()
+		return NewRouter(&Handler{service: &Service{}}).Setup(engine)
+	}
+
+	t.Run("stamps server receipt timestamp so future client timestamp cannot evade stale cleanup", func(t *testing.T) {
+		handler := newTestAdminHandler(t)
+		before := time.Now()
+
+		req := httptest.NewRequest(
+			http.MethodPost,
+			"/api/v1/admin/reports",
+			strings.NewReader(`{"report_type":"heartbeat","server_id":"future-node","server_type":"api","timestamp":"2099-01-01T00:00:00Z"}`),
+		)
+		req.Header.Set("Content-Type", "application/json")
+		resp := httptest.NewRecorder()
+		handler.ServeHTTP(resp, req)
+		after := time.Now()
+
+		if resp.Code != http.StatusOK {
+			t.Fatalf("status = %d, want %d; body = %s", resp.Code, http.StatusOK, resp.Body.String())
+		}
+		info, ok := GlobalServerStore.GetServerInfo("future-node")
+		if !ok {
+			t.Fatal("future-node missing from GlobalServerStore")
+		}
+		if info.Timestamp.Before(before) || info.Timestamp.After(after) {
+			t.Fatalf("stored timestamp = %s, want server receipt time within [%s, %s]", info.Timestamp, before, after)
+		}
+
+		time.Sleep(2 * time.Millisecond)
+		GlobalServerStore.CleanupStaleStatuses(time.Millisecond)
+		if _, stillPresent := GlobalServerStore.GetServerInfo("future-node"); stillPresent {
+			t.Fatalf("future-node still present after CleanupStaleStatuses (timestamp=%s)", info.Timestamp)
+		}
+	})
+
+	t.Run("rejects empty and oversized server_id or metadata", func(t *testing.T) {
+		handler := newTestAdminHandler(t)
+
+		cases := []struct {
+			name string
+			body string
+		}{
+			{
+				name: "blank server_id",
+				body: `{"report_type":"heartbeat","server_id":"   ","server_type":"api"}`,
+			},
+			{
+				name: "oversized server_id",
+				body: fmt.Sprintf(`{"report_type":"heartbeat","server_id":%q,"server_type":"api"}`, strings.Repeat("s", 129)),
+			},
+			{
+				name: "oversized host",
+				body: fmt.Sprintf(`{"report_type":"heartbeat","server_id":"node-1","server_type":"api","host":%q}`, strings.Repeat("h", 256)),
+			},
+			{
+				name: "oversized version",
+				body: fmt.Sprintf(`{"report_type":"heartbeat","server_id":"node-1","server_type":"api","version":%q}`, strings.Repeat("v", 129)),
+			},
+			{
+				name: "out-of-range port",
+				body: `{"report_type":"heartbeat","server_id":"node-1","server_type":"api","port":70000}`,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/reports", strings.NewReader(tc.body))
+				req.Header.Set("Content-Type", "application/json")
+				resp := httptest.NewRecorder()
+				handler.ServeHTTP(resp, req)
+				if resp.Code != http.StatusBadRequest {
+					t.Fatalf("%s: status = %d, want %d; body = %s", tc.name, resp.Code, http.StatusBadRequest, resp.Body.String())
+				}
+			})
+		}
+
+		if got := len(GlobalServerStore.ListInfos()); got != 0 {
+			t.Fatalf("GlobalServerStore len = %d, want 0", got)
+		}
+	})
+
+	t.Run("rejects oversized JSON request body with 413 for fixed and chunked transfers", func(t *testing.T) {
+		t.Setenv("MAX_JSON_CONTENT_LENGTH", "256")
+		handler := newTestAdminHandler(t)
+
+		payload := []byte(fmt.Sprintf(
+			`{"report_type":"heartbeat","server_id":"oversized-node","server_type":"api","ext":%q}`,
+			strings.Repeat("x", 300),
+		))
+
+		fixedReq := httptest.NewRequest(http.MethodPost, "/api/v1/admin/reports", bytes.NewReader(payload))
+		fixedReq.Header.Set("Content-Type", "application/json")
+		fixedResp := httptest.NewRecorder()
+		handler.ServeHTTP(fixedResp, fixedReq)
+		if fixedResp.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("fixed Content-Length status = %d, want %d; body = %s", fixedResp.Code, http.StatusRequestEntityTooLarge, fixedResp.Body.String())
+		}
+
+		chunkedReq := httptest.NewRequest(http.MethodPost, "/api/v1/admin/reports", bytes.NewReader(payload))
+		chunkedReq.ContentLength = -1
+		chunkedReq.TransferEncoding = []string{"chunked"}
+		chunkedReq.Header.Set("Content-Type", "application/json")
+		chunkedResp := httptest.NewRecorder()
+		handler.ServeHTTP(chunkedResp, chunkedReq)
+		if chunkedResp.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("chunked status = %d, want %d; body = %s", chunkedResp.Code, http.StatusRequestEntityTooLarge, chunkedResp.Body.String())
+		}
+
+		if _, exists := GlobalServerStore.GetServerInfo("oversized-node"); exists {
+			t.Fatal("oversized-node should not be stored in GlobalServerStore")
+		}
+	})
+
+	t.Run("caps ServerStore capacity by evicting oldest entries", func(t *testing.T) {
+		handler := newTestAdminHandler(t)
+		const totalNodes = 1030
+
+		for i := 0; i < totalNodes; i++ {
+			body := fmt.Sprintf(`{"report_type":"heartbeat","server_id":"node-%04d","server_type":"api"}`, i)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/reports", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			resp := httptest.NewRecorder()
+			handler.ServeHTTP(resp, req)
+			if resp.Code != http.StatusOK {
+				t.Fatalf("node %d: status = %d, want %d", i, resp.Code, http.StatusOK)
+			}
+		}
+
+		if got := len(GlobalServerStore.ListInfos()); got > 1024 {
+			t.Fatalf("GlobalServerStore len = %d, want <= 1024", got)
+		}
+		if _, ok := GlobalServerStore.GetServerInfo("node-0000"); ok {
+			t.Fatal("expected oldest entry node-0000 to be evicted at capacity")
+		}
+		if _, ok := GlobalServerStore.GetServerInfo("node-1029"); !ok {
+			t.Fatal("expected newest entry node-1029 to remain in GlobalServerStore")
+		}
+	})
 }

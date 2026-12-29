@@ -19,8 +19,28 @@ package admin
 import (
 	"net/http"
 
+	"ragflow/internal/common"
+
 	"github.com/gin-gonic/gin"
 )
+
+func requestBodyLimitMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c.Request.Body == nil || c.Request.Body == http.NoBody {
+			c.Next()
+			return
+		}
+
+		limit := common.GetMaxJSONRequestBodyBytes()
+		if c.Request.ContentLength > limit {
+			common.Respond(c, http.StatusRequestEntityTooLarge, common.CodeBadRequest, nil, "request body too large")
+			c.Abort()
+			return
+		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
+		c.Next()
+	}
+}
 
 // Router admin router
 type Router struct {
@@ -36,6 +56,7 @@ func NewRouter(handler *Handler) *Router {
 
 // Setup registers admin routes and returns the handler for the admin listener.
 func (r *Router) Setup(engine *gin.Engine) http.Handler {
+	engine.Use(requestBodyLimitMiddleware())
 	handler := SetupEERouter(engine)
 
 	// Healthz to get system health
