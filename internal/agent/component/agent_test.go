@@ -1855,13 +1855,50 @@ func TestAgentRetrievalMixedCanvasNames(t *testing.T) {
 				if err != nil || info.Name != tc.want[i] {
 					t.Fatalf("tool %d: got %+v, %v, want %s", i, info, err, tc.want[i])
 				}
-				_, hasKB := p.ToolParams[strings.ToLower(p.Tools[i])]["kb_ids"]
+				kb, hasKB := p.ToolParams[strings.ToLower(p.Tools[i])]["kb_ids"]
 				_, isObject := tc.items[i].(map[string]any)
-				if hasKB != (isObject && info.Name != "wikipedia_search") {
+				ids, _ := kb.([]any)
+				if hasKB != (isObject && info.Name != "wikipedia_search") || (hasKB && (len(ids) != 1 || ids[0] != "faq")) {
 					t.Fatalf("unexpected dataset binding for %s: %v", info.Name, p.ToolParams)
 				}
 			}
 		})
+	}
+}
+
+func TestAgentRetrievalConfiguredNames(t *testing.T) {
+	retrieval := map[string]any{"component_name": "Retrieval", "params": map[string]any{"kb_ids": []any{"faq"}}}
+	child := map[string]any{"component_name": "Agent", "function_name": "search_my_dateset_2"}
+	for _, tc := range []struct {
+		items    []any
+		names    []string
+		datasets []string
+	}{
+		{[]any{retrieval, "retrieval"}, []string{"search_my_dateset", "lookup_instructions"}, []string{"faq", "instructions"}},
+		{[]any{"retrieval", retrieval}, []string{"lookup_instructions", "search_my_dateset"}, []string{"instructions", "faq"}},
+		{[]any{retrieval, retrieval, child}, []string{"search_my_dateset", "search_my_dateset_3", "search_my_dateset_2"}, []string{"faq", "faq"}},
+	} {
+		inputs := map[string]any{"tools": tc.items}
+		if len(tc.items) == 2 {
+			inputs["tool_params"] = map[string]any{"retrieval": map[string]any{"function_name": "lookup_instructions", "kb_ids": []any{"instructions"}}}
+		}
+		p := agentParamFromMap(inputs)
+		tools, err := buildAgentTools(t.Context(), p)
+		if err != nil || len(tools) != len(tc.names) {
+			t.Fatalf("build tools %v: %v, count %d", tc.names, err, len(tools))
+		}
+		for i, tool := range tools {
+			info, err := tool.Info(t.Context())
+			if err != nil || info.Name != tc.names[i] {
+				t.Errorf("tool %d: got %+v, %v, want %s", i, info, err, tc.names[i])
+			}
+			if i < len(tc.datasets) {
+				ids, _ := p.ToolParams[strings.ToLower(p.Tools[i])]["kb_ids"].([]any)
+				if len(ids) != 1 || ids[0] != tc.datasets[i] {
+					t.Errorf("tool %d: got %v want %s", i, ids, tc.datasets[i])
+				}
+			}
+		}
 	}
 }
 

@@ -2086,13 +2086,14 @@ func mergeAgentParam(base AgentParam, inputs map[string]any) AgentParam {
 	if v, ok := stringFrom(inputs, "visual_files_var"); ok {
 		p.VisualFilesVar = v
 	}
-	if tools, params, subAgents, ok := agentToolsFrom(inputs, "tools"); ok {
+	overrides, _ := nestedMapFrom(inputs, "tool_params")
+	if tools, params, subAgents, ok := agentToolsFrom(inputs, "tools", overrides); ok {
 		p.Tools = tools
 		p.SubAgents = subAgents
 		p.ToolParams = mergeToolParams(p.ToolParams, params)
 	}
-	if v, ok := nestedMapFrom(inputs, "tool_params"); ok {
-		p.ToolParams = mergeToolParams(p.ToolParams, v)
+	if len(overrides) > 0 {
+		p.ToolParams = mergeToolParams(p.ToolParams, overrides)
 	}
 	if v, ok := boolFrom(inputs, "optimize_multi_turn"); ok {
 		p.OptimizeMultiTurn = v
@@ -2306,7 +2307,7 @@ func jsonValueMatchesSchemaType(v any, typ string) bool {
 // []string; the canvas DSL shape stores tool component objects with
 // component_name and params. Child Agent objects are returned separately
 // because they are dynamic tools, not entries in the static tool registry.
-func agentToolsFrom(inputs map[string]any, name string) ([]string, map[string]map[string]any, []SubAgentTool, bool) {
+func agentToolsFrom(inputs map[string]any, name string, overrides map[string]map[string]any) ([]string, map[string]map[string]any, []SubAgentTool, bool) {
 	v, ok := inputs[name]
 	if !ok {
 		return nil, nil, nil, false
@@ -2323,6 +2324,21 @@ func agentToolsFrom(inputs map[string]any, name string) ([]string, map[string]ma
 		// with the default advertised by another retrieval instance.
 		reserved := make(map[string]struct{})
 		advertised := make(map[string]struct{})
+		// A string tool owns its node-level lookup key even when a Canvas
+		// object precedes it. The final tool_params merge replaces that key.
+		configured := make(map[string]map[string]any)
+		if len(overrides) > 0 {
+			normalized := mergeToolParams(nil, overrides)
+			for _, item := range x {
+				if name, ok := item.(string); ok {
+					key := strings.ToLower(strings.TrimSpace(name))
+					if cfg := normalized[key]; cfg != nil {
+						configured[key] = cfg
+						reserved[key] = struct{}{}
+					}
+				}
+			}
+		}
 		type duplicateRetrieval struct {
 			index  int
 			name   string
@@ -2338,8 +2354,17 @@ func agentToolsFrom(inputs map[string]any, name string) ([]string, map[string]ma
 					continue
 				}
 				toolName, component = tool, tool
+				if cfg := configured[strings.ToLower(strings.TrimSpace(tool))]; cfg != nil {
+					toolParams = cloneMap(cfg)
+					if c, ok := stringFrom(cfg, "component_name"); ok && c != "" {
+						component = c
+					}
+					toolParams["component_name"] = component
+					function, _ = stringFrom(cfg, "function_name")
+				}
 			case map[string]any:
 				if subAgent, ok := subAgentToolObject(tool); ok {
+					reserved[strings.ToLower(subAgent.Name)] = struct{}{}
 					subAgents = append(subAgents, subAgent)
 					continue
 				}
@@ -2357,7 +2382,8 @@ func agentToolsFrom(inputs map[string]any, name string) ([]string, map[string]ma
 			key := strings.ToLower(strings.TrimSpace(toolName))
 			if visible := strings.ToLower(agenttool.RetrievalFunctionName(component, function)); visible != "" {
 				_, taken := advertised[visible]
-				if taken || params[key] != nil {
+				_, object := item.(map[string]any)
+				if taken || params[key] != nil || (object && configured[key] != nil) {
 					if toolParams == nil {
 						toolParams = map[string]any{"component_name": component}
 					}
