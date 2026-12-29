@@ -129,6 +129,65 @@ def test_ask_agent_non_streaming_end_to_end():
     assert answers[0].reference[0]["id"] == "chk_3"
 
 
+def test_agent_stream_keeps_export_without_references_before_pause():
+    rag = MockRAG()
+    rag.post = MagicMock()
+    rag.post.return_value.iter_lines.side_effect = stream_lines(
+        [
+            'data: {"event":"message","data":{"content":"Report ready"}}',
+            'data: {"event":"message_end","message_id":"m1","data":{"attachment":{"doc_id":"d1","format":"pdf","file_name":"report.pdf"}}}',
+            'data: {"event":"waiting_for_user","data":{"cpn_id":"confirm"}}',
+            "data:[DONE]",
+        ]
+    )
+    session = Session(rag, {"id": "s", "agent_id": "a"})
+
+    messages = list(session.ask("Export", stream=True))
+
+    assert [message.content for message in messages] == ["Report ready", "", ""]
+    assert messages[1].id == "m1"
+    assert messages[1].attachment == {"doc_id": "d1", "format": "pdf", "file_name": "report.pdf"}
+    assert messages[2].waiting_for_user == {"cpn_id": "confirm"}
+    assert messages[0].attachment is None and messages[2].attachment is None
+
+
+def test_agent_non_stream_keeps_export_alongside_content_and_references():
+    attachment = {"doc_id": "d2", "format": "markdown", "file_name": "report.markdown"}
+    rag = MockRAG()
+    rag.post = MagicMock()
+    rag.post.return_value.json.return_value = {
+        "code": 0,
+        "data": {
+            "event": "message_end",
+            "message_id": "m2",
+            "data": {"content": "Report ready", "attachment": attachment, "reference": {"chunks": [{"id": "c1"}]}},
+        },
+    }
+    session = Session(rag, {"id": "s", "agent_id": "a"})
+
+    (message,) = session.ask("Export", stream=False)
+
+    assert message.content == "Report ready"
+    assert message.reference == [{"id": "c1"}]
+    assert message.attachment == attachment
+    assert message.to_json()["attachment"] == attachment
+
+
+def test_agent_stream_skips_empty_export_descriptors():
+    rag = MockRAG()
+    rag.post = MagicMock()
+    rag.post.return_value.iter_lines.side_effect = stream_lines(
+        [
+            'data: {"event":"message_end","data":{"attachment":{}}}',
+            'data: {"event":"message_end","data":{"attachment":null}}',
+            "data:[DONE]",
+        ]
+    )
+    session = Session(rag, {"id": "s", "agent_id": "a"})
+
+    assert list(session.ask("Export", stream=True)) == []
+
+
 def test_agent_stream_surfaces_input_request_after_text():
     rag = MockRAG()
     rag.post = MagicMock()

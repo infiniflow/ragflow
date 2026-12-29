@@ -150,7 +150,7 @@ class Session(Base):
                     message = self._structure_answer(json_data)
                     if event == "message_end":
                         message.content = ""
-                        if message.reference:
+                        if message.reference or message.attachment:
                             yield message
                         continue
                     yield message
@@ -192,6 +192,10 @@ class Session(Base):
                 reference_count = len(chunks) if isinstance(chunks, list) else 0
                 logger.debug("Session.ask parsed agent references session_id=%s event=%s reference_count=%s", self.id, event, reference_count)
         message = Message(self.rag, temp_dict)
+        if self.__session_type == "agent":
+            attachment = json_data.get("attachment")
+            if isinstance(attachment, dict) and attachment:
+                message.attachment = attachment
         return message
 
     def _ask_chat(self, question: str, stream: bool, **kwargs):
@@ -223,6 +227,7 @@ class Message(Base):
     def __init__(self, rag, res_dict):
         self.content = "Hi! I am your assistant, can I help you?"
         self.reference = None
+        self.attachment = None
         self.role = "assistant"
         self.prompt = None
         self.waiting_for_user = None
