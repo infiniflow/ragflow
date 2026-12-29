@@ -24,11 +24,12 @@ import (
 	"testing"
 
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
+	"ragflow/internal/utility"
 )
 
-// TestResolvePagesToProcess verifies the 1-indexed inclusive ranges are
+// TestPDFPageIndexes verifies the 1-indexed inclusive ranges are
 // converted to a sorted, de-duplicated, clamped 0-indexed page list.
-func TestResolvePagesToProcess(t *testing.T) {
+func TestPDFPageIndexes(t *testing.T) {
 	// allPages returns [0..n-1] for assertion convenience.
 	allPages := func(n int) []int {
 		out := make([]int, n)
@@ -44,6 +45,7 @@ func TestResolvePagesToProcess(t *testing.T) {
 		pageCount int
 		want      []int
 	}{
+		{"invalid document count", nil, utility.MaxPDFPages + 1, nil},
 		{"nil ranges -> all pages", nil, 10, allPages(10)},
 		{"empty ranges -> all pages", [][]int{}, 10, allPages(10)},
 		{"single range", [][]int{{1, 3}}, 10, []int{0, 1, 2}},
@@ -59,9 +61,9 @@ func TestResolvePagesToProcess(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := resolvePagesToProcess(c.ranges, c.pageCount)
+			got := utility.PDFPageIndexes(c.ranges, c.pageCount)
 			if !slices.Equal(got, c.want) {
-				t.Errorf("resolvePagesToProcess(%v, %d) = %v, want %v", c.ranges, c.pageCount, got, c.want)
+				t.Errorf("utility.PDFPageIndexes(%v, %d) = %v, want %v", c.ranges, c.pageCount, got, c.want)
 			}
 		})
 	}
@@ -95,13 +97,21 @@ func pageHeightKeys(m map[int]float64) map[int]struct{} {
 // ranges are not processed.
 func TestParseRaw_PageRanges_Applied(t *testing.T) {
 	eng := makePageTaggedEngine(10)
-	p := NewParser(pdf.ParserConfig{Pages: [][]int{{1, 3}, {8, 10}}})
+	var completed []int
+	p := NewParser(pdf.ParserConfig{
+		Pages:        [][]int{{1, 3}, {8, 10}},
+		OnPageParsed: func(index int) { completed = append(completed, index) },
+	})
 
 	result, err := p.ParseRawViaPageClient(t.Context(), eng, &MockDocAnalyzer{Healthy: true})
 	if err != nil {
 		t.Fatalf("ParseRaw: %v", err)
 	}
 
+	slices.Sort(completed)
+	if !slices.Equal(completed, []int{0, 1, 2, 7, 8, 9}) {
+		t.Errorf("completed source indexes = %v", completed)
+	}
 	wantPages := map[int]struct{}{0: {}, 1: {}, 2: {}, 7: {}, 8: {}, 9: {}}
 	if got := pageHeightKeys(result.PageHeight); !reflect.DeepEqual(got, wantPages) {
 		t.Errorf("PageHeight keys = %v, want %v", got, wantPages)

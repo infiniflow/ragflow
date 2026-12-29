@@ -16,17 +16,29 @@
 
 package parser
 
-import "context"
+import (
+	"context"
+
+	"ragflow/internal/utility"
+)
 
 // PDFPageCount returns the number of pages in a PDF document, or 0 when the
 // bytes cannot be read as a PDF. It prefers PDFium when the build has cgo and
 // falls back to the pure-Go reader otherwise.
 func PDFPageCount(ctx context.Context, data []byte) int {
-	if len(data) == 0 {
+	if len(data) == 0 || ctx.Err() != nil {
 		return 0
 	}
-	if pages := pdfiumPageCount(ctx, data); pages > 0 {
+	pages := pdfiumPageCount(ctx, data)
+	if ctx.Err() != nil || pages > utility.MaxPDFPages {
+		return 0
+	}
+	if pages > 0 {
 		return pages
 	}
-	return doclingReaderPageCount(data)
+	pages = doclingReaderPageCount(data)
+	if ctx.Err() != nil {
+		return 0
+	}
+	return pages
 }

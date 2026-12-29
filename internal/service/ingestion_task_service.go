@@ -33,6 +33,7 @@ import (
 	ingestionpipeline "ragflow/internal/ingestion/pipeline"
 	"ragflow/internal/observability"
 	"ragflow/internal/permission"
+	"ragflow/internal/service/billing"
 	"ragflow/internal/service/chunkversion"
 
 	"go.uber.org/zap"
@@ -554,6 +555,8 @@ func (s *IngestionTaskService) transitionToWithRun(ctx context.Context, db *gorm
 		return nil, errors.New("cannot transition a nil ingestion task")
 	}
 	var transitioned *entity.IngestionTask
+	var holdIDs []string
+	meter := billing.Get()
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if tx.Dialector.Name() == "sqlite" {
 			// SQLite ignores FOR UPDATE; acquire its writer lock before reading.
@@ -569,8 +572,17 @@ func (s *IngestionTaskService) transitionToWithRun(ctx context.Context, db *gorm
 			return err
 		}
 		transitioned, err = s.transitionLockedTask(ctx, tx, current, fromStatuses, to, pipelineLogID)
+		if err != nil {
+			return err
+		}
+		holdIDs, err = meter.FinishParseRun(ctx, tx, transitioned)
 		return err
 	})
+	if err == nil && len(holdIDs) > 0 {
+		settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer cancel()
+		meter.SettleParseHolds(settleCtx, holdIDs)
+	}
 	return transitioned, err
 }
 

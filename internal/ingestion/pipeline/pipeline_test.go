@@ -64,7 +64,7 @@ func (*mediaCacheContextStage) Invoke(ctx context.Context, _ *gorm.DB, _ map[str
 	if got := globals.TaskID(ctx); got != cache.scope {
 		return nil, fmt.Errorf("pipeline task id = %q, want media cache scope %q", got, cache.scope)
 	}
-	return map[string]any{"media_cache_scope": cache.scope}, nil
+	return map[string]any{"media_cache_scope": cache.scope, "run_id": globals.RunID(ctx)}, nil
 }
 
 func (m *mockCanvasStage) Invoke(_ context.Context, _ *gorm.DB, inputs map[string]any) (map[string]any, error) {
@@ -251,7 +251,7 @@ func TestPipelineRunAttachesInjectedMediaCacheWithTaskScope(t *testing.T) {
 			"path": ["begin", "stage"],
 			"graph": {"nodes": []}
 		}
-	}`), taskID, WithDocumentID("doc-media-cache"))
+	}`), taskID, WithDocumentID("doc-media-cache"), WithRunID("log-1"))
 	if err != nil {
 		t.Fatalf("NewPipelineFromDSL: %v", err)
 	}
@@ -264,6 +264,9 @@ func TestPipelineRunAttachesInjectedMediaCacheWithTaskScope(t *testing.T) {
 	stage, ok := out["stage"].(map[string]any)
 	if !ok {
 		t.Fatalf("stage output = %T, want map[string]any", out["stage"])
+	}
+	if got := stage["run_id"]; got != "log-1" {
+		t.Fatalf("pipeline run identity = %v", got)
 	}
 	if got := stage["media_cache_scope"]; got != taskID {
 		t.Fatalf("media cache scope = %v, want %q", got, taskID)

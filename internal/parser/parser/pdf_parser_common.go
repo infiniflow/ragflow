@@ -181,6 +181,8 @@ type PDFParser struct {
 	// backend invokes it; remote engines poll opaque HTTP jobs and never call
 	// it, so the fraction simply stays where it was.
 	OnPageDone func(done, total int)
+	// OnPageParsed identifies completed pages even when workers finish out of order.
+	OnPageParsed func(index int)
 	// OnModelCall reports the start and end of an individual DeepDOC model call.
 	// It is runtime-only and is wired by the ingestion parser component.
 	OnModelCall                       func(ctx context.Context, operation string) func()
@@ -531,6 +533,7 @@ func (p *PDFParser) parseWithResult(ctx context.Context, filename string, data [
 	cfg.RemoveTOC = p.RemoveTOC
 	cfg.RemoveHeaderFooter = p.RemoveHeaderFooter
 	cfg.OnPageDone = p.OnPageDone
+	cfg.OnPageParsed = p.OnPageParsed
 	cfg.OnModelCall = p.OnModelCall
 	deepdocParser := deepdocpdf.NewParser(cfg)
 	pp, perr := p.deepdocPageParser(deepdocParser)

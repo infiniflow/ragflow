@@ -14,22 +14,15 @@
 //  limitations under the License.
 //
 
-//go:build cgo
+//go:build !ee
 
-package splitter
+package migration
 
 import (
 	"context"
-
-	"ragflow/internal/deepdoc/parser/pdf/pdfium"
+	"gorm.io/gorm"
 )
 
-// pdfiumPageCount returns the number of pages PDFium reads from the PDF, or 0
-// when PDFium cannot open it or ctx is cancelled.
-func pdfiumPageCount(ctx context.Context, pdfData []byte) int {
-	_, count, err := pdfium.PageSizes(ctx, pdfData, nil)
-	if err != nil {
-		return 0
-	}
-	return count
+func init() {
+	register("Persist pending parse settlements", func(context.Context, *gorm.DB) error { return nil })
 }

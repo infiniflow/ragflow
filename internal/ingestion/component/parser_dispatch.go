@@ -120,10 +120,10 @@ func dispatchParse(ctx context.Context, p parser.ParseResultProducer, fileType u
 }
 
 // dispatchParseWithPageObserver is dispatchParse plus an observer for the
-// number of pages whose DeepDOC parse completed. The observer runs alongside
+// indexes of pages whose DeepDOC parse completed. The observer runs alongside
 // any in-flight progress reporting and is used to meter interrupted parses by
 // the pages that actually finished.
-func dispatchParseWithPageObserver(ctx context.Context, p parser.ParseResultProducer, fileType utility.FileType, filename string, data []byte, setups map[string]schema.ParserSetup, window progress.Window, observePages func(done int)) parser.ParseResult {
+func dispatchParseWithPageObserver(ctx context.Context, p parser.ParseResultProducer, fileType utility.FileType, filename string, data []byte, setups map[string]schema.ParserSetup, window progress.Window, reservation *parseReservation) parser.ParseResult {
 	if fileType == utility.FileTypeOTHER {
 		// Unknown / unset family. The component treats the bytes
 		// as text pages; splitIntoPages handles it. We return no
@@ -135,19 +135,15 @@ func dispatchParseWithPageObserver(ctx context.Context, p parser.ParseResultProd
 
 	configureParserFromSetups(p, fileType, setups)
 	finishPageProgress := attachPDFPageProgress(ctx, p, window)
-	if observePages != nil {
-		if pdfParser, ok := p.(*parser.PDFParser); ok {
-			previous := pdfParser.OnPageDone
-			pdfParser.OnPageDone = func(done, total int) {
-				if done > 0 {
-					observePages(done)
-				}
-				if previous != nil {
-					previous(done, total)
-				}
+	if pdfParser, ok := p.(*parser.PDFParser); ok && reservation != nil {
+		previous := pdfParser.OnPageParsed
+		pdfParser.OnPageParsed = func(index int) {
+			reservation.completed = append(reservation.completed, index)
+			if previous != nil {
+				previous(index)
 			}
-			defer func() { pdfParser.OnPageDone = previous }()
 		}
+		defer func() { pdfParser.OnPageParsed = previous }()
 	}
 	var finishParserIO func()
 	if method := strings.ToLower(strings.TrimSpace(parseMethod)); method != "" && method != "deepdoc" && method != "plain_text" && !parser.HasParseMethod(fileType, method) {

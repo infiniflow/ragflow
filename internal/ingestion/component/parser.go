@@ -80,7 +80,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -488,10 +487,9 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 	if err != nil {
 		return nil, err
 	}
-	docID, _ := inputs["doc_id"].(string)
+	docID := globals.GlobalOrInput(ctx, inputs, "doc_id", "")
 	filename := parserInputName(inputs, docID)
 	setups := c.setups
-	var parsedPages atomic.Int64
 
 	// Inject run-level metadata from Globals into inputs so media
 	// dispatch branches (audio/image/video) can resolve tenant_id.
@@ -529,6 +527,24 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 		common.Warn(warning)
 		reportParserWarnings(ctx, []string{warning})
 	}
+	var dispatched parser.ParseResult
+	var reservation *parseReservation
+	parseSucceeded := false
+	if selectionErr == nil {
+		reservation, err = c.beginParseBilling(ctx, inputs, binary, fileTypeExt, docID)
+		if err != nil {
+			return nil, err
+		}
+		if reservation != nil {
+			defer func() {
+				// Keep the original failure or user-stop cause as well as a settlement failure.
+				if err := reservation.finish(ctx, parseSucceeded, isParseCanceled(ctx, retErr)); err != nil {
+					out = nil
+					retErr = errors.Join(retErr, err)
+				}
+			}()
+		}
+	}
 	cacheStore := c.parserCacheStore()
 	cacheKey := ""
 	if cacheStore != nil && ctx.Err() == nil && (selectionErr == nil || fileTypeExt == utility.FileTypeOTHER) {
@@ -537,7 +553,8 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 			if raw, hit := chunkcache.Get(ctx, cacheStore, cacheKey); hit {
 				bucket, _ := getString(inputs, "bucket")
 				path, _ := getString(inputs, "path")
-				if cachedOut, warnings, ok := decodeParserCachePayload(ctx, cacheStore, []byte(raw), filename, lang, docID, bucket, path); ok {
+				if cachedOut, warnings, ok := decodeParserCachePayload(ctx, cacheStore, []byte(raw), filename, lang, docID, bucket, path); ok && reservation.acceptCache(cachedOut, warnings) {
+					parseSucceeded = true
 					reportParserWarnings(ctx, warnings)
 					globals.PublishGlobals(ctx, cachedOut)
 					return cachedOut, nil
@@ -583,56 +600,16 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 			return nil, visionErr
 		}
 	}
-	parseSucceeded := false
-	var parseBilling *billing.Service
-	var parseHoldID string
 	if !handledVision && !handledMedia && !handledImage && !handledAudio {
 		if selectionErr != nil && fileTypeExt != utility.FileTypeOTHER {
 			return nil, fmt.Errorf("parser: resolve %q: %w", fileTypeExt, selectionErr)
-		}
-		var holdErr error
-		parseBilling, parseHoldID, holdErr = c.beginParseBilling(ctx, inputs, binary, fileTypeExt, docID)
-		if holdErr != nil {
-			return nil, holdErr
-		}
-		if parseHoldID != "" {
-			defer func() {
-				finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-				defer cancel()
-				if parseSucceeded && retErr == nil {
-					if _, finalizeErr := parseBilling.FinalizeParseHold(finalizeCtx, parseHoldID, true); finalizeErr != nil {
-						out = nil
-						retErr = finalizeErr
-					}
-					return
-				}
-				if isParseCanceled(ctx, retErr) {
-					pageCount := parsedPages.Load()
-					if metaCount := parserPageCount(dispatched.File); metaCount > pageCount {
-						pageCount = metaCount
-					}
-					if pageCount > 0 {
-						if _, finalizeErr := parseBilling.FinalizeParseHoldPages(finalizeCtx, parseHoldID, pageCount); finalizeErr != nil {
-							common.WarnCtx(ctx, "parser: settle canceled parse hold failed",
-								zap.String("hold_id", parseHoldID), zap.Int64("pages", pageCount), zap.Error(finalizeErr))
-						}
-						return
-					}
-				}
-				if _, finalizeErr := parseBilling.FinalizeParseHold(finalizeCtx, parseHoldID, false); finalizeErr != nil {
-					common.WarnCtx(ctx, "parser: release parse points hold failed",
-						zap.String("hold_id", parseHoldID), zap.Error(finalizeErr))
-				}
-			}()
 		}
 		langHint, _ := getString(inputs, "lang")
 		configureParserLanguage(fileParser, langHint)
 		tenantIDForResolver, _ := getString(inputs, "tenant_id")
 		instanceIDForResolver := deepdocInstanceRefFromSetup(setups["pdf"])
 		attachDeepDocResolverHook(ctx, fileParser, db, tenantIDForResolver, instanceIDForResolver)
-		dispatched = dispatchParseWithPageObserver(ctx, fileParser, fileTypeExt, filename, binary, setups, pageWin, func(done int) {
-			parsedPages.Store(int64(done))
-		})
+		dispatched = dispatchParseWithPageObserver(ctx, fileParser, fileTypeExt, filename, binary, setups, pageWin, reservation)
 		if dispatched.Err == nil && ctx.Err() == nil {
 			pageWin.Report(ctx, 1.0)
 		}
@@ -694,7 +671,7 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 	// callbacks) is owned by the canvas framework (realComponentBody),
 	// not by this component, so we return the work result directly.
 	parseSucceeded = true
-	if cacheStore != nil && cacheKey != "" {
+	if cacheStore != nil && cacheKey != "" && (reservation == nil || len(reservation.completed) == len(reservation.selected)) {
 		cacheCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
 		if payload, err := encodeParserCachePayload(cacheCtx, cacheStore, cacheKey, fileTypeExt, out, dispatched.Warnings); err == nil {
@@ -834,44 +811,80 @@ func isParseCanceled(ctx context.Context, err error) bool {
 	return errors.Is(context.Cause(ctx), common.ErrTaskCanceledByUser)
 }
 
-// beginParseBilling reserves DeepDOC PDF parse points before the parser starts
-// doing work. A shortage fails the run immediately instead of after parsing.
-func (c *ParserComponent) beginParseBilling(ctx context.Context, inputs map[string]any, binary []byte, fileTypeExt utility.FileType, docID string) (*billing.Service, string, error) {
+// Source indexes are zero-based. The page workers serialize completion reports
+// and drain them before dispatch returns, even during cancellation.
+type parseReservation struct {
+	service   *billing.Service
+	id        string
+	selected  []int
+	completed []int
+}
+
+func (r *parseReservation) acceptCache(out map[string]any, warnings []string) bool {
+	if r == nil {
+		return true
+	}
+	file, _ := out["file"].(map[string]any)
+	// A cached page count includes degraded pages and cannot identify them.
+	if len(warnings) != 0 || parserPageCount(file) != int64(len(r.selected)) {
+		return false
+	}
+	r.completed = r.selected
+	return true
+}
+
+func (r *parseReservation) finish(ctx context.Context, success, userStop bool) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	completed := r.completed
+	if !success && !userStop {
+		completed = nil
+	}
+	ok, err := r.service.FinalizeParseHoldPages(ctx, r.id, int64(len(completed)), completed...)
+	if err != nil {
+		return fmt.Errorf("settle parse hold %s: %w", r.id, err)
+	}
+	if !ok {
+		return fmt.Errorf("parse hold %s was not settled", r.id)
+	}
+	return nil
+}
+
+func (c *ParserComponent) beginParseBilling(ctx context.Context, inputs map[string]any, binary []byte, fileTypeExt utility.FileType, docID string) (*parseReservation, error) {
 	if fileTypeExt != utility.FileTypePDF || docID == "" {
-		return nil, "", nil
+		return nil, nil
 	}
 	service := billing.Get()
-	if service == nil || !service.Enabled() {
-		return nil, "", nil
+	if !service.Enabled() {
+		return nil, nil
 	}
+	setup := c.setups["pdf"]
+	method := configuredParserMethod(c.setups, fileTypeExt)
 	tenantID, _ := getString(inputs, "tenant_id")
-	if tenantID == "" {
-		return nil, "", nil
+	key := parseRunKey(ctx)
+	if !strings.EqualFold(method, "deepdoc") || tenantID == "" || key == "" {
+		return nil, nil
 	}
-	pdfSetup, ok := c.setups["pdf"]
-	if !ok {
-		return nil, "", nil
-	}
-	method, _ := pdfSetup["parse_method"].(string)
-	if !strings.Contains(strings.ToUpper(method), "DEEPDOC") {
-		return nil, "", nil
-	}
-	runKey := parseRunKey(ctx)
-	if runKey == "" {
-		return nil, "", nil
-	}
-	pageCount := int64(parser.PDFPageCount(ctx, binary))
-	if pageCount <= 0 {
-		return nil, "", nil
-	}
-	holdID, err := service.BeginParseHold(ctx, tenantID, docID, runKey, pageCount, true)
+	ranges, err := utility.NormalizePDFPages(setup["pages"])
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	if holdID == "" {
-		return nil, "", nil
+	total := parser.PDFPageCount(ctx, binary)
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	return service, holdID, nil
+	if total == 0 {
+		return nil, errors.New("cannot determine PDF page count for billing")
+	}
+	selected := utility.PDFPageIndexes(ranges, total)
+	if len(selected) == 0 {
+		return nil, nil
+	}
+	id, err := service.BeginParseHold(ctx, tenantID, docID, key, int64(len(selected)), true, selected...)
+	if err != nil || id == "" {
+		return nil, err
+	}
+	return &parseReservation{service: service, id: id, selected: selected}, nil
 }
 
 // parserPageCount extracts page_count from parser metadata.
