@@ -170,7 +170,7 @@ func (c *CLI) DeepDocLoadModel(commandCount int, cmd *Command) (ResponseIf, erro
 		return nil, fmt.Errorf("failed to load model: %w", err)
 	}
 
-	return HandleCommonDataResponse(resp, fmt.Sprintf("load model"))
+	return HandleSimpleResponse(resp, "SUCCESS")
 }
 
 func (c *CLI) DeepDocUnloadModel(commandCount int, cmd *Command) (ResponseIf, error) {
