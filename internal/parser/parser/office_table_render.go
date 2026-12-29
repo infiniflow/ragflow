@@ -1011,7 +1011,7 @@ func scanStyledHeaderRow(f *excelize.File, sheet string, records [][]string, ran
 			continue
 		}
 		if rowIsNarrow(rowEffectiveWidth(records[k], k, ranges), medWidth) {
-			if narrowCandidate == 0 && (styled*2 > nonEmpty || contrast >= 2) {
+			if narrowCandidate == 0 && (k == 0 || styled*2 > nonEmpty || contrast >= 2) {
 				narrowCandidate = k + 1
 			}
 			continue

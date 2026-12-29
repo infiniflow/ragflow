@@ -1998,6 +1998,27 @@ func TestDetectHeaderRow_NarrowRowStyledTieDoesNotOverrideRow1(t *testing.T) {
 	}
 }
 
+// TestDetectHeaderRow_Row1StyledTieKeptOverLaterNarrowRowAcrossBlank ensures a
+// narrow row-1 header with a 50% styled tie is retained as fallback so a bold
+// narrow row below a blank row cannot replace it.
+func TestDetectHeaderRow_Row1StyledTieKeptOverLaterNarrowRowAcrossBlank(t *testing.T) {
+	res := parseBuiltXLSX(t, "row1-tie-blank.xlsx", func(f *excelize.File) {
+		bold := mustNewStyle(t, f, &excelize.Style{Font: &excelize.Font{Bold: true}})
+		mustSetCell(t, f, "Sheet1", "A1", "Name")
+		mustSetCell(t, f, "Sheet1", "B1", "Owner")
+		mustSetCellStyle(t, f, "Sheet1", "A1", "A1", bold)
+		// Row 2 intentionally blank.
+		mustSetCell(t, f, "Sheet1", "A3", "Alice")
+		mustSetCell(t, f, "Sheet1", "B3", "Bob")
+		mustSetCellStyle(t, f, "Sheet1", "A3", "B3", bold)
+		writeUniformRows(t, f, 4, 12, []string{"v1", "v2", "v3", "v4", "v5", "v6"})
+	})
+
+	if got := spreadsheetHeaderText(res); got != "Name; Owner" {
+		t.Fatalf("header text = %q, want row-1 fallback %q", got, "Name; Owner")
+	}
+}
+
 // TestDetectHeaderRow_TitledSparseHeaderNotReplacedByData ensures a titled
 // sheet with a single unstyled sparse header row (partially blank labels) is
 // not replaced by the first unstyled text data row underneath.
