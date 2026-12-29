@@ -598,7 +598,7 @@ func (s *ChatSessionService) DeleteSessionMessage(ctx context.Context, chatID, s
 		return nil, common.CodeServerError, err
 	}
 	if err = s.chatSessionDAO.UpdateByID(ctx, dao.DB, session.ID, map[string]interface{}{
-		"history_update": dao.ConversationHistoryUpdate{DeleteMessageID: msgID},
+		"history_update": ConversationHistoryUpdate{DeleteMessageID: msgID},
 	}); err != nil {
 		if isChatSessionNotFound(err) {
 			return nil, common.CodeDataError, errors.New("message not found")
@@ -691,7 +691,7 @@ func (s *ChatSessionService) UpdateMessageFeedback(ctx context.Context, chatID, 
 	} else if messageIndex != -1 && messages[messageIndex]["feedback"] != nil {
 		feedbackUpdate["feedback"] = messages[messageIndex]["feedback"]
 	}
-	if err = s.chatSessionDAO.UpdateByID(ctx, dao.DB, session.ID, map[string]interface{}{"history_update": dao.ConversationHistoryUpdate{FeedbackMessageID: msgID, Feedback: feedbackUpdate}}); err != nil {
+	if err = s.chatSessionDAO.UpdateByID(ctx, dao.DB, session.ID, map[string]interface{}{"history_update": ConversationHistoryUpdate{FeedbackMessageID: msgID, Feedback: feedbackUpdate}}); err != nil {
 		return nil, common.CodeServerError, err
 	}
 	session.Message = messageRaw
@@ -1337,7 +1337,7 @@ func (s *ChatSessionService) ChatCompletions(
 		}
 		prefix := session.Message
 		var replay map[string][]string
-		update := dao.ConversationHistoryUpdate{Message: question, Turn: turn, History: &prefix, Replay: &replay}
+		update := ConversationHistoryUpdate{Message: question, Turn: turn, History: &prefix, Replay: &replay}
 		var fileErr error
 		if options.Version == 1 {
 			fileErr = checkChatUploads(ctx, userID, question["files"])
