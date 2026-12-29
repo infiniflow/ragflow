@@ -64,7 +64,9 @@ class DataSet(Base):
         if res.get("code") != 0:
             raise Exception(res["message"])
 
-        data = res.get("data") or {}
+        data = res.get("data")
+        if data is None:
+            return self
         # BuiltIn datasets omit pipeline_id from the response; clear the previous
         # mode before merging so a Pipeline -> BuiltIn update cannot leave stale state.
         self.pipeline_id = data.get("pipeline_id") or None
@@ -140,12 +142,20 @@ class DataSet(Base):
 
     def _iter_document_rows(self, *, page_size: int, **filters: Any) -> Iterator[Document]:
         page = 1
+        known_total: int | None = None
         while True:
             data = self._document_page(page=page, page_size=page_size, **filters)
-            for row in data["docs"]:
+            docs = data["docs"]
+            for row in docs:
                 yield Document(self.rag, row)
+            raw_total = data.get("total")
+            if isinstance(raw_total, int) and not isinstance(raw_total, bool):
+                known_total = raw_total
             # Creation time filters apply after pagination. Even an empty page may have a successor.
-            if page * page_size >= data["total"]:
+            if known_total is not None:
+                if page * page_size >= known_total:
+                    return
+            elif len(docs) < page_size:
                 return
             page += 1
 
@@ -158,7 +168,7 @@ class DataSet(Base):
         if res.get("code") != 0:
             raise Exception(res["message"])
         data = res.get("data") or {}
-        return {**data, "docs": data.get("docs") or [], "total": data.get("total") or 0}
+        return {**data, "docs": data.get("docs") or [], "total": data.get("total")}
 
     def delete_documents(self, ids: list[str] | None = None, delete_all: bool = False):
         res = self.rm(f"/datasets/{self.id}/documents", {"ids": ids, "delete_all": delete_all})

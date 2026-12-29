@@ -409,7 +409,8 @@ class RAGFlow:
         result_list = []
         for item in data.get("memory_list") or []:
             result_list.append(Memory(self, item))
-        return {"code": res.get("code", 0), "message": res.get("message"), "memory_list": result_list, "total_count": data.get("total_count", 0)}
+        total_count = data.get("total_count")
+        return {"code": res.get("code", 0), "message": res.get("message"), "memory_list": result_list, "total_count": 0 if total_count is None else total_count}
 
     def delete_memory(self, memory_id: str):
         res = self.delete(f"/memories/{memory_id}", {})
