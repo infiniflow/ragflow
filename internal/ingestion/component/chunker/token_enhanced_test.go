@@ -611,20 +611,20 @@ func TestTokenChunkerSplitTableRoutesDOCXRowIndexFigures(t *testing.T) {
 	// 1 = header, 2 = r1 (data 0), 3 = r2 (data 1), 4 = r3 (data 2), 5 = r4 (data 3).
 	cases := []struct {
 		name       string
-		rowIndex   string
+		rowIndex   int
 		wantMarker string
 	}{
-		{name: "header row lands on first part", rowIndex: "1", wantMarker: "<td>r1</td>"},
-		{name: "first data row", rowIndex: "2", wantMarker: "<td>r1</td>"},
-		{name: "middle data row", rowIndex: "4", wantMarker: "<td>r3</td>"},
-		{name: "last data row", rowIndex: "5", wantMarker: "<td>r4</td>"},
+		{name: "header row lands on first part", rowIndex: 1, wantMarker: "<td>r1</td>"},
+		{name: "first data row", rowIndex: 2, wantMarker: "<td>r1</td>"},
+		{name: "middle data row", rowIndex: 4, wantMarker: "<td>r3</td>"},
+		{name: "last data row", rowIndex: 5, wantMarker: "<td>r4</td>"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			figSrc := schema.ChunkDoc{
 				DocType: "image",
 				Image:   "img-bytes",
-				Extra:   map[string]json.RawMessage{"row_index": json.RawMessage(tc.rowIndex)},
+				Fields:  map[string]any{"row_index": tc.rowIndex},
 			}
 			unit := schema.ChunkDoc{
 				DocType:   "table",
@@ -648,7 +648,7 @@ func TestTokenChunkerSplitTableRoutesDOCXRowIndexFigures(t *testing.T) {
 				t.Fatal("figure dropped during table split")
 			}
 			if !strings.Contains(parts[figPart].Text, tc.wantMarker) {
-				t.Fatalf("row_index=%s figure routed to part %d (%q), want part carrying %s", tc.rowIndex, figPart, parts[figPart].Text, tc.wantMarker)
+				t.Fatalf("row_index=%d figure routed to part %d (%q), want part carrying %s", tc.rowIndex, figPart, parts[figPart].Text, tc.wantMarker)
 			}
 		})
 	}

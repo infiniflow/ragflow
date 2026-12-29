@@ -40,6 +40,7 @@ import (
 )
 
 type Engine struct {
+	esoscommon.ChunkResults
 	client    *opensearch.Client
 	apiClient *opensearchapi.Client
 	config    *config.OpenSearchConfig
