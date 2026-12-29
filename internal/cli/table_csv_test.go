@@ -184,7 +184,7 @@ func TestPrintTableSimpleByFormat_CSVQuoting(t *testing.T) {
 	want := "id,note,title\r\n" +
 		"1,\"hello, world\",ok\r\n" +
 		"2,\"say \"\"hi\"\"\",ok\r\n" +
-		"3,\"line1\r\nline2\",ok\r\n"
+		"3,\"line1\nline2\",ok\r\n"
 	if out != want {
 		t.Errorf("CSV = %q, want %q", out, want)
 	}
@@ -273,5 +273,18 @@ func TestPrintTableSimpleByFormat_CSVLosslessFormulaLikeValues(t *testing.T) {
 	}
 	if records[1][0] != "=1+1" || records[1][1] != "+ok" || records[1][2] != "-1.5" || records[1][3] != "@mention" {
 		t.Errorf("round-trip cells = %v", records[1])
+	}
+}
+
+func TestPrintTableSimpleByFormat_CSVPreservesLineBreaksInCells(t *testing.T) {
+	data := []map[string]interface{}{
+		{"cr": "a\rb", "crlf": "a\r\nb", "lf": "a\nb"},
+	}
+	out := captureStdout(t, func() {
+		PrintTableSimpleByFormat(data, OutputFormatCSV)
+	})
+	want := "cr,crlf,lf\r\n\"a\rb\",\"a\r\nb\",\"a\nb\"\r\n"
+	if out != want {
+		t.Errorf("CSV = %q, want %q", out, want)
 	}
 }

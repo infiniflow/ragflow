@@ -20,7 +20,6 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 )
@@ -196,22 +195,31 @@ func sortedTableColumns(data []map[string]interface{}) []string {
 	return columns
 }
 
+// printCSV ends records with CRLF itself: csv.Writer.UseCRLF also rewrites
+// line breaks inside cells.
 func printCSV(data []map[string]interface{}, columns []string) {
-	w := csv.NewWriter(os.Stdout)
-	w.UseCRLF = true
+	var out, record strings.Builder
+	w := csv.NewWriter(&record)
+	writeRecord := func(fields []string) {
+		record.Reset()
+		_ = w.Write(fields)
+		w.Flush()
+		out.WriteString(strings.TrimSuffix(record.String(), "\n"))
+		out.WriteString("\r\n")
+	}
 	header := make([]string, len(columns))
 	for i, col := range columns {
 		header[i] = strings.ToLower(col)
 	}
-	_ = w.Write(header)
+	writeRecord(header)
 	for _, item := range data {
 		row := make([]string, len(columns))
 		for i, col := range columns {
 			row[i] = formatValue(item[col])
 		}
-		_ = w.Write(row)
+		writeRecord(row)
 	}
-	w.Flush()
+	fmt.Print(out.String())
 }
 
 // formatValue formats a value for display
