@@ -243,7 +243,7 @@ func (a *NativeAnalyzer) TSR(ctx context.Context, img image.Image) ([]deepdoctyp
 	if err != nil {
 		return nil, err
 	}
-	return tsrCellsFn(res), nil
+	return tsrCells(res), nil
 }
 
 // OCRDetect detects text regions (quad boxes) in a cropped image.
