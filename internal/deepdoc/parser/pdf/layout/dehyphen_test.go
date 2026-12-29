@@ -111,6 +111,25 @@ func TestDehyphenateNoMergeSideBySideLines(t *testing.T) {
 	}
 }
 
+func TestDehyphenateKeepsFigureAndTableBoxes(t *testing.T) {
+	for _, tc := range []struct {
+		prev, curr string
+		want       int
+	}{
+		{pdf.LayoutTypeText, pdf.LayoutTypeFigure, 2},
+		{pdf.LayoutTypeText, pdf.LayoutTypeTable, 2},
+		{pdf.LayoutTypeFigure, pdf.LayoutTypeText, 2},
+		{pdf.LayoutTypeTable, pdf.LayoutTypeTable, 1},
+		{pdf.LayoutTypeText, "", 1}, // a line the layout model left unlabelled
+	} {
+		prev, curr := mkHyphenBox("we com-", 100, 1, 1), mkHyphenBox("pare speed", 112, 1, 1)
+		prev.LayoutType, curr.LayoutType = tc.prev, tc.curr
+		if out := Dehyphenate([]pdf.TextBox{prev, curr}); len(out) != tc.want {
+			t.Errorf("%q then %q: got %d boxes, want %d", tc.prev, tc.curr, len(out), tc.want)
+		}
+	}
+}
+
 func TestDehyphenateNoMergeDifferentPage(t *testing.T) {
 	in := []pdf.TextBox{
 		mkHyphenBox("pre\ufffd", 100, 1, 1),

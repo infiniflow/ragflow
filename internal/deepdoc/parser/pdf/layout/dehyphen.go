@@ -86,6 +86,10 @@ func canDehyphenate(prev, curr pdf.TextBox) bool {
 	if prev.ColID != curr.ColID {
 		return false
 	}
+	// The joined box keeps prev's layout, so text must not absorb a figure or table.
+	if prev.LayoutType != curr.LayoutType && (isNonTextLayout(prev.LayoutType) || isNonTextLayout(curr.LayoutType)) {
+		return false
+	}
 	if !endsWithBrokenHyphen(prev.Text) {
 		return false
 	}
