@@ -886,6 +886,61 @@ func TestCodeExec_LegacyDSLWrapperPreservesExecutionError(t *testing.T) {
 	}
 }
 
+func TestCodeExec_LegacyDSLWrapperPreservesConfiguredLangAgainstNaturalLanguageInput(t *testing.T) {
+	prev := agenttool.GetSandboxClient()
+	recorder := &codeExecSandboxRecorder{
+		resp: &agenttool.SandboxResponse{
+			ExitCode: 0,
+			StructuredResult: map[string]any{
+				"present": true,
+				"value":   "ok",
+			},
+		},
+	}
+	agenttool.SetSandboxClient(recorder)
+	t.Cleanup(func() { agenttool.SetSandboxClient(prev) })
+
+	c, err := New(componentNameCodeExec, map[string]any{
+		"lang":   "python",
+		"script": "def main():\n    return 'ok'\n",
+	})
+	if err != nil {
+		t.Fatalf("New(CodeExec): %v", err)
+	}
+
+	// Ingestion pipelines forward the dataset's natural language as inputs["lang"]
+	// (e.g. "English", "Chinese"). That tokenization hint must not clobber the
+	// CodeExec node's configured runtime language.
+	out, err := c.Invoke(t.Context(), nil, map[string]any{
+		"doc_id": "doc-1",
+		"lang":   "English",
+	})
+	if err != nil {
+		t.Fatalf("CodeExec.Invoke with upstream natural-language lang: %v", err)
+	}
+	if recorder.req.Lang != "python" {
+		t.Fatalf("sandbox lang = %q, want python", recorder.req.Lang)
+	}
+	if got := out["result"]; got != "ok" {
+		t.Fatalf("CodeExec result = %v, want ok", got)
+	}
+
+	// A valid runtime language in inputs still overrides the DSL default.
+	if _, err := c.Invoke(t.Context(), nil, map[string]any{"lang": "javascript"}); err != nil {
+		t.Fatalf("CodeExec.Invoke with valid runtime lang override: %v", err)
+	}
+	if recorder.req.Lang != "nodejs" {
+		t.Fatalf("sandbox lang after runtime override = %q, want nodejs", recorder.req.Lang)
+	}
+
+	// Single-component debug requests explicitly submit params.lang.value and must
+	// still fail fast when the caller specifies an unsupported runtime language.
+	debugCtx := runtime.WithComponentDebug(t.Context())
+	if _, err := c.Invoke(debugCtx, nil, map[string]any{"lang": "English"}); err == nil || !strings.Contains(err.Error(), "invalid language") {
+		t.Fatalf("CodeExec.Invoke in component debug = %v, want invalid language error", err)
+	}
+}
+
 // countingInvoker records every call and returns an error every
 // time. Used by TestLLM_RetryStackingSemantics to assert the total
 // number of invocations the LLM component makes.

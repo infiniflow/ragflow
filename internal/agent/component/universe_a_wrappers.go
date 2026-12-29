@@ -573,11 +573,23 @@ func (c *codeExecComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[
 	for k, v := range c.params {
 		merged[k] = v
 	}
+	configuredLang := agenttool.NormalizeCodeExecLang(stringParam(c.params["language"]), stringParam(c.params["lang"]))
+	_, hasInputLanguage := inputs["language"]
 	arguments := asAnyMap(c.params["arguments"])
 	for k, v := range inputs {
-		if _, ok := arguments[k]; !ok {
-			merged[k] = v
+		if _, ok := arguments[k]; ok {
+			continue
 		}
+		if (k == "lang" || k == "language") && configuredLang != "" && !runtime.IsComponentDebug(ctx) {
+			s, ok := v.(string)
+			if !ok || agenttool.NormalizeCodeExecLang(s, "") == "" {
+				continue
+			}
+		}
+		if k == "lang" && !hasInputLanguage {
+			delete(merged, "language")
+		}
+		merged[k] = v
 	}
 	if rawArgs, ok := merged["arguments"].(map[string]any); ok {
 		state, _ := runtime.GetStateFromContext(ctx)
