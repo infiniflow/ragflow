@@ -267,6 +267,84 @@ func TestIMAPSyncInitialBatchAndResume(t *testing.T) {
 	}
 }
 
+func TestIMAPSyncResumeAtMailboxBoundary(t *testing.T) {
+	start := mustTime(t, "2026-01-02T12:00:00Z")
+	end := mustTime(t, "2026-01-03T00:00:00Z")
+	client := &fakeIMAPClient{
+		mailboxes: []string{"INBOX", "Archive"},
+		searchByMailbox: map[string][]uint32{
+			"INBOX":   {1},
+			"Archive": {2},
+		},
+		rawBySeq: map[uint32][]byte{
+			1: rawIMAPEmail("msg1", "Inbox mail", "Mon, 2 Jan 2026 12:30:00 +0000", "inbox body"),
+			2: rawIMAPEmail("msg2", "Archive mail", "Mon, 2 Jan 2026 22:00:00 +0000", "archive body"),
+		},
+	}
+	connector := newTestIMAPConnector(client, 1)
+	connector.mailboxes = []string{"INBOX", "Archive"}
+
+	session, err := connector.OpenSync(context.Background(), SyncRequest{
+		WindowStart: &start,
+		WindowEnd:   end,
+	})
+	if err != nil {
+		t.Fatalf("OpenSync failed: %v", err)
+	}
+	batch1, err := session.NextBatch(context.Background())
+	if err != nil {
+		t.Fatalf("first NextBatch failed: %v", err)
+	}
+	if len(batch1.Documents) != 1 || batch1.Documents[0].SourceID != "<msg1@example.com>" {
+		t.Fatalf("batch1 documents = %v", batch1.Documents)
+	}
+
+	var cursor imapCursor
+	if err := json.Unmarshal([]byte(batch1.Checkpoint.Cursor), &cursor); err != nil {
+		t.Fatalf("unmarshal cursor: %v", err)
+	}
+	if cursor.CurrentMailbox != nil {
+		t.Fatalf("cursor.CurrentMailbox = %+v, want nil when current mailbox has no remaining emails", cursor.CurrentMailbox)
+	}
+	if !cursor.HasMore || len(cursor.TodoMailboxes) != 1 || cursor.TodoMailboxes[0] != "Archive" {
+		t.Fatalf("cursor = %+v, want TodoMailboxes=[Archive] HasMore=true", cursor)
+	}
+
+	resumedClient := &fakeIMAPClient{
+		mailboxes:       []string{"INBOX", "Archive"},
+		searchByMailbox: client.searchByMailbox,
+		rawBySeq:        client.rawBySeq,
+	}
+	resumedConnector := newTestIMAPConnector(resumedClient, 1)
+	resumedConnector.mailboxes = []string{"INBOX", "Archive"}
+	session2, err := resumedConnector.OpenSync(context.Background(), SyncRequest{
+		WindowStart: &start,
+		WindowEnd:   end,
+		Resume:      batch1.Checkpoint,
+	})
+	if err != nil {
+		t.Fatalf("OpenSync on mailbox-boundary resume failed: %v", err)
+	}
+	batch2, err := session2.NextBatch(context.Background())
+	if err != nil {
+		t.Fatalf("resumed NextBatch failed: %v", err)
+	}
+	if len(batch2.Documents) != 1 || batch2.Documents[0].SourceID != "<msg2@example.com>" {
+		t.Fatalf("resumed documents = %v", batch2.Documents)
+	}
+	if len(resumedClient.fetched) != 1 || resumedClient.fetched[0] != 2 {
+		t.Fatalf("resumed fetch = %v, want [2]", resumedClient.fetched)
+	}
+
+	var finalCursor imapCursor
+	if err := json.Unmarshal([]byte(batch2.Checkpoint.Cursor), &finalCursor); err != nil {
+		t.Fatalf("unmarshal final cursor: %v", err)
+	}
+	if finalCursor.HasMore || finalCursor.CurrentMailbox != nil {
+		t.Fatalf("final cursor = %+v, want HasMore=false CurrentMailbox=nil", finalCursor)
+	}
+}
+
 func TestIMAPSyncResumeSelectsMailboxBeforeFetch(t *testing.T) {
 	start := mustTime(t, "2026-01-02T12:00:00Z")
 	end := mustTime(t, "2026-01-03T00:00:00Z")
