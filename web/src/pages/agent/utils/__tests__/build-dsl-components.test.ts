@@ -57,17 +57,22 @@ it('keeps ordered flow edges separate from agent tools, sub-agents and exception
         sourceHandle: NodeHandleId.AgentException,
       },
       { id: 'next', source: agent.id, target: 'Agent:next' },
+      { id: 'reply-again', source: agent.id, target: message.id },
       { id: 'other', source: message.id, target: 'Tool:other' },
     ],
     {},
   );
 
   expect(components[agent.id].upstream).toEqual(['Begin:start']);
-  expect(components[agent.id].downstream).toEqual([message.id, 'Agent:next']);
+  expect(components[agent.id].downstream).toEqual([
+    message.id,
+    'Agent:next',
+    message.id,
+  ]);
   expect(components[agent.id].obj.params.exception_goto).toEqual([
     'Message:error',
   ]);
-  expect(components[message.id].upstream).toEqual([agent.id]);
+  expect(components[message.id].upstream).toEqual([agent.id, agent.id]);
   expect(components[message.id].downstream).toEqual(['Tool:other']);
 });
 
