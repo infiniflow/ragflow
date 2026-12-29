@@ -85,7 +85,6 @@ import (
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
-	enginetypes "ragflow/internal/engine/types"
 	"ragflow/internal/ingestion/chunkcache"
 	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/progress"
@@ -672,7 +671,6 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, targetID
 	embedCounter.Finish()
 
 	titleWeight := c.param.FilenameEmbdWeight
-	input := enginetypes.ChunkEmbeddingInput{Title: name, Fields: c.param.Fields, TitleWeight: titleWeight}
 	for i, re := range resolved {
 		if re == nil {
 			continue
@@ -688,7 +686,6 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, targetID
 			merged = re.content
 		}
 		chunks[i].SetField(common.VectorColumnName(len(merged)), merged)
-		chunks[i].Extra = enginetypes.MergeChunkEmbeddingInput(chunks[i].Extra, input)
 		// Backfill the per-chunk cache only for freshly embedded content; cache
 		// hits are left untouched. The key intentionally omits title weighting:
 		// the content vector is title-weight independent, so identical chunk
