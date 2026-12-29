@@ -19,7 +19,6 @@ package dao
 import (
 	"context"
 	"encoding/json"
-	"errors"
 
 	"gorm.io/gorm"
 
@@ -50,134 +49,6 @@ func historyModel(table string) interface{} {
 	}
 }
 
-// ConversationHistoryUpdate changes only the addressed turn, never synchronizing
-// historical payloads. QuestionID places an answer in its question's reserved slot.
-type ConversationHistoryUpdate struct {
-	Turn     *entity.ChatTurn
-	TurnView string
-	// History receives the committed prefix inside the creation transaction.
-	History           *json.RawMessage
-	Replay            *map[string][]string
-	CheckConfig       func(*gorm.DB, *entity.Chat) error
-	Message           map[string]interface{}
-	QuestionID        string
-	DeleteMessageID   string
-	FeedbackMessageID string
-	Feedback          map[string]interface{}
-}
-
-func updateConversationHistory(ctx context.Context, db *gorm.DB, messageTable, conversationID string, update ConversationHistoryUpdate) error {
-	if update.Turn != nil {
-		if messageTable != conversationMessageTable || update.Turn.SessionID != conversationID {
-			return errors.New("turn does not belong to the session")
-		}
-		if update.QuestionID != "" {
-			return finishChatTurn(ctx, db, update)
-		}
-		if err := claimChatTurn(ctx, db, update); err != nil {
-			return err
-		}
-	}
-	if update.DeleteMessageID != "" {
-		var question entity.ConversationMessage
-		query := db.WithContext(ctx).Table(messageTable).Where("conversation_id = ? AND message_id = ?", conversationID, update.DeleteMessageID)
-		if err := query.Session(&gorm.Session{}).Select("position").Where("role = ?", "user").Order("position").Take(&question).Error; err != nil {
-			return err
-		}
-		positions := []int{question.Position}
-		var answer entity.ConversationMessage
-		err := query.Session(&gorm.Session{}).Select("position").Where("role = ? AND position = ?", "assistant", question.Position+1).Take(&answer).Error
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
-		}
-		if err == nil {
-			positions = append(positions, answer.Position)
-		}
-		if messageTable == conversationMessageTable && db.Migrator().HasTable(&entity.ChatTurn{}) {
-			if err := deleteChatTurn(db, conversationID, question.Position); err != nil {
-				return err
-			}
-		}
-		return query.Where("position IN ?", positions).Delete(map[string]interface{}{}).Error
-	}
-	if update.FeedbackMessageID != "" {
-		query := db.WithContext(ctx).Table(messageTable).Where("conversation_id = ? AND message_id = ? AND role = ?", conversationID, update.FeedbackMessageID, "assistant")
-		var message entity.ConversationMessage
-		if err := query.Session(&gorm.Session{}).Select("position", "metadata").Order("position").Take(&message).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil
-			}
-			return err
-		}
-		metadata := make(map[string]json.RawMessage)
-		if message.Metadata != "" {
-			if err := json.Unmarshal([]byte(message.Metadata), &metadata); err != nil {
-				return err
-			}
-		}
-		if metadata == nil {
-			metadata = make(map[string]json.RawMessage)
-		}
-		delete(metadata, "thumbup")
-		if feedback, ok := update.Feedback["feedback"]; ok {
-			delete(metadata, "feedback")
-			if _, isString := feedback.(string); feedback != nil && !isString {
-				raw, err := json.Marshal(feedback)
-				if err != nil {
-					return err
-				}
-				metadata["feedback"] = raw
-				update.Feedback["feedback"] = nil
-			}
-		}
-		raw, err := json.Marshal(metadata)
-		if err != nil {
-			return err
-		}
-		update.Feedback["metadata"] = string(raw)
-		return query.Where("position = ?", message.Position).Updates(update.Feedback).Error
-	}
-	if update.Message == nil {
-		return nil
-	}
-	var fields entity.ConversationMessageFields
-	if update.Message != nil {
-		raw, err := json.Marshal(update.Message)
-		if err != nil {
-			return err
-		}
-		fields, err = entity.FlattenConversationMessage(raw)
-		if err != nil {
-			return err
-		}
-	}
-	position := 0
-	if update.Turn != nil {
-		position = update.Turn.Position
-	} else if update.QuestionID != "" {
-		var question entity.ConversationMessage
-		if err := db.WithContext(ctx).Table(messageTable).Select("position").Where("conversation_id = ? AND message_id = ? AND role = ?", conversationID, update.QuestionID, "user").Order("position DESC").Take(&question).Error; err != nil {
-			return err
-		}
-		position = question.Position + 1
-	} else {
-		var lastMessage int
-		if err := db.WithContext(ctx).Table(messageTable).Select("COALESCE(MAX(position), -2)").Where("conversation_id = ?", conversationID).Scan(&lastMessage).Error; err != nil {
-			return err
-		}
-		position = lastMessage + 2
-	}
-	if update.Message != nil {
-		values := messageValues(fields)
-		values["conversation_id"], values["position"] = conversationID, position
-		// A reserved answer slot cannot overwrite a later question.
-		if err := db.WithContext(ctx).Model(historyModel(messageTable)).Create(values).Error; err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func messageValues(fields entity.ConversationMessageFields) map[string]interface{} {
 	var reference interface{}
 	if len(fields.Reference) > 0 {
@@ -190,24 +61,11 @@ func messageValues(fields entity.ConversationMessageFields) map[string]interface
 	}
 }
 
-// InsertConversationMessages inserts prepared rows using a typed model on all drivers.
-func InsertConversationMessages(ctx context.Context, db *gorm.DB, table string, rows []entity.ConversationMessage) error {
-	if len(rows) == 0 {
-		return nil
-	}
-	values := make([]map[string]interface{}, 0, len(rows))
-	for _, row := range rows {
-		value := messageValues(row.ConversationMessageFields)
-		value["conversation_id"], value["position"] = row.ConversationID, row.Position
-		values = append(values, value)
-	}
-	return db.WithContext(ctx).Model(historyModel(table)).CreateInBatches(values, 100).Error
-}
-
-// loadHistory excludes answer details unless the caller needs them for display.
-func loadHistory(ctx context.Context, db *gorm.DB, table string, conversationIDs []string, options entity.ConversationHistoryOptions) (map[string]json.RawMessage, error) {
+// ReadConversationHistory fetches ordered typed rows using the requested SQL projection.
+func ReadConversationHistory(ctx context.Context, db *gorm.DB, table string, conversationIDs []string, options entity.ConversationHistoryOptions) ([]entity.ConversationMessage, error) {
+	result := []entity.ConversationMessage{}
 	if len(conversationIDs) == 0 {
-		return map[string]json.RawMessage{}, nil
+		return result, nil
 	}
 	query := db.WithContext(ctx).Session(&gorm.Session{QueryFields: true}).Table(table).Where("conversation_id IN ?", conversationIDs).Order("conversation_id, position")
 	omitted := []string{"turn_view"}
@@ -226,7 +84,70 @@ func loadHistory(ctx context.Context, db *gorm.DB, table string, conversationIDs
 	if err := query.Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	return entity.AssembleConversationHistory(conversationIDs, rows, options)
+	return rows, nil
+}
+
+// InsertConversationMessages inserts prepared rows using a typed model on all drivers.
+func InsertConversationMessages(ctx context.Context, db *gorm.DB, table string, rows []entity.ConversationMessage) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	values := make([]map[string]interface{}, 0, len(rows))
+	for _, row := range rows {
+		value := messageValues(row.ConversationMessageFields)
+		value["conversation_id"], value["position"] = row.ConversationID, row.Position
+		if row.TurnView != nil {
+			value["turn_view"] = *row.TurnView
+		}
+		values = append(values, value)
+	}
+	return db.WithContext(ctx).Model(historyModel(table)).CreateInBatches(values, 100).Error
+}
+
+// FindConversationMessage locates one message by its identity and role.
+func FindConversationMessage(ctx context.Context, db *gorm.DB, table, conversationID, messageID, role string, descending bool) (*entity.ConversationMessage, error) {
+	query := db.WithContext(ctx).Table(table).Select("position", "metadata").Where("conversation_id = ? AND message_id = ? AND role = ?", conversationID, messageID, role)
+	if descending {
+		query = query.Order("position DESC")
+	} else {
+		query = query.Order("position")
+	}
+	var row entity.ConversationMessage
+	err := query.Take(&row).Error
+	return &row, err
+}
+
+// ConversationMessageAt reads one reserved position with its identity predicate.
+func ConversationMessageAt(ctx context.Context, db *gorm.DB, table, conversationID, messageID, role string, position int) (*entity.ConversationMessage, error) {
+	var row entity.ConversationMessage
+	err := db.WithContext(ctx).Table(table).Select("position", "metadata").Where("conversation_id = ? AND message_id = ? AND role = ? AND position = ?", conversationID, messageID, role, position).Take(&row).Error
+	return &row, err
+}
+
+// NextConversationMessagePosition reads the next question slot.
+func NextConversationMessagePosition(ctx context.Context, db *gorm.DB, table, conversationID string) (int, error) {
+	var position int
+	err := db.WithContext(ctx).Table(table).Select("COALESCE(MAX(position), -2) + 2").Where("conversation_id = ?", conversationID).Scan(&position).Error
+	return position, err
+}
+
+// UpdateConversationMessage writes only the addressed message position.
+func UpdateConversationMessage(ctx context.Context, db *gorm.DB, table, conversationID, messageID, role string, position int, updates map[string]interface{}) error {
+	return db.WithContext(ctx).Table(table).Where("conversation_id = ? AND message_id = ? AND role = ? AND position = ?", conversationID, messageID, role, position).Updates(updates).Error
+}
+
+// DeleteConversationMessages deletes only the addressed exchange positions.
+func DeleteConversationMessages(ctx context.Context, db *gorm.DB, table, conversationID, messageID string, positions []int) error {
+	return db.WithContext(ctx).Table(table).Where("conversation_id = ? AND message_id = ? AND position IN ?", conversationID, messageID, positions).Delete(map[string]interface{}{}).Error
+}
+
+// loadHistory excludes answer details unless the caller needs them for display.
+func loadHistory(ctx context.Context, db *gorm.DB, table string, ids []string, options entity.ConversationHistoryOptions) (map[string]json.RawMessage, error) {
+	rows, err := ReadConversationHistory(ctx, db, table, ids, options)
+	if err != nil {
+		return nil, err
+	}
+	return entity.AssembleConversationHistory(ids, rows, options)
 }
 
 func hydrateChatSessions(ctx context.Context, db *gorm.DB, sessions []*entity.ChatSession, options entity.ConversationHistoryOptions) error {

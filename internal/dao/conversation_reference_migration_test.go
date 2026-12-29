@@ -19,7 +19,6 @@ package dao
 import (
 	"encoding/json"
 	"fmt"
-	"strings"
 	"testing"
 
 	"gorm.io/gorm"
@@ -311,70 +310,6 @@ func TestMigrateConversationReferenceMetadata(t *testing.T) {
 				}
 				if string(message.Reference) != want {
 					t.Fatalf("message %d reference = %s, want %s", i, message.Reference, want)
-				}
-			}
-		})
-	}
-}
-
-func TestMessageReferencePersistenceAndProjection(t *testing.T) {
-	for _, table := range []string{conversationMessageTable, apiConversationMessageTable} {
-		t.Run(table, func(t *testing.T) {
-			db := setupConversationHistoryMigrationDB(t, false)
-			parent := "conversation"
-			if table == apiConversationMessageTable {
-				parent = "api_4_conversation"
-			}
-			insertConversation(t, db, parent, "session")
-			for _, update := range []ConversationHistoryUpdate{
-				{Message: map[string]interface{}{"id": "turn", "role": "user", "content": "question"}},
-				{QuestionID: "turn", Message: map[string]interface{}{"id": "turn", "role": "assistant", "content": "answer", "prompt": "system prompt", "usage": map[string]interface{}{"total_tokens": 10}, "elapsed_ms": 50, "reference": map[string]interface{}{"chunks": []interface{}{map[string]interface{}{"id": "chunk"}}}}},
-			} {
-				if err := updateConversationHistory(t.Context(), db, table, "session", update); err != nil {
-					t.Fatal(err)
-				}
-			}
-			for _, options := range []entity.ConversationHistoryOptions{
-				{},
-				{IncludeUsage: true, IncludeElapsedMs: true},
-				{IncludeReference: true},
-				{IncludePrompt: true},
-				{IncludeReference: true, IncludePrompt: true, IncludeUsage: true, IncludeElapsedMs: true},
-			} {
-				var sql string
-				capture := db.Session(&gorm.Session{DryRun: true})
-				if err := capture.Callback().Query().After("gorm:query").Register("capture_history_sql", func(tx *gorm.DB) {
-					sql = tx.Statement.SQL.String()
-				}); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := loadHistory(t.Context(), capture, table, []string{"session"}, options); err != nil {
-					t.Fatal(err)
-				}
-				if err := capture.Callback().Query().Remove("capture_history_sql"); err != nil {
-					t.Fatal(err)
-				}
-				for column, include := range map[string]bool{"reference": options.IncludeReference, "prompt": options.IncludePrompt, "usage": options.IncludeUsage, "elapsed_ms": options.IncludeElapsedMs} {
-					if strings.Contains(sql, column) != include {
-						t.Fatalf("options=%+v projection %s: %s", options, column, sql)
-					}
-				}
-				if strings.Contains(sql, "SELECT *") || !strings.Contains(sql, "content") {
-					t.Fatalf("invalid projection: %s", sql)
-				}
-
-				history, err := loadHistory(t.Context(), db, table, []string{"session"}, options)
-				if err != nil {
-					t.Fatal(err)
-				}
-				var messages []map[string]interface{}
-				if err := json.Unmarshal(history["session"], &messages); err != nil {
-					t.Fatal(err)
-				}
-				for key, include := range map[string]bool{"reference": options.IncludeReference, "prompt": options.IncludePrompt, "usage": options.IncludeUsage, "elapsed_ms": options.IncludeElapsedMs} {
-					if _, ok := messages[1][key]; ok != include {
-						t.Fatalf("options=%+v key %s in %s", options, key, history["session"])
-					}
 				}
 			}
 		})

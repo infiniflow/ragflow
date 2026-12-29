@@ -92,6 +92,7 @@ import { KeywordNode } from './node/keyword-node';
 import { ListOperationsNode } from './node/list-operations-node';
 import { LoopNode, LoopStartNode } from './node/loop-node';
 import { MessageNode } from './node/message-node';
+import { MemoryMessageNode } from './node/memory-message-node';
 import NoteNode from './node/note-node';
 import ParserNode from './node/parser-node';
 import { PlaceholderNode } from './node/placeholder-node';
@@ -113,6 +114,7 @@ export const nodeTypes: NodeTypes = {
   scoredSwitchNode: ScoredSwitchNode,
   retrievalNode: RetrievalNode,
   messageNode: MessageNode,
+  memoryMessageNode: MemoryMessageNode,
   keywordNode: KeywordNode,
   // emailNode: EmailNode,
   iterationNode: IterationNode,
