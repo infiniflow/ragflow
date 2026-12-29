@@ -180,6 +180,71 @@ func TestWaferListModelsReadsEachModelsLimits(t *testing.T) {
 	}
 }
 
+// A live entry that omits a limit keeps the one the bundled catalog sets, so a
+// refreshed listing never drops a limit the catalog knows. A limit the API
+// reports still wins, and an id outside the catalog stays without one.
+func TestWaferListModelsFallsBackToTheCatalogLimits(t *testing.T) {
+	withSSRFBypass(t)
+	dir, restore := setupProviderTestDir(t, "wafer.json")
+	defer restore()
+	if err := InitProviderManager(dir); err != nil {
+		t.Fatalf("InitProviderManager: %v", err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": []map[string]any{
+				{"id": "GLM-5.3-Flash"},
+				{"id": "Qwen3.8-27B", "wafer": map[string]any{"context_length": 131072}},
+				{"id": "DeepSeek-V4-Pro", "wafer": map[string]any{"context_length": 1048576, "max_output_tokens": nil}},
+				{"id": "No-Card"},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	list, err := newWaferForTest(srv.URL).ListModels(t.Context(), &APIConfig{ApiKey: &testAPIKey})
+	if err != nil {
+		t.Fatalf("ListModels: %v", err)
+	}
+	if joinModelNames(list, ",") != "GLM-5.3-Flash,Qwen3.8-27B,DeepSeek-V4-Pro,No-Card" {
+		t.Fatalf("models=%v", list)
+	}
+	limit := func(v *int) int {
+		if v == nil {
+			return 0
+		}
+		return *v
+	}
+	want := [][2]int{{1048576, 196608}, {131072, 120000}, {1048576, 0}, {0, 0}}
+	for i, model := range list {
+		if got := [2]int{limit(model.ContextLength), limit(model.MaxOutput)}; got != want[i] {
+			t.Errorf("%s limits=%v, want %v", model.Name, got, want[i])
+		}
+	}
+}
+
+// A 200 response with no model list is not a working endpoint: the listing
+// fails the way the shared OpenAI-compatible driver fails it, and so does the
+// connection check. An empty list is a valid answer.
+func TestWaferListModelsRejectsAResponseWithoutAList(t *testing.T) {
+	withSSRFBypass(t)
+	for _, body := range []string{`{}`, `null`, `{"data":null}`} {
+		model := newWaferForTest(newStaticBodyServer(t, body).URL)
+		if _, err := model.ListModels(t.Context(), &APIConfig{ApiKey: &testAPIKey}); err == nil || !strings.Contains(err.Error(), "invalid models list format") {
+			t.Errorf("ListModels on %s: err=%v, want an invalid models list format error", body, err)
+		}
+		if err := model.CheckConnection(t.Context(), &APIConfig{ApiKey: &testAPIKey}); err == nil {
+			t.Errorf("CheckConnection on %s accepted a response with no model list", body)
+		}
+	}
+
+	list, err := newWaferForTest(newStaticBodyServer(t, `{"data":[]}`).URL).ListModels(t.Context(), &APIConfig{ApiKey: &testAPIKey})
+	if err != nil || len(list) != 0 {
+		t.Errorf("ListModels on an empty list: models=%v err=%v, want no models and no error", list, err)
+	}
+}
+
 func TestWaferRefusesAPrivateBaseURL(t *testing.T) {
 	t.Setenv(common.EnvAllowAnyHost, "")
 	reached := false
