@@ -140,6 +140,37 @@ function unlimitedOCRNodeID(
   return matches.length === 1 ? matches[0].model_id : reference;
 }
 
+function resolveLayoutSelection(
+  value: unknown,
+  models: IAddedModel[],
+  layout?: { reference: unknown; resourceTenantId?: string },
+) {
+  const reference =
+    typeof layout?.reference === 'string' ? layout.reference.trim() : '';
+  const method = typeof value === 'string' ? value : '';
+  const selection = method.trim() || reference;
+  const provider =
+    models.find((model) => model.model_id === selection)?.provider_name ??
+    parseModelValue(selection)?.model_provider ??
+    selection;
+  const engine = pdfEngineForProvider(provider);
+  const isUnlimitedOCR = engine === UnlimitedOCREngine;
+  return {
+    method: method.toLowerCase(),
+    isMinerU: !!value && engine === 'mineru',
+    isUnlimitedOCR,
+    unlimitedOCRNode:
+      layout && isUnlimitedOCR
+        ? unlimitedOCRNodeID(
+            selection,
+            reference,
+            models,
+            layout.resourceTenantId,
+          )
+        : undefined,
+  };
+}
+
 export function LayoutRecognizeFormField({
   name = 'parser_config.layout_recognize',
   horizontal = true,
@@ -234,25 +265,15 @@ export function LayoutRecognizeFormField({
       control={form.control}
       name={name}
       render={({ field }) => {
-        const layoutReference =
-          layoutRecognizerField && typeof watchedLayoutRecognizer === 'string'
-            ? watchedLayoutRecognizer.trim()
-            : '';
-        const selection =
-          typeof field.value === 'string' && field.value.trim()
-            ? field.value.trim()
-            : layoutReference;
-        const provider =
-          allAddedModels.find((model) => model.model_id === selection)
-            ?.provider_name ??
-          parseModelValue(selection)?.model_provider ??
-          selection;
-        const currentEngine = pdfEngineForProvider(provider);
-        const isMinerU = !!field.value && currentEngine === 'mineru';
-        const isUnlimitedOCR = currentEngine === UnlimitedOCREngine;
+        const { method, isMinerU, isUnlimitedOCR, unlimitedOCRNode } =
+          resolveLayoutSelection(
+            field.value,
+            allAddedModels,
+            layoutRecognizerField
+              ? { reference: watchedLayoutRecognizer, resourceTenantId }
+              : undefined,
+          );
         const namePrefix = name.split('.').slice(0, -1).join('.');
-        const method =
-          typeof field.value === 'string' ? field.value.toLowerCase() : '';
         const isDeepDocMethod =
           method === ParseDocumentType.DeepDOC.toLowerCase();
         const hasBuiltInNode = allAddedModels.some(
@@ -368,15 +389,6 @@ export function LayoutRecognizeFormField({
             shouldValidate: true,
           });
         };
-        const selectedValue =
-          layoutRecognizerField && isUnlimitedOCR
-            ? unlimitedOCRNodeID(
-                selection,
-                layoutReference,
-                allAddedModels,
-                resourceTenantId,
-              )
-            : normalizedValue;
         return (
           <>
             <FormItem className={'items-center space-y-0 '}>
@@ -401,7 +413,7 @@ export function LayoutRecognizeFormField({
                   <FormControl>
                     <TreeSelect
                       {...field}
-                      value={selectedValue}
+                      value={unlimitedOCRNode ?? normalizedValue}
                       onChange={handleChange}
                       data={treeData}
                       testId={testId}

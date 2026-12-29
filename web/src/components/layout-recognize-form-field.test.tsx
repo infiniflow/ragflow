@@ -109,7 +109,7 @@ function Fixture({
   layoutRecognizerField,
   layoutRecognizer = '',
 }: {
-  method: string;
+  method?: string;
   showOptions?: boolean;
   defaultSelector?: boolean;
   explicit?: boolean;
@@ -357,6 +357,18 @@ describe('Unlimited-OCR-2 PDF instance selection', () => {
       });
     },
   );
+
+  it('restores a layout-only selection without writing a parse method', () => {
+    render(
+      <Fixture
+        layoutRecognizerField={layoutRecognizerField}
+        layoutRecognizer={composite}
+      />,
+    );
+    expect(mockTreeProps.current.value).toBe('model-owner-tenant');
+    expect(screen.getByText('Unlimited-OCR-2 Options')).toBeInTheDocument();
+    expect(values().setups[0]).not.toHaveProperty('parse_method');
+  });
 
   it('keeps single-field pickers on the model ID', async () => {
     render(<Fixture method="deepdoc" defaultSelector />);

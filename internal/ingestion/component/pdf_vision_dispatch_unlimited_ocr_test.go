@@ -128,23 +128,28 @@ func TestUnlimitedOCRPDFEndpointPrecedence(t *testing.T) {
 				setup[keyLayoutRecognizer] = tc.ref
 			}
 			_, handled, err := dispatchSinglePDF(t.Context(), db, "sample.pdf", makeTestPDF(1), "tenant-1", setup)
-			if tc.want == "" {
-				if !handled || err == nil || !strings.Contains(err.Error(), "tenant credential requires a server URL") || len(requests) != 0 {
-					t.Fatalf("handled=%v, requests=%d, err=%v", handled, len(requests), err)
-				}
-				return
-			}
-			if !handled || len(requests) != 1 {
-				t.Fatalf("handled=%v, requests=%d, err=%v", handled, len(requests), err)
-			}
-			wantAuth := ""
-			if tc.token != "" {
-				wantAuth = "Bearer " + tc.token
-			}
-			if got := <-requests; got.Path != tc.want+"/file_parse" || got.Authorization != wantAuth {
-				t.Errorf("got %s with %q, want %s/file_parse with %q", got.Path, got.Authorization, tc.want, wantAuth)
-			}
+			assertUnlimitedOCREndpoint(t, requests, handled, err, tc.want, tc.token)
 		})
+	}
+}
+
+func assertUnlimitedOCREndpoint(t *testing.T, requests <-chan pdfParserRequest, handled bool, err error, want, token string) {
+	t.Helper()
+	if want == "" {
+		if !handled || err == nil || !strings.Contains(err.Error(), "tenant credential requires a server URL") || len(requests) != 0 {
+			t.Fatalf("handled=%v, requests=%d, err=%v", handled, len(requests), err)
+		}
+		return
+	}
+	if !handled || len(requests) != 1 {
+		t.Fatalf("handled=%v, requests=%d, err=%v", handled, len(requests), err)
+	}
+	wantAuth := ""
+	if token != "" {
+		wantAuth = "Bearer " + token
+	}
+	if got := <-requests; got.Path != want+"/file_parse" || got.Authorization != wantAuth {
+		t.Errorf("got %s with %q, want %s/file_parse with %q", got.Path, got.Authorization, want, wantAuth)
 	}
 }
 
@@ -160,12 +165,18 @@ func TestUnlimitedOCRPDFRejectsInvalidSelection(t *testing.T) {
 		mutate                 func(*gorm.DB) error
 	}{
 		{"wrong tenant", "tenant-2", "Unlimited-OCR-2", nil},
+		{"different owner", "tenant-1", "Unlimited-OCR-2", func(db *gorm.DB) error {
+			return db.Model(&entity.TenantModelProvider{}).Where("id = ?", "provider").Update("user_id", "other").Error
+		}},
 		{"missing tenant", "", "Unlimited-OCR-2", nil},
 		{"other parser", "tenant-1", "SoMark", nil},
 		{"other OCR", "tenant-1", "MonkeyOCRv2", nil},
 		{"PaddleOCR", "tenant-1", "PaddleOCR.local", nil},
 		{"disabled model", "tenant-1", "Unlimited-OCR-2", func(db *gorm.DB) error {
 			return db.Model(&entity.TenantModel{}).Where("id = ?", "model-b").Update("status", "disabled").Error
+		}},
+		{"invalid model settings", "tenant-1", "Unlimited-OCR-2", func(db *gorm.DB) error {
+			return db.Model(&entity.TenantModel{}).Where("id = ?", "model-b").Update("extra", "[]").Error
 		}},
 		{"wrong type", "tenant-1", "Unlimited-OCR-2", func(db *gorm.DB) error {
 			return db.Model(&entity.TenantModel{}).Where("id = ?", "model-b").Update("model_type", int(entity.ModelTypeImage2Text)).Error
@@ -211,7 +222,12 @@ func TestUnlimitedOCRPDFExplicitSelector(t *testing.T) {
 	}
 	db, _, requests := tenantPDFParserFixture(t, "Unlimited-OCR-2")
 	// A catalog entry alone must not resurrect a deleted tenant model.
-	for _, ref := range []any{"missing", "Unlimited-OCR-2@b@Unlimited-OCR-2", []string{"model-b"}} {
+	for _, ref := range []any{
+		"missing",
+		"Unlimited-OCR-2@b@Unlimited-OCR-2",
+		"Unlimited-OCR-2-model@Unlimited-OCR-2", // No default instance.
+		[]string{"model-b"},
+	} {
 		setup[keyLayoutRecognizer] = ref
 		_, handled, err := dispatchSinglePDF(t.Context(), db, "sample.pdf", []byte("pdf"), "tenant-1", setup)
 		if !handled || err == nil || len(requests) != 0 {

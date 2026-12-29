@@ -26,9 +26,8 @@ import (
 )
 
 func TestMigrateUnlimitedOCRPDFConfigs(t *testing.T) {
-	db := openMigrationTestDB(t)
-	if err := db.AutoMigrate(&entity.DatabaseVersion{}, &entity.Knowledgebase{}, &entity.Document{},
-		&entity.TenantModelProvider{}, &entity.TenantModel{}); err != nil {
+	db := openParserConfigTestDB(t)
+	if err := db.AutoMigrate(&entity.DatabaseVersion{}, &entity.TenantModelProvider{}, &entity.TenantModel{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := recordVersion(db, 30, "Prior database version"); err != nil {
@@ -80,12 +79,7 @@ func TestMigrateUnlimitedOCRPDFConfigs(t *testing.T) {
 		"Parser:conflict":    pdf(composite, modelID),
 		"Parser:image":       map[string]any{"image": map[string]any{"parse_method": modelID}},
 	}
-	if err := db.Create(&entity.Knowledgebase{ID: "kb", TenantID: "tenant", ParserConfig: cfg}).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Create(&entity.Document{ID: "doc", KbID: "kb", ParserConfig: cfg}).Error; err != nil {
-		t.Fatal(err)
-	}
+	seedUnlimitedOCRParserConfigs(t, db, cfg)
 	if err := Migrate(t.Context(), db); err != nil {
 		t.Fatal(err)
 	}
@@ -94,19 +88,7 @@ func TestMigrateUnlimitedOCRPDFConfigs(t *testing.T) {
 	cfg["Parser:short"] = pdf("unlimited-ocr-2", short)
 	cfg["Parser:namedAlias"] = pdf("unlimited-ocr-2", composite)
 	for _, table := range []string{"knowledgebase", "document"} {
-		var row parserConfigRow
-		if err := db.Table(table).Take(&row).Error; err != nil {
-			t.Fatal(err)
-		}
-		got, ok := normalizeRawParserConfig(row.ParserConfig)
-		if !ok || len(got) != len(cfg) {
-			t.Fatalf("%s parser config = %#v", table, got)
-		}
-		for node, want := range cfg {
-			if !reflect.DeepEqual(got[node], want) {
-				t.Errorf("%s %s = %#v, want %#v", table, node, got[node], want)
-			}
-		}
+		assertParserConfig(t, db, table, cfg)
 		// A retry after writing the batch but before recording its version
 		// must leave normalized rows untouched.
 		if err := db.Exec("CREATE TRIGGER reject_" + table + "_rewrite BEFORE UPDATE OF parser_config ON " + table +
@@ -123,10 +105,7 @@ func TestMigrateUnlimitedOCRPDFConfigs(t *testing.T) {
 }
 
 func TestUnlimitedOCRMigrationKeepsConcurrentSaves(t *testing.T) {
-	db := openMigrationTestDB(t)
-	if err := db.AutoMigrate(&entity.Knowledgebase{}, &entity.Document{}); err != nil {
-		t.Fatal(err)
-	}
+	db := openParserConfigTestDB(t)
 	config := func(method, layout, language string) entity.JSONMap {
 		return entity.JSONMap{"Parser": map[string]any{
 			"pdf":      map[string]any{"parse_method": method, "layout_recognizer": layout},
@@ -134,12 +113,7 @@ func TestUnlimitedOCRMigrationKeepsConcurrentSaves(t *testing.T) {
 		}}
 	}
 	initial := config("Model@East@Unlimited-OCR-2", "", "en")
-	if err := db.Create(&entity.Knowledgebase{ID: "kb", TenantID: "tenant", ParserConfig: initial}).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Create(&entity.Document{ID: "doc", KbID: "kb", ParserConfig: initial}).Error; err != nil {
-		t.Fatal(err)
-	}
+	seedUnlimitedOCRParserConfigs(t, db, initial)
 
 	// Commit a save on a separate connection between batch discovery and normalization.
 	const selected = "Model@West@Unlimited-OCR-2"
@@ -164,13 +138,33 @@ func TestUnlimitedOCRMigrationKeepsConcurrentSaves(t *testing.T) {
 		if !saved[table] {
 			t.Fatalf("missing concurrent save for %s", table)
 		}
-		var row parserConfigRow
-		if err := db.Table(table).Take(&row).Error; err != nil {
-			t.Fatal(err)
-		}
-		got, ok := normalizeRawParserConfig(row.ParserConfig)
-		if !ok || !reflect.DeepEqual(got, config("unlimited-ocr-2", selected, "zh")) {
-			t.Errorf("%s lost the saved parser config: %#v", table, got)
+		assertParserConfig(t, db, table, config("unlimited-ocr-2", selected, "zh"))
+	}
+}
+
+func seedUnlimitedOCRParserConfigs(t *testing.T, db *gorm.DB, cfg entity.JSONMap) {
+	t.Helper()
+	if err := db.Create(&entity.Knowledgebase{ID: "kb", TenantID: "tenant", ParserConfig: cfg}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&entity.Document{ID: "doc", KbID: "kb", ParserConfig: cfg}).Error; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertParserConfig(t *testing.T, db *gorm.DB, table string, cfg entity.JSONMap) {
+	t.Helper()
+	var row parserConfigRow
+	if err := db.Table(table).Take(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	got, ok := normalizeRawParserConfig(row.ParserConfig)
+	if !ok || len(got) != len(cfg) {
+		t.Fatalf("%s parser config = %#v", table, got)
+	}
+	for node, want := range cfg {
+		if !reflect.DeepEqual(got[node], want) {
+			t.Errorf("%s %s = %#v, want %#v", table, node, got[node], want)
 		}
 	}
 }
