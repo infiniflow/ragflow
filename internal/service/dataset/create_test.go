@@ -238,6 +238,26 @@ func TestCreateDataset_ComponentParamsPopulated(t *testing.T) {
 	}
 }
 
+func TestCreateDatasetRejectsAnUnknownTimePrecision(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertCreateDatasetTenant(t, "tenant-1")
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+
+	parseType := 1
+	_, code, err := testDatasetCreateService(t).CreateDataset(ctx, &service.CreateDatasetRequest{
+		Name:      "ds-precision",
+		ParserID:  sptr("general"),
+		ParseType: &parseType,
+		ParserConfig: map[string]any{"Extractor:AutoExtractDefault": map[string]any{"metadata": map[string]any{
+			"metadata": []any{map[string]any{"key": "published", "type": "time", "time_precision": "week"}},
+		}}},
+	})
+	if code != common.CodeDataError || err == nil {
+		t.Fatalf("code=%v err=%v, want a data error", code, err)
+	}
+}
+
 func seedCreateDatasetDefaultChatModel(t *testing.T, db *gorm.DB, tenantID string) {
 	t.Helper()
 	if err := db.Model(&entity.UserTenant{}).

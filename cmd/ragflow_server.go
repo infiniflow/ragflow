@@ -51,6 +51,7 @@ import (
 	deepdocpkg "ragflow/internal/server/deepdoc"
 	"ragflow/internal/server/desktop"
 	"ragflow/internal/server/local"
+	"ragflow/internal/service"
 	"ragflow/internal/service/billing"
 	"ragflow/internal/service/dataset"
 	"ragflow/internal/service/document"
@@ -520,6 +521,11 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 		// earlier process left is refreshed once here from the row, which is the
 		// only truth both stores share.
 		dataset.SweepDatasetEngineIntentsOnce(ctx)
+		// Which metadata fields meet their contract depends on the values in the
+		// document engine. The datasets whose values have to be read are queued in
+		// the metadata database: all of the existing ones by the migration, and
+		// later the ones whose fields change.
+		defer service.StartMetadataContractChecks(ctx)()
 	}
 
 	if err = server.StartServer(ctx, cancel, serverName, serverType); err != nil {

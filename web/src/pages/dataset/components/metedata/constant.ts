@@ -15,7 +15,7 @@
  */
 
 import { TFunction } from 'i18next';
-import { MetadataValueType } from './interface';
+import { MetadataTimePrecision, MetadataValueType } from './interface';
 
 export enum MetadataType {
   Manage = 1,
@@ -102,6 +102,15 @@ export const metadataValueTypeEnum = Object.keys(VALUE_TYPE_LABELS).reduce(
 export const metadataValueTypeOptions = Object.entries(VALUE_TYPE_LABELS).map(
   ([value, label]) => ({ label, value }),
 );
+
+// A select item cannot have a blank value, so "no precision" has its own name.
+export const NO_TIME_PRECISION = 'none';
+export const TIME_PRECISIONS: MetadataTimePrecision[] = [
+  'year',
+  'month',
+  'day',
+  'datetime',
+];
 
 export const getMetadataValueTypeLabel = (value?: MetadataValueType) =>
   VALUE_TYPE_LABELS[value || DEFAULT_VALUE_TYPE] || VALUE_TYPE_LABELS.string;

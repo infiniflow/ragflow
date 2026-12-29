@@ -28,6 +28,8 @@ import (
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
 	"ragflow/internal/service"
+
+	"gorm.io/gorm"
 )
 
 // UpdateDocumentMetadataConfig updates the metadata config for a document in a dataset.
@@ -53,6 +55,10 @@ func (d *DatasetService) UpdateDocumentMetadataConfig(ctx context.Context, datas
 	metadata, ok := req["metadata"]
 	if !ok {
 		return nil, common.CodeArgumentError, errors.New("metadata is required")
+	}
+
+	if err := validateDeclaredTimePrecisions(map[string]any{"metadata": metadata}); err != nil {
+		return nil, common.CodeDataError, err
 	}
 
 	parserConfig := doc.ParserConfig
@@ -209,7 +215,12 @@ func (d *DatasetService) UpdateMetadataConfig(ctx context.Context, datasetID str
 		return nil, common.CodeDataError, err
 	}
 
-	if err = d.kbDAO.UpdateByID(ctx, dao.DB, kb.ID, map[string]interface{}{"parser_config": parserConfig}); err != nil {
+	if err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := d.kbDAO.UpdateByID(ctx, tx, kb.ID, map[string]interface{}{"parser_config": parserConfig}); err != nil {
+			return err
+		}
+		return recordDeclaredMetadataContracts(ctx, tx, kb.ID, parserConfig)
+	}); err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("update auto-metadata error.(Database error): %w", err)
 	}
 

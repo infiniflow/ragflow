@@ -30,6 +30,15 @@ import (
 	"ragflow/internal/service"
 )
 
+// contractsOf builds contracts that declare a type and nothing else.
+func contractsOf(types map[string]string) map[string]common.MetadataFieldContract {
+	contracts := make(map[string]common.MetadataFieldContract, len(types))
+	for key, fieldType := range types {
+		contracts[key] = common.MetadataFieldContract{Type: fieldType}
+	}
+	return contracts
+}
+
 func TestValidateMetadataUpdatesNormalizesTheValue(t *testing.T) {
 	updates := []MetadataUpdate{
 		{Key: "tags", Value: "solo", ValueType: "list"},
@@ -43,7 +52,7 @@ func TestValidateMetadataUpdatesNormalizesTheValue(t *testing.T) {
 		"published": common.MetadataTypeTime,
 	}
 
-	got, err := validateMetadataUpdates(updates, types)
+	got, err := validateMetadataUpdates(updates, contractsOf(types))
 	if err != nil {
 		t.Fatalf("validateMetadataUpdates: %v", err)
 	}
@@ -93,7 +102,7 @@ func TestValidateMetadataUpdatesRejectsADifferentType(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := validateMetadataUpdates(
 				[]MetadataUpdate{tc.update},
-				map[string]string{"character": tc.fieldType},
+				contractsOf(map[string]string{"character": tc.fieldType}),
 			)
 			if err == nil {
 				t.Fatal("expected the write to be rejected")
@@ -110,7 +119,7 @@ func TestValidateMetadataUpdatesRejectsADifferentType(t *testing.T) {
 func TestValidateMetadataUpdatesRejectsAnUnrepresentableValue(t *testing.T) {
 	_, err := validateMetadataUpdates(
 		[]MetadataUpdate{{Key: "year", Value: "many", ValueType: "number"}},
-		map[string]string{"year": common.MetadataTypeNumber},
+		contractsOf(map[string]string{"year": common.MetadataTypeNumber}),
 	)
 	if err == nil {
 		t.Fatal("expected an error for a text value in a number field")
@@ -125,7 +134,7 @@ func TestValidateMetadataUpdatesInfersTheTypeFromTheValue(t *testing.T) {
 	// sent, so a scalar sent to a list field is refused instead of wrapped.
 	_, err := validateMetadataUpdates(
 		[]MetadataUpdate{{Key: "character", Value: "C"}},
-		map[string]string{"character": common.MetadataTypeList},
+		contractsOf(map[string]string{"character": common.MetadataTypeList}),
 	)
 	if err == nil {
 		t.Fatal("expected a scalar sent to a list field to be refused")
@@ -133,7 +142,7 @@ func TestValidateMetadataUpdatesInfersTheTypeFromTheValue(t *testing.T) {
 
 	got, err := validateMetadataUpdates(
 		[]MetadataUpdate{{Key: "character", Value: []any{"C"}}},
-		map[string]string{"character": common.MetadataTypeList},
+		contractsOf(map[string]string{"character": common.MetadataTypeList}),
 	)
 	if err != nil {
 		t.Fatalf("validateMetadataUpdates: %v", err)
@@ -157,7 +166,7 @@ func TestValidateMetadataUpdatesWithoutTypesIsANoOp(t *testing.T) {
 func TestValidateMetadataListKeepsScalarItems(t *testing.T) {
 	got, err := validateMetadataUpdates(
 		[]MetadataUpdate{{Key: "scores", Value: []any{1.0, "2", ""}, ValueType: "list"}},
-		map[string]string{"scores": common.MetadataTypeList},
+		contractsOf(map[string]string{"scores": common.MetadataTypeList}),
 	)
 	if err != nil {
 		t.Fatalf("validateMetadataUpdates: %v", err)
@@ -207,7 +216,7 @@ func TestValidateMetadataUpdatesNormalizesAnUnnamedScalarType(t *testing.T) {
 	// the value is normalized rather than refused.
 	got, err := validateMetadataUpdates(
 		[]MetadataUpdate{{Key: "year", Value: "2024"}},
-		map[string]string{"year": common.MetadataTypeNumber},
+		contractsOf(map[string]string{"year": common.MetadataTypeNumber}),
 	)
 	if err != nil {
 		t.Fatalf("validateMetadataUpdates: %v", err)
@@ -222,7 +231,7 @@ func TestValidateMetadataUpdatesRefusesANamedTypeChange(t *testing.T) {
 	// field is a type change and stays refused even when the value would parse.
 	_, err := validateMetadataUpdates(
 		[]MetadataUpdate{{Key: "year", Value: "2024", ValueType: common.MetadataTypeString}},
-		map[string]string{"year": common.MetadataTypeNumber},
+		contractsOf(map[string]string{"year": common.MetadataTypeNumber}),
 	)
 	if err == nil {
 		t.Fatal("expected an explicitly named string write to a number field to be refused")
@@ -256,8 +265,8 @@ func TestBlankValue(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := blankValue(tc.value); got != tc.want {
-				t.Fatalf("blankValue(%#v) = %v, want %v", tc.value, got, tc.want)
+			if got := common.IsBlankMetadataValue(tc.value); got != tc.want {
+				t.Fatalf("common.IsBlankMetadataValue(%#v) = %v, want %v", tc.value, got, tc.want)
 			}
 		})
 	}
@@ -340,10 +349,10 @@ func TestClearedFieldIsNotATypeError(t *testing.T) {
 	if len(kept) != 0 || len(deletes) != 2 {
 		t.Fatalf("kept=%#v deletes=%#v, want both cleared", kept, deletes)
 	}
-	if _, err := validateMetadataUpdates(kept, map[string]string{
+	if _, err := validateMetadataUpdates(kept, contractsOf(map[string]string{
 		"year":      common.MetadataTypeNumber,
 		"published": common.MetadataTypeTime,
-	}); err != nil {
+	})); err != nil {
 		t.Fatalf("clearing a declared field must not be a type error: %v", err)
 	}
 }
@@ -395,8 +404,8 @@ func TestUpdateDatasetDocumentDropsAClearedField(t *testing.T) {
 	// Both fields already have a recorded type: clearing them must take the rows
 	// with them, or the next add of the same key would be held to a contract no
 	// document holds any more.
-	if err := svc.registerMetadataFieldTypes(context.Background(), "kb-1", "tenant-1",
-		map[string]string{"author": "string", "year": "number"}); err != nil {
+	if err := svc.registerMetadataFields(context.Background(), "kb-1", "tenant-1",
+		contractsOf(map[string]string{"author": "string", "year": "number"})); err != nil {
 		t.Fatalf("register field types: %v", err)
 	}
 
@@ -438,7 +447,7 @@ func TestCoerceSyncedDocumentMetadataHoldsDeclaredTypes(t *testing.T) {
 	)
 	svc := testDocumentService(t)
 
-	got := svc.coerceSyncedDocumentMetadata(context.Background(), "kb-1", map[string]any{
+	got := svc.ConformProducedMetadata(context.Background(), "kb-1", map[string]any{
 		"tags":       "alpha",
 		"year":       "2024",
 		"score":      "not a number",
@@ -486,12 +495,12 @@ func TestRegisterMetadataFieldTypesRefusesALostFirstWriteRace(t *testing.T) {
 	svc := testDocumentService(t)
 	ctx := documentTestContext(t.Context())
 
-	if err := svc.registerMetadataFieldTypes(ctx, "kb-1", "tenant-1",
-		map[string]string{"character": "number"}); err != nil {
+	if err := svc.registerMetadataFields(ctx, "kb-1", "tenant-1",
+		contractsOf(map[string]string{"character": "number"})); err != nil {
 		t.Fatalf("first register: %v", err)
 	}
-	err := svc.registerMetadataFieldTypes(ctx, "kb-1", "tenant-1",
-		map[string]string{"character": "string"})
+	err := svc.registerMetadataFields(ctx, "kb-1", "tenant-1",
+		contractsOf(map[string]string{"character": "string"}))
 	if !errors.Is(err, ErrMetadataFieldTypeConflict) {
 		t.Fatalf("second register err = %v, want ErrMetadataFieldTypeConflict", err)
 	}
@@ -516,14 +525,14 @@ func TestUndeclaredFieldTypeComesFromStoredValues(t *testing.T) {
 	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
 	ctx := documentTestContext(t.Context())
 
-	types, tenantID, err := svc.resolveMetadataFieldTypes(ctx, "kb-1", []string{"character"})
+	types, tenantID, err := svc.resolveMetadataFieldContracts(ctx, "kb-1", []string{"character"})
 	if err != nil {
-		t.Fatalf("resolveMetadataFieldTypes: %v", err)
+		t.Fatalf("resolveMetadataFieldContracts: %v", err)
 	}
 	if tenantID != "tenant-1" {
 		t.Fatalf("tenantID = %q, want the dataset's tenant", tenantID)
 	}
-	if types["character"] != common.MetadataTypeString {
+	if types["character"].Type != common.MetadataTypeString {
 		t.Fatalf("types = %#v, want character=string inferred from the stored value", types)
 	}
 
@@ -635,9 +644,9 @@ func TestResolveMetadataFieldTypesWithoutDependenciesResolvesNothing(t *testing.
 	// A service without a dataset DAO or a metadata store has no types to
 	// resolve; it must answer an empty set rather than panic.
 	svc := &DocumentService{}
-	types, tenantID, err := svc.resolveMetadataFieldTypes(t.Context(), "kb-1", []string{"author"})
+	types, tenantID, err := svc.resolveMetadataFieldContracts(t.Context(), "kb-1", []string{"author"})
 	if err != nil {
-		t.Fatalf("resolveMetadataFieldTypes: %v", err)
+		t.Fatalf("resolveMetadataFieldContracts: %v", err)
 	}
 	if len(types) != 0 {
 		t.Fatalf("types = %#v, want none without a config or store", types)
@@ -658,11 +667,11 @@ func TestRegisterMetadataFieldTypesRefusesLostRace(t *testing.T) {
 
 	svc := testDocumentService(t)
 	ctx := documentTestContext(t.Context())
-	if err := svc.registerMetadataFieldTypes(ctx, "kb-1", "tenant-1", map[string]string{"author": common.MetadataTypeString}); err != nil {
-		t.Fatalf("registerMetadataFieldTypes (first writer): %v", err)
+	if err := svc.registerMetadataFields(ctx, "kb-1", "tenant-1", contractsOf(map[string]string{"author": common.MetadataTypeString})); err != nil {
+		t.Fatalf("registerMetadataFields (first writer): %v", err)
 	}
 
-	err := svc.registerMetadataFieldTypes(ctx, "kb-1", "tenant-1", map[string]string{"author": common.MetadataTypeNumber})
+	err := svc.registerMetadataFields(ctx, "kb-1", "tenant-1", contractsOf(map[string]string{"author": common.MetadataTypeNumber}))
 	if err == nil {
 		t.Fatal("a second writer must be refused when its type did not win")
 	}
@@ -930,9 +939,9 @@ func TestResolveMetadataFieldTypesDoesNotBackfillFromATruncatedRead(t *testing.T
 	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
 
 	ctx := documentTestContext(t.Context())
-	types, _, err := svc.resolveMetadataFieldTypes(ctx, "kb-1", []string{"legacy"})
+	types, _, err := svc.resolveMetadataFieldContracts(ctx, "kb-1", []string{"legacy"})
 	if err != nil {
-		t.Fatalf("resolveMetadataFieldTypes: %v", err)
+		t.Fatalf("resolveMetadataFieldContracts: %v", err)
 	}
 	if _, ok := types["legacy"]; ok {
 		t.Fatalf("types = %#v, want no type inferred from a truncated read", types)
@@ -1028,7 +1037,7 @@ func TestCoerceSyncedDocumentMetadataDropsObjects(t *testing.T) {
 	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
 	svc := testDocumentService(t)
 
-	got := svc.coerceSyncedDocumentMetadata(context.Background(), "kb-1", map[string]any{
+	got := svc.ConformProducedMetadata(context.Background(), "kb-1", map[string]any{
 		"object": map[string]any{"a": 1},
 		"nested": []any{[]any{"a"}},
 		"kept":   "value",
@@ -1120,27 +1129,27 @@ func TestMetadataUpdateFieldTypesKeepsDateLikeTextAsString(t *testing.T) {
 	// An undeclared key is typed by the shape its first write sends. A text that
 	// merely looks like a timestamp must not record a time contract: the next value
 	// of that key is text, and a recorded type is refused for good.
-	types := metadataUpdateFieldTypes([]MetadataUpdate{{Key: "note", Value: "2024-01-01"}}, nil)
-	if types["note"] != common.MetadataTypeString {
+	types := metadataUpdateContracts([]MetadataUpdate{{Key: "note", Value: "2024-01-01"}}, nil)
+	if types["note"].Type != common.MetadataTypeString {
 		t.Fatalf("inferred type = %q, want %q", types["note"], common.MetadataTypeString)
 	}
 
 	// A declared field keeps its declaration: the dataset types it, not the value.
-	declared := metadataUpdateFieldTypes(
+	declared := metadataUpdateContracts(
 		[]MetadataUpdate{{Key: "published", Value: "2024-01-01"}},
-		map[string]string{"published": common.MetadataTypeTime},
+		contractsOf(map[string]string{"published": common.MetadataTypeTime}),
 	)
-	if declared["published"] != common.MetadataTypeTime {
+	if declared["published"].Type != common.MetadataTypeTime {
 		t.Fatalf("declared type = %q, want %q", declared["published"], common.MetadataTypeTime)
 	}
 
 	// A caller that names a type declares it even when the value looks like
 	// something else.
-	named := metadataUpdateFieldTypes(
+	named := metadataUpdateContracts(
 		[]MetadataUpdate{{Key: "at", Value: "2024-01-01", ValueType: "time"}},
 		nil,
 	)
-	if named["at"] != common.MetadataTypeTime {
+	if named["at"].Type != common.MetadataTypeTime {
 		t.Fatalf("explicit type = %q, want %q", named["at"], common.MetadataTypeTime)
 	}
 }
@@ -1150,7 +1159,7 @@ func TestValidateMetadataUpdatesStatesTheTypeMismatch(t *testing.T) {
 	// and what was refused.
 	_, err := validateMetadataUpdates(
 		[]MetadataUpdate{{Key: "character", Value: "关羽", ValueType: "string"}},
-		map[string]string{"character": common.MetadataTypeList},
+		contractsOf(map[string]string{"character": common.MetadataTypeList}),
 	)
 	if err == nil {
 		t.Fatal("a string value for a list field must be refused")

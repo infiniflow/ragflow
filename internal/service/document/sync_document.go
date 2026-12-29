@@ -539,9 +539,9 @@ func (s *DocumentService) publishSyncDocumentTx(ctx context.Context, tx *gorm.DB
 // storeSyncedDocumentMetadata writes the metadata a connector supplied and
 // records the types it introduced. A source cannot be asked to match the
 // dataset's field types, so a value they cannot hold is dropped rather than
-// failing the sync (see coerceSyncedDocumentMetadata).
+// failing the sync (see ConformProducedMetadata).
 func (s *DocumentService) storeSyncedDocumentMetadata(ctx context.Context, doc *entity.Document, meta map[string]any, tenantID string) error {
-	coerced := s.coerceSyncedDocumentMetadata(ctx, doc.KbID, meta)
+	coerced := s.ConformProducedMetadata(ctx, doc.KbID, meta)
 	if len(coerced) == 0 {
 		return nil
 	}

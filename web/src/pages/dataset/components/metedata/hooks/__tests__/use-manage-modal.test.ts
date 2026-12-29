@@ -22,6 +22,34 @@ jest.mock('@/hooks/logic-hooks/use-row-selection', () => ({}));
 jest.mock('@/hooks/use-document-request', () => ({}));
 jest.mock('@/services/knowledge-service', () => ({}));
 
+describe('metadata time precision settings', () => {
+  it('keeps the precision after saving and reopening', () => {
+    const settings = [
+      { key: 'published', type: 'time', time_precision: 'month' as const },
+    ];
+    const [row] = util.metaDataSettingJSONToMetaDataTableData(settings);
+
+    expect(row.timePrecision).toBe('month');
+    expect(util.tableDataToMetaDataSettingJSON([row])).toEqual([
+      expect.objectContaining(settings[0]),
+    ]);
+  });
+
+  it('drops the precision when the field is no longer a time', () => {
+    const [saved] = util.tableDataToMetaDataSettingJSON([
+      {
+        field: 'published',
+        description: '',
+        values: [],
+        valueType: 'string',
+        timePrecision: 'month',
+      },
+    ]) as Array<Record<string, any>>;
+
+    expect(saved).not.toHaveProperty('time_precision');
+  });
+});
+
 describe('metadata restriction settings', () => {
   it.each(['string', 'list'] as const)(
     'keeps a disabled %s restriction off after saving and reopening',

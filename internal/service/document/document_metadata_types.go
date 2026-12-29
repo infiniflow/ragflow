@@ -17,9 +17,12 @@
 package document
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -31,7 +34,7 @@ import (
 	"go.uber.org/zap"
 )
 
-// resolveMetadataFieldTypes returns the canonical type of the requested fields,
+// resolveMetadataFieldContracts returns the contract of the requested fields,
 // in the order the sources are trusted:
 //
 //  1. the dataset's metadata config, the extraction contract;
@@ -46,39 +49,39 @@ import (
 // The tenant comes back with the types: the knowledgebase row is read to get the
 // declarations, and a caller that registers a type would otherwise read the same
 // row again just for the tenant.
-func (s *DocumentService) resolveMetadataFieldTypes(ctx context.Context, datasetID string, keys []string) (map[string]string, string, error) {
+func (s *DocumentService) resolveMetadataFieldContracts(ctx context.Context, datasetID string, keys []string) (map[string]common.MetadataFieldContract, string, error) {
 	scope := s.metadataFieldScope(ctx, datasetID)
-	types := make(map[string]string, len(keys))
+	contracts := make(map[string]common.MetadataFieldContract, len(keys))
 	pending := make([]string, 0, len(keys))
 	for _, key := range keys {
 		key = strings.TrimSpace(key)
 		if key == "" {
 			continue
 		}
-		if fieldType, ok := scope.declared[key]; ok && fieldType != "" {
-			types[key] = fieldType
+		if contract, ok := scope.declared[key]; ok {
+			contracts[key] = contract
 			continue
 		}
 		pending = append(pending, key)
 	}
 	if len(pending) == 0 {
-		return types, scope.tenantID, nil
+		return contracts, scope.tenantID, nil
 	}
 
-	registered, err := s.registeredMetadataFieldTypes(ctx, datasetID, pending)
+	registered, err := s.registeredMetadataFields(ctx, datasetID, pending)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to read the dataset metadata field types: %w", err)
 	}
 	unregistered := make([]string, 0, len(pending))
 	for _, key := range pending {
-		if fieldType, ok := registered[key]; ok && fieldType != "" {
-			types[key] = fieldType
+		if contract, ok := service.EffectiveMetadataContract(nil, registered[key], key); ok {
+			contracts[key] = contract
 			continue
 		}
 		unregistered = append(unregistered, key)
 	}
 	if len(unregistered) == 0 || s.metadataSvc == nil || !s.metadataSvc.Available() {
-		return types, scope.tenantID, nil
+		return contracts, scope.tenantID, nil
 	}
 
 	searchResult, err := s.metadataSvc.SearchMetadataByKBs(ctx, []string{datasetID}, metadataFieldPresenceLimit)
@@ -95,17 +98,17 @@ func (s *DocumentService) resolveMetadataFieldTypes(ctx context.Context, dataset
 	if len(searchResult.MetadataRecords) >= metadataFieldPresenceLimit {
 		common.Warn("metadata field types: dataset larger than one read, not backfilling",
 			zap.String("datasetID", datasetID), zap.Int("limit", metadataFieldPresenceLimit))
-		return types, scope.tenantID, nil
+		return contracts, scope.tenantID, nil
 	}
 	stored := service.MetadataFieldTypesFromRecords(searchResult.MetadataRecords)
-	backfill := make(map[string]string, len(unregistered))
+	backfill := make(map[string]common.MetadataFieldContract, len(unregistered))
 	for _, key := range unregistered {
 		fieldType, ok := stored[key]
 		if !ok || fieldType.Type == "" {
 			continue
 		}
-		types[key] = fieldType.Type
-		backfill[key] = fieldType.Type
+		contracts[key] = common.MetadataFieldContract{Type: fieldType.Type}
+		backfill[key] = contracts[key]
 	}
 	if len(backfill) > 0 {
 		// Keys written before the registry existed become rows on their first
@@ -113,7 +116,7 @@ func (s *DocumentService) resolveMetadataFieldTypes(ctx context.Context, dataset
 		// the type was just observed - so it is reported and retried next time.
 		// A lost first-write race is different: the row that won is the dataset's
 		// contract, so this write observed a type it is not allowed to use.
-		if err := s.registerMetadataFieldTypes(ctx, datasetID, scope.tenantID, backfill); err != nil {
+		if err := s.registerMetadataFields(ctx, datasetID, scope.tenantID, backfill); err != nil {
 			if errors.Is(err, ErrMetadataFieldTypeConflict) {
 				return nil, "", err
 			}
@@ -121,18 +124,18 @@ func (s *DocumentService) resolveMetadataFieldTypes(ctx context.Context, dataset
 				zap.String("datasetID", datasetID), zap.Error(err))
 		}
 	}
-	return types, scope.tenantID, nil
+	return contracts, scope.tenantID, nil
 }
 
 // metadataFieldScope is what one dataset contributes to a metadata write: its
 // declared fields and the tenant that owns its registry rows.
 type metadataFieldScope struct {
 	tenantID string
-	declared map[string]string
+	declared map[string]common.MetadataFieldContract
 }
 
 func (s *DocumentService) metadataFieldScope(ctx context.Context, kbID string) metadataFieldScope {
-	scope := metadataFieldScope{declared: map[string]string{}}
+	scope := metadataFieldScope{declared: map[string]common.MetadataFieldContract{}}
 	if s.kbDAO == nil || dao.DB == nil || strings.TrimSpace(kbID) == "" {
 		return scope
 	}
@@ -141,7 +144,7 @@ func (s *DocumentService) metadataFieldScope(ctx context.Context, kbID string) m
 		return scope
 	}
 	scope.tenantID = kb.TenantID
-	scope.declared = common.DeclaredMetadataTypes(kb.ParserConfig)
+	scope.declared = common.DeclaredMetadataContracts(kb.ParserConfig)
 	return scope
 }
 
@@ -154,12 +157,28 @@ func (s *DocumentService) registeredMetadataFieldTypes(ctx context.Context, kbID
 	return s.metadataFieldDAO.GetTypesByKB(ctx, dao.DB, kbID, keys)
 }
 
-// registerMetadataFieldTypes records the types of keys that have none yet and
+// registeredMetadataFields reads the recorded rows of the given keys.
+func (s *DocumentService) registeredMetadataFields(ctx context.Context, kbID string, keys []string) (map[string]*entity.DatasetMetadataField, error) {
+	fields := map[string]*entity.DatasetMetadataField{}
+	if s.metadataFieldDAO == nil || strings.TrimSpace(kbID) == "" {
+		return fields, nil
+	}
+	rows, err := s.metadataFieldDAO.ListByKBs(ctx, dao.DB, []string{kbID}, keys)
+	if err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		fields[rows[i].Key] = &rows[i]
+	}
+	return fields, nil
+}
+
+// registerMetadataFields records the contracts of keys that have none yet and
 // verifies the write still matches the surviving type. A row is never rewritten:
 // changing a field's type is the dataset settings' job, so a concurrent first
 // writer that lost the race is refused instead of writing another shape.
-func (s *DocumentService) registerMetadataFieldTypes(ctx context.Context, kbID, tenantID string, types map[string]string) error {
-	if s.metadataFieldDAO == nil || dao.DB == nil || len(types) == 0 {
+func (s *DocumentService) registerMetadataFields(ctx context.Context, kbID, tenantID string, contracts map[string]common.MetadataFieldContract) error {
+	if s.metadataFieldDAO == nil || dao.DB == nil || len(contracts) == 0 {
 		return nil
 	}
 	// A row needs both: the registry is read back by dataset and its primary key
@@ -168,25 +187,35 @@ func (s *DocumentService) registerMetadataFieldTypes(ctx context.Context, kbID, 
 	if strings.TrimSpace(kbID) == "" || strings.TrimSpace(tenantID) == "" {
 		return fmt.Errorf("cannot record metadata field types: the dataset or its tenant is unknown")
 	}
-	rows := make([]*entity.DatasetMetadataField, 0, len(types))
-	for key, fieldType := range types {
+	rows := make([]*entity.DatasetMetadataField, 0, len(contracts))
+	for key, contract := range contracts {
 		key = strings.TrimSpace(key)
-		fieldType = strings.ToLower(strings.TrimSpace(fieldType))
-		if key == "" || !common.IsMetadataValueType(fieldType) {
+		if key == "" || !common.IsMetadataValueType(contract.Type) {
 			continue
 		}
 		rows = append(rows, &entity.DatasetMetadataField{
-			TenantID: tenantID,
-			KBID:     kbID,
-			Key:      key,
-			Type:     fieldType,
+			TenantID:      tenantID,
+			KBID:          kbID,
+			Key:           key,
+			Type:          contract.Type,
+			TimePrecision: contract.TimePrecision,
 		})
 	}
 	if len(rows) == 0 {
 		return nil
 	}
-	if err := s.metadataFieldDAO.InsertIfAbsent(ctx, dao.DB, rows); err != nil {
+	added, err := s.metadataFieldDAO.InsertIfAbsent(ctx, dao.DB, rows)
+	if err != nil {
 		return err
+	}
+	if added > 0 {
+		// A new row says nothing about values an earlier write left unrecorded, so
+		// the stored values decide whether the field meets its contract. Until then
+		// it does not count as met, so a lost request costs a filter, not a value.
+		if err := s.metadataFieldDAO.RequestCheck(ctx, dao.DB, kbID); err != nil {
+			common.Warn("metadata contract: queue a check failed",
+				zap.String("datasetID", kbID), zap.Error(err))
+		}
 	}
 
 	// The insert is silent when another writer declared the key first - the
@@ -222,23 +251,80 @@ func (s *DocumentService) RecordMetadataFieldTypes(ctx context.Context, kbID, te
 		return nil
 	}
 	declared := s.metadataFieldScope(ctx, kbID).declared
-	types := make(map[string]string, len(meta))
+	contracts := make(map[string]common.MetadataFieldContract, len(meta))
 	for key, value := range meta {
 		key = strings.TrimSpace(key)
 		if key == "" {
 			continue
 		}
-		if fieldType, ok := declared[key]; ok && fieldType != "" {
-			types[key] = fieldType
+		if contract, ok := declared[key]; ok {
+			contracts[key] = contract
 			continue
 		}
 		// Inferred, not observed: a value that only looks like a timestamp must
 		// not record a time contract the next value of the key would fail.
 		if fieldType := common.InferMetadataValueType(value); fieldType != "" {
-			types[key] = fieldType
+			contracts[key] = common.MetadataFieldContract{Type: fieldType}
 		}
 	}
-	return s.registerMetadataFieldTypes(ctx, kbID, tenantID, types)
+	// A run holds its values to the declaration it started with, which the user
+	// can change while it runs. The values are compared again with the contract
+	// of now, so a value from the old one cannot leave the field marked as met.
+	defer s.reviewWrittenMetadata(ctx, kbID, meta, nil)
+	return s.registerMetadataFields(ctx, kbID, tenantID, contracts)
+}
+
+// reviewWrittenMetadata keeps the check results true after a write landed. A
+// field that now holds a value outside its contract stops counting as met.
+//
+// edited names the fields a person changed. Such an edit can be the one that
+// repairs a field, so a field that does not count as met is checked again. An
+// ingestion run passes none: it would ask for a scan of the dataset per document.
+//
+// The values are already stored, so a failure here is reported and not returned.
+func (s *DocumentService) reviewWrittenMetadata(ctx context.Context, kbID string, written map[string]any, edited []string) {
+	if s.metadataFieldDAO == nil || dao.DB == nil || strings.TrimSpace(kbID) == "" {
+		return
+	}
+	keys := make([]string, 0, len(written)+len(edited))
+	for key := range written {
+		keys = append(keys, strings.TrimSpace(key))
+	}
+	for _, key := range edited {
+		keys = append(keys, strings.TrimSpace(key))
+	}
+	if len(keys) == 0 {
+		return
+	}
+	registered, err := s.registeredMetadataFields(ctx, kbID, keys)
+	if err != nil {
+		common.Warn("metadata contract: read the recorded fields failed",
+			zap.String("datasetID", kbID), zap.Error(err))
+		return
+	}
+	declared := s.metadataFieldScope(ctx, kbID).declared
+	var violated []string
+	for key, value := range written {
+		key = strings.TrimSpace(key)
+		contract, ok := service.EffectiveMetadataContract(declared, registered[key], key)
+		if ok && !common.IsBlankMetadataValue(value) && !contract.Holds(value) {
+			violated = append(violated, key)
+		}
+	}
+	if len(violated) > 0 {
+		err = s.metadataFieldDAO.ClearVerified(ctx, dao.DB, kbID, violated)
+	} else if slices.ContainsFunc(edited, func(key string) bool {
+		key = strings.TrimSpace(key)
+		row := registered[key]
+		contract, ok := service.EffectiveMetadataContract(declared, row, key)
+		return ok && row != nil && row.VerifiedContract != contract.Fingerprint()
+	}) {
+		err = s.metadataFieldDAO.RequestCheck(ctx, dao.DB, kbID)
+	}
+	if err != nil {
+		common.Warn("metadata contract: queue a check failed",
+			zap.String("datasetID", kbID), zap.Error(err))
+	}
 }
 
 // ErrMetadataFieldTypeConflict reports a write whose type lost the registry's
@@ -266,25 +352,25 @@ func clearedMetadataKeys(before, after map[string]any) []string {
 	return cleared
 }
 
-// coerceSyncedDocumentMetadata holds metadata a connector supplied to the
-// dataset's field types. A value the contract cannot represent is dropped rather
-// than failing the sync: the source cannot be asked to change its shape, and one
-// unsupported field must not block the document. Blank values are dropped too -
-// absence is how the store represents "no value".
-func (s *DocumentService) coerceSyncedDocumentMetadata(ctx context.Context, datasetID string, meta map[string]any) map[string]any {
+// ConformProducedMetadata holds metadata that no person typed - from a connector
+// or an extraction run - to the dataset's field contracts. A value the contract
+// cannot represent is dropped rather than failing the document: the source cannot
+// be asked to change it, and one unsupported field must not block the rest. Blank
+// values are dropped too - absence is how the store represents "no value".
+func (s *DocumentService) ConformProducedMetadata(ctx context.Context, datasetID string, meta map[string]any) map[string]any {
 	if len(meta) == 0 {
 		return nil
 	}
 	keys := make([]string, 0, len(meta))
 	for key, value := range meta {
-		if strings.TrimSpace(key) == "" || blankValue(value) {
+		if strings.TrimSpace(key) == "" || common.IsBlankMetadataValue(value) {
 			continue
 		}
 		// The source cannot be asked to change its shape, so an object is dropped
 		// like any other value the contract cannot represent: keeping it would
 		// store a value with no type and no way to write it again.
 		if !common.IsMetadataValueShape(value) {
-			common.Warn("synced metadata: dropping a value that is not a value or a list of values",
+			common.Warn("produced metadata: dropping a value that is not a value or a list of values",
 				zap.String("datasetID", datasetID), zap.String("field", key))
 			continue
 		}
@@ -296,36 +382,25 @@ func (s *DocumentService) coerceSyncedDocumentMetadata(ctx context.Context, data
 	// Only the declarations and the registry are read: a connector write must not
 	// depend on the metadata index, and a key neither source knows keeps the
 	// shape the source sent (that write types it).
-	types := make(map[string]string, len(keys))
-	for key, fieldType := range s.metadataFieldScope(ctx, datasetID).declared {
-		if strings.TrimSpace(fieldType) != "" {
-			types[key] = fieldType
-		}
-	}
-	registered, err := s.registeredMetadataFieldTypes(ctx, datasetID, keys)
+	declared := s.metadataFieldScope(ctx, datasetID).declared
+	registered, err := s.registeredMetadataFields(ctx, datasetID, keys)
 	if err != nil {
-		common.Warn("synced metadata: read the recorded field types failed",
+		common.Warn("produced metadata: read the recorded fields failed",
 			zap.String("datasetID", datasetID), zap.Error(err))
-	} else {
-		for key, fieldType := range registered {
-			if _, ok := types[key]; ok || strings.TrimSpace(fieldType) == "" {
-				continue
-			}
-			types[key] = fieldType
-		}
 	}
 	out := make(map[string]any, len(keys))
 	for _, key := range keys {
 		value := meta[key]
-		fieldType, ok := types[key]
-		if !ok || fieldType == "" {
+		contract, ok := service.EffectiveMetadataContract(declared, registered[key], key)
+		if !ok {
 			out[key] = value
 			continue
 		}
-		coerced, ok := common.CollapseMetadataListToScalar(value, fieldType)
-		if !ok {
-			common.Warn("synced metadata: dropping a value the field's type cannot hold",
-				zap.String("datasetID", datasetID), zap.String("key", key), zap.String("type", fieldType))
+		coerced, err := contract.Collapse(value)
+		if err != nil {
+			common.Warn("produced metadata: dropping a value outside the field's contract",
+				zap.String("datasetID", datasetID), zap.String("key", key),
+				zap.String("type", contract.Type), zap.Error(err))
 			continue
 		}
 		out[key] = coerced
@@ -424,7 +499,7 @@ func metadataKeysHeldInRecords(records []map[string]interface{}, keys []string) 
 			if held[key] {
 				continue
 			}
-			if value, ok := fields[key]; ok && !blankValue(value) {
+			if value, ok := fields[key]; ok && !common.IsBlankMetadataValue(value) {
 				held[key] = true
 			}
 		}
@@ -432,19 +507,19 @@ func metadataKeysHeldInRecords(records []map[string]interface{}, keys []string) 
 	return held
 }
 
-// metadataUpdateFieldTypes reports the type each update writes, so every field
+// metadataUpdateContracts reports the contract each update writes, so every field
 // the write touches is recorded. A known field keeps its type; an unknown one is
 // typed by the request (or by its value), which is what makes the first write the
 // declaration.
-func metadataUpdateFieldTypes(updates []MetadataUpdate, known map[string]string) map[string]string {
-	types := make(map[string]string, len(updates))
+func metadataUpdateContracts(updates []MetadataUpdate, known map[string]common.MetadataFieldContract) map[string]common.MetadataFieldContract {
+	contracts := make(map[string]common.MetadataFieldContract, len(updates))
 	for _, update := range updates {
 		key := strings.TrimSpace(update.Key)
 		if key == "" {
 			continue
 		}
-		if fieldType, ok := known[key]; ok && fieldType != "" {
-			types[key] = fieldType
+		if contract, ok := known[key]; ok {
+			contracts[key] = contract
 			continue
 		}
 		fieldType := strings.ToLower(strings.TrimSpace(update.ValueType))
@@ -457,27 +532,27 @@ func metadataUpdateFieldTypes(updates []MetadataUpdate, known map[string]string)
 		if fieldType == "" {
 			continue
 		}
-		types[key] = fieldType
+		contracts[key] = common.MetadataFieldContract{Type: fieldType}
 	}
-	return types
+	return contracts
 }
 
-// metadataWriteTypes merges the types the dataset already knows with the ones
+// metadataWriteContracts merges the contracts the dataset already knows with the ones
 // this write declares, so an unknown key is validated against the type it is
 // about to become. The declaration and the value are one act: a write that says
 // "number" and sends "many" must be refused rather than register a number field
 // holding text, which every later reader would treat as a number.
-func metadataWriteTypes(known, declared map[string]string) map[string]string {
+func metadataWriteContracts(known, declared map[string]common.MetadataFieldContract) map[string]common.MetadataFieldContract {
 	if len(declared) == 0 {
 		return known
 	}
-	merged := make(map[string]string, len(known)+len(declared))
-	for key, fieldType := range known {
-		merged[key] = fieldType
+	merged := make(map[string]common.MetadataFieldContract, len(known)+len(declared))
+	for key, contract := range known {
+		merged[key] = contract
 	}
-	for key, fieldType := range declared {
+	for key, contract := range declared {
 		if _, ok := merged[key]; !ok {
-			merged[key] = fieldType
+			merged[key] = contract
 		}
 	}
 	return merged
@@ -489,7 +564,7 @@ func metadataWriteTypes(known, declared map[string]string) map[string]string {
 // deletion. A blank naming a match clears just that value.
 func splitBlankMetadataUpdates(updates []MetadataUpdate) (kept []MetadataUpdate, deletes []MetadataDelete) {
 	for _, update := range updates {
-		if strings.TrimSpace(update.Key) == "" || !blankValue(update.Value) {
+		if strings.TrimSpace(update.Key) == "" || !common.IsBlankMetadataValue(update.Value) {
 			kept = append(kept, update)
 			continue
 		}
@@ -505,21 +580,22 @@ func splitBlankMetadataUpdates(updates []MetadataUpdate) (kept []MetadataUpdate,
 // validateMetadataUpdates enforces the dataset's one-type-per-field rule on a
 // manual edit: a requested type other than the field's is an error, not a
 // conversion (changing the type is the dataset settings' job), and the value is
-// normalized to the field's type. An unknown key keeps the type the request
+// normalized to the field's contract. An unknown key keeps the type the request
 // asks for, which is what makes the first write the declaration. Blanks never
 // reach here: they became deletions first.
-func validateMetadataUpdates(updates []MetadataUpdate, types map[string]string) ([]MetadataUpdate, error) {
-	if len(updates) == 0 || len(types) == 0 {
+func validateMetadataUpdates(updates []MetadataUpdate, contracts map[string]common.MetadataFieldContract) ([]MetadataUpdate, error) {
+	if len(updates) == 0 || len(contracts) == 0 {
 		return updates, nil
 	}
 	validated := make([]MetadataUpdate, len(updates))
 	copy(validated, updates)
 	for i := range validated {
 		key := strings.TrimSpace(validated[i].Key)
-		fieldType, ok := types[key]
-		if !ok || fieldType == "" {
+		contract, ok := contracts[key]
+		if !ok {
 			continue
 		}
+		fieldType := contract.Type
 		// A caller that names a type is declaring what it wants written, so a
 		// mismatch is the type change this path refuses. A caller that names
 		// none is only sending a shape, and only the collection/scalar split is
@@ -535,9 +611,9 @@ func validateMetadataUpdates(updates []MetadataUpdate, types map[string]string) 
 		} else if requested != fieldType {
 			return nil, metadataTypeMismatchError(key, fieldType, requested)
 		}
-		value, ok := common.CoerceMetadataValue(validated[i].Value, fieldType)
-		if !ok {
-			return nil, metadataValueTypeError(key, fieldType, validated[i].Value)
+		value, err := contract.Coerce(validated[i].Value)
+		if err != nil {
+			return nil, metadataContractError(key, contract, validated[i].Value, err)
 		}
 		validated[i].Value = value
 		validated[i].ValueType = fieldType
@@ -546,15 +622,20 @@ func validateMetadataUpdates(updates []MetadataUpdate, types map[string]string) 
 }
 
 // coerceDocumentMetadataValues normalizes a whole-document metadata map (the
-// document update API replaces it as a unit) to the dataset's field types;
+// document update API replaces it as a unit) to the dataset's field contracts;
 // values that cannot be represented fail the update. Blank keys are dropped
 // rather than written, since clearing means absence.
-func (s *DocumentService) coerceDocumentMetadataValues(ctx context.Context, datasetID string, meta map[string]any) error {
+//
+// stored is what the document holds now. A client that edits one field sends the
+// others back as it read them, so a value that did not change is not a new write:
+// it is kept even when it is older than the contract. The field stays marked as
+// not meeting it.
+func (s *DocumentService) coerceDocumentMetadataValues(ctx context.Context, datasetID string, meta, stored map[string]any) error {
 	if len(meta) == 0 {
 		return nil
 	}
 	for key, value := range meta {
-		if blankValue(value) {
+		if common.IsBlankMetadataValue(value) {
 			delete(meta, key)
 		}
 	}
@@ -565,7 +646,7 @@ func (s *DocumentService) coerceDocumentMetadataValues(ctx context.Context, data
 	for key := range meta {
 		keys = append(keys, key)
 	}
-	types, tenantID, err := s.resolveMetadataFieldTypes(ctx, datasetID, keys)
+	contracts, tenantID, err := s.resolveMetadataFieldContracts(ctx, datasetID, keys)
 	if err != nil {
 		return err
 	}
@@ -573,67 +654,36 @@ func (s *DocumentService) coerceDocumentMetadataValues(ctx context.Context, data
 	// keeps its type, an unknown one is typed by the value it brings. The value is
 	// normalized to that inferred type too, so a boolean lands as the string the
 	// incremental path stores and not as the shape this request happened to send.
-	written := make(map[string]string, len(meta))
+	written := make(map[string]common.MetadataFieldContract, len(meta))
 	for key, value := range meta {
-		fieldType, ok := types[strings.TrimSpace(key)]
-		if !ok || fieldType == "" {
+		contract, ok := contracts[strings.TrimSpace(key)]
+		if !ok {
 			inferred := common.InferMetadataValueType(value)
 			if inferred == "" {
 				continue
 			}
-			written[key] = inferred
+			written[key] = common.MetadataFieldContract{Type: inferred}
 			if coerced, ok := common.CoerceMetadataValue(value, inferred); ok {
 				meta[key] = coerced
 			}
 			continue
 		}
-		written[key] = fieldType
-		coerced, ok := common.CoerceMetadataValue(value, fieldType)
-		if !ok {
-			return metadataValueTypeError(key, fieldType, value)
+		written[key] = contract
+		coerced, err := contract.Coerce(value)
+		if err != nil {
+			if held, ok := stored[key]; ok && sameMetadataJSON(held, value) {
+				continue
+			}
+			return metadataContractError(key, contract, value, err)
 		}
 		meta[key] = coerced
 	}
 	if len(written) > 0 {
-		if err := s.registerMetadataFieldTypes(ctx, datasetID, tenantID, written); err != nil {
+		if err := s.registerMetadataFields(ctx, datasetID, tenantID, written); err != nil {
 			return fmt.Errorf("failed to record the dataset metadata field types: %w", err)
 		}
 	}
 	return nil
-}
-
-// blankValue reports whether value carries no value: null, a blank string, or a
-// list whose items are all blank (so [""] clears the field like [] does).
-func blankValue(value any) bool {
-	switch typed := value.(type) {
-	case nil:
-		return true
-	case string:
-		return strings.TrimSpace(typed) == ""
-	case []any:
-		return blankValueItems(typed)
-	case []string:
-		for _, item := range typed {
-			if strings.TrimSpace(item) != "" {
-				return false
-			}
-		}
-		return true
-	default:
-		// Numbers and booleans are values even when they are zero or false.
-		return false
-	}
-}
-
-// blankValueItems reports whether every item of the list is blank. Nested lists
-// are followed: [[]] and [[""]] both carry no value.
-func blankValueItems(items []any) bool {
-	for _, item := range items {
-		if !blankValue(item) {
-			return false
-		}
-	}
-	return true
 }
 
 // isMetadataDataError reports whether a metadata write failed because of what the
@@ -662,6 +712,21 @@ func metadataTypeMismatchError(key, fieldType, requested string) error {
 		key, fieldType, requested)
 }
 
+// metadataContractError explains a value the field's contract refuses. All of
+// them are the request's data (see ErrMetadataValueType).
+func metadataContractError(key string, contract common.MetadataFieldContract, value any, cause error) error {
+	switch {
+	case errors.Is(cause, common.ErrMetadataContractPrecision):
+		return fmt.Errorf("%w: metadata field %q has %s precision in this dataset; %v is less precise",
+			ErrMetadataValueType, key, contract.TimePrecision, value)
+	case errors.Is(cause, common.ErrMetadataContractEnum):
+		return fmt.Errorf("%w: metadata field %q accepts only its defined values in this dataset; %v is not one of them",
+			ErrMetadataValueType, key, value)
+	default:
+		return metadataValueTypeError(key, contract.Type, value)
+	}
+}
+
 // metadataValueTypeError explains a write its field's type cannot represent. Kept
 // to one clause: the field, the type it has, and what was refused.
 func metadataValueTypeError(key, fieldType string, value any) error {
@@ -673,4 +738,12 @@ func metadataValueTypeError(key, fieldType string, value any) error {
 	return fmt.Errorf(
 		"%w: metadata field %q is %s in this dataset; %v is not a valid %s value",
 		ErrMetadataValueType, key, fieldType, value, fieldType)
+}
+
+// sameMetadataJSON reports whether two values are the same JSON, which is what a
+// client that sends back a value it read produces: 5 and 5.0 are one number.
+func sameMetadataJSON(left, right any) bool {
+	leftJSON, leftErr := json.Marshal(left)
+	rightJSON, rightErr := json.Marshal(right)
+	return leftErr == nil && rightErr == nil && bytes.Equal(leftJSON, rightJSON)
 }

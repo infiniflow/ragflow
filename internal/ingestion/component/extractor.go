@@ -1340,7 +1340,7 @@ func (c *ExtractorComponent) runEnableMetadata(ctx context.Context, db *gorm.DB,
 	// The declared type is part of the field contract, so what the model returned
 	// is brought to it before the merge: one field name must not store a string
 	// in one document and a list in the next.
-	parsed = coerceMetadataToDeclaredTypes(ctx, modelID, parsed, c.Param.Metadata.Metadata)
+	parsed = coerceMetadataToContract(ctx, modelID, parsed, c.Param.Metadata.Metadata)
 	if len(parsed) == 0 {
 		return nil
 	}
@@ -1384,20 +1384,19 @@ func filterMetadataToDeclaredKeys(ctx context.Context, modelID string, parsed ma
 	return kept
 }
 
-// coerceMetadataToDeclaredTypes normalizes the values a model returned to the
-// declared types: a list handed to a scalar field is folded rather than dropped,
-// and a value the type cannot represent is dropped, since keeping it would give
-// the field a second shape across documents. Keys without a supported declared
-// type pass through.
-func coerceMetadataToDeclaredTypes(ctx context.Context, modelID string, parsed map[string]any, fields []common.MetadataFieldDef) map[string]any {
+// coerceMetadataToContract holds the values a model returned to the declared
+// contracts: a list handed to a scalar field is folded rather than dropped, and a
+// value the contract cannot represent is dropped, since keeping it would give the
+// field a second shape across documents. Keys without a supported declared type
+// pass through.
+func coerceMetadataToContract(ctx context.Context, modelID string, parsed map[string]any, fields []common.MetadataFieldDef) map[string]any {
 	if len(parsed) == 0 || len(fields) == 0 {
 		return parsed
 	}
-	declared := make(map[string]string, len(fields))
+	declared := make(map[string]common.MetadataFieldContract, len(fields))
 	for _, field := range fields {
-		fieldType := strings.ToLower(strings.TrimSpace(field.Type))
-		if common.IsMetadataValueType(fieldType) {
-			declared[field.Key] = fieldType
+		if contract, ok := common.NewMetadataFieldContract(field); ok {
+			declared[field.Key] = contract
 		}
 	}
 	if len(declared) == 0 {
@@ -1406,14 +1405,18 @@ func coerceMetadataToDeclaredTypes(ctx context.Context, modelID string, parsed m
 
 	out := make(map[string]any, len(parsed))
 	for key, value := range parsed {
-		fieldType, ok := declared[key]
+		contract, ok := declared[key]
 		if !ok {
 			out[key] = value
 			continue
 		}
-		coerced, ok := common.CollapseMetadataListToScalar(value, fieldType)
-		if !ok {
-			warnDroppedMetadataKey(ctx, modelID, metadataDropUnrepresentable, key, fieldType)
+		coerced, err := contract.Collapse(value)
+		if err != nil {
+			reason := metadataDropUnrepresentable
+			if errors.Is(err, common.ErrMetadataContractEnum) {
+				reason = metadataDropOutsideEnum
+			}
+			warnDroppedMetadataKey(ctx, modelID, reason, key, contract.Type)
 			continue
 		}
 		out[key] = coerced
@@ -1426,8 +1429,10 @@ const (
 	// metadataDropUndeclaredKey: the key is not part of the declared field set.
 	metadataDropUndeclaredKey = "undeclared_key"
 	// metadataDropUnrepresentable: the value cannot be represented as the
-	// declared type.
+	// declared type and time precision.
 	metadataDropUnrepresentable = "unrepresentable_value"
+	// metadataDropOutsideEnum: the value is not one of the defined values.
+	metadataDropOutsideEnum = "value_outside_enum"
 )
 
 // warnDroppedMetadataKey reports a metadata key the extraction did not keep. The

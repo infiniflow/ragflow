@@ -33,6 +33,16 @@ type MetadataFieldType struct {
 	// wins, because that is what decides membership vs substring. Empty means the
 	// field is unknown, and the caller may offer every operator.
 	Type string `json:"type"`
+	// TimePrecision is one of the common.MetadataPrecision constants when every
+	// dataset that knows the time field declares the same one.
+	TimePrecision string `json:"time_precision,omitempty"`
+	// ContractMet reports that every stored value of the field was checked and
+	// meets the field's contract. For a field with an enum it means the enum is
+	// the complete set of stored values.
+	ContractMet bool `json:"contract_met"`
+	// RangeFilterable reports that the values can be compared by order: the
+	// contract is met, and the field is a number or a time with one precision.
+	RangeFilterable bool `json:"range_filterable"`
 }
 
 // MetadataFieldTypesFromRecords infers each field's type from stored metadata
@@ -47,49 +57,57 @@ type MetadataFieldType struct {
 // that really holds dates is declared as time, and the declaration - not the
 // stored values - is what types it.
 func MetadataFieldTypesFromRecords(records []map[string]interface{}) map[string]MetadataFieldType {
-	counts := make(map[string]map[string]int)
-	multi := make(map[string]bool)
-
+	tallies := make(map[string]*metadataTypeTally)
 	for _, record := range records {
 		fields, err := ExtractMetaFields(record)
-		if err != nil || len(fields) == 0 {
+		if err != nil {
 			continue
 		}
 		for key, value := range fields {
-			if value == nil {
-				continue
+			if tallies[key] == nil {
+				tallies[key] = &metadataTypeTally{}
 			}
-			// Inferred, not observed: these answers are written into the registry
-			// by the backfill, so a value that only looks like a timestamp must
-			// not become a time contract the key's next value would fail.
-			switch fieldType := common.InferMetadataValueType(value); fieldType {
-			case "":
-				continue
-			case common.MetadataTypeList:
-				multi[key] = true
-			default:
-				if counts[key] == nil {
-					counts[key] = make(map[string]int)
-				}
-				counts[key][fieldType]++
-			}
+			tallies[key].add(value)
 		}
 	}
 
-	out := make(map[string]MetadataFieldType, len(counts)+len(multi))
-	for key, fieldCounts := range counts {
-		fieldType := dominantMetadataType(fieldCounts)
-		if multi[key] {
-			fieldType = common.MetadataTypeList
-		}
-		out[key] = MetadataFieldType{Type: fieldType}
-	}
-	for key := range multi {
-		if _, ok := out[key]; !ok {
-			out[key] = MetadataFieldType{Type: common.MetadataTypeList}
+	out := make(map[string]MetadataFieldType, len(tallies))
+	for key, tally := range tallies {
+		if fieldType := tally.fieldType(); fieldType != "" {
+			out[key] = MetadataFieldType{Type: fieldType}
 		}
 	}
 	return out
+}
+
+// metadataTypeTally counts the types one field's stored values have.
+type metadataTypeTally struct {
+	scalars map[string]int
+	list    bool
+}
+
+func (t *metadataTypeTally) add(value any) {
+	switch fieldType := common.InferMetadataValueType(value); fieldType {
+	case "":
+	case common.MetadataTypeList:
+		t.list = true
+	default:
+		if t.scalars == nil {
+			t.scalars = map[string]int{}
+		}
+		t.scalars[fieldType]++
+	}
+}
+
+// fieldType is the type the values give the field, blank when none has a type.
+func (t *metadataTypeTally) fieldType() string {
+	if t.list {
+		return common.MetadataTypeList
+	}
+	if len(t.scalars) == 0 {
+		return ""
+	}
+	return dominantMetadataType(t.scalars)
 }
 
 // dominantMetadataType picks the most frequent type, alphabetically first on a
@@ -111,11 +129,11 @@ func dominantMetadataType(counts map[string]int) string {
 	return best
 }
 
-// declaredMetadataTypes merges the metadata types the given datasets declare in
-// their parser config, walking the requested order. Unknown datasets are
-// skipped and fields without a usable declaration are omitted.
-func (s *MetadataService) declaredMetadataTypes(ctx context.Context, kbIDs []string) (map[string]string, error) {
-	declared := make(map[string]string)
+// declaredMetadataContracts returns the field contracts each of the given
+// datasets declares in its parser config. Unknown datasets are left out, and so
+// are fields without a usable declaration.
+func (s *MetadataService) declaredMetadataContracts(ctx context.Context, kbIDs []string) (map[string]map[string]common.MetadataFieldContract, error) {
+	declared := make(map[string]map[string]common.MetadataFieldContract, len(kbIDs))
 	if s == nil || s.kbDAO == nil || dao.DB == nil || len(kbIDs) == 0 {
 		return declared, nil
 	}
@@ -126,21 +144,9 @@ func (s *MetadataService) declaredMetadataTypes(ctx context.Context, kbIDs []str
 	if err != nil {
 		return nil, err
 	}
-	byID := make(map[string]*entity.Knowledgebase, len(kbs))
 	for _, kb := range kbs {
 		if kb != nil {
-			byID[kb.ID] = kb
-		}
-	}
-	// Walk the requested order, not the query's row order, so the same request
-	// resolves the same way.
-	for _, kbID := range kbIDs {
-		kb, ok := byID[kbID]
-		if !ok {
-			continue
-		}
-		for key, fieldType := range common.DeclaredMetadataTypes(kb.ParserConfig) {
-			mergeDeclaredMetadataType(declared, key, fieldType)
+			declared[kb.ID] = common.DeclaredMetadataContracts(kb.ParserConfig)
 		}
 	}
 	return declared, nil
@@ -156,9 +162,17 @@ func (s *MetadataService) GetMetadataFieldTypes(ctx context.Context, kbIDs []str
 		return map[string]MetadataFieldType{}, nil
 	}
 
-	declared, err := s.declaredMetadataTypes(ctx, kbIDs)
+	contracts, err := s.declaredMetadataContracts(ctx, kbIDs)
 	if err != nil {
 		return nil, err
+	}
+	// Walk the requested order, not the query's row order, so the same request
+	// resolves the same way.
+	declared := map[string]string{}
+	for _, kbID := range kbIDs {
+		for key, contract := range contracts[kbID] {
+			mergeDeclaredMetadataType(declared, key, contract.Type)
+		}
 	}
 
 	// Only declarations and existing rows are read: a declared field becomes a row
@@ -167,8 +181,9 @@ func (s *MetadataService) GetMetadataFieldTypes(ctx context.Context, kbIDs []str
 	// knows is left out, which the caller reads as "unknown" and offers every
 	// operator for.
 	result := map[string]MetadataFieldType{}
+	var rows []entity.DatasetMetadataField
 	if s.metadataFieldDAO != nil {
-		rows, err := s.metadataFieldDAO.ListByKBs(ctx, dao.DB, kbIDs, nil)
+		rows, err = s.metadataFieldDAO.ListByKBs(ctx, dao.DB, kbIDs, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -190,6 +205,9 @@ func (s *MetadataService) GetMetadataFieldTypes(ctx context.Context, kbIDs []str
 			entry.Type = fieldType
 		}
 		result[key] = entry
+	}
+	if err := s.markMetContracts(ctx, kbIDs, contracts, rows, result); err != nil {
+		return nil, err
 	}
 	return result, nil
 }

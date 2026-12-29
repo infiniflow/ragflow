@@ -39,7 +39,7 @@ Enable only the functions you need. Review the prompts for your document languag
 
 1. Expand **Metadata**, turn on its switch, and click **Settings**.
 2. In **Metadata generation settings**, open **Generation** and click **Add** to define a custom field.
-3. In **Field settings**, enter **Field name**, select **Type**, and fill in **Description** to explain what the model should extract. If the field must use predefined values, enable **Restrict to defined values** and configure the allowed values.
+3. In **Field settings**, enter **Field name**, select **Type**, and fill in **Description** to explain what the model should extract. If the field must use predefined values, enable **Restrict to defined values** and configure the allowed values. For a **Time** field, select **Time precision** so that all values have the same format.
 4. Click **Confirm** to add the field. Check the **Field**, **Description**, **Type**, and **Values** columns in the list.
 5. Open **Built-in** if you need fields such as **update_time** or **file_name**, and enable the fields you want to include.
 6. Click **Save** to apply the metadata field settings to the node. This dialog button is separate from **Save draft** on the canvas.

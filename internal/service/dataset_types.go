@@ -217,10 +217,12 @@ func ValidateKnowledgeCompilationScope(scope string) error {
 
 // MetadataConfigField mirrors one field in the dataset metadata config API.
 type MetadataConfigField struct {
-	Key         string   `json:"key"`
-	Type        string   `json:"type"`
-	Description *string  `json:"description"`
-	Enum        []string `json:"enum"`
+	Key  string `json:"key"`
+	Type string `json:"type"`
+	// TimePrecision is "year", "month", "day" or "datetime", for a time field.
+	TimePrecision string   `json:"time_precision,omitempty"`
+	Description   *string  `json:"description"`
+	Enum          []string `json:"enum"`
 }
 
 // MetadataConfigRequest mirrors PUT /datasets/:dataset_id/metadata/config.

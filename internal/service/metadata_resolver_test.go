@@ -513,7 +513,7 @@ func TestFilterDocIDsByMetaPushdownUsesFieldTypes(t *testing.T) {
 		{TenantID: "tenant-a", KBID: "kb-1", Key: "author", Type: "string"},
 		{TenantID: "tenant-a", KBID: "kb-1", Key: "tags", Type: "list"},
 	}
-	if err := dao.NewDatasetMetadataFieldDAO().InsertIfAbsent(t.Context(), dao.DB, rows); err != nil {
+	if _, err := dao.NewDatasetMetadataFieldDAO().InsertIfAbsent(t.Context(), dao.DB, rows); err != nil {
 		t.Fatalf("InsertIfAbsent: %v", err)
 	}
 	eng := &pushdownDocEngine{ids: []string{"d1"}}

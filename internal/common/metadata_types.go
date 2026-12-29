@@ -483,3 +483,32 @@ func metadataValueList(value any) ([]any, bool) {
 	}
 	return nil, false
 }
+
+// IsBlankMetadataValue reports whether value carries no value: null, a blank
+// string, or a list whose items are all blank (so [""] clears the field like []
+// does). Nested lists are followed: [[]] and [[""]] both carry no value. Numbers
+// and booleans are values even when they are zero or false.
+func IsBlankMetadataValue(value any) bool {
+	switch typed := value.(type) {
+	case nil:
+		return true
+	case string:
+		return strings.TrimSpace(typed) == ""
+	case []any:
+		for _, item := range typed {
+			if !IsBlankMetadataValue(item) {
+				return false
+			}
+		}
+		return true
+	case []string:
+		for _, item := range typed {
+			if strings.TrimSpace(item) != "" {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}

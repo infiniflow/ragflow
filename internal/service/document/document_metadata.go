@@ -1020,7 +1020,7 @@ func (s *DocumentService) BatchUpdateDocumentMetadatas(
 		for _, update := range updates {
 			updatedKeys = append(updatedKeys, update.Key)
 		}
-		fieldTypes, tenantID, err := s.resolveMetadataFieldTypes(ctx, datasetID, updatedKeys)
+		contracts, tenantID, err := s.resolveMetadataFieldContracts(ctx, datasetID, updatedKeys)
 		if err != nil {
 			// A lost first-write race is a conflict with the dataset's contract,
 			// not a server failure: the request is what cannot land, the same way
@@ -1033,8 +1033,8 @@ func (s *DocumentService) BatchUpdateDocumentMetadatas(
 		// A key none of the sources knows is typed by this write, and the value it
 		// carries is held to that type: the declaration and the value are one
 		// act, so a first write cannot register "number" and store "many".
-		declaredTypes := metadataUpdateFieldTypes(updates, fieldTypes)
-		updates, err = validateMetadataUpdates(updates, metadataWriteTypes(fieldTypes, declaredTypes))
+		declared := metadataUpdateContracts(updates, contracts)
+		updates, err = validateMetadataUpdates(updates, metadataWriteContracts(contracts, declared))
 		if err != nil {
 			return nil, common.CodeDataError, err
 		}
@@ -1042,8 +1042,8 @@ func (s *DocumentService) BatchUpdateDocumentMetadatas(
 		// type of a known key is the contract a later write is held to even if the
 		// metadata index has not refreshed yet, and an unknown key is declared by
 		// this write.
-		if len(declaredTypes) > 0 {
-			if err := s.registerMetadataFieldTypes(ctx, datasetID, tenantID, declaredTypes); err != nil {
+		if len(declared) > 0 {
+			if err := s.registerMetadataFields(ctx, datasetID, tenantID, declared); err != nil {
 				// A lost type race is the request's data; a registry that cannot
 				// be written is the service's problem.
 				err = fmt.Errorf("failed to record the metadata field types: %w", err)
@@ -1086,7 +1086,7 @@ func (s *DocumentService) BatchUpdateDocumentMetadatas(
 		// A document that still holds one of the keys is proof the field exists;
 		// it keeps the key out of the drop set regardless of what the others did.
 		for key := range clearedKeys {
-			if value, ok := after[key]; ok && !blankValue(value) {
+			if value, ok := after[key]; ok && !common.IsBlankMetadataValue(value) {
 				delete(clearedKeys, key)
 			}
 		}
@@ -1161,6 +1161,14 @@ func (s *DocumentService) BatchUpdateDocumentMetadatas(
 		}
 		s.dropClearedMetadataFieldTypes(ctx, datasetID, cleared)
 	}
+
+	written := make(map[string]any, len(updates))
+	edited := metadataDeleteKeys(deletes)
+	for _, update := range updates {
+		written[update.Key] = update.Value
+		edited = append(edited, update.Key)
+	}
+	s.reviewWrittenMetadata(ctx, datasetID, written, edited)
 
 	return &BatchUpdateMetadatasResponse{Updated: len(applied), MatchedDocs: len(ids)}, common.CodeSuccess, nil
 }

@@ -598,6 +598,14 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 				txCode = common.CodeDataError
 				return err
 			}
+			if err = validateDeclaredTimePrecisions(declaredConfig); err != nil {
+				txCode = common.CodeDataError
+				return err
+			}
+			if err = recordDeclaredMetadataContracts(ctx, tx, lockedKB.ID, declaredConfig); err != nil {
+				txCode = common.CodeServerError
+				return err
+			}
 		}
 
 		if len(updates) > 0 {

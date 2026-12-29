@@ -29,6 +29,7 @@ export type IMetaDataReturnJSONType = Record<
 export interface IMetaDataReturnJSONSettingItem {
   key: string;
   type?: string;
+  time_precision?: MetadataTimePrecision;
   description?: string;
   enum?: string[];
 }
@@ -59,17 +60,21 @@ export type MetadataValueType =
   | 'time'
   | 'number';
 
+export type MetadataTimePrecision = 'year' | 'month' | 'day' | 'datetime';
+
 export type IMetaDataTableData = {
   field: string;
   description: string;
   restrictDefinedValues?: boolean;
   values: string[];
   valueType?: MetadataValueType;
+  timePrecision?: MetadataTimePrecision;
 };
 
 export type IBuiltInMetadataItem = {
   key: string;
   type: MetadataValueType;
+  time_precision?: MetadataTimePrecision;
 };
 
 export type IManageModalProps = {

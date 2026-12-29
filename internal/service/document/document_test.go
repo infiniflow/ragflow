@@ -606,6 +606,7 @@ func setupServiceTestDBWithDSN(t *testing.T, dsn string) *gorm.DB {
 		// The metadata write paths record a hand-added field's type here; a test
 		// service without the table would be reading its own inability to type.
 		&entity.DatasetMetadataField{},
+		&entity.DatasetMetadataCheck{},
 	}
 	// The write-intent tables (metadata, projection, blob) exist only in an
 	// enterprise build, so only its fixtures migrate them.

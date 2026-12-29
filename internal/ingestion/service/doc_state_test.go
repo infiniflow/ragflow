@@ -43,6 +43,8 @@ type stubDocStateSvc struct {
 	recordedMeta  map[string]any
 	recordedCalls int
 	setErr        error
+	// conform stands in for the dataset's field contracts.
+	conform func(meta map[string]any) map[string]any
 }
 
 func (s *stubDocStateSvc) GetDocumentMetadataByID(ctx context.Context, docID string) (map[string]any, error) {
@@ -62,6 +64,13 @@ func (s *stubDocStateSvc) SetDocumentMetadata(ctx context.Context, docID string,
 		s.metaData[k] = v
 	}
 	return nil
+}
+
+func (s *stubDocStateSvc) ConformProducedMetadata(_ context.Context, _ string, meta map[string]any) map[string]any {
+	if s.conform != nil {
+		return s.conform(meta)
+	}
+	return meta
 }
 
 func (s *stubDocStateSvc) RecordMetadataFieldTypes(ctx context.Context, kbID, tenantID string, meta map[string]any) error {
@@ -500,4 +509,30 @@ func TestDocStateUpdater_ManagedMetadataClearsStaleKeysAndPreservesUserFields(t 
 			t.Fatalf("user-maintained key lost: %#v", svc.metaData)
 		}
 	})
+}
+
+func TestDocStateUpdater_HoldsProducedValuesToTheContract(t *testing.T) {
+	// The value the contract refuses must neither be stored nor recorded, and the
+	// stored value of a field the run does not manage stays.
+	svc := &stubDocStateSvc{
+		metaData: map[string]any{"owner": "alice"},
+		conform: func(meta map[string]any) map[string]any {
+			kept := map[string]any{}
+			for key, value := range meta {
+				if key != "status" {
+					kept[key] = value
+				}
+			}
+			return kept
+		},
+	}
+	(&docStateUpdater{docSvc: svc}).apply(t.Context(), &taskpkg.PipelineResult{
+		DocID: "doc-1", KbID: "kb-1", Metadata: map[string]any{"status": "archived", "year": 2025.0},
+	})
+	if want := map[string]any{"owner": "alice", "year": 2025.0}; !reflect.DeepEqual(svc.metaData, want) {
+		t.Fatalf("stored = %#v, want %#v", svc.metaData, want)
+	}
+	if want := map[string]any{"year": 2025.0}; !reflect.DeepEqual(svc.recordedMeta, want) {
+		t.Fatalf("recorded = %#v, want %#v", svc.recordedMeta, want)
+	}
 }

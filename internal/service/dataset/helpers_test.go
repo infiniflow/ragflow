@@ -34,7 +34,7 @@ func TestValidateDeclaredMetadataTypeChangesLocksRecordedTypes(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
 	ctx := t.Context()
-	if err := dao.NewDatasetMetadataFieldDAO().InsertIfAbsent(ctx, db, []*entity.DatasetMetadataField{
+	if _, err := dao.NewDatasetMetadataFieldDAO().InsertIfAbsent(ctx, db, []*entity.DatasetMetadataField{
 		{TenantID: "tenant-1", KBID: "kb-1", Key: "author", Type: "string"},
 	}); err != nil {
 		t.Fatalf("insert field type: %v", err)

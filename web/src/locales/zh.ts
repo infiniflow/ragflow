@@ -608,6 +608,16 @@ export default {
         changesAffectNewParses: '更改仅影响新的解析。',
         // editMetadataForDataset: '查看和编辑元数据 ',
         restrictDefinedValues: '限制为已定义的值',
+        timePrecision: '时间精度',
+        timePrecisionTip:
+          '该字段的所有值都按此精度存储。更精细的值会被截断，精度不足的值会被拒绝。',
+        timePrecisions: {
+          none: '未设置',
+          year: '年 (2025)',
+          month: '月 (2025-07)',
+          day: '日 (2025-07-31)',
+          datetime: '日期和时间 (2025-07-31T08:00:00)',
+        },
         metadataGenerationSettings: '元数据生成设置',
         // manageMetadataForDataset: '管理此知识库的元数据',
         manageMetadata: '管理元数据',

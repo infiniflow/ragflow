@@ -31,6 +31,8 @@ import { useTranslation } from 'react-i18next';
 import {
   MetadataType,
   metadataValueTypeEnum,
+  NO_TIME_PRECISION,
+  TIME_PRECISIONS,
   metadataValueTypeOptions,
 } from './constant';
 import { useManageValues } from './hooks/use-manage-values-modal';
@@ -245,6 +247,30 @@ export const ManageValuesModal = (props: IManageValuesProps) => {
                 }
               }
             },
+          },
+        ]
+      : []),
+    ...(isShowType &&
+    (metadataType === MetadataType.Setting ||
+      metadataType === MetadataType.SingleFileSetting)
+      ? [
+          {
+            name: 'timePrecision',
+            label: t('knowledgeDetails.metadata.timePrecision'),
+            tooltip: t('knowledgeDetails.metadata.timePrecisionTip'),
+            type: FormFieldType.Select,
+            options: [NO_TIME_PRECISION, ...TIME_PRECISIONS].map((value) => ({
+              value,
+              label: t(`knowledgeDetails.metadata.timePrecisions.${value}`),
+            })),
+            defaultValue: metaData.timePrecision || NO_TIME_PRECISION,
+            shouldRender: (formData: any) =>
+              formData.valueType === metadataValueTypeEnum.time,
+            onChange: (value: string) =>
+              handleChange(
+                'timePrecision',
+                value === NO_TIME_PRECISION ? undefined : value,
+              ),
           },
         ]
       : []),

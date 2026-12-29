@@ -569,3 +569,54 @@ func TestUpdateDocumentMetadataConfig_KBAndTenantLookupFailure(t *testing.T) {
 		t.Fatalf("tenant lookup failure code=%v err=%v, want code=%v", code, err, wantCode)
 	}
 }
+
+func TestMetadataConfigSaveRecordsTheTimePrecision(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertCreateDatasetTenant(t, "tenant-1")
+	insertDatasetMetadataConfigKB(t, "kb-1", "tenant-1")
+	fieldDAO := dao.NewDatasetMetadataFieldDAO()
+	if _, err := fieldDAO.InsertIfAbsent(t.Context(), db, []*entity.DatasetMetadataField{
+		{KBID: "kb-1", TenantID: "tenant-1", Key: "published", Type: "time"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+	svc := &DatasetService{kbDAO: dao.NewKnowledgebaseDAO(), tenantDAO: dao.NewTenantDAO()}
+	save := func(field service.MetadataConfigField) (common.ErrorCode, error) {
+		_, code, err := svc.UpdateMetadataConfig(ctx, "kb-1", &service.MetadataConfigRequest{
+			Metadata: []service.MetadataConfigField{field},
+		})
+		return code, err
+	}
+
+	for name, field := range map[string]service.MetadataConfigField{
+		"unknown precision":         {Key: "published", Type: "time", TimePrecision: "week"},
+		"precision on a text field": {Key: "author", Type: "string", TimePrecision: "day"},
+	} {
+		if code, err := save(field); err == nil || code != common.CodeDataError {
+			t.Errorf("%s: code=%v err=%v, want a data error", name, code, err)
+		}
+	}
+	if checks, _ := fieldDAO.ListChecks(ctx, db, "", 10); len(checks) != 0 {
+		t.Fatalf("a refused save queued a check: %v", checks)
+	}
+
+	if code, err := save(service.MetadataConfigField{Key: "published", Type: "time", TimePrecision: " Month "}); err != nil {
+		t.Fatalf("code=%v err=%v", code, err)
+	}
+	rows, err := fieldDAO.ListByKBs(ctx, db, []string{"kb-1"}, nil)
+	if err != nil || len(rows) != 1 || rows[0].TimePrecision != "month" {
+		t.Fatalf("rows = %#v, %v, want the month precision recorded", rows, err)
+	}
+	if checks, _ := fieldDAO.ListChecks(ctx, db, "", 10); len(checks) != 1 {
+		t.Fatalf("checks = %v, want the stored values checked against the new contract", checks)
+	}
+	kb, err := dao.NewKnowledgebaseDAO().GetByID(ctx, db, "kb-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := common.DeclaredMetadataContracts(kb.ParserConfig)["published"].TimePrecision; got != "month" {
+		t.Fatalf("saved precision = %q, want month", got)
+	}
+}

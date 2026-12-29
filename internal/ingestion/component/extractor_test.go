@@ -892,7 +892,7 @@ func TestCoerceMetadataToDeclaredTypes(t *testing.T) {
 		"untyped": "kept",
 	}
 
-	got := coerceMetadataToDeclaredTypes(t.Context(), "", parsed, fields)
+	got := coerceMetadataToContract(t.Context(), "", parsed, fields)
 
 	want := map[string]any{
 		"tags":    []any{"solo"},
@@ -901,23 +901,41 @@ func TestCoerceMetadataToDeclaredTypes(t *testing.T) {
 		"untyped": "kept",
 	}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("coerceMetadataToDeclaredTypes = %#v, want %#v", got, want)
+		t.Fatalf("coerceMetadataToContract = %#v, want %#v", got, want)
 	}
 }
 
 func TestCoerceMetadataToDeclaredTypesDropsUnrepresentableValues(t *testing.T) {
 	fields := []common.MetadataFieldDef{{Key: "year", Type: "number"}}
-	got := coerceMetadataToDeclaredTypes(t.Context(), "", map[string]any{"year": "many"}, fields)
+	got := coerceMetadataToContract(t.Context(), "", map[string]any{"year": "many"}, fields)
 	if len(got) != 0 {
-		t.Fatalf("coerceMetadataToDeclaredTypes = %#v, want the value dropped", got)
+		t.Fatalf("coerceMetadataToContract = %#v, want the value dropped", got)
+	}
+}
+
+func TestCoerceMetadataToContractHoldsEnumAndPrecision(t *testing.T) {
+	fields := []common.MetadataFieldDef{
+		{Key: "status", Type: "string", Enum: []string{"Draft", " final "}},
+		{Key: "state", Type: "string", Enum: []string{"open"}},
+		{Key: "tags", Type: "list", Enum: []string{"a", "b"}},
+		{Key: "published", Type: "time", TimePrecision: "month"},
+		{Key: "signed", Type: "time", TimePrecision: "day"},
+	}
+	got := coerceMetadataToContract(t.Context(), "", map[string]any{
+		"status": " FINAL", "state": "unknown", "tags": []any{"a", "z"},
+		"published": "2025-07-31", "signed": "2025",
+	}, fields)
+	want := map[string]any{"status": "final", "tags": []any{"a"}, "published": "2025-07"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("coerceMetadataToContract = %#v, want %#v", got, want)
 	}
 }
 
 func TestCoerceMetadataToDeclaredTypesWithoutTypesIsANoOp(t *testing.T) {
 	parsed := map[string]any{"year": "2024"}
-	got := coerceMetadataToDeclaredTypes(t.Context(), "", parsed, []common.MetadataFieldDef{{Key: "year"}})
+	got := coerceMetadataToContract(t.Context(), "", parsed, []common.MetadataFieldDef{{Key: "year"}})
 	if !reflect.DeepEqual(got, parsed) {
-		t.Fatalf("coerceMetadataToDeclaredTypes = %#v, want %#v", got, parsed)
+		t.Fatalf("coerceMetadataToContract = %#v, want %#v", got, parsed)
 	}
 }
 

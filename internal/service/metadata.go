@@ -188,32 +188,38 @@ func (s *MetadataService) searchMetadataByKBs(ctx context.Context, kbIDs []strin
 // metadataScanPageSize is the page size of a full metadata scan.
 const metadataScanPageSize = 1000
 
-// searchAllMetadataByKBs reads every metadata row of the given datasets: via
-// MetadataRowWalker when the engine supports it, a single snapshot on
-// OpenGauss, otherwise offset paging.
+// searchAllMetadataByKBs reads every metadata row of the given datasets into one
+// response.
 func (s *MetadataService) searchAllMetadataByKBs(ctx context.Context, kbIDs []string) (*SearchMetadataResponse, error) {
-	if len(kbIDs) == 0 {
-		return &SearchMetadataResponse{MetadataRecords: []map[string]interface{}{}}, nil
+	response := &SearchMetadataResponse{MetadataRecords: make([]map[string]interface{}, 0)}
+	err := s.walkMetadataByKBs(ctx, kbIDs, func(rows []map[string]interface{}) error {
+		response.MetadataRecords = append(response.MetadataRecords, rows...)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	if s == nil || s.docEngine == nil {
-		return &SearchMetadataResponse{MetadataRecords: []map[string]interface{}{}}, nil
+	return response, nil
+}
+
+// walkMetadataByKBs visits every metadata row of the given datasets, a page at a
+// time: via MetadataRowWalker when the engine supports it, a single snapshot on
+// OpenGauss, otherwise offset paging.
+func (s *MetadataService) walkMetadataByKBs(ctx context.Context, kbIDs []string, visit func(rows []map[string]interface{}) error) error {
+	if len(kbIDs) == 0 || s == nil || s.docEngine == nil {
+		return nil
 	}
 
 	groups, err := dao.GroupKBIDsByTenant(ctx, dao.DB, kbIDs)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
-	response := &SearchMetadataResponse{MetadataRecords: make([]map[string]interface{}, 0)}
 	for _, group := range groups {
 		filter := map[string]interface{}{"kb_id": group.KBIDs}
 		if walker, ok := s.docEngine.(types.MetadataRowWalker); ok {
-			walkErr := walker.WalkMetadata(ctx, group.TenantID, group.KBIDs, func(rows []map[string]interface{}) error {
-				response.MetadataRecords = append(response.MetadataRecords, rows...)
-				return nil
-			})
-			if walkErr != nil {
-				return nil, fmt.Errorf("metadata scan for tenant %s failed: %w", group.TenantID, walkErr)
+			if err := walker.WalkMetadata(ctx, group.TenantID, group.KBIDs, visit); err != nil {
+				return fmt.Errorf("metadata scan for tenant %s failed: %w", group.TenantID, err)
 			}
 			continue
 		}
@@ -224,12 +230,14 @@ func (s *MetadataService) searchAllMetadataByKBs(ctx context.Context, kbIDs []st
 				Filter:   filter,
 			})
 			if err != nil {
-				return nil, fmt.Errorf("metadata search for tenant %s failed: %w", group.TenantID, err)
+				return fmt.Errorf("metadata search for tenant %s failed: %w", group.TenantID, err)
 			}
 			if searchResult == nil {
 				continue
 			}
-			response.MetadataRecords = append(response.MetadataRecords, searchResult.MetadataRecords...)
+			if err := visit(searchResult.MetadataRecords); err != nil {
+				return err
+			}
 			continue
 		}
 		for offset := 0; ; {
@@ -240,12 +248,14 @@ func (s *MetadataService) searchAllMetadataByKBs(ctx context.Context, kbIDs []st
 				Filter:   filter,
 			})
 			if err != nil {
-				return nil, fmt.Errorf("metadata search for tenant %s failed: %w", group.TenantID, err)
+				return fmt.Errorf("metadata search for tenant %s failed: %w", group.TenantID, err)
 			}
 			if searchResult == nil || len(searchResult.MetadataRecords) == 0 {
 				break
 			}
-			response.MetadataRecords = append(response.MetadataRecords, searchResult.MetadataRecords...)
+			if err := visit(searchResult.MetadataRecords); err != nil {
+				return err
+			}
 			offset += len(searchResult.MetadataRecords)
 			// The backend's exact total is the stop condition that cannot lie:
 			// a short page does not prove the set ended (an engine may cap the
@@ -263,7 +273,7 @@ func (s *MetadataService) searchAllMetadataByKBs(ctx context.Context, kbIDs []st
 			}
 		}
 	}
-	return response, nil
+	return nil
 }
 
 // MetadataForDocIDs returns doc_id → its metadata fields, reading ONLY the given documents

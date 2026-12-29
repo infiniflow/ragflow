@@ -187,6 +187,9 @@ func (d *DatasetService) CreateDataset(ctx context.Context, req *service.CreateD
 		if err := pipelinepkg.NormalizeParserConfigPages(req.ParserConfig); err != nil {
 			return nil, common.CodeArgumentError, err
 		}
+		if err := validateDeclaredTimePrecisions(req.ParserConfig); err != nil {
+			return nil, common.CodeDataError, err
+		}
 	}
 	isPipeline := pipelineID != nil && strings.TrimSpace(*pipelineID) != ""
 	// design C5/G3: an empty version in Pipeline mode is no longer auto-backfilled
@@ -716,6 +719,9 @@ func (d *DatasetService) DeleteDatasetTx(ctx context.Context, db *gorm.DB, kb *e
 		// The recorded metadata field types are scoped to this dataset: nothing can
 		// write against them once its row is gone, and a dataset recreated under the
 		// same name gets a new id.
+		if err := tx.Where("kb_id = ?", kb.ID).Delete(&entity.DatasetMetadataCheck{}).Error; err != nil {
+			return fmt.Errorf("delete dataset error for %s: %w", kb.ID, err)
+		}
 		if err := tx.Where("kb_id = ?", kb.ID).Delete(&entity.DatasetMetadataField{}).Error; err != nil {
 			return fmt.Errorf("delete dataset error for %s: %w", kb.ID, err)
 		}
