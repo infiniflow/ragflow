@@ -124,3 +124,32 @@ func TestSPMVocabRejectsBadInput(t *testing.T) {
 		t.Fatal("expected an error for a piece id outside the score table")
 	}
 }
+
+func TestSPMVocabNULBytesDoNotMatchPieces(t *testing.T) {
+	vocab := testByteVocab(t, false)
+	if vocab.hasPieceAt("\x00\x00▁a", 0) {
+		t.Fatal("hasPieceAt reported a piece starting at NUL")
+	}
+	cases := []struct {
+		text string
+		want []int32
+	}{
+		{"\x00\x00▁a", []int32{6, 0}},
+		{"\x00▁a", []int32{6, 0}},
+		{"▁a\x00\x00▁b", []int32{0, 6, 1}},
+	}
+	for _, tc := range cases {
+		got := vocab.TokenIDs(tc.text)
+		if len(got) != len(tc.want) {
+			t.Fatalf("%q: ids want %v, got %v", tc.text, tc.want, got)
+		}
+		for i := range tc.want {
+			if got[i] != tc.want[i] {
+				t.Fatalf("%q: id %d want %d, got %d (all=%v)", tc.text, i, tc.want[i], got[i], got)
+			}
+		}
+		if cnt := vocab.Count(tc.text); cnt != len(tc.want) {
+			t.Fatalf("%q: count want %d, got %d", tc.text, len(tc.want), cnt)
+		}
+	}
+}

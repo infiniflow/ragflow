@@ -102,6 +102,9 @@ func (t *daTrie) Len() int {
 
 // child returns the slot reached from node by byte c.
 func (t *daTrie) child(node uint32, c byte) (uint32, bool) {
+	if c == 0 {
+		return 0, false
+	}
 	next := (t.units[node] >> daBaseShift) + uint32(c)
 	if next >= uint32(len(t.units)) {
 		return 0, false
