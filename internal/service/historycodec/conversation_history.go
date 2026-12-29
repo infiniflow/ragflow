@@ -14,13 +14,15 @@
 //  limitations under the License.
 //
 
-package entity
+package historycodec
 
 import (
 	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"ragflow/internal/entity"
 )
 
 // ConversationHistoryOptions selects message payloads needed by the caller.
@@ -63,8 +65,8 @@ func splitConversationMessages(raw json.RawMessage) ([]json.RawMessage, error) {
 }
 
 // FlattenConversationMessage preserves nonstandard values in message metadata.
-func FlattenConversationMessage(item json.RawMessage) (ConversationMessageFields, error) {
-	var fields ConversationMessageFields
+func FlattenConversationMessage(item json.RawMessage) (entity.ConversationMessageFields, error) {
+	var fields entity.ConversationMessageFields
 	var metadata map[string]json.RawMessage
 	if err := json.Unmarshal(item, &metadata); err != nil {
 		return fields, err
@@ -106,7 +108,7 @@ func FlattenConversationMessage(item json.RawMessage) (ConversationMessageFields
 }
 
 // MarshalConversationMessage reconstructs a message with the requested detail fields.
-func MarshalConversationMessage(fields ConversationMessageFields, options ConversationHistoryOptions) (json.RawMessage, error) {
+func MarshalConversationMessage(fields entity.ConversationMessageFields, options ConversationHistoryOptions) (json.RawMessage, error) {
 	metadata := make(map[string]json.RawMessage)
 	if len(fields.Metadata) > 0 {
 		if err := json.Unmarshal([]byte(fields.Metadata), &metadata); err != nil {
@@ -142,24 +144,24 @@ func MarshalConversationMessage(fields ConversationMessageFields, options Conver
 }
 
 // ParseConversationHistory preserves payload indexes as stored message positions.
-func ParseConversationHistory(conversationID string, raw json.RawMessage) ([]ConversationMessage, error) {
+func ParseConversationHistory(conversationID string, raw json.RawMessage) ([]entity.ConversationMessage, error) {
 	items, err := splitConversationMessages(raw)
 	if err != nil {
 		return nil, fmt.Errorf("split message history: %w", err)
 	}
-	rows := make([]ConversationMessage, 0, len(items))
+	rows := make([]entity.ConversationMessage, 0, len(items))
 	for position, item := range items {
 		fields, err := FlattenConversationMessage(item)
 		if err != nil {
 			return nil, fmt.Errorf("flatten message %d: %w", position, err)
 		}
-		rows = append(rows, ConversationMessage{ConversationID: conversationID, Position: position, ConversationMessageFields: fields})
+		rows = append(rows, entity.ConversationMessage{ConversationID: conversationID, Position: position, ConversationMessageFields: fields})
 	}
 	return rows, nil
 }
 
 // AssembleConversationHistory encodes ordered message rows, including empty histories.
-func AssembleConversationHistory(conversationIDs []string, rows []ConversationMessage, options ConversationHistoryOptions) (map[string]json.RawMessage, error) {
+func AssembleConversationHistory(conversationIDs []string, rows []entity.ConversationMessage, options ConversationHistoryOptions) (map[string]json.RawMessage, error) {
 	result := make(map[string]json.RawMessage, len(conversationIDs))
 	itemsByConversation := make(map[string][]json.RawMessage, len(conversationIDs))
 	for _, row := range rows {

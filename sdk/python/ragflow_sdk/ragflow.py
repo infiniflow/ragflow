@@ -67,7 +67,7 @@ class RAGFlow:
 
         res = self.get("/models", params={"type": model_type}).json()
         if res.get("code") != 0:
-            raise RuntimeError(res["message"])
+            raise RAGFlowError(res.get("message"))
         models = []
         for model in res["data"]:
             # The server also lists built-ins without a tenant-configured provider instance.
@@ -147,6 +147,8 @@ class RAGFlow:
             raise RAGFlowError(res["message"])
 
     def get_dataset(self, name: str):
+        if not name or name.isspace():
+            raise ValueError("Dataset name must not be blank")
         _list = self.list_datasets(name=name)
         if len(_list) > 0:
             return _list[0]

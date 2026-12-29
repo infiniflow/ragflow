@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 import pytest
 from ragflow_sdk import RAGFlow
+from ragflow_sdk.ragflow import RAGFlowError
 
 
 @pytest.fixture
@@ -102,5 +103,13 @@ def test_list_models_rejects_invalid_filters(send, client, model_type):
 def test_list_models_reports_api_error(send, client):
     send.return_value.json.return_value = {"code": 403, "message": "Permission denied"}
 
-    with pytest.raises(RuntimeError, match="Permission denied"):
+    with pytest.raises(RAGFlowError, match="Permission denied"):
+        client.list_models()
+
+
+@patch("requests.Session.send")
+def test_list_models_reports_api_error_without_message(send, client):
+    send.return_value.json.return_value = {"code": 403}
+
+    with pytest.raises(RAGFlowError):
         client.list_models()

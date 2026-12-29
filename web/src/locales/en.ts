@@ -1338,6 +1338,8 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       chatSupport: 'Chat Support',
       replyInstantly: 'We typically reply instantly',
       typeYourMessage: 'Type your message...',
+      acceptPrediction:
+        'Use suggested draft (Tab or →). Press Esc to dismiss. {{suggestion}}',
       messagePlaceholder: 'Type your message here...',
       addPhotosAndFiles: 'Add photos and files',
       exit: 'Exit',
@@ -1701,6 +1703,9 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       linkupApiKeyTip:
         'When Linkup is selected, its web results supplement dataset retrieval.',
       linkupApiKeyMessage: 'Please enter your Linkup API Key',
+      octenApiKeyTip:
+        'When Octen is selected, its web search highlights supplement dataset retrieval.',
+      octenApiKeyMessage: 'Please enter your Octen API Key',
       olostepApiKeyTip:
         'When Olostep is selected, its web results supplement dataset retrieval.',
       olostepApiKeyMessage: 'Please enter your Olostep API Key',
@@ -4546,6 +4551,19 @@ Best for: Documents with flowing, contextually connected content — such as boo
       specStreamExtractUrl: 'URL',
       specStreamExtractUrlTip:
         'The absolute HTTP or HTTPS URL of the page or document to read. As an agent tool, the agent supplies the URL.',
+      scrapeDoExtract: 'Scrape.do extract',
+      scrapeDoExtractDescription:
+        'Read one web page with the Scrape.do API and return its title and text as Markdown. An API Key is required.',
+      scrapeDoApiKeyTip: 'Required. Enter your Scrape.do API Key.',
+      scrapeDoExtractUrl: 'URL',
+      scrapeDoExtractUrlTip:
+        'The absolute HTTP or HTTPS URL of the page to read. As an agent tool, the agent supplies the URL.',
+      scrapeDoRender: 'Render JavaScript',
+      scrapeDoRenderTip:
+        'Open the page in a browser and run its JavaScript before reading it. Uses more Scrape.do credits per request.',
+      scrapeDoSuper: 'Residential and mobile proxies',
+      scrapeDoSuperTip:
+        'Send the request through residential and mobile proxies. Uses more Scrape.do credits per request.',
       anySearchSearch: 'AnySearch',
       anySearchSearchDescription:
         'Web and vertical search through AnySearch: general web results, or finance, academic, code, legal and other verticals. Works without an API key.',
