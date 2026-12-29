@@ -14,11 +14,41 @@
 #  limitations under the License.
 #
 
+import importlib
+import importlib.metadata
+
 import ragflow_sdk
 
 
-def test_package_imports_without_distribution_metadata():
+def _reload_with_version(monkeypatch, version):
+    def fake_version(name):
+        assert name == "ragflow-sdk"
+        if isinstance(version, Exception):
+            raise version
+        return version
+
+    monkeypatch.setattr(importlib.metadata, "version", fake_version)
+    return importlib.reload(ragflow_sdk)
+
+
+def test_version_falls_back_without_distribution_metadata(monkeypatch):
     # Importing from a source checkout (no installed distribution) must not
     # raise PackageNotFoundError; __version__ falls back to "unknown".
-    assert isinstance(ragflow_sdk.__version__, str)
-    assert ragflow_sdk.__version__
+    try:
+        module = _reload_with_version(
+            monkeypatch,
+            importlib.metadata.PackageNotFoundError("ragflow-sdk"),
+        )
+        assert module.__version__ == "unknown"
+    finally:
+        monkeypatch.undo()
+        importlib.reload(ragflow_sdk)
+
+
+def test_version_comes_from_distribution_metadata(monkeypatch):
+    try:
+        module = _reload_with_version(monkeypatch, "1.2.3")
+        assert module.__version__ == "1.2.3"
+    finally:
+        monkeypatch.undo()
+        importlib.reload(ragflow_sdk)
