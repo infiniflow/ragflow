@@ -395,17 +395,9 @@ func TestGmailSyncRequestsCompleteMimePayload(t *testing.T) {
 					return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(data))}, nil
 				})}, nil
 			}
-			session, err := c.OpenSync(t.Context(), SyncRequest{FromBeginning: true})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer session.Close()
-			batch, err := session.NextBatch(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(batch.Documents) != 1 || !strings.Contains(string(batch.Documents[0].Blob), "invoice amount 125") {
-				t.Fatalf("mail body missing from synced document: %+v", batch.Documents)
+			documents := firstSyncBatch(t, c, SyncRequest{FromBeginning: true})
+			if len(documents) != 1 || !strings.Contains(string(documents[0].Blob), "invoice amount 125") {
+				t.Fatalf("mail body missing from synced document: %+v", documents)
 			}
 		})
 	}

@@ -451,16 +451,11 @@ func TestAirtableFingerprintsIgnoreReissuedAttachmentURLs(t *testing.T) {
 				"Open": map[string]any{"label": "Open", "url": buttonURL},
 			}}}}, nil
 		}
-		session, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true})
-		if err != nil {
-			t.Fatal(err)
+		documents := firstSyncBatch(t, connector, SyncRequest{FromBeginning: true})
+		if len(documents) != 2 {
+			t.Fatalf("documents = %+v, want record and attachment", documents)
 		}
-		defer session.Close()
-		batch, err := session.NextBatch(t.Context())
-		if err != nil || len(batch.Documents) != 2 {
-			t.Fatalf("batch = %+v, %v, want record and attachment", batch, err)
-		}
-		return batch.Documents
+		return documents
 	}
 
 	// The sync runner skips a document whose fingerprint equals the stored one.
