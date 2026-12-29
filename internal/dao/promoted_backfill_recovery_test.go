@@ -1,14 +1,36 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package dao
 
 import (
 	"context"
 	"testing"
+	"time"
 
 	"ragflow/internal/entity"
 )
 
 func TestScheduleRestartsCanceledPromotedTaskWithOlderCreateTime(t *testing.T) {
 	done := setupScopeChangeDB(t, "confluence")
+	doneAt := time.Now().Add(-time.Hour).UnixMilli()
+	if err := scopeChangeDB.Model(done).UpdateColumn("create_time", doneAt).Error; err != nil {
+		t.Fatalf("date done task: %v", err)
+	}
+	done.CreateTime = &doneAt
 	earlier := *done.CreateTime - 1000
 	fb := "0"
 	if err := scopeChangeDB.Create(&entity.SyncLogs{ID: "old-fail", ConnectorID: "conn-1", KbID: "kb-1", TaskType: "sync", Status: string(entity.TaskStatusFail), FromBeginning: &fb}).Error; err != nil {
