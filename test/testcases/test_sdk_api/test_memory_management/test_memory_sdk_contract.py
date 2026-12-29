@@ -93,22 +93,38 @@ def test_create_rejects_unsupported_sdk_arguments(sdk, http, unsupported):
     "filters,expected_query",
     [
         ({}, {"page": ["1"], "page_size": ["50"]}),
+        ({"tenant_id": None}, {"page": ["1"], "page_size": ["50"]}),
         (
-            {"page": 2, "page_size": 1, "tenant_id": "tenant-1", "memory_type": "raw", "storage_type": "table", "keywords": "sdk memory"},
-            {"page": ["2"], "page_size": ["1"], "tenant_id": ["tenant-1"], "memory_type": ["raw"], "storage_type": ["table"], "keywords": ["sdk memory"]},
+            {"page": 2, "page_size": 1, "tenant_id": "owner-1", "memory_type": "raw", "storage_type": "table", "keywords": "sdk memory"},
+            {"page": ["2"], "page_size": ["1"], "owner_ids": ["owner-1"], "memory_type": ["raw"], "storage_type": ["table"], "keywords": ["sdk memory"]},
         ),
         (
-            {"tenant_id": ["tenant-1", "tenant-2"], "memory_type": ["raw", "episodic"]},
-            {"page": ["1"], "page_size": ["50"], "tenant_id": ["tenant-1", "tenant-2"], "memory_type": ["raw", "episodic"]},
+            {"tenant_id": "owner-1,owner-2"},
+            {"page": ["1"], "page_size": ["50"], "owner_ids": ["owner-1,owner-2"]},
+        ),
+        (
+            {"tenant_id": ["owner-1", "owner-2"], "memory_type": ["raw", "episodic"]},
+            {"page": ["1"], "page_size": ["50"], "owner_ids": ["owner-1", "owner-2"], "memory_type": ["raw", "episodic"]},
         ),
     ],
-    ids=["defaults", "all-filters", "repeated-filter-keys"],
+    ids=["defaults", "explicit-none", "all-filters", "comma-separated-owners", "repeated-filter-keys"],
 )
 def test_list_query_and_response_mapping(sdk, http, filters, expected_query):
     http.return_value.json.return_value = {
         "code": 0,
         "message": "success",
-        "data": {"memory_list": [{"id": "memory-id", "name": "sdk-memory", "memory_type": ["raw", "semantic"]}], "total_count": 7},
+        "data": {
+            "memory_list": [
+                {
+                    "id": "memory-id",
+                    "name": "sdk-memory",
+                    "user_id": "owner-1",
+                    "tenant_id": "tenant-1",
+                    "memory_type": ["raw", "semantic"],
+                }
+            ],
+            "total_count": 7,
+        },
     }
 
     result = sdk.list_memory(**filters)
@@ -120,8 +136,25 @@ def test_list_query_and_response_mapping(sdk, http, filters, expected_query):
     assert memory.rag is sdk
     assert (memory.id, memory.name, memory.memory_type) == ("memory-id", "sdk-memory", ["raw", "semantic"])
     request = assert_request(http, "GET", "/memories")
-    assert parse_qs(urlsplit(request.url).query) == expected_query
+    query = parse_qs(urlsplit(request.url).query)
+    assert "tenant_id" not in query
+    assert query == expected_query
     assert request.body is None
+    assert (memory.user_id, memory.tenant_id) == ("owner-1", "tenant-1")
+
+
+def test_memory_preserves_user_id_distinct_from_tenant_id(sdk, http):
+    memory = Memory(sdk, {"id": "memory-id", "user_id": "owner-1", "tenant_id": "tenant-1"})
+    assert (memory.user_id, memory.tenant_id) == ("owner-1", "tenant-1")
+
+    default_memory = Memory(sdk, {"id": "memory-id"})
+    assert default_memory.user_id is None
+
+    row = {"id": "memory-id", "user_id": "owner-1", "tenant_id": "tenant-1", **CREATE_ARGUMENTS}
+    http.return_value.json.return_value = {"code": 0, "data": row}
+    created = sdk.create_memory(**CREATE_ARGUMENTS)
+    assert (created.user_id, created.tenant_id) == ("owner-1", "tenant-1")
+    assert_request(http, "POST", "/memories")
 
 
 @pytest.mark.parametrize("operation", ["update", "get_config"])

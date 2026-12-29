@@ -396,7 +396,7 @@ class RAGFlow:
             {
                 "page": page,
                 "page_size": page_size,
-                "tenant_id": tenant_id,
+                "owner_ids": tenant_id,
                 "memory_type": memory_type,
                 "storage_type": storage_type,
                 "keywords": keywords,
