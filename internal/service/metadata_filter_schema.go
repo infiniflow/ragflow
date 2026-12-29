@@ -18,6 +18,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -127,9 +128,10 @@ func (e *metaFilterEnum) add(values []string) {
 //   - A key is offered when a found dataset declares it or records a type for it.
 //   - The type is the one GetMetadataFieldTypes resolves; a key declared
 //     without a type is a string field, the default every reader applies.
-//   - A key declared with different scalar types is left out, unless a list wins:
-//     no single type fits its values, and the first one would depend on the order
-//     of the datasets.
+//   - A key that has different scalar types in the datasets is left out, unless a
+//     list wins: no single type fits its values, and the first one would depend on
+//     the order of the datasets or of the rows. The type a dataset declares counts,
+//     or else the one it recorded.
 //   - The first non-empty description wins, capped like every prompt field.
 //   - The enum is trimmed and de-duplicated, and it is the union of the declared
 //     ones only while every dataset that knows the key declares one: a dataset
@@ -137,12 +139,16 @@ func (e *metaFilterEnum) add(values []string) {
 //     value, so the union would wrongly present itself as complete. Only string
 //     and list fields carry an enum.
 func buildMetaFilterSchema(found []string, declared map[string][]common.MetadataFieldDef, rows []entity.DatasetMetadataField) metaFilterSchema {
-	types := mergeMetadataFieldTypes(rows, mergeDeclaredMetadataTypes(found, declared))
-
-	recorded := make(map[string][]string, len(found))
+	recorded := make(map[string][]entity.DatasetMetadataField, len(found))
 	for _, row := range rows {
-		recorded[row.KBID] = append(recorded[row.KBID], row.Key)
+		recorded[row.KBID] = append(recorded[row.KBID], row)
 	}
+	// A row of a dataset that was not found must not set a type.
+	foundRows := make([]entity.DatasetMetadataField, 0, len(rows))
+	for _, kbID := range found {
+		foundRows = append(foundRows, recorded[kbID]...)
+	}
+	types := mergeMetadataFieldTypes(foundRows, mergeDeclaredMetadataTypes(found, declared))
 
 	enums := make(map[string]*metaFilterEnum)
 	enumOf := func(key string) *metaFilterEnum {
@@ -154,8 +160,22 @@ func buildMetaFilterSchema(found []string, declared map[string][]common.Metadata
 	descriptions := make(map[string]string)
 	scalarTypes := make(map[string]string)
 	conflicting := make(map[string]bool)
+	addType := func(key, fieldType string) bool {
+		if !common.IsMetadataValueType(fieldType) {
+			return false
+		}
+		if fieldType != common.MetadataTypeList {
+			if first := scalarTypes[key]; first == "" {
+				scalarTypes[key] = fieldType
+			} else if first != fieldType {
+				conflicting[key] = true
+			}
+		}
+		return true
+	}
 	for _, kbID := range found {
 		declaredHere := make(map[string]bool)
+		typedHere := make(map[string]bool)
 		for _, field := range declared[kbID] {
 			key := strings.TrimSpace(field.Key)
 			if key == "" {
@@ -165,19 +185,17 @@ func buildMetaFilterSchema(found []string, declared map[string][]common.Metadata
 			if description := strings.TrimSpace(field.Description); description != "" && descriptions[key] == "" {
 				descriptions[key] = description
 			}
-			fieldType := strings.ToLower(strings.TrimSpace(field.Type))
-			if common.IsMetadataValueType(fieldType) && fieldType != common.MetadataTypeList {
-				if first := scalarTypes[key]; first == "" {
-					scalarTypes[key] = fieldType
-				} else if first != fieldType {
-					conflicting[key] = true
-				}
+			if addType(key, strings.ToLower(strings.TrimSpace(field.Type))) {
+				typedHere[key] = true
 			}
 			enumOf(key).add(field.Enum)
 		}
-		for _, key := range recorded[kbID] {
-			if !declaredHere[key] {
-				enumOf(key).open = true
+		for _, row := range recorded[kbID] {
+			if !declaredHere[row.Key] {
+				enumOf(row.Key).open = true
+			}
+			if !typedHere[row.Key] {
+				addType(row.Key, row.Type)
 			}
 		}
 	}
@@ -242,8 +260,8 @@ func (schema metaFilterSchema) narrow(selected []string, constraints map[string]
 // to the field's domain, and a number must be a number. Enum values are
 // rewritten to their declared spelling. Any invalid condition rejects the whole
 // filter, because dropping one condition can widen an "and" or narrow an "or".
-// The errors are logged, so they name the key and never the value, which is text
-// from the question.
+// The errors are logged, so they never repeat what the model answered, which can
+// be text from the question: only a key or an operator the schema offers is named.
 func validateGeneratedMetaFilter(schema metaFilterSchema, filters *MetaFilterResult) ([]MetaFilterCondition, string, error) {
 	logic := strings.ToLower(strings.TrimSpace(filters.Logic))
 	switch logic {
@@ -251,18 +269,18 @@ func validateGeneratedMetaFilter(schema metaFilterSchema, filters *MetaFilterRes
 		logic = "and"
 	case "and", "or":
 	default:
-		return nil, "", fmt.Errorf("unknown logic %q", filters.Logic)
+		return nil, "", errors.New("the logic is not \"and\" or \"or\"")
 	}
 
 	out := make([]MetaFilterCondition, 0, len(filters.Conditions))
 	for i, condition := range filters.Conditions {
 		field, ok := schema[condition.Key]
 		if !ok {
-			return nil, "", fmt.Errorf("condition %d: metadata key %q was not offered", i+1, condition.Key)
+			return nil, "", fmt.Errorf("condition %d: the metadata key was not offered", i+1)
 		}
 		op := common.NormalizeOperator(strings.TrimSpace(condition.Op))
 		if !slices.Contains(field.Operators, op) {
-			return nil, "", fmt.Errorf("condition %d: operator %q is not allowed on %s field %q", i+1, condition.Op, field.Type, condition.Key)
+			return nil, "", fmt.Errorf("condition %d: the operator is not allowed on %s field %q", i+1, field.Type, condition.Key)
 		}
 		condition.Op = op
 
