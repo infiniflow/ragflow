@@ -157,15 +157,24 @@ func listenOnTheOtherFamily(t *testing.T, handler http.Handler) (*httptest.Serve
 	return server, strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
 }
 
+// noContentOnTheOtherFamily starts the shared no-content server on the family
+// the resolver does not return first and returns its port. Both dial tests need
+// the same setup and the same SSRF opt-in.
+func noContentOnTheOtherFamily(t *testing.T) string {
+	t.Helper()
+	t.Setenv(EnvAllowAnyHost, "1")
+	_, port := listenOnTheOtherFamily(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	return port
+}
+
 // The standard dialer walks the addresses a name resolves to. The listener
 // sits on the family the resolver does not return first, so reaching it means
 // the dialer moved on from an address it could not use; the hook is the
 // production one, wrapped only to record what it was asked about.
 func TestSSRFDialerFallsBackToTheNextAddress(t *testing.T) {
-	t.Setenv(EnvAllowAnyHost, "1")
-	_, port := listenOnTheOtherFamily(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	}))
+	port := noContentOnTheOtherFamily(t)
 
 	// net.Dialer runs Control from the goroutines racing the addresses, so the
 	// recorder is guarded.
@@ -195,13 +204,10 @@ func TestSSRFDialerFallsBackToTheNextAddress(t *testing.T) {
 	}
 }
 
-// The client built by GetSSRFHTTPClient goes through the same dialer, so a name
+// The client built by newSSRFHTTPClient goes through the same dialer, so a name
 // with several addresses still connects once the first one is unusable.
 func TestSSRFClientReachesANameWithSeveralAddresses(t *testing.T) {
-	t.Setenv(EnvAllowAnyHost, "1")
-	_, port := listenOnTheOtherFamily(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	}))
+	port := noContentOnTheOtherFamily(t)
 
 	response, err := newSSRFHTTPClient().Get("http://localhost:" + port + "/")
 	if err != nil {
