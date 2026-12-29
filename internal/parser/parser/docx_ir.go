@@ -544,8 +544,8 @@ func buildDOCXJSONSectionsCore(irJSON string, sink *officeMediaSink, options doc
 	tableSequence := 0
 	var pendingCaption string
 	var headings []docxHeading
-	var emitElements func([]docxIRElement, bool, bool)
-	emitElements = func(elements []docxIRElement, topLevel, markHeadings bool) {
+	var emitElements func([]docxIRElement, bool)
+	emitElements = func(elements []docxIRElement, topLevel bool) {
 		if !topLevel {
 			parentHeadings := headings
 			headings = append([]docxHeading(nil), headings...)
@@ -577,7 +577,7 @@ func buildDOCXJSONSectionsCore(irJSON string, sink *officeMediaSink, options doc
 					pendingCaption = strings.TrimSpace(docxElementText(el, " "))
 					continue
 				}
-				sections = appendDOCXParagraphSections(sections, el, el.Type == "heading" && markHeadings, sink)
+				sections = appendDOCXParagraphSections(sections, el, el.Type == "heading", sink)
 
 			case "image":
 				sections = appendDOCXImageSection(sections, el.Data, sink, nil)
@@ -598,13 +598,13 @@ func buildDOCXJSONSectionsCore(irJSON string, sink *officeMediaSink, options doc
 
 			case "list":
 				for _, item := range el.Items {
-					emitElements(item.Content, false, markHeadings)
+					emitElements(item.Content, false)
 					if item.Nested != nil {
-						emitElements([]docxIRElement{{Type: "list", Items: item.Nested.Items}}, false, markHeadings)
+						emitElements([]docxIRElement{{Type: "list", Items: item.Nested.Items}}, false)
 					}
 				}
 			case "text_box":
-				emitElements(el.contentBlocks(), false, markHeadings)
+				emitElements(el.contentBlocks(), false)
 			}
 		}
 	}
@@ -624,7 +624,7 @@ func buildDOCXJSONSectionsCore(irJSON string, sink *officeMediaSink, options doc
 		bodyHeadings := headings
 		headings = nil
 		for _, part := range parts {
-			emitElements(part.Content, false, false)
+			emitElements(part.Content, false)
 		}
 		headings = bodyHeadings
 		// Filter the preceding body range only when a header or footer
@@ -638,7 +638,7 @@ func buildDOCXJSONSectionsCore(irJSON string, sink *officeMediaSink, options doc
 		if options.includeHeaderFooter {
 			emitHeaderFooter(sec.FirstPageHeader, sec.Header, sec.EvenPageHeader)
 		}
-		emitElements(sec.Elements, true, true)
+		emitElements(sec.Elements, true)
 		if options.includeHeaderFooter {
 			emitHeaderFooter(sec.FirstPageFooter, sec.Footer, sec.EvenPageFooter)
 		}

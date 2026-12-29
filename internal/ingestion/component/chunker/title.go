@@ -597,9 +597,6 @@ type outlineEntry struct {
 // Unicode character, not a byte). The right-hand bigram set is capped at
 // min(len(left), len(right)-1) runes.
 func outlineSimilarity(left, right string) float64 {
-	if trimmedLeft := strings.TrimSpace(left); trimmedLeft != "" && trimmedLeft == strings.TrimSpace(right) {
-		return 1
-	}
 	lr := []rune(left)
 	rr := []rune(right)
 	leftPairs := make(map[string]struct{}, max(0, len(lr)-1))
@@ -640,38 +637,10 @@ func outlineSimilarity(left, right string) float64 {
 // (len(outlines)/len(records) <= 0.03), in which case the caller falls back
 // to frequency-based detection. mostLevel is max(1, max_outline_level).
 func resolveOutlineLevels(records []lineRecord, outline []outlineEntry) (levels []int, mostLevel int, ok bool) {
-	return resolveOutlineLevelsWithMode(records, outline, false)
-}
-
-// resolveOutlineLevelsWithMode resolves heading levels from a document outline.
-// When structuredOutline is true (DOC/DOCX parsers that guarantee complete
-// layout="heading" markers in document order), only asserted heading records
-// match outline entries, multi-level outlines bypass the 3% sparsity guard,
-// and matching prefers unused exact titles in document order before fuzzy
-// similarity so similar or repeated Word headings retain their native levels.
-func resolveOutlineLevelsWithMode(records []lineRecord, outline []outlineEntry, structuredOutline bool) (levels []int, mostLevel int, ok bool) {
 	if len(outline) == 0 || len(records) == 0 {
 		return nil, 0, false
 	}
-	hasStructuredHeadings := false
-	if structuredOutline {
-		for _, rec := range records {
-			if rec.isText() && isHeadingLayout(rec.layout) {
-				hasStructuredHeadings = true
-				break
-			}
-		}
-	}
-	distinctLevels := make(map[int]struct{}, len(outline))
-	for _, o := range outline {
-		distinctLevels[o.level] = struct{}{}
-	}
-	// A parser that emits complete heading layout markers alongside a
-	// multi-level document outline (such as DOCX/DOC Word Heading styles)
-	// carries authoritative hierarchy even on long documents where headings
-	// represent fewer than 3% of paragraphs.
-	structuredMultiLevel := hasStructuredHeadings && len(distinctLevels) >= 2
-	if float64(len(outline))/float64(len(records)) <= 0.03 && !structuredMultiLevel {
+	if float64(len(outline))/float64(len(records)) <= 0.03 {
 		return nil, 0, false
 	}
 	maxLevel := 0
@@ -680,133 +649,26 @@ func resolveOutlineLevelsWithMode(records []lineRecord, outline []outlineEntry, 
 			maxLevel = o.level
 		}
 	}
-	fallbackHeadingLevel := max(1, maxLevel+1)
 	levels = make([]int, len(records))
-	matchedCount := 0
-	var used []bool
-	if hasStructuredHeadings {
-		used = make([]bool, len(outline))
-	}
-	cursor := 0
 	for i, rec := range records {
 		if !rec.isText() {
 			levels[i] = bodyLevel
 			continue
 		}
-		if hasStructuredHeadings && !isHeadingLayout(rec.layout) {
-			levels[i] = bodyLevel
-			continue
-		}
 		matched := 0
-		if hasStructuredHeadings {
-			if lvl, idx, found := matchStructuredOutline(rec.text, outline, used, cursor); found {
-				matched = lvl
-				if !used[idx] {
-					used[idx] = true
-					cursor = idx + 1
-				}
-			}
-		} else {
-			for _, o := range outline {
-				if outlineSimilarity(o.title, rec.text) > 0.8 {
-					matched = o.level + 1
-					break
-				}
+		for _, o := range outline {
+			if outlineSimilarity(o.title, rec.text) > 0.8 {
+				matched = o.level + 1
+				break
 			}
 		}
 		if matched == 0 {
-			if hasStructuredHeadings {
-				levels[i] = fallbackHeadingLevel
-			} else {
-				levels[i] = bodyLevel
-			}
+			levels[i] = bodyLevel
 		} else {
 			levels[i] = matched
-			matchedCount++
 		}
-	}
-	if hasStructuredHeadings && matchedCount == 0 {
-		return nil, 0, false
-	}
-	if hasStructuredHeadings {
-		return levels, fallbackHeadingLevel, true
 	}
 	return levels, max(1, maxLevel), true
-}
-
-// matchStructuredOutline resolves a structured Word heading against outline
-// entries in document order, preferring unused exact matches over fuzzy
-// candidates so similar or repeated titles preserve their native levels.
-func matchStructuredOutline(text string, outline []outlineEntry, used []bool, cursor int) (level int, idx int, ok bool) {
-	trimmed := strings.TrimSpace(text)
-	if trimmed == "" {
-		return 0, -1, false
-	}
-	for i := cursor; i < len(outline); i++ {
-		if !used[i] && strings.TrimSpace(outline[i].title) == trimmed {
-			return outline[i].level + 1, i, true
-		}
-	}
-	for i := 0; i < cursor && i < len(outline); i++ {
-		if !used[i] && strings.TrimSpace(outline[i].title) == trimmed {
-			return outline[i].level + 1, i, true
-		}
-	}
-	bestIdx := -1
-	bestSim := 0.8
-	for off := 0; off < len(outline); off++ {
-		i := (cursor + off) % len(outline)
-		if used[i] {
-			continue
-		}
-		if sim := outlineSimilarity(outline[i].title, text); sim > bestSim {
-			bestSim = sim
-			bestIdx = i
-		}
-	}
-	if bestIdx >= 0 {
-		return outline[bestIdx].level + 1, bestIdx, true
-	}
-	for i, o := range outline {
-		if strings.TrimSpace(o.title) == trimmed {
-			return o.level + 1, i, true
-		}
-	}
-	bestIdx = -1
-	bestSim = 0.8
-	for i, o := range outline {
-		if sim := outlineSimilarity(o.title, text); sim > bestSim {
-			bestSim = sim
-			bestIdx = i
-		}
-	}
-	if bestIdx >= 0 {
-		return outline[bestIdx].level + 1, bestIdx, true
-	}
-	return 0, -1, false
-}
-
-// isWordOutlineSource reports whether upstream file metadata was produced by
-// the DOC or DOCX parser, which emits complete layout="heading" markers in
-// document order alongside file.outline.
-func isWordOutlineSource(upstream schema.ChunkerFromUpstream) bool {
-	if upstream.File == nil || len(upstream.File.Extra) == 0 {
-		return false
-	}
-	raw, ok := upstream.File.Extra["format"]
-	if !ok || len(raw) == 0 {
-		return false
-	}
-	var format string
-	if err := json.Unmarshal(raw, &format); err != nil {
-		return false
-	}
-	switch strings.ToLower(strings.TrimSpace(format)) {
-	case "doc", "docx":
-		return true
-	default:
-		return false
-	}
 }
 
 // outlineFromUpstream reads the parser-supplied PDF outline from the decoded
@@ -924,15 +786,7 @@ type LevelContext struct {
 // resolve_title_levels: try the PDF outline branch first (when an outline is
 // supplied and dense enough), otherwise fall back to frequency detection.
 func newLevelContext(records []lineRecord, outline []outlineEntry, p *titleChunkerParam) LevelContext {
-	return newLevelContextWithOutlineMode(records, outline, false, p)
-}
-
-func newLevelContextForUpstream(records []lineRecord, upstream schema.ChunkerFromUpstream, p *titleChunkerParam) LevelContext {
-	return newLevelContextWithOutlineMode(records, outlineFromUpstream(upstream), isWordOutlineSource(upstream), p)
-}
-
-func newLevelContextWithOutlineMode(records []lineRecord, outline []outlineEntry, structuredOutline bool, p *titleChunkerParam) LevelContext {
-	if levels, mostLevel, ok := resolveOutlineLevelsWithMode(records, outline, structuredOutline); ok {
+	if levels, mostLevel, ok := resolveOutlineLevels(records, outline); ok {
 		return LevelContext{levels: levels, mostLevel: mostLevel}
 	}
 	levels := resolveTitleLevels(records, p)

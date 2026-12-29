@@ -98,19 +98,15 @@ func (p *DOCParser) ParseWithResult(ctx context.Context, filename string, data [
 			return ParseResult{Err: sink.err}
 		}
 		if len(sections) > 0 || irChanged || (p.RemoveHeaderFooter && len(buildDOCXJSONSectionsCore(irJSON, nil, docxSectionOptions{includeHeaderFooter: true})) > 0) {
-			outlines := extractDOCXOutlines(irJSON)
 			if p.RemoveTOC {
+				outlines := extractDOCXOutlines(irJSON)
 				sections = removeTOCWord(sections, outlines, isEnglishItems(sections))
 			}
 			if len(sections) == 0 {
 				sections = []map[string]any{{"text": "", "doc_type_kwd": "text"}}
 			}
-			fileMeta := map[string]any{"name": filename, "format": "doc"}
-			if len(outlines) > 0 {
-				fileMeta["outline"] = docxOutlinesToFileMeta(outlines)
-			}
 			return ParseResult{
-				File:     fileMeta,
+				File:     map[string]any{"name": filename, "format": "doc"},
 				JSON:     MapsToItems(sections),
 				Warnings: sink.warnings(),
 			}

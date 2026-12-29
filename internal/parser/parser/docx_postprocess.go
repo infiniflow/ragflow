@@ -121,31 +121,13 @@ func (ir docxIRDocument) outlines() []docxOutline {
 			if title == "" {
 				continue
 			}
-			level := el.Level - 1 // 0-based
-			if level < 0 {
-				level = 0
-			}
 			outlines = append(outlines, docxOutline{
 				Title: title,
-				Level: level,
+				Level: el.Level - 1, // 0-based
 			})
 		}
 	}
 	return outlines
-}
-
-func docxOutlinesToFileMeta(outlines []docxOutline) []map[string]any {
-	if len(outlines) == 0 {
-		return nil
-	}
-	result := make([]map[string]any, 0, len(outlines))
-	for _, o := range outlines {
-		result = append(result, map[string]any{
-			"title": o.Title,
-			"level": o.Level,
-		})
-	}
-	return result
 }
 
 // removeTOCWord filters TOC entries from docx items using heading outlines.
