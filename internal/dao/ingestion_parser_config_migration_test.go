@@ -575,6 +575,9 @@ func TestMigrateIngestionParserConfigsVersionAndEmptyRows(t *testing.T) {
 		skip    bool
 	}{
 		{"", false}, {"v0.27.2", false}, {"v1.0.0-rc1", false},
+		// dev1 covered the dataset cleanup only, so a database sitting on it still
+		// needs the conversion; dev2 is the version that records both.
+		{"v1.0.0-rc2.dev1", false},
 		{"v1.0.0-rc2.dev2", true},
 		{ingestionParserConfigTargetVersion, true}, {"v1.0.0", true},
 	} {
