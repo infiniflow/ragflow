@@ -18,6 +18,7 @@ package cli
 
 import (
 	"fmt"
+	"strconv"
 )
 
 // DeepDocShowVersionCommand show RAGFlow deepdoc version
@@ -221,17 +222,11 @@ func (c *CLI) DeepDocAddWorker(commandCount int, cmd *Command) (ResponseIf, erro
 		return nil, fmt.Errorf("no model type")
 	}
 
-	modelName, ok := cmd.Params["model_name"].(string)
-	if !ok {
-		return nil, fmt.Errorf("no model name")
-	}
-
 	payload := map[string]interface{}{
 		"model_type": modelType,
-		"model_name": modelName,
 	}
 
-	gpuNumber, ok := cmd.Params["gpu"].(int)
+	gpuNumber, ok := cmd.Params["gpu_number"].(int)
 	if ok {
 		payload["device_type"] = "gpu"
 		payload["device_id"] = gpuNumber
@@ -245,37 +240,31 @@ func (c *CLI) DeepDocAddWorker(commandCount int, cmd *Command) (ResponseIf, erro
 		return nil, fmt.Errorf("failed to add worker: %w", err)
 	}
 
-	return HandleCommonDataResponse(resp, fmt.Sprintf("add worker"))
+	return HandleSimpleResponse(resp, fmt.Sprintf("add worker"))
 }
 
-func (c *CLI) DeepDocDeleteWorker(commandCount int, cmd *Command) (ResponseIf, error) {
+func (c *CLI) DeepDocRemoveWorker(commandCount int, cmd *Command) (ResponseIf, error) {
 	if c.Config.CLIMode != DeepDocMode {
 		return nil, fmt.Errorf("this command is only allowed in DEDOC mode")
 	}
 
 	deepDocServerClient := c.DeepDocServerClientMap[c.Config.DeepDocClientConfig.CurrentDeepDocServer]
 
-	workerId, ok := cmd.Params["worker_id"].(string)
+	workerId, ok := cmd.Params["worker_id"].(int)
 	if ok {
-		resp, err := deepDocServerClient.Request(commandCount, "DELETE", "/deepdoc/workers/"+workerId, "web", nil, nil)
+		resp, err := deepDocServerClient.Request(commandCount, "DELETE", "/deepdoc/workers/"+strconv.Itoa(workerId), "web", nil, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to delete worker: %w", err)
 		}
-		return HandleCommonDataResponse(resp, fmt.Sprintf("delete worker"))
+		return HandleSimpleResponse(resp, fmt.Sprintf("delete worker"))
 	}
 	modelType, ok := cmd.Params["model_type"].(string)
 	if !ok {
 		return nil, fmt.Errorf("no model type")
 	}
 
-	modelName, ok := cmd.Params["model_name"].(string)
-	if !ok {
-		return nil, fmt.Errorf("no model name")
-	}
-
 	payload := map[string]interface{}{
 		"model_type": modelType,
-		"model_name": modelName,
 	}
 
 	gpuNumber, ok := cmd.Params["gpu"].(int)
@@ -291,7 +280,7 @@ func (c *CLI) DeepDocDeleteWorker(commandCount int, cmd *Command) (ResponseIf, e
 	if err != nil {
 		return nil, fmt.Errorf("failed to delete worker: %w", err)
 	}
-	return HandleCommonDataResponse(resp, fmt.Sprintf("delete worker"))
+	return HandleSimpleResponse(resp, fmt.Sprintf("delete worker"))
 }
 
 func (c *CLI) DeepDocListWorkers(commandCount int, cmd *Command) (ResponseIf, error) {
@@ -355,5 +344,5 @@ func (c *CLI) DeepDocShowService(commandCount int, cmd *Command) (ResponseIf, er
 		return nil, fmt.Errorf("failed to show service: %w", err)
 	}
 
-	return HandleCommonDataResponse(resp, fmt.Sprintf("show service"))
+	return HandleCommonResponse(resp, fmt.Sprintf("show service"))
 }

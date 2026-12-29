@@ -213,6 +213,7 @@ type PDFParser struct {
 	SoMarkEnableTableImage            bool
 	SoMarkEnableImageUnderstanding    bool
 	SoMarkKeepHeaderFooter            bool
+	SoMarkEnablePageRotate            bool
 	TCADPAPIServer                    string
 	TCADPAPIKey                       string
 	TCADPTableResultType              string
@@ -243,6 +244,15 @@ func NewPDFParser() *PDFParser {
 
 func (p *PDFParser) String() string {
 	return "PDFParser"
+}
+
+// setupBools sets the switches that setup holds, by their key in it.
+func setupBools(setup map[string]any, switches map[string]*bool) {
+	for key, target := range switches {
+		if v, ok := setup[key].(bool); ok {
+			*target = v
+		}
+	}
 }
 
 func (p *PDFParser) ConfigureFromSetup(setup map[string]any) {
@@ -339,27 +349,16 @@ func (p *PDFParser) ConfigureFromSetup(setup map[string]any) {
 	if v, ok := setup["somark_cs_format"].(string); ok && v != "" {
 		p.SoMarkCSFormat = v
 	}
-	if v, ok := setup["somark_enable_text_cross_page"].(bool); ok {
-		p.SoMarkEnableTextCrossPage = v
-	}
-	if v, ok := setup["somark_enable_table_cross_page"].(bool); ok {
-		p.SoMarkEnableTableCrossPage = v
-	}
-	if v, ok := setup["somark_enable_title_level_recognition"].(bool); ok {
-		p.SoMarkEnableTitleLevelRecognition = v
-	}
-	if v, ok := setup["somark_enable_inline_image"].(bool); ok {
-		p.SoMarkEnableInlineImage = v
-	}
-	if v, ok := setup["somark_enable_table_image"].(bool); ok {
-		p.SoMarkEnableTableImage = v
-	}
-	if v, ok := setup["somark_enable_image_understanding"].(bool); ok {
-		p.SoMarkEnableImageUnderstanding = v
-	}
-	if v, ok := setup["somark_keep_header_footer"].(bool); ok {
-		p.SoMarkKeepHeaderFooter = v
-	}
+	setupBools(setup, map[string]*bool{
+		"somark_enable_text_cross_page":         &p.SoMarkEnableTextCrossPage,
+		"somark_enable_table_cross_page":        &p.SoMarkEnableTableCrossPage,
+		"somark_enable_title_level_recognition": &p.SoMarkEnableTitleLevelRecognition,
+		"somark_enable_inline_image":            &p.SoMarkEnableInlineImage,
+		"somark_enable_table_image":             &p.SoMarkEnableTableImage,
+		"somark_enable_image_understanding":     &p.SoMarkEnableImageUnderstanding,
+		"somark_keep_header_footer":             &p.SoMarkKeepHeaderFooter,
+		"somark_enable_page_rotate":             &p.SoMarkEnablePageRotate,
+	})
 	if v, ok := setup["tcadp_apiserver"].(string); ok && v != "" {
 		p.TCADPAPIServer = v
 	}

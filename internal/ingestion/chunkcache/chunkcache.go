@@ -85,7 +85,7 @@ func Client() Store {
 // extra config that changes the result (a prompt, a JSON schema, a top-N).
 //
 // modelID is the identity of the model that produced the cached value:
-// for the "emb" kind that is the dataset's embedding model id (kb.embd_id);
+// for embeddings, use the dataset's embedding model id (kb.embd_id);
 // for the "extractor:*"/"meta"/"tagger" kinds it is the chat model id (llm_id,
 // or — when that is empty — the resolved tenant-default chat model). Callers
 // must resolve the model id to the value that actually generated the result

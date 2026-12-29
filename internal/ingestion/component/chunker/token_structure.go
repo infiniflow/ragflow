@@ -218,7 +218,7 @@ func assignSplitTableFigures(figures []schema.ChunkFigure, parts []schema.ChunkD
 	for _, fig := range figures {
 		targetIdx := 0
 		if fig.Source != nil {
-			if row := nonNegativeIndex(fig.Source.Extra["row_index"]); row != nil && *row > 0 {
+			if row := nonNegativeIndex(fig.Source.Fields["row_index"]); row != nil && *row > 0 {
 				dataRow := *row - 1 - headerRows
 				for i, r := range ranges {
 					if dataRow >= r[0] && dataRow < r[1] {

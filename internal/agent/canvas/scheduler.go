@@ -169,6 +169,7 @@ func statePre(ctx context.Context, in map[string]any, state *CanvasState) (map[s
 	// the upstream outputs the state post handler already wrote.
 	if state != nil {
 		if ctxState, _ := runtime.GetStateFromContext(ctx); ctxState != nil && ctxState != state {
+			ctxState.RestoreRetrieval(state)
 			localHistory := state.SnapshotHistory()
 			contextHistory := ctxState.SnapshotHistory()
 			localMemory := state.SnapshotMemory()
@@ -253,6 +254,7 @@ func statePost(ctx context.Context, out map[string]any, state *CanvasState) (map
 		state.ReplaceNamespaces(sysNS, envNS, globalsNS)
 		state.SetHistory(ctxState.SnapshotHistory())
 		state.SetMemory(ctxState.SnapshotMemory())
+		state.SaveRetrieval(ctxState)
 	}
 	return out, nil
 }
@@ -443,6 +445,7 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 			st.Path = append([]string(nil), ctxState.Path...)
 			st.SetHistory(ctxState.SnapshotHistory())
 			st.SetMemory(ctxState.SnapshotMemory())
+			st.SaveRetrieval(ctxState)
 			return st
 		}
 		st := NewCanvasState("", "")

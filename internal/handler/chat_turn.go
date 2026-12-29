@@ -24,6 +24,19 @@ import (
 	"ragflow/internal/service"
 )
 
+func (h *ChatSessionHandler) ChatPrediction(c *gin.Context) {
+	text, err := h.chatSessionService.ChatPrediction(c.Request.Context(), c.Param("chat_id"), c.Param("session_id"), c.Param("turn_id"))
+	respondChatPrediction(c, text, err)
+}
+
+func respondChatPrediction(c *gin.Context, text string, err error) {
+	if err != nil {
+		common.RespondError(c, common.CodeDataError, "Turn unavailable")
+		return
+	}
+	common.RespondSuccess(c, gin.H{"turn_id": c.Param("turn_id"), "text": text}, "")
+}
+
 func (h *ChatSessionHandler) GetChatTurnView(c *gin.Context) {
 	options, err := sessionHistoryQuery(c)
 	if err != nil {

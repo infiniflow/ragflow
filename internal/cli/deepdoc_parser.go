@@ -747,8 +747,8 @@ func (p *Parser) parseDeepDocAddDeepDoc() (*Command, error) {
 	return cmd, nil
 }
 
-// syntax: add worker ocr-det 'abc'
-// syntax: add worker ocr-det 'abc' gpu 0
+// syntax: add worker ocr-det
+// syntax: add worker ocr-det gpu 0
 func (p *Parser) parseDeepDocAddWorker() (*Command, error) {
 	p.nextToken() // consume WORKER
 
@@ -756,9 +756,9 @@ func (p *Parser) parseDeepDocAddWorker() (*Command, error) {
 
 	switch p.curToken.Type {
 	case TokenOCRDetect:
-		cmd.Params["model_type"] = "ocr_detect"
+		cmd.Params["model_type"] = "ocr-det"
 	case TokenOCRRecognition:
-		cmd.Params["model_type"] = "ocr_recognition"
+		cmd.Params["model_type"] = "ocr-rec"
 	case TokenDLA:
 		cmd.Params["model_type"] = "dla"
 	case TokenTable:
@@ -768,18 +768,9 @@ func (p *Parser) parseDeepDocAddWorker() (*Command, error) {
 	}
 	p.nextToken() // consume model type
 
-	modelName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, err
-	}
-	p.nextToken() // consume model name
-
-	cmd.Params["model_name"] = modelName
-
 	if p.curToken.Type == TokenGPU {
 		p.nextToken() // consume GPU
-		var gpuNumber int
-		gpuNumber, err = p.parseNumber()
+		gpuNumber, err := p.parseNumber()
 		if err != nil {
 			return nil, err
 		}
@@ -802,8 +793,6 @@ func (p *Parser) parseDeepDocDeleteCommands() (*Command, error) {
 		return p.parseDeepDocDeleteSyncer()
 	case TokenDeepDoc:
 		return p.parseDeepDocDeleteDeepDoc()
-	case TokenWorker:
-		return p.parseDeepDocDeleteWorker()
 	default:
 		return nil, fmt.Errorf("unknown ADD target: %s", p.curToken.Value)
 	}
@@ -907,23 +896,23 @@ func (p *Parser) parseDeepDocDeleteDeepDoc() (*Command, error) {
 	return cmd, nil
 }
 
-// syntax: delete worker dla 'abc';
-func (p *Parser) parseDeepDocDeleteWorker() (*Command, error) {
+// syntax: remove worker dla;
+func (p *Parser) parseDeepDocRemoveWorker() (*Command, error) {
 	p.nextToken() // consume WORKER
 
-	cmd := NewCommand("deepdoc_delete_worker")
+	cmd := NewCommand("deepdoc_remove_worker")
 
 	switch p.curToken.Type {
 	case TokenOCRDetect:
-		cmd.Params["model_type"] = "ocr_detect"
+		cmd.Params["model_type"] = "ocr-det"
 	case TokenOCRRecognition:
-		cmd.Params["model_type"] = "ocr_recognition"
+		cmd.Params["model_type"] = "ocr-rec"
 	case TokenDLA:
 		cmd.Params["model_type"] = "dla"
 	case TokenTable:
 		cmd.Params["model_type"] = "table"
-	case TokenQuotedString:
-		workerId, err := p.parseQuotedString()
+	case TokenNumber:
+		workerId, err := p.parseNumber()
 		if err != nil {
 			return nil, err
 		}
@@ -934,18 +923,9 @@ func (p *Parser) parseDeepDocDeleteWorker() (*Command, error) {
 	}
 	p.nextToken() // consume model type
 
-	modelName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, err
-	}
-	p.nextToken() // consume model name
-
-	cmd.Params["model_name"] = modelName
-
 	if p.curToken.Type == TokenGPU {
 		p.nextToken() // consume GPU
-		var gpuNumber int
-		gpuNumber, err = p.parseNumber()
+		gpuNumber, err := p.parseNumber()
 		if err != nil {
 			return nil, err
 		}
@@ -966,9 +946,9 @@ func (p *Parser) parseDeepDocLoadModel() (*Command, error) {
 	cmd := NewCommand("deepdoc_load_model")
 	switch p.curToken.Type {
 	case TokenOCRDetect:
-		cmd.Params["model_type"] = "ocr_detect"
+		cmd.Params["model_type"] = "ocr-det"
 	case TokenOCRRecognition:
-		cmd.Params["model_type"] = "ocr_recognition"
+		cmd.Params["model_type"] = "ocr-rec"
 	case TokenDLA:
 		cmd.Params["model_type"] = "dla"
 	case TokenTable:
@@ -1022,6 +1002,11 @@ func (p *Parser) parseDeepDocUnloadModel() (*Command, error) {
 func (p *Parser) parseDeepDocStartService() (*Command, error) {
 	p.nextToken() // consume START
 	cmd := NewCommand("deepdoc_start_service")
+
+	if p.curToken.Type != TokenService {
+		return nil, fmt.Errorf("expected SERVICE")
+	}
+	p.nextToken()
 	return cmd, nil
 }
 
@@ -1029,5 +1014,11 @@ func (p *Parser) parseDeepDocStartService() (*Command, error) {
 func (p *Parser) parseDeepDocStopService() (*Command, error) {
 	p.nextToken() // consume STOP
 	cmd := NewCommand("deepdoc_stop_service")
+
+	if p.curToken.Type != TokenService {
+		return nil, fmt.Errorf("expected SERVICE")
+	}
+	p.nextToken()
+
 	return cmd, nil
 }

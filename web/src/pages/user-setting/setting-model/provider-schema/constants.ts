@@ -41,6 +41,7 @@ export const LIST_MODEL_PROVIDERS = new Set<string>([
   LLMFactory.MWS,
   LLMFactory.LMStudio,
   LLMFactory.VolcEngine,
+  LLMFactory.RadeonCloud,
   LLMFactory.Xinference,
   LLMFactory.LocalAI,
   LLMFactory.FunASR,

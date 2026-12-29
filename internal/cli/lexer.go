@@ -421,9 +421,9 @@ func (l *Lexer) lookupIdent(ident string) Token {
 		return Token{Type: TokenDimension, Value: ident}
 	case "OCR":
 		return Token{Type: TokenOCR, Value: ident}
-	case "OCR_DET":
+	case "OCR-DET":
 		return Token{Type: TokenOCRDetect, Value: ident}
-	case "OCR_REC":
+	case "OCR-REC":
 		return Token{Type: TokenOCRRecognition, Value: ident}
 	case "DLA":
 		return Token{Type: TokenDLA, Value: ident}

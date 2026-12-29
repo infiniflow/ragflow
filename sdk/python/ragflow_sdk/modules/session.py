@@ -78,6 +78,12 @@ class Session(Base):
             Additional fields forwarded verbatim to the completion endpoint
             (e.g. ``session_id``, ``files``, ``user_id``, ``custom_header``).
             See the HTTP API reference for the full list.
+
+        Raises
+        ------
+        RuntimeError
+            If the server cancels a streaming agent run. Any content already
+            yielded is a partial answer.
         """
         if inputs is not None:
             kwargs["inputs"] = inputs
@@ -101,69 +107,83 @@ class Session(Base):
         elif self.__session_type == "chat":
             res = self._ask_chat(question, stream, **kwargs)
         else:
-            raise Exception(f"Unknown session type: {self.__session_type}")
+            raise Exception(f"Unknown session type: {self.__session_type}")  # noqa: TRY002
 
         if stream:
-            # SSE is UTF-8 by spec (HTML5 §9.2.1), but requests decodes with the
-            # response encoding, which falls back to ISO-8859-1 when the
-            # Content-Type omits a charset parameter. Decode the raw bytes here
-            # instead: requests would also split an already-decoded stream on
-            # Unicode line boundaries such as U+0085 inside a JSON string, which
-            # cuts one event into fragments that fail to parse and are dropped.
-            for raw_line in res.iter_lines(decode_unicode=False):
-                if not raw_line:
-                    continue  # Skip empty lines
-                line = raw_line.decode("utf-8", errors="replace").strip()
-                if line.startswith("data:"):
-                    content = line[len("data:") :].strip()
-                    if content == "[DONE]":
-                        break  # End of stream
-                else:
-                    content = line
+            yield from self._stream_messages(res)
+            return
 
-                try:
-                    json_data = json.loads(content)
-                except json.JSONDecodeError:
-                    continue  # Skip lines that are not valid JSON
+        try:
+            json_data = res.json()
+        except ValueError:
+            raise Exception(f"Invalid response {res}")  # noqa: TRY002
+        if json_data.get("code", 0) != 0:
+            raise Exception(json_data.get("message", "Unknown API error"))  # noqa: TRY002
+        yield self._structure_answer(json_data["data"])
 
-                if json_data.get("code", 0) != 0:
-                    raise Exception(json_data.get("message", "Unknown API error"))
+    def _stream_messages(self, res):
+        # SSE is UTF-8 by spec (HTML5 §9.2.1), but requests decodes with the
+        # response encoding, which falls back to ISO-8859-1 when the
+        # Content-Type omits a charset parameter. Decode the raw bytes here
+        # instead: requests would also split an already-decoded stream on
+        # Unicode line boundaries such as U+0085 inside a JSON string, which
+        # cuts one event into fragments that fail to parse and are dropped.
+        for raw_line in res.iter_lines(decode_unicode=False):
+            if not raw_line:
+                continue  # Skip empty lines
+            line = raw_line.decode("utf-8", errors="replace").strip()
+            if line.startswith("data:"):
+                content = line[len("data:") :].strip()
+                if content == "[DONE]":
+                    break  # End of stream
+            else:
+                content = line
 
-                event = json_data.get("event", None)
-                if event:
-                    if self.__session_type == "agent" and event not in {"message", "message_end", "waiting_for_user"}:
-                        continue
-                    if self.__session_type == "chat" and event != "message":
-                        continue
-
-                if self.__session_type == "chat" and json_data.get("data") is True:
-                    return
-                if self.__session_type == "agent":
-                    if event == "waiting_for_user":
-                        # An interrupted workflow may end the stream without any text.
-                        request = json_data.get("data")
-                        if isinstance(request, dict):
-                            message = Message(self.rag, {"id": json_data.get("message_id"), "content": request.get("tips", "")})
-                            message.waiting_for_user = request
-                            yield message
-                        continue
-                    message = self._structure_answer(json_data)
-                    if event == "message_end":
-                        message.content = ""
-                        if message.reference:
-                            yield message
-                        continue
-                    yield message
-                else:
-                    yield self._structure_answer(json_data["data"])
-        else:
             try:
-                json_data = res.json()
-            except ValueError:
-                raise Exception(f"Invalid response {res}")
+                json_data = json.loads(content)
+            except json.JSONDecodeError:
+                continue  # Skip lines that are not valid JSON
+            if not isinstance(json_data, dict):
+                continue  # Skip valid JSON that is not an event object
+
             if json_data.get("code", 0) != 0:
-                raise Exception(json_data.get("message", "Unknown API error"))
+                raise Exception(json_data.get("message", "Unknown API error"))  # noqa: TRY002
+
+            if self.__session_type == "agent":
+                message = self._agent_stream_message(json_data)
+                if message is not None:
+                    yield message
+                continue
+
+            event = json_data.get("event")
+            if event and event != "message":
+                continue
+            if json_data.get("data") is True:
+                return
             yield self._structure_answer(json_data["data"])
+
+    def _agent_stream_message(self, json_data):
+        event = json_data.get("event")
+        data = json_data.get("data")
+        if event == "cancelled":
+            reason = data.get("message") if isinstance(data, dict) else None
+            raise RuntimeError(reason or "Agent run was cancelled.")
+        if event == "waiting_for_user":
+            # An interrupted workflow may end the stream without any text.
+            if not isinstance(data, dict):
+                return None
+            message = Message(self.rag, {"id": json_data.get("message_id"), "content": data.get("tips", "")})
+            message.waiting_for_user = data
+            return message
+        if event and event not in {"message", "message_end"}:
+            return None
+
+        message = self._structure_answer(json_data)
+        if event == "message_end":
+            message.content = ""
+            if not message.reference:
+                return None
+        return message
 
     def _structure_answer(self, json_data):
         """Construct a Message object from streaming or non-streaming response payloads."""
@@ -223,7 +243,7 @@ class Session(Base):
         res = self.patch(f"/chats/{self.chat_id}/sessions/{self.id}", update_message)
         res = res.json()
         if res.get("code") != 0:
-            raise Exception(res.get("message"))
+            raise Exception(res.get("message"))  # noqa: TRY002
 
 
 class Message(Base):

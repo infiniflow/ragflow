@@ -163,8 +163,8 @@ export interface SavedModeCardProps {
   formRef: RefObject<DynamicFormRef>;
   handleVerify: (params: any) => Promise<{ isValid: boolean; logs: string }>;
   handleDelete: () => Promise<void>;
-  /** Persist this card's instance (header Save button). */
-  handleSave: () => Promise<void>;
+  /** Persist this card's instance (header Save button); whether it was saved. */
+  handleSave: () => Promise<boolean>;
   /** True while the save request is in flight. */
   saving: boolean;
   handleInstanceModelsEdited: () => void;
@@ -198,8 +198,8 @@ export interface DraftModeCardProps {
   formRef: RefObject<DynamicFormRef>;
   handleVerify: (params: any) => Promise<{ isValid: boolean; logs: string }>;
   handleDelete: () => Promise<void>;
-  /** Persist this card's instance (header Save button). */
-  handleSave: () => Promise<void>;
+  /** Persist this card's instance (header Save button); whether it was saved. */
+  handleSave: () => Promise<boolean>;
   /** True while the save request is in flight. */
   saving: boolean;
   handleInstanceModelsEdited: () => void;
