@@ -33,9 +33,11 @@ func TestRepetitionPenaltyParamIsOptIn(t *testing.T) {
 		{name: "not positive", inputs: map[string]any{"repetition_penalty": 0.0, "repetitionPenaltyEnabled": true}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			llm := mergeLLMParam(LLMParam{}, tt.inputs)
+			agent := mergeAgentParam(AgentParam{}, tt.inputs)
 			for component, got := range map[string]*float64{
-				"llm":   mergeLLMParam(LLMParam{}, tt.inputs).activeRepetitionPenalty(),
-				"agent": mergeAgentParam(AgentParam{}, tt.inputs).activeRepetitionPenalty(),
+				"llm":   activeRepetitionPenalty(llm.RepetitionPenalty, llm.RepetitionPenaltyEnabled),
+				"agent": activeRepetitionPenalty(agent.RepetitionPenalty, agent.RepetitionPenaltyEnabled),
 			} {
 				switch {
 				case tt.want == nil && got != nil:

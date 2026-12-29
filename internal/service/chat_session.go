@@ -23,7 +23,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"math"
 
 	"ragflow/internal/common"
@@ -71,6 +70,7 @@ type chatModelInfoResolver interface {
 	ResolveInfo(ctx context.Context, modelType entity.ModelType, modelRef string) (*modelModule.ModelInfo, error)
 	ResolveDefaultInfo(ctx context.Context, modelType entity.ModelType) (*modelModule.ModelInfo, error)
 	ResolveModelType(ctx context.Context, modelRef string) ([]entity.ModelType, error)
+	DefaultModelReference(ctx context.Context, modelType entity.ModelType) (string, error)
 }
 
 // chunkFeedbackApplier is the dispatch seam for chunk-level feedback
@@ -1281,19 +1281,7 @@ func (s *ChatSessionService) ChatCompletions(
 		if err != nil || !hasKey {
 			return fail(common.NewCodedError(common.CodeDataError, fmt.Sprintf("Cannot use specified model %s.", llmID)))
 		}
-		var resolver modelRefResolver = s.modelFactory
-		if s.modelFactory == nil {
-			resolver = NewModelFactory()
-		}
-		// The inherited penalty goes into the dialog only. genConfig holds what
-		// the caller sent and identifies the request on a retry.
-		setting := maps.Clone(genConfig)
-		if saved, ok := dialog.LLMSetting["repetition_penalty"]; ok {
-			if _, supplied := setting["repetition_penalty"]; !supplied &&
-				sameChatModel(permission.WithTenantID(ctx, dialog.TenantID), resolver, dialog.LLMID, llmID) {
-				setting["repetition_penalty"] = saved
-			}
-		}
+		setting := overrideSetting(ctx, s.modelRefs(), dialog, llmID, genConfig)
 		dialog.LLMID = llmID
 		dialog.LLMSetting = setting
 	} else if dialog.LLMID == "" {

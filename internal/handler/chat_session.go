@@ -153,6 +153,23 @@ type ChatCompletionsRequest struct {
 	StoreHistoryMessages *bool `json:"store_history_messages,omitempty"`
 }
 
+// addPenalties copies the penalties the caller sent into genConfig.
+func addPenalties(genConfig map[string]interface{}, frequency, presence, repetition *float64) error {
+	if err := service.ValidateRepetitionPenalty(repetition); err != nil {
+		return err
+	}
+	for key, value := range map[string]*float64{
+		"frequency_penalty":  frequency,
+		"presence_penalty":   presence,
+		"repetition_penalty": repetition,
+	} {
+		if value != nil {
+			genConfig[key] = *value
+		}
+	}
+	return nil
+}
+
 // ChatCompletions chat completion
 // @Summary Chat Completion
 // @Description Send messages to the chat model and get a response.
@@ -226,18 +243,9 @@ func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
 	if req.TopP != nil {
 		genConfig["top_p"] = *req.TopP
 	}
-	if req.FrequencyPenalty != nil {
-		genConfig["frequency_penalty"] = *req.FrequencyPenalty
-	}
-	if req.RepetitionPenalty != nil {
-		if *req.RepetitionPenalty <= 0 {
-			common.RespondError(c, common.CodeBadRequest, "`repetition_penalty` must be greater than 0.")
-			return
-		}
-		genConfig["repetition_penalty"] = *req.RepetitionPenalty
-	}
-	if req.PresencePenalty != nil {
-		genConfig["presence_penalty"] = *req.PresencePenalty
+	if err := addPenalties(genConfig, req.FrequencyPenalty, req.PresencePenalty, req.RepetitionPenalty); err != nil {
+		common.RespondError(c, common.CodeBadRequest, err.Error())
+		return
 	}
 	if req.MaxTokens != nil {
 		if *req.MaxTokens <= 0 {

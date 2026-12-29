@@ -807,19 +807,7 @@ func addToolCallMemory(ctx context.Context, db *gorm.DB, p AgentParam, msg *sche
 	system := "You are a memory summarizer. Given a list of tool calls the assistant just made, output ONE short sentence (max 30 words) describing what the assistant did, suitable for a future-turn conversation history. Output ONLY the sentence, no preamble, no quotes."
 	user := "Tool calls: " + callsDesc.String()
 	inv := getDefaultChatInvoker()
-	resp, _, err := invokeChatWithGroupFailover(ctx, db, p.auxiliaryChatFailover(), inv, ChatInvokeRequest{
-		Driver:    p.Driver,
-		ModelName: p.ModelID,
-		APIKey:    p.APIKey,
-		BaseURL:   p.BaseURL,
-		ModelID:   p.memberModelID,
-		Messages: []schema.Message{
-			{Role: schema.System, Content: system},
-			{Role: schema.User, Content: user},
-		},
-		TopP:              p.TopP,
-		RepetitionPenalty: p.activeRepetitionPenalty(),
-	}, failoverCanRetry)
+	resp, _, err := invokeChatWithGroupFailover(ctx, db, p.auxiliaryChatFailover(), inv, p.auxiliaryChatRequest(system, user), failoverCanRetry)
 	if err != nil {
 		return "", err
 	}
@@ -863,19 +851,7 @@ func applyCitationGrounding(ctx context.Context, db *gorm.DB, p AgentParam, cont
 	}
 	systemPrompt, ids := prompts.CitationPlusPrompt(chunks)
 	inv := getDefaultChatInvoker()
-	req := ChatInvokeRequest{
-		Driver:    p.Driver,
-		ModelName: p.ModelID,
-		APIKey:    p.APIKey,
-		BaseURL:   p.BaseURL,
-		ModelID:   p.memberModelID,
-		Messages: []schema.Message{
-			{Role: schema.System, Content: systemPrompt},
-			{Role: schema.User, Content: content},
-		},
-		TopP:              p.TopP,
-		RepetitionPenalty: p.activeRepetitionPenalty(),
-	}
+	req := p.auxiliaryChatRequest(systemPrompt, content)
 	var resp *ChatInvokeResponse
 	var err error
 	emittedVisible := false
@@ -1111,19 +1087,7 @@ func optimizeMultiTurnQuestion(ctx context.Context, db *gorm.DB, p AgentParam, h
 	system := "You are a question rephraser. Given conversation history and the user's latest input, rewrite the latest input as a self-contained question that does not require the history to understand. Output ONLY the rephrased question, no preamble, no quotes."
 	user := "Conversation history:\n" + histBuf.String() + "\n\nUser's latest input:\n" + p.UserPrompt
 	inv := getDefaultChatInvoker()
-	resp, _, err := invokeChatWithGroupFailover(ctx, db, p.auxiliaryChatFailover(), inv, ChatInvokeRequest{
-		Driver:    p.Driver,
-		ModelName: p.ModelID,
-		APIKey:    p.APIKey,
-		BaseURL:   p.BaseURL,
-		ModelID:   p.memberModelID,
-		Messages: []schema.Message{
-			{Role: schema.System, Content: system},
-			{Role: schema.User, Content: user},
-		},
-		TopP:              p.TopP,
-		RepetitionPenalty: p.activeRepetitionPenalty(),
-	}, failoverCanRetry)
+	resp, _, err := invokeChatWithGroupFailover(ctx, db, p.auxiliaryChatFailover(), inv, p.auxiliaryChatRequest(system, user), failoverCanRetry)
 	if err != nil {
 		return "", err
 	}
@@ -1683,7 +1647,7 @@ func buildAgentChatModel(ctx context.Context, p AgentParam) (*models.EinoChatMod
 		Temperature: p.Temperature,
 		Thinking:    new(p.Thinking == "enabled"),
 
-		RepetitionPenalty: p.activeRepetitionPenalty(),
+		RepetitionPenalty: activeRepetitionPenalty(p.RepetitionPenalty, p.RepetitionPenaltyEnabled),
 	}
 	return models.NewEinoChatModel(cm, chatCfg), nil
 }
@@ -2012,13 +1976,22 @@ func formatAgentRuntimePrompt(inputs map[string]any, userPrompt string) string {
 	return b.String()
 }
 
-// activeRepetitionPenalty returns the value to send, or nil while the
-// repetitionPenaltyEnabled switch is not explicitly on.
-func (p AgentParam) activeRepetitionPenalty() *float64 {
-	if !p.RepetitionPenaltyEnabled {
-		return nil
+// auxiliaryChatRequest builds the request for the Agent's side calls: tool-call
+// memory, citation grounding and multi-turn rephrasing.
+func (p AgentParam) auxiliaryChatRequest(system, user string) ChatInvokeRequest {
+	return ChatInvokeRequest{
+		Driver:    p.Driver,
+		ModelName: p.ModelID,
+		APIKey:    p.APIKey,
+		BaseURL:   p.BaseURL,
+		ModelID:   p.memberModelID,
+		Messages: []schema.Message{
+			{Role: schema.System, Content: system},
+			{Role: schema.User, Content: user},
+		},
+		TopP:              p.TopP,
+		RepetitionPenalty: activeRepetitionPenalty(p.RepetitionPenalty, p.RepetitionPenaltyEnabled),
 	}
-	return p.RepetitionPenalty
 }
 
 // mergeAgentParam layers raw inputs over the receiver's default param set.
@@ -2066,13 +2039,7 @@ func mergeAgentParam(base AgentParam, inputs map[string]any) AgentParam {
 		p.Temperature = &f
 	}
 	gateSampler(inputs, "temperatureEnabled", &p.Temperature, &p.TemperatureDisabled)
-	if v, ok := floatFrom(inputs, "repetition_penalty"); ok && v > 0 {
-		f := v
-		p.RepetitionPenalty = &f
-	}
-	if v, ok := boolFrom(inputs, "repetitionPenaltyEnabled"); ok {
-		p.RepetitionPenaltyEnabled = v
-	}
+	mergeRepetitionPenalty(inputs, &p.RepetitionPenalty, &p.RepetitionPenaltyEnabled)
 	if v, ok := stringFrom(inputs, "thinking"); ok {
 		p.Thinking = v
 	}

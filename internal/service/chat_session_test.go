@@ -562,6 +562,13 @@ func (f *fakeChatModelConfigResolver) ResolveDefaultInfo(ctx context.Context, _ 
 	return &modelModule.ModelInfo{ID: "resolved-model-id", Name: "resolved-model"}, nil
 }
 
+func (f *fakeChatModelConfigResolver) DefaultModelReference(context.Context, entity.ModelType) (string, error) {
+	if f.err != nil {
+		return "", f.err
+	}
+	return "resolved-model-id", nil
+}
+
 func (f *fakeChatModelConfigResolver) ResolveModelType(_ context.Context, modelRef string) ([]entity.ModelType, error) {
 	return []entity.ModelType{entity.ModelTypeChat}, nil
 }
@@ -1660,10 +1667,20 @@ func TestChatCompletionsModelIDOverrideUsesModelResolver(t *testing.T) {
 // aliasModelResolver resolves each known reference to a tenant model row ID.
 type aliasModelResolver struct {
 	fakeChatModelConfigResolver
-	ids map[string]string
+	ids          map[string]string
+	defaultModel string
+	lookups      int
+}
+
+func (r *aliasModelResolver) DefaultModelReference(context.Context, entity.ModelType) (string, error) {
+	if r.defaultModel == "" {
+		return "", errors.New("no default model")
+	}
+	return r.defaultModel, nil
 }
 
 func (r *aliasModelResolver) ResolveInfo(_ context.Context, _ entity.ModelType, ref string) (*modelModule.ModelInfo, error) {
+	r.lookups++
 	id, ok := r.ids[ref]
 	if !ok {
 		return nil, fmt.Errorf("unknown model %q", ref)
@@ -1685,14 +1702,45 @@ func TestOverrideDialogModelRepetitionPenalty(t *testing.T) {
 	}
 }
 
+func TestOverrideDialogModelDefaultModelRepetitionPenalty(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		defaultModel string
+		model        string
+		keeps        bool
+	}{
+		{name: "names the default", defaultModel: "saved", model: "row-1", keeps: true},
+		{name: "another model", defaultModel: "saved", model: "other"},
+		{name: "no default configured", model: "row-1"},
+	} {
+		resolver := &aliasModelResolver{ids: map[string]string{"saved": "row-1", "row-1": "row-1", "other": "row-2"}, defaultModel: tt.defaultModel}
+		dialog := &entity.Chat{LLMSetting: entity.JSONMap{"repetition_penalty": 1.15}}
+		overrideDialogModel(t.Context(), resolver, dialog, tt.model)
+		if _, ok := dialog.LLMSetting["repetition_penalty"]; ok != tt.keeps {
+			t.Errorf("%s: repetition penalty kept = %v, want %v", tt.name, ok, tt.keeps)
+		}
+	}
+}
+
+func TestOverrideDialogModelSkipsLookupWithoutPenalty(t *testing.T) {
+	resolver := &aliasModelResolver{}
+	dialog := &entity.Chat{LLMID: "saved", LLMSetting: entity.JSONMap{"top_p": 0.5}}
+	overrideDialogModel(t.Context(), resolver, dialog, "other")
+	if resolver.lookups != 0 || dialog.LLMID != "other" {
+		t.Fatalf("lookups = %d, model = %q", resolver.lookups, dialog.LLMID)
+	}
+}
+
 func TestChatCompletionsModelOverrideRepetitionPenalty(t *testing.T) {
 	const savedModel = "saved-model@default@Provider"
 	for _, tt := range []struct {
-		name   string
-		model  string
-		config map[string]any
-		want   *float64
+		name        string
+		model       string
+		config      map[string]any
+		want        *float64
+		usesDefault bool
 	}{
+		{name: "default model named explicitly inherits setting", model: "saved-row-id", want: new(1.15), usesDefault: true},
 		{name: "same model inherits setting", model: savedModel, want: new(1.15)},
 		{name: "neutral value overrides setting", model: savedModel, config: map[string]any{"repetition_penalty": 1.0}, want: new(1.0)},
 		{name: "same model by row id inherits setting", model: "saved-row-id", want: new(1.15)},
@@ -1707,13 +1755,16 @@ func TestChatCompletionsModelOverrideRepetitionPenalty(t *testing.T) {
 				LLMSetting:   entity.JSONMap{"repetition_penalty": 1.15},
 				PromptConfig: entity.JSONMap{"parameters": []any{}},
 			}
+			if tt.usesDefault {
+				store.dialogs["dialog-1"].LLMID = ""
+			}
 			store.dialogExists["tenant-owner|dialog-1"] = true
 			pipeline := &fakePipeline{resultChan: makeResultChan(AsyncChatResult{Answer: "ok", Final: true})}
 			svc := &ChatSessionService{
 				chatSessionDAO:    store,
 				permissionChecker: store,
 				pipeline:          pipeline,
-				modelFactory: &aliasModelResolver{ids: map[string]string{
+				modelFactory: &aliasModelResolver{defaultModel: savedModel, ids: map[string]string{
 					savedModel:                     "saved-row-id",
 					"saved-row-id":                 "saved-row-id",
 					"other-model@default@Provider": "other-row-id",

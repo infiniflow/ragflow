@@ -238,14 +238,7 @@ func (e *einoChatInvoker) Invoke(ctx context.Context, db *gorm.DB, req ChatInvok
 	cfg := &models.APIConfig{ApiKey: &apiKey}
 	cm := models.NewChatModel(d, &modelName, cfg)
 
-	chatCfg := &models.ChatConfig{
-		Temperature: req.Temperature,
-		TopP:        req.TopP,
-		MaxTokens:   req.MaxTokens,
-
-		RepetitionPenalty: req.RepetitionPenalty,
-	}
-	chatCfg.Thinking = new(req.Thinking == "enabled")
+	chatCfg := chatConfigForRequest(req)
 	wrapper := models.NewEinoChatModel(cm, chatCfg)
 	einoMsgs := toEinoMessages(req.Messages)
 	infos, choice := toolOptions(req.Tools, req.ToolChoice)
@@ -400,8 +393,7 @@ func (e *einoChatInvoker) Stream(ctx context.Context, _ *gorm.DB, req ChatInvoke
 	}
 	apiKey := req.APIKey
 	cm := models.NewChatModel(d, &bareModel, &models.APIConfig{ApiKey: &apiKey})
-	chatCfg := &models.ChatConfig{Temperature: req.Temperature, TopP: req.TopP, MaxTokens: req.MaxTokens, RepetitionPenalty: req.RepetitionPenalty}
-	chatCfg.Thinking = new(req.Thinking == "enabled")
+	chatCfg := chatConfigForRequest(req)
 
 	wrapper := models.NewEinoChatModel(cm, chatCfg)
 	if infos, choice := toolOptions(req.Tools, req.ToolChoice); len(infos) > 0 {
@@ -543,14 +535,7 @@ func (c *resolvedModelInvoker) resolvedChatWrapper(modelName string, req ChatInv
 	if cm.ModelName == nil || *cm.ModelName != modelName {
 		cm = models.NewChatModelWithInfo(cm.ModelDriver, &modelName, cm.APIConfig, cm.Info(), cm.ModelID)
 	}
-	chatCfg := &models.ChatConfig{
-		Temperature: req.Temperature,
-		TopP:        req.TopP,
-		MaxTokens:   req.MaxTokens,
-
-		RepetitionPenalty: req.RepetitionPenalty,
-	}
-	chatCfg.Thinking = new(req.Thinking == "enabled")
+	chatCfg := chatConfigForRequest(req)
 	wrapper := models.NewEinoChatModel(cm, chatCfg)
 	infos, choice := toolOptions(req.Tools, req.ToolChoice)
 	if len(infos) > 0 {
@@ -974,7 +959,7 @@ func (c *LLMComponent) prepareChatRequest(
 		TopP:              p.TopP,
 		PresencePenalty:   p.PresencePenalty,
 		FrequencyPenalty:  p.FrequencyPenalty,
-		RepetitionPenalty: p.activeRepetitionPenalty(),
+		RepetitionPenalty: activeRepetitionPenalty(p.RepetitionPenalty, p.RepetitionPenaltyEnabled),
 		MaxTokens:         p.MaxTokens,
 		Thinking:          p.Thinking,
 	}
@@ -1032,7 +1017,7 @@ func (c *LLMComponent) postProcessResponse(
 				TopP:              p.TopP,
 				PresencePenalty:   p.PresencePenalty,
 				FrequencyPenalty:  p.FrequencyPenalty,
-				RepetitionPenalty: p.activeRepetitionPenalty(),
+				RepetitionPenalty: activeRepetitionPenalty(p.RepetitionPenalty, p.RepetitionPenaltyEnabled),
 				MaxTokens:         p.MaxTokens,
 				Thinking:          p.Thinking,
 			})
@@ -1487,13 +1472,7 @@ func mergeLLMParam(base LLMParam, inputs map[string]any) LLMParam {
 		p.FrequencyPenalty = &f
 	}
 	gateSampler(inputs, "frequencyPenaltyEnabled", &p.FrequencyPenalty, &p.FrequencyPenaltyDisabled)
-	if v, ok := floatFrom(inputs, "repetition_penalty"); ok && v > 0 {
-		f := v
-		p.RepetitionPenalty = &f
-	}
-	if v, ok := boolFrom(inputs, "repetitionPenaltyEnabled"); ok {
-		p.RepetitionPenaltyEnabled = v
-	}
+	mergeRepetitionPenalty(inputs, &p.RepetitionPenalty, &p.RepetitionPenaltyEnabled)
 	// visual_files: accept []string or single string with embedded
 	// data URIs. The current implementation only walks top-level
 	// string values; recursive walk is a future enhancement.
@@ -1555,14 +1534,35 @@ func boolFrom(inputs map[string]any, name string) (bool, bool) {
 	return false, false
 }
 
+// chatConfigForRequest maps a request's sampling settings and thinking switch.
+func chatConfigForRequest(req ChatInvokeRequest) *models.ChatConfig {
+	return &models.ChatConfig{
+		Temperature:       req.Temperature,
+		TopP:              req.TopP,
+		MaxTokens:         req.MaxTokens,
+		RepetitionPenalty: req.RepetitionPenalty,
+		Thinking:          new(req.Thinking == "enabled"),
+	}
+}
+
+// mergeRepetitionPenalty layers the penalty and its switch from inputs.
+func mergeRepetitionPenalty(inputs map[string]any, value **float64, enabled *bool) {
+	if v, ok := floatFrom(inputs, "repetition_penalty"); ok && v > 0 {
+		*value = &v
+	}
+	if v, ok := boolFrom(inputs, "repetitionPenaltyEnabled"); ok {
+		*enabled = v
+	}
+}
+
 // activeRepetitionPenalty returns the value to send, or nil. Unlike the other
 // samplers the switch must be explicitly on: nodes saved without it can still
 // carry a value, and some providers reject the parameter.
-func (p LLMParam) activeRepetitionPenalty() *float64 {
-	if !p.RepetitionPenaltyEnabled {
+func activeRepetitionPenalty(value *float64, enabled bool) *float64 {
+	if !enabled {
 		return nil
 	}
-	return p.RepetitionPenalty
+	return value
 }
 
 // gateSampler applies the sampler switch inputs[flag] to value. The switch
@@ -1655,13 +1655,7 @@ func init() {
 			p.FrequencyPenalty = &f
 		}
 		gateSampler(params, "frequencyPenaltyEnabled", &p.FrequencyPenalty, &p.FrequencyPenaltyDisabled)
-		if v, ok := floatFrom(params, "repetition_penalty"); ok && v > 0 {
-			f := v
-			p.RepetitionPenalty = &f
-		}
-		if v, ok := boolFrom(params, "repetitionPenaltyEnabled"); ok {
-			p.RepetitionPenaltyEnabled = v
-		}
+		mergeRepetitionPenalty(params, &p.RepetitionPenalty, &p.RepetitionPenaltyEnabled)
 		// cite defaults to true when neither LLMParam nor inputs set it.
 		p.Cite = true
 		if v, ok := boolFrom(params, "cite"); ok {

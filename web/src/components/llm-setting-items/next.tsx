@@ -106,6 +106,30 @@ export const LlmSettingSchema = {
   ...LlmSettingEnabledSchema,
 };
 
+function RepetitionPenaltyField({
+  showFields,
+  name,
+}: {
+  showFields: string[];
+  name: string;
+}) {
+  if (!showFields.includes('repetition_penalty')) {
+    return null;
+  }
+
+  return (
+    <SliderInputSwitchFormField
+      name={name}
+      checkName="repetitionPenaltyEnabled"
+      label="repetitionPenalty"
+      defaultValue={1}
+      max={2}
+      step={0.01}
+      min={0.01}
+    ></SliderInputSwitchFormField>
+  );
+}
+
 export function LlmSettingFieldItems({
   prefix,
   enabledPrefix,
@@ -268,17 +292,10 @@ export function LlmSettingFieldItems({
           }}
         ></SliderInputSwitchFormField>
       )}
-      {showFields.some((item) => item === 'repetition_penalty') && (
-        <SliderInputSwitchFormField
-          name={getFieldWithPrefix('repetition_penalty')}
-          checkName="repetitionPenaltyEnabled"
-          label="repetitionPenalty"
-          defaultValue={1}
-          max={2}
-          step={0.01}
-          min={0.01}
-        ></SliderInputSwitchFormField>
-      )}
+      <RepetitionPenaltyField
+        showFields={showFields}
+        name={getFieldWithPrefix('repetition_penalty')}
+      />
       {showFields.some((item) => item === 'max_tokens') && (
         <SliderInputSwitchFormField
           name={getFieldWithPrefix('max_tokens')}

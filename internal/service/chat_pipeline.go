@@ -5402,9 +5402,7 @@ func BuildChatConfig(dialog *entity.Chat, config map[string]interface{}) *modelM
 		if v, ok := chatConfigFloat(dialog.LLMSetting["top_p"]); ok {
 			cfg.TopP = &v
 		}
-		if v, ok := chatConfigRepetitionPenalty(dialog.LLMSetting["repetition_penalty"]); ok {
-			cfg.RepetitionPenalty = &v
-		}
+		setRepetitionPenalty(cfg, dialog.LLMSetting["repetition_penalty"])
 		if v, ok := dialog.LLMSetting["do_sample"].(bool); ok {
 			cfg.DoSample = &v
 		}
@@ -5447,9 +5445,7 @@ func BuildChatConfig(dialog *entity.Chat, config map[string]interface{}) *modelM
 		if v, ok := chatConfigFloat(config["top_p"]); ok {
 			cfg.TopP = &v
 		}
-		if v, ok := chatConfigRepetitionPenalty(config["repetition_penalty"]); ok {
-			cfg.RepetitionPenalty = &v
-		}
+		setRepetitionPenalty(cfg, config["repetition_penalty"])
 		if v, ok := config["do_sample"].(bool); ok {
 			cfg.DoSample = &v
 		}
@@ -5543,6 +5539,13 @@ func chatConfigPositiveInt(value interface{}) (int, bool) {
 
 func chatConfigInt(value interface{}) (int, bool) {
 	return common.ToIntNum(value)
+}
+
+// setRepetitionPenalty overrides cfg's penalty when value is a usable one.
+func setRepetitionPenalty(cfg *modelModule.ChatConfig, value any) {
+	if v, ok := chatConfigRepetitionPenalty(value); ok {
+		cfg.RepetitionPenalty = &v
+	}
 }
 
 func chatConfigRepetitionPenalty(value any) (float64, bool) {

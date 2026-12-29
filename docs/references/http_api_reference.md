@@ -3981,7 +3981,7 @@ Starts a chat completion request. The same endpoint supports three modes:
   - `"stream"`: `boolean`
   - `"chat_id"`: `string` (optional)
   - `"session_id"`: `string` (optional)
-  - `"repetition_penalty"`: `float` (optional). A positive value overrides the assistant's setting for this request. Set it only when the model provider supports this parameter.
+  - `"repetition_penalty"`: `float` (optional). A positive value overrides the assistant's setting for this request. Set it only when the model provider supports this parameter. This is a reserved request field: it cannot be used as the name of a prompt variable.
   - `"llm_id"`: `string` (optional)
   - `"reasoning"`: `integer` (optional)
   - `"legacy"`: `boolean` (optional)

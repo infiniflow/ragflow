@@ -171,13 +171,8 @@ func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, chatID string,
 		s.writeDataError(c, "You have to provide messages.")
 		return
 	}
-	if req.MaxTokens != nil && *req.MaxTokens <= 0 {
-		s.writeArgError(c, "`max_tokens` must be greater than 0.")
-		return
-	}
-
-	if req.RepetitionPenalty != nil && *req.RepetitionPenalty <= 0 {
-		s.writeArgError(c, "`repetition_penalty` must be greater than 0.")
+	if err := validateGenerationLimits(req.MaxTokens, req.RepetitionPenalty); err != nil {
+		s.writeArgError(c, err.Error())
 		return
 	}
 

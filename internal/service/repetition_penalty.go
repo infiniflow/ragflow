@@ -18,14 +18,33 @@ package service
 
 import (
 	"context"
+	"errors"
 	"maps"
 
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
+	"ragflow/internal/permission"
 )
 
 type modelRefResolver interface {
 	ResolveInfo(ctx context.Context, modelType entity.ModelType, modelRef string) (*modelModule.ModelInfo, error)
+	DefaultModelReference(ctx context.Context, modelType entity.ModelType) (string, error)
+}
+
+// ValidateRepetitionPenalty checks a penalty sent with a request.
+func ValidateRepetitionPenalty(value *float64) error {
+	if value != nil && *value <= 0 {
+		return errors.New("`repetition_penalty` must be greater than 0.")
+	}
+	return nil
+}
+
+// validateGenerationLimits checks the OpenAI request fields that must be positive.
+func validateGenerationLimits(maxTokens *int, repetitionPenalty *float64) error {
+	if maxTokens != nil && *maxTokens <= 0 {
+		return errors.New("`max_tokens` must be greater than 0.")
+	}
+	return ValidateRepetitionPenalty(repetitionPenalty)
 }
 
 // sameChatModel reports whether two references name one model. A model can be
@@ -56,13 +75,48 @@ func sameChatModel(ctx context.Context, resolver modelRefResolver, a, b string) 
 	}
 }
 
+func (s *ChatSessionService) modelRefs() modelRefResolver {
+	if s.modelFactory == nil {
+		return NewModelFactory()
+	}
+	return s.modelFactory
+}
+
+// usesSavedModel reports whether modelRef names the dialog's own model. A dialog
+// without a model uses the tenant default.
+func usesSavedModel(ctx context.Context, resolver modelRefResolver, dialog *entity.Chat, modelRef string) bool {
+	ctx = permission.WithTenantID(ctx, dialog.TenantID)
+	saved := dialog.LLMID
+	if saved == "" {
+		ref, err := resolver.DefaultModelReference(ctx, entity.ModelTypeChat)
+		if err != nil {
+			return false
+		}
+		saved = ref
+	}
+	return sameChatModel(ctx, resolver, saved, modelRef)
+}
+
 // overrideDialogModel switches dialog to modelRef. The saved repetition penalty
 // belongs to the saved model, so a different model does not receive it.
 func overrideDialogModel(ctx context.Context, resolver modelRefResolver, dialog *entity.Chat, modelRef string) {
-	if !sameChatModel(ctx, resolver, dialog.LLMID, modelRef) {
+	if _, saved := dialog.LLMSetting["repetition_penalty"]; saved && !usesSavedModel(ctx, resolver, dialog, modelRef) {
 		setting := maps.Clone(dialog.LLMSetting)
 		delete(setting, "repetition_penalty")
 		dialog.LLMSetting = setting
 	}
 	dialog.LLMID = modelRef
+}
+
+// overrideSetting returns the settings for a completion that selects modelRef:
+// what the caller sent, plus the saved repetition penalty when the model is
+// unchanged. genConfig is not modified because it identifies the request on a
+// retry.
+func overrideSetting(ctx context.Context, resolver modelRefResolver, dialog *entity.Chat, modelRef string, genConfig map[string]interface{}) map[string]interface{} {
+	setting := maps.Clone(genConfig)
+	saved, ok := dialog.LLMSetting["repetition_penalty"]
+	if _, supplied := setting["repetition_penalty"]; ok && !supplied && usesSavedModel(ctx, resolver, dialog, modelRef) {
+		setting["repetition_penalty"] = saved
+	}
+	return setting
 }
