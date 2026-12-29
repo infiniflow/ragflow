@@ -186,7 +186,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **DeepInfra** | Open-source model hosting |
 | **Demon Route** | OpenAI-compatible router |
 | **EmpirioLabs AI** | AI inference provider |
-| **Flatkey** | OpenAI-compatible gateway for DeepSeek, GLM, Kimi, Qwen, MiniMax and Gemini models, plus TypeSafe's Jev decision model |
+| **Flatkey** | AI infrastructure platform with one API key for image, video and text models; RAGFlow uses the text models and TypeSafe's Jev decision model |
 | **FuturMix** | Multi-provider aggregator |
 | **GiteeAI** | Chinese aggregator |
 | **GreenNode** | VNG Cloud model-as-a-service: OpenAI-compatible chat, embedding and rerank for self-hosted (GLM, Qwen, Gemma) and third-party (DeepSeek, MiniMax, Kimi, Claude, GPT, etc.) models, with a 10 requests/minute default account limit |
