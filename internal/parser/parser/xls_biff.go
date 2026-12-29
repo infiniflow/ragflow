@@ -33,7 +33,7 @@ import (
 )
 
 const (
-	biff8MaxWorkbookBytes  = 256 << 20
+	biff8MaxWorkbookBytes  = 256 << 20 // for the merged-cell scan
 	biff8MaxMergesPerSheet = 65536
 )
 
@@ -70,8 +70,8 @@ findWorkbook:
 	if workbook == nil {
 		return nil, fmt.Errorf("xls: compound file has no Workbook stream")
 	}
-	if workbook.Size <= 0 || workbook.Size > biff8MaxWorkbookBytes {
-		return nil, fmt.Errorf("xls: Workbook stream size %d is out of range", workbook.Size)
+	if workbook.Size <= 0 {
+		return nil, fmt.Errorf("xls: Workbook stream is empty")
 	}
 	return workbook, nil
 }
@@ -230,7 +230,7 @@ func biff8ForEachWorksheet(
 // Best-effort: returns nil on unreadable or non-BIFF8 streams.
 func biff8ReadWorksheetMerges(ctx context.Context, data []byte) [][]mergeRange {
 	workbook, err := biff8WorkbookStream(bytes.NewReader(data))
-	if err != nil {
+	if err != nil || workbook.Size > biff8MaxWorkbookBytes {
 		return nil
 	}
 	var mergesBySheet [][]mergeRange
