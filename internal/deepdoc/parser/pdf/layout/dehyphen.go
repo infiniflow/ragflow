@@ -50,7 +50,8 @@ var lineBreakHyphenRE = regexp.MustCompile(`(\p{L})[` + "-\u2010\u2011\u2043" + 
 // adjacent in the slice and share a column id) and BEFORE NaiveVerticalMerge
 // (which would otherwise insert the offending space). It collapses a box that
 // ends in a broken-hyphen marker with the following box when that box continues
-// the word (starts with a lowercase letter and is the next physical line).
+// the word (starts with a lowercase letter and is the next physical line), and
+// repeats while the consumed line itself ends in a marker.
 //
 // It also strips stray U+FFFD / U+00AD markers embedded inside a word (the
 // "text cleaning" half of the fix) so a split that happens to survive inside a
@@ -60,8 +61,10 @@ func Dehyphenate(boxes []pdf.TextBox) []pdf.TextBox {
 	for i := 0; i < len(boxes); i++ {
 		b := boxes[i]
 		// Rejoin a line-broken word first (the broken-hyphen marker must
-		// still be present on b's end for canDehyphenate to detect it).
-		if i+1 < len(boxes) && canDehyphenate(b, boxes[i+1]) {
+		// still be present on the line's end for canDehyphenate to detect it).
+		// Compare original lines: the joined box is taller, which would widen
+		// the allowed line gap.
+		for i+1 < len(boxes) && canDehyphenate(boxes[i], boxes[i+1]) {
 			b = joinBrokenHyphen(b, boxes[i+1])
 			i++ // consume the continuation box
 		}

@@ -124,6 +124,30 @@ func TestDehyphenateNoMergeNonAdjacentLines(t *testing.T) {
 	}
 }
 
+func TestDehyphenateConsecutiveLines(t *testing.T) {
+	// The middle line ends one split word and starts the next.
+	out := Dehyphenate([]pdf.TextBox{
+		mkHyphenBox("the extrac-", 100, 1, 1),
+		mkHyphenBox("tion of sepa-", 112, 1, 1),
+		mkHyphenBox("ration units", 124, 1, 1),
+	})
+	if len(out) != 1 || out[0].Text != "the extraction of separation units" {
+		t.Errorf("expected one fully rejoined box, got %+v", out)
+	}
+}
+
+func TestDehyphenateConsecutiveLinesKeepsDistantLine(t *testing.T) {
+	// The gap limit scales with the last line, not with the taller joined box.
+	out := Dehyphenate([]pdf.TextBox{
+		mkHyphenBox("extrac-", 100, 1, 1),
+		mkHyphenBox("tion of sepa-", 112, 1, 1),
+		mkHyphenBox("ration", 160, 1, 1),
+	})
+	if len(out) != 2 || out[0].Text != "extraction of sepa-" || out[1].Text != "ration" {
+		t.Errorf("expected the distant line to stay separate, got %+v", out)
+	}
+}
+
 func TestDehyphenateCleanIntraWordGarbage(t *testing.T) {
 	// A replacement char embedded between two letters inside one box.
 	in := []pdf.TextBox{
