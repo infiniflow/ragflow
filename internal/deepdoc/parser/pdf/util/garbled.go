@@ -309,14 +309,15 @@ func IsCJKLike(r rune) bool {
 //
 // pdf_oxide re-encodes /ActualText spans through the current font, so
 // Chromium/Skia-exported PDFs come out with the most common Han characters
-// replaced by accented Latin letters (ç, Ø, ä) — see issue #22469. A
+// replaced by accented Latin letters (ç, Ø, ä). A
 // legitimate CJK text never places an accented Latin letter inside a Han
 // run: mixed-script content keeps Latin runs intact ("中文 café 学习"), and
 // legitimate Latin-1 separators/spaces/signs between CJK characters are not
-// letters and never trigger detection ("迈克尔·乔丹", "25°C", "3×4", "±1"). The upstream fix (pdf_oxide#1473) has not
-// shipped yet; this detector is the mitigation that routes such pages to
-// OCR instead of indexing corrupted text, and stays afterwards as a
-// sentinel against regressions.
+// letters and never trigger detection ("迈克尔·乔丹", "25°C", "3×4",
+// "±1"). The upstream fix (pdf_oxide#1473) has not shipped yet; this
+// detector is the mitigation that routes such pages to OCR instead of
+// indexing corrupted text, and stays afterwards as a sentinel against
+// regressions.
 //
 // One hit is enough: the shape is near-impossible in real text and each
 // occurrence is certain evidence of the corruption.
@@ -352,8 +353,8 @@ func IsGarbledPage(chars []pdf.TextChar) bool {
 	if IsGarbledText(text, 0.3) {
 		return true
 	}
-	// ActualText re-encoding corruption: Latin-1 letters inside CJK runs
-	// (#22469). Must be checked before OcrCanRepresent, which covers Latin+CJK
+	// ActualText re-encoding corruption: Latin-1 letters inside CJK runs.
+	// Must be checked before OcrCanRepresent, which covers Latin+CJK
 	// fully and would keep the corrupted text layer.
 	if Latin1InCJKRun(text) {
 		return true
