@@ -144,6 +144,7 @@ func NewConnectorService() *ConnectorService {
 func newConnectorRegistry() *syncerconnector.Registry {
 	registry := syncerconnector.NewRegistry()
 	syncerconnector.RegisterBuiltIns(registry)
+	registerLocalSourceConnectorBuiltIn(registry)
 	return registry
 }
 

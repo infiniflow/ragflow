@@ -258,18 +258,29 @@ func narrowByKeywords(chunks []RetrievalChunk, keywords string) ([]RetrievalChun
 	return out, originals
 }
 
-// splitKeywords keeps comma-separated terms intact and uses bigrams for free text.
+// isKeywordDelimiter accepts the CJK list punctuation models emit for Chinese
+// keywords even though the schema asks for commas.
+func isKeywordDelimiter(r rune) bool {
+	switch r {
+	case ',', '，', ';', '；', '、', '\r', '\n':
+		return true
+	}
+	return false
+}
+
+// splitKeywords keeps delimiter-separated terms intact and uses bigrams for free text.
 func splitKeywords(keywords string) []string {
-	if strings.TrimSpace(keywords) == "" {
+	keywords = strings.TrimSpace(keywords)
+	if keywords == "" {
 		return nil
 	}
 	kwds := make([]string, 0, 8)
-	for k := range strings.SplitSeq(keywords, ",") {
+	for k := range strings.FieldsFuncSeq(keywords, isKeywordDelimiter) {
 		if k = strings.TrimSpace(k); k != "" {
 			kwds = append(kwds, strings.ToLower(k))
 		}
 	}
-	if !strings.Contains(keywords, ",") {
+	if !strings.ContainsFunc(keywords, isKeywordDelimiter) {
 		words := make([]string, 0, 8)
 		for w := range strings.SplitSeq(keywords, " ") {
 			if w = strings.TrimSpace(w); w != "" {

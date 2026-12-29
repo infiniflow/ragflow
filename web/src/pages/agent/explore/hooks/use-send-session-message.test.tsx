@@ -24,6 +24,7 @@ const mockSendPressEnter = jest.fn();
 const mockCreateAgentSession = jest.fn();
 const mockSetSessionId = jest.fn();
 
+let mockQuestion = 'Hello';
 let mockCanvasDsl: Record<string, unknown> = {};
 
 jest.mock('@/hooks/use-agent-request', () => ({
@@ -35,7 +36,7 @@ jest.mock('@/hooks/use-agent-request', () => ({
 
 jest.mock('@/pages/agent/chat/use-send-agent-message', () => ({
   useSendAgentMessage: () => ({
-    value: 'Hello',
+    value: mockQuestion,
     derivedMessages: [],
     handlePressEnter: mockSendPressEnter,
     setDerivedMessages: jest.fn(),
@@ -145,6 +146,19 @@ describe('useSendSessionMessage Begin inputs', () => {
       });
     });
     mockCanvasDsl = {};
+    mockQuestion = 'Hello';
+  });
+
+  it('limits the session name to 30 code points and keeps the full first question', async () => {
+    mockQuestion = '站'.repeat(29) + '🔋' + '测'.repeat(601);
+    mockCreateAgentSession.mockResolvedValue({ id: 'new' });
+    const view = renderSendSessionMessage({ isNew: 'true' });
+    await expect(pressEnter(view)).resolves.toBe(true);
+    expect(mockCreateAgentSession).toHaveBeenCalledWith({
+      id: 'canvas-1',
+      name: '站'.repeat(29) + '🔋',
+    });
+    expect(view.result.current.value).toBe(mockQuestion);
   });
 
   it('sends without the parameter dialog when the Begin operator has no inputs', async () => {

@@ -107,6 +107,7 @@ export const SearchToolOperators = [
   Operator.Search1APISearch,
   Operator.Search1APICrawl,
   Operator.SearchApiSearch,
+  Operator.SerpWizSearch,
   Operator.TinyFishSearch,
   Operator.OctenSearch,
   Operator.ExaSearch,
@@ -449,24 +450,30 @@ export enum SearchApiTimePeriod {
   LastYear = 'last_year',
 }
 
-export const initialSearchApiValues = {
-  api_key: '',
-  query: AgentGlobals.SysQuery,
-  time_period: SearchApiTimePeriod.Any,
-  country: 'us',
-  language: 'en',
-  top_n: 10,
-  outputs: {
-    formalized_content: {
-      value: '',
-      type: 'string',
+function createGoogleSearchInitialValues() {
+  return {
+    api_key: '',
+    query: AgentGlobals.SysQuery,
+    time_period: SearchApiTimePeriod.Any,
+    country: 'us',
+    language: 'en',
+    top_n: 10,
+    outputs: {
+      formalized_content: {
+        value: '',
+        type: 'string',
+      },
+      json: {
+        value: [],
+        type: 'Array<Object>',
+      },
     },
-    json: {
-      value: [],
-      type: 'Array<Object>',
-    },
-  },
-};
+  };
+}
+
+export const initialSearchApiValues = createGoogleSearchInitialValues();
+
+export const initialSerpWizSearchValues = createGoogleSearchInitialValues();
 
 export enum OctenTimeRange {
   Any = 'any',
@@ -1226,6 +1233,7 @@ export const RestrictedUpstreamMap = {
   [Operator.Search1APISearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.Search1APICrawl]: [Operator.Begin],
   [Operator.SearchApiSearch]: [Operator.Begin, Operator.Retrieval],
+  [Operator.SerpWizSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.TinyFishSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.OctenSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.ExaSearch]: [Operator.Begin, Operator.Retrieval],
@@ -1299,6 +1307,7 @@ export const NodeMap = {
   [Operator.Search1APICrawl]: 'ragNode',
   [Operator.TinyFishSearch]: 'ragNode',
   [Operator.SearchApiSearch]: 'ragNode',
+  [Operator.SerpWizSearch]: 'ragNode',
   [Operator.OctenSearch]: 'ragNode',
   [Operator.ExaSearch]: 'ragNode',
   [Operator.GainflowSearch]: 'ragNode',
@@ -1341,7 +1350,7 @@ export const NodeMap = {
   // The memory pipeline's message node: Begin feeds it the conversation of the
   // memory task, and it cuts that conversation into the windows the compiler
   // batches over. It is not a begin node — Begin is.
-  [Operator.MemoryMessage]: 'messageNode',
+  [Operator.MemoryMessage]: 'memoryMessageNode',
   [Operator.DataOperations]: 'dataOperationsNode',
   [Operator.ListOperations]: 'listOperationsNode',
   [Operator.VariableAssigner]: 'variableAssignerNode',

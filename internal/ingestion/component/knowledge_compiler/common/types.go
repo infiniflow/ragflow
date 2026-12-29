@@ -25,6 +25,7 @@
 package common
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -121,6 +122,15 @@ type Param struct {
 	// TemplateConfig is the resolved template's config blob (the template
 	// "content"), plumbed to the variant for prompt/structure extraction.
 	TemplateConfig map[string]any
+	// ResolvedTemplate, when set by a run-level override, bypasses resolver
+	// lookup and drives this run with the supplied template spec directly.
+	ResolvedTemplate *TemplateInfo
+	// MapCheckpointAttempt varies the memory MAP checkpoint key on an empty
+	// extraction re-read so the retry calls the model again.
+	MapCheckpointAttempt int
+	// EmitCompiledProducts returns the raw compiled products alongside the
+	// normal chunk output (used by the memory extraction pipeline).
+	EmitCompiledProducts bool
 }
 
 // Defaults returns a Param populated with safe production fallbacks.
@@ -270,6 +280,35 @@ func ParseParam(m map[string]any) (Param, error) {
 	if raw, ok := m["extra"].(map[string]any); ok {
 		p.Extra = raw
 	}
+	if raw, ok := m["chunks_per_batch"]; ok && raw != nil {
+		value, ok := numericValue(raw)
+		if !ok || value < 0 || math.Trunc(value) != value {
+			return p, fmt.Errorf("knowledge_compiler: chunks_per_batch must be a non-negative integer")
+		}
+		p.ChunksPerBatch = int(value)
+	}
+	if raw, ok := m["map_checkpoint_attempt"]; ok && raw != nil {
+		value, ok := numericValue(raw)
+		if !ok || value < 0 || math.Trunc(value) != value {
+			return p, fmt.Errorf("knowledge_compiler: map_checkpoint_attempt must be a non-negative integer")
+		}
+		p.MapCheckpointAttempt = int(value)
+	}
+	if v, ok := m["emit_compiled_products"].(bool); ok {
+		p.EmitCompiledProducts = v
+	}
+	if raw, ok := m["resolved_template"]; ok && raw != nil {
+		switch value := raw.(type) {
+		case TemplateInfo:
+			copied := value
+			p.ResolvedTemplate = &copied
+		case *TemplateInfo:
+			if value != nil {
+				copied := *value
+				p.ResolvedTemplate = &copied
+			}
+		}
+	}
 	return p, nil
 }
 
@@ -369,6 +408,12 @@ func numericValue(value any) (float64, bool) {
 		return float64(value), true
 	case int32:
 		return float64(value), true
+	case json.Number:
+		parsed, err := value.Float64()
+		if err != nil {
+			return 0, false
+		}
+		return parsed, true
 	default:
 		return 0, false
 	}
@@ -536,7 +581,7 @@ func MetaStringSlice(meta map[string]any, key string) []string {
 // VectorFromChunkMap extracts a pre-computed embedding from a chunk map. The
 // upstream pipeline (and the knowledge-compile store) carry the vector under a
 // dimension-specific column key "q_<dim>_vec" — set by the tokenizer via
-// SetExtraValue and flattened into the map by ChunkDoc.ToMap. The value may
+// SetField and flattened into the map by ChunkDoc.ToMap. The value may
 // arrive as []float32 (store read) or []float64 (pipeline map); both are
 // normalised to []float32. A nil result means the chunk has no embedding yet.
 //

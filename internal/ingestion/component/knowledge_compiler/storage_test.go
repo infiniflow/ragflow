@@ -37,11 +37,8 @@ func TestProductsToChunkDocsCanonicalKinds(t *testing.T) {
 		{"wiki", common.VariantWiki, "wiki"},
 	} {
 		t.Run(test.kind, func(t *testing.T) {
-			docs, err := productsToChunkDocs([]common.Product{{ID: "row", Kind: test.kind, Variant: test.variant, Content: "summary",
+			docs := productsToChunkDocs([]common.Product{{ID: "row", Kind: test.kind, Variant: test.variant, Content: "summary",
 				Meta: map[string]any{"compile_kwd": "list", "kind": "entity", "page_type": "concept"}}}, "")
-			if err != nil {
-				t.Fatal(err)
-			}
 			row := docs[0].ToMap()
 			if row["compile_kwd"] != test.want {
 				t.Fatalf("compile_kwd = %v, want %s", row["compile_kwd"], test.want)

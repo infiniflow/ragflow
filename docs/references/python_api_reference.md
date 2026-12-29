@@ -140,6 +140,40 @@ When `extra_body.reference` is `true`, the streamed final chunk may include `cho
 
 When `extra_body.reference_metadata.include` is `true`, each reference chunk may include a `document_metadata` object in both streaming and non-streaming responses.
 
+## MODEL DISCOVERY
+
+---
+
+### List models
+
+```python
+RAGFlow.list_models(model_type: str | None = None) -> list[dict[str, Any]]
+```
+
+Lists models visible to the current user on provider instances configured in the current tenant. Both the model and its instance must be active. This excludes built-in entries without a tenant-configured instance. Listing models does not check whether the provider is online.
+
+#### Parameters
+
+##### model_type: `str | None`
+
+Omit this parameter to include all model types. To filter by one capability, pass `chat`, `embedding`, `asr`, `vlm`, `rerank`, `tts`, `ocr`, `decision`, or `scoring`. The aliases `speech2text` for `asr` and `vision` or `image2text` for `vlm` are also accepted.
+
+#### Returns
+
+A list of dictionaries with fields including `name`, `provider_name`, `instance_name`, and `model_type`. A model can support multiple capabilities. Models with the same name on different instances appear as separate entries. An empty list means no models matched.
+
+An unsupported type raises `ValueError`. An API error raises `RuntimeError` with the server's message.
+
+#### Examples
+
+```python
+from ragflow_sdk import RAGFlow
+
+rag_object = RAGFlow(api_key="<YOUR_API_KEY>", base_url="http://<YOUR_BASE_URL>:9380")
+for model in rag_object.list_models(model_type="chat"):
+    print(model["provider_name"], model["instance_name"], model["name"])
+```
+
 ## DATASET MANAGEMENT
 
 ---
@@ -613,6 +647,7 @@ The field by which documents should be sorted. Available options:
 
 - `"create_time"` (default)
 - `"update_time"`
+- `"name"`
 
 ##### desc: `bool`
 
@@ -683,6 +718,19 @@ for doc in dataset.list_documents(
 ):
     print(doc)
 ```
+
+---
+
+### Iterate over documents
+
+`DataSet.iter_documents()` yields `Document` objects in server order. It accepts the same filters, ordering and `page_size` as [`list_documents`](#list-documents), all as keyword arguments. It starts at page 1. Use `list_documents(page=...)` for a single page.
+
+```python
+for doc in dataset.iter_documents(keywords="report", page_size=20, orderby="name", desc=False):
+    print(doc.id, doc.name)
+```
+
+The iterator copies the selected document IDs when you call it and requests pages as needed. The server applies `create_time_from` and `create_time_to` after paging, so a short or empty page can precede a match. The iterator uses the [row count](./http_api_reference.md#list-documents) to decide when to stop. It preserves repeated rows for documents linked to multiple files. As with offset pagination in `list_documents`, ties in the sort field or changes to the dataset between requests can cause rows to repeat or be skipped. A failed request raises an exception during iteration.
 
 ---
 
@@ -942,28 +990,28 @@ chunk = doc.add_chunk(content="description of image", image_base64=img_b64)
 ### List chunks
 
 ```python
-Document.list_chunks(keywords: str = None, page: int = 1, page_size: int = 30, id : str = None) -> list[Chunk]
+Document.list_chunks(page: int = 1, page_size: int = 30, keywords: str = "", id: str = "") -> list[Chunk]
 ```
 
 Lists chunks in the current document.
 
 #### Parameters
 
-##### keywords: `string`
-
-The keywords used to match chunk content. Defaults to `None`
-
 ##### page: `int`
 
-Specifies the page on which the chunks will be displayed. Defaults to `1`.
+The page number, starting at `1`. Defaults to `1`.
 
 ##### page_size: `int`
 
 The maximum number of chunks on each page. Defaults to `30`.
 
+##### keywords: `string`
+
+The keywords used to match chunk content. Defaults to `""`.
+
 ##### id: `string`
 
-The ID of the chunk to retrieve. Default: `None`
+The ID of the chunk to retrieve. Defaults to `""`.
 
 #### Returns
 
@@ -974,14 +1022,15 @@ For passages with inline images, `chunk.image_refs` lists the images in document
 
 #### Examples
 
+Use the IDs of an existing dataset and a parsed document in that dataset.
+
 ```python
 from ragflow_sdk import RAGFlow
 
 rag_object = RAGFlow(api_key="<YOUR_API_KEY>", base_url="http://<YOUR_BASE_URL>:9380")
-dataset = rag_object.list_datasets("123")
-dataset = dataset[0]
-docs = dataset.list_documents(keywords="test", page=1, page_size=12)
-for chunk in docs[0].list_chunks(keywords="rag", page=0, page_size=12):
+dataset = rag_object.list_datasets(id="<YOUR_DATASET_ID>")[0]
+document = dataset.list_documents(id="<YOUR_DOCUMENT_ID>")[0]
+for chunk in document.list_chunks(keywords="rag", page=1, page_size=12):
     print(chunk)
 ```
 
@@ -1504,7 +1553,9 @@ Chat.list_sessions(
     desc: bool = True,
     id: str = None,
     name: str = None,
-    user_id: str = None
+    user_id: str = None,
+    *,
+    include_history: bool = True
 ) -> list[Session]
 ```
 
@@ -1542,6 +1593,10 @@ The name of the chat session to retrieve. Defaults to `None`.
 ##### user_id: `str`
 
 The optional user-defined ID to filter sessions by. Defaults to `None`.
+
+##### include_history: `bool`
+
+Set `include_history=False` to list session metadata without loading the conversation history. Each returned session has an empty `messages` list. Defaults to `True`.
 
 #### Returns
 
