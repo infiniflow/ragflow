@@ -1984,6 +1984,8 @@ func TestAgent_CanvasAliasToolKeepsCanonicalToolParams(t *testing.T) {
 		{"gainflow", "GainflowSearch", "gainflow", `{"query":"ragflow","freshness":"bogus"}`, "freshness"},
 		// An unknown time_period fails after the key check and before any request.
 		{"serpwiz", "SerpWizSearch", "serpwiz", `{"query":"ragflow","time_period":"bogus"}`, "time_period"},
+		// A non-string query fails before any request.
+		{"automatio", "AutomatioSearch", "automatio", `{"query":5}`, "parse arguments"},
 		// A private address fails after the key check and before any request.
 		{"scrapedo_extract", "ScrapeDoExtract", "scrapedo_extract", `{"url":"http://127.0.0.1/"}`, "not a public web address"},
 	}

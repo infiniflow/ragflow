@@ -15,6 +15,7 @@
  */
 
 import { Operator } from '@/constants/agent';
+import { isAutomatioOperator } from '../automatio-tool-name';
 import { isGainflowOperator } from '../gainflow-tool-name';
 import { isOctenOperator } from '../octen-tool-name';
 import {
@@ -46,6 +47,7 @@ export function isApiKeyRequiredOperator(value: unknown): boolean {
   return (
     ApiKeyRequiredOperators.includes(value) ||
     isPerplexityOperator(value) ||
+    isAutomatioOperator(value) ||
     isGainflowOperator(value) ||
     isOctenOperator(value) ||
     isScrapeDoOperator(value) ||

@@ -4018,6 +4018,12 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       searchApiTimePeriodMonth: '过去一月',
       searchApiTimePeriodYear: '过去一年',
       searchApiApiKeyTip: '必填。请在 searchapi.io 申请 API Key。',
+      automatioSearch: 'Automatio',
+      automatioSearchDescription:
+        '使用 AI 智能体平台 Automatio 搜索网页。每条结果包含标题、URL、简短预览以及（如已知）日期。需要配置 API Key。',
+      automatioCountryTip: '两位国家代码，如 us 或 de。留空表示不限。',
+      automatioLanguageTip: '两位语言代码，如 en 或 de。留空表示不限。',
+      automatioApiKeyTip: '必填。请在 automatio.ai 申请 API Key。',
       serpWizSearch: 'SerpWiz',
       serpWizSearchDescription:
         '使用 SerpWiz Search API 进行 Google 网页搜索。每条结果包含标题、URL、描述以及（如已知）发布日期。需要配置 API Key。',
