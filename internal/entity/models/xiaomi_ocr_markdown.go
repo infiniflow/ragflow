@@ -24,62 +24,23 @@ import (
 )
 
 var xiaomiCellTag = regexp.MustCompile(`<(?:fcel|ecel|lcel|ucel|xcel|nl)>`)
-var xiaomiDisplayMath = regexp.MustCompile(`(?s)\\\[(.*?)\\\]`)
-var xiaomiInlineMath = regexp.MustCompile(`(?s)\\\((.*?)\\\)`)
 
 // Convert the model's OTSL blocks before RAGFlow's Markdown parser reads them.
-// Keep fenced code verbatim, including literal OTSL examples.
+// Keep code contexts verbatim, including literal OTSL examples.
 func xiaomiOCRMarkdown(text string) string {
-	lines := strings.Split(text, "\n")
-	var out []string
-	var fence string
-	for i := 0; i < len(lines); {
-		line := strings.TrimSpace(lines[i])
-		if fence == "" && xiaomiCodeFence(line) {
-			fence = line[:len(line)-len(strings.TrimLeft(line, line[:1]))]
-			out = append(out, lines[i])
-			i++
-			continue
-		}
-		if fence != "" {
-			if strings.HasPrefix(line, fence) && strings.Trim(line, fence[:1]) == "" {
-				fence = ""
-			}
-			out = append(out, lines[i])
-			i++
-			continue
-		}
-		if xiaomiTableStart(line) {
-			end := xiaomiTableEnd(lines, i)
-			raw := strings.Join(lines[i:end], "\n")
-			i = end
-			if table := xiaomiOCRTable(raw); table != "" {
-				out = append(out, "", table, "")
-			} else {
-				out = append(out, raw)
-			}
-			continue
-		}
-		start := i
-		for i++; i < len(lines); i++ {
-			s := strings.TrimSpace(lines[i])
-			if xiaomiCodeFence(s) || xiaomiTableStart(s) {
-				break
-			}
-		}
-		prose := strings.Join(lines[start:i], "\n")
-		out = append(out, xiaomiMathDelimiters(prose))
+	return normalizeOCRMarkdown(text, xiaomiTableBlockTransform)
+}
+
+func xiaomiTableBlockTransform(lines []string, i int) ([]string, int, bool) {
+	if !xiaomiTableStart(strings.TrimSpace(lines[i])) {
+		return nil, i, false
 	}
-	return strings.Join(out, "\n")
-}
-
-func xiaomiCodeFence(line string) bool {
-	return strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~")
-}
-
-func xiaomiMathDelimiters(text string) string {
-	text = xiaomiDisplayMath.ReplaceAllString(text, "$$$$$1$$$$")
-	return xiaomiInlineMath.ReplaceAllString(text, "$$${1}$$")
+	end := xiaomiTableEnd(lines, i)
+	raw := strings.Join(lines[i:end], "\n")
+	if table := xiaomiOCRTable(raw); table != "" {
+		return []string{"", table, ""}, end, true
+	}
+	return []string{raw}, end, true
 }
 
 func xiaomiTableStart(line string) bool {
@@ -92,7 +53,7 @@ func xiaomiTableEnd(lines []string, start int) int {
 	wrappedCell := false
 	for i := end; i < len(lines); i++ {
 		line := strings.TrimSpace(lines[i])
-		if xiaomiCodeFence(line) {
+		if openingCodeFence(lines[i]) != "" {
 			break
 		}
 		tag := xiaomiCellTag.FindStringIndex(line)
@@ -189,7 +150,7 @@ func xiaomiOCRTable(raw string) string {
 			if cell.colSpan > 1 {
 				fmt.Fprintf(&table, ` colspan="%d"`, cell.colSpan)
 			}
-			value := html.EscapeString(xiaomiMathDelimiters(cell.text))
+			value := html.EscapeString(normalizeInlineMath(cell.text))
 			table.WriteString(">" + strings.ReplaceAll(value, "\n", "<br>") + "</td>")
 		}
 		table.WriteString("</tr>")

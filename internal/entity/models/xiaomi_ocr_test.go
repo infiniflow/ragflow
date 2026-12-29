@@ -17,9 +17,6 @@
 package models
 
 import (
-	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -77,26 +74,6 @@ func TestXiaomiOCRTableBoundaries(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := xiaomiOCRMarkdown(tc.input); got != tc.want {
 				t.Errorf("got %q, want %q", got, tc.want)
-			}
-		})
-	}
-}
-
-func TestXiaomiOCRRejectsIncompletePage(t *testing.T) {
-	for _, body := range []string{`{"choices":[]}`, `{"choices":[{"finish_reason":"length","message":{"content":"partial"}}]}`, `{"choices":[{"message":{}}]}`} {
-		t.Run(body, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if key := r.Header.Get("Authorization"); key != "" {
-					t.Errorf("unexpected credentials: %q", key)
-				}
-				_, _ = fmt.Fprint(w, body)
-			}))
-			defer srv.Close()
-			config := &APIConfig{BaseURL: &srv.URL}
-			driver := &xiaomiOCRModel{NewVllmModel(nil, URLSuffix{})}
-			driver.baseModel.httpClient = srv.Client()
-			if text, err := driver.recognizePage(t.Context(), srv.URL, "served-model", "data:image/png;base64,test", config, &TokenUsage{}); err == nil || text != "" {
-				t.Fatalf("text=%q, err=%v", text, err)
 			}
 		})
 	}

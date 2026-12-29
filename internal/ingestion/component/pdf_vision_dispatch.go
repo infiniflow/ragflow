@@ -1811,57 +1811,65 @@ func paddleOCRRequestTimeout(setup schema.ParserSetup, apiConfig *modelModule.AP
 	return timeout
 }
 
+var (
+	wholePageOCRProviders = map[string]string{
+		"xiaomiocr": "XiaomiOCR",
+		"ovisocr2":  "OvisOCR2",
+	}
+	selectedPDFOCRProviders = map[string]string{
+		"minicpm-ocr": "MiniCPM-OCR",
+		"xiaomiocr":   "XiaomiOCR",
+		"ovisocr2":    "OvisOCR2",
+		"nace":        "Nace",
+	}
+)
+
+func wholePageOCRProviderName(name string) (string, bool) {
+	provider, ok := wholePageOCRProviders[strings.ToLower(modelModule.CatalogProviderName(strings.TrimSpace(name)))]
+	return provider, ok
+}
+
 // A composite selector carries the provider. A UUID must be resolved in its tenant.
 var selectedPDFOCRProvider = defaultSelectedPDFOCRProvider
 
-func defaultSelectedPDFOCRProvider(ctx context.Context, db *gorm.DB, tenantID, selector string) string {
-	selector = strings.TrimSpace(selector)
-	var name string
+func resolveSelectedPDFOCRProviderName(ctx context.Context, db *gorm.DB, tenantID, selector string) string {
 	if strings.Contains(selector, "@") {
 		_, _, provider, err := common.ParseCompositeModelName(selector)
 		if err != nil {
 			return ""
 		}
-		name = provider
-	} else {
-		if db == nil || tenantID == "" || selector == "" {
-			return ""
-		}
-		resolved, err := resolveModelConfigByRef(ctx, db, tenantID, entity.ModelTypeOCR, selector)
-		if err != nil {
-			// A disabled whole-page OCR model still identifies its provider. Keep
-			// its reference out of generic VLM dispatch.
-			_, provider, lookupErr := lookupTenantModelForDispatch(ctx, db, tenantID, selector)
-			if lookupErr == nil {
-				switch strings.ToLower(modelModule.CatalogProviderName(provider.ProviderName)) {
-				case "xiaomiocr":
-					return "XiaomiOCR"
-				case "ovisocr2":
-					return "OvisOCR2"
-				}
-			}
-			return ""
-		}
-		name = resolved.driver.Name()
+		return provider
 	}
-	switch strings.ToLower(modelModule.CatalogProviderName(name)) {
-	case "mistral":
+	if db == nil || tenantID == "" || selector == "" {
+		return ""
+	}
+	resolved, err := resolveModelConfigByRef(ctx, db, tenantID, entity.ModelTypeOCR, selector)
+	if err == nil {
+		return resolved.driver.Name()
+	}
+	// A disabled whole-page OCR model still identifies its provider. Keep
+	// its reference out of generic VLM dispatch.
+	_, provider, lookupErr := lookupTenantModelForDispatch(ctx, db, tenantID, selector)
+	if lookupErr != nil {
+		return ""
+	}
+	if wholePage, ok := wholePageOCRProviderName(provider.ProviderName); ok {
+		return wholePage
+	}
+	return ""
+}
+
+func defaultSelectedPDFOCRProvider(ctx context.Context, db *gorm.DB, tenantID, selector string) string {
+	selector = strings.TrimSpace(selector)
+	canonical := strings.ToLower(modelModule.CatalogProviderName(resolveSelectedPDFOCRProviderName(ctx, db, tenantID, selector)))
+	if canonical == "mistral" {
 		// Mistral also serves vision models. A UUID was already resolved as OCR.
 		if strings.Contains(selector, "@") && !modelModule.IsMistralOCRModelReference(selector) {
 			return ""
 		}
 		return "Mistral OCR"
-	case "minicpm-ocr":
-		return "MiniCPM-OCR"
-	case "xiaomiocr":
-		return "XiaomiOCR"
-	case "ovisocr2":
-		return "OvisOCR2"
-	case "nace":
-		return "Nace"
-	default:
-		return ""
 	}
+	return selectedPDFOCRProviders[canonical]
 }
 
 func dispatchSelectedOCRPDF(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID, selector, provider string, setup schema.ParserSetup) (parser.ParseResult, error) {

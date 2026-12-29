@@ -24,6 +24,6 @@ import (
 	"image"
 )
 
-func ovisOCR2PDF(context.Context, []byte, *OCRConfig, func(image.Image) (string, error)) (*OCRFileResponse, error) {
-	return nil, fmt.Errorf("OvisOCR2 PDF rendering requires cgo")
+func wholePageOCRPDF(_ context.Context, provider string, _ int, _ []byte, _ *OCRConfig, _ func(image.Image) (string, error)) (*OCRFileResponse, error) {
+	return nil, fmt.Errorf("%s PDF rendering requires cgo", provider)
 }

@@ -781,6 +781,19 @@ func TestPDFParserPaddleOCRRequiresTenantDispatch(t *testing.T) {
 	}
 }
 
+func assertProjectedTableCell(t *testing.T, items []DocItem, wantPage int, wantCell0, wantCell1 string) bool {
+	t.Helper()
+	for _, item := range items {
+		td, ok := item.ToMap()["table"].(*entity.TableData)
+		if !ok || td == nil {
+			continue
+		}
+		return td.Page == wantPage && len(td.Grid) == 2 && len(td.Grid[1]) == 2 &&
+			td.Grid[1][0].Text == wantCell0 && td.Grid[1][1].Text == wantCell1
+	}
+	return false
+}
+
 func TestOCRPDFResultOvisOCR2MarkdownProjection(t *testing.T) {
 	md := "# Analysis\n\nMass is $mc^2$.\n\n<img src=\"images/bbox_10_20_200_300.jpg\" />\n\n<table><tr><td>A</td><td>B</td></tr><tr><td>first</td><td>$x+y$</td></tr></table>"
 	resp := &models.OCRFileResponse{
@@ -795,24 +808,24 @@ func TestOCRPDFResultOvisOCR2MarkdownProjection(t *testing.T) {
 	if res.Err != nil {
 		t.Fatalf("OCRPDFResult: %v", res.Err)
 	}
-	var heading, formula, table bool
+	var texts []string
 	for _, item := range res.JSON {
 		fields := item.ToMap()
 		if fields["page_number"] != 2 {
 			t.Errorf("wrong page_number: %v", fields)
 		}
-		text, _ := fields["text"].(string)
-		if strings.Contains(text, "bbox_10_20_200_300") {
-			t.Errorf("bbox image placeholder leaked into indexed text: %q", text)
-		}
-		heading = heading || strings.Contains(text, "Analysis")
-		formula = formula || strings.Contains(text, "mc^2")
-		if td, ok := fields["table"].(*entity.TableData); ok && td != nil {
-			table = td.Page == 2 && len(td.Grid) == 2 && len(td.Grid[1]) == 2 &&
-				td.Grid[1][0].Text == "first" && td.Grid[1][1].Text == "$x+y$"
+		if text, ok := fields["text"].(string); ok {
+			texts = append(texts, text)
 		}
 	}
-	if !heading || !formula || !table {
-		t.Fatalf("unexpected projection: heading=%v formula=%v table=%v items=%+v", heading, formula, table, res.JSON)
+	joined := strings.Join(texts, "\n")
+	if strings.Contains(joined, "bbox_10_20_200_300") {
+		t.Fatalf("bbox image placeholder leaked into indexed text: %q", joined)
+	}
+	if !strings.Contains(joined, "Analysis") || !strings.Contains(joined, "mc^2") {
+		t.Fatalf("missing heading or formula in %q", joined)
+	}
+	if !assertProjectedTableCell(t, res.JSON, 2, "first", "$x+y$") {
+		t.Fatalf("missing expected projected table in %+v", res.JSON)
 	}
 }

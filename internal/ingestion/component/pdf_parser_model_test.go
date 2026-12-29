@@ -131,81 +131,58 @@ func tenantPDFParserFixture(t *testing.T, provider string) (*gorm.DB, string, ch
 	return db, provider + "-model@b@" + provider, requests
 }
 
-func TestPDFPlainTextIgnoresXiaomiOCRLayoutReference(t *testing.T) {
-	db, composite, _ := tenantPDFParserFixture(t, "XiaomiOCR")
-	assertPlainText := func(t *testing.T, method, ref string) {
-		t.Helper()
-		setups := map[string]schema.ParserSetup{
-			"pdf": {"parse_method": method, "layout_recognizer": ref},
-		}
-		inputs := map[string]any{"tenant_id": "tenant-1"}
-		_, handled, err := maybeDispatchPDFVision(t.Context(), db, utility.FileTypePDF, "fixture.pdf", makeTestPDF(3), inputs, setups)
-		if handled || err != nil {
-			t.Fatalf("%s must bypass external OCR: handled=%v, err=%v", method, handled, err)
-		}
+func TestPDFPlainTextIgnoresWholePageOCRLayoutReference(t *testing.T) {
+	for _, provider := range []string{"XiaomiOCR", "OvisOCR2"} {
+		t.Run(provider, func(t *testing.T) {
+			db, composite, _ := tenantPDFParserFixture(t, provider)
+			assertPlainText := func(t *testing.T, method, ref string) {
+				t.Helper()
+				setups := map[string]schema.ParserSetup{
+					"pdf": {"parse_method": method, "layout_recognizer": ref},
+				}
+				inputs := map[string]any{"tenant_id": "tenant-1"}
+				_, handled, err := maybeDispatchPDFVision(t.Context(), db, utility.FileTypePDF, "fixture.pdf", makeTestPDF(3), inputs, setups)
+				if handled || err != nil {
+					t.Fatalf("%s must bypass external OCR: handled=%v, err=%v", method, handled, err)
+				}
+			}
+			t.Run("composite", func(t *testing.T) { assertPlainText(t, "plain_text", composite) })
+			t.Run("active model ID", func(t *testing.T) { assertPlainText(t, "plain_text", "model-b") })
+			t.Run("inactive model ID", func(t *testing.T) {
+				if err := db.Model(&entity.TenantModel{}).Where("id = ?", "model-b").Update("status", "inactive").Error; err != nil {
+					t.Fatal(err)
+				}
+				assertPlainText(t, "plain_text", "model-b")
+			})
+			t.Run("deleted instance", func(t *testing.T) {
+				if err := db.Where("instance_id = ?", "instance-b").Delete(&entity.TenantModel{}).Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Where("id = ?", "instance-b").Delete(&entity.TenantModelInstance{}).Error; err != nil {
+					t.Fatal(err)
+				}
+				for _, method := range []string{"plain_text", "plaintext", "Plain Text"} {
+					assertPlainText(t, method, "model-b")
+				}
+			})
+		})
 	}
-	t.Run("composite", func(t *testing.T) { assertPlainText(t, "plain_text", composite) })
-	t.Run("active model ID", func(t *testing.T) { assertPlainText(t, "plain_text", "model-b") })
-	t.Run("inactive model ID", func(t *testing.T) {
-		if err := db.Model(&entity.TenantModel{}).Where("id = ?", "model-b").Update("status", "inactive").Error; err != nil {
-			t.Fatal(err)
-		}
-		assertPlainText(t, "plain_text", "model-b")
-	})
-	t.Run("deleted instance", func(t *testing.T) {
-		if err := db.Where("instance_id = ?", "instance-b").Delete(&entity.TenantModel{}).Error; err != nil {
-			t.Fatal(err)
-		}
-		if err := db.Where("id = ?", "instance-b").Delete(&entity.TenantModelInstance{}).Error; err != nil {
-			t.Fatal(err)
-		}
-		for _, method := range []string{"plain_text", "plaintext", "Plain Text"} {
-			assertPlainText(t, method, "model-b")
-		}
-	})
 }
 
-func TestPDFPlainTextIgnoresOvisOCR2LayoutReference(t *testing.T) {
-	db, composite, _ := tenantPDFParserFixture(t, "OvisOCR2")
-	assertPlainText := func(t *testing.T, method, ref string) {
-		t.Helper()
-		setups := map[string]schema.ParserSetup{
-			"pdf": {"parse_method": method, "layout_recognizer": ref},
-		}
-		inputs := map[string]any{"tenant_id": "tenant-1"}
-		_, handled, err := maybeDispatchPDFVision(t.Context(), db, utility.FileTypePDF, "fixture.pdf", makeTestPDF(3), inputs, setups)
-		if handled || err != nil {
-			t.Fatalf("%s must bypass external OCR: handled=%v, err=%v", method, handled, err)
-		}
-	}
-	t.Run("composite", func(t *testing.T) { assertPlainText(t, "plain_text", composite) })
-	t.Run("active model ID", func(t *testing.T) { assertPlainText(t, "plain_text", "model-b") })
-	t.Run("inactive model ID", func(t *testing.T) {
-		if err := db.Model(&entity.TenantModel{}).Where("id = ?", "model-b").Update("status", "inactive").Error; err != nil {
-			t.Fatal(err)
-		}
-		assertPlainText(t, "plain_text", "model-b")
-	})
-	t.Run("deleted instance", func(t *testing.T) {
-		if err := db.Where("instance_id = ?", "instance-b").Delete(&entity.TenantModel{}).Error; err != nil {
-			t.Fatal(err)
-		}
-		if err := db.Where("id = ?", "instance-b").Delete(&entity.TenantModelInstance{}).Error; err != nil {
-			t.Fatal(err)
-		}
-		for _, method := range []string{"plain_text", "plaintext", "Plain Text"} {
-			assertPlainText(t, method, "model-b")
-		}
-	})
-}
-
-func TestOvisOCR2PDFRequiresLayoutRecognizer(t *testing.T) {
-	setups := map[string]schema.ParserSetup{
-		"pdf": {"parse_method": "ovisocr2"},
-	}
-	_, handled, err := maybeDispatchPDFVision(t.Context(), nil, utility.FileTypePDF, "fixture.pdf", makeTestPDF(1), map[string]any{"tenant_id": "tenant-1"}, setups)
-	if !handled || err == nil || !strings.Contains(err.Error(), "OvisOCR2 requires layout_recognizer") {
-		t.Fatalf("handled=%v, err=%v, want OvisOCR2 layout_recognizer error", handled, err)
+func TestWholePageOCRPDFRequiresLayoutRecognizer(t *testing.T) {
+	for _, tc := range []struct{ method, provider string }{
+		{"xiaomiocr", "XiaomiOCR"},
+		{"ovisocr2", "OvisOCR2"},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			setups := map[string]schema.ParserSetup{
+				"pdf": {"parse_method": tc.method},
+			}
+			_, handled, err := maybeDispatchPDFVision(t.Context(), nil, utility.FileTypePDF, "fixture.pdf", makeTestPDF(1), map[string]any{"tenant_id": "tenant-1"}, setups)
+			if !handled || err == nil || !strings.Contains(err.Error(), tc.provider+" requires layout_recognizer") {
+				t.Fatalf("handled=%v, err=%v, want %s layout_recognizer error", handled, err, tc.provider)
+			}
+		})
 	}
 }
 
