@@ -878,6 +878,15 @@ func (s *RetrievalService) scoreSearchResult(ctx context.Context, req *Retrieval
 				}
 			}
 		}
+		if req.VectorOnly && len(searchResult.QueryVector) > 0 {
+			// Infinity already included PageRank in _score. Only SIMILARITY
+			// carries the raw dense score, and there was no term match.
+			dense := make([]float64, len(sim))
+			for i, id := range searchResult.IDs {
+				dense[i], _ = common.ToFloat(searchResult.Field[id]["SIMILARITY"])
+			}
+			return sim, make([]float64, len(sim)), dense, nil
+		}
 		return sim, sim, sim, nil
 	}
 
@@ -1149,6 +1158,10 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 		// weight entirely.
 		common.PAGERANK_FLD, common.TAG_FLD,
 		"_score",
+	}
+	if req.VectorOnly && s.docEngine.GetType() == string(engine.EngineInfinity) {
+		// Keep the engine's similarity() result through GetFields.
+		src = append(src, "SIMILARITY")
 	}
 	// Caller-requested columns ride along with the defaults; see
 	// RetrievalRequest.SelectFields for why this extends rather than replaces.
