@@ -27,6 +27,24 @@ import (
 	"github.com/xuri/excelize/v2"
 )
 
+func parseSingleXLSXTableHTML(t *testing.T, data []byte) string {
+	t.Helper()
+	items, warnings, _, err := parseXLSXBytes(data, nil)
+	if err != nil || len(warnings) != 0 || len(items) != 1 {
+		t.Fatalf("parse XLSX: err %v, warnings %v, tables %d", err, warnings, len(items))
+	}
+	return tableItemHTML(t, items[0])
+}
+
+func newXLSXDateWorkbook(t *testing.T) []byte {
+	t.Helper()
+	return newTestXLSX(t, func(f *excelize.File) {
+		mustSetCell(t, f, "Sheet1", "A1", "Date")
+		mustSetCell(t, f, "Sheet1", "A2", 45658)
+		mustSetCellStyle(t, f, "Sheet1", "A2", "A2", mustNewStyle(t, f, &excelize.Style{NumFmt: 31}))
+	})
+}
+
 func TestXLSXParserLocalizedDateAndTime(t *testing.T) {
 	for _, tc := range []struct {
 		name, language string
@@ -90,14 +108,7 @@ func TestXLSXParserLocalizedDateAndTime(t *testing.T) {
 				custom := "0000"
 				mustSetCellStyle(t, f, "Sheet1", "D2", "D2", mustNewStyle(t, f, &excelize.Style{CustomNumFmt: &custom}))
 			})
-			items, _, _, err := parseXLSXBytes(data, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(items) != 1 {
-				t.Fatalf("got %d tables, want 1", len(items))
-			}
-			html := tableItemHTML(t, items[0])
+			html := parseSingleXLSXTableHTML(t, data)
 			want := "<td>" + tc.want + "</td><td>45658</td><td>45658</td><td>0042</td>"
 			if !strings.Contains(html, want) {
 				t.Fatalf("want %s in %s", want, html)
@@ -115,14 +126,7 @@ func TestXLSXRegionalDatesPreserveHeaderDetection(t *testing.T) {
 		}
 		mustSetCellStyle(t, f, "Sheet1", "A3", "A3", mustNewStyle(t, f, &excelize.Style{NumFmt: 31}))
 	})
-	items, _, _, err := parseXLSXBytes(data, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(items) != 1 {
-		t.Fatalf("got %d tables, want 1", len(items))
-	}
-	html := tableItemHTML(t, items[0])
+	html := parseSingleXLSXTableHTML(t, data)
 	if !strings.Contains(html, "<th>Date</th><th>ID</th>") || !strings.Contains(html, "<td>2025-01-01</td><td>123</td>") {
 		t.Fatalf("expected the second row as header and a formatted date in row 3, got %s", html)
 	}
@@ -180,11 +184,7 @@ func TestXLSXRegionalDatesStayWithTheirSheet(t *testing.T) {
 }
 
 func TestXLSXRegionalDatesSpilledWorksheet(t *testing.T) {
-	data := newTestXLSX(t, func(f *excelize.File) {
-		mustSetCell(t, f, "Sheet1", "A1", "Date")
-		mustSetCell(t, f, "Sheet1", "A2", 45658)
-		mustSetCellStyle(t, f, "Sheet1", "A2", "A2", mustNewStyle(t, f, &excelize.Style{NumFmt: 31}))
-	})
+	data := newXLSXDateWorkbook(t)
 	// Force the same spill as a large worksheet without a multi-megabyte fixture.
 	f, err := excelize.OpenReader(bytes.NewReader(data), excelize.Options{UnzipXMLSizeLimit: 1})
 	if err != nil {
@@ -287,19 +287,11 @@ func relocateXLSXWorkbook(t *testing.T, data []byte) []byte {
 }
 
 func TestXLSXRegionalDatesStrictRelationship(t *testing.T) {
-	data := newTestXLSX(t, func(f *excelize.File) {
-		mustSetCell(t, f, "Sheet1", "A1", "Date")
-		mustSetCell(t, f, "Sheet1", "A2", 45658)
-		mustSetCellStyle(t, f, "Sheet1", "A2", "A2", mustNewStyle(t, f, &excelize.Style{NumFmt: 31}))
-	})
+	data := newXLSXDateWorkbook(t)
 	data = rewriteXLSXEntry(t, data, "_rels/.rels", func(b []byte) []byte {
 		return []byte(strings.Replace(string(b), excelize.SourceRelationshipOfficeDocument, excelize.StrictSourceRelationshipOfficeDocument, 1))
 	})
-	items, warnings, _, err := parseXLSXBytes(data, nil)
-	if err != nil || len(warnings) > 0 || len(items) != 1 {
-		t.Fatalf("parse with Strict officeDocument relationship: err %v, warnings %v, tables %d", err, warnings, len(items))
-	}
-	if html := tableItemHTML(t, items[0]); !strings.Contains(html, "<td>2025-01-01</td>") {
+	if html := parseSingleXLSXTableHTML(t, data); !strings.Contains(html, "<td>2025-01-01</td>") {
 		t.Fatalf("missing formatted date in %s", html)
 	}
 }
@@ -374,14 +366,7 @@ func TestXLSXRegionalDatesCellTypes(t *testing.T) {
 		</sheetData>
 	</worksheet>`, style))
 
-	items, _, _, err := parseXLSXBytes(data, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(items) != 1 {
-		t.Fatalf("got %d tables, want 1", len(items))
-	}
-	html := tableItemHTML(t, items[0])
+	html := parseSingleXLSXTableHTML(t, data)
 	for _, want := range []string{
 		"<td>45658</td><td>45658</td><td>2025-01-01</td>",
 		"<td>2025-01-02</td><td>45660</td><td>45661</td><td>45662</td>",

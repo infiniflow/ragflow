@@ -48,31 +48,20 @@ func xlsxDateLayout(layout string) xlsxDateFormat {
 	return xlsxDateFormat{date: func(dt time.Time) string { return dt.Format(layout) }}
 }
 
+const xlsxClockMinutes = "15:04"
+
 // The document language is optional and independent of the server's locale.
-// A zero format means that the ID alone cannot distinguish date from time.
 func regionalDateFormat(id int, language string) xlsxDateFormat {
-	const minutes = "15:04"
 	switch id {
 	case 32:
-		return xlsxDateFormat{clock: minutes}
+		return xlsxDateFormat{clock: xlsxClockMinutes}
 	case 33:
 		return xlsxDateFormat{clock: time.TimeOnly}
 	}
 	lang, tag, _ := strings.Cut(language, "-")
-	region, _, _ := strings.Cut(tag, "-")
 	switch lang {
 	case "ja":
-		switch id {
-		case 27, 36, 50, 57:
-			return xlsxDateFormat{date: japaneseEraDate(false)}
-		case 28, 29, 51, 54, 58:
-			return xlsxDateFormat{date: japaneseEraDate(true)}
-		case 34, 52, 55:
-			return xlsxDateLayout("2006年1月")
-		case 35, 53, 56:
-			return xlsxDateLayout("1月2日")
-		}
-		return xlsxDateLayout(time.DateOnly)
+		return japaneseDateFormat(id)
 	case "ko":
 		switch id {
 		case 28, 29, 51, 54, 58:
@@ -80,38 +69,63 @@ func regionalDateFormat(id int, language string) xlsxDateFormat {
 		}
 		return xlsxDateLayout(time.DateOnly)
 	case "zh":
-		switch id {
-		case 34, 55:
-			return xlsxDateFormat{clock: minutes}
-		case 35, 56:
-			return xlsxDateFormat{clock: time.TimeOnly}
-		}
-		switch region {
-		case "hant", "tw":
-			switch id {
-			case 27, 36, 50, 57:
-				return xlsxDateFormat{date: rocDate(false)}
-			case 28, 29, 51, 54, 58:
-				return xlsxDateFormat{date: rocDate(true)}
-			case 52:
-				return xlsxDateFormat{clock: minutes}
-			case 53:
-				return xlsxDateFormat{clock: time.TimeOnly}
-			}
-		case "hans", "cn":
-			switch id {
-			case 27, 36, 50, 52, 57:
-				return xlsxDateLayout("2006年1月")
-			case 28, 29, 51, 53, 54, 58:
-				return xlsxDateLayout("1月2日")
-			}
-		}
+		region, _, _ := strings.Cut(tag, "-")
+		return chineseDateFormat(id, region)
 	}
+	return defaultXLSXDateFormat(id)
+}
+
+// A zero format means that the ID alone cannot distinguish date from time.
+func defaultXLSXDateFormat(id int) xlsxDateFormat {
 	switch id {
 	case 34, 35, 52, 53, 55, 56:
 		return xlsxDateFormat{}
 	}
 	return xlsxDateLayout(time.DateOnly)
+}
+
+func japaneseDateFormat(id int) xlsxDateFormat {
+	switch id {
+	case 27, 36, 50, 57:
+		return xlsxDateFormat{date: japaneseEraDate(false)}
+	case 28, 29, 51, 54, 58:
+		return xlsxDateFormat{date: japaneseEraDate(true)}
+	case 34, 52, 55:
+		return xlsxDateLayout("2006年1月")
+	case 35, 53, 56:
+		return xlsxDateLayout("1月2日")
+	}
+	return xlsxDateLayout(time.DateOnly)
+}
+
+func chineseDateFormat(id int, region string) xlsxDateFormat {
+	switch id {
+	case 34, 55:
+		return xlsxDateFormat{clock: xlsxClockMinutes}
+	case 35, 56:
+		return xlsxDateFormat{clock: time.TimeOnly}
+	}
+	switch region {
+	case "hant", "tw":
+		switch id {
+		case 27, 36, 50, 57:
+			return xlsxDateFormat{date: rocDate(false)}
+		case 28, 29, 51, 54, 58:
+			return xlsxDateFormat{date: rocDate(true)}
+		case 52:
+			return xlsxDateFormat{clock: xlsxClockMinutes}
+		case 53:
+			return xlsxDateFormat{clock: time.TimeOnly}
+		}
+	case "hans", "cn":
+		switch id {
+		case 27, 36, 50, 52, 57:
+			return xlsxDateLayout("2006年1月")
+		case 28, 29, 51, 53, 54, 58:
+			return xlsxDateLayout("1月2日")
+		}
+	}
+	return defaultXLSXDateFormat(id)
 }
 
 // Japanese era changes can fall in the middle of a year. These are the
@@ -155,37 +169,54 @@ func rocDate(long bool) func(time.Time) string {
 	}
 }
 
-// Excelize leaves regional built-ins as serials when no locale is forced.
-// Only handle those styles, leaving explicit format codes to Excelize.
-func prepareXLSXDates(f *excelize.File, data []byte) (xlsxDateFormats, []string, error) {
-	var dates xlsxDateFormats
-	if f.Styles == nil || f.Styles.CellXfs == nil {
-		return dates, nil, nil
+func collectXLSXCustomFormats(f *excelize.File) map[int]bool {
+	if f.Styles.NumFmts == nil {
+		return nil
 	}
 	custom := make(map[int]bool)
-	if f.Styles.NumFmts != nil {
-		for _, format := range f.Styles.NumFmts.NumFmt {
-			if format != nil {
-				custom[format.NumFmtID] = true
-			}
+	for _, format := range f.Styles.NumFmts.NumFmt {
+		if format != nil {
+			custom[format.NumFmtID] = true
 		}
 	}
+	return custom
+}
+
+func readXLSXLanguage(f *excelize.File) string {
+	props, err := f.GetDocProps()
+	if err != nil {
+		return ""
+	}
+	return strings.ReplaceAll(strings.ToLower(strings.TrimSpace(props.Language)), "_", "-")
+}
+
+// Excelize leaves regional built-ins as serials when no locale is forced.
+// Leave explicit format codes to Excelize, even if they reuse a built-in ID.
+func collectXLSXDateFormats(f *excelize.File) map[int]xlsxDateFormat {
+	if f.Styles == nil || f.Styles.CellXfs == nil {
+		return nil
+	}
+	custom := collectXLSXCustomFormats(f)
 	var language string
-	dates.byStyle = make(map[int]xlsxDateFormat)
+	var formats map[int]xlsxDateFormat
 	for i, style := range f.Styles.CellXfs.Xf {
 		if style.NumFmtID == nil || custom[*style.NumFmtID] {
 			continue
 		}
 		id := *style.NumFmtID
 		if (27 <= id && id <= 36) || (50 <= id && id <= 58) {
-			if len(dates.byStyle) == 0 {
-				if props, err := f.GetDocProps(); err == nil {
-					language = strings.ReplaceAll(strings.ToLower(strings.TrimSpace(props.Language)), "_", "-")
-				}
+			if formats == nil {
+				formats = make(map[int]xlsxDateFormat)
+				language = readXLSXLanguage(f)
 			}
-			dates.byStyle[i] = regionalDateFormat(id, language)
+			formats[i] = regionalDateFormat(id, language)
 		}
 	}
+	return formats
+}
+
+func prepareXLSXDates(f *excelize.File, data []byte) (xlsxDateFormats, []string, error) {
+	dates := xlsxDateFormats{byStyle: collectXLSXDateFormats(f)}
 	if len(dates.byStyle) == 0 {
 		return dates, nil, nil
 	}
@@ -329,11 +360,49 @@ type xlsxColumnStyle struct {
 	offset int64
 }
 
-// Read column defaults up to sheetData. A segment tree records each range in
-// O(log width) nodes, even when many definitions overlap the entire sheet.
-// The XML offset breaks ties in favor of the last definition, including style 0.
+func parseXLSXColumnStyle(el xml.StartElement) (start, end, style int, ok bool) {
+	start, startErr := strconv.Atoi(xlsxAttr(el, "min"))
+	end, endErr := strconv.Atoi(xlsxAttr(el, "max"))
+	style, styleErr := strconv.Atoi(xlsxAttr(el, "style"))
+	ok = startErr == nil && endErr == nil && styleErr == nil &&
+		start >= 1 && start <= end && end <= excelize.MaxColumns
+	return start, end, style, ok
+}
+
+// A segment tree records each range in O(log width) nodes, even when many
+// definitions overlap the entire sheet. Its leaves are the used columns.
+type xlsxColumnStyleTree []xlsxColumnStyle
+
+func (tree xlsxColumnStyleTree) setRange(start, end int, value xlsxColumnStyle) {
+	width := len(tree) / 2
+	// Convert the inclusive 1-based range to a half-open range of leaf indices.
+	left, right := width+start-1, width+min(end, width)
+	for left < right {
+		if left%2 == 1 {
+			tree[left] = value
+			left++
+		}
+		if right%2 == 1 {
+			right--
+			tree[right] = value
+		}
+		left, right = left/2, right/2
+	}
+}
+
+// Propagate the last XML definition, including an explicit General style.
+func (tree xlsxColumnStyleTree) resolve() []xlsxColumnStyle {
+	for i := 2; i < len(tree); i++ {
+		if tree[i/2].offset > tree[i].offset {
+			tree[i] = tree[i/2]
+		}
+	}
+	return tree[len(tree)/2:]
+}
+
+// Read column defaults up to sheetData, leaving the decoder ready for rows.
 func xlsxColumnStyles(dec *xml.Decoder, rows [][]string) ([]xlsxColumnStyle, error) {
-	var tree []xlsxColumnStyle
+	var tree xlsxColumnStyleTree
 	width := -1
 	for {
 		token, err := dec.RawToken()
@@ -345,15 +414,13 @@ func xlsxColumnStyles(dec *xml.Decoder, rows [][]string) ([]xlsxColumnStyle, err
 			continue
 		}
 		if el.Name.Local == "sheetData" {
-			break
+			return tree.resolve(), nil
 		}
 		if el.Name.Local != "col" {
 			continue
 		}
-		start, err1 := strconv.Atoi(xlsxAttr(el, "min"))
-		end, err2 := strconv.Atoi(xlsxAttr(el, "max"))
-		style, err := strconv.Atoi(xlsxAttr(el, "style"))
-		if err1 != nil || err2 != nil || err != nil || start < 1 || end < start || end > excelize.MaxColumns {
+		start, end, style, ok := parseXLSXColumnStyle(el)
+		if !ok {
 			continue
 		}
 		if width < 0 {
@@ -367,31 +434,64 @@ func xlsxColumnStyles(dec *xml.Decoder, rows [][]string) ([]xlsxColumnStyle, err
 			continue
 		}
 		if tree == nil {
-			tree = make([]xlsxColumnStyle, 2*width)
+			tree = make(xlsxColumnStyleTree, 2*width)
 		}
-		// Leaves are the used columns. Convert the inclusive 1-based range
-		// into a half-open range of leaf indices.
-		value := xlsxColumnStyle{style: style, offset: dec.InputOffset()}
-		left, right := width+start-1, width+min(end, width)
-		for left < right {
-			if left%2 == 1 {
-				tree[left] = value
-				left++
-			}
-			if right%2 == 1 {
-				right--
-				tree[right] = value
-			}
-			left, right = left/2, right/2
-		}
+		tree.setRange(start, end, xlsxColumnStyle{style: style, offset: dec.InputOffset()})
 	}
-	// Propagate newer defaults once so cell lookups stay constant time.
-	for i := 2; i < len(tree); i++ {
-		if tree[i/2].offset > tree[i].offset {
-			tree[i] = tree[i/2]
-		}
+}
+
+type xlsxDateRow struct {
+	index, col int
+	cells      []string
+	custom     bool
+	style      int
+}
+
+func (r *xlsxDateRow) begin(el xml.StartElement, rows [][]string) {
+	*r = xlsxDateRow{index: r.index + 1}
+	if ref := xlsxAttr(el, "r"); ref != "" {
+		r.index, _ = strconv.Atoi(ref)
 	}
-	return tree[len(tree)/2:], nil
+	if r.index > 0 && r.index <= len(rows) {
+		r.cells = rows[r.index-1]
+	}
+	custom := xlsxAttr(el, "customFormat")
+	r.custom = custom == "1" || custom == "true"
+	if r.custom {
+		r.style, _ = strconv.Atoi(xlsxAttr(el, "s"))
+	}
+}
+
+// An explicit General style (s="0") on a cell or formatted row overrides
+// the column default just like any other style.
+func (r *xlsxDateRow) cellStyle(el xml.StartElement, columns []xlsxColumnStyle) int {
+	if raw := xlsxAttr(el, "s"); raw != "" {
+		style, _ := strconv.Atoi(raw)
+		return style
+	}
+	if r.custom {
+		return r.style
+	}
+	if r.col <= len(columns) {
+		return columns[r.col-1].style
+	}
+	return 0
+}
+
+func (r *xlsxDateRow) formatCell(el xml.StartElement, dates xlsxDateFormats, columns []xlsxColumnStyle) {
+	r.col++
+	if ref := xlsxAttr(el, "r"); ref != "" {
+		r.col, _, _ = excelize.CellNameToCoordinates(ref)
+	}
+	if r.col < 1 || r.col > len(r.cells) || r.cells[r.col-1] == "" {
+		return
+	}
+	if kind := xlsxAttr(el, "t"); kind != "" && kind != "n" {
+		return
+	}
+	if format, ok := dates.byStyle[r.cellStyle(el, columns)]; ok {
+		r.cells[r.col-1] = dates.formatSerial(r.cells[r.col-1], format)
+	}
 }
 
 // GetRows drops cell types. Scan the worksheet once, since calling
@@ -411,59 +511,23 @@ func (d xlsxDateFormats) apply(f *excelize.File, sheet string, rows [][]string) 
 	if err != nil {
 		return err
 	}
-	var customRow bool
-	var row, col, rowStyle int
-	var cells []string
+	var row xlsxDateRow
 	for {
 		token, err := dec.RawToken()
 		if err != nil {
 			return err
 		}
-		if end, ok := token.(xml.EndElement); ok && end.Name.Local == "sheetData" {
-			return nil
-		}
-		el, ok := token.(xml.StartElement)
-		if !ok {
-			continue
-		}
-		switch el.Name.Local {
-		case "row":
-			row++
-			col = 0
-			if ref := xlsxAttr(el, "r"); ref != "" {
-				row, _ = strconv.Atoi(ref)
+		switch el := token.(type) {
+		case xml.EndElement:
+			if el.Name.Local == "sheetData" {
+				return nil
 			}
-			rowStyle = 0
-			custom := xlsxAttr(el, "customFormat")
-			customRow = custom == "1" || custom == "true"
-			if customRow {
-				rowStyle, _ = strconv.Atoi(xlsxAttr(el, "s"))
-			}
-			cells = nil
-			if row > 0 && row <= len(rows) {
-				cells = rows[row-1]
-			}
-		case "c":
-			col++
-			if ref := xlsxAttr(el, "r"); ref != "" {
-				col, _, _ = excelize.CellNameToCoordinates(ref)
-			}
-			if col < 1 || col > len(cells) || cells[col-1] == "" {
-				continue
-			}
-			if kind := xlsxAttr(el, "t"); kind != "" && kind != "n" {
-				continue
-			}
-			// Use a column default only for unstyled numeric cells. An explicit
-			// General style (s="0") on a cell or formatted row takes precedence.
-			style := rowStyle
-			if raw := xlsxAttr(el, "s"); raw != "" {
-				style, _ = strconv.Atoi(raw)
-			} else if !customRow && col <= len(columnStyles) {
-				style = columnStyles[col-1].style
-			}
-			if format, ok := d.byStyle[style]; ok {
-				cells[col-1] = d.formatSerial(cells[col-1], format)
+		case xml.StartElement:
+			switch el.Name.Local {
+			case "row":
+				row.begin(el, rows)
+			case "c":
+				row.formatCell(el, d, columnStyles)
 			}
 		}
 	}
