@@ -2706,7 +2706,7 @@ Tâche
 Extrayez les mots-clés/phrases les plus importants d'un texte donné.
 
 Exigences
-- Résumez le contenu du texte et donnez les 5 mots-clés/phrases les plus importants.
+- Résumez le contenu du texte et donnez les {{ topn }} mots-clés/phrases les plus importants.
 - Les mots-clés DOIVENT être dans la même langue que le texte donné.
 - Les mots-clés sont séparés par une VIRGULE ANGLAISE.
 - Sortie des mots-clés UNIQUEMENT.`,
@@ -2714,10 +2714,10 @@ Exigences
 Vous êtes un analyseur de texte.
 
 Tâche
-Proposez 3 questions sur un texte donné.
+Proposez {{ topn }} questions sur un texte donné.
 
 Exigences
-- Comprenez et résumez le contenu du texte, et proposez les 3 questions les plus importantes.
+- Comprenez et résumez le contenu du texte, et proposez les {{ topn }} questions les plus importantes.
 - Les questions NE DOIVENT PAS avoir de significations se chevauchant.
 - Les questions DOIVENT couvrir le contenu principal du texte autant que possible.
 - Les questions DOIVENT être dans la même langue que le texte donné.

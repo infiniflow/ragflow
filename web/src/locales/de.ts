@@ -2261,7 +2261,7 @@ Aufgabe
 Extrahiere die wichtigsten Schlüsselwörter/Phrasen eines gegebenen Textinhalts.
 
 Anforderungen
-- Fasse den Textinhalt zusammen und gib die Top 5 wichtigen Schlüsselwörter/Phrasen an.
+- Fasse den Textinhalt zusammen und gib die Top {{ topn }} wichtigen Schlüsselwörter/Phrasen an.
 - Die Schlüsselwörter MÜSSEN in derselben Sprache wie der gegebene Textinhalt sein.
 - Die Schlüsselwörter werden durch ENGLISCHES KOMMA getrennt.
 - Gib NUR Schlüsselwörter aus.`,
@@ -2269,10 +2269,10 @@ Anforderungen
 Du bist ein Textanalysator.
 
 Aufgabe
-Schlage 3 Fragen zu einem gegebenen Textinhalt vor.
+Schlage {{ topn }} Fragen zu einem gegebenen Textinhalt vor.
 
 Anforderungen
-- Verstehe und fasse den Textinhalt zusammen und schlage die Top 3 wichtigen Fragen vor.
+- Verstehe und fasse den Textinhalt zusammen und schlage die Top {{ topn }} wichtigen Fragen vor.
 - Die Fragen SOLLTEN KEINE überlappenden Bedeutungen haben.
 - Die Fragen SOLLTEN den Hauptinhalt des Textes so weit wie möglich abdecken.
 - Die Fragen MÜSSEN in derselben Sprache wie der gegebene Textinhalt sein.
