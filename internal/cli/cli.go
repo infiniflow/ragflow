@@ -231,6 +231,7 @@ func ParseArgs(args []string) (*CommandLineConfig, error) {
 		OutputFormat:      OutputFormatPlain,
 		Command:           nil,
 	}
+	outputFormatSet := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 
@@ -249,6 +250,7 @@ func ParseArgs(args []string) (*CommandLineConfig, error) {
 				default:
 					commandLineConfig.OutputFormat = OutputFormatTable
 				}
+				outputFormatSet = true
 				i++
 			}
 		case "-v", "--verbose":
@@ -256,27 +258,39 @@ func ParseArgs(args []string) (*CommandLineConfig, error) {
 		case "--api":
 			commandLineConfig.CLIMode = APIMode
 			commandLineConfig.Interactive = true
-			commandLineConfig.OutputFormat = OutputFormatTable
+			if !outputFormatSet {
+				commandLineConfig.OutputFormat = OutputFormatTable
+			}
 		case "--admin":
 			commandLineConfig.CLIMode = AdminMode
 			commandLineConfig.Interactive = true
-			commandLineConfig.OutputFormat = OutputFormatTable
+			if !outputFormatSet {
+				commandLineConfig.OutputFormat = OutputFormatTable
+			}
 		case "--ingestor":
 			commandLineConfig.CLIMode = IngestorMode
 			commandLineConfig.Interactive = true
-			commandLineConfig.OutputFormat = OutputFormatTable
+			if !outputFormatSet {
+				commandLineConfig.OutputFormat = OutputFormatTable
+			}
 		case "--chatter":
 			commandLineConfig.CLIMode = ChatterMode
 			commandLineConfig.Interactive = true
-			commandLineConfig.OutputFormat = OutputFormatTable
+			if !outputFormatSet {
+				commandLineConfig.OutputFormat = OutputFormatTable
+			}
 		case "--syncer":
 			commandLineConfig.CLIMode = SyncerMode
 			commandLineConfig.Interactive = true
-			commandLineConfig.OutputFormat = OutputFormatTable
+			if !outputFormatSet {
+				commandLineConfig.OutputFormat = OutputFormatTable
+			}
 		case "--deepdoc":
 			commandLineConfig.CLIMode = DeepDocMode
 			commandLineConfig.Interactive = true
-			commandLineConfig.OutputFormat = OutputFormatTable
+			if !outputFormatSet {
+				commandLineConfig.OutputFormat = OutputFormatTable
+			}
 		case "--help", "-help":
 			commandLineConfig.ShowHelp = true
 		case "--version", "-V":
@@ -295,6 +309,13 @@ func ParseArgs(args []string) (*CommandLineConfig, error) {
 	case CommandMode:
 		for i := 0; i < len(args); i++ {
 			arg := args[i]
+			switch arg {
+			case "-o", "--output":
+				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+					i++
+				}
+				continue
+			}
 			commandArgs = append(commandArgs, arg)
 		}
 

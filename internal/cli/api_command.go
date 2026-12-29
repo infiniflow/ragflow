@@ -175,7 +175,14 @@ func (c *CLI) APIListDatasetsCommand(commandCount int, cmd *Command) (ResponseIf
 		return nil, fmt.Errorf("failed to list datasets: %w", err)
 	}
 
-	return HandleCommonResponse(resp, "list datasets")
+	result, err := HandleCommonResponse(resp, "list datasets")
+	if err != nil {
+		return nil, err
+	}
+	if c.Config.OutputFormat == OutputFormatCSV {
+		result.SetOutputFormat(OutputFormatCSV)
+	}
+	return result, nil
 }
 
 func (c *CLI) APIListDatasetDocumentsCommand(commandCount int, cmd *Command) (ResponseIf, error) {
@@ -616,7 +623,11 @@ func (c *CLI) SearchOnDatasets(commandCount int, cmd *Command) (ResponseIf, erro
 		}
 	}
 
-	PrintTableSimpleByFormat(tableData, OutputFormatTable)
+	format := OutputFormatTable
+	if c.Config.OutputFormat == OutputFormatCSV {
+		format = OutputFormatCSV
+	}
+	PrintTableSimpleByFormat(tableData, format)
 	return nil, nil
 }
 

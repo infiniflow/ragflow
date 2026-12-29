@@ -299,3 +299,118 @@ func TestGetDatasetIDByNameRejectsAmbiguousNames(t *testing.T) {
 		t.Fatalf("err = %v, want it to report both matches", err)
 	}
 }
+
+func TestAPIListDatasetsCommandCSVFormat(t *testing.T) {
+	client := newTestHTTPClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/datasets" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"code":0,"data":[{"id":"ds-1","name":"kb"}]}`)
+	}))
+	client.useAPIKey = true
+
+	for _, tc := range []struct {
+		name   string
+		format OutputFormat
+		want   OutputFormat
+	}{
+		{"csv", OutputFormatCSV, OutputFormatCSV},
+		{"default empty", "", ""},
+		{"table unchanged", OutputFormatTable, ""},
+		{"json unchanged", OutputFormatJSON, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &CLI{
+				Config: &CommandLineConfig{
+					CLIMode:         APIMode,
+					OutputFormat:    tc.format,
+					APIClientConfig: &APIModeConfig{CurrentAPIServer: "test"},
+				},
+				APIServerClientMap: map[string]*HTTPClient{"test": client},
+			}
+			result, err := c.APIListDatasetsCommand(1, &Command{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, ok := result.(*CommonResponse)
+			if !ok {
+				t.Fatalf("got %T, want *CommonResponse", result)
+			}
+			if response.OutputFormat != tc.want {
+				t.Errorf("OutputFormat = %q, want %q", response.OutputFormat, tc.want)
+			}
+			if len(response.Data) != 1 || response.Data[0]["name"] != "kb" {
+				t.Errorf("data = %#v", response.Data)
+			}
+		})
+	}
+}
+
+func TestSearchOnDatasetsCSVFormat(t *testing.T) {
+	client := newTestHTTPClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/datasets":
+			_, _ = fmt.Fprint(w, `{"code":0,"data":[{"id":"ds-1","name":"kb"}]}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/datasets/search":
+			_, _ = fmt.Fprint(w, `{"code":0,"data":{"chunks":[{"id":"c1","content":"hello, world","document_id":"d1","dataset_id":"ds-1","document_keyword":"doc","image_id":"","similarity":0.9,"term_similarity":0.5,"vector_similarity":0.8}]}}`)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	client.useAPIKey = true
+	cmd := &Command{Params: map[string]interface{}{
+		"question": "AI",
+		"datasets": "kb",
+	}}
+
+	t.Run("csv", func(t *testing.T) {
+		c := &CLI{
+			Config: &CommandLineConfig{
+				CLIMode:         APIMode,
+				OutputFormat:    OutputFormatCSV,
+				APIClientConfig: &APIModeConfig{CurrentAPIServer: "test"},
+			},
+			APIServerClientMap: map[string]*HTTPClient{"test": client},
+		}
+		out := captureStdout(t, func() {
+			result, err := c.SearchOnDatasets(1, cmd)
+			if err != nil {
+				t.Errorf("SearchOnDatasets: %v", err)
+			}
+			if result != nil {
+				t.Errorf("result = %#v, want nil", result)
+			}
+		})
+		if !strings.Contains(out, "\r\n") {
+			t.Errorf("CSV missing CRLF: %q", out)
+		}
+		if !strings.Contains(out, `"hello, world"`) {
+			t.Errorf("CSV missing quoted content: %q", out)
+		}
+		if strings.Contains(out, "+") && strings.Contains(out, "|") {
+			t.Errorf("CSV printed a table: %q", out)
+		}
+	})
+
+	t.Run("default table", func(t *testing.T) {
+		c := &CLI{
+			Config: &CommandLineConfig{
+				CLIMode:         APIMode,
+				OutputFormat:    OutputFormatJSON,
+				APIClientConfig: &APIModeConfig{CurrentAPIServer: "test"},
+			},
+			APIServerClientMap: map[string]*HTTPClient{"test": client},
+		}
+		out := captureStdout(t, func() {
+			if _, err := c.SearchOnDatasets(1, cmd); err != nil {
+				t.Errorf("SearchOnDatasets: %v", err)
+			}
+		})
+		if !strings.Contains(out, "+") || !strings.Contains(out, "|") {
+			t.Errorf("non-csv format printed %q, want table", out)
+		}
+	})
+}

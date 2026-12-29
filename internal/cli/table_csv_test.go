@@ -72,6 +72,84 @@ func TestParseArgsOutputFormatCSV(t *testing.T) {
 	}
 }
 
+func TestParseArgsCommandModeStripsOutputFlag(t *testing.T) {
+	cases := []struct {
+		name    string
+		args    []string
+		wantCmd string
+		wantFmt OutputFormat
+	}{
+		{"leading short", []string{"-o", "csv", "ls", "datasets"}, "ls datasets", OutputFormatCSV},
+		{"leading long", []string{"--output", "csv", "ls", "datasets"}, "ls datasets", OutputFormatCSV},
+		{"trailing short", []string{"ls", "datasets", "-o", "csv"}, "ls datasets", OutputFormatCSV},
+		{"json also stripped", []string{"-o", "json", "ls", "datasets"}, "ls datasets", OutputFormatJSON},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := ParseArgs(tc.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.OutputFormat != tc.wantFmt {
+				t.Errorf("OutputFormat = %q, want %q", cfg.OutputFormat, tc.wantFmt)
+			}
+			if cfg.Command == nil {
+				t.Fatal("Command is nil")
+			}
+			if *cfg.Command != tc.wantCmd {
+				t.Errorf("Command = %q, want %q", *cfg.Command, tc.wantCmd)
+			}
+			cmd, err := NewParser(*cfg.Command).Parse(CommandMode)
+			if err != nil {
+				t.Fatalf("Parse(CommandMode) error = %v", err)
+			}
+			if cmd == nil || cmd.Type != "file_system_command" {
+				t.Fatalf("parsed command = %#v, want file_system_command", cmd)
+			}
+		})
+	}
+}
+
+func TestParseArgsAPIPreservesExplicitOutputFormat(t *testing.T) {
+	cases := []struct {
+		name    string
+		args    []string
+		wantFmt OutputFormat
+		wantCmd string
+	}{
+		{"csv before api", []string{"-o", "csv", "--api", "LIST", "DATASETS"}, OutputFormatCSV, "LIST DATASETS"},
+		{"csv after api", []string{"--api", "-o", "csv", "LIST", "DATASETS"}, OutputFormatCSV, "LIST DATASETS"},
+		{"api default table", []string{"--api", "LIST", "DATASETS"}, OutputFormatTable, "LIST DATASETS"},
+		{"json before api", []string{"-o", "json", "--api"}, OutputFormatJSON, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := ParseArgs(tc.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.CLIMode != APIMode {
+				t.Errorf("CLIMode = %q, want %q", cfg.CLIMode, APIMode)
+			}
+			if cfg.OutputFormat != tc.wantFmt {
+				t.Errorf("OutputFormat = %q, want %q", cfg.OutputFormat, tc.wantFmt)
+			}
+			if tc.wantCmd == "" {
+				if cfg.Command != nil {
+					t.Errorf("Command = %q, want nil", *cfg.Command)
+				}
+				return
+			}
+			if cfg.Command == nil {
+				t.Fatal("Command is nil")
+			}
+			if *cfg.Command != tc.wantCmd {
+				t.Errorf("Command = %q, want %q", *cfg.Command, tc.wantCmd)
+			}
+		})
+	}
+}
+
 func TestPrintUsageMentionsCSV(t *testing.T) {
 	out := captureStdout(t, PrintUsage)
 	if !strings.Contains(out, "table, plain, json, csv") {
@@ -103,10 +181,10 @@ func TestPrintTableSimpleByFormat_CSVQuoting(t *testing.T) {
 	out := captureStdout(t, func() {
 		PrintTableSimpleByFormat(data, OutputFormatCSV)
 	})
-	want := "id,note,title\n" +
-		"1,\"hello, world\",ok\n" +
-		"2,\"say \"\"hi\"\"\",ok\n" +
-		"3,\"line1\nline2\",ok\n"
+	want := "id,note,title\r\n" +
+		"1,\"hello, world\",ok\r\n" +
+		"2,\"say \"\"hi\"\"\",ok\r\n" +
+		"3,\"line1\r\nline2\",ok\r\n"
 	if out != want {
 		t.Errorf("CSV = %q, want %q", out, want)
 	}
@@ -136,9 +214,9 @@ func TestPrintTableSimpleByFormat_CSVTypedColumns(t *testing.T) {
 	out := captureStdout(t, func() {
 		PrintTableSimpleByFormat(data, OutputFormatCSV)
 	})
-	want := "count,name,ok,ratio\n" +
-		"2,alpha,true,1.5\n" +
-		"10,beta,false,0\n"
+	want := "count,name,ok,ratio\r\n" +
+		"2,alpha,true,1.5\r\n" +
+		"10,beta,false,0\r\n"
 	if out != want {
 		t.Errorf("CSV = %q, want %q", out, want)
 	}
@@ -152,7 +230,7 @@ func TestPrintTableSimpleByFormat_CSVUTF8(t *testing.T) {
 	out := captureStdout(t, func() {
 		PrintTableSimpleByFormat(data, OutputFormatCSV)
 	})
-	want := "city,label\nMünchen,中文\nSão Paulo,日本語\n"
+	want := "city,label\r\nMünchen,中文\r\nSão Paulo,日本語\r\n"
 	if out != want {
 		t.Errorf("CSV = %q, want %q", out, want)
 	}
@@ -168,9 +246,32 @@ func TestPrintTableSimpleByFormat_CSVMatchesTableColumnOrder(t *testing.T) {
 	plainOut := captureStdout(t, func() {
 		PrintTableSimpleByFormat(data, OutputFormatPlain)
 	})
-	csvHeader := strings.Split(strings.Split(csvOut, "\n")[0], ",")
+	csvHeader := strings.Split(strings.TrimSuffix(strings.Split(csvOut, "\n")[0], "\r"), ",")
 	plainHeader := strings.Fields(strings.Split(plainOut, "\n")[0])
 	if strings.Join(csvHeader, " ") != strings.Join(plainHeader, " ") {
 		t.Errorf("csv columns %v, plain columns %v", csvHeader, plainHeader)
+	}
+}
+
+func TestPrintTableSimpleByFormat_CSVLosslessFormulaLikeValues(t *testing.T) {
+	data := []map[string]interface{}{
+		{"name": "=1+1", "score": -1.5, "tag": "@mention", "note": "+ok"},
+	}
+	out := captureStdout(t, func() {
+		PrintTableSimpleByFormat(data, OutputFormatCSV)
+	})
+	want := "name,note,score,tag\r\n=1+1,+ok,-1.5,@mention\r\n"
+	if out != want {
+		t.Errorf("CSV = %q, want %q", out, want)
+	}
+	records, err := csv.NewReader(strings.NewReader(out)).ReadAll()
+	if err != nil {
+		t.Fatalf("csv.ReadAll: %v", err)
+	}
+	if len(records) != 2 {
+		t.Fatalf("records = %d, want 2", len(records))
+	}
+	if records[1][0] != "=1+1" || records[1][1] != "+ok" || records[1][2] != "-1.5" || records[1][3] != "@mention" {
+		t.Errorf("round-trip cells = %v", records[1])
 	}
 }

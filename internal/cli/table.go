@@ -198,6 +198,7 @@ func sortedTableColumns(data []map[string]interface{}) []string {
 
 func printCSV(data []map[string]interface{}, columns []string) {
 	w := csv.NewWriter(os.Stdout)
+	w.UseCRLF = true
 	header := make([]string, len(columns))
 	for i, col := range columns {
 		header[i] = strings.ToLower(col)
