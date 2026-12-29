@@ -92,6 +92,8 @@ Configure how PDF documents are parsed. You can select a parsing method based on
 
 To use Xiaomi-OCR-0, add a **XiaomiOCR** instance under **Model providers** with the inference server's base URL and select the served model in your Parser. Environment variables no longer register a provider automatically; set the endpoint through **Model providers** for both the default and custom served model names, and for endpoints that require an API key.
 
+**OvisOCR2 (whole-page OCR).** Serve [ATH-MaaS/OvisOCR2](https://huggingface.co/ATH-MaaS/OvisOCR2) (Apache-2.0) with an OpenAI-compatible vLLM server (for example, `vllm serve ATH-MaaS/OvisOCR2 --max-model-len 8192`). Under **Model providers**, add an **OvisOCR2** instance using the server's base URL (for example, `http://host.docker.internal:8000/v1`, reachable from RAGFlow) and select the served model as the PDF parsing method or image OCR model in the dataset or pipeline Parser. RAGFlow renders the selected pages and indexes Markdown text, LaTeX formulas, and HTML tables with their source page numbers.
+
 ##### Table Parsing
 
 Spreadsheet files use RAGFlow's built-in structured parser. Vision models are configured through the shared **Enable vision enhancement** setting above.

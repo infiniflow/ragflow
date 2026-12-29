@@ -294,7 +294,7 @@ func resolveVisionBackend(ctx context.Context, db *gorm.DB, tenantID string, set
 		return nil
 	}
 	if provider := selectedPDFOCRProvider(ctx, db, tenantID, modelID); provider != "" {
-		if provider == "XiaomiOCR" {
+		if provider == "XiaomiOCR" || provider == "OvisOCR2" {
 			return &visionSelection{kind: visionXiaomiBypass, modelID: modelID}
 		}
 		return &visionSelection{kind: visionSelectedOCR, modelID: modelID, provider: provider}

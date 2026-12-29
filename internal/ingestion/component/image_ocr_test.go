@@ -674,6 +674,7 @@ func TestImageOCRZhipuAndXiaomiSupported(t *testing.T) {
 	}{
 		{"zhipu", "ZHIPU-AI", "/layout_parsing", `{"md_results":"zhipu text"}`, "zhipu text"},
 		{"xiaomi", "XiaomiOCR", "/v1/chat/completions", `{"choices":[{"message":{"content":"xiaomi text"}}]}`, "xiaomi text"},
+		{"ovisocr2", "OvisOCR2", "/v1/chat/completions", `{"choices":[{"message":{"content":"ovisocr2 text"}}]}`, "ovisocr2 text"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

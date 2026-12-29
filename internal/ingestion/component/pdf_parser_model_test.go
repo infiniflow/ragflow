@@ -165,6 +165,50 @@ func TestPDFPlainTextIgnoresXiaomiOCRLayoutReference(t *testing.T) {
 	})
 }
 
+func TestPDFPlainTextIgnoresOvisOCR2LayoutReference(t *testing.T) {
+	db, composite, _ := tenantPDFParserFixture(t, "OvisOCR2")
+	assertPlainText := func(t *testing.T, method, ref string) {
+		t.Helper()
+		setups := map[string]schema.ParserSetup{
+			"pdf": {"parse_method": method, "layout_recognizer": ref},
+		}
+		inputs := map[string]any{"tenant_id": "tenant-1"}
+		_, handled, err := maybeDispatchPDFVision(t.Context(), db, utility.FileTypePDF, "fixture.pdf", makeTestPDF(3), inputs, setups)
+		if handled || err != nil {
+			t.Fatalf("%s must bypass external OCR: handled=%v, err=%v", method, handled, err)
+		}
+	}
+	t.Run("composite", func(t *testing.T) { assertPlainText(t, "plain_text", composite) })
+	t.Run("active model ID", func(t *testing.T) { assertPlainText(t, "plain_text", "model-b") })
+	t.Run("inactive model ID", func(t *testing.T) {
+		if err := db.Model(&entity.TenantModel{}).Where("id = ?", "model-b").Update("status", "inactive").Error; err != nil {
+			t.Fatal(err)
+		}
+		assertPlainText(t, "plain_text", "model-b")
+	})
+	t.Run("deleted instance", func(t *testing.T) {
+		if err := db.Where("instance_id = ?", "instance-b").Delete(&entity.TenantModel{}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Where("id = ?", "instance-b").Delete(&entity.TenantModelInstance{}).Error; err != nil {
+			t.Fatal(err)
+		}
+		for _, method := range []string{"plain_text", "plaintext", "Plain Text"} {
+			assertPlainText(t, method, "model-b")
+		}
+	})
+}
+
+func TestOvisOCR2PDFRequiresLayoutRecognizer(t *testing.T) {
+	setups := map[string]schema.ParserSetup{
+		"pdf": {"parse_method": "ovisocr2"},
+	}
+	_, handled, err := maybeDispatchPDFVision(t.Context(), nil, utility.FileTypePDF, "fixture.pdf", makeTestPDF(1), map[string]any{"tenant_id": "tenant-1"}, setups)
+	if !handled || err == nil || !strings.Contains(err.Error(), "OvisOCR2 requires layout_recognizer") {
+		t.Fatalf("handled=%v, err=%v, want OvisOCR2 layout_recognizer error", handled, err)
+	}
+}
+
 // TestTenantPDFParserModelSelection prevents UUID and composite references from
 // being ignored, substituted with another instance or sent to generic VLM chat.
 func TestTenantPDFParserModelSelection(t *testing.T) {

@@ -24,6 +24,8 @@ import (
 	"testing"
 
 	deepdoctype "ragflow/internal/deepdoc/parser/type"
+	"ragflow/internal/entity"
+	"ragflow/internal/entity/models"
 )
 
 func pdfParseResultToJSON(filename string, parsed *deepdoctype.ParseResult) ParseResult {
@@ -454,7 +456,7 @@ func TestIsPDFParseMethodLayoutSuffixes(t *testing.T) {
 // dispatcher-handled OCR methods remain recognized by the selector vocabulary.
 func TestPDFParseMethodTablesAgree(t *testing.T) {
 	const unsetSentinel = ""
-	dispatcherHandled := map[string]bool{"monkeyocr": true, "monkeyocrv2": true, "paddleocr": true, "unlimited_ocr": true, "xiaomiocr": true}
+	dispatcherHandled := map[string]bool{"monkeyocr": true, "monkeyocrv2": true, "paddleocr": true, "unlimited_ocr": true, "xiaomiocr": true, "ovisocr2": true}
 	reachable := make(map[string]bool, len(pdfParseMethodSpellings))
 	for spelling, canonical := range pdfParseMethodSpellings {
 		if canonical == unsetSentinel {
@@ -776,5 +778,41 @@ func TestPDFParserPaddleOCRRequiresTenantDispatch(t *testing.T) {
 	result := p.ParseWithResult(t.Context(), "document.pdf", []byte("%PDF-1.4"))
 	if result.Err == nil || !strings.Contains(result.Err.Error(), "unsupported PDF parse_method") {
 		t.Fatalf("standalone parser must not submit OCR jobs: %v", result.Err)
+	}
+}
+
+func TestOCRPDFResultOvisOCR2MarkdownProjection(t *testing.T) {
+	md := "# Analysis\n\nMass is $mc^2$.\n\n<img src=\"images/bbox_10_20_200_300.jpg\" />\n\n<table><tr><td>A</td><td>B</td></tr><tr><td>first</td><td>$x+y$</td></tr></table>"
+	resp := &models.OCRFileResponse{
+		Text: &md,
+		Pages: []models.OCRPage{{
+			Index:            1,
+			KeepPagePosition: true,
+			Blocks:           []models.OCRBlock{{Text: md}},
+		}},
+	}
+	res := OCRPDFResult(t.Context(), "OvisOCR2", "fixture.pdf", nil, resp)
+	if res.Err != nil {
+		t.Fatalf("OCRPDFResult: %v", res.Err)
+	}
+	var heading, formula, table bool
+	for _, item := range res.JSON {
+		fields := item.ToMap()
+		if fields["page_number"] != 2 {
+			t.Errorf("wrong page_number: %v", fields)
+		}
+		text, _ := fields["text"].(string)
+		if strings.Contains(text, "bbox_10_20_200_300") {
+			t.Errorf("bbox image placeholder leaked into indexed text: %q", text)
+		}
+		heading = heading || strings.Contains(text, "Analysis")
+		formula = formula || strings.Contains(text, "mc^2")
+		if td, ok := fields["table"].(*entity.TableData); ok && td != nil {
+			table = td.Page == 2 && len(td.Grid) == 2 && len(td.Grid[1]) == 2 &&
+				td.Grid[1][0].Text == "first" && td.Grid[1][1].Text == "$x+y$"
+		}
+	}
+	if !heading || !formula || !table {
+		t.Fatalf("unexpected projection: heading=%v formula=%v table=%v items=%+v", heading, formula, table, res.JSON)
 	}
 }

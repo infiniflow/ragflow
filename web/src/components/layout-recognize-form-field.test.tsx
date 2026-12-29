@@ -55,6 +55,12 @@ jest.mock('./model-tree-select', () => ({
         name: 'SeerRay-Lab/Xiaomi-OCR-0',
         instance_name: 'default',
       },
+      {
+        model_id: 'ovis-uuid',
+        provider_name: 'OvisOCR2',
+        name: 'ATH-MaaS/OvisOCR2',
+        instance_name: 'default',
+      },
       { model_id: 'other-uuid', provider_name: 'Other' },
     ],
     isFetched: true,
@@ -375,6 +381,7 @@ describe('Unified parse_method / layout_recognizer contract', () => {
       ...defaultModelTree(options),
       treeData: [
         { id: 'XiaomiOCR', title: 'XiaomiOCR' },
+        { id: 'OvisOCR2', title: 'OvisOCR2' },
         { id: 'Other', title: 'Other' },
       ],
     }));
@@ -387,27 +394,36 @@ describe('Unified parse_method / layout_recognizer contract', () => {
   it.each([
     { name: 'upload parser', defaultSelector: true },
     { name: 'presentation parser', defaultSelector: false },
-  ])('hides XiaomiOCR from the $name picker', ({ defaultSelector }) => {
-    render(
-      <Fixture
-        method="deepdoc"
-        defaultSelector={defaultSelector}
-        optionsWithoutLLM={
-          defaultSelector ? undefined : [{ value: 'DeepDOC', label: 'DeepDOC' }]
-        }
-      />,
-    );
-    expect(mockTreeProps.current.data).not.toContainEqual(
-      expect.objectContaining({ id: 'XiaomiOCR' }),
-    );
-    expect(mockTreeProps.current.data).toContainEqual(
-      expect.objectContaining({ id: 'Other' }),
-    );
-  });
+  ])(
+    'hides XiaomiOCR and OvisOCR2 from the $name picker',
+    ({ defaultSelector }) => {
+      render(
+        <Fixture
+          method="deepdoc"
+          defaultSelector={defaultSelector}
+          optionsWithoutLLM={
+            defaultSelector
+              ? undefined
+              : [{ value: 'DeepDOC', label: 'DeepDOC' }]
+          }
+        />,
+      );
+      expect(mockTreeProps.current.data).not.toContainEqual(
+        expect.objectContaining({ id: 'XiaomiOCR' }),
+      );
+      expect(mockTreeProps.current.data).not.toContainEqual(
+        expect.objectContaining({ id: 'OvisOCR2' }),
+      );
+      expect(mockTreeProps.current.data).toContainEqual(
+        expect.objectContaining({ id: 'Other' }),
+      );
+    },
+  );
 
   it.each([
     ['mineru-uuid', 'mineru'],
     ['xiaomi-uuid', 'xiaomiocr'],
+    ['ovis-uuid', 'ovisocr2'],
   ])(
     'writes %s as an engine token plus instance selector',
     async (nodeId, engine) => {
@@ -419,6 +435,9 @@ describe('Unified parse_method / layout_recognizer contract', () => {
       );
       expect(mockTreeProps.current.data).toContainEqual(
         expect.objectContaining({ id: 'XiaomiOCR' }),
+      );
+      expect(mockTreeProps.current.data).toContainEqual(
+        expect.objectContaining({ id: 'OvisOCR2' }),
       );
       await act(async () => {
         await mockTreeProps.current.onChange!(nodeId);
@@ -442,6 +461,20 @@ describe('Unified parse_method / layout_recognizer contract', () => {
         />,
       );
       expect(mockTreeProps.current.value).toBe('xiaomi-uuid');
+    },
+  );
+
+  it.each(['ovis-uuid', 'ATH-MaaS/OvisOCR2@default@OvisOCR2'])(
+    'restores the OvisOCR2 selection %s when the form opens',
+    (reference) => {
+      render(
+        <Fixture
+          method="ovisocr2"
+          layoutRecognizer={reference}
+          layoutRecognizerField="setups.0.layout_recognizer"
+        />,
+      );
+      expect(mockTreeProps.current.value).toBe('ovis-uuid');
     },
   );
 });

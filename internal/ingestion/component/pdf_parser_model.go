@@ -62,6 +62,14 @@ func maybeDispatchTenantPDFParser(ctx context.Context, db *gorm.DB, filename str
 		res, err := dispatchSelectedOCRPDF(ctx, db, filename, binary, tenantID, selector, "XiaomiOCR", setup)
 		return res, true, err
 	}
+	if strings.EqualFold(method, "ovisocr2") {
+		selector := strings.TrimSpace(getStringOr(setup, "layout_recognizer", ""))
+		if selector == "" {
+			return parser.ParseResult{}, true, fmt.Errorf("parser: OvisOCR2 requires layout_recognizer")
+		}
+		res, err := dispatchSelectedOCRPDF(ctx, db, filename, binary, tenantID, selector, "OvisOCR2", setup)
+		return res, true, err
+	}
 	selector, selected := resolvePDFVisionModelID(setup)
 	if !selected {
 		return parser.ParseResult{}, false, nil

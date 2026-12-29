@@ -102,6 +102,7 @@ export enum LLMFactory {
   SiliconflowIntl = 'siliconflow_intl',
   Xiaomi = 'Xiaomi',
   XiaomiOCR = 'XiaomiOCR',
+  OvisOCR2 = 'OvisOCR2',
   HuaweiCloud = 'HuaweiCloud',
   OrcaRouter = 'OrcaRouter',
   Qiniu = 'Qiniu',

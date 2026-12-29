@@ -234,6 +234,7 @@ func TestResolveVisionBackendKinds(t *testing.T) {
 		{"engine-only", "deepdoc", "tenant", "", visionNone, ""},
 		{"selected ocr", "custom-ocr", "tenant", "Nace", visionSelectedOCR, "custom-ocr"},
 		{"xiaomi sentinel", "xiaomi", "tenant", "XiaomiOCR", visionXiaomiBypass, "xiaomi"},
+		{"ovisocr2 sentinel", "ovis", "tenant", "OvisOCR2", visionXiaomiBypass, "ovis"},
 		{"generic vlm", "custom-vlm", "tenant", "", visionGeneric, "custom-vlm"},
 		{"generic vlm empty tenant", "custom-vlm", "", "", visionGeneric, "custom-vlm"},
 	} {
