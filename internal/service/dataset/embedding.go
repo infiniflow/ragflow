@@ -446,7 +446,7 @@ func (d *DatasetService) sampleRandomChunksWithVectors(ctx context.Context, tena
 		if len(vector) == 0 {
 			continue
 		}
-		input, err := sampleEmbeddingInput(chunkMap["extra"])
+		input, err := sampleEmbeddingInput(chunkMap["extra"], datasetString(chunkMap["docnm_kwd"]))
 		if err != nil {
 			return nil, fmt.Errorf("failed to read embedding input for chunk %s: %w", chunkID, err)
 		}
@@ -479,7 +479,7 @@ func (d *DatasetService) sampleRandomChunksWithVectors(ctx context.Context, tena
 	return samples, nil
 }
 
-func sampleEmbeddingInput(value any) (*enginetypes.ChunkEmbeddingInput, error) {
+func sampleEmbeddingInput(value any, title string) (*enginetypes.ChunkEmbeddingInput, error) {
 	extra, err := entity.ChunkExtraObject(value)
 	if err != nil {
 		return nil, err
@@ -488,8 +488,10 @@ func sampleEmbeddingInput(value any) (*enginetypes.ChunkEmbeddingInput, error) {
 	if err != nil || input != nil {
 		return input, err
 	}
-	// Chunks without recorded inputs use the stored body text.
-	return &enginetypes.ChunkEmbeddingInput{Fields: []string{"text"}}, nil
+	defaults := schema.TokenizerParam{}.Defaults()
+	return &enginetypes.ChunkEmbeddingInput{
+		Title: title, Fields: defaults.Fields, TitleWeight: defaults.FilenameEmbdWeight,
+	}, nil
 }
 
 func (d *DatasetService) verifyEmbeddingAvailability(ctx context.Context, embdID, tenantID string) (bool, string) {

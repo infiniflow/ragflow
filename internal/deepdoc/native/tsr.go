@@ -75,12 +75,30 @@ func RunTSR(ctx context.Context, modelDir string, img *Image) (TSRResult, error)
 	if err != nil {
 		return TSRResult{}, err
 	}
-	if err := checkOutputLength("tsr", len(out), 11*tsrCandidates); err != nil {
+	if err = checkOutputLength("tsr", len(out), 11*tsrCandidates); err != nil {
 		return TSRResult{}, err
 	}
 	res := tsrPostprocess(out, sf)
 	res.W, res.H = img.W, img.H
 	return res, nil
+}
+
+// TSR decodes through the shared Go image decoder (image.go's Decode) and
+// resizes with the pure-Go bilinearResize.
+//
+// Why: TSR fixtures are sensitive to JPEG decode differences (~1px shifts can
+// move boundary structural boxes by tens of pixels). Go's standard image
+// decoder keeps predictions within the ~3px parity tolerance on real-table
+// fixtures.
+//
+// The CHW assembly is shared via tsrBlob; the TSR model expects BGR input,
+// which img.ToBGR() yields from the Go-decoded RGB pixels.
+
+func tsrPreprocess(img *Image) (blob []float32, scaleFactor [2]float32) {
+	bgr := img.ToBGR()
+	resized := bilinearResize(bgr, img.W, img.H, tsrInputSize, tsrInputSize)
+	out := tsrBlob(resized)
+	return out, tsrScaleFactor(img)
 }
 
 // tsrBlob assembles the CHW float blob (/255) the TSR model consumes from an

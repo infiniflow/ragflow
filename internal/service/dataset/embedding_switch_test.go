@@ -62,7 +62,7 @@ func TestCheckEmbeddingMatchesIngestion(t *testing.T) {
 	insertDatasetUpdateTenantModel(t, modelID, "provider-1", "instance-1", "test-embedding", int(entity.ModelTypeEmbedding))
 
 	params := map[string]any{
-		"search_method": []string{"embedding"}, "fields": "text", "filename_embd_weight": 0.75,
+		"search_method": []string{"embedding"}, "fields": "text", "filename_embd_weight": 0.1,
 	}
 	doc := &entity.Document{
 		ID: "doc-1", KbID: datasetID, Name: sptr(name),
@@ -117,6 +117,9 @@ func TestCheckEmbeddingMatchesIngestion(t *testing.T) {
 		t.Fatal(err)
 	}
 	row := rows[0]
+	if _, exists := row["extra"]; exists {
+		t.Fatalf("tokenizer wrote extra: %v", row["extra"])
+	}
 	row["title_tks"] = "钟楼 里 的 地图"
 	row["content_ltks"] = "钟楼 里 的 地图 失踪 的 铃声 钟楼 突然 不再 报时"
 	svc := testDatasetUpdateService(t)
@@ -131,7 +134,7 @@ func TestCheckEmbeddingMatchesIngestion(t *testing.T) {
 		settings entity.JSONMap
 	}{
 		{name: "fresh"},
-		{name: "renamed", docName: "new name.md"},
+		{name: "renamed with recorded input", docName: "new name.md"},
 		{name: "changed weight", settings: entity.JSONMap{"Tokenizer:Map": map[string]any{
 			"fields": "text", "filename_embd_weight": 0,
 		}}},
@@ -155,6 +158,12 @@ func TestCheckEmbeddingMatchesIngestion(t *testing.T) {
 			// vector in place. Saving parser settings changes only the document.
 			stored := maps.Clone(row)
 			stored["docnm_kwd"] = docName
+			if tc.docName != "" {
+				stored["extra"] = map[string]any{"embedding_input": types.ChunkEmbeddingInput{
+					Title: name, Fields: []string{"text"}, TitleWeight: 0.75,
+				}}
+				stored["q_3_vec"] = []float64{0.75, 0.25, 0}
+			}
 			svc.docEngine = &switchProbeEngine{chunk: stored}
 			inputs = nil
 			result, code, err := svc.CheckEmbedding(ctx, datasetID, checkRequest)
@@ -191,8 +200,8 @@ func TestCheckEmbeddingMatchesIngestion(t *testing.T) {
 		if err != nil || code != common.CodeSuccess {
 			t.Fatalf("CheckEmbedding = %+v, code %v, err %v", result, code, err)
 		}
-		if result.Summary.AvgCosSim != 1 || result.Summary.MatchMode != "content_only" ||
-			!reflect.DeepEqual(inputs, [][]string{{content}}) {
+		if result.Summary.AvgCosSim != 0.9939 || result.Summary.MatchMode != "title_and_content" ||
+			!reflect.DeepEqual(inputs, want) {
 			t.Fatalf("summary = %+v, inputs = %q", result.Summary, inputs)
 		}
 	})

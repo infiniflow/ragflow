@@ -136,6 +136,19 @@ func (n *chunkNode) getPaths(paths *[][]int, titles []int, depth int, includeHea
 	return pathTitles
 }
 
+// pushOpenHeading updates an open-heading stack with rec at level lvl,
+// closing any prior headings at the same or deeper level and stripping
+// source positions so carried headings never leak coordinates into later chunks.
+func pushOpenHeading(openRecs []lineRecord, openLevels []int, rec lineRecord, lvl int) ([]lineRecord, []int) {
+	n := len(openLevels)
+	for n > 0 && openLevels[n-1] >= lvl {
+		n--
+	}
+	rec.pdfPositions = nil
+	rec.positions = nil
+	return append(openRecs[:n], rec), append(openLevels[:n], lvl)
+}
+
 // openHeadings returns the headings of a text run that are still open at
 // its end: the last heading of each level, dropping any that a later
 // heading of the same or a higher level closed. The returned records keep
@@ -149,15 +162,7 @@ func openHeadings(run []lineRecord, levels []int) ([]lineRecord, []int) {
 		if lvl <= 0 || lvl >= bodyLevel {
 			continue
 		}
-		n := len(openLevels)
-		for n > 0 && openLevels[n-1] >= lvl {
-			n--
-		}
-		rec := run[i]
-		rec.pdfPositions = nil
-		rec.positions = nil
-		openRecs = append(openRecs[:n], rec)
-		openLevels = append(openLevels[:n], lvl)
+		openRecs, openLevels = pushOpenHeading(openRecs, openLevels, run[i], lvl)
 	}
 	return openRecs, openLevels
 }
