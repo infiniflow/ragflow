@@ -19,6 +19,8 @@ import {
   buildGroupUpdatePayload,
   sortSectionNames,
   transformDetailToForm,
+  transformFormToPayload,
+  transformGroupDetailToForm,
   transformTemplateToPayload,
 } from './utils';
 
@@ -191,5 +193,47 @@ describe('buildGroupUpdatePayload', () => {
       fields: [{ type: 'invoice' }],
     });
     expect(payload.templates?.[1].config).toEqual({ kind: 'text' });
+  });
+});
+
+describe('transformFormToPayload', () => {
+  const groupDetail = (templateNames: string[]) =>
+    ({
+      id: 'group-1',
+      name: 'Contract review',
+      description: 'Everything we extract from contracts',
+      templates: templateNames.map((name) => ({
+        id: name,
+        name,
+        description: `${name} description`,
+        kind: 'knowledge_graph',
+        config: { kind: 'knowledge_graph' },
+      })),
+    }) as never;
+
+  it('keeps the name and description of a group with several templates', () => {
+    const payload = transformFormToPayload(
+      transformGroupDetailToForm(groupDetail(['Parties', 'Clauses'])),
+    );
+    expect(payload).toMatchObject({
+      name: 'Contract review',
+      description: 'Everything we extract from contracts',
+      templates: [
+        { name: 'Parties', description: 'Parties description' },
+        { name: 'Clauses', description: 'Clauses description' },
+      ],
+    });
+  });
+
+  it('names a group after its only template', () => {
+    const form = transformGroupDetailToForm(groupDetail(['Contract review']));
+    form.templates[0].name = 'Lease review';
+    form.templates[0].description = 'Lease terms';
+
+    expect(transformFormToPayload(form)).toMatchObject({
+      name: 'Lease review',
+      description: 'Lease terms',
+      templates: [{ name: 'Lease review', description: 'Lease terms' }],
+    });
   });
 });
