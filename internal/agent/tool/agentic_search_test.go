@@ -162,6 +162,19 @@ func TestAgenticSearchKeywordWeights(t *testing.T) {
 	}
 }
 
+func publishSingleSearchReference(t *testing.T, evidence *SearchEvidence, state *runtime.CanvasState, chunkID, docID string) map[string]any {
+	t.Helper()
+	evidence.Publish(state, map[string]bool{chunkID: true})
+	chunks := state.GetRetrievalChunks()
+	if len(chunks) != 1 || chunks[0]["id"] != chunkID {
+		t.Fatalf("expected a single reference for %s, got %v", chunkID, chunks)
+	}
+	if docs := state.GetRetrievalDocAggs(); len(docs) != 1 || docs[docID]["count"] != 1 {
+		t.Errorf("expected one reference to document %s, got %v", docID, docs)
+	}
+	return chunks[0]
+}
+
 func TestAgenticSearchReferences(t *testing.T) {
 	previous := GetRetrievalService()
 	t.Cleanup(func() { SetRetrievalService(previous) })
@@ -192,14 +205,9 @@ func TestAgenticSearchReferences(t *testing.T) {
 			if hits := evidence.Chunks(); len(hits) != 1 || hits[0].ID != "c1" {
 				t.Fatalf("grounding candidates = %v", hits)
 			}
-			evidence.Publish(state, map[string]bool{"c1": true})
-			chunks := state.GetRetrievalChunks()
-			if len(chunks) != 1 || chunks[0]["id"] != "c1" || chunks[0]["dataset_id"] != "kb" || chunks[0]["content"] != want {
-				t.Errorf("reference chunks = %v", chunks)
-			}
-			docs := state.GetRetrievalDocAggs()
-			if len(docs) != 1 || docs["d1"]["count"] != 1 {
-				t.Errorf("reference documents = %v", docs)
+			chunk := publishSingleSearchReference(t, evidence, state, "c1", "d1")
+			if chunk["dataset_id"] != "kb" || chunk["content"] != want {
+				t.Errorf("reference chunk = %v", chunk)
 			}
 			if plain, err := search.InvokableRun(ctx, args); err != nil || plain != out {
 				t.Errorf("without canvas state: output = %s, err = %v", plain, err)
@@ -336,16 +344,12 @@ func TestAgenticSearchImageRanks(t *testing.T) {
 			if state.GetRetrievalReference() != nil {
 				t.Fatal("published uncited images")
 			}
-			evidence.Publish(state, map[string]bool{"c1": true})
-			chunks := state.GetRetrievalChunks()
-			if len(chunks) != 1 || chunks[0]["id"] != "c1" || chunks[0]["content"] != "Route" || chunks[0]["similarity"] != first.Score {
-				t.Fatalf("published chunks = %+v", chunks)
+			chunk := publishSingleSearchReference(t, evidence, state, "c1", "d1")
+			if chunk["content"] != "Route" || chunk["similarity"] != first.Score {
+				t.Fatalf("published chunk = %+v", chunk)
 			}
-			if got := entity.DecodeChunkImageRefs(chunks[0]); !reflect.DeepEqual(got, tc.want) {
+			if got := entity.DecodeChunkImageRefs(chunk); !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("published images = %+v, want %+v", got, tc.want)
-			}
-			if docs := state.GetRetrievalDocAggs(); len(docs) != 1 || docs["d1"]["count"] != 1 {
-				t.Errorf("published documents = %v", docs)
 			}
 		})
 	}
