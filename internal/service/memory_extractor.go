@@ -46,6 +46,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/entity"
+	"ragflow/internal/ingestion/component"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
 	"ragflow/internal/permission"
 
@@ -183,6 +184,31 @@ type memoryFactSource struct {
 }
 
 type memoryTurnSpan struct{ start, end, number int }
+
+// memoryTurnWindowUnits maps each rendered turn to its byte span in the
+// conversation so the shared window splitter can cap turns, break long
+// silences, and keep every window an exact substring of conversation.
+func memoryTurnWindowUnits(conversation string, turns []MemoryTurn) []component.MemoryWindowUnit {
+	units := make([]component.MemoryWindowUnit, 0, len(turns))
+	position := 0
+	for i, turn := range turns {
+		text := renderTranscript([]MemoryTurn{turn})
+		end := position + len(text)
+		if end > len(conversation) {
+			break
+		}
+		unit := component.MemoryWindowUnit{Start: position, End: end}
+		if clock := parseMemoryConversationClock(turn.CreatedAt, turn.OriginalConversationAt); clock.valid {
+			unit.At, unit.HasTimestamp = clock.at, true
+		}
+		units = append(units, unit)
+		position = end
+		if i < len(turns)-1 {
+			position++
+		}
+	}
+	return units
+}
 
 func memoryWindowSources(taskID, conversation string, turns []MemoryTurn, windows []string) map[string]memoryFactSource {
 	spans := make([]memoryTurnSpan, 0, len(turns))
@@ -707,7 +733,11 @@ func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemo
 	// conversation instead of extracting it. Duplicates that per-window calls
 	// produce are merged afterwards by the compile stage's LLM-judged dedup and,
 	// across conversations, by consolidation.
-	windows := splitMemoryWindows(conversation, s.memories.effectiveIngestConfig().WindowChars)
+	kind := ""
+	if len(kinds) > 0 {
+		kind = kinds[0]
+	}
+	windows := splitMemoryWindowsWithTurns(conversation, turns, s.memoryWindowOptionsForKind(kind))
 	if len(windows) == 0 {
 		windows = []string{conversation}
 	}

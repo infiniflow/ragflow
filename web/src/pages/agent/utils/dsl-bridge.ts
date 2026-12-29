@@ -79,6 +79,12 @@ function cleanParserNode(node: RAGFlowNodeType): RAGFlowNodeType {
 
 const normalizeGraphNodes = (nodes: RAGFlowNodeType[]): RAGFlowNodeType[] =>
   nodes.map((node) => {
+    if (node?.data?.label === Operator.MemoryMessage) {
+      return {
+        ...node,
+        type: 'memoryMessageNode',
+      };
+    }
     if (
       node?.data?.label === Operator.Iteration &&
       node.type === LEGACY_ITERATION_NODE_TYPE

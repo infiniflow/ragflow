@@ -18,7 +18,9 @@ package component
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
@@ -54,7 +56,7 @@ func TestMemoryMessageComponentRendersChunks(t *testing.T) {
 	if chunks[0]["id"] != "memory-window-0" {
 		t.Errorf("chunk id = %v", chunks[0]["id"])
 	}
-	if want := "user: I like tea\n\nuser: hi\nhello"; chunks[0]["text"] != want {
+	if want := "User Input: I like tea\n\nUser Input: hi\nAgent Response: hello"; chunks[0]["text"] != want {
 		t.Errorf("chunk text = %q, want %q", chunks[0]["text"], want)
 	}
 	if out["memory_id"] != "mem-1" {
@@ -78,7 +80,7 @@ func TestMemoryMessageComponentAcceptsPlainConversation(t *testing.T) {
 	if !ok {
 		t.Fatalf("chunks has type %T", out["chunks"])
 	}
-	if len(chunks) != 1 || chunks[0]["text"] != "user: I like tea" {
+	if len(chunks) != 1 || chunks[0]["text"] != "User Input: I like tea" {
 		t.Fatalf("chunks = %#v", chunks)
 	}
 }
@@ -114,5 +116,80 @@ func TestMemoryMessageComponentIsRegisteredAsIngestion(t *testing.T) {
 	}
 	if _, ok := metadata.Outputs["chunks"]; !ok {
 		t.Error("registration does not declare the chunks output")
+	}
+}
+
+func TestMemoryMessageComponentHonorsTurnAndGapWindows(t *testing.T) {
+	t.Run("turn cap", func(t *testing.T) {
+		component, err := NewMemoryMessageComponent(map[string]any{
+			"window_chars": 3000, "window_turns": 2, "window_gap_minutes": 30,
+		})
+		if err != nil {
+			t.Fatalf("new component: %v", err)
+		}
+		messages := []any{
+			map[string]any{"user_input": "u1", "agent_response": "a1", "created_at": "2026-01-01 10:00:00"},
+			map[string]any{"user_input": "u2", "agent_response": "a2", "created_at": "2026-01-01 10:01:00"},
+			map[string]any{"user_input": "u3", "agent_response": "a3", "created_at": "2026-01-01 10:02:00"},
+			map[string]any{"user_input": "u4", "agent_response": "a4", "created_at": "2026-01-01 10:03:00"},
+		}
+		out, err := component.Invoke(context.Background(), nil, map[string]any{"messages": messages})
+		if err != nil {
+			t.Fatalf("invoke: %v", err)
+		}
+		chunks := out["chunks"].([]map[string]any)
+		if len(chunks) != 2 {
+			t.Fatalf("got %d chunks, want 2 by turn cap: %#v", len(chunks), chunks)
+		}
+		if !strings.Contains(chunks[0]["text"].(string), "u2") || strings.Contains(chunks[0]["text"].(string), "u3") {
+			t.Fatalf("window 0 = %q", chunks[0]["text"])
+		}
+		if !strings.Contains(chunks[1]["text"].(string), "u3") || !strings.Contains(chunks[1]["text"].(string), "u4") {
+			t.Fatalf("window 1 = %q", chunks[1]["text"])
+		}
+	})
+
+	t.Run("silence gap", func(t *testing.T) {
+		component, err := NewMemoryMessageComponent(map[string]any{
+			"window_chars": 3000, "window_turns": 30, "window_gap_minutes": 30,
+		})
+		if err != nil {
+			t.Fatalf("new component: %v", err)
+		}
+		messages := []any{
+			map[string]any{"user_input": "u1", "agent_response": "a1", "created_at": "2026-01-01 10:00:00"},
+			map[string]any{"user_input": "u2", "agent_response": "a2", "created_at": "2026-01-01 12:00:00"},
+		}
+		out, err := component.Invoke(context.Background(), nil, map[string]any{"messages": messages})
+		if err != nil {
+			t.Fatalf("invoke: %v", err)
+		}
+		chunks := out["chunks"].([]map[string]any)
+		if len(chunks) != 2 {
+			t.Fatalf("got %d chunks, want 2 by silence gap: %#v", len(chunks), chunks)
+		}
+	})
+}
+
+func TestMemoryMessageComponentSplitsOversizedUnitOnRuneBoundary(t *testing.T) {
+	component, err := NewMemoryMessageComponent(map[string]any{"window_chars": 4})
+	if err != nil {
+		t.Fatalf("new component: %v", err)
+	}
+	out, err := component.Invoke(context.Background(), nil, map[string]any{
+		"messages": []any{map[string]any{"content": "甲乙丙丁戊己庚辛", "role": "user"}},
+	})
+	if err != nil {
+		t.Fatalf("invoke: %v", err)
+	}
+	chunks := out["chunks"].([]map[string]any)
+	if len(chunks) < 2 {
+		t.Fatalf("got %d chunks, want oversized message split", len(chunks))
+	}
+	for _, chunk := range chunks {
+		text := chunk["text"].(string)
+		if !utf8.ValidString(text) {
+			t.Fatalf("invalid UTF-8 chunk: %q", text)
+		}
 	}
 }

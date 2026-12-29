@@ -29,6 +29,7 @@ import (
 
 	"ragflow/internal/common"
 	enginetypes "ragflow/internal/engine/types"
+	"ragflow/internal/ingestion/component"
 )
 
 // The memory graph is three networks written next to the fact rows they describe:
@@ -208,19 +209,25 @@ func memoryEntitiesFromItems(items []extractedMemory, resolver *memoryEntityReso
 
 // splitMemoryWindows cuts one conversation into the char-budget chunks the
 // extractor runs over, preferring turn and sentence boundaries within the
-// UTF-8 rune budget.
+// UTF-8 rune budget. It has no turn metadata; the extractor uses
+// splitMemoryWindowsWithTurns so turn caps and silence gaps also apply.
 func splitMemoryWindows(conversation string, budget int) []string {
-	conversation = strings.TrimSpace(conversation)
-	if conversation == "" || budget <= 0 {
+	if strings.TrimSpace(conversation) == "" || budget <= 0 {
 		return nil
 	}
-	var windows []string
-	for remaining := conversation; remaining != ""; {
-		cut := memoryWindowCut(remaining, budget)
-		windows = append(windows, strings.TrimSpace(remaining[:cut]))
-		remaining = strings.TrimSpace(remaining[cut:])
+	return splitMemoryWindowsWithTurns(conversation, nil, component.MemoryWindowOptions{WindowChars: budget})
+}
+
+func splitMemoryWindowsWithTurns(conversation string, turns []MemoryTurn, opts component.MemoryWindowOptions) []string {
+	if strings.TrimSpace(conversation) == "" {
+		return nil
 	}
-	return windows
+	windows := component.SplitConversationWindows(conversation, memoryTurnWindowUnits(conversation, turns), opts)
+	out := make([]string, 0, len(windows))
+	for _, window := range windows {
+		out = append(out, window.Text)
+	}
+	return out
 }
 
 // memoryRunePrefixEnd returns the byte offset after the first budget runes.
@@ -232,33 +239,6 @@ func memoryRunePrefixEnd(text string, budget int) int {
 		budget--
 	}
 	return len(text)
-}
-
-// memoryWindowCut picks the last turn or sentence boundary at or before the
-// rune budget and returns its byte offset.
-func memoryWindowCut(text string, budget int) int {
-	end := memoryRunePrefixEnd(text, budget)
-	if end == len(text) {
-		return end
-	}
-	window := text[:end]
-	if idx := strings.LastIndex(window, "\nUser Input:"); idx > 0 {
-		return idx + 1
-	}
-	if idx := strings.LastIndex(window, "\nAgent Response:"); idx > 0 {
-		return idx + 1
-	}
-	if idx := strings.LastIndexAny(window, "。！？\n"); idx > 0 {
-		_, width := utf8.DecodeRuneInString(window[idx:])
-		return idx + width
-	}
-	if idx := strings.LastIndex(window, ". "); idx > 0 {
-		return idx + 2
-	}
-	if idx := strings.LastIndex(window, " "); idx > 0 {
-		return idx + 1
-	}
-	return end
 }
 
 // memoryCosine is the similarity the semantic links are drawn at.

@@ -113,7 +113,7 @@
           },
           "sourcePosition": "left",
           "targetPosition": "right",
-          "type": "messageNode"
+          "type": "memoryMessageNode"
         },
         {
           "data": {

@@ -433,16 +433,24 @@ func (s *MemoryMessageService) queueSaveToMemoryTask(ctx context.Context, memory
 			continue
 		}
 
+		windowOptions := s.memoryWindowOptionsForMemory(mem)
 		if err := s.prepareMemorySource(ctx, memoryTask, func(writeCtx context.Context) error {
+			// Persist the authoritative raw row first. A transcript write is a
+			// derived, best-effort copy; writing it after the raw row means a
+			// failed transcript write cannot leave orphan rows pointing at a
+			// raw message that was never stored.
+			if err := save(writeCtx, mem, []map[string]any{rawMessage}); err != nil {
+				return err
+			}
 			if ingest.WriteTranscript && mem.Memory.MemoryType != dao.MemoryTypeRaw {
-				transcripts := buildTranscriptMessages(writeCtx, s.kvrocksClient, rawMessageID, memoryID, msg, ingest.WindowChars)
+				transcripts := buildTranscriptMessages(writeCtx, s.kvrocksClient, rawMessageID, memoryID, msg, windowOptions.WindowChars)
 				if len(transcripts) > 0 {
 					if err := save(writeCtx, mem, transcripts); err != nil {
 						common.Warn(fmt.Sprintf("memory: store transcript chunks for %s failed: %v", memoryID, err))
 					}
 				}
 			}
-			return save(writeCtx, mem, []map[string]any{rawMessage})
+			return nil
 		}); err != nil {
 			res.Failed = append(res.Failed, MemoryFailure{MemoryID: memoryID, FailMsg: err.Error()})
 			continue
