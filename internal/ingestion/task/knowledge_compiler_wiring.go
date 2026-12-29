@@ -42,6 +42,7 @@ import (
 	"ragflow/internal/service"
 	"ragflow/internal/service/chunkversion"
 	"ragflow/internal/service/datasetversion"
+	"ragflow/internal/tokenizer"
 
 	appcommon "ragflow/internal/common"
 
@@ -981,6 +982,7 @@ func newKnowledgeCompilerDepsResolver() kc.DepsResolver {
 			// surrounding pipeline supplies the backing services.
 			ModelContextLen: llmMax,
 			ModelMaxOutput:  llmMaxOutput,
+			Tokenizer:       kcTokenizer{},
 		}, nil
 	}
 }
@@ -992,6 +994,16 @@ func llmCacheModelIdentity(llmID string, info *models.ModelInfo) string {
 	}
 	return strings.Join(parts, "|")
 }
+
+// kcTokenizer counts tokens with the cl100k_base BPE table the rest of the
+// pipeline uses. Production must inject it: with a nil Tokenizer, PackBatches
+// falls back to bytes/4, which undercounts CJK text (3 UTF-8 bytes per
+// character, but well over one token per character in cl100k). The batch
+// budget is half the model's context window, so the undercount pushes
+// extraction calls past the window and fails the whole parse.
+type kcTokenizer struct{}
+
+func (kcTokenizer) NumTokens(text string) int { return tokenizer.NumTokensFromString(text) }
 
 // kcChatInvoker adapts a factory-created ChatModel to the knowledge compiler.
 type kcChatInvoker struct {
