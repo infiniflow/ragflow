@@ -39,11 +39,17 @@ import (
 	"ragflow/internal/utility"
 )
 
-// This version records both the flat-key conversion and the dataset cleanup.
-// The conversion needs a version of its own: databases that already recorded
-// v1.0.0-rc2.dev1 when it only covered the dataset cleanup would otherwise skip
-// this step forever and never get their parser configs converted. Both passes
-// are idempotent, so re-running the cleanup here is harmless.
+// ingestionParserConfigVersionMarker records this step on its own. The shared
+// database version cannot gate it: later steps in the chain move that marker far
+// past any version this step could claim (v1.0.0-rc3.dev6 today). A database
+// that recorded v1.0.0-rc2.dev1 when this step only covered the dataset cleanup
+// has been past that version ever since, so gating on the shared marker would
+// skip the conversion forever.
+const ingestionParserConfigVersionMarker = "mysql_migration.ingestion_parser_config.version"
+
+// ingestionParserConfigTargetVersion records both the flat-key conversion and
+// the dataset cleanup under ingestionParserConfigVersionMarker. Both passes are
+// idempotent, so re-running the cleanup here is harmless.
 const ingestionParserConfigTargetVersion = "v1.0.0-rc2.dev2"
 
 // Python v0.27.2 stored component settings at the parser_config root. Convert
@@ -258,7 +264,7 @@ const ingestionConfigUpdateBatchBytes = 512 * 1024
 const ingestionConfigCacheBytes = 16 * 1024 * 1024
 
 func migrateIngestionParserConfigs(ctx context.Context, db *gorm.DB) error {
-	version, err := GetDatabaseMigrationVersion(ctx, db)
+	version, err := getDatabaseMigrationVersion(ctx, db, ingestionParserConfigVersionMarker)
 	if err != nil {
 		return err
 	}
@@ -286,7 +292,7 @@ func migrateIngestionParserConfigs(ctx context.Context, db *gorm.DB) error {
 	if !found {
 		return nil
 	}
-	return setDatabaseMigrationVersion(ctx, db, ingestionParserConfigTargetVersion)
+	return setDatabaseMigrationVersionForMarker(ctx, db, ingestionParserConfigVersionMarker, ingestionParserConfigTargetVersion)
 }
 
 // migrateIngestionParserConfigRows converts flat keys and removes retired
