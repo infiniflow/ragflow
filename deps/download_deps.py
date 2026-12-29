@@ -6,6 +6,8 @@
 # dependencies = [
 #   "huggingface-hub",
 #   "requests",
+#   "pysocks",   # SOCKS5 proxy support for requests
+#   "socksio",   # SOCKS5 proxy support for huggingface_hub's httpx client
 # ]
 # ///
 

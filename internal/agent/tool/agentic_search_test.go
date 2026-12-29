@@ -391,6 +391,29 @@ func TestNarrowByKeywords_CommaSeparatedTerms(t *testing.T) {
 	}
 }
 
+func TestNarrowByKeywords_CJKDelimiters(t *testing.T) {
+	chunks := []RetrievalChunk{
+		{ID: "guan", Content: "关羽镇守荆州。"},
+		{ID: "zhang", Content: "张飞据守长坂桥。"},
+		{ID: "other", Content: "曹操平定北方。"},
+	}
+	for _, keywords := range []string{"关羽,张飞", "关羽，张飞", "关羽， 张飞", "关羽、张飞", "关羽；张飞", "关羽\n张飞"} {
+		got, _ := narrowByKeywords(chunks, keywords)
+		if len(got) != 2 || got[0].ID != "guan" || got[1].ID != "zhang" {
+			t.Errorf("keywords %q: got %v, want guan and zhang", keywords, got)
+		}
+	}
+}
+
+func TestNarrowByKeywords_TrailingNewlineKeepsBigrams(t *testing.T) {
+	chunks := []RetrievalChunk{{ID: "pair", Content: "An alpha beta release."}}
+	for _, keywords := range []string{"alpha beta gamma", "alpha beta gamma\n"} {
+		if got, _ := narrowByKeywords(chunks, keywords); len(got) != 1 {
+			t.Errorf("keywords %q: got %v, want pair", keywords, got)
+		}
+	}
+}
+
 // TestNarrowByKeywords_DropsKeywordless asserts chunks without keywords are
 // dropped and deduped by narrowed content hash.
 func TestNarrowByKeywords_DropsKeywordless(t *testing.T) {

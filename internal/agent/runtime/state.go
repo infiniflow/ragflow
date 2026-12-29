@@ -773,6 +773,58 @@ func (s *CanvasState) SetEnv(key string, value any) {
 	s.Env[key] = value
 }
 
+// snapshotRetrieval copies the containers that reference merges update.
+// Individual chunk and document rows are immutable once published.
+func (s *CanvasState) snapshotRetrieval() map[string]any {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if len(s.Retrieval) == 0 {
+		return nil
+	}
+	snapshot := maps.Clone(s.Retrieval)
+	if chunks, ok := snapshot["chunks"].([]any); ok {
+		snapshot["chunks"] = slices.Clone(chunks)
+	}
+	if docs, ok := snapshot["doc_aggs"].(map[string]any); ok {
+		snapshot["doc_aggs"] = maps.Clone(docs)
+	}
+	if excerpts, ok := snapshot["agentic_search_excerpts"]; ok {
+		snapshot["agentic_search_excerpts"] = cloneJSONValue(excerpts)
+	}
+	return snapshot
+}
+
+// SaveRetrieval snapshots the request's references for the workflow checkpoint.
+func (s *CanvasState) SaveRetrieval(request *CanvasState) {
+	snapshot := request.snapshotRetrieval()
+	if snapshot == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Retrieval = snapshot
+}
+
+// RestoreRetrieval seeds a fresh request. Later node pre-handlers must
+// preserve references already added by other nodes in this request.
+func (s *CanvasState) RestoreRetrieval(checkpoint *CanvasState) {
+	s.mu.RLock()
+	empty := len(s.Retrieval) == 0
+	s.mu.RUnlock()
+	if !empty {
+		return
+	}
+	snapshot := checkpoint.snapshotRetrieval()
+	if snapshot == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.Retrieval) == 0 {
+		s.Retrieval = snapshot
+	}
+}
+
 // GetRetrievalChunks returns a snapshot of the chunks recorded in
 // state.Retrieval["chunks"]. The Retrieval map is the canvas-level
 // aggregate that the Retrieval tool populates during the ReAct loop;

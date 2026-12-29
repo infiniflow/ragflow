@@ -17,7 +17,6 @@
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { cn } from '@/lib/utils';
-import { BrushCleaning } from 'lucide-react';
 import { ReactNode, useId } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -79,7 +78,6 @@ export function BulkOperateBar({
               >
                 {t('common.selected')}: {count}{' '}
                 {unit ?? t('knowledgeDetails.files')}
-                <BrushCleaning className="size-[1em]" />
               </p>
 
               <Separator

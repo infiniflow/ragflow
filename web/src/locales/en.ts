@@ -522,6 +522,70 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
       attachFolderFailed:
         'The dataset was created but the folder could not be attached; open the dataset and add the source again.',
       folderPathRequired: 'Choose a local folder first',
+      localSource: {
+        recursive: 'Include subfolders',
+        importMode: 'Import mode',
+        importReference: 'Index in place',
+        importCopy: 'Copy into dataset',
+        ignorePatterns: 'Ignore patterns',
+        ignorePlaceholder: 'Comma-separated, e.g. node_modules, *.tmp',
+        previewTitle: 'Folder preview',
+        previewLoading: 'Scanning folder preview…',
+        previewSummary: '{{count}} files to index, {{size}} total',
+        previewSkipped:
+          'Skipped {{count}} (binary {{binary}}, video {{video}}, oversized {{oversized}}, cloud {{cloud}})',
+        previewTopDirs: 'Largest directories',
+        previewUnavailable: 'Could not preview this folder',
+        panelTitle: 'Local folder source',
+        scanNow: 'Scan now',
+        editSettings: 'Edit rules',
+        saveSettings: 'Save rules',
+        intervalLabel: 'Fallback scan interval (minutes)',
+        unbind: 'Remove folder source',
+        unbindConfirmTitle: 'Remove local folder source?',
+        unbindConfirmBody:
+          'This removes indexed documents from this dataset and unbinds the folder. Files on your disk are not deleted.',
+        unreachableTitle: 'Folder is currently unreachable',
+        unreachableBody:
+          'The drive may be unmounted or the path moved. Indexed data and original files are untouched and sync resumes once remounted.',
+        replacedTitle: 'Storage volume changed',
+        replacedBody:
+          'The volume at this path differs from when the source was created. Confirm it is the right folder (or pick a new path) before rebuilding.',
+        rebuildConfirm: 'Confirm & rebuild',
+        volumePathLabel: 'Source folder path',
+        progressAdded: 'Added {{count}}',
+        progressUpdated: 'Updated {{count}}',
+        progressSkipped: 'Skipped {{count}}',
+        progressFailed: 'Failed {{count}}',
+        etaEstimating: 'Estimating…',
+        etaStalled: 'No progress for a while; waiting on slow files',
+        etaDone: 'Done',
+        etaRough: 'About {{time}} (rough estimate)',
+        etaGood: 'About {{time}}',
+        waitingOn: 'Working on',
+        progressError: 'Last sync failed',
+        skipLedgerTitle: 'Skip ledger ({{count}})',
+        skipReason_binary: 'Binary',
+        skipReason_video: 'Video',
+        skipReason_oversized: 'Over size limit',
+        skipReason_unsupported: 'Unsupported type',
+        skipReason_cloud_placeholder: 'iCloud placeholder',
+        attachRolledBack:
+          'Could not attach the folder; the newly created dataset was removed: {{reason}}',
+        rebuildTriggered: 'Rebuild scan started',
+        scanTriggered: 'Scan started',
+        shrinkPreviewHint:
+          'New rules remove {{count}} indexed docs (disk files untouched)',
+        removalEstimateUnavailable:
+          'Removal estimate unavailable right now; rules were not saved',
+        shrinkConfirmBody:
+          'This change removes {{removed}} of {{total}} indexed documents from the dataset. Files on disk are not deleted. Continue?',
+        shrinkConfirmOk: 'Remove & save',
+        shrinkCancel: 'Cancel',
+        watcherDegradedTitle: 'Live file watching partially degraded',
+        watcherDegradedBody:
+          'Some directories could not be watched; periodic fallback scans still keep data converging.',
+      },
     },
     knowledgeDetails: {
       infoFields: {
@@ -575,7 +639,8 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
       metadata: {
         fields: 'fields',
         selectFiles: 'Selected {{count}} files',
-        fieldNameInvalid: 'Field name can only contain letters or underscores.',
+        fieldNameInvalid:
+          'Field name can only contain letters, Chinese characters or underscores.',
         builtIn: 'Built-in',
         generation: 'Generation',
         toMetadataSetting: 'Generation settings',
@@ -1273,6 +1338,8 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       chatSupport: 'Chat Support',
       replyInstantly: 'We typically reply instantly',
       typeYourMessage: 'Type your message...',
+      acceptPrediction:
+        'Use suggested draft (Tab or →). Press Esc to dismiss. {{suggestion}}',
       messagePlaceholder: 'Type your message here...',
       addPhotosAndFiles: 'Add photos and files',
       exit: 'Exit',
@@ -1636,6 +1703,12 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       linkupApiKeyTip:
         'When Linkup is selected, its web results supplement dataset retrieval.',
       linkupApiKeyMessage: 'Please enter your Linkup API Key',
+      octenApiKeyTip:
+        'When Octen is selected, its web search highlights supplement dataset retrieval.',
+      octenApiKeyMessage: 'Please enter your Octen API Key',
+      olostepApiKeyTip:
+        'When Olostep is selected, its web results supplement dataset retrieval.',
+      olostepApiKeyMessage: 'Please enter your Olostep API Key',
       parallelApiKeyTip:
         'When Parallel is selected, its search excerpts supplement dataset retrieval.',
       parallelApiKeyMessage: 'Please enter your Parallel API Key',
@@ -4998,6 +5071,9 @@ This delimiter is used to split the input text into several text pieces echo of 
           'Give this version a memorable alias so you can find it quickly later.',
         outdated:
           'The configured pipeline version is not the latest and will not be updated automatically.',
+        multipleExtractorsPublishHint:
+          'Cannot publish: a pipeline supports at most 1 Extractor component. Please keep only 1 Extractor node.',
+        multipleExtractorsVersionHint: 'Multiple Extractors, unavailable',
         delete: 'Delete version',
         deleteConfirmTitle: 'Delete this version?',
         deleteConfirmContent:

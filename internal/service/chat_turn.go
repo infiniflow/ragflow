@@ -91,6 +91,7 @@ type turnInteraction struct {
 }
 
 type turnFrame struct {
+	TitlePending bool              `json:"title_pending,omitempty"`
 	Version      int               `json:"turn_view_version,omitempty"`
 	QueueEnabled *bool             `json:"queue_enabled,omitempty"`
 	Creation     string            `json:"creation,omitempty"`
