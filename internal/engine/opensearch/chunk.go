@@ -636,6 +636,7 @@ func (e *Engine) deleteChunks(ctx context.Context, condition map[string]interfac
 
 // SearchResponse OpenSearch search response
 type SearchResponse struct {
+	esoscommon.SearchCompleteness
 	Hits struct {
 		Total struct {
 			Value int64 `json:"value"`
@@ -1123,7 +1124,7 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 		// each iteration a fresh bytes.NewReader.
 		payload := append([]byte(nil), buf.Bytes()...)
 		for _, indexName := range req.IndexNames {
-			searchChunks, indexTotal, esErr := e.searchOneIndex(ctx, indexName, payload)
+			searchChunks, indexTotal, esErr := e.searchOneIndex(ctx, indexName, payload, req.RejectPartialResults)
 			if esErr != nil {
 				return nil, fmt.Errorf("opensearch: search index %q: %w", indexName, esErr)
 			}
@@ -1279,7 +1280,7 @@ func (e *Engine) SearchByRegexp(ctx context.Context, req *types.RegexpSearchRequ
 	perIndex := make([][]map[string]interface{}, len(req.IndexNames))
 	var totalHits int64
 	for i, indexName := range req.IndexNames {
-		chunks, indexTotal, osErr := e.searchOneIndex(ctx, indexName, payload)
+		chunks, indexTotal, osErr := e.searchOneIndex(ctx, indexName, payload, false)
 		if osErr != nil {
 			return nil, fmt.Errorf("opensearch: regexp search index %q: %w", indexName, osErr)
 		}
@@ -1299,9 +1300,9 @@ func (e *Engine) SearchByRegexp(ctx context.Context, req *types.RegexpSearchRequ
 
 // searchOneIndex sends an ordinary search with a fresh request body. A valid
 // missing-index response is empty; other request and response failures propagate.
-func (e *Engine) searchOneIndex(ctx context.Context, indexName string, payload []byte) ([]map[string]interface{}, int64, error) {
+func (e *Engine) searchOneIndex(ctx context.Context, indexName string, payload []byte, rejectPartial bool) ([]map[string]interface{}, int64, error) {
 	var esResp SearchResponse
-	if err := e.decodeSearch(ctx, []string{indexName}, bytes.NewReader(payload), nil, &esResp); err != nil {
+	if err := e.decodeSearchWithCompleteness(ctx, []string{indexName}, bytes.NewReader(payload), rejectPartial, &esResp); err != nil {
 		var nf *indexNotFoundError
 		if errors.As(err, &nf) {
 			// A tenant without indexed documents has no physical index yet.
@@ -1312,7 +1313,18 @@ func (e *Engine) searchOneIndex(ctx context.Context, indexName string, payload [
 		return nil, 0, fmt.Errorf("search failed: %w", err)
 	}
 
+	if err := esResp.CheckCompleteness(rejectPartial); err != nil {
+		return nil, 0, err
+	}
 	return convertESResponse(&esResp, ""), esResp.Hits.Total.Value, nil
+}
+
+func (e *Engine) decodeSearchWithCompleteness(ctx context.Context, indices []string, body io.Reader, rejectPartial bool, dst *SearchResponse) error {
+	var params map[string]string
+	if rejectPartial {
+		params = map[string]string{"allow_partial_search_results": "false"}
+	}
+	return e.decodeSearch(ctx, indices, body, params, dst)
 }
 
 // searchAfterFetcher issues one ES search request with the given batch
@@ -1521,8 +1533,11 @@ func (e *Engine) executeSearchRequest(
 	}
 
 	var esResp SearchResponse
-	if err := e.decodeSearch(ctx, req.IndexNames, &buf, nil, &esResp); err != nil {
+	if err := e.decodeSearchWithCompleteness(ctx, req.IndexNames, &buf, req.RejectPartialResults, &esResp); err != nil {
 		return SearchResponse{}, fmt.Errorf("search failed: %w", err)
+	}
+	if err := esResp.CheckCompleteness(req.RejectPartialResults); err != nil {
+		return SearchResponse{}, err
 	}
 	return esResp, nil
 }
@@ -1920,9 +1935,17 @@ func (e *Engine) ChunkStoreExists(ctx context.Context, baseName, datasetID strin
 	return e.indexExists(ctx, baseName)
 }
 
-// KNNScores performs a second-pass KNN search to get clean cosine similarities for ES.
-// This keeps chunk vectors in the index and asks ES to compute the cosine similarity.
+// KNNScores performs a second-pass KNN search for cosine similarities in OpenSearch.
 func (e *Engine) KNNScores(ctx context.Context, chunks []map[string]interface{}, queryVector []float64, topK int) (map[string]interface{}, error) {
+	return e.knnScores(ctx, chunks, queryVector, false)
+}
+
+// CompleteKNNScores rejects partial responses to keep dataset ranking consistent across pages.
+func (e *Engine) CompleteKNNScores(ctx context.Context, chunks []map[string]any, queryVector []float64, topK int) (map[string]any, error) {
+	return e.knnScores(ctx, chunks, queryVector, true)
+}
+
+func (e *Engine) knnScores(ctx context.Context, chunks []map[string]any, queryVector []float64, rejectPartial bool) (map[string]any, error) {
 	if len(chunks) == 0 || len(queryVector) == 0 {
 		return nil, nil
 	}
@@ -1978,9 +2001,15 @@ func (e *Engine) KNNScores(ctx context.Context, chunks []map[string]interface{},
 	// Partial results would silently drop cosine scores for candidates whose
 	// shard failed, so require a complete answer (mirrors the Elasticsearch
 	// engine's AllowPartialSearchResults(false)).
-	searchResult, err := e.doSearch(ctx, indexNames, bytes.NewReader(body), map[string]string{
-		"allow_partial_search_results": "false",
-	})
+	params := map[string]string{"allow_partial_search_results": "false"}
+	if rejectPartial {
+		var response esoscommon.StrictKNNResponse
+		if err := e.decodeSearch(ctx, indexNames, bytes.NewReader(body), params, &response); err != nil {
+			return nil, fmt.Errorf("search failed: %w", err)
+		}
+		return response.CompleteResult(ctx, chunkIDs, chunks, common.VectorColumnName(vectorSize), e.Search)
+	}
+	searchResult, err := e.doSearch(ctx, indexNames, bytes.NewReader(body), params)
 	if err != nil {
 		return nil, fmt.Errorf("search failed: %w", err)
 	}

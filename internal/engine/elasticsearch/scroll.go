@@ -101,17 +101,47 @@ func (e *Engine) walk(ctx context.Context, req *types.SearchRequest, visit func(
 		return fmt.Errorf("elasticsearch Walk: encode request: %w", err)
 	}
 
-	return scrollPaginate(
-		ctx,
-		func(ctx context.Context, scrollID string) (scrollPage, error) {
-			if scrollID == "" {
-				return e.scrollOpen(ctx, req.IndexNames, encoded)
-			}
-			return e.scrollNext(ctx, scrollID)
-		},
-		e.scrollClose,
-		visit,
-	)
+	walkIndices := func(indices []string, visitor func([]map[string]interface{}) error) error {
+		return scrollPaginate(
+			ctx,
+			func(ctx context.Context, scrollID string) (scrollPage, error) {
+				if scrollID == "" {
+					return e.scrollOpen(ctx, indices, encoded, req.RejectPartialResults)
+				}
+				return e.scrollNext(ctx, scrollID, req.RejectPartialResults)
+			},
+			e.scrollClose,
+			visitor,
+		)
+	}
+	if !req.RejectPartialResults || len(req.IndexNames) == 1 {
+		return walkIndices(req.IndexNames, visit)
+	}
+
+	// A tenant without indexed rows may not have an index yet. Scope each
+	// strict scroll to one requested index so only that index can be empty.
+	stopped := false
+	seen := make(map[string]bool, len(req.IndexNames))
+	for _, index := range req.IndexNames {
+		if seen[index] {
+			continue
+		}
+		seen[index] = true
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := walkIndices([]string{index}, func(rows []map[string]interface{}) error {
+			err := visit(rows)
+			stopped = errors.Is(err, types.ErrStopWalk)
+			return err
+		}); err != nil {
+			return err
+		}
+		if stopped {
+			return nil
+		}
+	}
+	return nil
 }
 
 // scrollPaginate drives a scroll walk to its end, one page at a time. It is
@@ -126,12 +156,13 @@ func scrollPaginate(
 	var scrollID string
 	for {
 		page, err := fetch(ctx, scrollID)
+		// Even an incomplete page can rotate the cursor we must release.
+		if page.scrollID != "" {
+			scrollID = page.scrollID
+		}
 		if err != nil {
 			closeOnExit(ctx, closeScroll, scrollID)
 			return err
-		}
-		if page.scrollID != "" {
-			scrollID = page.scrollID
 		}
 		if len(page.rows) == 0 {
 			break
@@ -160,8 +191,8 @@ func closeOnExit(ctx context.Context, closeScroll func(context.Context, string),
 
 // scrollOpen issues the first request of a walk, which both returns the first
 // page and opens the cursor.
-func (e *Engine) scrollOpen(ctx context.Context, indices []string, body []byte) (scrollPage, error) {
-	res, err := e.client.Search(
+func (e *Engine) scrollOpen(ctx context.Context, indices []string, body []byte, rejectPartial bool) (scrollPage, error) {
+	res, err := e.searchWithCompleteness(rejectPartial,
 		e.client.Search.WithContext(ctx),
 		e.client.Search.WithIndex(indices...),
 		e.client.Search.WithBody(bytes.NewReader(body)),
@@ -172,19 +203,21 @@ func (e *Engine) scrollOpen(ctx context.Context, indices []string, body []byte) 
 	}
 	defer res.Body.Close()
 	if res.IsError() {
-		raw, _ := io.ReadAll(res.Body)
-		// A missing index holds no rows, and callers walk sets that may not have
-		// been created yet.
-		if res.StatusCode == http.StatusNotFound {
+		raw, err := io.ReadAll(res.Body)
+		if err != nil {
+			return scrollPage{}, fmt.Errorf("elasticsearch scroll open: %w", err)
+		}
+		// A missing index cannot establish that the other indices are empty.
+		if res.StatusCode == http.StatusNotFound && (!rejectPartial || (len(indices) == 1 && isMissingIndex(raw))) {
 			return scrollPage{}, nil
 		}
 		return scrollPage{}, fmt.Errorf("elasticsearch scroll open: %s", strings.TrimSpace(string(raw)))
 	}
-	return decodeScrollPage(res.Body)
+	return decodeScrollPage(res.Body, rejectPartial)
 }
 
 // scrollNext fetches the page after the cursor.
-func (e *Engine) scrollNext(ctx context.Context, scrollID string) (scrollPage, error) {
+func (e *Engine) scrollNext(ctx context.Context, scrollID string, rejectPartial bool) (scrollPage, error) {
 	res, err := e.client.Scroll(
 		e.client.Scroll.WithContext(ctx),
 		e.client.Scroll.WithScrollID(scrollID),
@@ -198,7 +231,7 @@ func (e *Engine) scrollNext(ctx context.Context, scrollID string) (scrollPage, e
 		raw, _ := io.ReadAll(res.Body)
 		return scrollPage{}, fmt.Errorf("elasticsearch scroll next: %s", strings.TrimSpace(string(raw)))
 	}
-	return decodeScrollPage(res.Body)
+	return decodeScrollPage(res.Body, rejectPartial)
 }
 
 // scrollClose releases the cursor. It is best effort: the walk already has its
@@ -215,10 +248,13 @@ func (e *Engine) scrollClose(ctx context.Context, scrollID string) {
 	_, _ = io.Copy(io.Discard, res.Body)
 }
 
-func decodeScrollPage(body io.Reader) (scrollPage, error) {
+func decodeScrollPage(body io.Reader, rejectPartial bool) (scrollPage, error) {
 	var resp scrollResponse
 	if err := json.NewDecoder(body).Decode(&resp); err != nil {
 		return scrollPage{}, fmt.Errorf("elasticsearch scroll decode: %w", err)
+	}
+	if err := resp.CheckCompleteness(rejectPartial); err != nil {
+		return scrollPage{scrollID: resp.ScrollID}, err
 	}
 	page := scrollPage{scrollID: resp.ScrollID, rows: make([]map[string]interface{}, 0, len(resp.Hits.Hits))}
 	for _, hit := range resp.Hits.Hits {
@@ -265,9 +301,9 @@ func (e *Engine) WalkMetadata(ctx context.Context, tenantID string, kbIDs []stri
 		ctx,
 		func(ctx context.Context, scrollID string) (scrollPage, error) {
 			if scrollID == "" {
-				return e.scrollOpen(ctx, []string{indexName}, encoded)
+				return e.scrollOpen(ctx, []string{indexName}, encoded, false)
 			}
-			return e.scrollNext(ctx, scrollID)
+			return e.scrollNext(ctx, scrollID, false)
 		},
 		e.scrollClose,
 		visit,

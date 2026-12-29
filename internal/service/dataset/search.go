@@ -391,6 +391,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			DocumentPermissionsChecked: true,
 			Page:                       page,
 			PageSize:                   pageSize,
+			PromoteParents:             true,
 			RerankCandidatesCount:      &rerankCandidatesCount,
 			KNNTopK:                    &knnTopK,
 			KNNNumCandidates:           &knnNumCandidates,
@@ -419,15 +420,6 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		}
 
 		filteredChunks := retrievalResult.Chunks
-
-		if req.BoostEvidence || req.DiversifyDatasets {
-			// Evidence or diversification ordered this page; parent expansion
-			// must keep that order instead of re-sorting by children's average
-			// similarity.
-			filteredChunks = nlp.RetrievalByChildrenKeepingOrder(filteredChunks, tenantIDs, d.docEngine, ctx)
-		} else {
-			filteredChunks = nlp.RetrievalByChildren(filteredChunks, tenantIDs, d.docEngine, ctx)
-		}
 
 		if includeMetadata, metadataFields := req.DocumentMetadataSelection(); includeMetadata {
 			attachDocumentMetadata(ctx, d.metadataEnricher, filteredChunks, kbRecords, metadataFields)

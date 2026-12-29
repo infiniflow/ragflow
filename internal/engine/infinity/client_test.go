@@ -24,6 +24,8 @@ import (
 	"time"
 
 	"ragflow/internal/common"
+
+	infinity "github.com/infiniflow/infinity-go-sdk"
 )
 
 // TestPoolExhaustedError_Contract exercises the real poolExhaustedError type
@@ -31,7 +33,7 @@ import (
 // exact value the admin PingEngine handler surfaces as HTTP 503, so it must
 // keep reporting CodeConnectionPoolExhausted. No live Infinity is required.
 func TestPoolExhaustedError_Contract(t *testing.T) {
-	pe := &poolExhaustedError{caller: "SearchMetadata"}
+	pe := &poolExhaustedError{caller: "SearchMetadata", cause: context.DeadlineExceeded}
 
 	if pe.Code() != common.CodeConnectionPoolExhausted {
 		t.Fatalf("Code() = %v, want %v", pe.Code(), common.CodeConnectionPoolExhausted)
@@ -47,6 +49,9 @@ func TestPoolExhaustedError_Contract(t *testing.T) {
 
 	// When wrapped, errors.As must still extract it and keep the same code.
 	wrapped := fmt.Errorf("outer: %w", pe)
+	if !errors.Is(wrapped, context.DeadlineExceeded) {
+		t.Fatalf("wrapped pool error lost checkout deadline: %v", wrapped)
+	}
 	var extracted *poolExhaustedError
 	if !errors.As(wrapped, &extracted) {
 		t.Fatalf("errors.As failed to extract *poolExhaustedError from %v", wrapped)
@@ -138,5 +143,19 @@ func TestEnsureDeadline(t *testing.T) {
 	defer bcancel()
 	if _, ok := bctx.Deadline(); !ok {
 		t.Fatal("expected deadline on Background-derived ctx")
+	}
+}
+
+func TestRecordSearchTableOpenError(t *testing.T) {
+	missing := infinity.NewInfinityException(int(infinity.ErrorCodeTableNotExist), "missing")
+	other := errors.New("permission check failed: policy not found")
+	if recordSearchTableOpenError(missing, true) {
+		t.Fatal("a table not yet written should not fail strict lookup")
+	}
+	if !recordSearchTableOpenError(other, true) {
+		t.Fatal("strict lookup must surface errors other than a typed missing table")
+	}
+	if recordSearchTableOpenError(other, false) {
+		t.Fatal("ordinary search must retain its existing policy")
 	}
 }
