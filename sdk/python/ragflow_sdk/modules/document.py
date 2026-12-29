@@ -99,8 +99,10 @@ class Document(Base):
         logger.debug("Document.download returning non-attachment content dataset_id=%s document_id=%s", self.dataset_id, self.id)
         return res.content
 
-    def list_chunks(self, page=1, page_size=30, keywords="", id=""):
+    def list_chunks(self, page=1, page_size=30, keywords="", id="", *, available: bool | None = None):
         data = {"keywords": keywords, "page": page, "page_size": page_size, "id": id}
+        if available is not None:
+            data["available"] = available
         res = self.get(f"/datasets/{self.dataset_id}/documents/{self.id}/chunks", data)
         res = res.json()
         if res.get("code") == 0:
