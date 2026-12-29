@@ -271,6 +271,20 @@ func detectNonLatinCharsets(data []byte) []string {
 	return labels
 }
 
+// decodeNonLatinFallback checks the result of the fallback chain. iso-8859-1
+// accepts any bytes, so another alphabet ends up there too. If decoded is not
+// spelled like a Latin language, the first of the nonLatinCharsets that fits data
+// replaces it. Any other result is returned unchanged.
+func decodeNonLatinFallback(data []byte, decoded, label string) (string, string) {
+	if label != "iso-8859-1" || looksLatin(decoded) {
+		return decoded, label
+	}
+	if text, detected, ok := decodeFirstCharsetMatch(data, detectNonLatinCharsets(data)); ok {
+		return text, detected
+	}
+	return decoded, label
+}
+
 var (
 	htmlMetaCharsetRe = regexp.MustCompile(`(?i)<meta[^>]*charset\s*=\s*["']?\s*([a-z0-9._+\-]+)`)
 	// An XML declaration exists only at the start of a document (XML 1.0
@@ -662,12 +676,7 @@ func decodeToUTF8(data []byte, hint string) ([]byte, string) {
 
 	// 7. Fallback chain: gb18030 -> big5 -> shift_jis -> euc-kr -> iso-8859-1
 	if decoded, label, ok := decodeFirstCharsetMatch(data, fallbackCharsetLabels); ok {
-		// iso-8859-1 accepts any bytes, so another alphabet ends up there too.
-		if label == "iso-8859-1" && !looksLatin(decoded) {
-			if text, detected, ok := decodeFirstCharsetMatch(data, detectNonLatinCharsets(data)); ok {
-				return []byte(text), detected
-			}
-		}
+		decoded, label = decodeNonLatinFallback(data, decoded, label)
 		return []byte(decoded), label
 	}
 
