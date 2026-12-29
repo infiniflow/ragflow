@@ -118,7 +118,7 @@ List contents of a path in the context filesystem.
 ```bash
 ls                              # List the root (default 10)
 ls -n 20                        # List 20 items at the root
-ls datasets                     # List all datasets
+ls datasets                     # List datasets (default 10)
 ls datasets/kb1                 # List files in kb1 dataset
 ls datasets/kb1 -n 50           # List 50 files in kb1 dataset
 ```
