@@ -351,7 +351,7 @@ func buildChunksFromRecordGroups(groups [][]lineRecord, prefixes []string, p *ti
 		// A generated preview belongs to the region. Its pixels do not
 		// determine the identity of the source item.
 		sourceRef := first.mediaRef
-		if string(first.extra["media_preview"]) == "true" {
+		if first.fields["media_preview"] == true {
 			chunk["media_preview"] = true
 			sourceRef = nil
 		}
@@ -386,7 +386,7 @@ func buildChunksFromRecordGroups(groups [][]lineRecord, prefixes []string, p *ti
 			if first.image != "" {
 				chunk["image"] = first.image
 			}
-			if omitted := first.extra["media_omitted"]; omitted != nil {
+			if omitted := first.fields["media_omitted"]; omitted != nil {
 				chunk["media_omitted"] = omitted
 			}
 			if first.mediaRef != nil {
@@ -690,7 +690,7 @@ func recordsFromStructured(items []schema.ChunkDoc) []lineRecord {
 				imgID:         imgID,
 				image:         image,
 				mediaRef:      it.MediaRef,
-				extra:         it.Extra,
+				fields:        it.Fields,
 				layout:        it.Layout,
 				pdfPositions:  it.PDFPositions,
 				positions:     it.Positions,

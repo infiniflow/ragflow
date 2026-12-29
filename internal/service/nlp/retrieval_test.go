@@ -519,6 +519,7 @@ func TestRetrievalPreservesCompilationKindWhenPresent(t *testing.T) {
 	defer func() { globalQueryBuilder = oldQueryBuilder }()
 
 	docEngine := &retrievalCountEngine{rows: []map[string]interface{}{
+		{"id": "retired-toc", "doc_id": "doc-1", "content_ltks": "alpha", "content_with_weight": "alpha", "toc_kwd": "toc", "available_int": 1, "_score": 1.0},
 		{"id": "compiled", "doc_id": "doc-1", "content_ltks": "alpha", "content_with_weight": "alpha", "compile_kwd": "page_index", "source_doc_ids": []string{"doc-1", "doc-2"}, "_score": 0.9},
 		{"id": "ordinary", "doc_id": "doc-1", "content_ltks": "alpha", "content_with_weight": "alpha", "_score": 0.8},
 	}}
@@ -544,6 +545,9 @@ func TestRetrievalPreservesCompilationKindWhenPresent(t *testing.T) {
 		}
 		if !slices.Contains(fields, "source_doc_ids") {
 			t.Fatalf("search fields = %v, want source_doc_ids", fields)
+		}
+		if !slices.Contains(fields, "toc_kwd") {
+			t.Fatalf("search fields = %v, want toc_kwd", fields)
 		}
 	}
 	if len(result.Chunks) != 2 {

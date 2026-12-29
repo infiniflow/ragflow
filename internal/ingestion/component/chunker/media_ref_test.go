@@ -20,7 +20,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -500,7 +499,7 @@ func TestPDFFigureUploads(t *testing.T) {
 			run(map[string]any{"text": "caption", "_pdf_positions": pos, "media_preview": true}, 1)
 		})
 	}
-	empty := schema.ChunkDoc{DocType: "image", MediaRef: &ref, Extra: map[string]json.RawMessage{"media_preview": json.RawMessage("true")}}
+	empty := schema.ChunkDoc{DocType: "image", MediaRef: &ref, Fields: map[string]any{"media_preview": true}}
 	if _, _, ok := buildOneChunkFromItems([]schema.ChunkDoc{empty, empty}, nil, true); ok {
 		t.Error("empty regions produced a document chunk")
 	}

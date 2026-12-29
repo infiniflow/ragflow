@@ -101,7 +101,7 @@ class Session(Base):
         elif self.__session_type == "chat":
             res = self._ask_chat(question, stream, **kwargs)
         else:
-            raise Exception(f"Unknown session type: {self.__session_type}")
+            raise Exception(f"Unknown session type: {self.__session_type}")  # noqa: TRY002
 
         if stream:
             # SSE is UTF-8 by spec (HTML5 §9.2.1), but requests decodes with the
@@ -127,7 +127,7 @@ class Session(Base):
                     continue  # Skip lines that are not valid JSON
 
                 if json_data.get("code", 0) != 0:
-                    raise Exception(json_data.get("message", "Unknown API error"))
+                    raise Exception(json_data.get("message", "Unknown API error"))  # noqa: TRY002
 
                 event = json_data.get("event", None)
                 if event:
@@ -160,9 +160,9 @@ class Session(Base):
             try:
                 json_data = res.json()
             except ValueError:
-                raise Exception(f"Invalid response {res}")
+                raise Exception(f"Invalid response {res}")  # noqa: TRY002
             if json_data.get("code", 0) != 0:
-                raise Exception(json_data.get("message", "Unknown API error"))
+                raise Exception(json_data.get("message", "Unknown API error"))  # noqa: TRY002
             yield self._structure_answer(json_data["data"])
 
     def _structure_answer(self, json_data):
@@ -216,7 +216,7 @@ class Session(Base):
         res = self.patch(f"/chats/{self.chat_id}/sessions/{self.id}", update_message)
         res = res.json()
         if res.get("code") != 0:
-            raise Exception(res.get("message"))
+            raise Exception(res.get("message"))  # noqa: TRY002
 
 
 class Message(Base):

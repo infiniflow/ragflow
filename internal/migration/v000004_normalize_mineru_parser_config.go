@@ -23,6 +23,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	"ragflow/internal/migration/progress"
 
 	"gorm.io/gorm"
 )
@@ -189,22 +190,21 @@ func normalizeOneTable(ctx context.Context, db *gorm.DB, table string) error {
 		return nil
 	}
 	var rows []parserConfigRow
-	return db.WithContext(ctx).Table(table).Select("id", "parser_config").
-		FindInBatches(&rows, 200, func(tx *gorm.DB, _ int) error {
-			for i := range rows {
-				cfg, ok := normalizeRawParserConfig(rows[i].ParserConfig)
-				if !ok {
-					continue
-				}
-				if normalizeInParserConfig(cfg) {
-					if err := tx.Table(table).Where("id = ?", rows[i].ID).
-						Update("parser_config", cfg).Error; err != nil {
-						return err
-					}
+	query := db.WithContext(ctx).Table(table).Select("id", "parser_config")
+	return progress.FindInBatches(query, table, &rows, 200, func(tx *gorm.DB, _ int) error {
+		for i := range rows {
+			cfg, ok := normalizeRawParserConfig(rows[i].ParserConfig)
+			if !ok {
+				continue
+			}
+			if normalizeInParserConfig(cfg) {
+				if err := tx.Table(table).Where("id = ?", rows[i].ID).Update("parser_config", cfg).Error; err != nil {
+					return err
 				}
 			}
-			return nil
-		}).Error
+		}
+		return nil
+	}).Error
 }
 
 // normalizeMineruParserConfigs rewrites stored PDF parser setups to the unified
