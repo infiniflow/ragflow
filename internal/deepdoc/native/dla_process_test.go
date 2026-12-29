@@ -14,7 +14,7 @@
 //  limitations under the License.
 //
 
-//go:build cgo && integration
+//go:build cgo
 
 package native
 
