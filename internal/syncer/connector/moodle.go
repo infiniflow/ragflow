@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package connector
@@ -495,9 +495,6 @@ func (c *MoodleConnector) forumDocument(ctx context.Context, request SyncRequest
 	if module.Instance == nil {
 		return nil, nil
 	}
-	if !includeMoodleModule(request, module.windowTimestamp()) {
-		return nil, nil
-	}
 	discussions, err := c.getForumDiscussions(ctx, *module.Instance)
 	if err != nil {
 		return nil, err
@@ -505,8 +502,17 @@ func (c *MoodleConnector) forumDocument(ctx context.Context, request SyncRequest
 	if len(discussions) == 0 {
 		return nil, nil
 	}
-	markdown := []string{"# " + module.Name + "\n"}
 	latest := moodleMaxTimestamp(module.TimeCreated, module.TimeModified)
+	if !request.FromBeginning {
+		latest = module.windowTimestamp()
+	}
+	for _, discussion := range discussions {
+		latest = max(latest, derefInt64(discussion.TimeModified))
+	}
+	if !includeMoodleModule(request, latest) {
+		return nil, nil
+	}
+	markdown := []string{"# " + module.Name + "\n"}
 	discussionMetadata := make([]map[string]any, 0, len(discussions))
 	for _, discussion := range discussions {
 		body, err := moodleHTMLToMarkdown(discussion.Message)
@@ -514,7 +520,6 @@ func (c *MoodleConnector) forumDocument(ctx context.Context, request SyncRequest
 			return nil, err
 		}
 		markdown = append(markdown, fmt.Sprintf("## %s\n\n%s\n\n---\n", discussion.Name, body))
-		latest = maxInt64(latest, derefInt64(discussion.TimeModified))
 		discussionMetadata = append(discussionMetadata, map[string]any{
 			"id":            discussion.ID,
 			"name":          discussion.Name,
@@ -585,8 +590,8 @@ func (c *MoodleConnector) bookDocument(ctx context.Context, request SyncRequest,
 	}
 	latest := moodleMaxTimestamp(module.TimeCreated, module.TimeModified)
 	for _, content := range module.Contents {
-		latest = maxInt64(latest, derefInt64(content.TimeCreated))
-		latest = maxInt64(latest, derefInt64(content.TimeModified))
+		latest = max(latest, derefInt64(content.TimeCreated))
+		latest = max(latest, derefInt64(content.TimeModified))
 	}
 	if !includeMoodleModule(request, latest) {
 		return nil, nil
@@ -837,7 +842,7 @@ func moodleSlimDocIDForModule(module moodleModule) string {
 func (m moodleModule) windowTimestamp() int64 {
 	ts := moodleMaxTimestamp(m.TimeCreated, m.TimeModified)
 	for _, content := range m.Contents {
-		ts = maxInt64(ts, derefInt64(content.TimeModified))
+		ts = max(ts, derefInt64(content.TimeModified))
 	}
 	return ts
 }
@@ -850,13 +855,6 @@ func moodleMaxTimestamp(values ...*int64) int64 {
 		}
 	}
 	return latest
-}
-
-func maxInt64(a, b int64) int64 {
-	if a > b {
-		return a
-	}
-	return b
 }
 
 func derefInt64(value *int64) int64 {

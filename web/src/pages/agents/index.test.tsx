@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { render, screen, fireEvent } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, useLocation } from 'react-router';
@@ -28,6 +44,10 @@ jest.mock(
 );
 jest.mock('@/hooks/use-compilation-template-group-request', () => ({
   useDeleteCompilationTemplateGroup: () => ({ deleteGroup: jest.fn() }),
+  useCreateCompilationTemplateGroup: () => ({
+    createGroup: jest.fn(),
+    loading: false,
+  }),
 }));
 jest.mock('@/hooks/logic-hooks', () => ({
   useGoToPreviousPageOnEmpty: jest.fn(),
@@ -42,11 +62,11 @@ jest.mock('@/hooks/logic-hooks/navigate-hooks', () => ({
     navigateToBuiltinPipeline: jest.fn(() => jest.fn()),
   }),
 }));
-// Avoid loading routes.tsx (it builds a data router that needs the `Request`
-// global jsdom lacks); the route constants are only passed to mocked navigators.
-jest.mock('@/routes', () => ({
-  Routes: new Proxy({}, { get: () => '' }),
+jest.mock('@/layouts/components/app-sidebar/use-sidebar-collapse', () => ({
+  useSidebarCollapse: () => ({ setCollapsed: jest.fn() }),
 }));
+// The global routes mock supplies path constants without loading the data
+// router, which needs the `Request` global jsdom lacks.
 jest.mock('@/pages/agents/hooks/use-create-agent', () => ({
   useCreateAgentOrPipeline: () => ({
     creatingVisible: false,
@@ -100,7 +120,7 @@ function LocationProbe() {
   return null;
 }
 
-function renderAgents(initialEntry = '/') {
+function renderAgents(initialEntry = '/agents') {
   return render(
     <MemoryRouter initialEntries={[initialEntry]}>
       <QueryClientProvider client={new QueryClient()}>
@@ -152,21 +172,53 @@ beforeEach(() => {
 describe('Agents tabs', () => {
   it('defaults to the Workflow tab and requests the agent canvas list', () => {
     renderAgents();
+    expect(screen.getByRole('heading', { name: 'Studio' })).toBeInTheDocument();
     expect(agentRequest.useFetchAgentListByPage).toHaveBeenCalledWith(
       AgentCategory.AgentCanvas,
     );
   });
 
-  it('renders the three tabs in Compilation / Pipeline / Workflow order', () => {
+  it('renders icon tabs below Studio and beside the toolbar', () => {
     renderAgents();
-    expect(screen.getByText('Compilation operator')).toBeInTheDocument();
-    expect(screen.getByText('Ingestion pipeline')).toBeInTheDocument();
-    expect(screen.getByText('Workflow')).toBeInTheDocument();
+
+    const heading = screen.getByRole('heading', { name: 'Studio' });
+    const workflowTab = screen.getByText('Workflow');
+    const pipelineTab = screen.getByText('Pipeline');
+    const compilationTab = screen.getByText('Compilation');
+    const toolbar = screen.getByRole('toolbar');
+
+    expect(screen.getByText('Compilation')).toBeInTheDocument();
+    expect(screen.getByText('Pipeline')).toBeInTheDocument();
+    expect(heading.compareDocumentPosition(workflowTab)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(workflowTab.compareDocumentPosition(toolbar)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(compilationTab.compareDocumentPosition(pipelineTab)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(pipelineTab.compareDocumentPosition(workflowTab)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(workflowTab.closest('h1')?.parentElement).toBe(
+      toolbar.parentElement,
+    );
+
+    for (const [label, iconClass] of [
+      ['Compilation', 'lucide-shapes'],
+      ['Pipeline', 'lucide-route'],
+      ['Workflow', 'lucide-network'],
+    ]) {
+      expect(screen.getByText(label).querySelector('svg')).toHaveClass(
+        iconClass,
+      );
+    }
   });
 
   it('switches the tab through the URL and resets the page', () => {
-    renderAgents('/?page=3');
-    fireEvent.click(screen.getByText('Ingestion pipeline'));
+    renderAgents('/agents?page=3');
+    fireEvent.click(screen.getByText('Pipeline'));
 
     expect(currentSearch).toContain(
       `canvas_category=${AgentCategory.DataflowCanvas}`,
@@ -178,7 +230,7 @@ describe('Agents tabs', () => {
   });
 
   it('falls back to the Workflow tab for an unknown canvas_category', () => {
-    renderAgents('/?canvas_category=bogus');
+    renderAgents('/agents?canvas_category=bogus');
     expect(agentRequest.useFetchAgentListByPage).toHaveBeenCalledWith(
       AgentCategory.AgentCanvas,
     );
@@ -198,56 +250,46 @@ describe('Agents create actions per tab', () => {
     expect(screen.getByTestId('create-agent')).toBeInTheDocument();
   });
 
-  it('shows all three actions on the Pipeline tab', () => {
+  it('shows blank creation and import on the Pipeline tab', () => {
     setListPage({ data: [], debouncedSearchString: '' });
     // An empty built-in catalog keeps the Pipeline tab on the empty card.
     setBuiltin([]);
-    renderAgents(`/?canvas_category=${AgentCategory.DataflowCanvas}`);
+    renderAgents(`/agents?canvas_category=${AgentCategory.DataflowCanvas}`);
     expect(screen.getByText('Create from blank')).toBeInTheDocument();
-    expect(screen.getByText('Create from template')).toBeInTheDocument();
+    expect(screen.queryByText('Create from template')).not.toBeInTheDocument();
     expect(screen.getByText('Import JSON file')).toBeInTheDocument();
   });
 
-  it('shows only blank creation on the Compilation tab', () => {
+  it('shows the empty card on the Compilation tab when the caller owns no operator', () => {
     setListPage({ data: [], debouncedSearchString: '' });
     renderAgents(
-      `/?canvas_category=${AgentListItemType.CompilationTemplateGroup}`,
+      `/agents?canvas_category=${AgentListItemType.CompilationTemplateGroup}`,
     );
-    expect(screen.getByText('Create from blank')).toBeInTheDocument();
-    expect(screen.queryByText('Create from template')).toBeNull();
-    expect(screen.queryByText('Import JSON file')).toBeNull();
+    // The Compiler tab lists the caller's own compilation template groups only:
+    // the memory compilers behind the memory pipelines are not operators here.
+    expect(screen.getByTestId('agents-empty-create')).toBeInTheDocument();
   });
 
   it('navigates straight to the compilation editor from the + button (no dropdown)', () => {
     renderAgents(
-      `/?canvas_category=${AgentListItemType.CompilationTemplateGroup}`,
+      `/agents?canvas_category=${AgentListItemType.CompilationTemplateGroup}`,
     );
     fireEvent.click(screen.getByTestId('create-agent'));
     expect(mockNavigateToCompilationEditor).toHaveBeenCalledWith();
     expect(screen.queryByTestId('agent-create-menu')).toBeNull();
   });
 
-  it('carries the active category when navigating to templates', () => {
+  it('opens workflow templates from the Workflow tab', () => {
     setListPage({ data: [], debouncedSearchString: '' });
-    setBuiltin([]);
-    renderAgents(`/?canvas_category=${AgentCategory.DataflowCanvas}`);
+    renderAgents();
     fireEvent.click(screen.getByText('Create from template'));
     expect(mockNavigateToAgentTemplates).toHaveBeenCalledWith(
-      AgentCategory.DataflowCanvas,
+      AgentCategory.AgentCanvas,
     );
-  });
-
-  it('opens the compilation editor for blank creation on the Compilation tab', () => {
-    setListPage({ data: [], debouncedSearchString: '' });
-    renderAgents(
-      `/?canvas_category=${AgentListItemType.CompilationTemplateGroup}`,
-    );
-    fireEvent.click(screen.getByTestId('agents-empty-create'));
-    expect(mockNavigateToCompilationEditor).toHaveBeenCalledWith();
   });
 
   it('scopes JSON import to the active tab category', () => {
-    renderAgents(`/?canvas_category=${AgentCategory.DataflowCanvas}`);
+    renderAgents(`/agents?canvas_category=${AgentCategory.DataflowCanvas}`);
     expect(importJson.useHandleImportJsonFile).toHaveBeenCalledWith(
       AgentCategory.DataflowCanvas,
     );
@@ -258,7 +300,7 @@ describe('Agents create actions per tab', () => {
     const selectFilters = jest.requireMock(
       '@/pages/agents/hooks/use-select-filters',
     );
-    renderAgents(`/?canvas_category=${AgentCategory.DataflowCanvas}`);
+    renderAgents(`/agents?canvas_category=${AgentCategory.DataflowCanvas}`);
     expect(selectFilters.useSelectFilters).toHaveBeenCalledWith(
       AgentCategory.DataflowCanvas,
     );
@@ -273,7 +315,7 @@ describe('Agents empty-state (built-in pipeline regression)', () => {
       data: [],
       debouncedSearchString: 'zzz-no-match',
     });
-    renderAgents(`/?canvas_category=${AgentCategory.DataflowCanvas}`);
+    renderAgents(`/agents?canvas_category=${AgentCategory.DataflowCanvas}`);
 
     expect(screen.getByTestId('agents-search-empty')).toBeInTheDocument();
     expect(
@@ -286,7 +328,7 @@ describe('Agents empty-state (built-in pipeline regression)', () => {
       data: [],
       debouncedSearchString: 'general',
     });
-    renderAgents(`/?canvas_category=${AgentCategory.DataflowCanvas}`);
+    renderAgents(`/agents?canvas_category=${AgentCategory.DataflowCanvas}`);
 
     expect(screen.getByTestId('builtin-pipeline-section')).toBeInTheDocument();
     expect(screen.queryByTestId('agents-search-empty')).not.toBeInTheDocument();
@@ -303,15 +345,16 @@ describe('Agents empty-state (built-in pipeline regression)', () => {
     expect(screen.getByText('Import JSON file')).toBeInTheDocument();
   });
 
-  it('shows only blank creation in the Compilation empty card', () => {
-    setListPage({ data: [], debouncedSearchString: '' });
+  it('shows the search-empty card on a zero-match search in the Compilation tab', () => {
+    setListPage({ data: [], debouncedSearchString: 'zzz-no-match' });
     renderAgents(
-      `/?canvas_category=${AgentListItemType.CompilationTemplateGroup}`,
+      `/agents?canvas_category=${AgentListItemType.CompilationTemplateGroup}`,
     );
 
-    expect(screen.getByTestId('agents-empty-create')).toBeInTheDocument();
-    expect(screen.queryByText('Create from template')).toBeNull();
-    expect(screen.queryByText('Import JSON file')).toBeNull();
+    expect(screen.getByTestId('agents-search-empty')).toBeInTheDocument();
+    expect(
+      screen.queryByTestId('builtin-pipeline-section'),
+    ).not.toBeInTheDocument();
   });
 
   it('shows the search-empty card in the Workflow tab (built-ins not eligible)', () => {

@@ -7,7 +7,6 @@
         "params": {
           "compilation_template_group_id": "",
           "llm_id": "",
-          "plan": false,
           "outputs": {
             "chunks": {
               "type": "Array<Object>",
@@ -57,22 +56,12 @@
           },
           "setups": {
             "doc": {
-              "flatten_media_to_text": false,
               "order_index": 7,
-              "remove_header_footer": false,
-              "suffix": [
-                "doc"
-              ],
-              "vlm": {}
+              "remove_header_footer": false
             },
             "docx": {
-              "flatten_media_to_text": false,
               "order_index": 8,
-              "remove_header_footer": false,
-              "suffix": [
-                "docx"
-              ],
-              "vlm": {}
+              "remove_header_footer": false
             },
             "email": {
               "fields": [
@@ -85,87 +74,33 @@
                 "body",
                 "attachments"
               ],
-              "order_index": 3,
-              "suffix": [
-                "eml",
-                "msg"
-              ]
+              "order_index": 3
             },
             "html": {
               "order_index": 6,
-              "remove_header_footer": false,
-              "suffix": [
-                "htm",
-                "html"
-              ]
+              "remove_header_footer": false
             },
             "image": {
               "order_index": 2,
-              "parse_method": "ocr",
-              "suffix": [
-                "jpg",
-                "jpeg",
-                "png",
-                "gif"
-              ]
+              "parse_method": "ocr"
             },
             "markdown": {
-              "flatten_media_to_text": false,
-              "order_index": 4,
-              "suffix": [
-                "md",
-                "markdown",
-                "mdx"
-              ],
-              "vlm": {}
+              "order_index": 4
             },
             "pdf": {
-              "flatten_media_to_text": false,
               "order_index": 0,
               "parse_method": "DeepDOC",
-              "remove_header_footer": false,
-              "suffix": [
-                "pdf"
-              ],
-              "vlm": {}
+              "remove_header_footer": false
             },
             "slides": {
               "order_index": 9,
-              "parse_method": "DeepDOC",
-              "suffix": [
-                "pptx",
-                "ppt"
-              ]
+              "parse_method": "DeepDOC"
             },
             "spreadsheet": {
-              "flatten_media_to_text": false,
-              "order_index": 1,
-              "parse_method": "DeepDOC",
-              "suffix": [
-                "xls",
-                "xlsx",
-                "csv"
-              ],
-              "vlm": {}
+              "order_index": 1
             },
             "text&code": {
-              "order_index": 5,
-              "suffix": [
-                "txt",
-                "py",
-                "js",
-                "java",
-                "c",
-                "cpp",
-                "h",
-                "php",
-                "go",
-                "ts",
-                "sh",
-                "cs",
-                "kt",
-                "sql"
-              ]
+              "order_index": 5
             }
           }
         }
@@ -274,16 +209,11 @@
             "setups": [
               {
                 "fileFormat": "pdf",
-                "flatten_media_to_text": false,
                 "parse_method": "DeepDOC",
-                "remove_header_footer": false,
-                "vlm": {}
+                "remove_header_footer": false
               },
               {
-                "fileFormat": "spreadsheet",
-                "flatten_media_to_text": false,
-                "parse_method": "DeepDOC",
-                "vlm": {}
+                "fileFormat": "spreadsheet"
               },
               {
                 "fileFormat": "image",
@@ -303,9 +233,7 @@
                 "fileFormat": "email"
               },
               {
-                "fileFormat": "markdown",
-                "flatten_media_to_text": false,
-                "vlm": {}
+                "fileFormat": "markdown"
               },
               {
                 "fileFormat": "text&code"
@@ -316,15 +244,11 @@
               },
               {
                 "fileFormat": "doc",
-                "flatten_media_to_text": false,
-                "remove_header_footer": false,
-                "vlm": {}
+                "remove_header_footer": false
               },
               {
                 "fileFormat": "docx",
-                "flatten_media_to_text": false,
-                "remove_header_footer": false,
-                "vlm": {}
+                "remove_header_footer": false
               },
               {
                 "fileFormat": "slides",
@@ -392,7 +316,6 @@
           "form": {
             "compilation_template_group_id": "",
             "llm_id": "",
-            "plan": false,
             "outputs": {
               "chunks": {
                 "type": "Array<Object>",

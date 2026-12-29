@@ -1,4 +1,22 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { FilterCollection } from '@/components/list-filter-bar/interface';
+import { IS_DESKTOP_BUILD } from '@/constants/build-target';
+import { PageFrame } from '@/components/page-frame';
 import SvgIcon from '@/components/svg-icon';
 import { useIsDarkTheme } from '@/components/theme-provider';
 
@@ -46,7 +64,7 @@ const StatCard: FC<StatCardProps> = ({
 }) => {
   return (
     <Card
-      className="px-5 py-2.5 rounded-lg border-border-default grid grid-cols-[1fr_auto] grid-rows-[1fr_auto]"
+      className="px-5 py-2.5 rounded-2xl border-border-default grid grid-cols-[1fr_auto] grid-rows-[1fr_auto]"
       style={{
         gridTemplateAreas: '"data icon" "footer footer"',
       }}
@@ -212,13 +230,9 @@ const FileLogsPage: FC = () => {
   const isDark = useIsDarkTheme();
 
   return (
-    <Card
-      className="
-      p-5 min-w-[880px] mr-5 mb-5 bg-transparent shadow-none
-      flex flex-col min-h-0"
-    >
+    <PageFrame className="px-5 pt-5">
       {/* Stats Cards */}
-      <div className="grid grid-cols-3 md:grid-cols-3 gap-7 mb-6">
+      <div className="grid grid-cols-3 md:grid-cols-3 gap-7 mb-6 shrink-0">
         <StatCard
           title={t('datasetOverview.totalFiles')}
           value={overviewStats.totalFiles}
@@ -289,7 +303,7 @@ const FileLogsPage: FC = () => {
       />
 
       {/* Table */}
-      {active === LogTabs.DATASOURCE_LOGS ? (
+      {!IS_DESKTOP_BUILD && active === LogTabs.DATASOURCE_LOGS ? (
         <DataSourceLogsTable datasetId={datasetId} />
       ) : (
         <FileLogsTable
@@ -300,7 +314,7 @@ const FileLogsPage: FC = () => {
           active={active}
         />
       )}
-    </Card>
+    </PageFrame>
   );
 };
 

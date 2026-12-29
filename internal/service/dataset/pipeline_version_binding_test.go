@@ -1,16 +1,18 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package dataset
 
@@ -199,6 +201,41 @@ func TestUpdateDataset_PreservesVersionWhenPipelineUnchanged(t *testing.T) {
 	}
 	if kb.PipelineVersionID == nil || *kb.PipelineVersionID != ver1 {
 		t.Fatalf("PipelineVersionID = %v, want preserved %s", kb.PipelineVersionID, ver1)
+	}
+}
+
+// T8: leaving the pipeline for a built-in method drops the version pin with it.
+// The pin names a version of the canvas the dataset no longer binds, so keeping
+// it leaves the row naming a version it does not run under - and the history
+// reads the leftover pin as "the dataset was tracking the canvas's latest
+// version" instead of naming the version that was let go.
+func TestUpdateDataset_ClearsVersionWhenLeavingPipeline(t *testing.T) {
+	db := setupDatasetUpdateTestDB(t)
+	pushServiceDB(t, db)
+
+	canvasID := "0123456789abcdef0123456789abcdef"
+	versionID := "version0000000000000000000000cc"
+	seedDataflowCanvasWithVersion(t, db, canvasID, versionID)
+	seedBoundKB(t, db, "kb-leave", canvasID, versionID)
+
+	parseType := 1
+	parserID := "general"
+	_, code, err := testDatasetUpdateService(t).UpdateDataset(withDatasetTestContext(t.Context(), "tenant-1", "tenant-1"), "kb-leave", service.UpdateDatasetRequest{
+		ParseType: &parseType,
+		ParserID:  &parserID,
+	})
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("UpdateDataset err=%v code=%d", err, code)
+	}
+	var kb entity.Knowledgebase
+	if err := db.Where("id = ?", "kb-leave").Take(&kb).Error; err != nil {
+		t.Fatalf("load kb: %v", err)
+	}
+	if kb.PipelineID != nil {
+		t.Fatalf("PipelineID = %v, want cleared", *kb.PipelineID)
+	}
+	if kb.PipelineVersionID != nil {
+		t.Fatalf("PipelineVersionID = %v, want cleared with the pipeline", *kb.PipelineVersionID)
 	}
 }
 

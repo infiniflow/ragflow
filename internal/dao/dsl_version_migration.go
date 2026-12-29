@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package dao
 
 import (
@@ -5,6 +21,7 @@ import (
 	"fmt"
 
 	"ragflow/internal/common"
+	"ragflow/internal/migration/progress"
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
@@ -15,7 +32,7 @@ import (
 // exactly once and is skipped on later starts.
 const dslVersionTargetVersion = "v1.0.0-rc3.dev6"
 
-// migrateDSLVersionColumns adds the pipeline_version_id column to the tables that
+// MigrateDSLVersionColumns adds the pipeline_version_id column to the tables that
 // bind a dataset (knowledgebase) or document to a dataflow canvas version, and
 // ensures user_canvas_version.alias exists (design A2/F1). It is
 // idempotent: an already-present column is left untouched, and a concurrent add
@@ -144,26 +161,26 @@ func BackfillDSLVersionBindings(ctx context.Context, db *gorm.DB) error {
 			ID         string  `gorm:"column:id"`
 			PipelineID *string `gorm:"column:pipeline_id"`
 		}
-		result := db.WithContext(ctx).Table(table).
+		query := db.WithContext(ctx).Table(table).
 			Where("pipeline_id IS NOT NULL AND pipeline_id <> ''").
-			Select("id, pipeline_id").
-			FindInBatches(&rows, 256, func(batchDB *gorm.DB, _ int) error {
-				return batchDB.Transaction(func(tx *gorm.DB) error {
-					for _, row := range rows {
-						if row.PipelineID == nil {
-							continue
-						}
-						res := resolveCanvas(*row.PipelineID)
-						if res.skip {
-							continue
-						}
-						if err := tx.Table(table).Where("id = ?", row.ID).Update("pipeline_version_id", res.versionID).Error; err != nil {
-							return fmt.Errorf("backfill update %s %s: %w", table, row.ID, err)
-						}
+			Select("id, pipeline_id")
+		result := progress.FindInBatches(query, table, &rows, 256, func(batchDB *gorm.DB, _ int) error {
+			return batchDB.Transaction(func(tx *gorm.DB) error {
+				for _, row := range rows {
+					if row.PipelineID == nil {
+						continue
 					}
-					return nil
-				})
+					res := resolveCanvas(*row.PipelineID)
+					if res.skip {
+						continue
+					}
+					if err := tx.Table(table).Where("id = ?", row.ID).Update("pipeline_version_id", res.versionID).Error; err != nil {
+						return fmt.Errorf("backfill update %s %s: %w", table, row.ID, err)
+					}
+				}
+				return nil
 			})
+		})
 		if result.Error != nil {
 			return fmt.Errorf("backfill %s: %w", table, result.Error)
 		}

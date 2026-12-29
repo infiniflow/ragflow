@@ -34,6 +34,18 @@ func (c emptyChatSessionScopeChecker) CheckResource(context.Context, permission.
 	return c.checkErr
 }
 
+func (c emptyChatSessionScopeChecker) CheckFeature(context.Context, permission.Feature, permission.Action) error {
+	return c.checkErr
+}
+
+func (c emptyChatSessionScopeChecker) CheckTenant(context.Context, string, permission.TenantRequirement) error {
+	return c.checkErr
+}
+
+func (c emptyChatSessionScopeChecker) CheckResourcePermission(context.Context, permission.ResourceRef, int32) error {
+	return c.checkErr
+}
+
 func (emptyChatSessionScopeChecker) Scope(context.Context, permission.ScopeQuery) (permission.Scope, error) {
 	return permission.Scope{Mode: permission.ScopeNone}, nil
 }
@@ -72,6 +84,9 @@ func TestCreateSession_Success(t *testing.T) {
 	}
 	if resp.ChatID != "chat-1" {
 		t.Fatalf("chat_id=%q", resp.ChatID)
+	}
+	if resp.Source != entity.ChatSessionSourceNormal {
+		t.Fatalf("source=%q, want %q", resp.Source, entity.ChatSessionSourceNormal)
 	}
 	if len(store.sessions) != 1 {
 		t.Fatalf("expected 1 session created, got %d", len(store.sessions))

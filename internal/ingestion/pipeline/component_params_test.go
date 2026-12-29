@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package pipeline
 
 import (
@@ -7,6 +23,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	dslpkg "ragflow/internal/agent/dsl"
 )
 
 func TestExtractAllComponentParams(t *testing.T) {
@@ -26,7 +44,7 @@ func TestExtractAllComponentParams(t *testing.T) {
 						"outputs": map[string]any{"html": map[string]any{"type": "string"}},
 						"setups": map[string]any{
 							"pdf":         map[string]any{"parse_method": "deepdoc"},
-							"spreadsheet": map[string]any{"parse_method": "deepdoc"},
+							"spreadsheet": map[string]any{},
 						},
 					},
 				},
@@ -196,6 +214,20 @@ func TestExtractAllComponentParams_MissingComponents(t *testing.T) {
 	}
 }
 
+func TestExtractAllComponentParams_RejectsUnscopedComponentIDs(t *testing.T) {
+	for _, id := range []string{"Extractor", "extractor_0", "parser_0"} {
+		dslJSON := []byte(`{"components":{"` + id + `":{"obj":{"component_name":"Extractor","params":{}}}}}`)
+		if _, err := ExtractAllComponentParams(dslJSON); err == nil {
+			t.Errorf("ExtractAllComponentParams(%q) expected error for unscoped component ID", id)
+		}
+	}
+	// File is the one bare component ID used by built-in ingestion templates.
+	dslJSON := []byte(`{"components":{"File":{"obj":{"component_name":"File","params":{}}}}}`)
+	if _, err := ExtractAllComponentParams(dslJSON); err != nil {
+		t.Fatalf("ExtractAllComponentParams(File): %v", err)
+	}
+}
+
 func componentIDs(schemas []ComponentParamsSchema) []string {
 	ids := make([]string, len(schemas))
 	for i, s := range schemas {
@@ -303,5 +335,121 @@ func TestExtractAllComponentParams_DisallowMultipleExtractors(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "at most 1 Extractor") {
 		t.Errorf("expected at most 1 Extractor error message, got: %v", err)
+	}
+}
+
+// TestComponentParamsDefaults_DeepCopyIndependent guards the deep-copy contract
+// of ComponentParamsDefaults: mutating nested values in a returned map must not
+// leak into a later call's result. Each call must return a fresh deep structure,
+// never an aliased reference shared with a prior or future call. This locks the
+// call site's reliance on common.DeepCopyValue for nested map/slice copying.
+func TestComponentParamsDefaults_DeepCopyIndependent(t *testing.T) {
+	dsl := map[string]any{
+		"components": map[string]any{
+			"Parser:P1": map[string]any{
+				"obj": map[string]any{
+					"component_name": "Parser",
+					"params": map[string]any{
+						"nested": map[string]any{"k": "v"},
+						"list":   []any{"a", "b"},
+					},
+				},
+			},
+		},
+	}
+	dslJSON, err := json.Marshal(dsl)
+	if err != nil {
+		t.Fatalf("marshal fixture: %v", err)
+	}
+
+	first, err := ComponentParamsDefaults(dslJSON)
+	if err != nil {
+		t.Fatalf("ComponentParamsDefaults: %v", err)
+	}
+	// Mutate a nested map and a nested slice in the returned structure.
+	first["Parser:P1"]["nested"].(map[string]any)["k"] = "MUTATED"
+	first["Parser:P1"]["list"].([]any)[0] = "MUTATED"
+
+	second, err := ComponentParamsDefaults(dslJSON)
+	if err != nil {
+		t.Fatalf("ComponentParamsDefaults (2nd): %v", err)
+	}
+	nested, ok := second["Parser:P1"]["nested"].(map[string]any)
+	if !ok {
+		t.Fatalf("nested not a map: %T", second["Parser:P1"]["nested"])
+	}
+	if nested["k"] != "v" {
+		t.Errorf("second call leaked mutation: nested.k = %q, want %q", nested["k"], "v")
+	}
+	list, ok := second["Parser:P1"]["list"].([]any)
+	if !ok {
+		t.Fatalf("list not a slice: %T", second["Parser:P1"]["list"])
+	}
+	if list[0] != "a" {
+		t.Errorf("second call leaked mutation: list[0] = %v, want %q", list[0], "a")
+	}
+}
+
+// TestComponentParamsDefaults_EmptyComponents guards the empty/edge contract: a
+// DSL with no components yields a non-nil empty result and no error.
+func TestComponentParamsDefaults_EmptyComponents(t *testing.T) {
+	dsl := map[string]any{"components": map[string]any{}}
+	dslJSON, err := json.Marshal(dsl)
+	if err != nil {
+		t.Fatalf("marshal fixture: %v", err)
+	}
+	got, err := ComponentParamsDefaults(dslJSON)
+	if err != nil {
+		t.Fatalf("ComponentParamsDefaults: %v", err)
+	}
+	if len(got) != 0 {
+		t.Errorf("empty components: len = %d, want 0", len(got))
+	}
+	if got == nil {
+		t.Error("empty components: got nil, want non-nil empty map")
+	}
+}
+
+// A pipeline created through the API without a graph is normalized into the
+// flat {name, params} component shape before it is stored. Extraction must read
+// that shape too, or the Parser entry comes back empty, declares no file family,
+// and every upload falls back to the General pipeline.
+func TestExtractAllComponentParams_NormalizedFlatShape(t *testing.T) {
+	raw, err := fs.ReadFile(builtinTemplateFS, filepath.Join("template", "ingestion_pipeline_manual.json"))
+	if err != nil {
+		t.Fatalf("read manual template: %v", err)
+	}
+	var wrapper struct {
+		DSL map[string]any `json:"dsl"`
+	}
+	if err := json.Unmarshal(raw, &wrapper); err != nil {
+		t.Fatalf("unmarshal template: %v", err)
+	}
+	delete(wrapper.DSL, "graph")
+
+	normalized := dslpkg.NormalizeForCanvas(wrapper.DSL)
+	encoded, err := json.Marshal(normalized)
+	if err != nil {
+		t.Fatalf("marshal normalized DSL: %v", err)
+	}
+
+	schemas, err := ExtractAllComponentParams(encoded)
+	if err != nil {
+		t.Fatalf("ExtractAllComponentParams: %v", err)
+	}
+	var parser *ComponentParamsSchema
+	for i := range schemas {
+		if schemas[i].ComponentName == "Parser" {
+			parser = &schemas[i]
+			break
+		}
+	}
+	if parser == nil {
+		t.Fatal("normalized DSL lost its Parser component")
+	}
+	for _, key := range []string{"pdf", "doc"} {
+		if _, ok := parser.ParamsDefaults[key]; !ok {
+			t.Errorf("Parser params lost %q after normalization: got %v", key, parser.ParamsDefaults)
+		}
 	}
 }

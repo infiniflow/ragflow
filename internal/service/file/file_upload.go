@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package file
 
 import (
@@ -14,8 +30,6 @@ import (
 	"ragflow/internal/utility"
 	"strings"
 	"time"
-
-	"gorm.io/gorm"
 )
 
 const defaultDeploymentUploadMaxBytes int64 = common.DefaultMaxMultipartRequestBodyBytes
@@ -25,14 +39,14 @@ func DeploymentUploadMaxBytes() int64 {
 }
 
 // UploadFile uploads files to a folder
-func (s *FileService) UploadFile(ctx context.Context, tenantID, parentID string, files []*multipart.FileHeader, maxBytes int64) ([]map[string]interface{}, error) {
-	userID, currentTenantID, err := fileRequestIdentity(ctx, tenantID)
-	if err != nil {
-		return nil, err
+func (s *FileService) UploadFile(ctx context.Context, parentID string, files []*multipart.FileHeader, maxBytes int64) ([]map[string]interface{}, error) {
+	userID := permission.UserIDFromContext(ctx)
+	if userID == "" {
+		return nil, permission.ErrUnauthenticated
 	}
-	tenantID = currentTenantID
-	if err := permission.NewDatabaseChecker(dao.DB).CheckFeature(ctx, "file", permission.ActionWrite); err != nil {
-		return nil, err
+	tenantID := permission.TenantIDFromContext(ctx)
+	if tenantID == "" {
+		tenantID = userID
 	}
 	if parentID == "" {
 		rootFolder, err := s.fileDAO.GetRootFolder(ctx, dao.DB, tenantID)
@@ -58,7 +72,7 @@ func (s *FileService) UploadFile(ctx context.Context, tenantID, parentID string,
 		var maxNum int64
 		if _, err = fmt.Sscanf(maxFileNumPerUser, "%d", &maxNum); err == nil && maxNum > 0 {
 			var docCount int64
-			docCount, err = s.GetDocCount(ctx, tenantID)
+			docCount, err = s.documentDAO.CountByTenantID(ctx, dao.DB, tenantID)
 			if err != nil {
 				return nil, fmt.Errorf("failed to get document count: %w", err)
 			}
@@ -116,9 +130,18 @@ func (s *FileService) UploadFile(ctx context.Context, tenantID, parentID string,
 			}
 		}
 
-		location := fileObjNames[len(fileObjNames)-1]
-		for storageImpl.ObjExist(ctx, lastFolder.ID, location) {
-			location += "_"
+		baseName := fileObjNames[len(fileObjNames)-1]
+		uniqueName, err := s.getUniqueFilename(ctx, baseName, lastFolder.ID, tenantID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get unique filename: %w", err)
+		}
+
+		var location string
+		for attempt := 0; ; attempt++ {
+			location = utility.StorageObjectName(uniqueName, attempt, utility.StorageKeyMaxBytes)
+			if !storageImpl.ObjExist(ctx, lastFolder.ID, location) {
+				break
+			}
 		}
 
 		var src multipart.File
@@ -138,12 +161,6 @@ func (s *FileService) UploadFile(ctx context.Context, tenantID, parentID string,
 			return nil, fmt.Errorf("failed to store file: %w", err)
 		}
 
-		var uniqueName string
-		uniqueName, err = s.getUniqueFilename(ctx, fileObjNames[len(fileObjNames)-1], lastFolder.ID, tenantID)
-		if err != nil {
-			return nil, fmt.Errorf("failed to get unique filename: %w", err)
-		}
-
 		fileRecord := &entity.File{
 			ID:         common.GenerateToken(),
 			ParentID:   lastFolder.ID,
@@ -157,12 +174,7 @@ func (s *FileService) UploadFile(ctx context.Context, tenantID, parentID string,
 			SourceType: "",
 		}
 
-		if err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			if err := s.fileDAO.Insert(ctx, tx, fileRecord); err != nil {
-				return err
-			}
-			return permission.NewDatabaseChecker(tx).GrantResourceOwner(ctx, permission.ResourceRef{Kind: permission.ResourceKindFile, ID: fileRecord.ID})
-		}); err != nil {
+		if err = s.fileDAO.Insert(ctx, dao.DB, fileRecord); err != nil {
 			_ = storageImpl.Remove(ctx, lastFolder.ID, location)
 			return nil, fmt.Errorf("failed to insert file record: %w", err)
 		}
@@ -188,9 +200,9 @@ func readDeploymentUploadData(r io.Reader, maxBytes int64) ([]byte, error) {
 	return data, nil
 }
 
-// UploadInfos mirrors Python's upload_info file branch: store raw bytes in the
-// per-user downloads bucket and return lightweight upload descriptors instead
-// of creating full File rows in the file-management tree.
+// UploadInfos stores raw uploaded file bytes in the per-user downloads bucket
+// and returns lightweight upload descriptors instead of creating full File rows
+// in the file-management tree.
 func (s *FileService) UploadInfos(ctx context.Context, files []*multipart.FileHeader) ([]map[string]interface{}, error) {
 	storageImpl := storage.GetStorageFactory().GetStorage()
 	if storageImpl == nil {
@@ -218,6 +230,9 @@ func (s *FileService) UploadInfos(ctx context.Context, files []*multipart.FileHe
 			contentType = http.DetectContentType(data)
 		}
 		filename, contentType, data = utility.NormalizeUploadInfoContent(filename, contentType, data)
+		if err := validateUploadInfoFilename(filename); err != nil {
+			return nil, err
+		}
 		resp, err := s.storeUploadInfoBlob(ctx, storageImpl, filename, contentType, data)
 		if err != nil {
 			return nil, err
@@ -251,8 +266,8 @@ func (s *FileService) parseFilePath(filename string) []string {
 	return result
 }
 
-// toUploadInfoResponse converts a newly-uploaded file record to the shape
-// Python's upload_info endpoint returns.
+// toUploadInfoResponse converts a newly-uploaded file record to the
+// upload_info endpoint response shape.
 func (s *FileService) toUploadInfoResponse(file *entity.File, mimeType string) map[string]interface{} {
 	ext := ""
 	if idx := strings.LastIndex(file.Name, "."); idx >= 0 {
@@ -280,7 +295,7 @@ func (s *FileService) checkUploadInfoHealth(ctx context.Context, filename string
 		var maxNum int64
 		if _, err := fmt.Sscanf(maxFileNumPerUser, "%d", &maxNum); err == nil && maxNum > 0 {
 			var docCount int64
-			docCount, err = s.GetDocCount(ctx, userID)
+			docCount, err = dao.NewDocumentDAO().CountByUserID(ctx, dao.DB, userID)
 			if err != nil {
 				return fmt.Errorf("failed to get document count: %w", err)
 			}
@@ -289,7 +304,16 @@ func (s *FileService) checkUploadInfoHealth(ctx context.Context, filename string
 			}
 		}
 	}
-	if len([]byte(filename)) > 255 {
+	if err := validateUploadInfoFilename(filename); err != nil {
+		return err
+	}
+	return nil
+}
+
+// validateUploadInfoFilename enforces the stored name limit after any
+// content-derived extension has been added.
+func validateUploadInfoFilename(filename string) error {
+	if err := common.ValidateNameRunes(filename, common.NameLimit255); err != nil {
 		return fmt.Errorf("exceed the maximum length of file name")
 	}
 	return nil

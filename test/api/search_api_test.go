@@ -1,5 +1,3 @@
-//go:build integration
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -15,6 +13,8 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 //
+
+//go:build integration
 
 package api
 
@@ -173,7 +173,7 @@ func TestRESTSearchNameRules(t *testing.T) {
 		for _, tc := range []struct{ name, value, want string }{
 			{"empty", "", "empty"},
 			{"whitespace", " \t ", "empty"},
-			{"oversized", strings.Repeat("s", 257), "large than"},
+			{"oversized", strings.Repeat("s", 257), "larger than"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				result := restCall(t, TestConfig, http.MethodPost, "/searches", apiObject{"name": tc.value}, nil)

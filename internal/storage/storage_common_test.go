@@ -20,8 +20,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"testing"
 	"time"
+
+	gcs "cloud.google.com/go/storage"
+	"google.golang.org/api/googleapi"
 )
 
 // --- retryObjectOp ---
@@ -175,6 +179,7 @@ func TestMoveWithRollback_CopyThenRemoveSucceeds(t *testing.T) {
 	var copyCalls, removeSrc, removeDest int
 	ok := moveWithRollback(context.Background(),
 		"srcb", "srck", "dstb", "dstk",
+		func() bool { return true },
 		func() bool { copyCalls++; return true },
 		func(context.Context) error { removeSrc++; return nil },
 		func(context.Context) error { removeDest++; return nil },
@@ -191,6 +196,7 @@ func TestMoveWithRollback_CopyFailureLeavesNoSideEffects(t *testing.T) {
 	var removeSrc, removeDest int
 	ok := moveWithRollback(context.Background(),
 		"srcb", "srck", "dstb", "dstk",
+		func() bool { return true },
 		func() bool { return false },
 		func(context.Context) error { removeSrc++; return nil },
 		func(context.Context) error { removeDest++; return nil },
@@ -209,6 +215,7 @@ func TestMoveWithRollback_SourceRemoveFailureRollsBackDestination(t *testing.T) 
 	var hasDeadline bool
 	ok := moveWithRollback(context.Background(),
 		"srcb", "srck", "dstb", "dstk",
+		func() bool { return true },
 		func() bool { return true },
 		func(context.Context) error { return fmt.Errorf("source delete failed") },
 		func(ctx context.Context) error {
@@ -241,6 +248,7 @@ func TestMoveWithRollback_RollbackRunsEvenWhenParentCanceled(t *testing.T) {
 	ok := moveWithRollback(ctx,
 		"srcb", "srck", "dstb", "dstk",
 		func() bool { return true },
+		func() bool { return true },
 		func(context.Context) error {
 			cancel() // parent dies while removing the source
 			return fmt.Errorf("source delete failed")
@@ -262,14 +270,70 @@ func TestMoveWithRollback_RollbackRunsEvenWhenParentCanceled(t *testing.T) {
 	}
 }
 
+// Moving an object onto itself must not copy-then-remove: the remove would
+// delete the object just written. It is a no-op gated on existence, so
+// neither the copy nor either remove may run.
+func TestMoveWithRollback_SelfMoveKeepsObject(t *testing.T) {
+	var copyCalls, removeCalls int
+	ok := moveWithRollback(context.Background(),
+		"b", "k", "b", "k",
+		func() bool { return true },
+		func() bool { copyCalls++; return true },
+		func(context.Context) error { removeCalls++; return nil },
+		func(context.Context) error { removeCalls++; return nil },
+	)
+	if !ok {
+		t.Fatal("ok = false, want true for a self-move of an existing object")
+	}
+	if copyCalls != 0 || removeCalls != 0 {
+		t.Errorf("copy=%d removes=%d, want 0/0 on a self-move", copyCalls, removeCalls)
+	}
+}
+
+func TestMoveWithRollback_SelfMoveMissingObjectFails(t *testing.T) {
+	ok := moveWithRollback(context.Background(),
+		"b", "k", "b", "k",
+		func() bool { return false },
+		func() bool { return true },
+		func(context.Context) error { return nil },
+		func(context.Context) error { return nil },
+	)
+	if ok {
+		t.Fatal("ok = true, want false for a self-move of a missing object")
+	}
+}
+
 func TestMoveWithRollback_RollbackFailureStillReportsFailure(t *testing.T) {
 	ok := moveWithRollback(context.Background(),
 		"srcb", "srck", "dstb", "dstk",
+		func() bool { return true },
 		func() bool { return true },
 		func(context.Context) error { return fmt.Errorf("src") },
 		func(context.Context) error { return fmt.Errorf("dest") },
 	)
 	if ok {
 		t.Fatal("ok = true, want false (a failed rollback must not report success)")
+	}
+}
+
+// TestIsBucketNotFoundSeparatesObjectAndBucket404s pins the shared helper
+// used by bucket removals: a missing object must never be mistaken for a
+// missing bucket, and non-404 backend failures must still surface.
+func TestIsBucketNotFoundSeparatesObjectAndBucket404s(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"typed bucket", gcs.ErrBucketNotExist, true},
+		{"raw 404", &googleapi.Error{Code: http.StatusNotFound}, true},
+		{"typed object", gcs.ErrObjectNotExist, false},
+		{"403", &googleapi.Error{Code: http.StatusForbidden}, false},
+		{"unrelated", errors.New("backend unavailable"), false},
+	}
+	for _, tc := range cases {
+		if got := IsBucketNotFound(tc.err); got != tc.want {
+			t.Errorf("IsBucketNotFound(%s) = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

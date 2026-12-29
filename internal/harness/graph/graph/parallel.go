@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 // Package graph — Parallel macro support.
 //
 // NewParallelNodeFunc wraps a compiled sub-graph in a NodeFunc closure
@@ -296,18 +312,18 @@ func fanOutItems(
 	return resultCh
 }
 
-// loadParallelSnapshot reads the parallel state from interrupt resume values.
+// loadParallelSnapshot reads the parallel state from context set by checkpoint restore.
 func loadParallelSnapshot(ctx context.Context) (*parallelInterruptState, bool) {
-	values := interrupt.GetResumeValues(ctx)
-	for _, v := range values {
+	if ctx != nil {
 		var data []byte
-		switch tv := v.(type) {
+		switch value := ctx.Value(interrupt.SubGraphStateCtxKey).(type) {
 		case []byte:
-			data = tv
+			data = value
 		case string:
-			data = []byte(tv)
-		default:
-			continue
+			data = []byte(value)
+		}
+		if data == nil {
+			return nil, false
 		}
 		var st parallelInterruptState
 		if err := json.Unmarshal(data, &st); err == nil && st.TotalCount > 0 {

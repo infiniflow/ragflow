@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package document
 
 import (
@@ -9,6 +25,7 @@ import (
 	componentpkg "ragflow/internal/ingestion/component"
 	"ragflow/internal/ingestion/component/schema"
 	pipelinepkg "ragflow/internal/ingestion/pipeline"
+	"ragflow/internal/permission"
 	"ragflow/internal/service"
 	"ragflow/internal/utility"
 
@@ -20,13 +37,23 @@ import (
 // pipeline owns falls back to it.
 const generalParserID = "general"
 
+// General parses JSON and EPUB with the runtime defaults even when its template
+// omits those setup blocks. The historical naive ID resolves to the same template.
+func isImplicitGeneralParserFamily(parserID, family string) bool {
+	return (parserID == generalParserID || parserID == "naive") &&
+		(family == string(utility.FileTypeJSON) || family == string(utility.FileTypeEPUB))
+}
+
 // dedicatedDocumentParserID returns the pipeline that owns a document of the
 // given file type, or "" when no pipeline owns it and the dataset's selection
-// governs the file. Mirrors Python's FileService.get_parser
-// (api/db/services/file_service.py:734-743): images and video are parsed by the
-// picture pipeline, audio by audio, presentations by presentation and mail by
-// email.
+// governs the file. Images and video are parsed by the picture pipeline, audio
+// by audio, presentations by presentation and mail by email. An edition may add
+// a file type of its own through dedicatedParserExtension.
 func dedicatedDocumentParserID(filetype utility.FileType, filename string) string {
+	if id := dedicatedParserExtension(filetype, filename); id != "" {
+		return id
+	}
+
 	switch filetype {
 	case utility.FileTypeVISUAL:
 		return "picture"
@@ -34,15 +61,16 @@ func dedicatedDocumentParserID(filetype utility.FileType, filename string) strin
 		return "audio"
 	}
 
-	// The presentation and email extensions all classify as FileTypeDOC, so the
-	// name decides which dedicated pipeline owns them.
+	switch utility.GetFileType(filename) {
+	case utility.FileTypePPT, utility.FileTypePPTX:
+		return "presentation"
+	}
+
+	// Remaining presentation and email formats are selected by filename because
+	// their upload category is the shared document bucket.
 	name := strings.ToLower(filename)
 	switch {
-	case strings.HasSuffix(name, ".ppt"),
-		strings.HasSuffix(name, ".pptx"),
-		strings.HasSuffix(name, ".pages"),
-		strings.HasSuffix(name, ".dps"),
-		strings.HasSuffix(name, ".dpt"):
+	case strings.HasSuffix(name, ".pages"):
 		return "presentation"
 	case strings.HasSuffix(name, ".msg"),
 		strings.HasSuffix(name, ".eml"):
@@ -56,7 +84,7 @@ func dedicatedDocumentParserID(filetype utility.FileType, filename string) strin
 // declaration is the one the web parser-gap validation reads
 // (transformParserConfigSetups), so both sides judge files by one contract.
 func parserParamsDeclaresFamily(params map[string]any, family string) bool {
-	_, declared := schema.FlattenLegacyParserSetups(params)[family]
+	_, declared := schema.NormalizeParserSetups(params)[family]
 	return declared
 }
 
@@ -65,7 +93,7 @@ func parserParamsDeclaresFamily(params map[string]any, family string) bool {
 // config, or a malformed one): the config cannot answer then.
 func configDeclaredFamily(config entity.JSONMap, family string) (declared, found bool) {
 	for cpnID, raw := range config {
-		if !pipelinepkg.IsParserComponentID(cpnID) {
+		if !common.IsParserComponentID(cpnID) {
 			continue
 		}
 		params, ok := raw.(map[string]any)
@@ -83,20 +111,20 @@ func configDeclaredFamily(config entity.JSONMap, family string) (declared, found
 // component. The registry resolves legacy aliases ("naive" -> "general"), so a
 // dataset row storing a historical parser_id is judged by the template it
 // actually runs.
-func templateDeclaredFamily(ctx context.Context, parserID, family string) (declared, found bool) {
-	dslJSON, err := service.LoadPipelineDSL(ctx, false, parserID, nil, nil)
-	if err != nil {
+func templateDeclaredFamily(parserID, family string) (declared, found bool) {
+	registry, err := pipelinepkg.DefaultRegistry()
+	if err != nil || registry == nil {
 		return false, false
 	}
-	defaults, err := pipelinepkg.ComponentParamsDefaults(dslJSON)
-	if err != nil {
+	schemas, ok := registry.DatasetComponentSchemas(parserID)
+	if !ok {
 		return false, false
 	}
-	for cpnID, params := range defaults {
-		if !pipelinepkg.IsParserComponentID(cpnID) {
+	for _, s := range schemas {
+		if !common.IsParserComponent(s.CpnID, s.ComponentName) {
 			continue
 		}
-		return parserParamsDeclaresFamily(params, family), true
+		return parserParamsDeclaresFamily(s.ParamsDefaults, family), true
 	}
 	return false, false
 }
@@ -104,22 +132,22 @@ func templateDeclaredFamily(ctx context.Context, parserID, family string) (decla
 // selectionGovernsFamily reports whether the dataset's selection declares a
 // file family.
 //
-// The saved config carries the declaration the web gap validation reads, so it
-// decides whenever it has a Parser entry. A legacy flat config has none, and a
-// builtin selection is then judged by the template its parser_id actually runs;
-// a canvas has no template to consult. Callers only ask about a family the
-// pipeline vocabulary can name; an unreadable declaration answers true, keeping
-// the choice that cannot be judged.
-func selectionGovernsFamily(ctx context.Context, sel *service.ParserSelection, config entity.JSONMap, family string) bool {
-	if declared, found := configDeclaredFamily(config, family); found {
-		return declared
+// An explicit family on the saved Parser entry is always honored. For built-in
+// selections whose saved Parser entry is absent or sparse after an upgrade,
+// the embedded template is consulted so built-in families are never hidden.
+// Custom canvases have no built-in template and keep their saved declaration
+// (or answer true when unreadable).
+func selectionGovernsFamily(sel *service.ParserSelection, config entity.JSONMap, family string) bool {
+	declared, found := configDeclaredFamily(config, family)
+	if found && declared {
+		return true
 	}
 	if sel != nil && sel.IsBuiltIn() {
-		if declared, found := templateDeclaredFamily(ctx, sel.ParserID, family); found {
-			return declared
+		if tplDeclared, tplFound := templateDeclaredFamily(sel.ParserID, family); tplFound {
+			return tplDeclared
 		}
 	}
-	return true
+	return !found
 }
 
 // parserSelectionColumns maps a resolved parser selection onto the document
@@ -145,7 +173,7 @@ func parserSelectionColumns(sel *service.ParserSelection) (string, *string) {
 // (picture / audio / presentation / email), and failing that to the catch-all
 // general pipeline, with the config reseeded from that template. A family the
 // pipeline vocabulary cannot name cannot be judged against a declaration: the
-// owning pipeline still takes the file, and with no owner (rtf, wps, ...) the
+// owning pipeline still takes the file, and with no owner (rtf, ...) the
 // dataset's choice is honored. The row then matches the pipeline that actually
 // runs it: document parser_config drives both the parser-gap validation and the
 // runtime override params, and a row left on a parser that cannot run its file
@@ -156,7 +184,19 @@ func parserSelectionColumns(sel *service.ParserSelection) (string, *string) {
 func resolveDocumentParser(ctx context.Context, kb *entity.Knowledgebase, filename string, filetype utility.FileType, base entity.JSONMap) (*service.ParserSelection, entity.JSONMap) {
 	selection := service.CurrentSelection(kb.ParserID, kb.PipelineID)
 	family := componentpkg.ParserFileFamily(utility.GetFileExtension(filename))
-	if family != "" && selectionGovernsFamily(ctx, selection, kb.ParserConfig, family) {
+	if family != "" && selectionGovernsFamily(selection, kb.ParserConfig, family) {
+		if selection.IsBuiltIn() && len(base) > 0 {
+			if declared, found := configDeclaredFamily(base, family); !found || !declared {
+				normalized := pipelinepkg.NormalizeBuiltinParserConfig(selection.ParserID, nil, base)
+				// Preserve upload-time flat table column overrides (read by indexdoc.resolveTableColumnConfig).
+				for _, key := range []string{"table_column_mode", "table_column_roles", "table_column_names"} {
+					if v, ok := base[key]; ok {
+						normalized[key] = common.DeepCopyValue(v)
+					}
+				}
+				return selection, normalized
+			}
+		}
 		return selection, base
 	}
 
@@ -200,10 +240,11 @@ func rebuildParserConfig(ctx context.Context, kb *entity.Knowledgebase, target, 
 	if meta, ok := raw["metadata"]; ok {
 		cleaned["metadata"] = meta
 	}
+	inheritFallbackParserOptions(cleaned, raw, componentpkg.ParserFileFamily(utility.GetFileExtension(filename)))
 	pipelinepkg.ApplyParentChildChunkerConfig(cleaned, raw)
 	llmID := ""
-	if modelInfo, modelErr := service.NewModelFactory().ResolveDefaultInfo(ctx, service.Identity{TenantID: kb.TenantID}, entity.ModelTypeChat); modelErr == nil {
-		llmID = service.ModelReference(modelInfo)
+	if modelInfo, modelErr := service.NewModelFactory().DefaultModelRefPreservingGroup(permission.WithTenantID(ctx, kb.TenantID), entity.ModelTypeChat); modelErr == nil {
+		llmID = modelInfo
 	}
 	cleaned = service.ApplyComponentScopedParserConfig(cleaned, llmID)
 	return cleaned, true

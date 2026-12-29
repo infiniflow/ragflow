@@ -20,22 +20,36 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { CopyToClipboardWithText } from '@/components/copy-to-clipboard';
 import { useTranslate } from '@/hooks/common-hooks';
 
-const BackendServiceApi = ({ show }: { show(): void }) => {
+export interface ApiServiceInfo {
+  title: string;
+  serverLabel: string;
+  serverUrl: string;
+}
+
+const BackendServiceApi = ({
+  show,
+  service,
+}: {
+  show(): void;
+  service?: ApiServiceInfo;
+}) => {
   const { t } = useTranslate('chat');
 
   return (
     <Card>
       <CardHeader>
         <div className="flex items-center gap-4">
-          <CardTitle>RAGFlow API</CardTitle>
+          <CardTitle>{service?.title ?? 'RAGFlow API'}</CardTitle>
           <Button onClick={show}>{t('apiKey')}</Button>
         </div>
       </CardHeader>
       <CardContent>
         <div className="flex items-center gap-2">
-          <b className="font-semibold">{t('backendServiceApi')}</b>
+          <b className="font-semibold">
+            {service?.serverLabel ?? t('backendServiceApi')}
+          </b>
           <CopyToClipboardWithText
-            text={location.origin}
+            text={service?.serverUrl ?? location.origin}
           ></CopyToClipboardWithText>
         </div>
       </CardContent>

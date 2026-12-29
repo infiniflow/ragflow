@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package agentic_rag
 
@@ -40,9 +41,19 @@ import (
 // type satisfies this interface structurally (no adapter needed).
 type metadataResolver interface {
 	FilterDocIDsByMetaPushdown(ctx context.Context, kbIDs []string, filters []map[string]any, logic string) ([]string, bool)
+	// GetFlattedMetaByKBs is the bounded sample read (one request, no universe).
+	// It answers "which keys exist"; a filter must use metadataUniverseResolver
+	// below, whose read is complete.
 	GetFlattedMetaByKBs(ctx context.Context, kbIDs []string) (common.MetaData, error)
 	MetadataForDocIDs(ctx context.Context, kbIDs, docIDs []string) (map[string]map[string]any, error)
 	DeclaredMetadataFields(ctx context.Context, kbIDs []string) ([]common.MetadataFieldDef, error)
+	GetMetadataFieldTypeNames(ctx context.Context, kbIDs []string) (map[string]string, error)
+}
+
+// metadataUniverseResolver is implemented by the concrete MetadataService;
+// test doubles that only satisfy metadataResolver keep working.
+type metadataUniverseResolver interface {
+	GetFlattedMetaForFilter(ctx context.Context, kbIDs []string, needDocUniverse bool) (common.MetaData, []string, error)
 }
 
 // metadataResolverSvc is the wired metadata resolver, or nil when the deployment
@@ -168,7 +179,12 @@ func (m *MetadataSearchTool) invokableRun(ctx context.Context, argumentsInJSON s
 		return metadataSearchResult([]string{}, nil,
 			"search_metadata needs a dataset scope; none is bound to this conversation.")
 	}
-	known := metadataKnownFields(ctx, svc, kbIDs)
+	fieldTypes, typeErr := svc.GetMetadataFieldTypeNames(ctx, kbIDs)
+	if typeErr != nil {
+		return metadataSearchResult([]string{}, nil,
+			fmt.Sprintf("Could not load metadata field types: %v.", typeErr))
+	}
+	known := metadataKnownFields(ctx, svc, kbIDs, fieldTypes)
 	var bad []string
 	for _, f := range filters {
 		if key, _ := f["key"].(string); !known[key] {
@@ -179,13 +195,28 @@ func (m *MetadataSearchTool) invokableRun(ctx context.Context, argumentsInJSON s
 		return metadataSearchResult([]string{}, nil,
 			fmt.Sprintf("Metadata key(s) %v do not exist in this dataset. Available: %s.", bad, metadataAvailableKeys(known)))
 	}
+	normalized, normErr := common.NormalizeMetaConditions(common.MetaConditionsFromMaps(filters), fieldTypes)
+	if normErr != nil {
+		return metadataSearchResult([]string{}, nil,
+			fmt.Sprintf("Invalid metadata condition: %v.", normErr))
+	}
+	filters = common.MetaConditionMaps(normalized)
 	logic := args.Logic
 	if logic != "or" {
 		logic = "and"
 	}
-	docIDs, ok := svc.FilterDocIDsByMetaPushdown(ctx, kbIDs, filters, logic)
+	docIDs, ok := filterDocIDsByMetaPushdown(ctx, svc, kbIDs, filters, logic, fieldTypes)
 	if !ok {
-		metas, ferr := svc.GetFlattedMetaByKBs(ctx, kbIDs)
+		var metas common.MetaData
+		var universe []string
+		var ferr error
+		if provider, ok := svc.(metadataUniverseResolver); ok {
+			needUniverse := common.MetaConditionsNeedDocUniverse(normalized)
+			metas, universe, ferr = provider.GetFlattedMetaForFilter(ctx, kbIDs, needUniverse)
+		} else {
+			metas, ferr = svc.GetFlattedMetaByKBs(ctx, kbIDs)
+			universe = metas.DocIDs()
+		}
 		if ferr != nil || metas == nil {
 			return metadataSearchResult([]string{}, nil,
 				"The document-metadata index could not be read (infrastructure failure — NOT a statement about the dataset). Fall back to search_chunks / grep_chunks / list_chunks.")
@@ -193,6 +224,7 @@ func (m *MetadataSearchTool) invokableRun(ctx context.Context, argumentsInJSON s
 		docIDs = common.MetaFilter(metas, &common.MetaFilterInput{
 			Conditions: metadataConditions(filters),
 			Logic:      logic,
+			DocIDs:     universe,
 		})
 	}
 	docIDs = intersectDocumentScope(ctx, docIDs)
@@ -205,9 +237,10 @@ func (m *MetadataSearchTool) invokableRun(ctx context.Context, argumentsInJSON s
 }
 
 // normalizeMetadataFilters turns the model-supplied filters into the {key, op,
-// value} form the resolver expects, coercing a value that arrives as a list into
-// a single keyword for scalar ops (in / not in keep their list). An entry without
-// a key or op is dropped so a malformed entry cannot ride along as a match-all.
+// value} form the resolver expects. Value shape and field-type rules are applied
+// later by common.NormalizeMetaConditions, once the dataset field types are
+// known. An entry without a key or op is dropped so a malformed entry cannot
+// ride along as a match-all.
 func normalizeMetadataFilters(in []metadataFilterArg) []map[string]any {
 	out := make([]map[string]any, 0, len(in))
 	for _, f := range in {
@@ -219,57 +252,45 @@ func normalizeMetadataFilters(in []metadataFilterArg) []map[string]any {
 		out = append(out, map[string]any{
 			"key":   key,
 			"op":    op,
-			"value": normalizeMetadataValue(f.Value, op),
+			"value": f.Value,
 		})
 	}
 	return out
 }
 
-// normalizeMetadataValue collapses a list value to its first non-empty element
-// for scalar ops (one condition = one keyword); list ops keep the list. Mirrors
-// the runtime package's NormalizeMetadataValue.
-func normalizeMetadataValue(value any, op string) any {
-	if op == "in" || op == "not in" {
-		return value
-	}
-	items, ok := value.([]any)
-	if !ok {
-		return value
-	}
-	flat := make([]string, 0, len(items))
-	for _, it := range items {
-		if it == nil {
-			continue
-		}
-		if s := strings.TrimSpace(fmt.Sprint(it)); s != "" {
-			flat = append(flat, s)
-		}
-	}
-	if len(flat) == 0 {
-		return nil
-	}
-	return flat[0]
-}
-
 // metadataConditions adapts the resolver filters to common.MetaFilter's
-// condition shape, normalising operator aliases.
+// condition shape, normalising operator aliases. field_type must survive the
+// trip: the push-down path reads it from the same maps, and dropping it here
+// would let the fallback answer "01" differently from the push-down it stands
+// in for.
 func metadataConditions(filters []map[string]any) []common.MetaCondition {
 	out := make([]common.MetaCondition, 0, len(filters))
 	for _, f := range filters {
 		key, _ := f["key"].(string)
 		op, _ := f["op"].(string)
+		fieldType, _ := f["field_type"].(string)
 		out = append(out, common.MetaCondition{
-			Key:      key,
-			Operator: common.NormalizeOperator(op),
-			Value:    f["value"],
+			Key:       key,
+			Operator:  common.NormalizeOperator(op),
+			Value:     f["value"],
+			FieldType: fieldType,
 		})
 	}
 	return out
 }
 
-// metadataKnownFields merges the dataset's declared and observed metadata fields
-// into the set the tool will accept as a valid filter key.
-func metadataKnownFields(ctx context.Context, svc metadataResolver, kbIDs []string) map[string]bool {
+// metadataKnownFields merges the dataset's declared, registered and observed
+// metadata fields into the set the tool will accept as a valid filter key.
+//
+// The registered field types are part of that set on purpose: flattening drops
+// blank values, so a key whose every document has it empty never reaches the
+// flattened view and would otherwise be rejected as non-existent. fieldTypes is
+// passed in because the caller has already read them for this request.
+//
+// The observed half is a bounded sample (GetFlattedMetaByKBs), not the whole
+// store: key discovery only needs to see a key once, and the registered types
+// already cover every key written through the metadata API.
+func metadataKnownFields(ctx context.Context, svc metadataResolver, kbIDs []string, fieldTypes map[string]string) map[string]bool {
 	known := map[string]bool{}
 	if declared, err := svc.DeclaredMetadataFields(ctx, kbIDs); err == nil {
 		for _, d := range declared {
@@ -278,12 +299,31 @@ func metadataKnownFields(ctx context.Context, svc metadataResolver, kbIDs []stri
 			}
 		}
 	}
+	for k := range fieldTypes {
+		known[k] = true
+	}
 	if metas, err := svc.GetFlattedMetaByKBs(ctx, kbIDs); err == nil {
 		for k := range metas {
 			known[k] = true
 		}
 	}
 	return known
+}
+
+// metadataTypedPushdown is the resolver capability that accepts the dataset field
+// types a caller has already resolved, so the push-down does not read the same
+// table again. Resolvers that only offer the untyped call keep working.
+type metadataTypedPushdown interface {
+	FilterDocIDsByMetaPushdownWithTypes(ctx context.Context, kbIDs []string, filters []map[string]any, logic string, fieldTypes map[string]string) ([]string, bool)
+}
+
+// filterDocIDsByMetaPushdown prefers the typed push-down and falls back to the
+// plain one.
+func filterDocIDsByMetaPushdown(ctx context.Context, svc metadataResolver, kbIDs []string, filters []map[string]any, logic string, fieldTypes map[string]string) ([]string, bool) {
+	if typed, ok := svc.(metadataTypedPushdown); ok {
+		return typed.FilterDocIDsByMetaPushdownWithTypes(ctx, kbIDs, filters, logic, fieldTypes)
+	}
+	return svc.FilterDocIDsByMetaPushdown(ctx, kbIDs, filters, logic)
 }
 
 func metadataAvailableKeys(known map[string]bool) string {

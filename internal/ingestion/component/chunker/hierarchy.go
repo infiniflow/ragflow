@@ -22,25 +22,26 @@
 //     chunks include the heading texts of all ancestor nodes).
 //
 //     tree-build pass is sequential; the subtree-to-chunk conversion
-//     runs across 2 goroutines, then results are merged in DFS
-//     traversal order (deterministic, plan §8 R8).
+//     runs across 2 goroutines, then results are merged in deterministic DFS
+//     traversal order.
 //
-//   - MIRRORS python `_ChunkNode.build_tree` (hierarchy_chunker.py:38-52):
-//     a stack-tracked descent into a tree where each node has a
+//   - buildTree performs a stack-tracked descent into a tree where each node has a
 //     level, title indexes (only headings), body indexes (only the
 //     body lines that fall under that heading), and child nodes.
 //
-//   - DFS path emission (hierarchy_chunker.py:55-83) honours
-//     `include_heading_content` and the python leaf-only rule: when
-//     include_heading_content is false, only leaf nodes emit.
+// - DFS path emission honours
+// `include_heading_content` and the leaf-only rule: when
 //
-//   - No PDF-position / deepdoc awareness; structured chunk inputs
-//     use the same dfs over text records.
+//	  include_heading_content is false, only leaf nodes emit.
+//
+//	- No PDF-position / deepdoc awareness; structured chunk inputs
+//	  use the same dfs over text records.
 package chunker
 
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"go.uber.org/zap"
@@ -51,9 +52,7 @@ import (
 	"ragflow/internal/ingestion/component/globals"
 )
 
-const ComponentNameHierarchyTitleChunker = "HierarchyTitleChunker"
-
-// chunkNode mirrors python `_ChunkNode` (hierarchy_chunker.py:22-32).
+// chunkNode is the tree node:
 type chunkNode struct {
 	level        int
 	titleIndexes []int
@@ -69,8 +68,7 @@ func (n *chunkNode) addChild(c *chunkNode) {
 	n.children = append(n.children, c)
 }
 
-// buildTree mirrors `_ChunkNode.build_tree` (hierarchy_chunker.py:38-52):
-// descend into nested headings via a stack. Lines whose level exceeds
+// buildTree descends into nested headings via a stack. Lines whose level exceeds
 // `depth` are body lines on the topmost stack frame.
 func buildTree(indexedLines []indexedLine, depth int) *chunkNode {
 	root := &chunkNode{level: 0}
@@ -97,8 +95,7 @@ type indexedLine struct {
 	index int
 }
 
-// getPaths mirrors `_ChunkNode._dfs` (hierarchy_chunker.py:61-83).
-// Returns one index-list per chunk, in DFS order. `path_titles` is
+// getPaths returns one index-list per chunk, in DFS order. `path_titles` is
 // updated as the recursion descends and used as the leading slice
 // for each chunk path.
 func (n *chunkNode) getPaths(paths *[][]int, titles []int, depth int, includeHeading bool) []int {
@@ -139,13 +136,44 @@ func (n *chunkNode) getPaths(paths *[][]int, titles []int, depth int, includeHea
 	return pathTitles
 }
 
+// pushOpenHeading updates an open-heading stack with rec at level lvl,
+// closing any prior headings at the same or deeper level and stripping
+// source positions so carried headings never leak coordinates into later chunks.
+func pushOpenHeading(openRecs []lineRecord, openLevels []int, rec lineRecord, lvl int) ([]lineRecord, []int) {
+	n := len(openLevels)
+	for n > 0 && openLevels[n-1] >= lvl {
+		n--
+	}
+	rec.pdfPositions = nil
+	rec.positions = nil
+	return append(openRecs[:n], rec), append(openLevels[:n], lvl)
+}
+
+// openHeadings returns the headings of a text run that are still open at
+// its end: the last heading of each level, dropping any that a later
+// heading of the same or a higher level closed. The returned records keep
+// their text but drop their source positions: they are carried into later
+// chunks as context only, and those chunks take their coordinates from
+// their own content.
+func openHeadings(run []lineRecord, levels []int) ([]lineRecord, []int) {
+	var openRecs []lineRecord
+	var openLevels []int
+	for i, lvl := range levels {
+		if lvl <= 0 || lvl >= bodyLevel {
+			continue
+		}
+		openRecs, openLevels = pushOpenHeading(openRecs, openLevels, run[i], lvl)
+	}
+	return openRecs, openLevels
+}
+
 // invokeHierarchy runs the HierarchyTitleChunker strategy.
 func invokeHierarchy(parentCtx context.Context, db *gorm.DB, inputs map[string]any, p *titleChunkerParam) (map[string]any, error) {
 	upstream, err := decodeChunkerFromUpstream(inputs)
 	if err != nil {
 		return inputErrorOutput(err), nil
 	}
-	records := extractLineRecords(upstream)
+	records := p.titleRecords(parentCtx, upstream, false)
 	common.Debug("chunker stage",
 		zap.String("component", "Chunker"),
 		zap.String("variant", "hierarchy"),
@@ -154,6 +182,7 @@ func invokeHierarchy(parentCtx context.Context, db *gorm.DB, inputs map[string]a
 	if len(records) == 0 {
 		return emptyOutputs(), nil
 	}
+
 	ctx := newLevelContext(records, outlineFromUpstream(upstream), p)
 	levels := ctx.Levels()
 	// Count heading level distribution for debugging.
@@ -175,7 +204,7 @@ func invokeHierarchy(parentCtx context.Context, db *gorm.DB, inputs map[string]a
 		zap.Any("heading_levels", headingCounts),
 	)
 
-	// Mirror python HierarchyTitleChunker.build_chunks: accumulate
+	// Mirror HierarchyTitleChunker.build_chunks: accumulate
 	// contiguous text records into a run; on each non-text record flush
 	// the run (build the heading tree + emit its paths) and emit the
 	// non-text record as its own single-record group. A final flush
@@ -183,8 +212,17 @@ func invokeHierarchy(parentCtx context.Context, db *gorm.DB, inputs map[string]a
 	//
 	// The target level is resolved per run via
 	// resolve_target_level(text_levels, hierarchy) — the exact call
-	// python makes inside flush_text_records (Gap H: the hierarchy
+	// makes inside flush_text_records (Gap H: the hierarchy
 	// pointer is dereferenced defensively so a nil never panics).
+	//
+	// A media record does not close the section around it: the headings
+	// still open when a run is flushed are carried as context into the
+	// following runs. A run still builds its tree from its own records
+	// only, so its target level and section boundaries do not depend on
+	// the carried headings. Each emitted group is prefixed with the carried
+	// headings that still govern it: those of a lower level than every
+	// heading of the run up to the group's first record.
+	//
 	// recordGroups and groupPrefixes stay aligned: groupPrefixes[i] is the
 	// leading segment (up to and including the last title, each line + "\n")
 	// that chunk i starts with, empty for groups without headings.
@@ -194,6 +232,46 @@ func invokeHierarchy(parentCtx context.Context, db *gorm.DB, inputs map[string]a
 	var groupPrefixes []string
 	var textRun []lineRecord
 	var textLevels []int
+	var carried []lineRecord
+	var carriedLevels []int
+
+	// emit appends the group made of the carried headings that are open
+	// below minLevel, followed by the run records at path. titles is how
+	// many of the path records belong to the group's leading segment.
+	// A carried heading that a heading inside the group closes stays in
+	// the group text but leaves the leading segment, so cap pieces past
+	// the closing heading do not repeat it.
+	emit := func(path []int, titles int, minLevel int) {
+		n := 0
+		for n < len(carriedLevels) && carriedLevels[n] < minLevel {
+			n++
+		}
+		closing := bodyLevel
+		for _, idx := range path {
+			if lvl := textLevels[idx]; lvl > 0 && lvl < closing {
+				closing = lvl
+			}
+		}
+		lead := 0
+		for lead < n && carriedLevels[lead] < closing {
+			lead++
+		}
+		if lead < n {
+			titles = 0
+		}
+		grp := make([]lineRecord, 0, n+len(path))
+		grp = append(grp, carried[:n]...)
+		for _, idx := range path {
+			grp = append(grp, textRun[idx])
+		}
+		var chain strings.Builder
+		for _, rec := range grp[:lead+titles] {
+			chain.WriteString(removeTag(rec.text))
+			chain.WriteByte('\n')
+		}
+		recordGroups = append(recordGroups, grp)
+		groupPrefixes = append(groupPrefixes, chain.String())
+	}
 
 	flush := func() {
 		if len(textRun) == 0 {
@@ -207,15 +285,26 @@ func invokeHierarchy(parentCtx context.Context, db *gorm.DB, inputs map[string]a
 		if targetLevel == 0 {
 			// resolve_target_level returned None (no heading levels in
 			// the run): emit the whole run as a single group, exactly
-			// like python's `record_groups.append(text_records.copy())`.
-			runCopy := make([]lineRecord, len(textRun))
-			copy(runCopy, textRun)
-			recordGroups = append(recordGroups, runCopy)
-			groupPrefixes = append(groupPrefixes, "")
+			// like `record_groups.append(text_records.copy())`, behind
+			// the carried headings that still govern it.
+			path := make([]int, len(textRun))
+			for j := range path {
+				path[j] = j
+			}
+			emit(path, 0, bodyLevel)
 		} else {
 			indexed := make([]indexedLine, len(textRun))
+			// minLevel[j] is the highest (numerically lowest) heading
+			// level among textRun[:j+1]; it closes the carried headings
+			// at or below it.
+			minLevel := make([]int, len(textRun))
+			lowest := bodyLevel
 			for j := range textRun {
 				indexed[j] = indexedLine{level: textLevels[j], index: j}
+				if lvl := textLevels[j]; lvl > 0 && lvl < lowest {
+					lowest = lvl
+				}
+				minLevel[j] = lowest
 			}
 			root := buildTree(indexed, targetLevel)
 			var pathIndexes [][]int
@@ -224,31 +313,25 @@ func invokeHierarchy(parentCtx context.Context, db *gorm.DB, inputs map[string]a
 				if len(path) == 0 {
 					continue
 				}
-				grp := make([]lineRecord, len(path))
-				for k, idx := range path {
-					grp[k] = textRun[idx]
-				}
 				// The re-attached chain is the chunk text's leading segment:
 				// every path record up to and including the last title
 				// (level <= targetLevel). Ancestor body text folded in by
 				// getPaths sits between the titles, so a titles-only chain
 				// would not be a text prefix. Position tags are stripped to
 				// match the built chunk text.
-				lastTitle := -1
+				titles := 0
 				for k, idx := range path {
 					if textLevels[idx] <= targetLevel {
-						lastTitle = k
+						titles = k + 1
 					}
 				}
-				var chain strings.Builder
-				for k := 0; k <= lastTitle; k++ {
-					chain.WriteString(removeTag(textRun[path[k]].text))
-					chain.WriteByte('\n')
-				}
-				recordGroups = append(recordGroups, grp)
-				groupPrefixes = append(groupPrefixes, chain.String())
+				emit(path, titles, minLevel[path[0]])
 			}
 		}
+		carried, carriedLevels = openHeadings(
+			append(slices.Clone(carried), textRun...),
+			append(slices.Clone(carriedLevels), textLevels...),
+		)
 		textRun = textRun[:0]
 		textLevels = textLevels[:0]
 	}
@@ -271,9 +354,9 @@ func invokeHierarchy(parentCtx context.Context, db *gorm.DB, inputs map[string]a
 	)
 
 	docID := globals.GlobalOrInput(parentCtx, nil, "doc_id", upstream.DocID)
-	chunks, prefixes := buildChunksFromRecordGroups(recordGroups, groupPrefixes, p, isPlainTextFormat(upstream), docID)
+	chunks, prefixes := buildChunksFromRecordGroups(recordGroups, groupPrefixes, p, false, docID)
 	// Enforce the title-family token ceiling (chunk_token_cap) right after
-	// build_chunks and BEFORE the on-demand crop, mirroring Python's
+	// build_chunks and BEFORE the on-demand crop, mirroring
 	// invoke() order (build -> cap -> set_chunks). prefixes re-attaches each
 	// chunk's ancestor heading chain to every piece the cap splits off.
 	if p.ChunkTokenCap > 0 {
@@ -283,27 +366,16 @@ func invokeHierarchy(parentCtx context.Context, db *gorm.DB, inputs map[string]a
 		zap.String("component", "Chunker"),
 		zap.String("variant", "hierarchy"),
 		zap.Int("chunks", len(chunks)),
-		zap.Bool("plain_text", isPlainTextFormat(upstream)),
+		zap.Bool("plain_text", false),
 	)
 
-	// On-demand PDF preview cropping for image/table/text chunks,
-	// mirroring the TokenChunker JSON path (token.go:513). Best-effort:
-	// a missing or unreadable PDF simply skips cropping.
-	engine, eErr := newPDFEngineFromUpstream(parentCtx, db, upstream)
-	if eErr != nil {
-		common.Warn("HierarchyTitleChunker: could not open PDF for on-demand cropping", zap.Error(eErr))
-	}
-	if engine != nil {
-		defer engine.Close()
-		chunks = cropTitleChunks(parentCtx, engine, chunks)
-	}
+	chunks = cropTitlePreviews(parentCtx, db, upstream, chunks, "HierarchyTitleChunker")
 
 	if len(chunks) == 0 {
 		return emptyOutputs(), nil
 	}
 	out := map[string]any{
-		"output_format": "chunks",
-		"chunks":        chunks,
+		"chunks": chunks,
 	}
 	return out, nil
 }
@@ -322,7 +394,9 @@ func NewHierarchyTitleChunker(params map[string]any) (runtime.Component, error) 
 		conf[k] = v
 	}
 	p := defaultsTitle()
-	p.Update(conf)
+	if err := p.Update(conf); err != nil {
+		return nil, fmt.Errorf("HierarchyTitleChunker: %w", err)
+	}
 	if err := p.TitleChunkerParam.Validate(); err != nil {
 		return nil, fmt.Errorf("HierarchyTitleChunker: %w", err)
 	}
@@ -349,9 +423,8 @@ func (c *HierarchyTitleChunkerComponent) Invoke(ctx context.Context, db *gorm.DB
 	name := globals.GlobalOrInput(ctx, inputs, "name", "")
 	if name == "" {
 		return map[string]any{
-			"output_format": "chunks",
-			"chunks":        []map[string]any{},
-			"_ERROR":        "HierarchyTitleChunker: missing required upstream field \"name\"",
+			"chunks": []map[string]any{},
+			"_ERROR": "HierarchyTitleChunker: missing required upstream field \"name\"",
 		}, nil
 	}
 	return invokeHierarchy(ctx, db, withName(inputs, name), &c.param)

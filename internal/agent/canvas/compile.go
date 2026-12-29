@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 // Package canvas — compile entry.
 //
 // Compile turns a Canvas (DSL) into a CompiledCanvas: a compiled
@@ -66,7 +82,7 @@ type CompileOptions struct {
 	// InterruptAfterNonTerminal, when true, makes Compile compute the
 	// non-terminal node ids internally (components with out-degree > 0)
 	// and register compose.WithInterruptAfterNodes on them — the caller
-	// does not enumerate them. UserFillUp nodes are excluded (see §4.2.b)
+	// does not enumerate them. UserFillUp nodes are excluded
 	// because they already emit their own compose.Interrupt;
 	// double-registering the same node for two interrupt sources would
 	// break resume. Terminal nodes (no downstream) are excluded so the
@@ -121,7 +137,7 @@ func WithCheckPointID(id string) CompileOption {
 // computed inside Compile from the Canvas topology, so callers can't pass
 // the wrong list (e.g. all cpnIDs, which would also interrupt terminal
 // nodes and force an extra needless ResumeWithData round). UserFillUp
-// nodes are excluded (§4.2.b). See computeNonTerminalCpnIDs for the exact
+// nodes are excluded. See computeNonTerminalCpnIDs for the exact
 // selection rules.
 func WithInterruptAfterNonTerminalCpn() CompileOption {
 	return func(o *CompileOptions) { o.InterruptAfterNonTerminal = true }
@@ -140,7 +156,7 @@ func WithOverrideParams(m map[string]any) CompileOption {
 // (see scheduler.go). Checkpoint store + serializer are wired here as
 // compile-time options (compose.GraphCompileOption).
 //
-// IMPORTANT: eino v0.9.2 option split (plan §2.6 fix):
+// IMPORTANT: eino option split:
 //
 //	WithStatePreHandler / WithStatePostHandler  -> GraphAddNodeOpt (NODE option)
 //	WithCheckPointStore / WithSerializer        -> GraphCompileOption
@@ -177,26 +193,25 @@ func Compile(ctx context.Context, c *Canvas, opts ...CompileOption) (*CompiledCa
 		}
 	}
 
-	// S3 (plan §4.2.b 方案 A): ingestion resume mode forbids UserFillUp
-	// nodes. A UserFillUp node emits its own compose.Interrupt
-	// (wait-for-user); the pipeline resume loop (pipeline.go runResumable)
-	// classifies every interrupt via IsInterruptError and auto-resumes with
-	// nil data — so a UserFillUp pause would be silently skipped instead of
-	// waiting for a human. Reject at compile time so the mis-classification
-	// can never occur. The non-terminal-after filter (computeNonTerminalCpnIDs)
-	// already keeps UserFillUp out of the after-node set; this is a hard
-	// guard layered on top (plan §8 step 5). Checked before BuildWorkflow so
-	// the guard fires on DSL content regardless of whether the graph builds.
+	// Ingestion resume mode forbids UserFillUp nodes. A UserFillUp node emits
+	// its own compose.Interrupt (wait-for-user); the pipeline resume loop
+	// (pipeline.go runResumable) classifies every interrupt via
+	// IsInterruptError and auto-resumes with nil data — so a UserFillUp pause
+	// would be silently skipped instead of waiting for a human. Reject at
+	// compile time so the mis-classification can never occur. The
+	// non-terminal-after filter (computeNonTerminalCpnIDs) already keeps
+	// UserFillUp out of the after-node set; this is a hard guard layered on
+	// top. Checked before BuildWorkflow so the guard fires on DSL content
+	// regardless of whether the graph builds.
 	//
 	// The same guard also forbids legacy no-op nodes (e.g. "ExitLoop", see
 	// legacyNoOpNames / isLegacyNoOp). A no-op node routes to an echo body
 	// that never emits TrackProgress, so it would still be counted in
 	// ingestion_task.component_total yet never report progress — leaving the
-	// aggregate percent permanently below 100% (plan §8 "known
-	// inconsistency"). Forbidding it keeps component_total == "components
-	// that report progress", so percent can reach 100% and the
-	// resume/percent invariant holds. Ingestion DSLs must consist solely of
-	// progress-reporting components.
+	// aggregate percent permanently below 100%. Forbidding it keeps
+	// component_total equal to the count of progress-reporting components, so
+	// percent can reach 100% and the resume/percent invariant holds. Ingestion
+	// DSLs must consist solely of progress-reporting components.
 	if cfg.InterruptAfterNonTerminal && c != nil {
 		var bad []string
 		bad = append(bad, AutoDiscoverUserFillUpIDs(c)...)
@@ -206,7 +221,7 @@ func Compile(ctx context.Context, c *Canvas, opts ...CompileOption) (*CompiledCa
 			}
 		}
 		if len(bad) > 0 {
-			return nil, fmt.Errorf("agent: Compile: WithInterruptAfterNonTerminalCpn forbids UserFillUp/legacy-no-op nodes %v (plan §4.2.b): ingestion has no user to fill up and no-op nodes do not report progress, breaking the resume/percent invariant", bad)
+			return nil, fmt.Errorf("agent: Compile: WithInterruptAfterNonTerminalCpn forbids UserFillUp/legacy-no-op nodes %v: ingestion has no user to fill up and no-op nodes do not report progress, breaking the resume/percent invariant", bad)
 		}
 	}
 
@@ -235,7 +250,7 @@ func Compile(ctx context.Context, c *Canvas, opts ...CompileOption) (*CompiledCa
 	}
 	// Merge the caller-supplied InterruptAfter list with the
 	// internally-computed non-terminal set (when requested). The
-	// computed set excludes UserFillUp nodes (§4.2.b); the caller list is
+	// computed set excludes UserFillUp nodes; the caller list is
 	// trusted verbatim. Dedupe so a node isn't registered twice in one
 	// WithInterruptAfterNodes call.
 	after := append([]string{}, cfg.InterruptAfter...)
@@ -264,7 +279,7 @@ func Compile(ctx context.Context, c *Canvas, opts ...CompileOption) (*CompiledCa
 // and force an extra needless ResumeWithData round before the graph truly
 // finishes.
 //
-// UserFillUp nodes are excluded (§4.2.b): they already emit their own
+// UserFillUp nodes are excluded: they already emit their own
 // compose.Interrupt and must not be registered for a second, conflicting
 // interrupt source. Double-registering the same node breaks resume.
 func computeNonTerminalCpnIDs(c *Canvas) []string {
@@ -292,17 +307,5 @@ func computeNonTerminalCpnIDs(c *Canvas) []string {
 // caller-supplied InterruptAfter list without registering a node twice in
 // the same WithInterruptAfterNodes call.
 func dedupeStrings(in []string) []string {
-	if len(in) == 0 {
-		return in
-	}
-	seen := make(map[string]bool, len(in))
-	out := make([]string, 0, len(in))
-	for _, s := range in {
-		if seen[s] {
-			continue
-		}
-		seen[s] = true
-		out = append(out, s)
-	}
-	return out
+	return common.Deduplicate(in)
 }

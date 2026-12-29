@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 //go:build e2e
 
@@ -84,7 +85,7 @@ func TestRealProducerConsumer(t *testing.T) {
 		TaskType: common.TaskTypeIngestionTask,
 	}
 	payload, _ := json.Marshal(taskMessage)
-	if err := natsEngine.PublishTask("tasks.RAGFLOW", payload); err != nil {
+	if err := natsEngine.PublishTask(common.DefaultTierSubject(), payload); err != nil {
 		t.Fatalf("PublishTask: %v", err)
 	}
 	t.Logf("Producer: Published %s", payload)

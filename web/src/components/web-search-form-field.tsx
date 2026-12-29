@@ -18,12 +18,18 @@ import anysearchLogo from '@/assets/anysearch.webp';
 import braveLogo from '@/assets/svg/brave.svg';
 import exaLogo from '@/assets/exa.png';
 import firecrawlLogo from '@/assets/firecrawl.png';
+import keirolabsLogo from '@/assets/keirolabs.png';
 import linkupLogo from '@/assets/linkup.png';
+import octenLogo from '@/assets/svg/octen.svg';
+import olostepLogo from '@/assets/olostep.png';
 import parallelLogo from '@/assets/svg/parallel.svg';
+import perplexityLogo from '@/assets/svg/perplexity.svg';
 import queritLogo from '@/assets/querit.png';
 import search1apiLogo from '@/assets/search1api.png';
 import searchapiLogo from '@/assets/searchapi.png';
 import serplyLogo from '@/assets/serply.png';
+import specstreamLogo from '@/assets/svg/specstream.svg';
+import taplineLogo from '@/assets/svg/tapline.svg';
 import tavilyLogo from '@/assets/svg/tavily.svg';
 import youcomLogo from '@/assets/svg/youcom.svg';
 import { RAGFlowFormItem } from '@/components/ragflow-form';
@@ -63,14 +69,34 @@ const webSearchProviderCatalog = [
     value: WebSearchProvider.Firecrawl,
   },
   {
+    name: 'Keirolabs',
+    logo: keirolabsLogo,
+    value: WebSearchProvider.Keirolabs,
+  },
+  {
     name: 'Linkup',
     logo: linkupLogo,
     value: WebSearchProvider.Linkup,
   },
   {
+    name: 'Octen',
+    logo: octenLogo,
+    value: WebSearchProvider.Octen,
+  },
+  {
+    name: 'Olostep',
+    logo: olostepLogo,
+    value: WebSearchProvider.Olostep,
+  },
+  {
     name: 'Parallel',
     logo: parallelLogo,
     value: WebSearchProvider.Parallel,
+  },
+  {
+    name: 'Perplexity',
+    logo: perplexityLogo,
+    value: WebSearchProvider.Perplexity,
   },
   {
     name: 'Querit',
@@ -91,6 +117,16 @@ const webSearchProviderCatalog = [
     name: 'Serply',
     logo: serplyLogo,
     value: WebSearchProvider.Serply,
+  },
+  {
+    name: 'SpecStream',
+    logo: specstreamLogo,
+    value: WebSearchProvider.SpecStream,
+  },
+  {
+    name: 'Tapline',
+    logo: taplineLogo,
+    value: WebSearchProvider.Tapline,
   },
   {
     name: 'Tavily',
@@ -154,17 +190,41 @@ const providerKeyConfig = {
     placeholder: 'firecrawlApiKeyMessage',
     helpUrl: 'https://www.firecrawl.dev/app/api-keys',
   },
+  [WebSearchProvider.Keirolabs]: {
+    name: 'prompt_config.keirolabs_api_key',
+    tip: 'keirolabsApiKeyTip',
+    placeholder: 'keirolabsApiKeyMessage',
+    helpUrl: 'https://www.keirolabs.cloud',
+  },
   [WebSearchProvider.Linkup]: {
     name: 'prompt_config.linkup_api_key',
     tip: 'linkupApiKeyTip',
     placeholder: 'linkupApiKeyMessage',
     helpUrl: 'https://app.linkup.so',
   },
+  [WebSearchProvider.Octen]: {
+    name: 'prompt_config.octen_api_key',
+    tip: 'octenApiKeyTip',
+    placeholder: 'octenApiKeyMessage',
+    helpUrl: 'https://octen.ai/platform/api-keys',
+  },
+  [WebSearchProvider.Olostep]: {
+    name: 'prompt_config.olostep_api_key',
+    tip: 'olostepApiKeyTip',
+    placeholder: 'olostepApiKeyMessage',
+    helpUrl: 'https://www.olostep.com/dashboard/api-keys',
+  },
   [WebSearchProvider.Parallel]: {
     name: 'prompt_config.parallel_api_key',
     tip: 'parallelApiKeyTip',
     placeholder: 'parallelApiKeyMessage',
     helpUrl: 'https://platform.parallel.ai',
+  },
+  [WebSearchProvider.Perplexity]: {
+    name: 'prompt_config.perplexity_api_key',
+    tip: 'perplexityApiKeyTip',
+    placeholder: 'perplexityApiKeyMessage',
+    helpUrl: 'https://www.perplexity.ai/account/api/keys',
   },
   [WebSearchProvider.Querit]: {
     name: 'prompt_config.querit_api_key',
@@ -189,6 +249,18 @@ const providerKeyConfig = {
     tip: 'serplyApiKeyTip',
     placeholder: 'serplyApiKeyMessage',
     helpUrl: 'https://serply.io',
+  },
+  [WebSearchProvider.SpecStream]: {
+    name: 'prompt_config.specstream_api_key',
+    tip: 'specstreamApiKeyTip',
+    placeholder: 'specstreamApiKeyMessage',
+    helpUrl: 'https://specstream.ai/search-api',
+  },
+  [WebSearchProvider.Tapline]: {
+    name: 'prompt_config.tapline_api_key',
+    tip: 'taplineApiKeyTip',
+    placeholder: 'taplineApiKeyMessage',
+    helpUrl: 'https://tapline.sh',
   },
   [WebSearchProvider.Tavily]: {
     name: 'prompt_config.tavily_api_key',
@@ -232,6 +304,7 @@ export function WebSearchFormField({ prefix = '' }: IProps) {
           <SelectWithSearch
             value={field.value}
             onChange={field.onChange}
+            disabled={field.disabled}
             options={providerOptions}
             placeholder={t('webSearchProviderPlaceholder')}
             allowClear

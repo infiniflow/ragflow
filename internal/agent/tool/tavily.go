@@ -24,7 +24,6 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
@@ -49,18 +48,18 @@ var tavilyNewlinePattern = regexp.MustCompile(`\n+`)
 // api_key may be omitted when the env var TAVILY_API_KEY is set; the tool
 // resolves it from the environment in that case.
 type tavilyParams struct {
-	APIKey                   string   `json:"api_key"`
-	Query                    string   `json:"query"`
-	MaxResults               int      `json:"max_results"`
-	SearchDepth              string   `json:"search_depth"`
-	Topic                    string   `json:"topic"`
-	Days                     int      `json:"days"`
-	IncludeAnswer            bool     `json:"include_answer"`
-	IncludeRawContent        bool     `json:"include_raw_content"`
-	IncludeImages            bool     `json:"include_images"`
-	IncludeImageDescriptions bool     `json:"include_image_descriptions"`
-	IncludeDomains           []string `json:"include_domains"`
-	ExcludeDomains           []string `json:"exclude_domains"`
+	APIKey                   string   `json:"api_key,omitempty" schema:"-"`
+	Query                    string   `json:"query" doc:"Search query" required:"true"`
+	MaxResults               int      `json:"max_results,omitempty" schema:"-"`
+	SearchDepth              string   `json:"search_depth,omitempty" schema:"-"`
+	Topic                    string   `json:"topic,omitempty" doc:"Search topic: \"general\" (default) or \"news\"."`
+	Days                     int      `json:"days,omitempty" schema:"-"`
+	IncludeAnswer            bool     `json:"include_answer,omitempty" schema:"-"`
+	IncludeRawContent        bool     `json:"include_raw_content,omitempty" schema:"-"`
+	IncludeImages            bool     `json:"include_images,omitempty" schema:"-"`
+	IncludeImageDescriptions bool     `json:"include_image_descriptions,omitempty" schema:"-"`
+	IncludeDomains           []string `json:"include_domains,omitempty" doc:"Domains that search results must include."`
+	ExcludeDomains           []string `json:"exclude_domains,omitempty" doc:"Domains that search results must exclude."`
 }
 
 // tavilyRequestBody is the JSON body POSTed to the Tavily /search endpoint.
@@ -93,10 +92,10 @@ type tavilyEnvelope struct {
 }
 
 type tavilyExtractParams struct {
-	APIKey       string `json:"api_key"`
-	URLs         any    `json:"urls"`
-	ExtractDepth string `json:"extract_depth"`
-	Format       string `json:"format"`
+	APIKey       string `json:"api_key,omitempty" schema:"-"`
+	URLs         any    `json:"urls" type:"array" doc:"The URLs to extract content from." required:"true"`
+	ExtractDepth string `json:"extract_depth,omitempty" doc:"Extraction depth: \"basic\" (default) or \"advanced\"."`
+	Format       string `json:"format,omitempty" doc:"Output format: \"markdown\" (default) or \"text\"."`
 }
 
 type tavilyExtractRequestBody struct {
@@ -107,7 +106,8 @@ type tavilyExtractRequestBody struct {
 }
 
 type tavilyExtractResponse struct {
-	Results []map[string]any `json:"results"`
+	Results       []map[string]any  `json:"results"`
+	FailedResults []json.RawMessage `json:"failed_results"`
 }
 
 type tavilyExtractEnvelope struct {
@@ -216,60 +216,12 @@ func defaultTavilyEnvKey() string { return common.GetEnv(common.EnvTavilyAPIKey)
 
 // Info returns the tool's metadata for the chat model.
 func (t *TavilyTool) Info(_ context.Context) (*schema.ToolInfo, error) {
-	return &schema.ToolInfo{
-		Name: tavilyToolName,
-		Desc: tavilyToolDescription,
-		ParamsOneOf: schema.NewParamsOneOfByParams(map[string]*schema.ParameterInfo{
-			"query": {
-				Type:     schema.String,
-				Desc:     "Search query",
-				Required: true,
-			},
-			"topic": {
-				Type:     schema.String,
-				Desc:     `Search topic: "general" (default) or "news".`,
-				Required: false,
-			},
-			"include_domains": {
-				Type:     schema.Array,
-				ElemInfo: &schema.ParameterInfo{Type: schema.String},
-				Desc:     "Domains that search results must include.",
-				Required: false,
-			},
-			"exclude_domains": {
-				Type:     schema.Array,
-				ElemInfo: &schema.ParameterInfo{Type: schema.String},
-				Desc:     "Domains that search results must exclude.",
-				Required: false,
-			},
-		}),
-	}, nil
+	return BuildToolInfo(tavilyToolName, tavilyToolDescription, tavilyParams{})
 }
 
 // Info returns the Tavily Extract tool metadata for the chat model.
 func (t *TavilyExtractTool) Info(_ context.Context) (*schema.ToolInfo, error) {
-	return &schema.ToolInfo{
-		Name: tavilyExtractToolName,
-		Desc: "Extract web page content from one or more specified URLs using Tavily Extract.",
-		ParamsOneOf: schema.NewParamsOneOfByParams(map[string]*schema.ParameterInfo{
-			"urls": {
-				Type:     schema.Array,
-				ElemInfo: &schema.ParameterInfo{Type: schema.String},
-				Desc:     "The URLs to extract content from.",
-				Required: true,
-			},
-			"extract_depth": {
-				Type:     schema.String,
-				Desc:     `Extraction depth: "basic" (default) or "advanced".`,
-				Required: false,
-			},
-			"format": {
-				Type:     schema.String,
-				Desc:     `Output format: "markdown" (default) or "text".`,
-				Required: false,
-			},
-		}),
-	}, nil
+	return BuildToolInfo(tavilyExtractToolName, "Extract web page content from one or more specified URLs using Tavily Extract.", tavilyExtractParams{})
 }
 
 // tavilyEndpoint is the Tavily /search URL. Exposed as a package var so
@@ -439,7 +391,7 @@ func buildTavilyReferences(envelope map[string]any) ([]map[string]any, []map[str
 		}
 		content = tavilyDataImagePattern.ReplaceAllString(content, "")
 		content = rewriteTavilyImageURLs(content, tavilyText(item["url"]))
-		content = truncateTavilyRunes(content, 10000)
+		content = common.TruncateRunes(content, 10000)
 		if content == "" {
 			continue
 		}
@@ -522,13 +474,6 @@ func tavilyPromptField(value any) string {
 	return tavilyNewlinePattern.ReplaceAllString(tavilyText(value), " ")
 }
 
-func truncateTavilyRunes(value string, limit int) string {
-	if utf8.RuneCountInString(value) <= limit {
-		return value
-	}
-	return string([]rune(value)[:limit])
-}
-
 // InvokableRun performs the Tavily Extract request. The api_key may come from
 // the argument or the TAVILY_API_KEY env var.
 //
@@ -583,7 +528,12 @@ func (t *TavilyExtractTool) InvokableRun(ctx context.Context, argsJSON string, _
 	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
 		return tavilyExtractErrJSON(fmt.Errorf("tavily_extract: decode response: %w", err)), nil
 	}
-	return tavilyExtractJSON(tavilyExtractEnvelope{Results: raw.Results}), nil
+	// Tavily can return HTTP 200 even when every URL failed extraction.
+	result := tavilyExtractEnvelope{Results: raw.Results}
+	if len(raw.Results) == 0 && len(raw.FailedResults) > 0 {
+		result.Error = "tavily_extract: extraction failed for all URLs"
+	}
+	return tavilyExtractJSON(result), nil
 }
 
 func mergeTavilyExtractParams(defaults, params tavilyExtractParams) tavilyExtractParams {

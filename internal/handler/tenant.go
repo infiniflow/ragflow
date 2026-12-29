@@ -18,24 +18,22 @@ package handler
 
 import (
 	"crypto/tls"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/mail"
 	"net/smtp"
-	"ragflow/internal/server"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 
 	"ragflow/internal/common"
-	"ragflow/internal/permission"
-	"ragflow/internal/service"
-	dataset "ragflow/internal/service/dataset"
-
-	"go.uber.org/zap"
 	"ragflow/internal/dao"
+	"ragflow/internal/entity"
+	"ragflow/internal/permission"
+	"ragflow/internal/server"
+	"ragflow/internal/service"
+	"ragflow/internal/service/dataset"
 )
 
 // TenantHandler tenant handler
@@ -71,21 +69,22 @@ type SetModelRequest struct {
 }
 
 func (h *TenantHandler) setDefaultModels(c *gin.Context, wrapModels bool) {
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		common.RespondError(c, errorCode, errorMessage)
-		return
-	}
-
-	// Parse request body (same as Python get_request_json())
+	common.StartOperationLog(c, "update_default_models")
+	defer common.FinishOperationLog(c)
+	// Parse request body
 	var req SetModelRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Invalid request body: "+err.Error())
 		return
 	}
 
+	common.SetOperationResource(c, "model_id", req.ModelID)
+	common.SetOperationResource(c, "model_provider", req.ModelProvider)
+	common.SetOperationResource(c, "model_instance", req.ModelInstance)
+	common.SetOperationResource(c, "model_name", req.ModelName)
+	common.SetOperationResource(c, "model_type", req.ModelType)
 	ctx := c.Request.Context()
-	code, err := h.userTenantService.SetModelSettings(ctx, user.ID, &service.SetModelSettingsRequest{
+	code, err := h.userTenantService.SetModelSettings(ctx, &service.SetModelSettingsRequest{
 		DefaultModel: &service.DefaultModelSelection{
 			ModelProvider: req.ModelProvider,
 			ModelInstance: req.ModelInstance,
@@ -107,29 +106,22 @@ func (h *TenantHandler) setDefaultModels(c *gin.Context, wrapModels bool) {
 	common.RespondSuccess(c, nil, "success")
 }
 
-// GetDefaultModels returns the user's model selections for the current tenant. The
-// response wraps the model list under `data.models` to mirror the
-// Python `list_tenant_default_models` contract (api/apps/restful_apis/
-// models_api.py:84). The frontend hook `useFetchDefaultModels`
+// GetDefaultModels returns the user's effective model defaults for the current tenant,
+// including role defaults when the user has not selected a model. The response wraps the model list under `data.models`.
+// The frontend hook `useFetchDefaultModels`
 // (web/src/hooks/use-llm-request.tsx:423) reads `data.data.models`.
 func (h *TenantHandler) GetDefaultModels(c *gin.Context) {
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		common.RespondError(c, errorCode, errorMessage)
-		return
-	}
 	ctx := c.Request.Context()
 
-	defaultModels, err := h.userTenantService.ListDefaultModels(ctx, user.ID)
+	defaultModels, err := h.userTenantService.ListDefaultModels(ctx)
 	if err != nil {
 		common.RespondError(c, common.CodeExceptionError, err.Error())
 		return
 	}
 
 	// Empty selection is a normal state for a freshly created tenant, not a
-	// data error. Match Python's `list_tenant_default_models` (which returns
-	// get_result(data=[])) and the frontend's expectation that `data.data.models`
-	// is always an array.
+	// data error. Return an empty list (get_result(data=[])) so the frontend's
+	// expectation that `data.data.models` is always an array holds.
 	if defaultModels == nil {
 		defaultModels = []service.ModelItem{}
 	}
@@ -144,14 +136,9 @@ func (h *TenantHandler) GetDefaultModels(c *gin.Context) {
 // @Success 200 {object} map[string]interface{}
 // @Router /v1/user/tenant_info [get]
 func (h *TenantHandler) TenantInfo(c *gin.Context) {
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		common.RespondError(c, errorCode, errorMessage)
-		return
-	}
 	ctx := c.Request.Context()
 
-	tenantInfo, err := h.userTenantService.GetCurrentTenantInfo(ctx, user.ID)
+	tenantInfo, err := h.userTenantService.GetCurrentTenantInfo(ctx)
 	if err != nil {
 		common.RespondError(c, common.CodeExceptionError, err.Error())
 		return
@@ -173,14 +160,9 @@ func (h *TenantHandler) TenantInfo(c *gin.Context) {
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/tenants [get]
 func (h *TenantHandler) TenantList(c *gin.Context) {
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		common.RespondError(c, errorCode, errorMessage)
-		return
-	}
 	ctx := c.Request.Context()
 
-	tenantList, err := h.tenantService.GetTenantList(ctx, user.ID)
+	tenantList, err := h.tenantService.GetTenantList(ctx)
 	if err != nil {
 		common.RespondError(c, common.CodeExceptionError, err.Error())
 		return
@@ -335,12 +317,6 @@ func (h *TenantHandler) DeleteChunkStore(c *gin.Context) {
 // @Param tenant_id path string true "Tenant ID"
 // @Router /api/v1/tenants/{tenant_id}/users [get]
 func (h *TenantHandler) ListTenantMembers(c *gin.Context) {
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		common.RespondError(c, errorCode, errorMessage)
-		return
-	}
-
 	tenantID := c.Param("tenant_id")
 	if tenantID == "" {
 		common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, "tenant_id is required")
@@ -352,7 +328,7 @@ func (h *TenantHandler) ListTenantMembers(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
-	members, code, err := h.tenantService.ListMembers(ctx, user.ID, tenantID)
+	members, code, err := h.tenantService.ListMembers(ctx, tenantID)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
 		return
@@ -376,20 +352,26 @@ func tenantSMTPConfig() (common.SMTPConfig, bool) {
 	return smtpCfg, true
 }
 
-func sendTenantInviteEmail(smtpCfg common.SMTPConfig, toEmail, recipientEmail, tenantID, inviter string) error {
+func sendTenantInviteEmail(smtpCfg common.SMTPConfig, toEmail, recipientEmail, tenantID, inviter string, joined bool) error {
 	from := mail.Address{
 		Name:    smtpCfg.MailFromName,
 		Address: smtpCfg.MailFromAddress,
 	}
 	to := mail.Address{Address: toEmail}
 	subject := "RAGFlow Invitation"
-	body := fmt.Sprintf(
-		"Hi %s,\n%s has invited you to join their team (ID: %s).\nClick the link below to complete your registration:\n%s\nIf you did not request this, please ignore this email.\n",
-		recipientEmail,
-		inviter,
-		tenantID,
-		smtpCfg.MailFrontendURL,
-	)
+	var body string
+	if joined {
+		subject = "You have been added to a RAGFlow team"
+		body = fmt.Sprintf(
+			"Hi %s,\n%s added you to their team (ID: %s).\nSign in to RAGFlow to access the team:\n%s\nIf you did not expect this, please contact the team owner.\n",
+			recipientEmail, inviter, tenantID, smtpCfg.MailFrontendURL,
+		)
+	} else {
+		body = fmt.Sprintf(
+			"Hi %s,\n%s has invited you to join their team (ID: %s).\nClick the link below to complete your registration:\n%s\nIf you did not request this, please ignore this email.\n",
+			recipientEmail, inviter, tenantID, smtpCfg.MailFrontendURL,
+		)
+	}
 	message := strings.Join([]string{
 		fmt.Sprintf("From: %s", from.String()),
 		fmt.Sprintf("To: %s", to.String()),
@@ -496,73 +478,52 @@ func sendMailWithTLS(addr, host string, auth smtp.Auth, from string, to []string
 // @Param request body service.AddMemberRequest true "Invite request"
 // @Router /api/v1/tenants/{tenant_id}/users [post]
 func (h *TenantHandler) AddTenantMember(c *gin.Context) {
-	startAt := time.Now()
-	operationLog := &common.OperationLog{
-		EventTime:  startAt,
-		Operation:  "set_tenant_info",
-		APIPath:    c.FullPath(),
-		HTTPMethod: c.Request.Method,
-		IPAddress:  c.ClientIP(),
-	}
-	defer func() {
-		operationLog.DurationMS = time.Since(startAt).Milliseconds()
-		common.Audit(operationLog)
-	}()
+	common.StartOperationLog(c, "invite_tenant_member")
+	defer common.FinishOperationLog(c)
 
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
 		common.RespondError(c, errorCode, errorMessage)
-		operationLog.Code = int(errorCode)
-		operationLog.Error = errors.New(errorMessage)
 		return
 	}
-	operationLog.UserID = user.ID
 
 	tenantID := c.Param("tenant_id")
+	common.SetOperationResource(c, "target_tenant_id", tenantID)
 	if tenantID == "" {
 		common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, "tenant_id is required")
-		operationLog.Code = int(common.CodeBadRequest)
-		operationLog.Error = errors.New("tenant_id is required")
 		return
 	}
 	if !matchesActiveTenant(c, tenantID) {
 		common.RespondError(c, common.CodeForbidden, "Tenant does not match the active token context")
-		operationLog.Code = int(common.CodeForbidden)
-		operationLog.Error = errors.New("tenant does not match the active token context")
 		return
 	}
 
 	var req service.AddMemberRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, "invalid request body: "+err.Error())
-		operationLog.Code = int(common.CodeBadRequest)
-		operationLog.Error = errors.New("invalid request body: " + err.Error())
 		return
 	}
 
 	ctx := c.Request.Context()
-	resp, code, err := h.tenantService.AddMember(ctx, user.ID, tenantID, &req)
+	resp, code, err := h.tenantService.AddMember(ctx, tenantID, &req)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
-		operationLog.Code = int(code)
-		operationLog.Error = err
 		return
 	}
 
+	common.SetOperationResource(c, "target_user_id", resp.ID)
 	inviter := user.Nickname
 	if inviter == "" {
 		inviter = user.Email
 	}
-	// The member is already invited at this point; a missing or broken SMTP
-	// setup must not turn the whole invitation into a failure.
+	// A missing or broken SMTP setup must not roll back the member change.
 	if smtpCfg, ok := tenantSMTPConfig(); ok {
-		if err = sendTenantInviteEmail(smtpCfg, req.Email, req.Email, tenantID, inviter); err != nil {
+		joined := resp.Status == entity.TenantMembershipStatusJoined
+		if err = sendTenantInviteEmail(smtpCfg, req.Email, req.Email, tenantID, inviter, joined); err != nil {
 			common.Warn("failed to send tenant invite email",
 				zap.String("tenant_id", tenantID),
 				zap.String("email", req.Email),
 				zap.Error(err))
-			operationLog.Code = int(common.CodeServerError)
-			operationLog.Error = err
 		}
 	}
 
@@ -576,32 +537,19 @@ func (h *TenantHandler) AddTenantMember(c *gin.Context) {
 // @Param request body object true "Remove member request" SchemaExample({"user_id":"string"})
 // @Router /api/v1/tenants/{tenant_id}/users [delete]
 func (h *TenantHandler) RemoveTenantMember(c *gin.Context) {
-	startAt := time.Now()
-	operationLog := &common.OperationLog{
-		EventTime:  startAt,
-		Operation:  "set_tenant_info",
-		APIPath:    c.FullPath(),
-		HTTPMethod: c.Request.Method,
-		IPAddress:  c.ClientIP(),
-	}
-	defer func() {
-		operationLog.DurationMS = time.Since(startAt).Milliseconds()
-		common.Audit(operationLog)
-	}()
+	common.StartOperationLog(c, "remove_tenant_member")
+	defer common.FinishOperationLog(c)
+
 	user, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
 		common.RespondError(c, errorCode, errorMessage)
-		operationLog.Code = int(errorCode)
-		operationLog.Error = errors.New(errorMessage)
 		return
 	}
-	operationLog.UserID = user.ID
 
 	tenantID := c.Param("tenant_id")
+	common.SetOperationResource(c, "target_tenant_id", tenantID)
 	if tenantID == "" {
 		common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, "tenant_id is required")
-		operationLog.Code = int(common.CodeBadRequest)
-		operationLog.Error = errors.New("tenant_id is required")
 		return
 	}
 	var body struct {
@@ -609,23 +557,18 @@ func (h *TenantHandler) RemoveTenantMember(c *gin.Context) {
 	}
 	if err := c.ShouldBindJSON(&body); err != nil || body.UserID == "" {
 		common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, "user_id is required")
-		operationLog.Code = int(common.CodeBadRequest)
-		operationLog.Error = errors.New("user_id is required")
 		return
 	}
+	common.SetOperationResource(c, "target_user_id", body.UserID)
 	if body.UserID != user.ID && !matchesActiveTenant(c, tenantID) {
 		common.RespondError(c, common.CodeForbidden, "Tenant does not match the active token context")
-		operationLog.Code = int(common.CodeForbidden)
-		operationLog.Error = errors.New("tenant does not match the active token context")
 		return
 	}
 
 	ctx := c.Request.Context()
-	code, err := h.tenantService.RemoveMember(ctx, user.ID, tenantID, body.UserID)
+	code, err := h.tenantService.RemoveMember(ctx, tenantID, body.UserID)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
-		operationLog.Code = int(code)
-		operationLog.Error = err
 		return
 	}
 	common.RespondSuccess(c, nil, "success")
@@ -638,41 +581,25 @@ func (h *TenantHandler) RemoveTenantMember(c *gin.Context) {
 // @Param tenant_id path string true "Tenant ID"
 // @Router /api/v1/tenants/{tenant_id} [patch]
 func (h *TenantHandler) AcceptTenantInvite(c *gin.Context) {
-	startAt := time.Now()
-	operationLog := &common.OperationLog{
-		EventTime:  startAt,
-		Operation:  "set_tenant_info",
-		APIPath:    c.FullPath(),
-		HTTPMethod: c.Request.Method,
-		IPAddress:  c.ClientIP(),
-	}
-	defer func() {
-		operationLog.DurationMS = time.Since(startAt).Milliseconds()
-		common.Audit(operationLog)
-	}()
+	common.StartOperationLog(c, "accept_tenant_invitation")
+	defer common.FinishOperationLog(c)
 
-	user, errorCode, errorMessage := GetUser(c)
+	_, errorCode, errorMessage := GetUser(c)
 	if errorCode != common.CodeSuccess {
 		common.RespondError(c, errorCode, errorMessage)
-		operationLog.Code = int(errorCode)
-		operationLog.Error = errors.New(errorMessage)
 		return
 	}
-	operationLog.UserID = user.ID
 
 	tenantID := c.Param("tenant_id")
+	common.SetOperationResource(c, "target_tenant_id", tenantID)
 	if tenantID == "" {
 		common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, "tenant_id is required")
-		operationLog.Code = int(common.CodeArgumentError)
-		operationLog.Error = errors.New("tenant_id is required")
 		return
 	}
 	ctx := c.Request.Context()
-	code, err := h.tenantService.AcceptInvite(ctx, user.ID, tenantID)
+	code, err := h.tenantService.AcceptInvite(ctx, tenantID)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
-		operationLog.Code = int(code)
-		operationLog.Error = err
 		return
 	}
 	common.RespondSuccess(c, nil, "success")

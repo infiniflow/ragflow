@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package utility
 
 import (
@@ -303,6 +319,12 @@ func (p *WorkerPool[T, R]) StopWait() {
 func (p *WorkerPool[T, R]) Stats() WorkerPoolStats {
 	submitted := atomic.LoadUint64(&p.submittedTotal)
 	completed := atomic.LoadUint64(&p.completedTotal)
+	// A task can complete before its submission is counted, and the two loads
+	// above are not a consistent snapshot. Clamp the difference to avoid underflow.
+	var pending uint64
+	if submitted >= completed {
+		pending = submitted - completed
+	}
 
 	return WorkerPoolStats{
 		DesiredWorkers: int(atomic.LoadInt64(&p.desiredWorkers)),
@@ -312,6 +334,6 @@ func (p *WorkerPool[T, R]) Stats() WorkerPoolStats {
 		SubmittedTotal: submitted,
 		CompletedTotal: completed,
 		FailedTotal:    atomic.LoadUint64(&p.failedTotal),
-		PendingTotal:   submitted - completed,
+		PendingTotal:   pending,
 	}
 }

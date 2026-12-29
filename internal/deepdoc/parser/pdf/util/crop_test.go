@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package util
 
 import (
@@ -149,6 +165,41 @@ func TestCropMediaSectionPositionsHasNoContextBands(t *testing.T) {
 		r, g, b, _ := img.At(0, y).RGBA()
 		if uint8(r>>8) < 200 || uint8(g>>8) != 0 || uint8(b>>8) != 0 {
 			t.Errorf("row %d = (%d,%d,%d), want undimmed red; edge overlay leaked into media crop", y, uint8(r>>8), uint8(g>>8), uint8(b>>8))
+		}
+	}
+}
+
+func TestCropMediaSectionPositionsOrdersAppendedCaptions(t *testing.T) {
+	red, blue := color.RGBA{255, 0, 0, 255}, color.RGBA{0, 0, 255, 255}
+	green, yellow := color.RGBA{0, 255, 0, 255}, color.RGBA{255, 255, 0, 255}
+	first, second := image.NewRGBA(image.Rect(0, 0, 100, 100)), image.NewRGBA(image.Rect(0, 0, 100, 100))
+	for y := 0; y < 100; y++ {
+		for x := 0; x < 100; x++ {
+			first.SetRGBA(x, y, red)
+			if y < 30 {
+				first.SetRGBA(x, y, blue)
+			}
+			second.SetRGBA(x, y, green)
+			if y >= 30 {
+				second.SetRGBA(x, y, yellow)
+			}
+		}
+	}
+	positions := []pdf.Position{
+		{PageNumbers: []int{0}, Left: 0, Right: 100, Top: 40, Bottom: 50},
+		{PageNumbers: []int{1}, Left: 0, Right: 100, Top: 10, Bottom: 20},
+		{PageNumbers: []int{0}, Left: 0, Right: 100, Top: 20, Bottom: 30},
+		{PageNumbers: []int{1}, Left: 0, Right: 100, Top: 30, Bottom: 40},
+	}
+	encoded := CropMediaSectionPositions(positions, map[int]image.Image{0: first, 1: second}, 1)
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img := decodePNG(t, raw)
+	for i, want := range []color.RGBA{blue, red, green, yellow} {
+		if got := color.RGBAModel.Convert(img.At(0, i*16)).(color.RGBA); got != want {
+			t.Errorf("preview segment %d = %v, want %v", i, got, want)
 		}
 	}
 }
@@ -316,6 +367,18 @@ func TestCropSectionPositionsRasterLimitedRejectsOversizedStitchBeforeCopy(t *te
 	}
 	if page.reads != 0 {
 		t.Fatalf("source pixel reads = %d, want 0 before rejecting the oversized stitch", page.reads)
+	}
+}
+
+func TestCropMediaSectionPositionsLimitedRejectsOversizedStitchBeforeCopy(t *testing.T) {
+	page := &accessCountingImage{bounds: image.Rect(0, 0, 400, 400)}
+	positions := []pdf.Position{{PageNumbers: []int{0}, Left: 0, Right: 200, Top: 0, Bottom: 100}}
+	got := cropMediaSectionPositionsLimited(positions, map[int]image.Image{0: page}, 1, 5_000)
+	if got != nil {
+		t.Fatalf("limited media crop = %v, want nil when stitched pixels exceed limit", got)
+	}
+	if page.reads != 0 {
+		t.Fatalf("source pixel reads = %d, want 0 before rejecting oversized media stitch", page.reads)
 	}
 }
 

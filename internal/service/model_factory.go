@@ -27,10 +27,11 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/dao/transaction"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
-	"ragflow/internal/modelcontext"
 	"ragflow/internal/permission"
+	"ragflow/internal/utility/modelcontext"
 )
 
 // modelTarget is the private result of resolving a model reference. Callers
@@ -42,6 +43,7 @@ type modelTarget struct {
 	ProviderName  string
 	InstanceID    string
 	InstanceName  string
+	GroupID       string
 	Driver        modelModule.ModelDriver
 	APIConfig     *modelModule.APIConfig
 	ModelInfo     *modelModule.Model
@@ -50,8 +52,8 @@ type modelTarget struct {
 	SupportsTools bool
 }
 
-// ErrNoDefaultModel reports that a membership has no configured model for the
-// requested capability.
+// ErrNoDefaultModel reports that no user, Tenant role, or system role model is
+// configured for the requested capability.
 var ErrNoDefaultModel = errors.New("no default model configured")
 
 // ModelReference returns the internal ID when available, falling back to the
@@ -77,6 +79,22 @@ func ModelReference(info *modelModule.ModelInfo) string {
 	return name
 }
 
+// ModelWriteRef returns the value persisted in the authoritative *_id column
+// and, during the dual-write window, the tenant_*_id column. It prefers the
+// resolved tenant_model row id (or gp- group reference) and keeps the caller's
+// raw reference for builtin/catalog models that have no saved row.
+func ModelWriteRef(raw, resolved string) string {
+	// A group reference must round-trip: resolving it would pin the row to one
+	// member and lose failover.
+	if _, group := common.ParseGroupModelRef(raw); group {
+		return raw
+	}
+	if id := strings.TrimSpace(resolved); id != "" {
+		return id
+	}
+	return raw
+}
+
 // ModelFactory resolves model references, checks access, and constructs typed
 // model instances. Provider and instance details stay inside this boundary.
 type ModelFactory struct {
@@ -96,123 +114,227 @@ func NewModelFactory() *ModelFactory {
 	}
 }
 
-// NewChatModel resolves and constructs a chat model for the given access scope.
-func (f *ModelFactory) NewChatModel(ctx context.Context, access Identity, modelRef string) (*modelModule.ChatModel, error) {
-	target, err := f.resolveConfig(ctx, access, entity.ModelTypeChat, modelRef)
+// usageTemplateAttacher, when set, pre-fills the construction-time usage
+// identity (tenant, user, provider, instance, model, group) on the model
+// info, which the typed models reuse whenever a call site passes nil usage so
+// every call produces an attributable usage row without each call site
+// building one. Enterprise editions install the attacher at startup; the
+// community build leaves it unset.
+var usageTemplateAttacher func(ctx context.Context, apiConfig *modelModule.APIConfig, info *modelModule.ModelInfo)
+
+// attachUsageTemplate applies the installed attacher, if any.
+func attachUsageTemplate(ctx context.Context, apiConfig *modelModule.APIConfig, info *modelModule.ModelInfo) {
+	if usageTemplateAttacher == nil {
+		return
+	}
+	usageTemplateAttacher(ctx, apiConfig, info)
+}
+
+// NewChatModel resolves a chat model in the Tenant scope carried by ctx.
+func (f *ModelFactory) NewChatModel(ctx context.Context, modelRef string) (*modelModule.ChatModel, error) {
+	target, err := f.resolveConfig(ctx, entity.ModelTypeChat, modelRef)
 	if err != nil {
 		return nil, err
 	}
-	return modelModule.NewChatModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target)), nil
+	info := modelInfoFromTarget(target)
+	attachUsageTemplate(ctx, target.APIConfig, info)
+	return modelModule.NewChatModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, info, target.ModelID), nil
 }
 
 // NewDefaultChatModel constructs the tenant's configured default chat model.
-func (f *ModelFactory) NewDefaultChatModel(ctx context.Context, access Identity) (*modelModule.ChatModel, error) {
-	target, err := f.resolveDefaultConfig(ctx, access, entity.ModelTypeChat)
+func (f *ModelFactory) NewDefaultChatModel(ctx context.Context) (*modelModule.ChatModel, error) {
+	target, err := f.resolveDefaultConfig(ctx, entity.ModelTypeChat)
 	if err != nil {
 		return nil, err
 	}
-	return modelModule.NewChatModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target)), nil
+	info := modelInfoFromTarget(target)
+	attachUsageTemplate(ctx, target.APIConfig, info)
+	return modelModule.NewChatModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, info, target.ModelID), nil
 }
 
 // NewEmbeddingModel resolves and constructs an embedding model.
-func (f *ModelFactory) NewEmbeddingModel(ctx context.Context, access Identity, modelRef string) (*modelModule.EmbeddingModel, error) {
-	target, err := f.resolveConfig(ctx, access, entity.ModelTypeEmbedding, modelRef)
+func (f *ModelFactory) NewEmbeddingModel(ctx context.Context, modelRef string) (*modelModule.EmbeddingModel, error) {
+	target, err := f.resolveConfig(ctx, entity.ModelTypeEmbedding, modelRef)
 	if err != nil {
 		return nil, err
 	}
-	return modelModule.NewEmbeddingModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, inputTokenLimit(target), modelInfoFromTarget(target)), nil
+	return embeddingModelFromTarget(ctx, target), nil
 }
 
 // NewDefaultEmbeddingModel constructs the tenant's configured default embedding model.
-func (f *ModelFactory) NewDefaultEmbeddingModel(ctx context.Context, access Identity) (*modelModule.EmbeddingModel, error) {
-	target, err := f.resolveDefaultConfig(ctx, access, entity.ModelTypeEmbedding)
+func (f *ModelFactory) NewDefaultEmbeddingModel(ctx context.Context) (*modelModule.EmbeddingModel, error) {
+	target, err := f.resolveDefaultConfig(ctx, entity.ModelTypeEmbedding)
 	if err != nil {
 		return nil, err
 	}
-	return modelModule.NewEmbeddingModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, inputTokenLimit(target), modelInfoFromTarget(target)), nil
+	return embeddingModelFromTarget(ctx, target), nil
+}
+
+// NewDatasetEmbeddingModel resolves the embedding configured on a dataset that
+// the caller has already authorized. Model access is checked independently.
+func (f *ModelFactory) NewDatasetEmbeddingModel(ctx context.Context, dataset *entity.Knowledgebase) (*modelModule.EmbeddingModel, error) {
+	userID := strings.TrimSpace(permission.UserIDFromContext(ctx))
+	if userID == "" {
+		return nil, permission.ErrUnauthenticated
+	}
+	if f == nil || f.modelDAO == nil || f.modelProviderDAO == nil || f.modelInstanceDAO == nil || dao.DB == nil || dataset == nil {
+		return nil, errModelConfigUnavailable
+	}
+
+	id, ref := transaction.EmbeddingModelRef(dataset)
+	// Names, default settings and model groups are tenant-qualified. Use
+	// the dataset tenant to look up those references, never as proof of access.
+	lookupCtx := permission.WithIdentity(ctx, userID, dataset.TenantID)
+	if id == "" {
+		if ref == "" {
+			return f.NewDefaultEmbeddingModel(lookupCtx)
+		}
+		return f.NewEmbeddingModel(lookupCtx, ref)
+	}
+	if _, group := common.ParseGroupModelRef(id); group {
+		return f.NewEmbeddingModel(lookupCtx, id)
+	}
+	// A builtin/catalog embedding reference has no tenant_model row. Keep
+	// resolving it by value: EmbeddingModelRef keeps any '@'-free reference in
+	// id, so without this check a bare TEI model name is looked up as a row id
+	// and fails before resolveModel can apply its builtin fallback. The
+	// authoritative EmbdID is the only source; legacy tenant_embd_id is not
+	// consulted.
+	if _, builtin := builtinEmbeddingName(ref); builtin {
+		return f.NewEmbeddingModel(lookupCtx, ref)
+	}
+
+	// A saved ID identifies the provider independently of the dataset. Do
+	// not fall back to the legacy name if that saved configuration is gone.
+	model, err := f.modelDAO.GetByID(ctx, dao.DB, id)
+	if err != nil {
+		return nil, fmt.Errorf("%w: embedding model lookup failed: %w", errModelConfigUnavailable, err)
+	}
+	provider, err := f.modelProviderDAO.GetByID(ctx, dao.DB, model.ProviderID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: embedding provider lookup failed: %w", errModelConfigUnavailable, err)
+	}
+
+	// An ownerless provider has no tenant of its own. Keep the dataset's
+	// tenant so the access checks use the caller's membership and role.
+	modelCtx := lookupCtx
+	if provider.TenantID != "" {
+		modelCtx = permission.WithIdentity(ctx, userID, provider.TenantID)
+	}
+	if err := f.authorize(modelCtx); err != nil {
+		return nil, err
+	}
+	identity, err := f.resolveModelRecords(modelCtx, entity.ModelTypeEmbedding, id, &modelIdentity{modelEntity: model, providerEntity: provider})
+	if err != nil {
+		return nil, err
+	}
+	target, err := f.resolveTenantModel(modelCtx, entity.ModelTypeEmbedding, identity)
+	if err != nil {
+		return nil, err
+	}
+	return embeddingModelFromTarget(modelCtx, target), nil
+}
+
+func embeddingModelFromTarget(ctx context.Context, target *modelTarget) *modelModule.EmbeddingModel {
+	info := modelInfoFromTarget(target)
+	attachUsageTemplate(ctx, target.APIConfig, info)
+	return modelModule.NewEmbeddingModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, inputTokenLimit(target), info, target.ModelID)
 }
 
 // NewRerankModel resolves and constructs a rerank model.
-func (f *ModelFactory) NewRerankModel(ctx context.Context, access Identity, modelRef string) (*modelModule.RerankModel, error) {
-	target, err := f.resolveConfig(ctx, access, entity.ModelTypeRerank, modelRef)
+func (f *ModelFactory) NewRerankModel(ctx context.Context, modelRef string) (*modelModule.RerankModel, error) {
+	target, err := f.resolveConfig(ctx, entity.ModelTypeRerank, modelRef)
 	if err != nil {
 		return nil, err
 	}
-	return modelModule.NewRerankModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, inputTokenLimit(target), modelInfoFromTarget(target)), nil
+	info := modelInfoFromTarget(target)
+	attachUsageTemplate(ctx, target.APIConfig, info)
+	return modelModule.NewRerankModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, inputTokenLimit(target), info, target.ModelID), nil
 }
 
 // NewDefaultRerankModel constructs the tenant's configured default rerank model.
-func (f *ModelFactory) NewDefaultRerankModel(ctx context.Context, access Identity) (*modelModule.RerankModel, error) {
-	target, err := f.resolveDefaultConfig(ctx, access, entity.ModelTypeRerank)
+func (f *ModelFactory) NewDefaultRerankModel(ctx context.Context) (*modelModule.RerankModel, error) {
+	target, err := f.resolveDefaultConfig(ctx, entity.ModelTypeRerank)
 	if err != nil {
 		return nil, err
 	}
-	return modelModule.NewRerankModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, inputTokenLimit(target), modelInfoFromTarget(target)), nil
+	info := modelInfoFromTarget(target)
+	attachUsageTemplate(ctx, target.APIConfig, info)
+	return modelModule.NewRerankModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, inputTokenLimit(target), info, target.ModelID), nil
 }
 
 // NewOCRModel resolves and constructs an OCR model.
-func (f *ModelFactory) NewOCRModel(ctx context.Context, access Identity, modelRef string) (*modelModule.OCRModel, error) {
-	target, err := f.resolveConfig(ctx, access, entity.ModelTypeOCR, modelRef)
+func (f *ModelFactory) NewOCRModel(ctx context.Context, modelRef string) (*modelModule.OCRModel, error) {
+	target, err := f.resolveConfig(ctx, entity.ModelTypeOCR, modelRef)
 	if err != nil {
 		return nil, err
 	}
-	return modelModule.NewOCRModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target)), nil
+	return modelModule.NewOCRModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target), target.ModelID), nil
 }
 
 // NewASRModel resolves and constructs a speech-to-text model.
-func (f *ModelFactory) NewASRModel(ctx context.Context, access Identity, modelRef string) (*modelModule.ASRModel, error) {
-	target, err := f.resolveConfig(ctx, access, entity.ModelTypeSpeech2Text, modelRef)
+func (f *ModelFactory) NewASRModel(ctx context.Context, modelRef string) (*modelModule.ASRModel, error) {
+	target, err := f.resolveConfig(ctx, entity.ModelTypeSpeech2Text, modelRef)
 	if err != nil {
 		return nil, err
 	}
-	return modelModule.NewASRModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target)), nil
+	return modelModule.NewASRModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target), target.ModelID), nil
 }
 
 // NewDefaultASRModel constructs the tenant's configured default speech-to-text model.
-func (f *ModelFactory) NewDefaultASRModel(ctx context.Context, access Identity) (*modelModule.ASRModel, error) {
-	target, err := f.resolveDefaultConfig(ctx, access, entity.ModelTypeSpeech2Text)
+func (f *ModelFactory) NewDefaultASRModel(ctx context.Context) (*modelModule.ASRModel, error) {
+	target, err := f.resolveDefaultConfig(ctx, entity.ModelTypeSpeech2Text)
 	if err != nil {
 		return nil, err
 	}
-	return modelModule.NewASRModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target)), nil
+	return modelModule.NewASRModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target), target.ModelID), nil
 }
 
 // NewTTSModel resolves and constructs a text-to-speech model.
-func (f *ModelFactory) NewTTSModel(ctx context.Context, access Identity, modelRef string) (*modelModule.TTSModel, error) {
-	target, err := f.resolveConfig(ctx, access, entity.ModelTypeTTS, modelRef)
+func (f *ModelFactory) NewTTSModel(ctx context.Context, modelRef string) (*modelModule.TTSModel, error) {
+	target, err := f.resolveConfig(ctx, entity.ModelTypeTTS, modelRef)
 	if err != nil {
 		return nil, err
 	}
-	return modelModule.NewTTSModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target)), nil
+	return modelModule.NewTTSModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target), target.ModelID), nil
 }
 
 // NewDefaultTTSModel constructs the tenant's configured default text-to-speech model.
-func (f *ModelFactory) NewDefaultTTSModel(ctx context.Context, access Identity) (*modelModule.TTSModel, error) {
-	target, err := f.resolveDefaultConfig(ctx, access, entity.ModelTypeTTS)
+func (f *ModelFactory) NewDefaultTTSModel(ctx context.Context) (*modelModule.TTSModel, error) {
+	target, err := f.resolveDefaultConfig(ctx, entity.ModelTypeTTS)
 	if err != nil {
 		return nil, err
 	}
-	return modelModule.NewTTSModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target)), nil
+	return modelModule.NewTTSModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target), target.ModelID), nil
+}
+
+// IsBuiltinOCRModelRef reports whether ref names a startup-configured or
+// in-process DeepDoc OCR backend. These references have no persisted model row,
+// so callers that validate model references must resolve them by value.
+func IsBuiltinOCRModelRef(modelType entity.ModelType, ref string) bool {
+	if modelType != entity.ModelTypeOCR {
+		return false
+	}
+	modelName, instanceName, providerName := splitRightAnchoredModelName(ref)
+	return (modelName == "deepdoc" && instanceName == "default" && providerName == "infiniflow") ||
+		strings.TrimSpace(ref) == "deepdoc"
 }
 
 // ResolveInfo returns model metadata without exposing API credentials or a driver.
-func (f *ModelFactory) ResolveInfo(ctx context.Context, access Identity, modelType entity.ModelType, modelRef string) (*modelModule.ModelInfo, error) {
-	access = identityFromContext(ctx, access)
-	if modelType == entity.ModelTypeOCR {
+func (f *ModelFactory) ResolveInfo(ctx context.Context, modelType entity.ModelType, modelRef string) (*modelModule.ModelInfo, error) {
+	if IsBuiltinOCRModelRef(modelType, modelRef) {
 		modelName, instanceName, providerName := splitRightAnchoredModelName(modelRef)
-		if modelName == "deepdoc" && instanceName == "default" && providerName == "infiniflow" {
-			if err := f.authorize(ctx, access); err != nil {
-				return nil, err
-			}
-			return &modelModule.ModelInfo{
-				Name:         modelName,
-				ProviderName: providerName,
-				InstanceName: instanceName,
-				ModelTypes:   []string{entity.ModelTypeOCR.String()},
-			}, nil
+		if err := f.authorize(ctx); err != nil {
+			return nil, err
 		}
+		return &modelModule.ModelInfo{
+			Name:         strings.TrimSpace(modelName),
+			ProviderName: providerName,
+			InstanceName: instanceName,
+			ModelTypes:   []string{entity.ModelTypeOCR.String()},
+		}, nil
 	}
-	if err := f.authorize(ctx, access); err != nil {
+	if err := f.authorize(ctx); err != nil {
 		return nil, err
 	}
 	modelRef = strings.TrimSpace(modelRef)
@@ -220,8 +342,11 @@ func (f *ModelFactory) ResolveInfo(ctx context.Context, access Identity, modelTy
 		info, _ := dao.GetModelProviderManager().GetModelByName("Builtin", name)
 		return modelInfoFromTarget(&modelTarget{ModelName: name, ModelType: modelType, ProviderName: "Builtin", ModelInfo: info}), nil
 	}
-	identity, err := f.resolveModelIdentity(ctx, access, modelType, modelRef)
+	identity, err := f.resolveModelIdentity(ctx, modelType, modelRef)
 	if err != nil {
+		return nil, err
+	}
+	if err := authorizeModelMetadataReadEE(ctx, identity); err != nil {
 		return nil, err
 	}
 	target, err := modelTargetFromIdentity(identity, modelType)
@@ -232,18 +357,17 @@ func (f *ModelFactory) ResolveInfo(ctx context.Context, access Identity, modelTy
 	return modelInfoFromTarget(target), nil
 }
 
-// ResolveDefaultInfo returns metadata for the tenant's default model without
-// exposing its provider driver or API credentials.
-func (f *ModelFactory) ResolveDefaultInfo(ctx context.Context, access Identity, modelType entity.ModelType) (*modelModule.ModelInfo, error) {
-	access = identityFromContext(ctx, access)
-	if err := f.authorize(ctx, access); err != nil {
+// ResolveDefaultInfo returns metadata for the operation tenant's default model
+// without exposing its provider driver or API credentials.
+func (f *ModelFactory) ResolveDefaultInfo(ctx context.Context, modelType entity.ModelType) (*modelModule.ModelInfo, error) {
+	if err := f.authorize(ctx); err != nil {
 		return nil, err
 	}
-	ref, err := f.defaultModelReference(ctx, access, modelType)
+	ref, err := f.defaultModelReference(ctx, modelType)
 	if err != nil {
 		return nil, err
 	}
-	return f.ResolveInfo(ctx, access, modelType, ref)
+	return f.ResolveInfo(ctx, modelType, ref)
 }
 
 func modelInfoFromTarget(target *modelTarget) *modelModule.ModelInfo {
@@ -260,6 +384,7 @@ func modelInfoFromTarget(target *modelTarget) *modelModule.ModelInfo {
 		ProviderName:  target.ProviderName,
 		InstanceID:    target.InstanceID,
 		InstanceName:  target.InstanceName,
+		GroupID:       target.GroupID,
 		ModelTypes:    modelTypes,
 		ContextLength: target.ContextLength,
 		MaxOutput:     target.MaxOutput,
@@ -402,9 +527,16 @@ func modelInfoWithTenantExtra(modelInfo *modelModule.Model, modelEntity *entity.
 		model.ContextLength = &contextLength
 	}
 	if modelEntity.ModelType == 0 && len(extra.ModelTypes) > 0 {
-		model.ModelTypes = append([]string(nil), extra.ModelTypes...)
-		model.ModelTypeMap = make(map[string]bool, len(extra.ModelTypes))
+		// Persisted rows may still carry the pre-Go "image2text" or the
+		// catalog "vision" spelling; collapse both to "vlm".
+		model.ModelTypes = make([]string, 0, len(extra.ModelTypes))
 		for _, modelType := range extra.ModelTypes {
+			if modelType = entity.CanonicalModelTypeName(modelType); modelType != "" {
+				model.ModelTypes = append(model.ModelTypes, modelType)
+			}
+		}
+		model.ModelTypeMap = make(map[string]bool, len(model.ModelTypes))
+		for _, modelType := range model.ModelTypes {
 			model.ModelTypeMap[modelType] = true
 		}
 		if documentParseSupported {
@@ -464,64 +596,40 @@ func maxOutputFromModelInfo(modelInfo *modelModule.Model) int {
 	return *modelInfo.MaxOutput
 }
 
-func (f *ModelFactory) resolveConfig(ctx context.Context, access Identity, modelType entity.ModelType, modelRef string) (*modelTarget, error) {
-	access = identityFromContext(ctx, access)
-	if err := f.authorize(ctx, access); err != nil {
+func (f *ModelFactory) resolveConfig(ctx context.Context, modelType entity.ModelType, modelRef string) (*modelTarget, error) {
+	if err := f.authorize(ctx); err != nil {
 		return nil, err
 	}
-	return f.resolveConfigAuthorized(ctx, access, modelType, modelRef)
+	return f.resolveConfigAuthorized(ctx, modelType, modelRef)
 }
 
-func (f *ModelFactory) resolveConfigAuthorized(ctx context.Context, access Identity, modelType entity.ModelType, modelRef string) (*modelTarget, error) {
+func (f *ModelFactory) resolveConfigAuthorized(ctx context.Context, modelType entity.ModelType, modelRef string) (*modelTarget, error) {
 	modelRef = strings.TrimSpace(modelRef)
 	if modelRef == "" {
 		return nil, fmt.Errorf("%w: model ref is required", errModelConfigUnavailable)
 	}
 	// A zero type skips category filtering for catalog-only capabilities such
 	// as doc_parse that are not represented by entity.ModelType.
-	return f.resolveModel(ctx, access, modelType, modelRef)
+	return f.resolveModel(ctx, modelType, modelRef)
 }
 
-func normalizeIdentity(identity Identity) Identity {
-	identity.TenantID = strings.TrimSpace(identity.TenantID)
-	identity.UserID = strings.TrimSpace(identity.UserID)
-	return identity
-}
-
-func identityFromContext(ctx context.Context, identity Identity) Identity {
-	identity = normalizeIdentity(identity)
-	if identity.UserID == "" {
-		userID := strings.TrimSpace(permission.UserIDFromContext(ctx))
-		contextTenantID := strings.TrimSpace(permission.TenantIDFromContext(ctx))
-		if userID != "" && (contextTenantID == "" || contextTenantID == identity.TenantID) {
-			identity.UserID = userID
-		}
-	}
-	return identity
-}
-
-func (f *ModelFactory) authorize(ctx context.Context, access Identity) error {
+func (f *ModelFactory) authorize(ctx context.Context) error {
 	if f == nil {
 		return fmt.Errorf("%w: model factory is not initialized", errModelConfigUnavailable)
 	}
-	if access.TenantID == "" {
+	tenantID := strings.TrimSpace(permission.TenantIDFromContext(ctx))
+	if tenantID == "" {
 		return fmt.Errorf("%w: tenant id is required", errModelConfigUnavailable)
 	}
+	userID := strings.TrimSpace(permission.UserIDFromContext(ctx))
 	// A user's personal tenant uses the user ID as its tenant ID. The owner
 	// does not need a user_tenant membership row for that tenant; modelIdentity
 	// still checks whether the requested provider belongs to a reachable tenant.
-	if access.UserID == "" || access.UserID == access.TenantID {
+	if userID == "" || userID == tenantID {
 		return nil
 	}
-	contextUserID := permission.UserIDFromContext(ctx)
-	if contextUserID != "" && access.UserID != "" && contextUserID != access.UserID {
-		return fmt.Errorf("%w: user %s has no access to tenant %s: %w", errModelConfigUnavailable, access.UserID, access.TenantID, permission.ErrIdentityMismatch)
-	}
-	if contextUserID == "" && access.UserID != "" {
-		ctx = permission.WithIdentity(ctx, access.UserID, permission.TenantIDFromContext(ctx))
-	}
-	if err := permission.NewDatabaseChecker(dao.DB).CheckTenant(ctx, access.TenantID, permission.TenantMember); err != nil {
-		return fmt.Errorf("%w: user %s has no access to tenant %s: %w", errModelConfigUnavailable, access.UserID, access.TenantID, err)
+	if err := permission.NewDatabaseChecker(dao.DB).CheckTenant(ctx, tenantID, permission.TenantMember); err != nil {
+		return fmt.Errorf("%w: user %s has no access to tenant %s: %w", errModelConfigUnavailable, userID, tenantID, err)
 	}
 	return nil
 }
@@ -537,66 +645,135 @@ func (f *ModelFactory) tenantOwnerMembership(ctx context.Context, tenantID strin
 	return membership, nil
 }
 
-func (f *ModelFactory) resolveDefaultConfig(ctx context.Context, access Identity, modelType entity.ModelType) (*modelTarget, error) {
-	access = identityFromContext(ctx, access)
-	if err := f.authorize(ctx, access); err != nil {
+func (f *ModelFactory) resolveDefaultConfig(ctx context.Context, modelType entity.ModelType) (*modelTarget, error) {
+	if err := f.authorize(ctx); err != nil {
 		return nil, err
 	}
-	ref, err := f.defaultModelReference(ctx, access, modelType)
+	ref, err := f.defaultModelReference(ctx, modelType)
 	if err != nil {
 		return nil, err
 	}
-	return f.resolveConfigAuthorized(ctx, access, modelType, ref)
+	return f.resolveConfigAuthorized(ctx, modelType, ref)
 }
 
-func (f *ModelFactory) defaultModelReference(ctx context.Context, access Identity, modelType entity.ModelType) (string, error) {
+// DefaultModelReference exposes the tenant's configured default model
+// reference for the given type, un-picked. Streaming call sites use it to keep
+// a gp- group reference intact (instead of collapsing it to the picked member
+// via ResolveDefaultInfo + ModelReference), so the stream adapter can still
+// fail over across the group.
+func (f *ModelFactory) DefaultModelReference(ctx context.Context, modelType entity.ModelType) (string, error) {
+	return f.defaultModelReference(ctx, modelType)
+}
+
+// DefaultModelRefPreservingGroup resolves the tenant's default model reference
+// of modelType while keeping a gp- group default UN-picked. ResolveDefaultInfo
+// + ModelReference collapse a group default to its first active member, which
+// both shows a member name where the UI expects the group name and pins the
+// consuming feature to one member at creation time, stripping the group's
+// failover provenance. Group defaults come back as the raw gp- reference;
+// anything else falls through to the resolved member reference. The error is
+// ErrNoDefaultModel-wrapped when no default is configured.
+func (f *ModelFactory) DefaultModelRefPreservingGroup(ctx context.Context, modelType entity.ModelType) (string, error) {
+	if err := f.authorize(ctx); err != nil {
+		return "", err
+	}
+	if ref, err := f.defaultModelReference(ctx, modelType); err == nil {
+		if _, isGroup := common.ParseGroupModelRef(ref); isGroup {
+			return ref, nil
+		}
+	}
+	info, err := f.ResolveDefaultInfo(ctx, modelType)
+	if err != nil {
+		return "", err
+	}
+	return ModelReference(info), nil
+}
+
+func (f *ModelFactory) defaultModelReference(ctx context.Context, modelType entity.ModelType) (string, error) {
+	return f.defaultModelReferenceIn(ctx, dao.DB, modelType)
+}
+
+func (f *ModelFactory) defaultModelReferenceIn(ctx context.Context, db *gorm.DB, modelType entity.ModelType) (string, error) {
 	if modelType == 0 {
 		return "", fmt.Errorf("%w: model type is required", errModelConfigUnavailable)
 	}
+	tenantID := strings.TrimSpace(permission.TenantIDFromContext(ctx))
+	userID := strings.TrimSpace(permission.UserIDFromContext(ctx))
 	var membership *entity.UserTenant
 	var err error
-	if access.UserID == "" {
-		membership, err = f.tenantOwnerMembership(ctx, access.TenantID)
+	if userID == "" {
+		membership, err = f.userTenantDAO.GetOwnerByTenantID(ctx, db, tenantID)
 	} else {
-		membership, err = f.userTenantDAO.FilterByUserIDAndTenantID(ctx, dao.DB, access.UserID, access.TenantID)
-		if errors.Is(err, gorm.ErrRecordNotFound) && access.UserID == access.TenantID {
-			membership, err = f.tenantOwnerMembership(ctx, access.TenantID)
+		membership, err = f.userTenantDAO.FilterByUserIDAndTenantID(ctx, db, userID, tenantID)
+		if errors.Is(err, gorm.ErrRecordNotFound) && userID == tenantID {
+			membership, err = f.userTenantDAO.GetOwnerByTenantID(ctx, db, tenantID)
 		}
 	}
 	if err != nil {
-		return "", fmt.Errorf("failed to get user tenant model settings: %s type %s: %w", access.TenantID, modelType, err)
+		return "", fmt.Errorf("failed to get user tenant model settings: %s type %s: %w", tenantID, modelType, err)
 	}
-	modelName, modelID := defaultModelRefs(membership, modelType)
-	if modelID != "" {
-		return modelID, nil
+	refs, err := defaultModelReferences(db.WithContext(ctx), membership)
+	if err != nil {
+		return "", err
 	}
-	if strings.TrimSpace(modelName) == "" {
-		return "", fmt.Errorf("no default %s model is set: %w", modelType, ErrNoDefaultModel)
+	if ref := strings.TrimSpace(refs[modelType]); ref != "" {
+		return ref, nil
 	}
-	return modelName, nil
+	return "", fmt.Errorf("no default %s model is set: %w", modelType, ErrNoDefaultModel)
+}
+
+func defaultModelReferences(db *gorm.DB, membership *entity.UserTenant) (map[entity.ModelType]string, error) {
+	refs := userDefaultModelReferences(membership)
+	if err := applyRoleDefaultModelReferences(db, membership, refs); err != nil {
+		return nil, err
+	}
+	return refs, nil
+}
+
+func userDefaultModelReferences(membership *entity.UserTenant) map[entity.ModelType]string {
+	refs := make(map[entity.ModelType]string, len(defaultModelTypeNames))
+	for _, modelTypeName := range defaultModelTypeNames {
+		_, _, modelType, err := defaultModelFields(modelTypeName)
+		if err != nil {
+			continue
+		}
+		modelName, modelID := defaultModelRefs(membership, modelType)
+		ref := strings.TrimSpace(modelID)
+		if ref == "" {
+			ref = strings.TrimSpace(modelName)
+		}
+		if ref != "" {
+			refs[modelType] = ref
+		}
+	}
+	return refs
 }
 
 func defaultModelRefs(membership *entity.UserTenant, modelType entity.ModelType) (string, string) {
 	if membership == nil {
 		return "", ""
 	}
+	// The *_id columns are authoritative (backfilled to tenant_model row ids or
+	// gp- group references); the legacy tenant_*_id columns are no longer read.
 	switch modelType {
 	case entity.ModelTypeChat:
-		return membership.LLMID, ptrStringValue(membership.TenantLLMID)
+		return membership.LLMID, ""
 	case entity.ModelTypeEmbedding:
-		return membership.EmbdID, ptrStringValue(membership.TenantEmbdID)
+		return membership.EmbdID, ""
 	case entity.ModelTypeRerank:
-		return membership.RerankID, ptrStringValue(membership.TenantRerankID)
+		return membership.RerankID, ""
 	case entity.ModelTypeSpeech2Text:
-		return membership.ASRID, ptrStringValue(membership.TenantASRID)
+		return membership.ASRID, ""
 	case entity.ModelTypeImage2Text:
-		return membership.Img2TxtID, ptrStringValue(membership.TenantImg2TxtID)
+		return membership.Img2TxtID, ""
 	case entity.ModelTypeTTS:
-		return ptrStringValue(membership.TTSID), ptrStringValue(membership.TenantTTSID)
+		return ptrStringValue(membership.TTSID), ""
 	case entity.ModelTypeOCR:
-		return ptrStringValue(membership.OCRID), ptrStringValue(membership.TenantOCRID)
+		return ptrStringValue(membership.OCRID), ""
 	case entity.ModelTypeDecision:
-		return ptrStringValue(membership.DecisionID), ptrStringValue(membership.TenantDecisionID)
+		return ptrStringValue(membership.DecisionID), ""
+	case entity.ModelTypeScoring:
+		return ptrStringValue(membership.ScoringID), ""
 	default:
 		return "", ""
 	}
@@ -604,17 +781,19 @@ func defaultModelRefs(membership *entity.UserTenant, modelType entity.ModelType)
 
 // ResolveModelType returns every model category supported by modelRef. A
 // model may expose multiple categories, such as chat and vision.
-func (s *ModelFactory) ResolveModelType(ctx context.Context, access Identity, modelRef string) ([]entity.ModelType, error) {
-	access = identityFromContext(ctx, access)
-	if err := s.authorize(ctx, access); err != nil {
+func (s *ModelFactory) ResolveModelType(ctx context.Context, modelRef string) ([]entity.ModelType, error) {
+	if err := s.authorize(ctx); err != nil {
 		return nil, err
 	}
 	modelRef = strings.TrimSpace(modelRef)
 	if _, ok := builtinEmbeddingName(modelRef); ok {
 		return []entity.ModelType{entity.ModelTypeEmbedding}, nil
 	}
-	identity, err := s.resolveModelIdentity(ctx, access, 0, modelRef)
+	identity, err := s.resolveModelIdentity(ctx, 0, modelRef)
 	if err != nil {
+		return nil, err
+	}
+	if err := authorizeModelMetadataReadEE(ctx, identity); err != nil {
 		return nil, err
 	}
 	return modelTypesFromBitmask(identity.modelType), nil
@@ -626,6 +805,7 @@ type modelIdentity struct {
 	providerEntity *entity.TenantModelProvider
 	instanceEntity *entity.TenantModelInstance
 	modelType      entity.ModelType
+	groupID        string
 }
 
 func toolSupportFromEnrollment(extra, instanceAPIKey, providerName, modelName string) bool {
@@ -674,29 +854,62 @@ func catalogToolSupport(providerName, modelName string) bool {
 
 // resolveModelIdentity resolves saved IDs and composite names before applying the
 // same ownership, relationship, status and resource permission checks.
-func (s *ModelFactory) resolveModelIdentity(ctx context.Context, access Identity, requestedType entity.ModelType, modelRef string) (*modelIdentity, error) {
+func (s *ModelFactory) resolveModelIdentity(ctx context.Context, requestedType entity.ModelType, modelRef string) (*modelIdentity, error) {
 	if s == nil || s.modelDAO == nil || s.modelProviderDAO == nil || s.modelInstanceDAO == nil {
 		return nil, fmt.Errorf("%w: model factory is not initialized", errModelConfigUnavailable)
 	}
 	if modelRef == "" {
 		return nil, fmt.Errorf("%w: model ref is required", errModelConfigUnavailable)
 	}
-	model, err := s.modelDAO.GetByID(ctx, dao.DB, modelRef)
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, err
+	tenantID := strings.TrimSpace(permission.TenantIDFromContext(ctx))
+	if tenantID == "" {
+		return nil, fmt.Errorf("%w: tenant id is required", errModelConfigUnavailable)
 	}
-	owner, err := s.tenantOwnerMembership(ctx, access.TenantID)
+	var model *entity.TenantModel
+	var err error
+	var groupID string
+	if parsedGroupID, ok := common.ParseGroupModelRef(modelRef); ok {
+		// A gp-<group_id> reference resolves through the group's failover
+		// picker instead of a single saved row. Enterprise-only; the community
+		// stub rejects the reference. The group is carried into the resolved
+		// target so usage records can tell group-mediated calls from direct
+		// model calls.
+		groupID = parsedGroupID
+		model, err = s.pickGroupModel(ctx, tenantID, groupID, requestedType)
+		if err != nil {
+			return nil, err
+		}
+		if model == nil {
+			return nil, fmt.Errorf("%w: model group %q has no available model", errModelConfigUnavailable, modelRef)
+		}
+	} else {
+		model, err = s.modelDAO.GetByID(ctx, dao.DB, modelRef)
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+	}
+	return s.resolveModelRecords(ctx, requestedType, modelRef, &modelIdentity{modelEntity: model, groupID: groupID})
+}
+
+// resolveModelRecords loads the remaining configuration and applies the same
+// provider, instance and model checks to all resolved references.
+func (s *ModelFactory) resolveModelRecords(ctx context.Context, requestedType entity.ModelType, modelRef string, identity *modelIdentity) (*modelIdentity, error) {
+	tenantID := strings.TrimSpace(permission.TenantIDFromContext(ctx))
+	userID := strings.TrimSpace(permission.UserIDFromContext(ctx))
+	owner, err := s.tenantOwnerMembership(ctx, tenantID)
 	if err != nil {
 		return nil, err
 	}
-	identity := &modelIdentity{modelEntity: model}
 	var candidates []*entity.TenantModel
+	model := identity.modelEntity
 	if model != nil {
 		identity.modelName = model.ModelName
 		identity.modelType = entity.ModelType(model.ModelType)
-		identity.providerEntity, err = s.modelProviderDAO.GetByID(ctx, dao.DB, model.ProviderID)
-		if err != nil {
-			return nil, fmt.Errorf("%w: provider id=%s lookup failed: %w", errModelConfigUnavailable, model.ProviderID, err)
+		if identity.providerEntity == nil {
+			identity.providerEntity, err = s.modelProviderDAO.GetByID(ctx, dao.DB, model.ProviderID)
+			if err != nil {
+				return nil, fmt.Errorf("%w: provider id=%s lookup failed: %w", errModelConfigUnavailable, model.ProviderID, err)
+			}
 		}
 		identity.instanceEntity, err = s.modelInstanceDAO.GetByID(ctx, dao.DB, model.InstanceID)
 		if err != nil {
@@ -708,7 +921,7 @@ func (s *ModelFactory) resolveModelIdentity(ctx context.Context, access Identity
 			return nil, fmt.Errorf("%w: model %q has no saved model row or valid composite name: %v", errModelConfigUnavailable, modelRef, parseErr)
 		}
 		identity.modelName = name
-		identity.providerEntity, err = s.modelProviderDAO.GetByTenantIDAndUserIDAndProviderName(ctx, dao.DB, access.TenantID, owner.UserID, providerName)
+		identity.providerEntity, err = s.modelProviderDAO.GetByTenantIDAndUserIDAndProviderName(ctx, dao.DB, tenantID, owner.UserID, providerName)
 		if err != nil {
 			return nil, fmt.Errorf("%w: provider %q lookup failed: %w", errModelConfigUnavailable, providerName, err)
 		}
@@ -743,8 +956,8 @@ func (s *ModelFactory) resolveModelIdentity(ctx context.Context, access Identity
 		}
 	}
 	provider, instance := identity.providerEntity, identity.instanceEntity
-	if provider.TenantID != access.TenantID || provider.UserID != owner.UserID {
-		return nil, fmt.Errorf("%w: tenant %s can use only its owner's model configuration", errModelConfigUnavailable, access.TenantID)
+	if provider.TenantID != tenantID && !allowSystemModelProviderForRoleDefault(ctx, provider, owner.UserID, tenantID) {
+		return nil, fmt.Errorf("%w: tenant %s can use only its owner's model configuration", errModelConfigUnavailable, tenantID)
 	}
 	if instance.ProviderID != provider.ID {
 		return nil, fmt.Errorf("%w: instance id=%s does not belong to provider id=%s", errModelConfigUnavailable, instance.ID, provider.ID)
@@ -755,39 +968,65 @@ func (s *ModelFactory) resolveModelIdentity(ctx context.Context, access Identity
 	if identity.modelEntity != nil && !strings.EqualFold(identity.modelEntity.Status, "active") {
 		return nil, fmt.Errorf("%w: tenant model %q is disabled", errModelConfigUnavailable, modelRef)
 	}
-	if access.UserID != "" {
-		contextUserID := permission.UserIDFromContext(ctx)
-		contextTenantID := permission.TenantIDFromContext(ctx)
-		if (contextUserID != "" && contextUserID != access.UserID) ||
-			(contextTenantID != "" && contextTenantID != access.TenantID) {
-			return nil, fmt.Errorf("%w: model access identity does not match authenticated identity", permission.ErrIdentityMismatch)
+	checkedModels := candidates
+	if requestedType != 0 || model != nil {
+		checkedModels = nil
+		if identity.modelEntity != nil {
+			checkedModels = []*entity.TenantModel{identity.modelEntity}
 		}
-		if contextUserID == "" || contextTenantID == "" {
-			if contextTenantID == "" {
-				contextTenantID = access.TenantID
-			}
-			ctx = permission.WithIdentity(ctx, access.UserID, contextTenantID)
+	}
+	nonOwnerPermissionsChecked := false
+	if provider.UserID != owner.UserID {
+		permissionCtx := ctx
+		if userID == "" && provider.TenantID == "" && provider.UserID == "" {
+			permissionCtx = permission.WithIdentity(ctx, owner.UserID, tenantID)
 		}
+		if err := authorizeNonOwnerModelConfiguration(permissionCtx, provider, instance, checkedModels); err != nil {
+			return nil, fmt.Errorf("%w: user %s cannot use model configuration owned by %s: %w", errModelConfigUnavailable, userID, provider.UserID, err)
+		}
+		nonOwnerPermissionsChecked = true
+	}
+	if userID != "" && !nonOwnerPermissionsChecked {
 		checker := permission.NewDatabaseChecker(dao.DB)
-		if err := checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindModelProvider, ID: provider.ID}, permission.OperationRead); err != nil {
-			return nil, fmt.Errorf("%w: user %s cannot read model provider %q: %w", errModelConfigUnavailable, access.UserID, provider.ProviderName, err)
-		}
-		if err := checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindModelInstance, ID: instance.ID}, permission.OperationUse); err != nil {
-			return nil, fmt.Errorf("%w: user %s cannot use model instance %q: %w", errModelConfigUnavailable, access.UserID, instance.InstanceName, err)
-		}
-		checkedModels := candidates
-		if requestedType != 0 || model != nil {
-			checkedModels = nil
-			if identity.modelEntity != nil {
-				checkedModels = []*entity.TenantModel{identity.modelEntity}
-			}
+		resourceRefs := []permission.ResourceRef{
+			{Kind: permission.ResourceKindModelProvider, ID: provider.ID},
+			{Kind: permission.ResourceKindModelInstance, ID: instance.ID},
 		}
 		for _, candidate := range checkedModels {
-			if !strings.EqualFold(candidate.Status, "active") {
-				continue
+			if strings.EqualFold(candidate.Status, "active") {
+				resourceRefs = append(resourceRefs, permission.ResourceRef{Kind: permission.ResourceKindModel, ID: candidate.ID})
 			}
-			if err := checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindModel, ID: candidate.ID}, permission.OperationUse); err != nil {
-				return nil, fmt.Errorf("%w: user %s cannot use model %q: %w", errModelConfigUnavailable, access.UserID, modelRef, err)
+		}
+		checkResource := func(ref permission.ResourceRef) error {
+			operation := permission.OperationUse
+			if ref.Kind == permission.ResourceKindModelProvider {
+				operation = permission.OperationRead
+			}
+			if err := checker.CheckResource(ctx, ref, operation); err != nil {
+				switch ref.Kind {
+				case permission.ResourceKindModelProvider:
+					return fmt.Errorf("%w: user %s cannot read model provider %q: %w", errModelConfigUnavailable, userID, provider.ProviderName, err)
+				case permission.ResourceKindModelInstance:
+					return fmt.Errorf("%w: user %s cannot use model instance %q: %w", errModelConfigUnavailable, userID, instance.InstanceName, err)
+				default:
+					return fmt.Errorf("%w: user %s cannot use model %q: %w", errModelConfigUnavailable, userID, modelRef, err)
+				}
+			}
+			return nil
+		}
+		accesses, accessErr := checker.ResolveAccesses(ctx, resourceRefs)
+		for _, ref := range resourceRefs {
+			operation := permission.OperationUse
+			if ref.Kind == permission.ResourceKindModelProvider {
+				operation = permission.OperationRead
+			}
+			if accessErr == nil {
+				if access, ok := accesses[ref]; ok && access.Allows(operation) {
+					continue
+				}
+			}
+			if err := checkResource(ref); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -797,7 +1036,7 @@ func (s *ModelFactory) resolveModelIdentity(ctx context.Context, access Identity
 	return identity, nil
 }
 
-func (s *ModelFactory) resolveModel(ctx context.Context, access Identity, modelType entity.ModelType, modelRef string) (*modelTarget, error) {
+func (s *ModelFactory) resolveModel(ctx context.Context, modelType entity.ModelType, modelRef string) (*modelTarget, error) {
 	if name, ok := builtinEmbeddingName(modelRef); ok && modelType == entity.ModelTypeEmbedding {
 		driver := modelModule.GetBuiltinEmbeddingModel(name)
 		if driver == nil {
@@ -811,7 +1050,7 @@ func (s *ModelFactory) resolveModel(ctx context.Context, access Identity, modelT
 		}
 		return builtinModelTarget(modelType, name, driver, config, info), nil
 	}
-	identity, err := s.resolveModelIdentity(ctx, access, modelType, modelRef)
+	identity, err := s.resolveModelIdentity(ctx, modelType, modelRef)
 	if err != nil {
 		return nil, err
 	}
@@ -892,6 +1131,7 @@ func modelTargetFromIdentity(identity *modelIdentity, modelType entity.ModelType
 		ProviderName:  providerEntity.ProviderName,
 		InstanceID:    instanceEntity.ID,
 		InstanceName:  instanceEntity.InstanceName,
+		GroupID:       identity.groupID,
 		ModelInfo:     modelInfo,
 		ContextLength: contextLengthFromModelInfo(modelInfo),
 		MaxOutput:     maxOutputFromModelInfo(modelInfo),
@@ -928,10 +1168,65 @@ func modelTypesFromBitmask(modelType entity.ModelType) []entity.ModelType {
 		entity.ModelTypeTTS,
 		entity.ModelTypeOCR,
 		entity.ModelTypeDecision,
+		entity.ModelTypeScoring,
 	} {
 		if modelType.Has(candidate) {
 			modelTypes = append(modelTypes, candidate)
 		}
 	}
 	return modelTypes
+}
+
+// ResolvedModelTarget exposes a resolved model's provider details — driver, model name,
+// base URL and credentials. Unlike ResolveInfo it deliberately DOES expose the driver and
+// credentials, so it is an internal escape hatch for paths that must hand the provider
+// endpoint and token to an external system (the mode 8 Codex agent) instead of building an
+// in-process model. Keep it out of public APIs.
+type ResolvedModelTarget struct {
+	ProviderName string
+	ModelName    string
+	// InstanceName is the provider instance the model is served by (e.g. "zyf"). Two
+	// candidates routinely share provider and model and differ only here — the endpoint and
+	// credentials come from the instance — so it is what distinguishes them to a human.
+	InstanceName string
+	Driver       modelModule.ModelDriver
+	BaseURL      string
+	APIKey       string
+}
+
+// ResolveChatTarget resolves a chat model reference to its provider details.
+// The caller's identity is read from ctx (permission.WithIdentity).
+func (f *ModelFactory) ResolveChatTarget(ctx context.Context, modelRef string) (*ResolvedModelTarget, error) {
+	target, err := f.resolveConfig(ctx, entity.ModelTypeChat, modelRef)
+	if err != nil {
+		return nil, err
+	}
+	return resolvedTargetFrom(target), nil
+}
+
+// ResolveDefaultChatTarget resolves the tenant's default chat model to its provider details.
+func (f *ModelFactory) ResolveDefaultChatTarget(ctx context.Context) (*ResolvedModelTarget, error) {
+	target, err := f.resolveDefaultConfig(ctx, entity.ModelTypeChat)
+	if err != nil {
+		return nil, err
+	}
+	return resolvedTargetFrom(target), nil
+}
+
+func resolvedTargetFrom(t *modelTarget) *ResolvedModelTarget {
+	r := &ResolvedModelTarget{
+		ProviderName: t.ProviderName,
+		ModelName:    t.ModelName,
+		InstanceName: t.InstanceName,
+		Driver:       t.Driver,
+	}
+	if t.APIConfig != nil {
+		if t.APIConfig.BaseURL != nil {
+			r.BaseURL = *t.APIConfig.BaseURL
+		}
+		if t.APIConfig.ApiKey != nil {
+			r.APIKey = *t.APIConfig.ApiKey
+		}
+	}
+	return r
 }

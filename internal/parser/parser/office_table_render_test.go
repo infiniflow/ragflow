@@ -1,15 +1,34 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package parser
 
 import (
 	"html"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/xuri/excelize/v2"
 	"ragflow/internal/entity"
 	"ragflow/internal/parser/tableutil"
+
+	"github.com/xuri/excelize/v2"
 )
 
 func TestXLSXParserEmitsSegmentedHTMLTable(t *testing.T) {
@@ -54,38 +73,6 @@ func TestXLSXParserEmitsSegmentedHTMLTable(t *testing.T) {
 	}
 	if got := positions[2]; !reflect.DeepEqual(got, []float64{1, 3, 3, 1, 2}) {
 		t.Fatalf("row 3 tuple = %v, want [1 3 3 1 2]", got)
-	}
-}
-
-// TestXLSXParserHTML4ExcelIsIgnored pins the retirement: html4excel is still
-// accepted at the entry (with a deprecation warning) but selects nothing —
-// the wire is identical to the default path.
-func TestXLSXParserHTML4ExcelIsIgnored(t *testing.T) {
-	data := newTestXLSX(t, func(f *excelize.File) {
-		mustSetCell(t, f, "Sheet1", "A1", "Question")
-		mustSetCell(t, f, "Sheet1", "B1", "Answer")
-		mustSetCell(t, f, "Sheet1", "A2", "Q1")
-		mustSetCell(t, f, "Sheet1", "B2", "A1")
-	})
-	plain, _ := NewXLSXParser("")
-	plainRes := plain.ParseWithResult(t.Context(), "qa.xlsx", data)
-	if plainRes.Err != nil {
-		t.Fatalf("ParseWithResult: %v", plainRes.Err)
-	}
-	p, _ := NewXLSXParser("")
-	p.ConfigureFromSetup(map[string]any{"html4excel": true})
-	res := p.ParseWithResult(t.Context(), "qa.xlsx", data)
-	if res.Err != nil {
-		t.Fatalf("ParseWithResult: %v", res.Err)
-	}
-	if len(res.JSON) != 1 {
-		t.Fatalf("items = %d, want one atomic table item", len(res.JSON))
-	}
-	if res.JSON[0].ToMap()["doc_type_kwd"] != "table" || res.JSON[0].ToMap()["table"] == nil {
-		t.Fatalf("html4excel item = %#v", res.JSON[0])
-	}
-	if !reflect.DeepEqual(res.JSON, plainRes.JSON) {
-		t.Errorf("html4excel changed the wire: %v vs %v", res.JSON, plainRes.JSON)
 	}
 }
 
@@ -435,7 +422,7 @@ func spreadsheetText(res ParseResult) string {
 }
 
 // spreadsheetHeaderText returns the leading <table> item's header labels
-// joined by "; " — the rendered <th> cells of its first <tr> — or "" when no
+// joined by "; " from its last header row, or "" when no
 // table item exists.
 func spreadsheetHeaderText(res ParseResult) string {
 	for _, item := range ItemsToMaps(res.JSON) {
@@ -443,7 +430,7 @@ func spreadsheetHeaderText(res ParseResult) string {
 		if !ok {
 			continue
 		}
-		text := tableutil.RenderTableHTML(td)
+		text := tableutil.RenderTableHTML(&entity.TableData{Grid: td.Grid[td.HeaderRows-1 : td.HeaderRows], HeaderRows: 1})
 		row := text
 		if i := strings.Index(row, "<tr>"); i >= 0 {
 			row = row[i+len("<tr>"):]
@@ -742,8 +729,7 @@ func TestXLSXParser_MergedHeaderDownIntoDataUntouched(t *testing.T) {
 }
 
 // TestXLSXParserHeaderBelowMergedTitle asserts a merged title that starts
-// above the detected header and crosses it is materialized into the header
-// cell instead of being lost after the header row is reordered to the front.
+// above the detected header retains its origin and span in worksheet order.
 func TestXLSXParserHeaderBelowMergedTitle(t *testing.T) {
 	data := newTestXLSX(t, func(f *excelize.File) {
 		mustSetCell(t, f, "Sheet1", "A1", "Title")
@@ -761,7 +747,7 @@ func TestXLSXParserHeaderBelowMergedTitle(t *testing.T) {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
 	text := spreadsheetText(res)
-	if !strings.Contains(text, "<th>Title</th><th>Name</th><th>Value</th>") {
+	if !strings.Contains(text, `<th rowspan="3">Title</th>`) || !strings.Contains(text, "<th>Name</th><th>Value</th>") {
 		t.Fatalf("merged title above the header was lost:\n%s", text)
 	}
 	td := res.JSON[0].ToMap()["table"].(*entity.TableData)
@@ -845,27 +831,6 @@ func TestXLSXParserHeaderSpanClampedPerSegment(t *testing.T) {
 	}
 }
 
-// TestMaterializeDetachedMergesCapsWidth asserts a crafted far merge that
-// crosses the header cannot allocate one cell per worksheet column.
-func TestMaterializeDetachedMergesCapsWidth(t *testing.T) {
-	rows := map[int][]string{
-		1: {"Title"},
-		2: {},
-		3: {"", "Name"},
-	}
-	ranges := []mergeRange{{sr: 1, sc: 1, er: 3, ec: 16384}}
-	kept := materializeDetachedMerges(rows, 3, ranges)
-	if len(kept) != 0 {
-		t.Fatalf("detached merge left geometry: %v", kept)
-	}
-	if len(rows[3]) != maxMergeExtentCols {
-		t.Fatalf("header width = %d, want capped at %d", len(rows[3]), maxMergeExtentCols)
-	}
-	if rows[3][0] != "Title" || rows[3][1] != "Name" {
-		t.Fatalf("header cells = %q, want Title/Name", rows[3][:2])
-	}
-}
-
 // TestXLSXParser_StripsInvisibleFormatChars asserts zero-width format
 // characters around cell text are removed, so labels wrapped in U+200C match
 // their clean form in search text.
@@ -887,6 +852,29 @@ func TestXLSXParser_StripsInvisibleFormatChars(t *testing.T) {
 	}
 	if !strings.Contains(text, "<tr><td>G1</td><td>x</td></tr>") {
 		t.Fatalf("want cleaned cell text, got:\n%s", text)
+	}
+}
+
+// Excel's built-in short date formats (numFmtId 14 and 22) follow the
+// reader's locale, and excelize falls back to "mm-dd-yy". A date cell must
+// reach the index with its four-digit year in an unambiguous order.
+func TestXLSXParser_BuiltInShortDateUsesISOOrder(t *testing.T) {
+	data := newTestXLSX(t, func(f *excelize.File) {
+		mustSetCell(t, f, "Sheet1", "A1", "Invoice date")
+		mustSetCell(t, f, "Sheet1", "B1", "Posted")
+		mustSetCell(t, f, "Sheet1", "A2", time.Date(2024, 3, 5, 0, 0, 0, 0, time.UTC))
+		mustSetCell(t, f, "Sheet1", "B2", time.Date(2024, 3, 5, 13, 45, 0, 0, time.UTC))
+		mustSetCellStyle(t, f, "Sheet1", "A2", "A2", mustNewStyle(t, f, &excelize.Style{NumFmt: 14}))
+		mustSetCellStyle(t, f, "Sheet1", "B2", "B2", mustNewStyle(t, f, &excelize.Style{NumFmt: 22}))
+	})
+	p, _ := NewXLSXParser("")
+	res := p.ParseWithResult(t.Context(), "t.xlsx", data)
+	if res.Err != nil {
+		t.Fatalf("ParseWithResult: %v", res.Err)
+	}
+	text := spreadsheetText(res)
+	if !strings.Contains(text, "<tr><td>2024-03-05</td><td>2024-03-05 13:45</td></tr>") {
+		t.Fatalf("want ISO short dates, got:\n%s", text)
 	}
 }
 
@@ -1005,7 +993,7 @@ func TestDetectHeaderRow_Lightweight(t *testing.T) {
 	if !strings.Contains(spreadsheetText(res), "<th>Item</th><th>Count</th>") {
 		t.Fatalf("want row-2 header detected, got:\n%s", spreadsheetText(res))
 	}
-	if strings.Contains(spreadsheetText(res), "<th>100</th><th>200</th>") {
+	if spreadsheetHeaderText(res) != "Item; Count" {
 		t.Fatalf("numeric row 1 must not be the header:\n%s", spreadsheetText(res))
 	}
 }
@@ -1123,6 +1111,448 @@ func TestDetectHeaderRow_StyledTextHeaderOverNumeric(t *testing.T) {
 	}
 }
 
+// TestDetectHeaderRow_NarrowMetadataSkipsToWideHeader reproduces a Kros-style
+// budget spreadsheet where rows 1–5 are narrow metadata labels (e.g.
+// "Stavba:", "DSP MILLHAUS") and row 6 is the real 7-column header. The
+// width-validation heuristic must skip the narrow rows and pick row 6.
+func TestDetectHeaderRow_NarrowMetadataSkipsToWideHeader(t *testing.T) {
+	data := newTestXLSX(t, func(f *excelize.File) {
+		bold := mustNewStyle(t, f, &excelize.Style{Font: &excelize.Font{Bold: true}})
+		// Row 1: single-cell merged title.
+		mustSetCell(t, f, "Sheet1", "A1", "Rekapitulácia objektov stavby")
+		mustSetCellStyle(t, f, "Sheet1", "A1", "A1", bold)
+		// Row 2: 2-cell metadata (both bold).
+		mustSetCell(t, f, "Sheet1", "A2", "Stavba:")
+		mustSetCell(t, f, "Sheet1", "C2", "DSP MILLHAUS")
+		mustSetCellStyle(t, f, "Sheet1", "A2", "C2", bold)
+		// Row 3: 1-cell metadata.
+		mustSetCell(t, f, "Sheet1", "A3", "Objednávateľ:")
+		// Row 4: 2-cell metadata.
+		mustSetCell(t, f, "Sheet1", "A4", "Zhotoviteľ:")
+		mustSetCell(t, f, "Sheet1", "G4", "Spracoval:")
+		// Row 5: 2-cell metadata.
+		mustSetCell(t, f, "Sheet1", "A5", "Miesto:")
+		mustSetCell(t, f, "Sheet1", "G5", "Dátum:")
+		// Row 6: the REAL header — 7 bold text columns.
+		for i, hdr := range []string{"Kód", "", "Zákazka", "ZRN", "VRN", "Cena bez DPH", "DPH"} {
+			cell := string(rune('A'+i)) + "6"
+			mustSetCell(t, f, "Sheet1", cell, hdr)
+		}
+		mustSetCellStyle(t, f, "Sheet1", "A6", "G6", bold)
+		// Rows 7–20: data rows with 5–7 filled cells each (some have numbers).
+		for r := 7; r <= 20; r++ {
+			mustSetCell(t, f, "Sheet1", cellRef('A', r), "SO01")
+			mustSetCell(t, f, "Sheet1", cellRef('C', r), "BYTOVÝ OBJEKT")
+			mustSetCell(t, f, "Sheet1", cellRef('D', r), "17234914")
+			mustSetCell(t, f, "Sheet1", cellRef('E', r), "689480")
+			mustSetCell(t, f, "Sheet1", cellRef('F', r), "17924395")
+			mustSetCell(t, f, "Sheet1", cellRef('G', r), "3584879")
+		}
+	})
+	p, _ := NewXLSXParser("")
+	res := p.ParseWithResult(t.Context(), "budget.xlsx", data)
+	if res.Err != nil {
+		t.Fatalf("ParseWithResult: %v", res.Err)
+	}
+	markup := spreadsheetText(res)
+	if !strings.Contains(markup, "<th>Cena bez DPH</th>") {
+		t.Fatalf("expected real header (row 6) to be detected, got:\n%s", markup[:min(len(markup), 500)])
+	}
+	hdr := spreadsheetHeaderText(res)
+	if !strings.Contains(hdr, "Cena bez DPH") {
+		t.Fatalf("header text = %q, want it to contain 'Cena bez DPH'", hdr)
+	}
+}
+
+// cellRef builds "A7", "C12" etc. for test fixtures.
+func cellRef(col rune, row int) string {
+	return string(col) + strconv.Itoa(row)
+}
+
+// TestDetectHeaderRow_PlainSheetKeepsRow1 asserts the regression surface the
+// blocker called out: a plain spreadsheet with no bold/contrast header and data
+// starting at row 1 (across more than 4 rows) must keep row 1 as the header.
+// The width-based recovery must not activate when there is no styled metadata
+// fallback candidate.
+func TestDetectHeaderRow_PlainSheetKeepsRow1(t *testing.T) {
+	data := newTestXLSX(t, func(f *excelize.File) {
+		// Row 1: plain text header, no styling.
+		mustSetCell(t, f, "Sheet1", "A1", "Name")
+		mustSetCell(t, f, "Sheet1", "B1", "Amount")
+		// Rows 2–10: data beginning immediately.
+		for r := 2; r <= 10; r++ {
+			mustSetCell(t, f, "Sheet1", cellRef('A', r), "x")
+			mustSetCell(t, f, "Sheet1", cellRef('B', r), strconv.Itoa(r))
+		}
+	})
+	p, _ := NewXLSXParser("")
+	res := p.ParseWithResult(t.Context(), "plain.xlsx", data)
+	if res.Err != nil {
+		t.Fatalf("ParseWithResult: %v", res.Err)
+	}
+	if !strings.Contains(spreadsheetText(res), "<th>Name</th><th>Amount</th>") {
+		t.Fatalf("plain sheet must keep row 1 header:\n%s", spreadsheetText(res))
+	}
+	if strings.Contains(spreadsheetText(res), "<th>x</th><th>2</th>") {
+		t.Fatalf("data row must not be promoted to header:\n%s", spreadsheetText(res))
+	}
+}
+
+// TestDetectHeaderRow_PlainSixColumnSheetKeepsRow1 exercises the fallback gate
+// with a median width >= 4: a wide plain sheet still keeps row 1 because no
+// styled metadata row triggers the width-based recovery.
+func TestDetectHeaderRow_PlainSixColumnSheetKeepsRow1(t *testing.T) {
+	data := newTestXLSX(t, func(f *excelize.File) {
+		// Row 1: plain text header, no styling.
+		mustSetCell(t, f, "Sheet1", "A1", "Name")
+		mustSetCell(t, f, "Sheet1", "B1", "Unit")
+		mustSetCell(t, f, "Sheet1", "C1", "Qty")
+		mustSetCell(t, f, "Sheet1", "D1", "Cost")
+		mustSetCell(t, f, "Sheet1", "E1", "Tax")
+		mustSetCell(t, f, "Sheet1", "F1", "Total")
+		// Rows 2–18: data beginning immediately so median width is 6.
+		for r := 2; r <= 18; r++ {
+			mustSetCell(t, f, "Sheet1", cellRef('A', r), "item")
+			mustSetCell(t, f, "Sheet1", cellRef('B', r), "m")
+			mustSetCell(t, f, "Sheet1", cellRef('C', r), 1)
+			mustSetCell(t, f, "Sheet1", cellRef('D', r), 2)
+			mustSetCell(t, f, "Sheet1", cellRef('E', r), 0.2)
+			mustSetCell(t, f, "Sheet1", cellRef('F', r), 2.2)
+		}
+	})
+	p, _ := NewXLSXParser("")
+	res := p.ParseWithResult(t.Context(), "plain-wide.xlsx", data)
+	if res.Err != nil {
+		t.Fatalf("ParseWithResult: %v", res.Err)
+	}
+	text := spreadsheetText(res)
+	if !strings.Contains(text, "<th>Name</th><th>Unit</th><th>Qty</th><th>Cost</th><th>Tax</th><th>Total</th>") {
+		t.Fatalf("wide plain sheet must keep row 1 header:\n%s", text)
+	}
+	if strings.Contains(text, "<th>item</th>") {
+		t.Fatalf("data row must not be promoted to header:\n%s", text)
+	}
+}
+
+// TestDetectHeaderRow_FourColumnForm skips a narrow bold metadata row and
+// finds the real column header below it (OP#1342 review boundary case).
+func TestDetectHeaderRow_FourColumnForm(t *testing.T) {
+	data := newTestXLSX(t, func(f *excelize.File) {
+		// Row 1: one-cell title.
+		mustSetCell(t, f, "Sheet1", "A1", "Project budget")
+		// Rows 2–4: two-cell bold metadata labels.
+		bold := mustNewStyle(t, f, &excelize.Style{
+			Font: &excelize.Font{Bold: true},
+		})
+		for r := 2; r <= 4; r++ {
+			mustSetCell(t, f, "Sheet1", cellRef('A', r), "Label")
+			mustSetCell(t, f, "Sheet1", cellRef('B', r), "Value")
+			mustSetCellStyle(t, f, "Sheet1", cellRef('A', r), cellRef('B', r), bold)
+		}
+		// Row 5: real column header.
+		mustSetCell(t, f, "Sheet1", "A5", "Name")
+		mustSetCell(t, f, "Sheet1", "B5", "Unit")
+		mustSetCell(t, f, "Sheet1", "C5", "Qty")
+		mustSetCell(t, f, "Sheet1", "D5", "Cost")
+		// Rows 6–20: data.
+		for r := 6; r <= 20; r++ {
+			mustSetCell(t, f, "Sheet1", cellRef('A', r), "item")
+			mustSetCell(t, f, "Sheet1", cellRef('B', r), "m")
+			mustSetCell(t, f, "Sheet1", cellRef('C', r), 1)
+			mustSetCell(t, f, "Sheet1", cellRef('D', r), 2)
+		}
+	})
+	p, _ := NewXLSXParser("")
+	res := p.ParseWithResult(t.Context(), "form-4col.xlsx", data)
+	if res.Err != nil {
+		t.Fatalf("ParseWithResult: %v", res.Err)
+	}
+	text := spreadsheetText(res)
+	if !strings.Contains(text, "<th>Name</th><th>Unit</th><th>Qty</th><th>Cost</th>") {
+		t.Fatalf("four-column form must select row 5 header:\n%s", text)
+	}
+	if strings.HasPrefix(spreadsheetHeaderText(res), "Label; Value") {
+		t.Fatalf("narrow metadata row must not be promoted to header:\n%s", text)
+	}
+}
+
+// TestDetectHeaderRow_ShortFormSheet covers a ~10-row form sheet: the metadata
+// block reaches past the middle of the sheet, so only bottom-half sampling
+// yields a usable body-width median. Rows 1–5 are narrow (styled) metadata,
+// row 6 is the real 4-column header.
+func TestDetectHeaderRow_ShortFormSheet(t *testing.T) {
+	data := newTestXLSX(t, func(f *excelize.File) {
+		bold := mustNewStyle(t, f, &excelize.Style{Font: &excelize.Font{Bold: true}})
+		// Rows 1–5: two-cell bold metadata labels (row 1 included — the width
+		// check must apply to row 1 too).
+		for r := 1; r <= 5; r++ {
+			mustSetCell(t, f, "Sheet1", cellRef('A', r), "Label")
+			mustSetCell(t, f, "Sheet1", cellRef('B', r), "Value")
+			mustSetCellStyle(t, f, "Sheet1", cellRef('A', r), cellRef('B', r), bold)
+		}
+		// Row 6: real 4-column header.
+		for i, hdr := range []string{"Kód", "Popis", "Množstvo", "Cena"} {
+			mustSetCell(t, f, "Sheet1", cellRef(rune('A'+i), 6), hdr)
+		}
+		mustSetCellStyle(t, f, "Sheet1", "A6", "D6", bold)
+		// Rows 7–10: data.
+		for r := 7; r <= 10; r++ {
+			mustSetCell(t, f, "Sheet1", cellRef('A', r), "SO01")
+			mustSetCell(t, f, "Sheet1", cellRef('B', r), "item")
+			mustSetCell(t, f, "Sheet1", cellRef('C', r), 3)
+			mustSetCell(t, f, "Sheet1", cellRef('D', r), 9)
+		}
+	})
+	p, _ := NewXLSXParser("")
+	res := p.ParseWithResult(t.Context(), "short-form.xlsx", data)
+	if res.Err != nil {
+		t.Fatalf("ParseWithResult: %v", res.Err)
+	}
+	text := spreadsheetText(res)
+	if !strings.Contains(text, "<th>Kód</th><th>Popis</th><th>Množstvo</th><th>Cena</th>") {
+		t.Fatalf("short form must select the row-6 header:\n%s", text)
+	}
+	if strings.HasPrefix(spreadsheetHeaderText(res), "Label; Value") {
+		t.Fatalf("metadata row must not be promoted to header:\n%s", text)
+	}
+}
+
+// TestDetectHeaderRow_RecoveryStartsAfterCandidate reproduces the ordering bug
+// where the width-recovery scan restarted at the top of the sheet and matched
+// a wide unstyled title row (row 1) instead of the real header below a
+// deferred narrow candidate.
+func TestDetectHeaderRow_RecoveryStartsAfterCandidate(t *testing.T) {
+	data := newTestXLSX(t, func(f *excelize.File) {
+		bold := mustNewStyle(t, f, &excelize.Style{Font: &excelize.Font{Bold: true}})
+		// Row 1: four unstyled text cells — wide enough to pass the ±2 median
+		// check if the recovery scan revisits it.
+		for i, v := range []string{"Section", "A", "Summary", "Note"} {
+			mustSetCell(t, f, "Sheet1", cellRef(rune('A'+i), 1), v)
+		}
+		// Rows 2–4: narrow bold metadata.
+		for r := 2; r <= 4; r++ {
+			mustSetCell(t, f, "Sheet1", cellRef('A', r), "Meta")
+			mustSetCell(t, f, "Sheet1", cellRef('B', r), "x")
+			mustSetCellStyle(t, f, "Sheet1", cellRef('A', r), cellRef('B', r), bold)
+		}
+		// Row 5: real unstyled 6-column header, outside the styled-scan window.
+		for i, hdr := range []string{"Col1", "Col2", "Col3", "Col4", "Col5", "Col6"} {
+			mustSetCell(t, f, "Sheet1", cellRef(rune('A'+i), 5), hdr)
+		}
+		// Rows 6–15: text-only data so the unstyled header gets no contrast
+		// signal and must be found by the width-recovery scan.
+		for r := 6; r <= 15; r++ {
+			for c := 0; c < 6; c++ {
+				mustSetCell(t, f, "Sheet1", cellRef(rune('A'+c), r), "value")
+			}
+		}
+	})
+	p, _ := NewXLSXParser("")
+	res := p.ParseWithResult(t.Context(), "ordering.xlsx", data)
+	if res.Err != nil {
+		t.Fatalf("ParseWithResult: %v", res.Err)
+	}
+	text := spreadsheetText(res)
+	if !strings.Contains(text, "<th>Col1</th>") {
+		t.Fatalf("recovery must find the header below the deferred candidate:\n%s", text)
+	}
+	if strings.HasPrefix(spreadsheetHeaderText(res), "Section;") {
+		t.Fatalf("title row above the deferred candidate must not be promoted:\n%s", text)
+	}
+}
+
+// TestDetectHeaderRow_MultiBlockKeepsFirstHeader covers multi-block sheets:
+// a narrow styled first header is deferred, but body-width data rows sit
+// between it and a later repeated header, so the recovery scan must stop and
+// keep the first styled header rather than demoting it to a data row.
+func TestDetectHeaderRow_MultiBlockKeepsFirstHeader(t *testing.T) {
+	data := newTestXLSX(t, func(f *excelize.File) {
+		bold := mustNewStyle(t, f, &excelize.Style{Font: &excelize.Font{Bold: true}})
+		// Row 1: real header, narrow (5 cells) relative to the 10-wide body.
+		for i, hdr := range []string{"Code", "Item", "Unit", "Qty", "Price"} {
+			mustSetCell(t, f, "Sheet1", cellRef(rune('A'+i), 1), hdr)
+		}
+		mustSetCellStyle(t, f, "Sheet1", "A1", "E1", bold)
+		// Rows 2–4: 10-wide numeric-majority data block.
+		for r := 2; r <= 4; r++ {
+			for c := 0; c < 10; c++ {
+				mustSetCell(t, f, "Sheet1", cellRef(rune('A'+c), r), r*c+1)
+			}
+		}
+		// Row 5: repeated header of the second block (styled, body width).
+		for c := 0; c < 10; c++ {
+			mustSetCell(t, f, "Sheet1", cellRef(rune('A'+c), 5), "H")
+		}
+		mustSetCellStyle(t, f, "Sheet1", "A5", "J5", bold)
+		// Rows 6–12: more numeric data.
+		for r := 6; r <= 12; r++ {
+			for c := 0; c < 10; c++ {
+				mustSetCell(t, f, "Sheet1", cellRef(rune('A'+c), r), r+c)
+			}
+		}
+	})
+	p, _ := NewXLSXParser("")
+	res := p.ParseWithResult(t.Context(), "multi-block.xlsx", data)
+	if res.Err != nil {
+		t.Fatalf("ParseWithResult: %v", res.Err)
+	}
+	text := spreadsheetText(res)
+	if !strings.Contains(text, "<th>Code</th>") {
+		t.Fatalf("first styled header must be kept, not demoted:\n%s", text)
+	}
+	if strings.Contains(text, "<th>H</th>") {
+		t.Fatalf("repeated header of a later block must not be promoted:\n%s", text)
+	}
+}
+
+// TestDetectHeaderRow_MergedHeaderOverWideBody covers a merged header whose
+// merge masters make the row look narrow against a wider body: only three
+// cells (A1:B1, C1:D1, E1:F1) sit over six text columns. The row must stay
+// the header — a lone narrow row is a narrow header, not a metadata preamble,
+// so the recovery scan must not promote the first data row.
+func TestDetectHeaderRow_MergedHeaderOverWideBody(t *testing.T) {
+	data := newTestXLSX(t, func(f *excelize.File) {
+		bold := mustNewStyle(t, f, &excelize.Style{Font: &excelize.Font{Bold: true}})
+		mustSetCell(t, f, "Sheet1", "A1", "Name")
+		mustSetCell(t, f, "Sheet1", "C1", "Amount")
+		mustSetCell(t, f, "Sheet1", "E1", "Date")
+		mustMergeCell(t, f, "Sheet1", "A1", "B1")
+		mustMergeCell(t, f, "Sheet1", "C1", "D1")
+		mustMergeCell(t, f, "Sheet1", "E1", "F1")
+		mustSetCellStyle(t, f, "Sheet1", "A1", "F1", bold)
+		// Rows 2–10: six text columns of data.
+		for r := 2; r <= 10; r++ {
+			for c, v := range []string{"item", "cat", "bob", "x", "y", "z"} {
+				mustSetCell(t, f, "Sheet1", cellRef(rune('A'+c), r), v)
+			}
+		}
+	})
+	p, _ := NewXLSXParser("")
+	res := p.ParseWithResult(t.Context(), "merged-header.xlsx", data)
+	if res.Err != nil {
+		t.Fatalf("ParseWithResult: %v", res.Err)
+	}
+	text := spreadsheetText(res)
+	if !strings.Contains(text, "<th") || !strings.Contains(text, "Name") {
+		t.Fatalf("merged row-1 header must be kept:\n%s", text)
+	}
+	if strings.Contains(text, "<th>item</th>") {
+		t.Fatalf("first data row must not be promoted to header:\n%s", text)
+	}
+}
+
+// TestDetectHeaderRow_NarrowPlainHeaderOverWideBody covers a plain 3-column
+// bold header over 6 columns of text data. Like the merged-header case the
+// header row is narrower than the body, and the recovery scan must not
+// promote the first data row.
+func TestDetectHeaderRow_NarrowPlainHeaderOverWideBody(t *testing.T) {
+	for _, merge := range [][2]string{{}, {"A2", "A3"}, {"B2", "C2"}} {
+		t.Run(merge[0]+merge[1], func(t *testing.T) {
+			data := newTestXLSX(t, func(f *excelize.File) {
+				bold := mustNewStyle(t, f, &excelize.Style{Font: &excelize.Font{Bold: true}})
+				for i, hdr := range []string{"Item", "Cat", "Bob"} {
+					mustSetCell(t, f, "Sheet1", cellRef(rune('A'+i), 1), hdr)
+				}
+				mustSetCellStyle(t, f, "Sheet1", "A1", "C1", bold)
+				for r := 2; r <= 10; r++ {
+					for c, v := range []string{"item", "cat", "bob", "x", "y", "z"} {
+						mustSetCell(t, f, "Sheet1", cellRef(rune('A'+c), r), v)
+					}
+				}
+				if merge[0] != "" {
+					if err := f.MergeCell("Sheet1", merge[0], merge[1]); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+			p, _ := NewXLSXParser("")
+			res := p.ParseWithResult(t.Context(), "narrow-header.xlsx", data)
+			if res.Err != nil {
+				t.Fatalf("ParseWithResult: %v", res.Err)
+			}
+			text := spreadsheetText(res)
+			if !strings.Contains(text, "<th>Item</th>") {
+				t.Fatalf("narrow row-1 header must be kept:\n%s", text)
+			}
+			if strings.Contains(text, "<th>item</th>") {
+				t.Fatalf("first data row must not be promoted to header:\n%s", text)
+			}
+		})
+	}
+}
+
+// TestDetectHeaderRow_RecoveryRejectsHalfNumericRow aligns the recovery scan
+// with the step-2 data-majority reject: a row whose non-empty cells are half
+// numeric is data, not a header, and must not be promoted by the width scan.
+func TestDetectHeaderRow_RecoveryRejectsHalfNumericRow(t *testing.T) {
+	data := newTestXLSX(t, func(f *excelize.File) {
+		bold := mustNewStyle(t, f, &excelize.Style{Font: &excelize.Font{Bold: true}})
+		// Rows 1–3: narrow bold metadata block (defers row 1, needs ≥1 more
+		// narrow row before recovery can fire).
+		for r := 1; r <= 3; r++ {
+			mustSetCell(t, f, "Sheet1", cellRef('A', r), "Meta")
+			mustSetCell(t, f, "Sheet1", cellRef('B', r), "x")
+			mustSetCellStyle(t, f, "Sheet1", cellRef('A', r), cellRef('B', r), bold)
+		}
+		// Row 4: body-width row, half text half numeric — data, not a header.
+		for i, v := range []string{"a", "b", "c", "1", "2", "3"} {
+			mustSetCell(t, f, "Sheet1", cellRef(rune('A'+i), 4), v)
+		}
+		// Rows 5–12: text data, body width.
+		for r := 5; r <= 12; r++ {
+			for c, v := range []string{"p", "q", "r", "s", "t", "u"} {
+				mustSetCell(t, f, "Sheet1", cellRef(rune('A'+c), r), v)
+			}
+		}
+	})
+	p, _ := NewXLSXParser("")
+	res := p.ParseWithResult(t.Context(), "half-numeric.xlsx", data)
+	if res.Err != nil {
+		t.Fatalf("ParseWithResult: %v", res.Err)
+	}
+	text := spreadsheetText(res)
+	if strings.Contains(text, "<th>a</th>") {
+		t.Fatalf("half-numeric row must not be promoted to header:\n%s", text)
+	}
+}
+
+// TestDetectHeaderRow_TitlePlusInvisibleFillHeader pins the title-stub
+// fallback: row 1 is a lone title cell and row 2 carries only excelize's
+// default pattern fill (Fill.Type "pattern" with no pattern or color), which
+// does not count as styled. The first text-majority row below the title is
+// still the header — a lone title cell is never a column header.
+func TestDetectHeaderRow_TitlePlusInvisibleFillHeader(t *testing.T) {
+	data := newTestXLSX(t, func(f *excelize.File) {
+		mustSetCell(t, f, "Sheet1", "A1", "Report Title")
+		// Row 2: header text with only the default pattern fill — invisible.
+		for i, hdr := range []string{"Name", "Category", "Owner"} {
+			mustSetCell(t, f, "Sheet1", cellRef(rune('A'+i), 2), hdr)
+		}
+		fillOnly := mustNewStyle(t, f, &excelize.Style{
+			Fill: excelize.Fill{Type: "pattern"},
+		})
+		mustSetCellStyle(t, f, "Sheet1", "A2", "C2", fillOnly)
+		// Rows 3–8: unstyled data.
+		for r := 3; r <= 8; r++ {
+			for i, v := range []string{"alice", "eng", "bob"} {
+				mustSetCell(t, f, "Sheet1", cellRef(rune('A'+i), r), v)
+			}
+		}
+	})
+	p, _ := NewXLSXParser("")
+	res := p.ParseWithResult(t.Context(), "invisible-fill.xlsx", data)
+	if res.Err != nil {
+		t.Fatalf("ParseWithResult: %v", res.Err)
+	}
+	text := spreadsheetText(res)
+	if !strings.Contains(text, "<th>Name</th><th>Category</th>") {
+		t.Fatalf("title stub must yield to the first text-majority row:\n%s", text)
+	}
+	if strings.HasPrefix(spreadsheetHeaderText(res), "Report Title") {
+		t.Fatalf("a lone title cell must not be treated as the header:\n%s", text)
+	}
+}
+
 // TestPadRowToWidth asserts the single-row padder widens with empty strings,
 // preserves existing cells, and never shrinks an already-wide row.
 func TestPadRowToWidth(t *testing.T) {
@@ -1143,6 +1573,38 @@ func TestPadRowToWidth(t *testing.T) {
 	padRowToWidth(&row, 2)
 	if len(row) != 5 {
 		t.Fatalf("must not shrink: want 5, got %d", len(row))
+	}
+}
+
+// TestMedianRowWidth verifies the sampling helper.
+func TestMedianRowWidth(t *testing.T) {
+	// Kros-style: 5 narrow rows, then 14 wide rows.
+	records := make([][]string, 20)
+	records[0] = []string{"Title"}
+	records[1] = []string{"Stavba:", "", "DSP MILLHAUS"}
+	records[2] = []string{"Objednávateľ:"}
+	records[3] = []string{"Zhotoviteľ:", "", "", "", "", "", "Spracoval:"}
+	records[4] = []string{"Miesto:", "", "", "", "", "", "Dátum:"}
+	for i := 5; i < 20; i++ {
+		records[i] = []string{"SO01", "", "OBJEKT", "17234914", "689480", "17924395", "3584879"}
+	}
+	got := medianRowWidth(records)
+	if got < 5 || got > 7 {
+		t.Fatalf("medianRowWidth = %d, want 5..7 for Kros-style sheet", got)
+	}
+
+	// Narrow sheet: all 2-cell rows → median = 2.
+	narrow := make([][]string, 10)
+	for i := range narrow {
+		narrow[i] = []string{"a", "b"}
+	}
+	if got := medianRowWidth(narrow); got != 2 {
+		t.Fatalf("medianRowWidth(narrow) = %d, want 2", got)
+	}
+
+	// Too few rows → 0.
+	if got := medianRowWidth([][]string{{"a"}, {"b"}}); got != 0 {
+		t.Fatalf("medianRowWidth(tiny) = %d, want 0", got)
 	}
 }
 
@@ -1171,5 +1633,405 @@ func TestXLSXParser_EmptySheet(t *testing.T) {
 	}
 	if len(res.JSON) != 0 {
 		t.Fatalf("empty sheet must yield empty JSON, got:\n%v", res.JSON)
+	}
+}
+
+// TestDetectHeaderRow_BlankRowBreaksRecovery pins the recovery gate: a blank
+// row inside a candidate metadata block ends the run, so a narrow styled row
+// above a blank row is the header — the scan must not continue past it and
+// promote the first body-width row.
+func TestDetectHeaderRow_BlankRowBreaksRecovery(t *testing.T) {
+	data := newTestXLSX(t, func(f *excelize.File) {
+		bold := mustNewStyle(t, f, &excelize.Style{Font: &excelize.Font{Bold: true}})
+		for i, hdr := range []string{"Item", "Cat", "Bob"} {
+			mustSetCell(t, f, "Sheet1", cellRef(rune('A'+i), 1), hdr)
+		}
+		mustSetCellStyle(t, f, "Sheet1", "A1", "C1", bold)
+		// Row 2 intentionally left blank.
+		for r := 3; r <= 12; r++ {
+			for c, v := range []string{"item", "cat", "bob", "x", "y", "z"} {
+				mustSetCell(t, f, "Sheet1", cellRef(rune('A'+c), r), v)
+			}
+		}
+	})
+	p, _ := NewXLSXParser("")
+	res := p.ParseWithResult(t.Context(), "blank-row.xlsx", data)
+	if res.Err != nil {
+		t.Fatalf("ParseWithResult: %v", res.Err)
+	}
+	text := spreadsheetText(res)
+	if !strings.Contains(text, "<th>Item</th>") {
+		t.Fatalf("narrow row-1 header before a blank row must be kept:\n%s", text)
+	}
+	if strings.Contains(text, "<th>item</th>") {
+		t.Fatalf("first data row must not be promoted to header:\n%s", text)
+	}
+}
+
+// TestDetectHeaderRow_MergedHeaderBelowMetadata pins merge-aware recovery:
+// a single metadata row is ambiguous, while two narrow metadata rows allow
+// recovery of a merged header — merge extents count toward the row width.
+func TestDetectHeaderRow_MergedHeaderBelowMetadata(t *testing.T) {
+	for _, metadataRows := range []int{1, 2} {
+		t.Run([]string{"", "single", "block"}[metadataRows], func(t *testing.T) {
+			data := newTestXLSX(t, func(f *excelize.File) {
+				bold := mustNewStyle(t, f, &excelize.Style{Font: &excelize.Font{Bold: true}})
+				for r := 1; r <= metadataRows; r++ {
+					mustSetCell(t, f, "Sheet1", cellRef('A', r), "Stavba:")
+					mustSetCell(t, f, "Sheet1", cellRef('B', r), "DSP MILLHAUS")
+					mustSetCellStyle(t, f, "Sheet1", cellRef('A', r), cellRef('B', r), bold)
+				}
+				headerRow := metadataRows + 1
+				for i, hdr := range []string{"Item", "Cat", "Bob", "x", "y", "z"} {
+					mustSetCell(t, f, "Sheet1", cellRef(rune('A'+i), headerRow), hdr)
+				}
+				for _, pair := range [][2]rune{{'A', 'B'}, {'C', 'D'}, {'E', 'F'}} {
+					if err := f.MergeCell("Sheet1", cellRef(pair[0], headerRow), cellRef(pair[1], headerRow)); err != nil {
+						t.Fatalf("merge: %v", err)
+					}
+				}
+				for r := headerRow + 1; r <= 12; r++ {
+					for c, v := range []string{"item", "cat", "bob", "x", "y", "z"} {
+						mustSetCell(t, f, "Sheet1", cellRef(rune('A'+c), r), v)
+					}
+				}
+			})
+			p, _ := NewXLSXParser("")
+			res := p.ParseWithResult(t.Context(), "merged-below-metadata.xlsx", data)
+			if res.Err != nil {
+				t.Fatalf("ParseWithResult: %v", res.Err)
+			}
+			text := spreadsheetText(res)
+			if metadataRows == 1 {
+				if !strings.Contains(text, "<th>Stavba:</th>") || strings.Contains(text, "<th colspan=\"2\">Item</th>") {
+					t.Fatalf("single metadata row must retain the conservative fallback:\n%s", text)
+				}
+			} else if !strings.Contains(text, "<th colspan=\"2\">Item</th>") {
+				t.Fatalf("merged header below a metadata block must be recovered:\n%s", text)
+			}
+			if strings.Contains(text, "<th>item</th>") {
+				t.Fatalf("first data row must not be promoted to header:\n%s", text)
+			}
+		})
+	}
+}
+
+func TestAxisToRCAbsoluteReferences(t *testing.T) {
+	cases := []struct {
+		axis     string
+		row, col int
+	}{
+		{"A1", 1, 1},
+		{"$A$1", 1, 1},
+		{"$B2", 2, 2},
+		{"A$5", 5, 1},
+		{"$AA$10", 10, 27},
+		{"$XFD$1048576", 1_048_576, 16_384},
+	}
+	for _, tc := range cases {
+		row, col := axisToRC(tc.axis)
+		if row != tc.row || col != tc.col {
+			t.Errorf("axisToRC(%q) = (%d, %d), want (%d, %d)", tc.axis, row, col, tc.row, tc.col)
+		}
+	}
+	if got := rangeTopRow("$A$5:$D$20"); got != 5 {
+		t.Errorf("rangeTopRow(%q) = %d, want 5", "$A$5:$D$20", got)
+	}
+	for _, axis := range []string{
+		"A$$1",
+		"$A$$1",
+		"A$1$",
+		"$A1$",
+		"A $1",
+		"A0",
+		"$A$0",
+		"XFE2",
+		"A1048577",
+		"ZZZZZZZZZZZZZZZZZZZZ1",
+	} {
+		if row, col := axisToRC(axis); row != 0 || col != 0 {
+			t.Errorf("axisToRC(%q) = (%d, %d), want malformed", axis, row, col)
+		}
+	}
+}
+
+func TestXLSXParserPreservesTitleBeforeHeader(t *testing.T) {
+	data := newTestXLSX(t, func(f *excelize.File) {
+		mustSetCell(t, f, "Sheet1", "A1", "角色岗位对照表")
+		mustMergeCell(t, f, "Sheet1", "A1", "C1")
+		for i, value := range []string{"序号", "流程中角色", "对应岗位"} {
+			mustSetCell(t, f, "Sheet1", cellAxis(2, i+1), value)
+		}
+		mustSetCell(t, f, "Sheet1", "A3", "1")
+		mustSetCell(t, f, "Sheet1", "B3", "销售代表")
+		mustSetCell(t, f, "Sheet1", "C3", "销售经理")
+	})
+	p, _ := NewXLSXParser("")
+	res := p.ParseWithResult(t.Context(), "roles.xlsx", data)
+	if res.Err != nil {
+		t.Fatal(res.Err)
+	}
+	item := res.JSON[0].ToMap()
+	td := item["table"].(*entity.TableData)
+	if td.Grid[0][0].Text != "角色岗位对照表" || td.Grid[1][0].Text != "序号" || td.Grid[2][1].Text != "销售代表" {
+		t.Fatalf("worksheet rows reordered: %+v", td.Grid)
+	}
+	if td.Grid[0][0].ColSpan != 3 {
+		t.Fatalf("title lost merge: %+v", td.Grid[0])
+	}
+	for i, pos := range item["positions"].([][]float64) {
+		if pos[1] != float64(i+1) {
+			t.Fatalf("position %d = %v", i, pos)
+		}
+	}
+}
+
+func TestDetectHeaderRow_TableRangeMustFitRows(t *testing.T) {
+	f := excelize.NewFile()
+	defer f.Close()
+	records := [][]string{{"Name", "Count"}, {"Alice", "1"}, {"Bob", "2"}}
+	tables := []excelize.Table{{Range: "$A$2:$B$3"}}
+	if got := detectHeaderRow(f, "Sheet1", records, tables, nil); got != 2 {
+		t.Fatalf("valid table top row: got %d, want 2", got)
+	}
+
+	tables[0].Range = "$A$5:$B$8"
+	if got := detectHeaderRow(f, "Sheet1", records, tables, nil); got != 1 {
+		t.Fatalf("out-of-range table top row: got %d, want fallback 1", got)
+	}
+}
+
+func TestCanonicalTableCapsMergedTitleWidth(t *testing.T) {
+	td := buildCanonicalTable(3, []string{"", "Name"}, []spreadsheetSegmentRow{
+		{rowNum: 1, cells: []string{"Title"}},
+		{rowNum: 2},
+	}, []mergeRange{{sr: 1, sc: 1, er: 3, ec: 16384}}, "Sheet1")
+	if len(td.Grid[0]) > 1000 || td.Grid[0][0].Text != "Title" || td.Grid[0][0].RowSpan != 3 {
+		t.Fatalf("merged title lost geometry or exceeded HTML span limit: %+v", td.Grid[0])
+	}
+}
+
+func TestCanonicalTableFallbackSkipsHeaderPadding(t *testing.T) {
+	row := make([]tableutil.CellInput, 1002)
+	for i := range row {
+		row[i] = tableutil.CellInput{Text: "x", ColSpan: 1000}
+	}
+	td := buildCanonicalTableData([][]tableutil.CellInput{row}, nil, "Sheet1", 2000)
+	if len(td.Grid) != 1 || len(td.Grid[0]) != 1002 || td.Grid[0][0].Text != "x" {
+		t.Fatalf("fallback grid = rows %d, cells %d, first %+v; want unpadded source row", len(td.Grid), len(td.Grid[0]), td.Grid[0][0])
+	}
+}
+
+func TestCanonicalTableSkipsPaddingBeyondBudget(t *testing.T) {
+	rows := make([][]tableutil.CellInput, 1001)
+	for i := range rows {
+		rows[i] = []tableutil.CellInput{{Text: "x"}}
+	}
+	td := buildCanonicalTableData(rows, nil, "Sheet1", 1000)
+	if len(td.Grid) != 1001 || len(td.Grid[0]) != 1 || td.Grid[0][0].Text != "x" {
+		t.Fatalf("over-budget padding must fall back unpadded: rows=%d row0=%d first=%+v", len(td.Grid), len(td.Grid[0]), td.Grid[0][0])
+	}
+}
+
+func writeUniformRows(t *testing.T, f *excelize.File, startRow, endRow int, values []string) {
+	t.Helper()
+	for r := startRow; r <= endRow; r++ {
+		for c, v := range values {
+			mustSetCell(t, f, "Sheet1", cellRef(rune('A'+c), r), v)
+		}
+	}
+}
+
+func parseBuiltXLSX(t *testing.T, name string, build func(f *excelize.File)) ParseResult {
+	t.Helper()
+	data := newTestXLSX(t, build)
+	p, err := NewXLSXParser("")
+	if err != nil {
+		t.Fatalf("NewXLSXParser: %v", err)
+	}
+	res := p.ParseWithResult(t.Context(), name, data)
+	if res.Err != nil {
+		t.Fatalf("ParseWithResult(%s): %v", name, res.Err)
+	}
+	return res
+}
+
+// TestDetectHeaderRow_StyledFullWidthMergedBannerSkipped reproduces the common
+// report layout where row 1 is a full-width merged title banner styled across
+// every merged cell (A1:F1). Because trailing merged cells carry style XML,
+// len(row) can be >= 2 while non-empty cell count is 1; detectHeaderRow must
+// skip the banner and locate the real column header below it.
+func TestDetectHeaderRow_StyledFullWidthMergedBannerSkipped(t *testing.T) {
+	res := parseBuiltXLSX(t, "banner.xlsx", func(f *excelize.File) {
+		bannerStyle := mustNewStyle(t, f, &excelize.Style{
+			Font: &excelize.Font{Bold: true},
+			Fill: excelize.Fill{Type: "pattern", Pattern: 1, Color: []string{"#D9E1F2"}},
+		})
+		hdrStyle := mustNewStyle(t, f, &excelize.Style{Font: &excelize.Font{Bold: true}})
+
+		mustSetCell(t, f, "Sheet1", "A1", "季度采购清单汇总表")
+		mustMergeCell(t, f, "Sheet1", "A1", "E1")
+		// A styled trailing whitespace cell keeps len(row) == 6 from GetRows
+		// while the trimmed non-empty cell count stays 1.
+		mustSetCell(t, f, "Sheet1", "F1", " ")
+		mustSetCellStyle(t, f, "Sheet1", "A1", "F1", bannerStyle)
+
+		writeUniformRows(t, f, 2, 2, []string{"序号", "商品名称", "规格", "状态", "负责人", "备注"})
+		mustSetCellStyle(t, f, "Sheet1", "A2", "F2", hdrStyle)
+
+		for r := 3; r <= 10; r++ {
+			mustSetCell(t, f, "Sheet1", cellRef('A', r), r-2)
+			for c, v := range []string{"笔记本电脑", "14寸", "已入库", "张三", "无"} {
+				mustSetCell(t, f, "Sheet1", cellRef(rune('B'+c), r), v)
+			}
+		}
+	})
+
+	if got := spreadsheetHeaderText(res); got != "序号; 商品名称; 规格; 状态; 负责人; 备注" {
+		t.Fatalf("header text = %q, want real row-2 column headers (full-width merged banner must be skipped)", got)
+	}
+}
+
+// TestDetectHeaderRow_MergedSubtitleInsideMetadataBlockDoesNotBreakRecovery
+// ensures a single-value merged subtitle row inside a top-of-sheet metadata
+// preamble stays narrow so width-based header recovery reaches the real header.
+func TestDetectHeaderRow_MergedSubtitleInsideMetadataBlockDoesNotBreakRecovery(t *testing.T) {
+	res := parseBuiltXLSX(t, "merged-subtitle.xlsx", func(f *excelize.File) {
+		bold := mustNewStyle(t, f, &excelize.Style{Font: &excelize.Font{Bold: true}})
+		mustSetCell(t, f, "Sheet1", "A1", "部门：")
+		mustSetCell(t, f, "Sheet1", "B1", "研发中心")
+		mustSetCellStyle(t, f, "Sheet1", "A1", "B1", bold)
+
+		mustSetCell(t, f, "Sheet1", "A2", "填表说明：以下为月度回归测试明细")
+		mustMergeCell(t, f, "Sheet1", "A2", "F2")
+		mustSetCell(t, f, "Sheet1", "A3", "日期：")
+		mustSetCell(t, f, "Sheet1", "B3", "2026-12-28")
+		mustSetCell(t, f, "Sheet1", "A4", "版本：")
+		mustSetCell(t, f, "Sheet1", "B4", "v1.0")
+
+		writeUniformRows(t, f, 5, 5, []string{"编号", "模块", "用例", "结果", "耗时", "负责人"})
+		writeUniformRows(t, f, 6, 15, []string{"TC1", "Parser", "XLSX", "PASS", "12ms", "Alice"})
+	})
+
+	if got := spreadsheetHeaderText(res); got != "编号; 模块; 用例; 结果; 耗时; 负责人" {
+		t.Fatalf("header text = %q, want row-5 column headers", got)
+	}
+}
+
+// TestDetectHeaderRow_TitleStubSkipsUnstyledNarrowMetadata ensures the
+// title-stub fallback skips a multi-row unstyled metadata preamble and finds
+// the real full-width column header underneath.
+func TestDetectHeaderRow_TitleStubSkipsUnstyledNarrowMetadata(t *testing.T) {
+	res := parseBuiltXLSX(t, "title-meta-header.xlsx", func(f *excelize.File) {
+		mustSetCell(t, f, "Sheet1", "A1", "系统接口清单")
+		mustMergeCell(t, f, "Sheet1", "A1", "F1")
+		mustSetCell(t, f, "Sheet1", "A2", "维护团队")
+		mustSetCell(t, f, "Sheet1", "B2", "基础架构组")
+		mustSetCell(t, f, "Sheet1", "A3", "更新日期")
+		mustSetCell(t, f, "Sheet1", "B3", "2026-12-28")
+		writeUniformRows(t, f, 4, 4, []string{"接口ID", "名称", "方法", "路径", "负责人", "状态"})
+		writeUniformRows(t, f, 5, 12, []string{"API-1", "查询", "GET", "/v1/items", "Bob", "启用"})
+	})
+
+	if got := spreadsheetHeaderText(res); got != "接口ID; 名称; 方法; 路径; 负责人; 状态" {
+		t.Fatalf("header text = %q, want row-4 full-width header", got)
+	}
+}
+
+// TestDetectHeaderRow_FullWidthMergedBodyNoteKeepsRow1Header ensures a lone
+// full-width merged body note below a narrow bold row-1 header does not extend
+// a metadata block and promote row 3 data into the header.
+func TestDetectHeaderRow_FullWidthMergedBodyNoteKeepsRow1Header(t *testing.T) {
+	res := parseBuiltXLSX(t, "merged-body-note.xlsx", func(f *excelize.File) {
+		bold := mustNewStyle(t, f, &excelize.Style{Font: &excelize.Font{Bold: true}})
+		writeUniformRows(t, f, 1, 1, []string{"Item", "Cat", "Owner"})
+		mustSetCellStyle(t, f, "Sheet1", "A1", "C1", bold)
+		mustSetCell(t, f, "Sheet1", "A2", "Section note spanning the table")
+		mustMergeCell(t, f, "Sheet1", "A2", "F2")
+		writeUniformRows(t, f, 3, 10, []string{"alpha", "beta", "gamma", "delta", "eps", "zeta"})
+	})
+
+	text := spreadsheetText(res)
+	if !strings.Contains(text, "<th>Item</th>") || strings.Contains(text, "<th>alpha</th>") {
+		t.Fatalf("row-1 header must be retained over a merged body note:\n%s", text)
+	}
+}
+
+// TestDetectHeaderRow_WideSheetStyledMajorityUsesFullNonEmptyCount ensures
+// unstyled cells beyond column BL (64) still count against the styled majority
+// so a single bold cell in column A does not promote a data row.
+func TestDetectHeaderRow_WideSheetStyledMajorityUsesFullNonEmptyCount(t *testing.T) {
+	res := parseBuiltXLSX(t, "wide-styled.xlsx", func(f *excelize.File) {
+		bold := mustNewStyle(t, f, &excelize.Style{Font: &excelize.Font{Bold: true}})
+		for col := 1; col <= 67; col++ {
+			mustSetCell(t, f, "Sheet1", cellAxis(1, col), "H"+strconv.Itoa(col))
+		}
+		mustSetCell(t, f, "Sheet1", "A2", "row2-a")
+		mustSetCellStyle(t, f, "Sheet1", "A2", "A2", bold)
+		for _, col := range []int{65, 66, 67} {
+			mustSetCell(t, f, "Sheet1", cellAxis(2, col), "tail")
+		}
+		writeUniformRows(t, f, 3, 8, []string{"data", "val"})
+	})
+
+	text := spreadsheetText(res)
+	if !strings.Contains(text, "<th>H1</th>") || strings.Contains(text, "<th>row2-a</th>") {
+		t.Fatalf("wide sheet must keep row-1 header:\n%s", text)
+	}
+}
+
+// TestDetectHeaderRow_NarrowRowStyledTieDoesNotOverrideRow1 ensures a sparse
+// narrow data row with only a 50% styled tie (1 of 2 non-empty cells bold)
+// is not deferred as a narrow header candidate over an unstyled row-1 header.
+func TestDetectHeaderRow_NarrowRowStyledTieDoesNotOverrideRow1(t *testing.T) {
+	res := parseBuiltXLSX(t, "narrow-tie.xlsx", func(f *excelize.File) {
+		bold := mustNewStyle(t, f, &excelize.Style{Font: &excelize.Font{Bold: true}})
+		writeUniformRows(t, f, 1, 1, []string{"ColA", "ColB", "ColC", "ColD", "ColE", "ColF"})
+		mustSetCell(t, f, "Sheet1", "A2", "Row2Label")
+		mustSetCell(t, f, "Sheet1", "F2", "Row2Note")
+		mustSetCellStyle(t, f, "Sheet1", "A2", "A2", bold)
+		writeUniformRows(t, f, 3, 10, []string{"v1", "v2", "v3", "v4", "v5", "v6"})
+	})
+
+	if got := spreadsheetHeaderText(res); got != "ColA; ColB; ColC; ColD; ColE; ColF" {
+		t.Fatalf("header text = %q, want unstyled row-1 header kept", got)
+	}
+}
+
+// TestDetectHeaderRow_Row1StyledTieKeptOverLaterNarrowRowAcrossBlank ensures a
+// narrow row-1 header with a 50% styled tie is retained as fallback so a bold
+// narrow row below a blank row cannot replace it.
+func TestDetectHeaderRow_Row1StyledTieKeptOverLaterNarrowRowAcrossBlank(t *testing.T) {
+	res := parseBuiltXLSX(t, "row1-tie-blank.xlsx", func(f *excelize.File) {
+		bold := mustNewStyle(t, f, &excelize.Style{Font: &excelize.Font{Bold: true}})
+		mustSetCell(t, f, "Sheet1", "A1", "Name")
+		mustSetCell(t, f, "Sheet1", "B1", "Owner")
+		mustSetCellStyle(t, f, "Sheet1", "A1", "A1", bold)
+		// Row 2 intentionally blank.
+		mustSetCell(t, f, "Sheet1", "A3", "Alice")
+		mustSetCell(t, f, "Sheet1", "B3", "Bob")
+		mustSetCellStyle(t, f, "Sheet1", "A3", "B3", bold)
+		writeUniformRows(t, f, 4, 12, []string{"v1", "v2", "v3", "v4", "v5", "v6"})
+	})
+
+	if got := spreadsheetHeaderText(res); got != "Name; Owner" {
+		t.Fatalf("header text = %q, want row-1 fallback %q", got, "Name; Owner")
+	}
+}
+
+// TestDetectHeaderRow_TitledSparseHeaderNotReplacedByData ensures a titled
+// sheet with a single unstyled sparse header row (partially blank labels) is
+// not replaced by the first unstyled text data row underneath.
+func TestDetectHeaderRow_TitledSparseHeaderNotReplacedByData(t *testing.T) {
+	res := parseBuiltXLSX(t, "titled-sparse.xlsx", func(f *excelize.File) {
+		mustSetCell(t, f, "Sheet1", "A1", "Report")
+		mustSetCell(t, f, "Sheet1", "A2", "Name")
+		mustSetCell(t, f, "Sheet1", "D2", "Owner")
+		writeUniformRows(t, f, 3, 10, []string{"alpha", "beta", "gamma", "alice", "eps", "zeta"})
+	})
+
+	text := spreadsheetText(res)
+	if !strings.Contains(text, "<th>Name</th>") || strings.Contains(text, "<th>alpha</th>") {
+		t.Fatalf("titled sparse row-2 header must be preserved:\n%s", text)
 	}
 }

@@ -12,13 +12,17 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package dao
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -28,13 +32,15 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	"ragflow/internal/entity/models"
+	"ragflow/internal/migration/progress"
 	parserchunk "ragflow/internal/parser/chunk"
 	parserpkg "ragflow/internal/parser/parser"
 	"ragflow/internal/utility"
 )
 
-// Use the project version shared with the dataset parser config cleanup.
-const ingestionParserConfigTargetVersion = knowledgebaseParserConfigTargetVersion
+// This version records both the flat-key conversion and the dataset cleanup.
+const ingestionParserConfigTargetVersion = "v1.0.0-rc2.dev1"
 
 // Python v0.27.2 stored component settings at the parser_config root. Convert
 // them to Go's component-scoped shape before the API discards unscoped keys.
@@ -51,17 +57,6 @@ type builtinIngestionTarget struct {
 	chunkerNode   string
 	tokenizerNode string
 	extractorNode string
-}
-
-func (t builtinIngestionTarget) hasFamily(family string) bool {
-	switch family {
-	case "pdf":
-		return t.pdf
-	case "spreadsheet":
-		return t.spreadsheet
-	default:
-		return false
-	}
 }
 
 // acceptsChunkParams reports whether the chunker accepts delimiter, overlap,
@@ -210,15 +205,10 @@ var (
 // They are deleted so the stored config stops advertising behaviour the Go
 // runtime does not implement; every drop is logged with table, row and field.
 var ingestionRetiredFlatKeys = []string{
-	// Spreadsheets are always rendered as segmented HTML; the flag only warns
-	// now (internal/parser/parser/office_table_render.go:deprecatedHTML4Excel).
 	"html4excel",
 	// Splits one parse into several ingestion jobs; it is not a page range and
 	// not a chunk size.
 	"task_page_size",
-	// Follows hyperlinks and indexes the linked content; unimplemented in Go.
-	"analyze_hyperlink",
-	"hyperlink_urls",
 	// Video parsing is rejected at dispatch
 	// (internal/ingestion/component/media_dispatch.go:maybeDispatchVideo).
 	"video_prompt",
@@ -245,6 +235,24 @@ type ingestionConfigMigrationRow struct {
 	ParserConfig *string `gorm:"column:parser_config"`
 }
 
+type ingestionConfigUpdate struct {
+	id, config string
+}
+
+type ingestionConfigCacheKey struct {
+	raw, parserID  string
+	customPipeline bool
+}
+
+type ingestionConfigConversion struct {
+	config  string
+	changed bool
+}
+
+// Bound the combined parameter payload. Larger configs are sent individually.
+const ingestionConfigUpdateBatchBytes = 512 * 1024
+const ingestionConfigCacheBytes = 16 * 1024 * 1024
+
 func migrateIngestionParserConfigs(ctx context.Context, db *gorm.DB) error {
 	version, err := GetDatabaseMigrationVersion(ctx, db)
 	if err != nil {
@@ -264,7 +272,7 @@ func migrateIngestionParserConfigs(ctx context.Context, db *gorm.DB) error {
 			continue
 		}
 		found = true
-		count, err := migrateIngestionConfigRows(ctx, db, target.model, target.table)
+		count, err := migrateIngestionParserConfigRows(ctx, db, target.model, target.table, false)
 		if err != nil {
 			return fmt.Errorf("migrate %s parser configs: %w", target.table, err)
 		}
@@ -274,52 +282,160 @@ func migrateIngestionParserConfigs(ctx context.Context, db *gorm.DB) error {
 	if !found {
 		return nil
 	}
-	// Cleanup shares this version: run it only after both conversions succeed.
-	if err := migrateKnowledgebaseParserConfig(ctx, db); err != nil {
-		return err
-	}
 	return setDatabaseMigrationVersion(ctx, db, ingestionParserConfigTargetVersion)
 }
 
-func migrateIngestionConfigRows(ctx context.Context, db *gorm.DB, model any, table string) (int, error) {
+// migrateIngestionParserConfigRows converts flat keys and removes retired
+// dataset sections in the initial pass. The later pass also normalizes nodes.
+func migrateIngestionParserConfigRows(ctx context.Context, db *gorm.DB, model any, table string, normalizeNodes bool) (int, error) {
+	cleanDatasetConfig := table == "knowledgebase" && !normalizeNodes
 	count := 0
+	// Most documents reuse a small set of configurations. Cache successful
+	// conversions across pages, bounded by both input and output size.
+	cache := make(map[ingestionConfigCacheKey]ingestionConfigConversion)
+	cacheBytes := 0
+	cacheEnabled := common.Logger == nil || !common.Logger.Core().Enabled(zap.DebugLevel)
 	var rows []ingestionConfigMigrationRow
-	result := db.WithContext(ctx).Model(model).
-		Select("id", "parser_id", "pipeline_id", "parser_config").Order("id").
-		FindInBatches(&rows, parserConfigMigrationBatchSize, func(batch *gorm.DB, _ int) error {
-			return batch.Transaction(func(tx *gorm.DB) error {
-				for _, row := range rows {
-					config, ok := parseParserConfig(row.ParserConfig)
+	query := db.WithContext(ctx).Model(model).Select("id", "parser_id", "pipeline_id", "parser_config").Order("id")
+	result := progress.FindInBatches(query, table, &rows, parserConfigMigrationBatchSize, func(batchDB *gorm.DB, _ int) error {
+		changedRows := 0
+		err := batchDB.Transaction(func(tx *gorm.DB) error {
+			updates := make([]ingestionConfigUpdate, 0, len(rows))
+			batchBytes := 0
+			for _, row := range rows {
+				if row.ParserConfig == nil {
+					continue
+				}
+				key := ingestionConfigCacheKey{
+					raw:            *row.ParserConfig,
+					parserID:       row.ParserID,
+					customPipeline: row.PipelineID != nil && strings.TrimSpace(*row.PipelineID) != "",
+				}
+				conversion, cached := cache[key]
+				if !cached {
+					logRow := ingestionConfigRow{table: table, rowID: row.ID}
+					config, ok := DecodeMigrationParserConfig(row.ParserConfig)
 					if !ok {
-						// An empty or absent payload carries nothing to migrate;
-						// a malformed one is rejected so the batch rolls back
-						// with the offending row named.
-						if row.ParserConfig == nil || strings.TrimSpace(*row.ParserConfig) == "" {
-							continue
+						if strings.TrimSpace(*row.ParserConfig) != "" {
+							logRow.logSkipped(errors.New("invalid parser_config JSON object"))
 						}
-						return fmt.Errorf("row %s: invalid parser_config JSON", row.ID)
-					}
-					extractorChanged, err := migrateExtractorConfig(config, row.ParserID, row.PipelineID)
-					if err != nil {
-						return fmt.Errorf("row %s: %w", row.ID, err)
-					}
-					ingestionChanged, err := migrateParserChunkerTokenizerConfig(config, row.ParserID, row.PipelineID, table, row.ID)
-					if err != nil {
-						return fmt.Errorf("row %s: %w", row.ID, err)
-					}
-					if !extractorChanged && !ingestionChanged {
 						continue
 					}
-					if err := tx.Model(model).Where("id = ?", row.ID).
-						Update("parser_config", entity.JSONMap(config)).Error; err != nil {
-						return fmt.Errorf("row %s: update parser_config: %w", row.ID, err)
+					changed, err := row.convertParserConfig(config, logRow, normalizeNodes)
+					if err != nil {
+						logRow.logSkipped(err)
+						if !cleanDatasetConfig {
+							continue
+						}
+						// Keep the original config when conversion fails, even if
+						// the converter already edited its decoded map.
+						config, _ = DecodeMigrationParserConfig(row.ParserConfig)
 					}
-					count++
+					if cleanDatasetConfig && removeRetiredDatasetParserConfigSections(config) {
+						changed = true
+					}
+					conversion.changed = changed
+					if changed {
+						encoded, encodeErr := json.Marshal(config)
+						if encodeErr != nil {
+							return fmt.Errorf("row %s: encode parser_config: %w", row.ID, encodeErr)
+						}
+						conversion.config = string(encoded)
+					}
+					entryBytes := len(key.raw) + len(key.parserID) + len(conversion.config)
+					if cacheEnabled && err == nil && entryBytes <= ingestionConfigCacheBytes {
+						if len(cache) >= 4096 || cacheBytes+entryBytes > ingestionConfigCacheBytes {
+							clear(cache)
+							cacheBytes = 0
+						}
+						cache[key] = conversion
+						cacheBytes += entryBytes
+					}
 				}
-				return nil
-			})
+				if !conversion.changed {
+					continue
+				}
+				// The UPDATE uses each ID in both CASE and WHERE.
+				rowBytes := len(conversion.config) + 2*len(row.ID)
+				if len(updates) > 0 && batchBytes+rowBytes > ingestionConfigUpdateBatchBytes {
+					if _, err := updateIngestionConfigs(tx, model, "parser_config", updates); err != nil {
+						return err
+					}
+					updates = updates[:0]
+					batchBytes = 0
+				}
+				updates = append(updates, ingestionConfigUpdate{id: row.ID, config: conversion.config})
+				batchBytes += rowBytes
+				changedRows++
+			}
+			_, err := updateIngestionConfigs(tx, model, "parser_config", updates)
+			return err
 		})
+		if err == nil {
+			count += changedRows
+		}
+		return err
+	})
 	return count, result.Error
+}
+
+func updateIngestionConfigs(tx *gorm.DB, model any, column string, updates []ingestionConfigUpdate) (int64, error) {
+	switch len(updates) {
+	case 0:
+		return 0, nil
+	case 1:
+		row := updates[0]
+		result := tx.Model(model).Where("id = ?", row.id).Update(column, row.config)
+		if result.Error != nil {
+			return 0, fmt.Errorf("row %s: update %s: %w", row.id, column, result.Error)
+		}
+		return result.RowsAffected, nil
+	}
+
+	var value strings.Builder
+	value.WriteString("CASE id")
+	args := make([]any, 0, 2*len(updates))
+	ids := make([]string, 0, len(updates))
+	for _, update := range updates {
+		value.WriteString(" WHEN ? THEN ?")
+		args = append(args, update.id, update.config)
+		ids = append(ids, update.id)
+	}
+	value.WriteString(" ELSE " + column + " END")
+	result := tx.Model(model).Where("id IN ?", ids).
+		Update(column, gorm.Expr(value.String(), args...))
+	if result.Error != nil {
+		return 0, fmt.Errorf("rows %s through %s: update %s: %w", ids[0], ids[len(ids)-1], column, result.Error)
+	}
+	return result.RowsAffected, nil
+}
+
+func (row ingestionConfigMigrationRow) convertParserConfig(config entity.JSONMap, logRow ingestionConfigRow, normalizeNodes bool) (bool, error) {
+	extractorChanged, err := migrateExtractorConfig(config, row.ParserID, row.PipelineID)
+	if err != nil {
+		return false, err
+	}
+	ingestionChanged, err := migrateParserChunkerTokenizerConfig(config, row.ParserID, row.PipelineID, logRow.table, row.ID)
+	if err != nil {
+		return false, err
+	}
+	if !normalizeNodes {
+		return extractorChanged || ingestionChanged, nil
+	}
+	nodeChanged, err := normalizeLegacyIngestionNodes(config, logRow)
+	if err != nil {
+		return false, err
+	}
+	return extractorChanged || ingestionChanged || nodeChanged, nil
+}
+
+// removeRetiredDatasetParserConfigSections removes settings for RAPTOR and GraphRAG.
+func removeRetiredDatasetParserConfigSections(config entity.JSONMap) bool {
+	_, raptor := config["raptor"]
+	_, graphrag := config["graphrag"]
+	delete(config, "raptor")
+	delete(config, "graphrag")
+	return raptor || graphrag
 }
 
 // migrateParserChunkerTokenizerConfig rewrites one row's Python-era flat Parser / Chunker /
@@ -385,9 +501,16 @@ type ingestionConfigRow struct {
 	rowID string
 }
 
+func (r ingestionConfigRow) logSkipped(err error) {
+	common.Debug("Skipping ingestion parser config the migration cannot convert",
+		zap.String("table", r.table),
+		zap.String("row_id", r.rowID),
+		zap.Error(err))
+}
+
 // retire records that a Python setting with an actual value has no Go target.
 func (r ingestionConfigRow) retire(field, reason string) {
-	common.Warn("Ingestion parser config: dropping setting with no Go consumer",
+	common.Debug("Ingestion parser config: dropping setting with no Go consumer",
 		zap.String("table", r.table),
 		zap.String("row_id", r.rowID),
 		zap.String("field", field),
@@ -479,10 +602,9 @@ func applyNodeWrites(config map[string]any, writes nodeWrites) (bool, error) {
 // convertIngestionParser moves the flat PDF-parser settings onto the row's
 // Parser node. An unsupported engine stops migration before the source is lost.
 func convertIngestionParser(config map[string]any, target builtinIngestionTarget, writes nodeWrites, row ingestionConfigRow) error {
-	if raw, ok := config["layout_recognize"]; ok {
-		if err := convertIngestionLayoutRecognize(raw, config, target, writes, row); err != nil {
-			return err
-		}
+	pdfMethod, err := convertIngestionLayoutRecognize(config, target, writes, row)
+	if err != nil {
+		return err
 	}
 	for _, key := range []string{"mineru_parse_method", "mineru_lang"} {
 		if raw, exists := config[key]; exists && raw != nil {
@@ -490,7 +612,7 @@ func convertIngestionParser(config map[string]any, target builtinIngestionTarget
 			if !ok {
 				return fmt.Errorf("%s must be a string, got %T", key, raw)
 			}
-			if target.hasFamily("pdf") {
+			if target.pdf {
 				writes.setSetup(target.parserNode, "pdf", key, value)
 			} else {
 				row.retire(key, "the targeted pipeline has no PDF file family")
@@ -499,7 +621,7 @@ func convertIngestionParser(config map[string]any, target builtinIngestionTarget
 	}
 	for _, key := range []string{"mineru_formula_enable", "mineru_table_enable"} {
 		if raw, exists := config[key]; exists && raw != nil {
-			if !target.hasFamily("pdf") {
+			if !target.pdf {
 				row.retire(key, "the targeted pipeline has no PDF file family")
 				continue
 			}
@@ -513,7 +635,7 @@ func convertIngestionParser(config map[string]any, target builtinIngestionTarget
 	if err := convertIngestionParserPages(config, target, writes, row); err != nil {
 		return err
 	}
-	if err := convertIngestionTCADPOptions(config, target, writes, row); err != nil {
+	if err := convertIngestionTCADPOptions(config, target, writes, row, pdfMethod); err != nil {
 		return err
 	}
 	if err := convertIngestionTableColumns(config, target, writes, row); err != nil {
@@ -545,62 +667,45 @@ func ingestionPDFParseMethod(raw string) (string, bool) {
 	if !parserpkg.IsPDFParseMethod(method) {
 		return "", false
 	}
-	switch method {
-	case "tcadp parser":
-		method = "tcadp"
-	case "plaintext", "plain text":
+	if method == "plaintext" || method == "plain text" {
 		method = "plain_text"
 	}
 	return method, true
 }
 
-// Resolve the flat engine choice without overriding an existing selector.
-func convertIngestionLayoutRecognize(raw any, config map[string]any, target builtinIngestionTarget, writes nodeWrites, row ingestionConfigRow) error {
-	// An existing selector owns the engine choice as a whole: filling its
-	// sibling could change which dispatcher wins, even if the old value stays.
-	if node, ok := config[target.parserNode].(map[string]any); ok {
-		if setup, ok := node["pdf"].(map[string]any); ok {
-			_, hasMethod := setup["parse_method"]
-			_, hasModel := setup["layout_recognizer"]
-			if hasMethod || hasModel {
-				// A PDF selector does not own the spreadsheet family's engine.
-				if value, ok := raw.(string); ok && target.hasFamily("spreadsheet") {
-					if method, known := ingestionPDFParseMethod(value); known && method == "tcadp" {
-						writes.setSetup(target.parserNode, "spreadsheet", "parse_method", method)
-						return nil
-					}
-				}
-				return nil
-			}
-		}
+// convertIngestionLayoutRecognize returns the effective PDF method for engine-specific options.
+func convertIngestionLayoutRecognize(config map[string]any, target builtinIngestionTarget, writes nodeWrites, row ingestionConfigRow) (string, error) {
+	node, _ := config[target.parserNode].(map[string]any)
+	pdf, _ := node["pdf"].(map[string]any)
+	if raw, exists := pdf["parse_method"]; exists {
+		value, _ := raw.(string)
+		method, _ := ingestionPDFParseMethod(value)
+		return method, nil
 	}
-	switch value := raw.(type) {
+	// An explicit model excludes the flat selector and is not a method name.
+	if _, exists := pdf["layout_recognizer"]; exists {
+		return "", nil
+	}
+
+	var method string
+	switch value := config["layout_recognize"].(type) {
 	case nil:
-		// A null engine means "unset": nothing to derive, nothing lost.
-		return nil
+		return "", nil
 	case bool:
 		// The dataset UI stored the DeepDOC toggle as a boolean.
-		method := "plain_text"
+		method = "plain_text"
 		if value {
 			method = "deepdoc"
 		}
-		if !target.hasFamily("pdf") {
-			row.retire("layout_recognize", "the targeted pipeline has no PDF file family")
-			return nil
-		}
-		writes.setSetup(target.parserNode, "pdf", "parse_method", method)
-		return nil
 	case string:
 		trimmed := strings.TrimSpace(value)
 		if trimmed == "" {
-			// Python's ParserConfig declares layout_recognize str with
-			// min_length 1, so an empty string is malformed rather than unset.
-			return fmt.Errorf("layout_recognize must not be empty")
+			return "", fmt.Errorf("layout_recognize must not be empty")
 		}
 		if ingestionLayoutModelReference(trimmed) {
-			if !target.hasFamily("pdf") {
+			if !target.pdf {
 				row.retire("layout_recognize", "the targeted pipeline has no PDF file family")
-				return nil
+				return "", nil
 			}
 			switch ingestionModelReferenceEngine(trimmed) {
 			case "paddleocr":
@@ -609,56 +714,48 @@ func convertIngestionLayoutRecognize(raw any, config map[string]any, target buil
 				// and instance segments are not dispatch selectors there. Store the
 				// engine name that branch reads instead of failing the migration.
 				writes.setSetup(target.parserNode, "pdf", "parse_method", "paddleocr")
-				return nil
-			case "mistral ocr", "somark", "opendataloader":
+				return "paddleocr", nil
+			case "mistral ocr":
+				if !models.IsMistralOCRModelReference(trimmed) {
+					return "", fmt.Errorf("layout_recognize %q is not a Mistral OCR model reference", trimmed)
+				}
+			case "somark", "opendataloader":
 				// These OCR selectors cannot be resolved by the Go ingestion
 				// dispatcher. Preserve them by stopping rather than sending them to
 				// generic VLM chat.
-				return fmt.Errorf("layout_recognize %q has no supported Go model-reference dispatch", trimmed)
+				return "", fmt.Errorf("layout_recognize %q has no supported Go model-reference dispatch", trimmed)
 			}
 			// Keep supported OCR and VLM model references whole.
 			writes.setSetup(target.parserNode, "pdf", "layout_recognizer", trimmed)
-			return nil
+			return "", nil
 		}
-		method, known := ingestionPDFParseMethod(trimmed)
+		var known bool
+		method, known = ingestionPDFParseMethod(trimmed)
 		if !known {
-			return fmt.Errorf("layout_recognize %q is not a supported Go parse method", trimmed)
+			return "", fmt.Errorf("layout_recognize %q is not a supported Go parse method", trimmed)
 		}
-		if target.pdf {
-			pdfMethod := method
-			// The existing PDF dispatcher recognizes the full TCADP spelling.
-			if method == "tcadp" {
-				pdfMethod = "tcadp parser"
-			}
-			writes.setSetup(target.parserNode, "pdf", "parse_method", pdfMethod)
-		}
-		if method == "tcadp" && target.hasFamily("spreadsheet") {
-			// Python applied one layout_recognizer to every file type, and
-			// Go's TCADP engine serves the spreadsheet family too.
-			writes.setSetup(target.parserNode, "spreadsheet", "parse_method", "tcadp")
-		}
-		if !target.hasFamily("pdf") && !(method == "tcadp" && target.hasFamily("spreadsheet")) {
-			row.retire("layout_recognize", "the targeted pipeline has no file family this engine serves")
-		}
-		return nil
 	default:
-		return fmt.Errorf("layout_recognize must be a string or a boolean, got %T", raw)
+		return "", fmt.Errorf("layout_recognize must be a string or a boolean, got %T", value)
 	}
+	if !target.pdf {
+		row.retire("layout_recognize", "the targeted pipeline has no PDF file family")
+		return "", nil
+	}
+	writes.setSetup(target.parserNode, "pdf", "parse_method", method)
+	return method, nil
 }
 
-// convertIngestionParserPages moves the flat page range onto the PDF family. An
-// unparseable range fails the batch, exactly as the same invalid range would
-// fail a write through the API, rather than being silently dropped.
+// convertIngestionParserPages moves the flat page range onto the PDF family.
 func convertIngestionParserPages(config map[string]any, target builtinIngestionTarget, writes nodeWrites, row ingestionConfigRow) error {
 	raw, ok := config["pages"]
 	if !ok {
 		return nil
 	}
-	if !target.hasFamily("pdf") {
+	if !target.pdf {
 		row.retire("pages", "the targeted pipeline has no PDF file family")
 		return nil
 	}
-	pages, err := utility.NormalizePDFPages(raw)
+	pages, err := utility.NormalizeLegacyPDFPages(raw)
 	if err != nil {
 		return fmt.Errorf("pages: %w", err)
 	}
@@ -675,79 +772,29 @@ func convertIngestionParserPages(config map[string]any, target builtinIngestionT
 	return nil
 }
 
-// convertIngestionTCADPOptions moves the TCADP response options onto every
-// family whose effective engine is TCADP. Both keys are read from the family
-// setup a parser configures itself with
-// (internal/parser/parser/{csv,xls,xlsx,ppt,pptx}_parser.go and
-// pdf_parser_common.go), so they follow the engine rather than the file type.
-func convertIngestionTCADPOptions(config map[string]any, target builtinIngestionTarget, writes nodeWrites, row ingestionConfigRow) error {
-	keys := []string{"table_result_type", "markdown_image_response_type"}
-	present := make(map[string]string, len(keys))
-	for _, key := range keys {
-		raw, ok := config[key]
-		if !ok || raw == nil {
+// convertIngestionTCADPOptions moves the TCADP response options onto the PDF
+// family when its effective engine is TCADP. Spreadsheet parsing is local and
+// does not consume these options.
+func convertIngestionTCADPOptions(config map[string]any, target builtinIngestionTarget, writes nodeWrites, row ingestionConfigRow, pdfMethod string) error {
+	for _, key := range []string{"table_result_type", "markdown_image_response_type"} {
+		raw := config[key]
+		if raw == nil {
 			continue
 		}
 		text, ok := raw.(string)
 		if !ok {
 			return fmt.Errorf("%s must be a string, got %T", key, raw)
 		}
-		if text != "" {
-			present[key] = text
-		}
-	}
-	if len(present) == 0 {
-		return nil
-	}
-	families := make([]string, 0, 2)
-	for _, family := range []string{"pdf", "spreadsheet"} {
-		if !target.hasFamily(family) {
+		if text == "" {
 			continue
 		}
-		if ingestionEffectiveFamilyEngine(config, writes, target.parserNode, family) == "tcadp" {
-			families = append(families, family)
+		if !target.pdf || pdfMethod != "tcadp parser" {
+			row.retire(key, "the targeted pipeline does not parse PDF with TCADP")
+			continue
 		}
-	}
-	if len(families) == 0 {
-		for key := range present {
-			row.retire(key, "no file family of the targeted pipeline parses with TCADP")
-		}
-		return nil
-	}
-	for key, text := range present {
-		for _, family := range families {
-			writes.setSetup(target.parserNode, family, key, text)
-		}
+		writes.setSetup(target.parserNode, "pdf", key, text)
 	}
 	return nil
-}
-
-// ingestionEffectiveFamilyEngine resolves the engine a family will actually run
-// with, mirroring the runtime precedence: an explicit param on the row wins over
-// the value this migration derives.
-func ingestionEffectiveFamilyEngine(config map[string]any, writes nodeWrites, parserNode, family string) string {
-	if node, ok := config[parserNode].(map[string]any); ok {
-		if setup, ok := node[family].(map[string]any); ok {
-			if existing, ok := setup["parse_method"].(string); ok && existing != "" {
-				if canonical, known := ingestionPDFParseMethod(existing); known {
-					return canonical
-				}
-				return strings.ToLower(existing)
-			}
-			if model, ok := setup["layout_recognizer"].(string); ok && model != "" {
-				return strings.ToLower(model)
-			}
-		}
-	}
-	if setup, ok := writes[parserNode][family].(map[string]any); ok {
-		if derived, ok := setup["parse_method"].(string); ok && derived != "" {
-			if method, known := ingestionPDFParseMethod(derived); known {
-				return method
-			}
-			return strings.ToLower(derived)
-		}
-	}
-	return ""
 }
 
 // convertIngestionTableColumns moves the table column role settings onto the
@@ -763,7 +810,7 @@ func convertIngestionTableColumns(config map[string]any, target builtinIngestion
 	if !hasMode && !hasRoles && !hasNames {
 		return nil
 	}
-	if !target.hasFamily("spreadsheet") {
+	if !target.spreadsheet {
 		row.retire(modeKey, "the targeted pipeline has no spreadsheet file family")
 		return nil
 	}
@@ -792,8 +839,7 @@ func convertIngestionTableColumns(config map[string]any, target builtinIngestion
 			text, _ := role.(string)
 			switch text {
 			case "vectorize":
-				// Python normalizes the retired role name at validation time
-				// (api/utils/validation_utils.py:legacy_vectorize_table_column_role).
+				// Normalize the retired "vectorize" role name to "indexing".
 				normalized[column] = "indexing"
 			case "indexing", "metadata", "both":
 				normalized[column] = text
@@ -827,8 +873,8 @@ func convertIngestionTableColumns(config map[string]any, target builtinIngestion
 }
 
 // ingestionLayoutModelReference reports whether a layout_recognize value names a
-// VLM model rather than a parse engine: Python's "<llm>@<instance>@<provider>"
-// composite (normalize_layout_recognizer) or a bare tenant model id.
+// VLM model rather than a parse engine: either a "<llm>@<instance>@<provider>"
+// composite reference or a bare tenant model id.
 func ingestionLayoutModelReference(raw string) bool {
 	if strings.Contains(raw, "@") {
 		return true
@@ -869,6 +915,14 @@ func convertIngestionChunker(config map[string]any, target builtinIngestionTarge
 	return convertIngestionParentChild(config, target, writes, row)
 }
 
+func ingestionConfigInt(raw any) (int, bool) {
+	if n, ok := raw.(json.Number); ok {
+		f, err := n.Float64()
+		return int(f), err == nil
+	}
+	return common.ToInt(raw)
+}
+
 // convertIngestionChunkTokenNum maps the flat token count onto the target
 // chunker's own param name. The meaning is not uniform across chunkers, so each
 // case states its own mapping or refuses.
@@ -879,15 +933,14 @@ func convertIngestionChunkTokenNum(config map[string]any, target builtinIngestio
 		// supplies: nothing is lost by deleting the flat key.
 		return
 	}
-	size, valid := common.ToInt(raw)
+	size, valid := ingestionConfigInt(raw)
 	if !valid {
 		row.retire("chunk_token_num", fmt.Sprintf("%v is not an integer", raw))
 		return
 	}
 	switch target.chunker {
 	case "GeneralChunker":
-		// 0 is legal here and means "no split window", the same thing Python
-		// set for spreadsheet and TCADP files at parse time.
+		// 0 is legal here and means "no split window".
 		if size < 0 {
 			row.retire("chunk_token_num", fmt.Sprintf("%d is negative", size))
 			return
@@ -901,13 +954,11 @@ func convertIngestionChunkTokenNum(config map[string]any, target builtinIngestio
 		}
 		writes.set(target.chunkerNode, "chunk_token_size", size)
 	case "TitleChunker":
-		// Known semantic difference: Python used chunk_token_num as the merge
-		// target of rag/app/{book,laws,paper}.py while Go's chunk_token_cap is a
-		// hard ceiling on an emitted chunk. 0 disables the ceiling in Go, which
-		// is what Python's "no cap" guard did, so it carries over; a non-zero
-		// value must be inside the range the chunker accepts or the component
-		// would refuse to build.
-		if size != 0 && (size < 128 || size > 8000) {
+		// Legacy chunk_token_num was a naive_merge target, whereas
+		// chunk_token_cap is a hard ceiling. Values outside the accepted
+		// 128..8000 range, including 0, are not valid caps, so drop the setting
+		// and keep the template default (512).
+		if size < 128 || size > 8000 {
 			row.retire("chunk_token_num", fmt.Sprintf("%d is outside the title chunker's accepted 128..8000 range", size))
 			return
 		}
@@ -983,7 +1034,7 @@ func convertIngestionContextSizes(config map[string]any, target builtinIngestion
 			row.retire(key, fmt.Sprintf("%s has no context size parameter", target.chunker))
 			continue
 		}
-		size, valid := common.ToInt(raw)
+		size, valid := ingestionConfigInt(raw)
 		if !valid || size < 0 {
 			row.retire(key, fmt.Sprintf("%v is not a non-negative integer", raw))
 			continue
@@ -1099,17 +1150,17 @@ func decodePythonChildDelimiter(text string) string {
 }
 
 // convertIngestionTokenizer moves the filename weight onto the row's tokenizer.
-// A null weight is left alone: Go's default (0.1) is Python's default too, and
+// A null weight is left alone so the tokenizer default (0.1) applies, and
 // the flat key is deleted either way.
 func convertIngestionTokenizer(config map[string]any, target builtinIngestionTarget, writes nodeWrites, row ingestionConfigRow) error {
 	raw, ok := config["filename_embd_weight"]
 	if !ok {
 		return nil
 	}
-	// search_method and fields belong to the flow Tokenizer component in Python
-	// too; the flat config never carried them, so they are neither migrated nor
-	// deleted here (the extractor migration leaves topn_tags/tag_kb_ids alone for
-	// the same reason).
+	// search_method and fields belong to the flow Tokenizer component; the flat
+	// config never carried them, so they are neither migrated nor deleted here
+	// (the extractor migration leaves topn_tags/tag_kb_ids alone for the same
+	// reason).
 	if raw == nil {
 		return nil
 	}
@@ -1127,32 +1178,65 @@ func convertIngestionTokenizer(config map[string]any, target builtinIngestionTar
 	return nil
 }
 
-var extractorFlatKeys = []string{"auto_keywords", "auto_questions", "enable_metadata", "metadata", "built_in_metadata"}
+// extractorLegacyNodeFlatKeys are the Extractor node keys rewritten into the
+// modular groups. "metadata" is deliberately absent: on a node it is the target
+// group, while at the parser_config root it is the flat transport key.
+var extractorLegacyNodeFlatKeys = []string{
+	"auto_keywords", "keywords_sys_prompt",
+	"auto_questions", "questions_sys_prompt",
+	"auto_tags", "tag_file_id",
+	"enable_summary", "sys_prompt", "field_name",
+	"enable_metadata", "metadata_config", "built_in_metadata", "fields",
+}
 
-// migrateExtractorConfig rewrites only Python's top-level extraction settings.
-// Existing node fields win over flat Python values. A modular metadata transport
-// object replaces node metadata, matching ApplyComponentScopedParserConfig.
-// Unsupported inputs return an error before the config is mutated.
-func migrateExtractorConfig(config map[string]any, parserID string, pipelineID *string) (bool, error) {
-	present := false
+var extractorFlatKeys = append(append([]string{}, extractorLegacyNodeFlatKeys...), "metadata")
+
+func hasExtractorFlatKey(config map[string]any) bool {
 	for _, key := range extractorFlatKeys {
 		if _, ok := config[key]; ok {
-			present = true
-			break
+			return true
 		}
 	}
-	if !present {
+	return false
+}
+
+// hasLegacyExtractorNodeFlatKey reports whether an Extractor node still carries
+// a flat key or a pre-modular metadata value. A node's modular "metadata" group
+// is the target shape and is not legacy.
+func hasLegacyExtractorNodeFlatKey(params map[string]any) bool {
+	for _, key := range extractorLegacyNodeFlatKeys {
+		if _, ok := params[key]; ok {
+			return true
+		}
+	}
+	raw, ok := params["metadata"]
+	return ok && !isExtractorMetadataGroupValue(raw)
+}
+
+// BuiltinIngestionExtractorNode returns the component that owns extraction
+// settings for a built-in parser, or an empty string if it has no Extractor.
+func BuiltinIngestionExtractorNode(parserID string) string {
+	return ingestionTargets[strings.ToLower(strings.TrimSpace(parserID))].extractorNode
+}
+
+// migrateExtractorConfig rewrites legacy top-level extraction settings.
+// Existing node fields win over flat top-level values. A modular metadata
+// transport object replaces node metadata, matching
+// ApplyComponentScopedParserConfig. Unsupported inputs return an error before
+// the config is mutated.
+func migrateExtractorConfig(config map[string]any, parserID string, pipelineID *string) (bool, error) {
+	if !hasExtractorFlatKey(config) {
 		return false, nil
 	}
+	fieldName, _ := config["field_name"].(string)
 	var targets []map[string]any
 	var newNode map[string]any
 	var extractorNode string
 	if pipelineID == nil || strings.TrimSpace(*pipelineID) == "" {
-		target, ok := ingestionTargets[strings.ToLower(strings.TrimSpace(parserID))]
-		if !ok || target.extractorNode == "" {
+		extractorNode = BuiltinIngestionExtractorNode(parserID)
+		if extractorNode == "" {
 			return false, nil
 		}
-		extractorNode = target.extractorNode
 		if raw, exists := config[extractorNode]; exists {
 			node, ok := raw.(map[string]any)
 			if !ok {
@@ -1164,112 +1248,321 @@ func migrateExtractorConfig(config map[string]any, parserID string, pipelineID *
 			targets = append(targets, newNode)
 		}
 	} else {
-		for id, raw := range config {
-			id = strings.ToLower(id)
-			if strings.HasPrefix(id, "extractor:") || strings.HasPrefix(id, "extractor_") {
-				if node, ok := raw.(map[string]any); ok {
-					targets = append(targets, node)
-				}
+		for _, id := range common.SortedExtractorKeys(config) {
+			if node, ok := config[id].(map[string]any); ok {
+				targets = append(targets, node)
 			}
 		}
 		if len(targets) == 0 {
 			return false, nil
 		}
 	}
-	groups, replaceMetadata, err := convertPythonExtractorGroups(config)
+	// Convert a target node's own pre-modular keys before applying the
+	// top-level flat values, so the node's explicit values keep precedence.
+	for _, node := range targets {
+		if fieldName, _ := node["field_name"].(string); fieldName != "" && extractorSysPromptGroup(fieldName) == "" {
+			common.Warn("Extractor field_name has no Go consumer; dropping",
+				zap.String("component", extractorNode),
+				zap.String("field_name", fieldName))
+		}
+		if _, err := normalizeLegacyExtractorNode(node); err != nil {
+			return false, err
+		}
+	}
+	groups, replaceMetadata, err := convertPythonExtractorGroups(config, extractorSysPromptGroup(fieldName))
 	if err != nil {
 		return false, err
 	}
 	for _, node := range targets {
-		for name := range groups {
-			if raw, exists := node[name]; exists && !(name == "metadata" && replaceMetadata) {
-				if _, ok := raw.(map[string]any); !ok {
-					return false, fmt.Errorf("%s group is not an object", name)
-				}
-			}
+		if _, err := applyExtractorGroups(node, groups, replaceMetadata); err != nil {
+			return false, err
 		}
 	}
-	for _, node := range targets {
-		for name, defaults := range groups {
-			group, ok := node[name].(map[string]any)
-			if !ok || (name == "metadata" && replaceMetadata) {
-				node[name] = maps.Clone(defaults)
-				continue
-			}
-			for key, value := range defaults {
-				if _, exists := group[key]; !exists {
-					group[key] = value
-				}
-			}
-		}
-	}
-	if newNode != nil {
+	if newNode != nil && len(groups) > 0 {
 		config[extractorNode] = newNode
 	}
 	for _, key := range extractorFlatKeys {
 		delete(config, key)
 	}
+	if fieldName != "" && fieldName != "summary" {
+		common.Warn("Extractor field_name has no Go consumer; dropping",
+			zap.String("field_name", fieldName),
+			zap.String("parser_id", parserID))
+	}
 	return true, nil
 }
 
-func convertPythonExtractorGroups(config map[string]any) (map[string]map[string]any, bool, error) {
-	groups := map[string]map[string]any{}
-	for _, field := range []struct{ key, group string }{{"auto_keywords", "keywords"}, {"auto_questions", "questions"}} {
-		if raw, exists := config[field.key]; exists {
-			value, ok := raw.(float64)
-			if raw == nil {
-				value, ok = 0, true
-			}
-			if !ok || value < 0 || value != float64(int(value)) {
-				return nil, false, fmt.Errorf("%s must be a non-negative integer", field.key)
-			}
-			groups[field.group] = map[string]any{"top_n": int(value)}
-		}
-	}
-	source := config
-	replaceMetadata := false
-	_, hasToggle := config["enable_metadata"]
-	_, hasFields := config["metadata"]
-	_, hasBuiltIn := config["built_in_metadata"]
-	if obj, ok := config["metadata"].(map[string]any); ok {
-		if len(obj) == 0 && !hasToggle && !hasBuiltIn {
-			source, replaceMetadata = obj, true
-		}
-		for _, key := range []string{"enabled", "metadata", "built_in_metadata"} {
-			if _, exists := obj[key]; exists {
-				source = obj
-				replaceMetadata = true
-				break
-			}
-		}
-	}
-	if hasToggle || hasFields || hasBuiltIn {
-		flag := source["enable_metadata"]
-		if replaceMetadata {
-			flag = source["enabled"]
-		}
-		if flag != nil {
-			switch value := flag.(type) {
-			case bool:
-			case float64:
-				if value != 0 && value != 1 {
-					return nil, false, fmt.Errorf("metadata enabled must be bool or 0/1")
+// applyExtractorGroups merges the converted groups into one Extractor node.
+// Existing node fields win per field; a dataset-level metadata transport object
+// replaces the node's metadata group. Legacy flat keys are removed afterwards.
+func applyExtractorGroups(params map[string]any, groups map[string]map[string]any, replaceMetadata bool) (bool, error) {
+	changed := false
+	for name := range groups {
+		if name == "metadata" {
+			if raw, exists := params[name]; exists && !replaceMetadata && isExtractorMetadataGroupValue(raw) {
+				if _, ok := raw.(map[string]any); !ok {
+					return false, fmt.Errorf("%s group is not an object", name)
 				}
-			default:
-				return nil, false, fmt.Errorf("metadata enabled must be bool or 0/1")
+			}
+			continue
+		}
+		if raw, exists := params[name]; exists {
+			if _, ok := raw.(map[string]any); !ok {
+				return false, fmt.Errorf("%s group is not an object", name)
 			}
 		}
-		fields, err := convertExtractorMetadataFields(source["metadata"])
-		if err != nil {
-			return nil, false, fmt.Errorf("metadata: %w", err)
+	}
+	for name, defaults := range groups {
+		if name == "metadata" {
+			existing, exists := params[name]
+			if !exists || replaceMetadata || !isExtractorMetadataGroupValue(existing) {
+				params[name] = maps.Clone(defaults)
+				changed = true
+				continue
+			}
 		}
-		builtIn, err := convertExtractorMetadataFields(source["built_in_metadata"])
-		if err != nil {
-			return nil, false, fmt.Errorf("built_in_metadata: %w", err)
+		group, ok := params[name].(map[string]any)
+		if !ok {
+			params[name] = maps.Clone(defaults)
+			changed = true
+			continue
 		}
-		groups["metadata"] = map[string]any{"enabled": common.ParserConfigBool(flag), "metadata": fields, "built_in_metadata": builtIn}
+		for key, value := range defaults {
+			if _, exists := group[key]; !exists {
+				group[key] = value
+				changed = true
+			}
+		}
+	}
+	for _, key := range extractorLegacyNodeFlatKeys {
+		if _, exists := params[key]; exists {
+			delete(params, key)
+			changed = true
+		}
+	}
+	return changed, nil
+}
+
+// extractorSysPromptGroup returns the modular group a legacy sys_prompt belongs
+// to. The pre-modular Extractor stored one field per node, so a node's
+// sys_prompt is that field's prompt; an unknown field has no prompt target.
+// An empty field_name is the transitional flat mirror of the summary prompt.
+func extractorSysPromptGroup(fieldName string) string {
+	switch fieldName {
+	case "", "summary":
+		return "summary"
+	case "keywords", "questions":
+		return fieldName
+	default:
+		return ""
+	}
+}
+
+func convertPythonExtractorGroups(config map[string]any, sysPromptGroup string) (map[string]map[string]any, bool, error) {
+	groups := map[string]map[string]any{}
+	for _, field := range []struct{ key, group string }{
+		{"auto_keywords", "keywords"},
+		{"auto_questions", "questions"},
+		{"auto_tags", "tags"},
+	} {
+		if raw, exists := config[field.key]; exists {
+			value, err := extractorTopN(field.key, raw)
+			if err != nil {
+				return nil, false, err
+			}
+			groups[field.group] = map[string]any{"top_n": value}
+		}
+	}
+	for _, field := range []struct{ key, group string }{
+		{"keywords_sys_prompt", "keywords"},
+		{"questions_sys_prompt", "questions"},
+	} {
+		if raw, exists := config[field.key]; exists {
+			value, err := extractorString(field.key, raw)
+			if err != nil {
+				return nil, false, err
+			}
+			if groups[field.group] == nil {
+				groups[field.group] = map[string]any{}
+			}
+			groups[field.group]["system_prompt"] = value
+		}
+	}
+	if raw, exists := config["sys_prompt"]; exists && sysPromptGroup != "" {
+		value, err := extractorString("sys_prompt", raw)
+		if err != nil {
+			return nil, false, err
+		}
+		if groups[sysPromptGroup] == nil {
+			groups[sysPromptGroup] = map[string]any{}
+		}
+		groups[sysPromptGroup]["system_prompt"] = value
+	}
+	if raw, exists := config["tag_file_id"]; exists {
+		value, err := extractorString("tag_file_id", raw)
+		if err != nil {
+			return nil, false, err
+		}
+		if groups["tags"] == nil {
+			groups["tags"] = map[string]any{}
+		}
+		groups["tags"]["tag_file_id"] = value
+	}
+	if raw, exists := config["field_name"]; exists && raw != nil {
+		if _, ok := raw.(string); !ok {
+			return nil, false, fmt.Errorf("field_name must be a string")
+		}
+	}
+	summary := groups["summary"]
+	if raw, exists := config["enable_summary"]; exists {
+		value, err := extractorBool("enable_summary", raw)
+		if err != nil {
+			return nil, false, err
+		}
+		if summary == nil {
+			summary = map[string]any{}
+			groups["summary"] = summary
+		}
+		summary["enabled"] = value
+	} else if field, _ := config["field_name"].(string); field == "summary" {
+		if summary == nil {
+			summary = map[string]any{}
+			groups["summary"] = summary
+		}
+		summary["enabled"] = true
+	}
+	metadata, replaceMetadata, err := convertExtractorMetadataGroups(config)
+	if err != nil {
+		return nil, false, err
+	}
+	if metadata != nil {
+		groups["metadata"] = metadata
 	}
 	return groups, replaceMetadata, nil
+}
+
+func extractorTopN(field string, raw any) (int, error) {
+	if raw == nil {
+		return 0, nil
+	}
+	value, ok := common.ToFloat(raw)
+	if _, text := raw.(string); text || !ok || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || math.Trunc(value) != value {
+		return 0, fmt.Errorf("%s must be a non-negative integer", field)
+	}
+	return int(value), nil
+}
+
+func extractorString(field string, raw any) (string, error) {
+	if raw == nil {
+		return "", nil
+	}
+	value, ok := raw.(string)
+	if !ok {
+		return "", fmt.Errorf("%s must be a string", field)
+	}
+	return value, nil
+}
+
+func extractorBool(field string, raw any) (bool, error) {
+	switch value := raw.(type) {
+	case nil:
+		return false, nil
+	case bool:
+		return value, nil
+	case float64, float32, int, int32, int64, json.Number:
+		if n, ok := common.ToFloat(value); ok && (n == 0 || n == 1) {
+			return n == 1, nil
+		}
+	}
+	return false, fmt.Errorf("%s must be bool or 0/1", field)
+}
+
+// isExtractorMetadataGroupValue distinguishes the modular metadata group from
+// the legacy flat field list / JSON Schema that share the "metadata" key.
+func isExtractorMetadataGroupValue(raw any) bool {
+	obj, ok := raw.(map[string]any)
+	if !ok {
+		return false
+	}
+	if len(obj) == 0 {
+		return true
+	}
+	for _, key := range []string{"enabled", "metadata", "built_in_metadata"} {
+		if _, exists := obj[key]; exists {
+			return true
+		}
+	}
+	return false
+}
+
+func convertExtractorMetadataGroups(config map[string]any) (map[string]any, bool, error) {
+	rawMetadata, hasMetadata := config["metadata"]
+	group := map[string]any(nil)
+	replaceMetadata := false
+	if obj, ok := rawMetadata.(map[string]any); ok && isExtractorMetadataGroupValue(obj) {
+		group = maps.Clone(obj)
+		replaceMetadata = true
+	}
+	if group == nil {
+		if raw, exists := config["metadata_config"]; exists && raw != nil {
+			obj, ok := raw.(map[string]any)
+			if !ok {
+				return nil, false, fmt.Errorf("metadata_config must be an object")
+			}
+			group = maps.Clone(obj)
+		}
+	}
+	_, hasToggle := config["enable_metadata"]
+	_, hasBuiltIn := config["built_in_metadata"]
+	_, hasFields := config["fields"]
+	if group == nil && !hasMetadata && !hasToggle && !hasBuiltIn && !hasFields {
+		return nil, false, nil
+	}
+	if group == nil {
+		group = map[string]any{}
+	}
+	if raw, exists := group["enabled"]; exists {
+		value, err := extractorBool("metadata.enabled", raw)
+		if err != nil {
+			return nil, false, err
+		}
+		group["enabled"] = value
+	} else if raw, exists := config["enable_metadata"]; exists {
+		value, err := extractorBool("enable_metadata", raw)
+		if err != nil {
+			return nil, false, err
+		}
+		group["enabled"] = value
+	} else {
+		group["enabled"] = false
+	}
+
+	var rawFields any
+	if value, exists := group["metadata"]; exists {
+		rawFields = value
+	} else if hasMetadata && !isExtractorMetadataGroupValue(rawMetadata) {
+		rawFields = rawMetadata
+	} else if hasFields {
+		rawFields = config["fields"]
+	}
+	fields, err := convertExtractorMetadataFields(rawFields)
+	if err != nil {
+		return nil, false, fmt.Errorf("metadata: %w", err)
+	}
+	group["metadata"] = fields
+
+	var rawBuiltIn any
+	if value, exists := group["built_in_metadata"]; exists {
+		rawBuiltIn = value
+	} else if hasBuiltIn {
+		rawBuiltIn = config["built_in_metadata"]
+	}
+	builtIn, err := convertExtractorMetadataFields(rawBuiltIn)
+	if err != nil {
+		return nil, false, fmt.Errorf("built_in_metadata: %w", err)
+	}
+	group["built_in_metadata"] = builtIn
+	return group, replaceMetadata, nil
 }
 
 // convertExtractorMetadataFields accepts field lists and flat JSON Schemas that
@@ -1277,6 +1570,16 @@ func convertPythonExtractorGroups(config map[string]any) (map[string]map[string]
 func convertExtractorMetadataFields(raw any) ([]common.MetadataFieldDef, error) {
 	if raw == nil {
 		return []common.MetadataFieldDef{}, nil
+	}
+	if defs, ok := raw.([]common.MetadataFieldDef); ok {
+		return defs, nil
+	}
+	if list, ok := raw.([]map[string]any); ok {
+		items := make([]any, len(list))
+		for index, item := range list {
+			items[index] = item
+		}
+		raw = items
 	}
 	if schema, ok := raw.(map[string]any); ok {
 		if len(schema) == 0 {

@@ -42,7 +42,7 @@ import (
 func newChunkerByName(name string, params map[string]any) (runtime.Component, error) {
 	switch name {
 	case ComponentNameTokenChunker:
-		// The DSL contract (shared by the web UI and the Python runtime)
+		// The DSL contract (shared by the web UI and the runtime)
 		// expresses single-chunk mode as TokenChunker delimiter_mode "one";
 		// in Go that behaviour lives in the OneChunker component.
 		if mode, _ := params["delimiter_mode"].(string); mode == "one" {
@@ -92,11 +92,10 @@ func stringListFromAny(in []any) []string {
 
 // compileDelimPattern compiles a TokenChunker-style []string delimiter list.
 // Every non-empty entry is active, including bare (non-backtick) delimiters,
-// mirroring Python naive_merge / rag/nlp/delim where bare single-character
-// delimiters still split. Backtick-wrapped entries contribute their inner
-// content. invokeTextPayload decides whether an active delimiter yields one
+// and bare single-character delimiters still split the text. Backtick-wrapped
+// entries contribute their inner content. Whether an active delimiter yields one
 // chunk per segment (custom/backtick, no merge) or splits into paragraphs that
-// are merged by token size (bare). Canonical single-string parser_config.delimiter
+// are merged by token size (bare) is decided by the caller. Canonical single-string parser_config.delimiter
 // Legacy single-string parsing is performed by GeneralChunker at its
 // configuration boundary; the shared regex helper only consumes canonical
 // delimiter lists.
@@ -120,7 +119,12 @@ func splitByDelim(text string, pattern *regexp.Regexp, keepDelim bool) []string 
 	if pattern == nil {
 		return []string{text}
 	}
-	idxs := pattern.FindAllStringIndex(text, -1)
+	var idxs [][]int
+	if keepDelim {
+		idxs = findBalancedSplitIndices(text, pattern)
+	} else {
+		idxs = pattern.FindAllStringIndex(text, -1)
+	}
 	if len(idxs) == 0 {
 		return []string{text}
 	}
@@ -236,13 +240,10 @@ func isMediaDocType(docType string) bool {
 	return false
 }
 
-// hasMediaPayload reports whether a chunk still carries retrievable media:
-// inline bytes, an uploaded reference, or a deferred media_ref that the
-// upload pass will materialize. A present but unusable reference counts:
-// dropping the item here would silently lose the image instead of letting
-// the materializer reject it.
+// A generated preview can illustrate a chunk once it has text, but does
+// not constitute a standalone attachment.
 func hasMediaPayload(ck schema.ChunkDoc) bool {
-	return ck.Image != "" || ck.ImgID != "" || ck.MediaRef != nil
+	return len(ck.Figures) > 0 || ck.Image != "" || ck.ImgID != "" || (ck.MediaRef != nil && ck.Fields["media_preview"] != true)
 }
 
 // itemTextOrFallback returns the item's preferred text, or "".
@@ -297,8 +298,7 @@ func toString(v any) string {
 // emptyOutputs returns the canonical no-chunks payload.
 func emptyOutputs() map[string]any {
 	return map[string]any{
-		"output_format": "chunks",
-		"chunks":        []map[string]any{},
+		"chunks": []map[string]any{},
 	}
 }
 
@@ -306,13 +306,11 @@ func emptyOutputs() map[string]any {
 // payload, shared by every chunker variant's decode step.
 func inputErrorOutput(err error) map[string]any {
 	return map[string]any{
-		"output_format": "chunks",
-		"chunks":        []map[string]any{},
-		"_ERROR":        fmt.Sprintf("Input error: %v", err),
+		"chunks": []map[string]any{},
+		"_ERROR": fmt.Sprintf("Input error: %v", err),
 	}
 }
 
-// chunkOutputs builds the canonical chunker output (output_format="chunks" +
 // chunks). The Go runtime passes only this explicit output to the next node,
 // so the run-level metadata that downstream components still need (e.g.
 // `name` for Tokenizer title embedding, or tenant_id/kb_id for embedding
@@ -324,18 +322,20 @@ func inputErrorOutput(err error) map[string]any {
 // step: every variant passes through this builder, so the folded text is what
 // the chunk id, the extractor, the tokenizer and the index write all see.
 func chunkOutputs(chunks []schema.ChunkDoc) map[string]any {
-	materialized := make([]schema.ChunkDoc, len(chunks))
-	for i := range chunks {
-		materialized[i] = materializeMediaContext(chunks[i])
+	wire := make([]map[string]any, len(chunks))
+	for i, ck := range chunks {
+		ck = materializeMediaContext(ck)
 		// Structural layout is chunker-internal: it is consumed by merge,
 		// split, and crop, and must not cross the output boundary. PDF model
 		// layouts (title/figure/equation/...) are not structural and pass
 		// through unchanged.
-		clearStructuralLayout(&materialized[i])
+		clearStructuralLayout(&ck)
+		wire[i] = ck.ToMap()
+		delete(wire[i], entity.DOCXCellContextKey)
+		delete(wire[i], entity.SlideVisionContextKey)
 	}
 	return map[string]any{
-		"output_format": "chunks",
-		"chunks":        schema.ChunkDocsToMaps(materialized),
+		"chunks": wire,
 	}
 }
 
@@ -356,21 +356,19 @@ func canonicalChunkText(ck schema.ChunkDoc) string {
 // keeps the source from colliding with ordinary chunk text.
 const mediaChunkIDPrefix = "\x00media:"
 
-// canonicalChunkID returns the deterministic chunk id: the single identity
-// used both as the MinIO object key and as ck["id"]. The id formula (ChunkID
-// over chunkIDSource) is centralized here, so the identity that feeds the
-// hash lives in exactly one place. The decorator in register.go re-derives
-// ck["id"] from the same already-finalized text as a fallback for chunks that
-// bypassed the streamed crop-upload path; the two routes cannot disagree
-// because a chunk is either stamped by crop-upload (and the decorator reuses
-// that id) or computed by the decorator fallback — never both. Position-only
-// title media instead reuses the coordinate-and-text id finalized after headings
-// are applied.
+// canonicalChunkID derives the crop/upload key from the canonical chunk source.
+// The decorator in register.go reuses stamped IDs or derives the same identity
+// from finalized text, media payloads and crop regions for chunks without a stamp.
+// Title-family media IDs also retain source identity when context or headings
+// give distinct captionless media the same text.
 func canonicalChunkID(docID string, ck schema.ChunkDoc) string {
-	// Title-family position-only media is stamped with both coordinates and
-	// finalized heading text. Keep that identity through crop uploads,
-	// including failed-upload retries.
-	if isMediaChunk(ck) && ck.ID != "" {
+	if ck.ID != "" && ck.Fields[schema.ParentImageIdentityKey] != nil {
+		return ck.ID
+	}
+	if len(ck.Figures) > 0 {
+		return imageOwnerID(docID, canonicalChunkText(ck), ck.Figures)
+	}
+	if ck.ID != "" && ck.Fields[titleMediaContextIDKey] == true {
 		return ck.ID
 	}
 	return common.ChunkID(docID, chunkIDSource(ck))
@@ -455,25 +453,28 @@ func mediaChunkIdentity(image, imgID string, ref *entity.MediaRef) string {
 }
 
 // materializeMediaContext folds a media chunk's surrounding context into its
-// body and clears the two fields that carried it. Python's chunker emits the
+// body and clears the two fields that carried it. chunker emits the
 // same shape — its finalize builds remove_tag(context_above + text +
-// context_below) and drops the fields (rag/flow/chunker/token_chunker.py:343-
-// 359) — which is why Python persists the context inside the chunk body.
+// context_below) and drops the fields — which is why persists the context
+// inside the chunk body
 // Folding here also puts the context into the chunk id (ChunkID hashes the
-// body), matching Python's id, which hashes the context-bearing body.
+// body), matching id, which hashes the context-bearing body
 //
-// Tag stripping runs after the merge, as in Python: the payload was already
+// Tag stripping runs after the merge, as in : the payload was already
 // stripped by the chunker, so this only covers the context, which is collected
 // from neighbouring units.
 //
 // The body goes through setChunkText, so TKNums keeps describing the body the
 // chunk carries now instead of the bare payload it replaced.
 //
-// Only media chunks carry context (attachMediaContext and
-// attachGeneralMediaContext write it), so text chunks pass through untouched.
+// Only media chunks carry context (attachSharedMediaContext writes it), so text
+// chunks pass through untouched.
 func materializeMediaContext(ck schema.ChunkDoc) schema.ChunkDoc {
 	if ck.ContextAbove == "" && ck.ContextBelow == "" {
 		return ck
+	}
+	if len(ck.Figures) > 0 {
+		ck.Figures = shiftFigures(ck.Figures, visibleLength(ck.ContextAbove))
 	}
 	setChunkText(&ck, removeTag(schema.ContextualText(ck)))
 	ck.ContextAbove = ""

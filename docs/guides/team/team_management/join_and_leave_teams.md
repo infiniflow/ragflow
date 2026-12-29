@@ -2,11 +2,14 @@
 sidebar_position: 2
 sidebar_label: Join and Leave Teams
 title: Join and Leave Teams
+sidebar_custom_props: {
+  categoryIcon: LucideLogOut
+}
 ---
 
 # Join and Leave Teams
 
-Use **User settings > Team** to view joined teams, respond to invitations, or leave a team.
+Use **Team** to view joined teams, respond to invitations, or leave a team.
 
 ## View Joined Teams
 

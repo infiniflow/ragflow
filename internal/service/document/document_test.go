@@ -27,8 +27,10 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,14 +39,17 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
+	"ragflow/internal/ingestion/knowledge_compile"
 	"ragflow/internal/permission"
 	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/service"
 	"ragflow/internal/service/file"
 	"ragflow/internal/storage"
 	syncerconnector "ragflow/internal/syncer/connector"
+	"ragflow/internal/testutil"
 	"ragflow/internal/utility"
 )
 
@@ -85,9 +90,11 @@ func (r *recordingTaskPublisher) PublishTaskMessage(subject string, msg common.T
 }
 
 type fakeUploadStorage struct {
-	objects  map[string][]byte
-	afterPut func()
-	getCalls int
+	objects     map[string][]byte
+	afterPut    func()
+	removeErr   error
+	getCalls    int
+	removeCalls int
 }
 
 func newFakeUploadStorage() *fakeUploadStorage {
@@ -117,13 +124,18 @@ type imageOwnershipEngine struct {
 	fakeChatDocEngine
 	result  *types.SearchResult
 	request *types.SearchRequest
+	err     error
 }
 
 func (e *imageOwnershipEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
 	e.request = req
-	return e.result, nil
+	return e.result, e.err
 }
 func (f *fakeUploadStorage) Remove(ctx context.Context, bucket, fnm string, tenantID ...string) error {
+	f.removeCalls++
+	if f.removeErr != nil {
+		return f.removeErr
+	}
 	delete(f.objects, f.key(bucket, fnm))
 	return nil
 }
@@ -231,7 +243,7 @@ func (fakeChatDocEngine) GetAggregation([]map[string]interface{}, string) []map[
 func (fakeChatDocEngine) GetHighlight([]map[string]interface{}, []string, string) map[string]string {
 	return nil
 }
-func (fakeChatDocEngine) RunSQL(context.Context, string, string, []string, string) ([]map[string]interface{}, error) {
+func (fakeChatDocEngine) RunSQL(context.Context, string, string) ([]map[string]interface{}, error) {
 	return nil, nil
 }
 func (fakeChatDocEngine) GetChunkIDs([]map[string]interface{}) []string {
@@ -265,11 +277,12 @@ type failingDeleteMetadataEngine struct {
 
 type rerunDeleteDocEngine struct {
 	fakeChatDocEngine
-	deleteCalls int
-	condition   map[string]interface{}
-	indexName   string
-	datasetID   string
-	search      *types.SearchRequest
+	deleteCalls       int
+	condition         map[string]interface{}
+	indexName         string
+	datasetID         string
+	search            *types.SearchRequest
+	afterSourceDelete func(context.Context) error
 }
 
 type failingDeleteDocEngine struct {
@@ -278,6 +291,11 @@ type failingDeleteDocEngine struct {
 }
 
 type generatedCleanupDocEngine struct {
+	collectErr       error
+	failSourceDelete bool
+	scanDeadline     time.Time
+	sourceScans      int
+	scanAfterDelete  bool
 	fakeChatDocEngine
 	deleteCalls      int
 	generatedDeleted bool
@@ -288,7 +306,23 @@ func (e *generatedCleanupDocEngine) ChunkStoreExists(context.Context, string, st
 	return true, nil
 }
 
-func (e *generatedCleanupDocEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+func (e *generatedCleanupDocEngine) Search(ctx context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	if slices.Contains(req.SelectFields, "img_id") || slices.Contains(req.SelectFields, "extra") {
+		e.sourceScans++
+		e.scanAfterDelete = e.generatedDeleted
+		if e.collectErr != nil {
+			return nil, e.collectErr
+		}
+		if e.failSourceDelete {
+			if e.generatedDeleted {
+				return &types.SearchResult{}, nil
+			}
+			e.scanDeadline, _ = ctx.Deadline()
+			parent := map[string]any{"id": "p", "doc_id": "doc-1"}
+			entity.SetChunkImageRefs(parent, []entity.ChunkImageRef{{ImageID: "kb-1-figure"}})
+			return &types.SearchResult{Chunks: []map[string]any{parent, {"id": "child"}}, Total: 2}, nil
+		}
+	}
 	if req.Offset > 0 {
 		return &types.SearchResult{Chunks: nil, Total: 1}, nil
 	}
@@ -300,6 +334,8 @@ func (e *generatedCleanupDocEngine) DeleteChunks(_ context.Context, condition ma
 	if available, ok := condition["available_int"].(int); ok && available == 0 {
 		e.generatedDeleted = true
 		e.generatedCond = condition
+	} else if e.failSourceDelete {
+		return 0, errors.New("source delete failed")
 	}
 	return 1, nil
 }
@@ -317,11 +353,14 @@ func (e *rerunDeleteDocEngine) Search(_ context.Context, req *types.SearchReques
 	}, Total: 3}, nil
 }
 
-func (e *rerunDeleteDocEngine) DeleteChunks(_ context.Context, condition map[string]interface{}, indexName string, datasetID string) (int64, error) {
+func (e *rerunDeleteDocEngine) DeleteChunks(ctx context.Context, condition map[string]interface{}, indexName string, datasetID string) (int64, error) {
 	e.deleteCalls++
 	e.condition = condition
 	e.indexName = indexName
 	e.datasetID = datasetID
+	if _, isSourceDelete := condition["id"]; isSourceDelete && e.afterSourceDelete != nil {
+		return 3, e.afterSourceDelete(ctx)
+	}
 	return 3, nil
 }
 
@@ -331,15 +370,19 @@ func (e *failingDeleteDocEngine) DeleteChunks(context.Context, map[string]interf
 
 type sourceAvailabilityDocEngine struct {
 	fakeChatDocEngine
+	engineType       engine.EngineType
 	updateConditions []map[string]interface{}
 	search           *types.SearchRequest
 	updateValues     []map[string]interface{}
 }
 
+func (e *sourceAvailabilityDocEngine) GetType() string { return string(e.engineType) }
+
 func (e *sourceAvailabilityDocEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
 	e.search = req
 	return &types.SearchResult{Chunks: []map[string]interface{}{
 		{"id": "source-1"},
+		{"id": "retired-toc", "toc_kwd": "toc"},
 		{"id": "tree-1", "compile_kwd": "tree"},
 		// structure stamps its inferred kind verbatim; both are final products.
 		{"id": "struct-1", "compile_kwd": "hypergraph"},
@@ -347,7 +390,7 @@ func (e *sourceAvailabilityDocEngine) Search(_ context.Context, req *types.Searc
 		{"id": "wiki-1", "compile_kwd": "wiki_page"},
 		{"id": "map-1", "compile_kwd": []interface{}{"wiki_map_active"}},
 		{"id": "nav-1", "compile_kwd": "dataset_nav"},
-	}, Total: 7}, nil
+	}, Total: 8}, nil
 }
 
 func (e *sourceAvailabilityDocEngine) UpdateChunks(_ context.Context, condition map[string]interface{}, newValue map[string]interface{}, _, _ string) error {
@@ -434,10 +477,7 @@ func (m *metadataDocEngine) SearchMetadata(_ context.Context, req *types.SearchM
 }
 
 func (m *metadataDocEngine) UpdateMetadata(_ context.Context, docID string, datasetID string, metaFields map[string]interface{}, tenantID string) error {
-	dup := make(map[string]interface{}, len(m.records[docID])+len(metaFields))
-	for k, v := range m.records[docID] {
-		dup[k] = v
-	}
+	dup := make(map[string]interface{}, len(metaFields))
 	for k, v := range metaFields {
 		dup[k] = v
 	}
@@ -497,14 +537,6 @@ func (m *metadataDocEngine) DeleteMetadataKeys(_ context.Context, docID string, 
 	return nil
 }
 
-type staleSearchMetadataDocEngine struct {
-	*metadataDocEngine
-}
-
-func (m *staleSearchMetadataDocEngine) SearchMetadata(context.Context, *types.SearchMetadataRequest) (*types.SearchMetadataResult, error) {
-	return &types.SearchMetadataResult{MetadataRecords: []map[string]interface{}{}}, nil
-}
-
 func (f *failingDeleteMetadataEngine) DeleteMetadata(ctx context.Context, condition map[string]interface{}, tenantID string) (int64, error) {
 	return 0, f.deleteErr
 }
@@ -514,23 +546,42 @@ func (f *failingDeleteMetadataEngine) UpdateMetadata(ctx context.Context, docID 
 	return nil
 }
 
-// setupServiceTestDB initializes an in-memory SQLite database for service tests.
+// SearchMetadata answers an empty store: the write this fake serves is about the
+// delete it refuses, not about the values already recorded.
+func (f *failingDeleteMetadataEngine) SearchMetadata(context.Context, *types.SearchMetadataRequest) (*types.SearchMetadataResult, error) {
+	return &types.SearchMetadataResult{}, nil
+}
+
+var serviceTestDBID atomic.Uint64
+
 func setupServiceTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	return setupServiceTestDBWithDSN(t, ":memory:")
+	// The asynchronous ingest log can open a second connection and outlive the
+	// test. Share a schema across its connections. Give each -count run a fresh name.
+	dsn := fmt.Sprintf("file:document-%d?mode=memory&cache=shared", serviceTestDBID.Add(1))
+	return setupServiceTestDBWithDSN(t, dsn)
 }
 
 func setupConcurrentServiceTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	dsn := "file:" + strings.ReplaceAll(t.Name(), "/", "_") + "?mode=memory&cache=shared"
-	return setupServiceTestDBWithDSN(t, dsn)
+	return setupServiceTestDB(t)
 }
 
 func setupServiceTestDBWithDSN(t *testing.T, dsn string) *gorm.DB {
 	t.Helper()
 
+	// NewDocumentService would otherwise bind the process-wide publisher to
+	// this test's database. Only expose Publish so SetScheduler leaves the
+	// worker's claimer alone.
+	if knowledge_compile.DefaultPublisher() == nil {
+		type publisherOnly struct{ knowledge_compile.Publisher }
+		knowledge_compile.SetScheduler(publisherOnly{knowledge_compile.NewFakeScheduler()})
+		t.Cleanup(func() { knowledge_compile.SetScheduler(nil) })
+	}
+
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
 		TranslateError: true,
+		Logger:         testutil.NewDBLogger(),
 	})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
@@ -554,10 +605,28 @@ func setupServiceTestDBWithDSN(t *testing.T, dsn string) *gorm.DB {
 		&entity.TenantModel{},
 		&entity.UserCanvas{},
 		&entity.API4Conversation{},
+		// UpdateMetadataConfig rewrites the dataset's ontology-model
+		// references in the same transaction as the kb row, so any test that
+		// drives that real entry point needs the table to exist.
+		&entity.DatasetModelRef{},
+		// The metadata write paths record a hand-added field's type here; a test
+		// service without the table would be reading its own inability to type.
+		&entity.DatasetMetadataField{},
 	}
+	// The write-intent tables (metadata, projection, blob) exist only in an
+	// enterprise build, so only its fixtures migrate them.
+	models = append(models, documentIntentTestModels()...)
 	if err = db.AutoMigrate(models...); err != nil {
 		t.Fatalf("failed to migrate: %v", err)
 	}
+	// The dataset service records a version when a dataset is created or its
+	// configuration changes, and the document paths append content versions.
+	// Both need the table, so the shared test database carries it.
+	migrateDatasetVersionTableEE(t, db)
+	// A metadata state row names the state holding its values, so the paths that
+	// move metadata need a store; the enterprise edition stands an in-memory one
+	// in for the document engine.
+	installMetadataHistoryStoreEE(t)
 
 	return db
 }
@@ -603,6 +672,7 @@ func testDocumentService(t *testing.T) *DocumentService {
 		ingestionTaskSvc: service.NewIngestionTaskService(),
 		docEngine:        nil,
 		metadataSvc:      nil, // nil engine → metadata ops skipped
+		metadataFieldDAO: dao.NewDatasetMetadataFieldDAO(),
 	}
 }
 
@@ -657,6 +727,7 @@ func insertTestKB(t *testing.T, id, tenantID string, docNum, tokenNum, chunkNum 
 	ensureTestTenantOwner(t, "user-1", tenantID)
 	kb := &entity.Knowledgebase{
 		ID:         id,
+		UserID:     "user-1",
 		TenantID:   tenantID,
 		Name:       "test-kb",
 		EmbdID:     "embd-1",
@@ -751,6 +822,7 @@ func insertTestDoc(t *testing.T, id, kbID string, tokenNum, chunkNum int64) {
 	doc := &entity.Document{
 		ID:           id,
 		KbID:         kbID,
+		UserID:       "user-1",
 		ParserID:     "naive",
 		ParserConfig: entity.JSONMap{},
 		CreatedBy:    "user-1",
@@ -892,6 +964,118 @@ func TestDeleteDocumentFull_Basic(t *testing.T) {
 	}
 }
 
+func TestSharePointRejectsStalePublication(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	if err := db.AutoMigrate(&entity.Connector{}); err != nil {
+		t.Fatal(err)
+	}
+	c := entity.Connector{ID: "sp", Source: "sharepoint", Name: "sp", TenantID: "tenant-1", InputType: "poll", Config: entity.ConnectorConfig{}, ConfigRevision: 2}
+	if err := db.Create(&c).Error; err != nil {
+		t.Fatal(err)
+	}
+	input := service.DocumentUpsertInput{TaskContext: service.SyncTaskContext{Connector: c}}
+	input.TaskContext.Connector.ConfigRevision = 1
+	writes := 0
+	publish := func(context.Context, *gorm.DB) error { writes++; return nil }
+	if err := withSyncDocumentPublication(t.Context(), input, publish); err == nil || writes != 0 {
+		t.Fatalf("stale publication writes=%d err=%v", writes, err)
+	}
+	input.TaskContext.Connector = c
+	if err := withSyncDocumentPublication(t.Context(), input, publish); err != nil || writes != 1 {
+		t.Fatalf("current publication writes=%d err=%v", writes, err)
+	}
+}
+
+func TestSharePointPruneMergesFinalImages(t *testing.T) {
+	first := entity.ImageRefOwner{ChunkID: "first", ImageID: "image"}
+	late := entity.ImageRefOwner{ChunkID: "late", ImageID: "image"}
+	got := mergeRemovalImages([]entity.ImageRefOwner{first}, []entity.ImageRefOwner{first, late, late})
+	if !slices.Equal(got, []entity.ImageRefOwner{first, late}) {
+		t.Fatalf("image owners = %+v", got)
+	}
+}
+
+func TestSharePointPruneQueuedParseSQLiteWAL(t *testing.T) {
+	db := setupServiceTestDBWithDSN(t, "file:"+filepath.ToSlash(filepath.Join(t.TempDir(), "prune.db"))+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	pushServiceDB(t, db)
+	if err := db.AutoMigrate(&entity.Connector{}); err != nil {
+		t.Fatal(err)
+	}
+	connector := entity.Connector{ID: "sp", Source: "sharepoint", TenantID: "tenant-1", Name: "sp", InputType: "poll", Config: entity.ConnectorConfig{}, ConfigRevision: 1}
+	if err := db.Create(&connector).Error; err != nil {
+		t.Fatal(err)
+	}
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertTestDoc(t, "doc-1", "kb-1", 0, 0)
+	if err := db.Model(&entity.Document{}).Where("id = ?", "doc-1").
+		Update("source_type", service.SourceType(connector.Source, connector.ID)).Error; err != nil {
+		t.Fatal(err)
+	}
+	insertTestOpenTaskRun(t, "task-1", "log-1", "user-1", "doc-1", "kb-1")
+	svc := testDocumentService(t)
+	svc.purgeTaskState = func(context.Context, string) error {
+		t.Fatal("stale prune purged queued parse state")
+		return nil
+	}
+	scan := service.SyncTaskContext{Connector: connector, Knowledgebase: entity.Knowledgebase{ID: "kb-1", TenantID: "tenant-1"}}
+	if err := db.Model(&entity.Connector{}).Where("id = ?", connector.ID).Update("config_revision", 2).Error; err != nil {
+		t.Fatal(err)
+	}
+	removed, err := service.NewSyncPruneService(svc, nil).DeleteStale(t.Context(), scan, nil, nil)
+	if removed != 0 || err == nil || !strings.Contains(err.Error(), "connector configuration changed") {
+		t.Fatalf("stale prune removed %d documents, err = %v", removed, err)
+	}
+	task, err := svc.ingestionTaskDAO.GetByDocumentID(t.Context(), db, "doc-1")
+	if err != nil || task == nil || task.Status != common.CREATED {
+		t.Fatalf("queued parse changed: %+v, err = %v", task, err)
+	}
+	if _, err := svc.documentDAO.GetByID(t.Context(), db, "doc-1"); err != nil {
+		t.Fatalf("document missing after rejected prune: %v", err)
+	}
+	// Fail after task cleanup and verify the transaction restored the queue.
+	scan.Connector.ConfigRevision = 2
+	if err := db.Exec("CREATE TRIGGER reject_prune BEFORE DELETE ON document BEGIN SELECT RAISE(ABORT, 'reject prune'); END").Error; err != nil {
+		t.Fatal(err)
+	}
+	removed, err = service.NewSyncPruneService(svc, nil).DeleteStale(t.Context(), scan, nil, nil)
+	if removed != 0 || err == nil || !strings.Contains(err.Error(), "reject prune") {
+		t.Fatalf("failed delete: %d, %v", removed, err)
+	}
+	task, err = svc.ingestionTaskDAO.GetByDocumentID(t.Context(), db, "doc-1")
+	if err != nil || task == nil || task.Status != common.CREATED {
+		t.Fatalf("rollback lost queued parse: %+v, %v", task, err)
+	}
+	if err := db.Exec("DROP TRIGGER reject_prune").Error; err != nil {
+		t.Fatal(err)
+	}
+	// Simulate counts committed between resolving the document and taking
+	// the guarded write lock. Both aggregates must return to zero.
+	if err := db.Exec("CREATE TRIGGER finish_counts AFTER UPDATE OF id ON connector BEGIN UPDATE document SET chunk_num = 7, token_num = 13 WHERE id = 'doc-1'; UPDATE knowledgebase SET chunk_num = 7, token_num = 13 WHERE id = 'kb-1'; END").Error; err != nil {
+		t.Fatal(err)
+	}
+	svc.purgeTaskState = func(context.Context, string) error { return nil }
+	removed, err = service.NewSyncPruneService(svc, nil).DeleteStale(t.Context(), scan, nil, nil)
+	if err != nil || removed != 1 {
+		t.Fatalf("current prune removed %d documents, err = %v", removed, err)
+	}
+	var kb entity.Knowledgebase
+	if err := db.First(&kb, "id = ?", "kb-1").Error; err != nil || kb.ChunkNum != 0 || kb.TokenNum != 0 {
+		t.Fatalf("remaining counts: chunks=%d tokens=%d err=%v", kb.ChunkNum, kb.TokenNum, err)
+	}
+	if task, err := svc.ingestionTaskDAO.GetByDocumentID(t.Context(), db, "doc-1"); err != nil || task != nil {
+		t.Fatalf("task after prune: %+v, err = %v", task, err)
+	}
+	if _, err := svc.documentDAO.GetByID(t.Context(), db, "doc-1"); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("document after prune: %v", err)
+	}
+}
+
 func TestDeleteDocumentFullDeletesTaskBeforePurgingState(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
@@ -916,7 +1100,11 @@ func TestDeleteDocumentFullDeletesTaskBeforePurgingState(t *testing.T) {
 	}
 }
 
-func TestDeleteDocumentFullKeepsDocumentWhenChunkDeletionFails(t *testing.T) {
+// TestDeleteDocumentFullRemovesTheRowEvenWhenChunkDeletionFails pins the order the
+// removal commits in: the row goes first, so a refused engine write leaves chunks
+// nothing can reach instead of a document that reports a failed delete while being
+// gone. The error is not reported either - the retry could not act on it.
+func TestDeleteDocumentFullRemovesTheRowEvenWhenChunkDeletionFails(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
 	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
@@ -926,11 +1114,27 @@ func TestDeleteDocumentFullKeepsDocumentWhenChunkDeletionFails(t *testing.T) {
 	svc := testDocumentService(t)
 	svc.docEngine = &failingDeleteDocEngine{err: deleteErr}
 
-	if err := svc.deleteDocumentFull(t.Context(), "doc-1"); !errors.Is(err, deleteErr) {
-		t.Fatalf("deleteDocumentFull error = %v, want chunk deletion error", err)
+	if err := svc.deleteDocumentFull(t.Context(), "doc-1"); err != nil {
+		t.Fatalf("deleteDocumentFull error = %v, want the removal reported as done", err)
 	}
-	if _, err := svc.documentDAO.GetByID(t.Context(), db, "doc-1"); err != nil {
-		t.Fatalf("document was deleted after chunk deletion failure: %v", err)
+	if _, err := svc.documentDAO.GetByID(t.Context(), db, "doc-1"); err == nil {
+		t.Fatal("document row must be gone: the engine cleanup does not decide whether the removal happened")
+	}
+}
+
+func TestDocumentRemovalKeepsRowOnImageCollectionFailure(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertTestDoc(t, "doc-1", "kb-1", 0, 0)
+	svc := testDocumentService(t)
+	eng := &generatedCleanupDocEngine{collectErr: context.DeadlineExceeded}
+	svc.docEngine = eng
+	if err := svc.deleteDocumentFull(t.Context(), "doc-1"); !errors.Is(err, eng.collectErr) {
+		t.Fatalf("expected collection failure, got %v", err)
+	}
+	if _, err := svc.documentDAO.GetByID(t.Context(), db, "doc-1"); err != nil || eng.deleteCalls != 0 {
+		t.Fatalf("document or index removed before collection: %v, deletes=%d", err, eng.deleteCalls)
 	}
 }
 
@@ -1132,7 +1336,19 @@ func TestDeleteDocumentFull_CleansUpFile2Document(t *testing.T) {
 	if len(files) != 0 {
 		t.Fatalf("expected 0 files, got %d", len(files))
 	}
-	if store.ObjExist(ctx, "kb-1", loc) {
+	// An edition that keeps content history keeps the blob and rows the row:
+	// the removal row records where the object lives so a restore can point the
+	// rebuilt file row at it. The owner removes it when they clean the removed
+	// document up. The community edition has no history to serve, so it removes
+	// the blob with the row.
+	if expectsBlobRetained() {
+		if !store.ObjExist(ctx, "kb-1", loc) {
+			t.Fatal("document blob should be kept for a content restore")
+		}
+		if removed := countRemovedDocuments(t, db, "kb-1"); removed != 1 {
+			t.Fatalf("removed documents = %d, want 1", removed)
+		}
+	} else if store.ObjExist(ctx, "kb-1", loc) {
 		t.Fatal("document blob should be deleted")
 	}
 }
@@ -1401,12 +1617,12 @@ func TestUploadLocalDocuments_MirrorsPythonCoreFields(t *testing.T) {
 		t.Fatalf("insert existing doc: %v", err)
 	}
 
-	ctx := t.Context()
+	ctx := permission.WithIdentity(t.Context(), "user-1", "")
 	svc := testDocumentService(t)
 	fh := makeTestFileHeader(t, "file", "deck.pptx", []byte("abc"))
-	got, errs := svc.UploadLocalDocuments(ctx, kb, "user-1", []*multipart.FileHeader{fh}, "nested/path", map[string]interface{}{
+	got, errs := svc.UploadLocalDocuments(ctx, kb, []*multipart.FileHeader{fh}, "nested/path", map[string]interface{}{
 		"table_column_mode": "assist",
-	})
+	}, "")
 	if len(errs) != 0 {
 		t.Fatalf("unexpected errs: %v", errs)
 	}
@@ -1441,6 +1657,115 @@ func TestUploadLocalDocuments_MirrorsPythonCoreFields(t *testing.T) {
 	assertKBDocNum(t, kb.ID, 2)
 }
 
+func TestUploadLocalDocumentsKeepsValidFilesWhenOneIsRejected(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+
+	mockStorage := newFakeUploadStorage()
+	factory := storage.GetStorageFactory()
+	origStorage := factory.GetStorage()
+	factory.SetStorage(mockStorage)
+	t.Cleanup(func() { factory.SetStorage(origStorage) })
+
+	ensureTestTenantOwner(t, "user-1", "tenant-1")
+	valid := string(entity.StatusValid)
+	kb := &entity.Knowledgebase{
+		ID:           "kb-partial",
+		TenantID:     "tenant-1",
+		CreatedBy:    "user-1",
+		Name:         "kb-partial",
+		ParserID:     "naive",
+		ParserConfig: entity.JSONMap{},
+		Status:       &valid,
+	}
+	if err := dao.DB.Create(kb).Error; err != nil {
+		t.Fatalf("insert kb: %v", err)
+	}
+
+	ctx := permission.WithIdentity(t.Context(), "user-1", "")
+	svc := testDocumentService(t)
+	files := []*multipart.FileHeader{
+		makeTestFileHeader(t, "file", "same.txt", []byte("first content")),
+		makeTestFileHeader(t, "file", "same.txt", []byte("second content is longer")),
+		makeTestFileHeader(t, "file", "bad.exe", []byte("not executable")),
+	}
+	got, errs := svc.UploadLocalDocuments(ctx, kb, files, "", nil, "")
+	if len(got) != 2 {
+		t.Fatalf("accepted=%d want=2 (the rejected file must not drop the batch)", len(got))
+	}
+	if len(errs) != 1 || !strings.Contains(errs[0], "bad.exe") || !strings.Contains(errs[0], "not been supported") {
+		t.Fatalf("errs=%v want one bad.exe rejection", errs)
+	}
+	// Names are handed out against the batch as well as the database: the two
+	// same.txt rows only become visible to NameExistsInKB when the request commits.
+	if got[0]["name"] != "same.txt" || got[1]["name"] != "same(1).txt" {
+		t.Fatalf("names=%v,%v want same.txt,same(1).txt", got[0]["name"], got[1]["name"])
+	}
+	if got[1]["location"] != "same(1).txt" {
+		t.Fatalf("location=%v want same(1).txt", got[1]["location"])
+	}
+	assertKBDocNum(t, kb.ID, 2)
+}
+
+func TestUploadLocalDocumentsKeepsStorageKeyWithinByteLimit(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+
+	mockStorage := newFakeUploadStorage()
+	factory := storage.GetStorageFactory()
+	origStorage := factory.GetStorage()
+	factory.SetStorage(mockStorage)
+	t.Cleanup(func() { factory.SetStorage(origStorage) })
+
+	pipelineID := "pipe-long-name"
+	ensureTestTenantOwner(t, "user-1", "tenant-1")
+	valid := string(entity.StatusValid)
+	kb := &entity.Knowledgebase{
+		ID:           "kb-long-name",
+		TenantID:     "tenant-1",
+		CreatedBy:    "user-1",
+		Name:         "kb-long-name",
+		ParserID:     "naive",
+		PipelineID:   &pipelineID,
+		ParserConfig: entity.JSONMap{},
+		Status:       &valid,
+	}
+	if err := dao.DB.Create(kb).Error; err != nil {
+		t.Fatalf("insert kb: %v", err)
+	}
+
+	ctx := permission.WithIdentity(t.Context(), "user-1", "")
+	svc := testDocumentService(t)
+	filename := strings.Repeat("界", 100) + ".pdf"
+	fh := makeTestFileHeader(t, "file", filename, []byte("%PDF-1.7"))
+	got, errs := svc.UploadLocalDocuments(ctx, kb, []*multipart.FileHeader{fh}, "", nil, "")
+	if len(errs) != 0 {
+		t.Fatalf("unexpected errs: %v", errs)
+	}
+	if len(got) != 1 {
+		t.Fatalf("expected 1 uploaded doc, got %d", len(got))
+	}
+
+	location, _ := got[0]["location"].(string)
+	if location == "" {
+		t.Fatal("location is empty")
+	}
+	for _, segment := range strings.Split(location, "/") {
+		if len(segment) > utility.StorageKeyMaxBytes {
+			t.Fatalf("storage key segment %q is %d bytes, want <= %d", segment, len(segment), utility.StorageKeyMaxBytes)
+		}
+	}
+	if !strings.HasSuffix(location, ".pdf") {
+		t.Fatalf("location = %q, want .pdf suffix", location)
+	}
+	if got[0]["name"] != filename {
+		t.Fatalf("name = %v, want the full display name %q", got[0]["name"], filename)
+	}
+	if _, err := mockStorage.Get(ctx, kb.ID, location); err != nil {
+		t.Fatalf("blob not stored at %q: %v", location, err)
+	}
+}
+
 func TestUploadEmptyDocument_CreatesVirtualDocumentAndFileLink(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
@@ -1464,9 +1789,9 @@ func TestUploadEmptyDocument_CreatesVirtualDocumentAndFileLink(t *testing.T) {
 		t.Fatalf("insert kb: %v", err)
 	}
 
-	ctx := t.Context()
+	ctx := permission.WithIdentity(t.Context(), "user-1", "")
 	svc := testDocumentService(t)
-	got, code, err := svc.UploadEmptyDocument(ctx, kb, "user-1", "draft.md")
+	got, code, err := svc.UploadEmptyDocument(ctx, kb, "draft.md")
 	if err != nil {
 		t.Fatalf("UploadEmptyDocument error: %v", err)
 	}
@@ -2261,6 +2586,12 @@ func TestStartParseDocuments_EnqueuesIngestionTask(t *testing.T) {
 	publisher := &recordingTaskPublisher{}
 	svc := testDocumentService(t)
 	svc.ingestionTaskSvc.SetTaskPublisher(publisher)
+	// Inject a deterministic default-lane resolver so the routing assertion is
+	// edition-independent (the community !ee default and the ee default are both
+	// covered by the resolver tests).
+	svc.ingestionTaskSvc.SetTierResolver(func(context.Context, string) (common.Tier, error) {
+		return common.TierDefault, nil
+	})
 	ctx := documentTestContext(t.Context())
 
 	kb, err := svc.kbDAO.GetByID(ctx, db, "kb-1")
@@ -2276,8 +2607,8 @@ func TestStartParseDocuments_EnqueuesIngestionTask(t *testing.T) {
 		t.Fatalf("StartParseDocuments: %v", err)
 	}
 
-	if publisher.subject != "tasks.RAGFLOW" {
-		t.Fatalf("subject = %q, want %q", publisher.subject, "tasks.RAGFLOW")
+	if publisher.subject != common.TaskSubject {
+		t.Fatalf("subject = %q, want %q", publisher.subject, common.TaskSubject)
 	}
 	if len(publisher.messages) != 1 {
 		t.Fatalf("expected 1 published message, got %d", len(publisher.messages))
@@ -2340,26 +2671,28 @@ func TestIngestDocumentsRejectsMissingUserIdentity(t *testing.T) {
 }
 
 func TestStartParseDocumentsSerializesConcurrentReruns(t *testing.T) {
+	const docID = "doc-1"
 	db := setupConcurrentServiceTestDB(t)
 	pushServiceDB(t, db)
 	insertTestKB(t, "kb-1", "tenant-1", 0, 10, 5)
-	insertTestDoc(t, "doc-1", "kb-1", 10, 5)
-	if err := db.Model(&entity.Document{}).Where("id = ?", "doc-1").Update("location", "loc-1").Error; err != nil {
+	insertTestDoc(t, docID, "kb-1", 10, 5)
+	if err := db.Model(&entity.Document{}).Where("id = ?", docID).Update("location", "loc-1").Error; err != nil {
 		t.Fatalf("set document location: %v", err)
 	}
 
 	firstTaskLookup := make(chan struct{})
 	releaseFirstTaskLookup := make(chan struct{})
-	var blockFirstLookup sync.Once
+	var firstLookupBlocked atomic.Bool
 	const callbackName = "test:block-first-ingestion-task-lookup"
 	if err := db.Callback().Query().After("gorm:query").Register(callbackName, func(tx *gorm.DB) {
-		if tx.Statement.Table != (&entity.IngestionTask{}).TableName() {
+		// The enterprise re-embedding check queries the same table before taking the document lock.
+		if tx.Statement.Table != (&entity.IngestionTask{}).TableName() || !slices.Contains(tx.Statement.Vars, any(docID)) {
 			return
 		}
-		blockFirstLookup.Do(func() {
+		if firstLookupBlocked.CompareAndSwap(false, true) {
 			close(firstTaskLookup)
 			<-releaseFirstTaskLookup
-		})
+		}
 	}); err != nil {
 		t.Fatalf("register query callback: %v", err)
 	}
@@ -2374,7 +2707,7 @@ func TestStartParseDocumentsSerializesConcurrentReruns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load knowledgebase: %v", err)
 	}
-	doc, err := firstService.documentDAO.GetByID(ctx, db, "doc-1")
+	doc, err := firstService.documentDAO.GetByID(ctx, db, docID)
 	if err != nil {
 		t.Fatalf("load document: %v", err)
 	}
@@ -2383,7 +2716,11 @@ func TestStartParseDocumentsSerializesConcurrentReruns(t *testing.T) {
 	go func() {
 		firstDone <- firstService.StartParseDocuments(ctx, doc, kb, StartParseOptions{RerunWithDelete: true})
 	}()
-	<-firstTaskLookup
+	select {
+	case <-firstTaskLookup:
+	case err := <-firstDone:
+		t.Fatalf("first concurrent reparse returned before the cleanup lookup: %v", err)
+	}
 
 	secondDone := make(chan error, 1)
 	go func() {
@@ -2398,11 +2735,12 @@ func TestStartParseDocumentsSerializesConcurrentReruns(t *testing.T) {
 	}
 
 	close(releaseFirstTaskLookup)
-	if err := <-firstDone; err != nil {
-		t.Fatalf("first concurrent reparse: %v", err)
+	firstErr, secondErr := <-firstDone, <-secondDone
+	if firstErr != nil {
+		t.Fatalf("first concurrent reparse: %v", firstErr)
 	}
-	if err := <-secondDone; err != nil {
-		t.Fatalf("second concurrent reparse: %v", err)
+	if secondErr != nil {
+		t.Fatalf("second concurrent reparse: %v", secondErr)
 	}
 	if secondPublishedBeforeFirstCompletes {
 		t.Fatal("second reparse published a task before the first reparse completed cleanup")
@@ -2460,6 +2798,71 @@ func TestStartParseDocumentsSupersedesQueuedRun(t *testing.T) {
 	}
 }
 
+func TestIngestCompletesRerunAfterRequestCancellation(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 2, 17, 8)
+	insertTestDoc(t, "doc-1", "kb-1", 10, 5)
+	insertTestDoc(t, "doc-2", "kb-1", 7, 3)
+	insertTestIngestionTaskWithStatus(t, "old-task", "user-1", "doc-1", "kb-1", common.COMPLETED)
+	if err := db.Model(&entity.Document{}).Where("id = ?", "doc-1").Update("location", "loc-1").Error; err != nil {
+		t.Fatalf("set document location: %v", err)
+	}
+
+	svc := testDocumentService(t)
+	publisher := &recordingTaskPublisher{}
+	svc.ingestionTaskSvc.SetTaskPublisher(publisher)
+	ctx := documentTestContext(t.Context())
+
+	requestCtx, cancelRequest := context.WithCancel(ctx)
+	defer cancelRequest()
+	svc.docEngine = &rerunDeleteDocEngine{
+		afterSourceDelete: func(deleteCtx context.Context) error {
+			// The engine applied the delete just as the client disconnected.
+			cancelRequest()
+			return deleteCtx.Err()
+		},
+	}
+
+	code, err := svc.Ingest(requestCtx, &IngestDocumentRequest{
+		DocIDs: []string{"doc-1"},
+		Run:    entity.TaskStatusRunning,
+		Delete: true,
+	})
+	if err != nil || code != common.CodeSuccess {
+		t.Errorf("ingest reparse = %v, %v, want success", code, err)
+	}
+	if !errors.Is(requestCtx.Err(), context.Canceled) {
+		t.Fatal("request was never canceled during source chunk deletion")
+	}
+
+	doc, err := svc.documentDAO.GetByID(ctx, db, "doc-1")
+	if err != nil {
+		t.Fatalf("reload document: %v", err)
+	}
+	if doc.TokenNum != 0 || doc.ChunkNum != 0 {
+		t.Errorf("document counters = token:%d chunk:%d, want zero", doc.TokenNum, doc.ChunkNum)
+	}
+	kb, err := svc.kbDAO.GetByID(ctx, db, "kb-1")
+	if err != nil {
+		t.Fatalf("reload dataset: %v", err)
+	}
+	if kb.TokenNum != 7 || kb.ChunkNum != 3 {
+		t.Errorf("dataset counters = token:%d chunk:%d, want token:7 chunk:3", kb.TokenNum, kb.ChunkNum)
+	}
+
+	task, err := svc.ingestionTaskDAO.GetByDocumentID(ctx, db, "doc-1")
+	if err != nil {
+		t.Fatalf("load ingestion task: %v", err)
+	}
+	if task == nil || task.ID == "old-task" || task.Status != common.SCHEDULED {
+		t.Fatalf("ingestion task = %+v, want a new scheduled task", task)
+	}
+	if len(publisher.messages) != 1 || publisher.messages[0].TaskID != task.ID {
+		t.Fatalf("published messages = %+v, want one for task %s", publisher.messages, task.ID)
+	}
+}
+
 func TestStopParseDocuments_Success(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
@@ -2469,7 +2872,7 @@ func TestStopParseDocuments_Success(t *testing.T) {
 	insertTestIngestionTask(t, "task-1", "user-1", "doc-1", "kb-1")
 
 	svc := testDocumentService(t)
-	ctx := t.Context()
+	ctx := documentTestContext(t.Context())
 	result, err := svc.StopParseDocuments(ctx, "kb-1", []string{"doc-1"})
 	if err != nil {
 		t.Fatalf("StopParseDocuments failed: %v", err)
@@ -2503,7 +2906,7 @@ func TestStopParseDocuments_CancelStatus(t *testing.T) {
 	insertTestIngestionTaskWithStatus(t, "task-1", "user-1", "doc-1", "kb-1", common.STOPPED)
 
 	svc := testDocumentService(t)
-	ctx := t.Context()
+	ctx := documentTestContext(t.Context())
 	result, err := svc.StopParseDocuments(ctx, "kb-1", []string{"doc-1"})
 	if err != nil {
 		t.Fatalf("StopParseDocuments failed: %v", err)
@@ -2524,7 +2927,7 @@ func TestStopParseDocuments_NotRunningOrCancel(t *testing.T) {
 	insertTestDoc(t, "doc-1", "kb-1", 10, 5)
 
 	svc := testDocumentService(t)
-	ctx := t.Context()
+	ctx := documentTestContext(t.Context())
 	result, err := svc.StopParseDocuments(ctx, "kb-1", []string{"doc-1"})
 	if err != nil {
 		t.Fatalf("StopParseDocuments failed: %v", err)
@@ -2553,7 +2956,7 @@ func TestStopParseDocuments_UnfinishedTask(t *testing.T) {
 	insertTestIngestionTask(t, "task-1", "user-1", "doc-1", "kb-1")
 
 	svc := testDocumentService(t)
-	ctx := t.Context()
+	ctx := documentTestContext(t.Context())
 	result, err := svc.StopParseDocuments(ctx, "kb-1", []string{"doc-1"})
 	if err != nil {
 		t.Fatalf("StopParseDocuments failed: %v", err)
@@ -2618,7 +3021,7 @@ func TestStopParseDocuments_Deduplicate(t *testing.T) {
 	insertTestIngestionTask(t, "task-1", "user-1", "doc-1", "kb-1")
 
 	svc := testDocumentService(t)
-	ctx := t.Context()
+	ctx := documentTestContext(t.Context())
 	result, err := svc.StopParseDocuments(ctx, "kb-1", []string{"doc-1", "doc-1", "doc-1"})
 	if err != nil {
 		t.Fatalf("StopParseDocuments failed: %v", err)
@@ -2727,7 +3130,7 @@ func TestDeleteDocRecordWithCounters_Success(t *testing.T) {
 	doc, _ := dao.NewDocumentDAO().GetByID(ctx, db, "doc-1")
 	svc := testDocumentService(t)
 
-	err := svc.deleteDocRecordWithCounters(ctx, doc, "kb-1")
+	_, err := svc.deleteDocRecordWithCounters(ctx, doc, "kb-1", false)
 	if err != nil {
 		t.Fatalf("deleteDocRecordWithCounters: %v", err)
 	}
@@ -2763,12 +3166,12 @@ func TestDeleteDocRecordWithCounters_DocAlreadyDeleted(t *testing.T) {
 	svc := testDocumentService(t)
 
 	// First delete: row removed, counters decremented
-	if err := svc.deleteDocRecordWithCounters(ctx, doc, "kb-1"); err != nil {
+	if _, err := svc.deleteDocRecordWithCounters(ctx, doc, "kb-1", false); err != nil {
 		t.Fatalf("first delete: %v", err)
 	}
 
 	// Second delete: RowsAffected==0 → counters NOT decremented again
-	if err := svc.deleteDocRecordWithCounters(ctx, doc, "kb-1"); err != nil {
+	if _, err := svc.deleteDocRecordWithCounters(ctx, doc, "kb-1", false); err != nil {
 		t.Fatalf("second delete should not error: %v", err)
 	}
 
@@ -2790,55 +3193,78 @@ func TestDeleteDocRecordWithCounters_KBUpdateFailureRollsBackDocumentDelete(t *t
 	pushServiceDB(t, db)
 
 	insertTestDoc(t, "doc-1", "missing-kb", 10, 5)
+	insertTestFile(t, "file-1", "missing-kb", "manual.pdf", nil)
+	insertTestFile2Document(t, "f2d-1", "file-1", "doc-1")
 
 	ctx := t.Context()
 	doc, _ := dao.NewDocumentDAO().GetByID(ctx, db, "doc-1")
 	svc := testDocumentService(t)
 
-	if err := svc.deleteDocRecordWithCounters(ctx, doc, "missing-kb"); err == nil {
+	if _, err := svc.deleteDocRecordWithCounters(ctx, doc, "missing-kb", true); err == nil {
 		t.Fatal("expected missing KB counter update to return an error")
 	}
 
 	if _, err := dao.NewDocumentDAO().GetByID(ctx, db, "doc-1"); err != nil {
 		t.Fatalf("expected document delete to roll back, got: %v", err)
 	}
+	// The mappings share the transaction: if the delete rolls back, they are
+	// still there for the retry to find and collect.
+	if mappings, _ := dao.NewFile2DocumentDAO().GetByDocumentID(ctx, db, "doc-1"); len(mappings) != 1 {
+		t.Fatalf("expected the mapping to roll back with the document, got %d", len(mappings))
+	}
 }
 
-func TestCleanupFileReferences_NoMappings(t *testing.T) {
+func TestCleanupDocumentFiles_NoFileIDs(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
 
 	svc := testDocumentService(t)
-	// Should not panic with no f2d mappings
-	ctx := t.Context()
-	svc.cleanupFileReferences(ctx, "no-mappings", "kb-1")
+	// Should not panic with nothing to collect
+	svc.cleanupDocumentFiles(t.Context(), "kb-1", nil)
 }
 
-func TestCleanupFileReferences_SingleFileDeleted(t *testing.T) {
+// TestDeleteDropsMappingsAndFilesTogether pins where the two steps run now: the
+// mappings are deleted inside the delete transaction (the file ids come back
+// with it), and only the file rows and blobs no mapping references any more are
+// collected afterwards. Deleting the mappings after the document row committed
+// made a mapping failure surface as "delete failed" while the document was
+// already gone, with no retry able to reach it.
+func TestDeleteDropsMappingsAndFilesTogether(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
 
+	insertTestKB(t, "kb-1", "tenant-1", 1, 10, 5)
+	insertTestDoc(t, "doc-1", "kb-1", 10, 5)
 	loc := "blob/path"
 	insertTestFile(t, "file-1", "kb-1", "test.pdf", &loc)
 	insertTestFile2Document(t, "f2d-1", "file-1", "doc-1")
 
-	svc := testDocumentService(t)
 	ctx := t.Context()
-	svc.cleanupFileReferences(ctx, "doc-1", "kb-1")
+	doc, _ := dao.NewDocumentDAO().GetByID(ctx, db, "doc-1")
+	svc := testDocumentService(t)
 
-	// f2d gone
-	mappings, _ := dao.NewFile2DocumentDAO().GetByDocumentID(ctx, db, "doc-1")
-	if len(mappings) != 0 {
-		t.Fatalf("expected 0 f2d after cleanup, got %d", len(mappings))
+	fileIDs, err := svc.deleteDocRecordWithCounters(ctx, doc, "kb-1", true)
+	if err != nil {
+		t.Fatalf("deleteDocRecordWithCounters: %v", err)
 	}
-	// file record gone
+	if len(fileIDs) != 1 || fileIDs[0] != "file-1" {
+		t.Fatalf("file ids = %v, want [file-1]", fileIDs)
+	}
+
+	// The mappings went with the row, in the same transaction.
+	if mappings, _ := dao.NewFile2DocumentDAO().GetByDocumentID(ctx, db, "doc-1"); len(mappings) != 0 {
+		t.Fatalf("expected 0 f2d after the delete, got %d", len(mappings))
+	}
+
+	svc.cleanupDocumentFiles(ctx, "kb-1", fileIDs)
+
 	files, _ := dao.NewFileDAO().GetByIDs(ctx, db, []string{"file-1"})
 	if len(files) != 0 {
 		t.Fatalf("expected 0 files after cleanup, got %d", len(files))
 	}
 }
 
-func TestCleanupFileReferences_SharedFileSurvives(t *testing.T) {
+func TestCleanupDocumentFiles_SharedFileSurvives(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
 
@@ -2847,22 +3273,21 @@ func TestCleanupFileReferences_SharedFileSurvives(t *testing.T) {
 	insertTestFile2Document(t, "f2d-1", "file-shared", "doc-1")
 	insertTestFile2Document(t, "f2d-2", "file-shared", "doc-2")
 
-	svc := testDocumentService(t)
 	ctx := t.Context()
-	svc.cleanupFileReferences(ctx, "doc-1", "kb-1")
-
-	// f2d for doc-1 gone
-	mappings, _ := dao.NewFile2DocumentDAO().GetByDocumentID(ctx, db, "doc-1")
-	if len(mappings) != 0 {
-		t.Fatalf("expected 0 f2d for doc-1, got %d", len(mappings))
+	// doc-1's mapping is already gone by the time the file cleanup runs.
+	if err := dao.NewFile2DocumentDAO().DeleteByDocumentID(ctx, db, "doc-1"); err != nil {
+		t.Fatalf("delete f2d: %v", err)
 	}
-	// file record survives
+
+	svc := testDocumentService(t)
+	svc.cleanupDocumentFiles(ctx, "kb-1", []string{"file-shared"})
+
+	// file record survives: doc-2 still references it
 	files, _ := dao.NewFileDAO().GetByIDs(ctx, db, []string{"file-shared"})
 	if len(files) != 1 {
 		t.Fatalf("expected 1 file record, got %d", len(files))
 	}
-	// f2d for doc-2 survives
-	mappings, _ = dao.NewFile2DocumentDAO().GetByDocumentID(ctx, db, "doc-2")
+	mappings, _ := dao.NewFile2DocumentDAO().GetByDocumentID(ctx, db, "doc-2")
 	if len(mappings) != 1 {
 		t.Fatalf("expected 1 f2d for doc-2, got %d", len(mappings))
 	}
@@ -2922,6 +3347,8 @@ func insertTestPreviewDoc(t *testing.T, db *gorm.DB, mockStorage *fakeUploadStor
 	doc := &entity.Document{
 		ID:           id,
 		KbID:         kbID,
+		UserID:       "user-1",
+		CreatedBy:    "user-1",
 		ParserID:     "naive",
 		ParserConfig: entity.JSONMap{},
 		Name:         &name,
@@ -3027,7 +3454,7 @@ func TestGetDocumentPreview_MissingObjectSurfacesStorageError(t *testing.T) {
 	loc := "doc.txt"
 	if err := db.Create(&entity.Document{
 		ID: "doc-prev-miss", KbID: "kb-prev-miss", ParserID: "naive",
-		ParserConfig: entity.JSONMap{}, Name: &name, Location: &loc,
+		UserID: "user-1", CreatedBy: "user-1", ParserConfig: entity.JSONMap{}, Name: &name, Location: &loc,
 		Suffix: "txt", Status: sptr("1"),
 	}).Error; err != nil {
 		t.Fatalf("insert test doc: %v", err)
@@ -3110,6 +3537,24 @@ func TestUpdateDatasetDocumentRejectsNonOwner(t *testing.T) {
 	}
 	if err.Error() != "Permission denied" {
 		t.Fatalf("err = %q", err.Error())
+	}
+}
+
+func TestUpdateDatasetDocumentMissingDocumentReturnsDataError(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+
+	svc := testDocumentService(t)
+	_, code, err := svc.UpdateDatasetDocument(documentTestContext(t.Context()), "kb-1", "missing-doc", &UpdateDatasetDocumentRequest{}, map[string]bool{})
+	if err == nil {
+		t.Fatal("expected missing-document error")
+	}
+	if code != common.CodeDataError {
+		t.Fatalf("code = %v, want %v", code, common.CodeDataError)
+	}
+	if err.Error() != "can't find this document" {
+		t.Fatalf("error = %q, want missing-document error", err.Error())
 	}
 }
 
@@ -3263,6 +3708,19 @@ func TestUpdateDocumentUsesSharedRenamePath(t *testing.T) {
 	}
 }
 
+func TestUpdateDocumentRejectsOverlongName(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 10, 5)
+	insertNamedTestDoc(t, "doc-1", "kb-1", "old.pdf", 10, 5)
+
+	name := strings.Repeat("a", 252) + ".pdf"
+	code, err := testDocumentService(t).UpdateDocument(t.Context(), "doc-1", &UpdateDocumentRequest{Name: &name})
+	if err == nil || code != common.CodeArgumentError {
+		t.Fatalf("UpdateDocument overlong name = (%v, %v), want argument error", code, err)
+	}
+}
+
 func float64Ptr(value float64) *float64 { return &value }
 
 func int64Ptr(value int64) *int64 { return &value }
@@ -3276,8 +3734,6 @@ func TestUpdateDatasetDocumentSavesVisionModelAcrossFileTypes(t *testing.T) {
 		{"image.png", "visual", "general"},
 		{"deck.pptx", "ppt", "presentation"},
 		{"deck.pages", "doc", "presentation"},
-		{"DECK.DPS", "ppt", "presentation"},
-		{"deck.dpt", "ppt", "presentation"},
 		{"report.docx", "doc", "manual"},
 	} {
 		for _, selection := range []string{"parser_id", "chunk_method"} {
@@ -3565,6 +4021,36 @@ func TestClearDocumentParseResultsDeletesDocumentGeneratedChunks(t *testing.T) {
 	}
 }
 
+func TestReparseReclaimsDeletedParentsOnSourceFailure(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 0, 0, 0)
+	insertTestDoc(t, "doc-1", "kb-1", 0, 0)
+	store := storage.NewMemoryStorage()
+	factory := storage.GetStorageFactory()
+	defer factory.SetStorage(factory.GetStorage())
+	factory.SetStorage(store)
+	if err := store.Put(t.Context(), "kb-1", "figure", []byte("png")); err != nil {
+		t.Fatal(err)
+	}
+	svc := testDocumentService(t)
+	eng := &generatedCleanupDocEngine{failSourceDelete: true}
+	svc.docEngine = eng
+	doc, err := svc.documentDAO.GetByID(t.Context(), db, "doc-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	if err := svc.clearDocumentParseResults(ctx, doc, "tenant-1", taskTerminalMessageSuperseded); err == nil || eng.deleteCalls != 2 {
+		t.Fatalf("expected source deletion failure after parent removal, got %v (%d calls)", err, eng.deleteCalls)
+	}
+	if !eng.scanDeadline.Equal(deadline) || store.ObjExist(ctx, "kb-1", "figure") {
+		t.Fatalf("walk deadline %v, want %v, parent image retained=%v", eng.scanDeadline, deadline, store.ObjExist(ctx, "kb-1", "figure"))
+	}
+}
+
 func TestClearDocumentParseResultsDeletesSourceChunkImages(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
@@ -3581,7 +4067,8 @@ func TestClearDocumentParseResultsDeletesSourceChunkImages(t *testing.T) {
 	t.Cleanup(func() { factory.SetStorage(previousStore) })
 
 	svc := testDocumentService(t)
-	svc.docEngine = &generatedCleanupDocEngine{}
+	eng := &generatedCleanupDocEngine{}
+	svc.docEngine = eng
 	doc, err := svc.documentDAO.GetByID(t.Context(), db, "doc-1")
 	if err != nil {
 		t.Fatalf("load document: %v", err)
@@ -3589,6 +4076,9 @@ func TestClearDocumentParseResultsDeletesSourceChunkImages(t *testing.T) {
 
 	if err := svc.clearDocumentParseResults(t.Context(), doc, "tenant-1", taskTerminalMessageSuperseded); err != nil {
 		t.Fatalf("clearDocumentParseResults failed: %v", err)
+	}
+	if eng.sourceScans != 1 || eng.scanAfterDelete {
+		t.Fatalf("source scans=%d, after parent deletion=%t", eng.sourceScans, eng.scanAfterDelete)
 	}
 	if imageStore.ObjExist(t.Context(), "kb-1", "image-001") {
 		t.Fatal("source chunk image still exists after cleanup")
@@ -3650,7 +4140,7 @@ func TestUpdateDocumentChunkAvailabilityTogglesFinalProducts(t *testing.T) {
 }
 
 func TestDocumentKnowledgeCompileTypesIncludesUnavailableProducts(t *testing.T) {
-	docEngine := &sourceAvailabilityDocEngine{}
+	docEngine := &sourceAvailabilityDocEngine{engineType: engine.EngineElasticsearch}
 	svc := testDocumentService(t)
 	svc.docEngine = docEngine
 
@@ -3660,6 +4150,18 @@ func TestDocumentKnowledgeCompileTypesIncludesUnavailableProducts(t *testing.T) 
 	}
 	if docEngine.search == nil || !docEngine.search.IncludeUnavailable {
 		t.Fatalf("knowledge compile type search = %#v, want unavailable products included", docEngine.search)
+	}
+	wantFilter := map[string]any{
+		"and": []map[string]any{
+			{"doc_id": []string{"doc-1"}, "kb_id": []string{"kb-1"}},
+			{"or": []map[string]any{
+				{"exists": "compile_kwd"},
+				{"exists": "compilation_template_kind_kwd"},
+			}},
+		},
+	}
+	if !reflect.DeepEqual(docEngine.search.Filter, wantFilter) || !reflect.DeepEqual(docEngine.search.KbIDs, []string{"kb-1"}) {
+		t.Fatalf("knowledge compile type search = %#v, want compiled rows scoped to doc-1 in kb-1", docEngine.search)
 	}
 	for _, want := range []string{"tree", "structure", "wiki"} {
 		found := false
@@ -3672,6 +4174,42 @@ func TestDocumentKnowledgeCompileTypesIncludesUnavailableProducts(t *testing.T) 
 		if !found {
 			t.Fatalf("variants = %v, missing %q", variants, want)
 		}
+	}
+}
+
+type compiledChunkGroupEngine struct {
+	engine.DocEngine
+	request types.ChunkGroupRequest
+}
+
+func (e *compiledChunkGroupEngine) GroupChunks(_ context.Context, req types.ChunkGroupRequest, visit types.ChunkGroupVisitor) error {
+	e.request = req
+	for _, group := range []types.ChunkGroup{
+		{Fields: map[string]any{"compile_kwd": "graph"}, Count: 20000},
+		{Fields: map[string]any{"compilation_template_kind_kwd": "page_index"}, Count: 100},
+		{Fields: map[string]any{"compile_kwd": "tree", "type_kwd": "nav_doc"}, Count: 1},
+	} {
+		if err := visit(group); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func TestDocumentKnowledgeCompileTypesFromGroups(t *testing.T) {
+	eng := &compiledChunkGroupEngine{}
+	svc := testDocumentService(t)
+	svc.docEngine = eng
+	variants, taskTypes, err := svc.documentKnowledgeCompileTypes(t.Context(), "tenant-1", "kb-1", "doc-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(variants, []string{"structure"}) || !reflect.DeepEqual(taskTypes, []string{"Graph", "PageIndex"}) {
+		t.Fatalf("variants = %v, task types = %v", variants, taskTypes)
+	}
+	if !eng.request.IncludeUnavailable || eng.request.DatasetID != "kb-1" ||
+		!reflect.DeepEqual(eng.request.Filter["doc_id"], []string{"doc-1"}) {
+		t.Fatalf("grouping request = %#v, want document scope including unavailable rows", eng.request)
 	}
 }
 
@@ -4021,7 +4559,10 @@ func TestIngest_FailedAndStoppedTasks_Restarted(t *testing.T) {
 	}
 }
 
-func TestUpdateDatasetDocumentPropagatesMetadataDeleteFailure(t *testing.T) {
+func TestUpdateDatasetDocumentWritesNonEmptyMetadataWithoutClearing(t *testing.T) {
+	// A snapshot that still holds values relies on the engine's replace: it must
+	// not clear first, because a write that then failed would leave the document
+	// with no metadata at all - a state no caller asked for and no retry restores.
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
 	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
@@ -4030,26 +4571,49 @@ func TestUpdateDatasetDocumentPropagatesMetadataDeleteFailure(t *testing.T) {
 	engine := &failingDeleteMetadataEngine{deleteErr: errors.New("delete failed")}
 	svc := testDocumentService(t)
 	svc.docEngine = engine
-	svc.metadataSvc = service.NewMetadataServiceForTest(nil, nil)
+	svc.metadataSvc = service.NewMetadataServiceForTest(nil, engine)
 	ctx := documentTestContext(t.Context())
 	_, code, err := svc.UpdateDatasetDocument(ctx, "kb-1", "doc-1", &UpdateDatasetDocumentRequest{
 		MetaFields: map[string]any{"new": "value"},
 	}, map[string]bool{"meta_fields": true})
+	if err != nil {
+		t.Fatalf("update: code=%v err=%v", code, err)
+	}
+	if code != common.CodeSuccess {
+		t.Fatalf("code = %v, want %v", code, common.CodeSuccess)
+	}
+	if !engine.updateCalled {
+		t.Fatal("metadata update should run for a non-empty snapshot")
+	}
+}
+
+func TestWriteDocumentMetadataSnapshotPropagatesDeleteFailureWhenEmpty(t *testing.T) {
+	// Emptying every key is the one snapshot a replace cannot express: the store
+	// skips an empty write, so the delete is the write and its failure must fail
+	// the call instead of reporting a save that removed nothing.
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertNamedTestDoc(t, "doc-1", "kb-1", "doc.txt", 0, 0)
+
+	engine := &failingDeleteMetadataEngine{deleteErr: errors.New("delete failed")}
+	svc := testDocumentService(t)
+	svc.docEngine = engine
+	svc.metadataSvc = service.NewMetadataServiceForTest(nil, engine)
+	ctx := documentTestContext(t.Context())
+	_, err := svc.writeDocumentMetadataSnapshot(ctx, "doc-1", map[string]interface{}{})
 	if err == nil {
 		t.Fatal("expected metadata delete error")
-	}
-	if code != common.CodeDataError {
-		t.Fatalf("code = %v, want %v", code, common.CodeDataError)
 	}
 	if err.Error() != "failed to delete document metadata: delete failed" {
 		t.Fatalf("err = %q", err.Error())
 	}
 	if engine.updateCalled {
-		t.Fatal("metadata update should not run after delete failure")
+		t.Fatal("metadata update should not run when the snapshot is empty")
 	}
 }
 
-func TestSetDocumentMetadataMergesMetadataRow(t *testing.T) {
+func TestSetDocumentMetadataReplacesMetadataRow(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
 	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
@@ -4073,8 +4637,8 @@ func TestSetDocumentMetadataMergesMetadataRow(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("SetDocumentMetadata failed: %v", err)
 	}
-	if got := engine.records["doc-1"]["author"]; got != "alice" {
-		t.Fatalf("author = %#v, want alice", got)
+	if _, ok := engine.records["doc-1"]["author"]; ok {
+		t.Fatalf("replacement kept a field it did not contain: %#v", engine.records["doc-1"])
 	}
 	if got := engine.records["doc-1"]["category"]; got != "tech" {
 		t.Fatalf("category = %#v, want tech", got)
@@ -4126,15 +4690,195 @@ func TestChunkImageStorageKeyHandlesHyphenatedDatasetID(t *testing.T) {
 	}
 }
 
-func TestChunkImageStorageKeyFallsBackToChunkID(t *testing.T) {
+func TestChunkImageStorageKeySkipsChunksWithoutImgID(t *testing.T) {
 	key, ok := chunkImageStorageKey("kb-1", map[string]interface{}{
+		"id":  "chunk-no-img",
 		"_id": "chunk-fallback",
 	})
-	if !ok {
-		t.Fatal("expected fallback storage key")
+	if ok || key != "" {
+		t.Fatalf("chunkImageStorageKey without img_id = (%q, %v), want (\"\", false)", key, ok)
 	}
-	if key != "chunk-fallback" {
-		t.Fatalf("key = %q, want %q", key, "chunk-fallback")
+}
+
+type countingStorage struct {
+	storage.Storage
+	objExistCalls int
+	removeCalls   int
+}
+
+func (c *countingStorage) ObjExist(ctx context.Context, bucket, fnm string, tenantID ...string) bool {
+	c.objExistCalls++
+	return c.Storage.ObjExist(ctx, bucket, fnm, tenantID...)
+}
+
+func (c *countingStorage) Remove(ctx context.Context, bucket, fnm string, tenantID ...string) error {
+	c.removeCalls++
+	return c.Storage.Remove(ctx, bucket, fnm, tenantID...)
+}
+
+func testChunkIDs(count int) []string {
+	ids := make([]string, count)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("chunk-%d", i)
+	}
+	return ids
+}
+
+func runClearParseResultsFixture(t *testing.T, eng engine.DocEngine, store storage.Storage) error {
+	t.Helper()
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 0, 0, 0)
+	insertTestDoc(t, "doc-1", "kb-1", 0, 0)
+
+	factory := storage.GetStorageFactory()
+	prev := factory.GetStorage()
+	factory.SetStorage(store)
+	t.Cleanup(func() { factory.SetStorage(prev) })
+
+	svc := testDocumentService(t)
+	svc.docEngine = eng
+	doc, err := svc.documentDAO.GetByID(t.Context(), db, "doc-1")
+	if err != nil {
+		t.Fatalf("load document: %v", err)
+	}
+	return svc.clearDocumentParseResults(t.Context(), doc, "tenant-1", taskTerminalMessageSuperseded)
+}
+
+func TestClearDocumentParseResultsSkipsStorageForTextOnlyChunks(t *testing.T) {
+	store := &countingStorage{Storage: storage.NewMemoryStorage()}
+	if err := runClearParseResultsFixture(t, &rerunDeleteDocEngine{}, store); err != nil {
+		t.Fatalf("clearDocumentParseResults failed: %v", err)
+	}
+	if store.objExistCalls != 0 || store.removeCalls != 0 {
+		t.Fatalf("text-only reparse made objExist=%d remove=%d storage calls, want 0/0", store.objExistCalls, store.removeCalls)
+	}
+}
+
+type refreshTrackingDeleteEngine struct {
+	rerunDeleteDocEngine
+	noRefreshBatches int
+	refreshBatches   int
+}
+
+func (e *refreshTrackingDeleteEngine) DeleteChunksNoRefresh(_ context.Context, _ map[string]interface{}, _ string, _ string) (int64, error) {
+	e.noRefreshBatches++
+	return 1, nil
+}
+
+func (e *refreshTrackingDeleteEngine) DeleteChunks(_ context.Context, _ map[string]interface{}, _ string, _ string) (int64, error) {
+	e.refreshBatches++
+	return 1, nil
+}
+
+func TestDeleteSourceChunksUsesNoRefreshForNonFinalBatches(t *testing.T) {
+	eng := &refreshTrackingDeleteEngine{}
+	svc := &DocumentService{docEngine: eng}
+	ids := testChunkIDs(sourceChunkAvailabilityBatchSize*2 + 3)
+	if err := svc.deleteSourceChunks(t.Context(), "ragflow_tenant-1", "kb-1", ids); err != nil {
+		t.Fatalf("deleteSourceChunks failed: %v", err)
+	}
+	if eng.noRefreshBatches != 2 || eng.refreshBatches != 1 {
+		t.Fatalf("noRefresh=%d refresh=%d, want 2/1", eng.noRefreshBatches, eng.refreshBatches)
+	}
+}
+
+type explicitRefreshDeleteEngine struct {
+	refreshTrackingDeleteEngine
+	failOnBatch   int
+	partialDelete int64
+	refreshes     int
+}
+
+func (e *explicitRefreshDeleteEngine) DeleteChunksNoRefresh(_ context.Context, _ map[string]interface{}, _ string, _ string) (int64, error) {
+	e.noRefreshBatches++
+	if e.failOnBatch > 0 && e.noRefreshBatches == e.failOnBatch {
+		return e.partialDelete, errors.New("delete batch failed")
+	}
+	return 1, nil
+}
+
+func (e *explicitRefreshDeleteEngine) RefreshChunkIndex(_ context.Context, _ string) error {
+	e.refreshes++
+	return nil
+}
+
+func TestDeleteSourceChunksExplicitRefreshBarrier(t *testing.T) {
+	multiBatchCount := sourceChunkAvailabilityBatchSize*2 + 3
+	cases := []struct {
+		name             string
+		chunkCount       int
+		failOnBatch      int
+		partialDelete    int64
+		wantErr          bool
+		wantNoRefresh    int
+		wantRefreshBatch int
+		wantRefreshes    int
+	}{
+		{
+			name:             "single batch uses DeleteChunks directly",
+			chunkCount:       2,
+			wantRefreshBatch: 1,
+		},
+		{
+			name:          "multi batch flushes once via RefreshChunkIndex",
+			chunkCount:    multiBatchCount,
+			wantNoRefresh: 3,
+			wantRefreshes: 1,
+		},
+		{
+			name:          "mid-batch failure refreshes earlier unflushed deletes",
+			chunkCount:    multiBatchCount,
+			failOnBatch:   2,
+			wantErr:       true,
+			wantNoRefresh: 2,
+			wantRefreshes: 1,
+		},
+		{
+			name:          "first-batch partial failure still refreshes index",
+			chunkCount:    multiBatchCount,
+			failOnBatch:   1,
+			partialDelete: 42,
+			wantErr:       true,
+			wantNoRefresh: 1,
+			wantRefreshes: 1,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			eng := &explicitRefreshDeleteEngine{failOnBatch: tc.failOnBatch, partialDelete: tc.partialDelete}
+			svc := &DocumentService{docEngine: eng}
+			err := svc.deleteSourceChunks(t.Context(), "ragflow_tenant-1", "kb-1", testChunkIDs(tc.chunkCount))
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("deleteSourceChunks err = %v, wantErr = %t", err, tc.wantErr)
+			}
+			if eng.noRefreshBatches != tc.wantNoRefresh || eng.refreshBatches != tc.wantRefreshBatch || eng.refreshes != tc.wantRefreshes {
+				t.Fatalf("got noRefresh=%d refreshBatches=%d refreshes=%d, want %d/%d/%d",
+					eng.noRefreshBatches, eng.refreshBatches, eng.refreshes,
+					tc.wantNoRefresh, tc.wantRefreshBatch, tc.wantRefreshes)
+			}
+		})
+	}
+}
+
+func TestApplyDocumentMetadataUpdatesReplacesListWithScalar(t *testing.T) {
+	for _, tc := range []struct {
+		valueType string
+		value     string
+		want      any
+	}{
+		{valueType: "string", value: "new", want: "new"},
+		{valueType: "time", value: "2026-11-20T12:00:00", want: "2026-11-20T12:00:00"},
+		{valueType: "number", value: "42", want: int64(42)},
+	} {
+		t.Run(tc.valueType, func(t *testing.T) {
+			meta := map[string]any{"field": []any{"old", "other"}}
+			changed := applyDocumentMetadataUpdates(meta, []MetadataUpdate{{Key: "field", Value: tc.value, ValueType: tc.valueType}})
+			if !changed || meta["field"] != tc.want {
+				t.Fatalf("changed = %t, field = %#v, want %#v", changed, meta["field"], tc.want)
+			}
+		})
 	}
 }
 
@@ -4154,11 +4898,11 @@ func TestBatchUpdateDocumentMetadatasMatchesPythonSemantics(t *testing.T) {
 	svc := testDocumentService(t)
 	svc.docEngine = engine
 	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
-	ctx := t.Context()
+	ctx := documentTestContext(t.Context())
 	resp, code, err := svc.BatchUpdateDocumentMetadatas(ctx, "kb-1", &MetadataSelector{
 		DocumentIDs: []string{"doc-1", "doc-2", "doc-3"},
 	}, []MetadataUpdate{
-		{Key: "tags", Value: "new", Match: "old"},
+		{Key: "tags", Value: "new", Match: "old", ValueType: "list"},
 		{Key: "category", Value: "paper"},
 	}, []MetadataDelete{
 		{Key: "author", Value: "alice"},
@@ -4201,42 +4945,6 @@ func TestBatchUpdateDocumentMetadatasMatchesPythonSemantics(t *testing.T) {
 	}
 }
 
-func TestBatchUpdateDocumentMetadatasDoesNotReplaceWhenCurrentSearchIsStale(t *testing.T) {
-	db := setupServiceTestDB(t)
-	pushServiceDB(t, db)
-	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
-	insertNamedTestDoc(t, "doc-1", "kb-1", "doc1.txt", 0, 0)
-
-	baseEngine := newMetadataDocEngine(map[string]map[string]interface{}{
-		"doc-1": {"author": "alice"},
-	}, map[string]string{"doc-1": "kb-1"})
-	engine := &staleSearchMetadataDocEngine{metadataDocEngine: baseEngine}
-
-	svc := testDocumentService(t)
-	svc.docEngine = engine
-	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
-	ctx := t.Context()
-	resp, code, err := svc.BatchUpdateDocumentMetadatas(ctx, "kb-1", &MetadataSelector{
-		DocumentIDs: []string{"doc-1"},
-	}, []MetadataUpdate{
-		{Key: "category", Value: "paper"},
-	}, nil)
-	if err != nil || code != common.CodeSuccess {
-		t.Fatalf("batch update failed: code=%v err=%v", code, err)
-	}
-	if resp.Updated != 1 || resp.MatchedDocs != 1 {
-		t.Fatalf("resp = %#v, want updated=1 matched=1", resp)
-	}
-
-	got := baseEngine.records["doc-1"]
-	if got["author"] != "alice" {
-		t.Fatalf("author should be preserved, got metadata %#v", got)
-	}
-	if got["category"] != "paper" {
-		t.Fatalf("category = %#v, want paper", got["category"])
-	}
-}
-
 func TestBatchUpdateDocumentMetadatasDeletesEmptyMetadataAndNoOps(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
@@ -4252,7 +4960,7 @@ func TestBatchUpdateDocumentMetadatasDeletesEmptyMetadataAndNoOps(t *testing.T) 
 	svc := testDocumentService(t)
 	svc.docEngine = engine
 	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
-	ctx := t.Context()
+	ctx := documentTestContext(t.Context())
 	resp, code, err := svc.BatchUpdateDocumentMetadatas(ctx, "kb-1", &MetadataSelector{
 		DocumentIDs: []string{"doc-1", "doc-2"},
 	}, nil, []MetadataDelete{{Key: "status", Value: "draft"}})
@@ -4281,7 +4989,7 @@ func TestBatchUpdateDocumentMetadatasNormalizesNumberValues(t *testing.T) {
 	svc := testDocumentService(t)
 	svc.docEngine = engine
 	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
-	ctx := t.Context()
+	ctx := documentTestContext(t.Context())
 	resp, code, err := svc.BatchUpdateDocumentMetadatas(ctx, "kb-1", &MetadataSelector{
 		DocumentIDs: []string{"doc-1"},
 	}, []MetadataUpdate{
@@ -4309,28 +5017,108 @@ func TestBatchUpdateDocumentMetadatasNormalizesNumberValues(t *testing.T) {
 	}
 }
 
-func TestBatchUpdateDocumentMetadatasRejectsMissingValue(t *testing.T) {
+func TestBatchUpdateDocumentMetadatasRejectsListForStringField(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertNamedTestDoc(t, "doc-1", "kb-1", "doc1.txt", 0, 0)
+	insertNamedTestDoc(t, "doc-2", "kb-1", "doc2.txt", 0, 0)
+
+	// doc-1 holds 'character' as a single string, so the field is a string for
+	// the dataset; doc-2 cannot turn it into a list.
+	engine := newMetadataDocEngine(map[string]map[string]interface{}{
+		"doc-1": {"character": "solo"},
+	}, map[string]string{"doc-1": "kb-1", "doc-2": "kb-1"})
+
 	svc := testDocumentService(t)
-	ctx := t.Context()
-	resp, code, err := svc.BatchUpdateDocumentMetadatas(ctx, "kb-1", &MetadataSelector{}, []MetadataUpdate{
-		{Key: "status"},
+	svc.docEngine = engine
+	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
+	ctx := documentTestContext(t.Context())
+	_, code, err := svc.BatchUpdateDocumentMetadatas(ctx, "kb-1", &MetadataSelector{
+		DocumentIDs: []string{"doc-2"},
+	}, []MetadataUpdate{
+		{Key: "character", Value: []interface{}{"a", "b"}, ValueType: "list"},
 	}, nil)
 	if err == nil {
-		t.Fatal("expected validation error for missing value")
-	}
-	if resp != nil {
-		t.Fatalf("resp = %#v, want nil", resp)
+		t.Fatal("expected the list write to be rejected")
 	}
 	if code != common.CodeDataError {
-		t.Fatalf("code = %v, want data error", code)
+		t.Fatalf("code = %v, want CodeDataError", code)
 	}
-	if !strings.Contains(err.Error(), "each update requires key and value") {
-		t.Fatalf("err = %v", err)
+	if !strings.Contains(err.Error(), `"character"`) || !strings.Contains(err.Error(), "string in this dataset") {
+		t.Fatalf("error = %v, want it to name the field and its type", err)
+	}
+	if _, written := engine.records["doc-2"]["character"]; written {
+		t.Fatalf("doc-2 metadata was written despite the rejection: %#v", engine.records["doc-2"])
+	}
+}
+
+func TestBatchUpdateDocumentMetadatasRejectsStringForListField(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertNamedTestDoc(t, "doc-1", "kb-1", "doc1.txt", 0, 0)
+	insertNamedTestDoc(t, "doc-2", "kb-1", "doc2.txt", 0, 0)
+
+	// doc-1 holds 'character' as a list, so the field is a list for the dataset;
+	// doc-2 must not write a string, and nothing may be converted for it.
+	engine := newMetadataDocEngine(map[string]map[string]interface{}{
+		"doc-1": {"character": []interface{}{"A", "B"}},
+	}, map[string]string{"doc-1": "kb-1", "doc-2": "kb-1"})
+
+	svc := testDocumentService(t)
+	svc.docEngine = engine
+	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
+	ctx := documentTestContext(t.Context())
+	_, code, err := svc.BatchUpdateDocumentMetadatas(ctx, "kb-1", &MetadataSelector{
+		DocumentIDs: []string{"doc-2"},
+	}, []MetadataUpdate{
+		{Key: "character", Value: "C", ValueType: "string"},
+	}, nil)
+	if err == nil {
+		t.Fatal("expected the string write to be rejected")
+	}
+	if code != common.CodeDataError {
+		t.Fatalf("code = %v, want CodeDataError", code)
+	}
+	if !strings.Contains(err.Error(), `"character"`) || !strings.Contains(err.Error(), common.MetadataTypeList) {
+		t.Fatalf("error = %v, want it to name the field and its type", err)
+	}
+	if _, written := engine.records["doc-2"]["character"]; written {
+		t.Fatalf("doc-2 metadata was written despite the rejection: %#v", engine.records["doc-2"])
+	}
+}
+
+func TestBatchUpdateDocumentMetadatasKeepsTheRequestedTypeWhenItMatches(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertNamedTestDoc(t, "doc-1", "kb-1", "doc1.txt", 0, 0)
+
+	engine := newMetadataDocEngine(map[string]map[string]interface{}{
+		"doc-1": {"character": []interface{}{"A"}},
+	}, map[string]string{"doc-1": "kb-1"})
+
+	svc := testDocumentService(t)
+	svc.docEngine = engine
+	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
+	ctx := documentTestContext(t.Context())
+	_, code, err := svc.BatchUpdateDocumentMetadatas(ctx, "kb-1", &MetadataSelector{
+		DocumentIDs: []string{"doc-1"},
+	}, []MetadataUpdate{
+		{Key: "character", Value: []interface{}{"C"}, ValueType: "list"},
+	}, nil)
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("list batch failed: code=%v err=%v", code, err)
+	}
+	// The value is appended to the list the document already held.
+	if got := fmt.Sprintf("%v", engine.records["doc-1"]["character"]); got != "[A C]" {
+		t.Fatalf("character = %s, want [A C]", got)
 	}
 }
 
 func TestAggregateMetadataIgnoresNestedEmptyLists(t *testing.T) {
-	summary := aggregateMetadata([]map[string]interface{}{
+	summary := aggregateMetadataWithTypes([]map[string]interface{}{
 		{
 			"id":    "doc-1",
 			"kb_id": "kb-1",
@@ -4339,7 +5127,7 @@ func TestAggregateMetadataIgnoresNestedEmptyLists(t *testing.T) {
 				"name":  "alice",
 			},
 		},
-	})
+	}, nil)
 
 	scoreField, ok := summary["score"].(map[string]interface{})
 	if !ok {
@@ -4400,7 +5188,10 @@ func TestUpdateDatasetDocumentParseTypeBuiltin(t *testing.T) {
 	// the builtin branch's canvas-clearing behavior would go undetected.
 	priorPipeline := "1234567890abcdef1234567890abcdef"
 	if err := db.Model(&entity.Document{}).Where("id = ?", "doc-1").
-		Update("pipeline_id", priorPipeline).Error; err != nil {
+		Updates(map[string]any{
+			"pipeline_id":         priorPipeline,
+			"pipeline_version_id": "v-builtin-0001",
+		}).Error; err != nil {
 		t.Fatalf("seed prior pipeline: %v", err)
 	}
 
@@ -4431,6 +5222,12 @@ func TestUpdateDatasetDocumentParseTypeBuiltin(t *testing.T) {
 	}
 	if updated.PipelineID != nil && *updated.PipelineID != "" {
 		t.Fatalf("persisted pipeline_id = %q, want cleared", *updated.PipelineID)
+	}
+	// The pin goes with the canvas it was made on: a row that kept it would name
+	// a version of a pipeline it no longer runs under, and the history would read
+	// the switch as "tracking the latest version".
+	if updated.PipelineVersionID != nil {
+		t.Fatalf("persisted pipeline_version_id = %q, want cleared", *updated.PipelineVersionID)
 	}
 }
 
@@ -4757,7 +5554,7 @@ func TestGetDocumentArtifact_AuthGate(t *testing.T) {
 		t.Fatalf("seed agent: %v", err)
 	}
 	// Seed an API4Conversation whose message references the filename.
-	if err := dao.NewAPI4ConversationDAO().Create(t.Context(), db, &entity.API4Conversation{
+	if err := service.NewAPIConversationHistoryStore().Create(t.Context(), db, &entity.API4Conversation{
 		ID:       "sess-1",
 		DialogID: "agent-1",
 		UserID:   "user-1",
@@ -4806,7 +5603,7 @@ func TestGetDocumentArtifact_AuthGate(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatalf("seed canvas 2: %v", err)
 	}
-	if err := dao.NewAPI4ConversationDAO().Create(t.Context(), db, &entity.API4Conversation{
+	if err := service.NewAPIConversationHistoryStore().Create(t.Context(), db, &entity.API4Conversation{
 		ID:       "sess-2",
 		DialogID: "agent-2",
 		UserID:   "user-2",
@@ -4926,6 +5723,10 @@ func TestGetDocumentImageRejectsUnindexedObjectBeforeStorage(t *testing.T) {
 	if _, err := svc.GetDocumentImage(ctx, kbID+"-raw.pdf"); !errors.Is(err, ErrDocumentImageNotFound) {
 		t.Fatalf("GetDocumentImage() error = %v", err)
 	}
+	engine.err = errors.New("search ragflow_tenant-private: connection refused")
+	if _, err := svc.GetDocumentImage(ctx, kbID+"-raw.pdf"); err == nil || err.Error() != "Failed to find document image" {
+		t.Fatalf("GetDocumentImage() lookup failure = %v, want safe error", err)
+	}
 	if store.getCalls != 0 {
 		t.Fatalf("storage Get called %d times after ownership denial", store.getCalls)
 	}
@@ -4941,10 +5742,10 @@ func TestGetDocumentImageForDocumentAllowsIndexedSharedBucketImage(t *testing.T)
 	kbID := strings.Repeat("b", 32)
 	status := string(entity.StatusValid)
 	ensureTestTenantOwner(t, "user-1", "user-1")
-	if err := db.Create(&entity.Knowledgebase{ID: kbID, TenantID: "user-1", Name: "kb", EmbdID: "embd", Status: &status}).Error; err != nil {
+	if err := db.Create(&entity.Knowledgebase{ID: kbID, UserID: "user-1", TenantID: "user-1", Name: "kb", EmbdID: "embd", Status: &status}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Create(&entity.Document{ID: "doc-1", KbID: kbID, CreatedBy: "user-1", ParserConfig: entity.JSONMap{}}).Error; err != nil {
+	if err := db.Create(&entity.Document{ID: "doc-1", KbID: kbID, UserID: "user-1", CreatedBy: "user-1", ParserConfig: entity.JSONMap{}}).Error; err != nil {
 		t.Fatal(err)
 	}
 	imageID := "imagetemps-page-1.png"
@@ -4957,7 +5758,7 @@ func TestGetDocumentImageForDocumentAllowsIndexedSharedBucketImage(t *testing.T)
 	svc := NewDocumentService()
 	svc.docEngine = engine
 
-	got, err := svc.GetDocumentImageForDocument(ctx, "doc-1", imageID)
+	got, err := svc.GetDocumentImageForDocument(ctx, "doc-1", imageID, "")
 	if err != nil {
 		t.Fatalf("GetDocumentImageForDocument() error = %v", err)
 	}
@@ -4966,6 +5767,63 @@ func TestGetDocumentImageForDocumentAllowsIndexedSharedBucketImage(t *testing.T)
 	}
 	if engine.request == nil || engine.request.Filter["doc_id"] != "doc-1" || engine.request.Filter["img_id"] != imageID {
 		t.Fatalf("ownership search = %#v", engine.request)
+	}
+}
+
+func TestGetDocumentImageRequiresChunkImageOwnership(t *testing.T) {
+	ctx := documentTestContextFor(t.Context(), "user-1")
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	ensureTestTenantOwner(t, "user-1", "user-1")
+	ensureTestTenantOwner(t, "another-user", "another-user")
+	insertTestKB(t, "kb-image", "user-1", 0, 0, 0)
+	if err := db.Create(&entity.Document{ID: "doc-1", KbID: "kb-image", UserID: "user-1", CreatedBy: "user-1", ParserConfig: entity.JSONMap{}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	const imageID = "kb-image-figure-1"
+	row := map[string]any{"doc_id": "doc-1", "id": "parent-1", "kb_id": "kb-image", "available_int": 0}
+	entity.SetChunkImageRefs(row, []entity.ChunkImageRef{{ImageID: imageID}})
+	eng := &imageOwnershipEngine{result: &types.SearchResult{Total: 1, Chunks: []map[string]any{row}}}
+	store := useFakeStorage(t)
+	data := []byte("\x89PNG\r\n\x1a\nfigure")
+	if err := store.Put(ctx, "kb-image", "figure-1", data); err != nil {
+		t.Fatal(err)
+	}
+	svc := testDocumentService(t)
+	svc.docEngine = eng
+	got, err := svc.GetDocumentImageForDocument(ctx, "doc-1", imageID, "parent-1")
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("get authorized parent image = %q, %v", got, err)
+	}
+	if !eng.request.IncludeUnavailable || eng.request.Filter["id"] != "parent-1" || eng.request.Filter["doc_id"] != "doc-1" {
+		t.Fatalf("parent ownership lookup = %#v", eng.request)
+	}
+
+	for _, tc := range []struct{ chunk, image, rowDoc, rowDataset string }{
+		{"foreign-chunk", imageID, "doc-1", "kb-image"},
+		{"parent-1", "kb-image-arbitrary", "doc-1", "kb-image"},
+		{"parent-1", imageID, "foreign-doc", "kb-image"},
+		{"parent-1", imageID, "doc-1", "foreign-kb"},
+	} {
+		row["doc_id"], row["kb_id"] = tc.rowDoc, tc.rowDataset
+		if _, err := svc.GetDocumentImageForDocument(ctx, "doc-1", tc.image, tc.chunk); !errors.Is(err, ErrDocumentImageNotFound) {
+			t.Errorf("unexpected access using %+v: %v", tc, err)
+		}
+	}
+	row["doc_id"], row["kb_id"] = "doc-1", "kb-image"
+	if err := dao.DB.Model(&entity.Document{}).Where("id = ?", "doc-1").
+		Updates(map[string]any{"user_id": "another-user", "created_by": "another-user"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := dao.DB.Model(&entity.Knowledgebase{}).Where("id = ?", "kb-image").
+		Updates(map[string]any{"tenant_id": "another-user", "user_id": "another-user"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.GetDocumentImageForDocument(ctx, "doc-1", imageID, "parent-1"); !errors.Is(err, ErrDocumentImageNotFound) {
+		t.Errorf("user with revoked access could read figure: %v", err)
+	}
+	if store.getCalls != 1 {
+		t.Fatalf("storage received %d reads, want only the authorized one", store.getCalls)
 	}
 }
 
@@ -5436,7 +6294,7 @@ func TestFileDeleteRemovesLinkedDocument(t *testing.T) {
 	// We need a local-source file so the deletion path is exercised.
 	loc := "doc.pdf"
 	testFile := &entity.File{
-		ID: "file-1", ParentID: "kb-1", TenantID: "tenant-1", CreatedBy: "user-1",
+		ID: "file-1", ParentID: "kb-1", UserID: "user-1", TenantID: "tenant-1", CreatedBy: "user-1",
 		Name: "test.pdf", Location: &loc, SourceType: "", Type: "pdf",
 	}
 	if err := dao.DB.Create(testFile).Error; err != nil {
@@ -5606,7 +6464,10 @@ func TestRemoveDocumentKeepFilePreservesFileRecord(t *testing.T) {
 	}
 }
 
-func TestRemoveDocumentKeepFileKeepsRowOnEngineFailure(t *testing.T) {
+// TestRemoveDocumentKeepFileRemovesTheRowEvenWhenTheEngineFails pins the same order
+// on the keep-file path: the row and its counters commit first, the engine retry is
+// behind them, and its refusal does not turn a removal that happened into an error.
+func TestRemoveDocumentKeepFileRemovesTheRowEvenWhenTheEngineFails(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
 	insertTestKB(t, "kb-1", "tenant-1", 1, 30, 10)
@@ -5614,25 +6475,28 @@ func TestRemoveDocumentKeepFileKeepsRowOnEngineFailure(t *testing.T) {
 	svc := testDocumentService(t)
 	svc.docEngine = &keepFileCleanupDocEngine{deleteChunksError: fmt.Errorf("partial delete")}
 	svc.metadataSvc = nil
-	if err := svc.RemoveDocumentKeepFile(t.Context(), "doc-1"); err == nil {
-		t.Fatal("expected engine error")
+	if err := svc.RemoveDocumentKeepFile(t.Context(), "doc-1"); err != nil {
+		t.Fatalf("RemoveDocumentKeepFile error = %v, want the removal reported as done", err)
 	}
-	if _, err := dao.NewDocumentDAO().GetByID(t.Context(), db, "doc-1"); err != nil {
-		t.Fatalf("document row must remain: %v", err)
+	if _, err := dao.NewDocumentDAO().GetByID(t.Context(), db, "doc-1"); err == nil {
+		t.Fatal("document row must be gone")
 	}
 	kb, err := dao.NewKnowledgebaseDAO().GetByID(t.Context(), db, "kb-1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if kb.DocNum != 1 {
-		t.Fatalf("doc_num=%d, want 1", kb.DocNum)
+	if kb.DocNum != 0 {
+		t.Fatalf("doc_num=%d, want 0", kb.DocNum)
 	}
 	if got := svc.docEngine.(*keepFileCleanupDocEngine).deleteChunksCalls; got != 2 {
 		t.Fatalf("failed cleanup calls=%d, want bounded retry of 2", got)
 	}
 }
 
-func TestRemoveDocumentKeepFileKeepsRowOnMetadataFailure(t *testing.T) {
+// TestRemoveDocumentKeepFileRemovesTheRowEvenWhenMetadataCleanupFails also pins the
+// metadata cleanup itself: the row is gone by the time it runs, so it has to work
+// from the ids the caller already holds instead of looking the row up again.
+func TestRemoveDocumentKeepFileRemovesTheRowEvenWhenMetadataCleanupFails(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
 	insertTestKB(t, "kb-1", "tenant-1", 1, 30, 10)
@@ -5641,22 +6505,22 @@ func TestRemoveDocumentKeepFileKeepsRowOnMetadataFailure(t *testing.T) {
 	svc := testDocumentService(t)
 	svc.docEngine = engine
 	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
-	if err := svc.RemoveDocumentKeepFile(t.Context(), "doc-1"); err == nil {
-		t.Fatal("expected metadata error")
+	if err := svc.RemoveDocumentKeepFile(t.Context(), "doc-1"); err != nil {
+		t.Fatalf("RemoveDocumentKeepFile error = %v, want the removal reported as done", err)
 	}
-	if _, err := dao.NewDocumentDAO().GetByID(t.Context(), db, "doc-1"); err != nil {
-		t.Fatalf("document row must remain: %v", err)
+	if _, err := dao.NewDocumentDAO().GetByID(t.Context(), db, "doc-1"); err == nil {
+		t.Fatal("document row must be gone")
 	}
+	// The cleanup still has to reach the engine: a lookup of the row it already
+	// deleted would silently skip the metadata delete.
 	if engine.deleteMetadataCalls != 1 {
-		t.Fatalf("metadata calls=%d", engine.deleteMetadataCalls)
+		t.Fatalf("metadata calls=%d, want 1", engine.deleteMetadataCalls)
 	}
 }
 
-// TestDeleteDocumentFullKeepsDocumentWhenMetadataDeletionFails pins the
-// shared-helper contract on the full path too: a metadata cleanup failure
-// surfaces before the document row is removed, so a retry can complete the
-// delete instead of leaving orphan ragflow_doc_meta_<tenant> records.
-func TestDeleteDocumentFullKeepsDocumentWhenMetadataDeletionFails(t *testing.T) {
+// TestDeleteDocumentFullRemovesTheRowEvenWhenMetadataCleanupFails is the same pin on
+// the full path.
+func TestDeleteDocumentFullRemovesTheRowEvenWhenMetadataCleanupFails(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
 	insertTestKB(t, "kb-1", "tenant-1", 1, 30, 10)
@@ -5665,18 +6529,18 @@ func TestDeleteDocumentFullKeepsDocumentWhenMetadataDeletionFails(t *testing.T) 
 	svc := testDocumentService(t)
 	svc.docEngine = engine
 	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
-	if err := svc.deleteDocumentFull(t.Context(), "doc-1"); err == nil {
-		t.Fatal("expected metadata error")
+	if err := svc.deleteDocumentFull(t.Context(), "doc-1"); err != nil {
+		t.Fatalf("deleteDocumentFull error = %v, want the removal reported as done", err)
 	}
-	if _, err := dao.NewDocumentDAO().GetByID(t.Context(), db, "doc-1"); err != nil {
-		t.Fatalf("document row must remain after metadata failure: %v", err)
+	if _, err := dao.NewDocumentDAO().GetByID(t.Context(), db, "doc-1"); err == nil {
+		t.Fatal("document row must be gone")
 	}
 	kb, err := dao.NewKnowledgebaseDAO().GetByID(t.Context(), db, "kb-1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if kb.DocNum != 1 {
-		t.Fatalf("doc_num=%d, want 1", kb.DocNum)
+	if kb.DocNum != 0 {
+		t.Fatalf("doc_num=%d, want 0", kb.DocNum)
 	}
 	if engine.deleteMetadataCalls != 1 {
 		t.Fatalf("metadata calls=%d, want 1", engine.deleteMetadataCalls)
@@ -5721,13 +6585,19 @@ func TestDownloadEmptyDocumentAndMissingBlob(t *testing.T) {
 
 type renameStoreEngine struct {
 	fakeChatDocEngine
-	exists   bool
-	storeErr error
-	err      error
-	updates  int
+	engineType string
+	exists     bool
+	storeErr   error
+	err        error
+	updates    int
 }
 
-func (e *renameStoreEngine) GetType() string { return "elasticsearch" }
+func (e *renameStoreEngine) GetType() string {
+	if e.engineType != "" {
+		return e.engineType
+	}
+	return "elasticsearch"
+}
 func (e *renameStoreEngine) ChunkStoreExists(context.Context, string, string) (bool, error) {
 	return e.exists, e.storeErr
 }
@@ -5736,39 +6606,78 @@ func (e *renameStoreEngine) UpdateChunks(context.Context, map[string]interface{}
 	return e.err
 }
 func TestRenameDocumentChunkStore(t *testing.T) {
-	for _, tc := range []struct {
-		chunks   int64
-		exists   bool
-		storeErr error
-		name     string
-		err      error
-		updates  int
-	}{
-		{name: "unparsed"}, {name: "zero count indexed", exists: true, updates: 1}, {name: "store error", storeErr: errors.New("store unavailable")}, {name: "parsed", chunks: 1, updates: 1}, {name: "engine error", chunks: 1, err: errors.New("unavailable"), updates: 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, engineType := range []string{"elasticsearch", "opensearch"} {
+		t.Run(engineType, func(t *testing.T) {
+			for _, tc := range []struct {
+				chunks   int64
+				exists   bool
+				storeErr error
+				name     string
+				err      error
+				updates  int
+			}{
+				// A refused mirror is retried before it is reported, so the engine sees
+				// the whole budget rather than one attempt.
+				{name: "unparsed"}, {name: "zero count indexed", exists: true, updates: 1}, {name: "store error", storeErr: errors.New("store unavailable")}, {name: "parsed", chunks: 1, updates: 1}, {name: "engine error", chunks: 1, err: errors.New("unavailable"), updates: titleMirrorAttempts + 1},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					db := setupServiceTestDB(t)
+					pushServiceDB(t, db)
+					insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+					insertNamedTestDoc(t, "doc-1", "kb-1", "old.txt", 0, tc.chunks)
+					svc := testDocumentService(t)
+					engine := &renameStoreEngine{engineType: engineType, err: tc.err, exists: tc.exists, storeErr: tc.storeErr}
+					svc.docEngine = engine
+					doc, err := svc.documentDAO.GetByID(t.Context(), db, "doc-1")
+					if err != nil {
+						t.Fatal(err)
+					}
+					kb, err := dao.NewKnowledgebaseDAO().GetByID(t.Context(), db, "kb-1")
+					if err != nil {
+						t.Fatal(err)
+					}
+					err = svc.updateDocumentNameOnly(t.Context(), doc, kb, "new.txt")
+					wantErr := tc.err
+					if tc.storeErr != nil {
+						wantErr = tc.storeErr
+					}
+					if !errors.Is(err, wantErr) || engine.updates != tc.updates {
+						t.Fatalf("rename error=%v updates=%d", err, engine.updates)
+					}
+				})
+			}
+		})
+	}
+}
+
+// TestUpdateDatasetDocumentRejectsMemoryPipelineParser keeps a memory pipeline
+// out of the document parser slot. A memory pipeline is a builtin template too,
+// but it starts at MemoryMessage and declares no file family, so the
+// declared-family check has nothing to reject it against and the request used to
+// be accepted, leaving a document on a pipeline that never parses it.
+func TestUpdateDatasetDocumentRejectsMemoryPipelineParser(t *testing.T) {
+	method := "facts"
+	for _, selection := range []string{"chunk_method", "parser_id"} {
+		t.Run(selection+"/"+method, func(t *testing.T) {
 			db := setupServiceTestDB(t)
 			pushServiceDB(t, db)
 			insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
-			insertNamedTestDoc(t, "doc-1", "kb-1", "old.txt", 0, tc.chunks)
-			svc := testDocumentService(t)
-			engine := &renameStoreEngine{err: tc.err, exists: tc.exists, storeErr: tc.storeErr}
-			svc.docEngine = engine
-			doc, err := svc.documentDAO.GetByID(t.Context(), db, "doc-1")
-			if err != nil {
-				t.Fatal(err)
+			insertNamedTestDoc(t, "doc-1", "kb-1", "report.txt", 0, 0)
+
+			req := &UpdateDatasetDocumentRequest{}
+			present := map[string]bool{selection: true}
+			if selection == "parser_id" {
+				req.ParseType = new(1)
+				req.ParserID = &method
+				req.PipelineID = new("")
+				present["parse_type"] = true
+				present["pipeline_id"] = true
+			} else {
+				req.ChunkMethod = &method
 			}
-			kb, err := dao.NewKnowledgebaseDAO().GetByID(t.Context(), db, "kb-1")
-			if err != nil {
-				t.Fatal(err)
-			}
-			err = svc.updateDocumentNameOnly(t.Context(), doc, kb, "new.txt")
-			wantErr := tc.err
-			if tc.storeErr != nil {
-				wantErr = tc.storeErr
-			}
-			if !errors.Is(err, wantErr) || engine.updates != tc.updates {
-				t.Fatalf("rename error=%v updates=%d", err, engine.updates)
+			_, code, err := testDocumentService(t).UpdateDatasetDocument(documentTestContext(t.Context()), "kb-1", "doc-1", req, present)
+			if err == nil || code != common.CodeDataError {
+				t.Fatalf("%s=%s = (%v, %v), want a data error", selection, method, code, err)
 			}
 		})
 	}

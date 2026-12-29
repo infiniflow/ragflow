@@ -2,7 +2,8 @@
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
 //  Licensed under the Apache License, Version 2.0 (the "License");
-//  you may not use this file except under the License.
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
@@ -11,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package chunker
 
@@ -440,7 +442,7 @@ func TestTitleCap_GroupPipeline_RespectsCap(t *testing.T) {
 	defer restoreTokenizer()
 	body := strings.Join(joinSentences(12), "")
 	p := newTitleParam(t, "group", 20, [][]string{{`^# `}})
-	inputs := map[string]any{"name": "t.txt", "output_format": "text", "text": body}
+	inputs := map[string]any{"name": "t.txt", "json": []map[string]any{{"text": body, "doc_type_kwd": "text"}}}
 	got, err := invokeGroup(testCtx(), nil, inputs, &p)
 	if err != nil {
 		t.Fatalf("invokeGroup: %v", err)
@@ -464,7 +466,7 @@ func TestTitleCap_GroupPipeline_ValidatedInRangeCap(t *testing.T) {
 	if err := p.TitleChunkerParam.Validate(); err != nil {
 		t.Fatalf("cap=128 must pass production Validate: %v", err)
 	}
-	inputs := map[string]any{"name": "t.txt", "output_format": "text", "text": body}
+	inputs := map[string]any{"name": "t.txt", "json": []map[string]any{{"text": body, "doc_type_kwd": "text"}}}
 	got, err := invokeGroup(testCtx(), nil, inputs, &p)
 	if err != nil {
 		t.Fatalf("invokeGroup: %v", err)
@@ -481,7 +483,7 @@ func TestTitleCap_HierarchyPipeline_RespectsCap(t *testing.T) {
 	defer restoreTokenizer()
 	body := strings.Join(joinSentences(12), "")
 	p := newTitleParam(t, "hierarchy", 20, [][]string{{`^# `}})
-	inputs := map[string]any{"name": "t.txt", "output_format": "text", "text": body}
+	inputs := map[string]any{"name": "t.txt", "json": []map[string]any{{"text": body, "doc_type_kwd": "text"}}}
 	got, err := invokeHierarchy(testCtx(), nil, inputs, &p)
 	if err != nil {
 		t.Fatalf("invokeHierarchy: %v", err)
@@ -498,7 +500,7 @@ func TestTitleCap_GroupPipeline_CapZeroNoop(t *testing.T) {
 	defer restoreTokenizer()
 	body := strings.Join(joinSentences(12), "")
 	p := newTitleParam(t, "group", 0, [][]string{{`^# `}})
-	inputs := map[string]any{"name": "t.txt", "output_format": "text", "text": body}
+	inputs := map[string]any{"name": "t.txt", "json": []map[string]any{{"text": body, "doc_type_kwd": "text"}}}
 	got, err := invokeGroup(testCtx(), nil, inputs, &p)
 	if err != nil {
 		t.Fatalf("invokeGroup: %v", err)
@@ -519,7 +521,7 @@ func TestTitleCap_GroupPipeline_MultiRecordMerged(t *testing.T) {
 	}
 	body := strings.Join(records, "\n")
 	p := newTitleParam(t, "group", 10, [][]string{{`^# `}})
-	inputs := map[string]any{"name": "t.txt", "output_format": "text", "text": body}
+	inputs := map[string]any{"name": "t.txt", "json": []map[string]any{{"text": body, "doc_type_kwd": "text"}}}
 	got, err := invokeGroup(testCtx(), nil, inputs, &p)
 	if err != nil {
 		t.Fatalf("invokeGroup: %v", err)
@@ -576,6 +578,101 @@ func TestTitleCap_HierarchyPipeline_SubChunksKeepPositions(t *testing.T) {
 	}
 }
 
+// TestTitleCap_HierarchyPipeline_PostMediaPiecesKeepBodyPages pins that a
+// heading carried over an image is text-only context: the cap pieces of
+// the post-media body take their positions from the body's own page, not
+// from the page the heading was printed on.
+func TestTitleCap_HierarchyPipeline_PostMediaPiecesKeepBodyPages(t *testing.T) {
+	charTokenizer()
+	defer restoreTokenizer()
+	body := strings.Join(joinSentences(12), "")
+	p := newTitleParam(t, "hierarchy", 20, [][]string{{`^# `}})
+	inputs := map[string]any{
+		"name":          "t.pdf",
+		"output_format": "chunks",
+		"chunks": []schema.ChunkDoc{
+			{Text: "# H1", DocType: "text", Positions: json.RawMessage(`[[1,10,200,50,80]]`)},
+			{Text: "intro", DocType: "text", Positions: json.RawMessage(`[[1,10,200,90,100]]`)},
+			{Text: "figure", DocType: "image", ImgID: "fig", Positions: json.RawMessage(`[[1,10,200,110,300]]`)},
+			{Text: body, DocType: "text", Positions: json.RawMessage(`[[2,10,200,50,80]]`)},
+		},
+	}
+	got, err := invokeHierarchy(testCtx(), nil, inputs, &p)
+	if err != nil {
+		t.Fatalf("invokeHierarchy: %v", err)
+	}
+	chunks, _ := schema.ChunkCarrierToMaps(got["chunks"])
+	pieces := 0
+	for i, ck := range chunks {
+		text := toString(ck["text"])
+		if !strings.Contains(text, "S") || strings.Contains(text, "intro") {
+			continue
+		}
+		pieces++
+		if !strings.HasPrefix(text, "# H1\n") {
+			t.Errorf("post-media piece %d = %q, want the carried heading prefix", i, text)
+		}
+		rows, ok := ck["positions"].([][]float64)
+		if !ok || len(rows) == 0 {
+			t.Errorf("post-media piece %d positions = %#v, want page-2 rows", i, ck["positions"])
+			continue
+		}
+		for _, row := range rows {
+			if row[0] != 2 {
+				t.Errorf("post-media piece %d positions = %v, want only page 2", i, rows)
+				break
+			}
+		}
+	}
+	if pieces <= 1 {
+		t.Fatalf("expected the post-media body to split into several pieces, got %d", pieces)
+	}
+}
+
+// TestTitleCap_HierarchyPipeline_ClosedCarriedHeadingNotRepeated pins that a
+// carried heading closed inside the group is not re-attached to the group's
+// cap pieces: ## C closes the carried ## B, so only # A is repeated.
+func TestTitleCap_HierarchyPipeline_ClosedCarriedHeadingNotRepeated(t *testing.T) {
+	charTokenizer()
+	defer restoreTokenizer()
+	body := strings.Join(joinSentences(12), "")
+	p := newTitleParam(t, "hierarchy", 20, [][]string{{`^# `, `^## `}})
+	inputs := map[string]any{
+		"name":          "t.pdf",
+		"output_format": "chunks",
+		"chunks": []schema.ChunkDoc{
+			{Text: "# A", DocType: "text"},
+			{Text: "## B", DocType: "text"},
+			{Text: "b body", DocType: "text"},
+			{Text: "figure", DocType: "image", ImgID: "fig"},
+			{Text: "intro", DocType: "text"},
+			{Text: "## C", DocType: "text"},
+			{Text: body, DocType: "text"},
+			{Text: "# D", DocType: "text"},
+			{Text: "d body", DocType: "text"},
+		},
+	}
+	got, err := invokeHierarchy(testCtx(), nil, inputs, &p)
+	if err != nil {
+		t.Fatalf("invokeHierarchy: %v", err)
+	}
+	chunks, _ := schema.ChunkCarrierToMaps(got["chunks"])
+	pieces := 0
+	for i, ck := range chunks {
+		text := toString(ck["text"])
+		if !strings.Contains(text, "S") || strings.Contains(text, "intro") {
+			continue
+		}
+		pieces++
+		if !strings.HasPrefix(text, "# A\n") || strings.Contains(text, "## B") {
+			t.Errorf("piece %d = %q, want the # A prefix without the closed ## B", i, text)
+		}
+	}
+	if pieces == 0 {
+		t.Fatal("expected cap pieces after the first one of the post-media group")
+	}
+}
+
 // TestTitleCap_HierarchyPipeline_SubChunksKeepHeadingChain pins the fix for
 // the bug where the cap split stripped the parent headings: every piece of a
 // re-split hierarchy chunk must re-prepend the ancestor heading chain, not
@@ -588,7 +685,7 @@ func TestTitleCap_HierarchyPipeline_SubChunksKeepHeadingChain(t *testing.T) {
 	two := 2
 	p.Hierarchy = &two
 	inputText := "# H1\n## H2a\n" + body
-	inputs := map[string]any{"name": "t.txt", "output_format": "text", "text": inputText}
+	inputs := map[string]any{"name": "t.txt", "json": []map[string]any{{"text": inputText, "doc_type_kwd": "text"}}}
 	got, err := invokeHierarchy(testCtx(), nil, inputs, &p)
 	if err != nil {
 		t.Fatalf("invokeHierarchy: %v", err)
@@ -634,7 +731,7 @@ func TestTitleCap_HierarchyPipeline_RootAsHeadingKeepsChain(t *testing.T) {
 	p.Hierarchy = &two
 	p.RootChunkAsHeading = true
 	inputText := "前言。\n# H1\n## H2a\n" + body
-	inputs := map[string]any{"name": "t.txt", "output_format": "text", "text": inputText}
+	inputs := map[string]any{"name": "t.txt", "json": []map[string]any{{"text": inputText, "doc_type_kwd": "text"}}}
 	got, err := invokeHierarchy(testCtx(), nil, inputs, &p)
 	if err != nil {
 		t.Fatalf("invokeHierarchy: %v", err)
@@ -672,7 +769,7 @@ func TestTitleCap_HierarchyPipeline_AncestorBodyKeepsLeadingChain(t *testing.T) 
 	three := 3
 	p.Hierarchy = &three
 	inputText := "# A\n前言A。\n## B\n前言B。\n### C\n" + body
-	inputs := map[string]any{"name": "t.txt", "output_format": "text", "text": inputText}
+	inputs := map[string]any{"name": "t.txt", "json": []map[string]any{{"text": inputText, "doc_type_kwd": "text"}}}
 	got, err := invokeHierarchy(testCtx(), nil, inputs, &p)
 	if err != nil {
 		t.Fatalf("invokeHierarchy: %v", err)
@@ -713,7 +810,7 @@ func TestTitleCap_HierarchyPipeline_IncludeHeadingContentKeepsTitles(t *testing.
 	p.Hierarchy = &two
 	p.IncludeHeadingContent = true
 	inputText := "# H1\n短。\n## H2a\n" + body
-	inputs := map[string]any{"name": "t.txt", "output_format": "text", "text": inputText}
+	inputs := map[string]any{"name": "t.txt", "json": []map[string]any{{"text": inputText, "doc_type_kwd": "text"}}}
 	got, err := invokeHierarchy(testCtx(), nil, inputs, &p)
 	if err != nil {
 		t.Fatalf("invokeHierarchy: %v", err)
@@ -756,7 +853,7 @@ func TestTitleCap_HierarchyPipeline_NearCapPrefixFallsBack(t *testing.T) {
 	two := 2
 	p.Hierarchy = &two
 	inputText := "# H1\n## H2a\n" + body
-	inputs := map[string]any{"name": "t.txt", "output_format": "text", "text": inputText}
+	inputs := map[string]any{"name": "t.txt", "json": []map[string]any{{"text": inputText, "doc_type_kwd": "text"}}}
 	got, err := invokeHierarchy(testCtx(), nil, inputs, &p)
 	if err != nil {
 		t.Fatalf("invokeHierarchy: %v", err)
@@ -796,7 +893,7 @@ func TestTitleChunkerParam_ChunkTokenCapValidate(t *testing.T) {
 		cap int
 		ok  bool
 	}{
-		{0, true},     // disabled
+		{0, false},    // disabled is no longer an accepted title cap
 		{50, false},   // below 128
 		{127, false},  // below 128
 		{128, true},   // lower bound

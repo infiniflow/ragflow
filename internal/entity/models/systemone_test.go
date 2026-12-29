@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package models
 
 import (
@@ -37,6 +53,33 @@ func TestSystemOneFactoryRegistration(t *testing.T) {
 	}
 }
 
+func TestSystemOneProviderConfig(t *testing.T) {
+	previous := GetProviderManager()
+	t.Cleanup(func() { setProviderManager(previous) })
+	dir, restore := setupProviderTestDir(t, "systemone.json")
+	defer restore()
+	if err := InitProviderManager(dir); err != nil {
+		t.Fatalf("InitProviderManager: %v", err)
+	}
+
+	pm := GetProviderManager()
+	provider := pm.FindProvider("SystemOne")
+	if provider == nil {
+		t.Fatal("SystemOne provider not found")
+	}
+	const defaultURL = "https://maas.qianwenaiapi.com/compatible-mode/v1"
+	if got := provider.URL["default"]; got != defaultURL {
+		t.Errorf("url.default=%q, want %q", got, defaultURL)
+	}
+	model := pm.FindModel(provider, "decision-model-preview")
+	if model == nil {
+		t.Fatal("decision-model-preview not found")
+	}
+	if len(model.ModelTypes) != 1 || model.ModelTypes[0] != "decision" {
+		t.Errorf("model_types=%v, want [decision]", model.ModelTypes)
+	}
+}
+
 // A System One endpoint has no chat shape; answering with an empty ChatResponse
 // would look like a model that replied with nothing rather than a wrong choice.
 func TestSystemOneRefusesChat(t *testing.T) {
@@ -68,7 +111,7 @@ func TestSystemOneListModelsProbesBaseURL(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"object": "list",
-			"data":   []map[string]any{{"id": "qwen-flash", "object": "model"}},
+			"data":   []map[string]any{{"id": "qwen-flash", "object": "model"}, {"id": "test-decision-model", "object": "model"}},
 		})
 	}))
 	defer srv.Close()
@@ -83,10 +126,8 @@ func TestSystemOneListModelsProbesBaseURL(t *testing.T) {
 	if !probed {
 		t.Fatal("ListModels did not probe the base URL")
 	}
-	// Exactly one model, whatever the host's catalog advertises: the catalog is
-	// not this protocol's model list, and everything in it would otherwise show
-	// up as a decision model.
-	if len(models) != 1 || models[0].Name != "decision-model-preview" {
+	// Only the advertised decision model is offered; chat models stay excluded.
+	if len(models) != 1 || models[0].Name != "test-decision-model" {
 		t.Fatalf("models=%v", models)
 	}
 	if len(models[0].ModelTypes) != 1 || models[0].ModelTypes[0] != "decision" {
@@ -198,6 +239,55 @@ func TestSystemOneDecide(t *testing.T) {
 				t.Fatalf("unexpected response: %+v", result)
 			}
 		})
+	}
+}
+
+// TestSystemOneDecideChoice pins the wire shape of a choice question and the
+// answer fields the caller routes on. The endpoint keys the question by a
+// `type` discriminator and takes criteria as a label-to-criteria map, so a
+// choice that marshals as anything else is rejected server-side.
+func TestSystemOneDecideChoice(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Questions map[string]map[string]any `json:"questions"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			return
+		}
+		relation := request.Questions["relation"]
+		if relation["type"] != "choice" {
+			t.Errorf("relation.type = %v, want choice", relation["type"])
+		}
+		criteria, ok := relation["criteria"].(map[string]any)
+		if !ok || len(criteria) != 2 || criteria["restates"] == nil || criteria["chatter"] == nil {
+			t.Errorf("relation.criteria = %#v, want a restates/chatter map", relation["criteria"])
+		}
+		if _, hasNoul := relation["noul"]; hasNoul {
+			t.Errorf("a choice question must not carry a noul field")
+		}
+		_, _ = w.Write([]byte(`{"answers":{"relation":{"type":"choice","choice":"restates","confidence":0.91,"probabilities":{"restates":0.93,"chatter":0.07}}},"usage":{"input_tokens":40}}`))
+	}))
+	defer srv.Close()
+
+	key, name := "test-key", "decision-model-preview"
+	result, err := newSystemOneForTest(srv.URL).Decide(t.Context(), &name, &DecideRequest{
+		Questions: map[string]Question{
+			"relation": Choice{
+				Instructions: "Which relation holds?",
+				Criteria:     map[string]string{"restates": "Says the same thing.", "chatter": "No durable knowledge."},
+			},
+		},
+	}, &APIConfig{ApiKey: &key}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := result.Answers["relation"]
+	if answer.Type != "choice" || answer.Choice == nil || *answer.Choice != "restates" {
+		t.Fatalf("answer = %+v, want choice=restates", answer)
+	}
+	if answer.Probabilities["restates"] != 0.93 || answer.Confidence == nil || *answer.Confidence != 0.91 {
+		t.Fatalf("answer = %+v, want the distribution and confidence decoded", answer)
 	}
 }
 

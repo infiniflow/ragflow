@@ -1,5 +1,3 @@
-//go:build integration
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -15,6 +13,8 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 //
+
+//go:build integration
 
 package api
 
@@ -89,7 +89,7 @@ func TestDatasetCRUDCycle(t *testing.T) {
 	requireDatasetFields(t, id, apiObject{"name": name})
 	listed := restOK(t, restCall(t, TestConfig, http.MethodGet, "/datasets", nil, apiObject{"id": id}))
 	items := array(t, listed["data"])
-	if len(items) != 1 || object(t, items[0])["id"] != id || listed["total_datasets"] != float64(1) {
+	if len(items) != 1 || object(t, items[0])["id"] != id || listed["total"] != float64(1) {
 		t.Fatalf("id-filtered list=%v", listed)
 	}
 	restOK(t, restCall(t, TestConfig, http.MethodDelete, "/datasets", apiObject{"ids": []string{id}}, nil))

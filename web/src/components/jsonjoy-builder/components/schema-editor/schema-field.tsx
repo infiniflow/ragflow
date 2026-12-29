@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import React, { Suspense } from 'react';
 import { useTranslation } from '../../hooks/use-translation';
 import type {
@@ -156,7 +172,7 @@ export const FieldActions: React.FC<FieldActionsProps> = ({ onDelete }) => {
       <button
         type="button"
         onClick={onDelete}
-        className="p-1 rounded-md hover:bg-secondary hover:text-destructive transition-colors opacity-0 group-hover:opacity-100"
+        className="p-1 rounded-md hover:bg-border-button hover:text-destructive transition-colors opacity-0 group-hover:opacity-100"
         aria-label={t.fieldDelete}
       >
         <Suspense fallback={<div className="w-[16px] h-[16px]" />}>

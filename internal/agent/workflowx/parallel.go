@@ -22,11 +22,8 @@
 // the outer workflow sees a single node; the fan-out is entirely
 // inside the lambda body.
 //
-// The first release is invoke-only on the outer lambda; the inner
-// per-item sub-workflow is invoked via runner.Invoke.
-//
-// See .claude/plans/eino-workflow-parallel.md (and
-// .omc/autopilot/spec.md) for the design rationale.
+// The outer lambda is invoke-only; the inner per-item sub-workflow is invoked
+// via runner.Invoke.
 package workflowx
 
 import (
@@ -36,6 +33,8 @@ import (
 	"fmt"
 	"strconv"
 	"sync"
+
+	"ragflow/internal/agent/runtime"
 
 	"github.com/cloudwego/eino/compose"
 	"github.com/cloudwego/eino/schema"
@@ -177,6 +176,16 @@ func getParallelOptions(opts []ParallelOption) *parallelOptions {
 	return o
 }
 
+// cleanupItemCheckpoint drops the per-item bridge checkpoint after a
+// successful item invocation so completed items never leave stale
+// sub-checkpoints behind for a later resume.
+func (o *parallelOptions) cleanupItemCheckpoint(itemErr error, bridgeState *parallelBridgeState, cpID string) {
+	if itemErr != nil || !o.enableSubCheckpoint || cpID == "" || bridgeState == nil {
+		return
+	}
+	bridgeState.delete(cpID)
+}
+
 // ParallelInterruptState is the parallel-local checkpoint payload.
 // It is persisted as the state argument of
 // compose.CompositeInterrupt so a resumed run can continue from the
@@ -251,14 +260,9 @@ func AddParallelNode[I, O any](
 	}
 	options := getParallelOptions(opts)
 
-	// Build a fresh per-node bridge store. It is captured in the
-	// lambda's closure and rehydrated from ItemCheckpoints on
-	// resume.
-	bridgeState := newParallelBridgeState(nil)
-
 	compileOpts := append([]compose.GraphCompileOption{}, options.compileOpts...)
 	if options.enableSubCheckpoint {
-		compileOpts = append(compileOpts, compose.WithCheckPointStore(bridgeState.store()))
+		compileOpts = append(compileOpts, compose.WithCheckPointStore(newParallelBridgeStore()))
 	}
 	compiled, err := sub.Compile(ctx, compileOpts...)
 	if err != nil {
@@ -267,7 +271,7 @@ func AddParallelNode[I, O any](
 
 	lambda, err := compose.AnyLambda[[]I, []O, struct{}](
 		func(ctx context.Context, items []I, _ ...struct{}) ([]O, error) {
-			return runParallelInvoke(ctx, key, compiled, items, options, bridgeState)
+			return runParallelInvoke(ctx, key, compiled, items, options)
 		},
 		func(ctx context.Context, items []I, _ ...struct{}) (*schema.StreamReader[[]O], error) {
 			return nil, errParallelOuterStreamUnsupported
@@ -313,7 +317,6 @@ func runParallelInvoke[I, O any](
 	sub compose.Runnable[I, O],
 	items []I,
 	options *parallelOptions,
-	defaultBridge *parallelBridgeState,
 ) ([]O, error) {
 	prev, isResume, resumeErr := loadParallelSnapshot(ctx)
 	if resumeErr != nil {
@@ -326,7 +329,7 @@ func runParallelInvoke[I, O any](
 	effectiveItems := items
 	if isResume && prev != nil {
 		var restored []I
-		if rErr := json.Unmarshal(prev.OriginalInputsJSON, &restored); rErr != nil {
+		if rErr := runtime.UnmarshalCheckpointJSON(prev.OriginalInputsJSON, &restored); rErr != nil {
 			return nil, fmt.Errorf("%w: decode original_inputs_json: %w", ErrParallelResumeStateInvalid, rErr)
 		}
 		effectiveItems = restored
@@ -346,7 +349,7 @@ func runParallelInvoke[I, O any](
 		indicesToProcess[i] = i
 	}
 
-	bridgeState := defaultBridge
+	bridgeState := newParallelBridgeState(nil)
 	outputs := make([]O, totalCount)
 	completedResults := make(map[int]any)
 
@@ -358,8 +361,7 @@ func runParallelInvoke[I, O any](
 		outputs = make([]O, totalCount)
 		// Replay completed results into the correct output slots.
 		// The persisted value came through a JSON round-trip so
-		// numeric types are float64; we coerce to O via an
-		// intermediate any round-trip.
+		// numeric types need coercion back to the requested output type.
 		for idx, v := range prev.CompletedResults {
 			if idx < 0 || idx >= totalCount {
 				return nil, fmt.Errorf("%w: completed index %d out of range", ErrParallelResumeStateInvalid, idx)
@@ -440,11 +442,8 @@ func runParallelInvoke[I, O any](
 }
 
 // coerceAnyToO adapts a JSON-roundtripped any to the typed
-// output O. JSON decoding maps numeric types to float64 by
-// default, so a value that originated as int, int64, float32,
-// etc. comes back as float64. This helper covers the common
-// numeric conversions; for non-numeric O, the direct assertion
-// is used.
+// output O. Ordinary numbers decode as float64; large integer IDs
+// remain json.Number and convert directly to the requested numeric type.
 func coerceAnyToO[O any](v any) (O, bool) {
 	var zero O
 	if v == nil {
@@ -452,6 +451,13 @@ func coerceAnyToO[O any](v any) (O, bool) {
 	}
 	if typed, ok := v.(O); ok {
 		return typed, true
+	}
+	if number, ok := v.(json.Number); ok {
+		// Let the target numeric type enforce its own range without a float64 hop.
+		if err := json.Unmarshal([]byte(number.String()), &zero); err != nil {
+			return zero, false
+		}
+		return zero, true
 	}
 	// JSON-decode coercion: float64 -> O when O is one of the
 	// common numeric types. We use reflect-free type switches.
@@ -516,7 +522,7 @@ func loadParallelSnapshot(ctx context.Context) (*ParallelInterruptState, bool, e
 	// store. Production code never sets this key.
 	if raw, ok := ctx.Value(parallelResumeBackdoorKey{}).([]byte); ok && len(raw) > 0 {
 		var st ParallelInterruptState
-		if err := json.Unmarshal(raw, &st); err != nil {
+		if err := runtime.UnmarshalCheckpointJSON(raw, &st); err != nil {
 			return nil, false, fmt.Errorf("%w: decode state: %w", ErrParallelResumeStateInvalid, err)
 		}
 		if st.TotalCount < 0 {
@@ -532,7 +538,7 @@ func loadParallelSnapshot(ctx context.Context) (*ParallelInterruptState, bool, e
 		return nil, false, nil
 	}
 	var st ParallelInterruptState
-	if err := json.Unmarshal(payload, &st); err != nil {
+	if err := runtime.UnmarshalCheckpointJSON(payload, &st); err != nil {
 		return nil, false, fmt.Errorf("%w: decode state: %w", ErrParallelResumeStateInvalid, err)
 	}
 	if st.TotalCount < 0 {
@@ -625,9 +631,7 @@ type parallelTaskResult struct {
 // unscheduled work, then closes after admitted items finish.
 //
 // Concurrency policy:
-//   - maxConcurrency <= 1: strictly sequential, no goroutines
-//     spawned (matches plan §"Concurrency policy" and the P0
-//     acceptance criterion "no goroutine spawns for 0 or 1").
+//   - maxConcurrency <= 1: strictly sequential, no goroutines spawned.
 //   - maxConcurrency > 1: a fixed worker count processes queued
 //     items, so blocked work does not delay admission or create
 //     one goroutine per item.
@@ -689,6 +693,7 @@ func runParallelFanout[I, O any](
 			}()
 			out, err = sub.Invoke(subCtx, items[idx], invokeOpts...)
 		}()
+		options.cleanupItemCheckpoint(err, bridgeState, cpID)
 		resultCh <- parallelTaskResult{index: idx, output: out, err: err}
 	}
 
@@ -744,8 +749,9 @@ func runParallelFanout[I, O any](
 type parallelBridgeStoreKey struct{}
 
 // parallelBridgeState is the in-memory map backing the per-item
-// child checkpoints. It is owned by AddParallelNode and passed
-// through ctx so the parallelBridgeStore can find it.
+// child checkpoints for a single parallel invocation. It is created
+// per run in runParallelInvoke and passed through ctx so the
+// stateless parallelBridgeStore can find it.
 type parallelBridgeState struct {
 	mu   sync.RWMutex
 	data map[string][]byte
@@ -780,6 +786,12 @@ func (s *parallelBridgeState) set(id string, payload []byte) {
 	buf := make([]byte, len(payload))
 	copy(buf, payload)
 	s.data[id] = buf
+}
+
+func (s *parallelBridgeState) delete(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.data, id)
 }
 
 func (s *parallelBridgeState) snapshot() map[string][]byte {
@@ -819,11 +831,4 @@ func (s *parallelBridgeStore) Set(ctx context.Context, checkPointID string, chec
 // withParallelBridgeState wires the per-run bridge state into ctx.
 func withParallelBridgeState(ctx context.Context, state *parallelBridgeState) context.Context {
 	return context.WithValue(ctx, parallelBridgeStoreKey{}, state)
-}
-
-// store returns the per-run CheckPointStore that the inner
-// sub-workflow should use. It is captured by closure when the
-// inner sub-workflow is compiled.
-func (s *parallelBridgeState) store() *parallelBridgeStore {
-	return newParallelBridgeStore()
 }

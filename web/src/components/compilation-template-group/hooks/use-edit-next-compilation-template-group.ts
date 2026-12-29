@@ -20,6 +20,7 @@ import {
   useUpdateCompilationTemplateGroup,
 } from '@/hooks/use-compilation-template-group-request';
 import { useFetchBuiltinCompilationTemplates } from '@/hooks/use-compilation-template-request';
+import { ICompilationTemplateBuiltin } from '@/interfaces/database/compilation-template';
 import { isCreateCompilationTemplateGroup } from '@/utils/compilation-template-util';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -37,11 +38,13 @@ type UseEditNextCompilationTemplateGroupOptions = {
   // (create dialog) pass undefined — useParams would resolve to the host
   // page's route params there.
   id?: string;
+  lockedTemplate?: ICompilationTemplateBuiltin;
   onSuccess: (result: CompilationTemplateGroupSaveResult) => void;
 };
 
 export const useEditNextCompilationTemplateGroup = ({
   id,
+  lockedTemplate,
   onSuccess,
 }: UseEditNextCompilationTemplateGroupOptions) => {
   const { t } = useTranslation();
@@ -66,7 +69,7 @@ export const useEditNextCompilationTemplateGroup = ({
     [builtinKindOptions, t],
   );
 
-  const { form } = useCompilationTemplateGroupForm({ detail });
+  const { form } = useCompilationTemplateGroupForm({ detail, lockedTemplate });
 
   const { onSubmit } = useCompilationTemplateGroupSubmit({
     isCreate,

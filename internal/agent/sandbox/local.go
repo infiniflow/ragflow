@@ -35,12 +35,9 @@
 // provider is accepted by the other — the model sees the same
 // shape across the two).
 
-//go:build !windows
-
 package sandbox
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -52,15 +49,16 @@ import (
 	"ragflow/internal/common"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/google/uuid"
 )
 
 // localDefaultWorkDir is the default work directory for local
-// code execution. Matches the Python side's default.
-const localDefaultWorkDir = "/tmp/ragflow-codeexec"
+// code execution. Matches the Python side's default on POSIX;
+// the temp dir is the platform's writable default, which is also
+// what Windows has instead of /tmp.
+var localDefaultWorkDir = filepath.Join(os.TempDir(), "ragflow-codeexec")
 
 // localDefaultTimeout is the per-execution timeout in seconds.
 const localDefaultTimeout = 30
@@ -88,24 +86,6 @@ const localDefaultNoFile = 64
 // `python3` / `node` for the same purpose.
 const localDefaultPythonBin = "python3"
 const localDefaultNodeBin = "node"
-
-// localOutputCapture keeps the bytes needed for a valid result while
-// accepting all writes so a noisy child can finish rather than block.
-type localOutputCapture struct {
-	buffer bytes.Buffer
-	limit  int
-	total  int
-}
-
-func (c *localOutputCapture) Write(p []byte) (int, error) {
-	n := len(p)
-	c.total += n
-	if c.limit > 0 {
-		p = p[:min(len(p), max(0, c.limit-c.buffer.Len()))]
-	}
-	_, err := c.buffer.Write(p)
-	return n, err
-}
 
 // LocalProvider executes code on the current host.
 type LocalProvider struct {
@@ -339,8 +319,9 @@ func (p *LocalProvider) ExecuteCode(
 	}
 
 	maxOut := p.maxOutputBytes
-	stdout := localOutputCapture{limit: maxOut}
-	stderr := localOutputCapture{limit: maxOut}
+	budget := newOutputBudget(maxOut)
+	stdout := outputCapture{budget: budget}
+	stderr := outputCapture{budget: budget}
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
@@ -365,24 +346,21 @@ func (p *LocalProvider) ExecuteCode(
 		}
 	case <-ctx.Done():
 		// Caller cancelled.
-		_ = killProcessGroup(cmd.Process.Pid, syscall.SIGKILL)
+		_ = killProcessTree(cmd.Process.Pid)
 		<-waitDone
 		return nil, fmt.Errorf("local: execution cancelled: %w", ctx.Err())
 	case <-time.After(time.Duration(timeout) * time.Second):
 		// Per-execution timeout. Hard-kill the process group so
 		// the subprocess can't outlive the timer.
-		_ = killProcessGroup(cmd.Process.Pid, syscall.SIGKILL)
+		_ = killProcessTree(cmd.Process.Pid)
 		<-waitDone
 		return nil, fmt.Errorf("local: execution timed out after %d seconds", timeout)
 	}
 
-	// Validate output size: if stdout+stderr exceed the cap,
+	// Validate output size: if stdout+stderr exceed the shared cap,
 	// surface as a runtime error (matches the Python provider).
-	if maxOut > 0 {
-		combined := stdout.total + stderr.total
-		if combined > maxOut {
-			return nil, fmt.Errorf("local: output exceeds %d bytes (got %d)", maxOut, combined)
-		}
+	if combined, exceeded := budget.usage(); exceeded {
+		return nil, fmt.Errorf("local: output exceeds %d bytes (got %d)", maxOut, combined)
 	}
 
 	// Extract the structured result from stdout.
@@ -472,6 +450,12 @@ func buildLocalChildEnv(instanceDir string) []string {
 	env := []string{
 		"HOME=" + instanceDir,
 		"TMPDIR=" + instanceDir,
+		// Windows children look up the user profile and the temp
+		// dir under their own names; setting them unconditionally
+		// is harmless for the POSIX runtimes, which never read them.
+		"USERPROFILE=" + instanceDir,
+		"TEMP=" + instanceDir,
+		"TMP=" + instanceDir,
 		"MPLBACKEND=Agg",
 		"PYTHONUNBUFFERED=1",
 	}
@@ -571,17 +555,11 @@ func (p *LocalProvider) collectArtifacts(instanceDir string) ([]map[string]any, 
 	return out, err
 }
 
-// killProcessGroup sends signal to the process group of pid.
-// Used by the timeout / cancellation paths in ExecuteCode to
-// hard-kill the child + any descendants. POSIX only.
-func killProcessGroup(pid int, sig syscall.Signal) error {
-	if pid <= 0 {
-		return errors.New("invalid pid")
-	}
-	// Kill the whole group; the negative pid is "send to
-	// process group with id = |pid|" on POSIX.
-	return syscall.Kill(-pid, sig)
-}
+// killProcessTree hard-kills pid and every descendant. It is the
+// escalation path used by the timeout / cancellation branches of
+// ExecuteCode; the platform split lives in local_kill_*.go because
+// POSIX signals the process group while Windows terminates the
+// process tree through taskkill.
 
 // statusFromExitCode matches the Python side's metadata.status
 // string ("ok" or "error").

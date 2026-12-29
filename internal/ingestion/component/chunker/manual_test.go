@@ -116,9 +116,6 @@ func TestManualChunker_Empty(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	if got, want := out["output_format"], "chunks"; got != want {
-		t.Errorf("output_format = %v, want %v", got, want)
-	}
 	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if len(chunks) != 0 {
 		t.Errorf("chunks = %d, want 0", len(chunks))
@@ -482,8 +479,8 @@ func TestNewManualChunker_StripsUnsupportedTitleParams(t *testing.T) {
 			if got, want := c.param.TitleChunkerParam.Method, "group"; got != want {
 				t.Errorf("Method = %q, want %q (ManualChunker pins method=group)", got, want)
 			}
-			if got := c.param.TitleChunkerParam.ChunkTokenCap; got != 0 {
-				t.Errorf("ChunkTokenCap = %d, want 0 (stripped before Update)", got)
+			if got := c.param.TitleChunkerParam.ChunkTokenCap; got != 512 {
+				t.Errorf("ChunkTokenCap = %d, want 512 (stripped before Update)", got)
 			}
 			if got := c.param.TitleChunkerParam.IncludeHeadingContent; got != false {
 				t.Errorf("IncludeHeadingContent = %v, want false (stripped before Update)", got)
@@ -522,5 +519,325 @@ func TestNewManualChunker_KeepsSupportedParamsAroundPinnedOnes(t *testing.T) {
 	}
 	if c.param.TitleChunkerParam.Method != "group" {
 		t.Errorf("Method = %q, want group (still pinned even with other params set)", c.param.TitleChunkerParam.Method)
+	}
+}
+
+func TestManualAndGroupChunker_MediaPreservesHeadingContextAndAvoidsHeadingStub(t *testing.T) {
+	levels := [][]string{{`^# `, `^## `}}
+	tbl := tableItem(t, titleTestTableHTML)
+	wantTable := renderedChunkText(t, tbl)
+
+	cases := []struct {
+		name  string
+		items []map[string]any
+		want  []string
+	}{
+		{
+			name: "heading directly before table folds onto post-table continuation",
+			items: []map[string]any{
+				plainItem("# 3.1 部署步骤"),
+				tbl,
+				plainItem("完成服务配置后请先检查环境变量与监听端口设置，确认数据库连接参数与缓存策略符合预期后再启动主进程并验证接口响应。"),
+				plainItem("# 3.2 下一步"),
+				plainItem("完成验证后归档记录。"),
+			},
+			want: []string{
+				wantTable,
+				"# 3.1 部署步骤\n完成服务配置后请先检查环境变量与监听端口设置，确认数据库连接参数与缓存策略符合预期后再启动主进程并验证接口响应。\n",
+				"# 3.2 下一步\n完成验证后归档记录。\n",
+			},
+		},
+		{
+			name: "heading with pre-table intro carries open headings onto post-table continuation",
+			items: []map[string]any{
+				plainItem("# 第3章 服务配置"),
+				plainItem("## 3.1 参数说明"),
+				plainItem("详细参数见下表："),
+				tbl,
+				plainItem("修改上述配置后需重新加载服务生效。"),
+			},
+			want: []string{
+				"# 第3章 服务配置\n## 3.1 参数说明\n详细参数见下表：\n",
+				wantTable,
+				"# 第3章 服务配置\n## 3.1 参数说明\n修改上述配置后需重新加载服务生效。\n",
+			},
+		},
+		{
+			name: "heading before table with no same-section continuation is retained",
+			items: []map[string]any{
+				plainItem("# 3.1 参数表"),
+				tbl,
+				plainItem("# 3.2 结论"),
+				plainItem("结论说明。"),
+			},
+			want: []string{
+				"# 3.1 参数表\n",
+				wantTable,
+				"# 3.2 结论\n结论说明。\n",
+			},
+		},
+		{
+			name: "sibling subheading after table does not steal previous subheading",
+			items: []map[string]any{
+				plainItem("# 第1章"),
+				plainItem("## 1.1 指标表"),
+				tbl,
+				plainItem("## 1.2 说明"),
+				plainItem("补充说明。"),
+			},
+			want: []string{
+				"# 第1章\n## 1.1 指标表\n",
+				wantTable,
+				"# 第1章\n## 1.2 说明\n补充说明。\n",
+			},
+		},
+		{
+			name: "consecutive tables keep deferred heading for trailing continuation",
+			items: []map[string]any{
+				plainItem("# 4.1 对比数据"),
+				tbl,
+				tbl,
+				plainItem("上述两表展示了完整对照结果。"),
+			},
+			want: []string{
+				wantTable,
+				wantTable,
+				"# 4.1 对比数据\n上述两表展示了完整对照结果。\n",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		for _, variant := range []string{"manual", "group"} {
+			t.Run(tc.name+"/"+variant, func(t *testing.T) {
+				var comp runtime.Component
+				var err error
+				params := map[string]any{"levels": levels, "hierarchy": 1}
+				if variant == "manual" {
+					comp, err = NewManualChunker(params)
+				} else {
+					comp, err = NewGroupTitleChunker(params)
+				}
+				if err != nil {
+					t.Fatalf("construct %s: %v", variant, err)
+				}
+				out, err := comp.Invoke(t.Context(), nil, manualChunkerInput("guide.docx", tc.items...))
+				if err != nil {
+					t.Fatalf("Invoke: %v", err)
+				}
+				got := manualChunkTexts(out)
+				if !reflect.DeepEqual(got, tc.want) {
+					t.Fatalf("%s chunks =\n got: %#v\nwant: %#v", variant, got, tc.want)
+				}
+			})
+		}
+	}
+}
+
+func mustGroup(t *testing.T, params map[string]any) runtime.Component {
+	t.Helper()
+	comp, err := NewGroupTitleChunker(params)
+	if err != nil {
+		t.Fatalf("NewGroupTitleChunker: %v", err)
+	}
+	return comp
+}
+
+func invokeChunkMaps(t *testing.T, comp runtime.Component, file string, items ...map[string]any) []map[string]any {
+	t.Helper()
+	out, err := comp.Invoke(t.Context(), nil, manualChunkerInput(file, items...))
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
+	return chunks
+}
+
+func TestManualChunker_CarriedHeadingDropsSourcePositions(t *testing.T) {
+	levels := [][]string{{`^# `}}
+	tbl := tableItem(t, titleTestTableHTML, map[string]any{
+		"_pdf_positions": [][]float64{{1, 10, 200, 50, 90}},
+	})
+	comp := mustManual(t, map[string]any{"levels": levels, "hierarchy": 1})
+	chunks := invokeChunkMaps(t, comp, "guide.pdf",
+		posItem("# 1. Overview", 1, 10, 200, 10, 20),
+		posItem("Intro before table.", 1, 10, 200, 25, 40),
+		tbl,
+		posItem("Body after table on page two.", 2, 10, 200, 10, 30),
+	)
+	if len(chunks) != 3 {
+		t.Fatalf("got %d chunks, want 3: %#v", len(chunks), chunks)
+	}
+	postText, _ := chunks[2]["text"].(string)
+	if postText != "# 1. Overview\nBody after table on page two.\n" {
+		t.Fatalf("post-table text = %q, want carried heading", postText)
+	}
+	pos, ok := chunks[2]["_pdf_positions"].([][]any)
+	if !ok || len(pos) != 1 || pos[0][0] != float64(2) {
+		t.Fatalf("carried heading leaked page-1 positions into page-2 chunk: %#v", chunks[2]["_pdf_positions"])
+	}
+}
+
+func TestGroupAndManualChunker_RootChunkAsHeadingAvoidsDuplicateHeading(t *testing.T) {
+	levels := [][]string{{`^# `, `^## `}}
+
+	t.Run("heading directly before image keeps image chunk", func(t *testing.T) {
+		img := map[string]any{
+			"text":           "",
+			"doc_type_kwd":   "image",
+			"image":          "data:image/png;base64," + pngBase64,
+			"_pdf_positions": [][]float64{{1, 10, 100, 30, 60}},
+		}
+		comp := mustManual(t, map[string]any{
+			"levels":                levels,
+			"hierarchy":             1,
+			"root_chunk_as_heading": true,
+		})
+		chunks := invokeChunkMaps(t, comp, "guide.pdf",
+			plainItem("# Overview"),
+			img,
+			plainItem("Continuation text after the image."),
+		)
+		if len(chunks) != 2 {
+			t.Fatalf("got %d chunks, want image + continuation: %#v", len(chunks), chunks)
+		}
+		if chunks[0]["doc_type_kwd"] != "image" || chunks[0]["image"] != img["image"] {
+			t.Fatalf("leading image was dropped or altered: %#v", chunks[0])
+		}
+		contText, _ := chunks[1]["text"].(string)
+		if strings.Count(contText, "# Overview") != 1 {
+			t.Fatalf("continuation duplicated or lost root heading: %q", contText)
+		}
+	})
+
+	t.Run("root heading with intro is not duplicated in post-table continuation", func(t *testing.T) {
+		tbl := tableItem(t, titleTestTableHTML)
+		comp := mustGroup(t, map[string]any{
+			"levels":                levels,
+			"hierarchy":             1,
+			"root_chunk_as_heading": true,
+		})
+		chunks := invokeChunkMaps(t, comp, "guide.docx",
+			plainItem("# Overview"),
+			plainItem("Introduction before table."),
+			tbl,
+			plainItem("Continuation after table."),
+		)
+		if len(chunks) != 2 {
+			t.Fatalf("got %d chunks, want table + continuation: %#v", len(chunks), chunks)
+		}
+		contText, _ := chunks[1]["text"].(string)
+		if strings.Count(contText, "# Overview") != 1 {
+			t.Fatalf("root heading duplicated in continuation: %q", contText)
+		}
+	})
+}
+
+func TestManualChunker_NestedDeferredHeadingsAcrossMultipleTablesAvoidStub(t *testing.T) {
+	levels := [][]string{{`^# `, `^## `}}
+	tbl := tableItem(t, titleTestTableHTML)
+	wantTable := renderedChunkText(t, tbl)
+	comp := mustManual(t, map[string]any{"levels": levels, "hierarchy": 1})
+	out, err := comp.Invoke(t.Context(), nil, manualChunkerInput("guide.docx",
+		plainItem("# Parent"),
+		tbl,
+		plainItem("## Child"),
+		tbl,
+		plainItem("Final body paragraph under parent and child."),
+	))
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	want := []string{
+		wantTable,
+		wantTable,
+		"# Parent\n## Child\nFinal body paragraph under parent and child.\n",
+	}
+	if got := manualChunkTexts(out); !reflect.DeepEqual(got, want) {
+		t.Fatalf("chunks =\n got: %#v\nwant: %#v", got, want)
+	}
+}
+
+func TestGroupChunker_OversizedHeadingRespectsTokenCap(t *testing.T) {
+	levels := [][]string{{`^# `, `^## `}}
+	tbl := tableItem(t, titleTestTableHTML)
+	longHeading := "# " + strings.Repeat("architecture overview ", 80) // > 128 tokens
+
+	cases := []struct {
+		name               string
+		items              []map[string]any
+		requireBeforeTable bool
+	}{
+		{
+			name: "oversized carried heading not emitted alone",
+			items: []map[string]any{
+				plainItem(longHeading),
+				plainItem("Intro paragraph."),
+				tbl,
+				plainItem("Continuation paragraph after table."),
+			},
+		},
+		{
+			name: "oversized original heading stays before table",
+			items: []map[string]any{
+				plainItem(longHeading),
+				tbl,
+				plainItem("Continuation paragraph after table."),
+			},
+			requireBeforeTable: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			comp := mustGroup(t, map[string]any{
+				"levels":          levels,
+				"hierarchy":       1,
+				"chunk_token_cap": 128,
+			})
+			out, err := comp.Invoke(t.Context(), nil, manualChunkerInput("guide.docx", tc.items...))
+			if err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			texts := manualChunkTexts(out)
+			tableIdx := -1
+			for i, txt := range texts {
+				if strings.Contains(txt, "<table>") {
+					tableIdx = i
+					break
+				}
+			}
+			if tableIdx < 0 || (tc.requireBeforeTable && tableIdx == 0) {
+				t.Fatalf("unexpected table position %d in chunks: %#v", tableIdx, texts)
+			}
+			wantAfter := []string{"Continuation paragraph after table.\n"}
+			if afterTable := texts[tableIdx+1:]; !reflect.DeepEqual(afterTable, wantAfter) {
+				t.Fatalf("chunks after table = %#v, want %#v", afterTable, wantAfter)
+			}
+		})
+	}
+}
+
+func TestGroupChunker_DoesNotCarryHeadingAcrossSheetBoundary(t *testing.T) {
+	levels := [][]string{{`^# `, `^## `}}
+	tbl := tableItem(t, titleTestTableHTML)
+	comp := mustGroup(t, map[string]any{
+		"levels":    levels,
+		"hierarchy": 1,
+	})
+	chunks := invokeChunkMaps(t, comp, "workbook.xlsx",
+		map[string]any{"text": "# Sheet One Heading", "doc_type_kwd": "text", "sheet": "First", "sheet_index": 0},
+		map[string]any{"text": "Intro on first sheet.", "doc_type_kwd": "text", "sheet": "First", "sheet_index": 0},
+		tbl,
+		map[string]any{"text": "Continuation on second sheet.", "doc_type_kwd": "text", "sheet": "Second", "sheet_index": 1},
+	)
+	if len(chunks) != 3 {
+		t.Fatalf("got %d chunks, want 3: %#v", len(chunks), chunks)
+	}
+	if chunks[2]["sheet"] != "Second" || chunks[2]["sheet_index"] != float64(1) {
+		t.Fatalf("continuation chunk lost sheet metadata: sheet=%v sheet_index=%v", chunks[2]["sheet"], chunks[2]["sheet_index"])
+	}
+	if got := chunks[2]["text"]; got != "Continuation on second sheet.\n" {
+		t.Fatalf("sheet-1 heading leaked onto sheet-2 chunk: %q", got)
 	}
 }

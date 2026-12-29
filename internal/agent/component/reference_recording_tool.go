@@ -19,6 +19,8 @@ package component
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"ragflow/internal/common"
 	"regexp"
 	"sort"
 	"strings"
@@ -26,9 +28,9 @@ import (
 	"time"
 
 	einotool "github.com/cloudwego/eino/components/tool"
+
 	"ragflow/internal/agent/runtime"
 	agenttool "ragflow/internal/agent/tool"
-	"ragflow/internal/utility"
 )
 
 const maxToolLogResultRunes = 4096
@@ -59,9 +61,19 @@ type toolInvocationRecordingTool struct {
 	recorder *toolInvocationRecorder
 }
 
-func (t *toolInvocationRecordingTool) InvokableRun(ctx context.Context, argsJSON string, opts ...einotool.Option) (string, error) {
+func (t *toolInvocationRecordingTool) InvokableRun(ctx context.Context, argsJSON string, opts ...einotool.Option) (result string, err error) {
+	ctx, finish := runtime.ObserveAgentNode(ctx, "tool:"+t.name, t.name, "Tool", 1, argsJSON)
+	var observationErr error
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			finish(nil, fmt.Errorf("tool panic: %v", recovered))
+			panic(recovered)
+		}
+		finish(result, observationErr)
+	}()
 	started := time.Now()
-	result, err := t.InvokableTool.InvokableRun(ctx, argsJSON, opts...)
+	result, err = t.InvokableTool.InvokableRun(ctx, argsJSON, opts...)
+	observationErr = err
 	finished := time.Now()
 	args := map[string]any{}
 	if json.Unmarshal([]byte(argsJSON), &args) != nil {
@@ -74,6 +86,9 @@ func (t *toolInvocationRecordingTool) InvokableRun(ctx context.Context, argsJSON
 		var envelope map[string]any
 		if json.Unmarshal([]byte(result), &envelope) == nil && envelope["_ERROR"] != nil {
 			status = "error"
+			if message := strings.TrimSpace(fmt.Sprint(envelope["_ERROR"])); message != "" {
+				observationErr = fmt.Errorf("tool failed: %s", message)
+			}
 		}
 	}
 	logResult := result
@@ -83,18 +98,18 @@ func (t *toolInvocationRecordingTool) InvokableRun(ctx context.Context, argsJSON
 	logResult = redactToolLogText(logResult)
 	redactedArgs := redactToolLogValue(args)
 	if encoded, marshalErr := json.Marshal(redactedArgs); marshalErr == nil && len(encoded) > maxToolLogInputRunes {
-		redactedArgs = map[string]any{"_truncated": true, "preview": utility.TruncateRunes(string(encoded), maxToolLogInputRunes)}
+		redactedArgs = map[string]any{"_truncated": true, "preview": common.TruncateRunes(string(encoded), maxToolLogInputRunes)}
 	}
 	entry := map[string]any{
 		"tool_name":    t.name,
 		"arguments":    redactedArgs,
-		"result":       utility.TruncateRunes(logResult, maxToolLogResultRunes),
+		"result":       common.TruncateRunes(logResult, maxToolLogResultRunes),
 		"started_at":   started.UnixMilli(),
 		"elapsed_time": finished.Sub(started).Seconds(),
 		"status":       status,
 	}
 	if err != nil {
-		entry["error"] = utility.TruncateRunes(redactToolLogText(err.Error()), maxToolLogResultRunes)
+		entry["error"] = common.TruncateRunes(redactToolLogText(err.Error()), maxToolLogResultRunes)
 	}
 	t.recorder.mu.Lock()
 	if len(t.recorder.entries) < maxToolLogInvocations {

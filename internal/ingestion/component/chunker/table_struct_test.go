@@ -1,16 +1,18 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package chunker
 
@@ -47,7 +49,7 @@ func TestExpandHTMLTableRowsFromTableData(t *testing.T) {
 		Grid:       [][]entity.TableCell{{{Text: "Name"}, {Text: "Age"}}, {{Text: "Alice"}, {Text: "30"}}, {{Text: "Bob"}, {Text: "25"}}},
 		HeaderRows: 1,
 	}
-	out := expandHTMLTableRows(schema.ChunkDoc{DocType: "table", TableData: td})
+	out := expandHTMLTableRows(schema.ChunkDoc{DocType: "table", TableData: td}, 1, true, nil)
 	if len(out) != 2 {
 		t.Fatalf("got %d chunks, want 2", len(out))
 	}
@@ -62,7 +64,7 @@ func TestExpandHTMLTableRowsFromTableData(t *testing.T) {
 
 func TestExpandHTMLTableRowsHeaderOnlySingleChunk(t *testing.T) {
 	td := &entity.TableData{Grid: [][]entity.TableCell{{{Text: "Name"}, {Text: "Age"}}}, HeaderRows: 1}
-	out := expandHTMLTableRows(schema.ChunkDoc{DocType: "table", TableData: td})
+	out := expandHTMLTableRows(schema.ChunkDoc{DocType: "table", TableData: td}, 1, true, nil)
 	if len(out) != 1 {
 		t.Fatalf("got %d chunks, want 1 (header-only)", len(out))
 	}
@@ -73,7 +75,7 @@ func TestExpandHTMLTableRowsHeaderOnlySingleChunk(t *testing.T) {
 
 func TestExpandHTMLTableRowsNonTablePassesThrough(t *testing.T) {
 	item := schema.ChunkDoc{DocType: "text", Text: "just prose"}
-	out := expandHTMLTableRows(item)
+	out := expandHTMLTableRows(item, 1, true, nil)
 	if len(out) != 1 || out[0].Text != "just prose" {
 		t.Fatalf("non-table not passed through: %+v", out)
 	}
@@ -102,7 +104,7 @@ func TestExpandHTMLTableRowsKeepsRowspanColumns(t *testing.T) {
 			td.Grid[r][c].OriginCol = 0
 		}
 	}
-	out := expandHTMLTableRows(schema.ChunkDoc{DocType: "table", TableData: td})
+	out := expandHTMLTableRows(schema.ChunkDoc{DocType: "table", TableData: td}, 1, true, nil)
 	if len(out) != 2 {
 		t.Fatalf("got %d chunks, want 2", len(out))
 	}
@@ -135,7 +137,7 @@ func TestExpandHTMLTableRowsKeepsRowColSpanBlock(t *testing.T) {
 			td.Grid[r][c].OriginCol = 0
 		}
 	}
-	out := expandHTMLTableRows(schema.ChunkDoc{DocType: "table", TableData: td})
+	out := expandHTMLTableRows(schema.ChunkDoc{DocType: "table", TableData: td}, 1, true, nil)
 	if len(out) != 2 {
 		t.Fatalf("got %d chunks, want 2 (one per data row)", len(out))
 	}
@@ -164,7 +166,7 @@ func TestExpandHTMLTableRowsKeepsColspanColumns(t *testing.T) {
 			td.Grid[r][c].OriginCol = 0
 		}
 	}
-	out := expandHTMLTableRows(schema.ChunkDoc{DocType: "table", TableData: td})
+	out := expandHTMLTableRows(schema.ChunkDoc{DocType: "table", TableData: td}, 1, true, nil)
 	if len(out) != 1 {
 		t.Fatalf("got %d chunks, want 1", len(out))
 	}

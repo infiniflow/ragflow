@@ -179,9 +179,8 @@ func TestTokenChunker_BacktickEndSplitsOnlyAtLowercase(t *testing.T) {
 		t.Fatalf("NewTokenChunker: %v", err)
 	}
 	out, err := c.Invoke(context.Background(), nil, map[string]any{
-		"name":          "doc.txt",
-		"output_format": "text",
-		"text":          "the end and End and END come",
+		"name": "doc.txt",
+		"json": []map[string]any{{"text": "the end and End and END come", "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
@@ -219,9 +218,8 @@ func TestTokenChunker_BacktickASplitsOnlyAtLowercase(t *testing.T) {
 		t.Fatalf("NewTokenChunker: %v", err)
 	}
 	out, err := c.Invoke(context.Background(), nil, map[string]any{
-		"name":          "doc.txt",
-		"output_format": "text",
-		"text":          "BaAb",
+		"name": "doc.txt",
+		"json": []map[string]any{{"text": "BaAb", "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)

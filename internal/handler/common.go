@@ -17,13 +17,35 @@
 package handler
 
 import (
+	"errors"
+	"strings"
+
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
+	"ragflow/internal/service"
 
 	"github.com/gin-gonic/gin"
 )
+
+// activeRequestTenantID returns the tenant the request is operating in. The
+// auth middleware attaches the validated active tenant to the request; callers
+// without tenant context fall back to the supplied personal tenant/user ID.
+func activeRequestTenantID(c *gin.Context, fallback string) string {
+	if c != nil {
+		if tenantID := strings.TrimSpace(c.GetString("tenant_id")); tenantID != "" {
+			return tenantID
+		}
+		if c.Request != nil {
+			if tenantID := strings.TrimSpace(permission.TenantIDFromContext(c.Request.Context())); tenantID != "" {
+				return tenantID
+			}
+		}
+	}
+	return strings.TrimSpace(fallback)
+}
 
 func permissionErrorResult(err error, hideResource bool) (common.ErrorCode, string) {
 	normalize := permissionresponse.Normalize
@@ -40,11 +62,31 @@ func respondPermissionError(c *gin.Context, err error, hideResource bool) {
 }
 
 func respondPermissionErrorIf(c *gin.Context, err error, hideResource bool) bool {
+	var coded *common.CodedError
+	if errors.As(err, &coded) && coded.Code == common.CodeForbidden {
+		common.RespondError(c, coded.Code, coded.Message)
+		return true
+	}
 	if !permissionresponse.IsPermissionError(err) {
 		return false
 	}
 	respondPermissionError(c, err, hideResource)
 	return true
+}
+
+// respondCodedError writes a synchronous validation error with its application
+// code (e.g. 102 for bad input, 404 for a missing target). Permission errors
+// keep their usual handler; anything else is a server error.
+func respondCodedError(c *gin.Context, err error) {
+	if respondPermissionErrorIf(c, err, false) {
+		return
+	}
+	var coded service.ErrorCoder
+	if errors.As(err, &coded) {
+		common.RespondError(c, coded.Code(), err.Error())
+		return
+	}
+	common.RespondError(c, common.CodeServerError, err.Error())
 }
 
 func respondHTTPPermissionError(c *gin.Context, err error, hideResource bool) {

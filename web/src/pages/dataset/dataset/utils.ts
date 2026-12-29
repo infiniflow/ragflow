@@ -1,5 +1,22 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { Operator } from '@/constants/agent';
 import { FileType, FileTypeSuffixMap } from '@/constants/file';
+import { getEnterpriseDocumentParserLabel } from '@/ee/pages/dataset/dataset/document-parser-label';
 import type { IDocumentInfo } from '@/interfaces/database/document';
 import { getExtension } from '@/utils/document-util';
 import {
@@ -86,8 +103,9 @@ export const getDocumentProgressMessage = (
 ) => document.latest_ingestion_event?.message || '-';
 
 /**
- * Parser label for a document. A built-in pipeline renders its parser id with
- * the first letter capitalized ("general" -> "General"); a canvas pipeline
+ * Parser label for a document. A built-in pipeline uses an edition-provided
+ * display name when available, then capitalizes the parser id's first letter
+ * ("general" -> "General"); a canvas pipeline
  * keeps the user-chosen title (falling back to the raw id) untouched. "naive"
  * is the legacy alias of the built-in general pipeline. The parse column shows
  * this for built-in parsers, and as the fallback for pipeline documents until
@@ -103,7 +121,8 @@ export const getDocumentParserLabel = (
   if (pipeline_id) {
     return pipeline_name || pipeline_id;
   }
-  return upperFirst(chunk_method === 'naive' ? 'general' : chunk_method);
+  const parserId = chunk_method === 'naive' ? 'general' : chunk_method;
+  return getEnterpriseDocumentParserLabel(parserId) ?? upperFirst(parserId);
 };
 
 /**
@@ -419,6 +438,12 @@ export function getSavedParserConfig(
   if (!parserEntry) {
     return null;
   }
+  // The settings form saves the operator as `{ setups: { <fileFormat>: … } }`
+  // (the form field's name), while the DSL shape is the `{ <fileFormat>: … }`
+  // map itself. Reading the wrapper as if it were the map makes `setups` look
+  // like a file format, after which no type family ever matches and EVERY file
+  // is reported unsupported — including ones the operator declares. A dataset
+  // with a declared markdown family was exactly that false block.
   return {
     setups: transformParserConfigSetups(parserEntry),
   };

@@ -59,7 +59,6 @@ type ProviderHandler struct {
 	userService          *service.UserService
 	modelProviderService *service.ModelProviderService
 	modelCallService     *service.ModelCallService
-	userTenantDAO        *dao.UserTenantDAO
 }
 
 // NewProviderHandler create provider handler
@@ -68,7 +67,6 @@ func NewProviderHandler(userService *service.UserService, modelProviderService *
 		userService:          userService,
 		modelProviderService: modelProviderService,
 		modelCallService:     modelCallService,
-		userTenantDAO:        dao.NewUserTenantDAO(),
 	}
 }
 
@@ -82,6 +80,9 @@ func (h *ProviderHandler) ListProviders(c *gin.Context) {
 	// convert keywords to small case
 	keywords = strings.ToLower(keywords)
 	if keywords == "true" {
+		if !h.requireModelProviderFeature(c) {
+			return
+		}
 		// list pool providers
 		providers, err := dao.GetModelProviderManager().ListProviders()
 		if err != nil {
@@ -99,11 +100,10 @@ func (h *ProviderHandler) ListProviders(c *gin.Context) {
 		return
 	}
 
-	userID := c.GetString("user_id")
 	ctx := c.Request.Context()
 
 	// list tenant providers
-	providers, errorCode, err := h.modelProviderService.ListProvidersOfTenant(ctx, userID)
+	providers, errorCode, err := h.modelProviderService.ListProvidersOfTenant(ctx)
 	if err != nil {
 		common.RespondError(c, errorCode, err.Error())
 		return
@@ -118,6 +118,8 @@ type AddProviderRequest struct {
 }
 
 func (h *ProviderHandler) AddProvider(c *gin.Context) {
+	common.StartOperationLog(c, "create_model_provider")
+	defer common.FinishOperationLog(c)
 
 	var req AddProviderRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -125,10 +127,10 @@ func (h *ProviderHandler) AddProvider(c *gin.Context) {
 		return
 	}
 
-	userID := c.GetString("user_id")
+	common.SetOperationResource(c, "provider_id_or_name", req.ProviderName)
 	ctx := c.Request.Context()
 
-	errorCode, err := h.modelProviderService.AddModelProvider(ctx, req.ProviderName, userID)
+	errorCode, err := h.modelProviderService.AddModelProvider(ctx, req.ProviderName)
 	if err != nil {
 		common.RespondError(c, errorCode, err.Error())
 		return
@@ -138,16 +140,21 @@ func (h *ProviderHandler) AddProvider(c *gin.Context) {
 }
 
 func (h *ProviderHandler) DeleteProvider(c *gin.Context) {
+	common.StartOperationLog(c, "delete_model_provider")
+	defer common.FinishOperationLog(c)
+	if id := c.Param("provider_id_or_name"); id != "" {
+		common.SetOperationResource(c, "provider_id_or_name", id)
+	}
+
 	providerName := c.Param("provider_id_or_name")
 	if providerName == "" {
 		common.Respond(c, http.StatusBadRequest, 400, nil, "Provider name is required")
 		return
 	}
 
-	userID := c.GetString("user_id")
 	ctx := c.Request.Context()
 
-	errorCode, err := h.modelProviderService.DeleteModelProvider(ctx, userID, providerName)
+	errorCode, err := h.modelProviderService.DeleteModelProvider(ctx, providerName)
 	if err != nil {
 		common.RespondError(c, errorCode, err.Error())
 		return
@@ -160,6 +167,9 @@ func (h *ProviderHandler) ShowProvider(c *gin.Context) {
 	providerName := c.Param("provider_id_or_name")
 	if providerName == "" {
 		common.Respond(c, http.StatusBadRequest, 400, nil, "Provider name is required")
+		return
+	}
+	if !h.requireModelProviderFeature(c) {
 		return
 	}
 
@@ -177,15 +187,24 @@ func (h *ProviderHandler) ListModels(c *gin.Context) {
 		common.Respond(c, http.StatusBadRequest, 400, nil, "Provider name is required")
 		return
 	}
+	if !h.requireModelProviderFeature(c) {
+		return
+	}
 
 	apiKey, apiKeyProvided := c.GetQuery("api_key")
 	apiKey = strings.TrimSpace(apiKey)
 	baseURL := strings.TrimSpace(c.Query("base_url"))
 	region := strings.TrimSpace(c.Query("region"))
 	instanceName := strings.TrimSpace(c.Query("instance_name"))
+	providerID := strings.TrimSpace(c.Query("provider_id"))
+	instanceID := strings.TrimSpace(c.Query("instance_id"))
+	if (providerID == "") != (instanceID == "") {
+		common.Respond(c, http.StatusBadRequest, 400, nil, "provider_id and instance_id must be provided together")
+		return
+	}
 	if strings.EqualFold(c.Query("use_saved_credentials"), "true") {
-		if instanceName == "" {
-			common.Respond(c, http.StatusBadRequest, 400, nil, "Saved credentials require an instance name")
+		if instanceName == "" && instanceID == "" {
+			common.Respond(c, http.StatusBadRequest, 400, nil, "Saved credentials require an instance ID")
 			return
 		}
 		var baseURLOverride, regionOverride *string
@@ -196,7 +215,9 @@ func (h *ProviderHandler) ListModels(c *gin.Context) {
 			regionOverride = &value
 		}
 		apiKeyConfig := json.RawMessage(c.Query("api_key_config"))
-		instanceModels, err := h.fetchSavedProviderModels(c.Request.Context(), providerName, instanceName, c.GetString("user_id"), service.SavedProviderModelOptions{
+		instanceModels, err := h.fetchSavedProviderModels(c.Request.Context(), providerName, instanceName, service.SavedProviderModelOptions{
+			ProviderID:   providerID,
+			InstanceID:   instanceID,
 			APIKeyConfig: apiKeyConfig,
 			BaseURL:      baseURLOverride,
 			Region:       regionOverride,
@@ -210,8 +231,8 @@ func (h *ProviderHandler) ListModels(c *gin.Context) {
 	}
 	_, baseURLProvided := c.GetQuery("base_url")
 	_, regionProvided := c.GetQuery("region")
-	if instanceName != "" && !apiKeyProvided && !baseURLProvided && !regionProvided {
-		instanceModels, err := h.fetchSavedProviderModels(c.Request.Context(), providerName, instanceName, c.GetString("user_id"), service.SavedProviderModelOptions{})
+	if (instanceName != "" || instanceID != "") && !apiKeyProvided && !baseURLProvided && !regionProvided {
+		instanceModels, err := h.fetchSavedProviderModels(c.Request.Context(), providerName, instanceName, service.SavedProviderModelOptions{ProviderID: providerID, InstanceID: instanceID})
 		if err == nil {
 			common.RespondSuccessList(c, instanceModels, "success")
 			return
@@ -235,13 +256,13 @@ func (h *ProviderHandler) ListModels(c *gin.Context) {
 	common.RespondSuccessList(c, result, "success")
 }
 
-func (h *ProviderHandler) fetchSavedProviderModels(ctx context.Context, providerName, instanceName, userID string, options service.SavedProviderModelOptions) ([]map[string]interface{}, error) {
-	config, err := h.modelProviderService.ResolveSavedProviderModelConfig(ctx, providerName, instanceName, userID, options)
+func (h *ProviderHandler) fetchSavedProviderModels(ctx context.Context, providerName, instanceName string, options service.SavedProviderModelOptions) ([]map[string]interface{}, error) {
+	config, err := h.modelProviderService.ResolveSavedProviderModelConfig(ctx, providerName, instanceName, options)
 	if err != nil {
 		return nil, err
 	}
 
-	return FetchProviderModels(ctx, providerName, config.APIKey, config.BaseURL, config.Region)
+	return FetchProviderModels(ctx, config.ProviderName, config.APIKey, config.BaseURL, config.Region)
 }
 
 // FetchProviderModels returns the bundled model catalog, optionally enriched
@@ -304,13 +325,19 @@ func FetchProviderModels(ctx context.Context, providerName, apiKey, baseURL, reg
 						if m.ContextLength != nil {
 							legacyMaxTokens = *m.ContextLength
 						}
-						remoteModels = append(remoteModels, map[string]interface{}{
-							"name":           m.Name,
-							"model_types":    m.ModelTypes,
-							"context_length": m.ContextLength,
-							"max_output":     m.MaxOutput,
-							"max_tokens":     legacyMaxTokens,
-						})
+						remoteModel := map[string]interface{}{
+							"name":        m.Name,
+							"model_types": m.ModelTypes,
+							// Internal merge hint, removed by mergeProviderModels.
+							"model_types_inferred": m.ModelTypesInferred,
+							"context_length":       m.ContextLength,
+							"max_output":           m.MaxOutput,
+							"max_tokens":           legacyMaxTokens,
+						}
+						if len(m.Features) > 0 {
+							remoteModel["features"] = m.Features
+						}
+						remoteModels = append(remoteModels, remoteModel)
 					}
 				} else if bedrockAPIKeyAuth {
 					return nil, common.NewCodedError(common.CodeServerError, err.Error())
@@ -371,8 +398,11 @@ func FetchProviderModels(ctx context.Context, providerName, apiKey, baseURL, reg
 // both must collapse instead of showing up as two rows. The first spelling seen
 // wins, so a model already saved under the catalog's name keeps it.
 //
-// Remote entries override the catalog entry, with two exceptions: a remote
-// entry that carries no model types inherits the catalog's types, and the
+// Remote entries override the catalog entry, with three exceptions: a remote
+// entry that carries no model types, or types the driver only guessed from the
+// model name (`model_types_inferred`), inherits the catalog's types; a remote
+// entry that declares no `features` inherits the catalog's, so a tool-capable
+// model stays tool-capable when the upstream listing is silent; and the
 // legacy `max_tokens` alias remains the input/context window. `max_output` is
 // kept as a separate provider generation ceiling.
 func mergeProviderModels(staticModels, remoteModels []map[string]interface{}) []map[string]interface{} {
@@ -404,12 +434,17 @@ func mergeProviderModels(staticModels, remoteModels []map[string]interface{}) []
 			continue
 		}
 		name = strings.TrimSpace(name)
+		inferred, _ := m["model_types_inferred"].(bool)
+		delete(m, "model_types_inferred")
 		if existing, exists := merged[key]; exists {
-			if len(providerModelMapTypes(m)) == 0 && len(providerModelMapTypes(existing)) > 0 {
+			if (len(providerModelMapTypes(m)) == 0 || inferred) && len(providerModelMapTypes(existing)) > 0 {
 				m["model_types"] = existing["model_types"]
 			}
 			if maxTokens, ok := existing["max_tokens"]; ok && maxTokens != nil {
 				m["max_tokens"] = maxTokens
+			}
+			if _, ok := m["features"]; !ok && existing["features"] != nil {
+				m["features"] = existing["features"]
 			}
 			if existingName, ok := existing["name"].(string); ok {
 				name = existingName
@@ -487,6 +522,9 @@ func (h *ProviderHandler) ShowModel(c *gin.Context) {
 		common.Respond(c, http.StatusBadRequest, 400, nil, "Model name is required")
 		return
 	}
+	if !h.requireModelProviderFeature(c) {
+		return
+	}
 	model, err := dao.GetModelProviderManager().GetModelByName(providerName, modelName)
 	if err != nil {
 		common.RespondError(c, common.CodeNotFound, err.Error())
@@ -497,6 +535,12 @@ func (h *ProviderHandler) ShowModel(c *gin.Context) {
 }
 
 func (h *ProviderHandler) CreateProviderInstance(c *gin.Context) {
+	common.StartOperationLog(c, "create_provider_instance")
+	defer common.FinishOperationLog(c)
+	if id := c.Param("provider_id_or_name"); id != "" {
+		common.SetOperationResource(c, "provider_id_or_name", id)
+	}
+
 	providerName := c.Param("provider_id_or_name")
 	if providerName == "" {
 		common.Respond(c, http.StatusBadRequest, 400, nil, "Provider name is required")
@@ -515,14 +559,13 @@ func (h *ProviderHandler) CreateProviderInstance(c *gin.Context) {
 		return
 	}
 
-	userID := c.GetString("user_id")
+	common.SetOperationResource(c, "instance_id_or_name", req.InstanceName)
 	apiKey := service.NormalizeAPIKey(req.APIKey)
 
 	// If the request body only contains "instance_name", create a name-only
 	// instance without API key validation or model creation.
-	// Mirrors Python's provider_api.py:349 — set(data.keys()) == {"instance_name"}.
 	if apiKey == "" && req.BaseURL == "" && req.Region == "" && len(req.ModelInfo) == 0 {
-		code, err := h.modelProviderService.CreateNameOnlyProviderInstance(ctx, providerName, req.InstanceName, userID)
+		code, err := h.modelProviderService.CreateNameOnlyProviderInstance(ctx, providerName, req.InstanceName)
 		if err != nil {
 			common.RespondError(c, code, err.Error())
 			return
@@ -531,7 +574,7 @@ func (h *ProviderHandler) CreateProviderInstance(c *gin.Context) {
 		return
 	}
 
-	code, err := h.modelProviderService.CreateProviderInstance(ctx, providerName, req.InstanceName, apiKey, req.BaseURL, req.Region, userID, req.ModelInfo)
+	code, err := h.modelProviderService.CreateProviderInstance(ctx, providerName, req.InstanceName, apiKey, req.BaseURL, req.Region, req.ModelInfo)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
 		return
@@ -547,10 +590,9 @@ func (h *ProviderHandler) ListProviderInstances(c *gin.Context) {
 		return
 	}
 
-	userID := c.GetString("user_id")
 	ctx := c.Request.Context()
 
-	instances, errorCode, err := h.modelProviderService.ListProviderInstances(ctx, providerName, userID)
+	instances, errorCode, err := h.modelProviderService.ListProviderInstances(ctx, providerName)
 	if err != nil {
 		common.RespondError(c, errorCode, err.Error())
 		return
@@ -572,10 +614,9 @@ func (h *ProviderHandler) ShowProviderInstance(c *gin.Context) {
 		return
 	}
 
-	userID := c.GetString("user_id")
 	ctx := c.Request.Context()
 
-	instance, errorCode, err := h.modelProviderService.ShowProviderInstance(ctx, providerName, instanceIDOrName, userID)
+	instance, errorCode, err := h.modelProviderService.ShowProviderInstance(ctx, providerName, instanceIDOrName)
 	if err != nil {
 		common.RespondError(c, errorCode, err.Error())
 		return
@@ -597,11 +638,9 @@ func (h *ProviderHandler) ShowInstanceBalance(c *gin.Context) {
 		return
 	}
 
-	userID := c.GetString("user_id")
 	ctx := c.Request.Context()
 
-	// Get tenant ID from user
-	balance, errorCode, err := h.modelProviderService.ShowInstanceBalance(ctx, providerName, instanceName, userID)
+	balance, errorCode, err := h.modelProviderService.ShowInstanceBalance(ctx, providerName, instanceName)
 	if err != nil {
 		common.RespondError(c, errorCode, err.Error())
 		return
@@ -611,6 +650,12 @@ func (h *ProviderHandler) ShowInstanceBalance(c *gin.Context) {
 }
 
 func (h *ProviderHandler) CheckConnection(c *gin.Context) {
+	common.StartOperationLog(c, "test_provider_connection")
+	defer common.FinishOperationLog(c)
+	if id := c.Param("provider_id_or_name"); id != "" {
+		common.SetOperationResource(c, "provider_id_or_name", id)
+	}
+
 	providerName := c.Param("provider_id_or_name")
 	if providerName == "" {
 		common.Respond(c, http.StatusBadRequest, 400, nil, "Provider name is required")
@@ -624,8 +669,10 @@ func (h *ProviderHandler) CheckConnection(c *gin.Context) {
 		return
 	}
 
-	userID := c.GetString("user_id")
-	errCode, err := h.modelProviderService.CheckConnection(ctx, providerName, req, userID)
+	if req.InstanceID != "" {
+		common.SetOperationResource(c, "instance_id", req.InstanceID)
+	}
+	errCode, err := h.modelProviderService.CheckConnection(ctx, providerName, req)
 	if err != nil {
 		common.RespondError(c, errCode, err.Error())
 		return
@@ -635,6 +682,15 @@ func (h *ProviderHandler) CheckConnection(c *gin.Context) {
 }
 
 func (h *ProviderHandler) CheckInstanceConnection(c *gin.Context) {
+	common.StartOperationLog(c, "test_provider_connection")
+	defer common.FinishOperationLog(c)
+	if id := c.Param("provider_id_or_name"); id != "" {
+		common.SetOperationResource(c, "provider_id_or_name", id)
+	}
+	if id := c.Param("instance_id_or_name"); id != "" {
+		common.SetOperationResource(c, "instance_id_or_name", id)
+	}
+
 	ctx := c.Request.Context()
 	providerName := c.Param("provider_id_or_name")
 	if providerName == "" {
@@ -647,20 +703,19 @@ func (h *ProviderHandler) CheckInstanceConnection(c *gin.Context) {
 		common.Respond(c, http.StatusBadRequest, 400, nil, "Instance name is required")
 		return
 	}
-	userID := c.GetString("user_id")
-
-	instanceInfo, code, err := h.modelProviderService.ShowProviderInstance(ctx, providerName, instanceName, userID)
+	instanceInfo, code, err := h.modelProviderService.ShowProviderInstance(ctx, providerName, instanceName)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
 		return
 	}
 
 	instanceID, _ := instanceInfo["id"].(string)
+	common.SetOperationResource(c, "instance_id", instanceID)
 
 	errorCode, err := h.modelProviderService.CheckConnection(ctx, providerName, service.CheckConnectionRequest{
 		UseSavedCredentials: true,
 		InstanceID:          instanceID,
-	}, userID)
+	})
 	if err != nil {
 		common.RespondError(c, errorCode, err.Error())
 		return
@@ -683,10 +738,7 @@ func (h *ProviderHandler) ListTasks(c *gin.Context) {
 		return
 	}
 
-	userID := c.GetString("user_id")
-
-	// Get tenant ID from user
-	listTaskResponse, errorCode, err := h.modelProviderService.ListTasks(ctx, providerName, instanceName, userID)
+	listTaskResponse, errorCode, err := h.modelProviderService.ListTasks(ctx, providerName, instanceName)
 	if err != nil {
 		common.RespondError(c, errorCode, err.Error())
 		return
@@ -715,10 +767,7 @@ func (h *ProviderHandler) ShowTask(c *gin.Context) {
 		return
 	}
 
-	userID := c.GetString("user_id")
-
-	// Get tenant ID from user
-	taskResponse, errorCode, err := h.modelProviderService.ShowTask(ctx, providerName, instanceName, taskID, userID)
+	taskResponse, errorCode, err := h.modelProviderService.ShowTask(ctx, providerName, instanceName, taskID)
 	if err != nil {
 		common.RespondError(c, errorCode, err.Error())
 		return
@@ -728,6 +777,15 @@ func (h *ProviderHandler) ShowTask(c *gin.Context) {
 }
 
 func (h *ProviderHandler) AlterProviderInstance(c *gin.Context) {
+	common.StartOperationLog(c, "update_provider_instance")
+	defer common.FinishOperationLog(c)
+	if id := c.Param("provider_id_or_name"); id != "" {
+		common.SetOperationResource(c, "provider_id_or_name", id)
+	}
+	if id := c.Param("instance_id_or_name"); id != "" {
+		common.SetOperationResource(c, "instance_id_or_name", id)
+	}
+
 	ctx := c.Request.Context()
 	providerName := c.Param("provider_id_or_name")
 	if providerName == "" {
@@ -747,13 +805,7 @@ func (h *ProviderHandler) AlterProviderInstance(c *gin.Context) {
 		return
 	}
 
-	userID := c.GetString("user_id")
-	if userID == "" {
-		common.RespondError(c, common.CodeUnauthorized, "Unauthorized")
-		return
-	}
-
-	code, err := h.modelProviderService.AlterProviderInstance(ctx, userID, providerName, instanceName, req.InstanceName, req.APIKey, req.ClearAPIKey, req.BaseURL, req.Region, *req.ModelInfo)
+	code, err := h.modelProviderService.AlterProviderInstance(ctx, providerName, instanceName, req.InstanceName, req.APIKey, req.ClearAPIKey, req.BaseURL, req.Region, *req.ModelInfo)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
 		return
@@ -763,6 +815,12 @@ func (h *ProviderHandler) AlterProviderInstance(c *gin.Context) {
 }
 
 func (h *ProviderHandler) DropProviderInstance(c *gin.Context) {
+	common.StartOperationLog(c, "delete_provider_instances")
+	defer common.FinishOperationLog(c)
+	if id := c.Param("provider_id_or_name"); id != "" {
+		common.SetOperationResource(c, "provider_id_or_name", id)
+	}
+
 	providerName := c.Param("provider_id_or_name")
 	if providerName == "" {
 		common.Respond(c, http.StatusBadRequest, 400, nil, "Provider name is required")
@@ -774,10 +832,10 @@ func (h *ProviderHandler) DropProviderInstance(c *gin.Context) {
 		return
 	}
 
-	userID := c.GetString("user_id")
+	common.SetOperationResource(c, "instance_ids_or_names", req.Instances)
 	ctx := c.Request.Context()
 
-	code, err := h.modelProviderService.DropProviderInstances(ctx, providerName, userID, req.Instances)
+	code, err := h.modelProviderService.DropProviderInstances(ctx, providerName, req.Instances)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
 		return
@@ -809,7 +867,7 @@ func (h *ProviderHandler) ListInstanceModels(c *gin.Context) {
 	if keywords == "true" {
 		// list supported models
 
-		modelList, err := h.fetchSavedProviderModels(ctx, providerName, instanceName, c.GetString("user_id"), service.SavedProviderModelOptions{})
+		modelList, err := h.fetchSavedProviderModels(ctx, providerName, instanceName, service.SavedProviderModelOptions{ProviderID: providerName, InstanceID: instanceName})
 		if err != nil {
 			common.RespondError(c, common.CodeServerError, err.Error())
 			return
@@ -819,7 +877,7 @@ func (h *ProviderHandler) ListInstanceModels(c *gin.Context) {
 		return
 	}
 
-	modelInstances, err := h.modelProviderService.ListInstanceModels(ctx, providerName, instanceName, c.GetString("user_id"))
+	modelInstances, err := h.modelProviderService.ListInstanceModels(ctx, providerName, instanceName)
 	if err != nil {
 		common.RespondError(c, common.CodeNotFound, err.Error())
 		return
@@ -828,6 +886,15 @@ func (h *ProviderHandler) ListInstanceModels(c *gin.Context) {
 }
 
 func (h *ProviderHandler) AlterModel(c *gin.Context) {
+	common.StartOperationLog(c, "update_provider_model")
+	defer common.FinishOperationLog(c)
+	if id := c.Param("provider_id_or_name"); id != "" {
+		common.SetOperationResource(c, "provider_id_or_name", id)
+	}
+	if id := c.Param("instance_id_or_name"); id != "" {
+		common.SetOperationResource(c, "instance_id_or_name", id)
+	}
+
 	providerName := c.Param("provider_id_or_name")
 	if providerName == "" {
 		common.Respond(c, http.StatusBadRequest, 400, nil, "Provider name is required")
@@ -846,11 +913,16 @@ func (h *ProviderHandler) AlterModel(c *gin.Context) {
 		return
 	}
 
-	userID := c.GetString("user_id")
 	modelName := strings.TrimPrefix(c.Param("model_name"), "/")
 	modelName = strings.TrimSpace(modelName)
 	modelID := strings.TrimSpace(req.ModelID)
 
+	if modelName != "" {
+		common.SetOperationResource(c, "model_name", modelName)
+	}
+	if modelID != "" {
+		common.SetOperationResource(c, "model_id", modelID)
+	}
 	if modelName == "" && modelID == "" {
 		common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, "model_name or model_id is required")
 		return
@@ -882,7 +954,7 @@ func (h *ProviderHandler) AlterModel(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
-	code, err := h.modelProviderService.AlterModel(ctx, providerName, instanceName, modelName, userID, modelID, updateDict)
+	code, err := h.modelProviderService.AlterModel(ctx, providerName, instanceName, modelName, modelID, updateDict)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
 		return
@@ -912,6 +984,15 @@ func prepareProviderInstance(providerName, instanceName, reqProviderName, reqIns
 }
 
 func (h *ProviderHandler) AddModel(c *gin.Context) {
+	common.StartOperationLog(c, "add_provider_model")
+	defer common.FinishOperationLog(c)
+	if id := c.Param("provider_id_or_name"); id != "" {
+		common.SetOperationResource(c, "provider_id_or_name", id)
+	}
+	if id := c.Param("instance_id_or_name"); id != "" {
+		common.SetOperationResource(c, "instance_id_or_name", id)
+	}
+
 	var req service.AddModelRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		println("JSON bind error: %v (type: %T)", err, err)
@@ -932,10 +1013,10 @@ func (h *ProviderHandler) AddModel(c *gin.Context) {
 		return
 	}
 
-	userID := c.GetString("user_id")
+	common.SetOperationResource(c, "model_name", req.ModelName)
 	ctx := c.Request.Context()
 
-	code, err := h.modelProviderService.AddModel(ctx, &req, userID)
+	code, err := h.modelProviderService.AddModel(ctx, &req)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
 		return
@@ -945,6 +1026,15 @@ func (h *ProviderHandler) AddModel(c *gin.Context) {
 }
 
 func (h *ProviderHandler) DropInstanceModels(c *gin.Context) {
+	common.StartOperationLog(c, "delete_provider_models")
+	defer common.FinishOperationLog(c)
+	if id := c.Param("provider_id_or_name"); id != "" {
+		common.SetOperationResource(c, "provider_id_or_name", id)
+	}
+	if id := c.Param("instance_id_or_name"); id != "" {
+		common.SetOperationResource(c, "instance_id_or_name", id)
+	}
+
 	providerName := c.Param("provider_id_or_name")
 	if providerName == "" {
 		common.Respond(c, http.StatusBadRequest, 400, nil, "Provider name is required")
@@ -966,10 +1056,10 @@ func (h *ProviderHandler) DropInstanceModels(c *gin.Context) {
 		return
 	}
 
-	userID := c.GetString("user_id")
+	common.SetOperationResource(c, "model_names", req.ModelNames)
 	ctx := c.Request.Context()
 
-	code, err := h.modelProviderService.DropInstanceModels(ctx, providerName, instanceName, userID, req.ModelNames)
+	code, err := h.modelProviderService.DropInstanceModels(ctx, providerName, instanceName, req.ModelNames)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
 		return
@@ -1040,22 +1130,24 @@ func (h *ProviderHandler) ChatToModel(c *gin.Context) {
 		modelRef = fmt.Sprintf("%s@%s@%s", *req.ModelName, *req.InstanceName, *req.ProviderName)
 	}
 
+	requireThinkingOff := !req.Thinking && req.Effort != nil && *req.Effort == "none"
 	if !req.Thinking {
 		req.Effort = nil
 		req.Verbosity = nil
 	}
 
 	chatConfig := models.ChatConfig{
-		Thinking:    &req.Thinking,
-		Stream:      &req.Stream,
-		Vision:      nil,
-		Stop:        &[]string{},
-		DoSample:    nil,
-		MaxTokens:   nil,
-		Temperature: nil,
-		TopP:        nil,
-		Effort:      req.Effort,
-		Verbosity:   req.Verbosity,
+		Thinking:           &req.Thinking,
+		RequireThinkingOff: requireThinkingOff,
+		Stream:             &req.Stream,
+		Vision:             nil,
+		Stop:               &[]string{},
+		DoSample:           nil,
+		MaxTokens:          nil,
+		Temperature:        nil,
+		TopP:               nil,
+		Effort:             req.Effort,
+		Verbosity:          req.Verbosity,
 	}
 
 	email := c.GetString("email")
@@ -1645,17 +1737,12 @@ func (h *ProviderHandler) ParseFile(c *gin.Context) {
 // ListModelsForUserInTenant handles GET /api/v1/models for the authenticated
 // user and selected tenant context.
 func (h *ProviderHandler) ListModelsForUserInTenant(c *gin.Context) {
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		common.RespondError(c, errorCode, errorMessage)
-		return
-	}
-
 	modelType := c.Query("type")
-	tenantID := c.Query("tenant_id")
+	ownerIDs := getOwnerIDs(c)
+	accessUserID := c.Query("access_user_id")
 	ctx := c.Request.Context()
 
-	models, code, err := h.modelProviderService.ListModelsForUserInTenant(ctx, user.ID, tenantID, modelType)
+	models, code, err := h.modelProviderService.ListModelsForUserInTenant(ctx, "", ownerIDs, accessUserID, modelType)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
 		return

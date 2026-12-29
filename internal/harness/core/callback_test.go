@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package core
 
 import (
@@ -191,6 +207,54 @@ func TestSendEvent_NotInAgentExec(t *testing.T) {
 	err := SendEvent(t.Context(), nil)
 	if err == nil {
 		t.Error("expected error when not in agent execution context")
+	}
+}
+
+type sendEventBeforeAgentMiddleware struct {
+	BaseMiddleware[*schema.Message]
+	err      error
+	typedErr error
+}
+
+func (m *sendEventBeforeAgentMiddleware) BeforeAgent(ctx context.Context, rc *ReActAgentContext) (context.Context, *ReActAgentContext, error) {
+	m.err = SendEvent(ctx, EventFromMessage(schema.AssistantMessage("middleware event"), nil, schema.RoleAssistant, ""))
+	m.typedErr = TypedSendEvent[*schema.Message](ctx, EventFromMessage(schema.AssistantMessage("typed middleware event"), nil, schema.RoleAssistant, ""))
+	return ctx, rc, nil
+}
+
+func TestSendEventInsideReActExecution(t *testing.T) {
+	model := &mockModel{}
+	model.addResp("model response")
+	mw := &sendEventBeforeAgentMiddleware{}
+	agent := NewReActAgent(&ReActConfig[*schema.Message]{
+		Model:       model,
+		Middlewares: []TypedReActMiddleware[*schema.Message]{mw, NewEventSenderModelWrapper[*schema.Message]()},
+	})
+	runner := NewTypedRunner(RunnerConfig[*schema.Message]{Agent: agent})
+	iter := runner.Run(t.Context(), []*schema.Message{schema.UserMessage("run")})
+	events := drainAgentEvents(t, iter)
+	if mw.err != nil {
+		t.Fatalf("SendEvent inside ReAct middleware: %v", mw.err)
+	}
+	if mw.typedErr != nil {
+		t.Fatalf("TypedSendEvent inside ReAct middleware: %v", mw.typedErr)
+	}
+	wanted := map[string]bool{
+		"middleware event":       false,
+		"typed middleware event": false,
+		"model response":         false,
+	}
+	for _, event := range events {
+		if event.Output != nil && event.Output.MessageOutput != nil && event.Output.MessageOutput.Message != nil {
+			if _, ok := wanted[event.Output.MessageOutput.Message.Content]; ok {
+				wanted[event.Output.MessageOutput.Message.Content] = true
+			}
+		}
+	}
+	for content, found := range wanted {
+		if !found {
+			t.Errorf("event %q was not sent to the run", content)
+		}
 	}
 }
 

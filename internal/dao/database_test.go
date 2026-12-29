@@ -26,6 +26,8 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	"ragflow/internal/server/config"
+	"ragflow/internal/testutil"
 
 	"github.com/glebarez/sqlite"
 	"github.com/lib/pq"
@@ -36,7 +38,7 @@ import (
 )
 
 func TestAutoMigrateRuntimeModelsCreatesGoRuntimeTables(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -106,6 +108,144 @@ func TestAutoMigrateRuntimeModelsCreatesGoRuntimeTables(t *testing.T) {
 	// Verify idempotency
 	if err = autoMigrateRuntimeModels(ctx, db); err != nil {
 		t.Fatalf("second autoMigrateRuntimeModels failed: %v", err)
+	}
+}
+
+type duplicateIndexMigrationFixture struct {
+	ID     string `gorm:"column:id;primaryKey"`
+	UserID string `gorm:"column:user_id;index:idx_duplicate_index_migration_fixture_user_id"`
+}
+
+func (duplicateIndexMigrationFixture) TableName() string {
+	return "duplicate_index_migration_fixture"
+}
+
+func TestAutoMigrateDatabaseSchemaReplacesLegacyIndexName(t *testing.T) {
+	db := newSQLiteTestDB(t)
+	if err := db.Exec(`CREATE TABLE duplicate_index_migration_fixture (id text PRIMARY KEY, user_id text)`).Error; err != nil {
+		t.Fatalf("create legacy table: %v", err)
+	}
+	if err := db.Exec(`CREATE INDEX duplicate_index_migration_fixture_user_id ON duplicate_index_migration_fixture (user_id)`).Error; err != nil {
+		t.Fatalf("create legacy Peewee index: %v", err)
+	}
+
+	ctx := context.Background()
+	model := &duplicateIndexMigrationFixture{}
+	if err := autoMigrateSafely(ctx, db, model); err != nil {
+		t.Fatalf("auto-migrate table schema: %v", err)
+	}
+
+	indexes, err := db.Migrator().GetIndexes(&duplicateIndexMigrationFixture{})
+	if err != nil {
+		t.Fatalf("inspect indexes after AutoMigrate: %v", err)
+	}
+	var migratedIndexNames []string
+	for _, index := range indexes {
+		if sameIndexColumnOrder(index.Columns(), []string{"user_id"}) {
+			migratedIndexNames = append(migratedIndexNames, index.Name())
+		}
+	}
+	if len(migratedIndexNames) != 2 {
+		t.Fatalf("user_id indexes after AutoMigrate = %v, want legacy and GORM indexes", migratedIndexNames)
+	}
+
+	if err := migrateDatabaseSchema(ctx, db, []interface{}{model}); err != nil {
+		t.Fatalf("migrate table schema: %v", err)
+	}
+	indexes, err = db.Migrator().GetIndexes(model)
+	if err != nil {
+		t.Fatalf("inspect indexes after deduplication: %v", err)
+	}
+	var userIDIndexes []string
+	for _, index := range indexes {
+		if sameIndexColumnOrder(index.Columns(), []string{"user_id"}) {
+			userIDIndexes = append(userIDIndexes, index.Name())
+		}
+	}
+	if len(userIDIndexes) != 1 || userIDIndexes[0] != "idx_duplicate_index_migration_fixture_user_id" {
+		t.Fatalf("user_id indexes after deduplication = %v, want only the GORM index", userIDIndexes)
+	}
+}
+
+func TestAutoMigrateDatabaseSchemaPreservesLegacyUniqueIndex(t *testing.T) {
+	db := newSQLiteTestDB(t)
+	if err := db.Exec(`CREATE TABLE duplicate_index_migration_fixture (id text PRIMARY KEY, user_id text)`).Error; err != nil {
+		t.Fatalf("create legacy table: %v", err)
+	}
+	if err := db.Exec(`CREATE UNIQUE INDEX duplicate_index_migration_fixture_user_id ON duplicate_index_migration_fixture (user_id)`).Error; err != nil {
+		t.Fatalf("create legacy unique index: %v", err)
+	}
+
+	ctx := context.Background()
+	model := &duplicateIndexMigrationFixture{}
+	if err := migrateDatabaseSchema(ctx, db, []interface{}{model}); err != nil {
+		t.Fatalf("migrate table schema: %v", err)
+	}
+	indexes, err := db.Migrator().GetIndexes(model)
+	if err != nil {
+		t.Fatalf("inspect indexes after migration: %v", err)
+	}
+	if len(indexes) != 3 {
+		t.Fatalf("indexes after migration = %v, want primary plus both user_id indexes", indexNames(indexes))
+	}
+	var legacyUniqueFound, canonicalFound bool
+	for _, index := range indexes {
+		if !sameIndexColumnOrder(index.Columns(), []string{"user_id"}) {
+			continue
+		}
+		unique, known := index.Unique()
+		if index.Name() == "duplicate_index_migration_fixture_user_id" && known && unique {
+			legacyUniqueFound = true
+		}
+		if index.Name() == "idx_duplicate_index_migration_fixture_user_id" && known && !unique {
+			canonicalFound = true
+		}
+	}
+	if !legacyUniqueFound || !canonicalFound {
+		t.Fatalf("indexes after migration = %v, want legacy unique and canonical non-unique indexes", indexNames(indexes))
+	}
+}
+
+func indexNames(indexes []gorm.Index) []string {
+	names := make([]string, 0, len(indexes))
+	for _, index := range indexes {
+		names = append(names, index.Name())
+	}
+	return names
+}
+
+// TestAutoMigrateRuntimeModelsCreatesEditionRuntimeTables guards the edition seam
+// that adds the chunk edit history and chunk embedding-state tables to the
+// server-mode migration. Those rows are written on every chunk mutation while
+// the data-model migrations only run as the standalone --migrate action, so a
+// server started against a database that never ran them must create the tables
+// itself; otherwise the best-effort writes would fail and the history would be
+// lost silently.
+func TestAutoMigrateRuntimeModelsCreatesEditionRuntimeTables(t *testing.T) {
+	models := chunkVersionRuntimeModelsEE()
+	if len(models) == 0 {
+		t.Skip("edition declares no chunk-version runtime tables")
+	}
+
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	migrator := db.Migrator()
+	for _, m := range models {
+		if migrator.HasTable(m) {
+			t.Fatalf("expected %T to not exist initially", m)
+		}
+	}
+
+	ctx := context.Background()
+	if err = autoMigrateRuntimeModels(ctx, db); err != nil {
+		t.Fatalf("autoMigrateRuntimeModels failed: %v", err)
+	}
+	for _, m := range models {
+		if !migrator.HasTable(m) {
+			t.Fatalf("expected %T to exist after autoMigrateRuntimeModels", m)
+		}
 	}
 }
 
@@ -268,7 +408,7 @@ func TestRepairDuplicateIngestionTasksRejectsOpenBoundPipelineLog(t *testing.T) 
 }
 
 func TestRepairDuplicateIngestionTasksSupportsLegacySchemaWithoutPipelineLogID(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -307,7 +447,7 @@ func TestRepairDuplicateIngestionTasksSupportsLegacySchemaWithoutPipelineLogID(t
 // pipeline_log_id existed must gain the column, and running the migration again
 // must be a no-op.
 func TestMigrateIngestionTaskPipelineLogID(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -341,7 +481,7 @@ func TestMigrateIngestionTaskPipelineLogID(t *testing.T) {
 	}
 
 	// Missing table is a no-op, not an error.
-	fresh, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	fresh, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open second sqlite: %v", err)
 	}
@@ -355,7 +495,7 @@ func TestMigrateIngestionTaskPipelineLogID(t *testing.T) {
 // pre-existing rows. A NULL legacy run_count lets the unique document/run
 // index protect only newly allocated runs.
 func TestMigrateIngestionLogRunIdentity(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -384,7 +524,7 @@ func TestMigrateIngestionLogRunIdentity(t *testing.T) {
 		t.Fatalf("migrateIngestionLogRunIdentity: %v", err)
 	}
 	migrator := db.Migrator()
-	for _, column := range []string{"run_count"} {
+	for _, column := range []string{"run_count", "pipeline_version_id"} {
 		if !migrator.HasColumn(&entity.PipelineOperationLog{}, column) {
 			t.Fatalf("pipeline_operation_log missing %s", column)
 		}
@@ -407,6 +547,13 @@ func TestMigrateIngestionLogRunIdentity(t *testing.T) {
 	}
 	if legacyRunCount != nil {
 		t.Fatalf("legacy run_count = %d, want NULL", *legacyRunCount)
+	}
+	var legacyVersionID *string
+	if err := db.Raw(`SELECT pipeline_version_id FROM pipeline_operation_log WHERE id = 'legacy-log'`).Scan(&legacyVersionID).Error; err != nil {
+		t.Fatalf("read legacy pipeline version: %v", err)
+	}
+	if legacyVersionID != nil {
+		t.Fatalf("legacy pipeline_version_id = %q, want NULL", *legacyVersionID)
 	}
 	if err := db.Exec(`INSERT INTO pipeline_operation_log (id, document_id, run_count) VALUES ('run-1', 'doc-1', 1)`).Error; err != nil {
 		t.Fatalf("insert first numbered run: %v", err)
@@ -545,7 +692,7 @@ func TestWrappersExposeEverythingWrappedTypeDoes(t *testing.T) {
 }
 
 func TestAutoMigrateRuntimeModelsNamesFailingTable(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -561,4 +708,106 @@ func TestAutoMigrateRuntimeModelsNamesFailingTable(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "runtime table ingestion_task") {
 		t.Fatalf("autoMigrateRuntimeModels error = %v, want failing table name", err)
 	}
+}
+
+func TestAutoMigrateLeavesEnterpriseEvaluationHistoryUntouched(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables := []string{"evaluation_datasets", "evaluation_cases", "evaluation_runs", "evaluation_results"}
+	for _, table := range tables {
+		for _, model := range autoMigrateModels() {
+			stmt := &gorm.Statement{DB: db}
+			if err := stmt.Parse(model); err != nil {
+				t.Fatal(err)
+			}
+			if stmt.Schema.Table == table {
+				t.Fatalf("OSS registers %s", table)
+			}
+		}
+		if err := db.Exec("CREATE TABLE " + table + " (id TEXT PRIMARY KEY, history TEXT)").Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Exec("INSERT INTO " + table + " VALUES ('historical', 'keep')").Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := autoMigrateRuntimeModels(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateResourceUserIDs(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range tables {
+		var history string
+		if err := db.Table(table).Select("history").Where("id = ?", "historical").Scan(&history).Error; err != nil {
+			t.Fatal(err)
+		}
+		if history != "keep" {
+			t.Fatalf("%s history changed: %q", table, history)
+		}
+		if db.Migrator().HasColumn(table, "user_id") {
+			t.Fatalf("OSS altered %s", table)
+		}
+	}
+}
+
+func TestBuildMySQLMetaDSN(t *testing.T) {
+	base := config.MySQLConfig{
+		User:         "ragflow",
+		Password:     "secret",
+		Host:         "mysql",
+		Port:         3306,
+		DatabaseName: "rag_flow",
+		Charset:      "utf8mb4",
+	}
+
+	got, err := buildMySQLMetaDSN(base)
+	if err != nil {
+		t.Fatalf("default DSN: %v", err)
+	}
+	want := "ragflow:secret@tcp(mysql:3306)/rag_flow?charset=utf8mb4&loc=Local&parseTime=True"
+	if got != want {
+		t.Fatalf("default DSN = %q, want %q", got, want)
+	}
+
+	tlsConfig := base
+	tlsConfig.TLS = "skip-verify"
+	got, err = buildMySQLMetaDSN(tlsConfig)
+	if err != nil {
+		t.Fatalf("TLS DSN: %v", err)
+	}
+	want = "ragflow:secret@tcp(mysql:3306)/rag_flow?charset=utf8mb4&loc=Local&parseTime=True&tls=skip-verify"
+	if got != want {
+		t.Fatalf("TLS DSN = %q, want %q", got, want)
+	}
+}
+
+// autoMigrateRuntimeModels sets up the runtime models used in the DAO tests.
+func autoMigrateRuntimeModels(ctx context.Context, db *gorm.DB) error {
+	goRuntimeModels := []interface{}{
+		&entity.IngestionTask{},
+		&entity.IngestionTaskLog{},
+		&entity.MemoryTask{},
+		&entity.KnowledgeCompileBacklog{},
+		&entity.KnowledgeCompileInflight{},
+		&entity.ConversationMessage{},
+		&entity.API4ConversationMessage{},
+		// mode 8 session -> Codex thread mapping (runtime table; see codexagent).
+		&entity.CodexThreadMap{},
+	}
+	goRuntimeModels = append(goRuntimeModels, chunkVersionRuntimeModelsEE()...)
+	goRuntimeModels = append(goRuntimeModels, datasetVersionRuntimeModelsEE()...)
+	goRuntimeModels = append(goRuntimeModels, permissionRuntimeModelsEE()...)
+	for _, m := range goRuntimeModels {
+		if err := autoMigrateSafely(ctx, db, m); err != nil {
+			tableName := fmt.Sprintf("%T", m)
+			if named, ok := m.(interface{ TableName() string }); ok {
+				tableName = named.TableName()
+			}
+			return fmt.Errorf("failed to auto-migrate runtime table %s: %w", tableName, err)
+		}
+	}
+	return nil
 }

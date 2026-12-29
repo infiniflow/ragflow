@@ -5,10 +5,17 @@
     "default": "https://generativelanguage.googleapis.com"
   },
   "url_suffix": {
+    "decision": "v1beta/decisions",
     "models": "v1beta/models"
   },
   "class": "gemini",
   "models": [
+    {
+      "name": "gemini-decision-1",
+      "model_types": [
+        "decision"
+      ]
+    },
     {
       "name": "gemini-3.8-flash",
       "context_length": 1048576,

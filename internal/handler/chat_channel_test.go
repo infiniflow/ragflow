@@ -1,3 +1,21 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+//go:build !desktop
+
 package handler
 
 import (
@@ -17,7 +35,7 @@ import (
 )
 
 type fakeChatChannelService struct {
-	createFn  func(context.Context, string, string, entity.JSONMap, *string) (*entity.ChatChannel, error)
+	createFn  func(context.Context, string, string, entity.JSONMap, *string, *string) (*entity.ChatChannel, error)
 	listFn    func(context.Context) ([]*entity.ChatChannelListResponse, error)
 	getFn     func(context.Context, string) (*entity.ChatChannel, common.ErrorCode, error)
 	updateFn  func(context.Context, string, map[string]interface{}) (*entity.ChatChannel, common.ErrorCode, error)
@@ -25,11 +43,11 @@ type fakeChatChannelService struct {
 	deleteFn  func(context.Context, string) (bool, common.ErrorCode, error)
 }
 
-func (f fakeChatChannelService) CreateChatChannel(ctx context.Context, name, channelType string, config entity.JSONMap, chatID *string) (*entity.ChatChannel, error) {
+func (f fakeChatChannelService) CreateChatChannel(ctx context.Context, name, channelType string, config entity.JSONMap, chatID, agentID *string) (*entity.ChatChannel, error) {
 	if f.createFn == nil {
 		return nil, errors.New("unexpected CreateChatChannel call")
 	}
-	return f.createFn(ctx, name, channelType, config, chatID)
+	return f.createFn(ctx, name, channelType, config, chatID, agentID)
 }
 
 func (f fakeChatChannelService) List(ctx context.Context) ([]*entity.ChatChannelListResponse, error) {
@@ -71,6 +89,44 @@ func setChatChannelHandlerIdentity(c *gin.Context) {
 	c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), "tenant-1", "tenant-1"))
 }
 
+func TestChatChannelHandlerAgentCreate(t *testing.T) {
+	for _, body := range []string{
+		`{"name":"workflow","channel":"telegram","agent_id":"agent"}`,
+		`{"name":"invalid","channel":"telegram","chat_id":"chat","agent_id":"agent"}`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			called := false
+			h := NewChatChannelHandler(fakeChatChannelService{
+				createFn: func(ctx context.Context, name, channel string, config entity.JSONMap, chatID, agentID *string) (*entity.ChatChannel, error) {
+					called = true
+					if chatID != nil || agentID == nil || *agentID != "agent" {
+						t.Fatalf("binding lost: chat=%v agent=%v", chatID, agentID)
+					}
+					return &entity.ChatChannel{AgentID: agentID}, nil
+				},
+			})
+			recorder := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(recorder)
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/api/v1/chat-channels", strings.NewReader(body))
+			ctx.Request.Header.Set("Content-Type", "application/json")
+			h.CreateChatChannel(ctx)
+			var response struct {
+				Code common.ErrorCode `json:"code"`
+			}
+			if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(body, `"chat_id"`) {
+				if called || response.Code != common.CodeDataError {
+					t.Fatalf("invalid binding accepted: %s", recorder.Body.String())
+				}
+			} else if !called || response.Code != common.CodeSuccess {
+				t.Fatalf("agent binding rejected: %s", recorder.Body.String())
+			}
+		})
+	}
+}
+
 func TestChatChannelHandlerCreateSuccess(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
@@ -80,7 +136,7 @@ func TestChatChannelHandlerCreateSuccess(t *testing.T) {
 
 	h := &ChatChannelHandler{
 		chatChannelService: fakeChatChannelService{
-			createFn: func(ctx context.Context, name, channelType string, config entity.JSONMap, chatID *string) (*entity.ChatChannel, error) {
+			createFn: func(ctx context.Context, name, channelType string, config entity.JSONMap, chatID, agentID *string) (*entity.ChatChannel, error) {
 				gotTenantID = permission.TenantIDFromContext(ctx)
 				gotName = name
 				gotChannel = channelType
@@ -140,7 +196,7 @@ func TestChatChannelHandlerCreateInvalidRequestStopsEarly(t *testing.T) {
 	called := false
 	h := &ChatChannelHandler{
 		chatChannelService: fakeChatChannelService{
-			createFn: func(ctx context.Context, name, channelType string, config entity.JSONMap, chatID *string) (*entity.ChatChannel, error) {
+			createFn: func(ctx context.Context, name, channelType string, config entity.JSONMap, chatID, agentID *string) (*entity.ChatChannel, error) {
 				called = true
 				return nil, nil
 			},

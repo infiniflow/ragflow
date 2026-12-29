@@ -30,12 +30,14 @@ export const mapModelKey = {
   speech2text: 'ASR',
   chat: 'LLM',
   vision: 'VLM',
+  vlm: 'VLM',
   embedding: 'Embedding',
   asr: 'ASR',
   rerank: 'Rerank',
   tts: 'TTS',
   ocr: 'OCR',
   decision: 'Decision',
+  scoring: 'Scoring',
 };
 
 const orderMap: Record<ModelType, number> = {
@@ -47,8 +49,10 @@ const orderMap: Record<ModelType, number> = {
   speech2text: 5,
   image2text: 6,
   vision: 6,
+  vlm: 6,
   ocr: 7,
   decision: 8,
+  scoring: 9,
 };
 
 type ModelType =
@@ -60,8 +64,10 @@ type ModelType =
   | 'speech2text'
   | 'image2text'
   | 'vision'
+  | 'vlm'
   | 'ocr'
-  | 'decision';
+  | 'decision'
+  | 'scoring';
 
 export const sortModelTypes = (modelTypes: string[]) => {
   return [...modelTypes].sort(

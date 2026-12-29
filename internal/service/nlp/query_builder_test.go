@@ -1,16 +1,18 @@
-// Copyright 2025 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2025 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package nlp
 
@@ -30,8 +32,8 @@ func TestNewQueryBuilder(t *testing.T) {
 	}
 	// Check default fields
 	expectedFields := []string{
-		"title_tks^10",
-		"title_sm_tks^5",
+		"title_tks^2",
+		"title_sm_tks^2",
 		"important_kwd^30",
 		"important_tks^20",
 		"question_tks^20",
@@ -227,6 +229,7 @@ func TestQueryBuilder_Traditional2Simplified(t *testing.T) {
 	}
 }
 
+// TestQueryBuilder_Question tests building full-text query expressions across multilingual and identifier inputs.
 func TestQueryBuilder_Question(t *testing.T) {
 	qb := NewQueryBuilder()
 	tests := []struct {
@@ -281,6 +284,66 @@ func TestQueryBuilder_Question(t *testing.T) {
 			},
 		},
 		{
+			name:     "Hyphenated bug ID",
+			txt:      "BUG-1234",
+			tbl:      "test",
+			minMatch: 0.5,
+			checkExpr: func(expr *types.MatchTextExpr) bool {
+				return expr != nil && (strings.Contains(expr.MatchingText, `bug\-1234`) ||
+					(strings.Contains(expr.MatchingText, "bug") && strings.Contains(expr.MatchingText, "1234")))
+			},
+			checkKeywords: func(keywords []string) bool {
+				hasJoined, hasBug, hasNum := false, false, false
+				for _, kw := range keywords {
+					switch kw {
+					case "bug-1234":
+						hasJoined = true
+					case "bug":
+						hasBug = true
+					case "1234":
+						hasNum = true
+					}
+				}
+				return hasJoined || (hasBug && hasNum)
+			},
+		},
+		{
+			name:     "Bug key with single char digit",
+			txt:      "KEY-1",
+			tbl:      "test",
+			minMatch: 0.5,
+			checkExpr: func(expr *types.MatchTextExpr) bool {
+				return expr != nil && (strings.Contains(expr.MatchingText, `key\-1`) ||
+					(strings.Contains(expr.MatchingText, "key") && strings.Contains(expr.MatchingText, "(1^")))
+			},
+			checkKeywords: func(keywords []string) bool {
+				hasJoined, hasKey, hasOne := false, false, false
+				for _, kw := range keywords {
+					switch kw {
+					case "key-1":
+						hasJoined = true
+					case "key":
+						hasKey = true
+					case "1":
+						hasOne = true
+					}
+				}
+				return hasJoined || (hasKey && hasOne)
+			},
+		},
+		{
+			name:     "Alphanumeric project code",
+			txt:      "PROJ_9821",
+			tbl:      "test",
+			minMatch: 0.5,
+			checkExpr: func(expr *types.MatchTextExpr) bool {
+				return expr != nil && strings.Contains(expr.MatchingText, "proj_9821")
+			},
+			checkKeywords: func(keywords []string) bool {
+				return len(keywords) > 0
+			},
+		},
+		{
 			name:      "Empty text",
 			txt:       "",
 			tbl:       "test",
@@ -310,6 +373,40 @@ func TestQueryBuilder_Question(t *testing.T) {
 				t.Errorf("Question(%q) keywords check failed, got %v", tt.txt, keywords)
 			}
 		})
+	}
+}
+
+func TestQueryBuilder_QuestionHyphenatedKeywordKeepsPhrase(t *testing.T) {
+	qb := NewQueryBuilder()
+
+	expr, _ := qb.Question("PPR-9087", "test", 0.5, "")
+	if expr == nil {
+		t.Fatal("Question returned nil expression for a hyphenated keyword")
+	}
+
+	const phrase = `"ppr-9087"^5.0`
+	if !strings.Contains(expr.MatchingText, phrase) {
+		t.Fatalf("hyphenated query %q does not preserve the complete phrase: %q", phrase, expr.MatchingText)
+	}
+	if !strings.HasPrefix(expr.MatchingText, phrase+" ") {
+		t.Fatalf("complete hyphenated phrase should be evaluated before split terms: %q", expr.MatchingText)
+	}
+
+	plainExpr, _ := qb.Question("PPR 9087", "test", 0.5, "")
+	if plainExpr == nil {
+		t.Fatal("Question returned nil expression for a plain keyword query")
+	}
+	if strings.Contains(plainExpr.MatchingText, phrase) {
+		t.Fatalf("plain keyword query unexpectedly contains a hyphenated phrase: %q", plainExpr.MatchingText)
+	}
+}
+
+func TestQueryBuilder_AddHyphenatedPhrasesCapsInput(t *testing.T) {
+	qb := NewQueryBuilder()
+	query := qb.addHyphenatedPhrases("base", strings.Repeat("id-1 ", 257))
+
+	if got := strings.Count(query, `"id-1"^5.0`); got != 256 {
+		t.Fatalf("hyphenated phrase count = %d, want 256", got)
 	}
 }
 
@@ -383,8 +480,8 @@ func TestQueryBuilder_Paragraph(t *testing.T) {
 			}
 			// Check default fields
 			defaultFields := []string{
-				"title_tks^10",
-				"title_sm_tks^5",
+				"title_tks^2",
+				"title_sm_tks^2",
 				"important_kwd^30",
 				"important_tks^20",
 				"question_tks^20",
@@ -539,5 +636,62 @@ func TestQueryBuilder_Question_SynonymQuestionMark(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("keywords missing cleaned synonym %q: %q", "what?cat", keywords)
+	}
+}
+
+// TestQueryBuilder_Question_EnglishIdentifierPreservation ensures English-branch
+// queries (>3 non-stop-word fields) preserve hyphenated identifiers and single-character
+// alphanumeric tokens when Infinity mode keeps internal hyphens intact.
+func TestQueryBuilder_Question_EnglishIdentifierPreservation(t *testing.T) {
+	tokenizer.SetEngineType("infinity")
+	defer tokenizer.SetEngineType("")
+
+	qb := NewQueryBuilder()
+	tests := []struct {
+		name        string
+		txt         string
+		wantClause  string
+		wantKeyword string
+	}{
+		{
+			name:        "Hyphenated bug ID in English sentence",
+			txt:         "search exact ticket BUG-1234 inside release notes",
+			wantClause:  "(bug-1234^",
+			wantKeyword: "bug-1234",
+		},
+		{
+			name:        "Hyphenated key with single char digit in English sentence",
+			txt:         "find issue KEY-1 inside project tracker",
+			wantClause:  "(key-1^",
+			wantKeyword: "key-1",
+		},
+		{
+			name:        "Standalone single-char digit in English sentence",
+			txt:         "check error code 1 inside server logs",
+			wantClause:  "(1^",
+			wantKeyword: "1",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			expr, keywords := qb.Question(tt.txt, "test", 0.3, "")
+			if expr == nil {
+				t.Fatal("Question returned nil expr")
+			}
+			if !strings.Contains(expr.MatchingText, tt.wantClause) {
+				t.Errorf("MatchingText = %q, want clause containing %q", expr.MatchingText, tt.wantClause)
+			}
+			found := false
+			for _, kw := range keywords {
+				if kw == tt.wantKeyword {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Errorf("keywords = %q, want %q", keywords, tt.wantKeyword)
+			}
+		})
 	}
 }

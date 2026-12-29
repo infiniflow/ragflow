@@ -1,9 +1,24 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package parser
 
 import (
 	"context"
 	"fmt"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -74,30 +89,6 @@ func TestCSVParser_UTF8BOM(t *testing.T) {
 	text := tableItemHTML(t, res.JSON[0].ToMap())
 	if !strings.Contains(text, "<tr><th>Name</th><th>Age</th></tr>") {
 		t.Errorf("header row = %q", text)
-	}
-}
-
-// TestCSVParserHTML4ExcelIsIgnored pins the retirement: html4excel is still
-// accepted at the entry (with a deprecation warning) but selects nothing —
-// the wire is identical to the default path.
-func TestCSVParserHTML4ExcelIsIgnored(t *testing.T) {
-	data := []byte("Question,Answer\nQ1,A1\n")
-	plain := NewCSVParser()
-	plainRes := plain.ParseWithResult(context.Background(), "qa.csv", data)
-	if plainRes.Err != nil {
-		t.Fatalf("ParseWithResult failed: %v", plainRes.Err)
-	}
-	p := NewCSVParser()
-	p.ConfigureFromSetup(map[string]any{"html4excel": true})
-	res := p.ParseWithResult(context.Background(), "qa.csv", data)
-	if res.Err != nil {
-		t.Fatalf("ParseWithResult failed: %v", res.Err)
-	}
-	if len(res.JSON) != 1 || res.JSON[0].ToMap()["doc_type_kwd"] != "table" {
-		t.Fatalf("items = %#v, want one table item", res.JSON)
-	}
-	if !reflect.DeepEqual(res.JSON, plainRes.JSON) {
-		t.Errorf("html4excel changed the wire: %v vs %v", res.JSON, plainRes.JSON)
 	}
 }
 
@@ -327,5 +318,32 @@ func TestCSVParser_GBK(t *testing.T) {
 	}
 	if enc, _ := res.File["encoding"].(string); enc != "gb18030" && enc != "gbk" && enc != "gb2312" {
 		t.Errorf("CSV File.encoding = %q, want gbk/gb2312/gb18030", enc)
+	}
+}
+
+// Excel for Mac's "CSV (Macintosh)" export ends rows with a bare CR, which
+// encoding/csv does not treat as a record terminator.
+func TestCSVParser_BareCarriageReturnRows(t *testing.T) {
+	for name, data := range map[string]string{
+		"comma":     "Name,Age\rAlice,30\rBob,25\r",
+		"semicolon": "Name;Age\rAlice;30\rBob;25\r",
+	} {
+		t.Run(name, func(t *testing.T) {
+			res := NewCSVParser().ParseWithResult(context.Background(), "mac.csv", []byte(data))
+			if res.Err != nil {
+				t.Fatalf("ParseWithResult failed: %v", res.Err)
+			}
+			if len(res.JSON) != 1 {
+				t.Fatalf("items = %#v, want one table item", res.JSON)
+			}
+			want := "<table><caption>Data</caption>\n" +
+				"<tr><th>Name</th><th>Age</th></tr>\n" +
+				"<tr><td>Alice</td><td>30</td></tr>\n" +
+				"<tr><td>Bob</td><td>25</td></tr>\n" +
+				"</table>\n"
+			if got := tableItemHTML(t, res.JSON[0].ToMap()); got != want {
+				t.Errorf("table HTML = %q, want %q", got, want)
+			}
+		})
 	}
 }

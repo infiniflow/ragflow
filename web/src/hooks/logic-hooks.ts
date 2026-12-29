@@ -100,7 +100,7 @@ export const useGetPaginationWithRouter = () => {
   );
 
   const setCurrentPagination = useCallback(
-    (pagination: { page: number; pageSize?: number }) => {
+    (pagination: { page: number; pageSize?: number; total?: number }) => {
       if (pagination.pageSize !== pageSize) {
         pagination.page = 1; // Reset to first page if pageSize changes
       }
@@ -209,12 +209,14 @@ export const useGetPagination = (options?: { pageSize?: number }) => {
   const [pagination, setPagination] = useState({
     page: 1,
     pageSize: options?.pageSize ?? 10,
+    total: 0,
   });
   const { t } = useTranslate('common');
 
   const onPageChange: Pagination['onChange'] = useCallback(
     (pageNumber: number, pageSize?: number) => {
       setPagination((pre) => ({
+        ...pre,
         page: pageNumber,
         pageSize: pageSize ?? pre.pageSize,
       }));
@@ -222,10 +224,17 @@ export const useGetPagination = (options?: { pageSize?: number }) => {
     [],
   );
 
+  const changePagination = useCallback(
+    (pagination: { page: number; pageSize?: number; total?: number }) => {
+      setPagination((prev) => ({ ...prev, ...pagination }));
+    },
+    [],
+  );
+
   const currentPagination: Pagination = useMemo(() => {
     return {
       showQuickJumper: true,
-      total: 0,
+      total: pagination.total ?? 0,
       showSizeChanger: true,
       current: pagination.page,
       pageSize: pagination.pageSize,
@@ -237,6 +246,7 @@ export const useGetPagination = (options?: { pageSize?: number }) => {
 
   return {
     pagination: currentPagination,
+    changePagination,
     setPagination,
   };
 };
@@ -290,6 +300,14 @@ function useSetDoneRecord() {
   };
 }
 
+export type CompletionResult = {
+  response?: Response;
+  data?: ResponseType;
+  // Coded stream failures are scoped to this send call.
+  // Absent means the stream completed normally.
+  error?: string;
+};
+
 export const useSendMessageWithSse = () => {
   const [answer, setAnswer] = useState<IAnswer>({} as IAnswer);
   const [done, setDone] = useState(true);
@@ -328,8 +346,12 @@ export const useSendMessageWithSse = () => {
       url: string,
       body: any,
       controller?: AbortController,
-    ): Promise<{ response: Response; data: ResponseType } | undefined> => {
+    ): Promise<CompletionResult | undefined> => {
       initializeSseRef();
+      // Failure frames are scoped to this call so overlapping sends cannot
+      // consume or clear each other's error.
+      let streamError: string | undefined;
+      let streamFailure: ResponseType | undefined;
       try {
         setDoneValue(body, false);
         const response = await fetch(url, {
@@ -342,7 +364,10 @@ export const useSendMessageWithSse = () => {
           signal: controller?.signal || sseRef.current?.signal,
         });
 
-        const res = response.clone().json();
+        const res = response
+          .clone()
+          .json()
+          .catch(() => undefined);
 
         const reader = response?.body
           ?.pipeThrough(new TextDecoderStream())
@@ -361,6 +386,12 @@ export const useSendMessageWithSse = () => {
               }
               try {
                 const val = JSON.parse(value?.data || '');
+                if (typeof val?.code === 'number' && val.code !== 0) {
+                  streamFailure = val;
+                  if (val.code !== 403)
+                    streamError = val.message || 'Chat request failed';
+                  continue;
+                }
                 const d = val?.data;
                 if (typeof d !== 'boolean') {
                   setAnswer((prev) => {
@@ -376,20 +407,22 @@ export const useSendMessageWithSse = () => {
                 // Swallow parse errors silently
               }
             }
-          } catch (error) {
-            if (error instanceof DOMException && error.name === 'AbortError') {
-              break;
-            }
+          } catch {
+            // A failed reader stays errored.
+            break;
           }
         }
         setDoneValue(body, true);
         resetAnswer();
-        return { data: await res, response };
+        if (streamError) return { error: streamError };
+        const data = streamFailure ?? (await res);
+        if (data) return { data, response };
       } catch {
         setDoneValue(body, true);
 
         resetAnswer();
-        // Swallow fetch errors silently
+        // Preserve a stream failure even if the cloned JSON body rejects.
+        if (streamError) return { error: streamError };
       }
     },
     [initializeSseRef, setDoneValue, resetAnswer],
@@ -534,12 +567,18 @@ export const useSelectDerivedMessages = (resetKey?: string) => {
 
   // Add the streaming message to the last item in the message list
   const addNewestOneAnswer = useCallback((answer: IAnswer) => {
+    // The backend files a question and its answer under the same message id,
+    // so an answer can only ever update an assistant row. Matching by id
+    // alone would overwrite the persisted question with the answer.
+    const isSameAnswer = (x: IMessage) =>
+      x.role === MessageType.Assistant && x.id === answer.id;
+
     setDerivedMessages((pre) => {
-      const idx = pre.findIndex((x) => x.id === answer.id);
+      const idx = pre.findIndex(isSameAnswer);
 
       if (idx !== -1) {
         return pre.map((x) => {
-          if (x.id === answer.id) {
+          if (isSameAnswer(x)) {
             return { ...x, ...answer, content: answer.answer };
           }
           return x;

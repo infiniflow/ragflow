@@ -17,6 +17,7 @@
 package config
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -267,3 +268,93 @@ func TestParseIngestorConfigReadsDeepDocCPUCoresYAML(t *testing.T) {
 func intPtr(n int) *int { return &n }
 
 func strPtr(s string) *string { return &s }
+
+// TestParseDeepDocConfigDefaultInferenceURL pins the startup default inference
+// URL used when a parse request does not name a DeepDoc instance. It must be
+// readable from YAML and overridable by the RAGFLOW_ env convention, and blank
+// values must not masquerade as a configured URL (SaaS gate depends on this).
+func TestParseDeepDocConfigDefaultInferenceURL(t *testing.T) {
+	t.Run("from yaml", func(t *testing.T) {
+		v := viper.New()
+		v.Set("general.default_inference_url", "http://ee:9388")
+		c := &Config{}
+		if err := c.ParseGeneralConfig(v); err != nil {
+			t.Fatalf("ParseGeneralConfig: %v", err)
+		}
+		if got := c.GetDefaultInferenceURL(); got != "http://ee:9388" {
+			t.Errorf("default inference URL = %q, want http://ee:9388", got)
+		}
+	})
+
+	t.Run("blank is treated as unconfigured", func(t *testing.T) {
+		v := viper.New()
+		v.Set("general.default_inference_url", "   ")
+		c := &Config{}
+		if err := c.ParseGeneralConfig(v); err != nil {
+			t.Fatalf("ParseDeepDocConfig: %v", err)
+		}
+		if got := c.GetDefaultInferenceURL(); got != "" {
+			t.Errorf("default inference URL = %q, want empty for blank input", got)
+		}
+	})
+
+	t.Run("default is empty", func(t *testing.T) {
+		c := &Config{}
+		if err := c.ParseGeneralConfig(viper.New()); err != nil {
+			t.Fatalf("ParseDeepDocConfig: %v", err)
+		}
+		if got := c.GetDefaultInferenceURL(); got != "" {
+			t.Errorf("default inference URL = %q, want empty", got)
+		}
+	})
+}
+
+func TestParseDeepDocConfigComponents(t *testing.T) {
+	cfgType := reflect.TypeOf(DeepDocConfig{})
+	if _, ok := cfgType.FieldByName("Components"); ok {
+		t.Fatal("DeepDocConfig must not have a nested Components field")
+	}
+	if _, ok := reflect.TypeOf(&Config{}).MethodByName("GetDeepDocComponentVendors"); ok {
+		t.Fatal("Config must not have GetDeepDocComponentVendors")
+	}
+	want := []struct{ name, tag, value, raw string }{
+		{"DLA", "dla", "vendor_a", "  vendor_a  "},
+		{"OCRDet", "ocr_det", "vendor_b", "vendor_b"},
+		{"OCRRec", "ocr_rec", "vendor_c", "vendor_c"},
+		{"TableBuilder", "table_builder", "vendor_d", " vendor_d "},
+	}
+	v := viper.New()
+	for _, tc := range want {
+		field, ok := cfgType.FieldByName(tc.name)
+		if !ok {
+			t.Fatalf("DeepDocConfig has no %s field", tc.name)
+		}
+		if field.Tag.Get("mapstructure") != tc.tag {
+			t.Fatalf("%s mapstructure tag = %q, want %q", tc.name, field.Tag.Get("mapstructure"), tc.tag)
+		}
+		v.Set("deepdoc."+tc.tag, tc.raw)
+	}
+
+	c := &Config{}
+	if err := c.ParseDeepDocConfig(v); err != nil {
+		t.Fatalf("ParseDeepDocConfig: %v", err)
+	}
+	got := reflect.ValueOf(c.GetDeepDocServerConfig())
+	for _, tc := range want {
+		field := got.FieldByName(tc.name)
+		if !field.IsValid() || field.String() != tc.value {
+			t.Fatalf("DeepDocConfig.%s = %v, want %q", tc.name, field, tc.value)
+		}
+	}
+
+	empty := &Config{}
+	if err := empty.ParseDeepDocConfig(viper.New()); err != nil {
+		t.Fatalf("ParseDeepDocConfig on empty config: %v", err)
+	}
+	emptyGot := reflect.ValueOf(empty.GetDeepDocServerConfig())
+	for _, tc := range want {
+		if s := emptyGot.FieldByName(tc.name).String(); s != "" {
+			t.Fatalf("empty config %s = %q, want empty", tc.name, s)
+		}
+	}
+}

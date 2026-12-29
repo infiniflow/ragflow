@@ -40,7 +40,7 @@ type IngestLogConfig struct {
 type IngestorConfig struct {
 	// ConcurrentWorkers bounds how many ingestion tasks the ingestor runs in
 	// parallel — it is the NATS consumer worker count. Valid range [1, 256],
-	// enforced at startup by the CLI/env/config resolver (GetIngestor*); a
+	// enforced at startup by the env/config resolver (GetIngestor*); a
 	// value outside that range is a fatal startup error. Default 1.
 	ConcurrentWorkers int `mapstructure:"concurrent_workers"`
 	// ConcurrentWorkersSet is true when concurrent_workers was explicitly
@@ -49,10 +49,15 @@ type IngestorConfig struct {
 	// number, which is invalid for the worker count and must be rejected rather
 	// than silently defaulted.
 	ConcurrentWorkersSet bool
+
+	// Host / Port configure the ingestor HTTP endpoint. Port 0 disables it.
+	Host string `mapstructure:"host"`
+	Port int    `mapstructure:"port"`
+
 	// PageConcurrency bounds the total number of PDF pages parsed concurrently
 	// across the whole process (it sizes the single shared page worker pool that
 	// all ingestor workers submit to), not a per-document or per-worker limit.
-	// Valid range [1, 16], enforced at startup by the CLI/env/config resolver; a
+	// Valid range [1, 16], enforced at startup by the env/config resolver; a
 	// value outside that range is a fatal startup error. Default 2.
 	PageConcurrency int `mapstructure:"page_concurrency"`
 	// PageConcurrencySet is true when page_concurrency was explicitly present in
@@ -90,13 +95,13 @@ type IngestorConfig struct {
 	logConfig IngestLogConfig
 }
 
-// Ingestor concurrency bounds, shared by the CLI/env/config resolver so the
+// Ingestor concurrency bounds, shared by the env/config resolver so the
 // configured values can be validated against a single source of truth.
 const (
 	// MinIngestorWorkers / MaxIngestorWorkers are the inclusive bounds for
 	// ingestor.concurrent_workers (the NATS consumer count K).
-	MinIngestorWorkers = 1
-	MaxIngestorWorkers = 256
+	MinIngestorWorkers = common.MinIngestorWorkers
+	MaxIngestorWorkers = common.MaxIngestorWorkers
 	// MinPageConcurrency / MaxPageConcurrency are the inclusive bounds for
 	// ingestor.page_concurrency (process-wide page parallelism N).
 	MinPageConcurrency = 1
@@ -106,6 +111,8 @@ const (
 func (c *Config) ParseIngestorConfig(v *viper.Viper) error {
 	// Default Ingestor config.
 	c.ingestor.ConcurrentWorkers = 1
+	c.ingestor.Host = "0.0.0.0"
+	c.ingestor.Port = 9383
 	c.ingestor.PageConcurrency = 2
 	c.ingestor.CompilerPoolSize = 0
 	c.ingestor.deepDocInferenceConcurrency = 1
@@ -132,7 +139,16 @@ func (c *Config) ParseIngestorConfig(v *viper.Viper) error {
 	if sub.IsSet("compiler_pool_size") {
 		c.ingestor.CompilerPoolSize = sub.GetInt("compiler_pool_size")
 	}
-
+	if sub.IsSet("host") {
+		c.ingestor.Host = sub.GetString("host")
+	}
+	if sub.IsSet("port") {
+		port, err := cast.ToIntE(sub.Get("port"))
+		if err != nil {
+			return fmt.Errorf("ingestor.port: %w", err)
+		}
+		c.ingestor.Port = port
+	}
 	// Read the DeepDoc inference keys from FILE-ONLY data. sub inherits
 	// AutomaticEnv (viper's Sub copies the parent's env settings), so a plain
 	// sub.GetInt would also consult the auto-derived env vars
@@ -242,14 +258,14 @@ func (c *Config) GetDeepDocInferenceCPUCores(argValue *int) (int, bool, error) {
 }
 
 // GetIngestorConcurrentWorkers applies the precedence
-// CLI flag > environment variable > config file > default(1) and returns
+// environment variable > config file > default(1) and returns
 // the resolved ingestor worker count (K), validating it against the
 // inclusive range [MinIngestorWorkers, MaxIngestorWorkers]. An out-of-range
 // or noninteger value at any layer is a fatal startup error. An explicitly
 // configured zero or negative value is rejected (not silently defaulted):
 // the config-layer presence is tracked by ConcurrentWorkersSet so an absent
 // key falls back to the default while an explicit 0/-N fails fast.
-func (c *Config) GetIngestorConcurrentWorkers(argValue *int) (int, error) {
+func (c *Config) GetIngestorConcurrentWorkers() (int, error) {
 	val := c.ingestor.ConcurrentWorkers
 	set := c.ingestor.ConcurrentWorkersSet
 	if v := strings.TrimSpace(os.Getenv(common.EnvIngestorConcurrentWorkers)); v != "" {
@@ -258,9 +274,6 @@ func (c *Config) GetIngestorConcurrentWorkers(argValue *int) (int, error) {
 			return 0, fmt.Errorf("invalid %s %q: %w", common.EnvIngestorConcurrentWorkers, v, err)
 		}
 		val, set = n, true
-	}
-	if argValue != nil {
-		val, set = *argValue, true
 	}
 	if !set {
 		val = MinIngestorWorkers
@@ -273,13 +286,13 @@ func (c *Config) GetIngestorConcurrentWorkers(argValue *int) (int, error) {
 }
 
 // GetIngestorPageConcurrency applies the precedence
-// CLI flag > environment variable > config file > default(2) and returns
+// environment variable > config file > default(2) and returns
 // the resolved per-document page concurrency (N), validating it against
 // the inclusive range [MinPageConcurrency, MaxPageConcurrency]. An
 // out-of-range or noninteger value at any layer is a fatal startup error.
 // As with GetIngestorConcurrentWorkers, an explicitly configured zero or
 // negative page_concurrency is rejected rather than silently defaulted.
-func (c *Config) GetIngestorPageConcurrency(argValue *int) (int, error) {
+func (c *Config) GetIngestorPageConcurrency() (int, error) {
 	val := c.ingestor.PageConcurrency
 	set := c.ingestor.PageConcurrencySet
 	if v := strings.TrimSpace(os.Getenv(common.EnvIngestorPageConcurrency)); v != "" {
@@ -288,9 +301,6 @@ func (c *Config) GetIngestorPageConcurrency(argValue *int) (int, error) {
 			return 0, fmt.Errorf("invalid %s %q: %w", common.EnvIngestorPageConcurrency, v, err)
 		}
 		val, set = n, true
-	}
-	if argValue != nil {
-		val, set = *argValue, true
 	}
 	if !set {
 		val = 2 // default page concurrency
@@ -306,6 +316,59 @@ func (c *Config) GetIngestorConfig() *IngestorConfig {
 	return &c.ingestor
 }
 
+// GetIngestorTier resolves the ingestor tier (which lanes the ingestor consumes)
+// with precedence CLI flag > environment variable RAGFLOW_INGESTOR_TIER >
+// default (TierDefault). It validates the value through common.ParseIngestorTier,
+// which is edition-specific: the community build accepts only the default (low)
+// lane, while the enterprise build accepts its full high/medium/low set. An
+// invalid value at any layer is a fatal startup error.
+func (c *Config) GetIngestorTier(argValue *string) (common.Tier, error) {
+	tier := common.TierDefault
+	if v := strings.TrimSpace(os.Getenv(common.EnvIngestorTier)); v != "" {
+		parsed, err := common.ParseIngestorTier(v)
+		if err != nil {
+			return "", err
+		}
+		tier = parsed
+	}
+	if argValue != nil {
+		if v := strings.TrimSpace(*argValue); v != "" {
+			parsed, err := common.ParseIngestorTier(v)
+			if err != nil {
+				return "", err
+			}
+			tier = parsed
+		}
+	}
+	return tier, nil
+}
+
 func (c *Config) GetIngestLogConfig() *IngestLogConfig {
 	return &c.ingestor.logConfig
+}
+
+func (c *Config) GetIngestorHostConfig() (string, int, error) {
+	host := c.ingestor.Host
+	port := c.ingestor.Port
+	if v := strings.TrimSpace(os.Getenv(common.EnvIngestorHost)); v != "" {
+		host = v
+	}
+	if v := strings.TrimSpace(os.Getenv(common.EnvIngestorPort)); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return "", 0, fmt.Errorf("invalid ingestor.port (%s) %q: %w",
+				common.EnvIngestorPort, v, err)
+		}
+		port = n
+	}
+	if port != 0 && (port < MinPort || port > MaxPort) {
+		return "", 0, fmt.Errorf("ingestor.port %d out of range [0, %d] (0 disables the endpoint)",
+			port, MaxPort)
+	}
+
+	if port == 0 {
+		return "", 0, fmt.Errorf("ingestor port is disabled (0)")
+	}
+
+	return host, port, nil
 }

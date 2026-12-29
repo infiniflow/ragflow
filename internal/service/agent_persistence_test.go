@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 package service
 
 import (
@@ -27,6 +29,8 @@ import (
 	"ragflow/internal/agent/canvas"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
+	"ragflow/internal/service/historycodec"
 )
 
 func TestAgentRunSessionUpdateFailurePreventsSuccessEvents(t *testing.T) {
@@ -38,7 +42,7 @@ func TestAgentRunSessionUpdateFailurePreventsSuccessEvents(t *testing.T) {
 	dao.DB = testDB
 	t.Cleanup(func() { dao.DB = originalDB })
 
-	if err := dao.NewAPI4ConversationDAO().Create(t.Context(), testDB, &entity.API4Conversation{
+	if err := NewAPIConversationHistoryStore().Create(t.Context(), testDB, &entity.API4Conversation{
 		ID:       "session-update-failure",
 		DialogID: "canvas-update-failure",
 		UserID:   "user-1",
@@ -70,7 +74,8 @@ func TestAgentRunSessionUpdateFailurePreventsSuccessEvents(t *testing.T) {
 		"path": []any{"begin_0", "message_0"},
 	}
 	events := make(chan canvas.RunEvent, 32)
-	_, err := NewAgentService().buildRunFunc("canvas-update-failure", nil, dsl)(context.Background(), map[string]any{
+	ctx := permission.WithIdentity(context.Background(), "user-1", "")
+	_, err := NewAgentService().buildRunFunc("canvas-update-failure", nil, dsl)(ctx, map[string]any{
 		"__events__":     events,
 		"__message_id__": "message-1",
 		"__session_id__": "session-update-failure",
@@ -88,6 +93,43 @@ func TestAgentRunSessionUpdateFailurePreventsSuccessEvents(t *testing.T) {
 		if event.Type == "message_end" || event.Type == "workflow_finished" {
 			t.Fatalf("persistence failure emitted success event %q", event.Type)
 		}
+	}
+}
+
+func TestCreateAgentRunSessionSource(t *testing.T) {
+	testDB := setupServiceTestDB(t)
+	pushServiceDB(t, testDB)
+	svc := NewAgentService()
+
+	tests := []struct {
+		name      string
+		sessionID string
+		channel   bool
+		want      string
+	}{
+		{name: "ordinary run", sessionID: "session-agent", want: string(entity.AgentSessionSourceAgent)},
+		{name: "channel run", sessionID: "session-channel", channel: true, want: string(entity.AgentSessionSourceChatChannel)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := permission.WithIdentity(t.Context(), "user-1", "user-1")
+			if tt.channel {
+				ctx = context.WithValue(ctx, channelAgentRunContextKey{}, true)
+			}
+			if err := svc.createAgentRunSession(ctx, tt.sessionID, "canvas-source", nil, "hello"); err != nil {
+				t.Fatalf("createAgentRunSession: %v", err)
+			}
+			session, err := dao.NewAPI4ConversationDAO().GetMetadataBySessionID(t.Context(), testDB, tt.sessionID, "canvas-source")
+			if err != nil {
+				t.Fatalf("load session: %v", err)
+			}
+			if session == nil {
+				t.Fatal("session not found")
+			}
+			if session.Source == nil || *session.Source != tt.want {
+				t.Fatalf("session source = %v, want %q", session.Source, tt.want)
+			}
+		})
 	}
 }
 
@@ -126,7 +168,7 @@ func TestPersistAgentRunSessionPreservesThinking(t *testing.T) {
 	dao.DB = testDB
 	t.Cleanup(func() { dao.DB = originalDB })
 
-	if err := dao.NewAPI4ConversationDAO().Create(t.Context(), testDB, &entity.API4Conversation{
+	if err := NewAPIConversationHistoryStore().Create(t.Context(), testDB, &entity.API4Conversation{
 		ID:       "session-think",
 		DialogID: "canvas-think",
 		UserID:   "user-1",
@@ -136,14 +178,15 @@ func TestPersistAgentRunSessionPreservesThinking(t *testing.T) {
 	}
 
 	svc := NewAgentService()
-	if err := svc.persistAgentRunQuestion(t.Context(), "canvas-think", "user-1", "session-think", "msg-think-1", "question", 1); err != nil {
+	ctx := permission.WithIdentity(t.Context(), "user-1", "")
+	if err := svc.persistAgentRunQuestion(ctx, "canvas-think", "session-think", "msg-think-1", "question", 1); err != nil {
 		t.Fatalf("persist question: %v", err)
 	}
-	if err := svc.persistAgentRunSession(context.Background(), "canvas-think", "user-1", "session-think", "msg-think-1", "question", "final answer", "reasoning trace", map[string]interface{}{}, nil, nil, true); err != nil {
+	if err := svc.persistAgentRunSession(permission.WithIdentity(context.Background(), "user-1", ""), "canvas-think", "session-think", "msg-think-1", "question", "final answer", "reasoning trace", map[string]interface{}{}, nil, nil, true); err != nil {
 		t.Fatalf("persist: %v", err)
 	}
 
-	conv, err := dao.NewAPI4ConversationDAO().GetByID(t.Context(), testDB, "session-think", dao.ConversationHistoryOptions{IncludeReference: true})
+	conv, err := NewAPIConversationHistoryStore().GetByID(t.Context(), testDB, "session-think", historycodec.ConversationHistoryOptions{IncludeReference: true})
 	if err != nil {
 		t.Fatalf("reload session: %v", err)
 	}
@@ -220,7 +263,7 @@ func TestPersistAgentRunSessionPreservesThinking(t *testing.T) {
 			t.Fatalf("concurrent run: %v", err)
 		}
 	}
-	conv, err = dao.NewAPI4ConversationDAO().GetByID(ctx, testDB, "session-think", dao.ConversationHistoryOptions{IncludeReference: true})
+	conv, err = NewAPIConversationHistoryStore().GetByID(ctx, testDB, "session-think", historycodec.ConversationHistoryOptions{IncludeReference: true})
 	if err != nil {
 		t.Fatal(err)
 	}

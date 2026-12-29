@@ -1,6 +1,23 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { Edge } from '@xyflow/react';
 import { NodeHandleId, Operator } from './constant';
 import useGraphStore from './store';
+import { graphToDsl, initialEmptyDsl } from './utils/dsl-bridge';
 
 function baseNode(id: string, label: Operator) {
   return {
@@ -34,6 +51,45 @@ const createEdge = (
   source,
   target,
   ...options,
+});
+
+describe('useGraphStore.deleteAgentDownstreamNodesById', () => {
+  beforeEach(() => {
+    useGraphStore.setState({ nodes: [], edges: [] });
+  });
+
+  it('removes every edge connected to deleted downstream nodes', () => {
+    const nodes = [
+      createNode('agent:root', Operator.Agent),
+      createNode('agent:child', Operator.Agent),
+      createNode('tool:child', Operator.Tool),
+      createNode('message:child', Operator.Message),
+      createNode('begin', Operator.Begin),
+      createNode('message:keep', Operator.Message),
+    ];
+    const edges = [
+      createEdge('root-agent', 'agent:root', 'agent:child', {
+        sourceHandle: NodeHandleId.AgentBottom,
+      }),
+      createEdge('agent-tool', 'agent:child', 'tool:child', {
+        sourceHandle: NodeHandleId.Tool,
+      }),
+      createEdge('tool-message', 'tool:child', 'message:child', {
+        sourceHandle: NodeHandleId.Tool,
+      }),
+      createEdge('unrelated', 'begin', 'message:keep'),
+    ];
+
+    useGraphStore.setState({ nodes, edges });
+    useGraphStore.getState().deleteAgentDownstreamNodesById('agent:root');
+
+    const state = useGraphStore.getState();
+    expect(state.nodes.map((node) => node.id)).toEqual([
+      'begin',
+      'message:keep',
+    ]);
+    expect(state.edges.map((edge) => edge.id)).toEqual(['unrelated']);
+  });
 });
 
 describe('useGraphStore.deleteIterationNodeById', () => {
@@ -291,4 +347,47 @@ describe('useGraphStore.toggleBottomCollapse', () => {
 
     expect(useGraphStore.getState().collapsedBottomHandles).toEqual({});
   });
+});
+
+it('clears a saved image strategy when the parser loses image support', () => {
+  const parser = baseNode('p', Operator.Parser);
+  const chunker = baseNode('c', Operator.TokenChunker);
+  parser.data.form = { setups: [{ fileFormat: 'pdf' }] };
+  chunker.data.form = { image_strategy: 'references', chunk_token_size: 512 };
+  useGraphStore.setState({
+    nodes: [parser, chunker],
+    edges: [createEdge('e', 'p', 'c')],
+  });
+  useGraphStore
+    .getState()
+    .updateNodeForm('p', { setups: [{ fileFormat: 'email' }] });
+  expect(useGraphStore.getState().nodes[1].data.form).toEqual({
+    chunk_token_size: 512,
+  });
+});
+
+it('preserves draft image settings and drops them after incompatible reconnection', () => {
+  const parser = baseNode('Parser:p', Operator.Parser);
+  const chunker = baseNode('TokenChunker:c', Operator.TokenChunker);
+  parser.data.form = { setups: [{ fileFormat: 'pdf' }] };
+  chunker.data.form = { image_strategy: 'references', chunk_token_size: 512 };
+  const edge = createEdge('e', parser.id, chunker.id);
+  useGraphStore.setState({ nodes: [parser, chunker], edges: [edge] });
+  const check = (strategy?: string) => {
+    const { nodes, edges } = useGraphStore.getState();
+    const saved = graphToDsl(nodes, edges, initialEmptyDsl(false));
+    expect(saved.graph?.nodes[1].data.form?.image_strategy).toBe(strategy);
+    expect(saved.components[chunker.id].obj.params.image_strategy).toBe(
+      strategy,
+    );
+  };
+  const { onEdgesChange, replaceNodeForm } = useGraphStore.getState();
+  check('references');
+  onEdgesChange([{ type: 'remove', id: edge.id }]);
+  replaceNodeForm(parser.id, { setups: [{ fileFormat: 'email' }] });
+  check('references');
+  onEdgesChange([{ type: 'add', item: edge }]);
+  check();
+  replaceNodeForm(parser.id, { setups: [{ fileFormat: 'pdf' }] });
+  check('references');
 });

@@ -67,6 +67,13 @@ class TestListDatasetsArgumentValidation:
         ]
 
     @pytest.mark.p2
+    @pytest.mark.parametrize("name", ["", " \t\n", "\u3000"])
+    def test_get_dataset_rejects_blank_name_before_get(self, name):
+        client = RAGFlow("token", "http://sdk.invalid")
+        with pytest.raises(ValueError, match="Dataset name must not be blank"):
+            client.get_dataset(name=name)
+
+    @pytest.mark.p2
     def test_get_dataset_not_found_raises(self, monkeypatch):
         client = RAGFlow("token", "http://sdk.invalid")
         monkeypatch.setattr(client, "list_datasets", lambda **_: [])
@@ -150,7 +157,7 @@ class TestDatasetsList:
 
     @pytest.mark.p2
     def test_page_invalid(self, client):
-        with pytest.raises(Exception, match="greater than or equal to 1"):
+        with pytest.raises(Exception, match="page must be a positive integer"):
             client.list_datasets(page=0)
 
     @pytest.mark.p1
@@ -163,7 +170,7 @@ class TestDatasetsList:
 
     @pytest.mark.p2
     def test_page_size_invalid(self, client):
-        with pytest.raises(Exception, match="greater than or equal to 1"):
+        with pytest.raises(Exception, match="page_size must be between 1 and 100"):
             client.list_datasets(page_size=0)
 
     @pytest.mark.p3

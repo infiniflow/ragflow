@@ -1,7 +1,24 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package pdf
 
 import (
 	"context"
+	"fmt"
 	"image"
 	"sync"
 
@@ -9,6 +26,7 @@ import (
 
 	"ragflow/internal/common"
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
+	doctype "ragflow/internal/deepdoc/parser/type"
 	"ragflow/internal/utility"
 )
 
@@ -21,9 +39,11 @@ import (
 // Runs in flight at once — one number to bound.
 //
 // That number is the process inference budget. It is (a) registered with the
-// native gate every inference call passes through (native.SetInferenceLimit,
-// called by the server's backend wiring) and (b) used to size the page worker
-// pool. It is configurable: the server resolves it once at start from
+// shared doctype gate that every inference wrapper passes through
+// (doctype.SetInferenceLimit, called by the server's backend wiring) and (b)
+// used to size the page worker pool. Sitting in doctype rather than the cgo-only
+// native package lets the same budget cover both in-process sessions and remote
+// inference clients. It is configurable: the server resolves it once at start from
 // CLI > env (RAGFLOW_DEEPDOC_INFERENCE_CONCURRENCY) > config
 // (ingestor.inference_concurrency) > default 1, then injects it with
 // SetDeepDocConcurrency. Callers read it via DeepDocConcurrency(); they never
@@ -101,11 +121,11 @@ func PageConcurrency() int {
 
 // pageTask holds the per-page work handed to the shared worker pool.
 type pageTask struct {
-	parser      *Parser
-	engine      pdf.PDFEngine
-	pageNumber  int
-	docAnalyzer pdf.DocAnalyzer
-	tb          pdf.TableBuilder
+	parser     *Parser
+	engine     pdf.PDFEngine
+	pageNumber int
+	zoom       float64
+	pageParser PageParser
 	// progress reports this run's page completions; the worker fires the
 	// caller's callback as soon as its page finishes.
 	progress *pageProgress
@@ -131,8 +151,9 @@ type pageProgress struct {
 
 // finish records one completed page and reports it. It is a no-op when no
 // callback is configured (the default), so an unwatched parse pays nothing.
-func (p *pageProgress) finish() {
-	if p.onDone == nil {
+// Pages aborted by cancellation before parsing never count as completed.
+func (p *pageProgress) finish(parsed bool) {
+	if p.onDone == nil || !parsed {
 		return
 	}
 	p.mu.Lock()
@@ -166,9 +187,10 @@ func parserPageWorkerPool() *utility.WorkerPool[pageTask, pageResult] {
 		}
 		pagePool = utility.NewWorkerPool(workers, workers*pageWorkerQueueFactor,
 			func(ctx context.Context, task pageTask) (pageResult, error) {
-				defer task.progress.finish()
-				return task.parser.processPage(ctx, task.engine, task.pageNumber,
-					task.docAnalyzer, task.tb), nil
+				result := task.parser.parsePageViaParser(ctx, task.engine, task.pageNumber,
+					task.zoom, task.pageParser)
+				task.progress.finish(result.Err == "")
+				return result, nil
 			})
 	})
 	return pagePool
@@ -195,23 +217,15 @@ func SetPageWorkerPoolSize(workers int) {
 
 // ── Wrapped calls used by the parser pipeline ─────────────────────────────
 //
-// These wrappers guard health and shape, not the process inference budget: that
-// budget is enforced inside the native backend, at the one boundary every ONNX
-// Run passes through (see native.inference_limit.go), so a call site cannot
-// escape it by not going through a wrapper.
-
-// renderPageToImage renders a page at the default DLA DPI. Native PDFium
-// access inside the engine is serialized by the process-wide pdfsync.Mu
-// (see pdfsync/pdfsync.go), so no per-Parser engine limiter is needed here.
-func (p *Parser) renderPageToImage(ctx context.Context, eng pdf.PDFEngine, pageNum int) (image.Image, error) {
-	return RenderPageToImage(eng, pageNum)
-}
-
-// renderAtDPI invokes the engine's DPI-parameterized render path. As with
-// renderPageToImage, native PDFium serialization is handled by pdfsync.Mu.
-func (p *Parser) renderAtDPI(ctx context.Context, eng pdf.PDFEngine, pageNum int, dpi float64) (image.Image, error) {
-	return eng.RenderPageImage(pageNum, dpi)
-}
+// These wrappers guard health, shape AND the process inference budget: every
+// inference call acquires a slot from the OUTER doctype gate (AcquireInference)
+// before reaching its backend, whether that backend is an in-process ONNX
+// session or a remote inference client. The outer budget equals K, so remote
+// clients can use the full budget. In-process Runs additionally acquire the
+// INNER local gate (doctype.AcquireLocal) inside the native session pool,
+// which clamps them to the core budget so local inference cannot oversubscribe
+// the machine. A call site cannot escape the outer budget by bypassing a
+// backend-specific boundary.
 
 // inferDLA invokes the per-page DLA call for a healthy analyzer. Page workers
 // and enrichOnePageWithDeepDoc callers route through this wrapper so an
@@ -220,7 +234,20 @@ func (p *Parser) inferDLA(ctx context.Context, doc pdf.DocAnalyzer, pageImg imag
 	if doc == nil || !doc.Health() {
 		return nil, nil
 	}
+	if err := doctype.AcquireInference(ctx); err != nil {
+		return nil, err
+	}
+	defer doctype.ReleaseInference()
+	finish := p.trackModelCall(ctx, "DLA")
+	defer finish()
 	return doc.DLA(ctx, pageImg)
+}
+
+func (p *Parser) trackModelCall(ctx context.Context, operation string) func() {
+	if p == nil || p.Config.OnModelCall == nil {
+		return func() {}
+	}
+	return p.Config.OnModelCall(ctx, operation)
 }
 
 // reportPageInferenceFailure logs one page-local inference failure (DLA, TSR or
@@ -234,32 +261,37 @@ func reportPageInferenceFailure(ctx context.Context, msg string, page int, err e
 		common.Debug(msg, zap.Int("page", page), zap.Error(err))
 		return
 	}
+	doctype.RecordPageIssue(ctx, fmt.Errorf("%s: %w", msg, err))
 	common.Warn(msg, zap.Int("page", page), zap.Error(err))
-}
-
-// inferTSR invokes TSR for a single cropped table region.
-func (p *Parser) inferTSR(ctx context.Context, tb pdf.TableBuilder, cropped image.Image) ([]pdf.TSRCell, error) {
-	if tb == nil {
-		return nil, nil
-	}
-	return tb.DetectCells(ctx, cropped)
 }
 
 // inferOCRDetect invokes OCR detection for a healthy analyzer. ocrMergeChars and
 // ocrDetectAndRecognize callers funnel through this helper.
-func (p *Parser) inferOCRDetect(ctx context.Context, doc pdf.DocAnalyzer, pageImg image.Image) ([]pdf.OCRBox, error) {
+func (p *Parser) inferOCRDetect(ctx context.Context, doc pdf.OCRAnalyzer, pageImg image.Image) ([]pdf.OCRBox, error) {
 	if doc == nil || !doc.Health() {
 		return nil, nil
 	}
+	if err := doctype.AcquireInference(ctx); err != nil {
+		return nil, err
+	}
+	defer doctype.ReleaseInference()
+	finish := p.trackModelCall(ctx, "OCRDetect")
+	defer finish()
 	return doc.OCRDetect(ctx, pageImg)
 }
 
 // inferOCRRecognize invokes OCR recognition for a healthy analyzer.
 // Per-region OCR fallback paths (buildTextBoxes) use this wrapper.
-func (p *Parser) inferOCRRecognize(ctx context.Context, doc pdf.DocAnalyzer, cropped image.Image) ([]pdf.OCRText, error) {
+func (p *Parser) inferOCRRecognize(ctx context.Context, doc pdf.OCRAnalyzer, cropped image.Image) ([]pdf.OCRText, error) {
 	if doc == nil || !doc.Health() {
 		return nil, nil
 	}
+	if err := doctype.AcquireInference(ctx); err != nil {
+		return nil, err
+	}
+	defer doctype.ReleaseInference()
+	finish := p.trackModelCall(ctx, "OCRRecognize")
+	defer finish()
 	return doc.OCRRecognize(ctx, cropped)
 }
 
@@ -281,7 +313,7 @@ type batchRecognizer interface {
 // The whole batch is a single ONNX Run, so it costs the process budget one
 // inference slot rather than one per crop — a throughput win as well. An empty
 // slice returns nil without touching the analyzer.
-func (p *Parser) inferOCRRecognizeBatch(ctx context.Context, doc pdf.DocAnalyzer, crops []image.Image) ([][]pdf.OCRText, error) {
+func (p *Parser) inferOCRRecognizeBatch(ctx context.Context, doc pdf.OCRAnalyzer, crops []image.Image) ([][]pdf.OCRText, error) {
 	br, ok := doc.(batchRecognizer)
 	if !ok || len(crops) == 0 {
 		return nil, nil
@@ -289,13 +321,19 @@ func (p *Parser) inferOCRRecognizeBatch(ctx context.Context, doc pdf.DocAnalyzer
 	if doc == nil || !doc.Health() {
 		return nil, nil
 	}
+	if err := doctype.AcquireInference(ctx); err != nil {
+		return nil, err
+	}
+	defer doctype.ReleaseInference()
+	finish := p.trackModelCall(ctx, "OCRRecognize")
+	defer finish()
 	return br.OCRRecognizeBatch(ctx, crops)
 }
 
 // docSupportsBatchOCR reports whether doc implements the optional batched OCR
 // recognition capability. Used by the OCR loop to choose between one batched
 // Run and a per-crop fallback without paying for a redundant type assertion.
-func (p *Parser) docSupportsBatchOCR(doc pdf.DocAnalyzer) bool {
+func (p *Parser) docSupportsBatchOCR(doc pdf.OCRAnalyzer) bool {
 	_, ok := doc.(batchRecognizer)
 	return ok
 }

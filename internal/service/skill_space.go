@@ -20,24 +20,26 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"ragflow/internal/common"
-	"ragflow/internal/dao"
-	"ragflow/internal/engine"
-	"ragflow/internal/entity"
-	"ragflow/internal/permission"
-	"ragflow/internal/service/file"
+	"strings"
 	"sync"
 	"time"
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
+
+	"ragflow/internal/common"
+	"ragflow/internal/dao"
+	"ragflow/internal/engine"
+	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
+	"ragflow/internal/service/file"
 )
 
-func resolveSkillSpaceTenantID(ctx context.Context, userID, spaceID string, operation permission.Operation) (string, error) {
+func resolveSkillSpaceTenantID(ctx context.Context, spaceID string, operation permission.Operation) (string, error) {
 	spaceID = normalizeSpaceID(spaceID)
 	if spaceID == defaultSkillSpaceID {
-		return requireCurrentTenantID(ctx, userID)
+		return requireCurrentTenantID(ctx)
 	}
 
 	access, err := permission.NewDatabaseChecker(dao.DB).ResolveAccess(ctx, permission.ResourceRef{
@@ -89,11 +91,11 @@ type CreateSpaceRequest struct {
 
 // UpdateSpaceRequest represents the request to update a skills space
 type UpdateSpaceRequest struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	EmbdID      string `json:"embd_id"`
-	RerankID    string `json:"rerank_id"`
-	TopK        int    `json:"top_k"`
+	Name        *string `json:"name"`
+	Description string  `json:"description"`
+	EmbdID      string  `json:"embd_id"`
+	RerankID    string  `json:"rerank_id"`
+	TopK        int     `json:"top_k"`
 }
 
 // getSkillsFolderID gets or creates the skills folder for a tenant
@@ -170,29 +172,36 @@ func (s *SkillSpaceService) getSkillsFolderID(ctx context.Context, tenantID stri
 }
 
 // CreateSpace creates a new skills space with associated folder
-func (s *SkillSpaceService) CreateSpace(ctx context.Context, userID string, req *CreateSpaceRequest) (map[string]interface{}, common.ErrorCode, error) {
+func (s *SkillSpaceService) CreateSpace(ctx context.Context, req *CreateSpaceRequest) (map[string]interface{}, common.ErrorCode, error) {
+	userID := permission.UserIDFromContext(ctx)
 	// Validate name
 	if req.Name == "" {
 		return nil, common.CodeDataError, fmt.Errorf("space name is required")
 	}
-	tenantID, err := requireCurrentTenantID(ctx, userID)
+	tenantID, err := requireCurrentTenantID(ctx)
 	if err != nil {
-		code, normalized := permissionresponse.NormalizeHidden(err)
-		return nil, code, normalized
-	}
-	if err := permission.NewDatabaseChecker(dao.DB).CheckFeature(ctx, "file", permission.ActionWrite); err != nil {
 		code, normalized := permissionresponse.NormalizeHidden(err)
 		return nil, code, normalized
 	}
 	defaultEmbdID := req.EmbdID
 	if defaultEmbdID == "" {
-		info, modelErr := NewModelFactory().ResolveDefaultInfo(ctx, Identity{UserID: userID, TenantID: tenantID}, entity.ModelTypeEmbedding)
-		if modelErr == nil {
-			defaultEmbdID = ModelReference(info)
-		} else if !errors.Is(modelErr, ErrNoDefaultModel) {
-			common.Error("Failed to resolve default embedding model for skill space", modelErr,
-				zap.String("tenantID", tenantID), zap.String("userID", userID))
-			return nil, common.CodeOperatingError, fmt.Errorf("failed to resolve default embedding model: %w", modelErr)
+		// A gp- embedding-group default must stay un-picked: the space then
+		// runs on the whole group (embedding flip included) instead of being
+		// pinned to whichever member was first at creation time.
+		if groupRef, gerr := NewModelFactory().DefaultModelReference(permission.WithTenantID(ctx, tenantID), entity.ModelTypeEmbedding); gerr == nil {
+			if _, isGroup := common.ParseGroupModelRef(groupRef); isGroup {
+				defaultEmbdID = groupRef
+			}
+		}
+		if defaultEmbdID == "" {
+			info, modelErr := NewModelFactory().ResolveDefaultInfo(permission.WithTenantID(ctx, tenantID), entity.ModelTypeEmbedding)
+			if modelErr == nil {
+				defaultEmbdID = ModelReference(info)
+			} else if !errors.Is(modelErr, ErrNoDefaultModel) {
+				common.Error("Failed to resolve default embedding model for skill space", modelErr,
+					zap.String("tenantID", tenantID), zap.String("userID", userID))
+				return nil, common.CodeOperatingError, fmt.Errorf("failed to resolve default embedding model: %w", modelErr)
+			}
 		}
 	}
 
@@ -208,8 +217,8 @@ func (s *SkillSpaceService) CreateSpace(ctx context.Context, userID string, req 
 
 	// Fall back to a numbered name when an active space already uses the
 	// requested one, mirroring the dataset create rule.
-	// skill_space.name is a 128-byte column; keep generated names within it.
-	spaceName, err := common.UniqueName(req.Name, 128, func(candidate string) (bool, error) {
+	// skill_space.name is a 128-character column; keep generated names within it.
+	spaceName, err := common.UniqueName(req.Name, common.NameLimit128, func(candidate string) (bool, error) {
 		existing, lookupErr := s.spaceDAO.GetByTenantAndName(ctx, dao.DB, tenantID, candidate)
 		if lookupErr != nil {
 			if dao.IsNotFoundErr(lookupErr) {
@@ -297,11 +306,7 @@ func (s *SkillSpaceService) CreateSpace(ctx context.Context, userID string, req 
 		if err := s.spaceDAO.Create(ctx, tx, space); err != nil {
 			return fmt.Errorf("failed to create space: %w", err)
 		}
-		checker := permission.NewDatabaseChecker(tx)
-		if err := checker.GrantResourceOwner(ctx, permission.ResourceRef{Kind: permission.ResourceKindFolder, ID: folderID}); err != nil {
-			return err
-		}
-		return checker.GrantResourceOwner(ctx, permission.ResourceRef{Kind: permission.ResourceKindSkillSpace, ID: spaceID})
+		return permission.NewDatabaseChecker(tx).GrantResourceOwner(ctx, permission.ResourceRef{Kind: permission.ResourceKindSkillSpace, ID: spaceID})
 	}); err != nil {
 		common.Error("Failed to create skill space", err)
 		return nil, common.CodeOperatingError, err
@@ -327,7 +332,7 @@ func (s *SkillSpaceService) CreateSpace(ctx context.Context, userID string, req 
 }
 
 // ListSpaces lists skill spaces the caller can read.
-func (s *SkillSpaceService) ListSpaces(ctx context.Context, userID string) (map[string]interface{}, common.ErrorCode, error) {
+func (s *SkillSpaceService) ListSpaces(ctx context.Context) (map[string]interface{}, common.ErrorCode, error) {
 	spaceScope, err := permission.NewDatabaseChecker(dao.DB).Scope(ctx, permission.ScopeQuery{
 		Kind:      permission.ResourceKindSkillSpace,
 		Operation: permission.OperationRead,
@@ -358,8 +363,8 @@ func (s *SkillSpaceService) ListSpaces(ctx context.Context, userID string) (map[
 }
 
 // GetSpace retrieves a skills space by ID (includes deleting status for visibility)
-func (s *SkillSpaceService) GetSpace(ctx context.Context, userID, spaceID string) (map[string]interface{}, common.ErrorCode, error) {
-	if _, err := resolveSkillSpaceTenantID(ctx, userID, spaceID, permission.OperationRead); err != nil {
+func (s *SkillSpaceService) GetSpace(ctx context.Context, spaceID string) (map[string]interface{}, common.ErrorCode, error) {
+	if _, err := resolveSkillSpaceTenantID(ctx, spaceID, permission.OperationRead); err != nil {
 		code, normalized := permissionresponse.NormalizeHidden(err)
 		return nil, code, normalized
 	}
@@ -379,8 +384,8 @@ func (s *SkillSpaceService) GetSpace(ctx context.Context, userID, spaceID string
 }
 
 // UpdateSpace updates a skills space
-func (s *SkillSpaceService) UpdateSpace(ctx context.Context, userID, spaceID string, req *UpdateSpaceRequest) (map[string]interface{}, common.ErrorCode, error) {
-	tenantID, err := resolveSkillSpaceTenantID(ctx, userID, spaceID, permission.OperationUpdate)
+func (s *SkillSpaceService) UpdateSpace(ctx context.Context, spaceID string, req *UpdateSpaceRequest) (map[string]interface{}, common.ErrorCode, error) {
+	tenantID, err := resolveSkillSpaceTenantID(ctx, spaceID, permission.OperationUpdate)
 	if err != nil {
 		code, normalized := permissionresponse.NormalizeHidden(err)
 		return nil, code, normalized
@@ -394,10 +399,21 @@ func (s *SkillSpaceService) UpdateSpace(ctx context.Context, userID, spaceID str
 	// Build updates
 	updates := make(map[string]interface{})
 
-	if req.Name != "" && req.Name != space.Name {
+	newName := ""
+	if req.Name != nil {
+		newName = strings.TrimSpace(*req.Name)
+		if newName == "" {
+			return nil, common.CodeDataError, errors.New("name cannot be empty or whitespace")
+		}
+		if err := common.ValidateNameRunes(newName, common.NameLimit128); err != nil {
+			return nil, common.CodeDataError, err
+		}
+	}
+
+	if newName != "" && newName != space.Name {
 		// Reject a rename onto another space's name; case-only changes are
 		// allowed, matching the dataset rename rule.
-		available, err := common.NameAvailable(space.Name, req.Name, func(candidate string) (bool, error) {
+		available, err := common.NameAvailable(space.Name, newName, func(candidate string) (bool, error) {
 			existing, lookupErr := s.spaceDAO.GetByTenantAndName(ctx, dao.DB, tenantID, candidate)
 			if lookupErr != nil {
 				if dao.IsNotFoundErr(lookupErr) {
@@ -411,11 +427,11 @@ func (s *SkillSpaceService) UpdateSpace(ctx context.Context, userID, spaceID str
 			return nil, common.CodeOperatingError, err
 		}
 		if !available {
-			return nil, common.CodeDataError, fmt.Errorf("space with name '%s' already exists", req.Name)
+			return nil, common.CodeDataError, fmt.Errorf("space with name '%s' already exists", newName)
 		}
 
 		originalName := space.Name
-		updates["name"] = req.Name
+		updates["name"] = newName
 
 		// Update space first, then folder (atomic-like behavior with rollback on failure)
 		if err = s.spaceDAO.UpdateByID(ctx, dao.DB, spaceID, updates); err != nil {
@@ -423,7 +439,7 @@ func (s *SkillSpaceService) UpdateSpace(ctx context.Context, userID, spaceID str
 		}
 
 		// Update folder name as well - if this fails, rollback space name
-		if err = s.fileDAO.UpdateByID(ctx, dao.DB, space.FolderID, map[string]interface{}{"name": req.Name}); err != nil {
+		if err = s.fileDAO.UpdateByID(ctx, dao.DB, space.FolderID, map[string]interface{}{"name": newName}); err != nil {
 			common.Error("Failed to update folder name, rolling back space name", err)
 			// Rollback space name
 			if rollbackErr := s.spaceDAO.UpdateByID(ctx, dao.DB, spaceID, map[string]interface{}{"name": originalName}); rollbackErr != nil {
@@ -462,8 +478,8 @@ func (s *SkillSpaceService) UpdateSpace(ctx context.Context, userID, spaceID str
 
 // DeleteSpace starts asynchronous deletion of a skills space and returns immediately.
 // The space status is set to "deleting" and the actual cleanup runs in a background goroutine.
-func (s *SkillSpaceService) DeleteSpace(ctx context.Context, userID, spaceID string, docEngine engine.DocEngine) (common.ErrorCode, error) {
-	tenantID, err := resolveSkillSpaceTenantID(ctx, userID, spaceID, permission.OperationDelete)
+func (s *SkillSpaceService) DeleteSpace(ctx context.Context, spaceID string, docEngine engine.DocEngine) (common.ErrorCode, error) {
+	tenantID, err := resolveSkillSpaceTenantID(ctx, spaceID, permission.OperationDelete)
 	if err != nil {
 		code, normalized := permissionresponse.NormalizeHidden(err)
 		return code, normalized
@@ -671,13 +687,13 @@ func (s *SkillSpaceService) deleteFolderRecursive(ctx context.Context, folderID 
 }
 
 // GetSpaceByFolderID retrieves a skills space by its folder ID
-func (s *SkillSpaceService) GetSpaceByFolderID(ctx context.Context, userID, folderID string) (map[string]interface{}, common.ErrorCode, error) {
+func (s *SkillSpaceService) GetSpaceByFolderID(ctx context.Context, folderID string) (map[string]interface{}, common.ErrorCode, error) {
 	space, err := s.spaceDAO.GetByFolderID(ctx, dao.DB, folderID)
 	if err != nil {
 		code, normalized := permissionresponse.NormalizeHidden(permission.ErrResourceNotFound)
 		return nil, code, normalized
 	}
-	if _, err := resolveSkillSpaceTenantID(ctx, userID, space.ID, permission.OperationRead); err != nil {
+	if _, err := resolveSkillSpaceTenantID(ctx, space.ID, permission.OperationRead); err != nil {
 		code, normalized := permissionresponse.NormalizeHidden(err)
 		return nil, code, normalized
 	}

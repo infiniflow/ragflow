@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build integration
 
 package api
@@ -224,6 +240,91 @@ func restOK(t *testing.T, r restResult) map[string]any {
 	t.Helper()
 	restCode(t, r, 200, 0)
 	return r.JSON
+}
+
+// waitForRESTChunk polls a document's chunk list until a chunk whose stored
+// body equals content appears, then returns it. Add/edit are asynchronous, so
+// the POST/PATCH acknowledgment cannot be used to obtain the created chunk.
+func waitForRESTChunk(t *testing.T, path, content string) map[string]any {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(300 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		result := restCallContext(t, ctx, TestConfig, http.MethodGet, path, nil, nil)
+		if retryableChunkStatus(result.Status) {
+			// Transient 5xx (e.g. ES no_shard_available during a background
+			// refresh): retry on the next poll instead of failing the test.
+			select {
+			case <-ctx.Done():
+				t.Fatalf("chunk visibility timeout for content %q (last status %d)", content, result.Status)
+			case <-ticker.C:
+			}
+			continue
+		}
+		if result.Status != http.StatusOK {
+			t.Fatalf("HTTP status=%d want=200 (GET %s)", result.Status, path)
+		}
+		listed := object(t, restOK(t, result)["data"])
+		if chunks, ok := listed["chunks"].([]any); ok {
+			for _, raw := range chunks {
+				chunk, ok := raw.(map[string]any)
+				if !ok {
+					continue
+				}
+				if body, _ := chunk["content"].(string); body == content {
+					if _, ok := chunk["id"]; !ok {
+						chunk["id"] = chunk["chunk_id"]
+					}
+					return chunk
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("chunk visibility timeout for content %q", content)
+		case <-ticker.C:
+		}
+	}
+}
+
+// waitForEventually polls a condition until it holds or the deadline passes.
+// Async writes can make a chunk row visible before its secondary indexes and
+// statistics settle, so E2E assertions on those need to wait on a condition
+// rather than on a fixed sleep. Kept here (integration tier, shared) so new
+// waits do not each repeat the timeout/ticker/t.Fatalf boilerplate.
+func waitForEventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(300 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if cond() {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for %s", what)
+		case <-ticker.C:
+		}
+	}
+}
+
+// waitForRESTDatasetChunkCount waits until the dataset's chunk_count reflects
+// inserts that may still be completing in the background. Chunk list visibility
+// can precede the stats update on faster engines, so a test that asserts the
+// count must wait for it instead of reading once.
+func waitForRESTDatasetChunkCount(t *testing.T, id string, want float64) apiObject {
+	t.Helper()
+	var ds apiObject
+	waitForEventually(t, fmt.Sprintf("dataset %s chunk_count >= %.0f", id, want), func() bool {
+		ds = getRESTDataset(t, id)
+		count, ok := ds["chunk_count"].(float64)
+		return ok && count >= want
+	})
+	return ds
 }
 
 func cleanupResource(t *testing.T, c *ServerTestConfig, family, id string) {

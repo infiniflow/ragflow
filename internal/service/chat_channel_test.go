@@ -1,3 +1,21 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+//go:build !desktop
+
 package service
 
 import (
@@ -13,19 +31,21 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
+	"ragflow/internal/testutil"
 )
 
 func setupChatChannelServiceTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
 
-	if err = db.AutoMigrate(&entity.ChatChannel{}, &entity.Chat{}, &entity.User{}, &entity.UserTenant{}); err != nil {
+	if err = db.AutoMigrate(&entity.ChatChannel{}, &entity.Chat{}, &entity.UserCanvas{}, &entity.User{}, &entity.Tenant{}, &entity.UserTenant{}); err != nil {
 		t.Fatalf("failed to migrate test schema: %v", err)
 	}
 
@@ -62,6 +82,9 @@ func createServiceTestDialog(t *testing.T, db *gorm.DB, id, tenantID, name strin
 
 func createServiceTestChannel(t *testing.T, db *gorm.DB, channel *entity.ChatChannel) *entity.ChatChannel {
 	t.Helper()
+	if channel.Channel == "" {
+		channel.Channel = "telegram"
+	}
 
 	if err := db.Create(channel).Error; err != nil {
 		t.Fatalf("failed to create chat channel: %v", err)
@@ -71,6 +94,10 @@ func createServiceTestChannel(t *testing.T, db *gorm.DB, channel *entity.ChatCha
 
 func createServiceTestMembership(t *testing.T, db *gorm.DB, userID, tenantID string) {
 	t.Helper()
+	tenant := entity.Tenant{ID: tenantID, ParserIDs: ""}
+	if err := db.Where("id = ?", tenantID).FirstOrCreate(&tenant).Error; err != nil {
+		t.Fatalf("failed to create Tenant: %v", err)
+	}
 
 	status := "1"
 	member := &entity.UserTenant{
@@ -87,6 +114,7 @@ func createServiceTestMembership(t *testing.T, db *gorm.DB, userID, tenantID str
 
 func TestChatChannelServiceCreateAndList(t *testing.T) {
 	db := setupChatChannelServiceTestDB(t)
+	createChatChannelTestAPIKey(t, db, "tenant-1")
 	createServiceTestDialog(t, db, "dialog-1", "tenant-1", "Assistant A")
 
 	svc := NewChatChannelService()
@@ -98,7 +126,7 @@ func TestChatChannelServiceCreateAndList(t *testing.T) {
 		"bot-a",
 		"dingtalk",
 		entity.JSONMap{"token": "abc"},
-		&chatID,
+		&chatID, nil,
 	)
 	if err != nil {
 		t.Fatalf("CreateChatChannel failed: %v", err)
@@ -171,6 +199,7 @@ func TestChatChannelServiceListUsesPermissionScope(t *testing.T) {
 
 func TestChatChannelServiceUpdateChatChannelSuccess(t *testing.T) {
 	db := setupChatChannelServiceTestDB(t)
+	createChatChannelTestAPIKey(t, db, "tenant-1")
 	createServiceTestDialog(t, db, "dialog-1", "tenant-1", "Assistant A")
 	createServiceTestDialog(t, db, "dialog-2", "tenant-1", "Assistant B")
 	chatID := "dialog-1"
@@ -204,6 +233,45 @@ func TestChatChannelServiceUpdateChatChannelSuccess(t *testing.T) {
 	}
 	if updated.Config["token"] != "new" {
 		t.Fatalf("expected updated config, got %+v", updated.Config)
+	}
+}
+
+func TestChatChannelServiceCreateRejectsOverlongName(t *testing.T) {
+	setupChatChannelServiceTestDB(t)
+	_, err := NewChatChannelService().CreateChatChannel(
+		serviceTestContext(t, "tenant-1", "tenant-1"),
+		strings.Repeat("a", common.NameLimit128+1),
+		"dingtalk",
+		entity.JSONMap{},
+		nil,
+		nil,
+	)
+	if err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Fatalf("CreateChatChannel overlong name error = %v, want length error", err)
+	}
+}
+
+func TestChatChannelServiceUpdateRejectsOverlongName(t *testing.T) {
+	db := setupChatChannelServiceTestDB(t)
+	createServiceTestChannel(t, db, &entity.ChatChannel{
+		ID:       "cc-overlong",
+		TenantID: "tenant-1",
+		Name:     "bot-a",
+		Channel:  "wecom",
+		Config:   entity.JSONMap{},
+		Status:   1,
+	})
+
+	_, code, err := NewChatChannelService().UpdateChatChannel(
+		serviceTestContext(t, "tenant-1", "tenant-1"),
+		"cc-overlong",
+		map[string]interface{}{"name": strings.Repeat("a", common.NameLimit128+1)},
+	)
+	if err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Fatalf("UpdateChatChannel overlong name error = %v, want length error", err)
+	}
+	if code != common.CodeDataError {
+		t.Fatalf("UpdateChatChannel code = %v, want CodeDataError", code)
 	}
 }
 
@@ -290,7 +358,7 @@ func TestChatChannelServiceDeleteChatChannel(t *testing.T) {
 		t.Fatalf("unexpected delete result: deleted=%v code=%v err=%v", deleted, code, err)
 	}
 
-	if _, err = dao.NewChatChannel().GetByID(ctx, dao.DB, "cc-1"); err == nil {
+	if _, err = dao.NewChatChannelDAO().GetByID(ctx, dao.DB, "cc-1"); err == nil {
 		t.Fatal("expected deleted record to be gone")
 	}
 }
@@ -320,6 +388,9 @@ func TestGetOrCreateForChannelNamesFromFirstQueryAndChannelName(t *testing.T) {
 	}
 	if session.DialogID != "dialog-1" {
 		t.Fatalf("unexpected dialog id: %s", session.DialogID)
+	}
+	if session.Source != entity.ChatSessionSourceChatChannel {
+		t.Fatalf("source=%q, want %q", session.Source, entity.ChatSessionSourceChatChannel)
 	}
 	if session.Name == nil || *session.Name != "(channel: Discord 客服) 你好，帮我查一下退款政策" {
 		t.Fatalf("unexpected session name: %v", session.Name)
@@ -481,4 +552,20 @@ func TestGetOrCreateForChannelFallbackNames(t *testing.T) {
 			t.Fatalf("unexpected session name: %v", session.Name)
 		}
 	})
+}
+
+func TestStripChannelThink(t *testing.T) {
+	inThink := false
+	if got := stripChannelThink("<think>", &inThink); got != "" || !inThink {
+		t.Fatalf("opening marker = %q inThink=%t, want an empty drop", got, inThink)
+	}
+	if got := stripChannelThink("still thinking", &inThink); got != "" || !inThink {
+		t.Fatalf("reasoning text = %q, want it dropped", got)
+	}
+	if got := stripChannelThink("</think>Answer", &inThink); got != "Answer" || inThink {
+		t.Fatalf("closing marker = %q inThink=%t, want the trailing answer", got, inThink)
+	}
+	if got := stripChannelThink("plain", &inThink); got != "plain" {
+		t.Fatalf("plain text = %q, want plain", got)
+	}
 }

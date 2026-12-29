@@ -59,7 +59,7 @@ func TestQueritBuildsMinimalRequest(t *testing.T) {
 	if !strings.HasPrefix(gotContentType, "application/json") {
 		t.Fatalf("Content-Type = %q", gotContentType)
 	}
-	if gotBody["query"] != "ragflow" || gotBody["count"] != float64(10) || gotBody["chunksPerDoc"] != float64(3) {
+	if gotBody["query"] != "ragflow" || len(gotBody) != 1 {
 		t.Fatalf("request body = %#v", gotBody)
 	}
 	if _, exists := gotBody["filters"]; exists {
@@ -81,7 +81,7 @@ func TestQueritBuildsFiltersAndMergesRuntimeOverrides(t *testing.T) {
 
 	defaults := queritParams{
 		APIKey:          "stored-key",
-		Count:           20,
+		Count:           queritInt(20),
 		ChunksPerDoc:    queritInt(2),
 		SiteInclude:     []string{"stored.example"},
 		SiteExclude:     []string{"blocked.example"},
@@ -235,6 +235,8 @@ func TestQueritExplicitNullChunksPerDocIsOmitted(t *testing.T) {
 func TestQueritValidatesParametersBeforeRequest(t *testing.T) {
 	tests := []string{
 		`{"query":"x","count":0}`,
+		`{"query":"x","count":101}`,
+		`{"query":"x","count":null}`,
 		`{"query":"x","chunks_per_doc":4}`,
 		`{"query":"x","time_range":"last week"}`,
 		`{"query":"x","time_range":"2026-01-01,2026-01-31"}`,

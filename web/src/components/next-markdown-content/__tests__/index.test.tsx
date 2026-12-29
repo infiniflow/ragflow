@@ -1,4 +1,20 @@
-import { render, screen } from '@testing-library/react';
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 import MarkdownContent from '..';
 
@@ -47,6 +63,23 @@ jest.mock('react-markdown', () => ({
   __esModule: true,
   default: ({ children, components }: any) => {
     const ReactLib = jest.requireActual('react');
+    const imageMatch = String(children).match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
+    if (imageMatch) {
+      const Image = components.img;
+      return ReactLib.createElement(Image, {
+        src: imageMatch[2],
+        alt: imageMatch[1],
+      });
+    }
+    const linkMatch = String(children).match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+    if (linkMatch) {
+      const Anchor = components.a;
+      return ReactLib.createElement(
+        Anchor,
+        { href: linkMatch[2] },
+        linkMatch[1],
+      );
+    }
     const CustomTypography = components['custom-typography'];
     return ReactLib.createElement(CustomTypography, null, String(children));
   },
@@ -216,5 +249,72 @@ describe('MarkdownContent citations', () => {
 
     expect(chipTexts()).toEqual(['[1]']);
     expect(screen.queryByTestId('popover')).toBeNull();
+  });
+
+  it('downloads artifacts marked as attachments instead of opening their blob', async () => {
+    const request = jest.requireMock('@/utils/request').default as jest.Mock;
+    const { downloadFileFromBlob } = jest.requireMock('@/utils/file-util');
+    request.mockResolvedValue({
+      data: new Blob(['<script>window.pwned = true</script>'], {
+        type: 'text/html',
+      }),
+      response: {
+        headers: {
+          get: (name: string) =>
+            name === 'content-disposition' ? 'attachment' : null,
+        },
+      },
+    });
+    const open = jest.spyOn(window, 'open').mockImplementation(() => null);
+
+    render(
+      <MarkdownContent
+        content={'[Download report](/api/v1/documents/artifact/report.html)'}
+        loading={false}
+        reference={undefined}
+      />,
+    );
+    fireEvent.click(screen.getByRole('link', { name: 'Download report' }));
+
+    await waitFor(() =>
+      expect(downloadFileFromBlob).toHaveBeenCalledWith(
+        expect.any(Blob),
+        'report.html',
+      ),
+    );
+    expect(request).toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('keeps an artifact image mounted across message re-renders', async () => {
+    const request = jest.requireMock('@/utils/request').default as jest.Mock;
+    request.mockClear();
+    request.mockResolvedValue({
+      data: new Blob(['png'], { type: 'image/png' }),
+      response: { headers: { get: () => null } },
+    });
+    const createObjectURL = jest.fn(() => 'blob:artifact');
+    const revokeObjectURL = jest.fn();
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      value: createObjectURL,
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      value: revokeObjectURL,
+    });
+
+    const content = '![chart](/api/v1/documents/artifact/chart.png)';
+    const { rerender } = render(
+      <MarkdownContent content={content} loading={true} />,
+    );
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+
+    // Streaming frames and virtualizer re-measures re-render the message while
+    // its content stays the same. The artifact image must stay mounted so its
+    // blob effect does not run again and revoke the object URL it just loaded.
+    rerender(<MarkdownContent content={content} loading={false} />);
+
+    expect(request).toHaveBeenCalledTimes(1);
   });
 });

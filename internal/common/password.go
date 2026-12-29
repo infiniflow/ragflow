@@ -146,8 +146,8 @@ func IsWerkzeugHash(hashStr string) bool {
 	return strings.HasPrefix(hashStr, "scrypt:") || strings.HasPrefix(hashStr, "pbkdf2:")
 }
 
-// GenerateWerkzeugPasswordHash generates a werkzeug-compatible password hash using scrypt
-// This matches Python werkzeug's default behavior
+// GenerateWerkzeugPasswordHash generates a werkzeug-compatible password hash
+// using werkzeug's default scrypt parameters (N=32768, r=8, p=1, keyLen=64).
 func GenerateWerkzeugPasswordHash(password string) (string, error) {
 	// Generate random bytes (12 bytes will produce 16-char base64 string)
 	randomBytes := make([]byte, 12)
@@ -199,9 +199,10 @@ func DecryptPassword(encryptedPassword string) (string, error) {
 // LoadPrivateKey loads and decrypts the RSA private key from conf/private.pem
 func LoadPrivateKey() (*rsa.PrivateKey, error) {
 	// Read private key file
-	keyData, err := os.ReadFile("conf/private.pem")
+	keyPath := confFilePath("private.pem")
+	keyData, err := os.ReadFile(keyPath)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read private key file: %w", err)
+		return nil, fmt.Errorf("failed to read private key file %s: %w", keyPath, err)
 	}
 
 	// Parse PEM block

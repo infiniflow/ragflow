@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package document
 
 import (
@@ -5,19 +21,20 @@ import (
 	"errors"
 	"fmt"
 	"ragflow/internal/service"
-	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/engine"
 	enginetypes "ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/knowledge_compile"
 	ingestionpipeline "ragflow/internal/ingestion/pipeline"
 	"ragflow/internal/permission"
+	permissionresponse "ragflow/internal/permission/response"
+	"ragflow/internal/service/chunkversion"
 	"ragflow/internal/storage"
 
 	"gorm.io/gorm"
@@ -65,13 +82,19 @@ func lockDocumentParse(docID string) func() {
 }
 
 // cleanupDocumentTask settles and conditionally deletes the document's task
-// before purging its run-scoped cache state. If the task starts running between
-// settlement and deletion, the conditional delete fails and no cache state is
-// removed for the new run.
+// before purging its run-scoped media cache state. Reusable parser/chunk caches
+// are not purged so a reparse after cancellation can reuse completed work. If
+// the task starts running between settlement and deletion, the conditional
+// delete fails and no cache state is removed for the new run.
 func (s *DocumentService) cleanupDocumentTask(ctx context.Context, docID, terminalMessage string) error {
 	task, err := s.ingestionTaskSvc.PrepareDocumentTaskForCleanup(ctx, docID, terminalMessage)
 	if err != nil {
 		return fmt.Errorf("prepare ingestion task for document %s cleanup: %w", docID, err)
+	}
+	if task != nil {
+		if err := s.ingestionTaskSvc.SettleImageUploads(ctx, task); err != nil {
+			return fmt.Errorf("settle image uploads for document %s: %w", docID, err)
+		}
 	}
 	if err := s.deletePreparedDocumentTask(ctx, docID, task); err != nil {
 		return err
@@ -80,6 +103,10 @@ func (s *DocumentService) cleanupDocumentTask(ctx context.Context, docID, termin
 		return nil
 	}
 
+	return s.purgeRemovedTask(ctx, docID, task)
+}
+
+func (s *DocumentService) purgeRemovedTask(ctx context.Context, docID string, task *entity.IngestionTask) error {
 	purgeTaskState := s.purgeTaskState
 	if purgeTaskState == nil {
 		purgeTaskState = ingestionpipeline.PurgeTaskState
@@ -117,10 +144,22 @@ func (s *DocumentService) StartParseDocuments(ctx context.Context, doc *entity.D
 	if permission.UserIDFromContext(ctx) == "" {
 		return permission.ErrUnauthenticated
 	}
+	if doc != nil {
+		if err := service.CheckDocumentWrite(ctx, doc.ID, doc.KbID, permission.OperationRun, ""); err != nil {
+			_, permissionErr := permissionresponse.Normalize(err)
+			return permissionErr
+		}
+	}
+	if err := RequireDocumentParserFeature(ctx, doc); err != nil {
+		return err
+	}
+	if err := service.CheckDatasetReembedding(ctx, dao.DB, kb.ID); err != nil {
+		return err
+	}
 	// Validate storage first so we don't clear prior results and then fail
 	// because the document can't be read, leaving the document with neither
 	// old nor new parse results.
-	if _, _, err := s.GetDocumentStorageAddress(ctx, doc); err != nil {
+	if _, err := s.ResolveDocumentBlob(ctx, doc); err != nil {
 		return err
 	}
 	unlock := lockDocumentParse(doc.ID)
@@ -133,6 +172,16 @@ func (s *DocumentService) StartParseDocuments(ctx context.Context, doc *entity.D
 	}
 
 	if opts.RerunWithDelete {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if opts.ContinueOnRequestCancel {
+			// The engine can delete chunks before acknowledging the operation.
+			// Keep cleanup and enqueue running if the HTTP client disconnects.
+			rerunCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+			defer cancel()
+			ctx = rerunCtx
+		}
 		if err := s.clearDocumentParseResults(ctx, doc, kb.TenantID, taskTerminalMessageSuperseded); err != nil {
 			return err
 		}
@@ -198,7 +247,7 @@ func (s *DocumentService) applyKnowledgebaseParserConfig(ctx context.Context, do
 	if metaOK {
 		merged["metadata"] = deepCopyValue(meta)
 	} else {
-		for _, cpnID := range sortedExtractorKeys(merged) {
+		for _, cpnID := range common.SortedExtractorKeys(map[string]any(merged)) {
 			params, ok := nodeParams(merged[cpnID])
 			if !ok {
 				continue
@@ -224,22 +273,12 @@ func (s *DocumentService) applyKnowledgebaseParserConfig(ctx context.Context, do
 		return fmt.Errorf("apply dataset parser config for document %s: %w", doc.ID, err)
 	}
 	doc.ParserConfig = merged
+	// This rewrote the document's own settings, so it is a change to their
+	// history like any other. Without the state row, a restore to a version after
+	// this parse would put back the settings from before it and drop the
+	// dataset's metadata binding from the timeline.
+	recordDocumentParserSettingStates(ctx, dao.DB, []*entity.Document{doc})
 	return nil
-}
-
-// sortedExtractorKeys returns the component IDs in parserConfig that name
-// Extractor nodes, in sorted order so multi-Extractor configs resolve
-// deterministically instead of depending on Go map iteration order.
-func sortedExtractorKeys(parserConfig entity.JSONMap) []string {
-	var keys []string
-	for k := range parserConfig {
-		lower := strings.ToLower(k)
-		if strings.HasPrefix(lower, "extractor:") || strings.HasPrefix(lower, "extractor_") {
-			keys = append(keys, k)
-		}
-	}
-	sort.Strings(keys)
-	return keys
 }
 
 // nodeParams returns a writable view of a component node's params, accepting
@@ -281,7 +320,7 @@ func resolveDatasetModularMetadata(parserConfig entity.JSONMap) (map[string]any,
 	if mm, ok := parserConfig["metadata"].(entity.JSONMap); ok {
 		return map[string]any(mm), true, true
 	}
-	for _, cpnID := range sortedExtractorKeys(parserConfig) {
+	for _, cpnID := range common.SortedExtractorKeys(map[string]any(parserConfig)) {
 		params, ok := nodeParams(parserConfig[cpnID])
 		if !ok {
 			continue
@@ -301,7 +340,7 @@ func resolveDatasetLLMID(parserConfig entity.JSONMap) string {
 	if s, ok := parserConfig["llm_id"].(string); ok && strings.TrimSpace(s) != "" {
 		return s
 	}
-	for _, cpnID := range sortedExtractorKeys(parserConfig) {
+	for _, cpnID := range common.SortedExtractorKeys(map[string]any(parserConfig)) {
 		params, ok := nodeParams(parserConfig[cpnID])
 		if !ok {
 			continue
@@ -341,11 +380,13 @@ func (s *DocumentService) clearDocumentParseResults(ctx context.Context, doc *en
 	if err := s.cleanupDocumentTask(ctx, doc.ID, terminalMessage); err != nil {
 		return err
 	}
-	if err := s.clearDocumentAndKBCountersForRerun(doc.ID, doc.KbID); err != nil {
-		return err
-	}
 
 	if s.docEngine == nil {
+		// No engine, no rows to remove: the counters are the whole record.
+		if err := s.clearDocumentAndKBCountersForRerun(doc.ID, doc.KbID); err != nil {
+			return err
+		}
+		cleanupPreviewArtifacts(ctx, doc)
 		return nil
 	}
 
@@ -355,21 +396,38 @@ func (s *DocumentService) clearDocumentParseResults(ctx context.Context, doc *en
 		return err
 	}
 	if !exists {
+		if err := s.clearDocumentAndKBCountersForRerun(doc.ID, doc.KbID); err != nil {
+			return err
+		}
+		cleanupPreviewArtifacts(ctx, doc)
 		return nil
 	}
 	variants, taskTypes, err := s.documentKnowledgeCompileTypes(ctx, tenantID, doc.KbID, doc.ID)
 	if err != nil {
 		return fmt.Errorf("resolve generated products for document %s: %w", doc.ID, err)
 	}
+	// The generated-row delete also matches hidden parents. Collect their
+	// image references before deleting any rows, then reclaim after deletion.
+	ids, imageRefs, err := s.cleanSourceImages(ctx, indexName, doc.KbID, doc.ID)
+	if err != nil {
+		return fmt.Errorf("clean source images for document %s: %w", doc.ID, err)
+	}
+	defer s.reclaimDocumentImages(ctx, indexName, doc.KbID, doc.ID, imageRefs)
 	if err := s.deleteDocumentGeneratedChunks(ctx, tenantID, doc.KbID, doc.ID); err != nil {
 		return fmt.Errorf("delete generated products for document %s: %w", doc.ID, err)
 	}
-	if err := s.deleteDocumentChunkImages(ctx, indexName, doc.KbID, doc.ID); err != nil {
-		return fmt.Errorf("delete chunk images for document %s: %w", doc.ID, err)
-	}
-	if err = s.deleteSourceChunks(ctx, tenantID, doc.KbID, doc.ID); err != nil {
+	if err = s.deleteSourceChunks(ctx, indexName, doc.KbID, ids); err != nil {
 		return err
 	}
+	// The counters are cleared only once the rows are gone. Clearing them first -
+	// the old order - turned a failed removal into a document that reports zero
+	// chunks while the engine still answers with them, and nothing repaired that:
+	// the counts the reparse was about to reset had already been thrown away, so
+	// the state looked finished to every later reader.
+	if err := s.clearDocumentAndKBCountersForRerun(doc.ID, doc.KbID); err != nil {
+		return err
+	}
+	cleanupPreviewArtifacts(ctx, doc)
 	if len(variants) == 0 {
 		common.Warn(fmt.Sprintf("skip document cleanup event for %s: existing knowledge products have no routing metadata", doc.ID))
 		return nil
@@ -444,24 +502,43 @@ func (s *DocumentService) ParseDocuments(ctx context.Context, datasetID string, 
 
 	var responses []*service.ParseDocumentResponse
 
-	// query database, if the document ids are valid
-	for _, docID := range uniqueDocIDs {
-		doc, err := s.documentDAO.GetByID(ctx, dao.DB, docID)
+	documents := make(map[string]*entity.Document, len(uniqueDocIDs))
+	loadErrors := make(map[string]error)
+	for _, batch := range chunkDocumentIDs(uniqueDocIDs, cancelAllTaskBatchSize) {
+		rows, err := s.documentDAO.GetByIDs(ctx, dao.DB, batch)
 		if err != nil {
-			errorMessage := err.Error()
-			responses = append(responses, &service.ParseDocumentResponse{
-				DocumentID: docID,
-				Result:     errorMessage,
-			})
+			for _, id := range batch {
+				documents[id], loadErrors[id] = s.documentDAO.GetByID(ctx, dao.DB, id)
+			}
 			continue
 		}
+		for _, doc := range rows {
+			documents[doc.ID] = doc
+		}
+	}
+	inDataset := make([]string, 0, len(documents))
+	for _, id := range uniqueDocIDs {
+		if doc := documents[id]; doc != nil && doc.KbID == datasetID {
+			inDataset = append(inDataset, id)
+		}
+	}
+	checkWrite := service.PrepareDocumentWriteCheck(ctx, datasetID, inDataset, permission.OperationRun, "")
+	for _, docID := range uniqueDocIDs {
+		doc := documents[docID]
 		if doc == nil {
-			errorMessage := "no such document"
-			responses = append(responses, &service.ParseDocumentResponse{
-				DocumentID: docID,
-				Result:     errorMessage,
-			})
+			err := loadErrors[docID]
+			if err == nil {
+				err = gorm.ErrRecordNotFound
+			}
+			responses = append(responses, &service.ParseDocumentResponse{DocumentID: docID, Result: err.Error()})
 			continue
+		}
+		if doc.KbID != datasetID {
+			return nil, fmt.Errorf("document %s not found in dataset", docID)
+		}
+		if err := checkWrite(doc.ID); err != nil {
+			_, permissionErr := permissionresponse.Normalize(err)
+			return nil, permissionErr
 		}
 
 		if doc.Status != nil && *doc.Status != "0" {
@@ -487,6 +564,12 @@ func (s *DocumentService) StopParseDocuments(ctx context.Context, datasetID stri
 	if len(deduped) == 0 {
 		return nil, fmt.Errorf("no document IDs provided")
 	}
+	if _, err := s.kbDAO.GetByID(ctx, dao.DB, datasetID); err != nil {
+		if dao.IsNotFoundErr(err) {
+			return nil, permission.ErrResourceNotFound
+		}
+		return nil, fmt.Errorf("failed to fetch dataset: %w", err)
+	}
 
 	docs, err := s.validateDocsInDataset(ctx, deduped, datasetID)
 	if err != nil {
@@ -500,6 +583,13 @@ func (s *DocumentService) StopParseDocuments(ctx context.Context, datasetID stri
 			return nil, fmt.Errorf("Documents not found: [%s]", strings.Join(quoted, ", "))
 		}
 		return nil, err
+	}
+	checkWrite := service.PrepareDocumentWriteCheck(ctx, datasetID, deduped, permission.OperationRun, "")
+	for _, doc := range docs {
+		if err := checkWrite(doc.ID); err != nil {
+			_, permissionErr := permissionresponse.Normalize(err)
+			return nil, permissionErr
+		}
 	}
 
 	var errs []string
@@ -592,6 +682,26 @@ func (s *DocumentService) StopParseDocumentsAll(ctx context.Context, datasetID s
 	ids = common.Deduplicate(ids)
 	if len(ids) == 0 {
 		return map[string]interface{}{"success_count": 0}, nil
+	}
+	for _, batch := range chunkDocumentIDs(ids, cancelAllTaskBatchSize) {
+		docs, err := s.documentDAO.GetByIDs(ctx, dao.DB, batch)
+		if err != nil {
+			return nil, err
+		}
+		inDataset := make([]string, 0, len(docs))
+		for _, doc := range docs {
+			if doc == nil || doc.KbID != datasetID {
+				continue
+			}
+			inDataset = append(inDataset, doc.ID)
+		}
+		checkWrite := service.PrepareDocumentWriteCheck(ctx, datasetID, inDataset, permission.OperationRun, "")
+		for _, id := range inDataset {
+			if err := checkWrite(id); err != nil {
+				_, permissionErr := permissionresponse.Normalize(err)
+				return nil, permissionErr
+			}
+		}
 	}
 
 	// Load the latest task per document in bounded batches so the IN-clause never
@@ -732,104 +842,48 @@ func (s *DocumentService) CancelDocParse(ctx context.Context, doc *entity.Docume
 	}
 }
 
-// deleteDocumentChunkImages removes source chunk image objects in bounded
-// search batches. Repeating the operation is safe because deleting an absent
-// object is a no-op.
-func (s *DocumentService) deleteDocumentChunkImages(ctx context.Context, indexName, datasetID, documentID string) error {
-	if s.docEngine == nil {
-		return nil
-	}
-	storageImpl := storage.GetStorageFactory().GetStorage()
-	if storageImpl == nil {
-		return nil
-	}
-
-	const pageSize = 1000
-	for offset := 0; ; offset += pageSize {
+// cleanSourceImages walks source rows once, including hidden parents. Ordinary
+// previews can be removed directly. Inline images may still belong to history.
+func (s *DocumentService) cleanSourceImages(ctx context.Context, indexName, datasetID, documentID string) ([]string, []entity.ImageRefOwner, error) {
+	var ids []string
+	var refs []entity.ImageRefOwner
+	store := storage.GetStorageFactory().GetStorage()
+	err := engine.WalkRows(ctx, s.docEngine, &enginetypes.SearchRequest{
+		IndexNames: []string{indexName}, KbIDs: []string{datasetID},
+		IncludeUnavailable: true, Limit: sourceChunkAvailabilityBatchSize,
+		SelectFields: []string{"id", "img_id", "extra", "compile_kwd", "type_kwd"},
+		Filter:       map[string]any{"doc_id": []string{documentID}},
+	}, func(rows []map[string]any) error {
 		batchCtx, cancel := context.WithTimeout(ctx, cleanupBatchTimeout)
-		result, err := s.docEngine.Search(batchCtx, &enginetypes.SearchRequest{
-			IndexNames:   []string{indexName},
-			KbIDs:        []string{datasetID},
-			Offset:       offset,
-			Limit:        pageSize,
-			SelectFields: []string{"id", "img_id", "compile_kwd"},
-			Filter:       map[string]interface{}{"doc_id": documentID},
-		})
-		if err != nil {
-			cancel()
-			return err
-		}
-		if result == nil || len(result.Chunks) == 0 {
-			cancel()
-			return nil
-		}
-		for _, chunk := range result.Chunks {
-			if strings.TrimSpace(documentStoreString(chunk["compile_kwd"])) != "" {
+		defer cancel()
+		var previewKeys []string
+		for _, row := range rows {
+			if enginetypes.IsNavigationRow(row) || strings.TrimSpace(documentStoreString(row["compile_kwd"])) != "" {
 				continue
 			}
-			imageKey, ok := chunkImageStorageKey(datasetID, chunk)
-			if !ok || !storageImpl.ObjExist(batchCtx, datasetID, imageKey) {
-				continue
+			if id := strings.TrimSpace(documentStoreString(row["id"])); id != "" {
+				ids = append(ids, id)
 			}
-			if err := storageImpl.Remove(batchCtx, datasetID, imageKey); err != nil {
-				cancel()
+			refs = append(refs, entity.ChunkImageOwners(row)...)
+			if key, ok := chunkImageStorageKey(datasetID, row); ok {
+				previewKeys = append(previewKeys, key)
+			}
+		}
+		if store != nil && len(previewKeys) > 0 {
+			if err := storage.RemoveMany(batchCtx, store, datasetID, previewKeys); err != nil {
 				return err
 			}
 		}
-		cancel()
-		if int64(offset+len(result.Chunks)) >= result.Total {
-			return nil
-		}
-	}
+		return batchCtx.Err()
+	})
+	return ids, refs, err
 }
 
-func chunkImageStorageKey(defaultBucket string, chunk map[string]interface{}) (string, bool) {
-	imgID := firstStringField(chunk, "img_id")
-	if imgID != "" {
-		prefix := defaultBucket + "-"
-		if strings.HasPrefix(imgID, prefix) && len(imgID) > len(prefix) {
-			return strings.TrimPrefix(imgID, prefix), true
-		}
-		return imgID, true
-	}
-
-	chunkID := firstStringField(chunk, "id", "_id")
-	if chunkID == "" {
+func chunkImageStorageKey(bucket string, chunk map[string]any) (string, bool) {
+	id := common.FirstEngineString(chunk["img_id"])
+	if id == "" {
 		return "", false
 	}
-	return chunkID, true
-}
-
-func firstStringField(m map[string]interface{}, keys ...string) string {
-	for _, key := range keys {
-		if value, ok := m[key]; ok {
-			if s, ok := value.(string); ok {
-				return s
-			}
-		}
-	}
-	return ""
-}
-
-func (s *DocumentService) updateDocumentStatusOnly(ctx context.Context, doc *entity.Document, kb *entity.Knowledgebase, status int) error {
-	statusStr := strconv.Itoa(status)
-	if doc.Status != nil && *doc.Status == statusStr {
-		return nil
-	}
-
-	if err := s.documentDAO.UpdateByID(ctx, dao.DB, doc.ID, map[string]interface{}{"status": statusStr}); err != nil {
-		return errors.New("database error (Document update)")
-	}
-
-	if s.docEngine != nil {
-		if err := s.updateDocumentChunkAvailability(ctx, kb.TenantID, doc.KbID, doc.ID, status); err != nil {
-			return err
-		}
-	}
-	// A status transition changes document availability, not its parsed
-	// content. The status event handles dataset-level retraction/re-enable;
-	// scheduling a delayed Wiki recompilation here creates duplicate events
-	// and a visible 20-second oscillation.
-	s.publishKnowledgeCompileStatusChange(ctx, kb.TenantID, doc.KbID, doc.ID, status)
-	return nil
+	key := chunkversion.ImageObjectName(bucket, id)
+	return key, key != ""
 }

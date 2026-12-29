@@ -1,9 +1,26 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { useFetchDefaultModelDictionary } from '@/hooks/use-llm-request';
 import { Connection, Node, Position, ReactFlowInstance } from '@xyflow/react';
 import humanId from 'human-id';
 import { t } from 'i18next';
 import { lowerFirst } from 'lodash';
 import { useCallback, useMemo } from 'react';
+import { v4 as uuid } from 'uuid';
 import { useTranslation } from 'react-i18next';
 import {
   NodeHandleId,
@@ -16,6 +33,7 @@ import {
   initialCategorizeValues,
   initialCodeValues,
   initialCompilationValues,
+  initialMemoryMessageValues,
   initialCrawlerValues,
   initialDataOperationsValues,
   initialDocGeneratorValues,
@@ -31,9 +49,22 @@ import {
   initialIterationValues,
   initialKeenableValues,
   initialSofyaValues,
+  initialDatacircleValues,
   initialSearch1APICrawlValues,
   initialSearch1APISearchValues,
+  initialSearchApiValues,
+  initialSerpWizSearchValues,
+  initialOctenSearchValues,
+  initialExaSearchValues,
+  initialGainflowSearchValues,
+  initialBattleTrainingValues,
+  initialSpecStreamExtractValues,
+  initialSpecStreamSearchValues,
+  initialTinyFishSearchValues,
+  initialAnySearchSearchValues,
+  initialAnySearchExtractValues,
   initialYouComValues,
+  initialPerplexityValues,
   initialListOperationsValues,
   initialLoopValues,
   initialMessageValues,
@@ -43,11 +74,13 @@ import {
   initialQueritContentsValues,
   initialQueritValues,
   initialRetrievalValues,
+  initialScoredSwitchValues,
   initialSearXNGValues,
   initialStringTransformValues,
   initialSwitchValues,
   initialTavilyExtractValues,
   initialTavilyValues,
+  initialTableChunkerValues,
   initialTitleChunkerValues,
   initialTokenChunkerValues,
   initialGeneralChunkerValues,
@@ -152,6 +185,7 @@ function useAddGroupNode() {
 export const useInitializeOperatorParams = () => {
   const defaultModelDictionary = useFetchDefaultModelDictionary();
   const llmId = defaultModelDictionary.llm_id;
+  const scoringId = defaultModelDictionary.scoring_id;
 
   const initialFormValuesMap = useMemo(() => {
     return {
@@ -160,6 +194,10 @@ export const useInitializeOperatorParams = () => {
       [Operator.Categorize]: {
         ...initialCategorizeValues,
         llm_id: llmId,
+      },
+      [Operator.ScoredSwitch]: {
+        ...initialScoredSwitchValues,
+        llm_id: scoringId,
       },
       [Operator.Message]: initialMessageValues,
       [Operator.DuckDuckGo]: initialDuckValues,
@@ -191,9 +229,24 @@ export const useInitializeOperatorParams = () => {
       [Operator.QueritSearch]: initialQueritValues,
       [Operator.KeenableSearch]: initialKeenableValues,
       [Operator.YouComSearch]: initialYouComValues,
+      [Operator.PerplexitySearch]: initialPerplexityValues,
       [Operator.SofyaSearch]: initialSofyaValues,
       [Operator.Search1APISearch]: initialSearch1APISearchValues,
       [Operator.Search1APICrawl]: initialSearch1APICrawlValues,
+      [Operator.SearchApiSearch]: initialSearchApiValues,
+      [Operator.SerpWizSearch]: initialSerpWizSearchValues,
+      [Operator.TinyFishSearch]: initialTinyFishSearchValues,
+      [Operator.OctenSearch]: initialOctenSearchValues,
+      [Operator.ExaSearch]: initialExaSearchValues,
+      [Operator.GainflowSearch]: initialGainflowSearchValues,
+      [Operator.BattleTraining]: initialBattleTrainingValues,
+      [Operator.SpecStreamSearch]: initialSpecStreamSearchValues,
+      [Operator.SpecStreamExtract]: initialSpecStreamExtractValues,
+      [Operator.AnySearchSearch]: initialAnySearchSearchValues,
+      [Operator.AnySearchExtract]: initialAnySearchExtractValues,
+      [Operator.AnySearchDiscover]: { api_key: '' },
+      [Operator.OneCLIRequest]: { api_key: '', api_url: '' },
+      [Operator.Datacircle]: initialDatacircleValues,
       [Operator.UserFillUp]: initialUserFillUpValues,
       [Operator.StringTransform]: initialStringTransformValues,
       [Operator.TavilyExtract]: initialTavilyExtractValues,
@@ -207,9 +260,9 @@ export const useInitializeOperatorParams = () => {
       // The manual chunker shares the title chunker's form (TitleChunkerForm
       // with pinMethodGroup) and initial values, like normalizeOperatorForm.
       [Operator.ManualChunker]: initialTitleChunkerValues,
-      // Parser-internal chunkers are never added through the canvas; these
-      // entries only keep the map exhaustive over Operator.
-      [Operator.TableChunker]: {},
+      [Operator.TableChunker]: initialTableChunkerValues,
+      [Operator.GroupTitleChunker]: {},
+      [Operator.HierarchyTitleChunker]: {},
       [Operator.QAChunker]: {},
       [Operator.OneChunker]: {},
       [Operator.PageChunker]: {},
@@ -218,6 +271,7 @@ export const useInitializeOperatorParams = () => {
         llm_id: llmId,
       },
       [Operator.Compiler]: { ...initialCompilationValues, llm_id: llmId },
+      [Operator.MemoryMessage]: initialMemoryMessageValues,
       [Operator.DataOperations]: initialDataOperationsValues,
       [Operator.ListOperations]: initialListOperationsValues,
       [Operator.VariableAssigner]: initialVariableAssignerValues,
@@ -228,11 +282,20 @@ export const useInitializeOperatorParams = () => {
       [Operator.DocGenerator]: initialDocGeneratorValues,
       [Operator.ExcelProcessor]: {},
     } satisfies Record<Operator, unknown>;
-  }, [defaultModelDictionary, llmId]);
+  }, [defaultModelDictionary, llmId, scoringId]);
 
   const initializeOperatorParams = useCallback(
     (operatorName: Operator, position: Position) => {
       const initialValues = initialFormValuesMap[operatorName];
+      if (operatorName === Operator.ScoredSwitch) {
+        return {
+          ...initialValues,
+          items: [
+            { name: 'option_a', description: '', uuid: uuid() },
+            { name: 'option_b', description: '', uuid: uuid() },
+          ],
+        };
+      }
       if (isBottomSubAgent(operatorName, position)) {
         return {
           ...initialValues,

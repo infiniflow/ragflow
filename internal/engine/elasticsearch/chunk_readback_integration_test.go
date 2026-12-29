@@ -1,26 +1,28 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 //go:build integration
 
 package elasticsearch
 
 import (
-	"reflect"
 	"testing"
 
 	"ragflow/internal/common"
+	"ragflow/internal/engine/internal/esostest"
 	"ragflow/internal/server/config"
 )
 
@@ -49,6 +51,7 @@ func TestInsertChunks_ReadBackSuffixedFields(t *testing.T) {
 	chunk := map[string]interface{}{
 		"doc_id":               "doc-1",
 		"id":                   chunkID,
+		"extra":                map[string]any{"source": "manual"},
 		"kb_id":                "producer-kb-1",
 		"docnm_kwd":            "sample.md",
 		"content_with_weight":  "hello world",
@@ -72,16 +75,15 @@ func TestInsertChunks_ReadBackSuffixedFields(t *testing.T) {
 		t.Fatalf("GetChunk returned %T, want map[string]interface{}", got)
 	}
 
-	assertStoredField(t, stored, "docnm_kwd", "sample.md")
-	assertStoredField(t, stored, "content_with_weight", "hello world")
-	assertStoredField(t, stored, "create_timestamp_flt", float64(123.0))
-	assertStoredField(t, stored, "page_num_int", float64(1))
+	esostest.AssertStoredField(t, stored, "extra", map[string]any{"source": "manual"})
+	esostest.AssertStoredField(t, stored, "docnm_kwd", "sample.md")
+	esostest.AssertStoredField(t, stored, "content_with_weight", "hello world")
+	esostest.AssertStoredField(t, stored, "create_timestamp_flt", float64(123.0))
+	esostest.AssertStoredField(t, stored, "page_num_int", float64(1))
 	// The input kb_id ("producer-kb-1") differs from datasetID ("kb-1"); the
 	// stored value must equal datasetID, proving InsertChunks overrides it.
-	assertStoredField(t, stored, "kb_id", datasetID)
-	if v, ok := stored["question_kwd"]; !ok || !reflect.DeepEqual(v, []interface{}{"q1", "q2"}) {
-		t.Errorf("stored question_kwd = %#v, want [q1 q2]", v)
-	}
+	esostest.AssertStoredField(t, stored, "kb_id", datasetID)
+	esostest.AssertStoredField(t, stored, "question_kwd", []any{"q1", "q2"})
 }
 
 // getESTestConfig builds an Elasticsearch config for integration tests from

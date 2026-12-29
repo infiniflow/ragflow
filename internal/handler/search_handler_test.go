@@ -29,13 +29,16 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/service"
+	"ragflow/internal/testutil"
 )
 
 func setupSearchHandlerTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {
@@ -77,6 +80,9 @@ func TestSearchHandlerCreateRejectsEmptyName(t *testing.T) {
 
 func TestSearchHandlerUpdateRejectsInvalidSearchID(t *testing.T) {
 	setupSearchHandlerTestDB(t)
+	if err := testsupport.PrepareEnterprisePermissionFixture(dao.DB, "user-1", "user-1"); err != nil {
+		t.Fatalf("prepare permission fixture: %v", err)
+	}
 
 	h := NewSearchHandler(service.NewSearchService(), service.NewUserService())
 	c, w := setupGinContextWithUser("PUT", "/api/v1/searches/invalid_search_id", `{"name": "invalid", "search_config": {}}`)

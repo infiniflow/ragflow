@@ -45,7 +45,8 @@ function DatasetLabel({ text }: { text: string }) {
 
 export function useDisableDifferenceEmbeddingDataset(
   name: string,
-  canvasID?: string,
+  allowEmptyDatasets = false,
+  accessUserId?: string,
 ) {
   const form = useFormContext();
   const datasetId = useWatch({ name, control: form.control });
@@ -56,7 +57,13 @@ export function useDisableDifferenceEmbeddingDataset(
     loading,
     handleScroll,
     hasNextPage,
-  } = useFetchKnowledgeList(false, debouncedSearchString, undefined, canvasID);
+  } = useFetchKnowledgeList(
+    false,
+    debouncedSearchString,
+    undefined,
+    undefined,
+    accessUserId,
+  );
   const selectedDatasetIds = useMemo(
     () => (Array.isArray(datasetId) ? datasetId : []),
     [datasetId],
@@ -68,7 +75,7 @@ export function useDisableDifferenceEmbeddingDataset(
   // comes back missing and its badge falls back to the raw id.
   const { data: selectedDatasets } = useFetchDatasetsByIds(
     selectedDatasetIds,
-    canvasID,
+    accessUserId,
   );
 
   const datasetList = useMemo(() => {
@@ -117,7 +124,7 @@ export function useDisableDifferenceEmbeddingDataset(
         ),
         value: item.id,
         disabled:
-          item.chunk_count === 0 ||
+          (!allowEmptyDatasets && item.chunk_count === 0) ||
           item.chunk_method === DocumentParserType.Tag ||
           (selectedEmbedBaseName !== '' &&
             getEmbeddingBaseName(
@@ -125,7 +132,7 @@ export function useDisableDifferenceEmbeddingDataset(
             ) !== selectedEmbedBaseName),
       };
     });
-  }, [datasetList, selectedEmbedBaseName]);
+  }, [allowEmptyDatasets, datasetList, selectedEmbedBaseName]);
 
   const handleSearchChange = useCallback((value: string) => {
     setSearchString(value);
@@ -145,14 +152,28 @@ export function KnowledgeBaseFormField({
   showVariable = false,
   name = 'dataset_ids',
   label,
+  tooltip,
   required = false,
-  canvasID,
+  allowEmptyDatasets = false,
+  accessUserId,
 }: {
   showVariable?: boolean;
   name?: string;
   label?: ReactNode;
+  /** Defaults to the conversation-datasets explanation; the knowledge scope explains itself. */
+  tooltip?: ReactNode;
   required?: boolean;
-  canvasID?: string;
+  /**
+   * Whether a dataset whose original-chunk count is zero may be selected.
+   *
+   * It may not for a conversation dataset — nothing would be retrieved from it —
+   * but the knowledge layer's datasets are exactly the other case: compiled rows
+   * are emitted as index chunks and deliberately left out of the document's
+   * chunk_count (see countOriginalChunkIDs), so a dataset that only carries them
+   * reads as empty while being the only place there is anything to read.
+   */
+  allowEmptyDatasets?: boolean;
+  accessUserId?: string;
 }) {
   const { t } = useTranslation();
 
@@ -163,7 +184,11 @@ export function KnowledgeBaseFormField({
     searchString,
     handleScroll,
     hasNextPage,
-  } = useDisableDifferenceEmbeddingDataset(name, canvasID);
+  } = useDisableDifferenceEmbeddingDataset(
+    name,
+    allowEmptyDatasets,
+    accessUserId,
+  );
 
   const nextOptions = buildQueryVariableOptionsByShowVariable(showVariable)();
 
@@ -176,11 +201,7 @@ export function KnowledgeBaseFormField({
           options: knowledgeOptions,
         },
         ...nextOptions.map((x) => {
-          const groupLabel = (('label' in x
-            ? x.label
-            : 'title' in x
-              ? x.title
-              : '') ?? '') as ReactNode;
+          const groupLabel = (x.label ?? '') as ReactNode;
 
           return {
             ...x,
@@ -210,7 +231,7 @@ export function KnowledgeBaseFormField({
   return (
     <RAGFlowFormItem
       name={name}
-      tooltip={t('chat.knowledgeBasesTip')}
+      tooltip={tooltip ?? t('chat.knowledgeBasesTip')}
       required={required}
       label={label ?? t('chat.knowledgeBases')}
     >
@@ -219,6 +240,7 @@ export function KnowledgeBaseFormField({
           data-testid="chat-datasets-combobox"
           options={options}
           onValueChange={field.onChange}
+          disabled={field.disabled}
           placeholder={t('chat.knowledgeBasesPlaceholder')}
           variant="inverted"
           maxCount={100}

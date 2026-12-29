@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build integration
 
 package api
@@ -426,7 +442,11 @@ func TestRESTAgentSupport(t *testing.T) {
 		})
 	}
 	restCode(t, restCall(t, TestConfig, http.MethodGet, "/agents/"+uniqueName("missing")+"/webhook/logs", nil, nil), http.StatusOK, 102)
-	for _, body := range []apiObject{{}, {"db_type": "mysql"}, {"db_type": "mysql", "host": "localhost", "port": 3306}} {
+	for _, body := range []apiObject{
+		{"canvas_id": id},
+		{"canvas_id": id, "db_type": "mysql"},
+		{"canvas_id": id, "db_type": "mysql", "host": "localhost", "port": 3306},
+	} {
 		result := restCall(t, TestConfig, http.MethodPost, "/agents/test-db-connection", body, nil)
 		restCode(t, result, http.StatusOK, 101)
 		if message, _ := result.JSON["message"].(string); !strings.Contains(message, "required argument are missing") {

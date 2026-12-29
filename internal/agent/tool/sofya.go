@@ -23,12 +23,9 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
-
-	"ragflow/internal/tokenizer"
 )
 
 const sofyaToolName = "sofya_search"
@@ -62,10 +59,10 @@ var sofyaEndpoint = "https://sofya.co/v1/search"
 // max_results is decoded loosely: a missing, blank or non-numeric value means
 // "use the node's Top N" rather than failing the run.
 type sofyaArgs struct {
-	Query      string `json:"query"`
-	Topic      string `json:"topic"`
-	Freshness  string `json:"freshness"`
-	MaxResults any    `json:"max_results"`
+	Query      string `json:"query" doc:"The search keywords to execute with Sofya. The most important words/terms (and synonyms) from the original request." required:"true"`
+	Topic      string `json:"topic,omitempty" doc:"Search category: \"news\" for current events, \"general\" (default) for a broader web search." enum:"news,general"`
+	Freshness  string `json:"freshness,omitempty" doc:"Restrict results by recency: \"day\", \"week\", \"month\", \"year\", or \"any\" (default) for no limit." enum:"day,week,month,year,any"`
+	MaxResults any    `json:"max_results,omitempty" doc:"Number of results to return, 1 to 20. Leave it out to use the Top N set on the node." type:"integer"`
 }
 
 // sofyaDefaults holds the node-level configuration.
@@ -131,34 +128,7 @@ func newSofyaTool(h *HTTPHelper, apiKey string, defaults sofyaDefaults) *SofyaTo
 
 // Info returns the tool's metadata for the chat model.
 func (s *SofyaTool) Info(_ context.Context) (*schema.ToolInfo, error) {
-	return &schema.ToolInfo{
-		Name: sofyaToolName,
-		Desc: sofyaToolDescription,
-		ParamsOneOf: schema.NewParamsOneOfByParams(map[string]*schema.ParameterInfo{
-			"query": {
-				Type:     schema.String,
-				Desc:     "The search keywords to execute with Sofya. The most important words/terms (and synonyms) from the original request.",
-				Required: true,
-			},
-			"topic": {
-				Type:     schema.String,
-				Desc:     `Search category: "news" for current events, "general" (default) for a broader web search.`,
-				Enum:     sofyaTopics,
-				Required: false,
-			},
-			"freshness": {
-				Type:     schema.String,
-				Desc:     `Restrict results by recency: "day", "week", "month", "year", or "any" (default) for no limit.`,
-				Enum:     sofyaFreshnessValues,
-				Required: false,
-			},
-			"max_results": {
-				Type:     schema.Integer,
-				Desc:     "Number of results to return, 1 to 20. Leave it out to use the Top N set on the node.",
-				Required: false,
-			},
-		}),
-	}, nil
+	return BuildToolInfo(sofyaToolName, sofyaToolDescription, sofyaArgs{})
 }
 
 // InvokableRun performs the Sofya search.
@@ -179,11 +149,11 @@ func (s *SofyaTool) InvokableRun(ctx context.Context, argsJSON string, _ ...tool
 		return sofyaErrJSON(fmt.Errorf("sofya: api_key is required")), nil
 	}
 
-	topic, err := sofyaEnumArg("topic", args.Topic, sofyaTopics, "general")
+	topic, err := validateSearchEnumArg("sofya", "topic", args.Topic, sofyaTopics, "general", true)
 	if err != nil {
 		return sofyaErrJSON(err), nil
 	}
-	freshness, err := sofyaEnumArg("freshness", args.Freshness, sofyaFreshnessValues, "any")
+	freshness, err := validateSearchEnumArg("sofya", "freshness", args.Freshness, sofyaFreshnessValues, "any", true)
 	if err != nil {
 		return sofyaErrJSON(err), nil
 	}
@@ -229,22 +199,6 @@ func (s *SofyaTool) InvokableRun(ctx context.Context, argsJSON string, _ ...tool
 		results = results[:maxResults]
 	}
 	return sofyaJSON(sofyaEnvelope{Results: results}), nil
-}
-
-// sofyaEnumArg normalizes a model-supplied enum value. Blank means the
-// default; anything else must be a known value, because it is forwarded to
-// Sofya as-is.
-func sofyaEnumArg(name, value string, allowed []string, fallback string) (string, error) {
-	v := strings.ToLower(strings.TrimSpace(value))
-	if v == "" {
-		return fallback, nil
-	}
-	for _, a := range allowed {
-		if v == a {
-			return v, nil
-		}
-	}
-	return "", fmt.Errorf("sofya: %s %q is not supported, it should be one of %v", name, value, allowed)
 }
 
 // sofyaMaxResultsArg returns the model's result count if it gave a usable
@@ -293,98 +247,11 @@ func (s *SofyaTool) ComponentSpec() ComponentSpec {
 }
 
 func (s *SofyaTool) BuildReferences(_ context.Context, envelope map[string]any) ([]map[string]any, []map[string]any) {
-	return buildSofyaReferences(envelope)
+	return buildSearchReferenceChunks(envelope, []string{"content", "description"}, []string{"url"})
 }
 
 func (s *SofyaTool) BuildComponentOutputs(envelope map[string]any) map[string]any {
-	results := envelopeSlice(envelope, "results")
-	chunks, _ := buildSofyaReferences(envelope)
-	return map[string]any{
-		"formalized_content": renderSofyaReferences(chunks, sofyaPromptMaxTokens),
-		"json":               results,
-	}
-}
-
-// buildSofyaReferences prefers a result's page content and falls back to its
-// search snippet. `content` is empty when the page was not read (and always in
-// snippets mode); `description` is the snippet. A result with neither is
-// dropped rather than stored as a blank chunk.
-func buildSofyaReferences(envelope map[string]any) ([]map[string]any, []map[string]any) {
-	results := envelopeSlice(envelope, "results")
-	chunks := make([]map[string]any, 0, len(results))
-	docAggs := make([]map[string]any, 0, len(results))
-	for _, item := range results {
-		result, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		content := sofyaText(result["content"])
-		if content == "" {
-			content = sofyaText(result["description"])
-		}
-		content = truncateSofyaRunes(strings.Join(strings.Fields(content), " "), 10000)
-		if content == "" {
-			continue
-		}
-		title := sofyaText(result["title"])
-		resultURL := sofyaText(result["url"])
-		documentID, displayID := referenceIDs(resultURL, content)
-		chunks = append(chunks, map[string]any{
-			"id":            displayID,
-			"chunk_id":      documentID,
-			"content":       content,
-			"doc_id":        documentID,
-			"document_id":   documentID,
-			"docnm_kwd":     title,
-			"document_name": title,
-			"similarity":    1,
-			"score":         1,
-			"url":           resultURL,
-		})
-		docAggs = append(docAggs, map[string]any{
-			"doc_name": title,
-			"doc_id":   documentID,
-			"count":    1,
-			"url":      resultURL,
-		})
-	}
-	return chunks, docAggs
-}
-
-func renderSofyaReferences(chunks []map[string]any, maxTokens int) string {
-	usedTokens := 0
-	blocks := make([]string, 0, len(chunks))
-	for _, chunk := range chunks {
-		content := sofyaText(chunk["content"])
-		usedTokens += tokenizer.NumTokensFromString(content)
-		blocks = append(blocks, strings.Join([]string{
-			"\nID: " + sofyaText(chunk["id"]),
-			"├── Title: " + strings.Join(strings.Fields(sofyaText(chunk["document_name"])), " "),
-			"├── URL: " + sofyaText(chunk["url"]),
-			"└── Content:\n" + content,
-		}, "\n"))
-		if maxTokens > 0 && float64(maxTokens)*0.97 < float64(usedTokens) {
-			break
-		}
-	}
-	return strings.Join(blocks, "\n")
-}
-
-func sofyaText(value any) string {
-	if value == nil {
-		return ""
-	}
-	if text, ok := value.(string); ok {
-		return strings.TrimSpace(text)
-	}
-	return strings.TrimSpace(fmt.Sprint(value))
-}
-
-func truncateSofyaRunes(value string, limit int) string {
-	if utf8.RuneCountInString(value) <= limit {
-		return value
-	}
-	return string([]rune(value)[:limit])
+	return buildSearchComponentOutputs(envelope, []string{"content", "description"}, []string{"url"}, sofyaPromptMaxTokens)
 }
 
 func sofyaJSON(env sofyaEnvelope) string {

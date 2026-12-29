@@ -15,6 +15,7 @@
  */
 
 import '@tanstack/react-table';
+import type { RowData } from '@tanstack/react-table';
 declare module 'lodash';
 
 declare global {
@@ -22,9 +23,11 @@ declare global {
 }
 
 declare module '@tanstack/react-table' {
-  interface ColumnMeta {
-    headerClassName?: string;
+  // Type parameters must match the library declaration exactly for merging.
+  interface ColumnMeta<TData extends RowData, TValue> {
     headerCellClassName?: string;
     cellClassName?: string;
+    colWidth?: string;
+    colClassName?: string;
   }
 }

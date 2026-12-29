@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package parser
 
 import (
@@ -26,9 +42,9 @@ func TestTableRegressionMarkdownMixedBackticksKeepTrailingCells(t *testing.T) {
 }
 
 func TestTableRegressionDOCXCaptionAfterNestedTable(t *testing.T) {
-	ir := `{"sections":[{"elements":[{"type":"text_box","content":[{"type":"table","rows":[{"cells":[{"content":[{"type":"paragraph","content":[{"type":"text","text":"Nested"}]}]}]}]}]},{"type":"paragraph","content":[{"type":"text","text":"Outer Caption"}]},{"type":"table","rows":[{"cells":[{"content":[{"type":"paragraph","content":[{"type":"text","text":"Outer"}]}]}]}]}]}]}`
+	ir := `{"sections":[{"elements":[{"type":"text_box","content":[{"type":"table","rows":[{"cells":[{"content":[{"type":"paragraph","content":[{"type":"text","text":"Nested"}]}]}]}]}]},{"type":"paragraph","style":"Caption","content":[{"type":"text","text":"Outer Caption"}]},{"type":"table","rows":[{"cells":[{"content":[{"type":"paragraph","content":[{"type":"text","text":"Outer"}]}]}]}]}]}]}`
 
-	after := buildDOCXJSONSectionsWithCaptions(ir, nil, []string{"Outer Caption"})
+	after := buildDOCXJSONSections(ir, nil)
 	if len(after) != 2 {
 		t.Fatalf("expected two tables without duplicate caption text: %#v", after)
 	}
@@ -37,17 +53,16 @@ func TestTableRegressionDOCXCaptionAfterNestedTable(t *testing.T) {
 			if tableRowsContain(td, "Nested") && td.Caption != "" {
 				t.Error("nested table stole the outer caption")
 			}
-			if tableRowsContain(td, "Outer") && td.Caption != "Outer Caption" {
+			if tableRowsContain(td, "Outer") && td.Caption != "Outer Caption" { // caption from preceding Caption-styled paragraph
 				t.Error("outer table lost its caption")
 			}
 		}
 	}
 }
 
-func TestTableRegressionMarkdownFlattenBesideTable(t *testing.T) {
+func TestTableRegressionMarkdownImageBesideTable(t *testing.T) {
 	source := "![logo](data:image/png;base64,aGVsbG8=) Before <table><tr><td>A</td><td>B</td></tr></table> After"
 	p, _ := NewMarkdownParser(GoMarkdown)
-	p.FlattenMediaToText = true
 	after := p.ParseWithResult(t.Context(), "x.md", []byte(source))
 	if after.Err != nil || len(after.JSON) == 0 {
 		t.Fatalf("result=%+v", after)
@@ -56,9 +71,6 @@ func TestTableRegressionMarkdownFlattenBesideTable(t *testing.T) {
 	for _, item := range after.JSON {
 		if item.ToMap()["image"] != nil {
 			payloads++
-		}
-		if item.ToMap()["doc_type_kwd"] == "image" {
-			t.Error("flatten_media_to_text ignored")
 		}
 	}
 	if payloads != 1 {
@@ -148,7 +160,7 @@ func TestTableRegressionMarkdownRawHTMLImageBudget(t *testing.T) {
 	doc := markdownNew().Parse([]byte(source))
 	budget := newMediaBudgetForTest()
 	var items []map[string]any
-	walkMarkdownBlocksWithImages(t.Context(), doc, &items, false, true, &htmlWalkState{budget: budget})
+	walkMarkdownBlocksWithImages(t.Context(), doc, &items, true, &htmlWalkState{budget: budget})
 	images := 0
 	for _, item := range items {
 		if item["doc_type_kwd"] == "image" && item["image"] != nil {
@@ -279,7 +291,7 @@ func TestMarkdownTableInNestedListPreservesReferences(t *testing.T) {
 	if result.JSON[0].ToMap()["text"] != "- Outer" || result.JSON[1].ToMap()["text"] != "- Inner" {
 		t.Fatalf("list text lost: %#v", ItemsToMaps(result.JSON))
 	}
-	requireTableRows(t, result.JSON[2].ToMap(), [][]string{{"A", "B", ""}, {"team", "y", "TAIL"}})
+	requireTableRows(t, result.JSON[2].ToMap(), [][]string{{"A", "B", ""}, {"team (https://example.org)", "y", "TAIL"}})
 }
 
 func TestMarkdownTableHookBalancesMarkdownInsideHTMLContainer(t *testing.T) {

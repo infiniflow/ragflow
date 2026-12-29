@@ -51,6 +51,7 @@ export const LocalLlmConfigs: Record<string, ProviderConfig> = {
     undefined,
     'https://github.com/infiniflow/ragflow/blob/main/docs/guides/models/deploy_local_llm.mdx',
   ),
+  [LLMFactory.XiaomiOCR]: buildLocalConfig(LLMFactory.XiaomiOCR, 'XiaomiOCR'),
   [LLMFactory.Xinference]: buildLocalConfig(
     LLMFactory.Xinference,
     'Xinference',
@@ -104,6 +105,16 @@ export const LocalLlmConfigs: Record<string, ProviderConfig> = {
     undefined,
     'https://platform.openai.com/docs/models/gpt-4',
   ),
+  [LLMFactory.Shengsuanyun]: {
+    ...buildLocalConfig(
+      LLMFactory.Shengsuanyun,
+      'Shengsuanyun',
+      false,
+      undefined,
+      'https://lean.shengsuanyun.com/apidocs',
+    ),
+    defaultInstanceName: 'shengsuanyun',
+  },
   [LLMFactory.MWS]: buildLocalConfig(
     LLMFactory.MWS,
     'MWS',

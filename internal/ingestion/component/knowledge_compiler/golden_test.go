@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package knowledge_compiler
 
 import (
@@ -6,9 +22,9 @@ import (
 	"hash/fnv"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
+	appcommon "ragflow/internal/common"
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
 	"ragflow/internal/ingestion/component/knowledge_compiler/golden"
 	"ragflow/internal/ingestion/component/schema"
@@ -16,8 +32,8 @@ import (
 
 // chunkHasVector reports whether a compiled chunk carries any q_<dim>_vec embedding.
 func chunkHasVector(c schema.ChunkDoc) bool {
-	for k := range c.Extra {
-		if strings.HasPrefix(k, "q_") && strings.HasSuffix(k, "_vec") {
+	for k := range c.Fields {
+		if appcommon.IsVectorColumn(k) {
 			return true
 		}
 	}
@@ -57,7 +73,7 @@ func signedVec(str string, dim int) []float32 {
 func installSignedProseDeps(t *testing.T) {
 	t.Helper()
 	common.SetDepsResolver(func(_ context.Context, tenantID, llmID, embeddingModel string) (common.Deps, error) {
-		return common.Deps{Chat: proseChat{}, Embed: signedEmbedder{dim: 8}, TenantID: tenantID}, nil
+		return common.Deps{Chat: proseChat{}, Embed: signedEmbedder{dim: 8}, TenantID: tenantID, ModelContextLen: common.DefaultLLMContextLength}, nil
 	})
 	t.Cleanup(func() { common.SetDepsResolver(nil) })
 }
@@ -108,7 +124,7 @@ func runVariantChunksWithInputs(t *testing.T, variant string, extra, inputsExtra
 	// the compile_kwd discriminator), mirroring the old out["products"] surface.
 	compiled := make([]schema.ChunkDoc, 0, len(docs))
 	for _, d := range docs {
-		if _, has := d.GetExtraString("compile_kwd"); has {
+		if _, has := d.StringField("compile_kwd"); has {
 			compiled = append(compiled, d)
 		}
 	}
@@ -151,8 +167,8 @@ func TestGolden_Structure_ProductCount(t *testing.T) {
 
 	// Schema invariants: every product carries the schema fields and a vector.
 	for _, p := range prods {
-		id, _ := p.GetExtraString("id")
-		docID, _ := p.GetExtraString("doc_id")
+		id := p.ID
+		docID, _ := p.StringField("doc_id")
 		if id == "" || docID == "" || p.Text == "" {
 			t.Fatalf("structure: product missing schema fields: %+v", p)
 		}
@@ -166,7 +182,7 @@ func TestGolden_Structure_ProductCount(t *testing.T) {
 	graphCount, nodeCount, edgeCount := 0, 0, 0
 	for _, p := range prods {
 		// type_kwd discriminates the structure graph rows.
-		kind, _ := p.GetExtraString("type_kwd")
+		kind, _ := p.StringField("type_kwd")
 		switch kind {
 		case "graph":
 			graphCount++
@@ -197,8 +213,8 @@ func TestGolden_Wiki_ProductCount(t *testing.T) {
 	prods := runVariantChunks(t, "wiki", nil)
 
 	for _, p := range prods {
-		id, _ := p.GetExtraString("id")
-		docID, _ := p.GetExtraString("doc_id")
+		id := p.ID
+		docID, _ := p.StringField("doc_id")
 		if id == "" || docID == "" || p.Text == "" {
 			t.Fatalf("wiki: product missing schema fields: %+v", p)
 		}
@@ -210,7 +226,7 @@ func TestGolden_Wiki_ProductCount(t *testing.T) {
 	foundPage := false
 	for _, p := range prods {
 		// compile_kwd=wiki_page is the page/section discriminator.
-		if kwd, _ := p.GetExtraString("type_kwd"); kwd == "wiki_page" {
+		if kwd, _ := p.StringField("type_kwd"); kwd == "wiki_page" {
 			foundPage = true
 		}
 	}

@@ -25,12 +25,6 @@ import (
 
 const maxColWidth = 256
 
-// PrintTableSimple prints data in a simple table format (default: table format with borders)
-// Similar to Python's _print_table_simple
-func PrintTableSimple(data []map[string]interface{}) {
-	PrintTableSimpleByFormat(data, OutputFormatTable)
-}
-
 // PrintTableSimpleByFormat prints data in the specified format
 // Supports: table (with borders), plain (no borders, space-separated), json
 // - Column names in lowercase
@@ -39,11 +33,14 @@ func PrintTableSimple(data []map[string]interface{}) {
 // - URI/path columns not truncated
 func PrintTableSimpleByFormat(data []map[string]interface{}, format OutputFormat) {
 	if len(data) == 0 {
-		if format == OutputFormatJSON {
+		switch format {
+		case OutputFormatTable:
+			fmt.Println("0 rows")
+		case OutputFormatJSON:
 			fmt.Println("[]")
-		} else if format == OutputFormatPlain {
+		case OutputFormatPlain:
 			fmt.Println("(empty)")
-		} else {
+		default:
 			fmt.Println("No data to print")
 		}
 		return

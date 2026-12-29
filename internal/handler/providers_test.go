@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package handler
 
 import (
@@ -21,6 +37,7 @@ import (
 	"ragflow/internal/permission"
 	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/service"
+	"ragflow/internal/testutil"
 )
 
 func TestDropProviderInstanceRequestRequiresNonEmptyInstances(t *testing.T) {
@@ -51,7 +68,7 @@ func TestDropProviderInstanceRequestRequiresNonEmptyInstances(t *testing.T) {
 
 func setupProviderHandlerTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
@@ -232,6 +249,89 @@ func TestMergeProviderModelsInheritsCatalogTypesOnConflict(t *testing.T) {
 	}
 }
 
+// A catalog model keeps its tool capability when the live listing returns the
+// same model without declaring features, so adding it from a saved instance
+// leaves Tool Call enabled.
+func TestMergeProviderModelsInheritsCatalogFeatures(t *testing.T) {
+	static := []map[string]interface{}{
+		{"name": "tool-model", "model_types": []string{"chat"}, "features": []string{modelModule.FeatureTools}},
+		{"name": "plain-model", "model_types": []string{"chat"}},
+	}
+	remote := []map[string]interface{}{
+		{"name": "Tool-Model", "model_types": []string{"chat"}},
+		{"name": "plain-model", "model_types": []string{"chat"}},
+		{"name": "remote-tool-model", "model_types": []string{"chat"}, "features": []string{modelModule.FeatureTools}},
+	}
+
+	got := indexProviderModels(t, mergeProviderModels(static, remote))
+	for _, name := range []string{"tool-model", "remote-tool-model"} {
+		if features := got[name]["features"]; !reflect.DeepEqual(features, []string{modelModule.FeatureTools}) {
+			t.Errorf("%s features = %v, want [%s]", name, features, modelModule.FeatureTools)
+		}
+	}
+	if features, ok := got["plain-model"]["features"]; ok {
+		t.Errorf("plain-model features = %v, want none", features)
+	}
+}
+
+func TestMergeProviderModelsKeepsCatalogTypesOverInferredTypes(t *testing.T) {
+	static := []map[string]interface{}{
+		{"name": "vision-chat", "model_types": []string{"chat", "vision"}},
+		{"name": "plain-chat", "model_types": []string{"chat"}},
+	}
+	remote := []map[string]interface{}{
+		{"name": "vision-chat", "model_types": []string{"chat"}, "model_types_inferred": true},
+		{"name": "plain-chat", "model_types": []string{"chat"}, "model_types_inferred": true},
+		{"name": "remote-only", "model_types": []string{"chat"}, "model_types_inferred": true},
+	}
+
+	got := indexProviderModels(t, mergeProviderModels(static, remote))
+	if types := providerModelMapTypes(got["vision-chat"]); !reflect.DeepEqual(types, []string{"chat", "vision"}) {
+		t.Errorf("vision-chat model_types = %v, want catalog [chat vision]", types)
+	}
+	if types := providerModelMapTypes(got["plain-chat"]); !reflect.DeepEqual(types, []string{"chat"}) {
+		t.Errorf("plain-chat model_types = %v, want [chat]", types)
+	}
+	if types := providerModelMapTypes(got["remote-only"]); !reflect.DeepEqual(types, []string{"chat"}) {
+		t.Errorf("remote-only model_types = %v, want [chat]", types)
+	}
+	for name, m := range got {
+		if _, ok := m["model_types_inferred"]; ok {
+			t.Errorf("%s still carries the internal model_types_inferred hint", name)
+		}
+	}
+}
+
+func TestMergeProviderModelsKeepsDeclaredRemoteChat(t *testing.T) {
+	// Bedrock-style drivers declare ["chat"] for text-only models; the catalog's
+	// vision must not be copied onto them.
+	static := []map[string]interface{}{
+		{"name": "amazon.nova-pro-v1:0", "model_types": []string{"chat", "vision"}},
+	}
+	remote := []map[string]interface{}{
+		{"name": "amazon.nova-pro-v1:0", "model_types": []string{"chat"}, "model_types_inferred": false},
+	}
+
+	got := indexProviderModels(t, mergeProviderModels(static, remote))
+	if types := providerModelMapTypes(got["amazon.nova-pro-v1:0"]); !reflect.DeepEqual(types, []string{"chat"}) {
+		t.Errorf("model_types = %v, want declared remote [chat]", types)
+	}
+}
+
+func TestMergeProviderModelsKeepsExplicitRemoteTypes(t *testing.T) {
+	static := []map[string]interface{}{
+		{"name": "multi", "model_types": []string{"chat"}},
+	}
+	remote := []map[string]interface{}{
+		{"name": "multi", "model_types": []string{"chat", "vision"}},
+	}
+
+	got := indexProviderModels(t, mergeProviderModels(static, remote))
+	if types := providerModelMapTypes(got["multi"]); !reflect.DeepEqual(types, []string{"chat", "vision"}) {
+		t.Errorf("multi model_types = %v, want remote [chat vision]", types)
+	}
+}
+
 func TestValidateInstanceName(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -244,7 +344,8 @@ func TestValidateInstanceName(t *testing.T) {
 		{name: "-my-instance-1", valid: true},
 		{name: "", valid: false},
 		{name: "my instance", valid: false},
-		{name: "实例", valid: false},
+		{name: "实例", valid: true},
+		{name: "实例_name123", valid: true},
 		{name: "instância", valid: false},
 		{name: "instance!", valid: false},
 	}

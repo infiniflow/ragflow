@@ -4,7 +4,7 @@ title: Channel Access and Configuration
 sidebar_label: Channel Access and Configuration
 slug: /channel_access_and_configuration
 sidebar_custom_props: {
-  categoryIcon: LucideMessagesSquare
+  categoryIcon: LucideSettings
 }
 ---
 
@@ -30,7 +30,7 @@ Configuration parameters:
 
 Usage:
 
-When adding a Discord channel in RAGFlow, fill in the `BotToken` obtained from the Discord Developer Portal and connect the channel to a Chat after saving it. The bot must join the target server and have permissions to read and send messages. If `MessageContentIntent` is not enabled, the bot may appear online but fail to read the body text of user messages.
+When adding a Discord channel in RAGFlow, fill in the `BotToken` obtained from the Discord Developer Portal and connect the channel to a Chat or Agent after saving it. The bot must join the target server and have permissions to read and send messages. If `MessageContentIntent` is not enabled, the bot may appear online but fail to read the body text of user messages.
 
 Connection verification:
 
@@ -56,7 +56,7 @@ Configuration parameters:
 
 Usage:
 
-When adding a DingTalk channel in RAGFlow, fill in the `ClientID` and `ClientSecret` from the DingTalk Open Platform and connect the channel to a Chat after saving it. DingTalk replies depend on the conversation `Webhook` returned in message events. Therefore, the user must first send a message to the bot in DingTalk before RAGFlow can return a reply in the corresponding conversation.
+When adding a DingTalk channel in RAGFlow, fill in the `ClientID` and `ClientSecret` from the DingTalk Open Platform and connect the channel to a Chat or Agent after saving it. DingTalk replies depend on the conversation `Webhook` returned in message events. Therefore, the user must first send a message to the bot in DingTalk before RAGFlow can return a reply in the corresponding conversation.
 
 Connection verification:
 
@@ -83,7 +83,7 @@ Configuration parameters:
 
 Usage:
 
-When adding a Feishu / Lark channel in RAGFlow, fill in the `AppID` and `AppSecret` from the open platform and select the `Domain` based on the platform where the application is located. After saving the configuration, connect the channel to a Chat and add the bot to the Feishu / Lark conversation where it will be used.
+When adding a Feishu / Lark channel in RAGFlow, fill in the `AppID` and `AppSecret` from the open platform and select the `Domain` based on the platform where the application is located. After saving the configuration, connect the channel to a Chat or Agent and add the bot to the Feishu / Lark conversation where it will be used.
 
 Connection verification:
 
@@ -110,7 +110,7 @@ Configuration parameters:
 
 Usage:
 
-When adding a QQ Bot channel in RAGFlow, fill in the `AppID` and `ClientSecret` obtained from the QQ platform and connect the channel to a Chat after saving it. In ordinary public network environments, keep `BaseURL` empty and use the system default address. Fill in this parameter only when the platform requires another API domain name, a proxy gateway, or a private forwarding address.
+When adding a QQ Bot channel in RAGFlow, fill in the `AppID` and `ClientSecret` obtained from the QQ platform and connect the channel to a Chat or Agent after saving it. In ordinary public network environments, keep `BaseURL` empty and use the system default address. Fill in this parameter only when the platform requires another API domain name, a proxy gateway, or a private forwarding address.
 
 Connection verification:
 
@@ -177,28 +177,7 @@ Usage:
 
 The credentials for `Webhook` and `WebSocket` cannot be mixed. When selecting `WebSocket`, first create a smart bot in WeCom, then fill the obtained `BotID` and `Secret` into RAGFlow. When selecting `Webhook`, fill in `CorpID`, `AgentID`, `Secret`, `Token`, and `AESKey` according to the WeCom application callback configuration.
 
-After saving the channel, connect the WeCom channel to a Chat, or bind it to a custom Agent (see below). After the connection succeeds, users can send messages to the bot in WeCom, and the bot calls the bound Chat or Agent to return replies.
-
-### Binding a custom Agent
-
-Besides a Chat, a WeCom channel can be bound to a custom Flow Agent, so inbound messages are answered by the workflow you designed on the **Agent** canvas instead of a regular Chat.
-
-Prerequisites:
-
-- Design a Flow Agent in RAGFlow (**Agent > Flow agents**) and make sure the models used by its components are configured for the tenant (for example, the LLM node must point to a valid model of the tenant that owns the channel).
-- The agent must be owned by, or shared (permission `team`) with, the tenant that owns the WeCom channel.
-- Complete the WeCom channel connection first (`Webhook` or `WebSocket`), as described above.
-
-Configuration parameters:
-
-- **Target**: The connect dialog shows a single dropdown whose entries are prefixed with their type. Entries labeled `[Chat assistant]` are the Chats of the current tenant; entries labeled `[Agent]` are the Flow Agents (canvas category `agent_canvas`) accessible to the current tenant. The stored value is the selected Chat id or Agent id, which is filled in automatically when you pick an entry, so no external credential is required. If you need the Agent id explicitly, open the Agent in **Agent > Flow agents** and copy the id from the browser URL. A channel can be bound to exactly one target at a time: picking another target replaces the previous binding, and clearing the selection disconnects the channel. If the selected agent has components without a configured model, the runtime replies with an error message.
-
-Usage:
-
-1. Open **User settings > Chat channels**, find the WeCom channel, and click the link icon to open the connect dialog.
-2. In the connect dialog, pick the `[Agent]` entry of the Flow Agent (or a `[Chat assistant]` entry to bind a Chat) from the **Select an assistant or Agent** dropdown.
-3. Click confirm; reopening the dialog shows the currently bound target.
-4. Send a test message to the bot in WeCom and verify the reply.
+After saving the channel, [connect it to a Chat or Agent](./connect_chat.md). Users can then send messages to the bot in WeCom and receive replies.
 
 Connection verification:
 
@@ -231,7 +210,7 @@ WhatsApp depends on the `WhatsAppGateway` in the RAGFlow backend. By default, RA
 
 Connection verification:
 
-After completing QR scanning and connecting the channel to a Chat, use another WhatsApp account to send a test message to this account and verify whether replies are received normally.
+After completing QR scanning and connecting the channel to a Chat or Agent, use another WhatsApp account to send a test message to this account and verify whether replies are received normally.
 
 :::caution NOTE
 

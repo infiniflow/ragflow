@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package parser
 
 import (
@@ -150,40 +166,5 @@ func TestBuildDOCXJSONSections_TableCaption_Empty(t *testing.T) {
 	sections := buildDOCXJSONSections(`{"sections":[]}`, nil)
 	if len(sections) != 0 {
 		t.Errorf("empty IR should yield no sections, got %d", len(sections))
-	}
-}
-
-// TEMPORARY Caption-style detection (docx_caption_scan.go): an explicit
-// caption supplied for the table overrides the synthesized heading-location
-// caption.
-func TestBuildDOCXJSONSections_TableCaption_ExplicitPreferredOverLocation(t *testing.T) {
-	ir := docxCaptionTableIR(
-		`{"type":"heading","level":1,"content":[{"type":"text","text":"设备台账"}]}`,
-		docxCaptionTableBody,
-	)
-	sections := buildDOCXJSONSectionsWithCaptions(ir, nil, []string{"设备流转明细"})
-	if got := docxCaptionFindTableCaption(t, sections); got != "设备流转明细" {
-		t.Errorf("explicit caption = %q, want %q", got, "设备流转明细")
-	}
-}
-
-// An explicit caption is attached even when the table sits under no heading.
-func TestBuildDOCXJSONSections_TableCaption_ExplicitWithNoHeading(t *testing.T) {
-	ir := docxCaptionTableIR(docxCaptionTableBody)
-	sections := buildDOCXJSONSectionsWithCaptions(ir, nil, []string{"设备流转明细"})
-	if got := docxCaptionFindTableCaption(t, sections); got != "设备流转明细" {
-		t.Errorf("explicit caption = %q, want %q", got, "设备流转明细")
-	}
-}
-
-// A blank entry never overrides a valid heading-location caption.
-func TestBuildDOCXJSONSections_TableCaption_BlankDoesNotOverrideLocation(t *testing.T) {
-	ir := docxCaptionTableIR(
-		`{"type":"heading","level":1,"content":[{"type":"text","text":"设备台账"}]}`,
-		docxCaptionTableBody,
-	)
-	sections := buildDOCXJSONSectionsWithCaptions(ir, nil, []string{""})
-	if got := docxCaptionFindTableCaption(t, sections); got != "Table Location: 设备台账" {
-		t.Errorf("caption = %q, want %q", got, "Table Location: 设备台账")
 	}
 }

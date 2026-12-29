@@ -18,13 +18,39 @@ package dao
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
+
+const tenantModelMaxTokensPreviousSharedVersion = "v1.0.0-rc1"
+
+// legacyTenantLLMSchema is the minimal historical schema needed by the
+// guarded tenant_llm backfill; the entity was removed with the legacy table.
+type legacyTenantLLMSchema struct {
+	ID         int64   `gorm:"column:id;primaryKey;autoIncrement"`
+	TenantID   string  `gorm:"column:tenant_id"`
+	LLMFactory string  `gorm:"column:llm_factory"`
+	ModelType  *string `gorm:"column:model_type"`
+	LLMName    *string `gorm:"column:llm_name"`
+	APIKey     *string `gorm:"column:api_key"`
+	APIBase    *string `gorm:"column:api_base"`
+	MaxTokens  int64   `gorm:"column:max_tokens"`
+	Status     string  `gorm:"column:status"`
+}
+
+func (legacyTenantLLMSchema) TableName() string { return "tenant_llm" }
+
+func TestTenantModelMaxTokensMigrationVersionFollowsParserConfig(t *testing.T) {
+	if compareMigrationVersion(ingestionParserConfigTargetVersion, tenantModelMaxTokensTargetVersion) >= 0 {
+		t.Fatalf("parser-config migration version %q must precede max_tokens version %q", ingestionParserConfigTargetVersion, tenantModelMaxTokensTargetVersion)
+	}
+}
 
 func migrationTestMaxTokens(extra string) int64 {
 	var value struct {
@@ -38,13 +64,13 @@ func migrationTestMaxTokens(extra string) int64 {
 
 func setupTenantModelMaxTokensMigrationDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
 	if err := db.AutoMigrate(
 		&entity.SystemSettings{},
-		&entity.TenantLLM{},
+		&legacyTenantLLMSchema{},
 		&entity.TenantModelProvider{},
 		&entity.TenantModelInstance{},
 		&entity.TenantModel{},
@@ -75,7 +101,7 @@ func seedLegacyTenantModelMaxTokens(t *testing.T, db *gorm.DB, maxTokens int64) 
 	}).Error; err != nil {
 		t.Fatalf("failed to seed model instance: %v", err)
 	}
-	if err := db.Create(&entity.TenantLLM{
+	if err := db.Create(&legacyTenantLLMSchema{
 		TenantID:   "tenant-1",
 		LLMFactory: "Ollama",
 		LLMName:    &modelName,
@@ -85,6 +111,32 @@ func seedLegacyTenantModelMaxTokens(t *testing.T, db *gorm.DB, maxTokens int64) 
 		Status:     "1",
 	}).Error; err != nil {
 		t.Fatalf("failed to seed legacy tenant_llm row: %v", err)
+	}
+}
+
+func TestBackfillTenantModelMaxTokensReadsLegacyJoinOnce(t *testing.T) {
+	db := setupTenantModelMaxTokensMigrationDB(t)
+	seedLegacyTenantModelMaxTokens(t, db, 65536)
+	rows := make([]legacyTenantLLMSchema, 300)
+	for i := range rows {
+		rows[i] = legacyTenantLLMSchema{TenantID: "tenant-1", LLMFactory: "Ollama"}
+	}
+	if err := db.CreateInBatches(rows, 50).Error; err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	if err := db.Callback().Row().After("gorm:row").Register("test:count_legacy_model_limit_reads", func(tx *gorm.DB) {
+		if strings.Contains(tx.Statement.SQL.String(), "FROM tenant_llm tl") {
+			reads++
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := backfillTenantModelMaxTokens(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	if reads != 1 {
+		t.Fatalf("legacy model limit join ran %d times, want 1", reads)
 	}
 }
 
@@ -101,7 +153,7 @@ func TestMigrateTenantModelMaxTokensBackfillsOnlyMissingValues(t *testing.T) {
 	} {
 		modelType := "chat"
 		apiKey := `{"api_key":"secret","is_tools":true}`
-		if err := db.Create(&entity.TenantLLM{
+		if err := db.Create(&legacyTenantLLMSchema{
 			TenantID:   "tenant-1",
 			LLMFactory: "Ollama",
 			LLMName:    &legacy.name,
@@ -143,8 +195,11 @@ func TestMigrateTenantModelMaxTokensBackfillsOnlyMissingValues(t *testing.T) {
 	if err := db.Create(&models).Error; err != nil {
 		t.Fatalf("failed to seed tenant models: %v", err)
 	}
-	if err := setDatabaseMigrationVersion(t.Context(), db, conversationHistoryTargetVersion); err != nil {
-		t.Fatalf("failed to set rc1 migration version: %v", err)
+	if err := setDatabaseMigrationVersion(t.Context(), db, tenantModelMaxTokensPreviousSharedVersion); err != nil {
+		t.Fatalf("failed to set prior shared migration version: %v", err)
+	}
+	if err := setDatabaseMigrationVersion(t.Context(), db, ingestionParserConfigTargetVersion); err != nil {
+		t.Fatalf("failed to set parser-config migration version: %v", err)
 	}
 
 	if err := migrateTenantModelMaxTokens(t.Context(), db); err != nil {
@@ -227,7 +282,7 @@ func TestBackfillTenantModelMaxTokensSkipsCatalogDefaults(t *testing.T) {
 			if err := db.Model(&entity.TenantModelProvider{}).Where("id = ?", "provider-1").Update("provider_name", providerName).Error; err != nil {
 				t.Fatal(err)
 			}
-			if err := db.Model(&entity.TenantLLM{}).Where("tenant_id = ?", "tenant-1").Updates(map[string]any{
+			if err := db.Model(&legacyTenantLLMSchema{}).Where("tenant_id = ?", "tenant-1").Updates(map[string]any{
 				"llm_factory": providerName, "llm_name": modelName, "model_type": modelType,
 			}).Error; err != nil {
 				t.Fatal(err)

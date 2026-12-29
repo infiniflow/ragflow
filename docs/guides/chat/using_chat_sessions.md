@@ -1,21 +1,21 @@
 ---
 sidebar_position: 2
-title: Using Chat conversations
-sidebar_label: Using Chat conversations
+title: Using Chat Conversations
+sidebar_label: Using Chat Conversations
 slug: /using_chat_conversations
 sidebar_custom_props:
   categoryIcon: LucideMessagesSquare
 ---
 
-# Using Chat conversations
+# Using Chat Conversations
 
 After entering a Chat, users can ask questions in different conversations. The conversation list appears on the left, the current conversation appears in the center, and the message input box appears at the bottom.
 
-A Chat can contain multiple conversations. Each conversation maintains its own context, while all conversations share the knowledge bases, model, system prompt, and retrieval parameters configured for the Chat.
+A Chat can contain multiple conversations. Each conversation maintains its own context, while all conversations share the Datasets, model, system prompt, and retrieval parameters configured for the Chat.
 
 ## Create and Manage conversations
 
-Click **+** in the conversation list to create a conversation. After you send the first message, the system generates a conversation name from the conversation.
+Click **New conversation** in the left sidebar to start a conversation. After you send the first message, the system generates a conversation name from the conversation.
 
 You can perform the following conversation operations:
 
@@ -33,19 +33,19 @@ Enter a question in the message box and press **Enter**, or click **Send**. Pres
 
 While an answer is being generated, click **Stop** to interrupt it. Before sending a question, select a Thinking mode, enable web search when available, or add attachments.
 
-Chat generates an answer using the current conversation history together with the Chat's configured knowledge bases, model, and system prompt.
+Chat generates an answer using the current conversation history together with the Chat's configured Datasets, model, and system prompt.
 
 ## Choose a Thinking Mode
 
 Open the mode selector beside the message box and choose **Naive** or **Agentic** before sending a question. Use Naive for straightforward retrieval questions and Agentic for investigations or comparisons across documents.
 
-The corresponding settings are under **Chat setting > Advanced settings > Naive** and **Agentic**. Expanding one of those settings groups does not select the mode for your question. See [Chat Configuration](./chat_configuration.md) to configure each flow.
+The corresponding settings are under **Configuration > Advanced settings > Naive** and **Agentic**. Expanding one of those settings groups does not select the mode for your question. See [Chat Configuration](./chat_configuration.md) to configure each flow.
 
 ## Use Web Search
 
 When a web search provider is configured, the message box shows a globe-shaped web search control. Enable it before sending a question that needs public web information; turn it off when web search is not needed.
 
-If the control is missing, open **Chat setting > Advanced settings > Web search provider**, select a provider, complete its required API key field, and click **Save**. Providers that require no key only need to be selected and saved. See [Configure Web Search](./chat_configuration.md#configure-web-search).
+If the control is missing, open **Configuration > Advanced settings > Web search provider**, select a provider, complete its required API key field, and click **Save**. Providers that require no key only need to be selected and saved. See [Configure Web Search](./chat_configuration.md#configure-web-search).
 
 ## Upload Files
 
@@ -55,7 +55,7 @@ Text files can be parsed into text for the model to reference. Processing images
 
 ![Upload files in a conversation](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/upload_files_chat.jpg)
 
-Files uploaded in a conversation provide supplemental context only and are not automatically added to a knowledge base. To make a file permanently available for knowledge base retrieval, add it to a knowledge base and complete parsing.
+Files uploaded in a conversation provide supplemental context only and are not automatically added to a Dataset. To make a file permanently available for Dataset retrieval, add it to a Dataset and complete parsing.
 
 The supported number, size, and types of files depend on the deployment and answer configuration. Follow the instructions displayed in the interface.
 

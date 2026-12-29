@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 package handler
 
 import (
@@ -21,19 +23,26 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	gcs "cloud.google.com/go/storage"
+	"github.com/aws/smithy-go"
 	"github.com/gin-gonic/gin"
+	"github.com/minio/minio-go/v7"
 
 	"ragflow/internal/agent/canvas"
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
+	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/service"
+	"ragflow/internal/storage"
 )
 
 // stubBotService is the stub for the botService interface used by
@@ -73,6 +82,10 @@ func (s *stubBotService) AgentbotLogs(ctx context.Context, agentID, messageID st
 		return s.agentbotLogsFn(ctx, agentID, messageID)
 	}
 	return nil, common.CodeDataError, errors.New("not stubbed")
+}
+
+func (s *stubBotService) ChatbotPrediction(context.Context, string, string, string) (string, error) {
+	return "", errors.New("not stubbed")
 }
 
 func (s *stubBotService) ChatbotCompletion(ctx context.Context, dialogID string, req service.ChatbotCompletionRequest) (<-chan service.ChatbotSSEFrame, common.ErrorCode, error) {
@@ -654,6 +667,22 @@ func TestAgentbotInputs_NotFound(t *testing.T) {
 
 // ----- DownloadAttachment tests (criteria 1-5, 28) -----
 
+func useAuthenticatedAgentReadContext(t *testing.T, r *gin.Engine) {
+	t.Helper()
+	db := setupHandlerAgentsTestDB(t)
+	previousDB := dao.DB
+	dao.DB = db
+	t.Cleanup(func() { dao.DB = previousDB })
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, "tenant-x", "tenant-x"); err != nil {
+		t.Fatalf("prepare agent attachment permission fixture: %v", err)
+	}
+	r.Use(func(c *gin.Context) {
+		c.Set("user", &entity.User{ID: "tenant-x"})
+		c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), "tenant-x", "tenant-x"))
+		c.Next()
+	})
+}
+
 // TestDownloadAttachment_OK covers criterion 1.
 func TestDownloadAttachment_OK(t *testing.T) {
 	// Build a custom engine: BotHandler routes don't matter here, we
@@ -661,10 +690,7 @@ func TestDownloadAttachment_OK(t *testing.T) {
 	// the existing /agents group.
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.Use(func(c *gin.Context) {
-		c.Set("user", &entity.User{ID: "tenant-x"})
-		c.Next()
-	})
+	useAuthenticatedAgentReadContext(t, r)
 	// We can't pass nil fileService because the handler will deref
 	// it. Use a tiny fake.
 	h := &AgentHandler{fileService: &fakeFileService{blob: []byte("PDF-DATA")}}
@@ -692,10 +718,7 @@ func TestDownloadAttachment_OK(t *testing.T) {
 func TestDownloadAttachment_DefaultExt(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.Use(func(c *gin.Context) {
-		c.Set("user", &entity.User{ID: "tenant-x"})
-		c.Next()
-	})
+	useAuthenticatedAgentReadContext(t, r)
 	h := &AgentHandler{fileService: &fakeFileService{blob: []byte("MD")}}
 	g := r.Group("/api/v1/agents")
 	inlineRegisterAgentRoutes(g, h)
@@ -715,25 +738,36 @@ func TestDownloadAttachment_DefaultExt(t *testing.T) {
 // TestDownloadAttachment_NotFound covers criterion 3.
 func TestDownloadAttachment_NotFound(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	r := gin.New()
-	r.Use(func(c *gin.Context) {
-		c.Set("user", &entity.User{ID: "tenant-x"})
-		c.Next()
-	})
-	h := &AgentHandler{fileService: &fakeFileService{err: errors.New("not found")}}
-	g := r.Group("/api/v1/agents")
-	inlineRegisterAgentRoutes(g, h)
-	w := doJSON(r, http.MethodGet, "/api/v1/agents/attachments/00000000-0000-0000-0000-000000000099/download", "")
-	var resp struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
-	}
-	_ = json.Unmarshal(w.Body.Bytes(), &resp)
-	if resp.Code != 102 {
-		t.Errorf("code = %d, want 102", resp.Code)
-	}
-	if !strings.Contains(resp.Message, "not found") {
-		t.Errorf("message = %q, want contains 'not found'", resp.Message)
+	for _, tt := range []struct {
+		name    string
+		err     error
+		code    common.ErrorCode
+		message string
+	}{
+		{"memory", storage.ErrMemoryNotFound, common.CodeDataError, "Attachment not found!"},
+		{"minio", minio.ErrorResponse{Code: "NoSuchKey"}, common.CodeDataError, "Attachment not found!"},
+		{"s3", &smithy.GenericAPIError{Code: "NoSuchKey"}, common.CodeDataError, "Attachment not found!"},
+		{"gcs", gcs.ErrObjectNotExist, common.CodeDataError, "Attachment not found!"},
+		{"unauthenticated", permission.ErrUnauthenticated, common.CodeUnauthorized, permission.ErrUnauthenticated.Error()},
+		{"backend failure", errors.New("storage.internal: timeout"), common.CodeServerError, "Failed to download attachment"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := gin.New()
+			useAuthenticatedAgentReadContext(t, r)
+			h := &AgentHandler{fileService: &fakeFileService{err: fmt.Errorf("download: %w", tt.err)}}
+			r.GET("/api/v1/agents/attachments/:attachment_id/download", h.DownloadAttachment)
+			w := doJSON(r, http.MethodGet, "/api/v1/agents/attachments/00000000-0000-0000-0000-000000000099/download", "")
+			var resp struct {
+				Code    common.ErrorCode `json:"code"`
+				Message string           `json:"message"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+				t.Fatal(err)
+			}
+			if resp.Code != tt.code || !strings.HasSuffix(resp.Message, tt.message) {
+				t.Fatalf("response = %+v, want code %d and message %q", resp, tt.code, tt.message)
+			}
+		})
 	}
 }
 
@@ -769,7 +803,7 @@ type fakeFileService struct {
 	err  error
 }
 
-func (f *fakeFileService) DownloadAgentFile(ctx context.Context, tenantID, location string) ([]byte, error) {
+func (f *fakeFileService) DownloadAgentFile(ctx context.Context, location string) ([]byte, error) {
 	return f.blob, f.err
 }
 
@@ -914,37 +948,6 @@ func TestBotMiddleware_BetaTokenBindsAgentID(t *testing.T) {
 	if seenTenantID != "tenant-1" {
 		t.Fatalf("tenant_id = %q, want tenant-1", seenTenantID)
 	}
-}
-
-// stubUserTokenResolver implements userTokenResolver for tests.
-// Each call site sets only the methods it needs; unset methods
-// return safe defaults (CodeUnauthorized so the middleware
-// short-circuits to 401).
-type stubUserTokenResolver struct {
-	resolveAccessTokenFn  func(ctx context.Context, authorization string) (*service.AuthIdentity, common.ErrorCode, error)
-	resolveAPITokenFn     func(ctx context.Context, token string) (*service.AuthIdentity, common.ErrorCode, error)
-	resolveBetaAPITokenFn func(ctx context.Context, token string) (*service.AuthIdentity, common.ErrorCode, error)
-}
-
-func (s *stubUserTokenResolver) ResolveAccessToken(ctx context.Context, authorization string) (*service.AuthIdentity, common.ErrorCode, error) {
-	if s.resolveAccessTokenFn != nil {
-		return s.resolveAccessTokenFn(ctx, authorization)
-	}
-	return nil, common.CodeUnauthorized, errors.New("not stubbed")
-}
-
-func (s *stubUserTokenResolver) ResolveAPIToken(ctx context.Context, token string) (*service.AuthIdentity, common.ErrorCode, error) {
-	if s.resolveAPITokenFn != nil {
-		return s.resolveAPITokenFn(ctx, token)
-	}
-	return nil, common.CodeUnauthorized, errors.New("not stubbed")
-}
-
-func (s *stubUserTokenResolver) ResolveBetaAPIToken(ctx context.Context, token string) (*service.AuthIdentity, common.ErrorCode, error) {
-	if s.resolveBetaAPITokenFn != nil {
-		return s.resolveBetaAPITokenFn(ctx, token)
-	}
-	return nil, common.CodeUnauthorized, errors.New("not stubbed")
 }
 
 // TestBotRoutes_NoRegularAuthRequired covers criterion 25. The

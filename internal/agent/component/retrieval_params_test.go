@@ -41,6 +41,7 @@ func TestRetrievalComponentAppliesAdvancedNodeParams(t *testing.T) {
 		"memory_ids":       []any{"memory-1", "memory-2"},
 		"cross_languages":  []any{"English", "Chinese", "Spanish"},
 		"use_kg":           true,
+		"toc_enhance":      true,
 		"meta_data_filter": map[string]any{"method": "manual"},
 		"retrieval_from":   "memory",
 	})
@@ -55,8 +56,11 @@ func TestRetrievalComponentAppliesAdvancedNodeParams(t *testing.T) {
 	if got := merged["cross_languages"]; !reflect.DeepEqual(got, []string{"English", "Chinese", "Spanish"}) {
 		t.Errorf("cross_languages = %#v", got)
 	}
-	if got := merged["use_kg"]; got != true {
-		t.Errorf("use_kg = %#v", got)
+	if _, ok := merged["use_kg"]; ok {
+		t.Error("use_kg survived node defaults")
+	}
+	if _, ok := merged["toc_enhance"]; ok {
+		t.Error("toc_enhance survived node defaults")
 	}
 	if got := merged["meta_data_filter"]; !reflect.DeepEqual(got, map[string]any{"method": "manual"}) {
 		t.Errorf("meta_data_filter = %#v", got)
@@ -76,7 +80,9 @@ func TestRetrievalComponentForwardsAdvancedNodeParams(t *testing.T) {
 		"dataset_ids":      []any{"dataset-1"},
 		"memory_ids":       []any{"memory-1"},
 		"cross_languages":  []any{"English", "Chinese", "Spanish"},
-		"use_kg":           false,
+		"highlight":        true,
+		"use_kg":           true,
+		"toc_enhance":      true,
 		"meta_data_filter": map[string]any{"method": "manual"},
 		"retrieval_from":   "dataset",
 	})
@@ -95,8 +101,8 @@ func TestRetrievalComponentForwardsAdvancedNodeParams(t *testing.T) {
 	if !reflect.DeepEqual(request.CrossLanguages, []string{"English", "Chinese", "Spanish"}) {
 		t.Errorf("CrossLanguages = %#v", request.CrossLanguages)
 	}
-	if request.UseKG {
-		t.Error("UseKG = true")
+	if !request.Highlight {
+		t.Error("Highlight = false")
 	}
 	if !reflect.DeepEqual(request.MetaDataFilter, map[string]any{"method": "manual"}) {
 		t.Errorf("MetaDataFilter = %#v", request.MetaDataFilter)

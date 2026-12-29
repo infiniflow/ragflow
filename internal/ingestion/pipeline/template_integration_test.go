@@ -1,16 +1,18 @@
-//	Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//	Licensed under the Apache License, Version 2.0 (the "License");
-//	you may not use this file except in compliance with the License.
-//	You may obtain a copy of the License at
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//	    http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//	Unless required by applicable law or agreed to in writing, software
-//	distributed under the License is distributed on an "AS IS" BASIS,
-//	WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-//	See the License for the specific language governing permissions and
-//	limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 // These tests exercise the real File -> Parser -> Chunker -> Tokenizer chain
 // end-to-end. They double as the regression test for run-level `name`
@@ -24,12 +26,10 @@
 package pipeline
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -44,8 +44,6 @@ import (
 	"ragflow/internal/ingestion/testutil"
 	"ragflow/internal/parser/parser"
 	"ragflow/internal/storage"
-
-	"github.com/signintech/gopdf"
 )
 
 type fixedEmbedder struct{}
@@ -101,9 +99,6 @@ func TestPipelineRun_TemplateGeneral_RealComponents(t *testing.T) {
 	}
 	payload := terminalPayloadFromRunOutput(t, out, terminalIDs[0])
 
-	if got := payload["output_format"]; got != "chunks" {
-		t.Fatalf("output_format = %v, want chunks", got)
-	}
 	chunks, ok := schema.ChunkCarrierToMaps(payload["chunks"])
 	if !ok {
 		t.Fatalf("chunks = %T, want []map[string]any", payload["chunks"])
@@ -138,9 +133,6 @@ func TestPipelineRun_TemplateGeneral_RealComponents(t *testing.T) {
 	chunkerState, ok := state["GeneralChunker:SixApplesFall"]
 	if !ok {
 		t.Fatal("missing GeneralChunker:SixApplesFall state")
-	}
-	if got := chunkerState["output_format"]; got != "chunks" {
-		t.Fatalf("chunker output_format = %v, want chunks", got)
 	}
 	chunkerChunks, ok := schema.ChunkCarrierToMaps(chunkerState["chunks"])
 	if !ok || len(chunkerChunks) != len(wantChunkTexts) {
@@ -214,9 +206,6 @@ func TestPipelineRun_TemplateOne_RealComponents(t *testing.T) {
 	if !ok {
 		t.Fatal("missing Parser:HipSignsRhyme state")
 	}
-	if got := parserState["output_format"]; got != "json" {
-		t.Fatalf("parser output_format = %v, want json", got)
-	}
 	jsonItems, ok := parserState["json"].([]parser.DocItem)
 	if !ok || len(jsonItems) != 1 {
 		t.Fatalf("parser json = %T/%v, want 1 item", parserState["json"], parserState["json"])
@@ -227,9 +216,6 @@ func TestPipelineRun_TemplateOne_RealComponents(t *testing.T) {
 	chunkerState, ok := state["OneChunker:DryDrinksVisit"]
 	if !ok {
 		t.Fatal("missing OneChunker:DryDrinksVisit state")
-	}
-	if got := chunkerState["output_format"]; got != "chunks" {
-		t.Fatalf("chunker output_format = %v, want chunks", got)
 	}
 	chunkerChunks, ok := schema.ChunkCarrierToMaps(chunkerState["chunks"])
 	if !ok || len(chunkerChunks) != 1 {
@@ -275,9 +261,6 @@ func TestPipelineRun_TemplateOne_RealComponents_PDFDeepdocChunking(t *testing.T)
 		t.Fatalf("Run: %v", err)
 	}
 	payload := terminalPayloadFromRunOutput(t, out, terminalIDs[0])
-	if got := payload["output_format"]; got != "chunks" {
-		t.Fatalf("output_format = %v, want chunks", got)
-	}
 	chunks, ok := schema.ChunkCarrierToMaps(payload["chunks"])
 	if !ok || len(chunks) != 1 {
 		t.Fatalf("chunks = %T/%v, want 1 merged chunk", payload["chunks"], payload["chunks"])
@@ -305,9 +288,6 @@ func TestPipelineRun_TemplateOne_RealComponents_PDFDeepdocChunking(t *testing.T)
 	parserState, ok := state["Parser:HipSignsRhyme"]
 	if !ok {
 		t.Fatal("missing Parser:HipSignsRhyme state")
-	}
-	if got := parserState["output_format"]; got != "json" {
-		t.Fatalf("parser output_format = %v, want json", got)
 	}
 	fileState, ok := parserState["file"].(map[string]any)
 	if !ok {
@@ -374,9 +354,6 @@ func TestPipelineRun_TemplateManual_RealComponents(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	payload := terminalPayloadFromRunOutput(t, out, terminalIDs[0])
-	if got := payload["output_format"]; got != "chunks" {
-		t.Fatalf("output_format = %v, want chunks", got)
-	}
 	chunks, ok := schema.ChunkCarrierToMaps(payload["chunks"])
 	if !ok {
 		t.Fatalf("chunks = %T, want []map[string]any", payload["chunks"])
@@ -472,9 +449,6 @@ func TestPipelineRun_TemplateLaws_RealComponents(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	payload := terminalPayloadFromRunOutput(t, out, terminalIDs[0])
-	if got := payload["output_format"]; got != "chunks" {
-		t.Fatalf("output_format = %v, want chunks", got)
-	}
 	chunks, ok := schema.ChunkCarrierToMaps(payload["chunks"])
 	if !ok {
 		t.Fatalf("chunks = %T, want []map[string]any", payload["chunks"])
@@ -555,9 +529,6 @@ func TestPipelineRun_TemplatePaper_RealComponents(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	payload := terminalPayloadFromRunOutput(t, out, terminalIDs[0])
-	if got := payload["output_format"]; got != "chunks" {
-		t.Fatalf("output_format = %v, want chunks", got)
-	}
 	chunks, ok := schema.ChunkCarrierToMaps(payload["chunks"])
 	if !ok {
 		t.Fatalf("chunks = %T, want []map[string]any", payload["chunks"])
@@ -636,9 +607,6 @@ func TestPipelineRun_TemplateBook_RealComponents(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	payload := terminalPayloadFromRunOutput(t, out, terminalIDs[0])
-	if got := payload["output_format"]; got != "chunks" {
-		t.Fatalf("output_format = %v, want chunks", got)
-	}
 	chunks, ok := schema.ChunkCarrierToMaps(payload["chunks"])
 	if !ok {
 		t.Fatalf("chunks = %T, want []map[string]any", payload["chunks"])
@@ -739,9 +707,6 @@ func TestPipelineRun_AllIngestionTemplates_RealComponentsSmoke(t *testing.T) {
 				t.Fatalf("Run: %v", err)
 			}
 			payload := terminalPayloadFromRunOutput(t, out, terminalIDs[0])
-			if got := payload["output_format"]; got != "chunks" {
-				t.Fatalf("output_format = %v, want chunks", got)
-			}
 			chunks, ok := schema.ChunkCarrierToMaps(payload["chunks"])
 			if !ok || len(chunks) == 0 {
 				t.Fatalf("chunks = %T/%v, want non-empty []map[string]any", payload["chunks"], payload["chunks"])
@@ -846,14 +811,18 @@ type templatePDFFixture struct {
 
 func loadTemplatePipelinePDFFixture(t *testing.T) templatePDFFixture {
 	t.Helper()
-	data, err := generateTemplatePipelinePDF()
-	if err != nil {
-		t.Fatalf("generate pdf fixture: %v", err)
+	pages := []string{
+		"Page 1 explains why deepdoc parsing matters for chunking.",
+		"Page 2 keeps a second page in the document for integration coverage.",
+		"Page 3 ensures the parser crosses page boundaries correctly.",
+		"Page 4 adds enough content to resemble a real multi-page document.",
+		"Page 5 verifies the chunker does not drop later pages.",
+		"Page 6 confirms the tokenizer sees one merged chunk at the end.",
 	}
 	return templatePDFFixture{
 		Name:      "generated-6pages.pdf",
-		Bytes:     data,
-		PageCount: 6,
+		Bytes:     testutil.NewTextPDF(t, "Pipeline PDF Fixture", pages...),
+		PageCount: len(pages),
 		ExpectContains: []string{
 			"Pipeline PDF Fixture",
 			"Page 1 explains why deepdoc parsing matters for chunking.",
@@ -861,111 +830,6 @@ func loadTemplatePipelinePDFFixture(t *testing.T) templatePDFFixture {
 			"Page 6 confirms the tokenizer sees one merged chunk at the end.",
 		},
 	}
-}
-
-func generateTemplatePipelinePDF() ([]byte, error) {
-	fontPath, err := findTemplatePDFFont()
-	if err != nil {
-		return nil, err
-	}
-	pages := []string{
-		"Pipeline PDF Fixture\nPage 1 explains why deepdoc parsing matters for chunking.",
-		"Pipeline PDF Fixture\nPage 2 keeps a second page in the document for integration coverage.",
-		"Pipeline PDF Fixture\nPage 3 ensures the parser crosses page boundaries correctly.",
-		"Pipeline PDF Fixture\nPage 4 adds enough content to resemble a real multi-page document.",
-		"Pipeline PDF Fixture\nPage 5 verifies the chunker does not drop later pages.",
-		"Pipeline PDF Fixture\nPage 6 confirms the tokenizer sees one merged chunk at the end.",
-	}
-
-	pdf := &gopdf.GoPdf{}
-	pdf.Start(gopdf.Config{PageSize: *gopdf.PageSizeA4})
-	if err := pdf.AddTTFFont("fixture", fontPath); err != nil {
-		return nil, fmt.Errorf("AddTTFFont: %w", err)
-	}
-	for _, pageText := range pages {
-		pdf.AddPage()
-		if err := pdf.SetFont("fixture", "", 16); err != nil {
-			return nil, fmt.Errorf("SetFont title: %w", err)
-		}
-		pdf.SetXY(56, 72)
-		parts := strings.Split(pageText, "\n")
-		for idx, line := range parts {
-			if idx == 1 {
-				if err := pdf.SetFont("fixture", "", 12); err != nil {
-					return nil, fmt.Errorf("SetFont body: %w", err)
-				}
-				pdf.SetXY(56, 104)
-			}
-			if err := pdf.Text(line); err != nil {
-				return nil, fmt.Errorf("Text(%q): %w", line, err)
-			}
-			pdf.Br(20)
-		}
-	}
-	return bytes.Clone(pdf.GetBytesPdf()), nil
-}
-
-func findTemplatePDFFont() (string, error) {
-	// Option 1: Prefer fc-list (fontconfig) - most elegant approach
-	if fontPath, err := findFontViaFontconfig(); err == nil {
-		return fontPath, nil
-	}
-
-	// Option 2: Fallback - search common directories (for systems without fontconfig)
-	candidates := []string{
-		"LiberationSerif-Regular.ttf",
-		"DejaVuSerif.ttf",
-		"DejaVuSans.ttf",
-	}
-	searchDirs := []string{
-		"/usr/share/fonts/truetype",
-		"/usr/share/fonts/truetype/dejavu",
-		"/usr/share/fonts/truetype/liberation",
-		"/usr/share/fonts",
-		"/usr/local/share/fonts",
-	}
-
-	for _, dir := range searchDirs {
-		for _, font := range candidates {
-			candidate := filepath.Join(dir, font)
-			if _, err := os.Stat(candidate); err == nil {
-				return candidate, nil
-			}
-		}
-	}
-
-	return "", fmt.Errorf("no usable TTF font found for generated PDF fixture")
-}
-
-// findFontViaFontconfig uses fc-list command to find a suitable TTF font
-func findFontViaFontconfig() (string, error) {
-	// Search priority: DejaVu Serif > Liberation Serif > DejaVu Sans
-	fontPatterns := []string{
-		"DejaVu Serif:style=Regular",
-		"Liberation Serif:style=Regular",
-		"DejaVu Sans:style=Regular",
-	}
-
-	for _, pattern := range fontPatterns {
-		cmd := exec.Command("fc-list", "--format=%{file}\n", pattern)
-		output, err := cmd.Output()
-		if err != nil {
-			continue
-		}
-		lines := strings.Split(string(output), "\n")
-		for _, line := range lines {
-			line = strings.TrimSpace(line)
-			if line == "" {
-				continue
-			}
-			// Verify file exists and is in TTF format
-			if _, err := os.Stat(line); err == nil && strings.HasSuffix(strings.ToLower(line), ".ttf") {
-				return line, nil
-			}
-		}
-	}
-
-	return "", fmt.Errorf("no font found via fontconfig")
 }
 
 func assertMetadataContainsString(t *testing.T, metadata map[string]any, key, want string) {
@@ -1018,9 +882,6 @@ func assertExtractedMetadataContains(t *testing.T, raw any, key, want string) {
 func assertTokenizerTerminalChunk(t *testing.T, payload map[string]any, name, wantMergedText string) {
 	t.Helper()
 
-	if got := payload["output_format"]; got != "chunks" {
-		t.Fatalf("output_format = %v, want chunks", got)
-	}
 	chunks, ok := schema.ChunkCarrierToMaps(payload["chunks"])
 	if !ok {
 		t.Fatalf("chunks = %T, want []map[string]any", payload["chunks"])

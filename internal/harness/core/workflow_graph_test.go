@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package core
 
 import (
@@ -755,7 +771,7 @@ func TestGraph_LargeParallel_50Nodes(t *testing.T) {
 		name := fmt.Sprintf("leaf_%d", idx)
 		sg.AddNode(name, func(ctx context.Context, state interface{}) (interface{}, error) {
 			s := state.(*dagState)
-			s.Messages = append(s.Messages, fmt.Sprintf("leaf %d done", idx))
+			s.Messages = []string{fmt.Sprintf("leaf %d done", idx)}
 			return s, nil
 		})
 		if prev == "" {
@@ -1104,7 +1120,7 @@ func TestGraph_100NodeChain(t *testing.T) {
 		names[i] = name
 		sg.AddNode(name, func(ctx context.Context, state interface{}) (interface{}, error) {
 			s := state.(*dagState)
-			s.Messages = append(s.Messages, name)
+			s.Messages = []string{name}
 			s.Step = idx
 			return s, nil
 		})
@@ -1192,7 +1208,7 @@ func TestGraph_50WayFanIn(t *testing.T) {
 	case *dagState:
 		msgCount = len(s.Messages)
 	case map[string]interface{}:
-		if msgs, ok := s["Messages"].([]interface{}); ok {
+		if msgs, ok := s["Messages"].([]string); ok {
 			msgCount = len(msgs)
 		}
 	default:
@@ -1221,7 +1237,7 @@ func TestGraph_DeepConditionalBranching(t *testing.T) {
 		name := fmt.Sprintf("level_%d", i)
 		sg.AddNode(name, func(ctx context.Context, state interface{}) (interface{}, error) {
 			s := state.(*dagState)
-			s.Messages = append(s.Messages, name)
+			s.Messages = []string{name}
 			return s, nil
 		})
 	}
@@ -1245,7 +1261,7 @@ func TestGraph_DeepConditionalBranching(t *testing.T) {
 	case *dagState:
 		msgCount = len(s.Messages)
 	case map[string]interface{}:
-		if msgs, ok := s["Messages"].([]interface{}); ok {
+		if msgs, ok := s["Messages"].([]string); ok {
 			msgCount = len(msgs)
 		}
 	default:

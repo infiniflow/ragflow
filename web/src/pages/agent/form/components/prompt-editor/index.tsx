@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { CodeHighlightNode, CodeNode } from '@lexical/code';
 import {
   InitialConfigType,
@@ -54,6 +70,11 @@ const Nodes: Array<Klass<LexicalNode>> = [
   VariableNode,
 ];
 
+type EditableAttributes = Pick<
+  React.ComponentProps<typeof ContentEditable>,
+  'id' | 'aria-label' | 'aria-labelledby' | 'aria-describedby' | 'aria-invalid'
+>;
+
 type PromptContentProps = {
   enablePathQueryAutoMerge: boolean;
   showToolbar?: boolean;
@@ -61,7 +82,7 @@ type PromptContentProps = {
   multiLine?: boolean;
   onBlur?: () => void;
   onEnablePathQueryAutoMergeChange: (checked: boolean) => void;
-};
+} & EditableAttributes;
 
 type IProps = {
   enablePathQueryAutoMerge?: boolean;
@@ -73,7 +94,8 @@ type IProps = {
   onBlur?: () => void;
   placeholder?: ReactNode;
   types?: JsonSchemaDataType[];
-} & Pick<VariablePickerMenuPluginProps, 'extraOptions' | 'baseOptions'>;
+} & Pick<VariablePickerMenuPluginProps, 'extraOptions' | 'baseOptions'> &
+  EditableAttributes;
 
 function PromptContent({
   enablePathQueryAutoMerge,
@@ -82,6 +104,7 @@ function PromptContent({
   multiLine = true,
   onBlur,
   onEnablePathQueryAutoMergeChange,
+  ...editableAttributes
 }: PromptContentProps) {
   const [editor] = useLexicalComposerContext();
   const [isBlur, setIsBlur] = useState(false);
@@ -162,6 +185,7 @@ function PromptContent({
           </div>
         )}
         <ContentEditable
+          {...editableAttributes}
           className={cn(
             'relative px-2 py-1 focus-visible:outline-none max-h-[50vh] overflow-auto text-sm',
             {
@@ -190,6 +214,7 @@ export const PromptEditor = forwardRef(function PromptEditor(
     extraOptions,
     baseOptions,
     types,
+    ...editableAttributes
   }: IProps,
   ref: React.Ref<HTMLDivElement>,
 ) {
@@ -227,6 +252,7 @@ export const PromptEditor = forwardRef(function PromptEditor(
         <RichTextPlugin
           contentEditable={
             <PromptContent
+              {...editableAttributes}
               enablePathQueryAutoMerge={isPathQueryAutoMergeEnabled}
               showToolbar={showToolbar}
               showMergePath={showMergePath}

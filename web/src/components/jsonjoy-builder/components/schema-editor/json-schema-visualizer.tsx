@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import Editor, { type BeforeMount, type OnMount } from '@monaco-editor/react';
 import { Download, FileJson, Loader2 } from 'lucide-react';
 import { useRef, type FC } from 'react';
@@ -79,7 +95,7 @@ const JsonSchemaVisualizer: FC<JsonSchemaVisualizerProps> = ({
       )}
     >
       {showHeader && (
-        <div className="flex items-center justify-between bg-secondary/80 backdrop-blur-xs px-4 py-2 border-b shrink-0">
+        <div className="flex items-center justify-between bg-[color-mix(in_srgb,var(--bg-card)_80%,transparent)] backdrop-blur-xs px-4 py-2 border-b shrink-0">
           <div className="flex items-center gap-2">
             <FileJson size={18} />
             <span className="font-medium text-sm">{t.visualizerSource}</span>
@@ -87,7 +103,7 @@ const JsonSchemaVisualizer: FC<JsonSchemaVisualizerProps> = ({
           <button
             type="button"
             onClick={handleDownload}
-            className="p-1.5 hover:bg-secondary rounded-md transition-colors"
+            className="p-1.5 hover:bg-border-button rounded-md transition-colors"
             title={t.visualizerDownloadTitle}
           >
             <Download size={16} />
@@ -104,7 +120,7 @@ const JsonSchemaVisualizer: FC<JsonSchemaVisualizerProps> = ({
           onMount={handleEditorDidMount}
           className="monaco-editor-container w-full h-full"
           loading={
-            <div className="flex items-center justify-center h-full w-full bg-secondary/30">
+            <div className="flex items-center justify-center h-full w-full bg-[color-mix(in_srgb,var(--bg-card)_30%,transparent)]">
               <Loader2 className="h-6 w-6 animate-spin" />
             </div>
           }

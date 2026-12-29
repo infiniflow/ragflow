@@ -1,16 +1,18 @@
-// Copyright 2025 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2025 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package nlp
 
@@ -23,7 +25,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"unicode"
 
 	"ragflow/internal/tokenizer"
@@ -45,35 +46,13 @@ var (
 	reTagNumeric     = regexp.MustCompile(`^[0-9-]+`)
 )
 
-// Does not parse: the trailing \] escapes the closing bracket. MatchString used
-// to swallow that error and report "no match", so Pretoken's "#" substitution
-// has never fired. Compiling once keeps that behaviour.
-const pretokenPunctPattern = `[~—\t @#%!<>,\.\?":;'\{\}\[\]_=\(\)\|，。？》•●○↓《；'：""【¥ 】…￥！、·（）×\` + "`" + `&/「」\]`
+// Punctuation that marks a token as noise. "^" anchors the match to the first
+// character; the trailing `\\]` is a literal backslash plus the class terminator.
+const pretokenPunctPattern = `^[~—\t @#%!<>,\.\?":;'\{\}\[\]_=\(\)\|，。？》•●○↓《；‘’：“”【¥ 】…￥！、·（）×` + "`" + `&/「」\\]`
 
-// Compiling here keeps the pattern off the per-token path, but the error cannot
-// be reported here: package-level variables are initialised before
-// common.InitLogger installs the global logger, so common.Warn would silently
-// drop it. The error is carried to warnPunctPatternOnce, which runs once the
-// logger is live. rePretokenPunct is nil while the pattern stays unparseable.
-var (
-	rePretokenPunct, pretokenPunctErr = regexp.Compile(pretokenPunctPattern)
-	pretokenPunctWarnOnce             sync.Once
-)
+var rePretokenPunct = regexp.MustCompile(pretokenPunctPattern)
 
-// warnPunctPatternOnce reports the unparseable punct pattern on the first call
-// to Pretoken. That runs on the request path, after InitLogger has installed the
-// global logger, which is where the warning is actually visible.
-func warnPunctPatternOnce() {
-	pretokenPunctWarnOnce.Do(func() {
-		if pretokenPunctErr != nil {
-			common.Warn("invalid regular expression; matching is skipped",
-				zap.String("pattern", pretokenPunctPattern), zap.Error(pretokenPunctErr))
-		}
-	})
-}
-
-// TermWeightDealer calculates term weights for text processing
-// Reference: rag/nlp/term_weight.py
+// TermWeightDealer calculates term weights for text processing.
 type TermWeightDealer struct {
 	stopWords map[string]struct{}
 	ne        map[string]string // named entities
@@ -160,7 +139,9 @@ func loadDict(fnm string) map[string]int {
 	res := make(map[string]int)
 	data, err := os.ReadFile(fnm)
 	if err != nil {
-		if !os.IsNotExist(err) {
+		if os.IsNotExist(err) {
+			common.Warn("Dictionary file not found; falling back to default term frequencies", zap.String("file", fnm))
+		} else {
 			common.Warn("Failed to load dictionary", zap.String("file", fnm), zap.Error(err))
 		}
 		return res
@@ -192,9 +173,7 @@ func loadDict(fnm string) map[string]int {
 }
 
 // Pretoken preprocesses and tokenizes text with the dataset language.
-// Reference: term_weight.py L92-114
 func (d *TermWeightDealer) Pretoken(txt string, num bool, stpwd bool, lang string) []string {
-	warnPunctPatternOnce()
 	res := []string{}
 	tokenized, err := tokenizer.New(lang).Tokenize(txt)
 	if err != nil {
@@ -214,8 +193,9 @@ func (d *TermWeightDealer) Pretoken(txt string, num bool, stpwd bool, lang strin
 		if rePretokenDigit.MatchString(tk) && !num {
 			continue
 		}
-		// rePretokenPunct is nil while pretokenPunctPattern stays unparseable.
-		if rePretokenPunct != nil && rePretokenPunct.MatchString(t) {
+		// Only the first character is checked: a token starting with punctuation
+		// becomes "#" and is dropped below, while "a,b" is kept.
+		if rePretokenPunct.MatchString(t) {
 			tk = "#"
 		}
 		if tk != "#" && tk != "" {
@@ -225,8 +205,7 @@ func (d *TermWeightDealer) Pretoken(txt string, num bool, stpwd bool, lang strin
 	return res
 }
 
-// TokenMerge merges short tokens into phrases
-// Reference: term_weight.py L116-143
+// TokenMerge merges short tokens into phrases.
 func (d *TermWeightDealer) TokenMerge(tks []string) []string {
 	oneTerm := func(t string) bool {
 		// Use rune count for proper Unicode handling
@@ -301,8 +280,7 @@ func (d *TermWeightDealer) TokenMerge(tks []string) []string {
 	return filtered
 }
 
-// Ner gets named entity type for a term
-// Reference: term_weight.py L145-150
+// Ner gets named entity type for a term.
 func (d *TermWeightDealer) Ner(t string) string {
 	if d.ne == nil {
 		return ""
@@ -313,8 +291,7 @@ func (d *TermWeightDealer) Ner(t string) string {
 	return ""
 }
 
-// Split splits text into tokens, merging consecutive English words
-// Reference: term_weight.py L152-161
+// Split splits text into tokens, merging consecutive English words.
 func (d *TermWeightDealer) Split(txt string) []string {
 	if txt == "" {
 		return []string{""}
@@ -347,7 +324,6 @@ func (d *TermWeightDealer) Split(txt string) []string {
 }
 
 // Weights calculates weights for tokens with the dataset language ("" = English).
-// Reference: term_weight.py L163-246
 func (d *TermWeightDealer) Weights(tks []string, preprocess bool, lang string) []TermWeight {
 	tok := tokenizer.New(lang)
 	// One dictionary lookup per distinct term. Both halves come from the same
@@ -504,11 +480,10 @@ func (d *TermWeightDealer) Weights(tks []string, preprocess bool, lang string) [
 		return 3
 	}
 
-	// idf function
-	// Uses common.PyLog10 (C library's log10 via cgo) instead of
-	// math.Log10 to match Python's math.log10 exactly. Go's pure-Go
-	// math.Log10 can differ by 1 ULP from glibc's log10, causing parity
-	// test failures.
+	// idf function.
+	// Uses common.PyLog10 (libc log10 via cgo) instead of Go's pure-Go
+	// math.Log10 so log10 rounding stays deterministic against glibc's log10
+	// (which can otherwise differ by 1 ULP).
 	idf := func(s, N float64) float64 {
 		arg := 10 + ((N - s + 0.5) / (s + 0.5))
 		result := common.PyLog10(arg)
@@ -573,7 +548,8 @@ func (d *TermWeightDealer) Weights(tks []string, preprocess bool, lang string) [
 		return tw
 	}
 
-	// Use PairwiseSum to match Python's np.sum() which uses pairwise summation
+	// Use pairwise summation to reduce floating-point rounding error when
+	// summing weights for normalization.
 	weightBuf := make([]float64, len(tw))
 	for i, twItem := range tw {
 		weightBuf[i] = twItem.Weight

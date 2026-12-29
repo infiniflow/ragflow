@@ -1,21 +1,40 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package elasticsearch
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/elastic/go-elasticsearch/v8"
 
 	"ragflow/internal/common"
+	"ragflow/internal/engine/internal/esoscommon"
 	"ragflow/internal/engine/types"
 )
 
 func TestBuildQueryStringQueryMapsSkillFieldsToTokenFields(t *testing.T) {
-	query := buildQueryStringQuery(&types.MatchTextExpr{
+	query := esoscommon.BuildQueryStringQuery(&types.MatchTextExpr{
 		MatchingText: "test",
 		Fields:       []string{"name^10", "tags^5", "description^3", "content^1"},
 	}, true, false)
@@ -29,7 +48,7 @@ func TestBuildQueryStringQueryMapsSkillFieldsToTokenFields(t *testing.T) {
 }
 
 func TestBuildQueryStringQueryKeepsDocumentFieldsUnchanged(t *testing.T) {
-	query := buildQueryStringQuery(&types.MatchTextExpr{
+	query := esoscommon.BuildQueryStringQuery(&types.MatchTextExpr{
 		MatchingText: "test",
 		Fields:       []string{"name^10"},
 	}, false, false)
@@ -44,7 +63,7 @@ func TestBuildQueryStringQueryKeepsDocumentFieldsUnchanged(t *testing.T) {
 func TestBuildQueryStringQueryLowercasesMatchingText(t *testing.T) {
 	// The *_tks/*_ltks fields are whitespace-analyzed and store lowercase
 	// tokens; a capitalized query term must not silently match nothing.
-	query := buildQueryStringQuery(&types.MatchTextExpr{
+	query := esoscommon.BuildQueryStringQuery(&types.MatchTextExpr{
 		MatchingText: "Isabel Wood co-lead Ross Feldner Bob Musil Bird Watch Wonder Program",
 	}, false, false)
 
@@ -60,7 +79,7 @@ func TestBuildQueryStringQueryKeepsBooleanOperators(t *testing.T) {
 	// Only AND/OR/NOT are operators, and only in upper case: a folded "or" is a
 	// term clause, which re-bases minimum_should_match and turns a 94-hit search
 	// into a 32-hit one (see lowerCaseQueryText).
-	query := buildQueryStringQuery(&types.MatchTextExpr{
+	query := esoscommon.BuildQueryStringQuery(&types.MatchTextExpr{
 		MatchingText: `(病毒 OR 勒索)^0.3 (系统)^0.2 ("系统 因为 勒索"~2)^1.5 OR ("MES"^0.7)`,
 	}, false, false)
 
@@ -73,9 +92,7 @@ func TestBuildQueryStringQueryKeepsBooleanOperators(t *testing.T) {
 }
 
 func TestSearchUsesConfiguredKNNNumCandidates(t *testing.T) {
-	if err := common.InitLogger("info", common.FileOutput{}, "elasticsearch_test"); err != nil {
-		t.Fatalf("init logger: %v", err)
-	}
+	common.InitLogger("info", common.FileOutput{}, "elasticsearch_test")
 	var searchQuery map[string]interface{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(r.Body).Decode(&searchQuery); err != nil {
@@ -322,6 +339,68 @@ func TestDeleteChunksIDStringSlice(t *testing.T) {
 	assertEqual(t, terms["id"], []interface{}{"doc-a", "doc-b"})
 }
 
+// TestDeleteChunksScopesByDataset pins the engine-side dataset scope. The ES
+// index is shared by every dataset of a tenant, so DeleteChunks must turn the
+// datasetID argument into a kb_id filter even when the caller's condition does
+// not carry one; otherwise a doc_id-only delete reaches other datasets.
+func TestDeleteChunksScopesByDataset(t *testing.T) {
+	cases := []struct {
+		name      string
+		condition map[string]interface{}
+	}{
+		{name: "condition without kb_id", condition: map[string]interface{}{"doc_id": "doc-1"}},
+		{name: "datasetID wins over conflicting kb_id", condition: map[string]interface{}{"doc_id": "doc-1", "kb_id": "kb-2"}},
+		{name: "typed kb_id slice cannot widen the scope", condition: map[string]interface{}{"id": []string{"chunk-1"}, "kb_id": []string{"kb-2"}}},
+		{name: "empty condition stays dataset-scoped", condition: nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var deleteQuery map[string]interface{}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("X-Elastic-Product", "Elasticsearch")
+				switch r.Method {
+				case http.MethodHead:
+					w.WriteHeader(http.StatusOK)
+				case http.MethodPost:
+					if r.URL.Path != "/ragflow_tenant/_delete_by_query" {
+						t.Errorf("path=%s, want /ragflow_tenant/_delete_by_query", r.URL.Path)
+						http.Error(w, "unexpected request path", http.StatusNotFound)
+						return
+					}
+					if err := json.NewDecoder(r.Body).Decode(&deleteQuery); err != nil {
+						t.Errorf("decode delete query: %v", err)
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"deleted":1}`))
+				default:
+					t.Errorf("method=%s", r.Method)
+					http.Error(w, "unexpected method", http.StatusMethodNotAllowed)
+				}
+			}))
+			defer server.Close()
+			client, err := elasticsearch.NewClient(elasticsearch.Config{Addresses: []string{server.URL}})
+			if err != nil {
+				t.Fatalf("new elasticsearch client: %v", err)
+			}
+			engine := &Engine{client: client}
+			if _, err = engine.DeleteChunks(t.Context(), tc.condition, "ragflow_tenant", "kb-1"); err != nil {
+				t.Fatalf("DeleteChunks: %v", err)
+			}
+
+			query, _ := json.Marshal(deleteQuery)
+			if string(query) == `{"query":{"match_all":{}}}` {
+				t.Fatalf("empty condition must stay dataset-scoped, got %s", query)
+			}
+			if !strings.Contains(string(query), `"kb_id":"kb-1"`) {
+				t.Fatalf("delete query lost dataset scope kb-1: %s", query)
+			}
+			if strings.Contains(string(query), `"kb_id":"kb-2"`) {
+				t.Fatalf("delete query kept conflicting kb_id kb-2: %s", query)
+			}
+		})
+	}
+}
+
 // TestUpdateChunksPreservesStringSliceCondition guards the document
 // availability switch: the doc-service caller of UpdateChunks
 // (updateDocumentChunkAvailability) passes a typed []string id list, and a
@@ -361,7 +440,7 @@ func TestUpdateChunksPreservesStringSliceCondition(t *testing.T) {
 	engine := &Engine{client: client}
 	if err = engine.UpdateChunks(ctx,
 		map[string]interface{}{"id": []string{"chunk-a", "chunk-b"}},
-		map[string]interface{}{"available_int": 1, "source_doc_ids": []string{"doc-a"}},
+		map[string]interface{}{"available_int": 1, "source_doc_ids": []string{"doc-a"}, "extra": map[string]any{"title": "reader's copy"}},
 		"ragflow_tenant", "kb-1"); err != nil {
 		t.Fatalf("UpdateChunks: %v", err)
 	}
@@ -405,18 +484,11 @@ func TestUpdateChunksPreservesStringSliceCondition(t *testing.T) {
 	if !ok {
 		t.Fatalf("update query missing script: %#v", updateQuery)
 	}
-	source, _ := script["source"].(string)
-	if !strings.Contains(source, "ctx._source.available_int=1;") {
-		t.Fatalf("script source=%q, want available_int assignment", source)
-	}
-	if !strings.Contains(source, "ctx._source.source_doc_ids=params.pp_source_doc_ids;") {
-		t.Fatalf("script source=%q, want typed []string value assignment", source)
-	}
-	scriptParams, ok := script["params"].(map[string]interface{})
-	if !ok {
-		t.Fatalf("update script missing params: %#v", script)
-	}
-	assertEqual(t, scriptParams["pp_source_doc_ids"], []interface{}{"doc-a"})
+	params := script["params"].(map[string]any)
+	fields := params["fields"].(map[string]any)
+	assertEqual(t, fields["available_int"], float64(1))
+	assertEqual(t, fields["source_doc_ids"], []any{"doc-a"})
+	assertEqual(t, fields["extra"], `{"title":"reader's copy"}`)
 }
 
 // TestUpdateChunksPreservesMustNotCondition locks the exclusion half of the
@@ -517,42 +589,14 @@ func TestUpdateChunksByQueryRejectsUnfilteredUpdate(t *testing.T) {
 	}
 }
 
-func TestElasticsearchGetFieldsFiltersAndUsesIDFallback(t *testing.T) {
-	engine := &Engine{}
-	chunks := []map[string]interface{}{
-		{
-			"_id":                 "fallback-chunk",
-			"docnm_kwd":           []interface{}{"guide.md"},
-			"content_with_weight": "Alpha beta body.",
-			"available_int":       float64(1),
-			"ignored":             "not requested",
-		},
-	}
-
-	got := engine.GetFields(chunks, []string{"id", "docnm_kwd", "content_with_weight", "available_int"})
-	fieldMap, ok := got["fallback-chunk"]
-	if !ok {
-		t.Fatalf("GetFields keys=%v, want fallback-chunk", got)
-	}
-
-	assertEqual(t, fieldMap["id"], "fallback-chunk")
-	assertEqual(t, fieldMap["docnm_kwd"], "guide.md")
-	assertEqual(t, fieldMap["content_with_weight"], "Alpha beta body.")
-	assertEqual(t, fieldMap["available_int"], float64(1))
-
-	if _, ok := fieldMap["ignored"]; ok {
-		t.Fatalf("field filter leaked unrequested field: %#v", fieldMap)
-	}
-}
-
 // TestBuildRankFeatureQueryUsesTopLevelPagerank pins the field naming: tag
 // weights address keys inside the tag_feas map, while pagerank addresses the
 // top-level pagerank_fea rank_feature field.
 func TestBuildRankFeatureQueryUsesTopLevelPagerank(t *testing.T) {
-	queries := buildRankFeatureQuery(map[string]float64{
+	queries := esoscommon.BuildRankFeatureQuery(map[string]float64{
 		common.PAGERANK_FLD: 10,
 		"tag_a":             0.8,
-	})
+	}, true)
 	if len(queries) != 2 {
 		t.Fatalf("queries = %d, want 2", len(queries))
 	}
@@ -601,167 +645,6 @@ func TestElasticsearchGetFieldsEncodesNestedObjects(t *testing.T) {
 	assertEqual(t, fieldMap["pagerank_fea"], "7")
 }
 
-func TestElasticsearchGetFieldsEmptyAndSkippedIDs(t *testing.T) {
-	engine := &Engine{}
-
-	if got := engine.GetFields(nil, nil); got == nil || len(got) != 0 {
-		t.Fatalf("GetFields(nil)=%#v, want empty non-nil map", got)
-	}
-
-	got := engine.GetFields([]map[string]interface{}{
-		{"id": "chunk-1", "docnm_kwd": "doc.md"},
-		{"id": "", "_id": "fallback-chunk", "docnm_kwd": "fallback.md"},
-		{"docnm": "missing-id.md"},
-	}, []string{"id", "docnm_kwd"})
-
-	fieldMap, ok := got["chunk-1"]
-	if !ok {
-		t.Fatalf("GetFields keys=%v, want chunk-1", got)
-	}
-	assertEqual(t, fieldMap["id"], "chunk-1")
-	assertEqual(t, fieldMap["docnm_kwd"], "doc.md")
-
-	if _, ok := got["missing-id.md"]; ok {
-		t.Fatalf("chunk without id should be skipped: %#v", got)
-	}
-	fallbackMap, ok := got["fallback-chunk"]
-	if !ok {
-		t.Fatalf("GetFields keys=%v, want fallback-chunk", got)
-	}
-
-	assertEqual(t, fallbackMap["id"], "fallback-chunk")
-	assertEqual(t, fallbackMap["docnm_kwd"], "fallback.md")
-}
-
-func TestElasticsearchGetAggregationSplitsCountsAndSorts(t *testing.T) {
-	engine := &Engine{}
-	chunks := []map[string]interface{}{
-		{"tag_kwd": "red###blue###"},
-		{"tag_kwd": []interface{}{"blue", " green ", ""}},
-		{"tag_kwd": "blue"},
-		{"tag_kwd": ""},
-		{},
-	}
-
-	got := engine.GetAggregation(chunks, "tag_kwd")
-	assertEqual(t, aggregationCounts(t, got), map[string]int{"blue": 3, "red": 1, "green": 1})
-	if len(got) == 0 || got[0]["key"] != "blue" || got[0]["count"] != 3 {
-		t.Fatalf("first aggregation=%#v, want blue count 3", got)
-	}
-	if len(got) != 3 || got[1]["key"] != "green" || got[2]["key"] != "red" {
-		t.Fatalf("tie ordering=%#v, want green before red", got)
-	}
-
-	docAgg := engine.GetAggregation([]map[string]interface{}{
-		{"docnm_kwd": "guide.md, api.md"},
-		{"docnm_kwd": "guide.md"},
-	}, "docnm_kwd")
-	assertEqual(t, aggregationCounts(t, docAgg), map[string]int{"guide.md": 2, "api.md": 1})
-
-	if got := engine.GetAggregation(chunks, "missing_kwd"); got == nil || len(got) != 0 {
-		t.Fatalf("missing aggregation=%#v, want empty non-nil slice", got)
-	}
-}
-
-func TestElasticsearchGetChunkIDsPreservesOrderWithFallback(t *testing.T) {
-	engine := &Engine{}
-	chunks := []map[string]interface{}{
-		{"id": "source-id", "_id": "hit-id"},
-		{"_id": "fallback-id"},
-		{"id": ""},
-		{"id": 42},
-		{"id": "last-id"},
-	}
-
-	got := engine.GetChunkIDs(chunks)
-	assertEqual(t, got, []string{"source-id", "fallback-id", "last-id"})
-
-	if got := engine.GetChunkIDs(nil); got == nil || len(got) != 0 {
-		t.Fatalf("GetChunkIDs(nil)=%#v, want empty non-nil slice", got)
-	}
-}
-
-func TestElasticsearchGetHighlightUsesRegex(t *testing.T) {
-	engine := &Engine{}
-	chunks := []map[string]interface{}{
-		{
-			"_id":                 "full-text",
-			"content_with_weight": "Alpha beta.\nbetamax soup. BETA again!",
-		},
-		{"id": "no-match", "content_with_weight": "Keep the complete text."},
-		{"id": "missing"},
-	}
-
-	got := engine.GetHighlight(chunks, []string{"beta"}, "content_with_weight")
-	assertEqual(t, got, map[string]string{
-		"full-text": "Alpha <em>beta</em>.\n<em>betamax</em> soup. <em>BETA</em> again!",
-		"no-match":  "Keep the complete text.",
-	})
-}
-
-func TestElasticsearchGetHighlightExpandsLatinStems(t *testing.T) {
-	engine := &Engine{}
-	chunks := []map[string]interface{}{
-		{
-			"_id":                 "latin",
-			"content_with_weight": "Required coordinated isolation. Coordinación.",
-		},
-	}
-
-	got := engine.GetHighlight(chunks, []string{"requir", "coordin", "isol"}, "content_with_weight")
-	assertEqual(t, got, map[string]string{
-		"latin": "<em>Required</em> <em>coordinated</em> <em>isolation</em>. <em>Coordinación</em>.",
-	})
-}
-
-func TestElasticsearchGetHighlightPrefersLongKeywords(t *testing.T) {
-	engine := &Engine{}
-
-	gotExisting := engine.GetHighlight([]map[string]interface{}{
-		{"id": "existing", "content_with_weight": "already <em>marked</em> text"},
-	}, []string{"marked"}, "content_with_weight")
-	assertEqual(t, gotExisting, map[string]string{"existing": "already <em><em>marked</em></em> text"})
-
-	gotNonEnglish := engine.GetHighlight([]map[string]interface{}{
-		{"id": "cn", "content_with_weight": "这是世界。你好世界"},
-	}, []string{"世界"}, "content_with_weight")
-	assertEqual(t, gotNonEnglish, map[string]string{
-		"cn": "这是<em>世界</em>。你好<em>世界</em>",
-	})
-
-	gotOverlapping := engine.GetHighlight([]map[string]interface{}{
-		{"id": "overlap", "content_with_weight": "世界和世"},
-	}, []string{"世", "世界", "世界"}, "content_with_weight")
-	assertEqual(t, gotOverlapping, map[string]string{
-		"overlap": "<em>世界</em>和<em>世</em>",
-	})
-
-	if got := engine.GetHighlight([]map[string]interface{}{{"id": "x"}}, []string{"x"}, "content_with_weight"); got == nil || len(got) != 0 {
-		t.Fatalf("missing field highlight=%#v, want empty non-nil map", got)
-	}
-	if got := engine.GetHighlight([]map[string]interface{}{{"id": "x", "content": "x"}}, nil, "content"); !reflect.DeepEqual(got, map[string]string{"x": "x"}) {
-		t.Fatalf("empty keyword highlight=%#v, want unchanged text", got)
-	}
-}
-
-func aggregationCounts(t *testing.T, aggregation []map[string]interface{}) map[string]int {
-	t.Helper()
-
-	counts := make(map[string]int, len(aggregation))
-	for _, item := range aggregation {
-		key, ok := item["key"].(string)
-		if !ok {
-			t.Fatalf("aggregation key type=%T in %#v", item["key"], item)
-		}
-		count, ok := item["count"].(int)
-		if !ok {
-			t.Fatalf("aggregation count type=%T in %#v", item["count"], item)
-		}
-		counts[key] = count
-	}
-	return counts
-}
-
 func assertEqual(t *testing.T, got, want interface{}) {
 	t.Helper()
 	if !reflect.DeepEqual(got, want) {
@@ -774,7 +657,7 @@ func assertEqual(t *testing.T, got, want interface{}) {
 // their storage counterparts and content is tokenized before write,
 // mirroring Python memory/utils/es_conn.py:map_message_to_es_fields.
 func TestMapMemoryMessageToESDoc(t *testing.T) {
-	doc := mapMemoryMessageToESDoc(map[string]interface{}{
+	doc := esoscommon.MapMemoryMessageToESDoc(map[string]interface{}{
 		"id":           "mem-1_42",
 		"doc_id":       "mem-1",
 		"message_id":   int64(42),
@@ -821,9 +704,7 @@ func TestMapMemoryMessageToESDoc(t *testing.T) {
 // of the bool taken when the kNN clause is built and must keep only the scope and
 // lexical predicates.
 func TestSearchKeepsRankFeatureOutOfKNNFilter(t *testing.T) {
-	if err := common.InitLogger("info", common.FileOutput{}, "elasticsearch_test"); err != nil {
-		t.Fatalf("init logger: %v", err)
-	}
+	common.InitLogger("info", common.FileOutput{}, "elasticsearch_test")
 	var searchQuery map[string]interface{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(r.Body).Decode(&searchQuery); err != nil {
@@ -884,9 +765,7 @@ func TestSearchKeepsRankFeatureOutOfKNNFilter(t *testing.T) {
 // TestSearchKeepsEveryRankFeatureClause covers the multi-feature case: appending
 // to the pre-loop should header used to keep only the last clause.
 func TestSearchKeepsEveryRankFeatureClause(t *testing.T) {
-	if err := common.InitLogger("info", common.FileOutput{}, "elasticsearch_test"); err != nil {
-		t.Fatalf("init logger: %v", err)
-	}
+	common.InitLogger("info", common.FileOutput{}, "elasticsearch_test")
 	var searchQuery map[string]interface{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(r.Body).Decode(&searchQuery); err != nil {
@@ -956,9 +835,7 @@ func TestSearchKeepsEveryRankFeatureClause(t *testing.T) {
 // through the rank_feature clause and the final similarity through the reranker;
 // folding it in here again would count it twice.
 func TestSearchDoesNotAddPageRankToHitScore(t *testing.T) {
-	if err := common.InitLogger("info", common.FileOutput{}, "elasticsearch_test"); err != nil {
-		t.Fatalf("init logger: %v", err)
-	}
+	common.InitLogger("info", common.FileOutput{}, "elasticsearch_test")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Elastic-Product", "Elasticsearch")
 		w.Header().Set("Content-Type", "application/json")
@@ -1001,7 +878,7 @@ func TestSearchDoesNotAddPageRankToHitScore(t *testing.T) {
 // the update path recomputes tokenized_content_ltks before write, same
 // as the Python update path.
 func TestMapMemoryMessageESUpdateFieldsRefreshesTokens(t *testing.T) {
-	doc := mapMemoryMessageESUpdateFields(map[string]interface{}{
+	doc := esoscommon.MapMemoryMessageESUpdateFields(map[string]interface{}{
 		"content": "fresh content",
 		"status":  0,
 	})
@@ -1130,5 +1007,259 @@ func TestCloneFilterSnapshotNonBoolQuery(t *testing.T) {
 	snapshot := cloneFilterSnapshot(query)
 	if snapshot["query_string"] == nil {
 		t.Fatalf("snapshot = %#v, want the query_string clause preserved", snapshot)
+	}
+}
+
+func TestDeleteChunksRejectsEmptyDatasetID(t *testing.T) {
+	for _, condition := range []map[string]interface{}{
+		{"kb_id": "kb-2", "doc_id": "doc-1"},
+		{"doc_id": "doc-1"},
+		nil,
+	} {
+		var requests atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			w.Header().Set("X-Elastic-Product", "Elasticsearch")
+			w.Header().Set("Content-Type", "application/json")
+			if r.Method != http.MethodHead {
+				_, _ = w.Write([]byte(`{"deleted":1}`))
+			}
+		}))
+		client, err := elasticsearch.NewClient(elasticsearch.Config{Addresses: []string{server.URL}})
+		if err != nil {
+			server.Close()
+			t.Fatal(err)
+		}
+		engine := &Engine{client: client}
+		deleted, err := engine.DeleteChunks(t.Context(), condition, "ragflow_tenant", "")
+		server.Close()
+		if err == nil {
+			t.Errorf("condition=%v: expected empty datasetID error, got deleted=%d", condition, deleted)
+		}
+		if deleted != 0 {
+			t.Errorf("condition=%v: deleted=%d, want 0", condition, deleted)
+		}
+		if requests.Load() != 0 {
+			t.Errorf("condition=%v: sent %d ES requests, want 0", condition, requests.Load())
+		}
+	}
+}
+
+func TestDeleteChunksRejectsEmptyIDs(t *testing.T) {
+	cases := []struct {
+		name string
+		id   interface{}
+	}{
+		{name: "nil", id: nil},
+		{name: "empty string slice", id: []string{}},
+		{name: "nil string slice", id: []string(nil)},
+		{name: "empty interface slice", id: []interface{}{}},
+		{name: "nil interface slice", id: []interface{}(nil)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var deletes atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("X-Elastic-Product", "Elasticsearch")
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodPost {
+					deletes.Add(1)
+					_, _ = w.Write([]byte(`{"deleted":1}`))
+				}
+			}))
+			defer server.Close()
+			client, err := elasticsearch.NewClient(elasticsearch.Config{Addresses: []string{server.URL}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			engine := &Engine{client: client}
+			condition := map[string]interface{}{"id": tc.id}
+			deleted, err := engine.DeleteChunks(t.Context(), condition, "ragflow_tenant", "kb-1")
+			if err == nil {
+				t.Error("expected an error for empty IDs")
+			}
+			if deleted != 0 {
+				t.Errorf("deleted=%d, want 0", deleted)
+			}
+			if deletes.Load() != 0 {
+				t.Errorf("sent %d delete requests, want 0", deletes.Load())
+			}
+		})
+	}
+}
+
+// A prefix must reach Elasticsearch as a `prefix` query: terms only name whole ids.
+func TestChunkIDPrefixBecomesPrefixQueryOnID(t *testing.T) {
+	got := buildBoolQueryFromConditionRaw(map[string]interface{}{
+		"id_prefix": []string{"6877", "ABCD"},
+	}, nil, false, false)
+
+	want := map[string]interface{}{"bool": map[string]interface{}{"filter": []interface{}{
+		map[string]interface{}{"bool": map[string]interface{}{
+			"should": []interface{}{
+				map[string]interface{}{"prefix": map[string]interface{}{"id": "6877"}},
+				map[string]interface{}{"prefix": map[string]interface{}{"id": "abcd"}},
+			},
+			"minimum_should_match": 1,
+		}},
+	}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("query = %#v, want %#v", got, want)
+	}
+}
+
+func TestChunkIDPrefixClausesLowercasesAndSkipsEmpty(t *testing.T) {
+	got := idPrefixClauses([]string{" 6877 ", "ABCD", "  "})
+	want := []interface{}{
+		map[string]interface{}{"prefix": map[string]interface{}{"id": "6877"}},
+		map[string]interface{}{"prefix": map[string]interface{}{"id": "abcd"}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("clauses = %#v, want %#v", got, want)
+	}
+	if scalar := idPrefixClauses("6877"); !reflect.DeepEqual(scalar, []interface{}{
+		map[string]interface{}{"prefix": map[string]interface{}{"id": "6877"}},
+	}) {
+		t.Fatalf("idPrefixClauses(scalar) = %#v", scalar)
+	}
+	if none := idPrefixClauses([]string{}); none != nil {
+		t.Fatalf("idPrefixClauses(empty) = %#v, want nil", none)
+	}
+}
+
+// newMemoryMappingServer answers GET _mapping with the supplied properties and
+// records every PUT _mapping body, so a top-up can be inspected without a real
+// cluster.
+func newMemoryMappingServer(t *testing.T, indexName string, properties map[string]interface{}, puts *[]string) *Engine {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Elastic-Product", "Elasticsearch")
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/_mapping"):
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				indexName: map[string]interface{}{
+					"mappings": map[string]interface{}{"properties": properties},
+				},
+			})
+		case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/_mapping"):
+			body, _ := io.ReadAll(r.Body)
+			*puts = append(*puts, string(body))
+			_, _ = w.Write([]byte(`{"acknowledged":true}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"reason":"unexpected request"}}`))
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	client, err := elasticsearch.NewClient(elasticsearch.Config{Addresses: []string{server.URL}})
+	if err != nil {
+		t.Fatalf("elasticsearch.NewClient: %v", err)
+	}
+	return &Engine{client: client}
+}
+
+// TestMemoryMappingTopUpSendsOnlyMissingColumns pins the existing-index path: a
+// declared column the index already stores is never re-sent (a type difference
+// would make Elasticsearch reject the whole update and fail the write), while a
+// column the index does not have yet is added.
+func TestMemoryMappingTopUpSendsOnlyMissingColumns(t *testing.T) {
+	indexName := "memory_t"
+	vectorSize := 1024
+	vectorField := esoscommon.MemoryMessageVectorField(vectorSize)
+
+	stored := map[string]interface{}{}
+	for name, property := range esoscommon.MemoryMessageBaseProperties() {
+		stored[name] = property
+	}
+	for name, property := range esoscommon.MemoryMessageExtraProperties() {
+		stored[name] = property
+	}
+	// The drifted shape a real index has: mentioned_at was written before the
+	// mapping declared it, so it is a text field with a keyword sub-field.
+	stored["mentioned_at"] = map[string]interface{}{
+		"type":   "text",
+		"fields": map[string]interface{}{"keyword": map[string]interface{}{"type": "keyword", "ignore_above": 256}},
+	}
+	stored[vectorField] = esoscommon.MemoryMessageVectorProperty(vectorSize, esoscommon.ESVectorField)
+
+	var puts []string
+	engine := newMemoryMappingServer(t, indexName, stored, &puts)
+	if err := engine.ensureMemoryMessageVectorMapping(t.Context(), indexName, vectorSize); err != nil {
+		t.Fatalf("ensureMemoryMessageVectorMapping: %v", err)
+	}
+	if len(puts) != 0 {
+		t.Fatalf("a complete index must not be amended, sent %d mapping update(s): %s", len(puts), puts[0])
+	}
+
+	// Now model an index that predates one extra column and the vector field.
+	delete(stored, "consolidation_failed_at")
+	delete(stored, vectorField)
+	puts = nil
+	if err := engine.ensureMemoryMessageVectorMapping(t.Context(), indexName, vectorSize); err != nil {
+		t.Fatalf("ensureMemoryMessageVectorMapping: %v", err)
+	}
+	if len(puts) != 1 {
+		t.Fatalf("mapping updates = %d, want 1", len(puts))
+	}
+	var body struct {
+		Properties map[string]interface{} `json:"properties"`
+	}
+	if err := json.Unmarshal([]byte(puts[0]), &body); err != nil {
+		t.Fatalf("decode mapping update: %v", err)
+	}
+	if _, ok := body.Properties["consolidation_failed_at"]; !ok {
+		t.Fatalf("missing column not added: %s", puts[0])
+	}
+	if _, ok := body.Properties[vectorField]; !ok {
+		t.Fatalf("missing vector field not added: %s", puts[0])
+	}
+	if _, ok := body.Properties["mentioned_at"]; ok {
+		t.Fatalf("an existing column was re-sent: %s", puts[0])
+	}
+}
+
+func TestUpdateChunksMemoryIDSlice(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		filter map[string]any
+		path   string
+	}{
+		{"one", map[string]any{"id": []string{"mem_42"}}, "/memory_tenant/_update/mem_42"},
+		{"many", map[string]any{"id": []string{"mem_42", "mem_43"}}, "/memory_tenant/_update_by_query"},
+		{"filtered", map[string]any{"id": []string{"mem_42"}, "status": 1}, "/memory_tenant/_update_by_query"},
+		{"foreign", map[string]any{"id": []string{"other_42"}}, "/memory_tenant/_update_by_query"},
+		{"prefix", map[string]any{"id": []string{"mem_other_42"}}, "/memory_tenant/_update_by_query"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var writes int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("X-Elastic-Product", "Elasticsearch")
+				if r.Method == http.MethodHead {
+					return
+				}
+				writes++
+				if r.URL.Path != tc.path {
+					t.Errorf("path=%s, want %s", r.URL.Path, tc.path)
+				}
+				if tc.name == "one" && r.URL.Query().Get("refresh") != "wait_for" {
+					t.Error("missing refresh wait")
+				}
+				_, _ = w.Write([]byte(`{"result":"updated","updated":1}`))
+			}))
+			defer server.Close()
+			client, err := elasticsearch.NewClient(elasticsearch.Config{Addresses: []string{server.URL}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			engine := &Engine{client: client}
+			if err := engine.UpdateChunks(t.Context(), tc.filter, map[string]any{"consolidated_at": "2026-12-23 10:00:00"}, "memory_tenant", "mem"); err != nil {
+				t.Fatal(err)
+			}
+			if writes != 1 {
+				t.Fatalf("writes=%d, want 1", writes)
+			}
+		})
 	}
 }

@@ -1,3 +1,21 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+//go:build !desktop
+
 package handler
 
 import (
@@ -11,7 +29,6 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/common"
-	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/service"
 )
@@ -52,20 +69,20 @@ func TestSessionHistoryQueryFlags(t *testing.T) {
 					t.Fatal(err)
 				}
 				message := json.RawMessage(`[{"id":"answer","role":"assistant","content":"answer","reference":{"chunks":[],"doc_aggs":[]},"prompt":"large prompt","usage":{"total_tokens":1},"elapsed_ms":50}]`)
-				if err := dao.NewChatSessionDAO().Create(c.Request.Context(), db, &entity.ChatSession{ID: "session", DialogID: "chat", UserID: sptr("user-1"), Message: message}); err != nil {
+				if err := service.NewChatSessionHistoryStore().Create(c.Request.Context(), db, &entity.ChatSession{ID: "session", DialogID: "chat", UserID: sptr("user-1"), Message: message}); err != nil {
 					t.Fatal(err)
 				}
 				if mutation {
-					for _, update := range []dao.ConversationHistoryUpdate{
+					for _, update := range []service.ConversationHistoryUpdate{
 						{Message: map[string]interface{}{"id": "turn", "role": "user", "content": "question"}},
 						{QuestionID: "turn", Message: map[string]interface{}{"id": "turn", "role": "assistant", "content": "answer", "prompt": "large prompt", "reference": map[string]interface{}{"chunks": []interface{}{}}}},
 					} {
-						if err := dao.NewChatSessionDAO().UpdateByID(c.Request.Context(), db, "session", map[string]interface{}{"history_update": update}); err != nil {
+						if err := service.NewChatSessionHistoryStore().UpdateByID(c.Request.Context(), db, "session", map[string]interface{}{"history_update": update}); err != nil {
 							t.Fatal(err)
 						}
 					}
 				}
-				if err := dao.NewAPI4ConversationDAO().Create(c.Request.Context(), db, &entity.API4Conversation{ID: "session", DialogID: "agent", UserID: "user-1", Message: message}); err != nil {
+				if err := service.NewAPIConversationHistoryStore().Create(c.Request.Context(), db, &entity.API4Conversation{ID: "session", DialogID: "agent", UserID: "user-1", Message: message}); err != nil {
 					t.Fatal(err)
 				}
 				var historySQL string
@@ -163,5 +180,91 @@ func TestSessionHistoryQueryFlags(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestGetAgentSessionIncludeDSL(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		query      string
+		dsl        string
+		code       common.ErrorCode
+		includeDSL bool
+		pinned     bool
+	}{
+		{name: "default", dsl: `{"components":{}}`, code: common.CodeSuccess},
+		{name: "false", query: "include_dsl=false", dsl: `{"components":{}}`, code: common.CodeSuccess},
+		{name: "true", query: "include_dsl=true", dsl: `{"components":{}}`, code: common.CodeSuccess, includeDSL: true},
+		{name: "pinned", query: "include_dsl=true", dsl: `{"components":{"pinned":{}}}`, code: common.CodeSuccess, includeDSL: true, pinned: true},
+		{name: "invalid boolean", query: "include_dsl=invalid", dsl: `{}`, code: common.CodeArgumentError},
+		{name: "empty boolean", query: "include_dsl=", dsl: `{}`, code: common.CodeArgumentError},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, w, db := setupGinContextWithUserAndDB(t, http.MethodGet, "/api/v1/agents/agent/sessions/session?"+tt.query)
+			c.Params = gin.Params{{Key: "canvas_id", Value: "agent"}, {Key: "session_id", Value: "session"}}
+			if err := db.Create(&entity.UserCanvas{ID: "agent", UserID: "user-1", DSL: entity.JSONMap{"components": map[string]any{}}}).Error; err != nil {
+				t.Fatal(err)
+			}
+			var workflow entity.JSONMap
+			if err := json.Unmarshal([]byte(tt.dsl), &workflow); err != nil {
+				t.Fatal(err)
+			}
+			var versionID *string
+			if tt.pinned {
+				version := entity.UserCanvasVersion{ID: "pinned", UserCanvasID: "agent", DSL: workflow}
+				if err := db.Create(&version).Error; err != nil {
+					t.Fatal(err)
+				}
+				versionID = &version.ID
+			}
+			if err := service.NewAPIConversationHistoryStore().Create(c.Request.Context(), db, &entity.API4Conversation{
+				ID: "session", DialogID: "agent", UserID: "user-1",
+				AgentVersionID: versionID,
+				Message:        json.RawMessage(`[{"id":"answer","role":"assistant","content":"answer"}]`),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var sessionSQL string
+			if err := db.Callback().Query().After("gorm:query").Register("capture_session_dsl", func(tx *gorm.DB) {
+				if tx.Statement.Table == "api_4_conversation" {
+					sessionSQL = tx.Statement.SQL.String()
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			NewAgentHandler(c.Request.Context(), service.NewAgentService(), nil).GetAgentSession(c)
+			var response struct {
+				Code common.ErrorCode           `json:"code"`
+				Data map[string]json.RawMessage `json:"data"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+				t.Fatal(err)
+			}
+			if response.Code != tt.code {
+				t.Fatalf("unexpected response: %s", w.Body.String())
+			}
+			if tt.code == common.CodeArgumentError {
+				if sessionSQL != "" {
+					t.Fatalf("invalid query reached the database: %s", sessionSQL)
+				}
+				return
+			}
+			if sessionSQL == "" || strings.Contains(sessionSQL, "`dsl`") || strings.Contains(sessionSQL, "`runtime_state`") {
+				t.Fatalf("unexpected DSL selection: %s", sessionSQL)
+			}
+			if tt.code != common.CodeSuccess {
+				return
+			}
+			if _, exists := response.Data["dsl"]; exists != tt.includeDSL {
+				t.Fatalf("unexpected DSL in response: %s", w.Body.String())
+			}
+			if tt.includeDSL && string(response.Data["dsl"]) != tt.dsl {
+				t.Fatalf("unexpected DSL value: %s", response.Data["dsl"])
+			}
+			var messages []map[string]interface{}
+			if err := json.Unmarshal(response.Data["message"], &messages); err != nil || len(messages) != 1 || messages[0]["content"] != "answer" {
+				t.Fatalf("unexpected session history: %s, %v", w.Body.String(), err)
+			}
+		})
 	}
 }

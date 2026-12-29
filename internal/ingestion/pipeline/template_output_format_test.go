@@ -1,17 +1,18 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package pipeline
 
@@ -21,13 +22,16 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"ragflow/internal/common"
 )
 
 // parserSetupParamsKeys are the Parser params keys that are NOT per-family
-// setups: the wire-format declaration and the global vision settings. Every
+// setups: the wire-format declarations and the global vision settings. Every
 // other object-valued params key is a file family.
 var parserSetupParamsKeys = map[string]bool{
 	"outputs":                   true,
+	"allowed_output_format":     true,
 	"enable_vision_enhancement": true,
 	"vlm":                       true,
 }
@@ -82,6 +86,12 @@ func assertNoParserOutputFormatInParams(t *testing.T, ref string, root map[strin
 			continue
 		}
 		params, _ := obj["params"].(map[string]any)
+		// Canvas templates saved by the Python-era frontend nest the families
+		// under "setups" (compiler.json uses that shape); the runtime flattens
+		// it before merging, so check the families wherever they live.
+		if nested, ok := params["setups"].(map[string]any); ok {
+			params = nested
+		}
 		for family, rawSetup := range params {
 			if parserSetupParamsKeys[family] {
 				continue
@@ -108,7 +118,7 @@ func assertNoParserOutputFormatInGraph(t *testing.T, ref string, root map[string
 	for _, rawNode := range nodes {
 		node, _ := rawNode.(map[string]any)
 		id, _ := node["id"].(string)
-		if !IsParserComponentID(id) {
+		if !common.IsParserComponentID(id) {
 			continue
 		}
 		data, _ := node["data"].(map[string]any)
@@ -124,11 +134,8 @@ func assertNoParserOutputFormatInGraph(t *testing.T, ref string, root map[string
 	}
 }
 
-// TestAgentTemplatesCarryNoParserOutputFormat extends the pin to the seeded
-// canvas templates under internal/agent/templates. The ingestion-pipeline
-// canvases there (title_chunker, chunk_summary, advanced_ingestion_pipeline)
-// carry Parser nodes too, and the dao seeder copies their DSL verbatim into
-// the canvas_template table, so a baked key there reaches live canvases.
+// TestAgentTemplatesCarryNoParserOutputFormat extends the pin to the embedded
+// agent templates, whose DSL is copied into live canvases.
 // compiler.json is a bare DSL fixture without the metadata wrapper, so the
 // "dsl" key is optional.
 func TestAgentTemplatesCarryNoParserOutputFormat(t *testing.T) {

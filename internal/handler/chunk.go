@@ -1,3 +1,4 @@
+//
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
 //  Licensed under the Apache License, Version 2.0 (the "License");
@@ -21,10 +22,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
-	"ragflow/internal/common"
-	"strconv"
 	"strings"
+	"time"
+
+	"ragflow/internal/common"
+	"ragflow/internal/compliance"
 
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
@@ -38,6 +42,8 @@ type chunkService interface {
 	List(ctx context.Context, req *service.ListChunksRequest) (*service.ListChunksResponse, error)
 	SwitchChunks(ctx context.Context, datasetID, documentID string, availableInt int, chunkIDs []string) error
 	UpdateChunk(ctx context.Context, req *service.UpdateChunkRequest) error
+	PrecheckAddChunk(ctx context.Context, req *service.AddChunkRequest) error
+	PrecheckUpdateChunk(ctx context.Context, req *service.UpdateChunkRequest) error
 	RemoveChunks(ctx context.Context, req *service.RemoveChunksRequest) (int64, error)
 	Parse(ctx context.Context, datasetID string, req *service.ParseFileRequest) (map[string]interface{}, common.ErrorCode, error)
 	AddChunk(ctx context.Context, req *service.AddChunkRequest) (*service.AddChunkResponse, error)
@@ -48,13 +54,50 @@ type chunkService interface {
 type ChunkHandler struct {
 	chunkService chunkService
 	userService  *service.UserService
+	// dispatchAsync runs the heavy service call off the request goroutine.
+	// Handlers must be constructed with a dispatcher; there is no inline fallback.
+	dispatchAsync func(ctx context.Context, work func(context.Context))
+}
+
+// defaultChunkDispatch launches work in its own goroutine with a context that
+// is detached from the request and bounded by a timeout. Detachment is
+// essential: the request context is cancelled as soon as the handler returns.
+var defaultChunkDispatch = func(ctx context.Context, work func(context.Context)) {
+	bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), chunkAsyncTimeout)
+	go func() {
+		defer cancel()
+		// Work runs off the request goroutine, outside gin's Recovery. A panic
+		// here would otherwise take down the whole process.
+		defer func() {
+			if r := recover(); r != nil {
+				common.Error("async chunk work panic", fmt.Errorf("%v", r))
+			}
+		}()
+		work(bgCtx)
+	}()
+}
+
+const chunkAsyncTimeout = 30 * time.Minute
+
+// chunkAsyncMessage is returned once validation passes; the actual write runs
+// in the background and the user is asked to check the chunk content later.
+const chunkAsyncMessage = "Processing, please check the chunk content later"
+
+// dispatchChunkWork routes the heavy service call through the dispatcher
+// configured at construction. Handlers must be built with NewChunkHandler (or
+// inject a dispatcher in tests); there is deliberately no inline fallback, so
+// a mis-constructed handler cannot silently turn an acknowledged async edit
+// into a synchronous one.
+func (h *ChunkHandler) dispatchChunkWork(ctx context.Context, work func(context.Context)) {
+	h.dispatchAsync(ctx, work)
 }
 
 // NewChunkHandler create chunk handler
 func NewChunkHandler(chunkService chunkService, userService *service.UserService) *ChunkHandler {
 	return &ChunkHandler{
-		chunkService: chunkService,
-		userService:  userService,
+		chunkService:  chunkService,
+		userService:   userService,
+		dispatchAsync: defaultChunkDispatch,
 	}
 }
 
@@ -89,15 +132,30 @@ func (h *ChunkHandler) Get(c *gin.Context) {
 		if respondPermissionErrorIf(c, err, false) {
 			return
 		}
+		// A chunk that is not visible to this route is a missing resource, not
+		// a server fault. Carry its application code (404) so callers can tell
+		// the difference; genuine uncoded failures stay a 500.
+		var coded service.ErrorCoder
+		if errors.As(err, &coded) {
+			common.RespondError(c, coded.Code(), err.Error())
+			return
+		}
 		common.Respond(c, http.StatusInternalServerError, 500, nil, err.Error())
 		return
 	}
 
-	common.RespondSuccess(c, resp.Chunk, "success")
+	data, err := filterChunkResponse(ctx, resp.Chunk)
+	if err != nil {
+		common.RespondError(c, common.CodeServerError, err.Error())
+		return
+	}
+	common.RespondSuccess(c, data, "success")
 }
 
 // Parse reparse the datasets' files
 func (h *ChunkHandler) Parse(c *gin.Context) {
+	common.StartOperationLog(c, "start_dataset_chunk_parsing")
+	defer common.FinishOperationLog(c)
 
 	datasetId := strings.TrimSpace(c.Param("dataset_id"))
 	if datasetId == "" {
@@ -111,8 +169,12 @@ func (h *ChunkHandler) Parse(c *gin.Context) {
 		return
 	}
 
+	common.SetOperationResource(c, "document_ids", req.DocumentIDs)
 	ctx := c.Request.Context()
 	data, code, err := h.chunkService.Parse(ctx, datasetId, &req)
+	if respondFeatureDisabled(c, err) {
+		return
+	}
 	if code != common.CodeSuccess {
 		common.RespondError(c, code, err.Error())
 		return
@@ -131,24 +193,22 @@ func (h *ChunkHandler) ListChunks(c *gin.Context) {
 		return
 	}
 
-	page, err := parsePositiveQueryInt(c, "page", 1)
-	if err != nil {
-		common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, err.Error())
-		return
-	}
-	size, err := parsePositiveQueryInt(c, "page_size", 30)
+	page, size, err := common.ParsePagination(c.Request.URL.Query())
 	if err != nil {
 		common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, err.Error())
 		return
 	}
 
+	chunkIDPrefix := parseChunkIDPrefix(c)
+
 	req := service.ListChunksRequest{
-		DatasetID: datasetID,
-		DocID:     documentID,
-		ChunkIDs:  queryStringList(c, "chunk_ids"),
-		Page:      &page,
-		Size:      &size,
-		Keywords:  c.Query("keywords"),
+		DatasetID:     datasetID,
+		DocID:         documentID,
+		ChunkIDs:      queryStringList(c, "chunk_ids"),
+		ChunkIDPrefix: chunkIDPrefix,
+		Page:          &page,
+		Size:          &size,
+		Keywords:      c.Query("keywords"),
 	}
 	if ids := queryStringList(c, "id"); len(ids) > 0 {
 		req.ChunkIDs = ids
@@ -171,8 +231,21 @@ func (h *ChunkHandler) ListChunks(c *gin.Context) {
 		common.Respond(c, http.StatusInternalServerError, common.CodeServerError, nil, err.Error())
 		return
 	}
+	permissionMask, permissionErr := documentOperatorPermission(ctx, documentID)
+	if permissionErr != nil {
+		respondPermissionError(c, permissionErr, false)
+		return
+	}
+	if resp.Doc != nil {
+		resp.Doc["operator_permission"] = permissionMask
+	}
 
-	common.RespondSuccess(c, resp, "success")
+	data, err := filterChunkResponse(ctx, resp)
+	if err != nil {
+		common.RespondError(c, common.CodeServerError, err.Error())
+		return
+	}
+	common.RespondSuccess(c, data, "success")
 }
 
 func queryStringList(c *gin.Context, name string) []string {
@@ -195,16 +268,16 @@ func queryStringList(c *gin.Context, name string) []string {
 	return ids
 }
 
-func parsePositiveQueryInt(c *gin.Context, name string, defaultValue int) (int, error) {
-	raw := strings.TrimSpace(c.Query(name))
-	if raw == "" {
-		return defaultValue, nil
+// parseChunkIDPrefix reads the chunk-id prefix the list matches from the start of
+// the id. Several values are joined into one string so the service sees a single
+// unusable prefix: an id lookup is one prefix, and anything else matches nothing
+// rather than widening to the whole document.
+func parseChunkIDPrefix(c *gin.Context) string {
+	values := c.QueryArray("chunk_id_prefix")
+	if len(values) == 0 {
+		return ""
 	}
-	value, err := strconv.Atoi(raw)
-	if err != nil || value <= 0 {
-		return 0, fmt.Errorf("%s must be a positive integer", name)
-	}
-	return value, nil
+	return strings.Join(values, ",")
 }
 
 func parseAvailableQuery(raw string) (int, bool, error) {
@@ -221,6 +294,8 @@ func parseAvailableQuery(raw string) (int, bool, error) {
 }
 
 func (h *ChunkHandler) StopParsing(c *gin.Context) {
+	common.StartOperationLog(c, "stop_dataset_chunk_parsing")
+	defer common.FinishOperationLog(c)
 
 	datasetID := c.Param("dataset_id")
 	if datasetID == "" {
@@ -238,6 +313,7 @@ func (h *ChunkHandler) StopParsing(c *gin.Context) {
 		return
 	}
 
+	common.SetOperationResource(c, "document_ids", req.DocumentIDs)
 	ctx := c.Request.Context()
 	resp, code, err := h.chunkService.StopParsing(ctx, datasetID, req)
 	if err != nil {
@@ -259,6 +335,8 @@ func (h *ChunkHandler) StopParsing(c *gin.Context) {
 
 // SwitchChunks enable or disable a chunk
 func (h *ChunkHandler) SwitchChunks(c *gin.Context) {
+	common.StartOperationLog(c, "switch_dataset_chunks")
+	defer common.FinishOperationLog(c)
 
 	// Get required ID
 	datasetID := strings.TrimSpace(c.Param("dataset_id"))
@@ -285,6 +363,7 @@ func (h *ChunkHandler) SwitchChunks(c *gin.Context) {
 		return
 	}
 
+	common.SetOperationResource(c, "chunk_ids", chunkIDs)
 	if rawBody["available_int"] == nil && rawBody["available"] == nil {
 		common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, "`available_int` or `available` is required.")
 		return
@@ -359,6 +438,22 @@ func parseAvailableBody(rawBody map[string]interface{}) (int, error) {
 	return 0, fmt.Errorf("`available_int` or `available` is required")
 }
 
+// optionalBodyVersion reads the optional optimistic-lock token. Absent means
+// "no lock"; anything that is not a non-negative integer is a bad request, so
+// a client cannot believe it sent a lock the server dropped.
+func optionalBodyVersion(rawBody map[string]interface{}) (*int, error) {
+	raw, ok := rawBody["expected_version"]
+	if !ok {
+		return nil, nil
+	}
+	number, ok := raw.(float64)
+	if !ok || number != math.Trunc(number) || number < 0 {
+		return nil, errors.New("`expected_version` must be a non-negative integer")
+	}
+	version := int(number)
+	return &version, nil
+}
+
 // optionalBodyString reads an optional string field. A present field of another
 // JSON type is rejected instead of being silently ignored, so a client cannot
 // believe it sent an image that the server dropped.
@@ -382,6 +477,8 @@ func optionalBodyString(rawBody map[string]interface{}, field, typeMessage strin
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/datasets/{dataset_id}/documents/{document_id}/chunks/{chunk_id} [patch]
 func (h *ChunkHandler) UpdateChunk(c *gin.Context) {
+	common.StartOperationLog(c, "update_dataset_chunk")
+	defer common.FinishOperationLog(c)
 
 	// Decode the update fields.
 	body, err := io.ReadAll(c.Request.Body)
@@ -429,10 +526,11 @@ func (h *ChunkHandler) UpdateChunk(c *gin.Context) {
 		"image_update_mode":  true,
 		"tag_kwd":            true,
 		"tag_feas":           true,
+		"expected_version":   true,
 	}
 	for field := range rawBody {
 		if field != "dataset_id" && field != "document_id" && field != "chunk_id" && !allowedFields[field] {
-			common.Respond(c, http.StatusBadRequest, 400, nil, "Update field '"+field+"' is not supported. Updatable fields: content, important_keywords, questions, available, positions, image_base64, image_update_mode, tag_kwd, tag_feas")
+			common.Respond(c, http.StatusBadRequest, 400, nil, "Update field '"+field+"' is not supported. Updatable fields: content, important_keywords, questions, available, positions, image_base64, image_update_mode, tag_kwd, tag_feas, expected_version")
 			return
 		}
 	}
@@ -487,6 +585,12 @@ func (h *ChunkHandler) UpdateChunk(c *gin.Context) {
 	}
 	req.ImageBase64 = imageBase64
 	req.ImageUpdateMode = imageUpdateMode
+	expectedVersion, err := optionalBodyVersion(rawBody)
+	if err != nil {
+		common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, err.Error())
+		return
+	}
+	req.ExpectedVersion = expectedVersion
 
 	// Set path parameters
 	req.DatasetID = datasetID
@@ -494,27 +598,22 @@ func (h *ChunkHandler) UpdateChunk(c *gin.Context) {
 	req.ChunkID = chunkID
 
 	ctx := c.Request.Context()
-	err = h.chunkService.UpdateChunk(ctx, &req)
-	if err != nil {
-		if respondPermissionErrorIf(c, err, false) {
-			return
-		}
-		var coded interface {
-			Code() common.ErrorCode
-		}
-		if errors.As(err, &coded) {
-			switch coded.Code() {
-			case common.CodeArgumentError, common.CodeBadRequest, common.CodeDataError:
-				common.Respond(c, http.StatusBadRequest, coded.Code(), nil, err.Error())
-				return
-			}
-		}
-
-		common.Respond(c, http.StatusInternalServerError, 500, nil, err.Error())
+	// Validate synchronously so input/target errors reach the caller with their
+	// coded error; only a valid request is dispatched to the background.
+	if err := h.chunkService.PrecheckUpdateChunk(ctx, &req); err != nil {
+		respondCodedError(c, err)
 		return
 	}
+	h.dispatchChunkWork(ctx, func(asyncCtx context.Context) {
+		if err := h.chunkService.UpdateChunk(asyncCtx, &req); err != nil {
+			common.Error("async update chunk failed", err,
+				zap.String("dataset_id", datasetID),
+				zap.String("document_id", documentID),
+				zap.String("chunk_id", chunkID))
+		}
+	})
 
-	common.RespondSuccess(c, nil, "chunk updated successfully")
+	common.RespondSuccess(c, map[string]interface{}{"status": "processing"}, chunkAsyncMessage)
 }
 
 // RemoveChunks handles chunk removal requests
@@ -525,6 +624,8 @@ func (h *ChunkHandler) UpdateChunk(c *gin.Context) {
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/datasets/{dataset_id}/documents/{document_id}/chunks [delete]
 func (h *ChunkHandler) RemoveChunks(c *gin.Context) {
+	common.StartOperationLog(c, "delete_dataset_chunks")
+	defer common.FinishOperationLog(c)
 
 	datasetID := c.Param("dataset_id")
 	docID := c.Param("document_id")
@@ -539,11 +640,17 @@ func (h *ChunkHandler) RemoveChunks(c *gin.Context) {
 		return
 	}
 
+	common.SetOperationResource(c, "chunk_ids", req.ChunkIDs)
+	common.SetOperationResource(c, "delete_all", req.DeleteAll)
 	req.DatasetID = datasetID
 	req.DocID = docID
 
 	ctx := c.Request.Context()
 	deletedCount, err := h.chunkService.RemoveChunks(ctx, &req)
+	if errors.Is(err, service.ErrChunkHasChildren) {
+		common.Respond(c, http.StatusConflict, common.CodeArgumentError, nil, err.Error())
+		return
+	}
 	if err != nil {
 		if respondPermissionErrorIf(c, err, false) {
 			return
@@ -602,15 +709,10 @@ func addChunkStringListField(rawBody map[string]json.RawMessage, field, listMess
 	return result, nil
 }
 
-func addChunkResponseMessage(code common.ErrorCode, err error) string {
-	if code == common.CodeServerError {
-		common.Warn("add chunk failed", zap.String("error", err.Error()))
-		return "Failed to add chunk"
-	}
-	return err.Error()
-}
-
 func (h *ChunkHandler) AddChunk(c *gin.Context) {
+	common.StartOperationLog(c, "add_dataset_chunk")
+	defer common.FinishOperationLog(c)
+
 	ctx := c.Request.Context()
 
 	datasetID, documentID := strings.TrimSpace(c.Param("dataset_id")), strings.TrimSpace(c.Param("document_id"))
@@ -664,16 +766,33 @@ func (h *ChunkHandler) AddChunk(c *gin.Context) {
 		ImageBase64:       imageBase64,
 	}
 
-	resp, err := h.chunkService.AddChunk(ctx, &req)
-	if err != nil {
-		var codedErr service.ErrorCoder
-		if errors.As(err, &codedErr) {
-			common.RespondError(c, codedErr.Code(), addChunkResponseMessage(codedErr.Code(), err))
-			return
-		}
-		common.RespondError(c, common.CodeServerError, addChunkResponseMessage(common.CodeServerError, err))
+	// Validate synchronously so input/target errors reach the caller with their
+	// coded error; only a valid request is dispatched to the background.
+	if err := h.chunkService.PrecheckAddChunk(ctx, &req); err != nil {
+		respondCodedError(c, err)
 		return
 	}
 
-	common.RespondSuccess(c, resp, "success")
+	// Pin the policy before writing so a missing dictionary cannot fail after insertion.
+	ctx, err = compliance.WithOutputFilter(ctx)
+	if err != nil {
+		common.RespondError(c, common.CodeServerError, err.Error())
+		return
+	}
+
+	h.dispatchChunkWork(ctx, func(asyncCtx context.Context) {
+		if _, err := h.chunkService.AddChunk(asyncCtx, &req); err != nil {
+			common.Error("async add chunk failed", err,
+				zap.String("dataset_id", datasetID),
+				zap.String("document_id", documentID))
+		}
+	})
+
+	// The write is queued, but the chunk identity is deterministic, so return
+	// it with the acknowledgement. SDK/HTTP clients rely on data.chunk to track
+	// the pending chunk by id; only the derived fields arrive later.
+	common.RespondSuccess(c, map[string]interface{}{
+		"status": "processing",
+		"chunk":  service.PendingChunk(&req),
+	}, chunkAsyncMessage)
 }

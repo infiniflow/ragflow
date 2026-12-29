@@ -37,6 +37,9 @@ const buildMineruApiKey = (values: Record<string, any>) => {
   return cfg;
 };
 
+export const SCALEWAY_BASE_URL_TEMPLATE =
+  'https://api.scaleway.ai/<project_id>/v1';
+
 /**
  * Factory configuration mapping table
  * key: LLMFactory value
@@ -99,6 +102,56 @@ export const ProviderConfigMap: Record<string, ProviderConfig> = {
         model_info: [],
       };
     },
+  },
+
+  // ============ Scaleway ============
+  [LLMFactory.Scaleway]: {
+    llmFactory: LLMFactory.Scaleway,
+    title: 'Scaleway',
+    fields: [
+      {
+        name: 'instance_name',
+        label: 'instanceName',
+        type: FormFieldType.Text,
+        required: true,
+        placeholder: 'instanceNameMessage',
+        tooltip: 'instanceNameTip',
+        autoComplete: 'new-password',
+        validation: { message: 'instanceNameMessage' },
+      },
+      {
+        name: 'api_key',
+        label: 'apiKey',
+        type: FormFieldType.Password,
+        required: true,
+        placeholder: 'apiKeyMessage',
+        autoComplete: 'new-password',
+        validation: { message: 'apiKeyMessage' },
+      },
+      {
+        name: 'base_url',
+        label: 'baseUrl',
+        type: FormFieldType.Text,
+        required: true,
+        // Pre-filled template: users replace <project_id> with their Scaleway
+        // Project ID, or enter the URL of a dedicated deployment.
+        defaultValue: SCALEWAY_BASE_URL_TEMPLATE,
+        placeholder: 'scalewayBaseUrlPlaceholder',
+        tooltip: 'scalewayBaseUrlTip',
+        validation: { message: 'baseUrlNameMessage' },
+      },
+    ],
+    verifyTransform: (values) => ({
+      apiKey: values.api_key,
+      baseUrl: String(values.base_url ?? '').trim(),
+    }),
+    submitTransform: (values) => ({
+      instance_name: values.instance_name,
+      llm_factory: LLMFactory.Scaleway,
+      api_key: values.api_key ?? '',
+      base_url: String(values.base_url ?? '').trim(),
+      model_info: [],
+    }),
   },
 
   // ============ VolcEngine ============
@@ -539,22 +592,6 @@ export const ProviderConfigMap: Record<string, ProviderConfig> = {
         autoComplete: 'new-password',
         validation: { message: 'paddleocrApiUrlMessage' },
       },
-      {
-        name: 'paddleocr_algorithm',
-        label: 'paddleocrAlgorithm',
-        type: FormFieldType.Select,
-        required: false,
-        defaultValue: 'PaddleOCR-VL',
-        placeholder: 'paddleocrSelectAlgorithm',
-        options: [
-          { label: 'PaddleOCR-VL-1.6', value: 'PaddleOCR-VL-1.6' },
-          { label: 'PaddleOCR-VL-1.5', value: 'PaddleOCR-VL-1.5' },
-          { label: 'PaddleOCR-VL', value: 'PaddleOCR-VL' },
-          { label: 'PP-OCRv6', value: 'PP-OCRv6' },
-          { label: 'PP-OCRv5', value: 'PP-OCRv5' },
-          { label: 'PP-StructureV3', value: 'PP-StructureV3' },
-        ],
-      },
     ],
     verifyTransform: (values) => {
       const cfg: Record<string, any> = {};
@@ -562,8 +599,6 @@ export const ProviderConfigMap: Record<string, ProviderConfig> = {
         cfg.paddleocr_api_url = values.paddleocr_api_url;
       if (values.paddleocr_access_token)
         cfg.paddleocr_access_token = values.paddleocr_access_token;
-      if (values.paddleocr_algorithm)
-        cfg.paddleocr_algorithm = values.paddleocr_algorithm;
       return {
         apiKey: cfg,
         baseUrl: values.paddleocr_api_url,
@@ -576,8 +611,6 @@ export const ProviderConfigMap: Record<string, ProviderConfig> = {
         cfg.paddleocr_api_url = values.paddleocr_api_url;
       if (values.paddleocr_access_token)
         cfg.paddleocr_access_token = values.paddleocr_access_token;
-      if (values.paddleocr_algorithm)
-        cfg.paddleocr_algorithm = values.paddleocr_algorithm;
       return {
         instance_name: values.instance_name,
         llm_factory: LLMFactory.PaddleOCR,
@@ -591,7 +624,6 @@ export const ProviderConfigMap: Record<string, ProviderConfig> = {
       return {
         paddleocr_api_url: obj.paddleocr_api_url ?? '',
         paddleocr_access_token: obj.paddleocr_access_token ?? '',
-        paddleocr_algorithm: obj.paddleocr_algorithm ?? 'PaddleOCR-VL',
       };
     },
   },
@@ -805,5 +837,81 @@ export const ProviderConfigMap: Record<string, ProviderConfig> = {
       base_url: values.base_url,
       model_info: [],
     }),
+  },
+
+  // ============ Unlimited-OCR-2 ============
+  [LLMFactory.UnlimitedOCR]: {
+    llmFactory: LLMFactory.UnlimitedOCR,
+    title: 'Unlimited-OCR-2',
+    fields: [
+      {
+        name: 'instance_name',
+        label: 'instanceName',
+        type: FormFieldType.Text,
+        required: true,
+        placeholder: 'instanceNameMessage',
+        tooltip: 'instanceNameTip',
+        validation: { message: 'instanceNameMessage' },
+      },
+      {
+        name: 'unlimited_ocr_server_url',
+        label: 'baseUrl',
+        type: FormFieldType.Text,
+        required: true,
+        defaultValue: 'http://127.0.0.1:18000',
+        placeholder: 'unlimitedOcrServerUrlPlaceholder',
+        validation: { message: 'unlimitedOcrServerUrlMessage' },
+      },
+      {
+        name: 'unlimited_ocr_api_key',
+        label: 'apiKey',
+        type: FormFieldType.Password,
+        required: false,
+        placeholder: 'apiKeyPlaceholder',
+      },
+    ],
+    verifyTransform: (values) => {
+      const cfg: Record<string, any> = {};
+      if (values.unlimited_ocr_server_url) {
+        cfg.unlimited_ocr_server_url = values.unlimited_ocr_server_url;
+        cfg.unlimited_ocr_apiserver = values.unlimited_ocr_server_url;
+      }
+      if (values.unlimited_ocr_api_key) {
+        cfg.unlimited_ocr_api_key = values.unlimited_ocr_api_key;
+      }
+      return {
+        apiKey: cfg,
+        baseUrl: values.unlimited_ocr_server_url,
+        modelInfo: [],
+      };
+    },
+    submitTransform: (values) => {
+      const cfg: Record<string, any> = {};
+      if (values.unlimited_ocr_server_url) {
+        cfg.unlimited_ocr_server_url = values.unlimited_ocr_server_url;
+        cfg.unlimited_ocr_apiserver = values.unlimited_ocr_server_url;
+      }
+      if (values.unlimited_ocr_api_key) {
+        cfg.unlimited_ocr_api_key = values.unlimited_ocr_api_key;
+      }
+      return {
+        instance_name: values.instance_name,
+        llm_factory: LLMFactory.UnlimitedOCR,
+        api_key: cfg,
+        base_url: values.unlimited_ocr_server_url ?? '',
+        model_info: [],
+      };
+    },
+    echoTransform: (instance) => {
+      const obj = parseApiKeyAsObject(instance.api_key_config) ?? {};
+      return {
+        unlimited_ocr_server_url:
+          obj.unlimited_ocr_server_url ??
+          obj.unlimited_ocr_apiserver ??
+          instance.base_url ??
+          'http://127.0.0.1:18000',
+        unlimited_ocr_api_key: obj.unlimited_ocr_api_key ?? '',
+      };
+    },
   },
 };

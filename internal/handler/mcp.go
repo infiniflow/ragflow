@@ -19,10 +19,8 @@ package handler
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -35,10 +33,7 @@ import (
 )
 
 const (
-	defaultMCPServerPage     = 0
-	defaultMCPServerPageSize = 0
-	maxMCPServerPageSize     = 100
-	mcpServerDateFormat      = "2006-01-02T15:04:05"
+	mcpServerDateFormat = "2006-01-02T15:04:05"
 )
 
 // MCPHandler handles MCP server requests.
@@ -70,11 +65,8 @@ func NewMCPHandler(mcpService *service.MCPService) *MCPHandler {
 
 // CreateMCPServer creates an MCP server for the current user.
 func (h *MCPHandler) CreateMCPServer(c *gin.Context) {
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		common.RespondError(c, errorCode, errorMessage)
-		return
-	}
+	common.StartOperationLog(c, "create_mcp_server")
+	defer common.FinishOperationLog(c)
 
 	var req service.CreateMCPServerRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -83,41 +75,34 @@ func (h *MCPHandler) CreateMCPServer(c *gin.Context) {
 	}
 	ctx := c.Request.Context()
 
-	result, code, err := h.mcpService.CreateMCPServer(ctx, user.ID, req)
+	result, code, err := h.mcpService.CreateMCPServer(ctx, req)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
 		return
 	}
 
+	common.SetOperationResource(c, "mcp_id", result.ID)
 	common.RespondSuccess(c, result, "success")
 }
 
 // ListMCPServers lists MCP servers for an owned tenant or a requested tenant the caller belongs to.
 func (h *MCPHandler) ListMCPServers(c *gin.Context) {
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		common.RespondError(c, errorCode, errorMessage)
+
+	page, pageSize, err := common.ParsePagination(c.Request.URL.Query())
+	if err != nil {
+		common.RespondError(c, common.CodeDataError, err.Error())
 		return
 	}
 
-	page, err := parseMCPServerPage(c.Query("page"))
-	if err != nil {
-		common.RespondError(c, common.CodeDataError, err.Error())
-		return
-	}
-	pageSize, err := parseMCPServerPageSize(c.Query("page_size"))
-	if err != nil {
-		common.RespondError(c, common.CodeDataError, err.Error())
-		return
-	}
 	ctx := c.Request.Context()
 	orderby := c.DefaultQuery("orderby", "create_time")
 	desc := strings.ToLower(c.DefaultQuery("desc", "true")) != "false"
 	keywords := c.Query("keywords")
 	mcpIDs := getMCPIDsFromQuery(c)
 	tenantID := c.Query("tenant_id")
+	accessUserID := c.Query("access_user_id")
 
-	result, code, err := h.mcpService.ListMCPServers(ctx, user.ID, tenantID, mcpIDs, keywords, page, pageSize, orderby, desc)
+	result, code, err := h.mcpService.ListMCPServers(ctx, tenantID, accessUserID, mcpIDs, keywords, page, pageSize, orderby, desc)
 	if err != nil {
 		if code == common.CodeServerError {
 			common.Respond(c, http.StatusInternalServerError, code, nil, err.Error())
@@ -131,15 +116,10 @@ func (h *MCPHandler) ListMCPServers(c *gin.Context) {
 }
 
 func (h *MCPHandler) GetMCPServer(c *gin.Context) {
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		common.RespondError(c, errorCode, errorMessage)
-		return
-	}
 	ctx := c.Request.Context()
 	mcpID := c.Param("mcp_id")
 	if c.Query("mode") == "download" {
-		result, code, err := h.mcpService.ExportMCPServer(ctx, user.ID, mcpID)
+		result, code, err := h.mcpService.ExportMCPServer(ctx, mcpID)
 		if err != nil {
 			mcpDetailError(c, code, err)
 			return
@@ -148,7 +128,7 @@ func (h *MCPHandler) GetMCPServer(c *gin.Context) {
 		return
 	}
 
-	result, code, err := h.mcpService.GetMCPServer(ctx, user.ID, mcpID)
+	result, code, err := h.mcpService.GetMCPServer(ctx, mcpID)
 	if err != nil {
 		mcpDetailError(c, code, err)
 		return
@@ -166,10 +146,10 @@ func mcpDetailError(c *gin.Context, code common.ErrorCode, err error) {
 
 // UpdateMCPServer updates an MCP server for the current user.
 func (h *MCPHandler) UpdateMCPServer(c *gin.Context) {
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		common.RespondError(c, errorCode, errorMessage)
-		return
+	common.StartOperationLog(c, "update_mcp_server")
+	defer common.FinishOperationLog(c)
+	if id := c.Param("mcp_id"); id != "" {
+		common.SetOperationResource(c, "mcp_id", id)
 	}
 
 	mcpID := c.Param("mcp_id")
@@ -179,7 +159,7 @@ func (h *MCPHandler) UpdateMCPServer(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	result, code, err := h.mcpService.UpdateMCPServer(ctx, user.ID, mcpID, req)
+	result, code, err := h.mcpService.UpdateMCPServer(ctx, mcpID, req)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
 		return
@@ -190,13 +170,14 @@ func (h *MCPHandler) UpdateMCPServer(c *gin.Context) {
 
 // DeleteMCPServer deletes an MCP server for the current user.
 func (h *MCPHandler) DeleteMCPServer(c *gin.Context) {
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		common.RespondError(c, errorCode, errorMessage)
-		return
+	common.StartOperationLog(c, "delete_mcp_server")
+	defer common.FinishOperationLog(c)
+	if id := c.Param("mcp_id"); id != "" {
+		common.SetOperationResource(c, "mcp_id", id)
 	}
+
 	ctx := c.Request.Context()
-	_, code, err := h.mcpService.DeleteMCPServer(ctx, user.ID, c.Param("mcp_id"))
+	_, code, err := h.mcpService.DeleteMCPServer(ctx, c.Param("mcp_id"))
 	if err != nil {
 		common.RespondError(c, code, err.Error())
 		return
@@ -205,8 +186,7 @@ func (h *MCPHandler) DeleteMCPServer(c *gin.Context) {
 	common.RespondSuccess(c, nil, "success")
 }
 
-// mcpErrorResponse maps the import / test sentinel errors to the response
-// codes Python's mcp_api emits.
+// mcpErrorResponse maps import / test sentinel errors to API response codes.
 func mcpErrorResponse(c *gin.Context, err error) bool {
 	if err == nil {
 		return false
@@ -235,8 +215,7 @@ func mcpErrorMessage(err error) string {
 	// service wraps its sentinels as "<sentinel>: <detail>" via
 	// fmt.Errorf("%w: ...", err). Surface the detail when present so the
 	// SSRF guard's per-failure message (e.g. "URL resolves to a non-public
-	// address (...).") reaches the caller verbatim, matching what Python's
-	// _assert_mcp_url_is_safe returns.
+	// address (...).") reaches the caller verbatim.
 	switch {
 	case errors.Is(err, service.ErrMCPInvalidURL):
 		if detail := unwrapDetail(err, service.ErrMCPInvalidURL); detail != "" {
@@ -284,11 +263,8 @@ type ImportMCPRequest struct {
 // @Param request body handler.ImportMCPRequest true "import config"
 // @Router /api/v1/mcp/servers/import [post]
 func (h *MCPHandler) ImportMCPServers(c *gin.Context) {
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		common.RespondError(c, errorCode, errorMessage)
-		return
-	}
+	common.StartOperationLog(c, "import_mcp_servers")
+	defer common.FinishOperationLog(c)
 
 	body, err := io.ReadAll(c.Request.Body)
 	if err != nil {
@@ -305,8 +281,7 @@ func (h *MCPHandler) ImportMCPServers(c *gin.Context) {
 
 	rawServers, hasServers := raw["mcpServers"]
 	if !hasServers {
-		// Match Python validate_request: code 101, message includes the
-		// trailing "; " separator the Python decorator emits.
+		// Return ARGUMENT_ERROR (101) with the trailing "; " separator expected by callers.
 		common.RespondError(c, common.CodeArgumentError, "required argument are missing: mcpServers; ")
 		return
 	}
@@ -323,13 +298,12 @@ func (h *MCPHandler) ImportMCPServers(c *gin.Context) {
 
 	var timeout float64
 	if rawTimeout, ok := raw["timeout"]; ok {
-		// Ignore parse errors for timeout to match Python's get_float
-		// default-on-failure behavior; the service applies its own
+		// Ignore parse errors for timeout; the service applies its own
 		// 10 s fallback when timeout <= 0.
 		_ = json.Unmarshal(rawTimeout, &timeout)
 	}
 	ctx := c.Request.Context()
-	results, err := h.mcpService.ImportServers(ctx, user.ID, servers, timeout)
+	results, err := h.mcpService.ImportServers(ctx, servers, timeout)
 	if err != nil {
 		if permissionresponse.IsPermissionError(err) {
 			code, normalized := permissionresponse.Normalize(err)
@@ -340,6 +314,13 @@ func (h *MCPHandler) ImportMCPServers(c *gin.Context) {
 		return
 	}
 
+	mcpIDs := make([]string, 0, len(results))
+	for _, result := range results {
+		if result.ID != "" {
+			mcpIDs = append(mcpIDs, result.ID)
+		}
+	}
+	common.SetOperationResource(c, "mcp_ids", mcpIDs)
 	common.RespondSuccess(c, gin.H{"results": results}, "success")
 }
 
@@ -352,10 +333,10 @@ func (h *MCPHandler) ImportMCPServers(c *gin.Context) {
 // @Param request body service.TestServerRequest true "test parameters"
 // @Router /api/v1/mcp/servers/{mcp_id}/test [post]
 func (h *MCPHandler) TestMCPServer(c *gin.Context) {
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		common.RespondError(c, errorCode, errorMessage)
-		return
+	common.StartOperationLog(c, "test_mcp_server")
+	defer common.FinishOperationLog(c)
+	if id := c.Param("mcp_id"); id != "" {
+		common.SetOperationResource(c, "mcp_id", id)
 	}
 
 	mcpID := c.Param("mcp_id")
@@ -383,7 +364,7 @@ func (h *MCPHandler) TestMCPServer(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
-	tools, err := h.mcpService.TestServer(ctx, user.ID, mcpID, &req)
+	tools, err := h.mcpService.TestServer(ctx, mcpID, &req)
 	if mcpErrorResponse(c, err) {
 		return
 	}
@@ -416,31 +397,6 @@ func formatMCPServerDate(date *time.Time) string {
 		return ""
 	}
 	return date.Format(mcpServerDateFormat)
-}
-
-func parseMCPServerPage(value string) (int, error) {
-	if value == "" {
-		return defaultMCPServerPage, nil
-	}
-	page, err := strconv.Atoi(value)
-	if err != nil {
-		return 0, fmt.Errorf("page must be an integer")
-	}
-	return page, nil
-}
-
-func parseMCPServerPageSize(value string) (int, error) {
-	if value == "" {
-		return defaultMCPServerPageSize, nil
-	}
-	pageSize, err := strconv.Atoi(value)
-	if err != nil {
-		return 0, fmt.Errorf("page_size must be an integer")
-	}
-	if pageSize > maxMCPServerPageSize {
-		return 0, fmt.Errorf("page_size must be less than or equal to %d", maxMCPServerPageSize)
-	}
-	return pageSize, nil
 }
 
 func getMCPIDsFromQuery(c *gin.Context) []string {

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build integration
 
 package nlp
@@ -25,6 +41,7 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
 	"ragflow/internal/server/config"
+	"ragflow/internal/testutil"
 	"ragflow/internal/tokenizer"
 
 	"github.com/glebarez/sqlite"
@@ -175,9 +192,7 @@ func newRetrievalIntegrationFixture(t *testing.T, backend string, lexicalBoost .
 	// and pagination fixtures opt out so unrelated content is not boosted by
 	// important_kwd^30/important_tks^20. Existing ES and reranker fixtures retain it.
 	boostLexical := len(lexicalBoost) == 0 || lexicalBoost[0]
-	if err := common.InitLogger("error", common.FileOutput{}, ""); err != nil {
-		t.Fatal(err)
-	}
+	common.InitLogger("error", common.FileOutput{}, "")
 	if !tokenizer.IsInitialized() {
 		if err := tokenizer.Init(&tokenizer.PoolConfig{MinSize: 1, MaxSize: 2}); err != nil {
 			t.Fatalf("initialize production tokenizer: %v", err)
@@ -210,7 +225,7 @@ func newRetrievalIntegrationFixture(t *testing.T, backend string, lexicalBoost .
 	}
 	modelName := info.ModelID
 	model := models.NewEmbeddingModel(models.NewBuiltinModel(baseURL, modelName), &modelName, &models.APIConfig{}, 512)
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "documents.db")), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "documents.db")), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}

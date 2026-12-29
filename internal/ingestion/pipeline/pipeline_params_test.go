@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package pipeline
 
 import (
@@ -18,6 +34,35 @@ func buildTestParserConfig(t *testing.T, dsl []byte, overrides map[string]any) e
 	return config
 }
 
+func TestBuildParserConfigStripsSpreadsheetParserOptions(t *testing.T) {
+	dsl := []byte(`{"components":{"Parser:p":{"obj":{"component_name":"Parser","params":{
+		"pdf":{"parse_method":"TCADP Parser","table_result_type":"1"},
+		"spreadsheet":{"parse_method":"DeepDOC","column_mode":"manual"}
+	}}}}}`)
+	sheet := map[string]any{
+		"parse_method": "TCADP Parser", "tcadp_api_key": "unused", "tcadp_apiserver": "unused",
+		"table_result_type": "1", "markdown_image_response_type": "1", "column_mode": "auto",
+	}
+	for _, tc := range []struct {
+		raw  map[string]any
+		mode string
+	}{
+		{nil, "manual"},
+		{map[string]any{"Parser:p": map[string]any{"setups": map[string]any{"spreadsheet": sheet}}}, "auto"},
+	} {
+		params := buildTestParserConfig(t, dsl, tc.raw)["Parser:p"].(map[string]any)
+		if !reflect.DeepEqual(params["spreadsheet"], map[string]any{"column_mode": tc.mode}) {
+			t.Errorf("unexpected spreadsheet setup: %v", params["spreadsheet"])
+		}
+		if !reflect.DeepEqual(params["pdf"], map[string]any{"parse_method": "TCADP Parser", "table_result_type": "1"}) {
+			t.Errorf("PDF setup changed: %v", params["pdf"])
+		}
+	}
+	if sheet["parse_method"] != "TCADP Parser" {
+		t.Fatal("modified the caller's setup")
+	}
+}
+
 // generalDSL returns a minimal DSL resembling the "general" template's component
 // structure, with one Parser and one Chunker component.
 func generalDSL(t *testing.T) []byte {
@@ -34,9 +79,9 @@ func generalDSL(t *testing.T) []byte {
 					},
 				},
 			},
-			"Chunker:LegalReadersDecide": map[string]any{
+			"GeneralChunker:LegalReadersDecide": map[string]any{
 				"obj": map[string]any{
-					"component_name": "Chunker",
+					"component_name": "GeneralChunker",
 					"params": map[string]any{
 						"outputs":       map[string]any{},
 						"chunk_size":    float64(512),
@@ -132,6 +177,7 @@ func TestBuildParserConfig_DropsLegacyFlatFields(t *testing.T) {
 	raw := map[string]any{
 		"chunk_token_num":    256,
 		"image_context_size": 10,
+		"toc_extraction":     true,
 	}
 	result := buildTestParserConfig(t, dslJSON, raw)
 	for key := range raw {
@@ -159,15 +205,55 @@ func TestBuildParserConfig_DropsUnknownParamKey(t *testing.T) {
 	}
 }
 
+func TestBuildParserConfig_DropsRetiredParserFamilySuffix(t *testing.T) {
+	dslJSON := generalDSL(t)
+	raw := map[string]any{
+		"Parser:HipSignsRhyme": map[string]any{
+			"pdf": map[string]any{
+				"parse_method": "deepdoc",
+				"suffix":       []any{"pdf"},
+			},
+			"docx": map[string]any{"suffix": []any{"docx"}},
+		},
+	}
+	result := buildTestParserConfig(t, dslJSON, raw)
+	params := result["Parser:HipSignsRhyme"].(map[string]any)
+
+	pdf, ok := params["pdf"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected pdf family, got %T", params["pdf"])
+	}
+	if _, found := pdf["suffix"]; found {
+		t.Errorf("pdf suffix must not survive: %#v", pdf)
+	}
+	if pdf["parse_method"] != "deepdoc" {
+		t.Errorf("pdf parse_method = %v, want deepdoc", pdf["parse_method"])
+	}
+
+	docx, ok := params["docx"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected docx family, got %T", params["docx"])
+	}
+	if _, found := docx["suffix"]; found {
+		t.Errorf("docx suffix must not survive: %#v", docx)
+	}
+
+	// The cleanup must not mutate the caller's request map.
+	originalPDF := raw["Parser:HipSignsRhyme"].(map[string]any)["pdf"].(map[string]any)
+	if _, found := originalPDF["suffix"]; !found {
+		t.Error("BuildParserConfig mutated the caller's parser config")
+	}
+}
+
 // --- BuildParserConfig ---
 
 func TestBuildParserConfig_ShallowMerge_NestedParam(t *testing.T) {
 	// A component with a nested-map param "chunk" that has sub-keys.
 	dsl := map[string]any{
 		"components": map[string]any{
-			"Chunker:xyz": map[string]any{
+			"GeneralChunker:xyz": map[string]any{
 				"obj": map[string]any{
-					"component_name": "Chunker",
+					"component_name": "GeneralChunker",
 					"params": map[string]any{
 						"outputs": map[string]any{},
 						"chunk": map[string]any{
@@ -186,15 +272,15 @@ func TestBuildParserConfig_ShallowMerge_NestedParam(t *testing.T) {
 
 	// User only overrides one sub-key of "chunk".
 	overrides := map[string]any{
-		"Chunker:xyz": map[string]any{
+		"GeneralChunker:xyz": map[string]any{
 			"chunk": map[string]any{"size": float64(1024)},
 		},
 	}
 
 	result := buildTestParserConfig(t, dslJSON, overrides)
-	chunker, ok := result["Chunker:xyz"].(map[string]any)
+	chunker, ok := result["GeneralChunker:xyz"].(map[string]any)
 	if !ok {
-		t.Fatal("expected Chunker:xyz in result")
+		t.Fatal("expected GeneralChunker:xyz in result")
 	}
 	chunk, ok := chunker["chunk"].(map[string]any)
 	if !ok {
@@ -223,7 +309,7 @@ func TestBuildParserConfig_FlattensNestedParserSetups(t *testing.T) {
 						"outputs": map[string]any{"html": map[string]any{"type": "string"}},
 						"setups": map[string]any{
 							"pdf":         map[string]any{"parse_method": "deepdoc", "lang": "Chinese"},
-							"spreadsheet": map[string]any{"parse_method": "deepdoc"},
+							"spreadsheet": map[string]any{},
 						},
 					},
 				},
@@ -270,15 +356,15 @@ func TestBuildParserConfig_FlattensNestedParserSetups(t *testing.T) {
 	if !ok {
 		t.Fatal("spreadsheet family from DSL defaults missing")
 	}
-	if spreadsheet["parse_method"] != "deepdoc" {
-		t.Errorf("spreadsheet parse_method = %v, want deepdoc from DSL defaults", spreadsheet["parse_method"])
+	if len(spreadsheet) != 0 {
+		t.Errorf("spreadsheet defaults = %v, want no parser selector", spreadsheet)
 	}
 }
 
 // The runtime passes Doc.ParserConfig as override_params, where top-level
 // keys from the override replace the DSL-baked ones. A legacy nested Parser
 // entry must be lifted BEFORE that merge — otherwise the DSL's flat families
-// win over the user's override once FlattenLegacyParserSetups applies its
+// win over the user's override once NormalizeParserSetups applies its
 // top-level-wins rule inside NewParserComponent.
 func TestNormalizeParserConfigSetups(t *testing.T) {
 	raw := map[string]any{
@@ -289,9 +375,13 @@ func TestNormalizeParserConfigSetups(t *testing.T) {
 		},
 		"Extractor:AutoExtractDefault": map[string]any{"llm_id": "llm-a"},
 		"metadata":                     map[string]any{"enabled": true},
+		"toc_extraction":               true,
 	}
 
 	out := NormalizeParserConfigSetups(raw)
+	if _, ok := out["toc_extraction"]; ok {
+		t.Fatal("retired toc_extraction setting survived runtime normalization")
+	}
 
 	parser, ok := out["Parser:HipSignsRhyme"].(map[string]any)
 	if !ok {
@@ -348,14 +438,14 @@ func TestNormalizeParserConfigSetups_EmptyNestedMap(t *testing.T) {
 func TestBuildParserConfig_ScalarOverridePreservesOtherDefaults(t *testing.T) {
 	dslJSON := generalDSL(t)
 	overrides := map[string]any{
-		"Chunker:LegalReadersDecide": map[string]any{
+		"GeneralChunker:LegalReadersDecide": map[string]any{
 			"chunk_size": float64(1024),
 		},
 	}
 	result := buildTestParserConfig(t, dslJSON, overrides)
-	chunker, ok := result["Chunker:LegalReadersDecide"].(map[string]any)
+	chunker, ok := result["GeneralChunker:LegalReadersDecide"].(map[string]any)
 	if !ok {
-		t.Fatal("expected Chunker:LegalReadersDecide in result")
+		t.Fatal("expected GeneralChunker:LegalReadersDecide in result")
 	}
 	if chunker["chunk_size"] != float64(1024) {
 		t.Errorf("expected chunk_size=1024, got %v", chunker["chunk_size"])
@@ -398,8 +488,8 @@ func TestBuildParserConfig_AllComponentsPresent(t *testing.T) {
 	if _, ok := result["Parser:HipSignsRhyme"]; !ok {
 		t.Error("expected Parser:HipSignsRhyme")
 	}
-	if _, ok := result["Chunker:LegalReadersDecide"]; !ok {
-		t.Error("expected Chunker:LegalReadersDecide")
+	if _, ok := result["GeneralChunker:LegalReadersDecide"]; !ok {
+		t.Error("expected GeneralChunker:LegalReadersDecide")
 	}
 }
 
@@ -470,7 +560,7 @@ func TestComponentParamsDefaults_Basic(t *testing.T) {
 	if _, ok := parser["pdf"]; !ok {
 		t.Error("expected pdf to be present")
 	}
-	chunker := result["Chunker:LegalReadersDecide"]
+	chunker := result["GeneralChunker:LegalReadersDecide"]
 	if chunker["chunk_size"] != float64(512) {
 		t.Errorf("expected chunk_size=512, got %v", chunker["chunk_size"])
 	}
@@ -687,7 +777,7 @@ func TestBuildParserConfig_ExtractorBuiltInMetadataRetained(t *testing.T) {
 	}
 }
 
-func TestNormalizeExtractorParams_TableDriven(t *testing.T) {
+func TestNormalizeExtractorOverrides_TableDriven(t *testing.T) {
 	tests := []struct {
 		name     string
 		input    map[string]any
@@ -794,7 +884,7 @@ func TestNormalizeExtractorParams_TableDriven(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			out := NormalizeExtractorParams(tc.input)
+			out := normalizeExtractorOverrides(tc.input, nil)
 			tc.validate(t, out)
 		})
 	}
@@ -812,7 +902,6 @@ func compilerDSL(t *testing.T) []byte {
 						"outputs":                       map[string]any{},
 						"compilation_template_group_id": "",
 						"llm_id":                        "",
-						"plan":                          false,
 					},
 				},
 			},
@@ -899,8 +988,8 @@ func TestBuildParserConfig_CompilerRuntimeParamsSurvive(t *testing.T) {
 	if params["thinking"] != "disabled" {
 		t.Errorf("expected thinking override to survive, got %#v", params)
 	}
-	if plan, ok := params["plan"].(bool); !ok || plan {
-		t.Errorf("expected DSL default plan=false to be baked in, got %#v", params["plan"])
+	if _, hasPlan := params["plan"]; hasPlan {
+		t.Errorf("compiler DSL must not bake plan; wiki mode comes from template config, got %#v", params["plan"])
 	}
 }
 
@@ -1048,7 +1137,7 @@ func TestBuildParserConfig_TitleFamilyParamsSurviveBuiltinTemplates(t *testing.T
 var operatorFormParamKeys = map[string][]string{
 	"TitleChunker": {
 		"method", "levels", "hierarchy", "include_heading_content",
-		"root_chunk_as_heading", "chunk_token_cap",
+		"root_chunk_as_heading", "chunk_token_cap", "table_context_size", "image_context_size",
 		// Per-method persistence keys: each method's rules, hierarchy value
 		// and token cap are stored under their own key so the dataset config
 		// keeps them independent of the active method (the runtime reads only
@@ -1058,6 +1147,7 @@ var operatorFormParamKeys = map[string][]string{
 	},
 	"ManualChunker": {
 		"method", "levels", "hierarchy", "root_chunk_as_heading",
+		"table_context_size", "image_context_size",
 		"hierarchyRules", "groupRules", "hierarchyHierarchy", "hierarchyGroup",
 	},
 	"TokenChunker": {
@@ -1068,8 +1158,9 @@ var operatorFormParamKeys = map[string][]string{
 		"chunk_token_size", "overlapped_percent", "delimiters", "children_delimiters",
 		"enable_children", "table_context_size", "image_context_size",
 	},
-	"Tokenizer": {"search_method", "filename_embd_weight", "fields"},
-	"Extractor": {"llm_id", "keywords", "questions", "tags", "summary", "metadata"},
+	"TableChunker": {"rows_per_chunk", "include_header"},
+	"Tokenizer":    {"search_method", "filename_embd_weight", "fields"},
+	"Extractor":    {"llm_id", "keywords", "questions", "tags", "summary", "metadata"},
 }
 
 func TestBuildParserConfig_AcceptsOperatorFormParams(t *testing.T) {
@@ -1130,9 +1221,9 @@ var componentParamWhitelistExemptions = map[string]string{
 	"QAChunker":      "no operator form; param struct is not in the schema package",
 	"OneChunker":     "no user-editable params",
 	"PageChunker":    "no user-editable params",
-	"TableChunker":   "no user-editable params",
 	"Extractor":      "covered by the cpnID-prefixed dynamic whitelist",
 	"Compiler":       "covered by the cpnID-prefixed dynamic whitelist",
+	"MemoryMessage":  "no user-editable params",
 }
 
 // TestBuiltinTemplateComponentsHaveWhitelistCoverage pins the component-name
@@ -1197,5 +1288,39 @@ func TestBuildParserConfig_TitleFamilyStillDropsUnknownKeys(t *testing.T) {
 	}
 	if _, ok := params["method"]; !ok {
 		t.Errorf("declared key must survive, got %#v", params)
+	}
+}
+
+func TestBuildParserConfig_TableChunkerWhitelistAcceptsRowsPerChunkAndDropsUnknown(t *testing.T) {
+	// Stale canvas snapshot without rows_per_chunk baked into the template still
+	// accepts rows_per_chunk via componentParamSchemaKeys and drops unknown keys.
+	dslJSON := []byte(`{
+		"components": {
+			"TableChunker:LegacyTable": {
+				"obj": {
+					"component_name": "TableChunker",
+					"params": {
+						"outputs": {"chunks": {"type": "Array<Object>", "value": []}}
+					}
+				}
+			}
+		}
+	}`)
+	raw := map[string]any{
+		"TableChunker:LegacyTable": map[string]any{
+			"rows_per_chunk":      5,
+			"rows_per_chunk_typo": 9,
+		},
+	}
+	result := buildTestParserConfig(t, dslJSON, raw)
+	params, ok := result["TableChunker:LegacyTable"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected TableChunker params to survive, got %#v", result)
+	}
+	if params["rows_per_chunk"] != 5 {
+		t.Errorf("rows_per_chunk = %v, want 5", params["rows_per_chunk"])
+	}
+	if _, ok := params["rows_per_chunk_typo"]; ok {
+		t.Errorf("unknown key must be dropped, got %#v", params)
 	}
 }

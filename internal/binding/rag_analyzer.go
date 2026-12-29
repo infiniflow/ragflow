@@ -19,14 +19,22 @@
 package rag_analyzer
 
 /*
-#cgo CXXFLAGS: -std=c++20 -I${SRCDIR}/..
-#cgo linux LDFLAGS: ${SRCDIR}/cpp/cmake-build-release/librag_tokenizer_c_api.a -lstdc++ -lm -lpthread -lpcre2-8
-// Apple Silicon: Homebrew installs to /opt/homebrew; Intel Macs keep /usr/local.
-#cgo darwin,arm64 LDFLAGS: ${SRCDIR}/cpp/cmake-build-release/librag_tokenizer_c_api.a -lstdc++ -lm -lpthread /opt/homebrew/lib/libpcre2-8.a
-#cgo darwin,amd64 LDFLAGS: ${SRCDIR}/cpp/cmake-build-release/librag_tokenizer_c_api.a -lstdc++ -lm -lpthread /usr/local/lib/libpcre2-8.a
+#cgo linux LDFLAGS: -lstdc++ -lm -lpthread -ldl
+#cgo darwin LDFLAGS: -lc++ -lm -lpthread
+// Windows links the import library of the tokenizer DLL: Go assembles the PE
+// image itself, so a statically linked C++ archive never gets MinGW's CRT
+// startup and faults once the analyzer allocates its dictionary. The DLL runs
+// its own startup, and pcre2/libstdc++ are resolved inside it — nothing but the
+// extern "C" entry points crosses the boundary here. The DLL itself has to sit
+// beside the executable (see build.sh, which copies it next to the Go binary).
+#cgo windows LDFLAGS: ${SRCDIR}/cpp/cmake-build-release/librag_tokenizer_c_api.dll.a
 
 #include <stdlib.h>
+#ifdef _WIN32
 #include "cpp/rag_analyzer_c_api.h"
+#else
+#include <rag_analyzer_c_api.h>
+#endif
 */
 import "C"
 import (

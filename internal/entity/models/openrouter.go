@@ -68,13 +68,7 @@ func (o *OpenRouterModel) ChatWithMessages(ctx context.Context, modelName string
 	}
 	reqBody := buildRequestBody(chatModelConfig, modelName, messages, false)
 
-	if chatModelConfig != nil {
-		if chatModelConfig.Effort != nil {
-			reqBody["reasoning"] = map[string]interface{}{
-				"effort": chatModelConfig.Effort,
-			}
-		}
-	}
+	applyOpenRouterReasoningConfig(reqBody, chatModelConfig)
 
 	body, err := o.baseModel.doRequest(ctx, url, apiConfig, reqBody, nonStreamCallTimeout)
 	if err != nil {
@@ -110,20 +104,29 @@ func (o *OpenRouterModel) ChatStreamlyWithSender(ctx context.Context, modelName 
 	reqBody := buildRequestBody(modelConfig, modelName, messages, true)
 	reqBody["stream_options"] = map[string]any{"include_usage": true}
 
-	if modelConfig != nil {
-		if modelConfig.Thinking != nil {
-			reqBody["reasoning"] = map[string]interface{}{"enabled": *modelConfig.Thinking}
-		}
-		if modelConfig.Effort != nil {
-			reqBody["reasoning"] = map[string]interface{}{"effort": *modelConfig.Effort}
-		}
-	}
+	applyOpenRouterReasoningConfig(reqBody, modelConfig)
 
 	return o.baseModel.doStreamRequest(ctx, url, apiConfig, reqBody, streamCallTimeout, func(body io.ReadCloser) error {
 		// OpenRouter emits reasoning under delta.reasoning (not
 		// delta.reasoning_content), so it uses its own ParserConfig.
 		return HandleStreamingResponse(body, modelUsage, modelConfig, OpenRouterParserConfig, sender)
 	})
+}
+
+func applyOpenRouterReasoningConfig(reqBody map[string]any, config *ChatConfig) {
+	if config == nil {
+		return
+	}
+	reasoning := map[string]any{}
+	if config.Thinking != nil {
+		reasoning["enabled"] = *config.Thinking
+	}
+	if config.Effort != nil && (config.Thinking == nil || *config.Thinking) {
+		reasoning["effort"] = *config.Effort
+	}
+	if len(reasoning) > 0 {
+		reqBody["reasoning"] = reasoning
+	}
 }
 
 // OpenRouterEmbeddingResponse mirrors OpenRouter's embeddings response.
@@ -566,7 +569,32 @@ func (o *OpenRouterModel) ListModels(ctx context.Context, apiConfig *APIConfig) 
 		return nil, fmt.Errorf("invalid models list format")
 	}
 
-	return ParseListModel(modelList), nil
+	listed := decisionCatalogTypes("OpenRouter", ParseListModel(modelList))
+	var metadata struct {
+		Data []struct {
+			ID           string `json:"id"`
+			Architecture struct {
+				OutputModalities []string `json:"output_modalities"`
+			} `json:"architecture"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &metadata); err != nil {
+		return nil, fmt.Errorf("failed to parse model capabilities: %w", err)
+	}
+	decisions := make(map[string]bool)
+	for _, model := range metadata.Data {
+		for _, modality := range model.Architecture.OutputModalities {
+			if modality == "decisions" {
+				decisions[model.ID] = true
+			}
+		}
+	}
+	for i := range listed {
+		if decisions[listed[i].Name] {
+			listed[i].ModelTypes = normalizeModelTypes(append(listed[i].ModelTypes, "decision"))
+		}
+	}
+	return listed, nil
 }
 
 func (o *OpenRouterModel) Balance(ctx context.Context, apiConfig *APIConfig) (map[string]interface{}, error) {
@@ -640,5 +668,5 @@ func (o *OpenRouterModel) ShowTask(ctx context.Context, taskID string, apiConfig
 }
 
 func (o *OpenRouterModel) Decide(ctx context.Context, modelName *string, request *DecideRequest, apiConfig *APIConfig, modelUsage *common.ModelUsage) (*DecideResponse, error) {
-	return nil, fmt.Errorf("%s: no such method: Decide", o.Name())
+	return o.baseModel.decideMap(ctx, modelName, request, apiConfig, modelUsage, "../alpha/decisions", false, MaxDecisionQuestions)
 }

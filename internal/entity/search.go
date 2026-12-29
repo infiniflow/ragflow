@@ -42,3 +42,9 @@ type SearchListItem struct {
 	Nickname     *string `gorm:"column:nickname" json:"nickname,omitempty"`
 	TenantAvatar *string `gorm:"column:tenant_avatar" json:"tenant_avatar,omitempty"`
 }
+
+type SearchOwnerFilter struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Count int64  `json:"count"`
+}

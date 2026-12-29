@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build !ee
 
 package service
@@ -32,14 +48,14 @@ func TestPrepareCompletionKeepsActiveTenantIdentity(t *testing.T) {
 		t.Fatalf("create search: %v", err)
 	}
 
-	plan, code, err := NewSearchService().PrepareCompletion(ctx, "search-1", &SearchCompletionsRequest{Question: "question"})
+	_, plan, code, err := NewSearchService().PrepareCompletion(ctx, "search-1", &SearchCompletionsRequest{Question: "question"})
 	if err != nil {
 		t.Fatalf("PrepareCompletion() error = %v", err)
 	}
 	if code != common.CodeSuccess {
 		t.Fatalf("PrepareCompletion() code = %v, want success", code)
 	}
-	if plan.Identity != (Identity{UserID: "user-1", TenantID: "team-1"}) {
-		t.Fatalf("Identity = %+v, want user-1 in team-1", plan.Identity)
+	if plan.TenantID != "team-1" {
+		t.Fatalf("TenantID = %q, want team-1", plan.TenantID)
 	}
 }

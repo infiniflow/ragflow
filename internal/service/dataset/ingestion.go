@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package dataset
 
 import (
@@ -58,16 +74,16 @@ func (d *DatasetService) GetIngestionSummary(ctx context.Context, datasetID stri
 		if dao.IsNotFoundErr(err) {
 			return nil, common.CodeDataError, fmt.Errorf("invalid Dataset ID '%s'", datasetID)
 		}
-		return nil, common.CodeServerError, errors.New("database operation failed")
+		return nil, common.CodeServerError, fmt.Errorf("database operation failed: %w", err)
 	}
 
 	status, err := d.documentDAO.GetParsingStatusByKBID(ctx, dao.DB, datasetID)
 	if err != nil {
-		return nil, common.CodeServerError, errors.New("database operation failed")
+		return nil, common.CodeServerError, fmt.Errorf("database operation failed: %w", err)
 	}
 	downloadStatus, err := d.getDownloadStatus(ctx, datasetID)
 	if err != nil {
-		return nil, common.CodeServerError, errors.New("database operation failed")
+		return nil, common.CodeServerError, fmt.Errorf("database operation failed: %w", err)
 	}
 
 	return map[string]interface{}{
@@ -186,6 +202,10 @@ func (d *DatasetService) ListIngestionMessages(ctx context.Context, datasetID, l
 	if !isReadableIngestionLog(run) {
 		return nil, common.CodeDataError, errors.New("log not found")
 	}
+	if err := checkIngestionLogDocumentRead(ctx, run.DocumentID); err != nil {
+		code, permissionErr := permissionresponse.Normalize(err)
+		return nil, code, permissionErr
+	}
 	response := &IngestionMessagesResponse{}
 	if run.RunCount != nil {
 		response.RunCount = *run.RunCount
@@ -239,10 +259,10 @@ func (d *DatasetService) ListSyncLogs(ctx context.Context, datasetID string, pag
 	}
 
 	if page <= 0 {
-		page = 1
+		page = common.DefaultPage
 	}
 	if pageSize <= 0 {
-		pageSize = 30
+		pageSize = common.DefaultPageSize
 	}
 
 	connectors, err := d.connectorDAO.ListByDatasetID(ctx, dao.DB, datasetID)
@@ -300,10 +320,10 @@ func (d *DatasetService) ListIngestionLogs(ctx context.Context, datasetID string
 	}
 
 	if page <= 0 {
-		page = 1
+		page = common.DefaultPage
 	}
 	if pageSize <= 0 {
-		pageSize = 30
+		pageSize = common.DefaultPageSize
 	}
 
 	var (
@@ -312,7 +332,12 @@ func (d *DatasetService) ListIngestionLogs(ctx context.Context, datasetID string
 		err   error
 	)
 	if logType == "file" {
-		logs, total, err = d.pipelineLogDAO.GetFileLogsByKBID(ctx, dao.DB, datasetID, page, pageSize, terms, keywords, documentID, operationStatus, createDateFrom, createDateTo)
+		readableDocuments, scopeErr := readableIngestionLogDocuments(ctx, datasetID)
+		if scopeErr != nil {
+			code, permissionErr := permissionresponse.Normalize(scopeErr)
+			return nil, code, permissionErr
+		}
+		logs, total, err = d.pipelineLogDAO.GetFileLogsByKBID(ctx, dao.DB, datasetID, page, pageSize, terms, keywords, documentID, operationStatus, createDateFrom, createDateTo, readableDocuments)
 	} else {
 		logs, total, err = d.pipelineLogDAO.GetDatasetLogsByKBID(ctx, dao.DB, datasetID, page, pageSize, terms, operationStatus, createDateFrom, createDateTo, keywords, documentID)
 	}
@@ -371,6 +396,10 @@ func (d *DatasetService) GetIngestionLog(ctx context.Context, datasetID, logID s
 	if !isReadableIngestionLog(log) {
 		return nil, common.CodeDataError, errors.New("log not found")
 	}
+	if err := checkIngestionLogDocumentRead(ctx, log.DocumentID); err != nil {
+		code, permissionErr := permissionresponse.Normalize(err)
+		return nil, code, permissionErr
+	}
 
 	latestEvents, err := dao.NewIngestionTaskLogDAO().LatestEventsByPipelineLogIDs(ctx, dao.DB, []string{log.ID})
 	if err != nil {
@@ -423,6 +452,7 @@ func fileIngestionLogToMap(log *entity.PipelineOperationLog, latestEvent *servic
 		"kb_id":                  log.KbID,
 		"pipeline_id":            stringPointerValue(log.PipelineID),
 		"pipeline_title":         stringPointerValue(log.PipelineTitle),
+		"pipeline_version_id":    stringPointerValue(log.PipelineVersionID),
 		"parser_id":              log.ParserID,
 		"document_name":          log.DocumentName,
 		"document_suffix":        log.DocumentSuffix,

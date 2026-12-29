@@ -1,10 +1,28 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { HomeCard } from '@/components/home-card';
 import { MoreButton } from '@/components/more-button';
 import { SharedBadge } from '@/components/shared-badge';
 import { Card, CardContent } from '@/components/ui/card';
 import { useNavigatePage } from '@/hooks/logic-hooks/navigate-hooks';
 import { IDataset } from '@/interfaces/database/dataset';
+import { useSidebarCollapse } from '@/layouts/components/app-sidebar/use-sidebar-collapse';
 import { ChevronRight } from 'lucide-react';
+import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { DatasetDropdown } from './dataset-dropdown';
@@ -28,6 +46,12 @@ export function DatasetCard({
 }: DatasetCardProps) {
   const { t } = useTranslation();
   const { navigateToDataset } = useNavigatePage();
+  const { setCollapsed: setPrimarySidebarCollapsed } = useSidebarCollapse();
+
+  const handleCardClick = useCallback(() => {
+    setPrimarySidebarCollapsed(true);
+    navigateToDataset(dataset.id)();
+  }, [dataset.id, navigateToDataset, setPrimarySidebarCollapsed]);
 
   return (
     <HomeCard
@@ -45,8 +69,12 @@ export function DatasetCard({
           <MoreButton></MoreButton>
         </DatasetDropdown>
       }
-      sharedBadge={<SharedBadge>{dataset.nickname}</SharedBadge>}
-      onClick={navigateToDataset(dataset.id)}
+      sharedBadge={
+        <SharedBadge userId={dataset.user_id} ownerNickname={dataset.nickname}>
+          {dataset.nickname}
+        </SharedBadge>
+      }
+      onClick={handleCardClick}
     ></HomeCard>
   );
 }

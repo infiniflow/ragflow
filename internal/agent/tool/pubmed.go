@@ -23,10 +23,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"ragflow/internal/common"
 	"regexp"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
@@ -46,17 +46,16 @@ var pubmedDataImagePattern = regexp.MustCompile(`!?\[[a-z]+\]\(data:image/png;ba
 
 var pubmedNewlinePattern = regexp.MustCompile(`\n+`)
 
-// pubmedParams mirrors Python PubMedParam. Info() still only exposes query to
+// pubmedParams holds the PubMed search parameters. Info() exposes only query to
 // the LLM; top_n and email are canvas-side params merged with constructor
 // defaults at runtime.
 type pubmedParams struct {
-	Query string `json:"query"`
-	TopN  int    `json:"top_n"`
-	Email string `json:"email"`
+	Query string `json:"query" doc:"The search keywords to execute with PubMed. The keywords should be the most important words or terms, including synonyms, from the original request." required:"true"`
+	TopN  int    `json:"top_n" schema:"-" component:"-"`
+	Email string `json:"email" schema:"-" component:"-"`
 }
 
-// pubmedResult is one PubMed reference rendered with the same fields and
-// fallbacks as Python PubMed._format_pubmed_content.
+// pubmedResult is one formatted PubMed reference entry.
 type pubmedResult struct {
 	Title   string `json:"title"`
 	URL     string `json:"url"`
@@ -108,30 +107,19 @@ func NewPubMedToolWithDefaults(h *HTTPHelper, defaults pubmedParams) *PubMedTool
 // Info exposes only query to the LLM. Node parameters belong to canvas setup,
 // not model-emitted runtime arguments.
 func (p *PubMedTool) Info(_ context.Context) (*schema.ToolInfo, error) {
-	return &schema.ToolInfo{
-		Name: pubmedToolName,
-		Desc: pubmedToolDescription,
-		ParamsOneOf: schema.NewParamsOneOfByParams(map[string]*schema.ParameterInfo{
-			"query": {
-				Type:     schema.String,
-				Desc:     "The search keywords to execute with PubMed. The keywords should be the most important words or terms, including synonyms, from the original request.",
-				Required: true,
-			},
-		}),
-	}, nil
+	return BuildToolInfo(pubmedToolName, pubmedToolDescription, pubmedParams{})
 }
 
 func (p *PubMedTool) ComponentSpec() ComponentSpec {
-	return ComponentSpec{
-		Inputs: map[string]string{"query": "PubMed search query."},
-		Outputs: map[string]string{
-			"formalized_content": "Rendered PubMed references for downstream prompts.",
-			"json":               "PubMed result list.",
-		},
-		InputForm: map[string]any{
-			"query": map[string]any{"name": "Query", "type": "line"},
-		},
+	spec := BuildComponentSpec(pubmedParams{})
+	spec.Outputs = map[string]string{
+		"formalized_content": "Rendered PubMed references for downstream prompts.",
+		"json":               "PubMed result list.",
 	}
+	spec.InputForm = map[string]any{
+		"query": map[string]any{"name": "Query", "type": "line"},
+	}
+	return spec
 }
 
 func buildPubMedESearchURL(query string, topN int, email string) string {
@@ -276,7 +264,7 @@ func buildPubMedReferences(envelope map[string]any) ([]map[string]any, []map[str
 			continue
 		}
 		content := pubmedDataImagePattern.ReplaceAllString(pubmedText(item["content"]), "")
-		content = truncatePubMedRunes(content, 10000)
+		content = common.TruncateRunes(content, 10000)
 		if content == "" {
 			continue
 		}
@@ -327,13 +315,6 @@ func pubmedText(value any) string {
 		return text
 	}
 	return fmt.Sprint(value)
-}
-
-func truncatePubMedRunes(value string, limit int) string {
-	if utf8.RuneCountInString(value) <= limit {
-		return value
-	}
-	return string([]rune(value)[:limit])
 }
 
 func formatPubMedResult(article pubmedXMLArticle) pubmedResult {

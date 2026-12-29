@@ -35,7 +35,7 @@ import (
 // common.LogSearchRequest, whose level probe dereferences a nil AtomicLevel
 // until InitLogger runs.
 func TestMain(m *testing.M) {
-	_ = common.InitLogger("info", common.FileOutput{}, "vastbase_test")
+	common.InitLogger("info", common.FileOutput{}, "vastbase_test")
 	m.Run()
 }
 
@@ -842,6 +842,25 @@ func TestBuildSearchOutput(t *testing.T) {
 	skillOutput := buildSearchOutput([]string{"name"}, "skill", skill, true, nil)
 	if !reflect.DeepEqual(skillOutput, []string{"name", "skill_id"}) {
 		t.Fatalf("skill output = %#v", skillOutput)
+	}
+	parentFields := []string{
+		"id",
+		"content_with_weight",
+		"doc_id",
+		"docnm_kwd",
+		"kb_id",
+		"img_id",
+		"position_int",
+		"doc_type_kwd",
+		"extra",
+		"available_int",
+		"chunk_order_int",
+	}
+
+	parentOutput := buildSearchOutput(parentFields, "chunk", columns, false, nil)
+
+	if !reflect.DeepEqual(parentOutput, parentFields) {
+		t.Fatalf("parent metadata output = %#v, want %#v", parentOutput, parentFields)
 	}
 }
 

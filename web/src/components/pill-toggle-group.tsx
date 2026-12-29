@@ -15,13 +15,13 @@
  */
 
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
-import { LucideIcon } from 'lucide-react';
+import { cn } from '@/lib/utils';
 import { ReactNode, useCallback } from 'react';
 
 export interface PillToggleGroupOption {
   value: string;
   label: ReactNode;
-  icon?: LucideIcon;
+  icon?: ReactNode;
 }
 
 // Single-select pill-style tab group built on the shared ToggleGroup. Unlike
@@ -54,7 +54,7 @@ export function PillToggleGroup({
       type="single"
       value={value}
       onValueChange={handleValueChange}
-      className={className ?? 'gap-3'}
+      className={cn('gap-3', className)}
     >
       {options.map((option) => (
         <ToggleGroupItem
@@ -62,14 +62,8 @@ export function PillToggleGroup({
           value={option.value}
           className="flex-initial rounded-full border-0.5 border-border-default px-4 text-text-disabled first:rounded-l-full last:rounded-r-full hover:text-text-primary data-[state=on]:bg-bg-card data-[state=on]:text-text-primary"
         >
-          {option.icon ? (
-            <span className="flex items-center gap-1.5">
-              <option.icon className="size-4" />
-              {option.label}
-            </span>
-          ) : (
-            option.label
-          )}
+          {option.icon}
+          {option.label}
         </ToggleGroupItem>
       ))}
     </ToggleGroup>

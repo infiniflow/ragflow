@@ -28,6 +28,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 // userIDHex is a real RAGFlow user id: a 32-char hex UUID string produced by
@@ -37,7 +38,7 @@ const apiTokenUserIDHex = "0a1b2c3d4e5f60718293a4b5c6d7e8f90"
 
 func newAPITokenTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -102,6 +103,34 @@ func TestResolveAPITokenIdentityUnknownUserReturnsUnauthorized(t *testing.T) {
 	}
 	if identity != nil {
 		t.Fatalf("resolveAPITokenIdentity() identity = %v, want nil", identity)
+	}
+}
+
+// TestResolveAPITokenIdentityRejectsDisabledUser guards that an admin-disabled
+// account cannot keep using its API or beta keys: deactivation only rotates the
+// login token, so the key path must check the account status itself.
+func TestResolveAPITokenIdentityRejectsDisabledUser(t *testing.T) {
+	db := newAPITokenTestDB(t)
+	accessToken := "secret-token-value"
+	if err := db.Create(&entity.User{
+		ID:          apiTokenUserIDHex,
+		Email:       "a@example.com",
+		Nickname:    "alice",
+		AccessToken: &accessToken,
+		IsActive:    "0",
+	}).Error; err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+
+	orig := dao.DB
+	dao.DB = db
+	t.Cleanup(func() { dao.DB = orig })
+
+	uid := apiTokenUserIDHex
+	apiToken := &entity.APIToken{UserID: &uid, TenantID: "tenant-1"}
+	identity, code, err := (&UserService{}).resolveAPITokenIdentity(context.Background(), apiToken)
+	if err == nil || code != common.CodeUnauthorized || identity != nil {
+		t.Fatalf("resolveAPITokenIdentity() = (%v, %v, %v); want unauthorized for a disabled user", identityUserID(identity), code, err)
 	}
 }
 

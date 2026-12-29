@@ -1,13 +1,21 @@
-// Package mindmap implements the "mindmap" variant of KnowledgeCompiler,
-// mirroring Python's MindMapExtractor: the source chunks are packed into
-// token-budget batches; each batch gets one LLM call (system = the rendered
-// MIND_MAP_EXTRACTION_PROMPT, user = "Output:") whose markdown reply is
-// parsed (dictify semantics), list-to-kv converted, merged across batches,
-// and shaped into the {"id","children"} mind-map tree. The tree emits as one
-// product per node with parent links.
 //
-// Per PORT_PLAN.md the Markdown source is the LLM's reply, NOT the source
-// document Markdown, so the Parser component is not reused.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+// Package mindmap extracts a JSON tree from each batch of source chunks and
+// merges the trees into nodes and parent-child relations with source references.
 package mindmap
 
 import (
@@ -17,68 +25,40 @@ import (
 	"strings"
 
 	"ragflow/internal/agent/runtime"
+	appcommon "ragflow/internal/common"
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
 	"ragflow/internal/utility"
 )
 
 const mindmapJSONRetryMax = 3
 
-// batchSubmitter fans out the batch extraction jobs on the process-wide
-// knowledge-compilation pool. It is injected by the knowledge_compiler wiring
-// (component.go) so every stage shares one vCPU-sized concurrency bound; when
-// nil the batches run sequentially (the historic default).
-var batchSubmitter func(ctx context.Context, jobs []func() error) error
-
-// SetBatchSubmitter installs the shared-pool fan-out used by Run's extraction
-// stage. Pass nil to revert to serial execution.
-func SetBatchSubmitter(submit func(ctx context.Context, jobs []func() error) error) {
-	batchSubmitter = submit
-}
-
-// runBatches mirrors structure.runBatches: concurrent under the wired global
-// compiler pool, or serial when no submitter is set. The first error is
-// returned after all jobs settle; the global pool is never StopWait'd.
-func runBatches(ctx context.Context, jobs []func() error) error {
-	if len(jobs) == 0 {
-		return nil
-	}
-	if batchSubmitter != nil {
-		return batchSubmitter(ctx, jobs)
-	}
-	for _, j := range jobs {
-		if err := j(); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // Run executes the mindmap variant.
 func Run(ctx context.Context, deps common.Deps, param common.Param, inputs common.Inputs) (common.Outputs, error) {
-	docID := firstNonEmpty(inputs.DocID, deps.DatasetID)
+	docID := common.FirstNonEmpty(inputs.DocID, deps.DatasetID)
 	if docID == "" {
 		docID = "unknown"
 	}
-	llmID := firstNonEmpty(param.LLMID, inputs.LLMID)
+	llmID := common.FirstNonEmpty(param.LLMID, inputs.LLMID)
 	tenantID := deps.TenantID
 
 	if deps.Chat == nil {
 		return common.Outputs{}, fmt.Errorf("mindmap: chat model required")
 	}
 
-	// One LLM task per token-budget batch (mirrors __call__'s task fan-out).
-	batches := packMindmapBatches(inputs.Chunks, deps.Tokenizer)
+	batches, err := packMindmapBatches(inputs.Chunks, deps, param)
+	if err != nil {
+		return common.Outputs{}, err
+	}
 	results := make([]mindmapBatchResult, len(batches))
 	jobs := make([]func() error, 0, len(batches))
-	generated := deps.Progress.Sub(0, 3).Counter(ctx, len(batches))
+	generated := deps.Progress.Sub(0, 3).WithPhase("batch:generate").Counter(ctx, len(batches))
 	for i, batch := range batches {
-		i, batch := i, batch
 		jobs = append(jobs, func() error {
 			var lastParseErr error
 			for attempt := 0; attempt < mindmapJSONRetryMax; attempt++ {
 				resp, err := deps.Chat.Chat(ctx, common.ChatRequest{
 					LLMID:           llmID,
-					SystemPrompt:    renderPrompt(batch.text),
+					SystemPrompt:    batch.prompt,
 					UserPrompt:      userMessage,
 					JSONMode:        true,
 					DisableThinking: true,
@@ -108,7 +88,7 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 	// The extraction batches are LLM-bounded, not CPU-bounded: run them on the
 	// shared global compiler pool (vCPU-sized) when a submitter is wired in,
 	// otherwise fall back to serial execution (historic default).
-	if err := runBatches(ctx, jobs); err != nil {
+	if err := common.RunBatches(ctx, deps.BatchSubmitter, jobs); err != nil {
 		return common.Outputs{}, err
 	}
 
@@ -138,7 +118,7 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 	}
 
 	// Buffer every tree node in one slice; the component merges them into the
-	// upstream chunk stream (matching Python, which appends compiled units onto
+	// upstream chunk stream (matching , which appends compiled units onto
 	// the chunk list).
 	out := common.Outputs{
 		Products: products,
@@ -148,20 +128,22 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 }
 
 // treeToProducts flattens the shaped mind-map tree into entity/relation Products
-// so mindmap participates in dataset-level merge exactly like graph (plan §1.2,
-// aligning with Python's dataset_structure_merger which merges
+// so mindmap participates in dataset-level merge exactly like graph (aligning
+// with dataset_structure_merger, which merges
 // knowledge_graph_kwd IN {entity,relation} rows for structure_mindmap too).
 //
 // Mapping:
 //   - each node (including the root) → an entity product (kind="entity",
 //     name = node id, type = "mind_map").
 //   - each parent→child edge → a relation product (kind="relation",
-//     from = parent id, to = child id, type = "related", matching Python's
-//     mindmap structure-graph projection).
+//
+// from = parent id, to = child id, type = "related", matching
+//
+//	mindmap structure-graph projection).
 //
 // The entity/relation discriminator is carried in Meta["kind"] so the consumer's
 // mergeStructureDataset buckets entities by (name,type) and relations by
-// (from,type,to), matching graph/timeline.
+// (from,type,to), matching graph.
 func treeToProducts(tenantID, docID string, root *utility.Node, fallbackSourceChunkIDs []string) []common.Product {
 	var out []common.Product
 	if root == nil || root.ID == "" {
@@ -228,7 +210,7 @@ func treeToProducts(tenantID, docID string, root *utility.Node, fallbackSourceCh
 					Meta:     childMeta,
 				})
 			}
-			// Relation: parent → child edge (type = "related", Python default).
+			// Relation: parent → child edge (type = "related", default)
 			// A node may be repeated as the synthetic root when batch roots are
 			// merged; do not persist that self-loop.
 			if p.parent != child.ID {
@@ -268,7 +250,7 @@ func mindmapSourceChunkIDs(chunks []common.Chunk) []string {
 	seen := make(map[string]struct{}, len(chunks))
 	ids := make([]string, 0, len(chunks))
 	for i, chunk := range chunks {
-		if strings.TrimSpace(firstNonEmpty(chunk.Text, chunk.Content)) == "" {
+		if strings.TrimSpace(common.FirstNonEmpty(chunk.Text, chunk.Content)) == "" {
 			continue
 		}
 		id := strings.TrimSpace(chunk.ID)
@@ -397,19 +379,8 @@ func mergeMindmapBatchResults(results []mindmapBatchResult) *utility.Node {
 }
 
 func mergeMindmapIDs(left, right []string) []string {
-	seen := make(map[string]struct{}, len(left)+len(right))
-	merged := make([]string, 0, len(left)+len(right))
-	for _, ids := range [][]string{left, right} {
-		for _, id := range ids {
-			if id != "" {
-				if _, ok := seen[id]; !ok {
-					seen[id] = struct{}{}
-					merged = append(merged, id)
-				}
-			}
-		}
-	}
-	return merged
+	merged := appcommon.AppendUnique(make([]string, 0, len(left)+len(right)), left)
+	return appcommon.AppendUnique(merged, right)
 }
 
 // payloadJSON serializes the graph payload stored in content_with_weight.
@@ -425,20 +396,11 @@ func payloadJSON(payload map[string]any) string {
 func chunkTexts(chunks []common.Chunk) []string {
 	var out []string
 	for _, c := range chunks {
-		t := firstNonEmpty(c.Text, c.Content)
+		t := common.FirstNonEmpty(c.Text, c.Content)
 		if strings.TrimSpace(t) == "" {
 			continue
 		}
 		out = append(out, t)
 	}
 	return out
-}
-
-func firstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
 }

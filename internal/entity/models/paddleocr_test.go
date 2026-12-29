@@ -1,21 +1,41 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package models
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
-// TestPaddleOCRUploadFilename checks content-derived image extensions and the
+// TestOCRUploadFilename checks content-derived image extensions and the
 // unchanged PDF default, including both TIFF byte orders.
-func TestPaddleOCRUploadFilename(t *testing.T) {
+func TestOCRUploadFilename(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		data []byte
@@ -32,8 +52,39 @@ func TestPaddleOCRUploadFilename(t *testing.T) {
 		{"unrecognized", []byte("unknown"), "document.pdf"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := paddleOCRUploadFilename(tc.data); got != tc.want {
+			if got := ocrUploadFilename(tc.data); got != tc.want {
 				t.Fatalf("filename=%q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPaddleOCRDetectFileType(t *testing.T) {
+	pdfURL := "http://example.com/doc.pdf"
+	pdfURLWithQuery := "http://example.com/doc.pdf?token=123"
+	imgURL := "http://example.com/pic.png"
+	noExtURL := "http://example.com/doc-no-ext"
+
+	cases := []struct {
+		name    string
+		content []byte
+		url     *string
+		want    int
+	}{
+		{"pdf content nil url", []byte("%PDF-1.4"), nil, 0},
+		{"pdf content pdf url", []byte("%PDF-1.4"), &pdfURL, 0},
+		{"pdf content query url", []byte("%PDF-1.4"), &pdfURLWithQuery, 0},
+		{"pdf content no-ext url", []byte("%PDF-1.4"), &noExtURL, 0},
+		{"image content pdf url", []byte("\x89PNG\r\n\x1a\n"), &pdfURL, 0},
+		{"image content image url", []byte("\x89PNG\r\n\x1a\n"), &imgURL, 1},
+		{"image content nil url", []byte("\x89PNG\r\n\x1a\n"), nil, 1},
+		{"empty content nil url", nil, nil, 1},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := paddleOCRDetectFileType(tc.content, tc.url); got != tc.want {
+				t.Fatalf("paddleOCRDetectFileType = %d, want %d", got, tc.want)
 			}
 		})
 	}
@@ -70,10 +121,9 @@ func TestPaddleOCRLocalListModels(t *testing.T) {
 	}
 }
 
-// TestPaddleOCRConfigFromAPIKey pins the api_key JSON contract shared with
-// Python's PaddleOCROcrModel: the cloud provider stores
-// paddleocr_base_url / paddleocr_api_url, paddleocr_access_token and
-// paddleocr_algorithm in the api_key payload — either with the lower-case UI
+// TestPaddleOCRConfigFromAPIKey covers the resolution of
+// paddleocr_base_url / paddleocr_api_url and paddleocr_access_token
+// in the api_key payload — either with the lower-case UI
 // keys or the upper-case env-style keys the env auto-provisioning writes —
 // while a plain-text api_key (PaddleOCR.local bearer token) yields zero
 // values.
@@ -83,77 +133,65 @@ func TestPaddleOCRConfigFromAPIKey(t *testing.T) {
 		apiKey    string
 		wantURL   string
 		wantToken string
-		wantAlgo  string
 	}{
 		{
 			name:      "empty",
 			apiKey:    "",
 			wantURL:   "",
 			wantToken: "",
-			wantAlgo:  "",
 		},
 		{
 			name:      "plain token (PaddleOCR.local)",
 			apiKey:    "tok-123",
 			wantURL:   "",
 			wantToken: "",
-			wantAlgo:  "",
 		},
 		{
 			name:      "api_url payload",
-			apiKey:    `{"paddleocr_api_url":"http://ocr.test/api","paddleocr_access_token":"tok-456","paddleocr_algorithm":"PaddleOCR-VL"}`,
+			apiKey:    `{"paddleocr_api_url":"http://ocr.test/api","paddleocr_access_token":"tok-456"}`,
 			wantURL:   "http://ocr.test/api",
 			wantToken: "tok-456",
-			wantAlgo:  "PaddleOCR-VL",
 		},
 		{
 			name:      "base_url wins over api_url",
 			apiKey:    `{"paddleocr_base_url":"http://base.test","paddleocr_api_url":"http://api.test","paddleocr_access_token":"tok-789"}`,
 			wantURL:   "http://base.test",
 			wantToken: "tok-789",
-			wantAlgo:  "",
 		},
 		{
 			name:      "nested api_key key",
 			apiKey:    `{"api_key":{"paddleocr_api_url":"http://nested.test","paddleocr_access_token":"tok-nested"}}`,
 			wantURL:   "http://nested.test",
 			wantToken: "tok-nested",
-			wantAlgo:  "",
 		},
 		{
 			name:      "unrelated json ignored",
 			apiKey:    `{"openai_api_key":"sk-xxx"}`,
 			wantURL:   "",
 			wantToken: "",
-			wantAlgo:  "",
 		},
 		{
 			name:      "upper-case env-style payload",
-			apiKey:    `{"PADDLEOCR_BASE_URL":"http://envbase.test","PADDLEOCR_ACCESS_TOKEN":"tok-env","PADDLEOCR_ALGORITHM":"PP-OCRv5"}`,
+			apiKey:    `{"PADDLEOCR_BASE_URL":"http://envbase.test","PADDLEOCR_ACCESS_TOKEN":"tok-env"}`,
 			wantURL:   "http://envbase.test",
 			wantToken: "tok-env",
-			wantAlgo:  "PP-OCRv5",
 		},
 		{
 			name:      "upper-case api_url fallback",
 			apiKey:    `{"PADDLEOCR_API_URL":"http://envapi.test","PADDLEOCR_ACCESS_TOKEN":"tok-env2"}`,
 			wantURL:   "http://envapi.test",
 			wantToken: "tok-env2",
-			wantAlgo:  "",
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			url, token, algo := paddleOCRConfigFromAPIKey(tc.apiKey)
+			url, token := paddleOCRConfigFromAPIKey(tc.apiKey)
 			if url != tc.wantURL {
 				t.Errorf("baseURL = %q, want %q", url, tc.wantURL)
 			}
 			if token != tc.wantToken {
 				t.Errorf("accessToken = %q, want %q", token, tc.wantToken)
-			}
-			if algo != tc.wantAlgo {
-				t.Errorf("algorithm = %q, want %q", algo, tc.wantAlgo)
 			}
 		})
 	}
@@ -283,6 +321,68 @@ func TestPaddleOCRResolvedAPIConfig(t *testing.T) {
 	})
 }
 
+func TestPaddleOCRSubmissionTransportErrors(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		_, _ = io.WriteString(w, `{"data":`)
+	}))
+	defer server.Close()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialErr := errors.New("dial failed")
+	client := &http.Client{Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+		return nil, dialErr
+	})}
+	if _, err := submitPaddleOCR(client, req); !errors.Is(err, dialErr) || errors.Is(err, ErrPaddleOCRNoReplay) {
+		t.Fatalf("expected retryable connection failure, got %v", err)
+	}
+	if _, err := submitPaddleOCR(server.Client(), req); !errors.Is(err, io.ErrUnexpectedEOF) || !errors.Is(err, ErrPaddleOCRNoReplay) {
+		t.Fatalf("expected a truncated response to stop replay, got %v", err)
+	}
+}
+
+func TestPaddleOCRSubmissionHTTPStatus(t *testing.T) {
+	for _, tc := range []struct {
+		status   int
+		redirect bool
+	}{
+		{401, false},
+		{402, false},
+		{403, false},
+		{408, false},
+		{429, false},
+		{500, false},
+		{502, false},
+		{503, false},
+		{503, true},
+	} {
+		t.Run(fmt.Sprintf("%d/redirect=%t", tc.status, tc.redirect), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.redirect && r.Method == http.MethodPost {
+					http.Redirect(w, r, "/result", http.StatusSeeOther)
+					return
+				}
+				http.Error(w, "provider error", tc.status)
+			}))
+			defer server.Close()
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL, strings.NewReader("document"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = submitPaddleOCR(server.Client(), req)
+			var status *APIStatusError
+			if !errors.As(err, &status) || status.Status != tc.status || status.Body != "provider error\n" {
+				t.Fatalf("lost provider status or body: %v", err)
+			}
+			if !errors.Is(err, ErrPaddleOCRNoReplay) {
+				t.Fatalf("submission status must prevent replay: %v", err)
+			}
+		})
+	}
+}
+
 func TestPaddleOCRModelOCRFileRejectsInvalidEndpoint(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -311,6 +411,23 @@ func TestPaddleOCRModelOCRFileRejectsInvalidEndpoint(t *testing.T) {
 			var escapeErr url.EscapeError
 			if !errors.As(err, &escapeErr) {
 				t.Fatalf("OCRFile error = %v, want wrapped URL escape error", err)
+			}
+		})
+	}
+}
+
+func TestPaddleOCRPollResultURL(t *testing.T) {
+	withSSRFBypass(t)
+	driver := NewPaddleOCRModel(nil, URLSuffix{})
+	for _, tc := range []struct{ name, body, want string }{
+		{"nested URL takes precedence", `{"data":{"state":"done","resultUrl":{"jsonUrl":"nested"},"resultJsonUrl":"flat"}}`, "nested"},
+		{"flat URL fallback", `{"data":{"state":"done","resultJsonUrl":"flat"}}`, "flat"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := newStaticBodyServer(t, tc.body)
+			got, err := driver.pollPaddleOCRJob(t.Context(), nil, server.URL, "job-1")
+			if err != nil || got != tc.want {
+				t.Fatalf("pollPaddleOCRJob = %q, %v, want %q", got, err, tc.want)
 			}
 		})
 	}
@@ -358,44 +475,192 @@ func TestPaddleOCRModelOCRFileUnwrapsAPIKeyPayload(t *testing.T) {
 	}
 }
 
-// TestPaddleOCRLocalModelOCRFileResolvesPayload pins the local driver's share
-// of the same contract: bearer token and algorithm are resolved inside the
-// driver from the tenant api_key payload.
-func TestPaddleOCRLocalModelOCRFileResolvesPayload(t *testing.T) {
+// newPaddleOCRLocalStub starts a PaddleX service that answers POST requests on
+// /<route> with the given status and body, and returns a driver for it with a
+// tenant api_key payload config. It checks the bearer token of every request and
+// passes the decoded request body to check, if set.
+func newPaddleOCRLocalStub(t *testing.T, route string, status int, response string, check func(body map[string]any)) (*PaddleOCRLocalModel, *APIConfig) {
+	t.Helper()
 	withSSRFBypass(t)
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/layout-parsing" {
-			http.NotFound(w, r)
-			return
-		}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /"+route, func(w http.ResponseWriter, r *http.Request) {
 		if got, want := r.Header.Get("Authorization"), "Bearer tok-local"; got != want {
 			t.Errorf("Authorization = %q, want %q", got, want)
 		}
 		var body map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Errorf("decode body: %v", err)
-			return
-		}
-		if got, want := body["algorithm"], "PaddleOCR-VL"; got != want {
-			t.Errorf("algorithm = %v, want %v", got, want)
+		} else if check != nil {
+			check(body)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"errorCode":0,"result":{"layoutParsingResults":[{"markdown":{"text":"# Local Title\n"}}]}}`))
-	}))
-	defer server.Close()
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, response)
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
 
-	driver := NewPaddleOCRLocalModel(nil, URLSuffix{OCR: "layout-parsing"})
-	apiKey := fmt.Sprintf(`{"paddleocr_base_url":%q,"paddleocr_access_token":"tok-local","paddleocr_algorithm":"PaddleOCR-VL"}`, server.URL)
-	emptyBaseURL := ""
+	apiKey := fmt.Sprintf(`{"paddleocr_base_url":%q,"paddleocr_access_token":"tok-local"}`, server.URL)
+	return NewPaddleOCRLocalModel(nil, URLSuffix{OCR: route}), &APIConfig{ApiKey: &apiKey, BaseURL: new(string)}
+}
+
+// TestPaddleOCRLocalModelOCRFileResolvesPayload pins the local driver's share
+// of the same contract: bearer token and base URL are resolved inside the
+// driver from the tenant api_key payload, and request body conforms to the
+// official PaddleX layout-parsing endpoint without redundant algorithm parameters.
+func TestPaddleOCRLocalModelOCRFileResolvesPayload(t *testing.T) {
+	const response = `{"errorCode":0,"result":{"layoutParsingResults":[{"markdown":{"text":"# Local Title\n"}}]}}`
+	driver, apiConfig := newPaddleOCRLocalStub(t, "layout-parsing", http.StatusOK, response, func(body map[string]any) {
+		if _, hasAlgo := body["algorithm"]; hasAlgo {
+			t.Errorf("expected no algorithm field in local layout-parsing request, found: %v", body["algorithm"])
+		}
+		if got, want := body["fileType"], float64(0); got != want {
+			t.Errorf("fileType = %v, want %v", got, want)
+		}
+	})
 	modelName := "PaddleOCR-VL"
 
-	resp, err := driver.OCRFile(context.Background(), &modelName, []byte("%PDF-1.4"), nil, &APIConfig{ApiKey: &apiKey, BaseURL: &emptyBaseURL}, nil, nil)
+	resp, err := driver.OCRFile(context.Background(), &modelName, []byte("%PDF-1.4"), nil, apiConfig, nil, nil)
 	if err != nil {
 		t.Fatalf("OCRFile: %v", err)
 	}
 	if resp == nil || resp.Text == nil || !strings.Contains(*resp.Text, "Local Title") {
 		t.Fatalf("OCRFile text = %v, want Local Title", resp)
+	}
+
+	// Verify local driver tolerates nil modelName without panicking.
+	resp, err = driver.OCRFile(context.Background(), nil, []byte("%PDF-1.4"), nil, apiConfig, nil, nil)
+	if err != nil {
+		t.Fatalf("OCRFile with nil modelName: %v", err)
+	}
+	if resp == nil || resp.Text == nil || !strings.Contains(*resp.Text, "Local Title") {
+		t.Fatalf("OCRFile with nil modelName text = %v, want Local Title", resp)
+	}
+}
+
+// TestPaddleOCRDriversHonorConfiguredTimeout pins the configurable deadline of
+// both drivers: an OCR call that outlasts the shared long-operation default
+// fails without a configured timeout and completes with one.
+func TestPaddleOCRDriversHonorConfiguredTimeout(t *testing.T) {
+	withSSRFBypass(t)
+	original := longOpCallTimeout
+	longOpCallTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { longOpCallTimeout = original })
+
+	// slow answers only after the default deadline has passed.
+	slow := func(w http.ResponseWriter, r *http.Request, body string) {
+		select {
+		case <-time.After(300 * time.Millisecond):
+			_, _ = w.Write([]byte(body))
+		case <-r.Context().Done():
+		}
+	}
+	const result = `{"logId":"l1","errorCode":0,"result":{"layoutParsingResults":[{"markdown":{"text":"# Slow\n"}}]}}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/layout-parsing":
+			slow(w, r, result)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/ocr/jobs":
+			slow(w, r, `{"data":{"jobId":"job-1"}}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/ocr/jobs/job-1":
+			_, _ = w.Write([]byte(`{"data":{"state":"done","resultUrl":{"jsonUrl":"http://` + r.Host + `/result"}}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/result":
+			_, _ = w.Write([]byte("[" + result + "]"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	for _, tc := range []struct {
+		name    string
+		driver  ModelDriver
+		baseURL string
+	}{
+		{name: "local", driver: NewPaddleOCRLocalModel(nil, URLSuffix{OCR: "layout-parsing"}), baseURL: server.URL},
+		{name: "cloud", driver: NewPaddleOCRModel(nil, URLSuffix{OCR: "v2/ocr/jobs"}), baseURL: server.URL + "/api"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			modelName := "PaddleOCR-VL"
+			apiConfig := &APIConfig{BaseURL: &tc.baseURL}
+
+			_, err := tc.driver.OCRFile(t.Context(), &modelName, []byte("%PDF-1.4"), nil, apiConfig, &OCRConfig{}, nil)
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("OCRFile without a configured timeout: err = %v, want deadline exceeded", err)
+			}
+
+			resp, err := tc.driver.OCRFile(t.Context(), &modelName, []byte("%PDF-1.4"), nil, apiConfig, &OCRConfig{Timeout: 30 * time.Second}, nil)
+			if err != nil {
+				t.Fatalf("OCRFile with a configured timeout: %v", err)
+			}
+			if resp == nil || resp.Text == nil || !strings.Contains(*resp.Text, "Slow") {
+				t.Fatalf("OCRFile text = %v, want Slow", resp)
+			}
+		})
+	}
+}
+
+// TestPaddleOCRLocalModelConfiguredTimeoutOutlastsResponseHeaderTimeout guards
+// the synchronous driver: its service sends headers only when OCR is done, so
+// the shared client's response-header timeout would cap a configured timeout.
+// Without a configured timeout the shared client still applies.
+func TestPaddleOCRLocalModelConfiguredTimeoutOutlastsResponseHeaderTimeout(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(300 * time.Millisecond):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"errorCode":0,"result":{"layoutParsingResults":[{"markdown":{"text":"# Slow\n"}}]}}`))
+		case <-r.Context().Done():
+		}
+	}))
+	defer server.Close()
+
+	driver := NewPaddleOCRLocalModel(nil, URLSuffix{OCR: "layout-parsing"})
+	driver.baseModel.httpClient = &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: 50 * time.Millisecond}}
+	apiConfig := &APIConfig{BaseURL: &server.URL}
+
+	_, err := driver.OCRFile(t.Context(), nil, []byte("%PDF-1.4"), nil, apiConfig, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "timeout awaiting response headers") {
+		t.Fatalf("OCRFile without a configured timeout: err = %v, want response header timeout", err)
+	}
+
+	resp, err := driver.OCRFile(t.Context(), nil, []byte("%PDF-1.4"), nil, apiConfig, &OCRConfig{Timeout: 30 * time.Second}, nil)
+	if err != nil {
+		t.Fatalf("OCRFile with a configured timeout: %v", err)
+	}
+	if resp == nil || resp.Text == nil || !strings.Contains(*resp.Text, "Slow") {
+		t.Fatalf("OCRFile text = %v, want Slow", resp)
+	}
+}
+
+func TestPaddleOCRModelOCRFileRejectsEmptyModelName(t *testing.T) {
+	driver := NewPaddleOCRModel(nil, URLSuffix{OCR: "v2/ocr/jobs"})
+	baseURL := "https://ocr.example"
+
+	for _, tc := range []struct {
+		name      string
+		modelName *string
+	}{
+		{name: "nil modelName", modelName: nil},
+		{name: "empty modelName", modelName: ptr("")},
+		{name: "whitespace modelName", modelName: ptr("   ")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("OCRFile panicked: %v", r)
+				}
+			}()
+			resp, err := driver.OCRFile(t.Context(), tc.modelName, []byte("%PDF-1.4"), nil, &APIConfig{BaseURL: &baseURL}, nil, nil)
+			if resp != nil {
+				t.Fatalf("OCRFile response = %+v, want nil", resp)
+			}
+			if err == nil || !strings.Contains(err.Error(), "model name") {
+				t.Fatalf("OCRFile error = %v, want non-empty model name error", err)
+			}
+		})
 	}
 }
 
@@ -438,6 +703,7 @@ func TestPaddleOCRDriversPreserveLayout(t *testing.T) {
 	}
 	for _, local := range []bool{false, true} {
 		t.Run(fmt.Sprintf("local=%v", local), func(t *testing.T) {
+			model, token := "PaddleOCR-VL-1.8", "test-token"
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch {
@@ -445,6 +711,9 @@ func TestPaddleOCRDriversPreserveLayout(t *testing.T) {
 					var request map[string]any
 					if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 						t.Error(err)
+					}
+					if _, ok := request["model"]; ok {
+						t.Error("self-hosted requests must use the pipeline already configured on the server")
 					}
 					for _, key := range []string{"useDocOrientationClassify", "useDocUnwarping"} {
 						if request[key] != false {
@@ -457,6 +726,9 @@ func TestPaddleOCRDriversPreserveLayout(t *testing.T) {
 					json.Unmarshal(body, &obj)
 					json.NewEncoder(w).Encode(obj)
 				case r.Method == http.MethodPost:
+					if got := r.FormValue("model"); got != model {
+						t.Errorf("submitted model = %q, want %q", got, model)
+					}
 					fmt.Fprint(w, `{"data":{"jobId":"layout"}}`)
 				default:
 					fmt.Fprintf(w, `{"data":{"state":"done","resultUrl":{"jsonUrl":%q}}}`, "http://"+r.Host+"/result")
@@ -467,7 +739,6 @@ func TestPaddleOCRDriversPreserveLayout(t *testing.T) {
 			if local {
 				driver = NewPaddleOCRLocalModel(nil, URLSuffix{OCR: "layout-parsing"})
 			}
-			model, token := "PaddleOCR-VL-1.6", "test-token"
 			response, err := driver.OCRFile(t.Context(), &model, []byte("%PDF-1.4"), nil, &APIConfig{BaseURL: &server.URL, ApiKey: &token}, nil, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -662,6 +933,25 @@ func TestPaddleOCRResultErrorIdentifiesEntry(t *testing.T) {
 	}
 }
 
+func TestPaddleOCRResultReportsFirstProviderFailure(t *testing.T) {
+	body := `[
+		{},
+		{"logId":"bad-range","errorCode":1001,"errorMsg":"unreadable","result":{"ocrResults":[
+			{"prunedResult":{"page_index":3}},{"prunedResult":{}}
+		]}},
+		{"errorCode":1002,"errorMsg":"later failure"}
+	]`
+	_, err := parsePaddleOCRResultBody([]byte(body))
+	if !errors.Is(err, ErrPaddleOCRNoReplay) {
+		t.Fatalf("failed entries must prevent replay, got %v", err)
+	}
+	for _, detail := range []string{"entry 2", "bad-range", "source pages 4..5", "errorCode 1001", "unreadable"} {
+		if !strings.Contains(err.Error(), detail) {
+			t.Fatalf("missing first provider failure detail %q in %v", detail, err)
+		}
+	}
+}
+
 func TestOCRFileResponseDoesNotExposePageBlocks(t *testing.T) {
 	text := "recognized text"
 	response := OCRFileResponse{Text: &text, Warnings: []string{"internal warning"}, Pages: []OCRPage{{Index: 0, Blocks: []OCRBlock{{Text: text, BBox: []float64{1, 2, 3, 4}}}}}}
@@ -687,14 +977,15 @@ func TestPaddleOCRPartialFailuresPreservePageIdentity(t *testing.T) {
 		{"missing result recovery", first + "\n" + `{"result":{}}` + "\n" + third, []int{0, 2}, false},
 		{"trailing failure", first + "\n" + failed, []int{0}, false},
 		{"unknown page identity", first + "\n" + failed + "\n" + first, nil, true},
+		{"unknown page after empty entry", "{}\n" + first, nil, true},
 		{"known failed range", first + "\n" + `{"errorCode":1001,"result":{"layoutParsingResults":[{"prunedResult":{"page_index":1}},{"prunedResult":{"page_index":2}}]}}` + "\n" + first, []int{0, 3}, false},
 		{"all failed", failed, nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result, err := parsePaddleOCRResultBody([]byte(tc.body))
 			if tc.wantErr {
-				if err == nil {
-					t.Fatal("accepted result without trustworthy page identity or content")
+				if !errors.Is(err, ErrPaddleOCRNoReplay) {
+					t.Fatalf("expected unusable result to prevent replay, got %v", err)
 				}
 				return
 			}
@@ -757,11 +1048,135 @@ func TestPaddleOCRRejectsRepeatedOrDecreasingSourcePages(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "source page index") || !strings.Contains(err.Error(), "entry") {
 				t.Fatalf("expected identifiable source-page error, got %v", err)
 			}
+			if !errors.Is(err, ErrPaddleOCRNoReplay) {
+				t.Fatalf("page ordering errors must prevent replay: %v", err)
+			}
 		})
 	}
 	body := `{"result":{"layoutParsingResults":[{"prunedResult":{"page_index":2},"markdown":{"text":"third"}},{"prunedResult":{"page_index":4},"markdown":{"text":"fifth"}}]}}`
 	response, err := parsePaddleOCRResultBody([]byte(body))
 	if err != nil || len(response.Pages) != 2 || response.Pages[0].Index != 2 || response.Pages[1].Index != 4 {
 		t.Fatalf("valid source-page gaps rejected: response=%+v err=%v", response, err)
+	}
+}
+
+// paddleXBlankImageResult is what a healthy PaddleX layout-parsing service
+// returns for an image without text: success, one page, no recognized text.
+const paddleXBlankImageResult = `{"logId":"a1","errorCode":0,"errorMsg":"Success","result":{"layoutParsingResults":[{"prunedResult":{"width":32,"height":32,"parsing_res_list":[]},"markdown":{"text":"","images":{}}}],"dataInfo":{"type":"image","width":32,"height":32}}}`
+
+func TestPaddleOCRLocalModelVerifyOCRConnectionAcceptsTextFreeResult(t *testing.T) {
+	driver, apiConfig := newPaddleOCRLocalStub(t, "layout-parsing", http.StatusOK, paddleXBlankImageResult, func(body map[string]any) {
+		if got, want := body["fileType"], float64(1); got != want {
+			t.Errorf("fileType = %v, want %v (image)", got, want)
+		}
+		if s, _ := body["file"].(string); s == "" {
+			t.Errorf("probe sent no file content")
+		}
+	})
+
+	if err := driver.VerifyOCRConnection(context.Background(), apiConfig); err != nil {
+		t.Fatalf("VerifyOCRConnection rejected a healthy service: %v", err)
+	}
+
+	// Production parsing stays strict: the same text-free result is not a
+	// usable OCR result for a real document.
+	if _, err := driver.OCRFile(context.Background(), nil, paddleOCRProbePNG(), nil, apiConfig, nil, nil); err == nil ||
+		!strings.Contains(err.Error(), "parsed empty text") {
+		t.Fatalf("OCRFile error = %v, want parsed empty text", err)
+	}
+}
+
+func TestPaddleOCRLocalModelVerifyOCRConnectionRejectsBrokenService(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   string
+	}{
+		{"http error", http.StatusInternalServerError, `{"errorCode":500,"errorMsg":"boom"}`, "status 500"},
+		{"pipeline error", http.StatusOK, `{"logId":"a1","errorCode":1001,"errorMsg":"model not loaded"}`, "model not loaded"},
+		{"not a PaddleX result", http.StatusOK, `{}`, "contains no pages"},
+		{"empty array", http.StatusOK, `[]`, "no entries"},
+		{"null layout page", http.StatusOK, `{"errorCode":0,"result":{"layoutParsingResults":[null]}}`, "contains a null page"},
+		{"null ocr page", http.StatusOK, `{"errorCode":0,"result":{"ocrResults":[null]}}`, "contains a null page"},
+		{"null page next to a valid one", http.StatusOK, `{"errorCode":0,"result":{"layoutParsingResults":[{},null]}}`, "contains a null page"},
+		{"null entry", http.StatusOK, `[null]`, "contains no pages"},
+		{"one entry without pages", http.StatusOK, `[{"errorCode":0,"result":{"ocrResults":[{}]}},{"errorCode":0,"result":{}}]`, "entry 2"},
+		{"malformed layout page", http.StatusOK, `{"errorCode":0,"result":{"layoutParsingResults":[{"prunedResult":"broken"}]}}`, "invalid entry"},
+		{"malformed ocr page", http.StatusOK, `{"errorCode":0,"result":{"ocrResults":[{"prunedResult":"broken"}]}}`, "invalid entry"},
+		{"oversized response", http.StatusOK, `"` + strings.Repeat("a", paddleOCRVerifyMaxResponseBytes) + `"`, "response body exceeds"},
+		{"not JSON", http.StatusOK, `<html>hello</html>`, "invalid JSON"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			driver, apiConfig := newPaddleOCRLocalStub(t, "layout-parsing", tc.status, tc.body, nil)
+			err := driver.VerifyOCRConnection(t.Context(), apiConfig)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("VerifyOCRConnection error = %v, want it to contain %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestPaddleOCRLocalModelVerifyOCRConnectionAcceptsTextFreeOCRResults covers the
+// PP-OCR pipeline, which answers with ocrResults, and CheckConnection.
+func TestPaddleOCRLocalModelVerifyOCRConnectionAcceptsTextFreeOCRResults(t *testing.T) {
+	const response = `{"logId":"a1","errorCode":0,"errorMsg":"Success","result":{"ocrResults":[{"prunedResult":{"rec_texts":[],"rec_boxes":[]}}]}}`
+	driver, apiConfig := newPaddleOCRLocalStub(t, "ocr", http.StatusOK, response, nil)
+	if err := driver.VerifyOCRConnection(t.Context(), apiConfig); err != nil {
+		t.Fatalf("VerifyOCRConnection rejected a healthy service: %v", err)
+	}
+	if err := driver.CheckConnection(t.Context(), apiConfig); err != nil {
+		t.Fatalf("CheckConnection rejected a healthy service: %v", err)
+	}
+	//nolint:staticcheck // A nil context must not panic.
+	if err := driver.VerifyOCRConnection(nil, apiConfig); err != nil {
+		t.Fatalf("VerifyOCRConnection with a nil context: %v", err)
+	}
+}
+
+func TestPaddleOCRLocalModelVerifyOCRConnectionBoundsDeadline(t *testing.T) {
+	withSSRFBypass(t)
+
+	var remaining time.Duration
+	driver := NewPaddleOCRLocalModel(nil, URLSuffix{OCR: "layout-parsing"})
+	driver.baseModel.httpClient = &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		deadline, ok := req.Context().Deadline()
+		if !ok {
+			t.Error("probe request has no deadline")
+		}
+		remaining = time.Until(deadline)
+		return nil, errors.New("stop")
+	})}
+	baseURL := "http://127.0.0.1:1"
+	apiConfig := &APIConfig{BaseURL: &baseURL}
+
+	if err := driver.VerifyOCRConnection(t.Context(), apiConfig); err == nil {
+		t.Fatal("VerifyOCRConnection succeeded, want the transport error")
+	}
+	if remaining <= 0 || remaining > paddleOCRVerifyTimeout {
+		t.Fatalf("probe deadline in %v, want at most %v", remaining, paddleOCRVerifyTimeout)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := driver.VerifyOCRConnection(ctx, apiConfig); err == nil {
+		t.Fatal("VerifyOCRConnection succeeded, want the transport error")
+	}
+	if remaining <= 0 || remaining > 5*time.Second {
+		t.Fatalf("probe deadline in %v, want the caller's shorter 5s deadline", remaining)
+	}
+}
+
+func TestPaddleOCRProbePNGIsImage(t *testing.T) {
+	probe := paddleOCRProbePNG()
+	config, err := png.DecodeConfig(bytes.NewReader(probe))
+	if err != nil {
+		t.Fatalf("probe is not a valid PNG: %v", err)
+	}
+	if config.Width != 32 || config.Height != 32 {
+		t.Fatalf("probe is %dx%d, want 32x32", config.Width, config.Height)
+	}
+	if got := paddleOCRDetectFileType(probe, nil); got != 1 {
+		t.Fatalf("probe fileType = %d, want 1 (image)", got)
 	}
 }

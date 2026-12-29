@@ -31,10 +31,12 @@ type EngineType string
 
 const (
 	EngineElasticsearch EngineType = "elasticsearch"
+	EngineOpenSearch    EngineType = "opensearch"
 	EngineInfinity      EngineType = "infinity"
 	EngineOceanBase     EngineType = "oceanbase"
 	EngineSeekDB        EngineType = "seekdb"
 	EngineSereneDB      EngineType = "serenedb"
+	EngineOpenGauss     EngineType = "opengauss"
 	EngineVastbase      EngineType = "vastbase"
 )
 
@@ -77,7 +79,7 @@ type DocEngine interface {
 	GetHighlight(chunks []map[string]interface{}, keywords []string, fieldName string) map[string]string
 
 	// RunSQL runs a SQL query
-	RunSQL(ctx context.Context, tableName string, sqlText string, kbIDs []string, format string) ([]map[string]interface{}, error)
+	RunSQL(ctx context.Context, sqlText string, format string) ([]map[string]interface{}, error)
 
 	GetChunkIDs(chunks []map[string]interface{}) []string
 	KNNScores(ctx context.Context, chunks []map[string]interface{}, queryVector []float64, topK int) (map[string]interface{}, error)
@@ -128,6 +130,10 @@ func IsVastbase(engineName string) bool {
 type MessageQueue interface {
 	Init() error
 	Type() string
+	// InitConsumer creates the durable task consumers. The subject argument is
+	// retained from the single-lane contract but ignored: the engine creates one
+	// durable consumer per edition-specific priority lane — the enterprise build
+	// defines its own lane set, while the community build uses a single lane.
 	InitConsumer(subject string) error
 	PublishTask(subject string, payload []byte) error
 	PullMessages(ctx context.Context, messageCount int) ([]common.TaskHandle, error)
@@ -136,7 +142,7 @@ type MessageQueue interface {
 	ShowMessageQueue() (map[string]string, error)
 	CheckStatus() string
 
-	// dataset-level compile consumer (§11) surface.
+	// dataset-level compile consumer surface.
 	InitKnowledgeCompileStream() error
 	InitKnowledgeCompileConsumer() error
 	PublishKnowledgeCompile(subject string, payload []byte) error
@@ -147,8 +153,8 @@ type MessageQueue interface {
 	ReleaseKnowledgeCompileLease(key, holder string, revision uint64) error
 
 	// SubscribeNotify returns a channel of dataset ids pushed by
-	// PublishKnowledgeCompile on the notify.kc.workers subject (Option E
-	// §11.4: NATS as a wake-up, MySQL as the scheduling system of record).
+	// PublishKnowledgeCompile on the notify.kc.workers subject (NATS acts as a
+	// wake-up while MySQL is the scheduling system of record).
 	// Implementations return (nil, nil) when push wake-up is unavailable;
 	// callers must fall back to periodic polling in that case.
 	SubscribeNotify(ctx context.Context) (<-chan string, error)

@@ -18,6 +18,7 @@
 
 import { useHandleFilterSubmit } from '@/components/list-filter-bar/use-handle-filter-submit';
 import message from '@/components/ui/message';
+import { getPermissionListParams } from '@/ee/hooks/permission-list-params';
 import { ListDeletionKey } from '@/constants/list-deletion';
 import { useSetModalState } from '@/hooks/common-hooks';
 import { useHandleSearchChange } from '@/hooks/logic-hooks';
@@ -29,20 +30,22 @@ import { useDebounce } from 'ahooks';
 import { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams, useSearchParams } from 'react-router';
+
+export const SearchKeys = {
+  filters: () => ['searchFilters'] as const,
+};
+
 interface CreateSearchProps {
   name: string;
   description?: string;
 }
 
 interface CreateSearchResponse {
-  id: string;
-  name: string;
-  description: string;
+  search_id: string;
 }
 
 export const useCreateSearch = () => {
   const { t } = useTranslation();
-
   const {
     data,
     isError,
@@ -58,9 +61,6 @@ export const useCreateSearch = () => {
     },
     onSuccess: () => {
       message.success(t('message.created'));
-    },
-    onError: (error) => {
-      message.error(t('message.error', { error: error.message }));
     },
   });
 
@@ -82,11 +82,13 @@ export interface SearchListParams {
   orderby?: string;
   desc?: boolean;
   owner_ids?: string;
+  permissions?: string;
 }
 export interface ISearchAppProps {
   avatar: any;
   create_time: number;
   created_by: string;
+  user_id?: string;
   description: string;
   id: string;
   name: string;
@@ -104,6 +106,14 @@ interface SearchListResponse {
     total: number;
   };
   message: string;
+}
+
+export interface SearchFiltersResponse {
+  filter: {
+    owner: Array<{ id: string; label: string; count: number }>;
+    permission?: Array<{ id: string; count: number }>;
+  };
+  total: number;
 }
 
 export const useFetchSearchList = () => {
@@ -137,6 +147,7 @@ export const useFetchSearchList = () => {
             page_size: pagination.pageSize,
             page: pagination.current,
             owner_ids: filterValue.owner,
+            ...getPermissionListParams(filterValue),
           },
           paramsSerializer: { indexes: null },
         },
@@ -163,6 +174,29 @@ export const useFetchSearchList = () => {
     setFilterValue,
     handleFilterSubmit,
   };
+};
+
+export const useFetchSearchFilters = () => {
+  const {
+    data,
+    isFetching: isLoading,
+    isError,
+  } = useQuery<SearchFiltersResponse, Error>({
+    queryKey: SearchKeys.filters(),
+    initialData: { filter: { owner: [], permission: [] }, total: 0 },
+    queryFn: async () => {
+      const { data: response } = await searchService.getSearchList(
+        { params: { type: 'filter' } },
+        true,
+      );
+      if (response.code !== 0) {
+        throw new Error(response.message || 'Failed to fetch search filters');
+      }
+      return response.data;
+    },
+  });
+
+  return { data, isLoading, isError };
 };
 
 interface DeleteSearchProps {
@@ -195,6 +229,7 @@ interface IllmSettingEnableProps {
 export interface ISearchAppDetailProps {
   avatar: any;
   created_by: string;
+  user_id?: string;
   description: string;
   id: string;
   name: string;
@@ -214,7 +249,6 @@ export interface ISearchAppDetailProps {
     llm_setting: IllmSettingProps & IllmSettingEnableProps;
     top_k: number;
     rerank_candidates_count: number;
-    use_kg: boolean;
     keywords_similarity_weight?: number;
     web_search: boolean;
     chat_settingcross_languages: string[];
@@ -225,6 +259,7 @@ export interface ISearchAppDetailProps {
   };
   tenant_id: string;
   update_time: number;
+  operator_permission?: number;
 }
 
 interface SearchDetailResponse {
@@ -280,14 +315,12 @@ export const useDeleteSearch = () => {
       }
 
       queryClient.invalidateQueries({ queryKey: ['searchList'] });
+      queryClient.invalidateQueries({ queryKey: SearchKeys.filters() });
       markListItemsDeleted(ListDeletionKey.SearchList);
       return response;
     },
     onSuccess: () => {
       message.success(t('message.deleted'));
-    },
-    onError: (error) => {
-      message.error(t('message.error', { error: error.message }));
     },
   });
 
@@ -322,7 +355,7 @@ export const useUpdateSearch = () => {
       }
       return response.data;
     },
-    onSuccess: (data, variables) => {
+    onSuccess: (_data, variables) => {
       message.success(t('message.updated'));
       queryClient.invalidateQueries({
         queryKey: ['searchDetail', variables.search_id],
@@ -369,33 +402,38 @@ export const useRenameSearch = () => {
 
   const onSearchRenameOk = useCallback(
     async (name: string, callBack?: () => void) => {
-      let res;
       setLoading(true);
-      if (search?.id) {
-        try {
+      let saved = false;
+      try {
+        if (search?.id) {
           const response = await searchService.getSearchDetail({
-            search_id: search?.id,
+            search_id: search.id,
           });
           const detail = response.data?.data;
 
           // oxlint-disable-next-line typescript/no-unused-vars
           const { id, created_by, update_time, ...searchDataTemp } = detail;
-          res = await updateSearch({
+          await updateSearch({
             ...searchDataTemp,
-            name: name,
-            search_id: search?.id,
+            name,
+            search_id: search.id,
           } as unknown as IUpdateSearchProps);
-        } catch (e) {
-          console.error('error', e);
+          saved = true;
+        } else {
+          const created = await createSearch({ name });
+          if (created && !search?.id) {
+            navigateToSearch(created.search_id)();
+            saved = true;
+          }
         }
-      } else {
-        res = await createSearch({ name: name });
+      } catch {
+        // Request failures are already reported by the request layer; keep
+        // the dialog open so the user can retry.
+      } finally {
+        // Always release the loading state, even when the request throws.
+        setLoading(false);
       }
-      if (res && !search?.id) {
-        navigateToSearch(res?.search_id)();
-      }
-      setLoading(false);
-      if (res) {
+      if (saved) {
         callBack?.();
         handleHideModal();
       }

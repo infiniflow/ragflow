@@ -1,5 +1,3 @@
-//go:build integration
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -15,6 +13,8 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 //
+
+//go:build integration
 
 package api
 
@@ -105,7 +105,6 @@ func InitServerTestConfig() *ServerTestConfig {
 		"delimiter":          "\n",
 		"auto_keywords":      0,
 		"auto_questions":     0,
-		"html4excel":         false,
 		"image_context_size": 0,
 		"table_context_size": 0,
 		"topn_tags":          3,

@@ -70,9 +70,6 @@ func TestExtractPipelinePayload_UnwrapsSingleTerminalOutput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExtractPayload: %v", err)
 	}
-	if got := payload["output_format"]; got != "chunks" {
-		t.Fatalf("output_format = %v, want chunks", got)
-	}
 	chunks, ok := schema.ChunkCarrierToMaps(payload["chunks"])
 	if !ok {
 		t.Fatalf("chunks = %T, want []map[string]any", payload["chunks"])

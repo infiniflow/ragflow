@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
@@ -43,13 +59,13 @@ const ArrayEditor: React.FC<TypeEditorProps> = ({
   );
 
   // Handle validation settings change
-  const handleValidationChange = () => {
+  const handleValidationChange = (nextUniqueItems = uniqueItems) => {
     const validationProps: ObjectJSONSchema = {
       type: 'array',
       ...(isBooleanSchema(schema) ? {} : schema),
       minItems: minItems,
       maxItems: maxItems,
-      uniqueItems: uniqueItems || undefined,
+      uniqueItems: nextUniqueItems || undefined,
     };
 
     // Keep the items schema
@@ -66,6 +82,10 @@ const ArrayEditor: React.FC<TypeEditorProps> = ({
     }
 
     onChange(propsToKeep as ObjectJSONSchema);
+  };
+
+  const handleValidationBlur = () => {
+    handleValidationChange();
   };
 
   // Handle item schema changes
@@ -125,7 +145,7 @@ const ArrayEditor: React.FC<TypeEditorProps> = ({
               setMinItems(value);
               // Don't update immediately to avoid too many rerenders
             }}
-            onBlur={handleValidationChange}
+            onBlur={handleValidationBlur}
             placeholder={t.arrayMinimumPlaceholder}
             className={cn('h-8', !!minMaxError && 'border-destructive')}
           />
@@ -150,7 +170,7 @@ const ArrayEditor: React.FC<TypeEditorProps> = ({
               setMaxItems(value);
               // Don't update immediately to avoid too many rerenders
             }}
-            onBlur={handleValidationChange}
+            onBlur={handleValidationBlur}
             placeholder={t.arrayMaximumPlaceholder}
             className={cn('h-8', !!minMaxError && 'border-destructive')}
           />
@@ -170,7 +190,7 @@ const ArrayEditor: React.FC<TypeEditorProps> = ({
           checked={uniqueItems}
           onCheckedChange={(checked) => {
             setUniqueItems(checked);
-            setTimeout(handleValidationChange, 0);
+            handleValidationChange(checked);
           }}
         />
         <Label htmlFor={uniqueItemsId} className="cursor-pointer">

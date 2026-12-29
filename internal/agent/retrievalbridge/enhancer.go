@@ -55,11 +55,14 @@ func (e *Enhancer) CrossLanguages(
 }
 
 // FilterDocuments applies auto, semi-auto, or manual metadata filtering and
-// constrains the result by any document scope supplied by upstream tools.
+// constrains the result by any document scope supplied by upstream tools. The
+// tenant ID lets the filter's chat-model reference participate in gp- group
+// failover even when only the pre-resolved model is available.
 func (e *Enhancer) FilterDocuments(
 	ctx context.Context,
 	filter map[string]any,
 	query string,
+	tenantID string,
 	chatModel *modelModule.ChatModel,
 	baseDocIDs []string,
 	kbIDs []string,
@@ -67,19 +70,20 @@ func (e *Enhancer) FilterDocuments(
 	if e == nil || e.metadataSvc == nil {
 		return nil, fmt.Errorf("metadata service is not configured")
 	}
-	metadata, err := e.metadataSvc.GetFlattedMetaByKBs(ctx, kbIDs)
-	if err != nil {
-		return nil, err
-	}
-	docIDs := service.ApplyMetaDataFilter(
+	// The store is read lazily: a manual filter the push-down can answer
+	// narrows the search without loading every metadata row.
+	docIDs, err := service.ApplyMetaDataFilterWithLoader(
 		ctx,
 		filter,
-		metadata,
+		e.metadataSvc.Loader(kbIDs),
 		query,
-		chatModel,
+		&service.ChatModelRef{TenantID: tenantID, Model: chatModel},
 		baseDocIDs,
 		kbIDs,
 	)
+	if err != nil {
+		return nil, err
+	}
 	// nil means the metadata could not narrow the search -- an auto/semi_auto
 	// filter that produced no conditions, or one refused because the value space
 	// did not fit the model's context. The scope the caller already asked for

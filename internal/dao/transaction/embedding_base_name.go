@@ -27,22 +27,21 @@ import (
 )
 
 // EmbeddingModelRef extracts the tenant_model reference a dataset's embedding
-// columns point at: tenant_embd_id, or embd_id itself when it stores a raw
-// tenant_model id rather than a legacy "model@instance@provider" composite.
-// raw is the trimmed embd_id, kept as the fallback once id no longer resolves.
+// column points at. embd_id is the authoritative column and is backfilled to a
+// tenant_model row id (or a gp- group reference); it is returned as both id and
+// raw. A bare reference is used as the row id, while a legacy composite name
+// ("model@instance@provider") falls back to name-based resolution through raw.
 func EmbeddingModelRef(kb *entity.Knowledgebase) (id, raw string) {
 	raw = strings.TrimSpace(kb.EmbdID)
-	if kb.TenantEmbdID != nil {
-		id = strings.TrimSpace(*kb.TenantEmbdID)
-	}
-	if id == "" && raw != "" && !strings.Contains(raw, "@") {
+	if raw != "" && !strings.Contains(raw, "@") {
 		id = raw
 	}
 	return id, raw
 }
 
 // EmbeddingBaseNameRead resolves one dataset's embedding reference to a bare
-// model name through tenant_model. It is the read the resolver below memoizes.
+// model name through tenant_model, or empty if unresolved. The resolver memoizes
+// this result by ID and applies each dataset fallback separately.
 type EmbeddingBaseNameRead func(ctx context.Context, db *gorm.DB, kb *entity.Knowledgebase) string
 
 // EmbeddingBaseNameResolver answers "do these datasets share one embedding
@@ -75,10 +74,16 @@ func (r *EmbeddingBaseNameResolver) Resolve(ctx context.Context, db *gorm.DB, kb
 	if id == "" {
 		return common.BaseModelName(raw)
 	}
-	if cached, ok := r.names[id]; ok {
-		return cached
+	base, ok := r.names[id]
+	if !ok {
+		base = r.read(ctx, db, kb)
+		r.names[id] = base
 	}
-	base := r.read(ctx, db, kb)
-	r.names[id] = base
-	return base
+	if base != "" {
+		return base
+	}
+	if raw != "" && raw != id {
+		return common.BaseModelName(raw)
+	}
+	return id
 }

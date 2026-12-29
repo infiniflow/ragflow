@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package core
 
 import (
@@ -110,6 +126,7 @@ type branchEvents struct {
 // runSession holds per-execution mutable state for an agent run.
 type runSession struct {
 	mu           sync.Mutex
+	valuesInitMu sync.Mutex
 	Values       map[string]any
 	valuesMx     *sync.RWMutex
 	events       []*eventWrapEntry
@@ -125,6 +142,8 @@ func (s *runSession) shareValuesFrom(parent *runSession) {
 	if s == nil || parent == nil || s == parent {
 		return
 	}
+	s.ensureValues()
+	parent.ensureValues()
 	parent.valuesMx.RLock()
 	values := parent.Values
 	valuesMx := parent.valuesMx
@@ -138,8 +157,11 @@ func (s *runSession) ensureValues() {
 	if s == nil {
 		return
 	}
-	s.valuesMx.Lock()
-	defer s.valuesMx.Unlock()
+	s.valuesInitMu.Lock()
+	defer s.valuesInitMu.Unlock()
+	if s.valuesMx == nil {
+		s.valuesMx = &sync.RWMutex{}
+	}
 	if s.Values == nil {
 		s.Values = make(map[string]any)
 	}

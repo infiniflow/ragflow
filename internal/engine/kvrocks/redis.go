@@ -167,29 +167,10 @@ func Init(ctx context.Context) error {
 			return
 		}
 
-		client := redis.NewClient(&redis.Options{
-			Addr:     fmt.Sprintf("%s:%d", kvrocksConfig.Host, kvrocksConfig.Port),
-			Password: kvrocksConfig.Password,
-			DB:       kvrocksConfig.DB,
-		})
-
-		// Test connection
-		redisCtx, cancel := context.WithTimeout(ctx, server.DefaultConnectTimeout)
-		defer cancel()
-
-		if err := client.Ping(redisCtx).Err(); err != nil {
-			initErr = fmt.Errorf("failed to connect to Kvrocks: %w", err)
+		globalClient, initErr = Dial(ctx, kvrocksConfig)
+		if initErr != nil {
 			return
 		}
-
-		globalClient = &Client{
-			client:           client,
-			config:           kvrocksConfig,
-			luaDeleteIfEqual: redis.NewScript(luaDeleteIfEqualScript),
-			luaTokenBucket:   redis.NewScript(luaTokenBucketScript),
-			luaMediaPut:      redis.NewScript(luaMediaPutScript),
-		}
-
 		common.Info("Kvrocks client initialized",
 			zap.String("host", kvrocksConfig.Host),
 			zap.Int("port", kvrocksConfig.Port),
@@ -197,6 +178,18 @@ func Init(ctx context.Context) error {
 		)
 	})
 	return initErr
+}
+
+// Dial opens a client with its own connection pool.
+func Dial(ctx context.Context, cfg config.KvrocksConfig) (*Client, error) {
+	client := redis.NewClient(&redis.Options{Addr: fmt.Sprintf("%s:%d", cfg.Host, cfg.Port), Password: cfg.Password, DB: cfg.DB})
+	check, cancel := context.WithTimeout(ctx, server.DefaultConnectTimeout)
+	defer cancel()
+	if err := client.Ping(check).Err(); err != nil {
+		client.Close()
+		return nil, fmt.Errorf("failed to connect to Kvrocks: %w", err)
+	}
+	return &Client{client: client, config: cfg, luaDeleteIfEqual: redis.NewScript(luaDeleteIfEqualScript), luaTokenBucket: redis.NewScript(luaTokenBucketScript), luaMediaPut: redis.NewScript(luaMediaPutScript)}, nil
 }
 
 // Get gets global Redis client instance
@@ -494,6 +487,26 @@ func (r *Client) SetNX(ctx context.Context, key string, value string, exp time.D
 		return false, fmt.Errorf("set key %q if absent: %w", key, err)
 	}
 	return result == "OK", nil
+}
+
+var renewOwnedKey = redis.NewScript(`
+if redis.call('get',KEYS[1]) ~= ARGV[1] then return 0 end
+return redis.call('pexpire',KEYS[1],ARGV[2])`)
+
+// UpdateLease changes the TTL only if the entire lease value still matches.
+// A zero TTL releases the lease.
+func (r *Client) UpdateLease(ctx context.Context, key, value string, ttl time.Duration) (bool, error) {
+	if r == nil || r.client == nil {
+		return false, errors.New("kvrocks client is not initialized")
+	}
+	if ttl == 0 {
+		return r.DeleteIfEqual(ctx, key, value)
+	}
+	if ttl < time.Millisecond {
+		return false, errors.New("invalid lease duration")
+	}
+	n, err := renewOwnedKey.Run(ctx, r.client, []string{key}, value, ttl.Milliseconds()).Int()
+	return n == 1, err
 }
 
 // SAdd adds member to set
@@ -925,6 +938,61 @@ func (r *Client) Delete(ctx context.Context, key string) bool {
 		return false
 	}
 	return true
+}
+
+// deleteBatchSize bounds a single DEL command issued by DeleteMany. The previous
+// unbounded DEL scaled its argument list with the task manifest size; splitting
+// keeps each command small (avoids Redis/kvrocks proto-size limits and long
+// single-threaded stalls) at the cost of losing strict atomicity across the whole
+// batch. That loss is acceptable because cache reclaim is best-effort and TTL is
+// the fallback. Declared as a var (not a const) so tests can shrink it to
+// exercise the multi-batch path; production always uses the default.
+var deleteBatchSize = 1024
+
+// splitIntoBatches partitions keys into chunks of at most size, preserving input
+// order within and across chunks. A non-positive size degrades to one key per
+// chunk so the helper never emits an infinite or empty loop. No key is dropped
+// or duplicated; an empty input yields nil.
+func splitIntoBatches(keys []string, size int) [][]string {
+	if size <= 0 {
+		size = 1
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	out := make([][]string, 0, (len(keys)+size-1)/size)
+	for start := 0; start < len(keys); start += size {
+		end := start + size
+		if end > len(keys) {
+			end = len(keys)
+		}
+		out = append(out, keys[start:end])
+	}
+	return out
+}
+
+// DeleteMany deletes multiple keys by issuing one DEL per batch of at most
+// deleteBatchSize keys. A key that no longer exists is not an error (DEL reports
+// only the count removed), so a purge that races a TTL expiration still completes
+// instead of failing on a vanished key. An empty key list is a no-op: go-redis
+// rejects a zero-argument DEL, and there is nothing to remove anyway. The overall
+// result is false if any batch fails, but batches already issued are not rolled
+// back — TTL reclaims the rest.
+func (r *Client) DeleteMany(ctx context.Context, keys ...string) bool {
+	if r.client == nil {
+		return false
+	}
+	if len(keys) == 0 {
+		return true
+	}
+	ok := true
+	for _, batch := range splitIntoBatches(keys, deleteBatchSize) {
+		if err := r.client.Del(ctx, batch...).Err(); err != nil {
+			common.Warn("Redis DeleteMany error", zap.Strings("keys", batch), zap.Error(err))
+			ok = false
+		}
+	}
+	return ok
 }
 
 // Expire sets expiration on a key

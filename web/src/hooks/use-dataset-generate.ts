@@ -14,6 +14,8 @@
  *  limitations under the License.
  */
 
+import { TraceTypeMap as PrivateTraceTypeMap } from '@/ee/constants/knowledge';
+
 import message from '@/components/ui/message';
 import {
   GenerateStatus,
@@ -135,9 +137,9 @@ const TraceTypeMap: Record<GenerateType, TraceType> = {
   [GenerateType.Artifact]: TraceType.Artifact,
   [GenerateType.ToSkills]: TraceType.Skill,
   [GenerateType.MindMap]: TraceType.MindMap,
-  [GenerateType.Timeline]: TraceType.Timeline,
-  [GenerateType.SessionEssence]: TraceType.SessionEssence,
-  [GenerateType.SessionGraph]: TraceType.SessionGraph,
+  ...PrivateTraceTypeMap,
+  [GenerateType.MemoryNotes]: TraceType.MemoryNotes,
+  [GenerateType.MemoryFacts]: TraceType.MemoryFacts,
 };
 
 export const useTraceRunData = (type: GenerateType, open = true) => {

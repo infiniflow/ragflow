@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 // Package canvas — eino Workflow topology builder.
 //
 // BuildWorkflow turns a Canvas (DSL) into a *compose.Workflow. The
@@ -87,9 +103,8 @@ func placeholderLambda(_ context.Context, in map[string]any) (map[string]any, er
 // workflow still compiles.
 //
 // The lookup is case-insensitive: legacyNoOpNames stores keys
-// lowercase, but the DSL preserves user case (see canvas.go
-// "matches agent/component/<name>.py's class name
-// (case-insensitive)"). All callers go through this predicate so
+// lowercase, but the DSL preserves user case (matching registered
+// component names case-insensitively). All callers go through this predicate so
 // the case-normalization is in exactly one place.
 //
 // Note: the canvas package cannot import internal/agent/component
@@ -122,7 +137,7 @@ func isKnownPrimitive(name string) bool {
 		return true
 	}
 	switch strings.ToLower(name) {
-	case "begin", "message", "llm", "categorize", "switch",
+	case "begin", "message", "llm", "categorize", "scoredswitch", "switch",
 		"agent", "invoke", "dataoperations", "listoperations",
 		"stringtransform", "variableaggregator", "variableassigner",
 		"loop", "parallel": // macros in BuildWorkflow; the pre-pass absorbs them.
@@ -154,6 +169,7 @@ func statePre(ctx context.Context, in map[string]any, state *CanvasState) (map[s
 	// the upstream outputs the state post handler already wrote.
 	if state != nil {
 		if ctxState, _ := runtime.GetStateFromContext(ctx); ctxState != nil && ctxState != state {
+			ctxState.RestoreRetrieval(state)
 			localHistory := state.SnapshotHistory()
 			contextHistory := ctxState.SnapshotHistory()
 			localMemory := state.SnapshotMemory()
@@ -238,19 +254,9 @@ func statePost(ctx context.Context, out map[string]any, state *CanvasState) (map
 		state.ReplaceNamespaces(sysNS, envNS, globalsNS)
 		state.SetHistory(ctxState.SnapshotHistory())
 		state.SetMemory(ctxState.SnapshotMemory())
+		state.SaveRetrieval(ctxState)
 	}
 	return out, nil
-}
-
-// emitEventFromCtx reads the events channel from the RunMeta attached to
-// ctx (via WithRunMeta) and pushes the event. No-op when no metadata is
-// present (test paths without a full service harness).
-func emitEventFromCtx(ctx context.Context, ev RunEvent) {
-	meta := GetRunMeta(ctx)
-	if meta == nil || meta.Events == nil {
-		return
-	}
-	PushEvent(ctx, meta.Events, ev)
 }
 
 func sanitizeNodeInputs(inputs map[string]any) map[string]any {
@@ -274,18 +280,21 @@ func sanitizeNodeInputs(inputs map[string]any) map[string]any {
 // node_started RunEvent. Called from the per-node statePre wrapper.
 // Metadata (message/session ids) is read from ctx via RunMeta.
 func nodeStartedAt(ctx context.Context, state *CanvasState, cpnID, componentName, componentType string, inputs map[string]any) {
+	startAgentNode(ctx, state, cpnID, componentName, componentType, inputs)
 	common.Debug("node_started", zap.String("cpnID", cpnID), zap.String("componentName", componentName))
-	if state == nil {
+	meta := GetRunMeta(ctx)
+	if state == nil || meta == nil || meta.Events == nil {
 		return
 	}
 	now := float64(time.Now().UnixNano()) / 1e9
 
+	inputs = sanitizeNodeInputs(inputs)
 	state.MergeNamespaces(map[string]any{
 		"_node_start_" + cpnID:  now,
-		"_node_inputs_" + cpnID: sanitizeNodeInputs(inputs),
+		"_node_inputs_" + cpnID: inputs,
 	}, nil, nil)
 	nsData, err := runtime.SafeJSONMarshal(NodeStartedData{
-		Inputs:        sanitizeNodeInputs(inputs),
+		Inputs:        inputs,
 		CreatedAt:     now,
 		ComponentID:   cpnID,
 		ComponentName: componentName,
@@ -301,23 +310,22 @@ func nodeStartedAt(ctx context.Context, state *CanvasState, cpnID, componentName
 		nsData = []byte(fmt.Sprintf(`{"component_id":%q,"component_name":%q,"component_type":%q}`,
 			cpnID, componentName, componentType))
 	}
-	meta := GetRunMeta(ctx)
-	msgID, sessionID := "", ""
-	if meta != nil {
-		msgID, sessionID = meta.MessageID, meta.SessionID
-	}
-	emitEventFromCtx(ctx, RunEvent{
+	PushEvent(ctx, meta.Events, RunEvent{
 		Type: "node_started", Data: string(nsData),
-		MessageID: msgID, CreatedAt: time.Now().Unix(),
-		SessionID: sessionID,
+		MessageID: meta.MessageID, CreatedAt: time.Now().Unix(),
+		SessionID: meta.SessionID,
 	})
 }
 
 // nodeFinishedNow emits a node_finished RunEvent. Called from the per-node
 // statePost wrapper. The elapsed time is computed from the time recorded
 // by nodeStartedAt. Metadata is read from ctx via RunMeta.
-func nodeFinishedNow(ctx context.Context, state *CanvasState, cpnID, componentName, componentType string, nodeErr error) {
-	if state == nil {
+func nodeFinishedNow(ctx context.Context, state *CanvasState, cpnID, componentName, componentType string, nodeErr error, current ...map[string]any) {
+	finishAgentNode(ctx, state, cpnID, nodeErr, current...)
+	// Ingestion persists its progress separately and has no canvas event stream.
+	// Skip snapshots and JSON encoding of the full chunk and vector payload.
+	meta := GetRunMeta(ctx)
+	if state == nil || meta == nil || meta.Events == nil {
 		return
 	}
 	now := float64(time.Now().UnixNano()) / 1e9
@@ -374,21 +382,16 @@ func nodeFinishedNow(ctx context.Context, state *CanvasState, cpnID, componentNa
 		nfData = []byte(fmt.Sprintf(`{"component_id":%q,"component_name":%q,"component_type":%q}`,
 			cpnID, componentName, componentType))
 	}
-	meta := GetRunMeta(ctx)
-	msgID, sessionID := "", ""
-	if meta != nil {
-		msgID, sessionID = meta.MessageID, meta.SessionID
-	}
-	emitEventFromCtx(ctx, RunEvent{
+	PushEvent(ctx, meta.Events, RunEvent{
 		Type: "node_finished", Data: string(nfData),
-		MessageID: msgID, CreatedAt: time.Now().Unix(),
-		SessionID: sessionID,
+		MessageID: meta.MessageID, CreatedAt: time.Now().Unix(),
+		SessionID: meta.SessionID,
 	})
 }
 
 // BuildWorkflow assembles a *compose.Workflow from a Canvas DSL.
 //
-// Topology rules (per plan §1.1, §2.4):
+// Topology rules:
 //
 //   - For every cpn_id in c.Components: add a Lambda node.
 //   - For every (cpn_id, upstream) edge: cpn.AddInput(upstream).
@@ -404,6 +407,8 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 	if c == nil {
 		return nil, fmt.Errorf("agent: nil canvas")
 	}
+
+	registerAgentNodes(ctx, c)
 	if len(c.Components) == 0 {
 		return nil, fmt.Errorf("agent: no components")
 	}
@@ -440,6 +445,7 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 			st.Path = append([]string(nil), ctxState.Path...)
 			st.SetHistory(ctxState.SnapshotHistory())
 			st.SetMemory(ctxState.SnapshotMemory())
+			st.SaveRetrieval(ctxState)
 			return st
 		}
 		st := NewCanvasState("", "")
@@ -506,6 +512,7 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 			}
 			macroNodes[cpnID] = node
 			for m := range exp.Members {
+				setAgentNodeParent(ctx, m, cpnID)
 				macroMembers[m] = true
 			}
 		case strings.EqualFold(comp.Obj.ComponentName, "Parallel"):
@@ -521,12 +528,13 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 				}),
 				compose.WithStatePostHandler[map[string]any, *CanvasState](func(ctx context.Context, out map[string]any, state *CanvasState) (map[string]any, error) {
 					result, postErr := statePost(ctx, out, state)
-					nodeFinishedNow(ctx, state, cpnID, comp.Obj.ComponentName, comp.Obj.ComponentName, postErr)
+					nodeFinishedNow(ctx, state, cpnID, comp.Obj.ComponentName, comp.Obj.ComponentName, postErr, result)
 					return result, postErr
 				}),
 			)
 			macroNodes[cpnID] = node
 			for m := range exp.Members {
+				setAgentNodeParent(ctx, m, cpnID)
 				macroMembers[m] = true
 			}
 		}
@@ -565,12 +573,13 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 		if macroMembers[cpnID] {
 			continue
 		}
-		name := c.Components[cpnID].Obj.ComponentName
+		obj := c.Components[cpnID].Obj
+		name := obj.ComponentName
 		if name == "" {
 			return nil, fmt.Errorf("agent: component %q has empty component_name", cpnID)
 		}
 		nodeOpts := resolveComponentExecutionOptions(c, cpnID, name)
-		body, err := buildNodeBodyWithOptions(ctx, cpnID, name, c.Components[cpnID].DisplayName, c.Components[cpnID].Obj.Params, nodeOpts)
+		body, err := buildNodeBodyWithOptions(ctx, cpnID, name, c.Components[cpnID].DisplayName, obj.Params, nodeOpts)
 		if err != nil {
 			return nil, err
 		}
@@ -599,13 +608,13 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 					nodeFinishedNow(ctx, targetState, cpnID, componentName, componentName, nodeErr)
 				})
 			} else {
-				nodeFinishedNow(ctx, state, cpnID, componentName, componentName, postErr)
+				nodeFinishedNow(ctx, state, cpnID, componentName, componentName, postErr, result)
 			}
 			return result, postErr
 		}
 		// Eino skips statePost on errors, so persist failed node outputs here.
 		nodeBody := func(ctx context.Context, in map[string]any) (map[string]any, error) {
-			out, invokeErr := body(ctx, in)
+			out, invokeErr := body(withAgentNodeParent(ctx, cpnID), in)
 			if invokeErr == nil || IsInterruptError(invokeErr) {
 				return out, invokeErr
 			}
@@ -615,7 +624,7 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 			out["__cpn_id__"] = cpnID
 			stateErr := compose.ProcessState(ctx, func(ctx context.Context, state *CanvasState) error {
 				_, postErr := statePost(ctx, out, state)
-				nodeFinishedNow(ctx, state, cpnID, componentName, componentName, invokeErr)
+				nodeFinishedNow(ctx, state, cpnID, componentName, componentName, invokeErr, out)
 				return postErr
 			})
 			return out, errors.Join(invokeErr, stateErr)
@@ -848,58 +857,80 @@ func messageConsumesComponent(c *Canvas, msgID, cpnID string) bool {
 		return false
 	}
 	msgComp, ok := c.Components[msgID]
-	if !ok || len(msgComp.Obj.Params) == 0 {
+	if !ok {
 		return false
 	}
-	needle := strings.ToLower(cpnID) + "@"
-	for _, v := range msgComp.Obj.Params {
-		switch x := v.(type) {
+	text := ""
+	if v, ok := msgComp.Obj.Params["text"].(string); ok {
+		text = v
+	} else {
+		switch x := msgComp.Obj.Params["content"].(type) {
 		case string:
-			if strings.Contains(strings.ToLower(x), needle) {
+			text = x
+		case []string:
+			text = strings.Join(x, "")
+		case []any:
+			parts := make([]string, 0, len(x))
+			for _, item := range x {
+				if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+					parts = append(parts, s)
+				}
+			}
+			text = strings.Join(parts, "")
+		}
+	}
+	return common.ContainsFold(text, cpnID+"@")
+}
+
+// Use the effective model inputs for presentation, independently of whether
+// the scheduler deferred the call or the response was successfully parsed.
+func (obj CanvasComponentObj) structuredMessageOutput(inputs map[string]any) bool {
+	jsonOutput, schema := obj.Params["json_output"], obj.Params["output_structure"]
+	if isLLMComponent(obj.ComponentName) {
+		if enabled, ok := inputs["json_output"].(bool); ok {
+			jsonOutput = enabled
+		}
+		if override, ok := inputs["output_structure"].(map[string]any); ok {
+			schema = override
+		}
+		// LLM post-processing accepts even an empty key set. An empty static
+		// schema alone does not disable streaming at scheduling time.
+		if m, ok := schema.(map[string]any); ok && m != nil {
+			return true
+		}
+	} else {
+		for _, params := range []map[string]any{inputs, obj.Params} {
+			if m, _ := params["output_structure"].(map[string]any); len(m) > 0 {
 				return true
 			}
-		case []string:
-			for _, s := range x {
-				if strings.Contains(strings.ToLower(s), needle) {
-					return true
-				}
-			}
-		case []any:
-			for _, item := range x {
-				if s, ok := item.(string); ok && strings.Contains(strings.ToLower(s), needle) {
-					return true
-				}
+			outputs, _ := params["outputs"].(map[string]any)
+			structured, _ := outputs["structured"].(map[string]any)
+			if len(structured) > 0 {
+				return true
 			}
 		}
+	}
+	return hasStructuredOutput(jsonOutput, schema)
+}
+
+func hasStructuredOutput(jsonOutput, schema any) bool {
+	if jsonOutput == true {
+		return true
+	}
+	if s, ok := jsonOutput.(string); ok && strings.EqualFold(s, "true") {
+		return true
+	}
+	switch m := schema.(type) {
+	case map[string]any:
+		return len(m) > 0
+	case map[string]string:
+		return len(m) > 0
 	}
 	return false
 }
 
-func hasStructuredOutput(params map[string]any) bool {
-	if params == nil {
-		return false
-	}
-	if v, ok := params["json_output"]; ok {
-		if b, ok := v.(bool); ok && b {
-			return true
-		}
-		if s, ok := v.(string); ok && strings.EqualFold(s, "true") {
-			return true
-		}
-	}
-	if v, ok := params["output_structure"]; ok && v != nil {
-		switch m := v.(type) {
-		case map[string]any:
-			if len(m) > 0 {
-				return true
-			}
-		case map[string]string:
-			if len(m) > 0 {
-				return true
-			}
-		}
-	}
-	return false
+func isLLMComponent(name string) bool {
+	return strings.EqualFold(name, "LLM") || strings.EqualFold(name, "Generate")
 }
 
 func resolveComponentExecutionOptions(c *Canvas, cpnID string, name string) runtime.ComponentExecutionOptions {
@@ -911,18 +942,19 @@ func resolveComponentExecutionOptions(c *Canvas, cpnID string, name string) runt
 		}
 	}
 	isAgent := strings.EqualFold(name, "Agent")
-	isLLM := strings.EqualFold(name, "LLM") || strings.EqualFold(name, "Generate")
+	isLLM := isLLMComponent(name)
 	deferLLM := false
 	if isLLM && deferToMessage && c != nil {
 		comp, ok := c.Components[cpnID]
 		if ok && len(comp.Downstream) == 1 && messageConsumesComponent(c, comp.Downstream[0], cpnID) {
-			if !hasStructuredOutput(comp.Obj.Params) {
+			if !hasStructuredOutput(comp.Obj.Params["json_output"], comp.Obj.Params["output_structure"]) {
 				deferLLM = true
 			}
 		}
 	}
 	return runtime.ComponentExecutionOptions{
 		DeferAgentToMessage:        deferToMessage && isAgent,
+		ShareAgentResult:           deferToMessage && isAgent && len(c.Components[cpnID].Downstream) > 1,
 		DeferLLMToMessage:          deferLLM,
 		SuppressAgentMessageEvents: isAgent && !deferToMessage,
 	}

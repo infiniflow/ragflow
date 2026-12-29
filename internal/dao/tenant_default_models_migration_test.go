@@ -20,14 +20,63 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
+// TestDropTenantDefaultModelColumnsBatchesMySQLDrops pins the MySQL fast path:
+// all present legacy columns must be removed by one ALTER, not one table
+// rebuild per column.
+func TestDropTenantDefaultModelColumnsBatchesMySQLDrops(t *testing.T) {
+	db, mock := openMySQLSpecMock(t)
+
+	var alterStatements int
+	if err := db.Callback().Raw().Before("gorm:raw").Register("test_count_drop_alter_statements", func(tx *gorm.DB) {
+		if strings.Contains(strings.ToUpper(tx.Statement.SQL.String()), "ALTER TABLE") {
+			alterStatements++
+		}
+	}); err != nil {
+		t.Fatalf("failed to register the ALTER counter: %v", err)
+	}
+
+	expectTenantColumnLookups := func(present bool) {
+		for _, column := range tenantDefaultModelColumns {
+			rows := sqlmock.NewRows([]string{"column_type", "is_nullable"})
+			if present {
+				rows.AddRow("varchar(32)", "YES")
+			}
+			mock.ExpectQuery(`SELECT COLUMN_TYPE AS column_type, IS_NULLABLE AS is_nullable`).
+				WithArgs("tenant", column).
+				WillReturnRows(rows)
+		}
+	}
+	expectTenantColumnLookups(true)
+
+	clauses := make([]string, 0, len(tenantDefaultModelColumns))
+	for _, column := range tenantDefaultModelColumns {
+		clauses = append(clauses, "DROP COLUMN "+column)
+	}
+	mock.ExpectExec("ALTER TABLE tenant " + strings.Join(clauses, ", ")).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	expectTenantColumnLookups(false)
+
+	if err := dropTenantDefaultModelColumns(t.Context(), db); err != nil {
+		t.Fatalf("drop tenant default model columns: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet sqlmock expectations: %v", err)
+	}
+	if alterStatements != 1 {
+		t.Fatalf("ALTER statements issued = %d, want exactly one batched drop", alterStatements)
+	}
+}
+
 func TestMigrateTenantDefaultModelsOnlyMovesValuesToOwner(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

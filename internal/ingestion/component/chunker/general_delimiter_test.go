@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package chunker
 
 import (
@@ -143,7 +159,7 @@ func TestGeneralChunkerDelimiterSplitPreservesMetadata(t *testing.T) {
 				"name": "document." + fileType, "file_type": fileType, "output_format": "json",
 				"json": []map[string]any{{
 					"text": "alpha;beta", "doc_type_kwd": "text",
-					"summary": "source summary", "keywords": "source keywords", "source_order": 3,
+					"summary": "source summary", "keywords": []string{"source keywords"}, "source_order": 3,
 				}},
 			})
 			if err != nil {
@@ -154,7 +170,7 @@ func TestGeneralChunkerDelimiterSplitPreservesMetadata(t *testing.T) {
 				t.Fatalf("chunks = %#v, want two chunks", chunks)
 			}
 			for _, chunk := range chunks {
-				if chunk["summary"] != "source summary" || chunk["keywords"] != "source keywords" || chunk["source_order"] != float64(3) {
+				if chunk["summary"] != "source summary" || !reflect.DeepEqual(chunk["keywords"], []any{"source keywords"}) || chunk["source_order"] != float64(3) {
 					t.Fatalf("split lost source metadata: %#v", chunk)
 				}
 			}

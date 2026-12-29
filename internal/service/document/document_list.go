@@ -1,8 +1,25 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package document
 
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -11,11 +28,12 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	"ragflow/internal/service"
+	"ragflow/internal/service/chunkversion"
 )
 
-// documentPipelineVersionOutdated reports whether a document pinned pipeline version
-// is still the latest of its canvas (design section 6.3). Informational only;
-// a non-latest version remains usable. Returns false with no pinned pipeline.
+// documentPipelineVersionOutdated reports whether a document pinned pipeline
+// version is still the latest of its canvas. Informational only; a non-latest
+// version remains usable. Returns false with no pinned pipeline.
 func documentPipelineVersionOutdated(ctx context.Context, pipelineID, versionID *string) bool {
 	if pipelineID == nil || strings.TrimSpace(*pipelineID) == "" || versionID == nil {
 		return false
@@ -90,7 +108,7 @@ func latestVersionIDsByCanvasDocs(ctx context.Context, docs []*entity.Document) 
 // filename can be safely interpolated into a `LIKE ? ESCAPE '!'`
 // pattern. Without this, "%.png" would match any string ending in
 // ".png" and "_" would match a single character — bypassing the
-// filename-specific authorization check. PR review round 5, Major #8.
+// filename-specific authorization check.
 func escapeSQLLikePattern(s string) string {
 	r := strings.NewReplacer(`!`, `!!`, `%`, `!%`, `_`, `!_`)
 	return r.Replace(s)
@@ -168,6 +186,51 @@ func (s *DocumentService) GetThumbnails(ctx context.Context, docIDs []string) (m
 	}
 
 	return result, nil
+}
+
+// SourceDirectory is one navigable folder inside a zero-copy source.
+type SourceDirectory struct {
+	Name  string `json:"name"`
+	Path  string `json:"path"`
+	Total int64  `json:"total"`
+}
+
+// ListSourceDirectories returns the folders directly under parentPath, with the
+// number of documents in each subtree, so the dataset page can browse the source
+// structure the same way the file page does.
+func (s *DocumentService) ListSourceDirectories(ctx context.Context, kbID, parentPath string) ([]SourceDirectory, error) {
+	counts, err := s.documentDAO.ListSourceDirectoryCounts(ctx, dao.DB, kbID)
+	if err != nil {
+		return nil, err
+	}
+	prefix := strings.Trim(strings.TrimSpace(parentPath), "/")
+	folders := make([]SourceDirectory, 0, 8)
+	index := map[string]int{}
+	for _, row := range counts {
+		rest := row.Dir
+		if prefix != "" {
+			if !strings.HasPrefix(row.Dir, prefix+"/") {
+				continue
+			}
+			rest = strings.TrimPrefix(row.Dir, prefix+"/")
+		}
+		name, _, _ := strings.Cut(rest, "/")
+		if name == "" {
+			continue
+		}
+		folderPath := name
+		if prefix != "" {
+			folderPath = prefix + "/" + name
+		}
+		if position, ok := index[folderPath]; ok {
+			folders[position].Total += row.Total
+			continue
+		}
+		index[folderPath] = len(folders)
+		folders = append(folders, SourceDirectory{Name: name, Path: folderPath, Total: row.Total})
+	}
+	sort.Slice(folders, func(i, j int) bool { return folders[i].Name < folders[j].Name })
+	return folders, nil
 }
 
 // ListDocumentsByDatasetID list documents by knowledge base ID
@@ -393,10 +456,17 @@ func (s *DocumentService) toResponseWithTask(ctx context.Context, doc *entity.Do
 		}
 		updatedAt = time.Unix(ts, 0).Format("2006-01-02 15:04:05")
 	}
-	ingestionStatus := "UNSTART"
+	taskStatus := ""
 	if task != nil && task.Status != "" {
-		ingestionStatus = task.Status
+		taskStatus = task.Status
 	}
+	// Only the empty-parse marker distinguishes an empty parse from no parse.
+	if doc.RestoredVersion != nil && doc.ChunkNum == 0 {
+		if known, err := chunkversion.HasEmptyParseMarker(ctx, dao.DB, doc.ID); err == nil && known {
+			doc.RestoredFromParse = true
+		}
+	}
+	ingestionStatus := doc.IngestionStatusWith(taskStatus)
 	return &DocumentResponse{
 		ID:                doc.ID,
 		Name:              doc.Name,
@@ -404,13 +474,14 @@ func (s *DocumentService) toResponseWithTask(ctx context.Context, doc *entity.Do
 		ParserID:          doc.ParserID,
 		PipelineID:        doc.PipelineID,
 		PipelineVersionID: doc.PipelineVersionID,
-		// Design section 6.3 (! indicator): true when the pinned version is no
-		// longer the latest of its canvas. Informational only; never blocks parse.
+		// True when the pinned version is no longer the latest of its canvas.
+		// Informational only; never blocks parse.
 		PipelineVersionOutdated: documentPipelineVersionOutdatedWith(ctx, latestByCanvas, doc.PipelineID, doc.PipelineVersionID),
 		Type:                    doc.Type,
 		SourceType:              doc.SourceType,
 		CreatedBy:               doc.CreatedBy,
 		Location:                doc.Location,
+		SourceLocator:           doc.SourceLocator,
 		Size:                    doc.Size,
 		TokenNum:                doc.TokenNum,
 		ChunkNum:                doc.ChunkNum,
@@ -420,6 +491,7 @@ func (s *DocumentService) toResponseWithTask(ctx context.Context, doc *entity.Do
 		ProcessBeginAt:          doc.ProcessBeginAt,
 		ProcessDuration:         doc.ProcessDuration,
 		Suffix:                  doc.Suffix,
+		RestoredVersion:         doc.RestoredVersion,
 		IngestionStatus:         ingestionStatus,
 		Status:                  doc.Status,
 		CreatedAt:               createdAt,

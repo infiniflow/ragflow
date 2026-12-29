@@ -1,9 +1,26 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build integration
 
 package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -11,6 +28,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"ragflow/internal/common"
+	"ragflow/internal/ingestion/component"
+	"ragflow/internal/ingestion/component/schema"
 )
 
 func documentRESTPath(datasetID string) string { return "/datasets/" + datasetID + "/documents" }
@@ -151,8 +172,8 @@ func TestRESTDocumentUploadValidation(t *testing.T) {
 	}{
 		{"missing_file", nil, 101, "No file part!"},
 		{"empty_filename", []documentUpload{{Name: "", Content: []byte("x")}}, 101, "No file part!"},
-		{"overlong_filename", []documentUpload{{Name: strings.Repeat("a", 252) + ".txt"}}, 101, "255 bytes"},
-		{"multibyte_overlong_filename", []documentUpload{{Name: strings.Repeat("界", 84) + ".txt"}}, 101, "255 bytes"},
+		{"overlong_filename", []documentUpload{{Name: strings.Repeat("a", 252) + ".txt"}}, 101, "255 characters"},
+		{"multibyte_overlong_filename", []documentUpload{{Name: strings.Repeat("界", 252) + ".txt"}}, 101, "255 characters"},
 		{"unsupported_format", []documentUpload{{Name: "executable.exe", Content: []byte("not executable")}}, 500, "not been supported"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -172,14 +193,19 @@ func TestRESTDocumentUploadValidation(t *testing.T) {
 	// Mixed uploads explicitly report the rejected file while retaining the valid file.
 	partial := multipartRESTDocuments(t, TestConfig, id, []documentUpload{{Name: "valid.txt", Content: []byte("valid content")}, {Name: "invalid.exe"}})
 	restCode(t, partial, 200, 500)
-	if data, exists := partial.JSON["data"]; exists {
-		t.Fatalf("data must be omitted, got %v", data)
+	uploaded := array(t, partial.JSON["data"])
+	if len(uploaded) != 1 {
+		t.Fatalf("expected one document in partial upload response, got %v", uploaded)
+	}
+	doc := object(t, uploaded[0])
+	if doc["name"] != "valid.txt" || doc["dataset_id"] != id {
+		t.Fatalf("unexpected document in partial upload response: %v", doc)
 	}
 	if !strings.Contains(fmt.Sprint(partial.JSON["message"]), "invalid.exe") {
 		t.Fatalf("partial upload=%v", partial.JSON)
 	}
 	data, docs := listRESTDocuments(t, id, nil)
-	if data["total"] != float64(1) || len(docs) != 1 || docs[0]["name"] != "valid.txt" {
+	if data["total"] != float64(1) || len(docs) != 1 || docs[0]["name"] != "valid.txt" || docs[0]["id"] != doc["id"] {
 		t.Fatalf("partial upload total=%v", data)
 	}
 }
@@ -205,7 +231,6 @@ func TestRESTDocumentListingFiltersPaginationAndReads(t *testing.T) {
 		{"unstarted", apiObject{"run": "UNSTART"}, ids, 3},
 		{"future_creation", apiObject{"create_time_from": "9999999999000"}, nil, 3},
 		{"past_creation", apiObject{"create_time_to": "1"}, nil, 3},
-		{"invalid_page_defaults", apiObject{"page": "invalid", "page_size": -1}, ids, 3},
 		{"unknown_query_ignored", apiObject{"unexpected": "ignored"}, ids, 3},
 	}
 	for _, tc := range cases {
@@ -238,6 +263,7 @@ func TestRESTDocumentListingFiltersPaginationAndReads(t *testing.T) {
 		query apiObject
 		code  int
 	}{
+		{apiObject{"page": "invalid", "page_size": -1}, 101},
 		{apiObject{"orderby": "name; DROP TABLE document"}, 101},
 		{apiObject{"metadata_condition": "{bad"}, 102},
 		{apiObject{"metadata_condition": "[]"}, 102},
@@ -263,6 +289,35 @@ func TestRESTDocumentListingFiltersPaginationAndReads(t *testing.T) {
 			})
 		}
 	})
+}
+
+// parserDSLDeclaresFamily reports whether a builtin pipeline DSL's Parser
+// component declares the given file family. It mirrors the server-side update
+// check (templateDeclaredFamily + parserParamsDeclaresFamily): read the Parser
+// component's params from the DSL and look up the family after normalizing
+// its setups. It reads components directly rather than via
+// ComponentParamsDefaults, which rejects DSLs containing component names
+// outside the parser_config whitelist before we can inspect the Parser.
+func parserDSLDeclaresFamily(dslJSON []byte, family string) bool {
+	var dsl struct {
+		Components map[string]struct {
+			Obj struct {
+				Params map[string]any `json:"params"`
+			} `json:"obj"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(dslJSON, &dsl); err != nil {
+		return false
+	}
+	for componentID, comp := range dsl.Components {
+		if !common.IsParserComponentID(componentID) {
+			continue
+		}
+		if _, declared := schema.NormalizeParserSetups(comp.Obj.Params)[family]; declared {
+			return true
+		}
+	}
+	return false
 }
 
 func TestRESTDocumentUpdatesPersistAndRejectAtomically(t *testing.T) {
@@ -315,10 +370,16 @@ func TestRESTDocumentUpdatesPersistAndRejectAtomically(t *testing.T) {
 	for _, pipeline := range pipelines {
 		methods = append(methods, object(t, pipeline)["id"].(string))
 	}
+	textFamily := component.ParserFileFamily("txt")
 	for _, method := range methods {
-		// This document is text: registry membership alone does not mean a
-		// template supports its file family.
-		if !slices.Contains([]string{"naive", "general", "book", "laws", "one", "qa", "table"}, method) {
+		// The document is a .txt file. Judge support from the template's own
+		// Parser family declaration, the same contract the update handler uses.
+		pipelineData := object(t, restOK(t, restCall(t, TestConfig, http.MethodGet, "/pipelines/"+method, nil, nil))["data"])
+		dslJSON, err := json.Marshal(pipelineData["dsl"])
+		if err != nil {
+			t.Fatalf("marshal %s dsl: %v", method, err)
+		}
+		if !parserDSLDeclaresFamily(dslJSON, textFamily) {
 			before := getRESTDocument(t, id, docID)
 			restCode(t, restCall(t, TestConfig, http.MethodPatch, path, apiObject{"chunk_method": method, "name": "must_not_persist.txt"}, nil), 200, 102)
 			after := getRESTDocument(t, id, docID)
@@ -665,7 +726,7 @@ func TestRESTDocumentParsingValidationCompletionAndRepeatedStart(t *testing.T) {
 		var content strings.Builder
 		for _, item := range items {
 			chunk := object(t, item)
-			text, ok := chunk["content_with_weight"].(string)
+			text, ok := chunk["content"].(string)
 			if !ok || text == "" {
 				t.Fatalf("parsed chunk has no source text: %v", chunk)
 			}

@@ -33,56 +33,69 @@ func deepReadFixture() []map[string]interface{} {
 	}
 }
 
-// TestFetchScopedPrefersRegexpPushdown pins the healthy path: when the engine
-// implements regexp pushdown and accepts the query, the deep read must not issue
-// a second, slower filtered search.
-func TestFetchScopedPrefersRegexpPushdown(t *testing.T) {
-	fe := &grepFakeEngine{regexpChunks: deepReadFixture()}
+// TestFetchScopedUsesMetadataFilterWithoutRegexp pins that scoped deep reads
+// query by doc_id/id metadata alone and never run a regexp over
+// content_with_weight, which silently drops chunks exceeding an engine's
+// keyword ignore_above ceiling (e.g. 10 000 chars on ES).
+func TestFetchScopedUsesMetadataFilterWithoutRegexp(t *testing.T) {
+	fe := &grepFakeEngine{
+		// Simulate an engine whose regexp index omits oversized chunks (empty
+		// regexpChunks) or rejects regexp queries altogether: fetchScoped must
+		// never call SearchByRegexp, so neither can affect deep-read recall.
+		searchByRegexpErr: errors.New(`regexp pushdown must not be called for scoped deep reads`),
+		searchChunks:      deepReadFixture(),
+	}
 	adapter := NewGrepAdapter(fe)
 
 	got, err := adapter.fetchScoped(context.Background(), runtime.GrepRequest{
-		TenantID:   "t",
 		DatasetIDs: []string{"kb1"},
 		DocScope:   []string{"d1"},
 	}, []string{"id", "content_with_weight", "doc_id", "docnm_kwd", "kb_id", "chunk_order_int"}, true)
 	if err != nil {
 		t.Fatalf("fetchScoped: %v", err)
 	}
-	if fe.searchCalls != 0 {
-		t.Errorf("Search called %d times; the pushdown succeeded so the filter path must not run", fe.searchCalls)
-	}
-	if len(got) != 2 || got[0].ID != "c1" || got[1].ID != "c2" {
-		t.Fatalf("chunks = %v, want [c1 c2] in reading order", chunkIDs(got))
-	}
-}
-
-// TestFetchScopedFallsBackToMetadataFilter is the reason the fallback exists: an
-// index whose content_with_weight is not a searchable keyword rejects the
-// match-all regexp, and the deep read has to still return the document's chunks
-// rather than failing the tool call.
-func TestFetchScopedFallsBackToMetadataFilter(t *testing.T) {
-	fe := &grepFakeEngine{
-		searchByRegexpErr: errors.New(`Cannot search on field [content_with_weight] since it is not indexed`),
-		searchChunks:      deepReadFixture(),
-	}
-	adapter := NewGrepAdapter(fe)
-
-	got, err := adapter.fetchScoped(context.Background(), runtime.GrepRequest{
-		TenantID:   "t",
-		DatasetIDs: []string{"kb1"},
-		DocScope:   []string{"d1"},
-	}, []string{"id", "content_with_weight", "doc_id", "docnm_kwd", "kb_id", "chunk_order_int"}, true)
-	if err != nil {
-		t.Fatalf("fetchScoped must degrade, not fail: %v", err)
+	if fe.lastRegexpReq != nil {
+		t.Fatalf("SearchByRegexp was called (%+v); scoped deep read must use metadata filter only", fe.lastRegexpReq)
 	}
 	if fe.searchCalls != 1 {
-		t.Errorf("Search called %d times, want exactly 1 after the pushdown was rejected", fe.searchCalls)
+		t.Errorf("Search called %d times, want 1", fe.searchCalls)
 	}
 	if len(got) != 2 || got[0].ID != "c1" || got[1].ID != "c2" {
 		t.Fatalf("chunks = %v, want [c1 c2] in reading order", chunkIDs(got))
 	}
 	if fe.lastReq == nil || fe.lastReq.Filter["doc_id"] == nil {
-		t.Errorf("fallback request lost the doc scope: %+v", fe.lastReq)
+		t.Errorf("metadata filter request lost the doc scope: %+v", fe.lastReq)
+	}
+}
+
+// TestListByDocIDsUsesMetadataFilterWithoutRegexp pins that ListByDocIDs shares
+// the same metadata-filter path as fetchScoped, keeping chunks beyond
+// ignore_above readable and excluding graph payloads.
+func TestListByDocIDsUsesMetadataFilterWithoutRegexp(t *testing.T) {
+	fe := &grepFakeEngine{
+		searchByRegexpErr: errors.New(`regexp pushdown must not be called for ListByDocIDs`),
+		searchChunks: append(deepReadFixture(), map[string]interface{}{
+			"id": "g1", "content_with_weight": `{"head":"A","tail":"B","type":"relation"}`,
+			"doc_id": "d1", "docnm_kwd": "doc", "kb_id": "kb1", "chunk_order_int": 0,
+		}),
+	}
+	adapter := NewGrepAdapter(fe)
+
+	got, err := adapter.ListByDocIDs(context.Background(), runtime.GrepRequest{
+		DatasetIDs: []string{"kb1"},
+		DocScope:   []string{"d1"},
+	})
+	if err != nil {
+		t.Fatalf("ListByDocIDs: %v", err)
+	}
+	if fe.lastRegexpReq != nil {
+		t.Fatalf("SearchByRegexp was called (%+v); ListByDocIDs must use metadata filter only", fe.lastRegexpReq)
+	}
+	if fe.searchCalls != 1 {
+		t.Errorf("Search called %d times, want 1", fe.searchCalls)
+	}
+	if len(got) != 2 || got[0].ID != "c1" || got[1].ID != "c2" {
+		t.Fatalf("chunks = %v, want [c1 c2] in reading order without graph chunk", chunkIDs(got))
 	}
 }
 

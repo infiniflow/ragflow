@@ -1,8 +1,25 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package file
 
 import (
 	"context"
 	"errors"
+	"mime/multipart"
 	"strings"
 	"testing"
 
@@ -11,6 +28,8 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	"ragflow/internal/permission/testsupport"
+	"ragflow/internal/storage"
+	"ragflow/internal/testutil"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -206,6 +225,7 @@ func setupFolderTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {
@@ -244,6 +264,7 @@ func insertFolderTestFile(t *testing.T, id, parentID, name string) {
 	f := &entity.File{
 		ID:        id,
 		ParentID:  parentID,
+		UserID:    "tenant-1",
 		TenantID:  "tenant-1",
 		CreatedBy: "tenant-1",
 		Name:      name,
@@ -264,7 +285,7 @@ func TestFileService_ListFilesMissingParentReturnsNotFound(t *testing.T) {
 	}
 
 	svc := testFileService()
-	_, err := svc.ListFilesForTenant(fileTestContext(t, "tenant-1", "tenant-1"), "tenant-1", "missing-folder", 1, 10, nil, "")
+	_, err := svc.ListFilesForTenant(fileTestContext(t, "tenant-1", "tenant-1"), "tenant-1", "tenant-1", "missing-folder", 1, 10, nil, "")
 	var coded *common.CodedError
 	if !errors.As(err, &coded) || coded.Code != common.CodeNotFound {
 		t.Fatalf("ListFiles error = %v, want CodeNotFound CodedError", err)
@@ -301,7 +322,10 @@ func TestFileService_DatabaseErrorIsNotReportedAsNotFound(t *testing.T) {
 	svc := testFileService()
 	ctx := permission.WithIdentity(t.Context(), "user-1", "tenant-1")
 	for name, call := range map[string]func() error{
-		"ListFilesForTenant":  func() error { _, err := svc.ListFilesForTenant(ctx, "tenant-1", "any", 1, 10, nil, ""); return err },
+		"ListFilesForTenant": func() error {
+			_, err := svc.ListFilesForTenant(ctx, "tenant-1", "user-1", "any", 1, 10, nil, "")
+			return err
+		},
 		"GetParentFolder":     func() error { _, err := svc.GetParentFolder(ctx, "any"); return err },
 		"GetAllParentFolders": func() error { _, err := svc.GetAllParentFolders(ctx, "any"); return err },
 	} {
@@ -333,7 +357,7 @@ func TestFileService_GetFileContentRejectsInaccessibleFile(t *testing.T) {
 	setupFolderTestDB(t)
 	insertFolderTestFile(t, "file-1", "folder-1", "private.pdf")
 
-	_, err := testFileService().GetFileContent(fileTestContext(t, "user-2", "tenant-1", "tenant-1"), "user-2", "file-1")
+	_, err := testFileService().GetFileContent(fileTestContext(t, "user-2", "tenant-1", "tenant-1"), "file-1")
 	if !errors.Is(err, permission.ErrPermissionDenied) {
 		t.Fatalf("GetFileContent error = %v, want permission denied", err)
 	}
@@ -346,7 +370,7 @@ func TestFileService_ListFilesRejectsInaccessibleParent(t *testing.T) {
 		t.Fatalf("seed foreign folder: %v", err)
 	}
 
-	_, err := testFileService().ListFilesForTenant(fileTestContext(t, "user-1", "user-1"), "user-1", foreignFolder.ID, 1, 15, nil, "")
+	_, err := testFileService().ListFilesForTenant(fileTestContext(t, "user-1", "user-1"), "user-1", "user-1", foreignFolder.ID, 1, 15, nil, "")
 	if !errors.Is(err, permission.ErrResourceNotFound) {
 		t.Fatalf("ListFiles error = %v, want resource not found", err)
 	}
@@ -380,8 +404,8 @@ func TestFileService_MoveFilesRejectsInaccessibleSource(t *testing.T) {
 	}
 
 	err := testFileService().MoveFiles(fileTestContext(t, "user-1", "user-1"), []string{foreignFile.ID}, "", "renamed.pdf")
-	if !errors.Is(err, permission.ErrPermissionDenied) {
-		t.Fatalf("MoveFiles error = %v, want permission denied", err)
+	if !errors.Is(err, permission.ErrResourceNotFound) {
+		t.Fatalf("MoveFiles error = %v, want resource not found for a cross-tenant file", err)
 	}
 	stored, err := dao.NewFileDAO().GetByID(t.Context(), db, foreignFile.ID)
 	if err != nil {
@@ -420,9 +444,33 @@ func TestFileService_UploadRejectsInaccessibleParent(t *testing.T) {
 		t.Fatalf("seed foreign folder: %v", err)
 	}
 
-	_, err := testFileService().UploadFile(fileTestContext(t, "user-1", "user-1"), "user-1", foreignFolder.ID, nil, 1024)
+	_, err := testFileService().UploadFile(fileTestContext(t, "user-1", "user-1"), foreignFolder.ID, nil, 1024)
 	if !errors.Is(err, permission.ErrResourceNotFound) {
 		t.Fatalf("UploadFile error = %v, want resource not found", err)
+	}
+}
+
+func TestFileService_UploadRejectsOverlongNameBeforePut(t *testing.T) {
+	db := setupFolderTestDB(t)
+	parent := &entity.File{ID: "folder-1", ParentID: "root-1", TenantID: "tenant-1", CreatedBy: "tenant-1", Name: "root", Type: FileTypeFolder}
+	if err := db.Create(parent).Error; err != nil {
+		t.Fatalf("seed parent folder: %v", err)
+	}
+
+	store := &fakeStorage{}
+	factory := storage.GetStorageFactory()
+	original := factory.GetStorage()
+	factory.SetStorage(store)
+	t.Cleanup(func() { factory.SetStorage(original) })
+
+	filename := strings.Repeat("a", 256) + ".txt"
+	fh := makeUploadInfoHeader(t, filename, []byte("x"))
+	_, err := testFileService().UploadFile(fileTestContext(t, "tenant-1", "tenant-1"), parent.ID, []*multipart.FileHeader{fh}, 1024)
+	if err == nil || !strings.Contains(err.Error(), "name length") {
+		t.Fatalf("UploadFile err = %v, want name length error", err)
+	}
+	if store.lastFnm != "" {
+		t.Fatalf("object %q was written before the name was validated", store.lastFnm)
 	}
 }
 
@@ -433,7 +481,7 @@ func insertFolderTestDocument(t *testing.T, id, kbID, name string) {
 		KbID:         kbID,
 		ParserID:     "naive",
 		ParserConfig: entity.JSONMap{},
-		CreatedBy:    "user-1",
+		CreatedBy:    "tenant-1",
 		Name:         sptr(name),
 		Location:     sptr(name),
 		Type:         "pdf",
@@ -460,8 +508,18 @@ func insertFolderTestFile2Document(t *testing.T, id, fileID, docID string) {
 // every linked document, not just the first one.
 func TestMoveFilesRenameUpdatesAllLinkedDocuments(t *testing.T) {
 	db := setupFolderTestDB(t)
+	valid := string(entity.StatusValid)
+	if err := db.Create(&entity.UserTenant{ID: "tenant-owner", UserID: "tenant-1", TenantID: "tenant-1", Role: string(permission.RoleOwner), Status: &valid}).Error; err != nil {
+		t.Fatal(err)
+	}
 	insertFolderTestFile(t, "file-1", "folder-1", "old.pdf")
+	if err := db.Create(&entity.Knowledgebase{ID: "kb-1", TenantID: "tenant-1", CreatedBy: "tenant-1"}).Error; err != nil {
+		t.Fatal(err)
+	}
 	insertFolderTestDocument(t, "doc-1", "kb-1", "old.pdf")
+	if err := db.Create(&entity.Knowledgebase{ID: "kb-2", TenantID: "tenant-1", CreatedBy: "tenant-1"}).Error; err != nil {
+		t.Fatal(err)
+	}
 	insertFolderTestDocument(t, "doc-2", "kb-2", "old.pdf")
 	insertFolderTestFile2Document(t, "f2d-1", "file-1", "doc-1")
 	insertFolderTestFile2Document(t, "f2d-2", "file-1", "doc-2")
@@ -492,12 +550,53 @@ func TestMoveFilesRenameUpdatesAllLinkedDocuments(t *testing.T) {
 	}
 }
 
+func TestMoveFilesRejectsBlankRenameTarget(t *testing.T) {
+	setupFolderTestDB(t)
+	folder := &entity.File{
+		ID:       "folder-1",
+		ParentID: "folder-1",
+		TenantID: "tenant-1",
+		Name:     "root",
+		Type:     FileTypeFolder,
+	}
+	if err := dao.DB.Create(folder).Error; err != nil {
+		t.Fatalf("seed folder: %v", err)
+	}
+	insertFolderTestFile(t, "file-1", "folder-1", "old.pdf")
+
+	svc := testFileService()
+	ctx := fileTestContext(t, "tenant-1", "tenant-1")
+	err := svc.MoveFiles(ctx, []string{"file-1"}, "folder-1", "   ")
+	if err == nil || !strings.Contains(err.Error(), "must not be blank") {
+		t.Fatalf("MoveFiles blank rename error = %v, want blank-name error", err)
+	}
+}
+
+func TestMoveFilesRenameRejectsOverlongName(t *testing.T) {
+	setupFolderTestDB(t)
+	insertFolderTestFile(t, "file-1", "folder-1", "old.pdf")
+
+	svc := testFileService()
+	ctx := fileTestContext(t, "tenant-1", "tenant-1")
+	err := svc.MoveFiles(ctx, []string{"file-1"}, "", strings.Repeat("a", common.NameLimit255+1)+".pdf")
+	if err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Fatalf("MoveFiles overlong name error = %v, want length error", err)
+	}
+}
+
 // A failing file2document lookup must surface as an error instead of being
 // silently treated as "no links", so a rename never reports success while
 // linked documents keep stale names.
 func TestRenameLinkedDocumentsLookupErrorPropagates(t *testing.T) {
 	db := setupFolderTestDB(t)
+	valid := string(entity.StatusValid)
+	if err := db.Create(&entity.UserTenant{ID: "tenant-owner", UserID: "tenant-1", TenantID: "tenant-1", Role: string(permission.RoleOwner), Status: &valid}).Error; err != nil {
+		t.Fatal(err)
+	}
 	insertFolderTestFile(t, "file-1", "folder-1", "old.pdf")
+	if err := db.Create(&entity.Knowledgebase{ID: "kb-1", TenantID: "tenant-1", CreatedBy: "tenant-1"}).Error; err != nil {
+		t.Fatal(err)
+	}
 	insertFolderTestDocument(t, "doc-1", "kb-1", "old.pdf")
 	insertFolderTestFile2Document(t, "f2d-1", "file-1", "doc-1")
 
@@ -528,6 +627,15 @@ func TestRenameLinkedDocumentsLookupErrorPropagates(t *testing.T) {
 // name to every linked document.
 func TestMoveEntryRecursiveRenameUpdatesAllLinkedDocuments(t *testing.T) {
 	db := setupFolderTestDB(t)
+	valid := string(entity.StatusValid)
+	if err := db.Create(&entity.UserTenant{ID: "tenant-owner", UserID: "tenant-1", TenantID: "tenant-1", Role: string(permission.RoleOwner), Status: &valid}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"kb-1", "kb-2"} {
+		if err := db.Create(&entity.Knowledgebase{ID: id, TenantID: "tenant-1", CreatedBy: "tenant-1"}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
 	insertFolderTestFile(t, "file-1", "folder-1", "old.pdf")
 	insertFolderTestDocument(t, "doc-1", "kb-1", "old.pdf")
 	insertFolderTestDocument(t, "doc-2", "kb-2", "old.pdf")
@@ -535,7 +643,7 @@ func TestMoveEntryRecursiveRenameUpdatesAllLinkedDocuments(t *testing.T) {
 	insertFolderTestFile2Document(t, "f2d-2", "file-1", "doc-2")
 
 	svc := testFileService()
-	ctx := t.Context()
+	ctx := fileTestContext(t, "tenant-1", "tenant-1")
 	destFolder, err := dao.NewFileDAO().GetByID(ctx, db, "folder-1")
 	if err != nil {
 		// folder-1 does not exist as a row; construct the minimal folder entity
@@ -720,4 +828,20 @@ func TestMoveFilesSingleFolderWithSubtreeStillMoves(t *testing.T) {
 
 	movedA := childByName(t, "D", "A")
 	childByName(t, movedA.ID, "B")
+}
+
+func TestMoveFilesRejectsDatasetManagedFolderTree(t *testing.T) {
+	seedMoveHierarchyDB(t)
+	ctx := fileTestContext(t, "tenant-1", "tenant-1")
+	if err := dao.DB.Model(&entity.File{}).Where("id = ?", "B").Updates(map[string]interface{}{"source_type": string(entity.FileSourceKnowledgebase), "user_id": "tenant-1", "dataset_id": ""}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := testFileService().MoveFiles(ctx, []string{"A"}, "D", ""); err == nil || !strings.Contains(err.Error(), "dataset-managed") {
+		t.Fatalf("move managed subtree: %v", err)
+	}
+	requireParent(t, "A", "R")
+	requireParent(t, "B", "A")
+	if got := countChildren(t, "D"); got != 0 {
+		t.Fatalf("destination changed: %d children", got)
+	}
 }

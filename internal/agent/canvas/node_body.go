@@ -161,7 +161,8 @@ func buildNodeBodyWithOptions(ctx context.Context, cpnID, name, displayName stri
 		// without the runtime.Component interface needing to expose Name().
 		// The factory returns the class name as the DSL's `component_name`
 		// field, which is also what ComponentBase.Name() would have returned.
-		body := realComponentBodyWithOptions(cpnID, name, displayName, comp, opts)
+		obj := CanvasComponentObj{ComponentName: name, Params: params}
+		body := realComponentBodyWithOptions(cpnID, obj, displayName, comp, opts)
 		return withExceptionHandler(cpnID, params, body), nil
 	}
 	// Fallback: no factory registered. This path is only exercised by
@@ -280,15 +281,22 @@ func legacyNoOpBody(cpnID string) nodeBodyFn {
 // key it is overwritten with the canvas-controlled value to keep
 // attribution authoritative.
 func realComponentBody(cpnID, componentClass, displayName string, comp runtime.Component) nodeBodyFn {
-	return realComponentBodyWithOptions(cpnID, componentClass, displayName, comp, runtime.ComponentExecutionOptions{})
+	return realComponentBodyWithOptions(cpnID, CanvasComponentObj{ComponentName: componentClass}, displayName, comp, runtime.ComponentExecutionOptions{})
 }
 
-func realComponentBodyWithOptions(cpnID, componentClass, displayName string, comp runtime.Component, opts runtime.ComponentExecutionOptions) nodeBodyFn {
+func realComponentBodyWithOptions(cpnID string, obj CanvasComponentObj, displayName string, comp runtime.Component, opts runtime.ComponentExecutionOptions) nodeBodyFn {
+	componentClass := obj.ComponentName
+	isModel := strings.EqualFold(componentClass, "Agent") || isLLMComponent(componentClass)
 	logName := strings.TrimSpace(displayName)
 	if logName == "" {
 		logName = cpnID
 	}
 	return func(ctx context.Context, in map[string]any) (map[string]any, error) {
+		if isModel {
+			// Record the effective mode before a deferred stream can reach Message,
+			// whether the model runs in the outer graph or a Loop/Parallel body.
+			runtime.SetMessageOutputMode(ctx, cpnID+"@content", obj.structuredMessageOutput(in))
+		}
 		// The framework imposes no wall-clock deadline on component execution.
 		// Long-running components (notably knowledge compilation, which fans out
 		// over many model calls) exceed any fixed ceiling and would otherwise
@@ -302,6 +310,9 @@ func realComponentBodyWithOptions(cpnID, componentClass, displayName string, com
 		// runtime.ReportComponentFraction calls are attributed to this node
 		// without the component knowing its own cpnID.
 		cctx = runtime.BindComponentFraction(cctx, cpnID)
+		// Bind the node id into the detail reporter so component progress
+		// positions (page/chunk/batch) are attributed to this node.
+		cctx = runtime.BindComponentDetail(cctx, cpnID)
 
 		var out map[string]any
 		var componentOut map[string]any
@@ -341,6 +352,14 @@ func realComponentBodyWithOptions(cpnID, componentClass, displayName string, com
 					zap.String("component_class", componentClass))
 				return out, fmt.Errorf("agent: component %q invoke: %w", logName, invokeErr)
 			}
+		}
+		if deferred, ok := out["content"].(*runtime.DeferredStream); ok && deferred != nil && deferred.Open != nil && agentEvents(ctx) != nil {
+			open := deferred.Open
+			copied := *deferred
+			copied.Open = func(openCtx context.Context, sink runtime.AgentDeltaSink) (map[string]any, error) {
+				return open(withAgentNodeParent(openCtx, cpnID), sink)
+			}
+			out["content"] = &copied
 		}
 		if out == nil {
 			out = make(map[string]any, 1)
@@ -398,13 +417,13 @@ func withStateBracket(cpnID, componentName string, body nodeBodyFn) nodeBodyFn {
 			wrapped["state"] = snapshot
 			in = wrapped
 		}
-		out, err := body(ctx, in)
+		out, err := body(withAgentNodeParent(ctx, cpnID), in)
 		if err != nil {
 			if state != nil {
 				if invocations, ok := out["tool_invocations"]; ok {
 					state.SetVar(cpnID, "tool_invocations", invocations)
 				}
-				nodeFinishedNow(ctx, state, cpnID, componentName, componentName, err)
+				nodeFinishedNow(ctx, state, cpnID, componentName, componentName, err, out)
 			}
 			return nil, err
 		}
@@ -412,12 +431,12 @@ func withStateBracket(cpnID, componentName string, body nodeBodyFn) nodeBodyFn {
 			return out, nil
 		}
 		if out == nil {
-			nodeFinishedNow(ctx, state, cpnID, componentName, componentName, nil)
+			nodeFinishedNow(ctx, state, cpnID, componentName, componentName, nil, out)
 			return out, nil
 		}
 		outputCpnID, _ := out["__cpn_id__"].(string)
 		if outputCpnID == "" {
-			nodeFinishedNow(ctx, state, cpnID, componentName, componentName, nil)
+			nodeFinishedNow(ctx, state, cpnID, componentName, componentName, nil, out)
 			return out, nil
 		}
 		for k, v := range out {
@@ -431,7 +450,7 @@ func withStateBracket(cpnID, componentName string, body nodeBodyFn) nodeBodyFn {
 				nodeFinishedNow(ctx, state, cpnID, componentName, componentName, nodeErr)
 			})
 		} else {
-			nodeFinishedNow(ctx, state, cpnID, componentName, componentName, nil)
+			nodeFinishedNow(ctx, state, cpnID, componentName, componentName, nil, out)
 		}
 		return out, nil
 	}

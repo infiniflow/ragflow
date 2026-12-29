@@ -1,0 +1,128 @@
+# One reviewer per folder; the last matching rule wins (owners do not accumulate).
+# internal/: evaluated through root-relative directory depth 3.
+# Other directories: evaluated at depth 1. Deeper paths inherit their folder owner.
+# Contribution counts and selection method: reviewer-assignments.md.
+
+# Default for root files and new folders.
+* @wangq8
+
+# Root documentation and build/CI files.
+/*.md @Yannnnnnny
+/LICENSE @Yannnnnnny
+/Dockerfile* @yuzhichang
+/*.sh @yuzhichang
+/.dockerignore @yuzhichang
+/codecov.yml @yuzhichang
+/lefthook.yml @yuzhichang
+
+# Top-level directories.
+/.agents/ @Yannnnnnny
+/.github/ @yuzhichang
+/bin/ @yuzhichang
+/cmd/ @buua436
+/conf/ @yuzhichang
+/deps/ @yuzhichang
+/docker/ @yuzhichang
+/docs/ @Yannnnnnny
+/example/ @buua436
+/scripts/ @yuzhichang
+/sdk/ @yuzhichang
+/test/ @wangq8
+/tools/ @yuzhichang
+/web/ @cike8899
+
+# Legacy Python trees pending deletion.
+/api/ @yuzhichang
+/rag/ @Lynn-Inf
+/agent/ @yuzhichang
+/common/ @yuzhichang
+/deepdoc/ @yuzhichang
+/admin/ @yuzhichang
+/helm/ @yuzhichang
+/memory/ @yuzhichang
+/mcp/ @yuzhichang
+/tests/ @yuzhichang
+
+# internal/ overrides; omitted subfolders inherit /internal/.
+/internal/ @yuzhichang
+/internal/admin/ @buua436
+/internal/agent/ @buua436
+/internal/agent/audio/ @buua436
+/internal/agent/canvas/ @yuzhichang
+/internal/agent/chat/ @qinling0210
+/internal/agent/component/ @yuzhichang
+/internal/agent/dsl/ @yuzhichang
+/internal/agent/retrievalbridge/ @buua436
+/internal/agent/runtime/ @yuzhichang
+/internal/agent/templates/ @cike8899
+/internal/agent/tool/ @yuzhichang
+/internal/agentic_rag/ @wangq8
+/internal/binding/ @buua436
+/internal/channels/ @buua436
+/internal/cli/ @buua436
+/internal/common/ @yuzhichang
+/internal/compliance/ @wangq8
+/internal/dao/ @Lynn-Inf
+/internal/dao/transaction/ @Lynn-Inf
+/internal/deepdoc/ @xugangqiang
+/internal/deepdoc/parser/ @xugangqiang
+/internal/docguard/ @yuzhichang
+/internal/engine/ @yuzhichang
+/internal/engine/elasticsearch/ @qinling0210
+/internal/engine/infinity/ @qinling0210
+/internal/engine/internal/ @yuzhichang
+/internal/engine/kvrocks/ @yuzhichang
+/internal/engine/metafilter/ @yuzhichang
+/internal/engine/opensearch/ @yuzhichang
+/internal/engine/types/ @qinling0210
+/internal/engine/vastbase/ @yuzhichang
+/internal/entity/ @buua436
+/internal/entity/models/ @buua436
+/internal/handler/ @6ba3i
+/internal/handler/components/ @6ba3i
+/internal/handler/components_testpkg/ @yuzhichang
+/internal/harness/ @buua436
+/internal/harness/events/ @yingfeng
+/internal/harness/metrics/ @yingfeng
+/internal/harness/prebuilt/ @yingfeng
+/internal/harness/replay/ @yingfeng
+/internal/ingestion/ @xugangqiang
+/internal/ingestion/compilation/ @buua436
+/internal/ingestion/component/ @xugangqiang
+/internal/ingestion/knowledge_compile/ @buua436
+/internal/ingestion/registry/ @6ba3i
+/internal/mcp/ @6ba3i
+/internal/mcp/client/ @6ba3i
+/internal/modelcontext/ @buua436
+/internal/observability/ @yuzhichang
+/internal/parser/ @yuzhichang
+/internal/parser/chunk/ @6ba3i
+/internal/parser/parser/ @yuzhichang
+/internal/permission/ @buua436
+/internal/rag/ @qinling0210
+/internal/rag/prompts/ @yingfeng
+/internal/rag/res/ @6ba3i
+/internal/router/ @wangq8
+/internal/server/ @wangq8
+/internal/server/admin/ @wangq8
+/internal/server/api/ @wangq8
+/internal/server/bootstrap/ @yuzhichang
+/internal/server/config/ @yuzhichang
+/internal/server/deepdoc/ @yuzhichang
+/internal/server/ingestor/ @yuzhichang
+/internal/service/ @buua436
+/internal/service/billing/ @yuzhichang
+/internal/service/chunk/ @qinling0210
+/internal/service/dataset/ @buua436
+/internal/service/document/ @yuzhichang
+/internal/service/nav/ @qinling0210
+/internal/service/nlp/ @qinling0210
+/internal/service/wikisearch/ @yuzhichang
+/internal/storage/ @wangq8
+/internal/syncer/ @wangq8
+/internal/syncer/connector/ @wangq8
+/internal/tokenizer/ @qinling0210
+/internal/utility/ @wangq8
+
+# web/ overrides; omitted subfolders inherit the same reviewer.
+/web/src/ee-stub/ @dcc123456

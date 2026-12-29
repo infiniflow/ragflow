@@ -22,19 +22,24 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
+	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/permission"
+	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/service"
 	"ragflow/internal/service/nlp"
+	"ragflow/internal/testutil"
 
 	"github.com/gin-gonic/gin"
 )
@@ -65,14 +70,9 @@ func (m *mockKBService) CheckResource(ctx context.Context, resource permission.R
 
 type mockModelFactory struct{}
 
-func (mockModelFactory) NewEmbeddingModel(context.Context, service.Identity, string) (*modelModule.EmbeddingModel, error) {
+func (mockModelFactory) NewEmbeddingModel(context.Context, string) (*modelModule.EmbeddingModel, error) {
 	name := "test-model"
 	return modelModule.NewEmbeddingModel(&modelModule.DummyModel{}, &name, &modelModule.APIConfig{}, 0), nil
-}
-
-func (mockModelFactory) NewDefaultChatModel(context.Context, service.Identity) (*modelModule.ChatModel, error) {
-	name := "test-model"
-	return modelModule.NewChatModel(&modelModule.DummyModel{}, &name, &modelModule.APIConfig{}), nil
 }
 
 type mockMetadataService struct {
@@ -154,7 +154,42 @@ func (m *mockDocEngine) GetChunk(ctx context.Context, _, _ string, _ []string) (
 
 // --- Helper ---
 
-func setupDifyTest(userID string) (*DifyRetrievalHandler, *gin.Engine) {
+func setupDifyTest(t *testing.T, userID string) (*DifyRetrievalHandler, *gin.Engine) {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatalf("get Dify test database connection: %v", err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	if err := db.AutoMigrate(&entity.Knowledgebase{}, &entity.Document{}, &entity.UserTenant{}); err != nil {
+		t.Fatalf("migrate Dify test tables: %v", err)
+	}
+	previousDB := dao.DB
+	dao.DB = db
+	t.Cleanup(func() { dao.DB = previousDB })
+
+	status := string(entity.StatusValid)
+	kb := entity.Knowledgebase{
+		ID: "kb1", UserID: userID, TenantID: "tenant1", Name: "test", CreatedBy: userID,
+		Permission: string(entity.TenantPermissionMe), Status: &status,
+	}
+	if err := db.Create(&kb).Error; err != nil {
+		t.Fatalf("create Dify test dataset: %v", err)
+	}
+	if err := db.Create(&entity.UserTenant{
+		ID: "tenant1-" + userID, UserID: userID, TenantID: "tenant1",
+		Role: string(permission.RoleOwner), Status: &status,
+	}).Error; err != nil {
+		t.Fatalf("create Dify test membership: %v", err)
+	}
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, "tenant1", userID); err != nil {
+		t.Fatalf("prepare Dify permission fixture: %v", err)
+	}
+
 	kbSvc := &mockKBService{}
 	h := &DifyRetrievalHandler{
 		kbSvc:             kbSvc,
@@ -170,6 +205,7 @@ func setupDifyTest(userID string) (*DifyRetrievalHandler, *gin.Engine) {
 	r := gin.New()
 	r.Use(func(c *gin.Context) {
 		c.Set("user", &entity.User{ID: userID})
+		c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), userID, "tenant1"))
 	})
 	r.POST("/api/v1/dify/retrieval", h.Retrieval)
 	r.GET("/api/v1/dify/retrieval", h.Retrieval)
@@ -195,7 +231,7 @@ func setupDifyTestNoAuth() (*DifyRetrievalHandler, *gin.Engine) {
 // --- Tests ---
 
 func TestDifyRetrieval_HealthCheck(t *testing.T) {
-	_, r := setupDifyTest("user1")
+	_, r := setupDifyTest(t, "user1")
 	w := httptest.NewRecorder()
 	req, _ := http.NewRequest("GET", "/api/v1/dify/retrieval/health", nil)
 	r.ServeHTTP(w, req)
@@ -216,7 +252,7 @@ func TestDifyRetrieval_HealthCheck(t *testing.T) {
 }
 
 func TestDifyRetrieval_Basic(t *testing.T) {
-	_, r := setupDifyTest("user1")
+	_, r := setupDifyTest(t, "user1")
 	body := `{"knowledge_id": "kb1", "query": "test question"}`
 	w := httptest.NewRecorder()
 	req, _ := http.NewRequest("POST", "/api/v1/dify/retrieval", strings.NewReader(body))
@@ -237,7 +273,7 @@ func TestDifyRetrieval_Basic(t *testing.T) {
 }
 
 func TestDifyRetrieval_IncludesCustomDocumentMetadata(t *testing.T) {
-	h, r := setupDifyTest("user1")
+	h, r := setupDifyTest(t, "user1")
 	h.metadataSvc = &mockMetadataService{
 		searchMetadataByKBs: func(ctx context.Context, kbIDs []string, size int) (*service.SearchMetadataResponse, error) {
 			return &service.SearchMetadataResponse{
@@ -272,7 +308,7 @@ func TestDifyRetrieval_IncludesCustomDocumentMetadata(t *testing.T) {
 // A custom metadata key named doc_id or document_id must not replace the
 // identifiers the handler sets.
 func TestDifyRetrieval_DocumentIDsOverrideCustomMetadata(t *testing.T) {
-	h, r := setupDifyTest("user1")
+	h, r := setupDifyTest(t, "user1")
 	h.metadataSvc = &mockMetadataService{
 		searchMetadataByKBs: func(ctx context.Context, kbIDs []string, size int) (*service.SearchMetadataResponse, error) {
 			return &service.SearchMetadataResponse{
@@ -321,7 +357,7 @@ func firstRecordMetadata(t *testing.T, body []byte) map[string]interface{} {
 }
 
 func TestDifyRetrieval_GET(t *testing.T) {
-	_, r := setupDifyTest("user1")
+	_, r := setupDifyTest(t, "user1")
 	w := httptest.NewRecorder()
 	req, _ := http.NewRequest("GET", "/api/v1/dify/retrieval?knowledge_id=kb1&query=test", nil)
 	r.ServeHTTP(w, req)
@@ -332,7 +368,7 @@ func TestDifyRetrieval_GET(t *testing.T) {
 }
 
 func TestDifyRetrieval_MissingArgs(t *testing.T) {
-	_, r := setupDifyTest("user1")
+	_, r := setupDifyTest(t, "user1")
 	tests := []struct {
 		name string
 		body string
@@ -355,7 +391,7 @@ func TestDifyRetrieval_MissingArgs(t *testing.T) {
 }
 
 func TestDifyRetrieval_KBNotFound(t *testing.T) {
-	h, r := setupDifyTest("user1")
+	h, r := setupDifyTest(t, "user1")
 	h.kbSvc = &mockKBService{
 		getKnowledgebaseByIDFn: func(ctx context.Context, kbID string) (*entity.Knowledgebase, error) {
 			return nil, gorm.ErrRecordNotFound
@@ -384,7 +420,7 @@ func TestDifyRetrieval_NoAuth(t *testing.T) {
 }
 
 func TestDifyRetrieval_Unauthorized(t *testing.T) {
-	h, r := setupDifyTest("user1")
+	h, r := setupDifyTest(t, "user1")
 	kbSvc := &mockKBService{
 		checkAccessFn: func(ctx context.Context, datasetID string, operation permission.Operation) error {
 			if operation != permission.OperationUse {
@@ -406,7 +442,7 @@ func TestDifyRetrieval_Unauthorized(t *testing.T) {
 }
 
 func TestDifyRetrieval_WithMetadataFilter(t *testing.T) {
-	h, r := setupDifyTest("user1")
+	h, r := setupDifyTest(t, "user1")
 	h.metadataSvc = &mockMetadataService{
 		getFlattedMetaFn: func(ctx context.Context, kbIDs []string) (common.MetaData, error) {
 			return common.MetaData{}, nil
@@ -423,7 +459,15 @@ func TestDifyRetrieval_WithMetadataFilter(t *testing.T) {
 }
 
 func TestDifyRetrieval_EmptyMetadataConditionDoesNotUseSentinel(t *testing.T) {
-	h, r := setupDifyTest("user1")
+	h, r := setupDifyTest(t, "user1")
+	status := string(entity.StatusValid)
+	documentName := "test.txt"
+	if err := dao.DB.Create(&entity.Document{
+		ID: "doc1", KbID: "kb1", UserID: "user1", ParserID: string(entity.ParserTypeNaive),
+		ParserConfig: entity.JSONMap{}, CreatedBy: "user1", Name: &documentName, Suffix: "txt", Status: &status,
+	}).Error; err != nil {
+		t.Fatalf("create readable test document: %v", err)
+	}
 	var docIDs []string
 	h.retrievalSvc = &mockRetrievalService{
 		retrievalFn: func(ctx context.Context, req *nlp.RetrievalRequest) (*nlp.RetrievalResult, error) {
@@ -443,13 +487,13 @@ func TestDifyRetrieval_EmptyMetadataConditionDoesNotUseSentinel(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
 	}
-	if len(docIDs) != 0 {
-		t.Fatalf("DocIDs = %v, want an unscoped search", docIDs)
+	if len(docIDs) != 1 || docIDs[0] != "doc1" {
+		t.Fatalf("DocIDs = %v, want the readable document and no sentinel", docIDs)
 	}
 }
 
 func TestDifyRetrieval_UnmatchedMetadataConditionUsesSentinel(t *testing.T) {
-	h, r := setupDifyTest("user1")
+	h, r := setupDifyTest(t, "user1")
 	var docIDs []string
 	h.retrievalSvc = &mockRetrievalService{
 		retrievalFn: func(ctx context.Context, req *nlp.RetrievalRequest) (*nlp.RetrievalResult, error) {
@@ -475,8 +519,32 @@ func TestDifyRetrieval_UnmatchedMetadataConditionUsesSentinel(t *testing.T) {
 	}
 }
 
+// TestDifyRetrieval_MetadataReadFailureIsNotFailOpen pins the failure mode:
+// when the caller supplied conditions and the metadata store cannot be read,
+// the request must fail rather than search unfiltered — an unfiltered answer
+// can return the documents those conditions excluded.
+func TestDifyRetrieval_MetadataReadFailureIsNotFailOpen(t *testing.T) {
+	h, r := setupDifyTest(t, "user1")
+	h.metadataSvc = &mockMetadataService{
+		getFlattedMetaFn: func(context.Context, []string) (common.MetaData, error) {
+			return nil, errors.New("metadata index down")
+		},
+	}
+	body := `{"knowledge_id":"kb1","query":"test","metadata_condition":{"conditions":[{"name":"author","comparison_operator":"eq","value":"Zhang San"}],"logic":"and"}}`
+	w := httptest.NewRecorder()
+	req, _ := http.NewRequest("POST", "/api/v1/dify/retrieval", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code == http.StatusOK {
+		t.Fatalf("expected a failure, got 200: %s", w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "failed to load document metadata") {
+		t.Fatalf("body = %s, want the metadata read failure", w.Body.String())
+	}
+}
+
 func TestDifyRetrieval_InvalidJSON(t *testing.T) {
-	_, r := setupDifyTest("user1")
+	_, r := setupDifyTest(t, "user1")
 	w := httptest.NewRecorder()
 	req, _ := http.NewRequest("POST", "/api/v1/dify/retrieval", strings.NewReader("{invalid json"))
 	req.Header.Set("Content-Type", "application/json")
@@ -486,27 +554,38 @@ func TestDifyRetrieval_InvalidJSON(t *testing.T) {
 	}
 }
 
-func TestDifyRetrieval_UseKG(t *testing.T) {
-	h, r := setupDifyTest("user1")
+func TestDifyRetrievalIgnoresRetiredSettings(t *testing.T) {
+	h, r := setupDifyTest(t, "user1")
+	createDifyTestDocument(t, "doc1")
 	h.metadataSvc = &mockMetadataService{
 		labelQuestionFn: func(ctx context.Context, question string, kbs []*entity.Knowledgebase) map[string]float64 {
 			return map[string]float64{"tag_1": 0.8}
 		},
 	}
-	body := `{"knowledge_id":"kb1","query":"test","use_kg":true}`
-	w := httptest.NewRecorder()
-	req, _ := http.NewRequest("POST", "/api/v1/dify/retrieval", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	r.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Errorf("expected 200, got %d: %s", w.Code, w.Body.String())
+	var baseline string
+	for _, body := range []string{
+		`{"knowledge_id":"kb1","query":"test"}`,
+		`{"knowledge_id":"kb1","query":"test","use_kg":true,"toc_enhance":true}`,
+	} {
+		w := httptest.NewRecorder()
+		req, _ := http.NewRequest("POST", "/api/v1/dify/retrieval", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		}
+		if baseline == "" {
+			baseline = w.Body.String()
+		} else if w.Body.String() != baseline {
+			t.Fatalf("retrieval response changed with retired settings: %s", w.Body.String())
+		}
 	}
 }
 
 func strPtr(s string) *string { return &s }
 
 func TestDifyRetrieval_KBDBError(t *testing.T) {
-	h, r := setupDifyTest("user1")
+	h, r := setupDifyTest(t, "user1")
 	h.kbSvc = &mockKBService{
 		getKnowledgebaseByIDFn: func(ctx context.Context, kbID string) (*entity.Knowledgebase, error) {
 			return nil, errors.New("connection refused")
@@ -523,7 +602,7 @@ func TestDifyRetrieval_KBDBError(t *testing.T) {
 }
 
 func TestDifyRetrieval_DocLoadError(t *testing.T) {
-	h, r := setupDifyTest("user1")
+	h, r := setupDifyTest(t, "user1")
 	h.docDAO = &mockDocDAO{
 		getByIDsFn: func(ctx context.Context, db *gorm.DB, ids []string) ([]*entity.Document, error) {
 			return nil, errors.New("db unavailable")
@@ -540,7 +619,7 @@ func TestDifyRetrieval_DocLoadError(t *testing.T) {
 }
 
 func TestDifyRetrieval_RetrievalNotFound(t *testing.T) {
-	h, r := setupDifyTest("user1")
+	h, r := setupDifyTest(t, "user1")
 	h.retrievalSvc = &mockRetrievalService{
 		retrievalFn: func(ctx context.Context, req *nlp.RetrievalRequest) (*nlp.RetrievalResult, error) {
 			return nil, errors.New("no chunk found: not_found")
@@ -568,7 +647,7 @@ func TestDifyRetrieval_RerankWindowCoversTopK(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			h, r := setupDifyTest("user1")
+			h, r := setupDifyTest(t, "user1")
 			var got *nlp.RetrievalRequest
 			h.retrievalSvc = &mockRetrievalService{
 				retrievalFn: func(ctx context.Context, req *nlp.RetrievalRequest) (*nlp.RetrievalResult, error) {
@@ -599,7 +678,7 @@ func TestDifyRetrieval_RerankWindowCoversTopK(t *testing.T) {
 func TestDifyRetrieval_TopKOutOfRange(t *testing.T) {
 	for _, topK := range []string{"0", "-1", "1025"} {
 		t.Run(topK, func(t *testing.T) {
-			h, r := setupDifyTest("user1")
+			h, r := setupDifyTest(t, "user1")
 			h.retrievalSvc = &mockRetrievalService{
 				retrievalFn: func(ctx context.Context, req *nlp.RetrievalRequest) (*nlp.RetrievalResult, error) {
 					t.Fatal("retrieval must not run for an out-of-range top_k")
@@ -639,7 +718,7 @@ func captureRetrievalRequest(h *DifyRetrievalHandler) **nlp.RetrievalRequest {
 // retrieval layer as a non-nil pointer to an empty map; a nil pointer makes the
 // nlp layer substitute its {pagerank_fea: 10} default.
 func TestDifyRetrieval_NoTagSourceSendsEmptyRankFeature(t *testing.T) {
-	h, r := setupDifyTest("user1")
+	h, r := setupDifyTest(t, "user1")
 	h.metadataSvc = &mockMetadataService{
 		labelQuestionFn: func(ctx context.Context, question string, kbs []*entity.Knowledgebase) map[string]float64 {
 			return nil
@@ -668,7 +747,7 @@ func TestDifyRetrieval_NoTagSourceSendsEmptyRankFeature(t *testing.T) {
 }
 
 func TestDifyRetrieval_TagSourceForwardsRankFeatures(t *testing.T) {
-	h, r := setupDifyTest("user1")
+	h, r := setupDifyTest(t, "user1")
 	h.metadataSvc = &mockMetadataService{
 		labelQuestionFn: func(ctx context.Context, question string, kbs []*entity.Knowledgebase) map[string]float64 {
 			return map[string]float64{"tag_1": 0.8}
@@ -690,5 +769,145 @@ func TestDifyRetrieval_TagSourceForwardsRankFeatures(t *testing.T) {
 	}
 	if got := (*(*captured).RankFeature)["tag_1"]; got != 0.8 {
 		t.Fatalf("RankFeature[tag_1] = %v, want 0.8", got)
+	}
+}
+
+// mockMetadataUniverseService implements the handler's optional
+// metadataDocUniverseProvider so a test can observe whether the document
+// universe (documents without a metadata row) was requested.
+type mockMetadataUniverseService struct {
+	mockMetadataService
+	metas           common.MetaData
+	universe        []string
+	needDocUniverse *bool
+	universeCalls   int
+}
+
+func (m *mockMetadataUniverseService) GetFlattedMetaForFilter(_ context.Context, _ []string, needDocUniverse bool) (common.MetaData, []string, error) {
+	m.universeCalls++
+	if m.needDocUniverse != nil {
+		*m.needDocUniverse = needDocUniverse
+	}
+	return m.metas, m.universe, nil
+}
+
+func createDifyTestDocument(t *testing.T, docID string) {
+	t.Helper()
+	status := string(entity.StatusValid)
+	name := docID + ".txt"
+	if err := dao.DB.Create(&entity.Document{
+		ID: docID, KbID: "kb1", UserID: "user1", ParserID: string(entity.ParserTypeNaive),
+		ParserConfig: entity.JSONMap{}, CreatedBy: "user1", Name: &name, Suffix: "txt", Status: &status,
+	}).Error; err != nil {
+		t.Fatalf("create test document %s: %v", docID, err)
+	}
+}
+
+func captureDifyRetrievalDocIDs(h *DifyRetrievalHandler) *[]string {
+	var docIDs []string
+	h.retrievalSvc = &mockRetrievalService{
+		retrievalFn: func(_ context.Context, req *nlp.RetrievalRequest) (*nlp.RetrievalResult, error) {
+			docIDs = append([]string(nil), req.DocIDs...)
+			return &nlp.RetrievalResult{Chunks: []map[string]interface{}{}}, nil
+		},
+	}
+	return &docIDs
+}
+
+// `empty` is evaluated against the document universe, which includes documents
+// that have no metadata row: the handler must ask for it, and the row-less
+// document must reach the retrieval request.
+func TestDifyRetrieval_EmptyConditionReadsDocumentUniverse(t *testing.T) {
+	h, r := setupDifyTest(t, "user1")
+	createDifyTestDocument(t, "doc1")
+	createDifyTestDocument(t, "doc2")
+	var needDocUniverse bool
+	h.metadataSvc = &mockMetadataUniverseService{
+		metas:           common.MetaData{"author": {"Alice": {"doc1"}}},
+		universe:        []string{"doc1", "doc2"},
+		needDocUniverse: &needDocUniverse,
+	}
+	docIDs := captureDifyRetrievalDocIDs(h)
+	body := `{"knowledge_id":"kb1","query":"test","metadata_condition":{"logic":"and","conditions":[{"name":"author","comparison_operator":"empty"}]}}`
+	w := httptest.NewRecorder()
+	req, _ := http.NewRequest("POST", "/api/v1/dify/retrieval", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if !needDocUniverse {
+		t.Fatal("empty condition must request the document universe")
+	}
+	if len(*docIDs) != 1 || (*docIDs)[0] != "doc2" {
+		t.Fatalf("DocIDs = %v, want [doc2] (the document without a metadata row)", *docIDs)
+	}
+}
+
+// A membership condition is answered from the metadata buckets alone, so the
+// handler must skip the document-universe read.
+func TestDifyRetrieval_MembershipConditionSkipsDocumentUniverse(t *testing.T) {
+	h, r := setupDifyTest(t, "user1")
+	createDifyTestDocument(t, "doc1")
+	var needDocUniverse bool
+	h.metadataSvc = &mockMetadataUniverseService{
+		metas:           common.MetaData{"author": {"Alice": {"doc1"}}},
+		universe:        []string{"doc1"},
+		needDocUniverse: &needDocUniverse,
+	}
+	docIDs := captureDifyRetrievalDocIDs(h)
+	body := `{"knowledge_id":"kb1","query":"test","metadata_condition":{"logic":"and","conditions":[{"name":"author","comparison_operator":"is","value":"Alice"}]}}`
+	w := httptest.NewRecorder()
+	req, _ := http.NewRequest("POST", "/api/v1/dify/retrieval", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if needDocUniverse {
+		t.Fatal("membership condition must not request the document universe")
+	}
+	if len(*docIDs) != 1 || (*docIDs)[0] != "doc1" {
+		t.Fatalf("DocIDs = %v, want [doc1]", *docIDs)
+	}
+}
+
+// Conditions are normalized before the metadata store is read: an invalid
+// condition is a 400 and must not charge a metadata read.
+func TestDifyRetrieval_InvalidMetadataConditionIsBadRequestWithoutMetadataRead(t *testing.T) {
+	h, r := setupDifyTest(t, "user1")
+	if err := dao.DB.AutoMigrate(&entity.DatasetMetadataField{}); err != nil {
+		t.Fatalf("migrate metadata field table: %v", err)
+	}
+	mock := &mockMetadataUniverseService{}
+	h.metadataSvc = mock
+	// "start with" without a value is rejected by NormalizeMetaConditions.
+	body := `{"knowledge_id":"kb1","query":"test","metadata_condition":{"logic":"and","conditions":[{"name":"author","comparison_operator":"start with"}]}}`
+	w := httptest.NewRecorder()
+	req, _ := http.NewRequest("POST", "/api/v1/dify/retrieval", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "invalid metadata_condition") {
+		t.Fatalf("body = %s, want the invalid condition error", w.Body.String())
+	}
+	if mock.universeCalls != 0 {
+		t.Fatalf("metadata was read %d times for an invalid condition, want 0", mock.universeCalls)
+	}
+}
+
+func TestDifyRetrievalImageDescription(t *testing.T) {
+	h, r := setupDifyTest(t, "user1")
+	h.retrievalSvc = &mockRetrievalService{retrievalFn: func(context.Context, *nlp.RetrievalRequest) (*nlp.RetrievalResult, error) {
+		return &nlp.RetrievalResult{Chunks: []map[string]any{{"doc_id": "doc1", "content_with_weight": "original", "matched_image_descriptions": []string{"ERR_10086"}}}}, nil
+	}}
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/api/v1/dify/retrieval", strings.NewReader("{\"knowledge_id\":\"kb1\",\"query\":\"diagnostic\"}"))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "ERR_10086") {
+		t.Fatalf("missing image evidence: %s", w.Body.String())
 	}
 }

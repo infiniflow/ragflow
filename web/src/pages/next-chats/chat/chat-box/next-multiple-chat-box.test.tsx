@@ -1,5 +1,22 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { ChatSessionSource } from '@/constants/chat';
 import { useCallback, useEffect } from 'react';
 import { useFormContext } from 'react-hook-form';
 import { MultipleChatBox } from './next-multiple-chat-box';
@@ -22,18 +39,30 @@ function MockLargeModelFormFieldWithoutFilter() {
 }
 
 type MockNextMessageInputProps = {
+  disabled: boolean;
+  sendDisabled: boolean;
   onPressEnter(params: {
     enableInternet: boolean;
     enableThinking: boolean;
   }): void;
 };
 
-function MockNextMessageInput({ onPressEnter }: MockNextMessageInputProps) {
+function MockNextMessageInput({
+  onPressEnter,
+  disabled,
+  sendDisabled,
+}: MockNextMessageInputProps) {
   const handleClick = useCallback(() => {
     onPressEnter({ enableInternet: false, enableThinking: false });
   }, [onPressEnter]);
 
-  return <button data-testid="mock-send-message" onClick={handleClick} />;
+  return (
+    <button
+      data-testid="mock-send-message"
+      disabled={disabled || sendDisabled}
+      onClick={handleClick}
+    />
+  );
 }
 
 jest.mock('@/components/large-model-form-field', () => ({
@@ -81,6 +110,12 @@ jest.mock('@/hooks/use-chat-request', () => ({
   useUpdateChat: () => ({ updateChat: mockUpdateChat }),
 }));
 jest.mock('@/hooks/use-llm-request', () => ({
+  ModelResourceAccessUserIdContext: jest
+    .requireActual('react')
+    .createContext(undefined),
+  ModelResourceTenantIdContext: jest
+    .requireActual('react')
+    .createContext(undefined),
   useFindLlmByUuid: () => mockFindLlmByUuid,
 }));
 jest.mock('@/hooks/use-user-setting-request', () => ({
@@ -122,7 +157,7 @@ jest.mock('react-router', () => ({
   useParams: () => ({ id: 'dialog-1' }),
 }));
 
-function renderMultipleChatBox() {
+function renderMultipleChatBox(source = ChatSessionSource.Normal) {
   return render(
     <TooltipProvider>
       <MultipleChatBox
@@ -131,7 +166,7 @@ function renderMultipleChatBox() {
         removeChatBox={jest.fn()}
         addChatBox={jest.fn()}
         stopOutputMessage={jest.fn()}
-        conversation={{} as never}
+        conversation={{ source } as never}
       />
     </TooltipProvider>,
   );
@@ -203,6 +238,15 @@ describe('MultipleChatBox model settings', () => {
     expect(request.params.llm_setting).not.toHaveProperty('maxTokensEnabled');
     expect(request.params.llm_setting).not.toHaveProperty('parameter');
   });
+
+  it.each([ChatSessionSource.ChatChannel, ChatSessionSource.EmbedWeb])(
+    'disables the message input for %s conversations',
+    (source) => {
+      renderMultipleChatBox(source);
+
+      expect(screen.getByTestId('mock-send-message')).toBeDisabled();
+    },
+  );
 
   it('omits disabled parameters and UI flags from multi-model messages', () => {
     renderMultipleChatBox();

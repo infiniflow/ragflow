@@ -116,12 +116,21 @@ func (o *OSSStorage) createBucket(ctx context.Context, bucket string) error {
 	return err
 }
 
+// ListObjects refuses shared-bucket mode because OSS object keys contain no
+// logical-bucket segment. Listing that prefix would include other datasets.
+func (o *OSSStorage) ListObjects(ctx context.Context, bucket string, tenantID ...string) ([]string, error) {
+	if o.bucket != "" {
+		return nil, fmt.Errorf("cannot list logical OSS bucket %s: shared bucket mode does not isolate objects by logical bucket", bucket)
+	}
+	return o.s3Base.ListObjects(ctx, bucket, tenantID...)
+}
+
 // RemoveBucket removes a bucket and all its objects. In shared-bucket mode a
 // logical bucket has no physical isolation, so removal is refused rather than
 // silently clearing the shared prefix.
 func (o *OSSStorage) RemoveBucket(ctx context.Context, bucket string) error {
 	if o.bucket != "" {
-		return fmt.Errorf("cannot remove logical OSS bucket %s: shared bucket mode does not isolate objects by logical bucket", bucket)
+		return fmt.Errorf("cannot remove logical OSS bucket %s: %w", bucket, ErrSharedBucketRemoval)
 	}
 
 	actualBucket := bucket
@@ -173,7 +182,7 @@ func (o *OSSStorage) RemoveBucket(ctx context.Context, bucket string) error {
 // shared-bucket mode a logical bucket cannot be removed at all.
 func (o *OSSStorage) RemoveEmptyBucket(ctx context.Context, bucket string) error {
 	if o.bucket != "" {
-		return fmt.Errorf("cannot remove logical OSS bucket %s: shared bucket mode does not isolate objects by logical bucket", bucket)
+		return fmt.Errorf("cannot remove logical OSS bucket %s: %w", bucket, ErrSharedBucketRemoval)
 	}
 	_, err := o.client.DeleteBucket(ctx, &s3.DeleteBucketInput{Bucket: aws.String(bucket)})
 	if isS3NotFound(err) {

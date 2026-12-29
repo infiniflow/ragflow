@@ -4,7 +4,7 @@ title: Built-In Templates and Dedicated Configuration
 sidebar_label: Built-In Templates and Dedicated Configuration
 slug: /knowledge_compilation/built_in_templates_and_dedicated_configuration
 sidebar_custom_props: {
-  categoryIcon: LucideWandSparkles
+  categoryIcon: LucideForm
 }
 ---
 
@@ -287,7 +287,7 @@ When configuring nodes, the main parameters are as follows. The system provides 
 
 ### RelationSpecification
 
-RelationSpecification defines the relationships between different nodes in the mind map and describes the hierarchy and content associations between nodes. The system uses relationship definitions to determine how nodes are connected, such as inclusion between the core topic and branches, or support relationships between branches and keywords.
+The compiler includes your global rules, node definitions, and relationship definitions in each extraction request. The model uses relationship types, descriptions, and rules to decide how to group topics under their parents. The resulting mind map stores a hierarchy of nodes and parent-child links. Custom type names and cross-links such as `related_to` are guidance only and do not appear as separate labels or edges.
 
 | Parameter Name | Description                                                                                                                                     |
 |----------------|-------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -339,91 +339,11 @@ Recommendations:
 
 ![Mindmap node configuration description](https://raw.githubusercontent.com/infiniflow/ragflow-docs/78dcfd707366b45934720c7abe480897f31ecbe7/images/mind-map-node-configuration-description.jpg)
 
-## Timeline
-
-Timeline identifies key time information and related events in documents, then organizes event relationships in chronological order, helping users quickly understand the development process of events in the document.
-
-This template is suitable for documents that contain timelines, event records, historical processes, project progress, personal experiences, and similar content. It extracts time points (Timestamp) and corresponding events (Event) to generate a continuous time relationship chain.
-
-### Global Rules
-
-Global rules define general requirements for Timeline extraction, including the scope of time information recognition, event extraction rules, and time relationship organization methods.
-
-The system provides the following default rules:
-
-- Extract valid time information and corresponding events from the document.
-- Organize event relationships in chronological order to form a continuous time chain.
-- Preserve events with clear time evidence and do not delete events because they are difficult to sort.
-- When multiple events have the same time information, arrange them in the order they appear in the document.
-
-Users can adjust rules based on actual business requirements, such as specifying event types to focus on, limiting the time range, or supplementing domain-specific requirements.
-
-### Re-chunk parser output
-
-Enable **Re-chunk parser output** to group related source content before extracting dates and events. Turning it on displays **Rechunking rules**, where you can review or edit the instructions for regrouping adjacent source chunks.
-
-The supplied rules preserve source order, use every source chunk exactly once, and keep self-contained tables, lists, figures, and code blocks intact. Adjust the rules for your documents while preserving the source evidence. When the switch is off, compilation uses the existing source chunks without this regrouping step.
-
-Click **Save** to save the template, then reparse a sample with the pipeline that references it and check the Timeline result. This setting affects compilation input and does not replace the pipeline's Chunker component.
-
-### EntitySpecification
-
-Entity configuration defines the information types that need to be recognized and extracted in Timeline.
-
-Each entity contains the following configuration items:
-
-| Configuration Item | Description                                                                                                                    |
-|--------------------|--------------------------------------------------------------------------------------------------------------------------------|
-| Type               | Entity type name, used to identify the information category to extract.                                                        |
-| Description        | Describes the content scope that the entity needs to extract, helping the model accurately recognize target information.       |
-| Rule               | Further constrains entity extraction methods, such as format requirements, content restrictions, and special processing logic. |
-
-The system provides the following default entity types:
-
-| Entity Name | Description                                                                                                      |
-|-------------|------------------------------------------------------------------------------------------------------------------|
-| timestamp   | Indicates the time information when an event occurs. It can be a specific date, time point, or valid time range. |
-| event       | Indicates the event content corresponding to the time information and describes the main occurrence.             |
-
-Users can add entity types based on actual requirements to supplement time-related information that needs attention.
-
-### RelationSpecification
-
-Relationship configuration defines associations between entities and describes chronological order or other relationships between events.
-
-Each relationship contains the following configuration items:
-
-| Configuration Item | Description                                                                                 |
-|--------------------|---------------------------------------------------------------------------------------------|
-| Type               | Relationship type name, used to define the connection method between entities.              |
-| Description        | Describes the meaning and applicable scenarios of the relationship.                         |
-| Rule               | Restricts relationship generation methods, such as sorting rules and connection conditions. |
-
-The system provides the following default relationship type:
-
-| Relationship Name | Description | Rule Description |
-| --- | --- | --- |
-| ordered | Indicates that events are arranged in chronological order and is used to build a continuous time chain. | Sort events by occurrence time to form relationships from earliest to latest. When multiple events have the same time, arrange them in the order they appear in the document. |
-
-Users can add relationship types based on actual requirements to describe more complex event relationships.
-
-![Timeline configuration recommendations](https://raw.githubusercontent.com/infiniflow/ragflow-docs/78dcfd707366b45934720c7abe480897f31ecbe7/images/timeline-configuration-recommendations.jpg)
-
-### Configuration Recommendations
-
-Entity descriptions should clearly specify the scope of information to extract and avoid overly broad descriptions.
-
-Rule configuration is used to supplement special extraction requirements, such as time format, sorting method, or content restrictions.
-
-For timeline documents, it is recommended to keep the default timestamp, event, and ordered configurations to ensure the basic time relationship generation effect.
-
-When adding entities or relationships, make sure they can form clear associations with the document content and avoid producing invalid information.
-
 ## Wiki
 
 Wiki compiles document content into structured and associated knowledge pages. The system identifies entities, relationships, facts, and concepts in documents, then generates content similar to encyclopedia knowledge pages according to page organization rules.
 
-Wiki is suitable for enterprise knowledge accumulation, product documentation, domain knowledge bases, and similar scenarios. It helps users convert scattered document content into clearly structured knowledge pages that are easy to browse and retrieve.
+Wiki is suitable for enterprise knowledge accumulation, product documentation, domain Datasets, and similar scenarios. It helps users convert scattered document content into clearly structured knowledge pages that are easy to browse and retrieve.
 
 ### Global Rules
 
@@ -570,4 +490,4 @@ Claim is used to supplement factual information and is suitable for scenarios th
 
 Concept is suitable for professional domain knowledge organization and can help improve the association capability of Wiki pages.
 
-Blueprint controls the final page display effect. It is recommended to adjust it based on the purpose of the knowledge base.
+Blueprint controls the final page display effect. It is recommended to adjust it based on the purpose of the Dataset.

@@ -560,7 +560,7 @@ func TestGraphExploreToolAppliesBoundDocumentScope(t *testing.T) {
 	installFakeKgService(t, fake)
 
 	tool := NewGraphExploreTool("tenant-1", []string{"kb1"})
-	ctx := withDocumentScope(kgExploreContext(t), []string{"d1"})
+	ctx := WithDocumentScope(kgExploreContext(t), []string{"d1"})
 	if _, err := tool.InvokableRun(ctx, `{"query":"q"}`); err != nil {
 		t.Fatalf("InvokableRun: %v", err)
 	}
@@ -574,7 +574,7 @@ func TestGraphExploreToolRejectsDocumentOutsideBoundScope(t *testing.T) {
 	installFakeKgService(t, fake)
 
 	tool := NewGraphExploreTool("tenant-1", []string{"kb1"})
-	ctx := withDocumentScope(kgExploreContext(t), []string{"d1"})
+	ctx := WithDocumentScope(kgExploreContext(t), []string{"d1"})
 	out, err := tool.InvokableRun(ctx, `{"query":"q","doc_scope":["d2"]}`)
 	if err != nil {
 		t.Fatalf("out-of-scope document must not abort the loop: %v", err)
@@ -592,7 +592,7 @@ func TestGraphExploreToolWithEmptyDocumentScopeSkipsTheWalk(t *testing.T) {
 	installFakeKgService(t, fake)
 
 	tool := NewGraphExploreTool("tenant-1", []string{"kb1"})
-	ctx := WithConversationKey(withDocumentScope(kgExploreContext(t), []string{}), "test-graph-empty-doc-scope")
+	ctx := WithConversationKey(WithDocumentScope(kgExploreContext(t), []string{}), "test-graph-empty-doc-scope")
 	out, err := tool.InvokableRun(ctx, `{"query":"q"}`)
 	if err != nil {
 		t.Fatalf("InvokableRun: %v", err)

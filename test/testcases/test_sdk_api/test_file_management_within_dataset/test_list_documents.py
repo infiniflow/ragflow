@@ -42,32 +42,40 @@ class TestDocumentsList:
 
     @pytest.mark.p1
     @pytest.mark.parametrize(
-        "params, expected_page_ids",
+        "params, expected_page_ids, expected_message",
         [
-            ({"page": 1, "page_size": 2, "orderby": "name", "desc": False}, slice(0, 2)),
-            ({"page": 2, "page_size": 2, "orderby": "name", "desc": False}, slice(2, 4)),
-            ({"page": 3, "page_size": 2, "orderby": "name", "desc": False}, slice(4, 6)),
-            ({"page": -1, "page_size": 2, "orderby": "name", "desc": False}, slice(0, 2)),
+            ({"page": 1, "page_size": 2, "orderby": "name", "desc": False}, slice(0, 2), ""),
+            ({"page": 2, "page_size": 2, "orderby": "name", "desc": False}, slice(2, 4), ""),
+            ({"page": 3, "page_size": 2, "orderby": "name", "desc": False}, slice(4, 6), ""),
+            ({"page": -1, "page_size": 2, "orderby": "name", "desc": False}, None, "page must be a positive integer"),
         ],
     )
-    def test_page(self, add_documents, params, expected_page_ids):
+    def test_page(self, add_documents, params, expected_page_ids, expected_message):
         dataset, fixture_documents = add_documents
+        if expected_message:
+            with pytest.raises(Exception, match=expected_message):
+                dataset.list_documents(**params)
+            return
         expected = sorted(fixture_documents, key=lambda document: document.name)
         documents = dataset.list_documents(**params)
         assert [document.id for document in documents] == [document.id for document in expected[expected_page_ids]]
 
     @pytest.mark.p1
     @pytest.mark.parametrize(
-        "params, expected_size",
+        "params, expected_size, expected_message",
         [
-            ({"page_size": 2, "orderby": "name", "desc": False}, 2),
-            ({"page_size": 1, "orderby": "name", "desc": False}, 1),
-            ({"page_size": 6, "orderby": "name", "desc": False}, 5),
-            ({"page_size": -1, "orderby": "name", "desc": False}, 5),
+            ({"page_size": 2, "orderby": "name", "desc": False}, 2, ""),
+            ({"page_size": 1, "orderby": "name", "desc": False}, 1, ""),
+            ({"page_size": 6, "orderby": "name", "desc": False}, 5, ""),
+            ({"page_size": -1, "orderby": "name", "desc": False}, None, "page_size must be between 1 and 100"),
         ],
     )
-    def test_page_size(self, add_documents, params, expected_size):
+    def test_page_size(self, add_documents, params, expected_size, expected_message):
         dataset, fixture_documents = add_documents
+        if expected_message:
+            with pytest.raises(Exception, match=expected_message):
+                dataset.list_documents(**params)
+            return
         expected = sorted(fixture_documents, key=lambda document: document.name)
         documents = dataset.list_documents(**params)
         assert [document.id for document in documents] == [document.id for document in expected[:expected_size]]
@@ -251,6 +259,61 @@ class TestDocumentsList:
 
 
 class TestDocumentListSDKTypes:
+    def test_iter_documents_pages_past_empty_and_short_time_filtered_pages(self):
+        rag = Mock()
+        rag.get.return_value.json.side_effect = [
+            {"code": 0, "data": {"docs": [], "total": 5}},
+            {"code": 0, "data": {"docs": [{"id": "third"}], "total": 5}},
+            {"code": 0, "data": {"docs": [{"id": "fifth"}], "total": 5}},
+        ]
+        dataset = DataSet(rag, {"id": "dataset"})
+
+        documents = dataset.iter_documents(page_size=2, keywords="report", orderby="name", desc=False, create_time_from=10, create_time_to=20)
+        rag.get.assert_not_called()
+        assert next(documents).id == "third"
+        assert rag.get.call_count == 2
+        assert [document.id for document in documents] == ["fifth"]
+        assert rag.get.call_count == 3
+        for page, request in enumerate(rag.get.call_args_list, start=1):
+            assert request.args[0] == "/datasets/dataset/documents"
+            assert request.args[1] == {
+                "page": page,
+                "page_size": 2,
+                "id": None,
+                "name": None,
+                "keywords": "report",
+                "orderby": "name",
+                "desc": False,
+                "create_time_from": 10,
+                "create_time_to": 20,
+            }
+
+    def test_iter_documents_keeps_the_original_id_selection(self):
+        rag = Mock()
+        rag.get.return_value.json.side_effect = [
+            {"code": 0, "data": {"docs": [{"id": "first"}], "total": 2}},
+            {"code": 0, "data": {"docs": [{"id": "second"}], "total": 2}},
+        ]
+        selected = ["first", "second"]
+        documents = DataSet(rag, {"id": "dataset"}).iter_documents(page_size=1, ids=selected)
+        selected.append("other")
+        assert next(documents).id == "first"
+        selected.clear()
+        assert [document.id for document in documents] == ["second"]
+        assert [request.args[1].get("ids") for request in rag.get.call_args_list] == [["first", "second"], ["first", "second"]]
+
+    def test_iter_documents_propagates_later_page_failure(self):
+        rag = Mock()
+        rag.get.return_value.json.side_effect = [
+            {"code": 0, "data": {"docs": [{"id": "first"}], "total": 2}},
+            {"code": 403, "message": "Access denied"},
+        ]
+        documents = DataSet(rag, {"id": "dataset"}).iter_documents(page_size=1, ids=["first", "second"])
+        assert next(documents).id == "first"
+        with pytest.raises(Exception, match="Access denied"):
+            next(documents)
+        assert rag.get.call_args.args[1]["ids"] == ["first", "second"]
+
     def test_timestamp_ordering_uses_raw_rows_by_sdk_document_id(self):
         rows = [
             {"id": "second", "name": "second.txt", "create_time": 20},
@@ -297,3 +360,20 @@ class TestDocumentListSDKTypes:
         with pytest.raises(TypeError) as exception_info:
             dataset.list_documents(**params)
         assert "got an unexpected keyword argument" in str(exception_info.value), str(exception_info.value)
+
+    def test_list_documents_preserves_latest_ingestion_event(self):
+        event = {"id": 42, "component": "parser", "message": "Parsing failed", "error_code": "parse_error"}
+        rows = [
+            {"id": "failed", "ingestion_status": "FAILED", "latest_ingestion_event": event},
+            {"id": "pending", "latest_ingestion_event": None},
+            {"id": "missing"},
+        ]
+        rag = Mock()
+        rag.get.return_value.json.return_value = {"code": 0, "data": {"docs": rows}}
+
+        failed, pending, missing = DataSet(rag, {"id": "dataset"}).list_documents()
+
+        assert failed.latest_ingestion_event.message == "Parsing failed"
+        assert failed.to_json()["latest_ingestion_event"] == event
+        assert pending.latest_ingestion_event is None
+        assert missing.latest_ingestion_event is None

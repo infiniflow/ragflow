@@ -4,7 +4,7 @@ title: Understand the Workflow Canvas
 sidebar_label: Understand the Workflow Canvas
 slug: /understand_the_canvas
 sidebar_custom_props: {
-  categoryIcon: RagAiAgent
+  categoryIcon: LucidePanelsTopLeft
 }
 ---
 
@@ -82,11 +82,11 @@ Connections define component execution order. Sequential components run along a 
 ## Configuration Panel
 Click any canvas component to open the right-side configuration panel, which displays fields, input variables, output variables and execution settings. Recommended workflow: confirm which variable the component reads → configure processing logic → verify downstream nodes reference correct outputs.
 
-For slow workflows, see [Improve Agent Response Time](./best_practices/accelerate_agent_question_answering.md).
+For slow workflows, see [Improve Agent Response Time](./accelerate_agent_question_answering.md).
 
 ## Sharing Scope
 
-1. Open the workflow under **Agent > Workflow**.
+1. Open the workflow under **Studio > Workflow**.
 2. Click **Management > Settings** in the upper-right corner.
 3. In the **Edit** dialog, find **Permissions**.
 4. Select **me** to keep it private, or **Team** to share it with your team.

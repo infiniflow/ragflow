@@ -53,7 +53,7 @@ export function ModelRow({
   return (
     <li
       key={model.name}
-      className="group flex items-center justify-between gap-3 p-3 border-b border-border-button last:border-b-0 hover:bg-bg-input transition-colors"
+      className="group flex items-center justify-between gap-3 py-3 border-b border-border-button last:border-b-0 hover:bg-bg-input transition-colors"
       data-testid={`models-row-${model.name}`}
     >
       <div className="flex gap-1 min-w-0">
@@ -65,7 +65,7 @@ export function ModelRow({
         <div className="flex flex-wrap items-center gap-1">
           <ModelTypeBadges
             types={model.model_types ?? []}
-            showEdit={!hideActions}
+            showEdit={!hideActions && isAdded}
             onEdit={onEdit}
             editLabel={editLabel}
             editTestSuffix={model.name}
@@ -76,6 +76,7 @@ export function ModelRow({
       <div className="flex items-center gap-2 shrink-0">
         <ModelVerifyButton
           status={verifyStatus}
+          disabled={hideActions}
           onVerify={onVerify}
           modelName={model.name}
         />

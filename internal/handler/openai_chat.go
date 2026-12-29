@@ -44,15 +44,13 @@ func NewOpenAIChatHandler(svc *service.OpenAIChatService) *OpenAIChatHandler {
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/openai/{chat_id}/chat/completions [post]
 func (h *OpenAIChatHandler) OpenAIChatCompletions(c *gin.Context) {
+	common.StartOperationLog(c, "request_chat_completion")
+	defer common.FinishOperationLog(c)
+	common.SetOperationResource(c, "chat_id", c.Param("chat_id"))
+
 	chatID := c.Param("chat_id")
 	if chatID == "" {
 		common.RespondError(c, common.CodeDataError, "You don't own the chat "+chatID)
-		return
-	}
-
-	user, code, msg := GetUser(c)
-	if code != common.CodeSuccess {
-		common.RespondError(c, code, msg)
 		return
 	}
 
@@ -133,5 +131,5 @@ func (h *OpenAIChatHandler) OpenAIChatCompletions(c *gin.Context) {
 	// Long agentic runs stream for minutes or compute before their single
 	// write; clear http.Server.WriteTimeout so neither is cut off mid-response.
 	clearResponseWriteDeadline(c)
-	h.svc.OpenAIChatCompletions(c, user.ID, chatID, bodyBytes)
+	h.svc.OpenAIChatCompletions(c, chatID, bodyBytes)
 }

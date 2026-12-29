@@ -274,7 +274,7 @@ export const CustomStyling: Story = {
         selected={date}
         onSelect={setDate}
         showOutsideDays={true}
-        className="rounded-md border-2 border-primary bg-secondary"
+        className="rounded-md border-2 border-primary bg-bg-card"
         classNames={{
           caption_label: 'text-lg font-bold text-primary',
           day_button: 'size-10 rounded-full hover:bg-primary/20',
@@ -297,7 +297,7 @@ const [date, setDate] = useState<Date | undefined>(new Date());
   mode="single"
   selected={date}
   onSelect={setDate}
-  className="rounded-md border-2 border-primary bg-secondary"
+  className="rounded-md border-2 border-primary bg-bg-card"
   classNames={{
     caption_label: 'text-lg font-bold text-primary',
     day_button: 'size-10 rounded-full hover:bg-primary/20',

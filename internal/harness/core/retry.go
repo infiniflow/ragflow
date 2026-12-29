@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package core
 
 import (
@@ -180,7 +196,7 @@ func (r *typedRetryModelWrapper[M]) generateWithShouldRetry(ctx context.Context,
 			if err != nil {
 				return zero, err
 			}
-			if execCtx != nil && execCtx.generator != nil && !isNilMessage(out) {
+			if execCtx != nil && execCtx.canSend() && !isNilMessage(out) {
 				execCtx.send(typedModelOutputEvent(out, nil))
 			}
 			return out, nil
@@ -195,7 +211,7 @@ func (r *typedRetryModelWrapper[M]) generateWithShouldRetry(ctx context.Context,
 		}
 
 		// Emit WillRetryError event before sleeping
-		if execCtx != nil && execCtx.generator != nil {
+		if execCtx != nil && execCtx.canSend() {
 			willRetry := &WillRetryError{ErrStr: lastErr.Error(), RetryAttempt: attempt + 1, rejectReason: decision.RejectReason, err: lastErr}
 			execCtx.send(&TypedAgentEvent[M]{Err: any(willRetry).(error)})
 		}
@@ -326,7 +342,7 @@ func (r *typedRetryModelWrapper[M]) streamWithShouldRetry(ctx context.Context, i
 			}
 			lastErr = err
 			if attempt < r.config.MaxRetries {
-				if execCtx != nil && execCtx.generator != nil {
+				if execCtx != nil && execCtx.canSend() {
 					execCtx.send(&TypedAgentEvent[M]{Err: &WillRetryError{ErrStr: lastErr.Error(), RetryAttempt: attempt + 1, rejectReason: decision.RejectReason, err: lastErr}})
 				}
 				applyRetryDecision(&currentInput, &currentOpts, decision)
@@ -364,7 +380,7 @@ func (r *typedRetryModelWrapper[M]) streamWithShouldRetry(ctx context.Context, i
 			default:
 			}
 			if attempt < r.config.MaxRetries {
-				if execCtx != nil && execCtx.generator != nil {
+				if execCtx != nil && execCtx.canSend() {
 					execCtx.send(&TypedAgentEvent[M]{Err: &WillRetryError{ErrStr: lastErr.Error(), RetryAttempt: attempt + 1, rejectReason: decision.RejectReason, err: lastErr}})
 				}
 				applyRetryDecision(&currentInput, &currentOpts, decision)
@@ -402,7 +418,7 @@ func (r *typedRetryModelWrapper[M]) streamWithShouldRetry(ctx context.Context, i
 				callerCh.Send(c, nil)
 			}
 			// Send output event with merged message
-			if execCtx != nil && execCtx.generator != nil && len(allChunks) > 0 {
+			if execCtx != nil && execCtx.canSend() && len(allChunks) > 0 {
 				if merged, err := mergeChunks(allChunks); err == nil {
 					execCtx.send(typedModelOutputEvent(merged, nil))
 				}

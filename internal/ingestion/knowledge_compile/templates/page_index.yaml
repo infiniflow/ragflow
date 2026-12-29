@@ -1,5 +1,8 @@
 kind: page_index
 display_name: PageIndex — Hierarchical table of contents
+description: >-
+  Extracts document headings and source-grounded claims in their original
+  order. Produces a hierarchical index for navigating document sections.
 config:
   kind: page_index
   rechunk_rules: |

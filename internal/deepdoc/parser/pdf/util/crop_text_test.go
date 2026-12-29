@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package util
 
 import (
@@ -213,5 +229,19 @@ func TestCropTextSectionPositionsKeepsColumnsSeparate(t *testing.T) {
 	}
 	if want := (map[uint8]int{40: 18, 80: 18}); !reflect.DeepEqual(counts, want) {
 		t.Fatalf("column line rows = %v, want %v", counts, want)
+	}
+}
+
+func TestCropTextSectionPositionsLimitedRejectsOversizedStitchBeforeCopy(t *testing.T) {
+	page := &accessCountingImage{bounds: image.Rect(0, 0, 400, 400)}
+	positions := []pdf.Position{{PageNumbers: []int{0}, Left: 0, Right: 200, Top: 0, Bottom: 100}}
+	got := cropTextSectionPositionsLimited(positions, map[int]image.Image{0: page}, 1, 5_000)
+	if got != "" {
+		t.Fatalf("limited text crop = %q, want empty string when stitched pixels exceed limit", got)
+	}
+	// snapTextBoundary samples a bounded edge strip before final stitch sizing,
+	// whereas renderSectionRaster would copy >= 20,000 pixels of the 200x100 body.
+	if page.reads >= 20_000 {
+		t.Fatalf("source pixel reads = %d, expected < 20000 when skipping oversized stitch copy", page.reads)
 	}
 }

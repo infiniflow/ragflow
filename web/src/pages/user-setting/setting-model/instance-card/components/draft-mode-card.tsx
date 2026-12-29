@@ -16,11 +16,10 @@
 
 import { DynamicForm, DynamicFormRef } from '@/components/dynamic-form';
 import { LLMFactory } from '@/constants/llm';
-import { useCallback, type RefObject } from 'react';
+import { type RefObject } from 'react';
 import { AimlapiGetKeyButton } from '../aimlapi-get-key-button';
 import { DRAFT_INSTANCE_SENTINEL, DraftModeCardProps } from '../interface';
 import { ModelsSection } from '../models-section';
-import VerifyButton from '../verify-button';
 import { InstanceNameSection } from './instance-name-section';
 
 /**
@@ -35,7 +34,6 @@ export function DraftModeCard({
   formFields,
   formDefaultValues,
   formRef,
-  handleVerify,
   handleDelete,
   handleSave,
   saving,
@@ -46,23 +44,15 @@ export function DraftModeCard({
   modelInfoRef,
   draftName,
   setDraftName,
+  draftNameError,
   verifyTransform,
 }: DraftModeCardProps) {
-  // On success, fold the OAuth-issued key into the current form values so it
-  // lands in the (editable) api_key field without clobbering other inputs.
-  const handleAimlapiKey = useCallback(
-    (key: string) => {
-      const current = formRef.current?.getValues() ?? {};
-      formRef.current?.reset({ ...current, api_key: key });
-    },
-    [formRef],
-  );
-
   return (
-    <div className="px-5 py-3 flex flex-col gap-4 bg-bg-card rounded-xl ">
+    <div className="px-5 py-3 flex flex-col gap-4 border border-border-button rounded-xl">
       <InstanceNameSection
         draftName={draftName}
         setDraftName={setDraftName}
+        error={draftNameError}
         handleDelete={handleDelete}
         handleSave={handleSave}
         saving={saving}
@@ -75,12 +65,10 @@ export function DraftModeCard({
         onSubmit={() => undefined}
         defaultValues={formDefaultValues}
         labelClassName="font-normal"
-        resetOptions={{ keepDirtyValues: true }}
+        resetOptions={{ keepDirtyValues: true, keepErrors: true }}
       />
 
-      {providerName === LLMFactory.AIMLAPI && (
-        <AimlapiGetKeyButton onKey={handleAimlapiKey} />
-      )}
+      {providerName === LLMFactory.AIMLAPI && <AimlapiGetKeyButton />}
 
       {/* {providerName !== LLMFactory.OpenAiAPICompatible && (
         <div className="pt-3">
@@ -110,3 +98,10 @@ export function DraftModeCard({
     </div>
   );
 }
+
+/*
+ * Upstream (oss/main) edit note — enterprise fork.
+ * Card container uses a transparent fill + hairline border
+ * (`border border-border-button` instead of `bg-bg-card`) to match the design
+ * spec. No overlay seam for the className; preserve this when merging upstream.
+ */

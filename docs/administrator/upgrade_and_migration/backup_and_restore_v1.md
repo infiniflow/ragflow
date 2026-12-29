@@ -4,7 +4,7 @@ title: "Backup and Restore (v1.x)"
 sidebar_label: "Backup and Restore (v1.x)"
 slug: /backup_and_restore_v1
 sidebar_custom_props: {
-  categoryIcon: LucideLocateFixed
+  categoryIcon: LucideArchiveArrowUp
 }
 ---
 
@@ -144,4 +144,4 @@ docker compose -p docker -f docker/docker-compose.yml ps --all
 docker compose -p docker -f docker/docker-compose.yml logs --tail=200 ragflow-cpu
 ```
 
-Finally, sign in and confirm that existing knowledge bases and files are present, files can be opened, and retrieval returns content from previously parsed documents. After these checks pass, the backup and restore are complete.
+Finally, sign in and confirm that existing Datasets and files are present, files can be opened, and retrieval returns content from previously parsed documents. After these checks pass, the backup and restore are complete.

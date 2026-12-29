@@ -19,15 +19,17 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
 	"time"
 
-	"ragflow/internal/entity"
-
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
+	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
 	"ragflow/internal/tokenizer"
 
@@ -49,30 +51,31 @@ type OpenAIRequest struct {
 	IncludeRefMetadata bool
 	MetadataFields     []string
 	MetadataCondition  map[string]interface{}
-	// Internet not plumbed — matches Python's openai_api.py behavior.
+	// Internet search is not plumbed on the OpenAI-compatible chat endpoint.
 	GenerationConfig map[string]interface{}
 }
 
-// FormattedChunk is a normalized chunk matching Python's chunks_format output.
+// FormattedChunk is a normalized chunk in the canonical response schema.
 type FormattedChunk struct {
-	ID               string      `json:"id"`
-	Content          string      `json:"content"`
-	DocumentID       string      `json:"document_id"`
-	DocumentName     string      `json:"document_name"`
-	DatasetID        string      `json:"dataset_id"`
-	ImageID          string      `json:"image_id"`
-	Positions        interface{} `json:"positions"`
-	URL              interface{} `json:"url"`
-	Similarity       interface{} `json:"similarity"`
-	VectorSimilarity interface{} `json:"vector_similarity"`
-	TermSimilarity   interface{} `json:"term_similarity"`
-	RowID            interface{} `json:"row_id"`
-	DocType          interface{} `json:"doc_type"`
-	DocumentMetadata interface{} `json:"document_metadata"`
+	ID               string                 `json:"id"`
+	Content          string                 `json:"content"`
+	DocumentID       string                 `json:"document_id"`
+	DocumentName     string                 `json:"document_name"`
+	DatasetID        string                 `json:"dataset_id"`
+	ImageID          string                 `json:"image_id"`
+	ImageRefs        []entity.ChunkImageRef `json:"image_refs,omitempty"`
+	Positions        interface{}            `json:"positions"`
+	URL              interface{}            `json:"url"`
+	Similarity       interface{}            `json:"similarity"`
+	VectorSimilarity interface{}            `json:"vector_similarity"`
+	TermSimilarity   interface{}            `json:"term_similarity"`
+	RowID            interface{}            `json:"row_id"`
+	DocType          interface{}            `json:"doc_type"`
+	DocumentMetadata interface{}            `json:"document_metadata"`
 }
 
 // OpenAICompletionResponse is the non-streaming response payload.
-// The reasoning_tokens quirk (openai_api.py:348-352) lives in the c.JSON call.
+// reasoning_tokens formatting is handled by the HTTP response serializer.
 type OpenAICompletionResponse struct {
 	Model            string
 	Content          string
@@ -139,7 +142,7 @@ type OpenAIChatRequest struct {
 	MaxTokens        *int     `json:"max_tokens,omitempty"`
 }
 
-func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, userID, chatID string, bodyBytes []byte) {
+func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, chatID string, bodyBytes []byte) {
 	var req OpenAIChatRequest
 	if err := json.Unmarshal(bodyBytes, &req); err != nil {
 		s.writeArgError(c, err.Error())
@@ -235,7 +238,7 @@ func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, userID, chatID
 		}
 	}
 
-	ctx, cancel := context.WithCancel(c.Request.Context())
+	ctx, cancel := context.WithCancel(permission.NewBotExecutionContext(c.Request.Context()))
 	defer cancel()
 	dialogResp, err := s.chatSvc.GetChat(ctx, chatID)
 	if err != nil {
@@ -248,7 +251,17 @@ func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, userID, chatID
 		return
 	}
 	dialog := dialogResp.Chat
-	if err := validateChatDatasetAccess(ctx, userID, dialog.KBIDs); err != nil {
+	ctx, err = permission.AdmitBotExecution(ctx, dao.DB, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID})
+	if err != nil {
+		code := common.CodeServerError
+		var coded *common.CodedError
+		if errors.As(err, &coded) {
+			code = coded.Code
+		}
+		common.RespondError(c, code, err.Error())
+		return
+	}
+	if err := validateChatDatasetAccess(ctx, dialog.KBIDs); err != nil {
 		code, permissionErr := permissionresponse.NormalizeHidden(err)
 		common.RespondError(c, code, permissionErr.Error())
 		return
@@ -261,7 +274,7 @@ func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, userID, chatID
 		}
 	}
 	if req.Model != "model" {
-		if _, mErr := s.pipeline.ModelFactory.ResolveInfo(ctx, Identity{UserID: userID, TenantID: dialog.TenantID}, entity.ModelTypeChat, resolvedModel); mErr != nil {
+		if _, mErr := s.pipeline.ModelFactory.ResolveInfo(permission.WithTenantID(ctx, dialog.TenantID), entity.ModelTypeChat, resolvedModel); mErr != nil {
 			s.writeArgError(c, fmt.Sprintf("`llm_id` %s doesn't exist", req.Model))
 			return
 		}
@@ -288,7 +301,7 @@ func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, userID, chatID
 
 	completionID := fmt.Sprintf("chatcmpl-%s", openaiReq.ChatID)
 
-	lfClient := LangfuseClientFromTenant(ctx, dialog.TenantID, userID, openaiReq.ChatID, openaiReq.Model)
+	lfClient := LangfuseClientFromTenant(ctx, dialog.TenantID, openaiReq.ChatID, openaiReq.Model)
 	if lfClient != nil {
 		ctx = context.WithValue(ctx, langfuseCtxKey, lfClient)
 		defer func() {
@@ -301,7 +314,7 @@ func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, userID, chatID
 	filteredMessages := s.filterMessages(openaiReq.Messages)
 
 	var docIDsStr string
-	if openaiReq.MetadataCondition != nil {
+	if input := common.ParseAndConvert(openaiReq.MetadataCondition); input != nil {
 		common.Debug("metadata_condition filter started",
 			zap.Any("condition", openaiReq.MetadataCondition))
 		kbIDs := make([]string, 0, len(dialog.KBIDs))
@@ -310,12 +323,23 @@ func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, userID, chatID
 				kbIDs = append(kbIDs, id)
 			}
 		}
-		metas, mdErr := s.pipeline.MetadataSvc.GetFlattedMetaByKBs(ctx, kbIDs)
+		// Only empty/not empty need the document universe.
+		needUniverse := common.MetaConditionsNeedDocUniverse(input.Conditions)
+		metas, universe, mdErr := s.pipeline.MetadataSvc.GetFlattedMetaForFilter(ctx, kbIDs, needUniverse)
 		if mdErr != nil {
 			s.writeDataError(c, fmt.Errorf("metadata_condition: load metadata: %w", mdErr).Error())
 			return
 		}
-		docIDsStr = MetadataConditionToDocIDs(metas, openaiReq.MetadataCondition)
+		fieldTypes, typeErr := s.pipeline.MetadataSvc.GetMetadataFieldTypeNames(ctx, kbIDs)
+		if typeErr != nil {
+			s.writeDataError(c, fmt.Errorf("metadata_condition: load field types: %w", typeErr).Error())
+			return
+		}
+		docIDsStr, err = MetadataConditionToDocIDs(metas, openaiReq.MetadataCondition, fieldTypes, universe)
+		if err != nil {
+			s.writeDataError(c, fmt.Errorf("metadata_condition: %w", err).Error())
+			return
+		}
 		common.Debug("metadata_condition filter ended", zap.String("doc_ids", docIDsStr))
 	}
 
@@ -335,13 +359,14 @@ func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, userID, chatID
 	}
 
 	chatKwargs := openAIChatKwargs(&req, needReference, docIDsStr)
-	asyncResults, asyncErr := s.pipeline.AsyncChat(ctx, userID, dialog, filteredMessages, openaiReq.Stream, chatKwargs)
+	asyncResults, asyncErr := s.pipeline.AsyncChat(ctx, dialog, filteredMessages, openaiReq.Stream, chatKwargs)
 	if asyncErr != nil {
 		s.writeDataError(c, asyncErr.Error())
 		return
 	}
 
 	if stream {
+		common.FinishOperationLog(c)
 		events := make(chan OpenAIStreamEvent, 16)
 		go func() {
 			defer close(events)
@@ -569,10 +594,12 @@ func (s *OpenAIChatService) filterMessages(messages []map[string]interface{}) []
 	return out
 }
 
+// citationMarkerRe matches the "##N$$" citation markers stripped from answers.
+var citationMarkerRe = regexp.MustCompile(`##\d+\$\$`)
+
 // cleanCitationMarkers strips "##N$$" markers from the answer.
 func cleanCitationMarkers(s string) string {
-	citationMarkerRegex := regexp.MustCompile(`##\d+\$\$`)
-	return citationMarkerRegex.ReplaceAllString(s, "")
+	return citationMarkerRe.ReplaceAllString(s, "")
 }
 
 // isContentDelta filters out "[DONE]" leaked by some drivers.
@@ -610,7 +637,7 @@ func openAIChatKwargs(req *OpenAIChatRequest, needReference bool, docIDsStr stri
 	return kwargs
 }
 
-// extractGenerationConfig mirrors Python's extract_generation_config.
+// extractGenerationConfig extracts explicit sampling/length parameters from the request.
 func extractGenerationConfig(req *OpenAIChatRequest) map[string]interface{} {
 	cfg := make(map[string]interface{})
 	if req.Temperature != nil {
@@ -694,14 +721,6 @@ func joinNonEmpty(parts []string, sep string) string {
 	return out
 }
 
-// getValue reads chunk[m1] falling back to chunk[m2].
-func getValue(chunk map[string]interface{}, k1, k2 string) interface{} {
-	if v, ok := chunk[k1]; ok {
-		return v
-	}
-	return chunk[k2]
-}
-
 func strVal(v interface{}) string {
 	if s, ok := v.(string); ok {
 		return s
@@ -709,24 +728,25 @@ func strVal(v interface{}) string {
 	return ""
 }
 
-// formatChunks normalizes chunk fields to a canonical schema, matching Python's chunks_format.
+// formatChunks normalizes chunk fields to a canonical response schema.
 func formatChunks(chunks []map[string]interface{}) []FormattedChunk {
 	out := make([]FormattedChunk, 0, len(chunks))
 	for _, chunk := range chunks {
 		out = append(out, FormattedChunk{
-			ID:               strVal(getValue(chunk, "chunk_id", "id")),
-			Content:          strVal(getValue(chunk, "content", "content_with_weight")),
-			DocumentID:       strVal(getValue(chunk, "doc_id", "document_id")),
-			DocumentName:     strVal(getValue(chunk, "docnm_kwd", "document_name")),
-			DatasetID:        strVal(getValue(chunk, "kb_id", "dataset_id")),
-			ImageID:          strVal(getValue(chunk, "image_id", "img_id")),
-			Positions:        getValue(chunk, "positions", "position_int"),
+			ID:               strVal(getChunkValue(chunk, "chunk_id", "id")),
+			Content:          strVal(getChunkValue(chunk, "content", "content_with_weight")),
+			DocumentID:       strVal(getChunkValue(chunk, "doc_id", "document_id")),
+			DocumentName:     strVal(getChunkValue(chunk, "docnm_kwd", "document_name")),
+			DatasetID:        strVal(getChunkValue(chunk, "kb_id", "dataset_id")),
+			ImageID:          strVal(getChunkValue(chunk, "image_id", "img_id")),
+			ImageRefs:        entity.DecodeChunkImageRefs(chunk),
+			Positions:        getChunkValue(chunk, "positions", "position_int"),
 			URL:              chunk["url"],
 			Similarity:       sanitizeJSONFloats(chunk["similarity"]),
 			VectorSimilarity: sanitizeJSONFloats(chunk["vector_similarity"]),
 			TermSimilarity:   sanitizeJSONFloats(chunk["term_similarity"]),
 			RowID:            chunk["row_id"],
-			DocType:          getValue(chunk, "doc_type_kwd", "doc_type"),
+			DocType:          getChunkValue(chunk, "doc_type_kwd", "doc_type"),
 			DocumentMetadata: chunk["document_metadata"],
 		})
 	}
@@ -734,10 +754,8 @@ func formatChunks(chunks []map[string]interface{}) []FormattedChunk {
 }
 
 // enrichChunksWithDocumentMetadata enriches chunks with document metadata.
-// Mirrors Python's enrich_chunks_with_document_metadata() in
-// api/utils/reference_metadata_utils.py.
 // When fields is a non-nil empty slice (explicitly provided as []), enrichment
-// is skipped — matching Python's behavior for {"fields": []}.
+// is skipped.
 func (s *OpenAIChatService) enrichChunksWithDocumentMetadata(ctx context.Context, chunks []FormattedChunk, tenantID string, include bool, fields []string) {
 	if !include || len(chunks) == 0 || s == nil || s.pipeline.MetadataSvc == nil {
 		return

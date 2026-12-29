@@ -24,11 +24,36 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"ragflow/internal/common"
+	"strconv"
 	"strings"
 )
 
 const anthropicVersion = "2023-06-01"
+
+// decodeToolInput unmarshals tool-call arguments with UseNumber so integer
+// literals survive the string → object → request-body round trip; plain
+// Unmarshal widens numbers to float64 and corrupts values beyond 2^53.
+func decodeToolInput(arguments string, input *map[string]any) error {
+	dec := json.NewDecoder(strings.NewReader(arguments))
+	dec.UseNumber()
+	if err := dec.Decode(input); err != nil {
+		return err
+	}
+	// Reject trailing data the way json.Unmarshal would. A second decode must
+	// hit io.EOF; dec.More() cannot do this job because a following '{' makes
+	// it return true while dec.Token() consumes that delimiter without error,
+	// silently accepting {"a":1}{"a":2} and keeping only the first object.
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("unexpected trailing data in tool input")
+	}
+	return nil
+}
 
 // AnthropicModel implements ModelDriver for Claude models through the
 // Anthropic Messages API.
@@ -95,7 +120,7 @@ func (a *AnthropicModel) ChatWithMessages(ctx context.Context, modelName string,
 	if systemPrompt != "" {
 		reqBody["system"] = systemPrompt
 	}
-	if err := applyAnthropicChatConfig(reqBody, chatModelConfig); err != nil {
+	if err := applyAnthropicChatConfig(reqBody, withClaudeSamplingPolicy(modelName, chatModelConfig)); err != nil {
 		return nil, err
 	}
 
@@ -269,7 +294,7 @@ func anthropicMessages(messages []Message) ([]map[string]interface{}, string, er
 				id, _ := call["id"].(string)
 				arguments, _ := function["arguments"].(string)
 				var input map[string]any
-				if id == "" || name == "" || json.Unmarshal([]byte(arguments), &input) != nil || input == nil {
+				if id == "" || name == "" || decodeToolInput(arguments, &input) != nil || input == nil {
 					return nil, "", fmt.Errorf("anthropic: invalid assistant tool call")
 				}
 				blocks = append(blocks, map[string]any{"type": "tool_use", "id": id, "name": name, "input": input})
@@ -465,8 +490,22 @@ func parseAnthropicChatResponse(body []byte, _ *ChatConfig) (chatResponseParts, 
 			OutputTokens int `json:"output_tokens"`
 		} `json:"usage"`
 	}
-	if err := json.Unmarshal(body, &result); err != nil {
+	// UseNumber keeps tool input integers intact across the
+	// decode → re-marshal round trip below; a plain Unmarshal widens every
+	// number to float64 and silently corrupts values beyond 2^53.
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	if err := dec.Decode(&result); err != nil {
 		return chatResponseParts{}, fmt.Errorf("failed to parse response: %w", err)
+	}
+	// Reject trailing data the way the previous json.Unmarshal did; a decoder
+	// otherwise accepts any bytes after the first top-level value.
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err != nil {
+			return chatResponseParts{}, fmt.Errorf("failed to parse response: %w", err)
+		}
+		return chatResponseParts{}, fmt.Errorf("failed to parse response: unexpected trailing data")
 	}
 	if len(result.Content) == 0 {
 		return chatResponseParts{}, fmt.Errorf("no content in Anthropic response")
@@ -516,6 +555,14 @@ func parseAnthropicChatResponse(body []byte, _ *ChatConfig) (chatResponseParts, 
 	}, nil
 }
 
+// anthropicModelsPageSize is the largest page the models endpoint allows; the
+// default is 20, which silently truncated the list for accounts with more.
+const anthropicModelsPageSize = 1000
+
+// anthropicModelsMaxPages bounds the pagination loop so a server that keeps
+// returning a fresh cursor cannot make ListModels (and CheckConnection) run forever.
+const anthropicModelsMaxPages = 100
+
 func (a *AnthropicModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
 	if err := a.baseModel.APIConfigCheck(apiConfig); err != nil {
 		return nil, err
@@ -526,15 +573,58 @@ func (a *AnthropicModel) ListModels(ctx context.Context, apiConfig *APIConfig) (
 	baseURLConfig := &APIConfig{Region: &baseURLRegion}
 	baseURLConfig.BaseURL = apiConfig.BaseURL
 
-	url, err := a.baseModel.EndpointURL(baseURLConfig, a.baseModel.URLSuffix.Models)
+	endpoint, err := a.baseModel.EndpointURL(baseURLConfig, a.baseModel.URLSuffix.Models)
 	if err != nil {
 		return nil, err
+	}
+
+	models := make([]ListModelResponse, 0)
+	afterID := ""
+	for pageNum := 0; pageNum < anthropicModelsMaxPages; pageNum++ {
+		page, err := a.listModelsPage(ctx, endpoint, apiKey, afterID)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range page.Data {
+			if item.ID != "" {
+				models = append(models, ListModelResponse{
+					Name: item.ID,
+				})
+			}
+		}
+		if !page.HasMore || page.LastID == "" || page.LastID == afterID {
+			return models, nil
+		}
+		afterID = page.LastID
+	}
+	return nil, fmt.Errorf("models list exceeded %d pages", anthropicModelsMaxPages)
+}
+
+type anthropicModelsPage struct {
+	Data []struct {
+		ID string `json:"id"`
+	} `json:"data"`
+	HasMore bool   `json:"has_more"`
+	LastID  string `json:"last_id"`
+}
+
+func (a *AnthropicModel) listModelsPage(ctx context.Context, endpoint, apiKey, afterID string) (*anthropicModelsPage, error) {
+	query := url.Values{}
+	query.Set("limit", strconv.Itoa(anthropicModelsPageSize))
+	if afterID != "" {
+		query.Set("after_id", afterID)
+	}
+	pageURL := endpoint
+	if strings.Contains(pageURL, "?") {
+		pageURL += "&" + query.Encode()
+	} else {
+		pageURL += "?" + query.Encode()
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, nonStreamCallTimeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
@@ -554,23 +644,11 @@ func (a *AnthropicModel) ListModels(ctx context.Context, apiConfig *APIConfig) (
 		return nil, fmt.Errorf("anthropic models API error: %s, body: %s", resp.Status, string(body))
 	}
 
-	var result struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
-	}
+	var result anthropicModelsPage
 	if err = json.Unmarshal(body, &result); err != nil {
 		return nil, fmt.Errorf("failed to parse response: %w", err)
 	}
-	models := make([]ListModelResponse, 0, len(result.Data))
-	for _, item := range result.Data {
-		if item.ID != "" {
-			models = append(models, ListModelResponse{
-				Name: item.ID,
-			})
-		}
-	}
-	return models, nil
+	return &result, nil
 }
 
 func (a *AnthropicModel) CheckConnection(ctx context.Context, apiConfig *APIConfig) error {
@@ -612,7 +690,7 @@ func (a *AnthropicModel) ChatStreamlyWithSender(ctx context.Context, modelName s
 	if systemPrompt != "" {
 		reqBody["system"] = systemPrompt
 	}
-	if err := applyAnthropicChatConfig(reqBody, modelConfig); err != nil {
+	if err := applyAnthropicChatConfig(reqBody, withClaudeSamplingPolicy(modelName, modelConfig)); err != nil {
 		return err
 	}
 
@@ -699,7 +777,7 @@ func (a *AnthropicModel) ChatStreamlyWithSender(ctx context.Context, modelName s
 			index, ok := event["index"].(float64)
 			if tool := pendingTools[index]; ok && tool != nil {
 				if tool.partial.Len() > 0 {
-					if err := json.Unmarshal([]byte(tool.partial.String()), &tool.input); err != nil {
+					if err := decodeToolInput(tool.partial.String(), &tool.input); err != nil {
 						return fmt.Errorf("anthropic: invalid streamed tool input: %w", err)
 					}
 				}

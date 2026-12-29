@@ -9,10 +9,15 @@ sidebar_custom_props: {
 
 A complete reference for RAGFlow's RESTful API, including migration notes for RAGFlow 1.0. Before proceeding, please ensure you [have your RAGFlow API key ready for authentication](https://ragflow.io/docs/dev/acquire_ragflow_api_key).
 
-In the standard response envelope, `message` is always a non-empty string. Successful responses default to `"success"`; error responses contain a description of the error.
+In the standard response envelope, `message` is always a non-empty string. Successful responses default to `"success"`. Warning and error responses describe the condition in `message`.
 
 `data` is optional. Operation acknowledgments omit it; check `code` for success
 and `message` for the result description. Result payloads use objects or arrays.
+
+Paginated endpoints require a positive integer `page` (default `1`) and a
+`page_size` between `1` and `100`, inclusive. Requests over the limit are rejected with
+an error envelope; values are never silently clamped. Zero and negative sizes
+cannot disable pagination. All paginated endpoints default to `30` items per page.
 
 ---
 
@@ -52,6 +57,15 @@ RAGFlow responses may contain both an HTTP status code and a business code in th
 | 404 | Not found |
 | 409 | Conflict |
 | 500 | Server error |
+| 999 | Warning |
+
+Warning responses use HTTP `200` with `code: 999` in the response body. Read
+`message` for the warning text. The response omits `data`.
+
+```json
+{"code": 999, "message": "Some items were skipped."}
+```
+
 ---
 
 ## Migrate to 1.0
@@ -316,6 +330,8 @@ curl --request POST \
 
 #### Response
 
+In OpenAI-compatible mode, direct Agent responses and model output presented by a Message node return reasoning in the optional `reasoning_content` field, separate from the answer in `content`. Read these fields from `choices[0].delta` when streaming or `choices[0].message` otherwise. A reasoning-only delta has `content: null`.
+
 Stream:
 
 ```json
@@ -517,6 +533,28 @@ Failure:
 }
 ```
 
+## Recent apps
+
+`GET /api/v1/recent-apps` returns up to ten apps the authenticated caller can read, ordered from most to least recently updated. Apps without an update timestamp are ranked by creation time. The limit applies across all five app types combined.
+
+```shell
+curl --request GET 'http://localhost:9380/api/v1/recent-apps' \
+  --header 'Authorization: Bearer <YOUR_API_KEY>'
+```
+
+Each entry contains an app `id`, a `type` of `dataset`, `memory`, `chat`, `search`, or `agent`, and the card fields `name`, `description`, `avatar`, and `update_time` (a Unix timestamp in milliseconds; the creation time when the app has never been updated). `name`, `description`, and `avatar` are omitted when the app has no value for them. The response contains `data: []` when the caller has no readable apps.
+
+```json
+{
+  "code": 0,
+  "message": "success",
+  "data": [
+    {"id": "e56ee3bda4c9478a8af79b7c7577d00f", "type": "dataset", "name": "Leases", "description": "Signed lease agreements", "update_time": 1797600000000},
+    {"id": "62ee46a11b224913a0c74635bb6aaf32", "type": "agent", "name": "Support triage", "update_time": 1797500000000}
+  ]
+}
+```
+
 ## DATASET MANAGEMENT
 
 ---
@@ -539,6 +577,7 @@ Creates a dataset.
   - `"parse_type"`: `int`
   - `"parser_id"`: `string`
   - `"pipeline_id"`: `string`
+  - `"pipeline_version_id"`: `string`
   - `"language"`: `string`
   - `"embedding_model"`: `string`
   - `"permission"`: `string`
@@ -574,7 +613,8 @@ curl --request POST \
    "name": "test-sdk",
    "language": "English",
    "parse_type": 2,
-   "pipeline_id": "<PIPELINE_ID_32_HEX>"
+   "pipeline_id": "<PIPELINE_ID_32_HEX>",
+   "pipeline_version_id": "<PIPELINE_VERSION_ID>"
   }'
 ```
 
@@ -622,7 +662,7 @@ curl --request POST \
 - `"parse_type"`: `int`, *Required*
   The parser selection mode:
   - `1`: BuiltIn. Requires `"parser_id"`.
-  - `2`: Pipeline. Requires `"pipeline_id"`.
+  - `2`: Pipeline. Requires `"pipeline_id"` and `"pipeline_version_id"`.
 
 - `"pipeline_id"`: `string`
   The ingestion pipeline ID. Can be found in the corresponding URL in the RAGFlow UI.
@@ -630,11 +670,16 @@ curl --request POST \
   - Must be a 32-character lowercase hexadecimal string, e.g., `"d0bebe30ae2211f0970942010a8e0005"`.
   - Must be omitted when `"parse_type"` is `1`.
 
+- `"pipeline_version_id"`: `string`
+  The ID of a saved version of the pipeline selected by `"pipeline_id"`.
+  - Required when `"parse_type"` is `2`. Without it the request fails with `version information is missing`.
+  - Must be omitted when `"parse_type"` is `1`.
+
 :::caution WARNING
 `"parse_type"` is required when creating a dataset. Choose exactly one mode:
 
 - `"parse_type": 1` with `"parser_id"` for a builtin parser.
-- `"parse_type": 2` with `"pipeline_id"` for an ingestion pipeline.
+- `"parse_type": 2` with `"pipeline_id"` and `"pipeline_version_id"` for an ingestion pipeline.
 
 `"chunk_method"`, `"avatar"`, `"description"`, and `"auto_metadata_config"` are not accepted by the RAGFlow 1.0 create endpoint. Use `"parser_id"` instead of `"chunk_method"`; set avatar and description with the update endpoint, and metadata configuration with the metadata endpoint.
 :::
@@ -830,6 +875,8 @@ curl --request PUT \
   The builtin parser ID. Required when `parse_type` is `1`; must be omitted when `parse_type` is `2`.
 - `"pipeline_id"`: (*Body parameter*), `string`
   The ingestion pipeline ID. Required when `parse_type` is `2`; must be omitted when `parse_type` is `1`.
+- `"pipeline_version_id"`: (*Body parameter*), `string`
+  Required when switching to a custom pipeline. The version must belong to `pipeline_id`. If the pipeline is unchanged, omitting this field keeps its selected version; an empty value is rejected in Pipeline mode.
 - `"parser_config"`: (*Body parameter*), `object`
   The configuration settings for the dataset parser. RAGFlow 1.0 stores parser settings per ingestion-pipeline component; use component-scoped keys (keys containing `:`) as returned by the API. Legacy flat keys are ignored.
 
@@ -948,7 +995,7 @@ Success:
             "keywords_similarity_weight": 0.7
         }
     ],
-    "total_datasets": 1
+    "total": 1
 }
 ```
 
@@ -991,7 +1038,7 @@ Success (with `include_parsing_status=true`):
             "keywords_similarity_weight": 0.7
         }
     ],
-    "total_datasets": 1
+    "total": 1
 }
 ```
 
@@ -1099,7 +1146,6 @@ Success:
             "parser_config": {
                 "chunk_token_num": 128,
                 "delimiter": "\\n",
-                "html4excel": false,
                 "layout_recognize": "DeepDOC"
             },
             "run": "UNSTART",
@@ -1224,11 +1270,9 @@ curl --request PATCH \
   - If `"chunk_method"` is `"naive"`, the `"parser_config"` object contains the following attributes:
     - `"chunk_token_num"`: Defaults to `256`.
     - `"layout_recognize"`: Defaults to `"DeepDOC"`.
-    - `"html4excel"`: Indicates whether to convert Excel documents into HTML format. Defaults to `false`.
     - `"delimiter"`: Defaults to `"\n"`.
-    - `"task_page_size"`: Defaults to `12`. For PDF only.
 - `"enabled"`: (*Body parameter*), `integer`
-  Whether the document should be **available** in the knowledge base.
+  Whether the document should be **available** in the Dataset.
   - `1` → （available）
   - `0` → （unavailable）
 
@@ -1282,7 +1326,6 @@ Success:
       "auto_questions": 0,
       "topn_tags": 3,
       "layout_recognize": "DeepDOC",
-      "html4excel": false,
       "image_context_size": 0,
       "table_context_size": 0
     },
@@ -1420,7 +1463,7 @@ curl --request GET \
     - `5` / `SCHEDULE`: Document is scheduled and waiting to be processed
   Defaults to all statuses.
 - `metadata_condition`: (*Query parameter*), `object` (JSON in query)
-  Optional metadata filter applied to documents when `document_ids` is not provided. Uses the same structure as retrieval:
+  Optional metadata filter. Combined with other filters, including `id`, it lists only documents that match all of them. Uses the same structure as retrieval:
   - `logic`: `"and"` (default) or `"or"`
   - `conditions`: array of `{ "name": string, "comparison_operator": string, "value": string }`
     - `comparison_operator` supports: `is`, `not is`, `contains`, `not contains`, `in`, `not in`, `start with`, `end with`, `>`, `<`, `≥`, `≤`, `empty`, `not empty`
@@ -1446,7 +1489,11 @@ curl -G \
 
 #### Response
 
-Success:
+On success, `data.docs` contains the current page and `data.total` counts list rows across pages. A document linked to multiple files can appear more than once, with each row contributing to `data.total`. Use the document ID to identify distinct documents. `data.has_active_tasks` indicates whether to keep polling for ingestion activity in the dataset.
+
+The server applies `create_time_from` and `create_time_to` after counting and paging. With either filter, `data.total` includes documents outside the time range. A later page can still contain matches even when `data.docs` is empty. Use `page`, `page_size`, and `data.total` to decide when to stop.
+
+Success (selected fields):
 
 ```json
 {
@@ -1454,47 +1501,29 @@ Success:
     "data": {
         "docs": [
             {
-                "chunk_count": 0,
-                "create_date": "Mon, 14 Oct 2024 09:11:01 GMT",
-                "create_time": 1728897061948,
-                "created_by": "69736c5e723611efb51b0242ac120007",
                 "id": "3bcfbf8a8a0c11ef8aba0242ac120006",
-                "knowledgebase_id": "7898da028a0511efbf750242ac120005",
-                "location": "Test_2.txt",
+                "dataset_id": "7898da028a0511efbf750242ac120005",
                 "name": "Test_2.txt",
-                "parser_config": {
-                    "chunk_token_count": 128,
-                    "delimiter": "\n",
-                    "layout_recognize": "DeepDOC",
-                    "task_page_size": 12
-                },
-                "chunk_method": "naive",
-                "process_begin_at": null,
-                "process_duration": 0.0,
-                "progress": 0.0,
-                "progress_msg": "",
-                "run": "UNSTART",
                 "size": 7,
-                "source_type": "local",
-                "status": "1",
-                "thumbnail": null,
-                "token_count": 0,
                 "type": "doc",
-                "update_date": "Mon, 14 Oct 2024 09:11:01 GMT",
+                "chunk_count": 0,
+                "ingestion_status": "UNSTART",
+                "create_time": 1728897061948,
                 "update_time": 1728897061948
             }
         ],
-        "total_datasets": 1
+        "total": 1,
+        "has_active_tasks": false
     }
 }
 ```
 
-Failure:
+A caller without read access to the dataset can receive HTTP 200 with a nonzero `code`. Check `code` before reading `data.docs`. A permission error does not indicate an empty dataset.
 
 ```json
 {
-    "code": 102,
-    "message": "You don't own the dataset 7898da028a0511efbf750242ac1220005. "
+    "code": 403,
+    "message": "Permission denied"
 }
 ```
 
@@ -1642,6 +1671,10 @@ Failure:
 **POST** `/api/v1/documents/ingest`
 
 Starts, cancels, or reruns ingestion for documents. Use this endpoint for documents in datasets configured with an ingestion pipeline.
+
+:::note
+Each document is ingested with the parser selection stored on its own record: its `parser_id`, or the pipeline and pinned version captured when parser settings were last applied to it. This is not necessarily the dataset's current parsing mode. After changing the dataset's parsing mode, call `POST /api/v1/datasets/{dataset_id}/documents/apply-parser-config` to update the dataset's existing documents. Otherwise, ingestion continues with each document's previously saved selection.
+:::
 
 #### Request
 
@@ -1890,6 +1923,8 @@ curl --request GET \
   The maximum number of chunks on each page. Defaults to `30`.
 - `id`(*Query parameter*), `string`
   The ID of the chunk to retrieve. You can also use `GET /api/v1/datasets/{dataset_id}/documents/{document_id}/chunks/{chunk_id}` to retrieve one chunk.
+- `chunk_id_prefix`(*Query parameter*), `string`
+  A 1 to 16 hexadecimal character prefix of a chunk ID. Chunks whose ID starts with it are returned; an invalid or repeated value matches nothing. Supported by the Elasticsearch and Infinity document engines.
 
 #### Response
 
@@ -1925,7 +1960,6 @@ Success:
             "parser_config": {
                 "chunk_token_num": 128,
                 "delimiter": "\\n",
-                "html4excel": false,
                 "layout_recognize": "DeepDOC"
             },
             "process_begin_at": "Thu, 24 Oct 2024 09:56:44 GMT",
@@ -2309,7 +2343,7 @@ Success:
   "data": {
     "summary": {
       "tags": {
-        "type": "string",
+        "type": "list",
         "values": [["bar", 2], ["foo", 1], ["baz", 1]]
       },
       "author": {
@@ -2321,6 +2355,53 @@ Success:
 }
 ```
 
+`type` is the field's value type (`string`, `number`, `time` or `list`): the dataset's declaration, or, for an undeclared field, the type its values have. It is also the write contract. `values` lists each value with its document count, from up to 1000 metadata records; a list field's elements are listed individually. To pick filter operators, use [`GET /api/v1/datasets/metadata/field-types`](#list-metadata-field-types).
+
+---
+
+### List metadata field types
+
+**GET** `/api/v1/datasets/metadata/field-types`
+
+Returns each metadata field's value type across the given datasets, for choosing filter operators (a `list` field has no equality operator).
+
+The type is the datasets' declaration, or else the type recorded when the field was first written (`list` if any selected dataset says so); stored values are not re-scanned. A field that is neither declared nor recorded is omitted — treat an unknown field as any type.
+
+#### Request
+
+- Method: GET
+- URL: `/api/v1/datasets/metadata/field-types?dataset_ids={dataset_ids}`
+- Headers:
+  - `'Authorization: Bearer <YOUR_API_KEY>'`
+
+##### Request parameters
+
+- `dataset_ids`: (*Query parameter*), `string`
+  A comma-separated list of dataset IDs, required. Read access is required for every dataset listed.
+
+##### Response
+
+Success:
+
+```json
+{
+  "code": 0,
+  "data": {
+    "tags": {
+      "type": "list"
+    },
+    "author": {
+      "type": "string"
+    },
+    "labels": {
+      "type": "list"
+    }
+  }
+}
+```
+
+A type is fixed once the dataset holds values for that field: a settings save declaring another type is refused with code `102` instead of converting them. Delete the field's values, or use a new key, to give it another type.
+
 ---
 
 ### Update or delete metadata
@@ -2328,6 +2409,10 @@ Success:
 **POST** `/api/v1/datasets/{dataset_id}/metadata/update`
 
 Batch update or delete document-level metadata within a specified dataset. If both `document_ids` and `metadata_condition` are omitted, all documents within that dataset are selected. When both are provided, the intersection is used.
+
+A field has one type per dataset, checked for the whole batch before any document is written. A `value_type` that differs from the field's fails with code `102`; without `value_type`, only the list/scalar split is enforced and the value is coerced (a numeric string becomes a number). A new key takes its type from its first write; an existing field's type can only be changed in the dataset settings.
+
+`"value": null` (or `""`, `[]`) clears the field: the key is removed from the documents, and its recorded type is dropped once no document holds it. Omitting `"value"` is a malformed update, not a clear, and is rejected with code `102`.
 
 #### Request
 
@@ -2373,16 +2458,19 @@ Batch update or delete document-level metadata within a specified dataset. If bo
         - `"not empty"`
       - `"value"`: `string` The key value to search by.
 - `"updates"`: (*Body parameter*), `list[object]`, *optional*
-  Replaces metadata of the retrieved documents. Each object: `{ "key": string, "match": string, "value": string }`.
+  Replaces metadata of the retrieved documents. Each object: `{ "key": string, "match"?: string, "value": string | list[string] | null, "value_type"?: string }`.
   - `"key"`: `string` The name of the key to update.
   - `"match"`: `string` *optional* The current value of the key to update. When omitted, the corresponding keys are updated to `"value"` regardless of their current values.
-  - `"value"`: `string` The new value to set for the specified keys.
+  - `"value"`: `string | list[string] | null` The new value to set for the specified keys. A `list` field takes a list; a `string`/`number`/`time` field takes a single value. `null` clears the key.
+  - `"value_type"`: `string` *optional* `string`, `number`, `time` or `list`. The intended type; one that differs from the field's type is rejected. When omitted, the value is coerced to the field's type, but a list/scalar mismatch is still rejected.
 - `"deletes"`: (*Body parameter*), `list[object]`, *optional*
   Deletes metadata of the retrieved documents. Each object: `{ "key": string, "value": string }`.
   - `"key"`: `string` The name of the key to delete.
   - `"value"`: `string` *Optional* The value of the key to delete.
     - When provided, only keys with a matching value are deleted.
     - When omitted, all specified keys are deleted.
+
+A `time` value is normalized before it is stored: `2026-01-02 03:04:05` → `2026-01-02T03:04:05`, `2026/01/02` → `2026-01-02`, a zoned timestamp is converted to UTC, milliseconds are dropped. An unparseable value is rejected with code `102`; the extraction pipeline and connector sync drop such a value instead of failing the document.
 
 ##### Request example
 
@@ -2401,7 +2489,7 @@ curl --request POST \
          }
        },
        "updates": [
-         {"key": "tags", "match": "foo", "value": "foo_new"}
+         {"key": "tags", "match": "foo", "value": ["foo_new"], "value_type": "list"}
        ],
        "deletes": [
          {"key": "obsolete_key"},
@@ -2421,6 +2509,15 @@ Success:
     "updated": 1,
     "matched_docs": 2
   }
+}
+```
+
+A type mismatch fails before any document is written:
+
+```json
+{
+  "code": 102,
+  "message": "metadata field \"character\" is string in this dataset, a list value cannot be written to it."
 }
 ```
 
@@ -2457,9 +2554,11 @@ Retrieves chunks from specified datasets.
   - `"highlight"`: `boolean`
   - `"cross_languages"`: `list[string]`
   - `"metadata_condition"`: `object`
-  - `"use_kg"`: `boolean`
   - `"include_knowledge_compilation"`: `boolean`
   - `"knowledge_compilation_scope"`: `string`
+  - `"include_metadata"`: `boolean`
+  - `"metadata_fields"`: `list[string]`
+  - `"reference_metadata"`: `object`
 
 ##### Request example
 
@@ -2526,8 +2625,6 @@ curl --request POST \
 - `"knowledge_compilation_scope"`: `string`
   Selects which searchable knowledge-compilation chunks to include: `"dataset"` for dataset artifacts, `"document"` for document artifacts, or `"all"` for both. Defaults to `"dataset"` when omitted, `null`, or an empty string. Ordinary source chunks remain eligible. When `"include_knowledge_compilation"` is `false`, all compiled chunks are excluded regardless of scope. Unsupported scope values and non-string values return an argument error. Intermediate wiki rows and disabled chunks remain excluded.
   With `"document_ids"` or metadata filtering, document artifacts and source chunks are limited to the selected documents; dataset artifacts must reference a selected document in their `source_doc_ids`. This parameter is also supported by `POST /api/v1/datasets/search` and `POST /api/v1/datasets/{dataset_id}/search`.
-- `"use_kg"`: `boolean`
-  Defaults to `false`. For this endpoint (`POST /api/v1/retrieval`), setting this to `true` does not enable multi-hop graph retrieval; the request continues through ordinary hybrid retrieval. The same limitation applies to `POST /api/v1/datasets/search` and `POST /api/v1/datasets/{dataset_id}/search`. To control whether searchable knowledge-compilation chunks are included in ordinary retrieval, use `"include_knowledge_compilation"` and `"knowledge_compilation_scope"`. Knowledge graph generation and viewing through Knowledge Compilation are separate capabilities.
 - `"rerank_id"`: `string`
   The ID of the rerank model.
 - `"keyword"`: `boolean`
@@ -2561,8 +2658,18 @@ curl --request POST \
       - `"≥"`
       - `"≤"`
     - `"value"`: `string` - The value to compare.
+- `"include_metadata"`: `boolean`
+  Whether to attach a `document_metadata` object to each returned chunk. Defaults to `false`, and a `search_id` does not change it: the selection is read from the request alone. Takes precedence over `"reference_metadata.include"`.
+- `"metadata_fields"`: `list[string]`
+  The metadata keys to keep in `document_metadata`. Omit it or use an empty list to keep every key. Takes precedence over `"reference_metadata.fields"`.
+- `"reference_metadata"`: `object`
+  The nested form of the two parameters above:
+  - `"include"`: `boolean` - Whether to attach `document_metadata`.
+  - `"fields"`: `list[string]` - The metadata keys to keep. Omit it or use an empty list to keep every key.
 
 #### Response
+
+When document metadata is requested, each chunk whose document has metadata, restricted to the requested keys, carries a `document_metadata` object, for example `"document_metadata": {"author": "Jane Doe", "year": 2024}`. Other chunks have no `document_metadata` key.
 
 Success:
 
@@ -2573,7 +2680,6 @@ Success:
         "chunks": [
             {
                 "content": "ragflow content",
-                "content_ltks": "ragflow content",
                 "document_id": "5c5999ec7be811ef9cab0242ac120005",
                 "document_keyword": "1.txt",
                 "highlight": "<em>ragflow</em> content",
@@ -2689,18 +2795,24 @@ curl --request POST \
   - `"refine_multiturn"`: `boolean`
   - `"reasoning"`: `boolean`
   - `"cross_languages"`: `list[string]`
-  - `"web_search_provider"`: `string` The web search service to use. Supported values are `"anysearch"`, `"brave"`, `"exa"`, `"firecrawl"`, `"linkup"`, `"parallel"`, `"querit"`, `"search1api"`, `"searchapi"`, `"serply"`, `"tavily"`, and `"youcom"`. If omitted, Tavily is selected only when `"tavily_api_key"` is configured; otherwise web search is disabled.
+  - `"web_search_provider"`: `string` The web search service to use. Supported values are `"anysearch"`, `"brave"`, `"exa"`, `"firecrawl"`, `"keirolabs"`, `"linkup"`, `"octen"`, `"olostep"`, `"parallel"`, `"perplexity"`, `"querit"`, `"search1api"`, `"searchapi"`, `"serply"`, `"specstream"`, `"tapline"`, `"tavily"`, and `"youcom"`. If omitted, Tavily is selected only when `"tavily_api_key"` is configured; otherwise web search is disabled.
   - `"anysearch_api_key"`: `string` The optional [AnySearch](https://anysearch.com/console/api-keys) API key. Set `web_search_provider` to `"anysearch"` when using this field. Omit it or leave it blank for anonymous search; service limits apply.
   - `"tavily_api_key"`: `string`
   - `"brave_api_key"`: `string` The Brave Search API key. Set `web_search_provider` to `"brave"` when using this field.
   - `"exa_api_key"`: `string` The Exa API key. Set `web_search_provider` to `"exa"` when using this field.
   - `"firecrawl_api_key"`: `string` The [Firecrawl](https://www.firecrawl.dev/search) API key. Set `web_search_provider` to `"firecrawl"` when using this field. See the [Firecrawl Search API reference](https://docs.firecrawl.dev/api-reference/endpoint/search) for details.
+  - `"keirolabs_api_key"`: `string` The [Keirolabs](https://www.keirolabs.cloud) API key. Set `web_search_provider` to `"keirolabs"` when using this field.
   - `"linkup_api_key"`: `string` The Linkup API key. Set `web_search_provider` to `"linkup"` when using this field.
+  - `"octen_api_key"`: `string` The [Octen](https://octen.ai/platform/api-keys) API key. Set `web_search_provider` to `"octen"` when using this field. See the [Octen Web Search documentation](https://docs.octen.ai/api-reference/search) for details.
+  - `"olostep_api_key"`: `string` The [Olostep](https://www.olostep.com/dashboard/api-keys) API key. Set `web_search_provider` to `"olostep"` when using this field. See the [Olostep Search API reference](https://docs.olostep.com/features/search) for details.
   - `"parallel_api_key"`: `string` The Parallel API key. Set `web_search_provider` to `"parallel"` when using this field.
+  - `"perplexity_api_key"`: `string` The [Perplexity](https://www.perplexity.ai/account/api/keys) API key. Set `web_search_provider` to `"perplexity"` when using this field. Results come from the Perplexity Search API. See the [Perplexity Search API documentation](https://docs.perplexity.ai/docs/search/quickstart) for details.
   - `"querit_api_key"`: `string` The Querit API key. Set `web_search_provider` to `"querit"` when using this field.
   - `"search1api_api_key"`: `string` The [Search1API](https://s1.dev) API key. Set `web_search_provider` to `"search1api"` when using this field. See the [Search1API documentation](https://s1.dev/docs/basic/search) for details.
   - `"searchapi_api_key"`: `string` The [SearchApi](https://www.searchapi.io) API key. Set `web_search_provider` to `"searchapi"` when using this field. Results come from its Google engine. See the [SearchApi Google documentation](https://www.searchapi.io/docs/google) for details.
   - `"serply_api_key"`: `string` The [Serply](https://serply.io) API key. Set `web_search_provider` to `"serply"` when using this field. See the [Serply documentation](https://serply.io/docs) for details.
+  - `"specstream_api_key"`: `string` The [SpecStream](https://specstream.ai) API key. Set `web_search_provider` to `"specstream"` when using this field. See the [SpecStream Search API documentation](https://specstream.ai/search-api) for details.
+  - `"tapline_api_key"`: `string` The [Tapline](https://tapline.sh) API key. Set `web_search_provider` to `"tapline"` when using this field. Results come from Brave Search.
   - `"youcom_api_key"`: `string` The You.com API key. Set `web_search_provider` to `"youcom"` when using this field. Optional: You.com serves a rate-limited keyless endpoint, so `"youcom"` works with this field omitted, and a key lifts those limits.
 - `"similarity_threshold"`: `float`
 - `"keywords_similarity_weight"`: `float`
@@ -3467,7 +3579,7 @@ curl --request GET \
 - `page`: (*Query parameter*), `integer`
   Specifies the page on which the sessions will be displayed. Defaults to `1`.
 - `page_size`: (*Query parameter*), `integer`
-  The number of sessions on each page. Defaults to `30`. If set to `0`, an empty list is returned.
+  The number of sessions on each page. Defaults to `30`. Must be between `1` and `100`.
 - `orderby`: (*Query parameter*), `string`
   The field by which sessions should be sorted. Available options:
   - `create_time` (default)
@@ -3865,6 +3977,7 @@ Starts a chat completion request. The same endpoint supports three modes:
   - `"chat_id"`: `string` (optional)
   - `"session_id"`: `string` (optional)
   - `"llm_id"`: `string` (optional)
+  - `"reasoning"`: `integer` (optional)
   - `"legacy"`: `boolean` (optional)
 
 ##### Request example
@@ -3922,6 +4035,12 @@ curl --request POST \
   Optional session ID. If `chat_id` is provided but `session_id` is omitted, a new session will be generated automatically.
 - `"llm_id"`: `string`
   Optional model override when a specific chat model should be used for this request.
+- `"reasoning"`: `integer`
+  Selects the retrieval mode:
+  - `0`: Naive RAG (standard retrieval).
+  - `5`: Agentic RAG (agent-driven retrieval).
+
+  Defaults to `0` (Naive RAG) when omitted.
 - `"legacy"`: `boolean`
   Defaults to `false`. Enables backward compatibility with RAGFlow v0.23.0 for streaming responses. When set to `true`:
   - Cumulative output: The `"answer"` field in each chunk returns the entire text generated so far, rather than just the new tokens (deltas).
@@ -4157,6 +4276,7 @@ curl --request POST \
 
 - `agent_id`: (*Path parameter*)
   The ID of the associated agent.
+- `agent_version_id`: (*Body parameter*), `string` or `null`, optional. A saved version ID pins the session to that version of the agent. Omit it or pass `null` to use the current draft for every turn and resume. Draft edits can make a paused checkpoint incompatible. To use a custom workflow, save it as an agent version and pass its ID.
 - `user_id`: (*Body or query parameter*), `string`, *Optional*
   A user-defined ID associated with the created session. It can be provided either in the JSON request body or as a URL query parameter. If both are provided, the value in the request body takes precedence. If omitted, the tenant ID associated with the current API key is used.
 
@@ -4743,7 +4863,7 @@ curl --request GET \
 - `user_id`: (*Query parameter*), `string`
   The optional user-defined ID passed in when creating session.
 - `dsl`: (*Query parameter*), `boolean`
-  Indicates whether to include the dsl field of the sessions in the response. Defaults to `true`.
+  Includes the workflow DSL from the session's saved version or the current draft. Defaults to `true`. Use `include_dsl=true` on the single-session endpoint to request the same field.
 - `keywords`: (*Query parameter*), `string`
   Fuzzy-searches the session ID, session name, and session messages.
 - `from_date`: (*Query parameter*), `string`
@@ -5075,7 +5195,7 @@ Failure:
 
 **POST** `/api/v1/chat/mindmap`
 
-Generates a mind map from a question and a set of knowledge base IDs.
+Generates a mind map from a question and a set of Dataset IDs.
 
 #### Request
 
@@ -5086,7 +5206,7 @@ Generates a mind map from a question and a set of knowledge base IDs.
   - `'Authorization: Bearer <YOUR_LOGIN_TOKEN>'`
 - Body:
   - `"question"`: `string` *(Required)* The central question or topic.
-  - `"kb_ids"`: `list[string]` *(Required)* Knowledge base IDs to search.
+  - `"kb_ids"`: `list[string]` *(Required)* Dataset IDs to search.
   - `"search_id"`: `string` *(Optional)* ID of a saved search configuration to merge additional `kb_ids` and settings.
 
 ##### Request example
@@ -5319,7 +5439,7 @@ Create an agent.
 - Method: POST
 - URL: `/api/v1/agents`
 - Headers:
-  - `'Content-Type: application/json`
+  - `'Content-Type: application/json'`
   - `'Authorization: Bearer <YOUR_API_KEY>'`
 - Body:
   - `"title"`: `string`
@@ -5328,18 +5448,16 @@ Create an agent.
 
 ##### Request example
 
+Use [an exported workflow](../guides/agent/import_and_export_workflows.md#export-workflow) as the `dsl` object. Save the export as `workflow.json` in your current directory. The following example uses `jq` to put the exported JSON object under the `dsl` field.
+
 ```bash
-curl --request POST \
+jq --null-input --slurpfile workflow workflow.json \
+     '{title: "Test Agent", description: "A test agent", dsl: $workflow[0]}' |
+     curl --request POST \
      --url http://{address}/api/v1/agents \
      --header 'Content-Type: application/json' \
      --header 'Authorization: Bearer <YOUR_API_KEY>' \
-     --data '{
-         "title": "Test Agent",
-         "description": "A test agent",
-         "dsl": {
-           // ... Canvas DSL here ...
-         }
-     }'
+     --data-binary @-
 ```
 
 ##### Body parameters
@@ -5398,17 +5516,15 @@ Update an agent by id.
 
 ##### Request example
 
+This example updates only the description. To update the canvas, send the exported workflow as the `dsl` object, as shown in [Create agent](#create-agent).
+
 ```bash
 curl --request PUT \
      --url http://{address}/api/v1/agents/58af890a2a8911f0a71a11b922ed82d6 \
      --header 'Content-Type: application/json' \
      --header 'Authorization: Bearer <YOUR_API_KEY>' \
      --data '{
-         "title": "Test Agent",
-         "description": "A test agent",
-         "dsl": {
-           // ... Canvas DSL here ...
-         }
+         "description": "Updated agent description"
      }'
 ```
 
@@ -5616,7 +5732,7 @@ code `102`; the current agent and its history remain unchanged.
 
 **POST** `/api/v1/memories`
 
-Create a new memory.
+Create a new memory with an extraction temperature of `0.1`. Use [Update Memory](#update-memory) to change the temperature for subsequent extractions.
 
 #### Request
 
@@ -5639,7 +5755,7 @@ curl --location 'http://{address}/api/v1/memories' \
 --header 'Authorization: Bearer <YOUR_API_KEY>' \
 --data-raw '{
     "name": "new_memory_1",
-    "memory_type": ["raw", "semantic"],
+    "memory_type": ["memory_facts"],
     "embd_id": "BAAI/bge-large-zh-v1.5@BAAI",
     "llm_id": "glm-4-flash@ZHIPU-AI"
 }'
@@ -5654,14 +5770,14 @@ curl --location 'http://{address}/api/v1/memories' \
   - Basic Multilingual Plane (BMP) only
   - Maximum 128 characters
 
-- `memory_type`: `list[enum<string>]`,  *Required*
+- `memory_type`: `list[enum<string>]`, *Optional*
 
   Specifies the types of memory to extract. Available options:
 
-  - `raw`: The raw dialogue content between the user and the agent . *Required by default*.
-  - `semantic`: General knowledge and facts about the user and world.
-  - `episodic`:  Time-stamped records of specific events and experiences.
-  - `procedural`: Learned skills, habits, and automated procedures.
+  - `raw`: The raw dialogue content between the user and the agent. *Always stored.*
+  - `memory_facts`: The fact graph — one row per durable statement, with `fact_type` (`world` / `assistant`), `fact_kind` (`event` / `conversation`), an occurrence window for events, and the entities it names.
+
+  An omitted or empty list selects `["raw", "memory_facts"]`. Explicit selections also include `raw` automatically. Specify `["raw"]` to store only dialogue.
 
 - `embd_id`: `string`, *Required*
 
@@ -5766,10 +5882,18 @@ curl --location --request PUT 'http://{address}/api/v1/memories/d6775d4eeada11f0
 
 - `llm_id`: (*Body parameter*), `string`, *Optional*
 
-  The name of the chat model to use. For example: `"glm-4-flash@ZHIPU-AI"`
+  The name or ID of the chat model to use. When updated, `llm_id` is authoritative and synced with `tenant_llm_id`; a `gp-` group reference is preserved verbatim and clears any old `tenant_llm_id`. If `llm_id` is supplied without resolving to a model row ID, `tenant_llm_id` is cleared. If both `llm_id` and a non-empty `tenant_llm_id` are supplied and disagree after resolution, the request fails.
 
   - Maximum 255 characters
   - Must follow `model_name@model_factory` format
+
+- `decision_id` / `tenant_decision_id`: (*Body parameter*), `string`, *Optional*
+
+  The optional decision model used for triage and reranking. Passing an empty string for either clears both columns. Passing only `tenant_decision_id` validates it and syncs `decision_id`. Passing both with conflicting resolved IDs fails. A `gp-` group reference is preserved verbatim and clears `tenant_decision_id`.
+
+- `rerank_id` / `tenant_rerank_id`: (*Body parameter*), `string`, *Optional*
+
+  The optional reranking model. Follows the same sync, clear, validation, conflict, and `gp-` group reference rules as `decision_id` / `tenant_decision_id`.
 
 - `description`: (*Body parameter*), `string`, *Optional*
 
@@ -5789,19 +5913,17 @@ curl --location --request PUT 'http://{address}/api/v1/memories/d6775d4eeada11f0
 
 - `temperature`: (*Body parameter*), `float`, *Optional*
 
-  Adjusts output randomness. Lower = more deterministic; higher = more creative.
+  Controls the randomness of the model when it extracts facts from newly written messages. Consolidation and answer generation use temperature `0`.
 
   - Range [0, 1]
 
 - `system_prompt`: (*Body parameter*), `string`, *Optional*
 
-  Defines the system-level instructions and role for the AI assistant. It is automatically assembled based on the selected `memory_type` by `PromptAssembler` in `memory/utils/prompt_util.py`. This prompt sets the foundational behavior and context for the entire conversation.
-
-  - Keep the `OUTPUT REQUIREMENTS` and `OUTPUT FORMAT` parts unchanged.
+  Extraction instructions for this memory. When it differs from the built-in default (auto-assembled from the selected `memory_type`), it is sent to the model as an additional instruction section alongside the built-in extraction template; the template keeps owning the output JSON contract, so a customized prompt cannot break extraction.
 
 - `user_prompt`: (*Body parameter*), `string`, *Optional*
 
-  Represents the user's custom setting, which is the specific question or instruction the AI needs to respond to directly. Defaults to `None`.
+  An extra instruction appended to the extraction request's user message. Defaults to `null` (no extra instruction).
 
 #### Response
 
@@ -5845,7 +5967,7 @@ List memories.
 ##### Request example
 
 ```bash
-curl --location 'http://{address}/api/v1/memories?keywords=&page_size=50&page=1&memory_type=semantic%2Cepisodic' \
+curl --location 'http://{address}/api/v1/memories?keywords=&page_size=50&page=1&memory_type=memory_facts' \
 --header 'Authorization: Bearer <YOUR_API_KEY>'
 ```
 
@@ -5860,9 +5982,7 @@ curl --location 'http://{address}/api/v1/memories?keywords=&page_size=50&page=1&
   The type of memory (as set during creation). A memory matches if its type is **included in** the provided value(s). Available options:
 
   - `raw`
-  - `semantic`
-  - `episodic`
-  - `procedural`
+  - `memory_facts`
 
 - `storage_type`: `enum<string>`, *Optional*
 
@@ -5880,7 +6000,7 @@ curl --location 'http://{address}/api/v1/memories?keywords=&page_size=50&page=1&
 
 - `page_size`: `int`, *Optional*
 
-  The number of memories on each page. Defaults to `50`.
+  The number of memories on each page. Defaults to `30`.
 
 #### Response
 
@@ -5899,7 +6019,7 @@ Success:
                 "id": "d6775d4eeada11f08ca284ba59bc53c7",
                 "memory_type": [
                     "raw",
-                    "semantic"
+                    "memory_facts"
                 ],
                 "name": "new_memory_1",
                 "owner_name": "Lynn",
@@ -5972,16 +6092,14 @@ Success
         "memory_size": 5242880,
         "memory_type": [
             "raw",
-            "semantic",
-            "episodic",
-            "procedural"
+            "memory_facts"
         ],
         "name": "mem1222",
         "owner_name": null,
         "permissions": "me",
         "storage_type": "table",
         "system_prompt": ...your prompt here,
-        "temperature": 0.5,
+        "temperature": 0.1,
         "tenant_id": "55777efac9df11f09cd07f49bd527ade",
         "update_date": null,
         "update_time": null,
@@ -6093,9 +6211,15 @@ curl --location 'http://{address}/api/v1/memories/6c8983badede11f083f184ba59bc53
 
 - `page_size`: (*Query parameter*), `int`, *Optional*
 
-  The number of messages on each page. Defaults to `50`.
+  The number of messages on each page. Defaults to `30`.
 
 #### Response
+
+The response also carries `observations` (the consolidated observations of the memory) and `consolidation` (its consolidation state, as described in [Get memory consolidation](#get-memory-consolidation)).
+
+Each observation reports `content`, `observation_key`, `merge_group`, `proof_count` (how many stored rows support it), `source_count`, `history` (the previous wordings of a rewritten observation, newest last), `valid_at` and `consolidated_at`.
+
+`merge_group` is the partition the observation merges: `world` or `assistant` (who the knowledge is about, taken from the row's `fact_type`) followed by `statement` or `procedure` (taken from the row's `message_type`), e.g. `world:statement`. One consolidation pass folds a single group, so an observation only ever merges rows of its own group.
 
 Success
 
@@ -6116,7 +6240,7 @@ Success
                             "invalid_at": "None",
                             "memory_id": "6c8983badede11f083f184ba59bc53c7",
                             "message_id": 236,
-                            "message_type": "semantic",
+                            "message_type": "memory_facts",
                             "session_id": "65b89ab8e96411f08d4e84ba59bc53c7",
                             "source_id": 233,
                             "status": true,
@@ -6184,7 +6308,7 @@ Failure
 
 **POST** `/api/v1/messages`
 
-Add a message to specified memories.
+Queue one turn or a batch of turns for the specified memories.
 
 #### Request
 
@@ -6194,12 +6318,14 @@ Add a message to specified memories.
   - `'Content-Type: application/json'`
   - `'Authorization: Bearer <YOUR_API_KEY>'`
 - Body:
-  - `"memory_id"`: `list[string]`
+  - `"memory_id"`: `string | list[string]`
   - `"agent_id"`: `string`
   - `"session_id"`: `string`
   - `"user_id"`: `string`
   - `"user_input"`: `string`
   - `"agent_response"`: `string`
+  - `"conversation_at"`: `string`
+  - `"messages"`: `list[object]`
 
 ##### Request example
 
@@ -6220,9 +6346,9 @@ curl --location 'http://{address}/api/v1/messages' \
 
 ##### Body parameters
 
-- `memory_id`: `list[string]`, *Required*
+- `memory_id`: `string | list[string]`, *Required*
 
-  The IDs of the memories to save messages.
+  The target memory IDs. Comma-separated IDs are accepted in a string or within array elements. The server trims whitespace and counts each distinct ID once.
 
 - `agent_id`: `string`, *Required*
 
@@ -6236,13 +6362,55 @@ curl --location 'http://{address}/api/v1/messages' \
 
   The user participating in the conversation with the agent. Honored only when the request is authenticated with an API key. For API key authentication, this field must be a non-empty string; surrounding whitespace is stripped, and a missing, blank, or non-string value causes the request to fail. Any other authentication, whether a JWT bearer token or a browser session, ignores this field and attributes the message to the authenticated user.
 
-- `user_input`: `string`, *Required*
+- `user_input`: `string`, *Required for a single turn*
 
   The text input provided by the user.
 
-- `agent_response`: `string`, *Required*
+- `agent_response`: `string`, *Required for a single turn*
 
   The text response generated by the AI agent.
+
+- `conversation_at`: `string`, *Optional*
+
+  The conversation time for historical imports. The server accepts RFC 3339, local timestamps such as `2026-03-01 20:00:00`, and dates such as `2026-03-01`. RFC 3339 inputs retain their calendar date and offset in the extraction prompt. Stored time fields use server-local `YYYY-MM-DD HH:MM:SS`.
+
+- `messages`: `list[object]`, *Optional*
+
+  Submit a nonempty array to process several turns together. Each turn has `user_input`, `agent_response`, and an optional `conversation_at`. Every turn needs text in at least one of its two text fields. A batch takes its text from the array. Extraction uses the newest timed turn by actual instant as its observation time and falls back to the top-level timestamp when the turns have no timestamps.
+
+#### Deployment settings
+
+The server reads Memory settings from environment variables at startup. Character limits count Unicode code points (Go runes).
+
+| Environment variable | Default | Behavior |
+| --- | --- | --- |
+| `RAGFLOW_MEMORY_INGEST_WRITE_TOPICS` | `false` | Enable topic rows for memories configured for extraction |
+| `RAGFLOW_MEMORY_INGEST_WRITE_TRANSCRIPT` | `false` | Enable transcript chunks for memories configured for extraction |
+| `RAGFLOW_MEMORY_GRAPH_WRITE_LINKS` | `false` | Enable automatic temporal, semantic, and causal edge writes for eligible extraction batches |
+
+Each extraction request carries the original RFC 3339 timestamps of the turns whose text appears in its window. Prompts can also include the memory scope and earlier context. Writes that exceed a target, turn, or character limit return business code `101` before creating tasks or storing messages.
+
+| Environment variable | Default | Behavior |
+| --- | --- | --- |
+| `RAGFLOW_MEMORY_INGEST_MAX_MEMORY_IDS` | `16` | Maximum distinct target memories per request |
+| `RAGFLOW_MEMORY_INGEST_MAX_BATCH_TURNS` | `200` | Maximum turns per request, including one for a single turn |
+| `RAGFLOW_MEMORY_INGEST_MAX_BATCH_CHARS` | `768000` | Maximum total length of the turns' `user_input` and `agent_response` |
+| `RAGFLOW_MEMORY_ANSWER_MAX_CONTEXT_TOKENS` | `16384` | Answer context budget in tokens (minimum 8) |
+| `RAGFLOW_MEMORY_INGEST_WINDOW_CHARS` | `3000` | Size limit for raw dialogue windows and transcript chunks |
+| `RAGFLOW_MEMORY_INGEST_EARLIER_CONTEXT_CHARS` | `6000` | Size limit for prior conversation context. `0` disables the lookup. |
+| `RAGFLOW_MEMORY_CONSOLIDATION_BATCH_SIZE` | `200` | Maximum source rows loaded per consolidation pass |
+| `RAGFLOW_MEMORY_CONSOLIDATION_MERGE_BATCH_SIZE` | `12` | Maximum source rows in one merge request, at most `batch_size` |
+| `RAGFLOW_MEMORY_CONSOLIDATION_OBSERVATION_SCAN` | `300` | Maximum recent observation rows scanned before selecting the merge group |
+| `RAGFLOW_MEMORY_CONSOLIDATION_OBSERVATION_LIMIT` | `60` | Maximum recent observations selected for the merge group, at most `observation_scan`. Supplemental vector recall can add up to 15 more observations. |
+| `RAGFLOW_MEMORY_GRAPH_ENTITY_CANDIDATE_SCAN` | `200` | Maximum entity candidates examined during name resolution |
+| `RAGFLOW_MEMORY_GRAPH_ENTITY_MENTION_LIMIT` | `200` | Maximum distinct source message IDs stored per entity |
+| `RAGFLOW_MEMORY_RETRIEVAL_ARM_CANDIDATE_CAP` | `120` | Candidate limit per recall arm |
+| `RAGFLOW_MEMORY_RETRIEVAL_FUSION_POOL_CAP` | `300` | Maximum fused candidate pool size |
+| `RAGFLOW_MEMORY_RETRIEVAL_RERANK_POOL_CAP` | `300` | Maximum rerank pool size, at most the fusion pool size |
+
+Limits require positive integers except for the earlier-context limit, which also accepts zero. Write switches accept `true` and `false` (case-insensitive). Invalid settings prevent startup. When upgrading, check `RAGFLOW_MEMORY_CONSOLIDATION_MERGE_BATCH_SIZE`. Empty, invalid, nonpositive or oversized values now fail startup. Unset the variable to use the default.
+
+Entity rows store the latest batch mention as a UTC timestamp. Entity extraction and entity-based recall operate with the default `RAGFLOW_MEMORY_GRAPH_WRITE_LINKS=false`. Explicit `link` queries can still read older edges. New CJK entities merge automatically on normalized exact spelling. Previously stored aliases continue to participate in exact matching. Simultaneous extraction tasks may update the same entity from the same stored version.
 
 #### Response
 
@@ -6259,6 +6427,13 @@ Failure
 
 ```json
 {
+    "code": 101,
+    "message": "message exceeds memory.ingest.max_batch_turns (200)"
+}
+```
+
+```json
+{
     "code": 500,
     "message": "Some messages failed to add. Detail: {fail information}"
 }
@@ -6270,7 +6445,7 @@ Failure
 
 **DELETE** `/api/v1/messages/{memory_id}:{message_id}`
 
-Forget a specified message. After forgetting, this message will not be retrieved by agents, and it will also be prioritized for cleanup by the forgetting policy.
+Forget a specified message. After forgetting, this message will not be retrieved by agents, and it will also be prioritized for cleanup by the forgetting policy. Forgetting a `raw` message cascades `forget_at` to `memory_facts`, `memory_topics`, and `memory_transcript` rows linked by the same `source_id`; `observation`, `entity`, `link`, and legacy `source_id = 0` transcript rows are left untouched.
 
 #### Request
 
@@ -6323,7 +6498,7 @@ Failure
 
 **PUT** `/api/v1/messages/{memory_id}:{message_id}`
 
-Update message status, enable or disable a message. Once a message is disabled, it will not be retrieved by agents.
+Update message status, enable or disable a message. Once a message is disabled, it will not be retrieved by agents. Disabling a `raw` message (`"status": false`) cascades `status = 0` to `memory_facts`, `memory_topics`, and `memory_transcript` rows linked by the same `source_id` (`observation`, `entity`, `link`, and legacy `source_id = 0` transcript rows are untouched). Re-enabling (`"status": true`) updates only the target row and does not reverse-cascade.
 
 #### Request
 
@@ -6385,6 +6560,7 @@ Failure
 **GET** `/api/v1/messages/search?query={query}&memory_id={memory_id}&similarity_threshold={similarity_threshold}&keywords_similarity_weight={keywords_similarity_weight}&top_n={top_n}`
 
 Searches and retrieves messages from memory based on the provided `query` and other configuration parameters.
+Raw messages are returned with their stored text intact.
 
 #### Request
 
@@ -6425,21 +6601,37 @@ curl --location 'http://{address}/api/v1/messages/search?query=%22who%20are%20yo
 
 - `similarity_threshold`: `float`, *Optional*
 
-  The minimum cosine similarity score required for a message to be considered a match. A higher value  yields more precise but fewer results. Defaults to `0.2`.
+  Threshold used by the embedding match and the text query. Defaults to `0.2`.
 
-  - Range [0.0, 1.0]
+  - Range [0.0, 1.0]. Values outside the range, `NaN`, infinities, or non-numeric strings are rejected with code `101`.
 
 - `keywords_similarity_weight`: `float`, *Optional*
 
-  Controls the influence of keyword matching versus semantic (embedding-based) matching in the final relevance score. A value of 0.5 gives them equal weight. Defaults to `0.7`.
+  Keyword weight in the hybrid search. The embedding weight is `1 - keywords_similarity_weight`. Defaults to `0.7`.
 
-  - Range [0.0, 1.0]
+  - Range [0.0, 1.0]. Values outside the range, `NaN`, infinities, or non-numeric strings are rejected with code `101`.
 
 - `top_n`: `int`, *Optional*
 
   The maximum number of most relevant messages to return. This limits the result set size for efficiency. Defaults to `5`.
 
-#### Response
+  - Range `1`–`100`. Values outside the range or non-numeric values are rejected with code `101`.
+
+- `offset`: `int`, *Optional*
+
+  The number of matching messages to skip. Defaults to `0`.
+
+- `message_type`: `string` or `list[string]`, *Optional*
+
+  Restricts the result by stored message type. Supported canonical lowercase values are `raw`, `memory_facts`, `observation`, `memory_topics`, `memory_transcript`, `entity`, and `link`. Uppercase and unknown values are rejected with code `101`. Query strings accept repeated keys and comma-separated values. By default, the search excludes transcript, topic, entity, and link rows. Pass `raw` for a raw-only search.
+
+- `as_of`: `timestamp`, *Optional*
+
+  Returns only the messages that were true at that instant. A message is true when its `valid_at` is not later than `as_of` and its `invalid_at` is either empty or later than `as_of`. Accepts RFC 3339 or `YYYY-MM-DD HH:MM:SS` in the server's local time. The same timestamp formats apply to `valid_at_from` and `valid_at_to`.
+
+- `valid_at_from` / `valid_at_to`: `timestamp`, *Optional*
+
+  Restricts the result to messages whose validity started inside the window. Items without `valid_at` are excluded by `valid_at_to`.
 
 Success
 
@@ -6478,11 +6670,412 @@ Failure
 
 
 
+### Get memory consolidation
+
+**GET** `/api/v1/memories/{memory_id}/consolidation`
+
+Report the observation consolidation state of a memory. Consolidation folds extracted rows into observations. The response also appears as `consolidation` in the list-messages response, next to `observations`.
+
+#### Request
+
+- Method: GET
+- URL: `/api/v1/memories/{memory_id}/consolidation`
+- Headers:
+  - `'Content-Type: application/json'`
+  - `'Authorization: Bearer <YOUR_API_KEY>'`
+
+##### Request example
+
+```bash
+curl --location 'http://{address}/api/v1/memories/6c8983badede11f083f184ba59bc53c/consolidation' \
+--header 'Authorization: Bearer <YOUR_API_KEY>'
+```
+
+##### Request parameters
+
+- `memory_id`: (*Path parameter*), `string`, *Required*
+
+  The ID of the memory.
+
+#### Response
+
+Success
+
+```json
+{
+    "code": 0,
+    "data": {
+        "status": "idle",
+        "consolidated_at": "2026-11-28 10:00:00",
+        "attempt_count": 0,
+        "failed_rows": 0,
+        "last_error": ""
+    }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `status` | `idle` means there is no pass due. `waiting` means extraction is still in progress. `pending` indicates queued work. `running` indicates an active pass. `failed` indicates a failed pass awaiting retry. `exhausted` requires new facts or a manual retry. |
+| `consolidated_at` | Time of the last successful pass, or `null` before the first success. |
+| `attempt_count` | Attempts in the current sequence, including the first attempt. Both extraction and consolidation allow up to 10 attempts. A successful pass resets this count. |
+| `failed_rows` | Rows isolated after a malformed response persisted on a single-row retry. A pass can finish with isolated rows. |
+| `last_error` | The most recent pass error, including the reason automatic retries stopped. |
+
+### Trigger memory consolidation
+
+**POST** `/api/v1/memories/{memory_id}/consolidate`
+
+Request a pass for the current rows or restart an exhausted pass. An existing task is reused. A successful response means the request is durable. If the queue notification fails, a background scan delivers it again.
+
+#### Request
+
+- Method: POST
+- URL: `/api/v1/memories/{memory_id}/consolidate`
+- Headers:
+  - `'Content-Type: application/json'`
+  - `'Authorization: Bearer <YOUR_API_KEY>'`
+
+##### Request example
+
+```bash
+curl --location --request POST 'http://{address}/api/v1/memories/6c8983badede11f083f184ba59bc53c/consolidate' \
+--header 'Authorization: Bearer <YOUR_API_KEY>'
+```
+
+##### Request parameters
+
+- `memory_id`: (*Path parameter*), `string`, *Required*
+
+  The ID of the memory.
+
+#### Response
+
+The response has the same shape as Get memory consolidation, and reports the state after the task was queued.
+
+### Reset memory consolidation
+
+**POST** `/api/v1/memories/{memory_id}/consolidation/reset`
+
+Clear row-level failure marks and request a pass. The *Retry failed rows* action uses this endpoint. If scheduling fails after the marks are cleared, retry the request.
+
+#### Request
+
+- Method: POST
+- URL: `/api/v1/memories/{memory_id}/consolidation/reset`
+- Headers:
+  - `'Content-Type: application/json'`
+  - `'Authorization: Bearer <YOUR_API_KEY>'`
+
+##### Request example
+
+```bash
+curl --location --request POST 'http://{address}/api/v1/memories/6c8983badede11f083f184ba59bc53c/consolidation/reset' \
+--header 'Authorization: Bearer <YOUR_API_KEY>'
+```
+
+##### Request parameters
+
+- `memory_id`: (*Path parameter*), `string`, *Required*
+
+  The ID of the memory.
+
+#### Response
+
+The response has the same shape as Get memory consolidation, and reports the state after the memory was queued again.
+
+### Get Memory Status
+
+**GET** `/api/v1/memories/{memory_id}/status`
+
+Reports whether a memory has finished ingesting, without returning its rows. Poll this instead of fetching the whole memory view and inferring readiness from row counts: an extraction task that no worker has claimed yet leaves a memory with zero rows, which looks identical to a finished one.
+
+#### Request
+
+- Method: GET
+- URL: `/api/v1/memories/{memory_id}/status`
+- Headers:
+  - `'Authorization: Bearer <YOUR_API_KEY>'`
+
+##### Response
+
+```json
+{
+    "code": 0,
+    "data": {
+        "memory_id": "6c8983badede11f083f184ba59bc53c7",
+        "rows": {"facts": 1140, "transcript": 181, "topics": 63, "observations": 819},
+        "tasks": {"outstanding": 0},
+        "consolidation": {"status": "idle", "attempt_count": 0, "failed_rows": 0, "last_error": "", "consolidated_at": "2026-11-28 10:00:00"},
+        "settled": true
+    },
+    "message": "success"
+}
+```
+
+- `rows`: `object`. Live row counts per family: extracted `facts`, the `transcript` channel, the `topics` channel, and merged `observations`.
+- `tasks.outstanding` counts unfinished extraction and consolidation tasks, including raw writes in progress and retries.
+- `consolidation.status` is one of `idle`, `pending`, `running`, `waiting`, `failed` or `exhausted`. Use `POST /api/v1/memories/{memory_id}/consolidate` to restart an exhausted pass. Use `POST /api/v1/memories/{memory_id}/consolidation/reset` to retry the isolated rows counted by `failed_rows`.
+- `settled` is true when no tasks are outstanding, consolidation is idle, and either ingestion has produced output (excluding standalone transcript chunks) or an extraction task has completed (even if all completed source `raw` messages were later forgotten or disabled). A raw-only memory or a successful extraction with zero facts can settle. Check `rows.facts` for fact availability. An unused memory or a memory with only failed writes remains unsettled. Isolated rows alone do not prevent readiness. If required counters or state cannot be read, the endpoint returns an error.
+
+### Retrieve Memory Facts
+
+**POST** `/api/v1/memories/{memory_id}/retrieve`
+
+Lists or searches the facts one memory has extracted. By default, recall searches the memory's fact types and observations without automatically adding topic, transcript, or raw session-lead rows. To search stored raw conversations, include `raw` in `types`.
+
+#### Request
+
+- Method: POST
+- URL: `/api/v1/memories/{memory_id}/retrieve`
+- Headers:
+  - `'Authorization: Bearer <YOUR_API_KEY>'`
+  - `'Content-Type: application/json'`
+  - `'X-RAGFlow-Fact-Trace: <trace-id>'` (*Optional*, writes a retrieval trace when `RAGFLOW_MEMORY_TRACE_DIR` is set, the ID matches `^[A-Za-z0-9_-]{1,100}$`, and recall runs on the four-arm RRF path)
+
+##### Body
+
+```json
+{
+    "query": "where does the user live",
+    "limit": 20,
+    "offset": 0,
+    "types": ["memory_facts"],
+    "as_of": "2026-02-11T09:12:03+08:00",
+    "valid_at_from": "2026-01-01T00:00:00+08:00",
+    "valid_at_to": "2026-03-01T00:00:00+08:00",
+    "similarity_threshold": 0.2,
+    "keywords_similarity_weight": 0.7,
+    "raw_agent_chars": 1200
+}
+```
+
+- `query`: `string`, *Optional*. A natural-language question. Empty lists facts newest first.
+- `limit`: `int`, *Optional*. Page size, default `20`. Values above `100` are clamped to `100` and never fail the request; values below or equal to `0` fall back to the default.
+- `offset`: `int`, *Optional*. Rows to skip. Default `0`. Negative values are rejected with code `101`.
+
+- `types`: `list[string]`, *Optional*. Each item must be a single canonical lowercase value from `raw`, `memory_facts`, `observation`, `memory_topics`, `memory_transcript`, `entity`, and `link`. The whitelist applies to the entire page. An empty array acts like an omitted field. Unknown names, commas, surrounding whitespace and empty items return code `101`.
+
+  When omitted, recall searches the memory's configured fact types and observations without adding automatic topic, transcript, or raw session-lead supplements. Combining `memory_facts` with `raw` stays on the four-arm RRF path; including `memory_topics`, `memory_transcript`, `entity`, or `link` routes through the engine query path.
+
+  On the RRF path, each arm fetches `min(arm_candidate_cap, max(30, limit × 3))` candidates (bounded by the `RAGFLOW_MEMORY_RETRIEVAL_*` environment variables, defaults `120` / `300` / `300`), ranks a fixed page-one head (`min(limit × 3, fusion_pool_cap)` without a reranker or `min(limit × 5, rerank_pool_cap)` with one), keeps the unranked fused tail, deduplicates once, and slices by `offset`. For a fixed `limit`, candidate set, and reranker output, paging across offsets consumes the same bounded sequence once.
+
+- `agent_id`, `session_id`, `user_id`: `string`, *Optional*
+
+  Restrict recall to rows associated with the given agent, session, or user.
+
+- `as_of` / `valid_at_from` / `valid_at_to`: `timestamp`, *Optional*
+
+  Temporal filters with the same semantics as [Search Message](#search-message). They apply to the stored rows returned on the page, including supplemental passages and the source rows used in topic outlines. Filters can reduce the number of rows returned.
+
+- `query_date`: `string`, *Optional*
+
+  An explicit question date for Temporal recall. Accepts a date (`YYYY-MM-DD`), server-local timestamp (`YYYY-MM-DD HH:MM:SS`), or RFC 3339 timestamp. RFC 3339 uses the supplied offset to set calendar boundaries.
+
+  A question with a single supported relative period (“today”, “yesterday”, “this month”, “last month”, “今天”, “昨天”, “本月”, or “上个月”) restricts the Temporal arm to rows whose `valid_at` falls within that period, including its start and excluding its end. Other recall arms use their existing conditions. Explicit `valid_at_from` or `valid_at_to` takes precedence. `as_of` can apply together with the inferred period. An omitted or unparseable date leaves retrieval unchanged.
+
+- `similarity_threshold`, `keywords_similarity_weight`: *Optional*
+
+  Defaults to `0.2` and `0.7`, respectively. The similarity threshold is used by the embedding match and the text query. In reciprocal rank fusion, the BM25 arm has weight `0.5 + keywords_similarity_weight` and the semantic arm has weight `1`. Both inputs accept values in `[0.0, 1.0]`, including `0` and `1`. Invalid values are rejected with code `101`.
+
+- `raw_agent_chars`: `int`, *Optional*. Maximum characters kept per reply in a raw row. Defaults to `1200`. Long rows can also be shortened as a whole. Use `0` to return the stored text. Negative and non-integer values, including `null`, return HTTP 400 with code `101`.
+
+- `overrides`: `object`, *Optional*. Experimental settings can change without notice. Unknown top-level fields are ignored. Put tuning parameters inside `overrides` to apply them.
+
+##### Experimental overrides
+
+For example, to request transcript and overview rows with a question, send:
+
+```json
+{
+    "query": "Where did the user travel?",
+    "limit": 60,
+    "overrides": {"fusion": "rrf", "raw_quota": 6, "overview_quota": 8}
+}
+```
+
+- `arms`, `boosts` select recall channels and ranking adjustments using comma-separated names.
+- `fusion` selects `rrf` (default) or `weighted_sum`.
+- `topic_quota`, `overview_quota`, `entity_quota`, `raw_quota` take non-negative integers.
+- `observation_quota` and `evidence_floor` take ratios from 0 to 1.
+- `superseded_last` accepts `on` or `off`.
+
+Supplemental channels are off (`0`) by default; `overview_quota > 0` enables session topic outlines with lazy raw lead excerpts for visible rows only, and cannot be combined with `topic_quota > 0` (code `101`). Explicit `*_quota > 0` values that conflict with `types` return code `101` (`topic_quota`/`overview_quota` require `memory_topics`, `raw_quota` requires `memory_transcript`, `entity_quota` requires `entity`); explicit `0` is allowed. Unknown override names are rejected with code `101` (`unknown override: <name>`).
+
+#### Response
+
+Success
+
+```json
+{
+    "code": 0,
+    "data": [
+        {
+            "agent_id": "8db9c8eddfcc11f0b5da84ba59bc53c7",
+            "content": "The user lives in Berlin.",
+            "invalid_at": "",
+            "memory_id": "6c8983badede11f083f184ba59bc53c7",
+            "message_type": "memory_facts",
+            "source_id": "a1b2c3d4e5f6",
+            "status": true,
+            "valid_at": "2026-02-11 09:12:03",
+            "score": 0.83,
+            "retrieval": "semantic,bm25",
+            "context": "Planning a move to Berlin",
+            "fact_kind": "event"
+        }
+    ],
+    "message": "success"
+}
+```
+
+Optional fields appear only when the row carries them:
+
+- `score`: `float`. The fused relevance of this row for the question. Omitted when the request had no `query`.
+- `rerank_score`: `float`. The reranker's own score, present only when a reranker is configured on the memory and it judged this row.
+- `retrieval`: `string`. Comma-separated names of the recall arms that surfaced the row (`semantic`, `bm25`, `graph`, `temporal`).
+- `conflict_of`: `string`. The id of the row this one contradicts, when the memory paired two opposing statements.
+- `sources`: `list[object]`. Where the row was extracted from:
+
+  - `raw_message_id`: `string`. The message the evidence came from.
+  - `window_id`: `string`. The extraction window the row was produced in.
+  - `start_byte` / `end_byte`: `int`. The extraction window's byte range in the raw message.
+  - `turn_numbers` / `evidence_turn_numbers`: `list[int]`. The turns the window and the evidence cover.
+  - `evidence`: `string`. The extractor's quoted evidence for the statement.
+- `extraction_description`: `string`. The extractor's own note on the statement.
+- `context`: `string`. The scope the memory was written under (for example the project a preference belongs to). This is the memory's description at write time, not the surrounding conversation.
+- `fact_kind`: `string`. `event`, `preference`, or another extractor kind; distinguishes "an event with no date" from "a preference".
+
+Failure
+
+```json
+{
+    "code": 101,
+    "message": "message_type 'facts' is not supported"
+}
+```
+
+### Answer Memory
+
+**POST** `/api/v1/memories/{memory_id}/answer`
+
+Answers one question from one memory using the same recall and reranking as [Retrieve Memory Facts](#retrieve-memory-facts). The context presents facts first, then observations, then other rows, preserving recall order within each group. The memory's description, when present, is included in the system prompt.
+
+The context skips oversized rows so shorter ones can fit. When every whole row exceeds the budget, the endpoint includes a numbered fragment of the highest-priority row. When recall finds no usable rows, the endpoint skips the chat call and returns a Chinese message for a question containing Han characters, or an English message otherwise.
+
+#### Request
+
+- Method: POST
+- URL: `/api/v1/memories/{memory_id}/answer`
+- Headers:
+  - `'Content-Type: application/json'`
+  - `'Authorization: Bearer <YOUR_API_KEY>'`
+
+##### Request example
+
+```bash
+curl --location --request POST 'http://{address}/api/v1/memories/6c8983badede11f083f184ba59bc53c7/answer' \
+--header 'Content-Type: application/json' \
+--header 'Authorization: Bearer <YOUR_API_KEY>' \
+--data '{
+    "question": "Where does the user live, and since when?",
+    "top_n": 8,
+    "max_tokens": 4096
+}'
+```
+
+##### Request parameters
+
+- `memory_id`: (*Path parameter*), `string`, *Required*
+
+  The memory to answer from.
+
+- `question`: `string`, *Required*
+
+  The question. It is answered only from the recalled rows.
+
+- `top_n`: `int`, *Optional*
+
+  How many recalled rows to consider. Defaults to `8`; values above `100` are clamped to `100` and values `<= 0` fall back to the default.
+
+- `max_tokens`: `int`, *Optional*
+
+  Input budget for the rendered memory rows, measured in `cl100k_base` tokens. Omitted and non-positive values default to `4096`. Positive requests between `1` and `7` return code `101`. The server caps both default and explicit values at the limit set by `RAGFLOW_MEMORY_ANSWER_MAX_CONTEXT_TOKENS` (default `16384`). The deployment limit must be an integer of at least `8`, enough for a numbered UTF-8 fragment.
+
+- `raw_agent_chars`: `int`, *Optional*
+
+  Maximum characters kept per reply when rendering a `raw` row. Defaults to `500`. The endpoint applies this limit during answer rendering, and can shorten an oversized raw row as a whole. Use `0` to keep the stored text subject to the context token budget. Negative and non-integer values, including `null`, return HTTP 400 with code `101`.
+
+- `include_source_snippets`: `bool`, *Optional*
+
+  Defaults to `false`. When enabled, selected facts can include a source excerpt of up to 600 characters. The server reuses stored evidence when available and otherwise looks up at most eight distinct raw messages. It skips forgotten, disabled, and out-of-scope raw messages, and applies the explicit validity filters to lookups. Unavailable sources are skipped. An excerpt appears in the prompt and its matching reference when it fits the same `max_tokens` budget.
+
+- `agent_id`, `session_id`, `user_id`: `string`, *Optional*
+
+  Restrict recall to rows associated with the given agent, session, and user.
+
+- `as_of`, `valid_at_from`, `valid_at_to`: `timestamp`, *Optional*
+
+  Filter rows as described in [Retrieve Memory Facts](#retrieve-memory-facts). Accepts RFC 3339 or `YYYY-MM-DD HH:MM:SS` in the server's local time. Invalid values return code `101`.
+
+- `types`: `list[string]`, *Optional*
+
+  A whitelist for every recalled row. Uses the same canonical types and validation as [Retrieve Memory Facts](#retrieve-memory-facts). Invalid values return code `101`.
+
+- `query_date`: `string`, *Optional*
+
+  Date supplied to the answer model as the question date. The prompt defaults to the server's current date. An explicitly supplied `query_date` also anchors Temporal recall as described in [Retrieve Memory Facts](#retrieve-memory-facts).
+
+- `llm_id`: `string`, *Optional*
+
+  Answers with this model instead of the memory's own `llm_id`, so extraction and answering can use different models.
+
+- `arms`: `string`, *Optional*
+
+  Restricts recall to a subset of `semantic,bm25,graph,temporal`.
+
+#### Response
+
+Success
+
+```json
+{
+    "code": 0,
+    "data": {
+        "answer": "The user lives in Berlin; the memory dates it to 2026-02-11.",
+        "based_on": [
+            {
+                "message_id": "a1b2c3d4e5f6",
+                "source_id": "9f8e7d6c5b4a",
+                "message_type": "memory_facts",
+                "text": "The user lives in Berlin.",
+                "valid_at": "2026-02-11 09:12:03",
+                "score": 0.83,
+                "rerank_score": 0.91,
+                "retrieval": "semantic,bm25"
+            }
+        ],
+        "context_truncated": false,
+        "usage": {
+            "prompt_tokens": 512,
+            "completion_tokens": 38,
+            "total_tokens": 550
+        }
+    },
+    "message": "success"
+}
+```
+
+- `answer`: the grounded answer.
+- `based_on` contains the rows sent to the model in the order shown by `[1]`, `[2]`, and subsequent labels. `rerank_score` appears when the reranker scored the row. `source_snippet` contains the exact excerpt shown on that fact's `Source excerpt:` line when one was included.
+- `context_truncated` is `true` when the context budget omits or shortens a row or omits an available excerpt.
+- `usage`: the answer model's token usage, when the provider reports it.
+
 ### Get Recent Messages
 
 **GET** `/api/v1/messages?memory_id={memory_id}&agent_id={agent_id}&session_id={session_id}&limit={limit}`
 
-Retrieves the most recent messages from specified memories. Typically, accepts a `limit` parameter to control the number of messages returned.
+Retrieves the most recent messages from specified memories. Typically, accepts a `limit` parameter to control the number of messages returned. Disabled (`status = 0`), forgotten (`forget_at` set), and derived rows (`memory_topics`, `memory_transcript`, `entity`, `link`) are excluded.
 
 #### Request
 
@@ -6515,7 +7108,7 @@ curl --location 'http://{address}/api/v1/messages?memory_id=6c8983badede11f083f1
 
 - `limit`: `int`, *Optional*
 
-  Control the number of messages returned. Defaults to `10`.
+  Control the number of messages returned. Defaults to `10`. Range `1`–`100`; values outside the range or non-numeric values are rejected with code `101`.
 
 #### Response
 
@@ -7037,7 +7630,7 @@ curl --request GET \
 - `page`: `integer`
   Specifies the page on which the files will be displayed. Defaults to `1`.
 - `page_size`: `integer`
-  The number of files on each page. Defaults to `15`.
+  The number of files on each page. Defaults to `30`.
 - `orderby`: `string`
   The field by which files should be sorted. Available options:
   - `create_time` (default)
@@ -7435,7 +8028,7 @@ or
 
 **POST** `/api/v1/files/link-to-datasets`
 
-Converts files to documents and links them to specified datasets.
+Converts files to documents and links them to specified datasets. The request waits for conversion to finish; cancellation or a later failure can leave earlier document removals committed. Retrying a partially completed request is supported.
 
 :::caution REMOVED ALIAS
 `POST /api/v1/file/convert` is not available in 1.0. Use this endpoint instead.
@@ -7471,6 +8064,9 @@ curl --request POST \
   The IDs of the files to convert. If a folder ID is provided, all files within that folder will be converted.
 - `"kb_ids"`: `list[string]`, *Required*
   The IDs of the target datasets.
+  With the default `mode=replace`, omitted `remove_kb_ids` replaces the existing links with this set; an empty list unlinks all datasets. Use `?mode=add` to keep existing links.
+- `"remove_kb_ids"`: `list[string]`, *Optional*
+  In replace mode, explicitly lists datasets to unlink instead of deriving removals from `kb_ids`. An explicit empty list removes nothing. Datasets cannot appear in both lists; add mode rejects nonempty removals. The caller must have permission to delete content from every affected existing document before any conversion begins.
 
 #### Response
 
@@ -7504,552 +8100,6 @@ or
 {
     "code": 404,
     "message": "Can't find this dataset!"
-}
-```
-
----
-
-### Create commit
-
-**POST** `/api/v1/workspaces/{workspace_id}/commits`
-
-Creates a new snapshot commit for the specified workspace. This endpoint also supports:
-- `/api/v1/datasets/{dataset_id}/commits` (resolves dataset to its workspace)
-
-#### Request
-
-- Method: POST
-- URL: `/api/v1/workspaces/{workspace_id}/commits`
-- Headers:
-  - `'Authorization: Bearer <YOUR_API_KEY>'`
-- Body:
-  - `'message'`: `string` (required)
-    The commit message.
-  - `'files'`: `list[object]` (required)
-    The list of file changes. Each file change is an object with the following fields:
-
-##### Request example
-
-```bash
-curl --request POST \
-     --url http://{address}/api/v1/workspaces/{workspace_id}/commits \
-     --header 'Content-Type: application/json' \
-     --header 'Authorization: Bearer <YOUR_API_KEY>' \
-     --data '{
-          "message": "update config files",
-          "files": [
-               {"file_id": "file_uuid", "file_name": "config.json", "operation": "modify", "content": "{\"key\": \"value\"}"},
-               {"file_id": "file_uuid", "file_name": "readme.md", "operation": "add", "content": "# New README"}
-          ]
-     }'
-```
-
-##### Body parameters
-
-- `"message"`: `string`, *Required*
-  The commit message describing the changes.
-- `"files"`: `list[object]`, *Required*
-  Each file change object supports the following fields:
-
-  | Field | Type | Required | Description |
-  |-------|------|----------|-------------|
-  | `file_id` | `string` | Yes | The file ID |
-  | `file_name` | `string` | Only for add/rename | The file name |
-  | `operation` | `string` | Yes | `"add"`, `"modify"`, `"delete"`, or `"rename"` |
-  | `content` | `string` | Only for add/modify | The file content |
-  | `old_name` | `string` | Only for rename | The old file name |
-  | `new_name` | `string` | Only for rename | The new file name |
-
-#### Response
-
-Success:
-
-```json
-{
-    "code": 0,
-    "data": {
-        "id": "commit_uuid",
-        "folder_id": "folder_uuid",
-        "parent_id": null,
-        "message": "update config files",
-        "author_id": "user_uuid",
-        "file_count": 2,
-        "tree_state": "{\"file_uuid\": {\"hash\": \"abcd1234\", \"location\": \".objects/abcd1234\", \"name\": \"config.json\", \"size\": 1024, \"status\": \"1\", \"parent_id\": \"folder_uuid\"}}",
-        "create_time": 1718200000000
-    }
-}
-```
-
-:::note
-`tree_state` is a JSON string containing a flat map of file entries. Each entry includes `parent_id` to track which sub-folder the file belonged to at commit time. Sub-folders are inferred from `parent_id` values.
-:::
-
-Failure:
-
-```json
-{
-    "code": 101,
-    "message": "required argument are missing: message"
-}
-```
-
----
-
-### List commits
-
-**GET** `/api/v1/workspaces/{workspace_id}/commits`
-
-Lists all commits for the specified folder with pagination. Also, available at:
-- `/api/v1/datasets/{dataset_id}/commits`
-
-#### Request
-
-- Method: GET
-- URL: `/api/v1/workspaces/{workspace_id}/commits`
-- Headers:
-  - `'Authorization: Bearer <YOUR_API_KEY>'`
-- Query:
-  - `'page'`: `int` (optional, default: 1)
-  - `'page_size'`: `int` (optional, default: 15)
-  - `'order_by'`: `string` (optional, default: `"create_time"`)
-  - `'desc'`: `bool` (optional, default: `true`)
-
-##### Request example
-
-```bash
-curl --request GET \
-     --url 'http://{address}/api/v1/workspaces/{workspace_id}/commits?page=1&page_size=15' \
-     --header 'Authorization: Bearer <YOUR_API_KEY>'
-```
-
-##### Query parameters
-
-- `"page"`: `int`, *Optional*
-  Page number. Defaults to 1.
-- `"page_size"`: `int`, *Optional*
-  Number of items per page. Defaults to 15.
-- `"order_by"`: `string`, *Optional*
-  Sort field. Defaults to `"create_time"`.
-- `"desc"`: `bool`, *Optional*
-  Sort descending. Defaults to `true`.
-
-#### Response
-
-Success:
-
-```json
-{
-    "code": 0,
-    "data": {
-        "total": 2,
-        "page": 1,
-        "page_size": 15,
-        "commits": [
-            {
-                "id": "commit_uuid",
-                "folder_id": "folder_uuid",
-                "parent_id": null,
-                "message": "first commit",
-                "author_id": "user_uuid",
-                "file_count": 3,
-                "create_time": 1718200000000
-            }
-        ]
-    }
-}
-```
-
----
-
-### Get commit
-
-**GET** `/api/v1/workspaces/{workspace_id}/commits/{commit_id}`
-
-Retrieves the details of a specific commit, including its file changes. Also, available at:
-- `/api/v1/datasets/{dataset_id}/commits/{commit_id}`
-
-#### Request
-
-- Method: GET
-- URL: `/api/v1/workspaces/{workspace_id}/commits/{commit_id}`
-- Headers:
-  - `'Authorization: Bearer <YOUR_API_KEY>'`
-
-##### Request example
-
-```bash
-curl --request GET \
-     --url http://{address}/api/v1/workspaces/{workspace_id}/commits/{commit_id} \
-     --header 'Authorization: Bearer <YOUR_API_KEY>'
-```
-
-##### Path parameters
-
-- `"workspace_id"`: `string`, *Required*
-  The workspace ID.
-- `"commit_id"`: `string`, *Required*
-  The commit ID.
-
-#### Response
-
-Success:
-
-```json
-{
-    "code": 0,
-    "data": {
-        "id": "commit_uuid",
-        "folder_id": "folder_uuid",
-        "parent_id": null,
-        "message": "added config files",
-        "author_id": "user_uuid",
-        "file_count": 2,
-        "create_time": 1718200000000,
-        "files": [
-            {
-                "file_id": "file_uuid",
-                "operation": "add",
-                "old_hash": null,
-                "new_hash": "abcd1234",
-                "old_name": null,
-                "new_name": null
-            }
-        ]
-    }
-}
-```
-
-Failure:
-
-```json
-{
-    "code": 102,
-    "message": "Commit not found in workspace"
-}
-```
-
----
-
-### List commit files
-
-**GET** `/api/v1/workspaces/{workspace_id}/commits/{commit_id}/files`
-
-Lists the file changes associated with a specific commit. Also, available at:
-- `/api/v1/datasets/{dataset_id}/commits/{commit_id}/files`
-
-#### Request
-
-- Method: GET
-- URL: `/api/v1/workspaces/{workspace_id}/commits/{commit_id}/files`
-- Headers:
-  - `'Authorization: Bearer <YOUR_API_KEY>'`
-
-##### Request example
-
-```bash
-curl --request GET \
-     --url http://{address}/api/v1/workspaces/{workspace_id}/commits/{commit_id}/files \
-     --header 'Authorization: Bearer <YOUR_API_KEY>'
-```
-
-#### Response
-
-Success:
-
-```json
-{
-    "code": 0,
-    "data": [
-        {
-            "id": "item_uuid",
-            "file_id": "file_uuid",
-            "operation": "add",
-            "old_hash": null,
-            "new_hash": "abcd1234",
-            "old_location": null,
-            "new_location": ".objects/abcd1234",
-            "old_name": null,
-            "new_name": null
-        }
-    ]
-}
-```
-
----
-
-### Diff commits
-
-**GET** `/api/v1/workspaces/{workspace_id}/commits/diff?from={commit_id}&to={commit_id}`
-
-Compares two commits and returns the differences. Also, available at:
-- `/api/v1/datasets/{dataset_id}/commits/diff?from=...&to=...`
-
-#### Request
-
-- Method: GET
-- URL: `/api/v1/workspaces/{workspace_id}/commits/diff`
-- Headers:
-  - `'Authorization: Bearer <YOUR_API_KEY>'`
-- Query:
-  - `'from'`: `string` (required)
-    The source commit ID.
-  - `'to'`: `string` (required)
-    The target commit ID.
-
-##### Request example
-
-```bash
-curl --request GET \
-     --url 'http://{address}/api/v1/workspaces/{workspace_id}/commits/diff?from=from_commit_id&to=to_commit_id' \
-     --header 'Authorization: Bearer <YOUR_API_KEY>'
-```
-
-##### Query parameters
-
-- `"from"`: `string`, *Required*
-  The source commit ID.
-- `"to"`: `string`, *Required*
-  The target commit ID.
-
-#### Response
-
-Success:
-
-```json
-{
-    "code": 0,
-    "data": [
-        {
-            "file_id": "file_uuid",
-            "file_name": "config.json",
-            "operation": "modify",
-            "old_hash": "abc123",
-            "new_hash": "def456",
-            "old_location": ".objects/abc123",
-            "new_location": ".objects/def456"
-        }
-    ]
-}
-```
-
-Failure:
-
-```json
-{
-    "code": 102,
-    "message": "Commit not found in workspace"
-}
-```
-
----
-
-### Get uncommitted changes
-
-**GET** `/api/v1/workspaces/{workspace_id}/changes`
-
-Returns the uncommitted changes for the specified folder (similar to `git status`). Also, available at:
-- `/api/v1/datasets/{dataset_id}/changes`
-
-#### Request
-
-- Method: GET
-- URL: `/api/v1/workspaces/{workspace_id}/changes`
-- Headers:
-  - `'Authorization: Bearer <YOUR_API_KEY>'`
-
-##### Request example
-
-```bash
-curl --request GET \
-     --url http://{address}/api/v1/workspaces/{workspace_id}/changes \
-     --header 'Authorization: Bearer <YOUR_API_KEY>'
-```
-
-#### Response
-
-Success:
-
-```json
-{
-    "code": 0,
-    "data": [
-        {
-            "file_id": "file_uuid",
-            "file_name": "new.txt",
-            "operation": "add"
-        },
-        {
-            "file_id": "file_uuid",
-            "file_name": "config.json",
-            "operation": "modify"
-        },
-        {
-            "file_id": "file_uuid",
-            "file_name": "old.md",
-            "operation": "delete"
-        }
-    ]
-}
-```
-
----
-
-### Get commit tree
-
-**GET** `/api/v1/workspaces/{workspace_id}/commits/{commit_id}/tree`
-
-Retrieves the full folder tree snapshot as it existed at a specific commit. Also, available at:
-- `/api/v1/datasets/{dataset_id}/commits/{commit_id}/tree`
-
-#### Request
-
-- Method: GET
-- URL: `/api/v1/workspaces/{workspace_id}/commits/{commit_id}/tree`
-- Headers:
-  - `'Authorization: Bearer <YOUR_API_KEY>'`
-
-##### Request example
-
-```bash
-curl --request GET \
-     --url http://{address}/api/v1/workspaces/{workspace_id}/commits/{commit_id}/tree \
-     --header 'Authorization: Bearer <YOUR_API_KEY>'
-```
-
-#### Response
-
-Success:
-
-```json
-{
-    "code": 0,
-    "data": {
-        "id": "folder_uuid",
-        "name": "workspace_name",
-        "type": "folder",
-        "children": [
-            {
-                "id": "file_uuid",
-                "name": "config.json",
-                "type": "file",
-                "hash": "abcd1234",
-                "size": 1024,
-                "status": "1",
-                "location": ".objects/abcd1234"
-            },
-            {
-                "id": "sub_folder_uuid",
-                "name": "sub_folder_name",
-                "type": "folder",
-                "children": [
-                    {
-                        "id": "file_uuid_2",
-                        "name": "nested.txt",
-                        "type": "file",
-                        "hash": "ef5678",
-                        "size": 512,
-                        "status": "1",
-                        "location": ".objects/ef5678"
-                    }
-                ]
-            }
-        ]
-    }
-}
-```
-
----
-
-### Get commit file content
-
-**GET** `/api/v1/workspaces/{workspace_id}/commits/{commit_id}/files/{file_id}/content`
-
-Retrieves the file content as it existed at a specific commit. Also, available at:
-- `/api/v1/datasets/{dataset_id}/commits/{commit_id}/files/{file_id}/content`
-
-#### Request
-
-- Method: GET
-- URL: `/api/v1/workspaces/{workspace_id}/commits/{commit_id}/files/{file_id}/content`
-- Headers:
-  - `'Authorization: Bearer <YOUR_API_KEY>'`
-
-##### Request example
-
-```bash
-curl --request GET \
-     --url http://{address}/api/v1/workspaces/{workspace_id}/commits/{commit_id}/files/{file_id}/content \
-     --header 'Authorization: Bearer <YOUR_API_KEY>'
-```
-
-#### Response
-
-Success:
-
-```json
-{
-    "code": 0,
-    "data": {
-        "content": "file content as it existed in that commit"
-    }
-}
-```
-
-Failure:
-
-```json
-{
-    "code": 102,
-    "message": "File not found in this commit"
-}
-```
-
----
-
-### Get a workspace file version history
-
-**GET** `/api/v1/workspace-files/{file_id}/versions`
-
-Returns the version history for a specific file across all commits.
-
-#### Request
-
-- Method: GET
-- URL: `/api/v1/workspace-files/{file_id}/versions`
-- Headers:
-  - `'Authorization: Bearer <YOUR_API_KEY>'`
-
-##### Request example
-
-```bash
-curl --request GET \
-     --url http://{address}/api/v1/workspace-files/{file_id}/versions \
-     --header 'Authorization: Bearer <YOUR_API_KEY>'
-```
-
-#### Response
-
-Success:
-
-```json
-{
-    "code": 0,
-    "data": [
-        {
-            "commit_id": "commit_uuid",
-            "operation": "modify",
-            "hash": "def456",
-            "create_time": 1718200000000,
-            "message": "updated file"
-        },
-        {
-            "commit_id": "commit_uuid",
-            "operation": "add",
-            "hash": "abc123",
-            "create_time": 1718100000000,
-            "message": "initial commit"
-        }
-    ]
 }
 ```
 
@@ -8095,7 +8145,7 @@ curl --request POST \
 ##### Body parameters
 
 - `"name"`: `string`, *Required*
-  The name of the search app. Must be unique and no longer than 255 characters.
+  The name of the search app. Must be unique and no longer than 128 characters.
 - `"description"`: `string`
   A brief description of the search app.
 
@@ -8151,7 +8201,7 @@ curl --request GET \
 - `page`: `integer`
   Specifies the page number. Defaults to `1`. Values less than `1` fall back to `1`.
 - `page_size`: `integer`
-  The number of items per page. Defaults to `30`. Values less than `1` fall back to `30`. The maximum value is `100`.
+  The number of items per page. Defaults to `30`. Must be between `1` and `100`.
 - `orderby`: `string`
   The field to sort by. Defaults to `create_time`.
 - `desc`: `boolean`

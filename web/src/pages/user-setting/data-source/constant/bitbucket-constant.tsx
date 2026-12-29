@@ -23,24 +23,27 @@ export const bitbucketConstant = (t: TFunction) => [
     name: 'config.credentials.bitbucket_account_email',
     type: FormFieldType.Email,
     required: true,
+    placeholder: 'you@example.com',
   },
   {
     label: t('setting.dataSourceFieldBitbucketApiToken'),
     name: 'config.credentials.bitbucket_api_token',
     type: FormFieldType.Password,
     required: true,
+    placeholder: 'Atlassian API token',
   },
   {
     label: t('setting.dataSourceFieldWorkspace'),
     name: 'config.workspace',
     type: FormFieldType.Text,
     required: true,
+    placeholder: 'atlassian',
     tooltip: t('setting.bitbucketTopWorkspaceTip'),
   },
   {
     label: t('setting.dataSourceFieldIndexMode'),
     name: 'config.index_mode',
-    type: FormFieldType.Segmented,
+    type: FormFieldType.RadioGroup,
     options: [
       {
         label: t('setting.dataSourceOptionRepositories'),
@@ -54,6 +57,7 @@ export const bitbucketConstant = (t: TFunction) => [
     label: t('setting.dataSourceFieldRepositorySlugs'),
     name: 'config.repository_slugs',
     type: FormFieldType.Text,
+    placeholder: 'repo-one, repo-two',
     customValidate: (val: string, formValues: any) => {
       const index_mode = formValues?.config?.index_mode;
       if (!val && index_mode === 'repositories') {
@@ -73,6 +77,7 @@ export const bitbucketConstant = (t: TFunction) => [
     label: t('setting.dataSourceFieldProjects'),
     name: 'config.projects',
     type: FormFieldType.Text,
+    placeholder: 'PROJ1, PROJ2',
     customValidate: (val: string, formValues: any) => {
       const index_mode = formValues?.config?.index_mode;
       if (!val && index_mode === 'projects') {

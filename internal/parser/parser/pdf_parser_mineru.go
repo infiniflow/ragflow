@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package parser
 
 import (
@@ -43,17 +59,54 @@ func parsePDFWithMinerU(ctx context.Context, filename string, data []byte, parse
 	if _, ok := models.ValidMinerUBackends[backend]; !ok {
 		return ParseResult{Err: models.ValidateMinerUConfig(backend, serverURL)}
 	}
+	configured := parser.MinerUTimeoutConfigured
+	timeout := parser.MinerUPollTimeout
+	if !configured {
+		envVal := strings.TrimSpace(common.GetEnv(common.EnvMineruTimeout))
+		if envVal == "" {
+			envVal = strings.TrimSpace(common.GetEnv("MINERU_TIMEOUT_SECONDS"))
+		}
+		if d, ok := parseMinerUTimeoutSetupValue(envVal); ok {
+			timeout = d
+			configured = true
+		}
+	}
+	if configured {
+		timeout = ClampMinerUTimeout(timeout)
+	}
+
 	if models.IsMinerUCloudBase(apiServer) {
 		if err := models.ValidateMinerUConfigForAPI(backend, serverURL, true); err != nil {
 			return ParseResult{Err: err}
 		}
-		parsed, err := models.ParseMinerUCloud(ctx, apiServer, apiKey, filename, data, backend, "", "")
+		cloudCtx := ctx
+		cloudTimeout := models.DefaultMinerUV1ParseTimeout
+		if configured {
+			cloudTimeout = timeout
+		}
+		if cloudTimeout > 0 {
+			var cancel context.CancelFunc
+			cloudCtx, cancel = context.WithTimeout(ctx, cloudTimeout)
+			defer cancel()
+		}
+		parsed, err := models.ParseMinerUCloud(cloudCtx, apiServer, apiKey, filename, data, backend, "", "")
 		if err != nil {
 			return ParseResult{Err: fmt.Errorf("parser: MinerU cloud: %w", err)}
 		}
 		return minerUMarkdownResult(ctx, filename, parsed)
 	}
-	v1, err := models.MinerUSupportsV1(ctx, apiServer, apiKey)
+
+	v1Timeout := models.DefaultMinerUV1ParseTimeout
+	if configured {
+		v1Timeout = timeout
+	}
+	probeCtx := ctx
+	if v1Timeout > 0 {
+		var cancelProbe context.CancelFunc
+		probeCtx, cancelProbe = context.WithTimeout(ctx, v1Timeout)
+		defer cancelProbe()
+	}
+	v1, err := models.MinerUSupportsV1(probeCtx, apiServer, apiKey)
 	if err != nil {
 		return ParseResult{Err: fmt.Errorf("parser: MinerU probe: %w", err)}
 	}
@@ -61,15 +114,11 @@ func parsePDFWithMinerU(ctx context.Context, filename string, data []byte, parse
 		return ParseResult{Err: err}
 	}
 	if v1 {
-		parsed, err := models.ParseMinerUV1(ctx, apiServer, apiKey, filename, data, backend, "", 0)
+		parsed, err := models.ParseMinerUV1(ctx, apiServer, apiKey, filename, data, backend, "", v1Timeout)
 		if err != nil {
 			return ParseResult{Err: fmt.Errorf("parser: MinerU V1: %w", err)}
 		}
 		return minerUMarkdownResult(ctx, filename, parsed)
-	}
-	timeout := parser.MinerUPollTimeout
-	if timeout <= 0 {
-		timeout = minerUPollTimeout
 	}
 
 	driver := models.NewMinerLocalUModel(
@@ -88,7 +137,11 @@ func parsePDFWithMinerU(ctx context.Context, filename string, data []byte, parse
 	if err != nil {
 		return ParseResult{Err: fmt.Errorf("parser: MinerU submit: %w", err)}
 	}
-	content, err := pollMinerUTask(ctx, driver, task.TaskID, apiConfig, timeout)
+	pollTimeout := minerUPollTimeout
+	if configured {
+		pollTimeout = timeout
+	}
+	content, err := pollMinerUTask(ctx, driver, task.TaskID, apiConfig, pollTimeout)
 	if err != nil {
 		return ParseResult{Err: fmt.Errorf("parser: MinerU result: %w", err)}
 	}
@@ -100,6 +153,11 @@ func parsePDFWithMinerU(ctx context.Context, filename string, data []byte, parse
 }
 
 func minerUMarkdownResult(ctx context.Context, filename string, parsed *models.MinerUV1Result) ParseResult {
+	if parsed != nil {
+		if items, pageCount := minerUItemsFromZip(parsed.Zip); len(items) > 0 {
+			return pdfItemsToResult(filename, items, pageCount)
+		}
+	}
 	content := ""
 	if parsed != nil {
 		content = parsed.Markdown

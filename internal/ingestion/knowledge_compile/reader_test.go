@@ -12,26 +12,50 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package knowledge_compile
 
 import (
 	"context"
 	"reflect"
+	"slices"
 	"testing"
-
-	"github.com/glebarez/sqlite"
-	"gorm.io/gorm"
 
 	"ragflow/internal/entity"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
 )
 
-func TestWikiReadersFilterDisabledDocuments(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("open sqlite: %v", err)
+func TestReaderRestoresOntologyIdentity(t *testing.T) {
+	eng := &fakeEngine{searchChunks: []map[string]any{
+		{"id": "e", "doc_id": "doc", "compile_kwd": "ontology", "type_kwd": "entity",
+			"content_with_weight": `{"name":"Alex","type":"alias"}`, "name_kwd": "alex", "entity_type_kwd": []string{"Person"}},
+		{"id": "r", "doc_id": "doc", "compile_kwd": "ontology", "type_kwd": "relation",
+			"content_with_weight": `{"from":"Alex","to":"Acme","type":"alias"}`, "prop_kwd": []any{"owns"},
+			"from_type_kwd": "Person", "to_type_kwd": "Company", "mention_count_int": int32(3), "compilation_template_version_int": int32(7)},
+	}}
+	products, err := NewEngineReader(eng).LoadDocProductsByDocs(t.Context(), "t", "kb", []string{"doc"})
+	if err != nil || len(products["doc"]) != 2 {
+		t.Fatalf("read ontology products: %v, %v", products, err)
 	}
+	for _, field := range []string{"prop_kwd", "from_type_kwd", "to_type_kwd"} {
+		if !slices.Contains(eng.lastSearchReq.SelectFields, field) {
+			t.Errorf("missing %s in contribution query", field)
+		}
+	}
+	if meta := products["doc"][0].Meta; meta["name"] != "Alex" || meta["entity_type"] != "Person" {
+		t.Errorf("entity identity = %v", meta)
+	}
+	meta := products["doc"][1].Meta
+	if meta["from"] != "Alex" || meta["to"] != "Acme" || meta["relation_type"] != "owns" ||
+		meta["from_type"] != "Person" || meta["to_type"] != "Company" ||
+		meta["mention_count"] != int64(3) || meta["compilation_template_version"] != int64(7) {
+		t.Errorf("relation metadata = %v", meta)
+	}
+}
+
+func TestWikiReadersFilterDisabledDocuments(t *testing.T) {
+	db := openCompileTestDB(t)
 	if err := db.AutoMigrate(&entity.Document{}); err != nil {
 		t.Fatalf("migrate documents: %v", err)
 	}

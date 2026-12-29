@@ -1,6 +1,23 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package pipeline
 
 import (
+	"maps"
 	"reflect"
 	"strings"
 
@@ -39,6 +56,12 @@ var extractorValidParamKeys = func() map[string]struct{} {
 	return keys
 }()
 
+// extractorParamCloneKeys lists the modular Extractor sub-objects that
+// normalizeExtractorOverrides clones one level deep.
+var extractorParamCloneKeys = []string{
+	"keywords", "questions", "tags", "summary", "metadata",
+}
+
 // componentParamSchemaKeys maps a DSL component_name (lower-cased) to the
 // param keys its param schema declares. cleanComponentParams unions these with
 // the keys a template already bakes, so a param the component can read is
@@ -48,7 +71,7 @@ var extractorValidParamKeys = func() map[string]struct{} {
 // Components whose accepted keys are defined by the DSL itself (Parser file
 // families) or whose param struct is not part of the schema package
 // (GeneralChunker, QAChunker) stay out of this table; Extractor and Compiler
-// keep their cpnID-prefixed dynamic whitelists.
+// keep their dynamic whitelists.
 // titleChunkerPersistenceKeys are per-method config keys the frontend
 // persists alongside the runtime params (see transformTitleChunkerParams in
 // web/src/pages/agent/utils.ts). The runtime components only read
@@ -83,14 +106,15 @@ var titleFamilyParamKeys = unionParamKeys(
 )
 
 var componentParamSchemaKeys = map[string]map[string]struct{}{
-	"titlechunker": titleFamilyParamKeys,
+	strings.ToLower(schema.ComponentNameTitleChunker): titleFamilyParamKeys,
 	// ManualChunker reuses TitleChunkerParam. It pins method=group and is exempt
 	// from the token cap, so method, chunk_token_cap and include_heading_content
 	// (hierarchy-only) are accepted here but ignored by the component — the
 	// operator form omits them for the same reason.
-	"manualchunker": titleFamilyParamKeys,
-	"tokenchunker":  extractJSONTags(schema.TokenChunkerParam{}),
-	"tokenizer":     extractJSONTags(schema.TokenizerParam{}),
+	strings.ToLower(schema.ComponentNameManualChunker): titleFamilyParamKeys,
+	strings.ToLower(schema.ComponentNameTokenChunker):  extractJSONTags(schema.TokenChunkerParam{}),
+	strings.ToLower(schema.ComponentNameTableChunker):  extractJSONTags(schema.TableChunkerParam{}),
+	strings.ToLower(schema.ComponentNameTokenizer):     extractJSONTags(schema.TokenizerParam{}),
 }
 
 // extractJSONTags returns all top-level json tag names from a struct.
@@ -119,92 +143,41 @@ func extractJSONTags(v any) map[string]struct{} {
 	return tags
 }
 
-// isExtractorComponent returns true if the component name or component ID
-// indicates an Extractor component.
-func isExtractorComponent(cpnID, componentName string) bool {
-	lowerName := strings.ToLower(componentName)
-	lowerID := strings.ToLower(cpnID)
-	return lowerName == strings.ToLower(schema.ComponentNameExtractor) ||
-		strings.HasPrefix(lowerID, "extractor:") ||
-		strings.HasPrefix(lowerID, "extractor_")
-}
-
-// isCompilerComponent returns true if the component ID indicates a Compiler
-// component, whose LLM-backed runtime parameters follow the same surface as
-// the Extractor's.
-func isCompilerComponent(cpnID string) bool {
-	lowerID := strings.ToLower(cpnID)
-	return strings.HasPrefix(lowerID, "compiler:") ||
-		strings.HasPrefix(lowerID, "compiler_")
-}
-
-// IsParserComponentID reports whether a component ID names a Parser component.
-// A parser_config map is keyed by component ID, where the component name is not
-// available, so this is the config-side half of isParserComponent.
-func IsParserComponentID(cpnID string) bool {
-	return strings.HasPrefix(strings.ToLower(cpnID), "parser:")
-}
-
-// isParserComponent returns true if the component name or component ID
-// indicates a Parser component.
-func isParserComponent(cpnID, componentName string) bool {
-	return strings.EqualFold(componentName, schema.ComponentNameParser) || IsParserComponentID(cpnID)
-}
-
-// NormalizeParserConfigSetups lifts legacy nested Parser "setups" entries in
-// a parser_config-shaped map ({cpnID: params}) into the flat per-family
-// shape. The runtime merges such a map over the DSL-baked component params
-// with override-wins-on-top-level-key semantics, so a nested entry must be
-// flattened BEFORE the merge — otherwise the DSL's flat families win over
-// the override once NewParserComponent applies its own top-level-wins
-// flattening. Non-Parser entries and nil maps pass through untouched.
+// NormalizeParserConfigSetups cleans stored Parser setups before applying overrides.
 func NormalizeParserConfigSetups(parserConfig map[string]any) map[string]any {
-	if parserConfig == nil {
-		return nil
-	}
-	for cpnID, raw := range parserConfig {
-		if !isParserComponent(cpnID, "") {
-			continue
+	result := maps.Clone(parserConfig)
+	delete(result, "toc_extraction")
+	for id, raw := range parserConfig {
+		if params, ok := raw.(map[string]any); ok && common.IsParserComponentID(id) {
+			result[id] = schema.NormalizeParserSetups(params)
 		}
-		params, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		parserConfig[cpnID] = schema.FlattenLegacyParserSetups(params)
 	}
-	return parserConfig
+	return result
 }
 
-// getComponentParamWhitelist returns the dynamic parameter whitelist for a component type.
-func getComponentParamWhitelist(cpnID string) (map[string]struct{}, bool) {
-	if isExtractorComponent(cpnID, "") {
-		return extractorValidParamKeys, true
-	}
-	if isCompilerComponent(cpnID) {
-		return llmRuntimeParamKeys, true
-	}
-	return nil, false
-}
-
-// cleanComponentParams filters rawConfig against the extracted DSL schemas.
-// Keys containing ':' are treated as component IDs; they are kept only when both
-// the cpnID AND the param name exist in one of the accepted-key sources: the DSL
-// schema (the params the template bakes), the schema-derived per-component table
-// (componentParamSchemaKeys), or the component's dynamic parameter schema (e.g.
-// Extractor modular features). Keys without ':' (legacy flat fields) are dropped
-// with a warning.
+// cleanComponentParams keeps only component-scoped keys recognized by
+// common.IsComponentKey, and only params accepted by the DSL schema, the
+// per-component table, or the component's dynamic schema. Flat fields are
+// dropped with a warning.
 func cleanComponentParams(schemas []ComponentParamsSchema, rawConfig map[string]interface{}) map[string]interface{} {
+	return cleanComponentParamsWithLogging(schemas, rawConfig, true)
+}
+
+func buildValidComponentKeys(schemas []ComponentParamsSchema) (map[string]map[string]struct{}, map[string]ComponentParamsSchema) {
 	validCPNs := make(map[string]map[string]struct{}, len(schemas))
-	componentNames := make(map[string]string, len(schemas))
+	components := make(map[string]ComponentParamsSchema, len(schemas))
 	for _, s := range schemas {
 		keys := make(map[string]struct{}, len(s.ParamsDefaults))
 		for k := range s.ParamsDefaults {
 			keys[k] = struct{}{}
 		}
-		if s.ComponentName == "GeneralChunker" {
+		if strings.HasSuffix(s.ComponentName, "Chunker") {
+			keys[schema.ImageStrategyKey] = struct{}{}
+		}
+		if s.ComponentName == schema.ComponentNameGeneralChunker {
 			keys["delimiters"] = struct{}{}
 		}
-		if isParserComponent(s.CpnID, s.ComponentName) {
+		if common.IsParserComponent(s.CpnID, s.ComponentName) {
 			keys["enable_vision_enhancement"] = struct{}{}
 			keys["vlm"] = struct{}{}
 		}
@@ -220,61 +193,113 @@ func cleanComponentParams(schemas []ComponentParamsSchema, rawConfig map[string]
 			keys[k] = struct{}{}
 		}
 		validCPNs[s.CpnID] = keys
-		componentNames[s.CpnID] = s.ComponentName
+		components[s.CpnID] = s
 	}
+	return validCPNs, components
+}
+
+func prepareComponentParamsForCleaning(component ComponentParamsSchema, params map[string]any) (map[string]any, map[string]struct{}, map[string]bool, bool) {
+	if component.ComponentName == schema.ComponentNameGeneralChunker {
+		params = normalizeGeneralComponentParams(params)
+	}
+	isParser := common.IsParserComponent(component.CpnID, component.ComponentName)
+	var globalOptions map[string]bool
+	if isParser {
+		params = schema.NormalizeParserSetups(params)
+		globalOptions = schema.ParserGlobalOptions(params)
+	}
+	var dynamicWhitelist map[string]struct{}
+	switch {
+	case common.IsExtractorComponent(component.CpnID, component.ComponentName):
+		dynamicWhitelist = extractorValidParamKeys
+		params = normalizeExtractorOverrides(params, component.ParamsDefaults)
+	case common.IsCompilerComponentID(component.CpnID):
+		dynamicWhitelist = llmRuntimeParamKeys
+	}
+	return params, dynamicWhitelist, globalOptions, isParser
+}
+
+func filterComponentParams(cpnID string, params map[string]any, validKeys, dynamicWhitelist map[string]struct{}, globalOptions map[string]bool, isParser, warn bool) map[string]any {
+	cleaned := make(map[string]any, len(params))
+	for pk, pv := range params {
+		if enabled, ok := globalOptions[pk]; ok {
+			cleaned[pk] = enabled
+			continue
+		}
+		if isParser {
+			pv = stripParserFamilySuffix(pv)
+		}
+		if _, ok := validKeys[pk]; ok {
+			cleaned[pk] = pv
+			continue
+		}
+		// Extractor and dynamic components: check reflection-driven whitelist
+		if _, ok := dynamicWhitelist[pk]; ok {
+			cleaned[pk] = pv
+			continue
+		}
+		if warn {
+			common.Warn("cleanComponentParams: dropping unknown param",
+				zap.String("cpnID", cpnID), zap.String("param", pk))
+		}
+	}
+	return cleaned
+}
+
+func cleanComponentParamsWithLogging(schemas []ComponentParamsSchema, rawConfig map[string]interface{}, warn bool) map[string]interface{} {
+	validCPNs, components := buildValidComponentKeys(schemas)
 
 	result := make(map[string]interface{}, len(rawConfig))
 	for key, val := range rawConfig {
-		if !strings.Contains(key, ":") {
-			common.Warn("cleanComponentParams: dropping legacy flat field",
-				zap.String("key", key))
+		if key == "toc_extraction" {
+			continue
+		}
+		if !common.IsComponentKey(key) {
+			if warn {
+				common.Warn("cleanComponentParams: dropping legacy flat field",
+					zap.String("key", key))
+			}
 			continue
 		}
 		validKeys, ok := validCPNs[key]
 		if !ok {
-			common.Warn("cleanComponentParams: dropping unknown cpnID",
-				zap.String("cpnID", key))
+			if warn {
+				common.Warn("cleanComponentParams: dropping unknown cpnID",
+					zap.String("cpnID", key))
+			}
 			continue
 		}
 		params, ok := val.(map[string]any)
 		if !ok {
 			continue
 		}
-		if componentNames[key] == "GeneralChunker" {
-			params = normalizeGeneralComponentParams(params)
-		}
-		// Legacy parser_config rows (or canvases) saved by the Python-era
-		// frontend nest the Parser's setups under a "setups" key; lift them
-		// before filtering, otherwise the families are dropped as unknown
-		// params against the flat DSL schema keys.
-		if isParserComponent(key, componentNames[key]) {
-			params = schema.FlattenLegacyParserSetups(params)
-		}
-		dynamicWhitelist, hasDynamic := getComponentParamWhitelist(key)
-		if isExtractorComponent(key, "") {
-			params = NormalizeExtractorParams(params)
-		}
-		cleaned := make(map[string]any, len(params))
-		for pk, pv := range params {
-			if _, ok := validKeys[pk]; ok {
-				cleaned[pk] = pv
-				continue
-			}
-			// Extractor and dynamic components: check reflection-driven whitelist
-			if hasDynamic {
-				if _, ok := dynamicWhitelist[pk]; ok {
-					cleaned[pk] = pv
-					continue
-				}
-			}
-			common.Warn("cleanComponentParams: dropping unknown param",
-				zap.String("cpnID", key), zap.String("param", pk))
-		}
+		prepared, dynamicWhitelist, globalOptions, isParser := prepareComponentParamsForCleaning(components[key], params)
+		cleaned := filterComponentParams(key, prepared, validKeys, dynamicWhitelist, globalOptions, isParser, warn)
 		if len(cleaned) > 0 {
 			result[key] = cleaned
 		}
 	}
 	return result
+}
+
+// stripParserFamilySuffix returns a copy of a Parser family setup without the
+// retired suffix key. Family maps sit below the top-level param whitelist, so
+// an API caller could otherwise keep the dead key alive.
+func stripParserFamilySuffix(value any) any {
+	setup, ok := value.(map[string]any)
+	if !ok {
+		return value
+	}
+	if _, found := setup["suffix"]; !found {
+		return value
+	}
+	next := make(map[string]any, len(setup)-1)
+	for key, item := range setup {
+		if key != "suffix" {
+			next[key] = item
+		}
+	}
+	return next
 }
 
 func normalizeGeneralComponentParams(params map[string]any) map[string]any {
@@ -306,8 +331,8 @@ func normalizeGeneralComponentParams(params map[string]any) map[string]any {
 	return normalized
 }
 
-// NormalizeExtractorParams normalizes a raw Extractor parameters map into the canonical modular format.
-func NormalizeExtractorParams(raw map[string]any) map[string]any {
+// normalizeExtractorOverrides normalizes a raw Extractor parameters map into the canonical modular format.
+func normalizeExtractorOverrides(raw, defaults map[string]any) map[string]any {
 	if raw == nil {
 		return map[string]any{}
 	}
@@ -316,51 +341,20 @@ func NormalizeExtractorParams(raw map[string]any) map[string]any {
 		out[k] = v
 	}
 
-	// 1. Keywords
-	if kwRaw, ok := out["keywords"].(map[string]any); ok {
-		kw := make(map[string]any, len(kwRaw))
-		for k, v := range kwRaw {
-			kw[k] = v
+	// The modular extractor sub-objects are cloned one level deep so the
+	// caller can mutate them without aliasing the request map. Any other value
+	// (scalars, unknown nested maps) is carried over by reference.
+	for _, key := range extractorParamCloneKeys {
+		if sub, ok := out[key].(map[string]any); ok {
+			cp := make(map[string]any, len(sub))
+			for k, v := range sub {
+				cp[k] = v
+			}
+			out[key] = cp
 		}
-		out["keywords"] = kw
 	}
 
-	// 2. Questions
-	if qRaw, ok := out["questions"].(map[string]any); ok {
-		q := make(map[string]any, len(qRaw))
-		for k, v := range qRaw {
-			q[k] = v
-		}
-		out["questions"] = q
-	}
-
-	// 3. Tags
-	if tagRaw, ok := out["tags"].(map[string]any); ok {
-		tag := make(map[string]any, len(tagRaw))
-		for k, v := range tagRaw {
-			tag[k] = v
-		}
-		out["tags"] = tag
-	}
-
-	// 4. Summary
-	if sumRaw, ok := out["summary"].(map[string]any); ok {
-		sum := make(map[string]any, len(sumRaw))
-		for k, v := range sumRaw {
-			sum[k] = v
-		}
-		out["summary"] = sum
-	}
-
-	// 5. Metadata
-	if metaRaw, ok := out["metadata"].(map[string]any); ok {
-		meta := make(map[string]any, len(metaRaw))
-		for k, v := range metaRaw {
-			meta[k] = v
-		}
-		out["metadata"] = meta
-	}
-
+	applyEditionExtractorOverrides(out, defaults)
 	return out
 }
 
@@ -369,7 +363,7 @@ func NormalizeExtractorParams(raw map[string]any) map[string]any {
 // This ensures all components from the current pipeline are present while
 // stripping stale params from other pipelines. Invalid DSL returns an error.
 func BuildParserConfig(dslJSON []byte, rawConfig map[string]interface{}) (entity.JSONMap, error) {
-	schemas, err := ExtractAllComponentParams(dslJSON)
+	schemas, err := extractComponentParams(dslJSON, rawConfig)
 	if err != nil {
 		return nil, err
 	}
@@ -391,6 +385,93 @@ func BuildParserConfig(dslJSON []byte, rawConfig map[string]interface{}) (entity
 		result[cpnID] = base
 	}
 	return result, nil
+}
+
+// NormalizeBuiltinParserConfig returns a complete component-scoped parser_config
+// for a built-in parsing pipeline (pipelineID empty). Stored component params
+// and Parser file-family overrides are preserved while missing template
+// components and missing file families are backfilled from the embedded
+// built-in template. Custom canvas pipelines (non-empty pipelineID) and
+// unknown parser IDs are returned unchanged.
+func NormalizeBuiltinParserConfig(parserID string, pipelineID *string, stored entity.JSONMap) entity.JSONMap {
+	if pipelineID != nil && strings.TrimSpace(*pipelineID) != "" {
+		return stored
+	}
+	registry, err := DefaultRegistry()
+	if err != nil || registry == nil {
+		return stored
+	}
+	schemas, ok := registry.DatasetComponentSchemas(parserID)
+	if !ok || len(schemas) == 0 {
+		return stored
+	}
+	raw := map[string]interface{}(stored)
+	cleaned := cleanComponentParamsWithLogging(schemas, raw, false)
+	result := make(entity.JSONMap, len(schemas)+1)
+	for _, component := range schemas {
+		result[component.CpnID] = mergeBuiltinComponentDefaults(component, cleaned[component.CpnID])
+	}
+	if meta, ok := raw["metadata"].(map[string]any); ok && isModularMetadataGroup(meta) {
+		result["metadata"] = common.DeepCopyValue(meta)
+	}
+	return result
+}
+
+func mergeBuiltinComponentDefaults(component ComponentParamsSchema, cleanedVal any) map[string]any {
+	base, _ := common.DeepCopyValue(component.ParamsDefaults).(map[string]any)
+	if base == nil {
+		base = make(map[string]any)
+	}
+	over, ok := cleanedVal.(map[string]any)
+	if !ok {
+		return base
+	}
+	isParser := common.IsParserComponent(component.CpnID, component.ComponentName)
+	for k, v := range over {
+		if isParser {
+			if baseMap, baseIsMap := base[k].(map[string]any); baseIsMap {
+				if overMap, overIsMap := v.(map[string]any); overIsMap {
+					base[k] = mergeBuiltinParserSubMap(k, baseMap, overMap)
+					continue
+				}
+			}
+		}
+		base[k] = common.DeepCopyValue(v)
+	}
+	return base
+}
+
+// mergeBuiltinParserSubMap overlays a stored Parser family (or vlm) map onto
+// the template's default map so sparse migrated setups retain template defaults
+// such as parse_method or remove_toc.
+func mergeBuiltinParserSubMap(key string, baseMap, overMap map[string]any) map[string]any {
+	if key == "image" {
+		// Preserve legacy image setups that omit ocr_enabled verbatim so the
+		// template default does not flip OCR back on over a VLM reference.
+		if _, hasSwitch := overMap["ocr_enabled"]; !hasSwitch && len(overMap) > 0 {
+			return common.DeepCopyValue(overMap).(map[string]any)
+		}
+	}
+	merged, _ := common.DeepCopyValue(baseMap).(map[string]any)
+	if merged == nil {
+		merged = make(map[string]any, len(overMap))
+	}
+	for k, v := range overMap {
+		merged[k] = common.DeepCopyValue(v)
+	}
+	return merged
+}
+
+func isModularMetadataGroup(meta map[string]any) bool {
+	if _, hasEnabled := meta["enabled"].(bool); !hasEnabled {
+		return false
+	}
+	switch meta["built_in_metadata"].(type) {
+	case []any, []map[string]any, []common.MetadataFieldDef:
+		return true
+	default:
+		return false
+	}
 }
 
 // ApplyParentChildChunkerConfig derives runtime children_delimiters from the
@@ -430,5 +511,6 @@ func ApplyParentChildChunkerConfig(componentConfig entity.JSONMap, rawConfig map
 // chunks into children.
 func IsChunkerComponent(componentID string) bool {
 	lowerID := strings.ToLower(componentID)
-	return strings.HasPrefix(lowerID, "generalchunker:") || strings.HasPrefix(lowerID, "tokenchunker:")
+	return strings.HasPrefix(lowerID, strings.ToLower(schema.ComponentNameGeneralChunker)+":") ||
+		strings.HasPrefix(lowerID, strings.ToLower(schema.ComponentNameTokenChunker)+":")
 }

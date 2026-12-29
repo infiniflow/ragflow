@@ -1,17 +1,18 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package parser
 
@@ -30,10 +31,11 @@ import (
 var pptxExtract = deepdocoffice.OpenAndExtract
 
 // PPTXParser parses both .pptx (OOXML) and .ppt (OLE binary)
-// files via the office_oxide backend. The format field controls
-// the container format passed to OpenFromBytes — "pptx" for
-// ZIP-based OOXML presentations and "ppt" for the legacy binary
-// OLE format.
+// presentations. ParseWithResult dispatches TCADP-configured
+// presentations to parseWithTCADP and uses the office_oxide backend
+// for local extraction. The format field controls the container
+// format passed to OpenFromBytes ("pptx" for ZIP-based OOXML and
+// "ppt" for legacy binary OLE).
 type PPTXParser struct {
 	format   string
 	textOnly bool
@@ -47,7 +49,11 @@ type PPTXParser struct {
 }
 
 func NewPPTXParser() *PPTXParser {
-	return &PPTXParser{format: "pptx"}
+	return &PPTXParser{
+		format:                         "pptx",
+		TCADPTableResultType:           "1",
+		TCADPMarkdownImageResponseType: "1",
+	}
 }
 
 func (p *PPTXParser) String() string {
@@ -60,26 +66,40 @@ func (p *PPTXParser) ConfigureFromSetup(setup map[string]any) {
 	if p == nil || setup == nil {
 		return
 	}
-	if v, ok := setup["parse_method"].(string); ok {
+	if v, ok := setup["parse_method"].(string); ok && v != "" {
 		p.ParseMethod = v
 	}
-	if v, ok := setup["tcadp_apiserver"].(string); ok {
+	if v, ok := setup["tcadp_apiserver"].(string); ok && v != "" {
 		p.TCADPAPIServer = v
 	}
 	if v, ok := setup["tcadp_api_key"].(string); ok {
 		p.TCADPAPIKey = v
 	}
-	if v, ok := setup["table_result_type"].(string); ok {
+	if v, ok := setup["table_result_type"].(string); ok && v != "" {
 		p.TCADPTableResultType = v
 	}
-	if v, ok := setup["markdown_image_response_type"].(string); ok {
+	if v, ok := setup["markdown_image_response_type"].(string); ok && v != "" {
 		p.TCADPMarkdownImageResponseType = v
 	}
+}
+
+func normalizePresentationParseMethod(raw string) string {
+	method := strings.ToLower(strings.TrimSpace(raw))
+	if method == "tcadp parser" {
+		return "tcadp"
+	}
+	if method == "deepdoc" || method == "deepdoc parser" {
+		return ""
+	}
+	return method
 }
 
 // ParseWithResult emits one JSON item per slide with the slide's plain text,
 // tables and media_ref image items. A text-only parser skips images.
 func (p *PPTXParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
+	if err := checkWPSLicense(ctx, filename); err != nil {
+		return ParseResult{Err: err}
+	}
 	// p == nil guard: the struct is embedded by value in PPTParser and
 	// always created via NewPPTXParser or the "ppt"-format constructor in
 	// PPTParser, so this branch is unreachable from normal call paths.
@@ -88,7 +108,7 @@ func (p *PPTXParser) ParseWithResult(ctx context.Context, filename string, data 
 	if p == nil {
 		return ParseResult{Err: fmt.Errorf("PPTXParser is nil")}
 	}
-	method := strings.ToLower(strings.TrimSpace(p.ParseMethod))
+	method := normalizePresentationParseMethod(p.ParseMethod)
 	switch method {
 	case "tcadp":
 		return parseWithTCADP(ctx,

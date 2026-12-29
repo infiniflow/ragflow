@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package file
 
 import (
@@ -5,7 +21,15 @@ import (
 	"bytes"
 	"strings"
 
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"ragflow/internal/common"
+	"ragflow/internal/entity"
 	"ragflow/internal/parser/parser"
+	"ragflow/internal/storage"
 	"ragflow/internal/utility"
 	"testing"
 )
@@ -47,7 +71,10 @@ func TestParseFileContent_JSONItems(t *testing.T) {
 	ctx := t.Context()
 	// CSV parser now produces JSON table items. sys.files still needs the
 	// readable item text, not the original CSV bytes.
-	result := parseFileContent(ctx, "data.csv", []byte("a,b,c\n1,2,3\n"))
+	result, err := parseFileContent(ctx, "data.csv", []byte("a,b,c\n1,2,3\n"))
+	if err != nil {
+		t.Fatalf("parseFileContent: %v", err)
+	}
 	if result == "" {
 		t.Fatal("CSV parser returned empty content")
 	}
@@ -139,7 +166,10 @@ func TestParseAgentUploadContent_JSONUsesParsedItemText(t *testing.T) {
 func TestParseFileContent_MarkdownOutputFormat(t *testing.T) {
 	ctx := t.Context()
 	// .md files fall through to default parser or produce text/markdown.
-	result := parseFileContent(ctx, "doc.md", []byte("# Title\n\nBody"))
+	result, err := parseFileContent(ctx, "doc.md", []byte("# Title\n\nBody"))
+	if err != nil {
+		t.Fatalf("parseFileContent: %v", err)
+	}
 	// This is integration-dependent; verify it doesn't crash and returns something.
 	if result == "" {
 		t.Skip("markdown parser returned empty (integration-only)")
@@ -149,7 +179,7 @@ func TestParseFileContent_MarkdownOutputFormat(t *testing.T) {
 func TestHTMLContentExtractionWithoutMediaCache(t *testing.T) {
 	input := []byte(`<p>before</p><img alt="figure" src="data:image/png;base64,aGVsbG8="><p>after</p>`)
 	for name, parse := range map[string]func() (string, error){
-		"file":  func() (string, error) { return parseFileContent(t.Context(), "sample.html", input), nil },
+		"file":  func() (string, error) { return parseFileContent(t.Context(), "sample.html", input) },
 		"agent": func() (string, error) { return parseAgentUploadContent(t.Context(), "sample.html", input, "") },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -195,7 +225,7 @@ func buildTestEPUBForContent(t *testing.T) []byte {
 func TestEPUBContentExtractionWithoutMediaCache(t *testing.T) {
 	input := buildTestEPUBForContent(t)
 	for name, parse := range map[string]func() (string, error){
-		"file":  func() (string, error) { return parseFileContent(t.Context(), "book.epub", input), nil },
+		"file":  func() (string, error) { return parseFileContent(t.Context(), "book.epub", input) },
 		"agent": func() (string, error) { return parseAgentUploadContent(t.Context(), "book.epub", input, "") },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -212,5 +242,48 @@ func TestEPUBContentExtractionWithoutMediaCache(t *testing.T) {
 				t.Fatalf("raw EPUB bytes leaked: %q", got)
 			}
 		})
+	}
+}
+
+type mirrorTestResolver struct {
+	data []byte
+	err  error
+}
+
+func (r mirrorTestResolver) OpenLocator(context.Context, string, string) (io.ReadCloser, int64, error) {
+	if r.err != nil {
+		return nil, 0, r.err
+	}
+	return io.NopCloser(bytes.NewReader(r.data)), int64(len(r.data)), nil
+}
+
+func TestReadMirroredFileReadsThroughLocator(t *testing.T) {
+	source := "mirrortest1"
+	storage.Register(source, mirrorTestResolver{data: []byte("source bytes")})
+	locator := "folder/report.md"
+	file := &entity.File{ID: "f-1", Name: "report.md", SourceType: source + "/c1", SourceLocator: &locator}
+	svc := NewFileService(nil)
+	data, err := svc.ReadMirroredFile(t.Context(), file)
+	if err != nil {
+		t.Fatalf("read mirrored file: %v", err)
+	}
+	if string(data) != "source bytes" {
+		t.Fatalf("data = %q, want source bytes", data)
+	}
+}
+
+func TestReadMirroredFileMapsUnavailableSourceToClientError(t *testing.T) {
+	source := "mirrortest2"
+	storage.Register(source, mirrorTestResolver{err: fmt.Errorf("open: %w", fs.ErrNotExist)})
+	locator := "gone.md"
+	file := &entity.File{ID: "f-2", Name: "gone.md", SourceType: source + "/c1", SourceLocator: &locator}
+	svc := NewFileService(nil)
+	_, err := svc.ReadMirroredFile(t.Context(), file)
+	var coded *common.CodedError
+	if !errors.As(err, &coded) {
+		t.Fatalf("error = %v, want CodedError", err)
+	}
+	if coded.Code != common.CodeNotFound {
+		t.Fatalf("code = %d, want %d", coded.Code, common.CodeNotFound)
 	}
 }

@@ -140,6 +140,49 @@ When `extra_body.reference` is `true`, the streamed final chunk may include `cho
 
 When `extra_body.reference_metadata.include` is `true`, each reference chunk may include a `document_metadata` object in both streaming and non-streaming responses.
 
+## MODEL DISCOVERY
+
+---
+
+### List models
+
+```python
+RAGFlow.list_models(model_type: str | None = None) -> list[dict[str, Any]]
+```
+
+Lists models visible to the current user on provider instances configured in the current tenant. Both the model and its instance must be active. This excludes built-in entries without a tenant-configured instance. Listing models does not check whether the provider is online.
+
+#### Parameters
+
+##### model_type: `str | None`
+
+Omit this parameter to include all model types. To filter by one capability, pass `chat`, `embedding`, `asr`, `vlm`, `rerank`, `tts`, `ocr`, `decision`, or `scoring`. The aliases `speech2text` for `asr` and `vision` or `image2text` for `vlm` are also accepted.
+
+#### Returns
+
+A list of dictionaries with fields including `model_id`, `name`, `provider_name`, `instance_name`, and `model_type`. A model can support multiple capabilities. Models with the same name on different instances appear as separate entries. An empty list means no models matched.
+
+An unsupported type raises `ValueError`. An API error raises `ragflow_sdk.ragflow.RAGFlowError` with the server's message when available.
+
+#### Examples
+
+```python
+from ragflow_sdk import RAGFlow
+
+rag_object = RAGFlow(api_key="<YOUR_API_KEY>", base_url="http://<YOUR_BASE_URL>:9380")
+models = rag_object.list_models(model_type="chat")
+for model in models:
+    print(model["model_id"], model["provider_name"], model["instance_name"], model["name"])
+```
+
+Pass the selected model's `model_id` as `llm_id` to create a chat assistant. This example uses the first available chat model.
+
+```python
+if models:
+    model = models[0]
+    assistant = rag_object.create_chat("assistant", llm_id=model["model_id"])
+```
+
 ## DATASET MANAGEMENT
 
 ---
@@ -156,6 +199,8 @@ RAGFlow.create_dataset(
     permission: str = "me",
     parser_config: Optional[DataSet.ParserConfig] = None,
     language: Optional[str] = None,
+    *,
+    pipeline_version_id: str | None = None,
 ) -> DataSet
 ```
 
@@ -177,7 +222,7 @@ The unique name of the dataset to create. It must adhere to the following requir
 Selects the parser mode. Defaults to `1`.
 
 - `1`: BuiltIn. Use the builtin parser selected by `parser_id`.
-- `2`: Pipeline. Use the ingestion pipeline selected by `pipeline_id`.
+- `2`: Pipeline. Requires `pipeline_id` and `pipeline_version_id`.
 
 ##### parser_id: `string | None`
 
@@ -190,6 +235,10 @@ Must be omitted when `parse_type` is `2`.
 ##### pipeline_id: `string | None`
 
 The ingestion pipeline ID. Required when `parse_type` is `2`; must be omitted when `parse_type` is `1`.
+
+##### pipeline_version_id: `string | None`
+
+Required when `parse_type` is `2`. Select a saved version belonging to `pipeline_id`; omitting it causes a missing-version error.
 
 ##### embedding_model: `string | None`
 
@@ -229,6 +278,7 @@ dataset = rag_object.create_dataset(
     name="kb_pipeline",
     parse_type=2,
     pipeline_id="<PIPELINE_ID>",
+    pipeline_version_id="<PIPELINE_VERSION_ID>",
 )
 ```
 
@@ -395,8 +445,10 @@ A dictionary representing the attributes to update, with the following keys:
   The builtin parser ID. Required when `parse_type` is `1`.
 - `"pipeline_id"`: (*Body parameter*), `string`
   The ingestion pipeline ID. Required when `parse_type` is `2`.
+- `"pipeline_version_id"`: (*Body parameter*), `string`
+  Required when switching to a custom pipeline. If the pipeline is unchanged, omitting this field keeps its selected version. An empty version is not allowed in Pipeline mode.
 
-`chunk_method` is not supported by the RAGFlow 1.0 SDK; use `parse_type` together with `parser_id` or `pipeline_id`.
+`DataSet.update` does not support `chunk_method`; use `parse_type` together with `parser_id` or `pipeline_id`.
 
 #### Returns
 
@@ -476,43 +528,14 @@ Updates configurations for the current document.
 
 A dictionary representing the attributes to update, with the following keys:
 
-- `"display_name"`: `string` The name of the document to update.
+- `"name"`: `string` The revised name of the document.
 - `"meta_fields"`: `dict[str, Any]` The meta fields of the document.
-- `"chunk_method"`: `string` The parsing method to apply to the document.
-  - `"naive"`: General
-  - `"manual"`: Manual
-  - `"qa"`: Q&A
-  - `"table"`: Table
-  - `"paper"`: Paper
-  - `"book"`: Book
-  - `"laws"`: Laws
-  - `"presentation"`: Presentation
-  - `"picture"`: Picture
-  - `"one"`: One
-  - `"email"`: Email
-- `"parser_config"`: `dict[str, Any]` The parsing configuration for the document. Its attributes vary based on the selected `"chunk_method"`:
-  - `"chunk_method"`=`"naive"`:
-    `{"chunk_token_num":128,"delimiter":"\n","html4excel":False,"layout_recognize":"DeepDOC","raptor":{"use_raptor":False},"parent_child":{"use_parent_child":False,"children_delimiter":"\n"}}`.
-  - `chunk_method`=`"qa"`:
-    `{"raptor": {"use_raptor": False}}`
-  - `chunk_method`=`"manual"`:
-    `{"raptor": {"use_raptor": False}}`
-  - `chunk_method`=`"table"`:
-    `None`
-  - `chunk_method`=`"paper"`:
-    `{"raptor": {"use_raptor": False}}`
-  - `chunk_method`=`"book"`:
-    `{"raptor": {"use_raptor": False}}`
-  - `chunk_method`=`"laws"`:
-    `{"raptor": {"use_raptor": False}}`
-  - `chunk_method`=`"presentation"`:
-    `{"raptor": {"use_raptor": False}}`
-  - `chunk_method`=`"picture"`:
-    `None`
-  - `chunk_method`=`"one"`:
-    `None`
-  - `chunk_method`=`"email"`:
-    `None`
+- `"parse_type"`: `int` The parser mode: `1` for a builtin parser, `2` for an ingestion pipeline. Required whenever you set `"parser_id"` or `"pipeline_id"`.
+- `"parser_id"`: `string` The builtin parser ID. Required when `"parse_type"` is `1`; must be omitted when `"parse_type"` is `2`. Available values include `"general"`, `"manual"`, `"qa"`, `"table"`, `"paper"`, `"book"`, `"laws"`, `"presentation"`, `"picture"`, `"one"`, `"audio"`, and `"email"`.
+- `"pipeline_id"`: `string` The ingestion pipeline ID. Required when `"parse_type"` is `2`; must be omitted when `"parse_type"` is `1`.
+- `"pipeline_version_id"`: `string` The pipeline version to pin. Required when switching from one custom pipeline to another; the version must belong to `"pipeline_id"`. When switching from a builtin parser to a custom pipeline, it can be omitted to follow the pipeline's latest version.
+- `"parser_config"`: `dict[str, Any]` The parser configuration for the document. RAGFlow 1.0 stores parser settings per ingestion-pipeline component. Use component-scoped keys (keys containing `:`) as returned by the API; legacy flat keys are ignored. For example: `{"GeneralChunker:SixApplesFall": {"chunk_token_size": 128}}`.
+- `"chunk_method"`: `string` Legacy standalone selector accepted for backward compatibility when it is the only parser field sent. Do not combine it with `"parse_type"` or `"parser_id"`; use `"parse_type"` with `"parser_id"` for new code.
 
 #### Returns
 
@@ -530,10 +553,23 @@ dataset = dataset[0]
 doc = dataset.list_documents(id="wdfxb5t547d")
 doc = doc[0]
 doc.update({
+    "parse_type": 1,
+    "parser_id": "general",
     "parser_config": {
-        "chunk_token_num": 256,
+        "GeneralChunker:SixApplesFall": {
+            "chunk_token_size": 256,
+        },
     },
-    "chunk_method": "manual",
+})
+```
+
+Switch the document to a custom pipeline and pin its version:
+
+```python
+doc.update({
+    "parse_type": 2,
+    "pipeline_id": "<YOUR_PIPELINE_ID>",
+    "pipeline_version_id": "<YOUR_PIPELINE_VERSION_ID>",
 })
 ```
 
@@ -620,6 +656,7 @@ The field by which documents should be sorted. Available options:
 
 - `"create_time"` (default)
 - `"update_time"`
+- `"name"`
 
 ##### desc: `bool`
 
@@ -642,7 +679,7 @@ A `Document` object contains the following attributes:
 - `name`: The document name. Defaults to `""`.
 - `thumbnail`: The thumbnail image of the document. Defaults to `None`.
 - `dataset_id`: The dataset ID associated with the document. Defaults to `None`.
-- `chunk_method` The chunking method name. Defaults to `"naive"`.
+- `chunk_method`: The SDK's legacy name for the API's `parser_id` field. Defaults to `"naive"`. `list_documents` populates it from the API response; documents returned by `upload_documents` keep the default because the upload response carries only `parser_id`. `Document.update` does not refresh it because the update response also carries `parser_id` only.
 - `source_type`: The source type of the document. Defaults to `"local"`.
 - `type`: Type or category of the document. Defaults to `""`. Reserved for future use.
 - `created_by`: `string` The creator of the document. Defaults to `""`.
@@ -651,6 +688,7 @@ A `Document` object contains the following attributes:
 - `chunk_count`: `int` The number of chunks in the document. Defaults to `0`.
 - `progress`: `float` The current processing progress as a percentage. Defaults to `0.0`.
 - `progress_msg`: `string` A message indicating the current progress status. Defaults to `""`.
+- `latest_ingestion_event` holds the latest event returned for the current ingestion run. It is `None` when the event is missing or unavailable, including after a successful update that omits the event. When present, read `doc.latest_ingestion_event.message` for progress or failure details. Use `doc.latest_ingestion_event.to_json()` to get all fields, including `error_code` when available.
 - `process_begin_at`: `datetime` The start time of document processing. Defaults to `None`.
 - `process_duration`: `float` Duration of the processing in seconds. Defaults to `0.0`.
 - `run`: `string` The document's processing status:
@@ -660,29 +698,7 @@ A `Document` object contains the following attributes:
   - `"DONE"`
   - `"FAIL"`
 - `status`: `string` Reserved for future use.
-- `parser_config`: `ParserConfig` Configuration object for the parser. Its attributes vary based on the selected `chunk_method`:
-  - `chunk_method`=`"naive"`:
-    `{"chunk_token_num":128,"delimiter":"\n","html4excel":False,"layout_recognize":"DeepDOC","raptor":{"use_raptor":False}}`.
-  - `chunk_method`=`"qa"`:
-    `{"raptor": {"use_raptor": False}}`
-  - `chunk_method`=`"manual"`:
-    `{"raptor": {"use_raptor": False}}`
-  - `chunk_method`=`"table"`:
-    `None`
-  - `chunk_method`=`"paper"`:
-    `{"raptor": {"use_raptor": False}}`
-  - `chunk_method`=`"book"`:
-    `{"raptor": {"use_raptor": False}}`
-  - `chunk_method`=`"laws"`:
-    `{"raptor": {"use_raptor": False}}`
-  - `chunk_method`=`"presentation"`:
-    `{"raptor": {"use_raptor": False}}`
-  - `chunk_method`=`"picture"`:
-    `None`
-  - `chunk_method`=`"one"`:
-    `None`
-  - `chunk_method`=`"email"`:
-    `None`
+- `parser_config`: The parser configuration. When the API returns a configuration dictionary, the SDK stores it as a `Base` object; call `doc.parser_config.to_json()` to get the dictionary, for example before passing it back to `doc.update()`. RAGFlow 1.0 stores parser settings per ingestion-pipeline component. The dictionary uses component-scoped keys (keys containing `:`); legacy flat keys are not used. For example: `{"GeneralChunker:SixApplesFall": {"chunk_token_size": 128}}`.
 
 #### Examples
 
@@ -711,6 +727,19 @@ for doc in dataset.list_documents(
 ):
     print(doc)
 ```
+
+---
+
+### Iterate over documents
+
+`DataSet.iter_documents()` yields `Document` objects in server order. It accepts the same filters, ordering and `page_size` as [`list_documents`](#list-documents), all as keyword arguments. It starts at page 1. Use `list_documents(page=...)` for a single page.
+
+```python
+for doc in dataset.iter_documents(keywords="report", page_size=20, orderby="name", desc=False):
+    print(doc.id, doc.name)
+```
+
+The iterator copies the selected document IDs when you call it and requests pages as needed. The server applies `create_time_from` and `create_time_to` after paging, so a short or empty page can precede a match. The iterator uses the [row count](./http_api_reference.md#list-documents) to decide when to stop. It preserves repeated rows for documents linked to multiple files. As with offset pagination in `list_documents`, ties in the sort field or changes to the dataset between requests can cause rows to repeat or be skipped. A failed request raises an exception during iteration.
 
 ---
 
@@ -970,44 +999,47 @@ chunk = doc.add_chunk(content="description of image", image_base64=img_b64)
 ### List chunks
 
 ```python
-Document.list_chunks(keywords: str = None, page: int = 1, page_size: int = 30, id : str = None) -> list[Chunk]
+Document.list_chunks(page: int = 1, page_size: int = 30, keywords: str = "", id: str = "") -> list[Chunk]
 ```
 
 Lists chunks in the current document.
 
 #### Parameters
 
-##### keywords: `string`
-
-The keywords used to match chunk content. Defaults to `None`
-
 ##### page: `int`
 
-Specifies the page on which the chunks will be displayed. Defaults to `1`.
+The page number, starting at `1`. Defaults to `1`.
 
 ##### page_size: `int`
 
 The maximum number of chunks on each page. Defaults to `30`.
 
+##### keywords: `string`
+
+The keywords used to match chunk content. Defaults to `""`.
+
 ##### id: `string`
 
-The ID of the chunk to retrieve. Default: `None`
+The ID of the chunk to retrieve. Defaults to `""`.
 
 #### Returns
 
 - Success: A list of `Chunk` objects.
 - Failure: `Exception`.
 
+For passages with inline images, `chunk.image_refs` lists the images in document order. Each entry includes an `image_id` and a zero-based `text_offset` measured in Unicode code points. On an image description chunk, `chunk.source_image_id` identifies the image and `chunk.mom_id` identifies the parent passage. These attributes are present only when returned by the server.
+
 #### Examples
+
+Use the IDs of an existing dataset and a parsed document in that dataset.
 
 ```python
 from ragflow_sdk import RAGFlow
 
 rag_object = RAGFlow(api_key="<YOUR_API_KEY>", base_url="http://<YOUR_BASE_URL>:9380")
-dataset = rag_object.list_datasets("123")
-dataset = dataset[0]
-docs = dataset.list_documents(keywords="test", page=1, page_size=12)
-for chunk in docs[0].list_chunks(keywords="rag", page=0, page_size=12):
+dataset = rag_object.list_datasets(id="<YOUR_DATASET_ID>")[0]
+document = dataset.list_documents(id="<YOUR_DOCUMENT_ID>")[0]
+for chunk in document.list_chunks(keywords="rag", page=1, page_size=12):
     print(chunk)
 ```
 
@@ -1123,9 +1155,9 @@ Retrieves chunks from specified datasets.
 
 #### Parameters
 
-##### question: `string`
+##### question: `string`, *Required*
 
-The user query or query keywords. Defaults to `""`. When an empty string is provided, the API returns an empty retrieval result.
+Pass a non-blank query or keywords. The SDK defaults to `""`, so omitting `question` or passing only whitespace causes the API to return `question is required`.
 
 ##### dataset_ids: `list[str]`, *Required*
 
@@ -1177,24 +1209,26 @@ filter condition for `meta_fields`.
 #### Returns
 
 - Success: A list of `Chunk` objects representing the document chunks.
+  For a dataset-level compilation result, `document_id` can be the dataset ID. When present, `chunk.compile_kwd` identifies the compilation type and `chunk.source_doc_ids` lists the contributing documents.
 - Failure: `Exception`
 
+When a retrieved passage has inline images, `chunk.image_refs` keeps them in document order. If an image matched the query, its one-based `match_rank` points to the description at `chunk.matched_image_descriptions[match_rank - 1]`.
+
 #### Examples
+
+Use the IDs of a dataset and a parsed document in that dataset. Choose a question relevant to the document.
 
 ```python
 from ragflow_sdk import RAGFlow
 
 rag_object = RAGFlow(api_key="<YOUR_API_KEY>", base_url="http://<YOUR_BASE_URL>:9380")
-dataset = rag_object.list_datasets(name="ragflow")
-dataset = dataset[0]
-name = 'ragflow_test.txt'
-path = './test_data/ragflow_test.txt'
-documents =[{"display_name":"test_retrieve_chunks.txt","blob":open(path, "rb").read()}]
-docs = dataset.upload_documents(documents)
-doc = docs[0]
-doc.add_chunk(content="This is a chunk addition test")
-for c in rag_object.retrieve(dataset_ids=[dataset.id],document_ids=[doc.id]):
-  print(c)
+chunks = rag_object.retrieve(
+    dataset_ids=["<DATASET_ID>"],
+    document_ids=["<DOCUMENT_ID>"],
+    question="How does RAGFlow split documents into chunks?",
+)
+for chunk in chunks:
+    print(chunk.content)
 ```
 
 ---
@@ -1528,7 +1562,9 @@ Chat.list_sessions(
     desc: bool = True,
     id: str = None,
     name: str = None,
-    user_id: str = None
+    user_id: str = None,
+    *,
+    include_history: bool = True
 ) -> list[Session]
 ```
 
@@ -1566,6 +1602,10 @@ The name of the chat session to retrieve. Defaults to `None`.
 ##### user_id: `str`
 
 The optional user-defined ID to filter sessions by. Defaults to `None`.
+
+##### include_history: `bool`
+
+Set `include_history=False` to list session metadata without loading the conversation history. Each returned session has an empty `messages` list. Defaults to `True`.
 
 #### Returns
 
@@ -1670,7 +1710,7 @@ session = agent.create_session()
 ### Converse with agent
 
 ```python
-Session.ask(question: str = "", stream: bool = False, **kwargs) -> Optional[Message | iter[Message]]
+Session.ask(question: str = "", stream: bool = False, **kwargs) -> Iterator[Message]
 ```
 
 Asks a specified agent through the unified completion endpoint.
@@ -1704,8 +1744,12 @@ Additional request parameters forwarded to the completion API. Common options:
 
 #### Returns
 
-- A `Message` object containing the response to the question if `stream` is set to `False`
-- An iterator containing multiple `message` objects (`iter[Message]`) if `stream` is set to `True`
+Returns an iterator of `Message` objects. The request starts when you consume the iterator.
+
+- With `stream=False`, use `next()` to read the single response.
+- With `stream=True`, iterate over the responses as they arrive.
+
+When an agent pauses for input, the stream yields a `Message` whose `waiting_for_user` attribute is a dictionary containing the server-provided `cpn_id` and, when provided, `tips` and `inputs`. Normally `cpn_id` identifies the component that requested input. For a raw interrupt, it can contain error text instead, so do not assume it is a valid component ID. The message content is the prompt text or an empty string. Check `message.waiting_for_user is not None` before skipping empty messages. Other messages have `waiting_for_user=None`.
 
 The following shows the attributes of a `Message` object:
 
@@ -1763,6 +1807,14 @@ while True:
 
     cont = ""
     for ans in session.ask(question, stream=True):
+        if ans.waiting_for_user is not None:
+            # A pause prompt is independent of the cumulative answer.
+            print()
+            if ans.content:
+                print(ans.content)
+            if ans.waiting_for_user.get("inputs"):
+                print("Requested inputs:", ans.waiting_for_user["inputs"])
+            continue
         print(ans.content[len(cont):], end='', flush=True)
         cont = ans.content
 ```
@@ -1776,7 +1828,7 @@ rag_object = RAGFlow(api_key="<YOUR_API_KEY>", base_url="http://<YOUR_BASE_URL>:
 agent = rag_object.get_agent("AGENT_ID")
 session = agent.create_session()
 
-message = session.ask(
+responses = session.ask(
     "",
     stream=False,
     inputs={
@@ -1788,6 +1840,7 @@ message = session.ask(
     return_trace=True,
 )
 
+message = next(responses)
 print(message.content)
 print(message.reference)
 ```
@@ -2147,10 +2200,8 @@ The unique name of the memory to create. It must adhere to the following require
 
 Specifies the types of memory to extract. Available options:
 
-- `raw`: The raw dialogue content between the user and the agent . *Required by default*.
-- `semantic`: General knowledge and facts about the user and world.
-- `episodic`: Time-stamped records of specific events and experiences.
-- `procedural`: Learned skills, habits, and automated procedures.
+- `raw`: The raw dialogue content between the user and the agent. *Required by default*.
+- `memory_facts`: The extraction pipeline — one durable statement per row with its fact type, kind, occurrence window and entities.
 
 ##### embd_id: `string`, *Required*
 
@@ -2311,9 +2362,7 @@ The owner's ID, supports search multiple IDs.
 The type of memory (as set during creation). A memory matches if its type is **included in** the provided value(s). Available options:
 
 - `raw`
-- `semantic`
-- `episodic`
-- `procedural`
+- `memory_facts`
 
 ##### storage_type: `string`, *Optional*
 

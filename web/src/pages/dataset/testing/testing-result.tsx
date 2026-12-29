@@ -1,14 +1,32 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { EmptyType } from '@/components/empty/constant';
 import Empty from '@/components/empty/empty';
 import { FilterButton } from '@/components/list-filter-bar';
 import { FilterPopover } from '@/components/list-filter-bar/filter-popover';
 import { FilterCollection } from '@/components/list-filter-bar/interface';
 import { Card } from '@/components/ui/card';
+import { ChunkImages } from '@/components/chunk-images';
 import { useTranslate } from '@/hooks/common-hooks';
 import { useTestRetrieval } from '@/hooks/use-knowledge-request';
 import { ITestingChunk } from '@/interfaces/database/dataset';
-import { sanitizeHtmlWithImagesAsText } from '@/utils/dom-util';
+import { sanitizeChunkText } from '@/utils/dom-util';
 import { t } from 'i18next';
+import classNames from 'classnames';
 import camelCase from 'lodash/camelCase';
 import { useMemo } from 'react';
 
@@ -21,7 +39,7 @@ const similarityList: Array<{ field: keyof ITestingChunk; label: string }> = [
 const ChunkTitle = ({ item }: { item: ITestingChunk }) => {
   const { t } = useTranslate('knowledgeDetails');
   return (
-    <div className="text-xs text-text-sub-title-invert italic space-x-4 rtl:space-x-reverse">
+    <div className="text-xs text-text-secondary italic space-x-4 rtl:space-x-reverse">
       {similarityList.map((x) => (
         <p key={x.field} className="inline">
           {((item[x.field] as number) * 100).toFixed(2)}{' '}
@@ -59,8 +77,8 @@ export function TestingResult({
   }, [data.doc_aggs]);
 
   return (
-    <article className="size-full flex flex-col">
-      <header className="flex-0 px-5 py-3 flex justify-between items-center">
+    <article className="size-full min-h-0 flex flex-col">
+      <header className="shrink-0 px-5 py-3 flex justify-between items-center">
         <h2 className="font-semibold text-base leading-8">
           {t('knowledgeDetails.testResults')}
         </h2>
@@ -80,20 +98,32 @@ export function TestingResult({
       <>
         {data.chunks?.length > 0 && !loading && (
           <>
-            <section className="px-5 pb-5 flex flex-col gap-5 overflow-auto scrollbar-thin min-h-0">
+            <section className="px-5 pb-5 flex-1 min-h-0 flex flex-col gap-5 overflow-auto scrollbar-thin">
               {data.chunks?.map((x) => (
                 <article key={x.id}>
                   <Card className="px-5 py-2.5 bg-transparent shadow-none">
                     <ChunkTitle item={x}></ChunkTitle>
-                    <div
-                      className="!mt-2.5 whitespace-pre-wrap [&_em]:text-accent-primary [&_em]:not-italic"
-                      dangerouslySetInnerHTML={{
-                        __html: sanitizeHtmlWithImagesAsText(
-                          x.highlight || x.content,
-                        ),
-                      }}
-                    />
-                    <div className="mt-2.5 text-right text-xs text-text-sub-title-invert">
+                    <ChunkImages
+                      content={x.content}
+                      refs={x.image_refs}
+                      documentId={x.document_id}
+                      chunkId={x.id}
+                      showExcerpt
+                    >
+                      <div
+                        className={classNames(
+                          '!mt-2.5 overflow-x-auto scrollbar-thin whitespace-pre-wrap text-base',
+                          '[&_em]:text-accent-primary [&_em]:not-italic',
+                          '[&_table]:w-full [&_table]:min-w-max [&_table]:border-collapse [&_table]:text-sm',
+                          '[&_th]:border [&_th]:border-border-button [&_th]:bg-bg-card [&_th]:px-2 [&_th]:py-1 [&_th]:text-left',
+                          '[&_td]:border [&_td]:border-border-button [&_td]:px-2 [&_td]:py-1 [&_td]:whitespace-nowrap',
+                        )}
+                        dangerouslySetInnerHTML={{
+                          __html: sanitizeChunkText(x.highlight || x.content),
+                        }}
+                      />
+                    </ChunkImages>
+                    <div className="mt-2.5 text-right text-xs text-text-secondary">
                       {x.document_keyword}
                     </div>
                   </Card>
@@ -103,7 +133,7 @@ export function TestingResult({
           </>
         )}
         {!data.chunks?.length && !loading && (
-          <div className="size-full p-5 flex justify-center items-center">
+          <div className="flex-1 min-h-0 p-5 flex justify-center items-center">
             <div>
               <Empty type={EmptyType.SearchData} iconWidth={80}>
                 <div className="text-text-secondary text-sm">
@@ -121,3 +151,9 @@ export function TestingResult({
     </article>
   );
 }
+
+/*
+ * Enterprise modifications - keep on sync from open-source ragflow.
+ * - Style retrieval result tables and make wide tables horizontally scrollable;
+ *   this page-specific markup cannot be replaced by an overlay.
+ */

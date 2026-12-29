@@ -1,5 +1,3 @@
-//go:build integration
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -16,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build integration
+
 // This end-to-end test drives the engine against a real SereneDB. It is
 // skipped unless SERENEDB_TEST_DSN points at a live instance (>= 26.07.4), so
 // the default test run stays pure and CI-safe. To run it:
@@ -29,6 +29,7 @@ package serenedb
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -49,7 +50,7 @@ func liveEngine(t *testing.T) *serenedbEngine {
 		t.Skip("SERENEDB_TEST_DSN not set; skipping live SereneDB integration test")
 	}
 	logOnce.Do(func() {
-		_ = common.InitLogger("info", common.FileOutput{Path: filepath.Join(t.TempDir(), "serenedb-it.log")}, "serenedb-it")
+		common.InitLogger("info", common.FileOutput{Path: filepath.Join(t.TempDir(), "serenedb-it.log")}, "serenedb-it")
 	})
 	t.Setenv("SERENEDB_DSN", dsn)
 	e, err := NewEngine(config.SereneDBConfig{})
@@ -285,7 +286,7 @@ func TestIntegrationMetadata(t *testing.T) {
 		t.Fatalf("InsertMetadata: %v", err)
 	}
 
-	// Merge update preserves untouched keys.
+	// Update replaces the whole map: omitted keys must not survive.
 	if err := e.UpdateMetadata(ctx, "doc1", "kb1", map[string]interface{}{"author": "bob"}, tenant); err != nil {
 		t.Fatalf("UpdateMetadata: %v", err)
 	}
@@ -301,17 +302,47 @@ func TestIntegrationMetadata(t *testing.T) {
 		t.Fatalf("meta_fields not decoded to map: %v", res.MetadataRecords[0]["meta_fields"])
 	}
 	if mf["author"] != "bob" {
-		t.Errorf("merge should set author=bob, got %v", mf["author"])
+		t.Errorf("update should set author=bob, got %v", mf["author"])
 	}
-	if _, ok := mf["year"]; !ok {
-		t.Errorf("merge should preserve year, got %v", mf)
+	if _, ok := mf["year"]; ok {
+		t.Errorf("update must drop omitted key year, got %v", mf)
 	}
 
+	// DeleteMetadataKeys removes the explicitly targeted keys and leaves the
+	// rest of the stored map alone.
+	if err := e.UpdateMetadata(ctx, "doc1", "kb1", map[string]interface{}{"author": "bob", "year": float64(2026)}, tenant); err != nil {
+		t.Fatalf("UpdateMetadata (re-add year): %v", err)
+	}
 	if err := e.DeleteMetadataKeys(ctx, "doc1", "kb1", []string{"year"}, tenant); err != nil {
 		t.Fatalf("DeleteMetadataKeys: %v", err)
 	}
-	after, _ := e.loadMetaFields(ctx, buildMetadataTableName(tenant), "doc1", "kb1")
+	after, err := e.loadMetaFields(ctx, buildMetadataTableName(tenant), "doc1", "kb1")
+	if err != nil {
+		t.Fatalf("loadMetaFields: %v", err)
+	}
 	if _, ok := after["year"]; ok {
-		t.Errorf("year should be removed, got %v", after)
+		t.Errorf("DeleteMetadataKeys must remove year, got %v", after)
+	}
+	if after["author"] != "bob" {
+		t.Errorf("DeleteMetadataKeys must keep author, got %v", after)
+	}
+}
+
+func TestIntegrationRunSQLBoundsUnboundedQueries(t *testing.T) {
+	e := liveEngine(t)
+	defer e.Close()
+	ctx := t.Context()
+
+	var query strings.Builder
+	query.WriteString("SELECT 1 AS value")
+	for range runSQLDefaultLimit + 5 {
+		query.WriteString(" UNION ALL SELECT 1 AS value")
+	}
+	rows, err := e.RunSQL(ctx, query.String()+" LIMIT ALL", "json")
+	if err != nil {
+		t.Fatalf("RunSQL LIMIT ALL: %v", err)
+	}
+	if len(rows) != runSQLDefaultLimit {
+		t.Fatalf("RunSQL LIMIT ALL returned %d rows, want %d", len(rows), runSQLDefaultLimit)
 	}
 }

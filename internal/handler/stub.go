@@ -19,14 +19,29 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"ragflow/internal/license"
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	pipelinepkg "ragflow/internal/ingestion/pipeline"
 
 	"github.com/gin-gonic/gin"
 )
+
+func filterSearchResponse(*gin.Context, *[]map[string]interface{}, *[]map[string]interface{}) bool {
+	return true
+}
+
+func (*ProviderHandler) requireModelProviderFeature(*gin.Context) bool { return true }
+
+func filterDifyRecords(context.Context, []difyRecord) error { return nil }
+
+func filterChunkResponse(_ context.Context, data any) (any, error) { return data, nil }
+
+func allowAPIKeyCreation(_ *gin.Context) bool { return true }
 
 // billingQuotaUser resolves the caller that the plan quota applies to.
 func billingQuotaUser(c *gin.Context) (*entity.User, common.ErrorCode, error) {
@@ -54,7 +69,7 @@ func isOAuthLoginNoRoute(c *gin.Context) bool {
 
 // issueUserAccessToken mints the access token returned after a successful
 // login.
-func issueUserAccessToken(user *entity.User, secretKey string) (string, error) {
+func issueUserAccessToken(_ context.Context, user *entity.User, secretKey string) (string, error) {
 	if user == nil || user.AccessToken == nil {
 		return "", errors.New("user access token is missing")
 	}
@@ -80,23 +95,8 @@ func (h *SystemHandler) GetQuota(c *gin.Context)       { eeNotImplemented(c, "Ge
 func (h *UserHandler) IsAdmin(c *gin.Context) { eeNotImplemented(c, "IsAdmin") }
 func (h *UserHandler) GetMeta(c *gin.Context) { eeNotImplemented(c, "GetMeta") }
 
-// GetLoginChannelsDeprecated lists the OAuth authentication channels. The
-// community edition offers password login only, so the list is empty.
-// @Summary Get Login Channels
-// @Description Get all supported OAuth authentication channels
-// @Tags users
-// @Success 200 {object} map[string]interface{}
-// @Router /v1/user/login/channels [get]
-func (h *UserHandler) GetLoginChannelsDeprecated(c *gin.Context) {
-	channels, code, err := h.userService.GetLoginChannels()
-	if err != nil {
-		common.RespondError(c, code, "Load channels failure, error: "+err.Error())
-		return
-	}
-
-	common.RespondSuccessList(c, channels, "success")
-}
 func (h *ProviderHandler) CreateModelGroup(c *gin.Context) { eeNotImplemented(c, "CreateModelGroup") }
+func (h *ProviderHandler) ListModelGroups(c *gin.Context)  { eeNotImplemented(c, "ListModelGroups") }
 func (h *ProviderHandler) DeleteModelGroup(c *gin.Context) { eeNotImplemented(c, "DeleteModelGroup") }
 func (h *ProviderHandler) ShowModelGroup(c *gin.Context)   { eeNotImplemented(c, "ShowModelGroup") }
 func (h *ProviderHandler) AddModelToGroup(c *gin.Context)  { eeNotImplemented(c, "AddModelToGroup") }
@@ -106,3 +106,39 @@ func (h *ProviderHandler) RemoveModelFromGroup(c *gin.Context) {
 
 func (h *StatsHandler) GetModelStats(c *gin.Context) { eeNotImplemented(c, "GetModelStats") }
 func (h *StatsHandler) GetGroupStats(c *gin.Context) { eeNotImplemented(c, "GetGroupStats") }
+
+func documentOperatorPermissions(context.Context, []*entity.DocumentListItem) (map[string]int32, error) {
+	return nil, nil
+}
+
+func documentOperatorPermission(context.Context, string) (int32, error) {
+	return 0, nil
+}
+
+type pipelinePreviewHandler struct{}
+
+func (h *AgentHandler) initPipelinePreview() {}
+
+func (h *AgentHandler) runPipelinePreview(c *gin.Context, _ *entity.User, _ *agentChatCompletionsRequest) {
+	respondFeatureDisabled(c, license.ErrFeatureDisabled)
+}
+
+func (h *AgentHandler) mergePipelinePreviewResult(context.Context, string, string, any) {}
+
+func filterLicensedPipelines(catalog *pipelinepkg.BuiltinPipelineListResponse) *pipelinepkg.BuiltinPipelineListResponse {
+	return catalog
+}
+
+// parserConfigDefaultsFromRequest returns none: the community edition keeps no
+// version history, so there is nothing to compare the saved settings against
+// and the request body is not read at all.
+func parserConfigDefaultsFromRequest(_ *gin.Context) (entity.JSONMap, error) {
+	return nil, nil
+}
+
+// recordWikiPageEditVersionEE does nothing in the community edition: wiki page
+// history is an enterprise feature, and the page body itself was already saved
+// by the caller.
+func recordWikiPageEditVersionEE(_ context.Context, _ wikiPageEditVersionInput) error {
+	return nil
+}

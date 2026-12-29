@@ -33,12 +33,12 @@ func TestListChunksTwoPhase_IndexLightweightFullFetch(t *testing.T) {
 			{"id": "c1", "content_with_weight": "prose one", "doc_id": "d1", "docnm_kwd": "doc1", "kb_id": "kb1", "chunk_order_int": float64(1)},
 			{"id": "c0", "content_with_weight": `{"head":"A","tail":"B","type":"relation"}`, "doc_id": "d1", "docnm_kwd": "doc1", "kb_id": "kb1", "chunk_order_int": float64(0)},
 			{"id": "c2", "content_with_weight": "prose two", "doc_id": "d1", "docnm_kwd": "doc1", "kb_id": "kb1", "chunk_order_int": float64(2)},
+			{"id": "toc", "content_with_weight": "retired page index", "doc_id": "d1", "docnm_kwd": "doc1", "kb_id": "kb1", "chunk_order_int": float64(3), "toc_kwd": "toc"},
 		},
 	}
 	ad := NewGrepAdapter(fe)
 	ctx := context.Background()
 	scope := runtime.GrepRequest{
-		TenantID:   "t",
 		DatasetIDs: []string{"kb1"},
 		DocScope:   []string{"d1"},
 	}
@@ -62,10 +62,9 @@ func TestListChunksTwoPhase_IndexLightweightFullFetch(t *testing.T) {
 
 	// Pass 2: fetch two selected ids; the graph chunk's payload is skipped.
 	fetched, err := ad.FetchChunksByID(ctx, runtime.GrepRequest{
-		TenantID:   scope.TenantID,
 		DatasetIDs: scope.DatasetIDs,
 		DocScope:   scope.DocScope,
-		ChunkScope: []string{"c0", "c2"},
+		ChunkScope: []string{"c0", "c2", "toc"},
 	})
 	if err != nil {
 		t.Fatalf("FetchChunksByID: %v", err)

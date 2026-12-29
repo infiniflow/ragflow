@@ -44,8 +44,6 @@ const apiEndpoints = {
   listAllAddedModels: `${restAPIv1}/models`,
   defaultModel: `${restAPIv1}/models/default`,
   // AIMLAPI agent-authorization (OAuth device grant) — obtain a key from the provider dialog
-  aimlapiAuthorizeStart: `${restAPIv1}/llm/aimlapi/authorize/start`,
-  aimlapiAuthorizePoll: `${restAPIv1}/llm/aimlapi/authorize/poll`,
   listProviders: `${restAPIv1}/providers`,
   addProvider: `${restAPIv1}/providers`,
   addProviderInstance: ({ llm_factory }: { llm_factory: string }) =>
@@ -59,71 +57,106 @@ const apiEndpoints = {
   listInstanceModels: ({
     provider_name,
     instance_name,
+    provider_id,
+    instance_id,
   }: {
     provider_name: string;
     instance_name: string;
+    provider_id?: string;
+    instance_id?: string;
   }) =>
-    `${restAPIv1}/providers/${provider_name}/instances/${instance_name}/models`,
+    `${restAPIv1}/providers/${provider_id || provider_name}/instances/${instance_id || instance_name}/models`,
   showProviderInstance: ({
     provider_name,
     id,
+    provider_id,
   }: {
     provider_name: string;
     id: string;
-  }) => `${restAPIv1}/providers/${provider_name}/instances/${id}`,
+    provider_id?: string;
+  }) =>
+    `${restAPIv1}/providers/${provider_id || provider_name}/instances/${id}`,
   addInstanceModel: ({
     provider_name,
     instance_name,
+    provider_id,
+    instance_id,
   }: {
     provider_name: string;
     instance_name: string;
+    provider_id?: string;
+    instance_id?: string;
   }) =>
-    `${restAPIv1}/providers/${provider_name}/instances/${instance_name}/models`,
+    `${restAPIv1}/providers/${provider_id || provider_name}/instances/${instance_id || instance_name}/models`,
   editInstanceModel: ({
     provider_name,
     instance_name,
+    provider_id,
+    instance_id,
   }: {
     provider_name: string;
     instance_name: string;
+    provider_id?: string;
+    instance_id?: string;
   }) =>
-    `${restAPIv1}/providers/${provider_name}/instances/${instance_name}/models`,
-  deleteProviderInstance: ({ provider_name }: { provider_name: string }) =>
-    `${restAPIv1}/providers/${provider_name}/instances`,
+    `${restAPIv1}/providers/${provider_id || provider_name}/instances/${instance_id || instance_name}/models`,
+  deleteProviderInstance: ({
+    provider_name,
+    provider_id,
+  }: {
+    provider_name: string;
+    provider_id?: string;
+  }) => `${restAPIv1}/providers/${provider_id || provider_name}/instances`,
   updateProviderInstance: ({
     provider_name,
     id,
+    provider_id,
   }: {
     provider_name: string;
     id: string;
-  }) => `${restAPIv1}/providers/${provider_name}/instances/${id}`,
+    provider_id?: string;
+  }) =>
+    `${restAPIv1}/providers/${provider_id || provider_name}/instances/${id}`,
   updateModelStatus: ({
     provider_name,
     instance_name,
     model_name,
+    provider_id,
+    instance_id,
   }: {
     provider_name: string;
     instance_name: string;
     model_name: string;
+    provider_id?: string;
+    instance_id?: string;
   }) =>
-    `${restAPIv1}/providers/${provider_name}/instances/${instance_name}/models/${model_name}`,
+    `${restAPIv1}/providers/${provider_id || provider_name}/instances/${instance_id || instance_name}/models/${model_name}`,
   patchInstanceModel: ({
     provider_name,
     instance_name,
     model_name,
+    provider_id,
+    instance_id,
   }: {
     provider_name: string;
     instance_name: string;
     model_name: string;
+    provider_id?: string;
+    instance_id?: string;
   }) =>
-    `${restAPIv1}/providers/${provider_name}/instances/${instance_name}/models/${model_name}`,
+    `${restAPIv1}/providers/${provider_id || provider_name}/instances/${instance_id || instance_name}/models/${model_name}`,
   deleteInstanceModels: ({
     provider_name,
     instance_name,
+    provider_id,
+    instance_id,
   }: {
     provider_name: string;
     instance_name: string;
+    provider_id?: string;
+    instance_id?: string;
   }) =>
-    `${restAPIv1}/providers/${provider_name}/instances/${instance_name}/models`,
+    `${restAPIv1}/providers/${provider_id || provider_name}/instances/${instance_id || instance_name}/models`,
 
   // data source
   dataSourceUpdate: (id: string) => `${restAPIv1}/connectors/${id}`,
@@ -155,6 +188,8 @@ const apiEndpoints = {
 
   chatsTranscriptions: `${restAPIv1}/chat/audio/transcription`,
 
+  recentApps: `${restAPIv1}/recent-apps`,
+
   // knowledge base
 
   checkEmbedding: (datasetId: string) =>
@@ -172,6 +207,7 @@ const apiEndpoints = {
   deleteKnowledgeGraph: (knowledgeId: string) =>
     `${restAPIv1}/datasets/${knowledgeId}/graph`,
   getMeta: `${restAPIv1}/datasets/metadata/flattened`,
+  getMetaFieldTypes: `${restAPIv1}/datasets/metadata/field-types`,
   getKnowledgeBasicInfo: (datasetId: string) =>
     `${restAPIv1}/datasets/${datasetId}/ingestions/summary`,
   artifactsList: (datasetId: string) =>
@@ -182,10 +218,6 @@ const apiEndpoints = {
     `${restAPIv1}/datasets/${datasetId}/artifacts/topics`,
   getArtifactPage: (datasetId: string, pageType: string, slug: string) =>
     `${restAPIv1}/datasets/${datasetId}/artifacts/${pageType}/${slug}`,
-  listWikiCommits: (datasetId: string) =>
-    `${restAPIv1}/datasets/${datasetId}/commits`,
-  getWikiCommit: (datasetId: string, commitId: string) =>
-    `${restAPIv1}/datasets/${datasetId}/commits/${commitId}`,
   getArtifactGraph: (datasetId: string) =>
     `${restAPIv1}/datasets/${datasetId}/artifacts/graph`,
   artifactsStructure: (datasetId: string) =>
@@ -225,6 +257,8 @@ const apiEndpoints = {
     `${restAPIv1}/datasets/${datasetId}/ingestions`,
   getPipelineDetail: (datasetId: string, logId: string) =>
     `${restAPIv1}/datasets/${datasetId}/ingestions/${logId}`,
+  getIngestionProgress: (datasetId: string, logId: string) =>
+    `${restAPIv1}/datasets/${datasetId}/ingestions/${logId}/progress`,
   listIngestionMessages: (datasetId: string, logId: string) =>
     `${restAPIv1}/datasets/${datasetId}/ingestions/${logId}/messages`,
   fetchPipelineDatasetLogs: (datasetId: string) =>
@@ -237,6 +271,8 @@ const apiEndpoints = {
   // Go scheduler compile-status contract.
   compilationStatus: (datasetId: string) =>
     `${restAPIv1}/datasets/${datasetId}/compilation/status`,
+  compilationPresence: (datasetId: string) =>
+    `${restAPIv1}/datasets/${datasetId}/compilation/presence`,
   unbindPipelineTask: (datasetId: string, indexType: string, wipe?: boolean) =>
     `${restAPIv1}/datasets/${datasetId}/${indexType.toLowerCase()}${wipe === false ? '?wipe=false' : ''}`,
   getMetaData: (datasetId: string) =>
@@ -265,6 +301,16 @@ const apiEndpoints = {
     `${restAPIv1}/datasets/${datasetId}/documents/${documentId}/structure/graph`,
   documentStructureClaims: (datasetId: string, documentId: string) =>
     `${restAPIv1}/datasets/${datasetId}/documents/${documentId}/structure/claims`,
+  // Ontology ABox browser: one page of the rows a compile produced in a scope.
+  // `kind` / `class` / `property` travel as query parameters so "everything" is
+  // the absent key rather than an empty path segment.
+  ontologyArtifacts: (datasetId: string) =>
+    `${restAPIv1}/datasets/${datasetId}/ontology/artifacts`,
+  // The ABox canvas. A separate endpoint from the artifacts page because the
+  // cost model differs: here the budget (`limit` / `hop`) is the parameter and
+  // the response reports what it left out.
+  ontologyGraph: (datasetId: string) =>
+    `${restAPIv1}/datasets/${datasetId}/ontology/graph`,
   retrievalTest: `${restAPIv1}/datasets/search`,
 
   // document
@@ -317,6 +363,8 @@ const apiEndpoints = {
   thumbup: (chatId: string, sessionId: string, msgId: string) =>
     `${restAPIv1}/chats/${chatId}/sessions/${sessionId}/messages/${msgId}/feedback`,
   completionUrl: `${restAPIv1}/chat/completions`,
+  chatTurns: (chatId: string, sessionId: string) =>
+    `${restAPIv1}/chats/${chatId}/sessions/${sessionId}/turns`,
   chatsTts: `${restAPIv1}/chat/audio/speech`,
   searchCompletion: (searchId: string) =>
     `${restAPIv1}/searches/${searchId}/completions`,
@@ -324,7 +372,18 @@ const apiEndpoints = {
   chatsRelatedQuestions: `${restAPIv1}/chat/recommendation`,
 
   // next chat
+  chatbotPrediction: (chatId: string, sessionId: string, turnId: string) =>
+    `${restAPIv1}/chatbots/${encodeURIComponent(chatId)}/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/prediction`,
   fetchExternalChatInfo: (id: string) => `${restAPIv1}/chatbots/${id}/info`,
+
+  // local folder source (desktop build only; the route is absent elsewhere)
+  localFolderSource: (datasetId: string) =>
+    `${restAPIv1}/datasets/${datasetId}/local-source`,
+  scanLocalFolderSource: (datasetId: string) =>
+    `${restAPIv1}/datasets/${datasetId}/local-source/scan`,
+  rebuildLocalFolderSource: (datasetId: string) =>
+    `${restAPIv1}/datasets/${datasetId}/local-source/rebuild`,
+  previewLocalFolderSource: `${restAPIv1}/system/local-source/preview`,
 
   // file manager
   listFile: `${restAPIv1}/files`,
@@ -338,6 +397,14 @@ const apiEndpoints = {
 
   // system
   getSystemVersion: `${restAPIv1}/system/version`,
+  getCapabilities: `${restAPIv1}/capabilities`,
+  listDocumentDirectories: (datasetId: string) =>
+    `${restAPIv1}/datasets/${datasetId}/documents/directories`,
+  pickFolder: `${restAPIv1}/system/pick-folder`,
+  // Desktop build only: the working directory the next start uses.
+  getDesktopSettings: `${restAPIv1}/system/desktop-settings`,
+  updateDesktopSettings: `${restAPIv1}/system/desktop-settings`,
+  browseFolders: `${restAPIv1}/system/browse-folders`,
   getSystemTokenList: `${restAPIv1}/system/keys`,
   createSystemToken: `${restAPIv1}/system/keys`,
   removeSystemToken: `${restAPIv1}/system/keys`,
@@ -347,6 +414,7 @@ const apiEndpoints = {
   // flow
   listAgentTemplate: `${restAPIv1}/agents/templates`,
   listAgents: `${restAPIv1}/agents`,
+  listAgentVersions: `${restAPIv1}/agents/versions`,
   listAgentTags: `${restAPIv1}/agents/tags`,
   updateAgentTags: (agentId: string) => `${restAPIv1}/agents/${agentId}/tags`,
   createAgent: `${restAPIv1}/agents`,
@@ -387,7 +455,6 @@ const apiEndpoints = {
   fetchExternalAgentInputs: (canvasId: string) =>
     `${restAPIv1}/agentbots/${canvasId}/inputs`,
   prompt: `${restAPIv1}/agents/prompts`,
-  cancelDataflow: (id: string) => `${restAPIv1}/tasks/${id}/cancel`,
   getAttachmentFileDownload: (docId: string) =>
     `${restAPIv1}/agents/attachments/${docId}/download`,
   getAttachmentFilePreview: ({
@@ -426,6 +493,86 @@ const apiEndpoints = {
   compilationTemplateGroup: (id: string) =>
     `${restAPIv1}/compilation-template-groups/${id}`,
   wikiPresets: `${restAPIv1}/compilation-templates/wiki-presets`,
+  // The model lifecycle: which version of a template is in force, and who
+  // moved it there. Separate from the template palette above because a save
+  // stops affecting the corpus the moment a model has been published.
+  ontologyModels: `${restAPIv1}/ontology-models`,
+  ontologyModelCheck: (id: string) =>
+    `${restAPIv1}/ontology-models/${id}/check`,
+  ontologyModelReview: (id: string) =>
+    `${restAPIv1}/ontology-models/${id}/review`,
+  ontologyModelPublish: (id: string) =>
+    `${restAPIv1}/ontology-models/${id}/publish`,
+  ontologyModelReject: (id: string) =>
+    `${restAPIv1}/ontology-models/${id}/reject`,
+  ontologyModelRetire: (id: string) =>
+    `${restAPIv1}/ontology-models/${id}/retire`,
+  ontologyModelVersions: (id: string) =>
+    `${restAPIv1}/ontology-models/${id}/versions`,
+  ontologyModelVersionDiff: (id: string) =>
+    `${restAPIv1}/ontology-models/${id}/versions/diff`,
+  // The draft against the published version, readable without reviewer rights —
+  // the drift panel asks it while deciding what to declare.
+  ontologyModelChanges: (id: string) =>
+    `${restAPIv1}/ontology-models/${id}/changes`,
+  // Findings the operator set aside, scoped to one model × dataset: the next
+  // compile must not bring them back, and another corpus must not inherit them.
+  ontologyDriftDismissals: (id: string, datasetId: string) =>
+    `${restAPIv1}/ontology-models/${id}/datasets/${datasetId}/dismissals`,
+  ontologyDriftDismissal: (id: string, datasetId: string, className: string) =>
+    `${restAPIv1}/ontology-models/${id}/datasets/${datasetId}/dismissals/${encodeURIComponent(
+      className,
+    )}`,
+  ontologyModelDatasets: (id: string) =>
+    `${restAPIv1}/ontology-models/${id}/datasets`,
+  // The measured half of a model: what the corpus produced against the
+  // declaration, stored when a compile finishes. The read never scans, so a
+  // workspace tab costs one row lookup; the POST is the explicit refresh.
+  ontologyModelInsight: (id: string) =>
+    `${restAPIv1}/ontology-models/${id}/insight`,
+  // The read-only product of one version: prose, YAML and JSON schema from the
+  // same snapshot.
+  ontologyModelContract: (id: string) =>
+    `${restAPIv1}/ontology-models/${id}/contract`,
+  // The rows themselves, streamed as JSON Lines. Separate from the ABox page
+  // read because an export has no page window.
+  ontologyInstancesExport: (datasetId: string) =>
+    `${restAPIv1}/datasets/${datasetId}/ontology/instances.jsonl`,
+  // The assertion queue and the verdicts on it share a path: a review is a
+  // write to the rows the read just listed, not a separate resource.
+  assertionReview: (id: string) =>
+    `${restAPIv1}/ontology-models/${id}/assertions/review`,
+  // Actions: the compiled actions of a model, their tool bindings, and the
+  // audit of every attempt. The contract edit is a PATCH on one action row
+  // because it changes that row and nothing else.
+  ontologyModelActions: (id: string) =>
+    `${restAPIv1}/ontology-models/${id}/actions`,
+  ontologyModelAction: (id: string, actionId: string) =>
+    `${restAPIv1}/ontology-models/${id}/actions/${actionId}`,
+  ontologyModelActionExecute: (id: string, actionName: string) =>
+    `${restAPIv1}/ontology-models/${id}/actions/${actionName}/execute`,
+  ontologyModelMCPEndpoint: (id: string) =>
+    `${restAPIv1}/ontology-models/${id}/mcp-endpoint`,
+  ontologyModelMCPEndpointTools: (id: string) =>
+    `${restAPIv1}/ontology-models/${id}/mcp-endpoint/tools`,
+  ontologyModelActionBindings: (id: string) =>
+    `${restAPIv1}/ontology-models/${id}/action-bindings`,
+  ontologyModelActionBinding: (id: string, actionName: string) =>
+    `${restAPIv1}/ontology-models/${id}/action-bindings/${actionName}`,
+  ontologyModelActionBackfill: (id: string) =>
+    `${restAPIv1}/ontology-models/${id}/actions/backfill`,
+  ontologyModelActionExecutions: (id: string) =>
+    `${restAPIv1}/ontology-models/${id}/action-executions`,
+  // The contract's own history: the action row keeps only its newest signature,
+  // so "who widened the authorization, and from what" lives here.
+  ontologyModelActionContractEdits: (id: string, actionName: string) =>
+    `${restAPIv1}/ontology-models/${id}/actions/${actionName}/contract-edits`,
+  // One confirmed edit from the compile-quality ledger (ontology.md §2.7).
+  compilationTemplateOntologyFix: (id: string) =>
+    `${restAPIv1}/compilation-templates/${id}/ontology-fix`,
+  // The knowledge layer read on its own: the compiled assertions that fit a
+  // declared structure, which is what the agent loop's prefetch calls too.
+  ontologyRetrieval: `${restAPIv1}/retrieval/ontology`,
 
   // mcp server
   listMcpServer: `${restAPIv1}/mcp/servers`,
@@ -460,6 +607,12 @@ const apiEndpoints = {
   deleteMemory: (id: string) => `${restAPIv1}/memories/${id}`,
   getMemoryDetail: (id: string) => `${restAPIv1}/memories/${id}`,
   updateMemorySetting: (id: string) => `${restAPIv1}/memories/${id}`,
+  getMemoryConsolidation: (id: string) =>
+    `${restAPIv1}/memories/${id}/consolidation`,
+  triggerMemoryConsolidation: (data: { memory_id: string }) =>
+    `${restAPIv1}/memories/${data.memory_id}/consolidate`,
+  resetMemoryConsolidation: (data: { memory_id: string }) =>
+    `${restAPIv1}/memories/${data.memory_id}/consolidation/reset`,
   deleteMemoryMessage: (data: { memory_id: string; message_id: string }) =>
     `${restAPIv1}/messages/${data.memory_id}:${data.message_id}`,
   getMessageContent: (data: { memory_id: string; message_id: string }) =>
@@ -468,11 +621,6 @@ const apiEndpoints = {
     `${restAPIv1}/messages/${data.memory_id}:${data.message_id}`,
 
   // data pipeline
-  fetchDataflow: (id: string) => `${webAPI}/dataflow/get/${id}`,
-  setDataflow: `${webAPI}/dataflow/set`,
-  removeDataflow: `${webAPI}/dataflow/rm`,
-  listDataflow: `${webAPI}/dataflow/list`,
-  runDataflow: `${webAPI}/dataflow/run`,
   listBuiltinPipelines: `${restAPIv1}/pipelines`,
   getBuiltinPipeline: (id: string) => `${restAPIv1}/pipelines/${id}`,
 
@@ -481,15 +629,16 @@ const apiEndpoints = {
   adminLogout: `${restAPIv1}/admin/logout`,
   adminListUsers: `${restAPIv1}/admin/users`,
   adminCreateUser: `${restAPIv1}/admin/users`,
-  adminSetSuperuser: (username: string) =>
-    `${restAPIv1}/admin/users/${username}/admin`,
+  adminSetSuperuser: (userId: string) =>
+    `${restAPIv1}/admin/users/${encodeURIComponent(userId)}/admin`,
   adminGetUserDetails: (username: string) =>
     `${restAPIv1}/admin/users/${username}`,
-  adminUpdateUserStatus: (username: string) =>
-    `${restAPIv1}/admin/users/${username}/activate`,
-  adminUpdateUserPassword: (username: string) =>
-    `${restAPIv1}/admin/users/${username}/password`,
-  adminDeleteUser: (username: string) => `${restAPIv1}/admin/users/${username}`,
+  adminUpdateUserStatus: (userId: string) =>
+    `${restAPIv1}/admin/users/${encodeURIComponent(userId)}/status`,
+  adminUpdateUserPassword: (userId: string) =>
+    `${restAPIv1}/admin/users/${encodeURIComponent(userId)}/password`,
+  adminDeleteUser: (userId: string) =>
+    `${restAPIv1}/admin/users/${encodeURIComponent(userId)}`,
   adminListUserDatasets: (username: string) =>
     `${restAPIv1}/admin/users/${username}/datasets`,
   adminListUserAgents: (username: string) =>
@@ -502,7 +651,7 @@ const apiEndpoints = {
   adminListRoles: `${restAPIv1}/admin/roles`,
   adminListRolesWithPermission: `${restAPIv1}/admin/roles_with_permission`,
   adminGetRolePermissions: (roleName: string) =>
-    `${restAPIv1}/admin/roles/${roleName}/permissions`,
+    `${restAPIv1}/admin/roles/${roleName}/permission`,
   adminAssignRolePermissions: (roleName: string) =>
     `${restAPIv1}/admin/roles/${roleName}/permission`,
   adminRevokeRolePermissions: (roleName: string) =>
@@ -512,20 +661,10 @@ const apiEndpoints = {
   adminUpdateRoleDescription: (roleName: string) =>
     `${restAPIv1}/admin/roles/${roleName}`,
 
-  adminUpdateUserRole: (username: string) =>
-    `${restAPIv1}/admin/users/${username}/role`,
   adminGetUserPermissions: (username: string) =>
     `${restAPIv1}/admin/users/${username}/permissions`,
 
-  adminListResources: `${restAPIv1}/admin/roles/resource`,
-
-  adminListWhitelist: `${restAPIv1}/admin/whitelist`,
-  adminCreateWhitelistEntry: `${restAPIv1}/admin/whitelist/add`,
-  adminUpdateWhitelistEntry: (id: number) =>
-    `${restAPIv1}/admin/whitelist/${id}`,
-  adminDeleteWhitelistEntry: (email: string) =>
-    `${restAPIv1}/admin/whitelist/${email}`,
-  adminImportWhitelist: `${restAPIv1}/admin/whitelist/batch`,
+  adminListResources: `${restAPIv1}/admin/roles/resources`,
 
   adminGetSystemVersion: `${restAPIv1}/admin/version`,
 
@@ -547,9 +686,9 @@ const apiEndpoints = {
   skillReindex: `${restAPIv1}/skills/reindex`,
 };
 
-// Enterprise customization overlays: the enterprise repository carries a real
-// implementation of the same-path file `web/src/ee/utils/api-private.ts`;
-// upstream ships it as an empty object so this import resolves in both trees.
-// Enterprise endpoints must live only in the ee/ file, never here. Keys in
+// Enterprise customization overlays: the enterprise repository carries real
+// implementations under `web/src/ee/utils/`; upstream ships no-op stubs under
+// `web/src/ee-stub/utils/` so this import resolves in both trees. Enterprise
+// endpoints must live only in the enterprise ee/ file, never here. Keys in
 // the overlay override or extend `apiEndpoints`.
 export default merge(apiEndpoints, apiPrivate);

@@ -1,16 +1,18 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 // Package mediacache stores decoded parser media for the short-lived,
 // run-scoped handoff between Parser, vision enhancement and Chunker. It uses
@@ -208,6 +210,13 @@ func quotaKeys(scope string) (digestKey, stateKey string) {
 }
 
 // PurgeTask removes media after durable persistence. Failed runs rely on TTL.
+//
+// Entries and quota keys are reclaimed in one batched DeleteMany; the manifest
+// is deleted on its own (a separate Delete) only after that batch succeeds. This
+// keeps the manifest intact if the entry batch fails or is only partially
+// applied (a large manifest is split across several DELs, and a later batch may
+// fail after an earlier one already removed its keys), so the task stays
+// resumable instead of orphaning surviving entries under a deleted manifest.
 func PurgeTask(ctx context.Context, backend chunkcache.Store, taskID string) error {
 	if backend == nil || taskID == "" {
 		return nil
@@ -217,19 +226,14 @@ func PurgeTask(ctx context.Context, backend chunkcache.Store, taskID string) err
 	if err != nil {
 		return fmt.Errorf("mediacache: read manifest: %w", err)
 	}
-	for _, key := range keys {
-		if !backend.Delete(ctx, key) {
-			return fmt.Errorf("mediacache: delete %s", key)
-		}
+	digestKey, stateKey := quotaKeys(taskID)
+	batch := append([]string{}, keys...)
+	batch = append(batch, digestKey, stateKey)
+	if !backend.DeleteMany(ctx, batch...) {
+		return fmt.Errorf("mediacache: purge task %s", taskID)
 	}
 	if !backend.Delete(ctx, mk) {
-		return fmt.Errorf("mediacache: delete manifest %s", mk)
-	}
-	digestKey, stateKey := quotaKeys(taskID)
-	for _, key := range []string{digestKey, stateKey} {
-		if !backend.Delete(ctx, key) {
-			return fmt.Errorf("mediacache: delete quota state %s", key)
-		}
+		return fmt.Errorf("mediacache: delete manifest %s", taskID)
 	}
 	return nil
 }

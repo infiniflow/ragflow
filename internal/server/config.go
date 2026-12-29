@@ -19,6 +19,8 @@ package server
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"ragflow/internal/common"
 	"ragflow/internal/server/config"
 	"strings"
@@ -45,9 +47,16 @@ func Init(configPath string) error {
 	if configPath != "" {
 		v.SetConfigFile(configPath)
 	} else {
-		// Try to load service_conf.yaml from conf directory first
+		// Try to load service_conf.yaml from conf directory first. The desktop
+		// shell runs the sidecar with a data-dir cwd and points RAGFLOW_CONF_DIR
+		// at the bundled conf directory (Resources/conf on macOS), so honour it
+		// before the cwd-relative and system locations.
 		v.SetConfigName("service_conf")
 		v.SetConfigType("yaml")
+		if confDir := strings.TrimSpace(os.Getenv(common.EnvRAGFlowConfDir)); confDir != "" {
+			v.AddConfigPath(confDir)
+			v.AddConfigPath(filepath.Join(confDir, "conf"))
+		}
 		v.AddConfigPath("./conf")
 		v.AddConfigPath(".")
 		v.AddConfigPath("/etc/ragflow/")
@@ -71,6 +80,7 @@ func Init(configPath string) error {
 	globalViper = v
 
 	globalConfig = &config.Config{}
+	globalConfig.ParseServerNames(v)
 	err := globalConfig.ParseGeneralConfig(v)
 	if err != nil {
 		return fmt.Errorf("parse general config error: %w", err)
@@ -126,6 +136,11 @@ func Init(configPath string) error {
 		return fmt.Errorf("parse syncer config error: %w", err)
 	}
 
+	err = globalConfig.ParseDeepDocConfig(v)
+	if err != nil {
+		return fmt.Errorf("parse deepdoc config error: %w", err)
+	}
+
 	err = globalConfig.ParseLogConfig(v)
 	if err != nil {
 		return fmt.Errorf("parse log config error: %w", err)
@@ -164,6 +179,16 @@ func Init(configPath string) error {
 	err = globalConfig.ParseAuditConfig(v)
 	if err != nil {
 		return fmt.Errorf("parse audit log config error: %w", err)
+	}
+
+	err = globalConfig.ParseIngestLogConfig(v)
+	if err != nil {
+		return fmt.Errorf("parse ingestion log config error: %w", err)
+	}
+
+	err = globalConfig.ParseMemoryConfig()
+	if err != nil {
+		return fmt.Errorf("parse memory config error: %w", err)
 	}
 
 	return nil
@@ -216,12 +241,18 @@ func GetAllConfigs() ([]map[string]interface{}, error) {
 		infinityConfig := globalConfig.GetInfinityConfig()
 		exportedInfinityConfigs := infinityConfig.ExportConfigs()
 		allConfigs = append(allConfigs, exportedInfinityConfigs)
+	case "opensearch":
+		openSearchConfig := globalConfig.GetOpenSearchConfig()
+		allConfigs = append(allConfigs, openSearchConfig.ExportConfigs())
 	case "oceanbase":
 		oceanBaseConfig := globalConfig.GetOceanBaseConfig()
 		allConfigs = append(allConfigs, oceanBaseConfig.ExportConfigs())
 	case "seekdb":
 		seekDBConfig := globalConfig.GetSeekDBConfig()
 		allConfigs = append(allConfigs, seekDBConfig.ExportConfigs())
+	case "opengauss":
+		cfg := globalConfig.GetOpenGaussConfig()
+		allConfigs = append(allConfigs, cfg.ExportConfigs())
 	case "vastbase":
 		vastbaseConfig := globalConfig.GetVastbaseConfig()
 		allConfigs = append(allConfigs, vastbaseConfig.ExportConfigs())

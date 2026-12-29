@@ -1,24 +1,26 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language of permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package parser
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -78,7 +80,7 @@ func trimCells(row []string) []string {
 // at image anchor boundaries, interleaved with the anchored image items in
 // document order. Every segment repeats the header row (so segment 2+ never
 // loses column names) and carries a row-aligned position matrix — one tuple
-// per row in strict order, header included — so row-level consumers index
+// per row in worksheet order, including title rows before the header — so consumers index
 // positions by row number with no side channel. Each segment's TableData keeps
 // the sheet's merge geometry: an origin cell carries ColSpan/RowSpan and the
 // positions it engulfs are Covered markers. Consumers project those slots with
@@ -94,10 +96,8 @@ func trimCells(row []string) []string {
 // inside a merged block moves after the block, so every segment owns the
 // origins of its Covered slots.
 //
-// Segmentation is semantic only — sheet boundaries and image anchors, never a
-// size budget. The legacy html4excel path pre-cut a fixed 12 rows here, which
-// ignored the user's chunk size; that budget belongs to the chunker (see the
-// chunker's splitSpreadsheetTable).
+// Segmentation follows sheet boundaries and image anchors; the chunker applies
+// the configured size budget (see splitSpreadsheetTable).
 //
 // Every tuple is a spreadsheet position, [sheet, rowStart, rowEnd, colStart,
 // colEnd]. The same `positions` field carries PDF layout boxes
@@ -112,7 +112,6 @@ func buildSheetItems(records [][]string, sheet string, sheetIndex, headerRow int
 		headerRow = 1
 	}
 	rowByNum, rowNums := sheetRowIndex(records, headerRow, dataRows)
-	ranges = materializeDetachedMerges(rowByNum, headerRow, ranges)
 	header := append([]string(nil), rowByNum[headerRow]...)
 	headerColEnd := len(header)
 	if headerColEnd == 0 {
@@ -214,6 +213,8 @@ func buildSheetItems(records [][]string, sheet string, sheetIndex, headerRow int
 		for _, r := range body {
 			matrix = append(matrix, r.tuple)
 		}
+		// Keep positions aligned with the canonical grid's worksheet order.
+		slices.SortFunc(matrix, func(a, b []float64) int { return cmp.Compare(a[1], b[1]) })
 		td := buildCanonicalTable(headerRow, header, body, ranges, sheet)
 		ti := NewTableDataJSONItem(td, sheet, SpreadsheetPositions(matrix)).(TableItem)
 		ti.Extra = map[string]any{"sheet_index": sheetIndex}
@@ -301,79 +302,15 @@ func sheetRowIndex(records [][]string, headerRow int, dataRows []int) (map[int][
 	return byNum, nums
 }
 
-// materializeDetachedMerges handles a merge that starts above the detected
-// header and crosses it. Reordering the header to records[0] puts such a
-// merge's origin after the row it covers, which a grid cannot represent as a
-// span. The legacy parser filled the text into the header (and data rows) with
-// no span, so mirror that shape: write the master text into the rows the range
-// covers and drop the range from the geometry. All other merges stay canonical.
-func materializeDetachedMerges(rowByNum map[int][]string, headerRow int, ranges []mergeRange) []mergeRange {
-	if len(ranges) == 0 {
-		return ranges
+// buildCanonicalTableData normalizes the sheet segment and keeps its cell text
+// if the expanded grid or its header-width padding would exceed the tableutil
+// memory budget.
+func buildCanonicalTableData(rows [][]tableutil.CellInput, headerFlags []bool, sheet string, width int) *entity.TableData {
+	td, err := tableutil.BuildTableData(rows, headerFlags, sheet)
+	if err == nil && tableutil.PadTableDataWidth(td, width) {
+		return td
 	}
-	kept := make([]mergeRange, 0, len(ranges))
-	for _, m := range ranges {
-		if m.sr >= headerRow || m.er < headerRow {
-			kept = append(kept, m)
-			continue
-		}
-		masterRow := rowByNum[m.sr]
-		if m.sc < 1 || m.sc > len(masterRow) {
-			continue
-		}
-		master := masterRow[m.sc-1]
-		if strings.TrimSpace(master) == "" {
-			continue
-		}
-		// readSpreadsheetRecords caps merge padding at maxMergeExtentCols so a
-		// pathological far merge cannot allocate one cell per worksheet column.
-		// A detached merge bypasses that padding, so apply the same cap here.
-		endCol := m.ec
-		if endCol > maxMergeExtentCols {
-			endCol = maxMergeExtentCols
-		}
-		if m.sc > endCol {
-			continue
-		}
-		for row := m.sr; row <= m.er; row++ {
-			cells, ok := rowByNum[row]
-			if !ok {
-				continue
-			}
-			if row == headerRow {
-				// The header row carried a merged title across the columns
-				// the range covers; the legacy header-inheritance path filled
-				// every one of them.
-				if endCol > len(cells) {
-					grown := make([]string, endCol)
-					copy(grown, cells)
-					cells = grown
-					rowByNum[row] = cells
-				}
-				for c := m.sc; c <= endCol; c++ {
-					if strings.TrimSpace(cells[c-1]) == "" {
-						cells[c-1] = master
-					}
-				}
-				continue
-			}
-			// Data rows only inherit a vertical merge's master. A horizontal
-			// data merge keeps its value on the origin column, matching the
-			// legacy data-inheritance rule.
-			if m.sc == m.ec || row == m.sr {
-				if m.sc > len(cells) {
-					grown := make([]string, m.sc)
-					copy(grown, cells)
-					cells = grown
-					rowByNum[row] = cells
-				}
-				if strings.TrimSpace(cells[m.sc-1]) == "" {
-					cells[m.sc-1] = master
-				}
-			}
-		}
-	}
-	return kept
+	return tableutil.BuildUnexpandedTableData(rows, headerFlags, sheet)
 }
 
 // buildCanonicalTable assembles one segment's TableData from the segment's
@@ -393,6 +330,8 @@ func buildCanonicalTable(headerRow int, header []string, body []spreadsheetSegme
 		sources = append(sources, sourceRow{num: r.rowNum, cells: r.cells})
 	}
 
+	// Header detection must not move titles or metadata below the column labels.
+	slices.SortFunc(sources, func(a, b sourceRow) int { return cmp.Compare(a.num, b.num) })
 	present := make(map[int]bool, len(sources))
 	for _, src := range sources {
 		present[src.num] = true
@@ -401,7 +340,7 @@ func buildCanonicalTable(headerRow int, header []string, body []spreadsheetSegme
 
 	logical := make([][]tableutil.CellInput, 0, len(sources))
 	headerFlags := make([]bool, 0, len(sources))
-	for i, src := range sources {
+	for _, src := range sources {
 		cells := trimCells(src.cells)
 		// A merge origin past the row's truncation point still has to be
 		// emitted so the grid can place the span; GetRows truncates at the
@@ -430,23 +369,10 @@ func buildCanonicalTable(headerRow int, header []string, body []spreadsheetSegme
 			row = append(row, in)
 		}
 		logical = append(logical, row)
-		headerFlags = append(headerFlags, i == 0)
+		headerFlags = append(headerFlags, src.num <= headerRow)
 	}
 
-	td := tableutil.BuildTableData(logical, headerFlags, sheet)
-	if td == nil || len(td.Grid) == 0 {
-		return td
-	}
-	// Preserve the legacy spreadsheet row width: data rows were padded to the
-	// header width so a short trailing column still renders under its <th>.
-	// Only appending is done here, so every existing cell keeps its index.
-	width := len(td.Grid[0])
-	for r := 1; r < len(td.Grid); r++ {
-		for len(td.Grid[r]) < width {
-			td.Grid[r] = append(td.Grid[r], entity.TableCell{})
-		}
-	}
-	return td
+	return buildCanonicalTableData(logical, headerFlags, sheet, len(header))
 }
 
 // clampMergeRanges keeps only the consecutive rows of each merge that are
@@ -580,17 +506,6 @@ func deprecatedChunkRows(setup map[string]any, parserName string) {
 	}
 	common.Warn("spreadsheet parser ignored deprecated chunk_rows; configure row merging on the chunker",
 		zap.String("parser", parserName), zap.Int("chunk_rows", rows))
-}
-
-// deprecatedHTML4Excel reports the retired html4excel option. Both
-// spreadsheet builders collapsed into the segmented-HTML wire, so the flag
-// selects nothing anymore. Only an enabled flag warns: false is the default
-// every parser config carries, and warning there would be noise.
-func deprecatedHTML4Excel(setup map[string]any, parserName string) {
-	if enabled, ok := setup["html4excel"].(bool); ok && enabled {
-		common.Warn("spreadsheet parser ignored deprecated html4excel; spreadsheet tables are always emitted as segmented HTML",
-			zap.String("parser", parserName))
-	}
 }
 
 // extractXLSXImages returns the floating and in-cell images anchored to a
@@ -745,29 +660,57 @@ func trimTrailingEmptyColumns(records [][]string) [][]string {
 
 // ──────────────────────────────────────────────────────────── axis helpers
 
-// axisToRC parses an "A1"-style cell reference (optionally with a leading "$")
-// into 1-based (row, col). A malformed reference yields (0, 0).
+const (
+	maxExcelRow    = 1_048_576
+	maxExcelColumn = 16_384
+)
+
+// axisToRC parses an "A1"-style cell reference into 1-based (row, col).
+// Excel marks an absolute row or column with "$", and a reference can carry
+// either marker on its own ("$A1", "A$1") or both ("$A$1"). Each marker is only
+// valid immediately before its column or row; a malformed reference yields (0, 0).
 func axisToRC(axis string) (row, col int) {
 	axis = strings.TrimSpace(axis)
-	axis = strings.TrimPrefix(axis, "$")
 	i := 0
-	for i < len(axis) && (axis[i] < '0' || axis[i] > '9') {
+	if i < len(axis) && axis[i] == '$' {
 		i++
 	}
-	if i == 0 || i == len(axis) {
+	columnStart := i
+	for i < len(axis) {
+		ch := axis[i]
+		if !((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) {
+			break
+		}
+		i++
+	}
+	if i == columnStart {
 		return 0, 0
 	}
-	letter, num := axis[:i], axis[i:]
-	r, err := strconv.Atoi(num)
+	columnEnd := i
+	if i < len(axis) && axis[i] == '$' {
+		i++
+	}
+	rowStart := i
+	for i < len(axis) && axis[i] >= '0' && axis[i] <= '9' {
+		i++
+	}
+	if i == rowStart || i != len(axis) {
+		return 0, 0
+	}
+	r, err := strconv.Atoi(axis[rowStart:i])
 	if err != nil {
 		return 0, 0
 	}
 	c := 0
-	for _, ch := range strings.ToUpper(letter) {
-		if ch < 'A' || ch > 'Z' {
+	for _, ch := range strings.ToUpper(axis[columnStart:columnEnd]) {
+		digit := int(ch - 'A' + 1)
+		if c > (maxExcelColumn-digit)/26 {
 			return 0, 0
 		}
-		c = c*26 + int(ch-'A'+1)
+		c = c*26 + digit
+	}
+	if r < 1 || r > maxExcelRow || c < 1 {
+		return 0, 0
 	}
 	return r, c
 }
@@ -879,7 +822,9 @@ func cellIsStyled(f *excelize.File, sheet string, row, col int) bool {
 	if st.Font != nil && st.Font.Bold {
 		return true
 	}
-	if st.Fill.Type != "" || len(st.Fill.Color) > 0 {
+	// excelize reports Fill.Type "pattern" even for the default no-fill style;
+	// only a non-zero pattern or an explicit color marks a real fill.
+	if st.Fill.Pattern > 0 || len(st.Fill.Color) > 0 {
 		return true
 	}
 	return false
@@ -898,105 +843,300 @@ func cellIsStyled(f *excelize.File, sheet string, row, col int) bool {
 //     candidate that looks like a data row (majority numeric) is skipped. The
 //     override only applies when the anchor is not already row 1, so the common
 //     header-on-row-1 sheet is left unchanged.
-func detectHeaderRow(f *excelize.File, sheet string, records [][]string, tables []excelize.Table) int {
+//  3. Width-based recovery: when step 2 finds a styled/contrast row that is much
+//     narrower than the typical data row (likely a metadata label in a form-
+//     style sheet), remember it as a fallback and search a wider window for the
+//     first text-majority row whose width matches the data body. Recovery only
+//     fires when at least one more narrow row follows the deferred candidate —
+//     a lone narrow row is a narrow header (merged header cells count only
+//     their merge masters), not a metadata preamble. The scan never runs when
+//     no fallback candidate exists, so plain sheets without any styled
+//     metadata keep row 1 as the default.
+func detectHeaderRow(f *excelize.File, sheet string, records [][]string, tables []excelize.Table, ranges []mergeRange) int {
 	n := len(records)
 	if n == 0 {
 		return 1
 	}
 
 	// 1) ListObject first.
-	if len(tables) > 0 {
-		minTop := 0
-		for _, t := range tables {
-			tr := rangeTopRow(t.Range)
-			if tr < 1 {
-				continue
-			}
-			if minTop == 0 || tr < minTop {
-				minTop = tr
-			}
-		}
-		if minTop > 1 {
-			return minTop
-		}
+	if top := firstListObjectHeaderRow(tables, n); top > 0 {
+		return top
 	}
 
 	// 2) Lightweight detection over the top window (bounded to 4 candidate rows,
-	//    and we must leave at least one data row below the candidate).
-	maxScan := 4
-	if maxScan > n-1 {
-		maxScan = n - 1
-	}
+	//    leaving at least one data row below the candidate).
+	maxScan := min(4, n-1)
 	if maxScan < 1 {
 		return 1
 	}
-	for k := 0; k < maxScan; k++ {
-		row := records[k]
-		nc := len(row)
-		if nc < 2 {
-			continue // title / section stub — keep looking below it
-		}
 
-		// Data-majority reject: a row that is mostly numbers is data, not a
-		// header. Keep scanning downward for the real header.
-		nonEmpty, numeric := 0, 0
-		for _, v := range row {
-			if v == "" {
-				continue
-			}
-			nonEmpty++
-			if isNumericCell(v) {
-				numeric++
+	// Pre-compute typical data-row width from sampled mid-sheet rows so narrow
+	// title/metadata preambles are not mistaken for column headers.
+	medWidth := medianRowWidth(records)
+	if headerRow, narrowCandidate := scanStyledHeaderRow(f, sheet, records, ranges, maxScan, medWidth); headerRow > 0 {
+		return headerRow
+	} else if narrowCandidate == 0 {
+		// 3) Title-stub fallback: row 1 is a lone title cell and no styled or
+		// contrast anchor was found.
+		if rowNonEmpty(records[0]) <= 1 {
+			if row := scanTitleStubFallback(f, sheet, records, ranges, medWidth); row > 0 {
+				return row
 			}
 		}
-		if nonEmpty > 0 && numeric*2 >= nonEmpty {
+		return 1
+	} else {
+		// 4) Width-based recovery after a deferred narrow candidate.
+		if medWidth >= 4 {
+			if row := scanWideHeaderRecovery(records, ranges, narrowCandidate, medWidth); row > 0 {
+				return row
+			}
+		}
+		return narrowCandidate
+	}
+}
+
+func firstListObjectHeaderRow(tables []excelize.Table, totalRows int) int {
+	minTop := 0
+	for _, t := range tables {
+		tr := rangeTopRow(t.Range)
+		if tr < 1 {
 			continue
 		}
-
-		// Styled signal.
-		styled := 0
-		for c := 0; c < nc && c < 64; c++ {
-			if cellIsStyled(f, sheet, k+1, c+1) {
-				styled++
-			}
+		if minTop == 0 || tr < minTop {
+			minTop = tr
 		}
+	}
+	if minTop > 1 && minTop <= totalRows {
+		return minTop
+	}
+	return 0
+}
 
-		// Contrast signal: text label over a numeric column below.
-		contrast := 0
-		if k+1 < n {
-			below := records[k+1]
-			for c := 0; c < nc && c < 64; c++ {
-				v := row[c]
-				if v == "" || isNumericCell(v) {
-					continue
-				}
-				if c < len(below) && isNumericCell(below[c]) {
-					contrast++
-					if contrast >= 2 {
-						break
-					}
-				}
-			}
+// rowMergedWidth counts distinct columns a row covers: filled cells plus
+// columns spanned by merges starting on that row, so a multi-column merged
+// header is not mistaken for a narrow metadata row.
+func rowMergedWidth(row []string, rowIdx int, ranges []mergeRange) int {
+	covered := make(map[int]struct{})
+	for c, v := range row {
+		if strings.TrimSpace(v) != "" {
+			covered[c] = struct{}{}
 		}
-
-		if styled*2 >= nc || contrast >= 2 {
-			if k == 0 {
-				return 1 // row 1 is already the header
-			}
-			below := records[k+1]
-			// Accept the candidate as the header when the row directly below
-			// is a genuine data row (it contains at least one text cell), or
-			// when that row is purely numeric but the candidate is not a
-			// subtotal label. The second clause lets a styled text header
-			// sitting above numeric-only data win; a bold "Total"/"Summary"
-			// subtotal looks identical locally, but its label matches a
-			// subtotal keyword so it is still refused and row 1 is kept.
-			if rowHasTextCell(below) || (isPurelyNumeric(below) && !isSubtotalRow(row)) {
-				return k + 1
+	}
+	row1 := rowIdx + 1
+	for _, m := range ranges {
+		if m.sr == row1 {
+			for c := m.sc; c <= m.ec; c++ {
+				covered[c-1] = struct{}{}
 			}
 		}
 	}
-	return 1
+	return len(covered)
+}
+
+// rowEffectiveWidth keeps single-value banner/title rows (at most one
+// non-empty cell) narrow regardless of merge span, while retaining merge-aware
+// width for genuine multi-column headers.
+func rowEffectiveWidth(row []string, rowIdx int, ranges []mergeRange) int {
+	ne := rowNonEmpty(row)
+	if ne <= 1 {
+		return ne
+	}
+	return rowMergedWidth(row, rowIdx, ranges)
+}
+
+func rowCellCounts(row []string) (nonEmpty, numeric int) {
+	for _, v := range row {
+		if strings.TrimSpace(v) == "" {
+			continue
+		}
+		nonEmpty++
+		if isNumericCell(v) {
+			numeric++
+		}
+	}
+	return nonEmpty, numeric
+}
+
+// scoreHeaderRowSignals counts styled non-empty cells and text-over-numeric
+// contrast columns in the first 64 columns of row k.
+func scoreHeaderRowSignals(f *excelize.File, sheet string, records [][]string, k int) (styled, contrast int) {
+	row := records[k]
+	var below []string
+	if k+1 < len(records) {
+		below = records[k+1]
+	}
+	limit := min(len(row), 64)
+	for c := 0; c < limit; c++ {
+		v := strings.TrimSpace(row[c])
+		if v == "" {
+			continue
+		}
+		if cellIsStyled(f, sheet, k+1, c+1) {
+			styled++
+		}
+		if !isNumericCell(v) && c < len(below) && isNumericCell(below[c]) {
+			contrast++
+		}
+	}
+	return styled, contrast
+}
+
+func rowIsHeaderCandidate(records [][]string, k int) (int, bool) {
+	row := records[k]
+	if len(row) < 2 {
+		return 0, false
+	}
+	nonEmpty, numeric := rowCellCounts(row)
+	if nonEmpty < 2 || numeric*2 >= nonEmpty {
+		return 0, false
+	}
+	return nonEmpty, true
+}
+
+func belowSupportsHeader(row, below []string) bool {
+	return rowHasTextCell(below) || (isPurelyNumeric(below) && !isSubtotalRow(row))
+}
+
+func scanStyledHeaderRow(f *excelize.File, sheet string, records [][]string, ranges []mergeRange, maxScan, medWidth int) (headerRow, narrowCandidate int) {
+	for k := 0; k < maxScan; k++ {
+		nonEmpty, ok := rowIsHeaderCandidate(records, k)
+		if !ok {
+			continue
+		}
+		styled, contrast := scoreHeaderRowSignals(f, sheet, records, k)
+		if styled*2 < nonEmpty && contrast < 2 {
+			continue
+		}
+		if k > 0 && !belowSupportsHeader(records[k], records[k+1]) {
+			continue
+		}
+		if rowIsNarrow(rowEffectiveWidth(records[k], k, ranges), medWidth) {
+			if narrowCandidate == 0 && (k == 0 || styled*2 > nonEmpty || contrast >= 2) {
+				narrowCandidate = k + 1
+			}
+			continue
+		}
+		return k + 1, narrowCandidate
+	}
+	return 0, narrowCandidate
+}
+
+func scanTitleStubFallback(f *excelize.File, sheet string, records [][]string, ranges []mergeRange, medWidth int) int {
+	stubScan := min(12, len(records)-1)
+	stubFallback := 0
+	narrowMetaRows := 0
+	for k := 1; k < stubScan; k++ {
+		nonEmpty, ok := rowIsHeaderCandidate(records, k)
+		if !ok {
+			continue
+		}
+		if rowIsNarrow(rowEffectiveWidth(records[k], k, ranges), medWidth) {
+			if stubFallback == 0 {
+				stubFallback = k + 1
+			}
+			narrowMetaRows++
+			continue
+		}
+		if stubFallback > 0 && narrowMetaRows < 2 {
+			styled, contrast := scoreHeaderRowSignals(f, sheet, records, k)
+			if styled*2 < nonEmpty && contrast < 2 {
+				return stubFallback
+			}
+		}
+		return k + 1
+	}
+	return stubFallback
+}
+
+// hasNarrowMetadataBridge reports whether every row in [start, end) is narrow
+// and at least one of them remains narrow even when counting merge coverage.
+// A lone single-value full-width merged body note cannot by itself turn a
+// narrow header into a metadata block.
+func hasNarrowMetadataBridge(records [][]string, ranges []mergeRange, start, end, medWidth int) (contiguous, hasTrueNarrow bool) {
+	for j := start; j < end; j++ {
+		w := rowEffectiveWidth(records[j], j, ranges)
+		if w == 0 || !rowIsNarrow(w, medWidth) {
+			return false, false
+		}
+		if mw := rowMergedWidth(records[j], j, ranges); mw > 0 && rowIsNarrow(mw, medWidth) {
+			hasTrueNarrow = true
+		}
+	}
+	return true, hasTrueNarrow
+}
+
+func scanWideHeaderRecovery(records [][]string, ranges []mergeRange, bestCandidate, medWidth int) int {
+	wideScan := min(12, len(records)-1)
+	for k := bestCandidate + 1; k < wideScan; k++ {
+		ne := rowEffectiveWidth(records[k], k, ranges)
+		if ne < medWidth-2 || ne > medWidth+2 || rowIsNarrow(ne, medWidth) {
+			continue
+		}
+		contiguous, hasTrueNarrow := hasNarrowMetadataBridge(records, ranges, bestCandidate, k, medWidth)
+		if !contiguous {
+			break
+		}
+		if !hasTrueNarrow {
+			continue
+		}
+		if _, numeric := rowCellCounts(records[k]); ne > 0 && numeric*2 >= ne {
+			continue
+		}
+		return k + 1
+	}
+	return 0
+}
+
+// rowIsNarrow reports whether a row with ne non-empty cells is much narrower
+// than the typical data row (at most half the median width). Width checks only
+// run when a usable median exists (medWidth >= 4); below that a "narrow" row
+// cannot be told apart from a small header.
+func rowIsNarrow(ne, medWidth int) bool {
+	return medWidth >= 4 && ne*2 <= medWidth
+}
+
+// rowNonEmpty counts the non-empty cells in a row.
+func rowNonEmpty(row []string) int {
+	n := 0
+	for _, v := range row {
+		if strings.TrimSpace(v) != "" {
+			n++
+		}
+	}
+	return n
+}
+
+// medianRowWidth samples rows from the bottom half of the sheet and returns
+// the median of their non-empty cell counts. Sampling the bottom half keeps
+// top-of-sheet metadata/title blocks out of the estimate; a middle-half window
+// can land entirely inside a long metadata block on short form sheets.
+func medianRowWidth(records [][]string) int {
+	n := len(records)
+	if n < 4 {
+		return 0
+	}
+	start := n / 2
+	end := n
+	span := end - start
+	if span < 3 {
+		return 0
+	}
+	step := span / 5
+	if step < 1 {
+		step = 1
+	}
+	var widths []int
+	for i := start; i < end && len(widths) < 5; i += step {
+		w := rowNonEmpty(records[i])
+		if w > 0 {
+			widths = append(widths, w)
+		}
+	}
+	if len(widths) == 0 {
+		return 0
+	}
+	sort.Ints(widths)
+	return widths[len(widths)/2]
 }
 
 // rowHasTextCell reports whether a row contains at least one non-empty,
@@ -1065,7 +1205,7 @@ func readSpreadsheetRecords(f *excelize.File, sheet string) ([][]string, []int, 
 	if err != nil {
 		warnings = append(warnings, fmt.Sprintf("read XLSX sheet %q table metadata: %v", sheet, err))
 	}
-	headerRow := detectHeaderRow(f, sheet, rows, tables)
+	headerRow := detectHeaderRow(f, sheet, rows, tables, ranges)
 
 	// Pad the header row to the furthest merged column when a merge touches
 	// the header. excelize's GetRows truncates each row at its last valued

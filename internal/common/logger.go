@@ -153,7 +153,7 @@ func LogLevelHigherThanInfo(level string) bool {
 //
 // Numeric fields (MaxSize, MaxBackups, MaxAge) are defaulted to 100/10/30
 // when zero. Compress is taken as supplied.
-func InitLogger(level string, file FileOutput, serviceName string) error {
+func InitLogger(level string, file FileOutput, serviceName string) {
 	zapLevel, err := parseZapLevel(level)
 	if err != nil {
 		zapLevel = zapcore.InfoLevel
@@ -253,8 +253,6 @@ func InitLogger(level string, file FileOutput, serviceName string) error {
 		)
 	}
 	Sugar = Logger.Sugar()
-
-	return nil
 }
 
 // SyncLog flushes any buffered log entries.
@@ -278,10 +276,10 @@ func Info(msg string, fields ...zap.Field) {
 	Logger.Info(msg, fields...)
 }
 
-// LogRequestResponseInfo writes the request portion in bright cyan. The
+// logRequestResponseWarn writes the request portion in bright cyan. The
 // response portion is green for success and red for failure on stdout. File
 // output remains uncolored.
-func LogRequestResponseInfo(request, response string, responseSucceeded bool) {
+func logRequestResponseWarn(request, response string, responseSucceeded bool) {
 	if Logger == nil {
 		return
 	}
@@ -289,7 +287,7 @@ func LogRequestResponseInfo(request, response string, responseSucceeded bool) {
 	if responseSucceeded {
 		responseMarker = greenLogMarker
 	}
-	Logger.Info(cyanLogMarker + request + responseMarker + " " + response + resetLogMarker)
+	Logger.Warn(cyanLogMarker + request + responseMarker + " " + response + resetLogMarker)
 }
 
 func Error(msg string, err error, fields ...zap.Field) {
@@ -355,7 +353,7 @@ func (stdLogRouter) Write(p []byte) (int, error) {
 // token usage — and concurrent benchmark questions interleave them. Attaching
 // the session id to the request context and reading it back in the Ctx-variant
 // log helpers below lets a single `grep session_id=<id>` reconstruct one
-// turn's full trail (the q71 postmortem had to reconstruct it from timestamps).
+// turn's full trail without reconstructing it from timestamps.
 
 const sessionIDCtxKey int = iota
 
@@ -421,8 +419,13 @@ func ErrorCtx(ctx context.Context, msg string, err error, fields ...zap.Field) {
 	Logger.Error(detail, append(sessionFields(ctx), fields...)...)
 }
 
-// IsDebugEnabled returns true if debug logging is enabled.
+// IsDebugEnabled returns true if debug logging is enabled. It is safe to call
+// before InitLogger (e.g. in unit tests): an uninitialized level reports false,
+// matching the production default of info-level logging.
 func IsDebugEnabled() bool {
+	if Logger == nil {
+		return false
+	}
 	return atomicLevel.Enabled(zapcore.DebugLevel)
 }
 
@@ -459,10 +462,22 @@ func SetLogLevel(level string) error {
 // URLs, etc.) and there is no way to redact them generically. The
 // presence and length of a query string are recorded instead so
 // operators can still see that one was sent.
+//
+// redactLogPath hides the mode 8 MCP handle carried in the path: it identifies a session
+// and is a bearer-style capability, so the access log must not record it even though it
+// authorizes nothing without a live per-turn binding.
+func redactLogPath(path string) string {
+	const codexMCP = "/mcp/codex/"
+	if i := strings.Index(path, codexMCP); i >= 0 {
+		return path[:i+len(codexMCP)] + "***"
+	}
+	return path
+}
+
 func GinLogger() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
-		path := c.Request.URL.Path
+		path := redactLogPath(c.Request.URL.Path)
 		raw := c.Request.URL.RawQuery
 		c.Next()
 		latency := time.Since(start)

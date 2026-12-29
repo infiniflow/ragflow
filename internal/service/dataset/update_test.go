@@ -211,6 +211,46 @@ func TestUpdateDatasetPreservesParentChildChunkerRuntimeConfig(t *testing.T) {
 	}
 }
 
+// This path writes parser_config itself instead of going through the
+// knowledgebase DAO, so it has to re-index the ontology-model references on
+// its own. A stale index would leave the model library counting a dataset that
+// no longer compiles against the model, and a publish trial sampling it.
+func TestUpdateDatasetReindexesOntologyModelRefs(t *testing.T) {
+	db := setupDatasetUpdateTestDB(t)
+	pushServiceDB(t, db)
+	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Original")
+
+	// The dataset was compiled against two models. The config this update
+	// writes names none of them, so both references have to go: leaving one
+	// behind would keep the model library counting a dataset that no longer
+	// compiles against the model, and a publish trial sampling it.
+	refs := []*entity.DatasetModelRef{
+		{ID: "ref-1", TenantID: "tenant-1", DatasetID: "kb-1", RefType: "group", ModelRef: "group-1"},
+		{ID: "ref-2", TenantID: "tenant-1", DatasetID: "kb-1", RefType: "template", ModelRef: "tpl-1"},
+	}
+	if err := db.Create(&refs).Error; err != nil {
+		t.Fatalf("seed refs: %v", err)
+	}
+
+	_, code, err := testDatasetUpdateService(t).UpdateDataset(withDatasetTestContext(t.Context(), "tenant-1", "tenant-1"), "kb-1", service.UpdateDatasetRequest{
+		ParserConfig: map[string]interface{}{
+			"GeneralChunker:SixApplesFall": map[string]interface{}{"chunk_token_size": float64(256)},
+		},
+	})
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("UpdateDataset err=%v code=%d", err, code)
+	}
+
+	var remaining int64
+	if err := db.Model(&entity.DatasetModelRef{}).Where("dataset_id = ?", "kb-1").
+		Count(&remaining).Error; err != nil {
+		t.Fatalf("count refs: %v", err)
+	}
+	if remaining != 0 {
+		t.Fatalf("refs = %d, want the references of a config that names no model", remaining)
+	}
+}
+
 func TestUpdateDataset_RejectsSimultaneousParserIDAndPipelineID(t *testing.T) {
 	db := setupDatasetUpdateTestDB(t)
 	pushServiceDB(t, db)
@@ -511,7 +551,7 @@ func TestDatasetServiceUpdateDatasetRejectsNonOwner(t *testing.T) {
 	}
 }
 
-func TestDatasetServiceUpdateDatasetRejectsTeamMemberPermissionChange(t *testing.T) {
+func TestDatasetServiceUpdateDatasetTeamMemberPermissionChange(t *testing.T) {
 	db := setupDatasetUpdateTestDB(t)
 	pushServiceDB(t, db)
 	insertDatasetUpdateKB(t, "kb-1", "owner-1", "Original")
@@ -527,23 +567,37 @@ func TestDatasetServiceUpdateDatasetRejectsTeamMemberPermissionChange(t *testing
 	_, code, err := testDatasetUpdateService(t).UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{
 		Permission: &permission,
 	})
-	if err == nil {
-		t.Fatal("expected shared tenant member to be denied changing dataset permission")
+	wantDenied := datasetTestResourcePermissionsAvailable()
+	if wantDenied && err == nil {
+		t.Fatal("expected a tenant member without resource permission to be denied changing dataset permission")
 	}
-	if code == common.CodeSuccess {
+	if !wantDenied && err != nil {
+		t.Fatalf("expected a team dataset member to change dataset permission, got: %v", err)
+	}
+	if wantDenied && code == common.CodeSuccess {
 		t.Fatalf("expected a permission error code, got success (%d)", code)
+	}
+	if !wantDenied && code != common.CodeSuccess {
+		t.Fatalf("expected success code, got %d", code)
 	}
 
 	persisted, err := dao.NewKnowledgebaseDAO().GetByID(ctx, db, "kb-1")
 	if err != nil {
 		t.Fatalf("get dataset: %v", err)
 	}
-	if persisted.Permission != string(entity.TenantPermissionTeam) {
-		t.Fatalf("expected permission to remain %q, got %q", entity.TenantPermissionTeam, persisted.Permission)
+	wantPermission := string(entity.TenantPermissionMe)
+	if wantDenied {
+		wantPermission = string(entity.TenantPermissionTeam)
+	}
+	if persisted.Permission != wantPermission {
+		t.Fatalf("expected permission %q, got %q", wantPermission, persisted.Permission)
 	}
 }
 
 func TestDatasetServiceUpdateDatasetAllowsTeamMemberToResubmitUnchangedPermission(t *testing.T) {
+	if !datasetTestResourcePermissionsAvailable() {
+		t.Skip("requires enterprise resource permissions")
+	}
 	db := setupDatasetUpdateTestDB(t)
 	pushServiceDB(t, db)
 	insertDatasetUpdateKB(t, "kb-1", "owner-1", "Original")
@@ -553,7 +607,7 @@ func TestDatasetServiceUpdateDatasetAllowsTeamMemberToResubmitUnchangedPermissio
 		t.Fatalf("update kb permission: %v", err)
 	}
 	insertDatasetUpdateTeamMember(t, "user-1", "owner-1")
-	grantDatasetTestResource(t, "owner-1", "kb", "kb-1", "user-1", "write")
+	grantDatasetTestResource(t, "owner-1", "kb", "kb-1", "user-1", "manage")
 
 	name := "Renamed by team member"
 	permission := string(entity.TenantPermissionTeam)
@@ -584,6 +638,9 @@ func TestDatasetServiceUpdateDatasetAllowsTeamMemberToResubmitUnchangedPermissio
 }
 
 func TestDatasetServiceUpdateDatasetResolvesEmbeddingInDatasetTenant(t *testing.T) {
+	if !datasetTestResourcePermissionsAvailable() {
+		t.Skip("requires enterprise resource permissions")
+	}
 	db := setupDatasetUpdateTestDB(t)
 	pushServiceDB(t, db)
 	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Original")
@@ -592,16 +649,18 @@ func TestDatasetServiceUpdateDatasetResolvesEmbeddingInDatasetTenant(t *testing.
 		Update("permission", string(entity.TenantPermissionTeam)).Error; err != nil {
 		t.Fatalf("update kb permission: %v", err)
 	}
-	insertDatasetUpdateTeamMember(t, "user-1", "tenant-1")
-	grantDatasetTestResource(t, "tenant-1", "kb", "kb-1", "user-1", "write")
 	insertDatasetUpdateModelProvider(t, "provider-1", "tenant-1", "ZHIPU-AI")
 	insertDatasetUpdateModelInstance(t, "instance-1", "provider-1", "test")
 	embeddingModelID := "aabbccdd11223344aabbccdd11223344"
 	insertDatasetUpdateTenantModel(t, embeddingModelID, "provider-1", "instance-1", "embedding-2", int(entity.ModelTypeEmbedding))
-	enableDatasetTestModelAccess(t, "tenant-1", "user-1", "instance-1")
+	ensureDatasetTestMembership(t, "caller-1", "tenant-1", "normal")
+	ensureDatasetTestMembership(t, "caller-1", "caller-tenant", "owner")
+	grantDatasetTestResource(t, "tenant-1", "kb", "kb-1", "caller-1", "manage")
+	enableDatasetTestModelAccess(t, "tenant-1", "caller-1", "instance-1")
 
 	permission := string(entity.TenantPermissionTeam)
-	_, code, err := testDatasetUpdateService(t).UpdateDataset(withDatasetTestContext(t.Context(), "user-1", "tenant-1"), "kb-1", service.UpdateDatasetRequest{
+	ctx := withDatasetTestContext(t.Context(), "caller-1", "tenant-1")
+	_, code, err := testDatasetUpdateService(t).UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{
 		Permission:     &permission,
 		EmbeddingModel: &embeddingModelID,
 	})
@@ -612,7 +671,7 @@ func TestDatasetServiceUpdateDatasetResolvesEmbeddingInDatasetTenant(t *testing.
 		t.Fatalf("expected success code, got %d", code)
 	}
 
-	persisted, err := dao.NewKnowledgebaseDAO().GetByID(withDatasetTestContext(t.Context(), "user-1", "tenant-1"), db, "kb-1")
+	persisted, err := dao.NewKnowledgebaseDAO().GetByID(ctx, db, "kb-1")
 	if err != nil {
 		t.Fatalf("get dataset: %v", err)
 	}
@@ -637,6 +696,47 @@ func TestDatasetServiceUpdateDatasetValidatesName(t *testing.T) {
 	}
 	if err.Error() != "String should have at least 1 character" {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+// The description limit is stated in characters, and the column is longtext, so
+// a description under 65535 characters must be accepted even when its UTF-8
+// encoding is longer than 65535 bytes.
+func TestDatasetServiceUpdateDatasetCountsDescriptionLimitInCharacters(t *testing.T) {
+	db := setupDatasetUpdateTestDB(t)
+	pushServiceDB(t, db)
+	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Original")
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+
+	// 30000 CJK characters are 90000 bytes.
+	description := strings.Repeat("数", 30000)
+	_, _, err := testDatasetUpdateService(t).UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{Description: &description})
+	if err != nil {
+		t.Fatalf("a 30000-character description was rejected: %v", err)
+	}
+	persisted, err := dao.NewKnowledgebaseDAO().GetByID(ctx, db, "kb-1")
+	if err != nil {
+		t.Fatalf("get updated kb: %v", err)
+	}
+	if persisted.Description == nil || *persisted.Description != description {
+		t.Fatal("the 30000-character description was not persisted")
+	}
+
+	tooLong := strings.Repeat("数", 65536)
+	_, code, err := testDatasetUpdateService(t).UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{Description: &tooLong})
+	if err == nil {
+		t.Fatal("a 65536-character description was accepted")
+	}
+	if code != common.CodeDataError {
+		t.Fatalf("expected data error code, got %d", code)
+	}
+	if err.Error() != "String should have at most 65535 characters" {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	atLimit := strings.Repeat("a", 65535)
+	if _, _, err := testDatasetUpdateService(t).UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{Description: &atLimit}); err != nil {
+		t.Fatalf("a 65535-character description was rejected: %v", err)
 	}
 }
 
@@ -766,16 +866,20 @@ func TestDatasetServiceUpdateDatasetAcceptsProviderInstanceEmbedding(t *testing.
 	if code != common.CodeSuccess {
 		t.Fatalf("expected success code, got %d", code)
 	}
-	if result["embedding_model"] != embeddingModel {
-		t.Fatalf("expected embedding model %q, got %#v", embeddingModel, result["embedding_model"])
+	if result["embedding_model"] != "model-1" {
+		t.Fatalf("expected authoritative embedding id %q, got %#v", "model-1", result["embedding_model"])
 	}
 
 	persisted, err := dao.NewKnowledgebaseDAO().GetByID(ctx, db, "kb-1")
 	if err != nil {
 		t.Fatalf("get updated kb: %v", err)
 	}
-	if persisted.EmbdID != embeddingModel {
-		t.Fatalf("expected persisted embedding model %q, got %q", embeddingModel, persisted.EmbdID)
+	// embd_id and the response both carry the authoritative tenant_model row id.
+	if persisted.EmbdID != "model-1" {
+		t.Fatalf("expected authoritative embedding id %q, got %q", "model-1", persisted.EmbdID)
+	}
+	if persisted.TenantEmbdID == nil || *persisted.TenantEmbdID != persisted.EmbdID {
+		t.Fatalf("tenant_embd_id = %v, want dual-written %q", persisted.TenantEmbdID, persisted.EmbdID)
 	}
 }
 
@@ -798,8 +902,10 @@ func TestDatasetServiceUpdateDatasetAcceptsEmbeddingModelID(t *testing.T) {
 	if code != common.CodeSuccess {
 		t.Fatalf("expected success code, got %d", code)
 	}
+	// The caller passes an id; the response returns that authoritative id as
+	// stored without resolving it to a display name.
 	if result["embedding_model"] != embeddingModelID {
-		t.Fatalf("expected embedding model %q, got %#v", embeddingModelID, result["embedding_model"])
+		t.Fatalf("expected authoritative embedding id %q, got %#v", embeddingModelID, result["embedding_model"])
 	}
 
 	persisted, err := dao.NewKnowledgebaseDAO().GetByID(ctx, db, "kb-1")
@@ -1075,6 +1181,7 @@ func insertDatasetUpdateKB(t *testing.T, id, tenantID, name string) {
 
 	kb := &entity.Knowledgebase{
 		ID:           id,
+		UserID:       tenantID,
 		TenantID:     tenantID,
 		Name:         name,
 		EmbdID:       "BAAI/bge-large-zh-v1.5@Builtin",
@@ -1116,7 +1223,7 @@ func insertDatasetUpdateConnector(t *testing.T, id, tenantID string) {
 		Name:      "Test Connector",
 		Source:    "google_drive",
 		InputType: "oauth",
-		Config:    entity.JSONMap{"sync_deleted_files": false},
+		Config:    entity.ConnectorConfig{"sync_deleted_files": false},
 		Status:    string(entity.TaskStatusDone),
 	}
 	if err := dao.DB.Create(connector).Error; err != nil {
@@ -1313,15 +1420,14 @@ func TestUpdateDataset_AcceptsValidComponentParams_Builtin(t *testing.T) {
 	}
 }
 
-func TestUpdateDatasetUsesTenantModelIDForExtractorDefault(t *testing.T) {
+func TestUpdateDatasetUsesAuthoritativeLLMIDForExtractorDefault(t *testing.T) {
 	db := setupDatasetUpdateTestDB(t)
 	pushServiceDB(t, db)
 	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Original")
 	if err := db.Model(&entity.UserTenant{}).
 		Where("user_id = ? AND tenant_id = ?", "tenant-1", "tenant-1").
 		Updates(map[string]interface{}{
-			"llm_id":        "glm-4-flash@CI@ZHIPU-AI",
-			"tenant_llm_id": "chat-model-id",
+			"llm_id": "chat-model-id",
 		}).Error; err != nil {
 		t.Fatalf("set default chat model: %v", err)
 	}
@@ -1356,8 +1462,7 @@ func TestUpdateDatasetUsesTenantModelIDForExtractorDefault(t *testing.T) {
 func extractorNodeMetadataInTest(t *testing.T, cfg map[string]interface{}) map[string]interface{} {
 	t.Helper()
 	for cpnID, raw := range cfg {
-		lower := strings.ToLower(cpnID)
-		if !strings.HasPrefix(lower, "extractor:") && !strings.HasPrefix(lower, "extractor_") {
+		if !common.IsExtractorComponentID(cpnID) {
 			continue
 		}
 		params, ok := raw.(map[string]interface{})
@@ -1588,10 +1693,8 @@ func TestUpdateDataset_SwitchCanvasToBuiltinValidatesAgainstBuiltin(t *testing.T
 
 // TestUpdateDatasetPagerankUnchangedIsANoOpOnInfinity pins Python's guard: the
 // engine capability is consulted ONLY when the requested pagerank differs from
-// the stored one (`if "pagerank" in req and req["pagerank"] != kb.pagerank`,
-// dataset_api_service.py:392). A settings form re-sending the value the dataset
-// already has must not fail on a non-ES engine; a real change still must
-// (Python's own tests assert that message:
+// the stored one. A settings form re-sending the value the dataset already has
+// must not fail on a non-ES engine; a real change still must (returning:
 // test/testcases/restful_api/test_datasets.py:620).
 func TestUpdateDatasetPagerankUnchangedIsANoOpOnInfinity(t *testing.T) {
 	db := setupDatasetUpdateTestDB(t)
@@ -1622,5 +1725,49 @@ func TestUpdateDatasetPagerankUnchangedIsANoOpOnInfinity(t *testing.T) {
 	}
 	if persisted.Pagerank != 0 {
 		t.Fatalf("pagerank = %d, want the rejected update rolled back", persisted.Pagerank)
+	}
+}
+
+// TestUpdateDatasetUnchangedParserConfigIsNotRebuilt pins the guard on the
+// parser_config rebuild: a client that echoes the stored config back verbatim
+// (an SDK round trip, or a form that happens to match) must not get it rebuilt.
+// The rebuild re-serialises the config from the pipeline DSL — dropping params
+// the DSL no longer declares and filling in current defaults — so firing it on a
+// copy would be a change the caller never asked for.
+func TestUpdateDatasetUnchangedParserConfigIsNotRebuilt(t *testing.T) {
+	db := setupDatasetUpdateTestDB(t)
+	pushServiceDB(t, db)
+	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Original")
+
+	// A param the DSL clean-up would drop: its presence afterwards is the proof
+	// that no rebuild ran.
+	stored := entity.JSONMap{
+		"GeneralChunker:SixApplesFall": map[string]interface{}{
+			"preprocess":       []interface{}{"main_content"},
+			"chunk_token_size": float64(256),
+		},
+	}
+	if err := db.Model(&entity.Knowledgebase{}).Where("id = ?", "kb-1").Update("parser_config", stored).Error; err != nil {
+		t.Fatalf("seed parser config: %v", err)
+	}
+
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+	if _, code, err := testDatasetUpdateService(t).UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{
+		ParserConfig: map[string]interface{}{
+			"GeneralChunker:SixApplesFall": map[string]interface{}{
+				"preprocess":       []interface{}{"main_content"},
+				"chunk_token_size": float64(256),
+			},
+		},
+	}); err != nil || code != common.CodeSuccess {
+		t.Fatalf("UpdateDataset err=%v code=%d", err, code)
+	}
+
+	persisted, err := dao.NewKnowledgebaseDAO().GetByID(ctx, db, "kb-1")
+	if err != nil {
+		t.Fatalf("get updated dataset: %v", err)
+	}
+	if !datasetJSONEqual(persisted.ParserConfig, stored) {
+		t.Fatalf("parser_config = %#v, want the stored config untouched", persisted.ParserConfig)
 	}
 }

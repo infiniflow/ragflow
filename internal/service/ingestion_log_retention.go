@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package service
 
 import (
@@ -285,15 +301,25 @@ func (s *IngestionTaskService) trimIngestionDocument(ctx context.Context, docume
 			preserved[preservePipelineLogID] = struct{}{}
 		}
 
-		eventCounts := make(map[string]int, len(runs))
-		for _, run := range runs {
-			var count int64
-			if err := tx.WithContext(ctx).Model(&entity.IngestionTaskLog{}).
-				Where("pipeline_log_id = ?", run.ID).Count(&count).Error; err != nil {
-				return err
-			}
-			eventCounts[run.ID] = int(count)
-			result.BeforeEvents += int(count)
+		runIDs := make([]string, len(runs))
+		for i, run := range runs {
+			runIDs[i] = run.ID
+		}
+		var countRows []struct {
+			PipelineLogID string `gorm:"column:pipeline_log_id"`
+			Count         int64  `gorm:"column:event_count"`
+		}
+		if err := tx.WithContext(ctx).Model(&entity.IngestionTaskLog{}).
+			Select("pipeline_log_id, COUNT(*) AS event_count").
+			Where("pipeline_log_id IN ?", runIDs).
+			Group("pipeline_log_id").
+			Scan(&countRows).Error; err != nil {
+			return err
+		}
+		eventCounts := make(map[string]int, len(countRows))
+		for _, row := range countRows {
+			eventCounts[row.PipelineLogID] = int(row.Count)
+			result.BeforeEvents += int(row.Count)
 		}
 		result.AfterEvents = result.BeforeEvents
 

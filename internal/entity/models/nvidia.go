@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"net/url"
 	"ragflow/internal/common"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -268,8 +269,7 @@ type nvidiaRerankResponse struct {
 }
 
 // Rerank scores documents against the query using an NVIDIA NIM
-// reranking model. Mirrors the Python NvidiaRerank class in
-// rag/llm/rerank_model.py for payload shape (passages/query/logit).
+// reranking model (passages/query/logit payload shape).
 // Defaults top_n to len(documents) so the API returns a score per
 // input; callers may shrink it via RerankConfig.TopN, in which case
 // only the top RerankConfig.TopN entries come back. Returned
@@ -637,7 +637,7 @@ func filterNvidiaHostedModels(models []ListModelResponse, catalog *nvidiaCatalog
 }
 
 func nvidiaCatalogResourceIsActive(resource nvidiaCatalogResource, now time.Time) bool {
-	if !containsNvidiaCatalogValue(nvidiaCatalogLabelValues(resource, "nimType", false), "Free Endpoint") {
+	if !slices.Contains(nvidiaCatalogLabelValues(resource, "nimType", false), "Free Endpoint") {
 		return false
 	}
 	deprecation := ""
@@ -674,15 +674,6 @@ func nvidiaCatalogLabelValues(resource nvidiaCatalogResource, key string, unreso
 func nvidiaCatalogKey(publisher, modelName string) string {
 	publisher = strings.ReplaceAll(strings.ToLower(strings.TrimSpace(publisher)), "_", "-")
 	return publisher + "\x00" + modelName
-}
-
-func containsNvidiaCatalogValue(values []string, target string) bool {
-	for _, value := range values {
-		if value == target {
-			return true
-		}
-	}
-	return false
 }
 
 func parseNvidiaModelList(modelList ModelList, provider *Provider) []ListModelResponse {

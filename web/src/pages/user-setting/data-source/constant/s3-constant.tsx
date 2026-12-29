@@ -59,7 +59,7 @@ export const S3Constant = (t: TFunction) => [
   {
     label: t('setting.dataSourceFieldMode'),
     name: 'config.bucket_type',
-    type: FormFieldType.Segmented,
+    type: FormFieldType.RadioGroup,
     options: [
       { label: 'S3', value: 's3' },
       {
@@ -71,7 +71,7 @@ export const S3Constant = (t: TFunction) => [
   {
     label: t('setting.dataSourceFieldAuthentication'),
     name: 'config.credentials.authentication_method',
-    type: FormFieldType.Segmented,
+    type: FormFieldType.RadioGroup,
     options: [
       { label: t('setting.dataSourceOptionAccessKey'), value: 'access_key' },
       { label: t('setting.dataSourceOptionIamRole'), value: 'iam_role' },

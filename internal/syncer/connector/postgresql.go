@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package connector
@@ -27,7 +27,7 @@ import (
 	"io"
 	"net"
 	"net/url"
-	"regexp"
+	"ragflow/internal/common"
 	"sort"
 	"strconv"
 	"strings"
@@ -36,6 +36,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
+
+	"ragflow/internal/utility/sqllex"
 )
 
 const (
@@ -45,12 +47,11 @@ const (
 
 // PostgreSQLConnector imports PostgreSQL rows as documents.
 //
-// It mirrors the Python RDBMSConnector's PostgreSQL dialect: a custom SQL
-// query runs verbatim, otherwise every table in the public schema is loaded.
-// Rows become documents whose content is built from the configured content
-// columns (or every column), the id column (or an MD5 of the content) forms
-// the stable document id, and the timestamp column drives incremental sync
-// and the document update time.
+// A custom SQL query runs verbatim; otherwise every table in the public schema
+// is loaded. Rows become documents whose content is built from the configured
+// content columns (or every column), the id column (or an MD5 of the content)
+// forms the stable document id, and the timestamp column drives incremental
+// sync and the document update time.
 type PostgreSQLConnector struct {
 	host            string
 	port            int
@@ -70,7 +71,7 @@ type PostgreSQLConnector struct {
 	openDB func(dsn string) (*sql.DB, error)
 }
 
-// NewPostgreSQLConnector creates a PostgreSQL connector from Python-compatible config.
+// NewPostgreSQLConnector creates a PostgreSQL connector from connector config.
 func NewPostgreSQLConnector(config map[string]any) (*PostgreSQLConnector, error) {
 	credentials, _ := config["credentials"].(map[string]any)
 	connector := &PostgreSQLConnector{
@@ -137,16 +138,12 @@ func (c *PostgreSQLConnector) ValidateConnectorSetting(ctx context.Context, requ
 
 // OpenSync opens one PostgreSQL sync session.
 func (c *PostgreSQLConnector) OpenSync(ctx context.Context, request SyncRequest) (SyncSession, error) {
-	db, err := c.open()
+	mode := request.rdbmsMode(c.idColumn, c.timestampColumn)
+	db, bases, err := c.openQueries(ctx, mode != rdbmsVerbatim)
 	if err != nil {
 		return nil, err
 	}
-	bases, err := c.baseQueries(ctx, db)
-	if err != nil {
-		db.Close()
-		return nil, err
-	}
-	queries := c.buildSyncQueries(bases, request)
+	queries := c.buildSyncQueries(bases, request, mode)
 	orderColumn := c.syncOrderColumn(request)
 	session := &postgresSyncSession{
 		connector:         c,
@@ -171,13 +168,8 @@ func (c *PostgreSQLConnector) OpenSync(ctx context.Context, request SyncRequest)
 
 // OpenPrune opens one complete PostgreSQL prune snapshot session.
 func (c *PostgreSQLConnector) OpenPrune(ctx context.Context, request PruneRequest) (PruneSession, error) {
-	db, err := c.open()
+	db, bases, err := c.openQueries(ctx, true)
 	if err != nil {
-		return nil, err
-	}
-	bases, err := c.baseQueries(ctx, db)
-	if err != nil {
-		db.Close()
 		return nil, err
 	}
 	queries := make([]string, 0, len(bases))
@@ -188,9 +180,8 @@ func (c *PostgreSQLConnector) OpenPrune(ctx context.Context, request PruneReques
 }
 
 // open builds a PostgreSQL connection from the connector settings. The DSN
-// carries connector-controlled sslmode (default prefer, matching Python's
-// psycopg2) and a finite connect_timeout so an unreachable host cannot hang
-// a sync worker.
+// carries connector-controlled sslmode (defaulting to prefer) and a finite
+// connect_timeout so an unreachable host cannot hang a sync worker.
 func (c *PostgreSQLConnector) open() (*sql.DB, error) {
 	dsn := url.URL{
 		Scheme: "postgres",
@@ -234,13 +225,14 @@ func postgresPinnedDial(pinIP net.IP, port string, timeout time.Duration) func(c
 	}
 }
 
-// baseQueries returns the configured query or a SELECT per table. Table names
+func (c *PostgreSQLConnector) openQueries(ctx context.Context, wrapped bool) (rdbmsSessionDB, []rdbmsQuery, error) {
+	return openRDBMSQueries(ctx, c.open, c.tableQueries, c.query, sqllex.PostgreSQL, wrapped)
+}
+
+// tableQueries returns a SELECT per table. Table names
 // are sorted so the sync stream order is stable across runs and a resume
 // cursor can reliably skip already-processed tables.
-func (c *PostgreSQLConnector) baseQueries(ctx context.Context, db *sql.DB) ([]rdbmsQuery, error) {
-	if c.query != "" {
-		return []rdbmsQuery{{name: "", sql: c.query}}, nil
-	}
+func (c *PostgreSQLConnector) tableQueries(ctx context.Context, db *sql.DB) ([]rdbmsQuery, error) {
 	rows, err := db.QueryContext(ctx, "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'")
 	if err != nil {
 		return nil, err
@@ -276,10 +268,10 @@ func quotePostgresIdentifier(name string) string {
 // one is available, so a checkpoint can resume the stream from an anchor.
 // Each query carries an unordered fallback used when a custom SQL query does
 // not expose the configured ordering column.
-func (c *PostgreSQLConnector) buildSyncQueries(bases []rdbmsQuery, request SyncRequest) []rdbmsSyncQuery {
+func (c *PostgreSQLConnector) buildSyncQueries(bases []rdbmsQuery, request SyncRequest, mode rdbmsSyncMode) []rdbmsSyncQuery {
 	queries := make([]rdbmsSyncQuery, 0, len(bases))
-	switch {
-	case !request.FromBeginning && c.timestampColumn != "":
+	switch mode {
+	case rdbmsTimeWindow:
 		start := request.WindowStart
 		end := &request.WindowEnd
 		for _, base := range bases {
@@ -290,13 +282,13 @@ func (c *PostgreSQLConnector) buildSyncQueries(bases []rdbmsQuery, request SyncR
 				fallback: c.buildTimeFilteredQuery(base.sql, start, end),
 			})
 		}
-	case request.FromBeginning && c.idColumn != "":
+	case rdbmsOrderByID:
 		for _, base := range bases {
 			queries = append(queries, rdbmsSyncQuery{
 				name:     base.name,
 				sql:      c.buildOrderedQuery(base.sql, c.idColumn),
 				ordered:  true,
-				fallback: c.wrapQuery(base.sql),
+				fallback: wrapRDBMSQuery(base.sql, "*"),
 			})
 		}
 	default:
@@ -324,7 +316,7 @@ func (c *PostgreSQLConnector) syncOrderColumn(request SyncRequest) string {
 // buildOrderedQuery wraps the base query and orders it by a stable column so
 // connector sync can resume from a checkpoint.
 func (c *PostgreSQLConnector) buildOrderedQuery(base, orderColumn string) string {
-	return c.wrapQuery(base) + " ORDER BY ragflow_src." + orderColumn + " ASC"
+	return wrapRDBMSQuery(base, "*") + " ORDER BY ragflow_src." + orderColumn + " ASC"
 }
 
 // buildTimeFilteredQuery wraps the base query and appends timestamp bounds.
@@ -336,7 +328,7 @@ func (c *PostgreSQLConnector) buildTimeFilteredQuery(base string, start, end *ti
 	if end != nil {
 		conditions = append(conditions, fmt.Sprintf("ragflow_src.%s <= %s", c.timestampColumn, c.formatDatetime(*end)))
 	}
-	query := c.wrapQuery(base)
+	query := wrapRDBMSQuery(base, "*")
 	if len(conditions) > 0 {
 		query = query + " WHERE " + strings.Join(conditions, " AND ")
 	}
@@ -364,32 +356,13 @@ func (c *PostgreSQLConnector) buildSlimQuery(base string) string {
 		columns = c.contentColumns
 	}
 	if len(columns) == 0 {
-		return c.wrapQuery(base)
+		return wrapRDBMSQuery(base, "*")
 	}
 	selects := make([]string, 0, len(columns))
 	for _, column := range columns {
 		selects = append(selects, fmt.Sprintf("ragflow_src.%s", column))
 	}
-	return fmt.Sprintf("SELECT %s FROM (%s) AS ragflow_src", strings.Join(selects, ", "), c.stripOrderBy(base))
-}
-
-// wrapQuery wraps the base query as a derived table named ragflow_src.
-func (c *PostgreSQLConnector) wrapQuery(base string) string {
-	return fmt.Sprintf("SELECT * FROM (%s) AS ragflow_src", c.stripOrderBy(base))
-}
-
-// stripOrderBy removes a trailing top-level ORDER BY clause.
-func (c *PostgreSQLConnector) stripOrderBy(query string) string {
-	pattern := regexp.MustCompile(`(?i)\border\s+by\b`)
-	cleaned := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(query), ";"))
-	matches := pattern.FindAllStringIndex(cleaned, -1)
-	for i := len(matches) - 1; i >= 0; i-- {
-		prefix := cleaned[:matches[i][0]]
-		if strings.Count(prefix, "(") == strings.Count(prefix, ")") {
-			return strings.TrimSpace(prefix)
-		}
-	}
-	return cleaned
+	return wrapRDBMSQuery(base, strings.Join(selects, ", "))
 }
 
 // formatDatetime renders a UTC time as an ISO-8601 PostgreSQL literal.
@@ -472,8 +445,8 @@ func (c *PostgreSQLConnector) buildContent(row map[string]any, columns []string)
 	return strings.Join(parts, "\n\n")
 }
 
-// buildDocumentID derives the stable document id, matching the Python format
-// "postgresql:<database>:<id value>" with an MD5 content fallback.
+// buildDocumentID derives the stable document id in the format
+// "postgresql:<database>:<id value>", falling back to an MD5 hash of the content.
 func (c *PostgreSQLConnector) buildDocumentID(row map[string]any, orderedColumns []string) string {
 	if c.idColumn != "" {
 		if value, ok := row[c.idColumn]; ok && value != nil {
@@ -512,8 +485,10 @@ func (c *PostgreSQLConnector) rowToSourceDocument(row map[string]any, orderedCol
 			semanticID = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(fmt.Sprint(value), "\n", " "), "\r", " "))
 			if semanticID == "" {
 				semanticID = "database_record"
-			} else if len(semanticID) > 100 {
-				semanticID = semanticID[:100]
+			} else {
+				// Cap by runes: a byte cut can split a multi-byte character
+				// and leave an invalid UTF-8 document name.
+				semanticID = common.TruncateRunes(semanticID, 100)
 			}
 		}
 	}
@@ -544,8 +519,8 @@ func (c *PostgreSQLConnector) renderValue(value any) string {
 	return fmt.Sprint(value)
 }
 
-// formatMetadataValue formats a row value for metadata, mirroring Python's
-// isoformat for datetimes and string rendering otherwise.
+// formatMetadataValue formats a row value for metadata as RFC3339 for
+// timestamps and string rendering otherwise.
 func (c *PostgreSQLConnector) formatMetadataValue(value any) string {
 	if typed, ok := value.(time.Time); ok {
 		return typed.Format(time.RFC3339)
@@ -601,7 +576,7 @@ func (c *PostgreSQLConnector) splitColumns(value any) []string {
 
 type postgresSyncSession struct {
 	connector  *PostgreSQLConnector
-	db         *sql.DB
+	db         rdbmsSessionDB
 	queries    []string
 	queryNames []string
 	// orderedFlags[i] reports whether queries[i] carries a stable ORDER BY.
@@ -649,7 +624,7 @@ func (s *postgresSyncSession) NextBatch(ctx context.Context) (SyncBatch, error) 
 		}
 		row, columns, err := s.connector.scanRow(s.rows)
 		if err != nil {
-			// Skip rows that fail to convert (mirrors Python).
+			// Skip rows that fail to scan/convert rather than aborting the batch.
 			continue
 		}
 		if doc, ok := s.connector.rowToSourceDocument(row, columns); ok {
@@ -796,7 +771,7 @@ func isPostgresUnknownColumn(err error) bool {
 
 type postgresPruneSession struct {
 	connector  *PostgreSQLConnector
-	db         *sql.DB
+	db         rdbmsSessionDB
 	queries    []string
 	queryIndex int
 	rows       *sql.Rows

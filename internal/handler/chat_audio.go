@@ -12,12 +12,12 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package handler
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -31,7 +31,8 @@ import (
 
 	"ragflow/internal/common"
 	modelModule "ragflow/internal/entity/models"
-	"ragflow/internal/service"
+	"ragflow/internal/permission"
+	"ragflow/internal/utility"
 )
 
 const (
@@ -73,7 +74,7 @@ func (h *ChatHandler) ChatAudioSpeech(c *gin.Context) {
 		return
 	}
 
-	ttsModel, err := h.modelFactory.NewDefaultTTSModel(ctx, service.Identity{UserID: user.ID, TenantID: user.ID})
+	ttsModel, err := h.modelFactory.NewDefaultTTSModel(permission.WithTenantID(ctx, user.ID))
 	if err != nil {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
@@ -174,7 +175,7 @@ func (h *ChatHandler) ChatAudioSpeech(c *gin.Context) {
 	}
 	if !headerWritten {
 		if firstSynthErr != nil {
-			common.RespondError(c, common.CodeServerError, fmt.Sprintf("TTS synthesis failed for model %s (%s)", modelName, providerName))
+			common.RespondError(c, common.CodeServerError, fmt.Sprintf("TTS synthesis failed for model %s (%s): %v", modelName, providerName, firstSynthErr))
 			return
 		}
 		common.RespondError(c, common.CodeServerError, fmt.Sprintf("TTS synthesis produced no audio for model %s (%s)", modelName, providerName))
@@ -240,7 +241,7 @@ func (h *ChatHandler) ChatAudioTranscription(c *gin.Context) {
 
 	fileHeader, err := c.FormFile("file")
 	if err != nil {
-		common.RespondError(c, common.CodeArgumentError, "Missing 'file' in multipart form-data")
+		common.RespondError(c, common.CodeArgumentError, "Missing 'file' in multipart form-data: "+err.Error())
 		return
 	}
 
@@ -265,7 +266,7 @@ func (h *ChatHandler) ChatAudioTranscription(c *gin.Context) {
 		return
 	}
 
-	asrModel, err := h.modelFactory.NewDefaultASRModel(ctx, service.Identity{UserID: user.ID, TenantID: user.ID})
+	asrModel, err := h.modelFactory.NewDefaultASRModel(permission.WithTenantID(ctx, user.ID))
 	if err != nil {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
@@ -292,7 +293,7 @@ func (h *ChatHandler) ChatAudioTranscription(c *gin.Context) {
 			} else {
 				event["event"] = "partial"
 			}
-			data, _ := json.Marshal(event)
+			data := utility.MustJSON(event)
 			if _, err := c.Writer.WriteString(fmt.Sprintf("data: %s\n\n", data)); err != nil {
 				return err
 			}
@@ -302,7 +303,7 @@ func (h *ChatHandler) ChatAudioTranscription(c *gin.Context) {
 
 		if err = asrModel.TranscribeWithSender(ctx, &tmpPath, &modelModule.ASRConfig{}, nil, sender); err != nil {
 			errEvent := map[string]interface{}{"event": "error", "text": err.Error()}
-			data, _ := json.Marshal(errEvent)
+			data := utility.MustJSON(errEvent)
 			_, _ = c.Writer.WriteString(fmt.Sprintf("data: %s\n\n", data))
 			c.Writer.Flush()
 			return
@@ -311,7 +312,7 @@ func (h *ChatHandler) ChatAudioTranscription(c *gin.Context) {
 			// Drivers are expected to terminate the stream with "[DONE]"; send
 			// it here when they do not, so clients always see a completion event.
 			doneEvent := map[string]interface{}{"event": "done", "text": "[DONE]"}
-			data, _ := json.Marshal(doneEvent)
+			data := utility.MustJSON(doneEvent)
 			_, _ = c.Writer.WriteString(fmt.Sprintf("data: %s\n\n", data))
 			c.Writer.Flush()
 		}

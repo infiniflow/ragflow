@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package component
 
 import (
@@ -16,9 +32,6 @@ func TestBuildParserOutputsUsesProduced(t *testing.T) {
 	// Produced result (JSON present) => structured output emitted.
 	produced := parser.ParseResult{JSON: []parser.DocItem{parser.NewTextJSONItem("hi")}}
 	out := buildParserOutputs(t.Context(), produced, "f.pdf", nil, "")
-	if out["output_format"] != "json" {
-		t.Errorf("produced result must set output_format=json, got %v", out["output_format"])
-	}
 	if _, ok := out["json"]; !ok {
 		t.Error("produced result must emit json")
 	}

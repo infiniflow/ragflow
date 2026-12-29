@@ -18,8 +18,15 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"time"
 )
+
+// ErrSharedBucketRemoval reports a RemoveBucket or RemoveEmptyBucket call that
+// refused because the deployment keeps several logical buckets in one physical
+// bucket. That physical bucket belongs to the deployment, not to a dataset, so
+// it outlives the dataset the caller is removing.
+var ErrSharedBucketRemoval = errors.New("shared bucket mode does not isolate objects by logical bucket")
 
 // StorageType represents the type of storage backend
 type StorageType int
@@ -81,7 +88,7 @@ type Storage interface {
 	// ObjectExists distinguishes a missing object from a storage error
 	ObjectExists(ctx context.Context, bucket, fnm string) (bool, error)
 
-	// ListObjects list all objects of the bucket
+	// ListObjects lists object keys relative to the logical bucket.
 	ListObjects(ctx context.Context, bucket string, tenantID ...string) ([]string, error)
 
 	// GetPresignedURL generates a presigned URL for accessing an object

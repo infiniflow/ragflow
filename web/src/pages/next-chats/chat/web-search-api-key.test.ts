@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { WebSearchProvider } from '@/constants/chat';
 import type { PromptConfig } from '@/interfaces/database/chat';
 import {
@@ -111,6 +127,63 @@ describe('getWebSearchApiKey', () => {
     expect(getWebSearchApiKey(promptConfig)).toBeUndefined();
   });
 
+  it('uses only the selected Keirolabs key', () => {
+    const promptConfig = {
+      web_search_provider: WebSearchProvider.Keirolabs,
+      keirolabs_api_key: 'keirolabs-test',
+      tavily_api_key: 'tvly-test',
+    } as PromptConfig;
+
+    expect(getWebSearchApiKey(promptConfig)).toBe('keirolabs-test');
+  });
+
+  it('does not fall back to Tavily when Keirolabs is selected without a key', () => {
+    const promptConfig = {
+      web_search_provider: WebSearchProvider.Keirolabs,
+      tavily_api_key: 'tvly-test',
+    } as PromptConfig;
+
+    expect(getWebSearchApiKey(promptConfig)).toBeUndefined();
+  });
+
+  it('uses only the selected Olostep key', () => {
+    const promptConfig = {
+      web_search_provider: WebSearchProvider.Olostep,
+      olostep_api_key: 'olostep-test',
+      tavily_api_key: 'tvly-test',
+    } as PromptConfig;
+
+    expect(getWebSearchApiKey(promptConfig)).toBe('olostep-test');
+  });
+
+  it('does not fall back to Tavily when Olostep is selected without a key', () => {
+    const promptConfig = {
+      web_search_provider: WebSearchProvider.Olostep,
+      tavily_api_key: 'tvly-test',
+    } as PromptConfig;
+
+    expect(getWebSearchApiKey(promptConfig)).toBeUndefined();
+  });
+
+  it('uses only the selected Perplexity key', () => {
+    const promptConfig = {
+      web_search_provider: WebSearchProvider.Perplexity,
+      perplexity_api_key: 'pplx-test',
+      tavily_api_key: 'tvly-test',
+    } as PromptConfig;
+
+    expect(getWebSearchApiKey(promptConfig)).toBe('pplx-test');
+  });
+
+  it('does not fall back to Tavily when Perplexity is selected without a key', () => {
+    const promptConfig = {
+      web_search_provider: WebSearchProvider.Perplexity,
+      tavily_api_key: 'tvly-test',
+    } as PromptConfig;
+
+    expect(getWebSearchApiKey(promptConfig)).toBeUndefined();
+  });
+
   it('uses only the selected SearchApi key', () => {
     const promptConfig = {
       web_search_provider: WebSearchProvider.SearchApi,
@@ -124,6 +197,44 @@ describe('getWebSearchApiKey', () => {
   it('does not fall back to Tavily when SearchApi is selected without a key', () => {
     const promptConfig = {
       web_search_provider: WebSearchProvider.SearchApi,
+      tavily_api_key: 'tvly-test',
+    } as PromptConfig;
+
+    expect(getWebSearchApiKey(promptConfig)).toBeUndefined();
+  });
+
+  it('uses only the selected SpecStream key', () => {
+    const promptConfig = {
+      web_search_provider: WebSearchProvider.SpecStream,
+      specstream_api_key: 'specstream-test',
+      tavily_api_key: 'tvly-test',
+    } as PromptConfig;
+
+    expect(getWebSearchApiKey(promptConfig)).toBe('specstream-test');
+  });
+
+  it('does not fall back to Tavily when SpecStream is selected without a key', () => {
+    const promptConfig = {
+      web_search_provider: WebSearchProvider.SpecStream,
+      tavily_api_key: 'tvly-test',
+    } as PromptConfig;
+
+    expect(getWebSearchApiKey(promptConfig)).toBeUndefined();
+  });
+
+  it('uses only the selected Tapline key', () => {
+    const promptConfig = {
+      web_search_provider: WebSearchProvider.Tapline,
+      tapline_api_key: 'tapline-test',
+      tavily_api_key: 'tvly-test',
+    } as PromptConfig;
+
+    expect(getWebSearchApiKey(promptConfig)).toBe('tapline-test');
+  });
+
+  it('does not fall back to Tavily when Tapline is selected without a key', () => {
+    const promptConfig = {
+      web_search_provider: WebSearchProvider.Tapline,
       tavily_api_key: 'tvly-test',
     } as PromptConfig;
 
@@ -235,10 +346,10 @@ describe('You.com key selection', () => {
   });
 });
 
-// Brave, Exa, Firecrawl, Linkup and Parallel all authenticate with a key and
-// have no keyless path, so none of them may show up as "usable" without one.
+// Brave, Exa, Firecrawl, Linkup, Octen and Parallel all authenticate with a key
+// and have no keyless path, so none of them may show up as "usable" without one.
 // Exa has a free tier of 1,000 requests/month, but it is not keyless.
-describe('keyed providers added in 2026-09', () => {
+describe('providers that require a key', () => {
   const cases = [
     {
       provider: WebSearchProvider.Brave,
@@ -259,6 +370,11 @@ describe('keyed providers added in 2026-09', () => {
       provider: WebSearchProvider.Linkup,
       keyName: 'linkup_api_key',
       key: 'linkup-test',
+    },
+    {
+      provider: WebSearchProvider.Octen,
+      keyName: 'octen_api_key',
+      key: 'octen-test',
     },
     {
       provider: WebSearchProvider.Parallel,
@@ -306,11 +422,23 @@ describe('provider key field mapping', () => {
     expect(getWebSearchApiKeyField(WebSearchProvider.Firecrawl)).toBe(
       'firecrawl_api_key',
     );
+    expect(getWebSearchApiKeyField(WebSearchProvider.Keirolabs)).toBe(
+      'keirolabs_api_key',
+    );
+    expect(getWebSearchApiKeyField(WebSearchProvider.Olostep)).toBe(
+      'olostep_api_key',
+    );
     expect(getWebSearchApiKeyField(WebSearchProvider.Linkup)).toBe(
       'linkup_api_key',
     );
+    expect(getWebSearchApiKeyField(WebSearchProvider.Octen)).toBe(
+      'octen_api_key',
+    );
     expect(getWebSearchApiKeyField(WebSearchProvider.Parallel)).toBe(
       'parallel_api_key',
+    );
+    expect(getWebSearchApiKeyField(WebSearchProvider.Perplexity)).toBe(
+      'perplexity_api_key',
     );
     expect(getWebSearchApiKeyField(WebSearchProvider.Querit)).toBe(
       'querit_api_key',
@@ -323,6 +451,12 @@ describe('provider key field mapping', () => {
     );
     expect(getWebSearchApiKeyField(WebSearchProvider.Serply)).toBe(
       'serply_api_key',
+    );
+    expect(getWebSearchApiKeyField(WebSearchProvider.SpecStream)).toBe(
+      'specstream_api_key',
+    );
+    expect(getWebSearchApiKeyField(WebSearchProvider.Tapline)).toBe(
+      'tapline_api_key',
     );
     expect(getWebSearchApiKeyField(WebSearchProvider.Tavily)).toBe(
       'tavily_api_key',

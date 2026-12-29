@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package models
 
 import (
@@ -132,16 +148,16 @@ func TestAnonRouterProviderConfig(t *testing.T) {
 	}
 
 	// AnonRouter relays text-generation models only; the multimodal ones carry
-	// the extra "vision" type, and every entry must declare both token limits
+	// the extra "vlm" type, and every entry must declare both token limits
 	// and tool support.
 	vision := map[string]bool{}
 	for _, model := range provider.Models {
 		switch {
 		case len(model.ModelTypes) == 1 && model.ModelTypes[0] == "chat":
-		case len(model.ModelTypes) == 2 && model.ModelTypes[0] == "chat" && model.ModelTypes[1] == "vision":
+		case len(model.ModelTypes) == 2 && model.ModelTypes[0] == "chat" && model.ModelTypes[1] == "vlm":
 			vision[model.Name] = true
 		default:
-			t.Errorf("%s model_types=%v, want [chat] or [chat vision]", model.Name, model.ModelTypes)
+			t.Errorf("%s model_types=%v, want [chat] or [chat vlm]", model.Name, model.ModelTypes)
 		}
 		if model.ContextLength == nil || model.MaxOutput == nil {
 			t.Errorf("%s missing context_length/max_output", model.Name)
@@ -160,12 +176,12 @@ func TestAnonRouterProviderConfig(t *testing.T) {
 	// vision type wholesale or applies it to every entry.
 	for _, name := range []string{"anthropic/claude-sonnet-5", "google/gemini-3.8-flash", "openai/gpt-6-astra"} {
 		if !vision[name] {
-			t.Errorf("%s should declare vision", name)
+			t.Errorf("%s should declare vlm", name)
 		}
 	}
 	for _, name := range []string{"deepseek/deepseek-v4-pro", "openai/gpt-oss-120b", "tencent/hy3"} {
 		if vision[name] {
-			t.Errorf("%s should not declare vision", name)
+			t.Errorf("%s should not declare vlm", name)
 		}
 	}
 }

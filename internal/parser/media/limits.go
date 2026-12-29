@@ -1,23 +1,22 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package media
 
 import (
-	"os"
-	"strconv"
-
 	"ragflow/internal/common"
 )
 
@@ -48,7 +47,7 @@ func LoadLimits() Limits {
 // the run media cache. Set RAGFLOW_MEDIA_IMAGE_MAX_BYTES to a positive byte
 // count to change it.
 func ImageMaxBytes() int {
-	if n, err := strconv.Atoi(os.Getenv(common.EnvMediaImageMaxBytes)); err == nil && n > 0 && n <= int(^uint(0)>>1)/4*3 {
+	if n := common.GetEnvInt(common.EnvMediaImageMaxBytes, 0); n > 0 && n <= int(^uint(0)>>1)/4*3 {
 		return n
 	}
 	return defaultImageMaxBytes
@@ -58,7 +57,7 @@ func ImageMaxBytes() int {
 // in the media cache. Set RAGFLOW_MEDIA_MAX_IMAGES_PER_RUN to a positive count
 // to change it.
 func MediaMaxImagesPerRun() int {
-	if n, err := strconv.Atoi(os.Getenv(common.EnvMediaMaxImagesPerRun)); err == nil && n > 0 {
+	if n := common.GetEnvInt(common.EnvMediaMaxImagesPerRun, 0); n > 0 {
 		return n
 	}
 	return defaultMediaMaxImagesPerRun
@@ -68,8 +67,8 @@ func MediaMaxImagesPerRun() int {
 // the media cache. Set RAGFLOW_MEDIA_MAX_BYTES_PER_RUN to a positive byte count
 // to change it.
 func MediaMaxBytesPerRun() int64 {
-	if n, err := strconv.ParseInt(os.Getenv(common.EnvMediaMaxBytesPerRun), 10, 64); err == nil && n > 0 {
-		return n
+	if n := common.GetEnvInt(common.EnvMediaMaxBytesPerRun, 0); n > 0 {
+		return int64(n)
 	}
 	return defaultMediaMaxBytesPerRun
 }

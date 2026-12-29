@@ -1,16 +1,18 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package chunker
 
@@ -38,14 +40,14 @@ func TestTokenChunker_OversizeUnitSplit(t *testing.T) {
 			name: "text path",
 			conf: map[string]any{"chunk_token_size": 32, "delimiters": []string{"\n"}},
 			input: map[string]any{
-				"name": "t", "output_format": "text", "text": longLine,
+				"name": "t", "json": []map[string]any{{"text": longLine, "doc_type_kwd": "text"}},
 			},
 		},
 		{
 			name: "markdown path",
 			conf: map[string]any{"chunk_token_size": 32, "delimiters": []string{"\n"}},
 			input: map[string]any{
-				"name": "t", "output_format": "markdown", "markdown": longLine,
+				"name": "t", "json": []map[string]any{{"text": longLine, "doc_type_kwd": "text"}},
 			},
 		},
 	}
@@ -105,16 +107,14 @@ func TestTokenChunker_OversizeUnitSplitAfterInBudgetUnit(t *testing.T) {
 			name: "text path",
 			conf: map[string]any{"chunk_token_size": 32, "delimiters": []string{"\n"}},
 			input: map[string]any{
-				"name": "t", "output_format": "text",
-				"text": inBudget + "\n" + longLine,
+				"name": "t", "json": []map[string]any{{"text": inBudget + "\n" + longLine, "doc_type_kwd": "text"}},
 			},
 		},
 		{
 			name: "markdown path",
 			conf: map[string]any{"chunk_token_size": 32, "delimiters": []string{"\n"}},
 			input: map[string]any{
-				"name": "t", "output_format": "markdown",
-				"markdown": inBudget + "\n" + longLine,
+				"name": "t", "json": []map[string]any{{"text": inBudget + "\n" + longLine, "doc_type_kwd": "text"}},
 			},
 		},
 	}
