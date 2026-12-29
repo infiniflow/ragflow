@@ -72,13 +72,18 @@ export function UrlExtractForm({
         name="url"
         render={({ field }) => (
           <FormItem>
-            <FormLabel id={urlLabelId} tooltip={t(`${urlLabelKey}Tip`)}>
+            <FormLabel
+              id={urlLabelId}
+              required
+              tooltip={t(`${urlLabelKey}Tip`)}
+            >
               {t(urlLabelKey)}
             </FormLabel>
             <FormControl>
               <PromptEditor
                 {...field}
                 aria-labelledby={urlLabelId}
+                aria-required
                 multiLine={false}
                 showToolbar={false}
               />

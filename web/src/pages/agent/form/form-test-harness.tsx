@@ -100,6 +100,10 @@ export async function expectAccessibleUrlEditor(
     'id',
     screen.getByText(label).closest('label')?.htmlFor,
   );
+  expect(editor).toHaveAttribute('aria-required', 'true');
+  expect(screen.getByText(label).closest('label')).toHaveClass(
+    'before:content-["*"]',
+  );
   expect(editor).toHaveAttribute('aria-invalid', 'false');
 
   await act(async () => {
