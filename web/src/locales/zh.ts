@@ -5070,6 +5070,8 @@ Tokenizer 会根据所选方式将内容存储为对应的数据结构。`,
     empty: {
       noMCP: '暂无 MCP 服务器可用',
       agentTitle: '尚未创建智能体',
+      compilationTitle: '尚未创建编译算子',
+      notFoundCompilation: '未找到匹配的编译算子',
       notFoundAgent: '未查询到智能体',
       datasetTitle: '尚未创建知识库',
       notFoundDataset: '未查询到知识库',

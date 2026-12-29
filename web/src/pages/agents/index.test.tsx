@@ -265,6 +265,9 @@ describe('Agents create actions per tab', () => {
     renderAgents(
       `/agents?canvas_category=${AgentListItemType.CompilationTemplateGroup}`,
     );
+    expect(
+      screen.getByText('No compilation operator created yet'),
+    ).toBeInTheDocument();
     // The Compiler tab lists the caller's own compilation template groups only:
     // the memory compilers behind the memory pipelines are not operators here.
     expect(screen.getByTestId('agents-empty-create')).toBeInTheDocument();
@@ -351,7 +354,9 @@ describe('Agents empty-state (built-in pipeline regression)', () => {
       `/agents?canvas_category=${AgentListItemType.CompilationTemplateGroup}`,
     );
 
-    expect(screen.getByTestId('agents-search-empty')).toBeInTheDocument();
+    expect(screen.getByTestId('agents-search-empty')).toHaveTextContent(
+      'Compilation operator not found',
+    );
     expect(
       screen.queryByTestId('builtin-pipeline-section'),
     ).not.toBeInTheDocument();
