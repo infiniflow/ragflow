@@ -326,3 +326,112 @@ func TestXMLParser_String(t *testing.T) {
 		t.Errorf("String() = %q, want XMLParser", got)
 	}
 }
+
+func TestXMLParser_TextOutsideRootFallsBackToRawText(t *testing.T) {
+	p := NewXMLParser()
+	cases := []struct {
+		name, data string
+	}{
+		{"trailing", `<root><value>kept</value></root>TRAILING LOST`},
+		{"leading", `LEADING TEXT<root><value>kept</value></root>`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := p.ParseWithResult(t.Context(), "outside.xml", []byte(tc.data))
+			assertXMLTexts(t, res, strings.TrimSpace(tc.data))
+		})
+	}
+}
+
+func TestXMLParser_WhitespaceOutsideRootStillParses(t *testing.T) {
+	p := NewXMLParser()
+	cases := []struct {
+		name, data, want string
+	}{
+		{"leading space", "  \n<root><v>ok</v></root>", "v: ok"},
+		{"trailing space", "<root><v>ok</v></root>\n  ", "v: ok"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := p.ParseWithResult(t.Context(), "space.xml", []byte(tc.data))
+			assertXMLTexts(t, res, tc.want)
+		})
+	}
+}
+
+func TestXMLParser_MixedContentDocumentOrder(t *testing.T) {
+	data := []byte(`<root><p>Use <b>two</b> tablets daily.</p></root>`)
+	res := NewXMLParser().ParseWithResult(t.Context(), "mixed.xml", data)
+	assertXMLTexts(t, res, "Use\nb: two\ntablets daily.")
+}
+
+func TestXMLParser_UnwrapPreservesAttributes(t *testing.T) {
+	data := []byte(`<person id="p1"><contact><email>a@example.com</email></contact></person>`)
+	res := NewXMLParser().ParseWithResult(t.Context(), "person.xml", data)
+	assertXMLTexts(t, res, "id: p1\nemail: a@example.com")
+}
+
+func TestXMLParser_MultipleRepeatingGroups(t *testing.T) {
+	data := []byte(`<root>
+  <book><title>A</title></book>
+  <book><title>B</title></book>
+  <movie><title>C</title></movie>
+  <movie><title>D</title></movie>
+</root>`)
+	res := NewXMLParser().ParseWithResult(t.Context(), "catalog.xml", data)
+	assertXMLTexts(t, res, "title: A", "title: B", "title: C", "title: D")
+}
+
+func TestXMLParser_MultipleRepeatingGroupsDocumentOrder(t *testing.T) {
+	data := []byte(`<root>
+  <book><title>A</title></book>
+  <movie><title>C</title></movie>
+  <book><title>B</title></book>
+  <movie><title>D</title></movie>
+</root>`)
+	res := NewXMLParser().ParseWithResult(t.Context(), "catalog.xml", data)
+	assertXMLTexts(t, res, "title: A", "title: C", "title: B", "title: D")
+}
+
+func TestXMLParser_RepeatedLeafSiblingsStayOneRecord(t *testing.T) {
+	const n = 4000
+	var b strings.Builder
+	b.Grow(64 + n*20)
+	b.WriteString(`<book><title>Go</title>`)
+	for i := 0; i < n; i++ {
+		b.WriteString(`<author>A</author>`)
+	}
+	b.WriteString(`</book>`)
+	res := NewXMLParser().ParseWithResult(t.Context(), "authors.xml", []byte(b.String()))
+	got := xmlTexts(t, res)
+	if len(got) != 1 {
+		t.Fatalf("got %d items, want 1", len(got))
+	}
+	if !strings.HasPrefix(got[0], "title: Go\n") {
+		t.Fatalf("item prefix = %q, want title: Go", got[0][:min(40, len(got[0]))])
+	}
+	if strings.Count(got[0], "author: A") != n {
+		t.Fatalf("author lines = %d, want %d", strings.Count(got[0], "author: A"), n)
+	}
+}
+
+func TestXMLParser_ExcessiveNestingFallsBackToRawText(t *testing.T) {
+	depth := maxXMLDepth + 1
+	data := []byte(strings.Repeat("<n>", depth) + "x" + strings.Repeat("</n>", depth))
+	res := NewXMLParser().ParseWithResult(t.Context(), "deep.xml", data)
+	assertXMLTexts(t, res, string(data))
+}
+
+func TestXMLParser_FlatOutputLimitFallsBackToRawText(t *testing.T) {
+	orig := maxXMLFlatBytes
+	maxXMLFlatBytes = 32
+	t.Cleanup(func() { maxXMLFlatBytes = orig })
+
+	over := []byte(`<root><a>hello world this flattened line is too long</a></root>`)
+	res := NewXMLParser().ParseWithResult(t.Context(), "over.xml", over)
+	assertXMLTexts(t, res, string(over))
+
+	under := []byte(`<root><a>ok</a></root>`)
+	res = NewXMLParser().ParseWithResult(t.Context(), "under.xml", under)
+	assertXMLTexts(t, res, "a: ok")
+}
