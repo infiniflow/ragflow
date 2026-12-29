@@ -20,6 +20,12 @@ import { MemoryRouter, useLocation } from 'react-router';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { AgentCategory } from '@/constants/agent';
 import { AgentListItemType } from '@/interfaces/database/agent';
+import { createInstance } from 'i18next';
+import { I18nextProvider } from 'react-i18next';
+import { EmptyCardType } from '@/components/empty/constant';
+import { EmptyAppCard } from '@/components/empty/empty';
+import en from '@/locales/en';
+import fr from '@/locales/fr';
 import Agents from './index';
 
 // Fully isolate the agents list from the request/router/modal layers.
@@ -403,4 +409,38 @@ describe('Agents empty-state (built-in pipeline regression)', () => {
     // The user card itself is rendered.
     expect(screen.getByText('My Agent')).toBeInTheDocument();
   });
+});
+
+describe('Compilation empty card translations', () => {
+  it.each([
+    [
+      'fr',
+      'Aucun opérateur de compilation créé pour le moment',
+      'Aucun opérateur de compilation trouvé',
+    ],
+    [
+      'de',
+      'No compilation operator created yet',
+      'Compilation operator not found',
+    ],
+  ])(
+    'renders both messages with %s as the default language',
+    async (lng, title, missing) => {
+      const i18n = createInstance();
+      await i18n.init({
+        lng,
+        fallbackLng: lng,
+        resources: { en, fr, de: { translation: {} } },
+      });
+      const card = (isSearch: boolean) => (
+        <I18nextProvider i18n={i18n}>
+          <EmptyAppCard type={EmptyCardType.Compilation} isSearch={isSearch} />
+        </I18nextProvider>
+      );
+      const { rerender } = render(card(false));
+      expect(screen.getByText(title)).toBeInTheDocument();
+      rerender(card(true));
+      expect(screen.getByText(missing)).toBeInTheDocument();
+    },
+  );
 });

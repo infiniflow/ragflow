@@ -14,6 +14,7 @@
  *  limitations under the License.
  */
 
+import { LanguageAbbreviation } from '@/constants/common';
 import { cn } from '@/lib/utils';
 import { t } from 'i18next';
 import { useIsDarkTheme } from '../theme-provider';
@@ -98,12 +99,15 @@ export const EmptyAppCard = (props: {
 }) => {
   const { type, showIcon, className, isSearch, children, testId, tabIndex } =
     props;
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   let defaultClass = '';
   let style: React.CSSProperties | undefined;
   const cardData = EmptyCardData[type];
-  const title = t(cardData.titleKey);
-  const notFound = t(cardData.notFoundKey);
+  const titleKey = isSearch ? cardData.notFoundKey : cardData.titleKey;
+  const title =
+    type === EmptyCardType.Compilation
+      ? t(titleKey, { lngs: [...i18n.languages, LanguageAbbreviation.En] })
+      : t(titleKey);
 
   switch (props.size) {
     case 'small':
@@ -125,7 +129,7 @@ export const EmptyAppCard = (props: {
         data-testid={testId}
         tabIndex={tabIndex ?? (isSearch ? undefined : 0)}
         icon={showIcon ? cardData.icon : undefined}
-        title={isSearch ? notFound : title}
+        title={title}
         className={cn(
           !isSearch && 'cursor-pointer',
           props.size === 'large' && 'p-14',
