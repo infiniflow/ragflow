@@ -79,7 +79,7 @@
     "ahooks": "^3.7.10",
     "ajv": "^8.17.1",
     "ajv-formats": "^3.0.1",
-    "axios": "^1.21.1",
+    "axios": "^1.22.0",
     "class-variance-authority": "^0.7.1",
     "classnames": "^2.5.1",
     "clsx": "^2.1.1",
