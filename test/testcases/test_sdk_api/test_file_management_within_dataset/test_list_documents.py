@@ -310,7 +310,7 @@ class TestDocumentListSDKTypes:
         dataset = DataSet(rag, {"id": "dataset"})
 
         with pytest.raises(ValueError, match="page_size must be a positive integer"):
-            dataset.iter_documents(page_size=page_size)
+            list(dataset.iter_documents(page_size=page_size))
         rag.get.assert_not_called()
 
     def test_iter_documents_propagates_later_page_failure(self):
