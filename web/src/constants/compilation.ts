@@ -27,6 +27,13 @@ export const enum CompilationTemplateKind {
   MemoryNotes = 'memory_notes',
 }
 
+/** Which extracted items get a page of their own in wiki entity mode. */
+export const enum WikiPageScope {
+  All = 'all',
+  Entities = 'entities',
+  ConfiguredEntities = 'configured_entities',
+}
+
 export const enum CompilationTemplateScope {
   File = 'file',
   Dataset = 'dataset',

@@ -118,7 +118,8 @@ func (p *wikiPipeline) buildActiveMapState(plan []wikiPlanPage) (*common.WikiMap
 	if p.activeStateKey == "" || p.deps.WikiMapVersions == nil {
 		return nil, nil
 	}
-	p.nextActiveState.Plan = append([]wikiPlanPage(nil), plan...)
+	// Non-nil even when no page is planned: an empty plan is still complete.
+	p.nextActiveState.Plan = append([]wikiPlanPage{}, plan...)
 	payload, err := json.Marshal(p.nextActiveState)
 	if err != nil {
 		return nil, fmt.Errorf("wiki: encode active MAP state: %w", err)

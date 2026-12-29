@@ -35,7 +35,7 @@ jest.mock('@/components/originui/select-with-search', () => ({
   SelectWithSearch: () => <div data-testid="kind-select" />,
 }));
 
-function renderConfiguration(kind: string) {
+function renderConfiguration(kind: string, config = {}) {
   const Harness = () => {
     const form = useForm({
       defaultValues: {
@@ -46,7 +46,7 @@ function renderConfiguration(kind: string) {
             name: 'template',
             description: '',
             kind,
-            config: { entity: { fields: [] } },
+            config: { entity: { fields: [] }, ...config },
           },
         ],
       },
@@ -99,4 +99,23 @@ describe('TemplateConfiguration rechunk option', () => {
       ).toBeNull();
     },
   );
+});
+
+describe('TemplateConfiguration page scope', () => {
+  it('offers the page scope to a wiki in entity mode', () => {
+    renderConfiguration('wiki', { mode: 'entity' });
+
+    expect(
+      screen.getByText('knowledgeCompilation.pageScope'),
+    ).toBeInTheDocument();
+  });
+
+  it.each([
+    ['wiki', 'topic'],
+    ['knowledge_graph', 'entity'],
+  ])('does not offer the page scope to %s in %s mode', (kind, mode) => {
+    renderConfiguration(kind, { mode });
+
+    expect(screen.queryByText('knowledgeCompilation.pageScope')).toBeNull();
+  });
 });

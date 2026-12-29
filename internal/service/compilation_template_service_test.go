@@ -608,3 +608,44 @@ func TestMemoryTemplatePromptsCarryTheirStructuredFields(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateTemplatePayloadWikiPageScope(t *testing.T) {
+	brand := map[string]interface{}{"fields": []interface{}{
+		map[string]interface{}{"type": "brand", "description": "A product brand"},
+	}}
+	for _, tc := range []struct {
+		name    string
+		kind    string
+		scope   interface{}
+		entity  interface{}
+		wantErr string
+	}{
+		{name: "absent", kind: "wiki", entity: brand},
+		{name: "entities", kind: "wiki", scope: "entities"},
+		{name: "configured types", kind: "wiki", scope: "configured_entities", entity: brand},
+		{name: "configured types without a type", kind: "wiki", scope: "configured_entities", wantErr: "at least one entity type"},
+		{name: "unknown value", kind: "wiki", scope: "brands", entity: brand, wantErr: "unsupported wiki page_scope"},
+		{name: "not a string", kind: "wiki", scope: true, entity: brand, wantErr: "must be a string"},
+		{name: "other kinds are not checked", kind: "text", scope: "brands"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := map[string]interface{}{}
+			if tc.scope != nil {
+				config["page_scope"] = tc.scope
+			}
+			if tc.entity != nil {
+				config["entity"] = tc.entity
+			}
+			err := ValidateTemplatePayload(map[string]interface{}{"name": "tpl", "kind": tc.kind, "config": config}, true)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error = %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+}

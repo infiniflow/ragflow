@@ -366,6 +366,18 @@ Specifies how Wiki pages are organized.
 
 - **Topic mode**: Organizes Wiki pages by topic. The LLM groups related entities or concepts into the same Wiki page based on their relationships and context. This mode is suitable for organizing and exploring knowledge at the topic level.
 
+### Page scope
+
+Specifies which extracted items get a Wiki page of their own. This setting is available in **Entity mode** only.
+
+- **All entities and concepts** (default): Creates a page for every extracted entity and concept.
+- **Entities only**: Creates a page for every extracted entity and no concept pages.
+- **Configured entity types only**: Creates pages only for entities whose type is listed in **EntitySpecification**. Entities of any other type and all concepts get no page.
+
+Items without a page are still extracted, and their claims and relationships remain available as evidence. If a document contains no item in scope, it produces no Wiki pages.
+
+A change to this setting applies to a document the next time the document is parsed. Extraction results that are already stored are reused.
+
 ### EntitySpecification
 
 EntitySpecification defines the entity types that need to be recognized and extracted in Wiki.

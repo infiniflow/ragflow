@@ -51,6 +51,7 @@ export interface ICompilationTemplateConfig {
   kind?: string;
   llm_id?: string;
   mode?: 'entity' | 'topic';
+  page_scope?: 'all' | 'entities' | 'configured_entities';
   entity?: ICompilationTemplateSection;
   relation?: ICompilationTemplateSection;
   raptor?: ICompilationTemplateRaptorConfig;
