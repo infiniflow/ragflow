@@ -26,6 +26,7 @@ import (
 	"image"
 	"image/png"
 	"io"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -36,6 +37,7 @@ import (
 	deepdoctype "ragflow/internal/deepdoc/parser/type"
 	"ragflow/internal/entity"
 	"ragflow/internal/parser/tableutil"
+	"ragflow/internal/utility"
 )
 
 func createTestExcelBytes(t *testing.T) []byte {
@@ -222,6 +224,50 @@ func TestXLSParser_GenuineBIFF8SpreadsheetJSONOutput(t *testing.T) {
 	}
 	if second["sheet_index"] != 2 {
 		t.Fatalf("second sheet_index = %v, want 2", second["sheet_index"])
+	}
+}
+
+func TestXLSParser_WorkbookStreamNameIsCaseInsensitive(t *testing.T) {
+	data, err := base64.StdEncoding.DecodeString(genuineBIFF8FixtureBase64)
+	if err != nil {
+		t.Fatalf("decode BIFF8 fixture: %v", err)
+	}
+	utf16Name := func(name string) []byte {
+		var b []byte
+		for _, c := range []byte(name) {
+			b = append(b, c, 0)
+		}
+		return b
+	}
+	want := ItemsToMaps((&XLSParser{}).ParseWithResult(t.Context(), "inventory.xls", data).JSON)
+	if len(want) != 2 {
+		t.Fatalf("fixture items = %d, want 2", len(want))
+	}
+	if got := NormalizeXLSStreamNames(data); &got[0] != &data[0] {
+		t.Error("a workbook with the usual stream name was copied")
+	}
+	if bytes.Count(data, utf16Name("Workbook")) != 1 {
+		t.Fatal("fixture has no unique Workbook directory entry")
+	}
+
+	for _, name := range []string{"WORKBOOK", "workbook", "WorkBook"} {
+		t.Run(name, func(t *testing.T) {
+			renamed := bytes.Replace(data, utf16Name("Workbook"), utf16Name(name), 1)
+			original := bytes.Clone(renamed)
+			if got := tryParseOffice(renamed); got != utility.FileTypeXLS {
+				t.Errorf("tryParseOffice = %q, want %q", got, utility.FileTypeXLS)
+			}
+			res := (&XLSParser{}).ParseWithResult(t.Context(), "inventory.xls", renamed)
+			if res.Err != nil {
+				t.Fatalf("ParseWithResult: %v", res.Err)
+			}
+			if got := ItemsToMaps(res.JSON); !reflect.DeepEqual(got, want) {
+				t.Errorf("items = %v, want %v", got, want)
+			}
+			if !bytes.Equal(renamed, original) {
+				t.Error("parsing modified the caller's bytes")
+			}
+		})
 	}
 }
 
