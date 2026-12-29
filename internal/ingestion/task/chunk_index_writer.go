@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"ragflow/internal/common"
+	"ragflow/internal/ingestion/component"
 
 	"go.uber.org/zap"
 )
@@ -35,13 +36,14 @@ const (
 type InsertFunc func(ctx context.Context, chunks []map[string]any, baseName, datasetID string) ([]string, error)
 
 // chunkIndexWriter batches chunks and writes them to the search engine in
-// bulkSize-sized batches. Progress is reported every 128 batches.
+// bulkSize-sized batches.
 type chunkIndexWriter struct {
 	insertFunc      InsertFunc
 	finalInsertFunc InsertFunc
 	baseName        string
 	datasetID       string
 	bulkSize        int
+	embeddings      *component.IndexEmbeddings
 }
 
 // newChunkIndexWriter creates a chunkIndexWriter. When bulkSize is <= 0 the
@@ -66,13 +68,14 @@ func (w *chunkIndexWriter) withFinalInsertFunc(insertFunc InsertFunc) *chunkInde
 	return w
 }
 
-// Write inserts chunks in batches. An empty or nil slice is forwarded to the
-// backend as-is.
-func (w *chunkIndexWriter) Write(ctx context.Context, chunks []map[string]any) error {
+// Write returns the number of rows submitted to the backend, including a
+// possibly partial last insert. Rollback must skip rows we failed to load.
+func (w *chunkIndexWriter) Write(ctx context.Context, chunks []map[string]any) (int, error) {
 	if len(chunks) == 0 {
 		_, err := w.insertFunc(ctx, chunks, w.baseName, w.datasetID)
-		return err
+		return 0, err
 	}
+	submitted := 0
 	bulkSize := w.bulkSize
 	if bulkSize <= 0 {
 		bulkSize = len(chunks)
@@ -83,20 +86,27 @@ func (w *chunkIndexWriter) Write(ctx context.Context, chunks []map[string]any) e
 			end = len(chunks)
 		}
 		if err := ctx.Err(); err != nil {
-			return err
+			return submitted, err
 		}
 		insert := w.insertFunc
 		if end == len(chunks) && w.finalInsertFunc != nil {
 			insert = w.finalInsertFunc
 		}
-		var err error
+		batch, err := w.embeddings.LoadBatch(ctx, b, chunks[b:end])
+		if err != nil {
+			return submitted, fmt.Errorf("load chunk batch %d-%d: %w", b, end, err)
+		}
+		if err := ctx.Err(); err != nil {
+			return submitted, err
+		}
+		submitted = end
 		for attempt := 1; attempt <= chunkInsertAttempts; attempt++ {
-			_, err = insert(ctx, chunks[b:end], w.baseName, w.datasetID)
+			_, err = insert(ctx, batch, w.baseName, w.datasetID)
 			if err == nil {
 				break
 			}
 			if ctxErr := ctx.Err(); ctxErr != nil {
-				return ctxErr
+				return submitted, ctxErr
 			}
 			if attempt == chunkInsertAttempts {
 				continue
@@ -115,13 +125,13 @@ func (w *chunkIndexWriter) Write(ctx context.Context, chunks []map[string]any) e
 			select {
 			case <-ctx.Done():
 				timer.Stop()
-				return ctx.Err()
+				return submitted, ctx.Err()
 			case <-timer.C:
 			}
 		}
 		if err != nil {
-			return fmt.Errorf("insert chunk batch %d-%d after %d attempts: %w", b, end, chunkInsertAttempts, err)
+			return submitted, fmt.Errorf("insert chunk batch %d-%d after %d attempts: %w", b, end, chunkInsertAttempts, err)
 		}
 	}
-	return nil
+	return submitted, nil
 }

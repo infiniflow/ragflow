@@ -160,6 +160,20 @@ func TestPipelineRunStageErrorBubbles(t *testing.T) {
 	}
 }
 
+func TestTerminalTokenizerRequiresNoDownstreamConsumer(t *testing.T) {
+	pipe, err := NewPipelineFromDSL([]byte(`{"components":{
+		"begin":{"obj":{"component_name":"Begin","params":{}},"downstream":["token"]},
+		"token":{"obj":{"component_name":"Tokenizer","params":{}},"upstream":["begin"],"downstream":["consumer"]},
+		"consumer":{"obj":{"component_name":"Extractor","params":{}},"upstream":["token"]}
+	},"path":["begin","token","consumer"],"graph":{"nodes":[]}}`), "task-tokenizer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pipe.HasTerminalTokenizer() {
+		t.Fatal("downstream consumer would lose its input vectors")
+	}
+}
+
 func TestNewPipelineFromDSLUnwrapsTemplateDSL(t *testing.T) {
 	pipe, err := NewPipelineFromDSL([]byte(`{
 		"id": "template-1",

@@ -33,6 +33,8 @@ import (
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/engine"
+	enginetypes "ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
@@ -374,7 +376,7 @@ func TestInsertChunks_EmptyChunks(t *testing.T) {
 		},
 	)
 	ctx := t.Context()
-	err := svc.indexWriter.Write(ctx, nil)
+	_, err := svc.indexWriter.Write(ctx, nil)
 	if err != nil {
 		t.Errorf("expected no error for nil chunks, got %v", err)
 	}
@@ -391,7 +393,7 @@ func TestInsertChunks_BaseNameAndDatasetID(t *testing.T) {
 	)
 	ctx := t.Context()
 	chunks := []map[string]any{{"text": "hello"}}
-	err := svc.indexWriter.Write(ctx, chunks)
+	_, err := svc.indexWriter.Write(ctx, chunks)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -974,6 +976,53 @@ func TestPipelineExecutor_ProcessOutputMaterializesParentChunk(t *testing.T) {
 		if _, exists := child["mom"]; exists {
 			t.Errorf("child retained pipeline-only mom field: %#v", child)
 		}
+	}
+}
+
+type previousIndexEngine struct {
+	engine.DocEngine
+	refreshed bool
+}
+
+func (e *previousIndexEngine) RefreshChunkIndex(context.Context, string) error {
+	e.refreshed = true
+	return nil
+}
+
+func (*previousIndexEngine) Search(_ context.Context, req *enginetypes.SearchRequest) (*enginetypes.SearchResult, error) {
+	rows := []map[string]any{{"id": "source"}}
+	if req.IncludeUnavailable {
+		rows = append(rows, map[string]any{"id": "parent"}, map[string]any{"id": "wiki", "compile_kwd": "wiki_page"})
+	}
+	// Simulate an engine that returns fewer rows per page than requested.
+	start := min(req.Offset, len(rows))
+	return &enginetypes.SearchResult{Chunks: rows[start:min(start+2, len(rows))], Total: int64(len(rows))}, nil
+}
+
+func TestPipelineExecutorKeepsExistingIDsOnFailedReparse(t *testing.T) {
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow", 2)
+	previous := &previousIndexEngine{}
+	svc.deps.Engine = previous
+	var deleted []string
+	svc.WithInsertFunc(func(_ context.Context, batch []map[string]any, _, _ string) ([]string, error) {
+		if batch[0]["id"] == "wiki" {
+			return nil, errors.New("partial insert")
+		}
+		return nil, nil
+	}).WithDeleteChunksFunc(func(_ context.Context, filter map[string]any, _, _ string) (int64, error) {
+		if !previous.refreshed || filter["doc_id"] != svc.taskCtx.Doc.ID || filter["kb_id"] != svc.taskCtx.Doc.KbID {
+			t.Fatalf("unrefreshed or unscoped cleanup: refreshed=%v filter=%v", previous.refreshed, filter)
+		}
+		deleted = append(deleted, filter["id"].([]string)...)
+		return int64(len(deleted)), nil
+	})
+	_, err := svc.processOutput(t.Context(), map[string]any{"chunks": []map[string]any{
+		{"id": "source", "text": "source"}, {"id": "parent", "text": "hidden"},
+		{"id": "wiki", "text": "page", "compile_kwd": "wiki_page"}, {"id": "new", "text": "new"},
+		{"id": "unattempted", "text": "last"},
+	}}, time.Now())
+	if err == nil || !strings.Contains(err.Error(), "partial insert") || !slices.Equal(deleted, []string{"new"}) {
+		t.Fatalf("deleted %v, error %v", deleted, err)
 	}
 }
 

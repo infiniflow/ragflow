@@ -381,6 +381,7 @@ func (s *PipelineExecutor) Execute(ctx context.Context) (*PipelineResult, error)
 		run = component.NewImageUploadRun(s.taskCtx.IngestionTask, cache)
 		pipelineCtx = component.WithImageUploadRun(ctx, run)
 	}
+	defer func() { s.indexWriter.embeddings = nil }()
 	pipelineOutput, pipelineDSL, err := s.runPipelineFunc(pipelineCtx, dsl)
 	if run != nil && run.Enabled {
 		ctx = pipelineCtx
@@ -520,7 +521,7 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, pipelineOutput map
 	}
 	applyDocumentAvailability(chunks, docStatus)
 
-	oldCompiledProductIDs, oldCompiledVariants, oldCompiledTaskTypes, err := s.loadDocumentCompiledState(ctx)
+	previous, err := s.loadDocumentIndexState(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -528,7 +529,7 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, pipelineOutput map
 	indexdoc.StampDatasetPagerank(indexChunks, s.taskCtx.KB.Pagerank)
 	indexWriteStart := time.Now()
 	finishIndexWrite := agentruntime.TrackIO(ctx, "Indexer", "Write chunks", fmt.Sprintf("count=%d", len(indexChunks)))
-	indexWriteErr := s.indexWriter.Write(ctx, indexChunks)
+	submitted, indexWriteErr := s.indexWriter.Write(ctx, indexChunks)
 	finishIndexWrite()
 	indexMessage := fmt.Sprintf("Write chunks | count=%d elapsed=%s", len(indexChunks), time.Since(indexWriteStart).Round(time.Millisecond))
 	if indexWriteErr != nil {
@@ -536,14 +537,14 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, pipelineOutput map
 	}
 	agentruntime.ReportIOProgress(ctx, "Indexer", indexMessage)
 	if indexWriteErr != nil {
-		if cleanupErr := s.compensateFailedIndexWrite(ctx, indexChunks); cleanupErr != nil {
+		if cleanupErr := s.compensateFailedIndexWrite(ctx, indexChunks[:submitted], previous.ids); cleanupErr != nil {
 			component.ImageUploadRunFromContext(ctx).DeferSettlement()
 			return nil, fmt.Errorf("write chunks: %w; compensate partial index write: %v", indexWriteErr, cleanupErr)
 		}
 		return nil, fmt.Errorf("write chunks: %w", indexWriteErr)
 	}
 	component.ImageUploadRunFromContext(ctx).MarkPublished(indexChunks)
-	if err := s.reconcileDocumentCompiledProducts(ctx, oldCompiledProductIDs, chunks); err != nil {
+	if err := s.reconcileDocumentCompiledProducts(ctx, previous.compiledIDs, chunks); err != nil {
 		return nil, err
 	}
 	// The per-document wiki page rows are the input the dataset-level merge and
@@ -576,8 +577,8 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, pipelineOutput map
 	// index writes intentionally do not wait for refresh, so publishing here lets
 	// the consumer race the final task bookkeeping and read an incomplete view of
 	// the document's products.
-	eventVariants := mergeCompiledVariants(oldCompiledVariants, compiledVariants(chunks))
-	eventTaskTypes := mergeTaskTypes(oldCompiledTaskTypes, compiledTaskTypes(chunks))
+	eventVariants := mergeCompiledVariants(previous.variants, compiledVariants(chunks))
+	eventTaskTypes := mergeTaskTypes(previous.taskTypes, compiledTaskTypes(chunks))
 
 	// Compilation products are derived artifacts and must not inflate the
 	// document's source chunk counter shown by the document list API.
@@ -608,7 +609,7 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, pipelineOutput map
 		OriginalChunkIDs:      originalChunkIDs(chunks),
 		WrittenChunkIDs:       writtenChunkIDs(indexChunks),
 		DatasetVersion:        s.historyAnchor.Version(),
-		TokenConsumption:      embeddingTokenConsumption,
+		TokenConsumption:      embeddingTokenConsumption + s.indexWriter.embeddings.RecoveryTokens(),
 		Duration:              s.terminalDuration(start),
 		DocName:               docNameValue(s.taskCtx.Doc.Name),
 		BuiltInMetadataConfig: builtInMetadata,
@@ -642,38 +643,33 @@ func (s *PipelineExecutor) purgeRunState(ctx context.Context) {
 	}
 }
 
-func (s *PipelineExecutor) compensateFailedIndexWrite(ctx context.Context, chunks []map[string]any) error {
-	if s.deleteChunksFunc == nil {
-		return nil
-	}
-	ids := make([]string, 0, len(chunks))
-	seen := make(map[string]struct{}, len(chunks))
-	for _, chunk := range chunks {
-		id, _ := chunk["id"].(string)
-		if id == "" {
-			continue
-		}
-		if _, exists := seen[id]; exists {
-			continue
-		}
-		seen[id] = struct{}{}
-		ids = append(ids, id)
-	}
-	if len(ids) == 0 {
+func (s *PipelineExecutor) compensateFailedIndexWrite(ctx context.Context, chunks []map[string]any, existing map[string]struct{}) error {
+	if s.deleteChunksFunc == nil || len(chunks) == 0 {
 		return nil
 	}
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	started := time.Now()
-	if run := component.ImageUploadRunFromContext(ctx); run != nil && run.Enabled {
+	// Intermediate batches skip refresh. Make their rows visible to both
+	// delete-by-query and the image owner check before compensating.
+	if s.deps != nil {
 		if err := chunkversion.RefreshImageOwners(cleanupCtx, s.deps.Engine, s.indexWriter.baseName); err != nil {
 			return err
 		}
 	}
+	// A reparse can upsert rows that were already live before this run.
+	// Only new IDs may be deleted or marked as removed in chunk history.
+	ids := slices.DeleteFunc(writtenChunkIDs(chunks), func(id string) bool {
+		_, existed := existing[id]
+		return existed
+	})
+	if len(ids) == 0 {
+		return nil
+	}
 	finish := agentruntime.TrackIO(ctx, "Indexer", "Delete partial write", fmt.Sprintf("count=%d", len(ids)))
 	_, err := s.deleteChunksFunc(
 		cleanupCtx,
-		map[string]any{"id": ids, "kb_id": s.taskCtx.Doc.KbID},
+		map[string]any{"id": ids, "kb_id": s.taskCtx.Doc.KbID, "doc_id": s.taskCtx.Doc.ID},
 		s.indexWriter.baseName,
 		s.taskCtx.Doc.KbID,
 	)
@@ -931,59 +927,59 @@ func (s *PipelineExecutor) recordDocumentWikiStagingVersions(ctx context.Context
 		chunkversion.SnapshotMeta{EmbeddingID: kb.EmbdID, Language: language}, rows)
 }
 
-// loadDocumentCompiledState snapshots the previous successful document
-// compiler generation before the new pipeline output is written. Reading first
-// avoids relying on immediate search visibility after a bulk index write.
-func (s *PipelineExecutor) loadDocumentCompiledState(ctx context.Context) ([]string, []string, []string, error) {
+type documentIndexState struct {
+	ids         map[string]struct{}
+	compiledIDs []string
+	variants    []string
+	taskTypes   []string
+}
+
+// Snapshot all existing IDs, including hidden parents and Wiki products, in
+// the same scan that identifies compiled products to reconcile on success.
+func (s *PipelineExecutor) loadDocumentIndexState(ctx context.Context) (documentIndexState, error) {
+	var state documentIndexState
 	if s == nil || s.taskCtx == nil || s.deps == nil || s.deps.Engine == nil {
-		return nil, nil, nil, nil
+		return state, nil
 	}
-	docEngine := s.deps.Engine
-	const pageSize = 1000
-	indexName := fmt.Sprintf("ragflow_%s", s.taskCtx.Tenant.ID)
-	oldIDs := make([]string, 0)
-	oldProducts := make([]map[string]any, 0)
-	for offset := 0; ; offset += pageSize {
-		started := time.Now()
-		finish := agentruntime.TrackIO(ctx, "Indexer", "Search compiled products", fmt.Sprintf("offset=%d limit=%d", offset, pageSize))
-		result, err := docEngine.Search(ctx, &enginetypes.SearchRequest{
-			IndexNames:   []string{indexName},
-			KbIDs:        []string{s.taskCtx.Doc.KbID},
-			Offset:       offset,
-			Limit:        pageSize,
-			SelectFields: []string{"id", "compile_kwd", "compilation_template_kind_kwd", "type_kwd"},
-			Filter:       map[string]any{"doc_id": []string{s.taskCtx.Doc.ID}},
-		})
-		finish()
-		hits := 0
-		if result != nil {
-			hits = len(result.Chunks)
-		}
-		message := fmt.Sprintf("Search compiled products | offset=%d limit=%d hits=%d elapsed=%s", offset, pageSize, hits, time.Since(started).Round(time.Millisecond))
-		if err != nil {
-			message += " error=" + kccommon.CompactError(err)
-		}
-		agentruntime.ReportIOProgress(ctx, "Indexer", message)
-		if err != nil {
-			return nil, nil, nil, fmt.Errorf("load document compiler products: %w", err)
-		}
-		if result == nil || len(result.Chunks) == 0 {
-			break
-		}
-		for _, row := range result.Chunks {
+	state.ids = make(map[string]struct{})
+	started := time.Now()
+	finish := agentruntime.TrackIO(ctx, "Indexer", "Search existing document rows", "")
+	err := engine.WalkRows(ctx, s.deps.Engine, &enginetypes.SearchRequest{
+		IndexNames:         []string{s.indexWriter.baseName},
+		KbIDs:              []string{s.taskCtx.Doc.KbID},
+		SelectFields:       []string{"id", "compile_kwd", "compilation_template_kind_kwd", "type_kwd"},
+		IncludeUnavailable: true,
+		Filter:             map[string]any{"doc_id": []string{s.taskCtx.Doc.ID}},
+	}, func(rows []map[string]any) error {
+		var products []map[string]any
+		for _, row := range rows {
+			id := common.FirstEngineString(row["id"])
+			if strings.TrimSpace(id) == "" {
+				return fmt.Errorf("missing chunk ID in document index state")
+			}
+			state.ids[id] = struct{}{}
 			if strings.TrimSpace(asCompiledKwd(row)) == "" || enginetypes.IsNavigationRow(row) {
 				continue
 			}
-			oldProducts = append(oldProducts, row)
-			if id := strings.TrimSpace(anyString(row["id"])); id != "" {
-				oldIDs = append(oldIDs, id)
-			}
+			products = append(products, row)
+			state.compiledIDs = append(state.compiledIDs, id)
 		}
-		if int64(offset+len(result.Chunks)) >= result.Total {
-			break
+		if len(products) > 0 {
+			state.variants = mergeCompiledVariants(state.variants, compiledVariants(products))
+			state.taskTypes = mergeTaskTypes(state.taskTypes, compiledTaskTypes(products))
 		}
+		return nil
+	})
+	finish()
+	message := fmt.Sprintf("Search existing document rows | hits=%d elapsed=%s", len(state.ids), time.Since(started).Round(time.Millisecond))
+	if err != nil {
+		message += " error=" + kccommon.CompactError(err)
 	}
-	return oldIDs, compiledVariants(oldProducts), compiledTaskTypes(oldProducts), nil
+	agentruntime.ReportIOProgress(ctx, "Indexer", message)
+	if err != nil {
+		return state, fmt.Errorf("load document index state: %w", err)
+	}
+	return state, nil
 }
 
 // reconcileDocumentCompiledProducts advances the document-level compiler
@@ -1639,6 +1635,9 @@ func (s *PipelineExecutor) runPipelineWithDSL(ctx context.Context, dsl string) (
 	// injected into Extractor components above — are passed to Run as
 	// override_params, keyed by cpnID with override-wins. The DSL itself is
 	// compiled unchanged.
+	if !s.taskCtx.IsDebug() && s.deps.KV != nil && pipe.HasTerminalTokenizer() {
+		ctx, s.indexWriter.embeddings = component.WithIndexEmbeddings(ctx, s.deps.KV)
+	}
 	output, err := pipe.Run(ctx, inputs, parserConfig)
 	if err != nil {
 		return nil, dsl, err

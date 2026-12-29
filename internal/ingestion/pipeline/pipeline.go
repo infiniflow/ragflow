@@ -197,6 +197,22 @@ func ValidatePipelineDSL(dsl map[string]any) error {
 	return nil
 }
 
+// HasTerminalTokenizer identifies a single final Tokenizer whose vectors are
+// consumed only by the document index writer. Intermediate consumers need
+// the actual vectors in their component inputs.
+func (p *Pipeline) HasTerminalTokenizer() bool {
+	found := false
+	for _, node := range p.canvas.Components {
+		if strings.EqualFold(node.Obj.ComponentName, schema.ComponentNameTokenizer) {
+			if found || len(node.Downstream) > 0 {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
+}
+
 // WithComponentFactory installs an instance-scoped factory override for this
 // pipeline. It is used during canvas compilation so one pipeline run can
 // construct task-specific component instances without mutating the process-wide

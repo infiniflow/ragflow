@@ -18,11 +18,12 @@ package component
 
 import (
 	"context"
-	"ragflow/internal/agent/runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"ragflow/internal/agent/runtime"
 	"ragflow/internal/ingestion/chunkcache"
 	"ragflow/internal/ingestion/component/schema"
 )
@@ -109,7 +110,7 @@ func (m *memCacheStore) countEmbKeys() int {
 	defer m.mu.Unlock()
 	n := 0
 	for k := range m.data {
-		if len(k) >= len("kc:emb:") && k[:len("kc:emb:")] == "kc:emb:" {
+		if strings.HasPrefix(k, "kc:emb:v2:") {
 			n++
 		}
 	}
