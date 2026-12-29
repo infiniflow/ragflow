@@ -10,11 +10,24 @@ import (
 	"ragflow/internal/utility"
 )
 
-func TestDelimitedQAFirstRowIsData(t *testing.T) {
+func invokeDelimitedQA(t *testing.T, inputs map[string]any) []map[string]any {
+	t.Helper()
 	comp, err := NewQAChunker(map[string]any{"lang": "english"})
 	if err != nil {
 		t.Fatal(err)
 	}
+	out, err := comp.Invoke(t.Context(), nil, inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunks, ok := schema.ChunkCarrierToMaps(out["chunks"])
+	if !ok {
+		t.Fatalf("unexpected chunks type %T", out["chunks"])
+	}
+	return chunks
+}
+
+func TestDelimitedQAFirstRowIsData(t *testing.T) {
 	for _, tc := range []struct{ name, data, first string }{
 		{"qa.csv", "q1,a1\nq2,a2\n", "Question: q1\tAnswer: a1"},
 		{"qa.TSV", "where, exactly?\tParis, France\nwhen, exactly?\tMay, 2026\n", "Question: where, exactly?\tAnswer: Paris, France"},
@@ -29,15 +42,11 @@ func TestDelimitedQAFirstRowIsData(t *testing.T) {
 			if res.Err != nil {
 				t.Fatal(res.Err)
 			}
-			out, err := comp.Invoke(t.Context(), nil, map[string]any{
+			chunks := invokeDelimitedQA(t, map[string]any{
 				"name":      tc.name,
 				"file_type": string(fileType),
 				"json":      res.JSON,
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 			if len(chunks) != 2 || chunks[0]["text"] != tc.first {
 				t.Fatalf("want both QA rows starting with %q, got %#v", tc.first, chunks)
 			}
@@ -46,11 +55,7 @@ func TestDelimitedQAFirstRowIsData(t *testing.T) {
 }
 
 func TestCSVTypedRowsFoldMalformedRowIntoPreviousAnswer(t *testing.T) {
-	comp, err := NewQAChunker(map[string]any{"lang": "english"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := comp.Invoke(t.Context(), nil, map[string]any{
+	chunks := invokeDelimitedQA(t, map[string]any{
 		"name":          "qa.csv",
 		"file_type":     "csv",
 		"output_format": "json",
@@ -58,10 +63,6 @@ func TestCSVTypedRowsFoldMalformedRowIntoPreviousAnswer(t *testing.T) {
 			[]string{"q1", "a1"},
 			[][]string{{"question", "", "extra"}}, 1, 2)},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if len(chunks) != 1 {
 		t.Fatalf("malformed row created or removed a pair: %#v", chunks)
 	}
@@ -72,11 +73,7 @@ func TestCSVTypedRowsFoldMalformedRowIntoPreviousAnswer(t *testing.T) {
 }
 
 func TestCSVJSONHTMLTableUsesStrictContinuationRules(t *testing.T) {
-	comp, err := NewQAChunker(map[string]any{"lang": "english"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := comp.Invoke(t.Context(), nil, map[string]any{
+	chunks := invokeDelimitedQA(t, map[string]any{
 		"name":          "qa.csv",
 		"file_type":     "csv",
 		"output_format": "json",
@@ -85,10 +82,6 @@ func TestCSVJSONHTMLTableUsesStrictContinuationRules(t *testing.T) {
 				"<tr><td>q2</td><td>a2</td><td>trailing</td></tr></table>"),
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if len(chunks) != 1 {
 		t.Fatalf("malformed HTML row created a QA pair: %#v", chunks)
 	}
@@ -99,10 +92,6 @@ func TestCSVJSONHTMLTableUsesStrictContinuationRules(t *testing.T) {
 }
 
 func TestTSVQAContinuationKeepsTabs(t *testing.T) {
-	comp, err := NewQAChunker(map[string]any{"lang": "english"})
-	if err != nil {
-		t.Fatal(err)
-	}
 	rows := []map[string]any{spreadsheetSegmentItem("Sheet1", []string{"q1", "a1"}, [][]string{{"x", "", "z"}}, 1, 2)}
 	htmlTable := []map[string]any{tableItem(t, "<table><tr><td>q1</td><td>a1</td></tr><tr><td>x</td><td></td><td>z</td></tr></table>")}
 	earlierRows := []map[string]any{tableItem(t, "<table><tr><td>old question</td><td>old answer</td></tr></table>")}
@@ -115,13 +104,9 @@ func TestTSVQAContinuationKeepsTabs(t *testing.T) {
 		{"qa", "tsv", htmlTable, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			out, err := comp.Invoke(t.Context(), nil, map[string]any{
+			chunks := invokeDelimitedQA(t, map[string]any{
 				"name": tc.name, "file_type": tc.fileType, "chunks": tc.chunks, "json": tc.jsonItems,
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 			if len(chunks) != 1 || chunks[0]["text"] != "Question: q1\tAnswer: a1\nx\t\tz" {
 				t.Fatalf("TSV continuation produced %#v", chunks)
 			}
@@ -130,7 +115,7 @@ func TestTSVQAContinuationKeepsTabs(t *testing.T) {
 }
 
 func TestTSVQAUsesSourceRowWidth(t *testing.T) {
-	const data = "q1\ta1\tnote\nq2\ta2\npart\tanswer\t\nend\nq3\ta3\n"
+	const data = "q1\ta1\tnote\n\t\t\nq2\ta2\npart\tanswer\t\nend\nq3\ta3\n"
 	res := parser.NewCSVParser().ParseWithResult(t.Context(), "qa.tsv", []byte(data))
 	if res.Err != nil || len(res.JSON) != 1 {
 		t.Fatalf("parse result = %+v", res)
@@ -140,17 +125,9 @@ func TestTSVQAUsesSourceRowWidth(t *testing.T) {
 	if !strings.Contains(html, "<tr><td>q2</td><td>a2</td><td></td></tr>") {
 		t.Fatalf("short row lost its display padding: %s", html)
 	}
-	comp, err := NewQAChunker(map[string]any{"lang": "english"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := comp.Invoke(t.Context(), nil, map[string]any{
+	chunks := invokeDelimitedQA(t, map[string]any{
 		"name": "qa.tsv", "file_type": "csv", "chunks": res.JSON,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if len(chunks) != 2 || chunks[0]["text"] != "Question: q2\tAnswer: a2\npart\tanswer\t\nend" ||
 		chunks[1]["text"] != "Question: q3\tAnswer: a3" {
 		t.Fatalf("unexpected Q&A chunks: %#v", chunks)

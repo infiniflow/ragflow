@@ -39,6 +39,18 @@ interface FileViewerProps {
   fileType?: 'csv' | 'tsv';
 }
 
+function parseDelimitedText(
+  csvText: string,
+  fileType: FileViewerProps['fileType'],
+): CSVData {
+  const { data: rows } = Papa.parse<string[]>(csvText, {
+    delimiter: fileType === 'tsv' ? '\t' : '',
+    header: false,
+    skipEmptyLines: false,
+  });
+  return { headers: rows[0] ?? [], rows: rows.slice(1) };
+}
+
 const CSVFileViewer: React.FC<FileViewerProps> = ({
   className,
   url,
@@ -64,12 +76,7 @@ const CSVFileViewer: React.FC<FileViewerProps> = ({
 
         // Handles UTF-8/UTF-16 (BOM) as well as GB2312/GBK files
         const csvText = await decodeBlobText(res.data);
-        const { data: rows } = Papa.parse<string[]>(csvText, {
-          delimiter: fileType === 'tsv' ? '\t' : '',
-          header: false,
-          skipEmptyLines: false,
-        });
-        setData({ headers: rows[0] ?? [], rows: rows.slice(1) });
+        setData(parseDelimitedText(csvText, fileType));
       } catch (error) {
         message.error('CSV file parse failed');
         console.error('Error loading CSV file:', error);
