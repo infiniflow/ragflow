@@ -110,8 +110,9 @@ func TestXMLParser_RSSNestedWrappers(t *testing.T) {
 `)
 	res := NewXMLParser().ParseWithResult(t.Context(), "feed.rss.xml", data)
 	assertXMLTexts(t, res,
-		"title: First post\nlink: https://example.com/1\ndescription: Hello world",
-		"title: Second post\nlink: https://example.com/2",
+		"version: 2.0\ntitle: Example Feed\nlink: https://example.com/",
+		"version: 2.0\ntitle: First post\nlink: https://example.com/1\ndescription: Hello world",
+		"version: 2.0\ntitle: Second post\nlink: https://example.com/2",
 	)
 }
 
@@ -130,6 +131,7 @@ func TestXMLParser_AtomNestedWrappers(t *testing.T) {
 `)
 	res := NewXMLParser().ParseWithResult(t.Context(), "atom.xml", data)
 	assertXMLTexts(t, res,
+		"title: Example Feed",
 		"title: Atom-Powered Robots Run Amok\nid: urn:uuid:1225c695-cfb8-4ebb-aaaa-80da344efa6a",
 		"title: Second entry\nid: urn:uuid:2225c695-cfb8-4ebb-aaaa-80da344efa6a",
 	)
@@ -391,6 +393,46 @@ func TestXMLParser_MultipleRepeatingGroupsDocumentOrder(t *testing.T) {
 </root>`)
 	res := NewXMLParser().ParseWithResult(t.Context(), "catalog.xml", data)
 	assertXMLTexts(t, res, "title: A", "title: C", "title: B", "title: D")
+}
+
+func TestXMLParser_SiblingsBetweenRecordsAreKept(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data string
+		want []string
+	}{
+		{"before", `<root><note>KEEP</note><row><v>A</v></row><row><v>B</v></row></root>`, []string{"note: KEEP", "v: A", "v: B"}},
+		{"between and after", `<root><row><v>A</v></row><x>1</x><y>2</y><row><v>B</v></row><z>3</z></root>`, []string{"v: A", "x: 1\ny: 2", "v: B", "z: 3"}},
+		{"bare text", `<root>intro<row><v>A</v></row><row><v>B</v></row></root>`, []string{"intro", "v: A", "v: B"}},
+		{"repeated leaves", `<root><tag>a</tag><tag>b</tag><row><v>A</v></row><row><v>B</v></row></root>`, []string{"tag: a\ntag: b", "v: A", "v: B"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertXMLTexts(t, NewXMLParser().ParseWithResult(t.Context(), "rows.xml", []byte(tc.data)), tc.want...)
+		})
+	}
+}
+
+func TestXMLParser_ContainerAttributesReachEveryRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data string
+		want []string
+	}{
+		{"root", `<list id="7"><row><v>A</v></row><row><v>B</v></row></list>`, []string{"id: 7\nv: A", "id: 7\nv: B"}},
+		{"outermost first", `<a x="1"><b y="2"><row z="3"><v>A</v></row><row z="4"><v>B</v></row></b></a>`, []string{"x: 1\ny: 2\nz: 3\nv: A", "x: 1\ny: 2\nz: 4\nv: B"}},
+		{"empty record adds nothing", `<list id="7"><row/><row><v>B</v></row><row><v>C</v></row></list>`, []string{"id: 7\nv: B", "id: 7\nv: C"}},
+		{"only attributes", `<list id="7"><row/><row/></list>`, []string{"id: 7"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertXMLTexts(t, NewXMLParser().ParseWithResult(t.Context(), "list.xml", []byte(tc.data)), tc.want...)
+		})
+	}
+}
+
+func TestXMLParser_CommentsDoNotSplitText(t *testing.T) {
+	data := `<root><p>` + strings.Repeat("ab<!---->", 1000) + `<b>x</b>tail</p></root>`
+	res := NewXMLParser().ParseWithResult(t.Context(), "comments.xml", []byte(data))
+	assertXMLTexts(t, res, strings.Repeat("ab", 1000)+"\nb: x\ntail")
 }
 
 func TestXMLParser_RepeatedLeafSiblingsStayOneRecord(t *testing.T) {

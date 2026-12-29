@@ -96,11 +96,11 @@ func (p *XMLParser) ParseWithResult(ctx context.Context, filename string, data [
 		}
 	}
 
-	records := xmlRecords(root)
+	records, inherited := xmlRecords(root)
 	items := make([]DocItem, 0, len(records))
 	n := 0
 	for _, rec := range records {
-		text, err := flattenXMLElem(rec, &n)
+		text, err := flattenXMLElem(inherited, rec, &n)
 		if err != nil {
 			return ParseResult{
 				File: file,
@@ -113,7 +113,11 @@ func (p *XMLParser) ParseWithResult(ctx context.Context, filename string, data [
 		items = append(items, NewTextJSONItem(text))
 	}
 	if len(items) == 0 {
-		items = []DocItem{NewTextJSONItem("")}
+		attrs, err := flattenXMLElem(nil, &xmlElem{attrs: inherited}, &n)
+		if err != nil {
+			attrs = strings.TrimSpace(string(decoded))
+		}
+		items = []DocItem{NewTextJSONItem(attrs)}
 	}
 	return ParseResult{File: file, JSON: items}
 }
@@ -121,7 +125,7 @@ func (p *XMLParser) ParseWithResult(ctx context.Context, filename string, data [
 // xmlContent is one child of an element: either character data or a nested
 // element, stored in document order.
 type xmlContent struct {
-	text string
+	text []byte
 	elem *xmlElem
 }
 
@@ -131,16 +135,18 @@ type xmlElem struct {
 	content []xmlContent
 }
 
-func (el *xmlElem) appendText(s string) {
-	if s == "" {
+// appendText extends the current text run. Comments split one run into many
+// tokens, so the run grows in place instead of being copied for each token.
+func (el *xmlElem) appendText(text []byte) {
+	if len(text) == 0 {
 		return
 	}
 	n := len(el.content)
 	if n > 0 && el.content[n-1].elem == nil {
-		el.content[n-1].text += s
+		el.content[n-1].text = append(el.content[n-1].text, text...)
 		return
 	}
-	el.content = append(el.content, xmlContent{text: s})
+	el.content = append(el.content, xmlContent{text: bytes.Clone(text)})
 }
 
 func (el *xmlElem) appendElem(child *xmlElem) {
@@ -195,7 +201,7 @@ func parseXMLTree(data []byte) (*xmlElem, error) {
 				}
 				break
 			}
-			stack[len(stack)-1].appendText(string(t))
+			stack[len(stack)-1].appendText(t)
 		}
 	}
 	if len(stack) != 0 {
@@ -236,7 +242,7 @@ func xmlHasElemChildren(el *xmlElem) bool {
 
 func xmlHasNonSpaceText(el *xmlElem) bool {
 	for i := range el.content {
-		if el.content[i].elem == nil && strings.TrimSpace(el.content[i].text) != "" {
+		if el.content[i].elem == nil && len(bytes.TrimSpace(el.content[i].text)) != 0 {
 			return true
 		}
 	}
@@ -258,56 +264,50 @@ func xmlSoleElemChild(el *xmlElem) *xmlElem {
 	return sole
 }
 
-func carryXMLAttrs(dst *xmlElem, attrs []xml.Attr) {
-	var extra []xml.Attr
+func appendXMLDataAttrs(dst, attrs []xml.Attr) []xml.Attr {
 	for _, attr := range attrs {
-		if isXMLNSAttr(attr) {
-			continue
+		if !isXMLNSAttr(attr) {
+			dst = append(dst, attr)
 		}
-		extra = append(extra, attr)
 	}
-	if len(extra) == 0 {
-		return
-	}
-	dst.attrs = append(extra, dst.attrs...)
+	return dst
 }
 
 // xmlRecords unwraps a chain of unique wrapper elements. When a node has two
 // or more children that share a local name, those children become one item
-// each. Multiple such groups are all kept, in document order. Otherwise the
+// each. Multiple such groups are all kept, in document order, and whatever
+// stands between the records becomes items of its own. Otherwise the
 // (unwrapped) document is one item.
 //
 // A unique child that is only a named leaf is not a wrapper: flattening the
-// parent keeps that name as a `name: value` line. Non-namespace attributes on
-// an unwrapped wrapper stay on the child so identifying fields are not lost.
-func xmlRecords(root *xmlElem) []*xmlElem {
+// parent keeps that name as a `name: value` line. The second result holds the
+// non-namespace attributes of the unwrapped elements, outermost first, which
+// belong to every item so identifying fields are not lost.
+func xmlRecords(root *xmlElem) ([]*xmlElem, []xml.Attr) {
+	var inherited []xml.Attr
 	node := root
 	for {
-		if recs := repeatingXMLChildren(node); len(recs) >= 2 {
-			return recs
+		if recs := splitXMLRecords(node); recs != nil {
+			return recs, appendXMLDataAttrs(inherited, node.attrs)
 		}
 		child := xmlSoleElemChild(node)
-		if child == nil || xmlHasNonSpaceText(node) {
-			return []*xmlElem{node}
+		if child == nil || xmlHasNonSpaceText(node) || !xmlHasElemChildren(child) {
+			return []*xmlElem{node}, inherited
 		}
-		if !xmlHasElemChildren(child) {
-			return []*xmlElem{node}
-		}
-		carryXMLAttrs(child, node.attrs)
+		inherited = appendXMLDataAttrs(inherited, node.attrs)
 		node = child
 	}
 }
 
-func repeatingXMLChildren(node *xmlElem) []*xmlElem {
+// splitXMLRecords returns nil when node is not a list of records.
+func splitXMLRecords(node *xmlElem) []*xmlElem {
 	counts := make(map[string]int)
 	hasNested := make(map[string]bool)
-	var elems []*xmlElem
 	for i := range node.content {
 		child := node.content[i].elem
 		if child == nil {
 			continue
 		}
-		elems = append(elems, child)
 		counts[child.name]++
 		if xmlHasElemChildren(child) {
 			hasNested[child.name] = true
@@ -331,14 +331,22 @@ func repeatingXMLChildren(node *xmlElem) []*xmlElem {
 	if len(selected) == 0 {
 		return nil
 	}
-	out := make([]*xmlElem, 0, len(elems))
-	for _, child := range elems {
-		if selected[child.name] {
-			out = append(out, child)
+	var out []*xmlElem
+	var rest *xmlElem
+	for _, c := range node.content {
+		if c.elem != nil && selected[c.elem.name] {
+			out = append(out, c.elem)
+			rest = nil
+			continue
 		}
-	}
-	if len(out) < 2 {
-		return nil
+		if c.elem == nil && len(bytes.TrimSpace(c.text)) == 0 {
+			continue
+		}
+		if rest == nil {
+			rest = &xmlElem{name: node.name}
+			out = append(out, rest)
+		}
+		rest.content = append(rest.content, c)
 	}
 	return out
 }
@@ -376,17 +384,26 @@ func (a *xmlFlatAcc) release(key string) {
 	a.held -= len(key)
 }
 
-func flattenXMLElem(el *xmlElem, n *int) (string, error) {
+// flattenXMLElem puts the inherited attributes before the element's own lines.
+// An element with no lines of its own flattens to nothing.
+func flattenXMLElem(inherited []xml.Attr, el *xmlElem, n *int) (string, error) {
 	acc := xmlFlatAcc{n: *n}
+	if err := writeXMLAttrs("", inherited, &acc); err != nil {
+		return "", err
+	}
+	own := len(acc.lines)
 	if err := writeXMLFlat("", el, &acc); err != nil {
 		return "", err
+	}
+	if len(acc.lines) == own {
+		return "", nil
 	}
 	*n = acc.n
 	return strings.Join(acc.lines, "\n"), nil
 }
 
-func writeXMLFlat(prefix string, el *xmlElem, acc *xmlFlatAcc) error {
-	for _, attr := range el.attrs {
+func writeXMLAttrs(prefix string, attrs []xml.Attr, acc *xmlFlatAcc) error {
+	for _, attr := range attrs {
 		if isXMLNSAttr(attr) {
 			continue
 		}
@@ -398,6 +415,13 @@ func writeXMLFlat(prefix string, el *xmlElem, acc *xmlFlatAcc) error {
 		if err := acc.add(key + ": " + val); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func writeXMLFlat(prefix string, el *xmlElem, acc *xmlFlatAcc) error {
+	if err := writeXMLAttrs(prefix, el.attrs, acc); err != nil {
+		return err
 	}
 	if !xmlHasElemChildren(el) {
 		text := strings.TrimSpace(xmlDirectText(el))
@@ -422,7 +446,7 @@ func writeXMLFlat(prefix string, el *xmlElem, acc *xmlFlatAcc) error {
 			acc.release(key)
 			continue
 		}
-		text := strings.TrimSpace(c.text)
+		text := string(bytes.TrimSpace(c.text))
 		if text == "" {
 			continue
 		}
@@ -443,7 +467,7 @@ func xmlDirectText(el *xmlElem) string {
 	var b strings.Builder
 	for i := range el.content {
 		if el.content[i].elem == nil {
-			b.WriteString(el.content[i].text)
+			b.Write(el.content[i].text)
 		}
 	}
 	return b.String()
