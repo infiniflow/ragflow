@@ -1006,21 +1006,11 @@ func (c *LLMComponent) postProcessResponse(
 		// deferred to a future phase.
 		parsed, ok := matchOutputStructure(resp.Content, p.OutputStructure)
 		if !ok {
-			retryResp, err := inv.Invoke(ctx, db, ChatInvokeRequest{
-				Driver:            p.Driver,
-				ModelName:         p.ModelID,
-				APIKey:            p.APIKey,
-				BaseURL:           p.BaseURL,
-				ModelID:           p.memberModelID,
-				Messages:          buildStructuredRetryMessages(p.SystemPrompt, p.UserPrompt, p.VisualFiles, p.Cite, p.OutputStructure, resp.Content),
-				Temperature:       p.Temperature,
-				TopP:              p.TopP,
-				PresencePenalty:   p.PresencePenalty,
-				FrequencyPenalty:  p.FrequencyPenalty,
-				RepetitionPenalty: activeRepetitionPenalty(p.RepetitionPenalty, p.RepetitionPenaltyEnabled),
-				MaxTokens:         p.MaxTokens,
-				Thinking:          p.Thinking,
-			})
+			// req is what served resp, so the retry keeps its settings and
+			// stays on the same group member.
+			retryReq := req
+			retryReq.Messages = buildStructuredRetryMessages(p.SystemPrompt, p.UserPrompt, p.VisualFiles, p.Cite, p.OutputStructure, resp.Content)
+			retryResp, err := inv.Invoke(ctx, db, retryReq)
 			if err == nil {
 				parsed, ok = matchOutputStructure(retryResp.Content, p.OutputStructure)
 				if ok {

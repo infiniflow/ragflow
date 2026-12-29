@@ -183,7 +183,7 @@ curl --request POST \
   Whether to receive the response as a stream. Set this to `false` explicitly if you prefer to receive the entire response in one go instead of as a stream.
 
 - `repetition_penalty` (*Body parameter*) `float`
-  Optional positive multiplier applied to repeated tokens by providers that support the field, such as vLLM. A value above `1.0` discourages repetition, and `1.0` is neutral. When omitted, the assistant's saved value applies if set. Leave both values unset for providers that do not accept this parameter.
+  Optional positive multiplier applied to repeated tokens by providers that support the field, such as vLLM. A value above `1.0` discourages repetition, and `1.0` is neutral. When omitted, the assistant's saved value applies if the request uses the assistant's own model. Models whose driver uses its own request format (Anthropic, Gemini, Bedrock, Azure OpenAI, MWS and Replicate) ignore it. Leave both values unset for other providers that do not accept this parameter.
 
 - `extra_body` (*Body parameter*) `object`
   Extra request parameters:
@@ -2786,7 +2786,7 @@ curl --request POST \
   - `"frequency penalty"`: `float`
     Similar to the presence penalty, this reduces the model's tendency to repeat the same words frequently. Defaults to `0.7`.
   - `"repetition_penalty"`: `float`
-    Optional positive multiplier for models served by providers that accept this field, such as vLLM. Values above `1.0` discourage repetition, and `1.0` is neutral. RAGFlow omits the field from model requests when neither the assistant nor the completion request sets it.
+    Optional positive multiplier for models served by providers that accept this field, such as vLLM. Values above `1.0` discourage repetition, and `1.0` is neutral. RAGFlow omits the field from model requests when neither the assistant nor the completion request sets it. Models whose driver uses its own request format (Anthropic, Gemini, Bedrock, Azure OpenAI, MWS and Replicate) ignore it.
 - `"prompt_config"`: `object`
   Instructions for the LLM to follow. A `prompt_config` object may contain the following attributes:
   - `"system"`: `string` The prompt content.
@@ -2966,7 +2966,7 @@ curl --request PUT \
   - `"frequency penalty"`: `float`
     Similar to the presence penalty, this reduces the model's tendency to repeat the same words frequently. Defaults to `0.7`.
   - `"repetition_penalty"`: `float`
-    Optional positive multiplier for models served by providers that accept this field, such as vLLM. Values above `1.0` discourage repetition, and `1.0` is neutral. RAGFlow omits the field from model requests when neither the assistant nor the completion request sets it.
+    Optional positive multiplier for models served by providers that accept this field, such as vLLM. Values above `1.0` discourage repetition, and `1.0` is neutral. RAGFlow omits the field from model requests when neither the assistant nor the completion request sets it. Models whose driver uses its own request format (Anthropic, Gemini, Bedrock, Azure OpenAI, MWS and Replicate) ignore it.
 - `"prompt_config"`: (*Body parameter*), `object`
 - `"similarity_threshold"`: (*Body parameter*), `float`
 - `"keywords_similarity_weight"`: (*Body parameter*), `float`
@@ -3981,7 +3981,7 @@ Starts a chat completion request. The same endpoint supports three modes:
   - `"stream"`: `boolean`
   - `"chat_id"`: `string` (optional)
   - `"session_id"`: `string` (optional)
-  - `"repetition_penalty"`: `float` (optional). A positive value overrides the assistant's setting for this request. Set it only when the model provider supports this parameter. This is a reserved request field: it cannot be used as the name of a prompt variable.
+  - `"repetition_penalty"`: `float` (optional). A positive value overrides the assistant's setting for this request. Set it only when the model provider supports this parameter. Models whose driver uses its own request format (Anthropic, Gemini, Bedrock, Azure OpenAI, MWS and Replicate) ignore it. This is a reserved request field: it cannot be used as the name of a prompt variable.
   - `"llm_id"`: `string` (optional)
   - `"reasoning"`: `integer` (optional)
   - `"legacy"`: `boolean` (optional)

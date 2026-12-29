@@ -49,3 +49,25 @@ func TestRepetitionPenaltyParamIsOptIn(t *testing.T) {
 		})
 	}
 }
+
+// The structured-output retry repeats the request that produced the first
+// response, including the group member that served it.
+func TestStructuredRetryReusesServedRequest(t *testing.T) {
+	inv := &stubInvoker{resp: &ChatInvokeResponse{Content: `{"answer":"ok"}`}}
+	served := ChatInvokeRequest{ModelName: "member-2", ModelID: "row-2", RepetitionPenalty: new(1.2)}
+	p := LLMParam{ModelID: "member-1", UserPrompt: "question", OutputStructure: map[string]any{"answer": "string"}}
+	_, err := NewLLMComponent(p).postProcessResponse(t.Context(), nil, inv, served, p, &ChatInvokeResponse{Content: "not json"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := inv.captured
+	if inv.calls != 1 || got == nil {
+		t.Fatalf("retry calls = %d", inv.calls)
+	}
+	if got.ModelName != "member-2" || got.ModelID != "row-2" || got.RepetitionPenalty == nil || *got.RepetitionPenalty != 1.2 {
+		t.Errorf("retry request = %+v", *got)
+	}
+	if len(got.Messages) == 0 {
+		t.Error("retry request has no messages")
+	}
+}
