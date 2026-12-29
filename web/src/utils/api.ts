@@ -173,6 +173,11 @@ const apiEndpoints = {
     `${restAPIv1}/connectors/google/oauth/web/result?type=${type}`,
   boxWebAuthStart: () => `${restAPIv1}/connectors/box/oauth/web/start`,
   boxWebAuthResult: () => `${restAPIv1}/connectors/box/oauth/web/result`,
+  somarkSignInStart: () => `${restAPIv1}/somark/oauth/start`,
+  somarkSignInResult: () => `${restAPIv1}/somark/oauth/result`,
+  somarkAuthStatus: () => `${restAPIv1}/somark/oauth/status`,
+  somarkUsage: (providerName: string, instanceName: string) =>
+    `${restAPIv1}/providers/${encodeURIComponent(providerName)}/instances/${encodeURIComponent(instanceName)}/balance`,
 
   // chat channel
   chatChannelSet: `${restAPIv1}/chat-channels`,

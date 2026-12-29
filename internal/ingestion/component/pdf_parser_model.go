@@ -213,6 +213,7 @@ func applySoMarkModelOptions(options schema.ParserSetup, raw string) error {
 		"somark_enable_text_cross_page", "somark_enable_table_cross_page",
 		"somark_enable_title_level_recognition", "somark_enable_inline_image",
 		"somark_enable_table_image", "somark_enable_image_understanding", "somark_keep_header_footer",
+		"somark_enable_page_rotate",
 	} {
 		value, ok := extra[key]
 		if _, explicit := options[key]; !ok || explicit {
