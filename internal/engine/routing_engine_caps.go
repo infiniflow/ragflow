@@ -44,6 +44,12 @@ func (r *RoutingEngine) Walk(ctx context.Context, req *types.SearchRequest, visi
 	if req == nil {
 		return nil
 	}
+	if len(req.KbIDs) == 0 {
+		if walker, ok := r.primary.(types.RowWalker); ok {
+			return walker.Walk(ctx, req, visit)
+		}
+		return WalkRows(ctx, r.primary, req, visit)
+	}
 	routes, err := r.datasetRoutes(ctx, req.KbIDs)
 	if err != nil {
 		return err
@@ -83,7 +89,7 @@ func (r *RoutingEngine) Walk(ctx context.Context, req *types.SearchRequest, visi
 }
 
 func (r *RoutingEngine) WalkMetadata(ctx context.Context, tenantID string, kbIDs []string, visit func(rows []map[string]interface{}) error) error {
-	routes, err := r.datasetRoutes(ctx, kbIDs)
+	routes, err := r.metadataRoutes(ctx, kbIDs)
 	if err != nil {
 		return err
 	}
@@ -167,6 +173,13 @@ func walkMetadataBySearch(ctx context.Context, impl DocEngine, tenantID string, 
 func (r *RoutingEngine) SearchByRegexp(ctx context.Context, req *types.RegexpSearchRequest) (*types.SearchResult, error) {
 	if req == nil {
 		return nil, fmt.Errorf("regexp search request is required")
+	}
+	if len(req.KbIDs) == 0 {
+		searcher, ok := r.primary.(regexpSearcher)
+		if !ok {
+			return nil, fmt.Errorf("document engine does not support regexp search")
+		}
+		return searcher.SearchByRegexp(ctx, req)
 	}
 	routes, err := r.datasetRoutes(ctx, req.KbIDs)
 	if err != nil {

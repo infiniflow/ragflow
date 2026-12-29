@@ -18,7 +18,9 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -27,6 +29,9 @@ import (
 
 	"gorm.io/gorm"
 )
+
+// defaultSearchLimit matches the Elasticsearch and OpenSearch default page size.
+const defaultSearchLimit = 30
 
 // DatasetGroupLookup returns the resource group name for a dataset.
 // An empty result uses the default document engine.
@@ -134,17 +139,23 @@ type datasetRoute struct {
 	kbIDs  []string
 }
 
-// datasetRoutes resolves every dataset placement once and groups the datasets
-// by the engine that holds them. Without datasets every engine is addressed.
-func (r *RoutingEngine) datasetRoutes(ctx context.Context, datasetIDs []string) ([]datasetRoute, error) {
-	if len(datasetIDs) == 0 {
-		engines := r.allEngines()
-		routes := make([]datasetRoute, 0, len(engines))
-		for _, impl := range engines {
-			routes = append(routes, datasetRoute{engine: impl, kbIDs: datasetIDs})
-		}
-		return routes, nil
+// metadataRoutes routes a metadata request. Without dataset IDs the request is
+// tenant-wide, and a tenant's datasets can live on any engine.
+func (r *RoutingEngine) metadataRoutes(ctx context.Context, kbIDs []string) ([]datasetRoute, error) {
+	if len(kbIDs) > 0 {
+		return r.datasetRoutes(ctx, kbIDs)
 	}
+	engines := r.allEngines()
+	routes := make([]datasetRoute, 0, len(engines))
+	for _, impl := range engines {
+		routes = append(routes, datasetRoute{engine: impl})
+	}
+	return routes, nil
+}
+
+// datasetRoutes resolves every dataset placement once and groups the datasets
+// by the engine that holds them.
+func (r *RoutingEngine) datasetRoutes(ctx context.Context, datasetIDs []string) ([]datasetRoute, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -206,6 +217,11 @@ func (r *RoutingEngine) Search(ctx context.Context, req *types.SearchRequest) (*
 	if req == nil {
 		return r.primary.Search(ctx, req)
 	}
+	// Memory, skill and other non-dataset indexes live only on the primary
+	// engine and are searched without dataset IDs.
+	if len(req.KbIDs) == 0 {
+		return r.primary.Search(ctx, req)
+	}
 	routes, err := r.datasetRoutes(ctx, req.KbIDs)
 	if err != nil {
 		return nil, err
@@ -215,12 +231,12 @@ func (r *RoutingEngine) Search(ctx context.Context, req *types.SearchRequest) (*
 	}
 	merged := &types.SearchResult{}
 	fetch := *req
-	if req.Offset > 0 || req.Limit > 0 {
+	if fetch.Limit <= 0 {
+		fetch.Limit = defaultSearchLimit
+	}
+	if req.Offset > 0 {
 		fetch.Offset = 0
-		fetch.Limit = req.Offset + req.Limit
-		if fetch.Limit <= 0 {
-			fetch.Limit = req.Limit
-		}
+		fetch.Limit = req.Offset + fetch.Limit
 	}
 	for _, route := range routes {
 		scoped := fetch
@@ -241,6 +257,10 @@ func (r *RoutingEngine) Search(ctx context.Context, req *types.SearchRequest) (*
 }
 
 func (r *RoutingEngine) GetChunk(ctx context.Context, baseName, chunkID string, datasetIDs []string) (interface{}, error) {
+	// Memory messages live on the primary engine and are addressed by memory ID.
+	if len(datasetIDs) == 0 || strings.HasPrefix(baseName, "memory_") {
+		return r.primary.GetChunk(ctx, baseName, chunkID, datasetIDs)
+	}
 	routes, err := r.datasetRoutes(ctx, datasetIDs)
 	if err != nil {
 		return nil, err
@@ -426,7 +446,7 @@ func (r *RoutingEngine) SearchMetadata(ctx context.Context, req *types.SearchMet
 		return nil, fmt.Errorf("metadata search request is required")
 	}
 	kbIDs := metadataFilterKBIDs(req.Filter)
-	routes, err := r.datasetRoutes(ctx, kbIDs)
+	routes, err := r.metadataRoutes(ctx, kbIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -496,16 +516,109 @@ func (r *RoutingEngine) GetHighlight(chunks []map[string]interface{}, keywords [
 	return r.primary.GetHighlight(chunks, keywords, fieldName)
 }
 
+// RunSQL executes SQL only when every dataset it names lives on one engine.
+// A statement that spans engines, or names no dataset while group engines
+// exist, is rejected so the caller falls back instead of returning a partial
+// result as if it were complete.
 func (r *RoutingEngine) RunSQL(ctx context.Context, sqlText string, format string) ([]map[string]interface{}, error) {
-	return r.primary.RunSQL(ctx, sqlText, format)
+	if len(r.groups) == 0 {
+		return r.primary.RunSQL(ctx, sqlText, format)
+	}
+	ids := sqlDatasetIDs(sqlText)
+	if len(ids) == 0 {
+		return nil, errCrossGroupSQL
+	}
+	routes, err := r.datasetRoutes(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	if len(routes) != 1 {
+		return nil, errCrossGroupSQL
+	}
+	return routes[0].engine.RunSQL(ctx, sqlText, format)
+}
+
+var errCrossGroupSQL = errors.New("SQL retrieval across resource groups is not supported")
+
+var sqlDatasetIDPattern = regexp.MustCompile(`(?i)kb_id\s*(?:=\s*'([^']*)'|in\s*\(([^)]*)\))`)
+var sqlQuotedValuePattern = regexp.MustCompile(`'([^']*)'`)
+
+// sqlDatasetIDs collects the dataset IDs a scoped statement filters on.
+func sqlDatasetIDs(sqlText string) []string {
+	seen := map[string]struct{}{}
+	var ids []string
+	add := func(id string) {
+		if id = strings.TrimSpace(id); id != "" {
+			if _, ok := seen[id]; !ok {
+				seen[id] = struct{}{}
+				ids = append(ids, id)
+			}
+		}
+	}
+	for _, match := range sqlDatasetIDPattern.FindAllStringSubmatch(sqlText, -1) {
+		if match[1] != "" {
+			add(match[1])
+			continue
+		}
+		for _, value := range sqlQuotedValuePattern.FindAllStringSubmatch(match[2], -1) {
+			add(value[1])
+		}
+	}
+	return ids
 }
 
 func (r *RoutingEngine) GetChunkIDs(chunks []map[string]interface{}) []string {
 	return r.primary.GetChunkIDs(chunks)
 }
 
+// KNNScores scores each engine's own chunks on that engine and merges the hits,
+// so chunks from a group cluster keep their vector similarity.
 func (r *RoutingEngine) KNNScores(ctx context.Context, chunks []map[string]interface{}, queryVector []float64, topK int) (map[string]interface{}, error) {
-	return r.primary.KNNScores(ctx, chunks, queryVector, topK)
+	if len(r.groups) == 0 {
+		return r.primary.KNNScores(ctx, chunks, queryVector, topK)
+	}
+	byEngine := map[DocEngine][]map[string]interface{}{}
+	var order []DocEngine
+	for _, chunk := range chunks {
+		kbID, _ := chunk["kb_id"].(string)
+		impl := r.primary
+		if strings.TrimSpace(kbID) != "" {
+			var err error
+			if impl, err = r.engineForDataset(ctx, kbID); err != nil {
+				return nil, err
+			}
+		}
+		if _, ok := byEngine[impl]; !ok {
+			order = append(order, impl)
+		}
+		byEngine[impl] = append(byEngine[impl], chunk)
+	}
+	hits := []map[string]interface{}{}
+	for _, impl := range order {
+		result, err := impl.KNNScores(ctx, byEngine[impl], queryVector, topK)
+		if err != nil {
+			return nil, err
+		}
+		for id, score := range impl.GetScores(result) {
+			hits = append(hits, map[string]interface{}{"_id": id, "_score": score})
+		}
+	}
+	return map[string]interface{}{"hits": map[string]interface{}{"hits": hits}}, nil
+}
+
+// ChatSQLScoper returns the SQL scoper of the engine that validates chat SQL.
+// Group engines exist only beside an Elasticsearch primary, which scopes SQL
+// in the caller, so the primary engine decides.
+func ChatSQLScoper(docEngine DocEngine) (interface {
+	ScopeChatSQL(string, map[string][]string) (string, bool)
+}, bool) {
+	if routing, ok := docEngine.(*RoutingEngine); ok {
+		docEngine = routing.primary
+	}
+	scoper, ok := docEngine.(interface {
+		ScopeChatSQL(string, map[string][]string) (string, bool)
+	})
+	return scoper, ok
 }
 
 func (r *RoutingEngine) GetScores(searchResult map[string]interface{}) map[string]float64 {
@@ -535,7 +648,7 @@ func (r *RoutingEngine) SupportsPageRank() bool {
 }
 
 func (r *RoutingEngine) FilterDocIdsByMetaPushdown(ctx context.Context, sqlDB *gorm.DB, kbIDs []string, conditions []map[string]interface{}, logic string) []string {
-	routes, err := r.datasetRoutes(ctx, kbIDs)
+	routes, err := r.metadataRoutes(ctx, kbIDs)
 	if err != nil {
 		return nil
 	}

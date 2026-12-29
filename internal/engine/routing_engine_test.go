@@ -353,3 +353,125 @@ func TestRoutingEngineScopesSearchAndGetChunk(t *testing.T) {
 		}
 	}
 }
+
+type crossEngine struct {
+	stubDocEngine
+	searches  int
+	searchErr error
+	sql       []string
+	knnChunks []string
+}
+
+func (s *crossEngine) Search(context.Context, *types.SearchRequest) (*types.SearchResult, error) {
+	s.searches++
+	if s.searchErr != nil {
+		return nil, s.searchErr
+	}
+	return &types.SearchResult{}, nil
+}
+
+func (s *crossEngine) RunSQL(_ context.Context, sqlText, _ string) ([]map[string]interface{}, error) {
+	s.sql = append(s.sql, sqlText)
+	return []map[string]interface{}{{"engine": s.name}}, nil
+}
+
+func (s *crossEngine) KNNScores(_ context.Context, chunks []map[string]interface{}, _ []float64, _ int) (map[string]interface{}, error) {
+	hits := []map[string]interface{}{}
+	for _, chunk := range chunks {
+		id := chunk["_id"].(string)
+		s.knnChunks = append(s.knnChunks, id)
+		hits = append(hits, map[string]interface{}{"_id": id, "_score": 0.5})
+	}
+	return map[string]interface{}{"hits": map[string]interface{}{"hits": hits}}, nil
+}
+
+func (s *crossEngine) GetScores(result map[string]interface{}) map[string]float64 {
+	scores := map[string]float64{}
+	if result == nil {
+		return scores
+	}
+	for _, hit := range result["hits"].(map[string]interface{})["hits"].([]map[string]interface{}) {
+		scores[hit["_id"].(string)] = hit["_score"].(float64)
+	}
+	return scores
+}
+
+func newCrossRouting(primary, grouped *crossEngine) *RoutingEngine {
+	return NewRoutingEngine(primary, map[string]DocEngine{"ictihat": grouped}, func(_ context.Context, datasetID string) (string, error) {
+		if datasetID == "kb-ictihat" {
+			return "ictihat", nil
+		}
+		return "", nil
+	})
+}
+
+func TestRoutingEngineUnscopedSearchStaysOnPrimary(t *testing.T) {
+	primary := &crossEngine{stubDocEngine: stubDocEngine{name: "primary"}}
+	grouped := &crossEngine{stubDocEngine: stubDocEngine{name: "ictihat"}, searchErr: fmt.Errorf("unreachable")}
+	routing := newCrossRouting(primary, grouped)
+	if _, err := routing.Search(context.Background(), &types.SearchRequest{IndexNames: []string{"memory_t"}, Limit: 10}); err != nil {
+		t.Fatal(err)
+	}
+	if primary.searches != 1 || grouped.searches != 0 {
+		t.Fatalf("searches primary=%d group=%d", primary.searches, grouped.searches)
+	}
+}
+
+func TestRoutingEngineKNNScoresUseOwningEngine(t *testing.T) {
+	primary := &crossEngine{stubDocEngine: stubDocEngine{name: "primary"}}
+	grouped := &crossEngine{stubDocEngine: stubDocEngine{name: "ictihat"}}
+	routing := newCrossRouting(primary, grouped)
+	chunks := []map[string]interface{}{
+		{"_id": "c-user", "kb_id": "kb-user"},
+		{"_id": "c-ictihat", "kb_id": "kb-ictihat"},
+	}
+	result, err := routing.KNNScores(context.Background(), chunks, []float64{0.1}, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scores := routing.GetScores(result)
+	if scores["c-user"] != 0.5 || scores["c-ictihat"] != 0.5 {
+		t.Fatalf("scores = %v", scores)
+	}
+	if len(primary.knnChunks) != 1 || primary.knnChunks[0] != "c-user" || len(grouped.knnChunks) != 1 || grouped.knnChunks[0] != "c-ictihat" {
+		t.Fatalf("knn chunks primary=%v group=%v", primary.knnChunks, grouped.knnChunks)
+	}
+}
+
+func TestRoutingEngineRunSQLRejectsCrossGroupScope(t *testing.T) {
+	primary := &crossEngine{stubDocEngine: stubDocEngine{name: "primary"}}
+	grouped := &crossEngine{stubDocEngine: stubDocEngine{name: "ictihat"}}
+	routing := newCrossRouting(primary, grouped)
+	rows, err := routing.RunSQL(context.Background(), "SELECT count(*) FROM ragflow_t WHERE (kb_id = 'kb-ictihat')", "json")
+	if err != nil || len(rows) != 1 || rows[0]["engine"] != "ictihat" {
+		t.Fatalf("grouped SQL = %v, %v", rows, err)
+	}
+	if _, err := routing.RunSQL(context.Background(), "SELECT count(*) FROM ragflow_t WHERE (kb_id = 'kb-user' OR kb_id = 'kb-ictihat')", "json"); err == nil {
+		t.Fatal("expected cross-group SQL to be rejected")
+	}
+	if _, err := routing.RunSQL(context.Background(), "SELECT count(*) FROM ragflow_t", "json"); err == nil {
+		t.Fatal("expected unscoped SQL to be rejected")
+	}
+}
+
+type sqlScopeEngine struct {
+	stubDocEngine
+}
+
+func (sqlScopeEngine) ScopeChatSQL(query string, _ map[string][]string) (string, bool) {
+	return query + " scoped", true
+}
+
+func TestChatSQLScoperSeesThroughRouting(t *testing.T) {
+	routing := NewRoutingEngine(&sqlScopeEngine{stubDocEngine{name: "opengauss"}}, nil, nil)
+	scoper, ok := ChatSQLScoper(routing)
+	if !ok {
+		t.Fatal("routing wrapper hid the primary SQL scoper")
+	}
+	if sql, ok := scoper.ScopeChatSQL("SELECT 1", nil); !ok || sql != "SELECT 1 scoped" {
+		t.Fatalf("scoped SQL = %q, %v", sql, ok)
+	}
+	if _, ok := ChatSQLScoper(NewRoutingEngine(&stubDocEngine{name: "elasticsearch"}, nil, nil)); ok {
+		t.Fatal("engine without a SQL scoper reported one")
+	}
+}

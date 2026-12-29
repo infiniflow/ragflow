@@ -80,7 +80,9 @@ func (e *lazyElasticsearchEngine) get(ctx context.Context) (DocEngine, error) {
 		e.inflight = make(chan struct{})
 		e.mu.Unlock()
 
-		initCtx, cancel := context.WithTimeout(ctx, lazyEngineInitTimeout)
+		// Initialization is shared by every waiter, so one cancelled caller
+		// must not fail or delay the others.
+		initCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lazyEngineInitTimeout)
 		impl, err := elasticsearch.NewEngine(initCtx, e.cfg)
 		cancel()
 

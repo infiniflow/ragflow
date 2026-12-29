@@ -4380,9 +4380,7 @@ func scanScalarWords(sqlText string, dialect sqlScanDialect) (words []scalarWord
 }
 
 func scopeChatSQL(sqlText string, docEngine engine.DocEngine, kbs []*entity.Knowledgebase) (string, bool) {
-	scoper, ok := docEngine.(interface {
-		ScopeChatSQL(string, map[string][]string) (string, bool)
-	})
+	scoper, ok := engine.ChatSQLScoper(docEngine)
 	if !ok {
 		return addKBFilter(sqlText, docEngine.GetType(), kbs)
 	}
