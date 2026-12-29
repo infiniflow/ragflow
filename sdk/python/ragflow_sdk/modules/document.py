@@ -27,8 +27,10 @@ class _DocumentMetadata(Base):
         # Metadata is user data only. Even "rag" is a field, not the SDK client.
         self.__dict__.update(fields)
 
+    @property
     def to_json(self):
-        return vars(self).copy()
+        # Keep the exporter callable even when the field map itself contains "to_json".
+        return vars(self).copy
 
 
 class Document(Base):
