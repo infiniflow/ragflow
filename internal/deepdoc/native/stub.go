@@ -18,7 +18,10 @@
 
 package native
 
-import "sort"
+import (
+	"sort"
+	"strings"
+)
 
 func dlaPostprocess(out []float32, sf [4]float32) DLAResult {
 	const scoreThr = 0.08
