@@ -57,6 +57,9 @@ func WalkChunks(ctx context.Context, perform performRequest, req *types.SearchRe
 
 // Scroll visits one page at a time and clears the last cursor even on failure.
 func Scroll(ctx context.Context, perform performRequest, indices []string, query map[string]any, fields []string, visit func([]map[string]any) error) error {
+	if query == nil {
+		query = map[string]any{"match_all": map[string]any{}}
+	}
 	search := map[string]any{"size": 1000, "query": query}
 	if len(fields) > 0 {
 		search["_source"] = fields
@@ -66,6 +69,10 @@ func Scroll(ctx context.Context, perform performRequest, indices []string, query
 		body := map[string]any{"scroll": scrollKeepAlive, "scroll_id": id}
 		if id == "" {
 			path = "/" + url.PathEscape(strings.Join(indices, ",")) + "/_search?scroll=" + scrollKeepAlive + "&allow_partial_search_results=false"
+			// A tenant with no index must not hide rows from other tenants.
+			if len(indices) > 1 {
+				path += "&ignore_unavailable=true"
+			}
 			body = search
 		}
 		res, err := scrollRequest(ctx, perform, http.MethodPost, path, body)
@@ -78,8 +85,8 @@ func Scroll(ctx context.Context, perform performRequest, indices []string, query
 			if err != nil {
 				return scrollPage{}, fmt.Errorf("read scroll error: %w", err)
 			}
-			// A missing tenant index is empty. A missing cursor is an incomplete scan.
-			if id == "" && res.StatusCode == http.StatusNotFound && IsIndexNotFoundBody(raw) {
+			// Only a single missing index proves the whole scan is empty.
+			if id == "" && len(indices) == 1 && res.StatusCode == http.StatusNotFound && IsIndexNotFoundBody(raw) {
 				return scrollPage{}, nil
 			}
 			return scrollPage{}, fmt.Errorf("scroll failed (HTTP %d): %s", res.StatusCode, strings.TrimSpace(string(raw)))

@@ -43,9 +43,6 @@ func (e *Engine) WalkMetadata(ctx context.Context, tenantID string, kbIDs []stri
 	}
 
 	query := e.buildMetadataQueryFromCondition(map[string]any{"kb_id": kbIDs})
-	if query == nil {
-		query = map[string]any{"match_all": map[string]any{}}
-	}
 	index := esoscommon.BuildMetadataIndexName(tenantID)
 	return esoscommon.Scroll(ctx, e.client.Perform, []string{index}, query, nil, visit)
 }
