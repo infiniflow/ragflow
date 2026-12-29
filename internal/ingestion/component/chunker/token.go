@@ -1510,8 +1510,45 @@ func hardSplitPiece(text string, docType string, target int) []schema.ChunkDoc {
 		return []schema.ChunkDoc{{Text: text, DocType: docType, TKNums: intPtr(tokenizeStr(text))}}
 	}
 
-	// offsets[i] = byte length of the first i tokens decoded. Token ids repeat
-	// heavily in natural text, so per-id byte lengths are memoized.
+	offsets := tokenByteOffsets(tokens)
+	if offsets[len(tokens)] != len(text) {
+		// Unreachable with a byte-level BPE (decode∘encode is the identity on
+		// the byte string); a mismatch here would corrupt every piece, so
+		// degrade to the byte loop instead of emitting it.
+		return hardSplitPieceByteLoop(text, docType, target)
+	}
+
+	tags := findTagSpans(text)
+	var out []schema.ChunkDoc
+	p, tagIdx := 0, 0
+	for p < len(tokens) {
+		q := min(p+target, len(tokens))
+		// Consume tags that end at or before the cut; they can no longer
+		// matter. A tag the cut lands inside is resolved below and
+		// deliberately not consumed: after a back-off the next cut can
+		// re-enter the same tag.
+		for tagIdx < len(tags) && tags[tagIdx].end <= offsets[q] {
+			tagIdx++
+		}
+		if tagIdx < len(tags) && tags[tagIdx].splitBy(offsets[q]) {
+			q = cutOutsideTag(text, offsets, tags[tagIdx], p, q, target)
+		} else {
+			q = cutOutsideRune(text, offsets, p, q)
+		}
+		if q <= p {
+			q = p + 1 // never stall (defensive; unreachable above)
+		}
+		piece := text[offsets[p]:offsets[q]]
+		out = append(out, schema.ChunkDoc{Text: piece, DocType: docType, TKNums: intPtr(tokenizeStr(piece))})
+		p = q
+	}
+	return out
+}
+
+// tokenByteOffsets returns offsets where offsets[i] is the byte length of the
+// first i tokens decoded. Token ids repeat heavily in natural text, so per-id
+// byte lengths are memoized.
+func tokenByteOffsets(tokens []int) []int {
 	offsets := make([]int, len(tokens)+1)
 	lens := make(map[int]int, len(tokens)/2)
 	for i, tok := range tokens {
@@ -1522,17 +1559,21 @@ func hardSplitPiece(text string, docType string, target int) []schema.ChunkDoc {
 		}
 		offsets[i+1] = offsets[i] + l
 	}
-	if offsets[len(tokens)] != len(text) {
-		// Unreachable with a byte-level BPE (decode∘encode is the identity on
-		// the byte string); a mismatch here would corrupt every piece, so
-		// degrade to the byte loop instead of emitting it.
-		return hardSplitPieceByteLoop(text, docType, target)
-	}
+	return offsets
+}
 
-	// @@...## tag spans in byte offsets. The leftmost-first scan with the
-	// resume index mirrors adjustCutPastTag's paired-tag search; spans come
-	// out sorted and non-overlapping.
-	type tagSpan struct{ start, end int }
+// tagSpan is the byte range [start, end) of one @@...## coordinate tag.
+type tagSpan struct{ start, end int }
+
+// splitBy reports whether a cut at byte offset i would split the tag.
+func (s tagSpan) splitBy(i int) bool {
+	return s.start < i && i < s.end
+}
+
+// findTagSpans returns the @@...## tag spans of text. The leftmost-first scan
+// with the resume index mirrors adjustCutPastTag's paired-tag search; spans
+// come out sorted and non-overlapping.
+func findTagSpans(text string) []tagSpan {
 	var tags []tagSpan
 	for i := 0; i < len(text); {
 		s := strings.Index(text[i:], "@@")
@@ -1547,61 +1588,45 @@ func hardSplitPiece(text string, docType string, target int) []schema.ChunkDoc {
 		tags = append(tags, tagSpan{s, s + 2 + eRel + 2})
 		i = tags[len(tags)-1].end
 	}
+	return tags
+}
 
-	var out []schema.ChunkDoc
-	p, tagIdx := 0, 0
-	for p < len(tokens) {
-		q := p + target
-		if q > len(tokens) {
-			q = len(tokens)
-		}
-		// Consume tags that end at or before the cut; they can no longer
-		// matter. A tag the cut lands inside is resolved below and
-		// deliberately not consumed: after a back-off the next cut can
-		// re-enter the same tag.
-		for tagIdx < len(tags) && tags[tagIdx].end <= offsets[q] {
-			tagIdx++
-		}
-		if tagIdx < len(tags) && tags[tagIdx].start < offsets[q] && offsets[q] < tags[tagIdx].end {
-			tag := tags[tagIdx]
-			endTok := q
-			for endTok < len(tokens) && (offsets[endTok] < tag.end || isInsideRune(text, offsets[endTok])) {
-				endTok++
-			}
-			startTok := q
-			for startTok > p && (offsets[startTok] > tag.start || isInsideRune(text, offsets[startTok])) {
-				startTok--
-			}
-			// Extend past the tag when the piece stays within budget, or when
-			// the tag starts the piece and backing off would stall; otherwise
-			// back off to the last token boundary at or before the "@@".
-			// startTok == p exactly when the piece begins at (or inside) the
-			// tag, so the forced extension of adjustCutPastTag's leading-tag
-			// case is preserved.
-			if endTok-p <= target || startTok == p {
-				q = endTok
-			} else {
-				q = startTok
-			}
-		} else if isInsideRune(text, offsets[q]) {
-			cut := q
-			for q > p && isInsideRune(text, offsets[q]) {
-				q--
-			}
-			if q == p {
-				// The budget is smaller than one rune: keep the rune whole.
-				for q = cut; isInsideRune(text, offsets[q]); q++ {
-				}
-			}
-		}
-		if q <= p {
-			q = p + 1 // never stall (defensive; unreachable above)
-		}
-		piece := text[offsets[p]:offsets[q]]
-		out = append(out, schema.ChunkDoc{Text: piece, DocType: docType, TKNums: intPtr(tokenizeStr(piece))})
-		p = q
+// cutOutsideTag moves the cut q of the piece starting at token p, which lands
+// inside tag, to a token boundary outside both the tag and any rune.
+//
+// It extends past the tag when the piece stays within budget, or when the tag
+// starts the piece and backing off would stall; otherwise it backs off to the
+// last token boundary at or before the "@@". startTok == p exactly when the
+// piece begins at (or inside) the tag, so the forced extension of
+// adjustCutPastTag's leading-tag case is preserved.
+func cutOutsideTag(text string, offsets []int, tag tagSpan, p, q, target int) int {
+	endTok := q
+	for endTok < len(offsets)-1 && (offsets[endTok] < tag.end || isInsideRune(text, offsets[endTok])) {
+		endTok++
 	}
-	return out
+	startTok := q
+	for startTok > p && (offsets[startTok] > tag.start || isInsideRune(text, offsets[startTok])) {
+		startTok--
+	}
+	if endTok-p <= target || startTok == p {
+		return endTok
+	}
+	return startTok
+}
+
+// cutOutsideRune backs the cut q of the piece starting at token p off to the
+// last token boundary between two runes. When the budget is smaller than one
+// rune, it moves forward instead and keeps the rune whole.
+func cutOutsideRune(text string, offsets []int, p, q int) int {
+	for cut := q; cut > p; cut-- {
+		if !isInsideRune(text, offsets[cut]) {
+			return cut
+		}
+	}
+	for isInsideRune(text, offsets[q]) {
+		q++
+	}
+	return q
 }
 
 // isInsideRune reports whether byte offset i of text falls inside a multibyte
