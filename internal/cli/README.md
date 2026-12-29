@@ -108,7 +108,7 @@ The Virtual Filesystem provides a unified filesystem interface over RAGFlow's RE
 List contents of a path in the context filesystem.
 
 **Arguments:**
-- `[path]` - Path to list (default: "datasets")
+- `[path]` - Path to list (default: the root, which shows the built-in providers such as `datasets` and the top-level File Manager folders)
 
 **Options:**
 - `-n, --limit <number>` - Maximum number of items to display (default: 10)
@@ -116,8 +116,9 @@ List contents of a path in the context filesystem.
 
 **Examples:**
 ```bash
-ls                              # List all datasets (default 10)
-ls -n 20                        # List 20 datasets
+ls                              # List the root (default 10)
+ls -n 20                        # List 20 items at the root
+ls datasets                     # List all datasets
 ls datasets/kb1                 # List files in kb1 dataset
 ls datasets/kb1 -n 50           # List 50 files in kb1 dataset
 ```
