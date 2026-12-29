@@ -1829,6 +1829,42 @@ func TestAgentRetrievalCanvasInstances(t *testing.T) {
 	}
 }
 
+func TestAgentRetrievalMixedCanvasNames(t *testing.T) {
+	retrieval := map[string]any{"component_name": "Retrieval", "params": map[string]any{"kb_ids": []any{"faq"}}}
+	wiki := map[string]any{"component_name": "Wikipedia", "function_name": "search_my_dateset"}
+	for _, tc := range []struct {
+		name  string
+		items []any
+		want  []string
+	}{
+		{"string first", []any{"retrieval", retrieval}, []string{"search_my_dateset", "search_my_dateset_2"}},
+		{"string last", []any{retrieval, "retrieval"}, []string{"search_my_dateset", "search_my_dateset_2"}},
+		{"lookup key only", []any{wiki, retrieval}, []string{"wikipedia_search", "search_my_dateset"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := agentParamFromMap(map[string]any{"tools": tc.items})
+			tools, err := buildAgentTools(t.Context(), p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(tools) != len(tc.want) {
+				t.Fatalf("got %d tools", len(tools))
+			}
+			for i, tool := range tools {
+				info, err := tool.Info(t.Context())
+				if err != nil || info.Name != tc.want[i] {
+					t.Fatalf("tool %d: got %+v, %v, want %s", i, info, err, tc.want[i])
+				}
+				_, hasKB := p.ToolParams[strings.ToLower(p.Tools[i])]["kb_ids"]
+				_, isObject := tc.items[i].(map[string]any)
+				if hasKB != (isObject && info.Name != "wikipedia_search") {
+					t.Fatalf("unexpected dataset binding for %s: %v", info.Name, p.ToolParams)
+				}
+			}
+		})
+	}
+}
+
 func TestAgent_MultipleRetrievalToolsUseFunctionName(t *testing.T) {
 	p := AgentParam{
 		Tools: []string{"search_archa_metodika", "search_archa_data"},

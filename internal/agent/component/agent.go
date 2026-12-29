@@ -2318,7 +2318,11 @@ func agentToolsFrom(inputs map[string]any, name string) ([]string, map[string]ma
 		out := make([]string, 0, len(x))
 		params := make(map[string]map[string]any)
 		subAgents := make([]SubAgentTool, 0)
-		used := make(map[string]struct{})
+		// A lookup key may differ from the model-facing name. Both must
+		// stay free for generated aliases, but only retrieval names collide
+		// with the default advertised by another retrieval instance.
+		reserved := make(map[string]struct{})
+		advertised := make(map[string]struct{})
 		type duplicateRetrieval struct {
 			index  int
 			name   string
@@ -2326,43 +2330,52 @@ func agentToolsFrom(inputs map[string]any, name string) ([]string, map[string]ma
 		}
 		var duplicates []duplicateRetrieval
 		for _, item := range x {
+			var toolName, component, function string
+			var toolParams map[string]any
 			switch tool := item.(type) {
 			case string:
 				if strings.TrimSpace(tool) == "" {
 					continue
 				}
-				out = append(out, tool)
-				used[strings.ToLower(strings.TrimSpace(tool))] = struct{}{}
+				toolName, component = tool, tool
 			case map[string]any:
 				if subAgent, ok := subAgentToolObject(tool); ok {
 					subAgents = append(subAgents, subAgent)
 					continue
 				}
-				toolName, toolParams, ok := agentToolObject(tool)
+				var ok bool
+				toolName, toolParams, ok = agentToolObject(tool)
 				if !ok {
 					continue
 				}
-				out = append(out, toolName)
-				key := strings.ToLower(toolName)
-				component, _ := toolParams["component_name"].(string)
-				function, _ := toolParams["function_name"].(string)
-				if visible := agenttool.RetrievalFunctionName(component, function); visible != "" {
-					_, taken := used[strings.ToLower(visible)]
-					if taken || params[key] != nil {
-						// Preserve the instance before another tool can overwrite its KB settings.
-						duplicates = append(duplicates, duplicateRetrieval{len(out) - 1, visible, toolParams})
-						continue
+				component, _ = toolParams["component_name"].(string)
+				function, _ = toolParams["function_name"].(string)
+			default:
+				continue
+			}
+			out = append(out, toolName)
+			key := strings.ToLower(strings.TrimSpace(toolName))
+			if visible := strings.ToLower(agenttool.RetrievalFunctionName(component, function)); visible != "" {
+				_, taken := advertised[visible]
+				if taken || params[key] != nil {
+					if toolParams == nil {
+						toolParams = map[string]any{"component_name": component}
 					}
-					used[strings.ToLower(visible)] = struct{}{}
+					duplicates = append(duplicates, duplicateRetrieval{len(out) - 1, visible, toolParams})
+					continue
 				}
-				used[key] = struct{}{}
+				advertised[visible] = struct{}{}
+				reserved[visible] = struct{}{}
+			}
+			reserved[key] = struct{}{}
+			if toolParams != nil {
 				params[key] = toolParams
 			}
 		}
 		// Reserve explicit names first, including ones later in the Canvas list.
 		for _, dup := range duplicates {
-			alias := uniqueAgentToolName(strings.ToLower(dup.name), used)
-			used[alias] = struct{}{}
+			alias := uniqueAgentToolName(dup.name, reserved)
+			reserved[alias] = struct{}{}
 			dup.params["function_name"] = alias
 			out[dup.index] = alias
 			params[alias] = dup.params
