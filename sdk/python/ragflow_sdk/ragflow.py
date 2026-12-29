@@ -67,7 +67,7 @@ class RAGFlow:
 
         res = self.get("/models", params={"type": model_type}).json()
         if res.get("code") != 0:
-            raise RuntimeError(res["message"])
+            raise RAGFlowError(res.get("message"))
         models = []
         for model in res["data"]:
             # The server also lists built-ins without a tenant-configured provider instance.

@@ -160,9 +160,9 @@ Omit this parameter to include all model types. To filter by one capability, pas
 
 #### Returns
 
-A list of dictionaries with fields including `name`, `provider_name`, `instance_name`, and `model_type`. A model can support multiple capabilities. Models with the same name on different instances appear as separate entries. An empty list means no models matched.
+A list of dictionaries with fields including `model_id`, `name`, `provider_name`, `instance_name`, and `model_type`. A model can support multiple capabilities. Models with the same name on different instances appear as separate entries. An empty list means no models matched.
 
-An unsupported type raises `ValueError`. An API error raises `RuntimeError` with the server's message.
+An unsupported type raises `ValueError`. An API error raises `ragflow_sdk.ragflow.RAGFlowError` with the server's message when available.
 
 #### Examples
 
@@ -170,8 +170,17 @@ An unsupported type raises `ValueError`. An API error raises `RuntimeError` with
 from ragflow_sdk import RAGFlow
 
 rag_object = RAGFlow(api_key="<YOUR_API_KEY>", base_url="http://<YOUR_BASE_URL>:9380")
-for model in rag_object.list_models(model_type="chat"):
-    print(model["provider_name"], model["instance_name"], model["name"])
+models = rag_object.list_models(model_type="chat")
+for model in models:
+    print(model["model_id"], model["provider_name"], model["instance_name"], model["name"])
+```
+
+Pass the selected model's `model_id` as `llm_id` to create a chat assistant. This example uses the first available chat model.
+
+```python
+if models:
+    model = models[0]
+    assistant = rag_object.create_chat("assistant", llm_id=model["model_id"])
 ```
 
 ## DATASET MANAGEMENT
