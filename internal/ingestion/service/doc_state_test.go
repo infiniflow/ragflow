@@ -227,6 +227,37 @@ func TestDocStateUpdater_RecordsBuiltInMetadataFieldTypes(t *testing.T) {
 	}
 }
 
+func TestDocStateUpdater_RecordsOnlyTheBuiltInMetadataItWrote(t *testing.T) {
+	for name, tc := range map[string]struct {
+		config []any
+		calls  int
+		want   map[string]any
+	}{
+		"every value refused": {config: []any{map[string]any{"key": "file_name", "type": "string"}}},
+		"one value refused": {
+			config: []any{map[string]any{"key": "file_name", "type": "string"}, map[string]any{"key": "update_time", "type": "time"}},
+			calls:  1, want: map[string]any{"update_time": "2025"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc := &stubDocStateSvc{conform: func(meta map[string]any) map[string]any {
+				if _, ok := meta["update_time"]; ok {
+					return map[string]any{"update_time": "2025"}
+				}
+				return nil
+			}}
+			u := &docStateUpdater{docSvc: svc}
+			_ = u.apply(t.Context(), &taskpkg.PipelineResult{
+				DocID: "doc-1", KbID: "kb-1", TenantID: "tenant-1", DocName: "a.txt",
+				AutoMetadataEnabled: true, BuiltInMetadataConfig: tc.config,
+			})
+			if svc.recordedCalls != tc.calls || !reflect.DeepEqual(svc.recordedMeta, tc.want) {
+				t.Fatalf("calls = %d, recorded = %#v, want %d and %#v", svc.recordedCalls, svc.recordedMeta, tc.calls, tc.want)
+			}
+		})
+	}
+}
+
 func TestDocStateUpdater_MergesNewKeys(t *testing.T) {
 	svc := &stubDocStateSvc{metaData: map[string]any{"existing": "old"}}
 	u := &docStateUpdater{docSvc: svc}

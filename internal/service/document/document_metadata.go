@@ -1162,10 +1162,12 @@ func (s *DocumentService) BatchUpdateDocumentMetadatas(
 		s.dropClearedMetadataFieldTypes(ctx, datasetID, cleared)
 	}
 
-	written := make(map[string]any, len(updates))
+	written := make([]map[string]any, len(applied))
+	for i, write := range applied {
+		written[i] = write.after
+	}
 	edited := metadataDeleteKeys(deletes)
 	for _, update := range updates {
-		written[update.Key] = update.Value
 		edited = append(edited, update.Key)
 	}
 	s.reviewWrittenMetadata(ctx, datasetID, written, edited)

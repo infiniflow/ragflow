@@ -258,6 +258,26 @@ func TestCreateDatasetRejectsAnUnknownTimePrecision(t *testing.T) {
 	}
 }
 
+func TestValidateDeclaredTimePrecisionsChecksEveryExtractor(t *testing.T) {
+	extractor := func(precision string) map[string]any {
+		return map[string]any{"metadata": map[string]any{
+			"built_in_metadata": []any{map[string]any{"key": "update_time", "type": "time", "time_precision": precision}},
+		}}
+	}
+	empty := map[string]any{"metadata": map[string]any{}}
+	if err := validateDeclaredTimePrecisions(map[string]any{"Extractor:A": empty, "Extractor:B": extractor("day")}); err != nil {
+		t.Fatalf("a valid second extractor: %v", err)
+	}
+	for name, config := range map[string]map[string]any{
+		"second extractor":         {"Extractor:A": empty, "Extractor:B": extractor("week")},
+		"next to dataset metadata": {"metadata": map[string]any{}, "Extractor:A": extractor("week")},
+	} {
+		if err := validateDeclaredTimePrecisions(config); err == nil {
+			t.Errorf("%s: want the unknown precision refused", name)
+		}
+	}
+}
+
 func seedCreateDatasetDefaultChatModel(t *testing.T, db *gorm.DB, tenantID string) {
 	t.Helper()
 	if err := db.Model(&entity.UserTenant{}).

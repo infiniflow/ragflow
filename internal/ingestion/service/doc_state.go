@@ -111,9 +111,9 @@ func (u *docStateUpdater) apply(ctx context.Context, r *taskpkg.PipelineResult) 
 	// auto-metadata is enabled and built-in fields are configured, and its
 	// values overwrite whatever is already stored.
 	if r.AutoMetadataEnabled && len(r.BuiltInMetadataConfig) > 0 {
-		if err := applyBuiltInMetadata(ctx, u.docSvc, r.KbID, r.DocID, r.DocName, r.BuiltInMetadataConfig); err != nil {
+		if builtIn, err := applyBuiltInMetadata(ctx, u.docSvc, r.KbID, r.DocID, r.DocName, r.BuiltInMetadataConfig); err != nil {
 			common.Warn(fmt.Sprintf("failed to apply built-in metadata: %v", err))
-		} else if builtIn := builtInMetadataKeys(r.BuiltInMetadataConfig); len(builtIn) > 0 {
+		} else if len(builtIn) > 0 {
 			if err := u.docSvc.RecordMetadataFieldTypes(ctx, r.KbID, r.TenantID, builtIn); err != nil {
 				common.Warn(fmt.Sprintf("failed to record built-in metadata field types: %v", err))
 			}
@@ -132,21 +132,6 @@ func (u *docStateUpdater) apply(ctx context.Context, r *taskpkg.PipelineResult) 
 	}
 	u.removeDroppedChunks(ctx, r, dropped)
 	return nil
-}
-
-// builtInMetadataKeys names the built-in fields a run writes, so their declared
-// types are recorded once the values are in place. The values stay nil: the type
-// comes from the dataset's declaration, which is where built-in metadata is
-// configured.
-func builtInMetadataKeys(config []any) map[string]any {
-	defs := common.MetadataFieldDefsFromRaw(config)
-	keys := make(map[string]any, len(defs))
-	for _, def := range defs {
-		if key := strings.TrimSpace(def.Key); key != "" {
-			keys[key] = nil
-		}
-	}
-	return keys
 }
 
 // removeDroppedChunks deletes the engine rows of the chunks a re-parse did not
@@ -368,8 +353,9 @@ func mergeDocMetadata(ctx context.Context, svc docStateSvc, docID string, metada
 //   - file_name   -> the document name
 //
 // The values follow the dataset's contract like any other: update_time is cut to
-// the precision the field declares.
-func applyBuiltInMetadata(ctx context.Context, svc docStateSvc, kbID, docID, docName string, config []any) error {
+// the precision the field declares. It returns the values it wrote, without the
+// ones the contract refused.
+func applyBuiltInMetadata(ctx context.Context, svc docStateSvc, kbID, docID, docName string, config []any) (map[string]any, error) {
 	builtIn := make(map[string]any, 2)
 	for _, raw := range config {
 		item, ok := raw.(map[string]any)
@@ -388,9 +374,9 @@ func applyBuiltInMetadata(ctx context.Context, svc docStateSvc, kbID, docID, doc
 	}
 	builtIn = svc.ConformProducedMetadata(ctx, kbID, builtIn)
 	if len(builtIn) == 0 {
-		return nil
+		return nil, nil
 	}
-	return mergeDocMetadata(ctx, svc, docID, builtIn, nil)
+	return builtIn, mergeDocMetadata(ctx, svc, docID, builtIn, nil)
 }
 
 // builtInUpdateTime renders the timestamp a run stamps on the document.

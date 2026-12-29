@@ -606,11 +606,25 @@ func declaredTimePrecision(key, fieldType, raw string) (string, error) {
 }
 
 // validateDeclaredTimePrecisions checks a parser_config that did not go through
-// normalizeMetadataConfigFields.
+// normalizeMetadataConfigFields. The config keeps the metadata of each extractor,
+// so every one is checked, not only the one that sets the dataset's contract.
 func validateDeclaredTimePrecisions(parserConfig map[string]any) error {
-	for _, field := range common.DeclaredMetadataFieldsFromParserConfig(parserConfig) {
-		if _, err := declaredTimePrecision(field.Key, field.Type, field.TimePrecision); err != nil {
-			return err
+	configs := make([]map[string]any, 0, 1)
+	if config, ok := common.DatasetMetadataConfig(parserConfig); ok {
+		configs = append(configs, config)
+	}
+	for _, key := range common.SortedExtractorKeys(parserConfig) {
+		if config, ok := common.DatasetMetadataConfig(parserConfigJSONMap(parserConfig[key])); ok {
+			configs = append(configs, config)
+		}
+	}
+	for _, config := range configs {
+		for _, raw := range []any{config["metadata"], config["built_in_metadata"]} {
+			for _, field := range common.MetadataFieldDefsFromRaw(raw) {
+				if _, err := declaredTimePrecision(field.Key, field.Type, field.TimePrecision); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return nil
@@ -618,7 +632,9 @@ func validateDeclaredTimePrecisions(parserConfig map[string]any) error {
 
 // recordDeclaredMetadataContracts brings the registry to a declaration that is
 // being saved: the precision of recorded time fields, and a check of the stored
-// values against the new contracts. It runs in the transaction of the save.
+// values against the new contracts. It runs in the transaction of the save. The
+// request goes first: a check that ends locks its request and then the rows, and
+// the other order could deadlock with it.
 func recordDeclaredMetadataContracts(ctx context.Context, tx *gorm.DB, datasetID string, parserConfig map[string]any) error {
 	fieldDAO := dao.NewDatasetMetadataFieldDAO()
 	precisions := map[string]string{}
@@ -627,11 +643,11 @@ func recordDeclaredMetadataContracts(ctx context.Context, tx *gorm.DB, datasetID
 			precisions[key] = contract.TimePrecision
 		}
 	}
-	if err := fieldDAO.SetTimePrecisions(ctx, tx, datasetID, precisions); err != nil {
-		return fmt.Errorf("failed to record the metadata time precisions: %w", err)
-	}
 	if err := fieldDAO.RequestCheck(ctx, tx, datasetID); err != nil {
 		return fmt.Errorf("failed to queue the metadata contract check: %w", err)
+	}
+	if err := fieldDAO.SetTimePrecisions(ctx, tx, datasetID, precisions); err != nil {
+		return fmt.Errorf("failed to record the metadata time precisions: %w", err)
 	}
 	return nil
 }

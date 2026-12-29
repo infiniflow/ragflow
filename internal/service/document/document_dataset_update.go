@@ -775,7 +775,7 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 				edited = append(edited, key)
 			}
 		}
-		s.reviewWrittenMetadata(ctx, doc.KbID, req.MetaFields, edited)
+		s.reviewWrittenMetadata(ctx, doc.KbID, []map[string]any{req.MetaFields}, edited)
 	}
 	if present["name"] && req.Name != nil && (doc.Name == nil || *req.Name != *doc.Name) {
 		if err = s.updateDocumentNameOnly(ctx, doc, kb, *req.Name); err != nil {

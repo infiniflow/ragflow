@@ -17,12 +17,15 @@
 package dataset
 
 import (
+	"slices"
 	"testing"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/service"
+
+	"gorm.io/gorm"
 )
 
 func metadataFlagInt(t *testing.T, value interface{}) int {
@@ -618,5 +621,28 @@ func TestMetadataConfigSaveRecordsTheTimePrecision(t *testing.T) {
 	}
 	if got := common.DeclaredMetadataContracts(kb.ParserConfig)["published"].TimePrecision; got != "month" {
 		t.Fatalf("saved precision = %q, want month", got)
+	}
+}
+
+// A check that ends locks its request before the rows, so a save has to do the
+// same.
+func TestRecordDeclaredMetadataContractsRequestsTheCheckFirst(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	var tables []string
+	record := func(tx *gorm.DB) { tables = append(tables, tx.Statement.Table) }
+	if err := db.Callback().Create().After("gorm:create").Register("test:lock_order", record); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Callback().Update().After("gorm:update").Register("test:lock_order", record); err != nil {
+		t.Fatal(err)
+	}
+	if err := recordDeclaredMetadataContracts(t.Context(), db, "kb-1", map[string]any{"metadata": map[string]any{
+		"metadata": []any{map[string]any{"key": "published", "type": "time", "time_precision": "month"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"dataset_metadata_check", "dataset_metadata_field"}; !slices.Equal(tables, want) {
+		t.Fatalf("written tables = %v, want %v", tables, want)
 	}
 }

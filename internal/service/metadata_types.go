@@ -182,7 +182,15 @@ func (s *MetadataService) GetMetadataFieldTypes(ctx context.Context, kbIDs []str
 	// operator for.
 	result := map[string]MetadataFieldType{}
 	var rows []entity.DatasetMetadataField
+	var pending map[string]bool
 	if s.metadataFieldDAO != nil {
+		// Read before the rows: a check that ends between the two reads then still
+		// counts as pending. In the other order its result could be missed while
+		// its request is already gone.
+		pending, err = s.metadataFieldDAO.PendingChecks(ctx, dao.DB, kbIDs)
+		if err != nil {
+			return nil, err
+		}
 		rows, err = s.metadataFieldDAO.ListByKBs(ctx, dao.DB, kbIDs, nil)
 		if err != nil {
 			return nil, err
@@ -206,9 +214,7 @@ func (s *MetadataService) GetMetadataFieldTypes(ctx context.Context, kbIDs []str
 		}
 		result[key] = entry
 	}
-	if err := s.markMetContracts(ctx, kbIDs, contracts, rows, result); err != nil {
-		return nil, err
-	}
+	markMetContracts(kbIDs, pending, contracts, rows, result)
 	return result, nil
 }
 

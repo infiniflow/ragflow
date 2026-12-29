@@ -636,6 +636,10 @@ func (e *Engine) deleteChunks(ctx context.Context, condition map[string]interfac
 
 // SearchResponse OpenSearch search response
 type SearchResponse struct {
+	TimedOut bool `json:"timed_out"`
+	Shards   struct {
+		Failed int `json:"failed"`
+	} `json:"_shards"`
 	Hits struct {
 		Total struct {
 			Value int64 `json:"value"`

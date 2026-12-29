@@ -157,6 +157,90 @@ func TestProducedMetadataDropsWhatTheContractRefuses(t *testing.T) {
 	}
 }
 
+func TestProducedListsKeepTheirValidItems(t *testing.T) {
+	svc, _, ctx := contractFixture(t, map[string]any{})
+	got := svc.ConformProducedMetadata(ctx, "kb-1", map[string]any{
+		"tags": []any{"a", nil, "b"}, "extra": []any{"x", nil}, "objects": []any{"a", nil, map[string]any{"x": 1}},
+	})
+	want := map[string]any{"tags": []any{"a", "b"}, "extra": []any{"x"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %#v, want %#v", got, want)
+	}
+}
+
+func TestSyncTreatsARefusedValueAsNotSent(t *testing.T) {
+	svc, engine, ctx := contractFixture(t, map[string]any{"status": "final", "author": "alice"})
+	doc, err := svc.documentDAO.GetByID(ctx, dao.DB, "doc-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.storeSyncedDocumentMetadata(ctx, doc, map[string]any{"status": "archived"}, "tenant-1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := engine.records["doc-1"]; got["status"] != "final" || got["author"] != "alice" {
+		t.Fatalf("stored = %#v, want a sync without a usable value to change nothing", got)
+	}
+	if err := svc.storeSyncedDocumentMetadata(ctx, doc, map[string]any{"status": "archived", "author": "bob"}, "tenant-1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := engine.records["doc-1"]; !reflect.DeepEqual(got, map[string]any{"author": "bob"}) {
+		t.Fatalf("stored = %#v, want the synced metadata without the refused field", got)
+	}
+}
+
+// A batch writes the complete metadata of a document, so it can bring back an
+// invalid value of a field it does not edit.
+func TestBatchUpdateReviewsEveryWrittenValue(t *testing.T) {
+	svc, engine, ctx := contractFixture(t, map[string]any{"published": "2025", "author": "alice"})
+	insertNamedTestDoc(t, "doc-2", "kb-1", "doc2.txt", 0, 0)
+	engine.records["doc-2"], engine.docKBs["doc-2"] = map[string]any{"published": "2025-07"}, "kb-1"
+	if err := svc.RecordMetadataFieldTypes(ctx, "kb-1", "tenant-1", map[string]any{"published": "2025-07", "author": "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	edit := func(author string) {
+		t.Helper()
+		if _, code, err := svc.BatchUpdateDocumentMetadatas(ctx, "kb-1", &MetadataSelector{DocumentIDs: []string{"doc-1", "doc-2"}},
+			[]MetadataUpdate{{Key: "author", Value: author}}, nil); err != nil {
+			t.Fatalf("code=%v err=%v", code, err)
+		}
+	}
+	// The field counts as met, as after a repair that this batch overwrites.
+	markVerified(t, "published")
+	edit("bob")
+	if contractRow(t, "published").VerifiedContract != "" || !checkQueued(t) {
+		t.Fatal("a restored invalid value must withdraw the result and queue a check")
+	}
+
+	// Nothing is left to withdraw, so the old value must not cost a scan per edit.
+	contract := common.MetadataFieldContract{Type: common.MetadataTypeString}
+	if err := dao.DB.Model(&entity.DatasetMetadataField{}).Where("metadata_key = ?", "author").Update("verified_contract", contract.Fingerprint()).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := dao.DB.Where("1 = 1").Delete(&entity.DatasetMetadataCheck{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	edit("carol")
+	if checkQueued(t) {
+		t.Fatal("an unedited value that is known to be invalid must not queue a check")
+	}
+	// A check that is already queued or running may have read the document before.
+	requestedToken := func() string {
+		checks, err := dao.NewDatasetMetadataFieldDAO().ListChecks(ctx, dao.DB, "", 1)
+		if err != nil || len(checks) != 1 {
+			t.Fatalf("checks = %v, %v", checks, err)
+		}
+		return checks[0].Token
+	}
+	if err := dao.NewDatasetMetadataFieldDAO().RequestCheck(ctx, dao.DB, "kb-1"); err != nil {
+		t.Fatal(err)
+	}
+	token := requestedToken()
+	edit("dave")
+	if requestedToken() == token {
+		t.Fatal("a pending check must start over after an invalid value was written")
+	}
+}
+
 func TestWritesKeepTheCheckResultTrue(t *testing.T) {
 	svc, _, ctx := contractFixture(t, map[string]any{"status": "final"})
 	if err := svc.RecordMetadataFieldTypes(ctx, "kb-1", "tenant-1", map[string]any{"status": "final"}); err != nil {

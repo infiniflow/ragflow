@@ -540,6 +540,11 @@ func (s *DocumentService) publishSyncDocumentTx(ctx context.Context, tx *gorm.DB
 // records the types it introduced. A source cannot be asked to match the
 // dataset's field types, so a value they cannot hold is dropped rather than
 // failing the sync (see ConformProducedMetadata).
+//
+// A dropped value counts as not sent. The write replaces the metadata of the
+// document, so a field that is not sent loses its old value. A source that sends
+// no metadata at all leaves the stored metadata as it is, and so does one whose
+// values are all dropped.
 func (s *DocumentService) storeSyncedDocumentMetadata(ctx context.Context, doc *entity.Document, meta map[string]any, tenantID string) error {
 	coerced := s.ConformProducedMetadata(ctx, doc.KbID, meta)
 	if len(coerced) == 0 {

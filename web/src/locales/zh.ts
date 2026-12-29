@@ -610,7 +610,7 @@ export default {
         restrictDefinedValues: '限制为已定义的值',
         timePrecision: '时间精度',
         timePrecisionTip:
-          '该字段的所有值都按此精度存储。更精细的值会被截断，精度不足的值会被拒绝。',
+          '新写入或编辑的值按此精度存储。更精细的值会被截断，精度不足的值会被拒绝。已有的值在编辑或重新解析文档之前保持不变。',
         timePrecisions: {
           none: '未设置',
           year: '年 (2025)',

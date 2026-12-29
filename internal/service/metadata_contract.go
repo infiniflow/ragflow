@@ -18,7 +18,9 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +30,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 )
 
@@ -56,14 +59,7 @@ func EffectiveMetadataContract(declared map[string]common.MetadataFieldContract,
 // fields. A field meets its contract only when that is proven in every dataset
 // that may hold it: a dataset without a row holds no value of the key, unless its
 // stored values still wait to be checked.
-func (s *MetadataService) markMetContracts(ctx context.Context, kbIDs []string, declared map[string]map[string]common.MetadataFieldContract, rows []entity.DatasetMetadataField, fields map[string]MetadataFieldType) error {
-	if s.metadataFieldDAO == nil || len(fields) == 0 {
-		return nil
-	}
-	pending, err := s.metadataFieldDAO.PendingChecks(ctx, dao.DB, kbIDs)
-	if err != nil {
-		return err
-	}
+func markMetContracts(kbIDs []string, pending map[string]bool, declared map[string]map[string]common.MetadataFieldContract, rows []entity.DatasetMetadataField, fields map[string]MetadataFieldType) {
 	rowOf := make(map[[2]string]*entity.DatasetMetadataField, len(rows))
 	for i := range rows {
 		rowOf[[2]string{rows[i].KBID, rows[i].Key}] = &rows[i]
@@ -98,7 +94,6 @@ func (s *MetadataService) markMetContracts(ctx context.Context, kbIDs []string, 
 		field.RangeFilterable = field.ContractMet && merged.SupportsRange()
 		fields[key] = field
 	}
-	return nil
 }
 
 // StartMetadataContractChecks runs the queued checks now and then once per
@@ -180,14 +175,7 @@ func (s *MetadataService) checkDatasetMetadata(ctx context.Context, check entity
 		return fmt.Errorf("check the metadata store: %w", err)
 	}
 	if exists {
-		if err := s.walkMetadataByKBs(ctx, []string{kb.ID}, func(records []map[string]interface{}) error {
-			for _, record := range records {
-				for _, document := range metadataDocumentsOf(record) {
-					scan.add(document)
-				}
-			}
-			return ctx.Err()
-		}); err != nil {
+		if err := s.scanDatasetMetadata(ctx, kb, scan); err != nil {
 			return err
 		}
 	}
@@ -203,6 +191,47 @@ func (s *MetadataService) checkDatasetMetadata(ctx context.Context, check entity
 			zap.Int("fieldsRecorded", len(missing)),
 			zap.Int("fieldsNotMeetingContract", scan.violating()),
 			zap.Int("keysTooLongToRecord", skipped))
+	}
+	return nil
+}
+
+// scanDatasetMetadata adds the stored metadata of every document of the dataset
+// to the scan. It asks for the documents by id and not by offset: a document that
+// is deleted while an offset is paged moves the later rows, and a row that is
+// skipped would let a bad value count as checked. A document added after the ids
+// are read is compared with the contract by its own write.
+func (s *MetadataService) scanDatasetMetadata(ctx context.Context, kb *entity.Knowledgebase, scan *metadataContractScan) error {
+	documents, err := dao.NewDocumentDAO().GetAllDocIDsByKBIDs(ctx, dao.DB, []string{kb.ID})
+	if err != nil {
+		return fmt.Errorf("read the documents: %w", err)
+	}
+	ids := make([]string, len(documents))
+	for i, document := range documents {
+		ids[i] = document["id"]
+	}
+	for batch := range slices.Chunk(ids, metadataScanPageSize) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		result, err := s.docEngine.SearchMetadata(ctx, &types.SearchMetadataRequest{
+			TenantID: kb.TenantID,
+			Limit:    len(batch),
+			Filter:   map[string]interface{}{"kb_id": kb.ID, "id": batch},
+		})
+		if err != nil {
+			return fmt.Errorf("read the stored metadata: %w", err)
+		}
+		if result == nil {
+			continue
+		}
+		if result.Incomplete {
+			return errors.New("the document engine returned an incomplete result")
+		}
+		for _, record := range result.MetadataRecords {
+			for _, document := range metadataDocumentsOf(record) {
+				scan.add(document)
+			}
+		}
 	}
 	return nil
 }

@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -270,30 +271,48 @@ func (s *DocumentService) RecordMetadataFieldTypes(ctx context.Context, kbID, te
 	// A run holds its values to the declaration it started with, which the user
 	// can change while it runs. The values are compared again with the contract
 	// of now, so a value from the old one cannot leave the field marked as met.
-	defer s.reviewWrittenMetadata(ctx, kbID, meta, nil)
+	defer s.reviewWrittenMetadata(ctx, kbID, []map[string]any{meta}, nil)
 	return s.registerMetadataFields(ctx, kbID, tenantID, contracts)
 }
 
 // reviewWrittenMetadata keeps the check results true after a write landed. A
 // field that now holds a value outside its contract stops counting as met.
 //
+// written holds the complete metadata each document was written with. A write
+// replaces all values of the document, so an unedited one can bring back what
+// another write just repaired.
+//
 // edited names the fields a person changed. Such an edit can be the one that
 // repairs a field, so a field that does not count as met is checked again. An
 // ingestion run passes none: it would ask for a scan of the dataset per document.
 //
+// A field that does not count as met has no result to withdraw. So an old invalid
+// value costs a scan only while a check runs that may have read the field before.
+//
 // The values are already stored, so a failure here is reported and not returned.
-func (s *DocumentService) reviewWrittenMetadata(ctx context.Context, kbID string, written map[string]any, edited []string) {
+func (s *DocumentService) reviewWrittenMetadata(ctx context.Context, kbID string, written []map[string]any, edited []string) {
 	if s.metadataFieldDAO == nil || dao.DB == nil || strings.TrimSpace(kbID) == "" {
 		return
 	}
-	keys := make([]string, 0, len(written)+len(edited))
-	for key := range written {
-		keys = append(keys, strings.TrimSpace(key))
+	names := map[string]struct{}{}
+	for _, meta := range written {
+		for key := range meta {
+			names[strings.TrimSpace(key)] = struct{}{}
+		}
 	}
 	for _, key := range edited {
-		keys = append(keys, strings.TrimSpace(key))
+		names[strings.TrimSpace(key)] = struct{}{}
 	}
-	if len(keys) == 0 {
+	if len(names) == 0 {
+		return
+	}
+	keys := slices.Collect(maps.Keys(names))
+	// Read before the rows: a check that ends in between then still counts as
+	// pending.
+	pending, err := s.metadataFieldDAO.PendingChecks(ctx, dao.DB, []string{kbID})
+	if err != nil {
+		common.Warn("metadata contract: read the queued checks failed",
+			zap.String("datasetID", kbID), zap.Error(err))
 		return
 	}
 	registered, err := s.registeredMetadataFields(ctx, kbID, keys)
@@ -303,16 +322,21 @@ func (s *DocumentService) reviewWrittenMetadata(ctx context.Context, kbID string
 		return
 	}
 	declared := s.metadataFieldScope(ctx, kbID).declared
-	var violated []string
-	for key, value := range written {
-		key = strings.TrimSpace(key)
-		contract, ok := service.EffectiveMetadataContract(declared, registered[key], key)
-		if ok && !common.IsBlankMetadataValue(value) && !contract.Holds(value) {
-			violated = append(violated, key)
+	violated := map[string]struct{}{}
+	for _, meta := range written {
+		for key, value := range meta {
+			key = strings.TrimSpace(key)
+			contract, ok := service.EffectiveMetadataContract(declared, registered[key], key)
+			if !ok || common.IsBlankMetadataValue(value) || contract.Holds(value) {
+				continue
+			}
+			if row := registered[key]; pending[kbID] || (row != nil && row.VerifiedContract != "") {
+				violated[key] = struct{}{}
+			}
 		}
 	}
 	if len(violated) > 0 {
-		err = s.metadataFieldDAO.ClearVerified(ctx, dao.DB, kbID, violated)
+		err = s.metadataFieldDAO.ClearVerified(ctx, dao.DB, kbID, slices.Collect(maps.Keys(violated)))
 	} else if slices.ContainsFunc(edited, func(key string) bool {
 		key = strings.TrimSpace(key)
 		row := registered[key]
@@ -361,10 +385,15 @@ func (s *DocumentService) ConformProducedMetadata(ctx context.Context, datasetID
 	if len(meta) == 0 {
 		return nil
 	}
+	values := make(map[string]any, len(meta))
 	keys := make([]string, 0, len(meta))
 	for key, value := range meta {
 		if strings.TrimSpace(key) == "" || common.IsBlankMetadataValue(value) {
 			continue
+		}
+		// A null item is no value, so it must not cost the valid items.
+		if list, ok := value.([]any); ok && slices.Contains(list, nil) {
+			value = slices.DeleteFunc(slices.Clone(list), func(item any) bool { return item == nil })
 		}
 		// The source cannot be asked to change its shape, so an object is dropped
 		// like any other value the contract cannot represent: keeping it would
@@ -374,6 +403,7 @@ func (s *DocumentService) ConformProducedMetadata(ctx context.Context, datasetID
 				zap.String("datasetID", datasetID), zap.String("field", key))
 			continue
 		}
+		values[key] = value
 		keys = append(keys, key)
 	}
 	if len(keys) == 0 {
@@ -390,7 +420,7 @@ func (s *DocumentService) ConformProducedMetadata(ctx context.Context, datasetID
 	}
 	out := make(map[string]any, len(keys))
 	for _, key := range keys {
-		value := meta[key]
+		value := values[key]
 		contract, ok := service.EffectiveMetadataContract(declared, registered[key], key)
 		if !ok {
 			out[key] = value
