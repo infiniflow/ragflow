@@ -212,12 +212,57 @@ func TestReportsHardening(t *testing.T) {
 			t.Fatalf("chunked status = %d, want %d; body = %s", chunkedResp.Code, http.StatusRequestEntityTooLarge, chunkedResp.Body.String())
 		}
 
+		trailingWS := []byte(`{"report_type":"heartbeat","server_id":"trailing-ws-node","server_type":"api"}` + strings.Repeat(" ", 300))
+		trailingReq := httptest.NewRequest(http.MethodPost, "/api/v1/admin/reports", bytes.NewReader(trailingWS))
+		trailingReq.ContentLength = -1
+		trailingReq.TransferEncoding = []string{"chunked"}
+		trailingReq.Header.Set("Content-Type", "application/json")
+		trailingResp := httptest.NewRecorder()
+		handler.ServeHTTP(trailingResp, trailingReq)
+		if trailingResp.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("chunked trailing whitespace status = %d, want %d; body = %s", trailingResp.Code, http.StatusRequestEntityTooLarge, trailingResp.Body.String())
+		}
+
 		if _, exists := GlobalServerStore.GetServerInfo("oversized-node"); exists {
 			t.Fatal("oversized-node should not be stored in GlobalServerStore")
 		}
+		if _, exists := GlobalServerStore.GetServerInfo("trailing-ws-node"); exists {
+			t.Fatal("trailing-ws-node should not be stored in GlobalServerStore")
+		}
 	})
 
-	t.Run("caps ServerStore capacity by evicting oldest entries", func(t *testing.T) {
+	t.Run("returns 413 for chunked body overflow across other admin JSON handlers", func(t *testing.T) {
+		t.Setenv("MAX_JSON_CONTENT_LENGTH", "64")
+		h := &Handler{service: &Service{}}
+		oversizedBody := fmt.Sprintf(`{"username":"a@example.com","password":%q}`, strings.Repeat("p", 128))
+
+		for _, tc := range []struct {
+			name   string
+			invoke func(*gin.Context)
+		}{
+			{name: "CreateUser", invoke: h.CreateUser},
+			{name: "SetVariable", invoke: h.SetVariable},
+			{name: "UpdateUserActivateStatus", invoke: h.UpdateUserActivateStatus},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				engine := gin.New()
+				engine.Use(requestBodyLimitMiddleware())
+				engine.POST("/test/:user_id", tc.invoke)
+
+				req := httptest.NewRequest(http.MethodPost, "/test/user-1", strings.NewReader(oversizedBody))
+				req.ContentLength = -1
+				req.TransferEncoding = []string{"chunked"}
+				req.Header.Set("Content-Type", "application/json")
+				resp := httptest.NewRecorder()
+				engine.ServeHTTP(resp, req)
+				if resp.Code != http.StatusRequestEntityTooLarge {
+					t.Fatalf("%s chunked overflow status = %d, want %d; body = %s", tc.name, resp.Code, http.StatusRequestEntityTooLarge, resp.Body.String())
+				}
+			})
+		}
+	})
+
+	t.Run("caps ServerStore capacity by evicting oldest entries with deterministic server_id tie-break", func(t *testing.T) {
 		handler := newTestAdminHandler(t)
 		const totalNodes = 1030
 
@@ -240,6 +285,36 @@ func TestReportsHardening(t *testing.T) {
 		}
 		if _, ok := GlobalServerStore.GetServerInfo("node-1029"); !ok {
 			t.Fatal("expected newest entry node-1029 to remain in GlobalServerStore")
+		}
+
+		tieStore := &ServerStore{
+			servers:    make(map[string]*common.BaseMessage),
+			maxEntries: 3,
+		}
+		sameTS := time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)
+		for _, id := range []string{"node-c", "node-a", "node-b"} {
+			if err := tieStore.UpdateServerInfo(id, &common.BaseMessage{
+				ServerName: id,
+				ServerType: common.ServerTypeAPI,
+				Timestamp:  sameTS,
+			}); err != nil {
+				t.Fatalf("UpdateServerInfo(%s): %v", id, err)
+			}
+		}
+		if err := tieStore.UpdateServerInfo("node-d", &common.BaseMessage{
+			ServerName: "node-d",
+			ServerType: common.ServerTypeAPI,
+			Timestamp:  sameTS.Add(time.Second),
+		}); err != nil {
+			t.Fatalf("UpdateServerInfo(node-d): %v", err)
+		}
+		if _, ok := tieStore.GetServerInfo("node-a"); ok {
+			t.Fatal("expected smallest server_id node-a to be evicted on equal-timestamp tie")
+		}
+		for _, keep := range []string{"node-b", "node-c", "node-d"} {
+			if _, ok := tieStore.GetServerInfo(keep); !ok {
+				t.Fatalf("expected %s to remain after equal-timestamp tie-break", keep)
+			}
 		}
 	})
 }
