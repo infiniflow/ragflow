@@ -131,7 +131,22 @@ class RAGFlow:
         if language is not None:
             payload["language"] = language
 
-        if pipeline_version_id is not None:
+        # pipeline_version_id is mode-critical like parser_id/pipeline_id:
+        # required (non-empty string) for Pipeline mode, must be omitted
+        # for BuiltIn mode. Validate locally instead of forwarding a
+        # misconfiguration to the server.
+        if pipeline_version_id is not None and not isinstance(pipeline_version_id, str):
+            raise ValueError("pipeline_version_id must be a string")
+        pipeline_version_id = (pipeline_version_id or "").strip()
+        if parse_type == 2 and not pipeline_version_id:
+            raise ValueError(
+                "pipeline_version_id is required when parse_type is 2 (Pipeline)"
+            )
+        if parse_type == 1 and pipeline_version_id:
+            raise ValueError(
+                "pipeline_version_id must be omitted when parse_type is 1 (BuiltIn)"
+            )
+        if pipeline_version_id:
             payload["pipeline_version_id"] = pipeline_version_id
 
         res = self.post("/datasets", payload)
