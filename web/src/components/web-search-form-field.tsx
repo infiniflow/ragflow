@@ -21,6 +21,7 @@ import firecrawlLogo from '@/assets/firecrawl.png';
 import keirolabsLogo from '@/assets/keirolabs.png';
 import linkupLogo from '@/assets/linkup.png';
 import octenLogo from '@/assets/svg/octen.svg';
+import olostepLogo from '@/assets/olostep.png';
 import parallelLogo from '@/assets/svg/parallel.svg';
 import perplexityLogo from '@/assets/svg/perplexity.svg';
 import queritLogo from '@/assets/querit.png';
@@ -81,6 +82,11 @@ const webSearchProviderCatalog = [
     name: 'Octen',
     logo: octenLogo,
     value: WebSearchProvider.Octen,
+  },
+  {
+    name: 'Olostep',
+    logo: olostepLogo,
+    value: WebSearchProvider.Olostep,
   },
   {
     name: 'Parallel',
@@ -201,6 +207,12 @@ const providerKeyConfig = {
     tip: 'octenApiKeyTip',
     placeholder: 'octenApiKeyMessage',
     helpUrl: 'https://octen.ai/platform/api-keys',
+  },
+  [WebSearchProvider.Olostep]: {
+    name: 'prompt_config.olostep_api_key',
+    tip: 'olostepApiKeyTip',
+    placeholder: 'olostepApiKeyMessage',
+    helpUrl: 'https://www.olostep.com/dashboard/api-keys',
   },
   [WebSearchProvider.Parallel]: {
     name: 'prompt_config.parallel_api_key',

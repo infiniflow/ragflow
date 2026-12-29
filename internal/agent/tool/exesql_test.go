@@ -21,6 +21,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -448,6 +449,43 @@ func TestExeSQL_ComponentContractAndTemplateResolution(t *testing.T) {
 	}
 	if err = mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("sql expectations: %v", err)
+	}
+}
+
+func TestExeSQL_DuplicateColumnNames(t *testing.T) {
+	dialer, mock, cleanup := sqlmockDialer(t)
+	defer cleanup()
+	const query = "SELECT 11 AS id, 22 AS id, 33 AS id, 44 AS id_1 UNION ALL SELECT 55, NULL, 33, 66"
+	mock.ExpectQuery(query).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "id", "id", "id_1"}).
+			AddRow(11, 22, 33, 44).
+			AddRow(55, nil, 33, 66))
+	exesql := NewExeSQLTool(testConn()).WithExeSQLDialer(dialer)
+	out, err := exesql.InvokableRun(t.Context(), `{"sql":"`+query+`"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+	var envelope map[string]any
+	if err := json.Unmarshal([]byte(out), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	wantRows := []any{
+		map[string]any{"id_2": 11.0, "id_3": 22.0, "id": 33.0, "id_1": 44.0},
+		map[string]any{"id_2": 55.0, "id_3": nil, "id": 33.0, "id_1": 66.0},
+	}
+	if !reflect.DeepEqual(envelope["rows"], wantRows) {
+		t.Errorf("tool rows = %v, want %v", envelope["rows"], wantRows)
+	}
+	outputs := exesql.BuildComponentOutputs(envelope)
+	if !reflect.DeepEqual(outputs["json"], []any{wantRows}) {
+		t.Errorf("canvas json = %v, want %v", outputs["json"], []any{wantRows})
+	}
+	want := "| id_2 | id_3 | id | id_1 |\n| --- | --- | --- | --- |\n| 11 | 22 | 33 | 44 |\n| 55 |  | 33 | 66 |"
+	if got := outputs["formalized_content"]; got != want {
+		t.Errorf("formalized_content:\n%s\nwant:\n%s", got, want)
 	}
 }
 

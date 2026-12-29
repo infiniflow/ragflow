@@ -26,9 +26,6 @@ import (
 
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
-
-	"ragflow/internal/common"
-	"ragflow/internal/tokenizer"
 )
 
 const sofyaToolName = "sofya_search"
@@ -152,11 +149,11 @@ func (s *SofyaTool) InvokableRun(ctx context.Context, argsJSON string, _ ...tool
 		return sofyaErrJSON(fmt.Errorf("sofya: api_key is required")), nil
 	}
 
-	topic, err := sofyaEnumArg("topic", args.Topic, sofyaTopics, "general")
+	topic, err := validateSearchEnumArg("sofya", "topic", args.Topic, sofyaTopics, "general", true)
 	if err != nil {
 		return sofyaErrJSON(err), nil
 	}
-	freshness, err := sofyaEnumArg("freshness", args.Freshness, sofyaFreshnessValues, "any")
+	freshness, err := validateSearchEnumArg("sofya", "freshness", args.Freshness, sofyaFreshnessValues, "any", true)
 	if err != nil {
 		return sofyaErrJSON(err), nil
 	}
@@ -202,22 +199,6 @@ func (s *SofyaTool) InvokableRun(ctx context.Context, argsJSON string, _ ...tool
 		results = results[:maxResults]
 	}
 	return sofyaJSON(sofyaEnvelope{Results: results}), nil
-}
-
-// sofyaEnumArg normalizes a model-supplied enum value. Blank means the
-// default; anything else must be a known value, because it is forwarded to
-// Sofya as-is.
-func sofyaEnumArg(name, value string, allowed []string, fallback string) (string, error) {
-	v := strings.ToLower(strings.TrimSpace(value))
-	if v == "" {
-		return fallback, nil
-	}
-	for _, a := range allowed {
-		if v == a {
-			return v, nil
-		}
-	}
-	return "", fmt.Errorf("sofya: %s %q is not supported, it should be one of %v", name, value, allowed)
 }
 
 // sofyaMaxResultsArg returns the model's result count if it gave a usable
@@ -266,91 +247,11 @@ func (s *SofyaTool) ComponentSpec() ComponentSpec {
 }
 
 func (s *SofyaTool) BuildReferences(_ context.Context, envelope map[string]any) ([]map[string]any, []map[string]any) {
-	return buildSofyaReferences(envelope)
+	return buildSearchReferenceChunks(envelope, []string{"content", "description"}, []string{"url"})
 }
 
 func (s *SofyaTool) BuildComponentOutputs(envelope map[string]any) map[string]any {
-	results := envelopeSlice(envelope, "results")
-	chunks, _ := buildSofyaReferences(envelope)
-	return map[string]any{
-		"formalized_content": renderSofyaReferences(chunks, sofyaPromptMaxTokens),
-		"json":               results,
-	}
-}
-
-// buildSofyaReferences prefers a result's page content and falls back to its
-// search snippet. `content` is empty when the page was not read (and always in
-// snippets mode); `description` is the snippet. A result with neither is
-// dropped rather than stored as a blank chunk.
-func buildSofyaReferences(envelope map[string]any) ([]map[string]any, []map[string]any) {
-	results := envelopeSlice(envelope, "results")
-	chunks := make([]map[string]any, 0, len(results))
-	docAggs := make([]map[string]any, 0, len(results))
-	for _, item := range results {
-		result, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		content := sofyaText(result["content"])
-		if content == "" {
-			content = sofyaText(result["description"])
-		}
-		content = common.TruncateRunes(strings.Join(strings.Fields(content), " "), 10000)
-		if content == "" {
-			continue
-		}
-		title := sofyaText(result["title"])
-		resultURL := sofyaText(result["url"])
-		documentID, displayID := referenceIDs(resultURL, content)
-		chunks = append(chunks, map[string]any{
-			"id":            displayID,
-			"chunk_id":      documentID,
-			"content":       content,
-			"doc_id":        documentID,
-			"document_id":   documentID,
-			"docnm_kwd":     title,
-			"document_name": title,
-			"similarity":    1,
-			"score":         1,
-			"url":           resultURL,
-		})
-		docAggs = append(docAggs, map[string]any{
-			"doc_name": title,
-			"doc_id":   documentID,
-			"count":    1,
-			"url":      resultURL,
-		})
-	}
-	return chunks, docAggs
-}
-
-func renderSofyaReferences(chunks []map[string]any, maxTokens int) string {
-	usedTokens := 0
-	blocks := make([]string, 0, len(chunks))
-	for _, chunk := range chunks {
-		content := sofyaText(chunk["content"])
-		usedTokens += tokenizer.NumTokensFromString(content)
-		blocks = append(blocks, strings.Join([]string{
-			"\nID: " + sofyaText(chunk["id"]),
-			"├── Title: " + strings.Join(strings.Fields(sofyaText(chunk["document_name"])), " "),
-			"├── URL: " + sofyaText(chunk["url"]),
-			"└── Content:\n" + content,
-		}, "\n"))
-		if maxTokens > 0 && float64(maxTokens)*0.97 < float64(usedTokens) {
-			break
-		}
-	}
-	return strings.Join(blocks, "\n")
-}
-
-func sofyaText(value any) string {
-	if value == nil {
-		return ""
-	}
-	if text, ok := value.(string); ok {
-		return strings.TrimSpace(text)
-	}
-	return strings.TrimSpace(fmt.Sprint(value))
+	return buildSearchComponentOutputs(envelope, []string{"content", "description"}, []string{"url"}, sofyaPromptMaxTokens)
 }
 
 func sofyaJSON(env sofyaEnvelope) string {

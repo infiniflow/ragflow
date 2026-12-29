@@ -19,6 +19,7 @@ import SvgIcon from '@/components/svg-icon';
 import queritLogo from '@/assets/querit.png';
 import search1apiLogo from '@/assets/search1api.png';
 import searchapiLogo from '@/assets/searchapi.png';
+import serpwizLogo from '@/assets/svg/serpwiz.svg';
 import exaLogo from '@/assets/exa.png';
 import gainflowLogo from '@/assets/svg/gainflow.svg';
 import battleTrainingLogo from '@/assets/svg/battle-training.svg';
@@ -92,6 +93,7 @@ export const SVGIconMap = {
   [Operator.Search1APISearch]: 'search1api',
   [Operator.Search1APICrawl]: 'search1api',
   [Operator.SearchApiSearch]: 'searchapi',
+  [Operator.SerpWizSearch]: 'serpwiz',
   [Operator.TinyFishSearch]: 'tinyfish',
   [Operator.OctenSearch]: 'octen',
   [Operator.ExaSearch]: 'exa',
@@ -130,6 +132,7 @@ export const LogoIconMap: Partial<Record<Operator, string>> = {
   [Operator.Search1APISearch]: search1apiLogo,
   [Operator.Search1APICrawl]: search1apiLogo,
   [Operator.SearchApiSearch]: searchapiLogo,
+  [Operator.SerpWizSearch]: serpwizLogo,
   [Operator.ExaSearch]: exaLogo,
   [Operator.BattleTraining]: battleTrainingLogo,
   [Operator.GainflowSearch]: gainflowLogo,

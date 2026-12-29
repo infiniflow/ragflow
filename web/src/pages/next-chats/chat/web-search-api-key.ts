@@ -76,6 +76,7 @@ const webSearchApiKeyFields: Record<WebSearchProvider, string> = {
   [WebSearchProvider.Keirolabs]: 'keirolabs_api_key',
   [WebSearchProvider.Linkup]: 'linkup_api_key',
   [WebSearchProvider.Octen]: 'octen_api_key',
+  [WebSearchProvider.Olostep]: 'olostep_api_key',
   [WebSearchProvider.Parallel]: 'parallel_api_key',
   [WebSearchProvider.Perplexity]: 'perplexity_api_key',
   [WebSearchProvider.Querit]: 'querit_api_key',

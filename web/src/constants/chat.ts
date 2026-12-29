@@ -70,6 +70,7 @@ export enum WebSearchProvider {
   Keirolabs = 'keirolabs',
   Linkup = 'linkup',
   Octen = 'octen',
+  Olostep = 'olostep',
   Parallel = 'parallel',
   Perplexity = 'perplexity',
   Querit = 'querit',
