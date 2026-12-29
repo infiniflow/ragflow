@@ -42,7 +42,8 @@ export default {
       namePlaceholder: 'Εισάγετε όνομα',
       nameSlashError: 'Το όνομα δεν μπορεί να περιέχει "/"',
       descriptionPlaceholder: 'Εισάγετε περιγραφή',
-      descriptionMaxLength: 'Η περιγραφή πρέπει να έχει το πολύ {{max}} χαρακτήρες.',
+      descriptionMaxLength:
+        'Η περιγραφή πρέπει να έχει το πολύ {{max}} χαρακτήρες.',
       next: 'Επόμενο',
       prev: 'Προηγούμενο',
       create: 'Δημιουργία',
@@ -69,7 +70,6 @@ export default {
       dutch: 'Ολλανδικά',
       slovak: 'Σλοβακικά',
       czech: 'Τσέχικα',
-      greek: 'Ελληνικά',
       language: 'Γλώσσα',
       languageMessage: 'Εισάγετε τη γλώσσα σας!',
       languagePlaceholder: 'επιλέξτε τη γλώσσα σας',
@@ -216,7 +216,8 @@ export default {
       spaceName: 'Όνομα χώρου',
       spaceNamePlaceholder: 'π.χ. my-space',
       spaceNameRequired: 'Εισαγάγετε το όνομα του χώρου',
-      noSpaces: 'Δεν υπάρχει ακόμη χώρος δεξιοτήτων. Δημιουργήστε τον πρώτο σας!',
+      noSpaces:
+        'Δεν υπάρχει ακόμη χώρος δεξιοτήτων. Δημιουργήστε τον πρώτο σας!',
       enterSpace: 'Είσοδος',
       spaceCreated: 'Ο χώρος δεξιοτήτων δημιουργήθηκε με επιτυχία',
       spaceUpdated: 'Ο χώρος δεξιοτήτων μετονομάστηκε με επιτυχία',
@@ -230,7 +231,8 @@ export default {
       deleteSelectedDescription:
         'Είστε βέβαιοι ότι θέλετε να διαγράψετε {{count}} επιλεγμένους χώρους; Η ενέργεια αυτή δεν μπορεί να αναιρεθεί.',
       renameSpaceTitle: 'Μετονομασία χώρου δεξιοτήτων',
-      renameSpaceDescription: 'Εισαγάγετε ένα νέο όνομα για αυτόν τον χώρο δεξιοτήτων.',
+      renameSpaceDescription:
+        'Εισαγάγετε ένα νέο όνομα για αυτόν τον χώρο δεξιοτήτων.',
       uploadSuccess: 'Η δεξιότητα μεταφορτώθηκε με επιτυχία',
       uploadError: 'Αποτυχία μεταφόρτωσης της δεξιότητας',
       deleteSuccess: 'Η δεξιότητα διαγράφηκε με επιτυχία',
@@ -239,8 +241,10 @@ export default {
         'Υπάρχει ήδη μια δεξιότητα με αυτό το όνομα. Διαγράψτε την πρώτα ή χρησιμοποιήστε ένα διαφορετικό όνομα.',
       uploadSkill: 'Μεταφόρτωση δεξιότητας',
       searchPlaceholder: 'Αναζήτηση δεξιοτήτων...',
-      noSkills: 'Δεν υπάρχουν ακόμη δεξιότητες. Μεταφορτώστε την πρώτη σας δεξιότητα.',
-      noSearchResults: 'Δεν βρέθηκαν δεξιότητες που να ταιριάζουν με την αναζήτησή σας',
+      noSkills:
+        'Δεν υπάρχουν ακόμη δεξιότητες. Μεταφορτώστε την πρώτη σας δεξιότητα.',
+      noSearchResults:
+        'Δεν βρέθηκαν δεξιότητες που να ταιριάζουν με την αναζήτησή σας',
       filesCount: '{{count}} αρχεία',
       foldersCount: '{{count}} φάκελοι',
       pageInfo: 'Σελίδα {{current}} από {{total}}',
@@ -252,7 +256,8 @@ export default {
       selectFileToView: 'Επιλέξτε ένα αρχείο για προβολή',
       skillName: 'Όνομα δεξιότητας',
       skillNamePlaceholder: 'π.χ. my-awesome-skill',
-      skillNameHelp: 'Επιτρέπονται μόνο γράμματα, αριθμοί, παύλες και κάτω παύλες',
+      skillNameHelp:
+        'Επιτρέπονται μόνο γράμματα, αριθμοί, παύλες και κάτω παύλες',
       name: 'Όνομα',
       description: 'Περιγραφή',
       source: 'Πηγή',
@@ -304,9 +309,12 @@ export default {
           'Μη έγκυρη δεξιότητα: το "name" πρέπει να είναι με πεζά και ασφαλές για URL (μόνο γράμματα, αριθμοί, παύλες).',
         invalid_version:
           'Μη έγκυρη δεξιότητα: το "version" πρέπει να είναι έγκυρο semver (π.χ. 1.0.0).',
-        invalid_metadata: 'Μη έγκυρη δεξιότητα: τα μεταδεδομένα περιέχουν μη έγκυρα πεδία.',
-        invalid_file_type: 'Μη έγκυρη δεξιότητα: επιτρέπονται μόνο αρχεία με βάση το κείμενο.',
-        invalid_path: 'Μη έγκυρη δεξιότητα: η διαδρομή του αρχείου περιέχει μη έγκυρους χαρακτήρες.',
+        invalid_metadata:
+          'Μη έγκυρη δεξιότητα: τα μεταδεδομένα περιέχουν μη έγκυρα πεδία.',
+        invalid_file_type:
+          'Μη έγκυρη δεξιότητα: επιτρέπονται μόνο αρχεία με βάση το κείμενο.',
+        invalid_path:
+          'Μη έγκυρη δεξιότητα: η διαδρομή του αρχείου περιέχει μη έγκυρους χαρακτήρες.',
         file_too_large:
           'Μη έγκυρη δεξιότητα: το μέγεθος μεμονωμένου αρχείου υπερβαίνει το όριο των 5MB.',
         total_size_exceeded:
@@ -315,7 +323,8 @@ export default {
         noValidFiles: 'Δεν βρέθηκαν έγκυρα αρχεία. Ελέγξτε την επιλογή σας.',
         junkFilesFound:
           'Εντοπίστηκαν προσωρινά αρχεία (π.χ. .DS_Store). Αφαιρέστε τα πριν από τη μεταφόρτωση.',
-        read_failed: 'Μη έγκυρη δεξιότητα: απέτυχε η ανάγνωση του αρχείου SKILL.md.',
+        read_failed:
+          'Μη έγκυρη δεξιότητα: απέτυχε η ανάγνωση του αρχείου SKILL.md.',
         invalid: 'Μη έγκυρη μορφή δεξιότητας.',
         valid: 'Έγκυρη μορφή δεξιότητας. Έτοιμη για μεταφόρτωση.',
         versionExists:
@@ -332,7 +341,8 @@ export default {
       accessToken: 'Διακριτικό πρόσβασης',
       githubTokenHelp:
         'Για ιδιωτικά αποθετήρια ή υψηλότερα όρια ρυθμού (5000 req/ώρα)',
-      giteeTokenHelp: 'Για ιδιωτικά αποθετήρια ή υψηλότερα όρια ρυθμού (2000 req/ώρα)',
+      giteeTokenHelp:
+        'Για ιδιωτικά αποθετήρια ή υψηλότερα όρια ρυθμού (2000 req/ώρα)',
       rateLimitInfo: 'Πληροφορίες ορίου ρυθμού',
       githubRateLimit:
         'Δημόσια αποθετήρια: 60 αιτήματα/ώρα ανά IP. Χρησιμοποιήστε διακριτικό για 5000 req/ώρα.',
@@ -344,14 +354,16 @@ export default {
     },
     skillSearch: {
       configTitle: 'Διαμόρφωση αναζήτησης δεξιοτήτων',
-      configDesc: 'Διαμορφώστε τον τρόπο ευρετηρίασης και αναζήτησης των δεξιοτήτων',
+      configDesc:
+        'Διαμορφώστε τον τρόπο ευρετηρίασης και αναζήτησης των δεξιοτήτων',
       embeddingModel: 'Μοντέλο ενσωμάτωσης',
       embeddingModelPlaceholder: 'Επιλέξτε ένα μοντέλο ενσωμάτωσης',
       vectorSimilarityWeight: 'Βάρος ομοιότητας διανυσμάτων',
       similarityThreshold: 'Όριο ομοιότητας',
       topK: 'Top K αποτελέσματα',
       indexFields: 'Πεδία ευρετηρίου',
-      indexFieldsDesc: 'Επιλέξτε ποια πεδία θα συμπεριληφθούν στο ευρετήριο αναζήτησης',
+      indexFieldsDesc:
+        'Επιλέξτε ποια πεδία θα συμπεριληφθούν στο ευρετήριο αναζήτησης',
       fieldName: 'Όνομα',
       fieldNameDesc: 'Όνομα δεξιότητας',
       fieldTags: 'Ετικέτες',
@@ -449,12 +461,14 @@ export default {
         consolidateNow: 'Ενοποίηση τώρα',
         consolidationQueued: 'Η ενοποίηση μπήκε στην ουρά.',
         retryFailedRows: 'Επανάληψη αποτυχημένων γραμμών',
-        consolidationResetQueued: 'Οι αποτυχημένες γραμμές εκκαθαρίστηκαν και η ενοποίηση μπήκε στην ουρά.',
+        consolidationResetQueued:
+          'Οι αποτυχημένες γραμμές εκκαθαρίστηκαν και η ενοποίηση μπήκε στην ουρά.',
         consolidationQueueFailed: 'Αποτυχία ένταξης της ενοποίησης στην ουρά.',
         consolidationIdle: 'Ενημερωμένο',
         consolidationPending: 'Εκκρεμεί',
         consolidationWaiting: 'Αναμονή για εξαγωγή',
-        consolidationExhausted: 'Εγκαταλείφθηκε μετά από επανειλημμένες αποτυχίες',
+        consolidationExhausted:
+          'Εγκαταλείφθηκε μετά από επανειλημμένες αποτυχίες',
         consolidationRunning: 'Σε εξέλιξη',
         consolidationFailed: 'Απέτυχε',
         consolidatedAt: 'Ενοποιήθηκε στις',
@@ -540,12 +554,14 @@ export default {
         'Ο αγωγός που έχει διαμορφωθεί για αυτό το σύνολο δεδομένων έχει διαγραφεί ή δεν έχει δημοσιευμένη έκδοση, ώστε τα μεταφορτωμένα αρχεία δεν μπορούν να αναλυθούν αυτόματα. Αναδιαμορφώστε έναν αγωγό στις ρυθμίσεις του συνόλου δεδομένων ή μεταφορτώστε τώρα και διαμορφώστε την ανάλυση για κάθε αρχείο ξεχωριστά.',
       reselectParser: 'Επαναεπιλογή μεθόδου ανάλυσης',
       goAddModel: 'Μετάβαση για προσθήκη μοντέλου',
-      uploadMissingModelsTitle: 'Ορισμένα αρχεία στερούνται απαιτούμενου μοντέλου',
+      uploadMissingModelsTitle:
+        'Ορισμένα αρχεία στερούνται απαιτούμενου μοντέλου',
       fileModelMissing:
         'Το {{name}} ({{fileType}}) απαιτεί την προσθήκη του μοντέλου {{model}}',
       missingModelAsr: 'ήχου (ASR)',
       missingModelVision: 'όρασης',
-      uploadUnsupportedTypesTitle: 'Ορισμένοι τύποι αρχείων δεν μπορούν να αναλυθούν',
+      uploadUnsupportedTypesTitle:
+        'Ορισμένοι τύποι αρχείων δεν μπορούν να αναλυθούν',
       fileTypeUnsupported:
         '{{name}} ({{fileType}}): δεν υποστηρίζεται από την τρέχουσα διαμόρφωση του αναλυτή',
       fileTypeUnsupportedAutoSwitch:
@@ -568,7 +584,8 @@ export default {
         'Επαναεπιλέξτε μια μέθοδο ανάλυσης για τα επηρεαζόμενα αρχεία και αναλύστε ξανά.',
       addModelAfterUploadHint:
         'Συνεχίστε τη μεταφόρτωση και προσθέστε το απαιτούμενο μοντέλο για την ανάλυση αυτών των αρχείων.',
-      addModelToParseHint: 'Προσθέστε το απαιτούμενο μοντέλο και αναλύστε ξανά.',
+      addModelToParseHint:
+        'Προσθέστε το απαιτούμενο μοντέλο και αναλύστε ξανά.',
       parseBlockedTitle: 'Δεν είναι δυνατή η ανάλυση',
       parseBlockedPartialTitle: 'Ορισμένα αρχεία δεν μπορούν να αναλυθούν',
       parseValidFiles: 'Ανάλυση έγκυρων αρχείων',
@@ -576,7 +593,8 @@ export default {
       metadata: {
         fields: 'πεδία',
         selectFiles: 'Επιλεγμένα {{count}} αρχεία',
-        fieldNameInvalid: 'Το όνομα πεδίου μπορεί να περιέχει μόνο γράμματα ή κάτω παύλες.',
+        fieldNameInvalid:
+          'Το όνομα πεδίου μπορεί να περιέχει μόνο γράμματα ή κάτω παύλες.',
         builtIn: 'Ενσωματωμένο',
         generation: 'Δημιουργία',
         toMetadataSetting: 'Ρυθμίσεις δημιουργίας',
@@ -595,7 +613,8 @@ export default {
           'Το όνομα πεδίου υπάρχει ήδη. Επιβεβαιώστε για συγχώνευση διπλοτύπων .',
         fieldExists: 'Το πεδίο υπάρχει ήδη.',
         fieldSetting: 'Ρυθμίσεις πεδίου',
-        changesAffectNewParses: 'Οι αλλαγές επηρεάζουν μόνο τις νέες αναλύσεις.',
+        changesAffectNewParses:
+          'Οι αλλαγές επηρεάζουν μόνο τις νέες αναλύσεις.',
         // editMetadataForDataset: 'View and edit metadata for ',
         restrictDefinedValues: 'Περιορισμός σε ορισμένες τιμές',
         metadataGenerationSettings: 'Ρυθμίσεις δημιουργίας μεταδεδομένων',
@@ -612,7 +631,8 @@ export default {
         fieldName: 'Όνομα πεδίου',
         editMetadata: 'Επεξεργασία μεταδεδομένων',
         addMetadata: 'Προσθήκη μεταδεδομένων',
-        deleteWarn: 'Αυτό το {{field}} θα αφαιρεθεί από όλα τα συσχετισμένα αρχεία',
+        deleteWarn:
+          'Αυτό το {{field}} θα αφαιρεθεί από όλα τα συσχετισμένα αρχεία',
         deleteManageFieldAllWarn:
           'Αυτό το πεδίο και όλες οι αντίστοιχες τιμές του θα διαγραφούν από όλα τα συσχετισμένα αρχεία.',
         deleteManageValueAllWarn:
@@ -625,9 +645,11 @@ export default {
         deleteSettingValueWarn: `Αυτή η τιμή θα διαγραφεί, τα υπάρχοντα μεταδεδομένα δεν θα επηρεαστούν.`,
       },
       redoAll: 'Εκκαθάριση υπάρχοντων τμημάτων',
-      applyAutoMetadataSettings: 'Εφαρμογή καθολικών ρυθμίσεων αυτόματων μεταδεδομένων',
+      applyAutoMetadataSettings:
+        'Εφαρμογή καθολικών ρυθμίσεων αυτόματων μεταδεδομένων',
       parseFileTip: 'Είστε βέβαιοι ότι θέλετε να γίνει ανάλυση;',
-      clearChunksReparseTip: 'Είστε βέβαιοι ότι θέλετε να εκκαθαρίσετε τα τμήματα για επανανάλυση;',
+      clearChunksReparseTip:
+        'Είστε βέβαιοι ότι θέλετε να εκκαθαρίσετε τα τμήματα για επανανάλυση;',
       parserConfigReparseTip:
         'Τα υπάρχοντα τμήματα δημιουργήθηκαν χρησιμοποιώντας τις προηγούμενες ρυθμίσεις του αναλυτή. Θέλετε να τα εκκαθαρίσετε και να αναλύσετε ξανά αυτό το έγγραφο με τις αποθηκευμένες ρυθμίσεις;',
       parseFile: 'Ανάλυση αρχείου',
@@ -795,14 +817,16 @@ export default {
       fromMessage: 'Λείπει ο αριθμός αρχικής σελίδας',
       toPlaceholder: 'έως',
       toMessage: 'Λείπει ο αριθμός τελικής σελίδας (εξαιρείται)',
-      pageRangeFromInvalid: 'Η αρχική σελίδα πρέπει να είναι ακέραιος μεγαλύτερος από 0',
+      pageRangeFromInvalid:
+        'Η αρχική σελίδα πρέπει να είναι ακέραιος μεγαλύτερος από 0',
       pageRangeToInvalid:
         'Η τελική σελίδα πρέπει να είναι ακέραιος όχι μικρότερος από την αρχική σελίδα',
       layoutRecognize: 'Αναλυτής PDF',
       layoutRecognizeTip:
         'Χρησιμοποιήστε ένα οπτικό μοντέλο για ανάλυση της διάταξης PDF ώστε να εντοπίζονται αποτελεσματικά τίτλοι εγγράφων, μπλοκ κειμένου, εικόνες και πίνακες. Αν επιλεγεί η απλή επιλογή, θα ανακτηθεί μόνο το απλό κείμενο του PDF. Λάβετε υπόψη ότι αυτή η επιλογή προς το παρόν λειτουργεί ΜΟΝΟ για έγγραφα PDF.',
       addPage: 'Προσθήκη σελίδας',
-      greaterThan: 'Η τρέχουσα τιμή πρέπει να είναι μεγαλύτερη από την τελική τιμή!',
+      greaterThan:
+        'Η τρέχουσα τιμή πρέπει να είναι μεγαλύτερη από την τελική τιμή!',
       greaterThanPrevious:
         'Η τρέχουσα τιμή πρέπει να είναι μεγαλύτερη από την προηγούμενη τελική τιμή!',
       selectFiles: 'Επιλογή αρχείων',
@@ -822,7 +846,8 @@ export default {
       delimiter: `Οριοθέτης για κείμενο`,
       delimiterTip:
         'Μια συμβολοσειρά οριοθετών αναλύεται σε μια λίστα οριοθετών. Τα backticks (` `) είναι ο οριοθέτης-των-οριοθετών: κάθε ταιριαστό ζεύγος backticks περικλείει τους χαρακτήρες στο εσωτερικό του σε έναν οριοθέτη πολλαπλών χαρακτήρων, ενώ κάθε χαρακτήρας εκτός backticks αποτελεί από μόνος του οριοθέτη. Οι οριοθέτες ταιριάζουν με σειρά από τον μεγαλύτερο. Παράδειγμα: \\n`##`; αναλύεται σε τρεις οριοθέτες — νέα γραμμή (\\n), διπλό hash (##), ερωτηματικό (;) — και το κείμενό σας θα διαιρεθεί σε οποιονδήποτε από αυτούς. Οριοθέτες ενός χαρακτήρα (π.χ. !?; → !, ?, ;) δεν χρειάζονται backticks, ενώ οι πολλαπλών χαρακτήρων (π.χ. ##, END) πρέπει να περικλείονται σε backticks.',
-      enableChildrenDelimiter: 'Τα θυγατρικά τμήματα χρησιμοποιούνται για ανάκτηση',
+      enableChildrenDelimiter:
+        'Τα θυγατρικά τμήματα χρησιμοποιούνται για ανάκτηση',
       childrenDelimiter: 'Οριοθέτης για κείμενο',
       childrenDelimiterTip:
         'Μια συμβολοσειρά οριοθετών αναλύεται σε μια λίστα οριοθετών. Τα backticks (` `) είναι ο οριοθέτης-των-οριοθετών: κάθε ταιριαστό ζεύγος backticks περικλείει τους χαρακτήρες στο εσωτερικό του σε έναν οριοθέτη πολλαπλών χαρακτήρων, ενώ κάθε χαρακτήρας εκτός backticks αποτελεί από μόνος του οριοθέτη. Οι οριοθέτες ταιριάζουν με σειρά από τον μεγαλύτερο. Παράδειγμα: \\n`##`; αναλύεται σε τρεις οριοθέτες — νέα γραμμή (\\n), διπλό hash (##), ερωτηματικό (;) — και το κείμενό σας θα διαιρεθεί σε οποιονδήποτε από αυτούς. Οριοθέτες ενός χαρακτήρα (π.χ. !?; → !, ?, ;) δεν χρειάζονται backticks, ενώ οι πολλαπλών χαρακτήρων (π.χ. ##, END) πρέπει να περικλείονται σε backticks.',
@@ -883,7 +908,8 @@ export default {
       randomSeedTip:
         'Το seed είναι το σημείο εκκίνησης για έναν ψευδοτυχαίο αλγόριθμο που διασφαλίζει την αναπαραγωγιμότητα του ίδιου αποτελέσματος σε διαφορετικές εκτελέσεις.',
       datasetDescription: 'Περιγράψτε το σύνολο δεδομένων σας',
-      overlappedPercentTip: 'Το ποσοστό επικάλυψης μεταξύ δύο γειτονικών τμημάτων',
+      overlappedPercentTip:
+        'Το ποσοστό επικάλυψης μεταξύ δύο γειτονικών τμημάτων',
       globalIndexModelTip:
         'Χρησιμοποιείται για τη δημιουργία αυτόματων μεταδεδομένων, αυτόματων λέξεων-κλειδιών και αυτόματων ερωτήσεων. Η απόδοση του μοντέλου επηρεάζει την ποιότητα παραγωγής.',
       globalIndexModel: 'Μοντέλο ευρετηρίασης',
@@ -918,7 +944,8 @@ export default {
       paddleocrAccessTokenTip: 'Token πρόσβασης για το API PaddleOCR',
       paddleocrAccessTokenPlaceholder: 'Το token σας AI Studio',
       paddleocrAlgorithm: 'Αλγόριθμος PaddleOCR',
-      paddleocrAlgorithmTip: 'Αλγόριθμος που θα χρησιμοποιηθεί για την ανάλυση PaddleOCR',
+      paddleocrAlgorithmTip:
+        'Αλγόριθμος που θα χρησιμοποιηθεί για την ανάλυση PaddleOCR',
       paddleocrSelectAlgorithm: 'Επιλέξτε αλγόριθμο',
       paddleocrModelNamePlaceholder: 'π.χ. paddleocr-from-env-1',
       overlappedPercent: 'Επικάλυψη(%)',
@@ -933,7 +960,8 @@ export default {
       baseInfo: 'Βασικά',
       globalIndex: 'Καθολικό ευρετήριο',
       dataSource: 'Πηγή δεδομένων',
-      linkSourceSetTip: 'Διαχειριστείτε τη σύνδεση πηγής δεδομένων με αυτό το σύνολο δεδομένων',
+      linkSourceSetTip:
+        'Διαχειριστείτε τη σύνδεση πηγής δεδομένων με αυτό το σύνολο δεδομένων',
       linkDataSource: 'Σύνδεση πηγής δεδομένων',
       deleteGenerateModalContent: `
         <p>Η διαγραφή των παραγόμενων αποτελεσμάτων <strong class='text-text-primary'>{{type}}</strong>
@@ -950,7 +978,8 @@ export default {
       setDefaultTip: '',
       setDefault: 'Ορισμός ως προεπιλογή',
       editLinkDataPipeline: 'Επεξεργασία αγωγού εισαγωγής',
-      linkPipelineSetTip: 'Διαχειριστείτε τη σύνδεση αγωγού εισαγωγής με αυτό το σύνολο δεδομένων',
+      linkPipelineSetTip:
+        'Διαχειριστείτε τη σύνδεση αγωγού εισαγωγής με αυτό το σύνολο δεδομένων',
       default: 'Προεπιλογή',
       linkDataPipeline: 'Σύνδεση αγωγού εισαγωγής',
       enableAutoGenerate: 'Ενεργοποίηση αυτόματης παραγωγής',
@@ -961,7 +990,8 @@ export default {
       parsingMode: 'Λειτουργία ανάλυσης',
       manualSetup: 'Προσαρμοσμένος αγωγός εισαγωγής',
       builtIn: 'Ενσωματωμένο πρότυπο ανάλυσης',
-      applyParserSettingsTitle: 'Εφαρμογή ρυθμίσεων αναλυτή στα υπάρχοντα αρχεία;',
+      applyParserSettingsTitle:
+        'Εφαρμογή ρυθμίσεων αναλυτή στα υπάρχοντα αρχεία;',
       parserSettingsChangeWarning:
         'Οι ενημερωμένες ρυθμίσεις του αναλυτή εφαρμόζονται προεπιλογικά μόνο σε νεομεταφορτωμένα αρχεία. Επιλέξτε «Ναι» για να εφαρμοστούν επίσης σε όλα τα υπάρχοντα αρχεία αυτού του συνόλου δεδομένων, αντικαθιστώντας τυχόν ρυθμίσεις αναλυτή ανά αρχείο. Θα χρειαστεί να επαναναλύσετε χειροκίνητα αυτά τα αρχεία για να επηρεάσουν οι αλλαγές το περιεχόμενό τους. Επιλέξτε «Όχι» για να διατηρήσετε αμετάβλητες τις ρυθμίσεις των υπαρχόντων αρχείων.',
       parserSettingsApplied:
@@ -980,7 +1010,8 @@ export default {
       permissions: 'Δικαιώματα',
       embeddingModel: 'Μοντέλο ενσωμάτωσης',
       chunkTokenNumber: 'Συνιστώμενο μέγεθος τμήματος',
-      chunkTokenNumberMessage: 'Απαιτείται ο αριθμός tokens τμήματος για κείμενο',
+      chunkTokenNumberMessage:
+        'Απαιτείται ο αριθμός tokens τμήματος για κείμενο',
       embeddingModelTip:
         'Το προεπιλεγμένο μοντέλο ενσωμάτωσης που χρησιμοποιείται από το σύνολο δεδομένων. Μόλις το σύνολο δεδομένων αποκτήσει τμήματα, κατά την αλλαγή του μοντέλου ενσωμάτωσης, το σύστημα δειγματοληπτεί τυχαία μερικά τμήματα για έλεγχο συμβατότητας, τα επαναενσωματώνει με το νέο μοντέλο ενσωμάτωσης και υπολογίζει την ομοιότητα συνημιτόνου μεταξύ των νέων και των παλιών διανυσμάτων. Η αλλαγή επιτρέπεται μόνο όταν η μέση ομοιότητα του δείγματος είναι ≥ 0.9. Διαφορετικά, πρέπει να διαγράψετε όλα τα τμήματα του συνόλου δεδομένων πριν μπορέσετε να την αλλάξετε.',
       permissionsTip:
@@ -1222,8 +1253,7 @@ export default {
       figureUnavailable: 'Η εικόνα δεν είναι διαθέσιμη',
       fullFigureContent: 'Εμφάνιση πλήρους τμήματος',
       noChange: 'Δεν έγιναν αλλαγές· δεν υποβλήθηκε τίποτα.',
-      processingTip:
-        'Υποβλήθηκε. Το τμήμα επεξεργάζεται στο παρασκήνιο.',
+      processingTip: 'Υποβλήθηκε. Το τμήμα επεξεργάζεται στο παρασκήνιο.',
       type: 'Τύπος',
       copyChunkId: 'Αντιγραφή ID τμήματος',
       docType: {
@@ -1247,7 +1277,8 @@ export default {
       disabled: 'Απενεργοποιημένο',
       keyword: 'Λέξη-κλειδί',
       image: 'Εικόνα',
-      imageUploaderTitle: 'Μεταφορτώστε μια νέα εικόνα για να ενημερώσετε αυτό το τμήμα εικόνας',
+      imageUploaderTitle:
+        'Μεταφορτώστε μια νέα εικόνα για να ενημερώσετε αυτό το τμήμα εικόνας',
       function: 'Λειτουργία',
       chunkMessage: 'Εισάγετε τιμή!',
       full: 'Πλήρες κείμενο',
@@ -1366,8 +1397,7 @@ export default {
       ontologyPreviewUnreviewed: '{{rows}} γραμμή(ές) δεν έχουν ελεγχθεί ακόμη',
       ontologyReceiptRows: 'Μεταφέρθηκαν {{carried}} από {{total}} γραμμή(ές)',
       ontologyReceiptUncitable: '{{rows}} παράθεση(εις) μη αναγνώσιμη(ες)',
-      ontologyPreviewMissingClasses:
-        'Δηλώθηκε χωρίς στιγμιότυπο: {{classes}}',
+      ontologyPreviewMissingClasses: 'Δηλώθηκε χωρίς στιγμιότυπο: {{classes}}',
       ontologyPreviewCoverageTruncated:
         'Η σάρωση κάλυψης περικόπηκε (διαβάστηκαν {{sampled}} γραμμές, όριο {{limit}})',
       ontologyPreviewSuggested:
@@ -1425,12 +1455,13 @@ export default {
       operation: 'Λειτουργία',
       model: 'Μοντέλο LLM',
       modelTip: 'Μεγάλο γλωσσικό μοντέλο συνομιλίας',
-      tokensSpent: '{{total}} tokens ({{prompt}} είσοδος, {{completion}} έξοδος)',
+      tokensSpent:
+        '{{total}} tokens ({{prompt}} είσοδος, {{completion}} έξοδος)',
       cacheHit: 'Επιτυχία cache {{cached}} ({{percent}}%)',
       turnElapsed: '{{seconds}}s',
       decisionModel: 'Μοντέλο απόφασης',
       decisionModelTip:
-        "Αξιολογεί εάν τα ανακτημένα τμήματα είναι σχετικά με το ερώτημα του χρήστη πριν τα περάσει στο LLM. Για να ενεργοποιήσετε αυτή τη λειτουργία, διαμορφώστε ένα μοντέλο απόφασης στις Ρυθμίσεις → Παρόχους μοντέλων και στη συνέχεια επιλέξτε το εδώ. Προεπιλογικά, δεν χρησιμοποιείται κανένα μοντέλο απόφασης.",
+        'Αξιολογεί εάν τα ανακτημένα τμήματα είναι σχετικά με το ερώτημα του χρήστη πριν τα περάσει στο LLM. Για να ενεργοποιήσετε αυτή τη λειτουργία, διαμορφώστε ένα μοντέλο απόφασης στις Ρυθμίσεις → Παρόχους μοντέλων και στη συνέχεια επιλέξτε το εδώ. Προεπιλογικά, δεν χρησιμοποιείται κανένα μοντέλο απόφασης.',
       modelMessage: 'Επιλέξτε!',
       modelEnabledTools: 'Ενεργοποιημένα εργαλεία',
       modelEnabledToolsTip:
@@ -1459,8 +1490,10 @@ export default {
       maxTokens: 'Μέγιστα tokens',
       maxTokensMessage: 'Απαιτούνται μέγιστα tokens',
       maxTokensTip: `Το μέγιστο μέγεθος context του μοντέλου· μια μη έγκυρη ή λανθασμένη τιμή θα προκαλέσει σφάλμα. `,
-      maxTokensInvalidMessage: 'Εισάγετε έναν έγκυρο αριθμό για τα Μέγιστα tokens.',
-      maxTokensMinMessage: 'Τα Μέγιστα tokens δεν μπορούν να είναι λιγότερα από 0.',
+      maxTokensInvalidMessage:
+        'Εισάγετε έναν έγκυρο αριθμό για τα Μέγιστα tokens.',
+      maxTokensMinMessage:
+        'Τα Μέγιστα tokens δεν μπορούν να είναι λιγότερα από 0.',
       thinking: 'Σκέψη',
       thinkingMode: 'Σκέψη',
       thought: 'Συλλογισμός',
@@ -1502,7 +1535,8 @@ export default {
         changed: 'Οι ρυθμίσεις συνομιλίας άλλαξαν',
         useSettings: 'Χρήση τρεχουσών ρυθμίσεων',
         interrupt: 'Διακοπή & αποστολή',
-        interruptHint: 'Σταματήστε την τρέχουσα στροφή και στείλτε αυτό το μήνυμα στη συνέχεια',
+        interruptHint:
+          'Σταματήστε την τρέχουσα στροφή και στείλτε αυτό το μήνυμα στη συνέχεια',
         send: 'Αποστολή',
         sendHint: 'Στείλτε αυτό το μήνυμα τώρα',
         not_found: 'Το αίτημα δεν βρέθηκε',
@@ -1532,7 +1566,8 @@ export default {
       agenticTemplate: 'Agentic πρότυπο',
       agenticTemplateTip:
         'Το πρότυπο συστήματος με το οποίο εκτελείται ο agentic RAG agent. Η επεξεργασία του παρακάμπτει την προεπιλογή που παραδόθηκε για αυτή τη συνομιλία· επαναφέρετε για να την αποκαταστήσετε.',
-      agenticTemplateTooLong: 'Το πρότυπο πρέπει να έχει το πολύ 32768 χαρακτήρες',
+      agenticTemplateTooLong:
+        'Το πρότυπο πρέπει να έχει το πολύ 32768 χαρακτήρες',
       resetToDefault: 'Επαναφορά προεπιλογής',
       thinkingTip:
         'Η σκέψη είναι απενεργοποιημένη προεπιλογικά. Επιλέξτε Ενεργοποιημένο για να την ενεργοποιήσετε για μοντέλα που υποστηρίζουν λειτουργία σκέψης.',
@@ -1555,7 +1590,8 @@ export default {
       dateRange: 'Εύρος ημερομηνιών:',
       backendServiceApi: 'Διακομιστής API',
       createNewKey: 'Δημιουργία νέου κλειδιού',
-      createdTokenTip: 'Αντιγράψτε τώρα το νέο API key. Δεν θα εμφανιστεί ξανά.',
+      createdTokenTip:
+        'Αντιγράψτε τώρα το νέο API key. Δεν θα εμφανιστεί ξανά.',
       created: 'Δημιουργήθηκε',
       action: 'Ενέργεια',
       embedModalTitle: 'Ενσωμάτωση σε ιστοσελίδα',
@@ -1598,7 +1634,7 @@ export default {
         'Αυτό βελτιστοποιεί τα ερωτήματα των χρηστών χρησιμοποιώντας το context σε μια συνομιλία πολλαπλών γύρων. Όταν είναι ενεργοποιημένο, θα καταναλώσει επιπλέον tokens LLM.',
       howUseId: 'Πώς να χρησιμοποιήσετε το ID συνομιλίας;',
       description: 'Περιγραφή βοηθού',
-      descriptionPlaceholder: "Είμαι ένας βοηθός συνομιλίας.",
+      descriptionPlaceholder: 'Είμαι ένας βοηθός συνομιλίας.',
       keyword: 'Ανάλυση λέξεων-κλειδιών',
       keywordTip: `Χρησιμοποιήστε LLM για να αναλύσετε τις ερωτήσεις των χρηστών, εξάγοντας λέξεις-κλειδιά που θα τονιστούν κατά τον υπολογισμό της συνάφειας. Λειτουργεί καλά με μακροσκελή ερωτήματα αλλά θα αυξήσει τον χρόνο απόκρισης.`,
       languageTip:
@@ -1666,7 +1702,8 @@ export default {
       tavilyApiKeyMessage: 'Εισάγετε το Tavily API Key σας',
       youcomApiKeyTip:
         'Προαιρετικό. Το You.com λειτουργεί χωρίς κλειδί στο endpoint με περιορισμένο ρυθμό· προσθέστε ένα κλειδί για να άρετε αυτά τα όρια.',
-      youcomApiKeyMessage: 'Προαιρετικό — αφήστε κενό για να χρησιμοποιήσετε το δωρεάν επίπεδο',
+      youcomApiKeyMessage:
+        'Προαιρετικό — αφήστε κενό για να χρησιμοποιήσετε το δωρεάν επίπεδο',
       // Shared anchor text for every provider's "get a key" link (only the href is
       // provider-specific), so keep it provider-agnostic — do not name a provider.
       webSearchApiKeyHelp: 'Πώς να το αποκτήσετε;',
@@ -1698,7 +1735,8 @@ export default {
         loopbackWarning:
           'Το localhost παραπέμπει στο ίδιο το container RAGFlow. Χρησιμοποιήστε τη διεύθυνση IP ή το host.docker.internal αντί αυτού.',
         apiKey: 'Κλειδί API',
-        apiKeyTip: 'Δημιουργήστε ένα στο GPUStack στην ενότητα Access Control > API Keys.',
+        apiKeyTip:
+          'Δημιουργήστε ένα στο GPUStack στην ενότητα Access Control > API Keys.',
         apiKeyKeep: 'Αφήστε κενό για να διατηρηθεί το αποθηκευμένο κλειδί',
         connect: 'Σύνδεση',
         connecting: 'Γίνεται σύνδεση...',
@@ -1723,7 +1761,7 @@ export default {
         availableTitle: 'Διαθέσιμα στο GPUStack',
         addedTitle: 'Προστιθέμενα μοντέλα',
         modelsLoadFailed:
-          "Δεν ήταν δυνατή η φόρτωση των μοντέλων αυτού του στιγμιότυπου. Φορτώστε ξανά τη σελίδα και δοκιμάστε πάλι.",
+          'Δεν ήταν δυνατή η φόρτωση των μοντέλων αυτού του στιγμιότυπου. Φορτώστε ξανά τη σελίδα και δοκιμάστε πάλι.',
         notRunning: 'Δεν εκτελείται',
         notRunningTip:
           'Το GPUStack δεν εξυπηρετεί αυτό το μοντέλο αυτή τη στιγμή, επομένως οι κλήσεις προς αυτό θα αποτύχουν.',
@@ -1761,7 +1799,8 @@ export default {
         'Εάν επιλέξετε αυτή τη λειτουργία, το στιγμιότυπο Amazon EC2 θα αναλάβει τον υπάρχοντα ρόλο του για πρόσβαση στις υπηρεσίες AWS. Δεν απαιτούνται πρόσθετα διαπιστευτήρια.',
       modelEmptyTip:
         'Δεν υπάρχουν διαθέσιμα μοντέλα. <br>Προσθέστε μοντέλα από το πλαίσιο στα δεξιά.',
-      sourceEmptyTip: 'Δεν έχουν προστεθεί πηγές δεδομένων ακόμη. Επιλέξτε μία παρακάτω για σύνδεση.',
+      sourceEmptyTip:
+        'Δεν έχουν προστεθεί πηγές δεδομένων ακόμη. Επιλέξτε μία παρακάτω για σύνδεση.',
       seconds: 'δευτερόλεπτα',
       minutes: 'λεπτά',
       edit: 'Επεξεργασία',
@@ -1800,7 +1839,8 @@ export default {
       dataSourceFieldUrlFilter: 'Φίλτρο URL (regex)',
       dataSourceFieldUrlExcludeFilter: 'Φίλτρο εξαίρεσης URL (regex)',
       dataSourceFieldFollowPdfLinks: 'Ακολούθηση συνδέσμων PDF',
-      dataSourceFieldRestrictPdfToDomain: 'Περιορισμός PDF στο domain του sitemap',
+      dataSourceFieldRestrictPdfToDomain:
+        'Περιορισμός PDF στο domain του sitemap',
       dataSourceFieldUserAgent: 'User-Agent',
       dataSourceFieldGcsAccessKeyId: 'GCS Access Key ID',
       dataSourceFieldGcsSecretAccessKey: 'GCS Secret Access Key',
@@ -1963,7 +2003,8 @@ export default {
       dataSourceFieldSeafileServerUrl: 'URL διακομιστή SeaFile',
       dataSourceFieldSyncScope: 'Εύρος συγχρονισμού',
       dataSourceFieldAccountApiToken: 'Account API Token',
-      dataSourceFieldIncludeSharedLibraries: 'Συμπερίληψη κοινόχρηστων βιβλιοθηκών',
+      dataSourceFieldIncludeSharedLibraries:
+        'Συμπερίληψη κοινόχρηστων βιβλιοθηκών',
       dataSourceFieldLibraryToken: 'Library Token',
       dataSourceFieldLibraryId: 'Library ID',
       dataSourceFieldDirectoryPath: 'Διαδρομή καταλόγου',
@@ -2010,14 +2051,16 @@ export default {
       dataSourceOptionWorkspace: 'Workspace',
       // Data source validation messages
       dataSourceValidationFieldRequired: 'Το πεδίο {{label}} είναι υποχρεωτικό',
-      dataSourceValidationMinOne: 'Το πεδίο {{label}} πρέπει να είναι τουλάχιστον 1',
+      dataSourceValidationMinOne:
+        'Το πεδίο {{label}} πρέπει να είναι τουλάχιστον 1',
       dataSourceConfluenceEverythingTip:
         'Αυτή η επιλογή θα ευρετηριάσει όλες τις σελίδες στις οποίες έχουν πρόσβαση τα παρεχόμενα διαπιστευτήρια.',
       dataSourceS3AssumeRoleTip:
         'Δεν απαιτούνται διαπιστευτήρια. Χρησιμοποιείται ο προεπιλεγμένος ρόλος περιβάλλοντος.',
       dataSourceS3RoleArnTip:
         'Ο ρόλος θα αναληφθεί από το περιβάλλον εκτέλεσης.',
-      dataSourceS3RegionRequired: 'Η περιοχή είναι υποχρεωτική κατά τη χρήση access key',
+      dataSourceS3RegionRequired:
+        'Η περιοχή είναι υποχρεωτική κατά τη χρήση access key',
       dataSourceAzureAccountNameRequired:
         'Το όνομα λογαριασμού είναι υποχρεωτικό για έλεγχο ταυτότητας με κλειδί λογαριασμού',
       dataSourceAzureAccountKeyRequired:
@@ -2086,7 +2129,8 @@ export default {
       google_driveDescription:
         'Συνδέστε το Google Drive μέσω OAuth και συγχρονίστε συγκεκριμένους φακέλους ή drive.',
       gmailDescription: 'Συνδέστε το Gmail μέσω OAuth για συγχρονισμό email.',
-      webdavDescription: 'Συνδεθείτε σε διακομιστές WebDAV για συγχρονισμό αρχείων.',
+      webdavDescription:
+        'Συνδεθείτε σε διακομιστές WebDAV για συγχρονισμό αρχείων.',
       webdavRemotePathTip:
         'Προαιρετικό: Καθορίστε μια διαδρομή φακέλου στον διακομιστή WebDAV (π.χ. /Documents). Αφήστε κενό για συγχρονισμό από τη ρίζα.',
       webdavCaCertPathTip:
@@ -2185,15 +2229,18 @@ export default {
         'Αριθμός σελίδων που λαμβάνονται και αποστέλλονται στο RAGFlow ανά παρτίδα.',
       azure_devopsDescription:
         'Συνδέστε το Azure DevOps για συγχρονισμό αρχείων αποθετηρίου και pull requests.',
-      bitbucketDescription: 'Συνδέστε το Bitbucket για συγχρονισμό περιεχομένου PR.',
+      bitbucketDescription:
+        'Συνδέστε το Bitbucket για συγχρονισμό περιεχομένου PR.',
       bitbucketTopWorkspaceTip:
         'Ο χώρος εργασίας Bitbucket προς ευρετηρίαση (π.χ. "atlassian" από το https://bitbucket.org/atlassian/workspace ).',
       bitbucketRepositorySlugsTip:
         'Repository slugs χωρισμένα με κόμματα. Π.χ. repo-one,repo-two',
-      bitbucketProjectsTip: 'Κλειδιά έργων χωρισμένα με κόμματα. Π.χ. PROJ1,PROJ2',
+      bitbucketProjectsTip:
+        'Κλειδιά έργων χωρισμένα με κόμματα. Π.χ. PROJ1,PROJ2',
       bitbucketWorkspaceTip:
         'Αυτός ο σύνδεσμος θα ευρετηριάσει όλα τα αποθετήρια του χώρου εργασίας.',
-      boxDescription: 'Συνδέστε το Box drive για συγχρονισμό αρχείων και φακέλων.',
+      boxDescription:
+        'Συνδέστε το Box drive για συγχρονισμό αρχείων και φακέλων.',
 
       githubDescription:
         'Συνδέστε το GitHub για συγχρονισμό pull requests και issues για ανάκτηση.',
@@ -2221,8 +2268,10 @@ export default {
         'Το πλήρες URL του διακομιστή SeaFile συμπεριλαμβανομένου του πρωτοκόλλου. Παράδειγμα: https://seafile.example.com - Μην συμπεριλάβετε τελική κάθετο ή οποιαδήποτε διαδρομή μετά το domain.',
       seafileAccountScopeTip:
         'Συγχρονίζει όλες τις βιβλιοθήκες που είναι ορατές στο Account API Token παρακάτω.',
-      seafileTokenPanelHeading: 'Παρέχετε μία από αυτές τις μεθόδους ελέγχου ταυτότητας:',
-      seafileTokenPanelAccountBullet: '- παρέχει πρόσβαση σε όλες τις βιβλιοθήκες σας.',
+      seafileTokenPanelHeading:
+        'Παρέχετε μία από αυτές τις μεθόδους ελέγχου ταυτότητας:',
+      seafileTokenPanelAccountBullet:
+        '- παρέχει πρόσβαση σε όλες τις βιβλιοθήκες σας.',
       seafileTokenPanelLibraryBullet:
         '— περιορίζεται σε μία μόνο βιβλιοθήκη (πιο ασφαλές).',
       seafileValidationAccountTokenRequired:
@@ -2230,7 +2279,8 @@ export default {
       seafileValidationTokenRequired:
         'Παρέχετε είτε Account API Token είτε Library Token',
       seafileValidationLibraryIdRequired: 'Το Library ID είναι υποχρεωτικό',
-      seafileValidationDirectoryPathRequired: 'Η διαδρομή καταλόγου είναι υποχρεωτική',
+      seafileValidationDirectoryPathRequired:
+        'Η διαδρομή καταλόγου είναι υποχρεωτική',
       seafileSyncScopeTip:
         'Ελέγχει τι συγχρονίζεται: ' +
         '(1) Ολόκληρος λογαριασμός - Συγχρονίζει όλες τις βιβλιοθήκες στις οποίες έχει πρόσβαση το token σας. Απαιτεί Account API Token. ' +
@@ -2358,7 +2408,8 @@ export default {
         'Μέγιστες αναρτήσεις που ζητούνται ανά σελίδα API. Κάθε επιστρεφόμενη ανάρτηση χρησιμοποιεί 1 credit Xquik.',
       xquikMaxPagesTip:
         'Διακόψτε κάθε συγχρονισμό μετά από τόσες σελίδες για περιορισμό της χρήσης API.',
-      xquikPageSizeValidation: 'Το Posts Per Page πρέπει να είναι από 1 έως 10000.',
+      xquikPageSizeValidation:
+        'Το Posts Per Page πρέπει να είναι από 1 έως 10000.',
       xquikMaxPagesValidation: 'Το Max Pages πρέπει να είναι από 1 έως 1000.',
       onedriveDescription:
         'Συνδέστε OneDrive ή OneDrive for Business για ευρετηρίαση αρχείων και φακέλων μέσω delta ερωτημάτων Microsoft Graph.',
@@ -2459,7 +2510,8 @@ export default {
       restApiTestFailed:
         'Η επαλήθευση του συνδέσμου REST API απέτυχε. Ελέγξτε τη διαμόρφωση και τα αρχεία καταγραφής.',
       dataSourceTestConnection: 'Επαλήθευση',
-      dataSourceTestSuccess: 'Η σύνδεση πηγής δεδομένων επαληθεύτηκε με επιτυχία.',
+      dataSourceTestSuccess:
+        'Η σύνδεση πηγής δεδομένων επαληθεύτηκε με επιτυχία.',
       dataSourceTestFailed:
         'Η επαλήθευση της σύνδεσης πηγής δεδομένων απέτυχε. Ελέγξτε τη διαμόρφωση και τα αρχεία καταγραφής.',
       dataSourceCategories: {
@@ -2473,9 +2525,11 @@ export default {
         webAndSocial: 'Web & κοινωνικά',
         other: 'Άλλο',
       },
-      datasourceDescription: 'Διαχειριστείτε την πηγή δεδομένων και τις συνδέσεις σας',
+      datasourceDescription:
+        'Διαχειριστείτε την πηγή δεδομένων και τις συνδέσεις σας',
       chatChannels: 'Κανάλια chat',
-      chatChannelsDescription: 'Διαχειριστείτε τα bot καναλιών chat και τα διαπιστευτήριά σας',
+      chatChannelsDescription:
+        'Διαχειριστείτε τα bot καναλιών chat και τα διαπιστευτήριά σας',
       channelEmptyTip:
         'Δεν έχουν προστεθεί κανάλια chat ακόμη. Επιλέξτε ένα παρακάτω για σύνδεση.',
       availableChannels: 'Διαθέσιμα κανάλια',
@@ -2538,12 +2592,14 @@ export default {
       workingDirectoryPick: 'Επιλογή…',
       workingDirectorySave: 'Αποθήκευση',
       workingDirectorySaved: 'Ο κατάλογος εργασίας αποθηκεύτηκε',
-      workingDirectorySaveFailed: 'Δεν ήταν δυνατή η αποθήκευση του καταλόγου εργασίας',
+      workingDirectorySaveFailed:
+        'Δεν ήταν δυνατή η αποθήκευση του καταλόγου εργασίας',
       workingDirectoryRestart:
         'Αποθηκεύτηκε. Επανεκκινήστε την εφαρμογή για να χρησιμοποιήσετε τον νέο κατάλογο εργασίας.',
       avatar: 'Avatar',
       avatarTip: 'Αυτό θα εμφανίζεται στο προφίλ σας.',
-      profileDescription: 'Ενημερώστε εδώ τη φωτογραφία και τα προσωπικά σας στοιχεία.',
+      profileDescription:
+        'Ενημερώστε εδώ τη φωτογραφία και τα προσωπικά σας στοιχεία.',
       editName: 'Επεξεργασία ονόματος',
       editTimeZone: 'Επεξεργασία ζώνης ώρας',
       editPassword: 'Επεξεργασία κωδικού πρόσβασης',
@@ -2611,7 +2667,8 @@ export default {
         'Για Κινέζους χρήστες, δεν χρειάζεται συμπλήρωση ή χρήση του https://dashscope.aliyuncs.com/compatible-mode/v1. Για διεθνείς χρήστες, χρησιμοποιήστε το https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
       siliconBaseUrlTip:
         'Για Κινέζους χρήστες, δεν χρειάζεται συμπλήρωση ή χρήση του https://api.siliconflow.cn/v1. Για διεθνείς χρήστες, χρησιμοποιήστε το https://api.siliconflow.com/v1',
-      tongyiBaseUrlPlaceholder: '(Μόνο για διεθνείς χρήστες, δείτε τη συμβουλή)',
+      tongyiBaseUrlPlaceholder:
+        '(Μόνο για διεθνείς χρήστες, δείτε τη συμβουλή)',
       minimaxBaseUrlTip:
         'Μόνο για διεθνείς χρήστες: χρησιμοποιήστε το https://api.minimax.io/v1',
       minimaxBaseUrlPlaceholder:
@@ -2635,8 +2692,7 @@ export default {
       mineruApiserverMessage: 'Εισαγάγετε το MinerU API Server URL!',
       mineruApiserverPlaceholder: 'π.χ. http://host.docker.internal:9987',
       unlimitedOcrServerUrl: 'Unlimited-OCR-2 Server URL',
-      unlimitedOcrServerUrlMessage:
-        'Εισαγάγετε το Unlimited-OCR-2 Server URL!',
+      unlimitedOcrServerUrlMessage: 'Εισαγάγετε το Unlimited-OCR-2 Server URL!',
       unlimitedOcrServerUrlPlaceholder: 'π.χ. http://127.0.0.1:18000',
       mineruApiToken: 'MinerU API token',
       mineruApiTokenPlaceholder: 'Token από τη διαχείριση API mineru.net',
@@ -2669,7 +2725,8 @@ export default {
       editInstanceName: 'Επεξεργασία ονόματος στιγμιότυπου',
       models: 'Μοντέλα',
       chatModel: 'LLM',
-      chatModelTip: 'Το προεπιλεγμένο LLM για κάθε νεοδημιουργούμενο σύνολο δεδομένων.',
+      chatModelTip:
+        'Το προεπιλεγμένο LLM για κάθε νεοδημιουργούμενο σύνολο δεδομένων.',
       decisionModel: 'Μοντέλο απόφασης',
       decisionModelTip:
         'Το μοντέλο που κρίνει εάν ένα ανακτημένο απόσπασμα αξίζει να εμφανιστεί στο LLM. Αφήστε το χωρίς ρύθμιση για να διατηρηθεί το ανακτημένο κείμενο χωρίς φιλτράρισμα.',
@@ -2835,7 +2892,8 @@ export default {
       joinedTeams: 'Ομάδες στις οποίες συμμετείχατε',
       sureDelete: 'Είστε βέβαιοι ότι θέλετε να αφαιρέσετε αυτό το μέλος;',
       quit: 'Έξοδος',
-      sureQuit: 'Είστε βέβαιοι ότι θέλετε να αποχωρήσετε από την ομάδα στην οποία συμμετείχατε;',
+      sureQuit:
+        'Είστε βέβαιοι ότι θέλετε να αποχωρήσετε από την ομάδα στην οποία συμμετείχατε;',
       secretKey: 'SECRET KEY',
       publicKey: 'Δημόσιο κλειδί',
       secretKeyMessage: 'Εισαγάγετε το SECRET KEY',
@@ -2844,7 +2902,7 @@ export default {
       configuration: 'Διαμόρφωση',
       langfuseDescription:
         'Traces, evals, διαχείριση prompt και μετρήσεις για εντοπισμό σφαλμάτων και βελτίωση της εφαρμογής LLM σας.',
-      viewLangfuseSDocumentation: "Προβολή της τεκμηρίωσης του Langfuse",
+      viewLangfuseSDocumentation: 'Προβολή της τεκμηρίωσης του Langfuse',
       view: 'Προβολή',
       modelsToBeAddedTooltip:
         'Εάν ο πάροχος μοντέλου σας δεν αναφέρεται αλλά ισχυρίζεται ότι είναι "OpenAI-compatible", επιλέξτε την κάρτα OpenAI-API-compatible για να προσθέσετε τα σχετικά μοντέλα. ',
@@ -2970,12 +3028,14 @@ export default {
       modelFeatureFieldNumber: 'Αριθμητικά πεδία',
       modelFeatureFieldNumberTip: 'Εξαγωγή ή υπολογισμός αριθμού.',
       modelFeatureFieldList: 'Πεδία λίστας',
-      modelFeatureFieldListTip: 'Εξαγωγή λίστας κειμένου, αριθμών ή ημερομηνιών.',
+      modelFeatureFieldListTip:
+        'Εξαγωγή λίστας κειμένου, αριθμών ή ημερομηνιών.',
       modelFeatureFieldEstimate: 'Πεδία εκτίμησης',
       modelFeatureFieldEstimateTip:
         'Επιστροφή τιμής με μεσαίο και διάστημα από χαμηλό σε υψηλό.',
       modelFeatureFieldForecast: 'Πεδία πρόβλεψης',
-      modelFeatureFieldForecastTip: 'Επιστροφή μίας εκτίμησης για κάθε μελλοντικό βήμα.',
+      modelFeatureFieldForecastTip:
+        'Επιστροφή μίας εκτίμησης για κάθε μελλοντικό βήμα.',
       modelFeatureFunctionCall: 'Κλήση συνάρτησης',
       modelNameRequired: 'Το όνομα μοντέλου είναι υποχρεωτικό',
       modelNameDuplicate: 'Το όνομα μοντέλου υπάρχει ήδη',
@@ -2989,7 +3049,8 @@ export default {
       // and their source text, not by the declaration alone.
       ontologyInspect: {
         open: 'Μεταγλωττισμένη έξοδος',
-        openHint: 'Τι εξήγαγε αυτό το μοντέλο, με το κείμενο πηγής που το υποστηρίζει',
+        openHint:
+          'Τι εξήγαγε αυτό το μοντέλο, με το κείμενο πηγής που το υποστηρίζει',
         saveFirst:
           'Αποθηκεύστε πρώτα το μοντέλο: δεν υπάρχει έξοδος μέχρι να μεταγλωττιστεί ένα σύνολο δεδομένων με αυτό',
         title: 'Μεταγλωττισμένη έξοδος',
@@ -3076,9 +3137,9 @@ export default {
         actionContractEditIntro:
           'Μια τιμή που εισάγεται εδώ αντικαθιστά τη διατύπωση του εγγράφου για αυτό το πεδίο: γίνεται δεσμευτική για την εκτέλεση, αλλά δεν την υποστηρίζει κανένα κείμενο πηγής, οπότε δεν μπορεί πλέον να παρατεθεί ή να αναφερθεί. Αφήστε ένα πεδίο κενό για να το καθαρίσετε.',
         actionContractEditFromDoc: 'Ανάγνωση από το έγγραφο',
-        actionContractReason: 'Αιτία (υποχρεωτική, διατηρείται στο ίχνος ελέγχου)',
-        actionContractReasonRequired:
-          'Αναφέρετε γιατί αλλάζει το συμβόλαιο.',
+        actionContractReason:
+          'Αιτία (υποχρεωτική, διατηρείται στο ίχνος ελέγχου)',
+        actionContractReasonRequired: 'Αναφέρετε γιατί αλλάζει το συμβόλαιο.',
         actionContractNoChange: 'Δεν άλλαξε τίποτα.',
         actionContractSaved: 'Το συμβόλαιο ενημερώθηκε.',
         actionsTitle: 'Ενέργειες',
@@ -3089,13 +3150,17 @@ export default {
         verdictManual: 'Χρειάζεται άτομο',
         verdictRefuse: 'Απορρίπτεται',
         reasonAllowed: 'Τίποτα δεν το εμποδίζει',
-        reasonActionNotFound: 'Η ενέργεια δεν υπάρχει στο μεταγλωττισμένο μοντέλο',
+        reasonActionNotFound:
+          'Η ενέργεια δεν υπάρχει στο μεταγλωττισμένο μοντέλο',
         reasonTemplateUnpublished: 'Το μοντέλο δεν έχει δημοσιευθεί',
-        reasonUnbound: 'Κανένα εργαλείο MCP δεν είναι δεσμευμένο σε αυτή την ενέργεια',
+        reasonUnbound:
+          'Κανένα εργαλείο MCP δεν είναι δεσμευμένο σε αυτή την ενέργεια',
         reasonBindingDisabled: 'Η δέσμευση είναι απενεργοποιημένη',
         reasonToolUnavailable: 'Το εργαλείο δεν υπάρχει σε αυτή τη διεύθυνση',
-        reasonNotQACallable: 'Η δέσμευση δεν επιτρέπει σε έναν agent να το καλέσει',
-        reasonNotReadOnly: 'Η δέσμευση δεν είναι σημειωμένη ως μόνο για ανάγνωση',
+        reasonNotQACallable:
+          'Η δέσμευση δεν επιτρέπει σε έναν agent να το καλέσει',
+        reasonNotReadOnly:
+          'Η δέσμευση δεν είναι σημειωμένη ως μόνο για ανάγνωση',
         reasonExecDisabled:
           'η εκτέλεση είναι απενεργοποιημένη για αυτή την ανάπτυξη (RAGFLOW_ONTOLOGY_ACTION_EXEC)',
         reasonAuthorizationMissing:
@@ -3111,7 +3176,8 @@ export default {
         actionBindingAddress: 'Διεύθυνση MCP',
         actionBindingPickRegistered: 'Ή επιλέξτε έναν καταχωρημένο διακομιστή',
         actionBindingTool: 'Εργαλείο',
-        actionBindingMapping: 'Αντιστοίχιση ορισμάτων (JSON: όρισμα εργαλείου → πηγή)',
+        actionBindingMapping:
+          'Αντιστοίχιση ορισμάτων (JSON: όρισμα εργαλείου → πηγή)',
         actionBindingMappingHint:
           'Πηγές: contract.<field>, action.name|description|type, attr.<name>, literal:<json>.',
         actionBindingEnabled: 'Ενεργοποιημένη',
@@ -3119,10 +3185,12 @@ export default {
         actionBindingQaCallable: 'Ο agent μπορεί να το καλέσει',
         actionBindingRiskAck:
           'Κατανοώ: η εκτέλεση αυτού του εργαλείου μπορεί να αλλάξει ένα σύστημα εκτός RAGFlow.',
-        actionBindingRequired: 'Εισαγάγετε πρώτα μια διεύθυνση MCP και ένα εργαλείο.',
+        actionBindingRequired:
+          'Εισαγάγετε πρώτα μια διεύθυνση MCP και ένα εργαλείο.',
         actionBindingToolsEmpty:
           'Αυτός ο διακομιστής δεν επέστρεψε εργαλεία· πληκτρολογήστε το όνομα του εργαλείου αν το γνωρίζετε.',
-        actionBindingToolsLoading: 'Ανάγνωση των εργαλείων που εκθέτει αυτή η διεύθυνση…',
+        actionBindingToolsLoading:
+          'Ανάγνωση των εργαλείων που εκθέτει αυτή η διεύθυνση…',
         actionBindingToolsRefresh: 'Επανάληψη',
         actionBindingToolPick: 'Επιλέξτε το εργαλείο που καλεί αυτή η ενέργεια',
         actionPrivateHostHint:
@@ -3178,7 +3246,8 @@ export default {
           'Μόνο ισχυρισμοί {{class}} βρίσκονται σε αυτή την ουρά: οι γραμμές και οι αριθμοί παραπάνω μετρούν τα ίδια.',
         actionAuditIntro:
           'Κάθε προσπάθεια, συμπεριλαμβανομένων όσων οι πύλες αρνήθηκαν. Μια άρνηση είναι ένα γεγονός για το μοντέλο ή τη δέσμευση.',
-        actionAuditEmptyAll: 'Δεν έχει γίνει καμία προσπάθεια σε αυτό το μοντέλο ακόμη.',
+        actionAuditEmptyAll:
+          'Δεν έχει γίνει καμία προσπάθεια σε αυτό το μοντέλο ακόμη.',
         actionAuditArgs: 'Ορίσματα (μόνο ονόματα): {{args}}',
         actionAuditConfirmed: 'Επιβεβαιώθηκε από {{by}}',
         ontologyEntityList: 'Οντότητες ({{count}})',
@@ -3192,14 +3261,16 @@ export default {
         actionReason: 'Αιτία εκτέλεσης (υποχρεωτική)',
         actionReasonRequired: 'Αναφέρετε γιατί εκτελείται αυτή η ενέργεια.',
         actionAudit: 'Πρόσφατες προσπάθειες',
-        actionAuditEmpty: 'Κανείς δεν έχει δοκιμάσει να εκτελέσει αυτή την ενέργεια.',
+        actionAuditEmpty:
+          'Κανείς δεν έχει δοκιμάσει να εκτελέσει αυτή την ενέργεια.',
       },
       ontologyModel: {
         title: 'Μοντέλα',
         description:
           'Κάθε μοντέλο δείχνει την έκδοση σε ισχύ, ποιος τη δημοσίευσε και πόσα σύνολα δεδομένων μεταγλωττίζονται με βάση αυτό. Το σώμα κειμένων εξάγεται με τη δημοσιευμένη έκδοση, οπότε μια επεξεργασία ισχύει μόνο αφού δημοσιευθεί.',
         loading: 'Φόρτωση…',
-        empty: 'Δεν υπάρχουν μοντέλα ακόμη. Δημιουργήστε πρώτα ένα από τον επεξεργαστή προτύπων.',
+        empty:
+          'Δεν υπάρχουν μοντέλα ακόμη. Δημιουργήστε πρώτα ένα από τον επεξεργαστή προτύπων.',
         status: {
           draft: 'Προσχέδιο',
           review: 'Σε έλεγχο',
@@ -3213,12 +3284,16 @@ export default {
         reject: 'Απόρριψη',
         retire: 'Απόσυρση',
         versionLine: 'v{{version}} · {{at}} από {{by}}',
-        notPublished: 'Ποτέ δεν δημοσιεύθηκε — η μεταγλώττιση διαβάζει το προσχέδιο',
-        datasetCount: '{{count}} σύνολο(α) δεδομένων μεταγλωττίζονται με βάση αυτό',
-        impactTitle: 'Σύνολα δεδομένων που μεταγλωττίζονται με βάση το {{name}}',
+        notPublished:
+          'Ποτέ δεν δημοσιεύθηκε — η μεταγλώττιση διαβάζει το προσχέδιο',
+        datasetCount:
+          '{{count}} σύνολο(α) δεδομένων μεταγλωττίζονται με βάση αυτό',
+        impactTitle:
+          'Σύνολα δεδομένων που μεταγλωττίζονται με βάση το {{name}}',
         impactDescription:
           'Η δημοσίευση μιας νέας έκδοσης δεν μεταγλωττίζει ξανά αυτά τα σύνολα δεδομένων. Διατηρούν τη γνώση που εξήχθη με την έκδοση στην οποία εκτελέστηκαν τελευταία, μέχρι κάποιος να τα μεταγλωττίσει ξανά.',
-        impactEmpty: 'Κανένα σύνολο δεδομένων δεν μεταγλωττίζεται με αυτό το μοντέλο αυτή τη στιγμή.',
+        impactEmpty:
+          'Κανένα σύνολο δεδομένων δεν μεταγλωττίζεται με αυτό το μοντέλο αυτή τη στιγμή.',
         impactDocs: '{{count}} έγγραφο(α)',
         openDataset: 'Άνοιγμα συνόλου δεδομένων',
         modelLibraryLink: 'Μοντέλα & εκδόσεις',
@@ -3257,8 +3332,10 @@ export default {
         retireFailed: 'Δεν ήταν δυνατή η απόσυρση του μοντέλου',
         checking: 'Έλεγχος του μοντέλου…',
         noFindings: 'Κανένα εύρημα — τίποτα δεν εμποδίζει τη δημοσίευση.',
-        blockers: '{{count}} εύρημα(τα) που εμποδίζουν — η δημοσίευση απορρίπτεται',
-        warnings: '{{count}} προειδοποίηση(εις) — η δημοσίευση χρειάζεται επιβεβαίωση',
+        blockers:
+          '{{count}} εύρημα(τα) που εμποδίζουν — η δημοσίευση απορρίπτεται',
+        warnings:
+          '{{count}} προειδοποίηση(εις) — η δημοσίευση χρειάζεται επιβεβαίωση',
         historyTitle: 'Εκδόσεις του {{name}}',
         historyDescription:
           'Επιλέξτε μια έκδοση για να δείτε τι άλλαξε σε σχέση με την προηγούμενη.',
@@ -3306,7 +3383,8 @@ export default {
       ontologyProperties: 'Ιδιότητες',
       ontologyNoProperties: 'Καμία ιδιότητα δεν αφορά αυτή την κλάση.',
       ontologyAttributes: 'Χαρακτηριστικά',
-      ontologyNoAttributes: 'Δεν έχει δηλωθεί ιδιότητα τύπου δεδομένων για αυτήν.',
+      ontologyNoAttributes:
+        'Δεν έχει δηλωθεί ιδιότητα τύπου δεδομένων για αυτήν.',
       ontologyInheritedFrom: 'Κληρονομήθηκε από {{name}}',
       ontologyInheritance: 'Κληρονομικότητα',
       ontologyNoInheritance: 'Καμία υπερκλάση και καμία υποκλάση.',
@@ -3331,9 +3409,12 @@ export default {
       // ABox browser: the instances and assertions one dataset scope compiled.
       ontologyInstancesEntities: 'Οντότητες',
       ontologyInstancesRelations: 'Σχέσεις',
-      ontologyInstancesEmpty: 'Τίποτα δεν έχει μεταγλωττιστεί για αυτό το φίλτρο ακόμη.',
-      ontologyInstancesNoEvidence: 'Δεν διατηρήθηκε κείμενο πηγής για αυτή τη γραμμή.',
-      ontologyInstancesPickOne: 'Επιλέξτε μια γραμμή για να διαβάσετε την πηγή της.',
+      ontologyInstancesEmpty:
+        'Τίποτα δεν έχει μεταγλωττιστεί για αυτό το φίλτρο ακόμη.',
+      ontologyInstancesNoEvidence:
+        'Δεν διατηρήθηκε κείμενο πηγής για αυτή τη γραμμή.',
+      ontologyInstancesPickOne:
+        'Επιλέξτε μια γραμμή για να διαβάσετε την πηγή της.',
       ontologyInstancesPage: 'Στιγμιότυπα & ισχυρισμοί — {{name}}',
       // The editor's three workspaces. Entry and title share one name: the same
       // panel under two labels is how "Actions" and "Actions & bindings" ended
@@ -3445,7 +3526,8 @@ export default {
       ontologyDriftDescribeText: 'Περιγραφή',
       ontologyDriftDescribePlaceholder:
         'π.χ. η ημερομηνία λήξης πληρωμής, όπως γράφεται στο συμβόλαιο',
-      ontologyDriftEnumLabel: 'Επιτρεπόμενες τιμές (διαχωρισμένες με κόμμα, προαιρετικό)',
+      ontologyDriftEnumLabel:
+        'Επιτρεπόμενες τιμές (διαχωρισμένες με κόμμα, προαιρετικό)',
       ontologyDriftDescribeRequired:
         'Γράψτε μια περιγραφή ή ένα σύνολο τιμών: τίποτα άλλο σε ένα χαρακτηριστικό δεν φτάνει στο prompt.',
       ontologyDriftDescribeConfirm: 'Εγγραφή στο προσχέδιο',
@@ -3472,8 +3554,10 @@ export default {
         'Το πεδίο {{field}} συμπληρώθηκε σε {{percent}} · η κλάση δεν είναι δηλωμένη',
       ontologyDriftUndeclaredNoField:
         'Αυτές οι γραμμές φέρουν τύπο που το μοντέλο δεν δηλώνει',
-      ontologyDriftUnusedWhy: 'Δηλωμένη, αλλά καμία από τις {{count}} γραμμές δεν είναι',
-      ontologyDriftRelationUnusedWhy: 'Δηλωμένη, αλλά δεν παρήγαγε κανέναν ισχυρισμό',
+      ontologyDriftUnusedWhy:
+        'Δηλωμένη, αλλά καμία από τις {{count}} γραμμές δεν είναι',
+      ontologyDriftRelationUnusedWhy:
+        'Δηλωμένη, αλλά δεν παρήγαγε κανέναν ισχυρισμό',
       ontologyDriftSeeSamples: 'Δείτε αυτά τα {{count}}',
       ontologyDriftSampleEmpty: 'Δεν φορτώθηκαν γραμμές για αυτή την κλάση.',
       ontologyDriftSnapshot: 'Στιγμιότυπο v{{version}}',
@@ -3514,7 +3598,8 @@ export default {
         'Κανένα σύνολο δεδομένων δεν μεταγλωττίζεται ακόμη με αυτό το μοντέλο, οπότε δεν υπάρχουν γραμμές για ανάγνωση.',
       aboxAllClasses: 'Όλες οι κλάσεις',
       aboxAllProperties: 'Όλες οι ιδιότητες',
-      aboxNoDataset: 'Επιλέξτε ένα σύνολο δεδομένων για να διαβάσετε τις μεταγλωττισμένες γραμμές του.',
+      aboxNoDataset:
+        'Επιλέξτε ένα σύνολο δεδομένων για να διαβάσετε τις μεταγλωττισμένες γραμμές του.',
       aboxSourceQuotes: 'Παραθέματα πηγής ({{count}})',
       aboxSourceText: 'Κείμενο πηγής ({{count}})',
       aboxClassesTab: 'Κλάσεις',
@@ -3524,7 +3609,8 @@ export default {
       aboxBudget: 'Καμβάς {{drawn}} / {{total}} στιγμιότυπα',
       aboxOpenRemainder: 'Υπόλοιπα σε λίστα →',
       aboxExpandHop: 'Ένας ακόμη δακτύλιος',
-      aboxExpandHopHint: 'Διευρύνει την περιήγηση κατά έναν δακτύλιο γειτονικών κλάσεων',
+      aboxExpandHopHint:
+        'Διευρύνει την περιήγηση κατά έναν δακτύλιο γειτονικών κλάσεων',
       aboxEgoOnly: 'Μόνο ένα άλμα',
       aboxEgoOnlyHint:
         'Διατηρεί μόνο τον επιλεγμένο κόμβο και τους γείτονες που έχει ήδη σχεδιάσει αυτός ο καμβάς',
@@ -3580,7 +3666,8 @@ export default {
         'Επιλέξτε τις γραμμές που αποδέχεστε και έπειτα πατήστε "Εφαρμογή και επαναμεταγλώττιση": αυτές οι γραμμές επεξεργάζονται τη **δήλωση προτύπου** και η μεταγλώττιση είναι που αλλάζει τους αριθμούς. Η επαναμεταγλώττιση του εγγράφου μόνο δεν αλλάζει τίποτα εδώ.',
       ontologyQualityApply: 'Επεξεργασία προτύπου',
       ontologyQualitySelect: 'Επιλογή',
-      ontologyQualityPending: '· {{count}} επεξεργασία(ες) επιλεγμένη(ες), δεν εφαρμόστηκε(αν) ακόμη',
+      ontologyQualityPending:
+        '· {{count}} επεξεργασία(ες) επιλεγμένη(ες), δεν εφαρμόστηκε(αν) ακόμη',
       ontologyQualityNothingMeasured:
         '— δεν μεταγλωττίστηκε κανένας ισχυρισμός ιδιότητας αντικειμένου σε αυτό το εύρος ({{entities}} στιγμιότυπο(α) με τύπο, 0 ισχυρισμοί): τα μηδενικά παραπάνω είναι ένα **κενό σύνολο**, όχι μια καθαρή μεταγλώττιση.',
       ontologyQualityApplyBatchHint:
@@ -3597,7 +3684,8 @@ export default {
         'Προσθήκη "{{class}}" στο {{property}} {{side}} (επί του παρόντος δηλωμένο: {{declared}}) — καλύπτει {{count}} ισχυρισμό(ους) ταυτόχρονα',
       ontologyQualityActionNothingDeclared: 'Μη δηλωμένο',
       ontologyQualityActionDeclare: 'Προσθήκη δήλωσης:',
-      ontologyQualityActionDeclareAs: '— παρατηρήθηκε ως {{domain}} → {{range}}',
+      ontologyQualityActionDeclareAs:
+        '— παρατηρήθηκε ως {{domain}} → {{range}}',
       ontologyQualityActionSeenTimes:
         '{{count}} ισχυρισμός(οι) χρησιμοποιούν ήδη αυτό το όνομα',
       ontologyQualityShow: 'Εμφάνιση του τι πρέπει να αλλάξει',
@@ -3634,17 +3722,23 @@ export default {
         'Ένα πρότυπο οντολογίας πρέπει να δηλώνει τουλάχιστον μία οντότητα',
       ontologyIssue_entity_without_description:
         'Λείπει περιγραφή από την οντότητα',
-      ontologyIssue_unknown_parent: 'Ο δηλωμένος γονέας δεν είναι δηλωμένη κλάση',
+      ontologyIssue_unknown_parent:
+        'Ο δηλωμένος γονέας δεν είναι δηλωμένη κλάση',
       ontologyIssue_cyclic_parent: 'Η αλυσίδα γονέων είναι κυκλική',
-      ontologyIssue_property_without_type: 'Μια ιδιότητα χρειάζεται όνομα (τύπο)',
-      ontologyIssue_duplicate_property: 'Δύο ιδιότητες μοιράζονται το ίδιο όνομα',
+      ontologyIssue_property_without_type:
+        'Μια ιδιότητα χρειάζεται όνομα (τύπο)',
+      ontologyIssue_duplicate_property:
+        'Δύο ιδιότητες μοιράζονται το ίδιο όνομα',
       ontologyIssue_property_without_description:
         'Λείπει περιγραφή από την ιδιότητα',
-      ontologyIssue_invalid_kind: 'Ο τύπος ιδιότητας πρέπει να είναι αντικειμένου ή τύπου δεδομένων',
+      ontologyIssue_invalid_kind:
+        'Ο τύπος ιδιότητας πρέπει να είναι αντικειμένου ή τύπου δεδομένων',
       ontologyIssue_missing_domain: 'Η ιδιότητα δεν δηλώνει πεδίο ορισμού',
-      ontologyIssue_unknown_domain: 'Το πεδίο ορισμού της ιδιότητας δεν είναι δηλωμένη κλάση',
+      ontologyIssue_unknown_domain:
+        'Το πεδίο ορισμού της ιδιότητας δεν είναι δηλωμένη κλάση',
       ontologyIssue_missing_range: 'Η ιδιότητα αντικειμένου δεν δηλώνει εύρος',
-      ontologyIssue_unknown_range: 'Το εύρος της ιδιότητας δεν είναι δηλωμένη κλάση',
+      ontologyIssue_unknown_range:
+        'Το εύρος της ιδιότητας δεν είναι δηλωμένη κλάση',
       ontologyIssue_unsupported_datatype:
         'Ο τύπος δεδομένων δεν περιλαμβάνεται στη λίστα υποστήριξης',
       unsavedChanges: 'Μη αποθηκευμένες αλλαγές',
@@ -3657,7 +3751,8 @@ export default {
       ontologyBundleHeader: '{{count}} ιδιότητες μοιράζονται αυτή την ακμή',
       ontologyBundleHint: 'Επιλέξτε μία για να την επεξεργαστείτε.',
       ontologyResizePanel: 'Αλλαγή μεγέθους πίνακα',
-      ontologyNoDomain: 'Καμία οντότητα ακόμη — ο καμβάς δεν σχεδιάζει τίποτα για αυτήν',
+      ontologyNoDomain:
+        'Καμία οντότητα ακόμη — ο καμβάς δεν σχεδιάζει τίποτα για αυτήν',
       ontologyFoldMeta: 'Ρυθμίσεις σύμπτυξης',
       ontologyPitfallCategory_structural: 'Δομικά προβλήματα',
       ontologyPitfallCategory_naming: 'Προβλήματα ονοματοδοσίας',
@@ -3667,7 +3762,7 @@ export default {
       ontologyPitfall_dangling_parent:
         'Μια κλάση δηλώνει γονέα που δεν είναι δηλωμένη κλάση',
       ontologyPitfall_redundant_parent:
-        "Μια κλάση δηλώνει γονέα και τον πρόγονο αυτού του γονέα, οπότε μία ακμή δεν λέει τίποτα",
+        'Μια κλάση δηλώνει γονέα και τον πρόγονο αυτού του γονέα, οπότε μία ακμή δεν λέει τίποτα',
       ontologyPitfall_class_without_property:
         'Καμία ιδιότητα δεν αφορά αυτή την κλάση, δική της ή κληρονομημένη',
       ontologyPitfall_orphan_class:
@@ -3679,13 +3774,13 @@ export default {
       ontologyPitfall_endpoint_ancestor_expansion:
         'Μια ιδιότητα κατονομάζει ένα τελικό σημείο και έναν από τους προγόνους του, που ο πρόγονος καλύπτει ήδη',
       ontologyPitfall_property_name_hierarchy:
-        "Το όνομα μιας ιδιότητας εμπεριέχεται σε αυτό μιας άλλης μεταξύ των ίδιων κλάσεων, οπότε διαβάζεται ως υπο-ιδιότητα",
+        'Το όνομα μιας ιδιότητας εμπεριέχεται σε αυτό μιας άλλης μεταξύ των ίδιων κλάσεων, οπότε διαβάζεται ως υπο-ιδιότητα',
       ontologyPitfall_standard_vocabulary_property:
         'Το όνομα ανήκει ήδη στο λεξιλόγιο RDF/OWL',
       ontologyPitfall_range_in_property_name:
-        "Το όνομα της ιδιότητας επαναλαμβάνει την κλάση στην οποία δείχνει",
+        'Το όνομα της ιδιότητας επαναλαμβάνει την κλάση στην οποία δείχνει',
       ontologyPitfall_domain_in_property_name:
-        "Το όνομα της ιδιότητας επαναλαμβάνει την κλάση από την οποία ξεκινά",
+        'Το όνομα της ιδιότητας επαναλαμβάνει την κλάση από την οποία ξεκινά',
       ontologyPitfall_overly_generic_class:
         'Το όνομα είναι τόσο γενικό που ένα μοντέλο εξαγωγής μπορεί να κατατάξει οτιδήποτε σε αυτό',
       ontologyPitfall_class_property_name_collision:
@@ -3723,7 +3818,7 @@ export default {
         'Ορίζει τον μέγιστο αριθμό ομάδων ως κλάσμα των τμημάτων εισόδου. Χαμηλότερες τιμές παράγουν λιγότερες ομάδες.',
       rechunkByTreeLeaves: 'Επανατμηματοποίηση κατά φύλλα δέντρου',
       rechunkByTreeLeavesTip:
-        "Συγχωνεύει τα τμήματα πηγής κάθε ομάδας-φύλλου σε ένα ενιαίο τμήμα αντικατάστασης. Τα πρωτότυπα διατηρούνται αλλά σημειώνονται ως μη διαθέσιμα για ανάκτηση. Μόνο ένα πρότυπο δέντρου ανά ομάδα μπορεί να το ενεργοποιήσει.",
+        'Συγχωνεύει τα τμήματα πηγής κάθε ομάδας-φύλλου σε ένα ενιαίο τμήμα αντικατάστασης. Τα πρωτότυπα διατηρούνται αλλά σημειώνονται ως μη διαθέσιμα για ανάκτηση. Μόνο ένα πρότυπο δέντρου ανά ομάδα μπορεί να το ενεργοποιήσει.',
       rechunkInput: 'Επανατμηματοποίηση εξόδου αναλυτή',
       rechunkInputTip:
         'Αφήστε το LLM να καθορίσει τα όρια των τμημάτων βάσει της εργασίας μεταγλώττισης γνώσης.',
@@ -3786,7 +3881,7 @@ export default {
       export: 'Εξαγωγή',
       version: 'Έκδοση',
       versionHistory: 'Ιστορικό εκδόσεων',
-      versionDiff: "Τι άλλαξε σε αυτή την έκδοση",
+      versionDiff: 'Τι άλλαξε σε αυτή την έκδοση',
       noDiffAvailable: 'Καμία αλλαγή προς εμφάνιση',
       commit: 'Υποβολή',
       confirmCommit: 'Επιβεβαίωση υποβολής',
@@ -3797,14 +3892,16 @@ export default {
       log: 'Καταγραφή',
       createDirectoryFolder: 'Δημιουργία καταλόγου',
       directoryRule: 'Κανόνας',
-      deleteStructureConfirm: 'Είστε βέβαιοι ότι θέλετε να διαγράψετε το {{name}};',
+      deleteStructureConfirm:
+        'Είστε βέβαιοι ότι θέλετε να διαγράψετε το {{name}};',
       skillFolders: 'Δεξιότητες',
       skillEmpty: 'Δεν υπάρχουν διαθέσιμες δεξιότητες',
       skillDeleteAllTitle: 'Διαγραφή όλων των δεξιοτήτων',
       skillDeleteAllDescription:
         'Είστε βέβαιοι ότι θέλετε να διαγράψετε όλες τις δεξιότητες; Αυτή η ενέργεια δεν μπορεί να αναιρεθεί.',
       skillDeleteTitle: 'Διαγραφή δεξιότητας',
-      skillDeleteDescription: 'Είστε βέβαιοι ότι θέλετε να διαγράψετε αυτή τη δεξιότητα;',
+      skillDeleteDescription:
+        'Είστε βέβαιοι ότι θέλετε να διαγράψετε αυτή τη δεξιότητα;',
       navTitle: 'Δέντρο πλοήγησης',
       navLogTitle: 'Καταγραφή δέντρου πλοήγησης',
       navEmpty: 'Κανένας κόμβος πλοήγησης',
@@ -3981,7 +4078,8 @@ export default {
       includeDomains: 'Συμπερίληψη τομέων',
       ExcludeDomains: 'Αποκλεισμός τομέων',
       queritCount: 'Αριθμός αποτελεσμάτων',
-      queritCountTip: 'Ορίστε τον μέγιστο αριθμό αποτελεσμάτων αναζήτησης που θα επιστραφούν.',
+      queritCountTip:
+        'Ορίστε τον μέγιστο αριθμό αποτελεσμάτων αναζήτησης που θα επιστραφούν.',
       queritChunksPerDoc: 'Τμήματα ανά έγγραφο',
       queritChunksPerDocTip:
         'Ορίστε τον αριθμό σχετικών τμημάτων κειμένου που επιστρέφονται για κάθε αποτέλεσμα, από 1 έως 3.',
@@ -3998,7 +4096,8 @@ export default {
       queritCountryIncludeTip:
         'Επιστροφή αποτελεσμάτων που σχετίζονται με τις καθορισμένες χώρες.',
       queritLanguageInclude: 'Γλώσσες προς συμπερίληψη',
-      queritLanguageIncludeTip: 'Επιστροφή αποτελεσμάτων στις καθορισμένες γλώσσες.',
+      queritLanguageIncludeTip:
+        'Επιστροφή αποτελεσμάτων στις καθορισμένες γλώσσες.',
       queritListPlaceholder: 'Εισαγάγετε μια τιμή',
       queritContentsUrls: 'URL',
       queritContentsUrlsTip:
@@ -4051,7 +4150,8 @@ export default {
         'Οι εικόνες χρειάζονται πηγή κειμένου: κρατήστε ενεργό το OCR ή τη βελτίωση όρασης.',
       visionEnhancementPromptTip:
         'Προσαρμοσμένη οδηγία για το μοντέλο όρασης. Αφήστε την κενή για χρήση της ενσωματωμένης εντολής.',
-      enableChildrenDelimiters: 'Τα θυγατρικά τμήματα χρησιμοποιούνται για ανάκτηση',
+      enableChildrenDelimiters:
+        'Τα θυγατρικά τμήματα χρησιμοποιούνται για ανάκτηση',
       merge: 'Συγχώνευση',
       split: 'Διαχωρισμός',
       script: 'Script',
@@ -4095,7 +4195,8 @@ export default {
       multimodalModels: 'Πολυτροπικά μοντέλα',
       textOnlyModels: 'Μοντέλα μόνο κειμένου',
       allModels: 'Όλα τα μοντέλα',
-      codeExecDescription: 'Γράψτε τη δική σας προσαρμοσμένη λογική Python ή Javascript.',
+      codeExecDescription:
+        'Γράψτε τη δική σας προσαρμοσμένη λογική Python ή Javascript.',
       stringTransformDescription:
         'Τροποποιεί το περιεχόμενο κειμένου. Υποστηρίζει προς το παρόν: Διαχωρισμό ή συνένωση κειμένου.',
       foundation: 'Θεμέλιο',
@@ -4110,7 +4211,8 @@ export default {
       nameMessage: 'Εισαγάγετε όνομα',
       lastSavedAt: 'Τελευταία αποθήκευση στις',
       description: 'Περιγραφή',
-      descriptionMessage: 'Αυτός είναι ένας agent για μια συγκεκριμένη εργασία.',
+      descriptionMessage:
+        'Αυτός είναι ένας agent για μια συγκεκριμένη εργασία.',
       examples: 'Παραδείγματα',
       to: 'Προς',
       msg: 'Μηνύματα',
@@ -4119,7 +4221,8 @@ export default {
       messagePlaceholder: `Πληκτρολογήστε το περιεχόμενο του μηνύματός σας, χρησιμοποιήστε '/' για γρήγορη εισαγωγή μεταβλητών.`,
       messageMsg: 'Το μήνυμα δεν μπορεί να είναι κενό',
       aggregationIncomplete: 'Συμπληρώστε κάθε ομάδα συνάθροισης και μεταβλητή',
-      inputOptionsIncomplete: 'Οι επιλογές αναπτυσσόμενης λίστας δεν μπορούν να περιέχουν κενές καταχωρίσεις',
+      inputOptionsIncomplete:
+        'Οι επιλογές αναπτυσσόμενης λίστας δεν μπορούν να περιέχουν κενές καταχωρίσεις',
       dataOperationsEntriesIncomplete:
         'Συμπληρώστε όλες τις καταχωρίσεις πράξεων δεδομένων πριν από την εκτέλεση',
       invokeVariablesIncomplete:
@@ -4132,7 +4235,7 @@ export default {
       loopDescription:
         'Ο βρόχος είναι το ανώτατο όριο του αριθμού επαναλήψεων του τρέχοντος στοιχείου· όταν ο αριθμός επαναλήψεων υπερβαίνει την τιμή του βρόχου, σημαίνει ότι το στοιχείο δεν μπορεί να ολοκληρώσει την τρέχουσα εργασία· παρακαλούμε βελτιστοποιήστε ξανά τον agent',
       exitLoop: 'Έξοδος από βρόχο',
-      exitLoopDescription: `Ισοδύναμο με \"break\". Αυτός ο κόμβος δεν έχει στοιχεία διαμόρφωσης. Όταν το σώμα του βρόχου φτάσει σε αυτόν τον κόμβο, ο βρόχος τερματίζεται.`,
+      exitLoopDescription: `Ισοδύναμο με "break". Αυτός ο κόμβος δεν έχει στοιχεία διαμόρφωσης. Όταν το σώμα του βρόχου φτάσει σε αυτόν τον κόμβο, ο βρόχος τερματίζεται.`,
       loopVariables: 'Μεταβλητές βρόχου',
       maximumLoopCount: 'Μέγιστος αριθμός επαναλήψεων',
       loopTerminationCondition: 'Συνθήκη τερματισμού βρόχου',
@@ -4176,7 +4279,8 @@ export default {
         'Ετικέτα της νικήτριας επιλογής. Κενό όταν η υπόθεση κλιμακώνεται.',
       scoredSwitchOutputScores:
         'Αντικείμενο του οποίου τα κλειδιά είναι οι ετικέτες των επιλογών και οι τιμές του είναι πιθανότητες μεταξύ 0 και 1. Παράδειγμα: {"Approve": 0.82, "Reject": 0.18}',
-      scoredSwitchOutputMargin: 'Κορυφαία βαθμολογία μείον τη δεύτερη βαθμολογία.',
+      scoredSwitchOutputMargin:
+        'Κορυφαία βαθμολογία μείον τη δεύτερη βαθμολογία.',
       scoredSwitchOutputEscalated:
         'True όταν η υπόθεση στάλθηκε μέσω της λαβής κλιμάκωσης.',
       scoredSwitchOutputSelectedHandle: 'ID της λαβής εξόδου που εκτελέστηκε.',
@@ -4307,10 +4411,11 @@ export default {
         'Ένα στοιχείο αναζήτησης web με τη Keenable, ένα API αναζήτησης φτιαγμένο για agent AI. Λειτουργεί χωρίς API Key από προεπιλογή (δωρεάν επίπεδο χωρίς κλειδί)· προσθέστε ένα κλειδί για άρση των ορίων ρυθμού.',
       keenableMode: 'Λειτουργία αναζήτησης',
       keenableSite: 'Ιστότοπος',
-      keenableApiKeyTip: 'Προαιρετικό. Αφήστε το κενό για χρήση του δωρεάν επιπέδου χωρίς κλειδί.',
+      keenableApiKeyTip:
+        'Προαιρετικό. Αφήστε το κενό για χρήση του δωρεάν επιπέδου χωρίς κλειδί.',
       youComSearch: 'You.com',
       youComSearchDescription:
-        "Ένα στοιχείο αναζήτησης web με το δικό ευρετήριο του You.com. Κάθε αποτέλεσμα μεταφέρει εξαγόμενα αποσπάσματα από τη σελίδα αντί για ένα μόνο snippet. Λειτουργεί χωρίς API Key από προεπιλογή (δωρεάν επίπεδο χωρίς κλειδί)· προσθέστε ένα κλειδί για άρση των ορίων ρυθμού.",
+        'Ένα στοιχείο αναζήτησης web με το δικό ευρετήριο του You.com. Κάθε αποτέλεσμα μεταφέρει εξαγόμενα αποσπάσματα από τη σελίδα αντί για ένα μόνο snippet. Λειτουργεί χωρίς API Key από προεπιλογή (δωρεάν επίπεδο χωρίς κλειδί)· προσθέστε ένα κλειδί για άρση των ορίων ρυθμού.',
       youComFreshness: 'Προσφατότητα',
       youComFreshnessTip:
         'Περιορίστε τα αποτελέσματα ανάλογα με το πόσο πρόσφατα δημοσιεύτηκαν.',
@@ -4319,7 +4424,8 @@ export default {
       youComFreshnessWeek: 'Τελευταία εβδομάδα',
       youComFreshnessMonth: 'Τελευταίος μήνας',
       youComFreshnessYear: 'Τελευταίος χρόνος',
-      youComApiKeyTip: 'Προαιρετικό. Αφήστε το κενό για χρήση του δωρεάν επιπέδου χωρίς κλειδί.',
+      youComApiKeyTip:
+        'Προαιρετικό. Αφήστε το κενό για χρήση του δωρεάν επιπέδου χωρίς κλειδί.',
       perplexitySearch: 'Perplexity',
       perplexitySearchDescription:
         'Ένα στοιχείο αναζήτησης web με το Perplexity Search API. Κάθε αποτέλεσμα μεταφέρει τίτλο, URL, snippet και, όταν είναι γνωστή, ημερομηνία δημοσίευσης. Απαιτείται API Key.',
@@ -4381,7 +4487,8 @@ export default {
       tinyFishLanguage: 'Γλώσσα',
       tinyFishLanguageTip:
         'Κωδικός γλώσσας αποτελεσμάτων, όπως en, fr ή de. Αφήστε το κενό για να ακολουθήσει την τοποθεσία.',
-      tinyFishApiKeyTip: 'Υποχρεωτικό. Δημιουργήστε API Key στο agent.tinyfish.ai.',
+      tinyFishApiKeyTip:
+        'Υποχρεωτικό. Δημιουργήστε API Key στο agent.tinyfish.ai.',
       search1APICrawlDescription:
         'Διαβάστε μια ιστοσελίδα με το Search1API και επιστρέψτε τον τίτλο και το πλήρες περιεχόμενό της. Απαιτείται API Key.',
       search1APICrawlUrl: 'URL',
@@ -4432,7 +4539,8 @@ export default {
       octenSearchDescription:
         'Αναζητήστε στο ζωντανό web με το Octen Web Search API. Κάθε αποτέλεσμα μεταφέρει τίτλο, URL, απόσπασμα σχετικό με το ερώτημα και, όταν είναι γνωστή, ημερομηνία δημοσίευσης. Απαιτείται API Key.',
       octenTimeRange: 'Χρονικό εύρος',
-      octenTimeRangeTip: 'Περιορίστε τα αποτελέσματα σε πρόσφατο χρονικό παράθυρο.',
+      octenTimeRangeTip:
+        'Περιορίστε τα αποτελέσματα σε πρόσφατο χρονικό παράθυρο.',
       octenTimeRangeAny: 'Οποιαδήποτε στιγμή',
       octenTimeRangeDay: 'Τελευταία ημέρα',
       octenTimeRangeWeek: 'Τελευταία εβδομάδα',
@@ -4443,7 +4551,8 @@ export default {
       gainflowSearchDescription:
         'Αναζητήστε στο ζωντανό web με το Gainflow Search API. Κάθε αποτέλεσμα μεταφέρει τίτλο, URL, snippet σχετικό με το ερώτημα και, όταν είναι γνωστή, ημερομηνία δημοσίευσης. Απαιτείται API Key.',
       gainflowFreshness: 'Προσφατότητα',
-      gainflowFreshnessTip: 'Περιορίστε τα αποτελέσματα σε πρόσφατο χρονικό παράθυρο.',
+      gainflowFreshnessTip:
+        'Περιορίστε τα αποτελέσματα σε πρόσφατο χρονικό παράθυρο.',
       gainflowFreshnessAny: 'Οποιαδήποτε στιγμή',
       gainflowFreshnessDay: 'Τελευταία ημέρα',
       gainflowFreshnessWeek: 'Τελευταία εβδομάδα',
@@ -4467,7 +4576,8 @@ export default {
       specStreamSearch: 'SpecStream',
       specStreamSearchDescription:
         'Αναζητήστε στο ζωντανό web με το SpecStream Search API και επιστρέψτε καταταγμένα αποτελέσματα με τίτλους, URL και snippets. Απαιτείται API Key.',
-      specStreamApiKeyTip: 'Υποχρεωτικό. Δημιουργήστε API Key στο specstream.ai.',
+      specStreamApiKeyTip:
+        'Υποχρεωτικό. Δημιουργήστε API Key στο specstream.ai.',
       specStreamPassages: 'Αποσπάσματα',
       specStreamPassagesTip:
         'Επιστρέψτε επίσης εξαγόμενα αποσπάσματα κειμένου από τις κορυφαίες σελίδες που ταιριάζουν, ώστε να μη χρειάζεται ξεχωριστή λήψη.',
@@ -4482,7 +4592,7 @@ export default {
         'Αναζήτηση web και κάθετη μέσω AnySearch: γενικά αποτελέσματα web ή χρηματοοικονομικά, ακαδημαϊκά, κώδικα, νομικά και άλλα κάθετα. Λειτουργεί χωρίς API key.',
       anySearchDiscover: 'AnySearch Discover',
       anySearchDiscoverDescription:
-        "Απαριθμεί τους τρέχοντες τομείς του AnySearch και τις κάθετες ετικέτες και παραμέτρους που δέχεται ο καθένας, ώστε ο Agent να μπορεί να επιλέξει έγκυρη ετικέτα.",
+        'Απαριθμεί τους τρέχοντες τομείς του AnySearch και τις κάθετες ετικέτες και παραμέτρους που δέχεται ο καθένας, ώστε ο Agent να μπορεί να επιλέξει έγκυρη ετικέτα.',
       anySearchExtract: 'AnySearch Extract',
       anySearchExtractDescription:
         'Διαβάζει μία ιστοσελίδα μέσω AnySearch και επιστρέφει το κείμενό της. Υποστηρίζει HTML, κείμενο, JSON και Markdown (όχι PDF ή αρχεία Office). Λειτουργεί χωρίς API key.',
@@ -4499,16 +4609,16 @@ export default {
       anySearchExtractUrlTip:
         'Το απόλυτο URL HTTP ή HTTPS της σελίδας προς ανάγνωση. Ως εργαλείο agent, ο agent παρέχει το URL.',
       anySearchApiKeyTip:
-        "Προαιρετικό. Το AnySearch λειτουργεί χωρίς κλειδί. Προσθέστε ένα για χρήση της ποσόστωσης του λογαριασμού σας· ισχύουν όρια υπηρεσίας.",
+        'Προαιρετικό. Το AnySearch λειτουργεί χωρίς κλειδί. Προσθέστε ένα για χρήση της ποσόστωσης του λογαριασμού σας· ισχύουν όρια υπηρεσίας.',
       anySearchZone: 'Ζώνη',
       anySearchZoneTip:
-        "Η περιοχή αναζήτησης. Αφήστε την ανόριστη για χρήση της προεπιλογής του AnySearch. Ως εργαλείο agent, ο agent μπορεί να επιλέξει ζώνη για κάθε κλήση.",
+        'Η περιοχή αναζήτησης. Αφήστε την ανόριστη για χρήση της προεπιλογής του AnySearch. Ως εργαλείο agent, ο agent μπορεί να επιλέξει ζώνη για κάθε κλήση.',
       anySearchZoneUnset: 'Δεν έχει οριστεί',
       anySearchZoneIntl: 'Διεθνής',
       anySearchZoneCn: 'Κίνα',
       anySearchLanguage: 'Γλώσσα',
       anySearchLanguageTip:
-        "Η προτιμώμενη γλώσσα αποτελεσμάτων, όπως en ή zh-CN. Αφήστε την κενή για χρήση της προεπιλογής του AnySearch. Ως εργαλείο agent, ο agent μπορεί να επιλέξει γλώσσα για κάθε κλήση.",
+        'Η προτιμώμενη γλώσσα αποτελεσμάτων, όπως en ή zh-CN. Αφήστε την κενή για χρήση της προεπιλογής του AnySearch. Ως εργαλείο agent, ο agent μπορεί να επιλέξει γλώσσα για κάθε κλήση.',
       datacircle: 'Datacircle',
       datacircleDescription:
         'Βρείτε τα καλύτερα GTM API με το Datacircle: απαριθμήστε κάθε API, δείτε ποιο είναι το καλύτερο για το καθένα και αναζητήστε κάθε πρόγραμμα. Δεν χρειάζεται API Key.',
@@ -4564,7 +4674,8 @@ export default {
       bgptApiKeyTip:
         'Προαιρετικό. Αφήστε το κενό για το δωρεάν επίπεδο (πρώτα 50 αποτελέσματα).',
       bgptDaysBack: 'Ημέρες πίσω',
-      bgptDaysBackTip: 'Προαιρετικό φίλτρο προσφατότητας (π.χ. 365 για τον τελευταίο χρόνο).',
+      bgptDaysBackTip:
+        'Προαιρετικό φίλτρο προσφατότητας (π.χ. 365 για τον τελευταίο χρόνο).',
       email: 'Email',
       emailTip:
         'Το e-mail είναι προαιρετικό. Αν μείνει κενό, χρησιμοποιείται μια προεπιλεγμένη διεύθυνση e-mail για αιτήματα PubMed.',
@@ -4710,7 +4821,7 @@ export default {
         '3d': '3 ημέρες',
         '7d': '7 ημέρες',
         '10d': '10 ημέρες',
-        '15d': '12 ημέρες',
+        '15d': '15 ημέρες',
         '30d': '30 ημέρες',
       },
       publish: 'API',
@@ -4904,7 +5015,8 @@ export default {
       modelInputSummary:
         'Καταγεγραμμένες καταχωρίσεις: {{count}} · Παραλειφθείσες κλήσεις: {{omittedCount}}',
       noModelInputs: 'Δεν καταγράφηκαν κλήσεις μοντέλου σε αυτή την εκτέλεση.',
-      modelInputsUnavailable: 'Οι είσοδοι μοντέλου δεν είναι διαθέσιμες για αυτή την εκτέλεση.',
+      modelInputsUnavailable:
+        'Οι είσοδοι μοντέλου δεν είναι διαθέσιμες για αυτή την εκτέλεση.',
       testRunError: 'Η δοκιμαστική εκτέλεση απέτυχε ({{code}}): {{message}}',
       template: 'Πρότυπο',
       templateDescription:
@@ -5020,7 +5132,8 @@ export default {
         upload: 'Μεταφόρτωση',
         photo: 'Avatar',
         permissions: 'Δικαιώματα',
-        permissionsTip: 'Μπορείτε να ορίσετε εδώ τα δικαιώματα των μελών της ομάδας.',
+        permissionsTip:
+          'Μπορείτε να ορίσετε εδώ τα δικαιώματα των μελών της ομάδας.',
         me: 'Μόνο Εγώ',
         team: 'Ομάδα',
       },
@@ -5043,9 +5156,11 @@ export default {
         'Επιλέξτε τα σύνολα δεδομένων που θα συσχετιστούν με αυτόν τον βοηθό συνομιλίας ή επιλέξτε παρακάτω μεταβλητές που περιέχουν ID συνόλων δεδομένων.',
       knowledgeBaseVars: 'Μεταβλητές συνόλων δεδομένων',
       code: 'Κώδικας',
-      codeDescription: 'Επιτρέπει στους προγραμματιστές να γράψουν προσαρμοσμένη λογική Python.',
+      codeDescription:
+        'Επιτρέπει στους προγραμματιστές να γράψουν προσαρμοσμένη λογική Python.',
       dataOperations: 'Πράξεις δεδομένων',
-      dataOperationsDescription: 'Εκτελέστε διάφορες πράξεις σε ένα αντικείμενο Data.',
+      dataOperationsDescription:
+        'Εκτελέστε διάφορες πράξεις σε ένα αντικείμενο Data.',
       listOperations: 'Πράξεις λίστας',
       listOperationsDescription: 'Εκτελέστε πράξεις σε μια λίστα.',
       variableAssigner: 'Αναθέτης μεταβλητών',
@@ -5085,7 +5200,8 @@ export default {
       userFillUpDescription: `Παύει τη ροή εργασίας και περιμένει το μήνυμα του χρήστη πριν συνεχίσει.`,
       codeExec: 'Κώδικας',
       tavilySearch: 'Αναζήτηση Tavily',
-      tavilySearchDescription: 'Αποτελέσματα αναζήτησης μέσω της υπηρεσίας Tavily.',
+      tavilySearchDescription:
+        'Αποτελέσματα αναζήτησης μέσω της υπηρεσίας Tavily.',
       queritSearch: 'Αναζήτηση Querit',
       queritSearchDescription:
         'Αναζητήστε στο web με Querit και επιστρέψτε αποτελέσματα με τεκμηρίωση πηγής για agent.',
@@ -5185,11 +5301,13 @@ export default {
         'Οι αυτόματες ετικέτες είναι ενεργές, ορίστε τον αριθμό ετικετών (τουλάχιστον 1)',
       extractorTagFileMissing:
         'Οι αυτόματες ετικέτες είναι ενεργές, επιλέξτε πρώτα αρχείο ετικετών',
-      retrievalDatasetMissing: 'Δεν επιλέχθηκε σύνολο δεδομένων, επιλέξτε πρώτα ένα',
+      retrievalDatasetMissing:
+        'Δεν επιλέχθηκε σύνολο δεδομένων, επιλέξτε πρώτα ένα',
       retrievalMemoryMissing: 'Δεν επιλέχθηκαν μνήμες, επιλέξτε τις πρώτα',
       checklist: 'Λίστα ελέγχου',
       checklistEmpty: 'Δεν βρέθηκαν προβλήματα',
-      checklistTitle: 'Τα παρακάτω προβλήματα μπορεί να επηρεάσουν την εκτέλεση ή τη δημοσίευση',
+      checklistTitle:
+        'Τα παρακάτω προβλήματα μπορεί να επηρεάσουν την εκτέλεση ή τη δημοσίευση',
       loopRowsIncomplete:
         'Συμπληρώστε τις μεταβλητές βρόχου και τις συνθήκες τερματισμού',
       iterationOutputsIncomplete:
@@ -5217,7 +5335,8 @@ export default {
       manualChunkerDescription:
         'Μια μέθοδος τεμαχισμού για έγγραφα τύπου εγχειριδίου όπως εγχειρίδια προϊόντων και οδηγοί χρήσης, με διαχωρισμό που γνωρίζει τη δομή και διατηρεί το σχετικό πλαίσιο.',
       oneChunkerDescription: 'Κρατήστε το έγγραφο σε ένα τμήμα.',
-      qAChunkerDescription: 'Δημιουργήστε ένα τμήμα για κάθε ερώτηση και απάντηση.',
+      qAChunkerDescription:
+        'Δημιουργήστε ένα τμήμα για κάθε ερώτηση και απάντηση.',
       tableChunkerDescription:
         'Δεν απαιτείται πρόσθετη διαμόρφωση για αυτόν τον τεμαχιστή.',
       pageChunkerDescription:
@@ -5262,7 +5381,8 @@ export default {
         'Εισαγάγετε ακέραιο μεταξύ {{min}} και {{max}}',
       tableRowsPerChunkTip:
         'Αριθμός μη κενών γραμμών δεδομένων που ομαδοποιούνται σε κάθε τμήμα.',
-      tableChunkerIncludeHeader: 'Συμπερίληψη κεφαλίδας και λεζάντας σε κάθε τμήμα',
+      tableChunkerIncludeHeader:
+        'Συμπερίληψη κεφαλίδας και λεζάντας σε κάθε τμήμα',
       tableChunkerIncludeHeaderDescription:
         'Επαναλάβετε τις γραμμές κεφαλίδας του πίνακα (διατηρώντας συγχωνευμένες κεφαλίδες πολλαπλών επιπέδων) και τη λεζάντα σε κάθε τμήμα. Όταν είναι ανενεργό, τα τμήματα περιέχουν μόνο γραμμές δεδομένων.',
       searchMethod: 'Μέθοδος αναζήτησης',
@@ -5340,7 +5460,7 @@ export default {
       filenameEmbeddingWeight: 'Βάρος ενσωμάτωσης ονόματος αρχείου',
       memoryWindowChars: 'Χαρακτήρες παραθύρου',
       memoryWindowCharsTip:
-        "Μια συνομιλία κόβεται σε μονάδες μεταγλώττισης τόσων χαρακτήρων, σε όριο παραγράφου, γραμμής ή πρότασης — ποτέ στη μέση πρότασης. Το 3000 ταιριάζει με τον τεμαχιστή διατήρησης του hindsight.",
+        'Μια συνομιλία κόβεται σε μονάδες μεταγλώττισης τόσων χαρακτήρων, σε όριο παραγράφου, γραμμής ή πρότασης — ποτέ στη μέση πρότασης. Το 3000 ταιριάζει με τον τεμαχιστή διατήρησης του hindsight.',
       memoryWindowTurns: 'Στροφές παραθύρου',
       memoryWindowTurnsTip:
         'Οι περισσότερες στροφές συνομιλίας που μπορεί να χωρέσει ένα παράθυρο. Προεπιλογή 30.',
@@ -5414,7 +5534,8 @@ export default {
         credentialCreated:
           'Δημιουργήθηκε URL webhook. Αντιγράψτε το και αποθηκεύστε το τώρα· δεν θα εμφανιστεί ξανά αφού φύγετε από αυτή τη σελίδα.',
         credentialRevoked: 'Το URL webhook ανακλήθηκε.',
-        credentialRequestFailed: 'Δεν είναι δυνατή η ενημέρωση του URL webhook.',
+        credentialRequestFailed:
+          'Δεν είναι δυνατή η ενημέρωση του URL webhook.',
         revokeCredentialTitle: 'Να ανακληθεί το URL webhook σας;',
         revokeCredentialDescription:
           'Τα αιτήματα που χρησιμοποιούν αυτό το URL θα σταματήσουν να λειτουργούν. Μπορείτε να δημιουργήσετε νέο URL οποτεδήποτε.',
@@ -5574,7 +5695,8 @@ export default {
       parserMethod: 'Μέθοδος ανάλυσης',
       outputFormat: 'Μορφή εξόδου',
       rerunFromCurrentStep: 'Επανεκτέλεση από το τρέχον βήμα',
-      rerunFromCurrentStepTip: 'Εντοπίστηκαν αλλαγές. Κάντε κλικ για επανεκτέλεση.',
+      rerunFromCurrentStepTip:
+        'Εντοπίστηκαν αλλαγές. Κάντε κλικ για επανεκτέλεση.',
       confirmRerun: 'Επιβεβαίωση διαδικασίας επανεκτέλεσης',
       confirmRerunModalContent: `
       <p class="text-sm text-text-disabled font-medium mb-2">
@@ -5751,7 +5873,8 @@ export default {
       isSuperuser: 'Είναι υπερχρήστης',
 
       deleteUser: 'Διαγραφή χρήστη',
-      deleteUserConfirmation: 'Είστε βέβαιοι ότι θέλετε να διαγράψετε αυτόν τον χρήστη;',
+      deleteUserConfirmation:
+        'Είστε βέβαιοι ότι θέλετε να διαγράψετε αυτόν τον χρήστη;',
 
       createNewUser: 'Δημιουργία νέου χρήστη',
       changePassword: 'Αλλαγή κωδικού πρόσβασης',
@@ -5762,9 +5885,11 @@ export default {
 
       invalidEmail: 'Εισαγάγετε μια έγκυρη διεύθυνση email!',
       passwordRequired: 'Εισαγάγετε τον κωδικό πρόσβασής σας!',
-      passwordMinLength: 'Ο κωδικός πρόσβασης πρέπει να έχει περισσότερους από 8 χαρακτήρες.',
+      passwordMinLength:
+        'Ο κωδικός πρόσβασης πρέπει να έχει περισσότερους από 8 χαρακτήρες.',
       confirmPasswordRequired: 'Επιβεβαιώστε τον κωδικό πρόσβασής σας!',
-      confirmPasswordDoNotMatch: 'Οι κωδικοί πρόσβασης που εισαγάγατε δεν ταιριάζουν!',
+      confirmPasswordDoNotMatch:
+        'Οι κωδικοί πρόσβασης που εισαγάγατε δεν ταιριάζουν!',
 
       read: 'Ανάγνωση',
       write: 'Εγγραφή',
