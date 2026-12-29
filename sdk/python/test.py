@@ -80,10 +80,8 @@ def main():
         question = input("\n==================== User =====================\n> ")
         print("\n==================== Miss R =====================\n")
 
-        cont = ""
         for ans in session.ask(question, stream=True):
-            print(ans.content[len(cont) :], end="", flush=True)
-            cont = ans.content
+            print(ans.content, end="", flush=True)
 
 
 if __name__ == "__main__":
