@@ -435,3 +435,24 @@ func TestXMLParser_FlatOutputLimitFallsBackToRawText(t *testing.T) {
 	res = NewXMLParser().ParseWithResult(t.Context(), "under.xml", under)
 	assertXMLTexts(t, res, "a: ok")
 }
+
+func TestXMLParser_HeldKeyPrefixesCountTowardFlatLimit(t *testing.T) {
+	orig := maxXMLFlatBytes
+	maxXMLFlatBytes = 64
+	t.Cleanup(func() { maxXMLFlatBytes = orig })
+
+	// The empty siblings emit nothing, so only the nested keys grow.
+	over := "<root><b>ok</b>" + strings.Repeat("<longername><b/>", 5) + strings.Repeat("</longername>", 5) + "</root>"
+	res := NewXMLParser().ParseWithResult(t.Context(), "over.xml", []byte(over))
+	assertXMLTexts(t, res, over)
+
+	// Sibling keys are released before the next one is held.
+	var under strings.Builder
+	under.WriteString("<root><b>ok</b>")
+	for _, c := range "acdefghijk" {
+		under.WriteString("<longername" + string(c) + "/>")
+	}
+	under.WriteString("</root>")
+	res = NewXMLParser().ParseWithResult(t.Context(), "under.xml", []byte(under.String()))
+	assertXMLTexts(t, res, "b: ok")
+}

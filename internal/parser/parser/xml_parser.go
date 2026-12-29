@@ -36,8 +36,9 @@ const xmlnsURI = "http://www.w3.org/2000/xmlns/"
 // path, so unbounded depth can explode output size.
 var maxXMLDepth = 1024
 
-// maxXMLFlatBytes bounds the total flattened text emitted for one document.
-// Exceeding it falls back to raw text rather than silently truncating.
+// maxXMLFlatBytes bounds the total flattened text emitted for one document,
+// plus the key prefixes held for the open elements while flattening. Exceeding
+// it falls back to raw text rather than silently truncating.
 var maxXMLFlatBytes = 32 << 20
 
 var (
@@ -345,6 +346,7 @@ func repeatingXMLChildren(node *xmlElem) []*xmlElem {
 type xmlFlatAcc struct {
 	lines []string
 	n     int
+	held  int // bytes of key prefixes held by the current recursion path
 }
 
 func (a *xmlFlatAcc) add(line string) error {
@@ -352,12 +354,26 @@ func (a *xmlFlatAcc) add(line string) error {
 	if len(a.lines) > 0 {
 		extra++
 	}
-	if a.n+extra > maxXMLFlatBytes {
+	if a.n+a.held+extra > maxXMLFlatBytes {
 		return errXMLFlatTooLarge
 	}
 	a.n += extra
 	a.lines = append(a.lines, line)
 	return nil
+}
+
+// hold counts a nested key while its element is being flattened. Every key on
+// the path stays live, so long names can exhaust memory without any output.
+func (a *xmlFlatAcc) hold(key string) error {
+	if a.n+a.held+len(key) > maxXMLFlatBytes {
+		return errXMLFlatTooLarge
+	}
+	a.held += len(key)
+	return nil
+}
+
+func (a *xmlFlatAcc) release(key string) {
+	a.held -= len(key)
 }
 
 func flattenXMLElem(el *xmlElem, n *int) (string, error) {
@@ -396,9 +412,14 @@ func writeXMLFlat(prefix string, el *xmlElem, acc *xmlFlatAcc) error {
 	for i := range el.content {
 		c := &el.content[i]
 		if c.elem != nil {
-			if err := writeXMLFlat(xmlFlatKey(prefix, c.elem.name), c.elem, acc); err != nil {
+			key := xmlFlatKey(prefix, c.elem.name)
+			if err := acc.hold(key); err != nil {
 				return err
 			}
+			if err := writeXMLFlat(key, c.elem, acc); err != nil {
+				return err
+			}
+			acc.release(key)
 			continue
 		}
 		text := strings.TrimSpace(c.text)
