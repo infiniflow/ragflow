@@ -18,11 +18,14 @@ package models
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"ragflow/internal/common"
 	"strings"
 )
+
+// waferProviderName is the provider's name in the bundled catalog
+// (conf/models/wafer.json).
+const waferProviderName = "Wafer"
 
 type WaferModel struct {
 	*OpenAIAPICompatibleModel
@@ -42,9 +45,12 @@ type waferModelList struct {
 
 // NewWaferModel creates a Wafer driver. Wafer is a hosted API, so requests go
 // through the strict SSRF guard: a base URL that resolves to a private or
-// loopback address is refused unless ALLOW_ANY_HOST is set.
+// loopback address is refused unless ALLOW_ANY_HOST is set. GET /models
+// answers without a key while chat does not, so the driver requires a key and
+// a connection check cannot pass without one.
 func NewWaferModel(baseURL map[string]string, urlSuffix URLSuffix) *WaferModel {
 	model := NewOpenAIAPICompatibleModel(baseURL, urlSuffix)
+	model.baseModel.AllowEmptyAPIKey = false
 	model.baseModel.httpClient = common.GetSSRFHTTPClient()
 	return &WaferModel{OpenAIAPICompatibleModel: model}
 }
@@ -59,65 +65,64 @@ func (m *WaferModel) NewInstance(baseURL map[string]string) ModelDriver {
 
 // ListModels lists the models with the context length and output limit the
 // API reports for each, so a refreshed listing keeps them. Where the API
-// reports no limit for a model, the one in the bundled catalog
-// (conf/models/wafer.json) is kept. Types are inferred from the name and
-// marked as inferred: the bundled catalog's types apply when the listings are
-// merged. A response with no model list is an error, as in the shared
-// OpenAI-compatible driver.
+// reports no limit for a model, the one in the bundled catalog is kept. Types
+// are inferred from the name and marked as inferred: the bundled catalog's
+// types apply when the listings are merged. A response with no model list is
+// an error, as in the shared OpenAI-compatible driver.
 func (m *WaferModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
-	base := &m.baseModel
-	if err := base.APIConfigCheck(apiConfig); err != nil {
-		return nil, err
-	}
-
-	url, err := base.EndpointURL(apiConfig, base.URLSuffix.Models)
-	if err != nil {
-		return nil, err
-	}
-
-	body, err := base.doGetRequest(ctx, url, apiConfig, nonStreamCallTimeout)
-	if err != nil {
-		return nil, err
-	}
-
 	var list waferModelList
-	if err = json.Unmarshal(body, &list); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
+	if err := m.baseModel.getModelList(ctx, apiConfig, &list); err != nil {
+		return nil, err
 	}
-
-	if list.Data == nil {
+	entries := list.Data
+	if entries == nil {
 		return nil, fmt.Errorf("invalid models list format")
 	}
 
-	var provider *Provider
-	pm := GetProviderManager()
-	if pm != nil {
-		provider = pm.FindProvider("Wafer")
-	}
-
-	models := make([]ListModelResponse, 0, len(list.Data))
-	for _, item := range list.Data {
-		name := strings.TrimSpace(item.ID)
+	models := make([]ListModelResponse, 0, len(entries))
+	for _, entry := range entries {
+		name := strings.TrimSpace(entry.ID)
 		inferred := InferModelTypes(name)
 		if name == "" || len(inferred) == 0 {
 			continue
 		}
-		model := ListModelResponse{Name: name, ModelTypes: inferred, ModelTypesInferred: true}
-		if provider != nil {
-			if known := pm.FindModel(provider, name); known != nil {
-				model.ContextLength = known.ContextLength
-				model.MaxOutput = known.MaxOutput
-			}
-		}
-		if limit := item.Wafer.ContextLength; limit != nil && *limit > 0 {
-			model.ContextLength = limit
-		}
-		if limit := item.Wafer.MaxOutputTokens; limit != nil && *limit > 0 {
-			model.MaxOutput = limit
-		}
-		models = append(models, model)
+		contextLength, maxOutput := waferCatalogLimits(name)
+		models = append(models, ListModelResponse{
+			Name:               name,
+			ModelTypes:         inferred,
+			ModelTypesInferred: true,
+			ContextLength:      waferLimit(entry.Wafer.ContextLength, contextLength),
+			MaxOutput:          waferLimit(entry.Wafer.MaxOutputTokens, maxOutput),
+		})
 	}
 	return models, nil
+}
+
+// waferCatalogLimits returns the context length and output limit the bundled
+// catalog sets for a model: nil where it sets none or does not list the model.
+func waferCatalogLimits(name string) (contextLength, maxOutput *int) {
+	pm := GetProviderManager()
+	if pm == nil {
+		return nil, nil
+	}
+	provider := pm.FindProvider(waferProviderName)
+	if provider == nil {
+		return nil, nil
+	}
+	known := pm.FindModel(provider, name)
+	if known == nil {
+		return nil, nil
+	}
+	return known.ContextLength, known.MaxOutput
+}
+
+// waferLimit returns the limit the API reports when it reports one, and the
+// catalog's otherwise.
+func waferLimit(reported, catalog *int) *int {
+	if reported != nil && *reported > 0 {
+		return reported
+	}
+	return catalog
 }
 
 // CheckConnection verifies the base URL and key with a model-list call.

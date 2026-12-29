@@ -17,12 +17,11 @@
 package models
 
 import (
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
-	"ragflow/internal/common"
+	"slices"
 	"strings"
 	"testing"
+
+	"ragflow/internal/common"
 )
 
 func newWaferForTest(baseURL string) *WaferModel {
@@ -30,6 +29,26 @@ func newWaferForTest(baseURL string) *WaferModel {
 		map[string]string{"default": baseURL},
 		URLSuffix{Chat: "chat/completions", Models: "models"},
 	)
+}
+
+// listWaferModels lists the models a Wafer driver reads from a server that
+// answers GET /models with entries.
+func listWaferModels(t *testing.T, entries ...map[string]any) []ListModelResponse {
+	t.Helper()
+	withSSRFBypass(t)
+	server, _ := newRecordingJSONServer(t, modelListPayload(entries...))
+	list, err := newWaferForTest(server.URL).ListModels(t.Context(), &APIConfig{ApiKey: &testAPIKey})
+	if err != nil {
+		t.Fatalf("ListModels: %v", err)
+	}
+	return list
+}
+
+// waferChat sends one user message to GLM-5.3 through a Wafer driver bound to
+// baseURL.
+func waferChat(t *testing.T, baseURL string, usage *common.ModelUsage) (*ChatResponse, error) {
+	t.Helper()
+	return newWaferForTest(baseURL).ChatWithMessages(t.Context(), "GLM-5.3", []Message{{Role: "user", Content: "ping"}}, &APIConfig{ApiKey: &testAPIKey}, nil, usage)
 }
 
 func TestWaferName(t *testing.T) {
@@ -52,14 +71,9 @@ func TestWaferFactory(t *testing.T) {
 }
 
 func TestWaferProviderConfig(t *testing.T) {
-	dir, restore := setupProviderTestDir(t, "wafer.json")
-	defer restore()
+	initProviderCatalog(t, "wafer.json")
 
-	if err := InitProviderManager(dir); err != nil {
-		t.Fatalf("InitProviderManager: %v", err)
-	}
-
-	provider := GetProviderManager().FindProvider("Wafer")
+	provider := GetProviderManager().FindProvider(waferProviderName)
 	if provider == nil {
 		t.Fatal("Wafer provider not found")
 	}
@@ -70,110 +84,76 @@ func TestWaferProviderConfig(t *testing.T) {
 
 func TestWaferChatSendsAPIKey(t *testing.T) {
 	withSSRFBypass(t)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/chat/completions" {
-			t.Errorf("path=%s", r.URL.Path)
-		}
-		if got := r.Header.Get("Authorization"); got != "Bearer sk-gw-test" {
-			t.Errorf("Authorization=%q", got)
-		}
-		var body struct {
-			Model string `json:"model"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Errorf("decode request: %v", err)
-		}
-		if body.Model != "GLM-5.3" {
-			t.Errorf("model=%q", body.Model)
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"id":      "chat-wafer",
-			"choices": []map[string]any{{"message": map[string]any{"content": "pong"}}},
-			"usage":   map[string]any{"prompt_tokens": 3, "completion_tokens": 5, "total_tokens": 8},
-		})
-	}))
-	defer srv.Close()
+	server, recorder := newRecordingJSONServer(t, chatCompletionPayload("pong", 3, 5))
 
 	usage := &common.ModelUsage{}
-	resp, err := newWaferForTest(srv.URL).ChatWithMessages(
-		t.Context(),
-		"GLM-5.3",
-		[]Message{{Role: "user", Content: "ping"}},
-		&APIConfig{ApiKey: &testAPIKey},
-		nil,
-		usage,
-	)
-	if err != nil {
-		t.Fatalf("ChatWithMessages: %v", err)
+	resp, err := waferChat(t, server.URL, usage)
+	if err != nil || resp.Answer == nil {
+		t.Fatalf("ChatWithMessages: resp=%+v err=%v", resp, err)
 	}
 	if *resp.Answer != "pong" {
 		t.Errorf("Answer=%q", *resp.Answer)
 	}
 	assertModelUsage(t, usage, 3, 5, 8)
+
+	requests := recorder.Requests()
+	if len(requests) != 1 {
+		t.Fatalf("requests=%d, want 1", len(requests))
+	}
+	sent := requests[0]
+	if sent.Path != "/chat/completions" {
+		t.Errorf("path=%s", sent.Path)
+	}
+	if got := sent.Header.Get("Authorization"); got != "Bearer "+testAPIKey {
+		t.Errorf("Authorization=%q", got)
+	}
+	if sent.Body["model"] != "GLM-5.3" {
+		t.Errorf("model=%v", sent.Body["model"])
+	}
 }
 
 func TestWaferListModelsAndCheckConnection(t *testing.T) {
 	withSSRFBypass(t)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/models" {
-			t.Errorf("%s %s", r.Method, r.URL.Path)
-		}
-		if got := r.Header.Get("Authorization"); got != "Bearer sk-gw-test" {
-			t.Errorf("Authorization=%q", got)
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"data": []map[string]any{
-				{"id": "GLM-5.3"},
-				{"id": "Kimi-K3.1-Pro"},
-			},
-		})
-	}))
-	defer srv.Close()
+	server, recorder := newRecordingJSONServer(t, modelListPayload(
+		map[string]any{"id": "GLM-5.3"},
+		map[string]any{"id": "Kimi-K3.1-Pro"},
+	))
 
-	model := newWaferForTest(srv.URL)
-	list, err := model.ListModels(t.Context(), &APIConfig{ApiKey: &testAPIKey})
+	model, apiConfig := newWaferForTest(server.URL), &APIConfig{ApiKey: &testAPIKey}
+	list, err := model.ListModels(t.Context(), apiConfig)
 	if err != nil {
 		t.Fatalf("ListModels: %v", err)
 	}
-	if joinModelNames(list, ",") != "GLM-5.3,Kimi-K3.1-Pro" {
-		t.Errorf("models=%v", list)
+	if got := joinModelNames(list, ","); got != "GLM-5.3,Kimi-K3.1-Pro" {
+		t.Errorf("models=%s", got)
 	}
-	if err := model.CheckConnection(t.Context(), &APIConfig{ApiKey: &testAPIKey}); err != nil {
+	if err := model.CheckConnection(t.Context(), apiConfig); err != nil {
 		t.Fatalf("CheckConnection: %v", err)
+	}
+
+	requests := recorder.Requests()
+	if len(requests) != 2 {
+		t.Fatalf("requests=%d, want one for the listing and one for the connection check", len(requests))
+	}
+	for _, sent := range requests {
+		if sent.Method != "GET" || sent.Path != "/models" || sent.Header.Get("Authorization") != "Bearer "+testAPIKey {
+			t.Errorf("request %s %s Authorization=%q", sent.Method, sent.Path, sent.Header.Get("Authorization"))
+		}
 	}
 }
 
 func TestWaferListModelsReadsEachModelsLimits(t *testing.T) {
-	withSSRFBypass(t)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"data": []map[string]any{
-				{"id": "GLM-5.3-Flash", "wafer": map[string]any{"context_length": 1048576, "max_output_tokens": 196608}},
-				{"id": "DeepSeek-V4-Pro", "wafer": map[string]any{"context_length": 1048576, "max_output_tokens": nil}},
-				{"id": "No-Card"},
-			},
-		})
-	}))
-	defer srv.Close()
+	list := listWaferModels(t,
+		map[string]any{"id": "GLM-5.3-Flash", "wafer": map[string]any{"context_length": 1048576, "max_output_tokens": 196608}},
+		map[string]any{"id": "DeepSeek-V4-Pro", "wafer": map[string]any{"context_length": 1048576, "max_output_tokens": nil}},
+		map[string]any{"id": "No-Card"},
+	)
 
-	list, err := newWaferForTest(srv.URL).ListModels(t.Context(), &APIConfig{ApiKey: &testAPIKey})
-	if err != nil {
-		t.Fatalf("ListModels: %v", err)
+	want := []listedModel{{"GLM-5.3-Flash", 1048576, 196608}, {"DeepSeek-V4-Pro", 1048576, 0}, {"No-Card", 0, 0}}
+	if got := listedModels(list); !slices.Equal(got, want) {
+		t.Errorf("models=%v, want %v", got, want)
 	}
-	if joinModelNames(list, ",") != "GLM-5.3-Flash,DeepSeek-V4-Pro,No-Card" {
-		t.Fatalf("models=%v", list)
-	}
-	limit := func(v *int) int {
-		if v == nil {
-			return 0
-		}
-		return *v
-	}
-	want := [][2]int{{1048576, 196608}, {1048576, 0}, {0, 0}}
-	for i, model := range list {
-		if got := [2]int{limit(model.ContextLength), limit(model.MaxOutput)}; got != want[i] {
-			t.Errorf("%s limits=%v, want %v", model.Name, got, want[i])
-		}
+	for _, model := range list {
 		if !model.ModelTypesInferred {
 			t.Errorf("%s: types must stay marked as inferred, so the bundled catalog's types apply", model.Name)
 		}
@@ -185,44 +165,19 @@ func TestWaferListModelsReadsEachModelsLimits(t *testing.T) {
 // reports still wins, including one that differs from the catalog's, and an id
 // outside the catalog stays without one.
 func TestWaferListModelsFallsBackToTheCatalogLimits(t *testing.T) {
-	withSSRFBypass(t)
-	dir, restore := setupProviderTestDir(t, "wafer.json")
-	defer restore()
-	if err := InitProviderManager(dir); err != nil {
-		t.Fatalf("InitProviderManager: %v", err)
-	}
+	initProviderCatalog(t, "wafer.json")
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"data": []map[string]any{
-				{"id": "GLM-5.3-Flash"},
-				{"id": "Qwen3.8-27B", "wafer": map[string]any{"context_length": 131072}},
-				{"id": "DeepSeek-V4-Pro", "wafer": map[string]any{"context_length": 1048576, "max_output_tokens": nil}},
-				{"id": "Kimi-K3", "wafer": map[string]any{"context_length": 262144, "max_output_tokens": 8192}},
-				{"id": "No-Card"},
-			},
-		})
-	}))
-	defer srv.Close()
+	list := listWaferModels(t,
+		map[string]any{"id": "GLM-5.3-Flash"},
+		map[string]any{"id": "Qwen3.8-27B", "wafer": map[string]any{"context_length": 131072}},
+		map[string]any{"id": "DeepSeek-V4-Pro", "wafer": map[string]any{"context_length": 1048576, "max_output_tokens": nil}},
+		map[string]any{"id": "Kimi-K3", "wafer": map[string]any{"context_length": 262144, "max_output_tokens": 8192}},
+		map[string]any{"id": "No-Card"},
+	)
 
-	list, err := newWaferForTest(srv.URL).ListModels(t.Context(), &APIConfig{ApiKey: &testAPIKey})
-	if err != nil {
-		t.Fatalf("ListModels: %v", err)
-	}
-	if joinModelNames(list, ",") != "GLM-5.3-Flash,Qwen3.8-27B,DeepSeek-V4-Pro,Kimi-K3,No-Card" {
-		t.Fatalf("models=%v", list)
-	}
-	limit := func(v *int) int {
-		if v == nil {
-			return 0
-		}
-		return *v
-	}
-	want := [][2]int{{1048576, 196608}, {131072, 120000}, {1048576, 0}, {262144, 8192}, {0, 0}}
-	for i, model := range list {
-		if got := [2]int{limit(model.ContextLength), limit(model.MaxOutput)}; got != want[i] {
-			t.Errorf("%s limits=%v, want %v", model.Name, got, want[i])
-		}
+	want := []listedModel{{"GLM-5.3-Flash", 1048576, 196608}, {"Qwen3.8-27B", 131072, 120000}, {"DeepSeek-V4-Pro", 1048576, 0}, {"Kimi-K3", 262144, 8192}, {"No-Card", 0, 0}}
+	if got := listedModels(list); !slices.Equal(got, want) {
+		t.Errorf("models=%v, want %v", got, want)
 	}
 }
 
@@ -231,40 +186,54 @@ func TestWaferListModelsFallsBackToTheCatalogLimits(t *testing.T) {
 // connection check. An empty list is a valid answer.
 func TestWaferListModelsRejectsAResponseWithoutAList(t *testing.T) {
 	withSSRFBypass(t)
+	apiConfig := &APIConfig{ApiKey: &testAPIKey}
 	for _, body := range []string{`{}`, `null`, `{"data":null}`} {
 		model := newWaferForTest(newStaticBodyServer(t, body).URL)
-		if _, err := model.ListModels(t.Context(), &APIConfig{ApiKey: &testAPIKey}); err == nil || !strings.Contains(err.Error(), "invalid models list format") {
+		if _, err := model.ListModels(t.Context(), apiConfig); err == nil || !strings.Contains(err.Error(), "invalid models list format") {
 			t.Errorf("ListModels on %s: err=%v, want an invalid models list format error", body, err)
 		}
-		if err := model.CheckConnection(t.Context(), &APIConfig{ApiKey: &testAPIKey}); err == nil {
+		if err := model.CheckConnection(t.Context(), apiConfig); err == nil {
 			t.Errorf("CheckConnection on %s accepted a response with no model list", body)
 		}
 	}
 
-	list, err := newWaferForTest(newStaticBodyServer(t, `{"data":[]}`).URL).ListModels(t.Context(), &APIConfig{ApiKey: &testAPIKey})
-	if err != nil || len(list) != 0 {
-		t.Errorf("ListModels on an empty list: models=%v err=%v, want no models and no error", list, err)
+	if list := listWaferModels(t); len(list) != 0 {
+		t.Errorf("ListModels on an empty list: models=%v, want none", list)
+	}
+}
+
+// Wafer's GET /models answers without a key, so the driver requires one: the
+// listing and the connection check fail before any request is sent.
+func TestWaferRequiresAnAPIKey(t *testing.T) {
+	withSSRFBypass(t)
+	server, recorder := newRecordingJSONServer(t, modelListPayload(map[string]any{"id": "GLM-5.3"}))
+
+	blank := " "
+	model := newWaferForTest(server.URL)
+	for _, apiConfig := range []*APIConfig{nil, {}, {ApiKey: &blank}} {
+		if _, err := model.ListModels(t.Context(), apiConfig); err == nil || !strings.Contains(err.Error(), "api key is required") {
+			t.Errorf("ListModels with %+v: err=%v, want an api key is required error", apiConfig, err)
+		}
+		if err := model.CheckConnection(t.Context(), apiConfig); err == nil {
+			t.Errorf("CheckConnection with %+v passed without a key", apiConfig)
+		}
+	}
+	if sent := recorder.Requests(); len(sent) != 0 {
+		t.Errorf("%d request(s) were sent without a key", len(sent))
 	}
 }
 
 func TestWaferRefusesAPrivateBaseURL(t *testing.T) {
 	t.Setenv(common.EnvAllowAnyHost, "")
-	reached := false
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		reached = true
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{"id": "GLM-5.3"}}})
-	}))
-	defer srv.Close()
+	server, recorder := newRecordingJSONServer(t, modelListPayload(map[string]any{"id": "GLM-5.3"}))
 
-	model := newWaferForTest(srv.URL)
-	if _, err := model.ListModels(t.Context(), &APIConfig{ApiKey: &testAPIKey}); err == nil || !strings.Contains(err.Error(), "non-public address") {
+	if _, err := newWaferForTest(server.URL).ListModels(t.Context(), &APIConfig{ApiKey: &testAPIKey}); err == nil || !strings.Contains(err.Error(), "non-public address") {
 		t.Errorf("ListModels on a loopback base URL: err=%v, want a non-public address refusal", err)
 	}
-	_, err := model.ChatWithMessages(t.Context(), "GLM-5.3", []Message{{Role: "user", Content: "ping"}}, &APIConfig{ApiKey: &testAPIKey}, nil, &common.ModelUsage{})
-	if err == nil || !strings.Contains(err.Error(), "non-public address") {
+	if _, err := waferChat(t, server.URL, &common.ModelUsage{}); err == nil || !strings.Contains(err.Error(), "non-public address") {
 		t.Errorf("ChatWithMessages on a loopback base URL: err=%v, want a non-public address refusal", err)
 	}
-	if reached {
-		t.Error("the loopback server was reached")
+	if sent := recorder.Requests(); len(sent) != 0 {
+		t.Errorf("the loopback server was reached %d time(s)", len(sent))
 	}
 }

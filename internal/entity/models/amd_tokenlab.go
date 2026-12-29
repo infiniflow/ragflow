@@ -18,8 +18,6 @@ package models
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -84,23 +82,9 @@ func (m *AMDTokenLabModel) ListModels(ctx context.Context, apiConfig *APIConfig)
 // listAMDModels reads GET /models through base, so the request carries the
 // calling driver's headers, and keeps the models that answer with text.
 func listAMDModels(ctx context.Context, base *BaseModel, apiConfig *APIConfig) ([]ListModelResponse, error) {
-	if err := base.APIConfigCheck(apiConfig); err != nil {
-		return nil, err
-	}
-
-	url, err := base.EndpointURL(apiConfig, base.URLSuffix.Models)
-	if err != nil {
-		return nil, err
-	}
-
-	body, err := base.doGetRequest(ctx, url, apiConfig, nonStreamCallTimeout)
-	if err != nil {
-		return nil, err
-	}
-
 	var list amdModelList
-	if err = json.Unmarshal(body, &list); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
+	if err := base.getModelList(ctx, apiConfig, &list); err != nil {
+		return nil, err
 	}
 
 	models := make([]ListModelResponse, 0, len(list.Data))

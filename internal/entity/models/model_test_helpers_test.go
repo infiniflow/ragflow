@@ -17,10 +17,13 @@
 package models
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"ragflow/internal/common"
@@ -53,4 +56,98 @@ func requireNoSuchMethod(t *testing.T, name string, err error) {
 	if !strings.Contains(err.Error(), "no such method") {
 		t.Fatalf("%s: expected no such method error, got %v", name, err)
 	}
+}
+
+// recordedRequest is one request a recording server received.
+type recordedRequest struct {
+	Method string
+	Path   string
+	Header http.Header
+	Body   map[string]any
+}
+
+// requestRecorder keeps the requests a recording server received.
+type requestRecorder struct {
+	mu       sync.Mutex
+	requests []recordedRequest
+}
+
+// Requests returns the requests received so far, oldest first.
+func (r *requestRecorder) Requests() []recordedRequest {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.requests)
+}
+
+// newRecordingJSONServer answers every request with payload encoded as JSON
+// and records each request, so a driver test asserts what was sent once the
+// call has returned. A request body that is not a JSON object is recorded
+// without a body.
+func newRecordingJSONServer(t *testing.T, payload any) (*httptest.Server, *requestRecorder) {
+	t.Helper()
+	recorder := &requestRecorder{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen := recordedRequest{Method: r.Method, Path: r.URL.Path, Header: r.Header.Clone()}
+		_ = json.NewDecoder(r.Body).Decode(&seen.Body)
+		recorder.mu.Lock()
+		recorder.requests = append(recorder.requests, seen)
+		recorder.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(payload)
+	}))
+	t.Cleanup(server.Close)
+	return server, recorder
+}
+
+// modelListPayload is a GET /models answer that lists the given entries: an
+// empty list when there are none.
+func modelListPayload(entries ...map[string]any) map[string]any {
+	return map[string]any{"data": append([]map[string]any{}, entries...)}
+}
+
+// chatCompletionPayload is a chat completion answer with one message and the
+// token usage of the call.
+func chatCompletionPayload(answer string, promptTokens, completionTokens int) map[string]any {
+	return map[string]any{
+		"id":      "chat-test",
+		"choices": []map[string]any{{"message": map[string]any{"content": answer}}},
+		"usage": map[string]any{
+			"prompt_tokens":     promptTokens,
+			"completion_tokens": completionTokens,
+			"total_tokens":      promptTokens + completionTokens,
+		},
+	}
+}
+
+// initProviderCatalog loads the named bundled provider files into the provider
+// manager for one test.
+func initProviderCatalog(t *testing.T, configFileNames ...string) {
+	t.Helper()
+	dir, restore := setupProviderTestDir(t, configFileNames...)
+	t.Cleanup(restore)
+	if err := InitProviderManager(dir); err != nil {
+		t.Fatalf("InitProviderManager: %v", err)
+	}
+}
+
+// listedModel is a listed model's name with its limits, 0 where it has none.
+type listedModel struct {
+	Name          string
+	ContextLength int
+	MaxOutput     int
+}
+
+// listedModels reduces a model listing to names and limits, in order.
+func listedModels(models []ListModelResponse) []listedModel {
+	listed := make([]listedModel, 0, len(models))
+	for _, model := range models {
+		entry := listedModel{Name: model.Name}
+		if model.ContextLength != nil {
+			entry.ContextLength = *model.ContextLength
+		}
+		if model.MaxOutput != nil {
+			entry.MaxOutput = *model.MaxOutput
+		}
+		listed = append(listed, entry)
+	}
+	return listed
 }

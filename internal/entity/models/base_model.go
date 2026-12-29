@@ -369,6 +369,29 @@ func (b *BaseModel) doGetRequest(ctx context.Context, url string, apiConfig *API
 	return body, nil
 }
 
+// getModelList calls GET /models through the driver's own client and headers
+// and decodes the JSON response into list.
+func (b *BaseModel) getModelList(ctx context.Context, apiConfig *APIConfig, list any) error {
+	if err := b.APIConfigCheck(apiConfig); err != nil {
+		return err
+	}
+
+	url, err := b.EndpointURL(apiConfig, b.URLSuffix.Models)
+	if err != nil {
+		return err
+	}
+
+	body, err := b.doGetRequest(ctx, url, apiConfig, nonStreamCallTimeout)
+	if err != nil {
+		return err
+	}
+
+	if err = json.Unmarshal(body, list); err != nil {
+		return fmt.Errorf("failed to parse response: %w", err)
+	}
+	return nil
+}
+
 // doStreamRequest sends a JSON POST request and calls handler with the response body.
 func (b *BaseModel) doStreamRequest(ctx context.Context, url string, apiConfig *APIConfig, reqBody map[string]any, timeout time.Duration, handler func(io.ReadCloser) error) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
