@@ -260,6 +260,7 @@ export interface TurnView {
 }
 
 export interface ChatTurn {
+  title_pending?: boolean;
   id?: string;
   mode_fallback?: { reason: string; actual_mode: string };
   queue_enabled?: boolean;

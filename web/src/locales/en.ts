@@ -1338,6 +1338,8 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       chatSupport: 'Chat Support',
       replyInstantly: 'We typically reply instantly',
       typeYourMessage: 'Type your message...',
+      acceptPrediction:
+        'Use suggested draft (Tab or →). Press Esc to dismiss. {{suggestion}}',
       messagePlaceholder: 'Type your message here...',
       addPhotosAndFiles: 'Add photos and files',
       exit: 'Exit',

@@ -313,6 +313,33 @@ func (dao *ChatSessionDAO) ListAgentSessions(ctx context.Context, db *gorm.DB, p
 	return total, sessions, nil
 }
 
+// SetChatSessionTitle preserves manual renames and the conversation's sort order.
+func SetChatSessionTitle(ctx context.Context, db *gorm.DB, session *entity.ChatSession, turnID, title string) (bool, error) {
+	query := db.WithContext(ctx).Model(&entity.ChatSession{}).Where("id = ? AND dialog_id = ? AND user_id = ?", session.ID, session.DialogID, *session.UserID)
+	if db.Dialector.Name() == "mysql" {
+		query = query.Where("CAST(name AS BINARY) = ?", *session.Name)
+	} else {
+		query = query.Where("name = ?", *session.Name)
+	}
+	// The user can delete the source pair while the model is running.
+	source := db.Model(&entity.ChatTurn{}).Select("1").
+		Where("id = ? AND session_id = ? AND saved = ?", turnID, session.ID, true)
+	result := query.Where("EXISTS (?)", source).UpdateColumn("name", title)
+	return result.RowsAffected > 0, result.Error
+}
+
+// RecentChatText excludes files, prompts, references and turn views.
+func RecentChatText(ctx context.Context, db *gorm.DB, turn *entity.ChatTurn, limit int) ([]entity.ConversationMessage, error) {
+	var rows []entity.ConversationMessage
+	// A deleted exchange can be replaced at the same position with the same message ID.
+	source := db.Model(&entity.ChatTurn{}).Select("1").
+		Where("id = ? AND session_id = ? AND position = ? AND message_id = ?", turn.ID, turn.SessionID, turn.Position, turn.MessageID).
+		Where("saved = ? AND phase = ? AND active_session IS NULL", true, "completed")
+	err := db.WithContext(ctx).Select("position", "message_id", "role", "content", "content_type", "status", "metadata").
+		Where("conversation_id = ? AND EXISTS (?)", turn.SessionID, source).Order("position DESC").Limit(limit).Find(&rows).Error
+	return rows, err
+}
+
 func prepareSessionUpdate(updates map[string]interface{}) (map[string]interface{}, error) {
 	if updates == nil {
 		updates = make(map[string]interface{})

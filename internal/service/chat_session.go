@@ -1195,8 +1195,8 @@ func (s *ChatSessionService) ChatCompletions(
 	var dialog *entity.Chat
 	var session *entity.ChatSession
 	if chatID != "" {
-		authorizedChannelSession, _ := ctx.Value(channelChatSessionContextKey{}).(string)
-		if sessionID == "" || authorizedChannelSession == sessionID {
+		channel, _ := ctx.Value(channelChatSessionContextKey{}).(channelChatSession)
+		if sessionID == "" || channel.sessionID == sessionID {
 			if err = s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationRun); err != nil {
 				code, normalizedErr := permissionresponse.NormalizeHidden(err)
 				return fail(common.NewCodedError(code, normalizedErr.Error()))
@@ -1221,9 +1221,8 @@ func (s *ChatSessionService) ChatCompletions(
 			if session.DialogID != chatID {
 				return fail(common.NewCodedError(common.CodeDataError, "Session does not belong to this chat!"))
 			}
-			authorizedChannelSession, _ := ctx.Value(channelChatSessionContextKey{}).(string)
 			// The validated channel grants use of its conversation across API key rotations.
-			if authorizedChannelSession != sessionID || session.Source != entity.ChatSessionSourceChatChannel {
+			if channel.sessionID != sessionID || session.Source != entity.ChatSessionSourceChatChannel {
 				if err = authorizeChatSessionConversation(ctx, chatID, dialog.TenantID, session, s.permissionChecker); err != nil {
 					code, normalizedErr := permissionresponse.NormalizeHidden(err)
 					return fail(common.NewCodedError(code, normalizedErr.Error()))
@@ -1366,7 +1365,9 @@ func (s *ChatSessionService) ChatCompletions(
 		}
 		question["created_at"] = float64(time.Now().UnixNano()) / 1e9
 		question["turn_id"], question["status"] = turn.ID, turnStarting
+		question["turn_model_ref"] = dialog.LLMID
 		writer.turn = turn
+		writer.session = session
 		if s.control != nil {
 			turn.Owner = s.control.instance
 			s.recoverTurns(ctx, sessionID)
@@ -1550,6 +1551,11 @@ func (s *ChatSessionService) GetOrCreateForChannel(ctx context.Context, dialogID
 	return session, nil
 }
 
+type channelChatSession struct {
+	sessionID string
+	name      string
+}
+
 // channelSessionID derives the stable SHA-256 conversation ID for a channel chat.
 func channelSessionID(dialogID, channelID, chatID string) string {
 	sum := sha256.Sum256([]byte(dialogID + ":" + channelID + ":" + chatID))
@@ -1572,23 +1578,14 @@ var channelMentionMarkup = regexp.MustCompile(`<(?:@[!&]?|#)\d+>`)
 // ID-based name.
 func channelSessionName(firstQuery, channelName string) string {
 	query := normalizeChannelSessionNameText(channelMentionMarkup.ReplaceAllString(firstQuery, " "))
-	channel := normalizeChannelSessionNameText(channelName)
-	if channel == "" {
-		return common.TruncateRunes(query, channelSessionNameMaxRunes)
-	}
+	return common.TruncateRunes(strings.TrimSpace(channelSessionPrefix(channelName)+query), channelSessionNameMaxRunes)
+}
 
-	prefix := "(channel: " + channel + ") "
-	if query == "" {
-		return common.TruncateRunes(strings.TrimSpace(prefix), channelSessionNameMaxRunes)
+func channelSessionPrefix(name string) string {
+	if name = normalizeChannelSessionNameText(name); name == "" {
+		return ""
 	}
-	prefixRunes := []rune(prefix)
-	if len(prefixRunes) >= channelSessionNameMaxRunes {
-		return string(prefixRunes[:channelSessionNameMaxRunes])
-	}
-	if room := channelSessionNameMaxRunes - len(prefixRunes); len([]rune(query)) > room {
-		query = common.TruncateRunes(query, room)
-	}
-	return prefix + query
+	return "(channel: " + name + ") "
 }
 
 // normalizeChannelSessionNameText collapses every whitespace run, including
