@@ -30,6 +30,24 @@ import (
 	"ragflow/internal/ingestion/component/schema"
 )
 
+func TestTeleOCRUIDUsesEnrolledCapability(t *testing.T) {
+	db := seedImageOCRDB(t, "Xinference", "", "")
+	if err := db.Model(&entity.TenantModel{}).Where("id = ?", "model-a").Updates(map[string]any{
+		"model_name": "TeleOCR", "model_type": int(entity.ModelTypeImage2Text),
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, selector := range []string{"model-a", "TeleOCR@a@Xinference"} {
+		if got := defaultSelectedPDFOCRProvider(t.Context(), db, "tenant-1", selector); got != "" {
+			t.Errorf("vision-only model %q routed to %q", selector, got)
+		}
+	}
+	// Instance b has no enrollment for this UID, so the catalog still applies.
+	if got := defaultSelectedPDFOCRProvider(t.Context(), db, "tenant-1", "TeleOCR@b@Xinference"); got != "Xinference" {
+		t.Errorf("unregistered TeleOCR resolved to %q", got)
+	}
+}
+
 func TestTeleOCRSelectedPDFPage(t *testing.T) {
 	withSSRFBypass(t)
 	var calls atomic.Int32
