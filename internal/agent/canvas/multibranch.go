@@ -62,6 +62,40 @@ func wireMultiBranches(
 	if wf == nil || c == nil {
 		return nil
 	}
+	out := collectBranchTargets(c, loopMembers)
+	for cpnID, endNodes := range out {
+		comp := c.Components[cpnID]
+		// Only normal siblings can be prerequisites for a successful selection.
+		// An exception path may rejoin the normal path further downstream.
+		exceptions := exceptionTargets(comp.Obj.Params)
+		normal := endNodes
+		if len(exceptions) > 0 {
+			normal = maps.Clone(endNodes)
+			for _, target := range exceptions {
+				delete(normal, target)
+			}
+		}
+		var fallback map[string]bool
+		if strings.EqualFold(comp.Obj.ComponentName, "ScoredSwitch") {
+			fallback = normal
+		}
+		selectNext := makeBranchCondition(endNodes, fallback, branchTargetDependencies(c, cpnID, normal, out))
+		cond := selectNext
+		if !isBranchableControl(comp.Obj.ComponentName) {
+			cond = func(ctx context.Context, in map[string]any) (map[string]bool, error) {
+				if _, hasNext := in["_next"]; hasNext {
+					return selectNext(ctx, in)
+				}
+				return selectNext(ctx, map[string]any{"_next": comp.Downstream})
+			}
+		}
+		wf.AddBranch(cpnID, compose.NewGraphMultiBranch(cond, endNodes))
+	}
+	return out
+}
+
+// Collect all routes before resolving dependencies that cross other branches.
+func collectBranchTargets(c *Canvas, loopMembers map[string]bool) map[string]map[string]bool {
 	out := make(map[string]map[string]bool)
 	for cpnID, comp := range c.Components {
 		// Skip loop body members — they live in a sub-workflow
@@ -91,34 +125,6 @@ func wireMultiBranches(
 		if len(endNodes) > 0 {
 			out[cpnID] = endNodes
 		}
-	}
-	for cpnID, endNodes := range out {
-		comp := c.Components[cpnID]
-		// Only normal siblings can be prerequisites for a successful selection.
-		// An exception path may rejoin the normal path further downstream.
-		exceptions := exceptionTargets(comp.Obj.Params)
-		normal := endNodes
-		if len(exceptions) > 0 {
-			normal = maps.Clone(endNodes)
-			for _, target := range exceptions {
-				delete(normal, target)
-			}
-		}
-		var fallback map[string]bool
-		if strings.EqualFold(comp.Obj.ComponentName, "ScoredSwitch") {
-			fallback = normal
-		}
-		selectNext := makeBranchCondition(endNodes, fallback, branchTargetDependencies(c, cpnID, normal, out))
-		cond := selectNext
-		if !isBranchableControl(comp.Obj.ComponentName) {
-			cond = func(ctx context.Context, in map[string]any) (map[string]bool, error) {
-				if _, hasNext := in["_next"]; hasNext {
-					return selectNext(ctx, in)
-				}
-				return selectNext(ctx, map[string]any{"_next": comp.Downstream})
-			}
-		}
-		wf.AddBranch(cpnID, compose.NewGraphMultiBranch(cond, endNodes))
 	}
 	return out
 }
@@ -215,43 +221,54 @@ func branchTargetDependencies(c *Canvas, parent string, endNodes map[string]bool
 	}
 	dependencies := make(map[string]map[string]bool)
 	for target := range endNodes {
-		// A node first reached via an ordering edge can be needed on
-		// another path. Only a required visit supersedes both kinds.
-		seen := map[string]bool{parent: true, target: true}
-		required := make(map[string]bool)
-		var visit func(string, bool)
-		visit = func(node string, needed bool) {
-			for _, upstream := range c.Components[node].Upstream {
-				if routes[parent][upstream] && !endNodes[upstream] {
-					continue
-				}
-				if routes[upstream][node] {
-					source := c.Components[upstream].Obj
-					if isBranchableControl(source.ComponentName) || slices.Contains(exceptionTargets(source.Params), node) {
-						continue
-					}
-				}
-				// An edge from a Message only orders execution. Follow it
-				// looking for explicit references, but activate the path
-				// only when the selected node actually needs an output.
-				activate := needed || (node == target && !messageEdgeIsOrderingOnly(c, upstream)) ||
-					referencesOutput(c.Components[target].Obj.Params, upstream)
-				if wasNeeded, visited := seen[upstream]; visited && (wasNeeded || !activate) {
-					continue
-				}
-				seen[upstream] = activate
-				if activate && endNodes[upstream] {
-					required[upstream] = true
-				}
-				visit(upstream, activate)
-			}
-		}
-		visit(target, false)
+		required := requiredBranchSiblings(c, parent, target, endNodes, routes)
 		if len(required) > 0 {
 			dependencies[target] = required
 		}
 	}
 	return dependencies
+}
+
+func requiredBranchSiblings(c *Canvas, parent, target string, endNodes map[string]bool, routes map[string]map[string]bool) map[string]bool {
+	// A node first reached via an ordering edge can be needed on
+	// another path. Only a required visit supersedes both kinds.
+	seen := map[string]bool{parent: true, target: true}
+	required := make(map[string]bool)
+	var visit func(string, bool)
+	visit = func(node string, needed bool) {
+		for _, upstream := range c.Components[node].Upstream {
+			if routes[parent][upstream] && !endNodes[upstream] {
+				continue
+			}
+			if isAlternativeRoute(c, routes, upstream, node) {
+				continue
+			}
+			// An edge from a Message only orders execution. Follow it
+			// looking for explicit references, but activate the path
+			// only when the selected node actually needs an output.
+			activate := needed || (node == target && !messageEdgeIsOrderingOnly(c, upstream)) ||
+				referencesOutput(c.Components[target].Obj.Params, upstream)
+			if wasNeeded, visited := seen[upstream]; visited && (wasNeeded || !activate) {
+				continue
+			}
+			seen[upstream] = activate
+			if activate && endNodes[upstream] {
+				required[upstream] = true
+			}
+			visit(upstream, activate)
+		}
+	}
+	visit(target, false)
+	return required
+}
+
+// A producer with an exception handler still supplies its normal output.
+func isAlternativeRoute(c *Canvas, routes map[string]map[string]bool, from, to string) bool {
+	if !routes[from][to] {
+		return false
+	}
+	source := c.Components[from].Obj
+	return isBranchableControl(source.ComponentName) || slices.Contains(exceptionTargets(source.Params), to)
 }
 
 // referencesOutput checks both bare DSL inputs and references in templates.

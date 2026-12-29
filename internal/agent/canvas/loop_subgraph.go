@@ -267,57 +267,20 @@ func buildSubWorkflow(
 
 	branchTargets := wireMultiBranches(sub, subCanvasForMembers(c, members), nil)
 
-	// Wire edges. The synthetic init node connects to every body node
-	// that has no upstream within the sub-graph (the body's "entry"
-	// nodes). For diamond / merge topologies within the body, we use
-	// the same eino one-data-input rule as BuildWorkflow: the first
-	// upstream carries data, the rest are exec-only AddDependency.
-	for cpnID := range members {
-		upstreams := c.Components[cpnID].Upstream
-		first := true
-		hasOrderingPredecessor := false
-		wireMember := func(up string) {
-			if !members[up] {
-				return
-			}
-			branched := branchTargets[up][cpnID]
-			if first {
-				addWorkflowInput(nodes[cpnID], up, branched)
-				first = false
-			} else if !branched {
-				nodes[cpnID].AddDependency(up)
-			}
-		}
+	for id := range members {
+		// The loop's own edge enters through the synthetic initializer.
+		// Other external nodes do not belong to this workflow.
+		upstreams := c.Components[id].Upstream
+		sources := make([]string, 0, len(upstreams))
 		for _, up := range upstreams {
-			if up == loopID {
-				if first {
-					nodes[cpnID].AddInput(loopInitKey)
-					first = false
-				} else {
-					nodes[cpnID].AddDependency(loopInitKey)
-				}
-				continue
-			}
-			if messageEdgeIsOrderingOnly(c, up) {
-				continue
-			}
-			wireMember(up)
-		}
-		for _, up := range upstreams {
-			if !members[up] || !messageEdgeIsOrderingOnly(c, up) {
-				continue
-			}
-			hasOrderingPredecessor = true
-			if !branchTargets[up][cpnID] {
-				nodes[cpnID].AddDependency(up)
+			switch {
+			case up == loopID:
+				sources = append(sources, loopInitKey)
+			case members[up]:
+				sources = append(sources, up)
 			}
 		}
-		if first {
-			// No in-subgraph data upstream. The loop input stays the
-			// data source, including when the only body predecessor is
-			// a Message. That edge only orders execution.
-			addWorkflowInput(nodes[cpnID], loopInitKey, hasOrderingPredecessor)
-		}
+		wireNodeInputs(c, nodes[id], id, sources, branchTargets, loopInitKey)
 	}
 
 	// Wire END: every member that has no downstream within the
