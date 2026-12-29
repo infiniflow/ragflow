@@ -672,31 +672,68 @@ func TestRunAgent_RealCanvas_WaitForUserResume(t *testing.T) {
 }
 
 func TestRunAgent_ResumeWithFiles(t *testing.T) {
+	for _, scope := range []string{"canvas", "Loop", "Parallel"} {
+		t.Run(scope, func(t *testing.T) {
+			testAgentResumeWithFiles(t, scope)
+		})
+	}
+}
+
+// Pause once on the main canvas and once in the selected scope. Read
+// sys.files in that scope before a later node can restore the outer state.
+func resumeFilesDSL(scope string) map[string]any {
+	type obj = map[string]any
+	node := func(name, from, to string, params obj) obj {
+		n := obj{"obj": obj{"component_name": name, "params": params}}
+		if from != "" {
+			n["upstream"] = []any{from}
+		}
+		if to != "" {
+			n["downstream"] = []any{to}
+		}
+		return n
+	}
+	globals := obj{"sys.files": []any{}}
+	components := obj{"begin": node("Begin", "", "ask", obj{"layout_recognize": "Plain Text"})}
+	dsl := obj{"globals": globals, "components": components}
+	message := obj{"text": "files: {{sys.files}} first: {{sys.files.0}}"}
+	if scope == "canvas" {
+		components["ask"] = node("UserFillUp", "begin", "confirm", nil)
+		components["confirm"] = node("UserFillUp", "ask", "read", nil)
+		components["read"] = node("Message", "confirm", "", message)
+		return dsl
+	}
+	components["ask"] = node("UserFillUp", "begin", "group", nil)
+	components["confirm"] = node("UserFillUp", "entry", "read", nil)
+	dsl["graph"] = obj{"nodes": []any{
+		obj{"id": "entry", "parentId": "group"},
+		obj{"id": "confirm", "parentId": "group"},
+		obj{"id": "read", "parentId": "group"},
+	}}
+	if scope == "Loop" {
+		components["group"] = node("Loop", "ask", "", obj{"maximum_loop_count": 1})
+		components["entry"] = node("LoopItem", "", "confirm", nil)
+		components["read"] = node("Message", "confirm", "", message)
+	} else {
+		globals["sys.items"] = []any{"one"}
+		components["group"] = node("Parallel", "ask", "done", obj{
+			"items_ref": "sys.items",
+			"outputs":   obj{"lines": obj{"ref": "read@result"}},
+		})
+		components["entry"] = node("IterationItem", "group", "confirm", nil)
+		components["read"] = node("StringTransform", "confirm", "", obj{
+			"method": "merge", "script": "{{item}} read {{sys.files.0}}", "delimiters": []any{"|"},
+		})
+		components["done"] = node("Message", "group", "", obj{"text": "inside: {{group@lines}} outside: {{sys.files}}"})
+	}
+	return dsl
+}
+
+func testAgentResumeWithFiles(t *testing.T, scope string) {
+	t.Helper()
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
-	makeCanvasWithDSL(t, "files", "user-1", "tenant-1", "files-v1", map[string]any{
-		"globals": map[string]any{"sys.files": []any{}},
-		"components": map[string]any{
-			"begin": map[string]any{
-				"obj":        map[string]any{"component_name": "Begin", "params": map[string]any{"layout_recognize": "Plain Text"}},
-				"downstream": []any{"ask"},
-			},
-			"ask": map[string]any{
-				"obj":        map[string]any{"component_name": "UserFillUp"},
-				"upstream":   []any{"begin"},
-				"downstream": []any{"confirm"},
-			},
-			"confirm": map[string]any{
-				"obj":        map[string]any{"component_name": "UserFillUp"},
-				"upstream":   []any{"ask"},
-				"downstream": []any{"message"},
-			},
-			"message": map[string]any{
-				"obj":      map[string]any{"component_name": "Message", "params": map[string]any{"text": "files: {{sys.files}}"}},
-				"upstream": []any{"confirm"},
-			},
-		},
-	})
+	makeCanvasWithDSL(t, "files", "user-1", "tenant-1", "files-v1", resumeFilesDSL(scope))
 
 	memory := storage.NewMemoryStorage()
 	factory := storage.GetStorageFactory()
@@ -731,8 +768,9 @@ func TestRunAgent_ResumeWithFiles(t *testing.T) {
 			runUploadTurn(t, svc, tc.name, tc.start, 1)
 			runUploadTurn(t, svc, tc.name, tc.reply, 1)
 			messages := runUploadTurn(t, svc, tc.name, tc.confirm, 0)
-			if len(messages) != 1 || !strings.Contains(messages[0].Content, tc.want) {
-				t.Errorf("resumed message = %+v, want %q", messages, tc.want)
+			// Read both the list and its first element, inside the item for Parallel.
+			if len(messages) != 1 || strings.Count(messages[0].Content, tc.want) != 2 || strings.Count(messages[0].Content, " payload") != 2 {
+				t.Errorf("resumed message = %+v, want only %q in the list and at index 0", messages, tc.want)
 			}
 			session := getAPIConversationForTest(t, db, tc.name)
 			globals, _ := session.RuntimeState["globals"].(map[string]any)

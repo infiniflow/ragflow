@@ -57,11 +57,13 @@ import (
 const ctxKeyRunMeta = "canvas_run_meta"
 const terminalMergeNodeID = "__canvas_terminal_merge__"
 
-// RunMeta carries the per-run metadata that node lifecycle hooks need.
+// RunMeta carries request data across node hooks and checkpoint restoration.
 type RunMeta struct {
 	Events    chan RunEvent
 	MessageID string
 	SessionID string
+
+	NewUploads []string // Only files supplied with this request, never saved globals.
 }
 
 // WithRunMeta attaches run metadata to the context for consumption by

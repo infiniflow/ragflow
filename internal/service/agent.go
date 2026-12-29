@@ -2553,11 +2553,12 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 		// state.Sys) because eino's WithGenLocalState creates a fresh
 		// CanvasState per run — only the context thread survives from
 		// the service layer into the state handlers.
-		ctx2 := canvas.WithRunMeta(ctx, &canvas.RunMeta{
+		meta := &canvas.RunMeta{
 			Events:    events,
 			MessageID: messageID,
 			SessionID: sessionID,
-		})
+		}
+		ctx2 := canvas.WithRunMeta(ctx, meta)
 		ctx2 = runtime.WithDeferredNodeRegistry(ctx2)
 		agentMessageEmit, agentMessageFinalize, agentMessageReset := makeAgentMessageDeltaEmitterWithFinalizer(emit)
 		ctx2 = runtime.WithAgentMessageEmitterControl(ctx2, agentMessageEmit, agentMessageFinalize, agentMessageReset)
@@ -2621,7 +2622,6 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 		if sessionID != "" {
 			state.SetSys("session_id", sessionID)
 		}
-		var invokeOpts []compose.Option
 		if rawFiles, ok := root["files"].([]map[string]interface{}); ok && len(rawFiles) > 0 {
 			// Only used for ParseAgentUploads (read-only); nil DocRemover means
 			// this FileService MUST NOT be used for DeleteFiles.
@@ -2633,7 +2633,7 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 				return nil, fmt.Errorf("parse agent files: %w", ferr)
 			}
 			state.SetSys("files", files)
-			invokeOpts = append(invokeOpts, withResumeUploads(files))
+			meta.NewUploads = files
 		}
 		state.IncrementConversationTurns()
 		ctx2 = runtime.WithState(ctx2, state)
@@ -2706,8 +2706,9 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 		}
 
 		// Invoke.
+		var invokeOpts []compose.Option
 		if cpID != "" {
-			invokeOpts = append(invokeOpts, compose.WithCheckPointID(cpID))
+			invokeOpts = []compose.Option{compose.WithCheckPointID(cpID)}
 		}
 		if forceNewRun, _ := root["__force_new_run__"].(bool); forceNewRun {
 			// Completed checkpoints retain node state from the previous graph.
@@ -2727,6 +2728,7 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 		// categorize / iteration / code / wait_input etc.).
 		wfInput := workflowInputFromRoot(root)
 		if isResume && resumeID != "" {
+			invokeOpts = append(invokeOpts, withResumeUploads(state, meta.NewUploads))
 			// A resume carries the paused node's payload, not a fresh sys.query
 			// (see the comment above). Keep the webhook payload anyway: a webhook
 			// run cannot resume today, and this second call site must not become
@@ -2886,12 +2888,24 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 	}
 }
 
-// The first resumed node copies checkpoint globals into the request state.
-// Replace the saved files before that copy, only when this turn supplied uploads.
-func withResumeUploads(files []string) compose.Option {
+// A resumed canvas node reads Eino's checkpoint, but Loop body nodes
+// read the request state directly. Give both the latest upload batch.
+func withResumeUploads(current *canvas.CanvasState, uploads []string) compose.Option {
 	return compose.WithStateModifier(func(_ context.Context, _ compose.NodePath, saved any) error {
-		if state, ok := saved.(*canvas.CanvasState); ok {
-			state.SetSys("files", files)
+		checkpoint, ok := saved.(*canvas.CanvasState)
+		if !ok {
+			return nil
+		}
+		if uploads != nil {
+			// Match checkpoint lists so indexed references such as sys.files.0 work.
+			files := make([]any, len(uploads))
+			for i, file := range uploads {
+				files[i] = file
+			}
+			checkpoint.SetSys("files", files)
+		}
+		if files, ok := checkpoint.GetSys("files"); ok {
+			current.SetSys("files", files)
 		}
 		return nil
 	})
