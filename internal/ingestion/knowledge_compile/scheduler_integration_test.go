@@ -19,22 +19,27 @@
 package knowledge_compile
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 	"ragflow/internal/testutil"
 
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 )
 
-func TestMySQLSchedulerQueues_Integration(t *testing.T) {
+func openCompileMySQL(t *testing.T, models ...any) *gorm.DB {
+	t.Helper()
 	dsn := os.Getenv("RAGFLOW_TEST_MYSQL_DSN")
 	if dsn == "" {
 		t.Skip("RAGFLOW_TEST_MYSQL_DSN unset: requires an empty MySQL test database")
@@ -48,7 +53,6 @@ func TestMySQLSchedulerQueues_Integration(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { pool.Close() })
-	models := []interface{}{&entity.KnowledgeCompileDataset{}, &entity.KnowledgeCompileBacklog{}, &entity.KnowledgeCompileInflight{}}
 	for _, model := range models {
 		if db.Migrator().HasTable(model) {
 			t.Fatalf("%T already exists; this test requires an empty database", model)
@@ -61,10 +65,65 @@ func TestMySQLSchedulerQueues_Integration(t *testing.T) {
 			}
 		}
 	})
-	s := newScheduler(db, nil, "worker1", time.Minute)
 	if err := db.AutoMigrate(models...); err != nil {
 		t.Fatal(err)
 	}
+	return db
+}
+
+func TestMySQLConcurrentFirstWikiMarks_Integration(t *testing.T) {
+	db := openCompileMySQL(t, &entity.WikiDocumentDirty{})
+	previous := dao.DB
+	dao.DB = db
+	t.Cleanup(func() { dao.DB = previous })
+
+	// Let both transactions reach the first insert before either can write.
+	// Locking lookups on the missing document used to deadlock on InnoDB.
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var writers atomic.Int32
+	ready := make(chan struct{})
+	if err := db.Callback().Create().Before("gorm:create").Register("wait_for_both_marks", func(tx *gorm.DB) {
+		if writers.Add(1) == 2 {
+			close(ready)
+		}
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			tx.AddError(ctx.Err())
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	errs := make(chan error, 2)
+	go func() {
+		user := permission.WithIdentity(ctx, "user", "tenant")
+		errs <- MarkWikiDocumentDirty(user, "tenant", "kb", "doc", []string{"chunk-a"}, 7)
+	}()
+	go func() {
+		errs <- MarkWikiDocumentDirty(ctx, "tenant", "kb", "doc", []string{"chunk-b"}, 3)
+	}()
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Errorf("mark dirty: %v", err)
+		}
+	}
+	var row entity.WikiDocumentDirty
+	if err := db.First(&row, "document_id = ?", "doc").Error; err != nil {
+		t.Fatal(err)
+	}
+	if row.Revision != 2 || row.SourceVersion != 7 || row.Actor != "user" {
+		t.Errorf("unexpected dirty row: %+v", row)
+	}
+	if got, want := parseDirtyChunkIDs(row.AffectedChunkIDs), []string{"chunk-a", "chunk-b"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("affected chunks = %v, want %v", got, want)
+	}
+}
+
+func TestMySQLSchedulerQueues_Integration(t *testing.T) {
+	db := openCompileMySQL(t, &entity.KnowledgeCompileDataset{}, &entity.KnowledgeCompileBacklog{}, &entity.KnowledgeCompileInflight{})
+	s := newScheduler(db, nil, "worker1", time.Minute)
 	if err := s.Publish(t.Context(), "tenant", "kb", "first", "doc_completed", []string{"wiki"}, []string{"Wiki"}); err != nil {
 		t.Fatal(err)
 	}
