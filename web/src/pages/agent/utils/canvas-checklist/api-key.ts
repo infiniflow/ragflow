@@ -15,7 +15,10 @@
  */
 
 import { Operator } from '@/constants/agent';
-import { isAutomatioOperator } from '../automatio-tool-name';
+import {
+  isAutomatioOperator,
+  isAutomatioToolRecord,
+} from '../automatio-tool-name';
 import { isGainflowOperator } from '../gainflow-tool-name';
 import { isOctenOperator } from '../octen-tool-name';
 import {
@@ -57,10 +60,11 @@ export function isApiKeyRequiredOperator(value: unknown): boolean {
 }
 
 // The run falls back to a tool's function name, so a record without a known
-// component can still be a Scrape.do tool.
+// component can still be an Automatio or a Scrape.do tool.
 export function isApiKeyRequiredTool(tool: unknown): boolean {
   return (
     isApiKeyRequiredOperator(embeddedToolName(tool)) ||
+    isAutomatioToolRecord(tool) ||
     isScrapeDoToolRecord(tool)
   );
 }
