@@ -259,6 +259,10 @@ func (c *CLI) DeepDocInferModel(commandCount int, cmd *Command) (ResponseIf, err
 		return nil, fmt.Errorf("failed to infer model: %w", err)
 	}
 
+	if modelType == "ocr-rec" {
+		return HandleCommonResponse(resp, fmt.Sprintf("infer model"))
+	}
+
 	return HandleCommonDataResponse(resp, fmt.Sprintf("infer model"))
 }
 
