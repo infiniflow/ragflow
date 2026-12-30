@@ -22,7 +22,7 @@
       }
     },
     {
-      "name": "deepseek/deepseek-v4.1-flash-1017-abliterated",
+      "name": "deepseek/deepseek-v4.1-flash-1214-abliterated",
       "context_length": 1000000,
       "max_output": 65536,
       "model_types": [

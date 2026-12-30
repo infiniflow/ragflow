@@ -50,6 +50,14 @@ func NewOpenAIAPICompatibleModel(baseURL map[string]string, urlSuffix URLSuffix)
 	}
 }
 
+// newKeyedOpenAICompatibleModel creates the driver of an endpoint that
+// authenticates every call: an empty API key is refused before any request.
+func newKeyedOpenAICompatibleModel(baseURL map[string]string, urlSuffix URLSuffix) *OpenAIAPICompatibleModel {
+	model := NewOpenAIAPICompatibleModel(baseURL, urlSuffix)
+	model.baseModel.AllowEmptyAPIKey = false
+	return model
+}
+
 // Name returns the provider identifier
 func (m *OpenAIAPICompatibleModel) Name() string {
 	return "OpenAI-API-Compatible"

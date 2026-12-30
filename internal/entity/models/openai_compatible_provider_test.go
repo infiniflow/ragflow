@@ -30,10 +30,18 @@ import (
 // compatibleProviderSpec describes a provider that wraps
 // OpenAIAPICompatibleModel, for the checks every such provider shares.
 type compatibleProviderSpec struct {
-	name       string // provider name, also the factory key
-	configFile string // bundled catalog under conf/models
-	chatModel  string
-	construct  func(baseURL map[string]string, urlSuffix URLSuffix) ModelDriver
+	name        string // driver name, and the factory key unless catalogName is set
+	catalogName string // provider name in the catalog, when it differs from name
+	configFile  string // bundled catalog under conf/models
+	chatModel   string
+	construct   func(baseURL map[string]string, urlSuffix URLSuffix) ModelDriver
+}
+
+func (s compatibleProviderSpec) providerName() string {
+	if s.catalogName != "" {
+		return s.catalogName
+	}
+	return s.name
 }
 
 func (s compatibleProviderSpec) driver(baseURL string) ModelDriver {
@@ -112,7 +120,7 @@ func testCompatibleProvider(t *testing.T, spec compatibleProviderSpec) {
 	}
 
 	t.Run("wiring", func(t *testing.T) {
-		created, err := NewModelFactory().CreateModelDriver(spec.name, map[string]string{}, URLSuffix{})
+		created, err := NewModelFactory().CreateModelDriver(spec.providerName(), map[string]string{}, URLSuffix{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -129,8 +137,8 @@ func testCompatibleProvider(t *testing.T, spec compatibleProviderSpec) {
 		if err := InitProviderManager(dir); err != nil {
 			t.Fatal(err)
 		}
-		if provider := GetProviderManager().FindProvider(spec.name); provider == nil {
-			t.Errorf("%s is not in the catalog", spec.name)
+		if provider := GetProviderManager().FindProvider(spec.providerName()); provider == nil {
+			t.Errorf("%s is not in the catalog", spec.providerName())
 		} else {
 			sameType(t, "catalog", provider.ModelDriver)
 		}

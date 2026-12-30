@@ -24,9 +24,7 @@ type AnubisRouterModel struct {
 }
 
 func NewAnubisRouterModel(baseURL map[string]string, urlSuffix URLSuffix) *AnubisRouterModel {
-	model := NewOpenAIAPICompatibleModel(baseURL, urlSuffix)
-	model.baseModel.AllowEmptyAPIKey = false
-	return &AnubisRouterModel{OpenAIAPICompatibleModel: model}
+	return &AnubisRouterModel{OpenAIAPICompatibleModel: newKeyedOpenAICompatibleModel(baseURL, urlSuffix)}
 }
 
 func (m *AnubisRouterModel) Name() string {
