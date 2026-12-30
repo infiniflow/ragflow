@@ -370,6 +370,13 @@ func FetchProviderModels(ctx context.Context, providerName, apiKey, baseURL, reg
 		staticModels = filtered
 	}
 
+	// FunASR advertises the transcription IDs accepted by this server.
+	// Merging in the bundled fallback would offer unsupported models and
+	// replace case-sensitive IDs such as fun-asr-mlt-nano with catalog names.
+	if strings.EqualFold(providerName, "FunASR") && len(remoteModels) > 0 {
+		staticModels = nil
+	}
+
 	// 3. Nothing to show. A failed live fetch is reported here rather than being
 	// flattened into an empty list: the model list callback is the only signal
 	// the user gets about whether the base URL and key are right, and an empty

@@ -395,6 +395,7 @@ func TestProviderHandlerAlterModelRejectsMissingModelSelector(t *testing.T) {
 
 type providerModelListProbe struct {
 	*modelModule.DummyModel
+	models []modelModule.ListModelResponse
 	apiKey string
 	region string
 	calls  int
@@ -408,11 +409,49 @@ func (p *providerModelListProbe) ListModels(_ context.Context, config *modelModu
 	if config.Region != nil {
 		p.region = *config.Region
 	}
+	if p.models != nil {
+		return p.models, nil
+	}
 	return []modelModule.ListModelResponse{{Name: "gpt-live-test", ModelTypes: []string{"chat"}}}, nil
 }
 
 func (p *providerModelListProbe) NewInstance(map[string]string) modelModule.ModelDriver {
 	return p
+}
+
+func TestFunASRUsesServerModelIDsWhenAvailable(t *testing.T) {
+	provider := dao.GetModelProviderManager().FindProvider("FunASR")
+	if provider == nil {
+		t.Fatal("FunASR provider is not configured")
+	}
+	probe := &providerModelListProbe{DummyModel: modelModule.NewDummyModel(nil, modelModule.URLSuffix{})}
+	originalDriver := provider.ModelDriver
+	provider.ModelDriver = probe
+	t.Cleanup(func() { provider.ModelDriver = originalDriver })
+
+	probe.models = []modelModule.ListModelResponse{
+		{Name: "sensevoice", ModelTypes: []string{"asr"}},
+		{Name: "fun-asr-mlt-nano", ModelTypes: []string{"asr"}},
+		{Name: "custom", ModelTypes: []string{"chat"}},
+	}
+	live, err := FetchProviderModels(t.Context(), "FunASR", "", "http://example.test/v1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(map[string][]string)
+	for _, model := range live {
+		got[model["name"].(string)] = providerModelMapTypes(model)
+	}
+	want := map[string][]string{"sensevoice": {"asr"}, "fun-asr-mlt-nano": {"asr"}, "custom": {"chat"}}
+	if len(live) != len(want) || !reflect.DeepEqual(got, want) {
+		t.Fatalf("live models = %v, want only server IDs %v", live, want)
+	}
+
+	// A lookup without an endpoint still uses the original catalog.
+	fallback, err := FetchProviderModels(t.Context(), "FunASR", "", "", "")
+	if err != nil || len(fallback) == 0 || probe.calls != 1 {
+		t.Fatalf("fallback models = %v, err = %v, live calls = %d", fallback, err, probe.calls)
+	}
 }
 
 func TestListModelsSavedCredentialsUsesProviderCatalogMerge(t *testing.T) {
