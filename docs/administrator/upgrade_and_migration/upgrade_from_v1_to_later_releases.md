@@ -32,7 +32,7 @@ Earlier releases ignored `gcs.bucket` and `gcs.prefix_path` and stored objects i
 
 To keep the existing layout, clear `gcs.bucket` in the target release configuration. No copy is needed.
 
-To use the configured bucket, stop the current deployment, then copy every bucket that RAGFlow uses. These are the buckets named after dataset and folder IDs, the `<user_id>-downloads` buckets, and the sandbox artifact bucket if code execution is enabled. Omit `<prefix_path>/` if it is not set:
+To use the configured bucket, stop the current deployment, then copy every bucket that RAGFlow uses. These are the buckets named after dataset and folder IDs, the `<user_id>-downloads` buckets, and the sandbox artifact bucket if code execution is enabled. Write `<prefix_path>` without leading or trailing slashes, because RAGFlow removes them, and omit `<prefix_path>/` if it is not set:
 
 ```bash
 gcloud storage rsync --recursive "gs://<id>" "gs://<bucket>/<prefix_path>/<id>"
