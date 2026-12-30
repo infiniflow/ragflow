@@ -437,6 +437,52 @@ func TestAirtableOpenSyncFingerprintFilter(t *testing.T) {
 	}
 }
 
+func TestAirtableFingerprintsIgnoreReissuedAttachmentURLs(t *testing.T) {
+	list := func(signature, buttonURL, filename string) []SourceDocument {
+		t.Helper()
+		signed := "https://v5.airtableusercontent.com/" + signature
+		connector := newAirtableTestConnector()
+		connector.listRecords = func(context.Context, string) (airtableRecordPage, error) {
+			return airtableRecordPage{Records: []airtableRecord{{ID: "rec-1", CreatedTime: "2026-01-03T00:00:00Z", Fields: map[string]any{
+				"Attachments": []any{map[string]any{
+					"id": "att-1", "url": signed, "filename": filename, "size": float64(1),
+					"thumbnails": map[string]any{"small": map[string]any{"url": signed + "/small"}},
+				}},
+				"Open": map[string]any{"label": "Open", "url": buttonURL},
+			}}}}, nil
+		}
+		documents := firstSyncBatch(t, connector, SyncRequest{FromBeginning: true})
+		if len(documents) != 2 {
+			t.Fatalf("documents = %+v, want record and attachment", documents)
+		}
+		return documents
+	}
+
+	// The sync runner skips a document whose fingerprint equals the stored one.
+	stored := list("first", "https://example.test/a", "a.pdf")
+	for _, tc := range []struct {
+		name   string
+		listed []SourceDocument
+		want   string
+	}{
+		{"reissued links", list("second", "https://example.test/a", "a.pdf"), ""},
+		{"button URL changed", list("second", "https://example.test/b", "a.pdf"), "airtable:rec-1"},
+		{"attachment renamed", list("second", "https://example.test/a", "b.pdf"), "airtable:rec-1 airtable:rec-1:att-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var changed []string
+			for i, doc := range tc.listed {
+				if doc.Fingerprint != stored[i].Fingerprint {
+					changed = append(changed, doc.SourceID)
+				}
+			}
+			if got := strings.Join(changed, " "); got != tc.want {
+				t.Fatalf("changed documents = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestAirtableOpenSyncResumeWithinPage(t *testing.T) {
 	connector := newAirtableTestConnector()
 	connector.batchSize = 4

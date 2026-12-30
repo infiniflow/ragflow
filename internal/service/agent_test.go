@@ -35,6 +35,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
+	"ragflow/internal/service/historycodec"
 )
 
 func TestBuildAgentMessageEventsThinkingProtocol(t *testing.T) {
@@ -1103,7 +1104,7 @@ func TestGetAgentSessionServiceSuccess(t *testing.T) {
 	createAgentSessionTestConversation(t, "session-1", "canvas-1", "user-1", 1000)
 
 	ctx := serviceTestContext(t, "user-1", "user-1")
-	if err := dao.NewAPI4ConversationDAO().UpdateHistory(ctx, dao.DB, "session-1", "canvas-1", nil, dao.ConversationHistoryUpdate{
+	if err := NewAPIConversationHistoryStore().UpdateHistory(ctx, dao.DB, "session-1", "canvas-1", nil, ConversationHistoryUpdate{
 		Message: map[string]interface{}{"role": "assistant", "content": "answer", "reference": map[string]interface{}{
 			"chunks": []interface{}{
 				map[string]interface{}{
@@ -1117,7 +1118,7 @@ func TestGetAgentSessionServiceSuccess(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	session, code, err := NewAgentService().GetAgentSession(ctx, "canvas-1", "session-1", false, entity.ConversationHistoryOptions{IncludeReference: true})
+	session, code, err := NewAgentService().GetAgentSession(ctx, "canvas-1", "session-1", false, historycodec.ConversationHistoryOptions{IncludeReference: true})
 	if err != nil {
 		t.Fatalf("GetAgentSession failed: %v", err)
 	}

@@ -14,19 +14,12 @@
  *  limitations under the License.
  */
 
-import { FormContainer } from '@/components/form-container';
-import { Form } from '@/components/ui/form';
-import { zodResolver } from '@hookform/resolvers/zod';
 import { type ReactNode, useMemo } from 'react';
-import { type DefaultValues, useForm } from 'react-hook-form';
 import { type ZodRawShape, z } from 'zod';
 import { useFormValues } from '../../hooks/use-form-values';
-import { useWatchFormChange } from '../../hooks/use-watch-form-change';
 import { INextOperatorForm } from '../../interface';
-import { buildOutputList } from '../../utils/build-output-list';
 import { withTopNDefault } from '../../utils/top-n-default';
-import { FormWrapper } from './form-wrapper';
-import { Output } from './output';
+import { NodeFormShell } from './node-form-shell';
 import { QueryVariable } from './query-variable';
 
 export type StandardSearchInitialValues = {
@@ -56,30 +49,17 @@ export function StandardSearchNodeForm({
     () => z.object({ query: z.string(), ...partialSchema }),
     [partialSchema],
   );
-  const outputList = useMemo(
-    () => buildOutputList(initialValues.outputs),
-    [initialValues.outputs],
-  );
-
-  const form = useForm<z.infer<typeof FormSchema>>({
-    defaultValues: defaultValues as DefaultValues<z.infer<typeof FormSchema>>,
-    resolver: zodResolver(FormSchema),
-    mode: validateOnChange ? 'onChange' : undefined,
-  });
-
-  useWatchFormChange(node?.id, form);
 
   return (
-    <Form {...form}>
-      <FormWrapper>
-        <FormContainer>
-          <QueryVariable></QueryVariable>
-          {children}
-        </FormContainer>
-      </FormWrapper>
-      <div className="p-5">
-        <Output list={outputList}></Output>
-      </div>
-    </Form>
+    <NodeFormShell
+      node={node}
+      defaultValues={defaultValues}
+      schema={FormSchema}
+      outputs={initialValues.outputs}
+      validateOnChange={validateOnChange}
+    >
+      <QueryVariable></QueryVariable>
+      {children}
+    </NodeFormShell>
   );
 }

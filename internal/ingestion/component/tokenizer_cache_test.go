@@ -18,12 +18,12 @@ package component
 
 import (
 	"context"
-	"ragflow/internal/agent/runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	enginetypes "ragflow/internal/engine/types"
+	"ragflow/internal/agent/runtime"
 	"ragflow/internal/ingestion/chunkcache"
 	"ragflow/internal/ingestion/component/schema"
 )
@@ -110,7 +110,7 @@ func (m *memCacheStore) countEmbKeys() int {
 	defer m.mu.Unlock()
 	n := 0
 	for k := range m.data {
-		if len(k) >= len("kc:emb:") && k[:len("kc:emb:")] == "kc:emb:" {
+		if strings.HasPrefix(k, "kc:emb:v2:") {
 			n++
 		}
 	}
@@ -175,10 +175,6 @@ func TestEmbedChunks_ZeroTitleWeightSkipsTitleOnMissAndHit(t *testing.T) {
 		}
 		if v := vecOf(t, out[0], "q_2_vec"); len(v) != 2 || v[0] != 1 || v[1] != 0 {
 			t.Errorf("pass %d: vector = %v, want [1 0]", pass, v)
-		}
-		input, err := enginetypes.ReadChunkEmbeddingInput(out[0].Extra)
-		if err != nil || input == nil || input.Title != "doc.pdf" || input.TitleWeight != 0 {
-			t.Errorf("pass %d: stored embedding input = %+v, err = %v; want doc.pdf with zero weight", pass, input, err)
 		}
 	}
 	if got := stub.callInputs; len(got) != 1 || len(got[0]) != 1 || got[0][0] != "alpha" {

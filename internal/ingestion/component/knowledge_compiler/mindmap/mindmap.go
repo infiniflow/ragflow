@@ -14,16 +14,8 @@
 //  limitations under the License.
 //
 
-// Package mindmap implements the "mindmap" variant of KnowledgeCompiler,
-// mirroring MindMapExtractor: the source chunks are packed into
-// token-budget batches; each batch gets one LLM call (system = the rendered
-// MIND_MAP_EXTRACTION_PROMPT, user = "Output:") whose markdown reply is
-// parsed (dictify semantics), list-to-kv converted, merged across batches,
-// and shaped into the {"id","children"} mind-map tree. The tree emits as one
-// product per node with parent links.
-//
-// The Markdown source is the LLM's reply, not the source document Markdown,
-// so the Parser component is not reused.
+// Package mindmap extracts a JSON tree from each batch of source chunks and
+// merges the trees into nodes and parent-child relations with source references.
 package mindmap
 
 import (
@@ -53,19 +45,20 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 		return common.Outputs{}, fmt.Errorf("mindmap: chat model required")
 	}
 
-	// One LLM task per token-budget batch (mirrors __call__'s task fan-out).
-	batches := packMindmapBatches(inputs.Chunks, deps.Tokenizer)
+	batches, err := packMindmapBatches(inputs.Chunks, deps, param)
+	if err != nil {
+		return common.Outputs{}, err
+	}
 	results := make([]mindmapBatchResult, len(batches))
 	jobs := make([]func() error, 0, len(batches))
 	generated := deps.Progress.Sub(0, 3).WithPhase("batch:generate").Counter(ctx, len(batches))
 	for i, batch := range batches {
-		i, batch := i, batch
 		jobs = append(jobs, func() error {
 			var lastParseErr error
 			for attempt := 0; attempt < mindmapJSONRetryMax; attempt++ {
 				resp, err := deps.Chat.Chat(ctx, common.ChatRequest{
 					LLMID:           llmID,
-					SystemPrompt:    renderPrompt(batch.text),
+					SystemPrompt:    batch.prompt,
 					UserPrompt:      userMessage,
 					JSONMode:        true,
 					DisableThinking: true,

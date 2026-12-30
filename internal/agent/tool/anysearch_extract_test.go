@@ -35,9 +35,9 @@ import (
 	"ragflow/internal/tokenizer"
 )
 
-func decodeAnySearchExtractEnvelope(t *testing.T, out string) anySearchExtractEnvelope {
+func decodeAnySearchExtractEnvelope(t *testing.T, out string) webExtractEnvelope {
 	t.Helper()
-	var env anySearchExtractEnvelope
+	var env webExtractEnvelope
 	if err := json.Unmarshal([]byte(out), &env); err != nil {
 		t.Fatalf("decode envelope %q: %v", out, err)
 	}
@@ -67,7 +67,7 @@ func anySearchExtractPage(pageURL, title, content string) func(http.ResponseWrit
 	}
 }
 
-func runAnySearchExtract(t *testing.T, tool *AnySearchExtractTool, args string) (string, anySearchExtractEnvelope) {
+func runAnySearchExtract(t *testing.T, tool *AnySearchExtractTool, args string) (string, webExtractEnvelope) {
 	t.Helper()
 	out, err := tool.InvokableRun(t.Context(), args)
 	if err != nil {
@@ -240,7 +240,7 @@ func TestAnySearchExtract_SuccessEnvelope(t *testing.T) {
 	t.Parallel()
 	helper, _ := anySearchTestServer(t, anySearchExtractPage("https://example.com/", "Example Domain", "This domain is for use in documentation examples."))
 	out, env := runAnySearchExtract(t, NewAnySearchExtractToolWith(helper, ""), `{"url":"https://example.com/"}`)
-	want := anySearchExtractEnvelope{
+	want := webExtractEnvelope{
 		URL: "https://example.com/", Title: "Example Domain", Content: "This domain is for use in documentation examples.",
 		ContentChars: 49, Truncated: false, RequestID: "0000000000000000000000000000000d",
 	}
