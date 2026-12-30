@@ -24,10 +24,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
-	"ragflow/internal/common"
+	"slices"
 	"strings"
+
+	"ragflow/internal/common"
 )
 
 // OpenRouterModel implements ModelDriver for OpenRouter AI
@@ -520,78 +523,60 @@ func (o *OpenRouterModel) ListModels(ctx context.Context, apiConfig *APIConfig) 
 		return nil, err
 	}
 
-	url, err := o.baseModel.EndpointURL(apiConfig, o.baseModel.URLSuffix.Models)
+	endpoint, err := o.baseModel.EndpointURL(apiConfig, o.baseModel.URLSuffix.Models)
 	if err != nil {
 		return nil, err
 	}
 
-	// Build request body
-	reqBody := map[string]interface{}{}
-
-	jsonData, err := json.Marshal(reqBody)
+	// OpenRouter defaults to text outputs, excluding embedding and decision models.
+	u, err := url.Parse(endpoint)
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal request: %w", err)
+		return nil, fmt.Errorf("failed to parse OpenRouter models URL: %w", err)
 	}
+	query := u.Query()
+	query.Set("output_modalities", "text,embeddings,decisions")
+	u.RawQuery = query.Encode()
 
-	ctx, cancel := context.WithTimeout(ctx, nonStreamCallTimeout)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(ctx, "GET", url, bytes.NewBuffer(jsonData))
+	body, err := o.baseModel.doGetRequest(ctx, u.String(), apiConfig, nonStreamCallTimeout)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return nil, err
 	}
 
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", *apiConfig.ApiKey))
-
-	resp, err := o.baseModel.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API request failed with status %d: %s", resp.StatusCode, string(body))
-	}
-
-	// Parse response
-	// Parse response
-	var modelList ModelList
-	if err = json.Unmarshal(body, &modelList); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
-	}
-	if modelList.Models == nil {
-		return nil, fmt.Errorf("invalid models list format")
-	}
-
-	listed := decisionCatalogTypes("OpenRouter", ParseListModel(modelList))
-	var metadata struct {
+	var catalog struct {
 		Data []struct {
-			ID           string `json:"id"`
+			ModelListItem
 			Architecture struct {
 				OutputModalities []string `json:"output_modalities"`
 			} `json:"architecture"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(body, &metadata); err != nil {
-		return nil, fmt.Errorf("failed to parse model capabilities: %w", err)
+	if err := json.Unmarshal(body, &catalog); err != nil {
+		return nil, fmt.Errorf("failed to parse response: %w", err)
 	}
-	decisions := make(map[string]bool)
-	for _, model := range metadata.Data {
-		for _, modality := range model.Architecture.OutputModalities {
-			if modality == "decisions" {
-				decisions[model.ID] = true
-			}
-		}
+	if catalog.Data == nil {
+		return nil, fmt.Errorf("invalid models list format")
 	}
+
+	// ParseListModel trims IDs and skips blank ones, so match capabilities by ID.
+	items := make([]ModelListItem, 0, len(catalog.Data))
+	outputs := make(map[string][]string, len(catalog.Data))
+	for _, model := range catalog.Data {
+		items = append(items, model.ModelListItem)
+		outputs[strings.TrimSpace(model.ID)] = model.Architecture.OutputModalities
+	}
+	listed := decisionCatalogTypes("OpenRouter", ParseListModel(ModelList{Models: items}))
 	for i := range listed {
-		if decisions[listed[i].Name] {
-			listed[i].ModelTypes = normalizeModelTypes(append(listed[i].ModelTypes, "decision"))
+		model := &listed[i]
+		modalities := outputs[model.Name]
+		switch {
+		case slices.Contains(modalities, "embeddings"):
+			model.ModelTypes = []string{modelTypeEmbedding}
+		case slices.Contains(modalities, "decisions"):
+			if slices.Contains(modalities, "text") {
+				model.ModelTypes = normalizeModelTypes(append(model.ModelTypes, modelTypeDecision))
+			} else {
+				model.ModelTypes = []string{modelTypeDecision}
+			}
 		}
 	}
 	return listed, nil
