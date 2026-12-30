@@ -231,14 +231,6 @@ func TestListSourceDirectoriesFollowsLocator(t *testing.T) {
 	if len(nested) != 1 || nested[0].Path != "2024/Q4" || nested[0].Total != 1 {
 		t.Fatalf("nested folders = %+v, want 2024/Q4 with 1 document", nested)
 	}
-	denied, err := svc.ListSourceDirectories(t.Context(), kb.ID, "", &permission.QueryScope{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(denied) != 0 {
-		t.Fatalf("source folders with a denying access scope = %+v, want none", denied)
-	}
-
 	docs, total, err := svc.ListDocumentsByDatasetIDWithOptions(t.Context(), dao.DocumentListOptions{
 		KbID:       kb.ID,
 		ParentPath: &[]string{"2024"}[0],
@@ -248,6 +240,20 @@ func TestListSourceDirectoriesFollowsLocator(t *testing.T) {
 	}
 	if total != 1 || len(docs) != 1 || docs[0].ID != "doc-fs" {
 		t.Fatalf("2024 listing = %d docs (total %d), want only doc-fs", len(docs), total)
+	}
+}
+
+func TestListSourceDirectoriesRespectsAccessScope(t *testing.T) {
+	svc, _, kb := setupReferenceSyncTest(t)
+	if _, err := svc.Upsert(t.Context(), referenceUpsertInput(kb, "private/report.md", "1000:11")); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	folders, err := svc.ListSourceDirectories(t.Context(), kb.ID, "", &permission.QueryScope{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(folders) != 0 {
+		t.Fatalf("source folders with a denying access scope = %+v, want none", folders)
 	}
 }
 

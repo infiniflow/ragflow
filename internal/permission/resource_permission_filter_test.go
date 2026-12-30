@@ -20,13 +20,22 @@ import (
 	"context"
 	"reflect"
 	"testing"
+
+	"gorm.io/gorm"
+
+	"ragflow/internal/testutil"
 )
+
+type permissionFilterTestRow struct {
+	ID    string `gorm:"primaryKey"`
+	Level int32
+}
 
 func TestCountResourcePermissionFiltersUsesStableOrderAndKeepsZeroCounts(t *testing.T) {
 	query := ScopeQuery{Kind: ResourceKindDocument, Operation: OperationRead, PermissionFilter: ResourcePermissionOwner}
 	var resolved []int32
 	nextCount := int64(0)
-	filters, err := CountResourcePermissionFilters(
+	filters, err := CountResourcePermissionFiltersWithCounter(
 		context.Background(),
 		query,
 		func(_ context.Context, filterQuery ScopeQuery) (QueryScope, error) {
@@ -55,5 +64,42 @@ func TestCountResourcePermissionFiltersUsesStableOrderAndKeepsZeroCounts(t *test
 	}
 	if query.PermissionFilter != ResourcePermissionOwner {
 		t.Fatalf("input query was mutated: permission filter = %d", query.PermissionFilter)
+	}
+}
+
+func TestCountResourcePermissionFiltersCountsBaseQuery(t *testing.T) {
+	db := testutil.OpenTestSQLite(t)
+	if err := db.AutoMigrate(&permissionFilterTestRow{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&[]permissionFilterTestRow{
+		{ID: "read-1", Level: ResourcePermissionRead},
+		{ID: "read-2", Level: ResourcePermissionRead},
+		{ID: "write-1", Level: ResourcePermissionWrite},
+		{ID: "manage-1", Level: ResourcePermissionManage},
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	filters, err := CountResourcePermissionFilters(
+		t.Context(),
+		ScopeQuery{Kind: ResourceKindDocument, Operation: OperationRead},
+		func(_ context.Context, query ScopeQuery) (QueryScope, error) {
+			return QueryScope{apply: func(db *gorm.DB) *gorm.DB {
+				return db.Where("level = ?", query.PermissionFilter)
+			}}, nil
+		},
+		db.Model(&permissionFilterTestRow{}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []ResourcePermissionFilterCount{
+		{ID: "read", Count: 2},
+		{ID: "write", Count: 1},
+		{ID: "manage", Count: 1},
+		{ID: "owner", Count: 0},
+	}
+	if !reflect.DeepEqual(filters, want) {
+		t.Fatalf("permission filters = %#v, want %#v", filters, want)
 	}
 }

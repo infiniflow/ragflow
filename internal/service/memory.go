@@ -419,11 +419,12 @@ func (s *MemoryService) ListMemoryFilters(ctx context.Context) (*MemoryFiltersRe
 	}
 	if permission.ResourcePermissionFilterEnabled() {
 		query := permission.ScopeQuery{Kind: permission.ResourceKindMemory, Operation: permission.OperationRead}
-		permissionCounts, err := permission.CountResourcePermissionFilters(cachedCtx, query, checker.QueryScope, func(scope permission.QueryScope) (int64, error) {
-			var count int64
-			err := scope.Apply(s.db.WithContext(cachedCtx).Model(&entity.Memory{})).Count(&count).Error
-			return count, err
-		})
+		permissionCounts, err := permission.CountResourcePermissionFilters(
+			cachedCtx,
+			query,
+			checker.QueryScope,
+			s.db.Model(&entity.Memory{}),
+		)
 		if err != nil {
 			return nil, err
 		}

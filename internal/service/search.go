@@ -160,11 +160,12 @@ func (s *SearchService) ListSearchFilters(ctx context.Context) (*SearchFiltersRe
 	if !permission.ResourcePermissionFilterEnabled() {
 		return resp, nil
 	}
-	permissionCounts, err := permission.CountResourcePermissionFilters(cachedCtx, scopeQuery, checker.QueryScope, func(scope permission.QueryScope) (int64, error) {
-		var count int64
-		err := scope.Apply(dao.DB.WithContext(cachedCtx).Model(&entity.Search{})).Count(&count).Error
-		return count, err
-	})
+	permissionCounts, err := permission.CountResourcePermissionFilters(
+		cachedCtx,
+		scopeQuery,
+		checker.QueryScope,
+		dao.DB.Model(&entity.Search{}),
+	)
 	if err != nil {
 		return nil, err
 	}

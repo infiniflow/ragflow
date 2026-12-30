@@ -229,11 +229,12 @@ func (s *ChatService) ListChatFilters(ctx context.Context) (*ChatFiltersResponse
 	if !permission.ResourcePermissionFilterEnabled() {
 		return resp, nil
 	}
-	permissionCounts, err := permission.CountResourcePermissionFilters(cachedCtx, scopeQuery, checker.QueryScope, func(scope permission.QueryScope) (int64, error) {
-		var count int64
-		err := scope.Apply(dao.DB.WithContext(cachedCtx).Model(&entity.Chat{})).Count(&count).Error
-		return count, err
-	})
+	permissionCounts, err := permission.CountResourcePermissionFilters(
+		cachedCtx,
+		scopeQuery,
+		checker.QueryScope,
+		dao.DB.Model(&entity.Chat{}),
+	)
 	if err != nil {
 		return nil, err
 	}

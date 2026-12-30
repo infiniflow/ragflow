@@ -300,7 +300,7 @@ func (s *DocumentService) documentPermissionFilterCounts(ctx context.Context, op
 		Parent:    permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: opts.KbID},
 		Operation: permission.OperationRead,
 	}
-	permissionCounts, err := permission.CountResourcePermissionFilters(cachedCtx, query, checker.QueryScope, func(accessScope permission.QueryScope) (int64, error) {
+	permissionCounts, err := permission.CountResourcePermissionFiltersWithCounter(cachedCtx, query, checker.QueryScope, func(accessScope permission.QueryScope) (int64, error) {
 		filterOpts := opts
 		filterOpts.AccessScope = &accessScope
 		return s.documentDAO.CountByKBIDWithOptions(cachedCtx, dao.DB, filterOpts)

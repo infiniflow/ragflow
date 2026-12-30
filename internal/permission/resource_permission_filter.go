@@ -16,7 +16,11 @@
 
 package permission
 
-import "context"
+import (
+	"context"
+
+	"gorm.io/gorm"
+)
 
 // ResourcePermissionFilterCount is the count for one effective permission
 // level in a resource filter catalog.
@@ -28,6 +32,34 @@ type ResourcePermissionFilterCount struct {
 // CountResourcePermissionFilters evaluates read, write, manage, and owner
 // scopes in display order, retaining zero-count options for stable catalogs.
 func CountResourcePermissionFilters(
+	ctx context.Context,
+	query ScopeQuery,
+	resolveScope func(context.Context, ScopeQuery) (QueryScope, error),
+	baseQuery *gorm.DB,
+) ([]ResourcePermissionFilterCount, error) {
+	if baseQuery == nil {
+		return nil, ErrInvalidPermission
+	}
+	return countResourcePermissionFilters(ctx, query, resolveScope, func(scope QueryScope) (int64, error) {
+		var count int64
+		err := scope.Apply(baseQuery.WithContext(ctx).Session(&gorm.Session{})).Count(&count).Error
+		return count, err
+	})
+}
+
+// CountResourcePermissionFiltersWithCounter is for resources whose count needs
+// service-specific filters or DAO query behavior that cannot be represented by
+// a GORM base query.
+func CountResourcePermissionFiltersWithCounter(
+	ctx context.Context,
+	query ScopeQuery,
+	resolveScope func(context.Context, ScopeQuery) (QueryScope, error),
+	count func(QueryScope) (int64, error),
+) ([]ResourcePermissionFilterCount, error) {
+	return countResourcePermissionFilters(ctx, query, resolveScope, count)
+}
+
+func countResourcePermissionFilters(
 	ctx context.Context,
 	query ScopeQuery,
 	resolveScope func(context.Context, ScopeQuery) (QueryScope, error),
