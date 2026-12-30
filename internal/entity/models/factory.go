@@ -29,6 +29,18 @@ func NewModelFactory() *ModelFactory {
 	return &ModelFactory{}
 }
 
+func newLocalOCRDriver(provider string, urls map[string]string, suffix URLSuffix) ModelDriver {
+	switch provider {
+	case "deepdoc":
+		return NewDeepDocModel(urls, suffix)
+	case "xiaomiocr":
+		return newXiaomiOCRModel(urls, suffix)
+	case "ovisocr3":
+		return newOvisOCR3Model(urls, suffix)
+	}
+	return nil
+}
+
 // modelDriverConstructor builds the driver of one provider.
 type modelDriverConstructor func(baseURL map[string]string, urlSuffix URLSuffix) ModelDriver
 
@@ -43,7 +55,6 @@ func driverOf[T ModelDriver](newDriver func(map[string]string, URLSuffix) T) mod
 // modelDriverConstructors maps a provider name, in lower case, to the
 // constructor of its driver. Adding a provider is one more entry here.
 var modelDriverConstructors = map[string]modelDriverConstructor{
-	"deepdoc":               driverOf(NewDeepDocModel),
 	"anthropic":             driverOf(NewAnthropicModel),
 	"zhipu-ai":              driverOf(NewZhipuAIModel),
 	"deepseek":              driverOf(NewDeepSeekModel),
@@ -110,10 +121,7 @@ var modelDriverConstructors = map[string]modelDriverConstructor{
 	"jiekou.ai":         driverOf(NewJieKouAIModel),
 	"302.ai":            driverOf(NewAI302Model),
 	"mineru":            driverOf(NewMinerLocalUModel),
-	"xiaomiocr": func(baseURL map[string]string, urlSuffix URLSuffix) ModelDriver {
-		return &xiaomiOCRModel{NewVllmModel(baseURL, urlSuffix)}
-	},
-	"monkeyocrv2": driverOf(NewMonkeyOCRv2Model),
+	"monkeyocrv2":       driverOf(NewMonkeyOCRv2Model),
 	// MonkeyOCR's RAGFlow adapter uses the same /file_parse ZIP protocol as MinerU.
 	"monkeyocr":       driverOf(NewMonkeyOCRModel),
 	"unlimited_ocr":   driverOf(NewUnlimitedOCRModel),
@@ -168,6 +176,7 @@ var modelDriverConstructors = map[string]modelDriverConstructor{
 	"atmorouter":       driverOf(NewAtmoRouterModel),
 	"amd token lab":    driverOf(NewAMDTokenLabModel),
 	"bf16":             driverOf(NewBF16Model),
+	"airub":            driverOf(NewAirubModel),
 	"wafer":            driverOf(NewWaferModel),
 }
 
@@ -175,7 +184,11 @@ var modelDriverConstructors = map[string]modelDriverConstructor{
 // The provider name is matched in lower case; a provider no driver is
 // registered for gets the dummy driver.
 func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string]string, urlSuffix URLSuffix) (ModelDriver, error) {
-	if newDriver, ok := modelDriverConstructors[strings.ToLower(providerName)]; ok {
+	providerLower := strings.ToLower(providerName)
+	if driver := newLocalOCRDriver(providerLower, baseURL, urlSuffix); driver != nil {
+		return driver, nil
+	}
+	if newDriver, ok := modelDriverConstructors[providerLower]; ok {
 		return newDriver(baseURL, urlSuffix), nil
 	}
 	return NewDummyModel(baseURL, urlSuffix), nil

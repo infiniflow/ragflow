@@ -39,7 +39,7 @@ func TestAudioParser_ValidExtension(t *testing.T) {
 
 func TestAudioParser_AllExtensions(t *testing.T) {
 	ctx := t.Context()
-	for _, ext := range []string{"da", "wave", "wav", "mp3", "aac", "flac", "ogg", "aiff", "au", "midi", "wma", "realaudio", "vqf", "oggvorbis", "ape"} {
+	for _, ext := range []string{"da", "wave", "wav", "mp3", "m4a", "aac", "flac", "ogg", "aiff", "au", "midi", "wma", "realaudio", "vqf", "oggvorbis", "ape"} {
 		p := NewAudioParser()
 		result := p.ParseWithResult(ctx, "audio."+ext, []byte{})
 		if result.Err != nil {

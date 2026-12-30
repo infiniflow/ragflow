@@ -37,6 +37,7 @@ export const LIST_MODEL_PROVIDERS = new Set<string>([
   LLMFactory.Ollama,
   LLMFactory.OpenRouter,
   LLMFactory.VLLM,
+  LLMFactory.OvisOCR3,
   LLMFactory.OpenAiAPICompatible,
   LLMFactory.MWS,
   LLMFactory.LMStudio,
@@ -70,6 +71,7 @@ export const LIST_MODEL_PROVIDERS = new Set<string>([
   LLMFactory.Infer,
   LLMFactory.AMDTokenLab,
   LLMFactory.BF16,
+  LLMFactory.Airub,
   LLMFactory.Wafer,
 
   // LLMFactory.HuggingFace,

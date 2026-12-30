@@ -44,7 +44,7 @@ import {
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useChatStreamStore } from './store';
-import { isLiveTurnPhase, ToolLabelKeys } from './utils';
+import { ToolLabelKeys } from './utils';
 
 const CommandTitles: Record<string, string> = {
   running: 'chat.turn.commandRunning',
@@ -55,6 +55,7 @@ const CommandTitles: Record<string, string> = {
 
 type Props = {
   item: IMessage;
+  live: boolean;
   chatId: string;
   sessionId: string;
   userId: string;
@@ -170,43 +171,7 @@ const ProcessBlock = memo(function ProcessStep({
     [id, sessionId],
   );
 
-  const duration = formatDuration(block.duration_ms);
-  const reasoningPreviewRef = useRef<HTMLDivElement>(null);
-  const isReasoningBlock =
-    block.kind !== 'truncated' &&
-    block.kind !== 'error' &&
-    block.kind !== 'interaction' &&
-    block.kind !== 'answer' &&
-    block.kind !== 'tool';
-  const reasoningOpen = userExpanded ?? isLiveStep;
-
-  // Keep the compact live reasoning preview scrolled to the newest text line.
-  useEffect(() => {
-    if (
-      isReasoningBlock &&
-      isLiveStep &&
-      reasoningOpen &&
-      reasoningPreviewRef.current
-    ) {
-      reasoningPreviewRef.current.scrollTop =
-        reasoningPreviewRef.current.scrollHeight;
-    }
-
-    if (!isReasoningBlock || !isLiveStep || !reasoningOpen) return;
-    const preview = reasoningPreviewRef.current;
-    if (!preview || typeof MutationObserver === 'undefined') return;
-
-    const followRenderedGrowth = () => {
-      preview.scrollTop = preview.scrollHeight;
-    };
-    const observer = new MutationObserver(followRenderedGrowth);
-    observer.observe(preview, {
-      childList: true,
-      characterData: true,
-      subtree: true,
-    });
-    return () => observer.disconnect();
-  }, [isReasoningBlock, isLiveStep, reasoningOpen, block.text]);
+  const open = userExpanded ?? isLiveStep;
 
   if (block.kind === 'truncated') {
     return (
@@ -268,6 +233,7 @@ const ProcessBlock = memo(function ProcessStep({
   }
 
   if (block.kind === 'tool') {
+    const duration = formatDuration(block.duration_ms);
     const statusText = t(
       block.status === 'failed'
         ? 'chat.turn.toolFailed'
@@ -280,7 +246,7 @@ const ProcessBlock = memo(function ProcessStep({
       const titleKey = CommandTitles[block.status ?? ''];
       return (
         <ChatCollapsible
-          open={userExpanded ?? isLiveStep}
+          open={open}
           onToggle={handleToggle}
           animateOnMount={isLiveStep}
           triggerClassName="w-full py-1"
@@ -354,7 +320,7 @@ const ProcessBlock = memo(function ProcessStep({
 
     return (
       <ChatCollapsible
-        open={userExpanded ?? isLiveStep}
+        open={open}
         onToggle={handleToggle}
         animateOnMount={isLiveStep}
         triggerClassName="w-full py-1"
@@ -400,12 +366,58 @@ const ProcessBlock = memo(function ProcessStep({
     );
   }
 
-  // Reasoning block: stays compactly previewed only while actively streaming
-  // as the current step; auto-collapses once finished or superseded.
+  return (
+    <ReasoningStep
+      block={block}
+      isLiveStep={isLiveStep}
+      open={open}
+      onToggle={handleToggle}
+      reference={reference}
+      clickDocumentButton={clickDocumentButton}
+    />
+  );
+});
+
+function ReasoningStep({
+  block,
+  isLiveStep,
+  open,
+  onToggle,
+  reference,
+  clickDocumentButton,
+}: {
+  block: TurnBlock;
+  isLiveStep: boolean;
+  open: boolean;
+  onToggle: (open: boolean) => void;
+} & Pick<Props, 'reference' | 'clickDocumentButton'>) {
+  const { t } = useTranslation();
+  const duration = formatDuration(block.duration_ms);
+  const reasoningPreviewRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const preview = reasoningPreviewRef.current;
+    if (!isLiveStep || !open || !preview) return;
+
+    const followRenderedGrowth = () => {
+      preview.scrollTop = preview.scrollHeight;
+    };
+    followRenderedGrowth();
+    if (typeof MutationObserver === 'undefined') return;
+    const observer = new MutationObserver(followRenderedGrowth);
+    observer.observe(preview, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+    return () => observer.disconnect();
+  }, [isLiveStep, open]);
+
+  // Only an explicitly opened, finished step shows the full text.
   return (
     <ChatCollapsible
-      open={reasoningOpen}
-      onToggle={handleToggle}
+      open={open}
+      onToggle={onToggle}
       animateOnMount={isLiveStep}
       triggerClassName="w-full py-1"
       testId={`process-step-${block.block_id}`}
@@ -431,7 +443,8 @@ const ProcessBlock = memo(function ProcessStep({
         ref={reasoningPreviewRef}
         className={cn(
           'text-xs leading-relaxed text-text-secondary',
-          isLiveStep && 'max-h-28 overflow-y-auto pr-1 scrollbar-auto',
+          (isLiveStep || !open) &&
+            'max-h-28 overflow-y-auto pr-1 scrollbar-auto',
         )}
       >
         <MarkdownContent
@@ -445,10 +458,11 @@ const ProcessBlock = memo(function ProcessStep({
       </div>
     </ChatCollapsible>
   );
-});
+}
 
 export function ChatTurnView({
   item,
+  live,
   chatId,
   sessionId,
   userId,
@@ -463,7 +477,6 @@ export function ChatTurnView({
   const [retry, setRetry] = useState(0);
 
   const phase = item.phase ?? item.status;
-  const live = isLiveTurnPhase(phase);
 
   const view = item.turn_view ?? loaded;
   const blocks = useMemo(() => view?.blocks ?? [], [view?.blocks]);
@@ -481,18 +494,13 @@ export function ChatTurnView({
     [blocks],
   );
 
-  // Stay expanded while live and no answer text is currently streaming, then
-  // auto-collapse once answer text begins streaming or the turn finishes. If a
-  // follow-up tool round closes an intermediate answer (`TurnStream.closeAnswer`
-  // clears `item.content` and moves it into an `answer` block), the panel
-  // re-expands to surface the new tool step and archived intermediate answer.
-  // Always honors the user's explicit expand/collapse choice.
-  const isProcessActive = live && !item.content?.trim();
+  // Answer text can end a step without ending the turn.
+  const hasLiveStep = live && !item.content?.trim();
 
   const userOpen = useChatStreamStore(
     (s) => s.sessions[sessionId]?.expanded?.[turnId],
   );
-  const open = userOpen ?? isProcessActive;
+  const open = userOpen ?? live;
 
   const handleToggleTurn = useCallback(
     (nextOpen: boolean) => {
@@ -594,12 +602,12 @@ export function ChatTurnView({
         <ChatCollapsible
           open={open}
           onToggle={handleToggleTurn}
-          animateOnMount={isProcessActive}
+          animateOnMount={live}
           className="mb-1"
           testId="chat-turn-activity"
           trigger={
             <span className="inline-flex min-w-0 items-center gap-1.5 font-medium">
-              {isProcessActive ? (
+              {live ? (
                 <Sparkles
                   size={13}
                   className="shrink-0 text-accent-primary motion-safe:animate-pulse"
@@ -610,7 +618,7 @@ export function ChatTurnView({
               <span className="truncate">{summaryLabel}</span>
             </span>
           }
-          contentClassName="space-y-0.5 py-1"
+          contentClassName="space-y-0.5 border-l-0 py-1"
         >
           {failed && !view && (
             <Button variant="ghost" size="sm" onClick={retryLoad}>
@@ -625,7 +633,7 @@ export function ChatTurnView({
               block={block}
               reference={reference}
               clickDocumentButton={clickDocumentButton}
-              isLiveStep={isProcessActive && idx === lastActivityIndex}
+              isLiveStep={hasLiveStep && idx === lastActivityIndex}
             />
           ))}
         </ChatCollapsible>

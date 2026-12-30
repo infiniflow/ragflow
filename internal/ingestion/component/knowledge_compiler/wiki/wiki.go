@@ -17,8 +17,8 @@
 // Package wiki implements the "wiki" variant of KnowledgeCompiler: a
 // document artifact pipeline MAP -> REDUCE -> PLAN -> REFINE that produces a
 // wiki-style page (and supporting section products). MAP extraction history is
-// stored as durable per-chunk state; LLM responses are cached by the shared
-// prompt-keyed llmcache wrapper and derived artifacts are rebuilt deterministically.
+// stored as durable per-chunk state; task-tagged model responses use the shared
+// model cache, and derived artifacts are rebuilt deterministically.
 package wiki
 
 import (

@@ -259,6 +259,61 @@ class TestDocumentsList:
 
 
 class TestDocumentListSDKTypes:
+    def test_iter_documents_pages_past_empty_and_short_time_filtered_pages(self):
+        rag = Mock()
+        rag.get.return_value.json.side_effect = [
+            {"code": 0, "data": {"docs": [], "total": 5}},
+            {"code": 0, "data": {"docs": [{"id": "third"}], "total": 5}},
+            {"code": 0, "data": {"docs": [{"id": "fifth"}], "total": 5}},
+        ]
+        dataset = DataSet(rag, {"id": "dataset"})
+
+        documents = dataset.iter_documents(page_size=2, keywords="report", orderby="name", desc=False, create_time_from=10, create_time_to=20)
+        rag.get.assert_not_called()
+        assert next(documents).id == "third"
+        assert rag.get.call_count == 2
+        assert [document.id for document in documents] == ["fifth"]
+        assert rag.get.call_count == 3
+        for page, request in enumerate(rag.get.call_args_list, start=1):
+            assert request.args[0] == "/datasets/dataset/documents"
+            assert request.args[1] == {
+                "page": page,
+                "page_size": 2,
+                "id": None,
+                "name": None,
+                "keywords": "report",
+                "orderby": "name",
+                "desc": False,
+                "create_time_from": 10,
+                "create_time_to": 20,
+            }
+
+    def test_iter_documents_keeps_the_original_id_selection(self):
+        rag = Mock()
+        rag.get.return_value.json.side_effect = [
+            {"code": 0, "data": {"docs": [{"id": "first"}], "total": 2}},
+            {"code": 0, "data": {"docs": [{"id": "second"}], "total": 2}},
+        ]
+        selected = ["first", "second"]
+        documents = DataSet(rag, {"id": "dataset"}).iter_documents(page_size=1, ids=selected)
+        selected.append("other")
+        assert next(documents).id == "first"
+        selected.clear()
+        assert [document.id for document in documents] == ["second"]
+        assert [request.args[1].get("ids") for request in rag.get.call_args_list] == [["first", "second"], ["first", "second"]]
+
+    def test_iter_documents_propagates_later_page_failure(self):
+        rag = Mock()
+        rag.get.return_value.json.side_effect = [
+            {"code": 0, "data": {"docs": [{"id": "first"}], "total": 2}},
+            {"code": 403, "message": "Access denied"},
+        ]
+        documents = DataSet(rag, {"id": "dataset"}).iter_documents(page_size=1, ids=["first", "second"])
+        assert next(documents).id == "first"
+        with pytest.raises(Exception, match="Access denied"):
+            next(documents)
+        assert rag.get.call_args.args[1]["ids"] == ["first", "second"]
+
     def test_timestamp_ordering_uses_raw_rows_by_sdk_document_id(self):
         rows = [
             {"id": "second", "name": "second.txt", "create_time": 20},

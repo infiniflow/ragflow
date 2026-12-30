@@ -66,6 +66,22 @@ func bindToolSession(model *modelModule.ChatModel, kwargs map[string]interface{}
 	return nil
 }
 
+func invokeChatStreamWithFailover(
+	ctx context.Context,
+	tenantID, llmID string,
+	initial *modelModule.ChatModel,
+	resolveNext func(context.Context) (*modelModule.ChatModel, error),
+	stream func(context.Context, *modelModule.ChatModel) error,
+	canRetry func(error) bool,
+) error {
+	return dao.InvokeWithGroupFailover(ctx, dao.DB, tenantID, entity.ModelTypeChat, llmID,
+		func(context.Context) (*modelModule.ChatModel, error) { return initial, nil },
+		resolveNext,
+		stream,
+		func(model *modelModule.ChatModel) string { return model.ModelID },
+		canRetry)
+}
+
 // Fields defined by the chat-completions message schema. Stored messages also
 // carry RAGFlow bookkeeping such as id, created_at, doc_ids, and conversationId,
 // which strict providers reject.
@@ -1555,8 +1571,7 @@ func (s *ChatPipelineService) AsyncChat(
 			// its current member inactive and retries once on the next
 			// member. Once deltas have streamed the answer cannot be replayed
 			// on another model, so the error surfaces as-is.
-			driverErr = dao.InvokeWithGroupFailover(ctx, dao.DB, chat.TenantID, entity.ModelTypeChat, chat.LLMID,
-				func(context.Context) (*modelModule.ChatModel, error) { return chatDriver, nil },
+			driverErr = invokeChatStreamWithFailover(ctx, chat.TenantID, chat.LLMID, chatDriver,
 				func(ctx context.Context) (*modelModule.ChatModel, error) {
 					blocks.retry()
 					fresh, rerr := s.ModelFactory.NewChatModel(permission.WithTenantID(ctx, chat.TenantID), chat.LLMID)
@@ -1570,12 +1585,11 @@ func (s *ChatPipelineService) AsyncChat(
 					thinkState = &ThinkStreamState{}
 					if model.ToolConfig != nil {
 						inThink = false
-						_, err := model.ChatStreamlyWithTools(ctx, prompt+prompt4citation, chatMessages, chatCfg, onToolDelta)
+						_, err := model.ChatStreamlyWithTools(ctx, prompt+prompt4citation, chatMessages, chatCfg, onToolDelta, modelModule.ModelCallTaskInteractiveChat)
 						return err
 					}
-					return model.ChatStreamlyWithSender(ctx, chatMessages, chatCfg, nil, onDelta)
+					return model.ChatStreamlyWithSender(ctx, chatMessages, chatCfg, nil, onDelta, modelModule.ModelCallTaskInteractiveChat)
 				},
-				func(m *modelModule.ChatModel) string { return m.ModelID },
 				func(error) bool { return fullAnswer == "" })
 			if driverErr != nil {
 				if ctx.Err() != nil {
@@ -1658,11 +1672,11 @@ func (s *ChatPipelineService) AsyncChat(
 				},
 				func(ctx context.Context, model *modelModule.ChatModel) error {
 					if model.ToolConfig != nil {
-						a, _, callErr := model.ChatWithTools(ctx, prompt+prompt4citation, chatMessages, chatCfg)
+						a, _, callErr := model.ChatWithTools(ctx, prompt+prompt4citation, chatMessages, chatCfg, modelModule.ModelCallTaskInteractiveChat)
 						answer = a
 						return callErr
 					}
-					resp, callErr := model.ChatWithMessages(ctx, chatMessages, chatCfg, nil)
+					resp, callErr := model.ChatWithMessages(ctx, chatMessages, chatCfg, nil, modelModule.ModelCallTaskInteractiveChat)
 					if callErr != nil {
 						return callErr
 					}
@@ -1992,8 +2006,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 			// and retries once on the next member. Once deltas have streamed
 			// the answer cannot be replayed on another model, so the error
 			// surfaces as-is.
-			driverErr := dao.InvokeWithGroupFailover(ctx, dao.DB, chat.TenantID, entity.ModelTypeChat, chat.LLMID,
-				func(context.Context) (*modelModule.ChatModel, error) { return chatModel, nil },
+			driverErr := invokeChatStreamWithFailover(ctx, chat.TenantID, chat.LLMID, chatModel,
 				func(ctx context.Context) (*modelModule.ChatModel, error) {
 					blocks.retry()
 					return s.ModelFactory.NewChatModel(modelCtx, chat.LLMID)
@@ -2001,9 +2014,8 @@ func (s *ChatPipelineService) AsyncChatSolo(
 				func(ctx context.Context, model *modelModule.ChatModel) error {
 					thinkState = &ThinkStreamState{}
 					fullAnswer = ""
-					return model.ChatStreamlyWithSender(ctx, chatMessages, chatCfg, nil, onDelta)
+					return model.ChatStreamlyWithSender(ctx, chatMessages, chatCfg, nil, onDelta, modelModule.ModelCallTaskInteractiveChat)
 				},
-				func(m *modelModule.ChatModel) string { return m.ModelID },
 				func(error) bool { return fullAnswer == "" })
 			if driverErr != nil {
 				if ctx.Err() != nil {
@@ -2081,7 +2093,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 				},
 				func(ctx context.Context, model *modelModule.ChatModel) error {
 					timer.Enter(common.PhaseGenerateAnswer)
-					r, callErr := model.ChatWithMessages(ctx, chatMessages, chatCfg, nil)
+					r, callErr := model.ChatWithMessages(ctx, chatMessages, chatCfg, nil, modelModule.ModelCallTaskInteractiveChat)
 					timer.Exit(common.PhaseGenerateAnswer)
 					if callErr != nil {
 						return callErr
@@ -3477,7 +3489,7 @@ func (e *embeddingModelEmbedder) Encode(ctx context.Context, texts []string) ([]
 	// Embed inside the model's window: the caller supplies arbitrary text and the
 	// provider rejects an over-window input with 400/20015 instead of truncating it.
 	embed := func(c context.Context, m *modelModule.EmbeddingModel) error {
-		embeds, err := m.Embed(c, modelModule.EmbedRequest{Texts: texts}, config, nil)
+		embeds, err := m.Embed(c, modelModule.EmbedRequest{Texts: texts}, config, nil, modelModule.ModelCallTaskRetrievalEmbedding)
 		if err != nil {
 			return err
 		}
@@ -4764,7 +4776,7 @@ func (s *ChatPipelineService) chatForSQL(
 		modelModule.Message{Role: "user", Content: userPrompt},
 	}
 	call := func(c context.Context, m *modelModule.ChatModel) (string, error) {
-		resp, err := m.ChatWithMessages(c, msgs, cfg, nil)
+		resp, err := m.ChatWithMessages(c, msgs, cfg, nil, modelModule.ModelCallTaskQuestionRewrite)
 		if err != nil {
 			return "", err
 		}
@@ -5402,6 +5414,7 @@ func BuildChatConfig(dialog *entity.Chat, config map[string]interface{}) *modelM
 		if v, ok := chatConfigFloat(dialog.LLMSetting["top_p"]); ok {
 			cfg.TopP = &v
 		}
+		setRepetitionPenalty(cfg, dialog.LLMSetting["repetition_penalty"])
 		if v, ok := dialog.LLMSetting["do_sample"].(bool); ok {
 			cfg.DoSample = &v
 		}
@@ -5444,6 +5457,7 @@ func BuildChatConfig(dialog *entity.Chat, config map[string]interface{}) *modelM
 		if v, ok := chatConfigFloat(config["top_p"]); ok {
 			cfg.TopP = &v
 		}
+		setRepetitionPenalty(cfg, config["repetition_penalty"])
 		if v, ok := config["do_sample"].(bool); ok {
 			cfg.DoSample = &v
 		}
@@ -5537,6 +5551,23 @@ func chatConfigPositiveInt(value interface{}) (int, bool) {
 
 func chatConfigInt(value interface{}) (int, bool) {
 	return common.ToIntNum(value)
+}
+
+// setRepetitionPenalty overrides cfg's penalty when value is a usable one.
+func setRepetitionPenalty(cfg *modelModule.ChatConfig, value any) {
+	if v, ok := chatConfigRepetitionPenalty(value); ok {
+		cfg.RepetitionPenalty = &v
+	}
+}
+
+func chatConfigRepetitionPenalty(value any) (float64, bool) {
+	switch value.(type) {
+	case float64, float32, int, int32, int64, json.Number:
+		v, ok := common.ToFloat(value)
+		return v, ok && v > 0 && v <= math.MaxFloat64
+	default:
+		return 0, false
+	}
 }
 
 func chatConfigFloat(value interface{}) (float64, bool) {

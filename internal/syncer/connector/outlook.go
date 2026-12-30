@@ -32,6 +32,7 @@ import (
 )
 
 const (
+	outlookWindowVersion     = 1
 	defaultOutlookBatchSize  = 32
 	defaultOutlookFolder     = "inbox"
 	outlookGraphBase         = "https://graph.microsoft.com/v1.0"
@@ -433,22 +434,26 @@ func (s *outlookSyncSession) nextDocumentPage(ctx context.Context) ([]outlookBuf
 		if message.Removed != nil {
 			continue
 		}
-		doc, ok := message.toSourceDocument(userID, s.connector.folder)
+		doc, ok := message.toSourceDocument(userID, s.connector.folder, s.windowEnd)
 		if !ok {
 			continue
 		}
-		if !s.inWindow(doc.UpdatedAt) {
+		// An edit after the window can move the committed anchor out of
+		// scope. Keep it for ID matching only; filterResumedDocuments
+		// removes it and the committed prefix before returning the batch.
+		if !s.inWindow(doc.UpdatedAt) && doc.SourceID != s.resumeSourceID {
 			continue
 		}
 		pageOffset++
 		candidates = append(candidates, outlookBufferedDocument{
 			document: doc,
 			checkpoint: s.checkpoint(outlookSyncCursor{
-				UserID:     userID,
-				PageURL:    requestURL,
-				Offset:     pageOffset,
-				SourceID:   doc.SourceID,
-				DeltaLinks: s.deltaLinks,
+				WindowVersion: outlookWindowVersion,
+				UserID:        userID,
+				PageURL:       requestURL,
+				Offset:        pageOffset,
+				SourceID:      doc.SourceID,
+				DeltaLinks:    s.deltaLinks,
 			}, doc),
 			offset: pageOffset,
 		})
@@ -472,7 +477,7 @@ func (s *outlookSyncSession) startURL(userID string) string {
 		return deltaLink
 	}
 	query := url.Values{
-		"$select": {"id,subject,body,receivedDateTime,from,toRecipients,ccRecipients,hasAttachments,conversationId,webLink"},
+		"$select": {"id,subject,body,receivedDateTime,lastModifiedDateTime,from,toRecipients,ccRecipients,hasAttachments,conversationId,webLink"},
 	}
 	return outlookGraphBase + "/users/" + url.PathEscape(userID) + "/mailFolders/" + url.PathEscape(s.connector.folder) + "/messages/delta?" + query.Encode()
 }
@@ -487,6 +492,20 @@ func (s *outlookSyncSession) inWindow(updatedAt time.Time) bool {
 	return true
 }
 
+// IsReceiptOnlyOutlookCheckpoint identifies cursors saved before Outlook
+// included edits. Only an unversioned page anchor qualifies for migration.
+func IsReceiptOnlyOutlookCheckpoint(cp *SyncCheckpoint) bool {
+	if cp == nil {
+		return false
+	}
+	var cursor struct {
+		outlookSyncCursor
+		Version json.RawMessage `json:"window_version"`
+	}
+	return json.Unmarshal([]byte(cp.Cursor), &cursor) == nil && cursor.Version == nil &&
+		cursor.UserID != "" && cursor.PageURL != "" && firstNonEmpty(cursor.SourceID, cp.SourceID) != ""
+}
+
 func (s *outlookSyncSession) applyResume(checkpoint *SyncCheckpoint) error {
 	if checkpoint == nil {
 		return nil
@@ -497,6 +516,11 @@ func (s *outlookSyncSession) applyResume(checkpoint *SyncCheckpoint) error {
 	var cursor outlookSyncCursor
 	if err := json.Unmarshal([]byte(checkpoint.Cursor), &cursor); err != nil {
 		return fmt.Errorf("outlook sync cursor is invalid: %w", ErrSyncResumeInvalid)
+	}
+	// A receipt-only cursor may have skipped edits before a valid anchor.
+	// Restart the same window with the new projection instead of trusting it.
+	if cursor.WindowVersion != outlookWindowVersion {
+		return fmt.Errorf("outlook sync window changed: %w", ErrSyncResumeInvalid)
 	}
 	sourceID := firstNonEmpty(cursor.SourceID, checkpoint.SourceID)
 	if sourceID == "" {
@@ -646,11 +670,12 @@ type outlookBufferedDocument struct {
 }
 
 type outlookSyncCursor struct {
-	UserID     string            `json:"user_id"`
-	PageURL    string            `json:"page_url,omitempty"`
-	Offset     int               `json:"offset,omitempty"`
-	SourceID   string            `json:"source_id,omitempty"`
-	DeltaLinks map[string]string `json:"delta_links,omitempty"`
+	WindowVersion int               `json:"window_version"`
+	UserID        string            `json:"user_id"`
+	PageURL       string            `json:"page_url,omitempty"`
+	Offset        int               `json:"offset,omitempty"`
+	SourceID      string            `json:"source_id,omitempty"`
+	DeltaLinks    map[string]string `json:"delta_links,omitempty"`
 }
 
 type outlookUsersPage struct {
@@ -669,20 +694,21 @@ type outlookDeltaPage struct {
 }
 
 type outlookMessage struct {
-	ID               string               `json:"id"`
-	Subject          string               `json:"subject"`
-	Body             outlookMessageBody   `json:"body"`
-	ReceivedDateTime string               `json:"receivedDateTime"`
-	From             outlookRecipientSlot `json:"from"`
-	ToRecipients     []outlookRecipient   `json:"toRecipients"`
-	CcRecipients     []outlookRecipient   `json:"ccRecipients"`
-	HasAttachments   bool                 `json:"hasAttachments"`
-	ConversationID   string               `json:"conversationId"`
-	WebLink          string               `json:"webLink"`
-	Removed          map[string]any       `json:"@removed"`
+	ID                   string               `json:"id"`
+	Subject              string               `json:"subject"`
+	Body                 outlookMessageBody   `json:"body"`
+	LastModifiedDateTime string               `json:"lastModifiedDateTime"`
+	ReceivedDateTime     string               `json:"receivedDateTime"`
+	From                 outlookRecipientSlot `json:"from"`
+	ToRecipients         []outlookRecipient   `json:"toRecipients"`
+	CcRecipients         []outlookRecipient   `json:"ccRecipients"`
+	HasAttachments       bool                 `json:"hasAttachments"`
+	ConversationID       string               `json:"conversationId"`
+	WebLink              string               `json:"webLink"`
+	Removed              map[string]any       `json:"@removed"`
 }
 
-func (m outlookMessage) toSourceDocument(userID, folder string) (SourceDocument, bool) {
+func (m outlookMessage) toSourceDocument(userID, folder string, windowEnd time.Time) (SourceDocument, bool) {
 	if m.ID == "" {
 		return SourceDocument{}, false
 	}
@@ -692,7 +718,14 @@ func (m outlookMessage) toSourceDocument(userID, folder string) (SourceDocument,
 	if bodyType == "html" {
 		bodyText = stripOutlookHTML(bodyText)
 	}
+	// Keep an in-window delivery eligible even when the current message
+	// has a later edit beyond the window. A subsequent scan can pick up
+	// that edit independently, without relying on the next worker to do so.
 	updatedAt := parseOutlookTime(m.ReceivedDateTime)
+	modified := parseOutlookTime(m.LastModifiedDateTime)
+	if modified.After(updatedAt) && (updatedAt.IsZero() || windowEnd.IsZero() || !modified.After(windowEnd)) {
+		updatedAt = modified
+	}
 	if updatedAt.IsZero() {
 		updatedAt = time.Now().UTC()
 	}

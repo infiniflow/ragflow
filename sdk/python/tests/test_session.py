@@ -16,6 +16,7 @@
 
 from unittest.mock import MagicMock
 
+import pytest
 from ragflow_sdk.modules.session import Session
 
 
@@ -129,6 +130,34 @@ def test_ask_agent_non_streaming_end_to_end():
     assert answers[0].reference[0]["id"] == "chk_3"
 
 
+def test_agent_stream_raises_on_cancellation_after_partial_answer():
+    rag = MockRAG()
+    rag.post = MagicMock()
+    rag.post.return_value.iter_lines.side_effect = stream_lines(
+        [
+            'data: {"event":"message","data":{"content":"Partial"}}',
+            'data: {"event":"cancelled","data":{"message":"Stopped by user"}}',
+            "data:[DONE]",
+        ]
+    )
+    session = Session(rag, {"id": "s", "agent_id": "a"})
+    messages = session.ask("Start", stream=True)
+
+    assert next(messages).content == "Partial"
+    with pytest.raises(RuntimeError, match="Stopped by user"):
+        next(messages)
+
+
+def test_agent_stream_raises_on_cancellation_without_a_message():
+    rag = MockRAG()
+    rag.post = MagicMock()
+    rag.post.return_value.iter_lines.side_effect = stream_lines(['data: {"event":"cancelled","data":{}}', "data:[DONE]"])
+    session = Session(rag, {"id": "s", "agent_id": "a"})
+
+    with pytest.raises(RuntimeError, match="Agent run was cancelled"):
+        list(session.ask("Start", stream=True))
+
+
 def test_agent_stream_surfaces_input_request_after_text():
     rag = MockRAG()
     rag.post = MagicMock()
@@ -166,6 +195,24 @@ def test_agent_stream_surfaces_pause_without_tips():
     assert messages[0].waiting_for_user == {"cpn_id": "form"}
 
 
+def test_agent_stream_skips_non_object_json_events():
+    rag = MockRAG()
+    rag.post = MagicMock()
+    rag.post.return_value.iter_lines.side_effect = stream_lines(
+        [
+            "data: []",
+            'data: "ping"',
+            "data: 123",
+            'data: {"event":"message","data":{"content":"hello"}}',
+            "data:[DONE]",
+        ]
+    )
+    session = Session(rag, {"id": "s", "agent_id": "a"})
+    messages = list(session.ask("Start", stream=True))
+
+    assert [msg.content for msg in messages] == ["hello"]
+
+
 def test_chat_stream_still_filters_agent_input_requests():
     rag = MockRAG()
     rag.post = MagicMock()
@@ -180,3 +227,33 @@ def test_chat_stream_still_filters_agent_input_requests():
     messages = list(session.ask("Start", stream=True))
 
     assert [msg.content for msg in messages] == ["Chat reply"]
+
+
+def test_session_without_chat_or_agent_id_reports_unknown_type():
+    """A payload with neither id must reach ask()'s unknown-type error, not AttributeError."""
+    import pytest
+
+    session = Session(MockRAG(), {"id": "sess_unknown", "name": "Unknown"})
+    assert session.chat_id is None
+    assert session.agent_id is None
+    with pytest.raises(Exception, match="Unknown session type: None"):
+        list(session.ask("hi"))
+
+
+def test_session_type_does_not_depend_on_payload_key_order():
+    """Both ids present: routing must not flip with JSON key order."""
+    chat_first = Session(MockRAG(), {"id": "s", "chat_id": "c", "agent_id": "a"})
+    agent_first = Session(MockRAG(), {"id": "s", "agent_id": "a", "chat_id": "c"})
+    assert chat_first._Session__session_type == agent_first._Session__session_type == "agent"
+    assert chat_first.chat_id == agent_first.chat_id == "c"
+    assert chat_first.agent_id == agent_first.agent_id == "a"
+
+
+def test_agent_session_update_reports_unsupported_type():
+    """update() is chat-only; an agent session must say so instead of AttributeError on chat_id."""
+    import pytest
+
+    session = Session(MockRAG(), {"id": "sess_agent_update", "agent_id": "ag_1"})
+    assert session.chat_id is None
+    with pytest.raises(Exception, match="only supported for chat sessions"):
+        session.update({"name": "renamed"})

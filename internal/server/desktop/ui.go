@@ -42,7 +42,10 @@ import (
 var uiServer struct {
 	once sync.Once
 	err  error
+	url  string
 }
+
+var daemonRuntimeRegistration sync.Once
 
 // startUIServer serves the bundled frontend on a loopback port and, when
 // --ui-ready-file was given, writes the URL there so the window shell knows what
@@ -60,7 +63,16 @@ const desktopWebCSP = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval';
 	"object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
 
 func StartUIServer(ctx context.Context, arguments *bootstrap.ServerArgs) error {
+	daemonRuntimeRegistration.Do(func() {
+		go func() {
+			<-ctx.Done()
+			RemoveOwnDaemonRuntime()
+		}()
+	})
 	if arguments.UI == nil || !*arguments.UI {
+		if err := PublishDaemonRuntime(arguments, ""); err != nil {
+			common.Warn("publish daemon runtime file failed", zap.Error(err))
+		}
 		return nil
 	}
 	uiServer.once.Do(func() {
@@ -84,13 +96,19 @@ func StartUIServer(ctx context.Context, arguments *bootstrap.ServerArgs) error {
 			shutdown()
 		}()
 		common.Info("Web UI served", zap.String("url", uiURL))
-		if arguments.UIReadyFile == nil || *arguments.UIReadyFile == "" {
-			return
-		}
-		if err := writeUIReadyFile(*arguments.UIReadyFile, uiReady{URL: uiURL, PID: os.Getpid()}); err != nil {
-			uiServer.err = fmt.Errorf("write the UI ready file: %w", err)
+		uiServer.url = uiURL
+		if arguments.UIReadyFile != nil && *arguments.UIReadyFile != "" {
+			if err := writeUIReadyFile(*arguments.UIReadyFile, uiReady{URL: uiURL, PID: os.Getpid()}); err != nil {
+				uiServer.err = fmt.Errorf("write the UI ready file: %w", err)
+				return
+			}
 		}
 	})
+	if uiServer.err == nil {
+		if err := PublishDaemonRuntime(arguments, uiServer.url); err != nil {
+			common.Warn("publish daemon runtime file failed", zap.Error(err))
+		}
+	}
 	return uiServer.err
 }
 
@@ -114,6 +132,10 @@ func writeUIReadyFile(path string, ready uiReady) error {
 	if err != nil {
 		return err
 	}
+	return writeJSONAtomic(path, payload)
+}
+
+func writeJSONAtomic(path string, payload []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -125,8 +147,8 @@ func writeUIReadyFile(path string, ready uiReady) error {
 	if err := renameAtomicReplace(tmp, path); err == nil {
 		return nil
 	}
-	// Windows refuses the rename when the reader has the target open; the shell
-	// deletes the file before spawning, so a plain write is a correct fallback.
+	// Windows refuses the rename when the reader has the target open; fall back
+	// to a plain write when the target is already known to this process.
 	_ = os.Remove(tmp)
 	return os.WriteFile(path, payload, 0o600)
 }

@@ -30,6 +30,7 @@ type rb struct {
 	txt            string
 	x0, y0, x1, y1 float64
 	label          string
+	lastTextBox    int
 }
 
 // GroupBoxesByRC groups text boxes into a cell grid by R/C annotations.
@@ -292,8 +293,9 @@ func collectBoxesPerRow(boxes []pdf.TextBox, rowOf []int, orders map[[2]int]stri
 				if orderedText, ok := orders[[2]int{b.R, b.C}]; ok {
 					v.txt = orderedText
 				} else {
-					v.txt += " " + t
+					v.txt += wrappedCellSeparator(boxes[v.lastTextBox], b) + t
 				}
+				v.lastTextBox = i
 			}
 			// Keep the spanning label if any box in this cell is a span;
 			// CalSpans only spans cells labelled "table spanning cell".
@@ -317,7 +319,7 @@ func collectBoxesPerRow(boxes []pdf.TextBox, rowOf []int, orders map[[2]int]stri
 				}
 			}
 		} else {
-			cmap[r][c] = &rb{txt: t, x0: x0, y0: y0, x1: x1, y1: y1, label: label}
+			cmap[r][c] = &rb{txt: t, lastTextBox: i, x0: x0, y0: y0, x1: x1, y1: y1, label: label}
 		}
 	}
 	return cmap

@@ -305,6 +305,10 @@ func (r *SyncRunner) restartSyncSession(ctx context.Context, taskContext dao.Syn
 func (r *SyncRunner) resetCheckpointForRestart(ctx context.Context, taskID string, checkpointState *syncerconnector.SyncCheckpointState) error {
 	recordTaskEvent(taskID, dao.EventTypeSystem, "checkpoint", "[WARN] Saved checkpoint is no longer valid. Restarting the source scan")
 	checkpointState.RestartCount++
+	return r.clearCheckpointProgress(ctx, taskID, checkpointState)
+}
+
+func (r *SyncRunner) clearCheckpointProgress(ctx context.Context, taskID string, checkpointState *syncerconnector.SyncCheckpointState) error {
 	checkpointState.Checkpoint = nil
 	checkpointState.NextCommitSeq = 1
 	checkpointState.Added = 0
@@ -508,22 +512,7 @@ func (r *SyncRunner) prepareCheckpoint(ctx context.Context, taskContext dao.Sync
 		state = nil
 	}
 	if state != nil && !state.WindowEnd.IsZero() && state.TaskID == taskContext.Task.ID && state.ConnectorID == taskContext.Connector.ID && state.KBID == taskContext.Knowledgebase.ID {
-		if state.ConfigRevision != taskContext.Connector.ConfigRevision {
-			if state.RestartCount >= r.config.MaxAnchorRestartCount {
-				return syncerconnector.SyncCheckpointState{}, fmt.Errorf("connector configuration changed beyond checkpoint restart limit")
-			}
-			state.ConfigRevision = taskContext.Connector.ConfigRevision
-			if err := r.resetCheckpointForRestart(ctx, taskContext.Task.ID, state); err != nil {
-				return syncerconnector.SyncCheckpointState{}, err
-			}
-		}
-		if state.Version == 0 {
-			state.Version = 1
-		}
-		if state.NextCommitSeq == 0 {
-			state.NextCommitSeq = 1
-		}
-		return *state, nil
+		return r.reconcileExistingCheckpoint(ctx, taskContext, state)
 	}
 	// if checkpoint is not exist
 	initial := syncerconnector.SyncCheckpointState{
@@ -540,6 +529,32 @@ func (r *SyncRunner) prepareCheckpoint(ctx context.Context, taskContext dao.Sync
 		return syncerconnector.SyncCheckpointState{}, err
 	}
 	return initial, nil
+}
+
+func (r *SyncRunner) reconcileExistingCheckpoint(ctx context.Context, taskContext dao.SyncTaskContext, state *syncerconnector.SyncCheckpointState) (syncerconnector.SyncCheckpointState, error) {
+	// A receipt-only scan may have skipped earlier edits. Migrate once
+	// in the same window without consuming or replenishing anchor retries.
+	if taskContext.Connector.Source == "outlook" && syncerconnector.IsReceiptOnlyOutlookCheckpoint(state.Checkpoint) {
+		state.ConfigRevision = taskContext.Connector.ConfigRevision
+		if err := r.clearCheckpointProgress(ctx, taskContext.Task.ID, state); err != nil {
+			return syncerconnector.SyncCheckpointState{}, err
+		}
+	} else if state.ConfigRevision != taskContext.Connector.ConfigRevision {
+		if state.RestartCount >= r.config.MaxAnchorRestartCount {
+			return syncerconnector.SyncCheckpointState{}, fmt.Errorf("connector configuration changed beyond checkpoint restart limit")
+		}
+		state.ConfigRevision = taskContext.Connector.ConfigRevision
+		if err := r.resetCheckpointForRestart(ctx, taskContext.Task.ID, state); err != nil {
+			return syncerconnector.SyncCheckpointState{}, err
+		}
+	}
+	if state.Version == 0 {
+		state.Version = 1
+	}
+	if state.NextCommitSeq == 0 {
+		state.NextCommitSeq = 1
+	}
+	return *state, nil
 }
 
 func statsFromCheckpointState(state syncerconnector.SyncCheckpointState) service.SyncStats {
@@ -643,6 +658,14 @@ func (r *SyncRunner) processDocuments(ctx context.Context, taskContext dao.SyncT
 				recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "file",
 					"[WARN] Skipped oversized file "+sourceDocumentName(sourceDocument)+": "+err.Error())
 				recordLocalSyncSkip(taskContext, sourceDocument, "oversized", err)
+				localProgressFileDone(taskContext, sourceDocument, service.DocumentUpsertResult{}, err)
+				continue
+			}
+			if errors.Is(err, service.ErrInvalidDocumentParser) {
+				stats.Skipped++
+				recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "file",
+					"[WARN] Skipped document with invalid parser "+sourceDocumentName(sourceDocument)+": "+err.Error())
+				recordLocalSyncSkip(taskContext, sourceDocument, "invalid_parser", err)
 				localProgressFileDone(taskContext, sourceDocument, service.DocumentUpsertResult{}, err)
 				continue
 			}

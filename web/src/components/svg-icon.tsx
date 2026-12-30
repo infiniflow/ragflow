@@ -166,6 +166,7 @@ const svgIcons = [
   LLMFactory.AtmoRouter,
   LLMFactory.AMDTokenLab,
   LLMFactory.BF16,
+  LLMFactory.Airub,
   LLMFactory.Wafer,
 ];
 

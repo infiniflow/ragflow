@@ -14,6 +14,7 @@
  *  limitations under the License.
  */
 
+import { CirclePile, PackageSearch } from 'lucide-react';
 import { HomeIcon } from '../svg-icon';
 
 export enum EmptyType {
@@ -47,12 +48,12 @@ export const EmptyCardData = {
     notFoundKey: 'empty.notFoundChat',
   },
   [EmptyCardType.Search]: {
-    icon: <HomeIcon name="searches" width={'24'} />,
+    icon: <PackageSearch size={24} />,
     titleKey: 'empty.searchTitle',
     notFoundKey: 'empty.notFoundSearch',
   },
   [EmptyCardType.Memory]: {
-    icon: <HomeIcon name="memory" width={'24'} />,
+    icon: <CirclePile size={24} />,
     titleKey: 'empty.memoryTitle',
     notFoundKey: 'empty.notFoundMemory',
   },
