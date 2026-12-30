@@ -15,6 +15,7 @@
  */
 
 import { Operator } from '@/constants/agent';
+import { isAutomatioOperator } from './automatio-tool-name';
 import { isExaOperator } from './exa-tool-name';
 import { isGainflowOperator } from './gainflow-tool-name';
 import { isScrapeDoOperator } from './scrapedo-tool-name';
@@ -36,6 +37,9 @@ export function isOctenOperator(value: unknown): boolean {
 // TinyFish tool `tinyfish` or `tinyfish_search`); map them to the operator so
 // the editor opens the matching settings form.
 export function toolFormComponentName(name: string | undefined) {
+  if (isAutomatioOperator(name)) {
+    return Operator.AutomatioSearch;
+  }
   if (isExaOperator(name)) {
     return Operator.ExaSearch;
   }
