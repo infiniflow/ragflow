@@ -82,6 +82,13 @@ func mergeContinuationRows(cells []pdf.TSRCell, boxInCrop []pdf.TextBox, cropped
 	if len(cells) == 0 || len(boxInCrop) == 0 || a.rendersOwnHTML() {
 		return cells
 	}
+	// The cells are rotated back into the page frame before this point, so a
+	// quarter-turn crop carries its TSR row bands as vertical strips here and
+	// a horizontal-row merge would join the wrong components. A half turn
+	// keeps horizontal bands and is safe to merge.
+	if rot.Angle%180 != 0 {
+		return cells
+	}
 	var separator func(prev, cur pdf.TSRCell) bool
 	if rot.Angle == 0 {
 		separator = ImageGridlineSeparator(croppedImg, cells)
