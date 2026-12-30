@@ -1140,6 +1140,60 @@ func applyPausedAttachment(ansData map[string]any, pausedAttachment any) {
 	}
 }
 
+// agentTraceItem is one entry of the execution trace returned by
+// POST /api/v1/agents/chat/completions when the request sets return_trace:
+// {component_id, trace: [<node_finished data>]}. The node payload is kept as
+// raw JSON so numbers inside it (for example 64-bit ids) are echoed verbatim.
+type agentTraceItem struct {
+	ComponentID json.RawMessage   `json:"component_id"`
+	Trace       []json.RawMessage `json:"trace"`
+}
+
+// appendAgentTraceItem records one node_finished payload in the execution
+// trace. A payload that is not a JSON object is skipped, matching the other
+// node_finished handling in this handler.
+func appendAgentTraceItem(items []agentTraceItem, data string) []agentTraceItem {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(data), &fields); err != nil || fields == nil {
+		return items
+	}
+	item := agentTraceItem{
+		ComponentID: json.RawMessage("null"),
+		Trace:       []json.RawMessage{json.RawMessage(data)},
+	}
+	if id, ok := fields["component_id"]; ok {
+		item.ComponentID = id
+	}
+	return append(items, item)
+}
+
+// withAgentTrace returns ev with the trace accumulated so far attached as
+// data.trace. Only node_finished events carry the trace; other events, and a
+// node_finished payload that is not a JSON object, are returned unchanged.
+func withAgentTrace(ev canvas.RunEvent, items []agentTraceItem) canvas.RunEvent {
+	if ev.Type != "node_finished" {
+		return ev
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(ev.Data), &fields); err != nil || fields == nil {
+		return ev
+	}
+	if items == nil {
+		items = []agentTraceItem{}
+	}
+	encoded, err := json.Marshal(items)
+	if err != nil {
+		return ev
+	}
+	fields["trace"] = encoded
+	data, err := json.Marshal(fields)
+	if err != nil {
+		return ev
+	}
+	ev.Data = string(data)
+	return ev
+}
+
 // AgentChatCompletions POST /api/v1/agents/chat/completions
 //
 // Runs one agent turn and answers either with JSON (`stream: false`) or with an
@@ -1295,10 +1349,17 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 		c.Writer.Header().Set("Connection", "keep-alive")
 		emitted := false
 		doneSent := false
+		var traceItems []agentTraceItem
 		for ev := range events {
 			h.persistAgentToolInvocations(c.Request.Context(), req.AgentID, ev)
 			if ev.Type == "error" && req.ChannelContext == nil {
 				ev = convertAgentRunErrorToMessage(ev)
+			}
+			// With return_trace, each node_finished event carries the trace
+			// of every node finished so far in data.trace.
+			if req.ReturnTrace && ev.Type == "node_finished" {
+				traceItems = appendAgentTraceItem(traceItems, ev.Data)
+				ev = withAgentTrace(ev, traceItems)
 			}
 			emitted = true
 			if ev.Type == "done" {
@@ -1363,6 +1424,7 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 	reference := map[string]any{}
 	structuredOutput := map[string]any{}
 	var runUsage any
+	var traceItems []agentTraceItem
 	var finalAns *canvas.RunEvent
 	var waitingForUser *canvas.RunEvent
 	hasEvents := false
@@ -1399,6 +1461,9 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 			}
 			// Collect structured_output from node_finished events.
 			if ev.Type == "node_finished" {
+				if req.ReturnTrace {
+					traceItems = appendAgentTraceItem(traceItems, ev.Data)
+				}
 				if outputs, ok := evData["outputs"].(map[string]any); ok {
 					if structured, ok := outputs["structured"]; ok {
 						if componentID, ok := evData["component_id"].(string); ok {
@@ -1454,6 +1519,7 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 	//   final_ans["data"]["reference"] = reference
 	//   final_ans["data"]["usage"] = run_usage (if present)
 	//   final_ans["data"]["structured"] = structured_output (if present)
+	//   final_ans["data"]["trace"] = trace_items (when return_trace is set)
 	var ansData map[string]any
 	if err := json.Unmarshal([]byte(finalAns.Data), &ansData); err != nil || ansData == nil {
 		ansData = map[string]any{}
@@ -1469,6 +1535,12 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 		ansData["structured"] = structuredOutput
 	}
 	applyPausedAttachment(ansData, pausedAttachment)
+	if req.ReturnTrace {
+		if traceItems == nil {
+			traceItems = []agentTraceItem{}
+		}
+		ansData["trace"] = traceItems
+	}
 
 	result := gin.H{
 		"event":      finalAns.Type,
