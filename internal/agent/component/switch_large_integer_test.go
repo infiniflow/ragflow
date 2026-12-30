@@ -18,8 +18,11 @@ package component
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
+	"strings"
 	"testing"
+	"time"
 
 	"ragflow/internal/agent/canvas"
 )
@@ -153,5 +156,101 @@ func TestSwitch_LargeIntegerRoutesToMatchingBranch(t *testing.T) {
 				t.Errorf("%#v %s %#v routed %v, want %s", c.left, c.op, c.right, targets, c.want)
 			}
 		})
+	}
+}
+
+func checkSwitchOperators(t *testing.T, left, right any, order int) {
+	t.Helper()
+	got := map[string]bool{}
+	want := map[string]bool{
+		"==": order == 0,
+		"!=": order != 0,
+		"<":  order < 0,
+		"<=": order <= 0,
+		">":  order > 0,
+		">=": order >= 0,
+	}
+	for _, op := range []string{"==", "!=", "<", "<=", ">", ">="} {
+		got[op] = runOp(t, "{{sys.val}}", op, right, map[string]any{"val": left})
+		if got[op] != want[op] {
+			t.Errorf("operator %s = %v, want %v", op, got[op], want[op])
+		}
+	}
+	if got["!="] == got["=="] ||
+		got["<="] != (got["<"] || got["=="]) ||
+		got[">="] != (got[">"] || got["=="]) {
+		t.Errorf("inconsistent operator results: %v", got)
+	}
+}
+
+func TestSwitch_LargeIntegerFloatConsistency(t *testing.T) {
+	cases := []struct {
+		name  string
+		left  any
+		right any
+		order int
+	}{
+		{"decimal above float binary value", "100000000000000000000000", float64(1e23), 1},
+		{"json number above float binary value", json.Number("100000000000000000000000"), float64(1e23), 1},
+		{"negative decimal below float binary value", "-100000000000000000000000", float64(-1e23), -1},
+		{"int64 equals same power of two float", int64(1 << 60), float64(1 << 60), 0},
+		{"string equals same power of two float", "1152921504606846976", float64(1 << 60), 0},
+		{"int64 above float", int64(1<<60 + 1), float64(1 << 60), 1},
+		{"int64 below float", int64(1<<60 - 1), float64(1 << 60), -1},
+		{"negative int64 equals negative float", int64(-(1 << 60)), float64(-(1 << 60)), 0},
+		{"adjacent snowflake strings", "11099848653006015581", "11099848653006015582", -1},
+		{"same snowflake string", "11099848653006015581", "11099848653006015581", 0},
+		{"uint64 and previous string", uint64(11099848653006015582), "11099848653006015581", 1},
+		{"checkpoint numbers", json.Number("9007199254740992"), json.Number("9007199254740993"), -1},
+		{"negative adjacent integers", int64(-9007199254740993), int64(-9007199254740992), -1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			checkSwitchOperators(t, c.left, c.right, c.order)
+		})
+		t.Run(c.name+"/reversed operands", func(t *testing.T) {
+			// Template references render the left operand as text, so check
+			// typed reversed operands against the comparison helpers directly.
+			if eq := equalFoldValues(c.right, c.left); eq != (c.order == 0) {
+				t.Errorf("reversed equality = %v, want %v", eq, c.order == 0)
+			}
+			if cmp, ok := compareSwitchNumbers(c.right, c.left); !ok || cmp != -c.order {
+				t.Errorf("reversed comparison = (%d, %v), want (%d, true)", cmp, ok, -c.order)
+			}
+		})
+	}
+}
+
+func TestSwitch_LargeIntegerLiteralLengthLimit(t *testing.T) {
+	const base = "9007199254740992"
+	// Every literal rounds to 2^53 as a float64 but is exactly greater.
+	literal := func(n int) string {
+		prefix := base + "."
+		return prefix + strings.Repeat("0", n-len(prefix)-1) + "1"
+	}
+	for _, n := range []int{511, 512, 513, 1000000} {
+		text := literal(n)
+		order := 1
+		if n > 512 {
+			order = 0
+		}
+		for _, kind := range []string{"string", "json.Number"} {
+			var v any = text
+			if kind == "json.Number" {
+				v = json.Number(text)
+			}
+			t.Run(fmt.Sprintf("%s/%d", kind, n), func(t *testing.T) {
+				start := time.Now()
+				if exact := exactSwitchNumber(v); (exact == nil) != (n > 512) {
+					t.Errorf("exactSwitchNumber nil = %v for length %d", exact == nil, n)
+				}
+				checkSwitchOperators(t, v, base, order)
+				checkSwitchOperators(t, base, v, -order)
+				checkSwitchOperators(t, v, float64(1<<53), order)
+				if elapsed := time.Since(start); elapsed > 5*time.Second {
+					t.Errorf("comparisons took %v", elapsed)
+				}
+			})
+		}
 	}
 }

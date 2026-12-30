@@ -511,7 +511,17 @@ func equalFoldValues(a, b any) bool {
 	// compare.
 	if _, ok := numericize(as); ok {
 		if _, ok2 := numericize(bs); ok2 {
-			cmp, _ := compareSwitchNumbers(as, bs)
+			// Keep float64 operands as they are: %v renders their shortest
+			// decimal form, which need not be the binary value that the
+			// ordered operators compare.
+			left, right := any(as), any(bs)
+			if _, ok := a.(float64); ok {
+				left = a
+			}
+			if _, ok := b.(float64); ok {
+				right = b
+			}
+			cmp, _ := compareSwitchNumbers(left, right)
 			return cmp == 0
 		}
 	}
@@ -561,6 +571,10 @@ func switchNumericFloat(v any) (float64, bool) {
 	return numericize(v)
 }
 
+// maxExactSwitchLiteral bounds the cost of exact rational parsing. Longer
+// literals keep the float64 comparison.
+const maxExactSwitchLiteral = 512
+
 // exactSwitchNumber returns the exact value of a Switch operand that
 // switchNumericFloat accepted. Numeric strings are parsed as decimals;
 // other kinds go through runtime.ExactNumberRatio. It returns nil when the
@@ -568,12 +582,18 @@ func switchNumericFloat(v any) (float64, bool) {
 func exactSwitchNumber(v any) *big.Rat {
 	switch x := v.(type) {
 	case string:
+		if len(x) > maxExactSwitchLiteral {
+			return nil
+		}
 		ratio, ok := new(big.Rat).SetString(x)
 		if !ok {
 			return nil
 		}
 		return ratio
 	case json.Number:
+		if len(x) > maxExactSwitchLiteral {
+			return nil
+		}
 		return runtime.ExactNumberRatio(x)
 	case uint64:
 		return new(big.Rat).SetUint64(x)
