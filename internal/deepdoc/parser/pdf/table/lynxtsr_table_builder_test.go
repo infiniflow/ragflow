@@ -147,6 +147,30 @@ func TestLynxTSRTableBuilderMergedCells(t *testing.T) {
 	}
 }
 
+// The count must fit the complete grid, whose first row holds no text here: the
+// join over two pages reads and removes that many rows.
+func TestLynxTSRTableBuilderCountsEmptyHeaderRows(t *testing.T) {
+	client := &fakeGrid{grid: lynxGrid([]float64{0, 50, 100, 150, 200}, []float64{0, 100, 200, 300},
+		StructureCell{0, 0, 2, 1}, StructureCell{0, 1, 1, 2})}
+	_, item := buildLynxTable(t, client, []pdf.TextBox{textAt(110, 60, "low"), textAt(210, 60, "high"), textAt(10, 110, "a"), textAt(10, 160, "b")})
+	if len(item.Grid) != 4 || item.HeaderRows != 2 {
+		t.Errorf("%d rows with %d header rows, want 4 with 2", len(item.Grid), item.HeaderRows)
+	}
+}
+
+// The columns of the two rows differ in width, as on two joined pages. Judged by
+// its box, the merged cell would also reach over the third column.
+func TestConstructTableUsesTheRecordedSpans(t *testing.T) {
+	item := pdf.TableItem{KeepGrid: true, Grid: [][]pdf.TSRCell{
+		{{X0: 0, X1: 200, Y1: 20, Text: "both", Label: labelSpan, ColSpan: 2, RowSpan: 1}, {X0: 100, X1: 200, Y1: 20}, {X0: 200, X1: 230, Y1: 20, Text: "tail"}},
+		{{X0: 0, X1: 80, Y0: 20, Y1: 40, Text: "a"}, {X0: 80, X1: 160, Y0: 20, Y1: 40, Text: "b"}, {X0: 160, X1: 230, Y0: 20, Y1: 40, Text: "c"}},
+	}}
+	html := compactHTML(strings.ReplaceAll(ConstructTable(nil, nil, "", &item), `"`, ""))
+	if !strings.Contains(html, "colspan=2>both<") || strings.Count(html, "tail") != 1 {
+		t.Errorf("want one cell over two columns, and its neighbour's text once: %s", html)
+	}
+}
+
 func TestLynxTSRTableBuilderModelFailure(t *testing.T) {
 	html, item := buildLynxTable(t, &fakeGrid{err: errors.New("no model")}, []pdf.TextBox{textAt(10, 10, "a")})
 	if len(item.Cells) != 0 || item.KeepGrid {
@@ -194,11 +218,9 @@ func TestStructureGridHeaderRows(t *testing.T) {
 	}
 }
 
-// TestLynxTSRTableAcrossPages joins a table with its continuation on the next
-// page, which repeats the header. Every row of both pages stays, also the empty
-// one, and the merged cells of the second page keep their spans.
-func TestLynxTSRTableAcrossPages(t *testing.T) {
-	part := func(page int, top, bottom float64, texts []pdf.TextBox, merged ...StructureCell) pdf.TableItem {
+// lynxTablePart builds one page's part of a table with the header name, from, to.
+func lynxTablePart(t *testing.T) func(int, float64, float64, []pdf.TextBox, ...StructureCell) pdf.TableItem {
+	return func(page int, top, bottom float64, texts []pdf.TextBox, merged ...StructureCell) pdf.TableItem {
 		client := &fakeGrid{grid: lynxGrid([]float64{0, 50, 100, 150, 200}, []float64{0, 100, 200, 300}, merged...)}
 		_, item := buildLynxTable(t, client, append([]pdf.TextBox{
 			textAt(10, 10, "name"), textAt(110, 10, "from"), textAt(210, 10, "to"),
@@ -208,6 +230,13 @@ func TestLynxTSRTableAcrossPages(t *testing.T) {
 		item.Positions = []pdf.Position{{PageNumbers: []int{page}, Left: 50, Right: 200, Top: top, Bottom: bottom}}
 		return item
 	}
+}
+
+// TestLynxTSRTableAcrossPages joins a table with its continuation on the next
+// page, which repeats the header. Every row of both pages stays, also the empty
+// one, and the merged cells of the second page keep their spans.
+func TestLynxTSRTableAcrossPages(t *testing.T) {
+	part := lynxTablePart(t)
 	heights, line := map[int]float64{0: 800, 1: 800}, map[int]float64{0: 10, 1: 10}
 	got := MergeTablesAcrossPages([]pdf.TableItem{
 		part(0, 690, 790, []pdf.TextBox{textAt(10, 60, "a"), textAt(110, 60, "1"), textAt(210, 60, "2"), textAt(10, 160, "b"), textAt(110, 160, "3")}),
@@ -215,6 +244,9 @@ func TestLynxTSRTableAcrossPages(t *testing.T) {
 	}, line, heights, nil)
 	if len(got) != 1 {
 		t.Fatalf("%d tables, want the two parts joined", len(got))
+	}
+	if len(got[0].Rows) != len(got[0].Grid) {
+		t.Errorf("%d text rows for a grid of %d", len(got[0].Rows), len(got[0].Grid))
 	}
 	html := compactHTML(strings.ReplaceAll(ConstructTable(got[0].Cells, nil, "", &got[0]), `"`, ""))
 	if n := strings.Count(html, "<tr>"); n != 7 {
@@ -225,5 +257,15 @@ func TestLynxTSRTableAcrossPages(t *testing.T) {
 	}
 	if !strings.Contains(html, "colspan=2>both<") {
 		t.Errorf("the merged cell of the second page lost its span: %s", html)
+	}
+}
+
+func TestTablesOfTwoBuildersAreNotJoined(t *testing.T) {
+	part := lynxTablePart(t)
+	first, second := part(0, 690, 790, []pdf.TextBox{textAt(10, 60, "a")}), part(1, 10, 110, []pdf.TextBox{textAt(10, 60, "b")})
+	second.KeepGrid = false
+	heights, line := map[int]float64{0: 800, 1: 800}, map[int]float64{0: 10, 1: 10}
+	if got := MergeTablesAcrossPages([]pdf.TableItem{first, second}, line, heights, nil); len(got) != 2 {
+		t.Errorf("%d tables, want 2: one keeps its grid and the other is cleaned", len(got))
 	}
 }

@@ -153,6 +153,16 @@ func TestLynxRowCuts(t *testing.T) {
 	}
 }
 
+func TestLynxEdgesEndWithThePicture(t *testing.T) {
+	// A picture 100 pixels high covers positions 0 to 50, and 50 is at pixel 101.
+	if got, want := lynxEdges([]int{10, 48, 50}, 100), []float64{0, 21, 97, 100}; !slices.Equal(got, want) {
+		t.Errorf("edges %v, want %v", got, want)
+	}
+	if got, want := lynxEdges([]int{10, 49}, 99), []float64{0, 21, 99}; !slices.Equal(got, want) {
+		t.Errorf("edges %v, want %v: no row of height 0", got, want)
+	}
+}
+
 type lynxGridAnswer struct {
 	Rows, Cols []int
 	Cells      []LynxCell

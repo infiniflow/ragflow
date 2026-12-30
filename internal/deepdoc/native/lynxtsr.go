@@ -147,11 +147,14 @@ func lynxRowCuts(scores []float32) []int {
 }
 
 // lynxEdges turns cuts into edges in canvas pixels, from 0 to the picture's end.
+// The last position can reach over that end, and a cut there bounds no row.
 func lynxEdges(cuts []int, end float64) []float64 {
 	edges := make([]float64, 0, len(cuts)+2)
 	edges = append(edges, 0)
 	for _, q := range cuts {
-		edges = append(edges, (float64(q)+0.5)*lynxBand)
+		if edge := (float64(q) + 0.5) * lynxBand; edge < end {
+			edges = append(edges, edge)
+		}
 	}
 	return append(edges, end)
 }

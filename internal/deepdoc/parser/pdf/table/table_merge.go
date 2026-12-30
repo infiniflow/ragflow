@@ -104,6 +104,7 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 			right := &tables[jt.idx]
 			if !pageEdgeTablesMatch(it.region, jt.region, pageHeights, medianHeights) ||
 				anchor.RenderVH != right.RenderVH ||
+				anchor.KeepGrid != right.KeepGrid || // cleaned and rendered in different ways
 				hasTableBoundary(boxesByPage[it.page], it.region, jt.region) ||
 				hasTableBoundary(boxesByPage[jt.page], it.region, jt.region) {
 				break
@@ -202,10 +203,12 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 			// inflating item.Grid with a spurious empty row that R-based
 			// grouping never produces. See table_construct.go DropAllEmptyRows
 			// for the matching per-page fix.
-			if len(anchor.Grid) > 0 && HasText(anchor.Grid) && !anchor.KeepGrid {
-				anchor.Grid = DropAllEmptyRows(anchor.Grid)
-				anchor.Grid = CleanupOrphanColumns(anchor.Grid)
-				anchor.Grid = CleanupOrphanRows(anchor.Grid)
+			if len(anchor.Grid) > 0 && HasText(anchor.Grid) {
+				if !anchor.KeepGrid {
+					anchor.Grid = DropAllEmptyRows(anchor.Grid)
+					anchor.Grid = CleanupOrphanColumns(anchor.Grid)
+					anchor.Grid = CleanupOrphanRows(anchor.Grid)
+				}
 				anchor.Rows = RowsToStrings(anchor.Grid)
 			}
 		}

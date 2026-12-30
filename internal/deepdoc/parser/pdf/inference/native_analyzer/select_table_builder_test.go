@@ -40,6 +40,15 @@ func TestSelectTableBuilder(t *testing.T) {
 	if err := SelectTableBuilder(TableBuilderLynxTSR, dir); err == nil || tableBuilder != TableBuilderDeepDoc {
 		t.Errorf("LynxTSR without its model files: %v, chose %q", err, tableBuilder)
 	}
+	folders := t.TempDir()
+	for _, file := range []string{native.LynxTSRSplitterFile, native.LynxTSRMergerFile} {
+		if err := os.Mkdir(filepath.Join(folders, file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := SelectTableBuilder(TableBuilderLynxTSR, folders); err == nil || tableBuilder != TableBuilderDeepDoc {
+		t.Errorf("folders in place of the model files: %v, chose %q", err, tableBuilder)
+	}
 	for _, file := range []string{native.LynxTSRSplitterFile, native.LynxTSRMergerFile} {
 		if err := os.WriteFile(filepath.Join(dir, file), nil, 0o600); err != nil {
 			t.Fatal(err)

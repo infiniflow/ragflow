@@ -109,8 +109,12 @@ func SelectTableBuilder(name, modelDir string) error {
 		return nil
 	case TableBuilderLynxTSR:
 		for _, file := range []string{native.LynxTSRSplitterFile, native.LynxTSRMergerFile} {
-			if _, err := os.Stat(filepath.Join(modelDir, file)); err != nil {
+			info, err := os.Stat(filepath.Join(modelDir, file))
+			if err != nil {
 				return fmt.Errorf("table builder %q: %w", name, err)
+			}
+			if !info.Mode().IsRegular() {
+				return fmt.Errorf("table builder %q: %s is not a file", name, filepath.Join(modelDir, file))
 			}
 		}
 		tableBuilder = TableBuilderLynxTSR
