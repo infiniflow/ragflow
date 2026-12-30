@@ -40,4 +40,20 @@ describe('TreeView split-click disclosure', () => {
       expect(disclosure.querySelector('svg')).toHaveClass('rotate-90');
     });
   });
+
+  it('respects reduced motion for the row-click disclosure chevron', () => {
+    render(
+      <TreeView
+        data={{
+          id: 'parent',
+          name: 'Parent',
+          hasChildren: true,
+          children: [{ id: 'child', name: 'Child' }],
+        }}
+      />,
+    );
+
+    const chevron = screen.getByRole('button').querySelector('svg');
+    expect(chevron).toHaveClass('ease-out', 'motion-reduce:transition-none');
+  });
 });
