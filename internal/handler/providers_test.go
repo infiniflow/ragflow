@@ -366,6 +366,27 @@ func TestMergeProviderModelsPreservesCatalogTools(t *testing.T) {
 	}
 }
 
+func TestBeatAPICatalogFallbackAfterFailedRefresh(t *testing.T) {
+	t.Setenv(common.EnvAllowAnyHost, "")
+	for _, tc := range []struct {
+		baseURL  string
+		fallback bool
+	}{
+		{"", false},
+		{"http://127.0.0.1/v1", true},
+	} {
+		items, err := FetchProviderModels(t.Context(), "BeatAPI", "", tc.baseURL, "")
+		if err != nil || len(items) == 0 {
+			t.Fatalf("catalog = %v, err = %v", items, err)
+		}
+		for _, item := range items {
+			if (item["catalog_fallback"] == true) != tc.fallback {
+				t.Fatalf("unexpected catalog source for %v: %v", tc, item)
+			}
+		}
+	}
+}
+
 func TestMergeProviderModelsRespectsExplicitRemoteNoTools(t *testing.T) {
 	static := []map[string]interface{}{
 		{

@@ -1,7 +1,7 @@
 {
   "name": "BeatAPI",
   "url": {
-    "default": "https://api.beatapi.io/v1"
+    "default": "https://direct.beatapi.io/v1"
   },
   "url_suffix": {
     "chat": "chat/completions",

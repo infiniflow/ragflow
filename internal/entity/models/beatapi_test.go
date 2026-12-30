@@ -22,9 +22,10 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"ragflow/internal/common"
 	"slices"
 	"testing"
+
+	"ragflow/internal/common"
 )
 
 func newBeatAPIForTest(baseURL string) *BeatAPIModel {
@@ -55,7 +56,7 @@ func TestBeatAPIFactory(t *testing.T) {
 
 func TestBeatAPIRejectsNonPublicEndpoints(t *testing.T) {
 	t.Setenv(common.EnvAllowAnyHost, "")
-	driver := newBeatAPIForTest("https://api.beatapi.io/v1")
+	driver := newBeatAPIForTest("https://direct.beatapi.io/v1")
 	if driver.baseModel.httpClient != common.GetSSRFHTTPClient() {
 		t.Fatal("BeatAPI must use the cloud provider HTTP client")
 	}
@@ -129,7 +130,7 @@ func TestBeatAPIProviderConfig(t *testing.T) {
 func TestBeatAPIChatSendsAPIKey(t *testing.T) {
 	withSSRFBypass(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/chat/completions" {
+		if r.URL.Path != "/v1/chat/completions" {
 			t.Errorf("path=%s", r.URL.Path)
 		}
 		if got := r.Header.Get("Authorization"); got != "Bearer sk-gw-test" {
@@ -141,7 +142,7 @@ func TestBeatAPIChatSendsAPIKey(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Errorf("decode request: %v", err)
 		}
-		if body.Model != "claude-sonnet-5-5" {
+		if body.Model != "deepseek-v4.1-flash" {
 			t.Errorf("model=%q", body.Model)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -153,9 +154,9 @@ func TestBeatAPIChatSendsAPIKey(t *testing.T) {
 	defer srv.Close()
 
 	usage := &common.ModelUsage{}
-	resp, err := newBeatAPIForTest(srv.URL).ChatWithMessages(
+	resp, err := newBeatAPIForTest(srv.URL+"/v1").ChatWithMessages(
 		t.Context(),
-		"claude-sonnet-5-5",
+		"deepseek-v4.1-flash",
 		[]Message{{Role: "user", Content: "ping"}},
 		&APIConfig{ApiKey: &testAPIKey},
 		nil,
@@ -168,6 +169,45 @@ func TestBeatAPIChatSendsAPIKey(t *testing.T) {
 		t.Errorf("Answer=%q", *resp.Answer)
 	}
 	assertModelUsage(t, usage, 3, 5, 8)
+}
+
+func TestBeatAPIClaudeUsesMessages(t *testing.T) {
+	withSSRFBypass(t)
+	srv := newAnthropicServer(t, "/v1/messages", func(t *testing.T, body map[string]interface{}, w http.ResponseWriter) {
+		if body["model"] != "claude-sonnet-5-5" {
+			t.Errorf("model=%v", body["model"])
+		}
+		if body["stream"] == true {
+			w.Header().Set("Content-Type", "text/event-stream")
+			for _, event := range []string{
+				`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"pong"}}`,
+				`{"type":"message_stop"}`,
+			} {
+				_, _ = w.Write([]byte("data: " + event + "\n\n"))
+			}
+			return
+		}
+		_, _ = w.Write([]byte(`{"type":"message","content":[{"type":"text","text":"pong"}],"stop_reason":"end_turn"}`))
+	})
+	defer srv.Close()
+	driver := newBeatAPIForTest("https://unused.invalid/v1").NewInstance(map[string]string{"default": srv.URL + "/v1"})
+	key := "test-key"
+	api := &APIConfig{ApiKey: &key}
+	messages := []Message{{Role: "user", Content: "ping"}}
+	resp, err := driver.ChatWithMessages(t.Context(), "claude-sonnet-5-5", messages, api, nil, &common.ModelUsage{})
+	if err != nil || resp == nil || resp.Answer == nil || *resp.Answer != "pong" {
+		t.Fatalf("Claude response=%v, err=%v", resp, err)
+	}
+	var answer string
+	err = driver.ChatStreamlyWithSender(t.Context(), "claude-sonnet-5-5", messages, api, nil, &common.ModelUsage{}, func(text, _ *string) error {
+		if text != nil && *text != "[DONE]" {
+			answer += *text
+		}
+		return nil
+	})
+	if err != nil || answer != "pong" {
+		t.Fatalf("Claude stream=%q, err=%v", answer, err)
+	}
 }
 
 func TestBeatAPIListModelsAndCheckConnection(t *testing.T) {
@@ -193,6 +233,7 @@ func TestBeatAPIListModelsAndCheckConnection(t *testing.T) {
 				{"id": "glm-5.4"},
 				{"id": "kimi-k3.1-pro"},
 				{"id": "beatapi-unknown-chat"},
+				{"id": "gemini-3.8-flash-tts"},
 			},
 		})
 	}))

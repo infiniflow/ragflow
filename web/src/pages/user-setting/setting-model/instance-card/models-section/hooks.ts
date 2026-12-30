@@ -325,6 +325,7 @@ export function useModelsCatalog({
     Record<string, IProviderModelItem>
   >({});
   const catalogOverridesRef = useRef(catalogOverrides);
+  const liveDraftConnection = useRef<ResolvedCreds | null>(null);
   const [manualListLoading, setManualListLoading] = useState(false);
   const [hasFetched, setHasFetched] = useState(false);
   const onCatalogFetchedRef = useRef(onCatalogFetched);
@@ -429,9 +430,28 @@ export function useModelsCatalog({
           : {}),
       });
       if (ret?.code === 0) {
-        const merged = applyCatalogOverrides(
-          (ret.data as IProviderModelItem[]) ?? [],
-        );
+        const items = (ret.data as IProviderModelItem[]) ?? [];
+        if (
+          providerName === LLMFactory.BeatAPI &&
+          instanceName === DRAFT_INSTANCE_SENTINEL
+        ) {
+          const previous = liveDraftConnection.current;
+          const fallback = items[0]?.catalog_fallback;
+          // Keep the last successful listing for this connection, including
+          // explicit empty features. A new key or endpoint starts fresh.
+          if (
+            fallback &&
+            previous &&
+            previous.apiKey === apiKey &&
+            previous.baseUrl === baseUrl &&
+            previous.region === region
+          )
+            return;
+          liveDraftConnection.current = fallback
+            ? null
+            : { apiKey, baseUrl, region };
+        }
+        const merged = applyCatalogOverrides(items);
         setCatalog(merged);
         onCatalogFetchedRef.current?.(merged);
       }
@@ -601,6 +621,7 @@ export function useModelsDerived({
       const model_types = normalizeModelTypes(
         im.model_types ?? im.model_type ?? [],
       );
+      // A silent listing leaves an existing draft declaration in force.
       const catalogFeats =
         catalogFeatures.get(modelNameKey(im.name)) ?? im.features ?? null;
       const features =

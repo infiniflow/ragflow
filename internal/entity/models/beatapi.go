@@ -27,17 +27,11 @@ import (
 
 const beatAPIProviderName = "BeatAPI"
 
-// BeatAPIModel drives BeatAPI (https://api.beatapi.io/v1), an OpenAI-compatible
-// multi-model API gateway. GET /v1/models returns the public text model list
-// when called without an Authorization header and returns HTTP 401
-// (invalid_api_key) for an empty or invalid Bearer token; entries omit
-// capability fields, so BeatAPIModel sets AllowEmptyAPIKey = false to enforce
-// non-empty credentials in CheckConnection and key-gated listing while
-// preserving declared catalog metadata (context_length, max_output,
-// model_types including vision) from conf/models/beatapi.json instead of
-// falling back to name-based inference.
+// BeatAPIModel uses Anthropic Messages for Claude and OpenAI Chat Completions
+// for the other text models. The public model list omits capability fields.
 type BeatAPIModel struct {
 	*OpenAIAPICompatibleModel
+	claude *AnthropicModel
 }
 
 // NewBeatAPIModel creates a BeatAPI model driver.
@@ -47,6 +41,7 @@ func NewBeatAPIModel(baseURL map[string]string, urlSuffix URLSuffix) *BeatAPIMod
 	model.baseModel.AllowEmptyAPIKey = false
 	return &BeatAPIModel{
 		OpenAIAPICompatibleModel: model,
+		claude:                   NewAnthropicModel(baseURL, URLSuffix{Chat: "messages"}),
 	}
 }
 
@@ -58,6 +53,21 @@ func (m *BeatAPIModel) Name() string {
 // NewInstance returns a driver bound to the given base URL.
 func (m *BeatAPIModel) NewInstance(baseURL map[string]string) ModelDriver {
 	return NewBeatAPIModel(baseURL, m.baseModel.URLSuffix)
+}
+
+func (m *BeatAPIModel) chatDriver(name string) ModelDriver {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(name)), "claude-") {
+		return m.claude
+	}
+	return m.OpenAIAPICompatibleModel
+}
+
+func (m *BeatAPIModel) ChatWithMessages(ctx context.Context, name string, messages []Message, api *APIConfig, cfg *ChatConfig, usage *common.ModelUsage) (*ChatResponse, error) {
+	return m.chatDriver(name).ChatWithMessages(ctx, name, messages, api, cfg, usage)
+}
+
+func (m *BeatAPIModel) ChatStreamlyWithSender(ctx context.Context, name string, messages []Message, api *APIConfig, cfg *ChatConfig, usage *common.ModelUsage, send func(*string, *string) error) error {
+	return m.chatDriver(name).ChatStreamlyWithSender(ctx, name, messages, api, cfg, usage, send)
 }
 
 type beatAPIModelList struct {
@@ -124,7 +134,8 @@ func (m *BeatAPIModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]
 	models := make([]ListModelResponse, 0, len(list.Data))
 	for _, item := range list.Data {
 		name := strings.TrimSpace(item.ID)
-		if name == "" {
+		// The public list also includes speech models without output metadata.
+		if name == "" || strings.HasSuffix(strings.ToLower(name), "-tts") {
 			continue
 		}
 		if outMods := beatAPIOutputModalities(item); len(outMods) > 0 && !beatAPIContainsFold(outMods, "text") {

@@ -386,6 +386,13 @@ func FetchProviderModels(ctx context.Context, providerName, apiKey, baseURL, reg
 
 	// 4. Merge: static as base, remote overrides on name conflicts.
 	result := mergeProviderModels(staticModels, remoteModels)
+	// A failed refresh must not turn a live no-tools declaration into
+	// a positive one just because the bundled BeatAPI entry supports tools.
+	if remoteFetchErr != nil && strings.EqualFold(providerName, "BeatAPI") {
+		for _, item := range result {
+			item["catalog_fallback"] = true
+		}
+	}
 
 	// 5. Fill missing model types using only the merged list.
 	fillProviderModelMapTypes(result)

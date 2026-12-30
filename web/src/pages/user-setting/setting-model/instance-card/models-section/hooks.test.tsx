@@ -126,6 +126,56 @@ jest.mock('../available-models', () => ({
   sortModelTypes: (types: string[]) => types,
 }));
 
+describe('BeatAPI draft refresh', () => {
+  it('keeps live no-tools on failure, accepts recovery and resets on a new key', async () => {
+    const model = { name: 'gpt-6-luna', model_types: ['chat'], max_tokens: 1 };
+    const fallback = {
+      code: 0,
+      data: [{ ...model, features: ['is_tools'], catalog_fallback: true }],
+    };
+    const noTools = { code: 0, data: [{ ...model, features: [] }] };
+    mockListProviderModels
+      .mockReset()
+      .mockResolvedValueOnce(fallback)
+      .mockResolvedValueOnce(noTools)
+      .mockResolvedValueOnce(fallback)
+      .mockResolvedValueOnce({
+        code: 0,
+        data: [{ ...model, features: ['is_tools'] }],
+      })
+      .mockResolvedValueOnce(noTools)
+      .mockResolvedValueOnce(fallback);
+    let apiKey = 'first';
+    const onCatalogFetched = jest.fn();
+    const { result } = renderHook(() =>
+      useModelsCatalog({
+        providerName: 'BeatAPI',
+        instanceName: DRAFT_INSTANCE_SENTINEL,
+        hideActions: true,
+        resolveCreds: () => ({ apiKey, baseUrl: undefined }),
+        instanceModels: undefined,
+        apiKeyValue: apiKey,
+        baseUrlValue: undefined,
+        onCatalogFetched,
+      }),
+    );
+    const refresh = async (expected: boolean) => {
+      await act(async () => result.current.handleListModels());
+      expect(
+        buildModelInfo(result.current.catalog, true)[0].extra?.is_tools,
+      ).toBe(expected);
+    };
+    await refresh(true);
+    await refresh(false);
+    await refresh(false);
+    expect(onCatalogFetched).toHaveBeenCalledTimes(2);
+    await refresh(true);
+    await refresh(false);
+    apiKey = 'second';
+    await refresh(true);
+  });
+});
+
 describe('Bedrock model credentials', () => {
   beforeEach(() => {
     mockListProviderModels.mockReset().mockResolvedValue({ code: 0, data: [] });
