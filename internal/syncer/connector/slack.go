@@ -624,6 +624,11 @@ func (c *SlackConnector) joinChannel(ctx context.Context, channel slackChannel) 
 // The pattern is grouped so a top-level alternation such as "general|random"
 // stays anchored on every branch instead of becoming "^general" or "random$".
 func compileSlackChannelPattern(pattern string) (*regexp.Regexp, error) {
+	// Validate the pattern on its own first: wrapping can turn a malformed
+	// pattern such as "a)|(?:b" into a valid expression with different meaning.
+	if _, err := regexp.Compile(pattern); err != nil {
+		return nil, err
+	}
 	return regexp.Compile("^(?:" + pattern + ")$")
 }
 

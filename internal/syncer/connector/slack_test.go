@@ -1386,3 +1386,21 @@ func TestSlackChannelRegexMatchesTheWholeName(t *testing.T) {
 		})
 	}
 }
+
+func TestSlackChannelRegexRejectsPatternsThatOnlyCompileWhenWrapped(t *testing.T) {
+	all := []slackChannel{{ID: "C1", Name: "general"}, {ID: "C2", Name: "random"}, {ID: "C3", Name: "devrandom"}}
+	for _, pattern := range []string{"general)|(?:random", "(unclosed", "[a-"} {
+		_, err := filterSlackChannels(all, []string{pattern}, true)
+		var validationErr *ConnectorValidationError
+		if !errors.As(err, &validationErr) {
+			t.Fatalf("filterSlackChannels(%q) error = %v, want ConnectorValidationError", pattern, err)
+		}
+		if slackChannelSelected(slackChannel{ID: "C3", Name: "devrandom"}, []string{pattern}, true) {
+			t.Fatalf("slackChannelSelected must not select a channel through malformed pattern %q", pattern)
+		}
+	}
+	got, err := filterSlackChannels(all, []string{"general|random"}, true)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("filterSlackChannels(general|random) = %v, %v, want 2 channels", got, err)
+	}
+}
