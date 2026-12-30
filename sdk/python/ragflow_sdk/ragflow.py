@@ -28,6 +28,13 @@ class RAGFlowError(Exception):
     """An operation on the RAGFlow client failed."""
 
 
+def _normalize_optional_id(value: Any, field: str) -> str | None:
+    """Type-check and strip an optional mode-critical id."""
+    if value is not None and not isinstance(value, str):
+        raise ValueError(f"{field} must be a string")
+    return value.strip() if value is not None else None
+
+
 class RAGFlow:
     def __init__(self, api_key, base_url, version="v1"):
         """
@@ -96,16 +103,15 @@ class RAGFlow:
         ``"general"``. ``parse_type=2`` selects an ingestion pipeline and requires
         ``pipeline_id`` and a pinned ``pipeline_version_id``.
         """
-        if parser_id is not None and not isinstance(parser_id, str):
-            raise ValueError("parser_id must be a string")
-        if pipeline_id is not None and not isinstance(pipeline_id, str):
-            raise ValueError("pipeline_id must be a string")
-        parser_id = parser_id.strip() if parser_id is not None else None
-        pipeline_id = pipeline_id.strip() if pipeline_id is not None else None
+        parser_id = _normalize_optional_id(parser_id, "parser_id")
+        pipeline_id = _normalize_optional_id(pipeline_id, "pipeline_id")
+        pipeline_version_id = _normalize_optional_id(pipeline_version_id, "pipeline_version_id")
 
         if parse_type == 1:
             if pipeline_id:
                 raise ValueError("pipeline_id must not be set when parse_type is 1 (BuiltIn)")
+            if pipeline_version_id:
+                raise ValueError("pipeline_version_id must be omitted when parse_type is 1 (BuiltIn)")
             if parser_id == "":
                 raise ValueError("parser_id must not be empty when parse_type is 1 (BuiltIn)")
             selection = {"parser_id": parser_id or "general"}
@@ -114,7 +120,9 @@ class RAGFlow:
                 raise ValueError("parser_id must not be set when parse_type is 2 (Pipeline)")
             if not pipeline_id:
                 raise ValueError("pipeline_id is required when parse_type is 2 (Pipeline)")
-            selection = {"pipeline_id": pipeline_id}
+            if not pipeline_version_id:
+                raise ValueError("pipeline_version_id is required when parse_type is 2 (Pipeline)")
+            selection = {"pipeline_id": pipeline_id, "pipeline_version_id": pipeline_version_id}
         else:
             raise ValueError("parse_type must be 1 (BuiltIn) or 2 (Pipeline)")
 
@@ -131,25 +139,7 @@ class RAGFlow:
         if language is not None:
             payload["language"] = language
 
-        # pipeline_version_id is mode-critical like parser_id/pipeline_id:
-        # required (non-empty string) for Pipeline mode, must be omitted
-        # for BuiltIn mode. Validate locally instead of forwarding a
-        # misconfiguration to the server.
-        if pipeline_version_id is not None and not isinstance(pipeline_version_id, str):
-            raise ValueError("pipeline_version_id must be a string")
-        pipeline_version_id = (pipeline_version_id or "").strip()
-        if parse_type == 2 and not pipeline_version_id:
-            raise ValueError(
-                "pipeline_version_id is required when parse_type is 2 (Pipeline)"
-            )
-        if parse_type == 1 and pipeline_version_id:
-            raise ValueError(
-                "pipeline_version_id must be omitted when parse_type is 1 (BuiltIn)"
-            )
-        if pipeline_version_id:
-            payload["pipeline_version_id"] = pipeline_version_id
-
-        res = self.post("/datasets", payload)
+                res = self.post("/datasets", payload)
         res = res.json()
         if res.get("code") == 0:
             return DataSet(self, res["data"])
