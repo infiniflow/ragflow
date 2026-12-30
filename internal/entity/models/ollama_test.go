@@ -463,6 +463,25 @@ func TestOllamaListModels(t *testing.T) {
 	}
 }
 
+func TestOllamaListModelsSendsConfiguredAPIKey(t *testing.T) {
+	withSSRFBypass(t)
+	ctx := t.Context()
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		_, _ = io.WriteString(w, `{"models":[{"name":"llama3:latest"}]}`)
+	}))
+	defer srv.Close()
+
+	apiKey := "secret-token"
+	if _, err := newOllamaForListModelsTest(srv.URL).ListModels(ctx, &APIConfig{ApiKey: &apiKey}); err != nil {
+		t.Fatalf("ListModels: %v", err)
+	}
+	if gotAuth != "Bearer secret-token" {
+		t.Fatalf("Authorization = %q, want Bearer secret-token", gotAuth)
+	}
+}
+
 func TestOllamaListModelsFallsBackToModelField(t *testing.T) {
 	withSSRFBypass(t)
 	ctx := t.Context()
