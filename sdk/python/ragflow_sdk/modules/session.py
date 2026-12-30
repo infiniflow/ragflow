@@ -129,7 +129,7 @@ class Session(Base):
             last_content = ""
             for message in self._stream_messages(res):
                 if message.content:
-                    last_content = message.content
+                    last_content = (last_content + message.content if not getattr(message, "waiting_for_user", False) else last_content) if self.__session_type == "agent" else message.content  # agent frames are deltas; chat frames are cumulative
                 yield message
             self._record_exchange(question, last_content)
             return
@@ -222,8 +222,8 @@ class Session(Base):
 
         message = self._structure_answer(json_data)
         if event == "message_end":
-            # Keep the final frame's content: it may carry the tail of the answer, and ask() records the last non-empty content.
-            if not message.content and not message.reference:
+            message.content = ""
+            if not message.reference:
                 return None
         return message
 
