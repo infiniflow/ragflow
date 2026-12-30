@@ -4855,7 +4855,17 @@ Tokenizer 会根据所选方式将内容存储为对应的数据结构。`,
         },
       },
       cancel: '取消',
+      tokenizerSearchMethodOptions: {
+        full_text: '全文检索',
+        embedding: '向量检索',
+      },
       filenameEmbeddingWeight: '文件名 Embedding 权重',
+      tokenizerFieldsOptions: {
+        text: '处理后的文本',
+        keywords: '关键词',
+        questions: '问题',
+        summary: '增强上下文',
+      },
       memoryWindowChars: '窗口字符数',
       memoryWindowCharsTip:
         '一段对话按该字符数切成编译单元，切点落在段落、换行或句子边界，不会把一句话切开。默认 3000，与 hindsight 的 retain 分块一致。',
