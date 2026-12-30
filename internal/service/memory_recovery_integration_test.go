@@ -604,16 +604,16 @@ func TestMemoryRawEngine(t *testing.T) {
 				time.Sleep(200 * time.Millisecond)
 			}
 			auth := serviceTestContext(t, tenant, tenant)
-			// Both public recall paths should find the same source under a fixed scope.
+			// Explicit and automatic raw-only recall should find the same source under a fixed scope.
 			for _, session := range []string{"s", "different"} {
-				req := MemoryRetrieveRequest{Types: []string{"raw"}, SessionID: session, AgentID: "agent", UserID: "user", Limit: 5}
-				filter := req.scope()
-				filter["memory_id"] = []string{id}
-				search, code, err := svc.memories.SearchMessage(auth, filter, req.searchParams())
+				explicit := MemorySearchRequest{MemoryIDs: []string{id}, Types: []string{"raw"}, SessionID: session, AgentID: "agent", UserID: "user", Limit: 5}
+				defaults := explicit
+				defaults.Types = nil
+				search, code, err := svc.memories.SearchMessages(auth, explicit)
 				if err != nil || code != common.CodeSuccess {
 					t.Fatal(code, err)
 				}
-				retrieve, code, err := svc.memories.Retrieve(auth, id, req)
+				retrieve, code, err := svc.memories.SearchMessages(auth, defaults)
 				if err != nil || code != common.CodeSuccess {
 					t.Fatal(code, err)
 				}

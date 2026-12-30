@@ -212,15 +212,15 @@ func TestParseMemoryPageLimit(t *testing.T) {
 		want      int
 		wantError string
 	}{
-		{name: "top_n default", key: "top_n", fallback: 5, query: "", want: 5},
+		{name: "top_n default", key: "top_n", fallback: 20, query: "", want: 20},
 		{name: "limit default", key: "limit", fallback: 10, query: "", want: 10},
-		{name: "top_n low bound", key: "top_n", fallback: 5, query: "?top_n=1", want: 1},
-		{name: "top_n high bound", key: "top_n", fallback: 5, query: "?top_n=100", want: 100},
+		{name: "top_n low bound", key: "top_n", fallback: 20, query: "?top_n=1", want: 1},
+		{name: "top_n high bound", key: "top_n", fallback: 20, query: "?top_n=100", want: 100},
 		{name: "limit low bound", key: "limit", fallback: 10, query: "?limit=1", want: 1},
 		{name: "limit high bound", key: "limit", fallback: 10, query: "?limit=100", want: 100},
-		{name: "top_n zero", key: "top_n", fallback: 5, query: "?top_n=0", wantError: "top_n must be between 1 and 100"},
-		{name: "top_n above cap", key: "top_n", fallback: 5, query: "?top_n=101", wantError: "top_n must be between 1 and 100"},
-		{name: "top_n not a number", key: "top_n", fallback: 5, query: "?top_n=lots", wantError: "top_n must be between 1 and 100"},
+		{name: "top_n zero", key: "top_n", fallback: 20, query: "?top_n=0", wantError: "top_n must be between 1 and 100"},
+		{name: "top_n above cap", key: "top_n", fallback: 20, query: "?top_n=101", wantError: "top_n must be between 1 and 100"},
+		{name: "top_n not a number", key: "top_n", fallback: 20, query: "?top_n=lots", wantError: "top_n must be between 1 and 100"},
 		{name: "limit zero", key: "limit", fallback: 10, query: "?limit=0", wantError: "limit must be between 1 and 100"},
 		{name: "limit above cap", key: "limit", fallback: 10, query: "?limit=101", wantError: "limit must be between 1 and 100"},
 		{name: "limit not a number", key: "limit", fallback: 10, query: "?limit=lots", wantError: "limit must be between 1 and 100"},
@@ -254,7 +254,7 @@ func TestParseMemoryPageLimit(t *testing.T) {
 }
 
 // TestSearchMessageRejectsInvalidTopN pins the endpoint-level limit check on
-// /messages/search, including the documented default of 5.
+// /messages/search, including the documented default of 20.
 func TestSearchMessageRejectsInvalidTopN(t *testing.T) {
 	for _, query := range []string{"top_n=0", "top_n=101", "top_n=abc"} {
 		t.Run(query, func(t *testing.T) {
@@ -282,7 +282,7 @@ func TestMemoryRejectsInvalidRawAgentChars(t *testing.T) {
 	h := &MemoryHandler{}
 	router := gin.New()
 	router.POST("/memories/:memory_id/answer", h.AnswerMemory)
-	router.POST("/memories/:memory_id/retrieve", h.RetrieveMemoryFacts)
+	router.GET("/messages/search", h.SearchMessage)
 	for _, value := range []string{"-1", "1.5", "bad", "", "null", "9999999999999999999999999"} {
 		jsonValue := value
 		if value == "bad" || value == "" {
@@ -291,7 +291,7 @@ func TestMemoryRejectsInvalidRawAgentChars(t *testing.T) {
 		body := fmt.Sprintf(`{"question":"What happened?","raw_agent_chars":%s}`, jsonValue)
 		for _, req := range []*http.Request{
 			httptest.NewRequest(http.MethodPost, "/memories/m/answer", strings.NewReader(body)),
-			httptest.NewRequest(http.MethodPost, "/memories/m/retrieve", strings.NewReader(body)),
+			httptest.NewRequest(http.MethodGet, "/messages/search?raw_agent_chars="+value, nil),
 		} {
 			w := httptest.NewRecorder()
 			router.ServeHTTP(w, req)

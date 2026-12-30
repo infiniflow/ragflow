@@ -6564,7 +6564,11 @@ Failure
 **GET** `/api/v1/messages/search?query={query}&memory_id={memory_id}&similarity_threshold={similarity_threshold}&keywords_similarity_weight={keywords_similarity_weight}&top_n={top_n}`
 
 Searches and retrieves messages from memory based on the provided `query` and other configuration parameters.
-Raw messages are returned with their stored text intact.
+This is also the unified memory recall endpoint: it replaces the former `POST /api/v1/memories/{memory_id}/retrieve`. With a non-empty `query`, recall automatically follows each memory's configured policy; when `message_type` is omitted, a Facts-enabled memory searches its fact rows and observations, while a raw-only memory searches `raw` plus any transcript and topic rows enabled by its ingest switches.
+
+An empty or whitespace-only `query` browses rows by the supplied filters, ordered by `valid_at` descending, without checking embedding models or calling them. Without `message_type`, it excludes `memory_entity`, `link`, `memory_topics`, and `memory_transcript` rows, and Raw content is returned in full.
+
+For a non-empty query, Raw content defaults to `1200` characters per row; pass `raw_agent_chars=0` to return the stored text in full.
 
 #### Request
 
@@ -6577,15 +6581,27 @@ Raw messages are returned with their stored text intact.
 ##### Request example
 
 ```bash
-curl --location 'http://{address}/api/v1/messages/search?query=%22who%20are%20you%3F%22&memory_id=6c8983badede11f083f184ba59bc53c7&similarity_threshold=0.2&keywords_similarity_weight=0.7&top_n=10' \
+curl --location 'http://{address}/api/v1/messages/search?query=%22who%20are%20you%3F%22&memory_id=6c8983badede11f083f184ba59bc53c7&similarity_threshold=0.2&keywords_similarity_weight=0.7&top_n=20' \
+--header 'Authorization: Bearer <YOUR_API_KEY>'
+```
+
+With experimental overrides in bracketed query form:
+
+```bash
+curl --location --get 'http://{address}/api/v1/messages/search' \
+--data-urlencode 'memory_id=6c8983badede11f083f184ba59bc53c7' \
+--data-urlencode 'query=Where did the user travel?' \
+--data-urlencode 'top_n=60' \
+--data-urlencode 'overrides[fusion]=rrf' \
+--data-urlencode 'overrides[transcript_quota]=0' \
 --header 'Authorization: Bearer <YOUR_API_KEY>'
 ```
 
 ##### Query parameters
 
-- `query`: `string`, *Required*
+- `query`: `string`, *Optional*
 
-  The search term or natural language question used to find relevant messages.
+  The search term or natural language question used to find relevant messages. An empty or whitespace-only value performs condition browsing without embedding-model validation or calls.
 
 - `memory_id`: `string` or `list[string]`, *Required*
 
@@ -6617,13 +6633,13 @@ curl --location 'http://{address}/api/v1/messages/search?query=%22who%20are%20yo
 
 - `top_n`: `int`, *Optional*
 
-  The maximum number of most relevant messages to return. This limits the result set size for efficiency. Defaults to `5`.
+  The maximum number of messages to return. Defaults to `20`. This also matches the Python SDK default.
 
-  - Range `1`–`100`. Values outside the range or non-numeric values are rejected with code `101`.
+  - Range `1`–`100`. Values outside the range or non-numeric values are rejected with code `101` and message `top_n must be between 1 and 100`.
 
 - `offset`: `int`, *Optional*
 
-  The number of matching messages to skip. Defaults to `0`.
+  The number of matching messages to skip. Defaults to `0`. Negative or non-integer values are rejected with code `101`.
 
 - `message_type`: `string` or `list[string]`, *Optional*
 
@@ -6636,6 +6652,28 @@ curl --location 'http://{address}/api/v1/messages/search?query=%22who%20are%20yo
 - `valid_at_from` / `valid_at_to`: `timestamp`, *Optional*
 
   Restricts the result to messages whose validity started inside the window. Items without `valid_at` are excluded by `valid_at_to`.
+
+- `query_date`: `string`, *Optional*
+
+  An explicit question date for Temporal recall, supplied to [Answer Memory](#answer-memory) as the question date. Accepts `YYYY-MM-DD`, server-local `YYYY-MM-DD HH:MM:SS`, or RFC 3339. A relative period in the question restricts the Temporal arm to that window; explicit `valid_at_from`/`valid_at_to` take precedence. An omitted or unparseable value leaves retrieval unchanged.
+
+- `raw_agent_chars`: `int`, *Optional*
+
+  Maximum characters kept per row for `raw` messages when `query` is non-empty. Defaults to `1200`; `0` returns the full stored text. An empty query never trims Raw rows. Negative, non-integer, or empty values return HTTP `400` with code `101` and message `raw_agent_chars must be a non-negative integer`.
+
+- `overrides[<name>]`: `string`, *Optional*
+
+  Experimental settings in bracketed query form, for example `overrides[fusion]=rrf&overrides[transcript_quota]=0`. Explicit zero values are preserved. Unknown keys and invalid values return code `101`.
+
+  - `arms`, `boosts` select recall channels and ranking adjustments using comma-separated names.
+  - `fusion` selects `rrf` (default) or `weighted_sum`.
+  - `topic_quota`, `overview_quota`, `entity_quota`, `transcript_quota` take non-negative integers.
+  - `observation_quota` and `evidence_floor` take ratios from 0 to 1.
+  - `superseded_last` accepts `on` or `off`.
+
+  Supplemental channels are off (`0`) by default. `overview_quota > 0` enables session topic outlines with lazy raw lead excerpts for visible rows only and cannot be combined with `topic_quota > 0` (code `101`). Explicit `*_quota > 0` values that conflict with `message_type` return code `101` (`topic_quota`/`overview_quota` require `memory_topics`, `transcript_quota` requires `memory_transcript`, `entity_quota` requires `entity`); explicit `0` is allowed. Unknown override names are rejected with code `101` (`unknown override: <name>`).
+
+  Headers also accept `X-RAGFlow-Fact-Trace: <trace-id>` (*Optional*, writes a retrieval trace when `RAGFLOW_MEMORY_TRACE_DIR` is set, the ID matches `^[A-Za-z0-9_-]{1,100}$`, and recall runs on the four-arm RRF path).
 
 Success
 
@@ -6822,148 +6860,29 @@ Reports whether a memory has finished ingesting, without returning its rows. Pol
 - `consolidation.status` is one of `idle`, `pending`, `running`, `waiting`, `failed` or `exhausted`. Use `POST /api/v1/memories/{memory_id}/consolidate` to restart an exhausted pass. Use `POST /api/v1/memories/{memory_id}/consolidation/reset` to retry the isolated rows counted by `failed_rows`.
 - `settled` is true when no tasks are outstanding, consolidation is idle, and either derived output exists (excluding raw, transcript, and topic rows) or a task has completed for the configured mode (raw write for raw-only memories, extraction otherwise) (even if all completed source `raw` messages were later forgotten or disabled). A raw-only memory or a successful extraction with zero facts can settle. Check `rows.facts` for fact availability. An unused memory or a memory with only failed writes remains unsettled. Isolated rows alone do not prevent readiness. If required counters or state cannot be read, the endpoint returns an error.
 
-### Retrieve Memory Facts
+### Migrating from Retrieve Memory Facts
 
-**POST** `/api/v1/memories/{memory_id}/retrieve`
+`POST /api/v1/memories/{memory_id}/retrieve` has been removed. Use [Search Message](#search-message) instead. Existing scripts that call the old endpoint must be upgraded separately; the old request body maps as follows:
 
-Lists or searches the facts one memory has extracted. When `types` is omitted, the default recall range follows the memory's configuration: a Facts-enabled memory searches its fact types and observations without automatically adding topic, transcript, or raw session-lead rows, while a raw-only memory searches `raw` plus any transcript and topic rows enabled by its ingest switches. Explicit `types` overrides this default.
+| Old POST body / path | GET `/api/v1/messages/search` |
+| --- | --- |
+| path `{memory_id}` | `memory_id={memory_id}` |
+| `query`, `limit`, `offset` | `query`, `top_n`, `offset` |
+| `types` | `message_type` (repeatable or comma-separated; canonical values only) |
+| `agent_id`, `session_id`, `user_id` | same query parameters |
+| `as_of`, `valid_at_from`, `valid_at_to`, `query_date` | same query parameters |
+| `similarity_threshold`, `keywords_similarity_weight` | same query parameters |
+| `raw_agent_chars` | `raw_agent_chars` (default `1200` for non-empty queries; `0` returns full text) |
+| `overrides` object, e.g. `{"fusion":"rrf","transcript_quota":6}` | bracketed parameters, e.g. `overrides[fusion]=rrf&overrides[transcript_quota]=6` |
+| `X-RAGFlow-Fact-Trace` header | same header |
 
-#### Request
-
-- Method: POST
-- URL: `/api/v1/memories/{memory_id}/retrieve`
-- Headers:
-  - `'Authorization: Bearer <YOUR_API_KEY>'`
-  - `'Content-Type: application/json'`
-  - `'X-RAGFlow-Fact-Trace: <trace-id>'` (*Optional*, writes a retrieval trace when `RAGFLOW_MEMORY_TRACE_DIR` is set, the ID matches `^[A-Za-z0-9_-]{1,100}$`, and recall runs on the four-arm RRF path)
-
-##### Body
-
-```json
-{
-    "query": "where does the user live",
-    "limit": 20,
-    "offset": 0,
-    "types": ["memory_facts"],
-    "as_of": "2026-02-11T09:12:03+08:00",
-    "valid_at_from": "2026-01-01T00:00:00+08:00",
-    "valid_at_to": "2026-03-01T00:00:00+08:00",
-    "similarity_threshold": 0.2,
-    "keywords_similarity_weight": 0.7,
-    "raw_agent_chars": 1200
-}
-```
-
-- `query`: `string`, *Optional*. A natural-language question. Empty lists facts newest first.
-- `limit`: `int`, *Optional*. Page size, default `20`. Values above `100` are clamped to `100` and never fail the request; values below or equal to `0` fall back to the default.
-- `offset`: `int`, *Optional*. Rows to skip. Default `0`. Negative values are rejected with code `101`.
-
-- `types`: `list[string]`, *Optional*. Each item must be a single canonical lowercase value from `raw`, `memory_facts`, `observation`, `memory_topics`, `memory_transcript`, `entity`, and `link`. The whitelist applies to the entire page. An empty array acts like an omitted field. Unknown names, commas, surrounding whitespace and empty items return code `101`.
-
-  When omitted, recall selects the range from the memory's configuration. A Facts-enabled memory searches its configured fact types and observations without adding automatic topic, transcript, or raw session-lead supplements. A raw-only memory always includes `raw`; it also includes `memory_transcript` when `RAGFLOW_MEMORY_INGEST_WRITE_TRANSCRIPT` is enabled and `memory_topics` when `RAGFLOW_MEMORY_INGEST_WRITE_TOPICS` is enabled. The two switches are independent, so either derived type can be searched without the other. Passing a non-empty `types` list takes precedence over the automatic default: recall searches only the listed rows, with the same validation and quota-override checks as before. Combining `memory_facts` with `raw` stays on the four-arm RRF path; including `memory_topics`, `memory_transcript`, `entity`, or `link` routes through the engine query path.
-
-  On the RRF path, each arm fetches `min(arm_candidate_cap, max(30, limit × 3))` candidates (bounded by the `RAGFLOW_MEMORY_RETRIEVAL_*` environment variables, defaults `120` / `300` / `300`), ranks a fixed page-one head (`min(limit × 3, fusion_pool_cap)` without a reranker or `min(limit × 5, rerank_pool_cap)` with one), keeps the unranked fused tail, deduplicates once, and slices by `offset`. For a fixed `limit`, candidate set, and reranker output, paging across offsets consumes the same bounded sequence once.
-
-- `agent_id`, `session_id`, `user_id`: `string`, *Optional*
-
-  Restrict recall to rows associated with the given agent, session, or user.
-
-- `as_of` / `valid_at_from` / `valid_at_to`: `timestamp`, *Optional*
-
-  Temporal filters with the same semantics as [Search Message](#search-message). They apply to the stored rows returned on the page, including supplemental passages and the source rows used in topic outlines. Filters can reduce the number of rows returned.
-
-- `query_date`: `string`, *Optional*
-
-  An explicit question date for Temporal recall. Accepts a date (`YYYY-MM-DD`), server-local timestamp (`YYYY-MM-DD HH:MM:SS`), or RFC 3339 timestamp. RFC 3339 uses the supplied offset to set calendar boundaries.
-
-  A question with a single supported relative period (“today”, “yesterday”, “this month”, “last month”, “今天”, “昨天”, “本月”, or “上个月”) restricts the Temporal arm to rows whose `valid_at` falls within that period, including its start and excluding its end. Other recall arms use their existing conditions. Explicit `valid_at_from` or `valid_at_to` takes precedence. `as_of` can apply together with the inferred period. An omitted or unparseable date leaves retrieval unchanged.
-
-- `similarity_threshold`, `keywords_similarity_weight`: *Optional*
-
-  Defaults to `0.2` and `0.7`, respectively. The similarity threshold is used by the embedding match and the text query. In reciprocal rank fusion, the BM25 arm has weight `0.5 + keywords_similarity_weight` and the semantic arm has weight `1`. Both inputs accept values in `[0.0, 1.0]`, including `0` and `1`. Invalid values are rejected with code `101`.
-
-- `raw_agent_chars`: `int`, *Optional*. Maximum characters kept per reply in a raw row. Defaults to `1200`. Long rows can also be shortened as a whole. Use `0` to return the stored text. Negative and non-integer values, including `null`, return HTTP 400 with code `101`.
-
-- `overrides`: `object`, *Optional*. Experimental settings can change without notice. Unknown top-level fields are ignored. Put tuning parameters inside `overrides` to apply them.
-
-##### Experimental overrides
-
-For example, to request transcript and overview rows with a question, send:
-
-```json
-{
-    "query": "Where did the user travel?",
-    "limit": 60,
-    "overrides": {"fusion": "rrf", "raw_quota": 6, "overview_quota": 8}
-}
-```
-
-- `arms`, `boosts` select recall channels and ranking adjustments using comma-separated names.
-- `fusion` selects `rrf` (default) or `weighted_sum`.
-- `topic_quota`, `overview_quota`, `entity_quota`, `raw_quota` take non-negative integers.
-- `observation_quota` and `evidence_floor` take ratios from 0 to 1.
-- `superseded_last` accepts `on` or `off`.
-
-Supplemental channels are off (`0`) by default; `overview_quota > 0` enables session topic outlines with lazy raw lead excerpts for visible rows only, and cannot be combined with `topic_quota > 0` (code `101`). Explicit `*_quota > 0` values that conflict with `types` return code `101` (`topic_quota`/`overview_quota` require `memory_topics`, `raw_quota` requires `memory_transcript`, `entity_quota` requires `entity`); explicit `0` is allowed. Unknown override names are rejected with code `101` (`unknown override: <name>`).
-
-#### Response
-
-Success
-
-```json
-{
-    "code": 0,
-    "data": [
-        {
-            "agent_id": "8db9c8eddfcc11f0b5da84ba59bc53c7",
-            "content": "The user lives in Berlin.",
-            "invalid_at": "",
-            "memory_id": "6c8983badede11f083f184ba59bc53c7",
-            "message_type": "memory_facts",
-            "source_id": "a1b2c3d4e5f6",
-            "status": true,
-            "valid_at": "2026-02-11 09:12:03",
-            "score": 0.83,
-            "retrieval": "semantic,bm25",
-            "context": "Planning a move to Berlin",
-            "fact_kind": "event"
-        }
-    ],
-    "message": "success"
-}
-```
-
-Optional fields appear only when the row carries them:
-
-- `score`: `float`. The fused relevance of this row for the question. Omitted when the request had no `query`.
-- `rerank_score`: `float`. The reranker's own score, present only when a reranker is configured on the memory and it judged this row.
-- `retrieval`: `string`. Comma-separated names of the recall arms that surfaced the row (`semantic`, `bm25`, `graph`, `temporal`).
-- `conflict_of`: `string`. The id of the row this one contradicts, when the memory paired two opposing statements.
-- `sources`: `list[object]`. Where the row was extracted from:
-
-  - `raw_message_id`: `string`. The message the evidence came from.
-  - `window_id`: `string`. The extraction window the row was produced in.
-  - `start_byte` / `end_byte`: `int`. The extraction window's byte range in the raw message.
-  - `turn_numbers` / `evidence_turn_numbers`: `list[int]`. The turns the window and the evidence cover.
-  - `evidence`: `string`. The extractor's quoted evidence for the statement.
-- `extraction_description`: `string`. The extractor's own note on the statement.
-- `context`: `string`. The scope the memory was written under (for example the project a preference belongs to). This is the memory's description at write time, not the surrounding conversation.
-- `fact_kind`: `string`. `event`, `preference`, or another extractor kind; distinguishes "an event with no date" from "a preference".
-
-Failure
-
-```json
-{
-    "code": 101,
-    "message": "message_type 'facts' is not supported"
-}
-```
+`raw_quota` was renamed to `transcript_quota`; the old name is not accepted. When `types` is omitted, recall still follows the memory's configured policy, and combining raw-only and Facts-enabled memories performs a single unified recall (with a shared reranker when all accessible memories configure the same valid Reranker reference, otherwise a common-base-type fallback with reranking disabled).
 
 ### Answer Memory
 
 **POST** `/api/v1/memories/{memory_id}/answer`
 
-Answers one question from one memory using the same recall and reranking as [Retrieve Memory Facts](#retrieve-memory-facts). The context presents facts first, then observations, then other rows, preserving recall order within each group. The memory's description, when present, is included in the system prompt.
+Answers one question from one memory using the same recall and reranking as [Search Message](#search-message). The context presents facts first, then observations, then other rows, preserving recall order within each group. The memory's description, when present, is included in the system prompt.
 
 The context skips oversized rows so shorter ones can fit. When every whole row exceeds the budget, the endpoint includes a numbered fragment of the highest-priority row. When recall finds no usable rows, the endpoint skips the chat call and returns a Chinese message for a question containing Han characters, or an English message otherwise.
 
@@ -7020,15 +6939,15 @@ curl --location --request POST 'http://{address}/api/v1/memories/6c8983badede11f
 
 - `as_of`, `valid_at_from`, `valid_at_to`: `timestamp`, *Optional*
 
-  Filter rows as described in [Retrieve Memory Facts](#retrieve-memory-facts). Accepts RFC 3339 or `YYYY-MM-DD HH:MM:SS` in the server's local time. Invalid values return code `101`.
+  Filter rows as described in [Search Message](#search-message). Accepts RFC 3339 or `YYYY-MM-DD HH:MM:SS` in the server's local time. Invalid values return code `101`.
 
 - `types`: `list[string]`, *Optional*
 
-  A whitelist for every recalled row. When omitted, recall uses the same automatic default scope as [Retrieve Memory Facts](#retrieve-memory-facts). Uses the same canonical types and validation as [Retrieve Memory Facts](#retrieve-memory-facts). Invalid values return code `101`.
+  A whitelist for every recalled row. When omitted, recall uses the same automatic default scope as [Search Message](#search-message). Uses the same canonical types and validation as [Search Message](#search-message). Invalid values return code `101`.
 
 - `query_date`: `string`, *Optional*
 
-  Date supplied to the answer model as the question date. The prompt defaults to the server's current date. An explicitly supplied `query_date` also anchors Temporal recall as described in [Retrieve Memory Facts](#retrieve-memory-facts).
+  Date supplied to the answer model as the question date. The prompt defaults to the server's current date. An explicitly supplied `query_date` also anchors Temporal recall as described in [Search Message](#search-message).
 
 - `llm_id`: `string`, *Optional*
 

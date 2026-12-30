@@ -412,7 +412,15 @@ class RAGFlow:
         user_id: str | None = None,
         similarity_threshold: float = 0.2,
         keywords_similarity_weight: float = 0.7,
-        top_n: int = 10,
+        top_n: int = 20,
+        message_type: str | list[str] | None = None,
+        offset: int | None = None,
+        as_of: str | None = None,
+        valid_at_from: str | None = None,
+        valid_at_to: str | None = None,
+        query_date: str | None = None,
+        raw_agent_chars: int | None = None,
+        overrides: dict[str, Any] | None = None,
     ) -> list[dict]:
         params = {
             "query": query,
@@ -424,6 +432,21 @@ class RAGFlow:
             "keywords_similarity_weight": keywords_similarity_weight,
             "top_n": top_n,
         }
+        for key, value in {
+            "message_type": message_type,
+            "offset": offset,
+            "as_of": as_of,
+            "valid_at_from": valid_at_from,
+            "valid_at_to": valid_at_to,
+            "query_date": query_date,
+            "raw_agent_chars": raw_agent_chars,
+        }.items():
+            if value is not None:
+                params[key] = value
+        if overrides is not None:
+            for key, value in overrides.items():
+                if value is not None:
+                    params[f"overrides[{key}]"] = value
         res = self.get("/messages/search", params)
         res = res.json()
         if res.get("code") != 0:

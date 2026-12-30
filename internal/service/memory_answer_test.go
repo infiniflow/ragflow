@@ -168,7 +168,7 @@ func TestAnswerMemoryUsesTheSameTemporalDateAsFactRecall(t *testing.T) {
 		{date: "invalid", want: []string{"2", "1"}},
 	} {
 		const question = "What happened last month?"
-		rows, code, err := svc.Retrieve(ctx, "mem-owned", MemoryRetrieveRequest{Query: question, Overrides: MemoryRetrieveOverrides{Arms: new("temporal")}, QueryDate: tc.date})
+		rows, code, err := retrieveMemorySearch(svc, ctx, "mem-owned", MemorySearchRequest{Query: question, Overrides: MemorySearchOverrides{Arms: new("temporal")}, QueryDate: tc.date})
 		if err != nil || code != 0 {
 			t.Fatalf("Retrieve (%q) returned code %v, error %v", tc.date, code, err)
 		}

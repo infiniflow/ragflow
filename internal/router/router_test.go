@@ -427,7 +427,7 @@ func TestRouterSetupRegistersDocumentImageRoutesWithBetaAuth(t *testing.T) {
 	}
 }
 
-func TestMemoryRetrieveRoutes(t *testing.T) {
+func TestMemoryRetrieveRouteRemoved(t *testing.T) {
 	originalLogger := common.Logger
 	common.Logger = zap.NewNop()
 	t.Cleanup(func() { common.Logger = originalLogger })
@@ -438,7 +438,7 @@ func TestMemoryRetrieveRoutes(t *testing.T) {
 		method, path string
 		status       int
 	}{
-		{http.MethodPost, "/api/v1/memories/m/retrieve", http.StatusUnauthorized},
+		{http.MethodPost, "/api/v1/memories/m/retrieve", http.StatusNotFound},
 		{http.MethodGet, "/api/v1/memories/m/facts", http.StatusNotFound},
 		{http.MethodPost, "/api/v1/internal/memories/m/retrieve", http.StatusNotFound},
 	} {

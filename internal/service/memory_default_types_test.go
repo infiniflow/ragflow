@@ -259,7 +259,7 @@ func TestRetrieveRawOnlyDefaultScopeFollowsIngestSwitches(t *testing.T) {
 			}
 			engine := &defaultTypesSearchEngine{rows: fixture}
 			svc := NewMemoryService(dao.DB, engine, WithMemoryConfig(config.MemoryConfig{Ingest: tc.cfg}))
-			rows, code, err := svc.Retrieve(serviceTestContext(t, "user-1", "user-1"), "mem-raw", MemoryRetrieveRequest{
+			rows, code, err := retrieveMemorySearch(svc, serviceTestContext(t, "user-1", "user-1"), "mem-raw", MemorySearchRequest{
 				Query: "Where is the deployment?",
 				Limit: 10,
 			})
@@ -296,7 +296,7 @@ func TestRetrieveFactsDefaultTypesAndExplicitTypes(t *testing.T) {
 		svc := NewMemoryService(dao.DB, engine, WithMemoryConfig(config.MemoryConfig{
 			Ingest: config.MemoryIngestConfig{WriteTranscript: true, WriteTopics: true},
 		}))
-		got, code, err := svc.Retrieve(serviceTestContext(t, "user-1", "user-1"), "mem-facts", MemoryRetrieveRequest{
+		got, code, err := retrieveMemorySearch(svc, serviceTestContext(t, "user-1", "user-1"), "mem-facts", MemorySearchRequest{
 			Query: "Where is Alice?",
 			Limit: 10,
 		})
@@ -328,12 +328,12 @@ func TestRetrieveFactsDefaultTypesAndExplicitTypes(t *testing.T) {
 		}
 		engine := &defaultTypesSearchEngine{rows: rows}
 		svc := NewMemoryService(dao.DB, engine, WithMemoryConfig(config.MemoryConfig{}))
-		got, code, err := svc.Retrieve(serviceTestContext(t, "user-1", "user-1"), "mem-facts", MemoryRetrieveRequest{
+		got, code, err := retrieveMemorySearch(svc, serviceTestContext(t, "user-1", "user-1"), "mem-facts", MemorySearchRequest{
 			Query: "Where is Alice?",
 			Limit: 8,
-			Overrides: MemoryRetrieveOverrides{
-				Arms:     new("bm25"),
-				RawQuota: new(2),
+			Overrides: MemorySearchOverrides{
+				Arms:            new("bm25"),
+				TranscriptQuota: new(2),
 			},
 		})
 		if err != nil || code != common.CodeSuccess {
@@ -380,25 +380,25 @@ func TestRetrieveFactsDefaultTypesAndExplicitTypes(t *testing.T) {
 		svc := NewMemoryService(dao.DB, engine, WithMemoryConfig(config.MemoryConfig{}))
 		ctx := serviceTestContext(t, "user-1", "user-1")
 
-		rows, code, err := svc.Retrieve(ctx, "mem-raw", MemoryRetrieveRequest{Query: "Where is Alice?", Types: []string{"memory_facts"}})
+		rows, code, err := retrieveMemorySearch(svc, ctx, "mem-raw", MemorySearchRequest{Query: "Where is Alice?", Types: []string{"memory_facts"}})
 		if err != nil || code != common.CodeSuccess || len(rows) != 1 || memoryStringParam(rows[0]["message_id"]) != "facts-raw" {
 			t.Fatalf("raw-only explicit types rows=%v code=%v err=%v", rows, code, err)
 		}
 		assertDefaultTypesRequests(t, engine.requests, []string{"memory_facts"})
 
 		engine.requests = nil
-		rows, code, err = svc.Retrieve(ctx, "mem-facts", MemoryRetrieveRequest{Query: "Where is Alice?", Types: []string{"raw"}})
+		rows, code, err = retrieveMemorySearch(svc, ctx, "mem-facts", MemorySearchRequest{Query: "Where is Alice?", Types: []string{"raw"}})
 		if err != nil || code != common.CodeSuccess || len(rows) != 1 || memoryStringParam(rows[0]["message_id"]) != "raw-facts" {
 			t.Fatalf("facts explicit types rows=%v code=%v err=%v", rows, code, err)
 		}
 		assertDefaultTypesRequests(t, engine.requests, []string{"raw"})
 
-		if _, code, err := svc.Retrieve(ctx, "mem-raw", MemoryRetrieveRequest{Types: []string{"unknown"}}); err == nil || code != common.CodeArgumentError {
+		if _, code, err := retrieveMemorySearch(svc, ctx, "mem-raw", MemorySearchRequest{Types: []string{"unknown"}}); err == nil || code != common.CodeArgumentError {
 			t.Fatalf("unknown type code=%v err=%v, want argument error", code, err)
 		}
-		if _, code, err := svc.Retrieve(ctx, "mem-raw", MemoryRetrieveRequest{
+		if _, code, err := retrieveMemorySearch(svc, ctx, "mem-raw", MemorySearchRequest{
 			Types:     []string{"memory_facts"},
-			Overrides: MemoryRetrieveOverrides{TopicQuota: new(1)},
+			Overrides: MemorySearchOverrides{TopicQuota: new(1)},
 		}); err == nil || code != common.CodeArgumentError || !strings.Contains(err.Error(), "topic_quota requires memory_topics in types") {
 			t.Fatalf("quota conflict code=%v err=%v, want original validation error", code, err)
 		}
@@ -443,7 +443,7 @@ func TestAnswerAndRetrieveShareRawOnlyDefaultScope(t *testing.T) {
 		}
 	}
 
-	rows, code, err := svc.Retrieve(ctx, "mem-raw", MemoryRetrieveRequest{
+	rows, code, err := retrieveMemorySearch(svc, ctx, "mem-raw", MemorySearchRequest{
 		Query:     "Where is Alice?",
 		Limit:     2,
 		AgentID:   "agent-1",
@@ -462,7 +462,7 @@ func TestAnswerAndRetrieveShareRawOnlyDefaultScope(t *testing.T) {
 	}
 	assertRawOnlyRequests(engine.requests)
 
-	page, code, err := svc.Retrieve(ctx, "mem-raw", MemoryRetrieveRequest{
+	page, code, err := retrieveMemorySearch(svc, ctx, "mem-raw", MemorySearchRequest{
 		Query:     "Where is Alice?",
 		Limit:     1,
 		Offset:    1,
@@ -504,34 +504,96 @@ func TestAnswerAndRetrieveShareRawOnlyDefaultScope(t *testing.T) {
 	readMemoryAnswerPrompt(t, prompts)
 
 	engine.requests = nil
-	searchRows, code, err := svc.SearchMessage(ctx, map[string]interface{}{
-		"memory_id":  []string{"mem-raw"},
-		"agent_id":   "agent-1",
-		"session_id": "session-1",
-		"user_id":    "user-1",
-	}, map[string]interface{}{
-		"query":                      "Where is Alice?",
-		"similarity_threshold":       0.2,
-		"keywords_similarity_weight": 0.7,
-		"top_n":                      5,
+	searchRows, code, err := svc.SearchMessages(ctx, MemorySearchRequest{
+		MemoryIDs:                []string{"mem-raw"},
+		AgentID:                  "agent-1",
+		SessionID:                "session-1",
+		UserID:                   "user-1",
+		Query:                    "Where is Alice?",
+		Limit:                    5,
+		SimilarityThreshold:      new(0.2),
+		KeywordsSimilarityWeight: new(0.7),
 	})
 	if err != nil || code != common.CodeSuccess {
-		t.Fatalf("SearchMessage() code=%v err=%v", code, err)
+		t.Fatalf("SearchMessages() code=%v err=%v", code, err)
 	}
-	foundFullRaw := false
+	foundTrimmedRaw := false
 	for _, row := range searchRows {
 		if memoryStringParam(row["message_type"]) != "raw" {
-			t.Fatalf("SearchMessage() returned hidden derived type %q", row["message_type"])
+			t.Fatalf("SearchMessages() returned hidden derived type %q", row["message_type"])
 		}
+		if memoryStringParam(row["message_id"]) == "raw-3" {
+			foundTrimmedRaw = true
+			if content := memoryStringParam(row["content"]); content == longContent || !strings.Contains(content, "... [omitted") || utf8.RuneCountInString(content) > 1300 {
+				t.Fatalf("SearchMessages() non-empty query did not trim raw to the default bound: %d runes", utf8.RuneCountInString(content))
+			}
+		}
+	}
+	if !foundTrimmedRaw {
+		t.Fatalf("SearchMessages() rows = %v, missing raw-3", searchRows)
+	}
+	for _, req := range engine.requests {
+		types := splitFilterValues(req.Filter["message_type"])
+		if slices.Equal(types, []string{memoryEntityMessageType}) {
+			continue
+		}
+		if !slices.Equal(types, []string{"raw"}) {
+			t.Fatalf("SearchMessages() automatic policy sent message_type = %v, want [raw]", types)
+		}
+		if !scope(req) {
+			t.Fatalf("SearchMessages() lost scope filter: %v", req.Filter)
+		}
+	}
+
+	engine.requests = nil
+	fullRows, code, err := svc.SearchMessages(ctx, MemorySearchRequest{
+		MemoryIDs:     []string{"mem-raw"},
+		AgentID:       "agent-1",
+		SessionID:     "session-1",
+		UserID:        "user-1",
+		Query:         "Where is Alice?",
+		Limit:         5,
+		RawAgentChars: new(0),
+	})
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("SearchMessages(raw_agent_chars=0) code=%v err=%v", code, err)
+	}
+	foundFullRaw := false
+	for _, row := range fullRows {
 		if memoryStringParam(row["message_id"]) == "raw-3" {
 			foundFullRaw = true
 			if memoryStringParam(row["content"]) != longContent {
-				t.Fatalf("SearchMessage() changed the raw content contract: %d runes", utf8.RuneCountInString(memoryStringParam(row["content"])))
+				t.Fatalf("explicit raw_agent_chars=0 did not return full raw: %d runes", utf8.RuneCountInString(memoryStringParam(row["content"])))
 			}
 		}
 	}
 	if !foundFullRaw {
-		t.Fatalf("SearchMessage() rows = %v, missing raw-3", searchRows)
+		t.Fatalf("SearchMessages(raw_agent_chars=0) rows = %v, missing raw-3", fullRows)
+	}
+
+	engine.requests = nil
+	browseRows, code, err := svc.SearchMessages(ctx, MemorySearchRequest{
+		MemoryIDs: []string{"mem-raw"},
+		AgentID:   "agent-1",
+		SessionID: "session-1",
+		UserID:    "user-1",
+		Query:     "   ",
+		Limit:     5,
+	})
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("SearchMessages(empty query) code=%v err=%v", code, err)
+	}
+	foundBrowseFullRaw := false
+	for _, row := range browseRows {
+		if memoryStringParam(row["message_id"]) == "raw-3" {
+			foundBrowseFullRaw = true
+			if memoryStringParam(row["content"]) != longContent {
+				t.Fatalf("empty query changed the raw content contract: %d runes", utf8.RuneCountInString(memoryStringParam(row["content"])))
+			}
+		}
+	}
+	if !foundBrowseFullRaw {
+		t.Fatalf("SearchMessages(empty query) rows = %v, missing raw-3", browseRows)
 	}
 	for _, req := range engine.requests {
 		types := splitFilterValues(req.Filter["message_type"])
@@ -539,10 +601,13 @@ func TestAnswerAndRetrieveShareRawOnlyDefaultScope(t *testing.T) {
 			continue
 		}
 		if len(types) != 0 {
-			t.Fatalf("SearchMessage() without types sent message_type = %v", types)
+			t.Fatalf("empty query without types sent message_type = %v", types)
+		}
+		if len(req.MatchExprs) != 0 {
+			t.Fatalf("empty query built match expressions: %v", req.MatchExprs)
 		}
 		if !scope(req) {
-			t.Fatalf("SearchMessage() lost scope filter: %v", req.Filter)
+			t.Fatalf("empty query lost scope filter: %v", req.Filter)
 		}
 	}
 }
