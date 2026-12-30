@@ -21,36 +21,13 @@ import (
 	"testing"
 
 	"ragflow/internal/engine"
-	enginetypes "ragflow/internal/engine/types"
+	"ragflow/internal/testutil"
 )
 
-type structureRouteEngine struct {
-	engine.DocEngine
-	name     string
-	searches int
-	kbIDs    []string
-}
-
-func (e *structureRouteEngine) Search(_ context.Context, req *enginetypes.SearchRequest) (*enginetypes.SearchResult, error) {
-	e.searches++
-	if req != nil {
-		e.kbIDs = append([]string(nil), req.KbIDs...)
-	}
-	return &enginetypes.SearchResult{
-		Chunks: []map[string]interface{}{{"id": "chunk-1", "content_with_weight": e.name}},
-		Total:  1,
-	}, nil
-}
-
 func TestStructureNodeLoaderReachesGroupEngine(t *testing.T) {
-	primary := &structureRouteEngine{name: "primary"}
-	grouped := &structureRouteEngine{name: "ictihat"}
-	routing := engine.NewRoutingEngine(primary, map[string]engine.DocEngine{"ictihat": grouped}, func(_ context.Context, datasetID string) (string, error) {
-		if datasetID == "kb-ictihat" {
-			return "ictihat", nil
-		}
-		return "", nil
-	})
+	primary := &testutil.RouteSearchEngine{Name: "primary"}
+	grouped := &testutil.RouteSearchEngine{Name: "ictihat"}
+	routing := testutil.IctihatRouting(primary, grouped)
 	previous := engine.Get()
 	engine.SetDocEngine(routing)
 	t.Cleanup(func() { engine.SetDocEngine(previous) })
@@ -60,7 +37,7 @@ func TestStructureNodeLoaderReachesGroupEngine(t *testing.T) {
 	if len(loaded) != 1 || loaded[0].text != "ictihat" {
 		t.Fatalf("loaded = %+v", loaded)
 	}
-	if primary.searches != 0 || grouped.searches != 1 || len(grouped.kbIDs) != 1 || grouped.kbIDs[0] != "kb-ictihat" {
-		t.Fatalf("structure search primary=%d group=%d kbIDs=%v", primary.searches, grouped.searches, grouped.kbIDs)
+	if primary.Searches != 0 || grouped.Searches != 1 || len(grouped.KbIDs) != 1 || grouped.KbIDs[0] != "kb-ictihat" {
+		t.Fatalf("structure search primary=%d group=%d kbIDs=%v", primary.Searches, grouped.Searches, grouped.KbIDs)
 	}
 }

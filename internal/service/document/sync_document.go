@@ -382,26 +382,9 @@ func (s *DocumentService) insertSyncDocument(ctx context.Context, input service.
 		if err := assertSyncDatasetProfile(ctx, tx, kb); err != nil {
 			return err
 		}
-		if err := s.insertDocumentTx(ctx, tx, doc); err != nil {
-			return err
-		}
-		if err := s.publishSyncDocumentTx(ctx, tx, doc, w); err != nil {
-			return err
-		}
-		if err := s.addFileFromKBTx(ctx, tx, doc, kbFolder.ID, kb.TenantID, kbFolder.UserID); err != nil {
-			return err
-		}
-		version, verr := datasetversion.RecordContentVersionChanges(ctx, tx, kb.ID, entity.DatasetVersionKindUpload,
-			[]entity.DatasetVersionChange{documentVersionChange(entity.DatasetVersionChangeActionAdd, doc)})
-		if verr != nil {
-			return verr
-		}
-		if err := datasetversion.FlushStates(ctx, tx, kb.ID, version); err != nil {
-			return err
-		}
-		// The row that names this object is in this commit, so retiring the
-		// intent here is what makes "recorded" mean "the document exists".
-		return blobIntentRecord(ctx, tx, blobIntents)
+		return s.publishAddedDocumentsTx(ctx, tx, kb, kbFolder, []*entity.Document{doc}, func(doc *entity.Document) error {
+			return s.publishSyncDocumentTx(ctx, tx, doc, w)
+		}, true, blobIntents)
 	}); err != nil {
 		return service.DocumentUpsertResult{}, err
 	}

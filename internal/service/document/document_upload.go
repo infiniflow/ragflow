@@ -255,18 +255,7 @@ func (s *DocumentService) UploadEmptyDocument(ctx context.Context, kb *entity.Kn
 	// commit: an addition the history cannot name would be content no restore can
 	// reach.
 	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := s.insertDocumentTx(ctx, tx, doc); err != nil {
-			return err
-		}
-		if err := s.addFileFromKBTx(ctx, tx, doc, kbFolder.ID, kb.TenantID, kbFolder.UserID); err != nil {
-			return err
-		}
-		version, verr := datasetversion.RecordContentVersionChanges(ctx, tx, kb.ID, entity.DatasetVersionKindUpload,
-			[]entity.DatasetVersionChange{documentVersionChange(entity.DatasetVersionChangeActionAdd, doc)})
-		if verr != nil {
-			return verr
-		}
-		return datasetversion.FlushStates(ctx, tx, kb.ID, version)
+		return s.publishAddedDocumentsTx(ctx, tx, kb, kbFolder, []*entity.Document{doc}, nil, false, nil)
 	})
 	if err != nil {
 		return nil, common.CodeServerError, err
