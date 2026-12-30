@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -30,11 +31,7 @@ import (
 	"ragflow/internal/service"
 )
 
-// memoryRetrieveLimitMax is the page cap every retrieval endpoint shares. Asking
-// for more is clamped rather than rejected: a caller that wants the whole memory
-// gets the largest page instead of an empty result because a flag was set too
-// high.
-const memoryRetrieveLimitMax = 100
+const memorySearchLimitMax = 100
 
 // Hybrid retrieval defaults shared by the query-string and body endpoints.
 const (
@@ -74,44 +71,156 @@ func parseMemoryRetrievalWeights(c *gin.Context) (float64, float64, bool) {
 // with the same argument error for the key.
 func parseMemoryPageLimit(c *gin.Context, key string, defaultLimit int) (int, bool) {
 	limit, _ := strconv.Atoi(c.DefaultQuery(key, strconv.Itoa(defaultLimit)))
-	if limit <= 0 || limit > memoryRetrieveLimitMax {
+	if limit <= 0 || limit > memorySearchLimitMax {
 		common.RespondError(c, common.CodeArgumentError,
-			fmt.Sprintf("%s must be between 1 and %d", key, memoryRetrieveLimitMax))
+			fmt.Sprintf("%s must be between 1 and %d", key, memorySearchLimitMax))
 		return 0, false
 	}
 	return limit, true
 }
 
-// memoryRetrieveRequest binds the JSON body of POST /memories/:memory_id/retrieve.
-type memoryRetrieveRequest struct {
-	Query               string                      `json:"query"`
-	Limit               int                         `json:"limit"`
-	Offset              int                         `json:"offset"`
-	Types               []string                    `json:"types"`
-	AgentID             string                      `json:"agent_id"`
-	SessionID           string                      `json:"session_id"`
-	UserID              string                      `json:"user_id"`
-	AsOf                string                      `json:"as_of"`
-	ValidAtFrom         string                      `json:"valid_at_from"`
-	ValidAtTo           string                      `json:"valid_at_to"`
-	QueryDate           string                      `json:"query_date"`
-	SimilarityThreshold *float64                    `json:"similarity_threshold"`
-	KeywordsSimilarityW *float64                    `json:"keywords_similarity_weight"`
-	RawAgentChars       optionalMemoryRawAgentChars `json:"raw_agent_chars"`
-	Overrides           map[string]interface{}      `json:"overrides"`
+func parseMemoryOffset(c *gin.Context) (int, bool) {
+	raw, exists := c.GetQuery("offset")
+	if !exists {
+		return 0, true
+	}
+	offset, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || offset < 0 {
+		common.RespondError(c, common.CodeArgumentError, "offset must be greater than or equal to 0")
+		return 0, false
+	}
+	return offset, true
+}
+
+func parseMemoryRawAgentCharsQuery(c *gin.Context) (*int, error) {
+	raw, exists := c.GetQuery("raw_agent_chars")
+	if !exists {
+		return nil, nil
+	}
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return nil, errInvalidRawAgentChars
+	}
+	limit, err := strconv.Atoi(value)
+	if err != nil || limit < 0 {
+		return nil, errInvalidRawAgentChars
+	}
+	return &limit, nil
+}
+
+// parseMemoryOverrideQuery collects bracketed overrides[<name>] query values.
+// The field names stay strict; validation of keys and values happens in
+// parseMemoryOverrides so HTTP and service contexts share one rule set.
+func parseMemoryOverrideQuery(c *gin.Context) (map[string]any, error) {
+	overrides := make(map[string]any)
+	if c.Request == nil || c.Request.URL == nil {
+		return overrides, nil
+	}
+	values := c.Request.URL.Query()
+	keys := make([]string, 0)
+	for key := range values {
+		if key == "overrides" || strings.HasPrefix(key, "overrides[") {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		if key == "overrides" || !strings.HasSuffix(key, "]") {
+			return nil, fmt.Errorf("unknown override: %s", key)
+		}
+		name := key[len("overrides[") : len(key)-1]
+		if name == "" || strings.ContainsAny(name, "[]") {
+			return nil, fmt.Errorf("unknown override: %s", name)
+		}
+		items := values[key]
+		if len(items) == 0 {
+			continue
+		}
+		overrides[name] = items[0]
+	}
+	return overrides, nil
+}
+
+func parseMemorySearchRequest(c *gin.Context) (service.MemorySearchRequest, bool) {
+	var req service.MemorySearchRequest
+	memoryIDs := splitQueryValues(c, "memory_id")
+	query := c.Query("query")
+	similarityThreshold, keywordsSimilarityWeight, ok := parseMemoryRetrievalWeights(c)
+	if !ok {
+		return req, false
+	}
+	topN, ok := parseMemoryPageLimit(c, "top_n", 20)
+	if !ok {
+		return req, false
+	}
+	offset, ok := parseMemoryOffset(c)
+	if !ok {
+		return req, false
+	}
+	rawAgentChars, err := parseMemoryRawAgentCharsQuery(c)
+	if err != nil {
+		common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, invalidRawAgentChars)
+		return req, false
+	}
+	messageTypes := splitQueryValues(c, "message_type")
+	for _, item := range messageTypes {
+		if !service.IsValidMemoryMessageType(item) {
+			common.RespondError(c, common.CodeArgumentError, fmt.Sprintf("message_type '%s' is not supported", item))
+			return req, false
+		}
+	}
+	overrideValues, err := parseMemoryOverrideQuery(c)
+	if err != nil {
+		common.RespondError(c, common.CodeArgumentError, err.Error())
+		return req, false
+	}
+	req = service.MemorySearchRequest{
+		MemoryIDs: memoryIDs, Query: query, Limit: topN, Offset: offset, Types: messageTypes,
+		AgentID: c.DefaultQuery("agent_id", ""), SessionID: c.DefaultQuery("session_id", ""), UserID: c.DefaultQuery("user_id", ""),
+		AsOf: strings.TrimSpace(c.Query("as_of")), ValidAtFrom: strings.TrimSpace(c.Query("valid_at_from")),
+		ValidAtTo: strings.TrimSpace(c.Query("valid_at_to")), QueryDate: strings.TrimSpace(c.Query("query_date")),
+		SimilarityThreshold: &similarityThreshold, KeywordsSimilarityWeight: &keywordsSimilarityWeight,
+		RawAgentChars: rawAgentChars,
+	}
+	if len(overrideValues) > 0 {
+		if err := parseMemoryOverrides(&req.Overrides, overrideValues); err != nil {
+			common.RespondError(c, common.CodeArgumentError, err.Error())
+			return req, false
+		}
+	}
+	if c.Request != nil {
+		req.FactTraceID = strings.TrimSpace(c.GetHeader(memoryFactTraceHeader))
+	}
+	return req, true
 }
 
 // GetMemoryStatus handles GET /api/v1/memories/:memory_id/status.
 //
-// It is the counter view a caller polls while a memory ingests: row counts per
-// family, outstanding tasks, consolidation state, and the server's own
-// "settled" verdict. The previous advice was to fetch the whole memory view and
-// compare row-count fingerprints; that is wrong while extraction is queued and
-// wrong again while consolidation is still running.
+// Without task_id it is the counter view a caller polls while a memory ingests:
+// row counts per family, outstanding tasks, consolidation state, and the
+// server's own "settled" verdict. With task_id it reports that raw write task
+// and its extraction child instead.
 func (h *MemoryHandler) GetMemoryStatus(c *gin.Context) {
 	memoryID := strings.TrimSpace(c.Param("memory_id"))
 	if memoryID == "" {
 		common.RespondError(c, common.CodeArgumentError, "memory_id is required")
+		return
+	}
+	if rawTaskID, ok := c.GetQuery("task_id"); ok {
+		result, err := h.memoryService.GetMemoryTaskStatus(c.Request.Context(), memoryID, rawTaskID)
+		if err != nil {
+			if respondPermissionErrorIf(c, err, true) {
+				return
+			}
+			var notFoundErr *service.ResourceNotFoundError
+			if errors.As(err, &notFoundErr) {
+				common.Respond(c, http.StatusNotFound, common.CodeNotFound, nil, "Memory task not found.")
+				return
+			}
+			common.Respond(c, http.StatusInternalServerError, common.CodeServerError, nil, "Failed to query memory task status.")
+			return
+		}
+		common.RespondSuccess(c, result, "success")
 		return
 	}
 	result, err := h.memoryService.GetMemoryStatus(c.Request.Context(), memoryID)
@@ -129,91 +238,8 @@ func (h *MemoryHandler) GetMemoryStatus(c *gin.Context) {
 	common.RespondSuccess(c, result, "success")
 }
 
-// RetrieveMemoryFacts handles POST /api/v1/memories/:memory_id/retrieve.
-func (h *MemoryHandler) RetrieveMemoryFacts(c *gin.Context) {
-	memoryID := strings.TrimSpace(c.Param("memory_id"))
-	if memoryID == "" {
-		common.RespondError(c, common.CodeArgumentError, "memory_id is required")
-		return
-	}
-	var request memoryRetrieveRequest
-	if err := c.ShouldBindJSON(&request); err != nil {
-		if errors.Is(err, errInvalidRawAgentChars) {
-			common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, invalidRawAgentChars)
-			return
-		}
-		common.RespondError(c, common.CodeArgumentError, "body is required: "+err.Error())
-		return
-	}
-	req, ok := memoryRetrieveParams(c, &request)
-	if !ok {
-		return
-	}
-	res, code, err := h.memoryService.Retrieve(c.Request.Context(), memoryID, req)
-	if err != nil {
-		common.RespondError(c, code, err.Error())
-		return
-	}
-	common.RespondSuccessList(c, res, "success")
-}
-
-func memoryRetrieveParams(c *gin.Context, request *memoryRetrieveRequest) (service.MemoryRetrieveRequest, bool) {
-	var req service.MemoryRetrieveRequest
-	limit := request.Limit
-	if limit <= 0 {
-		limit = 20
-	}
-	if limit > memoryRetrieveLimitMax {
-		limit = memoryRetrieveLimitMax
-	}
-	if request.Offset < 0 {
-		common.RespondError(c, common.CodeArgumentError, "offset must be greater than or equal to 0")
-		return req, false
-	}
-	similarityThreshold := memorySimilarityThresholdDefault
-	if request.SimilarityThreshold != nil {
-		similarityThreshold = *request.SimilarityThreshold
-	}
-	keywordsWeight := memoryKeywordsSimilarityWeightDefault
-	if request.KeywordsSimilarityW != nil {
-		keywordsWeight = *request.KeywordsSimilarityW
-	}
-	if err := checkUnitInterval("similarity_threshold", similarityThreshold); err != nil {
-		common.RespondError(c, common.CodeArgumentError, err.Error())
-		return req, false
-	}
-	if err := checkUnitInterval("keywords_similarity_weight", keywordsWeight); err != nil {
-		common.RespondError(c, common.CodeArgumentError, err.Error())
-		return req, false
-	}
-	for _, item := range request.Types {
-		if !service.IsValidMemoryMessageType(item) {
-			common.RespondError(c, common.CodeArgumentError, fmt.Sprintf("message_type '%s' is not supported", item))
-			return req, false
-		}
-	}
-	req = service.MemoryRetrieveRequest{
-		Query: request.Query, Limit: limit, Offset: request.Offset, Types: request.Types,
-		AgentID: request.AgentID, SessionID: request.SessionID, UserID: request.UserID,
-		AsOf: strings.TrimSpace(request.AsOf), ValidAtFrom: strings.TrimSpace(request.ValidAtFrom),
-		ValidAtTo: strings.TrimSpace(request.ValidAtTo), QueryDate: strings.TrimSpace(request.QueryDate),
-		SimilarityThreshold: &similarityThreshold, KeywordsSimilarityWeight: &keywordsWeight,
-		RawAgentChars: request.RawAgentChars.value,
-	}
-	if c.Request != nil {
-		req.FactTraceID = strings.TrimSpace(c.GetHeader(memoryFactTraceHeader))
-	}
-	if len(request.Overrides) > 0 {
-		if err := parseMemoryOverrides(&req.Overrides, request.Overrides); err != nil {
-			common.RespondError(c, common.CodeArgumentError, err.Error())
-			return req, false
-		}
-	}
-	return req, true
-}
-
 // The experiment object is strict even though unknown top-level fields are ignored.
-func parseMemoryOverrides(o *service.MemoryRetrieveOverrides, overrides map[string]any) error {
+func parseMemoryOverrides(o *service.MemorySearchOverrides, overrides map[string]any) error {
 	targets := map[string]any{
 		"arms":              &o.Arms,
 		"boosts":            &o.Boosts,
@@ -221,7 +247,7 @@ func parseMemoryOverrides(o *service.MemoryRetrieveOverrides, overrides map[stri
 		"topic_quota":       &o.TopicQuota,
 		"overview_quota":    &o.OverviewQuota,
 		"entity_quota":      &o.EntityQuota,
-		"raw_quota":         &o.RawQuota,
+		"transcript_quota":  &o.TranscriptQuota,
 		"observation_quota": &o.ObservationQuota,
 		"evidence_floor":    &o.EvidenceFloor,
 		"superseded_last":   &o.SupersededLast,

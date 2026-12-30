@@ -203,37 +203,122 @@ export function replaceRetrievingToSection(text: string = '') {
 // unlikely to appear in normal user input.
 const LT_MARKER = '\u27E8LT\u27E9';
 const GT_MARKER = '\u27E8GT\u27E9';
+// Brackets of a Markdown autolink (<https://...>); restored as raw < and >.
+const AUTOLINK_LT_MARKER = '\u27E8AL\u27E9';
+const AUTOLINK_GT_MARKER = '\u27E8AG\u27E9';
+
+// Tags an answer may contain on purpose: the wrappers of the chat pipeline,
+// the HTML the assistant renderers allow (see markdown-rehype-plugins.ts),
+// and the rest of DOMPurify's default allowed HTML elements. DOMPurify keeps
+// those elements, so escaping them here would show the tags as literal text
+// instead of the output they had before this helper started filtering tags.
+const RenderedTagNames = new Set(
+  (
+    'think retrieving section details summary ' +
+    'a abbr b bdi bdo blockquote br caption cite code col colgroup dd del dfn ' +
+    'div dl dt em figcaption figure h1 h2 h3 h4 h5 h6 hr i img input ins kbd ' +
+    'li mark ol p picture pre q rp rt ruby s samp small source span strike ' +
+    'strong sub sup table tbody td tfoot th thead time tr tt u ul var wbr ' +
+    'acronym address area article aside audio big blink body button canvas ' +
+    'center content data datalist decorator dialog dir element fieldset font ' +
+    'footer form head header hgroup html label legend main map marquee menu ' +
+    'menuitem meter nav nobr optgroup option output progress search select ' +
+    'shadow slot spacer style template textarea track video'
+  ).split(' '),
+);
+
+// One-letter names are just as likely variables (`a<b && c>d`), so they only
+// count as tags when an opening and a closing tag pair up.
+const PairedTagNames = new Set(['a', 'b', 'i', 'q', 's', 'u']);
+
+// A comment, an autolink, or a tag-shaped run: `<name` or `</name`, then
+// attributes whose quoted values may hold anything, and no `<` outside quotes.
+const MarkupPattern =
+  /<!--[\s\S]*?-->|<(https?:\/\/[^\s<>]+)>|<(\/?)([a-zA-Z][a-zA-Z0-9]*)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/g;
 
 /**
- * Escape standalone < and > that are NOT part of a matched <...> pair,
- * so that DOMPurify won't strip them as HTML tags.
- * Only brackets inside text segments (outside complete tags) are escaped;
- * matched <...> tags are left intact for DOMPurify to handle.
+ * Escape the < and > that are text, so that DOMPurify won't parse them as
+ * markup and drop the text after them.
+ * Rendered tags (see RenderedTagNames) and comments are left intact for
+ * DOMPurify to handle. A < is escaped when an HTML or Markdown parser could
+ * read it as the start of markup (it is followed by a letter, /, ! or ?); any
+ * other < is left as is, so `$a < b$` still reaches KaTeX. A > is escaped at
+ * the start of a line, where Markdown would read it as a blockquote.
  */
 export function escapeUnmatchedAngleBrackets(content: string): string {
   if (!content) return content;
 
-  const segments: string[] = [];
-  const tags: string[] = [];
+  const matches = Array.from(content.matchAll(MarkupPattern));
+  const kept: (string | undefined)[] = matches.map(([markup, url, , name]) => {
+    if (url) return AUTOLINK_LT_MARKER + url + AUTOLINK_GT_MARKER;
+    if (name === undefined) return markup;
+    return RenderedTagNames.has(name.toLowerCase()) ? markup : undefined;
+  });
+
+  const openTags = new Map<string, number[]>();
+  matches.forEach(([, , closing, name], i) => {
+    const lowerName = name?.toLowerCase();
+    if (!lowerName || !PairedTagNames.has(lowerName)) return;
+    const opened = openTags.get(lowerName) ?? [];
+    openTags.set(lowerName, opened);
+    if (!closing) {
+      opened.push(i);
+      kept[i] = undefined;
+      return;
+    }
+    const opener = opened.pop();
+    if (opener === undefined) {
+      kept[i] = undefined;
+    } else {
+      kept[opener] = matches[opener][0];
+    }
+  });
+
+  // Carry the current line start across text segments and retained markup.
+  // Looking backward from each segment rescans earlier content, which is
+  // quadratic when many retained tags split the text.
+  let lineStart = 0;
+  const noteNewlines = (from: number, to: number) => {
+    for (let i = to - 1; i >= from; i--) {
+      if (content[i] === '\n') {
+        lineStart = i + 1;
+        return;
+      }
+    }
+  };
+  const escapeText = (start: number, end: number) => {
+    let escaped = '';
+    for (let i = start; i < end; i++) {
+      const ch = content[i];
+      if (ch === '\n') {
+        escaped += ch;
+        lineStart = i + 1;
+        continue;
+      }
+      if (ch === '<' && /[a-zA-Z/!?]/.test(content[i + 1] ?? '')) {
+        escaped += LT_MARKER;
+        continue;
+      }
+      if (ch === '>' && /^[ \t]*$/.test(content.slice(lineStart, i))) {
+        escaped += GT_MARKER;
+        continue;
+      }
+      escaped += ch;
+    }
+    return escaped;
+  };
+
+  let result = '';
   let lastIndex = 0;
-
-  const regex = /<[^>]*>/g;
-  let match: RegExpExecArray | null;
-
-  while ((match = regex.exec(content)) !== null) {
-    segments.push(content.slice(lastIndex, match.index));
-    tags.push(match[0]);
-    lastIndex = regex.lastIndex;
-  }
-  segments.push(content.slice(lastIndex));
-
-  const escapedSegments = segments.map((seg) =>
-    seg.replace(/</g, LT_MARKER).replace(/>/g, GT_MARKER),
-  );
-
-  return escapedSegments
-    .map((seg, i) => (i < tags.length ? seg + tags[i] : seg))
-    .join('');
+  matches.forEach((match, i) => {
+    const markup = kept[i];
+    if (markup === undefined) return;
+    result += escapeText(lastIndex, match.index) + markup;
+    const markupEnd = match.index + match[0].length;
+    noteNewlines(match.index, markupEnd);
+    lastIndex = markupEnd;
+  });
+  return result + escapeText(lastIndex, content.length);
 }
 
 /**
@@ -245,7 +330,9 @@ export function unescapeAngleBrackets(content: string): string {
   if (!content) return content;
   return content
     .replace(new RegExp(LT_MARKER, 'g'), '&lt;')
-    .replace(new RegExp(GT_MARKER, 'g'), '&gt;');
+    .replace(new RegExp(GT_MARKER, 'g'), '&gt;')
+    .replace(new RegExp(AUTOLINK_LT_MARKER, 'g'), '<')
+    .replace(new RegExp(AUTOLINK_GT_MARKER, 'g'), '>');
 }
 
 /**
@@ -262,7 +349,11 @@ export function decodeAngleBracketEntities(content: string): string {
 export function setInitialChatVariableEnabledFieldValue(
   field: ChatVariableEnabledField,
 ) {
-  return field !== ChatVariableEnabledField.MaxTokensEnabled;
+  // Repetition penalty is opt-in: many providers reject the parameter.
+  return (
+    field !== ChatVariableEnabledField.MaxTokensEnabled &&
+    field !== ChatVariableEnabledField.RepetitionPenaltyEnabled
+  );
 }
 
 const ShowImageFields = ['image', 'table'];
@@ -272,12 +363,13 @@ export function showImage(filed?: string) {
 }
 
 export function setChatVariableEnabledFieldValuePage() {
-  const variableCheckBoxFieldMap = Object.values(
-    ChatVariableEnabledField,
-  ).reduce<Record<string, boolean>>((pre, cur) => {
-    pre[cur] = cur !== ChatVariableEnabledField.MaxTokensEnabled;
-    return pre;
-  }, {});
+  // Picking a preset must not change the opt-in repetition penalty switch.
+  const variableCheckBoxFieldMap = Object.values(ChatVariableEnabledField)
+    .filter((x) => x !== ChatVariableEnabledField.RepetitionPenaltyEnabled)
+    .reduce<Record<string, boolean>>((pre, cur) => {
+      pre[cur] = cur !== ChatVariableEnabledField.MaxTokensEnabled;
+      return pre;
+    }, {});
 
   return variableCheckBoxFieldMap;
 }

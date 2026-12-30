@@ -239,7 +239,7 @@ export const useSkills = () => {
       // Get all files recursively in the latest version folder
       const fileEntries: SkillFileEntry[] = [];
       let readmeContent: string | null = null;
-      let firstFileDate: string | null = null;
+      let firstFileTimestamp: number | null = null;
 
       // Recursively fetch all files
       const fetchFilesRecursive = async (
@@ -254,8 +254,19 @@ export const useSkills = () => {
         const files = data.data?.files || [];
 
         // Track date from first encountered file
-        if (!firstFileDate && files.length > 0) {
-          firstFileDate = files[0]?.create_date || files[0]?.update_date;
+        if (!firstFileTimestamp && files.length > 0) {
+          const fileTime =
+            files[0]?.create_time ??
+            files[0]?.update_time ??
+            files[0]?.create_date ??
+            files[0]?.update_date;
+          if (fileTime != null) {
+            const parsed =
+              typeof fileTime === 'number' ? fileTime : Date.parse(fileTime);
+            if (!Number.isNaN(parsed)) {
+              firstFileTimestamp = parsed;
+            }
+          }
         }
 
         for (const f of files) {
@@ -300,8 +311,7 @@ export const useSkills = () => {
       }
 
       // Get dates
-      const createDate = firstFileDate || new Date().toISOString();
-      const updateDate = createDate;
+      const createTime = firstFileTimestamp ?? Date.now();
 
       // Priority: folderName (user-specified) > metadata.name (from SKILL.md)
       // This allows users to override the skill name from SKILL.md
@@ -312,8 +322,8 @@ export const useSkills = () => {
         name: skillName,
         description,
         source_type: 'local',
-        created_at: new Date(createDate).getTime(),
-        updated_at: new Date(updateDate).getTime(),
+        created_at: createTime,
+        updated_at: createTime,
         files: fileEntries,
         metadata: { ...metadata, version: versionName },
         versions: allVersions,
@@ -334,7 +344,7 @@ export const useSkills = () => {
     try {
       const fileEntries: SkillFileEntry[] = [];
       let readmeContent: string | null = null;
-      let firstFileDate: string | null = null;
+      let firstFileTimestamp: number | null = null;
 
       // Recursively fetch all files
       const fetchFilesRecursive = async (
@@ -348,8 +358,19 @@ export const useSkills = () => {
 
         const files = data.data?.files || [];
 
-        if (!firstFileDate && files.length > 0) {
-          firstFileDate = files[0]?.create_date || files[0]?.update_date;
+        if (!firstFileTimestamp && files.length > 0) {
+          const fileTime =
+            files[0]?.create_time ??
+            files[0]?.update_time ??
+            files[0]?.create_date ??
+            files[0]?.update_date;
+          if (fileTime != null) {
+            const parsed =
+              typeof fileTime === 'number' ? fileTime : Date.parse(fileTime);
+            if (!Number.isNaN(parsed)) {
+              firstFileTimestamp = parsed;
+            }
+          }
         }
 
         for (const f of files) {
@@ -413,7 +434,7 @@ export const useSkills = () => {
         description = metadata.description || parsed.body.slice(0, 200);
       }
 
-      const createDate = firstFileDate || new Date().toISOString();
+      const createTime = firstFileTimestamp ?? Date.now();
 
       // Priority: folderName (user-specified) > metadata.name (from SKILL.md)
       // This allows users to override the skill name from SKILL.md
@@ -424,8 +445,8 @@ export const useSkills = () => {
         name: skillName,
         description,
         source_type: 'local',
-        created_at: new Date(createDate).getTime(),
-        updated_at: new Date(createDate).getTime(),
+        created_at: createTime,
+        updated_at: createTime,
         files: fileEntries,
         metadata,
         _folderId: folderId, // Internal use for file operations

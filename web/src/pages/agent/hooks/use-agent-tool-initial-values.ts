@@ -65,6 +65,7 @@ const ToolPickFields: Partial<Record<Operator, readonly string[]>> = {
   ],
   [Operator.SearchApiSearch]: GoogleSearchToolFields,
   [Operator.SerpWizSearch]: GoogleSearchToolFields,
+  [Operator.AutomatioSearch]: ['api_key', 'country', 'language', 'top_n'],
   [Operator.TinyFishSearch]: [
     'api_key',
     'domain_type',
@@ -83,6 +84,7 @@ const ToolPickFields: Partial<Record<Operator, readonly string[]>> = {
   [Operator.GainflowSearch]: ['api_key', 'freshness', 'top_n'],
   [Operator.BattleTraining]: ['operation', 'bot_name', 'top_n'],
   [Operator.SpecStreamSearch]: ['api_key', 'passages', 'top_n'],
+  [Operator.ScrapeDoExtract]: ['api_key', 'render', 'super'],
   [Operator.AnySearchExtract]: ['api_key'],
   [Operator.Datacircle]: ['sort', 'top_n'],
 };

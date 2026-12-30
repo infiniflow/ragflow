@@ -483,6 +483,84 @@ describe('clearSensitiveFields', () => {
   });
 
   it.each([
+    'ScrapeDoExtract',
+    'scrapedoextract',
+    'scrapedo_extract',
+    ' ScrapeDoExtract ',
+  ])(
+    'clears a %s key from a canvas node and from a tool record',
+    (operator) => {
+      const dsl = {
+        graph: {
+          nodes: [
+            {
+              data: {
+                label: operator,
+                form: { api_key: 'scrapedo-graph-secret', render: true },
+              },
+            },
+          ],
+        },
+        tools: [
+          {
+            component_name: operator,
+            params: { api_key: 'scrapedo-tool-secret', super: true },
+          },
+        ],
+      };
+
+      const sanitized = clearSensitiveFields(dsl);
+
+      expect(sanitized.graph.nodes[0].data.form).toEqual({
+        api_key: '',
+        render: true,
+      });
+      expect(sanitized.tools[0].params).toEqual({ api_key: '', super: true });
+      expect(JSON.stringify(sanitized)).not.toContain('secret');
+      expect(dsl.tools[0].params.api_key).toBe('scrapedo-tool-secret');
+    },
+  );
+
+  it.each([
+    ['tool_name', { tool_name: 'ScrapeDoExtract' }],
+    ['name', { name: 'scrapedo_extract' }],
+    [
+      'function_name of an unregistered component',
+      { component_name: 'CustomReader', function_name: 'scrapedo_extract' },
+    ],
+    [
+      'function_name of a record whose tool_name is Agent',
+      { tool_name: 'Agent', function_name: 'scrapedo_extract' },
+    ],
+    [
+      'function_name of a record whose name is Agent',
+      { name: 'Agent', function_name: 'scrapedo_extract' },
+    ],
+  ])('clears a Scrape.do tool record named through %s', (_label, record) => {
+    const dsl = { tools: [{ ...record, params: { api_key: 'secret' } }] };
+
+    expect(clearSensitiveFields(dsl).tools[0].params.api_key).toBe('');
+  });
+
+  it('clears Scrape.do keys in tool_params, including custom function names', () => {
+    const dsl = {
+      tools: [
+        'scrapedo_extract',
+        { component_name: 'ScrapeDoExtract', function_name: 'read_page' },
+      ],
+      tool_params: {
+        scrapedo_extract: { api_key: 'secret', render: true },
+        read_page: { api_key: 'secret' },
+      },
+    };
+
+    expect(clearSensitiveFields(dsl).tool_params).toEqual({
+      scrapedo_extract: { api_key: '', render: true },
+      read_page: { api_key: '' },
+    });
+  });
+
+  it.each([
     'GainflowSearch',
     'gainflowsearch',
     'gainflow',
@@ -668,6 +746,35 @@ describe('clearSensitiveFields', () => {
       google_alt: { api_key: '' },
     });
     expect(original.node.data.form.api_key).toBe('sw-node');
+  });
+
+  it('clears Automatio credentials from canvas nodes, tools, and tool_params', () => {
+    const original = {
+      node: {
+        data: { label: 'AutomatioSearch', form: { api_key: 'am-node' } },
+      },
+      tools: [
+        'automatio',
+        {
+          component_name: 'AutomatioSearch',
+          function_name: 'web_lookup',
+          params: { api_key: 'am-tool', top_n: 5 },
+        },
+      ],
+      tool_params: {
+        automatio: { api_key: 'am-param' },
+        web_lookup: { api_key: 'am-alias' },
+      },
+    };
+
+    const result = clearSensitiveFields(original);
+    expect(result.node.data.form).toEqual({ api_key: '' });
+    expect((result.tools[1] as any).params).toEqual({ api_key: '', top_n: 5 });
+    expect(result.tool_params).toEqual({
+      automatio: { api_key: '' },
+      web_lookup: { api_key: '' },
+    });
+    expect(original.node.data.form.api_key).toBe('am-node');
   });
 
   it('keeps the key of a tool that only mentions Exa in its domains', () => {

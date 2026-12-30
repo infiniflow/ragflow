@@ -19,6 +19,7 @@ import { act, renderHook } from '@testing-library/react';
 import { useChatStreamStore } from '../chat-stream/store';
 import { useSendMessage } from './use-send-chat-message';
 
+let mockQuestion: string;
 const mockScrollTo = jest.fn();
 const mockRunChatCompletionStream = jest.fn();
 const mockScrollElement = document.createElement('div');
@@ -34,11 +35,14 @@ function setMockScrollHeight(value: number) {
 jest.mock('@/hooks/logic-hooks', () => ({
   useHandleMessageInputChange: () => ({
     handleInputChange: jest.fn(),
-    value: '',
+    value: mockQuestion,
     setValue: jest.fn(),
   }),
 }));
+const mockRefreshTitle = jest.fn();
+const mockCreate = jest.fn();
 jest.mock('@/hooks/use-chat-request', () => ({
+  useRefreshChatTitle: () => mockRefreshTitle,
   useFetchChat: () => ({ data: {} }),
   useGetChatSearchParams: () => ({
     conversationId: 'conversation-id',
@@ -76,7 +80,7 @@ jest.mock('../utils', () => ({
 }));
 jest.mock('./use-chat-url', () => ({
   useCreateConversationBeforeSendMessage: () => ({
-    createConversationBeforeSendMessage: jest.fn(),
+    createConversationBeforeSendMessage: mockCreate,
   }),
 }));
 jest.mock('./use-select-conversation-list', () => ({
@@ -114,6 +118,7 @@ function mockControlledCompletion() {
 describe('useSendMessage regenerateMessage', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockQuestion = '站'.repeat(631);
     setMockScrollHeight(1000);
     mockRunChatCompletionStream.mockResolvedValue({ ok: true, aborted: false });
     useChatStreamStore.setState({
@@ -147,6 +152,42 @@ describe('useSendMessage regenerateMessage', () => {
     });
     jest.restoreAllMocks();
   });
+
+  const prefix = '🚆'.repeat(29);
+  it.each([
+    ['created', '站'.repeat(631), '站'.repeat(30)],
+    ['conversation-id', '站'.repeat(631), '站'.repeat(30)],
+    ['created', prefix + '\u0085more', prefix],
+    ['created', prefix + '\uFEFFmore', prefix],
+  ])(
+    'uses a short preview and sends the full question for a first turn in %s (case %#)',
+    async (targetConversationId, question, preview) => {
+      mockQuestion = '\u0085\uFEFF' + question + '\uFEFF\u0085';
+      mockCreate.mockResolvedValueOnce({
+        targetConversationId,
+        currentMessages: [],
+      });
+      mockRunChatCompletionStream.mockResolvedValueOnce({
+        ok: true,
+        aborted: false,
+      });
+      const { result } = renderHook(() => useSendMessage('user'));
+      await act(async () => {
+        await result.current.handlePressEnter({
+          enableThinking: '0',
+          enableInternet: false,
+        });
+      });
+      expect(mockCreate).toHaveBeenCalledWith(preview);
+      expect(mockRunChatCompletionStream).toHaveBeenCalledWith(
+        expect.objectContaining({
+          question,
+          conversationId: targetConversationId,
+          refreshTitle: mockRefreshTitle,
+        }),
+      );
+    },
+  );
 
   it('follows the real scroll height throughout the regenerated stream', async () => {
     const stream = mockControlledCompletion();

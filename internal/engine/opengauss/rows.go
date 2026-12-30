@@ -139,42 +139,40 @@ func (e *Engine) decodeLogicalRow(row map[string]interface{}, kind, preferredVec
 	return result
 }
 
-// decodeColumnValue converts one physical column value to its logical form:
-// vector text to float slices, keyword joins back to lists, JSON columns to
-// maps.
+// decodeColumnValue restores vectors, keywords and structured fields from text.
 func decodeColumnValue(kind, column string, value interface{}) interface{} {
-	if value == nil {
-		return nil
-	}
 	text, isText := value.(string)
+	if !isText {
+		return value
+	}
 	switch {
+	case kind == "chunk" && column == "__outline__":
+		return decodeJSONText(text, "[")
 	case vectorColumnPattern.MatchString(column):
-		if isText {
-			return parseFloatVectorText(text)
-		}
+		return parseFloatVectorText(text)
 	// Memory keyword-named columns (message_type_kwd, source_id) store plain
 	// scalars.
 	case fieldKeyword(column) && kind != "memory":
-		if isText {
-			return splitKeywords(text)
-		}
+		return splitKeywords(text)
 	case column == "position_int":
-		if isText {
-			return regroupPositions(parsePgIntArray(text))
-		}
+		return regroupPositions(parsePgIntArray(text))
 	case integerArrayColumns[column]:
-		if isText {
-			return parsePgIntArray(text)
-		}
+		return parsePgIntArray(text)
 	case jsonTextColumns[column] || strings.HasSuffix(column, "_feas"):
-		if isText && strings.HasPrefix(strings.TrimSpace(text), "{") {
-			var decoded interface{}
-			if err := json.Unmarshal([]byte(text), &decoded); err == nil {
-				return decoded
-			}
-		}
+		return decodeJSONText(text, "{")
 	}
 	return value
+}
+
+func decodeJSONText(text, prefix string) any {
+	if !strings.HasPrefix(strings.TrimSpace(text), prefix) {
+		return text
+	}
+	var decoded any
+	if err := json.Unmarshal([]byte(text), &decoded); err != nil {
+		return text
+	}
+	return decoded
 }
 
 func splitKeywords(text string) []string {

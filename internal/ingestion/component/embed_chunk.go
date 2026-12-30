@@ -50,7 +50,7 @@ func GetStoredChunkEmbeddingText(chunk schema.ChunkDoc, fields []string) (string
 //     (trimForEmbedding), the same cut the pipeline applies;
 //  3. the document title is embedded and merged with the content vector using
 //     filename_embd_weight (mergeEmbeddingVectors), skipping the title when the
-//     document name is blank — exactly the call sites' rule.
+//     document name is blank or its weight is zero.
 //
 // The caller supplies the content selected by the tokenizer's fields setting.
 //
@@ -78,11 +78,9 @@ func EmbedChunkText(
 	if strings.TrimSpace(trunc) == "" {
 		trunc = txt
 	}
-	// A blank document name contributes no title vector: the pipeline skips the
-	// title weighting entirely rather than embedding an empty title.
-	hasTitle := strings.TrimSpace(name) != ""
+	useTitle := titleWeight != 0 && strings.TrimSpace(name) != ""
 	var titleVector []float64
-	if hasTitle {
+	if useTitle {
 		results, err := embedder.Encode(ctx, []string{name})
 		if err != nil {
 			return "", nil, fmt.Errorf("embed chunk: encode title: %w", err)
@@ -100,7 +98,7 @@ func EmbedChunkText(
 		return "", nil, fmt.Errorf("embed chunk: encode returned %d vectors for 1 input", len(contentResults))
 	}
 	merged := contentResults[0].Vector
-	if hasTitle {
+	if useTitle {
 		merged, err = mergeEmbeddingVectors(titleVector, merged, titleWeight)
 		if err != nil {
 			return "", nil, fmt.Errorf("embed chunk: merge vectors: %w", err)

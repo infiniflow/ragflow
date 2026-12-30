@@ -88,7 +88,7 @@ def test_recent_request_and_response(sdk, mock_api, filters, query):
 @pytest.mark.parametrize(
     "filters,extra",
     [
-        ({}, {"similarity_threshold": ["0.2"], "keywords_similarity_weight": ["0.7"], "top_n": ["10"]}),
+        ({}, {"similarity_threshold": ["0.2"], "keywords_similarity_weight": ["0.7"], "top_n": ["20"]}),
         (
             {"agent_id": "agent", "session_id": "session", "user_id": "user", "similarity_threshold": 0.1, "keywords_similarity_weight": 0.6, "top_n": 4},
             {"agent_id": ["agent"], "session_id": ["session"], "user_id": ["user"], "similarity_threshold": ["0.1"], "keywords_similarity_weight": ["0.6"], "top_n": ["4"]},
@@ -100,6 +100,48 @@ def test_search_request_and_response(sdk, mock_api, filters, extra):
     calls = mock_api({"code": 0, "data": data})
     assert sdk.search_message("coriander leaves?", ["m1", "m2"], **filters) == data
     assert_request(calls, "GET", "/messages/search", query={"query": ["coriander leaves?"], "memory_id": ["m1", "m2"], **extra})
+
+
+def test_search_request_expands_overrides_and_keeps_zero(sdk, mock_api):
+    calls = mock_api({"code": 0, "data": []})
+    assert (
+        sdk.search_message(
+            "coriander leaves?",
+            ["m1", "m2"],
+            message_type=["raw", "memory_facts"],
+            offset=0,
+            as_of="2026-02-11T09:12:03+08:00",
+            valid_at_from="2026-01-01T00:00:00+08:00",
+            valid_at_to="2026-03-01T00:00:00+08:00",
+            query_date="2026-02-11",
+            raw_agent_chars=0,
+            overrides={"fusion": "rrf", "transcript_quota": 0, "overview_quota": 2, "superseded_last": "on", "empty": None},
+        )
+        == []
+    )
+    assert_request(
+        calls,
+        "GET",
+        "/messages/search",
+        query={
+            "query": ["coriander leaves?"],
+            "memory_id": ["m1", "m2"],
+            "similarity_threshold": ["0.2"],
+            "keywords_similarity_weight": ["0.7"],
+            "top_n": ["20"],
+            "message_type": ["raw", "memory_facts"],
+            "offset": ["0"],
+            "as_of": ["2026-02-11T09:12:03+08:00"],
+            "valid_at_from": ["2026-01-01T00:00:00+08:00"],
+            "valid_at_to": ["2026-03-01T00:00:00+08:00"],
+            "query_date": ["2026-02-11"],
+            "raw_agent_chars": ["0"],
+            "overrides[fusion]": ["rrf"],
+            "overrides[transcript_quota]": ["0"],
+            "overrides[overview_quota]": ["2"],
+            "overrides[superseded_last]": ["on"],
+        },
+    )
 
 
 @pytest.mark.parametrize(

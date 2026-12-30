@@ -35,7 +35,7 @@ func TestChunkImageRefsRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	row["extra"] = stored
-	if err := NormalizeChunkExtra(row); err != nil {
+	if err := DecodeStoredChunkExtra(row); err != nil {
 		t.Fatal(err)
 	}
 	if got := StoredChunkImageRefs(row); !reflect.DeepEqual(got, refs) {

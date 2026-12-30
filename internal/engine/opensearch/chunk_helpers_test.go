@@ -1048,3 +1048,48 @@ func TestMemoryIndexPushesNumericRangeCompanions(t *testing.T) {
 		t.Fatalf("absent-column arm checks %#v", exists)
 	}
 }
+
+func TestMemoryMappingOnlyAddsMissingFields(t *testing.T) {
+	stored := esoscommon.MemoryMessageExtraProperties()
+	stored["meta"] = map[string]interface{}{"type": "keyword", "index": false}
+	delete(stored, "fact_type_kwd")
+	puts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method {
+		case http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"memory_tenant": map[string]any{"mappings": map[string]any{"properties": stored}},
+			})
+		case http.MethodPut:
+			puts++
+			var update struct {
+				Properties map[string]any `json:"properties"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&update); err != nil {
+				t.Errorf("decode mapping: %v", err)
+				return
+			}
+			if len(update.Properties) != 2 || update.Properties["fact_type_kwd"] == nil || update.Properties["q_2_vec"] == nil {
+				t.Errorf("unexpected mapping additions: %v", update.Properties)
+			}
+			for name, property := range update.Properties {
+				stored[name] = property
+			}
+			_, _ = w.Write([]byte(`{"acknowledged":true}`))
+		default:
+			t.Errorf("unexpected method %s", r.Method)
+		}
+	}))
+	defer server.Close()
+
+	engine := newTestEngine(t, server.URL)
+	for range 2 {
+		if err := engine.ensureMemoryMessageVectorMapping(t.Context(), "memory_tenant", 2); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if puts != 1 {
+		t.Fatalf("got %d mapping updates, want 1", puts)
+	}
+}

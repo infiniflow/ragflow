@@ -1427,7 +1427,7 @@ func (s *RetrievalService) GetVector(ctx context.Context, txt string, embModel *
 	// Voyage query / Jina retrieval.query / NVIDIA query). Embedding the search
 	// text as a document would place the query vector in the wrong space for
 	// those providers.
-	embeddings, err := embModel.Embed(ctx, models.EmbedRequest{Texts: []string{txt}, Query: true}, embeddingConfig, nil)
+	embeddings, err := embModel.Embed(ctx, models.EmbedRequest{Texts: []string{txt}, Query: true}, embeddingConfig, nil, models.ModelCallTaskRetrievalEmbedding)
 	if err != nil {
 		return nil, fmt.Errorf("%w: query embedding failed: %w", ErrEmbeddingModelSide, err)
 	}
@@ -1714,9 +1714,21 @@ func retrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 	useElasticsearch := docEngine.GetType() == string(engine.EngineElasticsearch)
 	vectorSize := 1024
 	var parentFields []string
-	if engine.Type(docEngine) == engine.EngineInfinity {
-		// Infinity's default projection omits extra, where parent images live.
-		parentFields = []string{"id", "content_with_weight", "doc_id", "docnm_kwd", "kb_id", "img_id", "position_int", "doc_type_kwd", "extra", "available_int", "chunk_order_int"}
+	switch engine.Type(docEngine) {
+	case engine.EngineInfinity, engine.EngineVastbase:
+		parentFields = []string{
+			"id",
+			"content_with_weight",
+			"doc_id",
+			"docnm_kwd",
+			"kb_id",
+			"img_id",
+			"position_int",
+			"doc_type_kwd",
+			"extra",
+			"available_int",
+			"chunk_order_int",
+		}
 	}
 	for key, indices := range momChunks {
 		momID := key.momID

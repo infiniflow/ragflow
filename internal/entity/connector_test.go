@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"ragflow/internal/common"
 )
@@ -84,5 +85,37 @@ func TestConnectorConfigScanDoesNotDecrypt(t *testing.T) {
 	}
 	if config["credentials"] != "enc:v1:abc" || config["wiki"] != "x" {
 		t.Fatalf("scanned config = %#v, want the stored value unchanged", config)
+	}
+}
+
+func TestConnectorSyncLogMarshalsEpochMillisAndRFC3339(t *testing.T) {
+	started := time.Date(2026, 5, 28, 10, 30, 20, 0, time.FixedZone("CST", 8*3600))
+	updated := started.Add(time.Minute)
+	updateMS := updated.UnixMilli()
+	raw, err := json.Marshal(ConnectorSyncLog{
+		ID:          "log-1",
+		TimeStarted: &started,
+		UpdateDate:  &updated,
+		UpdateTime:  &updateMS,
+	})
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	var got struct {
+		TimeStarted *int64 `json:"time_started"`
+		UpdateDate  string `json:"update_date"`
+		UpdateTime  *int64 `json:"update_time"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if got.TimeStarted == nil || *got.TimeStarted != started.UnixMilli() {
+		t.Fatalf("time_started = %v, want %d", got.TimeStarted, started.UnixMilli())
+	}
+	if got.UpdateTime == nil || *got.UpdateTime != updateMS {
+		t.Fatalf("update_time = %v, want %d", got.UpdateTime, updateMS)
+	}
+	if parsed, err := time.Parse(time.RFC3339, got.UpdateDate); err != nil || !parsed.Equal(updated) {
+		t.Fatalf("update_date = %q, want RFC3339 for %v", got.UpdateDate, updated)
 	}
 }

@@ -66,7 +66,9 @@ export const PopoverContent = ({ record }: IProps) => {
     {
       key: 'process_begin_at',
       label: t('knowledgeDetails.processBeginAt'),
-      children: formatDate(record.process_begin_at),
+      children: formatDate(
+        record.process_begin_time ?? record.process_begin_at,
+      ),
     },
     {
       key: 'knowledgeDetails.process_duration',

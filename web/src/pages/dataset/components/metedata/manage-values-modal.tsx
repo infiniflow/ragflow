@@ -202,7 +202,7 @@ export const ManageValuesModal = (props: IManageValuesProps) => {
             type: FormFieldType.Text,
             required: true,
             validation: {
-              pattern: /^[a-zA-Z_]*$/,
+              pattern: /^[\p{L}_]*$/u,
               message: t('knowledgeDetails.metadata.fieldNameInvalid'),
             },
             defaultValue: metaData.field,
