@@ -64,8 +64,8 @@ const UserTable = ({ searchUser }: { searchUser: string }) => {
     }
     if (sortOrder) {
       filtered = [...filtered].sort((a, b) => {
-        const dateA = new Date(a.update_date).getTime();
-        const dateB = new Date(b.update_date).getTime();
+        const dateA = a.update_time ?? new Date(a.update_date).getTime();
+        const dateB = b.update_time ?? new Date(b.update_date).getTime();
 
         if (sortOrder === 'asc') {
           return dateA - dateB;
@@ -146,7 +146,7 @@ const UserTable = ({ searchUser }: { searchUser: string }) => {
                   </div>
                 </TableCell>
                 <TableCell className="p-4">
-                  {formatDate(record.update_date)}
+                  {formatDate(record.update_time ?? record.update_date)}
                 </TableCell>
                 <TableCell className="p-4">
                   <SearchHighlight text={record.email} query={searchUser} />

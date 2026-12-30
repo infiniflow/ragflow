@@ -45,7 +45,6 @@ import (
 	"sync"
 	"time"
 
-	excel "github.com/jloor/go-excel-reader"
 	"github.com/xuri/excelize/v2"
 
 	"ragflow/internal/common"
@@ -577,7 +576,7 @@ func parseXLSXTagSource(data []byte) []schema.TagLabel {
 // merged ranges, so a vertical merge stays a dense row with an empty slave
 // cell — the same caveat as internal/parser/parser/xls_parser.go.
 func parseBIFF8TagSource(data []byte) []schema.TagLabel {
-	reader, err := excel.OpenXLS(bytes.NewReader(data), excel.WithErrorValues(true))
+	reader, err := parser.OpenBIFF8(context.Background(), data)
 	if err != nil {
 		common.Warn(fmt.Sprintf("extractor tags: open BIFF xls tag source: %v", err))
 		return nil
