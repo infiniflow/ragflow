@@ -1806,7 +1806,7 @@ Failure:
 
 **POST** `/api/v1/datasets/{dataset_id}/documents/{document_id}/chunks`
 
-Adds a chunk to a specified document in a specified dataset.
+Queues a chunk for addition to a document in a dataset.
 
 #### Request
 
@@ -1858,20 +1858,21 @@ curl --request POST \
 
 #### Response
 
-Success:
+After validation, the server returns `data.status` set to `"processing"` and the pending chunk's ID. The background write can still fail. Pass `data.chunk.id` as the `id` filter to [List chunks](#list-chunks) to read the currently stored chunk.
+
+Adding the same text to the same document reuses the chunk ID, even if you change the image. A match can return the previous `image_id`, so the ID alone cannot confirm that the latest write succeeded.
 
 ```json
 {
     "code": 0,
+    "message": "Processing, please check the chunk content later",
     "data": {
+        "status": "processing",
         "chunk": {
             "content": "who are you",
-            "create_time": "2024-12-30 16:59:55",
-            "create_timestamp": 1735549195.969164,
             "dataset_id": "72f36e1ebdf411efb7250242ac120006",
             "document_id": "61d68474be0111ef98dd0242ac120006",
             "id": "12ccdc56e59837e5",
-            "image_id": "",
             "important_keywords": [],
             "tag_kwd": [],
             "questions": []
