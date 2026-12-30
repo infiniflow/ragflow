@@ -225,7 +225,7 @@ func copyXMLAttrs(attrs []xml.Attr) []xml.Attr {
 }
 
 func isXMLNSAttr(attr xml.Attr) bool {
-	if attr.Name.Local == "xmlns" {
+	if attr.Name.Space == "" && attr.Name.Local == "xmlns" {
 		return true
 	}
 	return attr.Name.Space == "xmlns" || attr.Name.Space == xmlnsURI

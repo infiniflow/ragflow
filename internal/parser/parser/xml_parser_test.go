@@ -164,6 +164,16 @@ func TestXMLParser_DefaultNamespace(t *testing.T) {
 	assertItemTexts(t, res, "id: 1\ntitle: Go", "id: 2\ntitle: Rust")
 }
 
+func TestXMLParser_QualifiedXMLNSAttrIsData(t *testing.T) {
+	res := NewXMLParser().ParseWithResult(t.Context(), "attr.xml",
+		[]byte(`<root xmlns="urn:default" xmlns:p="urn:data" p:xmlns="KEEP"><v>x</v></root>`))
+	assertItemTexts(t, res, "xmlns: KEEP\nv: x")
+
+	res = NewXMLParser().ParseWithResult(t.Context(), "inherited.xml",
+		[]byte(`<root xmlns="urn:default" xmlns:p="urn:data" p:xmlns="KEEP"><r><v>x</v></r><r><v>y</v></r></root>`))
+	assertItemTexts(t, res, "xmlns: KEEP\nv: x", "xmlns: KEEP\nv: y")
+}
+
 func TestXMLParser_DecodesCharset(t *testing.T) {
 	src := `<?xml version="1.0" encoding="GB2312"?><root><msg>中文问题</msg></root>`
 	gbk, err := simplifiedchinese.GBK.NewEncoder().Bytes([]byte(src))
