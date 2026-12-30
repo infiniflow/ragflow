@@ -298,7 +298,12 @@ func TestEmbedChunks_PrecomputedVectorProvenanceFailsClosed(t *testing.T) {
 			if got := stub.calls.Load(); got != 2 {
 				t.Fatalf("expected 2 embedder calls (title + content fallback), got %d", got)
 			}
-			exportAndAssertSingleVectorColumn(t, out, comp.param.Fields, "q_4_vec")
+			row := exportAndAssertSingleVectorColumn(t, out, comp.param.Fields, "q_4_vec")
+			gotVec, ok := row["q_4_vec"].([]float64)
+			if !ok {
+				t.Fatalf("exported q_4_vec type = %T, want []float64", row["q_4_vec"])
+			}
+			assertVectorClose(t, gotVec, []float64{1, 0, 0, 0}, 1e-9)
 		})
 	}
 }
