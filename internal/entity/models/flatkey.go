@@ -158,14 +158,7 @@ func adaptFlatkeyChatBody(reqBody map[string]any, cfg *ChatConfig, messages []Me
 		delete(reqBody, "stop")
 	}
 	applyFlatkeyReasoning(reqBody, cfg, messages)
-
-	if history, ok := reqBody["messages"].([]map[string]any); ok {
-		for i, message := range messages {
-			if message.Role == "assistant" && message.ReasoningContent != "" {
-				history[i]["reasoning_content"] = message.ReasoningContent
-			}
-		}
-	}
+	attachReasoningContent(reqBody, messages)
 }
 
 // flatkeyModelListItem is one model of GET /v1/models. Type is "text",

@@ -777,6 +777,21 @@ func buildChatMessages(messages []Message) []map[string]any {
 	return apiMessages
 }
 
+// attachReasoningContent sends the reasoning of earlier assistant turns back
+// with them. reqBody holds one item for each of messages, as buildRequestBody
+// makes it.
+func attachReasoningContent(reqBody map[string]any, messages []Message) {
+	history, ok := reqBody["messages"].([]map[string]any)
+	if !ok {
+		return
+	}
+	for i, message := range messages {
+		if message.Role == "assistant" && message.ReasoningContent != "" {
+			history[i]["reasoning_content"] = message.ReasoningContent
+		}
+	}
+}
+
 // applyChatToolConfig adds OpenAI-compatible tool configuration to a request.
 func applyChatToolConfig(reqBody map[string]interface{}, chatConfig *ChatConfig) {
 	if chatConfig == nil || chatConfig.Tools == nil {
