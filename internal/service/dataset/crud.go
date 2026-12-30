@@ -301,11 +301,10 @@ func (d *DatasetService) CreateDataset(ctx context.Context, req *service.CreateD
 	kbID := common.GenerateToken()
 	status := string(entity.StatusValid)
 	// Fall back to a numbered name when the requested one is already taken.
-	dedupedName, dedupeErr := d.dedupeDatasetName(ctx, name, tenantID)
-	if dedupeErr != nil {
-		return nil, common.CodeServerError, dedupeErr
+	name, storageProfile, code, err := d.prepareCreatedDatasetIdentity(ctx, name, tenantID, req)
+	if err != nil {
+		return nil, code, err
 	}
-	name = dedupedName
 
 	llmID := ""
 	// A gp- default must keep its group reference: ResolveDefaultInfo picks
@@ -327,11 +326,6 @@ func (d *DatasetService) CreateDataset(ctx context.Context, req *service.CreateD
 		}
 	}
 	parserConfig = service.ApplyComponentScopedParserConfig(parserConfig, llmID)
-
-	storageProfile, err := datasetStorageProfile(req.ResourceGroup, req.StorageProfile)
-	if err != nil {
-		return nil, common.CodeDataError, err
-	}
 
 	kb := &entity.Knowledgebase{
 		ID:                kbID,
@@ -591,16 +585,9 @@ func (d *DatasetService) DeleteDatasetTx(ctx context.Context, db *gorm.DB, kb *e
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		// Lock the dataset before its documents so the captured profile matches
 		// the rows that cleanup will remove.
-		lockedKB, err := lockDatasetForCleanup(tx, kb.ID)
+		lockedKB, documents, err := lockDatasetCleanupSnapshot(tx, kb.ID)
 		if err != nil {
 			return err
-		}
-		// Match the run-identity paths: lock documents before ingestion tasks.
-		// Project only the columns the external cleanup needs.
-		var documents []entity.Document
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Select("id", "name", "location").Where("kb_id = ?", kb.ID).Order("id").Find(&documents).Error; err != nil {
-			return fmt.Errorf("lock documents for dataset %s: %w", kb.ID, err)
 		}
 		plan = DatasetCleanupPlan{KBID: lockedKB.ID, TenantID: lockedKB.TenantID, DatasetName: datasetNameAndID(&lockedKB), StorageProfile: lockedKB.StorageProfile, DocIDs: extractDocIDs(documents)}
 		for _, document := range documents {

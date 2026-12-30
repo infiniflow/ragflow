@@ -216,11 +216,7 @@ func (r *RoutingEngine) CreateChunkStore(ctx context.Context, baseName, datasetI
 }
 
 func (r *RoutingEngine) InsertChunks(ctx context.Context, chunks []map[string]interface{}, baseName string, datasetID string, language string) ([]string, error) {
-	impl, err := r.engineForDataset(ctx, datasetID)
-	if err != nil {
-		return nil, err
-	}
-	return impl.InsertChunks(ctx, chunks, baseName, datasetID, language)
+	return r.insertDatasetChunks(ctx, chunks, baseName, datasetID, language, true)
 }
 
 func (r *RoutingEngine) UpdateChunks(ctx context.Context, condition map[string]interface{}, newValue map[string]interface{}, baseName string, datasetID string) error {
@@ -232,11 +228,7 @@ func (r *RoutingEngine) UpdateChunks(ctx context.Context, condition map[string]i
 }
 
 func (r *RoutingEngine) DeleteChunks(ctx context.Context, condition map[string]interface{}, baseName string, datasetID string) (int64, error) {
-	impl, err := r.engineForDataset(ctx, datasetID)
-	if err != nil {
-		return 0, err
-	}
-	return impl.DeleteChunks(ctx, condition, baseName, datasetID)
+	return r.deleteDatasetChunks(ctx, condition, baseName, datasetID, true)
 }
 
 func (r *RoutingEngine) Search(ctx context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
@@ -250,7 +242,6 @@ func (r *RoutingEngine) Search(ctx context.Context, req *types.SearchRequest) (*
 	if len(routes) == 1 {
 		return routes[0].engine.Search(ctx, req)
 	}
-	merged := &types.SearchResult{}
 	limit := req.Limit
 	if limit <= 0 {
 		limit = defaultSearchLimit
@@ -261,20 +252,15 @@ func (r *RoutingEngine) Search(ctx context.Context, req *types.SearchRequest) (*
 		fetch.Offset = 0
 		fetch.Limit = req.Offset + limit
 	}
-	for _, route := range routes {
+	merged, err := mergeRouteSearch(routes, func(route datasetRoute) (*types.SearchResult, error) {
 		scoped := fetch
 		if len(route.kbIDs) > 0 {
 			scoped.KbIDs = route.kbIDs
 		}
-		part, err := route.engine.Search(ctx, &scoped)
-		if err != nil {
-			return nil, err
-		}
-		if part == nil {
-			continue
-		}
-		merged.Chunks = append(merged.Chunks, part.Chunks...)
-		merged.Total += part.Total
+		return route.engine.Search(ctx, &scoped)
+	})
+	if err != nil {
+		return nil, err
 	}
 	sortSearchChunks(merged.Chunks, req.OrderBy)
 	merged.Chunks = sliceChunks(merged.Chunks, req.Offset, limit)

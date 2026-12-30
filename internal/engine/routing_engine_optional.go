@@ -67,25 +67,61 @@ func (r *RoutingEngine) AdjustChunkPagerank(ctx context.Context, indexName, chun
 }
 
 func (r *RoutingEngine) InsertChunksNoRefresh(ctx context.Context, chunks []map[string]interface{}, baseName string, datasetID string, language string) ([]string, error) {
+	return r.insertDatasetChunks(ctx, chunks, baseName, datasetID, language, false)
+}
+
+func (r *RoutingEngine) DeleteChunksNoRefresh(ctx context.Context, condition map[string]interface{}, baseName string, datasetID string) (int64, error) {
+	return r.deleteDatasetChunks(ctx, condition, baseName, datasetID, false)
+}
+
+func (r *RoutingEngine) insertDatasetChunks(ctx context.Context, chunks []map[string]interface{}, baseName, datasetID, language string, refresh bool) ([]string, error) {
 	impl, err := r.engineForDataset(ctx, datasetID)
 	if err != nil {
 		return nil, err
 	}
-	if bulk, ok := impl.(insertChunksNoRefresh); ok {
-		return bulk.InsertChunksNoRefresh(ctx, chunks, baseName, datasetID, language)
-	}
-	return impl.InsertChunks(ctx, chunks, baseName, datasetID, language)
+	return insertChunksOnEngine(ctx, impl, chunks, baseName, datasetID, language, refresh)
 }
 
-func (r *RoutingEngine) DeleteChunksNoRefresh(ctx context.Context, condition map[string]interface{}, baseName string, datasetID string) (int64, error) {
+func (r *RoutingEngine) deleteDatasetChunks(ctx context.Context, condition map[string]interface{}, baseName, datasetID string, refresh bool) (int64, error) {
 	impl, err := r.engineForDataset(ctx, datasetID)
 	if err != nil {
 		return 0, err
 	}
-	if bulk, ok := impl.(deleteChunksNoRefresh); ok {
-		return bulk.DeleteChunksNoRefresh(ctx, condition, baseName, datasetID)
+	return deleteChunksOnEngine(ctx, impl, condition, baseName, datasetID, refresh)
+}
+
+func insertChunksOnEngine(ctx context.Context, impl DocEngine, chunks []map[string]interface{}, baseName, datasetID, language string, refresh bool) ([]string, error) {
+	if !refresh {
+		if bulk, ok := impl.(insertChunksNoRefresh); ok {
+			return bulk.InsertChunksNoRefresh(ctx, chunks, baseName, datasetID, language)
+		}
+	}
+	return impl.InsertChunks(ctx, chunks, baseName, datasetID, language)
+}
+
+func deleteChunksOnEngine(ctx context.Context, impl DocEngine, condition map[string]interface{}, baseName, datasetID string, refresh bool) (int64, error) {
+	if !refresh {
+		if bulk, ok := impl.(deleteChunksNoRefresh); ok {
+			return bulk.DeleteChunksNoRefresh(ctx, condition, baseName, datasetID)
+		}
 	}
 	return impl.DeleteChunks(ctx, condition, baseName, datasetID)
+}
+
+func mergeRouteSearch(routes []datasetRoute, fetch func(datasetRoute) (*types.SearchResult, error)) (*types.SearchResult, error) {
+	merged := &types.SearchResult{}
+	for _, route := range routes {
+		part, err := fetch(route)
+		if err != nil {
+			return nil, err
+		}
+		if part == nil {
+			continue
+		}
+		merged.Chunks = append(merged.Chunks, part.Chunks...)
+		merged.Total += part.Total
+	}
+	return merged, nil
 }
 
 // RefreshDatasetChunkIndex refreshes index only on the engine that holds

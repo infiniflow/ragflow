@@ -370,20 +370,7 @@ func (s *DocumentService) deleteDocuments(ctx context.Context, ids []string, del
 	// the restore's own version already describes where the dataset ended up.
 	if len(prepared) > 0 {
 		txErr := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			if err := lockDatasetRow(ctx, tx, datasetID); err != nil {
-				return err
-			}
-			for i := range prepared {
-				fileIDs, delErr := s.deleteDocRecordWithCountersTx(ctx, tx, prepared[i].doc, prepared[i].kb.ID, true)
-				if delErr != nil {
-					return delErr
-				}
-				prepared[i].fileIDs = fileIDs
-			}
-			if documentHistoryEnabled && recordVersion {
-				return recordDeleteVersionTx(ctx, tx, datasetID, deleteVersion, changes)
-			}
-			return nil
+			return s.commitPreparedDocumentDeletes(ctx, tx, datasetID, prepared, recordVersion, deleteVersion, changes)
 		})
 		if txErr != nil {
 			return 0, txErr
@@ -430,6 +417,52 @@ type preparedRemoval struct {
 	taskTypes []string
 	fileIDs   []string
 	images    []entity.ImageRefOwner
+}
+
+func (s *DocumentService) commitPreparedDocumentDeletes(ctx context.Context, tx *gorm.DB, datasetID string, prepared []preparedRemoval, recordVersion bool, deleteVersion int64, changes []entity.DatasetVersionChange) error {
+	if err := lockDatasetRow(ctx, tx, datasetID); err != nil {
+		return err
+	}
+	for i := range prepared {
+		fileIDs, delErr := s.deleteDocRecordWithCountersTx(ctx, tx, prepared[i].doc, prepared[i].kb.ID, true)
+		if delErr != nil {
+			return delErr
+		}
+		prepared[i].fileIDs = fileIDs
+	}
+	if documentHistoryEnabled && recordVersion {
+		return recordDeleteVersionTx(ctx, tx, datasetID, deleteVersion, changes)
+	}
+	return nil
+}
+
+func (s *DocumentService) removeDocumentTx(ctx context.Context, tx *gorm.DB, docID string, kb *entity.Knowledgebase, scoped bool, version int64, changes []entity.DatasetVersionChange, task **entity.IngestionTask, fileIDs *[]string) error {
+	// ApplyDocCounts may have committed new totals since resolveDocAndKB.
+	// Lock the dataset before the document so this path cannot cycle with
+	// dataset deletion, which already takes the dataset row first.
+	if err := lockDatasetRow(ctx, tx, kb.ID); err != nil {
+		return err
+	}
+	current, lookupErr := s.documentDAO.GetByIDForUpdate(ctx, tx, docID)
+	if lookupErr != nil {
+		return lookupErr
+	}
+	if current.KbID != kb.ID {
+		return fmt.Errorf("document %s changed dataset during removal", docID)
+	}
+	if scoped {
+		var taskErr error
+		*task, taskErr = s.ingestionTaskSvc.PruneDocumentTaskTx(ctx, tx, docID, taskTerminalMessageDocumentDeleted)
+		if taskErr != nil {
+			return taskErr
+		}
+	}
+	ids, delErr := s.deleteDocRecordWithCountersTx(ctx, tx, current, kb.ID, true)
+	if delErr != nil {
+		return delErr
+	}
+	*fileIDs = ids
+	return recordDeleteVersionTx(ctx, tx, kb.ID, version, changes)
 }
 
 func mergeRemovalImages(initial, final []entity.ImageRefOwner) []entity.ImageRefOwner {
@@ -522,32 +555,7 @@ func (s *DocumentService) removeDocumentVersioned(ctx context.Context, docID str
 	connectorID, revision, scoped := service.PruneRevision(ctx)
 	var task *entity.IngestionTask
 	remove := func(tx *gorm.DB) error {
-		// ApplyDocCounts may have committed new totals since resolveDocAndKB.
-		// Lock the dataset before the document so this path cannot cycle with
-		// dataset deletion, which already takes the dataset row first.
-		if err := lockDatasetRow(ctx, tx, kb.ID); err != nil {
-			return err
-		}
-		current, lookupErr := s.documentDAO.GetByIDForUpdate(ctx, tx, docID)
-		if lookupErr != nil {
-			return lookupErr
-		}
-		if current.KbID != kb.ID {
-			return fmt.Errorf("document %s changed dataset during removal", docID)
-		}
-		if scoped {
-			var taskErr error
-			task, taskErr = s.ingestionTaskSvc.PruneDocumentTaskTx(ctx, tx, docID, taskTerminalMessageDocumentDeleted)
-			if taskErr != nil {
-				return taskErr
-			}
-		}
-		ids, delErr := s.deleteDocRecordWithCountersTx(ctx, tx, current, kb.ID, true)
-		if delErr != nil {
-			return delErr
-		}
-		fileIDs = ids
-		return recordDeleteVersionTx(ctx, tx, kb.ID, version, changes)
+		return s.removeDocumentTx(ctx, tx, docID, kb, scoped, version, changes, &task, &fileIDs)
 	}
 	var txErr error
 	if scoped {

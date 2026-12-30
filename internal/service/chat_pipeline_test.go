@@ -33,6 +33,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
+	enginetypes "ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/permission"
@@ -613,6 +614,48 @@ func TestChunkDatasetIDs(t *testing.T) {
 	})
 	if len(ids) != 2 || ids[0] != "kb-a" || ids[1] != "kb-b" {
 		t.Fatalf("dataset ids = %v", ids)
+	}
+}
+
+type hydrationRouteEngine struct {
+	engine.DocEngine
+	name     string
+	searches int
+	kbIDs    []string
+}
+
+func (e *hydrationRouteEngine) GetType() string { return e.name }
+
+func (e *hydrationRouteEngine) Search(_ context.Context, req *enginetypes.SearchRequest) (*enginetypes.SearchResult, error) {
+	e.searches++
+	if req != nil {
+		e.kbIDs = append([]string(nil), req.KbIDs...)
+	}
+	return &enginetypes.SearchResult{
+		Chunks: []map[string]interface{}{{"id": "chunk-1", "q_2_vec": []float64{0.2, 0.8}}},
+		Total:  1,
+	}, nil
+}
+
+func TestHydrateChunkVectorsReachesGroupEngine(t *testing.T) {
+	primary := &hydrationRouteEngine{name: "primary"}
+	grouped := &hydrationRouteEngine{name: "ictihat"}
+	routing := engine.NewRoutingEngine(primary, map[string]engine.DocEngine{"ictihat": grouped}, func(_ context.Context, datasetID string) (string, error) {
+		if datasetID == "kb-ictihat" {
+			return "ictihat", nil
+		}
+		return "", nil
+	})
+	chunks := []map[string]interface{}{{"chunk_id": "chunk-1", "kb_id": "kb-ictihat"}}
+	hits, err := HydrateChunkVectors(t.Context(), map[string]interface{}{"chunks": chunks}, []string{"t"}, nil, 2, routing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hits != 1 {
+		t.Fatalf("hydrated hits = %d", hits)
+	}
+	if primary.searches != 0 || grouped.searches != 1 || len(grouped.kbIDs) != 1 || grouped.kbIDs[0] != "kb-ictihat" {
+		t.Fatalf("hydration search primary=%d group=%d kbIDs=%v", primary.searches, grouped.searches, grouped.kbIDs)
 	}
 }
 

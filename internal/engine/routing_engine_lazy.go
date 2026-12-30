@@ -114,11 +114,7 @@ func (e *lazyElasticsearchEngine) CreateChunkStore(ctx context.Context, baseName
 }
 
 func (e *lazyElasticsearchEngine) InsertChunks(ctx context.Context, chunks []map[string]interface{}, baseName string, datasetID string, language string) ([]string, error) {
-	impl, err := e.get(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return impl.InsertChunks(ctx, chunks, baseName, datasetID, language)
+	return e.insertChunks(ctx, chunks, baseName, datasetID, language, true)
 }
 
 func (e *lazyElasticsearchEngine) UpdateChunks(ctx context.Context, condition map[string]interface{}, newValue map[string]interface{}, baseName string, datasetID string) error {
@@ -130,11 +126,7 @@ func (e *lazyElasticsearchEngine) UpdateChunks(ctx context.Context, condition ma
 }
 
 func (e *lazyElasticsearchEngine) DeleteChunks(ctx context.Context, condition map[string]interface{}, baseName string, datasetID string) (int64, error) {
-	impl, err := e.get(ctx)
-	if err != nil {
-		return 0, err
-	}
-	return impl.DeleteChunks(ctx, condition, baseName, datasetID)
+	return e.deleteChunks(ctx, condition, baseName, datasetID, true)
 }
 
 func (e *lazyElasticsearchEngine) Search(ctx context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
@@ -398,25 +390,27 @@ func (e *lazyElasticsearchEngine) AdjustChunkPagerank(ctx context.Context, index
 }
 
 func (e *lazyElasticsearchEngine) InsertChunksNoRefresh(ctx context.Context, chunks []map[string]interface{}, baseName string, datasetID string, language string) ([]string, error) {
+	return e.insertChunks(ctx, chunks, baseName, datasetID, language, false)
+}
+
+func (e *lazyElasticsearchEngine) DeleteChunksNoRefresh(ctx context.Context, condition map[string]interface{}, baseName string, datasetID string) (int64, error) {
+	return e.deleteChunks(ctx, condition, baseName, datasetID, false)
+}
+
+func (e *lazyElasticsearchEngine) insertChunks(ctx context.Context, chunks []map[string]interface{}, baseName, datasetID, language string, refresh bool) ([]string, error) {
 	impl, err := e.get(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if bulk, ok := impl.(insertChunksNoRefresh); ok {
-		return bulk.InsertChunksNoRefresh(ctx, chunks, baseName, datasetID, language)
-	}
-	return impl.InsertChunks(ctx, chunks, baseName, datasetID, language)
+	return insertChunksOnEngine(ctx, impl, chunks, baseName, datasetID, language, refresh)
 }
 
-func (e *lazyElasticsearchEngine) DeleteChunksNoRefresh(ctx context.Context, condition map[string]interface{}, baseName string, datasetID string) (int64, error) {
+func (e *lazyElasticsearchEngine) deleteChunks(ctx context.Context, condition map[string]interface{}, baseName, datasetID string, refresh bool) (int64, error) {
 	impl, err := e.get(ctx)
 	if err != nil {
 		return 0, err
 	}
-	if bulk, ok := impl.(deleteChunksNoRefresh); ok {
-		return bulk.DeleteChunksNoRefresh(ctx, condition, baseName, datasetID)
-	}
-	return impl.DeleteChunks(ctx, condition, baseName, datasetID)
+	return deleteChunksOnEngine(ctx, impl, condition, baseName, datasetID, refresh)
 }
 
 func (e *lazyElasticsearchEngine) RefreshChunkIndex(ctx context.Context, index string) error {

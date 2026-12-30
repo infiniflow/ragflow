@@ -452,7 +452,7 @@ const deletionLockAttempts = 3
 // before the document rows were.
 var errDeletionLockSetChanged = errors.New("user documents changed datasets during deletion")
 
-func (data *userDeletionData) reloadDeletionSnapshot(ctx context.Context, tx *gorm.DB) error {
+func (data *userDeletionData) collectDeletionLockIDs(ctx context.Context, tx *gorm.DB) (map[string]struct{}, map[string]struct{}, []string, error) {
 	deleting := make(map[string]struct{}, len(data.datasetIDs))
 	locked := make(map[string]struct{}, len(data.datasetIDs))
 	lockIDs := make([]string, 0, len(data.datasetIDs))
@@ -475,13 +475,21 @@ func (data *userDeletionData) reloadDeletionSnapshot(ctx context.Context, tx *go
 		if err := tx.WithContext(ctx).Model(&entity.Document{}).
 			Where("created_by = ?", data.userID).
 			Distinct().Pluck("kb_id", &current).Error; err != nil {
-			return fmt.Errorf("list document datasets for deletion: %w", err)
+			return nil, nil, nil, fmt.Errorf("list document datasets for deletion: %w", err)
 		}
 		for _, id := range current {
 			addLock(id)
 		}
 	}
 	sort.Strings(lockIDs)
+	return deleting, locked, lockIDs, nil
+}
+
+func (data *userDeletionData) reloadDeletionSnapshot(ctx context.Context, tx *gorm.DB) error {
+	deleting, locked, lockIDs, err := data.collectDeletionLockIDs(ctx, tx)
+	if err != nil {
+		return err
+	}
 	if err := data.captureDeletionRoutes(ctx, tx, lockIDs, deleting); err != nil {
 		return err
 	}

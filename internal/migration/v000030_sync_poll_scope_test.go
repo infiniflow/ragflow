@@ -19,37 +19,31 @@ package migration
 import (
 	"testing"
 
-	"ragflow/internal/entity"
+	"gorm.io/gorm"
 )
 
 func TestSyncPollScopeMigration(t *testing.T) {
-	db := openMigrationTestDB(t)
-	if err := db.Exec("CREATE TABLE sync_logs (id TEXT PRIMARY KEY)").Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Exec("INSERT INTO sync_logs (id) VALUES ('existing')").Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Migrator().CreateTable(&entity.DatabaseVersion{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := recordVersion(db, 29, "Previous metadata schema"); err != nil {
-		t.Fatal(err)
-	}
-	if needed, err := NeedsMigration(t.Context(), db, false); err != nil || !needed {
-		t.Fatalf("upgrade needed = %v, err = %v", needed, err)
-	}
-	if err := Migrate(t.Context(), db); err != nil {
-		t.Fatal(err)
-	}
-	if !db.Migrator().HasColumn(&syncPollScope{}, "PollScope") {
-		t.Fatal("upgrade did not add sync_logs.poll_scope")
-	}
-	if err := addSyncPollScope(t.Context(), db); err != nil {
-		t.Fatal(err)
-	}
-	var count int64
-	if err := db.Table("sync_logs").Where("id = ? AND poll_scope IS NULL", "existing").Count(&count).Error; err != nil || count != 1 {
-		t.Fatalf("old boundaries: %d, %v", count, err)
-	}
+	runColumnMigration(t, columnMigrationCase{
+		createSQL:    "CREATE TABLE sync_logs (id TEXT PRIMARY KEY)",
+		insertSQL:    "INSERT INTO sync_logs (id) VALUES ('existing')",
+		previous:     29,
+		previousNote: "Previous metadata schema",
+		reapply: func(t *testing.T, db *gorm.DB) {
+			t.Helper()
+			if err := addSyncPollScope(t.Context(), db); err != nil {
+				t.Fatal(err)
+			}
+		},
+		columnPresent: func(db *gorm.DB) bool {
+			return db.Migrator().HasColumn(&syncPollScope{}, "PollScope")
+		},
+		missingMessage: "upgrade did not add sync_logs.poll_scope",
+		assertExisting: func(t *testing.T, db *gorm.DB) {
+			t.Helper()
+			var count int64
+			if err := db.Table("sync_logs").Where("id = ? AND poll_scope IS NULL", "existing").Count(&count).Error; err != nil || count != 1 {
+				t.Fatalf("old boundaries: %d, %v", count, err)
+			}
+		},
+	})
 }

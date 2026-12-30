@@ -84,11 +84,6 @@ func (s *DocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.K
 	// transaction: the parser lookup walks the pipeline tables, and a read through
 	// the service's own connection while a write transaction is open would wait on
 	// it (one connection per test database, a lock per file database).
-	type preparedUpload struct {
-		name     string
-		location string
-		doc      *entity.Document
-	}
 	// stagedBlob pairs an object this request wrote with the intent that records it.
 	type stagedBlob struct {
 		location string
@@ -203,37 +198,7 @@ func (s *DocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.K
 	// version that cannot be written takes the documents with it instead of
 	// producing content no restore can reach.
 	txErr := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := assertDatasetProfileUnchanged(ctx, tx, kb.ID, uploadProfile); err != nil {
-			return err
-		}
-		for _, p := range prepared {
-			if err := s.insertDocumentTx(ctx, tx, p.doc); err != nil {
-				return fmt.Errorf("%s: %w", p.name, err)
-			}
-			if err := s.addFileFromKBTx(ctx, tx, p.doc, kbFolder.ID, kb.TenantID, kbFolder.UserID); err != nil {
-				return fmt.Errorf("%s: %w", p.name, err)
-			}
-		}
-		// One version per request, not per file: a batch upload is one change to the
-		// dataset's content, and one row per file would bury the configuration
-		// history it sits next to. The change set keeps the per-file detail the
-		// version's counters cannot show.
-		changes := make([]entity.DatasetVersionChange, 0, len(prepared))
-		for _, p := range prepared {
-			changes = append(changes, documentVersionChange(entity.DatasetVersionChangeActionAdd, p.doc))
-		}
-		version, verr := datasetversion.RecordContentVersionChanges(ctx, tx, kb.ID, entity.DatasetVersionKindUpload, changes)
-		if verr != nil {
-			return verr
-		}
-		// The parked settings the inserts recorded belong to this version: flushing
-		// them here keeps them in the same commit as the rows they describe.
-		if err := datasetversion.FlushStates(ctx, tx, kb.ID, version); err != nil {
-			return err
-		}
-		// The documents that name these objects are in this commit, so retiring
-		// their intents here is what makes "recorded" mean "the rows exist".
-		return blobIntentRecord(ctx, tx, blobIntents)
+		return s.publishLocalUploadsTx(ctx, tx, kb, kbFolder, uploadProfile, prepared, blobIntents)
 	})
 	if txErr != nil {
 		// Object storage is not part of the transaction: the blobs this request
@@ -550,24 +515,7 @@ func (s *DocumentService) UploadWebDocument(ctx context.Context, kb *entity.Know
 	selection, parserConfig := resolveDocumentParser(ctx, kb, filename, filetype, kb.ParserConfig)
 	doc := s.newDatasetDocument(kb, userID, filename, location, string(filetype), selection, parserConfig, "web", int64(len(blob)), blob)
 	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := assertDatasetProfileUnchanged(ctx, tx, kb.ID, uploadProfile); err != nil {
-			return err
-		}
-		if err := s.insertDocumentTx(ctx, tx, doc); err != nil {
-			return err
-		}
-		if err := s.addFileFromKBTx(ctx, tx, doc, kbFolder.ID, kb.TenantID, kbFolder.UserID); err != nil {
-			return err
-		}
-		version, verr := datasetversion.RecordContentVersionChanges(ctx, tx, kb.ID, entity.DatasetVersionKindUpload,
-			[]entity.DatasetVersionChange{documentVersionChange(entity.DatasetVersionChangeActionAdd, doc)})
-		if verr != nil {
-			return verr
-		}
-		if err := datasetversion.FlushStates(ctx, tx, kb.ID, version); err != nil {
-			return err
-		}
-		return blobIntentRecord(ctx, tx, intentIDs)
+		return s.publishWebUploadTx(ctx, tx, kb, kbFolder, uploadProfile, doc, intentIDs)
 	})
 	if err != nil {
 		// The blob is outside the transaction: remove it once the rows have

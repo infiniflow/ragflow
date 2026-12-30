@@ -108,14 +108,7 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 		}
 		simpleUpdates["description"] = *req.Description
 	}
-	if req.Language != nil {
-		language, err := normalizeDatasetLanguage(*req.Language)
-		if err != nil {
-			return nil, common.CodeDataError, err
-		}
-		simpleUpdates["language"] = language
-	}
-	if err := applyRequestedResourceGroup(req, kb, simpleUpdates); err != nil {
+	if err := applyLanguageAndResourceGroup(req, kb, simpleUpdates); err != nil {
 		return nil, common.CodeDataError, err
 	}
 	if req.Permission != nil {
@@ -257,11 +250,8 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 			}
 		}
 
-		updates := make(map[string]interface{}, len(simpleUpdates)+6)
-		for key, value := range simpleUpdates {
-			updates[key] = value
-		}
-		if err := rejectResourceGroupChange(tx, datasetID, *lockedKB, updates); err != nil {
+		updates, err := lockedDatasetUpdates(tx, datasetID, *lockedKB, simpleUpdates)
+		if err != nil {
 			txCode = resourceGroupChangeCode(err)
 			return err
 		}

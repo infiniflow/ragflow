@@ -71,6 +71,12 @@ func Get() DocEngine {
 	return globalEngine
 }
 
+// SetDocEngine replaces the process document engine. Tests use it to install a
+// routing wrapper without starting a real cluster.
+func SetDocEngine(docEngine DocEngine) {
+	globalEngine = docEngine
+}
+
 // Close closes document engine
 func Close() error {
 	if globalEngine != nil {

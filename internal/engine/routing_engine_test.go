@@ -12,8 +12,10 @@ import (
 )
 
 type stubDocEngine struct {
-	name    string
-	created []string
+	name      string
+	created   []string
+	searches  int
+	lastKbIDs []string
 }
 
 func (s *stubDocEngine) CreateChunkStore(_ context.Context, _, datasetID string, _ int, _, _ string) error {
@@ -29,8 +31,19 @@ func (s *stubDocEngine) UpdateChunks(context.Context, map[string]interface{}, ma
 func (s *stubDocEngine) DeleteChunks(context.Context, map[string]interface{}, string, string) (int64, error) {
 	return 0, nil
 }
-func (s *stubDocEngine) Search(context.Context, *types.SearchRequest) (*types.SearchResult, error) {
-	return &types.SearchResult{Chunks: []map[string]interface{}{{"engine": s.name, "_score": 1.0}}, Total: 1}, nil
+func (s *stubDocEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	s.searches++
+	if req != nil {
+		s.lastKbIDs = append([]string(nil), req.KbIDs...)
+	}
+	chunk := map[string]interface{}{
+		"engine":              s.name,
+		"_score":              1.0,
+		"id":                  "chunk-1",
+		"content_with_weight": s.name,
+		"q_2_vec":             []float64{0.2, 0.8},
+	}
+	return &types.SearchResult{Chunks: []map[string]interface{}{chunk}, Total: 1}, nil
 }
 func (s *stubDocEngine) GetChunk(context.Context, string, string, []string) (interface{}, error) {
 	return nil, nil
@@ -132,6 +145,17 @@ func groupedRouting(primary, grouped DocEngine) *RoutingEngine {
 	return NewRoutingEngine(primary, map[string]DocEngine{"ictihat": grouped}, ictihatLookup)
 }
 
+func assertSearchEngine(t *testing.T, routing *RoutingEngine, req *types.SearchRequest, engineName string) {
+	t.Helper()
+	result, err := routing.Search(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Chunks) != 1 || result.Chunks[0]["engine"] != engineName {
+		t.Fatalf("search = %+v", result.Chunks)
+	}
+}
+
 func TestRoutingEngineUsesDatasetGroup(t *testing.T) {
 	primary := &stubDocEngine{name: "primary"}
 	grouped := &stubDocEngine{name: "ictihat"}
@@ -150,13 +174,7 @@ func TestRoutingEngineUsesDatasetGroup(t *testing.T) {
 		t.Fatalf("group created = %v", grouped.created)
 	}
 
-	result, err := routing.Search(context.Background(), &types.SearchRequest{KbIDs: []string{"kb-ictihat"}, Limit: 10})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(result.Chunks) != 1 || result.Chunks[0]["engine"] != "ictihat" {
-		t.Fatalf("search = %+v", result.Chunks)
-	}
+	assertSearchEngine(t, routing, &types.SearchRequest{KbIDs: []string{"kb-ictihat"}, Limit: 10}, "ictihat")
 }
 
 type stubMetaEngine struct {
@@ -316,7 +334,7 @@ func TestRoutingEngineContextPlacementIsScoped(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(result.Chunks) != 1 || result.Chunks[0]["engine"] != "ictihat" {
-		t.Fatalf("search = %+v", result.Chunks)
+		t.Fatalf("cleanup search = %+v", result.Chunks)
 	}
 }
 
@@ -536,5 +554,33 @@ func TestChatSQLScoperSeesThroughRouting(t *testing.T) {
 	}
 	if _, ok := ChatSQLScoper(NewRoutingEngine(&stubDocEngine{name: "elasticsearch"}, nil, nil)); ok {
 		t.Fatal("engine without a SQL scoper reported one")
+	}
+}
+
+func TestRoutingEngineDatasetReaderRequestsReachGroup(t *testing.T) {
+	primary := &stubDocEngine{name: "primary"}
+	grouped := &stubDocEngine{name: "ictihat"}
+	routing := groupedRouting(primary, grouped)
+
+	assertSearchEngine(t, routing, &types.SearchRequest{
+		IndexNames: []string{"ragflow_t"},
+		KbIDs:      []string{"kb-ictihat"},
+		Filter:     map[string]interface{}{"id": []string{"chunk-1"}},
+		Limit:      1,
+	}, "ictihat")
+	if primary.searches != 0 || grouped.searches != 1 {
+		t.Fatalf("structure search primary=%d group=%d", primary.searches, grouped.searches)
+	}
+
+	primary.searches, grouped.searches = 0, 0
+	assertSearchEngine(t, routing, &types.SearchRequest{
+		IndexNames:   []string{"ragflow_t"},
+		KbIDs:        []string{"kb-ictihat"},
+		SelectFields: []string{"id", "q_2_vec"},
+		Filter:       map[string]interface{}{"id": []string{"chunk-1"}},
+		Limit:        1,
+	}, "ictihat")
+	if primary.searches != 0 || grouped.searches != 1 || len(grouped.lastKbIDs) != 1 || grouped.lastKbIDs[0] != "kb-ictihat" {
+		t.Fatalf("hydration search primary=%d group=%d kbIDs=%v", primary.searches, grouped.searches, grouped.lastKbIDs)
 	}
 }

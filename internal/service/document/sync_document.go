@@ -166,10 +166,6 @@ func (s *DocumentService) Upsert(ctx context.Context, input service.DocumentUpse
 	// get base info
 	kb := &input.TaskContext.Knowledgebase
 	tenantID := input.TaskContext.Connector.TenantID
-	if err := snapshotDatasetProfile(ctx, kb); err != nil {
-		return service.DocumentUpsertResult{}, err
-	}
-	var storageImpl storage.Storage
 	// return normalized filename
 	filename := syncDocumentFilename(input.SourceDocument.SemanticIdentifier, input.SourceDocument.Extension, input.SourceDocument.SourceID)
 	displayName := filename
@@ -216,12 +212,9 @@ func (s *DocumentService) Upsert(ctx context.Context, input service.DocumentUpse
 		}
 	}
 
-	if !w.reference {
-		var storageErr error
-		storageImpl, storageErr = storageForUpload(kb)
-		if storageErr != nil {
-			return service.DocumentUpsertResult{}, storageErr
-		}
+	storageImpl, err := prepareSyncDatasetStorage(ctx, kb, w.reference)
+	if err != nil {
+		return service.DocumentUpsertResult{}, err
 	}
 
 	// Serialize publication and all dependent side effects, including the

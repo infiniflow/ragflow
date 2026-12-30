@@ -19,37 +19,31 @@ package migration
 import (
 	"testing"
 
-	"ragflow/internal/entity"
+	"gorm.io/gorm"
 )
 
 func TestDatasetStorageProfileMigration(t *testing.T) {
-	db := openMigrationTestDB(t)
-	if err := db.Exec("CREATE TABLE knowledgebase (id TEXT PRIMARY KEY)").Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Exec("INSERT INTO knowledgebase (id) VALUES ('existing')").Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Migrator().CreateTable(&entity.DatabaseVersion{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := recordVersion(db, 30, "Previous metadata schema"); err != nil {
-		t.Fatal(err)
-	}
-	if needed, err := NeedsMigration(t.Context(), db, false); err != nil || !needed {
-		t.Fatalf("upgrade needed = %v, err = %v", needed, err)
-	}
-	if err := Migrate(t.Context(), db); err != nil {
-		t.Fatal(err)
-	}
-	if !db.Migrator().HasColumn(&datasetStorageProfile{}, "StorageProfile") {
-		t.Fatal("upgrade did not add knowledgebase.storage_profile")
-	}
-	if err := addDatasetStorageProfile(t.Context(), db); err != nil {
-		t.Fatal(err)
-	}
-	var count int64
-	if err := db.Table("knowledgebase").Where("id = ? AND storage_profile = ?", "existing", "").Count(&count).Error; err != nil || count != 1 {
-		t.Fatalf("existing datasets on the default profile: %d, %v", count, err)
-	}
+	runColumnMigration(t, columnMigrationCase{
+		createSQL:    "CREATE TABLE knowledgebase (id TEXT PRIMARY KEY)",
+		insertSQL:    "INSERT INTO knowledgebase (id) VALUES ('existing')",
+		previous:     30,
+		previousNote: "Previous metadata schema",
+		reapply: func(t *testing.T, db *gorm.DB) {
+			t.Helper()
+			if err := addDatasetStorageProfile(t.Context(), db); err != nil {
+				t.Fatal(err)
+			}
+		},
+		columnPresent: func(db *gorm.DB) bool {
+			return db.Migrator().HasColumn(&datasetStorageProfile{}, "StorageProfile")
+		},
+		missingMessage: "upgrade did not add knowledgebase.storage_profile",
+		assertExisting: func(t *testing.T, db *gorm.DB) {
+			t.Helper()
+			var count int64
+			if err := db.Table("knowledgebase").Where("id = ? AND storage_profile = ?", "existing", "").Count(&count).Error; err != nil || count != 1 {
+				t.Fatalf("existing datasets on the default profile: %d, %v", count, err)
+			}
+		},
+	})
 }

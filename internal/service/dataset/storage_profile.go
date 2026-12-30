@@ -17,6 +17,7 @@
 package dataset
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -67,12 +68,61 @@ func lockDatasetForCleanup(tx *gorm.DB, datasetID string) (entity.Knowledgebase,
 	return lockedKB, nil
 }
 
+func lockDatasetCleanupSnapshot(tx *gorm.DB, datasetID string) (entity.Knowledgebase, []entity.Document, error) {
+	lockedKB, err := lockDatasetForCleanup(tx, datasetID)
+	if err != nil {
+		return lockedKB, nil, err
+	}
+	// Match the run-identity paths: lock documents before ingestion tasks.
+	// Project only the columns the external cleanup needs.
+	var documents []entity.Document
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Select("id", "name", "location").Where("kb_id = ?", datasetID).Order("id").Find(&documents).Error; err != nil {
+		return lockedKB, nil, fmt.Errorf("lock documents for dataset %s: %w", datasetID, err)
+	}
+	return lockedKB, documents, nil
+}
+
+func (d *DatasetService) prepareCreatedDatasetIdentity(ctx context.Context, name, tenantID string, req *service.CreateDatasetRequest) (string, string, common.ErrorCode, error) {
+	dedupedName, err := d.dedupeDatasetName(ctx, name, tenantID)
+	if err != nil {
+		return "", "", common.CodeServerError, err
+	}
+	storageProfile, err := datasetStorageProfile(req.ResourceGroup, req.StorageProfile)
+	if err != nil {
+		return "", "", common.CodeDataError, err
+	}
+	return dedupedName, storageProfile, common.CodeSuccess, nil
+}
+
 func datasetStorageProfile(resourceGroup, storageProfile *string) (string, error) {
 	requested, err := requestedResourceGroup(resourceGroup, storageProfile)
 	if err != nil || requested == nil {
 		return "", err
 	}
 	return *requested, nil
+}
+
+func applyLanguageAndResourceGroup(req service.UpdateDatasetRequest, kb *entity.Knowledgebase, updates map[string]interface{}) error {
+	if req.Language != nil {
+		language, err := normalizeDatasetLanguage(*req.Language)
+		if err != nil {
+			return err
+		}
+		updates["language"] = language
+	}
+	return applyRequestedResourceGroup(req, kb, updates)
+}
+
+func lockedDatasetUpdates(tx *gorm.DB, datasetID string, lockedKB entity.Knowledgebase, simpleUpdates map[string]interface{}) (map[string]interface{}, error) {
+	updates := make(map[string]interface{}, len(simpleUpdates)+6)
+	for key, value := range simpleUpdates {
+		updates[key] = value
+	}
+	if err := rejectResourceGroupChange(tx, datasetID, lockedKB, updates); err != nil {
+		return nil, err
+	}
+	return updates, nil
 }
 
 func applyRequestedResourceGroup(req service.UpdateDatasetRequest, kb *entity.Knowledgebase, updates map[string]interface{}) error {

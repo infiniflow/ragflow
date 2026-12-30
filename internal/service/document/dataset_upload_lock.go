@@ -22,6 +22,7 @@ import (
 
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/service/datasetversion"
 	"ragflow/internal/storage"
 
 	"gorm.io/gorm"
@@ -66,6 +67,16 @@ func assertDatasetProfileUnchanged(ctx context.Context, tx *gorm.DB, kbID, expec
 	return nil
 }
 
+func prepareSyncDatasetStorage(ctx context.Context, kb *entity.Knowledgebase, reference bool) (storage.Storage, error) {
+	if err := snapshotDatasetProfile(ctx, kb); err != nil {
+		return nil, err
+	}
+	if reference {
+		return nil, nil
+	}
+	return storageForUpload(kb)
+}
+
 func prepareDatasetUpload(ctx context.Context, kb *entity.Knowledgebase) (storage.Storage, string, error) {
 	if err := snapshotDatasetProfile(ctx, kb); err != nil {
 		return nil, "", err
@@ -89,6 +100,67 @@ func assertSyncDatasetProfile(ctx context.Context, tx *gorm.DB, kb *entity.Knowl
 		return fmt.Errorf("dataset is required")
 	}
 	return assertDatasetProfileUnchanged(ctx, tx, kb.ID, kb.StorageProfile)
+}
+
+type preparedUpload struct {
+	name     string
+	location string
+	doc      *entity.Document
+}
+
+func (s *DocumentService) publishLocalUploadsTx(ctx context.Context, tx *gorm.DB, kb *entity.Knowledgebase, kbFolder *entity.File, uploadProfile string, prepared []preparedUpload, blobIntents []string) error {
+	if err := assertDatasetProfileUnchanged(ctx, tx, kb.ID, uploadProfile); err != nil {
+		return err
+	}
+	for _, p := range prepared {
+		if err := s.insertDocumentTx(ctx, tx, p.doc); err != nil {
+			return fmt.Errorf("%s: %w", p.name, err)
+		}
+		if err := s.addFileFromKBTx(ctx, tx, p.doc, kbFolder.ID, kb.TenantID, kbFolder.UserID); err != nil {
+			return fmt.Errorf("%s: %w", p.name, err)
+		}
+	}
+	// One version per request, not per file: a batch upload is one change to the
+	// dataset's content, and one row per file would bury the configuration
+	// history it sits next to. The change set keeps the per-file detail the
+	// version's counters cannot show.
+	changes := make([]entity.DatasetVersionChange, 0, len(prepared))
+	for _, p := range prepared {
+		changes = append(changes, documentVersionChange(entity.DatasetVersionChangeActionAdd, p.doc))
+	}
+	version, verr := datasetversion.RecordContentVersionChanges(ctx, tx, kb.ID, entity.DatasetVersionKindUpload, changes)
+	if verr != nil {
+		return verr
+	}
+	// The parked settings the inserts recorded belong to this version: flushing
+	// them here keeps them in the same commit as the rows they describe.
+	if err := datasetversion.FlushStates(ctx, tx, kb.ID, version); err != nil {
+		return err
+	}
+	// The documents that name these objects are in this commit, so retiring
+	// their intents here is what makes "recorded" mean "the rows exist".
+	return blobIntentRecord(ctx, tx, blobIntents)
+}
+
+func (s *DocumentService) publishWebUploadTx(ctx context.Context, tx *gorm.DB, kb *entity.Knowledgebase, kbFolder *entity.File, uploadProfile string, doc *entity.Document, intentIDs []string) error {
+	if err := assertDatasetProfileUnchanged(ctx, tx, kb.ID, uploadProfile); err != nil {
+		return err
+	}
+	if err := s.insertDocumentTx(ctx, tx, doc); err != nil {
+		return err
+	}
+	if err := s.addFileFromKBTx(ctx, tx, doc, kbFolder.ID, kb.TenantID, kbFolder.UserID); err != nil {
+		return err
+	}
+	version, verr := datasetversion.RecordContentVersionChanges(ctx, tx, kb.ID, entity.DatasetVersionKindUpload,
+		[]entity.DatasetVersionChange{documentVersionChange(entity.DatasetVersionChangeActionAdd, doc)})
+	if verr != nil {
+		return verr
+	}
+	if err := datasetversion.FlushStates(ctx, tx, kb.ID, version); err != nil {
+		return err
+	}
+	return blobIntentRecord(ctx, tx, intentIDs)
 }
 
 func lockDatasetRow(ctx context.Context, tx *gorm.DB, kbID string) error {

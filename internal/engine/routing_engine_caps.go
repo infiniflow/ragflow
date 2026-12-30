@@ -190,8 +190,7 @@ func (r *RoutingEngine) SearchByRegexp(ctx context.Context, req *types.RegexpSea
 		}
 		return searcher.SearchByRegexp(ctx, req)
 	}
-	merged := &types.SearchResult{}
-	for _, route := range routes {
+	merged, err := mergeRouteSearch(routes, func(route datasetRoute) (*types.SearchResult, error) {
 		searcher, ok := route.engine.(regexpSearcher)
 		if !ok {
 			return nil, fmt.Errorf("document engine does not support regexp search")
@@ -200,15 +199,10 @@ func (r *RoutingEngine) SearchByRegexp(ctx context.Context, req *types.RegexpSea
 		if len(route.kbIDs) > 0 {
 			scoped.KbIDs = route.kbIDs
 		}
-		part, err := searcher.SearchByRegexp(ctx, &scoped)
-		if err != nil {
-			return nil, err
-		}
-		if part == nil {
-			continue
-		}
-		merged.Chunks = append(merged.Chunks, part.Chunks...)
-		merged.Total += part.Total
+		return searcher.SearchByRegexp(ctx, &scoped)
+	})
+	if err != nil {
+		return nil, err
 	}
 	sortSearchChunks(merged.Chunks, req.Sort)
 	if !req.ReturnAll && len(merged.Chunks) > regexpSearchCap {
