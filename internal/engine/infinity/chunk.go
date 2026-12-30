@@ -185,17 +185,7 @@ func (e *Engine) createChunkStoreWithDB(db *infinity.Database, baseName, dataset
 		// Table doesn't exist, create it with vector column in the initial schema
 		common.Info(fmt.Sprintf("Creating table with vector column: %s with dimension %d", vectorColName, vecSize))
 
-		// Build column definitions (preserving JSON order)
-		var columns infinity.TableSchema
-		for _, fieldName := range schema.Keys {
-			fieldInfo := schema.Fields[fieldName]
-			col := infinity.ColumnDefinition{
-				Name:     fieldName,
-				DataType: fieldInfo.Type,
-				Default:  fieldInfo.Default,
-			}
-			columns = append(columns, &col)
-		}
+		columns := schema.columnDefinitions(mappingFile == e.mappingFileName)
 
 		// Add vector column
 		columns = append(columns, &infinity.ColumnDefinition{
@@ -380,6 +370,82 @@ func (e *Engine) ensureMemoryConsolidationColumns(table *infinity.Table) error {
 	return nil
 }
 
+func (schema orderedFields) columnDefinitions(withObjects bool) infinity.TableSchema {
+	// Build column definitions (preserving JSON order)
+	var columns infinity.TableSchema
+	for _, fieldName := range schema.Keys {
+		fieldInfo := schema.Fields[fieldName]
+		col := infinity.ColumnDefinition{
+			Name:     fieldName,
+			DataType: fieldInfo.Type,
+			Default:  fieldInfo.Default,
+		}
+		columns = append(columns, &col)
+	}
+
+	if withObjects {
+		for _, name := range types.ChunkObjectColumns() {
+			columns = append(columns, chunkObjectColumn(name))
+		}
+	}
+
+	return columns
+}
+
+var embeddingType = regexp.MustCompile(`Embedding\([a-z]+,(\d+)\)`)
+
+// Each missing vector must match the dimension declared by the actual table.
+func (columns columnSet) fillMissingVectors(rows []map[string]any) {
+	for name, column := range columns {
+		match := embeddingType.FindStringSubmatch(column.Type)
+		if match == nil {
+			continue
+		}
+		size, _ := strconv.Atoi(match[1])
+		for _, row := range rows {
+			if _, ok := row[name]; !ok {
+				row[name] = make([]float64, size)
+			}
+		}
+	}
+}
+
+// Object columns reserve the empty array for absent values on existing rows.
+// An explicit {} must survive a read to override older metadata.
+const missingChunkObject = "[]"
+
+func isChunkObjectColumn(name string) bool {
+	return slices.Contains(types.ChunkObjectColumns(), name)
+}
+
+func chunkObjectColumn(name string) *infinity.ColumnDefinition {
+	return &infinity.ColumnDefinition{Name: name, DataType: "json", Default: missingChunkObject}
+}
+
+// Existing tables can be written without going through CreateChunkStore.
+func (e *Engine) ensureChunkObjects(table *infinity.Table, tableName string, rows []map[string]any, columns columnSet) error {
+	for _, key := range types.ChunkObjectColumns() {
+		if columns.has(key) {
+			continue
+		}
+		for _, row := range rows {
+			if _, ok := row[key]; !ok {
+				continue
+			}
+			if _, err := table.AddColumns(infinity.TableSchema{chunkObjectColumn(key)}); err != nil {
+				// A concurrent first writer may have added it.
+				if exists, _ := e.columnExists(table, key); !exists {
+					return fmt.Errorf("add %s column: %w", key, err)
+				}
+			} else {
+				common.Info("Added Infinity chunk object column", zap.String("table", tableName), zap.String("column", key))
+			}
+			break
+		}
+	}
+	return nil
+}
+
 // ensureChunkDataColumn adds the column the table parser writes when a table
 // created ahead of its first table-parser document lacks it. exists is the
 // caller's already-known column existence.
@@ -477,6 +543,12 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 	tableName := buildChunkTableName(baseName, datasetID)
 	common.Info("InfinityConnection.InsertChunks called", zap.String("tableName", tableName), zap.Int("chunkCount", len(chunks)))
 
+	// Validate the complete batch before a missing table or column can be created.
+	insertChunks, err := prepareChunkRows(chunks, datasetID, isMemoryIndexName(baseName))
+	if err != nil {
+		return nil, err
+	}
+
 	db, release, err := e.client.checkoutDatabase(ctx, "chunk.go")
 	if err != nil {
 		return nil, fmt.Errorf("failed to get database: %w", err)
@@ -522,51 +594,27 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 		}
 	}
 
-	// Get embedding columns and their sizes
-	var embeddingCols [][2]interface{}
-	colsResp, err := table.ShowColumns()
+	columns, err := loadTableColumns(table)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get columns: %w", err)
 	}
-	result, ok := colsResp.(*infinity.QueryResult)
-	if !ok {
-		return nil, fmt.Errorf("unexpected response type: %T", colsResp)
-	}
-
-	// ShowColumns returns a result set where Data contains arrays of column values
-	re := regexp.MustCompile(`Embedding\([a-z]+,(\d+)\)`)
-	hasChunkData := false
-	columns := make(map[string]bool)
-	if nameArr, ok := result.Data["name"]; ok {
-		if typeArr, ok := result.Data["type"]; ok {
-			for i := 0; i < len(nameArr); i++ {
-				colName, _ := nameArr[i].(string)
-				colType, _ := typeArr[i].(string)
-				columns[colName] = true
-				if colName == "chunk_data" {
-					hasChunkData = true
-				}
-				matches := re.FindStringSubmatch(colType)
-				if len(matches) >= 2 {
-					size, _ := strconv.Atoi(matches[1])
-					embeddingCols = append(embeddingCols, [2]interface{}{colName, size})
-				}
-			}
-		}
+	columns.fillMissingVectors(insertChunks)
+	if err := e.ensureChunkObjects(table, tableName, insertChunks, columns); err != nil {
+		return nil, err
 	}
 
 	// Reconcile the parser column here too: an existing table is opened through
 	// GetTable and never reaches createChunkStoreWithDB. Best effort — a column
 	// that stays missing surfaces on the insert below.
 	if parserIDFromChunks(chunks) == "table" {
-		if err := e.ensureChunkDataColumn(table, hasChunkData); err != nil {
+		if err := e.ensureChunkDataColumn(table, columns.has("chunk_data")); err != nil {
 			common.Warn("Failed to add chunk_data column", zap.Error(err))
 		}
 	}
 
 	// Same reconciliation for the compiled-row model version column: a table
 	// created before it existed rejects every compiled-row insert naming it.
-	if !columns["compilation_template_version_int"] {
+	if !columns.has("compilation_template_version_int") {
 		if err := e.ensureCompiledVersionColumn(table); err != nil {
 			common.Warn("Failed to add compilation_template_version_int column", zap.Error(err))
 		}
@@ -575,7 +623,7 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 	// Same reconciliation for the review columns, which are written by an update
 	// rather than an insert and therefore only ever appear on rows that predate
 	// them until the review action lands.
-	if !columns["review_status_kwd"] {
+	if !columns.has("review_status_kwd") {
 		if err := e.ensureReviewColumns(table); err != nil {
 			common.Warn("Failed to add review columns", zap.Error(err))
 		}
@@ -583,16 +631,12 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 
 	// Same reconciliation for the action contract: a table created before the
 	// column existed rejects the insert of any action row.
-	if !columns["contract"] {
+	if !columns.has("contract") {
 		if err := e.ensureContractColumns(table); err != nil {
 			common.Warn("Failed to add contract columns", zap.Error(err))
 		}
 	}
 
-	insertChunks, err := prepareChunkRows(chunks, embeddingCols, datasetID, isMemoryIndexName(baseName))
-	if err != nil {
-		return nil, err
-	}
 	if err := e.dropUndeclaredFields(tableName, insertChunks, columns); err != nil {
 		return nil, err
 	}
@@ -644,12 +688,12 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 	return []string{}, nil
 }
 
-func prepareChunkRows(chunks []map[string]any, embeddingCols [][2]any, datasetID string, memoryIndex bool) ([]map[string]any, error) {
+func prepareChunkRows(chunks []map[string]any, datasetID string, memoryIndex bool) ([]map[string]any, error) {
 	rows := make([]map[string]any, len(chunks))
 	for i, chunk := range chunks {
-		row, err := transformChunkFields(chunk, embeddingCols)
+		row, err := transformChunkFields(chunk)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("chunk %d: %w", i, err)
 		}
 		if memoryIndex {
 			shapeMemoryMessageRow(row)
@@ -702,12 +746,12 @@ func dedupeByChunkID(rows []map[string]interface{}) []map[string]interface{} {
 // (slide_number, __outline__). Infinity fails the whole batch on one unknown
 // column. A declared key that the table lacks is kept, so a stale table still
 // fails the insert instead of losing that value.
-func (e *Engine) dropUndeclaredFields(tableName string, rows []map[string]interface{}, columns map[string]bool) error {
+func (e *Engine) dropUndeclaredFields(tableName string, rows []map[string]interface{}, columns columnSet) error {
 	var declared map[string]bool
 	dropped := make(map[string]bool)
 	for _, row := range rows {
 		for key := range row {
-			if columns[key] || key == "chunk_data" || vectorColumnPattern.MatchString(key) {
+			if columns.has(key) || isChunkObjectColumn(key) || key == "chunk_data" || vectorColumnPattern.MatchString(key) {
 				continue
 			}
 			if declared == nil {
@@ -791,39 +835,13 @@ func (e *Engine) UpdateChunks(ctx context.Context, condition map[string]interfac
 		return fmt.Errorf("failed to get table %s: %w", tableName, err)
 	}
 
-	// Get table columns
-	clmns := make(map[string]struct {
-		Type    string
-		Default interface{}
-	})
-	colsResp, err := table.ShowColumns()
+	columns, err := loadTableColumns(table)
 	if err != nil {
 		return fmt.Errorf("failed to get columns: %w", err)
 	}
-	result, ok := colsResp.(*infinity.QueryResult)
-	if ok {
-		if nameArr, ok := result.Data["name"]; ok {
-			if typeArr, ok := result.Data["type"]; ok {
-				if defArr, ok := result.Data["default"]; ok {
-					for i := 0; i < len(nameArr); i++ {
-						colName, _ := nameArr[i].(string)
-						colType, _ := typeArr[i].(string)
-						var colDefault interface{}
-						if i < len(defArr) {
-							colDefault = defArr[i]
-						}
-						clmns[colName] = struct {
-							Type    string
-							Default interface{}
-						}{colType, colDefault}
-					}
-				}
-			}
-		}
-	}
 
 	// Build filter string from condition
-	filter := buildFilterFromCondition(condition, clmns)
+	filter := buildFilterFromCondition(condition, columns)
 	if len(condition) > 0 && (filter == "" || filter == "1=1") {
 		// Every condition key was dropped (blank value, empty list, unknown
 		// column). table.Update("1=1", ...) would rewrite every row of the
@@ -831,25 +849,28 @@ func (e *Engine) UpdateChunks(ctx context.Context, condition map[string]interfac
 		return fmt.Errorf("INFINITY update aborted: non-empty condition yielded unconstrained filter on table %s", tableName)
 	}
 
+	newValue, err = transformChunkFields(newValue)
+	if err != nil {
+		return err
+	}
+	if err := e.ensureChunkObjects(table, tableName, []map[string]any{newValue}, columns); err != nil {
+		return err
+	}
+
 	// The review columns are written by this call, so a table that predates them
 	// must be reconciled here rather than only on the insert path.
-	if _, ok := clmns["review_status_kwd"]; !ok {
+	if _, ok := columns["review_status_kwd"]; !ok {
 		if err := e.ensureReviewColumns(table); err != nil {
 			common.Warn("Failed to add review columns", zap.Error(err))
 		}
 	}
 	// A manual contract edit is an update, so the column has to exist here too.
-	if _, ok := clmns["contract"]; !ok {
+	if _, ok := columns["contract"]; !ok {
 		if err := e.ensureContractColumns(table); err != nil {
 			common.Warn("Failed to add contract columns", zap.Error(err))
 		}
 	}
 
-	// Work on the storage projection so SDK encodings never mutate the caller.
-	newValue, err = transformChunkFields(newValue, nil)
-	if err != nil {
-		return err
-	}
 	removeValue, _ := newValue["remove"].(map[string]any)
 	delete(newValue, "remove")
 
@@ -1304,33 +1325,17 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 				}
 				continue
 			}
-			// Resolve partial-wildcard projections ("q_*_vec") against this table's
-			// real columns: Infinity parses "q_*_vec" as the arithmetic expression
-			// "q_" * "_vec" and fails to bind it (3013), while Elasticsearch expands
-			// the pattern in _source. Embedding dims differ per table, so this is
-			// decided per table. A bare "*" is left alone: Infinity supports it.
-			wildcardSelect := hasPartialWildcard(outputColumns)
-			var tableColumns map[string]struct {
-				Type    string
-				Default interface{}
-			}
-			if wildcardSelect || (len(filterCopy) > 0 && hasJSONListFilter(filterCopy)) {
-				tableColumns, err = loadTableColumns(tbl)
-				if err != nil {
-					common.Warn("Failed to load Infinity columns for search",
-						zap.String("tableName", tableName), zap.Error(err))
-					if queryErr == nil {
-						queryErr = fmt.Errorf("load columns for %s: %w", tableName, err)
-					}
-					continue
-				}
-			}
 			tableOutputColumns := outputColumns
 			if mergeMemoryOrder {
 				tableOutputColumns = unionSortColumns(tableOutputColumns, orderBy)
 			}
-			if wildcardSelect {
-				tableOutputColumns = expandSelectWildcards(tableOutputColumns, tableColumns)
+			tableOutputColumns, tableColumns, err := resolveTableColumns(tbl, tableOutputColumns, filterCopy)
+			if err != nil {
+				common.Warn("Failed to load Infinity columns for search", zap.String("tableName", tableName), zap.Error(err))
+				if queryErr == nil {
+					queryErr = fmt.Errorf("load columns for %s: %w", tableName, err)
+				}
+				continue
 			}
 			tableFilterParts := append([]string(nil), filterParts...)
 			if len(filterCopy) > 0 {
@@ -2941,6 +2946,30 @@ func (e *Engine) GetScores(knnResult map[string]interface{}) map[string]float64 
 	return scores
 }
 
+// Wildcards and optional object columns depend on the physical table.
+// Ordinary projections avoid the extra ShowColumns request.
+func resolveTableColumns(table *infinity.Table, fields []string, filter map[string]any) ([]string, columnSet, error) {
+	wildcard := hasPartialWildcard(fields)
+	objects := slices.ContainsFunc(fields, isChunkObjectColumn)
+	if !wildcard && !objects && !hasJSONListFilter(filter) {
+		return fields, nil, nil
+	}
+	columns, err := loadTableColumns(table)
+	if err != nil {
+		return nil, nil, err
+	}
+	if wildcard {
+		fields = expandSelectWildcards(fields, columns)
+	}
+	if objects {
+		fields = slices.DeleteFunc(slices.Clone(fields), func(key string) bool { return isChunkObjectColumn(key) && !columns.has(key) })
+		if len(fields) == 0 {
+			fields = []string{"row_id()"}
+		}
+	}
+	return fields, columns, nil
+}
+
 // buildSearchOutputColumns builds the projected column list for a chunk
 // search. Vector columns are projected only when the caller lists them in
 // SelectFields (q_<dim>_vec, or q_*_vec resolved per table); a dense match
@@ -3615,11 +3644,33 @@ func equivalentConditionToStrRaw(condition map[string]interface{}, tableColumns 
 // JSON non-list value is wrapped, a legacy "###" string is split, and object
 // columns such as source_chunk_hashes keep their shape.
 func decodeJSONFields(chunk map[string]any) error {
-	if err := entity.NormalizeChunkExtra(chunk); err != nil {
+	if err := entity.DecodeStoredChunkExtra(chunk); err != nil {
 		return err
 	}
 	for name, value := range chunk {
-		if fieldJSON(name) {
+		if isChunkObjectColumn(name) {
+			if raw, ok := value.([]byte); ok {
+				if cells := splitLengthPrefixedSegments(raw); len(cells) == 1 {
+					raw = cells[0]
+				}
+				value = string(raw)
+			}
+			if text, ok := value.(string); ok {
+				text = strings.TrimSpace(text)
+				// The SDK can add whitespace to the empty array used for a missing column.
+				rest, array := strings.CutPrefix(text, "[")
+				if text == "" || (array && strings.TrimSpace(rest) == "]") {
+					delete(chunk, name)
+					continue
+				}
+				value = json.RawMessage(text)
+			}
+			obj, err := entity.DecodeChunkObject(name, value)
+			if err != nil {
+				return fmt.Errorf("decode %s: %w", name, err)
+			}
+			chunk[name] = obj
+		} else if fieldJSON(name) {
 			chunk[name] = decodeJSONColumn(value, fieldJSONList(name))
 		}
 	}
@@ -3721,7 +3772,7 @@ func realignJSONColumnCells(rows []map[string]interface{}, columns map[string][]
 		return
 	}
 	for colName, cells := range columns {
-		if !fieldJSON(colName) || len(cells) != 1 {
+		if (!fieldJSON(colName) && !isChunkObjectColumn(colName)) || len(cells) != 1 {
 			continue
 		}
 		raw, isBytes := cells[0].([]byte)
@@ -4078,8 +4129,7 @@ func normalizeTagFeasValue(decoded interface{}) interface{} {
 // - question_kwd: joins with newline separator
 // - other *_kwd keyword fields: lists join with ###
 // - chunk_data / extra: dict -> JSON string (chunk-table varchar columns)
-// - Missing embeddings filled with zeros if embeddingCols provided
-func transformChunkFields(chunk map[string]interface{}, embeddingCols [][2]interface{}) (map[string]interface{}, error) {
+func transformChunkFields(chunk map[string]interface{}) (map[string]interface{}, error) {
 	d := make(map[string]interface{})
 
 	for k, v := range chunk {
@@ -4202,7 +4252,13 @@ func transformChunkFields(chunk map[string]interface{}, embeddingCols [][2]inter
 			}
 			d[k] = text
 		default:
-			if fieldJSON(k) {
+			if isChunkObjectColumn(k) {
+				data, err := entity.EncodeChunkObject(v)
+				if err != nil {
+					return nil, fmt.Errorf("chunk %s: %w", k, err)
+				}
+				d[k] = string(data)
+			} else if fieldJSON(k) {
 				d[k] = encodeJSONField(k, v)
 			} else if fieldVarcharJSON(k) {
 				encoded, encodedOK := "", false
@@ -4237,18 +4293,6 @@ func transformChunkFields(chunk map[string]interface{}, embeddingCols [][2]inter
 		"content_with_weight", "content_ltks", "content_sm_ltks", "authors_tks", "authors_sm_tks",
 		"question_kwd", "question_tks"} {
 		delete(d, key)
-	}
-
-	// Fill missing embedding columns with zeros if embedding info provided
-	for _, ec := range embeddingCols {
-		name, ok1 := ec[0].(string)
-		size, ok2 := ec[1].(int)
-		if !ok1 || !ok2 {
-			continue
-		}
-		if _, exists := d[name]; !exists {
-			d[name] = make([]float64, size)
-		}
 	}
 
 	return d, nil

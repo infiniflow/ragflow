@@ -182,6 +182,9 @@ curl --request POST \
 - `stream` (*Body parameter*) `boolean`
   Whether to receive the response as a stream. Set this to `false` explicitly if you prefer to receive the entire response in one go instead of as a stream.
 
+- `repetition_penalty` (*Body parameter*) `float`
+  Optional positive multiplier applied to repeated tokens by providers that support the field, such as vLLM. A value above `1.0` discourages repetition, and `1.0` is neutral. When omitted, the assistant's saved value applies if the request uses the assistant's own model. Models whose driver uses its own request format (Anthropic, Gemini, Bedrock, Azure OpenAI, MWS and Replicate) ignore it. Leave both values unset for other providers that do not accept this parameter.
+
 - `extra_body` (*Body parameter*) `object`
   Extra request parameters:
   - `reference`: `boolean` - include reference in the final chunk (stream) or in the final message (non-stream).
@@ -1803,7 +1806,7 @@ Failure:
 
 **POST** `/api/v1/datasets/{dataset_id}/documents/{document_id}/chunks`
 
-Adds a chunk to a specified document in a specified dataset.
+Queues a chunk for addition to a document in a dataset.
 
 #### Request
 
@@ -1855,20 +1858,21 @@ curl --request POST \
 
 #### Response
 
-Success:
+After validation, the server returns `data.status` set to `"processing"` and the pending chunk's ID. The background write can still fail. Pass `data.chunk.id` as the `id` filter to [List chunks](#list-chunks) to read the currently stored chunk.
+
+Adding the same text to the same document reuses the chunk ID, even if you change the image. A match can return the previous `image_id`, so the ID alone cannot confirm that the latest write succeeded.
 
 ```json
 {
     "code": 0,
+    "message": "Processing, please check the chunk content later",
     "data": {
+        "status": "processing",
         "chunk": {
             "content": "who are you",
-            "create_time": "2024-12-30 16:59:55",
-            "create_timestamp": 1735549195.969164,
             "dataset_id": "72f36e1ebdf411efb7250242ac120006",
             "document_id": "61d68474be0111ef98dd0242ac120006",
             "id": "12ccdc56e59837e5",
-            "image_id": "",
             "important_keywords": [],
             "tag_kwd": [],
             "questions": []
@@ -2782,6 +2786,8 @@ curl --request POST \
     This discourages the model from repeating the same information by penalizing words that have already appeared in the conversation. Defaults to `0.4`.
   - `"frequency penalty"`: `float`
     Similar to the presence penalty, this reduces the model's tendency to repeat the same words frequently. Defaults to `0.7`.
+  - `"repetition_penalty"`: `float`
+    Optional positive multiplier for models served by providers that accept this field, such as vLLM. Values above `1.0` discourage repetition, and `1.0` is neutral. RAGFlow omits the field from model requests when neither the assistant nor the completion request sets it. Models whose driver uses its own request format (Anthropic, Gemini, Bedrock, Azure OpenAI, MWS and Replicate) ignore it.
 - `"prompt_config"`: `object`
   Instructions for the LLM to follow. A `prompt_config` object may contain the following attributes:
   - `"system"`: `string` The prompt content.
@@ -2962,6 +2968,8 @@ curl --request PUT \
     This discourages the model from repeating the same information by penalizing words that have already appeared in the conversation. Defaults to `0.4`.
   - `"frequency penalty"`: `float`
     Similar to the presence penalty, this reduces the model's tendency to repeat the same words frequently. Defaults to `0.7`.
+  - `"repetition_penalty"`: `float`
+    Optional positive multiplier for models served by providers that accept this field, such as vLLM. Values above `1.0` discourage repetition, and `1.0` is neutral. RAGFlow omits the field from model requests when neither the assistant nor the completion request sets it. Models whose driver uses its own request format (Anthropic, Gemini, Bedrock, Azure OpenAI, MWS and Replicate) ignore it.
 - `"prompt_config"`: (*Body parameter*), `object`
 - `"similarity_threshold"`: (*Body parameter*), `float`
 - `"keywords_similarity_weight"`: (*Body parameter*), `float`
@@ -3976,6 +3984,7 @@ Starts a chat completion request. The same endpoint supports three modes:
   - `"stream"`: `boolean`
   - `"chat_id"`: `string` (optional)
   - `"session_id"`: `string` (optional)
+  - `"repetition_penalty"`: `float` (optional). A positive value overrides the assistant's setting for this request. Set it only when the model provider supports this parameter. Models whose driver uses its own request format (Anthropic, Gemini, Bedrock, Azure OpenAI, MWS and Replicate) ignore it. This is a reserved request field: it cannot be used as the name of a prompt variable.
   - `"llm_id"`: `string` (optional)
   - `"reasoning"`: `integer` (optional)
   - `"legacy"`: `boolean` (optional)
@@ -5952,14 +5961,14 @@ Failure:
 
 ### List Memory
 
-**GET** `/api/v1/memories?tenant_id={tenant_ids}&memory_type={memory_types}&storage_type={storage_type}&keywords={keywords}&page={page}&page_size={page_size}`
+**GET** `/api/v1/memories?owner_ids={owner_ids}&memory_type={memory_types}&storage_type={storage_type}&keywords={keywords}&page={page}&page_size={page_size}`
 
 List memories.
 
 #### Request
 
 - Method: GET
-- URL:  `/api/v1/memories?tenant_id={tenant_ids}&memory_type={memory_types}&storage_type={storage_type}&keywords={keywords}&page={page}&page_size={page_size}`
+- URL:  `/api/v1/memories?owner_ids={owner_ids}&memory_type={memory_types}&storage_type={storage_type}&keywords={keywords}&page={page}&page_size={page_size}`
 - Headers:
   - `'Content-Type: application/json'`
   - `'Authorization: Bearer <YOUR_API_KEY>'`
@@ -5973,9 +5982,9 @@ curl --location 'http://{address}/api/v1/memories?keywords=&page_size=50&page=1&
 
 ##### Query parameters
 
-- `tenant_id`: `string` or `list[string]`, *Optional*
+- `owner_ids`: `string` or `list[string]`, *Optional*
 
-  The owner's ID, supports search multiple IDs.
+  Resource owner user IDs (supports repeated keys and comma-separated values). Matches `memory.user_id`, falling back to `memory.tenant_id` when `user_id` is empty.
 
 - `memory_type`: `enum<string>` or `list[enum<string>]`, *Optional*
 

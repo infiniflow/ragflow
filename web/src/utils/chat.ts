@@ -262,7 +262,11 @@ export function decodeAngleBracketEntities(content: string): string {
 export function setInitialChatVariableEnabledFieldValue(
   field: ChatVariableEnabledField,
 ) {
-  return field !== ChatVariableEnabledField.MaxTokensEnabled;
+  // Repetition penalty is opt-in: many providers reject the parameter.
+  return (
+    field !== ChatVariableEnabledField.MaxTokensEnabled &&
+    field !== ChatVariableEnabledField.RepetitionPenaltyEnabled
+  );
 }
 
 const ShowImageFields = ['image', 'table'];
@@ -272,12 +276,13 @@ export function showImage(filed?: string) {
 }
 
 export function setChatVariableEnabledFieldValuePage() {
-  const variableCheckBoxFieldMap = Object.values(
-    ChatVariableEnabledField,
-  ).reduce<Record<string, boolean>>((pre, cur) => {
-    pre[cur] = cur !== ChatVariableEnabledField.MaxTokensEnabled;
-    return pre;
-  }, {});
+  // Picking a preset must not change the opt-in repetition penalty switch.
+  const variableCheckBoxFieldMap = Object.values(ChatVariableEnabledField)
+    .filter((x) => x !== ChatVariableEnabledField.RepetitionPenaltyEnabled)
+    .reduce<Record<string, boolean>>((pre, cur) => {
+      pre[cur] = cur !== ChatVariableEnabledField.MaxTokensEnabled;
+      return pre;
+    }, {});
 
   return variableCheckBoxFieldMap;
 }

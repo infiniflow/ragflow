@@ -219,19 +219,22 @@ func (kb *Knowledgebase) ToMap() map[string]interface{} {
 		result["graphrag_task_id"] = *kb.GraphragTaskID
 	}
 	if kb.GraphragTaskFinishAt != nil {
-		result["graphrag_task_finish_at"] = kb.GraphragTaskFinishAt.Format("2006-01-02 15:04:05")
+		result["graphrag_task_finish_at"] = kb.GraphragTaskFinishAt.Format(time.RFC3339)
+		result["graphrag_task_finish_time"] = kb.GraphragTaskFinishAt.UnixMilli()
 	}
 	if kb.RaptorTaskID != nil {
 		result["raptor_task_id"] = *kb.RaptorTaskID
 	}
 	if kb.RaptorTaskFinishAt != nil {
-		result["raptor_task_finish_at"] = kb.RaptorTaskFinishAt.Format("2006-01-02 15:04:05")
+		result["raptor_task_finish_at"] = kb.RaptorTaskFinishAt.Format(time.RFC3339)
+		result["raptor_task_finish_time"] = kb.RaptorTaskFinishAt.UnixMilli()
 	}
 	if kb.MindmapTaskID != nil {
 		result["mindmap_task_id"] = *kb.MindmapTaskID
 	}
 	if kb.MindmapTaskFinishAt != nil {
-		result["mindmap_task_finish_at"] = kb.MindmapTaskFinishAt.Format("2006-01-02 15:04:05")
+		result["mindmap_task_finish_at"] = kb.MindmapTaskFinishAt.Format(time.RFC3339)
+		result["mindmap_task_finish_time"] = kb.MindmapTaskFinishAt.UnixMilli()
 	}
 	if kb.UpdateTime != nil {
 		result["update_time"] = *kb.UpdateTime

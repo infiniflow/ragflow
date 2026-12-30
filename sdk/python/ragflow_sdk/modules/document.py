@@ -84,7 +84,7 @@ class Document(Base):
         # The server omits missing or unavailable events. A cached event may
         # belong to a previous run even when ingestion_status is unchanged.
         self.latest_ingestion_event = None
-        self._update_from_dict(self.rag, res.get("data", {}))
+        self._update_from_dict(self.rag, res.get("data") or {})
         return self
 
     def download(self):
@@ -109,7 +109,7 @@ class Document(Base):
         res = res.json()
         if res.get("code") == 0:
             chunks = []
-            for data in res["data"].get("chunks"):
+            for data in (res.get("data") or {}).get("chunks") or []:
                 chunk = Chunk(self.rag, data)
                 chunks.append(chunk)
             return chunks

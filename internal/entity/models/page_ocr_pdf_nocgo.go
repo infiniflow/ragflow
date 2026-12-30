@@ -14,8 +14,16 @@
 //  limitations under the License.
 //
 
-package migration
+//go:build !cgo
 
-func init() {
-	register("Model reference migration consolidated in version 17", skipModelReferenceMigration)
+package models
+
+import (
+	"context"
+	"fmt"
+	"image"
+)
+
+func (m *pageOCRModel) recognizePDF(_ context.Context, _ []byte, _ *OCRConfig, _ func(image.Image) (string, error)) (*OCRFileResponse, error) {
+	return nil, m.inputError(fmt.Errorf("%s PDF rendering requires cgo", m.provider))
 }

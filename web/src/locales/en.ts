@@ -1531,6 +1531,9 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       frequencyPenaltyMessage: 'Frequency penalty is required',
       frequencyPenaltyTip:
         'Similar to the presence penalty, this reduces the model’s tendency to repeat the same words frequently.',
+      repetitionPenalty: 'Repetition penalty',
+      repetitionPenaltyTip:
+        'Penalizes tokens that already appeared. 1 is neutral, higher values reduce repetition. Only enable it if your provider accepts this parameter, such as vLLM.',
       maxTokens: 'Max tokens',
       maxTokensMessage: 'Max tokens is required',
       maxTokensTip: `The maximum context size of the model; an invalid or incorrect value will cause an error. `,

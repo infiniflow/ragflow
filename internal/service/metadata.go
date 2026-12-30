@@ -602,6 +602,7 @@ func (s *MetadataService) filterDocIDsByMetaPushdown(ctx context.Context, kbIDs 
 	if !canPushDownMetaFiltersWithTypes(filters, fieldTypes) {
 		return nil, false
 	}
+	logic = common.NormalizeMetaLogic(logic) // the engines only know the lower-case spelling
 	docIDs := s.docEngine.FilterDocIdsByMetaPushdown(ctx, dao.DB, kbIDs, filters, logic)
 	if docIDs == nil {
 		return nil, false

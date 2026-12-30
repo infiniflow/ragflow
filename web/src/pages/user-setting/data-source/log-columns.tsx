@@ -41,16 +41,17 @@ export const getDataSourceLogsTableColumns = ({
 }): ColumnDef<IDataSourceLog>[] => {
   const columns: ColumnDef<IDataSourceLog>[] = [
     {
-      accessorKey: 'update_date',
+      accessorKey: 'update_time',
       header: t('setting.timeStarted'),
       meta: { headerCellClassName: 'w-44' },
-      cell: ({ row }) => (
-        <div className="flex items-center gap-2 text-text-primary">
-          {row.original.update_date
-            ? formatDate(row.original.update_date)
-            : '-'}
-        </div>
-      ),
+      cell: ({ row }) => {
+        const time = row.original.update_time ?? row.original.update_date;
+        return (
+          <div className="flex items-center gap-2 text-text-primary">
+            {time ? formatDate(time) : '-'}
+          </div>
+        );
+      },
     },
     {
       accessorKey: 'status',
