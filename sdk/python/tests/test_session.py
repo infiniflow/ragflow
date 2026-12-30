@@ -16,12 +16,22 @@
 
 from unittest.mock import MagicMock
 
+import pytest
 from ragflow_sdk.modules.session import Session
 
 
 class MockRAG:
     def post(self, *args, **kwargs):
         pass
+
+
+def stream_lines(lines):
+    """Model requests.iter_lines: raw bytes when decode_unicode is false."""
+
+    def iter_lines(decode_unicode=True, **_):
+        return list(lines) if decode_unicode else [line.encode("utf-8") for line in lines]
+
+    return iter_lines
 
 
 def test_structure_answer_agent_non_streaming():
@@ -120,15 +130,45 @@ def test_ask_agent_non_streaming_end_to_end():
     assert answers[0].reference[0]["id"] == "chk_3"
 
 
+def test_agent_stream_raises_on_cancellation_after_partial_answer():
+    rag = MockRAG()
+    rag.post = MagicMock()
+    rag.post.return_value.iter_lines.side_effect = stream_lines(
+        [
+            'data: {"event":"message","data":{"content":"Partial"}}',
+            'data: {"event":"cancelled","data":{"message":"Stopped by user"}}',
+            "data:[DONE]",
+        ]
+    )
+    session = Session(rag, {"id": "s", "agent_id": "a"})
+    messages = session.ask("Start", stream=True)
+
+    assert next(messages).content == "Partial"
+    with pytest.raises(RuntimeError, match="Stopped by user"):
+        next(messages)
+
+
+def test_agent_stream_raises_on_cancellation_without_a_message():
+    rag = MockRAG()
+    rag.post = MagicMock()
+    rag.post.return_value.iter_lines.side_effect = stream_lines(['data: {"event":"cancelled","data":{}}', "data:[DONE]"])
+    session = Session(rag, {"id": "s", "agent_id": "a"})
+
+    with pytest.raises(RuntimeError, match="Agent run was cancelled"):
+        list(session.ask("Start", stream=True))
+
+
 def test_agent_stream_surfaces_input_request_after_text():
     rag = MockRAG()
     rag.post = MagicMock()
-    rag.post.return_value.iter_lines.return_value = [
-        'data: {"event":"node_started","data":{}}',
-        'data: {"event":"message","data":{"content":"One step left."}}',
-        'data: {"event":"waiting_for_user","message_id":"m1","data":{"cpn_id":"form","tips":"Pick a city","inputs":{"city":{"type":"line"}}}}',
-        "data:[DONE]",
-    ]
+    rag.post.return_value.iter_lines.side_effect = stream_lines(
+        [
+            'data: {"event":"node_started","data":{}}',
+            'data: {"event":"message","data":{"content":"One step left."}}',
+            'data: {"event":"waiting_for_user","message_id":"m1","data":{"cpn_id":"form","tips":"Pick a city","inputs":{"city":{"type":"line"}}}}',
+            "data:[DONE]",
+        ]
+    )
     session = Session(rag, {"id": "s", "agent_id": "a"})
     messages = list(session.ask("Start", stream=True))
 
@@ -141,10 +181,12 @@ def test_agent_stream_surfaces_input_request_after_text():
 def test_agent_stream_surfaces_pause_without_tips():
     rag = MockRAG()
     rag.post = MagicMock()
-    rag.post.return_value.iter_lines.return_value = [
-        'data: {"event":"waiting_for_user","data":{"cpn_id":"form"}}',
-        "data:[DONE]",
-    ]
+    rag.post.return_value.iter_lines.side_effect = stream_lines(
+        [
+            'data: {"event":"waiting_for_user","data":{"cpn_id":"form"}}',
+            "data:[DONE]",
+        ]
+    )
     session = Session(rag, {"id": "s", "agent_id": "a"})
     messages = list(session.ask("Start", stream=True))
 
@@ -153,14 +195,34 @@ def test_agent_stream_surfaces_pause_without_tips():
     assert messages[0].waiting_for_user == {"cpn_id": "form"}
 
 
+def test_agent_stream_skips_non_object_json_events():
+    rag = MockRAG()
+    rag.post = MagicMock()
+    rag.post.return_value.iter_lines.side_effect = stream_lines(
+        [
+            "data: []",
+            'data: "ping"',
+            "data: 123",
+            'data: {"event":"message","data":{"content":"hello"}}',
+            "data:[DONE]",
+        ]
+    )
+    session = Session(rag, {"id": "s", "agent_id": "a"})
+    messages = list(session.ask("Start", stream=True))
+
+    assert [msg.content for msg in messages] == ["hello"]
+
+
 def test_chat_stream_still_filters_agent_input_requests():
     rag = MockRAG()
     rag.post = MagicMock()
-    rag.post.return_value.iter_lines.return_value = [
-        'data: {"event":"waiting_for_user","data":{"cpn_id":"form"}}',
-        'data: {"event":"message","data":{"answer":"Chat reply"}}',
-        "data:[DONE]",
-    ]
+    rag.post.return_value.iter_lines.side_effect = stream_lines(
+        [
+            'data: {"event":"waiting_for_user","data":{"cpn_id":"form"}}',
+            'data: {"event":"message","data":{"answer":"Chat reply"}}',
+            "data:[DONE]",
+        ]
+    )
     session = Session(rag, {"id": "s", "chat_id": "chat"})
     messages = list(session.ask("Start", stream=True))
 

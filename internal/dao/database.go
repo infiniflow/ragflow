@@ -27,8 +27,11 @@ import (
 	"path/filepath"
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	"ragflow/internal/migration/progress"
 	"reflect"
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -74,6 +77,7 @@ type migrationAwareDialector struct {
 	*mysql.Dialector
 	column     *schema.Field
 	columnType string
+	indexPlan  *mysqlMigrationIndexPlan
 }
 
 // The capabilities gorm discovers by type assertion on db.Dialector.
@@ -101,7 +105,7 @@ func (d migrationAwareDialector) Migrator(db *gorm.DB) gorm.Migrator {
 	}
 	// Keep this dialector's scoped type mapping when the driver builds DDL.
 	migrator.Migrator.Config.Dialector = d
-	return namedIndexMigrator{Migrator: migrator, column: d.column}
+	return namedIndexMigrator{Migrator: migrator, column: d.column, indexPlan: d.indexPlan}
 }
 
 func (d migrationAwareDialector) DataTypeOf(field *schema.Field) string {
@@ -133,7 +137,23 @@ func (d migrationAwareDialector) DataTypeOf(field *schema.Field) string {
 // to the named indexes declared with uniqueIndex tags and manual migrations.
 type namedIndexMigrator struct {
 	mysql.Migrator
-	column *schema.Field
+	column    *schema.Field
+	indexPlan *mysqlMigrationIndexPlan
+}
+
+// HasIndex suppresses index creation only for the currently planned table.
+func (m namedIndexMigrator) HasIndex(value any, name string) bool {
+	if m.indexPlan != nil {
+		var skip bool
+		_ = m.RunWithValue(value, func(stmt *gorm.Statement) error {
+			skip = stmt.Table == m.indexPlan.table && m.indexPlan.skip[name]
+			return nil
+		})
+		if skip {
+			return true
+		}
+	}
+	return m.Migrator.HasIndex(value, name)
 }
 
 var _ migrator.BuildIndexOptionsInterface = namedIndexMigrator{}
@@ -164,7 +184,9 @@ func (m namedIndexMigrator) MigrateColumn(dst interface{}, field *schema.Field, 
 		if !known {
 			return fmt.Errorf("cannot inspect nullability of %s.%s", stmt.Table, field.DBName)
 		}
-		if kind == "integer" || mysqlFollowStoredNullability[stmt.Table+"."+field.DBName] ||
+		// GORM may relax a stored NOT NULL constraint when the model is nullable.
+		// Keep the constraint on columns covered by this policy.
+		if !nullable || kind == "integer" || mysqlFollowStoredNullability[stmt.Table+"."+field.DBName] ||
 			mysqlFollowStoredNullabilityEE[stmt.Table+"."+field.DBName] {
 			fieldCopy.NotNull = !nullable
 		}
@@ -411,6 +433,20 @@ func mysqlColumnPolicy(table, column string) (kind, defaultValue string) {
 		return "char1", ""
 	case "knowledgebase.permission", "memory.permissions", "user_canvas.permission":
 		return "short_status", "me"
+	// knowledgebase.avatar / description: the Python release's TextField created
+	// them as text while the Go model declares longtext — a type change MySQL can
+	// only apply by copying the whole table. Keep the stored text for existing
+	// tables; new tables get longtext.
+	case "knowledgebase.avatar", "knowledgebase.description":
+		return "text", ""
+	// knowledgebase similarity_threshold / vector_similarity_weight: the
+	// historical DDL may carry no DB-level default while the Go model declares
+	// default:0.2 / default:0.3 — gorm reconciles defaults bidirectionally.
+	// Adopt the stored default state; new tables keep the declared rendering.
+	case "knowledgebase.similarity_threshold":
+		return "real", "0.2"
+	case "knowledgebase.vector_similarity_weight":
+		return "real", "0.3"
 	case "memory.storage_type", "memory.forgetting_policy":
 		return "category", "table"
 	// memory.memory_type / memory_size: the Python release created them as int NOT NULL
@@ -542,6 +578,9 @@ func mysqlColumnPolicy(table, column string) (kind, defaultValue string) {
 		return "char1", ""
 	case "user_tenant.status":
 		return "membership_status", ""
+	case "user_tenant.invited_by":
+		// migrateInvitedByNullable owns this change to the stored constraint.
+		return "category", ""
 	// user is_authenticated / is_active / is_anonymous: same default
 	// reconciliation for the single-char flag columns.
 	case "user.is_authenticated":
@@ -848,6 +887,30 @@ func autoMigrateModels() []interface{} {
 		// from these tables at runtime, so the Go side must guarantee they exist.
 		&entity.CompilationTemplate{},
 		&entity.CompilationTemplateGroup{},
+		// Published model snapshots. Compilation reads the snapshot named by
+		// compilation_template.version, so the table has to exist before the
+		// first publish and not only when a model is restored.
+		&entity.CompilationTemplateVersion{},
+		// Which compilation models each dataset compiles against. The model
+		// library answers "what breaks if I change this" from this table, so it
+		// is created here and backfilled once from parser_config.
+		&entity.DatasetModelRef{},
+		// Action execution: the tool mapping and the audit trail. Kept out of the
+		// engine because neither is derived from the corpus — a recompile must not
+		// be able to rewrite which tool runs an action, and an audit row must
+		// outlive the row it talks about.
+		&entity.OntologyActionBinding{},
+		&entity.OntologyActionExecution{},
+		&entity.OntologyActionContractEdit{},
+		// The measured half of a model, written when a compile finishes. Kept out
+		// of the engine for the same reason as the action tables: the numbers
+		// describe a scope that may be recompiled, and a recompile must replace
+		// them rather than accumulate a second copy.
+		&entity.OntologyInsight{},
+		// A decision, unlike a measurement: dismissing a finding has to outlive
+		// the compile that produced it, or the list trains its reader to ignore
+		// it.
+		&entity.OntologyDriftDismissal{},
 		// mode 8 session -> Codex thread mapping (runtime table; see codexagent).
 		&entity.CodexThreadMap{},
 	}
@@ -952,11 +1015,12 @@ func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
 		// other branches perform. AutoMigrate cannot do that on SQLite: it has
 		// no ALTER COLUMN, so GORM converges an existing table by rebuilding it,
 		// and the rebuild fails as soon as the model and the file disagree.
-		common.Info("Migrating the desktop SQLite store...")
-		if err = migrateSQLiteStore(ctx, db, dataModels); err != nil {
+		if err = progress.RunStep(ctx, "Migrate SQLite schema", func() error {
+			return migrateSQLiteStore(ctx, db, dataModels)
+		}); err != nil {
 			return err
 		}
-		if err = migrateAgentSessionVersions(ctx, db); err != nil {
+		if err = runMigrationStep(ctx, db, "Migrate agent session versions", migrateAgentSessionVersions); err != nil {
 			return fmt.Errorf("failed to migrate agent session versions: %w", err)
 		}
 	} else {
@@ -965,13 +1029,13 @@ func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
 		// the legacy tables as they are. Running them after AutoMigrate would let
 		// AutoMigrate rewrite tenant_model.model_type from text to int before the
 		// model_type_merge step can read what the Python migration wrote.
-		if err = RunMigrations(ctx, db); err != nil {
+		if err = runMigrationStep(ctx, db, "Run manual migrations", RunMigrations); err != nil {
 			return fmt.Errorf("failed to run manual migrations: %w", err)
 		}
-		if err = migrateIngestionLogRunIdentity(ctx, db); err != nil {
+		if err = runMigrationStep(ctx, db, "Migrate ingestion log run identity", migrateIngestionLogRunIdentity); err != nil {
 			return err
 		}
-		if err = migrateUserTenantDuplicates(ctx, db); err != nil {
+		if err = runMigrationStep(ctx, db, "Deduplicate user_tenant memberships", migrateUserTenantDuplicates); err != nil {
 			return fmt.Errorf("failed to deduplicate user_tenant memberships: %w", err)
 		}
 		// The memory table's decision model columns were named after a chat model
@@ -985,43 +1049,46 @@ func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
 		// versioned step 000011, so AutoMigrate would add fetch_retry_set as
 		// NOT NULL without a default on a populated sync_logs table. Prepare
 		// the column with its default first on dialects that need it.
-		if err = ensureSyncLogFetchRetrySetColumn(ctx, db); err != nil {
+		if err = runMigrationStep(ctx, db, "Prepare sync_logs.fetch_retry_set", ensureSyncLogFetchRetrySetColumn); err != nil {
 			return fmt.Errorf("failed to prepare sync_logs.fetch_retry_set: %w", err)
 		}
 
-		common.Info("Migrating database schema...")
-		for _, m := range dataModels {
-			if err = autoMigrateSafely(ctx, db, m); err != nil {
-				return fmt.Errorf("failed to migrate model %T: %w", m, err)
-			}
+		if err = runMigrationStep(ctx, db, "Prepare resource user IDs before indexes", prepareResourceUserIDs); err != nil {
+			return fmt.Errorf("prepare resource user IDs: %w", err)
 		}
 
-		if err = migrateBillingSchemaEE(ctx, db); err != nil {
+		if err = progress.RunStep(ctx, "Migrate database schema", func() error {
+			return migrateDatabaseSchema(ctx, db, dataModels)
+		}); err != nil {
+			return err
+		}
+
+		if err = runMigrationStep(ctx, db, "Migrate billing schema", migrateBillingSchemaEE); err != nil {
 			return fmt.Errorf("failed to migrate billing schema: %w", err)
 		}
 
 		// The backfill needs the new message schema, and must run before
 		// ingestion conversion advances the shared migration version.
-		if err = migrateConversationHistory(ctx, db); err != nil {
+		if err = runMigrationStep(ctx, db, "Migrate conversation history", migrateConversationHistory); err != nil {
 			return fmt.Errorf("failed to migrate conversation history: %w", err)
 		}
-		if err = migrateIngestionParserConfigs(ctx, db); err != nil {
+		if err = runMigrationStep(ctx, db, "Migrate ingestion parser configs", migrateIngestionParserConfigs); err != nil {
 			return fmt.Errorf("failed to migrate ingestion parser configs: %w", err)
 		}
 
-		if err = migrateTenantModelMaxTokens(ctx, db); err != nil {
+		if err = runMigrationStep(ctx, db, "Backfill tenant model max tokens", migrateTenantModelMaxTokens); err != nil {
 			return fmt.Errorf("failed to backfill tenant model max_tokens: %w", err)
 		}
-		if err = migratePermissions(ctx, db); err != nil {
+		if err = runMigrationStep(ctx, db, "Migrate permissions", migratePermissions); err != nil {
 			return fmt.Errorf("failed to migrate permissions: %w", err)
 		}
-		if err = migrateTenantDefaultModels(ctx, db); err != nil {
+		if err = runMigrationStep(ctx, db, "Migrate tenant default models", migrateTenantDefaultModels); err != nil {
 			return fmt.Errorf("failed to migrate tenant default models: %w", err)
 		}
-		if err = migrateTenantModelProviderUserUniqueIndex(ctx, db); err != nil {
+		if err = runMigrationStep(ctx, db, "Migrate tenant model provider unique index", migrateTenantModelProviderUserUniqueIndex); err != nil {
 			return fmt.Errorf("failed to migrate tenant model provider unique index: %w", err)
 		}
-		if err = migrateKnowledgeCompileQueues(ctx, db); err != nil {
+		if err = runMigrationStep(ctx, db, "Split knowledge compilation queues", migrateKnowledgeCompileQueues); err != nil {
 			return fmt.Errorf("failed to split knowledge compilation queues: %w", err)
 		}
 
@@ -1029,61 +1096,61 @@ func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
 		// version. Runs after the lower-target migrations so the marker advances to
 		// v1.0.0-rc3.dev6 after every lower-target migration (notably the
 		// v1.0.0-rc3.dev5 tenant default-model column drop) has already run.
-		if err = MigrateDSLVersionColumns(ctx, db); err != nil {
+		if err = runMigrationStep(ctx, db, "Add DSL version columns", MigrateDSLVersionColumns); err != nil {
 			return fmt.Errorf("failed to add DSL version columns: %w", err)
 		}
-		if err = BackfillDSLVersionBindings(ctx, db); err != nil {
+		if err = runMigrationStep(ctx, db, "Backfill DSL version bindings", BackfillDSLVersionBindings); err != nil {
 			return fmt.Errorf("failed to backfill DSL version bindings: %w", err)
 		}
-		if err = migrateResourceUserIDs(ctx, db); err != nil {
+		if err = runMigrationStep(ctx, db, "Backfill resource user IDs", migrateResourceUserIDs); err != nil {
 			return fmt.Errorf("failed to backfill resource user IDs: %w", err)
 		}
 		// Normalize the Python / early-Go ingestion shapes that the earlier
 		// parser-config step deliberately left in component nodes and custom canvas DSLs.
-		if err = migrateIngestionLegacyConfigs(ctx, db); err != nil {
+		if err = runMigrationStep(ctx, db, "Normalize legacy ingestion configs", migrateIngestionLegacyConfigs); err != nil {
 			return fmt.Errorf("failed to normalize legacy ingestion configs: %w", err)
 		}
-		if err = migrateAgentSessionVersions(ctx, db); err != nil {
+		if err = runMigrationStep(ctx, db, "Migrate agent session versions", migrateAgentSessionVersions); err != nil {
 			return fmt.Errorf("failed to migrate agent session versions: %w", err)
 		}
-		if err = migrateLegacyLicense(ctx, db); err != nil {
+		if err = runMigrationStep(ctx, db, "Clean up legacy license", migrateLegacyLicense); err != nil {
 			return fmt.Errorf("failed to clean up legacy license: %w", err)
 		}
-		if err = migrateSuperuserModelProviderScope(ctx, db); err != nil {
+		if err = runMigrationStep(ctx, db, "Clear superuser model provider scope", migrateSuperuserModelProviderScope); err != nil {
 			return fmt.Errorf("failed to clear superuser model provider scope: %w", err)
 		}
-		common.Info("Database schema migrated successfully")
 	}
-	if err = MigrateConnectorIdentitySchema(ctx, db); err != nil {
+	if err = runMigrationStep(ctx, db, "Migrate connector identity schema", MigrateConnectorIdentitySchema); err != nil {
 		return fmt.Errorf("failed to migrate connector identity schema: %w", err)
 	}
-	if err = ensureLastLoginTenantColumn(ctx, db); err != nil {
+	if err = runMigrationStep(ctx, db, "Ensure user.last_login_tenant", ensureLastLoginTenantColumn); err != nil {
 		return fmt.Errorf("failed to ensure user.last_login_tenant: %w", err)
 	}
-	if err = MigrateChatChannelConversations(ctx, db); err != nil {
+	if err = runMigrationStep(ctx, db, "Migrate chat channel conversations", MigrateChatChannelConversations); err != nil {
 		return err
 	}
-	if err = SeedSystemSettings(ctx, db); err != nil {
+	if err = runMigrationStep(ctx, db, "Seed system settings", SeedSystemSettings); err != nil {
 		return fmt.Errorf("failed to seed system settings: %w", err)
 	}
 	// Conversation lists filter by dialog and usually order by update time.
 	for _, table := range []string{"conversation", "api_4_conversation"} {
-		indexName := "idx_" + table + "_dialog_updated"
-		if !db.WithContext(ctx).Migrator().HasIndex(table, indexName) {
-			if err = db.WithContext(ctx).Exec("CREATE INDEX " + indexName + " ON " + table + " (dialog_id, update_time, id)").Error; err != nil {
-				return fmt.Errorf("create conversation list index for %s: %w", table, err)
+		if err = progress.RunStep(ctx, "Ensure conversation list index on "+table, func() error {
+			indexName := "idx_" + table + "_dialog_updated"
+			if db.WithContext(ctx).Migrator().HasIndex(table, indexName) {
+				return nil
 			}
+			return db.WithContext(ctx).Exec("CREATE INDEX " + indexName + " ON " + table + " (dialog_id, update_time, id)").Error
+		}); err != nil {
+			return fmt.Errorf("create conversation list index for %s: %w", table, err)
 		}
 	}
-	// Older databases may still need this column after legacy schema convergence.
-	if err = migrateIngestionTaskPipelineLogID(ctx, db); err != nil {
+	if err = EnsureFileTenantNameIndex(ctx, db); err != nil {
 		return err
 	}
-	// Seed built-in agent templates so the Go backend can serve the
-	// "create agent from template" catalogue without relying on Python-side
-	// initialization.
-	if err = SeedCanvasTemplates(ctx, db); err != nil {
-		return fmt.Errorf("seed canvas templates: %w", err)
+	EnsureDocumentLowerNameIndex(ctx, db)
+	// Older databases may still need this column after legacy schema convergence.
+	if err = runMigrationStep(ctx, db, "Migrate ingestion task pipeline log ID", migrateIngestionTaskPipelineLogID); err != nil {
+		return err
 	}
 	return nil
 }
@@ -1096,13 +1163,258 @@ func ensureLastLoginTenantColumn(ctx context.Context, db *gorm.DB) error {
 	return migrator.AddColumn(&entity.User{}, "LastLoginTenant")
 }
 
+const (
+	documentLowerNameIndexName = "idx_document_kb_lower_name"
+	fileTenantNameIndexName    = "idx_file_tenant_name"
+)
+
+// EnsureFileTenantNameIndex creates the composite (tenant_id, name) index on
+// file so root-folder lookups avoid scanning every file in a tenant.
+func EnsureFileTenantNameIndex(ctx context.Context, db *gorm.DB) error {
+	migrator := db.WithContext(ctx).Migrator()
+	if !migrator.HasTable(&entity.File{}) ||
+		!migrator.HasColumn(&entity.File{}, "tenant_id") ||
+		!migrator.HasColumn(&entity.File{}, "name") ||
+		migrator.HasIndex(&entity.File{}, fileTenantNameIndexName) {
+		return nil
+	}
+	if err := db.WithContext(ctx).Exec("CREATE INDEX " + fileTenantNameIndexName + " ON file (tenant_id, name)").Error; err != nil {
+		if !migrator.HasIndex(&entity.File{}, fileTenantNameIndexName) {
+			return fmt.Errorf("create file tenant/name index: %w", err)
+		}
+	}
+	return nil
+}
+
+// EnsureDocumentLowerNameIndex creates a functional index on
+// (kb_id, LOWER(name)) so NameExistsInKB stays on an index instead of scanning
+// every document in a dataset. Older database servers that do not support
+// functional key parts degrade with a warning rather than failing startup.
+func EnsureDocumentLowerNameIndex(ctx context.Context, db *gorm.DB) {
+	migrator := db.WithContext(ctx).Migrator()
+	if !migrator.HasTable(&entity.Document{}) ||
+		!migrator.HasColumn(&entity.Document{}, "kb_id") ||
+		!migrator.HasColumn(&entity.Document{}, "name") ||
+		migrator.HasIndex(&entity.Document{}, documentLowerNameIndexName) {
+		return
+	}
+	ddl := documentLowerNameIndexDDL(db.Dialector.Name())
+	if err := db.WithContext(ctx).Exec(ddl).Error; err != nil && !migrator.HasIndex(&entity.Document{}, documentLowerNameIndexName) {
+		common.Warn("Failed to create functional document name index; NameExistsInKB will fall back to kb_id index",
+			zap.String("index", documentLowerNameIndexName),
+			zap.String("dialect", db.Dialector.Name()),
+			zap.Error(err))
+	}
+}
+
+func documentLowerNameIndexDDL(dialect string) string {
+	if dialect == "mysql" {
+		return "CREATE INDEX " + documentLowerNameIndexName + " ON document (kb_id, (LOWER(name)))"
+	}
+	return "CREATE INDEX " + documentLowerNameIndexName + " ON document (kb_id, LOWER(name))"
+}
+
 // GetDB get database instance
 func GetDB() *gorm.DB {
 	return DB
 }
 
-// autoMigrateSafely runs AutoMigrate and ignores duplicate index errors
-// This handles cases where indexes already exist (e.g., created by Python backend)
+func migrateDatabaseSchema(ctx context.Context, db *gorm.DB, models []interface{}) error {
+	for _, model := range models {
+		stmt := &gorm.Statement{DB: db}
+		if err := stmt.Parse(model); err != nil {
+			return fmt.Errorf("failed to parse model %T: %w", model, err)
+		}
+		if err := progress.RunStep(ctx, "table "+stmt.Table, func() error {
+			if handled, err := migrateMySQLModelSchema(ctx, db, model, stmt); handled || err != nil {
+				return err
+			}
+			if err := autoMigrateSafely(ctx, db, model); err != nil {
+				return err
+			}
+			return deduplicateModelIndexes(ctx, db, model)
+		}); err != nil {
+			return fmt.Errorf("failed to migrate model %T: %w", model, err)
+		}
+	}
+	return nil
+}
+
+// deduplicateModelIndexes removes redundant indexes with older names after
+// AutoMigrate has created the GORM-named definitions. It only considers ordinary
+// model indexes whose full ordered column list is declared in the current schema.
+// A unique index can satisfy the same non-unique lookup and is retained in
+// preference to a non-unique copy.
+func deduplicateModelIndexes(ctx context.Context, db *gorm.DB, model interface{}) error {
+	stmt := &gorm.Statement{DB: db}
+	if err := stmt.Parse(model); err != nil {
+		return fmt.Errorf("parse model indexes: %w", err)
+	}
+	migrator := db.WithContext(ctx).Migrator()
+	if !migrator.HasTable(model) {
+		return nil
+	}
+	expectedIndexes := stmt.Schema.ParseIndexes()
+	if len(expectedIndexes) == 0 {
+		return nil
+	}
+	indexes, err := migrator.GetIndexes(model)
+	if err != nil {
+		return fmt.Errorf("inspect indexes: %w", err)
+	}
+	droppedIndexes := make(map[string]struct{})
+
+	slices.SortFunc(expectedIndexes, func(a, b *schema.Index) int {
+		return strings.Compare(a.Name, b.Name)
+	})
+	for _, expected := range expectedIndexes {
+		name := expected.Name
+		columns, supported := schemaIndexColumns(expected)
+		if !supported {
+			continue
+		}
+		uniqueExpected := strings.EqualFold(expected.Class, "UNIQUE")
+		legacyName := stmt.Table + "_" + strings.Join(columns, "_")
+		matching := make([]gorm.Index, 0, 2)
+		for _, index := range indexes {
+			if _, dropped := droppedIndexes[index.Name()]; dropped {
+				continue
+			}
+			if !strings.EqualFold(index.Name(), name) && !strings.EqualFold(index.Name(), legacyName) {
+				continue
+			}
+			if _, known := index.Unique(); !known {
+				continue
+			}
+			if sameIndexColumnOrder(index.Columns(), columns) {
+				matching = append(matching, index)
+			}
+		}
+		if len(matching) < 2 {
+			continue
+		}
+
+		// A unique definition is authoritative. If AutoMigrate failed to create
+		// it, keep all existing indexes rather than accidentally removing the
+		// only index that still exists.
+		if uniqueExpected {
+			hasUnique := false
+			for _, index := range matching {
+				unique, known := index.Unique()
+				if known && unique {
+					hasUnique = true
+					break
+				}
+			}
+			if !hasUnique {
+				continue
+			}
+		} else {
+			// Do not discard a legacy unique constraint when the current model
+			// declares only a non-unique lookup. If a canonical unique index is
+			// already present, the legacy copy can still be removed.
+			legacyUnique := false
+			canonicalUnique := false
+			for _, index := range matching {
+				unique, known := index.Unique()
+				if !known || !unique {
+					continue
+				}
+				if strings.EqualFold(index.Name(), name) {
+					canonicalUnique = true
+				} else {
+					legacyUnique = true
+				}
+			}
+			if legacyUnique && !canonicalUnique {
+				continue
+			}
+		}
+
+		keep := chooseIndexToKeep(matching, name, uniqueExpected)
+		for _, index := range matching {
+			if index.Name() == keep || index.Name() == "PRIMARY" {
+				continue
+			}
+			if err := migrator.DropIndex(model, index.Name()); err != nil {
+				return fmt.Errorf("drop duplicate index %s: %w", index.Name(), err)
+			}
+			droppedIndexes[index.Name()] = struct{}{}
+		}
+	}
+	return nil
+}
+
+func chooseIndexToKeep(indexes []gorm.Index, expectedName string, uniqueExpected bool) string {
+	// The primary key already provides the same ordered lookup and may not be
+	// dropped as an ordinary index.
+	for _, index := range indexes {
+		if primary, known := index.PrimaryKey(); known && primary {
+			return index.Name()
+		}
+	}
+	if uniqueExpected {
+		for _, index := range indexes {
+			unique, known := index.Unique()
+			if known && unique && index.Name() == expectedName {
+				return index.Name()
+			}
+		}
+		for _, index := range indexes {
+			if unique, known := index.Unique(); known && unique {
+				return index.Name()
+			}
+		}
+	} else {
+		// A pre-existing unique index also satisfies a non-unique index's lookup.
+		for _, index := range indexes {
+			if unique, known := index.Unique(); known && unique {
+				return index.Name()
+			}
+		}
+	}
+	for _, index := range indexes {
+		if index.Name() == expectedName {
+			return index.Name()
+		}
+	}
+	names := make([]string, 0, len(indexes))
+	for _, index := range indexes {
+		names = append(names, index.Name())
+	}
+	sort.Strings(names)
+	if len(names) == 0 {
+		return ""
+	}
+	return names[0]
+}
+
+func schemaIndexColumns(index *schema.Index) ([]string, bool) {
+	if (index.Class != "" && !strings.EqualFold(index.Class, "UNIQUE")) || index.Type != "" || index.Where != "" || index.Option != "" {
+		return nil, false
+	}
+	columns := make([]string, 0, len(index.Fields))
+	for _, field := range index.Fields {
+		if field.Field == nil || field.Expression != "" || field.Length != 0 || field.Sort != "" || field.Collate != "" {
+			return nil, false
+		}
+		columns = append(columns, field.DBName)
+	}
+	return columns, len(columns) > 0
+}
+
+func sameIndexColumnOrder(actual, expected []string) bool {
+	if len(actual) != len(expected) {
+		return false
+	}
+	for i := range actual {
+		if !strings.EqualFold(actual[i], expected[i]) {
+			return false
+		}
+	}
+	return true
+}
+
 // migrateSQLiteStore converges the desktop metadata file without ALTER COLUMN:
 // it creates missing tables (with their indexes) and adds columns the model
 // gained. SQLite cannot change a column's type or drop one, and a desktop file
@@ -1114,24 +1426,28 @@ func migrateSQLiteStore(ctx context.Context, db *gorm.DB, models []interface{}) 
 		if err := stmt.Parse(m); err != nil {
 			return fmt.Errorf("failed to parse model %T: %w", m, err)
 		}
-		if !migrator.HasTable(m) {
-			// CreateTable issues the table's indexes as well, so there is no
-			// separate index pass here.
-			if err := migrator.CreateTable(m); err != nil {
-				return fmt.Errorf("failed to create table for %T: %w", m, err)
+		if err := progress.RunStep(ctx, "table "+stmt.Table, func() error {
+			if !migrator.HasTable(m) {
+				// CreateTable also creates the table's indexes.
+				if err := migrator.CreateTable(m); err != nil {
+					return fmt.Errorf("failed to create table for %T: %w", m, err)
+				}
+				return nil
 			}
-			continue
-		}
-		for _, field := range stmt.Schema.Fields {
-			if field.DBName == "" || field.IgnoreMigration {
-				continue
+			for _, field := range stmt.Schema.Fields {
+				if field.DBName == "" || field.IgnoreMigration {
+					continue
+				}
+				if migrator.HasColumn(m, field.DBName) {
+					continue
+				}
+				if err := addSQLiteColumn(db, stmt, m, field); err != nil {
+					return fmt.Errorf("failed to add %T.%s: %w", m, field.DBName, err)
+				}
 			}
-			if migrator.HasColumn(m, field.DBName) {
-				continue
-			}
-			if err := addSQLiteColumn(db, stmt, m, field); err != nil {
-				return fmt.Errorf("failed to add %T.%s: %w", m, field.DBName, err)
-			}
+			return nil
+		}); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -1170,6 +1486,7 @@ func sqliteZeroValue(field *schema.Field) string {
 	}
 }
 
+// autoMigrateSafely runs AutoMigrate and tolerates supported schema conflicts.
 func autoMigrateSafely(ctx context.Context, db *gorm.DB, model interface{}) error {
 	//err := db.Debug().AutoMigrate(model) // to print debug info
 	err := db.WithContext(ctx).AutoMigrate(model)

@@ -41,12 +41,11 @@ import (
 	"ragflow/internal/tokenizer"
 )
 
-// dialForTest builds a minimal *entity.Chat suitable for the
-// guard-clause tests. KBs are empty so AsyncChat goes through
+// dialForTest builds an unsaved chat for pipeline guard-clause tests.
+// KBs are empty so AsyncChat goes through
 // AsyncChatSolo.
 func dialForTest(llmid string) *entity.Chat {
 	return &entity.Chat{
-		ID:       "chat-1",
 		TenantID: "tenant-1",
 		LLMID:    llmid,
 		PromptConfig: map[string]interface{}{
@@ -1742,6 +1741,87 @@ func TestBuildLLMModelConfigCarriesMaxOutput(t *testing.T) {
 	}
 }
 
+func TestFormatPromptKeepsRetrievedTextLiteral(t *testing.T) {
+	s := &ChatPipelineService{}
+	const content = "保留 `{knowledge}` 占位符。Use `{date}` for the date and `{quote}` for citations."
+	const template = "Answer from the dataset on {date}.\n{knowledge}"
+	const date = "2026-12-10"
+	for _, field := range []string{"content_with_weight", "content"} {
+		t.Run(field, func(t *testing.T) {
+			chunks := map[string]interface{}{"chunks": []map[string]interface{}{
+				{field: content, "docnm_kwd": "Chat configuration.md"},
+			}}
+			blocks := s.kbPrompt(chunks, 2048, 2048)
+			if len(blocks) != 1 {
+				t.Fatalf("kbPrompt returned %d blocks, want 1", len(blocks))
+			}
+			knowledge := "\n------\n" + blocks[0]
+			got := s.formatPrompt(template, map[string]interface{}{"knowledge": knowledge, "date": date})
+			want := "Answer from the dataset on " + date + ".\n" + knowledge
+			if got != want {
+				t.Errorf("system prompt = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestFormatPromptSubstitutesTemplateFields(t *testing.T) {
+	s := &ChatPipelineService{}
+	for _, tc := range []struct {
+		name     string
+		template string
+		values   map[string]interface{}
+		want     string
+	}{
+		{"normal passage", "Use {knowledge}. Cite: {quote}. Again: {knowledge}. Limit: {limit}. Code: {code}.", map[string]interface{}{
+			"knowledge": "设备保修两年", "quote": false, "limit": float64(0), "code": "001",
+		}, "Use 设备保修两年. Cite: false. Again: 设备保修两年. Limit: 0. Code: 001."},
+		{"absent values", "{knowledge}|{quote}|{other}", nil, " | |{other}"},
+		{"explicit empty and null", "{knowledge}|{quote}", map[string]interface{}{
+			"knowledge": "", "quote": nil,
+		}, "|<nil>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := s.formatPrompt(tc.template, tc.values); got != tc.want {
+				t.Errorf("system prompt = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+type promptTestStringer func() string
+
+func (f promptTestStringer) String() string { return f() }
+
+func TestFormatPromptOnlyReadsValuesUsedByTemplate(t *testing.T) {
+	s := &ChatPipelineService{}
+	values := map[string]interface{}{
+		"examples": "Use {date} in the example.",
+		"date": promptTestStringer(func() string {
+			t.Error("date referenced only by an inserted value was formatted")
+			return "2026-12-10"
+		}),
+	}
+	if got := s.formatPrompt("{examples}", values); got != "Use {date} in the example." {
+		t.Errorf("system prompt = %q", got)
+	}
+}
+
+func TestKnowledgeTokenBudgetCountsLiteralPromptParameter(t *testing.T) {
+	s := &ChatPipelineService{}
+	const (
+		window   = 2048
+		reserve  = 128
+		template = "{example}\n{knowledge}"
+		example  = "Retain the {knowledge} placeholder."
+	)
+	want := window - reserve - tokenizer.NumTokensFromString(example+"\n ")
+	got := s.knowledgeTokenBudget(window, template, map[string]interface{}{"example": example}, false, reserve)
+	if got != want {
+		t.Errorf("knowledge budget = %d, want %d", got, want)
+	}
+}
+
 func TestKnowledgeTokenBudgetSubtractsTemplateCitationAndReserve(t *testing.T) {
 	s := NewChatPipelineService()
 	template := "You are a helpful assistant. Answer from the knowledge base.\n{knowledge}"
@@ -1966,6 +2046,8 @@ func TestAsyncChatEmptyResponseQuoteDisabled(t *testing.T) {
 	chat.KBIDs = entity.JSONSlice{"kb-1"}
 	chat.PromptConfig["system"] = "Answer using {knowledge}"
 	chat.PromptConfig["empty_response"] = "Nothing found."
+	chat.PromptConfig["use_kg"] = true
+	chat.PromptConfig["toc_enhance"] = true
 	ctx := serviceTestContext(t, "user-1", "tenant-1")
 	results, err := NewChatPipelineService().AsyncChat(ctx, chat,
 		[]map[string]interface{}{{"role": "user", "content": "Question"}}, true,
@@ -2358,33 +2440,46 @@ func TestQuoteEnabledNeedsBothSourcesToAgree(t *testing.T) {
 // branch said something else.
 func TestSelectAgenticEngine(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		level  int
-		hasKBs bool
-		want   agenticEngine
+		name     string
+		level    int
+		hasKBs   bool
+		hasLayer bool
+		want     agenticEngine
 	}{
-		{"agentic level with KBs", reasoningLevelAgentic, true, engineAgenticRAG},
-		{"agentic level without KBs", reasoningLevelAgentic, false, ""},
+		{"agentic level with KBs", reasoningLevelAgentic, true, false, engineAgenticRAG},
+		{"agentic level without KBs", reasoningLevelAgentic, false, false, ""},
 		// mode 8 (Codex) is exempt from the KB gate: Codex can converse without a
 		// KB, and its MCP retrieval tools error on a no-scope call rather than
 		// querying an unbounded scope.
-		{"codex level with KBs", reasoningLevelCodex, true, engineCodex},
-		{"codex level without KBs", reasoningLevelCodex, false, engineCodex},
+		{"codex level with KBs", reasoningLevelCodex, true, false, engineCodex},
+		{"codex level without KBs", reasoningLevelCodex, false, false, engineCodex},
 		// The depth levels stay on the regular pipeline: they select a harness
 		// mode, not an engine.
-		{"harness depth with KBs", 3, true, ""},
-		{"harness depth without KBs", 4, false, ""},
-		{"off with KBs", 0, true, ""},
-		{"off without KBs", 0, false, ""},
+		{"harness depth with KBs", 3, true, false, ""},
+		{"harness depth without KBs", 4, false, false, ""},
+		{"off with KBs", 0, true, false, ""},
+		{"off without KBs", 0, false, false, ""},
 		// A level above the ladder (a future level, or a stale client) must not be
 		// read as "deeper"; nothing above 7 exists and nothing below 0 does.
-		{"above the ladder", 9, true, ""},
-		{"below the ladder", -1, true, ""},
+		{"above the ladder", 9, true, false, ""},
+		{"below the ladder", -1, true, false, ""},
+		// A bound knowledge layer replaces the corpus scope: the turn has exactly
+		// one way to be answered, so mode 5 runs even with no KB and even when the
+		// request asked for nothing. With KBs it runs in guide mode; the naive
+		// pipeline never reads the layer, so falling through would make the
+		// setting silently ineffective.
+		{"knowledge layer without KBs", reasoningLevelAgentic, false, true, engineAgenticRAG},
+		{"knowledge layer without KBs and no level", 0, false, true, engineAgenticRAG},
+		{"knowledge layer with KBs and no level", 0, true, true, engineAgenticRAG},
+		{"knowledge layer with KBs and a harness depth", 3, true, true, engineAgenticRAG},
+		// Codex still wins: the knowledge layer does not override an explicit
+		// mode-8 request.
+		{"knowledge layer with codex level", reasoningLevelCodex, false, true, engineCodex},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := selectAgenticEngine(tc.level, tc.hasKBs); got != tc.want {
-				t.Errorf("selectAgenticEngine(%d, %v) = %q, want %q",
-					tc.level, tc.hasKBs, got, tc.want)
+			if got := selectAgenticEngine(tc.level, tc.hasKBs, tc.hasLayer); got != tc.want {
+				t.Errorf("selectAgenticEngine(%d, %v, %v) = %q, want %q",
+					tc.level, tc.hasKBs, tc.hasLayer, got, tc.want)
 			}
 		})
 	}
@@ -2415,7 +2510,8 @@ func TestAgentModeIsNotASelector(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got := selectAgenticEngine(
 				resolveReasoningLevel(tc.kwargs, map[string]interface{}(chat.PromptConfig)),
-				true)
+				true,
+				false)
 			if got != tc.want {
 				t.Errorf("dispatch = %q, want %q", got, tc.want)
 			}

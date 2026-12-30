@@ -151,8 +151,10 @@ func TestMemoryPipelineMigrationUpgradesAVersion19Store(t *testing.T) {
 	if err := db.AutoMigrate(&entity.DatabaseVersion{}); err != nil {
 		t.Fatalf("create database_version: %v", err)
 	}
-	if err := db.Create(&entity.DatabaseVersion{ID: 19, Summary: "Journal a fresh memory pipeline version"}).Error; err != nil {
-		t.Fatalf("record version 19: %v", err)
+	for id := 0; id <= 19; id++ {
+		if err := recordVersion(db, id, "Completed version 19 schema migration"); err != nil {
+			t.Fatalf("record completed migration %d: %v", id, err)
+		}
 	}
 
 	needed, err := NeedsMigration(ctx, db, false)

@@ -17,7 +17,6 @@
 package cli
 
 import (
-	"reflect"
 	"testing"
 )
 
@@ -39,16 +38,11 @@ func TestShowAPIServerInServiceModes(t *testing.T) {
 				t.Fatal(err)
 			}
 			response, err := c.ExecuteCommand(1, cmd)
-			if err != nil {
-				t.Fatal(err)
+			if err == nil || err.Error() != "no API client is added" {
+				t.Fatalf("SHOW API CLIENT error = %v, want %q", err, "no API client is added")
 			}
-			result, ok := response.(*CommonDataResponse)
-			if !ok {
-				t.Fatalf("got %T response, want *CommonDataResponse", response)
-			}
-			want := map[string]interface{}{"api_server": "N/A"}
-			if !reflect.DeepEqual(result.Data, want) {
-				t.Errorf("data = %#v, want %#v", result.Data, want)
+			if response != nil {
+				t.Fatalf("got %T response, want nil", response)
 			}
 		})
 	}

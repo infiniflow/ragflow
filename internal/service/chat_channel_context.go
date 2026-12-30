@@ -75,6 +75,15 @@ func PrepareChatChannelCompletion(ctx context.Context, execution ChatChannelExec
 			return ctx, "", err
 		}
 	}
+	ctx = permission.NewBotExecutionContext(permission.WithPublicExecution(ctx))
+	kind := permission.ResourceKindChat
+	if agent {
+		kind = permission.ResourceKindCanvas
+	}
+	ctx, err = permission.AdmitBotExecution(ctx, dao.DB, permission.ResourceRef{Kind: kind, ID: targetID})
+	if err != nil {
+		return ctx, "", err
+	}
 	if err := dao.RepairChatChannelConversation(ctx, dao.DB, targetID, channel.ID, execution.ChatID, agent); err != nil {
 		return ctx, "", err
 	}
@@ -101,5 +110,5 @@ func PrepareChatChannelCompletion(ctx context.Context, execution ChatChannelExec
 	if session.DialogID != targetID || session.Source != entity.ChatSessionSourceChatChannel {
 		return ctx, "", permission.ErrPermissionDenied
 	}
-	return context.WithValue(ctx, channelChatSessionContextKey{}, session.ID), session.ID, nil
+	return context.WithValue(ctx, channelChatSessionContextKey{}, channelChatSession{sessionID: session.ID, name: channel.Name}), session.ID, nil
 }

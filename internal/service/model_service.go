@@ -27,6 +27,7 @@ import (
 	"image/png"
 	"math"
 	"os"
+	"time"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -44,6 +45,7 @@ import (
 	"golang.org/x/image/font/basicfont"
 	"golang.org/x/image/math/fixed"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // errModelConfigUnavailable marks model configuration failures that cannot be
@@ -878,6 +880,12 @@ func (m *ModelProviderService) CreateProviderInstance(ctx context.Context, provi
 		return common.CodeNotFound, fmt.Errorf("provider '%s' does not exist", providerIDOrName)
 	}
 	instanceID := common.GenerateToken()
+	apiKey, settle, err := claimSoMarkSession(ctx, provider.ProviderName, apiKey, baseURL, instanceID)
+	if err != nil {
+		return common.CodeArgumentError, err
+	}
+	created := false
+	defer func() { settle(created) }()
 
 	extra := make(map[string]string)
 	extra["region"] = region
@@ -910,6 +918,7 @@ func (m *ModelProviderService) CreateProviderInstance(ctx context.Context, provi
 	if err != nil {
 		return common.CodeServerError, fmt.Errorf("fail to create model instance: %w", err)
 	}
+	created = true
 
 	return common.CodeSuccess, nil
 }
@@ -1809,6 +1818,28 @@ const decisionProbeChoiceID = "verification_choice"
 // so a deployment that answers verification answers the real thing too. Only the
 // instructions are synthetic, and deliberately so: no calibration depends on
 // them, which keeps the request cheap and independent of the judge's phrasing.
+// decisionUsageForContext builds an attributed usage for direct Decide calls
+// that bypass the model factory (no factory/model info, hence no usage template
+// to inherit identity from). Attribution comes from the active context instead.
+// Callers issuing multiple Decide calls should invoke this per call so the
+// async usage collector never sees a shared, mutated pointer.
+func decisionUsageForContext(ctx context.Context, modelName string, apiConfig *modelModule.APIConfig) *common.ModelUsage {
+	userID := permission.UserIDFromContext(ctx)
+	apiKey := ""
+	if apiConfig != nil && apiConfig.ApiKey != nil {
+		apiKey = *apiConfig.ApiKey
+	}
+	return &common.ModelUsage{
+		UserID:    userID,
+		TenantID:  permission.TenantIDFromContext(ctx),
+		UserEmail: userEmailForUsage(ctx, userID),
+		APIKey:    apiKey,
+		ModelName: modelName,
+		Type:      "decision",
+		StartAt:   time.Now(),
+	}
+}
+
 func verifyDecisionModel(ctx context.Context, driver modelModule.ModelDriver, modelName string, apiConfig *modelModule.APIConfig) error {
 	request := &modelModule.DecideRequest{
 		State: map[string]string{"passage": ""},
@@ -1816,7 +1847,7 @@ func verifyDecisionModel(ctx context.Context, driver modelModule.ModelDriver, mo
 			decisionProbeQuestionID: modelModule.Noul{Instructions: "Is this passage relevant to the query?"},
 		},
 	}
-	response, err := driver.Decide(ctx, &modelName, request, apiConfig, nil)
+	response, err := driver.Decide(ctx, &modelName, request, apiConfig, decisionUsageForContext(ctx, modelName, apiConfig))
 	if err != nil {
 		return err
 	}
@@ -1844,7 +1875,7 @@ func verifyDecisionModel(ctx context.Context, driver modelModule.ModelDriver, mo
 			},
 		},
 	}
-	if _, err := driver.Decide(ctx, &modelName, choiceRequest, apiConfig, nil); err != nil {
+	if _, err := driver.Decide(ctx, &modelName, choiceRequest, apiConfig, decisionUsageForContext(ctx, modelName, apiConfig)); err != nil {
 		common.Info("decision model verified for noul only; choice questions are unavailable, so memory consolidation triage stays off",
 			zap.String("model", modelName), zap.Error(err))
 		return nil
@@ -2216,6 +2247,93 @@ func (m *ModelProviderService) resolveModelListTenant(ctx context.Context, reque
 	return tenant, common.CodeSuccess, nil
 }
 
+// instanceChange is what a save changes on the row of an instance. An empty
+// field leaves the saved value as it is.
+type instanceChange struct {
+	providerName, instanceName string
+	apiKey                     json.RawMessage
+	clearAPIKey                bool
+	baseURL, region            string
+}
+
+// credential returns the API key to save over existing. Empty or omitted
+// credentials keep the existing value; clearAPIKey explicitly clears the stored
+// credentials. Structured credential objects merge non-empty submitted fields
+// into the saved config.
+func (c *instanceChange) credential(existing string) (string, error) {
+	credential := existing
+	if c.clearAPIKey || len(bytes.TrimSpace(c.apiKey)) > 0 {
+		merged, err := mergeProviderAPIKey(existing, c.apiKey, c.clearAPIKey)
+		if err != nil {
+			return "", err
+		}
+		credential = merged
+	}
+	// Only the server stores a sign-in. A user who could choose its id would keep
+	// the use of any later sign-in on this instance.
+	if credential != existing && strings.HasPrefix(credential, common.SoMarkSessionPrefix) {
+		return "", errors.New("a SoMark sign-in cannot be entered as an API key")
+	}
+	return soMarkCredentialFor(c.providerName, c.baseURL, credential)
+}
+
+// extra returns existing with the submitted fields; the others are preserved.
+func (c *instanceChange) extra(existing string) (string, error) {
+	merged := make(map[string]interface{})
+	if existing != "" {
+		if err := json.Unmarshal([]byte(existing), &merged); err != nil {
+			return "", err
+		}
+	}
+	if c.baseURL != "" {
+		merged["base_url"] = c.baseURL
+	}
+	if c.region != "" {
+		merged["region"] = c.region
+	}
+	encoded, err := json.Marshal(merged)
+	return string(encoded), err
+}
+
+// saveInstanceChange updates the row of instance. It reads the row again under a
+// lock: a SoMark sign-in may have been stored or renewed since instance was read.
+func (m *ModelProviderService) saveInstanceChange(ctx context.Context, instance *entity.TenantModelInstance, change instanceChange) (common.ErrorCode, error) {
+	code := common.CodeServerError
+	err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var current entity.TenantModelInstance
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&current, "id = ?", instance.ID).Error; err != nil {
+			return err
+		}
+		credential, err := change.credential(current.APIKey)
+		if err != nil {
+			code = common.CodeBadRequest
+			return err
+		}
+		extra, err := change.extra(current.Extra)
+		if err != nil {
+			return err
+		}
+		updates := map[string]interface{}{"extra": extra}
+		if credential != current.APIKey {
+			updates["api_key"] = credential
+		}
+		if change.instanceName != "" && change.instanceName != current.InstanceName {
+			updates["instance_name"] = change.instanceName
+		}
+		if err := m.modelInstanceDAO.UpdateByID(ctx, tx, instance.ID, updates); err != nil {
+			return fmt.Errorf("fail to update instance: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return code, err
+	}
+	if change.instanceName != "" {
+		instance.InstanceName = change.instanceName
+	}
+	return common.CodeSuccess, nil
+}
+
 func (m *ModelProviderService) AlterProviderInstance(ctx context.Context, providerIDOrName, instanceIDOrName, newInstanceName string, apiKey json.RawMessage, clearAPIKey bool, baseURL, region string, modelInfo []CreateInstanceModelInfo) (common.ErrorCode, error) {
 	baseURL = strings.TrimSpace(baseURL)
 	region = strings.TrimSpace(region)
@@ -2295,46 +2413,11 @@ func (m *ModelProviderService) AlterProviderInstance(ctx context.Context, provid
 		}
 	}
 
-	// Update instance record. Empty or omitted credentials keep the existing
-	// value; clear_api_key explicitly clears the stored credentials. Structured
-	// credential objects merge non-empty submitted fields into the saved config.
-	instanceUpdates := make(map[string]interface{})
-	if clearAPIKey || len(bytes.TrimSpace(apiKey)) > 0 {
-		updatedAPIKey, mergeErr := mergeProviderAPIKey(instance.APIKey, apiKey, clearAPIKey)
-		if mergeErr != nil {
-			return common.CodeBadRequest, mergeErr
-		}
-		instanceUpdates["api_key"] = updatedAPIKey
-	}
-	if newInstanceName != "" && newInstanceName != instance.InstanceName {
-		instanceUpdates["instance_name"] = newInstanceName
-		instance.InstanceName = newInstanceName
-	}
-
-	extraFields := make(map[string]interface{})
-	if baseURL != "" {
-		extraFields["base_url"] = baseURL
-	}
-	if region != "" {
-		extraFields["region"] = region
-	}
-	// Preserve existing extra fields not overwritten.
-	existingExtra := make(map[string]interface{})
-	if instance.Extra != "" {
-		if err = json.Unmarshal([]byte(instance.Extra), &existingExtra); err != nil {
-			return common.CodeServerError, err
-		}
-	}
-	for k, v := range extraFields {
-		existingExtra[k] = v
-	}
-	extraBytes, err := json.Marshal(existingExtra)
-	if err != nil {
-		return common.CodeServerError, err
-	}
-	instanceUpdates["extra"] = string(extraBytes)
-	if err = m.modelInstanceDAO.UpdateByID(ctx, dao.DB, instance.ID, instanceUpdates); err != nil {
-		return common.CodeServerError, fmt.Errorf("fail to update instance: %w", err)
+	if code, err := m.saveInstanceChange(ctx, instance, instanceChange{
+		providerName: providerName, instanceName: newInstanceName,
+		apiKey: apiKey, clearAPIKey: clearAPIKey, baseURL: baseURL, region: region,
+	}); err != nil {
+		return code, err
 	}
 
 	// Upsert models: add new ones, update existing ones, inactivate ones no longer selected.
@@ -2383,7 +2466,7 @@ func (m *ModelProviderService) AlterProviderInstance(ctx context.Context, provid
 				if mdl.MaxTokens > 0 {
 					mergedExtra["max_tokens"] = mdl.MaxTokens
 				}
-				extraBytes, _ = json.Marshal(mergedExtra)
+				extraBytes, _ := json.Marshal(mergedExtra)
 				updates["extra"] = string(extraBytes)
 				if !strings.EqualFold(existingMdl.Status, "active") {
 					updates["status"] = "active"

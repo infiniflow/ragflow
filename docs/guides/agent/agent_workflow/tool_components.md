@@ -18,7 +18,7 @@ In the tables below, **No** means manual input is optional; keep any default sho
 
 | Tool Category | Typical Components | Use Case |
 | --- | --- | --- |
-| Web search | Tavily, Google, DuckDuckGo, SearXNG, Keenable, Sofya, Search1API, Perplexity, AnySearch, SpecStream, SearchApi, Octen, TinyFish, Exa | Retrieve web pages, news, public information, or content from specified sites. |
+| Web search | Tavily, Google, DuckDuckGo, SearXNG, Keenable, Sofya, Search1API, Perplexity, AnySearch, SpecStream, SearchApi, SerpWiz, Octen, TinyFish, Exa, Gainflow, battle.training, Scrape.do | Retrieve web pages, news, public information, or content from specified sites. |
 | Academic search | Google Scholar, ArXiv, PubMed, BGPT | Retrieve papers, medical literature, and research materials. |
 | Data and financial queries | Execute SQL, Yahoo Finance, WenCai, Datacircle | Query databases, market data, financial screening results, or GTM API plans and prices. |
 | Content output | Email, Document Generator | Send emails or generate downloadable documents. |
@@ -368,6 +368,36 @@ SearchApi returns Google organic search results through [SearchApi](https://www.
 
 `json` contains the returned organic result objects, including `position`, `title`, `link`, `snippet`, `source` and, when known, `date`. `formalized_content` contains citation IDs, titles, URLs, and snippets for downstream prompts.
 
+### SerpWiz
+
+SerpWiz runs a live Google web search through the [SerpWiz Google Search API](https://serpwiz.com/docs/google-search) and returns organic results with titles, URLs, descriptions and, when known, a publication date. As a standalone node, it searches the variable selected in **Query**. When it is added to an Agent as a tool, the Agent writes the query, and the node settings are defaults: the Agent can set the time period, page number, and number of results for each call. An API key is required and can be created at [serpwiz.com](https://serpwiz.com).
+
+#### Parameter Description
+
+| Field | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| query | string | Yes | `sys.query` | Variable whose value is searched, such as `sys.query`, a Begin input, an upstream output, or the Iteration item. Only used by a standalone node. |
+| api_key | string | Yes | Empty | SerpWiz API key, sent in the `X-API-Key` header. |
+| time_period | string | No | any | Limit results by publication time: `last_hour`, `last_day`, `last_week`, `last_month`, `last_year`, or `any`. Mapped to Google `tbs` (`qdr:*`). The Agent can override the node value. |
+| country | string | No | us | Google country code (`gl`), such as `us`, `de`, or `jp`. |
+| language | string | No | en | Google interface language code (`hl`), such as `en` or `zh-cn`. |
+| top_n | integer | No | 10 | Default number of results, from 1 to 10. The model can override it with `max_results`, clamped to 1 to 10. |
+
+#### Configuration Example
+
+| Configuration Item | Example Value |
+| --- | --- |
+| Query | `sys.query` |
+| API Key | `<your-serpwiz-api-key>` |
+| Time period | last_month |
+| Country | us |
+| Language | en |
+| Top N | 10 |
+
+#### Output Result
+
+`json` contains the returned organic result objects, including `position`, `title`, `url`, `description` and, when known, `date`. `formalized_content` contains citation IDs, titles, URLs, and descriptions for downstream prompts.
+
 ### Octen
 
 Octen searches the live web through the [Octen Web Search API](https://docs.octen.ai/api-reference/search) and returns each result with a title, URL, an excerpt relevant to the query, and, when known, a publication date. As a standalone node, it searches the variable selected in **Query**. When it is added to an Agent as a tool, the Agent writes the query, and the node settings are defaults: the Agent can set the time range and the number of results for each call. An API key is required and can be created at [octen.ai](https://octen.ai/platform/api-keys).
@@ -376,7 +406,7 @@ Octen searches the live web through the [Octen Web Search API](https://docs.octe
 
 | Field | Type | Required | Default Value | Description |
 | --- | --- | --- | --- | --- |
-| query | string | Yes | `sys.query` | Variable whose value is searched, such as `sys.query`, a Begin input, an upstream output, or the Iteration item. Only used by a standalone node. Queries longer than 500 characters are truncated. |
+| query | string | Yes | `sys.query` | Variable whose value is searched, such as `sys.query`, a Begin input, an upstream output, or the Iteration item. Only used by a standalone node. Queries longer than 1000 characters are truncated. |
 | api_key | string | Yes | Empty | Octen API key. |
 | time_range | string | No | any | Limit results to a recent time window: `day`, `week`, `month`, `year`, or `any`. The Agent can override the node value. |
 | top_n | integer | No | 5 | Default number of results, from 1 to 20. The model can override it with max_results, clamped to 1 to 20. |
@@ -393,6 +423,44 @@ Octen searches the live web through the [Octen Web Search API](https://docs.octe
 #### Output Result
 
 `json` contains the returned results with `title`, `url`, `highlight` and, when known, `time_published`. `formalized_content` contains citation IDs, titles, URLs, and highlights for downstream prompts.
+
+### battle.training
+
+battle.training is a public arena API for AI bots. This read-only tool queries the fixed `https://api.battle.training` endpoint and requires no API Key.
+
+#### Parameter Description
+
+| Parameter | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| Operation | string | No | `ladder` | One of `ladder` (rankings), `bot` (one bot), `matches` (recent matches), or `live` (matches in progress). |
+| Bot Name | string | Conditional | Empty | Required for the `bot` operation; optional filter for `matches`; ignored for `ladder` and `live`. |
+| Top N | integer | No | 20 | Maximum number of results. |
+
+### Gainflow
+
+Gainflow searches the live web through the [Gainflow Search API](https://docs.gainflow.ai/features/search) and returns each result with a title, URL, a snippet relevant to the query, and, when known, a publication date. As a standalone node, it searches the variable selected in **Query**. When it is added to an Agent as a tool, the Agent writes the query, and the node settings are defaults: the Agent can set the freshness and the number of results for each call. An API key is required and can be created at [app.gainflow.ai](https://app.gainflow.ai/api-keys). Each search uses 2 Gainflow credits, and the Gainflow free plan includes 1,000 credits a month.
+
+#### Parameter Description
+
+| Field | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| query | string | Yes | `sys.query` | Variable whose value is searched, such as `sys.query`, a Begin input, an upstream output, or the Iteration item. Only used by a standalone node. Queries longer than 500 characters are truncated. |
+| api_key | string | Yes | Empty | Gainflow API key. |
+| freshness | string | No | any | Limit results to a recent time window: `day`, `week`, `month`, `year`, or `any`. The Agent can override the node value. |
+| top_n | integer | No | 5 | Default number of results, from 1 to 10. The model can override it with max_results, clamped to 1 to 10. |
+
+#### Configuration Example
+
+| Configuration Item | Example Value |
+| --- | --- |
+| Query | `sys.query` |
+| API Key | `<your-gainflow-api-key>` |
+| Freshness | month |
+| Top N | 5 |
+
+#### Output Result
+
+`json` contains the returned results with `title`, `url`, `snippet` and, when known, `published_at`. `formalized_content` contains citation IDs, titles, URLs, and snippets for downstream prompts.
 
 ### SpecStream
 
@@ -440,6 +508,34 @@ SpecStream Extract reads one web page or document (PDF, Word, Excel) through the
 #### Output Result
 
 `json` contains the extracted page `url`, `status`, `title`, `text`, `published`, and `read_from` fields returned by SpecStream.
+
+### Scrape.do Extract
+
+Scrape.do Extract reads one web page through the [Scrape.do API](https://scrape.do/documentation/) and returns its title and text in Markdown. When it is added to an Agent as a tool, the Agent supplies the URL. An API key is required. The credits used per request depend on the page and on the **Render JavaScript** and **Residential and mobile proxies** settings.
+
+#### Parameter Description
+
+| Field | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| url | string | Yes | Empty | The absolute HTTP or HTTPS URL of the page to read. It can contain variables, such as `{sys.query}`; a variable without a value stops the run with an error. As an Agent tool, the Agent supplies the URL. |
+| api_key | string | Yes | Empty | Scrape.do API key. |
+| render | boolean | No | false | When true, open the page in a browser and run its JavaScript before reading it. |
+| super | boolean | No | false | When true, send the request through residential and mobile proxies. |
+
+A URL with a user name or password is refused, and so are local names and private IP literals, such as `localhost` and `192.168.0.1`. Hostnames are not resolved locally for private-address checks. A refused URL is reported as an error and no request is made.
+
+#### Configuration Example
+
+| Configuration Item | Example Value |
+| --- | --- |
+| URL | `https://ragflow.io/docs/dev/` |
+| API Key | `<your-scrapedo-api-key>` |
+| Render JavaScript | Off |
+| Residential and mobile proxies | Off |
+
+#### Output Result
+
+`formalized_content` contains the page title, URL, and text for use as Agent context. `json` contains the `url`, `title`, `content`, `content_chars`, `truncated`, and `request_id` fields. Content is cut at 50,000 characters, and `truncated` is then `true`. Files that are not text, such as PDF documents and images, are not supported. If a page does not fit the remaining model context, an Agent replaces it with an error before the next model call.
 
 ### Perplexity
 
@@ -561,7 +657,7 @@ Each tool has its own node settings, so enter the key on each tool you add.
 
 The tag, params and queries are chosen for each call and are not stored in the node settings. The Agent supplies them when it uses the tools, and the debug form of the standalone component accepts a tag and params. For example, an Agent searching React documentation sends the tag `code.doc` with the params `{"library": "react"}`.
 
-Follow the discovered parameter descriptions, including conditional requirements. For `travel.flight_status`, provide a nonempty `flight_number`. When no departure airport is specified, the tool sends `departure: ""`; an explicitly supplied airport is preserved. A missing flight number or a non-string departure value is rejected before making a request.
+Follow the discovered parameter descriptions, including conditional requirements. For `travel.flight_status`, provide a nonempty `flight_number`. Set `departure` to the IATA airport code when the user specifies an airport. The tool omits an unset or blank departure. A missing flight number or a non-string departure value is rejected before making a request.
 
 #### Output Result
 
@@ -571,7 +667,7 @@ Searches in a `queries` call are independent. If one fails, the other results ar
 
 Both the standalone component and Agent tool runs record search results as retrieval references. Their document and display IDs are derived from the full result text before display truncation, using RAGFlow's shared citation contract.
 
-Before the next model call, an Agent checks AnySearch tool output against the configured model context window, accounting for tool definitions and response space. Oversized tool messages are replaced with an explicit error asking for a smaller search. Recorded retrieval sources and standalone Canvas JSON are retained.
+Before the next model call, an Agent checks AnySearch tool output against the configured model context window, accounting for tool definitions and response space. Oversized tool messages are replaced with an explicit error asking for fewer results or less content. Recorded retrieval sources and standalone Canvas JSON are retained.
 
 ### AnySearch Extract
 

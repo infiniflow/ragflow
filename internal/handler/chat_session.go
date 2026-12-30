@@ -23,14 +23,15 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"ragflow/internal/common"
 	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 
-	"ragflow/internal/dao"
+	"ragflow/internal/common"
+	"ragflow/internal/permission"
 	"ragflow/internal/service"
+	"ragflow/internal/service/historycodec"
 )
 
 // ChatSessionHandler chat session (conversation) handler
@@ -47,8 +48,8 @@ func NewChatSessionHandler(chatSessionService *service.ChatSessionService, userS
 	}
 }
 
-func sessionHistoryQuery(c *gin.Context) (dao.ConversationHistoryOptions, error) {
-	var options dao.ConversationHistoryOptions
+func sessionHistoryQuery(c *gin.Context) (historycodec.ConversationHistoryOptions, error) {
+	var options historycodec.ConversationHistoryOptions
 	for name, target := range map[string]*bool{
 		"include_reference": &options.IncludeReference,
 		"include_prompt":    &options.IncludePrompt,
@@ -164,6 +165,7 @@ type ChatCompletionsRequest struct {
 // @Success 200 {string} text/event-stream "Streaming SSE response"
 // @Router /api/v1/chat/completions [post]
 func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
+	c.Request = c.Request.WithContext(permission.NewBotExecutionContext(c.Request.Context()))
 	common.StartOperationLog(c, "request_chat_completion")
 	defer common.FinishOperationLog(c)
 

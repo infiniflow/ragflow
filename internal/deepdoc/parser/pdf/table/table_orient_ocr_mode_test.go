@@ -214,3 +214,7 @@ func TestEvaluateTableOrientation_EmptyDetectionScoresZero(t *testing.T) {
 		}
 	}
 }
+
+func (*callCountDoc) Table() pdf.TableBuilder { return pdf.NoopTableBuilder{} }
+
+func (*perLineDoc) Table() pdf.TableBuilder { return pdf.NoopTableBuilder{} }

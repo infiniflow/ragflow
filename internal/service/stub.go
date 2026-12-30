@@ -371,6 +371,21 @@ func ResolveLoginTenantID(_ context.Context, _ *entity.User) (string, error) {
 	return "", nil
 }
 
+func linkExternalIdentitiesEE(*gorm.DB, context.Context, *entity.User, []string, string, string, string, string) error {
+	return nil
+}
+
+func linkExternalIdentitiesForUserEE(context.Context, *entity.User, []string) (common.ErrorCode, error) {
+	return common.CodeSuccess, nil
+}
+
+func externalIdentityErrorCode(err error) common.ErrorCode {
+	if err == nil {
+		return common.CodeSuccess
+	}
+	return common.CodeServerError
+}
+
 // defaultTierResolver keeps the community build on a single tier. All tenants
 // share the default lane, which reuses the OSS community queue (TaskSubject), so
 // an OSS split needs no rename and OSS and EE can share one NATS server. Tiering
@@ -431,7 +446,7 @@ func cleanupCodexThread(ctx context.Context, sessionID string) {}
 
 // selectProEngine returns an empty engine and nil fallback metadata so mode 8
 // requests use the regular CE pipeline.
-func (s *ChatPipelineService) selectProEngine(context.Context, string, *entity.Chat, bool) (agenticEngine, *chatModeFallback) {
+func (s *ChatPipelineService) selectProEngine(context.Context, string, *entity.Chat, bool, bool) (agenticEngine, *chatModeFallback) {
 	return "", nil
 }
 
@@ -538,3 +553,7 @@ func (s *IngestionTaskService) createDocumentIngestionTask(ctx context.Context, 
 func lockDatasetForDocumentIngestion(context.Context, *gorm.DB, string) error { return nil }
 
 func CheckDatasetReembedding(context.Context, *gorm.DB, string) error { return nil }
+
+func deleteUserBotExecutionAccessEE(context.Context, *gorm.DB, []string, []string, []string) error {
+	return nil
+}

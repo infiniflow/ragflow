@@ -15,6 +15,7 @@
  */
 
 import { NextMessageInput } from '@/components/message-input/next';
+import { ontologyBindingActive } from '@/pages/next-chats/chat/app-settings/ontology-binding';
 import { useChatSessionAccess } from '@/ee/pages/next-chats/chat-session-access';
 import PdfSheet from '@/components/pdf-drawer';
 import { useClickDrawer } from '@/components/pdf-drawer/hooks';
@@ -30,11 +31,14 @@ import {
   useRef,
   useState,
 } from 'react';
+import { Info } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import {
   useGetSendButtonDisabled,
   useSendButtonDisabled,
 } from '../../hooks/use-button-disabled';
 import { useCreateConversationBeforeUploadDocument } from '../../hooks/use-create-conversation';
+import { useChatPrediction } from '../../hooks/use-chat-prediction';
 import { useSendMessage } from '../../hooks/use-send-chat-message';
 import { useMessageReferences } from '../../hooks/use-message-references';
 import { EmptyReference } from '../../utils';
@@ -56,11 +60,14 @@ interface IProps {
 }
 
 export function SingleChatBox({ conversation }: IProps) {
+  const { t } = useTranslation();
   const { data: userInfo } = useFetchUserInfo();
   const composerWrapperRef = useRef<HTMLDivElement>(null);
   const trailingSpacerRef = useRef<HTMLDivElement>(null);
   const {
     value,
+    setValue,
+    hasAttachments,
     virtualizer,
     messageContainerRef,
     sendLoading,
@@ -86,6 +93,9 @@ export function SingleChatBox({ conversation }: IProps) {
     trailingSpacerRef,
   );
   const { data: currentDialog } = useFetchChat();
+  const knowledgeLayerActive = ontologyBindingActive(
+    currentDialog.prompt_config?.ontology,
+  );
   const { conversationId, isNew } = useGetChatSearchParams();
   const hasQueue = useChatStreamStore(
     (state) => !!state.sessions[conversationId]?.queue?.length,
@@ -116,6 +126,23 @@ export function SingleChatBox({ conversation }: IProps) {
     !disabled &&
     !isReadOnlyConversation &&
     sessionAccess.canSend;
+
+  const draft = useChatPrediction({
+    setValue,
+    chatId: currentDialog.id,
+    sessionId: conversationId,
+    lastTurnId: messages.at(-1)?.turn_id,
+    disabled: [
+      value,
+      isUploading,
+      hasAttachments,
+      conversation.id !== conversationId,
+      !canSend,
+      restoring,
+      sendLoading,
+      hasQueue,
+    ].some(Boolean),
+  });
 
   const [highlightedTarget, setHighlightedTarget] = useState<{
     conversationId: string;
@@ -239,6 +266,7 @@ export function SingleChatBox({ conversation }: IProps) {
     if (!canSend) {
       state.patchSession(conversationId, {
         queue: [],
+        prediction: undefined,
         paused: true,
         expanded: {},
       });
@@ -470,7 +498,17 @@ export function SingleChatBox({ conversation }: IProps) {
               userId={userInfo.id}
             />
           )}
+          {knowledgeLayerActive && (
+            <p
+              data-testid="chat-ontology-agentic-hint"
+              className="mb-1.5 flex items-center gap-1.5 px-1 text-xs text-text-secondary"
+            >
+              <Info className="size-3.5 shrink-0" />
+              <span>{t('chat.knowledgeLayerActiveHint')}</span>
+            </p>
+          )}
           <NextMessageInput
+            {...draft}
             allowDraft
             allowQueue={
               queueReady &&

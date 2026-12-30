@@ -1,8 +1,8 @@
 name: License checks
 
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize, edited, ready_for_review, converted_to_draft, labeled]
+  pull_request:
+    types: [synchronize, labeled]
   push:
     branches:
       - main
@@ -20,16 +20,14 @@ concurrency:
 jobs:
   license-checks:
     name: license-checks
-    if: ${{ github.event_name != 'pull_request_target' || (github.event.pull_request.draft == false && contains(github.event.pull_request.labels.*.name, 'ci') && ((github.event.action != 'labeled') || github.event.label.name == 'ci')) }}
+    if: ${{ github.event_name != 'pull_request' || (github.event.pull_request.draft == false && contains(github.event.pull_request.labels.*.name, 'ci') && ((github.event.action != 'labeled') || github.event.label.name == 'ci')) }}
     runs-on: ubuntu-24.04
     steps:
       - name: Check out code
         uses: actions/checkout@v6
         with:
-          ref: ${{ github.event_name == 'pull_request_target' && format('refs/pull/{0}/merge', github.event.pull_request.number) || github.sha }}
           fetch-depth: 0
           persist-credentials: false
-          allow-unsafe-pr-checkout: true
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -46,7 +44,7 @@ jobs:
           set -euo pipefail
 
           full_scan=false
-          if [[ "${EVENT_NAME}" == "pull_request" || "${EVENT_NAME}" == "pull_request_target" ]]; then
+          if [[ "${EVENT_NAME}" == "pull_request" ]]; then
             base="${BASE_SHA}"
             diff_range="${base}...HEAD"
           else

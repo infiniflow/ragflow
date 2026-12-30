@@ -18,6 +18,7 @@ package runtime
 
 import (
 	"encoding/json"
+	"strconv"
 	"testing"
 
 	"ragflow/internal/entity"
@@ -258,6 +259,37 @@ func TestCanvasStateWritesNullOutputBuckets(t *testing.T) {
 				t.Fatalf("value = %#v, want result", got)
 			}
 		})
+	}
+}
+
+func TestCanvasStateNestedWritePreservesSourceAndSnapshot(t *testing.T) {
+	t.Parallel()
+	s := NewCanvasState("run", "session")
+	s.SetVar("Source", "order", map[string]any{
+		"id":       "A1",
+		"shipping": map[string]any{"city": "Paris", "zip": "75001"},
+	})
+	order, err := s.GetVar("Source@order")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetVar("Draft", "order", order)
+	before := s.Snapshot()
+
+	s.SetVar("Draft", "order.shipping.city", "Lyon")
+
+	for ref, want := range map[string]string{
+		"Source@order.shipping.city": "Paris",
+		"Draft@order.shipping.city":  "Lyon",
+		"Draft@order.shipping.zip":   "75001",
+		"Draft@order.id":             "A1",
+	} {
+		if got, err := s.GetVar(ref); err != nil || got != want {
+			t.Errorf("GetVar(%q) = %v, %v, want %q", ref, got, err, want)
+		}
+	}
+	if got := ValueAtPath(before["Draft"], "order.shipping.city"); got != "Paris" {
+		t.Errorf("previous draft city = %v, want Paris", got)
 	}
 }
 
@@ -523,12 +555,23 @@ func TestCanvasState_SetRetrievalReferencesMergesImageRanks(t *testing.T) {
 	state.SetRetrievalReferences([]map[string]any{{
 		"id": "chunk-1", "image_refs": []map[string]any{{"image_id": "image-a", "match_rank": 2}},
 	}}, nil)
+	chunks := state.GetRetrievalChunks()
+	reference := state.GetRetrievalReference()
 	state.SetRetrievalReferences([]map[string]any{{
 		"id": "chunk-1", "image_refs": []map[string]any{{"image_id": "image-b", "match_rank": 1}, {"image_id": "image-a", "match_rank": 1}},
 	}}, nil)
 	refs := entity.DecodeChunkImageRefs(state.GetRetrievalChunks()[0])
 	if len(refs) != 2 || refs[0].MatchRank != 1 || refs[1].ImageID != "image-b" {
 		t.Fatalf("merged image refs = %#v", refs)
+	}
+	for name, chunk := range map[string]map[string]any{
+		"chunks":    chunks[0],
+		"reference": reference["chunks"].([]any)[0].(map[string]any),
+	} {
+		original := entity.DecodeChunkImageRefs(chunk)
+		if len(original) != 1 || original[0].ImageID != "image-a" || original[0].MatchRank != 2 {
+			t.Errorf("%s snapshot changed after merge: %#v", name, original)
+		}
 	}
 }
 
@@ -635,4 +678,66 @@ func contains(s, substr string) bool {
 		}
 	}
 	return false
+}
+
+// Repeated retrieval can return the same chunks in a different order on the
+// next query. Keep fixture creation outside the timed region: the operation
+// being measured is merging one result page into an existing reference list.
+func BenchmarkCanvasStateMergeRepeatedReferences(b *testing.B) {
+	for _, size := range []int{16, 64, 128} {
+		b.Run(strconv.Itoa(size), func(b *testing.B) {
+			initial := make([]map[string]any, size)
+			next := make([]map[string]any, size)
+			for i := range initial {
+				id := "chunk-" + strconv.Itoa(i)
+				initial[i] = map[string]any{"id": id, "content": "original passage"}
+				next[size-1-i] = map[string]any{"id": id, "content": "same passage"}
+			}
+			state := NewCanvasState("run", "session")
+			state.SetRetrievalReferences(initial, nil)
+			b.ReportAllocs()
+			for b.Loop() {
+				state.SetRetrievalReferences(next, nil)
+			}
+		})
+	}
+}
+
+func TestRepeatedRetrievalPreservesSnapshotTargets(t *testing.T) {
+	state := NewCanvasState("run", "session")
+	// A restored snapshot can carry multiple rows for an ID alongside the
+	// distinct excerpts that AgenticSearch has already published for it.
+	if err := json.Unmarshal([]byte(`{"retrieval":{
+		"chunks": [{"id":"same","content":"first"},{"id":"other"},{"id":"same","content":"last"}],
+		"agentic_search_excerpts": {"same":["last"]}
+	}}`), state); err != nil {
+		t.Fatal(err)
+	}
+	before := state.GetRetrievalReference()
+	state.SetAgenticSearchReferences([]map[string]any{
+		{"id": "same", "chunk_id": "same", "image_refs": []map[string]any{{"image_id": "figure", "match_rank": 1}}},
+		{"id": "new", "chunk_id": "new", "content": "new"},
+	}, nil, map[string][]string{"same": {"next excerpt"}, "new": {"new"}})
+	chunks := state.GetRetrievalChunks()
+	if len(chunks) != 4 {
+		t.Fatalf("got %d chunks, want 4", len(chunks))
+	}
+	for i, want := range []string{"same", "other", "same", "new"} {
+		if chunks[i]["id"] != want {
+			t.Fatalf("chunk %d: got id %v, want %s", i, chunks[i]["id"], want)
+		}
+	}
+	if chunks[0]["content"] != "first" || chunks[2]["content"] != "last\nnext excerpt" {
+		t.Fatalf("unexpected excerpt targets: first=%v last=%v", chunks[0]["content"], chunks[2]["content"])
+	}
+	if refs := entity.DecodeChunkImageRefs(chunks[0]); len(refs) != 1 || refs[0].ImageID != "figure" {
+		t.Fatalf("first match missing image: %#v", refs)
+	}
+	if refs := entity.DecodeChunkImageRefs(chunks[2]); len(refs) != 0 {
+		t.Fatalf("later duplicate gained images: %#v", refs)
+	}
+	original := before["chunks"].([]any)
+	if len(entity.DecodeChunkImageRefs(original[0].(map[string]any))) != 0 || original[2].(map[string]any)["content"] != "last" {
+		t.Fatalf("previous snapshot changed: %#v", original)
+	}
 }

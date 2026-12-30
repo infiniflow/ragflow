@@ -303,7 +303,7 @@ function useSetDoneRecord() {
 export type CompletionResult = {
   response?: Response;
   data?: ResponseType;
-  // Precise failure message from a code:500 frame, scoped to this send call.
+  // Coded stream failures are scoped to this send call.
   // Absent means the stream completed normally.
   error?: string;
 };
@@ -351,6 +351,7 @@ export const useSendMessageWithSse = () => {
       // Failure frames are scoped to this call so overlapping sends cannot
       // consume or clear each other's error.
       let streamError: string | undefined;
+      let streamFailure: ResponseType | undefined;
       try {
         setDoneValue(body, false);
         const response = await fetch(url, {
@@ -363,7 +364,10 @@ export const useSendMessageWithSse = () => {
           signal: controller?.signal || sseRef.current?.signal,
         });
 
-        const res = response.clone().json();
+        const res = response
+          .clone()
+          .json()
+          .catch(() => undefined);
 
         const reader = response?.body
           ?.pipeThrough(new TextDecoderStream())
@@ -382,8 +386,10 @@ export const useSendMessageWithSse = () => {
               }
               try {
                 const val = JSON.parse(value?.data || '');
-                if (val?.code === 500) {
-                  streamError = val?.message || 'Chat request failed';
+                if (typeof val?.code === 'number' && val.code !== 0) {
+                  streamFailure = val;
+                  if (val.code !== 403)
+                    streamError = val.message || 'Chat request failed';
                   continue;
                 }
                 const d = val?.data;
@@ -408,8 +414,9 @@ export const useSendMessageWithSse = () => {
         }
         setDoneValue(body, true);
         resetAnswer();
-        const data = await res;
-        return { data, response, error: streamError };
+        if (streamError) return { error: streamError };
+        const data = streamFailure ?? (await res);
+        if (data) return { data, response };
       } catch {
         setDoneValue(body, true);
 

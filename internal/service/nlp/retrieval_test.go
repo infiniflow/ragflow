@@ -519,6 +519,7 @@ func TestRetrievalPreservesCompilationKindWhenPresent(t *testing.T) {
 	defer func() { globalQueryBuilder = oldQueryBuilder }()
 
 	docEngine := &retrievalCountEngine{rows: []map[string]interface{}{
+		{"id": "retired-toc", "doc_id": "doc-1", "content_ltks": "alpha", "content_with_weight": "alpha", "toc_kwd": "toc", "available_int": 1, "_score": 1.0},
 		{"id": "compiled", "doc_id": "doc-1", "content_ltks": "alpha", "content_with_weight": "alpha", "compile_kwd": "page_index", "source_doc_ids": []string{"doc-1", "doc-2"}, "_score": 0.9},
 		{"id": "ordinary", "doc_id": "doc-1", "content_ltks": "alpha", "content_with_weight": "alpha", "_score": 0.8},
 	}}
@@ -544,6 +545,9 @@ func TestRetrievalPreservesCompilationKindWhenPresent(t *testing.T) {
 		}
 		if !slices.Contains(fields, "source_doc_ids") {
 			t.Fatalf("search fields = %v, want source_doc_ids", fields)
+		}
+		if !slices.Contains(fields, "toc_kwd") {
+			t.Fatalf("search fields = %v, want toc_kwd", fields)
 		}
 	}
 	if len(result.Chunks) != 2 {
@@ -614,6 +618,70 @@ func TestRetrievalPreservesSourceDocIDsShapes(t *testing.T) {
 				t.Fatalf("source_doc_ids = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestRetrievalReturnsProjectedAssertionColumns pins the pass-through the ABox
+// digest depends on: the row view mirrors the Python response shape, so columns a
+// caller explicitly projected have to survive it. The L1 retrieval projects
+// type_kwd/name_kwd/prop_kwd/attr/source_chunk_ids and reads them back to build
+// the digest; dropping them here emptied every assertion and every citation count.
+func TestRetrievalReturnsProjectedAssertionColumns(t *testing.T) {
+	newRetrievalTestDB(t, "doc-1")
+	oldQueryBuilder := globalQueryBuilder
+	globalQueryBuilder = NewQueryBuilder()
+	defer func() { globalQueryBuilder = oldQueryBuilder }()
+
+	docEngine := &retrievalCountEngine{rows: []map[string]interface{}{
+		{
+			"id": "assertion", "doc_id": "doc-1", "content_ltks": "alpha", "content_with_weight": "alpha", "_score": 0.9,
+			"type_kwd": "entity", "name_kwd": "virginia woolf", "entity_type_kwd": "person",
+			"attr":               map[string]interface{}{"occupation": "writer"},
+			"source_chunk_ids":   []string{"chunk-1"},
+			"unprojected_column": "not requested, so not returned",
+		},
+	}}
+	service := NewRetrievalService(docEngine, &dao.DocumentDAO{})
+	threshold := 0.0
+	vectorWeight := 1.0
+	aggs := false
+	result, err := service.Retrieval(t.Context(), &RetrievalRequest{
+		Question:               "alpha",
+		TenantIDs:              []string{"tenant-1"},
+		Page:                   1,
+		PageSize:               1,
+		SimilarityThreshold:    &threshold,
+		VectorSimilarityWeight: &vectorWeight,
+		Aggs:                   &aggs,
+		SelectFields: []string{
+			"content_ltks", "content_with_weight", "type_kwd", "name_kwd",
+			"entity_type_kwd", "attr", "source_chunk_ids",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Retrieval failed: %v", err)
+	}
+	if len(result.Chunks) != 1 {
+		t.Fatalf("chunks = %#v, want the assertion row", result.Chunks)
+	}
+	chunk := result.Chunks[0]
+	if got := chunk["type_kwd"]; got != "entity" {
+		t.Fatalf("type_kwd = %#v, want entity", got)
+	}
+	if got := chunk["name_kwd"]; got != "virginia woolf" {
+		t.Fatalf("name_kwd = %#v, want virginia woolf", got)
+	}
+	if got := chunk["entity_type_kwd"]; got != "person" {
+		t.Fatalf("entity_type_kwd = %#v, want person", got)
+	}
+	if got, want := fmt.Sprintf("%v", chunk["attr"]), "map[occupation:writer]"; got != want {
+		t.Fatalf("attr = %s, want %s", got, want)
+	}
+	if got, want := fmt.Sprintf("%v", chunk["source_chunk_ids"]), "[chunk-1]"; got != want {
+		t.Fatalf("source_chunk_ids = %s, want %s", got, want)
+	}
+	if _, ok := chunk["unprojected_column"]; ok {
+		t.Fatalf("column the caller did not project leaked into the result: %#v", chunk)
 	}
 }
 
@@ -1162,6 +1230,26 @@ func (e *parentChunkScopeEngine) Search(_ context.Context, req *types.SearchRequ
 	return &types.SearchResult{}, nil
 }
 
+func assertParentLookupSelectFields(
+	t *testing.T,
+	engineType engine.EngineType,
+	got []string,
+	want []string,
+	wantEmpty bool,
+) {
+	t.Helper()
+
+	for _, field := range want {
+		if !slices.Contains(got, field) {
+			t.Errorf("%s parent lookup missing requested field %q", engineType, field)
+		}
+	}
+
+	if wantEmpty && len(got) != 0 {
+		t.Errorf("%s parent lookup SelectFields = %v, want empty selection", engineType, got)
+	}
+}
+
 func TestRetrievalByChildrenScopesParentLookupToChildDocument(t *testing.T) {
 	docEngine := &parentChunkScopeEngine{engineType: engine.EngineElasticsearch}
 	child := map[string]interface{}{
@@ -1208,20 +1296,64 @@ func TestRetrievalByChildrenScopesParentLookupToChildDocument(t *testing.T) {
 		"term_similarity":   0.2,
 		"vector_similarity": 0.7,
 	}
+
 	for _, tc := range []struct {
-		engineType engine.EngineType
-		wantTerm   float64
-		wantVector float64
+		engineType      engine.EngineType
+		wantTerm        float64
+		wantVector      float64
+		wantFields      []string
+		wantEmptyFields bool
 	}{
-		{engineType: engine.EngineElasticsearch, wantTerm: 0.4, wantVector: 0.8},
-		{engineType: engine.EngineInfinity, wantTerm: 0.7, wantVector: 0.7},
-		{engineType: engine.EngineOpenSearch, wantTerm: 0.7, wantVector: 0.7},
+		{
+			engineType: engine.EngineElasticsearch,
+			wantTerm:   0.4,
+			wantVector: 0.8,
+		},
+		{
+			engineType: engine.EngineInfinity,
+			wantTerm:   0.7,
+			wantVector: 0.7,
+			wantFields: []string{"extra"},
+		},
+		{
+			engineType: engine.EngineOpenSearch,
+			wantTerm:   0.7,
+			wantVector: 0.7,
+		},
+		{
+			engineType:      engine.EngineOpenGauss,
+			wantTerm:        0.7,
+			wantVector:      0.7,
+			wantEmptyFields: true,
+		},
+		{
+			engineType: engine.EngineVastbase,
+			wantTerm:   0.7,
+			wantVector: 0.7,
+			wantFields: []string{
+				"content_with_weight",
+				"doc_id",
+				"docnm_kwd",
+				"kb_id",
+				"img_id",
+				"position_int",
+				"doc_type_kwd",
+				"extra",
+				"available_int",
+				"chunk_order_int",
+			},
+		},
 	} {
 		docEngine.engineType = tc.engineType
 		got = RetrievalByChildren([]map[string]interface{}{child, sibling}, []string{"tenant-1", "tenant-2"}, docEngine, t.Context())
-		if tc.engineType == engine.EngineInfinity && !slices.Contains(docEngine.parentSearch.SelectFields, "extra") {
-			t.Fatal("Infinity parent lookup must request stored image references")
-		}
+
+		assertParentLookupSelectFields(
+			t,
+			tc.engineType,
+			docEngine.parentSearch.SelectFields,
+			tc.wantFields,
+			tc.wantEmptyFields,
+		)
 		if len(got) != 1 || got[0]["chunk_id"] != "legacy-shared-parent-id" || got[0]["content_with_weight"] != "parent text" {
 			t.Fatalf("%s retrieval result = %#v, want aggregated parent", tc.engineType, got)
 		}

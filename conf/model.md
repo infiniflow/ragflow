@@ -195,6 +195,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **Huawei Cloud** | Hosts GLM, Kimi, etc. |
 | **Infer** | OpenAI-compatible API for Claude, GPT, Gemini and Grok models, with up to four routes per model (Low cost, Balanced, Stable, Official) chosen by a suffix on the model ID |
 | **JieKouAI** | Multi-provider aggregator |
+| **MartLLM** | Marketplace of third-party sellers behind one OpenAI-compatible API (prepaid) |
 | **LongCat** | Meituan's model platform |
 | **Lunomi** | Zero-data-retention OpenAI- and Anthropic-compatible inference API for uncensored open-weight models with 1M context and automatic prefix caching |
 | **Morse** | Private, OpenAI-compatible inference: 80+ open-weight models at a privacy tier chosen per request (Private, TEE or E2EE), from an open-source, attestable enclave |
@@ -206,6 +207,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **OrcaRouter** | Auto-routing layer |
 | **PPIO** | Edge AI platform |
 | **Qiniu** | Chinese cloud platform |
+| **Radeon Cloud** | AMD's OpenAI-compatible API for the China region, serving open-weight models (DeepSeek, Qwen, Gemma, MiniCPM, GLM and others); the chat model list is read live from `/v1/models` |
 | **Replicate** | Open-source model hosting |
 | **RuAPI** | OpenAI-compatible API gateway |
 | **Runcrate** | GPU cloud with an OpenAI-compatible inference API for open models |

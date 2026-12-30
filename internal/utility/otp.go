@@ -25,6 +25,8 @@ import (
 	"math/big"
 	"strings"
 	"time"
+
+	"ragflow/internal/common"
 )
 
 // Forgot-password OTP and rate-limit constants.
@@ -44,7 +46,7 @@ const captchaAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
 // normalizeEmail lowercases and trims an email address for keying.
 func normalizeEmail(email string) string {
-	return strings.ToLower(strings.TrimSpace(email))
+	return common.NormalizeEmail(email)
 }
 
 // CaptchaIDRedisKey returns the Redis key that holds the active captcha

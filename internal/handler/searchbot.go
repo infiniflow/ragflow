@@ -132,6 +132,7 @@ func (h *SearchBotHandler) SetAskService(svc *service.AskService) { h.askSvc = s
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/searchbots/related-questions [post]
 func (h *SearchBotHandler) Handle(c *gin.Context) {
+	markPublicExecution(c)
 	ctx := c.Request.Context()
 
 	var req SearchBotRequest
@@ -166,6 +167,7 @@ func (h *SearchBotHandler) Handle(c *gin.Context) {
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/searchbots/retrieval [post]
 func (h *SearchBotHandler) RetrievalTest(c *gin.Context) {
+	markPublicExecution(c)
 	common.StartOperationLog(c, "request_search_query")
 	defer common.FinishOperationLog(c)
 
@@ -246,6 +248,7 @@ func (h *SearchBotHandler) RetrievalTest(c *gin.Context) {
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/searchbots/ask [post]
 func (h *SearchBotHandler) Ask(c *gin.Context) {
+	markPublicExecution(c)
 	common.StartOperationLog(c, "request_search_answer")
 	defer common.FinishOperationLog(c)
 
@@ -294,7 +297,7 @@ func (h *SearchBotHandler) Ask(c *gin.Context) {
 			return
 		}
 		ctx := c.Request.Context()
-		detail, err := h.searchSvc.GetDetail(ctx, req.SearchID)
+		ctx, detail, err := h.searchSvc.ResolveExecution(ctx, req.SearchID)
 		if err != nil {
 			if respondPermissionErrorIf(c, err, true) {
 				return
@@ -302,6 +305,7 @@ func (h *SearchBotHandler) Ask(c *gin.Context) {
 			common.RespondError(c, common.CodeDataError, err.Error())
 			return
 		}
+		c.Request = c.Request.WithContext(ctx)
 		searchConfig := searchConfigFromDetail(detail)
 		if tenantID, ok := detail["tenant_id"].(string); ok && strings.TrimSpace(tenantID) != "" {
 			modelTenantID = strings.TrimSpace(tenantID)
@@ -386,6 +390,7 @@ func (h *SearchBotHandler) Ask(c *gin.Context) {
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/searchbots/mindmap [post]
 func (h *SearchBotHandler) MindMap(c *gin.Context) {
+	markPublicExecution(c)
 	common.StartOperationLog(c, "request_search_mindmap")
 	defer common.FinishOperationLog(c)
 
@@ -427,7 +432,7 @@ func (h *SearchBotHandler) MindMap(c *gin.Context) {
 			return
 		}
 		ctx := c.Request.Context()
-		detail, err := h.searchSvc.GetDetail(ctx, req.SearchID)
+		ctx, detail, err := h.searchSvc.ResolveExecution(ctx, req.SearchID)
 		if err != nil {
 			if respondPermissionErrorIf(c, err, true) {
 				return
@@ -435,6 +440,7 @@ func (h *SearchBotHandler) MindMap(c *gin.Context) {
 			jsonInternalError(c, err)
 			return
 		}
+		c.Request = c.Request.WithContext(ctx)
 		searchConfig = searchConfigFromDetail(detail)
 		if tenantID, ok := detail["tenant_id"].(string); ok && strings.TrimSpace(tenantID) != "" {
 			modelTenantID = strings.TrimSpace(tenantID)
@@ -483,6 +489,7 @@ func (h *SearchBotHandler) SearchBotDetail(c *gin.Context) {
 		return
 	}
 	setAuthIdentity(c, identity)
+	c.Request = c.Request.WithContext(permission.WithPublicExecution(c.Request.Context()))
 	ctx = c.Request.Context()
 	c.Set("auth_via_beta_token", true)
 	if h.searchSvc == nil {

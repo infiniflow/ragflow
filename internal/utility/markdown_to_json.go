@@ -24,8 +24,10 @@
 //
 // # Behavior and edge-case invariants
 //
-//  1. Closed ATX headings: CommonMark strips both the leading and the trailing
-//     '#' run ("## Title ##" -> "Title"); headingRawText strips both.
+//  1. Closed ATX headings need no special handling: goldmark's Heading.Lines
+//     already applies CommonMark's closing-'#' rule, so "## Title ##" yields
+//     "Title" while "# C#" keeps the '#' of its text, as Python's CommonMark
+//     does. headingRawText adds no '#' trimming of its own.
 //
 //  2. Heading text is taken from the raw source line (goldmark's
 //     Heading.Lines) instead of goldmark's inline-parsed text, so inline
@@ -97,7 +99,7 @@ type mdBlock struct {
 
 // fenceStripRE matches Markdown fence marker lines (``` or ```lang) to remove
 // before parsing.
-var fenceStripRE = regexp.MustCompile("```[^\\n]*")
+var fenceStripRE = regexp.MustCompile("(?m)^[ \t]*```[^\\n]*$")
 
 // StripFences removes Markdown code-fence marker lines from an LLM reply.
 func StripFences(s string) string {
@@ -400,13 +402,13 @@ func toBlock(n ast.Node, src []byte) mdBlock {
 
 // headingRawText renders the heading's raw source line without the ATX
 // markers, keeping inline Markdown (e.g. asterisks) intact (goldmark's inline
-// text would strip emphasis). Both leading and trailing '#' runs are removed,
-// matching CommonMark closed ATX heading handling.
+// text would strip emphasis). Goldmark already removes the opening and
+// optional closing ATX markers, without removing literal hashes from the title.
 func headingRawText(n *ast.Heading, src []byte) string {
-	raw := strings.TrimSpace(rawLines(n, src, "\n"))
-	raw = strings.TrimLeft(raw, "#")
-	raw = strings.TrimRight(raw, "#")
-	return strings.TrimSpace(raw)
+	// goldmark's Heading.Lines holds the CommonMark heading text: the ATX
+	// opening run and the optional closing '#' run are already gone, and a '#'
+	// that belongs to the text is kept. Trimming here would eat that one.
+	return strings.TrimSpace(rawLines(n, src, "\n"))
 }
 
 // rawLines joins a node's source lines (sep between lines). For fenced code
