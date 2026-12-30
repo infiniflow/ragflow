@@ -90,6 +90,32 @@ To connect to self-hosted MCP endpoints on private or Docker networks, set `ALLO
 | Authentication failure                         | Verify the token, or import string-valued custom headers when the server does not use a Bearer token.                                                                        |
 | Save remains disabled                          | Test the current settings again and confirm that the server advertises at least one tool.                                                                                    |
 
+## Example: find an operation through a discovery tool
+
+**Tools available** shows the tools that the server advertises through `tools/list`. Some servers expose a search tool that returns more operations when you call it.
+
+In **Integrations → MCP**, import `example/mcp/bitpont.json` from the repository or save the following JSON and import it. It connects to [Bitpont's hosted MCP server](https://www.bitpont.com/help/ai-agents/connect-bitpont-mcp/) without a token.
+
+```json
+{
+  "mcpServers": {
+    "bitpont": {
+      "type": "streamable-http",
+      "url": "https://www.bitpont.com/api/v1/mcp"
+    }
+  }
+}
+```
+
+1. In an **Agent** component, enable only `bitpont_discoverTools` for this example. The search text goes to Bitpont. No wallet address is needed.
+2. Ask the agent to search for `Solana liquidity pools` with a limit of one result. Check that the tool call in the run trace includes these arguments.
+
+   ```json
+   {"q": "Solana liquidity pools", "limit": 1}
+   ```
+
+The search can return `bitpont_read_solana_liquidity_pools` and its HTTP path, `GET /api/v1/read/solana-liquidity.pools`. This is a catalog entry. Refreshing **Tools available** repeats `tools/list` and does not add the entry as a separate tool.
+
 ## Example: add Parallel Search MCP tools
 
 [Parallel Search MCP](https://docs.parallel.ai/integrations/mcp/search-mcp) provides `web_search` and `web_fetch` tools. Save the repository's [example configuration](https://github.com/infiniflow/ragflow/blob/main/example/mcp/parallel_search.json) as a JSON file:
