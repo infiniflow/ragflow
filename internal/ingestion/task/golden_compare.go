@@ -36,7 +36,10 @@ func ProcessPipelineOutputForGolden(
 	docID string,
 	docName string,
 ) (GoldenCompareResult, error) {
-	normalized := indexdoc.NormalizeChunks(pipelineOutput)
+	normalized, err := indexdoc.NormalizeChunks(pipelineOutput)
+	if err != nil {
+		return GoldenCompareResult{}, err
+	}
 	if normalized == nil {
 		normalized = []map[string]any{}
 	}

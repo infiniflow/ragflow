@@ -14,22 +14,6 @@
 //  limitations under the License.
 //
 
-// memory_extractor.go — async memory extraction worker.
-//
-// The worker covers the memory path:
-//
-//	handle_task (task_type == "memory")
-//	handle_save_to_memory_task / save_extracted_to_memory_only / extract_by_llm
-//
-// queueSaveToMemoryTask persists the raw message and publishes a
-// task_type="memory" TaskMessage on the NATS tasks.RAGFLOW subject. The
-// Ingestor's shared consumer + worker pool dispatches it by TaskType to
-// HandleSaveToMemoryTask (see internal/ingestion/service/handleAndExecute and
-// executeMemoryTaskWithHeartbeat), which runs LLM extraction for the non-raw memory types
-// configured on the memory and persists the extracted messages with source_id
-// pointing at the raw message so listMemoryMessages can aggregate them under
-// `extract`. Publishing over NATS instead of a Redis stream keeps the worker
-// path isolated and removes cross-consumer contention.
 package service
 
 import (
@@ -260,8 +244,14 @@ func (s *MemoryMessageService) runClaimedMemoryTask(ctx context.Context, task *e
 	if s.resumeTask != nil {
 		resumeTask = s.resumeTask
 	}
-	if memoryTaskKind(task) == entity.MemoryTaskKindConsolidate {
+	switch task.Kind {
+	case entity.MemoryTaskKindRaw:
+		resumeTask = s.resumeRawMemoryTask
+	case entity.MemoryTaskKindExtract:
+	case entity.MemoryTaskKindConsolidate:
 		resumeTask = s.resumeConsolidationTask
+	default:
+		return MemoryTaskLeaveUnsettled, errors.New("unknown memory task kind")
 	}
 	err := func() (err error) {
 		defer func() {
@@ -336,15 +326,6 @@ func (s *MemoryMessageService) failTaskMissingDurableState(ctx context.Context, 
 	}
 	common.Warn(failure.Error())
 	return MemoryTaskAcknowledge, failure
-}
-
-// memoryTaskKind reads the task's state machine. Rows written before the kind
-// column existed are extraction tasks.
-func memoryTaskKind(task *entity.MemoryTask) string {
-	if task == nil || strings.TrimSpace(task.Kind) == "" {
-		return entity.MemoryTaskKindExtract
-	}
-	return task.Kind
 }
 
 // memoryTaskRetryDelay applies bounded exponential backoff using the attempt
@@ -422,24 +403,28 @@ func (s *MemoryMessageService) renewMemoryTaskLease(ctx context.Context, cancel 
 	}
 }
 
+func (s *MemoryMessageService) extractionInput(ctx context.Context, task *entity.MemoryTask) (MemoryMessage, error) {
+	if task.SourceID <= 0 {
+		return MemoryMessage{}, fmt.Errorf("%w: invalid source id", errPermanentMemoryTask)
+	}
+	mem, err := s.memoryConfigFn(ctx, task.MemoryID)
+	if err != nil {
+		return MemoryMessage{}, classifyMemoryTaskDependencyError(err)
+	}
+	return s.memories.readRawMemoryMessage(ctx, mem.TenantID, task.MemoryID, task.SourceID)
+}
+
 // resumeMemoryTask advances from the last durable checkpoint through
 // completion without consulting the generic task progress projection.
 func (s *MemoryMessageService) resumeMemoryTask(ctx context.Context, task *entity.MemoryTask, leaseOwner string) error {
-	var (
-		msg         MemoryMessage
-		inputLoaded bool
-	)
+	var msg MemoryMessage
 	loadInput := func() error {
-		if inputLoaded {
+		if msg.AgentID != "" {
 			return nil
 		}
 		var err error
-		msg, err = memoryMessageFromTaskInput(task.Input)
-		if err != nil {
-			return fmt.Errorf("%w: decode task %s input: %v", errPermanentMemoryTask, task.TaskID, err)
-		}
-		inputLoaded = true
-		return nil
+		msg, err = s.extractionInput(ctx, task)
+		return err
 	}
 
 	for {
@@ -450,12 +435,6 @@ func (s *MemoryMessageService) resumeMemoryTask(ctx context.Context, task *entit
 		case entity.MemoryTaskStatePending:
 			if err := loadInput(); err != nil {
 				return err
-			}
-			prepared, _ := task.Input[memorySourcePreparationKey].(bool)
-			if !prepared {
-				if err := s.verifyLegacyMemorySource(ctx, task); err != nil {
-					return err
-				}
 			}
 			extraction, extractErr := s.extractMemoryTask(ctx, task, msg)
 			if extractErr != nil {
@@ -477,8 +456,10 @@ func (s *MemoryMessageService) resumeMemoryTask(ctx context.Context, task *entit
 			_ = s.updateTaskProgress(ctx, task, 0.5, fmt.Sprintf("Extracted %d messages from raw dialogue.", len(extraction)))
 
 		case entity.MemoryTaskStateExtracted:
-			if err := loadInput(); err != nil {
-				return err
+			if len(task.Extraction) > 0 {
+				if err := loadInput(); err != nil {
+					return err
+				}
 			}
 			// Python raises when the extraction cannot be embedded, so the
 			// task fails (and retries while attempts remain) instead of
@@ -494,17 +475,6 @@ func (s *MemoryMessageService) resumeMemoryTask(ctx context.Context, task *entit
 				return fmt.Errorf("memory: task %s before storage checkpoint: %w", task.TaskID, dao.ErrMemoryTaskLeaseLost)
 			}
 			task.State = entity.MemoryTaskStateStored
-			if s.memories.effectiveIngestConfig().WriteTopics {
-				mem, cfgErr := s.memories.getMemoryConfig(ctx, task.MemoryID)
-				if cfgErr != nil || mem.Memory.MemoryType == dao.MemoryTypeRaw {
-					continue
-				}
-				// The session's own order is a property no fact row carries: one
-				// statement is one claim, and a question about the order the user
-				// raised things cannot be answered from claims alone. Derive it
-				// here, where the transcript is in hand and the order is known.
-				s.storeSessionTopics(ctx, mem, msg, task)
-			}
 
 		case entity.MemoryTaskStateStored:
 			return s.completeExtraction(ctx, task, leaseOwner)
@@ -536,16 +506,6 @@ func (s *MemoryMessageService) extractMemoryTask(ctx context.Context, task *enti
 		memoryTypes = dao.GetMemoryTypeHuman(mem.Memory.MemoryType)
 	}
 	kinds := resolveMemoryCompileKinds(memoryTypes)
-	if len(kinds) == 0 && dao.MemoryTypeNeedsFactsBackfill(mem.Memory.MemoryType) {
-		// A row written before the pipelines were collapsed carries a notes bit
-		// and no facts bit. Decoding it yields no compile kind, and returning
-		// here marks the task complete with zero rows: the memory looks
-		// extracted while nothing was ever written. The migration backfills
-		// these rows; this keeps one working until it runs.
-		common.Warn(fmt.Sprintf("memory: %s carries a legacy memory_type (%d); extracting as memory_facts",
-			mem.ID, mem.Memory.MemoryType))
-		kinds = append([]string(nil), MemoryCompileKinds...)
-	}
 	if len(kinds) == 0 {
 		return []extractedMemory{}, nil
 	}
@@ -751,64 +711,6 @@ func decodeMemoryExtraction(encoded entity.JSONSlice) ([]extractedMemory, error)
 	return extracted, nil
 }
 
-// memoryMessageFromTaskInput reads the dialogue persisted with the durable task.
-func memoryMessageFromTaskInput(input entity.JSONMap) (MemoryMessage, error) {
-	msg := MemoryMessage{
-		UserID:                 stringFromJSONMap(input, "user_id"),
-		AgentID:                stringFromJSONMap(input, "agent_id"),
-		SessionID:              stringFromJSONMap(input, "session_id"),
-		UserInput:              stringFromJSONMap(input, "user_input"),
-		AgentResponse:          stringFromJSONMap(input, "agent_response"),
-		CreatedAt:              stringFromJSONMap(input, "conversation_at"),
-		OriginalConversationAt: stringFromJSONMap(input, "original_conversation_at"),
-		Turns:                  turnsFromTaskInput(input["turns"]),
-	}
-	if msg.AgentID == "" {
-		return MemoryMessage{}, errors.New("agent_id is required")
-	}
-	if epoch := memoryInt64Param(input["conversation_at_unix"]); epoch != 0 {
-		msg.anchorAt = time.Unix(epoch, 0).In(time.Local)
-	}
-	if clock := msg.lastTurnAt(); clock.valid {
-		msg.CreatedAt = clock.at.In(time.Local).Format(memoryTimeLayout)
-		msg.OriginalConversationAt = clock.original
-	}
-	return msg, nil
-}
-
-// turnsFromTaskInput decodes the optional session batch carried by a task. The
-// value arrives either as the decoded JSON form ([]any of map[string]any) or as
-// the typed form a test builds, so both are accepted.
-func turnsFromTaskInput(value any) []MemoryTurn {
-	var raw []map[string]any
-	switch typed := value.(type) {
-	case nil:
-		return nil
-	case []map[string]any:
-		raw = typed
-	case []any:
-		raw = make([]map[string]any, 0, len(typed))
-		for _, item := range typed {
-			if turn, ok := item.(map[string]any); ok {
-				raw = append(raw, turn)
-			}
-		}
-	default:
-		return nil
-	}
-	turns := make([]MemoryTurn, 0, len(raw))
-	for _, turn := range raw {
-		turns = append(turns, MemoryTurn{
-			UserInput:              stringFromJSONMap(turn, "user_input"),
-			AgentResponse:          stringFromJSONMap(turn, "agent_response"),
-			CreatedAt:              stringFromJSONMap(turn, "conversation_at"),
-			OriginalConversationAt: stringFromJSONMap(turn, "original_conversation_at"),
-		})
-	}
-	return turns
-}
-
-// stringFromJSONMap returns the named string value or an empty string.
 func stringFromJSONMap(values entity.JSONMap, key string) string {
 	value, _ := values[key].(string)
 	return value

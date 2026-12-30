@@ -14,9 +14,12 @@
  *  limitations under the License.
  */
 
-import { installResizeObserverStub } from '../form-test-mocks';
-import { TooltipProvider } from '@/components/ui/tooltip';
-import { render, renderHook, screen } from '@testing-library/react';
+import {
+  currentForm,
+  renderNodeForm,
+  renderToolForm,
+} from '../form-test-harness';
+import { renderHook, screen } from '@testing-library/react';
 import { z } from 'zod';
 import SerpWizToolForm from '../tool-form/serpwiz-form';
 import SerpWizForm, {
@@ -24,37 +27,9 @@ import SerpWizForm, {
   withSerpWizTopNDefault,
 } from './index';
 
-let mockNodeForm: any;
-let mockToolForm: any;
-let mockPersistedToolValues: Record<string, any> = {};
-
-jest.mock('../../hooks/use-watch-form-change', () => ({
-  useWatchFormChange: (_id: string, form: any) => {
-    mockNodeForm = form;
-  },
-}));
-jest.mock('../tool-form/use-values', () => ({
-  useValues: () => mockPersistedToolValues,
-}));
-jest.mock('../tool-form/use-watch-change', () => ({
-  useWatchFormChange: (form: any) => {
-    mockToolForm = form;
-  },
-}));
-
-function mountForm(ui: JSX.Element) {
-  return render(<TooltipProvider>{ui}</TooltipProvider>);
-}
-
 describe('SerpWiz node and tool forms', () => {
-  beforeAll(installResizeObserverStub);
-
   it('wires accessible labels and marks API key required on the node form', () => {
-    mountForm(
-      <SerpWizForm
-        node={{ id: 'SerpWizSearch:0', data: { form: {} } } as any}
-      />,
-    );
+    renderNodeForm(SerpWizForm);
 
     for (const labelKey of ['serpWizTimePeriod', 'country', 'language']) {
       const combobox = screen.getByRole('combobox', { name: labelKey });
@@ -88,29 +63,11 @@ describe('SerpWiz node and tool forms', () => {
   });
 
   it('defaults omitted top_n to 10 and preserves explicit top_n for node and tool forms', () => {
-    mountForm(
-      <SerpWizForm
-        node={
-          {
-            id: 'SerpWizSearch:1',
-            data: { form: { api_key: 'k', query: 'sys.query' } },
-          } as any
-        }
-      />,
-    );
-    expect(mockNodeForm.getValues('top_n')).toBe(10);
+    renderNodeForm(SerpWizForm, { api_key: 'k', query: 'sys.query' });
+    expect(currentForm().getValues('top_n')).toBe(10);
 
-    mountForm(
-      <SerpWizForm
-        node={
-          {
-            id: 'SerpWizSearch:2',
-            data: { form: { api_key: 'k', top_n: 4 } },
-          } as any
-        }
-      />,
-    );
-    expect(mockNodeForm.getValues('top_n')).toBe(4);
+    renderNodeForm(SerpWizForm, { api_key: 'k', top_n: 4 });
+    expect(currentForm().getValues('top_n')).toBe(4);
     expect(withSerpWizTopNDefault({ api_key: 'k' })).toEqual({
       api_key: 'k',
       top_n: 10,
@@ -120,13 +77,11 @@ describe('SerpWiz node and tool forms', () => {
       top_n: 3,
     });
 
-    mockPersistedToolValues = { api_key: 'k', time_period: 'last_week' };
-    mountForm(<SerpWizToolForm />);
-    expect(mockToolForm.getValues('top_n')).toBe(10);
-    expect(mockToolForm.getValues('time_period')).toBe('last_week');
+    renderToolForm(SerpWizToolForm, { api_key: 'k', time_period: 'last_week' });
+    expect(currentForm().getValues('top_n')).toBe(10);
+    expect(currentForm().getValues('time_period')).toBe('last_week');
 
-    mockPersistedToolValues = { api_key: 'k', top_n: 3 };
-    mountForm(<SerpWizToolForm />);
-    expect(mockToolForm.getValues('top_n')).toBe(3);
+    renderToolForm(SerpWizToolForm, { api_key: 'k', top_n: 3 });
+    expect(currentForm().getValues('top_n')).toBe(3);
   });
 });

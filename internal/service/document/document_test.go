@@ -5859,15 +5859,18 @@ func TestGetDocumentThumbnailAuthorizesBeforeStorage(t *testing.T) {
 	}
 }
 
-// TestStartParseDocuments_FailsBeforeClearing verifies that GetDocumentStorageAddress
-// runs before clearDocumentParseResults: when storage is invalid, we fail without
-// deleting existing parse results.
-func TestStartParseDocuments_FailsBeforeClearing(t *testing.T) {
+func setupStartParseRerunTest(t *testing.T, docUpdates map[string]interface{}) (context.Context, *gorm.DB, *entity.Document, *entity.Knowledgebase) {
+	t.Helper()
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
 	insertTestKB(t, "kb-1", "tenant-1", 0, 10, 5)
 	insertTestDoc(t, "doc-1", "kb-1", 10, 5)
 	insertTestIngestionTaskWithStatus(t, "task-1", "user-1", "doc-1", "kb-1", common.COMPLETED)
+	if len(docUpdates) > 0 {
+		if err := db.Model(&entity.Document{}).Where("id = ?", "doc-1").Updates(docUpdates).Error; err != nil {
+			t.Fatalf("update doc: %v", err)
+		}
+	}
 
 	ctx := documentTestContext(t.Context())
 	doc, err := dao.NewDocumentDAO().GetByID(ctx, db, "doc-1")
@@ -5878,14 +5881,47 @@ func TestStartParseDocuments_FailsBeforeClearing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get kb: %v", err)
 	}
+	return ctx, db, doc, kb
+}
+
+func TestStartParseDocuments_RetiredParserPreservesResults(t *testing.T) {
+	ctx, db, doc, kb := setupStartParseRerunTest(t, map[string]interface{}{
+		"location": "doc-1.txt", "parser_id": "knowledge_graph",
+	})
+
+	engine := &rerunDeleteDocEngine{}
+	svc := testDocumentService(t)
+	svc.docEngine = engine
+	parseErr := svc.StartParseDocuments(ctx, doc, kb, StartParseOptions{RerunWithDelete: true})
+	if engine.deleteCalls != 0 {
+		t.Errorf("deleted chunks %d times with an invalid parser", engine.deleteCalls)
+	}
+	remaining, err := svc.ingestionTaskDAO.GetByDocumentID(ctx, db, "doc-1")
+	if err != nil || remaining == nil || remaining.ID != "task-1" || remaining.Status != common.COMPLETED {
+		t.Fatalf("completed ingestion task was changed: task=%v, err=%v (parse error=%v)", remaining, err, parseErr)
+	}
+	current, err := dao.NewDocumentDAO().GetByID(ctx, db, "doc-1")
+	if err != nil || current == nil || current.ChunkNum != 5 || current.TokenNum != 10 {
+		t.Fatalf("document counters were changed: doc=%v, err=%v", current, err)
+	}
+	if !errors.Is(parseErr, service.ErrInvalidDocumentParser) || !strings.Contains(parseErr.Error(), "knowledge_graph") {
+		t.Fatalf("StartParseDocuments() error=%v; want ErrInvalidDocumentParser for knowledge_graph", parseErr)
+	}
+}
+
+// TestStartParseDocuments_FailsBeforeClearing verifies that GetDocumentStorageAddress
+// runs before clearDocumentParseResults: when storage is invalid, we fail without
+// deleting existing parse results.
+func TestStartParseDocuments_FailsBeforeClearing(t *testing.T) {
+	ctx, db, doc, kb := setupStartParseRerunTest(t, nil)
 
 	// Force GetDocumentStorageAddress to fail by clearing the document location.
-	if err = dao.DB.Model(&entity.Document{}).Where("id = ?", "doc-1").Update("location", "").Error; err != nil {
+	if err := db.Model(&entity.Document{}).Where("id = ?", "doc-1").Update("location", "").Error; err != nil {
 		t.Fatalf("clear location: %v", err)
 	}
 
 	svc := testDocumentService(t)
-	err = svc.StartParseDocuments(ctx, doc, kb, StartParseOptions{RerunWithDelete: true})
+	err := svc.StartParseDocuments(ctx, doc, kb, StartParseOptions{RerunWithDelete: true})
 	if err == nil {
 		t.Fatal("expected error from GetDocumentStorageAddress, got nil")
 	}

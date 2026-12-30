@@ -27,6 +27,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestIsMinerUCloudBase(t *testing.T) {
@@ -183,5 +184,28 @@ func TestParseMinerUCloudRespectsContextDeadline(t *testing.T) {
 	}
 	if !errors.Is(err, context.DeadlineExceeded) && !strings.Contains(err.Error(), "context deadline exceeded") {
 		t.Fatalf("expected context deadline exceeded, got: %v", err)
+	}
+}
+
+// MinerU returns Chinese error bodies. The 300-byte cap must fall between
+// characters so the error stays valid UTF-8.
+func TestMinerUCloudErrorTextCutsOnCharacterBoundary(t *testing.T) {
+	// "x" shifts the 3-byte characters so byte 300 lands inside one.
+	got := minerUCloudErrorText([]byte("x" + strings.Repeat("错", 200)))
+	if !utf8.ValidString(got) {
+		t.Fatalf("error text is not valid UTF-8: ends in %q", got[len(got)-6:])
+	}
+	if len(got) > 300 {
+		t.Fatalf("error text is %d bytes, want at most 300", len(got))
+	}
+	if want := "x" + strings.Repeat("错", 99); got != want {
+		t.Fatalf("error text has %d characters, want 100", utf8.RuneCountInString(got))
+	}
+
+	if got := minerUCloudErrorText([]byte(strings.Repeat("a", 400))); got != strings.Repeat("a", 300) {
+		t.Fatalf("ASCII cap changed: %d bytes", len(got))
+	}
+	if got := minerUCloudErrorText([]byte("<html><body>502</body></html>")); got != "HTML error page" {
+		t.Fatalf("HTML bodies are no longer summarized: %q", got)
 	}
 }

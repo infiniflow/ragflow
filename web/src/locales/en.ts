@@ -1522,6 +1522,9 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       frequencyPenaltyMessage: 'Frequency penalty is required',
       frequencyPenaltyTip:
         'Similar to the presence penalty, this reduces the model’s tendency to repeat the same words frequently.',
+      repetitionPenalty: 'Repetition penalty',
+      repetitionPenaltyTip:
+        'Penalizes tokens that already appeared. 1 is neutral, higher values reduce repetition. Only enable it if your provider accepts this parameter, such as vLLM.',
       maxTokens: 'Max tokens',
       maxTokensMessage: 'Max tokens is required',
       maxTokensTip: `The maximum context size of the model; an invalid or incorrect value will cause an error. `,
@@ -2945,14 +2948,47 @@ Example: Virtual Hosted Style`,
         },
       },
       somark: {
+        statusSignIn: 'Authenticated by browser sign-in',
+        statusApiKey: 'Authenticated by API Key',
+        statusOxr: 'Using the OXR Free API, no authentication needed',
+        statusNone: 'Not authenticated yet',
+        statusDetail: 'Project: {{project}} · {{site}} · valid until {{date}}',
+        statusExpired: 'The sign-in has ended, please sign in again',
+        replaceSignIn: 'Enter an API Key and save to replace the sign-in',
+        replaceByOxr:
+          'Save to switch to the OXR Free API and remove the current credential',
+        signInAgain: 'Sign in again',
+        useApiKey: 'Use API Key',
+        useOxr: 'OXR Free API',
+        oxrLimits:
+          'No API Key needed. Up to 10 MB / 20 pages per file; PDF, PNG, JPG, JPEG, BMP, TIF, TIFF and WebP only. It ignores page rotation and has no usage query. Use the SoMark API for larger files.',
+        signInSite: 'Choose the SoMark site to sign in to',
+        siteChina: 'China (somark.cn)',
+        siteGlobal: 'Global (somark.ai)',
+        signIn: 'Sign in to SoMark',
+        signInWaiting:
+          'Approve on the SoMark page. The code there must read {{code}}.',
+        signInOpenPage: 'Open the page',
+        signInApproved: 'Signed in to SoMark',
+        signInProject: 'Signed in, project: {{project}}',
+        signInDenied: 'The SoMark authorization was cancelled',
+        signInExpired: 'The SoMark authorization expired, please try again',
+        signInFailed: 'Could not sign in to SoMark',
+        usageQuery: 'Check usage',
+        usageFailed: 'Could not check the SoMark usage',
+        usagePaid: 'Paid pages remaining',
+        usageFreeToday: 'Free pages remaining today',
+        usageFreeMonth: 'Free pages remaining this month',
+        usageUsed: 'Pages used in total',
+        usageOther: 'Deleted or unassigned projects',
         modelNameMessage: 'Please input your model name',
         baseUrl: 'Base URL',
         baseUrlMessage: 'Please input the Base URL',
         baseUrlPlaceholder:
-          'For SoMark API, use https://somark.cn/api/v1 in mainland China; use https://somark.ai/api/v1 outside mainland China (including Taiwan, China; Hong Kong, China; Macau, China; and overseas). For self-hosted deployment, use your local Base URL',
+          'For SoMark API, use https://somark.cn/api/v1 in mainland China; use https://somark.ai/api/v1 outside mainland China (including Taiwan, China; Hong Kong, China; Macau, China; and overseas). For a private deployment, use its Base URL',
         apiKey: 'API Key',
         apiKeyPlaceholder:
-          'Required for SoMark API; leave blank for self-hosted deployment',
+          'Required for SoMark API; optional for a private deployment',
         verifyPassed: 'Verified',
         verifyFailed: 'Verification failed',
         sectionElementFormats: 'Element Formats',
@@ -2979,6 +3015,7 @@ Example: Virtual Hosted Style`,
         enableTextCrossPage: 'Enable Text Cross Page',
         enableTableCrossPage: 'Enable Table Cross Page',
         keepHeaderFooter: 'Keep Header Footer',
+        enablePageRotate: 'Enable Page Rotation',
       },
       modelTypes: {
         chat: 'Chat',
@@ -4474,6 +4511,14 @@ Best for: Documents with flowing, contextually connected content — such as boo
       searchApiTimePeriodMonth: 'Past month',
       searchApiTimePeriodYear: 'Past year',
       searchApiApiKeyTip: 'Required. Create an API Key at searchapi.io.',
+      automatioSearch: 'Automatio',
+      automatioSearchDescription:
+        'Search the web with Automatio, an AI agent platform. Each result carries a title, URL, short preview and, when known, a date. Requires an API key.',
+      automatioCountryTip:
+        'Two-letter country code, such as us or de. Leave blank for no preference.',
+      automatioLanguageTip:
+        'Two-letter language code, such as en or de. Leave blank for no preference.',
+      automatioApiKeyTip: 'Required. Create an API key at automatio.ai.',
       serpWizSearch: 'SerpWiz',
       serpWizSearchDescription:
         'Search Google with the SerpWiz Search API. Each result carries a title, URL, description and, when known, a publication date. Requires an API key.',
@@ -4551,6 +4596,19 @@ Best for: Documents with flowing, contextually connected content — such as boo
       specStreamExtractUrl: 'URL',
       specStreamExtractUrlTip:
         'The absolute HTTP or HTTPS URL of the page or document to read. As an agent tool, the agent supplies the URL.',
+      scrapeDoExtract: 'Scrape.do extract',
+      scrapeDoExtractDescription:
+        'Read one web page with the Scrape.do API and return its title and text as Markdown. An API Key is required.',
+      scrapeDoApiKeyTip: 'Required. Enter your Scrape.do API Key.',
+      scrapeDoExtractUrl: 'URL',
+      scrapeDoExtractUrlTip:
+        'The absolute HTTP or HTTPS URL of the page to read. As an agent tool, the agent supplies the URL.',
+      scrapeDoRender: 'Render JavaScript',
+      scrapeDoRenderTip:
+        'Open the page in a browser and run its JavaScript before reading it. Uses more Scrape.do credits per request.',
+      scrapeDoSuper: 'Residential and mobile proxies',
+      scrapeDoSuperTip:
+        'Send the request through residential and mobile proxies. Uses more Scrape.do credits per request.',
       anySearchSearch: 'AnySearch',
       anySearchSearchDescription:
         'Web and vertical search through AnySearch: general web results, or finance, academic, code, legal and other verticals. Works without an API key.',

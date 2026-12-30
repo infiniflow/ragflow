@@ -223,7 +223,7 @@ func TestRESTMessageLifecyclePreservesCallerUserID(t *testing.T) {
 		"user_input":     "what is coriander?",
 		"agent_response": "coriander has leaves and seeds",
 	}, nil)
-	restCode(t, add, http.StatusOK, 0)
+	restCode(t, add, http.StatusAccepted, 0)
 
 	message := waitForRESTMemoryMessage(t, memoryID, userID, true)
 	if message["agent_id"] != agentID || message["session_id"] != sessionID || message["user_id"] != userID {

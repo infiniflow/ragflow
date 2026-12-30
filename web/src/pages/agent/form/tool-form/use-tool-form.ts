@@ -28,12 +28,16 @@ export function useStandardToolForm<T extends ZodRawShape>({
   validateOnChange = false,
 }: {
   partialSchema: T;
-  defaultTopN: number;
+  /** Leave out for a tool without a Top N setting. */
+  defaultTopN?: number;
   validateOnChange?: boolean;
 }) {
   const persistedValues = useValues();
   const values = useMemo(
-    () => withTopNDefault(persistedValues, defaultTopN),
+    () =>
+      defaultTopN === undefined
+        ? persistedValues
+        : withTopNDefault(persistedValues, defaultTopN),
     [defaultTopN, persistedValues],
   );
   const FormSchema = useMemo(() => z.object(partialSchema), [partialSchema]);

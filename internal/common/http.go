@@ -22,10 +22,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -274,13 +276,24 @@ type providerLoggingTransport struct {
 	now  func() time.Time
 }
 
+type skipProviderLoggingKey struct{}
+
+// WithoutProviderLogging keeps sensitive requests and responses out of
+// LLM_DEBUG without changing the shared client's transport or URL checks.
+func WithoutProviderLogging(ctx context.Context) context.Context {
+	return context.WithValue(ctx, skipProviderLoggingKey{}, true)
+}
+
 func (t *providerLoggingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Context().Value(skipProviderLoggingKey{}) == true {
+		return t.base.RoundTrip(req)
+	}
 	providerURL := redactProviderURL(req.URL)
 	payload, err := readAndRestoreRequestBody(req)
 	if err != nil {
 		return nil, err
 	}
-	logPayload := redactProviderBody(payload)
+	logPayload := redactProviderPayload(req.Header.Get("Content-Type"), payload)
 
 	startedAt := t.now()
 	resp, err := t.base.RoundTrip(req)
@@ -365,14 +378,44 @@ func redactProviderURL(requestURL *url.URL) string {
 	if redacted.User != nil {
 		redacted.User = url.User(redacted.User.Username())
 	}
-	query := redacted.Query()
-	for key := range query {
+	redacted.RawQuery = redactFormValues(redacted.Query())
+	return redacted.String()
+}
+
+func redactFormValues(form url.Values) string {
+	for key := range form {
 		if isSensitiveLogKey(key) {
-			query.Set(key, redactedLogValue)
+			form.Set(key, redactedLogValue)
 		}
 	}
-	redacted.RawQuery = query.Encode()
-	return redacted.String()
+	return form.Encode()
+}
+
+// multipartTextField matches a field of a multipart form: what leads to its
+// value, its name, and its value.
+var multipartTextField = regexp.MustCompile(`((?i:content-disposition): form-data; name="([^"]*)"(?:\r\n[^\r\n]+)*\r\n\r\n)([^\r\n]*)`)
+
+// redactProviderPayload redacts the body of a request. Forms carry credentials
+// too, and only the content type tells them from text.
+func redactProviderPayload(contentType string, body []byte) string {
+	mediaType, _, _ := mime.ParseMediaType(contentType)
+	switch mediaType {
+	case "application/x-www-form-urlencoded":
+		form, err := url.ParseQuery(string(body))
+		if err != nil {
+			return redactedLogValue
+		}
+		return redactFormValues(form)
+	case "multipart/form-data":
+		return multipartTextField.ReplaceAllStringFunc(string(body), func(field string) string {
+			if part := multipartTextField.FindStringSubmatch(field); isSensitiveLogKey(part[2]) {
+				return part[1] + redactedLogValue
+			}
+			return field
+		})
+	default:
+		return redactProviderBody(body)
+	}
 }
 
 func redactProviderBody(body []byte) string {
@@ -478,7 +521,7 @@ func isNumericVector(value []any) bool {
 func isSensitiveLogKey(key string) bool {
 	normalized := strings.NewReplacer("-", "", "_", "", ".", "").Replace(strings.ToLower(key))
 	switch normalized {
-	case "apikey", "authorization", "accesstoken", "refreshtoken", "password", "secret", "token", "key":
+	case "apikey", "authorization", "accesstoken", "refreshtoken", "devicecode", "password", "secret", "token", "key":
 		return true
 	default:
 		return false

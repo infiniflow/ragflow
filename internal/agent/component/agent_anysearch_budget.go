@@ -17,8 +17,10 @@
 package component
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/cloudwego/eino/schema"
 
@@ -48,11 +50,18 @@ func agentToolSchemaTokens(tools []*schema.ToolInfo) (int, error) {
 	return tokenizer.NumTokensFromString(string(encoded)), nil
 }
 
-// fitAnySearchInput bounds model-facing copies; recorded tool output and sources stay intact.
-func (m *roundLimitedChatModel) fitAnySearchInput(input []*schema.Message) ([]*schema.Message, error) {
-	if m.contextLength <= 0 {
-		return input, nil
-	}
+// budgetedWebTools names the tools whose output may be left out to fit the model
+// context.
+var budgetedWebTools = map[string]bool{
+	"anysearch_search":   true,
+	"anysearch_discover": true,
+	"anysearch_extract":  true,
+	"scrapedo_extract":   true,
+}
+
+// webToolOutputs returns the indexes of the messages that hold the output of a
+// budgeted web tool.
+func webToolOutputs(input []*schema.Message) []int {
 	names := make(map[string]string)
 	for _, msg := range input {
 		if msg != nil {
@@ -61,7 +70,7 @@ func (m *roundLimitedChatModel) fitAnySearchInput(input []*schema.Message) ([]*s
 			}
 		}
 	}
-	var candidates []int
+	var outputs []int
 	for i, msg := range input {
 		if msg == nil || msg.Role != schema.Tool {
 			continue
@@ -70,53 +79,59 @@ func (m *roundLimitedChatModel) fitAnySearchInput(input []*schema.Message) ([]*s
 		if name == "" {
 			name = names[msg.ToolCallID]
 		}
-		if name == "anysearch_search" || name == "anysearch_discover" || name == "anysearch_extract" {
-			candidates = append(candidates, i)
+		if budgetedWebTools[name] {
+			outputs = append(outputs, i)
 		}
 	}
+	return outputs
+}
+
+// messagesFitBudget estimates text as in chat.FitMessages; image tokens depend
+// on the provider and image dimensions, not the length of their data URI.
+func messagesFitBudget(messages []*schema.Message, budget int) bool {
+	textOnly := make([]*schema.Message, len(messages))
+	for i, msg := range messages {
+		if msg == nil {
+			continue
+		}
+		copied := *msg
+		copied.UserInputMultiContent = nil
+		for _, part := range msg.UserInputMultiContent {
+			if part.Type == schema.ChatMessagePartTypeText {
+				copied.UserInputMultiContent = append(copied.UserInputMultiContent, part)
+			}
+		}
+		textOnly[i] = &copied
+	}
+	encoded, err := json.Marshal(textOnly)
+	return err == nil && tokenizer.NumTokensFromString(string(encoded)) <= budget
+}
+
+// fitAnySearchInput bounds model-facing copies; recorded tool output and sources stay intact.
+func (m *roundLimitedChatModel) fitAnySearchInput(input []*schema.Message) ([]*schema.Message, error) {
+	if m.contextLength <= 0 {
+		return input, nil
+	}
+	candidates := webToolOutputs(input)
 	if len(candidates) == 0 {
 		return input, nil
 	}
 	budget := int(float64(m.contextLength)*0.97) - m.outputTokens - m.toolSchemaTokens
-	fits := func(messages []*schema.Message) bool {
-		// Estimate text as in chat.FitMessages; image tokens depend on the
-		// provider and image dimensions, not the length of their data URI.
-		textOnly := make([]*schema.Message, len(messages))
-		for i, msg := range messages {
-			if msg == nil {
-				continue
-			}
-			copied := *msg
-			copied.UserInputMultiContent = nil
-			for _, part := range msg.UserInputMultiContent {
-				if part.Type == schema.ChatMessagePartTypeText {
-					copied.UserInputMultiContent = append(copied.UserInputMultiContent, part)
-				}
-			}
-			textOnly[i] = &copied
-		}
-		encoded, err := json.Marshal(textOnly)
-		return err == nil && tokenizer.NumTokensFromString(string(encoded)) <= budget
-	}
-	if fits(input) {
+	if messagesFitBudget(input, budget) {
 		return input, nil
 	}
 	fitted := append([]*schema.Message(nil), input...)
-	for len(candidates) > 0 {
-		largest := 0
-		for i := range candidates {
-			if len(fitted[candidates[i]].Content) > len(fitted[candidates[largest]].Content) {
-				largest = i
-			}
-		}
-		index := candidates[largest]
-		candidates = append(candidates[:largest], candidates[largest+1:]...)
+	// Leave out the largest output first.
+	slices.SortStableFunc(candidates, func(a, b int) int {
+		return cmp.Compare(len(input[b].Content), len(input[a].Content))
+	})
+	for _, index := range candidates {
 		copied := *fitted[index]
-		copied.Content = `{"_ERROR":"AnySearch output omitted because the selected model has insufficient remaining context. Request fewer results or split the batch."}`
+		copied.Content = `{"_ERROR":"Web tool output omitted because the selected model has insufficient remaining context. Request fewer results, split the batch, or read a shorter page or another source."}`
 		fitted[index] = &copied
-		if fits(fitted) {
+		if messagesFitBudget(fitted, budget) {
 			return fitted, nil
 		}
 	}
-	return nil, fmt.Errorf("agent: messages and tool definitions exceed the selected model context after omitting AnySearch output; shorten the conversation or select a larger context window")
+	return nil, fmt.Errorf("agent: messages and tool definitions exceed the selected model context after omitting web tool output; shorten the conversation or select a larger context window")
 }
