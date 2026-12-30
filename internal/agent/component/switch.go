@@ -389,6 +389,18 @@ func evaluateClause(clause map[string]any, state *runtime.CanvasState) (bool, er
 
 	right := clause["right"]
 	lv := leftValue(left, state)
+	switch op {
+	case "==", "!=", ">", "<", ">=", "<=":
+		// Keep a sole float64 reference's binary value: rendering it as text
+		// writes the shortest decimal form, which can denote a different number.
+		if match := runtime.VarRefPattern.FindStringSubmatch(left); len(match) > 1 && match[0] == left {
+			if value, err := state.GetVar(match[1]); err == nil {
+				if f, ok := value.(float64); ok && !math.IsNaN(f) && !math.IsInf(f, 0) {
+					lv = f
+				}
+			}
+		}
+	}
 
 	// For the four string operators, coerce nil on either side to "".
 	// In Python this avoids AttributeError on `.lower()`; in Go there's
