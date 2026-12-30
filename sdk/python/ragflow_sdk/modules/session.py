@@ -39,6 +39,9 @@ class Session(Base):
         elif res_dict.get("chat_id") is not None:
             self.__session_type = "chat"
         super().__init__(rag, res_dict)
+        self._sync_history(res_dict)
+
+    def _sync_history(self, res_dict):
         # Server payloads carry history as "message" (singular); keep the
         # public "messages" attribute in sync with it (and vice versa).
         if "messages" in res_dict and res_dict["messages"] is not None:
@@ -128,8 +131,7 @@ class Session(Base):
         if stream:
             last_content = ""
             for message in self._stream_messages(res):
-                if message.content:
-                    last_content = (last_content + message.content if not getattr(message, "waiting_for_user", False) else last_content) if self.__session_type == "agent" else message.content  # agent frames are deltas; chat frames are cumulative
+                last_content = self._accumulate_streamed_content(last_content, message, self.__session_type)  # agent frames are deltas; chat frames are cumulative
                 yield message
             self._record_exchange(question, last_content)
             return
@@ -143,6 +145,16 @@ class Session(Base):
         answer = self._structure_answer(json_data["data"], include_agent_metadata=self.__session_type == "agent")
         self._record_exchange(question, answer.content)
         yield answer
+
+    @staticmethod
+    def _accumulate_streamed_content(last_content, message, session_type):
+        if not message.content:
+            return last_content
+        if session_type != "agent":
+            return message.content
+        if getattr(message, "waiting_for_user", False):
+            return last_content
+        return last_content + message.content
 
     def _record_exchange(self, question, answer_content):
         """Append one ask() exchange to the local history exactly once.
