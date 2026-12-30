@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"ragflow/internal/common"
 	"ragflow/internal/tokenizer"
@@ -305,5 +306,87 @@ func TestEmbedUsesTokenizerPreprocessing(t *testing.T) {
 	}
 	if driver.attempts[0][0] == long {
 		t.Fatal("Embed passed the untrimmed text to the driver")
+	}
+}
+
+type indexedEmbedDriver struct {
+	ModelDriver
+	indices  []int
+	attempts [][]string
+}
+
+func (d *indexedEmbedDriver) Embed(_ context.Context, _ *string, request EmbedRequest, _ *APIConfig, _ *EmbeddingConfig, _ *common.ModelUsage) ([]EmbeddingData, error) {
+	d.attempts = append(d.attempts, append([]string(nil), request.Texts...))
+	out := make([]EmbeddingData, len(request.Texts))
+	for i := range request.Texts {
+		out[i] = EmbeddingData{
+			Embedding: []float64{float64(i + 1)},
+			Index:     d.indices[i],
+		}
+	}
+	return out, nil
+}
+
+func TestEmbedAttestsAcceptedTextOnlyWhenIndicesAlign(t *testing.T) {
+	t.Run("aligned_indices", func(t *testing.T) {
+		model := newEmbedModel(t, &indexedEmbedDriver{indices: []int{0, 1}}, "", 8192)
+		embeds, err := model.Embed(t.Context(), EmbedRequest{Texts: []string{"alpha", "beta"}}, nil, nil)
+		if err != nil {
+			t.Fatalf("Embed: %v", err)
+		}
+		if embeds[0].AcceptedText != "alpha" || embeds[1].AcceptedText != "beta" {
+			t.Fatalf("AcceptedText = [%q, %q], want [\"alpha\", \"beta\"]", embeds[0].AcceptedText, embeds[1].AcceptedText)
+		}
+	})
+
+	t.Run("out_of_order_indices_withhold_provenance", func(t *testing.T) {
+		model := newEmbedModel(t, &indexedEmbedDriver{indices: []int{1, 0}}, "", 8192)
+		embeds, err := model.Embed(t.Context(), EmbedRequest{Texts: []string{"alpha", "beta"}}, nil, nil)
+		if err != nil {
+			t.Fatalf("Embed: %v", err)
+		}
+		if embeds[0].AcceptedText != "" || embeds[1].AcceptedText != "" {
+			t.Fatalf("AcceptedText = [%q, %q], want empty when driver returns out-of-order indices", embeds[0].AcceptedText, embeds[1].AcceptedText)
+		}
+	})
+}
+
+func TestEmbedModelCacheHitPreservesAcceptedText(t *testing.T) {
+	sharedModelCache.Lock()
+	prev := sharedModelCache.cache
+	sharedModelCache.cache = NewModelCache(NewMemoryBackend(), WithModelCacheTTL(time.Hour))
+	sharedModelCache.Unlock()
+	t.Cleanup(func() {
+		sharedModelCache.Lock()
+		sharedModelCache.cache = prev
+		sharedModelCache.Unlock()
+	})
+
+	driver := &indexedEmbedDriver{indices: []int{0, 1}}
+	model := newEmbedModel(t, driver, "", 8192)
+	long := strings.Repeat("中文 hello ", 5000)
+	req := EmbedRequest{Texts: []string{long, "short"}}
+
+	first, err := model.Embed(t.Context(), req, nil, nil, ModelCallTaskKnowledgeCompiler)
+	if err != nil {
+		t.Fatalf("first Embed: %v", err)
+	}
+	if len(driver.attempts) != 1 {
+		t.Fatalf("after first Embed, driver attempts = %d, want 1", len(driver.attempts))
+	}
+	wantTrimmed := driver.attempts[0][0]
+	if wantTrimmed == long || first[0].AcceptedText != wantTrimmed || first[1].AcceptedText != "short" {
+		t.Fatalf("first AcceptedText = [%q, %q], want trimmed [%q, %q]", first[0].AcceptedText, first[1].AcceptedText, wantTrimmed, "short")
+	}
+
+	second, err := model.Embed(t.Context(), req, nil, nil, ModelCallTaskKnowledgeCompiler)
+	if err != nil {
+		t.Fatalf("second Embed (cache hit): %v", err)
+	}
+	if len(driver.attempts) != 1 {
+		t.Fatalf("cache hit triggered driver again: attempts = %d, want 1", len(driver.attempts))
+	}
+	if second[0].AcceptedText != wantTrimmed || second[1].AcceptedText != "short" {
+		t.Fatalf("cached AcceptedText = [%q, %q], want trimmed [%q, %q]", second[0].AcceptedText, second[1].AcceptedText, wantTrimmed, "short")
 	}
 }

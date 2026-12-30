@@ -20,6 +20,7 @@ package component
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -469,6 +470,10 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, targetID
 		if err != nil {
 			return nil, 0, err
 		}
+		misses, err = run.reusePrecomputed(ctx, embdID, misses)
+		if err != nil {
+			return nil, 0, err
+		}
 		pending = append(pending, misses...)
 		// Skipped rows and cache hits are complete. Only model inputs remain.
 		completed := uint32(next - len(pending))
@@ -621,6 +626,51 @@ func (r *chunkEmbeddingRun) encode(ctx context.Context, inputs []embeddingInput)
 	return tokens, nil
 }
 
+// reusePrecomputed consumes valid compiler-provided content vectors from
+// cache misses before they are queued for the model, preserving batch packing
+// and deferred-indexing memory bounds.
+func (r *chunkEmbeddingRun) reusePrecomputed(ctx context.Context, embdID string, misses []embeddingInput) ([]embeddingInput, error) {
+	remaining := misses[:0]
+	var deferredInputs []embeddingInput
+	var deferredResults []EmbeddingResult
+	for _, input := range misses {
+		vec, ok := precomputedContentVector(r.chunks[input.index], embdID, input.text)
+		if !ok || (r.title != nil && len(vec) != len(r.title)) {
+			if r.refs.has(input.index) {
+				clearVectorFields(&r.chunks[input.index])
+			}
+			remaining = append(remaining, input)
+			continue
+		}
+		if r.refs.has(input.index) {
+			deferredInputs = append(deferredInputs, input)
+			deferredResults = append(deferredResults, EmbeddingResult{Vector: vec})
+			clearVectorFields(&r.chunks[input.index])
+			continue
+		}
+		if input.key != "" {
+			chunkcache.Set(ctx, r.store, input.key, string(encodeEmbedding(vec)))
+		}
+		if err := attachEmbedding(&r.chunks[input.index], vec, r.title, r.weight); err != nil {
+			return nil, err
+		}
+	}
+	if len(deferredInputs) > 0 {
+		if err := r.refs.save(ctx, deferredInputs, deferredResults); err != nil {
+			return nil, err
+		}
+	}
+	return remaining, nil
+}
+
+func clearVectorFields(chunk *schema.ChunkDoc) {
+	for key := range chunk.Fields {
+		if common.IsVectorColumn(key) {
+			delete(chunk.Fields, key)
+		}
+	}
+}
+
 func attachEmbedding(chunk *schema.ChunkDoc, vector, title []float64, weight float64) error {
 	if title != nil {
 		var err error
@@ -629,6 +679,7 @@ func attachEmbedding(chunk *schema.ChunkDoc, vector, title []float64, weight flo
 			return fmt.Errorf("tokenizer: merge vectors: %w", err)
 		}
 	}
+	clearVectorFields(chunk)
 	chunk.SetField(common.VectorColumnName(len(vector)), vector)
 	return nil
 }
@@ -1027,6 +1078,7 @@ func exportAndClearTokenizerChunks(chunks []schema.ChunkDoc, searchMethods, fiel
 		deferred := refs.has(i)
 		wantVector := needEmbedding && !deferred && (hasEmbeddingVector(ck.Fields) || requiresEmbeddingVector(*ck, fields))
 		exportTerms(ck)
+		schema.StripChunkDocPrecomputedVectorProvenance(ck)
 		rows[i] = ck.ToMap()
 		if deferred {
 			// The batch loader supplies the vector computed from the current fields.
@@ -1061,6 +1113,101 @@ func hasEmbeddingVector(row map[string]any) bool {
 		}
 	}
 	return false
+}
+
+// precomputedContentVector returns a chunk's pre-computed content vector only
+// when its transient provenance proves the exact same embedding model and exact
+// post-cleaning, post-trimming input text produced it. Any missing provenance,
+// model/text mismatch, non-finite element, or ambiguous vector column fails
+// closed so Tokenizer falls back to encoding normally.
+func precomputedContentVector(ck schema.ChunkDoc, embdID, trunc string) ([]float64, bool) {
+	trimmedEmbdID := strings.TrimSpace(embdID)
+	if trimmedEmbdID == "" || strings.HasPrefix(trimmedEmbdID, common.GroupModelRefPrefix) || trunc == "" || len(ck.Fields) == 0 {
+		return nil, false
+	}
+	provModel, okM := ck.StringField(schema.PrecomputedVectorModelKey)
+	provText, okT := ck.StringField(schema.PrecomputedVectorTextKey)
+	if !okM || !okT || strings.TrimSpace(provModel) != trimmedEmbdID || provText != trunc {
+		return nil, false
+	}
+	foundKey, rawVec, ok := singleVectorField(ck.Fields)
+	if !ok {
+		return nil, false
+	}
+	vec, ok := decodePrecomputedVector(rawVec)
+	if !ok || common.VectorColumnName(len(vec)) != foundKey || validateEmbedding(vec) != nil {
+		return nil, false
+	}
+	return vec, true
+}
+
+func singleVectorField(fields map[string]any) (string, any, bool) {
+	var foundKey string
+	var rawVec any
+	for key, raw := range fields {
+		if !common.IsVectorColumn(key) {
+			continue
+		}
+		if foundKey != "" {
+			return "", nil, false
+		}
+		foundKey = key
+		rawVec = raw
+	}
+	return foundKey, rawVec, foundKey != ""
+}
+
+func decodePrecomputedVector(raw any) ([]float64, bool) {
+	switch v := raw.(type) {
+	case []float64:
+		if len(v) == 0 {
+			return nil, false
+		}
+		return slices.Clone(v), true
+	case []float32:
+		if len(v) == 0 {
+			return nil, false
+		}
+		out := make([]float64, len(v))
+		for i, x := range v {
+			out[i] = float64(x)
+		}
+		return out, true
+	case []any:
+		return decodeAnyFloatSlice(v)
+	case json.RawMessage:
+		var out []float64
+		if err := json.Unmarshal(v, &out); err != nil || len(out) == 0 {
+			return nil, false
+		}
+		return out, true
+	default:
+		return nil, false
+	}
+}
+
+func decodeAnyFloatSlice(v []any) ([]float64, bool) {
+	if len(v) == 0 {
+		return nil, false
+	}
+	out := make([]float64, len(v))
+	for i, item := range v {
+		switch n := item.(type) {
+		case float64:
+			out[i] = n
+		case float32:
+			out[i] = float64(n)
+		case json.Number:
+			f, err := n.Float64()
+			if err != nil {
+				return nil, false
+			}
+			out[i] = f
+		default:
+			return nil, false
+		}
+	}
+	return out, true
 }
 
 func getStringOr(m map[string]any, key, def string) string {

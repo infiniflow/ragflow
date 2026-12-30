@@ -576,6 +576,10 @@ func productsToChunkDocs(products []common.Product, language string) []schema.Ch
 		}
 		if len(p.Vector) > 0 {
 			doc.SetField(clog.VectorColumnName(len(p.Vector)), p.Vector)
+			if p.EmbeddedModel != "" && p.EmbeddedText != "" {
+				doc.SetField(schema.PrecomputedVectorModelKey, p.EmbeddedModel)
+				doc.SetField(schema.PrecomputedVectorTextKey, p.EmbeddedText)
+			}
 		}
 		// Provenance columns shared by all compiled rows.
 		if ids := common.MetaStringSlice(p.Meta, "source_chunk_ids"); len(ids) > 0 {

@@ -1193,8 +1193,13 @@ type kcEmbedder struct {
 }
 
 func (e *kcEmbedder) Encode(ctx context.Context, texts []string) ([][]float32, error) {
+	vecs, _, _, err := e.EncodeWithProvenance(ctx, texts)
+	return vecs, err
+}
+
+func (e *kcEmbedder) EncodeWithProvenance(ctx context.Context, texts []string) ([][]float32, []string, string, error) {
 	if len(texts) == 0 {
-		return nil, nil
+		return nil, nil, "", nil
 	}
 	// Group failover: a gp- reference whose member fails any batch flips
 	// inactive and the whole Encode replays once on the next member. A
@@ -1204,24 +1209,26 @@ func (e *kcEmbedder) Encode(ctx context.Context, texts []string) ([][]float32, e
 	// its failover provenance instead of being collapsed to one member.
 	modelRef, err := e.failoverModelRef(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, "", err
 	}
 	var out [][]float32
+	var accepted []string
 	err = dao.InvokeWithGroupFailover(ctx, e.db, e.tenantID, entity.ModelTypeEmbedding, modelRef,
 		func(ctx context.Context) (*models.EmbeddingModel, error) {
-			return e.resolveModel(ctx)
+			return e.resolveModelRef(ctx, modelRef)
 		}, nil,
 		func(ctx context.Context, mdl *models.EmbeddingModel) error {
-			embeds, runErr := kcEncodeBatches(ctx, mdl, texts)
+			embeds, textsUsed, runErr := kcEncodeBatches(ctx, mdl, texts)
 			if runErr != nil {
 				return runErr
 			}
 			out = embeds
+			accepted = textsUsed
 			return nil
 		}, func(m *models.EmbeddingModel) string { return m.ModelID },
 		service.AuxChatFailoverCanRetry)
 	if err != nil {
-		return nil, err
+		return nil, nil, "", err
 	}
 	// Derive the vector dimension from the first non-empty vector.
 	for _, vec := range out {
@@ -1230,7 +1237,14 @@ func (e *kcEmbedder) Encode(ctx context.Context, texts []string) ([][]float32, e
 			break
 		}
 	}
-	return out, nil
+	// Failover group references identify a routing target rather than a single
+	// fixed embedding space; omit model provenance so Tokenizer re-encodes
+	// against its own resolved member instead of risking cross-member mixing.
+	provenanceModel := modelRef
+	if strings.HasPrefix(provenanceModel, appcommon.GroupModelRefPrefix) {
+		provenanceModel = ""
+	}
+	return out, accepted, provenanceModel, nil
 }
 
 // kcEncodeBatches slices inputs into per-provider batches: providers cap the
@@ -1239,11 +1253,12 @@ func (e *kcEmbedder) Encode(ctx context.Context, texts []string) ([][]float32, e
 // (batch_size in all_models.json) via EmbeddingModel.ResolveBatchSize, which
 // falls back to a conservative default. Batches are fanned out on the shared
 // compiler pool and concatenated back in input order.
-func kcEncodeBatches(ctx context.Context, mdl *models.EmbeddingModel, texts []string) ([][]float32, error) {
+func kcEncodeBatches(ctx context.Context, mdl *models.EmbeddingModel, texts []string) ([][]float32, []string, error) {
 	config := &models.EmbeddingConfig{}
 	batchSize := mdl.ResolveBatchSize()
 	numBatches := (len(texts) + batchSize - 1) / batchSize
-	slots := make([][][]float32, numBatches) // per-batch vector lists, distinct indices => no race
+	slots := make([][][]float32, numBatches)  // per-batch vector lists, distinct indices => no race
+	textSlots := make([][]string, numBatches) // per-batch accepted texts, distinct indices => no race
 	jobs := make([]knowledge_compile.CompilerJob, 0, numBatches)
 	for b := 0; b < numBatches; b++ {
 		b := b
@@ -1265,22 +1280,27 @@ func kcEncodeBatches(ctx context.Context, mdl *models.EmbeddingModel, texts []st
 				return fmt.Errorf("knowledge_compiler: embed: %w", jobErr)
 			}
 			vecs := make([][]float32, len(embeds))
+			acceptedTexts := make([]string, len(embeds))
 			for i, v := range embeds {
 				vecs[i] = float64sToFloat32(v.Embedding)
+				acceptedTexts[i] = v.AcceptedText
 			}
 			slots[b] = vecs
+			textSlots[b] = acceptedTexts
 			return nil
 		})
 	}
 	if err := knowledge_compile.SubmitCompilerJobs(ctx, jobs); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// Flatten in input order.
 	out := make([][]float32, 0, len(texts))
-	for _, slot := range slots {
+	accepted := make([]string, 0, len(texts))
+	for i, slot := range slots {
 		out = append(out, slot...)
+		accepted = append(accepted, textSlots[i]...)
 	}
-	return out, nil
+	return out, accepted, nil
 }
 
 // failoverModelRef returns the reference used by the group failover
@@ -1311,6 +1331,10 @@ func (e *kcEmbedder) resolveModel(ctx context.Context) (*models.EmbeddingModel, 
 	if err != nil {
 		return nil, err
 	}
+	return e.resolveModelRef(ctx, ref)
+}
+
+func (e *kcEmbedder) resolveModelRef(ctx context.Context, ref string) (*models.EmbeddingModel, error) {
 	embeddingModel, err := e.factory.NewEmbeddingModel(permission.WithTenantID(ctx, e.tenantID), ref)
 	if err != nil {
 		if embdID := strings.TrimSpace(e.embdID); embdID == "" {

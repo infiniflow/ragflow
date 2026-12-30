@@ -19,6 +19,7 @@ package models
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"ragflow/internal/common"
 	"ragflow/internal/tokenizer"
@@ -147,11 +148,16 @@ func (m *EmbeddingModel) embedCut(ctx context.Context, req EmbedRequest, embeddi
 	for i, text := range req.Texts {
 		attempt.Texts[i] = counter.TrimToLimit(text, budget)
 	}
-	load := func(loadCtx context.Context) ([]EmbeddingData, error) {
-		return m.ModelDriver.Embed(loadCtx, m.ModelName, attempt, m.APIConfig, embeddingConfig, usage)
+	embeddings, err := m.runEmbedCut(ctx, attempt, embeddingConfig, usage, cache)
+	if err != nil {
+		return nil, err
 	}
+	return stampAcceptedTexts(embeddings, attempt.Texts), nil
+}
+
+func (m *EmbeddingModel) runEmbedCut(ctx context.Context, attempt EmbedRequest, embeddingConfig *EmbeddingConfig, usage *common.ModelUsage, cache *ModelCache) ([]EmbeddingData, error) {
 	if cache == nil || !cache.Enabled() {
-		return load(ctx)
+		return m.ModelDriver.Embed(ctx, m.ModelName, attempt, m.APIConfig, embeddingConfig, usage)
 	}
 	modelName := ""
 	if m.ModelName != nil {
@@ -175,6 +181,22 @@ func (m *EmbeddingModel) embedCut(ctx context.Context, req EmbedRequest, embeddi
 		*usage = *loadedUsage
 	}
 	return embeddings, err
+}
+
+func stampAcceptedTexts(embeds []EmbeddingData, trimmed []string) []EmbeddingData {
+	if len(embeds) != len(trimmed) {
+		return embeds
+	}
+	for i := range embeds {
+		if embeds[i].Index != i {
+			return embeds
+		}
+	}
+	out := slices.Clone(embeds)
+	for i := range out {
+		out[i].AcceptedText = trimmed[i]
+	}
+	return out
 }
 
 // embedIsolating embeds each input of req on its own, walking the ladder to the

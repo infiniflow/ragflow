@@ -326,22 +326,29 @@ func buildTree(ctx context.Context, deps common.Deps, llmID, tenantID, docID str
 		}
 		nodeID := common.StableRowID(tenantID, docID, string(common.VariantTree),
 			fmt.Sprintf("L%d", task.level), summary)
-		embedding, err := deps.Embed.Encode(ctx, []string{summary})
+		embedding, acceptedTexts, modelID, err := common.EncodeWithProvenance(ctx, deps.Embed, []string{summary})
 		if err != nil {
 			return err
 		}
 		var vec []float32
+		var embeddedModel, embeddedText string
 		if len(embedding) > 0 {
 			vec = embedding[0]
+			if modelID != "" && len(acceptedTexts) > 0 && acceptedTexts[0] != "" {
+				embeddedModel = modelID
+				embeddedText = acceptedTexts[0]
+			}
 		}
 		*products = append(*products, common.Product{
-			ID:       nodeID,
-			DocID:    docID,
-			TenantID: tenantID,
-			Variant:  common.VariantTree,
-			Content:  summary,
-			Vector:   vec,
-			ParentID: task.parentID,
+			ID:            nodeID,
+			DocID:         docID,
+			TenantID:      tenantID,
+			Variant:       common.VariantTree,
+			Content:       summary,
+			Vector:        vec,
+			EmbeddedModel: embeddedModel,
+			EmbeddedText:  embeddedText,
+			ParentID:      task.parentID,
 			Meta: map[string]any{
 				"title":            titleOf(summary),
 				"kind":             "summary",
@@ -421,7 +428,7 @@ func buildTree(ctx context.Context, deps common.Deps, llmID, tenantID, docID str
 		rfcommon.Warn("tree: root synthesis failed, skipping root node", zap.Error(err))
 		return nil
 	}
-	embedding, err := deps.Embed.Encode(ctx, []string{rootSummary})
+	embedding, rootAccepted, rootModelID, err := common.EncodeWithProvenance(ctx, deps.Embed, []string{rootSummary})
 	if err != nil {
 		rfcommon.Warn("tree: root embedding failed, skipping root node", zap.Error(err))
 		return nil
@@ -430,15 +437,22 @@ func buildTree(ctx context.Context, deps common.Deps, llmID, tenantID, docID str
 		rfcommon.Warn("tree: root embedding returned no vectors, skipping root node")
 		return nil
 	}
+	var rootEmbeddedModel, rootEmbeddedText string
+	if rootModelID != "" && len(rootAccepted) > 0 && rootAccepted[0] != "" {
+		rootEmbeddedModel = rootModelID
+		rootEmbeddedText = rootAccepted[0]
+	}
 	*products = append(*products, common.Product{
-		ID:       rootID,
-		DocID:    docID,
-		TenantID: tenantID,
-		Variant:  common.VariantTree,
-		Content:  rootSummary,
-		Vector:   embedding[0],
-		ParentID: "",
-		Meta:     map[string]any{"title": titleOf(rootSummary), "kind": "root", "level": -1},
+		ID:            rootID,
+		DocID:         docID,
+		TenantID:      tenantID,
+		Variant:       common.VariantTree,
+		Content:       rootSummary,
+		Vector:        embedding[0],
+		EmbeddedModel: rootEmbeddedModel,
+		EmbeddedText:  rootEmbeddedText,
+		ParentID:      "",
+		Meta:          map[string]any{"title": titleOf(rootSummary), "kind": "root", "level": -1},
 	})
 	return nil
 }
