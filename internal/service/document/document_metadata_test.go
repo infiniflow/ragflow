@@ -239,7 +239,7 @@ func TestFilterDocumentIDsByMetadataCondition(t *testing.T) {
 	}
 
 	t.Run("batch update", func(t *testing.T) {
-		selector := &MetadataSelector{MetadataCondition: map[string]interface{}{"conditions": []interface{}{is("author", "bob")}}}
+		selector := &MetadataSelector{MetadataCondition: map[string]interface{}{"logic": "AND", "conditions": []interface{}{is("tags", "bar"), is("author", "bob")}}}
 		result, _, err := svc.BatchUpdateDocumentMetadatas(documentTestContext(t.Context()), "kb-1", selector, []MetadataUpdate{{Key: "author", Value: "carol"}}, nil)
 		if err != nil || result.MatchedDocs != 1 || engine.records["alice"]["author"] != "alice" || engine.records["bob"]["author"] != "carol" {
 			t.Fatalf("result=%#v err=%v metadata=%#v, want only bob updated", result, err, engine.records)
