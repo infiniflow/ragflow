@@ -255,14 +255,7 @@ func (f *FamulorTool) ComponentSpec() ComponentSpec {
 // BuildComponentOutputs converts the tool envelope into Canvas outputs.
 // API failures stay visible as formalized_content instead of failing the node.
 func (f *FamulorTool) BuildComponentOutputs(envelope map[string]any) map[string]any {
-	if outputs, ok := componentErrorOutputs(envelope); ok {
-		return outputs
-	}
-	encoded, err := json.Marshal(envelope)
-	if err != nil {
-		encoded = []byte("{}")
-	}
-	return map[string]any{"formalized_content": string(encoded), "json": envelope}
+	return componentJSONOutputs(envelope, envelope)
 }
 
 // InvokableRun runs one Famulor operation.
@@ -374,7 +367,8 @@ func famulorDecode(raw []byte) (any, error) {
 	if err := dec.Decode(&value); err != nil {
 		return nil, err
 	}
-	if dec.More() {
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
 		return nil, errors.New("famulor: trailing data after JSON value")
 	}
 	return value, nil
@@ -790,12 +784,27 @@ func famulorErrorDetail(raw []byte) string {
 	return detail
 }
 
-// redact removes the API key if a response echoes it.
+var famulorJSONString = regexp.MustCompile(`"([^"\\]|\\.)*"`)
+
+// redact removes the API key if a response echoes it, both literally and as
+// JSON-escaped text in string values or object keys. Other JSON text, such as
+// large numbers, stays unchanged.
 func (f *FamulorTool) redact(raw []byte) []byte {
 	if f.apiKey == "" {
 		return raw
 	}
-	return []byte(strings.ReplaceAll(string(raw), f.apiKey, famulorRedacted))
+	raw = []byte(strings.ReplaceAll(string(raw), f.apiKey, famulorRedacted))
+	if !strings.Contains(string(raw), `\`) || !json.Valid(raw) {
+		return raw
+	}
+	return famulorJSONString.ReplaceAllFunc(raw, func(token []byte) []byte {
+		var decoded string
+		if json.Unmarshal(token, &decoded) != nil || !strings.Contains(decoded, f.apiKey) {
+			return token
+		}
+		encoded, _ := json.Marshal(strings.ReplaceAll(decoded, f.apiKey, famulorRedacted))
+		return encoded
+	})
 }
 
 // envelope splits a Famulor {data, meta} body into the tool envelope and

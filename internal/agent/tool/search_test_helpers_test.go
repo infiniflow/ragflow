@@ -26,6 +26,7 @@ import (
 	"testing"
 
 	"github.com/cloudwego/eino/schema"
+	"github.com/eino-contrib/jsonschema"
 )
 
 type decodedToolSchemaProp struct {
@@ -57,13 +58,18 @@ func decodeSearchJSONEnvelope(t *testing.T, raw string) searchJSONEnvelope {
 	return env
 }
 
-func marshalToolSchemaJSON(t *testing.T, info *schema.ToolInfo) []byte {
+func toolJSONSchema(t *testing.T, info *schema.ToolInfo) *jsonschema.Schema {
 	t.Helper()
 	jsonSchema, err := info.ParamsOneOf.ToJSONSchema()
 	if err != nil {
 		t.Fatalf("ToJSONSchema: %v", err)
 	}
-	raw, err := json.Marshal(jsonSchema)
+	return jsonSchema
+}
+
+func marshalToolSchemaJSON(t *testing.T, info *schema.ToolInfo) []byte {
+	t.Helper()
+	raw, err := json.Marshal(toolJSONSchema(t, info))
 	if err != nil {
 		t.Fatalf("marshal schema: %v", err)
 	}

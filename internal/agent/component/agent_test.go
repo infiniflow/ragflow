@@ -1295,20 +1295,7 @@ func TestAgent_NewAcceptsCodeExecCanvasToolObject(t *testing.T) {
 	if len(agent.param.Tools) != 1 || agent.param.Tools[0] != "CodeExec" {
 		t.Fatalf("agent.param.Tools = %#v, want [CodeExec]", agent.param.Tools)
 	}
-	tools, err := buildAgentTools(t.Context(), agent.param)
-	if err != nil {
-		t.Fatalf("buildAgentTools: %v", err)
-	}
-	if len(tools) != 1 {
-		t.Fatalf("len(tools) = %d, want 1", len(tools))
-	}
-	info, err := tools[0].Info(t.Context())
-	if err != nil {
-		t.Fatalf("CodeExec tool Info: %v", err)
-	}
-	if info.Name != "execute_code" {
-		t.Errorf("CodeExec tool Info().Name = %q, want execute_code", info.Name)
-	}
+	buildSingleAgentToolFromParam(t, agent.param, "execute_code")
 }
 
 type fakeToolCallingChatModel struct {
@@ -2060,11 +2047,11 @@ func TestAgent_OneCLIToolBuildsFromCanvasToolRecord(t *testing.T) {
 	}
 }
 
-// buildSingleAgentTool builds the Agent's tools from params, checks that
-// there is exactly one with the model-facing name wantName, and returns it.
-func buildSingleAgentTool(t *testing.T, params map[string]any, wantName string) einotool.InvokableTool {
+// buildSingleAgentToolFromParam builds the tools of an Agent parameter set and
+// checks that there is exactly one with the model-facing name wantName.
+func buildSingleAgentToolFromParam(t *testing.T, param AgentParam, wantName string) einotool.BaseTool {
 	t.Helper()
-	tools, err := buildAgentTools(t.Context(), agentParamFromMap(params))
+	tools, err := buildAgentTools(t.Context(), param)
 	if err != nil {
 		t.Fatalf("buildAgentTools: %v", err)
 	}
@@ -2078,9 +2065,17 @@ func buildSingleAgentTool(t *testing.T, params map[string]any, wantName string) 
 	if info.Name != wantName {
 		t.Fatalf("tool name = %q, want %s", info.Name, wantName)
 	}
-	invokable, ok := tools[0].(einotool.InvokableTool)
+	return tools[0]
+}
+
+// buildSingleAgentTool builds the Agent's tools from params, checks that
+// there is exactly one with the model-facing name wantName, and returns it.
+func buildSingleAgentTool(t *testing.T, params map[string]any, wantName string) einotool.InvokableTool {
+	t.Helper()
+	single := buildSingleAgentToolFromParam(t, agentParamFromMap(params), wantName)
+	invokable, ok := single.(einotool.InvokableTool)
 	if !ok {
-		t.Fatalf("tool %T is not invokable", tools[0])
+		t.Fatalf("tool %T is not invokable", single)
 	}
 	return invokable
 }

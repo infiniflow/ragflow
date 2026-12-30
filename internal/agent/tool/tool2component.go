@@ -18,6 +18,7 @@ package tool
 
 import (
 	"context"
+	"encoding/json"
 
 	einotool "github.com/cloudwego/eino/components/tool"
 )
@@ -86,4 +87,17 @@ func componentErrorOutputs(envelope map[string]any) (map[string]any, bool) {
 		return nil, false
 	}
 	return map[string]any{"formalized_content": msg, "json": map[string]any{"_ERROR": msg}}, true
+}
+
+// componentJSONOutputs maps a tool envelope to Canvas outputs, encoding value
+// as formalized content unless the envelope carries an error.
+func componentJSONOutputs(envelope map[string]any, value any) map[string]any {
+	if outputs, ok := componentErrorOutputs(envelope); ok {
+		return outputs
+	}
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		encoded = []byte("{}")
+	}
+	return map[string]any{"formalized_content": string(encoded), "json": value}
 }

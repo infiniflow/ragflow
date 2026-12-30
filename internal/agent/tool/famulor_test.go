@@ -27,6 +27,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/cloudwego/eino/components/tool"
+	"github.com/eino-contrib/jsonschema"
 )
 
 type famulorRecorded struct {
@@ -304,10 +307,7 @@ func TestFamulor_SchemaHidesAPIKeyAndComponentOutputs(t *testing.T) {
 	if info.Name != "famulor" {
 		t.Fatalf("tool name = %q", info.Name)
 	}
-	js, err := info.ParamsOneOf.ToJSONSchema()
-	if err != nil {
-		t.Fatalf("ToJSONSchema: %v", err)
-	}
+	js := toolJSONSchema(t, info)
 	schemaJSON, _ := json.Marshal(js)
 	if strings.Contains(string(schemaJSON), "api_key") {
 		t.Fatalf("model schema exposes api_key: %s", schemaJSON)
@@ -364,15 +364,17 @@ func TestBuildFamulorTool_NodeParams(t *testing.T) {
 	}
 }
 
-func TestFamulor_StructuredArgsAreStringsInSchema(t *testing.T) {
-	info, err := newFamulorTool(nil, "", famulorDefaults{}).Info(t.Context())
+func queryToolJSONSchema(t *testing.T, tested tool.BaseTool) *jsonschema.Schema {
+	t.Helper()
+	info, err := tested.Info(t.Context())
 	if err != nil {
 		t.Fatalf("Info: %v", err)
 	}
-	js, err := info.ParamsOneOf.ToJSONSchema()
-	if err != nil {
-		t.Fatalf("ToJSONSchema: %v", err)
-	}
+	return toolJSONSchema(t, info)
+}
+
+func TestFamulor_StructuredArgsAreStringsInSchema(t *testing.T) {
+	js := queryToolJSONSchema(t, newFamulorTool(nil, "", famulorDefaults{}))
 	raw, _ := json.Marshal(js)
 	var parsed struct {
 		Properties map[string]struct {
@@ -478,5 +480,44 @@ func TestBuildFamulorTool_NodeTextParams(t *testing.T) {
 		if _, err := BuildByName("famulor", map[string]any{key: 7}); err == nil {
 			t.Errorf("BuildByName(famulor, {%s: 7}) succeeded, want error", key)
 		}
+	}
+}
+
+func TestFamulor_DecodeRejectsTrailingData(t *testing.T) {
+	for _, raw := range []string{`{"crm_id":1}]`, `{"crm_id":1}}`, `[1]]`, `1 2`} {
+		if value, err := famulorDecode([]byte(raw)); err == nil {
+			t.Errorf("famulorDecode(%s) = %#v, want error", raw, value)
+		}
+	}
+	if _, err := famulorDecode([]byte(`{"crm_id":1} `)); err != nil {
+		t.Errorf("valid JSON with trailing whitespace rejected: %v", err)
+	}
+}
+
+func TestFamulor_RedactsJSONEscapedAPIKey(t *testing.T) {
+	escaped := `fam_\u0074est-key`
+	cases := []struct {
+		status int
+		body   string
+	}{
+		{http.StatusOK, `{"data":{"echo":"` + escaped + `","` + escaped + `":["` + escaped + `"],"big":9007199254740993},"meta":{"echo":"` + escaped + `"}}`},
+		{http.StatusBadRequest, `{"message":"bad key ` + escaped + `"}`},
+	}
+	for _, tc := range cases {
+		srv, _ := newFamulorTestServer(t, tc.status, tc.body, nil)
+		out, err := newFamulorForTest(srv, "fam_test-key", famulorDefaults{}).InvokableRun(t.Context(), `{"operation":"get_account"}`)
+		if err != nil {
+			t.Fatalf("InvokableRun: %v", err)
+		}
+		if strings.Contains(out, "fam_test-key") || strings.Contains(out, escaped) || !strings.Contains(out, famulorRedacted) {
+			t.Errorf("status %d: escaped key not redacted: %s", tc.status, out)
+		}
+		if tc.status == http.StatusOK && !strings.Contains(out, "9007199254740993") {
+			t.Errorf("large integer changed: %s", out)
+		}
+	}
+	plain := []byte(`{"data": "line\nbreak"}`)
+	if got := newFamulorForTest(nil, "fam_test-key", famulorDefaults{}).redact(plain); string(got) != string(plain) {
+		t.Errorf("unrelated response changed: %s", got)
 	}
 }
