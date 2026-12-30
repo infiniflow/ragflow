@@ -803,20 +803,18 @@ The IDs of the documents to parse.
 #### Examples
 
 ```python
+from ragflow_sdk import RAGFlow
+
 rag_object = RAGFlow(api_key="<YOUR_API_KEY>", base_url="http://<YOUR_BASE_URL>:9380")
 dataset = rag_object.create_dataset(name="dataset_name")
-documents = [
-    {'display_name': 'test1.txt', 'blob': open('./test_data/test1.txt',"rb").read()},
-    {'display_name': 'test2.txt', 'blob': open('./test_data/test2.txt',"rb").read()},
-    {'display_name': 'test3.txt', 'blob': open('./test_data/test3.txt',"rb").read()}
-]
-dataset.upload_documents(documents)
-documents = dataset.list_documents(keywords="test")
-ids = []
-for document in documents:
-    ids.append(document.id)
+documents = dataset.upload_documents([
+    {"display_name": "test1.txt", "blob": b"Paris is the capital of France."},
+    {"display_name": "test2.txt", "blob": b"Rome is the capital of Italy."},
+    {"display_name": "test3.txt", "blob": b"Tokyo is the capital of Japan."},
+])
+ids = [doc.id for doc in documents]
 dataset.async_parse_documents(ids)
-print("Async bulk parsing initiated.")
+print("Parsing requested for", ids)
 ```
 
 ---
@@ -881,7 +879,7 @@ except Exception as e:
 DataSet.async_cancel_parse_documents(document_ids:list[str])-> None
 ```
 
-Stops parsing specified documents.
+Stops parsing specified documents. Keep the IDs returned by `upload_documents()` so a cancellation request only targets the uploaded batch. A keyword search can also match earlier uploads.
 
 #### Parameters
 
@@ -897,22 +895,20 @@ The IDs of the documents for which parsing should be stopped.
 #### Examples
 
 ```python
+from ragflow_sdk import RAGFlow
+
 rag_object = RAGFlow(api_key="<YOUR_API_KEY>", base_url="http://<YOUR_BASE_URL>:9380")
 dataset = rag_object.create_dataset(name="dataset_name")
-documents = [
-    {'display_name': 'test1.txt', 'blob': open('./test_data/test1.txt',"rb").read()},
-    {'display_name': 'test2.txt', 'blob': open('./test_data/test2.txt',"rb").read()},
-    {'display_name': 'test3.txt', 'blob': open('./test_data/test3.txt',"rb").read()}
-]
-dataset.upload_documents(documents)
-documents = dataset.list_documents(keywords="test")
-ids = []
-for document in documents:
-    ids.append(document.id)
+documents = dataset.upload_documents([
+    {"display_name": "test1.txt", "blob": b"Paris is the capital of France."},
+    {"display_name": "test2.txt", "blob": b"Rome is the capital of Italy."},
+    {"display_name": "test3.txt", "blob": b"Tokyo is the capital of Japan."},
+])
+ids = [doc.id for doc in documents]
 dataset.async_parse_documents(ids)
-print("Async bulk parsing initiated.")
+print("Parsing requested for", ids)
 dataset.async_cancel_parse_documents(ids)
-print("Async bulk parsing cancelled.")
+print("Cancellation requested for", ids)
 ```
 
 ---
