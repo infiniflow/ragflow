@@ -100,6 +100,7 @@ func (e *Engine) CreateChunkStore(ctx context.Context, baseName, datasetID strin
 		if err != nil {
 			return fmt.Errorf("failed to load os mapping: %w", err)
 		}
+		esoscommon.AddChunkObjectMappings(osMapping)
 		mapping = osMapping
 	}
 
@@ -167,12 +168,13 @@ func (e *Engine) insertChunks(ctx context.Context, chunks []map[string]interface
 		return []string{}, nil
 	}
 
-	if baseName == "" {
-		return nil, fmt.Errorf("index name cannot be empty")
+	docs, err := esoscommon.PrepareChunkBatch(ctx, chunks, baseName, datasetID, &e.chunkMappings, e.client.Perform, func() error {
+		return e.CreateChunkStore(ctx, baseName, datasetID, 0, "", language)
+	})
+	if err != nil {
+		return nil, err
 	}
-
-	isMemoryIndex := strings.HasPrefix(baseName, "memory_")
-	if isMemoryIndex {
+	if strings.HasPrefix(baseName, "memory_") {
 		if err := e.ensureMemoryMessageVectorMappingsForDocs(ctx, baseName, chunks); err != nil {
 			return nil, err
 		}
@@ -238,24 +240,12 @@ func (e *Engine) insertChunks(ctx context.Context, chunks []map[string]interface
 	// Build and execute bulk request bodies in bounded batches.
 	var buf bytes.Buffer
 	batchChunkCount := 0
-	for _, doc := range chunks {
-		if isMemoryIndex {
-			// Memory messages arrive with logical fields; map them to
-			// the storage document (tokenization included) before write.
-			doc = esoscommon.MapMemoryMessageToESDoc(doc)
-		}
-		docID, _ := doc["doc_id"].(string)
-		chunkID, _ := doc["id"].(string)
-		if docID == "" || chunkID == "" {
-			common.Warn("Skipping chunk without doc_id or id")
-			continue
-		}
-
+	for _, doc := range docs {
 		// Action line: use json.Marshal to properly escape string values
 		action, err := json.Marshal(map[string]interface{}{
 			"index": map[string]interface{}{
 				"_index": baseName,
-				"_id":    chunkID,
+				"_id":    doc["id"],
 			},
 		})
 		if err != nil {
@@ -265,16 +255,7 @@ func (e *Engine) insertChunks(ctx context.Context, chunks []map[string]interface
 		buf.Write(action)
 		buf.WriteByte('\n')
 
-		// Document line: work with a copy to avoid mutating the original
-		docCopy, err := esoscommon.CopyChunkFields(doc)
-		if err != nil {
-			return nil, err
-		}
-		docCopy["kb_id"] = datasetID
-		if !isMemoryIndex && docCopy["available_int"] == nil {
-			docCopy["available_int"] = 1
-		}
-		if err := jsonIterator.NewEncoder(&buf).Encode(docCopy); err != nil {
+		if err := jsonIterator.NewEncoder(&buf).Encode(doc); err != nil {
 			return nil, fmt.Errorf("failed to encode document: %w", err)
 		}
 
@@ -327,7 +308,7 @@ func (e *Engine) UpdateChunks(ctx context.Context, condition map[string]interfac
 	// Add kb_id to condition
 	condition["kb_id"] = datasetID
 
-	doc, err := esoscommon.CopyChunkFields(newValue)
+	doc, err := esoscommon.PrepareChunkUpdate(ctx, newValue, baseName, &e.chunkMappings, e.client.Perform)
 	if err != nil {
 		return err
 	}
@@ -1758,13 +1739,9 @@ func buildBoolQueryFromConditionRaw(filter map[string]interface{}, kbIDs []strin
 			}
 		}
 		if listVal, ok := v.([]interface{}); ok {
-			filterClauses = append(filterClauses, map[string]interface{}{
-				"terms": map[string]interface{}{k: listVal},
-			})
+			filterClauses = append(filterClauses, esoscommon.TermsFilter(k, listVal))
 		} else if strListVal, ok := v.([]string); ok {
-			filterClauses = append(filterClauses, map[string]interface{}{
-				"terms": map[string]interface{}{k: strListVal},
-			})
+			filterClauses = append(filterClauses, esoscommon.TermsFilter(k, strListVal))
 		} else if strVal, ok := v.(string); ok && strVal != "" {
 			filterClauses = append(filterClauses, map[string]interface{}{
 				"term": map[string]interface{}{k: strVal},
@@ -1917,6 +1894,7 @@ func (e *Engine) getMemoryMessage(ctx context.Context, indexName, docID string) 
 
 // DropChunkStore deletes a chunk index
 func (e *Engine) DropChunkStore(ctx context.Context, baseName, datasetID string) error {
+
 	return e.dropIndex(ctx, baseName)
 }
 

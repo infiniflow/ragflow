@@ -35,6 +35,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"ragflow/internal/parser/parser"
 )
@@ -66,12 +67,13 @@ func main() {
 	for i, item := range res.JSON {
 		m := item.ToMap()
 		text, _ := m["text"].(string)
-		total += len(text)
+		chars := utf8.RuneCountInString(text)
+		total += chars
 		layout := fmt.Sprint(m["layout"])
 		docType := fmt.Sprint(m["doc_type_kwd"])
-		fmt.Printf("  [%3d] %-7s %-6s %6d chars  %q\n", i, layout, docType, len(text), truncate(text, 90))
+		fmt.Printf("  [%3d] %-7s %-6s %6d chars  %q\n", i, layout, docType, chars, truncate(text, 90))
 	}
-	fmt.Printf("parser emitted %d chars total (file %d)\n", total, len(data))
+	fmt.Printf("parser emitted %d chars total (file %d)\n", total, utf8.RuneCount(data))
 
 	for _, needle := range needles {
 		lower := strings.ToLower(needle)
@@ -94,8 +96,11 @@ func main() {
 
 func truncate(s string, n int) string {
 	s = strings.ReplaceAll(s, "\n", "\\n")
-	if len(s) <= n {
-		return s
+	for i := range s {
+		if n == 0 {
+			return s[:i] + "…"
+		}
+		n--
 	}
-	return s[:n] + "…"
+	return s
 }

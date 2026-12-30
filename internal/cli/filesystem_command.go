@@ -229,7 +229,7 @@ func (c *CLI) executeFilesystemInner(input string) error {
 	// Print result
 	// For search command, default to JSON format if not explicitly set to plain/table
 	format := c.Config.OutputFormat
-	if ceCmd.Type == filesystem.CommandSearch && format != OutputFormatPlain && format != OutputFormatTable {
+	if ceCmd.Type == filesystem.CommandSearch && format != OutputFormatPlain && format != OutputFormatTable && format != OutputFormatCSV {
 		format = OutputFormatJSON
 	}
 	// Get limit for list command
@@ -296,12 +296,38 @@ func (c *CLI) printFilesystemResult(result *filesystem.Result, cmdType filesyste
 	switch cmdType {
 	case filesystem.CommandList:
 		if len(result.Nodes) == 0 {
+			if format == OutputFormatCSV {
+				PrintTableSimpleByFormat(nil, OutputFormatCSV)
+				return
+			}
 			fmt.Println("(empty)")
 			return
 		}
 		displayCount := len(result.Nodes)
 		if limit > 0 && displayCount > limit {
 			displayCount = limit
+		}
+		if format == OutputFormatCSV {
+			rows := make([]map[string]interface{}, 0, displayCount)
+			for i := 0; i < displayCount; i++ {
+				node := result.Nodes[i]
+				created := node.CreatedAt.Format("2006-01-02 15:04")
+				if node.CreatedAt.IsZero() {
+					created = "-"
+				}
+				displayPath := node.Path
+				if strings.HasPrefix(displayPath, "/") {
+					displayPath = displayPath[1:]
+				}
+				rows = append(rows, map[string]interface{}{
+					"created": created,
+					"name":    node.Name,
+					"path":    displayPath,
+					"type":    node.Type,
+				})
+			}
+			PrintTableSimpleByFormat(rows, OutputFormatCSV)
+			return
 		}
 		if format == OutputFormatPlain {
 			// Plain format: simple space-separated, no headers
@@ -335,6 +361,8 @@ func (c *CLI) printFilesystemResult(result *filesystem.Result, cmdType filesyste
 		if len(result.Nodes) == 0 {
 			if format == OutputFormatJSON {
 				fmt.Println("[]")
+			} else if format == OutputFormatCSV {
+				PrintTableSimpleByFormat(nil, OutputFormatCSV)
 			} else {
 				fmt.Println("No results found")
 			}
@@ -376,6 +404,16 @@ func (c *CLI) printFilesystemResult(result *filesystem.Result, cmdType filesyste
 				return
 			}
 			fmt.Println(string(jsonData))
+		} else if format == OutputFormatCSV {
+			rows := make([]map[string]interface{}, 0, len(results))
+			for _, sr := range results {
+				rows = append(rows, map[string]interface{}{
+					"content": sr.Content,
+					"path":    sr.Path,
+					"score":   sr.Score,
+				})
+			}
+			PrintTableSimpleByFormat(rows, OutputFormatCSV)
 		} else if format == OutputFormatPlain {
 			// Plain format: simple space-separated, no borders
 			fmt.Printf("%-70s  %-50s  %-10s\n", "CONTENT", "PATH", "SCORE")
@@ -440,6 +478,8 @@ func (c *CLI) printSkillSearchResults(result *filesystem.Result, format OutputFo
 	if result == nil || len(result.Nodes) == 0 {
 		if format == OutputFormatJSON {
 			fmt.Println("[]")
+		} else if format == OutputFormatCSV {
+			PrintTableSimpleByFormat(nil, OutputFormatCSV)
 		} else {
 			fmt.Println("No skills found")
 		}
@@ -501,6 +541,20 @@ func (c *CLI) printSkillSearchResults(result *filesystem.Result, format OutputFo
 			return
 		}
 		fmt.Println(string(jsonData))
+	} else if format == OutputFormatCSV {
+		rows := make([]map[string]interface{}, 0, len(results))
+		for _, sr := range results {
+			rows = append(rows, map[string]interface{}{
+				"bm25_score":   sr.BM25Score,
+				"description":  sr.Description,
+				"name":         sr.Name,
+				"score":        sr.Score,
+				"skill_id":     sr.SkillID,
+				"tags":         sr.Tags,
+				"vector_score": sr.VectorScore,
+			})
+		}
+		PrintTableSimpleByFormat(rows, OutputFormatCSV)
 	} else if format == OutputFormatPlain {
 		fmt.Printf("Found %d skill(s):\n", len(results))
 		for _, sr := range results {

@@ -124,6 +124,7 @@ type TenantListItem struct {
 	Email        string  `json:"email"`
 	Avatar       string  `json:"avatar"`
 	UpdateDate   string  `json:"update_date"`
+	UpdateTime   *int64  `json:"update_time,omitempty"`
 	DeltaSeconds float64 `json:"delta_seconds"`
 }
 
@@ -156,6 +157,7 @@ func (s *TenantService) GetTenantList(ctx context.Context) ([]*TenantListItem, e
 			Email:        t.Email,
 			Avatar:       t.Avatar,
 			UpdateDate:   t.UpdateDate,
+			UpdateTime:   t.UpdateTime,
 			DeltaSeconds: deltaSeconds,
 		}
 	}
@@ -284,6 +286,7 @@ type TenantMemberResponse struct {
 	IsAnonymous     bool       `json:"is_anonymous"`
 	IsSuperuser     bool       `json:"is_superuser"`
 	UpdateDate      string     `json:"update_date"`
+	UpdateTime      *int64     `json:"update_time,omitempty"`
 	LastLoginTime   *time.Time `json:"last_login_time,omitempty"`
 	DeltaSeconds    float64    `json:"delta_seconds"`
 }
@@ -319,6 +322,7 @@ func (s *TenantService) ListMembers(ctx context.Context, tenantID string) ([]*Te
 			IsAnonymous:     r.IsAnonymous,
 			IsSuperuser:     r.IsSuperuser,
 			UpdateDate:      r.UpdateDate,
+			UpdateTime:      r.UpdateTime,
 			LastLoginTime:   r.LastLoginTime,
 			DeltaSeconds:    delta,
 		})

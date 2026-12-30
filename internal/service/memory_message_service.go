@@ -552,7 +552,7 @@ func (s *MemoryMessageService) embedAndSaveMessagesWithVectors(ctx context.Conte
 			}
 			// Embed inside the model's window: memory contents are caller-supplied and
 			// unbounded, and the provider answers 400/20015 instead of truncating them.
-			embeds, invErr := embeddingModel.Embed(ctx, models.EmbedRequest{Texts: contents}, &models.EmbeddingConfig{Dimension: 0}, nil)
+			embeds, invErr := embeddingModel.Embed(ctx, models.EmbedRequest{Texts: contents}, &models.EmbeddingConfig{Dimension: 0}, nil, models.ModelCallTaskMemoryEmbedding)
 			if invErr != nil {
 				return fmt.Errorf("embed model: %w", invErr)
 			}

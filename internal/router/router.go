@@ -181,6 +181,9 @@ func (r *Router) Setup(engine *gin.Engine) {
 		// searchbots
 		apiNoAuth.GET("/searchbots/detail", r.searchBotHandler.SearchBotDetail)
 
+		// SoMark sends the browser back here after a sign-in.
+		apiNoAuth.GET("/somark/oauth/callback", r.providerHandler.SoMarkSignInCallback)
+
 		apiNoAuth.GET("/dify/retrieval/health", r.difyRetrievalHandler.HealthCheck)
 
 		registerUnauthenticatedFeatureRoutes(apiNoAuth, r)
@@ -305,6 +308,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 				turns.GET("", r.chatSessionHandler.GetChatTurn)
 				turns.GET("/:turn_id", r.chatSessionHandler.GetChatTurn)
 				turns.GET("/:turn_id/view", r.chatSessionHandler.GetChatTurnView)
+				turns.POST("/:turn_id/prediction", r.chatSessionHandler.ChatPrediction)
 				turns.POST("/:turn_id/interrupt", r.chatSessionHandler.TurnAction("interrupt"))
 				chats.PATCH("/:chat_id/sessions/:session_id", r.chatSessionHandler.UpdateSession)
 				chats.DELETE("/:chat_id/sessions/:session_id/messages/:msg_id", r.chatSessionHandler.DeleteSessionMessage)
@@ -485,6 +489,14 @@ func (r *Router) Setup(engine *gin.Engine) {
 				skills.POST("/index", r.skillSearchHandler.IndexSkills)
 				skills.DELETE("/index", r.skillSearchHandler.DeleteSkillIndex)
 				skills.POST("/reindex", r.skillSearchHandler.Reindex)
+			}
+
+			// SoMark browser sign-in
+			somark := v1.Group("/somark/oauth", ToggleModel())
+			{
+				somark.POST("/start", r.providerHandler.StartSoMarkSignIn)
+				somark.POST("/result", r.providerHandler.PollSoMarkSignIn)
+				somark.POST("/status", r.providerHandler.SoMarkAuthStatus)
 			}
 
 			// provider pool route group

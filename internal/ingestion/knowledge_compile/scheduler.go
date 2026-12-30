@@ -139,24 +139,20 @@ type Claimer interface {
 	// claim is live. Updates from a stale worker are ignored by token.
 	UpdateProgress(ctx context.Context, datasetID, token string, progress float64, phase, message string) error
 
-	// CancelInflight drops the live claim for a dataset back into the backlog so
-	// a rewrite can start from a clean index. The token is intentionally NOT
-	// checked: this is the rewrite's authoritative cancel. Workers verify their
-	// claim token inside the dataset write lock before every destructive write, so
-	// a cancelled worker cannot write after the rebuild clears storage. It is a safe no-op when
-	// there is no live lease (the dataset is idle or already drained). The dropped
-	// batch is re-marked pending (not deleted) so it is reclaimed and re-checked
+	// CancelInflight drops a dataset's claim back into the backlog so a rewrite
+	// can start from a clean index. The caller holds WithDatasetLock across
+	// cancellation and the rewrite so another worker cannot claim the requeued
+	// batch before the rewrite finishes. Workers verify their claim token inside
+	// that fence before every destructive write. An expired claim is also cleared
+	// because its worker may still be running.
 	CancelInflight(ctx context.Context, datasetID, token string) error
 
-	// WithDatasetLock executes fn while holding an exclusive per-dataset lock
-	// that serializes against both writer side effects and dataset rebuilds
-	// (RebuildDataset). It is the synchronization that closes the TOCTOU gap
-	// between a worker's claim validation and its destructive write: the caller
-	// must compare its claim token and perform the write inside fn. fn
-	// runs inside a transaction that holds the dataset row lock for its whole
-	// duration (MySQL) or a per-row mutex (Fake), so rebuild and writes are
-	// mutually exclusive. claimToken is read under the lock; the caller must not
-	// re-read it on a separate connection.
+	// WithDatasetLock executes fn while holding an exclusive per-dataset write
+	// fence that serializes writer side effects and dataset rebuilds. The MySQL
+	// implementation holds a row in a dedicated write-lock table, not the
+	// scheduler row, so publishers and lease heartbeats can proceed during engine
+	// I/O. SQLite uses a process-local keyed lock and does not hold a database write
+	// transaction during engine I/O. claimToken is read after acquiring the fence.
 	WithDatasetLock(ctx context.Context, datasetID string, fn func(claimToken string) error) error
 
 	// SubscribeNotify returns a channel of dataset ids pushed by Publish, or nil
@@ -183,6 +179,62 @@ type mysqlScheduler struct {
 	holder         string
 	leaseTTL       time.Duration
 	claimBatchSize int
+}
+
+type datasetWriteLock struct {
+	token chan struct{}
+	refs  int
+}
+
+const sqliteDatasetWriteLockKey = "sqlite-dataset-write-fence"
+
+var datasetWriteLocks = struct {
+	sync.Mutex
+	locks map[string]*datasetWriteLock
+}{locks: make(map[string]*datasetWriteLock)}
+
+func acquireDatasetWriteLock(ctx context.Context, datasetID string) (func(), error) {
+	datasetWriteLocks.Lock()
+	lock := datasetWriteLocks.locks[datasetID]
+	if lock == nil {
+		lock = &datasetWriteLock{token: make(chan struct{}, 1)}
+		lock.token <- struct{}{}
+		datasetWriteLocks.locks[datasetID] = lock
+	}
+	lock.refs++
+	datasetWriteLocks.Unlock()
+
+	select {
+	case <-ctx.Done():
+		releaseDatasetWriteLockRef(datasetID, lock)
+		return nil, ctx.Err()
+	case <-lock.token:
+		return func() {
+			lock.token <- struct{}{}
+			releaseDatasetWriteLockRef(datasetID, lock)
+		}, nil
+	}
+}
+
+func releaseDatasetWriteLockRef(datasetID string, lock *datasetWriteLock) {
+	datasetWriteLocks.Lock()
+	defer datasetWriteLocks.Unlock()
+	lock.refs--
+	if lock.refs == 0 {
+		delete(datasetWriteLocks.locks, datasetID)
+	}
+}
+
+func (s *mysqlScheduler) withSQLiteWriteLock(ctx context.Context, fn func() error) error {
+	if s.db == nil || s.db.Dialector.Name() != "sqlite" {
+		return fn()
+	}
+	unlock, err := acquireDatasetWriteLock(ctx, sqliteDatasetWriteLockKey)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return fn()
 }
 
 // defaultClaimBatch is the closed-batch boundary when Claim is invoked without
@@ -311,32 +363,72 @@ func (s *mysqlScheduler) publishEntry(ctx context.Context, tenantID, datasetID s
 	return s.notify(ctx, datasetID)
 }
 
-// WithDatasetLock executes fn under an exclusive per-dataset row lock. It locks
-// the dataset row (SELECT ... FOR UPDATE) and runs fn inside the same
-// transaction, so the row lock is held for the entire duration of fn and any
-// concurrent WithDatasetLock on the same dataset blocks until fn returns. This
-// is what makes a worker's claim-token check + destructive write atomic against
-// a concurrent RebuildDataset.
-//
-// The claim token passed to fn is read within this transaction, so the check in
-// fn does not need (and must not attempt) a separate DB read that would deadlock
-// against the held row lock. fn runs inside the transaction; if it returns an
-// error the transaction is rolled back
-// and the error is propagated unchanged (any DB write performed inside fn is
-// rolled back, so no partial side effect persists on an aborted write).
+// lockWriteFence creates and locks the dedicated per-dataset write-fence row.
+// Operations that also change claim ownership acquire this before the scheduler
+// row. Queue publishers and lease heartbeats do not acquire it.
+func lockWriteFence(tx *gorm.DB, datasetID string) error {
+	row := entity.KnowledgeCompileWriteLock{DatasetID: datasetID}
+	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
+		return fmt.Errorf("knowledge_compile: create write fence %s: %w", datasetID, err)
+	}
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("dataset_id = ?", datasetID).Take(&row).Error; err != nil {
+		return fmt.Errorf("knowledge_compile: lock write fence %s: %w", datasetID, err)
+	}
+	return nil
+}
+
+func loadSchedulerRow(tx *gorm.DB, datasetID string, lock bool) (entity.KnowledgeCompileDataset, bool, error) {
+	query := tx.Where("dataset_id = ?", datasetID)
+	if lock {
+		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	var row entity.KnowledgeCompileDataset
+	result := query.Limit(1).Find(&row)
+	return row, result.RowsAffected > 0, result.Error
+}
+
+func lockSchedulerRow(tx *gorm.DB, datasetID string) (entity.KnowledgeCompileDataset, bool, error) {
+	if err := lockWriteFence(tx, datasetID); err != nil {
+		return entity.KnowledgeCompileDataset{}, false, err
+	}
+	return loadSchedulerRow(tx, datasetID, true)
+}
+
+// WithDatasetLock holds the write-fence row for the duration of fn. Scheduler
+// state remains independently writable, so queue publishers and lease
+// heartbeats are not blocked by engine I/O.
 func (s *mysqlScheduler) WithDatasetLock(ctx context.Context, datasetID string, fn func(claimToken string) error) error {
 	if s.db == nil {
 		// No DB (test/no-op scheduler): nothing to serialize against.
 		return fn("")
 	}
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		row := entity.KnowledgeCompileDataset{
-			DatasetID: datasetID,
-		}
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("dataset_id = ?", datasetID).
-			FirstOrCreate(&row).Error; err != nil {
+	if s.db.Dialector.Name() == "sqlite" {
+		unlock, err := acquireDatasetWriteLock(ctx, sqliteDatasetWriteLockKey)
+		if err != nil {
 			return err
+		}
+		defer unlock()
+		var row entity.KnowledgeCompileDataset
+		err = s.db.WithContext(ctx).Select("claim_token").Where("dataset_id = ?", datasetID).Take(&row).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return fn("")
+		}
+		if err != nil {
+			return err
+		}
+		return fn(row.ClaimToken)
+	}
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockWriteFence(tx, datasetID); err != nil {
+			return err
+		}
+		row, found, err := loadSchedulerRow(tx.Select("claim_token"), datasetID, false)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return fn("")
 		}
 		return fn(row.ClaimToken)
 	})
@@ -348,13 +440,12 @@ func (s *mysqlScheduler) WithDatasetLock(ctx context.Context, datasetID string, 
 // callers (Claim and TryClaim) differ only in how they pick the datasetID; the
 // claim itself is identical so both share this helper and stay race-free.
 func (s *mysqlScheduler) claimRow(ctx context.Context, tx *gorm.DB, datasetID string) (ClaimResult, bool, error) {
-	var row entity.KnowledgeCompileDataset
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where("dataset_id = ?", datasetID).First(&row).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return ClaimResult{}, false, nil // nothing to claim
-		}
+	row, found, err := lockSchedulerRow(tx, datasetID)
+	if err != nil {
 		return ClaimResult{}, false, err
+	}
+	if !found {
+		return ClaimResult{}, false, nil // nothing to claim
 	}
 	now := time.Now()
 	if row.State == DatasetStateFailed {
@@ -417,13 +508,15 @@ func (s *mysqlScheduler) Claim(ctx context.Context, datasetID string) (ClaimResu
 	}
 	var res ClaimResult
 	var acquired bool
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		cr, ok, e := s.claimRow(ctx, tx, datasetID)
-		if e != nil {
-			return e
-		}
-		res, acquired = cr, ok
-		return nil
+	err := s.withSQLiteWriteLock(ctx, func() error {
+		return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			cr, ok, e := s.claimRow(ctx, tx, datasetID)
+			if e != nil {
+				return e
+			}
+			res, acquired = cr, ok
+			return nil
+		})
 	})
 	if err != nil {
 		return ClaimResult{}, false, err
@@ -436,52 +529,56 @@ func (s *mysqlScheduler) Ack(ctx context.Context, datasetID, token string, batch
 		return 0, nil
 	}
 	var remaining int
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var row entity.KnowledgeCompileDataset
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("dataset_id = ?", datasetID).First(&row).Error; err != nil {
-			return err
-		}
-		if row.ClaimToken != token {
-			return ErrClaimTokenMismatch
-		}
-		if len(batch) > 0 {
-			pairs := make([][]interface{}, len(batch))
-			for i, entry := range batch {
-				pairs[i] = []interface{}{entry.DocID, entry.EventType}
-			}
-			if err := tx.Where("dataset_id = ? AND (doc_id, event_type) IN ?", datasetID, pairs).
-				Delete(&entity.KnowledgeCompileInflight{}).Error; err != nil {
+	err := s.withSQLiteWriteLock(ctx, func() error {
+		return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			row, found, err := lockSchedulerRow(tx, datasetID)
+			if err != nil {
 				return err
 			}
-		}
-		var inflight int64
-		if err := tx.Model(&entity.KnowledgeCompileInflight{}).Where("dataset_id = ?", datasetID).Count(&inflight).Error; err != nil {
-			return err
-		}
-		if inflight == 0 {
-			row.ClaimOwner = ""
-			row.ClaimToken = ""
-			row.ClaimExpiresAt = nil
-		}
-		row.RetryCount = 0
-		var backlog int64
-		if err := tx.Model(&entity.KnowledgeCompileBacklog{}).Where("dataset_id = ?", datasetID).Count(&backlog).Error; err != nil {
-			return err
-		}
-		remaining = int(backlog)
-		// Backlog still has work -> pending; drained to empty -> completed.
-		if remaining > 0 {
-			row.State = DatasetStatePending
-		} else {
-			row.State = DatasetStateCompleted
-			now := time.Now()
-			row.LastCompletedAt = &now
-		}
-		if err := tx.Save(&row).Error; err != nil {
-			return err
-		}
-		return nil
+			if !found {
+				return ErrClaimTokenMismatch
+			}
+			if row.ClaimToken != token {
+				return ErrClaimTokenMismatch
+			}
+			if len(batch) > 0 {
+				pairs := make([][]interface{}, len(batch))
+				for i, entry := range batch {
+					pairs[i] = []interface{}{entry.DocID, entry.EventType}
+				}
+				if err := tx.Where("dataset_id = ? AND (doc_id, event_type) IN ?", datasetID, pairs).
+					Delete(&entity.KnowledgeCompileInflight{}).Error; err != nil {
+					return err
+				}
+			}
+			var inflight int64
+			if err := tx.Model(&entity.KnowledgeCompileInflight{}).Where("dataset_id = ?", datasetID).Count(&inflight).Error; err != nil {
+				return err
+			}
+			if inflight == 0 {
+				row.ClaimOwner = ""
+				row.ClaimToken = ""
+				row.ClaimExpiresAt = nil
+			}
+			row.RetryCount = 0
+			var backlog int64
+			if err := tx.Model(&entity.KnowledgeCompileBacklog{}).Where("dataset_id = ?", datasetID).Count(&backlog).Error; err != nil {
+				return err
+			}
+			remaining = int(backlog)
+			// Backlog still has work -> pending; drained to empty -> completed.
+			if remaining > 0 {
+				row.State = DatasetStatePending
+			} else {
+				row.State = DatasetStateCompleted
+				now := time.Now()
+				row.LastCompletedAt = &now
+			}
+			if err := tx.Save(&row).Error; err != nil {
+				return err
+			}
+			return nil
+		})
 	})
 	if err != nil {
 		return 0, err
@@ -540,49 +637,50 @@ func (s *mysqlScheduler) FailClaim(ctx context.Context, datasetID, token, errMsg
 	}
 	var attempt int
 	var terminal bool
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var row entity.KnowledgeCompileDataset
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("dataset_id = ?", datasetID).First(&row).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
+	err := s.withSQLiteWriteLock(ctx, func() error {
+		return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			row, found, err := lockSchedulerRow(tx, datasetID)
+			if err != nil {
+				return err
+			}
+			if !found {
 				return ErrClaimTokenMismatch
 			}
-			return err
-		}
-		if row.ClaimToken != token {
-			return ErrClaimTokenMismatch
-		}
-		if _, err := requeueInflight(tx, datasetID); err != nil {
-			return err
-		}
-		row.RetryCount++
-		attempt = row.RetryCount
-		terminal = attempt >= maxAttempts
-		row.ClaimOwner = ""
-		row.ClaimToken = ""
-		if len(errMsg) > 4000 {
-			errMsg = errMsg[:4000]
-		}
-		row.ErrorMsg = errMsg
-		if terminal {
-			row.State = DatasetStateFailed
-			row.ClaimExpiresAt = nil
-			row.CurrentPhase = "failed"
-		} else {
-			row.State = DatasetStatePending
-			backoff := retryBackoff
-			for i := 1; i < attempt && backoff > 0; i++ {
-				backoff *= 2
-				if backoff > 10*time.Minute {
-					backoff = 10 * time.Minute
-					break
-				}
+			if row.ClaimToken != token {
+				return ErrClaimTokenMismatch
 			}
-			expires := time.Now().Add(backoff)
-			row.ClaimExpiresAt = &expires
-			row.CurrentPhase = "retry_wait"
-		}
-		return tx.Save(&row).Error
+			if _, err := requeueInflight(tx, datasetID); err != nil {
+				return err
+			}
+			row.RetryCount++
+			attempt = row.RetryCount
+			terminal = attempt >= maxAttempts
+			row.ClaimOwner = ""
+			row.ClaimToken = ""
+			if len(errMsg) > 4000 {
+				errMsg = errMsg[:4000]
+			}
+			row.ErrorMsg = errMsg
+			if terminal {
+				row.State = DatasetStateFailed
+				row.ClaimExpiresAt = nil
+				row.CurrentPhase = "failed"
+			} else {
+				row.State = DatasetStatePending
+				backoff := retryBackoff
+				for i := 1; i < attempt && backoff > 0; i++ {
+					backoff *= 2
+					if backoff > 10*time.Minute {
+						backoff = 10 * time.Minute
+						break
+					}
+				}
+				expires := time.Now().Add(backoff)
+				row.ClaimExpiresAt = &expires
+				row.CurrentPhase = "retry_wait"
+			}
+			return tx.Save(&row).Error
+		})
 	})
 	if err != nil {
 		return 0, false, err
@@ -639,10 +737,11 @@ func (s *mysqlScheduler) UpdateProgress(ctx context.Context, datasetID, token st
 	})
 }
 
-// CancelInflight drops the live claim for a dataset back into the backlog so a
-// rewrite can start from a clean index. It is a no-op when there is no live
-// lease. The dropped batch is re-marked pending and is reprocessed after the
-// rebuild republishes the dataset documents.
+// CancelInflight drops a dataset's claim back into the backlog so a rewrite can
+// start from a clean index. The caller must hold WithDatasetLock across
+// cancellation and the rewrite. A claim is cleared even after expiry because
+// its worker may still be running. The dropped batch is re-marked pending and
+// is reprocessed after the rebuild republishes the dataset documents.
 func (s *mysqlScheduler) CancelInflight(ctx context.Context, datasetID, token string) error {
 	if s.db == nil {
 		return nil
@@ -657,7 +756,7 @@ func (s *mysqlScheduler) CancelInflight(ctx context.Context, datasetID, token st
 			return err
 		}
 		// A token identifies a claim even after its lease lapsed: the worker
-		// may still be running and could pass the write-lock token check. Clear
+		// may still be running and could pass the write-fence token check. Clear
 		// it whenever one is set, not only while the lease is live, so a stale
 		// worker cannot repopulate the store after the rebuild clears it.
 		if row.ClaimToken == "" {
@@ -711,32 +810,34 @@ func (s *mysqlScheduler) TryClaim(ctx context.Context) (ClaimResult, bool, error
 	var acquired bool
 	// Candidate reads precede the dataset lock. Read committed ensures the
 	// queue reads after that lock see events committed while it was acquired.
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		now := time.Now()
-		// 1) a ready dataset (backlog, no live lease) — claim it directly.
-		if id, ok, err := s.findClaimableID(ctx, tx, now); err != nil {
-			return err
-		} else if ok {
-			cr, ok, e := s.claimRow(ctx, tx, id)
-			if e != nil {
-				return e
+	err := s.withSQLiteWriteLock(ctx, func() error {
+		return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			now := time.Now()
+			// 1) a ready dataset (backlog, no live lease) — claim it directly.
+			if id, ok, err := s.findClaimableID(ctx, tx, now); err != nil {
+				return err
+			} else if ok {
+				cr, ok, e := s.claimRow(ctx, tx, id)
+				if e != nil {
+					return e
+				}
+				res, acquired = cr, ok
+				return nil
 			}
-			res, acquired = cr, ok
-			return nil
-		}
-		// 2) reclaim an expired lease back into backlog, then claim it.
-		if id, ok, e := s.reclaimOne(ctx, tx, now); e != nil {
-			return e
-		} else if ok {
-			cr, ok, e := s.claimRow(ctx, tx, id)
-			if e != nil {
+			// 2) reclaim an expired lease back into backlog, then claim it.
+			if id, ok, e := s.reclaimOne(ctx, tx, now); e != nil {
 				return e
+			} else if ok {
+				cr, ok, e := s.claimRow(ctx, tx, id)
+				if e != nil {
+					return e
+				}
+				res, acquired = cr, ok
+				return nil
 			}
-			res, acquired = cr, ok
 			return nil
-		}
-		return nil
-	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+		}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	})
 	if err != nil {
 		return ClaimResult{}, false, err
 	}
@@ -763,47 +864,46 @@ func (s *mysqlScheduler) findClaimableID(ctx context.Context, tx *gorm.DB, now t
 // inside caller's transaction so the reclaimed row remains locked when the
 // caller claims it.
 func (s *mysqlScheduler) reclaimOne(ctx context.Context, tx *gorm.DB, now time.Time) (string, bool, error) {
-	var rows []entity.KnowledgeCompileDataset
 	inflight := tx.Model(&entity.KnowledgeCompileInflight{}).Select("1").
 		Where("dataset_id = knowledge_compile_docs.dataset_id")
+	var candidate entity.KnowledgeCompileDataset
 	if err := tx.Model(&entity.KnowledgeCompileDataset{}).
 		Where("claim_expires_at IS NOT NULL AND claim_expires_at <= ? AND EXISTS (?)", now, inflight).
-		Find(&rows).Error; err != nil {
+		Order("priority DESC, updated_at ASC").Limit(1).Take(&candidate).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", false, nil
+		}
 		return "", false, err
 	}
-	for _, row := range rows {
-		var cur entity.KnowledgeCompileDataset
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("dataset_id = ?", row.DatasetID).First(&cur).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				continue
-			}
-			return "", false, err
-		}
-		if cur.ClaimExpiresAt != nil && cur.ClaimExpiresAt.After(now) {
-			continue
-		}
-		reclaimed, err := requeueInflight(tx, cur.DatasetID)
-		if err != nil {
-			return "", false, err
-		}
-		if reclaimed == 0 {
-			continue
-		}
-		cur.ClaimOwner = ""
-		cur.ClaimToken = ""
-		cur.ClaimExpiresAt = nil
-		cur.State = DatasetStatePending
-		if err := tx.Save(&cur).Error; err != nil {
-			return "", false, err
-		}
-		common.Warn("knowledge_compile: reclaimed expired inflight lease",
-			zap.String("dataset_id", cur.DatasetID),
-			zap.String("tenant_id", cur.TenantID),
-			zap.Int64("reclaimed_entries", reclaimed))
-		return cur.DatasetID, true, nil
+	cur, found, err := lockSchedulerRow(tx, candidate.DatasetID)
+	if err != nil {
+		return "", false, err
 	}
-	return "", false, nil
+	if !found {
+		return "", false, nil
+	}
+	if cur.ClaimExpiresAt != nil && cur.ClaimExpiresAt.After(now) {
+		return "", false, nil
+	}
+	reclaimed, err := requeueInflight(tx, cur.DatasetID)
+	if err != nil {
+		return "", false, err
+	}
+	if reclaimed == 0 {
+		return "", false, nil
+	}
+	cur.ClaimOwner = ""
+	cur.ClaimToken = ""
+	cur.ClaimExpiresAt = nil
+	cur.State = DatasetStatePending
+	if err := tx.Save(&cur).Error; err != nil {
+		return "", false, err
+	}
+	common.Warn("knowledge_compile: reclaimed expired inflight lease",
+		zap.String("dataset_id", cur.DatasetID),
+		zap.String("tenant_id", cur.TenantID),
+		zap.Int64("reclaimed_entries", reclaimed))
+	return cur.DatasetID, true, nil
 }
 
 // notify is the best-effort wake-up published after a successful Publish. It is
@@ -872,8 +972,7 @@ type fakeRow struct {
 	currentPhase string
 	progressMsg  string
 	retryCount   int
-	// writeMu serializes per-dataset writer side effects and rebuilds, mirroring
-	// the MySQL scheduler's WithDatasetLock row lock.
+	// writeMu serializes per-dataset writer side effects and rebuilds.
 	writeMu sync.Mutex
 }
 
@@ -943,18 +1042,32 @@ func (f *FakeScheduler) publishEntry(tenantID, datasetID string, entry BacklogEn
 }
 
 func (f *FakeScheduler) Claim(_ context.Context, datasetID string) (ClaimResult, bool, error) {
+	return f.claimDataset(datasetID, false)
+}
+
+func (f *FakeScheduler) claimDataset(datasetID string, reclaimExpired bool) (ClaimResult, bool, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	r, ok := f.rows[datasetID]
+	f.mu.Unlock()
 	if !ok {
 		return ClaimResult{}, false, nil
 	}
+	r.writeMu.Lock()
+	defer r.writeMu.Unlock()
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	now := time.Now()
 	if r.state == DatasetStateFailed {
 		return ClaimResult{}, false, nil
 	}
 	if r.expires != nil && r.expires.After(now) {
 		return ClaimResult{}, false, nil
+	}
+	if reclaimExpired && len(r.inflight) > 0 {
+		r.backlog = append(r.backlog, r.inflight...)
+		r.inflight = nil
+		r.owner, r.token, r.expires = "", "", nil
+		r.state = DatasetStatePending
 	}
 	if len(r.backlog) == 0 {
 		return ClaimResult{}, false, nil
@@ -977,11 +1090,15 @@ func (f *FakeScheduler) Claim(_ context.Context, datasetID string) (ClaimResult,
 
 func (f *FakeScheduler) Ack(_ context.Context, datasetID, token string, batch []BacklogEntry) (int, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	r, ok := f.rows[datasetID]
+	f.mu.Unlock()
 	if !ok {
 		return 0, ErrClaimTokenMismatch
 	}
+	r.writeMu.Lock()
+	defer r.writeMu.Unlock()
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if r.token != token {
 		return 0, ErrClaimTokenMismatch
 	}
@@ -1024,9 +1141,16 @@ func (f *FakeScheduler) SetError(_ context.Context, datasetID, token, errMsg str
 
 func (f *FakeScheduler) FailClaim(_ context.Context, datasetID, token, errMsg string, maxAttempts int, retryBackoff time.Duration) (int, bool, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	r, ok := f.rows[datasetID]
-	if !ok || r.token != token {
+	f.mu.Unlock()
+	if !ok {
+		return 0, false, ErrClaimTokenMismatch
+	}
+	r.writeMu.Lock()
+	defer r.writeMu.Unlock()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if r.token != token {
 		return 0, false, ErrClaimTokenMismatch
 	}
 	if maxAttempts < 1 {
@@ -1079,10 +1203,9 @@ func (f *FakeScheduler) UpdateProgress(_ context.Context, datasetID, token strin
 	return nil
 }
 
-// WithDatasetLock executes fn under the per-row write mutex, mirroring the MySQL
-// scheduler's row-lock semantics: a rebuild and a writer's destructive side
-// effect on the same dataset are mutually exclusive. claimToken is read under
-// the lock.
+// WithDatasetLock executes fn under the per-dataset write mutex, mirroring the
+// MySQL scheduler's dedicated write-fence row. Queue events and lease touches
+// remain independent of this fence.
 func (f *FakeScheduler) WithDatasetLock(_ context.Context, datasetID string, fn func(claimToken string) error) error {
 	f.mu.Lock()
 	r, ok := f.rows[datasetID]
@@ -1105,12 +1228,7 @@ func (f *FakeScheduler) CancelInflight(_ context.Context, datasetID, _ string) e
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	r, ok := f.rows[datasetID]
-	if !ok {
-		return nil
-	}
-	now := time.Now()
-	live := r.owner != "" && r.expires != nil && r.expires.After(now)
-	if !live {
+	if !ok || r.token == "" {
 		return nil
 	}
 	r.backlog = append(r.backlog, r.inflight...)
@@ -1118,28 +1236,6 @@ func (f *FakeScheduler) CancelInflight(_ context.Context, datasetID, _ string) e
 	r.owner, r.token, r.expires = "", "", nil
 	r.state = DatasetStatePending
 	return nil
-}
-
-// fakeReclaimExpired finds one dataset with an expired lease and non-empty
-// inflight, moves the inflight batch back to backlog, clears the lease, and
-// marks the row pending — mirroring the MySQL scheduler's reclaimOne. It returns
-// the reclaimed dataset id, or "" when nothing is expired. The lock must already
-// be held by the caller.
-func (f *FakeScheduler) fakeReclaimExpired(now time.Time) string {
-	for id, r := range f.rows {
-		if r.owner != "" && r.expires != nil && r.expires.After(now) {
-			continue
-		}
-		if len(r.inflight) > 0 {
-			r.backlog = append(r.backlog, r.inflight...)
-			r.inflight = nil
-			r.owner, r.token, r.expires = "", "", nil
-			// reclaimOne: inflight -> backlog, lease cleared -> pending.
-			r.state = DatasetStatePending
-			return id
-		}
-	}
-	return ""
 }
 
 // TryClaim mirrors the production flow: claim a ready dataset, otherwise reclaim
@@ -1155,14 +1251,19 @@ func (f *FakeScheduler) TryClaim(ctx context.Context) (ClaimResult, bool, error)
 		}
 	}
 	if readyID == "" {
-		expiredID = f.fakeReclaimExpired(now)
+		for id, r := range f.rows {
+			if r.state != DatasetStateFailed && len(r.inflight) > 0 && (r.expires == nil || !r.expires.After(now)) {
+				expiredID = id
+				break
+			}
+		}
 	}
 	f.mu.Unlock()
 	if readyID != "" {
-		return f.Claim(ctx, readyID)
+		return f.claimDataset(readyID, false)
 	}
 	if expiredID != "" {
-		return f.Claim(ctx, expiredID)
+		return f.claimDataset(expiredID, true)
 	}
 	return ClaimResult{}, false, nil
 }

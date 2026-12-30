@@ -102,16 +102,11 @@ func TestRSSConnectorFingerprintTracksMetadata(t *testing.T) {
 				fields + `</item></channel></rss>`), nil
 		}
 		start := mustTime(t, "2026-01-02T00:00:00Z")
-		session, err := c.OpenSync(t.Context(), SyncRequest{WindowStart: &start})
-		if err != nil {
-			t.Fatal(err)
+		documents := firstSyncBatch(t, c, SyncRequest{WindowStart: &start})
+		if len(documents) != 1 {
+			t.Fatalf("documents = %+v, want one", documents)
 		}
-		defer session.Close()
-		batch, err := session.NextBatch(t.Context())
-		if err != nil || len(batch.Documents) != 1 {
-			t.Fatalf("batch = %+v, err = %v", batch, err)
-		}
-		return batch.Documents[0]
+		return documents[0]
 	}
 
 	const fields = `<category>beta</category><link>https://example.com/v1</link><author>Lee</author>`

@@ -19,18 +19,14 @@ package chunkversion
 import (
 	"context"
 	"errors"
-	"strconv"
 	"testing"
 
-	"github.com/alicebob/miniredis/v2"
-
 	"ragflow/internal/engine"
-	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component"
-	"ragflow/internal/server/config"
 	"ragflow/internal/storage"
+	"ragflow/internal/testutil/kvrockstest"
 )
 
 type imageCursor struct{ engine.DocEngine }
@@ -67,22 +63,9 @@ func (s failingImageStore) Remove(ctx context.Context, bucket, key string, tenan
 	return s.Storage.Remove(ctx, bucket, key, tenantID...)
 }
 
-func imageCleanupStore(t *testing.T) (*miniredis.Miniredis, *kvrocks.Client) {
-	t.Helper()
-	ctx := t.Context()
-	redis := miniredis.RunT(t)
-	port, _ := strconv.Atoi(redis.Port())
-	kv, err := kvrocks.Dial(ctx, config.KvrocksConfig{Host: redis.Host(), Port: port})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { kv.GetClient().Close() })
-	return redis, kv
-}
-
 func TestImageCleanupHandoff(t *testing.T) {
 	ctx := t.Context()
-	redis, kv := imageCleanupStore(t)
+	redis, kv := kvrockstest.New(t)
 	logID := "run"
 	run := component.NewImageUploadRun(&entity.IngestionTask{ID: "task", PipelineLogID: &logID, DatasetID: "kb", DocumentID: "doc"}, kv)
 	if _, err := run.Register(ctx, "chunk", 0, []byte("image")); err != nil {
@@ -113,7 +96,7 @@ func TestImageCleanupHandoff(t *testing.T) {
 
 func TestRetryImageCleanup(t *testing.T) {
 	ctx := t.Context()
-	redis, kv := imageCleanupStore(t)
+	redis, kv := kvrockstest.New(t)
 	factory := storage.GetStorageFactory()
 	defer factory.SetStorage(factory.GetStorage())
 	store := storage.NewMemoryStorage()

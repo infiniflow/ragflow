@@ -755,6 +755,7 @@ func llmTagChunk(
 				r, e := inv.Chat(timeoutCtx, extractorChatRequest{
 					Driver:      target.driver,
 					ModelName:   target.modelName,
+					ModelID:     target.memberID,
 					APIKey:      target.apiKey,
 					BaseURL:     target.baseURL,
 					Messages:    msgs,

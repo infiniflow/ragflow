@@ -46,13 +46,97 @@ func newSearchErrorEngine(t *testing.T, transport searchErrorTransport) *Engine 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &Engine{client: client}
+	return newEngineWithClient(client, nil, nil)
 }
 
 // searchErrorResponse builds a synthetic backend response for the injected
 // transport.
 func searchErrorResponse(status int, body string) *http.Response {
 	return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}
+}
+
+func TestWalkMissingIndices(t *testing.T) {
+	const missing = `{"error":{"type":"index_not_found_exception"}}`
+	const empty = `{"timed_out":false,"_shards":{"failed":0},"hits":{"hits":[]}}`
+	const first = `{"_scroll_id":"s1","timed_out":false,"_shards":{"failed":0},"hits":{"hits":[{"_id":"owner","_index":"populated"}]}}`
+	for _, tc := range []struct {
+		name     string
+		indices  []string
+		status   int
+		body     string
+		wantRows int
+		wantErr  bool
+	}{
+		{"one missing", []string{"populated", "missing"}, 200, first, 1, false},
+		{"all missing", []string{"missing", "absent"}, 200, empty, 0, false},
+		{"ambiguous 404", []string{"populated", "missing"}, 404, missing, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eng := newSearchErrorEngine(t, func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == "/_search/scroll" {
+					return searchErrorResponse(200, empty), nil
+				}
+				if r.URL.Path != "/"+strings.Join(tc.indices, ",")+"/_search" || r.URL.Query().Get("allow_partial_search_results") != "false" {
+					t.Fatalf("expected a complete multi-index search, got %s", r.URL)
+				}
+				if r.URL.Query().Get("ignore_unavailable") != "true" {
+					return searchErrorResponse(404, missing), nil
+				}
+				return searchErrorResponse(tc.status, tc.body), nil
+			})
+			var rows []map[string]any
+			err := eng.Walk(t.Context(), &types.SearchRequest{IndexNames: tc.indices, KbIDs: []string{"kb"}}, func(page []map[string]any) error {
+				rows = append(rows, page...)
+				return nil
+			})
+			if (err != nil) != tc.wantErr || len(rows) != tc.wantRows || (len(rows) == 1 && rows[0]["id"] != "owner") {
+				t.Fatalf("rows=%v err=%v, want %d rows and error=%t", rows, err, tc.wantRows, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestWalkRejectsPartialOpenSearchPage(t *testing.T) {
+	var visits, requests int
+	eng := newSearchErrorEngine(t, func(r *http.Request) (*http.Response, error) {
+		requests++
+		switch requests {
+		case 1:
+			if r.URL.Path != "/chunks/_search" || r.URL.Query().Get("scroll") == "" || r.URL.Query().Get("allow_partial_search_results") != "false" {
+				t.Fatalf("expected a complete scroll, got %s", r.URL)
+			}
+			var body struct {
+				Query map[string]any `json:"query"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := body.Query["match_all"].(map[string]any); !ok {
+				t.Errorf("unfiltered walk query = %v, want match_all", body.Query)
+			}
+			return searchErrorResponse(200, `{"_scroll_id":"s1","timed_out":false,"_shards":{"failed":0},"hits":{"hits":[{"_id":"old"}]}}`), nil
+		case 2:
+			if r.URL.Path != "/_search/scroll" {
+				t.Fatalf("expected scroll continuation, got %s", r.URL)
+			}
+			return searchErrorResponse(200, `{"_scroll_id":"s2","timed_out":false,"_shards":{"failed":1},"hits":{"hits":[{"_id":"partial"}]}}`), nil
+		default:
+			if r.Method != http.MethodDelete {
+				t.Fatalf("expected cursor cleanup, got %s", r.Method)
+			}
+			return searchErrorResponse(200, `{"succeeded":true}`), nil
+		}
+	})
+	err := eng.Walk(t.Context(), &types.SearchRequest{IndexNames: []string{"chunks"}}, func(rows []map[string]any) error {
+		if len(rows) != 1 || rows[0]["id"] != "old" {
+			t.Fatalf("unexpected rows %v", rows)
+		}
+		visits++
+		return nil
+	})
+	if err == nil || visits != 1 || requests != 3 {
+		t.Fatalf("visits=%d requests=%d err=%v", visits, requests, err)
+	}
 }
 
 // TestSearchPropagatesIndexErrors forbids returning apparently complete results after any requested index fails.

@@ -273,7 +273,7 @@ func (e *embedder) embedWithRetry(ctx context.Context, texts []string) ([]models
 		}
 		usage := &common.ModelUsage{StartAt: time.Now()}
 		releaseAdmission := acquireEmbedAdmission(ctx, quota)
-		embeds, err = e.model.Embed(ctx, req, config, usage)
+		embeds, err = e.model.Embed(ctx, req, config, usage, models.ModelCallTaskIngestionEmbedding)
 		releaseAdmission(err)
 		if err == nil {
 			return embeds, usage.InputTokens, nil

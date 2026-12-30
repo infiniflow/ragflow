@@ -243,6 +243,21 @@ func TestHostedProviderConfigsLoadSharedDrivers(t *testing.T) {
 	}
 }
 
+func TestFunASRDiscoveryPreservesSpeechModelTypes(t *testing.T) {
+	dir, restore := setupProviderTestDir(t, "funasr.json")
+	defer restore()
+	if err := InitProviderManager(dir); err != nil {
+		t.Fatalf("InitProviderManager: %v", err)
+	}
+
+	for _, id := range []string{"sensevoice", "SenseVoiceSmall", "paraformer", "paraformer-en"} {
+		models := ParseListModel(ModelList{Models: []ModelListItem{{ID: id}}})
+		if len(models) != 1 || models[0].Name != id || len(models[0].ModelTypes) != 1 || models[0].ModelTypes[0] != modelTypeASR {
+			t.Errorf("expected %q to be listed as ASR with its original ID, got %+v", id, models)
+		}
+	}
+}
+
 func TestBedrockConfigPreservesEmbeddingMaxTokens(t *testing.T) {
 	dir, restore := setupProviderTestDir(t, "bedrock.json")
 	defer restore()

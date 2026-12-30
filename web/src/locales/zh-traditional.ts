@@ -1431,6 +1431,7 @@ export default {
         '在擷取的文字區塊旁顯示文件中繼資料（如標題、頁碼、上傳日期）',
       metadataFields: '中繼資料欄位',
       metadataFieldsTip: '選擇要與每個區塊一起顯示的中繼資料欄位',
+      acceptPrediction: '按 Tab 或 → 採用，按 Esc 忽略。{{suggestion}}',
       messagePlaceholder: '在這裡輸入訊息...',
       addPhotosAndFiles: '新增相片和檔案',
       exit: '離開',
@@ -4245,6 +4246,12 @@ export default {
       searchApiTimePeriodMonth: '過去一個月',
       searchApiTimePeriodYear: '過去一年',
       searchApiApiKeyTip: '必填。請在 searchapi.io 建立 API Key。',
+      automatioSearch: 'Automatio',
+      automatioSearchDescription:
+        '使用 AI 代理平台 Automatio 搜尋網路。每筆結果包含標題、URL、簡短預覽，以及日期（若有）。需要 API Key。',
+      automatioCountryTip: '兩碼國家代碼，例如 us 或 de。留空表示不限。',
+      automatioLanguageTip: '兩碼語言代碼，例如 en 或 de。留空表示不限。',
+      automatioApiKeyTip: '必填。請在 automatio.ai 建立 API Key。',
       serpWizSearch: 'SerpWiz',
       serpWizSearchDescription:
         '使用 SerpWiz Search API 進行 Google 網路搜尋。每筆結果包含標題、URL、描述，以及發布日期（若有）。需要 API Key。',
