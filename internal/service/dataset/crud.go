@@ -61,7 +61,7 @@ func resolvePipelineVersionID(ctx context.Context, db *gorm.DB, pipelineID *stri
 		if v.UserCanvasID != canvasID {
 			return nil, fmt.Errorf("pipeline version %s does not belong to canvas %s: %w", *requestedVersionID, canvasID, service.ErrPipelineVersionMissing)
 		}
-		return requestedVersionID, nil
+		return &v.ID, nil
 	}
 	if v, err := dao.NewUserCanvasVersionDAO().GetLatest(ctx, db, canvasID); err == nil && v != nil {
 		return &v.ID, nil

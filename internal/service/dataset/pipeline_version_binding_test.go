@@ -307,8 +307,8 @@ func dslWithResetMarker(marker string) entity.JSONMap {
 	}
 }
 
-// T7c: an explicit PipelineVersionID (not the latest) is bound as-is when it
-// belongs to the bound pipeline (design section 5 + T7 manual pin).
+// T7c: pin the selected older version by its stored ID, even if the request
+// adds whitespace (design section 5 + T7 manual pin).
 func TestCreateDataset_BindsExplicitPipelineVersion(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
@@ -323,10 +323,11 @@ func TestCreateDataset_BindsExplicitPipelineVersion(t *testing.T) {
 	seedCanvasVersion(t, db, canvasID, verNew, 1000) // verNew is the latest
 
 	parseType := 2
+	requestedVersion := " \t" + verOld + "\n"
 	result, code, err := testDatasetCreateService(t).CreateDataset(ctx, &service.CreateDatasetRequest{
 		Name:              "ds-explicit-version",
 		PipelineID:        &canvasID,
-		PipelineVersionID: &verOld, // explicitly pin the older version
+		PipelineVersionID: &requestedVersion,
 		ParseType:         &parseType,
 	})
 	if err != nil || code != common.CodeSuccess {
@@ -336,8 +337,8 @@ func TestCreateDataset_BindsExplicitPipelineVersion(t *testing.T) {
 	if err := db.Where("id = ?", result["id"]).Take(&kb).Error; err != nil {
 		t.Fatalf("load kb: %v", err)
 	}
-	if kb.PipelineVersionID == nil || *kb.PipelineVersionID != verOld {
-		t.Fatalf("PipelineVersionID = %v, want explicit %s (not latest %s)", kb.PipelineVersionID, verOld, verNew)
+	if got := stringPointerValue(kb.PipelineVersionID); got != verOld {
+		t.Fatalf("PipelineVersionID = %#v, want %q", got, verOld)
 	}
 }
 
@@ -388,9 +389,10 @@ func TestUpdateDataset_RebindsExplicitVersion(t *testing.T) {
 	seedBoundKB(t, db, "kb-repin", canvas1, verOld)
 
 	parseType := 2
+	requestedVersion := " \t" + verNew + "\n"
 	_, code, err := testDatasetUpdateService(t).UpdateDataset(withDatasetTestContext(t.Context(), "tenant-1", "tenant-1"), "kb-repin", service.UpdateDatasetRequest{
 		PipelineID:        &canvas1,
-		PipelineVersionID: &verNew,
+		PipelineVersionID: &requestedVersion,
 		ParseType:         &parseType,
 	})
 	if err != nil || code != common.CodeSuccess {
@@ -400,8 +402,8 @@ func TestUpdateDataset_RebindsExplicitVersion(t *testing.T) {
 	if err := db.Where("id = ?", "kb-repin").Take(&kb).Error; err != nil {
 		t.Fatalf("load kb: %v", err)
 	}
-	if kb.PipelineVersionID == nil || *kb.PipelineVersionID != verNew {
-		t.Fatalf("PipelineVersionID = %v, want re-pinned %s", kb.PipelineVersionID, verNew)
+	if got := stringPointerValue(kb.PipelineVersionID); got != verNew {
+		t.Fatalf("PipelineVersionID = %#v, want %q", got, verNew)
 	}
 }
 
