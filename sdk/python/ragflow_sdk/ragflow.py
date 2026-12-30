@@ -139,7 +139,7 @@ class RAGFlow:
         if language is not None:
             payload["language"] = language
 
-                res = self.post("/datasets", payload)
+        res = self.post("/datasets", payload)
         res = res.json()
         if res.get("code") == 0:
             return DataSet(self, res["data"])
