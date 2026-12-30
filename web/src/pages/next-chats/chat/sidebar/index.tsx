@@ -38,6 +38,7 @@ import { IConversation } from '@/interfaces/database/chat';
 import { useChatSidebarCollapse } from '@/hooks/use-chat-sidebar-collapse';
 import { useSidebarCollapse } from '@/layouts/components/app-sidebar/use-sidebar-collapse';
 import { Routes } from '@/routes';
+import { formatRelativeTime } from '@/utils/date';
 import {
   LucideActivity,
   LucideLayoutList,
@@ -55,6 +56,10 @@ import { useChatUrlParams } from '../../hooks/use-chat-url';
 import { useHandleClickConversationCard } from '../../hooks/use-click-card';
 import { useSelectDerivedConversationList } from '../../hooks/use-select-conversation-list';
 import { ConversationDropdown } from '../conversation-dropdown';
+
+function getConversationRelativeTime(conversation: IConversation) {
+  return formatRelativeTime(conversation.update_time) || undefined;
+}
 
 type ChatSidebarProps = Pick<
   ReturnType<typeof useHandleClickConversationCard>,
@@ -312,9 +317,9 @@ export function ChatSidebar({
         {canCreateSession && (
           <Button
             variant="outline"
-            size="lg"
+            size="default"
             block
-            className="mt-5"
+            className="mt-5 rounded-2xl border-border-default bg-transparent text-sm text-text-primary hover:bg-bg-card"
             onClick={handleNewConversation}
             data-testid="chat-detail-session-new"
           >
@@ -436,6 +441,7 @@ export function ChatSidebar({
               selectedId={conversationId}
               onSelect={handleConversationClick}
               renderActions={renderConversationActions}
+              getDescription={getConversationRelativeTime}
               testIdPrefix="chat-detail-session"
             />
           )}

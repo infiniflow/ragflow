@@ -15,6 +15,16 @@
  */
 
 import dayjs, { type ConfigType } from 'dayjs';
+import relativeTime from 'dayjs/plugin/relativeTime';
+
+dayjs.extend(relativeTime);
+
+export function formatRelativeTime(timestamp?: number) {
+  if (!timestamp) {
+    return '';
+  }
+  return dayjs(timestamp).fromNow();
+}
 
 export function formatDate(date: ConfigType) {
   if (!date) {
