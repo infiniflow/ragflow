@@ -15,6 +15,7 @@
  */
 
 import { DirectionProvider } from '@radix-ui/react-direction';
+import { useCallback, useSyncExternalStore } from 'react';
 import type { PropsWithChildren } from 'react';
 import { useTranslation } from 'react-i18next';
 import { persianDirection } from '@/utils/persian-direction';
@@ -23,9 +24,15 @@ import './persian-direction-provider.css';
 export function PersianDirectionProvider({ children }: PropsWithChildren) {
   const { i18n } = useTranslation(undefined, { useSuspense: false });
 
-  return (
-    <DirectionProvider dir={persianDirection(i18n.resolvedLanguage)}>
-      {children}
-    </DirectionProvider>
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => {
+      i18n.on('languageChanged', onStoreChange);
+      return () => i18n.off('languageChanged', onStoreChange);
+    },
+    [i18n],
   );
+  const getDirection = () => persianDirection(i18n.resolvedLanguage);
+  const direction = useSyncExternalStore(subscribe, getDirection, getDirection);
+
+  return <DirectionProvider dir={direction}>{children}</DirectionProvider>;
 }

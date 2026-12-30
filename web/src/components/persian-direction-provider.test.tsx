@@ -16,6 +16,7 @@
 
 import { act, render, screen } from '@testing-library/react';
 import { createInstance } from 'i18next';
+import { useEffect } from 'react';
 import { I18nextProvider } from 'react-i18next';
 import { PersianDirectionProvider } from './persian-direction-provider';
 import { RadioGroup, RadioGroupItem } from './ui/radio-group';
@@ -91,6 +92,31 @@ describe('Persian direction provider', () => {
     await act(async () => {
       await i18n.changeLanguage('en');
     });
+    expectDirection('ltr');
+  });
+
+  test('reconciles direction after a child changes locale on mount', async () => {
+    const i18n = await instance();
+    i18n.addResourceBundle('fa', 'translation', { hello: 'سلام' });
+    await i18n.changeLanguage('fa');
+
+    function SwitchOnMount() {
+      useEffect(() => {
+        void i18n.changeLanguage('en');
+      }, []);
+
+      return <Controls />;
+    }
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PersianDirectionProvider>
+          <SwitchOnMount />
+        </PersianDirectionProvider>
+      </I18nextProvider>,
+    );
+
+    expect(i18n.resolvedLanguage).toBe('en');
     expectDirection('ltr');
   });
 
