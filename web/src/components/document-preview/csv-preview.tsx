@@ -61,39 +61,48 @@ const CSVFileViewer: React.FC<FileViewerProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLDivElement>(null);
   const [naturalWidth, setNaturalWidth] = useState(0);
+  const [scrollTop, setScrollTop] = useState(0);
 
   useEffect(() => {
+    let active = true;
     const loadCSV = async () => {
+      setIsLoading(true);
+      setData(null);
+      if (containerRef.current) containerRef.current.scrollTop = 0;
+      setScrollTop(0);
       try {
         const res = await request(url, {
           method: 'GET',
           responseType: 'blob',
           onError: () => {
+            if (!active) return;
             message.error('file load failed');
             setIsLoading(false);
           },
         });
 
         // Handles UTF-8/UTF-16 (BOM) as well as GB2312/GBK files
+        if (!active) return;
         const csvText = await decodeBlobText(res.data);
+        if (!active) return;
         setData(parseDelimitedText(csvText, fileType));
       } catch (error) {
+        if (!active) return;
         message.error('CSV file parse failed');
         console.error('Error loading CSV file:', error);
       } finally {
-        setIsLoading(false);
+        if (active) setIsLoading(false);
       }
     };
 
     loadCSV();
 
     return () => {
-      setData(null);
+      active = false;
     };
   }, [url, fileType]);
 
   // Virtual row rendering state
-  const [scrollTop, setScrollTop] = useState(0);
   const [containerHeight, setContainerHeight] = useState(0);
   const rowHeight = 36;
 
