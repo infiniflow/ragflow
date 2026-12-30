@@ -118,7 +118,7 @@ class DataSet(Base):
         ids: list[str] | None = None,
         name: str | None = None,
         keywords: str | None = None,
-        page_size: int = 30,
+        page_size: object = 30,
         orderby: str = "create_time",
         desc: bool = True,
         create_time_from: int = 0,
