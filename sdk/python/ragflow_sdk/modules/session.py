@@ -39,6 +39,18 @@ class Session(Base):
         elif res_dict.get("chat_id") is not None:
             self.__session_type = "chat"
         super().__init__(rag, res_dict)
+        # Server payloads carry history as "message" (singular); keep the
+        # public "messages" attribute in sync with it (and vice versa).
+        if "messages" in res_dict and res_dict["messages"] is not None:
+            history = res_dict["messages"]
+        elif "message" in res_dict:
+            history = res_dict["message"]
+        else:
+            history = self.messages
+        if history is None:
+            history = []
+        self.messages = list(history) if isinstance(history, (list, tuple)) else history
+        self.message = self.messages
 
     def ask(
         self,
