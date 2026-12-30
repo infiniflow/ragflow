@@ -459,6 +459,19 @@ func (b *BaseModel) EndpointURL(apiConfig *APIConfig, suffix string) (string, er
 	return joinURL(baseURL, suffix), nil
 }
 
+// fetchModelsBody validates credentials, resolves the models endpoint URL,
+// and performs the authenticated GET request for a provider's model listing.
+func (b *BaseModel) fetchModelsBody(ctx context.Context, apiConfig *APIConfig) ([]byte, error) {
+	if err := b.APIConfigCheck(apiConfig); err != nil {
+		return nil, err
+	}
+	endpoint, err := b.EndpointURL(apiConfig, b.URLSuffix.Models)
+	if err != nil {
+		return nil, err
+	}
+	return b.doGetRequest(ctx, endpoint, apiConfig, nonStreamCallTimeout)
+}
+
 // joinURL concatenates a resolved base URL with an API path suffix.
 // Some providers keep the API version in url_suffix (MiniMax's
 // "v1/text/chatcompletion_v2", Anthropic's "v1/messages", Xinference's

@@ -349,25 +349,12 @@ func FetchProviderModels(ctx context.Context, providerName, apiKey, baseURL, reg
 			}
 		}
 	}
-	if remoteFetched && bedrockAPIKeyAuth {
-		if len(remoteModels) == 0 {
-			return nil, common.NewCodedError(common.CodeDataError, "No Bedrock models were discovered")
+	if remoteFetched {
+		var filterErr error
+		staticModels, filterErr = reconcileStaticCatalogModels(providerName, bedrockAPIKeyAuth, staticModels, remoteModels)
+		if filterErr != nil {
+			return nil, filterErr
 		}
-		remoteNames := make(map[string]struct{}, len(remoteModels))
-		for _, model := range remoteModels {
-			if name, ok := model["name"].(string); ok {
-				remoteNames[providerModelKey(name)] = struct{}{}
-			}
-		}
-		filtered := staticModels[:0]
-		for _, model := range staticModels {
-			if name, ok := model["name"].(string); ok {
-				if _, exists := remoteNames[providerModelKey(name)]; exists {
-					filtered = append(filtered, model)
-				}
-			}
-		}
-		staticModels = filtered
 	}
 
 	// 3. Nothing to show. A failed live fetch is reported here rather than being
@@ -390,7 +377,65 @@ func FetchProviderModels(ctx context.Context, providerName, apiKey, baseURL, reg
 	return result, nil
 }
 
-// mergeProviderModels collapses the bundled catalog listing and a live upstream
+// reconcileStaticCatalogModels adjusts bundled catalog entries after a
+// successful live model listing. Bedrock API-key auth intersects the static
+// catalog with discovered models, while multi-group Ainestra Cloud listings
+// that return route-prefixed IDs ("<route_slug>/<model>") drop uncallable bare
+// catalog entries.
+func reconcileStaticCatalogModels(
+	providerName string,
+	bedrockAPIKeyAuth bool,
+	staticModels, remoteModels []map[string]interface{},
+) ([]map[string]interface{}, error) {
+	if bedrockAPIKeyAuth {
+		return filterBedrockStaticModels(staticModels, remoteModels)
+	}
+	if strings.EqualFold(providerName, "Ainestra Cloud") && hasRoutePrefixedModel(remoteModels) {
+		return filterOutBareModels(staticModels), nil
+	}
+	return staticModels, nil
+}
+
+func filterBedrockStaticModels(staticModels, remoteModels []map[string]interface{}) ([]map[string]interface{}, error) {
+	if len(remoteModels) == 0 {
+		return nil, common.NewCodedError(common.CodeDataError, "No Bedrock models were discovered")
+	}
+	remoteNames := make(map[string]struct{}, len(remoteModels))
+	for _, model := range remoteModels {
+		if name, ok := model["name"].(string); ok {
+			remoteNames[providerModelKey(name)] = struct{}{}
+		}
+	}
+	filtered := staticModels[:0]
+	for _, model := range staticModels {
+		if name, ok := model["name"].(string); ok {
+			if _, exists := remoteNames[providerModelKey(name)]; exists {
+				filtered = append(filtered, model)
+			}
+		}
+	}
+	return filtered, nil
+}
+
+func hasRoutePrefixedModel(modelsList []map[string]interface{}) bool {
+	for _, model := range modelsList {
+		if name, ok := model["name"].(string); ok && strings.Contains(strings.TrimSpace(name), "/") {
+			return true
+		}
+	}
+	return false
+}
+
+func filterOutBareModels(modelsList []map[string]interface{}) []map[string]interface{} {
+	filtered := make([]map[string]interface{}, 0, len(modelsList))
+	for _, model := range modelsList {
+		if name, ok := model["name"].(string); ok && strings.Contains(strings.TrimSpace(name), "/") {
+			filtered = append(filtered, model)
+		}
+	}
+	return filtered
+}
+
 // listing into a single entry per model, sorted by name.
 //
 // Names are matched case-insensitively and trimmed — an upstream listing can

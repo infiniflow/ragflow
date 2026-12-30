@@ -214,7 +214,9 @@ type ListModelResponse struct {
 	MaxBatchSize       *int           `json:"max_batch_size"` // used by embedding models
 	Dimensions         []int          `json:"dimensions"`
 	// Features names the capabilities the provider's listing declares, such as
-	// FeatureTools. Empty means the listing does not say.
+	// FeatureTools. A nil slice means the listing did not declare capabilities
+	// (so merged catalog features are inherited); a non-nil empty slice means
+	// the listing explicitly declared none (suppressing catalog inheritance).
 	Features []string `json:"features,omitempty"`
 }
 

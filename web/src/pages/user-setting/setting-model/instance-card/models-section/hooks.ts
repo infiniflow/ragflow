@@ -81,6 +81,7 @@ export const API_KEY_GATED_LIST_PROVIDERS: string[] = [
   LLMFactory.WorldRouter,
   LLMFactory.AMDTokenLab,
   LLMFactory.Airub,
+  LLMFactory.AinestraCloud,
 ];
 
 /**
@@ -131,8 +132,9 @@ export const normalizeModelTypes = (raw: unknown): string[] =>
  */
 export const buildModelInfo = (
   items: IProviderModelItem[],
-  // New (draft) instances default every model to tool-calling enabled;
-  // an explicit per-model `extra.is_tools` below still overrides it.
+  // New (draft) instances default silent listings (`features` omitted/null)
+  // to tool-calling enabled; an explicit feature array (including `[]`) or an
+  // explicit per-model `extra.is_tools` below still takes precedence.
   defaultToolsEnabled = false,
 ): IModelInfo[] =>
   items.map((m) => ({
@@ -140,7 +142,9 @@ export const buildModelInfo = (
     model_type: m.model_types ?? [],
     max_tokens: m.max_tokens ?? 0,
     extra: {
-      is_tools: defaultToolsEnabled || hasToolFeature(m.features),
+      is_tools: Array.isArray(m.features)
+        ? hasToolFeature(m.features)
+        : defaultToolsEnabled,
       ...(m.extra ?? {}),
     },
   }));
@@ -1218,7 +1222,12 @@ export function useModelEdit({
     // Mirror the persisted default for models that carry no explicit
     // `extra.is_tools` flag - otherwise the switch reads "off" here but
     // turns on as soon as the instance is saved.
-    if (defaultToolsEnabled && !featureBooleans.has('is_tools')) {
+    if (
+      defaultToolsEnabled &&
+      !featureBooleans.has('is_tools') &&
+      (!Array.isArray(editingModel.features) ||
+        hasToolFeature(editingModel.features))
+    ) {
       features.push('is_tools');
     }
     // Remaining extra fields (non-feature: element-format selects, etc.).

@@ -289,6 +289,35 @@ func TestMergeProviderModelsPreservesExplicitEmptyRemoteFeatures(t *testing.T) {
 	}
 }
 
+func TestReconcileStaticCatalogModelsForAinestra(t *testing.T) {
+	static := []map[string]interface{}{
+		{"name": "claude-opus-5-6", "model_types": []string{"chat", "vision"}},
+		{"name": "deepseek-v4-pro", "model_types": []string{"chat"}},
+	}
+
+	prefixedRemote := []map[string]interface{}{
+		{"name": "claude-max/claude-opus-5-6", "model_types": []string{"chat", "vision"}},
+	}
+	reconciled, err := reconcileStaticCatalogModels("Ainestra Cloud", false, static, prefixedRemote)
+	if err != nil {
+		t.Fatalf("reconcileStaticCatalogModels(prefixed): %v", err)
+	}
+	if len(reconciled) != 0 {
+		t.Fatalf("prefixed static = %v, want bare entries dropped", reconciled)
+	}
+
+	bareRemote := []map[string]interface{}{
+		{"name": "claude-opus-5-6", "model_types": []string{"chat", "vision"}},
+	}
+	kept, err := reconcileStaticCatalogModels("Ainestra Cloud", false, static, bareRemote)
+	if err != nil {
+		t.Fatalf("reconcileStaticCatalogModels(bare): %v", err)
+	}
+	if len(kept) != len(static) {
+		t.Fatalf("bare static len = %d, want %d", len(kept), len(static))
+	}
+}
+
 func TestMergeProviderModelsKeepsCatalogTypesOverInferredTypes(t *testing.T) {
 	static := []map[string]interface{}{
 		{"name": "vision-chat", "model_types": []string{"chat", "vision"}},

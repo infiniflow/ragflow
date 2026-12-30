@@ -18,9 +18,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { useRef } from 'react';
 
+import { LLMFactory } from '@/constants/llm';
 import { modelNameKey } from '@/utils/llm-util';
 import { SAVED_CREDENTIAL_MASK, useInstanceSaveState } from '../hooks';
 import {
+  API_KEY_GATED_LIST_PROVIDERS,
+  buildModelInfo,
   DRAFT_INSTANCE_SENTINEL,
   useModelMutations,
   useModelsCatalog,
@@ -743,6 +746,48 @@ describe('model edit tool-calling default', () => {
       });
     });
     expect(result.current.editDefaultValues?.features).toEqual([]);
+  });
+
+  it('keeps an explicit empty feature list off for drafts', () => {
+    const built = buildModelInfo(
+      [
+        {
+          name: 'silent-model',
+          model_types: ['chat'],
+          max_tokens: 4096,
+          features: null,
+        },
+        {
+          name: 'no-tools-model',
+          model_types: ['chat'],
+          max_tokens: 4096,
+          features: [],
+        },
+        {
+          name: 'tools-model',
+          model_types: ['chat'],
+          max_tokens: 4096,
+          features: ['is_tools'],
+        },
+      ],
+      true,
+    );
+    expect(built.map((m) => m.extra?.is_tools)).toEqual([true, false, true]);
+
+    const { result } = renderEdit(true);
+    act(() => {
+      result.current.setEditingModel({
+        name: 'no-tools-model',
+        model_types: ['chat'],
+        max_tokens: 4096,
+        features: [],
+      });
+    });
+    expect(result.current.editDefaultValues?.features).toEqual([]);
+  });
+
+  it('gates Ainestra Cloud live model listing behind an API key', () => {
+    expect(API_KEY_GATED_LIST_PROVIDERS).toContain(LLMFactory.AinestraCloud);
   });
 
   it('leaves the switch off for saved instances', () => {

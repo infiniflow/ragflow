@@ -18,13 +18,45 @@ package models
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"ragflow/internal/common"
 	"strings"
 )
 
 const ainestraProviderName = "Ainestra Cloud"
+
+var ainestraNonChatTypes = map[string]struct{}{
+	"image":            {},
+	"image_generation": {},
+	"image-generation": {},
+	"video":            {},
+	"video_generation": {},
+	"video-generation": {},
+	"music":            {},
+	"music_generation": {},
+	"music-generation": {},
+	"audio":            {},
+	"tts":              {},
+	"stt":              {},
+	"asr":              {},
+	"speech":           {},
+	"transcription":    {},
+	"3d":               {},
+	"3d_generation":    {},
+	"3d-generation":    {},
+	"embedding":        {},
+	"embeddings":       {},
+	"rerank":           {},
+	"reranker":         {},
+	"moderation":       {},
+}
+
+var ainestraExplicitChatTypes = map[string]struct{}{
+	"chat":            {},
+	"chat_completion": {},
+	"chat-completion": {},
+	"llm":             {},
+	"text":            {},
+}
 
 type AinestraModel struct {
 	*OpenAIAPICompatibleModel
@@ -46,129 +78,24 @@ func (m *AinestraModel) NewInstance(baseURL map[string]string) ModelDriver {
 	return NewAinestraModel(baseURL, m.baseModel.URLSuffix)
 }
 
-type ainestraModelList struct {
-	Data []ainestraModelListItem `json:"data"`
-}
-
-type ainestraModelListItem struct {
-	ID               string   `json:"id"`
-	Type             string   `json:"type"`
-	Task             string   `json:"task"`
-	SupportAPIs      []string `json:"support_apis"`
-	SupportedAPIs    []string `json:"supported_apis"`
-	Endpoints        []string `json:"endpoints"`
-	ContextLength    *int     `json:"context_length"`
-	ContextWindow    *int     `json:"context_window"`
-	MaxOutputTokens  *int     `json:"max_output_tokens"`
-	MaxTokens        *int     `json:"max_tokens"`
-	SupportsVision   *bool    `json:"supports_vision"`
-	SupportsTools    *bool    `json:"supports_tools"`
-	InputModalities  []string `json:"input_modalities"`
-	OutputModalities []string `json:"output_modalities"`
-	Modalities       struct {
-		Input  []string `json:"input"`
-		Output []string `json:"output"`
-	} `json:"modalities"`
-	Architecture struct {
-		InputModalities  []string `json:"input_modalities"`
-		OutputModalities []string `json:"output_modalities"`
-	} `json:"architecture"`
-}
-
 // ListModels fetches Ainestra Cloud's live /models response, filters out
 // non-chat media models (image, video, music, 3D, audio, embedding, rerank),
-// deduplicates entries, and preserves live token limits and vision metadata.
-// When a payload omits metadata — including multi-group aggregated model IDs
-// formatted as "<route_slug>/<model>" — it falls back to the bundled
-// conf/models/ainestra.json catalog before falling back to name inference.
+// deduplicates entries, and preserves live token limits, vision metadata, and
+// tool-calling support. When a payload omits metadata — including multi-group
+// aggregated model IDs formatted as "<route_slug>/<model>" — it falls back to
+// the bundled conf/models/ainestra.json catalog before falling back to name
+// inference.
 func (m *AinestraModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
-	if err := m.baseModel.APIConfigCheck(apiConfig); err != nil {
-		return nil, err
-	}
-
-	url, err := m.baseModel.EndpointURL(apiConfig, m.baseModel.URLSuffix.Models)
-	if err != nil {
-		return nil, err
-	}
-
-	body, err := m.baseModel.doGetRequest(ctx, url, apiConfig, nonStreamCallTimeout)
-	if err != nil {
-		return nil, err
-	}
-
-	var list ainestraModelList
-	if err = json.Unmarshal(body, &list); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
-	}
-	if list.Data == nil {
-		return nil, fmt.Errorf("invalid models list format")
-	}
-
-	pm := GetProviderManager()
-	var provider *Provider
-	if pm != nil {
-		provider = pm.FindProvider(ainestraProviderName)
-	}
-
-	seen := make(map[string]struct{}, len(list.Data))
-	models := make([]ListModelResponse, 0, len(list.Data))
-	for _, item := range list.Data {
-		name := strings.TrimSpace(item.ID)
-		if name == "" {
-			continue
-		}
-		if _, dup := seen[name]; dup {
-			continue
-		}
-		if !ainestraIsChatCandidate(item) {
-			continue
-		}
-		seen[name] = struct{}{}
-
-		entry := ainestraLookupCatalogEntry(pm, provider, name)
-		resp := ListModelResponse{Name: name}
-
-		if ctxLen := ainestraFirstPositiveInt(item.ContextLength, item.ContextWindow); ctxLen != nil {
-			resp.ContextLength = ctxLen
-		} else if entry != nil && entry.ContextLength != nil {
-			v := *entry.ContextLength
-			resp.ContextLength = &v
-		}
-
-		if maxOut := ainestraFirstPositiveInt(item.MaxOutputTokens, item.MaxTokens); maxOut != nil {
-			resp.MaxOutput = maxOut
-		} else if entry != nil && entry.MaxOutput != nil {
-			v := *entry.MaxOutput
-			resp.MaxOutput = &v
-		}
-
-		if hasVision, declared := ainestraDeclaredVision(item); declared {
-			resp.ModelTypes = []string{modelTypeChat}
-			if hasVision {
-				resp.ModelTypes = append(resp.ModelTypes, modelTypeVision)
-			}
-			resp.ModelTypesInferred = false
-		} else if entry != nil && len(entry.ModelTypes) > 0 {
-			resp.ModelTypes = append([]string(nil), entry.ModelTypes...)
-			resp.ModelTypesInferred = false
-		} else {
-			inferTarget := name
-			if baseName, ok := ainestraStripRouteSlug(name); ok {
-				inferTarget = baseName
-			}
-			inferred := InferModelTypes(inferTarget)
-			if !ainestraContainsFold(inferred, modelTypeChat) {
-				continue
-			}
-			resp.ModelTypes = inferred
-			resp.ModelTypesInferred = true
-		}
-
-		resp.Features = ainestraResolvedFeatures(item, entry)
-
-		models = append(models, resp)
-	}
-	return models, nil
+	return discoverOpenAIModels(ctx, &m.baseModel, apiConfig, openAIModelDiscoveryOptions{
+		providerName:          ainestraProviderName,
+		dedupe:                true,
+		requireChatInference:  true,
+		includeItem:           ainestraIsChatCandidate,
+		hasExplicitChatSignal: ainestraHasExplicitChatSignal,
+		lookupCatalog:         ainestraLookupCatalogEntry,
+		inferName:             ainestraInferenceTarget,
+		resolveFeatures:       ainestraResolvedFeatures,
+	})
 }
 
 // CheckConnection verifies connectivity with Ainestra Cloud's model-list endpoint.
@@ -178,9 +105,6 @@ func (m *AinestraModel) CheckConnection(ctx context.Context, apiConfig *APIConfi
 }
 
 func ainestraLookupCatalogEntry(pm *ProviderManager, provider *Provider, name string) *Model {
-	if pm == nil || provider == nil {
-		return nil
-	}
 	if entry := pm.FindModel(provider, name); entry != nil {
 		return entry
 	}
@@ -188,6 +112,13 @@ func ainestraLookupCatalogEntry(pm *ProviderManager, provider *Provider, name st
 		return pm.FindModel(provider, baseName)
 	}
 	return nil
+}
+
+func ainestraInferenceTarget(name string) string {
+	if baseName, ok := ainestraStripRouteSlug(name); ok {
+		return baseName
+	}
+	return name
 }
 
 func ainestraStripRouteSlug(name string) (string, bool) {
@@ -198,22 +129,21 @@ func ainestraStripRouteSlug(name string) (string, bool) {
 	return strings.TrimSpace(name[idx+1:]), true
 }
 
-func ainestraIsChatCandidate(item ainestraModelListItem) bool {
-	if apis := ainestraSupportedAPIs(item); len(apis) > 0 {
-		if !ainestraSupportsChatCompletions(apis) {
-			return false
-		}
-	}
-	if ainestraIsNonChatType(item.Type) || ainestraIsNonChatType(item.Task) {
+func ainestraIsChatCandidate(item openAIModelListItem) bool {
+	if apis := ainestraSupportedAPIs(item); len(apis) > 0 && !ainestraSupportsChatCompletions(apis) {
 		return false
 	}
-	if outMods := ainestraOutputModalities(item); len(outMods) > 0 && !ainestraContainsFold(outMods, "text") {
-		return false
-	}
-	return true
+	return !ainestraIsNonChatType(item.Type) && !ainestraIsNonChatType(item.Task)
 }
 
-func ainestraSupportedAPIs(item ainestraModelListItem) []string {
+func ainestraHasExplicitChatSignal(item openAIModelListItem) bool {
+	if apis := ainestraSupportedAPIs(item); len(apis) > 0 && ainestraSupportsChatCompletions(apis) {
+		return true
+	}
+	return ainestraIsExplicitChatType(item.Type) || ainestraIsExplicitChatType(item.Task)
+}
+
+func ainestraSupportedAPIs(item openAIModelListItem) []string {
 	if len(item.SupportAPIs) > 0 {
 		return item.SupportAPIs
 	}
@@ -234,60 +164,16 @@ func ainestraSupportsChatCompletions(apis []string) bool {
 }
 
 func ainestraIsNonChatType(raw string) bool {
-	normalized := strings.ToLower(strings.TrimSpace(raw))
-	if normalized == "" {
-		return false
-	}
-	switch normalized {
-	case "image", "image_generation", "image-generation",
-		"video", "video_generation", "video-generation",
-		"music", "music_generation", "music-generation",
-		"audio", "tts", "stt", "asr", "speech", "transcription",
-		"3d", "3d_generation", "3d-generation",
-		"embedding", "embeddings", "rerank", "reranker", "moderation":
-		return true
-	default:
-		return false
-	}
+	_, blocked := ainestraNonChatTypes[strings.ToLower(strings.TrimSpace(raw))]
+	return blocked
 }
 
-func ainestraFirstPositiveInt(values ...*int) *int {
-	for _, ptr := range values {
-		if ptr != nil && *ptr > 0 {
-			v := *ptr
-			return &v
-		}
-	}
-	return nil
+func ainestraIsExplicitChatType(raw string) bool {
+	_, explicit := ainestraExplicitChatTypes[strings.ToLower(strings.TrimSpace(raw))]
+	return explicit
 }
 
-func ainestraOutputModalities(item ainestraModelListItem) []string {
-	if len(item.OutputModalities) > 0 {
-		return item.OutputModalities
-	}
-	if len(item.Modalities.Output) > 0 {
-		return item.Modalities.Output
-	}
-	return item.Architecture.OutputModalities
-}
-
-func ainestraDeclaredVision(item ainestraModelListItem) (bool, bool) {
-	if item.SupportsVision != nil {
-		return *item.SupportsVision, true
-	}
-	for _, mods := range [][]string{
-		item.InputModalities,
-		item.Modalities.Input,
-		item.Architecture.InputModalities,
-	} {
-		if len(mods) > 0 {
-			return ainestraContainsFold(mods, "image"), true
-		}
-	}
-	return false, false
-}
-
-func ainestraResolvedFeatures(item ainestraModelListItem, entry *Model) []string {
+func ainestraResolvedFeatures(item openAIModelListItem, entry *Model) []string {
 	if item.SupportsTools != nil {
 		if *item.SupportsTools {
 			return []string{FeatureTools}
@@ -298,13 +184,4 @@ func ainestraResolvedFeatures(item ainestraModelListItem, entry *Model) []string
 		return []string{FeatureTools}
 	}
 	return nil
-}
-
-func ainestraContainsFold(values []string, target string) bool {
-	for _, value := range values {
-		if strings.EqualFold(strings.TrimSpace(value), target) {
-			return true
-		}
-	}
-	return false
 }
