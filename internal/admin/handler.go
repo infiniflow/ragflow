@@ -60,6 +60,8 @@ type ErrorResponse struct {
 	Message string `json:"message"`
 }
 
+var errEmptyAdminBody = errors.New("empty request body")
+
 func readAndBindAdminJSON(c *gin.Context, dst any) (tooLarge bool, err error) {
 	if c.Request == nil || c.Request.Body == nil {
 		return false, errors.New("invalid request")
@@ -73,7 +75,17 @@ func readAndBindAdminJSON(c *gin.Context, dst any) (tooLarge bool, err error) {
 		}
 		return false, readErr
 	}
-	return false, binding.JSON.BindBody(body, dst)
+	if len(body) == 0 {
+		return false, errEmptyAdminBody
+	}
+	if err := binding.JSON.BindBody(body, dst); err != nil {
+		return false, err
+	}
+	// Gin decodes the first value only. Allow whitespace after it, but no other data.
+	if !json.Valid(body) {
+		return false, errors.New("unexpected data after JSON value")
+	}
+	return false, nil
 }
 
 func bindAdminJSON(c *gin.Context, dst any, onBadRequest func(error)) bool {
@@ -713,9 +725,14 @@ func (h *Handler) RestartService(c *gin.Context) {
 // ListVariables handle list variables
 func (h *Handler) ListVariables(c *gin.Context) {
 	ctx := c.Request.Context()
-	// Check if request has body content
-	if c.Request.ContentLength == 0 || c.Request.ContentLength == -1 {
-		// List all variables
+	var req struct {
+		VarName string `json:"var_name"`
+	}
+	tooLarge, err := readAndBindAdminJSON(c, &req)
+	if tooLarge {
+		return
+	}
+	if errors.Is(err, errEmptyAdminBody) {
 		variables, err := h.service.ListAllVariables(ctx)
 		if err != nil {
 			common.RespondError(c, common.CodeServerError, err.Error())
@@ -725,13 +742,8 @@ func (h *Handler) ListVariables(c *gin.Context) {
 		return
 	}
 
-	// Get single variable by var_name from request body
-	var req struct {
-		VarName string `json:"var_name"`
-	}
-	if !bindAdminJSON(c, &req, func(err error) {
+	if err != nil {
 		common.RespondError(c, common.CodeBadRequest, "Invalid request body: "+err.Error())
-	}) {
 		return
 	}
 

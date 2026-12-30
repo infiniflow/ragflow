@@ -185,6 +185,33 @@ func TestReportsHardening(t *testing.T) {
 		}
 	})
 
+	t.Run("accepts only one JSON value per heartbeat", func(t *testing.T) {
+		const heartbeat = `{"report_type":"heartbeat","server_id":"node-1","server_type":"api"}`
+		for _, tc := range []struct {
+			name   string
+			suffix string
+			status int
+		}{
+			{"trailing garbage", "xyz", http.StatusBadRequest},
+			{"second JSON value", "\n{}", http.StatusBadRequest},
+			{"trailing whitespace", " \t\r\n", http.StatusOK},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				handler := newTestAdminHandler(t)
+				req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/reports", strings.NewReader(heartbeat+tc.suffix))
+				req.Header.Set("Content-Type", "application/json")
+				resp := httptest.NewRecorder()
+				handler.ServeHTTP(resp, req)
+				if resp.Code != tc.status {
+					t.Errorf("status = %d, want %d; body = %s", resp.Code, tc.status, resp.Body.String())
+				}
+				if _, stored := GlobalServerStore.GetServerInfo("node-1"); stored != (tc.status == http.StatusOK) {
+					t.Errorf("heartbeat stored = %t, want %t", stored, tc.status == http.StatusOK)
+				}
+			})
+		}
+	})
+
 	t.Run("rejects oversized JSON request body with 413 for fixed and chunked transfers", func(t *testing.T) {
 		t.Setenv("MAX_JSON_CONTENT_LENGTH", "256")
 		handler := newTestAdminHandler(t)

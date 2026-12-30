@@ -218,6 +218,60 @@ func TestSetVariableRejectsUnusableRequests(t *testing.T) {
 	}
 }
 
+func TestListVariablesOptionalBody(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Setenv("MAX_JSON_CONTENT_LENGTH", "64")
+	handler, db := setupSetVariableHandler(t)
+	if err := db.Create(&[]entity.SystemSettings{{Name: "mail.port"}, {Name: "mail.server"}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	engine := gin.New()
+	engine.Use(requestBodyLimitMiddleware())
+	engine.GET("/api/v1/admin/variables", handler.ListVariables)
+
+	const query = `{"var_name":"mail.server"}`
+	oversized := query + strings.Repeat(" ", 65-len(query))
+	for _, tc := range []struct {
+		name    string
+		body    string
+		chunked bool
+		status  int
+		code    common.ErrorCode
+		count   int
+	}{
+		{"empty", "", false, http.StatusOK, common.CodeSuccess, 2},
+		{"chunked empty", "", true, http.StatusOK, common.CodeSuccess, 2},
+		{"chunked query at limit", oversized[:64], true, http.StatusOK, common.CodeSuccess, 1},
+		{"chunked whitespace", "  ", true, http.StatusOK, common.CodeBadRequest, 0},
+		{"chunked over limit", oversized, true, http.StatusRequestEntityTooLarge, common.CodeBadRequest, 0},
+		{"fixed over limit", oversized, false, http.StatusRequestEntityTooLarge, common.CodeBadRequest, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/variables", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			if tc.chunked {
+				req.ContentLength = -1
+				req.TransferEncoding = []string{"chunked"}
+			}
+			resp := httptest.NewRecorder()
+			engine.ServeHTTP(resp, req)
+			var result struct {
+				Code common.ErrorCode        `json:"code"`
+				Data []entity.SystemSettings `json:"data"`
+			}
+			if err := json.Unmarshal(resp.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if resp.Code != tc.status || result.Code != tc.code || len(result.Data) != tc.count {
+				t.Fatalf("status = %d, body = %s; want status %d, code %d, %d settings", resp.Code, resp.Body.String(), tc.status, tc.code, tc.count)
+			}
+			if tc.count == 1 && result.Data[0].Name != "mail.server" {
+				t.Fatalf("got setting %q, want mail.server", result.Data[0].Name)
+			}
+		})
+	}
+}
+
 func TestSetVariableRejectsMalformedBody(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	handler, _ := setupSetVariableHandler(t)
