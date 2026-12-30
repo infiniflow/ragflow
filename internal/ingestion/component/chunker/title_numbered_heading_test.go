@@ -245,3 +245,130 @@ func TestResolveTitleLevels_InlineChineseClauses(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveTitleLevels_MixedCJKAndASCIIParagraphStaysBody(t *testing.T) {
+	bookLevels := [][]string{{
+		`第[0-9]+章`,
+		`第[0-9]+节`,
+		`[0-9]{1,2}[\. 、]`,
+		`[0-9]{1,2}\.[0-9]{1,2}($|[^a-zA-Z/%~.-])`,
+		`[0-9]{1,2}\.[0-9]{1,2}\.[0-9]{1,2}`,
+	}}
+	p := &titleChunkerParam{}
+	p.Update(map[string]any{
+		"levels":                  bookLevels,
+		"hierarchy":               5,
+		"include_heading_content": true,
+	})
+
+	headings := []string{
+		"1. RAGFlow API 接口说明",
+		"1.1 Overview",
+		"1.2.3 Deployment Guide",
+		"1.2.3. RAGFlow v2.0 API",
+		"2. 什么是 RAGFlow？",
+		"3. 注意！！",
+	}
+	bodyLines := []string{
+		"7. 总结并记录结果。说明服务版本、运行模式、HTTP、JSON、REST、gRPC 响应状态和异常字段，保留调用日志。",
+		"7. 检查系统配置参数并同步记录 HTTP、JSON、REST、gRPC 接口返回指标与日志完整性结果清单",
+		"1. 确认本地环境与依赖服务已启动。",
+		"2. 检查配置文件；记录异常日志",
+		"3. 为什么请求超时？请检查网络设置。",
+		"1. Confirm the configuration. Check the logs.",
+		"1. 确认本地环境与依赖服务已启动.",
+		"2. 检查配置文件; 记录异常日志",
+	}
+
+	records := make([]lineRecord, 0, len(headings)+len(bodyLines))
+	for _, s := range headings {
+		records = append(records, lineRecord{text: s, docType: "text"})
+	}
+	for _, s := range bodyLines {
+		records = append(records, lineRecord{text: s, docType: "text"})
+	}
+
+	levels := resolveTitleLevels(records, p)
+	for i, s := range headings {
+		if levels[i] == bodyLevel {
+			t.Errorf("heading %d (%q) should stay a heading, got bodyLevel", i, s)
+		}
+	}
+	for i, s := range bodyLines {
+		idx := len(headings) + i
+		if levels[idx] != bodyLevel {
+			t.Errorf("body line %d (%q) got level %d, want bodyLevel", idx, s, levels[idx])
+		}
+	}
+}
+
+func TestResolveTitleLevels_ExceptionsKeepHeadingWithSentencePunct(t *testing.T) {
+	t.Run("markdown ATX heading", func(t *testing.T) {
+		p := &titleChunkerParam{}
+		p.Update(map[string]any{
+			"levels":                  [][]string{{`^#[^#]`}},
+			"hierarchy":               2,
+			"include_heading_content": true,
+		})
+		records := []lineRecord{{text: "# 1. Confirm the configuration. Check the logs.", docType: "text"}}
+		if got := resolveTitleLevels(records, p); got[0] != 1 {
+			t.Errorf("ATX heading level = %d, want 1", got[0])
+		}
+	})
+
+	t.Run("legal article exception", func(t *testing.T) {
+		p := &titleChunkerParam{}
+		p.Update(map[string]any{
+			"levels":                  [][]string{{`^第[零一二三四五六七八九十百0-9]+条`}},
+			"hierarchy":               2,
+			"include_heading_content": true,
+		})
+		records := []lineRecord{{text: "第一条 确认本地环境与依赖服务已启动。", docType: "text"}}
+		if got := resolveTitleLevels(records, p); got[0] != 1 {
+			t.Errorf("legal article heading level = %d, want 1", got[0])
+		}
+	})
+}
+
+func TestResolveTitleLevels_BulletFallbackInlineChineseClauses(t *testing.T) {
+	records := []lineRecord{
+		{text: "一、适用范围。", docType: "text"},
+		{text: "二、办理流程。", docType: "text"},
+		{text: "三、本通知所称跨国公司，是指以资本为联结纽带、由境内外母公司及其控股子公司组成的企业联合体。", docType: "text"},
+	}
+	p := &titleChunkerParam{}
+	p.Update(map[string]any{"hierarchy": 3, "include_heading_content": false})
+	levels := resolveTitleLevels(records, p)
+	for i, lvl := range levels {
+		if lvl != 3 {
+			t.Errorf("bullet fallback clause %d with include_heading_content=false = %d, want 3", i+1, lvl)
+		}
+	}
+
+	p.IncludeHeadingContent = true
+	levels = resolveTitleLevels(records, p)
+	for i, lvl := range levels {
+		if lvl != bodyLevel {
+			t.Errorf("bullet fallback clause %d with include_heading_content=true = %d, want bodyLevel", i+1, lvl)
+		}
+	}
+}
+
+func TestResolveTitleLevels_LongPunctuationRun(t *testing.T) {
+	bookLevels := [][]string{{`[0-9]{1,2}[\. 、]`}}
+	p := &titleChunkerParam{}
+	p.Update(map[string]any{"levels": bookLevels, "hierarchy": 3, "include_heading_content": true})
+
+	trailing := "1. Attention " + strings.Repeat("!", 4000)
+	records := []lineRecord{
+		{text: trailing, docType: "text"},
+		{text: trailing + " Follow up.", docType: "text"},
+	}
+	levels := resolveTitleLevels(records, p)
+	if levels[0] == bodyLevel {
+		t.Error("trailing exclamation run should remain allowed")
+	}
+	if levels[1] != bodyLevel {
+		t.Errorf("prose after exclamation run got level %d, want bodyLevel", levels[1])
+	}
+}

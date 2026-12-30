@@ -181,7 +181,7 @@ func (s *DocumentService) Upsert(ctx context.Context, input service.DocumentUpse
 		displayName = name
 	}
 	filetype := utility.FilenameType(filename)
-	if filetype == utility.FileTypeOTHER {
+	if filetype == utility.FileTypeOTHER || rejectSyncVideoForLocalFolder(input.TaskContext.Connector.Source, filename) {
 		return service.DocumentUpsertResult{}, fmt.Errorf("%w: %q", service.ErrUnsupportedDocumentType, filename)
 	}
 

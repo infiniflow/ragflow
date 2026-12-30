@@ -29,7 +29,6 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/common"
-	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/service"
 )
@@ -74,11 +73,11 @@ func TestSessionHistoryQueryFlags(t *testing.T) {
 					t.Fatal(err)
 				}
 				if mutation {
-					for _, update := range []dao.ConversationHistoryUpdate{
+					for _, update := range []service.ConversationHistoryUpdate{
 						{Message: map[string]interface{}{"id": "turn", "role": "user", "content": "question"}},
 						{QuestionID: "turn", Message: map[string]interface{}{"id": "turn", "role": "assistant", "content": "answer", "prompt": "large prompt", "reference": map[string]interface{}{"chunks": []interface{}{}}}},
 					} {
-						if err := dao.NewChatSessionDAO().UpdateByID(c.Request.Context(), db, "session", map[string]interface{}{"history_update": update}); err != nil {
+						if err := service.NewChatSessionHistoryStore().UpdateByID(c.Request.Context(), db, "session", map[string]interface{}{"history_update": update}); err != nil {
 							t.Fatal(err)
 						}
 					}

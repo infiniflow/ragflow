@@ -173,6 +173,11 @@ const apiEndpoints = {
     `${restAPIv1}/connectors/google/oauth/web/result?type=${type}`,
   boxWebAuthStart: () => `${restAPIv1}/connectors/box/oauth/web/start`,
   boxWebAuthResult: () => `${restAPIv1}/connectors/box/oauth/web/result`,
+  somarkSignInStart: () => `${restAPIv1}/somark/oauth/start`,
+  somarkSignInResult: () => `${restAPIv1}/somark/oauth/result`,
+  somarkAuthStatus: () => `${restAPIv1}/somark/oauth/status`,
+  somarkUsage: (providerName: string, instanceName: string) =>
+    `${restAPIv1}/providers/${encodeURIComponent(providerName)}/instances/${encodeURIComponent(instanceName)}/balance`,
 
   // chat channel
   chatChannelSet: `${restAPIv1}/chat-channels`,
@@ -372,6 +377,8 @@ const apiEndpoints = {
   chatsRelatedQuestions: `${restAPIv1}/chat/recommendation`,
 
   // next chat
+  chatbotPrediction: (chatId: string, sessionId: string, turnId: string) =>
+    `${restAPIv1}/chatbots/${encodeURIComponent(chatId)}/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/prediction`,
   fetchExternalChatInfo: (id: string) => `${restAPIv1}/chatbots/${id}/info`,
 
   // local folder source (desktop build only; the route is absent elsewhere)
@@ -379,6 +386,9 @@ const apiEndpoints = {
     `${restAPIv1}/datasets/${datasetId}/local-source`,
   scanLocalFolderSource: (datasetId: string) =>
     `${restAPIv1}/datasets/${datasetId}/local-source/scan`,
+  rebuildLocalFolderSource: (datasetId: string) =>
+    `${restAPIv1}/datasets/${datasetId}/local-source/rebuild`,
+  previewLocalFolderSource: `${restAPIv1}/system/local-source/preview`,
 
   // file manager
   listFile: `${restAPIv1}/files`,

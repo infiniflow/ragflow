@@ -522,6 +522,70 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
       attachFolderFailed:
         'The dataset was created but the folder could not be attached; open the dataset and add the source again.',
       folderPathRequired: 'Choose a local folder first',
+      localSource: {
+        recursive: 'Include subfolders',
+        importMode: 'Import mode',
+        importReference: 'Index in place',
+        importCopy: 'Copy into dataset',
+        ignorePatterns: 'Ignore patterns',
+        ignorePlaceholder: 'Comma-separated, e.g. node_modules, *.tmp',
+        previewTitle: 'Folder preview',
+        previewLoading: 'Scanning folder preview…',
+        previewSummary: '{{count}} files to index, {{size}} total',
+        previewSkipped:
+          'Skipped {{count}} (binary {{binary}}, video {{video}}, oversized {{oversized}}, cloud {{cloud}})',
+        previewTopDirs: 'Largest directories',
+        previewUnavailable: 'Could not preview this folder',
+        panelTitle: 'Local folder source',
+        scanNow: 'Scan now',
+        editSettings: 'Edit rules',
+        saveSettings: 'Save rules',
+        intervalLabel: 'Fallback scan interval (minutes)',
+        unbind: 'Remove folder source',
+        unbindConfirmTitle: 'Remove local folder source?',
+        unbindConfirmBody:
+          'This removes indexed documents from this dataset and unbinds the folder. Files on your disk are not deleted.',
+        unreachableTitle: 'Folder is currently unreachable',
+        unreachableBody:
+          'The drive may be unmounted or the path moved. Indexed data and original files are untouched and sync resumes once remounted.',
+        replacedTitle: 'Storage volume changed',
+        replacedBody:
+          'The volume at this path differs from when the source was created. Confirm it is the right folder (or pick a new path) before rebuilding.',
+        rebuildConfirm: 'Confirm & rebuild',
+        volumePathLabel: 'Source folder path',
+        progressAdded: 'Added {{count}}',
+        progressUpdated: 'Updated {{count}}',
+        progressSkipped: 'Skipped {{count}}',
+        progressFailed: 'Failed {{count}}',
+        etaEstimating: 'Estimating…',
+        etaStalled: 'No progress for a while; waiting on slow files',
+        etaDone: 'Done',
+        etaRough: 'About {{time}} (rough estimate)',
+        etaGood: 'About {{time}}',
+        waitingOn: 'Working on',
+        progressError: 'Last sync failed',
+        skipLedgerTitle: 'Skip ledger ({{count}})',
+        skipReason_binary: 'Binary',
+        skipReason_video: 'Video',
+        skipReason_oversized: 'Over size limit',
+        skipReason_unsupported: 'Unsupported type',
+        skipReason_cloud_placeholder: 'iCloud placeholder',
+        attachRolledBack:
+          'Could not attach the folder; the newly created dataset was removed: {{reason}}',
+        rebuildTriggered: 'Rebuild scan started',
+        scanTriggered: 'Scan started',
+        shrinkPreviewHint:
+          'New rules remove {{count}} indexed docs (disk files untouched)',
+        removalEstimateUnavailable:
+          'Removal estimate unavailable right now; rules were not saved',
+        shrinkConfirmBody:
+          'This change removes {{removed}} of {{total}} indexed documents from the dataset. Files on disk are not deleted. Continue?',
+        shrinkConfirmOk: 'Remove & save',
+        shrinkCancel: 'Cancel',
+        watcherDegradedTitle: 'Live file watching partially degraded',
+        watcherDegradedBody:
+          'Some directories could not be watched; periodic fallback scans still keep data converging.',
+      },
     },
     knowledgeDetails: {
       infoFields: {
@@ -575,7 +639,8 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
       metadata: {
         fields: 'fields',
         selectFiles: 'Selected {{count}} files',
-        fieldNameInvalid: 'Field name can only contain letters or underscores.',
+        fieldNameInvalid:
+          'Field name can only contain letters, Chinese characters or underscores.',
         builtIn: 'Built-in',
         generation: 'Generation',
         toMetadataSetting: 'Generation settings',
@@ -1273,6 +1338,8 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       chatSupport: 'Chat Support',
       replyInstantly: 'We typically reply instantly',
       typeYourMessage: 'Type your message...',
+      acceptPrediction:
+        'Use suggested draft (Tab or →). Press Esc to dismiss. {{suggestion}}',
       messagePlaceholder: 'Type your message here...',
       addPhotosAndFiles: 'Add photos and files',
       exit: 'Exit',
@@ -1636,6 +1703,12 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       linkupApiKeyTip:
         'When Linkup is selected, its web results supplement dataset retrieval.',
       linkupApiKeyMessage: 'Please enter your Linkup API Key',
+      octenApiKeyTip:
+        'When Octen is selected, its web search highlights supplement dataset retrieval.',
+      octenApiKeyMessage: 'Please enter your Octen API Key',
+      olostepApiKeyTip:
+        'When Olostep is selected, its web results supplement dataset retrieval.',
+      olostepApiKeyMessage: 'Please enter your Olostep API Key',
       parallelApiKeyTip:
         'When Parallel is selected, its search excerpts supplement dataset retrieval.',
       parallelApiKeyMessage: 'Please enter your Parallel API Key',
@@ -2872,14 +2945,47 @@ Example: Virtual Hosted Style`,
         },
       },
       somark: {
+        statusSignIn: 'Authenticated by browser sign-in',
+        statusApiKey: 'Authenticated by API Key',
+        statusOxr: 'Using the OXR Free API, no authentication needed',
+        statusNone: 'Not authenticated yet',
+        statusDetail: 'Project: {{project}} · {{site}} · valid until {{date}}',
+        statusExpired: 'The sign-in has ended, please sign in again',
+        replaceSignIn: 'Enter an API Key and save to replace the sign-in',
+        replaceByOxr:
+          'Save to switch to the OXR Free API and remove the current credential',
+        signInAgain: 'Sign in again',
+        useApiKey: 'Use API Key',
+        useOxr: 'OXR Free API',
+        oxrLimits:
+          'No API Key needed. Up to 10 MB / 20 pages per file; PDF, PNG, JPG, JPEG, BMP, TIF, TIFF and WebP only. It ignores page rotation and has no usage query. Use the SoMark API for larger files.',
+        signInSite: 'Choose the SoMark site to sign in to',
+        siteChina: 'China (somark.cn)',
+        siteGlobal: 'Global (somark.ai)',
+        signIn: 'Sign in to SoMark',
+        signInWaiting:
+          'Approve on the SoMark page. The code there must read {{code}}.',
+        signInOpenPage: 'Open the page',
+        signInApproved: 'Signed in to SoMark',
+        signInProject: 'Signed in, project: {{project}}',
+        signInDenied: 'The SoMark authorization was cancelled',
+        signInExpired: 'The SoMark authorization expired, please try again',
+        signInFailed: 'Could not sign in to SoMark',
+        usageQuery: 'Check usage',
+        usageFailed: 'Could not check the SoMark usage',
+        usagePaid: 'Paid pages remaining',
+        usageFreeToday: 'Free pages remaining today',
+        usageFreeMonth: 'Free pages remaining this month',
+        usageUsed: 'Pages used in total',
+        usageOther: 'Deleted or unassigned projects',
         modelNameMessage: 'Please input your model name',
         baseUrl: 'Base URL',
         baseUrlMessage: 'Please input the Base URL',
         baseUrlPlaceholder:
-          'For SoMark API, use https://somark.cn/api/v1 in mainland China; use https://somark.ai/api/v1 outside mainland China (including Taiwan, China; Hong Kong, China; Macau, China; and overseas). For self-hosted deployment, use your local Base URL',
+          'For SoMark API, use https://somark.cn/api/v1 in mainland China; use https://somark.ai/api/v1 outside mainland China (including Taiwan, China; Hong Kong, China; Macau, China; and overseas). For a private deployment, use its Base URL',
         apiKey: 'API Key',
         apiKeyPlaceholder:
-          'Required for SoMark API; leave blank for self-hosted deployment',
+          'Required for SoMark API; optional for a private deployment',
         verifyPassed: 'Verified',
         verifyFailed: 'Verification failed',
         sectionElementFormats: 'Element Formats',
@@ -2906,6 +3012,7 @@ Example: Virtual Hosted Style`,
         enableTextCrossPage: 'Enable Text Cross Page',
         enableTableCrossPage: 'Enable Table Cross Page',
         keepHeaderFooter: 'Keep Header Footer',
+        enablePageRotate: 'Enable Page Rotation',
       },
       modelTypes: {
         chat: 'Chat',
@@ -4502,6 +4609,19 @@ Best for: Documents with flowing, contextually connected content — such as boo
       specStreamExtractUrl: 'URL',
       specStreamExtractUrlTip:
         'The absolute HTTP or HTTPS URL of the page or document to read. As an agent tool, the agent supplies the URL.',
+      scrapeDoExtract: 'Scrape.do extract',
+      scrapeDoExtractDescription:
+        'Read one web page with the Scrape.do API and return its title and text as Markdown. An API Key is required.',
+      scrapeDoApiKeyTip: 'Required. Enter your Scrape.do API Key.',
+      scrapeDoExtractUrl: 'URL',
+      scrapeDoExtractUrlTip:
+        'The absolute HTTP or HTTPS URL of the page to read. As an agent tool, the agent supplies the URL.',
+      scrapeDoRender: 'Render JavaScript',
+      scrapeDoRenderTip:
+        'Open the page in a browser and run its JavaScript before reading it. Uses more Scrape.do credits per request.',
+      scrapeDoSuper: 'Residential and mobile proxies',
+      scrapeDoSuperTip:
+        'Send the request through residential and mobile proxies. Uses more Scrape.do credits per request.',
       anySearchSearch: 'AnySearch',
       anySearchSearchDescription:
         'Web and vertical search through AnySearch: general web results, or finance, academic, code, legal and other verticals. Works without an API key.',

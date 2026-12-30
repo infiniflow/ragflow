@@ -685,13 +685,9 @@ func loadBuiltinTemplates() ([]*BuiltinTemplate, error) {
 	if err != nil {
 		return nil, err
 	}
-	extra, err := additionalBuiltinTemplates()
-	if err != nil {
-		return nil, err
-	}
-	return slices.DeleteFunc(append(templates, extra...), func(template *BuiltinTemplate) bool {
+	return slices.DeleteFunc(templates, func(template *BuiltinTemplate) bool {
 		_, err := kccommon.KindToVariant(template.Kind)
-		return err != nil
+		return err != nil || kccommon.RequireCompilationFeature(template.Kind) != nil
 	}), nil
 }
 
@@ -718,8 +714,8 @@ func BuiltinTemplateByID(id string) (*BuiltinTemplate, error) {
 	return nil, fmt.Errorf("compilation template %q not found", id)
 }
 
-// builtinTemplateDoc is one built-in template YAML file. The template id is the
-// file stem, so a file holds exactly one template.
+// builtinTemplateDoc is one built-in template YAML file. The template ID is the
+// file stem without the edition suffix.
 type builtinTemplateDoc struct {
 	Kind        string                 `yaml:"kind"`
 	DisplayName string                 `yaml:"display_name"`
@@ -752,7 +748,7 @@ func loadBuiltinTemplatesFromFS(files fs.FS) ([]*BuiltinTemplate, error) {
 			continue
 		}
 		templates = append(templates, &BuiltinTemplate{
-			ID:          strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name())),
+			ID:          strings.TrimSuffix(strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name())), "-ee"),
 			Kind:        doc.Kind,
 			DisplayName: doc.DisplayName,
 			Description: doc.Description,

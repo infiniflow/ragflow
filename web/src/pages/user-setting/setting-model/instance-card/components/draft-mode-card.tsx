@@ -16,10 +16,12 @@
 
 import { DynamicForm, DynamicFormRef } from '@/components/dynamic-form';
 import { LLMFactory } from '@/constants/llm';
-import { type RefObject } from 'react';
+import { type RefObject, useMemo, useState } from 'react';
 import { AimlapiGetKeyButton } from '../aimlapi-get-key-button';
 import { DRAFT_INSTANCE_SENTINEL, DraftModeCardProps } from '../interface';
 import { ModelsSection } from '../models-section';
+import { SoMarkAuthMethod, soMarkFields } from '../somark-auth';
+import { SoMarkSignIn } from '../somark-sign-in';
 import { InstanceNameSection } from './instance-name-section';
 
 /**
@@ -47,6 +49,13 @@ export function DraftModeCard({
   draftNameError,
   verifyTransform,
 }: DraftModeCardProps) {
+  const isSoMark = providerName === LLMFactory.SoMark;
+  const [soMarkMethod, setSoMarkMethod] = useState<SoMarkAuthMethod>();
+  const fields = useMemo(
+    () => (isSoMark ? soMarkFields(formFields, soMarkMethod) : formFields),
+    [formFields, isSoMark, soMarkMethod],
+  );
+
   return (
     <div className="px-5 py-3 flex flex-col gap-4 border border-border-button rounded-xl">
       <InstanceNameSection
@@ -58,10 +67,19 @@ export function DraftModeCard({
         saving={saving}
       />
 
+      {isSoMark && (
+        <SoMarkSignIn
+          providerName={providerName}
+          formRef={formRef as RefObject<DynamicFormRef>}
+          method={soMarkMethod}
+          onMethodChange={setSoMarkMethod}
+        />
+      )}
+
       <DynamicForm.Root
         key={`${providerName}-${instanceName}-true`}
         ref={formRef as RefObject<DynamicFormRef>}
-        fields={formFields}
+        fields={fields}
         onSubmit={() => undefined}
         defaultValues={formDefaultValues}
         labelClassName="font-normal"

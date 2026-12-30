@@ -33,6 +33,7 @@ import SerpWizForm from './serpwiz-form';
 import OctenForm from './octen-form';
 import ExaForm from './exa-form';
 import GainflowForm from './gainflow-form';
+import ScrapeDoExtractForm from './scrapedo-extract-form';
 import BattleTrainingForm from './battle-training-form';
 import FamulorForm from './famulor-form';
 import SpecStreamForm from './specstream-form';
@@ -91,6 +92,7 @@ export const ToolFormConfigMap = {
   [Operator.Famulor]: FamulorForm,
   [Operator.SpecStreamSearch]: SpecStreamForm,
   [Operator.SpecStreamExtract]: ApiKeyToolForm,
+  [Operator.ScrapeDoExtract]: ScrapeDoExtractForm,
   [Operator.AnySearchSearch]: AnySearchSearchForm,
   [Operator.AnySearchDiscover]: AnySearchDiscoverForm,
   [Operator.OneCLIRequest]: OneCLIRequestForm,

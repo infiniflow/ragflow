@@ -94,6 +94,7 @@ const ToolPickFields: Partial<Record<Operator, readonly string[]>> = {
     'allow_write_actions',
   ],
   [Operator.SpecStreamSearch]: ['api_key', 'passages', 'top_n'],
+  [Operator.ScrapeDoExtract]: ['api_key', 'render', 'super'],
   [Operator.AnySearchExtract]: ['api_key'],
   [Operator.Datacircle]: ['sort', 'top_n'],
 };

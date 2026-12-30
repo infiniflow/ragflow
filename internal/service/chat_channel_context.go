@@ -110,5 +110,5 @@ func PrepareChatChannelCompletion(ctx context.Context, execution ChatChannelExec
 	if session.DialogID != targetID || session.Source != entity.ChatSessionSourceChatChannel {
 		return ctx, "", permission.ErrPermissionDenied
 	}
-	return context.WithValue(ctx, channelChatSessionContextKey{}, session.ID), session.ID, nil
+	return context.WithValue(ctx, channelChatSessionContextKey{}, channelChatSession{sessionID: session.ID, name: channel.Name}), session.ID, nil
 }
