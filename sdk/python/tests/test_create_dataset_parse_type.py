@@ -17,6 +17,7 @@
 from unittest.mock import MagicMock
 
 import pytest
+from beartype.roar import BeartypeCallHintParamViolation
 from ragflow_sdk import RAGFlow
 
 
@@ -39,12 +40,25 @@ def test_create_dataset_rejects_boolean_parse_type(parse_type):
     rag.post.assert_not_called()
 
 
-@pytest.mark.parametrize("parse_type", [0, 3, "1", 1.5])
+@pytest.mark.parametrize("parse_type", [0, 3])
 def test_create_dataset_rejects_invalid_parse_type(parse_type):
     rag = RAGFlow("key", "http://localhost")
     rag.post = MagicMock()
 
     with pytest.raises(ValueError, match="parse_type must be"):
+        rag.create_dataset(name="kb", parse_type=parse_type)
+
+    rag.post.assert_not_called()
+
+
+@pytest.mark.parametrize("parse_type", ["1", 1.5])
+def test_create_dataset_rejects_mistyped_parse_type(parse_type):
+    # The beartype import hook rejects non-int arguments before
+    # create_dataset() runs.
+    rag = RAGFlow("key", "http://localhost")
+    rag.post = MagicMock()
+
+    with pytest.raises(BeartypeCallHintParamViolation):
         rag.create_dataset(name="kb", parse_type=parse_type)
 
     rag.post.assert_not_called()
@@ -60,4 +74,5 @@ def test_create_dataset_sends_integer_parse_type():
 
     payload = rag.post.call_args.args[1]
     assert payload["parse_type"] == 1
-    assert isinstance(payload["parse_type"], int)
+    # `type(...) is int` excludes bool, which is an int subclass.
+    assert type(payload["parse_type"]) is int
