@@ -14,7 +14,7 @@
 //  limitations under the License.
 //
 
-package dao
+package dao_test
 
 import (
 	"context"
@@ -22,12 +22,15 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
+	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/testutil"
+	"ragflow/internal/transaction"
 )
 
 func TestResumeFailedSyncTaskRefusesDisabledConnector(t *testing.T) {
@@ -42,8 +45,8 @@ func TestResumeFailedSyncTaskRefusesDisabledConnector(t *testing.T) {
 		t.Fatalf("seed failed task: %v", err)
 	}
 
-	err := NewConnectorDAO().ResumeFailedSyncTask(context.Background(), db, "conn-1", "kb-1", "task-1")
-	if !errors.Is(err, ErrConnectorDisabled) {
+	err := transaction.ResumeFailedSyncTask(context.Background(), db, "conn-1", "kb-1", "task-1")
+	if !errors.Is(err, dao.ErrConnectorDisabled) {
 		t.Fatalf("resume on disabled connector = %v, want ErrConnectorDisabled", err)
 	}
 	var task entity.SyncLogs
@@ -74,7 +77,7 @@ func TestResumeFailedSyncTaskReschedulesEnabledConnector(t *testing.T) {
 		t.Fatalf("seed failed task: %v", err)
 	}
 
-	if err := NewConnectorDAO().ResumeFailedSyncTask(context.Background(), db, "conn-1", "kb-1", "task-1"); err != nil {
+	if err := transaction.ResumeFailedSyncTask(context.Background(), db, "conn-1", "kb-1", "task-1"); err != nil {
 		t.Fatalf("resume on enabled connector: %v", err)
 	}
 	var task entity.SyncLogs
@@ -139,7 +142,7 @@ func TestListByDatasetIDTxCollapsesDuplicateLinks(t *testing.T) {
 		t.Fatalf("create connector links: %v", err)
 	}
 
-	got, err := NewConnectorDAO().ListByDatasetIDTx(context.Background(), db, "dataset-1")
+	got, err := dao.NewConnectorDAO().ListByDatasetIDTx(context.Background(), db, "dataset-1")
 	if err != nil {
 		t.Fatalf("ListByDatasetIDTx failed: %v", err)
 	}
@@ -207,20 +210,19 @@ func bindingIDs(t *testing.T, db *gorm.DB, kbID string) map[string]bool {
 // Adding or removing the local folder source must not touch the dataset's
 // other (remote) connector bindings.
 func TestSingleConnectorBindingKeepsOtherSources(t *testing.T) {
-	db := setupSyncTaskTestDB(t)
+	db := dao.SetupSyncTaskTestDB(t)
 	if err := db.AutoMigrate(&entity.Connector2Kb{}); err != nil {
 		t.Fatal(err)
 	}
 	seedBindingDataset(t, db, "kb-1")
 	seedBindingConnector(t, db, "conn-remote", "s3", "schedule")
 	seedBindingConnector(t, db, "conn-local", "filesystem", "schedule")
-	connectors := NewConnectorDAO()
 	ctx := context.Background()
 
-	if _, err := connectors.LinkDatasetConnectors(ctx, db, "kb-1", []DatasetConnectorLink{{ID: "conn-remote", AutoParse: "1", ImportMode: "copy"}}); err != nil {
+	if _, err := transaction.LinkDatasetConnectors(ctx, db, "kb-1", []dao.DatasetConnectorLink{{ID: "conn-remote", AutoParse: "1", ImportMode: "copy"}}); err != nil {
 		t.Fatalf("link remote: %v", err)
 	}
-	if _, err := connectors.LinkDatasetConnector(ctx, db, "kb-1", DatasetConnectorLink{ID: "conn-local", AutoParse: "1", ImportMode: "reference"}); err != nil {
+	if _, err := transaction.LinkDatasetConnector(ctx, db, "kb-1", dao.DatasetConnectorLink{ID: "conn-local", AutoParse: "1", ImportMode: "reference"}); err != nil {
 		t.Fatalf("link local: %v", err)
 	}
 	bindings := bindingIDs(t, db, "kb-1")
@@ -228,7 +230,7 @@ func TestSingleConnectorBindingKeepsOtherSources(t *testing.T) {
 		t.Fatalf("bindings after adding local source = %v, want remote+local", bindings)
 	}
 
-	if err := connectors.UnlinkDatasetConnector(ctx, db, "kb-1", "conn-local"); err != nil {
+	if err := transaction.UnlinkDatasetConnector(ctx, db, "kb-1", "conn-local"); err != nil {
 		t.Fatalf("unlink local: %v", err)
 	}
 	bindings = bindingIDs(t, db, "kb-1")
@@ -250,10 +252,10 @@ func TestSingleConnectorBindingKeepsOtherSources(t *testing.T) {
 		t.Fatal("remote source tasks must stay untouched")
 	}
 
-	if _, err := connectors.LinkDatasetConnector(ctx, db, "kb-1", DatasetConnectorLink{ID: "conn-local", AutoParse: "1", ImportMode: "reference"}); err != nil {
+	if _, err := transaction.LinkDatasetConnector(ctx, db, "kb-1", dao.DatasetConnectorLink{ID: "conn-local", AutoParse: "1", ImportMode: "reference"}); err != nil {
 		t.Fatalf("relink local: %v", err)
 	}
-	if err := connectors.RemoveDatasetConnector(ctx, db, "kb-1", "conn-local"); err != nil {
+	if err := transaction.RemoveDatasetConnector(ctx, db, "kb-1", "conn-local"); err != nil {
 		t.Fatalf("remove local connector: %v", err)
 	}
 	var count int64
@@ -272,15 +274,15 @@ func TestSingleConnectorBindingKeepsOtherSources(t *testing.T) {
 // Background watcher work must not revive a disabled local source, while an
 // explicit scheduling call (user-triggered enable/scan) still works.
 func TestScheduleLocalSourceTasksRespectsEnabledState(t *testing.T) {
-	db := setupSyncTaskTestDB(t)
+	db := dao.SetupSyncTaskTestDB(t)
 	if err := db.AutoMigrate(&entity.Connector2Kb{}); err != nil {
 		t.Fatal(err)
 	}
 	seedBindingDataset(t, db, "kb-1")
 	seedBindingConnector(t, db, "conn-local", "filesystem", "schedule")
-	connectors := NewConnectorDAO()
+	connectors := dao.NewConnectorDAO()
 	ctx := context.Background()
-	if _, err := connectors.LinkDatasetConnector(ctx, db, "kb-1", DatasetConnectorLink{ID: "conn-local", AutoParse: "1", ImportMode: "reference"}); err != nil {
+	if _, err := transaction.LinkDatasetConnector(ctx, db, "kb-1", dao.DatasetConnectorLink{ID: "conn-local", AutoParse: "1", ImportMode: "reference"}); err != nil {
 		t.Fatalf("link local: %v", err)
 	}
 	if err := connectors.CancelConnectorTasks(ctx, db, "conn-local", "kb-1"); err != nil {
@@ -290,7 +292,7 @@ func TestScheduleLocalSourceTasksRespectsEnabledState(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	taskIDs, err := connectors.ScheduleLocalSourceTasks(ctx, db, "conn-local")
+	taskIDs, err := transaction.ScheduleLocalSourceTasks(ctx, db, "conn-local")
 	if err != nil {
 		t.Fatalf("schedule disabled: %v", err)
 	}
@@ -308,7 +310,7 @@ func TestScheduleLocalSourceTasksRespectsEnabledState(t *testing.T) {
 	if err := connectors.UpdateByID(ctx, db, "conn-local", map[string]any{"status": string(entity.TaskStatusFail)}); err != nil {
 		t.Fatal(err)
 	}
-	taskIDs, err = connectors.ScheduleLocalSourceTasks(ctx, db, "conn-local")
+	taskIDs, err = transaction.ScheduleLocalSourceTasks(ctx, db, "conn-local")
 	if err != nil {
 		t.Fatalf("schedule failed-but-active: %v", err)
 	}
@@ -322,7 +324,64 @@ func TestScheduleLocalSourceTasksRespectsEnabledState(t *testing.T) {
 	if connector.Status != string(entity.TaskStatusSchedule) {
 		t.Fatalf("scheduled source status = %q, want schedule", connector.Status)
 	}
-	if ids, err := connectors.ScheduleLocalSourceTasks(ctx, db, "conn-missing"); err != nil || len(ids) != 0 {
+	if ids, err := transaction.ScheduleLocalSourceTasks(ctx, db, "conn-missing"); err != nil || len(ids) != 0 {
 		t.Fatalf("missing connector schedule = %v, %v; want empty nil", ids, err)
+	}
+}
+
+// A reschedule cancels the pending task and rebuilds a replacement from the
+// last completed row, so that row has to keep the retry set as well.
+func TestCompleteSyncTaskKeepsRetrySetForRescheduledReplacement(t *testing.T) {
+	db := dao.SetupSyncSettleTestDB(t)
+	taskContext := dao.SeedSyncSettleFixture(t, db, "task-1", dao.TaskTypeSync, dao.SyncStatusRunning, false)
+	tasks := dao.NewSyncTaskDAO(db)
+	taskContext.Task.PollScope = "scope-a"
+	windowEnd := time.Now().Truncate(time.Second)
+	retrySet := `[{"source_id":"file-1","failures":1}]`
+	nextTaskID, err := tasks.CompleteSyncTask(context.Background(), taskContext, windowEnd, retrySet, nil, 0, 0, 0, "")
+	if err != nil {
+		t.Fatalf("CompleteSyncTask: %v", err)
+	}
+
+	var done entity.SyncLogs
+	if err := db.Where("id = ?", "task-1").First(&done).Error; err != nil {
+		t.Fatalf("load completed task: %v", err)
+	}
+	var next entity.SyncLogs
+	if err := db.First(&next, "id = ?", nextTaskID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if scope, err := tasks.LastPollScope(t.Context(), "conn-1", "kb-1"); err != nil || scope != "scope-a" {
+		t.Fatalf("last successful scope = %q, err = %v", scope, err)
+	}
+	if done.PollScope != "scope-a" || next.PollScope != done.PollScope {
+		t.Fatal("poll scope missing from completion or successor")
+	}
+	if done.FetchRetrySet != retrySet {
+		t.Fatalf("completed row retry set = %q, want %q", done.FetchRetrySet, retrySet)
+	}
+
+	// The user reschedules: the pending row is cancelled and the scheduler
+	// builds a replacement from the completed row.
+	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", nextTaskID).Update("status", dao.SyncStatusCancel).Error; err != nil {
+		t.Fatalf("cancel pending task: %v", err)
+	}
+	if _, err := transaction.ScheduleConnectorTasks(context.Background(), db, "conn-1"); err != nil {
+		t.Fatalf("ScheduleConnectorTasks: %v", err)
+	}
+
+	var replacement entity.SyncLogs
+	if err := db.Where("connector_id = ? AND kb_id = ? AND task_type = ? AND status = ?", "conn-1", "kb-1", dao.TaskTypeSync, dao.SyncStatusSchedule).
+		Order("update_time DESC").First(&replacement).Error; err != nil {
+		t.Fatalf("load replacement task: %v", err)
+	}
+	if replacement.PollScope != done.PollScope {
+		t.Fatal("reschedule lost poll scope")
+	}
+	if replacement.FetchRetrySet != retrySet {
+		t.Fatalf("replacement retry set = %q, want %q", replacement.FetchRetrySet, retrySet)
+	}
+	if replacement.PollRangeStart == nil || !replacement.PollRangeStart.Time().Equal(windowEnd) {
+		t.Fatalf("replacement watermark = %v, want %v", replacement.PollRangeStart, windowEnd)
 	}
 }

@@ -35,6 +35,7 @@ import (
 	"ragflow/internal/service"
 	"ragflow/internal/service/datasetversion"
 	"ragflow/internal/storage"
+	"ragflow/internal/transaction"
 	"ragflow/internal/utility"
 
 	"go.uber.org/zap"
@@ -478,7 +479,7 @@ func withSyncDocumentPublication(ctx context.Context, input service.DocumentUpse
 	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		connector := input.TaskContext.Connector
 		if strings.EqualFold(connector.Source, "sharepoint") {
-			current, err := dao.NewConnectorDAO().GetByIDForUpdate(ctx, tx, connector.ID)
+			current, err := transaction.LockConnectorRevision(ctx, tx, connector.ID)
 			if err != nil {
 				return err
 			}

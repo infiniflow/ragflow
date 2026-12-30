@@ -293,7 +293,7 @@ func (d *DatasetService) ListSyncLogs(ctx context.Context, datasetID string, pag
 			taskIDs = append(taskIDs, scope.ResourceIDs...)
 		}
 	}
-	logs, total, err := d.connectorDAO.ListLogsByTaskIDs(ctx, dao.DB, taskIDs, datasetID, (page-1)*pageSize, pageSize)
+	logs, total, err := service.ListConnectorSyncLogsByTaskIDs(ctx, d.connectorDAO, taskIDs, datasetID, (page-1)*pageSize, pageSize)
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("list dataset connector sync logs: %w", err)
 	}

@@ -42,6 +42,7 @@ import (
 	"ragflow/internal/service"
 	"ragflow/internal/service/document"
 	"ragflow/internal/syncer"
+	"ragflow/internal/transaction"
 )
 
 // localSourceTypePrefix names the documents a local folder source produces.
@@ -223,7 +224,7 @@ func (h *LocalSourceHandler) Create(c *gin.Context) {
 		return
 	}
 
-	taskIDs, err := connectors.LinkDatasetConnector(ctx, dao.DB, datasetID, dao.DatasetConnectorLink{
+	taskIDs, err := transaction.LinkDatasetConnector(ctx, dao.DB, datasetID, dao.DatasetConnectorLink{
 		ID:         connector.ID,
 		AutoParse:  autoParse,
 		ImportMode: importMode,
@@ -409,7 +410,7 @@ func (h *LocalSourceHandler) Update(c *gin.Context) {
 		}
 	}
 
-	if err := dao.NewConnectorDAO().UpdateByID(ctx, dao.DB, connector.ID, updates); err != nil {
+	if err := transaction.UpdateConnectorByID(ctx, dao.DB, connector.ID, updates); err != nil {
 		common.RespondError(c, common.CodeServerError, err.Error())
 		return
 	}
@@ -487,7 +488,7 @@ func (h *LocalSourceHandler) Rebuild(c *gin.Context) {
 		return
 	}
 	config["root"] = root
-	if err := dao.NewConnectorDAO().UpdateByID(ctx, dao.DB, connector.ID, map[string]interface{}{
+	if err := transaction.UpdateConnectorByID(ctx, dao.DB, connector.ID, map[string]interface{}{
 		"config":        entity.ConnectorConfig(config),
 		"root_identity": rootIdentity,
 		"source_state":  "",
@@ -530,7 +531,7 @@ func (h *LocalSourceHandler) Rebuild(c *gin.Context) {
 		common.RespondError(c, common.CodeServerError, "reset local source state: "+err.Error())
 		return
 	}
-	taskIDs, err := dao.NewConnectorDAO().ScheduleLocalSourceTasks(ctx, dao.DB, connector.ID)
+	taskIDs, err := transaction.ScheduleLocalSourceTasks(ctx, dao.DB, connector.ID)
 	if err != nil {
 		common.RespondError(c, common.CodeServerError, err.Error())
 		return
@@ -621,7 +622,7 @@ func (h *LocalSourceHandler) Scan(c *gin.Context) {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
 	}
-	taskIDs, err := dao.NewConnectorDAO().ScheduleConnectorTasks(ctx, dao.DB, connector.ID)
+	taskIDs, err := transaction.ScheduleConnectorTasks(ctx, dao.DB, connector.ID)
 	if err != nil {
 		common.RespondError(c, common.CodeServerError, err.Error())
 		return
@@ -687,7 +688,7 @@ func (h *LocalSourceHandler) Delete(c *gin.Context) {
 		}
 	}
 
-	if err := connectors.RemoveDatasetConnector(ctx, dao.DB, datasetID, connector.ID); err != nil {
+	if err := transaction.RemoveDatasetConnector(ctx, dao.DB, datasetID, connector.ID); err != nil {
 		common.RespondError(c, common.CodeServerError, err.Error())
 		return
 	}

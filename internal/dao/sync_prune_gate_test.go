@@ -14,7 +14,7 @@
 //  limitations under the License.
 //
 
-package dao
+package dao_test
 
 import (
 	"context"
@@ -22,20 +22,22 @@ import (
 
 	"gorm.io/gorm"
 
+	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/transaction"
 )
 
 func TestSyncDeletedFilesEnabled(t *testing.T) {
-	if !SyncDeletedFilesEnabled("filesystem", nil) {
+	if !dao.SyncDeletedFilesEnabled("filesystem", nil) {
 		t.Fatal("filesystem sources must always remove vanished documents")
 	}
-	if SyncDeletedFilesEnabled("s3", nil) {
+	if dao.SyncDeletedFilesEnabled("s3", nil) {
 		t.Fatal("other connectors must keep their explicit setting (default off)")
 	}
-	if !SyncDeletedFilesEnabled("s3", map[string]interface{}{"sync_deleted_files": true}) {
+	if !dao.SyncDeletedFilesEnabled("s3", map[string]interface{}{"sync_deleted_files": true}) {
 		t.Fatal("explicit bool setting must enable pruning")
 	}
-	if !SyncDeletedFilesEnabled("s3", map[string]interface{}{"sync_deleted_files": "true"}) {
+	if !dao.SyncDeletedFilesEnabled("s3", map[string]interface{}{"sync_deleted_files": "true"}) {
 		t.Fatal("string setting must enable pruning")
 	}
 }
@@ -97,17 +99,17 @@ func scheduledTaskTypes(t *testing.T, db *gorm.DB, connectorID string) map[strin
 // save, a rename on Windows, or a remount produces a new document ID and the
 // old row stays in the dataset until a prune removes it.
 func TestScheduleConnectorTasksEnablesPruneForFilesystem(t *testing.T) {
-	db := setupSyncTaskTestDB(t)
+	db := dao.SetupSyncTaskTestDB(t)
 	if err := db.AutoMigrate(&entity.Connector{}, &entity.Connector2Kb{}, &entity.Knowledgebase{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	seedPruneSource(t, db, "conn-fs", "filesystem", entity.ConnectorConfig{"root": "/tmp/notes"})
 
-	if _, err := NewConnectorDAO().ScheduleConnectorTasks(context.Background(), db, "conn-fs"); err != nil {
+	if _, err := transaction.ScheduleConnectorTasks(context.Background(), db, "conn-fs"); err != nil {
 		t.Fatalf("schedule: %v", err)
 	}
 	types := scheduledTaskTypes(t, db, "conn-fs")
-	if !types[TaskTypeSync] || !types[TaskTypePrune] {
+	if !types[dao.TaskTypeSync] || !types[dao.TaskTypePrune] {
 		t.Fatalf("scheduled task types = %v, want sync and prune for a filesystem source", types)
 	}
 }
@@ -125,20 +127,20 @@ func TestScheduleConnectorTasksKeepsPruneOptInForOtherSources(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			db := setupSyncTaskTestDB(t)
+			db := dao.SetupSyncTaskTestDB(t)
 			if err := db.AutoMigrate(&entity.Connector{}, &entity.Connector2Kb{}, &entity.Knowledgebase{}); err != nil {
 				t.Fatalf("migrate: %v", err)
 			}
 			seedPruneSource(t, db, "conn-s3", "s3", tc.config)
-			if _, err := NewConnectorDAO().ScheduleConnectorTasks(context.Background(), db, "conn-s3"); err != nil {
+			if _, err := transaction.ScheduleConnectorTasks(context.Background(), db, "conn-s3"); err != nil {
 				t.Fatalf("schedule: %v", err)
 			}
 			types := scheduledTaskTypes(t, db, "conn-s3")
-			if !types[TaskTypeSync] {
+			if !types[dao.TaskTypeSync] {
 				t.Fatalf("sync task missing: %v", types)
 			}
-			if types[TaskTypePrune] != tc.want {
-				t.Fatalf("prune scheduled = %v, want %v (types=%v)", types[TaskTypePrune], tc.want, types)
+			if types[dao.TaskTypePrune] != tc.want {
+				t.Fatalf("prune scheduled = %v, want %v (types=%v)", types[dao.TaskTypePrune], tc.want, types)
 			}
 		})
 	}

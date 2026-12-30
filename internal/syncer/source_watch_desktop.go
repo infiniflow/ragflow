@@ -36,6 +36,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/service"
+	"ragflow/internal/transaction"
 )
 
 const (
@@ -611,7 +612,7 @@ func hasLocalSourceRunningTask(ctx context.Context, connectorID string) bool {
 }
 
 func scheduleLocalSource(ctx context.Context, connectorID string) {
-	taskIDs, err := dao.NewConnectorDAO().ScheduleLocalSourceTasks(ctx, dao.DB, connectorID)
+	taskIDs, err := transaction.ScheduleLocalSourceTasks(ctx, dao.DB, connectorID)
 	if err != nil {
 		common.Warn("local source watcher: schedule failed", zap.String("connector_id", connectorID), zap.Error(err))
 		return
