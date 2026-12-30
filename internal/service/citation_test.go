@@ -289,6 +289,28 @@ func TestSplitAnswer_Chinese(t *testing.T) {
 	}
 }
 
+// TestInsertCitationsWithVectors_MarkerFollowsItsSentence pins where the marker
+// lands: right after the cited sentence, without taking the first character of
+// the next one.
+func TestInsertCitationsWithVectors_MarkerFollowsItsSentence(t *testing.T) {
+	cases := []struct{ answer, want string }{
+		{"巴黎是法国的首都。柏林是德国的首都。", "巴黎是法国的首都。 [ID:0]柏林是德国的首都。"},
+		{"- Paris is the capital\n- Berlin is the other one\n", "- Paris is the capital [ID:0]\n- Berlin is the other one\n"},
+		{"Paris is the capital, and Berlin is large.", "Paris is the capital, [ID:0] and Berlin is large."},
+	}
+	for _, c := range cases {
+		sentences, idx := splitAnswer(c.answer)
+		if len(sentences) != 2 {
+			t.Fatalf("%q: got %d sentences %q, want 2", c.answer, len(sentences), sentences)
+		}
+		got, cited := InsertCitationsWithVectors(c.answer, []SourcedChunk{{ID: "c0"}},
+			[][]float64{{1, 0}, {0, 1}}, [][]float64{{1, 0}}, sentences, idx)
+		if got != c.want || len(cited) != 1 {
+			t.Errorf("%q:\n got %q\nwant %q (cited %v)", c.answer, got, c.want, cited)
+		}
+	}
+}
+
 func TestSplitAnswer_Arabic(t *testing.T) {
 	// Arabic: "Hello world. This is a test." in Arabic script
 	sentences, _ := splitAnswer("مرحبا بالعالم. هذا اختبار.")
