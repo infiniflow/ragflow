@@ -635,9 +635,6 @@ func buildDOCXJSONSectionsCore(irJSON string, sink *officeMediaSink, options doc
 					headings = pushDOCXHeading(headings, level, docxElementText(el, "\n"))
 				}
 				sections = appendDOCXParagraphSections(sections, el, el.Type == "heading", sink)
-				if n := len(sections); n > 0 && el.Notes != "" {
-					sections[n-1][docxNotesKey] = el.Notes
-				}
 
 			case "image":
 				sections = appendDOCXImageSection(sections, el.Data, sink, nil)
@@ -785,6 +782,9 @@ func appendDOCXParagraphSections(sections []map[string]any, el docxIRElement, he
 		}
 	}
 	flushText()
+	if n := len(sections); n > 0 && el.Notes != "" {
+		sections[n-1][docxNotesKey] = el.Notes
+	}
 	return sections
 }
 

@@ -99,9 +99,7 @@ func (notes docxNotes) inlineList(items []docxIRListItem, inCell bool) {
 // its notes follow below it.
 func (notes docxNotes) inlineParagraph(el *docxIRElement, inCell bool) {
 	runs := el.contentRuns()
-	line := strings.TrimSpace(joinDOCXIRRuns(runs))
-	inText := inCell || line == "" || strings.EqualFold(strings.TrimSpace(el.Style), "Caption") ||
-		el.Type == "paragraph" && docxSentence.MatchString(line)
+	inText := inCell || el.keepsNotesInText(runs)
 	var out []docxIRRun
 	last := -1 // position of the latest note in out
 	for _, run := range runs {
@@ -121,8 +119,8 @@ func (notes docxNotes) inlineParagraph(el *docxIRElement, inCell bool) {
 			last = n
 			continue
 		}
-		if run.Text == "" && len(run.Content) == 0 && run.Type != "line_break" && run.Type != "image" {
-			continue // shows nothing, such as a second reference to a note
+		if run.showsNothing() {
+			continue
 		}
 		if last >= 0 && last == n-1 && docxWordStart.MatchString(run.Text) {
 			out[last].Text += " "
@@ -132,6 +130,17 @@ func (notes docxNotes) inlineParagraph(el *docxIRElement, inCell bool) {
 	if last >= 0 {
 		el.Content, _ = json.Marshal(out)
 	}
+}
+
+func (e docxIRElement) keepsNotesInText(runs []docxIRRun) bool {
+	line := strings.TrimSpace(joinDOCXIRRuns(runs))
+	return line == "" || strings.EqualFold(strings.TrimSpace(e.Style), "Caption") ||
+		e.Type == "paragraph" && docxSentence.MatchString(line)
+}
+
+// showsNothing is true for an empty run, such as a second reference to a note.
+func (r docxIRRun) showsNothing() bool {
+	return r.Text == "" && len(r.Content) == 0 && r.Type != "line_break" && r.Type != "image"
 }
 
 // placeDOCXNotes gives the notes held by a section a section of their own.
