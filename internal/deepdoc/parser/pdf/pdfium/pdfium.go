@@ -154,6 +154,17 @@ func PageSize(pdfData []byte, pageIdx int) (float64, float64, error) {
 	return size[0], size[1], err
 }
 
+// PageCount returns the number of pages PDFium reads from the PDF, or 0 when
+// PDFium cannot open it or ctx is cancelled. PDFium opens every standard
+// security handler, AES-256 included, when the user password is empty.
+func PageCount(ctx context.Context, pdfData []byte) int {
+	_, count, err := PageSizes(ctx, pdfData, nil)
+	if err != nil {
+		return 0
+	}
+	return count
+}
+
 // PageSizes reads requested zero-based pages from one open document. Failed
 // pages are omitted; valid sizes and the document page count remain available.
 func PageSizes(ctx context.Context, pdfData []byte, pageIndexes []int) (sizes map[int][2]float64, count int, err error) {

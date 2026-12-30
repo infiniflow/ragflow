@@ -683,6 +683,10 @@ func (s *ChunkService) Get(ctx context.Context, req *service.GetChunkRequest) (*
 		return nil, chunkNotFoundError{message: "chunk not found"}
 	}
 
+	return chunkResponse(chunk)
+}
+
+func chunkResponse(chunk map[string]any) (*service.GetChunkResponse, error) {
 	// Return the stored row without tokenized/vector runtime fields.
 	result := make(map[string]interface{}, len(chunk))
 	for k, v := range chunk {
@@ -701,6 +705,9 @@ func (s *ChunkService) Get(ctx context.Context, req *service.GetChunkRequest) (*
 	// is the only text it has.
 	if _, ok := result["content_with_weight"]; ok {
 		delete(result, "content")
+	}
+	if err := entity.NormalizeChunkMetadata(result); err != nil {
+		return nil, err
 	}
 	types.StripChunkEmbeddingInput(result)
 	entity.ProjectChunkImageRefs(result)

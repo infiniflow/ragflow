@@ -146,7 +146,8 @@ func TestMakeSwitchBranchCondition_MultiTargetList(t *testing.T) {
 }
 
 func TestScoredSwitchEmptyNextUsesEveryDownstream(t *testing.T) {
-	cond := makeBranchCondition(map[string]bool{"a": true, "b": true}, true)
+	normal := map[string]bool{"a": true, "b": true}
+	cond := makeBranchCondition(map[string]bool{"a": true, "b": true, "error": true}, normal)
 	got, err := cond(t.Context(), map[string]any{"_next": []any{}})
 	if err != nil {
 		t.Fatalf("cond: %v", err)
@@ -281,12 +282,8 @@ func TestWireMultiBranches_RegistersTwoChildren(t *testing.T) {
 	if len(regs) != 1 {
 		t.Fatalf("expected 1 branch, got %d", len(regs))
 	}
-	got := regs[0]
-	if got.Parent != "sw" {
-		t.Errorf("Parent=%q, want \"sw\"", got.Parent)
-	}
-	if len(got.EndNodes) != 2 {
-		t.Errorf("EndNodes len=%d, want 2: %v", len(got.EndNodes), got.EndNodes)
+	if children := regs["sw"]; len(children) != 2 || !children["a"] || !children["b"] {
+		t.Errorf("switch targets = %v, want a and b", children)
 	}
 }
 
@@ -370,6 +367,206 @@ func TestMultiBranch_CompileSucceeds(t *testing.T) {
 	}
 }
 
+func TestSwitchesWithSharedElseOnlyRunSelectedMessage(t *testing.T) {
+	route := func(source, operator, value, target string) CanvasComponent {
+		return CanvasComponent{
+			Obj: CanvasComponentObj{ComponentName: "Switch", Params: map[string]any{
+				"conditions": []any{map[string]any{
+					"items":            []any{map[string]any{"cpn_id": "begin@name", "operator": operator, "value": value}},
+					"logical_operator": "and",
+					"to":               []any{target},
+				}},
+				"end_cpn_ids": []any{"rejected"},
+			}},
+			Upstream:   []string{source},
+			Downstream: []string{target, "rejected"},
+		}
+	}
+	for _, inLoop := range []bool{false, true} {
+		scope := "canvas"
+		if inLoop {
+			scope = "loop"
+		}
+		t.Run(scope, func(t *testing.T) {
+			entry := "begin"
+			if inLoop {
+				entry = "loop"
+			}
+			c := &Canvas{Components: map[string]CanvasComponent{
+				"begin":    {Obj: CanvasComponentObj{ComponentName: "Begin"}, Downstream: []string{"nonempty"}},
+				"nonempty": route(entry, "not empty", "", "validate"),
+				"validate": route("nonempty", "not contains", "test", "accepted"),
+				"accepted": {
+					Obj:      CanvasComponentObj{ComponentName: "Message", Params: map[string]any{"content": []any{"accepted"}}},
+					Upstream: []string{"validate"},
+				},
+				"rejected": {
+					Obj:      CanvasComponentObj{ComponentName: "Message", Params: map[string]any{"content": []any{"rejected"}}},
+					Upstream: []string{"nonempty", "validate"},
+				},
+			}}
+			if inLoop {
+				c.Components["begin"] = CanvasComponent{Obj: CanvasComponentObj{ComponentName: "Begin"}, Downstream: []string{"loop"}}
+				c.Components["loop"] = CanvasComponent{
+					Obj:        CanvasComponentObj{ComponentName: "Loop", Params: map[string]any{"maximum_loop_count": 1}},
+					Upstream:   []string{"begin"},
+					Downstream: []string{"nonempty"},
+				}
+			}
+			cc, err := Compile(t.Context(), c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, tc := range []struct{ label, input, wanted, skipped string }{
+				{"match", "Ragflow", "accepted", "rejected"},
+				{"outer else", "", "rejected", "accepted"},
+				{"inner else", "test", "rejected", "accepted"},
+			} {
+				t.Run(tc.label, func(t *testing.T) {
+					state := NewCanvasState("run", "task")
+					ctx := withState(t.Context(), state)
+					if _, err := cc.Workflow.Invoke(ctx, map[string]any{"name": tc.input}); err != nil {
+						t.Fatal(err)
+					}
+					if got := state.Outputs[tc.wanted]["content"]; got != tc.wanted {
+						t.Errorf("%s message content = %v", tc.wanted, got)
+					}
+					if output, ran := state.Outputs[tc.skipped]; ran {
+						t.Errorf("unselected %s message ran: %v", tc.skipped, output)
+					}
+				})
+			}
+		})
+	}
+}
+
 // Compile-time assertion that schema.Message is referenced so the
 // import is preserved even if the test body shrinks.
 var _ = schema.Assistant
+
+func TestSwitchSelectedReplyWaitsForProducerWithExceptionRoute(t *testing.T) {
+	c := &Canvas{Components: map[string]CanvasComponent{
+		"begin": {Obj: CanvasComponentObj{ComponentName: "Begin"}, Downstream: []string{"sw"}},
+		"sw": {
+			Obj: CanvasComponentObj{ComponentName: "Switch", Params: map[string]any{
+				"conditions": []any{map[string]any{
+					"items":            []any{map[string]any{"cpn_id": "begin@name", "operator": "not empty"}},
+					"logical_operator": "and", "to": []any{"reply"},
+				}},
+				"end_cpn_ids": []any{"producer"},
+			}},
+			Upstream: []string{"begin"}, Downstream: []string{"producer", "reply"},
+		},
+		"producer": {
+			Obj: CanvasComponentObj{ComponentName: "Message", Params: map[string]any{
+				"text": "ready", "exception_method": "goto", "exception_goto": []any{"fallback"},
+			}},
+			Upstream: []string{"sw"}, Downstream: []string{"reply"},
+		},
+		"reply": {
+			Obj:      CanvasComponentObj{ComponentName: "Message", Params: map[string]any{"text": "result: {producer@content}"}},
+			Upstream: []string{"sw", "producer"},
+		},
+		"fallback": {Obj: CanvasComponentObj{ComponentName: "Message", Params: map[string]any{"text": "failed"}}, Upstream: []string{"producer"}},
+	}}
+	invoke := func(t *testing.T) *CanvasState {
+		t.Helper()
+		cc, err := Compile(t.Context(), c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state := NewCanvasState("run", "task")
+		if _, err := cc.Workflow.Invoke(withState(t.Context(), state), map[string]any{"name": "go"}); err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	success := func(t *testing.T) {
+		state := invoke(t)
+		if got := state.Outputs["reply"]["content"]; got != "result: ready" {
+			t.Errorf("reply = %v, want result: ready", got)
+		}
+		for _, id := range []string{"fallback", "switchError"} {
+			if _, ran := state.Outputs[id]; ran {
+				t.Errorf("%s ran on success", id)
+			}
+		}
+	}
+	t.Run("producer handler", success)
+	c.Components["sw"].Obj.Params["exception_method"] = "goto"
+	c.Components["sw"].Obj.Params["exception_goto"] = []any{"switchError"}
+	c.Components["switchError"] = CanvasComponent{
+		Obj:      CanvasComponentObj{ComponentName: "Message", Params: map[string]any{"text": "switch failed"}},
+		Upstream: []string{"sw"},
+	}
+	t.Run("switch and producer handlers", success)
+	// Only producer and reply are direct Switch targets. The producer
+	// supplies the selected reply through an ordinary intermediate node.
+	producer := c.Components["producer"]
+	producer.Downstream = []string{"middle"}
+	c.Components["producer"] = producer
+	c.Components["middle"] = CanvasComponent{
+		Obj:      CanvasComponentObj{ComponentName: "Message", Params: map[string]any{"text": "{producer@content}"}},
+		Upstream: []string{"producer"}, Downstream: []string{"reply"},
+	}
+	c.Components["reply"] = CanvasComponent{
+		Obj:      CanvasComponentObj{ComponentName: "Message", Params: map[string]any{"text": "result: {middle@content}"}},
+		Upstream: []string{"sw", "middle"},
+	}
+	t.Run("indirect producer", success)
+	c.Components["middle"].Obj.Params["text"] = "ready"
+	t.Run("referenced literal middle", success)
+	delete(c.Components["reply"].Obj.Params, "text")
+	c.Components["reply"].Obj.Params["content"] = []any{"result: {producer@content}"}
+	t.Run("reference across middle", success)
+
+	c.Components["reply"].Obj.Params["content"] = []any{"selected"}
+	t.Run("ordering only", func(t *testing.T) {
+		state := invoke(t)
+		if got := state.Outputs["reply"]["content"]; got != "selected" {
+			t.Errorf("reply = %v, want selected", got)
+		}
+		for _, id := range []string{"producer", "middle", "fallback", "switchError"} {
+			if _, ran := state.Outputs[id]; ran {
+				t.Errorf("%s ran for a literal reply", id)
+			}
+		}
+	})
+	t.Run("switch failure", func(t *testing.T) {
+		c.Components["sw"].Obj.Params["conditions"] = []any{map[string]any{
+			"items":            []any{map[string]any{"cpn_id": "begin@name", "operator": "invalid"}},
+			"logical_operator": "and", "to": []any{"reply"},
+		}}
+		state := invoke(t)
+		if got := state.Outputs["switchError"]["content"]; got != "switch failed" {
+			t.Errorf("exception reply = %v, want switch failed", got)
+		}
+		for _, id := range []string{"producer", "middle", "reply", "fallback"} {
+			if _, ran := state.Outputs[id]; ran {
+				t.Errorf("%s ran on Switch failure", id)
+			}
+		}
+	})
+}
+
+func TestBranchTargetDependenciesStopAtAlternativeRoutes(t *testing.T) {
+	c := &Canvas{Components: map[string]CanvasComponent{
+		"reply":  {Upstream: []string{"sw", "middle", "handler"}},
+		"middle": {Upstream: []string{"source", "choice", "failing"}},
+		"source": {Upstream: []string{"sw"}},
+		"choice": {Obj: CanvasComponentObj{ComponentName: "Switch"}},
+		"failing": {Obj: CanvasComponentObj{ComponentName: "Message", Params: map[string]any{
+			"exception_method": "goto", "exception_goto": []any{"middle"},
+		}}},
+		"handler": {Upstream: []string{"other"}},
+	}}
+	normal := map[string]bool{"source": true, "choice": true, "failing": true, "other": true, "reply": true}
+	routes := map[string]map[string]bool{
+		"sw":     {"source": true, "choice": true, "failing": true, "other": true, "reply": true, "handler": true},
+		"choice": {"middle": true}, "failing": {"middle": true},
+	}
+	got := branchTargetDependencies(c, "sw", normal, routes)["reply"]
+	if len(got) != 1 || !got["source"] {
+		t.Errorf("reply dependencies = %v, want only source", got)
+	}
+}

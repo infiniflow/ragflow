@@ -20,10 +20,22 @@ package models
 
 import (
 	"context"
-	"fmt"
-	"image"
+
+	"ragflow/internal/deepdoc/parser/pdf/safereader"
 )
 
-func recognizePDFPages(_ context.Context, provider string, _ []byte, _ *OCRConfig, _ func(image.Image) (string, error)) (*OCRFileResponse, error) {
-	return nil, fmt.Errorf("%s PDF rendering requires cgo", provider)
+// soMarkPDFPages counts the pages of a PDF, 0 when it cannot be opened. PDFium
+// needs cgo; the pure-Go reader opens fewer files.
+func soMarkPDFPages(_ context.Context, content []byte) (pages int) {
+	// The reader panics on some broken files, also while counting.
+	defer func() {
+		if recover() != nil {
+			pages = 0
+		}
+	}()
+	reader, err := safereader.New(content)
+	if err != nil {
+		return 0
+	}
+	return reader.NumPage()
 }

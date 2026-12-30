@@ -29,13 +29,10 @@ import (
 	"ragflow/internal/utility"
 )
 
-// Limit the longest edge before rendering a page for an image-only OCR endpoint.
-const ocrPageMaxEdge = 2048
-
 func recognizePDFPages(ctx context.Context, provider string, content []byte, options *OCRConfig, recognize func(image.Image) (string, error)) (*OCRFileResponse, error) {
 	_, count, err := pdfium.PageSizes(ctx, content, nil)
 	if err != nil {
-		return nil, err
+		return nil, pageOCRInputError(provider, err)
 	}
 	var indexes []int
 	for i := 0; i < count; i++ {
@@ -44,11 +41,11 @@ func recognizePDFPages(ctx context.Context, provider string, content []byte, opt
 		}
 	}
 	if len(indexes) == 0 {
-		return nil, fmt.Errorf("%s: no PDF pages selected", provider)
+		return nil, pageOCRInputError(provider, fmt.Errorf("%s: no PDF pages selected", provider))
 	}
 	sizes, _, err := pdfium.PageSizes(ctx, content, indexes)
 	if err != nil {
-		return nil, err
+		return nil, pageOCRInputError(provider, err)
 	}
 	var pages []OCRPage
 	var texts []string
@@ -58,10 +55,10 @@ func recognizePDFPages(ctx context.Context, provider string, content []byte, opt
 		}
 		size := sizes[i]
 		// Bound the bitmap at render time, before allocating memory for large sheets.
-		dpi := math.Min(150, 72*ocrPageMaxEdge/math.Max(size[0], size[1]))
+		dpi := math.Min(150, 72*pageOCRMaxEdge/math.Max(size[0], size[1]))
 		page, err := pdfium.RenderPageContext(ctx, content, i, dpi)
 		if err != nil {
-			return nil, fmt.Errorf("%s render page %d: %w", provider, i+1, err)
+			return nil, pageOCRInputError(provider, fmt.Errorf("%s render page %d: %w", provider, i+1, err))
 		}
 		text, err := recognize(page)
 		if err != nil {

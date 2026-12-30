@@ -30,7 +30,20 @@ import (
 
 // TextParser is the text&code family parser. It implements the
 // structured ParseResultProducer contract directly.
-type TextParser struct{}
+type TextParser struct {
+	charsetLanguage
+}
+
+// charsetLanguage carries the dataset language a parser uses to choose between
+// legacy encodings that accept the same bytes.
+type charsetLanguage struct {
+	language string
+}
+
+// SetLanguage sets the dataset language.
+func (c *charsetLanguage) SetLanguage(language string) {
+	c.language = language
+}
 
 // NewTextParser constructs a TextParser.
 func NewTextParser() *TextParser {
@@ -41,7 +54,7 @@ func NewTextParser() *TextParser {
 // output format is "json" to mirror the parser component boundary. No fixed
 // delimiter or token budget is applied here.
 func (p *TextParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
-	decoded, encName := charset.DecodeToUTF8(data, "text/plain")
+	decoded, encName := charset.DecodeToUTF8(data, "text/plain", p.language)
 	return ParseResult{
 		File: map[string]any{
 			"name":     filename,

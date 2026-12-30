@@ -38,6 +38,7 @@ import (
 	"ragflow/internal/ingestion/component"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/ingestion/task/indexdoc"
+	"ragflow/internal/ingestion/testutil"
 	parserlib "ragflow/internal/parser/parser"
 	"ragflow/internal/parser/tableutil"
 )
@@ -285,6 +286,7 @@ func TestGeneralStrategyForFileType(t *testing.T) {
 		{"xls", generalStrategySpreadsheet},
 		{"xlsx", generalStrategySpreadsheet},
 		{"csv", generalStrategySpreadsheet},
+		{"tsv", generalStrategySpreadsheet},
 		{"txt", generalStrategyText},
 		{"other", generalStrategyText},
 	}
@@ -292,6 +294,9 @@ func TestGeneralStrategyForFileType(t *testing.T) {
 		t.Run(test.fileType, func(t *testing.T) {
 			if got := generalStrategyForFileType(test.fileType); got != test.want {
 				t.Errorf("generalStrategyForFileType(%q) = %v, want %v", test.fileType, got, test.want)
+			}
+			if test.want == generalStrategySpreadsheet && !isKnownGeneralFileType(test.fileType) {
+				t.Errorf("spreadsheet type %q was reported as unknown", test.fileType)
 			}
 		})
 	}
@@ -1554,7 +1559,7 @@ func TestGeneralChunkerMediaContextReachesChunkIDAndIndexContent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	chunks := indexdoc.NormalizeChunks(out)
+	chunks := testutil.NormalizeChunks(t, out)
 	if _, err := indexdoc.ProcessChunksForPipeline(chunks, "doc-1", "document.docx", time.Now()); err != nil {
 		t.Fatalf("ProcessChunksForPipeline: %v", err)
 	}

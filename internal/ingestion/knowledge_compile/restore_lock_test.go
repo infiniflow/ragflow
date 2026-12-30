@@ -71,9 +71,9 @@ func (c *recordingClaimer) SubscribeNotify(context.Context) (<-chan string, erro
 
 // TestWithDatasetRewriteLockUnderLeaseTouchesNoClaimer pins the reason a restore
 // passes underLease: with the dataset's lease already held, the clear must take
-// neither the cancel - which would see the restore's own lease as live and clear
-// it - nor the row lock, which would put the engine and object-store I/O inside a
-// transaction.
+// neither cancellation (which would clear the restore's own lease) nor the
+// write fence, which would serialize the restore against a worker that already
+// owns that lease.
 func TestWithDatasetRewriteLockUnderLeaseTouchesNoClaimer(t *testing.T) {
 	claimer := &recordingClaimer{}
 	previous := defaultClaimer

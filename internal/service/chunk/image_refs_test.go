@@ -25,7 +25,7 @@ import (
 
 func TestReanchorChunkImagesUsesUniqueUnicodeLines(t *testing.T) {
 	existing := map[string]any{"content_with_weight": "前😊\n图 1\n段落\n图 2", "extra": `{"producer":"PDF"}`}
-	if err := entity.NormalizeChunkExtra(existing); err != nil {
+	if err := entity.DecodeStoredChunkExtra(existing); err != nil {
 		t.Fatal(err)
 	}
 	if err := entity.SetChunkImageRefs(existing, []entity.ChunkImageRef{

@@ -163,13 +163,54 @@ var fallbackCharsetLabels = []string{"gb18030", "big5", "shift_jis", "euc-kr", "
 // (on chardet's 0-100 scale) allowed to override the fallback chain order.
 const charsetDetectConfidence = 90
 
-func detectedCharset(data []byte) string {
+// charsetForLanguage returns the legacy encoding to prefer for a dataset
+// language, given as a RAGFlow display name ("Korean") or a language tag ("ko-KR").
+func charsetForLanguage(language string) string {
+	switch strings.ReplaceAll(strings.ToLower(strings.TrimSpace(language)), "_", "-") {
+	case "korean", "ko", "ko-kr":
+		return "euc-kr"
+	case "japanese", "ja", "ja-jp":
+		return "shift_jis"
+	case "traditional chinese", "zh-hant", "zh-tw", "zh-hk":
+		return "big5"
+	}
+	return ""
+}
+
+func detectCharsets(data []byte) []chardet.Result {
 	sample := data
 	if len(sample) > 1024 {
 		sample = sample[:1024]
 	}
-	res, err := chardet.NewTextDetector().DetectBest(sample)
-	if err != nil || res == nil || res.Charset == "" || res.Confidence < charsetDetectConfidence {
+	results, err := chardet.NewTextDetector().DetectAll(sample)
+	if err != nil {
+		return nil
+	}
+	return results
+}
+
+// overridesLanguageCharset reports whether the detector is confident in another
+// CJK encoding and ranks it above preferred. Detections outside the CJK family
+// do not count: chardet reads short Korean text as KOI8-R at 98.
+func overridesLanguageCharset(results []chardet.Result, preferred string) bool {
+	best, preferredConfidence := 0, 0
+	for _, res := range results {
+		switch label := canonicalCharsetLabel(res.Charset); label {
+		case canonicalCharsetLabel(preferred):
+			preferredConfidence = res.Confidence
+		case "gb18030", "gb2312", "gbk", "big5", "shiftjis", "eucjp", "euckr":
+			best = max(best, res.Confidence)
+		}
+	}
+	return best >= charsetDetectConfidence && best > preferredConfidence
+}
+
+func detectedCharset(results []chardet.Result) string {
+	if len(results) == 0 {
+		return ""
+	}
+	res := results[0]
+	if res.Charset == "" || res.Confidence < charsetDetectConfidence {
 		return ""
 	}
 	detected := canonicalCharsetLabel(res.Charset)
@@ -566,9 +607,12 @@ var utf8BOM = []byte("\ufeff")
 //   - A MIME Content-Type (e.g. "text/html", "application/xhtml+xml", "text/csv", "text/plain")
 //   - Empty string ""
 //
+// language is the optional dataset language. It only decides between legacy
+// encodings when data declares none and is not valid UTF-8.
+//
 // It returns the decoded UTF-8 bytes and the canonical encoding label used.
-func DecodeToUTF8(data []byte, hint string) ([]byte, string) {
-	decoded, label := decodeToUTF8(data, hint)
+func DecodeToUTF8(data []byte, hint string, language ...string) ([]byte, string) {
+	decoded, label := decodeToUTF8(data, hint, strings.Join(language, ""))
 	return bytes.TrimPrefix(decoded, utf8BOM), label
 }
 
@@ -605,7 +649,7 @@ func decodeHTMLSevenBitMeta(data []byte, hint, hintCharset string) ([]byte, stri
 	return []byte(decoded), resultLabel, true
 }
 
-func decodeToUTF8(data []byte, hint string) ([]byte, string) {
+func decodeToUTF8(data []byte, hint, language string) ([]byte, string) {
 	if len(data) == 0 {
 		return data, "utf-8"
 	}
@@ -634,11 +678,8 @@ func decodeToUTF8(data []byte, hint string) ([]byte, string) {
 	// 3. XML declaration check (e.g. <?xml version="1.0" encoding="GB2312"?> in EPUB XHTML).
 	// Evaluated before the UTF-8 fast-path so that 7-bit ASCII-compatible escape encodings
 	// like HZ-GB-2312 declared in XML are decoded rather than treated as valid ASCII UTF-8.
-	xmlEnc := declaredXMLEncoding(data)
-	if xmlEnc != "" && canonicalCharsetLabel(xmlEnc) != "utf8" && isRecognizedCharset(xmlEnc) {
-		if decoded, err := decodeWithCharset(data, xmlEnc); err == nil {
-			return []byte(decoded), canonicalCharsetLabel(xmlEnc)
-		}
+	if decoded, label, ok := decodeExplicitHint(data, declaredXMLEncoding(data)); ok {
+		return decoded, label
 	}
 
 	// 3b. HTML meta charset for 7-bit escape encodings (ISO-2022-JP, HZ-GB-2312).
@@ -667,20 +708,27 @@ func decodeToUTF8(data []byte, hint string) ([]byte, string) {
 		}
 	}
 
-	// 6. Statistical detection with chardet (confidence >= 90)
-	if label := detectedCharset(data); label != "" {
+	return decodeLegacyCharset(data, language)
+}
+
+func decodeLegacyCharset(data []byte, language string) ([]byte, string) {
+	detected := detectCharsets(data)
+	preferred := charsetForLanguage(language)
+	if preferred != "" && !overridesLanguageCharset(detected, preferred) {
+		if decoded, err := decodeWithCharset(data, preferred); err == nil {
+			return []byte(decoded), preferred
+		}
+	}
+
+	if label := detectedCharset(detected); label != "" {
 		if decoded, err := decodeWithCharset(data, label); err == nil {
 			return []byte(decoded), label
 		}
 	}
 
-	// 7. Fallback chain: gb18030 -> big5 -> shift_jis -> euc-kr -> iso-8859-1
 	if decoded, label, ok := decodeFirstCharsetMatch(data, fallbackCharsetLabels); ok {
 		decoded, label = decodeNonLatinFallback(data, decoded, label)
 		return []byte(decoded), label
 	}
-
-	// Defensive fallback: unreachable for non-empty input as terminal ISO-8859-1
-	// accepts every byte sequence without producing replacement runes.
 	return data, ""
 }

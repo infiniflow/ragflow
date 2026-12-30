@@ -1016,26 +1016,29 @@ func TestSyncRunnerSubmitsBatchesBeforeWaiting(t *testing.T) {
 	taskService := service.NewSyncTaskService(taskDAO)
 	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
 	start := time.Now()
-	var secondBatchAt time.Time
+	var firstBatchAt, secondBatchAt time.Time
 	connector := &connectormock.Connector{
 		SyncBatches: []syncerconnector.SyncBatch{
 			{Documents: []syncerconnector.SourceDocument{{SourceID: "a", UpdatedAt: start}, {SourceID: "b", UpdatedAt: start}}},
 			{Documents: []syncerconnector.SourceDocument{{SourceID: "c", UpdatedAt: start}}},
 		},
 		OnSyncBatch: func(index int) {
-			if index == 1 {
+			switch index {
+			case 0:
+				firstBatchAt = time.Now()
+			case 1:
 				secondBatchAt = time.Now()
 			}
 		},
 	}
-	sink := &fakeSink{delay: 80 * time.Millisecond}
+	sink := &fakeSink{delay: 200 * time.Millisecond}
 	coordinator := newCoordinator(taskDAO, taskService, newTestRegistry(map[string]*connectormock.Connector{"conn-1": connector}), sink, nil, fakeStore{})
 	taskContext, _ := taskDAO.GetTaskContext(t.Context(), "task-1")
 	if _, err := coordinator.Execute(t.Context(), taskContext, testLockLease()); err != nil {
 		t.Fatalf("execute: %v", err)
 	}
-	if secondBatchAt.Sub(start) >= 70*time.Millisecond {
-		t.Fatalf("second batch was blocked by first batch for %s", secondBatchAt.Sub(start))
+	if secondBatchAt.Sub(firstBatchAt) >= 150*time.Millisecond {
+		t.Fatalf("second batch was blocked by first batch for %s", secondBatchAt.Sub(firstBatchAt))
 	}
 }
 
