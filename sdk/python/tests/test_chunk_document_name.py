@@ -59,3 +59,8 @@ def test_raw_id_takes_precedence_over_chunk_id():
     chunk = Chunk(MagicMock(), {"id": "raw-1", "chunk_id": "normalized-1", "docnm_kwd": "report.pdf"})
     assert chunk.id == "raw-1"
     assert chunk.document_name == "report.pdf"
+
+
+def test_empty_document_name_does_not_fail_batch():
+    chunks = [make_chunk({"document_name": ""}), make_chunk({"docnm_kwd": "report.pdf"})]
+    assert [chunk.document_name for chunk in chunks] == ["", "report.pdf"]
