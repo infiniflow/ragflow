@@ -418,9 +418,25 @@ class RAGFlow:
         if res.get("code") != 0:
             raise RAGFlowError(res["message"])
 
-    def add_message(self, memory_id: list[str], agent_id: str, session_id: str, user_input: str, agent_response: str, user_id: str = "") -> str:
-        """Append messages to memories; ``user_id`` is forwarded only for API-key auth (external subject)."""
+    def add_message(
+        self,
+        memory_id: list[str],
+        agent_id: str,
+        session_id: str,
+        user_input: str,
+        agent_response: str,
+        user_id: str = "",
+        *,
+        conversation_at: str | None = None,
+    ) -> str:
+        """Append a conversation turn to one or more memories.
+
+        For API key authentication, supply the external user's ``user_id``.
+        When importing history, pass the original time as ``conversation_at``.
+        """
         payload = {"memory_id": memory_id, "agent_id": agent_id, "session_id": session_id, "user_input": user_input, "agent_response": agent_response, "user_id": user_id}
+        if conversation_at is not None:
+            payload["conversation_at"] = conversation_at
         res = self.post("/messages", payload)
         res = res.json()
         if res.get("code") != 0:
