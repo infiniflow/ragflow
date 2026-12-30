@@ -85,6 +85,14 @@ func fieldKeyword(field string) bool {
 	return strings.HasSuffix(field, "_kwd") && field != "docnm_kwd" && field != "knowledge_graph_kwd"
 }
 
+// chunkKeywordField extends fieldKeyword with the chunk columns the knowledge
+// compiler writes as lists: source_doc_ids, source_chunk_ids and
+// compilation_template_ids. They share the ###-joined text storage, so a slice
+// must be encoded before it reaches database/sql.
+func chunkKeywordField(field string) bool {
+	return fieldKeyword(field) || field == "source_doc_ids" || field == "source_chunk_ids" || field == "compilation_template_ids"
+}
+
 // normalizeChunk encodes a chunk document for insert/update. Unknown fields
 // are kept as-is: ensureDynamicColumns has (or will) materialize them as real
 // text columns — the ES dynamic-mapping equivalent. Unlike the OceanBase
@@ -133,7 +141,7 @@ func encodeColumnValue(columnName string, value interface{}) (interface{}, error
 		encoded, err := json.Marshal(value)
 		return string(encoded), err
 	}
-	if fieldKeyword(columnName) {
+	if chunkKeywordField(columnName) {
 		if values, ok := interfaceSlice(value); ok {
 			parts := make([]string, 0, len(values))
 			for _, item := range values {

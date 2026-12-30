@@ -107,7 +107,7 @@ func buildFilter(condition map[string]interface{}, kind string, columns map[stri
 		if isEmptyFilterValue(value) {
 			continue
 		}
-		if fieldKeyword(key) && kind != "memory" {
+		if chunkKeywordField(key) && kind != "memory" {
 			filter.appendKeywordTerms(key, value, columns)
 			continue
 		}

@@ -139,7 +139,7 @@ func decodeColumnValue(kind, column string, value interface{}) interface{} {
 	// Memory keyword-named columns (message_type_kwd, source_id) store plain
 	// scalars — the Python memory connector read them back without the ###
 	// split reserved for chunk keyword lists.
-	case fieldKeyword(column) && kind != "memory":
+	case chunkKeywordField(column) && kind != "memory":
 		if isText {
 			parts := strings.Split(text, keywordSeparator)
 			keywords := make([]string, 0, len(parts))
