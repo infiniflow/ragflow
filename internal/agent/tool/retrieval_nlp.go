@@ -81,7 +81,8 @@ import (
 	"gorm.io/gorm"
 )
 
-var retrievalUserPrefixPattern = regexp.MustCompile(`(?i)^user[:：\s]*`)
+// Only strip a role label. "user guide" and "username" are search terms.
+var retrievalUserPrefixPattern = regexp.MustCompile(`(?i)^user\s*[:：][:：\s]*`)
 
 // NLPRetrievalAdapter wraps *nlp.RetrievalService behind the
 // agent-tool RetrievalService interface. The adapter is safe to
