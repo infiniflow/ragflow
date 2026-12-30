@@ -1855,7 +1855,9 @@ curl --request POST \
 
 #### Response
 
-After validation, the server returns `data.status` set to `"processing"` and the pending chunk's ID. The background write can still fail. Use `data.chunk.id` with [List chunks](#list-chunks) as the `id` filter to check for the stored chunk and retrieve its `image_id` if you supplied an image.
+After validation, the server returns `data.status` set to `"processing"` and the pending chunk's ID. The background write can still fail. Pass `data.chunk.id` as the `id` filter to [List chunks](#list-chunks) to read the currently stored chunk.
+
+Adding the same text to the same document reuses the chunk ID, even if you change the image. A match can return the previous `image_id`, so the ID alone cannot confirm that the latest write succeeded.
 
 ```json
 {

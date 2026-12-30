@@ -987,12 +987,12 @@ with open("image.jpg", "rb") as f:
 chunk = doc.add_chunk(content="description of image", image_base64=img_b64)
 ```
 
-Use the returned ID to check for the stored chunk later. The list can be empty while the write is pending.
+Use the returned ID to read the currently stored chunk. The list can be empty while a new chunk is pending. Adding the same text to the same document reuses the ID, so a match can still show the previous image and does not confirm that the latest write succeeded.
 
 ```python
 matches = doc.list_chunks(id=chunk.id)
 if matches:
-    print(matches[0].image_id)
+    print("Currently stored image", matches[0].image_id)
 ```
 
 ---
