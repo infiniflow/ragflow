@@ -67,7 +67,8 @@ const (
 type bedrockEndpointPlane int
 
 const (
-	bedrockPlaneRuntime bedrockEndpointPlane = iota
+	bedrockPlaneUnknown bedrockEndpointPlane = iota
+	bedrockPlaneRuntime
 	bedrockPlaneControl
 )
 
@@ -586,11 +587,16 @@ func signBedrockRequest(ctx context.Context, req *http.Request, body []byte, cre
 }
 
 func authorizeBedrockRequest(ctx context.Context, req *http.Request, body []byte, key *bedrockKey, plane bedrockEndpointPlane, region string) error {
+	var expectedHost string
+	switch plane {
+	case bedrockPlaneRuntime:
+		expectedHost = fmt.Sprintf(bedrockRuntimeHostTmpl, region)
+	case bedrockPlaneControl:
+		expectedHost = fmt.Sprintf(bedrockControlHostTmpl, region)
+	default:
+		return fmt.Errorf("bedrock: unsupported endpoint plane %d", plane)
+	}
 	if key.AuthMode == bedrockAuthAPIKey {
-		expectedHost := fmt.Sprintf(bedrockRuntimeHostTmpl, region)
-		if plane == bedrockPlaneControl {
-			expectedHost = fmt.Sprintf(bedrockControlHostTmpl, region)
-		}
 		if req.URL.Scheme != "https" || !strings.EqualFold(req.URL.Host, expectedHost) || req.URL.User != nil {
 			return fmt.Errorf("bedrock: API key authentication requires the regional AWS Bedrock endpoint")
 		}

@@ -426,6 +426,36 @@ func TestAuthorizeBedrockRequestAPIKey(t *testing.T) {
 	}
 }
 
+func TestAuthorizeBedrockRequestRejectsUnknownPlane(t *testing.T) {
+	apiKey, err := parseBedrockKey(validBedrockAPIKey())
+	if err != nil {
+		t.Fatalf("parse api key: %v", err)
+	}
+	sigV4Key, err := parseBedrockKey(validBedrockKey())
+	if err != nil {
+		t.Fatalf("parse sigv4 key: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		key   *bedrockKey
+		plane bedrockEndpointPlane
+	}{
+		{name: "api_key_zero_value", key: apiKey, plane: bedrockEndpointPlane(0)},
+		{name: "api_key_unknown", key: apiKey, plane: bedrockEndpointPlane(99)},
+		{name: "sigv4_zero_value", key: sigV4Key, plane: bedrockEndpointPlane(0)},
+		{name: "sigv4_unknown", key: sigV4Key, plane: bedrockEndpointPlane(99)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, _ := http.NewRequest(http.MethodPost, "https://bedrock-runtime.us-east-1.amazonaws.com/model/test/converse", nil)
+			err := authorizeBedrockRequest(t.Context(), req, nil, tc.key, tc.plane, "us-east-1")
+			if err == nil || !strings.Contains(err.Error(), "unsupported endpoint plane") {
+				t.Fatalf("plane=%d: want unsupported endpoint plane error, got %v", tc.plane, err)
+			}
+		})
+	}
+}
+
 func TestBedrockSigV4SignsRuntimeAndControlWithBedrockService(t *testing.T) {
 	withSSRFBypass(t)
 	ctx := t.Context()
@@ -443,6 +473,40 @@ func TestBedrockSigV4SignsRuntimeAndControlWithBedrockService(t *testing.T) {
 			t.Errorf("Authorization=%q, must not sign with \"bedrock-runtime\"", auth)
 		}
 	}
+
+	t.Run("default_host_and_signing_scope", func(t *testing.T) {
+		parsedKey, err := parseBedrockKey(key)
+		if err != nil {
+			t.Fatalf("parse key: %v", err)
+		}
+		defaultModel := NewBedrockModel(nil, URLSuffix{})
+
+		runtimeURL := defaultModel.bedrockRuntimeURL("us-east-1", "amazon.nova-lite-v1:0", defaultModel.chatSuffix())
+		runtimeReq, err := http.NewRequestWithContext(ctx, http.MethodPost, runtimeURL, bytes.NewReader([]byte(`{}`)))
+		if err != nil {
+			t.Fatalf("new runtime request: %v", err)
+		}
+		if runtimeReq.URL.Host != "bedrock-runtime.us-east-1.amazonaws.com" {
+			t.Fatalf("runtime host=%q, want bedrock-runtime.us-east-1.amazonaws.com", runtimeReq.URL.Host)
+		}
+		if err := authorizeBedrockRequest(ctx, runtimeReq, []byte(`{}`), parsedKey, bedrockPlaneRuntime, "us-east-1"); err != nil {
+			t.Fatalf("authorize runtime request: %v", err)
+		}
+		checkScope(t, runtimeReq.Header.Get("Authorization"))
+
+		controlURL := defaultModel.bedrockControlURL("us-east-1", defaultModel.modelsSuffix())
+		controlReq, err := http.NewRequestWithContext(ctx, http.MethodGet, controlURL, nil)
+		if err != nil {
+			t.Fatalf("new control request: %v", err)
+		}
+		if controlReq.URL.Host != "bedrock.us-east-1.amazonaws.com" {
+			t.Fatalf("control host=%q, want bedrock.us-east-1.amazonaws.com", controlReq.URL.Host)
+		}
+		if err := authorizeBedrockRequest(ctx, controlReq, nil, parsedKey, bedrockPlaneControl, "us-east-1"); err != nil {
+			t.Fatalf("authorize control request: %v", err)
+		}
+		checkScope(t, controlReq.Header.Get("Authorization"))
+	})
 
 	t.Run("chat", func(t *testing.T) {
 		var gotAuth string
