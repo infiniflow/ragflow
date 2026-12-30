@@ -75,13 +75,13 @@ func TestSkillsShSourceKeepsWrappedManifest(t *testing.T) {
 	source := NewSkillsShSource(&http.Client{Transport: githubResponses{
 		root:              `[{"type":"dir","name":"wrapper","path":"demo/wrapper"}]`,
 		root + "/wrapper": `[{"type":"file","name":"SKILL.md","path":"demo/wrapper/SKILL.md","download_url":"https://example.org/manifest"}]`,
-		"/manifest":       "---\nname: demo\ndescription: wrapped\n---\n",
+		"/manifest":       "---\nname: demo\nversion: 2.0.0\ndescription: wrapped\n---\n",
 	}})
 	bundle, err := source.Fetch("owner/repo/demo")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bundle.Source != "skills-sh" || !strings.Contains(string(bundle.Files["wrapper/SKILL.md"]), "wrapped") {
+	if bundle.Name != "demo" || bundle.Metadata.Version != "2.0.0" || bundle.Source != "skills-sh" || !strings.Contains(string(bundle.Files["wrapper/SKILL.md"]), "wrapped") {
 		t.Fatalf("unexpected bundle %+v", bundle)
 	}
 }
@@ -94,5 +94,60 @@ func TestSkillsShManifestSelection(t *testing.T) {
 	files["SKILL.md"] = nil
 	if !hasSkillManifest(files) {
 		t.Fatal("nested manifests hid the root skill")
+	}
+}
+
+func TestGitHubSourceUsesLowercaseRootMetadata(t *testing.T) {
+	const root = "/repos/owner/repo/contents/demo"
+	client := &http.Client{Transport: githubResponses{
+		root: `[{"type":"file","name":"skill.md","path":"demo/skill.md","download_url":"https://example.org/root"},
+		        {"type":"dir","name":"examples","path":"demo/examples"}]`,
+		root + "/examples": `[{"type":"file","name":"SKILL.md","path":"demo/examples/SKILL.md","download_url":"https://example.org/example"}]`,
+		"/root":            "---\nname: demo\nversion: 2.0.0\n---\n",
+		"/example":         "---\nname: example\nversion: 1.0.0\n---\n",
+	}}
+	for _, fetch := range []func(string) (*SkillBundle, error){NewGitHubSource(client).Fetch, NewSkillsShSource(client).Fetch} {
+		bundle, err := fetch("owner/repo/demo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bundle.Name != "demo" || bundle.Metadata.Name != "demo" || bundle.Metadata.Version != "2.0.0" {
+			t.Errorf("%s got name %q and metadata %+v", bundle.Source, bundle.Name, bundle.Metadata)
+		}
+	}
+}
+
+func TestSkillsShDiscoveredManifest(t *testing.T) {
+	const root = "/repos/owner/repo/contents/skills/demo"
+	source := NewSkillsShSource(&http.Client{Transport: githubResponses{
+		"/owner/alias/demo": "npx skills add owner/repo --skill demo",
+		root: `[{"type":"dir","name":"wrapper","path":"skills/demo/wrapper"},
+		        {"type":"dir","name":"__MACOSX","path":"skills/demo/__MACOSX"}]`,
+		root + "/wrapper":  `[{"type":"file","name":"skill.md","path":"skills/demo/wrapper/skill.md","download_url":"https://example.org/manifest"}]`,
+		root + "/__MACOSX": `[{"type":"file","name":"SKILL.md","path":"skills/demo/__MACOSX/SKILL.md","download_url":"https://example.org/junk"}]`,
+		"/manifest":        "---\nname: demo\nversion: 2.0.0\n---\n",
+		"/junk":            "---\nname: ignored\n---\n",
+	}})
+	bundle, err := source.Fetch("owner/alias/demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bundle.Name != "demo" || bundle.Metadata.Version != "2.0.0" {
+		t.Errorf("got name %q and metadata %+v", bundle.Name, bundle.Metadata)
+	}
+}
+
+func TestSkillsShManifestIgnoresMacMetadata(t *testing.T) {
+	files := map[string][]byte{"__MACOSX/SKILL.md": nil}
+	if hasSkillManifest(files) {
+		t.Error("accepted a manifest from Mac metadata")
+	}
+	files["wrapper/skill.md"] = nil
+	if !hasSkillManifest(files) {
+		t.Error("Mac metadata hid the wrapped manifest")
+	}
+	files["other/SKILL.md"] = nil
+	if hasSkillManifest(files) {
+		t.Error("accepted two eligible nested manifests")
 	}
 }

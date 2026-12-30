@@ -20,6 +20,7 @@ import (
 	"bytes"
 	stdctx "context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"mime/multipart"
 	"net/url"
@@ -56,9 +57,10 @@ import (
 // ============================================================================
 
 const (
-	MaxSkillTotalSize = 50 * 1024 * 1024 // 50MB
-	MaxSkillFileSize  = 5 * 1024 * 1024  // 5MB per file
-	DefaultSpaceID    = "default"
+	MaxSkillTotalSize  = 50 * 1024 * 1024 // 50MB
+	MaxSkillFileSize   = 5 * 1024 * 1024  // 5MB per file
+	DefaultSpaceID     = "default"
+	skillInstallPrefix = ".ragflow-install-"
 )
 
 // Text file extensions allowed in skills
@@ -683,8 +685,8 @@ func (p *SkillProvider) listSkillsInSpaceFromFileSystem(ctx stdctx.Context, spac
 	// Convert folders to nodes
 	nodes := make([]*Node, 0)
 	for _, file := range skillsResult.Data.Files {
-		// Only include folders (skill directories)
-		if file.Type == "folder" {
+		// Staging and backup folders are not installed skills.
+		if file.Type == "folder" && !strings.HasPrefix(file.Name, skillInstallPrefix) {
 			nodes = append(nodes, &Node{
 				Name:      file.Name,
 				Type:      NodeTypeDirectory,
@@ -789,11 +791,9 @@ func (p *SkillProvider) findFolderID(ctx stdctx.Context, parentID, folderName st
 	return "", fmt.Errorf("folder '%s' not found", folderName)
 }
 
-// getSkillFolderID gets the folder ID of a skill in a space.
-// First tries the search API (which may have cached folder_id from indexing),
-// then falls back to direct file system traversal.
-func (p *SkillProvider) getSkillFolderID(ctx stdctx.Context, spaceID, skillName string) (string, error) {
-	// Try search API first
+// Only the search response can confirm which folder the index references.
+// Filesystem fallback would also find a promoted but unindexed replacement.
+func (p *SkillProvider) indexedSkillFolderID(ctx stdctx.Context, spaceID, skillName string) string {
 	spaceUUID, err := p.getSpaceUUIDByName(ctx, spaceID)
 	if err == nil {
 		payload := map[string]interface{}{
@@ -803,7 +803,7 @@ func (p *SkillProvider) getSkillFolderID(ctx stdctx.Context, spaceID, skillName 
 			"page_size": 10,
 		}
 		resp, err := p.httpClient.Request("POST", "/skills/search", "auto", nil, payload)
-		if err == nil {
+		if err == nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			var searchResult struct {
 				Code int    `json:"code"`
 				Msg  string `json:"message"`
@@ -818,11 +818,21 @@ func (p *SkillProvider) getSkillFolderID(ctx stdctx.Context, spaceID, skillName 
 			if err := json.Unmarshal(resp.Body, &searchResult); err == nil && searchResult.Code == 0 {
 				for _, skill := range searchResult.Data.Skills {
 					if skill.Name == skillName {
-						return skill.FolderID, nil
+						return skill.FolderID
 					}
 				}
 			}
 		}
+	}
+	return ""
+}
+
+// getSkillFolderID gets the folder ID of a skill in a space.
+// First tries the search API (which may have cached folder_id from indexing),
+// then falls back to direct file system traversal.
+func (p *SkillProvider) getSkillFolderID(ctx stdctx.Context, spaceID, skillName string) (string, error) {
+	if id := p.indexedSkillFolderID(ctx, spaceID, skillName); id != "" {
+		return id, nil
 	}
 
 	// Fallback: traverse file system directly
@@ -1161,6 +1171,8 @@ func (p *SkillProvider) DeleteSkill(ctx stdctx.Context, spaceID, skillName strin
 	return nil
 }
 
+var errIndexUnconfirmed = errors.New("could not confirm skill index update")
+
 // IndexSkill indexes a skill for search
 func (p *SkillProvider) IndexSkill(ctx stdctx.Context, spaceID string, skillInfo map[string]interface{}) error {
 	// Get space UUID
@@ -1182,23 +1194,21 @@ func (p *SkillProvider) IndexSkill(ctx stdctx.Context, spaceID string, skillInfo
 	// Call index API
 	resp, err := p.httpClient.Request("POST", "/skills/index", "auto", nil, payload)
 	if err != nil {
-		return fmt.Errorf("index request failed: %w", err)
+		return fmt.Errorf("%w: %w", errIndexUnconfirmed, err)
 	}
 
 	var result struct {
-		Code int    `json:"code"`
-		Msg  string `json:"msg"`
-		Data struct {
-			IndexedCount int `json:"indexed_count"`
-		} `json:"data"`
+		Code    *int   `json:"code"`
+		Message string `json:"message"`
 	}
-
 	if err := json.Unmarshal(resp.Body, &result); err != nil {
-		return fmt.Errorf("failed to parse index response: %w", err)
+		return fmt.Errorf("%w: %w", errIndexUnconfirmed, err)
 	}
-
-	if result.Code != 0 {
-		return fmt.Errorf("index failed: %s", result.Msg)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 || result.Code == nil {
+		return fmt.Errorf("%w (HTTP %d): %s", errIndexUnconfirmed, resp.StatusCode, result.Message)
+	}
+	if *result.Code != 0 {
+		return fmt.Errorf("index failed (HTTP %d): %s", resp.StatusCode, result.Message)
 	}
 
 	return nil
@@ -1294,7 +1304,7 @@ func (p *SkillProvider) UploadSkill(ctx stdctx.Context, skillPath string, versio
 	// 6. Upload all files
 	for _, file := range files {
 		sanitized := sanitizeRelPath(file.Path)
-		if sanitized == "" || isMacJunkPath(sanitized) || shouldIgnore(sanitized, defaultIgnorePatterns) {
+		if sanitized == "" || utils.IsMacJunkPath(sanitized) || shouldIgnore(sanitized, defaultIgnorePatterns) {
 			continue
 		}
 
@@ -1445,7 +1455,7 @@ func (p *SkillProvider) indexSkillFromUpload(ctx stdctx.Context, result *SkillVa
 			continue
 		}
 		sanitized := sanitizeRelPath(file.Path)
-		if sanitized == "" || isMacJunkPath(sanitized) || shouldIgnore(sanitized, defaultIgnorePatterns) {
+		if sanitized == "" || utils.IsMacJunkPath(sanitized) || shouldIgnore(sanitized, defaultIgnorePatterns) {
 			continue
 		}
 		contentBuilder.WriteString(fmt.Sprintf("\n=== %s ===\n", file.Path))
@@ -1536,7 +1546,7 @@ func ValidateSkillDirectory(skillPath string, versionOverride string, nameOverri
 			return &SkillValidationResult{Valid: false, Error: "invalid_path"}, nil, nil
 		}
 
-		if isMacJunkPath(sanitized) || shouldIgnore(sanitized, defaultIgnorePatterns) {
+		if utils.IsMacJunkPath(sanitized) || shouldIgnore(sanitized, defaultIgnorePatterns) {
 			continue
 		}
 
@@ -1744,21 +1754,6 @@ func sanitizeRelPath(path string) string {
 	return normalized
 }
 
-// isMacJunkPath checks if path is Mac junk file
-func isMacJunkPath(path string) bool {
-	normalized := strings.ToLower(path)
-	if normalized == ".ds_store" || strings.HasSuffix(normalized, "/.ds_store") {
-		return true
-	}
-	if strings.HasPrefix(normalized, "__macosx/") || normalized == "__macosx" {
-		return true
-	}
-	if strings.HasPrefix(normalized, "._") || strings.Contains(normalized, "/._") {
-		return true
-	}
-	return false
-}
-
 // shouldIgnore checks if path should be ignored
 func shouldIgnore(filePath string, patterns []string) bool {
 	normalizedPath := strings.ToLower(filePath)
@@ -1951,21 +1946,7 @@ func (u *SkillUploader) UploadSkill(ctx stdctx.Context, skillPath string, versio
 		return fmt.Errorf("validation failed: %s", GetValidationErrorMessage(result))
 	}
 
-	// Get skill name from validation result (SKILL.md metadata or user-specified)
-	// Fallback to directory name if not specified
-	skillName := result.Name
-	if skillName == "" {
-		skillName = filepath.Base(skillPath)
-		skillName = normalizeSkillName(skillName)
-	}
-
-	// Use provided version or default
-	version := result.Version
-	if version == "" {
-		version = "1.0.0"
-	}
-
-	fmt.Printf("✓ Skill '%s' (v%s) is valid\n", skillName, version)
+	fmt.Printf("✓ Skill '%s' (v%s) is valid\n", result.Name, result.Version)
 
 	// 2. Ensure skills space exists
 	fmt.Printf("Checking skills space '%s'...\n", spaceID)
@@ -1974,20 +1955,10 @@ func (u *SkillUploader) UploadSkill(ctx stdctx.Context, skillPath string, versio
 		return fmt.Errorf("failed to ensure skills space: %w", err)
 	}
 
-	skillFolderID, err := u.storeSkill(ctx, spaceFolderID, skillName, version, files)
-	if err != nil {
+	if err := u.storeSkill(ctx, spaceID, spaceFolderID, result, files); err != nil {
 		return err
 	}
-
-	fmt.Printf("✓ Successfully uploaded skill '%s' version %s\n", skillName, version)
-
-	// Index only the completed installation. The server replaces the previous entry by name.
-	fmt.Println("Indexing skill for search...")
-	if err := u.indexSkill(ctx, result, files, spaceID, skillFolderID); err != nil {
-		fmt.Printf("⚠ Warning: Failed to index skill for search: %v\n", err)
-	} else {
-		fmt.Println("✓ Skill indexed successfully")
-	}
+	fmt.Printf("✓ Successfully uploaded skill '%s' version %s\n", result.Name, result.Version)
 
 	return nil
 }
@@ -2066,40 +2037,41 @@ func (u *SkillUploader) renameFolder(id, name string) error {
 
 // A forced install replaces the whole skill. Upload under a temporary sibling
 // so a failed directory creation or multipart request leaves the old tree intact.
-func (u *SkillUploader) storeSkill(ctx stdctx.Context, spaceFolderID, name, version string, files []*SkillFile) (string, error) {
+func (u *SkillUploader) storeSkill(ctx stdctx.Context, spaceID, spaceFolderID string, result *SkillValidationResult, files []*SkillFile) error {
+	name, version := result.Name, result.Version
 	oldID, err := u.findFolder(ctx, spaceFolderID, name)
 	if err != nil {
-		return "", err
+		return err
 	}
 	replace := oldID != "" && u.force
 	folderID := oldID
+	target := name
 	if replace || oldID == "" {
-		target := name
 		if replace {
-			target = ".ragflow-install-" + uuid.NewString()
+			target = skillInstallPrefix + uuid.NewString()
 		}
 		folderID, err = u.createFolder(ctx, spaceFolderID, target)
 		if err != nil {
-			return "", err
+			return err
 		}
 	} else {
 		id, err := u.findFolder(ctx, folderID, version)
 		if err != nil {
-			return "", err
+			return err
 		}
 		if id != "" {
-			return "", &SkillConflictError{Type: "version", Name: name, Version: version}
+			return &SkillConflictError{Type: "version", Name: name, Version: version}
 		}
 	}
 
 	// Only remove folders created by this attempt, never the previous skill.
-	cleanup := func(cause error) (string, error) {
+	cleanup := func(cause error) error {
 		if folderID != oldID {
 			if err := u.fileProvider.DeleteFile(ctx, folderID); err != nil {
-				return "", fmt.Errorf("%w (failed to clean up folder %s: %v)", cause, folderID, err)
+				return fmt.Errorf("%w (failed to clean up folder %s: %v)", cause, folderID, err)
 			}
 		}
-		return "", cause
+		return cause
 	}
 	versionID, err := u.createFolder(ctx, folderID, version)
 	if err != nil {
@@ -2108,24 +2080,56 @@ func (u *SkillUploader) storeSkill(ctx stdctx.Context, spaceFolderID, name, vers
 	if err := u.uploadFiles(ctx, files, versionID); err != nil {
 		return cleanup(err)
 	}
-	if !replace {
-		return folderID, nil
+	var backup string
+	if replace {
+		backup = skillInstallPrefix + uuid.NewString()
+		if err := u.renameFolder(oldID, backup); err != nil {
+			return cleanup(fmt.Errorf("failed to back up %q as %q: %w", name, backup, err))
+		}
+		if err := u.renameFolder(folderID, name); err != nil {
+			if restoreErr := u.renameFolder(oldID, name); restoreErr != nil {
+				return fmt.Errorf("failed to promote folder %s: %w (could not restore %q: %v)", folderID, err, backup, restoreErr)
+			}
+			return cleanup(err)
+		}
 	}
 
-	backup := ".ragflow-install-" + uuid.NewString()
-	if err := u.renameFolder(oldID, backup); err != nil {
-		return cleanup(fmt.Errorf("failed to back up %q as %q: %w", name, backup, err))
-	}
-	if err := u.renameFolder(folderID, name); err != nil {
-		if restoreErr := u.renameFolder(oldID, name); restoreErr != nil {
-			return "", fmt.Errorf("failed to promote folder %s: %w (could not restore %q: %v)", folderID, err, backup, restoreErr)
+	// Search resolves a skill by folder ID. Keep the old ID alive until the
+	// index accepts the new one, or restore it if the replacement fails.
+	fmt.Println("Indexing skill for search...")
+	err = u.indexSkill(ctx, result, files, spaceID, folderID)
+	if provider, ok := u.skillProvider.(*SkillProvider); replace && ok && errors.Is(err, errIndexUnconfirmed) {
+		// A lost response may follow a successful write. Never delete either
+		// folder until we know which ID the index still references.
+		switch provider.indexedSkillFolderID(ctx, spaceID, name) {
+		case folderID:
+			err = nil
+		case oldID:
+			// Restore the old installation below.
+		default:
+			return fmt.Errorf("%w (kept replacement %q and backup %q)", err, name, backup)
 		}
-		return cleanup(err)
 	}
-	if err := u.fileProvider.DeleteFile(ctx, oldID); err != nil {
-		fmt.Printf("Warning: could not remove backup %q: %v\n", backup, err)
+	if err != nil {
+		if !replace {
+			fmt.Printf("⚠ Warning: Failed to index skill for search: %v\n", err)
+			return nil
+		}
+		if moveErr := u.renameFolder(folderID, target); moveErr != nil {
+			return fmt.Errorf("%w (could not move replacement aside: %v, backup %q)", err, moveErr, backup)
+		}
+		if restoreErr := u.renameFolder(oldID, name); restoreErr != nil {
+			return fmt.Errorf("%w (could not restore %q: %v, replacement %q)", err, backup, restoreErr, target)
+		}
+		return cleanup(fmt.Errorf("restored previous skill %q: %w", name, err))
 	}
-	return folderID, nil
+	fmt.Println("✓ Skill indexed successfully")
+	if replace {
+		if err := u.fileProvider.DeleteFile(ctx, oldID); err != nil {
+			fmt.Printf("Warning: could not remove backup %q: %v\n", backup, err)
+		}
+	}
+	return nil
 }
 
 // createFolder creates a new folder and returns its ID
@@ -2174,7 +2178,7 @@ func (u *SkillUploader) uploadFiles(ctx stdctx.Context, files []*SkillFile, vers
 	folders := map[string]string{"": versionFolderID}
 	for _, file := range files {
 		sanitized := sanitizeRelPath(file.Path)
-		if sanitized == "" || isMacJunkPath(sanitized) || shouldIgnore(sanitized, defaultIgnorePatterns) {
+		if sanitized == "" || utils.IsMacJunkPath(sanitized) || shouldIgnore(sanitized, defaultIgnorePatterns) {
 			continue
 		}
 
@@ -2239,7 +2243,7 @@ func (u *SkillUploader) indexSkill(ctx stdctx.Context, result *SkillValidationRe
 			continue
 		}
 		sanitized := sanitizeRelPath(file.Path)
-		if sanitized == "" || isMacJunkPath(sanitized) || shouldIgnore(sanitized, defaultIgnorePatterns) {
+		if sanitized == "" || utils.IsMacJunkPath(sanitized) || shouldIgnore(sanitized, defaultIgnorePatterns) {
 			continue
 		}
 		contentBuilder.WriteString(fmt.Sprintf("\n=== %s ===\n", file.Path))

@@ -47,3 +47,18 @@ func APIQuery(pairs ...string) string {
 	}
 	return q.Encode()
 }
+
+// IsMacJunkPath reports whether a relative skill path contains macOS archive metadata.
+func IsMacJunkPath(path string) bool {
+	normalized := strings.ToLower(path)
+	if normalized == ".ds_store" || strings.HasSuffix(normalized, "/.ds_store") {
+		return true
+	}
+	if strings.HasPrefix(normalized, "__macosx/") || normalized == "__macosx" {
+		return true
+	}
+	if strings.HasPrefix(normalized, "._") || strings.Contains(normalized, "/._") {
+		return true
+	}
+	return false
+}

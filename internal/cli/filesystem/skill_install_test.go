@@ -230,7 +230,9 @@ func TestStageSkillBundleRejectsCaseCollisions(t *testing.T) {
 // operations with an existing skill. Track all changes by server-assigned ID.
 type reinstallClient struct {
 	*skillTreeClient
-	failure string
+	failure    string
+	indexed    string
+	indexCalls int
 }
 
 func (c *reinstallClient) UploadMultipart(endpoint, contentType string, body io.Reader) error {
@@ -246,7 +248,30 @@ func (c *reinstallClient) Request(method, endpoint, auth string, headers map[str
 		return &HTTPResponse{StatusCode: 200, Body: b}, err
 	}
 	switch {
+	case endpoint == "/skills/spaces":
+		return ok(map[string]any{"spaces": []map[string]string{{"id": "space", "name": "default"}}})
+	case strings.HasPrefix(endpoint, "/skills/config"):
+		return ok(map[string]string{"embd_id": "model"})
+	case endpoint == "/skills/index" && method == "POST":
+		c.indexCalls++
+		if c.failure == "index" {
+			return &HTTPResponse{StatusCode: 200, Body: []byte(`{"code":1,"message":"index unavailable"}`)}, nil
+		}
+		info := body["skills"].([]any)[0].(map[string]any)
+		c.indexed = info["folder_id"].(string)
+		if c.failure == "lost response" || c.failure == "unreachable" {
+			return nil, io.ErrUnexpectedEOF
+		}
+		return ok(map[string]int{"indexed_count": 1})
+	case endpoint == "/skills/search":
+		if c.failure == "unreachable" {
+			return nil, io.ErrUnexpectedEOF
+		}
+		return ok(map[string]any{"skills": []map[string]string{{"name": "demo", "folder_id": c.indexed}}})
 	case method == "GET":
+		if endpoint == "/files" {
+			endpoint = "/files?parent_id=root"
+		}
 		u, err := url.Parse(endpoint)
 		if err != nil {
 			return nil, err
@@ -303,19 +328,36 @@ func TestForcedSkillUploadStagesBeforeReplacement(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, failure := range []string{"folder", "missing ID", "multipart", "backup", "promotion", "success"} {
+	for _, failure := range []string{"folder", "missing ID", "multipart", "backup", "promotion", "index", "lost response", "unreachable", "success"} {
 		t.Run(failure, func(t *testing.T) {
 			tree := &skillTreeClient{folders: map[string]string{
 				"root": ".", "skills": "skills", "space": "skills/default",
 				"old": "skills/default/demo", "version": "skills/default/demo/1.0.0",
 			}, files: map[string]string{}}
-			client := &reinstallClient{tree, failure}
+			client := &reinstallClient{skillTreeClient: tree, failure: failure, indexed: "old"}
 			provider := NewFileProvider(client)
 			provider.rootID = "root"
 			uploader := NewSkillUploader(client, provider)
+			skills := NewSkillProvider(client)
+			uploader.SetSkillProvider(skills)
 			uploader.SetForce(true)
 			err := uploader.UploadSkill(t.Context(), dir, "1.0.0", "skills/default", "demo")
-			if failure != "success" {
+			if failure == "unreachable" {
+				if err == nil || !strings.HasPrefix(tree.folders["old"], "skills/default/.ragflow-install-") || tree.folders[client.indexed] != "skills/default/demo" {
+					t.Fatalf("expected both IDs retained after an unconfirmed write, got %v, %v", tree.folders, err)
+				}
+				return
+			}
+			if failure == "index" || failure == "success" || failure == "lost response" {
+				indexed, lookupErr := skills.getSkillFolderID(t.Context(), "default", "demo")
+				if client.indexCalls != 1 || lookupErr != nil || tree.folders[indexed] != "skills/default/demo" {
+					t.Errorf("lookup returned %q (%v) after %d index calls, folders %v", indexed, lookupErr, client.indexCalls, tree.folders)
+				}
+			}
+			if failure == "index" && (err == nil || !strings.Contains(err.Error(), "index unavailable")) {
+				t.Fatalf("missing index error: %v", err)
+			}
+			if failure != "success" && failure != "lost response" {
 				if err == nil || len(tree.folders) != 5 || tree.folders["old"] != "skills/default/demo" || tree.folders["version"] == "" {
 					t.Fatalf("expected original installation after failure, got %v, %v", tree.folders, err)
 				}
@@ -326,5 +368,20 @@ func TestForcedSkillUploadStagesBeforeReplacement(t *testing.T) {
 				t.Fatalf("unexpected replacement: %v, %v, %v", tree.folders, tree.files, err)
 			}
 		})
+	}
+}
+
+func TestSkillListingHidesReplacementFolders(t *testing.T) {
+	client := &reinstallClient{skillTreeClient: &skillTreeClient{folders: map[string]string{
+		"root": ".", "skills": "skills", "space": "skills/default",
+		"live": "skills/default/demo", "temporary": "skills/default/.ragflow-install-pending",
+		"backup": "skills/default/.ragflow-install-backup",
+	}}}
+	list, err := NewSkillProvider(client).listSkillsInSpaceFromFileSystem(t.Context(), "default", &ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Nodes) != 1 || list.Nodes[0].Name != "demo" {
+		t.Fatalf("expected only demo, got %+v", list.Nodes)
 	}
 }

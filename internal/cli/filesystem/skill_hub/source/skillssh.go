@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"path"
 	"regexp"
 	"strings"
 )
@@ -83,19 +82,8 @@ func (s *SkillsShSource) TrustLevel(identifier string) string {
 	return "community"
 }
 
-// Prefer a root manifest. Accept a single wrapped skill, but do not pick
-// an arbitrary skill from a repository containing several nested manifests.
 func hasSkillManifest(files map[string][]byte) bool {
-	nested := 0
-	for name := range files {
-		if strings.EqualFold(name, "SKILL.md") {
-			return true
-		}
-		if strings.EqualFold(path.Base(name), "SKILL.md") {
-			nested++
-		}
-	}
-	return nested == 1
+	return skillManifestPath(files) != ""
 }
 
 // Fetch retrieves a skill from skills.sh

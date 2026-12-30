@@ -18,6 +18,7 @@ package service
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -105,7 +106,7 @@ func TestSkillReindexReadsNestedVersionFiles(t *testing.T) {
 	add("two", "examples", "run.sh", "example")
 	add("deep", "lib", "utils.py", "helper")
 	add("bin", "lib", "image.png", "binary")
-	add("nested", "examples", "SKILL.md", "---\nname: demo\ndescription: wrapped\n---\n")
+	add("nested", "examples", "SKILL.md", "---\nname: \"demo\"\ndescription: 'wrapped'\ntags:\n  - 'a,b'\n  - tools\n---\n")
 	add("old", "old-version", "run.sh", "obsolete")
 	add("foreign", "scripts", "other.md", "unrelated")
 	if err := db.Model(&entity.File{}).Where("id = ?", "foreign").Update("tenant_id", "other").Error; err != nil {
@@ -123,7 +124,7 @@ func TestSkillReindexReadsNestedVersionFiles(t *testing.T) {
 		return &skills[0]
 	}
 	info := read()
-	if info.Name != "demo" || info.Description != "wrapped" {
+	if info.ID != "demo" || info.Name != "demo" || info.Description != "wrapped" || !slices.Equal(info.Tags, []string{"a,b", "tools"}) {
 		t.Errorf("missing wrapped manifest metadata: %+v", info)
 	}
 	for _, want := range []string{"=== scripts/run.sh ===\nscript", "=== Examples/run.sh ===\nexample", "=== scripts/lib/utils.py ===\nhelper"} {
@@ -137,5 +138,25 @@ func TestSkillReindexReadsNestedVersionFiles(t *testing.T) {
 	add("root", "version", "SKILL.md", "---\nname: root\ndescription: main\n---\n")
 	if got := read(); got.Name != "root" || got.Description != "main" {
 		t.Errorf("root manifest lost precedence: %+v", got)
+	}
+}
+
+func TestSkillReindexMetadataFallback(t *testing.T) {
+	s := NewSkillIndexerService()
+	for _, content := range []string{"no manifest", "---\nname: [\n---\n", "---\nname: ''\n---\n"} {
+		if name, _, _ := s.parseSkillMetadata(content, "fallback"); name != "fallback" {
+			t.Errorf("name from %q = %q, want folder name", content, name)
+		}
+	}
+	for _, tc := range []struct {
+		input string
+		want  []string
+	}{
+		{"'one tag'", []string{"one tag"}},
+		{"[one, 'two, three']", []string{"one", "two, three"}},
+	} {
+		if _, _, tags := s.parseSkillMetadata("---\ntags: "+tc.input+"\n---\n", "fallback"); !slices.Equal(tags, tc.want) {
+			t.Errorf("tags from %q = %q, want %q", tc.input, tags, tc.want)
+		}
 	}
 }

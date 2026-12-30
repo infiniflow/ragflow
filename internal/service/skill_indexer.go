@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	"gopkg.in/yaml.v3"
 )
 
 // SkillVersionInfo represents a skill version in the file system
@@ -785,27 +786,27 @@ func (s *SkillIndexerService) parseSkillMetadata(content, defaultName string) (n
 		return name, "", nil
 	}
 
-	// Parse frontmatter lines
-	for i := 1; i < endIndex; i++ {
-		line := lines[i]
-		if strings.HasPrefix(line, "name:") {
-			name = strings.TrimSpace(strings.TrimPrefix(line, "name:"))
-		} else if strings.HasPrefix(line, "description:") {
-			description = strings.TrimSpace(strings.TrimPrefix(line, "description:"))
-		} else if strings.HasPrefix(line, "tags:") {
-			// Parse tags array
-			tagsLine := strings.TrimSpace(strings.TrimPrefix(line, "tags:"))
-			if strings.HasPrefix(tagsLine, "[") && strings.HasSuffix(tagsLine, "]") {
-				// Array format: [tag1, tag2]
-				tagsStr := strings.Trim(tagsLine, "[]")
-				tags = strings.Split(tagsStr, ",")
-				for i, tag := range tags {
-					tags[i] = strings.TrimSpace(tag)
-				}
-			} else if tagsLine != "" {
-				// Single tag or dash list
-				tags = []string{tagsLine}
-			}
+	var meta struct {
+		Name        string    `yaml:"name"`
+		Description string    `yaml:"description"`
+		Tags        yaml.Node `yaml:"tags"`
+	}
+	if err := yaml.Unmarshal([]byte(strings.Join(lines[1:endIndex], "\n")), &meta); err != nil {
+		return defaultName, "", nil
+	}
+	if meta.Name != "" {
+		name = meta.Name
+	}
+	description = meta.Description
+	// Older manifests also allow a single tag instead of a YAML list.
+	switch meta.Tags.Kind {
+	case yaml.ScalarNode:
+		if meta.Tags.Tag != "!!null" && meta.Tags.Value != "" {
+			tags = []string{meta.Tags.Value}
+		}
+	case yaml.SequenceNode:
+		if err := meta.Tags.Decode(&tags); err != nil {
+			tags = nil
 		}
 	}
 
