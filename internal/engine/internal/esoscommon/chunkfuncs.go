@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -28,6 +29,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -107,11 +109,16 @@ func BuildQueryStringQuery(matchText *types.MatchTextExpr, isSkillIndex, isMemor
 		}
 	}
 
+	query := matchText.MatchingText
+	if !matchText.KeepCase {
+		query = LowerCaseQueryText(matchText.MatchingText)
+	}
+
 	return map[string]interface{}{
 		"query_string": map[string]interface{}{
 			"fields":               fields,
 			"type":                 "best_fields",
-			"query":                LowerCaseQueryText(matchText.MatchingText),
+			"query":                query,
 			"minimum_should_match": minimumShouldMatch,
 			"boost":                boost,
 		},
@@ -183,6 +190,7 @@ func CalculateScores(chunks []map[string]interface{}, scoreColumn, pagerankField
 	return chunks
 }
 
+// ConditionTermsList accepts typed slices as well as decoded JSON arrays so query filters keep all terms.
 func ConditionTermsList(value interface{}) ([]interface{}, bool) {
 	items, ok := value.([]interface{})
 	if ok {
@@ -203,6 +211,24 @@ func ConditionTermsList(value interface{}) ([]interface{}, bool) {
 	return out, true
 }
 
+// TermsFilter keeps a document selection inside a single required filter.
+// Both engines default to 65,536 terms per clause. Larger selections are a
+// union, independent of any should clauses used for scoring.
+func TermsFilter[T any](field string, values []T) map[string]any {
+	const maxTerms = 65536
+	terms := func(part []T) map[string]any {
+		return map[string]any{"terms": map[string]any{field: part}}
+	}
+	if field != "doc_id" || len(values) <= maxTerms {
+		return terms(values)
+	}
+	var parts []any
+	for part := range slices.Chunk(values, maxTerms) {
+		parts = append(parts, terms(part))
+	}
+	return map[string]any{"bool": map[string]any{"should": parts, "minimum_should_match": 1}}
+}
+
 func CopyFields(m map[string]interface{}) map[string]interface{} {
 	result := make(map[string]interface{})
 	for k, v := range m {
@@ -211,19 +237,277 @@ func CopyFields(m map[string]interface{}) map[string]interface{} {
 	return result
 }
 
-// CopyChunkFields keeps extra as JSON text so the first producer (e.g. CAD
-// or PDF) cannot give this shared field a conflicting dynamic mapping.
-func CopyChunkFields(fields map[string]any) (map[string]any, error) {
-	doc := CopyFields(fields)
-	switch extra := doc["extra"].(type) {
-	case map[string]any, entity.JSONMap:
-		raw, err := json.Marshal(extra)
-		if err != nil {
-			return nil, fmt.Errorf("encode chunk extra: %w", err)
-		}
-		doc["extra"] = string(raw)
+// DefaultChunkMapping defines the fields that cannot rely on dynamic mapping.
+func DefaultChunkMapping() map[string]any {
+	mapping := map[string]any{
+		"settings": map[string]any{
+			"number_of_shards":   1,
+			"number_of_replicas": 0,
+		},
+		"mappings": map[string]any{
+			"properties": map[string]any{
+				"extra":    map[string]any{"type": "text", "index": false},
+				"tag_feas": map[string]any{"type": "rank_features"},
+			},
+		},
 	}
-	return doc, nil
+	AddChunkObjectMappings(mapping)
+	return mapping
+}
+
+// PrepareChunkBatch validates all rows before changing the index or flushing a bulk request.
+// Only inserts into dataset indices may create a missing store.
+func PrepareChunkBatch(
+	ctx context.Context, chunks []map[string]any, index, datasetID string,
+	mappings *ChunkMappings, perform func(*http.Request) (*http.Response, error), create func() error,
+) ([]map[string]any, error) {
+	if index == "" {
+		return nil, fmt.Errorf("index name cannot be empty")
+	}
+	memory := strings.HasPrefix(index, "memory_")
+	docs, hasObjects, err := prepareChunkDocs(chunks, datasetID, memory)
+	if err != nil || !hasObjects || memory || datasetID == "skill" || strings.HasPrefix(index, "skill_") {
+		return docs, err
+	}
+	err = mappings.Ensure(ctx, perform, index)
+	if errors.Is(err, types.ErrIndexNotFound) && strings.HasPrefix(index, "ragflow_") {
+		// Another writer can win the create. Recheck the actual mapping either way.
+		createErr := create()
+		err = mappings.Ensure(ctx, perform, index)
+		if err != nil {
+			return nil, errors.Join(createErr, err)
+		}
+	}
+	return docs, err
+}
+
+// PrepareChunkUpdate verifies object mappings without creating missing indices.
+func PrepareChunkUpdate(
+	ctx context.Context, fields map[string]any, index string,
+	mappings *ChunkMappings, perform func(*http.Request) (*http.Response, error),
+) (map[string]any, error) {
+	doc, hasObjects, err := CopyChunkFields(fields)
+	if err == nil && hasObjects {
+		err = mappings.Ensure(ctx, perform, index)
+	}
+	return doc, err
+}
+
+func prepareChunkDocs(chunks []map[string]any, datasetID string, memory bool) ([]map[string]any, bool, error) {
+	var hasObjects bool
+	docs := make([]map[string]any, 0, len(chunks))
+	for i, row := range chunks {
+		if memory {
+			row = MapMemoryMessageToESDoc(row)
+		}
+		id, _ := row["id"].(string)
+		docID, _ := row["doc_id"].(string)
+		if id == "" || docID == "" {
+			common.Warn("Skipping chunk without doc_id or id")
+			continue
+		}
+		doc, rowHasObjects, err := CopyChunkFields(row)
+		if err != nil {
+			return nil, false, fmt.Errorf("chunk %d: %w", i, err)
+		}
+		hasObjects = hasObjects || rowHasObjects
+		doc["kb_id"] = datasetID
+		if !memory && doc["available_int"] == nil {
+			doc["available_int"] = 1
+		}
+		docs = append(docs, doc)
+	}
+	return docs, hasObjects, nil
+}
+
+// CopyChunkFields prepares a private copy and reports whether it contains object columns.
+func CopyChunkFields(fields map[string]any) (map[string]any, bool, error) {
+	var hasObjects bool
+	doc := CopyFields(fields)
+	for _, key := range types.ChunkObjectColumns() {
+		if value, ok := doc[key]; ok {
+			data, err := entity.EncodeChunkObject(value)
+			if err != nil {
+				return nil, false, fmt.Errorf("chunk %s: %w", key, err)
+			}
+			doc[key] = data
+			hasObjects = true
+		}
+	}
+	if raw, ok := FormatOrderedTagFeas(doc["tag_feas"]); ok {
+		doc["tag_feas"] = raw
+	}
+	if v, ok := doc["extra"]; ok {
+		extra, err := entity.EncodeChunkExtra(v)
+		if err != nil {
+			return nil, false, err
+		}
+		doc["extra"] = extra
+	}
+	return doc, hasObjects, nil
+}
+
+// Scripted updates preserve partial-document merging for nested metadata.
+// Rank features and opaque objects are replaced as a unit.
+const chunkPatch = `
+void mergeFields(Map target, Map patch) {
+  for (def entry : patch.entrySet()) {
+    def key = entry.getKey();
+    def value = entry.getValue();
+    if (value instanceof Map && target[key] instanceof Map) {
+      mergeFields(target[key], value);
+    } else {
+      target[key] = value;
+    }
+  }
+}
+if (params.remove instanceof String) {
+  ctx._source.remove(params.remove);
+} else if (params.remove instanceof Map) {
+  for (def entry : params.remove.entrySet()) {
+    def values = ctx._source[entry.getKey()];
+    if (values instanceof List) {
+      int i = values.indexOf(entry.getValue());
+      if (i >= 0) { values.remove(i); }
+    }
+  }
+}
+for (def entry : params.add.entrySet()) {
+  ctx._source[entry.getKey()].add(entry.getValue());
+}
+for (def key : params.replace) { ctx._source.remove(key); }
+mergeFields(ctx._source, params.fields);
+`
+
+// prepareUpdateFields returns columns that must be replaced in full.
+func prepareUpdateFields(fields map[string]any, byQuery bool) ([]string, error) {
+	replace := []string{}
+	for k, v := range fields {
+		if slices.Contains(types.ChunkObjectColumns(), k) {
+			// Validate direct patches before the generic nil filtering below.
+			raw, err := entity.EncodeChunkObject(v)
+			if err != nil {
+				return nil, fmt.Errorf("chunk %s: %w", k, err)
+			}
+			fields[k] = raw
+			replace = append(replace, k)
+			continue
+		}
+		if byQuery {
+			if k == "" || v == nil {
+				delete(fields, k)
+				continue
+			}
+			// Sanitizing serialized JSON would change apostrophes in metadata.
+			if text, ok := v.(string); ok && k != "extra" {
+				fields[k] = SanitizeString(text)
+			}
+		}
+		if strings.HasSuffix(k, "feas") {
+			replace = append(replace, k)
+		}
+	}
+	return replace, nil
+}
+
+// ChunkUpdate consumes the private field copy prepared for a single update or a filtered query.
+func ChunkUpdate(fields, query map[string]any) ([]byte, error) {
+	remove := fields["remove"]
+	delete(fields, "remove")
+	add := map[string]string{}
+	if query != nil {
+		values, _ := fields["add"].(map[string]any)
+		delete(fields, "add")
+		for key, item := range values {
+			if text, ok := item.(string); ok {
+				add[key] = strings.TrimSpace(text)
+			}
+		}
+	}
+	replace, err := prepareUpdateFields(fields, query != nil)
+	if err != nil {
+		return nil, err
+	}
+	if query == nil && len(replace) == 0 && remove == nil {
+		return json.Marshal(map[string]any{"doc": fields})
+	}
+	if len(fields) == 0 && len(add) == 0 && remove == nil {
+		return nil, fmt.Errorf("no supported update fields")
+	}
+	params := map[string]any{"fields": fields, "replace": replace, "remove": remove, "add": add}
+	body := map[string]any{"script": map[string]any{"source": chunkPatch, "params": params}}
+	if query != nil {
+		body["query"] = query
+	}
+	return json.Marshal(body)
+}
+
+// UpdateChunksByQuery checks item-level results even when HTTP reports success.
+func UpdateChunksByQuery(ctx context.Context, perform func(*http.Request) (*http.Response, error), index string, query, doc map[string]any) error {
+	body, err := ChunkUpdate(doc, query)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "/"+url.PathEscape(index)+"/_update_by_query?refresh=true&slices=5&conflicts=proceed", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	res, err := perform(req)
+	if err != nil {
+		return fmt.Errorf("update chunks in %s: %w", index, err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode >= 300 {
+		data, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
+		return fmt.Errorf("update chunks in %s: %s: %s", index, res.Status, data)
+	}
+	var result struct {
+		Updated   *int64            `json:"updated"`
+		TimedOut  bool              `json:"timed_out"`
+		Conflicts int64             `json:"version_conflicts"`
+		Failures  []json.RawMessage `json:"failures"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&result); err != nil {
+		return fmt.Errorf("decode update result for %s: %w", index, err)
+	}
+	if result.Updated == nil {
+		return fmt.Errorf("update result for %s missing updated count", index)
+	}
+	if result.TimedOut || result.Conflicts != 0 || len(result.Failures) > 0 {
+		return fmt.Errorf("incomplete update for %s: updated=%d timed_out=%t version_conflicts=%d failures=%d", index, *result.Updated, result.TimedOut, result.Conflicts, len(result.Failures))
+	}
+	return nil
+}
+
+// ChunkSource preserves integer identifiers inside metadata while keeping the
+// existing numeric types for scores, vectors and other dynamic columns.
+type ChunkSource map[string]any
+
+func (s *ChunkSource) UnmarshalJSON(data []byte) error {
+	var row map[string]any
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(&row); err != nil {
+		return err
+	}
+	for k, v := range row {
+		if entity.IsChunkObject(k) {
+			obj, err := entity.DecodeChunkObject(k, v)
+			if err != nil {
+				return fmt.Errorf("chunk %s: %w", k, err)
+			}
+			if obj == nil {
+				delete(row, k)
+			} else {
+				row[k] = obj
+			}
+		} else if k != "message_id" && k != "source_id" {
+			row[k] = chunkJSONValue(v)
+		}
+	}
+	*s = row
+	return nil
 }
 
 func FormatOrderedTagFeas(v any) (json.RawMessage, bool) {
@@ -929,7 +1213,7 @@ func NormalizeMemoryMessageChunks(chunks []map[string]interface{}) {
 					}
 				}
 			}
-			val = memoryChunkJSONValue(val)
+			val = chunkJSONValue(val)
 			if memoryMessageVectorFieldRE.MatchString(key) {
 				chunk["content_embed"] = val
 				delete(chunk, key)
@@ -956,9 +1240,9 @@ func NormalizeMemoryMessageChunks(chunks []map[string]interface{}) {
 	}
 }
 
-// memoryChunkJSONValue keeps the usual float64 representation for non-ID
+// chunkJSONValue keeps the usual float64 representation for non-ID
 // numbers, including vector components and numeric validity companions.
-func memoryChunkJSONValue(value any) any {
+func chunkJSONValue(value any) any {
 	switch val := value.(type) {
 	case json.Number:
 		if number, err := val.Float64(); err == nil {
@@ -966,11 +1250,11 @@ func memoryChunkJSONValue(value any) any {
 		}
 	case []interface{}:
 		for i, item := range val {
-			val[i] = memoryChunkJSONValue(item)
+			val[i] = chunkJSONValue(item)
 		}
 	case map[string]interface{}:
 		for key, item := range val {
-			val[key] = memoryChunkJSONValue(item)
+			val[key] = chunkJSONValue(item)
 		}
 	}
 	return value
@@ -1219,8 +1503,11 @@ func TokenizeMemoryMessageContent(content string) string {
 	return fine
 }
 
-// RefreshChunkIndex makes earlier no-refresh bulk writes visible before
-// recovery searches or deletes their owners.
+type shardStatus struct {
+	Failed *int `json:"failed"`
+}
+
+// RefreshChunkIndex makes pending bulk writes visible to snapshots and cleanup.
 func RefreshChunkIndex(ctx context.Context, perform func(*http.Request) (*http.Response, error), index string) error {
 	if index == "" {
 		return fmt.Errorf("missing chunk index")
@@ -1235,10 +1522,8 @@ func RefreshChunkIndex(ctx context.Context, perform func(*http.Request) (*http.R
 	}
 	defer res.Body.Close()
 	var result struct {
-		Shards *struct {
-			Failed int `json:"failed"`
-		} `json:"_shards"`
-		Error struct {
+		Shards shardStatus `json:"_shards"`
+		Error  struct {
 			Type string `json:"type"`
 		} `json:"error"`
 	}
@@ -1248,8 +1533,37 @@ func RefreshChunkIndex(ctx context.Context, perform func(*http.Request) (*http.R
 	if res.StatusCode == http.StatusNotFound && result.Error.Type == "index_not_found_exception" {
 		return nil
 	}
-	if res.StatusCode != http.StatusOK || result.Shards == nil || result.Shards.Failed != 0 {
+	if res.StatusCode != http.StatusOK || result.Shards.Failed == nil || *result.Shards.Failed != 0 {
 		return fmt.Errorf("incomplete refresh of chunk index %s (HTTP %d)", index, res.StatusCode)
 	}
 	return nil
+}
+
+// IsIndexNotFoundBody reports whether a 404 search error body carries an
+// index_not_found_exception (as opposed to an unrelated 404).
+func IsIndexNotFoundBody(body []byte) bool {
+	var failure struct {
+		Error struct {
+			Type string `json:"type"`
+		} `json:"error"`
+	}
+	return json.Unmarshal(body, &failure) == nil && failure.Error.Type == "index_not_found_exception"
+}
+
+// MergeHitFields copies values Elasticsearch returns only under the hit's
+// `fields` projection (dense_vector on ES 9.x, where _source drops them) into
+// the chunk. _source wins on duplicate keys, and the extra array level around
+// a vector value ([[v1, v2, ...]]) is unwrapped.
+func MergeHitFields(chunk, fields map[string]interface{}) {
+	for name, value := range fields {
+		if _, ok := chunk[name]; ok {
+			continue
+		}
+		if values, ok := value.([]interface{}); ok && len(values) == 1 {
+			if _, nested := values[0].([]interface{}); nested {
+				value = values[0]
+			}
+		}
+		chunk[name] = value
+	}
 }

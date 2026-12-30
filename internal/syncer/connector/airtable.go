@@ -22,10 +22,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"path/filepath"
 	"ragflow/internal/common"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -377,8 +379,36 @@ func airtableRecordBlob(record airtableRecord) []byte {
 	return blob
 }
 
+// airtableRecordFingerprint leaves out attachment links, which Airtable reissues
+// every few hours, so an unchanged record keeps its fingerprint between syncs.
 func airtableRecordFingerprint(record airtableRecord) string {
+	record.Fields = maps.Clone(record.Fields)
+	for name, value := range record.Fields {
+		record.Fields[name] = airtableWithoutAttachmentLinks(value)
+	}
 	return contentFingerprint(airtableRecordBlob(record))
+}
+
+func airtableWithoutAttachmentLinks(value any) any {
+	list, ok := value.([]any)
+	if !ok {
+		return value
+	}
+	list = slices.Clone(list)
+	for i, item := range list {
+		obj, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if _, ok := airtableAttachmentFromMap(obj); !ok {
+			continue
+		}
+		obj = maps.Clone(obj)
+		delete(obj, "url")
+		delete(obj, "thumbnails")
+		list[i] = obj
+	}
+	return list
 }
 
 func airtableSourceID(recordID, attachmentID string) string {
@@ -415,7 +445,6 @@ func airtableAttachmentFingerprint(recordID, fieldName string, attachment airtab
 		"filename":      attachment.Filename,
 		"size":          attachment.Size,
 		"type":          attachment.Type,
-		"url":           attachment.URL,
 	})
 }
 

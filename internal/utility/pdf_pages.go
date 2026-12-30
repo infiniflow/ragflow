@@ -42,6 +42,16 @@ import (
 // Surviving ranges are sorted by `from` then merged when overlapping or
 // adjacent (next.from <= cur.to + 1).
 func NormalizePDFPages(raw any) ([][]int, error) {
+	return normalizePDFPages(raw, false)
+}
+
+// NormalizeLegacyPDFPages applies the page range rules after clamping any
+// nonpositive integer start to 1 for stored parser configs.
+func NormalizeLegacyPDFPages(raw any) ([][]int, error) {
+	return normalizePDFPages(raw, true)
+}
+
+func normalizePDFPages(raw any, clampStart bool) ([][]int, error) {
 	list, ok := raw.([]any)
 	if !ok {
 		// nil raw (no key / JSON null) is "no value"; a non-list raw is a type
@@ -76,7 +86,10 @@ func NormalizePDFPages(raw any) ([][]int, error) {
 			return nil, fmt.Errorf("invalid page range [%v,%v]: to must be an integer", pair[0], pair[1])
 		}
 		if from < 1 {
-			return nil, fmt.Errorf("invalid page range [%d,%d]: from must be >= 1", from, to)
+			if !clampStart {
+				return nil, fmt.Errorf("invalid page range [%d,%d]: from must be >= 1", from, to)
+			}
+			from = 1
 		}
 		if from > to {
 			return nil, fmt.Errorf("invalid page range [%d,%d]: from must be <= to", from, to)

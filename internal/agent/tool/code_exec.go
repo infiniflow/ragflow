@@ -114,7 +114,7 @@ func (c *CodeExecTool) InvokableRun(ctx context.Context, argumentsInJSON string,
 			fmt.Errorf("code_exec: parse arguments: %w", err)
 	}
 
-	lang := normalizeCodeExecLang(args.Language, args.Lang)
+	lang := NormalizeCodeExecLang(args.Language, args.Lang)
 	if lang == "" {
 		return codeExecStubResult("unsupported language: must be 'python'/'python3'/'javascript'/'nodejs'"),
 			errors.New("code_exec: invalid language")
@@ -378,10 +378,10 @@ func deserializeCodeExecStdout(stdout string) any {
 	return text
 }
 
-// normalizeCodeExecLang accepts the model's literal "language" or the
+// NormalizeCodeExecLang accepts the model's literal "language" or the
 // Python-style "lang" alias and maps synonyms to the canonical "python" /
-// "nodejs" forms used by the Python sandbox.
-func normalizeCodeExecLang(primary, alias string) string {
+// "nodejs" forms used by the sandbox providers.
+func NormalizeCodeExecLang(primary, alias string) string {
 	v := strings.ToLower(strings.TrimSpace(primary))
 	if v == "" {
 		v = strings.ToLower(strings.TrimSpace(alias))

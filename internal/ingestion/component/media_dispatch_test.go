@@ -272,6 +272,10 @@ type imagePromptCaptureDriver struct {
 	ctxErr   error
 }
 
+func (*imagePromptCaptureDriver) Name() string {
+	return "image-prompt-capture"
+}
+
 func (d *imagePromptCaptureDriver) ChatWithMessages(ctx context.Context, modelName string, messages []modelModule.Message, apiConfig *modelModule.APIConfig, chatModelConfig *modelModule.ChatConfig, usage *common.ModelUsage) (*modelModule.ChatResponse, error) {
 	d.mu.Lock()
 	d.captured = append(d.captured, messages...)
@@ -286,6 +290,8 @@ func (d *imagePromptCaptureDriver) ChatWithMessages(ctx context.Context, modelNa
 type blankAnswerVisionDriver struct {
 	modelModule.ModelDriver
 }
+
+func (blankAnswerVisionDriver) Name() string { return "blank-answer-vision" }
 
 func (blankAnswerVisionDriver) ChatWithMessages(context.Context, string, []modelModule.Message, *modelModule.APIConfig, *modelModule.ChatConfig, *common.ModelUsage) (*modelModule.ChatResponse, error) {
 	blank := "   "

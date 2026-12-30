@@ -39,6 +39,8 @@ const pipelineNextOperators: Partial<Record<Operator, Operator[]>> = {
   // Two families share one canvas: a document pipeline starts at a stored
   // document (File), a memory pipeline starts at Begin, whose input is the
   // conversation of the memory task rather than a node upstream of it.
+  // File -> MemoryMessage stays disabled: a canvas-approved edge could not
+  // execute until conversation forwarding from the document entry exists.
   [Operator.Begin]: [Operator.MemoryMessage],
   [Operator.File]: [Operator.Parser],
   [Operator.MemoryMessage]: [Operator.Compiler],
@@ -65,11 +67,11 @@ export function buildPipelineNextOperators(
   source: Operator | undefined,
   hasOperator: (operator: Operator) => boolean,
 ): PipelineNextOperators {
-  // An empty canvas offers both entry points: a document pipeline starts at a
-  // stored document (File), a memory pipeline at Begin.
+  // An empty canvas offers the first processing stages: Parser for a document
+  // pipeline and MemoryMessage for a memory pipeline.
   const allowedOperators = source
     ? (pipelineNextOperators[source] ?? [])
-    : [Operator.File, Operator.Begin];
+    : [Operator.Parser, Operator.MemoryMessage];
   const chunkerSlotTaken = ChunkerOperators.some(hasOperator);
   const operators = allowedOperators.filter(
     (operator) =>

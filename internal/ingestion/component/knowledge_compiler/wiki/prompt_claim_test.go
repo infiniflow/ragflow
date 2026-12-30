@@ -17,12 +17,10 @@
 package wiki
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
-	"gopkg.in/yaml.v3"
+	"ragflow/internal/ingestion/component/knowledge_compiler/internal/templatetest"
 )
 
 func TestWikiMapPromptClaimGuidance(t *testing.T) {
@@ -91,28 +89,7 @@ func TestWikiMapPromptConceptGuidance(t *testing.T) {
 }
 
 func TestWikiMapPromptUsesBuiltinClaimGuidance(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "..", "knowledge_compile", "templates", "wiki.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var template struct {
-		Config map[string]any `yaml:"config"`
-	}
-	if err := yaml.Unmarshal(data, &template); err != nil {
-		t.Fatal(err)
-	}
-	fields := wikiTemplateFields(template.Config, "claim")
-	if len(fields) == 0 {
-		t.Fatal("builtin wiki template has no claim fields")
-	}
-	prompt, _ := buildWikiMapPrompt("doc-1", nil, template.Config, "English")
-	for _, key := range []string{"statement", "subject"} {
-		guidance, ok := fields[0].(map[string]any)[key].(string)
-		if !ok || strings.TrimSpace(guidance) == "" {
-			t.Fatalf("builtin claim has no %s guidance", key)
-		}
-		if !strings.Contains(prompt, strings.TrimSpace(guidance)) {
-			t.Errorf("MAP prompt missing builtin claim %s guidance %q", key, guidance)
-		}
-	}
+	cfg := templatetest.LoadConfig(t, "wiki.yaml")
+	prompt, _ := buildWikiMapPrompt("doc-1", nil, cfg, "English")
+	templatetest.CheckFields(t, cfg, "claim", prompt, "statement", "subject")
 }

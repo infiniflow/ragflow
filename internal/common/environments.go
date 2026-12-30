@@ -186,6 +186,11 @@ const (
 	EnvKosa8NodeTemplate                 = "KOSA8_NODE_TEMPLATE"
 	EnvKosa8Timeout                      = "KOSA8_TIMEOUT"
 	EnvKosa8AllowInternet                = "KOSA8_ALLOW_INTERNET"
+	EnvAgent37APIKey                     = "AGENT37_API_KEY"
+	EnvAgent37Template                   = "AGENT37_TEMPLATE"
+	EnvAgent37InstanceType               = "AGENT37_INSTANCE_TYPE"
+	EnvAgent37Timeout                    = "AGENT37_TIMEOUT"
+	EnvAgent37AllowInternet              = "AGENT37_ALLOW_INTERNET"
 	EnvUCloudSandboxAPIKey               = "UCLOUD_SANDBOX_API_KEY"
 	EnvUCloudSandboxRegion               = "UCLOUD_SANDBOX_REGION"
 	EnvUCloudSandboxDomain               = "UCLOUD_SANDBOX_DOMAIN"
@@ -313,7 +318,11 @@ const (
 	EnvSOMarkEnableTableImage            = "SOMARK_ENABLE_TABLE_IMAGE"
 	EnvSOMarkEnableImageUnderstanding    = "SOMARK_ENABLE_IMAGE_UNDERSTANDING"
 	EnvSOMarkKeepHeaderFooter            = "SOMARK_KEEP_HEADER_FOOTER"
+	EnvSOMarkEnablePageRotate            = "SOMARK_ENABLE_PAGE_ROTATE"
 	EnvSOMarkPollTimeout                 = "SOMARK_POLL_TIMEOUT"
+	EnvSOMarkClientID                    = "SOMARK_CLIENT_ID"
+	EnvSOMarkAuthOrigin                  = "SOMARK_AUTH_ORIGIN"
+	EnvSOMarkAPIBaseURL                  = "SOMARK_API_BASE_URL"
 	EnvTCADPAPIServerURL                 = "TCADP_APISERVER_URL"
 	EnvTCADPAPIKey                       = "TCADP_API_KEY"
 	EnvFirecrawlAPIKey                   = "FIRECRAWL_API_KEY"
@@ -416,12 +425,10 @@ const (
 	EnvMediaMaxImagesPerRun = "RAGFLOW_MEDIA_MAX_IMAGES_PER_RUN"
 	EnvMediaMaxBytesPerRun  = "RAGFLOW_MEDIA_MAX_BYTES_PER_RUN"
 
-	// Generic prompt-keyed LLM response cache (Kvrocks). The TTL and per-tenant
-	// entry quota are read per cache construction; an oversized single response
-	// is skipped rather than stored.
-	EnvLLMCacheTTLHours            = "RAGFLOW_LLM_CACHE_TTL_HOURS"
-	EnvLLMCacheMaxEntriesPerTenant = "RAGFLOW_LLM_CACHE_MAX_ENTRIES_PER_TENANT"
-	EnvLLMCacheMaxValueBytes       = "RAGFLOW_LLM_CACHE_MAX_VALUE_BYTES"
+	// Generic prompt-keyed LLM response cache (Kvrocks). These values are
+	// deployment defaults; Admin settings are shared through Kvrocks at runtime.
+	EnvLLMCacheTTLHours   = "RAGFLOW_LLM_CACHE_TTL_HOURS"
+	EnvLLMCacheMaxEntries = "RAGFLOW_LLM_CACHE_MAX_ENTRIES"
 	// Wiki MAP extract history retention for DocEngine GC.
 	EnvWikiMapRetentionDays = "RAGFLOW_WIKI_MAP_RETENTION_DAYS"
 

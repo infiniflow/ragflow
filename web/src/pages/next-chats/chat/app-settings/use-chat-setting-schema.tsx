@@ -60,6 +60,8 @@ export function buildChatSettingFormSchema(t: (key: string) => string) {
     firecrawl_api_key: z.string().optional(),
     keirolabs_api_key: z.string().optional(),
     linkup_api_key: z.string().optional(),
+    octen_api_key: z.string().optional(),
+    olostep_api_key: z.string().optional(),
     parallel_api_key: z.string().optional(),
     perplexity_api_key: z.string().optional(),
     querit_api_key: z.string().optional(),
@@ -67,6 +69,7 @@ export function buildChatSettingFormSchema(t: (key: string) => string) {
     searchapi_api_key: z.string().optional(),
     serply_api_key: z.string().optional(),
     specstream_api_key: z.string().optional(),
+    tapline_api_key: z.string().optional(),
     tavily_api_key: z.string().optional(),
     youcom_api_key: z.string().optional(),
     web_search_provider: z
@@ -77,6 +80,8 @@ export function buildChatSettingFormSchema(t: (key: string) => string) {
         WebSearchProvider.Firecrawl,
         WebSearchProvider.Keirolabs,
         WebSearchProvider.Linkup,
+        WebSearchProvider.Octen,
+        WebSearchProvider.Olostep,
         WebSearchProvider.Parallel,
         WebSearchProvider.Perplexity,
         WebSearchProvider.Querit,
@@ -84,6 +89,7 @@ export function buildChatSettingFormSchema(t: (key: string) => string) {
         WebSearchProvider.SearchApi,
         WebSearchProvider.Serply,
         WebSearchProvider.SpecStream,
+        WebSearchProvider.Tapline,
         WebSearchProvider.Tavily,
         WebSearchProvider.YouCom,
       ])

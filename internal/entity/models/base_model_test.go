@@ -180,6 +180,24 @@ func TestBuildRequestBodyJSONMode(t *testing.T) {
 	}
 }
 
+func TestBuildRequestBodyRepetitionPenalty(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		for _, penalty := range []float64{1, 1.2} {
+			body := buildRequestBody(&ChatConfig{RepetitionPenalty: &penalty}, "m", nil, stream)
+			if got := body["repetition_penalty"]; got != penalty {
+				t.Errorf("stream=%t: repetition_penalty = %v, want %v", stream, got, penalty)
+			}
+			if _, present := body["frequency_penalty"]; present {
+				t.Errorf("stream=%t: unexpected frequency_penalty in %v", stream, body)
+			}
+		}
+		body := buildRequestBody(&ChatConfig{}, "m", nil, stream)
+		if got, present := body["repetition_penalty"]; present {
+			t.Errorf("stream=%t: repetition_penalty = %v, want omitted", stream, got)
+		}
+	}
+}
+
 // IsRequestRejected gates failover: a refused payload (HTTP 4xx other than
 // the transient 408/429 and the member-health 401/402/403) fails identically
 // on any group member, so it must not deactivate one. 401/402/403 describe

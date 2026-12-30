@@ -301,14 +301,13 @@ func (c *ZoteroConnector) buildDocument(record zoteroPDFRecord, blob []byte, fil
 	if ext == "" {
 		ext = ".pdf"
 	}
-	return SourceDocument{
+	doc := SourceDocument{
 		SourceID:           c.sourceID(record.attachment.Key),
 		SemanticIdentifier: record.title,
 		Extension:          strings.TrimPrefix(ext, "."),
 		Blob:               blob,
 		UpdatedAt:          record.updatedAt,
 		SizeBytes:          int64(len(blob)),
-		Fingerprint:        contentFingerprint(blob),
 		Metadata: map[string]any{
 			"source":          "zotero",
 			"zotero_item_key": record.attachment.Key,
@@ -316,6 +315,13 @@ func (c *ZoteroConnector) buildDocument(record zoteroPDFRecord, blob []byte, fil
 			"filename":        filename,
 		},
 	}
+	// An unchanged fingerprint also skips the document name and metadata writes.
+	doc.Fingerprint = stableFingerprint(map[string]any{
+		"content":  contentFingerprint(blob),
+		"title":    doc.SemanticIdentifier,
+		"metadata": doc.Metadata,
+	})
+	return doc
 }
 
 func (c *ZoteroConnector) sourceID(attachmentKey string) string {

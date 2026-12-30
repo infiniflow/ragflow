@@ -23,8 +23,11 @@ export interface IMessageInfo {
   agent_name: string;
   session_id: string;
   valid_at: string;
+  valid_at_time?: number;
   invalid_at: string;
+  invalid_at_time?: number;
   forget_at: string;
+  forget_at_time?: number;
   status: boolean;
   consolidated_at?: string;
   observation_id?: string;
@@ -38,6 +41,14 @@ export interface IMessageInfo {
     id: string;
     progress: number;
     progress_msg: string;
+    progress_events?: Array<{
+      id: number;
+      ts: number;
+      event_type: number;
+      component: string;
+      phase: number;
+      message: string;
+    }>;
   };
 }
 
@@ -52,6 +63,7 @@ export type MemoryConsolidationStatus =
 export interface IMemoryConsolidation {
   status: MemoryConsolidationStatus;
   consolidated_at: string | null;
+  consolidated_at_time?: number;
   attempt_count: number;
   last_error: string;
   // Rows a pass marked and gave up on. A single bad row does not fail the pass,
@@ -72,6 +84,7 @@ export interface IMemoryObservation {
   history: string[];
   valid_at: string;
   consolidated_at: string;
+  consolidated_at_time?: number;
   status: boolean;
 }
 

@@ -300,13 +300,9 @@ func (s *CanvasState) ReadVars(refs []string) (map[string]any, error) {
 	return out, nil
 }
 
-// Snapshot returns a shallow copy of every cpn's outputs map. It is the
-// snapshot that StatePreHandler exposes to component bodies. Shallow is
-// fine: components only re-read primitive values from this snapshot
-// during one execution; a deeper copy would just cost allocations.
-//
-// The lock is held only for the duration of the copy; callers may pass
-// the returned map around freely.
+// Snapshot returns a shallow copy of each component's outputs for
+// StatePreHandler. Nested values are shared and should be treated as
+// read-only. SetVar copies the maps along a nested write path.
 func (s *CanvasState) Snapshot() map[string]map[string]any {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -777,6 +773,58 @@ func (s *CanvasState) SetEnv(key string, value any) {
 	s.Env[key] = value
 }
 
+// snapshotRetrieval copies the containers that reference merges update.
+// Individual chunk and document rows are immutable once published.
+func (s *CanvasState) snapshotRetrieval() map[string]any {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if len(s.Retrieval) == 0 {
+		return nil
+	}
+	snapshot := maps.Clone(s.Retrieval)
+	if chunks, ok := snapshot["chunks"].([]any); ok {
+		snapshot["chunks"] = slices.Clone(chunks)
+	}
+	if docs, ok := snapshot["doc_aggs"].(map[string]any); ok {
+		snapshot["doc_aggs"] = maps.Clone(docs)
+	}
+	if excerpts, ok := snapshot["agentic_search_excerpts"]; ok {
+		snapshot["agentic_search_excerpts"] = cloneJSONValue(excerpts)
+	}
+	return snapshot
+}
+
+// SaveRetrieval snapshots the request's references for the workflow checkpoint.
+func (s *CanvasState) SaveRetrieval(request *CanvasState) {
+	snapshot := request.snapshotRetrieval()
+	if snapshot == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Retrieval = snapshot
+}
+
+// RestoreRetrieval seeds a fresh request. Later node pre-handlers must
+// preserve references already added by other nodes in this request.
+func (s *CanvasState) RestoreRetrieval(checkpoint *CanvasState) {
+	s.mu.RLock()
+	empty := len(s.Retrieval) == 0
+	s.mu.RUnlock()
+	if !empty {
+		return
+	}
+	snapshot := checkpoint.snapshotRetrieval()
+	if snapshot == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.Retrieval) == 0 {
+		s.Retrieval = snapshot
+	}
+}
+
 // GetRetrievalChunks returns a snapshot of the chunks recorded in
 // state.Retrieval["chunks"]. The Retrieval map is the canvas-level
 // aggregate that the Retrieval tool populates during the ReAct loop;
@@ -945,14 +993,23 @@ func (s *CanvasState) setRetrievalReferences(chunks, docAggs []map[string]any, e
 	if chunkValues == nil {
 		chunkValues = make([]any, 0, len(chunks))
 	}
-	seenChunkIDs := make(map[string]int, len(chunkValues)+len(chunks))
+	// Normally both indices identify the same row. A pre-existing snapshot
+	// may contain duplicates: image references belong to the first match,
+	// while AgenticSearch updates the last match for its stored excerpts.
+	type positions struct{ first, last int }
+	seenChunkIDs := make(map[string]positions, len(chunkValues)+len(chunks))
 	for i, value := range chunkValues {
 		chunk, ok := value.(map[string]any)
 		if !ok {
 			continue
 		}
 		if id, ok := retrievalReferenceID(chunk); ok {
-			seenChunkIDs[id] = i
+			pos, found := seenChunkIDs[id]
+			if !found {
+				pos.first = i
+			}
+			pos.last = i
+			seenChunkIDs[id] = pos
 		}
 	}
 	// Excerpts can contain newlines or be prefixes of one another. Keep
@@ -965,29 +1022,24 @@ func (s *CanvasState) setRetrievalReferences(chunks, docAggs []map[string]any, e
 	for _, chunk := range chunks {
 		if excerpts != nil {
 			id, _ := chunk["chunk_id"].(string)
-			if i, found := seenChunkIDs[id]; !found {
+			if pos, found := seenChunkIDs[id]; !found {
 				parts := make([]any, 0, len(excerpts[id]))
 				for _, excerpt := range excerpts[id] {
 					parts = append(parts, excerpt)
 				}
 				published[id] = parts
 			} else if parts, owned := published[id].([]any); owned {
-				existing := chunkValues[i].(map[string]any)
-				chunkValues[i], published[id] = mergeSearchExcerpts(existing, parts, excerpts[id])
+				existing := chunkValues[pos.last].(map[string]any)
+				chunkValues[pos.last], published[id] = mergeSearchExcerpts(existing, parts, excerpts[id])
 			}
 		}
 		if id, ok := retrievalReferenceID(chunk); ok {
-			if _, exists := seenChunkIDs[id]; exists {
-				for i, value := range chunkValues {
-					existing, ok := value.(map[string]any)
-					if ok && retrievalReferenceIDEquals(existing, id) {
-						chunkValues[i] = mergeRetrievalImageReferences(existing, chunk)
-						break
-					}
-				}
+			if pos, exists := seenChunkIDs[id]; exists {
+				existing := chunkValues[pos.first].(map[string]any)
+				chunkValues[pos.first] = mergeRetrievalImageReferences(existing, chunk)
 				continue
 			}
-			seenChunkIDs[id] = len(chunkValues)
+			seenChunkIDs[id] = positions{first: len(chunkValues), last: len(chunkValues)}
 		}
 		chunkValues = append(chunkValues, chunk)
 	}
@@ -1044,17 +1096,20 @@ func mergeSearchExcerpts(existing map[string]any, parts []any, excerpts []string
 	return updated, parts
 }
 
-func retrievalReferenceIDEquals(chunk map[string]any, id string) bool {
-	got, ok := retrievalReferenceID(chunk)
-	return ok && got == id
-}
-
 func mergeRetrievalImageReferences(dst, src map[string]any) map[string]any {
 	incoming := entity.DecodeChunkImageRefs(src)
 	if len(incoming) == 0 {
 		return dst
 	}
-	merged := entity.DecodeChunkImageRefs(dst)
+	// Earlier retrieval snapshots still share the original chunk map.
+	updated := maps.Clone(dst)
+	updated[entity.ChunkImageRefsKey] = MergeImageRefs(entity.DecodeChunkImageRefs(dst), incoming)
+	return updated
+}
+
+// MergeImageRefs updates merged in place, keeping first-seen image order
+// and the best positive rank for each image across retrievals.
+func MergeImageRefs(merged, incoming []entity.ChunkImageRef) []entity.ChunkImageRef {
 	positions := make(map[string]int, len(merged))
 	for i, ref := range merged {
 		positions[ref.ImageID] = i
@@ -1069,10 +1124,7 @@ func mergeRetrievalImageReferences(dst, src map[string]any) map[string]any {
 		positions[ref.ImageID] = len(merged)
 		merged = append(merged, ref)
 	}
-	// Earlier retrieval snapshots still share the original chunk map.
-	updated := maps.Clone(dst)
-	updated[entity.ChunkImageRefsKey] = merged
-	return updated
+	return merged
 }
 
 func retrievalReferenceID(chunk map[string]any) (string, bool) {
@@ -1169,11 +1221,14 @@ func setVarLocked(outputs map[string]map[string]any, cpnID, param string, v any)
 			cur[p] = v
 			return
 		}
-		next, ok := cur[p].(map[string]any)
-		if !ok || next == nil {
+		next, _ := cur[p].(map[string]any)
+		if next == nil {
 			next = make(map[string]any)
-			cur[p] = next
+		} else {
+			// Other outputs and earlier snapshots may still share this map.
+			next = maps.Clone(next)
 		}
+		cur[p] = next
 		cur = next
 	}
 }
