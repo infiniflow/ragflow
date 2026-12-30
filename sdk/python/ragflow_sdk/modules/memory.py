@@ -34,7 +34,6 @@ class Memory(Base):
         self.id = ""
         self.name = ""
         self.avatar = None
-        self.user_id = None
         self.tenant_id = None
         self.owner_name = ""
         self.memory_type = ["raw"]
