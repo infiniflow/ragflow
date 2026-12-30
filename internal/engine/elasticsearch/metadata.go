@@ -214,38 +214,8 @@ func (e *Engine) UpdateMetadata(ctx context.Context, docID string, datasetID str
 		},
 	}
 
-	updateBytes, err := json.Marshal(updateReq)
+	updateResponse, err := e.executeMetadataUpdateByQuery(ctx, indexName, "update metadata by query", updateReq)
 	if err != nil {
-		return fmt.Errorf("failed to marshal update request: %w", err)
-	}
-
-	req := esapi.UpdateByQueryRequest{
-		Index:   []string{indexName},
-		Body:    bytes.NewReader(updateBytes),
-		Refresh: func(b bool) *bool { return &b }(true),
-	}
-
-	res, err := req.Do(ctx, e.client)
-	if err != nil {
-		common.Error("Failed to execute update by query", err)
-		return fmt.Errorf("failed to execute update by query: %w", err)
-	}
-	defer res.Body.Close()
-
-	if res.IsError() {
-		common.Sugar.Errorw("Elasticsearch update by query returned error", "status", res.Status())
-		return fmt.Errorf("elasticsearch update by query returned error: %s", res.Status())
-	}
-
-	var updateResponse map[string]interface{}
-	if err := json.NewDecoder(res.Body).Decode(&updateResponse); err != nil {
-		common.Error("Failed to parse update response", err)
-		return fmt.Errorf("failed to parse update response: %w", err)
-	}
-	// A 200 response can still report a timeout, version conflicts, or
-	// per-document failures; surface that before checking total == 0 so an
-	// incomplete update never falls back to a duplicate insert or reports nil.
-	if err := esoscommon.CheckByQueryResult("elasticsearch", updateResponse, indexName, "update metadata by query"); err != nil {
 		return err
 	}
 	total, ok := updateResponse["total"].(float64)
@@ -337,13 +307,52 @@ func (e *Engine) DeleteMetadata(ctx context.Context, condition map[string]interf
 	return deleted, nil
 }
 
+// executeMetadataUpdateByQuery marshals, executes, decodes, and validates a
+// metadata index _update_by_query request. A 200 response can still report a
+// timeout, version conflicts, or per-document failures, which CheckByQueryResult
+// turns into an error before callers act on the response.
+func (e *Engine) executeMetadataUpdateByQuery(ctx context.Context, indexName, operation string, updateReq map[string]interface{}) (map[string]interface{}, error) {
+	updateBytes, err := json.Marshal(updateReq)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal update request: %w", err)
+	}
+
+	refresh := true
+	req := esapi.UpdateByQueryRequest{
+		Index:   []string{indexName},
+		Body:    bytes.NewReader(updateBytes),
+		Refresh: &refresh,
+	}
+
+	res, err := req.Do(ctx, e.client)
+	if err != nil {
+		common.Error("Failed to execute update by query", err)
+		return nil, fmt.Errorf("failed to execute update by query: %w", err)
+	}
+	defer res.Body.Close()
+
+	if res.IsError() {
+		common.Sugar.Errorw("Elasticsearch update by query returned error", "status", res.Status())
+		return nil, fmt.Errorf("elasticsearch update by query returned error: %s", res.Status())
+	}
+
+	var updateResponse map[string]interface{}
+	if err := json.NewDecoder(res.Body).Decode(&updateResponse); err != nil {
+		common.Error("Failed to parse update response", err)
+		return nil, fmt.Errorf("failed to parse update response: %w", err)
+	}
+	if err := esoscommon.CheckByQueryResult("elasticsearch", updateResponse, indexName, operation); err != nil {
+		return nil, err
+	}
+	return updateResponse, nil
+}
+
 // DeleteMetadataKeys deletes specific metadata keys from a document's meta_fields.
 // If deleting those keys leaves no metadata entries, the metadata document is removed.
 func (e *Engine) DeleteMetadataKeys(ctx context.Context, docID string, datasetID string, keys []string, tenantID string) error {
 	indexName := esoscommon.BuildMetadataIndexName(tenantID)
 	common.Info("ElasticsearchConnection.DeleteMetadataKeys called", zap.String("index_name", indexName), zap.String("docID", docID), zap.Any("keys", keys))
 
-	// Check if index exists
 	exists, err := e.indexExists(ctx, indexName)
 	if err != nil {
 		return fmt.Errorf("failed to check index existence: %w", err)
@@ -352,194 +361,136 @@ func (e *Engine) DeleteMetadataKeys(ctx context.Context, docID string, datasetID
 		return fmt.Errorf("%w: '%s'", types.ErrIndexNotFound, indexName)
 	}
 
-	// Build the document ID for query (no escaping needed for ES term queries)
-	docIDTerm := docID
-	datasetIDTerm := datasetID
-
-	// Build query to find the document
 	query := map[string]interface{}{
 		"bool": map[string]interface{}{
 			"must": []map[string]interface{}{
-				{"term": map[string]interface{}{"id": docIDTerm}},
-				{"term": map[string]interface{}{"kb_id": datasetIDTerm}},
+				{"term": map[string]interface{}{"id": docID}},
+				{"term": map[string]interface{}{"kb_id": datasetID}},
 			},
 		},
 	}
 
-	// First, get the current meta_fields to check if it will be empty after deletion
-	getReq := map[string]interface{}{
-		"query":   query,
-		"_source": []string{"meta_fields"},
-		"size":    1,
-	}
-
-	getBytes, err := json.Marshal(getReq)
+	currentMetaFields, err := e.fetchMetadataFields(ctx, indexName, docID, query)
 	if err != nil {
-		return fmt.Errorf("failed to marshal get request: %w", err)
+		return err
 	}
-
-	// Use esapi.SearchRequest directly
-	getSearchReq := esapi.SearchRequest{
-		Index: []string{indexName},
-		Body:  bytes.NewReader(getBytes),
-	}
-
-	getRes, err := getSearchReq.Do(ctx, e.client)
-	if err != nil {
-		return fmt.Errorf("failed to get current metadata: %w", err)
-	}
-	defer getRes.Body.Close()
-
-	if getRes.IsError() {
-		return fmt.Errorf("elasticsearch get request returned error: %s", getRes.Status())
-	}
-
-	var getResult map[string]interface{}
-	if err := json.NewDecoder(getRes.Body).Decode(&getResult); err != nil {
-		return fmt.Errorf("failed to parse get response: %w", err)
-	}
-
-	hits, ok := getResult["hits"].(map[string]interface{})
-	if !ok {
-		return fmt.Errorf("invalid get response format")
-	}
-	hitsArray, ok := hits["hits"].([]interface{})
-	if !ok || len(hitsArray) == 0 {
-		return fmt.Errorf("document not found: %s", docID)
-	}
-
-	// Check current meta_fields
-	firstHit, ok := hitsArray[0].(map[string]interface{})
-	if !ok {
-		return fmt.Errorf("invalid hit format")
-	}
-	source, ok := firstHit["_source"].(map[string]interface{})
-	if !ok {
-		return fmt.Errorf("invalid source format")
-	}
-	metaFieldsVal, hasMetaFields := source["meta_fields"]
-
-	var currentMetaFields map[string]interface{}
-	if hasMetaFields && metaFieldsVal != nil {
-		switch v := metaFieldsVal.(type) {
-		case map[string]interface{}:
-			currentMetaFields = v
-		case string:
-			if unmarshalErr := json.Unmarshal([]byte(v), &currentMetaFields); unmarshalErr != nil {
-				common.Warn("Failed to parse meta_fields JSON", zap.String("docID", docID), zap.Error(unmarshalErr))
-				currentMetaFields = make(map[string]interface{})
-			}
-		}
-	}
-
-	// If no current meta_fields or already empty, nothing to delete
-	if currentMetaFields == nil || len(currentMetaFields) == 0 {
+	if len(currentMetaFields) == 0 {
 		common.Info("No metadata fields to delete from document", zap.String("docID", docID))
 		return nil
 	}
 
-	// Calculate which keys will be removed
-	keysToRemove := make(map[string]bool)
-	for _, k := range keys {
-		keysToRemove[k] = true
-	}
-
-	// Check if any keys actually exist and would be removed
-	hasKeysToRemove := false
-	for k := range currentMetaFields {
-		if keysToRemove[k] {
-			hasKeysToRemove = true
-			break
-		}
-	}
-
-	if !hasKeysToRemove {
+	hasMatches, remainingKeys := classifyMetadataKeyDeletion(currentMetaFields, keys)
+	if !hasMatches {
 		common.Info("No matching keys to delete from document", zap.String("docID", docID))
 		return nil
 	}
 
-	// Count remaining keys after deletion (keys that are NOT being removed)
-	remainingKeys := 0
-	for k := range currentMetaFields {
-		if !keysToRemove[k] {
-			remainingKeys++
-		}
-	}
-
-	// If no other keys would remain after deletion, delete the document directly
 	if remainingKeys == 0 {
 		common.Info("All metadata keys would be deleted, removing document from index", zap.String("docID", docID))
-
-		// Build condition for deletion using docID and datasetID
-		condition := map[string]interface{}{
-			"id":    docIDTerm,
-			"kb_id": datasetIDTerm,
-		}
-
-		// Use existing DeleteMetadata method which handles the deletion properly
-		_, err := e.DeleteMetadata(ctx, condition, tenantID)
-		if err != nil {
+		condition := map[string]interface{}{"id": docID, "kb_id": datasetID}
+		if _, err := e.DeleteMetadata(ctx, condition, tenantID); err != nil {
 			return fmt.Errorf("failed to delete document: %w", err)
 		}
-
 		common.Info("Successfully removed document with empty meta_fields", zap.String("docID", docID))
 		return nil
 	}
 
-	// Some keys will remain, so remove only the specified keys
-	keysParam := make([]string, len(keys))
-	for i, k := range keys {
-		keysParam[i] = k
-	}
-
-	// Build update script that removes keys from meta_fields map
+	keysParam := append([]string(nil), keys...)
 	scriptSource := "for(int i=0;i<params.keys.length;i++){if(ctx._source.meta_fields.containsKey(params.keys[i])){ctx._source.meta_fields.remove(params.keys[i])}}"
-
 	updateReq := map[string]interface{}{
 		"query": query,
 		"script": map[string]interface{}{
 			"source": scriptSource,
-			"params": map[string]interface{}{
-				"keys": keysParam,
-			},
+			"params": map[string]interface{}{"keys": keysParam},
 		},
 	}
-
-	updateBytes, err := json.Marshal(updateReq)
-	if err != nil {
-		return fmt.Errorf("failed to marshal update request: %w", err)
-	}
-
-	req := esapi.UpdateByQueryRequest{
-		Index:   []string{indexName},
-		Body:    bytes.NewReader(updateBytes),
-		Refresh: func(b bool) *bool { return &b }(true),
-	}
-
-	res, err := req.Do(ctx, e.client)
-	if err != nil {
-		common.Error("Failed to execute update by query", err)
-		return fmt.Errorf("failed to execute update by query: %w", err)
-	}
-	defer res.Body.Close()
-
-	if res.IsError() {
-		common.Sugar.Errorw("Elasticsearch update by query returned error", "status", res.Status())
-		return fmt.Errorf("elasticsearch update by query returned error: %s", res.Status())
-	}
-
-	var updateResponse map[string]interface{}
-	if err := json.NewDecoder(res.Body).Decode(&updateResponse); err != nil {
-		common.Error("Failed to parse update response", err)
-		return fmt.Errorf("failed to parse update response: %w", err)
-	}
-	if err := esoscommon.CheckByQueryResult("elasticsearch", updateResponse, indexName, "delete metadata keys"); err != nil {
+	if _, err := e.executeMetadataUpdateByQuery(ctx, indexName, "delete metadata keys", updateReq); err != nil {
 		return err
 	}
 
 	common.Info("ElasticsearchConnection.DeleteMetadataKeys completes", zap.String("index_name", indexName), zap.String("docID", docID))
-
 	return nil
+}
+
+func (e *Engine) fetchMetadataFields(ctx context.Context, indexName, docID string, query map[string]interface{}) (map[string]interface{}, error) {
+	getBytes, err := json.Marshal(map[string]interface{}{
+		"query":   query,
+		"_source": []string{"meta_fields"},
+		"size":    1,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal get request: %w", err)
+	}
+
+	getRes, err := (esapi.SearchRequest{
+		Index: []string{indexName},
+		Body:  bytes.NewReader(getBytes),
+	}).Do(ctx, e.client)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get current metadata: %w", err)
+	}
+	defer getRes.Body.Close()
+
+	if getRes.IsError() {
+		return nil, fmt.Errorf("elasticsearch get request returned error: %s", getRes.Status())
+	}
+
+	var getResult map[string]interface{}
+	if err := json.NewDecoder(getRes.Body).Decode(&getResult); err != nil {
+		return nil, fmt.Errorf("failed to parse get response: %w", err)
+	}
+	return parseFirstHitMetaFields(getResult, docID)
+}
+
+func parseFirstHitMetaFields(getResult map[string]interface{}, docID string) (map[string]interface{}, error) {
+	hits, ok := getResult["hits"].(map[string]interface{})
+	if !ok {
+		return nil, fmt.Errorf("invalid get response format")
+	}
+	hitsArray, ok := hits["hits"].([]interface{})
+	if !ok || len(hitsArray) == 0 {
+		return nil, fmt.Errorf("document not found: %s", docID)
+	}
+	firstHit, ok := hitsArray[0].(map[string]interface{})
+	if !ok {
+		return nil, fmt.Errorf("invalid hit format")
+	}
+	source, ok := firstHit["_source"].(map[string]interface{})
+	if !ok {
+		return nil, fmt.Errorf("invalid source format")
+	}
+	return decodeMetaFieldsValue(source["meta_fields"], docID), nil
+}
+
+func decodeMetaFieldsValue(raw interface{}, docID string) map[string]interface{} {
+	switch v := raw.(type) {
+	case map[string]interface{}:
+		return v
+	case string:
+		var parsed map[string]interface{}
+		if err := json.Unmarshal([]byte(v), &parsed); err != nil {
+			common.Warn("Failed to parse meta_fields JSON", zap.String("docID", docID), zap.Error(err))
+			return make(map[string]interface{})
+		}
+		return parsed
+	default:
+		return nil
+	}
+}
+
+func classifyMetadataKeyDeletion(currentMetaFields map[string]interface{}, keys []string) (hasMatches bool, remaining int) {
+	keysToRemove := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		keysToRemove[k] = true
+	}
+	for k := range currentMetaFields {
+		if keysToRemove[k] {
+			hasMatches = true
+		} else {
+			remaining++
+		}
+	}
+	return hasMatches, remaining
 }
 
 // DropMetadataStore drops a metadata index from Elasticsearch

@@ -37,33 +37,7 @@ func CheckBulkResult(engineName string, bulkResponse map[string]interface{}, ind
 		return fmt.Errorf("%s bulk response missing items array (index %s)", engineName, indexName)
 	}
 
-	var failures []string
-	failed := 0
-	for _, it := range items {
-		im, ok := it.(map[string]interface{})
-		if !ok || len(im) == 0 {
-			failed++
-			failures = append(failures, "malformed bulk item")
-			continue
-		}
-		for _, op := range im {
-			om, ok := op.(map[string]interface{})
-			if !ok {
-				failed++
-				failures = append(failures, "malformed bulk item operation")
-				continue
-			}
-			errObj, hasErrObj := om["error"]
-			status := int64Field(om, "status")
-			badStatus := status < 200 || status >= 300
-			if !hasErrObj && !badStatus {
-				continue
-			}
-			failed++
-			failures = append(failures, formatBulkItemFailure(om, status, errObj))
-		}
-	}
-
+	failed, failures := collectBulkItemFailures(items)
 	if failed > 0 {
 		shown := failures
 		if len(shown) > 5 {
@@ -80,6 +54,42 @@ func CheckBulkResult(engineName string, bulkResponse map[string]interface{}, ind
 			engineName, indexName, expectedItems, len(items))
 	}
 	return nil
+}
+
+func collectBulkItemFailures(items []interface{}) (int, []string) {
+	var failures []string
+	failed := 0
+	for _, it := range items {
+		itemFailed, itemFailures := inspectBulkItem(it)
+		failed += itemFailed
+		failures = append(failures, itemFailures...)
+	}
+	return failed, failures
+}
+
+func inspectBulkItem(it interface{}) (int, []string) {
+	im, ok := it.(map[string]interface{})
+	if !ok || len(im) == 0 {
+		return 1, []string{"malformed bulk item"}
+	}
+	var failures []string
+	failed := 0
+	for _, op := range im {
+		om, ok := op.(map[string]interface{})
+		if !ok {
+			failed++
+			failures = append(failures, "malformed bulk item operation")
+			continue
+		}
+		errObj, hasErrObj := om["error"]
+		status := int64Field(om, "status")
+		if !hasErrObj && status >= 200 && status < 300 {
+			continue
+		}
+		failed++
+		failures = append(failures, formatBulkItemFailure(om, status, errObj))
+	}
+	return failed, failures
 }
 
 func formatBulkItemFailure(om map[string]interface{}, status int64, errObj interface{}) string {
