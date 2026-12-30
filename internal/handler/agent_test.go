@@ -1146,8 +1146,6 @@ func newAgentChatTestContext() (*gin.Context, *httptest.ResponseRecorder) {
 	c.Set("user_id", "u1")
 	return c, w
 }
-	return c, w
-}
 
 func decodeAgentChatResponse(t *testing.T, w *httptest.ResponseRecorder) map[string]any {
 	t.Helper()
