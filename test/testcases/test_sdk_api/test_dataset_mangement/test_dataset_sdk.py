@@ -193,6 +193,8 @@ def test_create_dataset_pipeline_payload():
         ({"parse_type": 2, "parser_id": "general", "pipeline_id": "p1"}, "parser_id must not be set"),
         ({"parse_type": 2}, "pipeline_id is required"),
         ({"parse_type": 3}, "parse_type must be"),
+        pytest.param({"parse_type": True}, "parse_type must be", id="bool-true"),
+        pytest.param({"parse_type": False}, "parse_type must be", id="bool-false"),
     ],
 )
 def test_create_dataset_rejects_invalid_parser_selection(kwargs, message):

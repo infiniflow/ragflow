@@ -103,20 +103,20 @@ class RAGFlow:
         parser_id = parser_id.strip() if parser_id is not None else None
         pipeline_id = pipeline_id.strip() if pipeline_id is not None else None
 
+        if isinstance(parse_type, bool) or not isinstance(parse_type, int) or parse_type not in (1, 2):
+            raise ValueError("parse_type must be 1 (BuiltIn) or 2 (Pipeline)")
         if parse_type == 1:
             if pipeline_id:
                 raise ValueError("pipeline_id must not be set when parse_type is 1 (BuiltIn)")
             if parser_id == "":
                 raise ValueError("parser_id must not be empty when parse_type is 1 (BuiltIn)")
             selection = {"parser_id": parser_id or "general"}
-        elif parse_type == 2:
+        else:
             if parser_id:
                 raise ValueError("parser_id must not be set when parse_type is 2 (Pipeline)")
             if not pipeline_id:
                 raise ValueError("pipeline_id is required when parse_type is 2 (Pipeline)")
             selection = {"pipeline_id": pipeline_id}
-        else:
-            raise ValueError("parse_type must be 1 (BuiltIn) or 2 (Pipeline)")
 
         payload: dict[str, Any] = {
             "name": name,
