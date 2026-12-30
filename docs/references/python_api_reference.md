@@ -691,12 +691,10 @@ A `Document` object contains the following attributes:
 - `latest_ingestion_event` holds the latest event returned for the current ingestion run. It is `None` when the event is missing or unavailable, including after a successful update that omits the event. When present, read `doc.latest_ingestion_event.message` for progress or failure details. Use `doc.latest_ingestion_event.to_json()` to get all fields, including `error_code` when available.
 - `process_begin_at`: `datetime` The start time of document processing. Defaults to `None`.
 - `process_duration`: `float` Duration of the processing in seconds. Defaults to `0.0`.
-- `run`: `string` The document's processing status:
-  - `"UNSTART"`  (default)
-  - `"RUNNING"`
-  - `"CANCEL"`
-  - `"DONE"`
-  - `"FAIL"`
+- `ingestion_status` is the document's parsing state when you fetch it. If the response omits this field, the SDK defaults to `""`.
+  - `"UNSTART"` means the current document version is unparsed.
+  - `"CREATED"`, `"SCHEDULED"`, `"RUNNING"` and `"STOPPING"` indicate an active task.
+  - `"COMPLETED"`, `"FAILED"` and `"STOPPED"` are terminal states. The synchronous [`parse_documents()`](#parse-documents-with-document-status) method reports them as `"DONE"`, `"FAIL"` and `"CANCEL"`, respectively.
 - `status`: `string` Reserved for future use.
 - `parser_config`: The parser configuration. When the API returns a configuration dictionary, the SDK stores it as a `Base` object; call `doc.parser_config.to_json()` to get the dictionary, for example before passing it back to `doc.update()`. RAGFlow 1.0 stores parser settings per ingestion-pipeline component. The dictionary uses component-scoped keys (keys containing `:`); legacy flat keys are not used. For example: `{"GeneralChunker:SixApplesFall": {"chunk_token_size": 128}}`.
 
@@ -725,7 +723,7 @@ for doc in dataset.list_documents(
     page=1,
     page_size=12,
 ):
-    print(doc)
+    print(doc.id, doc.ingestion_status)
 ```
 
 ---
@@ -789,7 +787,7 @@ dataset.delete_documents(delete_all=True)
 DataSet.async_parse_documents(document_ids:list[str]) -> None
 ```
 
-Parses documents in the current dataset.
+Starts parsing documents in the current dataset without waiting for completion. Call [`list_documents()`](#list-documents) again to read each document's current `ingestion_status`.
 
 #### Parameters
 
@@ -858,9 +856,13 @@ A list of tuples with detailed parsing results:
 #### Example
 
 ```python
+from ragflow_sdk import RAGFlow
+
 rag_object = RAGFlow(api_key="<YOUR_API_KEY>", base_url="http://<YOUR_BASE_URL>:9380")
 dataset = rag_object.create_dataset(name="dataset_name")
-documents = dataset.list_documents(keywords="test")
+documents = dataset.upload_documents([
+    {"display_name": "example.txt", "blob": b"Paris is the capital of France."}
+])
 ids = [doc.id for doc in documents]
 
 try:
