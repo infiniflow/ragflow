@@ -1076,6 +1076,56 @@ func TestAgentChatCompletions_DefaultBranchNonStreaming(t *testing.T) {
 	}
 }
 
+func TestAgentChatCompletions_NonStreamingReturnsCancelled(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name   string
+		events []canvas.RunEvent
+		want   string
+	}{
+		{
+			name:   "before output",
+			events: []canvas.RunEvent{{Type: "cancelled"}},
+			want:   "Agent run was cancelled.",
+		},
+		{
+			name: "after partial output",
+			events: []canvas.RunEvent{
+				{Type: "workflow_started", Data: `{}`},
+				{Type: "message", Data: `{"content":"partial"}`},
+				{Type: "message_end", Data: `{}`},
+				{Type: "cancelled", Data: `{"message":"Stopped by user"}`},
+			},
+			want: "Stopped by user",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/agents/chat/completions",
+				strings.NewReader(`{"agent_id":"a1","query":"hello","stream":false}`))
+			c.Request.Header.Set("Content-Type", "application/json")
+			c.Set("user", &entity.User{ID: "u1"})
+			c.Set("user_id", "u1")
+
+			h := &AgentHandler{chatRunner: &stubChatRunner{events: tc.events}}
+			h.AgentChatCompletions(c)
+
+			var response struct {
+				Code    common.ErrorCode `json:"code"`
+				Message string           `json:"message"`
+				Data    json.RawMessage  `json:"data"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			if w.Code != http.StatusOK || response.Code != common.CodeConflict || response.Message != tc.want || response.Data != nil {
+				t.Fatalf("got HTTP %d %s, want HTTP 200 with code 409, message %q and no data", w.Code, w.Body.String(), tc.want)
+			}
+		})
+	}
+}
+
 func TestAgentChatCompletions_NonStreamingReturnsRunnerErrorAsMessage(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()
