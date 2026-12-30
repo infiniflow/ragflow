@@ -419,6 +419,7 @@ func TestHandleSaveToMemoryTaskResumesStoredCheckpoint(t *testing.T) {
 	if err := db.Create(&entity.MemoryTask{
 		TaskID:   "task-1",
 		MemoryID: "memory-1",
+		Kind:     entity.MemoryTaskKindExtract,
 		SourceID: 42,
 		Input:    entity.JSONMap{},
 		State:    entity.MemoryTaskStateStored,
@@ -473,6 +474,7 @@ func TestHandleSaveToMemoryTaskRetriesCompletionFromStored(t *testing.T) {
 	if err := db.Create(&entity.MemoryTask{
 		TaskID:   "task-completion-retry",
 		MemoryID: "memory-1",
+		Kind:     entity.MemoryTaskKindExtract,
 		SourceID: 42,
 		Input:    entity.JSONMap{},
 		State:    entity.MemoryTaskStateStored,
@@ -540,6 +542,7 @@ func TestHandleSaveToMemoryTaskResumesExtractedWithoutLLM(t *testing.T) {
 	if err := db.Create(&entity.MemoryTask{
 		TaskID:     "task-extracted-resume",
 		MemoryID:   "memory-1",
+		Kind:       entity.MemoryTaskKindExtract,
 		SourceID:   42,
 		Input:      entity.JSONMap{"agent_id": "agent-1"},
 		State:      entity.MemoryTaskStateExtracted,
@@ -574,6 +577,7 @@ func TestHandleSaveToMemoryTaskLeavesActiveLeaseUnsettled(t *testing.T) {
 	if err := db.Create(&entity.MemoryTask{
 		TaskID:   "task-live-lease",
 		MemoryID: "memory-1",
+		Kind:     entity.MemoryTaskKindExtract,
 		SourceID: 42,
 		Input:    entity.JSONMap{},
 		State:    entity.MemoryTaskStatePending,
@@ -670,6 +674,7 @@ func TestHandleSaveToMemoryTaskDoesNotReportUnpersistedExtraction(t *testing.T) 
 	if err := db.Create(&entity.MemoryTask{
 		TaskID:   "task-checkpoint-failure",
 		MemoryID: "memory-raw",
+		Kind:     entity.MemoryTaskKindExtract,
 		SourceID: 42,
 		Input:    entity.JSONMap{"agent_id": "agent-1"},
 		State:    entity.MemoryTaskStatePending,
@@ -713,6 +718,7 @@ func TestPersistMemoryTaskFailureSchedulesRetry(t *testing.T) {
 	if err := db.Create(&entity.MemoryTask{
 		TaskID:   "task-retry",
 		MemoryID: "memory-1",
+		Kind:     entity.MemoryTaskKindExtract,
 		SourceID: 42,
 		Input:    entity.JSONMap{},
 		State:    entity.MemoryTaskStatePending,
@@ -769,6 +775,7 @@ func TestPersistMemoryTaskFailureStopsAtMaxAttempts(t *testing.T) {
 	if err := db.Create(&entity.MemoryTask{
 		TaskID:       "task-max-attempts",
 		MemoryID:     "memory-1",
+		Kind:         entity.MemoryTaskKindExtract,
 		SourceID:     42,
 		Input:        entity.JSONMap{},
 		State:        entity.MemoryTaskStatePending,
@@ -816,6 +823,7 @@ func TestPersistMemoryTaskFailureLeavesDeliveryUnsettledWhenRetryWriteFails(t *t
 	if err := db.Create(&entity.MemoryTask{
 		TaskID:   "task-retry-write-failure",
 		MemoryID: "memory-1",
+		Kind:     entity.MemoryTaskKindExtract,
 		SourceID: 42,
 		Input:    entity.JSONMap{},
 		State:    entity.MemoryTaskStatePending,
@@ -858,6 +866,7 @@ func TestRunClaimedMemoryTaskPersistsPanic(t *testing.T) {
 	task := &entity.MemoryTask{
 		TaskID:         "task-panic-cleanup",
 		MemoryID:       "memory-1",
+		Kind:           entity.MemoryTaskKindExtract,
 		SourceID:       42,
 		Input:          entity.JSONMap{},
 		State:          entity.MemoryTaskStatePending,
@@ -904,6 +913,7 @@ func TestRenewMemoryTaskLeaseRetriesTransientError(t *testing.T) {
 	if err := db.Create(&entity.MemoryTask{
 		TaskID:         "task-renew-transient",
 		MemoryID:       "memory-1",
+		Kind:           entity.MemoryTaskKindExtract,
 		SourceID:       42,
 		Input:          entity.JSONMap{},
 		State:          entity.MemoryTaskStatePending,
@@ -981,6 +991,7 @@ func TestRenewMemoryTaskLeaseTimesOutNearExpiry(t *testing.T) {
 	if err := db.Create(&entity.MemoryTask{
 		TaskID:         "task-renew-timeout",
 		MemoryID:       "memory-1",
+		Kind:           entity.MemoryTaskKindExtract,
 		SourceID:       42,
 		Input:          entity.JSONMap{},
 		State:          entity.MemoryTaskStatePending,
@@ -1045,6 +1056,7 @@ func TestHandleSaveToMemoryTaskMarksInvalidInputFailed(t *testing.T) {
 	if err := db.Create(&entity.MemoryTask{
 		TaskID:   "task-invalid",
 		MemoryID: "memory-1",
+		Kind:     entity.MemoryTaskKindExtract,
 		SourceID: 0,
 		Input:    entity.JSONMap{},
 		State:    entity.MemoryTaskStatePending,
@@ -1097,7 +1109,7 @@ func TestUpdateTaskProgressReturnsPersistenceError(t *testing.T) {
 	db := testutil.SetupTestDB(t, &entity.MemoryTask{})
 	svc := NewMemoryMessageService(NewMemoryService(db, nil))
 	until := memoryNow().Add(time.Minute)
-	task := &entity.MemoryTask{TaskID: "mem-task-1", MemoryID: "mem-1", LeaseOwner: "test", LeaseExpiresAt: &until, Input: entity.JSONMap{}}
+	task := &entity.MemoryTask{TaskID: "mem-task-1", MemoryID: "mem-1", Kind: entity.MemoryTaskKindExtract, LeaseOwner: "test", LeaseExpiresAt: &until, Input: entity.JSONMap{}}
 	if err := db.Create(task).Error; err != nil {
 		t.Fatal(err)
 	}

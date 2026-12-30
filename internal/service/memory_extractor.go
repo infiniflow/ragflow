@@ -244,7 +244,7 @@ func (s *MemoryMessageService) runClaimedMemoryTask(ctx context.Context, task *e
 	if s.resumeTask != nil {
 		resumeTask = s.resumeTask
 	}
-	switch memoryTaskKind(task) {
+	switch task.Kind {
 	case entity.MemoryTaskKindRaw:
 		resumeTask = s.resumeRawMemoryTask
 	case entity.MemoryTaskKindExtract:
@@ -326,15 +326,6 @@ func (s *MemoryMessageService) failTaskMissingDurableState(ctx context.Context, 
 	}
 	common.Warn(failure.Error())
 	return MemoryTaskAcknowledge, failure
-}
-
-// memoryTaskKind reads the task's state machine. Rows written before the kind
-// column existed are extraction tasks.
-func memoryTaskKind(task *entity.MemoryTask) string {
-	if task == nil || strings.TrimSpace(task.Kind) == "" {
-		return entity.MemoryTaskKindExtract
-	}
-	return task.Kind
 }
 
 // memoryTaskRetryDelay applies bounded exponential backoff using the attempt
@@ -515,16 +506,6 @@ func (s *MemoryMessageService) extractMemoryTask(ctx context.Context, task *enti
 		memoryTypes = dao.GetMemoryTypeHuman(mem.Memory.MemoryType)
 	}
 	kinds := resolveMemoryCompileKinds(memoryTypes)
-	if len(kinds) == 0 && dao.MemoryTypeNeedsFactsBackfill(mem.Memory.MemoryType) {
-		// A row written before the pipelines were collapsed carries a notes bit
-		// and no facts bit. Decoding it yields no compile kind, and returning
-		// here marks the task complete with zero rows: the memory looks
-		// extracted while nothing was ever written. The migration backfills
-		// these rows; this keeps one working until it runs.
-		common.Warn(fmt.Sprintf("memory: %s carries a legacy memory_type (%d); extracting as memory_facts",
-			mem.ID, mem.Memory.MemoryType))
-		kinds = append([]string(nil), MemoryCompileKinds...)
-	}
 	if len(kinds) == 0 {
 		return []extractedMemory{}, nil
 	}

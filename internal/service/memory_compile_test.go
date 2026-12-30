@@ -27,7 +27,6 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
-	"ragflow/internal/server/config"
 )
 
 // TestWithMemoryPromptOverridesHonoursSavedPrompts pins the other half of the
@@ -246,8 +245,13 @@ func TestMemoryExtractionCarriesEachTurnsClockInItsModelRequests(t *testing.T) {
 	t.Cleanup(func() { time.Local = serverZone })
 	const early = "2026-03-01T23:00:00-08:00"
 	const late = "2026-03-02T18:00:00+08:00"
-	for _, budget := range []int{40, config.DefaultMemoryIngestConfig().WindowChars} {
+	for _, budget := range []int{40, component.DefaultMemoryWindowChars} {
 		t.Run(fmt.Sprint(budget), func(t *testing.T) {
+			setMemoryMessageNodeParams(t, "memory_facts", map[string]any{
+				"window_chars":       budget,
+				"window_turns":       component.DefaultMemoryWindowTurns,
+				"window_gap_minutes": component.DefaultMemoryWindowGapMinutes,
+			})
 			earlyLocal, earlyOriginal, err := NormalizeConversationAt(early)
 			if err != nil {
 				t.Fatal(err)
@@ -264,9 +268,7 @@ func TestMemoryExtractionCarriesEachTurnsClockInItsModelRequests(t *testing.T) {
 				},
 			}
 			chat := useEmptyMemoryExtraction(t)
-			cfg := config.DefaultMemoryIngestConfig()
-			cfg.WindowChars = budget
-			svc := NewMemoryMessageService(NewMemoryService(setupConsolidationTestDB(t), nil, WithMemoryConfig(config.MemoryConfig{Ingest: cfg})))
+			svc := NewMemoryMessageService(NewMemoryService(setupConsolidationTestDB(t), nil))
 			projection, task := newMemoryTaskPair(newUUIDString(), "mem-1", 42, memoryNow())
 			if err := svc.insertMemoryTask(t.Context(), projection, task); err != nil {
 				t.Fatal(err)
@@ -293,6 +295,85 @@ func TestMemoryExtractionCarriesEachTurnsClockInItsModelRequests(t *testing.T) {
 				if !found {
 					t.Fatalf("no model request carried dialogue %q", tc.text)
 				}
+			}
+		})
+	}
+}
+
+func TestMemoryExtractionUsesMemoryMessageNodeWindowParams(t *testing.T) {
+	cases := []struct {
+		name   string
+		params map[string]any
+		turns  []MemoryTurn
+		first  string
+		second string
+	}{
+		{
+			name: "turn cap",
+			params: map[string]any{
+				"window_chars":       component.DefaultMemoryWindowChars,
+				"window_turns":       1,
+				"window_gap_minutes": component.DefaultMemoryWindowGapMinutes,
+			},
+			turns: []MemoryTurn{
+				{UserInput: "TURN_ALPHA", AgentResponse: "ok", CreatedAt: "2026-03-01 10:00:00"},
+				{UserInput: "TURN_OMEGA", AgentResponse: "ok", CreatedAt: "2026-03-01 10:01:00"},
+			},
+			first: "TURN_ALPHA", second: "TURN_OMEGA",
+		},
+		{
+			name: "silence gap",
+			params: map[string]any{
+				"window_chars":       component.DefaultMemoryWindowChars,
+				"window_turns":       component.DefaultMemoryWindowTurns,
+				"window_gap_minutes": 1,
+			},
+			turns: []MemoryTurn{
+				{UserInput: "GAP_ALPHA", AgentResponse: "ok", CreatedAt: "2026-03-01 10:00:00"},
+				{UserInput: "GAP_OMEGA", AgentResponse: "ok", CreatedAt: "2026-03-01 10:10:00"},
+			},
+			first: "GAP_ALPHA", second: "GAP_OMEGA",
+		},
+		{
+			name: "char budget",
+			params: map[string]any{
+				"window_chars":       40,
+				"window_turns":       component.DefaultMemoryWindowTurns,
+				"window_gap_minutes": component.DefaultMemoryWindowGapMinutes,
+			},
+			turns: []MemoryTurn{
+				{UserInput: "CHAR_ALPHA" + strings.Repeat("x", 120) + "CHAR_OMEGA", AgentResponse: "ok", CreatedAt: "2026-03-01 10:00:00"},
+			},
+			first: "CHAR_ALPHA", second: "CHAR_OMEGA",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			setMemoryMessageNodeParams(t, "memory_facts", tc.params)
+			chat := useEmptyMemoryExtraction(t)
+			svc := NewMemoryMessageService(NewMemoryService(setupConsolidationTestDB(t), nil))
+			projection, task := newMemoryTaskPair(newUUIDString(), "mem-1", 42, memoryNow())
+			if err := svc.insertMemoryTask(t.Context(), projection, task); err != nil {
+				t.Fatal(err)
+			}
+			mem := &CreateMemoryResponse{Memory: entity.Memory{ID: task.MemoryID, Temperature: 0.1}}
+			msg := MemoryMessage{AgentID: "agent-1", SessionID: "session-1", Turns: tc.turns}
+			if _, err := svc.extractByLLM(t.Context(), mem, []string{"memory_facts"}, msg, task); err != nil {
+				t.Fatal(err)
+			}
+			sawFirst, sawSecond := false, false
+			for _, req := range chat.requests {
+				hasFirst := strings.Contains(req.UserPrompt, tc.first)
+				hasSecond := strings.Contains(req.UserPrompt, tc.second)
+				if hasFirst && hasSecond {
+					t.Fatalf("model request combined both windows: %q", req.UserPrompt)
+				}
+				sawFirst = sawFirst || hasFirst
+				sawSecond = sawSecond || hasSecond
+			}
+			if !sawFirst || !sawSecond {
+				t.Fatalf("model requests did not cover both windows (first=%v, second=%v): %+v",
+					sawFirst, sawSecond, chat.requests)
 			}
 		})
 	}

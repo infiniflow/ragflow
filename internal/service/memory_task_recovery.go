@@ -351,7 +351,7 @@ func (s *MemoryMessageService) finishConsolidation(ctx context.Context, task *en
 }
 
 func (s *MemoryMessageService) recordMemoryFailure(ctx context.Context, task *entity.MemoryTask, owner, reason string, terminal bool) error {
-	consolidating := memoryTaskKind(task) == entity.MemoryTaskKindConsolidate
+	consolidating := task.Kind == entity.MemoryTaskKindConsolidate
 	update := func(tx *gorm.DB) error {
 		now := memoryNow()
 		var ok bool
@@ -400,7 +400,7 @@ func (s *MemoryMessageService) recordMemoryFailure(ctx context.Context, task *en
 		return "", states.Save(ctx, tx, &entity.MemoryConsolidation{MemoryID: task.MemoryID, Status: status, OwnerTaskID: task.TaskID,
 			AttemptCount: task.AttemptCount, LastError: reason}, memoryNow())
 	})
-	if err == nil && memoryTaskKind(task) == entity.MemoryTaskKindExtract {
+	if err == nil && task.Kind == entity.MemoryTaskKindExtract {
 		s.wakeWaitingConsolidation(ctx, task.MemoryID)
 	}
 	return err
@@ -439,7 +439,7 @@ func (s *MemoryService) getMemoryDocument(ctx context.Context, tenantID, memoryI
 
 // finalizeMemoryTask handles an expired final attempt from its SQL state.
 func (s *MemoryMessageService) finalizeMemoryTask(ctx context.Context, task *entity.MemoryTask, owner string) (MemoryTaskDisposition, error) {
-	if memoryTaskKind(task) == entity.MemoryTaskKindExtract && task.State == entity.MemoryTaskStateStored {
+	if task.Kind == entity.MemoryTaskKindExtract && task.State == entity.MemoryTaskStateStored {
 		if err := s.completeExtraction(ctx, task, owner); err != nil {
 			return MemoryTaskLeaveUnsettled, err
 		}

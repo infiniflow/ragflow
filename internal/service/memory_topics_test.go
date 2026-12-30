@@ -482,6 +482,77 @@ func TestMemoryRawFactsWritesTopicsBeforeExtract(t *testing.T) {
 	}
 }
 
+func TestMemoryRawTopicsFrozenAtAcceptance(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		accepted    bool
+		workerStart bool
+	}{
+		{name: "enabled then disabled", accepted: true, workerStart: false},
+		{name: "disabled then enabled", accepted: false, workerStart: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := rawFactsTestDB(t)
+			store := newMemoryTopicsTestStore()
+			acceptCfg := config.DefaultMemoryIngestConfig()
+			acceptCfg.WriteTopics = tc.accepted
+			accepter := NewMemoryMessageService(NewMemoryService(db, store, WithMemoryConfig(config.MemoryConfig{Ingest: acceptCfg})))
+			accepter.taskPublisher = &recordingTaskPublisher{}
+			msg := MemoryMessage{
+				UserID: "user-1", AgentID: "agent-1", SessionID: "session-1",
+				UserInput: "plan the export", AgentResponse: "draft it",
+			}
+			res, err := accepter.queueSaveToMemoryTask(t.Context(), []string{"mem-1"}, msg, "topics-freeze")
+			if err != nil || len(res.Tasks) != 1 {
+				t.Fatalf("queue = %+v, %v", res, err)
+			}
+			rawID := res.Tasks[0].TaskID
+			record, err := accepter.memoryTaskDAO.GetByID(t.Context(), db, rawID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			write, err := decodeMemoryRawWrite(record)
+			if err != nil || write.Plan.WriteTopics != tc.accepted {
+				t.Fatalf("frozen raw plan = %+v, %v", write, err)
+			}
+
+			workerCfg := config.DefaultMemoryIngestConfig()
+			workerCfg.WriteTopics = tc.workerStart
+			worker := NewMemoryMessageService(NewMemoryService(db, store, WithMemoryConfig(config.MemoryConfig{Ingest: workerCfg})))
+			worker.taskPublisher = &recordingTaskPublisher{}
+			worker.saveMessages = store.save
+			chatCalls := 0
+			worker.consolidationChat = func(context.Context, *CreateMemoryResponse, string, string) (string, error) {
+				chatCalls++
+				return `{"headline":"Track milestones","topics":["planned the export"]}`, nil
+			}
+			disposition, err := worker.HandleSaveToMemoryTask(t.Context(), rawID, "worker-1")
+			if err != nil || disposition != MemoryTaskAcknowledge {
+				t.Fatalf("raw handle = %v, %v", disposition, err)
+			}
+			rawTask, err := worker.memoryTaskDAO.GetByID(t.Context(), db, rawID)
+			if err != nil || rawTask.State != entity.MemoryTaskStateCompleted {
+				t.Fatalf("raw task = %+v, %v", rawTask, err)
+			}
+			counts := memoryTopicsRowTypeCounts(store.rows)
+			if counts["raw"] != 1 {
+				t.Fatalf("raw rows = %d, want 1", counts["raw"])
+			}
+			if tc.accepted {
+				if chatCalls != 1 || counts[memoryTopicsMessageType] != 2 {
+					t.Fatalf("topic calls/rows = %d/%d, want 1/2", chatCalls, counts[memoryTopicsMessageType])
+				}
+			} else if chatCalls != 0 || counts[memoryTopicsMessageType] != 0 {
+				t.Fatalf("topic calls/rows = %d/%d, want 0/0", chatCalls, counts[memoryTopicsMessageType])
+			}
+			extract, err := worker.memoryTaskDAO.GetByID(t.Context(), db, memoryExtractionTaskID(rawID))
+			if err != nil || extract.State != entity.MemoryTaskStatePending {
+				t.Fatalf("extract task = %+v, %v", extract, err)
+			}
+		})
+	}
+}
+
 func TestMemoryRawTopicsFailuresDoNotBlock(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

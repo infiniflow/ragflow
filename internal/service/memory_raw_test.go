@@ -159,36 +159,47 @@ func TestMemoryRawHandoff(t *testing.T) {
 func TestMemoryRawIndependentWindows(t *testing.T) {
 	msg := MemoryMessage{AgentID: "a", UserInput: strings.Repeat("中文🙂", 1500), AgentResponse: "answer"}
 	for _, pair := range [][2]int{{3000, 3000}, {1500, 3000}, {3000, 1500}} {
-		cfg := config.DefaultMemoryIngestConfig()
-		cfg.TranscriptWindowChars, cfg.WindowChars = pair[0], pair[1]
-		svc := NewMemoryMessageService(NewMemoryService(nil, nil, WithMemoryConfig(config.MemoryConfig{Ingest: cfg})))
-		body := renderTranscript(msg.turns())
-		if renderMemoryRawContent(msg.turns()).Content != body {
-			t.Fatal("raw rendering drift")
-		}
-		input, plan, err := svc.buildMemoryRawTaskInput(t.Context(), "m", 1, msg, "hash", true, cfg.TranscriptWindowChars)
-		if err != nil {
-			t.Fatal(err)
-		}
-		write, err := decodeMemoryRawWrite(&entity.MemoryTask{MemoryID: "m", SourceID: 1, Input: input})
-		if err != nil {
-			t.Fatal(err)
-		}
-		docs, err := svc.plannedRawDocuments("m", write)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var transcript, facts []string
-		for _, doc := range docs[1:] {
-			transcript = append(transcript, doc.Content)
-		}
-		windows := component.SplitConversationWindows(body, nil, svc.memoryWindowOptionsForKind("memory_facts"))
-		for _, w := range windows {
-			facts = append(facts, w.Text)
-		}
-		if !slices.Equal(transcript, splitTranscriptChunks(body, pair[0])) || !slices.Equal(facts, splitTranscriptChunks(body, pair[1])) {
-			t.Fatal(pair, plan.ChunkCount, len(windows), err)
-		}
+		t.Run(fmt.Sprintf("transcript=%d/facts=%d", pair[0], pair[1]), func(t *testing.T) {
+			cfg := config.DefaultMemoryIngestConfig()
+			cfg.TranscriptWindowChars = pair[0]
+			setMemoryMessageNodeParams(t, "memory_facts", map[string]any{
+				"window_chars":       pair[1],
+				"window_turns":       component.DefaultMemoryWindowTurns,
+				"window_gap_minutes": component.DefaultMemoryWindowGapMinutes,
+			})
+			svc := NewMemoryMessageService(NewMemoryService(nil, nil, WithMemoryConfig(config.MemoryConfig{Ingest: cfg})))
+			body := renderTranscript(msg.turns())
+			if renderMemoryRawContent(msg.turns()).Content != body {
+				t.Fatal("raw rendering drift")
+			}
+			input, plan, err := svc.buildMemoryRawTaskInput(t.Context(), "m", 1, msg, "hash", true, cfg.TranscriptWindowChars, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			write, err := decodeMemoryRawWrite(&entity.MemoryTask{MemoryID: "m", SourceID: 1, Input: input})
+			if err != nil {
+				t.Fatal(err)
+			}
+			docs, err := svc.plannedRawDocuments("m", write)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var transcript, facts []string
+			for _, doc := range docs[1:] {
+				transcript = append(transcript, doc.Content)
+			}
+			opts, err := component.ParseMemoryWindowOptions(memoryMessageNodeParams(t, "memory_facts"), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			windows := component.SplitConversationWindows(body, nil, opts)
+			for _, w := range windows {
+				facts = append(facts, w.Text)
+			}
+			if !slices.Equal(transcript, splitTranscriptChunks(body, pair[0])) || !slices.Equal(facts, splitTranscriptChunks(body, pair[1])) {
+				t.Fatal(pair, plan.ChunkCount, len(windows), err)
+			}
+		})
 	}
 }
 

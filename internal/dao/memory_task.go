@@ -407,7 +407,7 @@ func (d *MemoryTaskDAO) Complete(ctx context.Context, db *gorm.DB, task *entity.
 
 // Only raw writes prepare sources. Count and schedule the same task states.
 func runnableMemoryTasks(db *gorm.DB) *gorm.DB {
-	return db.Where("(kind = ? AND state = ?) OR ((kind = ? OR kind IS NULL OR kind = '') AND state IN ?) OR (kind = ? AND state = ?)",
+	return db.Where("(kind = ? AND state = ?) OR (kind = ? AND state IN ?) OR (kind = ? AND state = ?)",
 		entity.MemoryTaskKindRaw, entity.MemoryTaskStatePreparing,
 		entity.MemoryTaskKindExtract, []entity.MemoryTaskState{
 			entity.MemoryTaskStatePending, entity.MemoryTaskStateExtracted, entity.MemoryTaskStateStored,
@@ -468,7 +468,7 @@ func isRunnableMemoryTaskState(kind string, state entity.MemoryTaskState) bool {
 	switch kind {
 	case entity.MemoryTaskKindRaw:
 		return state == entity.MemoryTaskStatePreparing
-	case entity.MemoryTaskKindExtract, "":
+	case entity.MemoryTaskKindExtract:
 		return state == entity.MemoryTaskStatePending ||
 			state == entity.MemoryTaskStateExtracted ||
 			state == entity.MemoryTaskStateStored

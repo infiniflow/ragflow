@@ -150,7 +150,7 @@ func TestBuildRawAndTranscriptMessagesIgnoreYearZeroAnchor(t *testing.T) {
 	if got := raw["valid_at"]; got != "2026-08-20 10:05:00" {
 		t.Fatalf("raw valid_at = %v, want fallback now", got)
 	}
-	transcripts := testTranscriptMessages(t, 42, "mem-1", msg, config.DefaultMemoryIngestConfig().WindowChars)
+	transcripts := testTranscriptMessages(t, 42, "mem-1", msg, config.DefaultMemoryIngestConfig().TranscriptWindowChars)
 	if len(transcripts) == 0 || transcripts[0]["valid_at"] != "2026-08-20 10:05:00" {
 		t.Fatalf("transcript valid_at = %v, want fallback now", transcripts)
 	}
@@ -209,7 +209,7 @@ func TestBuildRawMessage_EnvelopeShape(t *testing.T) {
 func TestBuildMemoryTaskRecordsShape(t *testing.T) {
 	msg := MemoryMessage{UserID: "u1", AgentID: "a1", SessionID: "s1", UserInput: "hi", AgentResponse: "hello"}
 	task, memoryTask := newMemoryTaskPair(newUUIDString(), "mem-1", 99, memoryNow())
-	memoryTask.Input, _, _ = new(MemoryMessageService).buildMemoryRawTaskInput(t.Context(), "mem-1", 99, msg, "hash", false, 3000)
+	memoryTask.Input, _, _ = new(MemoryMessageService).buildMemoryRawTaskInput(t.Context(), "mem-1", 99, msg, "hash", false, 3000, false)
 	if task.TaskType != "memory" {
 		t.Errorf("task_type = %v, want \"memory\"", task.TaskType)
 	}
@@ -289,7 +289,7 @@ func TestGenerateRawMessageID_Unique(t *testing.T) {
 // channel reads: every chunk fits the retrieval size, no line is lost, and a
 // multi-byte character is never cut in half.
 func TestSplitTranscriptChunksCutsAtLineBoundaries(t *testing.T) {
-	budget := config.DefaultMemoryIngestConfig().WindowChars
+	budget := config.DefaultMemoryIngestConfig().TranscriptWindowChars
 	if got := splitTranscriptChunks("short transcript", budget); len(got) != 1 {
 		t.Fatalf("short content = %d chunks, want 1", len(got))
 	}
@@ -324,7 +324,7 @@ func TestSplitTranscriptChunksCutsAtLineBoundaries(t *testing.T) {
 // transcript type and the session they came from, so the channel can read them
 // by type and a page can still tell which session it is looking at.
 func TestBuildTranscriptMessagesStoresChunks(t *testing.T) {
-	budget := config.DefaultMemoryIngestConfig().WindowChars
+	budget := config.DefaultMemoryIngestConfig().TranscriptWindowChars
 	turns := make([]MemoryTurn, 0, 6)
 	for i := 0; i < 6; i++ {
 		turns = append(turns, MemoryTurn{
@@ -446,7 +446,7 @@ func testTranscriptMessages(t *testing.T, id int64, memoryID string, msg MemoryM
 	t.Helper()
 	svc := new(MemoryMessageService)
 	msg, at := freezeMemoryMessageReference(msg)
-	_, plan, err := svc.buildMemoryRawTaskInput(t.Context(), memoryID, id, msg, "hash", true, budget)
+	_, plan, err := svc.buildMemoryRawTaskInput(t.Context(), memoryID, id, msg, "hash", true, budget, false)
 	if err != nil {
 		t.Fatal(err)
 	}

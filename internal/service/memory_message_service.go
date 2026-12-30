@@ -361,7 +361,7 @@ func (s *MemoryMessageService) acceptRawTask(ctx context.Context, mem *CreateMem
 	source := generateRawMessageID(ctx, s.kvrocksClient)
 	projection, record := newMemoryTaskPair(id, memoryID, source, memoryNow())
 	record.Kind, record.State = entity.MemoryTaskKindRaw, entity.MemoryTaskStatePreparing
-	record.Input, _, err = s.buildMemoryRawTaskInput(ctx, memoryID, source, msg, hash, ingest.WriteTranscript, ingest.TranscriptWindowChars)
+	record.Input, _, err = s.buildMemoryRawTaskInput(ctx, memoryID, source, msg, hash, ingest.WriteTranscript, ingest.TranscriptWindowChars, ingest.WriteTopics)
 	if err != nil {
 		return nil, false, err
 	}

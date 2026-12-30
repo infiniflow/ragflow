@@ -58,7 +58,6 @@ type MemoryIngestConfig struct {
 	MaxMemoryIDs          int
 	MaxBatchTurns         int
 	MaxBatchChars         int
-	WindowChars           int
 	TranscriptWindowChars int
 	EarlierContextChars   int
 }
@@ -69,7 +68,6 @@ func DefaultMemoryIngestConfig() MemoryIngestConfig {
 		MaxMemoryIDs:          16,
 		MaxBatchTurns:         200,
 		MaxBatchChars:         768000,
-		WindowChars:           3000,
 		TranscriptWindowChars: 3000,
 		EarlierContextChars:   6000,
 	}
@@ -175,7 +173,6 @@ func (m *MemoryConfig) parseLimits() error {
 		{common.EnvMemoryIngestMaxMemoryIDs, &m.Ingest.MaxMemoryIDs, 1},
 		{common.EnvMemoryIngestMaxBatchTurns, &m.Ingest.MaxBatchTurns, 1},
 		{common.EnvMemoryIngestMaxBatchChars, &m.Ingest.MaxBatchChars, 1},
-		{common.EnvMemoryIngestWindowChars, &m.Ingest.WindowChars, 1},
 		{common.EnvMemoryIngestTranscriptWindowChars, &m.Ingest.TranscriptWindowChars, 1},
 		{common.EnvMemoryIngestEarlierContextChars, &m.Ingest.EarlierContextChars, 0},
 		{common.EnvMemoryConsolidationBatchSize, &m.Consolidation.BatchSize, 1},

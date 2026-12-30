@@ -6397,8 +6397,7 @@ Each extraction request carries the original RFC 3339 timestamps of the turns wh
 | `RAGFLOW_MEMORY_INGEST_MAX_BATCH_TURNS` | `200` | Maximum turns per request, including one for a single turn |
 | `RAGFLOW_MEMORY_INGEST_MAX_BATCH_CHARS` | `768000` | Maximum total length of the turns' `user_input` and `agent_response` |
 | `RAGFLOW_MEMORY_ANSWER_MAX_CONTEXT_TOKENS` | `16384` | Answer context budget in tokens (minimum 8) |
-| `RAGFLOW_MEMORY_INGEST_WINDOW_CHARS` | `3000` | Facts extraction window budget |
-| `RAGFLOW_MEMORY_INGEST_TRANSCRIPT_WINDOW_CHARS` | `3000` | Transcript chunk budget frozen at acceptance. Set both variables explicitly to keep a shared custom budget after upgrade. Applies to raw-only memories when transcript writes are enabled. |
+| `RAGFLOW_MEMORY_INGEST_TRANSCRIPT_WINDOW_CHARS` | `3000` | Transcript chunk budget frozen at acceptance. Applies to raw-only memories when transcript writes are enabled. |
 | `RAGFLOW_MEMORY_INGEST_EARLIER_CONTEXT_CHARS` | `6000` | Size limit for prior conversation context. `0` disables the lookup. |
 | `RAGFLOW_MEMORY_CONSOLIDATION_BATCH_SIZE` | `200` | Maximum source rows loaded per consolidation pass |
 | `RAGFLOW_MEMORY_CONSOLIDATION_MERGE_BATCH_SIZE` | `12` | Maximum source rows in one merge request, at most `batch_size` |
@@ -6411,6 +6410,8 @@ Each extraction request carries the original RFC 3339 timestamps of the turns wh
 | `RAGFLOW_MEMORY_RETRIEVAL_RERANK_POOL_CAP` | `300` | Maximum rerank pool size, at most the fusion pool size |
 
 Limits require positive integers except for the earlier-context limit, which also accepts zero. Write switches accept `true` and `false` (case-insensitive). Invalid settings prevent startup. When upgrading, check `RAGFLOW_MEMORY_CONSOLIDATION_MERGE_BATCH_SIZE`. Empty, invalid, nonpositive or oversized values now fail startup. Unset the variable to use the default.
+
+Facts extraction windowing is configured on the `MemoryMessage` node in the memory pipeline canvas (default 3000 characters, 30 turns, 30 minutes); it is not a deployment environment variable.
 
 Entity rows store the latest batch mention as a UTC timestamp. Entity extraction and entity-based recall operate with the default `RAGFLOW_MEMORY_GRAPH_WRITE_LINKS=false`. Explicit `link` queries can still read older edges. New CJK entities merge automatically on normalized exact spelling. Previously stored aliases continue to participate in exact matching. Simultaneous extraction tasks may update the same entity from the same stored version.
 

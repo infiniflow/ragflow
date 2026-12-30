@@ -17,57 +17,63 @@
 package service
 
 import (
-	"encoding/json"
+	"strings"
 	"testing"
 
 	"ragflow/internal/ingestion/component"
-	"ragflow/internal/server/config"
 )
 
-func TestResolveMemoryWindowOptionsReadsPipelineNode(t *testing.T) {
-	defaults := config.DefaultMemoryIngestConfig()
-	dsl := memoryPipelineDSLForKind("memory_facts")
-	if dsl == nil || len(memoryMessageParamsFromDSL(dsl)) == 0 {
-		t.Fatal("builtin memory pipeline template did not expose MemoryMessage params")
+func TestMemoryPipelineTemplateWindowDefaults(t *testing.T) {
+	params := memoryMessageNodeParams(t, "memory_facts")
+	for _, key := range []string{"window_chars", "window_turns", "window_gap_minutes"} {
+		if _, ok := params[key]; !ok {
+			t.Fatalf("builtin MemoryMessage params missing %s: %#v", key, params)
+		}
 	}
-	opts := resolveMemoryWindowOptions("memory_facts", config.MemoryIngestConfig{WindowChars: defaults.WindowChars})
+	opts, err := component.ParseMemoryWindowOptions(params, 1)
+	if err != nil {
+		t.Fatalf("parse template params: %v", err)
+	}
 	if opts.WindowChars != component.DefaultMemoryWindowChars ||
 		opts.WindowTurns != component.DefaultMemoryWindowTurns ||
 		opts.WindowGapMinutes != component.DefaultMemoryWindowGapMinutes {
-		t.Fatalf("resolved opts = %+v, want template defaults", opts)
-	}
-
-	overridden := defaults
-	overridden.WindowChars = 123
-	opts = resolveMemoryWindowOptions("memory_facts", overridden)
-	if opts.WindowChars != 123 {
-		t.Fatalf("explicit config WindowChars was ignored: %+v", opts)
+		t.Fatalf("template window options = %+v, want 3000/30/30", opts)
 	}
 }
 
-func TestMemoryMessageParamsFromDSL(t *testing.T) {
-	dsl := map[string]any{
-		"components": map[string]any{
-			"MemoryMessage:memory_facts": map[string]any{
-				"obj": map[string]any{
-					"component_name": "MemoryMessage",
-					"params": map[string]any{
-						"window_chars":       json.Number("1200"),
-						"window_turns":       json.Number("7"),
-						"window_gap_minutes": "15",
-					},
-				},
-			},
-		},
+func memoryMessageNodeObj(t *testing.T, kind string) map[string]any {
+	t.Helper()
+	dsl := memoryPipelineDSLForKind(kind)
+	components, _ := dsl["components"].(map[string]any)
+	for _, raw := range components {
+		comp, _ := raw.(map[string]any)
+		obj, _ := comp["obj"].(map[string]any)
+		name, _ := obj["component_name"].(string)
+		if strings.EqualFold(strings.TrimSpace(name), "MemoryMessage") {
+			return obj
+		}
 	}
-	params := memoryMessageParamsFromDSL(dsl)
-	opts, err := component.ParseMemoryWindowOptions(params, 0)
-	if err != nil {
-		t.Fatalf("parse params: %v", err)
+	t.Fatalf("memory pipeline %q has no MemoryMessage node", kind)
+	return nil
+}
+
+func memoryMessageNodeParams(t *testing.T, kind string) map[string]any {
+	t.Helper()
+	params, _ := memoryMessageNodeObj(t, kind)["params"].(map[string]any)
+	if len(params) == 0 {
+		t.Fatalf("memory pipeline %q MemoryMessage node has no params", kind)
 	}
-	if opts.WindowChars != 1200 || opts.WindowTurns != 7 || opts.WindowGapMinutes != 15 {
-		t.Fatalf("parsed opts = %+v, want 1200/7/15", opts)
-	}
+	return params
+}
+
+func setMemoryMessageNodeParams(t *testing.T, kind string, params map[string]any) {
+	t.Helper()
+	obj := memoryMessageNodeObj(t, kind)
+	previous := obj["params"]
+	obj["params"] = params
+	t.Cleanup(func() {
+		obj["params"] = previous
+	})
 }
 
 func TestSplitMemoryWindowsWithTurnsHonorsTurnCapAndSilenceGap(t *testing.T) {

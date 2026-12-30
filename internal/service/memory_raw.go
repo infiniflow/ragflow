@@ -51,6 +51,7 @@ type memoryRawSourcePlan struct {
 	ParentMessageID        int64                `json:"parent_message_id,string"`
 	ParentDocumentID       string               `json:"parent_document_id"`
 	WriteTranscript        bool                 `json:"write_transcript"`
+	WriteTopics            bool                 `json:"write_topics"`
 	WindowChars            int                  `json:"window_chars"`
 	SplitHash              string               `json:"split_hash,omitempty"`
 	ChunkCount             int                  `json:"chunk_count"`
@@ -134,12 +135,12 @@ func decodeMemoryTurnsFromInput(value any) []MemoryTurn {
 	return turns
 }
 
-// buildMemoryRawTaskInput freezes the parent document, transcript split and
-// reference time at acceptance. The worker later reconstructs every source
-// document from this plan and fixed document ids.
+// buildMemoryRawTaskInput freezes the parent document, transcript/topic
+// switches, transcript split and reference time at acceptance. The worker later
+// reconstructs every source document from this plan and fixed document ids.
 func (s *MemoryMessageService) buildMemoryRawTaskInput(
 	ctx context.Context, memoryID string, sourceID int64, msg MemoryMessage,
-	requestHash string, writeTranscript bool, transcriptWindowChars int,
+	requestHash string, writeTranscript bool, transcriptWindowChars int, writeTopics bool,
 ) (entity.JSONMap, memoryRawSourcePlan, error) {
 	msg, referenceAt := freezeMemoryMessageReference(msg)
 	rendered := renderMemoryRawContent(msg.turns())
@@ -147,6 +148,7 @@ func (s *MemoryMessageService) buildMemoryRawTaskInput(
 		ParentMessageID:  sourceID,
 		ParentDocumentID: fmt.Sprintf("%s_%d", memoryID, sourceID),
 		WriteTranscript:  writeTranscript,
+		WriteTopics:      writeTopics,
 		ReferenceTime:    referenceAt.Format(time.RFC3339Nano),
 		referenceAt:      referenceAt,
 	}
@@ -394,7 +396,7 @@ func (s *MemoryMessageService) resumeRawMemoryTask(ctx context.Context, task *en
 			return fmt.Errorf("memory raw: planned document %s is not readable after write", remaining[0]["id"])
 		}
 	}
-	if s.memories.effectiveIngestConfig().WriteTopics {
+	if write.Plan.WriteTopics {
 		if err := s.storeSessionTopics(ctx, mem, write.Message, task); err != nil {
 			return err
 		}
@@ -509,7 +511,7 @@ func (s *MemoryMessageService) handoffRawMemoryTask(ctx context.Context, task *e
 		if !ok {
 			return "", dao.ErrMemoryTaskLeaseLost
 		}
-		if memory.MemoryType&dao.MemoryTypeFacts == 0 && !dao.MemoryTypeNeedsFactsBackfill(memory.MemoryType) {
+		if memory.MemoryType&dao.MemoryTypeFacts == 0 {
 			return "", nil
 		}
 		extractTaskID := memoryExtractionTaskID(task.TaskID)

@@ -19,41 +19,8 @@ package service
 import (
 	"strings"
 
-	"ragflow/internal/ingestion/component"
 	"ragflow/internal/ingestion/pipeline"
-	"ragflow/internal/server/config"
 )
-
-// resolveMemoryWindowOptions reads the MemoryMessage node params from the
-// built-in memory pipeline canvas for kind and applies them to windowing.
-// The canvas node is the front-end source of truth; the deployment config
-// remains a fallback (and an explicit non-default WindowChars still wins so
-// operators can tune it without editing the template).
-func resolveMemoryWindowOptions(kind string, ingest config.MemoryIngestConfig) component.MemoryWindowOptions {
-	defaults := config.DefaultMemoryIngestConfig()
-	fallbackChars := ingest.WindowChars
-	if fallbackChars <= 0 {
-		fallbackChars = defaults.WindowChars
-	}
-	opts := component.DefaultMemoryWindowOptions()
-	opts.WindowChars = fallbackChars
-
-	params := memoryMessageParamsFromDSL(memoryPipelineDSLForKind(kind))
-	if len(params) == 0 {
-		return opts
-	}
-	parsed, err := component.ParseMemoryWindowOptions(params, fallbackChars)
-	if err != nil {
-		return opts
-	}
-	explicitChars := ingest.WindowChars > 0 && ingest.WindowChars != defaults.WindowChars
-	if !explicitChars {
-		opts.WindowChars = parsed.WindowChars
-	}
-	opts.WindowTurns = parsed.WindowTurns
-	opts.WindowGapMinutes = parsed.WindowGapMinutes
-	return opts
-}
 
 // memoryPipelineDSLForKind finds the built-in memory pipeline canvas whose
 // Compiler targets kind. There is one memory pipeline per compile kind
@@ -95,27 +62,4 @@ func memoryPipelineTargetsKind(dsl map[string]any, kind string) bool {
 		}
 	}
 	return false
-}
-
-func memoryMessageParamsFromDSL(dsl map[string]any) map[string]any {
-	components, _ := dsl["components"].(map[string]any)
-	for _, raw := range components {
-		comp, _ := raw.(map[string]any)
-		obj, _ := comp["obj"].(map[string]any)
-		name, _ := obj["component_name"].(string)
-		if !strings.EqualFold(strings.TrimSpace(name), "MemoryMessage") {
-			continue
-		}
-		params, _ := obj["params"].(map[string]any)
-		return params
-	}
-	return nil
-}
-
-func (s *MemoryMessageService) memoryWindowOptionsForKind(kind string) component.MemoryWindowOptions {
-	ingest := config.DefaultMemoryIngestConfig()
-	if s != nil && s.memories != nil {
-		ingest = s.memories.effectiveIngestConfig()
-	}
-	return resolveMemoryWindowOptions(kind, ingest)
 }

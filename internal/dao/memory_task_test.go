@@ -57,6 +57,7 @@ func newMemoryTaskPair(taskID string) (*entity.Task, *entity.MemoryTask) {
 	memoryTask := &entity.MemoryTask{
 		TaskID:   taskID,
 		MemoryID: "memory-1",
+		Kind:     entity.MemoryTaskKindExtract,
 		SourceID: 42,
 		Input: entity.JSONMap{
 			"user_id":    "user-1",
@@ -323,14 +324,18 @@ func TestMemoryTaskDAOListDueExcludesFutureLeasedAndTerminalTasks(t *testing.T) 
 	future := now.Add(time.Minute)
 
 	for _, task := range []*entity.MemoryTask{
-		{TaskID: "due", MemoryID: "memory-1", SourceID: 1, Input: entity.JSONMap{}, State: entity.MemoryTaskStatePending, LastError: ""},
-		{TaskID: "future", MemoryID: "memory-1", SourceID: 2, Input: entity.JSONMap{}, State: entity.MemoryTaskStatePending, NextRetryAt: &future, LastError: ""},
-		{TaskID: "leased", MemoryID: "memory-1", SourceID: 3, Input: entity.JSONMap{}, State: entity.MemoryTaskStateExtracted, LeaseOwner: "worker-1", LeaseExpiresAt: &future, LastError: ""},
-		{TaskID: "completed", MemoryID: "memory-1", SourceID: 4, Input: entity.JSONMap{}, State: entity.MemoryTaskStateCompleted, LastError: ""},
+		{TaskID: "due", MemoryID: "memory-1", Kind: entity.MemoryTaskKindExtract, SourceID: 1, Input: entity.JSONMap{}, State: entity.MemoryTaskStatePending, LastError: ""},
+		{TaskID: "future", MemoryID: "memory-1", Kind: entity.MemoryTaskKindExtract, SourceID: 2, Input: entity.JSONMap{}, State: entity.MemoryTaskStatePending, NextRetryAt: &future, LastError: ""},
+		{TaskID: "leased", MemoryID: "memory-1", Kind: entity.MemoryTaskKindExtract, SourceID: 3, Input: entity.JSONMap{}, State: entity.MemoryTaskStateExtracted, LeaseOwner: "worker-1", LeaseExpiresAt: &future, LastError: ""},
+		{TaskID: "completed", MemoryID: "memory-1", Kind: entity.MemoryTaskKindExtract, SourceID: 4, Input: entity.JSONMap{}, State: entity.MemoryTaskStateCompleted, LastError: ""},
+		{TaskID: "empty-kind", MemoryID: "memory-1", Kind: entity.MemoryTaskKindExtract, SourceID: 5, Input: entity.JSONMap{}, State: entity.MemoryTaskStatePending, LastError: ""},
 	} {
 		if err := db.Create(task).Error; err != nil {
 			t.Fatalf("create task %s: %v", task.TaskID, err)
 		}
+	}
+	if err := db.Model(&entity.MemoryTask{}).Where("task_id = ?", "empty-kind").UpdateColumn("kind", "").Error; err != nil {
+		t.Fatalf("clear empty-kind row kind: %v", err)
 	}
 
 	tasks, err := dao.ListDue(t.Context(), db, now, 10)
@@ -339,6 +344,13 @@ func TestMemoryTaskDAOListDueExcludesFutureLeasedAndTerminalTasks(t *testing.T) 
 	}
 	if len(tasks) != 1 || tasks[0].TaskID != "due" {
 		t.Fatalf("ListDue = %+v, want only due task", tasks)
+	}
+	count, err := dao.CountOutstanding(t.Context(), db, "memory-1")
+	if err != nil || count != 3 {
+		t.Fatalf("CountOutstanding = %d, %v; want 3 runnable unfinished tasks (due, future, leased)", count, err)
+	}
+	if _, acquired, err := dao.Claim(t.Context(), db, "empty-kind", "worker-1", now, time.Minute, 10); err != nil || acquired {
+		t.Fatalf("Claim empty kind acquired=%v err=%v, want rejected", acquired, err)
 	}
 }
 

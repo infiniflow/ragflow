@@ -328,7 +328,7 @@ func TestMemoryRecoveryElasticsearch(t *testing.T) {
 	msg := MemoryMessage{AgentID: "a", UserInput: "My project is named Spring.", AgentResponse: "Saved."}
 	task, record := newMemoryTaskPair("raw", id, sourceID, memoryNow())
 	record.Kind, record.State = entity.MemoryTaskKindRaw, entity.MemoryTaskStatePreparing
-	record.Input, _, err = svc.buildMemoryRawTaskInput(ctx, id, sourceID, msg, "hash", false, 3000)
+	record.Input, _, err = svc.buildMemoryRawTaskInput(ctx, id, sourceID, msg, "hash", false, 3000, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -544,7 +544,7 @@ func TestMemoryRawEngine(t *testing.T) {
 			}
 			projection, r := newMemoryTaskPair("raw", id, 1001, memoryNow())
 			r.Kind, r.State = entity.MemoryTaskKindRaw, entity.MemoryTaskStatePreparing
-			input, plan, err := svc.buildMemoryRawTaskInput(ctx, id, r.SourceID, msg, "hash", true, 5000)
+			input, plan, err := svc.buildMemoryRawTaskInput(ctx, id, r.SourceID, msg, "hash", true, 5000, false)
 			if err != nil || len(plan.Chunks) < 2 {
 				t.Fatal(err)
 			}

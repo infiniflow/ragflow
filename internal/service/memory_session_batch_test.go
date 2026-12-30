@@ -152,7 +152,7 @@ func TestSingleTurnMessagesPayloadKeepsItsTurn(t *testing.T) {
 		},
 	}
 	task := &entity.MemoryTask{MemoryID: "mem-1", SourceID: 7}
-	task.Input, _, _ = new(MemoryMessageService).buildMemoryRawTaskInput(t.Context(), "mem-1", 7, msg, "hash", false, 3000)
+	task.Input, _, _ = new(MemoryMessageService).buildMemoryRawTaskInput(t.Context(), "mem-1", 7, msg, "hash", false, 3000, false)
 	raw, ok := task.Input["turns"]
 	if !ok {
 		t.Fatal("single-turn messages payload was not encoded as turns")

@@ -55,7 +55,7 @@ func TestMemoryRecoveryStoredHandsOff(t *testing.T) {
 
 func seedStoredRecovery(t *testing.T, db *gorm.DB, id string, nonempty bool) {
 	t.Helper()
-	task := &entity.MemoryTask{TaskID: id, MemoryID: "mem-1", SourceID: 42, Input: entity.JSONMap{}, State: entity.MemoryTaskStateStored}
+	task := &entity.MemoryTask{TaskID: id, MemoryID: "mem-1", Kind: entity.MemoryTaskKindExtract, SourceID: 42, Input: entity.JSONMap{}, State: entity.MemoryTaskStateStored}
 	if nonempty {
 		task.Extraction = entity.JSONSlice{map[string]any{"message_id": "23"}}
 	}

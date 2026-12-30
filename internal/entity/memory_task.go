@@ -45,8 +45,7 @@ const (
 type MemoryTask struct {
 	TaskID   string `gorm:"column:task_id;primaryKey;size:32" json:"task_id"`
 	MemoryID string `gorm:"column:memory_id;size:32;not null;index" json:"memory_id"`
-	// Kind tells the worker which state machine the row follows. Rows written
-	// before the column existed are extraction tasks.
+	// Kind tells the worker which state machine the row follows.
 	Kind           string          `gorm:"column:kind;size:16;not null;default:'extract';index" json:"kind"`
 	SourceID       int64           `gorm:"column:source_id;not null" json:"source_id"`
 	Input          JSONMap         `gorm:"column:input;type:longtext;not null" json:"input"`
