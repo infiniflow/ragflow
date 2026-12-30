@@ -99,6 +99,13 @@ func TestCSVParser_ConfigureproducedJSON(t *testing.T) {
 	}
 }
 
+func TestCSVParser_EmptyTSVKeepsItsFormat(t *testing.T) {
+	res := NewCSVParser().ParseWithResult(t.Context(), "empty.TsV", []byte(" \t\r\n"))
+	if res.Err != nil || len(res.JSON) != 0 || res.File["format"] != "tsv" {
+		t.Fatalf("empty TSV: file=%v items=%d err=%v", res.File, len(res.JSON), res.Err)
+	}
+}
+
 func TestCSVParser_TSVUsesTabsWhenRowsHaveDifferentWidths(t *testing.T) {
 	data := "term,alias\toptional\tdefinition\r\n" +
 		"RAG,search\t\t\"Paris, France\"\r\n" +

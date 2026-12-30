@@ -115,22 +115,19 @@ func (p *CSVParser) ParseWithResult(ctx context.Context, filename string, data [
 
 	decoded, encName := charset.DecodeToUTF8(data, "text/csv")
 	text := string(decoded)
-	format := "csv"
-	if strings.EqualFold(filepath.Ext(filename), ".tsv") {
-		format = "tsv"
-	}
 	if strings.TrimSpace(text) == "" {
 		return ParseResult{
 			File: map[string]any{
 				"name":     filename,
 				"size":     len(data),
 				"encoding": encName,
-				"format":   format,
+				"format":   delimitedFileFormat(filename),
 				"sheets":   1,
 			},
 		}
 	}
 
+	format := delimitedFileFormat(filename)
 	delimiter := '\t'
 	if format == "csv" {
 		delimiter = detectCSVDelimiter(text)
@@ -161,6 +158,13 @@ func (p *CSVParser) ParseWithResult(ctx context.Context, filename string, data [
 		},
 		JSON: items,
 	}
+}
+
+func delimitedFileFormat(filename string) string {
+	if strings.EqualFold(filepath.Ext(filename), ".tsv") {
+		return "tsv"
+	}
+	return "csv"
 }
 
 // A missing field is different from an explicit trailing delimiter for QA.
