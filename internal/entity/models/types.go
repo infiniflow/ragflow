@@ -787,6 +787,9 @@ func (r *RerankModel) Rerank(ctx context.Context, request RerankRequest, rerankC
 	effectiveMaxTokens := limiter.Limit(maxTokens)
 
 	queryTokens := counter.Count(request.Query)
+	if mode == "truncate" && queryTokens >= effectiveMaxTokens {
+		return nil, fmt.Errorf("%w: rerank query has %d tokens, exceeding the configured maximum of %d", ErrRerankTokenLimitPolicy, queryTokens, effectiveMaxTokens)
+	}
 	documentBudget := max(effectiveMaxTokens-queryTokens, 0)
 
 	if mode == "raise_error" {

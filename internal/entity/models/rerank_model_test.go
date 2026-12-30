@@ -99,6 +99,19 @@ func TestRerankModelTokenLimitModes(t *testing.T) {
 	})
 }
 
+func TestRerankModelTruncateRejectsQueryExhaustedBudget(t *testing.T) {
+	t.Setenv(common.EnvRerankTokenLimitMode, "truncate")
+	driver := &captureRerankDriver{}
+	model := NewRerankModel(driver, nil, nil, 1)
+	_, err := model.Rerank(t.Context(), RerankRequest{Query: "question", Documents: []string{"alpha", "beta"}}, nil, nil)
+	if !errors.Is(err, ErrRerankTokenLimitPolicy) {
+		t.Fatalf("Rerank() error = %v, want ErrRerankTokenLimitPolicy", err)
+	}
+	if driver.calls != 0 {
+		t.Fatalf("driver calls = %d, want 0 when the query leaves no document budget", driver.calls)
+	}
+}
+
 func TestNewRerankModelDefaultsMaxTokens(t *testing.T) {
 	model := NewRerankModel(&captureRerankDriver{}, nil, nil, 0)
 	if model.MaxTokens != defaultMaxRerankTokens {
