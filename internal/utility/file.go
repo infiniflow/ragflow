@@ -146,7 +146,7 @@ func GetFileType(filename string) FileType {
 		return FileTypeJSON
 	case "eml", "msg":
 		return FileTypeEMAIL
-	case "da", "wave", "wav", "mp3", "aac", "flac", "ogg",
+	case "da", "wave", "wav", "mp3", "m4a", "aac", "flac", "ogg",
 		"aiff", "au", "midi", "wma", "ape", "alac", "wv", "opus":
 		return FileTypeAURAL
 	case "png", "jpg", "jpeg", "gif", "bmp":
@@ -227,7 +227,7 @@ func FilenameType(filename string) FileType {
 	}
 
 	audioExtensions := []string{
-		"wav", "flac", "ape", "alac", "wv", "mp3", "aac", "ogg", "vorbis", "opus",
+		"wav", "flac", "ape", "alac", "wv", "mp3", "m4a", "aac", "ogg", "vorbis", "opus",
 	}
 	for _, ext := range audioExtensions {
 		if strings.HasSuffix(normalized, "."+ext) {
