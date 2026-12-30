@@ -243,6 +243,7 @@ func TestCSVParser_DetectsRaggedDelimiter(t *testing.T) {
 }
 
 func TestDetectCSVDelimiter(t *testing.T) {
+	raggedQuotedComma := "Name,\"Tags (a;b;c)\",Note\nWidget,\"red;blue;green;yellow\",new\nCable,\"red;blue;green\"\n"
 	cases := []struct {
 		name string
 		text string
@@ -257,6 +258,10 @@ func TestDetectCSVDelimiter(t *testing.T) {
 		{"ragged tab separated", "Name\tRegion\tUnits\nWidget\tEU\t12\nCable\tUS\n", '\t'},
 		{"ragged pipe separated", "Name|Region|Units\nWidget|EU|12\nCable|US\n", '|'},
 		{"ragged separators inside comma fields", "Name,Region;Units;Note\nWidget,EU;12;new;flag\nCable,US;7;old\n", ','},
+		{"semicolons inside ragged quoted comma fields", raggedQuotedComma, ','},
+		{"sample ends inside a quoted ragged comma field", raggedQuotedComma + "Extra,\"" + strings.Repeat("x", csvSampleBytes) + "\",tail\n", ','},
+		{"commas inside ragged quoted semicolon fields", "Name;\"Tags (a,b,c)\";Note\nWidget;\"red,blue,green,yellow\";new\nCable;\"red,blue,green\"\n", ';'},
+		{"ragged semicolon with a bare quote", "Name;Region;Units\nWidget;EU;12\"\nCable;US\n", ';'},
 		{"occasional punctuation in single-column text", "Name\nWidget; blue and green\nCable; red; black\n", ','},
 	}
 	for _, tc := range cases {

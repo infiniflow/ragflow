@@ -27,6 +27,7 @@ import (
 	"context"
 	"encoding/csv"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
@@ -178,6 +179,7 @@ func detectCSVDelimiter(text string) rune {
 	}
 	best, bestColumns := ',', 0
 	ragged, raggedColumns := ',', 0
+	raggedValidQuotes := false
 	for _, delimiter := range csvDelimiters {
 		minColumns, maxColumns := sampleCSVColumnRange(sample, delimiter, truncated)
 		if minColumns < 2 {
@@ -187,14 +189,35 @@ func detectCSVDelimiter(text string) rune {
 			if minColumns > bestColumns {
 				best, bestColumns = delimiter, minColumns
 			}
-		} else if minColumns > raggedColumns {
-			ragged, raggedColumns = delimiter, minColumns
+		} else {
+			validQuotes := csvSampleHasValidQuotes(sample, delimiter, truncated)
+			if (validQuotes && !raggedValidQuotes) || (validQuotes == raggedValidQuotes && minColumns > raggedColumns) {
+				ragged, raggedColumns, raggedValidQuotes = delimiter, minColumns, validQuotes
+			}
 		}
 	}
 	if bestColumns == 0 {
 		return ragged
 	}
 	return best
+}
+
+// Lenient readers can split inside quoted fields when guessing the wrong
+// delimiter. Prefer valid quoting when choosing among ragged candidates.
+func csvSampleHasValidQuotes(sample string, delimiter rune, truncated bool) bool {
+	reader := newCSVReader(sample, delimiter)
+	reader.LazyQuotes = false
+	for rows := 0; rows < csvSampleRows; {
+		row, err := reader.Read()
+		if err != nil {
+			// The final record may have been cut in the middle of a quote.
+			return err == io.EOF || (truncated && reader.InputOffset() == int64(len(sample)))
+		}
+		if !isBlankCSVRow(row) {
+			rows++
+		}
+	}
+	return true
 }
 
 // sampleCSVColumnRange counts fields in the nonblank sampled rows. A consistent
