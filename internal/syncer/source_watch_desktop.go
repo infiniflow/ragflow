@@ -542,7 +542,7 @@ func localSourceConnectors(ctx context.Context) ([]localSourceRecord, error) {
 	}
 	records := make([]localSourceRecord, 0, len(rows))
 	for _, row := range rows {
-		if !localSourceActive(row.Status) {
+		if !entity.IsLocalSourceActive(row.Status) {
 			continue
 		}
 		config, err := common.DecryptConnectorCredentials(row.Config)
@@ -567,14 +567,6 @@ func localSourceConnectors(ctx context.Context) ([]localSourceRecord, error) {
 		})
 	}
 	return records, nil
-}
-
-func localSourceActive(status string) bool {
-	status = strings.TrimSpace(status)
-	return status == string(entity.TaskStatusSchedule) ||
-		strings.EqualFold(status, "SCHEDULE") ||
-		status == string(entity.TaskStatusFail) ||
-		status == string(entity.TaskStatusRunning)
 }
 
 func setLocalSourceState(ctx context.Context, connectorID, state string) {

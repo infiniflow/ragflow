@@ -36,42 +36,37 @@ const (
 
 // LinkDatasetConnectors syncs connector2kb rows for a dataset.
 func LinkDatasetConnectors(ctx context.Context, db *gorm.DB, kbID string, connectors []dao.DatasetConnectorLink) ([]string, error) {
-	var taskIDs []string
-	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		kb, err := dao.NewConnectorDAO().GetValidDatasetTenant(ctx, tx, kbID)
-		if err != nil {
-			return err
-		}
-		taskIDs, err = LinkDatasetConnectorsTx(ctx, tx, kbID, kb.TenantID, connectors)
-		return err
+	return withDatasetConnector(ctx, db, kbID, func(tx *gorm.DB, tenantID string) ([]string, error) {
+		return LinkDatasetConnectorsTx(ctx, tx, kbID, tenantID, connectors)
 	})
-	return taskIDs, err
 }
 
 // LinkDatasetConnector adds or updates one connector binding on a dataset and
 // leaves every other binding alone. A dataset can hold several remote sources
 // next to its local folder; replacing the whole binding set would unbind them.
 func LinkDatasetConnector(ctx context.Context, db *gorm.DB, kbID string, link dao.DatasetConnectorLink) ([]string, error) {
+	return withDatasetConnector(ctx, db, kbID, func(tx *gorm.DB, tenantID string) ([]string, error) {
+		_, findErr := dao.NewConnectorDAO().GetBinding(ctx, tx, kbID, link.ID)
+		alreadyLinked := true
+		if findErr != nil {
+			if !dao.IsNotFoundErr(findErr) {
+				return nil, findErr
+			}
+			alreadyLinked = false
+		}
+		return linkDatasetConnectorTx(ctx, tx, kbID, tenantID, link, alreadyLinked)
+	})
+}
+
+func withDatasetConnector(ctx context.Context, db *gorm.DB, kbID string, apply func(*gorm.DB, string) ([]string, error)) ([]string, error) {
 	var taskIDs []string
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		kb, err := dao.NewConnectorDAO().GetValidDatasetTenant(ctx, tx, kbID)
 		if err != nil {
 			return err
 		}
-		_, findErr := dao.NewConnectorDAO().GetBinding(ctx, tx, kbID, link.ID)
-		alreadyLinked := true
-		if findErr != nil {
-			if !dao.IsNotFoundErr(findErr) {
-				return findErr
-			}
-			alreadyLinked = false
-		}
-		ids, err := linkDatasetConnectorTx(ctx, tx, kbID, kb.TenantID, link, alreadyLinked)
-		if err != nil {
-			return err
-		}
-		taskIDs = ids
-		return nil
+		taskIDs, err = apply(tx, kb.TenantID)
+		return err
 	})
 	return taskIDs, err
 }
@@ -208,60 +203,35 @@ func LinkDatasetConnectorsTx(ctx context.Context, tx *gorm.DB, kbID, tenantID st
 
 // ScheduleConnectorTasks schedules sync and optional prune tasks for a connector.
 func ScheduleConnectorTasks(ctx context.Context, db *gorm.DB, connectorID string) ([]string, error) {
-	var taskIDs []string
-	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		connector, err := dao.NewConnectorDAO().GetByID(ctx, tx, connectorID)
-		if err != nil {
-			return err
-		}
-		ids, err := scheduleConnectorTasksTx(ctx, tx, connector)
-		if err != nil {
-			return err
-		}
-		taskIDs = ids
-		return dao.NewConnectorDAO().SetScheduled(ctx, tx, connectorID)
-	})
-	return taskIDs, err
+	return scheduleConnector(ctx, db, connectorID, false)
 }
 
-// ScheduleLocalSourceTasks is ScheduleConnectorTasks for background watcher
-// work. It checks inside the same transaction that the connector is still a
-// filesystem source in an active state, so a debounced change queued before
-// the user disabled or removed the source cannot resurrect it. Explicit enable
-// operations keep calling ScheduleConnectorTasks.
+// ScheduleLocalSourceTasks schedules only filesystem sources still active when
+// the watcher runs. A running scan schedules its own successor.
 func ScheduleLocalSourceTasks(ctx context.Context, db *gorm.DB, connectorID string) ([]string, error) {
+	return scheduleConnector(ctx, db, connectorID, true)
+}
+
+func scheduleConnector(ctx context.Context, db *gorm.DB, connectorID string, fromWatcher bool) ([]string, error) {
 	var taskIDs []string
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		connector, err := dao.NewConnectorDAO().GetByID(ctx, tx, connectorID)
 		if err != nil {
-			if dao.IsNotFoundErr(err) {
+			if fromWatcher && dao.IsNotFoundErr(err) {
 				return nil
 			}
 			return err
 		}
-		if connector.Source != "filesystem" || !localSourceScheduleStatus(connector.Status) {
+		if fromWatcher && (connector.Source != "filesystem" || !entity.IsLocalSourceActive(connector.Status) || connector.Status == string(entity.TaskStatusRunning)) {
 			return nil
 		}
-		if connector.Status == string(entity.TaskStatusRunning) {
-			// A scan is already running; it schedules its successor when done.
-			return nil
-		}
-		ids, err := scheduleConnectorTasksTx(ctx, tx, connector)
+		taskIDs, err = scheduleConnectorTasksTx(ctx, tx, connector)
 		if err != nil {
 			return err
 		}
-		taskIDs = ids
 		return dao.NewConnectorDAO().SetScheduled(ctx, tx, connectorID)
 	})
 	return taskIDs, err
-}
-
-func localSourceScheduleStatus(status string) bool {
-	status = strings.TrimSpace(status)
-	return status == string(entity.TaskStatusSchedule) ||
-		strings.EqualFold(status, "SCHEDULE") ||
-		status == string(entity.TaskStatusFail) ||
-		status == string(entity.TaskStatusRunning)
 }
 
 func scheduleConnectorTasksTx(ctx context.Context, tx *gorm.DB, connector *entity.Connector) ([]string, error) {
@@ -314,76 +284,95 @@ func RebuildConnector(ctx context.Context, db *gorm.DB, connector *entity.Connec
 			return err
 		}
 
-		if len(documents) > 0 {
-			docIDs := make([]string, 0, len(documents))
-			var tokenNum int64
-			var chunkNum int64
-			for _, document := range documents {
-				docIDs = append(docIDs, document.ID)
-				tokenNum += document.TokenNum
-				chunkNum += document.ChunkNum
-			}
-
-			mappings, err := dao.NewConnectorDAO().ListRebuildFileMappings(ctx, tx, docIDs)
-			if err != nil {
-				return err
-			}
-			fileIDs := make([]string, 0, len(mappings))
-			seenFileIDs := make(map[string]struct{}, len(mappings))
-			for _, mapping := range mappings {
-				if mapping.FileID == nil || *mapping.FileID == "" {
-					continue
-				}
-				if _, ok := seenFileIDs[*mapping.FileID]; ok {
-					continue
-				}
-				seenFileIDs[*mapping.FileID] = struct{}{}
-				fileIDs = append(fileIDs, *mapping.FileID)
-			}
-
-			if err := dao.NewConnectorDAO().DeleteRebuildTasks(ctx, tx, docIDs); err != nil {
-				return err
-			}
-			if err := dao.NewConnectorDAO().DeleteRebuildFileMappings(ctx, tx, docIDs); err != nil {
-				return err
-			}
-			if len(fileIDs) > 0 {
-				if err := dao.NewConnectorDAO().DeleteRebuildFiles(ctx, tx, fileIDs); err != nil {
-					return err
-				}
-			}
-			if err := dao.NewConnectorDAO().DeleteRebuildDocuments(ctx, tx, docIDs); err != nil {
-				return err
-			}
-			if err := dao.NewConnectorDAO().SubtractRebuildCounts(ctx, tx, kbID, len(docIDs), tokenNum, chunkNum); err != nil {
-				return err
-			}
+		if err := deleteRebuildDocuments(ctx, tx, kbID, documents); err != nil {
+			return err
 		}
 
 		if err := dao.NewConnectorDAO().SetScheduled(ctx, tx, connector.ID); err != nil {
 			return err
 		}
 
-		identities, err := dao.LoadSyncLogIdentities(ctx, tx, connector.ID, []string{kbID})
-		if err != nil {
-			return err
-		}
-		identity := identities[kbID]
-		taskID, err := createRebuildSyncLog(ctx, tx, connector.ID, kbID, connectorTaskTypeSync, true, identity)
-		if err != nil {
-			return err
-		}
-		taskIDs = append(taskIDs, taskID)
-		if dao.SyncDeletedFilesEnabled(connector.Source, connector.Config) {
-			taskID, err = createRebuildSyncLog(ctx, tx, connector.ID, kbID, connectorTaskTypePrune, false, identity)
-			if err != nil {
-				return err
-			}
-			taskIDs = append(taskIDs, taskID)
-		}
-		return nil
+		taskIDs, err = createRebuildLogs(ctx, tx, connector, kbID)
+		return err
 	})
 	return taskIDs, oldSyncTaskIDs, err
+}
+
+func deleteRebuildDocuments(ctx context.Context, tx *gorm.DB, kbID string, documents []*entity.Document) error {
+	if len(documents) == 0 {
+		return nil
+	}
+	docIDs := make([]string, 0, len(documents))
+	var tokenNum, chunkNum int64
+	for _, document := range documents {
+		docIDs = append(docIDs, document.ID)
+		tokenNum += document.TokenNum
+		chunkNum += document.ChunkNum
+	}
+
+	mappings, err := dao.NewConnectorDAO().ListRebuildFileMappings(ctx, tx, docIDs)
+	if err != nil {
+		return err
+	}
+	fileIDs := rebuildFileIDs(mappings)
+
+	if err := dao.NewConnectorDAO().DeleteRebuildTasks(ctx, tx, docIDs); err != nil {
+		return err
+	}
+	if err := dao.NewConnectorDAO().DeleteRebuildFileMappings(ctx, tx, docIDs); err != nil {
+		return err
+	}
+	if len(fileIDs) > 0 {
+		if err := dao.NewConnectorDAO().DeleteRebuildFiles(ctx, tx, fileIDs); err != nil {
+			return err
+		}
+	}
+	if err := dao.NewConnectorDAO().DeleteRebuildDocuments(ctx, tx, docIDs); err != nil {
+		return err
+	}
+	if err := dao.NewConnectorDAO().SubtractRebuildCounts(ctx, tx, kbID, len(docIDs), tokenNum, chunkNum); err != nil {
+		return err
+	}
+	return nil
+}
+
+func rebuildFileIDs(mappings []entity.File2Document) []string {
+	fileIDs := make([]string, 0, len(mappings))
+	seenFileIDs := make(map[string]struct{}, len(mappings))
+	for _, mapping := range mappings {
+		if mapping.FileID == nil || *mapping.FileID == "" {
+			continue
+		}
+		if _, ok := seenFileIDs[*mapping.FileID]; ok {
+			continue
+		}
+		seenFileIDs[*mapping.FileID] = struct{}{}
+		fileIDs = append(fileIDs, *mapping.FileID)
+	}
+
+	return fileIDs
+}
+
+func createRebuildLogs(ctx context.Context, tx *gorm.DB, connector *entity.Connector, kbID string) ([]string, error) {
+	var taskIDs []string
+	identities, err := dao.LoadSyncLogIdentities(ctx, tx, connector.ID, []string{kbID})
+	if err != nil {
+		return taskIDs, err
+	}
+	identity := identities[kbID]
+	taskID, err := createRebuildSyncLog(ctx, tx, connector.ID, kbID, connectorTaskTypeSync, true, identity)
+	if err != nil {
+		return taskIDs, err
+	}
+	taskIDs = append(taskIDs, taskID)
+	if dao.SyncDeletedFilesEnabled(connector.Source, connector.Config) {
+		taskID, err = createRebuildSyncLog(ctx, tx, connector.ID, kbID, connectorTaskTypePrune, false, identity)
+		if err != nil {
+			return taskIDs, err
+		}
+		taskIDs = append(taskIDs, taskID)
+	}
+	return taskIDs, nil
 }
 
 // ResumeFailedSyncTask schedules one failed sync task for checkpoint resume.
@@ -426,23 +415,20 @@ func ResumeFailedSyncTask(ctx context.Context, db *gorm.DB, connectorID, kbID, t
 }
 
 func createRebuildSyncLog(ctx context.Context, tx *gorm.DB, connectorID, kbID, taskType string, reindex bool, identity dao.SyncLogIdentity) (string, error) {
+	task := newScheduledSyncLog(connectorID, kbID, taskType, reindex)
+	return task.ID, dao.CreateSyncLog(ctx, tx, task, identity)
+}
+
+func newScheduledSyncLog(connectorID, kbID, taskType string, reindex bool) *entity.SyncLogs {
 	fromBeginning := "0"
 	if reindex {
 		fromBeginning = "1"
 	}
 	now := time.Now().Local()
-	taskID := common.GenerateToken()
-	return taskID, dao.CreateSyncLog(ctx, tx, &entity.SyncLogs{
-		ID:               taskID,
-		ConnectorID:      connectorID,
-		KbID:             kbID,
-		TaskType:         taskType,
-		Status:           string(entity.TaskStatusSchedule),
-		FromBeginning:    &fromBeginning,
-		TimeStarted:      &now,
-		ErrorMsg:         "",
-		TotalDocsIndexed: 0,
-	}, identity)
+	return &entity.SyncLogs{
+		ID: common.GenerateToken(), ConnectorID: connectorID, KbID: kbID, TaskType: taskType,
+		Status: string(entity.TaskStatusSchedule), FromBeginning: &fromBeginning, TimeStarted: &now,
+	}
 }
 
 func scheduleConnectorTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, taskType string, reindex bool, identity dao.SyncLogIdentity) (string, error) {
@@ -484,24 +470,10 @@ func scheduleConnectorTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, 
 		}
 	}
 
-	fromBeginning := "0"
-	if reindex {
-		fromBeginning = "1"
-	}
-	now := time.Now().Local()
-	taskID := common.GenerateToken()
-	return taskID, dao.CreateSyncLog(ctx, tx, &entity.SyncLogs{
-		ID:               taskID,
-		ConnectorID:      connectorID,
-		KbID:             kbID,
-		TaskType:         taskType,
-		Status:           string(entity.TaskStatusSchedule),
-		FromBeginning:    &fromBeginning,
-		PollRangeStart:   entity.NewFlexibleTime(pollRangeStart),
-		PollScope:        pollScope,
-		TimeStarted:      &now,
-		ErrorMsg:         "",
-		FetchRetrySet:    fetchRetrySet,
-		TotalDocsIndexed: totalDocsIndexed,
-	}, identity)
+	task := newScheduledSyncLog(connectorID, kbID, taskType, reindex)
+	task.PollRangeStart = entity.NewFlexibleTime(pollRangeStart)
+	task.PollScope = pollScope
+	task.FetchRetrySet = fetchRetrySet
+	task.TotalDocsIndexed = totalDocsIndexed
+	return task.ID, dao.CreateSyncLog(ctx, tx, task, identity)
 }

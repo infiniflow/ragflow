@@ -94,16 +94,22 @@ func scheduledTaskTypes(t *testing.T, db *gorm.DB, connectorID string) map[strin
 	return types
 }
 
+func setupPruneSource(t *testing.T, id, source string, config entity.ConnectorConfig) *gorm.DB {
+	t.Helper()
+	db := dao.SetupSyncTaskTestDB(t)
+	if err := db.AutoMigrate(&entity.Connector{}, &entity.Connector2Kb{}, &entity.Knowledgebase{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	seedPruneSource(t, db, id, source, config)
+	return db
+}
+
 // A filesystem source never writes sync_deleted_files into its config. It still
 // needs the PRUNE task: documents are keyed by inode, so an editor's atomic
 // save, a rename on Windows, or a remount produces a new document ID and the
 // old row stays in the dataset until a prune removes it.
 func TestScheduleConnectorTasksEnablesPruneForFilesystem(t *testing.T) {
-	db := dao.SetupSyncTaskTestDB(t)
-	if err := db.AutoMigrate(&entity.Connector{}, &entity.Connector2Kb{}, &entity.Knowledgebase{}); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	seedPruneSource(t, db, "conn-fs", "filesystem", entity.ConnectorConfig{"root": "/tmp/notes"})
+	db := setupPruneSource(t, "conn-fs", "filesystem", entity.ConnectorConfig{"root": "/tmp/notes"})
 
 	if _, err := transaction.ScheduleConnectorTasks(context.Background(), db, "conn-fs"); err != nil {
 		t.Fatalf("schedule: %v", err)
@@ -127,11 +133,7 @@ func TestScheduleConnectorTasksKeepsPruneOptInForOtherSources(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			db := dao.SetupSyncTaskTestDB(t)
-			if err := db.AutoMigrate(&entity.Connector{}, &entity.Connector2Kb{}, &entity.Knowledgebase{}); err != nil {
-				t.Fatalf("migrate: %v", err)
-			}
-			seedPruneSource(t, db, "conn-s3", "s3", tc.config)
+			db := setupPruneSource(t, "conn-s3", "s3", tc.config)
 			if _, err := transaction.ScheduleConnectorTasks(context.Background(), db, "conn-s3"); err != nil {
 				t.Fatalf("schedule: %v", err)
 			}

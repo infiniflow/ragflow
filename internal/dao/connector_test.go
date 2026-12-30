@@ -207,14 +207,20 @@ func bindingIDs(t *testing.T, db *gorm.DB, kbID string) map[string]bool {
 	return out
 }
 
-// Adding or removing the local folder source must not touch the dataset's
-// other (remote) connector bindings.
-func TestSingleConnectorBindingKeepsOtherSources(t *testing.T) {
+func setupBindingDataset(t *testing.T) *gorm.DB {
+	t.Helper()
 	db := dao.SetupSyncTaskTestDB(t)
 	if err := db.AutoMigrate(&entity.Connector2Kb{}); err != nil {
 		t.Fatal(err)
 	}
 	seedBindingDataset(t, db, "kb-1")
+	return db
+}
+
+// Adding or removing the local folder source must not touch the dataset's
+// other (remote) connector bindings.
+func TestSingleConnectorBindingKeepsOtherSources(t *testing.T) {
+	db := setupBindingDataset(t)
 	seedBindingConnector(t, db, "conn-remote", "s3", "schedule")
 	seedBindingConnector(t, db, "conn-local", "filesystem", "schedule")
 	ctx := context.Background()
@@ -274,11 +280,7 @@ func TestSingleConnectorBindingKeepsOtherSources(t *testing.T) {
 // Background watcher work must not revive a disabled local source, while an
 // explicit scheduling call (user-triggered enable/scan) still works.
 func TestScheduleLocalSourceTasksRespectsEnabledState(t *testing.T) {
-	db := dao.SetupSyncTaskTestDB(t)
-	if err := db.AutoMigrate(&entity.Connector2Kb{}); err != nil {
-		t.Fatal(err)
-	}
-	seedBindingDataset(t, db, "kb-1")
+	db := setupBindingDataset(t)
 	seedBindingConnector(t, db, "conn-local", "filesystem", "schedule")
 	connectors := dao.NewConnectorDAO()
 	ctx := context.Background()
@@ -370,12 +372,17 @@ func TestCompleteSyncTaskKeepsRetrySetForRescheduledReplacement(t *testing.T) {
 		t.Fatalf("ScheduleConnectorTasks: %v", err)
 	}
 
+	assertRescheduledReplacement(t, db, done.PollScope, retrySet, windowEnd)
+}
+
+func assertRescheduledReplacement(t *testing.T, db *gorm.DB, pollScope, retrySet string, windowEnd time.Time) {
+	t.Helper()
 	var replacement entity.SyncLogs
 	if err := db.Where("connector_id = ? AND kb_id = ? AND task_type = ? AND status = ?", "conn-1", "kb-1", dao.TaskTypeSync, dao.SyncStatusSchedule).
 		Order("update_time DESC").First(&replacement).Error; err != nil {
 		t.Fatalf("load replacement task: %v", err)
 	}
-	if replacement.PollScope != done.PollScope {
+	if replacement.PollScope != pollScope {
 		t.Fatal("reschedule lost poll scope")
 	}
 	if replacement.FetchRetrySet != retrySet {

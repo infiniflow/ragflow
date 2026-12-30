@@ -1479,41 +1479,10 @@ func (s *ConnectorService) ListLogs(ctx context.Context, datasetID string, page,
 	}
 	var taskIDs []string
 	if !scoped {
-		connectorScope, err := checker.Scope(ctx, permission.ScopeQuery{
-			Kind:      permission.ResourceKindConnector,
-			Operation: permission.OperationRead,
-		})
+		var code common.ErrorCode
+		taskIDs, code, err = s.listAccessibleSyncTaskIDs(ctx, checker, datasetID)
 		if err != nil {
-			return nil, 0, common.CodeServerError, err
-		}
-		connectorIDs := connectorScope.ResourceIDs
-		if connectorScope.Mode != permission.ScopeIDs {
-			connectorIDs = []string{}
-		}
-		if len(connectorIDs) > 0 {
-			tasksByConnector := make(map[string][]permission.ResourceRef, len(connectorIDs))
-			for batch := range slices.Chunk(connectorIDs, 500) {
-				taskRefs, err := s.connectorDAO.ListLinkedSyncTasksByConnectorIDs(ctx, dao.DB, batch, datasetID)
-				if err != nil {
-					return nil, 0, common.CodeServerError, fmt.Errorf("list sync task candidates: %w", err)
-				}
-				for _, task := range taskRefs {
-					tasksByConnector[task.ConnectorID] = append(tasksByConnector[task.ConnectorID], permission.ResourceRef{
-						Kind: permission.ResourceKindSyncTask, ID: task.ID,
-					})
-				}
-			}
-			for _, connectorID := range connectorIDs {
-				entry := permission.ResourceRef{Kind: permission.ResourceKindConnector, ID: connectorID}
-				accessible, err := checker.FilterDependencies(ctx, entry, tasksByConnector[connectorID], permission.OperationRead, permission.OperationRead)
-				if err != nil {
-					code, permissionErr := permissionresponse.NormalizeHidden(err)
-					return nil, 0, code, permissionErr
-				}
-				for _, task := range accessible {
-					taskIDs = append(taskIDs, task.ID)
-				}
-			}
+			return nil, 0, code, err
 		}
 	}
 	offset, limit := 0, pageSize
@@ -1538,6 +1507,47 @@ func (s *ConnectorService) ListLogs(ctx context.Context, datasetID string, page,
 		logs = []*entity.ConnectorSyncLog{}
 	}
 	return logs, total, common.CodeSuccess, nil
+}
+
+func (s *ConnectorService) listAccessibleSyncTaskIDs(ctx context.Context, checker *permission.Checker, datasetID string) ([]string, common.ErrorCode, error) {
+	var taskIDs []string
+	connectorScope, err := checker.Scope(ctx, permission.ScopeQuery{
+		Kind:      permission.ResourceKindConnector,
+		Operation: permission.OperationRead,
+	})
+	if err != nil {
+		return nil, common.CodeServerError, err
+	}
+	connectorIDs := connectorScope.ResourceIDs
+	if connectorScope.Mode != permission.ScopeIDs {
+		connectorIDs = []string{}
+	}
+	if len(connectorIDs) > 0 {
+		tasksByConnector := make(map[string][]permission.ResourceRef, len(connectorIDs))
+		for batch := range slices.Chunk(connectorIDs, 500) {
+			taskRefs, err := s.connectorDAO.ListLinkedSyncTasksByConnectorIDs(ctx, dao.DB, batch, datasetID)
+			if err != nil {
+				return nil, common.CodeServerError, fmt.Errorf("list sync task candidates: %w", err)
+			}
+			for _, task := range taskRefs {
+				tasksByConnector[task.ConnectorID] = append(tasksByConnector[task.ConnectorID], permission.ResourceRef{
+					Kind: permission.ResourceKindSyncTask, ID: task.ID,
+				})
+			}
+		}
+		for _, connectorID := range connectorIDs {
+			entry := permission.ResourceRef{Kind: permission.ResourceKindConnector, ID: connectorID}
+			accessible, err := checker.FilterDependencies(ctx, entry, tasksByConnector[connectorID], permission.OperationRead, permission.OperationRead)
+			if err != nil {
+				code, permissionErr := permissionresponse.NormalizeHidden(err)
+				return nil, code, permissionErr
+			}
+			for _, task := range accessible {
+				taskIDs = append(taskIDs, task.ID)
+			}
+		}
+	}
+	return taskIDs, common.CodeSuccess, nil
 }
 
 func (s *ConnectorService) listScopedSyncLogs(ctx context.Context, scope permission.QueryScope, scoped bool, taskIDs []string, datasetID string, offset, limit int) ([]*entity.ConnectorSyncLog, int64, error) {
