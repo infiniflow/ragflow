@@ -302,11 +302,11 @@ class TestDocumentListSDKTypes:
         assert [document.id for document in documents] == ["second"]
         assert [request.args[1].get("ids") for request in rag.get.call_args_list] == [["first", "second"], ["first", "second"]]
 
-    @pytest.mark.p0
+    @pytest.mark.p2
     @pytest.mark.parametrize("page_size", [0, -1, True])
     def test_iter_documents_rejects_non_positive_page_size(self, page_size):
         # page * page_size never reaches the total for page_size <= 0, so the
-        # iterator would fetch pages forever; reject it before any request.
+        # iterator would only fail after a server round-trip; reject it locally first.
         rag = Mock()
         dataset = DataSet(rag, {"id": "dataset"})
 
