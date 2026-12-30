@@ -334,7 +334,7 @@ func TestDatasetsHandlerListDatasetsIncludesParsingStatus(t *testing.T) {
 	insertListDatasetsTestDocument(t, otherKBID, "doc-other-stopping", common.STOPPING)
 
 	// The document list shows these as COMPLETED, COMPLETED, FAILED, STOPPED,
-	// RUNNING and UNSTART.
+	// FAILED (interrupted parse without a task) and UNSTART.
 	insertListDatasetsLegacyDocument(t, legacyKBID, "doc-legacy-done-1", "3")
 	insertListDatasetsLegacyDocument(t, legacyKBID, "doc-legacy-done-2", "3")
 	insertListDatasetsLegacyDocument(t, legacyKBID, "doc-legacy-failed", "4")
@@ -350,7 +350,7 @@ func TestDatasetsHandlerListDatasetsIncludesParsingStatus(t *testing.T) {
 	want := map[string]map[string]float64{
 		listDatasetsTestKBID: {"unstart_count": 1, "running_count": 1, "cancel_count": 1, "done_count": 2, "fail_count": 1},
 		otherKBID:            {"unstart_count": 1, "running_count": 1, "cancel_count": 0, "done_count": 0, "fail_count": 2},
-		legacyKBID:           {"unstart_count": 1, "running_count": 1, "cancel_count": 1, "done_count": 2, "fail_count": 1},
+		legacyKBID:           {"unstart_count": 1, "running_count": 0, "cancel_count": 1, "done_count": 2, "fail_count": 2},
 		emptyKBID:            {"unstart_count": 0, "running_count": 0, "cancel_count": 0, "done_count": 0, "fail_count": 0},
 	}
 	if len(body.Data) != len(want) {

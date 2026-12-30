@@ -679,7 +679,7 @@ func TestDocumentDAOGetParsingStatusByKBIDs(t *testing.T) {
 	}
 	want := map[string]map[string]int64{
 		"kb-task":   {"unstart_count": 1, "running_count": 1, "cancel_count": 0, "done_count": 1, "fail_count": 1},
-		"kb-legacy": {"unstart_count": 2, "running_count": 1, "cancel_count": 1, "done_count": 2, "fail_count": 1},
+		"kb-legacy": {"unstart_count": 1, "running_count": 0, "cancel_count": 1, "done_count": 2, "fail_count": 3},
 		"kb-empty":  {"unstart_count": 0, "running_count": 0, "cancel_count": 0, "done_count": 0, "fail_count": 0},
 	}
 	if len(got) != len(want) {
