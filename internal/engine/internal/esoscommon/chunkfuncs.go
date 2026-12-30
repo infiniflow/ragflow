@@ -211,6 +211,24 @@ func ConditionTermsList(value interface{}) ([]interface{}, bool) {
 	return out, true
 }
 
+// TermsFilter keeps a document selection inside a single required filter.
+// Both engines default to 65,536 terms per clause. Larger selections are a
+// union, independent of any should clauses used for scoring.
+func TermsFilter[T any](field string, values []T) map[string]any {
+	const maxTerms = 65536
+	terms := func(part []T) map[string]any {
+		return map[string]any{"terms": map[string]any{field: part}}
+	}
+	if field != "doc_id" || len(values) <= maxTerms {
+		return terms(values)
+	}
+	var parts []any
+	for part := range slices.Chunk(values, maxTerms) {
+		parts = append(parts, terms(part))
+	}
+	return map[string]any{"bool": map[string]any{"should": parts, "minimum_should_match": 1}}
+}
+
 func CopyFields(m map[string]interface{}) map[string]interface{} {
 	result := make(map[string]interface{})
 	for k, v := range m {
