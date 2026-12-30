@@ -236,6 +236,7 @@ func TestMoveFilesBoundary255ByteName(t *testing.T) {
 		t.Errorf("no object at the recorded location %q", location)
 	}
 }
+
 // A multibyte name whose byte length exceeds the limit must be truncated in
 // bytes (not runes) so the resulting candidate stays within 255 bytes.
 // 129 é characters = 258 bytes; the old rune-based truncation removed only
@@ -296,4 +297,3 @@ func (s *recordingOccupiedStorage) ObjExist(ctx context.Context, bucket, fnm str
 	s.probed[fnm] = true
 	return true
 }
-
