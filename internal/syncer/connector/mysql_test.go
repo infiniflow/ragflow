@@ -565,16 +565,7 @@ func TestMySQLConnectorOpenSyncResumeMultiTable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenSync failed: %v", err)
 	}
-	batch, err := session.NextBatch(context.Background())
-	if err != nil {
-		t.Fatalf("NextBatch failed: %v", err)
-	}
-	if len(batch.Documents) != 1 || batch.Documents[0].SourceID != "mysql-table:mydb:products:3" {
-		t.Fatalf("documents = %+v", batch.Documents)
-	}
-	if _, err = session.NextBatch(context.Background()); !errors.Is(err, io.EOF) {
-		t.Fatalf("NextBatch EOF = %v", err)
-	}
+	assertSyncBatchThenEOF(t, session, "mysql-table:mydb:products:3")
 }
 
 // TestMySQLConnectorOpenSyncResumeAnchorMissing verifies an anchor that is no
@@ -769,9 +760,7 @@ func TestMySQLConnectorOpenSyncCheckpointQueryName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NextBatch failed: %v", err)
 	}
-	if len(batch.Documents) != 1 || batch.Documents[0].SourceID != "mysql-table:mydb:orders:1" {
-		t.Fatalf("documents = %+v", batch.Documents)
-	}
+	assertSyncBatchSourceIDs(t, batch, "mysql-table:mydb:orders:1")
 	if batch.Checkpoint == nil {
 		t.Fatalf("checkpoint is nil, want resume checkpoint")
 	}

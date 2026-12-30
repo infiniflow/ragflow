@@ -19,12 +19,14 @@ package connector
 import (
 	"context"
 	"crypto/md5"
+	"database/sql/driver"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net/url"
 	"regexp"
+	"slices"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -107,162 +109,228 @@ func baseRDBMSConfig(overrides map[string]any) map[string]any {
 	return cfg
 }
 
-func TestRDBMSTableScanDistinctIDsAcrossTablesSyncAndPrune(t *testing.T) {
+type rdbmsTableExpectation struct {
+	querySQL string
+	columns  []string
+	rows     [][]driver.Value
+}
+
+func expectRDBMSTableScan(
+	d rdbmsDialectFixture,
+	tables []string,
+	expectations ...rdbmsTableExpectation,
+) func(sqlmock.Sqlmock) {
+	return func(mock sqlmock.Sqlmock) {
+		tableRows := sqlmock.NewRows([]string{d.tableListCol})
+		for _, table := range tables {
+			tableRows.AddRow(table)
+		}
+		mock.ExpectQuery(regexp.QuoteMeta(d.showTablesSQL)).WillReturnRows(tableRows)
+		for _, exp := range expectations {
+			rows := sqlmock.NewRows(exp.columns)
+			for _, vals := range exp.rows {
+				rows.AddRow(vals...)
+			}
+			mock.ExpectQuery(regexp.QuoteMeta(exp.querySQL)).WillReturnRows(rows)
+		}
+		mock.ExpectClose()
+	}
+}
+
+func newTwoTableSyncConnector(t *testing.T, d rdbmsDialectFixture) Connector {
+	t.Helper()
+	return d.newConnector(t, baseRDBMSConfig(nil), expectRDBMSTableScan(
+		d,
+		[]string{"policies", "articles"},
+		rdbmsTableExpectation{
+			querySQL: d.orderedTableSQL("articles"),
+			columns:  []string{"id", "body"},
+			rows:     [][]driver.Value{{1, "Article A"}},
+		},
+		rdbmsTableExpectation{
+			querySQL: d.orderedTableSQL("policies"),
+			columns:  []string{"id", "body"},
+			rows:     [][]driver.Value{{1, "Policy B"}},
+		},
+	))
+}
+
+func drainBatches[B any](
+	t *testing.T,
+	closer io.Closer,
+	next func(context.Context) (B, error),
+) []B {
+	t.Helper()
+	t.Cleanup(func() { _ = closer.Close() })
+	var batches []B
+	for {
+		batch, err := next(t.Context())
+		if errors.Is(err, io.EOF) {
+			return batches
+		}
+		if err != nil {
+			t.Fatalf("read batch %d: %v", len(batches)+1, err)
+		}
+		batches = append(batches, batch)
+	}
+}
+
+func collectSyncBatches(t *testing.T, conn Connector, req SyncRequest) []SyncBatch {
+	t.Helper()
+	session, err := conn.OpenSync(t.Context(), req)
+	if err != nil {
+		t.Fatalf("open sync session: %v", err)
+	}
+	return drainBatches(t, session, session.NextBatch)
+}
+
+func collectPruneIDs(t *testing.T, conn Connector) []string {
+	t.Helper()
+	session, err := conn.OpenPrune(t.Context(), PruneRequest{})
+	if err != nil {
+		t.Fatalf("open prune session: %v", err)
+	}
+	batches := drainBatches(t, session, session.NextBatch)
+	var ids []string
+	for _, batch := range batches {
+		for _, doc := range batch.Documents {
+			ids = append(ids, doc.SourceID)
+		}
+	}
+	return ids
+}
+
+func extractSyncSourceIDs(batches []SyncBatch) []string {
+	var ids []string
+	for _, batch := range batches {
+		for _, doc := range batch.Documents {
+			ids = append(ids, doc.SourceID)
+		}
+	}
+	return ids
+}
+
+func assertStringSliceEqual(t *testing.T, label string, got, want []string) {
+	t.Helper()
+	if !slices.Equal(got, want) {
+		t.Fatalf("%s = %v, want %v", label, got, want)
+	}
+}
+
+func assertSyncBatchSourceIDs(t *testing.T, batch SyncBatch, want ...string) {
+	t.Helper()
+	got := make([]string, len(batch.Documents))
+	for i, doc := range batch.Documents {
+		got[i] = doc.SourceID
+	}
+	assertStringSliceEqual(t, "source ids", got, want)
+}
+
+func assertSyncBatchThenEOF(t *testing.T, session SyncSession, want ...string) {
+	t.Helper()
+	batch, err := session.NextBatch(t.Context())
+	if err != nil {
+		t.Fatalf("NextBatch failed: %v", err)
+	}
+	assertSyncBatchSourceIDs(t, batch, want...)
+	if _, err := session.NextBatch(t.Context()); !errors.Is(err, io.EOF) {
+		t.Fatalf("NextBatch EOF = %v", err)
+	}
+}
+
+func resumeSyncRequest(query, anchor string) SyncRequest {
+	return SyncRequest{
+		FromBeginning: true,
+		Resume: &SyncCheckpoint{
+			Cursor:   encodeRDBMSCursor(query, "id", anchor),
+			SourceID: anchor,
+		},
+	}
+}
+
+func TestRDBMSTableScanDistinctIDsAcrossTables(t *testing.T) {
 	for _, d := range rdbmsDialects() {
 		t.Run(d.name, func(t *testing.T) {
-			cfg := baseRDBMSConfig(nil)
-			syncConn := d.newConnector(t, cfg, func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(regexp.QuoteMeta(d.showTablesSQL)).WillReturnRows(
-					sqlmock.NewRows([]string{d.tableListCol}).AddRow("policies").AddRow("articles"),
-				)
-				mock.ExpectQuery(regexp.QuoteMeta(d.orderedTableSQL("articles"))).WillReturnRows(
-					sqlmock.NewRows([]string{"id", "body"}).AddRow(1, "Article A"),
-				)
-				mock.ExpectQuery(regexp.QuoteMeta(d.orderedTableSQL("policies"))).WillReturnRows(
-					sqlmock.NewRows([]string{"id", "body"}).AddRow(1, "Policy B"),
-				)
-				mock.ExpectClose()
-			})
-
-			syncSession, err := syncConn.OpenSync(t.Context(), SyncRequest{FromBeginning: true})
-			if err != nil {
-				t.Fatalf("OpenSync failed: %v", err)
-			}
-			defer syncSession.Close()
-
-			b1, err := syncSession.NextBatch(context.Background())
-			if err != nil {
-				t.Fatalf("batch 1 failed: %v", err)
-			}
-			b2, err := syncSession.NextBatch(context.Background())
-			if err != nil {
-				t.Fatalf("batch 2 failed: %v", err)
-			}
-			if _, err := syncSession.NextBatch(context.Background()); !errors.Is(err, io.EOF) {
-				t.Fatalf("expected EOF, got %v", err)
-			}
-
+			batches := collectSyncBatches(t, newTwoTableSyncConnector(t, d), SyncRequest{FromBeginning: true})
 			wantFirst := fmt.Sprintf("%s:demo:articles:1", d.tablePrefix)
 			wantSecond := fmt.Sprintf("%s:demo:policies:1", d.tablePrefix)
-			if len(b1.Documents) != 1 || b1.Documents[0].SourceID != wantFirst {
-				t.Fatalf("batch 1 docs = %+v, want SourceID %q", b1.Documents, wantFirst)
-			}
-			if len(b2.Documents) != 1 || b2.Documents[0].SourceID != wantSecond {
-				t.Fatalf("batch 2 docs = %+v, want SourceID %q", b2.Documents, wantSecond)
-			}
-			if b1.Checkpoint == nil || b1.Checkpoint.SourceID != wantFirst {
-				t.Fatalf("batch 1 checkpoint = %+v, want SourceID %q", b1.Checkpoint, wantFirst)
-			}
 
-			// Resume from batch 1 checkpoint across the table boundary into policies.
-			resumeConn := d.newConnector(t, cfg, func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(regexp.QuoteMeta(d.showTablesSQL)).WillReturnRows(
-					sqlmock.NewRows([]string{d.tableListCol}).AddRow("policies").AddRow("articles"),
-				)
-				mock.ExpectQuery(regexp.QuoteMeta(d.orderedTableSQL("articles"))).WillReturnRows(
-					sqlmock.NewRows([]string{"id", "body"}).AddRow(1, "Article A"),
-				)
-				mock.ExpectQuery(regexp.QuoteMeta(d.orderedTableSQL("policies"))).WillReturnRows(
-					sqlmock.NewRows([]string{"id", "body"}).AddRow(1, "Policy B"),
-				)
-				mock.ExpectClose()
-			})
-			resumed, err := resumeConn.OpenSync(t.Context(), SyncRequest{
-				FromBeginning: true,
-				Resume:        b1.Checkpoint,
-			})
-			if err != nil {
-				t.Fatalf("resumed OpenSync failed: %v", err)
+			if len(batches) != 2 {
+				t.Fatalf("batch count = %d, want 2", len(batches))
 			}
-			defer resumed.Close()
-
-			rb, err := resumed.NextBatch(context.Background())
-			if err != nil {
-				t.Fatalf("resumed batch failed: %v", err)
-			}
-			if len(rb.Documents) != 1 || rb.Documents[0].SourceID != wantSecond {
-				t.Fatalf("resumed docs = %+v, want SourceID %q", rb.Documents, wantSecond)
-			}
-			if _, err := resumed.NextBatch(context.Background()); !errors.Is(err, io.EOF) {
-				t.Fatalf("resumed expected EOF, got %v", err)
-			}
-
-			// Prune must emit the exact same table-scoped SourceIDs.
-			pruneConn := d.newConnector(t, cfg, func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(regexp.QuoteMeta(d.showTablesSQL)).WillReturnRows(
-					sqlmock.NewRows([]string{d.tableListCol}).AddRow("policies").AddRow("articles"),
-				)
-				mock.ExpectQuery(regexp.QuoteMeta(d.pruneTableSQL("articles"))).WillReturnRows(
-					sqlmock.NewRows([]string{"id"}).AddRow(1),
-				)
-				mock.ExpectQuery(regexp.QuoteMeta(d.pruneTableSQL("policies"))).WillReturnRows(
-					sqlmock.NewRows([]string{"id"}).AddRow(1),
-				)
-				mock.ExpectClose()
-			})
-			pruneSession, err := pruneConn.OpenPrune(t.Context(), PruneRequest{})
-			if err != nil {
-				t.Fatalf("OpenPrune failed: %v", err)
-			}
-			defer pruneSession.Close()
-
-			var pruneIDs []string
-			for {
-				pb, err := pruneSession.NextBatch(context.Background())
-				if errors.Is(err, io.EOF) {
-					break
-				}
-				if err != nil {
-					t.Fatalf("prune NextBatch failed: %v", err)
-				}
-				for _, doc := range pb.Documents {
-					pruneIDs = append(pruneIDs, doc.SourceID)
-				}
-			}
-			if len(pruneIDs) != 2 || pruneIDs[0] != wantFirst || pruneIDs[1] != wantSecond {
-				t.Fatalf("prune IDs = %v, want [%q %q]", pruneIDs, wantFirst, wantSecond)
+			assertSyncBatchSourceIDs(t, batches[0], wantFirst)
+			assertSyncBatchSourceIDs(t, batches[1], wantSecond)
+			if batches[0].Checkpoint == nil || batches[0].Checkpoint.SourceID != wantFirst {
+				t.Fatalf("batch 1 checkpoint = %+v, want SourceID %q", batches[0].Checkpoint, wantFirst)
 			}
 		})
 	}
 }
 
-func TestRDBMSTableScanContentHashFallbackDistinctAcrossTables(t *testing.T) {
+func TestRDBMSTableScanResumeAcrossTableBoundary(t *testing.T) {
 	for _, d := range rdbmsDialects() {
 		t.Run(d.name, func(t *testing.T) {
-			cfg := baseRDBMSConfig(map[string]any{
-				"id_column":  nil,
-				"batch_size": 10,
-			})
-			conn := d.newConnector(t, cfg, func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(regexp.QuoteMeta(d.showTablesSQL)).WillReturnRows(
-					sqlmock.NewRows([]string{d.tableListCol}).AddRow("articles").AddRow("policies"),
-				)
-				mock.ExpectQuery(regexp.QuoteMeta(d.selectTableSQL("articles"))).WillReturnRows(
-					sqlmock.NewRows([]string{"body"}).AddRow("Identical text"),
-				)
-				mock.ExpectQuery(regexp.QuoteMeta(d.selectTableSQL("policies"))).WillReturnRows(
-					sqlmock.NewRows([]string{"body"}).AddRow("Identical text"),
-				)
-				mock.ExpectClose()
-			})
+			anchor := fmt.Sprintf("%s:demo:articles:1", d.tablePrefix)
+			wantNext := fmt.Sprintf("%s:demo:policies:1", d.tablePrefix)
+			batches := collectSyncBatches(t, newTwoTableSyncConnector(t, d), resumeSyncRequest("articles", anchor))
+			assertStringSliceEqual(t, "resumed ids", extractSyncSourceIDs(batches), []string{wantNext})
+		})
+	}
+}
 
-			session, err := conn.OpenSync(t.Context(), SyncRequest{FromBeginning: true})
-			if err != nil {
-				t.Fatalf("OpenSync failed: %v", err)
+func TestRDBMSTableScanPruneMatchesTableScopedIDs(t *testing.T) {
+	for _, d := range rdbmsDialects() {
+		t.Run(d.name, func(t *testing.T) {
+			conn := d.newConnector(t, baseRDBMSConfig(nil), expectRDBMSTableScan(
+				d,
+				[]string{"policies", "articles"},
+				rdbmsTableExpectation{
+					querySQL: d.pruneTableSQL("articles"),
+					columns:  []string{"id"},
+					rows:     [][]driver.Value{{1}},
+				},
+				rdbmsTableExpectation{
+					querySQL: d.pruneTableSQL("policies"),
+					columns:  []string{"id"},
+					rows:     [][]driver.Value{{1}},
+				},
+			))
+			want := []string{
+				fmt.Sprintf("%s:demo:articles:1", d.tablePrefix),
+				fmt.Sprintf("%s:demo:policies:1", d.tablePrefix),
 			}
-			defer session.Close()
+			assertStringSliceEqual(t, "prune ids", collectPruneIDs(t, conn), want)
+		})
+	}
+}
 
-			batch, err := session.NextBatch(context.Background())
-			if err != nil {
-				t.Fatalf("NextBatch failed: %v", err)
+func TestRDBMSTableScanContentHashFallbackDistinctAcrossTables(t *testing.T) {
+	sum := md5.Sum([]byte("【body】:\nIdentical text"))
+	digest := hex.EncodeToString(sum[:])
+
+	for _, d := range rdbmsDialects() {
+		t.Run(d.name, func(t *testing.T) {
+			cfg := baseRDBMSConfig(map[string]any{"id_column": nil, "batch_size": 10})
+			conn := d.newConnector(t, cfg, expectRDBMSTableScan(
+				d,
+				[]string{"articles", "policies"},
+				rdbmsTableExpectation{
+					querySQL: d.selectTableSQL("articles"),
+					columns:  []string{"body"},
+					rows:     [][]driver.Value{{"Identical text"}},
+				},
+				rdbmsTableExpectation{
+					querySQL: d.selectTableSQL("policies"),
+					columns:  []string{"body"},
+					rows:     [][]driver.Value{{"Identical text"}},
+				},
+			))
+			batches := collectSyncBatches(t, conn, SyncRequest{FromBeginning: true})
+			want := []string{
+				fmt.Sprintf("%s:demo:articles:%s", d.tablePrefix, digest),
+				fmt.Sprintf("%s:demo:policies:%s", d.tablePrefix, digest),
 			}
-			sum := md5.Sum([]byte("【body】:\nIdentical text"))
-			digest := hex.EncodeToString(sum[:])
-			wantA := fmt.Sprintf("%s:demo:articles:%s", d.tablePrefix, digest)
-			wantB := fmt.Sprintf("%s:demo:policies:%s", d.tablePrefix, digest)
-			if len(batch.Documents) != 2 || batch.Documents[0].SourceID != wantA || batch.Documents[1].SourceID != wantB {
-				t.Fatalf("docs = %+v, want [%q %q]", batch.Documents, wantA, wantB)
-			}
+			assertStringSliceEqual(t, "hash fallback ids", extractSyncSourceIDs(batches), want)
 		})
 	}
 }
@@ -277,37 +345,17 @@ func TestRDBMSTableScanEscapesSpecialTableNamesAndResumes(t *testing.T) {
 			anchor := fmt.Sprintf("%s:demo:%s:1", d.tablePrefix, escaped)
 			wantNext := fmt.Sprintf("%s:demo:%s:2", d.tablePrefix, escaped)
 
-			conn := d.newConnector(t, cfg, func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(regexp.QuoteMeta(d.showTablesSQL)).WillReturnRows(
-					sqlmock.NewRows([]string{d.tableListCol}).AddRow(specialTable),
-				)
-				mock.ExpectQuery(regexp.QuoteMeta(d.orderedTableSQL(specialTable))).WillReturnRows(
-					sqlmock.NewRows([]string{"id", "body"}).
-						AddRow(1, "First").
-						AddRow(2, "Second"),
-				)
-				mock.ExpectClose()
-			})
-
-			session, err := conn.OpenSync(t.Context(), SyncRequest{
-				FromBeginning: true,
-				Resume: &SyncCheckpoint{
-					Cursor:   encodeRDBMSCursor(specialTable, "id", anchor),
-					SourceID: anchor,
+			conn := d.newConnector(t, cfg, expectRDBMSTableScan(
+				d,
+				[]string{specialTable},
+				rdbmsTableExpectation{
+					querySQL: d.orderedTableSQL(specialTable),
+					columns:  []string{"id", "body"},
+					rows:     [][]driver.Value{{1, "First"}, {2, "Second"}},
 				},
-			})
-			if err != nil {
-				t.Fatalf("OpenSync failed: %v", err)
-			}
-			defer session.Close()
-
-			batch, err := session.NextBatch(context.Background())
-			if err != nil {
-				t.Fatalf("NextBatch failed: %v", err)
-			}
-			if len(batch.Documents) != 1 || batch.Documents[0].SourceID != wantNext {
-				t.Fatalf("docs = %+v, want %q", batch.Documents, wantNext)
-			}
+			))
+			batches := collectSyncBatches(t, conn, resumeSyncRequest(specialTable, anchor))
+			assertStringSliceEqual(t, "escaped table ids", extractSyncSourceIDs(batches), []string{wantNext})
 		})
 	}
 }
@@ -326,22 +374,9 @@ func TestRDBMSTableScanRejectsInvalidResumeAnchorAtOpenSync(t *testing.T) {
 
 		for _, tc := range cases {
 			t.Run(d.name+"/"+tc.name, func(t *testing.T) {
-				cfg := baseRDBMSConfig(nil)
-				conn := d.newConnector(t, cfg, func(mock sqlmock.Sqlmock) {
-					mock.ExpectQuery(regexp.QuoteMeta(d.showTablesSQL)).WillReturnRows(
-						sqlmock.NewRows([]string{d.tableListCol}).AddRow("articles"),
-					)
-					// No table-row SELECT should execute; connection closes immediately on rejection.
-					mock.ExpectClose()
-				})
-
-				session, err := conn.OpenSync(t.Context(), SyncRequest{
-					FromBeginning: true,
-					Resume: &SyncCheckpoint{
-						Cursor:   encodeRDBMSCursor("articles", "id", tc.anchor),
-						SourceID: tc.anchor,
-					},
-				})
+				// No table-row SELECT should execute; connection closes immediately on rejection.
+				conn := d.newConnector(t, baseRDBMSConfig(nil), expectRDBMSTableScan(d, []string{"articles"}))
+				session, err := conn.OpenSync(t.Context(), resumeSyncRequest("articles", tc.anchor))
 				if !errors.Is(err, ErrSyncResumeInvalid) {
 					t.Fatalf("OpenSync error = %v, want ErrSyncResumeInvalid", err)
 				}
@@ -360,40 +395,18 @@ func TestRDBMSCustomQueryPreservesDatabaseScopedIdentity(t *testing.T) {
 
 	for _, d := range rdbmsDialects() {
 		t.Run(d.name, func(t *testing.T) {
-			cfg := baseRDBMSConfig(map[string]any{
-				"query":      customSQL,
-				"batch_size": 10,
-			})
+			cfg := baseRDBMSConfig(map[string]any{"query": customSQL, "batch_size": 10})
 			anchor := fmt.Sprintf("%s:demo:1", d.customPrefix)
 			wantSecond := fmt.Sprintf("%s:demo:2", d.customPrefix)
 
 			syncConn := d.newConnector(t, cfg, func(mock sqlmock.Sqlmock) {
 				mock.ExpectQuery(regexp.QuoteMeta(orderedCustom)).WillReturnRows(
-					sqlmock.NewRows([]string{"id", "body"}).
-						AddRow(1, "One").
-						AddRow(2, "Two"),
+					sqlmock.NewRows([]string{"id", "body"}).AddRow(1, "One").AddRow(2, "Two"),
 				)
 				mock.ExpectClose()
 			})
-			syncSession, err := syncConn.OpenSync(t.Context(), SyncRequest{
-				FromBeginning: true,
-				Resume: &SyncCheckpoint{
-					Cursor:   encodeRDBMSCursor("", "id", anchor),
-					SourceID: anchor,
-				},
-			})
-			if err != nil {
-				t.Fatalf("OpenSync custom query failed: %v", err)
-			}
-			defer syncSession.Close()
-
-			batch, err := syncSession.NextBatch(context.Background())
-			if err != nil {
-				t.Fatalf("NextBatch failed: %v", err)
-			}
-			if len(batch.Documents) != 1 || batch.Documents[0].SourceID != wantSecond {
-				t.Fatalf("docs = %+v, want %q", batch.Documents, wantSecond)
-			}
+			batches := collectSyncBatches(t, syncConn, resumeSyncRequest("", anchor))
+			assertStringSliceEqual(t, "custom sync ids", extractSyncSourceIDs(batches), []string{wantSecond})
 
 			pruneConn := d.newConnector(t, cfg, func(mock sqlmock.Sqlmock) {
 				mock.ExpectQuery(regexp.QuoteMeta(pruneCustom)).WillReturnRows(
@@ -401,19 +414,7 @@ func TestRDBMSCustomQueryPreservesDatabaseScopedIdentity(t *testing.T) {
 				)
 				mock.ExpectClose()
 			})
-			pruneSession, err := pruneConn.OpenPrune(t.Context(), PruneRequest{})
-			if err != nil {
-				t.Fatalf("OpenPrune custom query failed: %v", err)
-			}
-			defer pruneSession.Close()
-
-			pb, err := pruneSession.NextBatch(context.Background())
-			if err != nil {
-				t.Fatalf("prune NextBatch failed: %v", err)
-			}
-			if len(pb.Documents) != 1 || pb.Documents[0].SourceID != wantSecond {
-				t.Fatalf("prune docs = %+v, want %q", pb.Documents, wantSecond)
-			}
+			assertStringSliceEqual(t, "custom prune ids", collectPruneIDs(t, pruneConn), []string{wantSecond})
 		})
 	}
 }
