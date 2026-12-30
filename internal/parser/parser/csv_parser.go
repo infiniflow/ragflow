@@ -177,26 +177,35 @@ func detectCSVDelimiter(text string) rune {
 		sample, truncated = text[:cut], true
 	}
 	best, bestColumns := ',', 0
+	ragged, raggedColumns := ',', 0
 	for _, delimiter := range csvDelimiters {
-		if columns := consistentColumnCount(sample, delimiter, truncated); columns > bestColumns {
-			best, bestColumns = delimiter, columns
+		minColumns, maxColumns := sampleCSVColumnRange(sample, delimiter, truncated)
+		if minColumns < 2 {
+			continue
 		}
+		if minColumns == maxColumns {
+			if minColumns > bestColumns {
+				best, bestColumns = delimiter, minColumns
+			}
+		} else if minColumns > raggedColumns {
+			ragged, raggedColumns = delimiter, minColumns
+		}
+	}
+	if bestColumns == 0 {
+		return ragged
 	}
 	return best
 }
 
-// consistentColumnCount returns the columns per row under delimiter, or 0 when
-// the rows disagree. A separator the file was not written with either does not
-// occur at all (one column) or occurs by accident, and then the rows do not
-// line up. Requiring the same count on every row is what keeps a comma inside a
-// sentence, or a semicolon inside a quoted field, from being read as a
-// separator.
+// sampleCSVColumnRange counts fields in the nonblank sampled rows. A consistent
+// width gives the strongest evidence for a delimiter. A ragged export can
+// still be split when every sampled row has multiple fields.
 //
 // When truncated is set, the sample is a prefix of a longer file, so the row it
 // ends in stops wherever the read did, between two fields or inside a quoted
 // one. That row is left out rather than counted as having fewer columns, also
 // when it is the last of the csvSampleRows rows sampled.
-func consistentColumnCount(sample string, delimiter rune, truncated bool) int {
+func sampleCSVColumnRange(sample string, delimiter rune, truncated bool) (minColumns, maxColumns int) {
 	reader := newCSVReader(sample, delimiter)
 	var rows [][]string
 	for len(rows) < csvSampleRows {
@@ -211,17 +220,13 @@ func consistentColumnCount(sample string, delimiter rune, truncated bool) int {
 	if truncated && len(rows) > 1 && reader.InputOffset() == int64(len(sample)) {
 		rows = rows[:len(rows)-1]
 	}
-	count := 0
 	for _, row := range rows {
-		if count != 0 && len(row) != count {
-			return 0
+		if minColumns == 0 || len(row) < minColumns {
+			minColumns = len(row)
 		}
-		count = len(row)
+		maxColumns = max(maxColumns, len(row))
 	}
-	if count > 1 {
-		return count
-	}
-	return 0
+	return minColumns, maxColumns
 }
 
 // isBlankCSVRow reports whether every cell of row is empty or whitespace; such

@@ -223,6 +223,22 @@ func TestCSVParser_ReadsTheSeparatorTheFileWasWrittenWith(t *testing.T) {
 	}
 }
 
+func TestCSVParser_DetectsRaggedDelimiter(t *testing.T) {
+	data := []byte("Name;Region;Units\nWidget;EU;12\nCable;US\n")
+	res := NewCSVParser().ParseWithResult(t.Context(), "export.csv", data)
+	if res.Err != nil {
+		t.Fatal(res.Err)
+	}
+	if len(res.JSON) != 1 {
+		t.Fatalf("items = %d, want one HTML table item", len(res.JSON))
+	}
+	text := tableItemHTML(t, res.JSON[0].ToMap())
+	if !strings.Contains(text, "<tr><td>Widget</td><td>EU</td><td>12</td></tr>") ||
+		!strings.Contains(text, "<tr><td>Cable</td><td>US</td></tr>") {
+		t.Fatalf("row widths not preserved in markup: %q", text)
+	}
+}
+
 func TestDetectCSVDelimiter(t *testing.T) {
 	cases := []struct {
 		name string
@@ -235,6 +251,10 @@ func TestDetectCSVDelimiter(t *testing.T) {
 		{"whitespace-only row", "Name;Region\n   \nWidget;EU\n", ';'},
 		{"whitespace-only lines before the header", strings.Repeat("  \n", csvSampleRows) + "Name;Region\nWidget;EU\n", ';'},
 		{"rows disagree under every separator", "Name,Note\nWidget\n", ','},
+		{"ragged tab separated", "Name\tRegion\tUnits\nWidget\tEU\t12\nCable\tUS\n", '\t'},
+		{"ragged pipe separated", "Name|Region|Units\nWidget|EU|12\nCable|US\n", '|'},
+		{"ragged separators inside comma fields", "Name,Region;Units;Note\nWidget,EU;12;new;flag\nCable,US;7;old\n", ','},
+		{"occasional punctuation in single-column text", "Name\nWidget; blue and green\nCable; red; black\n", ','},
 	}
 	for _, tc := range cases {
 		if got := detectCSVDelimiter(tc.text); got != tc.want {
