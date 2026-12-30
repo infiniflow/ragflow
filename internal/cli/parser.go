@@ -305,6 +305,8 @@ func (p *Parser) parseDeepDocCommand() (*Command, error) {
 		return p.parseDeepDocLoadModel()
 	case TokenUnload:
 		return p.parseDeepDocUnloadModel()
+	case TokenInfer:
+		return p.parseDeepDocInfer()
 	case TokenStart:
 		return p.parseDeepDocStartService()
 	case TokenStop:

@@ -32,8 +32,8 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	enginetypes "ragflow/internal/engine/types"
+	entitymodels "ragflow/internal/entity/models"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
-	"ragflow/internal/ingestion/llmcache"
 	"ragflow/internal/service/nav"
 
 	"go.uber.org/zap"
@@ -379,7 +379,7 @@ func (c *Consumer) reportProgress(ctx context.Context, tenant, datasetID, token 
 var errClaimSuperseded = errors.New("knowledge_compile: claim superseded by rewrite")
 
 // withWriteLock runs a destructive side effect fn under the scheduler's
-// per-dataset write/rebuild lock, verifying the claim token inside the lock
+// per-dataset write fence, verifying the claim token inside the fence
 // immediately before fn. This closes the TOCTOU gap between cancellation and a
 // writer side effect: a cancelled worker cannot write after the rebuild clears
 // storage, and a rebuild cannot interleave while fn runs.
@@ -398,10 +398,10 @@ func (c *Consumer) withWriteLock(ctx context.Context, kb, token string, fn func(
 // window:
 //  1. set the rewrite pause (in-process only; clears via defer on every path);
 //  2. CancelInflight invalidates any in-flight claim before clearing storage.
-//     Each worker compares its claim token under the write lock and therefore
+//     Each worker compares its claim token under the write fence and therefore
 //     cannot write after cancellation;
 //  3. DeleteMerged + DropWikiGraph clear the old merged + graph state INSIDE the
-//     same per-dataset row lock (WithDatasetLock). This is what actually closes
+//     same per-dataset write fence (WithDatasetLock). This closes
 //     the TOCTOU gap: the generation check + write of every worker run under this
 //     lock, so the rebuild's clear either runs after any in-flight worker write
 //     has finished (it is later removed by the clear) or after a stale worker has
@@ -431,22 +431,15 @@ func (c *Consumer) RebuildDataset(ctx context.Context, tenant, kb, mode string) 
 		c.mu.Unlock()
 	}()
 
-	// 2. Cancel any in-flight claim before clearing storage. A worker that was
-	// already running observes its revoked claim token inside withWriteLock and
-	// returns without writing.
-	if err := rs.CancelInflight(ctx, kb, ""); err != nil {
-		return fmt.Errorf("knowledge_compile: rebuild cancel inflight: %w", err)
-	}
-
-	// 3. clear old merged + graph state (structural filter is the source of
-	// truth; no per-doc rows are touched) under the per-dataset row lock. This
-	// guarantees mutual exclusion with every worker's destructive write (which
-	// runs under the same lock via withWriteLock): the clear either waits for an
-	// in-flight worker write to finish (then removes its old-generation result)
-	// or runs after stale workers have self-dropped. A worker cannot hold the
-	// lock while the clear runs, so it can never repopulate cleared state with
-	// old results.
+	// 2. Cancel any in-flight claim and clear old merged + graph state under one
+	// per-dataset write fence. Claims also take this fence, so the requeued batch
+	// cannot be claimed between cancellation and the clear. A worker already
+	// inside a destructive write finishes before the clear; later write attempts
+	// observe the revoked token.
 	if err := c.scheduler.WithDatasetLock(ctx, kb, func(_ string) error {
+		if err := rs.CancelInflight(ctx, kb, ""); err != nil {
+			return fmt.Errorf("knowledge_compile: rebuild cancel inflight: %w", err)
+		}
 		// B4/B1b: a full rebuild clears EVERY variant the consumer manages
 		// (wiki merged rows, structure scope_kwd="dataset" rows, and the nav
 		// tree rows) via the fixed full-set clean (empty variants), not just the
@@ -736,11 +729,11 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 	// flush records a single dataset version once the batch is done.
 	ctx, flushArtifactVersion := withArtifactVersionBatch(ctx, kb)
 	defer flushArtifactVersion()
-	cacheBefore := llmcache.Snapshot()
+	cacheBefore := entitymodels.SnapshotModelCacheStats()
 	defer func() {
-		delta := llmcache.Snapshot().Sub(cacheBefore)
+		delta := entitymodels.SnapshotModelCacheStats().Sub(cacheBefore)
 		if delta.Hits+delta.Misses+delta.Writes+delta.WriteErrors+delta.LookupErrors > 0 {
-			common.Info("knowledge_compile: LLM cache stats",
+			common.Info("knowledge_compile: model cache stats",
 				zap.String("dataset_id", kb),
 				zap.Int64("hits", delta.Hits), zap.Int64("misses", delta.Misses),
 				zap.Int64("writes", delta.Writes), zap.Int64("write_errors", delta.WriteErrors),

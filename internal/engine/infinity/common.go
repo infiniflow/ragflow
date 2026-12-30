@@ -341,14 +341,18 @@ func hasJSONListFilter(condition map[string]interface{}) bool {
 	return false
 }
 
-func loadTableColumns(table *infinity.Table) (map[string]struct {
+type columnSet map[string]struct {
 	Type    string
-	Default interface{}
-}, error) {
-	columns := make(map[string]struct {
-		Type    string
-		Default interface{}
-	})
+	Default any
+}
+
+func (columns columnSet) has(key string) bool {
+	_, ok := columns[key]
+	return ok
+}
+
+func loadTableColumns(table *infinity.Table) (columnSet, error) {
+	columns := make(columnSet)
 	response, err := table.ShowColumns()
 	if err != nil {
 		return nil, err

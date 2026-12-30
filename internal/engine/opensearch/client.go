@@ -30,7 +30,7 @@ import (
 	"ragflow/internal/engine/internal/esoscommon"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/server/config"
-	"ragflow/internal/utility"
+
 	"strconv"
 	"strings"
 	"time"
@@ -42,9 +42,10 @@ import (
 type Engine struct {
 	esoscommon.ChunkResults
 	esoscommon.ChunkWalker
-	client    *opensearch.Client
-	apiClient *opensearchapi.Client
-	config    *config.OpenSearchConfig
+	chunkMappings esoscommon.ChunkMappings
+	client        *opensearch.Client
+	apiClient     *opensearchapi.Client
+	config        *config.OpenSearchConfig
 }
 
 func newEngineWithClient(client *opensearch.Client, apiClient *opensearchapi.Client, cfg *config.OpenSearchConfig) *Engine {
@@ -259,46 +260,12 @@ func normalizeDynamicMapping(mapping map[string]interface{}) {
 }
 
 func (e *Engine) CreateIndexTemplate(ctx context.Context, templateName, indexPattern, mappingFileName string, priority ...int) error {
-	if templateName == "" || indexPattern == "" {
-		return fmt.Errorf("template name and index pattern cannot be empty")
-	}
-
-	p := 1
-	if len(priority) > 0 {
-		p = priority[0]
-	}
-
-	if mappingFileName == "" {
-		mappingFileName = "os_mapping.json"
-	}
-
-	mappingPath, err := utility.FindConfFileInProject(mappingFileName)
+	body, err := esoscommon.BuildIndexTemplate(templateName, indexPattern, mappingFileName, "os_mapping.json", priority...)
 	if err != nil {
 		return err
 	}
-
-	data, err := os.ReadFile(*mappingPath)
-	if err != nil {
-		return fmt.Errorf("failed to read mapping file %q: %w", *mappingPath, err)
-	}
-
-	var mapping map[string]interface{}
-	if err = json.Unmarshal(data, &mapping); err != nil {
-		return fmt.Errorf("failed to parse mapping file %q: %w", *mappingPath, err)
-	}
-
-	normalizeDynamicMapping(mapping)
-
-	templateBody := map[string]interface{}{
-		"index_patterns": []string{indexPattern},
-		"priority":       p,
-		"template": map[string]interface{}{
-			"settings": mapping["settings"],
-			"mappings": mapping["mappings"],
-		},
-	}
-
-	templateBytes, err := json.Marshal(templateBody)
+	normalizeDynamicMapping(body.Template)
+	templateBytes, err := json.Marshal(body)
 	if err != nil {
 		return fmt.Errorf("failed to marshal template: %w", err)
 	}

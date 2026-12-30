@@ -210,9 +210,9 @@ func (s *ChatSessionService) ChatTurn(ctx context.Context, chatID, sessionID, tu
 	if turnID == "" || turn.Phase == "deleted" {
 		return data, nil
 	}
+	operations := dao.NewChatTurnOperationDAO()
 	if action.Kind != "" {
-		var op entity.ChatTurnOperation
-		err := dao.DB.WithContext(ctx).Where("turn_id = ? AND operation_id = ?", turn.ID, action.OperationID).Take(&op).Error
+		op, err := operations.Get(ctx, dao.DB, turn.ID, action.OperationID)
 		if err == nil {
 			if op.RequestHash != turnDigest(action) {
 				return nil, dao.ErrTurnConflict
@@ -224,8 +224,8 @@ func (s *ChatSessionService) ChatTurn(ctx context.Context, chatID, sessionID, tu
 			return nil, err
 		}
 	} else {
-		var ops []entity.ChatTurnOperation
-		if err := dao.DB.WithContext(ctx).Select("operation_id", "status").Where("turn_id = ?", turn.ID).Find(&ops).Error; err != nil {
+		ops, err := operations.ListReceipts(ctx, dao.DB, turn.ID)
+		if err != nil {
 			return nil, err
 		}
 		receipts := make(map[string]string, len(ops))
@@ -311,17 +311,17 @@ func (s *ChatSessionService) applyTurnAction(ctx context.Context, turn entity.Ch
 	}
 	// Another request with this ID may have committed while we waited for
 	// the executor lock. Replay it even if it already closed the question.
-	var prior entity.ChatTurnOperation
-	lookup := dao.DB.WithContext(ctx).Where("turn_id = ? AND operation_id = ?", turn.ID, action.OperationID).Take(&prior)
-	if lookup.Error == nil {
+	operations := dao.NewChatTurnOperationDAO()
+	prior, lookupErr := operations.Get(ctx, dao.DB, turn.ID, action.OperationID)
+	if lookupErr == nil {
 		if prior.RequestHash != turnDigest(action) {
 			return nil, dao.ErrTurnConflict
 		}
 		data["status"] = prior.Status
 		return data, nil
 	}
-	if !errors.Is(lookup.Error, gorm.ErrRecordNotFound) {
-		return nil, lookup.Error
+	if !errors.Is(lookupErr, gorm.ErrRecordNotFound) {
+		return nil, lookupErr
 	}
 	if action.Kind != "interrupt" {
 		if chatConfigVersion(ctx, chat) != e.config || validateChatDatasetAccess(ctx, chat.KBIDs) != nil {
@@ -356,7 +356,7 @@ func (s *ChatSessionService) applyTurnAction(ctx context.Context, turn entity.Ch
 		if err := dao.LockChatTurn(tx, &e.owner); err != nil {
 			return err
 		}
-		return tx.Create(&op).Error
+		return operations.Create(tx, &op)
 	}); err != nil {
 		return map[string]any{"status": "unknown"}, err
 	}
@@ -391,7 +391,7 @@ func (s *ChatSessionService) applyTurnAction(ctx context.Context, turn entity.Ch
 		if err := dao.LockChatTurn(tx, &e.owner); err != nil {
 			return err
 		}
-		return tx.Model(&op).Updates(map[string]any{"status": op.Status, "replay": op.Replay}).Error
+		return operations.UpdateResult(tx, &op)
 	}); saveErr != nil {
 		e.uncertain = true
 		return map[string]any{"status": "unknown"}, saveErr

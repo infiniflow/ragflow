@@ -363,11 +363,12 @@ func (s *imapSyncSession) inWindow(t time.Time) bool {
 }
 
 func (s *imapSyncSession) checkpoint(lastDoc *SourceDocument) *SyncCheckpoint {
+	hasMore := s.hasMore && (len(s.todoEmailIDs) > 0 || len(s.todoMailboxes) > 0)
 	cursor := imapCursor{
 		TodoMailboxes: s.todoMailboxes,
-		HasMore:       s.hasMore,
+		HasMore:       hasMore,
 	}
-	if s.currentMailbox != "" {
+	if s.currentMailbox != "" && len(s.todoEmailIDs) > 0 {
 		cursor.CurrentMailbox = &imapMailboxCursor{
 			Mailbox:      s.currentMailbox,
 			TodoEmailIDs: s.todoEmailIDs,

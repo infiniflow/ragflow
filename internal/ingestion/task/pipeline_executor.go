@@ -462,13 +462,24 @@ func (s *PipelineExecutor) withProgressMessageReporter(ctx context.Context) cont
 	})
 }
 
+func (s *PipelineExecutor) prepareIndexChunks(ctx context.Context, pipelineOutput map[string]any) ([]map[string]any, error) {
+	chunks, err := indexdoc.NormalizeChunks(pipelineOutput)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.prepareRecordChunks(ctx, chunks); err != nil {
+		return nil, err
+	}
+	return chunks, nil
+}
+
 func (s *PipelineExecutor) processOutput(ctx context.Context, pipelineOutput map[string]any, start time.Time) (*PipelineResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
-	chunks := indexdoc.NormalizeChunks(pipelineOutput)
-	if err := s.prepareRecordChunks(ctx, chunks); err != nil {
+	chunks, err := s.prepareIndexChunks(ctx, pipelineOutput)
+	if err != nil {
 		return nil, err
 	}
 	if len(chunks) == 0 {

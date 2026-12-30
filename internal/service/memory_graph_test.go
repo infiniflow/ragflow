@@ -97,7 +97,7 @@ func TestMemoryEntitiesFromItemsAggregatesMentions(t *testing.T) {
 
 func TestSplitMemoryWindowsCutsAtTurnAndSentenceBoundaries(t *testing.T) {
 	short := "User Input: hi\nAgent Response: hello"
-	if windows := splitMemoryWindowsForTest(short, config.DefaultMemoryIngestConfig().WindowChars); len(windows) != 1 {
+	if windows := splitMemoryWindowsForTest(short, config.DefaultMemoryIngestConfig().TranscriptWindowChars); len(windows) != 1 {
 		t.Fatalf("short windows = %v", windows)
 	}
 
