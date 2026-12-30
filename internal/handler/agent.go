@@ -1093,6 +1093,45 @@ func userInputMeta(userInput any) []zap.Field {
 	return fields
 }
 
+// trackWaitingForUserEvent records the latest waiting_for_user event,
+// copying it so later loop iterations cannot mutate the stored event.
+func trackWaitingForUserEvent(ev canvas.RunEvent, current *canvas.RunEvent) *canvas.RunEvent {
+	if ev.Type == "waiting_for_user" {
+		copy := ev
+		return &copy
+	}
+	return current
+}
+
+// resolvePausedFinalAnswer selects the final non-streaming event.
+//
+// Message exports emit their file attachment descriptor on the
+// message_end event, while the waiting_for_user payload has no
+// attachment field. Preserve it so a paused run does not lose
+// the exported file link when we return the waiting event below.
+//
+// A paused run outranks message_end: return the waiting_for_user
+// event so its form fields reach the client. Accumulated content,
+// reference, usage and structured output are injected by the caller as usual.
+func resolvePausedFinalAnswer(waitingForUser, finalAns *canvas.RunEvent) (*canvas.RunEvent, any) {
+	var pausedAttachment any
+	if waitingForUser != nil && finalAns != nil && finalAns.Type == "message_end" {
+		var endData map[string]any
+		if json.Unmarshal([]byte(finalAns.Data), &endData) == nil {
+			pausedAttachment = endData["attachment"]
+		}
+	}
+	if waitingForUser != nil {
+		if waitingForUser.MessageID == "" && finalAns != nil {
+			waitingForUser.MessageID = finalAns.MessageID
+		}
+		if waitingForUser.SessionID == "" && finalAns != nil {
+			waitingForUser.SessionID = finalAns.SessionID
+		}
+		return waitingForUser, pausedAttachment
+	}
+	return finalAns, pausedAttachment
+}
 // AgentChatCompletions POST /api/v1/agents/chat/completions
 //
 // Runs one agent turn and answers either with JSON (`stream: false`) or with an
@@ -1371,10 +1410,7 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 		// Track "waiting_for_user": when a run pauses for user input, the
 		// response must surface that event (cpn_id/tips/inputs) instead of
 		// an earlier message_end or workflow_started event.
-		if ev.Type == "waiting_for_user" {
-			copy := ev
-			waitingForUser = &copy
-		}
+		waitingForUser = trackWaitingForUserEvent(ev, waitingForUser)
 
 		// Select finalAns: prefer "message_end" event, skip
 		// "workflow_finished" (emitted last by the canvas but not the
@@ -1392,30 +1428,7 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 		}
 	}
 
-	// Message exports emit their file attachment descriptor on the
-	// message_end event, while the waiting_for_user payload has no
-	// attachment field. Preserve it so a paused run does not lose
-	// the exported file link when we return the waiting event below.
-	var pausedAttachment any
-	if waitingForUser != nil && finalAns != nil && finalAns.Type == "message_end" {
-		var endData map[string]any
-		if json.Unmarshal([]byte(finalAns.Data), &endData) == nil {
-			pausedAttachment = endData["attachment"]
-		}
-	}
-
-	// A paused run outranks message_end: return the waiting_for_user
-	// event so its form fields reach the client. Accumulated content,
-	// reference, usage and structured output are injected below as usual.
-	if waitingForUser != nil {
-		if waitingForUser.MessageID == "" && finalAns != nil {
-			waitingForUser.MessageID = finalAns.MessageID
-		}
-		if waitingForUser.SessionID == "" && finalAns != nil {
-			waitingForUser.SessionID = finalAns.SessionID
-		}
-		finalAns = waitingForUser
-	}
+	finalAns, pausedAttachment := resolvePausedFinalAnswer(waitingForUser, finalAns)
 
 	if !hasEvents || finalAns == nil {
 		// Canvas produced no events (e.g. empty query). Echo the
