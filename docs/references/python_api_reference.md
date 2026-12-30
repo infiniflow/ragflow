@@ -140,6 +140,49 @@ When `extra_body.reference` is `true`, the streamed final chunk may include `cho
 
 When `extra_body.reference_metadata.include` is `true`, each reference chunk may include a `document_metadata` object in both streaming and non-streaming responses.
 
+## MODEL DISCOVERY
+
+---
+
+### List models
+
+```python
+RAGFlow.list_models(model_type: str | None = None) -> list[dict[str, Any]]
+```
+
+Lists models visible to the current user on provider instances configured in the current tenant. Both the model and its instance must be active. This excludes built-in entries without a tenant-configured instance. Listing models does not check whether the provider is online.
+
+#### Parameters
+
+##### model_type: `str | None`
+
+Omit this parameter to include all model types. To filter by one capability, pass `chat`, `embedding`, `asr`, `vlm`, `rerank`, `tts`, `ocr`, `decision`, or `scoring`. The aliases `speech2text` for `asr` and `vision` or `image2text` for `vlm` are also accepted.
+
+#### Returns
+
+A list of dictionaries with fields including `model_id`, `name`, `provider_name`, `instance_name`, and `model_type`. A model can support multiple capabilities. Models with the same name on different instances appear as separate entries. An empty list means no models matched.
+
+An unsupported type raises `ValueError`. An API error raises `ragflow_sdk.ragflow.RAGFlowError` with the server's message when available.
+
+#### Examples
+
+```python
+from ragflow_sdk import RAGFlow
+
+rag_object = RAGFlow(api_key="<YOUR_API_KEY>", base_url="http://<YOUR_BASE_URL>:9380")
+models = rag_object.list_models(model_type="chat")
+for model in models:
+    print(model["model_id"], model["provider_name"], model["instance_name"], model["name"])
+```
+
+Pass the selected model's `model_id` as `llm_id` to create a chat assistant. This example uses the first available chat model.
+
+```python
+if models:
+    model = models[0]
+    assistant = rag_object.create_chat("assistant", llm_id=model["model_id"])
+```
+
 ## DATASET MANAGEMENT
 
 ---
@@ -613,6 +656,7 @@ The field by which documents should be sorted. Available options:
 
 - `"create_time"` (default)
 - `"update_time"`
+- `"name"`
 
 ##### desc: `bool`
 
@@ -647,12 +691,10 @@ A `Document` object contains the following attributes:
 - `latest_ingestion_event` holds the latest event returned for the current ingestion run. It is `None` when the event is missing or unavailable, including after a successful update that omits the event. When present, read `doc.latest_ingestion_event.message` for progress or failure details. Use `doc.latest_ingestion_event.to_json()` to get all fields, including `error_code` when available.
 - `process_begin_at`: `datetime` The start time of document processing. Defaults to `None`.
 - `process_duration`: `float` Duration of the processing in seconds. Defaults to `0.0`.
-- `run`: `string` The document's processing status:
-  - `"UNSTART"`  (default)
-  - `"RUNNING"`
-  - `"CANCEL"`
-  - `"DONE"`
-  - `"FAIL"`
+- `ingestion_status` is the document's parsing state when you fetch it. If the response omits this field, the SDK defaults to `""`.
+  - `"UNSTART"` means the current document version is unparsed.
+  - `"CREATED"`, `"SCHEDULED"`, `"RUNNING"` and `"STOPPING"` indicate an active task.
+  - `"COMPLETED"`, `"FAILED"` and `"STOPPED"` are terminal states. The synchronous [`parse_documents()`](#parse-documents-with-document-status) method reports them as `"DONE"`, `"FAIL"` and `"CANCEL"`, respectively.
 - `status`: `string` Reserved for future use.
 - `parser_config`: The parser configuration. When the API returns a configuration dictionary, the SDK stores it as a `Base` object; call `doc.parser_config.to_json()` to get the dictionary, for example before passing it back to `doc.update()`. RAGFlow 1.0 stores parser settings per ingestion-pipeline component. The dictionary uses component-scoped keys (keys containing `:`); legacy flat keys are not used. For example: `{"GeneralChunker:SixApplesFall": {"chunk_token_size": 128}}`.
 
@@ -681,8 +723,21 @@ for doc in dataset.list_documents(
     page=1,
     page_size=12,
 ):
-    print(doc)
+    print(doc.id, doc.ingestion_status)
 ```
+
+---
+
+### Iterate over documents
+
+`DataSet.iter_documents()` yields `Document` objects in server order. It accepts the same filters, ordering and `page_size` as [`list_documents`](#list-documents), all as keyword arguments. It starts at page 1. Use `list_documents(page=...)` for a single page.
+
+```python
+for doc in dataset.iter_documents(keywords="report", page_size=20, orderby="name", desc=False):
+    print(doc.id, doc.name)
+```
+
+The iterator copies the selected document IDs when you call it and requests pages as needed. The server applies `create_time_from` and `create_time_to` after paging, so a short or empty page can precede a match. The iterator uses the [row count](./http_api_reference.md#list-documents) to decide when to stop. It preserves repeated rows for documents linked to multiple files. As with offset pagination in `list_documents`, ties in the sort field or changes to the dataset between requests can cause rows to repeat or be skipped. A failed request raises an exception during iteration.
 
 ---
 
@@ -732,7 +787,7 @@ dataset.delete_documents(delete_all=True)
 DataSet.async_parse_documents(document_ids:list[str]) -> None
 ```
 
-Parses documents in the current dataset.
+Starts parsing documents in the current dataset without waiting for completion. Call [`list_documents()`](#list-documents) again to read each document's current `ingestion_status`.
 
 #### Parameters
 
@@ -801,9 +856,13 @@ A list of tuples with detailed parsing results:
 #### Example
 
 ```python
+from ragflow_sdk import RAGFlow
+
 rag_object = RAGFlow(api_key="<YOUR_API_KEY>", base_url="http://<YOUR_BASE_URL>:9380")
 dataset = rag_object.create_dataset(name="dataset_name")
-documents = dataset.list_documents(keywords="test")
+documents = dataset.upload_documents([
+    {"display_name": "example.txt", "blob": b"Paris is the capital of France."}
+])
 ids = [doc.id for doc in documents]
 
 try:
@@ -868,7 +927,7 @@ print("Async bulk parsing cancelled.")
 Document.add_chunk(content:str, important_keywords:list[str] = [], questions:list[str] = [], image_base64:str = None, *, tag_kwd:list[str] = []) -> Chunk
 ```
 
-Adds a chunk to the current document.
+Queues a chunk for addition to the current document.
 
 #### Parameters
 
@@ -894,25 +953,18 @@ Tag keywords to associate with the chunk.
 
 #### Returns
 
-- Success: A `Chunk` object.
-- Failure: `Exception`.
+- Accepted: A `Chunk` object for the pending write.
+- Request rejected: `Exception`.
 
-A `Chunk` object contains the following attributes:
+The SDK returns the following fields before the background write finishes. Other attributes, such as `image_id` and `create_time`, still have their SDK defaults. The `available` flag does not indicate whether the write succeeded.
 
 - `id`: `string`: The chunk ID.
 - `content`: `string` The text content of the chunk.
 - `important_keywords`: `list[str]` A list of key terms or phrases tagged with the chunk.
 - `tag_kwd`: `list[str]` A list of tag keywords associated with the chunk.
 - `questions`: `list[str]` A list of questions associated with the chunk.
-- `image_id`: `string` The image ID associated with the chunk (empty string if no image).
-- `create_time`: `string` The time when the chunk was created (added to the document).
-- `create_timestamp`: `float` The timestamp representing the creation time of the chunk, expressed in seconds since January 1, 1970.
 - `dataset_id`: `string` The ID of the associated dataset.
-- `document_name`: `string` The name of the associated document.
 - `document_id`: `string` The ID of the associated document.
-- `available`: `bool` The chunk's availability status in the dataset. Value options:
-  - `False`: Unavailable
-  - `True`: Available (default)
 
 #### Examples
 
@@ -935,6 +987,14 @@ import base64
 with open("image.jpg", "rb") as f:
     img_b64 = base64.b64encode(f.read()).decode()
 chunk = doc.add_chunk(content="description of image", image_base64=img_b64)
+```
+
+Use the returned ID to read the currently stored chunk. The list can be empty while a new chunk is pending. Adding the same text to the same document reuses the ID, so a match can still show the previous image and does not confirm that the latest write succeeded.
+
+```python
+matches = doc.list_chunks(id=chunk.id)
+if matches:
+    print("Currently stored image", matches[0].image_id)
 ```
 
 ---
@@ -1505,7 +1565,9 @@ Chat.list_sessions(
     desc: bool = True,
     id: str = None,
     name: str = None,
-    user_id: str = None
+    user_id: str = None,
+    *,
+    include_history: bool = True
 ) -> list[Session]
 ```
 
@@ -1543,6 +1605,10 @@ The name of the chat session to retrieve. Defaults to `None`.
 ##### user_id: `str`
 
 The optional user-defined ID to filter sessions by. Defaults to `None`.
+
+##### include_history: `bool`
+
+Set `include_history=False` to list session metadata without loading the conversation history. Each returned session has an empty `messages` list. Defaults to `True`.
 
 #### Returns
 
@@ -1686,6 +1752,8 @@ Returns an iterator of `Message` objects. The request starts when you consume th
 - With `stream=False`, use `next()` to read the single response.
 - With `stream=True`, iterate over the responses as they arrive.
 
+If the server cancels an agent run, iterating over the stream raises `RuntimeError`. Treat any text already received as partial. Catch the exception inside the conversation loop to ask another question in the same session.
+
 When an agent pauses for input, the stream yields a `Message` whose `waiting_for_user` attribute is a dictionary containing the server-provided `cpn_id` and, when provided, `tips` and `inputs`. Normally `cpn_id` identifies the component that requested input. For a raw interrupt, it can contain error text instead, so do not assume it is a valid component ID. The message content is the prompt text or an empty string. Check `message.waiting_for_user is not None` before skipping empty messages. Other messages have `waiting_for_user=None`.
 
 The following shows the attributes of a `Message` object:
@@ -1698,32 +1766,39 @@ The auto-generated message ID.
 
 The content of the message. Defaults to `"Hi! I am your assistant, can I help you?"`.
 
-##### reference: `list[Chunk]`
+##### reference: `list[dict] | None`
 
-A list of `Chunk` objects representing references to the message, each containing the following attributes:
+Each reference is a dictionary. If the response omits `reference.chunks`, `message.reference` is `None`. An empty chunk list gives `[]`. When streaming, check each message for references because a `message_end` event can carry references even when `message.content` is empty.
+
+```python
+for ref in message.reference or []:
+    print(ref.get("id"))
+```
+
+The keys in each reference depend on the source. For example, web search results may omit dataset fields or set them to `None`.
 
 - `id` `string`
   The chunk ID.
 - `content` `string`
   The content of the chunk.
-- `image_id` `string`
-  The ID of the snapshot of the chunk. Applicable only when the source of the chunk is an image, PPT, PPTX, or PDF file.
+- `image_id` `string | None`
+  The ID of the chunk's image or snapshot, if available.
 - `document_id` `string`
   The ID of the referenced document.
 - `document_name` `string`
   The name of the referenced document.
-- `document_metadata` `dict`
-  Optional document metadata, returned only when `extra_body.reference_metadata.include` is `true`.
-- `position` `list[str]`
-  The location information of the chunk within the referenced document.
-- `dataset_id` `string`
-  The ID of the dataset to which the referenced document belongs.
-- `similarity` `float`
-  A composite similarity score of the chunk ranging from `0` to `1`, with a higher value indicating greater similarity. It is the weighted sum of `vector_similarity` and `term_similarity`.
-- `vector_similarity` `float`
-  A vector similarity score of the chunk ranging from `0` to `1`, with a higher value indicating greater similarity between vector embeddings.
-- `term_similarity` `float`
-  A keyword similarity score of the chunk ranging from `0` to `1`, with a higher value indicating greater similarity between keywords.
+- `document_metadata` `dict | None`
+  Metadata for the referenced document, if available.
+- `positions` `list[list[int | float]] | None`
+  Each inner list contains numeric coordinates for one location of the chunk in the document. If no location is available, the key may be missing or its value may be `None` or `[]`. Iterate over `ref.get("positions") or []` to handle all three cases.
+- `dataset_id` `string | None`
+  The ID of the dataset containing the document, if applicable.
+- `similarity` `int | float | None`
+  The relevance score from the retrieval or search tool, if available.
+- `vector_similarity` `int | float | None`
+  The similarity between the query and chunk embeddings.
+- `term_similarity` `int | float | None`
+  The keyword similarity between the query and the chunk.
 
 #### Examples
 
@@ -1743,17 +1818,20 @@ while True:
     print("\n==== Miss R ====\n")
 
     cont = ""
-    for ans in session.ask(question, stream=True):
-        if ans.waiting_for_user is not None:
-            # A pause prompt is independent of the cumulative answer.
-            print()
-            if ans.content:
-                print(ans.content)
-            if ans.waiting_for_user.get("inputs"):
-                print("Requested inputs:", ans.waiting_for_user["inputs"])
-            continue
-        print(ans.content[len(cont):], end='', flush=True)
-        cont = ans.content
+    try:
+        for ans in session.ask(question, stream=True):
+            if ans.waiting_for_user is not None:
+                # A pause prompt is independent of the cumulative answer.
+                print()
+                if ans.content:
+                    print(ans.content)
+                if ans.waiting_for_user.get("inputs"):
+                    print("Requested inputs:", ans.waiting_for_user["inputs"])
+                continue
+            print(ans.content[len(cont):], end='', flush=True)
+            cont = ans.content
+    except RuntimeError as exc:
+        print(f"\nStream interrupted. {exc}")
 ```
 
 Use Begin inputs and request trace output:
@@ -2292,7 +2370,7 @@ The number of memories on each page. Defaults to `50`.
 
 ##### tenant_id: `string` or `list[str]`, *Optional*
 
-The owner's ID, supports search multiple IDs.
+The resource owner ID(s) to filter by; sent as the `owner_ids` query parameter (supports repeated keys and comma-separated values). Matches `memory.user_id`, falling back to `memory.tenant_id` when `user_id` is empty.
 
 ##### memory_type: `string` or `list[str]`, *Optional*
 

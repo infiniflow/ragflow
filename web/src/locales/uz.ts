@@ -2290,6 +2290,7 @@ export default {
         enableTextCrossPage: 'Matnni sahifalararo yoqish',
         enableTableCrossPage: 'Jadvalni sahifalararo yoqish',
         keepHeaderFooter: 'Kolonstitulni saqlash',
+        enablePageRotate: 'Sahifani burishni yoqish',
       },
       modelTypes: {
         chat: 'Chat',

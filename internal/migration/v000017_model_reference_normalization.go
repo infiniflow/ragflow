@@ -209,6 +209,9 @@ var modelReferenceJSONColumns = []modelReferenceJSONColumn{
 	{"user_canvas_version", "dsl"},
 	{"api_4_conversation", "dsl"},
 	{"connector", "config"},
+	// Evaluation snapshots keep both the configured target and metric judge IDs.
+	{"evaluation_runs", "config_snapshot"},
+	{"evaluation_runs", "execution_config"},
 }
 
 var modelReferenceBackupFields = map[string]string{
@@ -627,9 +630,18 @@ func migrateModelReferenceJSONColumn(db *gorm.DB, lookup *modelReferenceLookup, 
 		if db.Migrator().HasTable("dialog") && modelReferenceHasColumn(db, "api_4_conversation", "dialog_id") {
 			ownerJoin = "JOIN dialog ON dialog.id = api_4_conversation.dialog_id"
 		}
+	case "evaluation_runs":
+		if db.Migrator().HasTable("evaluation_collections") &&
+			modelReferenceHasColumn(db, "evaluation_runs", "collection_id") &&
+			modelReferenceHasColumn(db, "evaluation_collections", "user_id") &&
+			modelReferenceHasColumn(db, "evaluation_collections", "tenant_id") {
+			ownerJoin = "JOIN evaluation_collections ON evaluation_collections.id = evaluation_runs.collection_id"
+		}
 	}
 	userExpr, tenantExpr := modelReferenceJSONOwnerExpressions(column.table)
-	if (column.table == "document" || column.table == "user_canvas_version" || column.table == "api_4_conversation") && ownerJoin == "" {
+	requiresOwnerJoin := column.table == "document" || column.table == "user_canvas_version" ||
+		column.table == "api_4_conversation" || column.table == "evaluation_runs"
+	if requiresOwnerJoin && ownerJoin == "" {
 		userExpr, tenantExpr = "", ""
 	}
 	if !modelReferenceExpressionExists(db, tenantExpr) {
@@ -1237,6 +1249,8 @@ func modelReferenceJSONOwnerExpressions(table string) (userExpr, tenantExpr stri
 	case "api_4_conversation":
 		// This user_id is supplied by the external chat caller, not user.id.
 		return "dialog.user_id", "dialog.tenant_id"
+	case "evaluation_runs":
+		return "evaluation_collections.user_id", "evaluation_collections.tenant_id"
 	case "canvas_template":
 		// Built-in canvas templates are global rather than user-owned.
 		return "", ""

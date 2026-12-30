@@ -203,6 +203,18 @@ export default defineConfig(async ({ mode, command }) => {
         overlay: false,
       },
       proxy,
+      // The pipeline/agent editor route is lazily imported and pulls in every
+      // node and operator form, so a cold Vite dev server spends seconds
+      // transforming that graph on the first card click. Warm the routes in the
+      // background at startup so the editor opens without that stall.
+      warmup: {
+        clientFiles: [
+          './src/pages/agent/layout.tsx',
+          './src/pages/agent/index.tsx',
+          './src/pages/agent/version-history/index.tsx',
+          './src/pages/builtin-pipeline/index.tsx',
+        ],
+      },
     },
     assetsInclude: ['**/*.md'],
     base: env.VITE_BASE_URL,

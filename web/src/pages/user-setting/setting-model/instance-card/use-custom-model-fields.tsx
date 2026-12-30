@@ -172,6 +172,7 @@ export const SOMARK_FEATURE_OPTIONS: { value: string; label: string }[] = [
     label: 'somark.enableImageUnderstanding',
   },
   { value: 'somark_keep_header_footer', label: 'somark.keepHeaderFooter' },
+  { value: 'somark_enable_page_rotate', label: 'somark.enablePageRotate' },
 ];
 
 /**

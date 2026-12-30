@@ -19,20 +19,13 @@ package entity
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 )
 
 // ChunkExtraObject validates a write. A present nil value clears the object.
 func ChunkExtraObject(value any) (map[string]any, error) {
-	var extra map[string]any
-	switch v := value.(type) {
-	case nil:
-	case map[string]any:
-		extra = v
-	case JSONMap:
-		extra = v
-	default:
+	extra, ok := chunkObject(value)
+	if !ok && value != nil {
 		return nil, fmt.Errorf("chunk extra must be an object, got %T", value)
 	}
 	if extra == nil {
@@ -54,8 +47,9 @@ func EncodeChunkExtra(value any) (string, error) {
 	return string(data), nil
 }
 
-// NormalizeChunkExtra decodes stored rows without changing them on error.
-func NormalizeChunkExtra(row map[string]any) error {
+// DecodeStoredChunkExtra decodes the stored extra value without moving fields.
+// Engines preserve the original column layout for partial updates.
+func DecodeStoredChunkExtra(row map[string]any) error {
 	value, ok := row["extra"]
 	if !ok {
 		return nil
@@ -75,20 +69,19 @@ func NormalizeChunkExtra(row map[string]any) error {
 // DecodeChunkExtra reads index rows and checkpoints. Decode
 // numbers without rounding large identifiers through float64.
 func DecodeChunkExtra(value any) (map[string]any, error) {
+	if object, ok := chunkObject(value); ok {
+		return object, nil
+	}
 	var raw []byte
 	quotes := 1 // Stored text can have an additional JSON string wrapper.
 	switch v := value.(type) {
 	case nil:
 		return nil, nil
-	case map[string]any:
-		return v, nil
-	case JSONMap:
-		return v, nil
 	case json.RawMessage:
 		// Checkpoints wrap stored text in a JSON token.
 		raw = bytes.TrimSpace(v)
 		if len(raw) == 0 || raw[0] != '"' {
-			return decodeExtraObject(raw)
+			return decodeObject(raw)
 		}
 		quotes++
 	case []byte:
@@ -117,18 +110,5 @@ func decodeExtraText(raw []byte, quotes int) (map[string]any, error) {
 	if trimmed[0] != '{' && trimmed[0] != '[' {
 		return map[string]any{"raw": string(raw)}, nil
 	}
-	return decodeExtraObject(trimmed)
-}
-
-func decodeExtraObject(raw []byte) (map[string]any, error) {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var extra map[string]any
-	if err := dec.Decode(&extra); err != nil {
-		return nil, err
-	}
-	if len(bytes.TrimSpace(raw[dec.InputOffset():])) != 0 {
-		return nil, errors.New("trailing data in chunk extra")
-	}
-	return extra, nil
+	return decodeObject(trimmed)
 }

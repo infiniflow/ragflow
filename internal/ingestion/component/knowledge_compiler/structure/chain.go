@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strings"
 
+	appcommon "ragflow/internal/common"
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
 )
 
@@ -244,9 +245,7 @@ func chainGatherChunkText(badRows []common.Product, chunksByID map[string]string
 			if text == "" {
 				continue
 			}
-			if len(text) > chainCorrectionMaxChunkChars {
-				text = text[:chainCorrectionMaxChunkChars]
-			}
+			text = appcommon.TruncateRunes(text, chainCorrectionMaxChunkChars)
 			out = append(out, [2]string{cid, text})
 			if len(out) >= chainCorrectionMaxChunks {
 				return out

@@ -19,26 +19,21 @@ package elasticsearch
 import (
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 )
 
 // newBulkReplyEngine returns an Engine whose bulk requests are answered with
-// body, and whose update-by-query requests are answered with ubqBody.
+// bulkBody, and whose update-by-query requests are answered with ubqBody.
 func newBulkReplyEngine(t *testing.T, ubqBody, bulkBody string) *Engine {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Elastic-Product", "Elasticsearch")
-		w.Header().Set("Content-Type", "application/json")
+	return newHTTPTestEngine(t, func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/_update_by_query") {
 			_, _ = w.Write([]byte(ubqBody))
 			return
 		}
 		_, _ = w.Write([]byte(bulkBody))
-	}))
-	t.Cleanup(server.Close)
-	return newTestEngine(t, server.URL)
+	})
 }
 
 func oneMetadata() []map[string]interface{} {

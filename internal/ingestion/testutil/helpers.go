@@ -24,6 +24,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/ingestion/task/indexdoc"
 	"ragflow/internal/testutil"
 
 	"github.com/glebarez/sqlite"
@@ -33,6 +34,16 @@ import (
 // ──────────────────────────────────────────────────────────
 // Simple Helper Functions
 // ──────────────────────────────────────────────────────────
+
+// NormalizeChunks fails the test if the pipeline produced invalid metadata.
+func NormalizeChunks(t testing.TB, output map[string]any) []map[string]any {
+	t.Helper()
+	rows, err := indexdoc.NormalizeChunks(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
 
 // StrPtr returns a pointer to the given string.
 func StrPtr(s string) *string {

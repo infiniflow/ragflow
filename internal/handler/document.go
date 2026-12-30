@@ -31,6 +31,7 @@ import (
 	"ragflow/internal/permission"
 	"ragflow/internal/utility"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -63,6 +64,7 @@ type documentServiceIface interface {
 	ListSourceDirectories(ctx context.Context, kbID, parentPath string) ([]document.SourceDirectory, error)
 	ListDocumentIDsByDatasetIDWithOptions(ctx context.Context, opts dao.DocumentListOptions) ([]string, error)
 	GetDocumentFiltersByDatasetID(ctx context.Context, opts dao.DocumentListOptions) (map[string]interface{}, int64, error)
+	FilterDocumentIDsByMetadataCondition(ctx context.Context, datasetID string, condition map[string]interface{}) ([]string, common.ErrorCode, error)
 	GetMetadataByKBs(ctx context.Context, kbIDs []string) (map[string]interface{}, error)
 	GetDocumentsByAuthorID(ctx context.Context, authorID, page, pageSize int) ([]*document.DocumentResponse, int64, error)
 	GetThumbnails(ctx context.Context, docIDs []string) (map[string]string, error)
@@ -866,15 +868,9 @@ func parseDocumentListOptions(c *gin.Context, datasetID string) (dao.DocumentLis
 
 // applyDocumentMetadataFilter intersects metadata matches with the existing document scope.
 func (h *DocumentHandler) applyDocumentMetadataFilter(c *gin.Context, opts dao.DocumentListOptions) (dao.DocumentListOptions, string) {
-	// Validate that metadata_condition, when provided, is a JSON object.
-	if raw := strings.TrimSpace(c.Query("metadata_condition")); raw != "" {
-		var mc interface{}
-		if err := json.Unmarshal([]byte(raw), &mc); err != nil {
-			return opts, fmt.Sprintf("metadata_condition must be valid JSON: %s.", raw)
-		}
-		if _, ok := mc.(map[string]interface{}); !ok {
-			return opts, "metadata_condition must be an object."
-		}
+	condition, errMsg := parseMetadataCondition(c.Query("metadata_condition"))
+	if errMsg != "" {
+		return opts, errMsg
 	}
 
 	metadata, err := parseMetadataQuery(c.Request.URL.Query())
@@ -882,23 +878,82 @@ func (h *DocumentHandler) applyDocumentMetadataFilter(c *gin.Context, opts dao.D
 		return opts, err.Error()
 	}
 	returnEmptyMetadata := strings.ToLower(strings.TrimSpace(c.Query("return_empty_metadata"))) == "true"
+	ctx := c.Request.Context()
+
+	if condition != nil && !returnEmptyMetadata {
+		if opts, errMsg = h.narrowByMetadataCondition(ctx, opts, condition); errMsg != "" {
+			return opts, errMsg
+		}
+	}
 	if !returnEmptyMetadata && len(metadata) == 0 {
 		return opts, ""
 	}
-
-	ctx := c.Request.Context()
 
 	candidateIDs, err := h.documentService.ListDocumentIDsByDatasetIDWithOptions(ctx, opts)
 	if err != nil {
 		return opts, "failed to get documents: " + err.Error()
 	}
-	candidateSet := stringSet(candidateIDs)
 
 	metadataByKey, err := h.documentService.GetMetadataByKBs(ctx, []string{opts.KbID})
 	if err != nil {
 		return opts, err.Error()
 	}
 
+	opts.DocIDs = matchDocumentIDsByMetadata(candidateIDs, metadataByKey, metadata, returnEmptyMetadata)
+	opts.DocIDFilterApplied = true
+	return opts, ""
+}
+
+// parseMetadataCondition validates that metadata_condition, when provided, is a
+// JSON object. It returns nil when the request does not filter by a condition.
+func parseMetadataCondition(raw string) (map[string]interface{}, string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, ""
+	}
+	var mc interface{}
+	if err := json.Unmarshal([]byte(raw), &mc); err != nil {
+		return nil, fmt.Sprintf("metadata_condition must be valid JSON: %s.", raw)
+	}
+	condition, ok := mc.(map[string]interface{})
+	if !ok {
+		return nil, "metadata_condition must be an object."
+	}
+
+	// Only {} and a null or empty conditions list mean no filter. The service
+	// rejects a condition that has nothing to evaluate.
+	conditions, hasConditions := condition["conditions"]
+	list, isList := conditions.([]interface{})
+	if len(condition) == 0 || (hasConditions && conditions == nil) || (isList && len(list) == 0) {
+		return nil, ""
+	}
+	return condition, ""
+}
+
+// narrowByMetadataCondition intersects the documents that match condition with
+// the requested IDs.
+func (h *DocumentHandler) narrowByMetadataCondition(ctx context.Context, opts dao.DocumentListOptions, condition map[string]interface{}) (dao.DocumentListOptions, string) {
+	conditionIDs, _, err := h.documentService.FilterDocumentIDsByMetadataCondition(ctx, opts.KbID, condition)
+	if err != nil {
+		return opts, err.Error()
+	}
+	// nil means that every document matches, an empty list that none does.
+	if conditionIDs == nil {
+		return opts, ""
+	}
+	if opts.DocIDFilterApplied {
+		requestedIDs := stringSet(opts.DocIDs)
+		conditionIDs = slices.DeleteFunc(conditionIDs, func(id string) bool { return !requestedIDs[id] })
+	}
+	opts.DocIDs = conditionIDs
+	opts.DocIDFilterApplied = true
+	return opts, ""
+}
+
+// matchDocumentIDsByMetadata returns the candidates that have one of the wanted
+// values for every key, or those without metadata when returnEmptyMetadata is set.
+func matchDocumentIDsByMetadata(candidateIDs []string, metadataByKey map[string]interface{}, metadata map[string][]string, returnEmptyMetadata bool) []string {
+	candidateSet := stringSet(candidateIDs)
 	docIDsWithMetadata := map[string]bool{}
 	matchedIDs := map[string]bool{}
 	firstMetadataKey := true
@@ -944,9 +999,7 @@ func (h *DocumentHandler) applyDocumentMetadataFilter(c *gin.Context, opts dao.D
 		}
 	}
 
-	opts.DocIDs = filteredIDs
-	opts.DocIDFilterApplied = true
-	return opts, ""
+	return filteredIDs
 }
 
 func parseMetadataQuery(values url.Values) (map[string][]string, error) {
@@ -1405,6 +1458,7 @@ func mapDocumentListItem(doc *entity.DocumentListItem, metaFields map[string]int
 		"progress_msg":           stringValue(doc.ProgressMsg),
 		"latest_ingestion_event": latestEvent,
 		"process_begin_at":       formatTimePtr(doc.ProcessBeginAt),
+		"process_begin_time":     int64(0),
 		"process_duration":       processDuration,
 		"suffix":                 doc.Suffix,
 		"ingestion_status":       ingestionStatus,
@@ -1426,14 +1480,17 @@ func mapDocumentListItem(doc *entity.DocumentListItem, metaFields map[string]int
 	if doc.CreateTime != nil {
 		item["create_time"] = *doc.CreateTime
 	}
+	if doc.ProcessBeginAt != nil {
+		item["process_begin_time"] = doc.ProcessBeginAt.UnixMilli()
+	}
 	if doc.CreateDate != nil {
-		item["create_date"] = doc.CreateDate.Format("2006-01-02 15:04:05")
+		item["create_date"] = doc.CreateDate.Format(time.RFC3339)
 	}
 	if doc.UpdateTime != nil {
 		item["update_time"] = *doc.UpdateTime
 	}
 	if doc.UpdateDate != nil {
-		item["update_date"] = doc.UpdateDate.Format("2006-01-02 15:04:05")
+		item["update_date"] = doc.UpdateDate.Format(time.RFC3339)
 	}
 
 	return item
@@ -1457,7 +1514,7 @@ func formatTimePtr(value *time.Time) string {
 		return ""
 	}
 
-	return value.Format("2006-01-02 15:04:05")
+	return value.Format(time.RFC3339)
 }
 
 func stringValue(value *string) string {

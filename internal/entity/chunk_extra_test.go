@@ -34,7 +34,7 @@ func TestChunkExtraRoundTrip(t *testing.T) {
 		map[string]any{"handle": ^uint64(0)}, JSONMap{"handle": ^uint64(0)},
 	} {
 		row := map[string]any{"extra": value}
-		if err := NormalizeChunkExtra(row); err != nil {
+		if err := DecodeStoredChunkExtra(row); err != nil {
 			t.Fatalf("%T: %v", value, err)
 		}
 		got, err := EncodeChunkExtra(row["extra"])
@@ -44,10 +44,10 @@ func TestChunkExtraRoundTrip(t *testing.T) {
 	}
 }
 
-func TestNormalizeChunkExtra(t *testing.T) {
+func TestDecodeStoredChunkExtra(t *testing.T) {
 	for _, value := range []any{nil, "", "null", `""`, `"null"`, json.RawMessage("null")} {
 		row := map[string]any{"extra": value}
-		if err := NormalizeChunkExtra(row); err != nil {
+		if err := DecodeStoredChunkExtra(row); err != nil {
 			t.Fatal(err)
 		}
 		if _, exists := row["extra"]; exists {
@@ -63,7 +63,7 @@ func TestNormalizeChunkExtra(t *testing.T) {
 func TestInvalidChunkExtraIsNotOverwritten(t *testing.T) {
 	for _, bad := range []any{`{"source":`, `[]`, `{"ok":1} trailing`, json.RawMessage("[]"), []any{"not an object"}} {
 		row := map[string]any{"extra": bad}
-		if err := NormalizeChunkExtra(row); err == nil || !reflect.DeepEqual(row["extra"], bad) {
+		if err := DecodeStoredChunkExtra(row); err == nil || !reflect.DeepEqual(row["extra"], bad) {
 			t.Fatalf("normalized extra=%#v err=%v", row["extra"], err)
 		}
 	}
@@ -79,5 +79,40 @@ func TestEncodeChunkExtraRequiresObject(t *testing.T) {
 		if _, err := EncodeChunkExtra(value); err == nil {
 			t.Errorf("accepted %T as chunk metadata", value)
 		}
+	}
+}
+
+func TestIsChunkObject(t *testing.T) {
+	if !IsChunkObject("extra") {
+		t.Error("extra must be decoded as an object")
+	}
+	if IsChunkObject("content_with_weight") || IsChunkObject("tag_feas") {
+		t.Error("ordinary text and rank features must keep their own decoding")
+	}
+}
+
+func TestChunkObjectCodec(t *testing.T) {
+	const key = "metadata"
+	for _, value := range []any{nil, JSONMap(nil), json.RawMessage("null")} {
+		if _, err := EncodeChunkObject(value); err == nil {
+			t.Errorf("accepted %T as an object on write", value)
+		}
+		obj, err := DecodeChunkObject(key, value)
+		if err != nil || obj == nil || len(obj) != 0 {
+			t.Errorf("stored null decoded as %#v, err %v", obj, err)
+		}
+	}
+	for _, value := range []any{"note", json.RawMessage(`"{}"`), json.RawMessage(`{}{}`), []int{1}} {
+		if _, err := DecodeChunkObject(key, value); err == nil {
+			t.Errorf("decoded %#v as an object", value)
+		}
+	}
+	raw, err := EncodeChunkObject(struct{ ID uint64 }{^uint64(0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj, err := DecodeChunkObject(key, raw)
+	if err != nil || obj["ID"] != json.Number("18446744073709551615") {
+		t.Errorf("decoded %#v, err %v", obj, err)
 	}
 }

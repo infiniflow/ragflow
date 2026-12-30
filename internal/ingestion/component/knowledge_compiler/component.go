@@ -31,6 +31,7 @@ import (
 	"ragflow/internal/agent/runtime"
 	clog "ragflow/internal/common"
 	enginetypes "ragflow/internal/engine/types"
+	entitymodels "ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
 	"ragflow/internal/ingestion/component/knowledge_compiler/mindmap"
@@ -39,7 +40,6 @@ import (
 	"ragflow/internal/ingestion/component/knowledge_compiler/wiki"
 	"ragflow/internal/ingestion/component/progress"
 	"ragflow/internal/ingestion/component/schema"
-	"ragflow/internal/ingestion/llmcache"
 	"ragflow/internal/tokenizer"
 
 	"go.uber.org/zap"
@@ -124,11 +124,11 @@ func (c *KnowledgeCompilerComponent) Invoke(ctx context.Context, db *gorm.DB, in
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	cacheBefore := llmcache.Snapshot()
+	cacheBefore := entitymodels.SnapshotModelCacheStats()
 	defer func() {
-		delta := llmcache.Snapshot().Sub(cacheBefore)
+		delta := entitymodels.SnapshotModelCacheStats().Sub(cacheBefore)
 		if delta.Hits+delta.Misses+delta.Writes+delta.WriteErrors+delta.LookupErrors > 0 {
-			clog.Info("knowledge_compiler: LLM cache stats",
+			clog.Info("knowledge_compiler: model cache stats",
 				zap.Int64("hits", delta.Hits), zap.Int64("misses", delta.Misses),
 				zap.Int64("writes", delta.Writes), zap.Int64("write_errors", delta.WriteErrors),
 				zap.Int64("lookup_errors", delta.LookupErrors), zap.Int64("evictions", delta.Evictions))
@@ -157,7 +157,7 @@ func (c *KnowledgeCompilerComponent) Invoke(ctx context.Context, db *gorm.DB, in
 	// template's kind (see common.KindToVariant), not from the DSL.
 	specs, err := resolveTemplateSpecs(ctx, db, tenantID, param)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", common.ErrConfigUnavailable, err)
 	}
 
 	for _, spec := range specs {
@@ -210,7 +210,13 @@ func (c *KnowledgeCompilerComponent) Invoke(ctx context.Context, db *gorm.DB, in
 
 		deps, err := common.ResolveDeps(ctx, tenantID, specParam.LLMID, specParam.EmbeddingModel)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: %w", common.ErrConfigUnavailable, err)
+		}
+		if store := common.MapCheckpointStoreFromContext(ctx); store != nil {
+			deps.MapCheckpoints = store
+		}
+		if specParam.MapCheckpointAttempt > 0 {
+			deps.MapCheckpointAttempt = specParam.MapCheckpointAttempt
 		}
 		deps.Chat = common.WithChatSettings(deps.Chat, specParam.ChatSettings)
 		if maxTokens := specParam.ChatSettings.MaxTokens; maxTokens != nil && (deps.ModelMaxOutput <= 0 || *maxTokens < deps.ModelMaxOutput) {
@@ -287,6 +293,30 @@ func (c *KnowledgeCompilerComponent) Invoke(ctx context.Context, db *gorm.DB, in
 	// are retrieved by the same queries, so they tokenize with the dataset
 	// language the Tokenizer component uses.
 	language := globals.GlobalOrInput(ctx, inputs, "lang", "English")
+	if param.EmitCompiledProducts {
+		result := mergeChunks(inputs, nil)
+		products := make([]any, 0, len(out.Products))
+		for _, p := range out.Products {
+			entry := map[string]any{"content": p.Content}
+			if ids := common.MetaStringSlice(p.Meta, "source_chunk_ids"); len(ids) > 0 {
+				entry["source_chunk_ids"] = ids
+			}
+			products = append(products, entry)
+		}
+		result["compiled_products"] = products
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		(progress.Window{Span: 1}).Report(ctx, 1)
+		return result, nil
+	}
+	// Convert the compiled products into chunk-aligned docs (matching
+	// conf/infinity_mapping.json) and merge them into the upstream input
+	// chunks. The component stays DB-independent and no longer routes through a
+	// separate writer seam: its output is plain chunks.
+	// Compiled rows share the dataset's chunk table with the parsed chunks and
+	// are retrieved by the same queries, so they tokenize with the dataset
+	// language the Tokenizer component uses.
 	compiled := productsToChunkDocs(out.Products, language)
 	// Per-doc telemetry: confirm how many compiled rows (and specifically
 	// wiki_page wiki sections vs pages) this single document produced, so a
@@ -370,6 +400,9 @@ func resolveTemplateSpecs(ctx context.Context, db *gorm.DB, tenantID string, par
 // resolveTemplateSpecs so the narrowing step runs on every selector path
 // instead of being repeated in each branch.
 func loadTemplateSpecs(ctx context.Context, db *gorm.DB, tenantID string, param common.Param) ([]common.TemplateInfo, error) {
+	if param.ResolvedTemplate != nil {
+		return []common.TemplateInfo{*param.ResolvedTemplate}, nil
+	}
 	if param.BuiltinCompilerID != "" {
 		info, err := common.ResolveBuiltinCompiler(ctx, param.BuiltinCompilerID)
 		if err != nil {
@@ -872,7 +905,7 @@ func mergeChunks(inputs map[string]any, compiled []schema.ChunkDoc) map[string]a
 	// Forward the chunker-shaped pass-through envelope so downstream
 	// components (e.g. Tokenizer) see the same top-level identity keys the
 	// upstream chunker would carry. Only present keys are forwarded.
-	for _, k := range []string{"name", "tenant_id", "kb_id"} {
+	for _, k := range []string{"name", "tenant_id", "kb_id", "window_sources", "memory_id"} {
 		if v, ok := inputs[k]; ok {
 			out[k] = v
 		}

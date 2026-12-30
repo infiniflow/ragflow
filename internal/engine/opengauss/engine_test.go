@@ -28,6 +28,35 @@ import (
 	"ragflow/internal/server/config"
 )
 
+func TestPDFOutlineCodec(t *testing.T) {
+	engine := new(Engine)
+	const field = "__outline__"
+	for _, outline := range []any{
+		[]any{map[string]any{"title": "目录\n\"A\"", "depth": 1.0}},
+		[]any{}, nil, "", "[invalid",
+	} {
+		row, err := engine.normalizeChunk(map[string]any{field: outline})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := decodeColumnValue("chunk", field, row[field]); !reflect.DeepEqual(got, outline) {
+			t.Errorf("round trip = %#v, want %#v", got, outline)
+		}
+	}
+	const text = `[{"title":"A"}]`
+	for _, input := range []any{text, []map[string]any{{"title": "A"}}} {
+		if got, err := engine.encodeUpdateValue("chunk", field, input); err != nil || got != text {
+			t.Fatalf("encoded outline = %#v, %v", got, err)
+		}
+	}
+	if _, err := engine.encodeUpdateValue("chunk", field, []any{make(chan int)}); err == nil {
+		t.Fatal("expected invalid outline to fail encoding")
+	}
+	if got := decodeColumnValue("chunk", "content_with_weight", text); got != text {
+		t.Fatalf("unexpected conversion of ordinary text: %#v", got)
+	}
+}
+
 func TestScopedReportShapes(t *testing.T) {
 	engine := new(Engine)
 	tables := map[string][]string{"ragflow_reports": {"east"}}
@@ -125,5 +154,67 @@ func TestMemoryEmbeddingsAndTokenOffsets(t *testing.T) {
 		if _, err := encodeIntegerArray("position_int", bad); err == nil {
 			t.Errorf("accepted invalid position %v", bad)
 		}
+	}
+}
+
+func TestDefaultChunkSelectFields(t *testing.T) {
+	columns := map[string]columnMeta{
+		"q_2_vec":       {},
+		"q_3_vec":       {},
+		"q_2_vec_extra": {},
+	}
+
+	baseFields := []string{
+		"doc_id",
+		"docnm_kwd",
+		"kb_id",
+		"content_with_weight",
+		"doc_type_kwd",
+		"img_id",
+		"position_int",
+	}
+
+	fields := defaultChunkSelectFields(false, columns)
+
+	if !reflect.DeepEqual(fields, baseFields) {
+		t.Fatalf("default fields = %#v, want %#v", fields, baseFields)
+	}
+
+	fields = defaultChunkSelectFields(true, columns)
+
+	expectedMetadata := []string{
+		"doc_id",
+		"docnm_kwd",
+		"kb_id",
+		"content_with_weight",
+		"doc_type_kwd",
+		"img_id",
+		"position_int",
+		"extra",
+		"available_int",
+		"chunk_order_int",
+	}
+
+	if len(fields) != 12 {
+		t.Fatalf("IncludeUnavailable fields count = %d, want 12; fields = %#v", len(fields), fields)
+	}
+
+	if !reflect.DeepEqual(fields[:10], expectedMetadata) {
+		t.Fatalf("IncludeUnavailable metadata = %#v, want %#v", fields[:10], expectedMetadata)
+	}
+
+	found := make(map[string]bool)
+	for _, field := range fields {
+		found[field] = true
+	}
+
+	for _, vector := range []string{"q_2_vec", "q_3_vec"} {
+		if !found[vector] {
+			t.Errorf("dynamic vector column %q was not included", vector)
+		}
+	}
+
+	if found["q_2_vec_extra"] {
+		t.Error("non-vector column q_2_vec_extra should not be included")
 	}
 }
