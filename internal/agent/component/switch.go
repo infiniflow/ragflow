@@ -390,74 +390,84 @@ func evaluateClause(clause map[string]any, state *runtime.CanvasState) (bool, er
 	right := clause["right"]
 	lv := leftValue(left, state)
 	switch op {
-	case "==", "!=", ">", "<", ">=", "<=":
-		// Keep a sole float64 reference's binary value: rendering it as text
-		// writes the shortest decimal form, which can denote a different number.
-		if match := runtime.VarRefPattern.FindStringSubmatch(left); len(match) > 1 && match[0] == left {
-			if value, err := state.GetVar(match[1]); err == nil {
-				if f, ok := value.(float64); ok && !math.IsNaN(f) && !math.IsInf(f, 0) {
-					lv = f
-				}
-			}
-		}
+	case "==":
+		return equalFoldValues(preserveFloat64Operand(left, state, lv), right), nil
+	case "!=":
+		return !equalFoldValues(preserveFloat64Operand(left, state, lv), right), nil
+	case ">", "<", ">=", "<=":
+		return evaluateSwitchOrderedComparison(op, preserveFloat64Operand(left, state, lv), right), nil
+	case "contains", "not contains", "start with", "end with":
+		return evaluateSwitchStringOperator(op, lv, right), nil
 	}
+	return false, fmt.Errorf("unknown operator %q", op)
+}
 
+// preserveFloat64Operand keeps a sole float64 reference's binary value:
+// rendering it as text writes the shortest decimal form, which can denote a
+// different number.
+func preserveFloat64Operand(left string, state *runtime.CanvasState, fallback any) any {
+	match := runtime.VarRefPattern.FindStringSubmatch(left)
+	if len(match) <= 1 || match[0] != left {
+		return fallback
+	}
+	value, err := state.GetVar(match[1])
+	if err != nil {
+		return fallback
+	}
+	if f, ok := value.(float64); ok && !math.IsNaN(f) && !math.IsInf(f, 0) {
+		return f
+	}
+	return fallback
+}
+
+func evaluateSwitchOrderedComparison(op string, lv, right any) bool {
+	// An operand that does not parse as a number makes the clause a
+	// non-match instead of an error: the comparison value comes
+	// straight from the condition config and defaults to "" (the
+	// component's check() only requires a branch target), so a
+	// numeric variable against an empty or text value used to abort
+	// the whole canvas run. Falling through to the next condition or
+	// the else targets matches how the string operators already
+	// tolerate unparseable operands.
+	cmp, ok := compareSwitchNumbers(lv, right)
+	if !ok {
+		return false
+	}
+	switch op {
+	case ">":
+		return cmp > 0
+	case "<":
+		return cmp < 0
+	case ">=":
+		return cmp >= 0
+	default:
+		return cmp <= 0
+	}
+}
+
+func evaluateSwitchStringOperator(op string, lv, right any) bool {
 	// For the four string operators, coerce nil on either side to "".
 	// In Python this avoids AttributeError on `.lower()`; in Go there's
 	// no crash (fmt renders nil as "<nil>"), but Python's semantic —
 	// where "foo" contains None is True — diverges from Go's "<nil>"
 	// rendering. Coercing to "" aligns the Go port with Python.
-	if op == "contains" || op == "not contains" || op == "start with" || op == "end with" {
-		if lv == nil {
-			lv = ""
-		}
-		if right == nil {
-			right = ""
-		}
+	if lv == nil {
+		lv = ""
 	}
-
+	if right == nil {
+		right = ""
+	}
+	ls, rs := fmt.Sprintf("%v", lv), fmt.Sprintf("%v", right)
 	switch op {
-	case "==":
-		return equalFoldValues(lv, right), nil
-	case "!=":
-		return !equalFoldValues(lv, right), nil
 	case "contains":
-		ls, rs := fmt.Sprintf("%v", lv), fmt.Sprintf("%v", right)
-		return common.ContainsFold(ls, rs), nil
+		return common.ContainsFold(ls, rs)
 	case "not contains":
-		ls, rs := fmt.Sprintf("%v", lv), fmt.Sprintf("%v", right)
-		return !common.ContainsFold(ls, rs), nil
+		return !common.ContainsFold(ls, rs)
 	case "start with":
-		ls, rs := fmt.Sprintf("%v", lv), fmt.Sprintf("%v", right)
-		return strings.HasPrefix(strings.ToLower(ls), strings.ToLower(rs)), nil
-	case "end with":
-		ls, rs := fmt.Sprintf("%v", lv), fmt.Sprintf("%v", right)
-		return strings.HasSuffix(strings.ToLower(ls), strings.ToLower(rs)), nil
-	case ">", "<", ">=", "<=":
-		// An operand that does not parse as a number makes the clause a
-		// non-match instead of an error: the comparison value comes
-		// straight from the condition config and defaults to "" (the
-		// component's check() only requires a branch target), so a
-		// numeric variable against an empty or text value used to abort
-		// the whole canvas run. Falling through to the next condition or
-		// the else targets matches how the string operators already
-		// tolerate unparseable operands.
-		cmp, ok := compareSwitchNumbers(lv, right)
-		if !ok {
-			return false, nil
-		}
-		switch op {
-		case ">":
-			return cmp > 0, nil
-		case "<":
-			return cmp < 0, nil
-		case ">=":
-			return cmp >= 0, nil
-		default:
-			return cmp <= 0, nil
-		}
+		return strings.HasPrefix(strings.ToLower(ls), strings.ToLower(rs))
+	default:
+		return strings.HasSuffix(strings.ToLower(ls), strings.ToLower(rs))
 	}
-	return false, fmt.Errorf("unknown operator %q", op)
 }
 
 // leftValue resolves a {{...}} reference against state. References

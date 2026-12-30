@@ -128,35 +128,37 @@ func TestSwitch_LargeIntegerRoutesToMatchingBranch(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			s, err := NewSwitchComponent(nil)
-			if err != nil {
-				t.Fatalf("NewSwitchComponent: %v", err)
-			}
-			state := canvas.NewCanvasState("run-large-id", "task-large-id")
-			state.Sys["id"] = c.left
-			ctx := withStateForTest(t.Context(), state)
-			inputs := map[string]any{
-				"conditions": []any{
-					map[string]any{
-						"op": "and",
-						"clauses": []any{
-							map[string]any{"left": "{{sys.id}}", "op": c.op, "right": c.right},
-						},
-						"to": "same_id",
-					},
-				},
-				"default": "fallback",
-			}
-			out, err := s.Invoke(ctx, nil, inputs)
-			if err != nil {
-				t.Fatalf("Invoke: %v", err)
-			}
-			targets := nextTargets(out)
+			targets := routeSwitch(t, "{{sys.id}}", c.op, c.right, map[string]any{"id": c.left}, "same_id", "fallback")
 			if len(targets) != 1 || targets[0] != c.want {
 				t.Errorf("%#v %s %#v routed %v, want %s", c.left, c.op, c.right, targets, c.want)
 			}
 		})
 	}
+}
+
+// routeSwitch runs a single-clause Switch through Invoke and returns the
+// selected targets. An empty to omits the explicit target.
+func routeSwitch(t *testing.T, left, op string, right any, sys map[string]any, to, defaultTarget string) []string {
+	t.Helper()
+	s, err := NewSwitchComponent(nil)
+	if err != nil {
+		t.Fatalf("NewSwitchComponent: %v", err)
+	}
+	state := canvas.NewCanvasState("run-switch", "task-switch")
+	for k, v := range sys {
+		state.Sys[k] = v
+	}
+	clause := map[string]any{"left": left, "op": op, "right": right}
+	group := map[string]any{"op": "and", "clauses": []any{clause}}
+	if to != "" {
+		group["to"] = to
+	}
+	inputs := map[string]any{"conditions": []any{group}, "default": defaultTarget}
+	out, err := s.Invoke(withStateForTest(t.Context(), state), nil, inputs)
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	return nextTargets(out)
 }
 
 func checkSwitchOperators(t *testing.T, left, right any, order int) {
