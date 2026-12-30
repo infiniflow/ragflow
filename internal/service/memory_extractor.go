@@ -465,7 +465,7 @@ func (s *MemoryMessageService) resumeMemoryTask(ctx context.Context, task *entit
 			_ = s.updateTaskProgress(ctx, task, 0.5, fmt.Sprintf("Extracted %d messages from raw dialogue.", len(extraction)))
 
 		case entity.MemoryTaskStateExtracted:
-			if len(task.Extraction) > 0 || s.memories.effectiveIngestConfig().WriteTopics {
+			if len(task.Extraction) > 0 {
 				if err := loadInput(); err != nil {
 					return err
 				}
@@ -484,17 +484,6 @@ func (s *MemoryMessageService) resumeMemoryTask(ctx context.Context, task *entit
 				return fmt.Errorf("memory: task %s before storage checkpoint: %w", task.TaskID, dao.ErrMemoryTaskLeaseLost)
 			}
 			task.State = entity.MemoryTaskStateStored
-			if s.memories.effectiveIngestConfig().WriteTopics {
-				mem, cfgErr := s.memories.getMemoryConfig(ctx, task.MemoryID)
-				if cfgErr != nil || mem.Memory.MemoryType == dao.MemoryTypeRaw {
-					continue
-				}
-				// The session's own order is a property no fact row carries: one
-				// statement is one claim, and a question about the order the user
-				// raised things cannot be answered from claims alone. Derive it
-				// here, where the transcript is in hand and the order is known.
-				s.storeSessionTopics(ctx, mem, msg, task)
-			}
 
 		case entity.MemoryTaskStateStored:
 			return s.completeExtraction(ctx, task, leaseOwner)

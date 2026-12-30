@@ -394,6 +394,14 @@ func (s *MemoryMessageService) resumeRawMemoryTask(ctx context.Context, task *en
 			return fmt.Errorf("memory raw: planned document %s is not readable after write", remaining[0]["id"])
 		}
 	}
+	if s.memories.effectiveIngestConfig().WriteTopics {
+		if err := s.storeSessionTopics(ctx, mem, write.Message, task); err != nil {
+			return err
+		}
+	}
+	if err := memoryTaskContextError(ctx); err != nil {
+		return err
+	}
 	return s.handoffRawMemoryTask(ctx, task, leaseOwner)
 }
 

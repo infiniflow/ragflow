@@ -6385,8 +6385,8 @@ The server reads Memory settings from environment variables at startup. Characte
 
 | Environment variable | Default | Behavior |
 | --- | --- | --- |
-| `RAGFLOW_MEMORY_INGEST_WRITE_TOPICS` | `false` | Enable topic rows for memories configured for extraction |
-| `RAGFLOW_MEMORY_INGEST_WRITE_TRANSCRIPT` | `false` | Enable transcript chunks for memories configured for extraction |
+| `RAGFLOW_MEMORY_INGEST_WRITE_TOPICS` | `false` | Enable ordered topic rows for each accepted raw conversation |
+| `RAGFLOW_MEMORY_INGEST_WRITE_TRANSCRIPT` | `false` | Enable transcript chunks for each accepted raw conversation, including raw-only memories |
 | `RAGFLOW_MEMORY_GRAPH_WRITE_LINKS` | `false` | Enable automatic temporal, semantic, and causal edge writes for eligible extraction batches |
 
 Each extraction request carries the original RFC 3339 timestamps of the turns whose text appears in its window. Prompts can also include the memory scope and earlier context. Writes that exceed a target, turn, or character limit return business code `101` before creating tasks or storing messages.
@@ -6398,7 +6398,7 @@ Each extraction request carries the original RFC 3339 timestamps of the turns wh
 | `RAGFLOW_MEMORY_INGEST_MAX_BATCH_CHARS` | `768000` | Maximum total length of the turns' `user_input` and `agent_response` |
 | `RAGFLOW_MEMORY_ANSWER_MAX_CONTEXT_TOKENS` | `16384` | Answer context budget in tokens (minimum 8) |
 | `RAGFLOW_MEMORY_INGEST_WINDOW_CHARS` | `3000` | Facts extraction window budget |
-| `RAGFLOW_MEMORY_INGEST_TRANSCRIPT_WINDOW_CHARS` | `3000` | Transcript chunk budget frozen at acceptance. Set both variables explicitly to keep a shared custom budget after upgrade. Raw-only memories never write chunks. |
+| `RAGFLOW_MEMORY_INGEST_TRANSCRIPT_WINDOW_CHARS` | `3000` | Transcript chunk budget frozen at acceptance. Set both variables explicitly to keep a shared custom budget after upgrade. Applies to raw-only memories when transcript writes are enabled. |
 | `RAGFLOW_MEMORY_INGEST_EARLIER_CONTEXT_CHARS` | `6000` | Size limit for prior conversation context. `0` disables the lookup. |
 | `RAGFLOW_MEMORY_CONSOLIDATION_BATCH_SIZE` | `200` | Maximum source rows loaded per consolidation pass |
 | `RAGFLOW_MEMORY_CONSOLIDATION_MERGE_BATCH_SIZE` | `12` | Maximum source rows in one merge request, at most `batch_size` |
@@ -6819,7 +6819,7 @@ Reports whether a memory has finished ingesting, without returning its rows. Pol
 - `rows`: `object`. Live row counts include enabled, unforgotten parent `raw` rows, extracted `facts`, the `transcript` channel, the `topics` channel, and merged `observations`.
 - `tasks.outstanding` counts unfinished extraction and consolidation tasks, including raw writes in progress and retries.
 - `consolidation.status` is one of `idle`, `pending`, `running`, `waiting`, `failed` or `exhausted`. Use `POST /api/v1/memories/{memory_id}/consolidate` to restart an exhausted pass. Use `POST /api/v1/memories/{memory_id}/consolidation/reset` to retry the isolated rows counted by `failed_rows`.
-- `settled` is true when no tasks are outstanding, consolidation is idle, and either derived output exists (excluding raw and transcript rows) or a task has completed for the configured mode (raw write for raw-only memories, extraction otherwise) (even if all completed source `raw` messages were later forgotten or disabled). A raw-only memory or a successful extraction with zero facts can settle. Check `rows.facts` for fact availability. An unused memory or a memory with only failed writes remains unsettled. Isolated rows alone do not prevent readiness. If required counters or state cannot be read, the endpoint returns an error.
+- `settled` is true when no tasks are outstanding, consolidation is idle, and either derived output exists (excluding raw, transcript, and topic rows) or a task has completed for the configured mode (raw write for raw-only memories, extraction otherwise) (even if all completed source `raw` messages were later forgotten or disabled). A raw-only memory or a successful extraction with zero facts can settle. Check `rows.facts` for fact availability. An unused memory or a memory with only failed writes remains unsettled. Isolated rows alone do not prevent readiness. If required counters or state cannot be read, the endpoint returns an error.
 
 ### Retrieve Memory Facts
 

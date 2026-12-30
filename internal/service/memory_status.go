@@ -63,8 +63,9 @@ func (s *MemoryService) GetMemoryStatus(ctx context.Context, memoryID string) (m
 			return nil, err
 		}
 		rows[family.label] = count
-		// Transcript chunks can survive a failed raw write.
-		if family.messageType != memoryTranscriptMessageType && family.messageType != "raw" && count > 0 {
+		// Transcript chunks and topic rows can survive a failed raw write.
+		if family.messageType != memoryTranscriptMessageType && family.messageType != memoryTopicsMessageType &&
+			family.messageType != "raw" && count > 0 {
 			hasOutput = true
 		}
 	}

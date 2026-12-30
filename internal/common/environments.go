@@ -639,11 +639,12 @@ const (
 	EnvChapterConcurrency         = "PARSER_CHAPTER_CONCURRENCY"
 
 	// Memory ingestion.
-	// EnvMemoryIngestWriteTopics enables writing topic rows during extraction.
+	// EnvMemoryIngestWriteTopics enables writing ordered topic rows when each raw
+	// conversation is prepared.
 	// Defaults to false.
 	EnvMemoryIngestWriteTopics = "RAGFLOW_MEMORY_INGEST_WRITE_TOPICS"
-	// EnvMemoryIngestWriteTranscript enables storing transcript chunks for memories
-	// with extraction enabled. Defaults to false.
+	// EnvMemoryIngestWriteTranscript enables storing transcript chunks for every
+	// memory raw write, including raw-only memories. Defaults to false.
 	EnvMemoryIngestWriteTranscript = "RAGFLOW_MEMORY_INGEST_WRITE_TRANSCRIPT"
 	// EnvMemoryIngestMaxMemoryIDs limits distinct target memories per write request.
 	// Defaults to 16.

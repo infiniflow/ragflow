@@ -380,7 +380,7 @@ func TestQueueSaveToMemoryTaskTranscriptSetting(t *testing.T) {
 	}{
 		{"default", dao.MemoryTypeRaw | dao.MemoryTypeFacts, false, false},
 		{"enabled", dao.MemoryTypeRaw | dao.MemoryTypeFacts, true, true},
-		{"raw only", dao.MemoryTypeRaw, true, false},
+		{"raw only", dao.MemoryTypeRaw, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := setupConsolidationTestDB(t)

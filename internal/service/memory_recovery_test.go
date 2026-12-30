@@ -397,8 +397,10 @@ func TestMemoryRecoveryStatus(t *testing.T) {
 	seedExtractTask(t, dao.DB, "failed", "mem-owned", entity.MemoryTaskStateFailed)
 	store.counts["raw"] = 1
 	store.counts[memoryTranscriptMessageType] = 1
+	store.counts[memoryTopicsMessageType] = 1
 	check(false, 0)
 	store.counts[memoryTranscriptMessageType] = 0
+	check(false, 0)
 	if err := dao.DB.Create(&entity.MemoryTask{TaskID: "success", Kind: entity.MemoryTaskKindRaw, MemoryID: "mem-owned", SourceID: 42, Input: entity.JSONMap{}, State: entity.MemoryTaskStateCompleted}).Error; err != nil {
 		t.Fatal(err)
 	}
