@@ -2397,6 +2397,110 @@ func TestImageDescriptionPagination(t *testing.T) {
 	}
 }
 
+type batchImageScanEngine struct {
+	engine.DocEngine
+	owners       []map[string]any
+	children     []map[string]any
+	childScans   int
+	ownerLookups int
+}
+
+func filterStrings(v any) map[string]struct{} {
+	out := make(map[string]struct{})
+	switch values := v.(type) {
+	case []string:
+		for _, value := range values {
+			out[value] = struct{}{}
+		}
+	case string:
+		out[values] = struct{}{}
+	}
+	return out
+}
+
+func (e *batchImageScanEngine) Walk(_ context.Context, req *types.SearchRequest, visit func([]map[string]any) error) error {
+	if momFilter, ok := req.Filter["mom_id"]; ok {
+		e.childScans++
+		parents := filterStrings(momFilter)
+		docs := filterStrings(req.Filter["doc_id"])
+		var rows []map[string]any
+		for _, child := range e.children {
+			if _, ok := parents[common.FirstEngineString(child["mom_id"])]; !ok {
+				continue
+			}
+			if _, ok := docs[common.FirstEngineString(child["doc_id"])]; !ok {
+				continue
+			}
+			rows = append(rows, child)
+		}
+		return visit(rows)
+	}
+	e.ownerLookups++
+	ids := filterStrings(req.Filter["id"])
+	var rows []map[string]any
+	for _, owner := range e.owners {
+		if _, ok := ids[common.FirstEngineString(owner["id"])]; ok {
+			rows = append(rows, owner)
+		}
+	}
+	return visit(rows)
+}
+
+func TestImageDescriptionFilterBatchesHiddenParentChildScans(t *testing.T) {
+	const parentCount = 64
+	eng := &batchImageScanEngine{}
+	result := &RetrievalSearchResult{
+		IndexNames: []string{"idx"},
+		Field:      make(map[string]map[string]interface{}, parentCount),
+	}
+	ranked := make([]int, 0, parentCount)
+	for i := 0; i < parentCount; i++ {
+		parentID := fmt.Sprintf("p-%d", i)
+		docID := fmt.Sprintf("doc-%d", i%2)
+		imageID := fmt.Sprintf("img-%d", i)
+		parent := map[string]any{
+			"id": parentID, "doc_id": docID, "kb_id": "kb", "content_with_weight": "original",
+			"available_int": 0, "chunk_order_int": common.ParentChunkOrderBase,
+		}
+		entity.SetChunkImageRefs(parent, []entity.ChunkImageRef{{ImageID: imageID}})
+		eng.owners = append(eng.owners, parent)
+		eng.children = append(eng.children, map[string]any{
+			"id": fmt.Sprintf("text-%d", i), "doc_id": docID, "kb_id": "kb", "mom_id": parentID,
+			"content_with_weight": "child text", "available_int": map[bool]int{true: 1, false: 0}[i%4 != 3],
+		})
+		eng.children = append(eng.children, map[string]any{
+			"id": fmt.Sprintf("desc-%d", i), "doc_id": docID, "kb_id": "kb", "mom_id": parentID,
+			"content_with_weight": "rocket image", "available_int": 1,
+			"extra": map[string]any{"source_image_id": imageID},
+		})
+		descID := fmt.Sprintf("hit-%d", i)
+		result.IDs = append(result.IDs, descID)
+		result.Field[descID] = map[string]any{
+			"id": descID, "doc_id": docID, "kb_id": "kb", "mom_id": parentID,
+			"content_with_weight": "rocket image", "source_image_id": imageID,
+			"extra": map[string]any{"source_image_id": imageID},
+		}
+		ranked = append(ranked, i)
+	}
+
+	service := &RetrievalService{docEngine: eng}
+	kept, err := service.filterImageDescriptions(t.Context(), result, ranked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if eng.childScans != 1 {
+		t.Fatalf("child scans = %d, want 1 for one owner batch", eng.childScans)
+	}
+	if len(kept) != 48 {
+		t.Fatalf("kept descriptions = %d, want 48 enabled-parent descriptions", len(kept))
+	}
+	for _, idx := range kept {
+		if idx%4 == 3 {
+			t.Fatalf("kept description %d whose only text child is disabled", idx)
+		}
+	}
+}
+
 func TestImageDescriptionVisibleOwner(t *testing.T) {
 	parent := map[string]any{"id": "p", "doc_id": "d", "kb_id": "kb", "content_with_weight": "original", "available_int": 1, "doc_type_kwd": "table", "img_id": "kb-preview"}
 	refs := []entity.ChunkImageRef{{ImageID: "kb-A"}}
