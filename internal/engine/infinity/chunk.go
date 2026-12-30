@@ -625,7 +625,9 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 	// per id, last wins. Repeats across batches need nothing: the delete below covers them.
 	insertChunks = dedupeByChunkID(insertChunks)
 
-	// A memory worker can lose its lease while preparing or replacing rows.
+	// Cancellation is only honored before replacing memory rows. Once the old
+	// rows are deleted, every replacement batch must finish so a lost lease or
+	// shutdown cannot lose the historical entities stored in those rows.
 	if err := ctx.Err(); memoryIndex && err != nil {
 		return nil, err
 	}
@@ -643,9 +645,6 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 	for start := 0; start < len(insertChunks); start += infinityMaxInsertRows {
 		end := min(start+infinityMaxInsertRows, len(insertChunks))
 		batch := insertChunks[start:end]
-		if err := ctx.Err(); memoryIndex && err != nil {
-			return nil, err
-		}
 		if _, err = table.Insert(batch); err != nil {
 			common.Warn("Infinity insert failed",
 				zap.String("tableName", tableName),
