@@ -237,10 +237,7 @@ func TestDocumentListIncludesScheduledIngestionStatus(t *testing.T) {
 	if err != nil || total != 1 || len(documents) != 1 {
 		t.Fatalf("filter scheduled documents: got %d (total %d), err %v", len(documents), total, err)
 	}
-	count, err := dao.CountByKBIDWithOptions(t.Context(), db, opts)
-	if err != nil || count != total {
-		t.Fatalf("count scheduled documents: got %d, want list total %d, err %v", count, total, err)
-	}
+	assertDocumentCountMatchesList(t, dao, db, opts, total)
 	ids, err := dao.ListIDsByKBIDWithOptions(t.Context(), db, opts)
 	if err != nil || len(ids) != 1 || ids[0] != "doc-scheduled" {
 		t.Fatalf("filter scheduled document IDs: got %v, err %v", ids, err)
@@ -254,6 +251,14 @@ func TestDocumentListIncludesScheduledIngestionStatus(t *testing.T) {
 	}
 	if db.Migrator().HasColumn(&entity.Document{}, "run") {
 		t.Fatal("document list query added the legacy run column")
+	}
+}
+
+func assertDocumentCountMatchesList(t *testing.T, dao *DocumentDAO, db *gorm.DB, opts DocumentListOptions, expected int64) {
+	t.Helper()
+	count, err := dao.CountByKBIDWithOptions(t.Context(), db, opts)
+	if err != nil || count != expected {
+		t.Fatalf("count scheduled documents: got %d, want list total %d, err %v", count, expected, err)
 	}
 }
 
