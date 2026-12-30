@@ -222,8 +222,8 @@ class Session(Base):
 
         message = self._structure_answer(json_data)
         if event == "message_end":
-            message.content = ""
-            if not message.reference:
+            # Keep the final frame's content: it may carry the tail of the answer, and ask() records the last non-empty content.
+            if not message.content and not message.reference:
                 return None
         return message
 
