@@ -26,14 +26,15 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component"
-	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
 	"ragflow/internal/server/config"
 )
 
-func TestMemoryRawHandoff(t *testing.T) {
+func rawFactsTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
 	db := setupConsolidationTestDB(t)
 	pool, err := db.DB()
 	if err != nil {
@@ -43,6 +44,11 @@ func TestMemoryRawHandoff(t *testing.T) {
 	if err := db.Model(&entity.Memory{}).Where("id = ?", "mem-1").Update("memory_type", dao.MemoryTypeRaw|dao.MemoryTypeFacts).Error; err != nil {
 		t.Fatal(err)
 	}
+	return db
+}
+
+func TestMemoryRawHandoff(t *testing.T) {
+	db := rawFactsTestDB(t)
 	ctx := t.Context()
 	store := &recoveryStore{sources: map[string]map[string]any{}}
 	cfg := config.DefaultMemoryIngestConfig()
@@ -236,7 +242,7 @@ func TestMemoryRawSectionOrder(t *testing.T) {
 		{UserInput: "问", AgentResponse: "答", Execution: []MemoryExecutionSection{{"read", "甲🙂"}, {"read", "乙"}, {"edit", "改动"}, {"read", "确认"}}},
 		{UserInput: "next", AgentResponse: "ok"},
 	})
-	meta, err := encodeMemoryRawMeta(rendered.Turns, time.Time{})
+	meta, err := encodeMemoryRawMeta(rendered.Turns, time.Time{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,15 +286,7 @@ func TestMemoryRawMalformedOffsets(t *testing.T) {
 
 func TestMemoryRawLeaseAndExtraction(t *testing.T) {
 	ctx := t.Context()
-	db := setupConsolidationTestDB(t)
-	pool, err := db.DB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { pool.Close() })
-	if err := db.Model(&entity.Memory{}).Where("id = ?", "mem-1").Update("memory_type", dao.MemoryTypeRaw|dao.MemoryTypeFacts).Error; err != nil {
-		t.Fatal(err)
-	}
+	db := rawFactsTestDB(t)
 	store := &recoveryStore{sources: map[string]map[string]any{}}
 	svc := NewMemoryMessageService(NewMemoryService(db, store))
 	svc.taskPublisher = &recordingTaskPublisher{}
@@ -314,11 +312,7 @@ func TestMemoryRawLeaseAndExtraction(t *testing.T) {
 	if _, err := svc.HandleSaveToMemoryTask(ctx, id, "new"); err != nil {
 		t.Fatal(err)
 	}
-	chat := &memoryCompileTestChat{reply: `{"items":[]}`}
-	kccommon.SetDepsResolver(func(context.Context, string, string, string) (kccommon.Deps, error) {
-		return kccommon.Deps{Chat: chat, Embed: memoryCompileTestEmbedder{}}, nil
-	})
-	t.Cleanup(func() { kccommon.SetDepsResolver(nil) })
+	chat := useEmptyMemoryExtraction(t)
 	fid := memoryExtractionTaskID(id)
 	for _, owner := range []string{"extract", "duplicate"} {
 		if _, err := svc.HandleSaveToMemoryTask(ctx, fid, owner); err != nil {
@@ -328,5 +322,126 @@ func TestMemoryRawLeaseAndExtraction(t *testing.T) {
 	f, err := svc.memoryTaskDAO.GetByID(ctx, db, fid)
 	if err != nil || f.State != entity.MemoryTaskStateCompleted || len(chat.requests) != 1 || !strings.Contains(chat.requests[0].UserPrompt, msg.UserInput) {
 		t.Fatalf("%+v %v calls %d", f, err, len(chat.requests))
+	}
+}
+
+func TestMemoryRawInterruptedPreparation(t *testing.T) {
+	ctx := t.Context()
+	db := rawFactsTestDB(t)
+	svc := NewMemoryMessageService(NewMemoryService(db, &recoveryStore{}))
+	pub := &recordingTaskPublisher{}
+	svc.taskPublisher = pub
+	projection, task := newMemoryTaskPair("interrupted", "mem-1", 42, memoryNow())
+	task.State = entity.MemoryTaskStatePreparing
+	if err := svc.insertMemoryTask(ctx, projection, task); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ReconcileMemoryTasks(ctx, 10); err != nil || len(pub.messages) != 1 || pub.messages[0].TaskID != task.TaskID {
+		t.Fatal(pub.messages, err)
+	}
+	if _, err := svc.HandleSaveToMemoryTask(ctx, task.TaskID, "worker"); !errors.Is(err, errPermanentMemoryTask) {
+		t.Fatal(err)
+	}
+	got, err := svc.memoryTaskDAO.GetByID(ctx, db, task.TaskID)
+	if err != nil || got.State != entity.MemoryTaskStateFailed || got.LeaseOwner != "" {
+		t.Fatal(got, err)
+	}
+	if n, err := svc.memoryTaskDAO.CountOutstanding(ctx, db, "mem-1"); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+}
+
+func TestMemoryRawUpgradeInput(t *testing.T) {
+	ctx := t.Context()
+	db := rawFactsTestDB(t)
+	row := buildRawMessage(42, "mem-1", MemoryMessage{AgentID: "a", UserInput: "question", AgentResponse: "answer"})
+	delete(row, "meta")
+	store := &recoveryStore{source: row}
+	svc := NewMemoryMessageService(NewMemoryService(db, store))
+	projection, task := newMemoryTaskPair("pending", "mem-1", 42, memoryNow())
+	task.Input = entity.JSONMap{"agent_id": "a", "user_input": "question", "agent_response": "answer"}
+	if err := svc.insertMemoryTask(ctx, projection, task); err != nil {
+		t.Fatal(err)
+	}
+	chat := useEmptyMemoryExtraction(t)
+	if _, err := svc.HandleSaveToMemoryTask(ctx, task.TaskID, "worker"); err != nil {
+		t.Fatal(err)
+	}
+	if len(chat.requests) != 1 || !strings.Contains(chat.requests[0].UserPrompt, "question") {
+		t.Fatal("missing original question")
+	}
+	m, err := svc.extractionInput(ctx, task)
+	if err != nil || m.UserInput != "question" || m.AgentResponse != "answer" {
+		t.Fatal(m, err)
+	}
+	task.State = entity.MemoryTaskStateExtracted
+	task.Input = entity.JSONMap{"agent_id": "a", "turns": []any{map[string]any{"user_input": "batch", "agent_response": "reply"}}, "original_conversation_at": "2026-03-01T23:30:00-08:00"}
+	m, err = svc.extractionInput(ctx, task)
+	if err != nil || len(m.Turns) != 1 || m.Turns[0].UserInput != "batch" || m.lastTurnAt().original == "" {
+		t.Fatal(m, err)
+	}
+	for key, value := range map[string]any{"status": false, "forget_at": "2026-01-01 00:00:00", "meta": `{"turns":[[1,999,0,0,""]]}`} {
+		old := row[key]
+		row[key] = value
+		if _, err := svc.extractionInput(ctx, task); !errors.Is(err, errPermanentMemoryTask) {
+			t.Fatalf("unexpected fallback for %s: %v", key, err)
+		}
+		row[key] = old
+	}
+	task.Input = entity.JSONMap{"source_id": 42}
+	if _, err := svc.extractionInput(ctx, task); !errors.Is(err, errPermanentMemoryTask) {
+		t.Fatal(err)
+	}
+}
+
+func TestMemoryRawBatchFallbackTime(t *testing.T) {
+	ctx := t.Context()
+	db := rawFactsTestDB(t)
+	store := &recoveryStore{}
+	svc := NewMemoryMessageService(NewMemoryService(db, store))
+	svc.taskPublisher = &recordingTaskPublisher{}
+	const original = "2026-03-01T23:30:00-08:00"
+	msg := MemoryMessage{AgentID: "a", SessionID: "s", Turns: []MemoryTurn{{UserInput: "tomorrow", AgentResponse: "ok"}}}
+	submit := func(key, at string) *QueueSaveResult {
+		t.Helper()
+		local, offset, err := NormalizeConversationAt(at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg.CreatedAt, msg.OriginalConversationAt = local, offset
+		res, err := svc.queueSaveToMemoryTask(ctx, []string{"mem-1"}, msg, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	first := submit("batch", original)
+	if len(first.Tasks) != 1 || !slices.Equal(first.Tasks, submit("batch", original).Tasks) || !submit("batch", "2026-03-08T23:30:00-08:00").Conflict {
+		t.Fatal(first)
+	}
+	record, err := svc.memoryTaskDAO.GetByID(ctx, db, first.Tasks[0].TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write, err := decodeMemoryRawWrite(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs, err := svc.plannedRawDocuments(record.MemoryID, write)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.source = docs[0].Row
+	m, err := svc.memories.readRawMemoryMessage(ctx, "tenant-1", record.MemoryID, record.SourceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := withObservationTime(nil, m.lastTurnAt())["options"].(map[string]any)
+	if options["observation_time"] != original {
+		t.Fatal(options)
+	}
+	msg.Turns[0].CreatedAt = "2026-03-04 00:00:00"
+	if !slices.Equal(submit("timed", original).Tasks, submit("timed", "2026-03-08").Tasks) {
+		t.Fatal("timed turn should override batch fallback")
 	}
 }

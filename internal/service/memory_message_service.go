@@ -116,9 +116,7 @@ func parseMemoryConversationClock(local, original string) memoryConversationCloc
 	return memoryConversationClock{at: at, valid: err == nil && isValidMemoryTime(at)}
 }
 
-// lastTurnAt compares actual instants, which can sort differently from their
-// original wall-clock times. A batch without timed turns uses the request time.
-func (m MemoryMessage) lastTurnAt() memoryConversationClock {
+func (m MemoryMessage) latestTimedTurn() memoryConversationClock {
 	var last memoryConversationClock
 	for _, turn := range m.Turns {
 		clock := parseMemoryConversationClock(turn.CreatedAt, turn.OriginalConversationAt)
@@ -126,6 +124,22 @@ func (m MemoryMessage) lastTurnAt() memoryConversationClock {
 			last = clock
 		}
 	}
+	return last
+}
+
+// Only a batch without timed turns uses the request's explicit time.
+func (m MemoryMessage) fallbackTime() string {
+	if m.OriginalConversationAt == "" && m.CreatedAt == "" || m.latestTimedTurn().valid {
+		return ""
+	}
+	if m.OriginalConversationAt != "" {
+		return m.OriginalConversationAt
+	}
+	return m.CreatedAt
+}
+
+func (m MemoryMessage) lastTurnAt() memoryConversationClock {
+	last := m.latestTimedTurn()
 	if last.valid {
 		return last
 	}
@@ -304,12 +318,15 @@ func (s *MemoryMessageService) queueSaveToMemoryTask(ctx context.Context, memory
 		turns[i].Execution = normalizeMemoryTurnExecution(turns[i].Execution)
 	}
 	msg.Turns = turns
-	payload, err := json.Marshal([]any{msg.UserID, msg.AgentID, msg.SessionID, turns})
+	fields := []any{msg.UserID, msg.AgentID, msg.SessionID, turns}
+	if fallback := msg.fallbackTime(); fallback != "" {
+		fields = append(fields, fallback)
+	}
+	payload, err := json.Marshal(fields)
 	if err != nil {
 		return nil, err
 	}
 	hash := fmt.Sprintf("%x", sha256.Sum256(payload))
-	ingest := s.memories.effectiveIngestConfig()
 	res := &QueueSaveResult{Tasks: make([]AcceptedMemoryTask, 0, len(memoryIDs))}
 	for _, memoryID := range memoryIDs {
 		// (1) Look up the memory (no access control — trusted internal queue processing).
@@ -325,24 +342,7 @@ func (s *MemoryMessageService) queueSaveToMemoryTask(ctx context.Context, memory
 			}
 			continue
 		}
-		id := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join([]string{"memory-write-v1", permission.TenantIDFromContext(ctx), permission.UserIDFromContext(ctx), key, memoryID}, "|"))))[:32]
-		lookup := func() (*entity.MemoryTask, error) { return s.memoryTaskDAO.GetByID(ctx, s.db, id) }
-		record, err := lookup()
-		created := false
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			source := generateRawMessageID(ctx, s.kvrocksClient)
-			var projection *entity.Task
-			projection, record = newMemoryTaskPair(id, memoryID, source, memoryNow())
-			record.Kind, record.State = entity.MemoryTaskKindRaw, entity.MemoryTaskStatePreparing
-			record.Input, _, err = s.buildMemoryRawTaskInput(ctx, memoryID, source, msg, hash, ingest.WriteTranscript && mem.Memory.MemoryType != dao.MemoryTypeRaw, ingest.TranscriptWindowChars)
-			if err == nil {
-				err = s.insertMemoryTask(ctx, projection, record)
-				created = err == nil
-				if dao.IsDuplicateKeyErr(err) {
-					record, err = lookup()
-				}
-			}
-		}
+		record, created, err := s.acceptRawTask(ctx, mem, msg, key, hash)
 		if err != nil {
 			res.Failed = append(res.Failed, MemoryFailure{MemoryID: memoryID, FailMsg: err.Error()})
 			continue
@@ -352,15 +352,39 @@ func (s *MemoryMessageService) queueSaveToMemoryTask(ctx context.Context, memory
 			res.Failed = append(res.Failed, MemoryFailure{MemoryID: memoryID, FailMsg: "Idempotency-Key conflict"})
 			continue
 		}
-		res.Tasks = append(res.Tasks, AcceptedMemoryTask{memoryID, id, record.State})
+		res.Tasks = append(res.Tasks, AcceptedMemoryTask{memoryID, record.TaskID, record.State})
 		if !created {
 			continue
 		}
-		if err = publishMemoryTaskWakeup(ctx, s.taskPublisher, s.tierResolver, mem.TenantID, id); err != nil {
+		if err = publishMemoryTaskWakeup(ctx, s.taskPublisher, s.tierResolver, mem.TenantID, record.TaskID); err != nil {
 			common.Warn(fmt.Sprintf("memory: initial task wake-up failed; reconciler will retry: %v", err))
 		}
 	}
 	return res, nil
+}
+
+func (s *MemoryMessageService) acceptRawTask(ctx context.Context, mem *CreateMemoryResponse, msg MemoryMessage, key, hash string) (*entity.MemoryTask, bool, error) {
+	memoryID := mem.ID
+	ingest := s.memories.effectiveIngestConfig()
+	id := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join([]string{"memory-write-v1", permission.TenantIDFromContext(ctx), permission.UserIDFromContext(ctx), key, memoryID}, "|"))))[:32]
+	lookup := func() (*entity.MemoryTask, error) { return s.memoryTaskDAO.GetByID(ctx, s.db, id) }
+	record, err := lookup()
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return record, false, err
+	}
+	source := generateRawMessageID(ctx, s.kvrocksClient)
+	projection, record := newMemoryTaskPair(id, memoryID, source, memoryNow())
+	record.Kind, record.State = entity.MemoryTaskKindRaw, entity.MemoryTaskStatePreparing
+	record.Input, _, err = s.buildMemoryRawTaskInput(ctx, memoryID, source, msg, hash, ingest.WriteTranscript && mem.Memory.MemoryType != dao.MemoryTypeRaw, ingest.TranscriptWindowChars)
+	if err != nil {
+		return nil, false, err
+	}
+	err = s.insertMemoryTask(ctx, projection, record)
+	if dao.IsDuplicateKeyErr(err) {
+		record, err = lookup()
+		return record, false, err
+	}
+	return record, err == nil, err
 }
 
 // resolveMemoryTenant caches both tenant IDs and the default-lane fallback

@@ -97,11 +97,14 @@ func (s *MemoryService) GetMemoryStatus(ctx context.Context, memoryID string) (m
 // this memory, so a memory whose completed sources were all forgotten or
 // disabled still settles instead of staying settled=false forever.
 func (s *MemoryService) hasCompletedMemorySource(ctx context.Context, memory *entity.Memory, tasks *dao.MemoryTaskDAO) (bool, error) {
-	kind := entity.MemoryTaskKindExtract
 	if memory.MemoryType == dao.MemoryTypeRaw {
-		kind = entity.MemoryTaskKindRaw
+		sources, err := tasks.CompletedSourcePage(ctx, s.db, memory.ID, entity.MemoryTaskKindRaw, 0, 1)
+		if err != nil || len(sources) > 0 {
+			return len(sources) > 0, err
+		}
 	}
-	sources, err := tasks.CompletedSourcePage(ctx, s.db, memory.ID, kind, 0, 1)
+	// Raw-only writes also completed extraction tasks before ingestion was split.
+	sources, err := tasks.CompletedSourcePage(ctx, s.db, memory.ID, entity.MemoryTaskKindExtract, 0, 1)
 	if err != nil {
 		return false, err
 	}

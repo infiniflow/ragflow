@@ -436,7 +436,7 @@ func TestQueueSaveToMemoryTaskTranscriptSetting(t *testing.T) {
 func buildRawMessage(id int64, memoryID string, msg MemoryMessage) map[string]any {
 	msg, at := freezeMemoryMessageReference(msg)
 	rendered := renderMemoryRawContent(msg.turns())
-	meta, err := encodeMemoryRawMeta(rendered.Turns, at)
+	meta, err := encodeMemoryRawMeta(rendered.Turns, at, "")
 	if err != nil {
 		panic(err)
 	}

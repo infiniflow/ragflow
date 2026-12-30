@@ -687,6 +687,10 @@ func (h *MemoryHandler) AddMessage(c *gin.Context) {
 	}
 
 	res, message, err := h.memoryService.AddMessage(c.Request.Context(), []string(reqBody.MemoryIDs), msg, c.GetHeader("Idempotency-Key"))
+	respondMemorySubmission(c, res, message, err)
+}
+
+func respondMemorySubmission(c *gin.Context, res *service.QueueSaveResult, message string, err error) {
 	var limitErr *service.MemoryIngestLimitError
 	if errors.As(err, &limitErr) {
 		common.RespondError(c, common.CodeArgumentError, limitErr.Error())

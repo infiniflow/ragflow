@@ -48,15 +48,16 @@ type memoryRawChunkPlan struct {
 }
 
 type memoryRawSourcePlan struct {
-	ParentMessageID  int64                `json:"parent_message_id,string"`
-	ParentDocumentID string               `json:"parent_document_id"`
-	WriteTranscript  bool                 `json:"write_transcript"`
-	WindowChars      int                  `json:"window_chars"`
-	SplitHash        string               `json:"split_hash,omitempty"`
-	ChunkCount       int                  `json:"chunk_count"`
-	Chunks           []memoryRawChunkPlan `json:"chunks"`
-	ReferenceTime    string               `json:"reference_time"`
-	referenceAt      time.Time
+	ParentMessageID        int64                `json:"parent_message_id,string"`
+	ParentDocumentID       string               `json:"parent_document_id"`
+	WriteTranscript        bool                 `json:"write_transcript"`
+	WindowChars            int                  `json:"window_chars"`
+	SplitHash              string               `json:"split_hash,omitempty"`
+	ChunkCount             int                  `json:"chunk_count"`
+	Chunks                 []memoryRawChunkPlan `json:"chunks"`
+	ReferenceTime          string               `json:"reference_time"`
+	OriginalConversationAt string               `json:"original_conversation_at,omitempty"`
+	referenceAt            time.Time
 }
 
 type memoryRawWrite struct {
@@ -164,6 +165,9 @@ func (s *MemoryMessageService) buildMemoryRawTaskInput(
 		ReferenceTime:    referenceAt.Format(time.RFC3339Nano),
 		referenceAt:      referenceAt,
 	}
+	if msg.OriginalConversationAt != "" {
+		plan.OriginalConversationAt = msg.fallbackTime()
+	}
 	if writeTranscript {
 		if transcriptWindowChars <= 0 {
 			return nil, memoryRawSourcePlan{}, errors.New("memory: transcript window chars must be positive")
@@ -243,37 +247,40 @@ func decodeMemoryRawWrite(task *entity.MemoryTask) (*memoryRawWrite, error) {
 	if msg.AgentID == "" {
 		return nil, fmt.Errorf("%w: raw task %s has no agent_id", errPermanentMemoryTask, task.TaskID)
 	}
+	if err := plan.validate(task); err != nil {
+		return nil, err
+	}
+	return &memoryRawWrite{Message: msg, Plan: plan}, nil
+}
+
+func (plan memoryRawSourcePlan) validate(task *entity.MemoryTask) error {
 	if plan.ParentMessageID != task.SourceID || plan.ParentMessageID <= 0 {
-		return nil, fmt.Errorf("%w: raw task %s parent id does not match source", errPermanentMemoryTask, task.TaskID)
+		return fmt.Errorf("%w: raw task %s parent id does not match source", errPermanentMemoryTask, task.TaskID)
 	}
 	if plan.ParentDocumentID != fmt.Sprintf("%s_%d", task.MemoryID, task.SourceID) {
-		return nil, fmt.Errorf("%w: raw task %s parent document plan is inconsistent", errPermanentMemoryTask, task.TaskID)
+		return fmt.Errorf("%w: raw task %s parent document plan is inconsistent", errPermanentMemoryTask, task.TaskID)
 	}
 	if plan.WriteTranscript && plan.WindowChars <= 0 {
-		return nil, fmt.Errorf("%w: raw task %s has invalid transcript window", errPermanentMemoryTask, task.TaskID)
+		return fmt.Errorf("%w: raw task %s has invalid transcript window", errPermanentMemoryTask, task.TaskID)
 	}
 	if !plan.WriteTranscript && (plan.ChunkCount != 0 || len(plan.Chunks) != 0) {
-		return nil, fmt.Errorf("%w: raw task %s plans chunks without transcript", errPermanentMemoryTask, task.TaskID)
+		return fmt.Errorf("%w: raw task %s plans chunks without transcript", errPermanentMemoryTask, task.TaskID)
 	}
 	if plan.ChunkCount != len(plan.Chunks) {
-		return nil, fmt.Errorf("%w: raw task %s chunk count does not match plan", errPermanentMemoryTask, task.TaskID)
+		return fmt.Errorf("%w: raw task %s chunk count does not match plan", errPermanentMemoryTask, task.TaskID)
 	}
 	used := map[int64]struct{}{plan.ParentMessageID: {}}
 	for index, chunk := range plan.Chunks {
 		if chunk.Index != index || chunk.MessageID <= 0 ||
 			chunk.DocumentID != fmt.Sprintf("%s_%d", task.MemoryID, chunk.MessageID) {
-			return nil, fmt.Errorf("%w: raw task %s chunk %d plan is inconsistent", errPermanentMemoryTask, task.TaskID, index)
+			return fmt.Errorf("%w: raw task %s chunk %d plan is inconsistent", errPermanentMemoryTask, task.TaskID, index)
 		}
 		if _, exists := used[chunk.MessageID]; exists {
-			return nil, fmt.Errorf("%w: raw task %s uses duplicate message id %d", errPermanentMemoryTask, task.TaskID, chunk.MessageID)
+			return fmt.Errorf("%w: raw task %s uses duplicate message id %d", errPermanentMemoryTask, task.TaskID, chunk.MessageID)
 		}
 		used[chunk.MessageID] = struct{}{}
 	}
-	return &memoryRawWrite{
-		Message: msg,
-
-		Plan: plan,
-	}, nil
+	return nil
 }
 
 func (s *MemoryMessageService) plannedRawDocuments(
@@ -281,7 +288,7 @@ func (s *MemoryMessageService) plannedRawDocuments(
 ) ([]memoryRawPlannedDocument, error) {
 	referenceAt := write.Plan.referenceAt
 	rendered := renderMemoryRawContent(write.Message.turns())
-	meta, err := encodeMemoryRawMeta(rendered.Turns, referenceAt)
+	meta, err := encodeMemoryRawMeta(rendered.Turns, referenceAt, write.Plan.OriginalConversationAt)
 	if err != nil {
 		return nil, fmt.Errorf("%w: encode raw turns: %v", errPermanentMemoryTask, err)
 	}
@@ -381,49 +388,49 @@ func (s *MemoryMessageService) resumeRawMemoryTask(ctx context.Context, task *en
 		return err
 	}
 	for _, batch := range [][]memoryRawPlannedDocument{documents[:1], documents[1:]} {
-		missing := make([]map[string]any, 0, len(batch))
-		for _, document := range batch {
-			if err := memoryTaskContextError(ctx); err != nil {
-				return err
-			}
-			existing, err := s.memories.getMemoryDocument(ctx, mem.TenantID, task.MemoryID, document.MessageID)
-			if err != nil {
-				return fmt.Errorf("memory raw: read planned document %s: %w", document.DocumentID, err)
-			}
-			if existing == nil {
-				missing = append(missing, document.Row)
-				continue
-			}
-			if err := verifyExistingRawDocument(existing, document); err != nil {
-				return err
-			}
+		missing, err := s.missingRawDocuments(ctx, mem.TenantID, task.MemoryID, batch)
+		if err != nil {
+			return err
 		}
-		if len(missing) > 0 {
-			if err := memoryTaskContextError(ctx); err != nil {
-				return err
-			}
-			if err := s.saveMessages(ctx, mem, missing); err != nil {
-				return classifyMemoryTaskDependencyError(err)
-			}
+		if len(missing) == 0 {
+			continue
 		}
-		// Confirm every planned document is readable before committing the handoff.
-		for _, document := range batch {
-			if err := memoryTaskContextError(ctx); err != nil {
-				return err
-			}
-			existing, err := s.memories.getMemoryDocument(ctx, mem.TenantID, task.MemoryID, document.MessageID)
-			if err != nil {
-				return fmt.Errorf("memory raw: re-read planned document %s: %w", document.DocumentID, err)
-			}
-			if existing == nil {
-				return fmt.Errorf("memory raw: planned document %s is not readable after write", document.DocumentID)
-			}
-			if err := verifyExistingRawDocument(existing, document); err != nil {
-				return err
-			}
+		if err := memoryTaskContextError(ctx); err != nil {
+			return err
+		}
+		if err := s.saveMessages(ctx, mem, missing); err != nil {
+			return classifyMemoryTaskDependencyError(err)
+		}
+		remaining, err := s.missingRawDocuments(ctx, mem.TenantID, task.MemoryID, batch)
+		if err != nil {
+			return err
+		}
+		if len(remaining) > 0 {
+			return fmt.Errorf("memory raw: planned document %s is not readable after write", remaining[0]["id"])
 		}
 	}
 	return s.handoffRawMemoryTask(ctx, task, leaseOwner)
+}
+
+func (s *MemoryMessageService) missingRawDocuments(ctx context.Context, tenantID, memoryID string, batch []memoryRawPlannedDocument) ([]map[string]any, error) {
+	var missing []map[string]any
+	for _, document := range batch {
+		if err := memoryTaskContextError(ctx); err != nil {
+			return nil, err
+		}
+		existing, err := s.memories.getMemoryDocument(ctx, tenantID, memoryID, document.MessageID)
+		if err != nil {
+			return nil, fmt.Errorf("memory raw: read planned document %s: %w", document.DocumentID, err)
+		}
+		if existing == nil {
+			missing = append(missing, document.Row)
+			continue
+		}
+		if err := verifyExistingRawDocument(existing, document); err != nil {
+			return nil, err
+		}
+	}
+	return missing, nil
 }
 
 func verifyExistingRawDocument(row map[string]any, expected memoryRawPlannedDocument) error {
@@ -568,9 +575,9 @@ func (s *MemoryService) readRawMemoryMessage(ctx context.Context, tenantID, memo
 		}
 	}
 	content := memoryStringParam(row["content"])
-	turns, fixedReference, err := decodeMemoryRawTurns(content, memoryRawMetaString(row["meta"]))
+	turns, reference, err := decodeMemoryRawTurns(content, memoryRawMetaString(row["meta"]))
 	if err != nil {
-		return MemoryMessage{}, fmt.Errorf("%w: raw source %d for memory %s: %v", errPermanentMemoryTask, sourceID, memoryID, err)
+		return MemoryMessage{}, fmt.Errorf("%w: raw source %d for memory %s: %w", errPermanentMemoryTask, sourceID, memoryID, err)
 	}
 	msg := MemoryMessage{
 		UserID:    memoryStringParam(row["user_id"]),
@@ -584,8 +591,9 @@ func (s *MemoryService) readRawMemoryMessage(ctx context.Context, tenantID, memo
 	if clock := msg.lastTurnAt(); clock.valid {
 		msg.CreatedAt = clock.at.In(time.Local).Format(memoryTimeLayout)
 		msg.OriginalConversationAt = clock.original
-	} else if !fixedReference.IsZero() {
-		msg.anchorAt = fixedReference.In(time.Local)
+	} else {
+		msg.anchorAt = reference.at.In(time.Local)
+		msg.OriginalConversationAt = reference.original
 	}
 	return msg, nil
 }

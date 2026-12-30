@@ -403,6 +403,13 @@ func TestMemoryRecoveryStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(true, 0)
+	for _, kind := range []string{entity.MemoryTaskKindExtract, entity.MemoryTaskKindRaw} {
+		if err := dao.DB.Model(&entity.MemoryTask{}).Where("task_id = ?", "success").Update("kind", kind).Error; err != nil {
+			t.Fatal(err)
+		}
+		check(true, 0)
+	}
+
 	if err := dao.DB.Model(&entity.Memory{}).Where("id = ?", "mem-owned").Update("memory_type", dao.MemoryTypeRaw|dao.MemoryTypeFacts).Error; err != nil {
 		t.Fatal(err)
 	}

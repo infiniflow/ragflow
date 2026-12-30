@@ -417,6 +417,19 @@ func TestAddMessageIngestLimits(t *testing.T) {
 			}
 		})
 	}
+	t.Run("batch time participates in idempotency", func(t *testing.T) {
+		for i, at := range []string{"2026-03-01T23:30:00-08:00", "2026-03-01T23:30:00-08:00", "2026-03-08T23:30:00-08:00"} {
+			body := `{"memory_id":"a","agent_id":"a","session_id":"s","messages":[{"user_input":"问","agent_response":"答"}],"conversation_at":"` + at + `"}`
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/messages", strings.NewReader(body))
+			req.Header.Set("Idempotency-Key", "timed-batch")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req.WithContext(permission.WithIdentity(t.Context(), "user-1", "tenant-1")))
+			want := []int{http.StatusAccepted, http.StatusAccepted, http.StatusConflict}[i]
+			if rec.Code != want {
+				t.Fatalf("got HTTP %d, want %d: %s", rec.Code, want, rec.Body)
+			}
+		}
+	})
 	var first string
 	for i, input := range []string{"问", "问", "改"} {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/messages", strings.NewReader(`{"memory_id":"a","agent_id":"a","session_id":"s","user_input":"`+input+`","agent_response":"答"}`))

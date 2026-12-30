@@ -412,30 +412,51 @@ func (s *MemoryMessageService) renewMemoryTaskLease(ctx context.Context, cancel 
 	}
 }
 
+func (s *MemoryMessageService) extractionInput(ctx context.Context, task *entity.MemoryTask) (MemoryMessage, error) {
+	if task.SourceID <= 0 {
+		return MemoryMessage{}, fmt.Errorf("%w: invalid source id", errPermanentMemoryTask)
+	}
+	mem, err := s.memoryConfigFn(ctx, task.MemoryID)
+	if err != nil {
+		return MemoryMessage{}, classifyMemoryTaskDependencyError(err)
+	}
+	msg, err := s.memories.readRawMemoryMessage(ctx, mem.TenantID, task.MemoryID, task.SourceID)
+	if !errors.Is(err, errMissingRawTurns) {
+		return msg, err
+	}
+	// In-flight extractions created before the split carry the dialogue in SQL.
+	// Only a visible Raw without turn metadata can use that input.
+	input := task.Input
+	msg = MemoryMessage{
+		AgentID:                stringFromJSONMap(input, "agent_id"),
+		UserID:                 stringFromJSONMap(input, "user_id"),
+		SessionID:              stringFromJSONMap(input, "session_id"),
+		UserInput:              stringFromJSONMap(input, "user_input"),
+		AgentResponse:          stringFromJSONMap(input, "agent_response"),
+		CreatedAt:              stringFromJSONMap(input, "conversation_at"),
+		OriginalConversationAt: stringFromJSONMap(input, "original_conversation_at"),
+		Turns:                  decodeMemoryTurnsFromInput(input["turns"]),
+	}
+	if msg.AgentID == "" || len(msg.turns()) == 0 {
+		return MemoryMessage{}, err
+	}
+	if epoch := memoryInt64Param(input["conversation_at_unix"]); epoch != 0 {
+		msg.anchorAt = time.Unix(epoch, 0).In(time.Local)
+	}
+	return msg, nil
+}
+
 // resumeMemoryTask advances from the last durable checkpoint through
 // completion without consulting the generic task progress projection.
 func (s *MemoryMessageService) resumeMemoryTask(ctx context.Context, task *entity.MemoryTask, leaseOwner string) error {
-	var (
-		msg         MemoryMessage
-		inputLoaded bool
-	)
+	var msg MemoryMessage
 	loadInput := func() error {
-		if inputLoaded {
+		if msg.AgentID != "" {
 			return nil
 		}
-		if task.SourceID <= 0 {
-			return fmt.Errorf("%w: invalid source id", errPermanentMemoryTask)
-		}
-		mem, err := s.memoryConfigFn(ctx, task.MemoryID)
-		if err != nil {
-			return classifyMemoryTaskDependencyError(err)
-		}
-		msg, err = s.memories.readRawMemoryMessage(ctx, mem.TenantID, task.MemoryID, task.SourceID)
-		if err != nil {
-			return err
-		}
-		inputLoaded = true
-		return nil
+		var err error
+		msg, err = s.extractionInput(ctx, task)
+		return err
 	}
 
 	for {
@@ -443,6 +464,8 @@ func (s *MemoryMessageService) resumeMemoryTask(ctx context.Context, task *entit
 			return err
 		}
 		switch task.State {
+		case entity.MemoryTaskStatePreparing:
+			return fmt.Errorf("%w: interrupted source preparation has no write plan; resubmit the message", errPermanentMemoryTask)
 		case entity.MemoryTaskStatePending:
 			if err := loadInput(); err != nil {
 				return err

@@ -263,11 +263,7 @@ func TestMemoryExtractionCarriesEachTurnsClockInItsModelRequests(t *testing.T) {
 					{UserInput: "乙方案后天交付。", AgentResponse: "乙方案后天发出。", CreatedAt: lateLocal, OriginalConversationAt: lateOriginal},
 				},
 			}
-			chat := &memoryCompileTestChat{reply: `{"items":[]}`}
-			kccommon.SetDepsResolver(func(context.Context, string, string, string) (kccommon.Deps, error) {
-				return kccommon.Deps{Chat: chat, Embed: memoryCompileTestEmbedder{}}, nil
-			})
-			t.Cleanup(func() { kccommon.SetDepsResolver(nil) })
+			chat := useEmptyMemoryExtraction(t)
 			cfg := config.DefaultMemoryIngestConfig()
 			cfg.WindowChars = budget
 			svc := NewMemoryMessageService(NewMemoryService(setupConsolidationTestDB(t), nil, WithMemoryConfig(config.MemoryConfig{Ingest: cfg})))
@@ -381,4 +377,14 @@ func TestInferMemoryOccurredStartChineseAndEnglish(t *testing.T) {
 	if observationKeyFromText("Ａｃｍｅ") == observationKeyFromText("Acme") {
 		t.Fatal("observationKeyFromText must not drift")
 	}
+}
+
+func useEmptyMemoryExtraction(t *testing.T) *memoryCompileTestChat {
+	t.Helper()
+	chat := &memoryCompileTestChat{reply: `{"items":[]}`}
+	kccommon.SetDepsResolver(func(context.Context, string, string, string) (kccommon.Deps, error) {
+		return kccommon.Deps{Chat: chat, Embed: memoryCompileTestEmbedder{}}, nil
+	})
+	t.Cleanup(func() { kccommon.SetDepsResolver(nil) })
+	return chat
 }

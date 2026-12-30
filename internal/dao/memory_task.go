@@ -419,7 +419,7 @@ func (d *MemoryTaskDAO) ListDue(ctx context.Context, db *gorm.DB, now time.Time,
 		Where("(kind = ? AND state = ?) OR ((kind = ? OR kind IS NULL OR kind = '') AND state IN ?) OR (kind = ? AND state = ?)",
 			entity.MemoryTaskKindRaw, entity.MemoryTaskStatePreparing,
 			entity.MemoryTaskKindExtract, []entity.MemoryTaskState{
-				entity.MemoryTaskStatePending, entity.MemoryTaskStateExtracted, entity.MemoryTaskStateStored,
+				entity.MemoryTaskStatePreparing, entity.MemoryTaskStatePending, entity.MemoryTaskStateExtracted, entity.MemoryTaskStateStored,
 			},
 			entity.MemoryTaskKindConsolidate, entity.MemoryTaskStatePending).
 		Where("next_retry_at IS NULL OR next_retry_at <= ?", now).
@@ -464,7 +464,7 @@ func isRunnableMemoryTaskState(kind string, state entity.MemoryTaskState) bool {
 	case entity.MemoryTaskKindRaw:
 		return state == entity.MemoryTaskStatePreparing
 	case entity.MemoryTaskKindExtract, "":
-		return state == entity.MemoryTaskStatePending ||
+		return state == entity.MemoryTaskStatePreparing || state == entity.MemoryTaskStatePending ||
 			state == entity.MemoryTaskStateExtracted ||
 			state == entity.MemoryTaskStateStored
 	case entity.MemoryTaskKindConsolidate:

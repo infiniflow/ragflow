@@ -469,6 +469,28 @@ func (e *Engine) ensureContractColumns(table *infinity.Table) error {
 	return nil
 }
 
+func deleteExistingChunkRows(table *infinity.Table, chunks []map[string]any) error {
+	if len(chunks) == 0 {
+		return nil
+	}
+	idList := make([]string, len(chunks))
+	for i, chunk := range chunks {
+		// is a UUID produced by the document ingestion path
+		// (uuid.NewString), not user input. We single-quote it
+		// for Infinity SQL; UUIDs cannot contain single quotes
+		// by construction (RFC 4122 §3).
+		// codeql[go/unsafe-quoting] False positive: chunk["id"]
+		idList[i] = fmt.Sprintf("'%v'", chunk["id"])
+	}
+	filter := fmt.Sprintf("id IN (%s)", strings.Join(idList, ", "))
+	common.Debug(fmt.Sprintf("Deleting existing rows with filter: %s", filter))
+	delResp, delErr := table.Delete(filter)
+	if delErr == nil {
+		common.Info(fmt.Sprintf("Deleted %d existing rows", delResp.DeletedRows))
+	}
+	return delErr
+}
+
 // InsertChunks inserts documents into a dataset table;
 // Table name format: {baseName}_{datasetID}
 // Auto-create the table if it doesn't exist
@@ -589,7 +611,8 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 		}
 	}
 
-	insertChunks, err := prepareChunkRows(chunks, embeddingCols, datasetID, isMemoryIndexName(baseName))
+	memoryIndex := isMemoryIndexName(baseName)
+	insertChunks, err := prepareChunkRows(chunks, embeddingCols, datasetID, memoryIndex)
 	if err != nil {
 		return nil, err
 	}
@@ -602,34 +625,27 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 	// per id, last wins. Repeats across batches need nothing: the delete below covers them.
 	insertChunks = dedupeByChunkID(insertChunks)
 
-	// Delete existing rows with matching IDs
-	if len(insertChunks) > 0 {
-		idList := make([]string, len(insertChunks))
-		for i, chunk := range insertChunks {
-			// is a UUID produced by the document ingestion path
-			// (uuid.NewString), not user input. We single-quote it
-			// for Infinity SQL; UUIDs cannot contain single quotes
-			// by construction (RFC 4122 §3).
-			// codeql[go/unsafe-quoting] False positive: chunk["id"]
-			idList[i] = fmt.Sprintf("'%v'", chunk["id"])
-		}
-		filter := fmt.Sprintf("id IN (%s)", strings.Join(idList, ", "))
-		common.Debug(fmt.Sprintf("Deleting existing rows with filter: %s", filter))
-		delResp, delErr := table.Delete(filter)
-		if delErr != nil {
-			if isMemoryIndexName(baseName) {
-				return nil, fmt.Errorf("delete existing memory rows: %w", delErr)
+	// A memory worker can lose its lease while preparing or replacing rows.
+	if err := ctx.Err(); memoryIndex && err != nil {
+		return nil, err
+	}
+	if delErr := deleteExistingChunkRows(table, insertChunks); delErr != nil {
+		if memoryIndex {
+			if isConnectionLevelError(delErr) {
+				e.client.dropConnectionFor(db, "InsertChunks")
 			}
-			common.Warn(fmt.Sprintf("Failed to delete existing rows: %v", delErr))
-		} else {
-			common.Info(fmt.Sprintf("Deleted %d existing rows", delResp.DeletedRows))
+			return nil, fmt.Errorf("delete existing memory rows: %w", delErr)
 		}
+		common.Warn(fmt.Sprintf("Failed to delete existing rows: %v", delErr))
 	}
 
 	// Insert chunks to dataset
 	for start := 0; start < len(insertChunks); start += infinityMaxInsertRows {
 		end := min(start+infinityMaxInsertRows, len(insertChunks))
 		batch := insertChunks[start:end]
+		if err := ctx.Err(); memoryIndex && err != nil {
+			return nil, err
+		}
 		if _, err = table.Insert(batch); err != nil {
 			common.Warn("Infinity insert failed",
 				zap.String("tableName", tableName),
