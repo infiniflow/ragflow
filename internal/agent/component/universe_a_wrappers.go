@@ -283,8 +283,10 @@ func resolveDatasetVariables(ctx context.Context, db *gorm.DB, inputs map[string
 		}
 		for _, id := range ids {
 			// A variable can hold a dataset that is also selected directly.
-			if _, ok := seen[id]; !ok {
-				seen[id] = struct{}{}
+			// The search trims IDs, so compare them trimmed.
+			key := strings.TrimSpace(id)
+			if _, ok := seen[key]; !ok {
+				seen[key] = struct{}{}
 				datasetIDs = append(datasetIDs, id)
 			}
 		}

@@ -151,6 +151,7 @@ func TestRetrievalComponent_DatasetVariables(t *testing.T) {
 		// What a variable holds is an ID or a name, not another variable.
 		{[]any{"env.indirect_name"}, []string{"kb-env"}},
 		{[]any{"kb-south", "env.blank", "env.list"}, []string{"kb-south", "kb-north"}},
+		{[]any{"kb-north ", "sys.query", "kb-south"}, []string{"kb-north ", "kb-south"}},
 	} {
 		// kb_ids is the field name saved by older workflows.
 		for _, field := range []string{"dataset_ids", "kb_ids"} {
