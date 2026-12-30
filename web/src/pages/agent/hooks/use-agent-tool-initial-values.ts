@@ -83,6 +83,7 @@ const ToolPickFields: Partial<Record<Operator, readonly string[]>> = {
   [Operator.GainflowSearch]: ['api_key', 'freshness', 'top_n'],
   [Operator.BattleTraining]: ['operation', 'bot_name', 'top_n'],
   [Operator.SpecStreamSearch]: ['api_key', 'passages', 'top_n'],
+  [Operator.ScrapeDoExtract]: ['api_key', 'render', 'super'],
   [Operator.AnySearchExtract]: ['api_key'],
   [Operator.Datacircle]: ['sort', 'top_n'],
 };

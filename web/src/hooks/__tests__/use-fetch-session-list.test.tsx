@@ -15,7 +15,16 @@
  */
 
 import { renderHook } from '@testing-library/react';
-import { useFetchSessionList } from '../use-chat-request';
+import {
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+} from '@tanstack/react-query';
+import {
+  ChatSessionKeys,
+  useRefreshChatTitle,
+  useFetchSessionList,
+} from '../use-chat-request';
 
 const mockUseSessionList = jest.fn();
 let mockSearchString = '';
@@ -92,4 +101,37 @@ describe('useFetchSessionList search count', () => {
       expect(result.current.total).toBe(expectedTotal);
     },
   );
+});
+
+it('refreshes the saved title even when the first list refresh is still pending', async () => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  const queryKey = ChatSessionKeys.list('chat');
+  const queryFn = jest
+    .fn()
+    .mockImplementationOnce(() => new Promise(() => {}))
+    .mockResolvedValue('Generated');
+  const observer = new QueryObserver(client, {
+    queryKey,
+    queryFn,
+    initialData: 'Preview',
+    staleTime: Infinity,
+  });
+  const unsubscribe = observer.subscribe(() => {});
+  try {
+    const { result } = renderHook(useRefreshChatTitle, {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    });
+    result.current('chat');
+    await jest.advanceTimersByTimeAsync(2000);
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(9000);
+    expect(client.getQueryData(queryKey)).toBe('Generated');
+  } finally {
+    unsubscribe();
+    client.clear();
+    jest.useRealTimers();
+  }
 });

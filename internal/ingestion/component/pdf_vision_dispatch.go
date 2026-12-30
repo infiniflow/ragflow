@@ -942,6 +942,13 @@ func monkeyOCRv2RequestTimeout(setup schema.ParserSetup, apiConfig *modelModule.
 	return time.Duration(seconds) * time.Second
 }
 
+// isArchiveImageEntry reports whether a ZIP member name looks like an image,
+// including Windows metafiles (EMF/WMF) that mime.TypeByExtension may not map.
+func isArchiveImageEntry(name string) bool {
+	ext := strings.ToLower(path.Ext(name))
+	return strings.HasPrefix(strings.ToLower(mime.TypeByExtension(ext)), "image/") || media.MetafileMIMEForExtension(ext) != ""
+}
+
 func monkeyOCRv2ParseArchive(ctx context.Context, filename string, zipBytes []byte, budget *media.Budget) (parser.ParseResult, error) {
 	reader, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
 	if err != nil {
@@ -961,7 +968,7 @@ func monkeyOCRv2ParseArchive(ctx context.Context, filename string, zipBytes []by
 	var documentMarkdown *zip.File
 	images := make(map[string]*zip.File)
 	for _, file := range reader.File {
-		if strings.HasPrefix(strings.ToLower(mime.TypeByExtension(path.Ext(file.Name))), "image/") {
+		if isArchiveImageEntry(file.Name) {
 			images[path.Base(file.Name)] = file
 		}
 		cleanName := strings.TrimPrefix(path.Clean(file.Name), "./")
@@ -1869,11 +1876,11 @@ func defaultSelectedPDFOCRProvider(ctx context.Context, db *gorm.DB, tenantID, s
 		}
 		resolved, err := resolveModelConfigByRef(ctx, db, tenantID, entity.ModelTypeOCR, selector)
 		if err != nil {
-			// A disabled XiaomiOCR model still identifies its provider. Keep
+			// A disabled whole-page OCR model still identifies its provider. Keep
 			// its reference out of generic VLM dispatch.
 			_, provider, lookupErr := lookupTenantModelForDispatch(ctx, db, tenantID, selector)
-			if lookupErr == nil && strings.EqualFold(modelModule.CatalogProviderName(provider.ProviderName), "XiaomiOCR") {
-				return "XiaomiOCR"
+			if lookupErr == nil {
+				return explicitPDFOCRProvider(modelModule.CatalogProviderName(provider.ProviderName))
 			}
 			return ""
 		}
@@ -1888,19 +1895,17 @@ func defaultSelectedPDFOCRProvider(ctx context.Context, db *gorm.DB, tenantID, s
 		return "Mistral OCR"
 	case "minicpm-ocr":
 		return "MiniCPM-OCR"
-	case "xiaomiocr":
-		return "XiaomiOCR"
 	case "nace":
 		return "Nace"
 	default:
-		return ""
+		return explicitPDFOCRProvider(name)
 	}
 }
 
 func dispatchSelectedOCRPDF(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID, selector, provider string, setup schema.ParserSetup) (parser.ParseResult, error) {
 	var options *modelModule.OCRConfig
 	switch provider {
-	case "XiaomiOCR", "Nace", "Mistral OCR":
+	case "XiaomiOCR", "OvisOCR3", "Nace", "Mistral OCR":
 		pages, err := utility.NormalizePDFPages(setup["pages"])
 		if err != nil {
 			return parser.ParseResult{}, fmt.Errorf("parser: %s pages: %w", provider, err)
@@ -1910,9 +1915,12 @@ func dispatchSelectedOCRPDF(ctx context.Context, db *gorm.DB, filename string, b
 	if tenantID == "" {
 		return parser.ParseResult{}, fmt.Errorf("parser: %s requires tenant_id", provider)
 	}
-	// Group failover: resolution runs once per attempt and its errors are
-	// terminal; only the OCRFile invocation failure flips a gp- reference's
-	// current member inactive and replays once.
+	// OvisOCR3 renders pages locally. A bad document or a refused payload
+	// must not retire a healthy member, even after earlier pages succeeded.
+	var canRetry func(error) bool
+	if provider == "OvisOCR3" {
+		canRetry = ocrFailoverCanRetry
+	}
 	type ocrModelTarget struct {
 		driver    modelModule.ModelDriver
 		modelName string
@@ -1940,7 +1948,7 @@ func dispatchSelectedOCRPDF(ctx context.Context, db *gorm.DB, filename string, b
 			}
 			result = parser.OCRPDFResult(ctx, provider, filename, binary, resp)
 			return nil
-		}, func(t *ocrModelTarget) string { return t.modelID }, nil)
+		}, func(t *ocrModelTarget) string { return t.modelID }, canRetry)
 	if err != nil {
 		return parser.ParseResult{}, err
 	}

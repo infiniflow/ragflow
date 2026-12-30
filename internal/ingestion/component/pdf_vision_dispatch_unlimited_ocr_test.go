@@ -172,6 +172,7 @@ func TestUnlimitedOCRPDFRejectsInvalidSelection(t *testing.T) {
 		{"other parser", "tenant-1", "SoMark", nil},
 		{"other OCR", "tenant-1", "MonkeyOCRv2", nil},
 		{"PaddleOCR", "tenant-1", "PaddleOCR.local", nil},
+		{"OvisOCR3", "tenant-1", "OvisOCR3", nil},
 		{"disabled model", "tenant-1", "Unlimited-OCR-2", func(db *gorm.DB) error {
 			return db.Model(&entity.TenantModel{}).Where("id = ?", "model-b").Update("status", "disabled").Error
 		}},
@@ -206,6 +207,20 @@ func TestUnlimitedOCRPDFRejectsInvalidSelection(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPageOCRRejectsUnlimitedOCRSelectors(t *testing.T) {
+	db, composite, requests := tenantPDFParserFixture(t, "Unlimited-OCR-2")
+	pdf := makeTestPDF(1)
+	for _, engine := range []string{"OvisOCR3", "XiaomiOCR"} {
+		for _, ref := range []string{"model-b", composite} {
+			setup := schema.ParserSetup{keyParseMethod: strings.ToLower(engine), keyLayoutRecognizer: ref}
+			_, handled, err := dispatchSinglePDF(t.Context(), db, "sample.pdf", pdf, "tenant-1", setup)
+			if !handled || err == nil || !strings.Contains(err.Error(), "requires a "+engine+" OCR model") || len(requests) != 0 {
+				t.Fatalf("%s with %q: handled=%v err=%v requests=%d", engine, ref, handled, err, len(requests))
+			}
+		}
 	}
 }
 
