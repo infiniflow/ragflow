@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"ragflow/internal/common"
 	"sort"
 	"strconv"
@@ -159,9 +160,9 @@ func (c *MySQLConnector) OpenPrune(ctx context.Context, request PruneRequest) (P
 	if err != nil {
 		return nil, err
 	}
-	queries := make([]string, 0, len(bases))
+	queries := make([]rdbmsQuery, 0, len(bases))
 	for _, base := range bases {
-		queries = append(queries, c.buildSlimQuery(base.sql))
+		queries = append(queries, rdbmsQuery{name: base.name, sql: c.buildSlimQuery(base.sql)})
 	}
 	return &mysqlPruneSession{connector: c, db: db, queries: queries, batchSize: c.batchSize}, nil
 }
@@ -436,21 +437,41 @@ func (c *MySQLConnector) buildContent(row map[string]any, columns []string) stri
 	return strings.Join(parts, "\n\n")
 }
 
+// documentIDPrefix returns the namespace prefix for a document ID.
+// Automatic table scans include the URL-escaped table name under a separate
+// "mysql-table:" prefix so rows from different tables cannot collide and
+// table-qualified IDs stay unambiguous from custom-query IDs.
+func (c *MySQLConnector) documentIDPrefix(table string) string {
+	if table != "" {
+		return fmt.Sprintf("mysql-table:%s:%s:", c.database, url.QueryEscape(table))
+	}
+	return fmt.Sprintf("mysql:%s:", c.database)
+}
+
 // buildDocumentID derives the stable document id in the format
-// "mysql:<database>:<id value>", falling back to an MD5 hash of the content.
-func (c *MySQLConnector) buildDocumentID(row map[string]any, orderedColumns []string) string {
+// "mysql-table:<database>:<escaped table>:<id value>" for automatic table scans
+// or "mysql:<database>:<id value>" for custom SQL queries, falling back to an
+// MD5 hash of the content.
+func (c *MySQLConnector) buildDocumentID(table string, row map[string]any, orderedColumns []string) string {
+	prefix := c.documentIDPrefix(table)
 	if c.idColumn != "" {
 		if value, ok := row[c.idColumn]; ok && value != nil {
-			return fmt.Sprintf("mysql:%s:%s", c.database, fmt.Sprint(value))
+			return prefix + fmt.Sprint(value)
 		}
 	}
 	content := c.buildContent(row, c.contentColumnsForRow(row, orderedColumns))
 	sum := md5.Sum([]byte(content))
-	return fmt.Sprintf("mysql:%s:%s", c.database, hex.EncodeToString(sum[:]))
+	return prefix + hex.EncodeToString(sum[:])
 }
 
 // rowToSourceDocument converts a database row into the syncer model.
 func (c *MySQLConnector) rowToSourceDocument(row map[string]any, orderedColumns []string) (SourceDocument, bool) {
+	return c.rowToSourceDocumentForTable("", row, orderedColumns)
+}
+
+// rowToSourceDocumentForTable converts a database row into the syncer model,
+// scoping automatic table-scan document IDs by table when table is non-empty.
+func (c *MySQLConnector) rowToSourceDocumentForTable(table string, row map[string]any, orderedColumns []string) (SourceDocument, bool) {
 	contentColumns := c.contentColumnsForRow(row, orderedColumns)
 	content := c.buildContent(row, contentColumns)
 
@@ -484,7 +505,7 @@ func (c *MySQLConnector) rowToSourceDocument(row map[string]any, orderedColumns 
 		}
 	}
 
-	sourceID := c.buildDocumentID(row, orderedColumns)
+	sourceID := c.buildDocumentID(table, row, orderedColumns)
 	blob := []byte(content)
 	return SourceDocument{
 		SourceID:           sourceID,
@@ -618,12 +639,17 @@ func (s *mysqlSyncSession) NextBatch(ctx context.Context) (SyncBatch, error) {
 			// Skip rows that fail to scan/convert rather than aborting the batch.
 			continue
 		}
-		if doc, ok := s.connector.rowToSourceDocument(row, columns); ok {
+		currentQueryIdx := s.queryIndex - 1
+		tableName := ""
+		if currentQueryIdx >= 0 && currentQueryIdx < len(s.queryNames) {
+			tableName = s.queryNames[currentQueryIdx]
+		}
+		if doc, ok := s.connector.rowToSourceDocumentForTable(tableName, row, columns); ok {
 			if !s.includeResumed(doc) {
 				continue
 			}
 			documents = append(documents, doc)
-			s.lastDocQuery = s.queryIndex - 1
+			s.lastDocQuery = currentQueryIdx
 		}
 	}
 	if len(documents) == 0 {
@@ -700,6 +726,9 @@ func (s *mysqlSyncSession) applyResume(checkpoint *SyncCheckpoint) error {
 	if idx < 0 {
 		return fmt.Errorf("MySQL sync resume query %q no longer exists: %w", cursor.Query, ErrSyncResumeInvalid)
 	}
+	if table := s.queryNames[idx]; table != "" && !strings.HasPrefix(cursor.SourceID, s.connector.documentIDPrefix(table)) {
+		return fmt.Errorf("MySQL sync resume anchor %q does not match table-scoped prefix for table %q: %w", cursor.SourceID, table, ErrSyncResumeInvalid)
+	}
 	s.queryIndex = idx
 	s.resume = &cursor
 	s.resumePending = true
@@ -760,12 +789,13 @@ func isMySQLUnknownColumn(err error) bool {
 }
 
 type mysqlPruneSession struct {
-	connector  *MySQLConnector
-	db         rdbmsSessionDB
-	queries    []string
-	queryIndex int
-	rows       *sql.Rows
-	batchSize  int
+	connector    *MySQLConnector
+	db           rdbmsSessionDB
+	queries      []rdbmsQuery
+	queryIndex   int
+	currentTable string
+	rows         *sql.Rows
+	batchSize    int
 }
 
 // NextBatch returns the next MySQL prune snapshot batch.
@@ -795,7 +825,7 @@ func (s *mysqlPruneSession) NextBatch(ctx context.Context) (PruneBatch, error) {
 		if err != nil {
 			continue
 		}
-		documents = append(documents, SlimDocument{SourceID: s.connector.buildDocumentID(row, columns)})
+		documents = append(documents, SlimDocument{SourceID: s.connector.buildDocumentID(s.currentTable, row, columns)})
 	}
 	return PruneBatch{Documents: documents}, nil
 }
@@ -810,7 +840,8 @@ func (s *mysqlPruneSession) Close() error {
 func (s *mysqlPruneSession) openNextQuery(ctx context.Context) error {
 	query := s.queries[s.queryIndex]
 	s.queryIndex++
-	rows, err := s.db.QueryContext(ctx, query)
+	s.currentTable = query.name
+	rows, err := s.db.QueryContext(ctx, query.sql)
 	if err != nil {
 		return fmt.Errorf("MySQL query failed: %w", err)
 	}
