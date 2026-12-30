@@ -694,6 +694,7 @@ func (h *DocumentHandler) ListDocuments(c *gin.Context) {
 		common.RespondError(c, common.CodeDataError, errMsg)
 		return
 	}
+
 	if c.Query("type") == "filter" {
 		filterScope, err := documentReadAccessScope(ctx, datasetID)
 		if err != nil {

@@ -707,7 +707,7 @@ func (s *AgentService) ListAgentFilters(ctx context.Context, canvasCategory stri
 			dao.DB.Model(&entity.UserCanvas{}).Where("user_canvas.canvas_category = ?", canvasCategory),
 		)
 		if err != nil {
-			return nil, common.CodeServerError, fmt.Errorf("failed to scope agent permissions: %w", err)
+			return nil, common.CodeServerError, fmt.Errorf("failed to scope or count agent permissions: %w", err)
 		}
 		for _, filter := range permissionCounts {
 			permissionFilters = append(permissionFilters, AgentPermissionFilter{ID: filter.ID, Count: filter.Count})
