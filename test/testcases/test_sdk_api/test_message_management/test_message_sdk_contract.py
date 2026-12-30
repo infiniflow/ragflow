@@ -104,18 +104,21 @@ def test_search_request_and_response(sdk, mock_api, filters, extra):
 
 def test_search_request_expands_overrides_and_keeps_zero(sdk, mock_api):
     calls = mock_api({"code": 0, "data": []})
-    assert sdk.search_message(
-        "coriander leaves?",
-        ["m1", "m2"],
-        message_type=["raw", "memory_facts"],
-        offset=0,
-        as_of="2026-02-11T09:12:03+08:00",
-        valid_at_from="2026-01-01T00:00:00+08:00",
-        valid_at_to="2026-03-01T00:00:00+08:00",
-        query_date="2026-02-11",
-        raw_agent_chars=0,
-        overrides={"fusion": "rrf", "transcript_quota": 0, "overview_quota": 2, "superseded_last": "on", "empty": None},
-    ) == []
+    assert (
+        sdk.search_message(
+            "coriander leaves?",
+            ["m1", "m2"],
+            message_type=["raw", "memory_facts"],
+            offset=0,
+            as_of="2026-02-11T09:12:03+08:00",
+            valid_at_from="2026-01-01T00:00:00+08:00",
+            valid_at_to="2026-03-01T00:00:00+08:00",
+            query_date="2026-02-11",
+            raw_agent_chars=0,
+            overrides={"fusion": "rrf", "transcript_quota": 0, "overview_quota": 2, "superseded_last": "on", "empty": None},
+        )
+        == []
+    )
     assert_request(
         calls,
         "GET",
