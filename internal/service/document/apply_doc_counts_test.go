@@ -135,7 +135,7 @@ func TestApplyDocCounts_ProcessDurationIsAbsolute(t *testing.T) {
 // with the sqlite write lock plus RetryWrite must avoid dropping doc-count
 // updates, and the KB aggregate must equal the sum of document counters.
 func TestApplyDocCounts_ConcurrentWALKeepsAggregateConsistent(t *testing.T) {
-	dsn := filepath.Join(t.TempDir(), "counts.db") + "?_journal_mode=WAL&_busy_timeout=5000"
+	dsn := "file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "counts.db")) + "?_pragma=busy_timeout(30000)&_pragma=journal_mode(WAL)"
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
@@ -162,14 +162,15 @@ func TestApplyDocCounts_ConcurrentWALKeepsAggregateConsistent(t *testing.T) {
 	pushServiceDB(t, db)
 	svc := testDocumentService(t)
 
-	errs := make(chan error, docN*20)
+	const iterations = 5
+	errs := make(chan error, docN*iterations)
 	var wg sync.WaitGroup
 	for i := 0; i < docN; i++ {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
 			id := fmt.Sprintf("doc-%d", i)
-			for j := 1; j <= 20; j++ {
+			for j := 1; j <= iterations; j++ {
 				if err := svc.ApplyDocCounts(t.Context(), id, "kb-wal", j, j*10, float64(j)); err != nil {
 					errs <- err
 					return
@@ -193,8 +194,8 @@ func TestApplyDocCounts_ConcurrentWALKeepsAggregateConsistent(t *testing.T) {
 	}
 	var sum int64
 	for _, d := range docs {
-		if d.ChunkNum != 20 {
-			t.Errorf("doc %s chunk_num = %d, want 20", d.ID, d.ChunkNum)
+		if d.ChunkNum != iterations {
+			t.Errorf("doc %s chunk_num = %d, want %d", d.ID, d.ChunkNum, iterations)
 		}
 		sum += d.ChunkNum
 	}

@@ -157,6 +157,7 @@ func (s *DocumentService) ApplyDocCounts(ctx context.Context, docID, kbID string
 			}
 			var doc entity.Document
 			if err := tx.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).
+				Select("chunk_num", "token_num").
 				Where("id = ? AND kb_id = ?", docID, kbID).
 				First(&doc).Error; err != nil {
 				return err

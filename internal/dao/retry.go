@@ -22,6 +22,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"net"
 	"syscall"
 	"time"
@@ -118,17 +119,19 @@ func writeRetryBackoff(attempt int) time.Duration {
 	return 200 * time.Millisecond
 }
 
-// writeBusyBackoff spaces SQLite busy retries from 50ms up to a 500ms cap so
-// fast-failing contenders do not spin while a slow writer drains.
+// writeBusyBackoff spaces SQLite busy retries from 50ms up to a 500ms cap with
+// half jitter so concurrent contenders neither spin hot nor time out and retry
+// in lockstep (a lockstep convoy keeps failing in synchronized waves).
 func writeBusyBackoff(attempt int) time.Duration {
-	delay := 50 * time.Millisecond
-	for i := 1; i < attempt && delay < 500*time.Millisecond; i++ {
-		delay *= 2
+	capDelay := 50 * time.Millisecond
+	for i := 1; i < attempt && capDelay < 500*time.Millisecond; i++ {
+		capDelay *= 2
 	}
-	if delay > 500*time.Millisecond {
-		return 500 * time.Millisecond
+	if capDelay > 500*time.Millisecond {
+		capDelay = 500 * time.Millisecond
 	}
-	return delay
+	half := int64(capDelay / 2)
+	return time.Duration(half + rand.Int64N(half+1))
 }
 
 func isSQLiteBusyError(err error) bool {
