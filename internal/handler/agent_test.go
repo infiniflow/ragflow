@@ -1077,14 +1077,7 @@ func TestAgentChatCompletions_DefaultBranchNonStreaming(t *testing.T) {
 }
 
 func TestAgentChatCompletions_NonStreamingReturnsRunnerErrorAsMessage(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	w := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest("POST", "/api/v1/agents/chat/completions",
-		strings.NewReader(`{"agent_id":"a1","query":"hello","stream":false}`))
-	c.Request.Header.Set("Content-Type", "application/json")
-	c.Set("user", &entity.User{ID: "u1"})
-	c.Set("user_id", "u1")
+	c, w := newAgentChatTestContext()
 
 	runner := &stubChatRunner{events: []canvas.RunEvent{
 		{Type: "workflow_started", Data: `{"inputs":"hello"}`},
@@ -1114,14 +1107,7 @@ func TestAgentChatCompletions_NonStreamingReturnsRunnerErrorAsMessage(t *testing
 // survive as <think> tags in the final content, mirroring Python
 // agent_api.py, so clients can render the "thought" section.
 func TestAgentChatCompletions_NonStreamingPreservesThinkMarkers(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	w := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest("POST", "/api/v1/agents/chat/completions",
-		strings.NewReader(`{"agent_id":"a1","query":"hello","stream":false}`))
-	c.Request.Header.Set("Content-Type", "application/json")
-	c.Set("user", &entity.User{ID: "u1"})
-	c.Set("user_id", "u1")
+	c, w := newAgentChatTestContext()
 
 	runner := &stubChatRunner{events: []canvas.RunEvent{
 		{Type: "message", MessageID: "msg-1", SessionID: "sess-1", Data: `{"content":"","start_to_think":true}`},
@@ -1149,11 +1135,7 @@ func TestAgentChatCompletions_NonStreamingPreservesThinkMarkers(t *testing.T) {
 	}
 }
 
-// TestAgentChatCompletions_NonStreamingReturnsWaitingForUser covers a run
-// that pauses for user input: the non-streaming response must return the
-// waiting_for_user event, including its form fields (cpn_id/tips/inputs),
-// instead of dropping them behind workflow_started.
-func TestAgentChatCompletions_NonStreamingReturnsWaitingForUser(t *testing.T) {
+func newAgentChatTestContext() (*gin.Context, *httptest.ResponseRecorder) {
 	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
@@ -1162,6 +1144,26 @@ func TestAgentChatCompletions_NonStreamingReturnsWaitingForUser(t *testing.T) {
 	c.Request.Header.Set("Content-Type", "application/json")
 	c.Set("user", &entity.User{ID: "u1"})
 	c.Set("user_id", "u1")
+	return c, w
+}
+	return c, w
+}
+
+func decodeAgentChatResponse(t *testing.T, w *httptest.ResponseRecorder) map[string]any {
+	t.Helper()
+	var response map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	return response
+}
+
+// TestAgentChatCompletions_NonStreamingReturnsWaitingForUser covers a run
+// that pauses for user input: the non-streaming response must return the
+// waiting_for_user event, including its form fields (cpn_id/tips/inputs),
+// instead of dropping them behind workflow_started.
+func TestAgentChatCompletions_NonStreamingReturnsWaitingForUser(t *testing.T) {
+	c, w := newAgentChatTestContext()
 
 	runner := &stubChatRunner{events: []canvas.RunEvent{
 		{Type: "workflow_started", Data: `{"inputs":"hello"}`},
@@ -1190,14 +1192,7 @@ func TestAgentChatCompletions_NonStreamingReturnsWaitingForUser(t *testing.T) {
 // a run that emits a message and then pauses: returning waiting_for_user
 // must not lose the accumulated message content and reference.
 func TestAgentChatCompletions_NonStreamingWaitingForUserPreservesContent(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	w := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest("POST", "/api/v1/agents/chat/completions",
-		strings.NewReader(`{"agent_id":"a1","query":"hello","stream":false}`))
-	c.Request.Header.Set("Content-Type", "application/json")
-	c.Set("user", &entity.User{ID: "u1"})
-	c.Set("user_id", "u1")
+	c, w := newAgentChatTestContext()
 
 	runner := &stubChatRunner{events: []canvas.RunEvent{
 		{Type: "message", MessageID: "msg-1", SessionID: "sess-1", Data: `{"content":"Select a city","reference":{"ref":1}}`},
@@ -1207,10 +1202,7 @@ func TestAgentChatCompletions_NonStreamingWaitingForUserPreservesContent(t *test
 	}}
 	(&AgentHandler{chatRunner: runner}).AgentChatCompletions(c)
 
-	var response map[string]any
-	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
-		t.Fatalf("decode response: %v", err)
-	}
+	response := decodeAgentChatResponse(t, w)
 	data, _ := response["data"].(map[string]any)
 	if got, _ := data["event"].(string); got != "waiting_for_user" {
 		t.Errorf("event = %q, want waiting_for_user", got)
