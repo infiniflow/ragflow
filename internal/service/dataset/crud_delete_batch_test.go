@@ -55,10 +55,10 @@ func TestDeleteDatasetsBatchesDatasetQueries(t *testing.T) {
 	if result["success_count"] != len(ids) {
 		t.Fatalf("success_count = %v, want %d", result["success_count"], len(ids))
 	}
-	// Dataset deletion locks each KB row before deleting it so a concurrent
+	// Enterprise deletion locks each KB row before deleting it so a concurrent
 	// owner transfer cannot cross the delete transaction. Keep that per-row
-	// coordination in the budget while still bounding the delete path linearly.
-	if n, limit := capture.knowledgebaseSelects(), 1+testsupport.DatasetPermissionQueryCount(len(ids))+len(ids); n > limit {
+	// coordination in the budget without letting OSS's no-op guard hide N+1 loads.
+	if n, limit := capture.knowledgebaseSelects(), 1+testsupport.DatasetPermissionQueryCount(len(ids))+testsupport.DatasetDeletionLockQueryCount(len(ids)); n > limit {
 		t.Fatalf("knowledgebase SELECTs = %d for %d datasets, want <= %d; got SQL: %v", n, len(ids), limit, capture.sqls)
 	}
 }
