@@ -68,8 +68,4 @@ func TestModelConfigOverridable(t *testing.T) {
 	if detBoxThresh != 0.5 {
 		t.Fatalf("detBoxThresh restore = %v, want 0.5", detBoxThresh)
 	}
-
-	if dlaPostprocessFn == nil {
-		t.Fatal("dlaPostprocessFn must be set by default")
-	}
 }

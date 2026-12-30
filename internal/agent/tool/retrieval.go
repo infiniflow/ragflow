@@ -38,7 +38,9 @@ const retrievalToolName = "search_my_dateset"
 
 const retrievalToolDescription = "This tool can be utilized for relevant content searching in the datasets."
 
-// retrievalArgs holds the query and the retrieval options supplied by Canvas.
+// retrievalArgs is the JSON schema the model sends into InvokableRun. We
+// accept both `query` (canonical) and `dataset_ids` etc. to
+// match the Python ToolMeta field set.
 type retrievalArgs struct {
 	Query                    string         `json:"query" doc:"The keywords to search the dataset. The keywords should be the most important words/terms (including synonyms) from the original request." required:"true"`
 	DatasetIDs               []string       `json:"dataset_ids,omitempty" schema:"-"`
@@ -85,7 +87,10 @@ type chunkPayload struct {
 	Highlight  string  `json:"highlight,omitempty"`
 }
 
-// RetrievalTool validates requests and dispatches them to the registered RetrievalService.
+// RetrievalTool is the Retrieval tool. It validates the input and
+// dispatches to the registered RetrievalService via
+// SetRetrievalService. When no service is registered, the call
+// surfaces ErrRetrievalServiceMissing.
 type RetrievalTool struct {
 	defaults retrievalArgs
 	name     string

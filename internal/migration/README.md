@@ -24,8 +24,10 @@ that ID once. Reserve IDs in OSS before allocating subsequent migrations so
 synchronization cannot reuse a number for a different operation.
 
 Keep the schema definitions used by each step local to the migration. Treat
-shipped versions as immutable. Make each step safe to retry because a
-database can commit a schema change before the runner records the version.
+shipped versions as immutable. For an exceptional, explicitly reviewed change
+to migration history, use the `skip-database-migration-check` PR label.
+Make each step safe to retry because a database can commit a schema change
+before the runner records the version.
 A multi-statement data change should use a transaction where supported.
 
 ## Rules for large data migrations

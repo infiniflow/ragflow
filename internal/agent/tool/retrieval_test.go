@@ -55,6 +55,32 @@ func TestRetrieval_StubsErrorWhenServiceMissing(t *testing.T) {
 	}
 }
 
+func TestRetrievalIgnoresRetiredSettings(t *testing.T) {
+	previous := GetRetrievalService()
+	svc := &capturingRetrievalService{}
+	SetRetrievalService(svc)
+	t.Cleanup(func() { SetRetrievalService(previous) })
+
+	built, err := BuildByName("retrieval", map[string]any{
+		"kb_ids": []any{"kb-1"}, "use_kg": true, "toc_enhance": true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range []string{
+		`{"query":"hello"}`,
+		`{"query":"hello","use_kg":true,"toc_enhance":true}`,
+	} {
+		out, err := built.(*RetrievalTool).InvokableRun(t.Context(), args)
+		if err != nil || !strings.Contains(out, "answer") {
+			t.Fatalf("retrieval = %s, %v; want ordinary chunks", out, err)
+		}
+		if svc.req.Query != "hello" || len(svc.req.DatasetIDs) != 1 || svc.req.DatasetIDs[0] != "kb-1" {
+			t.Fatalf("unexpected retrieval request: %+v", svc.req)
+		}
+	}
+}
+
 func TestRetrieval_InfoMatchesPythonMeta(t *testing.T) {
 	ctx := t.Context()
 	t.Parallel()
@@ -85,7 +111,7 @@ func TestRetrieval_InfoMatchesPythonMeta(t *testing.T) {
 	if !strings.Contains(string(raw), `"query"`) {
 		t.Errorf("schema JSON does not contain 'query' key: %s", raw)
 	}
-	for _, nodeConfig := range []string{"dataset_ids", "kb_ids", "top_n", "top_k", "similarity_threshold", "keywords_similarity_weight"} {
+	for _, nodeConfig := range []string{"dataset_ids", "kb_ids", "top_n", "top_k", "similarity_threshold", "keywords_similarity_weight", "use_kg", "toc_enhance"} {
 		if strings.Contains(string(raw), `"`+nodeConfig+`"`) {
 			t.Errorf("schema JSON exposes Canvas node config %q to the model: %s", nodeConfig, raw)
 		}

@@ -22,6 +22,15 @@ from .chunk import Chunk
 logger = logging.getLogger(__name__)
 
 
+class _DocumentMetadata(Base):
+    def __init__(self, fields):
+        # Metadata is user data only. Even "rag" is a field, not the SDK client.
+        self.__dict__.update(fields)
+
+    def to_json(self):
+        return vars(self).copy()
+
+
 class Document(Base):
     class ParserConfig(Base):
         def __init__(self, rag, res_dict):
@@ -54,6 +63,12 @@ class Document(Base):
                 res_dict.pop(k)
         super().__init__(rag, res_dict)
 
+    def _update_from_dict(self, rag, res_dict):
+        fields = res_dict.get("meta_fields")
+        if isinstance(fields, dict):
+            res_dict = {**res_dict, "meta_fields": _DocumentMetadata(fields)}
+        super()._update_from_dict(rag, res_dict)
+
     def update(self, update_message: dict):
         if "meta_fields" in update_message and not isinstance(update_message["meta_fields"], dict):
             raise Exception("meta_fields must be a dictionary")  # noqa: TRY002
@@ -61,6 +76,10 @@ class Document(Base):
         res = res.json()
         if res.get("code") != 0:
             raise Exception(res["message"])  # noqa: TRY002
+
+        # The server omits an empty metadata map after an explicit clear.
+        if update_message.get("meta_fields") == {}:
+            self.meta_fields = _DocumentMetadata({})
 
         # The server omits missing or unavailable events. A cached event may
         # belong to a previous run even when ingestion_status is unchanged.
