@@ -860,17 +860,22 @@ func applyCitationGrounding(ctx context.Context, db *gorm.DB, p AgentParam, cont
 	}
 	systemPrompt, ids := prompts.CitationPlusPrompt(chunks)
 	inv := getDefaultChatInvoker()
+	messages := make([]schema.Message, 0, 3)
+	if strings.TrimSpace(p.SystemPrompt) != "" {
+		messages = append(messages, schema.Message{Role: schema.System, Content: p.SystemPrompt})
+	}
+	messages = append(messages,
+		schema.Message{Role: schema.System, Content: systemPrompt},
+		schema.Message{Role: schema.User, Content: content},
+	)
 	req := ChatInvokeRequest{
 		Driver:    p.Driver,
 		ModelName: p.ModelID,
 		APIKey:    p.APIKey,
 		BaseURL:   p.BaseURL,
 		ModelID:   p.memberModelID,
-		Messages: []schema.Message{
-			{Role: schema.System, Content: systemPrompt},
-			{Role: schema.User, Content: content},
-		},
-		TopP: p.TopP,
+		Messages:  messages,
+		TopP:      p.TopP,
 	}
 	var resp *ChatInvokeResponse
 	var err error

@@ -24,6 +24,8 @@ import (
 	"ragflow/internal/agent/component/prompts"
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/tokenizer"
+
+	"github.com/cloudwego/eino/schema"
 )
 
 func TestLimitCitationSources_StopsAtBudget(t *testing.T) {
@@ -224,6 +226,32 @@ func TestCitationMarkerStreamFilter_MatchesFinalFilter(t *testing.T) {
 				t.Fatalf("streamed = %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+func TestApplyCitationGroundingKeepsAgentSystemPrompt(t *testing.T) {
+	inv := &groundingStreamingInvoker{groundingTestInvoker: groundingTestInvoker{
+		responses: []string{"answer [ID:good]"},
+	}}
+	prev := getDefaultChatInvoker()
+	SetDefaultChatInvoker(inv)
+	defer SetDefaultChatInvoker(prev)
+
+	state := runtime.NewCanvasState("run-prompt", "task-prompt")
+	ctx := runtime.WithState(t.Context(), state)
+	ctx = runtime.WithAgentMessageEmitter(ctx, func(string, string) {})
+
+	const agentSystemPrompt = "Always answer in French and keep bullet points."
+	if _, err := applyCitationGrounding(ctx, nil, AgentParam{ModelID: "stub", Cite: true, SystemPrompt: agentSystemPrompt}, "original", "", []prompts.CitationSource{
+		{ID: "good", Content: "source body"},
+	}); err != nil {
+		t.Fatalf("applyCitationGrounding: %v", err)
+	}
+	if len(inv.lastReq.Messages) < 3 {
+		t.Fatalf("grounding messages = %#v, want agent system prompt + citation prompt + answer", inv.lastReq.Messages)
+	}
+	if inv.lastReq.Messages[0].Role != schema.System || inv.lastReq.Messages[0].Content != agentSystemPrompt {
+		t.Fatalf("first grounding message = %#v, want the agent system prompt", inv.lastReq.Messages[0])
 	}
 }
 
