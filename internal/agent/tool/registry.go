@@ -41,6 +41,7 @@ var registry = map[string]Factory{
 	"anysearch_extract":          buildAnySearchExtractTool,
 	"anysearch_search":           buildAnySearchTool,
 	"arxiv":                      buildArxivTool,
+	"automatio":                  buildAutomatioTool,
 	"bgpt":                       buildBGPTTool,
 	"battle_training":            buildBattleTrainingTool,
 	"code_exec":                  noConfig("code_exec", func() einotool.BaseTool { return NewCodeExecTool() }),
@@ -104,6 +105,8 @@ var canvasToolNames = map[string]string{
 	"anysearchdiscover": "anysearch_discover",
 	"anysearchextract":  "anysearch_extract",
 	"anysearchsearch":   "anysearch_search",
+	"automatiosearch":   "automatio",
+	"automatio_search":  "automatio",
 	"battletraining":    "battle_training",
 	"codeexec":          "code_exec",
 	"exasearch":         "exa",
@@ -316,6 +319,22 @@ func buildArxivTool(params map[string]any) (einotool.BaseTool, error) {
 		return nil, fmt.Errorf("agent tool: tool %q has unsupported sort_by %q", "arxiv", sortBy)
 	}
 	return NewArxivToolWithParams(nil, topN, sortBy), nil
+}
+
+func buildAutomatioTool(params map[string]any) (einotool.BaseTool, error) {
+	defaults := automatioDefaults{}
+	apiKey := ""
+	err := applyNodeParamRules(automatioProvider, params, []nodeParamRule{
+		stringNodeParam("api_key", &apiKey, false, false),
+		stringNodeParam("query", &defaults.Query, false, true),
+		stringNodeParam("country", &defaults.Country, true, false),
+		stringNodeParam("language", &defaults.Language, true, false),
+		boundedIntNodeParam("top_n", 1, automatioMaxResults, &defaults.TopN),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return newAutomatioTool(nil, apiKey, defaults), nil
 }
 
 func buildBattleTrainingTool(params map[string]any) (einotool.BaseTool, error) {
