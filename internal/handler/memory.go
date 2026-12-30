@@ -744,6 +744,10 @@ func (h *MemoryHandler) ForgetMessage(c *gin.Context) {
 			common.RespondError(c, common.CodeNotFound, errMsg)
 			return
 		}
+		if errors.Is(err, service.ErrMemorySourceTaskConflict) {
+			common.Respond(c, http.StatusConflict, common.CodeConflict, nil, err.Error())
+			return
+		}
 
 		common.RespondError(c, common.CodeServerError, "Internal server error:"+errMsg)
 		return
@@ -826,6 +830,10 @@ func (h *MemoryHandler) UpdateMessage(c *gin.Context) {
 		}
 		if isMemoryServiceNotFound(err) {
 			common.RespondError(c, common.CodeNotFound, err.Error())
+			return
+		}
+		if errors.Is(err, service.ErrMemorySourceTaskConflict) {
+			common.Respond(c, http.StatusConflict, common.CodeConflict, nil, err.Error())
 			return
 		}
 		common.RespondError(c, common.CodeServerError, "Internal server error:"+err.Error())

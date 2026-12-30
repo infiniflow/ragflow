@@ -30,7 +30,7 @@ func TestMemoryPipelineTemplateWindowDefaults(t *testing.T) {
 			t.Fatalf("builtin MemoryMessage params missing %s: %#v", key, params)
 		}
 	}
-	opts, err := component.ParseMemoryWindowOptions(params, 1)
+	opts, err := component.ParseMemoryWindowOptions(params)
 	if err != nil {
 		t.Fatalf("parse template params: %v", err)
 	}

@@ -17,6 +17,7 @@
 package handler
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -195,13 +196,31 @@ func parseMemorySearchRequest(c *gin.Context) (service.MemorySearchRequest, bool
 
 // GetMemoryStatus handles GET /api/v1/memories/:memory_id/status.
 //
-// It is the counter view a caller polls while a memory ingests: row counts per
-// family, outstanding tasks, consolidation state, and the server's own
-// "settled" verdict.
+// Without task_id it is the counter view a caller polls while a memory ingests:
+// row counts per family, outstanding tasks, consolidation state, and the
+// server's own "settled" verdict. With task_id it reports that raw write task
+// and its extraction child instead.
 func (h *MemoryHandler) GetMemoryStatus(c *gin.Context) {
 	memoryID := strings.TrimSpace(c.Param("memory_id"))
 	if memoryID == "" {
 		common.RespondError(c, common.CodeArgumentError, "memory_id is required")
+		return
+	}
+	if rawTaskID, ok := c.GetQuery("task_id"); ok {
+		result, err := h.memoryService.GetMemoryTaskStatus(c.Request.Context(), memoryID, rawTaskID)
+		if err != nil {
+			if respondPermissionErrorIf(c, err, true) {
+				return
+			}
+			var notFoundErr *service.ResourceNotFoundError
+			if errors.As(err, &notFoundErr) {
+				common.Respond(c, http.StatusNotFound, common.CodeNotFound, nil, "Memory task not found.")
+				return
+			}
+			common.Respond(c, http.StatusInternalServerError, common.CodeServerError, nil, "Failed to query memory task status.")
+			return
+		}
+		common.RespondSuccess(c, result, "success")
 		return
 	}
 	result, err := h.memoryService.GetMemoryStatus(c.Request.Context(), memoryID)

@@ -124,21 +124,47 @@ func (d *MemoryTaskDAO) CountOutstanding(ctx context.Context, db *gorm.DB, memor
 	return count, nil
 }
 
-// CompletedSourcePage returns a bounded batch of distinct successful source
-// IDs for one task kind. The cursor advances even when a newer document has
-// been forgotten.
-func (d *MemoryTaskDAO) CompletedSourcePage(ctx context.Context, db *gorm.DB, memoryID, kind string, before int64, limit int) ([]int64, error) {
+// HasCompletedSource reports whether any source of this kind completed,
+// including sources later forgotten or disabled.
+func (d *MemoryTaskDAO) HasCompletedSource(ctx context.Context, db *gorm.DB, memoryID, kind string) (bool, error) {
 	if memoryID == "" || kind == "" {
-		return nil, errors.New("memory task: memory id and kind are required")
+		return false, errors.New("memory task: memory id and kind are required")
 	}
-	var ids []int64
-	query := db.WithContext(ctx).Model(&entity.MemoryTask{}).
-		Where("memory_id = ? AND kind = ? AND state = ? AND source_id > 0", memoryID, kind, entity.MemoryTaskStateCompleted)
-	if before > 0 {
-		query = query.Where("source_id < ?", before)
+	return memoryTaskExists(db.WithContext(ctx), "memory_id = ? AND kind = ? AND state = ? AND source_id > 0",
+		memoryID, kind, entity.MemoryTaskStateCompleted)
+}
+
+// HasUnfinishedSourceTask reports whether a raw write or fact extraction for
+// one source message is unfinished, including tasks waiting for a retry.
+// Consolidation and terminal tasks do not count.
+func (d *MemoryTaskDAO) HasUnfinishedSourceTask(ctx context.Context, db *gorm.DB, memoryID string, sourceID int64) (bool, error) {
+	if memoryID == "" || sourceID <= 0 {
+		return false, errors.New("memory task: memory id and positive source id are required")
 	}
-	err := query.Distinct("source_id").Order("source_id DESC").Limit(limit).Pluck("source_id", &ids).Error
-	return ids, err
+	return memoryTaskExists(db.WithContext(ctx),
+		"memory_id = ? AND source_id = ? AND ((kind = ? AND state = ?) OR (kind = ? AND state IN ?))",
+		memoryID, sourceID, entity.MemoryTaskKindRaw, entity.MemoryTaskStatePreparing,
+		entity.MemoryTaskKindExtract, []entity.MemoryTaskState{entity.MemoryTaskStatePending, entity.MemoryTaskStateExtracted, entity.MemoryTaskStateStored})
+}
+
+func memoryTaskExists(db *gorm.DB, cond string, args ...any) (bool, error) {
+	var marker int
+	err := db.Model(&entity.MemoryTask{}).Select("1").Where(cond, args...).Take(&marker).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// ListByIDsForMemory fetches task identity, kind, source and state for matching task IDs.
+func (d *MemoryTaskDAO) ListByIDsForMemory(ctx context.Context, db *gorm.DB, memoryID string, taskIDs []string) ([]entity.MemoryTask, error) {
+	if db == nil {
+		return nil, errors.New("memory task: nil database")
+	}
+	tasks := []entity.MemoryTask{}
+	err := db.WithContext(ctx).Select("task_id", "memory_id", "kind", "source_id", "state").
+		Where("memory_id = ? AND task_id IN ?", memoryID, taskIDs).Find(&tasks).Error
+	return tasks, err
 }
 
 // GetByID returns one durable memory task.

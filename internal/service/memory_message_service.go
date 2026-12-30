@@ -200,8 +200,7 @@ type QueueSaveResult struct {
 	Failed   []MemoryFailure
 }
 
-// MemoryMessageService is the Go port of
-// api.db.joint_services.memory_message_service.
+// MemoryMessageService owns durable raw message ingestion and fact extraction tasks.
 type MemoryMessageService struct {
 	memories      *MemoryService
 	taskDAO       *dao.TaskDAO
@@ -498,10 +497,9 @@ func (s *MemoryMessageService) ReconcileMemoryConsolidations(ctx context.Context
 	return reconcileErr
 }
 
-// generateRawMessageID returns the Redis auto-increment id used by the Python
-// side (`REDIS_CONN.generate_auto_increment_id(namespace="memory")`). When kv
-// is nil it falls back to a wall-clock id, so callers that do not configure a
-// kvrocks client (local/test paths) still produce a unique-enough id. The
+// generateRawMessageID returns the kvrocks auto-increment id for namespace
+// "memory". When kv is nil it falls back to a wall-clock id, so callers without
+// a configured kvrocks client (local/test paths) still produce a unique-enough id. The
 // client is passed in explicitly rather than read from a package global, which
 // keeps the memory module free of mutable package-level state and its init race.
 func generateRawMessageID(ctx context.Context, kv *kvrocks.Client) int64 {
@@ -618,9 +616,7 @@ func (s *MemoryMessageService) insertMemoryTask(ctx context.Context, task *entit
 	return s.memoryTaskDAO.CreateWithTask(ctx, s.memories.db, task, memoryTask)
 }
 
-// newUUIDString is a thin wrapper so we can swap in a real UUID
-// generator later without changing call sites. Avoids an
-// import-cycle with internal/uuid at the package boundary.
+// newUUIDString returns a new 32-character hex identifier.
 func newUUIDString() string {
 	return common.GenerateUUID()
 }

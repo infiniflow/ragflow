@@ -1883,6 +1883,11 @@ func (e *Engine) getMemoryMessage(ctx context.Context, indexName, docID string) 
 	}
 	result, err := e.doSearch(ctx, []string{indexName}, bytes.NewReader(b), nil)
 	if err != nil {
+		var nf *indexNotFoundError
+		if errors.As(err, &nf) {
+			// A tenant without indexed documents has no physical index yet.
+			return nil, nil
+		}
 		return nil, err
 	}
 	hits, ok := result["hits"].(map[string]interface{})

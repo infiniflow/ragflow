@@ -71,14 +71,10 @@ type MemoryWindow struct {
 }
 
 // ParseMemoryWindowOptions reads window_chars/window_turns/window_gap_minutes
-// from a node's params map. Missing keys fall back to defaults (with the
-// caller-supplied char fallback when positive); explicit non-positive or
-// malformed values are rejected.
-func ParseMemoryWindowOptions(params map[string]any, fallbackChars int) (MemoryWindowOptions, error) {
+// from a node's params map. Missing keys fall back to defaults; explicit
+// non-positive or malformed values are rejected.
+func ParseMemoryWindowOptions(params map[string]any) (MemoryWindowOptions, error) {
 	opts := DefaultMemoryWindowOptions()
-	if fallbackChars > 0 {
-		opts.WindowChars = fallbackChars
-	}
 	for _, item := range []struct {
 		key  string
 		dest *int

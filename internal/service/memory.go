@@ -1263,6 +1263,24 @@ func (s *MemoryService) DeleteMemory(ctx context.Context, memoryID string) error
 	return nil
 }
 
+// ErrMemorySourceTaskConflict rejects disabling or forgetting a raw source
+// while its ingestion or extraction tasks are still unfinished.
+var ErrMemorySourceTaskConflict = errors.New("memory source has unfinished tasks")
+
+func (s *MemoryService) ensureSourceTasksSettledForMutation(ctx context.Context, memoryID string, messageID int64) error {
+	if messageID <= 0 {
+		return nil
+	}
+	active, err := dao.NewMemoryTaskDAO().HasUnfinishedSourceTask(ctx, s.db, memoryID, messageID)
+	if err != nil {
+		return fmt.Errorf("failed to check memory tasks for message %d: %w", messageID, err)
+	}
+	if active {
+		return fmt.Errorf("%w; wait for raw/extract tasks of message %d to finish before disabling or forgetting", ErrMemorySourceTaskConflict, messageID)
+	}
+	return nil
+}
+
 // ForgetMessage marks a memory message as forgotten by setting forget_at,
 // keeping the message record for retention/cleanup policies instead of
 // deleting it immediately.
@@ -1274,6 +1292,10 @@ func (s *MemoryService) ForgetMessage(ctx context.Context, memoryID string, mess
 
 	if s.docEngine == nil {
 		return errors.New("message store is not initialized")
+	}
+
+	if err := s.ensureSourceTasksSettledForMutation(ctx, memoryID, messageID); err != nil {
+		return err
 	}
 
 	// forget_at is stamped as server-local wall clock, not UTC. forget_at_flt
@@ -1296,8 +1318,7 @@ func (s *MemoryService) ForgetMessage(ctx context.Context, memoryID string, mess
 
 	if err = s.docEngine.UpdateChunks(ctx, condition, updates, indexName, memoryID); err != nil {
 		if isMessageDocumentNotFound(err) {
-			// Match Python delete-by-query behavior: forgetting an already-missing
-			// message document is idempotent and still considered successful.
+			// Forgetting an already-missing message document is idempotent.
 			return nil
 		}
 		return fmt.Errorf("failed to forget message '%d' in memory '%s': %w", messageID, memoryID, err)
@@ -1535,6 +1556,13 @@ func (s *MemoryService) UpdateMessageStatus(ctx context.Context, memoryID string
 	if message == nil {
 		return false, &ResourceNotFoundError{Resource: "Message", ID: messageDocID}
 	}
+	messageMap, _ := message.(map[string]interface{})
+	messageType := strings.TrimSpace(memoryStringParam(messageMap["message_type"]))
+	if !status && (messageType == "" || messageType == "raw") {
+		if err := s.ensureSourceTasksSettledForMutation(ctx, memoryID, messageID); err != nil {
+			return false, err
+		}
+	}
 	statusValue := 0
 	if status {
 		statusValue = 1
@@ -1553,8 +1581,6 @@ func (s *MemoryService) UpdateMessageStatus(ctx context.Context, memoryID string
 		return false, fmt.Errorf("failed to set status for message '%d' in memory '%s': %w", messageID, memoryID, err)
 	}
 	if !status && messageID > 0 {
-		messageMap, _ := message.(map[string]interface{})
-		messageType := strings.TrimSpace(memoryStringParam(messageMap["message_type"]))
 		if messageType == "" || messageType == "raw" {
 			if err = s.cascadeDerivedMessageUpdate(ctx, memory, messageID, map[string]interface{}{"status": 0}, false); err != nil {
 				return false, fmt.Errorf("failed to cascade disable for message '%d' in memory '%s': %w", messageID, memoryID, err)
@@ -2775,8 +2801,7 @@ func memoryMessageTextExpr(question string, similarityThreshold float64, topN in
 // memory search the inverse of the requested hybrid balance.
 //
 // Six significant digits rather than %g for the same reason serenedb's formatWeight
-// rounds: 1 - 0.7 would otherwise render as 0.30000000000000004, which is also what the
-// Python side deliberately formats away.
+// rounds: 1 - 0.7 would otherwise render as 0.30000000000000004.
 func memoryFusionWeights(keywordsSimilarityWeight float64) string {
 	textWeight := keywordsSimilarityWeight
 	vectorWeight := 1 - keywordsSimilarityWeight

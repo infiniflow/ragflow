@@ -169,3 +169,43 @@ type failedSearchReader struct{ err error }
 
 // Read surfaces the injected error after any preceding response prefix has been read.
 func (r failedSearchReader) Read([]byte) (int, error) { return 0, r.err }
+
+// TestGetMemoryMessageMissingIndexReturnsNil treats only a missing index as no message.
+func TestGetMemoryMessageMissingIndexReturnsNil(t *testing.T) {
+	transportErr := errors.New("controlled transport failure")
+	for _, test := range []struct {
+		name, want string
+		status     int
+		body       string
+	}{
+		{"missing index", "nil", 404, `{"error":{"type":"index_not_found_exception"},"status":404}`},
+		{"found", "hit", 200, `{"hits":{"hits":[{"_id":"memory_t1_42","_source":{"message_id":42}}]}}`},
+		{"backend error", "err", 400, `{"error":{"reason":"controlled"},"status":400}`},
+		{"transport error", "err", 0, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			engine := newSearchErrorEngine(t, func(*http.Request) (*http.Response, error) {
+				if test.status == 0 {
+					return nil, transportErr
+				}
+				return searchErrorResponse(test.status, test.body), nil
+			})
+			got, err := engine.GetChunk(t.Context(), "memory_t1", "memory_t1_42", nil)
+			switch test.want {
+			case "nil":
+				if got != nil || err != nil {
+					t.Fatalf("got (%v, %v)", got, err)
+				}
+			case "hit":
+				row, ok := got.(map[string]interface{})
+				if err != nil || !ok || row["message_id"] != int64(42) || row["id"] != "memory_t1_42" {
+					t.Fatalf("hit (%v, %v)", got, err)
+				}
+			default:
+				if got != nil || err == nil || (test.status == 0 && !errors.Is(err, transportErr)) {
+					t.Fatalf("expected propagated error, got (%v, %v)", got, err)
+				}
+			}
+		})
+	}
+}

@@ -188,7 +188,7 @@ func TestMemoryRawIndependentWindows(t *testing.T) {
 			for _, doc := range docs[1:] {
 				transcript = append(transcript, doc.Content)
 			}
-			opts, err := component.ParseMemoryWindowOptions(memoryMessageNodeParams(t, "memory_facts"), 0)
+			opts, err := component.ParseMemoryWindowOptions(memoryMessageNodeParams(t, "memory_facts"))
 			if err != nil {
 				t.Fatal(err)
 			}

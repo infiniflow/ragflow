@@ -6451,6 +6451,8 @@ Failure
 
 Forget a specified message. After forgetting, this message will not be retrieved by agents, and it will also be prioritized for cleanup by the forgetting policy. Forgetting a `raw` message cascades `forget_at` to `memory_facts`, `memory_topics`, and `memory_transcript` rows linked by the same `source_id`; `observation`, `entity`, `link`, and legacy `source_id = 0` transcript rows are left untouched.
 
+If the raw write or fact extraction for this source is still in progress or waiting for a retry, forgetting returns HTTP 409 (`code: 409`) without modifying any rows. Completed, failed, consolidation, or other-source tasks never block it.
+
 #### Request
 
 - Method: DELETE
@@ -6503,6 +6505,8 @@ Failure
 **PUT** `/api/v1/messages/{memory_id}:{message_id}`
 
 Update message status, enable or disable a message. Once a message is disabled, it will not be retrieved by agents. Disabling a `raw` message (`"status": false`) cascades `status = 0` to `memory_facts`, `memory_topics`, and `memory_transcript` rows linked by the same `source_id` (`observation`, `entity`, `link`, and legacy `source_id = 0` transcript rows are untouched). Re-enabling (`"status": true`) updates only the target row and does not reverse-cascade.
+
+Disabling a `raw` row (`"status": false`) while its raw write or fact extraction is unfinished (including retry waits) is rejected with HTTP 409 (`code: 409`). Re-enabling, non-raw rows, and completed, failed, consolidation, or other-source tasks are unaffected.
 
 #### Request
 
@@ -6838,8 +6842,33 @@ Reports whether a memory has finished ingesting, without returning its rows. Pol
 - URL: `/api/v1/memories/{memory_id}/status`
 - Headers:
   - `'Authorization: Bearer <YOUR_API_KEY>'`
+- Query parameter (optional):
+  - `task_id`: `string`. Raw task ID from `POST /api/v1/messages` (`data.tasks[].task_id`). Omit for the memory-wide status below; pass to track one raw write and its extraction child without counting document rows.
 
-##### Response
+With `task_id`, `GET /api/v1/memories/{memory_id}/status?task_id=69302f91c79f4c4bb950b888d02df325` returns the same envelope:
+
+```json
+{
+    "code": 0,
+    "data": {
+        "task_id": "69302f91c79f4c4bb950b888d02df325",
+        "source_id": 1024,
+        "state": "processing",
+        "raw": "completed",
+        "extract": "stored"
+    },
+    "message": "success"
+}
+```
+
+- `task_id` and `source_id`: the raw task ID and its raw message ID (integer `number`, matching other message/task payloads).
+- `raw` / `extract`: stored task states (`preparing`, `pending`, `extracted`, `stored`, `completed`, `failed`). `extract` is present only when the extraction task row exists.
+- `state`: `failed` if either task failed; otherwise `completed` only when `raw` is `completed` and no extract row exists or `extract` is `completed`; otherwise `processing` (including `stored` and retry waits). Derived from task rows, not current memory type config.
+- `error`: only present when `state` is `failed`, a generic stage message without task input or backend errors.
+
+Memory access is checked the same as the whole-memory endpoint. Empty, unknown, cross-memory, or direct extract child `task_id` values return HTTP 404 with `code: 404` and `"Memory task not found."`.
+
+#### Response
 
 ```json
 {
