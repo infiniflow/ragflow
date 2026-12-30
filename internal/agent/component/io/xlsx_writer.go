@@ -46,6 +46,8 @@ var (
 	floatExpRe    = regexp.MustCompile(`^[+-]?\d+[eE][+-]?\d+$`)
 	leadingZeroRe = regexp.MustCompile(`^[+-]?0\d+$`)
 
+	xlsxBoundaryRe  = regexp.MustCompile("^( {4}|\\t| {0,3}#{1,6}[ \\t])")
+	xlsxFenceRe     = regexp.MustCompile("^(```+|~~~+)")
 	separatorCellRe = regexp.MustCompile(`^:?(-+):?$`)
 )
 
@@ -132,6 +134,58 @@ type xlsxTable struct {
 	rows      [][]any
 }
 
+// A pipe in prose isn't enough to start a table. Without a leading pipe,
+// require a header and a matching row of Markdown column delimiters.
+func hasTableDelimiter(header, next string) bool {
+	if !strings.Contains(next, "|") {
+		return false
+	}
+	rules := splitTableRow(next)
+	if len(rules) < 2 || len(splitTableRow(header)) != len(rules) {
+		return false
+	}
+	for _, rule := range rules {
+		if !separatorCellRe.MatchString(rule) {
+			return false
+		}
+	}
+	return true
+}
+
+// xlsxTableLines supplies the optional leading pipe only inside confirmed
+// tables. The existing row parser still handles escaping and empty cells.
+func xlsxTableLines(content string) []string {
+	lines := strings.Split(content, "\n")
+	var fence string
+	inTable := false
+	for i, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if fence != "" {
+			if strings.HasPrefix(line, fence) && strings.Trim(line, fence[:1]) == "" {
+				fence = ""
+			}
+			continue
+		}
+		if marker := xlsxFenceRe.FindString(line); marker != "" {
+			fence = marker
+			inTable = false
+			continue
+		}
+		// A heading can separate two tables without an intervening blank line.
+		if !strings.Contains(line, "|") || xlsxBoundaryRe.MatchString(raw) {
+			inTable = false
+			continue
+		}
+		if !inTable && i+1 < len(lines) {
+			inTable = hasTableDelimiter(line, lines[i+1])
+		}
+		if inTable && !strings.HasPrefix(line, "|") {
+			lines[i] = "|" + line
+		}
+	}
+	return lines
+}
+
 // parseMarkdownTables splits content into markdown tables. Title
 // candidates (lines starting with "table", markdown headings, or
 // containing ':') directly preceding a table name its sheet.
@@ -160,7 +214,7 @@ func parseMarkdownTables(content string) []xlsxTable {
 		return ""
 	}
 
-	for _, line := range strings.Split(strings.TrimSpace(content), "\n") {
+	for _, line := range xlsxTableLines(content) {
 		stripped := strings.TrimSpace(line)
 		if !inTable && stripped != "" && !strings.HasPrefix(stripped, "|") {
 			pendingTitle = titleCandidate(stripped)

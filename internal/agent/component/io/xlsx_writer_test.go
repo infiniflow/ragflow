@@ -303,3 +303,56 @@ func TestWriteXLSX_CellsStayInTheirColumn(t *testing.T) {
 		})
 	}
 }
+
+func TestWriteXLSX_OptionalOuterPipes(t *testing.T) {
+	content := `## Sales
+
+| SKU | Amount |
+| --- | ---: |
+| A | 100 |
+
+## Refunds
+
+SKU | Amount
+--- | ---:
+B | 125
+
+## Adjustments
+
+| SKU | Amount |
+:--- | ---:
+C | 25`
+	f := openXLSX(t, content)
+	want := []string{"Sales", "Refunds", "Adjustments"}
+	if got := f.GetSheetList(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("sheets = %v, want %v", got, want)
+	}
+	for i, amount := range []string{"100", "125", "25"} {
+		if got, err := f.GetCellValue(want[i], "B2"); err != nil || got != amount {
+			t.Errorf("%s!B2 = %q (%v), want %q", want[i], got, err, amount)
+		}
+	}
+}
+
+func TestWriteXLSX_HeadingWithPipeEndsTable(t *testing.T) {
+	content := "## Sales\n| A | B |\n|---|---|\n| 1 | 2 |\n## East | West\nC | D\n--- | ---\n#123 | 10"
+	f := openXLSX(t, content)
+	if got, err := f.GetCellValue("East | West", "A2"); err != nil || got != "#123" {
+		t.Errorf("second sheet A2 = %q (%v), want #123", got, err)
+	}
+}
+
+func TestWriteXLSX_UnframedTextStaysInDataSheet(t *testing.T) {
+	for _, content := range []string{
+		"alpha | beta\ngamma | delta",
+		"    SKU | Amount\n    --- | ---\n    B | 125",
+		"SKU | Amount\n--- | --- | ---\nB | 125",
+		"SKU | Name | Amount\n--- |  | ---\nB | C | 125",
+		"```text\nSKU | Amount\n--- | ---\nB | 125\n```",
+	} {
+		f := openXLSX(t, content)
+		if got, err := f.GetCellValue("Data", "A1"); err != nil || got != content {
+			t.Errorf("Data!A1 = %q (%v), want %q", got, err, content)
+		}
+	}
+}
