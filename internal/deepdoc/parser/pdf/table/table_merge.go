@@ -198,12 +198,10 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 			// cleanup done inside ConstructTable never runs on the merged
 			// grid. Without it, an extra "table row" detected next to a
 			// "table projected row header" on a cross-page continuation
-			// page (e.g. 13_crosspage_table.pdf page 2 y0=885) leaks into
-			// the merged grid as a row of empty cells, inflating
-			// item.Grid and breaking gridSim against Python's box.R
-			// grouping which never produces such a row. See
-			// table_construct.go dropAllEmptyRows for the matching
-			// per-page fix.
+			// page leaks into the merged grid as a row of empty cells,
+			// inflating item.Grid with a spurious empty row that R-based
+			// grouping never produces. See table_construct.go DropAllEmptyRows
+			// for the matching per-page fix.
 			if len(anchor.Grid) > 0 && HasText(anchor.Grid) {
 				anchor.Grid = DropAllEmptyRows(anchor.Grid)
 				anchor.Grid = CleanupOrphanColumns(anchor.Grid)

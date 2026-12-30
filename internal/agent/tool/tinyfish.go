@@ -23,7 +23,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
+	"ragflow/internal/common"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -32,7 +32,6 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"ragflow/internal/agent/runtime"
-	"ragflow/internal/utility"
 )
 
 const tinyFishSearchToolName = "tinyfish_search"
@@ -200,7 +199,7 @@ func (s *TinyFishSearchTool) InvokableRun(ctx context.Context, argsJSON string, 
 		return tinyFishSearchErrJSON(fmt.Errorf("tinyfish: query must be at most %d characters", tinyFishSearchMaxQueryRunes)), nil
 	}
 
-	domainType, err := tinyFishSearchEnumArg("domain_type", args.DomainType, tinyFishSearchDomainTypeValues, s.defaults.DomainType)
+	domainType, err := parseSearchEnumArg("tinyfish", "domain_type", args.DomainType, tinyFishSearchDomainTypeValues, s.defaults.DomainType)
 	if err != nil {
 		return tinyFishSearchErrJSON(err), nil
 	}
@@ -272,18 +271,6 @@ func tinyFishSearchStatusError(status int) error {
 	return fmt.Errorf("tinyfish: upstream returned %d", status)
 }
 
-// Normalize case and whitespace; blank values use fallback.
-func tinyFishSearchEnumArg(name, value string, allowed []string, fallback string) (string, error) {
-	v := strings.ToLower(strings.TrimSpace(value))
-	if v == "" {
-		return fallback, nil
-	}
-	if slices.Contains(allowed, v) {
-		return v, nil
-	}
-	return "", fmt.Errorf("tinyfish: %s must be one of %v", name, allowed)
-}
-
 // tinyFishSearchMaxResultsArg returns the model's result count if it gave a
 // usable one, else the node's Top N, clamped to [1, tinyFishSearchMaxResults].
 func tinyFishSearchMaxResultsArg(value any, topN int) int {
@@ -347,7 +334,7 @@ func buildTinyFishSearchReferences(envelope map[string]any) ([]map[string]any, [
 		if !ok {
 			continue
 		}
-		content := utility.TruncateRunes(strings.Join(strings.Fields(searchReferenceText(result["snippet"])), " "), 10000)
+		content := common.TruncateRunes(strings.Join(strings.Fields(searchReferenceText(result["snippet"])), " "), 10000)
 		if content == "" {
 			continue
 		}

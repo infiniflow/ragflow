@@ -67,6 +67,13 @@ class TestListDatasetsArgumentValidation:
         ]
 
     @pytest.mark.p2
+    @pytest.mark.parametrize("name", ["", " \t\n", "\u3000"])
+    def test_get_dataset_rejects_blank_name_before_get(self, name):
+        client = RAGFlow("token", "http://sdk.invalid")
+        with pytest.raises(ValueError, match="Dataset name must not be blank"):
+            client.get_dataset(name=name)
+
+    @pytest.mark.p2
     def test_get_dataset_not_found_raises(self, monkeypatch):
         client = RAGFlow("token", "http://sdk.invalid")
         monkeypatch.setattr(client, "list_datasets", lambda **_: [])

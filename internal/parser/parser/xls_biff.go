@@ -28,11 +28,12 @@ import (
 	"slices"
 	"unicode/utf16"
 
+	excel "github.com/jloor/go-excel-reader"
 	"github.com/richardlehane/mscfb"
 )
 
 const (
-	biff8MaxWorkbookBytes  = 256 << 20
+	biff8MaxWorkbookBytes  = 256 << 20 // for the merged-cell scan
 	biff8MaxMergesPerSheet = 65536
 )
 
@@ -48,8 +49,8 @@ type biff8WorksheetMeta struct {
 	offset int64
 }
 
-func biff8WorkbookStream(data []byte) (*mscfb.File, error) {
-	r, err := mscfb.New(bytes.NewReader(data))
+func biff8WorkbookStream(ra io.ReaderAt) (*mscfb.File, error) {
+	r, err := mscfb.New(ra)
 	if err != nil {
 		return nil, fmt.Errorf("xls: open compound file: %w", err)
 	}
@@ -69,8 +70,8 @@ findWorkbook:
 	if workbook == nil {
 		return nil, fmt.Errorf("xls: compound file has no Workbook stream")
 	}
-	if workbook.Size <= 0 || workbook.Size > biff8MaxWorkbookBytes {
-		return nil, fmt.Errorf("xls: Workbook stream size %d is out of range", workbook.Size)
+	if workbook.Size <= 0 {
+		return nil, fmt.Errorf("xls: Workbook stream is empty")
 	}
 	return workbook, nil
 }
@@ -228,8 +229,8 @@ func biff8ForEachWorksheet(
 // by worksheet tab order (matching go-excel-reader's NextSheet order).
 // Best-effort: returns nil on unreadable or non-BIFF8 streams.
 func biff8ReadWorksheetMerges(ctx context.Context, data []byte) [][]mergeRange {
-	workbook, err := biff8WorkbookStream(data)
-	if err != nil {
+	workbook, err := biff8WorkbookStream(bytes.NewReader(data))
+	if err != nil || workbook.Size > biff8MaxWorkbookBytes {
 		return nil
 	}
 	var mergesBySheet [][]mergeRange
@@ -245,6 +246,88 @@ func biff8ReadWorksheetMerges(ctx context.Context, data []byte) [][]mergeRange {
 		return nil
 	}
 	return mergesBySheet
+}
+
+// OpenBIFF8 opens a legacy .xls workbook for reading its worksheet cells.
+//
+// A chart placed on a worksheet is stored as a BOF...EOF substream inside the
+// worksheet substream, and its cached series values use the same NUMBER and
+// LABEL records as cells, numbered from row 0 and column 0. go-excel-reader
+// does not track that nesting, so it would overwrite the cells at the top left
+// of the worksheet with chart data. MS-XLS stores all worksheet cells before
+// the embedded charts, so each worksheet is ended where its first chart begins.
+func OpenBIFF8(ctx context.Context, data []byte) (excel.Reader, error) {
+	return excel.OpenXLS(bytes.NewReader(biff8EndSheetsAtCharts(ctx, data)), excel.WithErrorValues(true))
+}
+
+// biff8Buffer is an in-memory compound file whose streams can be patched.
+type biff8Buffer []byte
+
+func (b biff8Buffer) ReadAt(p []byte, off int64) (int, error) {
+	return bytes.NewReader(b).ReadAt(p, off)
+}
+
+func (b biff8Buffer) WriteAt(p []byte, off int64) (int, error) {
+	if off < 0 || off > int64(len(b)) {
+		return 0, io.ErrShortWrite
+	}
+	n := copy(b[off:], p)
+	if n < len(p) {
+		return n, io.ErrShortWrite
+	}
+	return n, nil
+}
+
+// biff8EndSheetsAtCharts returns the workbook with the first nested BOF record
+// of every worksheet turned into an EOF record. The input is never modified: it
+// is returned as is when no worksheet has a nested substream or when the
+// workbook cannot be scanned, and is copied otherwise.
+func biff8EndSheetsAtCharts(ctx context.Context, data []byte) []byte {
+	workbook, err := biff8WorkbookStream(bytes.NewReader(data))
+	if err != nil {
+		return data
+	}
+	var charts []int64
+	if err := biff8ForEachWorksheet(ctx, workbook, func(sheet biff8WorksheetMeta, _ int, cursor *biff8Cursor, _ error) {
+		if cursor == nil {
+			return
+		}
+		if offset, ok := biff8FirstNestedBOF(ctx, cursor); ok {
+			charts = append(charts, sheet.offset+offset)
+		}
+	}); err != nil || len(charts) == 0 {
+		return data
+	}
+
+	patched := biff8Buffer(bytes.Clone(data))
+	if workbook, err = biff8WorkbookStream(patched); err != nil {
+		return data
+	}
+	for _, offset := range charts {
+		if _, err := workbook.WriteAt([]byte{0x0a, 0x00}, offset); err != nil {
+			return data
+		}
+	}
+	return patched
+}
+
+// biff8FirstNestedBOF returns the offset, relative to the worksheet's own BOF
+// record, of the first BOF record nested in the worksheet substream.
+func biff8FirstNestedBOF(ctx context.Context, cursor *biff8Cursor) (int64, bool) {
+	if typ, _, err := cursor.next(); err != nil || typ != 0x0809 {
+		return 0, false
+	}
+	for ctx.Err() == nil {
+		offset := cursor.offset
+		typ, _, err := cursor.next()
+		if err != nil || typ == 0x000a { // EOF ends the worksheet.
+			return 0, false
+		}
+		if typ == 0x0809 { // BOF
+			return offset, true
+		}
+	}
+	return 0, false
 }
 
 func biff8ReadSubstreamMerges(ctx context.Context, cursor *biff8Cursor) []mergeRange {

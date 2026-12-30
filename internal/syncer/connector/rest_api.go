@@ -1571,7 +1571,7 @@ func (c *RestAPIConnector) itemToDocument(item map[string]any) (SourceDocument, 
 	sem = strings.ReplaceAll(sem, "\n", " ")
 	sem = strings.ReplaceAll(sem, "\r", " ")
 	sem = strings.TrimSpace(sem)
-	sem = truncateRunes(sem, 100)
+	sem = common.TruncateRunes(sem, 100)
 	if sem == "" {
 		sem = docID
 	}

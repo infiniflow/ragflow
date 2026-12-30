@@ -353,7 +353,7 @@ func (stdLogRouter) Write(p []byte) (int, error) {
 // token usage — and concurrent benchmark questions interleave them. Attaching
 // the session id to the request context and reading it back in the Ctx-variant
 // log helpers below lets a single `grep session_id=<id>` reconstruct one
-// turn's full trail (the q71 postmortem had to reconstruct it from timestamps).
+// turn's full trail without reconstructing it from timestamps.
 
 const sessionIDCtxKey int = iota
 

@@ -98,6 +98,7 @@ type AgentParam struct {
 	MaxTokens                *int
 	TopP                     *float64
 	Temperature              *float64
+	RepetitionPenalty        *float64                  // sent only while RepetitionPenaltyEnabled is set
 	Tools                    []string                  // Agent-visible tool names resolved into Eino BaseTool instances
 	ToolParams               map[string]map[string]any // node-level tool constructor params keyed by tool name
 	SubAgents                []SubAgentTool
@@ -111,28 +112,24 @@ type AgentParam struct {
 	OptimizeMultiTurn        bool
 	OptimizeHistoryWindow    int
 	// Meta is the OpenAI-style function-call schema the Agent exposes
-	// when it is itself called as a tool by a parent component. Mirrors
-	// Python's `meta: ToolMeta` field — describes the Agent's own
-	// inputs (user_prompt / reasoning / context) for callers.
+	// when it is itself called as a tool by a parent component, describing
+	// the Agent's own inputs (user_prompt / reasoning / context) for callers.
 	Meta            AgentMeta
 	toolInvocations *toolInvocationRecorder
-	// Cite enables post-stream citation grounding. When true,
-	// the Agent reads the chunks recorded in
-	// state.Retrieval["chunks"] (populated by the Retrieval tool),
-	// renders prompts.CitationPlusPrompt, and makes a second LLM
-	// call to insert [ID:N] tags into the final content. Mirrors
-	// Python's `_generate_with_citation` flow.
+	// Cite enables post-stream grounding against canvas retrieval sources
+	// and, for a top-level Agent, its own search results.
 	Cite    bool
 	Driver  string
 	APIKey  string
 	BaseURL string
 
-	// MaxTokensDisabled, TopPDisabled and TemperatureDisabled record a DSL
+	// The *Disabled fields below record a DSL
 	// *Enabled switch set to false, so runtime inputs that carry the value
 	// without its switch do not bring it back (see gateSampler).
-	MaxTokensDisabled   bool
-	TopPDisabled        bool
-	TemperatureDisabled bool
+	MaxTokensDisabled        bool
+	TopPDisabled             bool
+	TemperatureDisabled      bool
+	RepetitionPenaltyEnabled bool
 
 	// OutputStructure is the expected top-level JSON key set for the
 	// Agent's structured output. Canvas DSL stores the JSON Schema under
@@ -182,7 +179,7 @@ const (
 )
 
 // AgentMeta declares the OpenAI-style function-call interface for the
-// Agent component. Mirrors ragflow Python's ToolMeta shape.
+// Agent component.
 type AgentMeta struct {
 	Name        string
 	Description string
@@ -276,10 +273,10 @@ func runEinoReActAgent(ctx context.Context, p AgentParam) (*schema.Message, erro
 		ToolsConfig: compose.ToolsNodeConfig{
 			Tools: tools,
 		},
-		// Python's streaming tool loop consumes the complete provider
-		// response before deciding whether the round contains a tool call.
-		// Eino's default checker only inspects the first non-empty chunk,
-		// which can miss a ToolCall emitted after explanatory text.
+		// Consume the complete provider response before deciding whether the
+		// round contains a tool call: Eino's default checker only inspects
+		// the first non-empty chunk, which can miss a ToolCall emitted after
+		// explanatory text.
 		StreamToolCallChecker: scanAllStreamForToolCall,
 		MessageModifier: func(_ context.Context, msgs []*schema.Message) []*schema.Message {
 			if p.SystemPrompt != "" {
@@ -590,10 +587,8 @@ func (m *roundLimitedChatModel) roundInput(input []*schema.Message) []*schema.Me
 // scanAllStreamForToolCall consumes the whole model response, then branches
 // to the Tools node only when any streamed message contains a ToolCall. It
 // must read to EOF because providers append the tool-call message at the end
-// of the stream (see EinoChatModel.Stream), mirroring Python's
-// async_chat_streamly_with_tools, which likewise consumes an entire SSE round
-// before deciding. This keeps tool_choice=auto — a model may still answer
-// directly when it decides no tool is needed.
+// of the stream (see EinoChatModel.Stream). This keeps tool_choice=auto — a
+// model may still answer directly when it decides no tool is needed.
 //
 // The checker runs synchronously inside the graph's main loop, so
 // runEinoReActAgent starts emitAgentModelStreams before agent.Stream to keep
@@ -627,20 +622,19 @@ func scanAllStreamForToolCall(ctx context.Context, stream *schema.StreamReader[*
 	}
 }
 
-// buildAgentInputMessages assembles the Python-compatible Agent prompt: the
-// configured history window followed by the current user prompt. The current
-// in-flight user entry is excluded through SnapshotPriorHistory, because the
-// canvas service appends it to state before invoking the workflow. Uploaded
-// files from sys.files are folded into that user prompt (file texts merged,
-// images attached as multi-modal content parts).
+// buildAgentInputMessages assembles the Agent prompt: the configured history
+// window followed by the current user prompt. The current in-flight user entry
+// is excluded through SnapshotPriorHistory, because the canvas service appends
+// it to state before invoking the workflow. Uploaded files from sys.files are
+// folded into that user prompt (file texts merged, images attached as
+// multi-modal content parts).
 func buildAgentInputMessages(ctx context.Context, p AgentParam) []*schema.Message {
 	var state *runtime.CanvasState
 	if s, err := runtime.GetStateFromContext(ctx); err == nil && s != nil {
 		state = s
 	}
-	// Inject sys.files uploads into the current user message, mirroring
-	// the LLM component (llm.go) and Python's Agent._prepare_prompt_variables
-	// delegation to LLMBundle. Uploaded files land in state.Sys["files"]
+	// Inject sys.files uploads into the current user message, matching the
+	// LLM component (llm.go). Uploaded files land in state.Sys["files"]
 	// (service/agent.go) as data:image URIs / parsed text; without this
 	// step a vision agent never sees the attached image. File texts merge
 	// into the user prompt; images become multi-modal content parts.
@@ -792,10 +786,8 @@ func emitAgentModelStreams(ctx context.Context, future react.MessageFuture, cite
 }
 
 // addToolCallMemory summarizes the tool calls observed in msg via
-// a small LLM call and returns a one-line history entry. Mirrors
-// Python's `add_memory(user, assist, func_name, params, results,
-// user_defined_prompt)` — the LLM condenses the tool usage into a
-// short, memory-worthy sentence.
+// a small LLM call and returns a one-line history entry condensing the
+// tool usage into a short, memory-worthy sentence.
 //
 // When the LLM call fails or there are no tool calls, the function
 // returns ("", nil) and the caller skips appending to history.
@@ -815,18 +807,7 @@ func addToolCallMemory(ctx context.Context, db *gorm.DB, p AgentParam, msg *sche
 	system := "You are a memory summarizer. Given a list of tool calls the assistant just made, output ONE short sentence (max 30 words) describing what the assistant did, suitable for a future-turn conversation history. Output ONLY the sentence, no preamble, no quotes."
 	user := "Tool calls: " + callsDesc.String()
 	inv := getDefaultChatInvoker()
-	resp, _, err := invokeChatWithGroupFailover(ctx, db, p.auxiliaryChatFailover(), inv, ChatInvokeRequest{
-		Driver:    p.Driver,
-		ModelName: p.ModelID,
-		APIKey:    p.APIKey,
-		BaseURL:   p.BaseURL,
-		ModelID:   p.memberModelID,
-		Messages: []schema.Message{
-			{Role: schema.System, Content: system},
-			{Role: schema.User, Content: user},
-		},
-		TopP: p.TopP,
-	}, failoverCanRetry)
+	resp, _, err := invokeChatWithGroupFailover(ctx, db, p.auxiliaryChatFailover(), inv, p.auxiliaryChatRequest(system, user), failoverCanRetry)
 	if err != nil {
 		return "", err
 	}
@@ -850,19 +831,15 @@ func citationGroundingHasSubstantiveText(s string) bool {
 	return strings.TrimSpace(stripped) != ""
 }
 
-// applyCitationGrounding is the post-stream citation grounding
-// call. It reads the chunks recorded in state.Retrieval["chunks"]
-// (populated by the Retrieval tool), renders
-// prompts.CitationPlusPrompt, and makes a second LLM call asking
-// the model to insert [ID:N] tags into the assistant's final
-// content.
+// applyCitationGrounding asks the model to insert [ID:N] tags into
+// the final answer using the supplied sources.
 //
 // Streams grounded deltas when the invoker supports streaming. Returns the
 // original content when no chunks are available or the call fails before
 // emitting anything. Marker-only grounding responses fall back to the
 // original answer; if invalid deltas were already streamed, an error is
 // returned so the caller does not append the first-pass text afterward.
-func applyCitationGrounding(ctx context.Context, db *gorm.DB, p AgentParam, content string, chunks []prompts.CitationSource) (string, error) {
+func applyCitationGrounding(ctx context.Context, db *gorm.DB, p AgentParam, content, thinking string, chunks []prompts.CitationSource) (string, error) {
 	if !p.Cite {
 		return content, nil
 	}
@@ -874,18 +851,7 @@ func applyCitationGrounding(ctx context.Context, db *gorm.DB, p AgentParam, cont
 	}
 	systemPrompt, ids := prompts.CitationPlusPrompt(chunks)
 	inv := getDefaultChatInvoker()
-	req := ChatInvokeRequest{
-		Driver:    p.Driver,
-		ModelName: p.ModelID,
-		APIKey:    p.APIKey,
-		BaseURL:   p.BaseURL,
-		ModelID:   p.memberModelID,
-		Messages: []schema.Message{
-			{Role: schema.System, Content: systemPrompt},
-			{Role: schema.User, Content: content},
-		},
-		TopP: p.TopP,
-	}
+	req := p.auxiliaryChatRequest(systemPrompt, content)
 	var resp *ChatInvokeResponse
 	var err error
 	emittedVisible := false
@@ -904,6 +870,10 @@ func applyCitationGrounding(ctx context.Context, db *gorm.DB, p AgentParam, cont
 				return false, nil
 			}
 			text = leadingWhitespace.String()
+			// Citation grounding replaces the answer stream, not the Agent's reasoning.
+			if thinking != "" {
+				runtime.EmitAgentMessage(ctx, "", thinking)
+			}
 			emitting = true
 		}
 		emitted := runtime.EmitAgentMessage(ctx, text, "")
@@ -956,8 +926,8 @@ func applyCitationGrounding(ctx context.Context, db *gorm.DB, p AgentParam, cont
 	if strings.TrimSpace(grounded) == "" {
 		return content, nil
 	}
-	// Marker-only grounding must not silently replace the first-pass answer
-	// (#20613). Non-stream (or stream that never emitted) can fall back.
+	// Marker-only grounding must not silently replace the first-pass answer.
+	// Non-stream (or stream that never emitted) can fall back.
 	// Once invalid deltas have already been streamed, surface an error so the
 	// caller does not append the original answer after the bad markers.
 	if !citationGroundingHasSubstantiveText(grounded) {
@@ -995,8 +965,8 @@ func chunksFromState(ctx context.Context) []prompts.CitationSource {
 }
 
 // GetInputForm aggregates the Agent's own user-callable parameters with each
-// sub-tool's input form. Mirrors Python's `Agent.get_input_form`, which
-// returns a flat field-definition map keyed by input name.
+// sub-tool's input form, returning a flat field-definition map keyed by input
+// name.
 //
 // Today the sub-tool input forms are aggregated via an optional
 // `InputForm() map[string]any` method on the eino tool (when tools
@@ -1064,8 +1034,8 @@ func sortedAgentPromptInputKeys(systemPrompt, userPrompt string) []string {
 }
 
 // Reset calls Reset on every sub-tool that implements the Resetter
-// interface. Mirrors Python's per-tool reset() — useful for clearing
-// per-invocation state (caches, scratch buffers) between calls.
+// interface to clear per-invocation state (caches, scratch buffers) between
+// calls.
 func (c *AgentComponent) Reset() {
 	// Reset is a context-free lifecycle hook and does not execute a tool.
 	// Runtime tool construction receives the Canvas run context.
@@ -1082,8 +1052,7 @@ func (c *AgentComponent) Reset() {
 
 // optimizeMultiTurnQuestion asks the LLM to rephrase the current user
 // prompt into a self-contained question that doesn't require the
-// conversation history to understand. Mirrors Python's `full_question`
-// LLM pass.
+// conversation history to understand.
 //
 // Returns the original prompt unchanged if:
 //   - history has < 2 entries (no prior turns to fold in)
@@ -1118,18 +1087,7 @@ func optimizeMultiTurnQuestion(ctx context.Context, db *gorm.DB, p AgentParam, h
 	system := "You are a question rephraser. Given conversation history and the user's latest input, rewrite the latest input as a self-contained question that does not require the history to understand. Output ONLY the rephrased question, no preamble, no quotes."
 	user := "Conversation history:\n" + histBuf.String() + "\n\nUser's latest input:\n" + p.UserPrompt
 	inv := getDefaultChatInvoker()
-	resp, _, err := invokeChatWithGroupFailover(ctx, db, p.auxiliaryChatFailover(), inv, ChatInvokeRequest{
-		Driver:    p.Driver,
-		ModelName: p.ModelID,
-		APIKey:    p.APIKey,
-		BaseURL:   p.BaseURL,
-		ModelID:   p.memberModelID,
-		Messages: []schema.Message{
-			{Role: schema.System, Content: system},
-			{Role: schema.User, Content: user},
-		},
-		TopP: p.TopP,
-	}, failoverCanRetry)
+	resp, _, err := invokeChatWithGroupFailover(ctx, db, p.auxiliaryChatFailover(), inv, p.auxiliaryChatRequest(system, user), failoverCanRetry)
 	if err != nil {
 		return "", err
 	}
@@ -1467,6 +1425,13 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 	}
 
 	ctx = prepareArtifactCollector(ctx)
+	// Sub-agent tools return only content, with no way to hand off references.
+	// Keep search candidates private until the top-level answer selects them.
+	var evidence *agenttool.SearchEvidence
+	if p.Cite && state != nil && subAgentDepth(ctx) == 0 {
+		evidence = &agenttool.SearchEvidence{}
+	}
+	ctx = agenttool.WithSearchEvidence(ctx, evidence)
 	msg, err := agentRunner(ctx, p)
 	// Tool-call memory summarization. After the ReAct loop
 	// completes, summarize the tool calls via an LLM and append to
@@ -1495,11 +1460,7 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 		}
 		return out, nil
 	}
-	// Post-stream citation grounding. When Cite is enabled and
-	// the canvas state has recorded retrieval chunks (populated
-	// by the Retrieval tool during the ReAct loop), make a second
-	// LLM call to insert [ID:N] tags into the final content. The
-	// grounding call is best-effort until it emits a visible delta. An
+	// Citation grounding is best-effort until it emits a visible delta. An
 	// interrupted citation stream must not be followed by the first answer.
 	// Diagnostic sentinel (temporary — see plan): log the post-
 	// agentRunner state right before the `msg.Content` deref so a
@@ -1521,11 +1482,17 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 
 	var groundingStatus string
 	if p.Cite {
-		chunks := limitCitationSources(chunksFromState(ctx), citationGroundingSourceTokenBudget)
+		var sources []prompts.CitationSource
+		if evidence != nil {
+			for _, hit := range evidence.Chunks() {
+				sources = append(sources, prompts.CitationSource{ID: hit.ID, Content: hit.Content})
+			}
+		}
+		chunks := limitCitationSources(append(sources, chunksFromState(ctx)...), citationGroundingSourceTokenBudget)
 		if len(chunks) == 0 {
 			groundingStatus = "no_chunks"
 		} else {
-			grounded, gErr := applyCitationGrounding(ctx, db, p, content, chunks)
+			grounded, gErr := applyCitationGrounding(ctx, db, p, content, thinking, chunks)
 			if gErr == nil && grounded != content {
 				content = grounded
 				groundingStatus = "applied"
@@ -1567,21 +1534,27 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 				zap.Strings("expected_keys", slices.Sorted(maps.Keys(structuredExpectedKeySet(p.OutputStructure)))))
 		}
 	}
+	if evidence != nil {
+		cited := make(map[string]bool)
+		for _, match := range citationGroundingMarkerCaptureRe.FindAllStringSubmatch(content, -1) {
+			if len(match[0]) <= citationMarkerMaxLength {
+				cited[strings.TrimSpace(match[1])] = true
+			}
+		}
+		evidence.Publish(state, cited)
+	}
 	streamed := runtime.AgentMessageEventsEmitted(ctx)
 	switch {
-	case structuredHeld:
+	case structuredHeld && !p.Cite:
 		// Content deltas were held above; emit the normalized body once so the
 		// live stream matches outputs["content"] (no fenced/raw mismatch).
 		runtime.EmitAgentMessage(ctx, content+artifactMD, "")
-	case !streamed:
+	case structuredHeld || !streamed:
 		runtime.EmitAgentMessage(ctx, content+artifactMD, thinking)
 	case artifactMD != "":
-		// Python's stream_output_with_tools_async yields the tool-artifact
-		// markdown as a trailing delta after the LLM stream, so the live SSE
-		// stream (and hence the chat) includes the artifact references even
-		// when the model did not embed them itself. The Go port previously
-		// appended them only to the recorded output and skipped live emission
-		// once the stream had run, so artifact images never appeared in chat.
+		// Yield the tool-artifact markdown as a trailing delta after the LLM
+		// stream so the live SSE stream (and hence the chat) includes the
+		// artifact references even when the model did not embed them itself.
 		runtime.EmitAgentMessage(ctx, artifactMD, "")
 	}
 	return out, nil
@@ -1618,7 +1591,7 @@ func (c *AgentComponent) Inputs() map[string]string {
 		"driver":                  "Provider driver name",
 		"api_key":                 "Override API key for this call.",
 		"base_url":                "Override the driver default endpoint URL.",
-		"cite":                    "When true, make a post-stream citation-grounding call (reads chunks from state.Retrieval).",
+		"cite":                    "Ground the answer in canvas retrieval sources and top-level Agent search results.",
 	}
 }
 
@@ -1673,8 +1646,10 @@ func buildAgentChatModel(ctx context.Context, p AgentParam) (*models.EinoChatMod
 		MaxTokens:   p.MaxTokens,
 		Temperature: p.Temperature,
 		Thinking:    new(p.Thinking == "enabled"),
+
+		RepetitionPenalty: activeRepetitionPenalty(p.RepetitionPenalty, p.RepetitionPenaltyEnabled),
 	}
-	return models.NewEinoChatModel(cm, chatCfg), nil
+	return models.NewEinoChatModel(cm, chatCfg).WithDefaultCallTask(models.ModelCallTaskAgentWorkflow), nil
 }
 
 // artifactEntry is the shape of a single tool-returned artifact
@@ -1854,8 +1829,8 @@ func toolMessageTextContent(msg *schema.Message) string {
 }
 
 // formatArtifactMarkdown renders a slice of artifacts as Markdown
-// links, omitting URLs already present in the existing text (Python's
-// `_collect_tool_artifact_markdown` does the same de-duplication).
+// links, omitting URLs already present in the existing text to avoid
+// duplicates.
 //
 // Format:
 //   - image URL  → ![name](url)
@@ -2001,6 +1976,24 @@ func formatAgentRuntimePrompt(inputs map[string]any, userPrompt string) string {
 	return b.String()
 }
 
+// auxiliaryChatRequest builds the request for the Agent's side calls: tool-call
+// memory, citation grounding and multi-turn rephrasing.
+func (p AgentParam) auxiliaryChatRequest(system, user string) ChatInvokeRequest {
+	return ChatInvokeRequest{
+		Driver:    p.Driver,
+		ModelName: p.ModelID,
+		APIKey:    p.APIKey,
+		BaseURL:   p.BaseURL,
+		ModelID:   p.memberModelID,
+		Messages: []schema.Message{
+			{Role: schema.System, Content: system},
+			{Role: schema.User, Content: user},
+		},
+		TopP:              p.TopP,
+		RepetitionPenalty: activeRepetitionPenalty(p.RepetitionPenalty, p.RepetitionPenaltyEnabled),
+	}
+}
+
 // mergeAgentParam layers raw inputs over the receiver's default param set.
 //
 // v1 aliases accepted alongside the v2 names: "llm_id" → "model_id",
@@ -2046,6 +2039,7 @@ func mergeAgentParam(base AgentParam, inputs map[string]any) AgentParam {
 		p.Temperature = &f
 	}
 	gateSampler(inputs, "temperatureEnabled", &p.Temperature, &p.TemperatureDisabled)
+	mergeRepetitionPenalty(inputs, &p.RepetitionPenalty, &p.RepetitionPenaltyEnabled)
 	if v, ok := stringFrom(inputs, "thinking"); ok {
 		p.Thinking = v
 	}
@@ -2082,13 +2076,14 @@ func mergeAgentParam(base AgentParam, inputs map[string]any) AgentParam {
 	if v, ok := stringFrom(inputs, "visual_files_var"); ok {
 		p.VisualFilesVar = v
 	}
-	if tools, params, subAgents, ok := agentToolsFrom(inputs, "tools"); ok {
+	overrides, _ := nestedMapFrom(inputs, "tool_params")
+	if len(overrides) > 0 {
+		p.ToolParams = mergeToolParams(p.ToolParams, overrides)
+	}
+	if tools, params, subAgents, ok := agentToolsFrom(inputs, "tools", overrides); ok {
 		p.Tools = tools
 		p.SubAgents = subAgents
 		p.ToolParams = mergeToolParams(p.ToolParams, params)
-	}
-	if v, ok := nestedMapFrom(inputs, "tool_params"); ok {
-		p.ToolParams = mergeToolParams(p.ToolParams, v)
 	}
 	if v, ok := boolFrom(inputs, "optimize_multi_turn"); ok {
 		p.OptimizeMultiTurn = v
@@ -2302,43 +2297,174 @@ func jsonValueMatchesSchemaType(v any, typ string) bool {
 // []string; the canvas DSL shape stores tool component objects with
 // component_name and params. Child Agent objects are returned separately
 // because they are dynamic tools, not entries in the static tool registry.
-func agentToolsFrom(inputs map[string]any, name string) ([]string, map[string]map[string]any, []SubAgentTool, bool) {
-	v, ok := inputs[name]
-	if !ok {
-		return nil, nil, nil, false
-	}
-	switch x := v.(type) {
+func agentToolsFrom(inputs map[string]any, name string, overrides map[string]map[string]any) ([]string, map[string]map[string]any, []SubAgentTool, bool) {
+	switch items := inputs[name].(type) {
 	case []string:
-		return x, nil, nil, true
+		return items, nil, nil, true
 	case []any:
-		out := make([]string, 0, len(x))
-		params := make(map[string]map[string]any)
-		subAgents := make([]SubAgentTool, 0)
-		for _, item := range x {
-			switch tool := item.(type) {
-			case string:
-				if strings.TrimSpace(tool) == "" {
-					continue
-				}
-				out = append(out, tool)
-			case map[string]any:
-				if subAgent, ok := subAgentToolObject(tool); ok {
-					subAgents = append(subAgents, subAgent)
-					continue
-				}
-				toolName, toolParams, ok := agentToolObject(tool)
-				if !ok {
-					continue
-				}
-				out = append(out, toolName)
-				if len(toolParams) != 0 {
-					params[strings.ToLower(strings.TrimSpace(toolName))] = toolParams
-				}
+		tools := canvasTools{
+			names:      make([]string, 0, len(items)),
+			params:     make(map[string]map[string]any),
+			subAgents:  make([]SubAgentTool, 0),
+			reserved:   make(map[string]struct{}),
+			advertised: make(map[string]struct{}),
+		}
+		normalized := mergeToolParams(nil, overrides)
+		// A string entry owns its node-level settings even when an inline
+		// object with the same lookup key comes first.
+		objectOverrides := maps.Clone(normalized)
+		for _, item := range items {
+			if key, ok := item.(string); ok {
+				delete(objectOverrides, strings.ToLower(strings.TrimSpace(key)))
 			}
 		}
-		return out, params, subAgents, true
+		for _, item := range items {
+			switch tool := item.(type) {
+			case string:
+				tools.addString(tool, normalized)
+			case map[string]any:
+				tools.addObject(tool, objectOverrides)
+			}
+		}
+		tools.assignRetrievalAliases(normalized)
+		return tools.names, tools.params, tools.subAgents, true
+	default:
+		return nil, nil, nil, false
 	}
-	return nil, nil, nil, false
+}
+
+type retrievalAlias struct {
+	index  int
+	name   string
+	params map[string]any
+}
+
+type canvasTools struct {
+	names     []string
+	params    map[string]map[string]any
+	subAgents []SubAgentTool
+	// Lookup keys and model-facing names both block generated aliases.
+	// Only the latter determine whether two retrieval functions collide.
+	reserved   map[string]struct{}
+	advertised map[string]struct{}
+	duplicates []retrievalAlias
+}
+
+func (t *canvasTools) addString(name string, overrides map[string]map[string]any) {
+	key := strings.ToLower(strings.TrimSpace(name))
+	if key == "" {
+		return
+	}
+	component := name
+	params := cloneMap(overrides[key])
+	if params != nil {
+		if c, ok := stringFrom(params, "component_name"); ok && c != "" {
+			component = c
+		}
+		params["component_name"] = component
+	}
+	function, _ := stringFrom(params, "function_name")
+	t.add(name, key, component, function, params)
+}
+
+func (t *canvasTools) addObject(tool map[string]any, overrides map[string]map[string]any) {
+	if child, ok := subAgentToolObject(tool); ok {
+		t.reserved[strings.ToLower(child.Name)] = struct{}{}
+		t.subAgents = append(t.subAgents, child)
+		return
+	}
+	name, params, ok := agentToolObject(tool)
+	if !ok {
+		return
+	}
+	key := strings.ToLower(strings.TrimSpace(name))
+	component, _ := params["component_name"].(string)
+	function, _ := params["function_name"].(string)
+	if cfg := overrides[key]; cfg != nil && t.params[key] == nil {
+		if agenttool.RetrievalFunctionName(component, function) != "" {
+			applyRetrievalOverrides(params, cfg)
+			function, _ = stringFrom(params, "function_name")
+		} else {
+			// Non-retrieval tools replace the whole parameter map.
+			params = cfg
+		}
+	}
+	t.add(name, key, component, function, params)
+}
+
+func (t *canvasTools) add(name, key, component, function string, params map[string]any) {
+	t.names = append(t.names, name)
+	if visible := strings.ToLower(agenttool.RetrievalFunctionName(component, function)); visible != "" {
+		_, taken := t.advertised[visible]
+		if taken || t.params[key] != nil {
+			if params == nil {
+				params = map[string]any{"component_name": component}
+			}
+			t.duplicates = append(t.duplicates, retrievalAlias{len(t.names) - 1, visible, params})
+			return
+		}
+		t.advertised[visible] = struct{}{}
+		t.reserved[visible] = struct{}{}
+	}
+	t.reserved[key] = struct{}{}
+	if params != nil {
+		t.params[key] = params
+	}
+}
+
+// Resolve lookup keys first: a later override may explicitly claim an
+// earlier generated function name.
+func (t *canvasTools) assignRetrievalAliases(overrides map[string]map[string]any) {
+	if len(t.duplicates) == 0 {
+		return
+	}
+	for _, child := range t.subAgents {
+		t.advertised[strings.ToLower(child.Name)] = struct{}{}
+	}
+	for _, dup := range t.duplicates {
+		key := uniqueAgentToolName(dup.name, t.reserved)
+		t.reserved[key] = struct{}{}
+		t.names[dup.index] = key
+		t.params[key] = dup.params
+
+		cfg := overrides[key]
+		applyRetrievalOverrides(dup.params, cfg)
+		function, _ := stringFrom(cfg, "function_name")
+		visible := strings.ToLower(strings.TrimSpace(function))
+		if _, taken := t.advertised[visible]; visible == "" || taken {
+			delete(dup.params, "function_name")
+			continue
+		}
+		t.advertised[visible] = struct{}{}
+	}
+	t.assignRetrievalFunctionNames()
+}
+
+func (t *canvasTools) assignRetrievalFunctionNames() {
+	maps.Copy(t.reserved, t.advertised)
+	for _, dup := range t.duplicates {
+		if _, configured := dup.params["function_name"]; configured {
+			continue
+		}
+		name := t.names[dup.index]
+		if _, taken := t.advertised[name]; taken {
+			name = uniqueAgentToolName(dup.name, t.reserved)
+			t.reserved[name] = struct{}{}
+		}
+		dup.params["function_name"] = name
+	}
+}
+
+func applyRetrievalOverrides(params, overrides map[string]any) {
+	// Both fields select the same datasets. An inherited dataset_ids
+	// would otherwise take precedence over a new kb_ids in the factory.
+	_, datasets := overrides["dataset_ids"]
+	_, kb := overrides["kb_ids"]
+	if datasets || kb {
+		delete(params, "dataset_ids")
+		delete(params, "kb_ids")
+	}
+	maps.Copy(params, overrides)
 }
 
 func subAgentToolObject(item map[string]any) (SubAgentTool, bool) {

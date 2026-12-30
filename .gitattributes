@@ -1,3 +1,4 @@
+# Shell scripts
 *.sh text eol=lf
 docker/entrypoint.sh text eol=lf executable
 
@@ -6,4 +7,3 @@ docker/entrypoint.sh text eol=lf executable
 # (see tools/hooks/check_files.py) skip them. OLE2 .msg files in particular
 # were previously corrupted by the mixed-line-ending / end-of-file fixers.
 *.msg binary
-

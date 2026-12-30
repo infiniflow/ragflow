@@ -84,6 +84,7 @@ For local deployment, see [Local Deployment](#-local-deployment).
 
 ## 🔥 Latest Updates
 
+- 2026-12-07 RAGFlow 1.1.0 released.
 - 2026-11-06 RAGFlow 1.0.0 released.
 - 2026-09-29 RAGFlow 1.0.0-rc1 released.
 - 2026-09-10 Added website content ingestion through sitemaps.
@@ -176,6 +177,7 @@ Local deployment supports both Docker deployment and launching from source. Dock
    > ```bash
    > vm.max_map_count=262144
    > ```
+   >
 2. Clone the repository:
 
    ```bash

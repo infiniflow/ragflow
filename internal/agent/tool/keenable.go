@@ -28,7 +28,6 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"ragflow/internal/common"
-	"ragflow/internal/utility"
 )
 
 const keenableToolName = "keenable_search"
@@ -352,7 +351,7 @@ func buildKeenableReferences(envelope map[string]any) ([]map[string]any, []map[s
 		if !ok {
 			continue
 		}
-		content := utility.TruncateRunes(keenableResultContent(result), 10000)
+		content := common.TruncateRunes(keenableResultContent(result), 10000)
 		if content == "" {
 			continue
 		}

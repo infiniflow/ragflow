@@ -24,12 +24,12 @@ import (
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
 )
 
-// ── Python intermediate loaders ────────────────────────────────────────────
+// ── Reference intermediate loaders ─────────────────────────────────────────
 //
-// These parse the JSON dumps produced by dump_py_results.py
-// (output/py/ocr/{dla,tsr_raw}/{name}.pdf.json). The coordinates in those
-// dumps are in PDF-point space (÷DlaScale); replay adapters multiply by
-// pdf.DlaScale before feeding Go, which expects image-pixel space.
+// These parse the JSON replay dumps under
+// output/py/ocr/{dla,tsr_raw}/{name}.pdf.json. The coordinates in those dumps
+// are in PDF-point space (÷DlaScale); replay adapters multiply by pdf.DlaScale
+// before feeding Go, which expects image-pixel space.
 
 // PythonDLAPage holds one page's DLA layout regions.
 type PythonDLAPage struct {
@@ -62,15 +62,13 @@ func LoadPythonDLA(jsonPath string) ([]PythonDLAPage, error) {
 	return pages, nil
 }
 
-// PythonTSRCell mirrors one raw TSR component in the dump (table / table
-// column / table row / table column header / table spanning cell ...).
+// PythonTSRCell represents one raw TSR component in the replay dump (table /
+// table column / table row / table column header / table spanning cell ...).
 // Coordinates are PDF points (top/left origin), NOT image pixels.
 //
-// Note: Y coordinates are PAGE-CUMULATIVE — Python's
-// _map_tsr_component_to_page_space (pdf_parser.py:572-573) adds
-// page_cum_height[page] to top/bottom. Replay adapters must subtract the
-// cumulative offset (derived from charspy page dims) before mapping into
-// Go's crop space.
+// Note: Y coordinates are PAGE-CUMULATIVE (sum of prior page heights added to
+// top/bottom). Replay adapters must subtract the cumulative offset (derived from
+// charspy page dims) before mapping into Go's crop space.
 type PythonTSRCell struct {
 	TableIndex int     `json:"table_index"`
 	Page       int     `json:"page"`
@@ -80,9 +78,9 @@ type PythonTSRCell struct {
 	X1         float64 `json:"x1"`
 	Y1         float64 `json:"y1"`
 	Text       string  `json:"text"`
-	// Score is the detection confidence. Python's layouts_cleanup keeps the
-	// higher-score line when two overlap (recognizer.py:141); it is required
-	// to reproduce the exact structure-line cleanup.
+	// Score is the detection confidence. layouts_cleanup keeps the
+	// higher-score line when two overlap; it is required to reproduce the
+	// exact structure-line cleanup.
 	Score float64 `json:"score"`
 }
 
@@ -115,13 +113,12 @@ func (r PythonDLARegion) ToDLARegion() pdf.DLARegion {
 	}
 }
 
-// ToTSRCell converts a Python PDF-point TSR component into a Go TSRCell in
-// crop space. Python's Y is page-cumulative (page_cum_height added in
-// _map_tsr_component_to_page_space), so it must first be reduced by
-// cumOffsetPx — the sum of prior page image heights in image pixels, i.e.
-// page_cum_height × DlaScale — to land in page-local points, then ×DlaScale
-// and shifted by the crop origin (image pixels) so it shares the frame of
-// Go's boxInCrop.
+// ToTSRCell converts a PDF-point TSR component from the replay dump into a Go
+// TSRCell in crop space. The dump's Y is page-cumulative (sum of prior page
+// heights), so it must first be reduced by cumOffsetPx — the sum of prior page
+// image heights in image pixels (page_cum_height × DlaScale) — to land in
+// page-local points, then ×DlaScale and shifted by the crop origin (image
+// pixels) so it shares the frame of Go's boxInCrop.
 func (c PythonTSRCell) ToTSRCell(cropOffX, cropOffY, cumOffsetPx float64) pdf.TSRCell {
 	return pdf.TSRCell{
 		X0:    c.X0*pdf.DlaScale - cropOffX,
@@ -138,7 +135,7 @@ func (c PythonTSRCell) ToTSRCell(cropOffX, cropOffY, cumOffsetPx float64) pdf.TS
 
 // PythonAllBox is one entry of the table_boxes/{name}.all_boxes.json snapshot:
 // a page box (table or non-table) present at R/C-annotation time, carrying
-// only the coordinates Python's layouts_cleanup area branch needs.
+// only the coordinates needed by the layouts_cleanup area branch.
 type PythonAllBox struct {
 	X0         float64 `json:"x0"`
 	X1         float64 `json:"x1"`
@@ -172,12 +169,11 @@ func LoadPythonAllBoxes(jsonPath string) ([]pdf.TextBox, error) {
 	return boxes, nil
 }
 
-// PythonOCRPage holds one page's final OCR-derived text boxes (the box list
-// __ocr appends to parser.boxes). The coordinates are PAGE-POINTS but
-// PAGE-CUMULATIVE — Python's __ocr runs on page images stacked at
-// page_cum_height offsets, so box Y includes the sum of prior page heights.
-// Replay adapters must subtract the cumulative offset (derived from charspy
-// page dims) before mapping into Go's page-local image space.
+// PythonOCRPage holds one page's final OCR-derived text boxes from the replay
+// dump. The coordinates are PAGE-POINTS but PAGE-CUMULATIVE (box Y includes
+// the sum of prior page heights from stacked page images). Replay adapters
+// must subtract the cumulative offset (derived from charspy page dims) before
+// mapping into Go's page-local image space.
 type PythonOCRPage struct {
 	Page  int
 	Boxes []PythonOCRBox
@@ -185,10 +181,10 @@ type PythonOCRPage struct {
 
 // ── Per-char R/C dump (table_boxes/) ──────────────────────────────────────
 // table_boxes/{name}.json carries each table cell box WITH its TSR-assigned
-// R/C/H/SP annotations (the authoritative per-char row/column assignment
-// Python's construct_table groups by). This is the signal Go's line-based
-// GroupCells cross-product ignores; the replay harness feeds it to
-// GroupBoxesByRC so Go's assembly matches Python's R/C view.
+// R/C/H/SP annotations (the authoritative per-char row/column assignment used
+// for R/C grouping). This is the signal Go's line-based GroupCells
+// cross-product ignores; the replay harness feeds it to GroupBoxesByRC so Go's
+// assembly aligns with the R/C view.
 //
 // The dump is a FLAT list of boxes (one object per table cell), not
 // page-wrapped. Each box carries page_number (1-based) and layoutno (the

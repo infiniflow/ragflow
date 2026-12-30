@@ -19,11 +19,55 @@ package models
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptrace"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"ragflow/internal/common"
 )
+
+// A lost response after the upload started cannot tell us whether the
+// provider accepted the document. Failures before writing remain retryable.
+func submitPaddleOCR(client *http.Client, req *http.Request) ([]byte, error) {
+	return submitPaddleOCRWithLimit(client, req, 0)
+}
+
+// submitPaddleOCRWithLimit is submitPaddleOCR that fails when the response body
+// is larger than maxBytes. Zero means no limit.
+func submitPaddleOCRWithLimit(client *http.Client, req *http.Request, maxBytes int64) ([]byte, error) {
+	var started atomic.Bool
+	trace := &httptrace.ClientTrace{WroteHeaders: func() { started.Store(true) }}
+	resp, err := client.Do(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
+	if err != nil {
+		if started.Load() {
+			return nil, fmt.Errorf("%w: %w", ErrPaddleOCRNoReplay, err)
+		}
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		status := &APIStatusError{Status: resp.StatusCode, Body: readErrorBody(resp.Body)}
+		// Even a direct error can come from a gateway after the provider
+		// accepted the document. Neither driver has an idempotency key.
+		return nil, fmt.Errorf("%w: %w", ErrPaddleOCRNoReplay, status)
+	}
+	var reader io.Reader = resp.Body
+	if maxBytes > 0 {
+		reader = io.LimitReader(resp.Body, maxBytes+1)
+	}
+	body, err := io.ReadAll(reader)
+	if err != nil {
+		return nil, fmt.Errorf("%w: failed to read response body: %w", ErrPaddleOCRNoReplay, err)
+	}
+	if maxBytes > 0 && int64(len(body)) > maxBytes {
+		return nil, fmt.Errorf("%w: response body exceeds %d bytes", ErrPaddleOCRNoReplay, maxBytes)
+	}
+	return body, nil
+}
 
 // paddleOCRCallTimeout returns the deadline for one OCR call: the caller's
 // timeout when set, otherwise the shared long-operation default.

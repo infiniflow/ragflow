@@ -46,8 +46,8 @@ func setupKnowledgebaseParserConfigDB(t *testing.T) *gorm.DB {
 
 func insertKnowledgebase(t *testing.T, db *gorm.DB, id, parserConfig string) {
 	t.Helper()
-	if err := db.Exec("INSERT INTO knowledgebase (id, tenant_id, name, embd_id, created_by, parser_config) VALUES (?, ?, ?, ?, ?, ?)",
-		id, "tenant-"+id, "kb-"+id, "embd-"+id, "user-"+id, parserConfig).Error; err != nil {
+	if err := db.Exec("INSERT INTO knowledgebase (id, tenant_id, name, embd_id, created_by, parser_id, parser_config) VALUES (?, ?, ?, ?, ?, ?, ?)",
+		id, "tenant-"+id, "kb-"+id, "embd-"+id, "user-"+id, "tag", parserConfig).Error; err != nil {
 		t.Fatalf("failed to insert knowledgebase %s: %v", id, err)
 	}
 }
@@ -75,12 +75,12 @@ func TestMigrateKnowledgebaseParserConfigDropsRaptorAndGraphrag(t *testing.T) {
 	db := setupKnowledgebaseParserConfigDB(t)
 	insertKnowledgebase(t, db, "kb1", legacyParserConfig)
 
-	if err := migrateKnowledgebaseParserConfig(t.Context(), db); err != nil {
-		t.Fatalf("migrateKnowledgebaseParserConfig: %v", err)
+	if err := migrateIngestionParserConfigs(t.Context(), db); err != nil {
+		t.Fatalf("migrateIngestionParserConfigs: %v", err)
 	}
 
 	config := knowledgebaseParserConfig(t, db, "kb1")
-	for _, key := range removedParserConfigKeys {
+	for _, key := range []string{"raptor", "graphrag"} {
 		if _, ok := config[key]; ok {
 			t.Fatalf("%s survived the migration: %#v", key, config)
 		}
@@ -94,8 +94,8 @@ func TestMigrateKnowledgebaseParserConfigDropsRaptorAndGraphrag(t *testing.T) {
 	if got := config["layout_recognize"]; got != "DeepDOC" {
 		t.Fatalf("layout_recognize = %v, want DeepDOC", got)
 	}
-	if got := databaseVersion(t, db); got != knowledgebaseParserConfigTargetVersion {
-		t.Fatalf("database version = %q, want %q", got, knowledgebaseParserConfigTargetVersion)
+	if got := databaseVersion(t, db); got != ingestionParserConfigTargetVersion {
+		t.Fatalf("database version = %q, want %q", got, ingestionParserConfigTargetVersion)
 	}
 }
 
@@ -104,26 +104,26 @@ func TestMigrateKnowledgebaseParserConfigKeepsCleanConfig(t *testing.T) {
 	db := setupKnowledgebaseParserConfigDB(t)
 	insertKnowledgebase(t, db, "kb1", clean)
 
-	if err := migrateKnowledgebaseParserConfig(t.Context(), db); err != nil {
-		t.Fatalf("migrateKnowledgebaseParserConfig: %v", err)
+	if err := migrateIngestionParserConfigs(t.Context(), db); err != nil {
+		t.Fatalf("migrateIngestionParserConfigs: %v", err)
 	}
 
 	config := knowledgebaseParserConfig(t, db, "kb1")
 	if len(config) != 2 || config["llm_id"] != "model" {
 		t.Fatalf("clean config changed: %#v", config)
 	}
-	if got := databaseVersion(t, db); got != knowledgebaseParserConfigTargetVersion {
-		t.Fatalf("database version = %q, want %q", got, knowledgebaseParserConfigTargetVersion)
+	if got := databaseVersion(t, db); got != ingestionParserConfigTargetVersion {
+		t.Fatalf("database version = %q, want %q", got, ingestionParserConfigTargetVersion)
 	}
 }
 
 func TestMigrateKnowledgebaseParserConfigSkipsMigratedDatabase(t *testing.T) {
 	db := setupKnowledgebaseParserConfigDB(t)
 	insertKnowledgebase(t, db, "kb1", legacyParserConfig)
-	writeDatabaseVersion(t, db, knowledgebaseParserConfigTargetVersion)
+	writeDatabaseVersion(t, db, ingestionParserConfigTargetVersion)
 
-	if err := migrateKnowledgebaseParserConfig(t.Context(), db); err != nil {
-		t.Fatalf("migrateKnowledgebaseParserConfig: %v", err)
+	if err := migrateIngestionParserConfigs(t.Context(), db); err != nil {
+		t.Fatalf("migrateIngestionParserConfigs: %v", err)
 	}
 
 	config := knowledgebaseParserConfig(t, db, "kb1")
@@ -138,8 +138,8 @@ func TestMigrateKnowledgebaseParserConfigToleratesMalformedPayload(t *testing.T)
 	insertKnowledgebase(t, db, "kb2", legacyParserConfig)
 	insertKnowledgebase(t, db, "kb3", "")
 
-	if err := migrateKnowledgebaseParserConfig(t.Context(), db); err != nil {
-		t.Fatalf("migrateKnowledgebaseParserConfig: %v", err)
+	if err := migrateIngestionParserConfigs(t.Context(), db); err != nil {
+		t.Fatalf("migrateIngestionParserConfigs: %v", err)
 	}
 
 	// A payload the step cannot parse is left exactly as it was stored.
@@ -153,8 +153,8 @@ func TestMigrateKnowledgebaseParserConfigToleratesMalformedPayload(t *testing.T)
 	if _, ok := config["graphrag"]; ok {
 		t.Fatalf("graphrag survived the migration: %#v", config)
 	}
-	if got := databaseVersion(t, db); got != knowledgebaseParserConfigTargetVersion {
-		t.Fatalf("database version = %q, want %q", got, knowledgebaseParserConfigTargetVersion)
+	if got := databaseVersion(t, db); got != ingestionParserConfigTargetVersion {
+		t.Fatalf("database version = %q, want %q", got, ingestionParserConfigTargetVersion)
 	}
 }
 
@@ -167,8 +167,8 @@ func TestMigrateKnowledgebaseParserConfigWithoutTable(t *testing.T) {
 		t.Fatalf("failed to migrate: %v", err)
 	}
 
-	if err := migrateKnowledgebaseParserConfig(t.Context(), db); err != nil {
-		t.Fatalf("migrateKnowledgebaseParserConfig: %v", err)
+	if err := migrateIngestionParserConfigs(t.Context(), db); err != nil {
+		t.Fatalf("migrateIngestionParserConfigs: %v", err)
 	}
 	if got := databaseVersion(t, db); got != "" {
 		t.Fatalf("database version = %q, want it left unset", got)

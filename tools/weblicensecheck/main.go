@@ -47,9 +47,10 @@ This source code is licensed under the MIT license found in the
 LICENSE file in the root directory of this source tree.`
 
 var (
-	apachePattern = regexp.MustCompile(`^` + strings.Replace(regexp.QuoteMeta(noticeText(apacheNotice)), "YYYY", `[0-9]{4}(?:-[0-9]{4})?`, 1) + `$`)
-	extraNotice   = regexp.MustCompile(`(?im)^[\s*]*(?:copyright\b|©|SPDX-License-Identifier\s*:|licensed under\b|MIT license\b|permission is hereby granted\b)|\blicensed under the MIT license\b`)
-	metaFiles     = map[string]bool{
+	apachePattern          = regexp.MustCompile(`^` + strings.Replace(regexp.QuoteMeta(noticeText(apacheNotice)), "YYYY", `[0-9]{4}(?:-[0-9]{4})?`, 1) + `$`)
+	jestEnvironmentPattern = regexp.MustCompile(`\A/\*\*\s*@jest-environment\s+[A-Za-z0-9_-]+\s*\*/`)
+	extraNotice            = regexp.MustCompile(`(?im)^[\s*]*(?:copyright\b|©|SPDX-License-Identifier\s*:|licensed under\b|MIT license\b|permission is hereby granted\b)|\blicensed under the MIT license\b`)
+	metaFiles              = map[string]bool{
 		"web/src/pages/agent/form/components/prompt-editor/theme.ts":                   true,
 		"web/src/pages/agent/form/components/prompt-editor/variable-picker-plugin.tsx": true,
 	}
@@ -181,6 +182,9 @@ func noticeText(comment string) string {
 
 func hasValidWebLicense(src, rel string) bool {
 	src = strings.TrimSpace(strings.TrimPrefix(src, "\uFEFF"))
+	if match := jestEnvironmentPattern.FindStringIndex(src); match != nil {
+		src = strings.TrimLeft(src[match[1]:], " \r\n\t")
+	}
 	body, ok := strings.CutPrefix(src, "/*")
 	if !ok {
 		return false

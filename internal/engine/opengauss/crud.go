@@ -17,6 +17,7 @@
 package opengauss
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"fmt"
@@ -38,6 +39,9 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 		return nil, err
 	}
 	kind := tableKind(baseName, datasetID)
+	if err := types.RejectChunkObjects(e.GetType(), kind, chunks...); err != nil {
+		return nil, err
+	}
 	var err error
 	fieldNames := map[string]bool{}
 	normalized := make([]map[string]interface{}, 0, len(chunks))
@@ -47,10 +51,7 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 		case "memory":
 			document, err = normalizeMemory(chunk, datasetID)
 		case "skill":
-			documentID := stringValue(chunk["skill_id"])
-			if documentID == "" {
-				documentID = stringValue(chunk["id"])
-			}
+			documentID := cmp.Or(stringValue(chunk["skill_id"]), stringValue(chunk["id"]))
 			if documentID == "" {
 				return nil, fmt.Errorf("skill identifier cannot be empty")
 			}
@@ -236,15 +237,14 @@ func (e *Engine) UpdateChunks(ctx context.Context, condition, newValue map[strin
 		return err
 	}
 	kind := tableKind(baseName, datasetID)
+	if err := types.RejectChunkObjects(e.GetType(), kind, newValue); err != nil {
+		return err
+	}
 	if kind != "skill" && datasetID == "" {
 		return fmt.Errorf("opengauss: dataset is required for scoped updates")
 	}
-	condition = copyMap(condition)
-	if kind == "memory" {
-		condition["memory_id"] = datasetID
-	} else if kind == "chunk" {
-		condition["kb_id"] = datasetID
-	}
+	condition = types.ScopedCondition(condition, kind, datasetID)
+
 	exists, err := e.tableExists(ctx, baseName)
 	if err != nil {
 		return err
@@ -345,12 +345,8 @@ func (e *Engine) DeleteChunks(ctx context.Context, condition map[string]interfac
 	if kind != "skill" && datasetID == "" {
 		return 0, fmt.Errorf("opengauss: dataset is required for scoped deletes")
 	}
-	condition = copyMap(condition)
-	if kind == "memory" {
-		condition["memory_id"] = datasetID
-	} else if kind == "chunk" {
-		condition["kb_id"] = datasetID
-	}
+	condition = types.ScopedCondition(condition, kind, datasetID)
+
 	exists, err := e.tableExists(ctx, baseName)
 	if err != nil {
 		return 0, err

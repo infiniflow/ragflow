@@ -29,6 +29,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/engine/clickhouse"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -38,9 +39,10 @@ import (
 // the error text. hideBody prevents untrusted MWS responses from echoing
 // credentials through user-visible error messages.
 type APIStatusError struct {
-	Status   int
-	Body     string
-	hideBody bool
+	Status     int
+	Body       string
+	RetryAfter time.Duration
+	hideBody   bool
 }
 
 func (e *APIStatusError) Error() string {
@@ -50,20 +52,50 @@ func (e *APIStatusError) Error() string {
 	return fmt.Sprintf("API request failed with status %d: %s", e.Status, e.Body)
 }
 
+func (e *APIStatusError) HTTPStatus() int {
+	if e == nil {
+		return 0
+	}
+	return e.Status
+}
+
+func (e *APIStatusError) RetryAfterDuration() time.Duration {
+	if e == nil {
+		return 0
+	}
+	return e.RetryAfter
+}
+
+func retryAfterHeader(value string, now time.Time) time.Duration {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0
+	}
+	if seconds, err := strconv.Atoi(value); err == nil && seconds > 0 {
+		return time.Duration(seconds) * time.Second
+	}
+	if retryAt, err := http.ParseTime(value); err == nil {
+		if delay := retryAt.Sub(now); delay > 0 {
+			return delay
+		}
+	}
+	return 0
+}
+
 // IsRequestRejected reports whether the failure is a client request
-// rejection: an HTTP 4xx payload refusal other than the transient 408/429
-// and the member-health 401/402/403. The payload itself was refused — too
-// long, malformed, unsupported parameter — so replaying it on another
-// model-group member would fail identically, and failover must not
-// deactivate a healthy member over it. 401/402/403, by contrast, speak
-// about the member (bad credentials, exhausted quota, forbidden model
-// access), so another member may well succeed and they stay flip-eligible.
+// rejection. This includes local input errors and HTTP 4xx payload refusals
+// except for transient 408/429 and member-health 401/402/403 responses.
+// Replaying a malformed or oversized payload on another group member
+// would fail again, so it must not deactivate a healthy member.
+// Bad credentials, exhausted quota or forbidden model access can be
+// specific to one member, so 401/402/403 stay eligible for failover.
 // Unclassified errors (drivers with bespoke HTTP handling) report false,
 // keeping the conservative flip behavior.
 func IsRequestRejected(err error) bool {
 	var statusErr *APIStatusError
 	if !errors.As(err, &statusErr) {
-		return false
+		var inputErr *localInputError
+		return errors.As(err, &inputErr)
 	}
 	s := statusErr.Status
 	switch s {
@@ -73,6 +105,12 @@ func IsRequestRejected(err error) bool {
 	return s >= http.StatusBadRequest && s < http.StatusInternalServerError &&
 		s != http.StatusRequestTimeout && s != http.StatusTooManyRequests
 }
+
+// localInputError marks an input that the driver could not process locally.
+// Keep the underlying error available without inventing an HTTP status.
+type localInputError struct{ error }
+
+func (e *localInputError) Unwrap() error { return e.error }
 
 type BaseModel struct {
 	BaseURL          map[string]string
@@ -281,7 +319,12 @@ func (b *BaseModel) doRequest(ctx context.Context, url string, apiConfig *APICon
 		if err != nil {
 			return nil, fmt.Errorf("API request failed with status %d; failed to read error response: %w", resp.StatusCode, err)
 		}
-		return nil, &APIStatusError{Status: resp.StatusCode, Body: string(body), hideBody: b.hideAPIErrorBody}
+		return nil, &APIStatusError{
+			Status:     resp.StatusCode,
+			Body:       string(body),
+			RetryAfter: retryAfterHeader(resp.Header.Get("Retry-After"), time.Now()),
+			hideBody:   b.hideAPIErrorBody,
+		}
 	}
 
 	body, err = readModelResponseBody(resp.Body)
@@ -316,7 +359,12 @@ func (b *BaseModel) doGetRequest(ctx context.Context, url string, apiConfig *API
 		if err != nil {
 			return nil, fmt.Errorf("API request failed with status %d; failed to read error response: %w", resp.StatusCode, err)
 		}
-		return nil, &APIStatusError{Status: resp.StatusCode, Body: string(body), hideBody: b.hideAPIErrorBody}
+		return nil, &APIStatusError{
+			Status:     resp.StatusCode,
+			Body:       string(body),
+			RetryAfter: retryAfterHeader(resp.Header.Get("Retry-After"), time.Now()),
+			hideBody:   b.hideAPIErrorBody,
+		}
 	}
 
 	body, err := readModelResponseBody(resp.Body)
@@ -349,7 +397,12 @@ func (b *BaseModel) doStreamRequest(ctx context.Context, url string, apiConfig *
 		if err != nil {
 			return fmt.Errorf("API request failed with status %d; failed to read error response: %w", resp.StatusCode, err)
 		}
-		return &APIStatusError{Status: resp.StatusCode, Body: string(body), hideBody: b.hideAPIErrorBody}
+		return &APIStatusError{
+			Status:     resp.StatusCode,
+			Body:       string(body),
+			RetryAfter: retryAfterHeader(resp.Header.Get("Retry-After"), time.Now()),
+			hideBody:   b.hideAPIErrorBody,
+		}
 	}
 
 	return handler(resp.Body)
@@ -517,9 +570,7 @@ func ParseSSEStreamTolerant[T any](r io.Reader, onEvent func(event T) error) (do
 // upstream typos do not surface as blank entries in the UI.
 //
 // Entries the catalog cannot type fall back to name-based inference
-// (InferModelTypes), mirroring Python's
-// OpenAIAPICompatible._format_model_list (rag/llm/model_meta.py) so remote
-// entries never surface type-less.
+// (InferModelTypes) so remote entries never surface type-less.
 func ParseListModel(modelList ModelList) []ListModelResponse {
 	var models []ListModelResponse
 	pm := GetProviderManager()
@@ -632,6 +683,7 @@ func buildRequestBody(cfg *ChatConfig, modelName string, messages []Message, str
 		setOpt(reqBody, "top_p", cfg.TopP)
 		setOpt(reqBody, "presence_penalty", cfg.PresencePenalty)
 		setOpt(reqBody, "frequency_penalty", cfg.FrequencyPenalty)
+		setOpt(reqBody, "repetition_penalty", cfg.RepetitionPenalty)
 		setOpt(reqBody, "max_tokens", cfg.MaxTokens)
 		setOpt(reqBody, "stop", cfg.Stop)
 		if cfg.JSONMode != nil && *cfg.JSONMode {

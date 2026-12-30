@@ -66,7 +66,7 @@ type S3Connector struct {
 	downloadObject func(ctx context.Context, key string, sizeThreshold int64) ([]byte, error)
 }
 
-// NewS3Connector creates an AWS S3 connector from Python-compatible config.
+// NewS3Connector creates an AWS S3 connector from the connector config map.
 func NewS3Connector(config map[string]any) (*S3Connector, error) {
 	credentials := configAnyMap(config["credentials"])
 	batchSize := configInt(firstNonEmpty(stringConfig(config["sync_batch_size"]), stringConfig(config["batch_size"])), defaultS3BatchSize)
@@ -280,64 +280,112 @@ type s3ObjectStore interface {
 	sourceName() string
 	listObjectPage(ctx context.Context, startAfter string, maxKeys int32) ([]s3Object, string, bool, error)
 	sourceID(key string) string
-	sourceDocument(sourceID string, object s3Object) (SourceDocument, bool)
+	keyPrefix() string
+	sourceDocument(sourceID string, object s3Object, semanticName string) (SourceDocument, bool)
 	Fetch(ctx context.Context, ref FetchReference) ([]byte, error)
 }
 
 type s3SyncSession struct {
-	connector  s3ObjectStore
-	request    SyncRequest
-	batchSize  int
-	startAfter string
-	done       bool
+	connector     s3ObjectStore
+	request       SyncRequest
+	batchSize     int
+	startAfter    string
+	done          bool
+	cachedObjects []s3Object
+	cacheOffset   int
+	basenameCount map[string]int
+}
+
+// scanBasenames does one full prefix listing to build the basename-frequency
+// map and cache all objects. Both the frequency map and the emitted objects
+// come from this single snapshot so name assignments are consistent within a
+// session. The same non-advancing guard used by the prune session is applied
+// so a stalled endpoint returns an error instead of looping indefinitely.
+func (s *s3SyncSession) scanBasenames(ctx context.Context) error {
+	var allObjects []s3Object
+	startAfter := ""
+	for {
+		objects, nextStartAfter, hasMore, err := s.connector.listObjectPage(ctx, startAfter, s3ListPageSize)
+		if err != nil {
+			return err
+		}
+		allObjects = append(allObjects, objects...)
+		if !hasMore {
+			break
+		}
+		next := strings.TrimPrefix(nextStartAfter, s.connector.sourceID(""))
+		if next == "" || next == startAfter {
+			return fmt.Errorf("%s listing did not advance from %q", s.connector.sourceName(), startAfter)
+		}
+		startAfter = next
+	}
+	counts := make(map[string]int, len(allObjects))
+	for _, obj := range allObjects {
+		if obj.Key != "" && !strings.HasSuffix(obj.Key, "/") {
+			counts[path.Base(obj.Key)]++
+		}
+	}
+	s.basenameCount = counts
+	for s.cacheOffset < len(allObjects) && allObjects[s.cacheOffset].Key <= s.startAfter {
+		s.cacheOffset++
+	}
+	s.cachedObjects = allObjects
+	return nil
+}
+
+// s3SemanticName returns the display name for an S3 key: the basename when it
+// is unique in the bucket listing, the relative path (prefix stripped,
+// slashes replaced by " / ") when two or more keys share the same basename.
+// This mirrors the Python v0.27.1 _get_semantic_id disambiguation rule.
+func s3SemanticName(key, prefix string, basenameCount map[string]int) string {
+	base := path.Base(key)
+	if basenameCount[base] <= 1 {
+		return base
+	}
+	rel := strings.TrimPrefix(key, prefix)
+	return strings.ReplaceAll(rel, "/", " / ")
 }
 
 // NextBatch returns the next S3 or S3-compatible document batch.
 func (s *s3SyncSession) NextBatch(ctx context.Context) (SyncBatch, error) {
-	for {
-		if s.done {
-			return SyncBatch{}, io.EOF
-		}
-		previousStartAfter := s.startAfter
-		objects, nextStartAfter, hasMore, err := s.connector.listObjectPage(ctx, s.startAfter, int32(s.batchSize))
-		if err != nil {
+	if s.done {
+		return SyncBatch{}, io.EOF
+	}
+	if s.cachedObjects == nil {
+		if err := s.scanBasenames(ctx); err != nil {
 			return SyncBatch{}, err
 		}
-		if !hasMore {
-			s.done = true
-		}
-		if nextStartAfter != "" {
-			s.startAfter = strings.TrimPrefix(nextStartAfter, s.connector.sourceID(""))
-		}
-		if hasMore && s.startAfter == previousStartAfter {
-			return SyncBatch{}, fmt.Errorf("%s listing did not advance from %q", s.connector.sourceName(), previousStartAfter)
-		}
-
-		documents := make([]SourceDocument, 0, len(objects))
-		for _, object := range objects {
-			sourceID := s.connector.sourceID(object.Key)
-			if !includeS3Object(s.request, sourceID, object) {
-				continue
-			}
-			document, ok := s.connector.sourceDocument(sourceID, object)
-			if ok {
-				documents = append(documents, document)
-			}
-		}
-		if len(documents) == 0 {
+	}
+	documents := make([]SourceDocument, 0, s.batchSize)
+	for s.cacheOffset < len(s.cachedObjects) && len(documents) < s.batchSize {
+		object := s.cachedObjects[s.cacheOffset]
+		s.cacheOffset++
+		sourceID := s.connector.sourceID(object.Key)
+		if !includeS3Object(s.request, sourceID, object) {
 			continue
 		}
-		last := documents[len(documents)-1]
-		updatedAt := last.UpdatedAt
-		return SyncBatch{
-			Documents: documents,
-			Checkpoint: &SyncCheckpoint{
-				Cursor:    last.SourceID,
-				SourceID:  last.SourceID,
-				UpdatedAt: &updatedAt,
-			},
-		}, nil
+		semanticName := s3SemanticName(object.Key, s.connector.keyPrefix(), s.basenameCount)
+		document, ok := s.connector.sourceDocument(sourceID, object, semanticName)
+		if ok {
+			documents = append(documents, document)
+		}
 	}
+	if s.cacheOffset >= len(s.cachedObjects) {
+		s.done = true
+	}
+	if len(documents) == 0 {
+		return SyncBatch{}, io.EOF
+	}
+	last := documents[len(documents)-1]
+	updatedAt := last.UpdatedAt
+	return SyncBatch{
+		Documents: documents,
+		Checkpoint: &SyncCheckpoint{
+			Cursor:    last.SourceID,
+			SourceID:  last.SourceID,
+			UpdatedAt: &updatedAt,
+		},
+	}, nil
 }
 
 // Close closes the S3 or S3-compatible sync session.
@@ -395,8 +443,12 @@ func (c *S3Connector) sourceID(key string) string {
 	return s3SourceID(s3Source, c.bucketName, key)
 }
 
-func (c *S3Connector) sourceDocument(sourceID string, object s3Object) (SourceDocument, bool) {
-	return newS3SourceDocument(sourceID, object, c.prefix, c.allowImages, map[string]any{
+func (c *S3Connector) keyPrefix() string {
+	return c.prefix
+}
+
+func (c *S3Connector) sourceDocument(sourceID string, object s3Object, semanticName string) (SourceDocument, bool) {
+	return newS3SourceDocument(sourceID, object, semanticName, c.allowImages, map[string]any{
 		"url": s3ConsoleURL(c.region, c.bucketName, object.Key),
 	})
 }
@@ -550,16 +602,19 @@ func readS3Body(body io.Reader, key string, sizeThreshold int64) ([]byte, error)
 	return data, nil
 }
 
-func newS3SourceDocument(sourceID string, object s3Object, prefix string, allowImages bool, metadata map[string]any) (SourceDocument, bool) {
+func newS3SourceDocument(sourceID string, object s3Object, semanticName string, allowImages bool, metadata map[string]any) (SourceDocument, bool) {
 	if object.Key == "" || strings.HasSuffix(object.Key, "/") || (!allowImages && object.isImage()) {
 		return SourceDocument{}, false
+	}
+	if semanticName == "" {
+		semanticName = path.Base(object.Key)
 	}
 	fileName := path.Base(object.Key)
 	fetch := s3FetchReference{Key: object.Key}
 	fetchKey := utility.MustJSON(fetch)
 	return SourceDocument{
 		SourceID:           sourceID,
-		SemanticIdentifier: s3SemanticIdentifier(prefix, object.Key, fileName),
+		SemanticIdentifier: semanticName,
 		Extension:          strings.ToLower(filepath.Ext(fileName)),
 		FetchRef:           &FetchReference{Key: fetchKey, SizeHint: object.Size},
 		UpdatedAt:          object.LastModified,
@@ -567,17 +622,6 @@ func newS3SourceDocument(sourceID string, object s3Object, prefix string, allowI
 		Metadata:           metadata,
 		Fingerprint:        normalizedS3ETag(object.ETag),
 	}, true
-}
-
-func s3SemanticIdentifier(prefix, key, fileName string) string {
-	relativePath := key
-	if prefix != "" {
-		relativePath = strings.TrimPrefix(key, prefix)
-	}
-	if relativePath == "" {
-		return fileName
-	}
-	return strings.ReplaceAll(relativePath, "/", " / ")
 }
 
 func (o s3Object) isImage() bool {

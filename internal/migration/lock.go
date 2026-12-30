@@ -27,9 +27,10 @@ import (
 	"ragflow/internal/entity"
 )
 
-func withMigrationLock(ctx context.Context, db *gorm.DB, run func(*gorm.DB) error) error {
+func withMigrationLock(ctx context.Context, db *gorm.DB, run func(context.Context, *gorm.DB) error) error {
 	db = db.WithContext(ctx)
-	var lock, unlock string
+	var lock, unlock, check string
+	heartbeatInterval := 30 * time.Second
 	switch db.Dialector.Name() {
 	case "sqlite":
 		return db.Transaction(func(tx *gorm.DB) error {
@@ -40,16 +41,18 @@ func withMigrationLock(ctx context.Context, db *gorm.DB, run func(*gorm.DB) erro
 					return fmt.Errorf("lock SQLite migration history: %w", err)
 				}
 			}
-			return run(tx)
+			return run(ctx, tx)
 		})
 	case "mysql":
 		const name = "CONCAT('ragflow:migrate:', MD5(DATABASE()))"
 		lock = "SELECT GET_LOCK(" + name + ", 0)"
 		unlock = "SELECT RELEASE_LOCK(" + name + ")"
+		check = "SELECT COALESCE(IS_USED_LOCK(" + name + ") = CONNECTION_ID(), 0)"
 	case "postgres":
 		const key = "hashtext(concat('ragflow:migrate:', current_database()))"
 		lock = "SELECT pg_try_advisory_lock(" + key + ")"
 		unlock = "SELECT pg_advisory_unlock(" + key + ")"
+		check = "SELECT true"
 	default:
 		return fmt.Errorf("unsupported metadata database dialect %q", db.Dialector.Name())
 	}
@@ -65,6 +68,15 @@ func withMigrationLock(ctx context.Context, db *gorm.DB, run func(*gorm.DB) erro
 		defer pool.SetMaxOpenConns(1)
 	}
 	return db.Connection(func(conn *gorm.DB) (err error) {
+		if db.Dialector.Name() == "mysql" {
+			var timeoutSeconds int64
+			if err := conn.Raw("SELECT @@SESSION.wait_timeout").Row().Scan(&timeoutSeconds); err != nil {
+				return fmt.Errorf("read migration lock session timeout: %w", err)
+			}
+			// Keep the connection active well before MySQL's idle timeout,
+			// even on servers configured with a very short wait_timeout.
+			heartbeatInterval = min(heartbeatInterval, time.Duration(timeoutSeconds)*time.Second/3)
+		}
 		var acquired bool
 		if err := conn.Raw(lock).Row().Scan(&acquired); err != nil {
 			return fmt.Errorf("acquire database migration lock: %w", err)
@@ -82,6 +94,49 @@ func withMigrationLock(ctx context.Context, db *gorm.DB, run func(*gorm.DB) erro
 				err = errors.Join(err, errors.New("database migration lock was not released"))
 			}
 		}()
-		return run(db)
+		runCtx, cancelRun := context.WithCancelCause(ctx)
+		defer cancelRun(nil)
+		stopHeartbeat := make(chan struct{})
+		heartbeatDone := make(chan error, 1)
+		go func() {
+			ticker := time.NewTicker(heartbeatInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stopHeartbeat:
+					heartbeatDone <- nil
+					return
+				case <-runCtx.Done():
+					heartbeatDone <- nil
+					return
+				case <-ticker.C:
+					checkCtx, cancelCheck := context.WithTimeout(runCtx, 5*time.Second)
+					var held bool
+					checkErr := conn.WithContext(checkCtx).Raw(check).Row().Scan(&held)
+					cancelCheck()
+					if runCtx.Err() != nil {
+						heartbeatDone <- nil
+						return
+					}
+					if checkErr == nil && held {
+						continue
+					}
+					if checkErr == nil {
+						checkErr = errors.New("migration advisory lock is no longer held")
+					}
+					checkErr = fmt.Errorf("check migration lock: %w", checkErr)
+					cancelRun(checkErr)
+					heartbeatDone <- checkErr
+					return
+				}
+			}
+		}()
+		// Stop before releasing the lock, since both queries use the same
+		// dedicated connection.
+		defer func() {
+			close(stopHeartbeat)
+			err = errors.Join(err, <-heartbeatDone)
+		}()
+		return run(runCtx, db.WithContext(runCtx))
 	})
 }

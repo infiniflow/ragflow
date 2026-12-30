@@ -20,8 +20,8 @@ import (
 	"fmt"
 	"unicode/utf8"
 
+	"ragflow/internal/common"
 	"ragflow/internal/harness/core/schema"
-	"ragflow/internal/utility"
 )
 
 // TruncateToolResult truncates a tool result to the given max length.
@@ -34,7 +34,7 @@ func TruncateToolResult(result string, maxLen int) string {
 	if maxLen > utf8.RuneCountInString(result) {
 		return result
 	}
-	truncated := utility.TruncateRunes(result, maxLen)
+	truncated := common.TruncateRunes(result, maxLen)
 	return fmt.Sprintf("%s\n...(truncated %d bytes)", truncated, len(result)-len(truncated))
 }
 

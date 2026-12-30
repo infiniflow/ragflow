@@ -38,8 +38,6 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"regexp"
-
 	"sort"
 	"strings"
 
@@ -53,11 +51,10 @@ import (
 	"ragflow/internal/tokenizer"
 )
 
-// minGroupTokens mirrors MIN_GROUP_TOKENS in group_chunker.py: a chunk smaller
-// than this is allowed to absorb the next record even across a section change.
-// The merge ceiling is NOT a constant here: group_chunker.build_chunks uses
-// `cap = self.param.chunk_token_cap or 0`, so the configured chunk_token_cap is
-// the ceiling and a non-positive value means no ceiling.
+// minGroupTokens is the minimum chunk size below which a chunk may absorb the
+// next record even across a section change. The merge ceiling is not a constant
+// here: the configured chunk_token_cap sets the ceiling, and a non-positive
+// value means no ceiling.
 const minGroupTokens = 32
 
 // manualMergeCeiling is the grouping ceiling ManualChunker keeps: the value the
@@ -155,7 +152,7 @@ func (p *titleChunkerParam) titleRecords(ctx context.Context, up schema.ChunkerF
 // GroupTitleChunker re-splits it (ManualChunker is exempt).
 //
 // tokenCap is the title-family token ceiling (chunk_token_cap). ManualChunker
-// must stay exempt from #18455's cap, so it passes 0; GroupTitleChunker passes
+// must stay exempt from this cap, so it passes 0; GroupTitleChunker passes
 // p.ChunkTokenCap. The cap is applied right after build_chunks and BEFORE the
 // on-demand crop, mirroring invoke() order (build -> cap -> set_chunks)
 func chunkFromRecords(parentCtx context.Context, db *gorm.DB, upstream schema.ChunkerFromUpstream, p *titleChunkerParam, records []lineRecord, tokenCap int) (map[string]any, error) {
@@ -190,7 +187,7 @@ func chunkFromRecords(parentCtx context.Context, db *gorm.DB, upstream schema.Ch
 	targetLevel := resolveGroupTargetLevel(levels, p, ctx.mostLevel)
 	secIDs := buildSectionIDs(levels, targetLevel)
 
-	groups := groupRecords(records, secIDs, p)
+	groups := groupRecords(records, levels, secIDs, p)
 	common.Debug("chunker stage",
 		zap.String("component", "Chunker"),
 		zap.String("variant", "group"),
@@ -223,59 +220,292 @@ func chunkFromRecords(parentCtx context.Context, db *gorm.DB, upstream schema.Ch
 	return out, nil
 }
 
-// groupRecords mirrors `GroupTitleChunker.build_chunks`: merges
-// adjacent text records while staying inside the same logical section
-// (matching last_sid) and token-budget constraints.
-func groupRecords(records []lineRecord, secIDs []int, p *titleChunkerParam) [][]lineRecord {
+type sectionGrouper struct {
+	p                *titleChunkerParam
+	records          []lineRecord
+	levels           []int
+	secIDs           []int
+	recordGroups     [][]lineRecord
+	currentGroup     []lineRecord
+	deferredHeadings []lineRecord
+	carriedRecs      []lineRecord
+	carriedLevels    []int
+	rootHeadingBound int
+	tkCnt            int
+	lastSID          int
+	currentHeading   bool
+	currentDeepest   int
+	deferredDeepest  int
+	interruptedMedia bool
+	interruptedSID   int
+}
+
+// groupRecords merges adjacent text records while staying inside the same
+// logical section (matching lastSID) and token-budget constraints.
+//
+// When a non-text media record (table/image) interrupts a section:
+//   - If the buffered pre-media group holds only headings and the same section
+//     continues with non-closing text after the media run, those headings are
+//     deferred onto the post-media continuation instead of emitting an empty
+//     heading-only stub chunk (unless root_chunk_as_heading needs the leading
+//     group to stay as the root chunk).
+//   - If the pre-media group already holds body text, it is emitted as usual
+//     and the still-open ancestor headings (tracked via pushOpenHeading without
+//     source positions, excluding headings already supplied by the root chunk
+//     and bounded by ChunkTokenCap) are carried onto the post-media
+//     continuation of the same section so text after a table or figure keeps
+//     its governing headings.
+func groupRecords(records []lineRecord, levels []int, secIDs []int, p *titleChunkerParam) [][]lineRecord {
 	if len(records) == 0 {
 		return nil
 	}
-	var recordGroups [][]lineRecord
-	var currentGroup []lineRecord
-	tkCnt := 0
-	lastSID := -2
-
+	g := sectionGrouper{
+		p:              p,
+		records:        records,
+		levels:         levels,
+		secIDs:         secIDs,
+		lastSID:        -2,
+		interruptedSID: -2,
+	}
 	for i, rec := range records {
-		secID := secIDs[i]
 		if !rec.isText() {
-			if len(currentGroup) > 0 {
-				recordGroups = append(recordGroups, append([]lineRecord(nil), currentGroup...))
+			g.handleMedia(i, rec)
+			continue
+		}
+		g.handleText(i, rec)
+	}
+	g.flushDeferred()
+	g.emit(g.currentGroup)
+	return g.recordGroups
+}
+
+func (g *sectionGrouper) levelAt(i int) int {
+	if i < len(g.levels) {
+		return g.levels[i]
+	}
+	return bodyLevel
+}
+
+func (g *sectionGrouper) emit(grp []lineRecord) {
+	if len(grp) == 0 {
+		return
+	}
+	isRoot := len(g.recordGroups) == 0
+	g.recordGroups = append(g.recordGroups, append([]lineRecord(nil), grp...))
+	if isRoot && g.p.RootChunkAsHeading {
+		g.rootHeadingBound = len(g.carriedRecs)
+	}
+}
+
+func (g *sectionGrouper) flushDeferred() {
+	if len(g.deferredHeadings) == 0 {
+		return
+	}
+	g.emit(g.deferredHeadings)
+	g.deferredHeadings = g.deferredHeadings[:0]
+	g.deferredDeepest = 0
+}
+
+func (g *sectionGrouper) shouldDeferHeadings(mediaIdx int) bool {
+	if !g.currentHeading || (g.p.RootChunkAsHeading && len(g.recordGroups) == 0) {
+		return false
+	}
+	if g.tkCnt >= minGroupTokens && g.p.ChunkTokenCap > 0 && g.tkCnt >= g.p.ChunkTokenCap {
+		return false
+	}
+	return hasFollowingSameSectionContinuation(
+		g.records, g.levels, g.secIDs, mediaIdx, g.lastSID, g.currentDeepest, g.currentGroup[0],
+	)
+}
+
+func (g *sectionGrouper) handleMedia(i int, rec lineRecord) {
+	if len(g.currentGroup) > 0 {
+		if g.shouldDeferHeadings(i) {
+			g.deferredHeadings = append(g.deferredHeadings, g.currentGroup...)
+			if g.currentDeepest > g.deferredDeepest {
+				g.deferredDeepest = g.currentDeepest
 			}
-			recordGroups = append(recordGroups, []lineRecord{rec})
-			currentGroup = currentGroup[:0]
-			tkCnt = 0
-			lastSID = -2
-			continue
-		}
-		text := trim(rec.text)
-		if text == "" {
-			continue
-		}
-		tokenCount := tokenizer.NumTokensFromString(text)
-		// group_chunker.build_chunks: `cap = self.param.chunk_token_cap or 0`,
-		// then `merge_ceiling_ok = cap <= 0 or tk_cnt < cap`. A non-positive cap
-		// therefore disables the ceiling instead of falling back to some default.
-		cap := p.ChunkTokenCap
-		mergeCeilingOK := cap <= 0 || tkCnt < cap
-		shouldMerge := len(currentGroup) > 0 &&
-			currentGroup[0].isText() &&
-			(tkCnt < minGroupTokens || (mergeCeilingOK && secID == lastSID))
-		if shouldMerge {
-			currentGroup = append(currentGroup, rec)
-			tkCnt += tokenCount
 		} else {
-			if len(currentGroup) > 0 {
-				recordGroups = append(recordGroups, append([]lineRecord(nil), currentGroup...))
-			}
-			currentGroup = []lineRecord{rec}
-			tkCnt = tokenCount
+			g.emit(g.currentGroup)
 		}
-		lastSID = secID
+		g.interruptedMedia = true
+		g.interruptedSID = g.lastSID
 	}
-	if len(currentGroup) > 0 {
-		recordGroups = append(recordGroups, currentGroup)
+	g.recordGroups = append(g.recordGroups, []lineRecord{rec})
+	g.currentGroup = g.currentGroup[:0]
+	g.tkCnt = 0
+	g.lastSID = -2
+	g.currentHeading = false
+	g.currentDeepest = 0
+}
+
+func (g *sectionGrouper) restoreAfterMedia(rec lineRecord, secID, lvl int) {
+	if len(g.currentGroup) > 0 || !g.interruptedMedia {
+		return
 	}
-	return recordGroups
+	sameSection := secID == g.interruptedSID
+	g.interruptedMedia = false
+	g.interruptedSID = -2
+	if !sameSection {
+		g.flushDeferred()
+		return
+	}
+	if len(g.deferredHeadings) > 0 && sameSheetMeta(rec, g.deferredHeadings[0]) {
+		g.currentGroup = append(g.currentGroup, g.deferredHeadings...)
+		for _, h := range g.deferredHeadings {
+			g.tkCnt += tokenizer.NumTokensFromString(trim(h.text))
+		}
+		g.currentHeading = true
+		g.currentDeepest = g.deferredDeepest
+		g.deferredHeadings = g.deferredHeadings[:0]
+		g.deferredDeepest = 0
+		g.lastSID = secID
+		return
+	}
+	g.flushDeferred()
+	if len(g.carriedRecs) == 0 {
+		return
+	}
+	prefix, prefixTokens, prefixDeepest := selectCarriedHeadings(
+		g.carriedRecs, g.carriedLevels, g.rootHeadingBound, lvl, g.p.ChunkTokenCap, g.p.RootChunkAsHeading, rec,
+	)
+	if len(prefix) == 0 {
+		return
+	}
+	g.currentGroup = append(g.currentGroup, prefix...)
+	g.tkCnt = prefixTokens
+	g.currentHeading = true
+	g.currentDeepest = prefixDeepest
+	g.lastSID = secID
+}
+
+// canMergeText checks group_chunker's section and token-cap rules.
+// A non-positive ChunkTokenCap disables the ceiling instead of falling back to a default.
+func (g *sectionGrouper) canMergeText(secID int) bool {
+	if len(g.currentGroup) == 0 || !g.currentGroup[0].isText() {
+		return false
+	}
+	if g.tkCnt < minGroupTokens {
+		return true
+	}
+	mergeCeilingOK := g.p.ChunkTokenCap <= 0 || g.tkCnt < g.p.ChunkTokenCap
+	return mergeCeilingOK && secID == g.lastSID
+}
+
+func (g *sectionGrouper) handleText(i int, rec lineRecord) {
+	text := trim(rec.text)
+	if text == "" {
+		return
+	}
+	secID := g.secIDs[i]
+	lvl := g.levelAt(i)
+	g.restoreAfterMedia(rec, secID, lvl)
+
+	tokenCount := tokenizer.NumTokensFromString(text)
+	isHeading := lvl > 0 && lvl < bodyLevel
+	if g.canMergeText(secID) {
+		g.currentGroup = append(g.currentGroup, rec)
+		g.tkCnt += tokenCount
+		if !isHeading {
+			g.currentHeading = false
+		} else if lvl > g.currentDeepest {
+			g.currentDeepest = lvl
+		}
+	} else {
+		g.emit(g.currentGroup)
+		g.currentGroup = []lineRecord{rec}
+		g.tkCnt = tokenCount
+		g.currentHeading = isHeading
+		g.currentDeepest = 0
+		if isHeading {
+			g.currentDeepest = lvl
+		}
+	}
+	if isHeading {
+		g.carriedRecs, g.carriedLevels = pushOpenHeading(g.carriedRecs, g.carriedLevels, rec, lvl)
+		if g.rootHeadingBound > len(g.carriedRecs)-1 {
+			g.rootHeadingBound = len(g.carriedRecs) - 1
+		}
+	}
+	g.lastSID = secID
+}
+
+// sameSheetMeta reports whether two records share the same spreadsheet sheet
+// identity, so heading deferral/carry never mixes sheet metadata across sheets.
+func sameSheetMeta(a, b lineRecord) bool {
+	if a.sheet != b.sheet {
+		return false
+	}
+	if a.sheetIndex == nil && b.sheetIndex == nil {
+		return true
+	}
+	if a.sheetIndex == nil || b.sheetIndex == nil {
+		return false
+	}
+	return *a.sheetIndex == *b.sheetIndex
+}
+
+// selectCarriedHeadings picks the open ancestor headings strictly above lvl
+// within the same sheet, skipping entries already supplied by
+// root_chunk_as_heading and trimming shallowest ancestors when the copied
+// prefix would meet or exceed tokenCap (so copied context never forces a
+// standalone heading-only chunk).
+func selectCarriedHeadings(recs []lineRecord, levels []int, rootBound, lvl, tokenCap int, skipRoot bool, target lineRecord) ([]lineRecord, int, int) {
+	startIdx := 0
+	if skipRoot && rootBound > startIdx {
+		startIdx = rootBound
+	}
+	var out []lineRecord
+	var tokens []int
+	total := 0
+	deepest := 0
+	for i := startIdx; i < len(recs); i++ {
+		if levels[i] >= lvl {
+			break
+		}
+		if !sameSheetMeta(recs[i], target) {
+			continue
+		}
+		tok := tokenizer.NumTokensFromString(trim(recs[i].text))
+		out = append(out, recs[i])
+		tokens = append(tokens, tok)
+		total += tok
+		if levels[i] > deepest {
+			deepest = levels[i]
+		}
+	}
+	trimStart := 0
+	for tokenCap > 0 && trimStart < len(out) && total >= tokenCap {
+		total -= tokens[trimStart]
+		trimStart++
+	}
+	if trimStart >= len(out) {
+		return nil, 0, 0
+	}
+	return out[trimStart:], total, deepest
+}
+
+// hasFollowingSameSectionContinuation reports whether the first non-empty text
+// record after a media run stays in the same section and sheet without closing
+// the deepest heading currently buffered before the media.
+func hasFollowingSameSectionContinuation(records []lineRecord, levels []int, secIDs []int, mediaIdx, sectionID, deepestHeading int, sheetRef lineRecord) bool {
+	for j := mediaIdx + 1; j < len(records); j++ {
+		if !records[j].isText() {
+			continue
+		}
+		if trim(records[j].text) == "" {
+			continue
+		}
+		if secIDs[j] != sectionID || !sameSheetMeta(records[j], sheetRef) {
+			return false
+		}
+		nextLvl := bodyLevel
+		if j < len(levels) {
+			nextLvl = levels[j]
+		}
+		return nextLvl > deepestHeading
+	}
+	return false
 }
 
 // joinGroupText mirrors `"".join(record["text"] + "\n" for
@@ -354,7 +584,7 @@ func buildChunksFromRecordGroups(groups [][]lineRecord, prefixes []string, p *ti
 		// A generated preview belongs to the region. Its pixels do not
 		// determine the identity of the source item.
 		sourceRef := first.mediaRef
-		if string(first.extra["media_preview"]) == "true" {
+		if first.fields["media_preview"] == true {
 			chunk["media_preview"] = true
 			sourceRef = nil
 		}
@@ -389,7 +619,7 @@ func buildChunksFromRecordGroups(groups [][]lineRecord, prefixes []string, p *ti
 			if first.image != "" {
 				chunk["image"] = first.image
 			}
-			if omitted := first.extra["media_omitted"]; omitted != nil {
+			if omitted := first.fields["media_omitted"]; omitted != nil {
 				chunk["media_omitted"] = omitted
 			}
 			if first.mediaRef != nil {
@@ -487,15 +717,8 @@ func buildChunksFromRecordGroups(groups [][]lineRecord, prefixes []string, p *ti
 	return chunks, outPrefixes
 }
 
-// posTagRemove matches parser-emitted position tags of the form
-// `@@<page>\t<left>\t<right>\t<top>\t<bottom>##`, mirroring
-// `re.sub(r"@@[\t0-9.-]+?##", "", txt)`.
-var posTagRemove = regexp.MustCompile(`@@[\t0-9.-]+?##`)
-
-// removeTag strips parser-emitted position tags from a chunk's text.
-// Mirrors deepdoc RAGFlowPdfParser.remove_tag.
 func removeTag(text string) string {
-	return posTagRemove.ReplaceAllString(text, "")
+	return schema.StripPositionTags(text)
 }
 
 // pdfPosRowLess orders two PDF coordinate 5-tuples [page,left,right,top,bottom]
@@ -700,7 +923,7 @@ func recordsFromStructured(items []schema.ChunkDoc) []lineRecord {
 				imgID:         imgID,
 				image:         image,
 				mediaRef:      it.MediaRef,
-				extra:         it.Extra,
+				fields:        it.Fields,
 				layout:        it.Layout,
 				pdfPositions:  it.PDFPositions,
 				positions:     it.Positions,

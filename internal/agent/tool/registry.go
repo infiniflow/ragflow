@@ -42,6 +42,7 @@ var registry = map[string]Factory{
 	"anysearch_search":           buildAnySearchTool,
 	"arxiv":                      buildArxivTool,
 	"bgpt":                       buildBGPTTool,
+	"battle_training":            buildBattleTrainingTool,
 	"code_exec":                  noConfig("code_exec", func() einotool.BaseTool { return NewCodeExecTool() }),
 	"crawler":                    noConfig("crawler", func() einotool.BaseTool { return NewCrawlerTool() }),
 	"datacircle":                 buildDatacircleTool,
@@ -53,8 +54,10 @@ var registry = map[string]Factory{
 	"deepl":                      buildDeepLTool,
 	"duckduckgo":                 buildDuckDuckGoTool,
 	"email":                      buildEmailTool,
+	"exa":                        buildExaTool,
 	"execute_sql":                buildExeSQLTool,
 	"exesql":                     buildExeSQLTool,
+	"gainflow":                   buildGainflowTool,
 	"github":                     buildGitHubTool,
 	"google":                     buildGoogleTool,
 	"google_scholar":             buildGoogleScholarTool,
@@ -72,10 +75,12 @@ var registry = map[string]Factory{
 	"retrieval":                  buildRetrievalTool,
 	"search_my_dataset":          buildRetrievalTool,
 	"search_my_dateset":          buildRetrievalTool,
+	"scrapedo_extract":           buildScrapeDoExtractTool,
 	"search1api":                 buildSearch1APITool,
 	"search1api_crawl":           buildSearch1APICrawlTool,
 	"searchapi":                  buildSearchAPITool,
 	"searxng":                    buildSearXNGTool,
+	"serpwiz":                    buildSerpWizTool,
 	"sofya":                      buildSofyaTool,
 	"specstream":                 buildSpecStreamTool,
 	"specstream_extract":         buildSpecStreamExtractTool,
@@ -99,7 +104,12 @@ var canvasToolNames = map[string]string{
 	"anysearchdiscover": "anysearch_discover",
 	"anysearchextract":  "anysearch_extract",
 	"anysearchsearch":   "anysearch_search",
+	"battletraining":    "battle_training",
 	"codeexec":          "code_exec",
+	"exasearch":         "exa",
+	"exa_search":        "exa",
+	"gainflowsearch":    "gainflow",
+	"gainflow_search":   "gainflow",
 	"googlescholar":     "google_scholar",
 	"keenablesearch":    "keenable",
 	"octensearch":       "octen",
@@ -109,9 +119,12 @@ var canvasToolNames = map[string]string{
 	"perplexitysearch":  "perplexity",
 	"queritcontents":    "querit_contents",
 	"queritsearch":      "querit_search",
+	"scrapedoextract":   "scrapedo_extract",
 	"search1apicrawl":   "search1api_crawl",
 	"search1apisearch":  "search1api",
 	"searchapisearch":   "searchapi",
+	"serpwizsearch":     "serpwiz",
+	"serpwiz_search":    "serpwiz",
 	"sofyasearch":       "sofya",
 	"specstreamextract": "specstream_extract",
 	"specstreamsearch":  "specstream",
@@ -139,6 +152,18 @@ var retrievalRegistryKeys = map[string]struct{}{
 	"retrieval":         {},
 	"search_my_dataset": {},
 	"search_my_dateset": {},
+}
+
+// RetrievalFunctionName returns the model-facing name of a Canvas retrieval
+// tool, including its historical default, or "" for other components.
+func RetrievalFunctionName(component, function string) string {
+	if _, ok := retrievalRegistryKeys[normalizeToolName(component)]; !ok {
+		return ""
+	}
+	if strings.TrimSpace(function) == "" {
+		return retrievalToolName
+	}
+	return function
 }
 
 // BuildByName resolves a tool name into an Eino BaseTool.
@@ -291,6 +316,35 @@ func buildArxivTool(params map[string]any) (einotool.BaseTool, error) {
 		return nil, fmt.Errorf("agent tool: tool %q has unsupported sort_by %q", "arxiv", sortBy)
 	}
 	return NewArxivToolWithParams(nil, topN, sortBy), nil
+}
+
+func buildBattleTrainingTool(params map[string]any) (einotool.BaseTool, error) {
+	defaults := battleTrainingDefaults{}
+	if value, ok := params["operation"]; ok && value != nil {
+		operation, valid := value.(string)
+		normalized := strings.ToLower(strings.TrimSpace(operation))
+		if !valid || (normalized != "" && !slices.Contains(battleTrainingOperations, normalized)) {
+			return nil, fmt.Errorf("agent tool: tool %q requires operation to be ladder, bot, matches, live, or blank for the default", "battle_training")
+		}
+		defaults.Operation = normalized
+	}
+	if value, ok := params["bot_name"]; ok && value != nil {
+		botName, valid := value.(string)
+		if !valid {
+			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param bot_name", "battle_training")
+		}
+		defaults.BotName = strings.TrimSpace(botName)
+	}
+	for _, key := range []string{"top_n", "limit"} {
+		if value, ok := params[key]; ok && value != nil {
+			limit, valid := strictInt(value)
+			if !valid || limit <= 0 || limit > battleTrainingMaxLimit {
+				return nil, fmt.Errorf("agent tool: tool %q requires integer node-level param %s within [1, %d]", "battle_training", key, battleTrainingMaxLimit)
+			}
+			defaults.Limit = limit
+		}
+	}
+	return newBattleTrainingTool(nil, defaults), nil
 }
 
 func buildBGPTTool(params map[string]any) (einotool.BaseTool, error) {
@@ -497,17 +551,6 @@ func buildPubMedTool(params map[string]any) (einotool.BaseTool, error) {
 
 func buildRetrievalTool(params map[string]any) (einotool.BaseTool, error) {
 	defaults := retrievalArgs{}
-	for key := range params {
-		switch key {
-		case "dataset_ids", "kb_ids", "top_n", "rerank_candidates_count", "top_k", "similarity_threshold",
-			"keywords_similarity_weight", "use_kg", "rerank_id", "empty_response",
-			"highlight", "meta_data_filter", "retrieval_from", "memory_ids",
-			"kb_vars", "cross_languages", "function_name", "description", "meta",
-			"inputs", "outputs", "user_id":
-		default:
-			return nil, fmt.Errorf("agent tool: retrieval tool does not accept node-level param %s", key)
-		}
-	}
 
 	if v, ok := stringParam(params, "function_name"); ok {
 		defaults.FunctionName = v
@@ -553,9 +596,6 @@ func buildRetrievalTool(params map[string]any) (einotool.BaseTool, error) {
 			return nil, fmt.Errorf("agent tool: retrieval tool requires positive integer node-level param top_k")
 		}
 		defaults.TopK = value
-	}
-	if v, ok := boolParam(params, "use_kg"); ok {
-		defaults.UseKG = v
 	}
 	if v, ok := boolParam(params, "highlight"); ok {
 		defaults.Highlight = boolPtr(v)
@@ -987,46 +1027,156 @@ func buildPerplexityTool(params map[string]any) (einotool.BaseTool, error) {
 	return newPerplexityTool(nil, apiKey, defaults), nil
 }
 
-func buildSearchAPITool(params map[string]any) (einotool.BaseTool, error) {
-	defaults := searchAPIDefaults{}
+func buildExaTool(params map[string]any) (einotool.BaseTool, error) {
+	defaults := exaDefaults{}
+	if value := params["query"]; value != nil {
+		query, ok := value.(string)
+		if !ok {
+			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param query", "exa")
+		}
+		defaults.Query = query
+	}
 	apiKey := ""
 	if value, ok := params["api_key"]; ok {
 		var valid bool
 		apiKey, valid = value.(string)
 		if !valid {
-			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param api_key", "searchapi")
+			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param api_key", "exa")
 		}
 	}
-	if value, ok := params["time_period"]; ok {
-		timePeriod, valid := value.(string)
-		normalized := strings.ToLower(strings.TrimSpace(timePeriod))
-		if !valid || (normalized != "" && !slices.Contains(searchAPITimePeriodValues, normalized)) {
-			return nil, fmt.Errorf("agent tool: tool %q requires time_period to be any, last_hour, last_day, last_week, last_month, last_year, or blank for the default", "searchapi")
+	if value, ok := params["search_type"]; ok {
+		searchType, valid := value.(string)
+		normalized := strings.ToLower(strings.TrimSpace(searchType))
+		if !valid || (normalized != "" && !slices.Contains(exaSearchTypes, normalized)) {
+			return nil, fmt.Errorf("agent tool: tool %q requires search_type to be auto, lite, or blank for the default", "exa")
 		}
-		defaults.TimePeriod = normalized
+		defaults.SearchType = normalized
 	}
-	if value, ok := params["country"]; ok {
-		country, valid := value.(string)
-		if !valid {
-			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param country", "searchapi")
+	for _, key := range []string{"include_domains", "exclude_domains"} {
+		entries, present, err := stringSliceParam(params, key)
+		if err != nil {
+			return nil, fmt.Errorf("agent tool: tool %q requires string-list node-level param %s: %w", "exa", key, err)
 		}
-		defaults.Country = strings.TrimSpace(country)
-	}
-	if value, ok := params["language"]; ok {
-		language, valid := value.(string)
-		if !valid {
-			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param language", "searchapi")
+		if !present {
+			continue
 		}
-		defaults.Language = strings.TrimSpace(language)
+		domains, err := exaDomainsArg(key, entries)
+		if err != nil {
+			return nil, fmt.Errorf("agent tool: tool %q %w", "exa", err)
+		}
+		if key == "include_domains" {
+			defaults.IncludeDomains = domains
+		} else {
+			defaults.ExcludeDomains = domains
+		}
 	}
 	if value, ok := params["top_n"]; ok {
 		topN, valid := strictInt(value)
-		if !valid || topN <= 0 || topN > searchAPIMaxResults {
-			return nil, fmt.Errorf("agent tool: tool %q requires integer node-level param top_n within [1, %d]", "searchapi", searchAPIMaxResults)
+		if !valid || topN <= 0 || topN > exaMaxResults {
+			return nil, fmt.Errorf("agent tool: tool %q requires integer node-level param top_n within [1, %d]", "exa", exaMaxResults)
 		}
 		defaults.TopN = topN
 	}
+	return newExaTool(nil, apiKey, defaults), nil
+}
+
+type nodeParamRule struct {
+	key     string
+	skipNil bool
+	apply   func(toolName string, value any) error
+}
+
+func applyNodeParamRules(toolName string, params map[string]any, rules []nodeParamRule) error {
+	for _, rule := range rules {
+		value, ok := params[rule.key]
+		if !ok || (rule.skipNil && value == nil) {
+			continue
+		}
+		if err := rule.apply(toolName, value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func stringNodeParam(key string, dst *string, trim, skipNil bool) nodeParamRule {
+	return nodeParamRule{
+		key:     key,
+		skipNil: skipNil,
+		apply: func(toolName string, value any) error {
+			text, ok := value.(string)
+			if !ok {
+				return fmt.Errorf("agent tool: tool %q requires string node-level param %s", toolName, key)
+			}
+			if trim {
+				text = strings.TrimSpace(text)
+			}
+			*dst = text
+			return nil
+		},
+	}
+}
+
+func enumNodeParam(key string, allowed []string, dst *string) nodeParamRule {
+	return nodeParamRule{
+		key: key,
+		apply: func(toolName string, value any) error {
+			raw, ok := value.(string)
+			normalized := strings.ToLower(strings.TrimSpace(raw))
+			if !ok || (normalized != "" && !slices.Contains(allowed, normalized)) {
+				return fmt.Errorf("agent tool: tool %q requires %s to be %s, or blank for the default", toolName, key, strings.Join(allowed, ", "))
+			}
+			*dst = normalized
+			return nil
+		},
+	}
+}
+
+func boundedIntNodeParam(key string, minVal, maxVal int, dst *int) nodeParamRule {
+	return nodeParamRule{
+		key: key,
+		apply: func(toolName string, value any) error {
+			parsed, ok := strictInt(value)
+			if !ok || parsed < minVal || parsed > maxVal {
+				return fmt.Errorf("agent tool: tool %q requires integer node-level param %s within [%d, %d]", toolName, key, minVal, maxVal)
+			}
+			*dst = parsed
+			return nil
+		},
+	}
+}
+
+func buildSearchAPITool(params map[string]any) (einotool.BaseTool, error) {
+	defaults := searchAPIDefaults{}
+	apiKey := ""
+	err := applyNodeParamRules("searchapi", params, []nodeParamRule{
+		stringNodeParam("api_key", &apiKey, false, false),
+		enumNodeParam("time_period", searchAPITimePeriodValues, &defaults.TimePeriod),
+		stringNodeParam("country", &defaults.Country, true, false),
+		stringNodeParam("language", &defaults.Language, true, false),
+		boundedIntNodeParam("top_n", 1, searchAPIMaxResults, &defaults.TopN),
+	})
+	if err != nil {
+		return nil, err
+	}
 	return newSearchAPITool(nil, apiKey, defaults), nil
+}
+
+func buildSerpWizTool(params map[string]any) (einotool.BaseTool, error) {
+	defaults := serpWizDefaults{}
+	apiKey := ""
+	err := applyNodeParamRules(serpWizProvider, params, []nodeParamRule{
+		stringNodeParam("api_key", &apiKey, false, false),
+		stringNodeParam("query", &defaults.Query, false, true),
+		enumNodeParam("time_period", googleSearchTimePeriodValues, &defaults.TimePeriod),
+		stringNodeParam("country", &defaults.Country, true, false),
+		stringNodeParam("language", &defaults.Language, true, false),
+		boundedIntNodeParam("top_n", 1, serpWizMaxResults, &defaults.TopN),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return newSerpWizTool(nil, apiKey, defaults), nil
 }
 
 // buildOneCLITool reads the OneCLI node's settings. The session token is
@@ -1094,6 +1244,41 @@ func parseOctenParams(params map[string]any) (string, octenDefaults, error) {
 		defaults.TopN = topN
 	}
 	return apiKey, defaults, nil
+}
+
+func buildGainflowTool(params map[string]any) (einotool.BaseTool, error) {
+	defaults := gainflowDefaults{}
+	apiKey := ""
+	if value, ok := params["api_key"]; ok {
+		var valid bool
+		apiKey, valid = value.(string)
+		if !valid {
+			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param api_key", "gainflow")
+		}
+	}
+	if value, ok := params["query"]; ok && value != nil {
+		query, valid := value.(string)
+		if !valid {
+			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param query", "gainflow")
+		}
+		defaults.Query = query
+	}
+	if value, ok := params["freshness"]; ok {
+		freshness, valid := value.(string)
+		normalized := strings.ToLower(strings.TrimSpace(freshness))
+		if !valid || (normalized != "" && !slices.Contains(gainflowFreshnessValues, normalized)) {
+			return nil, fmt.Errorf("agent tool: tool %q requires freshness to be any, day, week, month, year, or blank for the default", "gainflow")
+		}
+		defaults.Freshness = normalized
+	}
+	if value, ok := params["top_n"]; ok {
+		topN, valid := strictInt(value)
+		if !valid || topN <= 0 || topN > gainflowMaxResults {
+			return nil, fmt.Errorf("agent tool: tool %q requires integer node-level param top_n within [1, %d]", "gainflow", gainflowMaxResults)
+		}
+		defaults.TopN = topN
+	}
+	return newGainflowTool(nil, apiKey, defaults), nil
 }
 
 func buildTinyFishSearchTool(params map[string]any) (einotool.BaseTool, error) {
@@ -1347,6 +1532,31 @@ func buildAnySearchExtractTool(params map[string]any) (einotool.BaseTool, error)
 		}
 	}
 	return newAnySearchExtractTool(nil, apiKey, defaultURL), nil
+}
+
+// buildScrapeDoExtractTool reads the node settings. A missing or null setting
+// keeps its default; a missing api_key is reported when the tool runs.
+func buildScrapeDoExtractTool(params map[string]any) (einotool.BaseTool, error) {
+	var config scrapeDoExtractConfig
+	for name, target := range map[string]*string{"api_key": &config.APIKey, "url": &config.DefaultURL} {
+		if value, ok := params[name]; ok && value != nil {
+			text, valid := value.(string)
+			if !valid {
+				return nil, fmt.Errorf("agent tool: tool %q requires string node-level param %s", scrapeDoExtractToolName, name)
+			}
+			*target = text
+		}
+	}
+	for name, target := range map[string]*bool{"render": &config.Render, "super": &config.Super} {
+		if value, ok := params[name]; ok && value != nil {
+			flag, valid := value.(bool)
+			if !valid {
+				return nil, fmt.Errorf("agent tool: tool %q requires boolean node-level param %s", scrapeDoExtractToolName, name)
+			}
+			*target = flag
+		}
+	}
+	return newScrapeDoExtractTool(nil, config), nil
 }
 
 // buildDeepLTool and buildQWeatherTool take the node-level api_key without

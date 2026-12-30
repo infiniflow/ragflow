@@ -120,6 +120,7 @@ func turnTestSession(t testing.TB, results ...AsyncChatResult) (*ChatSessionServ
 	t.Helper()
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
+	t.Cleanup(chatTitleTasks.Wait)
 	if err := db.AutoMigrate(&entity.Chat{}, &entity.ChatTurn{}, &entity.ChatTurnOperation{}); err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +129,7 @@ func turnTestSession(t testing.TB, results ...AsyncChatResult) (*ChatSessionServ
 		t.Fatal(err)
 	}
 	session := &entity.ChatSession{ID: "session", DialogID: chat.ID, Source: entity.ChatSessionSourceNormal, UserID: sptr("user"), Message: json.RawMessage(`[{"role":"assistant","content":"Hello"}]`)}
-	store := dao.NewChatSessionDAO()
+	store := NewChatSessionHistoryStore()
 	if err := store.Create(t.Context(), db, session); err != nil {
 		t.Fatal(err)
 	}
@@ -136,19 +137,12 @@ func turnTestSession(t testing.TB, results ...AsyncChatResult) (*ChatSessionServ
 	checker.dialogExists["user|chat"] = true
 	checker.sessions[session.ID] = session
 	s := &ChatSessionService{chatSessionDAO: store, permissionChecker: checker, pipeline: &fakePipeline{resultChan: makeResultChan(results...)}}
-	ctx := permission.WithIdentity(t.Context(), "user", "user")
+	ctx := serviceTestContext(t, "user", "user")
 	return s, WithTurnOptions(ctx, TurnOptions{Version: 1, ClientMessageID: "m1", ConfigVersion: chatConfigVersion(ctx, chat)})
 }
 
-func TestNativeChatTurnReceiptAndHistory(t *testing.T) {
-	s, ctx := turnTestSession(t, AsyncChatResult{StartToThink: true, Answer: "核对"}, AsyncChatResult{EndToThink: true, Answer: "首字"}, AsyncChatResult{Final: true, Answer: "首字 **ERROR**"})
-	stream := make(chan string, 16)
-	send := func(text string) (map[string]any, error) {
-		return s.ChatCompletions(ctx, "chat", "session", nil, text, nil, "", nil, nil, false, true, stream)
-	}
-	if _, err := send("test"); err != nil {
-		t.Fatal(err)
-	}
+func readNativeTurnFrames(t *testing.T, stream <-chan string) sseAnswerChunk {
+	t.Helper()
 	var final sseAnswerChunk
 	seq := 0
 	for len(stream) > 0 {
@@ -173,9 +167,14 @@ func TestNativeChatTurnReceiptAndHistory(t *testing.T) {
 			final = chunk
 		}
 	}
-	if final.Phase != turnCompleted || final.Saved == nil || !*final.Saved || !*final.Released || final.Answer != "首字 **ERROR**" {
+	if !final.TitlePending || final.Phase != turnCompleted || final.Saved == nil || !*final.Saved || !*final.Released || final.Answer != "首字 **ERROR**" {
 		t.Fatalf("bad final: %+v", final)
 	}
+	return final
+}
+
+func checkNativeTurnReceipt(t *testing.T, s *ChatSessionService, ctx context.Context, final sseAnswerChunk) {
+	t.Helper()
 	if final.View == nil || len(final.View.Blocks) != 1 || final.View.Blocks[0].Text != "核对" {
 		t.Fatalf("bad view: %+v", final.View)
 	}
@@ -184,9 +183,25 @@ func TestNativeChatTurnReceiptAndHistory(t *testing.T) {
 		t.Fatalf("bad history: %v / %v", view, err)
 	}
 	entry, err := s.ChatTurn(ctx, "chat", "session", "", TurnAction{ClientMessageID: "m1"})
-	if err != nil || entry["turn_id"] != final.TurnID {
+	if err != nil || entry["turn_id"] != final.TurnID || entry["title_pending"] != true {
 		t.Fatalf("lookup %v: %v", entry, err)
 	}
+}
+
+func TestNativeChatTurnReceiptAndHistory(t *testing.T) {
+	s, ctx := turnTestSession(t, AsyncChatResult{StartToThink: true, Answer: "核对"}, AsyncChatResult{EndToThink: true, Answer: "首字"}, AsyncChatResult{Final: true, Answer: "首字 **ERROR**"})
+	if err := dao.DB.Model(&entity.ChatSession{}).Where("id = ?", "session").Update("name", "test").Error; err != nil {
+		t.Fatal(err)
+	}
+	stream := make(chan string, 16)
+	send := func(text string) (map[string]any, error) {
+		return s.ChatCompletions(ctx, "chat", "session", nil, text, nil, "", nil, nil, false, true, stream)
+	}
+	if _, err := send("test"); err != nil {
+		t.Fatal(err)
+	}
+	final := readNativeTurnFrames(t, stream)
+	checkNativeTurnReceipt(t, s, ctx, final)
 	if receipt, err := send("test"); err != nil || receipt["duplicate"] != true {
 		t.Fatalf("replay %v: %v", receipt, err)
 	}
@@ -252,11 +267,11 @@ func TestNativeChatConfirmExits(t *testing.T) {
 func TestNativeChatDeletedTurnFencesActionsButCanRelease(t *testing.T) {
 	s, ctx := turnTestSession(t)
 	turn := newChatTurn("session", "user", "user", "question")
-	claim := dao.ConversationHistoryUpdate{Turn: turn, Message: map[string]any{"id": turn.MessageID, "role": "user", "turn_id": turn.ID, "content": "question"}}
+	claim := ConversationHistoryUpdate{Turn: turn, Message: map[string]any{"id": turn.MessageID, "role": "user", "turn_id": turn.ID, "content": "question"}}
 	if err := s.chatSessionDAO.UpdateByID(ctx, dao.DB, "session", map[string]any{"history_update": claim}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.chatSessionDAO.UpdateByID(ctx, dao.DB, "session", map[string]any{"history_update": dao.ConversationHistoryUpdate{DeleteMessageID: turn.MessageID}}); err != nil {
+	if err := s.chatSessionDAO.UpdateByID(ctx, dao.DB, "session", map[string]any{"history_update": ConversationHistoryUpdate{DeleteMessageID: turn.MessageID}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := dao.LockChatTurn(dao.DB, turn); !errors.Is(err, dao.ErrTurnExpired) {
@@ -298,10 +313,8 @@ func TestNativeChatSaveFailure(t *testing.T) {
 	}
 }
 
-func TestNativeChatHistoryScopeAndRollback(t *testing.T) {
-	s, _ := turnTestSession(t, AsyncChatResult{Reasoning: "private step"}, AsyncChatResult{Final: true, Answer: "visible"})
-	ctx := serviceTestContext(t, "user", "user")
-	s.permissionChecker = permission.NewDatabaseChecker(dao.DB)
+func setupChatDatasetScope(t *testing.T) (entity.Knowledgebase, func(entity.JSONSlice)) {
+	t.Helper()
 	kb := entity.Knowledgebase{ID: "original", TenantID: "user", UserID: "user", CreatedBy: "user", Name: "contracts", Status: sptr("1"), ParserConfig: entity.JSONMap{}}
 	if err := dao.DB.Create(&kb).Error; err != nil {
 		t.Fatal(err)
@@ -313,6 +326,14 @@ func TestNativeChatHistoryScopeAndRollback(t *testing.T) {
 		}
 	}
 	setScope(entity.JSONSlice{kb.ID})
+	return kb, setScope
+}
+
+func TestNativeChatHistoryScopeAndRollback(t *testing.T) {
+	s, _ := turnTestSession(t, AsyncChatResult{Reasoning: "private step"}, AsyncChatResult{Final: true, Answer: "visible"})
+	ctx := serviceTestContext(t, "user", "user")
+	s.permissionChecker = permission.NewDatabaseChecker(dao.DB)
+	kb, setScope := setupChatDatasetScope(t)
 	t.Setenv("RAGFLOW_CHAT_DISABLED", "other:view,user:queue")
 	request := WithTurnOptions(ctx, TurnOptions{Version: 1, ClientMessageID: "m1"})
 	frames := make(chan string, 10)
@@ -334,7 +355,7 @@ func TestNativeChatHistoryScopeAndRollback(t *testing.T) {
 	read()
 	t.Setenv("RAGFLOW_CHAT_DISABLED", "user:view")
 	history, _, err := s.GetSession(ctx, "chat", "session")
-	if err != nil || len(history.Messages) != 3 || history.Messages[2]["content"] != "visible" || history.Messages[2]["has_turn_view"] != nil || history.Messages[2]["turn_dataset_ids"] != nil {
+	if err != nil || len(history.Messages) != 3 || history.Messages[2]["content"] != "visible" || history.Messages[2]["has_turn_view"] != nil || history.Messages[2]["turn_dataset_ids"] != nil || history.Messages[1]["turn_model_ref"] != nil {
 		t.Fatal(history, err)
 	}
 	if _, err := s.TurnView(ctx, "chat", "session", id, true); !errors.Is(err, errTurnHidden) {
@@ -452,7 +473,7 @@ func TestNativeChatNonStreamingAndDisabledView(t *testing.T) {
 func TestNativeChatHistoryAndMixedEntryExclusion(t *testing.T) {
 	s, ctx := turnTestSession(t, AsyncChatResult{Final: true, Answer: "second"})
 	turn := newChatTurn("session", "user", "user", "first")
-	claim := dao.ConversationHistoryUpdate{Turn: turn, Message: map[string]any{"turn_id": turn.ID, "role": "user", "content": "first question", "id": turn.MessageID}}
+	claim := ConversationHistoryUpdate{Turn: turn, Message: map[string]any{"turn_id": turn.ID, "role": "user", "content": "first question", "id": turn.MessageID}}
 	if err := s.chatSessionDAO.UpdateByID(ctx, dao.DB, "session", map[string]any{"history_update": claim}); err != nil {
 		t.Fatal(err)
 	}
@@ -535,7 +556,7 @@ func TestNativeChatConfigAndReservedFields(t *testing.T) {
 	if version == chatConfigVersion(t.Context(), chat) {
 		t.Fatal("model change missed")
 	}
-	msg := map[string]any{"role": "user", "content": "question", "turn_id": "forged", "turn_view": "bad", "replay": "bad", "status": "failed", "error_code": "bad", "content_display": "forged"}
+	msg := map[string]any{"role": "user", "content": "question", "turn_id": "forged", "turn_model_ref": "forged", "TURN_MODEL_REF": "forged", "turn_view": "bad", "replay": "bad", "status": "failed", "error_code": "bad", "content_display": "forged"}
 	if got := modelMessage(msg); len(got) != 2 || got["content"] != "question" {
 		t.Fatal(got)
 	}
@@ -574,7 +595,7 @@ func BenchmarkNativeChatTurn(b *testing.B) {
 			}
 			claim := func(id string) *entity.ChatTurn {
 				turn := newChatTurn("session", "user", "user", id)
-				update := dao.ConversationHistoryUpdate{Turn: turn, Message: map[string]any{"id": id, "role": "user", "content": "question", "turn_id": turn.ID}}
+				update := ConversationHistoryUpdate{Turn: turn, Message: map[string]any{"id": id, "role": "user", "content": "question", "turn_id": turn.ID}}
 				if err := s.chatSessionDAO.UpdateByID(ctx, dao.DB, "session", map[string]any{"history_update": update}); err != nil {
 					b.Fatal(err)
 				}

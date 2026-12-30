@@ -735,7 +735,7 @@ func (s *SkillSearchService) getEmbedding(ctx context.Context, text, embdID, ten
 		func(ctx context.Context, embeddingModel *models.EmbeddingModel) error {
 			// Query: true — getEmbedding is used only by the skill search
 			// legs (vectorSearch / hybridSearch) to embed the user's query.
-			resp, invErr := embeddingModel.Embed(ctx, models.EmbedRequest{Texts: []string{text}, Query: true}, nil, nil)
+			resp, invErr := embeddingModel.Embed(ctx, models.EmbedRequest{Texts: []string{text}, Query: true}, nil, nil, models.ModelCallTaskSkillEmbedding)
 			if invErr != nil {
 				return fmt.Errorf("failed to encode query: %w", invErr)
 			}

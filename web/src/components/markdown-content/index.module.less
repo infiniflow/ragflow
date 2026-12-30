@@ -20,39 +20,6 @@
     max-width: 100%;
     height: auto;
   }
-  :global(details.think) {
-    padding-inline-start: 10px;
-    color: #8b8b8b;
-    border-inline-start: 2px solid #d5d3d3;
-    margin-bottom: 10px;
-    font-size: 12px;
-
-    summary {
-      cursor: pointer;
-      font-weight: 500;
-      color: #999;
-      user-select: none;
-      &:hover {
-        color: #666;
-      }
-    }
-  }
-  :global(details.retrieving) {
-    padding-inline-start: 10px;
-    color: #8b8b8b;
-    border-inline-start: 2px solid #a3d5c9;
-    margin-bottom: 10px;
-    font-size: 12px;
-    summary {
-      cursor: pointer;
-      font-weight: 500;
-      color: #6ba89a;
-      user-select: none;
-      &:hover {
-        color: #4a8a7c;
-      }
-    }
-  }
   :global(blockquote) {
     padding-inline-start: 10px;
     border-inline-start: 4px solid #ccc;
@@ -78,6 +45,22 @@
   // RTL Support
   &[dir='rtl'] {
     text-align: start;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .streamingText {
+    // Keep spans inline so wrapping and spacing match the settled text.
+    position: relative;
+    top: 0;
+    transition:
+      top 220ms ease-out,
+      filter 180ms ease-out;
+
+    @starting-style {
+      top: 0.14em;
+      filter: blur(0.075em);
+    }
   }
 }
 

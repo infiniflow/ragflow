@@ -18,6 +18,7 @@ package dao
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"ragflow/internal/common"
 	"ragflow/internal/dao/transaction"
@@ -220,9 +221,8 @@ func restoredParseMarkerExpression(db *gorm.DB) string {
 	return restoredParseMarkerExists
 }
 
-// runStatusExpression is the status a row showed before restores were
-// distinguishable: the latest ingestion task's status, or the legacy run column
-// for a database written before the task table existed.
+// A running or queued parse without an ingestion task cannot resume.
+// Report it as failed so the user can start a new parse.
 func runStatusExpression(db *gorm.DB) string {
 	const taskStatus = "COALESCE(NULLIF(ingestion_task.status, ''), 'UNSTART')"
 	if !db.Migrator().HasColumn(&entity.Document{}, "run") {
@@ -231,11 +231,9 @@ func runStatusExpression(db *gorm.DB) string {
 
 	return `CASE
 		WHEN ingestion_task.id IS NOT NULL THEN ` + taskStatus + `
-		WHEN document.run = '1' THEN 'RUNNING'
 		WHEN document.run = '2' THEN 'STOPPED'
 		WHEN document.run = '3' THEN 'COMPLETED'
-		WHEN document.run = '4' THEN 'FAILED'
-		WHEN document.run = '5' THEN 'SCHEDULED'
+		WHEN document.run IN ('1', '4', '5') THEN 'FAILED'
 		ELSE 'UNSTART'
 	END`
 }
@@ -378,6 +376,22 @@ func (dao *DocumentDAO) ListIDsByKBIDWithOptions(ctx context.Context, db *gorm.D
 		return nil, err
 	}
 	return ids, nil
+}
+
+// FilterCompletedDocumentIDs returns enabled candidates whose current content
+// is complete. A document can have compiled rows before its ingestion succeeds.
+// Use the document list's latest-task and restore rules without requiring a file.
+func (dao *DocumentDAO) FilterCompletedDocumentIDs(ctx context.Context, db *gorm.DB, kbID string, candidates []string) ([]string, error) {
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	var ids []string
+	err := db.WithContext(ctx).Table("document").Joins(latestIngestionTaskJoin).
+		Where("document.kb_id = ? AND document.id IN ?", kbID, candidates).
+		Where("document.status IS NULL OR document.status <> ?", "0").
+		Where("("+buildDocumentListIngestionStatusExpression(db)+") = ?", common.COMPLETED).
+		Pluck("document.id", &ids).Error
+	return ids, err
 }
 
 // ListValidDocumentIDsByKBID pages the enabled documents of one dataset in
@@ -715,12 +729,82 @@ func (dao *DocumentDAO) GetParsingStatusByKBID(ctx context.Context, db *gorm.DB,
 	return result, nil
 }
 
+// GetParsingStatusByKBIDs counts each dataset's documents by the status the
+// dataset's document list shows for them (buildDocumentListIngestionStatusExpression):
+// the latest ingestion task's status, or the legacy run column for documents
+// that have no task. Every requested dataset gets all five counters, so a
+// dataset without documents reports zeros.
+func (dao *DocumentDAO) GetParsingStatusByKBIDs(ctx context.Context, db *gorm.DB, kbIDs []string) (map[string]map[string]int64, error) {
+	result := make(map[string]map[string]int64, len(kbIDs))
+	for _, kbID := range kbIDs {
+		result[kbID] = map[string]int64{
+			"unstart_count": 0,
+			"running_count": 0,
+			"cancel_count":  0,
+			"done_count":    0,
+			"fail_count":    0,
+		}
+	}
+	if len(kbIDs) == 0 {
+		return result, nil
+	}
+
+	var rows []struct {
+		KbID   string `gorm:"column:kb_id"`
+		Status string `gorm:"column:ingestion_status"`
+		Cnt    int64  `gorm:"column:cnt"`
+	}
+	// Derive the status per document first, then group on the derived column;
+	// see GetFilterByKBID for why MySQL needs the derived table.
+	docRows := db.WithContext(ctx).Table("document").
+		Select("document.kb_id AS kb_id, "+buildDocumentListIngestionStatusExpression(db)+" AS ingestion_status").
+		Joins(latestIngestionTaskJoin).
+		Where("document.kb_id IN ?", kbIDs)
+	err := db.WithContext(ctx).Table("(?) AS doc_rows", docRows).
+		Select("doc_rows.kb_id AS kb_id, doc_rows.ingestion_status AS ingestion_status, COUNT(*) AS cnt").
+		Group("doc_rows.kb_id, doc_rows.ingestion_status").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+
+	for _, row := range rows {
+		counts, ok := result[row.KbID]
+		if !ok {
+			continue
+		}
+		switch row.Status {
+		case common.UNSTART, common.CREATED, common.SCHEDULED:
+			counts["unstart_count"] += row.Cnt
+		case common.RUNNING, common.STOPPING:
+			counts["running_count"] += row.Cnt
+		case common.STOPPED:
+			counts["cancel_count"] += row.Cnt
+		case common.COMPLETED:
+			counts["done_count"] += row.Cnt
+		case common.FAILED:
+			counts["fail_count"] += row.Cnt
+		default:
+			common.Warn(fmt.Sprintf("GetParsingStatusByKBIDs: unrecognized document status %q for dataset %s (count: %d)", row.Status, row.KbID, row.Cnt))
+		}
+	}
+	return result, nil
+}
+
 // NameExistsInKB reports whether a document with the given name already
 // exists in the dataset, comparing names case-insensitively.
 func (dao *DocumentDAO) NameExistsInKB(ctx context.Context, db *gorm.DB, kbID, name string) (bool, error) {
-	var count int64
+	var hit int
 	err := db.WithContext(ctx).Model(&entity.Document{}).
-		Where("LOWER(name) = LOWER(?) AND kb_id = ?", name, kbID).
-		Count(&count).Error
-	return count > 0, err
+		Select("1").
+		Where("kb_id = ? AND LOWER(name) = LOWER(?)", kbID, name).
+		Limit(1).
+		Take(&hit).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }

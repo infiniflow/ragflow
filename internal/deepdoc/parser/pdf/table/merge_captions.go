@@ -51,13 +51,11 @@ func (c captionText) top() float64 {
 }
 
 // captionSep returns the separator inserted before a caption whose text is
-// being appended to an existing caption string. Python's __html_table
-// (deepdoc/vision/table_structure_recognizer.py construct_table) adds a space
-// between captions only for ENGLISH documents; for non-English (e.g. CJK) it
-// concatenates directly. MergeCaptions is not threaded the document language,
-// so we approximate per caption: a caption containing ASCII letters is treated
-// as English and gets a space, matching Python for the dominant cases without
-// changing the function signature.
+// being appended to an existing caption string. English captions are joined
+// with a space while non-English (e.g. CJK) captions are concatenated directly.
+// MergeCaptions is not threaded the document language, so we approximate per
+// caption: a caption containing ASCII letters is treated as English and gets a
+// space without changing the function signature.
 func captionSep(text string) string {
 	for _, r := range text {
 		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
@@ -150,15 +148,12 @@ func MergeCaptions(sections []pdf.Section) []pdf.Section {
 	byTarget := make(map[int][]captionText)
 	for i, s := range sections {
 		// An extracted figure/table box is already a parent candidate, never a
-		// caption: Python pops table/figure boxes out of self.boxes BEFORE its
-		// caption scan (pdf_parser.py _extract_table_figure), so they are never
-		// classified there. Without this skip, CaptionKind's text patterns would
+		// caption. Without this skip, CaptionKind's text patterns would
 		// classify a figure whose embedded text starts with a caption marker
 		// (图1 …, Figure 1: …) as its own caption, and findNearestParent would
 		// match it to ITSELF (CollectFigures includes it — distance 0) —
 		// the figure would become its own merge target and be removed with the
-		// caption, deleting the image from the output (go_bug
-		// figure-self-caption-deleted).
+		// caption, deleting the image from the output.
 		if s.LayoutType == pdf.LayoutTypeFigure || s.LayoutType == pdf.LayoutTypeTable {
 			continue
 		}
@@ -167,9 +162,9 @@ func MergeCaptions(sections []pdf.Section) []pdf.Section {
 			continue
 		}
 		// A DLA table-caption label over a lowercase line that continues an
-		// unfinished body sentence is a paragraph tail, not a caption (#21884).
-		// The detector labels body text directly above a table as "table
-		// caption" (the reported 27-page RAG paper, Table 1), while real
+		// unfinished body sentence is a paragraph tail, not a caption.
+		// The detector can label body text directly above a table as "table
+		// caption", while real
 		// multi-line captions also continue with lowercase lines ("ering,
 		// lateral gathering, ..."), so the label alone cannot decide. Keep the
 		// prose as body text: merging it would move the sentence into the
@@ -191,10 +186,7 @@ func MergeCaptions(sections []pdf.Section) []pdf.Section {
 		target := findNearestParent(s, sections, captionType)
 		if target >= 0 {
 			// Emit the caption inside the target table's HTML as a <caption>
-			// element (matching Python's __html_table) and drop the standalone
-			// caption section. Retaining the caption text closes the previous
-			// content-loss go_bug table-html-emission-format; it is NOT a
-			// table-assembly change (cell content/structure are untouched).
+			// element and drop the standalone caption section.
 			byTarget[target] = append(byTarget[target], captionText{text: s.Text, pos: s.Positions})
 			captions = append(captions, i)
 			continue
@@ -204,8 +196,8 @@ func MergeCaptions(sections []pdf.Section) []pdf.Section {
 		// pure-image figures attach to their image before reaching this branch.
 		// A TABLE caption with no reachable table or figure parent is a DLA
 		// mislabel (e.g. rotate_270's rotated text labeled "table").
-		// findNearestParent searches both kinds, matching Python's fallback.
-		// Keep the historical removal so rotated-page text is not duplicated.
+		// findNearestParent searches both kinds, so rotated-page text mislabeled
+		// as a table caption is still dropped cleanly rather than duplicated.
 		if captionType != pdf.LayoutTypeFigure {
 			captions = append(captions, i)
 		}
@@ -256,10 +248,9 @@ const maxCaptionGap = 40000.0
 // The vertical part is edge-to-edge because a parent's CENTRE says nothing
 // about adjacency: a caption just above a 69pt diagram is 12pt from that
 // diagram's edge but further from its centre than from the centre of a short
-// equation on the other side of the caption (go_bug
-// diagram-caption-attached-to-equation, issue #21389), and a caption above a
+// equation on the other side of the caption, and a caption above a
 // tall cross-page table is hundreds of points from the table's centre while
-// touching its edge (go_bug tall-table-caption-dropped). The horizontal part
+// touching its edge. The horizontal part
 // compares centres so that a narrow caption above a wide table is ranked by
 // how far it is from the table's middle, not punished twice for the table's
 // width.
@@ -371,12 +362,10 @@ func nearestFigureIn(sections []pdf.Section, caption pdf.Section, requirePage bo
 // findNearestParent finds the nearest figure (for figure captions) or table
 // (for table captions) section by position proximity. captionType is "table"
 // or "figure" (from CaptionKind). A table caption first searches tables and,
-// when none is in range, falls through to the figure search — mirroring
-// Python's nearest(tables)/nearest(figures) double search and its `elif fk`
-// fallback (pdf_parser.py _extract_table_figure), so a caption whose table is
-// unreachable (wrong page, out of range, or absent) lands on the nearest
-// figure instead of being dropped. Returns the index in `sections`, or -1
-// when no parent is in range.
+// when none is in range, falls through to the figure search so a caption whose
+// table is unreachable (wrong page, out of range, or absent) lands on the
+// nearest figure instead of being dropped. Returns the index in `sections`,
+// or -1 when no parent is in range.
 func findNearestParent(caption pdf.Section, sections []pdf.Section, captionType string) int {
 	// maxCaptionVGap is the vertical gap within which a table caption attaches
 	// regardless of its horizontal offset: vertical adjacency is the signal
@@ -392,9 +381,9 @@ func findNearestParent(caption pdf.Section, sections []pdf.Section, captionType 
 		if idx := findTables(sections, caption, maxCaptionVGap); idx >= 0 {
 			return idx
 		}
-		// No table in range: fall through to the figure search below —
-		// Python's `elif fk` — rather than leaving the caller to delete a
-		// caption whose text Python preserves on a nearby figure.
+		// No table in range: fall through to the figure search below rather than
+		// leaving the caller to delete a caption whose text can be preserved on
+		// a nearby figure.
 	}
 	// Two-pass figure search (see nearestFigureIn). Page-local coordinates
 	// repeat on every page, so proximity alone picks a figure on the wrong
@@ -406,8 +395,7 @@ func findNearestParent(caption pdf.Section, sections []pdf.Section, captionType 
 	// for figure captions — no text is lost and the caption is never glued to
 	// an unrelated figure. The TABLE-caption fallback must not lose text
 	// either, so it retries without the page filter and takes the nearest
-	// figure anywhere, mirroring Python's nearest(figures), which has no page
-	// scope at all: there, placement is best-effort but preservation is not.
+	// figure anywhere, prioritizing preservation over page scoping.
 	if idx := nearestFigureIn(sections, caption, true); idx >= 0 {
 		return idx
 	}
@@ -568,12 +556,11 @@ func sharedPageNumbers(p pdf.Position, have []pdf.Position) (shared []int, const
 
 // injectCaption concatenates the given caption texts (already grouped per
 // target by MergeCaptions) into a SINGLE <caption> element inserted
-// immediately after the table's opening <table> tag (matching Python's
-// __html_table). This keeps the caption text inside the table HTML instead of
-// losing it as a dropped standalone section, and emits valid HTML (one
-// <caption> per table) rather than one <caption> per caption box. If the
-// target has no <table> tag the <caption> is prepended so the text is at least
-// preserved.
+// immediately after the table's opening <table> tag. This keeps the caption
+// text inside the table HTML instead of losing it as a dropped standalone
+// section, and emits valid HTML (one <caption> per table) rather than one
+// <caption> per caption box. If the target has no <table> tag the <caption> is
+// prepended so the text is at least preserved.
 func injectCaption(table *pdf.Section, captions []string) {
 	var b strings.Builder
 	for _, c := range captions {

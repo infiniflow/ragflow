@@ -38,7 +38,7 @@ import (
 // resolvable tenant id (for example when no database is available); pass
 // empty strings to skip it.
 //
-// Resolution order (mirrors Python's model_extra.get("max_tokens") semantics):
+// Resolution order:
 //  1. Tenant configuration first: when the tenant_model row is active and
 //     carries a positive "max_tokens" override in its extra JSON, that custom
 //     context window wins and no catalog data is read.
@@ -161,18 +161,18 @@ func lookupTenantModel(ctx context.Context, db *gorm.DB, tenantID, modelRef, pur
 		return nil
 	}
 	// UUIDs are globally unique and unguessable, and shared/joined-tenant
-	// models are legitimate (Python's get_model_config_by_id and Go's
-	// service.GetModelConfigByID both support them), so UUID resolution is
-	// intentionally NOT scoped to tenantID. The per-model override and the
-	// catalog fallback apply to whichever tenant holds the UUID.
+	// models are legitimate (service.GetModelConfigByID supports them), so UUID
+	// resolution is intentionally NOT scoped to tenantID. The per-model
+	// override and the catalog fallback apply to whichever tenant holds the
+	// UUID.
 	return obj
 }
 
-// modelExtraMaxTokens returns the per-model "max_tokens" override from the
-// tenant_model.extra JSON, or 0 when absent/invalid/non-positive. Mirrors
-// Python's model_extra.get("max_tokens"): the custom context-window length a
-// user configures for a model. Both JSON numbers and numeric strings are
-// accepted (some callers persist extra.max_tokens as a string).
+// modelExtraMaxTokens returns the per-model "max_tokens" override (the custom
+// context-window length a user configures for a model) from the
+// tenant_model.extra JSON, or 0 when absent/invalid/non-positive. Both JSON
+// numbers and numeric strings are accepted (some callers persist
+// extra.max_tokens as a string).
 func modelExtraMaxTokens(extra string) int {
 	if strings.TrimSpace(extra) == "" {
 		return 0

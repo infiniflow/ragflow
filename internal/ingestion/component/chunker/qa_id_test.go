@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"ragflow/internal/ingestion/task/indexdoc"
+	"ragflow/internal/ingestion/testutil"
 )
 
 // xlsxQATableHTML is the HTML the spreadsheet parser emits for a
@@ -82,7 +83,7 @@ func TestQAChunker_ChunksGetDistinctIndexIDs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	chunks := indexdoc.NormalizeChunks(out)
+	chunks := testutil.NormalizeChunks(t, out)
 	if _, err := indexdoc.ProcessChunksForPipeline(chunks, "doc-1", "售后常见问题.xlsx", time.Now()); err != nil {
 		t.Fatalf("ProcessChunksForPipeline: %v", err)
 	}

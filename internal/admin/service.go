@@ -42,6 +42,7 @@ import (
 	servicepkg "ragflow/internal/service"
 	"ragflow/internal/storage"
 	"ragflow/internal/transaction"
+	"strconv"
 	"strings"
 	"time"
 
@@ -257,7 +258,7 @@ func (s *Service) CreateUser(ctx context.Context, username, password, role, nick
 		Location:  &fileLocation,
 	}
 
-	if _, err = transaction.CreateUser(ctx, dao.DB, user, tenant, userTenant, file, s.tenantDAO); err != nil {
+	if _, err = transaction.CreateUser(ctx, dao.DB, user, tenant, userTenant, file, s.tenantDAO, nil); err != nil {
 		return nil, err
 	}
 
@@ -1007,7 +1008,112 @@ func (s *Service) ListAllVariables(ctx context.Context) ([]map[string]interface{
 // Creates or updates a system setting
 // If the setting exists, updates it; otherwise creates a new one
 func (s *Service) SetVariable(ctx context.Context, varName, varValue string) error {
-	return s.setVariable(ctx, dao.DB, varName, varValue)
+	if isModelCacheSetting(varName) {
+		value, err := strconv.ParseInt(varValue, 10, 64)
+		if err != nil {
+			return NewAdminException(varName + " must be a positive integer")
+		}
+		if validationErr := validateModelCacheSetting(varName, value); validationErr != nil {
+			return NewAdminException(validationErr.Error())
+		}
+	}
+	if err := s.setVariable(ctx, dao.DB, varName, varValue); err != nil {
+		return err
+	}
+	if isModelCacheSetting(varName) {
+		return s.applyModelCacheSetting(ctx, varName, varValue)
+	}
+	return nil
+}
+
+func isModelCacheSetting(name string) bool {
+	return strings.EqualFold(name, modelModule.ModelCacheSettingMaxEntries) ||
+		strings.EqualFold(name, modelModule.ModelCacheSettingTTLHours)
+}
+
+func validateModelCacheSetting(name string, value int64) error {
+	if value <= 0 {
+		return fmt.Errorf("%s must be a positive integer", name)
+	}
+	if strings.EqualFold(name, modelModule.ModelCacheSettingMaxEntries) && value > modelModule.MaxModelCacheEntries {
+		return fmt.Errorf("%s exceeds the supported maximum", name)
+	}
+	if strings.EqualFold(name, modelModule.ModelCacheSettingTTLHours) && value > modelModule.MaxModelCacheTTLHours {
+		return fmt.Errorf("%s exceeds the supported maximum", name)
+	}
+	return nil
+}
+
+// SyncModelCacheSettings copies the persisted Admin settings into shared
+// Kvrocks state, where every API and ingestion process applies them.
+func (s *Service) SyncModelCacheSettings(ctx context.Context) error {
+	options := modelModule.DefaultModelCacheOptions()
+	maxEntries, err := s.modelCacheSetting(ctx, modelModule.ModelCacheSettingMaxEntries, options.MaxEntries)
+	if err != nil {
+		return err
+	}
+	ttlHours, err := s.modelCacheSetting(ctx, modelModule.ModelCacheSettingTTLHours, int64(options.TTL/time.Hour))
+	if err != nil {
+		return err
+	}
+	client := kvrocks.Get()
+	if client == nil {
+		return errors.New("Kvrocks is not initialized; cannot apply model cache settings")
+	}
+	evictions, _, err := client.SetModelCacheConfig(ctx, maxEntries, time.Duration(ttlHours)*time.Hour)
+	if err != nil {
+		return fmt.Errorf("apply model cache settings: %w", err)
+	}
+	modelModule.RecordModelCacheEvictions(evictions)
+	return nil
+}
+
+func (s *Service) applyModelCacheSetting(ctx context.Context, name, value string) error {
+	client := kvrocks.Get()
+	if client == nil {
+		return errors.New("Kvrocks is not initialized; cannot apply model cache settings")
+	}
+	setting, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return NewAdminException(name + " must be a positive integer")
+	}
+	if validationErr := validateModelCacheSetting(name, setting); validationErr != nil {
+		return NewAdminException(validationErr.Error())
+	}
+	defaults := modelModule.DefaultModelCacheOptions()
+	var applyErr error
+	var evictions int64
+	if strings.EqualFold(name, modelModule.ModelCacheSettingMaxEntries) {
+		evictions, _, applyErr = client.UpdateModelCacheMaxEntries(ctx, setting, defaults.MaxEntries, defaults.TTL)
+	} else {
+		evictions, _, applyErr = client.UpdateModelCacheTTL(ctx, time.Duration(setting)*time.Hour, defaults.MaxEntries, defaults.TTL)
+	}
+	if applyErr != nil {
+		return fmt.Errorf("apply model cache setting %s: %w", name, applyErr)
+	}
+	modelModule.RecordModelCacheEvictions(evictions)
+	return nil
+}
+
+func (s *Service) modelCacheSetting(ctx context.Context, name string, fallback int64) (int64, error) {
+	settings, err := s.systemSettingsDAO.GetByName(ctx, dao.DB, name)
+	if err != nil {
+		return 0, err
+	}
+	if len(settings) == 0 {
+		return fallback, nil
+	}
+	if len(settings) != 1 {
+		return 0, NewAdminException("Can't read more than 1 setting: " + name)
+	}
+	value, err := strconv.ParseInt(settings[0].Value, 10, 64)
+	if err != nil {
+		return 0, NewAdminException(name + " must be a positive integer")
+	}
+	if validationErr := validateModelCacheSetting(name, value); validationErr != nil {
+		return 0, NewAdminException(validationErr.Error())
+	}
+	return value, nil
 }
 
 func (s *Service) setVariable(ctx context.Context, db *gorm.DB, varName, varValue string) error {
@@ -1267,8 +1373,7 @@ func (s *Service) HandleHeartbeat(message *common.BaseMessage) (common.ErrorCode
 const adminBootstrapPasswordFile = "logs/admin_bootstrap_password.txt"
 
 // configuredSuperuserNickname returns DEFAULT_SUPERUSER_NICKNAME when it is
-// non-empty after trim, and "admin" otherwise. The unset default matches
-// Python's init_default_admin.
+// non-empty after trim, and "admin" otherwise.
 func configuredSuperuserNickname() string {
 	if nickname := strings.TrimSpace(common.GetEnv(common.EnvDefaultSuperuserNickname)); nickname != "" {
 		return nickname
@@ -1277,8 +1382,7 @@ func configuredSuperuserNickname() string {
 }
 
 // configuredSuperuserEmail returns DEFAULT_SUPERUSER_EMAIL when it is
-// non-empty after trim, and "admin@ragflow.io" otherwise. The unset default
-// matches Python's init_default_admin.
+// non-empty after trim, and "admin@ragflow.io" otherwise.
 func configuredSuperuserEmail() string {
 	if email := strings.TrimSpace(common.GetEnv(common.EnvDefaultSuperuserEmail)); email != "" {
 		return email
@@ -1381,10 +1485,9 @@ func writeBootstrapPassword(path, password string) error {
 
 // InitDefaultAdmin creates the first superuser when none is active.
 // When DEFAULT_SUPERUSER_NICKNAME and DEFAULT_SUPERUSER_EMAIL are unset,
-// the nickname and email still match Python's init_default_admin
-// ("admin" and "admin@ragflow.io"). The password path does not: it uses
+// it defaults to "admin" and "admin@ragflow.io". For the password, it uses
 // DEFAULT_SUPERUSER_PASSWORD or ADMIN_DEFAULT_PASSWORD, or a generated
-// secret, and it does not use Python's literal "admin".
+// secret written to adminBootstrapPasswordFile rather than a hardcoded default.
 func (s *Service) InitDefaultAdmin() error {
 	defaultNickname := configuredSuperuserNickname()
 	defaultEmail := configuredSuperuserEmail()
@@ -1408,8 +1511,8 @@ func (s *Service) InitDefaultAdmin() error {
 		loginChannel := "password"
 		isSuperuser := true
 
-		// Python: password = encode_to_base64(password) = base64.b64encode(password)
-		// Then: generate_password_hash(base64_password) creates werkzeug hash
+		// Base64-encode the password before creating the werkzeug hash to match the
+		// server's login password verification format.
 		password := base64.StdEncoding.EncodeToString([]byte(defaultPassword))
 		hashedPassword, err := common.GenerateWerkzeugPasswordHash(password)
 		if err != nil {

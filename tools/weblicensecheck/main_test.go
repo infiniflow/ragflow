@@ -123,6 +123,7 @@ func TestWebLicensePreamble(t *testing.T) {
 		{"prior years", strings.Replace(header, "2026", "2024-2025", 1), true},
 		{"CRLF and BOM", "\uFEFF" + strings.ReplaceAll(header, "\n", "\r\n"), true},
 		{"documentation", header + "/** Button props. */\nexport interface Props {}", true},
+		{"jest environment pragma", "/** @jest-environment node */\n\n" + header + "export const nodeOnly = true;", true},
 		{"code mentioning MIT", header + "const label = 'MIT License';", true},
 		{"Meta outside allowlist", validMetaHeader, false},
 	} {

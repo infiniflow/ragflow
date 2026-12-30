@@ -23,11 +23,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	fsconnector "ragflow/internal/syncer/connector/filesystem"
 	"testing"
 
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
-	"ragflow/internal/localfs"
+
 	"ragflow/internal/service"
 	syncerconnector "ragflow/internal/syncer/connector"
 )
@@ -53,7 +54,7 @@ func writeTree(t *testing.T) string {
 // reference upsert inputs, keyed by their document id.
 func drainReferences(t *testing.T, kb *entity.Knowledgebase, root string) map[string]service.DocumentUpsertInput {
 	t.Helper()
-	connector, err := syncerconnector.NewFilesystemConnector(map[string]any{"root": root, "root_identity": localfs.RootIdentity(root)})
+	connector, err := fsconnector.NewFilesystemConnector(map[string]any{"root": root, "root_identity": fsconnector.RootIdentity(root)})
 	if err != nil {
 		t.Fatal(err)
 	}

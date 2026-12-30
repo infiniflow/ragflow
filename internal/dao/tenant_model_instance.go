@@ -18,11 +18,10 @@ package dao
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"ragflow/internal/entity"
 
 	"gorm.io/gorm"
+
+	"ragflow/internal/entity"
 )
 
 // TenantModelInstanceDAO tenant model instance data access object
@@ -42,32 +41,13 @@ func NewTenantModelInstanceDAO() *TenantModelInstanceDAO {
 }
 
 func (dao *TenantModelInstanceDAO) Create(ctx context.Context, db *gorm.DB, instance *entity.TenantModelInstance) error {
-	db = db.WithContext(ctx)
-	create := func(tx *gorm.DB) error {
-		var existingInstance entity.TenantModelInstance
-		err := tx.Where("provider_id = ? AND instance_name = ?", instance.ProviderID, instance.InstanceName).First(&existingInstance).Error
-		if err == nil {
-			return fmt.Errorf("instance %s already exists", instance.InstanceName)
-		}
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
-		}
-		return tx.Create(instance).Error
-	}
-	if _, inTransaction := db.Statement.ConnPool.(interface {
-		Commit() error
-		Rollback() error
-	}); inTransaction {
-		return create(db)
-	}
-	return db.Transaction(create)
+	return db.WithContext(ctx).Create(instance).Error
 }
 
 func (dao *TenantModelInstanceDAO) GetAllInstancesByProviderID(ctx context.Context, db *gorm.DB, providerID string) ([]*entity.TenantModelInstance, error) {
 	var instances []*entity.TenantModelInstance
-	// Newest instance first. Mirrors Python's provider_api_service
-	// list_provider_instances, which sorts by create_time desc so the list
-	// follows creation order instead of the random-token primary key order.
+	// Sort newest instance first by create_time desc so the list follows
+	// creation order instead of the random-token primary key order.
 	err := db.WithContext(ctx).Where("provider_id = ?", providerID).Order("create_time DESC").Find(&instances).Error
 	if err != nil {
 		return nil, err
@@ -130,13 +110,11 @@ func (dao *TenantModelInstanceDAO) GetByID(ctx context.Context, db *gorm.DB, id 
 }
 
 // UpdateByID updates a tenant model instance by primary key.
-// Mirrors Python's TenantModelInstanceService.update_by_id.
 func (dao *TenantModelInstanceDAO) UpdateByID(ctx context.Context, db *gorm.DB, id string, updates map[string]interface{}) error {
 	return db.WithContext(ctx).Model(&entity.TenantModelInstance{}).Where("id = ?", id).Updates(updates).Error
 }
 
 // DeleteByIDs deletes all instances whose id is in the given list.
-// Mirrors Python's TenantModelInstanceService.delete_by_ids.
 func (dao *TenantModelInstanceDAO) DeleteByIDs(ctx context.Context, db *gorm.DB, ids []string) (int64, error) {
 	if len(ids) == 0 {
 		return 0, nil

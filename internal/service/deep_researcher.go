@@ -30,9 +30,7 @@ import (
 	"time"
 
 	"ragflow/internal/common"
-	"ragflow/internal/engine"
 	modelModule "ragflow/internal/entity/models"
-	"ragflow/internal/service/graph"
 	"ragflow/internal/service/nlp"
 	"ragflow/internal/tokenizer"
 
@@ -136,16 +134,9 @@ type multiQueriesResult struct {
 // sub-queries → recurse. Accumulates chunks into a shared chunkInfo map.
 type DeepResearcher struct {
 	ChatModel       *modelModule.ChatModel
-	PromptConfig    map[string]interface{}
 	KBRetrieve      KBRetrieveFunc
 	InternetEnabled bool
 	WebSearch       *webSearchProviderConfig
-
-	// Fields needed for KG retrieval (mirrors async_chat.go usage).
-	DocEngine engine.DocEngine
-	KbIDs     []string
-	TenantIDs []string
-	EmbModel  *modelModule.EmbeddingModel
 
 	maxDepth  int // default 3
 	mu        sync.Mutex
@@ -158,21 +149,12 @@ func NewDeepResearcher(
 	promptConfig map[string]interface{},
 	kbRetrieve KBRetrieveFunc,
 	internetEnabled bool,
-	docEngine engine.DocEngine,
-	kbIDs []string,
-	tenantIDs []string,
-	embModel *modelModule.EmbeddingModel,
 ) *DeepResearcher {
 	return &DeepResearcher{
 		ChatModel:       chatModel,
-		PromptConfig:    promptConfig,
 		KBRetrieve:      kbRetrieve,
 		InternetEnabled: internetEnabled,
 		WebSearch:       resolveWebSearchProvider(promptConfig),
-		DocEngine:       docEngine,
-		KbIDs:           kbIDs,
-		TenantIDs:       tenantIDs,
-		EmbModel:        embModel,
 		maxDepth:        3,
 		tavilyURL:       "https://api.tavily.com/search",
 	}
@@ -385,28 +367,6 @@ func (dr *DeepResearcher) retrieveInformation(ctx context.Context, query string)
 			if aggs, ok := webRes["doc_aggs"].([]interface{}); ok {
 				existing, _ := kbinfos["doc_aggs"].([]interface{})
 				kbinfos["doc_aggs"] = append(existing, aggs...)
-			}
-		}
-	}
-
-	// 3. Knowledge graph retrieval
-	if useKG, _ := dr.PromptConfig["use_kg"].(bool); useKG && dr.ChatModel != nil && len(dr.KbIDs) > 0 {
-		kgPipeline := graph.NewPipeline(dr.DocEngine, dr.KbIDs, dr.TenantIDs, query)
-		kgPipeline.SetChatModel(dr.ChatModel)
-		if dr.EmbModel != nil {
-			kgPipeline.SetEmbModel(dr.EmbModel)
-		}
-		kgChunk, kgErr := kgPipeline.Retrieval(ctx)
-		if kgErr != nil {
-			common.Warn("DeepResearcher: KG retrieval failed", zap.Error(kgErr))
-		} else if kgChunk != nil {
-			if _, hasContent := kgChunk["content_with_weight"]; hasContent {
-				if existingChunks, ok := kbinfos["chunks"].([]map[string]interface{}); ok {
-					newChunks := make([]map[string]interface{}, 0, len(existingChunks)+1)
-					newChunks = append(newChunks, kgChunk)
-					newChunks = append(newChunks, existingChunks...)
-					kbinfos["chunks"] = newChunks
-				}
 			}
 		}
 	}
@@ -672,7 +632,7 @@ func (dr *DeepResearcher) chatOnce(
 		modelModule.Message{Role: "system", Content: systemPrompt},
 		modelModule.Message{Role: "user", Content: userPrompt},
 	}
-	resp, err := dr.ChatModel.ChatWithMessages(ctx, msgs, cfg, nil)
+	resp, err := dr.ChatModel.ChatWithMessages(ctx, msgs, cfg, nil, modelModule.ModelCallTaskDeepResearch)
 	if err != nil {
 		return "", err
 	}
@@ -712,8 +672,11 @@ func kbPrompt(kbinfos map[string]interface{}, maxTokens int, hashID bool) []stri
 		return nil
 	}
 
-	// Extract content strings.
-	var knowledges []string
+	// Keep the non-empty chunks, in order, while they fit in 97% of the token
+	// budget; the chunk that would cross it is left out.
+	var kept []map[string]interface{}
+	var texts []string
+	usedTokens := 0
 	for _, m := range chunksRaw {
 		text := getMapString(m, "content")
 		if text == "" {
@@ -722,31 +685,21 @@ func kbPrompt(kbinfos map[string]interface{}, maxTokens int, hashID bool) []stri
 		if text == "" {
 			continue
 		}
-		knowledges = append(knowledges, text)
-	}
-
-	if len(knowledges) == 0 {
-		return nil
-	}
-
-	// Truncate at 97% token budget.
-	usedTokens := 0
-	chunksNum := 0
-	for i, c := range knowledges {
-		usedTokens += tokenizer.NumTokensFromString(c)
-		chunksNum++
-		if usedTokens > int(float64(maxTokens)*0.97) {
-			knowledges = knowledges[:i]
+		tokens := tokenizer.NumTokensFromString(text)
+		if usedTokens+tokens > int(float64(maxTokens)*0.97) {
 			common.Warn("kb_prompt: truncating chunks",
-				zap.Int("kept", len(knowledges)),
+				zap.Int("kept", len(kept)),
 				zap.Int("total", len(chunksRaw)))
 			break
 		}
+		usedTokens += tokens
+		kept = append(kept, m)
+		texts = append(texts, text)
 	}
 
 	// Format each chunk.
-	knowledges = nil // reuse
-	for i, m := range chunksRaw[:chunksNum] {
+	var knowledges []string
+	for i, m := range kept {
 
 		id := i
 		if hashID {
@@ -771,12 +724,7 @@ func kbPrompt(kbinfos map[string]interface{}, maxTokens int, hashID bool) []stri
 			}
 		}
 
-		cnt += "\n└── Content:\n"
-		text := getMapString(m, "content")
-		if text == "" {
-			text = getMapString(m, "content_with_weight")
-		}
-		cnt += text
+		cnt += "\n└── Content:\n" + texts[i]
 		knowledges = append(knowledges, cnt)
 	}
 

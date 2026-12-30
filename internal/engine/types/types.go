@@ -19,6 +19,7 @@ package types
 import (
 	"errors"
 	"fmt"
+	"maps"
 
 	"ragflow/internal/common"
 )
@@ -27,8 +28,37 @@ var ErrDocumentNotFound = errors.New("document not found")
 
 // ErrIndexNotFound marks operations against a document-engine index that does
 // not exist yet (e.g. no chunks were ever indexed). Callers may treat it as a
-// tolerable no-op, mirroring Python's docStoreConn behavior.
+// tolerable no-op.
 var ErrIndexNotFound = errors.New("index does not exist")
+
+// ScopedCondition copies a SQL mutation filter and binds it to the target dataset.
+func ScopedCondition(condition map[string]any, kind, datasetID string) map[string]any {
+	scoped := make(map[string]any, len(condition)+1)
+	maps.Copy(scoped, condition)
+	switch kind {
+	case "memory":
+		scoped["memory_id"] = datasetID
+	case "chunk":
+		scoped["kb_id"] = datasetID
+	}
+	return scoped
+}
+
+// RejectChunkObjects prevents stores without dedicated object columns from
+// flattening inserts or silently dropping part of an update.
+func RejectChunkObjects(engine, kind string, rows ...map[string]any) error {
+	if kind != "chunk" {
+		return nil
+	}
+	for _, key := range ChunkObjectColumns() {
+		for i, row := range rows {
+			if _, ok := row[key]; ok {
+				return fmt.Errorf("%s: chunk %d column %q: %w", engine, i, key, errors.ErrUnsupported)
+			}
+		}
+	}
+	return nil
+}
 
 // SearchRequest unified search request for all engines
 type SearchRequest struct {
@@ -157,8 +187,17 @@ func (o *OrderByExpr) Desc(field string) *OrderByExpr {
 
 // MatchTextExpr represents a text match expression
 type MatchTextExpr struct {
-	Fields       []string               // Field names to search (with optional boost, e.g., "title_tks^10")
-	MatchingText string                 // Text to match
+	Fields       []string // Field names to search (with optional boost, e.g., "title_tks^10")
+	MatchingText string   // Text to match
+	// KeepCase disables the query_string lowercase fold the ES/OpenSearch
+	// engine applies by default. The fold exists because the *_tks/*_ltks
+	// token fields store pre-lowercased tokens while the whitespace search
+	// analyzer does not lowercase the query, so an unlowered proper noun
+	// silently matched nothing. A wildcard over keyword fields is the opposite
+	// case: keyword values are case-sensitive, so folding "*AURORA*" into
+	// "*aurora*" empties the result set on a real index even though the value
+	// exists. Default false keeps today's behaviour.
+	KeepCase     bool
 	TopN         int                    // Number of results to return
 	ExtraOptions map[string]interface{} // Additional options (e.g., minimum_should_match, filter)
 }

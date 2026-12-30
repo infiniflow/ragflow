@@ -25,7 +25,6 @@ declare global {
 declare module '@tanstack/react-table' {
   // Type parameters must match the library declaration exactly for merging.
   interface ColumnMeta<TData extends RowData, TValue> {
-    headerClassName?: string;
     headerCellClassName?: string;
     cellClassName?: string;
     colWidth?: string;

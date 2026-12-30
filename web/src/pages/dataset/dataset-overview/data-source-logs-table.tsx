@@ -14,16 +14,10 @@
  *  limitations under the License.
  */
 
+import { DataTableContent } from '@/components/data-table';
 import { EmptyType } from '@/components/empty/constant';
 import Empty from '@/components/empty/empty';
 import { RAGFlowPagination } from '@/components/ui/ragflow-pagination';
-import {
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
 import { RunningStatus, RunningStatusOld } from '@/constants/knowledge';
 import { useGetPaginationWithRouter } from '@/hooks/logic-hooks';
 import { IDataSourceLog } from '@/pages/user-setting/data-source/interface';
@@ -31,7 +25,6 @@ import { useListDataSource } from '@/pages/user-setting/data-source/hooks';
 import { getDataSourceLogsTableColumns } from '@/pages/user-setting/data-source/log-columns';
 import { listDataPipelineLogDocument } from '@/services/knowledge-service';
 import {
-  flexRender,
   getCoreRowModel,
   getFilteredRowModel,
   getPaginationRowModel,
@@ -151,45 +144,15 @@ const DataSourceLogsTable = ({ datasetId }: { datasetId: string }) => {
         />
       }
     >
-      <TableHeader>
-        {table.getHeaderGroups().map((headerGroup) => (
-          <TableRow key={headerGroup.id}>
-            {headerGroup.headers.map((header) => (
-              <TableHead
-                key={header.id}
-                className={header.column.columnDef.meta?.headerClassName}
-              >
-                {flexRender(
-                  header.column.columnDef.header,
-                  header.getContext(),
-                )}
-              </TableHead>
-            ))}
-          </TableRow>
-        ))}
-      </TableHeader>
-      <TableBody>
-        {table.getRowModel().rows?.length ? (
-          table.getRowModel().rows.map((row) => (
-            <TableRow key={row.id}>
-              {row.getVisibleCells().map((cell) => (
-                <TableCell
-                  key={cell.id}
-                  className={cell.column.columnDef.meta?.cellClassName}
-                >
-                  {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                </TableCell>
-              ))}
-            </TableRow>
-          ))
-        ) : (
-          <TableRow>
-            <TableCell colSpan={columns.length} className="h-24 text-center">
-              <Empty type={EmptyType.Data} text={tDatasetOverview('noData')} />
-            </TableCell>
-          </TableRow>
-        )}
-      </TableBody>
+      <DataTableContent
+        table={table}
+        columnsLength={columns.length}
+        emptyContent={
+          <Empty type={EmptyType.Data} text={tDatasetOverview('noData')} />
+        }
+        applyColumnCellClassName
+        applyColumnHeaderClassName
+      />
     </PaginatedTableLayout>
   );
 };
