@@ -325,61 +325,13 @@ func TestMemoryRawLeaseAndExtraction(t *testing.T) {
 	}
 }
 
-func TestMemoryRawInterruptedPreparation(t *testing.T) {
-	ctx := t.Context()
-	db := rawFactsTestDB(t)
-	svc := NewMemoryMessageService(NewMemoryService(db, &recoveryStore{}))
-	pub := &recordingTaskPublisher{}
-	svc.taskPublisher = pub
-	projection, task := newMemoryTaskPair("interrupted", "mem-1", 42, memoryNow())
-	task.State = entity.MemoryTaskStatePreparing
-	if err := svc.insertMemoryTask(ctx, projection, task); err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.ReconcileMemoryTasks(ctx, 10); err != nil || len(pub.messages) != 1 || pub.messages[0].TaskID != task.TaskID {
-		t.Fatal(pub.messages, err)
-	}
-	if _, err := svc.HandleSaveToMemoryTask(ctx, task.TaskID, "worker"); !errors.Is(err, errPermanentMemoryTask) {
-		t.Fatal(err)
-	}
-	got, err := svc.memoryTaskDAO.GetByID(ctx, db, task.TaskID)
-	if err != nil || got.State != entity.MemoryTaskStateFailed || got.LeaseOwner != "" {
-		t.Fatal(got, err)
-	}
-	if n, err := svc.memoryTaskDAO.CountOutstanding(ctx, db, "mem-1"); err != nil || n != 0 {
-		t.Fatal(n, err)
-	}
-}
-
-func TestMemoryRawUpgradeInput(t *testing.T) {
+func TestExtractionRequiresReadableRaw(t *testing.T) {
 	ctx := t.Context()
 	db := rawFactsTestDB(t)
 	row := buildRawMessage(42, "mem-1", MemoryMessage{AgentID: "a", UserInput: "question", AgentResponse: "answer"})
-	delete(row, "meta")
-	store := &recoveryStore{source: row}
-	svc := NewMemoryMessageService(NewMemoryService(db, store))
-	projection, task := newMemoryTaskPair("pending", "mem-1", 42, memoryNow())
+	svc := NewMemoryMessageService(NewMemoryService(db, &recoveryStore{source: row}))
+	_, task := newMemoryTaskPair("pending", "mem-1", 42, memoryNow())
 	task.Input = entity.JSONMap{"agent_id": "a", "user_input": "question", "agent_response": "answer"}
-	if err := svc.insertMemoryTask(ctx, projection, task); err != nil {
-		t.Fatal(err)
-	}
-	chat := useEmptyMemoryExtraction(t)
-	if _, err := svc.HandleSaveToMemoryTask(ctx, task.TaskID, "worker"); err != nil {
-		t.Fatal(err)
-	}
-	if len(chat.requests) != 1 || !strings.Contains(chat.requests[0].UserPrompt, "question") {
-		t.Fatal("missing original question")
-	}
-	m, err := svc.extractionInput(ctx, task)
-	if err != nil || m.UserInput != "question" || m.AgentResponse != "answer" {
-		t.Fatal(m, err)
-	}
-	task.State = entity.MemoryTaskStateExtracted
-	task.Input = entity.JSONMap{"agent_id": "a", "turns": []any{map[string]any{"user_input": "batch", "agent_response": "reply"}}, "original_conversation_at": "2026-03-01T23:30:00-08:00"}
-	m, err = svc.extractionInput(ctx, task)
-	if err != nil || len(m.Turns) != 1 || m.Turns[0].UserInput != "batch" || m.lastTurnAt().original == "" {
-		t.Fatal(m, err)
-	}
 	for key, value := range map[string]any{"status": false, "forget_at": "2026-01-01 00:00:00", "meta": `{"turns":[[1,999,0,0,""]]}`} {
 		old := row[key]
 		row[key] = value
@@ -388,7 +340,7 @@ func TestMemoryRawUpgradeInput(t *testing.T) {
 		}
 		row[key] = old
 	}
-	task.Input = entity.JSONMap{"source_id": 42}
+	delete(row, "meta")
 	if _, err := svc.extractionInput(ctx, task); !errors.Is(err, errPermanentMemoryTask) {
 		t.Fatal(err)
 	}

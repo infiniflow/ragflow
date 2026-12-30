@@ -365,7 +365,8 @@ func TestCountOutstandingTreatsEveryUnfinishedStateAsOutstanding(t *testing.T) {
 			t.Fatalf("seed %s: %v", id, err)
 		}
 	}
-	seed("t-preparing", entity.MemoryTaskKindExtract, entity.MemoryTaskStatePreparing)
+	seed("t-preparing", entity.MemoryTaskKindRaw, entity.MemoryTaskStatePreparing)
+	seed("invalid-extract", entity.MemoryTaskKindExtract, entity.MemoryTaskStatePreparing)
 	seed("t-pending", entity.MemoryTaskKindExtract, entity.MemoryTaskStatePending)
 	seed("t-extracted", entity.MemoryTaskKindExtract, entity.MemoryTaskStateExtracted)
 	seed("t-stored", entity.MemoryTaskKindExtract, entity.MemoryTaskStateStored)

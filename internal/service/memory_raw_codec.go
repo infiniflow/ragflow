@@ -147,8 +147,6 @@ func encodeMemoryRawMeta(turns []memoryRawTurnMeta, reference time.Time, origina
 	return string(data), nil
 }
 
-var errMissingRawTurns = errors.New("memory raw: missing meta.turns")
-
 // decodeMemoryRawTurns restores the batch from a raw row's content and meta.
 // Every range is validated against the full content and UTF-8 rune
 // boundaries; an invalid optional execution object is ignored without
@@ -159,7 +157,7 @@ func decodeMemoryRawTurns(content, meta string) ([]MemoryTurn, memoryConversatio
 	}
 	rawMeta := strings.TrimSpace(meta)
 	if rawMeta == "" || rawMeta == "{}" {
-		return nil, memoryConversationClock{}, errMissingRawTurns
+		return nil, memoryConversationClock{}, errors.New("memory raw: missing meta.turns")
 	}
 	var envelope struct {
 		Turns     [][]any   `json:"turns"`

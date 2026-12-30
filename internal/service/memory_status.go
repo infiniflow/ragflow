@@ -93,22 +93,14 @@ func (s *MemoryService) GetMemoryStatus(ctx context.Context, memoryID string) (m
 	}, nil
 }
 
-// hasCompletedMemorySource reports whether any extraction task completed for
-// this memory, so a memory whose completed sources were all forgotten or
-// disabled still settles instead of staying settled=false forever.
+// A completed source still counts after its documents are forgotten or disabled.
 func (s *MemoryService) hasCompletedMemorySource(ctx context.Context, memory *entity.Memory, tasks *dao.MemoryTaskDAO) (bool, error) {
+	kind := entity.MemoryTaskKindExtract
 	if memory.MemoryType == dao.MemoryTypeRaw {
-		sources, err := tasks.CompletedSourcePage(ctx, s.db, memory.ID, entity.MemoryTaskKindRaw, 0, 1)
-		if err != nil || len(sources) > 0 {
-			return len(sources) > 0, err
-		}
+		kind = entity.MemoryTaskKindRaw
 	}
-	// Raw-only writes also completed extraction tasks before ingestion was split.
-	sources, err := tasks.CompletedSourcePage(ctx, s.db, memory.ID, entity.MemoryTaskKindExtract, 0, 1)
-	if err != nil {
-		return false, err
-	}
-	return len(sources) > 0, nil
+	sources, err := tasks.CompletedSourcePage(ctx, s.db, memory.ID, kind, 0, 1)
+	return len(sources) > 0, err
 }
 
 // countMemoryRowsByType counts the live rows of one message type.

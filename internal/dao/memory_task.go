@@ -92,7 +92,7 @@ func (d *MemoryTaskDAO) FindActiveByMemory(ctx context.Context, db *gorm.DB, mem
 	}
 	var task entity.MemoryTask
 	err := db.WithContext(ctx).Select("task_id", "memory_id", "kind", "state", "attempt_count", "last_error", "next_retry_at").
-		Where("memory_id = ? AND kind = ? AND state IN ?", memoryID, kind, activeMemoryTaskStates).
+		Where("memory_id = ? AND kind = ?", memoryID, kind).Scopes(runnableMemoryTasks).
 		Order("attempt_count DESC, create_time ASC, task_id ASC").
 		Take(&task).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -116,7 +116,7 @@ func (d *MemoryTaskDAO) CountOutstanding(ctx context.Context, db *gorm.DB, memor
 	var count int64
 	err := db.WithContext(ctx).
 		Model(&entity.MemoryTask{}).
-		Where("memory_id = ? AND state IN ?", memoryID, activeMemoryTaskStates).
+		Where("memory_id = ?", memoryID).Scopes(runnableMemoryTasks).
 		Count(&count).Error
 	if err != nil {
 		return 0, err
@@ -405,6 +405,16 @@ func (d *MemoryTaskDAO) Complete(ctx context.Context, db *gorm.DB, task *entity.
 	return completed && err == nil, err
 }
 
+// Only raw writes prepare sources. Count and schedule the same task states.
+func runnableMemoryTasks(db *gorm.DB) *gorm.DB {
+	return db.Where("(kind = ? AND state = ?) OR ((kind = ? OR kind IS NULL OR kind = '') AND state IN ?) OR (kind = ? AND state = ?)",
+		entity.MemoryTaskKindRaw, entity.MemoryTaskStatePreparing,
+		entity.MemoryTaskKindExtract, []entity.MemoryTaskState{
+			entity.MemoryTaskStatePending, entity.MemoryTaskStateExtracted, entity.MemoryTaskStateStored,
+		},
+		entity.MemoryTaskKindConsolidate, entity.MemoryTaskStatePending)
+}
+
 // ListDue scans runnable tasks across all three kinds.
 func (d *MemoryTaskDAO) ListDue(ctx context.Context, db *gorm.DB, now time.Time, limit int) ([]*entity.MemoryTask, error) {
 	if db == nil {
@@ -416,12 +426,7 @@ func (d *MemoryTaskDAO) ListDue(ctx context.Context, db *gorm.DB, now time.Time,
 
 	var tasks []*entity.MemoryTask
 	err := db.WithContext(ctx).Select("task_id", "memory_id", "kind", "state", "source_id").
-		Where("(kind = ? AND state = ?) OR ((kind = ? OR kind IS NULL OR kind = '') AND state IN ?) OR (kind = ? AND state = ?)",
-			entity.MemoryTaskKindRaw, entity.MemoryTaskStatePreparing,
-			entity.MemoryTaskKindExtract, []entity.MemoryTaskState{
-				entity.MemoryTaskStatePreparing, entity.MemoryTaskStatePending, entity.MemoryTaskStateExtracted, entity.MemoryTaskStateStored,
-			},
-			entity.MemoryTaskKindConsolidate, entity.MemoryTaskStatePending).
+		Scopes(runnableMemoryTasks).
 		Where("next_retry_at IS NULL OR next_retry_at <= ?", now).
 		Where("lease_expires_at IS NULL OR lease_expires_at <= ?", now).
 		Order("next_retry_at ASC, create_time ASC, task_id ASC").
@@ -464,7 +469,7 @@ func isRunnableMemoryTaskState(kind string, state entity.MemoryTaskState) bool {
 	case entity.MemoryTaskKindRaw:
 		return state == entity.MemoryTaskStatePreparing
 	case entity.MemoryTaskKindExtract, "":
-		return state == entity.MemoryTaskStatePreparing || state == entity.MemoryTaskStatePending ||
+		return state == entity.MemoryTaskStatePending ||
 			state == entity.MemoryTaskStateExtracted ||
 			state == entity.MemoryTaskStateStored
 	case entity.MemoryTaskKindConsolidate:

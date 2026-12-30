@@ -407,7 +407,7 @@ func TestMemoryRecoveryStatus(t *testing.T) {
 		if err := dao.DB.Model(&entity.MemoryTask{}).Where("task_id = ?", "success").Update("kind", kind).Error; err != nil {
 			t.Fatal(err)
 		}
-		check(true, 0)
+		check(kind == entity.MemoryTaskKindRaw, 0)
 	}
 
 	if err := dao.DB.Model(&entity.Memory{}).Where("id = ?", "mem-owned").Update("memory_type", dao.MemoryTypeRaw|dao.MemoryTypeFacts).Error; err != nil {
@@ -429,7 +429,9 @@ func TestMemoryRecoveryStatus(t *testing.T) {
 		}
 		check(status == entity.MemoryConsolidationIdle, 0)
 	}
-	seedExtractTask(t, dao.DB, "preparing", "mem-owned", entity.MemoryTaskStatePreparing)
+	if err := dao.DB.Create(&entity.MemoryTask{TaskID: "preparing", MemoryID: "mem-owned", Kind: entity.MemoryTaskKindRaw, State: entity.MemoryTaskStatePreparing, Input: entity.JSONMap{}}).Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := dao.DB.Create(&entity.MemoryTask{TaskID: "queued", MemoryID: "mem-owned", Kind: entity.MemoryTaskKindConsolidate, Input: entity.JSONMap{}}).Error; err != nil {
 		t.Fatal(err)
 	}
