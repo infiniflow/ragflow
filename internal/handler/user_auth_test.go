@@ -19,6 +19,7 @@
 package handler
 
 import (
+	"crypto/tls"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -65,13 +66,23 @@ func TestOAuthCallbackProviderErrorIsNotReflected(t *testing.T) {
 	}
 }
 
-func TestSSOCookiesAreSecureBehindTLSProxy(t *testing.T) {
+func TestSSOCookiesAreSecureOverTLS(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	for proto, want := range map[string]bool{"https": true, "http": false, "": false} {
+	for _, tc := range []struct {
+		name, proto string
+		tls         *tls.ConnectionState
+		want        bool
+	}{
+		{"forwarded https", "https", nil, true},
+		{"forwarded http", "http", nil, false},
+		{"plain http", "", nil, false},
+		{"direct TLS", "", &tls.ConnectionState{}, true},
+	} {
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
 		c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
-		c.Request.Header.Set("X-Forwarded-Proto", proto)
+		c.Request.Header.Set("X-Forwarded-Proto", tc.proto)
+		c.Request.TLS = tc.tls
 		setOAuthStateCookie(c, "oidc", "state", 60)
 		setOAuthAuthCookie(c, "token")
 		cookies := rec.Result().Cookies()
@@ -79,8 +90,8 @@ func TestSSOCookiesAreSecureBehindTLSProxy(t *testing.T) {
 			t.Fatalf("got %d cookies, want 2", len(cookies))
 		}
 		for _, cookie := range cookies {
-			if cookie.Secure != want {
-				t.Errorf("X-Forwarded-Proto %q: %s Secure = %v, want %v", proto, cookie.Name, cookie.Secure, want)
+			if cookie.Secure != tc.want {
+				t.Errorf("%s: %s Secure = %v, want %v", tc.name, cookie.Name, cookie.Secure, tc.want)
 			}
 		}
 	}

@@ -36,10 +36,8 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	jose "github.com/go-jose/go-jose/v4"
 	"github.com/golang-jwt/jwt/v5"
-	"gorm.io/gorm"
 
 	"ragflow/internal/dao"
 	"ragflow/internal/engine/kvrocks"
@@ -150,14 +148,7 @@ oauth:
 		t.Fatalf("kvrocks.Init: %v", err)
 	}
 
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
-	if err != nil {
-		t.Fatalf("open sqlite: %v", err)
-	}
-	sqlDB, err := db.DB()
-	if err != nil {
-		t.Fatalf("sql.DB: %v", err)
-	}
+	db, sqlDB := testutil.OpenSQLite(t)
 	sqlDB.SetMaxOpenConns(1)
 	if err := db.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.File{}); err != nil {
 		t.Fatalf("migrate: %v", err)
@@ -192,9 +183,68 @@ func responseCookie(rec *httptest.ResponseRecorder, name string) *http.Cookie {
 	return nil
 }
 
+// initiateLogin starts an SSO login and returns the state cookie, whose value
+// matches the state sent to the IdP.
+func initiateLogin(t *testing.T, engine *gin.Engine) *http.Cookie {
+	t.Helper()
+	rec := serve(engine, "/api/v1/auth/login/oidc")
+	if rec.Code != http.StatusFound {
+		t.Fatalf("login: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	authURL, err := url.Parse(rec.Header().Get("Location"))
+	if err != nil || !strings.HasSuffix(authURL.Path, "/authorize") {
+		t.Fatalf("login redirect = %q", rec.Header().Get("Location"))
+	}
+	state := authURL.Query().Get("state")
+	stateCookie := responseCookie(rec, "ragflow_oauth_state_oidc")
+	if state == "" || stateCookie == nil || stateCookie.Value != state {
+		t.Fatalf("state %q does not match state cookie %+v", state, stateCookie)
+	}
+	if got := authURL.Query().Get("redirect_uri"); got != "https://ragflow.example.com/api/v1/auth/oauth/oidc/callback" {
+		t.Fatalf("redirect_uri = %q", got)
+	}
+	return stateCookie
+}
+
+// serveCallback sends the IdP callback with the extra parameters real
+// providers append.
+func serveCallback(engine *gin.Engine, stateCookie *http.Cookie) *httptest.ResponseRecorder {
+	return serve(engine, "/api/v1/auth/oauth/oidc/callback?code=c1&state="+url.QueryEscape(stateCookie.Value)+
+		"&session_state=abc&iss="+url.QueryEscape("https://idp.example.com"), stateCookie)
+}
+
+// completeCallback finishes a login and returns the session token from the
+// auth cookie.
+func completeCallback(t *testing.T, engine *gin.Engine, stateCookie *http.Cookie) string {
+	t.Helper()
+	rec := serveCallback(engine, stateCookie)
+	// The exact match also proves that the redirect does not carry the token.
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/?sso_login=1" {
+		t.Fatalf("callback: status=%d location=%q", rec.Code, rec.Header().Get("Location"))
+	}
+	if cleared := responseCookie(rec, "ragflow_oauth_state_oidc"); cleared == nil || cleared.MaxAge >= 0 {
+		t.Fatalf("state cookie not cleared: %+v", cleared)
+	}
+	authCookie := responseCookie(rec, "ragflow_auth")
+	if authCookie == nil || authCookie.Value == "" || authCookie.HttpOnly {
+		t.Fatalf("auth cookie = %+v, want a value readable by the SPA", authCookie)
+	}
+	return authCookie.Value
+}
+
+// assertAuthenticates checks that token, which the SPA sends as the
+// Authorization header, resolves to the account with the given email.
+func assertAuthenticates(t *testing.T, userService *service.UserService, token, email string) {
+	t.Helper()
+	identity, _, err := userService.ResolveAccessToken(context.Background(), token)
+	if err != nil || identity.User.Email != email {
+		t.Fatalf("token from cookie does not authenticate: identity=%+v err=%v", identity, err)
+	}
+}
+
 // TestOIDCLoginFlowOverHTTP drives the browser side of an SSO login through
-// the registered routes: channel list, login redirect, IdP callback with the
-// extra parameters real providers append, the session cookie, and replay.
+// the registered routes: channel list, login redirect, IdP callback, the
+// session cookie, replay, and session rotation.
 func TestOIDCLoginFlowOverHTTP(t *testing.T) {
 	const email = "flow@example.com"
 	engine := setupFlowBackend(t, startFlowIdP(t, email))
@@ -205,67 +255,22 @@ func TestOIDCLoginFlowOverHTTP(t *testing.T) {
 		t.Fatalf("channels: status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	login := func() (*http.Cookie, string) {
-		rec := serve(engine, "/api/v1/auth/login/oidc")
-		if rec.Code != http.StatusFound {
-			t.Fatalf("login: status=%d body=%s", rec.Code, rec.Body.String())
-		}
-		authURL, err := url.Parse(rec.Header().Get("Location"))
-		if err != nil || !strings.HasSuffix(authURL.Path, "/authorize") {
-			t.Fatalf("login redirect = %q", rec.Header().Get("Location"))
-		}
-		state := authURL.Query().Get("state")
-		stateCookie := responseCookie(rec, "ragflow_oauth_state_oidc")
-		if state == "" || stateCookie == nil || stateCookie.Value != state {
-			t.Fatalf("state %q does not match state cookie %+v", state, stateCookie)
-		}
-		if got := authURL.Query().Get("redirect_uri"); got != "https://ragflow.example.com/api/v1/auth/oauth/oidc/callback" {
-			t.Fatalf("redirect_uri = %q", got)
-		}
-		return stateCookie, state
-	}
-
-	stateCookie, state := login()
-	callback := "/api/v1/auth/oauth/oidc/callback?code=c1&state=" + url.QueryEscape(state) +
-		"&session_state=abc&iss=" + url.QueryEscape("https://idp.example.com")
-	rec = serve(engine, callback, stateCookie)
-	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/?sso_login=1" {
-		t.Fatalf("callback: status=%d location=%q", rec.Code, rec.Header().Get("Location"))
-	}
-	if strings.Contains(rec.Header().Get("Location"), "auth=") {
-		t.Fatal("callback redirect must not carry the token")
-	}
-	if cleared := responseCookie(rec, "ragflow_oauth_state_oidc"); cleared == nil || cleared.MaxAge >= 0 {
-		t.Fatalf("state cookie not cleared: %+v", cleared)
-	}
-	authCookie := responseCookie(rec, "ragflow_auth")
-	if authCookie == nil || authCookie.Value == "" || authCookie.HttpOnly {
-		t.Fatalf("auth cookie = %+v, want a value readable by the SPA", authCookie)
-	}
-
-	// The SPA sends the cookie value as the Authorization header.
-	identity, _, err := userService.ResolveAccessToken(context.Background(), authCookie.Value)
-	if err != nil || identity.User.Email != email {
-		t.Fatalf("token from cookie does not authenticate: identity=%+v err=%v", identity, err)
-	}
+	stateCookie := initiateLogin(t, engine)
+	first := completeCallback(t, engine, stateCookie)
+	assertAuthenticates(t, userService, first, email)
 
 	// The state is single-use: replaying the callback is rejected.
-	rec = serve(engine, callback, stateCookie)
-	if got := rec.Header().Get("Location"); got != "/login?error=sso_session_expired" {
+	if got := serveCallback(engine, stateCookie).Header().Get("Location"); got != "/login?error=sso_session_expired" {
 		t.Fatalf("replayed callback location = %q", got)
 	}
 
 	// A second login rotates the session; the first token stops working.
-	stateCookie, state = login()
-	rec = serve(engine, "/api/v1/auth/oauth/oidc/callback?code=c2&state="+url.QueryEscape(state), stateCookie)
-	second := responseCookie(rec, "ragflow_auth")
-	if rec.Header().Get("Location") != "/?sso_login=1" || second == nil || second.Value == authCookie.Value {
-		t.Fatalf("second login: location=%q cookie=%+v", rec.Header().Get("Location"), second)
+	second := completeCallback(t, engine, initiateLogin(t, engine))
+	if second == first {
+		t.Fatal("second login did not rotate the session token")
 	}
-	if _, _, err := userService.ResolveAccessToken(context.Background(), authCookie.Value); err == nil {
+	if _, _, err := userService.ResolveAccessToken(context.Background(), first); err == nil {
 		t.Fatal("first session token still valid after a new login")
 	}
-	if _, _, err := userService.ResolveAccessToken(context.Background(), second.Value); err != nil {
-		t.Fatalf("second session token rejected: %v", err)
-	}
+	assertAuthenticates(t, userService, second, email)
 }

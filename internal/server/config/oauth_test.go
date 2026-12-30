@@ -19,6 +19,7 @@
 package config
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -36,5 +37,61 @@ func TestParseOAuthConfigRejectsReservedChannel(t *testing.T) {
 		if err := c.ParseOAuthConfig(v); (err != nil) != wantErr {
 			t.Errorf("channel %q: err = %v, want error %v", channel, err, wantErr)
 		}
+	}
+}
+
+func TestParseOAuthConfigProviderFields(t *testing.T) {
+	v := viper.New()
+	v.SetConfigType("yaml")
+	if err := v.ReadConfig(strings.NewReader(`oauth:
+  minimal:
+    client_id: id
+    type:
+  placeholder:
+    display_name: unused
+  full:
+    type: oauth2
+    display_name: Full
+    icon: sso
+    client_id: id
+    client_secret: secret
+    issuer: https://idp.example.com
+    authorization_url: https://idp.example.com/authorize
+    token_url: https://idp.example.com/token
+    userinfo_url: https://idp.example.com/userinfo
+    scope: email
+    redirect_uri: https://ragflow.example.com/callback
+    trust_email_verified: true
+    username_claims: [uid]
+    email_claims: [mail]
+    nickname_claims: [cn]
+    avatar_claims: [photo]
+`)); err != nil {
+		t.Fatal(err)
+	}
+	var c Config
+	if err := c.ParseOAuthConfig(v); err != nil {
+		t.Fatal(err)
+	}
+	providers := c.GetOAuthConfig().Providers
+	if len(providers) != 2 {
+		t.Fatalf("got %d providers, want 2", len(providers))
+	}
+	if p := providers["minimal"]; p.Type != "minimal" || p.DisplayName != "minimal" || p.Scope != "openid email profile" {
+		t.Errorf("defaults not applied: %+v", p)
+	}
+	want := &OAuthProvider{
+		Channel: "full", Type: "oauth2", DisplayName: "Full", Icon: "sso",
+		ClientID: "id", ClientSecret: "secret", Issuer: "https://idp.example.com",
+		AuthorizationURL: "https://idp.example.com/authorize",
+		TokenURL:         "https://idp.example.com/token",
+		UserinfoURL:      "https://idp.example.com/userinfo",
+		Scope:            "email", RedirectURI: "https://ragflow.example.com/callback",
+		TrustEmailVerified: true,
+		UsernameClaims:     []string{"uid"}, EmailClaims: []string{"mail"},
+		NicknameClaims: []string{"cn"}, AvatarClaims: []string{"photo"},
+	}
+	if got := providers["full"]; !reflect.DeepEqual(got, want) {
+		t.Errorf("provider = %+v, want %+v", got, want)
 	}
 }

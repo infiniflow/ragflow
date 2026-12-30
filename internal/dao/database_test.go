@@ -692,19 +692,12 @@ func TestWrappersExposeEverythingWrappedTypeDoes(t *testing.T) {
 }
 
 func TestAutoMigrateRuntimeModelsNamesFailingTable(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
-	if err != nil {
-		t.Fatalf("open sqlite: %v", err)
-	}
-	sqlDB, err := db.DB()
-	if err != nil {
-		t.Fatalf("get sql database: %v", err)
-	}
-	if err = sqlDB.Close(); err != nil {
+	db, sqlDB := testutil.OpenSQLite(t)
+	if err := sqlDB.Close(); err != nil {
 		t.Fatalf("close sql database: %v", err)
 	}
 
-	err = autoMigrateRuntimeModels(t.Context(), db)
+	err := autoMigrateRuntimeModels(t.Context(), db)
 	if err == nil || !strings.Contains(err.Error(), "runtime table ingestion_task") {
 		t.Fatalf("autoMigrateRuntimeModels error = %v, want failing table name", err)
 	}

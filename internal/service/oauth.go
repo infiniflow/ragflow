@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -518,65 +519,75 @@ type normalizedUser struct {
 // userinfo endpoint, with userinfo taking precedence, then normalizes them.
 func fetchUserInfo(ctx context.Context, r *resolvedProvider, tok *tokenResponse) (*normalizedUser, error) {
 	claims := map[string]interface{}{}
-
-	// ID token (OIDC): signature-verified against the provider's JWKS with a
-	// pinned algorithm allowlist. An OIDC channel never proceeds without one.
-	var idTokenSub string
 	if r.oidc {
-		if tok.IDToken == "" {
-			return nil, fmt.Errorf("token response has no id_token")
-		}
-		idClaims, err := verifyIDToken(ctx, r, tok.IDToken)
+		idClaims, err := verifiedIDTokenClaims(ctx, r, tok)
 		if err != nil {
-			return nil, fmt.Errorf("verify id token: %w", err)
+			return nil, err
 		}
-		idTokenSub, _ = idClaims["sub"].(string)
-		if idTokenSub == "" {
-			return nil, fmt.Errorf("id token has no sub")
-		}
-		for k, v := range idClaims {
-			claims[k] = v
-		}
+		maps.Copy(claims, idClaims)
 	}
-
 	idTokenUser := normalizeUser(claims, r.provider)
-
-	// Userinfo endpoint (authoritative back-channel over TLS).
-	var ui map[string]interface{}
-	if r.userinfoURL != "" {
-		body, err := httpGet(ctx, r.userinfoURL, map[string]string{
-			"Authorization": "Bearer " + tok.AccessToken,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("fetch userinfo: %w", err)
-		}
-		if err := json.Unmarshal(body, &ui); err != nil {
-			return nil, fmt.Errorf("decode userinfo: %w", err)
-		}
-		// OIDC Core §5.3.2: the userinfo `sub` MUST be present and match the ID
-		// token `sub`, since userinfo claims overwrite the ID-token claims below.
-		if uiSub, _ := ui["sub"].(string); r.oidc && uiSub != idTokenSub {
-			return nil, fmt.Errorf("userinfo sub does not match id token sub")
-		}
-		for k, v := range ui {
-			claims[k] = v
-		}
+	if r.userinfoURL == "" {
+		return idTokenUser, nil
 	}
 
+	ui, err := fetchUserinfoClaims(ctx, r, tok, idTokenUser.Subject)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(claims, ui)
 	user := normalizeUser(claims, r.provider)
-	// email_verified describes the email of the same claims source: userinfo
-	// verifies only an email it supplies itself.
-	if ui != nil {
-		_, uiHasVerified := ui["email_verified"]
-		switch {
-		case uiHasVerified && normalizeUser(ui, r.provider).Email == user.Email:
-		case user.Email == idTokenUser.Email:
-			user.EmailVerified = idTokenUser.EmailVerified
-		default:
-			user.EmailVerified = false
+	user.EmailVerified = mergedEmailVerified(user.Email, idTokenUser, ui, r.provider)
+	return user, nil
+}
+
+// verifiedIDTokenClaims returns the ID token claims, signature-verified against
+// the provider's JWKS with a pinned algorithm allowlist. An OIDC channel never
+// proceeds without an ID token that carries a sub.
+func verifiedIDTokenClaims(ctx context.Context, r *resolvedProvider, tok *tokenResponse) (jwt.MapClaims, error) {
+	if tok.IDToken == "" {
+		return nil, fmt.Errorf("token response has no id_token")
+	}
+	claims, err := verifyIDToken(ctx, r, tok.IDToken)
+	if err != nil {
+		return nil, fmt.Errorf("verify id token: %w", err)
+	}
+	if sub, _ := claims["sub"].(string); sub == "" {
+		return nil, fmt.Errorf("id token has no sub")
+	}
+	return claims, nil
+}
+
+// fetchUserinfoClaims reads the userinfo endpoint (authoritative back-channel
+// over TLS).
+func fetchUserinfoClaims(ctx context.Context, r *resolvedProvider, tok *tokenResponse, idTokenSub string) (map[string]interface{}, error) {
+	body, err := httpGet(ctx, r.userinfoURL, map[string]string{
+		"Authorization": "Bearer " + tok.AccessToken,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("fetch userinfo: %w", err)
+	}
+	var ui map[string]interface{}
+	if err := json.Unmarshal(body, &ui); err != nil {
+		return nil, fmt.Errorf("decode userinfo: %w", err)
+	}
+	// OIDC Core §5.3.2: the userinfo `sub` MUST be present and match the ID
+	// token `sub`, since userinfo claims overwrite the ID-token claims.
+	if uiSub, _ := ui["sub"].(string); r.oidc && uiSub != idTokenSub {
+		return nil, fmt.Errorf("userinfo sub does not match id token sub")
+	}
+	return ui, nil
+}
+
+// mergedEmailVerified reports whether email is verified by the claims source
+// that supplies it: userinfo verifies only an email it supplies itself.
+func mergedEmailVerified(email string, idTokenUser *normalizedUser, ui map[string]interface{}, p *config.OAuthProvider) bool {
+	if _, ok := ui["email_verified"]; ok {
+		if uiUser := normalizeUser(ui, p); uiUser.Email == email {
+			return uiUser.EmailVerified
 		}
 	}
-	return user, nil
+	return email == idTokenUser.Email && idTokenUser.EmailVerified
 }
 
 // verifyIDToken validates idToken against the cached JWKS. A key error (unknown
@@ -768,19 +779,39 @@ func (s *UserService) upsertOAuthUser(ctx context.Context, channel string, info 
 
 	// EnableRegister() gates password self-signup only; an identity vouched for
 	// by a configured IdP is provisioned on first login.
-	nickname := info.Nickname
-	if nickname == "" {
-		nickname = info.Username
+	user, code, err := s.provisionOAuthUser(ctx, channel, info)
+	return user, err == nil, code, err
+}
+
+// provisionOAuthUser creates the account for a first-time SSO login.
+func (s *UserService) provisionOAuthUser(ctx context.Context, channel string, info *normalizedUser) (*entity.User, common.ErrorCode, error) {
+	email := common.NormalizeEmail(info.Email)
+	if !common.IsValidEmail(email) {
+		return nil, common.CodeDataError, fmt.Errorf("identity provider returned an invalid email address")
+	}
+	nickname, err := oauthNickname(info, email)
+	if err != nil {
+		return nil, common.CodeDataError, err
 	}
 	var avatar *string
 	if info.Avatar != "" {
 		avatar = &info.Avatar
 	}
-	user, code, err := s.createUserAccount(ctx, info.Email, nickname, nil, avatar, channel)
-	if err != nil {
-		return nil, false, code, err
+	return s.createUserAccount(ctx, email, nickname, nil, avatar, channel)
+}
+
+// oauthNickname returns the first of the nickname, the username and the email
+// local part that is a valid nickname.
+func oauthNickname(info *normalizedUser, email string) (string, error) {
+	localPart, _, _ := strings.Cut(email, "@")
+	var err error
+	for _, name := range []string{info.Nickname, info.Username, localPart} {
+		name = strings.TrimSpace(name)
+		if err = common.ValidateNameRunes(name, common.NicknameLimit); err == nil {
+			return name, nil
+		}
 	}
-	return user, true, common.CodeSuccess, nil
+	return "", err
 }
 
 // ---------------------------------------------------------------------------

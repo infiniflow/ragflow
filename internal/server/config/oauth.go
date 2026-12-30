@@ -104,60 +104,7 @@ func (c *Config) ParseOAuthConfig(v *viper.Viper) error {
 			continue
 		}
 
-		p := &OAuthProvider{
-			Channel:     channel,
-			Type:        channel,
-			DisplayName: channel,
-		}
-		if ps.IsSet("type") {
-			p.Type = ps.GetString("type")
-		}
-		if ps.IsSet("display_name") {
-			p.DisplayName = ps.GetString("display_name")
-		}
-		if ps.IsSet("icon") {
-			p.Icon = ps.GetString("icon")
-		}
-		if ps.IsSet("client_id") {
-			p.ClientID = ps.GetString("client_id")
-		}
-		if ps.IsSet("client_secret") {
-			p.ClientSecret = ps.GetString("client_secret")
-		}
-		if ps.IsSet("issuer") {
-			p.Issuer = ps.GetString("issuer")
-		}
-		if ps.IsSet("authorization_url") {
-			p.AuthorizationURL = ps.GetString("authorization_url")
-		}
-		if ps.IsSet("token_url") {
-			p.TokenURL = ps.GetString("token_url")
-		}
-		if ps.IsSet("userinfo_url") {
-			p.UserinfoURL = ps.GetString("userinfo_url")
-		}
-		if ps.IsSet("scope") {
-			p.Scope = ps.GetString("scope")
-		}
-		if ps.IsSet("redirect_uri") {
-			p.RedirectURI = ps.GetString("redirect_uri")
-		}
-		if ps.IsSet("trust_email_verified") {
-			p.TrustEmailVerified = ps.GetBool("trust_email_verified")
-		}
-		if ps.IsSet("username_claims") {
-			p.UsernameClaims = ps.GetStringSlice("username_claims")
-		}
-		if ps.IsSet("email_claims") {
-			p.EmailClaims = ps.GetStringSlice("email_claims")
-		}
-		if ps.IsSet("nickname_claims") {
-			p.NicknameClaims = ps.GetStringSlice("nickname_claims")
-		}
-		if ps.IsSet("avatar_claims") {
-			p.AvatarClaims = ps.GetStringSlice("avatar_claims")
-		}
-
+		p := parseOAuthProvider(channel, ps)
 		// A provider without credentials is a commented-out placeholder.
 		if p.ClientID == "" {
 			continue
@@ -165,16 +112,42 @@ func (c *Config) ParseOAuthConfig(v *viper.Viper) error {
 		if channel == reservedOAuthChannel {
 			return fmt.Errorf("oauth channel name %q is reserved, choose another name", channel)
 		}
-		// Sensible OIDC default so a minimal config still requests the claims
-		// the normalization step needs (email + profile).
-		if p.Scope == "" {
-			p.Scope = "openid email profile"
-		}
-
 		c.oAuth.Providers[channel] = p
 	}
 
 	return nil
+}
+
+// parseOAuthProvider maps one channel block to an OAuthProvider.
+func parseOAuthProvider(channel string, ps *viper.Viper) *OAuthProvider {
+	ps.SetDefault("type", channel)
+	ps.SetDefault("display_name", channel)
+
+	p := &OAuthProvider{
+		Channel:            channel,
+		Type:               ps.GetString("type"),
+		DisplayName:        ps.GetString("display_name"),
+		Icon:               ps.GetString("icon"),
+		ClientID:           ps.GetString("client_id"),
+		ClientSecret:       ps.GetString("client_secret"),
+		Issuer:             ps.GetString("issuer"),
+		AuthorizationURL:   ps.GetString("authorization_url"),
+		TokenURL:           ps.GetString("token_url"),
+		UserinfoURL:        ps.GetString("userinfo_url"),
+		Scope:              ps.GetString("scope"),
+		RedirectURI:        ps.GetString("redirect_uri"),
+		TrustEmailVerified: ps.GetBool("trust_email_verified"),
+		UsernameClaims:     ps.GetStringSlice("username_claims"),
+		EmailClaims:        ps.GetStringSlice("email_claims"),
+		NicknameClaims:     ps.GetStringSlice("nickname_claims"),
+		AvatarClaims:       ps.GetStringSlice("avatar_claims"),
+	}
+	// Sensible OIDC default so a minimal config still requests the claims
+	// the normalization step needs (email + profile).
+	if p.Scope == "" {
+		p.Scope = "openid email profile"
+	}
+	return p
 }
 
 // GetOAuthConfig returns the parsed SSO channel configuration.

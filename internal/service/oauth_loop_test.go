@@ -79,28 +79,10 @@ oauth:
 // TestOIDCFullLoopWithConfig exercises the complete service-layer login loop
 // against a mock IdP and an in-memory DB, with redis=nil (the consume-once
 // replay layer is defense-in-depth over the double-submit state cookie, which
-// IS exercised here). It is the offline analogue of the production flow:
-// GetLoginChannels → OAuthLoginInitiate → OAuthCallback (provision) →
-// OAuthCallback (rotate) → CSRF rejection.
+// IS exercised here). It is the offline analogue of the production flow; the
+// subtests run in order and share one account.
 func TestOIDCFullLoopWithConfig(t *testing.T) {
-	setupOIDCServerConfig(t)
-	resetOIDCCaches(t)
-
-	db := setupServiceTestDB(t)
-	pushServiceDB(t, db)
-
-	m := newMockIdP(t)
-	prov := server.GetConfig().GetOAuthConfig().Providers["oidc"]
-	if prov == nil {
-		t.Fatal("oidc provider was not registered from config")
-	}
-	prov.Issuer = m.baseURL
-	prov.ClientID = testClientID
-	prov.ClientSecret = testClientSecret
-	prov.RedirectURI = "https://ragflow.example.com/api/v1/auth/oauth/oidc/callback"
-	prov.Scope = "openid email profile"
-
-	svc := NewUserService()
+	svc, m := newOIDCLoopFixture(t)
 	ctx := context.Background()
 
 	// OIDC provisioning is not gated by EnableRegister, which governs password
@@ -109,27 +91,80 @@ func TestOIDCFullLoopWithConfig(t *testing.T) {
 	if server.GetConfig().EnableRegister() {
 		t.Fatal("test precondition: expected EnableRegister=false")
 	}
+	m.idTokClaim = jwt.MapClaims{
+		"sub":                "user-0001",
+		"preferred_username": "jd456",
+		"name":               "Jane Doe",
+		"email":              "jd456@example.com",
+		"email_verified":     true,
+	}
+	m.userinfo = map[string]any{
+		"sub":            "user-0001",
+		"email":          "jd456@example.com",
+		"email_verified": true,
+		"picture":        "https://idp.example.com/avatars/jd456.png",
+	}
 
-	// --- GetLoginChannels: the login page must see the channel ---------------
+	t.Run("login page lists the channel", func(t *testing.T) {
+		assertOnlyOIDCChannel(t, svc)
+	})
+
+	t.Run("initiate redirects to the IdP", func(t *testing.T) {
+		assertLoginInitiation(t, svc, m)
+	})
+
+	var firstToken string
+	t.Run("first login provisions the account", func(t *testing.T) {
+		res, _, err := svc.OAuthCallback(ctx, "oidc", "code-1", "state-A", "state-A", nil)
+		if err != nil {
+			t.Fatalf("OAuthCallback (new user): %v", err)
+		}
+		if !res.IsNewUser {
+			t.Error("expected IsNewUser=true on first login")
+		}
+		if res.User.AccessToken == nil || *res.User.AccessToken == "" {
+			t.Fatal("expected an access token to be minted")
+		}
+		firstToken = *res.User.AccessToken
+		assertProvisionedSSOAccount(t, "jd456@example.com", "Jane Doe")
+	})
+
+	t.Run("returning login rotates the token", func(t *testing.T) {
+		res, _, err := svc.OAuthCallback(ctx, "oidc", "code-2", "state-B", "state-B", nil)
+		if err != nil {
+			t.Fatalf("OAuthCallback (returning user): %v", err)
+		}
+		var userCount int64
+		dao.DB.Model(&entity.User{}).Where("email = ?", "jd456@example.com").Count(&userCount)
+		if rotated := *res.User.AccessToken != firstToken; res.IsNewUser || !rotated || userCount != 1 {
+			t.Errorf("isNewUser = %v, rotated = %v, user count = %d; want false, true, 1", res.IsNewUser, rotated, userCount)
+		}
+	})
+
+	t.Run("mismatched state is rejected", func(t *testing.T) {
+		_, code, err := svc.OAuthCallback(ctx, "oidc", "code-3", "state-X", "state-Y", nil)
+		if err == nil || code != common.CodeAuthenticationError {
+			t.Errorf("code = %v, err = %v; want CodeAuthenticationError", code, err)
+		}
+	})
+}
+
+// assertOnlyOIDCChannel checks the channel list the login page receives.
+func assertOnlyOIDCChannel(t *testing.T, svc *UserService) {
+	t.Helper()
 	channels, _, err := svc.GetLoginChannels()
 	if err != nil {
 		t.Fatalf("GetLoginChannels: %v", err)
 	}
-	var found *LoginChannel
-	for _, c := range channels {
-		if c.Channel == "oidc" {
-			found = c
-		}
+	if len(channels) != 1 || channels[0].Channel != "oidc" || channels[0].DisplayName != "Example SSO" {
+		t.Fatalf("channels = %+v, want only oidc named Example SSO", channels)
 	}
-	if found == nil {
-		t.Fatal("oidc channel not returned by GetLoginChannels")
-	}
-	if found.DisplayName != "Example SSO" {
-		t.Errorf("display name = %q, want Example SSO", found.DisplayName)
-	}
+}
 
-	// --- OAuthLoginInitiate: redirect to the IdP authorize endpoint ----------
-	init, _, err := svc.OAuthLoginInitiate(ctx, "oidc", nil)
+// assertLoginInitiation checks the authorize redirect and its CSRF state.
+func assertLoginInitiation(t *testing.T, svc *UserService, m *mockIdP) {
+	t.Helper()
+	init, _, err := svc.OAuthLoginInitiate(context.Background(), "oidc", nil)
 	if err != nil {
 		t.Fatalf("OAuthLoginInitiate: %v", err)
 	}
@@ -146,40 +181,18 @@ func TestOIDCFullLoopWithConfig(t *testing.T) {
 			t.Errorf("AuthURL %q missing %q", init.AuthURL, want)
 		}
 	}
+}
 
-	// --- OAuthCallback: first login provisions a new user --------------------
-	m.idTokClaim = jwt.MapClaims{
-		"sub":                "user-0001",
-		"preferred_username": "jd456",
-		"name":               "Jane Doe",
-		"email":              "jd456@example.com",
-		"email_verified":     true,
-	}
-	m.userinfo = map[string]any{
-		"sub":            "user-0001",
-		"email":          "jd456@example.com",
-		"email_verified": true,
-		"picture":        "https://idp.example.com/avatars/jd456.png",
-	}
-
-	res, _, err := svc.OAuthCallback(ctx, "oidc", "code-1", "state-A", "state-A", nil)
-	if err != nil {
-		t.Fatalf("OAuthCallback (new user): %v", err)
-	}
-	if !res.IsNewUser {
-		t.Error("expected IsNewUser=true on first login")
-	}
-	if res.User.AccessToken == nil || *res.User.AccessToken == "" {
-		t.Error("expected an access token to be minted")
-	}
-
-	// Verify the persisted identity + provisioning side effects.
+// assertProvisionedSSOAccount checks the persisted identity and the rows a
+// first SSO login creates.
+func assertProvisionedSSOAccount(t *testing.T, email, nickname string) {
+	t.Helper()
 	var u entity.User
-	if err := db.Where("email = ?", "jd456@example.com").First(&u).Error; err != nil {
+	if err := dao.DB.Where("email = ?", email).First(&u).Error; err != nil {
 		t.Fatalf("provisioned user not found: %v", err)
 	}
-	if u.Nickname != "Jane Doe" {
-		t.Errorf("nickname = %q, want Jane Doe", u.Nickname)
+	if u.Nickname != nickname {
+		t.Errorf("nickname = %q, want %q", u.Nickname, nickname)
 	}
 	if u.LoginChannel == nil || *u.LoginChannel != "oidc" {
 		t.Errorf("login channel = %v, want oidc", u.LoginChannel)
@@ -188,39 +201,12 @@ func TestOIDCFullLoopWithConfig(t *testing.T) {
 		t.Error("SSO user must not have a password")
 	}
 	var tenantCount, userTenantCount, fileCount int64
-	db.Model(&entity.Tenant{}).Where("id = ?", u.ID).Count(&tenantCount)
-	db.Model(&entity.UserTenant{}).Where("user_id = ?", u.ID).Count(&userTenantCount)
-	db.Model(&entity.File{}).Where("tenant_id = ?", u.ID).Count(&fileCount)
+	dao.DB.Model(&entity.Tenant{}).Where("id = ?", u.ID).Count(&tenantCount)
+	dao.DB.Model(&entity.UserTenant{}).Where("user_id = ?", u.ID).Count(&userTenantCount)
+	dao.DB.Model(&entity.File{}).Where("tenant_id = ?", u.ID).Count(&fileCount)
 	if tenantCount != 1 || userTenantCount != 1 || fileCount != 1 {
 		t.Errorf("provisioning rows: tenant=%d userTenant=%d file=%d, want 1/1/1",
 			tenantCount, userTenantCount, fileCount)
-	}
-	firstToken := *res.User.AccessToken
-
-	// --- OAuthCallback: returning user rotates token, no new provisioning ----
-	res2, _, err := svc.OAuthCallback(ctx, "oidc", "code-2", "state-B", "state-B", nil)
-	if err != nil {
-		t.Fatalf("OAuthCallback (returning user): %v", err)
-	}
-	if res2.IsNewUser {
-		t.Error("expected IsNewUser=false on second login")
-	}
-	if *res2.User.AccessToken == firstToken {
-		t.Error("expected the access token to be rotated on re-login")
-	}
-	var userCount int64
-	db.Model(&entity.User{}).Where("email = ?", "jd456@example.com").Count(&userCount)
-	if userCount != 1 {
-		t.Errorf("user count = %d, want 1 (no duplicate provisioning)", userCount)
-	}
-
-	// --- CSRF: mismatched double-submit state is rejected --------------------
-	_, code, err := svc.OAuthCallback(ctx, "oidc", "code-3", "state-X", "state-Y", nil)
-	if err == nil {
-		t.Fatal("expected mismatched state to be rejected")
-	}
-	if code != common.CodeAuthenticationError {
-		t.Errorf("mismatched-state code = %v, want CodeAuthenticationError", code)
 	}
 }
 
@@ -337,5 +323,35 @@ func TestOIDCRejectsCollationEmailMatch(t *testing.T) {
 	}
 	if *stored.AccessToken != *first.User.AccessToken {
 		t.Error("rejected login rotated the account's access token")
+	}
+}
+
+// TestOIDCProvisioningValidatesIdentity checks that a first login stores a
+// valid nickname and a normalized email, and rejects a malformed email.
+func TestOIDCProvisioningValidatesIdentity(t *testing.T) {
+	long := strings.Repeat("名", common.NicknameLimit+1)
+	for _, tc := range []struct {
+		name, nickname, username, email string
+		wantNickname                    string
+		wantCode                        common.ErrorCode
+	}{
+		{"trimmed nickname", " Jane ", "jd", " Jane@Example.com ", "Jane", common.CodeSuccess},
+		{"long nickname falls back to username", long, "jd", "jane@example.com", "jd", common.CodeSuccess},
+		{"blank names fall back to email", "  ", "  ", "jane@example.com", "jane", common.CodeSuccess},
+		{"malformed email", "Jane", "jd", "not-an-email", "", common.CodeDataError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, m := newOIDCLoopFixture(t)
+			m.idTokClaim = jwt.MapClaims{"sub": "s1", "email_verified": true,
+				"nickname": tc.nickname, "username": tc.username, "email": tc.email}
+			m.userinfo = map[string]any{"sub": "s1"}
+			_, code, err := svc.OAuthCallback(context.Background(), "oidc", "c", "s", "s", nil)
+			if code != tc.wantCode || (err != nil) != (tc.wantCode != common.CodeSuccess) {
+				t.Fatalf("code = %v, err = %v, want code %v", code, err, tc.wantCode)
+			}
+			if err == nil {
+				assertProvisionedSSOAccount(t, "jane@example.com", tc.wantNickname)
+			}
+		})
 	}
 }

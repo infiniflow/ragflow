@@ -96,11 +96,7 @@ func (m *mockIdP) issuerValue() string {
 
 func newMockIdP(t *testing.T) *mockIdP {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate rsa key: %v", err)
-	}
-	m := &mockIdP{signKey: key}
+	m := &mockIdP{signKey: newTestKey(t)}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
@@ -224,6 +220,47 @@ func (m *mockIdP) resolved(t *testing.T) *resolvedProvider {
 		tokenAuthBasic: useClientSecretBasic(meta.TokenAuthMethods),
 		oidc:           true,
 	}
+}
+
+func newTestKey(t *testing.T) *rsa.PrivateKey {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate rsa key: %v", err)
+	}
+	return key
+}
+
+func newResolvedMockIdP(t *testing.T) (*mockIdP, *resolvedProvider) {
+	t.Helper()
+	resetOIDCCaches(t)
+	m := newMockIdP(t)
+	return m, m.resolved(t)
+}
+
+// newWarmMockIdP returns a mock IdP whose signing key is already in the JWKS
+// cache.
+func newWarmMockIdP(t *testing.T, omitKID bool) (*mockIdP, *resolvedProvider) {
+	t.Helper()
+	m, r := newResolvedMockIdP(t)
+	m.omitKID = omitKID
+	if _, err := verifyIDToken(context.Background(), r, m.mintIDToken(t, m.signKey, "RS256", nil)); err != nil {
+		t.Fatalf("warm-up verify: %v", err)
+	}
+	return m, r
+}
+
+func exchangeAndFetchUserInfo(t *testing.T, r *resolvedProvider) *normalizedUser {
+	t.Helper()
+	tok, err := exchangeCode(context.Background(), r, "code")
+	if err != nil {
+		t.Fatalf("exchangeCode: %v", err)
+	}
+	user, err := fetchUserInfo(context.Background(), r, tok)
+	if err != nil {
+		t.Fatalf("fetchUserInfo: %v", err)
+	}
+	return user
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
@@ -356,13 +393,9 @@ func TestVerifyIDTokenRejections(t *testing.T) {
 	t.Run("signature by unknown key rejected", func(t *testing.T) {
 		m := newMockIdP(t)
 		r := m.resolved(t)
-		attacker, err := rsa.GenerateKey(rand.Reader, 2048)
-		if err != nil {
-			t.Fatalf("gen attacker key: %v", err)
-		}
 		// Same kid, different key: JWKS lookup finds the published key, signature
 		// check fails.
-		idt := m.mintIDToken(t, attacker, "RS256", jwt.MapClaims{})
+		idt := m.mintIDToken(t, newTestKey(t), "RS256", jwt.MapClaims{})
 		if _, err := verifyIDToken(context.Background(), r, idt); err == nil {
 			t.Fatal("expected forged-signature token to be rejected")
 		}
@@ -508,10 +541,7 @@ func TestExchangeCodeTokenAuthMethod(t *testing.T) {
 // TestUserinfoEmailNeedsOwnVerification checks that email_verified from the ID
 // token does not carry over to a different email returned by userinfo.
 func TestUserinfoEmailNeedsOwnVerification(t *testing.T) {
-	resetOIDCCaches(t)
-	m := newMockIdP(t)
-	r := m.resolved(t)
-	ctx := context.Background()
+	m, r := newResolvedMockIdP(t)
 	m.idTokClaim = jwt.MapClaims{"sub": "u1", "email": "owned@example.com", "email_verified": true}
 
 	for _, tc := range []struct {
@@ -525,14 +555,7 @@ func TestUserinfoEmailNeedsOwnVerification(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m.userinfo = tc.userinfo
-			tok, err := exchangeCode(ctx, r, "code")
-			if err != nil {
-				t.Fatalf("exchangeCode: %v", err)
-			}
-			user, err := fetchUserInfo(ctx, r, tok)
-			if err != nil {
-				t.Fatalf("fetchUserInfo: %v", err)
-			}
+			user := exchangeAndFetchUserInfo(t, r)
 			if user.EmailVerified != tc.want {
 				t.Errorf("email %q verified = %v, want %v", user.Email, user.EmailVerified, tc.want)
 			}
@@ -564,20 +587,9 @@ func TestVerifyIDTokenKeyRotationWithWarmCache(t *testing.T) {
 		{"absent kid", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			resetOIDCCaches(t)
-			m := newMockIdP(t)
-			m.omitKID = tc.omitKID
-			r := m.resolved(t)
-			if _, err := verifyIDToken(context.Background(), r, m.mintIDToken(t, m.signKey, "RS256", nil)); err != nil {
-				t.Fatalf("warm-up verify: %v", err)
-			}
-
-			rotated, err := rsa.GenerateKey(rand.Reader, 2048)
-			if err != nil {
-				t.Fatalf("generate rotated key: %v", err)
-			}
-			m.signKey = rotated
-			token := m.mintIDToken(t, rotated, "RS256", jwt.MapClaims{"sub": "rotated"})
+			m, r := newWarmMockIdP(t, tc.omitKID)
+			m.signKey = newTestKey(t)
+			token := m.mintIDToken(t, m.signKey, "RS256", jwt.MapClaims{"sub": "rotated"})
 
 			if _, err := verifyIDToken(context.Background(), r, token); err == nil {
 				t.Fatal("expected rejection while the JWKS refresh is rate-limited")
@@ -600,17 +612,8 @@ func TestVerifyIDTokenKeyRotationWithWarmCache(t *testing.T) {
 // JWKS refresh keeps the cached keys and blocks further refresh attempts until
 // the cooldown has passed.
 func TestVerifyIDTokenFailedJWKSRefreshIsRateLimited(t *testing.T) {
-	resetOIDCCaches(t)
-	m := newMockIdP(t)
-	r := m.resolved(t)
-	if _, err := verifyIDToken(context.Background(), r, m.mintIDToken(t, m.signKey, "RS256", nil)); err != nil {
-		t.Fatalf("warm-up verify: %v", err)
-	}
-	attacker, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate key: %v", err)
-	}
-	forged := m.mintIDToken(t, attacker, "RS256", nil)
+	m, r := newWarmMockIdP(t, false)
+	forged := m.mintIDToken(t, newTestKey(t), "RS256", nil)
 
 	m.jwksFail = true
 	ageJWKSRefreshAttempt(r.jwksURI)
@@ -661,9 +664,7 @@ func TestFetchOIDCMetadataRejectsInvalidDiscovery(t *testing.T) {
 // TestFetchUserInfoOIDCRequiresIDTokenAndSub checks that an OIDC callback fails
 // without an ID token or when userinfo omits the subject.
 func TestFetchUserInfoOIDCRequiresIDTokenAndSub(t *testing.T) {
-	resetOIDCCaches(t)
-	m := newMockIdP(t)
-	r := m.resolved(t)
+	m, r := newResolvedMockIdP(t)
 	ctx := context.Background()
 	m.idTokClaim = jwt.MapClaims{"sub": "u1", "email": "u1@example.com", "email_verified": true}
 	m.userinfo = map[string]any{"email": "u1@example.com", "email_verified": true}
@@ -683,20 +684,10 @@ func TestFetchUserInfoOIDCRequiresIDTokenAndSub(t *testing.T) {
 // TestUserinfoCannotVerifyIDTokenEmail checks that a userinfo email_verified
 // flag does not verify an email that only the ID token supplies.
 func TestUserinfoCannotVerifyIDTokenEmail(t *testing.T) {
-	resetOIDCCaches(t)
-	m := newMockIdP(t)
-	r := m.resolved(t)
-	ctx := context.Background()
+	m, r := newResolvedMockIdP(t)
 	m.idTokClaim = jwt.MapClaims{"sub": "u1", "email": "id@example.com", "email_verified": false}
 	m.userinfo = map[string]any{"sub": "u1", "email_verified": true}
-	tok, err := exchangeCode(ctx, r, "code")
-	if err != nil {
-		t.Fatalf("exchangeCode: %v", err)
-	}
-	user, err := fetchUserInfo(ctx, r, tok)
-	if err != nil {
-		t.Fatalf("fetchUserInfo: %v", err)
-	}
+	user := exchangeAndFetchUserInfo(t, r)
 	if user.Email != "id@example.com" || user.EmailVerified {
 		t.Errorf("email %q verified = %v, want id@example.com unverified", user.Email, user.EmailVerified)
 	}
@@ -706,19 +697,10 @@ func TestUserinfoCannotVerifyIDTokenEmail(t *testing.T) {
 // callbacks after a key rotation wait for the same JWKS refresh.
 func TestVerifyIDTokenConcurrentRotationSharesRefresh(t *testing.T) {
 	const callers = 5
-	resetOIDCCaches(t)
-	m := newMockIdP(t)
-	r := m.resolved(t)
-	if _, err := verifyIDToken(context.Background(), r, m.mintIDToken(t, m.signKey, "RS256", nil)); err != nil {
-		t.Fatalf("warm-up verify: %v", err)
-	}
-	rotated, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate rotated key: %v", err)
-	}
-	m.signKey = rotated
+	m, r := newWarmMockIdP(t, false)
+	m.signKey = newTestKey(t)
 	m.jwksDelay = 200 * time.Millisecond
-	token := m.mintIDToken(t, rotated, "RS256", nil)
+	token := m.mintIDToken(t, m.signKey, "RS256", nil)
 	ageJWKSRefreshAttempt(r.jwksURI)
 	hits := m.jwksHits.Load()
 
