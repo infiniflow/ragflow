@@ -860,14 +860,7 @@ func TestAgentChatCompletions_RequiresAgentID(t *testing.T) {
 // TestAgentChatCompletions_OpenAICompat_EmptyMessages covers the
 // openai-compatible 102 branch: empty messages list.
 func TestAgentChatCompletions_OpenAICompat_EmptyMessages(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	w := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest("POST", "/api/v1/agents/chat/completions",
-		strings.NewReader(`{"agent_id":"a1","openai-compatible":true,"model":"m","messages":[]}`))
-	c.Request.Header.Set("Content-Type", "application/json")
-	c.Set("user", &entity.User{ID: "u1"})
-	c.Set("user_id", "u1")
+	c, w := setupTestRequestContext("/api/v1/agents/chat/completions", `{"agent_id":"a1","openai-compatible":true,"model":"m","messages":[]}`, "u1")
 
 	ctx := t.Context()
 	h := NewAgentHandler(ctx, service.NewAgentService(), nil)
@@ -1135,16 +1128,28 @@ func TestAgentChatCompletions_NonStreamingPreservesThinkMarkers(t *testing.T) {
 	}
 }
 
-func newAgentChatTestContext() (*gin.Context, *httptest.ResponseRecorder) {
+func setupTestRequestContext(path string, body string, userID string) (*gin.Context, *httptest.ResponseRecorder) {
 	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest("POST", "/api/v1/agents/chat/completions",
-		strings.NewReader(`{"agent_id":"a1","query":"hello","stream":false}`))
+	c.Request = httptest.NewRequest("POST", path, strings.NewReader(body))
 	c.Request.Header.Set("Content-Type", "application/json")
-	c.Set("user", &entity.User{ID: "u1"})
-	c.Set("user_id", "u1")
+	c.Set("user", &entity.User{ID: userID})
+	c.Set("user_id", userID)
 	return c, w
+}
+
+func newAgentChatTestContext() (*gin.Context, *httptest.ResponseRecorder) {
+	return setupTestRequestContext("/api/v1/agents/chat/completions", `{"agent_id":"a1","query":"hello","stream":false}`, "u1")
+}
+
+func waitingForUserTestEvent(sessionID string) canvas.RunEvent {
+	return canvas.RunEvent{
+		Type: "waiting_for_user",
+		MessageID: "msg-wait",
+		SessionID: sessionID,
+		Data: `{"cpn_id":"form-1","tips":"Where?","inputs":{"city":{"type":"line"}}}`,
+	}
 }
 
 func decodeAgentChatResponse(t *testing.T, w *httptest.ResponseRecorder) map[string]any {
@@ -1165,7 +1170,7 @@ func TestAgentChatCompletions_NonStreamingReturnsWaitingForUser(t *testing.T) {
 
 	runner := &stubChatRunner{events: []canvas.RunEvent{
 		{Type: "workflow_started", Data: `{"inputs":"hello"}`},
-		{Type: "waiting_for_user", MessageID: "msg-wait", SessionID: "sess-wait", Data: `{"cpn_id":"form-1","tips":"Where?","inputs":{"city":{"type":"line"}}}`},
+		waitingForUserTestEvent("sess-wait"),
 		{Type: "done", Data: ""},
 	}}
 	(&AgentHandler{chatRunner: runner}).AgentChatCompletions(c)
@@ -1195,7 +1200,7 @@ func TestAgentChatCompletions_NonStreamingWaitingForUserPreservesContent(t *test
 	runner := &stubChatRunner{events: []canvas.RunEvent{
 		{Type: "message", MessageID: "msg-1", SessionID: "sess-1", Data: `{"content":"Select a city","reference":{"ref":1}}`},
 		{Type: "message_end", MessageID: "msg-1", SessionID: "sess-1", Data: `{"attachment":{"doc_id":"doc-1"}}`},
-		{Type: "waiting_for_user", MessageID: "msg-wait", SessionID: "sess-1", Data: `{"cpn_id":"form-1","tips":"Where?","inputs":{"city":{"type":"line"}}}`},
+		waitingForUserTestEvent("sess-1"),
 		{Type: "done", Data: ""},
 	}}
 	(&AgentHandler{chatRunner: runner}).AgentChatCompletions(c)

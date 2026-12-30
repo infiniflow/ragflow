@@ -1132,6 +1132,14 @@ func resolvePausedFinalAnswer(waitingForUser, finalAns *canvas.RunEvent) (*canva
 	}
 	return finalAns, pausedAttachment
 }
+
+// applyPausedAttachment merges the paused run attachment into the response payload.
+func applyPausedAttachment(ansData map[string]any, pausedAttachment any) {
+	if pausedAttachment != nil {
+		ansData["attachment"] = pausedAttachment
+	}
+}
+
 // AgentChatCompletions POST /api/v1/agents/chat/completions
 //
 // Runs one agent turn and answers either with JSON (`stream: false`) or with an
@@ -1460,9 +1468,7 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 	if len(structuredOutput) > 0 {
 		ansData["structured"] = structuredOutput
 	}
-	if pausedAttachment != nil {
-		ansData["attachment"] = pausedAttachment
-	}
+	applyPausedAttachment(ansData, pausedAttachment)
 
 	result := gin.H{
 		"event":      finalAns.Type,
