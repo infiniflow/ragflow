@@ -28,21 +28,9 @@ import (
 	"sync"
 	"testing"
 
-	"ragflow/internal/common"
-
-	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
 )
-
-func captureAnySearchLogs(t *testing.T, level zapcore.Level) *observer.ObservedLogs {
-	t.Helper()
-	core, logs := observer.New(level)
-	previous := common.Logger
-	common.Logger = zap.New(core)
-	t.Cleanup(func() { common.Logger = previous })
-	return logs
-}
 
 func assertAnySearchLiveDiagnostics(t *testing.T, logs *observer.ObservedLogs, status int, observedIDs ...string) string {
 	t.Helper()
@@ -61,7 +49,7 @@ func assertAnySearchLiveDiagnostics(t *testing.T, logs *observer.ObservedLogs, s
 func TestAnySearchProviderDiagnostics(t *testing.T) {
 	t.Run("DIAG-429", func(t *testing.T) {
 		const headerID = "77a0e1c91c954904b4cefe558f0acab0"
-		logs := captureAnySearchLogs(t, zapcore.InfoLevel)
+		logs := captureServiceLogs(t, zapcore.InfoLevel)
 		calls := 0
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			calls++
@@ -136,7 +124,7 @@ func TestAnySearchProviderDiagnosticsSafeIDs(t *testing.T) {
 		{"long", `{"code":400,"request_id":"` + strings.Repeat("a", 65) + `"}`, "", 200, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			logs := captureAnySearchLogs(t, zapcore.InfoLevel)
+			logs := captureServiceLogs(t, zapcore.InfoLevel)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(tc.status)
 				io.WriteString(w, tc.body)
@@ -165,7 +153,7 @@ func TestAnySearchProviderDiagnosticsSafeIDs(t *testing.T) {
 
 func TestAnySearchProviderDiagnosticsRequestIDHeader(t *testing.T) {
 	const headerID = "77a0e1c91c954904b4cefe558f0acab0"
-	logs := captureAnySearchLogs(t, zapcore.InfoLevel)
+	logs := captureServiceLogs(t, zapcore.InfoLevel)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("X-Request-ID", headerID)
 		w.WriteHeader(http.StatusBadGateway)
@@ -186,7 +174,7 @@ func TestAnySearchProviderDiagnosticsRejectedBodyIDFallback(t *testing.T) {
 	const headerID = "77a0e1c91c954904b4cefe558f0acab0"
 	for _, bodyID := range []string{"private-project", "004b482bd8c94db594882cdc253db06c"} {
 		t.Run(bodyID, func(t *testing.T) {
-			logs := captureAnySearchLogs(t, zapcore.InfoLevel)
+			logs := captureServiceLogs(t, zapcore.InfoLevel)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("X-Request-ID", headerID)
 				fmt.Fprintf(w, `{"code":42,"request_id":%q}`, bodyID)
@@ -215,7 +203,7 @@ func TestAnySearchProviderDiagnosticsMalformedBodyIDFallback(t *testing.T) {
 }
 
 func TestAnySearchProviderDiagnosticsWarnLevel(t *testing.T) {
-	logs := captureAnySearchLogs(t, zapcore.WarnLevel)
+	logs := captureServiceLogs(t, zapcore.WarnLevel)
 	d := anySearchWebSearchDiagnostic{}
 	d.observe(200, nil, []byte(`{"code":0,"request_id":"77a0e1c91c954904b4cefe558f0acab0"}`))
 	if logs.Len() != 0 || d.requestID != "77a0e1c91c954904b4cefe558f0acab0" {
@@ -224,7 +212,7 @@ func TestAnySearchProviderDiagnosticsWarnLevel(t *testing.T) {
 }
 
 func TestAnySearchProviderDiagnosticsConcurrent(t *testing.T) {
-	logs := captureAnySearchLogs(t, zapcore.InfoLevel)
+	logs := captureServiceLogs(t, zapcore.InfoLevel)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Query string `json:"query"`

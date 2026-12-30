@@ -182,7 +182,7 @@ func TestTerminalTokenizerZeroTitleWeightReusesCachedContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows := indexdoc.NormalizeChunks(out)
+	rows := testutil.NormalizeChunks(t, out)
 	if len(rows) != 4 || rows[0]["q_2_vec"] != nil {
 		t.Fatal("expected four rows with vectors deferred until indexing")
 	}

@@ -45,136 +45,173 @@ describe('useSmoothStreamText', () => {
     const { result } = renderHook(() =>
       useSmoothStreamText('Complete answer text', false),
     );
-    expect(result.current).toBe('Complete answer text');
+    expect(result.current.text).toBe('Complete answer text');
   });
 
   it('starts from character 0 for a short initial streaming chunk', () => {
     const { result } = renderHook(() =>
       useSmoothStreamText('First streamed chunk', true),
     );
-    expect(result.current).toBe('');
+    expect(result.current.text).toBe('');
   });
 
   it('does not replay a long already-streamed transcript when mounting mid-stream', () => {
     const longText = 'A'.repeat(200);
     const { result } = renderHook(() => useSmoothStreamText(longText, true));
-    expect(result.current).toBe(longText);
+    expect(result.current.text).toBe(longText);
   });
 
-  it('stops scheduling rAF frames once caught up and wakes when new content arrives', () => {
-    const queue: FrameRequestCallback[] = [];
-    const rafSpy = jest
+  it('reveals a burst at the same pace on different refresh rates', () => {
+    let frame: FrameRequestCallback;
+    const raf = jest
       .spyOn(window, 'requestAnimationFrame')
-      .mockImplementation((cb) => {
-        queue.push(cb);
-        return queue.length;
+      .mockImplementation((callback) => {
+        frame = callback;
+        return 1;
       });
-    const cancelSpy = jest
-      .spyOn(window, 'cancelAnimationFrame')
-      .mockImplementation(() => {});
+    const clock = jest.spyOn(performance, 'now').mockReturnValue(0);
+    const measure = (interval: number) => {
+      const { result, unmount } = renderHook(() =>
+        useSmoothStreamText('文'.repeat(100), true),
+      );
+      for (let time = interval; time <= 96; time += interval) {
+        act(() => frame(time));
+      }
+      unmount();
+      return result.current.text.length;
+    };
+    try {
+      const normal = measure(16);
+      expect(normal).toBeGreaterThan(0);
+      expect(normal).toBeLessThan(100);
+      expect(Math.abs(measure(8) - normal)).toBeLessThanOrEqual(2);
+      expect(Math.abs(measure(32) - normal)).toBeLessThanOrEqual(2);
+    } finally {
+      raf.mockRestore();
+      clock.mockRestore();
+    }
+  });
 
+  it.each([true, false])(
+    'shows a replacement intact with loading=%s',
+    (loading) => {
+      jest.useFakeTimers();
+      try {
+        const { result, rerender } = renderHook(
+          ({ text, live }) => useSmoothStreamText(text, live),
+          { initialProps: { text: '核对中', live: true } },
+        );
+        act(() => {
+          jest.advanceTimersByTime(64);
+        });
+        expect(result.current.text).toBe('核对中');
+        const text = '结果🚄 原表中两条记录完全一致。';
+        rerender({ text, live: loading });
+        expect(result.current.text).toBe(text);
+      } finally {
+        jest.useRealTimers();
+      }
+    },
+  );
+
+  it('finishes a pending burst smoothly when the terminal frame arrives', () => {
+    jest.useFakeTimers();
+    try {
+      const text = '最后一批回复'.repeat(12);
+      const { result, rerender } = renderHook(
+        ({ loading }) => useSmoothStreamText(text, loading),
+        { initialProps: { loading: true } },
+      );
+      rerender({ loading: false });
+      expect(result.current.revealing).toBe(true);
+      act(() => {
+        jest.advanceTimersByTime(64);
+      });
+      expect(result.current.text.length).toBeGreaterThan(0);
+      expect(result.current.text.length).toBeLessThan(text.length);
+      act(() => {
+        jest.advanceTimersByTime(120);
+      });
+      expect(result.current).toEqual({ text, active: false, revealing: false });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('keeps revealing a chunk received in the same frame that catches up', () => {
+    jest.useFakeTimers();
+    try {
+      const { result, rerender } = renderHook(
+        (text: string) => useSmoothStreamText(text, true),
+        { initialProps: 'A' },
+      );
+      act(() => {
+        jest.advanceTimersByTime(16);
+        rerender('ABC');
+      });
+      act(() => {
+        jest.advanceTimersByTime(64);
+      });
+      expect(result.current.text).toBe('ABC');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('sleeps when caught up and wakes for new content', () => {
+    jest.useFakeTimers();
     try {
       const { result, rerender } = renderHook(
         ({ text, loading }) => useSmoothStreamText(text, loading),
         { initialProps: { text: '', loading: true } },
       );
-
-      // Empty loading content must NOT spin rAF frames.
-      expect(rafSpy).not.toHaveBeenCalled();
-
-      // Short text arrives -> starts rAF loop.
+      expect(jest.getTimerCount()).toBe(0);
       rerender({ text: 'Hello', loading: true });
-      expect(rafSpy).toHaveBeenCalledTimes(1);
+      expect(jest.getTimerCount()).toBe(1);
+      act(() => {
+        jest.advanceTimersByTime(100);
+      });
+      expect(result.current.text).toBe('Hello');
+      expect(jest.getTimerCount()).toBe(0);
 
-      // Flush frames until caught up.
-      let now = 100;
-      while (queue.length > 0) {
-        const cb = queue.shift()!;
-        now += 50;
-        act(() => {
-          cb(now);
-        });
-      }
-      expect(result.current).toBe('Hello');
-
-      // Once caught up, no further rAF frame is scheduled while idle.
-      const callsAtRest = rafSpy.mock.calls.length;
-      expect(queue).toHaveLength(0);
-
-      // Subsequent chunk wakes the loop again.
       rerender({ text: 'Hello world', loading: true });
-      expect(rafSpy.mock.calls.length).toBe(callsAtRest + 1);
-
-      // Toggling loading false -> true with unchanged text must keep full text
-      // immediately (before any animation frame runs).
+      expect(jest.getTimerCount()).toBe(1);
       rerender({ text: 'Hello world', loading: false });
-      expect(result.current).toBe('Hello world');
+      expect(result.current.text).toBe('Hello world');
       rerender({ text: 'Hello world', loading: true });
-      expect(result.current).toBe('Hello world');
-      while (queue.length > 0) {
-        const cb = queue.shift()!;
-        act(() => {
-          cb(now + 50);
-        });
-      }
-      expect(result.current).toBe('Hello world');
+      expect(result.current.text).toBe('Hello world');
+      expect(jest.getTimerCount()).toBe(0);
     } finally {
-      rafSpy.mockRestore();
-      cancelSpy.mockRestore();
+      jest.useRealTimers();
     }
   });
 
-  it('clamps displayedLen when streaming content resets and grows without flashing or rewinding', () => {
-    const queue: FrameRequestCallback[] = [];
-    const rafSpy = jest
-      .spyOn(window, 'requestAnimationFrame')
-      .mockImplementation((cb) => {
-        queue.push(cb);
-        return queue.length;
-      });
-    const cancelSpy = jest
-      .spyOn(window, 'cancelAnimationFrame')
-      .mockImplementation(() => {});
-
+  it('starts a new answer from zero after a tool archives the previous answer', () => {
+    jest.useFakeTimers();
     try {
       const { result, rerender } = renderHook(
-        ({ text, loading }) => useSmoothStreamText(text, loading),
-        { initialProps: { text: 'Intermediate answer text', loading: true } },
+        (text: string) => useSmoothStreamText(text, true),
+        { initialProps: 'Intermediate answer text' },
       );
-
-      let now = 100;
-      while (queue.length > 0) {
-        const cb = queue.shift()!;
-        now += 50;
-        act(() => {
-          cb(now);
-        });
-      }
-      expect(result.current).toBe('Intermediate answer text');
-
-      // TurnStream.closeAnswer() clears content before the final answer streams.
-      rerender({ text: '', loading: true });
-      expect(result.current).toBe('');
-
-      // Next chunk arrives immediately (before any rAF runs): must start from 0,
-      // never flash the full chunk and then rewind on the next rAF tick.
-      rerender({ text: 'Final answer', loading: true });
-      expect(result.current).toBe('');
-
-      let prevLen = 0;
-      while (queue.length > 0) {
-        const cb = queue.shift()!;
-        now += 32;
-        act(() => {
-          cb(now);
-        });
-        expect(result.current.length).toBeGreaterThanOrEqual(prevLen);
-        prevLen = result.current.length;
-      }
-      expect(result.current).toBe('Final answer');
+      act(() => {
+        jest.advanceTimersByTime(400);
+      });
+      expect(result.current.text).toBe('Intermediate answer text');
+      rerender('');
+      expect(result.current.text).toBe('');
+      rerender('Final answer');
+      expect(result.current.text).toBe('');
+      act(() => {
+        jest.advanceTimersByTime(32);
+      });
+      expect(result.current.text.length).toBeGreaterThan(0);
+      expect(result.current.text.length).toBeLessThan('Final answer'.length);
+      act(() => {
+        jest.advanceTimersByTime(200);
+      });
+      expect(result.current.text).toBe('Final answer');
     } finally {
-      rafSpy.mockRestore();
-      cancelSpy.mockRestore();
+      jest.useRealTimers();
     }
   });
 });
