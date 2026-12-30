@@ -25,8 +25,9 @@ import (
 	"github.com/xuri/excelize/v2"
 )
 
-func TestWriteXLSX_ParsesTablesIntoSheets(t *testing.T) {
-	content := "Intro line.\n\nTable 1: Sales\n\n| Name | Amount |\n|---|---|\n| Alice | 1,234 |\n| Bob | 00123 |\n\n## Report\n\n| Q | Revenue |\n|---|---|\n| Q1 | 42.5 |\n"
+// openXLSX exports content and opens the workbook, which is closed with the test.
+func openXLSX(t *testing.T, content string) *excelize.File {
+	t.Helper()
 	payload, err := WriteXLSX(content, XLSXOptions{})
 	if err != nil {
 		t.Fatalf("WriteXLSX: %v", err)
@@ -35,7 +36,13 @@ func TestWriteXLSX_ParsesTablesIntoSheets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open workbook: %v", err)
 	}
-	defer f.Close()
+	t.Cleanup(func() { f.Close() })
+	return f
+}
+
+func TestWriteXLSX_ParsesTablesIntoSheets(t *testing.T) {
+	content := "Intro line.\n\nTable 1: Sales\n\n| Name | Amount |\n|---|---|\n| Alice | 1,234 |\n| Bob | 00123 |\n\n## Report\n\n| Q | Revenue |\n|---|---|\n| Q1 | 42.5 |\n"
+	f := openXLSX(t, content)
 
 	sheets := f.GetSheetList()
 	if len(sheets) != 2 {
@@ -285,15 +292,7 @@ func TestWriteXLSX_CellsStayInTheirColumn(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			payload, err := WriteXLSX(tt.content, XLSXOptions{})
-			if err != nil {
-				t.Fatalf("WriteXLSX: %v", err)
-			}
-			f, err := excelize.OpenReader(strings.NewReader(string(payload)))
-			if err != nil {
-				t.Fatalf("open workbook: %v", err)
-			}
-			defer f.Close()
+			f := openXLSX(t, tt.content)
 			got, err := f.GetRows(f.GetSheetList()[0])
 			if err != nil {
 				t.Fatalf("read rows: %v", err)
