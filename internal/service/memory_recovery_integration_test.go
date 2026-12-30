@@ -636,6 +636,12 @@ func TestMemoryRawEngine(t *testing.T) {
 			if err != nil || f.State != entity.MemoryTaskStatePending || f.SourceID != 1001 {
 				t.Fatal("missing extraction", err)
 			}
+			if ok, err := svc.memories.UpdateMessageStatus(auth, id, 1001, false); ok || !errors.Is(err, ErrMemorySourceTaskConflict) {
+				t.Fatalf("disable during extraction = (%v, %v)", ok, err)
+			}
+			if err := db.Model(f).Update("state", entity.MemoryTaskStateCompleted).Error; err != nil {
+				t.Fatal(err)
+			}
 			if ok, err := svc.memories.UpdateMessageStatus(auth, id, 1001, false); err != nil || !ok {
 				t.Fatal("disable", err)
 			}
