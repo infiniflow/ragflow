@@ -52,6 +52,23 @@ import (
 
 // Video dispatch: IMAGE2TEXT vision chat ---
 
+// errVideoInputUnsupported marks a driver that has no video_url support. It is
+// a capability mismatch, not member ill-health, so group failover must not flip
+// the member inactive for it.
+var errVideoInputUnsupported = errors.New("video input is not supported by the selected model")
+
+type videoInputUnsupportedError struct {
+	provider string
+}
+
+func (e *videoInputUnsupportedError) Error() string {
+	return fmt.Sprintf("parser: video model provider %q does not support video input; select a vision model served through vLLM or an OpenAI-API-compatible provider", e.provider)
+}
+
+func (e *videoInputUnsupportedError) Is(target error) bool {
+	return target == errVideoInputUnsupported
+}
+
 func maybeDispatchVideo(
 	ctx context.Context,
 	db *gorm.DB,
@@ -60,26 +77,117 @@ func maybeDispatchVideo(
 	binary []byte,
 	inputs map[string]any,
 	setups map[string]schema.ParserSetup,
+	vision visionSettings,
 ) (parser.ParseResult, bool, error) {
 	if fileType != utility.FileTypeVIDEO {
 		return parser.ParseResult{}, false, nil
 	}
-	if _, ok := setups["video"]; !ok {
+	setup, ok := setups["video"]
+	if !ok {
 		return parser.ParseResult{}, false, nil
 	}
 
-	// Video parsing is intentionally not implemented yet: the underlying
-	// video-analysis capability is pending. The previously-shipped path sent a
-	// video_url data URI, but no model driver honors it — OpenAI-compatible
-	// drivers only accept image_url (the block is ignored), and Gemini's
-	// googleMessageParts only accepts text/image_url and silently drops
-	// video_url. Returning an explicit error is safer than silently producing
-	// a description from the prompt text alone. The real implementation must
-	// be provider-specific (OpenAI-compatible: frame extraction -> image_url;
-	// Gemini: raw-bytes inline_data; Qwen: file://).
-	// When video analysis is implemented, it emits standard Text JSON items:
-	return parser.ParseResult{}, true,
-		fmt.Errorf("Parser: video parsing is not yet supported; underlying video analysis capability is pending")
+	tenantID := getStringOr(inputs, "tenant_id", "")
+	if tenantID == "" {
+		return parser.ParseResult{}, true, fmt.Errorf("parser: video requires tenant_id")
+	}
+	if len(binary) == 0 {
+		return parser.ParseResult{}, true, fmt.Errorf("parser: video payload is empty")
+	}
+
+	// A video has no other text source, so its vision description always runs
+	// regardless of enable_vision_enhancement, just as audio always runs ASR.
+	lang := resolveVisionLanguage(inputs, vision.language)
+	prompt := common.FirstNonEmpty(vision.systemPrompt, getStringOr(setup, "prompt", ""))
+	if prompt == "" {
+		prompt = defaultVideoVisionPrompt(lang)
+	} else {
+		prompt += "\n\n" + visionResponseLanguageInstruction(lang)
+	}
+	dataURI := "data:" + videoMIME(filename) + ";base64," + base64.StdEncoding.EncodeToString(binary)
+	messages := []modelModule.Message{{
+		Role: "user",
+		Content: []interface{}{
+			map[string]any{"type": "video_url", "video_url": map[string]any{"url": dataURI}},
+			map[string]any{"type": "text", "text": prompt},
+		},
+	}}
+	visionFlag := true
+
+	modelRef := vision.modelID
+	var target *visionTarget
+	var answer string
+	err := dao.InvokeWithGroupFailover(ctx, db, tenantID, entity.ModelTypeImage2Text, modelRef,
+		func(ctx context.Context) (*visionTarget, error) {
+			target = nil
+			t, err := resolveVisionTarget(ctx, db, tenantID, modelRef, "video")
+			if err != nil {
+				return nil, fmt.Errorf("parser: video vision model: %w", err)
+			}
+			return t, nil
+		}, nil,
+		func(ctx context.Context, t *visionTarget) error {
+			target = t
+			if !modelModule.SupportsVideoURL(t.driver) {
+				return &videoInputUnsupportedError{provider: t.driver.Name()}
+			}
+			chatModel := modelModule.NewChatModel(t.driver, &t.modelName, t.apiConfig)
+			finish := agentruntime.TrackIO(ctx, "Parser", "VLM", "media=video")
+			r, invErr := chatModel.ChatWithMessages(ctx, messages, &modelModule.ChatConfig{Vision: &visionFlag}, nil)
+			finish()
+			if invErr != nil {
+				return fmt.Errorf("parser: video vision model: %w", invErr)
+			}
+			if r != nil && r.Answer != nil {
+				answer = *r.Answer
+			}
+			return nil
+		},
+		func(t *visionTarget) string { return t.modelID },
+		func(failErr error) bool {
+			return target != nil && target.fromGroup && groupModelFailoverCanRetry(failErr)
+		})
+	if err != nil {
+		return parser.ParseResult{}, true, err
+	}
+	text := strings.TrimSpace(answer)
+	if text == "" {
+		return parser.ParseResult{}, true, fmt.Errorf("parser: video vision model returned an empty description")
+	}
+	return parser.ParseResult{JSON: []parser.DocItem{parser.NewTextJSONItem(text)}}, true, nil
+}
+
+// videoMIME maps every video container in utility's backend video extension
+// set to its MIME type, defaulting to video/mp4.
+func videoMIME(filename string) string {
+	switch strings.ToLower(strings.TrimPrefix(filepath.Ext(strings.TrimSpace(filename)), ".")) {
+	case "mp4":
+		return "video/mp4"
+	case "avi":
+		return "video/x-msvideo"
+	case "mkv":
+		return "video/x-matroska"
+	case "mov":
+		return "video/quicktime"
+	case "webm":
+		return "video/webm"
+	case "flv":
+		return "video/x-flv"
+	case "mpeg", "mpg", "mpe", "mpa", "dat":
+		return "video/mpeg"
+	case "wmv":
+		return "video/x-ms-wmv"
+	case "3gp", "3gpp":
+		return "video/3gpp"
+	case "rm", "rmvb":
+		return "application/vnd.rn-realmedia"
+	case "asf", "asx":
+		return "video/x-ms-asf"
+	case "wvx":
+		return "video/x-ms-wvx"
+	default:
+		return "video/mp4"
+	}
 }
 
 // maybeDispatchImage extracts local or selected-model OCR (native text for SVG)
@@ -425,6 +533,51 @@ func encodeMediaImage(img image.Image) string {
 	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
 }
 
+// visionTarget is one resolved IMAGE2TEXT target for an image or video
+// description call.
+type visionTarget struct {
+	driver    modelModule.ModelDriver
+	modelName string
+	// modelID: the tenant-model ID (a gp- member when modelRef is a gp-
+	// group) the target resolved from; the flip retires exactly it.
+	modelID   string
+	apiConfig *modelModule.APIConfig
+	// fromGroup: the target was resolved from the gp- group member. A
+	// fallback to the tenant default says nothing about any member's
+	// health, so its failures must not flip one.
+	fromGroup bool
+}
+
+// resolveVisionTarget resolves the per-call IMAGE2TEXT target or the tenant
+// default, logging a per-call fallback warning when the explicit reference
+// does not resolve. media names the calling dispatch in that warning.
+func resolveVisionTarget(ctx context.Context, db *gorm.DB, tenantID, modelRef, media string) (*visionTarget, error) {
+	target := &visionTarget{}
+	var err error
+	primary := false
+	if modelRef != "" {
+		target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveModelConfig(ctx, db, tenantID, entity.ModelTypeImage2Text, modelRef)
+		if err == nil {
+			primary = true
+		} else {
+			common.Warn(fmt.Sprintf("media dispatch %s: per-call VLM resolve failed, falling back to tenant default", media),
+				zap.String("modelRef", modelRef), zap.String("tenant", tenantID), zap.Error(err))
+			target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
+		}
+	} else {
+		target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
+	}
+	if err == nil && target.driver == nil {
+		err = fmt.Errorf("no usable vision model")
+	}
+	if err != nil {
+		return nil, err
+	}
+	_, refIsGroup := common.ParseGroupModelRef(modelRef)
+	target.fromGroup = refIsGroup && primary
+	return target, nil
+}
+
 func describeImage(
 	ctx context.Context,
 	db *gorm.DB,
@@ -448,44 +601,6 @@ func describeImage(
 	// failover: resolution errors are terminal; only an invocation that
 	// actually targeted a resolved gp- member flips it inactive and replays.
 	modelRef := vision.modelID
-	type imageVisionTarget struct {
-		driver    modelModule.ModelDriver
-		modelName string
-		// modelID: the tenant-model ID (a gp- member when modelRef is a gp-
-		// group) the target resolved from; the flip retires exactly it.
-		modelID   string
-		apiConfig *modelModule.APIConfig
-		// fromGroup: the target was resolved from the gp- group member. A
-		// fallback to the tenant default says nothing about any member's
-		// health, so its failures must not flip one.
-		fromGroup bool
-	}
-	resolveTarget := func(ctx context.Context) (*imageVisionTarget, error) {
-		target := &imageVisionTarget{}
-		var err error
-		primary := false
-		if modelRef != "" {
-			target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveModelConfig(ctx, db, tenantID, entity.ModelTypeImage2Text, modelRef)
-			if err == nil {
-				primary = true
-			} else {
-				common.Warn("media dispatch image: per-call VLM resolve failed, falling back to tenant default",
-					zap.String("modelRef", modelRef), zap.String("tenant", tenantID), zap.Error(err))
-				target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
-			}
-		} else {
-			target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
-		}
-		if err == nil && target.driver == nil {
-			err = fmt.Errorf("no usable vision model")
-		}
-		if err != nil {
-			return nil, err
-		}
-		_, refIsGroup := common.ParseGroupModelRef(modelRef)
-		target.fromGroup = refIsGroup && primary
-		return target, nil
-	}
 
 	// The global enhancement prompt wins; the image family's legacy system_prompt
 	// (the key the parser's image branch used) stays readable for canvases
@@ -505,14 +620,14 @@ func describeImage(
 		},
 	}}
 	visionFlag := true
-	var target *imageVisionTarget
+	var target *visionTarget
 	var resp *modelModule.ChatResponse
 	err := dao.InvokeWithGroupFailover(ctx, db, tenantID, entity.ModelTypeImage2Text, modelRef,
-		func(ctx context.Context) (*imageVisionTarget, error) {
+		func(ctx context.Context) (*visionTarget, error) {
 			target = nil
-			return resolveTarget(ctx)
+			return resolveVisionTarget(ctx, db, tenantID, modelRef, "image")
 		}, nil,
-		func(ctx context.Context, t *imageVisionTarget) error {
+		func(ctx context.Context, t *visionTarget) error {
 			target = t
 			chatModel := modelModule.NewChatModel(t.driver, &t.modelName, t.apiConfig)
 			finish := agentruntime.TrackIO(ctx, "Parser", "VLM", "media=image")
@@ -521,7 +636,7 @@ func describeImage(
 			resp = r
 			return invErr
 		},
-		func(t *imageVisionTarget) string { return t.modelID },
+		func(t *visionTarget) string { return t.modelID },
 		func(failErr error) bool {
 			return target != nil && target.fromGroup && groupModelFailoverCanRetry(failErr)
 		})

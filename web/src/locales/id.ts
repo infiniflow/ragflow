@@ -416,7 +416,7 @@ export default {
         <li>Setiap baris dalam tabel akan diperlakukan sebagai potongan.</li>
         </ul>`,
       picture: `
-        <p>File gambar didukung. Video akan segera hadir.</p><p>
+        <p>File gambar dan video didukung.</p><p>
         Jika gambar memiliki teks di dalamnya, OCR diterapkan untuk mengekstrak teks sebagai deskripsi teksnya.
         </p><p>
         Jika teks yang diekstrak oleh OCR tidak cukup, LLM visual digunakan untuk mendapatkan deskripsi.

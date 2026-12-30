@@ -52,6 +52,12 @@ func (v *VllmModel) Name() string {
 	return "VLLM"
 }
 
+// SupportsVideoURL reports that vLLM forwards video_url content blocks to
+// models that accept video input.
+func (v *VllmModel) SupportsVideoURL() bool {
+	return true
+}
+
 // applyVllmCompatibleThinking maps Qwen3 controls to the chat-template payload
 // expected by vLLM while preserving the generic thinking payload for other models.
 func applyVllmCompatibleThinking(reqBody map[string]interface{}, modelName string, config *ChatConfig) {

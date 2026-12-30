@@ -29,7 +29,7 @@ import {
 /**
  * Validates that each file can be parsed under the Parser operator config it
  * actually runs with: the file type must be declared in the operator setups,
- * and audio/video additionally need their model configured.
+ * and audio additionally needs its ASR model configured.
  */
 export function useParserGapValidation() {
   const { knowledgeBase, loading } = useKnowledgeBaseContext();

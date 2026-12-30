@@ -621,7 +621,7 @@ Beispiel: Eine 1 KB Nachricht mit 1024-dim Einbettung verwendet ~9 KB. Das Stand
     <li>Jede Zeile in der Tabelle wird als Chunk behandelt.</li>
     </ul>`,
       picture: `
-    <p>Bilddateien werden unterstützt, Videounterstützung folgt in Kürze.</p><p>
+    <p>Bild- und Videodateien werden unterstützt.</p><p>
     Diese Methode verwendet ein OCR-Modell, um Texte aus Bildern zu extrahieren.
     </p><p>
     Wenn der vom OCR-Modell extrahierte Text als unzureichend angesehen wird, wird ein bestimmtes visuelles LLM verwendet, um eine Beschreibung des Bildes zu liefern.

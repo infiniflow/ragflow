@@ -1102,35 +1102,422 @@ func picturePNG(t *testing.T) []byte {
 	return data.Bytes()
 }
 
-// TestMaybeDispatchVideoRejectsExplicitly pins the runtime backstop behind the
-// frontend parse block: a video file whose setups declare the video family
-// gets an explicit "not yet supported" error (not a silent fallback), while
-// configs without a video family fall through to the generic dispatch path.
-func TestMaybeDispatchVideoRejectsExplicitly(t *testing.T) {
-	ctx := t.Context()
+// videoTestDriver records the video description request while satisfying only
+// the methods the video branch calls. Embedding ModelDriver supplies the rest
+// of the interface.
+type videoTestDriver struct {
+	modelModule.ModelDriver
+	name          string
+	supportsVideo bool
+	mu            sync.Mutex
+	calls         int
+	modelName     string
+	messages      []modelModule.Message
+	config        *modelModule.ChatConfig
+	answer        string
+	err           error
+}
+
+func (d *videoTestDriver) Name() string { return d.name }
+
+func (d *videoTestDriver) SupportsVideoURL() bool { return d.supportsVideo }
+
+func (d *videoTestDriver) ChatWithMessages(ctx context.Context, modelName string, messages []modelModule.Message, apiConfig *modelModule.APIConfig, chatModelConfig *modelModule.ChatConfig, usage *common.ModelUsage) (*modelModule.ChatResponse, error) {
+	d.mu.Lock()
+	d.calls++
+	d.modelName = modelName
+	d.messages = append([]modelModule.Message(nil), messages...)
+	d.config = chatModelConfig
+	d.mu.Unlock()
+	if d.err != nil {
+		return nil, d.err
+	}
+	ans := d.answer
+	return &modelModule.ChatResponse{Answer: &ans}, nil
+}
+
+func TestMaybeDispatchVideoRequestAndResult(t *testing.T) {
+	origResolver := resolveTenantModelByType
+	t.Cleanup(func() { resolveTenantModelByType = origResolver })
+
+	drv := &videoTestDriver{name: "vLLM", supportsVideo: true, answer: "a video description"}
+	resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+		return drv, "video-model", "model-id", &modelModule.APIConfig{}, 0, nil
+	}
+
+	data := []byte("mp4-bytes")
+	setups := defaultSetups()
+	setups["video"]["prompt"] = "Describe the scene"
+	res, handled, err := maybeDispatchVideo(t.Context(), nil, utility.FileTypeVIDEO, "clip.mp4", data,
+		map[string]any{"tenant_id": "t1", "lang": "Japanese"}, setups, visionSettings{})
+	if err != nil || !handled {
+		t.Fatalf("err = %v, handled = %v", err, handled)
+	}
+	if drv.calls != 1 {
+		t.Fatalf("calls = %d, want 1", drv.calls)
+	}
+	if drv.modelName != "video-model" {
+		t.Fatalf("modelName = %q, want video-model", drv.modelName)
+	}
+	if drv.config == nil || drv.config.Vision == nil || !*drv.config.Vision {
+		t.Fatalf("config = %#v, want Vision=true", drv.config)
+	}
+	if len(drv.messages) != 1 || drv.messages[0].Role != "user" {
+		t.Fatalf("messages = %#v, want one user message", drv.messages)
+	}
+	parts, ok := drv.messages[0].Content.([]interface{})
+	if !ok || len(parts) != 2 {
+		t.Fatalf("content = %#v, want two content blocks", drv.messages[0].Content)
+	}
+	videoPart, ok := parts[0].(map[string]any)
+	if !ok || videoPart["type"] != "video_url" {
+		t.Fatalf("first block = %#v, want video_url", parts[0])
+	}
+	videoURL, ok := videoPart["video_url"].(map[string]any)
+	if !ok {
+		t.Fatalf("video_url = %#v, want object", videoPart["video_url"])
+	}
+	wantURI := "data:video/mp4;base64," + base64.StdEncoding.EncodeToString(data)
+	if videoURL["url"] != wantURI {
+		t.Fatalf("video url = %#v, want %q", videoURL["url"], wantURI)
+	}
+	textPart, ok := parts[1].(map[string]any)
+	if !ok || textPart["type"] != "text" {
+		t.Fatalf("second block = %#v, want text", parts[1])
+	}
+	if textPart["text"] != "Describe the scene\n\nRespond in Japanese." {
+		t.Fatalf("prompt = %#v", textPart["text"])
+	}
+	if len(res.JSON) != 1 {
+		t.Fatalf("JSON len = %d, want 1", len(res.JSON))
+	}
+	item := res.JSON[0].ToMap()
+	if item["text"] != "a video description" || item["doc_type_kwd"] != "text" {
+		t.Fatalf("item = %#v, want text item with description", item)
+	}
+}
+
+func TestMaybeDispatchVideoPromptPrecedence(t *testing.T) {
+	origResolver := resolveTenantModelByType
+	t.Cleanup(func() { resolveTenantModelByType = origResolver })
+
+	for _, tc := range []struct {
+		name       string
+		inputs     map[string]any
+		global     string
+		family     string
+		language   string
+		wantPrompt string
+	}{
+		{
+			name:       "global prompt and explicit language win",
+			inputs:     map[string]any{"tenant_id": "t1", "lang": "Japanese"},
+			global:     "global prompt",
+			family:     "family prompt",
+			language:   "French",
+			wantPrompt: "global prompt\n\nRespond in French.",
+		},
+		{
+			name:       "family prompt with dataset language",
+			inputs:     map[string]any{"tenant_id": "t1", "lang": "Japanese"},
+			family:     "family prompt",
+			wantPrompt: "family prompt\n\nRespond in Japanese.",
+		},
+		{
+			name:       "default prompt with dataset language",
+			inputs:     map[string]any{"tenant_id": "t1", "lang": "Chinese"},
+			wantPrompt: defaultVideoVisionPrompt("Chinese"),
+		},
+		{
+			name:       "explicit language overrides dataset for default prompt",
+			inputs:     map[string]any{"tenant_id": "t1", "lang": "Japanese"},
+			language:   "French",
+			wantPrompt: defaultVideoVisionPrompt("French"),
+		},
+		{
+			name:       "default prompt language",
+			inputs:     map[string]any{"tenant_id": "t1"},
+			wantPrompt: defaultVideoVisionPrompt("English"),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			drv := &videoTestDriver{name: "vLLM", supportsVideo: true, answer: "captured"}
+			resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+				return drv, "vision", "", &modelModule.APIConfig{}, 0, nil
+			}
+			setups := defaultSetups()
+			setups["video"]["prompt"] = tc.family
+			_, handled, err := maybeDispatchVideo(t.Context(), nil, utility.FileTypeVIDEO, "clip.mp4", []byte("video-bytes"),
+				tc.inputs, setups, visionSettings{systemPrompt: tc.global, language: tc.language})
+			if err != nil || !handled {
+				t.Fatalf("err = %v, handled = %v", err, handled)
+			}
+			got, ok := firstUserText(drv.messages)
+			if !ok {
+				t.Fatalf("no text block captured: %#v", drv.messages)
+			}
+			if got != tc.wantPrompt {
+				t.Fatalf("prompt = %q, want %q", got, tc.wantPrompt)
+			}
+		})
+	}
+}
+
+func TestMaybeDispatchVideoExplicitModelAndFallback(t *testing.T) {
+	origTenant := resolveTenantModelByType
+	origModel := resolveModelConfig
+	t.Cleanup(func() {
+		resolveTenantModelByType = origTenant
+		resolveModelConfig = origModel
+	})
+
+	t.Run("explicit model reference is used", func(t *testing.T) {
+		drv := &videoTestDriver{name: "vLLM", supportsVideo: true, answer: "explicit"}
+		var gotRef string
+		var gotType entity.ModelType
+		tenantCalled := false
+		resolveModelConfig = func(_ context.Context, _ *gorm.DB, _ string, modelType entity.ModelType, ref string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+			gotRef = ref
+			gotType = modelType
+			return drv, "custom-vlm", "custom-id", &modelModule.APIConfig{}, 0, nil
+		}
+		resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+			tenantCalled = true
+			return nil, "", "", nil, 0, errors.New("must not be called")
+		}
+		res, handled, err := maybeDispatchVideo(t.Context(), nil, utility.FileTypeVIDEO, "clip.mp4", []byte("video-bytes"),
+			map[string]any{"tenant_id": "t1"}, defaultSetups(), visionSettings{modelID: "custom@Provider"})
+		if err != nil || !handled {
+			t.Fatalf("err = %v, handled = %v", err, handled)
+		}
+		if gotRef != "custom@Provider" || gotType != entity.ModelTypeImage2Text {
+			t.Fatalf("resolved ref=%q type=%q", gotRef, gotType)
+		}
+		if tenantCalled {
+			t.Fatal("tenant default resolver must not be called when explicit ref resolves")
+		}
+		if drv.modelName != "custom-vlm" || res.JSON[0].ToMap()["text"] != "explicit" {
+			t.Fatalf("modelName=%q res=%v", drv.modelName, res.JSON)
+		}
+	})
+
+	t.Run("unresolved explicit reference falls back to tenant default", func(t *testing.T) {
+		drv := &videoTestDriver{name: "vLLM", supportsVideo: true, answer: "fallback"}
+		tenantCalled := false
+		resolveModelConfig = func(context.Context, *gorm.DB, string, entity.ModelType, string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+			return nil, "", "", nil, 0, errors.New("missing model")
+		}
+		resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+			tenantCalled = true
+			return drv, "tenant-default", "tenant-id", &modelModule.APIConfig{}, 0, nil
+		}
+		res, handled, err := maybeDispatchVideo(t.Context(), nil, utility.FileTypeVIDEO, "clip.mp4", []byte("video-bytes"),
+			map[string]any{"tenant_id": "t1"}, defaultSetups(), visionSettings{modelID: "missing@Provider"})
+		if err != nil || !handled {
+			t.Fatalf("err = %v, handled = %v", err, handled)
+		}
+		if !tenantCalled || drv.modelName != "tenant-default" || res.JSON[0].ToMap()["text"] != "fallback" {
+			t.Fatalf("tenantCalled=%v modelName=%q res=%v", tenantCalled, drv.modelName, res.JSON)
+		}
+	})
+}
+
+func TestMaybeDispatchVideoUnsupportedDriver(t *testing.T) {
+	origResolver := resolveTenantModelByType
+	t.Cleanup(func() { resolveTenantModelByType = origResolver })
+
+	drv := &videoTestDriver{name: "Google", supportsVideo: false, answer: "must not be called"}
+	resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+		return drv, "gemini-model", "", &modelModule.APIConfig{}, 0, nil
+	}
+	_, handled, err := maybeDispatchVideo(t.Context(), nil, utility.FileTypeVIDEO, "clip.mp4", []byte("video-bytes"),
+		map[string]any{"tenant_id": "t1"}, defaultSetups(), visionSettings{})
+	if !handled {
+		t.Fatal("handled = false, want true")
+	}
+	if err == nil {
+		t.Fatal("err = nil, want unsupported driver error")
+	}
+	if !strings.Contains(err.Error(), `parser: video model provider "Google" does not support video input`) {
+		t.Fatalf("err = %v", err)
+	}
+	if !errors.Is(err, errVideoInputUnsupported) {
+		t.Fatalf("err = %v, want errVideoInputUnsupported", err)
+	}
+	if groupModelFailoverCanRetry(err) || groupModelFailoverCanRetry(errVideoInputUnsupported) {
+		t.Fatal("unsupported video input must not be retryable for group failover")
+	}
+	if drv.calls != 0 {
+		t.Fatalf("ChatWithMessages calls = %d, want 0", drv.calls)
+	}
+}
+
+func TestMaybeDispatchVideoErrors(t *testing.T) {
+	origResolver := resolveTenantModelByType
+	t.Cleanup(func() { resolveTenantModelByType = origResolver })
+
+	providerErr := errors.New("provider failed")
+
+	tests := []struct {
+		name      string
+		inputs    map[string]any
+		binary    []byte
+		resolver  func() (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error)
+		wantText  string
+		wantIsErr error
+	}{
+		{
+			name:     "missing tenant",
+			inputs:   map[string]any{},
+			binary:   []byte("video-bytes"),
+			wantText: "tenant_id",
+		},
+		{
+			name:     "empty payload",
+			inputs:   map[string]any{"tenant_id": "t1"},
+			binary:   nil,
+			wantText: "empty",
+		},
+		{
+			name:   "no usable model",
+			inputs: map[string]any{"tenant_id": "t1"},
+			binary: []byte("video-bytes"),
+			resolver: func() (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
+				return nil, "", "", nil, nil
+			},
+			wantText: "no usable vision model",
+		},
+		{
+			name:   "blank answer",
+			inputs: map[string]any{"tenant_id": "t1"},
+			binary: []byte("video-bytes"),
+			resolver: func() (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
+				return &videoTestDriver{name: "vLLM", supportsVideo: true, answer: "   "}, "video-model", "", &modelModule.APIConfig{}, nil
+			},
+			wantText: "empty description",
+		},
+		{
+			name:   "provider error wrapped",
+			inputs: map[string]any{"tenant_id": "t1"},
+			binary: []byte("video-bytes"),
+			resolver: func() (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
+				return &videoTestDriver{name: "vLLM", supportsVideo: true, err: providerErr}, "video-model", "", &modelModule.APIConfig{}, nil
+			},
+			wantText:  "provider failed",
+			wantIsErr: providerErr,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+				if tc.resolver == nil {
+					t.Error("model resolver must not be called")
+					return nil, "", "", nil, 0, errors.New("unexpected resolver call")
+				}
+				drv, name, id, cfg, err := tc.resolver()
+				return drv, name, id, cfg, 0, err
+			}
+			_, handled, err := maybeDispatchVideo(t.Context(), nil, utility.FileTypeVIDEO, "clip.mp4", tc.binary,
+				tc.inputs, defaultSetups(), visionSettings{})
+			if !handled {
+				t.Fatal("handled = false, want true")
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantText) {
+				t.Fatalf("err = %v, want substring %q", err, tc.wantText)
+			}
+			if tc.wantIsErr != nil && !errors.Is(err, tc.wantIsErr) {
+				t.Fatalf("err = %v, want errors.Is(%v)", err, tc.wantIsErr)
+			}
+		})
+	}
+}
+
+func TestMaybeDispatchVideoPassThrough(t *testing.T) {
+	original := resolveTenantModelByType
+	t.Cleanup(func() { resolveTenantModelByType = original })
+	resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+		t.Fatal("model resolver must not be called for a pass-through")
+		return nil, "", "", nil, 0, nil
+	}
 	inputs := map[string]any{"tenant_id": "t1"}
 
-	// Main path: standard component defaults declare the video family, so the
-	// branch handles the file and fails loudly.
-	_, handled, err := maybeDispatchVideo(ctx, nil, utility.FileTypeVIDEO, "clip.mov", []byte("mov-bytes"), inputs, defaultSetups())
-	if !handled {
-		t.Fatal("maybeDispatchVideo did not handle a video file with a video setup")
-	}
-	if err == nil || !strings.Contains(err.Error(), "not yet supported") {
-		t.Fatalf("video error = %v, want explicit not-yet-supported", err)
-	}
-
-	// Without a video family the branch stays out of the way; the generic
-	// dispatch path (GetParser "unsupported file type") answers instead.
-	_, handled, err = maybeDispatchVideo(ctx, nil, utility.FileTypeVIDEO, "clip.mov", []byte("mov-bytes"), inputs, map[string]schema.ParserSetup{})
+	_, handled, err := maybeDispatchVideo(t.Context(), nil, utility.FileTypeVIDEO, "clip.mov", []byte("mov-bytes"), inputs, map[string]schema.ParserSetup{}, visionSettings{})
 	if handled || err != nil {
 		t.Fatalf("handled = %v, err = %v, want pass-through without a video setup", handled, err)
 	}
-
-	// Non-video files never enter the video branch.
-	_, handled, err = maybeDispatchVideo(ctx, nil, utility.FileTypeVISUAL, "photo.jpg", []byte("jpeg-bytes"), inputs, defaultSetups())
+	_, handled, err = maybeDispatchVideo(t.Context(), nil, utility.FileTypeVISUAL, "photo.jpg", []byte("jpeg-bytes"), inputs, defaultSetups(), visionSettings{})
 	if handled || err != nil {
-		t.Fatalf("handled = %v, err = %v, want pass-through for images", handled, err)
+		t.Fatalf("handled = %v, err = %v, want pass-through for non-video files", handled, err)
+	}
+}
+
+func TestVideoMIME(t *testing.T) {
+	for _, tc := range []struct {
+		filename string
+		want     string
+	}{
+		{"clip.mp4", "video/mp4"},
+		{"clip.MOV", "video/quicktime"},
+		{"clip.avi", "video/x-msvideo"},
+		{"clip.mkv", "video/x-matroska"},
+		{"clip.webm", "video/webm"},
+		{"clip.flv", "video/x-flv"},
+		{"clip.mpeg", "video/mpeg"},
+		{"clip.mpg", "video/mpeg"},
+		{"clip.wmv", "video/x-ms-wmv"},
+		{"clip.3gp", "video/3gpp"},
+		{"clip.3gpp", "video/3gpp"},
+		{"clip.rm", "application/vnd.rn-realmedia"},
+		{"clip.rmvb", "application/vnd.rn-realmedia"},
+		{"clip.asf", "video/x-ms-asf"},
+		{"clip.dat", "video/mpeg"},
+		{"clip.asx", "video/x-ms-asf"},
+		{"clip.wvx", "video/x-ms-wvx"},
+		{"clip.mpe", "video/mpeg"},
+		{"clip.mpa", "video/mpeg"},
+		{"clip.unknown", "video/mp4"},
+		{"no-extension", "video/mp4"},
+	} {
+		if got := videoMIME(tc.filename); got != tc.want {
+			t.Errorf("videoMIME(%q) = %q, want %q", tc.filename, got, tc.want)
+		}
+	}
+}
+
+func TestParserComponentInvokeVideoWithPictureConfig(t *testing.T) {
+	origResolver := resolveTenantModelByType
+	t.Cleanup(func() { resolveTenantModelByType = origResolver })
+
+	drv := &videoTestDriver{name: "vLLM", supportsVideo: true, answer: "video description"}
+	resolveTenantModelByType = func(context.Context, *gorm.DB, string, entity.ModelType) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
+		return drv, "video-model", "", &modelModule.APIConfig{}, 0, nil
+	}
+
+	component, err := NewParserComponent(map[string]any{
+		"enable_vision_enhancement": false,
+		"vlm":                       map[string]any{"llm_id": ""},
+		"image":                     map[string]any{"ocr_enabled": true},
+		"video":                     map[string]any{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := component.Invoke(t.Context(), nil, map[string]any{
+		"name":      "movie.mp4",
+		"file_type": "video",
+		"binary":    []byte("mp4-bytes"),
+		"tenant_id": "t1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, ok := out["json"].([]parser.DocItem)
+	if !ok || len(items) != 1 {
+		t.Fatalf("json = %T/%d, want one text item", out["json"], len(items))
+	}
+	if got := items[0].ToMap()["text"]; got != "video description" {
+		t.Fatalf("text = %#v, want video description", got)
 	}
 }
 

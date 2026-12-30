@@ -682,12 +682,6 @@ export default {
         '{{name}}（{{fileType}}）：目前的解析設定不支援此檔案類型，將自動切換為內建的 {{parser}} 設定',
       fileTypeUnsupportedManualSwitch:
         '{{name}}（{{fileType}}）：目前的解析設定不支援此檔案類型，請於上傳後手動切換解析方式',
-      fileTypeVideoUnsupported:
-        '{{name}}（{{fileType}}）：暫不支援解析影片檔案',
-      videoUnsupportedAfterUploadHint:
-        '可繼續上傳，但暫不支援解析影片檔案，上傳後將不會進行處理。',
-      videoUnsupportedParseHint:
-        '暫不支援解析影片檔案，請刪除此檔案或將其轉換為支援的格式。',
       manualSwitchAfterUploadHint:
         '可繼續上傳，上傳後再手動切換這些檔案的解析方式。',
       mixedSwitchAfterUploadHint:
@@ -967,7 +961,7 @@ export default {
           `,
       table: `支援<p><b>XLSX</b>和<b>csv/txt</b>格式文件。</p><p>以下是一些提示： <ul> <li>对于Csv或Txt文件，列之间的分隔符为 <em><b>tab</b></em>。</li> <li>第一行必须是列标题。</li> <li>列标题必须是有意义的术语，以便我们的大語言模型能够理解。列举一些同义词时最好使用斜杠<i>'/'</i>来分隔，甚至更好使用方括号枚举值，例如 <i>“性別/性別（男性，女性）”</i>.<p>以下是标题的一些示例：<ol> <li>供应商/供货商<b>'tab'</b>顏色（黃色、紅色、棕色）<b>'tab'</b>性別（男、女）<b>'tab'</B>尺码（m、l、xl、xxl）</li> <li>姓名/名字<b>'tab'</b>電話/手機/微信<b>'tab'</b>最高学历（高中，职高，硕士，本科，博士，初中，中技，中专，专科，专升本，mpa，mba，emba）</li> </ol> </p> </li> <li>表中的每一行都将被视为一个块。</li> </ul>`,
       picture: `
-       <p>支援圖像文件。影片即將推出。</p><p>
+       <p>支援圖像和影片文件。影片由所設定的視覺模型描述，該模型須透過 vLLM 或 OpenAI-API-Compatible 供應商提供。</p><p>
         如果圖片中有文字，則應用 OCR 提取文字作為其文字描述。
         </p><p>
         如果OCR提取的文本不夠，可以使用視覺LLM來取得描述。

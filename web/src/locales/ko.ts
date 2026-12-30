@@ -502,12 +502,6 @@ export default {
         '{{name}} ({{fileType}}): 현재 파서 설정에서 지원되지 않음. 기본 제공 {{parser}} 설정으로 자동 전환됩니다',
       fileTypeUnsupportedManualSwitch:
         '{{name}} ({{fileType}}): 현재 파서 설정에서 지원되지 않음. 업로드 후 파싱 방식을 직접 변경하세요',
-      fileTypeVideoUnsupported:
-        '{{name}} ({{fileType}}): 동영상 파일은 아직 파싱할 수 없음',
-      videoUnsupportedAfterUploadHint:
-        '업로드는 계속할 수 있지만, 동영상 파일은 아직 파싱할 수 없어 처리되지 않습니다.',
-      videoUnsupportedParseHint:
-        '동영상 파일은 아직 파싱할 수 없습니다. 이 파일을 삭제하거나 지원되는 형식으로 변환하세요.',
       reselectParserAfterUploadHint:
         '업로드를 계속하면 시스템이 이 파일들을 지원되는 기본 제공 구문 분석 구성으로 자동 전환합니다.',
       manualSwitchAfterUploadHint:
@@ -1040,7 +1034,7 @@ export default {
     <li>표의 모든 행은 chunk로 처리됩니다.</li>
     </ul>`,
       picture: `
-    <p>이미지 파일을 지원하며, 동영상 지원은 곧 제공될 예정입니다.</p><p>
+    <p>이미지 및 동영상 파일을 지원합니다.</p><p>
     이 방법은 OCR 모델을 사용하여 이미지에서 텍스트를 추출합니다.
     </p><p>
     OCR 모델이 추출한 텍스트가 불충분하다고 판단되면 지정된 비전 LLM을 사용하여 이미지 설명을 제공합니다.

@@ -202,10 +202,10 @@ func FilenameType(filename string) FileType {
 	}
 
 	// Video is admitted at upload in the legacy visual bucket and routed to the
-	// picture pipeline; parsing is blocked later (no parser implements video
-	// analysis). Keep the admission here so every video container in the shared
-	// set passes the upload gate, including webm/flv/3gp/3gpp which the old
-	// bucket missed.
+	// picture pipeline, whose video dispatch describes it with the configured
+	// vision model. Keep the admission here so every video container in the
+	// shared set passes the upload gate, including webm/flv/3gp/3gpp which the
+	// old bucket missed.
 	if IsVideoFilename(normalized) {
 		return FileTypeVISUAL
 	}

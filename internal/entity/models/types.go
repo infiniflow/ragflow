@@ -109,6 +109,24 @@ type ImageOCREndpointResolver interface {
 	ResolveImageOCREndpoint(apiConfig *APIConfig) (string, error)
 }
 
+// VideoURLSupporter is an optional capability: the driver forwards
+// "video_url" content blocks unchanged. It is opt-in because drivers with
+// similar chat APIs silently drop unknown content blocks instead of rejecting
+// them, so accepting image_url does not imply video_url support.
+type VideoURLSupporter interface {
+	SupportsVideoURL() bool
+}
+
+// SupportsVideoURL reports whether driver explicitly opts into video_url
+// content blocks. Nil-safe.
+func SupportsVideoURL(driver ModelDriver) bool {
+	if driver == nil {
+		return false
+	}
+	supporter, ok := driver.(VideoURLSupporter)
+	return ok && supporter.SupportsVideoURL()
+}
+
 type ChatResponse struct {
 	Answer        *string                  `json:"answer"`
 	ReasonContent *string                  `json:"reason_content"`

@@ -307,7 +307,7 @@ export default {
       <li>Mỗi hàng trong bảng sẽ được coi là một khối.</li>
       </ul>`,
       picture: `
-      <p>Các tệp hình ảnh được hỗ trợ, với hỗ trợ video sắp ra mắt.</p><p>
+      <p>Các tệp hình ảnh và video được hỗ trợ.</p><p>
       Phương pháp này sử dụng mô hình OCR để trích xuất văn bản từ hình ảnh.
       </p><p>
       Nếu văn bản được trích xuất bởi mô hình OCR được coi là không đủ, một LLM hình ảnh được chỉ định sẽ được sử dụng để cung cấp mô tả về hình ảnh.

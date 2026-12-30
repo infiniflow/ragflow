@@ -243,12 +243,6 @@ export default {
         '{{name}}（{{fileType}}）：現在のパーサー設定では対応していません。組み込みの {{parser}} 設定に自動で切り替わります',
       fileTypeUnsupportedManualSwitch:
         '{{name}}（{{fileType}}）：現在のパーサー設定では対応していません。アップロード後に解析方法を手動で切り替えてください',
-      fileTypeVideoUnsupported:
-        '{{name}}（{{fileType}}）：動画ファイルはまだ解析できません',
-      videoUnsupportedAfterUploadHint:
-        'アップロードは続けられますが、動画ファイルはまだ解析できず、処理されません。',
-      videoUnsupportedParseHint:
-        '動画ファイルはまだ解析できません。このファイルを削除するか、対応形式に変換してください。',
       infoFields: {
         name: '名前',
         size: 'サイズ',
@@ -706,7 +700,7 @@ export default {
     </ul>`,
 
       picture: `
-    <p>画像ファイルが対応しています。動画対応は近日公開予定です。</p><p>
+    <p>画像ファイルと動画ファイルに対応しています。</p><p>
     この方法ではOCRモデルを使用して画像からテキストを抽出します。
     </p><p>
     OCRモデルで抽出されたテキストが不十分と見なされた場合、指定された視覚LLMが画像の説明を提供します。

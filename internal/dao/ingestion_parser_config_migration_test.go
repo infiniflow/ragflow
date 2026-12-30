@@ -156,6 +156,10 @@ func TestMigrateParserChunkerTokenizerConfig(t *testing.T) {
 			want:   `{"Parser:HipSignsRhyme":{"pdf":{"remove_header_footer":true,"remove_toc":false,"parse_method":"deepdoc"}}}`,
 		},
 		{name: "retired settings are deleted", input: `{"html4excel":true,"task_page_size":256,"video_prompt":"x"}`, want: `{}`},
+		{name: "video prompt reaches the picture family", parser: "picture", input: `{"video_prompt":"Describe the action"}`, want: `{"Parser:ViewsCaptureLight":{"video":{"prompt":"Describe the action"}}}`},
+		{name: "existing video prompt wins", parser: "picture", input: `{"video_prompt":"flat prompt","Parser:ViewsCaptureLight":{"video":{"prompt":"existing prompt"}}}`, want: `{"Parser:ViewsCaptureLight":{"video":{"prompt":"existing prompt"}}}`},
+		{name: "blank video prompt writes nothing", parser: "picture", input: `{"video_prompt":"   "}`, want: `{}`},
+		{name: "video prompt is retired without a video family", parser: "general", input: `{"video_prompt":"x"}`, want: `{}`},
 		{name: "no owned keys", input: `{"chunk_method":"naive","topn_tags":5}`, want: `{"chunk_method":"naive","topn_tags":5}`},
 		{name: "empty config", input: `{}`, want: `{}`},
 		{name: "canvas rows are skipped", pipeline: ptrString("canvas-1"), input: `{"layout_recognize":true,"chunk_token_num":128}`, want: `{"layout_recognize":true,"chunk_token_num":128}`},
@@ -217,6 +221,7 @@ func TestMigrateParserChunkerTokenizerConfigRejectsMalformedValues(t *testing.T)
 		`{"table_column_roles":"a"}`,
 		`{"table_column_names":"a"}`,
 		`{"filename_embd_weight":"heavy"}`,
+		`{"video_prompt":5}`,
 		`{"table_result_type":2}`,
 		`{"layout_recognize":""}`,
 	} {

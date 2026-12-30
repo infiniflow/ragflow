@@ -918,7 +918,7 @@ Nümunə: 1024 ölçülü vektor təsviri olan 1 KB-lıq mesaj ~9 KB yer tutur. 
     <li>Cədvəldəki hər sətir bir hissə kimi qəbul ediləcək.</li>
     </ul>`,
       picture: `
-    <p>Şəkil faylları dəstəklənir, video dəstəyi isə tezliklə əlavə olunacaq.</p><p>
+    <p>Şəkil və video faylları dəstəklənir.</p><p>
     Bu üsul şəkillərdən mətn çıxarmaq üçün OCR modelindən istifadə edir.
     </p><p>
     OCR modelinin çıxardığı mətn yetərsiz hesab edilərsə, şəklin təsvirini vermək üçün təyin olunmuş vizual LLM-dən istifadə ediləcək.

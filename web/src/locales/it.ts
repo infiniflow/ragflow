@@ -845,7 +845,7 @@ Esempio: un messaggio di 1 KB con embedding a 1024 dimensioni usa ~9 KB. Il limi
     <li>Ogni riga nella tabella sarà trattata come un chunk.</li>
     </ul>`,
       picture: `
-    <p>I file immagine sono supportati, con supporto video in arrivo.</p><p>
+    <p>I file immagine e video sono supportati.</p><p>
     Questo metodo impiega un modello OCR per estrarre testi dalle immagini.
     </p><p>
     Se il testo estratto dal modello OCR è ritenuto insufficiente, un LLM visivo specificato sarà usato per fornire una descrizione dell'immagine.

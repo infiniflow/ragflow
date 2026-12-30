@@ -568,12 +568,6 @@ export default {
         '{{name}}（{{fileType}}）：当前解析配置不支持该文件类型，将自动切换为内置 {{parser}} 配置',
       fileTypeUnsupportedManualSwitch:
         '{{name}}（{{fileType}}）：当前解析配置不支持该文件类型，上传后可手动切换解析配置',
-      fileTypeVideoUnsupported:
-        '{{name}}（{{fileType}}）：视频文件暂不支持解析',
-      videoUnsupportedAfterUploadHint:
-        '可继续上传，但视频文件暂不支持解析，上传后不会被处理。',
-      videoUnsupportedParseHint:
-        '视频文件暂不支持解析，请删除该文件或转换为受支持的格式。',
       reselectParserAfterUploadHint:
         '可继续上传，系统将自动切换至支持这些文件类型的内置解析配置。',
       manualSwitchAfterUploadHint:
@@ -1076,7 +1070,7 @@ export default {
     <li>表中的每一行都将被视为一个块。</li>
     </ul>`,
       picture: `
-      <p>支持图像文件。 视频即将推出。</p><p>
+      <p>支持图像和视频文件。视频由所配置的视觉模型描述，该模型须通过 vLLM 或 OpenAI-API-Compatible 供应商提供。</p><p>
       如果图片中有文字，则应用 OCR 提取文字作为其文字描述。
       </p><p>
       如果OCR提取的文本不够，可以使用视觉LLM来获取描述。

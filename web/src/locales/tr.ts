@@ -472,12 +472,6 @@ Prosedürel Bellek: Öğrenilen beceriler, alışkanlıklar ve otomatik prosedü
         '{{name}} ({{fileType}}): mevcut ayrıştırıcı yapılandırması tarafından desteklenmiyor; otomatik olarak yerleşik {{parser}} yapılandırmasına geçilecek',
       fileTypeUnsupportedManualSwitch:
         '{{name}} ({{fileType}}): mevcut ayrıştırıcı yapılandırması tarafından desteklenmiyor; yüklemeden sonra ayrıştırma yöntemini elle değiştirin',
-      fileTypeVideoUnsupported:
-        '{{name}} ({{fileType}}): video dosyaları henüz ayrıştırılamıyor',
-      videoUnsupportedAfterUploadHint:
-        'Yüklemeye devam edebilirsiniz, ancak video dosyaları henüz ayrıştırılamıyor ve işlenmeyecek.',
-      videoUnsupportedParseHint:
-        'Video dosyaları henüz ayrıştırılamıyor. Bu dosyayı silin veya desteklenen bir formata dönüştürün.',
       reselectParserAfterUploadHint:
         'Yüklemeye devam edin; sistem bu dosyaları otomatik olarak desteklenen yerleşik bir ayrıştırma yapılandırmasına geçirecektir.',
       manualSwitchAfterUploadHint:
@@ -984,7 +978,7 @@ Prosedürel Bellek: Öğrenilen beceriler, alışkanlıklar ve otomatik prosedü
     <li>Tablodaki her satır bir parça olarak ele alınacaktır.</li>
     </ul>`,
       picture: `
-    <p>Görüntü dosyaları desteklenir, video desteği yakında gelecek.</p><p>
+    <p>Görüntü ve video dosyaları desteklenir.</p><p>
     Bu yöntem görüntülerden metin çıkarmak için bir OCR modeli kullanır.
     </p><p>
     OCR modeli tarafından çıkarılan metin yetersiz bulunursa, görüntünün açıklamasını sağlamak için belirtilen görsel LLM kullanılacaktır.

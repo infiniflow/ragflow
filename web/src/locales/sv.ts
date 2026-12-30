@@ -558,12 +558,6 @@ export default {
         '{{name}} ({{fileType}}): stöds inte av den aktuella tolkningskonfigurationen; den byts automatiskt till den inbyggda konfigurationen {{parser}}',
       fileTypeUnsupportedManualSwitch:
         '{{name}} ({{fileType}}): stöds inte av den aktuella tolkningskonfigurationen; byt tolkningsmetod manuellt efter uppladdning',
-      fileTypeVideoUnsupported:
-        '{{name}} ({{fileType}}): videofiler kan inte tolkas ännu',
-      videoUnsupportedAfterUploadHint:
-        'Du kan fortsätta ladda upp, men videofiler kan inte tolkas ännu och kommer inte att bearbetas.',
-      videoUnsupportedParseHint:
-        'Videofiler kan inte tolkas ännu. Ta bort den här filen eller konvertera den till ett format som stöds.',
       reselectParserAfterUploadHint:
         'Fortsätt ladda upp så byter systemet automatiskt dessa filer till en inbyggd tolkningskonfiguration som stöds.',
       manualSwitchAfterUploadHint:

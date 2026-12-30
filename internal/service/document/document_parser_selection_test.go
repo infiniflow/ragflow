@@ -651,8 +651,7 @@ func TestUploadLocalDocuments_FallsBackWhenSelectionLacksFamily(t *testing.T) {
 
 // TestUploadLocalDocuments_SwitchesVideoToPicture pins the upload policy:
 // video uploads are accepted (visual bucket) and switched to the picture
-// pipeline; parsing stays blocked later because no parser implements video
-// analysis.
+// pipeline, whose parser describes them with the configured vision model.
 func TestUploadLocalDocuments_SwitchesVideoToPicture(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)

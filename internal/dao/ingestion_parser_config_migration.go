@@ -50,6 +50,7 @@ type builtinIngestionTarget struct {
 	parserNode  string
 	pdf         bool
 	spreadsheet bool
+	video       bool
 	// Overrides replace an entire family; carry template PDF values that differ
 	// from the Parser constructor's defaults.
 	pdfDefaults   map[string]any
@@ -65,7 +66,8 @@ func (t builtinIngestionTarget) acceptsChunkParams() bool {
 	return t.chunker == "GeneralChunker" || t.chunker == "TokenChunker"
 }
 
-// Only PDF and spreadsheet settings are migrated from the Parser's flat keys.
+// PDF, spreadsheet, and picture video settings are migrated from the Parser's
+// flat keys; each target opts into the families its template owns.
 var ingestionTargets = func() map[string]builtinIngestionTarget {
 	// "naive" is the historical name of the general pipeline: the embedded
 	// general template declares parser_ids ["naive"] and the registry aliases
@@ -142,6 +144,7 @@ var ingestionTargets = func() map[string]builtinIngestionTarget {
 		},
 		"picture": {
 			parserNode:    "Parser:ViewsCaptureLight",
+			video:         true,
 			chunker:       "OneChunker",
 			chunkerNode:   "OneChunker:BrightColorsGlow",
 			tokenizerNode: "Tokenizer:SharpLensFocus",
@@ -187,6 +190,7 @@ var (
 		"table_column_mode",
 		"table_column_roles",
 		"table_column_names",
+		"video_prompt",
 	}
 	ingestionChunkerFlatKeys = []string{
 		"chunk_token_num",
@@ -209,9 +213,6 @@ var ingestionRetiredFlatKeys = []string{
 	// Splits one parse into several ingestion jobs; it is not a page range and
 	// not a chunk size.
 	"task_page_size",
-	// Video parsing is rejected at dispatch
-	// (internal/ingestion/component/media_dispatch.go:maybeDispatchVideo).
-	"video_prompt",
 }
 
 // ingestionOwnedFlatKeys is every flat key this step consumes or retires. A row
@@ -630,6 +631,17 @@ func convertIngestionParser(config map[string]any, target builtinIngestionTarget
 				return fmt.Errorf("%s must be a boolean, got %T", key, raw)
 			}
 			writes.setSetup(target.parserNode, "pdf", key, value)
+		}
+	}
+	if raw, exists := config["video_prompt"]; exists && raw != nil {
+		value, ok := raw.(string)
+		if !ok {
+			return fmt.Errorf("video_prompt must be a string, got %T", raw)
+		}
+		if !target.video {
+			row.retire("video_prompt", "the targeted pipeline has no video file family")
+		} else if strings.TrimSpace(value) != "" {
+			writes.setSetup(target.parserNode, "video", "prompt", value)
 		}
 	}
 	if err := convertIngestionParserPages(config, target, writes, row); err != nil {

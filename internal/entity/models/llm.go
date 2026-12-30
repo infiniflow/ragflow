@@ -240,12 +240,13 @@ func toInternalMessages(msgs []*schema.Message) []Message {
 }
 
 // openAIContentBlocksFromEino converts eino multi-modal input parts into
-// OpenAI-style content blocks ("text" / "image_url"). Message.Content is
-// interface{} and every driver already understands this block shape: the
-// generic OpenAI-compatible request builder marshals it verbatim
-// (buildChatMessages in base_model.go), while the native anthropic /
-// google converters type-switch on []interface{} (anthropicContent /
-// googleMessageParts). The slice MUST therefore be []interface{}, not
+// OpenAI-style content blocks ("text" / "image_url" / "video_url").
+// Message.Content is interface{} and every driver already understands the text
+// and image shapes: the generic OpenAI-compatible request builder marshals
+// them verbatim (buildChatMessages in base_model.go), while the native
+// anthropic / google converters type-switch on []interface{} (anthropicContent
+// / googleMessageParts). Only drivers that opt in through SupportsVideoURL
+// accept "video_url". The slice MUST therefore be []interface{}, not
 // []map[string]interface{}, or googleMessageParts misses it. Unsupported
 // part types are skipped; a nil return tells the caller to fall back to
 // the plain string Content.
@@ -259,13 +260,28 @@ func openAIContentBlocksFromEino(parts []schema.MessageInputPart) []interface{} 
 			}
 			blocks = append(blocks, map[string]interface{}{"type": "text", "text": part.Text})
 		case schema.ChatMessagePartTypeImageURL:
-			url := einoImagePartURL(part.Image)
+			if part.Image == nil {
+				continue
+			}
+			url := einoPartURL(&part.Image.MessagePartCommon, "image/png")
 			if url == "" {
 				continue
 			}
 			blocks = append(blocks, map[string]interface{}{
 				"type":      "image_url",
 				"image_url": map[string]interface{}{"url": url},
+			})
+		case schema.ChatMessagePartTypeVideoURL:
+			if part.Video == nil {
+				continue
+			}
+			url := einoPartURL(&part.Video.MessagePartCommon, "video/mp4")
+			if url == "" {
+				continue
+			}
+			blocks = append(blocks, map[string]interface{}{
+				"type":      "video_url",
+				"video_url": map[string]interface{}{"url": url},
 			})
 		}
 	}
@@ -275,22 +291,22 @@ func openAIContentBlocksFromEino(parts []schema.MessageInputPart) []interface{} 
 	return blocks
 }
 
-// einoImagePartURL resolves an image part to a single URL string: either
+// einoPartURL resolves an image or video part to a single URL string: either
 // the direct URL (the agent component carries data URIs this way) or a
-// reassembled data URI from Base64Data + MIMEType.
-func einoImagePartURL(img *schema.MessageInputImage) string {
-	if img == nil {
+// reassembled data URI from Base64Data + MIMEType, defaulting to defaultMIME.
+func einoPartURL(part *schema.MessagePartCommon, defaultMIME string) string {
+	if part == nil {
 		return ""
 	}
-	if img.URL != nil && *img.URL != "" {
-		return *img.URL
+	if part.URL != nil && *part.URL != "" {
+		return *part.URL
 	}
-	if img.Base64Data != nil && *img.Base64Data != "" {
-		mime := img.MIMEType
+	if part.Base64Data != nil && *part.Base64Data != "" {
+		mime := part.MIMEType
 		if mime == "" {
-			mime = "image/png"
+			mime = defaultMIME
 		}
-		return "data:" + mime + ";base64," + *img.Base64Data
+		return "data:" + mime + ";base64," + *part.Base64Data
 	}
 	return ""
 }

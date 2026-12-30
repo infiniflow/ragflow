@@ -615,12 +615,6 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
         '{{name}} ({{fileType}}): not supported by the current parser configuration; it will automatically switch to the built-in {{parser}} configuration',
       fileTypeUnsupportedManualSwitch:
         '{{name}} ({{fileType}}): not supported by the current parser configuration; switch its parsing method manually after upload',
-      fileTypeVideoUnsupported:
-        '{{name}} ({{fileType}}): video files cannot be parsed yet',
-      videoUnsupportedAfterUploadHint:
-        'You can continue uploading, but video files cannot be parsed yet and will not be processed.',
-      videoUnsupportedParseHint:
-        'Video files cannot be parsed yet. Delete this file or convert it to a supported format.',
       reselectParserAfterUploadHint:
         'Continue uploading, then system will automatically switch these files to a supported built-in parsing configuration.',
       manualSwitchAfterUploadHint:
@@ -1171,7 +1165,7 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
     <li>Every row in table will be treated as a chunk.</li>
     </ul>`,
       picture: `
-    <p>Image files are supported, with video support coming soon.</p><p>
+    <p>Image and video files are supported. Videos are described by the configured vision model, which must be served through vLLM or an OpenAI-API-compatible provider.</p><p>
     This method employs an OCR model to extract texts from images.
     </p><p>
     If the text extracted by the OCR model is deemed insufficient, a specified visual LLM will be used to provide a description of the image.

@@ -42,9 +42,13 @@ import (
 // flip a gp- reference's current member inactive and replay on the next
 // member. A rejected request (payload too large, unsupported parameter, HTTP
 // 4xx other than the transient 408/429 and the member-health 401/402/403)
-// would fail identically on any member, so it must not flip one.
+// would fail identically on any member, so it must not flip one. A capability
+// mismatch such as unsupported video input is also not member ill-health.
 func groupModelFailoverCanRetry(err error) bool {
-	return err != nil && !modelModule.IsRequestRejected(err)
+	if err == nil || errors.Is(err, errVideoInputUnsupported) {
+		return false
+	}
+	return !modelModule.IsRequestRejected(err)
 }
 
 type tenantModelExtra struct {

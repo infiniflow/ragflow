@@ -869,7 +869,7 @@ Prérequis et conseils :
 <li>Chaque ligne du tableau sera traitée comme un segment.</li>
 </ul>`,
       picture: `
-<p>Les fichiers image sont pris en charge, la vidéo sera disponible prochainement.</p><p>
+<p>Les fichiers image et vidéo sont pris en charge.</p><p>
 Cette méthode utilise un modèle OCR pour extraire le texte des images.
 </p><p>
 Si le texte extrait est insuffisant, un LLM visuel sera utilisé pour décrire l'image.
