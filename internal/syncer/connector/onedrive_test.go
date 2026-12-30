@@ -103,6 +103,14 @@ func TestNormalizeOneDriveFolderPath(t *testing.T) {
 	}
 }
 
+func TestOneDriveAcceptsTSV(t *testing.T) {
+	drive := &OneDriveConnector{}
+	item := onedriveDriveItem{ID: "file", Name: "places.TsV", File: &onedriveFacet{}}
+	if !drive.isAcceptedItem(item) {
+		t.Fatalf("OneDrive rejected %q", item.Name)
+	}
+}
+
 func TestOneDriveValidateRejectsMissingCredentials(t *testing.T) {
 	connector, _ := NewOneDriveConnector(nil)
 	err := connector.Validate(context.Background())

@@ -56,6 +56,7 @@ var onedriveSupportedExtensions = map[string]struct{}{
 	".txt":  {},
 	".md":   {},
 	".csv":  {},
+	".tsv":  {},
 }
 
 // OneDriveConnector reads files from OneDrive / OneDrive for Business through
