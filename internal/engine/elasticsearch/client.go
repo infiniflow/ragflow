@@ -29,6 +29,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/engine/internal/esoscommon"
+	"ragflow/internal/engine/types"
 	"ragflow/internal/server/config"
 
 	"time"
@@ -47,16 +48,23 @@ type Engine struct {
 	config        *config.ElasticsearchConfig
 }
 
+var (
+	_ types.RowWalker         = (*Engine)(nil)
+	_ types.MetadataRowWalker = (*Engine)(nil)
+)
+
 func newEngineWithClient(client *elasticsearch.Client, cfg *config.ElasticsearchConfig) *Engine {
-	return &Engine{
-		ChunkWalker: esoscommon.ChunkWalker{
-			Perform:         client.Perform,
-			BuildQuery:      buildBoolQueryFromCondition,
-			AddVectorFields: addVectorFields,
-		},
+	engine := &Engine{
 		client: client,
 		config: cfg,
 	}
+	engine.ChunkWalker = esoscommon.ChunkWalker{
+		Perform:            client.Perform,
+		BuildQuery:         buildBoolQueryFromCondition,
+		BuildMetadataQuery: engine.buildMetadataQueryFromCondition,
+		AddVectorFields:    addVectorFields,
+	}
+	return engine
 }
 
 // NewEngine creates an Elasticsearch engine

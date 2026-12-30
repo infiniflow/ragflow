@@ -78,7 +78,7 @@ func newTestEngine(t *testing.T, srvURL string) *Engine {
 	if err != nil {
 		t.Fatalf("opensearch.NewClient: %v", err)
 	}
-	return &Engine{client: client}
+	return newEngineWithClient(client, nil, nil)
 }
 
 const sampleOSResponse = `{

@@ -35,8 +35,34 @@ type ChunkGrouper interface {
 
 // VisitChunkGroups uses native grouping when available. For engines without it,
 // each matching row is visited with count one, so callers can use the same reducer.
-// The timeout applies to the native read or to each fallback page.
+// The timeout bounds the native grouping call, the cursor walk fallback, or each
+// offset-fallback page.
 func VisitChunkGroups(ctx context.Context, docEngine DocEngine, req types.ChunkGroupRequest, timeout time.Duration, visit types.ChunkGroupVisitor) error {
+	if err := validateChunkGroupRequest(docEngine, req); err != nil {
+		return err
+	}
+	if handled, err := tryNativeChunkGrouping(ctx, docEngine, req, timeout, visit); handled {
+		return err
+	}
+
+	filter, fields, projectContent := buildChunkGroupFallbackParams(docEngine, req)
+	visitRows := chunkGroupRowVisitor(req.RequireNonEmptyContent, projectContent, visit)
+	const pageSize = 1000
+	searchReq := types.SearchRequest{
+		IndexNames:         []string{req.IndexName},
+		KbIDs:              []string{req.DatasetID},
+		Limit:              pageSize,
+		SelectFields:       fields,
+		Filter:             filter,
+		IncludeUnavailable: req.IncludeUnavailable,
+	}
+	if _, ok := docEngine.(types.RowWalker); ok {
+		return visitChunkGroupsByWalk(ctx, docEngine, searchReq, timeout, visitRows)
+	}
+	return visitChunkGroupsByOffset(ctx, docEngine, searchReq, timeout, visitRows)
+}
+
+func validateChunkGroupRequest(docEngine DocEngine, req types.ChunkGroupRequest) error {
 	if docEngine == nil {
 		return fmt.Errorf("document engine is not initialized")
 	}
@@ -46,47 +72,42 @@ func VisitChunkGroups(ctx context.Context, docEngine DocEngine, req types.ChunkG
 	if req.GroupByMember && len(req.Fields) != 1 {
 		return fmt.Errorf("chunk grouping by member requires exactly one field")
 	}
-	if grouper, ok := docEngine.(ChunkGrouper); ok {
-		groupCtx, cancel := chunkGroupContext(ctx, timeout)
-		err := grouper.GroupChunks(groupCtx, req, visit)
-		cancel()
-		if !errors.Is(err, types.ErrChunkGroupingUnsupported) {
-			return err
-		}
-	}
+	return nil
+}
 
-	filter := make(map[string]any, len(req.Filter)+2)
+func tryNativeChunkGrouping(ctx context.Context, docEngine DocEngine, req types.ChunkGroupRequest, timeout time.Duration, visit types.ChunkGroupVisitor) (bool, error) {
+	grouper, ok := docEngine.(ChunkGrouper)
+	if !ok {
+		return false, nil
+	}
+	groupCtx, cancel := chunkGroupContext(ctx, timeout)
+	err := grouper.GroupChunks(groupCtx, req, visit)
+	cancel()
+	if errors.Is(err, types.ErrChunkGroupingUnsupported) {
+		return false, nil
+	}
+	return true, err
+}
+
+func buildChunkGroupFallbackParams(docEngine DocEngine, req types.ChunkGroupRequest) (filter map[string]any, fields []string, projectContent bool) {
+	filter = make(map[string]any, len(req.Filter)+2)
 	maps.Copy(filter, req.Filter)
 	filter["kb_id"] = []string{req.DatasetID}
 	if len(req.RequireAnyField) > 0 && (Type(docEngine) == EngineElasticsearch || Type(docEngine) == EngineOpenSearch) {
 		filter = map[string]any{"and": []map[string]any{filter, types.AnyChunkFieldExists(req.RequireAnyField)}}
 	}
-	fields := req.Fields
-	projectContent := req.RequireNonEmptyContent && !slices.Contains(fields, "content_with_weight")
+	fields = req.Fields
+	projectContent = req.RequireNonEmptyContent && !slices.Contains(fields, "content_with_weight")
 	if projectContent {
 		fields = append(slices.Clone(fields), "content_with_weight")
 	}
-	const pageSize = 1000
-	for offset := 0; ; offset += pageSize {
-		searchCtx, cancel := chunkGroupContext(ctx, timeout)
-		result, err := docEngine.Search(searchCtx, &types.SearchRequest{
-			IndexNames:         []string{req.IndexName},
-			KbIDs:              []string{req.DatasetID},
-			Offset:             offset,
-			Limit:              pageSize,
-			SelectFields:       fields,
-			Filter:             filter,
-			IncludeUnavailable: req.IncludeUnavailable,
-		})
-		cancel()
-		if err != nil {
-			return err
-		}
-		if result == nil || len(result.Chunks) == 0 {
-			return nil
-		}
-		for _, row := range result.Chunks {
-			if req.RequireNonEmptyContent {
+	return filter, fields, projectContent
+}
+
+func chunkGroupRowVisitor(requireNonEmptyContent, projectContent bool, visit types.ChunkGroupVisitor) func([]map[string]any) error {
+	return func(rows []map[string]any) error {
+		for _, row := range rows {
+			if requireNonEmptyContent {
 				content, _ := row["content_with_weight"].(string)
 				if content == "" {
 					continue
@@ -99,7 +120,53 @@ func VisitChunkGroups(ctx context.Context, docEngine DocEngine, req types.ChunkG
 				return err
 			}
 		}
-		if int64(offset+len(result.Chunks)) >= result.Total {
+		return nil
+	}
+}
+
+func visitChunkGroupsByWalk(
+	ctx context.Context,
+	docEngine DocEngine,
+	searchReq types.SearchRequest,
+	timeout time.Duration,
+	visitRows func([]map[string]any) error,
+) error {
+	walkCtx, cancel := chunkGroupContext(ctx, timeout)
+	defer cancel()
+	return WalkRows(walkCtx, docEngine, &searchReq, visitRows)
+}
+
+func visitChunkGroupsByOffset(
+	ctx context.Context,
+	docEngine DocEngine,
+	searchReq types.SearchRequest,
+	timeout time.Duration,
+	visitRows func([]map[string]any) error,
+) error {
+	pageSize := searchReq.Limit
+	for offset := 0; ; {
+		pageReq := searchReq
+		pageReq.Offset = offset
+		searchCtx, cancel := chunkGroupContext(ctx, timeout)
+		result, err := docEngine.Search(searchCtx, &pageReq)
+		cancel()
+		if err != nil {
+			return err
+		}
+		if result == nil || len(result.Chunks) == 0 {
+			return nil
+		}
+		if err := visitRows(result.Chunks); err != nil {
+			return err
+		}
+		offset += len(result.Chunks)
+		if result.Total > 0 {
+			if int64(offset) >= result.Total {
+				return nil
+			}
+			continue
+		}
+		if len(result.Chunks) < pageSize {
 			return nil
 		}
 	}
