@@ -172,6 +172,30 @@ func TestTerminalTokenizerIndexesCachedEmbeddingsByBatch(t *testing.T) {
 	}
 }
 
+func TestTerminalTokenizerZeroTitleWeightReusesCachedContent(t *testing.T) {
+	svc, _, model := newEmbeddingPipeline(t, 4)
+	// Warm the cache with a weighted title, then reuse just the raw content.
+	runEmbeddingPipeline(t, svc, model, "doc.pdf", "alpha", "bravo", "charlie")
+	model.inputs, model.batches = nil, nil
+	dsl := strings.Replace(embeddingTestDSL, `"filename_embd_weight":0.25`, `"filename_embd_weight":0`, 1)
+	out, _, err := svc.runPipelineWithDSL(t.Context(), dsl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := indexdoc.NormalizeChunks(out)
+	if len(rows) != 4 || rows[0]["q_2_vec"] != nil {
+		t.Fatal("expected four rows with vectors deferred until indexing")
+	}
+	batch, err := svc.indexWriter.embeddings.LoadBatch(t.Context(), 0, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkEmbeddingBatch(t, batch, []float64{0, 4}, nil, []float64{8, 4}, []float64{4, 0})
+	if tokens := indexdoc.GetEmbeddingTokenConsumption(out); len(model.inputs) != 0 || tokens != 0 {
+		t.Fatalf("expected no model calls on a warm cache, got inputs=%v tokens=%d", model.inputs, tokens)
+	}
+}
+
 func TestTerminalTokenizerRenewsCachedVectors(t *testing.T) {
 	svc, store, model := newEmbeddingPipeline(t, 2)
 	oldKey := chunkcache.Key("emb", "model", "a", "alpha")

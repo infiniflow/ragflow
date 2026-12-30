@@ -158,6 +158,54 @@ func TestEmbedChunks_PerChunkCacheMissThenHit(t *testing.T) {
 	}
 }
 
+func TestEmbedChunks_ZeroTitleWeightSkipsTitleOnMissAndHit(t *testing.T) {
+	comp, stub := withStubEmbedder(t, 2)
+	comp.param.FilenameEmbdWeight = 0
+	store := newMemCacheStore()
+
+	// Use a fresh chunk each time so the second vector must come from the cache.
+	for pass, wantTokens := range []int{len("alpha"), 0} {
+		chunks := []schema.ChunkDoc{chunkWithID("c1", "alpha")}
+		out, tokens, err := comp.embedChunks(t.Context(), "tenant", "kb", false, "doc.pdf", chunks, store)
+		if err != nil {
+			t.Fatalf("pass %d: embedChunks: %v", pass, err)
+		}
+		if tokens != wantTokens {
+			t.Errorf("pass %d: tokens = %d, want %d", pass, tokens, wantTokens)
+		}
+		if v := vecOf(t, out[0], "q_2_vec"); len(v) != 2 || v[0] != 1 || v[1] != 0 {
+			t.Errorf("pass %d: vector = %v, want [1 0]", pass, v)
+		}
+	}
+	if got := stub.callInputs; len(got) != 1 || len(got[0]) != 1 || got[0][0] != "alpha" {
+		t.Errorf("encode calls = %v, want only the uncached content [[alpha]]", got)
+	}
+}
+
+func TestEmbedChunks_ZeroTitleWeightRejectsEmptyContentVector(t *testing.T) {
+	comp, stub := withStubEmbedder(t, 2)
+	comp.param.FilenameEmbdWeight = 0
+	stub.resultsByCall = []embeddingCallResult{{vectors: [][]float64{nil}}}
+	chunks := []schema.ChunkDoc{chunkWithID("c1", "alpha")}
+	if _, _, err := comp.embedChunks(t.Context(), "tenant", "kb", false, "doc.pdf", chunks, nil); err == nil {
+		t.Fatal("expected an error instead of writing q_0_vec")
+	}
+}
+
+func TestEmbedChunks_RejectsEmptyEncodedTitle(t *testing.T) {
+	comp, stub := withStubEmbedder(t, 2)
+	comp.param.FilenameEmbdWeight = 0.1
+	stub.resultsByCall = []embeddingCallResult{{vectors: [][]float64{nil}}}
+	store := newMemCacheStore()
+	chunks := []schema.ChunkDoc{chunkWithID("c1", "alpha")}
+	if _, _, err := comp.embedChunks(t.Context(), "tenant", "kb", false, "doc.pdf", chunks, store); err == nil {
+		t.Fatal("empty title vector must not be treated as a skipped title")
+	}
+	if len(chunks[0].Fields) != 0 || store.countEmbKeys() != 0 {
+		t.Fatal("failed merge must not attach or cache a vector")
+	}
+}
+
 func TestEmbedChunks_CacheKeyScopedByChunkAndEmbdID(t *testing.T) {
 	embdID := "embd-a"
 	comp, stub := withStubEmbedderEmbdID(t, 4, &embdID)
