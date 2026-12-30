@@ -563,6 +563,35 @@ func TestUserinfoEmailNeedsOwnVerification(t *testing.T) {
 	}
 }
 
+// TestEmailVerifiedCoversOnlyEmailClaim checks that email_verified does not
+// verify a different address taken from a configured custom claim.
+func TestEmailVerifiedCoversOnlyEmailClaim(t *testing.T) {
+	m, r := newResolvedMockIdP(t)
+	r.provider.EmailClaims = []string{"mail", "email"}
+	own := map[string]any{"sub": "u1", "email": "own@example.com", "email_verified": true}
+	custom := map[string]any{"sub": "u1", "email": "own@example.com", "email_verified": true, "mail": "victim@example.com"}
+
+	for _, tc := range []struct {
+		name              string
+		idToken, userinfo map[string]any
+		wantEmail         string
+		want              bool
+	}{
+		{"custom claim in id token", custom, map[string]any{"sub": "u1"}, "victim@example.com", false},
+		{"custom claim in userinfo", own, custom, "victim@example.com", false},
+		{"custom claim equals email", own, map[string]any{"sub": "u1", "mail": "own@example.com"}, "own@example.com", true},
+		{"email claim as fallback", own, own, "own@example.com", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m.idTokClaim, m.userinfo = tc.idToken, tc.userinfo
+			user := exchangeAndFetchUserInfo(t, r)
+			if user.Email != tc.wantEmail || user.EmailVerified != tc.want {
+				t.Errorf("email %q verified = %v, want %q %v", user.Email, user.EmailVerified, tc.wantEmail, tc.want)
+			}
+		})
+	}
+}
+
 // TestVerifyIDTokenWithoutKIDUsesSoleSigningKey checks that a token without kid
 // verifies against a JWKS that holds exactly one signing key.
 func TestVerifyIDTokenWithoutKIDUsesSoleSigningKey(t *testing.T) {

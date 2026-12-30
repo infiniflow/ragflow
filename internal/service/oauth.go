@@ -714,8 +714,9 @@ func normalizeUser(claims map[string]interface{}, p *config.OAuthProvider) *norm
 	avatar := get(avatarClaims...)
 
 	return &normalizedUser{
-		Email:         email,
-		EmailVerified: getBool(claims, "email_verified"),
+		Email: email,
+		// email_verified covers only the address in the standard email claim.
+		EmailVerified: getBool(claims, "email_verified") && email == get("email"),
 		Subject:       get("sub"),
 		Username:      username,
 		Nickname:      nickname,
