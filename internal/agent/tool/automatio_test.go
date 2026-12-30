@@ -23,8 +23,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
+
+	einotool "github.com/cloudwego/eino/components/tool"
 
 	"ragflow/internal/agent/runtime"
 )
@@ -63,11 +64,7 @@ func TestAutomatio_Request(t *testing.T) {
 			defer srv.Close()
 			helper := NewHTTPHelper().WithClient(&http.Client{Transport: rewriteHostTransport(srv.URL)})
 
-			raw, err := newAutomatioTool(helper, " test-key ", tc.defaults).InvokableRun(t.Context(), `{"query":" ragflow "}`)
-			if err != nil {
-				t.Fatalf("InvokableRun: %v", err)
-			}
-			if env := decodeSearchJSONEnvelope(t, raw); env.Error != "" {
+			if env, _ := invokeSearchTool(t, newAutomatioTool(helper, " test-key ", tc.defaults), `{"query":" ragflow "}`); env.Error != "" {
 				t.Fatalf("unexpected error: %q", env.Error)
 			}
 			if method != http.MethodPost || path != "/api/v1/tools/web_search" || auth != "Bearer test-key" || body != tc.wantBody {
@@ -92,14 +89,8 @@ func TestAutomatio_ResultsAreTrimmed(t *testing.T) {
 	payload, _ := json.Marshal(map[string]any{"success": true, "data": map[string]any{"results": items}})
 	helper, _, _ := mockSearchServer(t, http.StatusOK, string(payload))
 
-	raw, err := newAutomatioTool(helper, "k", automatioDefaults{TopN: 5}).InvokableRun(t.Context(), `{"query":"q","max_results":3}`)
-	if err != nil {
-		t.Fatalf("InvokableRun: %v", err)
-	}
-	env := decodeSearchJSONEnvelope(t, raw)
-	if len(env.Results) != 3 || env.Results[0]["url"] != "https://result.example/0" || env.Results[0]["date"] != "Dec 1, 2026" {
-		t.Fatalf("results = %#v", env.Results)
-	}
+	env, _ := invokeSearchTool(t, newAutomatioTool(helper, "k", automatioDefaults{TopN: 5}), `{"query":"q","max_results":3}`)
+	assertTrimmedSearchResults(t, env, 3, "https://result.example/0", "Dec 1, 2026")
 	if _, present := env.Results[0]["content"]; present {
 		t.Errorf("empty content field was kept: %#v", env.Results[0])
 	}
@@ -107,30 +98,13 @@ func TestAutomatio_ResultsAreTrimmed(t *testing.T) {
 
 func TestAutomatio_GuardrailsSkipUpstream(t *testing.T) {
 	t.Parallel()
-	cases := []struct {
-		name, apiKey, args, wantErr string
-	}{
+	runSearchGuardrailCases(t, []searchGuardrailCase{
 		{"blank query", "key", `{"query":"   "}`, ""},
 		{"missing key", "  ", `{"query":"q"}`, "automatio: api_key is required"},
 		{"bad arguments", "key", `{`, "automatio: parse arguments"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			helper, _, hits := mockSearchServer(t, http.StatusOK, `{}`)
-			raw, err := newAutomatioTool(helper, tc.apiKey, automatioDefaults{}).InvokableRun(t.Context(), tc.args)
-			if err != nil {
-				t.Fatalf("InvokableRun: %v", err)
-			}
-			env := decodeSearchJSONEnvelope(t, raw)
-			if !strings.HasPrefix(env.Error, tc.wantErr) || (tc.wantErr == "" && env.Error != "") || len(env.Results) != 0 {
-				t.Fatalf("envelope = %#v, want error prefix %q", env, tc.wantErr)
-			}
-			if hits.Load() != 0 {
-				t.Errorf("upstream hits = %d, want 0", hits.Load())
-			}
-		})
-	}
+	}, func(helper *HTTPHelper, apiKey string) einotool.InvokableTool {
+		return newAutomatioTool(helper, apiKey, automatioDefaults{})
+	})
 }
 
 func TestAutomatio_FailedResponses(t *testing.T) {
@@ -152,13 +126,7 @@ func TestAutomatio_FailedResponses(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			helper, _, hits := mockSearchServer(t, tc.code, `{"success":false,"error":"upstream-secret-marker"}`)
-			raw, err := newAutomatioTool(helper, "key", automatioDefaults{}).InvokableRun(t.Context(), `{"query":"q"}`)
-			if err != nil {
-				t.Fatalf("InvokableRun: %v", err)
-			}
-			if env := decodeSearchJSONEnvelope(t, raw); env.Error != tc.want {
-				t.Fatalf("error = %q, want %q", env.Error, tc.want)
-			}
+			assertSearchToolError(t, newAutomatioTool(helper, "key", automatioDefaults{}), tc.want)
 			// A search is billed, so it is sent once.
 			if hits.Load() != 1 {
 				t.Errorf("upstream hits = %d, want 1", hits.Load())
@@ -169,22 +137,12 @@ func TestAutomatio_FailedResponses(t *testing.T) {
 
 func TestAutomatio_DoesNotFollowRedirects(t *testing.T) {
 	t.Parallel()
-	var targetHits atomic.Int32
-	dst := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { targetHits.Add(1) }))
-	defer dst.Close()
-	src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, dst.URL, http.StatusTemporaryRedirect)
-	}))
-	defer src.Close()
-
+	transport, targetHits := mockRedirectServer(t, http.StatusTemporaryRedirect)
 	automatioTool := newAutomatioTool(nil, "secret-key", automatioDefaults{})
-	automatioTool.helper.client.Transport = rewriteHostTransport(src.URL)
-	raw, err := automatioTool.InvokableRun(t.Context(), `{"query":"q"}`)
-	if err != nil {
-		t.Fatalf("InvokableRun: %v", err)
-	}
-	if env := decodeSearchJSONEnvelope(t, raw); !strings.Contains(env.Error, "HTTP 307") || targetHits.Load() != 0 {
-		t.Fatalf("redirect error=%q targetHits=%d", env.Error, targetHits.Load())
+	automatioTool.helper.client.Transport = transport
+	assertSearchToolError(t, automatioTool, "automatio: request failed (HTTP 307); retry later")
+	if targetHits.Load() != 0 {
+		t.Errorf("redirect target hits = %d, want 0", targetHits.Load())
 	}
 }
 

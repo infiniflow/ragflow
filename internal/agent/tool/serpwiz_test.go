@@ -20,11 +20,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
+
+	einotool "github.com/cloudwego/eino/components/tool"
 
 	"ragflow/internal/agent/runtime"
 )
@@ -125,50 +125,20 @@ func TestSerpWiz_ClampedIntParsingAndResultTrimming(t *testing.T) {
 	}
 	payload, _ := json.Marshal(map[string]any{"results": items})
 	helper, _, _ := mockSearchServer(t, http.StatusOK, string(payload))
-	raw, err := newSerpWizTool(helper, "k", serpWizDefaults{TopN: 5}).InvokableRun(t.Context(), `{"query":"q","max_results":3}`)
-	if err != nil {
-		t.Fatalf("InvokableRun: %v", err)
-	}
-	env := decodeSearchJSONEnvelope(t, raw)
-	if len(env.Results) != 3 || env.Results[0]["url"] != "https://serpwiz.example/0" || env.Results[0]["date"] != "Dec 1, 2026" {
-		t.Fatalf("trimmed results = %#v", env.Results)
-	}
+	env, _ := invokeSearchTool(t, newSerpWizTool(helper, "k", serpWizDefaults{TopN: 5}), `{"query":"q","max_results":3}`)
+	assertTrimmedSearchResults(t, env, 3, "https://serpwiz.example/0", "Dec 1, 2026")
 }
 
 func TestSerpWiz_GuardrailsSkipUpstream(t *testing.T) {
 	t.Parallel()
-	cases := []struct {
-		name      string
-		apiKey    string
-		args      string
-		wantErr   string
-		wantEmpty bool
-	}{
-		{"blank query", "key", `{"query":"   "}`, "", true},
-		{"missing key", "  ", `{"query":"q"}`, "serpwiz: api_key is required", false},
-		{"bad time_period", "key", `{"query":"q","time_period":"last_decade"}`, "serpwiz: time_period must be one of", false},
-		{"overlong query", "key", fmt.Sprintf(`{"query":"%s"}`, strings.Repeat("a", serpWizMaxQueryRunes+1)), "serpwiz: query must be at most", false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			helper, _, hits := mockSearchServer(t, http.StatusOK, `{"results":[{"title":"x"}]}`)
-			raw, err := newSerpWizTool(helper, tc.apiKey, serpWizDefaults{}).InvokableRun(t.Context(), tc.args)
-			if err != nil {
-				t.Fatalf("InvokableRun: %v", err)
-			}
-			env := decodeSearchJSONEnvelope(t, raw)
-			if tc.wantEmpty && (env.Error != "" || len(env.Results) != 0) {
-				t.Fatalf("got %#v, want empty results", env)
-			}
-			if tc.wantErr != "" && !strings.HasPrefix(env.Error, tc.wantErr) {
-				t.Fatalf("error = %q, want prefix %q", env.Error, tc.wantErr)
-			}
-			if hits.Load() != 0 {
-				t.Errorf("upstream hits = %d, want 0", hits.Load())
-			}
-		})
-	}
+	runSearchGuardrailCases(t, []searchGuardrailCase{
+		{"blank query", "key", `{"query":"   "}`, ""},
+		{"missing key", "  ", `{"query":"q"}`, "serpwiz: api_key is required"},
+		{"bad time_period", "key", `{"query":"q","time_period":"last_decade"}`, "serpwiz: time_period must be one of"},
+		{"overlong query", "key", fmt.Sprintf(`{"query":"%s"}`, strings.Repeat("a", serpWizMaxQueryRunes+1)), "serpwiz: query must be at most"},
+	}, func(helper *HTTPHelper, apiKey string) einotool.InvokableTool {
+		return newSerpWizTool(helper, apiKey, serpWizDefaults{})
+	})
 }
 
 func TestSerpWiz_StatusAndRedirectHandling(t *testing.T) {
@@ -189,13 +159,7 @@ func TestSerpWiz_StatusAndRedirectHandling(t *testing.T) {
 		t.Run(http.StatusText(tc.code), func(t *testing.T) {
 			t.Parallel()
 			helper, _, _ := mockSearchServer(t, tc.code, `{"error":{"message":"upstream-secret-marker"}}`)
-			raw, err := newSerpWizTool(helper, "key", serpWizDefaults{}).InvokableRun(t.Context(), `{"query":"q"}`)
-			if err != nil {
-				t.Fatalf("InvokableRun: %v", err)
-			}
-			if env := decodeSearchJSONEnvelope(t, raw); env.Error != tc.want {
-				t.Fatalf("error = %q, want %q", env.Error, tc.want)
-			}
+			raw := assertSearchToolError(t, newSerpWizTool(helper, "key", serpWizDefaults{}), tc.want)
 			if strings.Contains(raw, "upstream-secret-marker") {
 				t.Fatalf("response leaked upstream body: %q", raw)
 			}
@@ -204,21 +168,10 @@ func TestSerpWiz_StatusAndRedirectHandling(t *testing.T) {
 
 	t.Run("no redirect", func(t *testing.T) {
 		t.Parallel()
-		var targetHits atomic.Int32
-		dst := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { targetHits.Add(1) }))
-		defer dst.Close()
-		src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			http.Redirect(w, r, dst.URL, http.StatusFound)
-		}))
-		defer src.Close()
-
+		transport, targetHits := mockRedirectServer(t, http.StatusFound)
 		helper := newNoRedirectHTTPHelper()
-		helper.client.Transport = rewriteHostTransport(src.URL)
-		raw, err := newSerpWizTool(helper, "secret-key", serpWizDefaults{}).InvokableRun(t.Context(), `{"query":"ragflow"}`)
-		if err != nil {
-			t.Fatalf("InvokableRun: %v", err)
-		}
-		if env := decodeSearchJSONEnvelope(t, raw); !strings.Contains(env.Error, "HTTP 302") || targetHits.Load() != 0 {
+		helper.client.Transport = transport
+		if env, _ := invokeSearchTool(t, newSerpWizTool(helper, "secret-key", serpWizDefaults{}), `{"query":"ragflow"}`); !strings.Contains(env.Error, "HTTP 302") || targetHits.Load() != 0 {
 			t.Fatalf("redirect error=%q targetHits=%d", env.Error, targetHits.Load())
 		}
 	})

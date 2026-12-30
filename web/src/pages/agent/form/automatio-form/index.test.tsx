@@ -14,44 +14,19 @@
  *  limitations under the License.
  */
 
-import { installResizeObserverStub } from '../form-test-mocks';
-import { TooltipProvider } from '@/components/ui/tooltip';
-import { render, renderHook, screen } from '@testing-library/react';
+import {
+  currentForm,
+  renderNodeForm,
+  renderToolForm,
+} from '../form-test-harness';
+import { renderHook, screen } from '@testing-library/react';
 import { z } from 'zod';
 import AutomatioToolForm from '../tool-form/automatio-form';
 import AutomatioForm, { useAutomatioFormPartialSchema } from './index';
 
-let mockNodeForm: any;
-let mockToolForm: any;
-let mockPersistedToolValues: Record<string, any> = {};
-
-jest.mock('../../hooks/use-watch-form-change', () => ({
-  useWatchFormChange: (_id: string, form: any) => {
-    mockNodeForm = form;
-  },
-}));
-jest.mock('../tool-form/use-values', () => ({
-  useValues: () => mockPersistedToolValues,
-}));
-jest.mock('../tool-form/use-watch-change', () => ({
-  useWatchFormChange: (form: any) => {
-    mockToolForm = form;
-  },
-}));
-
-function mountForm(ui: JSX.Element) {
-  return render(<TooltipProvider>{ui}</TooltipProvider>);
-}
-
 describe('Automatio node and tool forms', () => {
-  beforeAll(installResizeObserverStub);
-
   it('marks the API key as required', () => {
-    mountForm(
-      <AutomatioForm
-        node={{ id: 'AutomatioSearch:0', data: { form: {} } } as any}
-      />,
-    );
+    renderNodeForm(AutomatioForm);
 
     expect(screen.getByPlaceholderText('automatioApiKeyTip')).toHaveAttribute(
       'aria-required',
@@ -68,21 +43,15 @@ describe('Automatio node and tool forms', () => {
   });
 
   it('defaults an omitted top_n to 10 and keeps an explicit one', () => {
-    mountForm(
-      <AutomatioForm
-        node={
-          {
-            id: 'AutomatioSearch:1',
-            data: { form: { api_key: 'k' } },
-          } as any
-        }
-      />,
-    );
-    expect(mockNodeForm.getValues('top_n')).toBe(10);
+    renderNodeForm(AutomatioForm, { api_key: 'k' });
+    expect(currentForm().getValues('top_n')).toBe(10);
 
-    mockPersistedToolValues = { api_key: 'k', top_n: 3, country: 'de' };
-    mountForm(<AutomatioToolForm />);
-    expect(mockToolForm.getValues('top_n')).toBe(3);
-    expect(mockToolForm.getValues('country')).toBe('de');
+    renderToolForm(AutomatioToolForm, {
+      api_key: 'k',
+      top_n: 3,
+      country: 'de',
+    });
+    expect(currentForm().getValues('top_n')).toBe(3);
+    expect(currentForm().getValues('country')).toBe('de');
   });
 });
