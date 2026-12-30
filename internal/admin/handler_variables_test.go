@@ -226,7 +226,7 @@ func TestListVariablesOptionalBody(t *testing.T) {
 		t.Fatal(err)
 	}
 	engine := gin.New()
-	engine.Use(requestBodyLimitMiddleware())
+	engine.Use(common.RequestBodyLimitMiddleware(nil))
 	engine.GET("/api/v1/admin/variables", handler.ListVariables)
 
 	const query = `{"var_name":"mail.server"}`
@@ -247,14 +247,7 @@ func TestListVariablesOptionalBody(t *testing.T) {
 		{"fixed over limit", oversized, false, http.StatusRequestEntityTooLarge, common.CodeBadRequest, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/variables", strings.NewReader(tc.body))
-			req.Header.Set("Content-Type", "application/json")
-			if tc.chunked {
-				req.ContentLength = -1
-				req.TransferEncoding = []string{"chunked"}
-			}
-			resp := httptest.NewRecorder()
-			engine.ServeHTTP(resp, req)
+			resp := serveAdminJSON(engine, http.MethodGet, "/api/v1/admin/variables", tc.body, tc.chunked)
 			var result struct {
 				Code common.ErrorCode        `json:"code"`
 				Data []entity.SystemSettings `json:"data"`

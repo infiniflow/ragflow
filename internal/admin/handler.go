@@ -939,22 +939,29 @@ type SetSandboxConfigHTTPRequest struct {
 	SetActive    *bool                  `json:"set_active"`
 }
 
+// providerType points to the field populated when Gin binds dst.
+func bindSandboxRequest(c *gin.Context, dst any, providerType *string, requirements string) bool {
+	if !bindAdminJSON(c, dst, func(err error) {
+		common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Invalid JSON request: "+requirements+": "+err.Error())
+	}) {
+		return false
+	}
+
+	common.SetOperationResource(c, "provider_type", *providerType)
+	if *providerType == "" {
+		common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Provider type is required")
+		return false
+	}
+	return true
+}
+
 // SetSandboxConfig handle set sandbox config
 func (h *Handler) SetSandboxConfig(c *gin.Context) {
 	common.StartOperationLog(c, "update_admin_sandbox_config")
 	defer common.FinishOperationLog(c)
 
 	var req SetSandboxConfigHTTPRequest
-	if !bindAdminJSON(c, &req, func(err error) {
-		common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Invalid JSON request: provider_type must be a nonempty string, config an object, and set_active a boolean: "+err.Error())
-	}) {
-		return
-	}
-
-	common.SetOperationResource(c, "provider_type", req.ProviderType)
-
-	if req.ProviderType == "" {
-		common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Provider type is required")
+	if !bindSandboxRequest(c, &req, &req.ProviderType, "provider_type must be a nonempty string, config an object, and set_active a boolean") {
 		return
 	}
 
@@ -980,16 +987,7 @@ func (h *Handler) TestSandboxConnection(c *gin.Context) {
 	defer common.FinishOperationLog(c)
 
 	var req TestSandboxConnectionHTTPRequest
-	if !bindAdminJSON(c, &req, func(err error) {
-		common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Invalid JSON request: provider_type must be a nonempty string and config an object: "+err.Error())
-	}) {
-		return
-	}
-
-	common.SetOperationResource(c, "provider_type", req.ProviderType)
-
-	if req.ProviderType == "" {
-		common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Provider type is required")
+	if !bindSandboxRequest(c, &req, &req.ProviderType, "provider_type must be a nonempty string and config an object") {
 		return
 	}
 
