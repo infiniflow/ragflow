@@ -1357,10 +1357,11 @@ func tenantModelAgentDSL() entity.JSONMap {
 
 func createSharedTenantModelCanvas(t *testing.T, dsl entity.JSONMap) {
 	t.Helper()
+	tenantID := "tenant-scope"
 	valid := string(entity.StatusValid)
 	membershipID := "tenant-owner-membership"
 	canvas := entity.UserCanvas{
-		ID: "shared-canvas", UserID: "creator-user", TenantID: stringPointer("tenant-scope"),
+		ID: "shared-canvas", UserID: "creator-user", TenantID: &tenantID,
 		Permission: string(entity.TenantPermissionTeam), DSL: dsl,
 	}
 	if err := dao.DB.Create(&canvas).Error; err != nil {
@@ -1368,7 +1369,7 @@ func createSharedTenantModelCanvas(t *testing.T, dsl entity.JSONMap) {
 	}
 	if err := dao.DB.Exec(
 		"INSERT INTO permission (id, member_id, tenant_id, resource_type, resource_id, permission, status) VALUES (?, ?, ?, ?, ?, ?, ?)",
-		"canvas-read-write", membershipID, "tenant-scope", "canvas", canvas.ID, 3, valid,
+		"canvas-read-write", membershipID, tenantID, "canvas", canvas.ID, 3, valid,
 	).Error; err != nil {
 		t.Fatalf("grant canvas access: %v", err)
 	}
