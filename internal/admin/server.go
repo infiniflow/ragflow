@@ -40,6 +40,9 @@ func Run(ctx context.Context, serverType common.ServerType, serverName string, a
 	globalConfig := server.GetConfig()
 
 	adminService := NewService()
+	if err := adminService.SyncModelCacheSettings(ctx); err != nil {
+		common.Warn("Failed to apply model cache settings", zap.Error(err))
+	}
 	adminHandler := NewHandler(adminService)
 
 	if err := InitLicense(ctx); err != nil {

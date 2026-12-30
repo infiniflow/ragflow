@@ -329,12 +329,14 @@ func (s *ChatPipelineService) agenticRag(
 			emitResult(chatFailure(chainErr))
 			return
 		}
+		model = model.WithDefaultCallTask(modelModule.ModelCallTaskAgenticRAG)
 		synth, synthErr := modelModule.NewFailoverEinoChatModelWithFlip(chain, nil, chatCfg, onMemberFailure)
 		if synthErr != nil {
 			common.ErrorCtx(runCtx, "agentic_rag: build synthesis model", synthErr)
 			emitResult(chatFailure(synthErr))
 			return
 		}
+		synth = synth.WithDefaultCallTask(modelModule.ModelCallTaskAgenticRAG)
 
 		// The same counters feed the turn log and the final event.
 		toolCounts := map[string]int{}

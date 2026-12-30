@@ -1649,7 +1649,7 @@ func buildAgentChatModel(ctx context.Context, p AgentParam) (*models.EinoChatMod
 
 		RepetitionPenalty: activeRepetitionPenalty(p.RepetitionPenalty, p.RepetitionPenaltyEnabled),
 	}
-	return models.NewEinoChatModel(cm, chatCfg), nil
+	return models.NewEinoChatModel(cm, chatCfg).WithDefaultCallTask(models.ModelCallTaskAgentWorkflow), nil
 }
 
 // artifactEntry is the shape of a single tool-returned artifact
