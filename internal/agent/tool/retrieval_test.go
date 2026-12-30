@@ -550,7 +550,7 @@ func TestRetrieval_ResolvesCanvasVariables(t *testing.T) {
 	state.SetVar("source", "value", "2026")
 	ctx := runtime.WithState(t.Context(), state)
 
-	ids, err := resolveRetrievalDatasetIDs(ctx, []string{"source@ids"})
+	ids, _, err := resolveRetrievalDatasetIDs(ctx, []string{"source@ids"})
 	if err != nil {
 		t.Fatalf("resolveRetrievalDatasetIDs: %v", err)
 	}
