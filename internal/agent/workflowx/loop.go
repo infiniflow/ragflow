@@ -662,7 +662,7 @@ func runLoopStream[T any](
 		// Materialize the iteration's stream so we can evaluate shouldQuit on
 		// the final value and return any interrupt directly to eino's runner
 		// so the outer checkpoint is persisted before Stream returns.
-		collected, cerr := readAllStream(reader)
+		collected, cerr := readAllStream(ctx, reader)
 		if cerr != nil {
 			if isInterruptError(cerr) {
 				state, mErr := encodeInterruptState(ctx, options, loopSnapshot{
@@ -755,21 +755,41 @@ func wrapLoopStreamFinish[T any](ctx context.Context, reader *schema.StreamReade
 	return outReader
 }
 
-// readAllStream drains sr and returns every value emitted. The
-// reader is closed on return. EOF terminates the read; any other
-// non-nil error is propagated so interrupt-like errors are not lost.
-func readAllStream[T any](sr *schema.StreamReader[T]) ([]T, error) {
-	defer sr.Close()
-	var out []T
-	for {
-		v, err := sr.Recv()
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return out, nil
+// readAllStream drains sr and returns every value emitted, unblocking with
+// ctx.Err() if ctx is canceled while a producer ignores cancellation. Only the
+// draining goroutine touches sr (including defer sr.Close()), keeping all eino
+// StreamReader variants race-free.
+func readAllStream[T any](ctx context.Context, sr *schema.StreamReader[T]) ([]T, error) {
+	type drainResult struct {
+		out []T
+		err error
+	}
+	ch := make(chan drainResult, 1)
+	go func() {
+		defer sr.Close()
+		var out []T
+		for {
+			if err := ctx.Err(); err != nil {
+				ch <- drainResult{err: err}
+				return
 			}
-			return out, err
+			v, err := sr.Recv()
+			if err != nil {
+				if errors.Is(err, io.EOF) {
+					ch <- drainResult{out: out}
+					return
+				}
+				ch <- drainResult{out: out, err: err}
+				return
+			}
+			out = append(out, v)
 		}
-		out = append(out, v)
+	}()
+	select {
+	case res := <-ch:
+		return res.out, res.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 }
 

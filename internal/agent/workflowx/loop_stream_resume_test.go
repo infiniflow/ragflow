@@ -24,6 +24,7 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/cloudwego/eino/compose"
 	"github.com/cloudwego/eino/schema"
@@ -422,4 +423,58 @@ func TestLoopResumePreservesLargeIntegerIDs(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestStream_CancelUnblocksBlockedProducer(t *testing.T) {
+	sr, sw := schema.Pipe[int](0)
+	defer sw.Close()
+
+	sub := compose.NewWorkflow[int, int]()
+	lambda, err := compose.AnyLambda[int, int, struct{}](
+		nil,
+		func(_ context.Context, _ int, _ ...struct{}) (*schema.StreamReader[int], error) {
+			return sr, nil
+		},
+		nil,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("AnyLambda: %v", err)
+	}
+	node := sub.AddLambdaNode("blocked", lambda)
+	node.AddInput(compose.START)
+	sub.End().AddInput("blocked")
+
+	outer := compose.NewWorkflow[int, int]()
+	loopNode, err := AddLoopNode(t.Context(), outer, "loop", sub,
+		func(_ context.Context, _, _, _ int) (bool, error) { return true, nil },
+		WithLoopStream(LoopStreamFinalOnly),
+	)
+	if err != nil {
+		t.Fatalf("AddLoopNode: %v", err)
+	}
+	loopNode.AddInput(compose.START)
+	outer.End().AddInput("loop")
+	compiled, err := outer.Compile(t.Context())
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(20*time.Millisecond, cancel)
+
+	done := make(chan error, 1)
+	go func() {
+		_, serr := compiled.Stream(ctx, 0)
+		done <- serr
+	}()
+
+	select {
+	case serr := <-done:
+		if !errors.Is(serr, context.Canceled) {
+			t.Fatalf("error = %v, want context.Canceled", serr)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stream blocked after context cancellation")
+	}
 }
