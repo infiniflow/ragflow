@@ -24,6 +24,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	"ragflow/internal/migration/progress"
 )
 
 func init() {
@@ -63,22 +64,21 @@ func normalizeImageOneTable(ctx context.Context, db *gorm.DB, table string) erro
 		return nil
 	}
 	var rows []parserConfigRow
-	return db.WithContext(ctx).Table(table).Select("id", "parser_config").
-		FindInBatches(&rows, 200, func(tx *gorm.DB, _ int) error {
-			for i := range rows {
-				cfg, ok := normalizeRawParserConfig(rows[i].ParserConfig)
-				if !ok {
-					continue
-				}
-				if normalizeImageInParserConfig(cfg) {
-					if err := tx.Table(table).Where("id = ?", rows[i].ID).
-						Update("parser_config", cfg).Error; err != nil {
-						return err
-					}
+	query := db.WithContext(ctx).Table(table).Select("id", "parser_config")
+	return progress.FindInBatches(query, table, &rows, 200, func(tx *gorm.DB, _ int) error {
+		for i := range rows {
+			cfg, ok := normalizeRawParserConfig(rows[i].ParserConfig)
+			if !ok {
+				continue
+			}
+			if normalizeImageInParserConfig(cfg) {
+				if err := tx.Table(table).Where("id = ?", rows[i].ID).Update("parser_config", cfg).Error; err != nil {
+					return err
 				}
 			}
-			return nil
-		}).Error
+		}
+		return nil
+	}).Error
 }
 
 // normalizeImageParserConfigs rewrites stored image parser setups to the

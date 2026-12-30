@@ -39,6 +39,12 @@ describe('toolFormComponentName', () => {
     (name) => expect(toolFormComponentName(name)).toBe(Operator.ExaSearch),
   );
 
+  it.each(['ScrapeDoExtract', 'scrapedo_extract', ' scrapedoextract '])(
+    'maps %s to the Scrape.do operator',
+    (name) =>
+      expect(toolFormComponentName(name)).toBe(Operator.ScrapeDoExtract),
+  );
+
   it.each([
     'GainflowSearch',
     'gainflow',
@@ -46,6 +52,11 @@ describe('toolFormComponentName', () => {
     ' gainflow_search ',
   ])('maps %s to the Gainflow operator', (name) =>
     expect(toolFormComponentName(name)).toBe(Operator.GainflowSearch),
+  );
+
+  it.each(['SerpWizSearch', 'serpwiz', 'serpwizsearch', ' serpwiz_search '])(
+    'maps %s to the SerpWiz operator',
+    (name) => expect(toolFormComponentName(name)).toBe(Operator.SerpWizSearch),
   );
 
   it('leaves other tool names unchanged', () => {

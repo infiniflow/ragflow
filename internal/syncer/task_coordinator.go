@@ -85,25 +85,27 @@ func (c *TaskCoordinator) Execute(ctx context.Context, taskContext dao.SyncTaskC
 	}
 
 	recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "connector", "Source connection validated")
-	switch taskContext.Task.TaskType {
-	case dao.TaskTypeSync:
-		queue, err := c.executor.RegisterTask(ctx, taskContext.Task.ID)
-		if err != nil {
-			recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "sync", "[ERROR] Could not initialize batch executor")
-			return TaskOutcome{}, err
-		}
-		defer queue.Close()
+	return runTaskWithBackgroundPriority(taskContext, func() (TaskOutcome, error) {
+		switch taskContext.Task.TaskType {
+		case dao.TaskTypeSync:
+			queue, err := c.executor.RegisterTask(ctx, taskContext.Task.ID)
+			if err != nil {
+				recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "sync", "[ERROR] Could not initialize batch executor")
+				return TaskOutcome{}, err
+			}
+			defer queue.Close()
 
-		runner := NewSyncRunner(c.syncRunnerConfig, c.taskDAO, c.taskService, c.sink, c.idResolver, queue, c.checkpoints)
-		nextTaskID, err := runner.Run(ctx, taskContext, connector)
-		return TaskOutcome{NextTaskID: nextTaskID}, err
-	case dao.TaskTypePrune:
-		runner := NewPruneRunner(c.taskDAO, c.taskService, c.pruneService)
-		nextTaskID, err := runner.Run(ctx, taskContext, connector)
-		return TaskOutcome{NextTaskID: nextTaskID}, err
-	default:
-		return TaskOutcome{}, fmt.Errorf("unsupported sync task type %q", taskContext.Task.TaskType)
-	}
+			runner := NewSyncRunner(c.syncRunnerConfig, c.taskDAO, c.taskService, c.sink, c.idResolver, queue, c.checkpoints)
+			nextTaskID, err := runner.Run(ctx, taskContext, connector)
+			return TaskOutcome{NextTaskID: nextTaskID}, err
+		case dao.TaskTypePrune:
+			runner := NewPruneRunner(c.taskDAO, c.taskService, c.pruneService)
+			nextTaskID, err := runner.Run(ctx, taskContext, connector)
+			return TaskOutcome{NextTaskID: nextTaskID}, err
+		default:
+			return TaskOutcome{}, fmt.Errorf("unsupported sync task type %q", taskContext.Task.TaskType)
+		}
+	})
 }
 
 func taskExecutionDeadline(now time.Time, taskContext dao.SyncTaskContext, lease ConnectorLockLease) time.Time {

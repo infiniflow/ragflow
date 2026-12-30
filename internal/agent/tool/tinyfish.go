@@ -24,7 +24,6 @@ import (
 	"net/http"
 	"net/url"
 	"ragflow/internal/common"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -200,7 +199,7 @@ func (s *TinyFishSearchTool) InvokableRun(ctx context.Context, argsJSON string, 
 		return tinyFishSearchErrJSON(fmt.Errorf("tinyfish: query must be at most %d characters", tinyFishSearchMaxQueryRunes)), nil
 	}
 
-	domainType, err := tinyFishSearchEnumArg("domain_type", args.DomainType, tinyFishSearchDomainTypeValues, s.defaults.DomainType)
+	domainType, err := parseSearchEnumArg("tinyfish", "domain_type", args.DomainType, tinyFishSearchDomainTypeValues, s.defaults.DomainType)
 	if err != nil {
 		return tinyFishSearchErrJSON(err), nil
 	}
@@ -270,18 +269,6 @@ func tinyFishSearchStatusError(status int) error {
 		return fmt.Errorf("tinyfish: upstream returned 429 (RATE_LIMIT_EXCEEDED); retry later")
 	}
 	return fmt.Errorf("tinyfish: upstream returned %d", status)
-}
-
-// Normalize case and whitespace; blank values use fallback.
-func tinyFishSearchEnumArg(name, value string, allowed []string, fallback string) (string, error) {
-	v := strings.ToLower(strings.TrimSpace(value))
-	if v == "" {
-		return fallback, nil
-	}
-	if slices.Contains(allowed, v) {
-		return v, nil
-	}
-	return "", fmt.Errorf("tinyfish: %s must be one of %v", name, allowed)
 }
 
 // tinyFishSearchMaxResultsArg returns the model's result count if it gave a

@@ -184,7 +184,7 @@ func TestGmailFingerprintStable(t *testing.T) {
 		ID: "thread-1",
 		Messages: []gmailMessage{{
 			ID: "msg-1",
-			Payload: gmailPayload{
+			Payload: gmailPart{
 				Headers: []gmailHeader{
 					{Name: "From", Value: "Alice Example <alice@example.com>"},
 					{Name: "To", Value: "Bob <bob@example.com>"},
@@ -327,7 +327,7 @@ func gmailTestThreadWithSubject(threadID, subject, date string) (gmailThread, er
 		ID: threadID,
 		Messages: []gmailMessage{{
 			ID: "msg-1",
-			Payload: gmailPayload{
+			Payload: gmailPart{
 				Headers: []gmailHeader{
 					{Name: "From", Value: "Alice Example <alice@example.com>"},
 					{Name: "To", Value: "Bob <bob@example.com>"},
@@ -395,18 +395,126 @@ func TestGmailSyncRequestsCompleteMimePayload(t *testing.T) {
 					return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(data))}, nil
 				})}, nil
 			}
-			session, err := c.OpenSync(t.Context(), SyncRequest{FromBeginning: true})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer session.Close()
-			batch, err := session.NextBatch(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(batch.Documents) != 1 || !strings.Contains(string(batch.Documents[0].Blob), "invoice amount 125") {
-				t.Fatalf("mail body missing from synced document: %+v", batch.Documents)
+			doc := syncSingleGmailDocument(t, c)
+			if !strings.Contains(string(doc.Blob), "invoice amount 125") {
+				t.Fatalf("mail body missing from synced document: %+v", doc)
 			}
 		})
 	}
+}
+
+func TestGmailThreadHTMLFallback(t *testing.T) {
+	part := func(mimeType, text string) map[string]any {
+		return map[string]any{
+			"mimeType": mimeType,
+			"body":     map[string]string{"data": base64.RawURLEncoding.EncodeToString([]byte(text))},
+		}
+	}
+	html := part("text/html", "<style>p{color:red}</style><p>Tea &amp; coffee</p><script>unused()</script>")
+	plain := part("text/plain", "Plain version\n")
+	attachment := part("text/plain", "Attached file")
+	attachment["filename"] = "notes.txt"
+	htmlAttachment := part("text/html", "<p>Attached page</p>")
+	htmlAttachment["headers"] = []gmailHeader{{Name: "Content-Disposition", Value: "attachment"}}
+
+	for _, tc := range []struct {
+		name    string
+		payload map[string]any
+		want    string
+	}{
+		{"root HTML", html, "Tea & coffee\n"},
+		{"nested HTML and attachment", map[string]any{"mimeType": "multipart/mixed", "parts": []any{
+			map[string]any{"mimeType": "multipart/related", "parts": []any{html}}, attachment,
+		}}, "Tea & coffee\n"},
+		{"prefer plain", map[string]any{"mimeType": "multipart/alternative", "parts": []any{html, plain}}, "Plain version\n"},
+		{"empty plain", map[string]any{"mimeType": "multipart/alternative", "parts": []any{part("text/plain", " \r\n"), html}}, "Tea & coffee\n"},
+		{"HTML attachment only", map[string]any{"mimeType": "multipart/mixed", "parts": []any{htmlAttachment}}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := json.Marshal(tc.payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var msg gmailMessage
+			if err := json.Unmarshal(data, &msg.Payload); err != nil {
+				t.Fatal(err)
+			}
+			msg.Payload.Headers = append(msg.Payload.Headers, gmailHeader{Name: "Subject", Value: "Menu"})
+			thread := gmailThread{ID: "thread-1", Messages: []gmailMessage{msg}}
+			doc, ok := thread.toSourceDocument("reader@example.com")
+			if !ok || string(doc.Blob) != tc.want+"subject: Menu\n" {
+				t.Fatalf("synced body and headers = %q, want %q", doc.Blob, tc.want+"subject: Menu\n")
+			}
+		})
+	}
+}
+
+func TestGmailSyncMixedBodyParts(t *testing.T) {
+	text := func(kind, value string) gmailPart {
+		return gmailPart{MimeType: kind, Body: gmailBody{Data: base64.RawURLEncoding.EncodeToString([]byte(value))}}
+	}
+	group := func(kind string, parts ...gmailPart) gmailPart {
+		return gmailPart{MimeType: kind, Parts: parts}
+	}
+	first := text("text/plain", "Order 42")
+	detail := text("text/html", "<p>Gate A &amp; B</p>")
+	alternative := group("multipart/alternative", first, text("text/html", "<b>Duplicate</b>"))
+	related := group("multipart/related", detail, gmailPart{MimeType: "image/png"})
+	fallback := group("multipart/alternative", text("text/plain", " \r\n"), detail)
+	attachment := group("multipart/mixed", text("text/plain", "Attachment contents"))
+	attachment.Headers = []gmailHeader{{Name: "Content-Disposition", Value: "attachment"}}
+
+	for _, tc := range []struct {
+		name    string
+		payload gmailPart
+		want    string
+	}{
+		{"plain then HTML", group("multipart/mixed", first, detail), "Order 42\nGate A & B\n"},
+		{"HTML then plain", group("multipart/mixed", related, text("text/plain", "Footer")), "Gate A & B\nFooter\n"},
+		{"separate alternatives", group("multipart/mixed", alternative, fallback), "Order 42\nGate A & B\n"},
+		{"nested mixed", group("Multipart/Mixed", first, group("multipart/mixed", attachment, related)), "Order 42\nGate A & B\n"},
+		{"plain siblings", group("multipart/mixed", first, text("text/plain", "Footer\n")), "Order 42\nFooter\n"},
+		{"existing line boundary", group("multipart/mixed", text("text/plain", "Order 42\r\n"), detail), "Order 42\r\nGate A & B\n"},
+		{"independent HTML parts", group("multipart/mixed", detail, text("text/html", "<p>Footer</p>")), "Gate A & B\nFooter\n"},
+		{"plain alternative", group("multipart/alternative", related, text("text/plain", "Preferred\n")), "Preferred\n"},
+		{"blank separator", group("multipart/mixed", first, text("text/plain", " \r\n"), attachment), "Order 42 \r\n"},
+		{"blank in nested group", group("multipart/mixed", group("multipart/mixed", text("text/plain", "\n"), first)), "\nOrder 42"},
+		{"blank and HTML", group("multipart/mixed", text("text/plain", " \r\n"), detail), "Gate A & B\n"},
+		{"plain with attachment", group("multipart/mixed", first, attachment), "Order 42"},
+		{"attachment subtree", group("multipart/mixed", attachment, detail), "Gate A & B\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			connector := newFixtureGmailConnector()
+			connector.getThread = func(ctx context.Context, userEmail, threadID string) (gmailThread, error) {
+				payload := tc.payload
+				payload.Headers = []gmailHeader{{Name: "Subject", Value: "Dispatch"}}
+				return gmailThread{ID: threadID, Messages: []gmailMessage{{Payload: payload}}}, nil
+			}
+			doc := syncSingleGmailDocument(t, connector)
+			if got, want := string(doc.Blob), tc.want+"subject: Dispatch\n"; got != want {
+				t.Fatalf("synced text = %q, want %q", got, want)
+			}
+			if doc.SourceID != "thread-1" || doc.SizeBytes != int64(len(doc.Blob)) || doc.Fingerprint != contentFingerprint(doc.Blob) {
+				t.Fatalf("unexpected thread metadata: %+v", doc)
+			}
+		})
+	}
+}
+
+func syncSingleGmailDocument(t *testing.T, connector Connector) SourceDocument {
+	t.Helper()
+	ctx := t.Context()
+	session, err := connector.OpenSync(ctx, SyncRequest{FromBeginning: true})
+	if err != nil {
+		t.Fatalf("OpenSync failed: %v", err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	batch, err := session.NextBatch(ctx)
+	if err != nil {
+		t.Fatalf("NextBatch failed: %v", err)
+	}
+	if len(batch.Documents) != 1 {
+		t.Fatalf("NextBatch returned %d documents, want 1", len(batch.Documents))
+	}
+	return batch.Documents[0]
 }

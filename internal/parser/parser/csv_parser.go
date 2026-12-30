@@ -27,6 +27,7 @@ import (
 	"context"
 	"encoding/csv"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
@@ -50,18 +51,11 @@ const (
 
 // CSVParser reads RFC-4180 CSV data and emits structured table JSON items.
 type CSVParser struct {
-	ParseMethod                    string
-	TCADPAPIServer                 string
-	TCADPAPIKey                    string
-	TCADPTableResultType           string
-	TCADPMarkdownImageResponseType string
+	charsetLanguage
 }
 
 func NewCSVParser() *CSVParser {
-	return &CSVParser{
-		TCADPTableResultType:           "1",
-		TCADPMarkdownImageResponseType: "1",
-	}
+	return &CSVParser{}
 }
 
 func (p *CSVParser) String() string {
@@ -72,61 +66,37 @@ func (p *CSVParser) ConfigureFromSetup(setup map[string]any) {
 	if p == nil || setup == nil {
 		return
 	}
-	if v, ok := setup["parse_method"].(string); ok && v != "" {
-		p.ParseMethod = v
-	}
 	deprecatedChunkRows(setup, p.String())
-	if v, ok := setup["tcadp_apiserver"].(string); ok && v != "" {
-		p.TCADPAPIServer = v
-	}
-	if v, ok := setup["tcadp_api_key"].(string); ok {
-		p.TCADPAPIKey = v
-	}
-	if v, ok := setup["table_result_type"].(string); ok && v != "" {
-		p.TCADPTableResultType = v
-	}
-	if v, ok := setup["markdown_image_response_type"].(string); ok && v != "" {
-		p.TCADPMarkdownImageResponseType = v
-	}
 }
 
 // ParseWithResult implements ParseResultProducer. It reads CSV rows and emits
 // a header item followed by ordered data-row items.
-// When TCADP parse_method is configured, the file is dispatched to
-// the Tencent Cloud Document Parsing API.
 func (p *CSVParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
-	method := normalizeXLSXParseMethod(p.ParseMethod)
-	switch method {
-	case "tcadp":
-		return parseWithTCADP(
-			ctx, filename, data, "CSV",
-			p.TCADPAPIServer, p.TCADPAPIKey,
-			p.TCADPTableResultType, p.TCADPMarkdownImageResponseType,
-		)
-	case "", "csv":
-		// Continue with the local CSV parser.
-	default:
-		// PDF-specific methods like "DeepDOC" / "PaddleOCR" / "MinerU"
-		// are meaningless for CSV; fall through to the default CSV path.
-	}
 
-	decoded, encName := charset.DecodeToUTF8(data, "text/csv")
-	text := string(decoded)
+	decoded, encName := charset.DecodeToUTF8(data, "text/csv", p.language)
+	// encoding/csv only ends a record at LF or CRLF; a bare CR (the CSV a Mac
+	// writes) would join every row into one.
+	text := normalizeTextNewlines(string(decoded))
 	if strings.TrimSpace(text) == "" {
 		return ParseResult{
 			File: map[string]any{
 				"name":     filename,
 				"size":     len(data),
 				"encoding": encName,
-				"format":   "csv",
+				"format":   delimitedFileFormat(filename),
 				"sheets":   1,
 			},
 		}
 	}
 
-	records, err := newCSVReader(text, detectCSVDelimiter(text)).ReadAll()
+	format := delimitedFileFormat(filename)
+	delimiter := '\t'
+	if format == "csv" {
+		delimiter = detectCSVDelimiter(text)
+	}
+	records, err := newCSVReader(text, delimiter).ReadAll()
 	if err != nil {
-		return ParseResult{Err: fmt.Errorf("csv parse: %w", err)}
+		return ParseResult{Err: fmt.Errorf("%s parse: %w", format, err)}
 	}
 
 	// Clean illegal control characters from all cells.
@@ -138,16 +108,45 @@ func (p *CSVParser) ParseWithResult(ctx context.Context, filename string, data [
 	}
 	// One wire shape for csv as for xlsx: a single segmented HTML table with
 	// row-aligned positions (csv has no in-cell image anchors).
-	items := buildSheetItems(records, csvSheetName, 1, 1, dataRows, nil, nil)
+	items := MapsToItems(buildSheetItems(records, csvSheetName, 1, 1, dataRows, nil, nil))
+	markDelimitedPadding(items, records)
 	return ParseResult{
 		File: map[string]any{
 			"name":     filename,
 			"size":     len(data),
 			"encoding": encName,
-			"format":   "csv",
+			"format":   format,
 			"sheets":   1,
 		},
-		JSON: MapsToItems(items),
+		JSON: items,
+	}
+}
+
+func delimitedFileFormat(filename string) string {
+	if strings.EqualFold(filepath.Ext(filename), ".tsv") {
+		return "tsv"
+	}
+	return "csv"
+}
+
+// A missing field is different from an explicit trailing delimiter for QA.
+// The renderer skips blank rows, so use source row numbers rather than grid indices.
+func markDelimitedPadding(items []DocItem, records [][]string) {
+	for _, item := range items {
+		table, ok := item.(TableItem)
+		if !ok || table.Table == nil {
+			continue
+		}
+		for i, pos := range table.Positions {
+			box, ok := pos.(RowColumnBox)
+			if !ok || box.R0 < 1 || box.R0 > len(records) || i >= len(table.Table.Grid) {
+				continue
+			}
+			row := table.Table.Grid[i]
+			for col := len(records[box.R0-1]); col < len(row); col++ {
+				row[col].Padding = true
+			}
+		}
 	}
 }
 
