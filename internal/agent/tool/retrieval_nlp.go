@@ -82,7 +82,8 @@ import (
 )
 
 // Only strip a role label. "user guide" and "username" are search terms.
-var retrievalUserPrefixPattern = regexp.MustCompile(`(?i)^user\s*[:：][:：\s]*`)
+// Unicode separators plus TAB through CR and NEL match unicode.IsSpace.
+var retrievalUserPrefixPattern = regexp.MustCompile(`(?i)^user[\p{Z}\t-\r\x85]*[:：][:：\p{Z}\t-\r\x85]*`)
 
 // NLPRetrievalAdapter wraps *nlp.RetrievalService behind the
 // agent-tool RetrievalService interface. The adapter is safe to

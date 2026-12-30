@@ -248,9 +248,13 @@ func TestRetrievalUserPrefixRequiresRoleDelimiter(t *testing.T) {
 		{"username reset", "username reset"},
 		{"user_id", "user_id"},
 		{"User guide", "User guide"},
+		{"user\u3000指南", "user\u3000指南"},
 		{"user:guide", "guide"},
 		{"User: username reset", "username reset"},
 		{"USER ：\t用户指南", "用户指南"},
+		{"user\u3000：指南", "指南"},
+		{"USER\u00a0:\u3000guide", "guide"},
+		{"user:\u3000：\t指南", "指南"},
 		{"user::  guide", "guide"},
 		{"find user: admin", "find user: admin"},
 	} {
