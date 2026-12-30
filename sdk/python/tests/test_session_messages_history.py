@@ -87,14 +87,14 @@ def test_ask_does_not_duplicate_user_message_already_in_history():
 
 
 
-def test_ask_records_tail_from_message_end_frame():
+def test_ask_accumulates_agent_deltas_into_history():
     rag = MagicMock()
     rag.post.return_value.status_code = 200
     rag.post.return_value.iter_lines.return_value = [
-        'data:{"event":"message","data":{"answer":"partial","reference":[]}}',
-        'data:{"event":"message_end","data":{"answer":"partial + tail","reference":[]}}',
+        'data:{"event":"message","data":{"content":"Hello ","reference":[]}}',
+        'data:{"event":"message","data":{"content":"world","reference":[]}}', 'data:{"event":"waiting_for_user","data":{"content":"tip"}}', 'data:{"event":"message_end","data":{"content":"","reference":[]}}',
     ]
     session = Session(rag, {"id": "session-1", "agent_id": "agent-1", "messages": []})
     streamed = list(session.ask("q", stream=True))
-    assert streamed[-1].content == "partial + tail"
-    assert session.messages[-1] == {"role": "assistant", "content": "partial + tail"}
+    assert [message.content for message in streamed] == ["Hello ", "world", "tip"]
+    assert session.messages[-1] == {"role": "assistant", "content": "Hello world"}
