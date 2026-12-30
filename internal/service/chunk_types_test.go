@@ -159,6 +159,25 @@ func TestChunksFormat_FieldMapping(t *testing.T) {
 	}
 }
 
+func TestNewSourcedChunksPreservesNumericPositions(t *testing.T) {
+	positions := []interface{}{[]interface{}{float64(2), float64(0), float64(0), float64(0), float64(0)}}
+	for _, key := range []string{"positions", "position_int"} {
+		chunks := NewSourcedChunks([]map[string]interface{}{{key: positions}})
+		if len(chunks) != 1 {
+			t.Fatalf("expected one chunk, got %d", len(chunks))
+		}
+		formatted := ChunksFormat(chunks)
+		got, ok := formatted[0]["positions"].([]interface{})
+		if !ok || len(got) != 1 {
+			t.Fatalf("%s: formatted positions = %#v, want nested numeric array", key, formatted[0]["positions"])
+		}
+		inner, ok := got[0].([]interface{})
+		if !ok || len(inner) != 5 || inner[0] != float64(2) {
+			t.Fatalf("%s: formatted positions = %#v", key, formatted[0]["positions"])
+		}
+	}
+}
+
 func TestGetMap_NilAndMissing(t *testing.T) {
 	if getMap(nil, "x") != nil {
 		t.Error("nil map should return nil")

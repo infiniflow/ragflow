@@ -143,6 +143,42 @@ func TestAskService_StreamingFlow(t *testing.T) {
 	}
 }
 
+func TestAskService_StreamingFlowPreservesPositions(t *testing.T) {
+	positions := []interface{}{[]interface{}{float64(2), float64(0), float64(0), float64(0), float64(0)}}
+	ret := &fakeRetriever{result: &RetrievalTestResponse{
+		Chunks: []map[string]interface{}{{
+			"id": "c1", "content_with_weight": "test chunk", "docnm_kwd": "Doc", "kb_id": "kb1", "doc_id": "d1",
+			"positions": positions,
+		}},
+	}}
+	llm := &fakeStreamLLM{chunks: []string{"answer"}}
+	svc := NewAskService(ret, nil, 0, 0)
+	deltas := collect(svc.Stream(t.Context(), llm, "test", []string{"kb1"}))
+
+	var final *AskDelta
+	for i := range deltas {
+		if deltas[i].Kind == AskDeltaFinal {
+			final = &deltas[i]
+			break
+		}
+	}
+	if final == nil {
+		t.Fatalf("expected final delta, got %+v", deltas)
+	}
+	refs, ok := final.Refs.(map[string]interface{})
+	if !ok {
+		t.Fatalf("unexpected refs type %T", final.Refs)
+	}
+	chunks, ok := refs["chunks"].([]map[string]interface{})
+	if !ok || len(chunks) != 1 {
+		t.Fatalf("unexpected chunks: %#v", refs["chunks"])
+	}
+	got, ok := chunks[0]["positions"].([]interface{})
+	if !ok || len(got) != 1 {
+		t.Fatalf("positions = %#v, want nested numeric array", chunks[0]["positions"])
+	}
+}
+
 func TestAskService_EmptyLLMStreamReturnsError(t *testing.T) {
 	ret := &fakeRetriever{result: &RetrievalTestResponse{
 		Chunks: []map[string]interface{}{

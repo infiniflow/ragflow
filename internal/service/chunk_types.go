@@ -254,7 +254,7 @@ type SourcedChunk struct {
 	ImageID          string // image_id or img_id
 	ImageRefs        []entity.ChunkImageRef
 	ImageEvidence    []string               `json:"-"`
-	Positions        string                 // positions or position_int
+	Positions        interface{}            // positions or position_int
 	URL              string                 // url
 	Similarity       float64                // similarity score
 	VectorSimilarity float64                // vector_similarity score
@@ -281,7 +281,7 @@ func NewSourcedChunks(raw []map[string]interface{}) []SourcedChunk {
 			DatasetID:        getStr(ck, "kb_id", "dataset_id"),
 			ImageID:          getStr(ck, "image_id", "img_id"),
 			ImageRefs:        entity.DecodeChunkImageRefs(ck),
-			Positions:        getStr(ck, "positions", "position_int"),
+			Positions:        getPositions(ck, "positions", "position_int"),
 			URL:              getStr(ck, "url"),
 			Similarity:       getFloat(ck, "similarity"),
 			VectorSimilarity: getFloat(ck, "vector_similarity"),
@@ -291,6 +291,23 @@ func NewSourcedChunks(raw []map[string]interface{}) []SourcedChunk {
 		})
 	}
 	return out
+}
+
+// getPositions returns the first present, non-empty value for keys. Numeric
+// arrays (for example [[2,0,0,0,0]] positions) are preserved as-is so callers
+// can expose the structured citation payload.
+func getPositions(m map[string]interface{}, keys ...string) interface{} {
+	for _, k := range keys {
+		v, ok := m[k]
+		if !ok || v == nil {
+			continue
+		}
+		if s, ok := v.(string); ok && s == "" {
+			continue
+		}
+		return v
+	}
+	return nil
 }
 
 // getStr tries each key in order and returns the first non-empty string value.
