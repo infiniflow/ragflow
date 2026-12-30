@@ -18,6 +18,7 @@ package common
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime"
 	"strings"
@@ -238,6 +239,30 @@ type MapCheckpointStore interface {
 	Get(context.Context, string) (string, error)
 	Set(context.Context, string, string, time.Duration) bool
 }
+
+type mapCheckpointContextKey struct{}
+
+// WithMapCheckpointStore attaches a MAP checkpoint store to one run context
+// without requiring the compiler's static wiring to know the caller's store.
+func WithMapCheckpointStore(ctx context.Context, store MapCheckpointStore) context.Context {
+	if ctx == nil || store == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, mapCheckpointContextKey{}, store)
+}
+
+// MapCheckpointStoreFromContext returns the run-scoped MAP checkpoint store.
+func MapCheckpointStoreFromContext(ctx context.Context) MapCheckpointStore {
+	if ctx == nil {
+		return nil
+	}
+	store, _ := ctx.Value(mapCheckpointContextKey{}).(MapCheckpointStore)
+	return store
+}
+
+// ErrConfigUnavailable marks compiler configuration/dependency resolution
+// failures so callers can classify them as permanent.
+var ErrConfigUnavailable = errors.New("knowledge_compiler: compile config unavailable")
 
 // BatchSubmitter fans out independent compiler jobs on the shared worker
 // pool. Production wiring supplies knowledge_compile.SubmitCompilerLLMJobs;

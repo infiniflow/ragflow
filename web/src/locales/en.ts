@@ -522,6 +522,70 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
       attachFolderFailed:
         'The dataset was created but the folder could not be attached; open the dataset and add the source again.',
       folderPathRequired: 'Choose a local folder first',
+      localSource: {
+        recursive: 'Include subfolders',
+        importMode: 'Import mode',
+        importReference: 'Index in place',
+        importCopy: 'Copy into dataset',
+        ignorePatterns: 'Ignore patterns',
+        ignorePlaceholder: 'Comma-separated, e.g. node_modules, *.tmp',
+        previewTitle: 'Folder preview',
+        previewLoading: 'Scanning folder preview…',
+        previewSummary: '{{count}} files to index, {{size}} total',
+        previewSkipped:
+          'Skipped {{count}} (binary {{binary}}, video {{video}}, oversized {{oversized}}, cloud {{cloud}})',
+        previewTopDirs: 'Largest directories',
+        previewUnavailable: 'Could not preview this folder',
+        panelTitle: 'Local folder source',
+        scanNow: 'Scan now',
+        editSettings: 'Edit rules',
+        saveSettings: 'Save rules',
+        intervalLabel: 'Fallback scan interval (minutes)',
+        unbind: 'Remove folder source',
+        unbindConfirmTitle: 'Remove local folder source?',
+        unbindConfirmBody:
+          'This removes indexed documents from this dataset and unbinds the folder. Files on your disk are not deleted.',
+        unreachableTitle: 'Folder is currently unreachable',
+        unreachableBody:
+          'The drive may be unmounted or the path moved. Indexed data and original files are untouched and sync resumes once remounted.',
+        replacedTitle: 'Storage volume changed',
+        replacedBody:
+          'The volume at this path differs from when the source was created. Confirm it is the right folder (or pick a new path) before rebuilding.',
+        rebuildConfirm: 'Confirm & rebuild',
+        volumePathLabel: 'Source folder path',
+        progressAdded: 'Added {{count}}',
+        progressUpdated: 'Updated {{count}}',
+        progressSkipped: 'Skipped {{count}}',
+        progressFailed: 'Failed {{count}}',
+        etaEstimating: 'Estimating…',
+        etaStalled: 'No progress for a while; waiting on slow files',
+        etaDone: 'Done',
+        etaRough: 'About {{time}} (rough estimate)',
+        etaGood: 'About {{time}}',
+        waitingOn: 'Working on',
+        progressError: 'Last sync failed',
+        skipLedgerTitle: 'Skip ledger ({{count}})',
+        skipReason_binary: 'Binary',
+        skipReason_video: 'Video',
+        skipReason_oversized: 'Over size limit',
+        skipReason_unsupported: 'Unsupported type',
+        skipReason_cloud_placeholder: 'iCloud placeholder',
+        attachRolledBack:
+          'Could not attach the folder; the newly created dataset was removed: {{reason}}',
+        rebuildTriggered: 'Rebuild scan started',
+        scanTriggered: 'Scan started',
+        shrinkPreviewHint:
+          'New rules remove {{count}} indexed docs (disk files untouched)',
+        removalEstimateUnavailable:
+          'Removal estimate unavailable right now; rules were not saved',
+        shrinkConfirmBody:
+          'This change removes {{removed}} of {{total}} indexed documents from the dataset. Files on disk are not deleted. Continue?',
+        shrinkConfirmOk: 'Remove & save',
+        shrinkCancel: 'Cancel',
+        watcherDegradedTitle: 'Live file watching partially degraded',
+        watcherDegradedBody:
+          'Some directories could not be watched; periodic fallback scans still keep data converging.',
+      },
     },
     knowledgeDetails: {
       infoFields: {
@@ -575,7 +639,8 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
       metadata: {
         fields: 'fields',
         selectFiles: 'Selected {{count}} files',
-        fieldNameInvalid: 'Field name can only contain letters or underscores.',
+        fieldNameInvalid:
+          'Field name can only contain letters, Chinese characters or underscores.',
         builtIn: 'Built-in',
         generation: 'Generation',
         toMetadataSetting: 'Generation settings',
@@ -1273,6 +1338,8 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       chatSupport: 'Chat Support',
       replyInstantly: 'We typically reply instantly',
       typeYourMessage: 'Type your message...',
+      acceptPrediction:
+        'Use suggested draft (Tab or →). Press Esc to dismiss. {{suggestion}}',
       messagePlaceholder: 'Type your message here...',
       addPhotosAndFiles: 'Add photos and files',
       exit: 'Exit',
@@ -1455,6 +1522,9 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       frequencyPenaltyMessage: 'Frequency penalty is required',
       frequencyPenaltyTip:
         'Similar to the presence penalty, this reduces the model’s tendency to repeat the same words frequently.',
+      repetitionPenalty: 'Repetition penalty',
+      repetitionPenaltyTip:
+        'Penalizes tokens that already appeared. 1 is neutral, higher values reduce repetition. Only enable it if your provider accepts this parameter, such as vLLM.',
       maxTokens: 'Max tokens',
       maxTokensMessage: 'Max tokens is required',
       maxTokensTip: `The maximum context size of the model; an invalid or incorrect value will cause an error. `,
@@ -1519,8 +1589,8 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
         scrollToBottom: 'Scroll to bottom',
         generating: 'Generating',
         timeline: 'Timeline',
-        timelineSearchPlaceholder: 'Search questions...',
-        timelineNoMatch: 'No matching questions',
+        timelineSearchPlaceholder: 'Search questions and answers...',
+        timelineNoMatch: 'No matching questions or answers',
         editMessage: 'Edit and resend',
         editMessageHint: 'Enter to send · Esc to cancel',
         jumpToTop: 'Jump to top',
@@ -1636,6 +1706,12 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       linkupApiKeyTip:
         'When Linkup is selected, its web results supplement dataset retrieval.',
       linkupApiKeyMessage: 'Please enter your Linkup API Key',
+      octenApiKeyTip:
+        'When Octen is selected, its web search highlights supplement dataset retrieval.',
+      octenApiKeyMessage: 'Please enter your Octen API Key',
+      olostepApiKeyTip:
+        'When Olostep is selected, its web results supplement dataset retrieval.',
+      olostepApiKeyMessage: 'Please enter your Olostep API Key',
       parallelApiKeyTip:
         'When Parallel is selected, its search excerpts supplement dataset retrieval.',
       parallelApiKeyMessage: 'Please enter your Parallel API Key',
@@ -1657,6 +1733,9 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       specstreamApiKeyTip:
         'When SpecStream is selected, its web search results supplement dataset retrieval.',
       specstreamApiKeyMessage: 'Please enter your SpecStream API Key',
+      taplineApiKeyTip:
+        'When Tapline is selected, its Brave web search results supplement dataset retrieval.',
+      taplineApiKeyMessage: 'Please enter your Tapline API Key',
       tavilyApiKeyTip:
         'If an API Key is correctly set here, Tavily-based web searches will be used to supplement dataset retrieval.',
       tavilyApiKeyMessage: 'Please enter your Tavily API Key',
@@ -1775,6 +1854,8 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       dataSourceFieldClientId: 'Client ID',
       dataSourceFieldClientSecret: 'Client Secret',
       dataSourceFieldFolderPathOptional: 'Folder Path',
+      dataSourceFieldFolderPaths: 'Folder paths',
+      dataSourceFieldIncludeSubfolders: 'Include subfolders',
       dataSourceFieldBatchSize: 'Batch Size',
       dataSourceFieldMailFolder: 'Mail Folder',
       dataSourceFieldMailboxUserIds: 'Mailbox User IDs',
@@ -2144,6 +2225,10 @@ Example: Virtual Hosted Style`,
         'Connect a SharePoint site via Microsoft Graph to sync its document libraries.',
       sharepointSiteUrlTip:
         'Full URL of the SharePoint site to index, e.g. https://contoso.sharepoint.com/sites/MySite. Requires an Azure AD app with Sites.Read.All and Files.Read.All application permissions (admin consent).',
+      sharepointFolderPathsTip:
+        'Optional: folder paths to sync (e.g., /Shared Documents/ProjectA). Leave empty to sync the entire site.',
+      sharepointIncludeSubfoldersTip:
+        'Recursively sync files inside nested subfolders.',
       azureDevOpsPatTip: 'A personal access token with the Code (Read) scope.',
       azureDevOpsBaseUrlTip:
         'The Base URL of your Azure DevOps instance (e.g. https://dev.azure.com, or http://tfs.corp.local:8080/tfs for Azure DevOps Server / closed network). Defaults to https://dev.azure.com if omitted.',
@@ -2863,14 +2948,47 @@ Example: Virtual Hosted Style`,
         },
       },
       somark: {
+        statusSignIn: 'Authenticated by browser sign-in',
+        statusApiKey: 'Authenticated by API Key',
+        statusOxr: 'Using the OXR Free API, no authentication needed',
+        statusNone: 'Not authenticated yet',
+        statusDetail: 'Project: {{project}} · {{site}} · valid until {{date}}',
+        statusExpired: 'The sign-in has ended, please sign in again',
+        replaceSignIn: 'Enter an API Key and save to replace the sign-in',
+        replaceByOxr:
+          'Save to switch to the OXR Free API and remove the current credential',
+        signInAgain: 'Sign in again',
+        useApiKey: 'Use API Key',
+        useOxr: 'OXR Free API',
+        oxrLimits:
+          'No API Key needed. Up to 10 MB / 20 pages per file; PDF, PNG, JPG, JPEG, BMP, TIF, TIFF and WebP only. It ignores page rotation and has no usage query. Use the SoMark API for larger files.',
+        signInSite: 'Choose the SoMark site to sign in to',
+        siteChina: 'China (somark.cn)',
+        siteGlobal: 'Global (somark.ai)',
+        signIn: 'Sign in to SoMark',
+        signInWaiting:
+          'Approve on the SoMark page. The code there must read {{code}}.',
+        signInOpenPage: 'Open the page',
+        signInApproved: 'Signed in to SoMark',
+        signInProject: 'Signed in, project: {{project}}',
+        signInDenied: 'The SoMark authorization was cancelled',
+        signInExpired: 'The SoMark authorization expired, please try again',
+        signInFailed: 'Could not sign in to SoMark',
+        usageQuery: 'Check usage',
+        usageFailed: 'Could not check the SoMark usage',
+        usagePaid: 'Paid pages remaining',
+        usageFreeToday: 'Free pages remaining today',
+        usageFreeMonth: 'Free pages remaining this month',
+        usageUsed: 'Pages used in total',
+        usageOther: 'Deleted or unassigned projects',
         modelNameMessage: 'Please input your model name',
         baseUrl: 'Base URL',
         baseUrlMessage: 'Please input the Base URL',
         baseUrlPlaceholder:
-          'For SoMark API, use https://somark.cn/api/v1 in mainland China; use https://somark.ai/api/v1 outside mainland China (including Taiwan, China; Hong Kong, China; Macau, China; and overseas). For self-hosted deployment, use your local Base URL',
+          'For SoMark API, use https://somark.cn/api/v1 in mainland China; use https://somark.ai/api/v1 outside mainland China (including Taiwan, China; Hong Kong, China; Macau, China; and overseas). For a private deployment, use its Base URL',
         apiKey: 'API Key',
         apiKeyPlaceholder:
-          'Required for SoMark API; leave blank for self-hosted deployment',
+          'Required for SoMark API; optional for a private deployment',
         verifyPassed: 'Verified',
         verifyFailed: 'Verification failed',
         sectionElementFormats: 'Element Formats',
@@ -2897,6 +3015,7 @@ Example: Virtual Hosted Style`,
         enableTextCrossPage: 'Enable Text Cross Page',
         enableTableCrossPage: 'Enable Table Cross Page',
         keepHeaderFooter: 'Keep Header Footer',
+        enablePageRotate: 'Enable Page Rotation',
       },
       modelTypes: {
         chat: 'Chat',
@@ -4392,6 +4511,26 @@ Best for: Documents with flowing, contextually connected content — such as boo
       searchApiTimePeriodMonth: 'Past month',
       searchApiTimePeriodYear: 'Past year',
       searchApiApiKeyTip: 'Required. Create an API Key at searchapi.io.',
+      automatioSearch: 'Automatio',
+      automatioSearchDescription:
+        'Search the web with Automatio, an AI agent platform. Each result carries a title, URL, short preview and, when known, a date. Requires an API key.',
+      automatioCountryTip:
+        'Two-letter country code, such as us or de. Leave blank for no preference.',
+      automatioLanguageTip:
+        'Two-letter language code, such as en or de. Leave blank for no preference.',
+      automatioApiKeyTip: 'Required. Create an API key at automatio.ai.',
+      serpWizSearch: 'SerpWiz',
+      serpWizSearchDescription:
+        'Search Google with the SerpWiz Search API. Each result carries a title, URL, description and, when known, a publication date. Requires an API key.',
+      serpWizTimePeriod: 'Time period',
+      serpWizTimePeriodTip: 'Restrict results by publication time.',
+      serpWizTimePeriodAny: 'Any time',
+      serpWizTimePeriodHour: 'Past hour',
+      serpWizTimePeriodDay: 'Past 24 hours',
+      serpWizTimePeriodWeek: 'Past week',
+      serpWizTimePeriodMonth: 'Past month',
+      serpWizTimePeriodYear: 'Past year',
+      serpWizApiKeyTip: 'Required. Create an API key at serpwiz.com.',
       exaSearch: 'Exa',
       exaSearchDescription:
         'A web search component powered by the Exa Search API. Each result carries a title, URL, highlights (the passages that best match the query) and, when known, a publication date. Requires an API Key.',
@@ -4431,6 +4570,19 @@ Best for: Documents with flowing, contextually connected content — such as boo
       gainflowFreshnessYear: 'Past year',
       gainflowApiKeyTip:
         'Required. Create an API Key at app.gainflow.ai/api-keys.',
+      battleTraining: 'battle.training',
+      battleTrainingDescription:
+        'Read the public battle.training arena API: ladder, bot, recent or live matches. No API Key required.',
+      battleTrainingOperation: 'Operation',
+      battleTrainingOperationTip:
+        'Choose ladder for rankings, bot for one bot, matches for recent matches, or live for matches in progress.',
+      battleTrainingOperationLadder: 'Ladder',
+      battleTrainingOperationBot: 'Bot',
+      battleTrainingOperationMatches: 'Recent matches',
+      battleTrainingOperationLive: 'Live matches',
+      battleTrainingBotName: 'Bot name',
+      battleTrainingBotNameTip:
+        'Required for Bot profile; optional filter for Recent matches; ignored for Ladder and Live.',
       specStreamSearch: 'SpecStream',
       specStreamSearchDescription:
         'Search the live web with the SpecStream Search API and return ranked results with titles, URLs, and snippets. An API Key is required.',
@@ -4444,6 +4596,19 @@ Best for: Documents with flowing, contextually connected content — such as boo
       specStreamExtractUrl: 'URL',
       specStreamExtractUrlTip:
         'The absolute HTTP or HTTPS URL of the page or document to read. As an agent tool, the agent supplies the URL.',
+      scrapeDoExtract: 'Scrape.do extract',
+      scrapeDoExtractDescription:
+        'Read one web page with the Scrape.do API and return its title and text as Markdown. An API Key is required.',
+      scrapeDoApiKeyTip: 'Required. Enter your Scrape.do API Key.',
+      scrapeDoExtractUrl: 'URL',
+      scrapeDoExtractUrlTip:
+        'The absolute HTTP or HTTPS URL of the page to read. As an agent tool, the agent supplies the URL.',
+      scrapeDoRender: 'Render JavaScript',
+      scrapeDoRenderTip:
+        'Open the page in a browser and run its JavaScript before reading it. Uses more Scrape.do credits per request.',
+      scrapeDoSuper: 'Residential and mobile proxies',
+      scrapeDoSuperTip:
+        'Send the request through residential and mobile proxies. Uses more Scrape.do credits per request.',
       anySearchSearch: 'AnySearch',
       anySearchSearchDescription:
         'Web and vertical search through AnySearch: general web results, or finance, academic, code, legal and other verticals. Works without an API key.',
@@ -4964,6 +5129,9 @@ This delimiter is used to split the input text into several text pieces echo of 
           'Give this version a memorable alias so you can find it quickly later.',
         outdated:
           'The configured pipeline version is not the latest and will not be updated automatically.',
+        multipleExtractorsPublishHint:
+          'Cannot publish: a pipeline supports at most 1 Extractor component. Please keep only 1 Extractor node.',
+        multipleExtractorsVersionHint: 'Multiple Extractors, unavailable',
         delete: 'Delete version',
         deleteConfirmTitle: 'Delete this version?',
         deleteConfirmContent:

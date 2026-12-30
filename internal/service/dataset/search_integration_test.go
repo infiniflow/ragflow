@@ -55,6 +55,7 @@ import (
 	"ragflow/internal/server/config"
 	"ragflow/internal/service"
 	"ragflow/internal/service/nlp"
+	"ragflow/internal/testutil/tokenizertest"
 	"ragflow/internal/tokenizer"
 )
 
@@ -162,12 +163,7 @@ func newSearchIntegrationFixture(t *testing.T) *searchIntegrationFixture {
 		t.Skip("set ES_HOST and TEI_BASE_URL to run real SearchDatasets integration tests")
 	}
 	common.InitLogger("error", common.FileOutput{}, "")
-	if !tokenizer.IsInitialized() {
-		if err := tokenizer.Init(&tokenizer.PoolConfig{MinSize: 1, MaxSize: 2}); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(tokenizer.Close)
-	}
+	tokenizertest.Init(t)
 	if err := tokenizer.InitCL100KEncoder(); err != nil {
 		t.Fatal(err)
 	}

@@ -279,7 +279,7 @@ func (c *retrievalComponent) Stream(_ context.Context, _ *gorm.DB, _ map[string]
 //
 // The tool marshals its envelope with `chunks` tagged omitempty, so a
 // zero-hit search drops the key outright, as does every early-return
-// envelope (empty query, search error, GraphRAG opt-in) and
+// envelope (empty query, search error) and
 // parseToolEnvelope's `_raw` fallback. Without this, a downstream
 // {{<id>@json}} reference dies in ResolveTemplate with "Can't find variable"
 // instead of seeing the empty result set. Emptying the array — rather than
@@ -569,16 +569,7 @@ func (c *codeExecComponent) Outputs() map[string]string {
 }
 
 func (c *codeExecComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
-	merged := make(map[string]any, len(c.params)+len(inputs))
-	for k, v := range c.params {
-		merged[k] = v
-	}
-	arguments := asAnyMap(c.params["arguments"])
-	for k, v := range inputs {
-		if _, ok := arguments[k]; !ok {
-			merged[k] = v
-		}
-	}
+	merged := mergeCodeExecInputs(c.params, inputs, runtime.IsComponentDebug(ctx))
 	if rawArgs, ok := merged["arguments"].(map[string]any); ok {
 		state, _ := runtime.GetStateFromContext(ctx)
 		resolvedArgs := resolveCodeExecArguments(rawArgs, merged, state)
@@ -622,6 +613,49 @@ func (c *codeExecComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[
 		return decoded, fmt.Errorf("agent: CodeExec: %w", err)
 	}
 	return decoded, nil
+}
+
+// mergeCodeExecInputs folds per-call inputs onto the node's configured params.
+// Outside single-component debug runs, non-runtime "lang"/"language" hints
+// (such as a dataset's natural language in ingestion pipelines) do not clobber
+// a valid configured runtime language, while valid runtime overrides clear any
+// stale primary "language" key unless a valid "language" input also survived.
+func mergeCodeExecInputs(params, inputs map[string]any, isDebug bool) map[string]any {
+	merged := make(map[string]any, len(params)+len(inputs))
+	for k, v := range params {
+		merged[k] = v
+	}
+	preserveConfiguredLang := !isDebug &&
+		agenttool.NormalizeCodeExecLang(stringParam(params["language"]), stringParam(params["lang"])) != ""
+	arguments := asAnyMap(params["arguments"])
+	acceptedLang := false
+	acceptedLanguage := false
+	for k, v := range inputs {
+		if shouldSkipCodeExecInput(k, v, arguments, preserveConfiguredLang) {
+			continue
+		}
+		merged[k] = v
+		if k == "lang" {
+			acceptedLang = true
+		} else if k == "language" {
+			acceptedLanguage = true
+		}
+	}
+	if acceptedLang && !acceptedLanguage {
+		delete(merged, "language")
+	}
+	return merged
+}
+
+func shouldSkipCodeExecInput(key string, val any, arguments map[string]any, preserveConfiguredLang bool) bool {
+	if _, isScriptArg := arguments[key]; isScriptArg {
+		return true
+	}
+	if !preserveConfiguredLang || (key != "lang" && key != "language") {
+		return false
+	}
+	s, ok := val.(string)
+	return !ok || agenttool.NormalizeCodeExecLang(s, "") == ""
 }
 
 func (c *codeExecComponent) Stream(_ context.Context, _ *gorm.DB, _ map[string]any) (<-chan map[string]any, error) {

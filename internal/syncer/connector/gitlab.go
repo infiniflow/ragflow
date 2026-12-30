@@ -34,7 +34,10 @@ import (
 
 const (
 	defaultGitlabBatchSize = 32
-	gitlabRequestTimeout   = 60 * time.Second
+	// defaultGitlabSizeThreshold is the largest raw file the connector reads
+	// into memory; larger files are skipped. size_threshold overrides it.
+	defaultGitlabSizeThreshold = 20 * 1024 * 1024
+	gitlabRequestTimeout       = 60 * time.Second
 )
 
 var gitlabExcludePatterns = []string{"logs", ".github", ".gitlab"}
@@ -46,6 +49,7 @@ type GitlabConnector struct {
 	gitlabURL        string
 	token            string
 	batchSize        int
+	sizeThreshold    int64
 	includeMRs       bool
 	includeIssues    bool
 	includeCodeFiles bool
@@ -62,12 +66,17 @@ func NewGitlabConnector(config map[string]any) (*GitlabConnector, error) {
 	if gitlabURL == "" {
 		gitlabURL = "https://gitlab.com"
 	}
+	sizeThreshold := int64(configInt(config["size_threshold"], defaultGitlabSizeThreshold))
+	if sizeThreshold <= 0 {
+		sizeThreshold = defaultGitlabSizeThreshold
+	}
 	return &GitlabConnector{
 		projectOwner:     strings.TrimSpace(stringConfig(config["project_owner"])),
 		projectName:      strings.TrimSpace(stringConfig(config["project_name"])),
 		gitlabURL:        gitlabURL,
 		token:            strings.TrimSpace(token),
 		batchSize:        configInt(config["batch_size"], defaultGitlabBatchSize),
+		sizeThreshold:    sizeThreshold,
 		includeMRs:       configBoolDefault(config["include_mrs"], true),
 		includeIssues:    configBoolDefault(config["include_issues"], true),
 		includeCodeFiles: configBoolDefault(config["include_code_files"], true),
@@ -324,10 +333,16 @@ func (c *GitlabConnector) getJSON(ctx context.Context, apiURL string, out any) (
 	return resp.Header.Clone(), nil
 }
 
-// getRaw fetches raw bytes from a GitLab API URL.
+// getRaw fetches raw bytes from a GitLab API URL. A body above the size
+// threshold is an errDownloadOverCap error; it is never read to the end.
 func (c *GitlabConnector) getRaw(ctx context.Context, apiURL string) ([]byte, error) {
+	limit := effectiveSizeThreshold(c.sizeThreshold, defaultGitlabSizeThreshold)
 	if c.doRaw != nil {
-		return c.doRaw(ctx, apiURL)
+		blob, err := c.doRaw(ctx, apiURL)
+		if err == nil && int64(len(blob)) > limit {
+			return nil, overCapError(limit)
+		}
+		return blob, err
 	}
 	resp, err := connectorRequest(ctx, connectorRequestOptions{
 		Method:   http.MethodGet,
@@ -348,7 +363,7 @@ func (c *GitlabConnector) getRaw(ctx context.Context, apiURL string) ([]byte, er
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return nil, fmt.Errorf("GitLab API returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
-	return io.ReadAll(resp.Body)
+	return readCappedBody(resp.Body, limit)
 }
 
 // apiURL builds a GitLab API URL.
@@ -447,7 +462,8 @@ func (s *gitlabSyncSession) Fetch(ctx context.Context, ref FetchReference) ([]by
 	if err := json.Unmarshal([]byte(ref.Key), &fetch); err != nil {
 		return nil, err
 	}
-	return s.connector.fetchFileRaw(ctx, fetch.ProjectID, fetch.Ref, fetch.FilePath)
+	blob, err := s.connector.fetchFileRaw(ctx, fetch.ProjectID, fetch.Ref, fetch.FilePath)
+	return blob, downloadOverCapAsIneligible(err, fetch.FilePath)
 }
 
 const (

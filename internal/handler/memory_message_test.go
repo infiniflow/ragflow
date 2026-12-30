@@ -32,6 +32,7 @@ import (
 	"ragflow/internal/engine"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
+	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/server/config"
 	"ragflow/internal/service"
 )
@@ -211,15 +212,15 @@ func TestParseMemoryPageLimit(t *testing.T) {
 		want      int
 		wantError string
 	}{
-		{name: "top_n default", key: "top_n", fallback: 5, query: "", want: 5},
+		{name: "top_n default", key: "top_n", fallback: 20, query: "", want: 20},
 		{name: "limit default", key: "limit", fallback: 10, query: "", want: 10},
-		{name: "top_n low bound", key: "top_n", fallback: 5, query: "?top_n=1", want: 1},
-		{name: "top_n high bound", key: "top_n", fallback: 5, query: "?top_n=100", want: 100},
+		{name: "top_n low bound", key: "top_n", fallback: 20, query: "?top_n=1", want: 1},
+		{name: "top_n high bound", key: "top_n", fallback: 20, query: "?top_n=100", want: 100},
 		{name: "limit low bound", key: "limit", fallback: 10, query: "?limit=1", want: 1},
 		{name: "limit high bound", key: "limit", fallback: 10, query: "?limit=100", want: 100},
-		{name: "top_n zero", key: "top_n", fallback: 5, query: "?top_n=0", wantError: "top_n must be between 1 and 100"},
-		{name: "top_n above cap", key: "top_n", fallback: 5, query: "?top_n=101", wantError: "top_n must be between 1 and 100"},
-		{name: "top_n not a number", key: "top_n", fallback: 5, query: "?top_n=lots", wantError: "top_n must be between 1 and 100"},
+		{name: "top_n zero", key: "top_n", fallback: 20, query: "?top_n=0", wantError: "top_n must be between 1 and 100"},
+		{name: "top_n above cap", key: "top_n", fallback: 20, query: "?top_n=101", wantError: "top_n must be between 1 and 100"},
+		{name: "top_n not a number", key: "top_n", fallback: 20, query: "?top_n=lots", wantError: "top_n must be between 1 and 100"},
 		{name: "limit zero", key: "limit", fallback: 10, query: "?limit=0", wantError: "limit must be between 1 and 100"},
 		{name: "limit above cap", key: "limit", fallback: 10, query: "?limit=101", wantError: "limit must be between 1 and 100"},
 		{name: "limit not a number", key: "limit", fallback: 10, query: "?limit=lots", wantError: "limit must be between 1 and 100"},
@@ -253,7 +254,7 @@ func TestParseMemoryPageLimit(t *testing.T) {
 }
 
 // TestSearchMessageRejectsInvalidTopN pins the endpoint-level limit check on
-// /messages/search, including the documented default of 5.
+// /messages/search, including the documented default of 20.
 func TestSearchMessageRejectsInvalidTopN(t *testing.T) {
 	for _, query := range []string{"top_n=0", "top_n=101", "top_n=abc"} {
 		t.Run(query, func(t *testing.T) {
@@ -281,7 +282,7 @@ func TestMemoryRejectsInvalidRawAgentChars(t *testing.T) {
 	h := &MemoryHandler{}
 	router := gin.New()
 	router.POST("/memories/:memory_id/answer", h.AnswerMemory)
-	router.POST("/memories/:memory_id/retrieve", h.RetrieveMemoryFacts)
+	router.GET("/messages/search", h.SearchMessage)
 	for _, value := range []string{"-1", "1.5", "bad", "", "null", "9999999999999999999999999"} {
 		jsonValue := value
 		if value == "bad" || value == "" {
@@ -290,7 +291,7 @@ func TestMemoryRejectsInvalidRawAgentChars(t *testing.T) {
 		body := fmt.Sprintf(`{"question":"What happened?","raw_agent_chars":%s}`, jsonValue)
 		for _, req := range []*http.Request{
 			httptest.NewRequest(http.MethodPost, "/memories/m/answer", strings.NewReader(body)),
-			httptest.NewRequest(http.MethodPost, "/memories/m/retrieve", strings.NewReader(body)),
+			httptest.NewRequest(http.MethodGet, "/messages/search?raw_agent_chars="+value, nil),
 		} {
 			w := httptest.NewRecorder()
 			router.ServeHTTP(w, req)
@@ -337,6 +338,9 @@ func TestAnswerMemoryReportsInvalidArguments(t *testing.T) {
 	if err := db.Create(&entity.Memory{ID: "m", Name: "Memory", TenantID: "tenant-1", UserID: "user-1"}).Error; err != nil {
 		t.Fatal(err)
 	}
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, "tenant-1", "user-1"); err != nil {
+		t.Fatal(err)
+	}
 	handler := NewMemoryHandler(service.NewMemoryService(db, nil))
 	router := gin.New()
 	router.POST("/memories/:memory_id/answer", handler.AnswerMemory)
@@ -366,6 +370,9 @@ func TestAddMessageIngestLimits(t *testing.T) {
 	if err := db.Create(&entity.Memory{ID: "a", Name: "Memory", TenantID: "tenant-1", UserID: "user-1", Permissions: "me"}).Error; err != nil {
 		t.Fatal(err)
 	}
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, "tenant-1", "user-1"); err != nil {
+		t.Fatal(err)
+	}
 	cfg := config.DefaultMemoryIngestConfig()
 	cfg.MaxMemoryIDs, cfg.MaxBatchTurns, cfg.MaxBatchChars = 1, 2, 4
 	h := NewMemoryHandler(service.NewMemoryService(db, nil, service.WithMemoryConfig(config.MemoryConfig{Ingest: cfg})))
@@ -383,8 +390,8 @@ func TestAddMessageIngestLimits(t *testing.T) {
 		{"too many turns", `"memory_id":"a","messages":[{"user_input":"问"},{"user_input":"问"},{"user_input":"问"}]`, common.CodeArgumentError, "max_batch_turns"},
 		{"too many runes in the batch", `"memory_id":"a","messages":[{"user_input":"问问","agent_response":"🙂"},{"user_input":"问","agent_response":"答"}]`, common.CodeArgumentError, "max_batch_chars"},
 		{"too many runes in a single turn", `"memory_id":"a","user_input":"问🙂问","agent_response":"答答"`, common.CodeArgumentError, "max_batch_chars"},
-		{"at the caps with repeated IDs", `"memory_id":["a, a"," a "],"messages":[{"user_input":"问🙂"},{"agent_response":"答答"}]`, common.CodeServerError, "message store is not initialized"},
-		{"single turn at the rune cap", `"memory_id":"a","user_input":"问🙂","agent_response":"答答"`, common.CodeServerError, "message store is not initialized"},
+		{"at the caps with repeated IDs", `"memory_id":["a, a"," a "],"messages":[{"user_input":"问🙂"},{"agent_response":"答答"}]`, common.CodeSuccess, "All add to task."},
+		{"single turn at the rune cap", `"memory_id":"a","user_input":"问🙂","agent_response":"答答"`, common.CodeSuccess, "All add to task."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := `{"agent_id":"agent-1","session_id":"session-1",` + tc.body + "}"
@@ -396,14 +403,11 @@ func TestAddMessageIngestLimits(t *testing.T) {
 			if resp["code"] != float64(tc.code) || !strings.Contains(fmt.Sprint(resp["message"]), tc.detail) {
 				t.Fatalf("response = %s, want code %d and %s", recorder.Body, tc.code, tc.detail)
 			}
-			// Requests within the caps reach the queue. The nil document store
-			// then fails the raw write, leaving the task available to count.
-			if tc.code == common.CodeServerError {
+			if tc.code == common.CodeSuccess {
+				if recorder.Code != http.StatusAccepted || !strings.Contains(recorder.Body.String(), `"state":"preparing"`) {
+					t.Fatal(recorder.Body)
+				}
 				queued++
-			}
-			var failed int64
-			if err := db.Model(&entity.MemoryTask{}).Where("state = ? AND attempt_count = 0", entity.MemoryTaskStateFailed).Count(&failed).Error; err != nil || failed != queued {
-				t.Fatalf("failed raw writes %d, want %d: %v", failed, queued, err)
 			}
 			for _, model := range []any{&entity.Task{}, &entity.MemoryTask{}} {
 				var count int64
@@ -413,6 +417,37 @@ func TestAddMessageIngestLimits(t *testing.T) {
 			}
 		})
 	}
+	t.Run("batch time participates in idempotency", func(t *testing.T) {
+		for i, at := range []string{"2026-03-01T23:30:00-08:00", "2026-03-01T23:30:00-08:00", "2026-03-08T23:30:00-08:00"} {
+			body := `{"memory_id":"a","agent_id":"a","session_id":"s","messages":[{"user_input":"问","agent_response":"答"}],"conversation_at":"` + at + `"}`
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/messages", strings.NewReader(body))
+			req.Header.Set("Idempotency-Key", "timed-batch")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req.WithContext(permission.WithIdentity(t.Context(), "user-1", "tenant-1")))
+			want := []int{http.StatusAccepted, http.StatusAccepted, http.StatusConflict}[i]
+			if rec.Code != want {
+				t.Fatalf("got HTTP %d, want %d: %s", rec.Code, want, rec.Body)
+			}
+		}
+	})
+	var first string
+	for i, input := range []string{"问", "问", "改"} {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/messages", strings.NewReader(`{"memory_id":"a","agent_id":"a","session_id":"s","user_input":"`+input+`","agent_response":"答"}`))
+		req.Header.Set("Idempotency-Key", "import")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req.WithContext(permission.WithIdentity(t.Context(), "user-1", "tenant-1")))
+		if i == 2 {
+			if rec.Code != http.StatusConflict || decodeBody(t, rec)["code"] != float64(common.CodeConflict) {
+				t.Fatalf("expected HTTP and business code 409, got HTTP %d: %s", rec.Code, rec.Body)
+			}
+			continue
+		}
+		if rec.Code != 202 || (i == 1 && first != rec.Body.String()) {
+			t.Fatal(rec.Body)
+		}
+		first = rec.Body.String()
+	}
+
 }
 
 type consolidationResetStore struct {
@@ -439,6 +474,9 @@ func TestMemoryConsolidationEndpointsReportInsertFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := db.Create(&entity.Memory{ID: "m", Name: "memory", TenantID: "tenant-1", UserID: "user-1", Permissions: "me"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, "tenant-1", "user-1"); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Exec("CREATE TRIGGER reject_task BEFORE INSERT ON memory_task BEGIN SELECT RAISE(FAIL, 'cannot queue'); END").Error; err != nil {

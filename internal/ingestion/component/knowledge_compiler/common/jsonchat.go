@@ -326,7 +326,8 @@ func CompactError(err error) string {
 	message = errorCredentialRE.ReplaceAllString(message, "$1=[REDACTED]")
 	message = errorAPIKeyRE.ReplaceAllString(message, "[REDACTED]")
 	if len(message) > maxLength {
-		return message[:maxLength] + "..."
+		// Drop the character the cut splits, so the message stays valid UTF-8.
+		return strings.ToValidUTF8(message[:maxLength], "") + "..."
 	}
 	return message
 }
