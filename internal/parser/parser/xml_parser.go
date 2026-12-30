@@ -399,18 +399,18 @@ func flattenXMLElem(inherited []xml.Attr, el *xmlElem, n *int) (string, error) {
 		*n = own.n
 		return strings.Join(own.lines, "\n"), nil
 	}
-	acc := xmlFlatAcc{n: *n}
+	acc := xmlFlatAcc{n: own.n}
 	if err := writeXMLAttrs("", inherited, &acc); err != nil {
 		return "", err
 	}
-	extra := own.n - *n
-	if len(acc.lines) > 0 {
-		extra++
+	if len(acc.lines) == 0 {
+		*n = own.n
+		return strings.Join(own.lines, "\n"), nil
 	}
-	if acc.n+extra > maxXMLFlatBytes {
+	if acc.n+1 > maxXMLFlatBytes {
 		return "", errXMLFlatTooLarge
 	}
-	acc.n += extra
+	acc.n++
 	acc.lines = append(acc.lines, own.lines...)
 	*n = acc.n
 	return strings.Join(acc.lines, "\n"), nil

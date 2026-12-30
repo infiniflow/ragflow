@@ -56,9 +56,6 @@ func TestJSONParser_LongJSONLRecord(t *testing.T) {
 	}
 	data := []byte(strings.Join(want, "\r\n"))
 	res := NewJSONParser().ParseWithResult(t.Context(), "records.jsonl", data)
-	if res.Err != nil {
-		t.Fatal(res.Err)
-	}
 	got := itemTexts(t, res)
 	if len(got) != len(want) {
 		t.Fatalf("got %d records, want %d", len(got), len(want))

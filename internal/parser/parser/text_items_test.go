@@ -21,6 +21,9 @@ import "testing"
 // itemTexts returns the text of every item and checks that each is a text item.
 func itemTexts(t *testing.T, res ParseResult) []string {
 	t.Helper()
+	if res.Err != nil {
+		t.Fatalf("ParseWithResult: %v", res.Err)
+	}
 	texts := make([]string, 0, len(res.JSON))
 	for i, item := range ItemsToMaps(res.JSON) {
 		if got, _ := item[DocTypeKey].(string); got != DocTypeText {
@@ -34,9 +37,6 @@ func itemTexts(t *testing.T, res ParseResult) []string {
 
 func assertItemTexts(t *testing.T, res ParseResult, want ...string) {
 	t.Helper()
-	if res.Err != nil {
-		t.Fatalf("ParseWithResult: %v", res.Err)
-	}
 	got := itemTexts(t, res)
 	if len(got) != len(want) {
 		t.Fatalf("got %d items %q, want %q", len(got), got, want)

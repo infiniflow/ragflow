@@ -17,7 +17,6 @@
 package parser
 
 import (
-	"encoding/xml"
 	"strconv"
 	"strings"
 	"testing"
@@ -473,34 +472,48 @@ func TestXMLParser_HeldKeyPrefixesCountTowardFlatLimit(t *testing.T) {
 }
 
 func TestXMLParser_EmptyRecordsDoNotFormatInheritedAttrs(t *testing.T) {
-	const attrs = 1000
+	const (
+		attrs   = 1000
+		records = 1000
+	)
 	var doc strings.Builder
-	inherited := make([]xml.Attr, 0, attrs)
 	want := make([]string, 0, attrs)
 	doc.WriteString("<root")
 	for i := 0; i < attrs; i++ {
 		name := "a" + strconv.Itoa(i)
-		inherited = append(inherited, xml.Attr{Name: xml.Name{Local: name}, Value: "x"})
 		want = append(want, name+": x")
 		doc.WriteString(" " + name + `="x"`)
 	}
-	doc.WriteString(">" + strings.Repeat("<r/>", 1000) + "</root>")
+	doc.WriteString(">" + strings.Repeat("<r/>", records) + "</root>")
+	data := []byte(doc.String())
+
+	root, err := parseXMLTree(data)
+	if err != nil {
+		t.Fatalf("parseXMLTree: %v", err)
+	}
+	recs, inherited := xmlRecords(root)
+	if len(recs) != records || len(inherited) != attrs {
+		t.Fatalf("xmlRecords = (%d records, %d inherited), want (%d, %d)", len(recs), len(inherited), records, attrs)
+	}
 
 	n := 0
 	allocs := testing.AllocsPerRun(10, func() {
-		text, err := flattenXMLElem(inherited, &xmlElem{name: "r"}, &n)
-		if text != "" || err != nil {
-			t.Fatalf("empty record = %q, %v", text, err)
+		n = 0
+		for _, rec := range recs {
+			text, err := flattenXMLElem(inherited, rec, &n)
+			if text != "" || err != nil {
+				t.Fatalf("empty record = %q, %v", text, err)
+			}
 		}
 	})
 	if allocs >= attrs {
-		t.Errorf("an empty record made %v allocations for %d inherited attributes", allocs, attrs)
+		t.Errorf("%d empty records made %v allocations for %d inherited attributes", records, allocs, attrs)
 	}
 	if n != 0 {
 		t.Errorf("empty records counted %d bytes toward the limit", n)
 	}
 
-	res := NewXMLParser().ParseWithResult(t.Context(), "empty.xml", []byte(doc.String()))
+	res := NewXMLParser().ParseWithResult(t.Context(), "empty.xml", data)
 	assertItemTexts(t, res, strings.Join(want, "\n"))
 }
 
