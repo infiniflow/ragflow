@@ -138,13 +138,37 @@ func (o *OpenAIModel) ChatStreamlyWithSender(ctx context.Context, modelName stri
 	})
 }
 
+var openAIReasoningFamilies = [...]string{"gpt-5", "gpt-6", "o1", "o3", "o4"}
+
+func isOpenAIModelFamily(name, family string) bool {
+	return name == family || strings.HasPrefix(name, family+"-") || strings.HasPrefix(name, family+".")
+}
+
+func openAIReasoningFamily(name string) bool {
+	for _, family := range openAIReasoningFamilies {
+		if isOpenAIModelFamily(name, family) {
+			return true
+		}
+	}
+	return false
+}
+
+func openAISamplingAllowed(name, effort string) bool {
+	if strings.Contains(name, "chat-latest") || effort == "none" {
+		return true
+	}
+	if effort != "" {
+		return false
+	}
+	// GPT-5.1/5.2/5.4 default to non-reasoning mode; the -pro variants do not.
+	return !strings.Contains(name, "-pro") &&
+		(isOpenAIModelFamily(name, "gpt-5.1") || isOpenAIModelFamily(name, "gpt-5.2") || isOpenAIModelFamily(name, "gpt-5.4"))
+}
+
 func buildOpenAIRequestBody(cfg *ChatConfig, modelName string, messages []Message, stream bool) map[string]any {
 	body := buildRequestBody(cfg, modelName, messages, stream)
 	name := strings.ToLower(modelName)
-	isFamily := func(family string) bool {
-		return name == family || strings.HasPrefix(name, family+"-") || strings.HasPrefix(name, family+".")
-	}
-	if !isFamily("gpt-5") && !isFamily("gpt-6") && !isFamily("o1") && !isFamily("o3") && !isFamily("o4") {
+	if !openAIReasoningFamily(name) {
 		return body
 	}
 	if cfg != nil && cfg.MaxTokens != nil {
@@ -158,10 +182,7 @@ func buildOpenAIRequestBody(cfg *ChatConfig, modelName string, messages []Messag
 			body["reasoning_effort"] = effort
 		}
 	}
-	// These models default to non-reasoning mode. Other reasoning models do not.
-	defaultNone := (isFamily("gpt-5.1") || isFamily("gpt-5.2") || isFamily("gpt-5.4")) && !strings.Contains(name, "-pro")
-	chatModel := strings.Contains(name, "chat-latest")
-	if !chatModel && effort != "none" && !(effort == "" && defaultNone) {
+	if !openAISamplingAllowed(name, effort) {
 		delete(body, "temperature")
 		delete(body, "top_p")
 	}

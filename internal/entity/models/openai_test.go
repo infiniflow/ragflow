@@ -429,6 +429,31 @@ func TestOpenAIAudioSpeechBoundsErrorResponseBody(t *testing.T) {
 	}
 }
 
+func openAIAudioSpeechChunks(t *testing.T, baseURL, model string, params map[string]interface{}) string {
+	t.Helper()
+	apiKey := "test-key"
+	input := "hello"
+	var chunks []string
+	err := newOpenAIForTest(baseURL).AudioSpeechWithSender(
+		t.Context(),
+		&model,
+		&input,
+		&APIConfig{ApiKey: &apiKey},
+		&TTSConfig{Params: params},
+		nil,
+		func(content, _ *string) error {
+			if content != nil {
+				chunks = append(chunks, *content)
+			}
+			return nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("AudioSpeechWithSender: %v", err)
+	}
+	return strings.Join(chunks, "")
+}
+
 func TestOpenAIAudioSpeechWithSenderStreamsRawAudio(t *testing.T) {
 	withSSRFBypass(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -466,37 +491,13 @@ func TestOpenAIAudioSpeechWithSenderStreamsRawAudio(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	apiKey := "test-key"
-	model := "tts-1"
-	input := "hello"
-	ctx := t.Context()
-
-	var chunks []string
-	err := newOpenAIForTest(srv.URL).AudioSpeechWithSender(
-		ctx,
-		&model,
-		&input,
-		&APIConfig{ApiKey: &apiKey},
-		&TTSConfig{Params: map[string]interface{}{"voice": "alloy"}},
-		nil,
-		func(content, _ *string) error {
-			if content != nil {
-				chunks = append(chunks, *content)
-			}
-			return nil
-		},
-	)
-	if err != nil {
-		t.Fatalf("AudioSpeechWithSender: %v", err)
-	}
-	if got := strings.Join(chunks, ""); got != "audio-bytes" {
+	if got := openAIAudioSpeechChunks(t, srv.URL, "tts-1", map[string]interface{}{"voice": "alloy"}); got != "audio-bytes" {
 		t.Fatalf("streamed audio=%q, want audio-bytes", got)
 	}
 }
 
 func TestOpenAIAudioSpeechWithSenderStreamsSSEAudioDeltas(t *testing.T) {
 	withSSRFBypass(t)
-	ctx := t.Context()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("Accept"); got != "text/event-stream" {
 			t.Errorf("Accept=%q, want text/event-stream", got)
@@ -518,31 +519,11 @@ func TestOpenAIAudioSpeechWithSenderStreamsSSEAudioDeltas(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	apiKey := "test-key"
-	model := "gpt-4o-mini-tts"
-	input := "hello"
-	var chunks []string
-	err := newOpenAIForTest(srv.URL).AudioSpeechWithSender(
-		ctx,
-		&model,
-		&input,
-		&APIConfig{ApiKey: &apiKey},
-		&TTSConfig{Params: map[string]interface{}{
-			"voice":         "alloy",
-			"stream_format": "sse",
-		}},
-		nil,
-		func(content, _ *string) error {
-			if content != nil {
-				chunks = append(chunks, *content)
-			}
-			return nil
-		},
-	)
-	if err != nil {
-		t.Fatalf("AudioSpeechWithSender: %v", err)
-	}
-	if got := strings.Join(chunks, ""); got != "audio-bytes" {
+	got := openAIAudioSpeechChunks(t, srv.URL, "gpt-4o-mini-tts", map[string]interface{}{
+		"voice":         "alloy",
+		"stream_format": "sse",
+	})
+	if got != "audio-bytes" {
 		t.Fatalf("streamed audio=%q, want audio-bytes", got)
 	}
 }
@@ -552,12 +533,7 @@ func TestOpenAIReasoningModelsRejectLegacyParameters(t *testing.T) {
 	for _, model := range []string{"gpt-5", "gpt-5-mini", "gpt-5.6-luna", "gpt-6-luna", "o1", "o3-mini", "o4-mini"} {
 		for _, stream := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/stream=%v", model, stream), func(t *testing.T) {
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					var body map[string]interface{}
-					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-						t.Error(err)
-						return
-					}
+				server := newReasoningFamilyChatServer(t, func(t *testing.T, body map[string]interface{}, w http.ResponseWriter) {
 					for _, key := range []string{"temperature", "top_p", "max_tokens"} {
 						if _, ok := body[key]; ok {
 							http.Error(w, "unsupported parameter: "+key, http.StatusBadRequest)
@@ -573,7 +549,7 @@ func TestOpenAIReasoningModelsRejectLegacyParameters(t *testing.T) {
 					} else {
 						_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}`)
 					}
-				}))
+				})
 				defer server.Close()
 				temperature, topP, tokens := 0.2, 0.8, 512
 				runThinkingPayloadRequest(t, newOpenAIForTest(server.URL), model, stream, &ChatConfig{Temperature: &temperature, TopP: &topP, MaxTokens: &tokens})
@@ -582,12 +558,40 @@ func TestOpenAIReasoningModelsRejectLegacyParameters(t *testing.T) {
 	}
 }
 
+type openAIRequestCompatibilityCase struct {
+	model, effort              string
+	sampling, completionTokens bool
+}
+
+func assertOpenAIRequestParameters(t *testing.T, body map[string]interface{}, tc openAIRequestCompatibilityCase, tokens int) {
+	t.Helper()
+	for _, key := range []string{"temperature", "top_p"} {
+		if _, ok := body[key]; ok != tc.sampling {
+			t.Errorf("%s present=%v, want %v", key, ok, tc.sampling)
+		}
+	}
+	tokenKey, absentKey := "max_tokens", "max_completion_tokens"
+	if tc.completionTokens {
+		tokenKey, absentKey = absentKey, tokenKey
+	}
+	if body[tokenKey] != float64(tokens) {
+		t.Errorf("%s=%v, want %d", tokenKey, body[tokenKey], tokens)
+	}
+	if _, ok := body[absentKey]; ok {
+		t.Errorf("unexpected %s", absentKey)
+	}
+	effort, sent := body["reasoning_effort"]
+	if want := tc.effort != "" && tc.completionTokens; sent != want {
+		t.Errorf("reasoning_effort present=%v, want %v", sent, want)
+	}
+	if sent && effort != tc.effort {
+		t.Errorf("reasoning_effort=%v, want %s", effort, tc.effort)
+	}
+}
+
 func TestOpenAIRequestParameterCompatibility(t *testing.T) {
 	withSSRFBypass(t)
-	cases := []struct {
-		model, effort              string
-		sampling, completionTokens bool
-	}{
+	cases := []openAIRequestCompatibilityCase{
 		{"gpt-4.1-mini", "", true, false},
 		{"gpt-4o-mini", "high", true, false},
 		{"gpt-5.1", "", true, true},
@@ -620,28 +624,7 @@ func TestOpenAIRequestParameterCompatibility(t *testing.T) {
 				}
 				runThinkingPayloadRequest(t, newOpenAIForTest(server.URL), tc.model, stream, cfg)
 				body := <-bodies
-				for _, key := range []string{"temperature", "top_p"} {
-					if _, ok := body[key]; ok != tc.sampling {
-						t.Errorf("%s present=%v, want %v", key, ok, tc.sampling)
-					}
-				}
-				tokenKey, absentKey := "max_tokens", "max_completion_tokens"
-				if tc.completionTokens {
-					tokenKey, absentKey = absentKey, tokenKey
-				}
-				if body[tokenKey] != float64(tokens) {
-					t.Errorf("%s=%v, want %d", tokenKey, body[tokenKey], tokens)
-				}
-				if _, ok := body[absentKey]; ok {
-					t.Errorf("unexpected %s", absentKey)
-				}
-				effort, sent := body["reasoning_effort"]
-				if want := tc.effort != "" && tc.completionTokens; sent != want {
-					t.Errorf("reasoning_effort present=%v, want %v", sent, want)
-				}
-				if sent && effort != tc.effort {
-					t.Errorf("reasoning_effort=%v, want %s", effort, tc.effort)
-				}
+				assertOpenAIRequestParameters(t, body, tc, tokens)
 				if *cfg.Temperature != temperature || *cfg.TopP != topP || *cfg.MaxTokens != tokens {
 					t.Error("request changed caller config")
 				}
