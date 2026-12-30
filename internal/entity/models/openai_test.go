@@ -67,7 +67,6 @@ func TestOpenAIConfigAdvertisedAudioModelsHaveSuffixes(t *testing.T) {
 	}
 }
 
-
 func TestOpenAITranscribeAudioPostsMultipartToAudioEndpoint(t *testing.T) {
 	withSSRFBypass(t)
 	ctx := t.Context()
@@ -168,7 +167,6 @@ func TestOpenAITranscribeAudioPostsMultipartToAudioEndpoint(t *testing.T) {
 		t.Fatalf("Text=%q, want hello world", resp.Text)
 	}
 }
-
 
 func TestOpenAITranscribeAudioRejectsUnsupportedSubtitleFormats(t *testing.T) {
 	withSSRFBypass(t)
