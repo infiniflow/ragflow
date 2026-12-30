@@ -105,13 +105,28 @@ func TestAskService_RetrievalError(t *testing.T) {
 	}
 }
 
-func TestAskService_EmptyResult(t *testing.T) {
+func TestAskService_EmptyResultUsesModelReply(t *testing.T) {
 	ret := &fakeRetriever{result: &RetrievalTestResponse{Chunks: []map[string]interface{}{}}}
-	llm := &fakeStreamLLM{chunks: []string{"answer"}}
+	llm := &fakeStreamLLM{chunks: []string{"Keine relevanten Informationen gefunden."}}
 	svc := NewAskService(ret, nil, 0, 0)
 	deltas := collect(svc.Stream(t.Context(), llm, "test", []string{"kb1"}))
-	if len(deltas) < 1 || !strings.Contains(deltas[0].Value, "no relevant information") {
-		t.Fatalf("expected 'no relevant information', got %+v", deltas)
+
+	var answer, final *AskDelta
+	for i := range deltas {
+		switch deltas[i].Kind {
+		case AskDeltaAnswer:
+			answer = &deltas[i]
+		case AskDeltaFinal:
+			final = &deltas[i]
+		case AskDeltaError:
+			t.Fatalf("empty retrieval should not short-circuit with an error: %+v", deltas[i])
+		}
+	}
+	if answer == nil || final == nil {
+		t.Fatalf("expected model answer and final delta, got %+v", deltas)
+	}
+	if final.Refs == nil {
+		t.Fatal("final delta should carry empty references")
 	}
 }
 

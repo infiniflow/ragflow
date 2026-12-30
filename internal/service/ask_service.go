@@ -204,9 +204,8 @@ func (s *AskService) run(ctx context.Context, llm StreamingLLM, question string,
 		s.sendOrCancel(out, AskDelta{Kind: AskDeltaError, Value: "retrieval failed"}, ctx)
 		return
 	}
-	if result == nil || len(result.Chunks) == 0 {
-		s.sendOrCancel(out, AskDelta{Kind: AskDeltaError, Value: "Sorry, no relevant information provided."}, ctx)
-		return
+	if result == nil {
+		result = &RetrievalTestResponse{}
 	}
 
 	chunks := NewSourcedChunks(result.Chunks)
