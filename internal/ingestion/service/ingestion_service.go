@@ -144,7 +144,8 @@ type Ingestor struct {
 	// real MemoryMessageService. Defaults to defaultRunMemoryTask, which calls
 	// memorySvc.HandleSaveToMemoryTask with the envelope task id and a unique
 	// database lease owner.
-	runMemoryTask func(ctx context.Context, taskID, leaseOwner string) (servicepkg.MemoryTaskDisposition, error)
+	rawSlots, extractSlots chan struct{}
+	runMemoryTask          func(ctx context.Context, taskID, leaseOwner string) (servicepkg.MemoryTaskDisposition, error)
 
 	// reconcileMemoryTasks republishes due durable memory task wake-ups. Tests
 	// may replace it to verify lifecycle behavior without a database or broker.
@@ -241,6 +242,10 @@ func NewIngestor(name string, maxConcurrency int32, tier common.Tier, deps *inge
 		deps:                     deps,
 	}
 	ingestor.runDocumentTask = ingestor.defaultRunDocumentTask
+	// Leave at least one worker available to the other phase when possible.
+	width := max(1, maxConcurrency-1)
+	ingestor.rawSlots = make(chan struct{}, width)
+	ingestor.extractSlots = make(chan struct{}, width)
 	ingestor.runMemoryTask = ingestor.defaultRunMemoryTask
 	ingestor.reconcileMemoryTasks = ingestor.defaultReconcileMemoryTasks
 	ingestor.cancelCheck = ingestor.defaultCancelCheck
@@ -1028,6 +1033,26 @@ func (e *Ingestor) executeMemoryTaskWithHeartbeat(ctx context.Context, taskCtx *
 // the runMemoryTask field so tests can substitute a panicking/failing runner
 // without a live DB or real MemoryMessageService.
 func (e *Ingestor) defaultRunMemoryTask(ctx context.Context, taskID, leaseOwner string) (servicepkg.MemoryTaskDisposition, error) {
+	// Check capacity before claiming so saturation costs no retry attempt.
+	var task entity.MemoryTask
+	if err := e.deps.DB.WithContext(ctx).Select("kind").Where("task_id = ?", taskID).Take(&task).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return servicepkg.MemoryTaskLeaveUnsettled, err
+	}
+	var slots chan struct{}
+	switch task.Kind {
+	case entity.MemoryTaskKindRaw:
+		slots = e.rawSlots
+	case entity.MemoryTaskKindExtract:
+		slots = e.extractSlots
+	}
+	if slots != nil {
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		default:
+			return servicepkg.MemoryTaskLeaveUnsettled, nil
+		}
+	}
 	return e.memorySvc.HandleSaveToMemoryTask(ctx, taskID, leaseOwner)
 }
 
