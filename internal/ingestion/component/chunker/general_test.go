@@ -38,6 +38,7 @@ import (
 	"ragflow/internal/ingestion/component"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/ingestion/task/indexdoc"
+	"ragflow/internal/ingestion/testutil"
 	parserlib "ragflow/internal/parser/parser"
 	"ragflow/internal/parser/tableutil"
 )
@@ -1558,7 +1559,7 @@ func TestGeneralChunkerMediaContextReachesChunkIDAndIndexContent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	chunks := indexdoc.NormalizeChunks(out)
+	chunks := testutil.NormalizeChunks(t, out)
 	if _, err := indexdoc.ProcessChunksForPipeline(chunks, "doc-1", "document.docx", time.Now()); err != nil {
 		t.Fatalf("ProcessChunksForPipeline: %v", err)
 	}

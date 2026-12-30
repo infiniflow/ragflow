@@ -1132,9 +1132,7 @@ func TestChunkIDPrefixClausesLowercasesAndSkipsEmpty(t *testing.T) {
 // cluster.
 func newMemoryMappingServer(t *testing.T, indexName string, properties map[string]interface{}, puts *[]string) *Engine {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Elastic-Product", "Elasticsearch")
-		w.Header().Set("Content-Type", "application/json")
+	return newHTTPTestEngine(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/_mapping"):
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -1150,14 +1148,7 @@ func newMemoryMappingServer(t *testing.T, indexName string, properties map[strin
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"error":{"reason":"unexpected request"}}`))
 		}
-	}))
-	t.Cleanup(server.Close)
-
-	client, err := elasticsearch.NewClient(elasticsearch.Config{Addresses: []string{server.URL}})
-	if err != nil {
-		t.Fatalf("elasticsearch.NewClient: %v", err)
-	}
-	return &Engine{client: client}
+	})
 }
 
 // TestMemoryMappingTopUpSendsOnlyMissingColumns pins the existing-index path: a
@@ -1259,6 +1250,151 @@ func TestUpdateChunksMemoryIDSlice(t *testing.T) {
 			}
 			if writes != 1 {
 				t.Fatalf("writes=%d, want 1", writes)
+			}
+		})
+	}
+}
+
+func newHTTPTestEngine(t *testing.T, handle http.HandlerFunc) *Engine {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Elastic-Product", "Elasticsearch")
+		w.Header().Set("Content-Type", "application/json")
+		handle(w, r)
+	}))
+	t.Cleanup(server.Close)
+	return newTestEngine(t, server.URL)
+}
+
+func TestChunkObjectPreflight(t *testing.T) {
+	keys := types.ChunkObjectColumns()
+	if len(keys) == 0 {
+		t.Skip("no dedicated columns")
+	}
+	var calls atomic.Int32
+	eng := newHTTPTestEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodHead {
+			calls.Add(1)
+		}
+		_, _ = w.Write([]byte(`{}`))
+	})
+	row := map[string]any{"id": "i", "doc_id": "d", keys[0]: map[string]any{}}
+	rows := make([]map[string]any, 500)
+	for i := range rows {
+		rows[i] = row
+	}
+	for _, bad := range []map[string]any{
+		{"id": "bad", "doc_id": "d", keys[0]: []any{}},
+		{"id": "bad", "doc_id": "d", "extra": "bad"},
+	} {
+		if _, err := eng.InsertChunks(t.Context(), append(rows, bad), "ragflow_test", "kb", ""); err == nil {
+			t.Error("accepted bad batch")
+		}
+		for _, cond := range []map[string]any{{"id": "i"}, {"doc_id": "d"}} {
+			if err := eng.UpdateChunks(t.Context(), cond, bad, "ragflow_test", "kb"); err == nil {
+				t.Error("accepted bad update")
+			}
+		}
+	}
+	if _, err := eng.InsertChunks(t.Context(), []map[string]any{{keys[0]: map[string]any{}}}, "ragflow_skipped", "kb", ""); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 0 {
+		t.Errorf("invalid or skipped rows triggered %d mapping or data requests", calls.Load())
+	}
+}
+
+func TestChunkObjectMappingFirstWrite(t *testing.T) {
+	keys := types.ChunkObjectColumns()
+	if len(keys) < 2 {
+		t.Skip("need two dedicated columns")
+	}
+	var gets, puts, bulks atomic.Int32
+	eng := newHTTPTestEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /ragflow_test/_mapping":
+			gets.Add(1)
+			_, _ = io.WriteString(w, `{"ragflow_test":{"mappings":{"properties":{}}}}`)
+		case "PUT /ragflow_test/_mapping":
+			puts.Add(1)
+			var patch struct{ Properties map[string]any }
+			if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
+				t.Error(err)
+			}
+			for _, key := range keys {
+				if !reflect.DeepEqual(patch.Properties[key], map[string]any{"type": "object", "enabled": false}) {
+					t.Errorf("first mapping for %q = %v", key, patch.Properties[key])
+				}
+			}
+			_, _ = io.WriteString(w, `{"acknowledged":true}`)
+		case "POST /_bulk":
+			bulks.Add(1)
+			_, _ = io.WriteString(w, bulkOKBody)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+	})
+	insert := func(rows []map[string]any) {
+		t.Helper()
+		if _, err := eng.InsertChunks(t.Context(), rows, "ragflow_test", "kb", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert(oneChunk())
+	if gets.Load() != 0 || puts.Load() != 0 {
+		t.Fatal("ordinary chunk triggered a mapping request")
+	}
+	for _, key := range keys {
+		row := map[string]any{"id": "object", "doc_id": "d", key: map[string]any{}}
+		insert([]map[string]any{oneChunk()[0], row, oneChunk()[0]})
+	}
+	if gets.Load() != 1 || puts.Load() != 1 || int(bulks.Load()) != len(keys)+1 {
+		t.Fatalf("GET=%d PUT=%d bulk=%d", gets.Load(), puts.Load(), bulks.Load())
+	}
+}
+
+func TestChunkObjectMappingCreateAndVerify(t *testing.T) {
+	keys := types.ChunkObjectColumns()
+	if len(keys) < 2 {
+		t.Skip("need two dedicated columns")
+	}
+	for _, tc := range []struct {
+		name, reason string
+		conflict     bool
+		wantCreates  int32
+		wantError    string
+	}{
+		{"conflict after creation", "index_not_found_exception", true, 1, keys[1]},
+		{"still missing", "index_not_found_exception", false, 1, types.ErrIndexNotFound.Error()},
+		{"unrelated 404", "unknown", false, 0, "HTTP 404"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var creates atomic.Int32
+			eng := newHTTPTestEngine(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "GET /ragflow_test/_mapping":
+					if creates.Load() == 0 || !tc.conflict {
+						w.WriteHeader(http.StatusNotFound)
+						_, _ = io.WriteString(w, `{"error":{"type":"`+tc.reason+`"}}`)
+						return
+					}
+					// Another writer supplied an incompatible mapping for the other column.
+					_, _ = io.WriteString(w, `{"ragflow_test":{"mappings":{"properties":{"`+keys[0]+`":{"enabled":false},"`+keys[1]+`":{"type":"text"}}}}}`)
+				case "HEAD /ragflow_test":
+					w.WriteHeader(http.StatusNotFound)
+				case "PUT /ragflow_test":
+					creates.Add(1)
+					_, _ = io.WriteString(w, `{"acknowledged":true}`)
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					_, _ = io.WriteString(w, bulkOKBody)
+				}
+			})
+			rows := oneChunk()
+			rows[0][keys[0]] = map[string]any{}
+			_, err := eng.InsertChunks(t.Context(), rows, "ragflow_test", "kb", "")
+			if err == nil || creates.Load() != tc.wantCreates || !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("creates=%d err=%v", creates.Load(), err)
 			}
 		})
 	}
