@@ -86,8 +86,8 @@ func TestNormalizeUploadInfoContent_ConvertsHTMLPages(t *testing.T) {
 		{"page.htm", "application/octet-stream"},
 	} {
 		_, _, data := NormalizeUploadInfoContent(c.filename, c.contentType, []byte("intro <div>hello</div>"))
-		if bytes.Contains(data, []byte("<div>")) {
-			t.Errorf("%s (%s): html not converted: %q", c.filename, c.contentType, data)
+		if string(data) != "intro hello" {
+			t.Errorf("%s (%s): converted = %q, want %q", c.filename, c.contentType, data, "intro hello")
 		}
 	}
 }
