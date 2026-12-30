@@ -363,6 +363,7 @@ func (c *OneDriveConnector) doGraphRequest(ctx context.Context, apiURL string, m
 	var lastErr error
 	retriedUnauthorized := false
 	for attempt := 1; attempt <= onedriveRetryCount; attempt++ {
+		delay := time.Duration(attempt) * onedriveRetryBaseDelay
 		requestCtx, cancel := context.WithTimeout(ctx, onedriveRequestTimeout)
 		req, err := http.NewRequestWithContext(requestCtx, http.MethodGet, apiURL, nil)
 		if err != nil {
@@ -390,7 +391,9 @@ func (c *OneDriveConnector) doGraphRequest(ctx context.Context, apiURL string, m
 					attempt--
 					continue
 				}
-				if !isOneDriveRetryable(resp.StatusCode) {
+				var retry bool
+				delay, retry = onedriveRetryDelay(resp, delay)
+				if !retry {
 					return nil, lastErr
 				}
 			} else {
@@ -406,7 +409,6 @@ func (c *OneDriveConnector) doGraphRequest(ctx context.Context, apiURL string, m
 		if attempt == onedriveRetryCount {
 			break
 		}
-		delay := time.Duration(attempt) * onedriveRetryBaseDelay
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -507,6 +509,28 @@ func (c *OneDriveConnector) requestAccessToken(ctx context.Context) (onedriveCac
 		accessToken: token.AccessToken,
 		expiresAt:   c.currentTime().Add(time.Duration(token.ExpiresIn) * time.Second),
 	}, nil
+}
+
+// Graph uses delta-seconds for Retry-After. Refuse a wait beyond the
+// existing request timeout instead of retrying early or blocking indefinitely.
+func onedriveRetryDelay(resp *http.Response, fallback time.Duration) (time.Duration, bool) {
+	if !isOneDriveRetryable(resp.StatusCode) {
+		return 0, false
+	}
+	value := strings.TrimSpace(resp.Header.Get("Retry-After"))
+	if value == "" {
+		return fallback, true
+	}
+	for _, digit := range value {
+		if digit < '0' || digit > '9' {
+			return fallback, true
+		}
+	}
+	seconds, err := strconv.ParseUint(value, 10, 64)
+	if err != nil || seconds > uint64(onedriveRequestTimeout/time.Second) {
+		return 0, false
+	}
+	return time.Duration(seconds) * time.Second, true
 }
 
 func isOneDriveRetryable(status int) bool {
