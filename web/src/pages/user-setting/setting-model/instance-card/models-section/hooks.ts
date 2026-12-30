@@ -81,6 +81,7 @@ export const API_KEY_GATED_LIST_PROVIDERS: string[] = [
   LLMFactory.WorldRouter,
   LLMFactory.AMDTokenLab,
   LLMFactory.Airub,
+  LLMFactory.AnubisRouter,
 ];
 
 /**
