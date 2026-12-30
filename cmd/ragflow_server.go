@@ -263,11 +263,14 @@ func main() {
 		return
 	}
 
+	desktop.SetDesktopShutdownCancel(cancel)
+	defer desktop.RemoveOwnDaemonRuntime()
 	// What the build tag changes: the desktop build boots its in-process
 	// backends here, before the configuration is read, and stops them on the way
 	// out. The server build starts none, so its stop function does nothing.
 	stopBackends, err := desktop.StartDesktopBackends(ctx, arguments)
 	if err != nil {
+		desktop.ReportDesktopStartupError(arguments, err)
 		fmt.Fprintf(os.Stderr, "Failed to start the desktop backends: %v\n", err)
 		os.Exit(1)
 	}
@@ -287,6 +290,7 @@ func main() {
 	}
 
 	if err = runServer(ctx, cancel, arguments); err != nil {
+		desktop.ReportDesktopStartupError(arguments, err)
 		fmt.Fprintf(os.Stderr, "Failed to start RAGFlow: %v\n", err)
 		os.Exit(1)
 	}
@@ -424,6 +428,9 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 
 	if err = dao.InitDB(); err != nil {
 		return fmt.Errorf("initialize database: %w", err)
+	}
+	if err = desktop.EnsureLocalSourceTables(ctx); err != nil {
+		return fmt.Errorf("initialize desktop local source tables: %w", err)
 	}
 	allowNewerDatabase := serverType != common.ServerTypeMigrate && arguments.AllowNewerDatabase
 	needsMigration, err := migration.NeedsMigration(ctx, dao.DB, allowNewerDatabase)

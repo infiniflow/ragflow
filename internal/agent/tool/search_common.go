@@ -180,10 +180,9 @@ func buildSearchToolComponentSpec(cfg searchSpecConfig) ComponentSpec {
 	if queryKey == "" {
 		queryKey = "query"
 	}
-	return ComponentSpec{
+	spec := ComponentSpec{
 		Inputs: map[string]string{
-			"query":       fmt.Sprintf("The search keywords to execute with %s.", cfg.Provider),
-			cfg.FilterKey: cfg.FilterDesc,
+			"query": fmt.Sprintf("The search keywords to execute with %s.", cfg.Provider),
 		},
 		Outputs: map[string]string{
 			"formalized_content": fmt.Sprintf("Rendered %s references for downstream prompts.", cfg.Provider),
@@ -191,12 +190,17 @@ func buildSearchToolComponentSpec(cfg searchSpecConfig) ComponentSpec {
 		},
 		InputForm: map[string]any{
 			queryKey: map[string]any{"name": "Query", "type": "line"},
-			cfg.FilterKey: map[string]any{
-				"name":    cfg.FilterLabel,
-				"type":    "options",
-				"value":   "any",
-				"options": cfg.FilterOptions,
-			},
 		},
 	}
+	// A provider without a filter leaves FilterKey empty.
+	if cfg.FilterKey != "" {
+		spec.Inputs[cfg.FilterKey] = cfg.FilterDesc
+		spec.InputForm[cfg.FilterKey] = map[string]any{
+			"name":    cfg.FilterLabel,
+			"type":    "options",
+			"value":   "any",
+			"options": cfg.FilterOptions,
+		}
+	}
+	return spec
 }

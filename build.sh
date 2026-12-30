@@ -171,9 +171,8 @@ INFINITY_EMBEDDED_STAGE="$PROJECT_ROOT/.cache/infinity-embedded"
 # Namespace the archive's bundled zstd is renamed into so it keeps calling its
 # own copy if another native library brings a C zstd implementation.
 INFINITY_EMBEDDED_SYMBOL_PREFIX="infzstd_"
-# Namespace for `rust_eh_personality`, which every Rust staticlib in the link
-# defines. Linux shares one definition via --allow-multiple-definition; ld64 has
-# no such flag, so the engine's copy is renamed out of the way instead.
+# The two archives in infinity-dev share one Rust standard library. On macOS
+# its personality must stay distinct from the other Rust runtimes in the link.
 INFINITY_EMBEDDED_RUST_PREFIX="infengine_"
 # Set by prepare_infinity_embedded: the artifact the desktop build links, so the
 # link-flag hook does not have to resolve (or build) it a second time.
@@ -1000,12 +999,18 @@ prepare_web_bundle() {
     fi
     local target="$PROJECT_ROOT/internal/webui/dist"
 
-    if [ ! -f "$dist/index.html" ]; then
-        if [ -n "${RAGFLOW_SKIP_WEB:-}" ]; then
+    # RAGFLOW_SKIP_WEB is an explicit opt-out (e.g. iterating on Go only after
+    # intentionally building the bundle yourself). Without it we ALWAYS rebuild
+    # from current sources: reusing a pre-existing dist/index.html silently
+    # embeds stale routes/menus from an older branch or earlier build.
+    if [ -n "${RAGFLOW_SKIP_WEB:-}" ]; then
+        if [ ! -f "$dist/index.html" ]; then
             echo -e "${RED}Error: $label is missing and RAGFLOW_SKIP_WEB is set.${NC}" >&2
             echo "  Run 'cd web && npm run $npm_script' first, or unset RAGFLOW_SKIP_WEB." >&2
             return 1
         fi
+    else
+        rm -rf "$dist"
         build_web_bundle "$npm_script" "$dist" || return 1
     fi
 
@@ -1137,9 +1142,8 @@ build_go_binaries() {
     # profile: omit DWARF (`-w`, keeping the symbol table and Go's pclntab so
     # panic stacks, pprof and nm stay useful) and garbage-collect unreachable
     # native code from the C/C++/Rust static archives in the external link:
-    # ld64 uses -dead_strip (with -no_compact_unwind on macOS), GNU ld (Linux
-    # and MinGW on Windows) uses --gc-sections. Go's own dead-code elimination
-    # is unaffected.
+    # ld64 uses -dead_strip, GNU ld (Linux and MinGW on Windows) uses
+    # --gc-sections. Go's own dead-code elimination is unaffected.
     local go_ldflags=""
     [ -n "$STRIP_SYMBOLS" ] && go_ldflags="-s -w"
     if [ -n "$RELEASE_SIZE" ]; then
@@ -1149,10 +1153,7 @@ build_go_binaries() {
         esac
         case "$TARGET_OS" in
             darwin)
-                # ld64 encodes at most three compact-unwind personality routines;
-                # the server link has four (Rust x3 + libc++). Leave __eh_frame
-                # in place so backtraces still unwind.
-                go_ldflags="$go_ldflags -extldflags=-Wl,-dead_strip,-no_compact_unwind"
+                go_ldflags="$go_ldflags -extldflags=-Wl,-dead_strip"
                 ;;
             linux|windows)
                 go_ldflags="$go_ldflags -extldflags=-Wl,--gc-sections"
@@ -1617,7 +1618,16 @@ _infinity_strip_elf_sections() {
 stage_infinity_analyzer() (
     local archive="$INFINITY_DEV_PREFIX/lib/librag_analyzer.a"
     local stamp dir staged work
+    local rust_prefix="infanalyzer_"
     stamp="$(stat -c '%s-%Y' "$archive" 2>/dev/null || stat -f '%z-%m' "$archive")" || return 1
+    # The analyzer and engine in infinity-dev contain the same std object.
+    # Giving its personality two names forces ld64 to pull both copies and
+    # duplicate the rest of std. Keep custom engines independent.
+    if [[ "$TARGET_OS" == darwin && ( ( -z "$INFINITY_EMBEDDED_LIB" && -z "$INFINITY_DIR" ) ||
+          "$INFINITY_EMBEDDED_LIB" -ef "$INFINITY_DEV_PREFIX/lib/libinfinity_embedded.a" ) ]]; then
+        rust_prefix="$INFINITY_EMBEDDED_RUST_PREFIX"
+        stamp="${rust_prefix}${stamp}"
+    fi
     dir="$PROJECT_ROOT/.cache/infinity-analyzer/$INFINITY_VERSION/$TARGET_OS-$TARGET_ARCH/v1-$stamp"
     staged="$dir/librag_analyzer.a"
     if [ ! -f "$staged" ]; then
@@ -1627,8 +1637,7 @@ stage_infinity_analyzer() (
         cp "$archive" "$work/librag_analyzer.a" || return 1
         chmod u+w "$work/librag_analyzer.a" || return 1
         if [ "$TARGET_OS" = "darwin" ]; then
-            # ld64 needs a private Rust personality symbol for each archive.
-            printf '%s\n' '_rust_eh_personality _infanalyzer_rust_eh_personality' > "$work/rename.map"
+            printf '_rust_eh_personality _%srust_eh_personality\n' "$rust_prefix" > "$work/rename.map"
             rename_archive_symbols "$work/librag_analyzer.a" "$work/rename.map" || return 1
         else
             _infinity_strip_elf_sections "$work/librag_analyzer.a" || return 1
@@ -1779,18 +1788,6 @@ ensure_infinity_embedded_staged() {
             fi
             ;;
     esac
-    # ld64 encodes compact unwind for at most three personality routines, and the
-    # static engine is a third Rust archive in the link: each brings its own
-    # rust_eh_personality, next to libc++'s __gxx_personality_v0. Dropping the
-    # compact table leaves every object's __eh_frame in place, so unwinding and
-    # backtraces still work; only the encoded short form is gone. Linux has no
-    # such limit and keeps its defaults.
-    if [ "$(uname -s)" = "Darwin" ]; then
-        case " ${CGO_LDFLAGS} " in
-            *" -Wl,-no_compact_unwind "*) ;;
-            *) export CGO_LDFLAGS="$CGO_LDFLAGS -Wl,-no_compact_unwind" ;;
-        esac
-    fi
 }
 
 # Print the path of a libpdf_oxide.a that links next to liboffice_oxide.a on
@@ -2069,7 +2066,12 @@ setup_cgo_env() {
             export CGO_LDFLAGS="$CGO_LDFLAGS -lm -lpthread -ldl -lrt -lgcc_s -lutil -lc"
             ;;
         Darwin)
+            # office_oxide, pdf_oxide and the Infinity analyzer each bring a
+            # Rust personality routine. With libc++ that exceeds ld64's limit
+            # of three for compact unwind, even in normal server and test
+            # links. Keep __eh_frame for unwinding.
             export CGO_LDFLAGS="$CGO_LDFLAGS \
+                -Wl,-no_compact_unwind \
                 -framework CoreGraphics -framework CoreFoundation \
                 -framework Security -framework SystemConfiguration \
                 -framework Foundation \

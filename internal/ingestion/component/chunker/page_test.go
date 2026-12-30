@@ -18,7 +18,6 @@ package chunker
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -186,12 +185,12 @@ func TestPageChunker_MergesMultipleSlidesAndSplitsOversizedSlide(t *testing.T) {
 	longPara1 := strings.Repeat("alpha ", 22)
 	longPara2 := strings.Repeat("beta ", 22)
 	items := []schema.ChunkDoc{
-		{Text: "Slide 1 Title", DocType: "text", Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`1`)}},
-		{Text: "Slide 1 Point", DocType: "text", Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`1`)}},
-		{Text: "", DocType: "text", Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`2`)}}, // blank slide skipped
-		{Text: "Big Slide Title", DocType: "text", Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`3`)}},
-		{Text: longPara1, DocType: "text", Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`3`)}},
-		{Text: longPara2, DocType: "text", Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`3`)}},
+		{Text: "Slide 1 Title", DocType: "text", Fields: map[string]any{"slide_number": 1}},
+		{Text: "Slide 1 Point", DocType: "text", Fields: map[string]any{"slide_number": 1}},
+		{Text: "", DocType: "text", Fields: map[string]any{"slide_number": 2}}, // blank slide skipped
+		{Text: "Big Slide Title", DocType: "text", Fields: map[string]any{"slide_number": 3}},
+		{Text: longPara1, DocType: "text", Fields: map[string]any{"slide_number": 3}},
+		{Text: longPara2, DocType: "text", Fields: map[string]any{"slide_number": 3}},
 	}
 	chunks := buildSlideChunks(items, 30, false)
 	if len(chunks) < 3 {
@@ -257,9 +256,9 @@ func TestPageChunker_SplitsOversizedSingleLineAndTableWithinBudget(t *testing.T)
 	td := &entity.TableData{Grid: grid, HeaderRows: 1}
 
 	items := []schema.ChunkDoc{
-		{Text: "Slide Heading", DocType: "text", Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`1`)}},
-		{Text: longSingleLine, DocType: "text", Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`1`)}},
-		{DocType: "table", TableData: td, Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`1`)}},
+		{Text: "Slide Heading", DocType: "text", Fields: map[string]any{"slide_number": 1}},
+		{Text: longSingleLine, DocType: "text", Fields: map[string]any{"slide_number": 1}},
+		{DocType: "table", TableData: td, Fields: map[string]any{"slide_number": 1}},
 	}
 	chunks := buildSlideChunks(items, budget, false)
 	if len(chunks) < 4 {
@@ -298,11 +297,11 @@ func TestPageChunker_PrefersChunksOverJSON(t *testing.T) {
 
 func TestPageChunker_SkipsUnrenderableMetafileMediaRefs(t *testing.T) {
 	items := []schema.ChunkDoc{
-		{Text: "Slide 1", DocType: "text", Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`1`)}},
-		{DocType: "image", MediaRef: &entity.MediaRef{SHA256: "valid-png", MIME: "image/png", Size: 20_000}, Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`1`)}},
-		{DocType: "image", MediaRef: &entity.MediaRef{SHA256: "broken-emf", MIME: "image/x-emf", Size: 200_000}, Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`1`)}},
-		{Text: "Slide 2", DocType: "text", Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`2`)}},
-		{DocType: "image", MediaRef: &entity.MediaRef{SHA256: "only-emf", MIME: "image/x-emf", Size: 150_000}, Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`2`)}},
+		{Text: "Slide 1", DocType: "text", Fields: map[string]any{"slide_number": 1}},
+		{DocType: "image", MediaRef: &entity.MediaRef{SHA256: "valid-png", MIME: "image/png", Size: 20_000}, Fields: map[string]any{"slide_number": 1}},
+		{DocType: "image", MediaRef: &entity.MediaRef{SHA256: "broken-emf", MIME: "image/x-emf", Size: 200_000}, Fields: map[string]any{"slide_number": 1}},
+		{Text: "Slide 2", DocType: "text", Fields: map[string]any{"slide_number": 2}},
+		{DocType: "image", MediaRef: &entity.MediaRef{SHA256: "only-emf", MIME: "image/x-emf", Size: 150_000}, Fields: map[string]any{"slide_number": 2}},
 	}
 	chunks := buildSlideChunks(items, defaultMaxSlideChunkTokens, false)
 	if len(chunks) != 2 {
@@ -387,7 +386,7 @@ func TestPageChunker_FirstUnitReservesHeadingBudget(t *testing.T) {
 	items := []schema.ChunkDoc{{
 		Text:    "Title\n" + body,
 		DocType: "text",
-		Extra:   map[string]json.RawMessage{"slide_number": json.RawMessage(`1`)},
+		Fields:  map[string]any{"slide_number": 1},
 	}}
 	chunks := buildSlideChunks(items, defaultMaxSlideChunkTokens, false)
 	if len(chunks) < 2 {
@@ -474,11 +473,11 @@ func TestPageChunker_MediaRefClearsInlineImageAndSkipsEmptyDecorativeSlide(t *te
 	realRef := &entity.MediaRef{SHA256: "real-diagram", MIME: "image/png", Size: 40_000}
 	items := []schema.ChunkDoc{
 		// Slide 1: inline image arrives before MediaRef -> MediaRef must win AND clear inlineImage.
-		{Text: "Architecture", DocType: "text", Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`1`)}},
-		{DocType: "image", Image: "inline-stale", Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`1`)}},
-		{DocType: "image", MediaRef: realRef, Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`1`)}},
+		{Text: "Architecture", DocType: "text", Fields: map[string]any{"slide_number": 1}},
+		{DocType: "image", Image: "inline-stale", Fields: map[string]any{"slide_number": 1}},
+		{DocType: "image", MediaRef: realRef, Fields: map[string]any{"slide_number": 1}},
 		// Slide 2: image item whose decorative media was stripped by VLM (NONE) and has no text -> skipped.
-		{DocType: "image", Extra: map[string]json.RawMessage{"slide_number": json.RawMessage(`2`)}},
+		{DocType: "image", Fields: map[string]any{"slide_number": 2}},
 	}
 	chunks := buildSlideChunks(items, defaultMaxSlideChunkTokens, false)
 	if len(chunks) != 1 {

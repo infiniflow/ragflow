@@ -81,9 +81,12 @@ func TestBuildByName_CanvasComponentNames(t *testing.T) {
 		{name: "PerplexitySearch", wantToolName: "perplexity_search"},
 		{name: "QueritContents", wantToolName: "querit_contents"},
 		{name: "QueritSearch", wantToolName: "querit_search"},
+		{name: "ScrapeDoExtract", wantToolName: "scrapedo_extract"},
 		{name: "Search1APICrawl", wantToolName: "search1api_crawl"},
 		{name: "Search1APISearch", wantToolName: "search1api_search"},
 		{name: "SearchApiSearch", wantToolName: "searchapi_search"},
+		{name: "AutomatioSearch", wantToolName: "automatio_search"},
+		{name: "automatio_search", wantToolName: "automatio_search"},
 		{name: "SerpWizSearch", wantToolName: "serpwiz_search"},
 		{name: "serpwiz_search", wantToolName: "serpwiz_search"},
 		{name: "SofyaSearch", wantToolName: "sofya_search"},
@@ -478,6 +481,31 @@ func TestBuildByName_GainflowReadsCanvasParams(t *testing.T) {
 	})
 }
 
+func TestBuildByName_AutomatioReadsCanvasParams(t *testing.T) {
+	automatioTool := buildCanvasToolForTest[*AutomatioTool](t, "AutomatioSearch", "automatiosearch", map[string]any{
+		"api_key":  "stored-key",
+		"country":  " de ",
+		"language": " de ",
+		"top_n":    float64(8),
+		"query":    "begin@terms",
+		"outputs":  map[string]any{"json": map[string]any{}},
+	})
+	want := automatioDefaults{Country: "de", Language: "de", TopN: 8, Query: "begin@terms"}
+	if automatioTool.apiKey != "stored-key" || automatioTool.defaults != want {
+		t.Fatalf("defaults = %#v, apiKey = %q", automatioTool.defaults, automatioTool.apiKey)
+	}
+
+	assertBuildByNameRejects(t, "automatio", []map[string]any{
+		{"api_key": 1},
+		{"query": 5},
+		{"country": 1},
+		{"language": 1},
+		{"top_n": float64(0)},
+		{"top_n": float64(11)},
+		{"top_n": "5"},
+	})
+}
+
 func TestBuildByName_SerpWizReadsCanvasParams(t *testing.T) {
 	serpWizTool := buildCanvasToolForTest[*SerpWizTool](t, "SerpWizSearch", "serpwizsearch", map[string]any{
 		"api_key":     "stored-key",
@@ -508,11 +536,11 @@ func TestBuildByName_SerpWizReadsCanvasParams(t *testing.T) {
 
 // allRegisteredToolNames lists every canonical key in registry for full-registry tests.
 var allRegisteredToolNames = []string{
-	"akshare", "anysearch_discover", "anysearch_extract", "anysearch_search", "arxiv", "bgpt", "code_exec", "crawler", "datacircle", "deepl",
+	"akshare", "anysearch_discover", "anysearch_extract", "anysearch_search", "arxiv", "automatio", "bgpt", "code_exec", "crawler", "datacircle", "deepl",
 	"duckduckgo", "email", "exa", "execute_sql", "exesql", "gainflow", "github", "google",
 	"google_scholar", "google_scholar_search", "jin10", "keenable", "octen", "onecli", "perplexity", "pubmed", "qweather",
 	"querit", "querit_contents", "querit_search",
-	"retrieval", "search_my_dataset", "search_my_dateset", "search1api", "search1api_crawl", "searchapi", "searxng", "serpwiz", "sofya", "specstream", "specstream_extract",
+	"retrieval", "search_my_dataset", "search_my_dateset", "scrapedo_extract", "search1api", "search1api_crawl", "searchapi", "searxng", "serpwiz", "sofya", "specstream", "specstream_extract",
 	"tavily", "tavily_extract", "tinyfish", "tushare", "web_crawler", "wencai", "wikipedia", "wikipedia_search",
 	"yahoo_finance", "youcom",
 }
