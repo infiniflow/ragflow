@@ -1188,7 +1188,7 @@ func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest)
 	// Build document info using API response field names:
 	// kb_id→dataset_id, parser_id→chunk_method, token_num→token_count,
 	// chunk_num→chunk_count.
-	timeFormat := "2006-01-02T15:04:05"
+	timeFormat := time.RFC3339
 	docInfo := map[string]interface{}{
 		"id":               doc.ID,
 		"thumbnail":        doc.Thumbnail,

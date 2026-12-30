@@ -16,8 +16,6 @@
 
 package entity
 
-import "time"
-
 // Space status constants
 const (
 	SpaceStatusActive   = "1" // Normal active space
@@ -83,7 +81,7 @@ func (s *SkillSpace) ToMap() map[string]interface{} {
 		result["create_time"] = s.CreateTime
 	}
 	if s.UpdateTime != nil {
-		result["update_time"] = time.UnixMilli(*s.UpdateTime).Format("2006-01-02 15:04:05")
+		result["update_time"] = *s.UpdateTime
 	}
 
 	return result
