@@ -43,6 +43,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
+	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/parser/media"
 	"ragflow/internal/parser/parser"
@@ -77,22 +78,18 @@ var (
 	errOCRResponseTerminal = errors.New("OCR response handling failed terminally")
 )
 
-// ocrFailoverCanRetry excludes accepted-task polling timeouts and
-// document-property failures from the flip-and-retry decision. Per-member
-// timeouts (inner contexts: mineruStreamParse, cloudCtx, ParseMinerUV1) are
-// NOT excluded - a hung member must still fail over; caller cancellation on
-// the outer context is handled by InvokeWithGroupFailover's ctx.Err() guard.
+// ocrFailoverCanRetry excludes document errors and tasks that cannot safely
+// be submitted again. A timeout alone can still indicate a hung member.
+// InvokeWithGroupFailover checks cancellation of the outer context.
 func ocrFailoverCanRetry(err error) bool {
 	if err == nil {
 		return false
 	}
-	// A rejected request (payload too large, unsupported parameter, HTTP 4xx
-	// other than the transient 408/429) would fail identically on any member,
-	// so it must not flip one inactive.
 	if modelModule.IsRequestRejected(err) {
 		return false
 	}
-	return !errors.Is(err, errOCRTaskPollTimeout) &&
+	return !errors.Is(err, modelModule.ErrPaddleOCRNoReplay) &&
+		!errors.Is(err, errOCRTaskPollTimeout) &&
 		!errors.Is(err, errMonkeyOCRNoTextualLayouts) &&
 		!errors.Is(err, errOCRResultNoText) &&
 		!errors.Is(err, errOCRResponseTerminal)
@@ -151,7 +148,7 @@ func maybeDispatchPDFVision(
 	if strings.EqualFold(method, "deepdoc") || parser.HasParseMethod(utility.FileTypePDF, method) {
 		return parser.ParseResult{}, false, nil
 	}
-	tenantID := getStringOr(inputs, "tenant_id", "")
+	tenantID := globals.GlobalOrInput(ctx, inputs, "tenant_id", "")
 	// The tenant-selected parser and the built-in backends share one
 	// normalization boundary so a future normalization fix cannot miss one
 	// of the two paths. Markdown-only responses
@@ -899,6 +896,13 @@ func monkeyOCRv2RequestTimeout(setup schema.ParserSetup, apiConfig *modelModule.
 	return time.Duration(seconds) * time.Second
 }
 
+// isArchiveImageEntry reports whether a ZIP member name looks like an image,
+// including Windows metafiles (EMF/WMF) that mime.TypeByExtension may not map.
+func isArchiveImageEntry(name string) bool {
+	ext := strings.ToLower(path.Ext(name))
+	return strings.HasPrefix(strings.ToLower(mime.TypeByExtension(ext)), "image/") || media.MetafileMIMEForExtension(ext) != ""
+}
+
 func monkeyOCRv2ParseArchive(ctx context.Context, filename string, zipBytes []byte, budget *media.Budget) (parser.ParseResult, error) {
 	reader, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
 	if err != nil {
@@ -918,7 +922,7 @@ func monkeyOCRv2ParseArchive(ctx context.Context, filename string, zipBytes []by
 	var documentMarkdown *zip.File
 	images := make(map[string]*zip.File)
 	for _, file := range reader.File {
-		if strings.HasPrefix(strings.ToLower(mime.TypeByExtension(path.Ext(file.Name))), "image/") {
+		if isArchiveImageEntry(file.Name) {
 			images[path.Base(file.Name)] = file
 		}
 		cleanName := strings.TrimPrefix(path.Clean(file.Name), "./")
@@ -1706,9 +1710,15 @@ var resolvePaddleOCRModelForDispatch = defaultResolvePaddleOCRModelForDispatch
 
 func defaultResolvePaddleOCRModelForDispatch(ctx context.Context, db *gorm.DB, tenantID, modelID string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
 	if strings.TrimSpace(modelID) != "" && !strings.Contains(modelID, "@") {
+		if db == nil {
+			return nil, "", "", nil, fmt.Errorf("selected PaddleOCR model requires a database")
+		}
 		resolved, err := resolveModelConfigByRef(ctx, db, tenantID, entity.ModelTypeOCR, modelID)
 		if err != nil {
 			return nil, "", "", nil, err
+		}
+		if resolved.instance.ProviderID != resolved.model.ProviderID {
+			return nil, "", "", nil, fmt.Errorf("PaddleOCR instance does not belong to the model provider")
 		}
 		return resolved.driver, resolved.model.ModelName, resolved.model.ID, resolved.apiConfig, nil
 	}
@@ -1727,9 +1737,7 @@ func dispatchPaddleOCRPdf(
 	setup schema.ParserSetup,
 	modelID string,
 ) (parser.ParseResult, error) {
-	// Group failover: resolution and timeout setup run once per attempt and
-	// their errors are terminal; only the OCRFile invocation failure flips a
-	// gp- reference's current member inactive and replays once.
+	// Resolve each member separately. A rejected PDF must not retire the member.
 	type paddleOCRTarget struct {
 		driver    modelModule.ModelDriver
 		modelName string
@@ -1764,7 +1772,7 @@ func dispatchPaddleOCRPdf(
 			}
 			result = parser.OCRPDFResult(ctx, "PaddleOCR", filename, binary, resp)
 			return nil
-		}, func(t *paddleOCRTarget) string { return t.modelID }, nil)
+		}, func(t *paddleOCRTarget) string { return t.modelID }, ocrFailoverCanRetry)
 	if err != nil {
 		return parser.ParseResult{}, err
 	}
@@ -1822,11 +1830,11 @@ func defaultSelectedPDFOCRProvider(ctx context.Context, db *gorm.DB, tenantID, s
 		}
 		resolved, err := resolveModelConfigByRef(ctx, db, tenantID, entity.ModelTypeOCR, selector)
 		if err != nil {
-			// A disabled XiaomiOCR model still identifies its provider. Keep
+			// A disabled whole-page OCR model still identifies its provider. Keep
 			// its reference out of generic VLM dispatch.
 			_, provider, lookupErr := lookupTenantModelForDispatch(ctx, db, tenantID, selector)
-			if lookupErr == nil && strings.EqualFold(modelModule.CatalogProviderName(provider.ProviderName), "XiaomiOCR") {
-				return "XiaomiOCR"
+			if lookupErr == nil {
+				return explicitPDFOCRProvider(modelModule.CatalogProviderName(provider.ProviderName))
 			}
 			return ""
 		}
@@ -1841,19 +1849,17 @@ func defaultSelectedPDFOCRProvider(ctx context.Context, db *gorm.DB, tenantID, s
 		return "Mistral OCR"
 	case "minicpm-ocr":
 		return "MiniCPM-OCR"
-	case "xiaomiocr":
-		return "XiaomiOCR"
 	case "nace":
 		return "Nace"
 	default:
-		return ""
+		return explicitPDFOCRProvider(name)
 	}
 }
 
 func dispatchSelectedOCRPDF(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID, selector, provider string, setup schema.ParserSetup) (parser.ParseResult, error) {
 	var options *modelModule.OCRConfig
 	switch provider {
-	case "XiaomiOCR", "Nace", "Mistral OCR":
+	case "XiaomiOCR", "OvisOCR3", "Nace", "Mistral OCR":
 		pages, err := utility.NormalizePDFPages(setup["pages"])
 		if err != nil {
 			return parser.ParseResult{}, fmt.Errorf("parser: %s pages: %w", provider, err)
@@ -1863,9 +1869,12 @@ func dispatchSelectedOCRPDF(ctx context.Context, db *gorm.DB, filename string, b
 	if tenantID == "" {
 		return parser.ParseResult{}, fmt.Errorf("parser: %s requires tenant_id", provider)
 	}
-	// Group failover: resolution runs once per attempt and its errors are
-	// terminal; only the OCRFile invocation failure flips a gp- reference's
-	// current member inactive and replays once.
+	// OvisOCR3 renders pages locally. A bad document or a refused payload
+	// must not retire a healthy member, even after earlier pages succeeded.
+	var canRetry func(error) bool
+	if provider == "OvisOCR3" {
+		canRetry = ocrFailoverCanRetry
+	}
 	type ocrModelTarget struct {
 		driver    modelModule.ModelDriver
 		modelName string
@@ -1893,7 +1902,7 @@ func dispatchSelectedOCRPDF(ctx context.Context, db *gorm.DB, filename string, b
 			}
 			result = parser.OCRPDFResult(ctx, provider, filename, binary, resp)
 			return nil
-		}, func(t *ocrModelTarget) string { return t.modelID }, nil)
+		}, func(t *ocrModelTarget) string { return t.modelID }, canRetry)
 	if err != nil {
 		return parser.ParseResult{}, err
 	}
@@ -2962,7 +2971,8 @@ func dispatchPDFVision(
 			}, nil,
 			func(ctx context.Context, t *pdfVisionTarget) error {
 				target = t
-				r, invErr := pdfVisionChatInvoker(ctx, t.driver, t.modelName, buildPDFVisionMessages(prompt, page.ImageURL), t.apiConfig)
+				callCtx := withParserModelIdentity(ctx, tenantID, t.modelID)
+				r, invErr := pdfVisionChatInvoker(callCtx, t.driver, t.modelName, buildPDFVisionMessages(prompt, page.ImageURL), t.apiConfig)
 				resp = r
 				return invErr
 			},
@@ -3028,9 +3038,9 @@ func defaultPDFVisionChatInvoker(
 	apiConfig *modelModule.APIConfig,
 ) (*modelModule.ChatResponse, error) {
 	vision := true
-	chatModel := modelModule.NewChatModel(driver, &modelName, apiConfig)
+	chatModel := newParserChatModel(ctx, driver, modelName, apiConfig)
 	finish := agentruntime.TrackIO(ctx, "Parser", "VLM", "media=pdf")
-	resp, err := chatModel.ChatWithMessages(ctx, messages, &modelModule.ChatConfig{Vision: &vision}, nil)
+	resp, err := chatModel.ChatWithMessages(ctx, messages, &modelModule.ChatConfig{Vision: &vision}, nil, modelModule.ModelCallTaskPDFVision)
 	finish()
 	return resp, err
 }

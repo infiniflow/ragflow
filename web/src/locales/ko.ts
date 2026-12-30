@@ -1414,6 +1414,9 @@ export default {
       keirolabsApiKeyTip:
         'Keirolabs를 선택하면 웹 검색 결과로 데이터셋 검색을 보완합니다.',
       keirolabsApiKeyMessage: 'Keirolabs API Key를 입력해 주세요',
+      olostepApiKeyTip:
+        'Olostep을 선택하면 웹 검색 결과로 데이터셋 검색을 보완합니다.',
+      olostepApiKeyMessage: 'Olostep API Key를 입력해 주세요',
       linkupApiKeyTip:
         'Linkup을 선택하면 웹 검색 결과로 데이터셋 검색을 보완합니다.',
       linkupApiKeyMessage: 'Linkup API Key를 입력해 주세요',
@@ -2639,6 +2642,7 @@ export default {
         enableTextCrossPage: '페이지 간 텍스트 연결 사용',
         enableTableCrossPage: '페이지 간 표 연결 사용',
         keepHeaderFooter: '머리글/바닥글 유지',
+        enablePageRotate: '페이지 회전 보정 사용',
       },
       modelTypes: {
         chat: '채팅',

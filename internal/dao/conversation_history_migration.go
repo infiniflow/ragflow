@@ -30,7 +30,8 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/common"
-	"ragflow/internal/entity"
+	"ragflow/internal/migration/progress"
+	"ragflow/internal/service/historycodec"
 )
 
 // conversationHistoryTargetVersion is the first version that stored messages
@@ -39,6 +40,11 @@ const conversationHistoryTargetVersion = "v1.0.0-rc1"
 
 // conversationHistoryBatchSize bounds how many source rows are read at a time.
 const conversationHistoryBatchSize = 100
+
+const (
+	conversationHistoryInsertBatchSize  = 500
+	conversationHistoryInsertBatchBytes = 1024 * 1024
+)
 
 // legacyHistoryRow is one parent row read for backfill. Columns that the
 // parent table does not carry stay nil.
@@ -140,9 +146,12 @@ func migrateConversationPayloads(ctx context.Context, db *gorm.DB, tables conver
 	if scoped.Migrator().HasTable(tables.referenceTable) {
 		query = query.Where("NOT EXISTS (SELECT 1 FROM " + tables.referenceTable + " WHERE conversation_id = " + tables.parentTable + ".id)")
 	}
+	tracker := progress.TrackRows(query.Session(&gorm.Session{}).Where("id > ?", ""), tables.parentTable)
+	defer tracker.Close()
 
 	lastID := ""
 	migrated, unmatched := 0, 0
+	invalidMessages, invalidReferences := 0, 0
 	for {
 		var batch []legacyHistoryRow
 		err := query.Session(&gorm.Session{}).
@@ -154,25 +163,76 @@ func migrateConversationPayloads(ctx context.Context, db *gorm.DB, tables conver
 			break
 		}
 		err = scoped.Transaction(func(tx *gorm.DB) error {
-			for _, row := range batch {
-				written, skipped, err := migrateConversationPayload(tx, tables, row)
-				if err != nil {
-					return err
+			pending := make([]map[string]interface{}, 0, conversationHistoryInsertBatchSize)
+			pendingBytes := 0
+			flush := func() error {
+				if len(pending) == 0 {
+					return nil
 				}
-				unmatched += skipped
-				if written {
-					migrated++
+				if err := tx.Model(historyModel(tables.messageTable)).Create(&pending).Error; err != nil {
+					return fmt.Errorf("write %s history messages: %w", tables.parentTable, err)
 				}
+				pending = pending[:0]
+				pendingBytes = 0
+				return nil
 			}
-			return nil
+			for _, row := range batch {
+				var messages []map[string]interface{}
+				var references []json.RawMessage
+				var err error
+				payloadBytes := len(row.ID)
+				if row.Message != nil {
+					payloadBytes += len(*row.Message)
+					messages, err = messageHistoryRows(row.ID, json.RawMessage(*row.Message))
+					if err != nil {
+						invalidMessages++
+						continue
+					}
+				}
+				if row.Reference != nil {
+					payloadBytes += len(*row.Reference)
+					references, err = splitLegacyReferences(json.RawMessage(*row.Reference))
+					if err != nil {
+						invalidReferences++
+					}
+				}
+				unmatched += attachHistoryReferences(messages, references)
+				if len(messages) == 0 {
+					continue
+				}
+				if len(pending)+len(messages) > conversationHistoryInsertBatchSize ||
+					pendingBytes+payloadBytes > conversationHistoryInsertBatchBytes {
+					if err := flush(); err != nil {
+						return err
+					}
+				}
+				// Keep the original per-conversation batch size for large histories.
+				// All inserts from the source page share the same transaction.
+				if len(messages) > conversationHistoryInsertBatchSize || payloadBytes > conversationHistoryInsertBatchBytes {
+					if err := tx.Model(historyModel(tables.messageTable)).CreateInBatches(messages, conversationHistoryBatchSize).Error; err != nil {
+						return fmt.Errorf("write %s %s messages: %w", tables.parentTable, row.ID, err)
+					}
+				} else {
+					pending = append(pending, messages...)
+					pendingBytes += payloadBytes
+				}
+				migrated++
+			}
+			return flush()
 		})
 		if err != nil {
 			return err
 		}
 		lastID = batch[len(batch)-1].ID
+		tracker.Add(int64(len(batch)))
 	}
 	common.Info("Migrated conversation history",
 		zap.String("table", tables.parentTable), zap.Int("conversations", migrated))
+	if invalidMessages > 0 || invalidReferences > 0 {
+		common.Warn("Skipped malformed conversation history payloads during migration",
+			zap.String("table", tables.parentTable),
+			zap.Int("message_payloads", invalidMessages), zap.Int("reference_payloads", invalidReferences))
+	}
 	if unmatched > 0 {
 		common.Warn("Skipped references without assistant messages during migration",
 			zap.String("table", tables.parentTable), zap.Int("references", unmatched))
@@ -180,22 +240,7 @@ func migrateConversationPayloads(ctx context.Context, db *gorm.DB, tables conver
 	return nil
 }
 
-func migrateConversationPayload(db *gorm.DB, tables conversationHistoryTables, row legacyHistoryRow) (bool, int, error) {
-	var messages []map[string]interface{}
-	var references []json.RawMessage
-	var err error
-	if row.Message != nil {
-		messages, err = messageHistoryRows(row.ID, json.RawMessage(*row.Message))
-		if err != nil {
-			return false, 0, fmt.Errorf("split %s %s message payload: %w", tables.parentTable, row.ID, err)
-		}
-	}
-	if row.Reference != nil {
-		references, err = splitLegacyReferences(json.RawMessage(*row.Reference))
-		if err != nil {
-			return false, 0, fmt.Errorf("split %s %s reference payload: %w", tables.parentTable, row.ID, err)
-		}
-	}
+func attachHistoryReferences(messages []map[string]interface{}, references []json.RawMessage) int {
 	// Parent references follow assistant order after the first user message.
 	// An assistant with a saved object still consumes its array entry.
 	seenUser := false
@@ -218,13 +263,7 @@ func migrateConversationPayload(db *gorm.DB, tables conversationHistoryTables, r
 			references = references[1:]
 		}
 	}
-	if len(messages) == 0 {
-		return false, len(references), nil
-	}
-	if err := db.Model(historyModel(tables.messageTable)).CreateInBatches(messages, conversationHistoryBatchSize).Error; err != nil {
-		return false, 0, fmt.Errorf("write %s %s messages: %w", tables.parentTable, row.ID, err)
-	}
-	return true, len(references), nil
+	return len(references)
 }
 
 func splitLegacyReferences(raw json.RawMessage) ([]json.RawMessage, error) {
@@ -277,7 +316,7 @@ func splitLegacyReferences(raw json.RawMessage) ([]json.RawMessage, error) {
 
 // messageHistoryRows maps decoded legacy messages to their SQL values.
 func messageHistoryRows(conversationID string, raw json.RawMessage) ([]map[string]interface{}, error) {
-	messages, err := entity.ParseConversationHistory(conversationID, raw)
+	messages, err := historycodec.ParseConversationHistory(conversationID, raw)
 	if err != nil {
 		return nil, err
 	}

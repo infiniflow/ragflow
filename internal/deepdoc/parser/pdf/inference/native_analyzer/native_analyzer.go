@@ -209,24 +209,6 @@ func (a *NativeAnalyzer) DLA(ctx context.Context, img image.Image) ([]deepdoctyp
 	return out, nil
 }
 
-// tsrCellsFn maps a native TSR result to the DeepDoc TSR cells. Override seam:
-// a downstream build variant assigns this at init/startup, before any inference
-// runs. Defaults to the inlined clamp-and-convert mapping; set once, never
-// mutated during serving.
-var tsrCellsFn = func(res native.TSRResult) []deepdoctype.TSRCell {
-	out := make([]deepdoctype.TSRCell, 0, len(res.Boxes))
-	// Clamp coordinates into the source image bounds [0, W] x [0, H] so
-	// downstream consumers never see out-of-bounds postprocess values.
-	for _, b := range res.ClampBoxes() {
-		out = append(out, deepdoctype.TSRCell{
-			X0: float64(b.X0), Y0: float64(b.Top),
-			X1: float64(b.X1), Y1: float64(b.Bottom),
-			Label: b.Label,
-		})
-	}
-	return out
-}
-
 // Table returns the table builder bound to this in-process analyzer. The
 // analyzer retains its TSR method, satisfying the builder's narrow tsrClient.
 func (a *NativeAnalyzer) Table() deepdoctype.TableBuilder {
@@ -243,7 +225,7 @@ func (a *NativeAnalyzer) TSR(ctx context.Context, img image.Image) ([]deepdoctyp
 	if err != nil {
 		return nil, err
 	}
-	return tsrCellsFn(res), nil
+	return tsrCells(res), nil
 }
 
 // OCRDetect detects text regions (quad boxes) in a cropped image.

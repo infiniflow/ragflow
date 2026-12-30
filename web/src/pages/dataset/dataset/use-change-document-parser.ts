@@ -28,7 +28,7 @@ import { useCallback, useState } from 'react';
 export const useChangeDocumentParser = () => {
   const queryClient = useQueryClient();
   const { setDocumentPipelineParser, loading } = useSetDocumentPipelineParser();
-  const { runDocumentByIds } = useRunDocument();
+  const { runDocumentByIds, loading: reparseLoading } = useRunDocument();
   const [record, setRecord] = useState<IDocumentInfo>({} as IDocumentInfo);
 
   const {
@@ -83,6 +83,9 @@ export const useChangeDocumentParser = () => {
   // Chunks exist and the parser settings just changed, so ask before dropping
   // them and re-ingesting with the saved settings.
   const confirmReparse = useCallback(async () => {
+    if (reparseLoading) {
+      return;
+    }
     if (record?.id) {
       try {
         await runDocumentByIds({
@@ -95,7 +98,7 @@ export const useChangeDocumentParser = () => {
       }
     }
     hideReparseModal();
-  }, [record, runDocumentByIds, hideReparseModal]);
+  }, [record, reparseLoading, runDocumentByIds, hideReparseModal]);
 
   const handleShowChangeParserModal = useCallback(
     (row: IDocumentInfo) => {
@@ -113,6 +116,7 @@ export const useChangeDocumentParser = () => {
     showChangeParserModal: handleShowChangeParserModal,
     changeParserRecord: record,
     reparseVisible,
+    reparseLoading,
     hideReparseModal,
     confirmReparse,
   };

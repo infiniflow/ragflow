@@ -25,9 +25,6 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/glebarez/sqlite"
-	"gorm.io/gorm"
-
 	agentruntime "ragflow/internal/agent/runtime"
 	"ragflow/internal/agent/tool"
 	"ragflow/internal/common"
@@ -41,7 +38,7 @@ import (
 	"ragflow/internal/service/datasetartifact"
 	"ragflow/internal/service/nlp"
 	"ragflow/internal/service/wikisearch"
-	"ragflow/internal/testutil"
+	"ragflow/internal/testutil/tokenizertest"
 	"ragflow/internal/tokenizer"
 )
 
@@ -79,25 +76,12 @@ func TestMergedWikiPageLexicalSearchOpenSearch(t *testing.T) {
 
 func testMergedWikiPageLexicalSearch(t *testing.T, docEngine engine.DocEngine) {
 	t.Helper()
-	if !tokenizer.IsInitialized() {
-		if err := tokenizer.Init(&tokenizer.PoolConfig{MinSize: 1, MaxSize: 2}); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(tokenizer.Close)
-	}
+	tokenizertest.Init(t)
 	if err := nlp.InitQueryBuilderFromTokenizer(common.ResourceDir()); err != nil {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	pool, err := db.DB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = pool.Close() })
+	db := openCompileTestDB(t)
 	if err := db.AutoMigrate(&entity.Knowledgebase{}); err != nil {
 		t.Fatal(err)
 	}

@@ -173,6 +173,7 @@ The following providers are **aggregators** — they host models from multiple u
 |---|---|
 | **302ai** | Hosts OpenAI, Anthropic, Google, etc. |
 | **Ainestra Cloud** | Unified OpenAI-compatible AI gateway for Claude, GPT, Gemini, DeepSeek, GLM, Kimi, Qwen, and MiniMax models, supporting single-group keys and multi-group aggregated keys (`<route_slug>/<model>`); chat models are read live from `/v1/models` |
+| **airub** | OpenAI-compatible API gateway available from Russia: one key for GPT, Claude, Gemini and Grok models |
 | **Alibaba Cloud (Bailian)** | Hosts Qwen and third-party models |
 | **Aliyun** | Chinese cloud platform |
 | **AMD Token Lab** | AMD's OpenAI-compatible API for open-weight models (DeepSeek, Qwen, Gemma, MiniCPM); the chat model list is read live from `/v1/models` |
@@ -208,6 +209,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **OrcaRouter** | Auto-routing layer |
 | **PPIO** | Edge AI platform |
 | **Qiniu** | Chinese cloud platform |
+| **Radeon Cloud** | AMD's OpenAI-compatible API for the China region, serving open-weight models (DeepSeek, Qwen, Gemma, MiniCPM, GLM and others); the chat model list is read live from `/v1/models` |
 | **Replicate** | Open-source model hosting |
 | **RuAPI** | OpenAI-compatible API gateway |
 | **Runcrate** | GPU cloud with an OpenAI-compatible inference API for open models |

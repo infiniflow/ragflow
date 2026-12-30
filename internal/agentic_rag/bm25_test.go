@@ -76,6 +76,7 @@ func TestBm25Adapter_MergesDedupesSkipsGraph(t *testing.T) {
 	base := &grepFakeEngine{
 		searchChunks: []map[string]interface{}{
 			{"id": "c1", "content_with_weight": "plain prose", "doc_id": "d1", "kb_id": "kb1", "_score": 7.5},
+			{"id": "toc", "content_with_weight": "retired page index", "toc_kwd": "toc", "doc_id": "d1", "kb_id": "kb1", "_score": 8.5},
 		},
 	}
 	adapter := NewBm25Adapter(&fakeTwoResultEngine{grepFakeEngine: base})

@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/ingestion/component"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
 	"ragflow/internal/server/config"
 )
@@ -135,7 +136,7 @@ func TestMemoryExtractionUsesClientClockAndTemperature(t *testing.T) {
 			const rawID = 42
 			stored := buildRawMessage(rawID, "mem-1", msg)
 			raw := stored["content"].(string)
-			if !strings.Contains(raw, memoryConversationTimePrefix+wantLocal) || strings.Contains(raw, latest) || stored["valid_at"] != wantLocal || stored["mentioned_at"] != wantLocal {
+			if !strings.Contains(raw, component.MemoryConversationTimePrefix+wantLocal) || strings.Contains(raw, latest) || stored["valid_at"] != wantLocal || stored["mentioned_at"] != wantLocal {
 				t.Fatalf("raw row = %+v, want server-local timestamps", stored)
 			}
 			projection, task := buildMemoryTaskRecords(rawID, "mem-1", msg)
@@ -151,7 +152,7 @@ func TestMemoryExtractionUsesClientClockAndTemperature(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			quote := memoryConversationTimePrefix + latest + "\nUser Input: " + inputText
+			quote := component.MemoryConversationTimePrefix + latest + "\nUser Input: " + inputText
 			reply, err := json.Marshal([]map[string]any{{
 				"name": "Report delivery to Alice is planned", "description": quote,
 				"fact_type": "world", "fact_kind": "event",
@@ -183,7 +184,7 @@ func TestMemoryExtractionUsesClientClockAndTemperature(t *testing.T) {
 			if !strings.Contains(req.UserPrompt, quote) {
 				t.Fatalf("user prompt lost the client timestamp: %q", req.UserPrompt)
 			}
-			if tc.batch && !strings.Contains(req.UserPrompt, memoryConversationTimePrefix+earlier) {
+			if tc.batch && !strings.Contains(req.UserPrompt, component.MemoryConversationTimePrefix+earlier) {
 				t.Fatalf("earlier turn lost its timestamp: %q", req.UserPrompt)
 			}
 			sources := items[0].Meta.Sources
@@ -203,31 +204,38 @@ func TestMemoryWindowPromptKeepsClientTimeAcrossCuts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	turns := []MemoryTurn{{
+	turnModels := toComponentTranscriptTurns([]MemoryTurn{{
 		UserInput: "我们明天交付。", AgentResponse: "可以。",
 		CreatedAt: local, OriginalConversationAt: preserved,
-	}}
-	conversation := renderTranscript(turns)
+	}})
+	conversation := component.RenderMemoryTranscript(turnModels)
 	const taskID = "task-split-time"
 	for _, budget := range []int{1, 38, 40} {
 		t.Run(fmt.Sprint(budget), func(t *testing.T) {
-			windows := splitMemoryWindows(conversation, budget)
-			sources := memoryWindowSources(taskID, conversation, turns, windows)
-			for i, originalWindow := range windows {
-				source := sources[fmt.Sprintf("%s#%d", taskID, i)]
-				if got := conversation[source.StartByte:source.EndByte]; got != originalWindow {
-					t.Fatalf("raw source slice = %q, want %q", got, originalWindow)
-				}
-				windows[i] = memoryWindowPromptText(source, turns)
-				if windows[i] != "" && !strings.HasPrefix(windows[i], memoryConversationTimePrefix+original+"\n") {
-					t.Fatalf("window %d lost its turn's client time: %q", i, windows[i])
-				}
+			units := component.BuildMemoryTranscriptUnits(conversation, turnModels)
+			windowInfos := component.SplitConversationWindows(conversation, units, component.MemoryWindowOptions{WindowChars: budget})
+			sourceInfos := component.BuildMemoryWindowSources(taskID, conversation, units, windowInfos)
+			sources := make(map[string]component.MemoryWindowSourceInfo, len(sourceInfos))
+			for _, source := range sourceInfos {
+				sources[source.WindowID] = source
 			}
-			rendered := strings.Join(windows, "")
-			if !strings.Contains(rendered, memoryConversationTimePrefix+original) || strings.Contains(rendered, "2026-03-02") || strings.Contains(rendered, "04:00:00") {
+			prompts := make([]string, 0, len(windowInfos))
+			for i, window := range windowInfos {
+				source := sources[fmt.Sprintf("%s#%d", taskID, i)]
+				if got := conversation[source.StartByte:source.EndByte]; got != window.Text {
+					t.Fatalf("raw source slice = %q, want %q", got, window.Text)
+				}
+				prompt := component.BuildMemoryWindowPromptText(source, turnModels)
+				if prompt != "" && !strings.HasPrefix(prompt, component.MemoryConversationTimePrefix+original+"\n") {
+					t.Fatalf("window %d lost its turn's client time: %q", i, prompt)
+				}
+				prompts = append(prompts, prompt)
+			}
+			rendered := strings.Join(prompts, "")
+			if !strings.Contains(rendered, component.MemoryConversationTimePrefix+original) || strings.Contains(rendered, "2026-03-02") || strings.Contains(rendered, "04:00:00") {
 				t.Fatalf("rendered windows lost the client timestamp or kept a local timestamp fragment: %q", rendered)
 			}
-			chunks := memoryConversationChunks(taskID, windows, "prior history", "")
+			chunks := component.BuildMemoryPromptChunks(taskID, prompts, "prior history", "")
 			for _, chunk := range chunks {
 				if _, ok := sources[chunk.ID]; !ok {
 					t.Fatalf("chunk %q lost its source after a partial timestamp was dropped", chunk.ID)
@@ -286,7 +294,7 @@ func TestMemoryExtractionCarriesEachTurnsClockInItsModelRequests(t *testing.T) {
 						continue
 					}
 					found = true
-					if !strings.Contains(req.UserPrompt, memoryConversationTimePrefix+tc.stamp) {
+					if !strings.Contains(req.UserPrompt, component.MemoryConversationTimePrefix+tc.stamp) {
 						t.Fatalf("request carries dialogue %q without its timestamp %q", tc.text, tc.stamp)
 					}
 					if !strings.Contains(req.SystemPrompt, "The batch observation time is "+late) ||

@@ -21,6 +21,7 @@ import { EnterpriseSidebarTenantSwitcher } from '@/ee/layouts/components/header-
 import { OrganizationNavGroup } from '@/ee/layouts/components/app-sidebar/organization-nav-group';
 import { useVisibleNavItems } from '@/ee/hooks/use-visible-nav-items';
 import { useAgentSidebarCollapse } from '@/hooks/use-agent-sidebar-collapse';
+import { useIsDesktopRuntime } from '@/hooks/use-is-desktop';
 import { useChatSidebarCollapse } from '@/hooks/use-chat-sidebar-collapse';
 import { useCompilationTemplateSidebarCollapse } from '@/hooks/use-compilation-template-sidebar-collapse';
 import { useDatasetSidebarCollapse } from '@/hooks/use-dataset-sidebar-collapse';
@@ -30,10 +31,16 @@ import { useSearchSidebarCollapse } from '@/hooks/use-search-sidebar-collapse';
 import { cn } from '@/lib/utils';
 import { Routes } from '@/routes';
 import { LucidePanelLeftOpen } from 'lucide-react';
+import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useLocation } from 'react-router';
 import { IntegrationsNavGroup, NavItemLink } from './nav-item';
-import { matchesPath, NavItemKey, NavItems } from './navigation';
+import {
+  filterNavItemsForDesktop,
+  matchesPath,
+  NavItemKey,
+  NavItems,
+} from './navigation';
 import { useSidebarCollapse } from './use-sidebar-collapse';
 import { UserFooter } from './user-footer';
 
@@ -69,7 +76,12 @@ function AppSidebarContent() {
     toggleCollapsed: toggleMemorySidebar,
   } = useMemorySidebarCollapse();
   const { pathname } = useLocation();
-  const visibleNavItems = useVisibleNavItems(NavItems);
+  const isDesktop = useIsDesktopRuntime();
+  const navSourceItems = useMemo(
+    () => filterNavItemsForDesktop(NavItems, isDesktop),
+    [isDesktop],
+  );
+  const visibleNavItems = useVisibleNavItems(navSourceItems);
   const primaryNavItems = visibleNavItems.filter(
     (item) => item.key !== NavItemKey.Team,
   );

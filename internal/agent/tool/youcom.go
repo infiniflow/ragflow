@@ -28,9 +28,7 @@ import (
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 
-	"ragflow/internal/common"
 	"ragflow/internal/service/youcom"
-	"ragflow/internal/tokenizer"
 )
 
 const youComToolName = "youcom_search"
@@ -129,7 +127,7 @@ func (t *YouComTool) InvokableRun(ctx context.Context, argsJSON string, _ ...too
 		return youComJSON(youComEnvelope{Results: []map[string]any{}}), nil
 	}
 
-	freshness, err := youComEnumArg("freshness", args.Freshness, youComFreshnessValues, t.defaults.Freshness)
+	freshness, err := validateSearchEnumArg("youcom", "freshness", args.Freshness, youComFreshnessValues, t.defaults.Freshness, true)
 	if err != nil {
 		return youComErrJSON(err), nil
 	}
@@ -185,22 +183,6 @@ func (t *YouComTool) fetch(ctx context.Context, endpoint string, headers map[str
 	return body, nil
 }
 
-// youComEnumArg normalizes a model-supplied enum value. Blank means the
-// default; anything else must be a known value, because it is forwarded to
-// You.com as-is.
-func youComEnumArg(name, value string, allowed []string, fallback string) (string, error) {
-	v := strings.ToLower(strings.TrimSpace(value))
-	if v == "" {
-		return fallback, nil
-	}
-	for _, a := range allowed {
-		if v == a {
-			return v, nil
-		}
-	}
-	return "", fmt.Errorf("youcom: %s %q is not supported, it should be one of %v", name, value, allowed)
-}
-
 // youComMaxResultsArg returns the model's result count if it gave a usable one,
 // else the node's Top N, clamped to [1, youComMaxResults].
 func youComMaxResultsArg(value any, topN int) int {
@@ -240,86 +222,11 @@ func (t *YouComTool) ComponentSpec() ComponentSpec {
 }
 
 func (t *YouComTool) BuildReferences(_ context.Context, envelope map[string]any) ([]map[string]any, []map[string]any) {
-	return buildYouComReferences(envelope)
+	return buildSearchReferenceChunks(envelope, []string{"content"}, []string{"url"})
 }
 
 func (t *YouComTool) BuildComponentOutputs(envelope map[string]any) map[string]any {
-	results := envelopeSlice(envelope, "results")
-	chunks, _ := buildYouComReferences(envelope)
-	return map[string]any{
-		"formalized_content": renderYouComReferences(chunks, youComPromptMaxTokens),
-		"json":               results,
-	}
-}
-
-// buildYouComReferences turns each usable result into the chunk/docAgg shape
-// the citation path expects. A result with no text is dropped rather than
-// stored as a blank chunk.
-func buildYouComReferences(envelope map[string]any) ([]map[string]any, []map[string]any) {
-	results := envelopeSlice(envelope, "results")
-	chunks := make([]map[string]any, 0, len(results))
-	docAggs := make([]map[string]any, 0, len(results))
-	for _, item := range results {
-		result, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		content := common.TruncateRunes(strings.Join(strings.Fields(youComText(result["content"])), " "), 10000)
-		if content == "" {
-			continue
-		}
-		title := youComText(result["title"])
-		resultURL := youComText(result["url"])
-		documentID, displayID := referenceIDs(resultURL, content)
-		chunks = append(chunks, map[string]any{
-			"id":            displayID,
-			"chunk_id":      documentID,
-			"content":       content,
-			"doc_id":        documentID,
-			"document_id":   documentID,
-			"docnm_kwd":     title,
-			"document_name": title,
-			"similarity":    1,
-			"score":         1,
-			"url":           resultURL,
-		})
-		docAggs = append(docAggs, map[string]any{
-			"doc_name": title,
-			"doc_id":   documentID,
-			"count":    1,
-			"url":      resultURL,
-		})
-	}
-	return chunks, docAggs
-}
-
-func renderYouComReferences(chunks []map[string]any, maxTokens int) string {
-	usedTokens := 0
-	blocks := make([]string, 0, len(chunks))
-	for _, chunk := range chunks {
-		content := youComText(chunk["content"])
-		usedTokens += tokenizer.NumTokensFromString(content)
-		blocks = append(blocks, strings.Join([]string{
-			"\nID: " + youComText(chunk["id"]),
-			"├── Title: " + strings.Join(strings.Fields(youComText(chunk["document_name"])), " "),
-			"├── URL: " + youComText(chunk["url"]),
-			"└── Content:\n" + content,
-		}, "\n"))
-		if maxTokens > 0 && float64(maxTokens)*0.97 < float64(usedTokens) {
-			break
-		}
-	}
-	return strings.Join(blocks, "\n")
-}
-
-func youComText(value any) string {
-	if value == nil {
-		return ""
-	}
-	if text, ok := value.(string); ok {
-		return strings.TrimSpace(text)
-	}
-	return strings.TrimSpace(fmt.Sprint(value))
+	return buildSearchComponentOutputs(envelope, []string{"content"}, []string{"url"}, youComPromptMaxTokens)
 }
 
 func youComJSON(env youComEnvelope) string {
