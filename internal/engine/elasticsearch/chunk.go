@@ -28,6 +28,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"ragflow/internal/common"
 	"ragflow/internal/engine/internal/esoscommon"
@@ -724,13 +725,64 @@ func (e *Engine) deleteChunks(ctx context.Context, condition map[string]interfac
 	return deleted, nil
 }
 
-func (e *Engine) execDeleteByQuery(ctx context.Context, indexName string, bodyBytes []byte, refresh bool) (map[string]interface{}, bool, error) {
-	req := esapi.DeleteByQueryRequest{
-		Index:   []string{indexName},
-		Body:    bytes.NewReader(bodyBytes),
-		Refresh: &refresh,
+// A new memory index can be visible before its primary shard is searchable.
+// Retry only rejected searches, never bulk failures or partial delete results.
+func withMemoryShardRetry(ctx context.Context, index string, send func() (*esapi.Response, error)) (*esapi.Response, error) {
+	for delay := 100 * time.Millisecond; ; delay *= 2 {
+		res, err := send()
+		if err != nil || res.StatusCode != http.StatusServiceUnavailable || !strings.HasPrefix(index, "memory_") || delay > 800*time.Millisecond {
+			return res, err
+		}
+		body, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil {
+			return nil, fmt.Errorf("read elasticsearch error response: %w", err)
+		}
+		if !memoryShardUnavailable(body) {
+			res.Body = io.NopCloser(bytes.NewReader(body))
+			return res, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(delay):
+		}
 	}
-	res, err := req.Do(ctx, e.client)
+}
+
+func memoryShardUnavailable(body []byte) bool {
+	var response struct {
+		Error struct {
+			Type      string
+			Phase     string
+			Reason    string
+			RootCause []struct{ Type string } `json:"root_cause"`
+			CausedBy  struct{ Reason string } `json:"caused_by"`
+		}
+	}
+	if json.Unmarshal(body, &response) != nil {
+		return false
+	}
+	failure := response.Error
+	if failure.Type != "search_phase_execution_exception" || (failure.Phase != "query" && failure.Phase != "dfs") {
+		return false
+	}
+	if strings.HasPrefix(failure.CausedBy.Reason, "Search rejected due to missing shards") {
+		return true
+	}
+	return failure.Reason == "all shards failed" && len(failure.RootCause) == 1 &&
+		failure.RootCause[0].Type == "no_shard_available_action_exception"
+}
+
+func (e *Engine) execDeleteByQuery(ctx context.Context, indexName string, bodyBytes []byte, refresh bool) (map[string]interface{}, bool, error) {
+	res, err := withMemoryShardRetry(ctx, indexName, func() (*esapi.Response, error) {
+		req := esapi.DeleteByQueryRequest{
+			Index:   []string{indexName},
+			Body:    bytes.NewReader(bodyBytes),
+			Refresh: &refresh,
+		}
+		return req.Do(ctx, e.client)
+	})
 	if err != nil {
 		common.Error("Failed to execute delete by query", err)
 		if strings.Contains(err.Error(), "not_found") {
@@ -1244,12 +1296,14 @@ func (e *Engine) SearchByRegexp(ctx context.Context, req *types.RegexpSearchRequ
 // searchOneIndex sends an ordinary search with a fresh request body. A valid
 // missing-index response is empty; other request and response failures propagate.
 func (e *Engine) searchOneIndex(ctx context.Context, indexName string, payload []byte) ([]map[string]interface{}, int64, error) {
-	res, err := e.client.Search(
-		e.client.Search.WithContext(ctx),
-		e.client.Search.WithIndex(indexName),
-		e.client.Search.WithBody(bytes.NewReader(payload)),
-		e.client.Search.WithTrackTotalHits(true),
-	)
+	res, err := withMemoryShardRetry(ctx, indexName, func() (*esapi.Response, error) {
+		return e.client.Search(
+			e.client.Search.WithContext(ctx),
+			e.client.Search.WithIndex(indexName),
+			e.client.Search.WithBody(bytes.NewReader(payload)),
+			e.client.Search.WithTrackTotalHits(true),
+		)
+	})
 	if err != nil {
 		common.Warn("Elasticsearch query failed", zap.String("index", indexName), zap.Error(err))
 		return nil, 0, err
