@@ -34,8 +34,6 @@ var stripThinkReplacer = strings.NewReplacer("<think>", "", "</think>", "")
 type ThinkStreamState struct {
 	// fullText accumulates all text received so far.
 	fullText string
-	// lastModelFull is the previous model-full snapshot for diffing
-	lastModelFull string
 	// inThink is true when we are currently inside a <think> block.
 	inThink bool
 	// closePending defers emission of </think> when no visible text follows the tag
@@ -166,19 +164,11 @@ func NextThinkDelta(state *ThinkStreamState, chunk string, minTokens int) []Thin
 		return nil
 	}
 
-	var newPart string
-	if strings.HasPrefix(chunk, state.lastModelFull) {
-		newPart = chunk[len(state.lastModelFull):]
-		state.lastModelFull = chunk
-	} else {
-		newPart = chunk
-		state.lastModelFull += chunk
-	}
-	if newPart == "" {
+	if chunk == "" {
 		return nil
 	}
-	state.fullText += newPart
-	return processThinkDelta(state, newPart, minTokens)
+	state.fullText += chunk
+	return processThinkDelta(state, chunk, minTokens)
 }
 
 // processThinkDelta consumes incremental text without snapshot deduplication.

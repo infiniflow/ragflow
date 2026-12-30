@@ -106,6 +106,21 @@ func TestNextThinkDelta_UnclosedThink(t *testing.T) {
 	}
 }
 
+func TestNextThinkDelta_LeadingRepeatedTokenKept(t *testing.T) {
+	state := &ThinkStreamState{}
+	deltas := NextThinkDelta(state, "1", 0)
+	if len(deltas) != 1 || deltas[0].Value != "1" {
+		t.Fatalf("first delta = %+v, want 1", deltas)
+	}
+	deltas = NextThinkDelta(state, "1 apples", 0)
+	if len(deltas) != 1 || deltas[0].Value != "1 apples" {
+		t.Fatalf("second delta = %+v, want '1 apples' (leading token must not be dropped)", deltas)
+	}
+	if state.fullText != "11 apples" {
+		t.Fatalf("fullText = %q, want '11 apples'", state.fullText)
+	}
+}
+
 func TestNextThinkDelta_EmptyInput(t *testing.T) {
 	state := &ThinkStreamState{}
 	deltas := NextThinkDelta(state, "", 0)
