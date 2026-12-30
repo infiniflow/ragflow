@@ -851,7 +851,11 @@ func azureDevOpsPullRequestFingerprint(pullRequest azureDevOpsPullRequest) strin
 	if updatedAt.IsZero() {
 		return ""
 	}
-	return pullRequest.Status + ":" + updatedAt.UTC().Format(time.RFC3339Nano)
+	fingerprint := pullRequest.Status + ":" + updatedAt.UTC().Format(time.RFC3339Nano)
+	if len(fingerprint) > 32 {
+		return contentFingerprint([]byte(fingerprint))
+	}
+	return fingerprint
 }
 
 // buildAzureDevOpsCodeDocument maps a repository file to a source document.

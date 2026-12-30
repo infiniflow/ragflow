@@ -19,6 +19,7 @@ package connector
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAzureDevOpsCommitFingerprintFitsDocumentColumn(t *testing.T) {
@@ -41,5 +42,39 @@ func TestAzureDevOpsCommitFingerprintFitsDocumentColumn(t *testing.T) {
 	item.LatestProcessedChange.CommitID = strings.Repeat("b", 40)
 	if !includeAzureDevOpsItem(SyncRequest{Fingerprints: map[string]string{"source": doc.Fingerprint}}, "source", item) {
 		t.Fatal("changed commit must be included")
+	}
+}
+
+func TestAzureDevOpsPullRequestFingerprintFitsDocumentColumn(t *testing.T) {
+	connector, err := NewAzureDevOpsConnector(map[string]any{"organization": "contoso", "credentials": map[string]any{"azure_devops_pat": "token"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := azureDevOpsRepository{Project: "p", Name: "r", Branch: "main"}
+
+	closed := time.Date(2025, 11, 20, 6, 20, 7, 123456789, time.UTC)
+	pullRequest := azureDevOpsPullRequest{PullRequestID: 7, Title: "PR", Status: "completed", ClosedDate: &closed}
+	doc := connector.buildAzureDevOpsPullRequestDocument(repo, pullRequest)
+	if len(doc.Fingerprint) != 32 {
+		t.Fatalf("pull request fingerprint length=%d must fit content_hash size=32", len(doc.Fingerprint))
+	}
+
+	fingerprints := map[string]string{doc.SourceID: doc.Fingerprint}
+	if includeAzureDevOpsPullRequest(SyncRequest{Fingerprints: fingerprints}, doc.SourceID, pullRequest) {
+		t.Fatal("unchanged pull request must be skipped")
+	}
+
+	later := closed.Add(time.Minute)
+	pullRequest.ClosedDate = &later
+	if !includeAzureDevOpsPullRequest(SyncRequest{Fingerprints: fingerprints}, doc.SourceID, pullRequest) {
+		t.Fatal("changed pull request must be included")
+	}
+}
+
+func TestAzureDevOpsPullRequestFingerprintKeepsShortValues(t *testing.T) {
+	created := time.Date(2025, 11, 20, 6, 20, 7, 0, time.UTC)
+	pullRequest := azureDevOpsPullRequest{PullRequestID: 8, Status: "active", CreationDate: &created}
+	if got, want := azureDevOpsPullRequestFingerprint(pullRequest), "active:2025-11-20T06:20:07Z"; got != want {
+		t.Fatalf("fingerprint=%q, want %q", got, want)
 	}
 }
