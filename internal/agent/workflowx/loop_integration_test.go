@@ -637,7 +637,10 @@ func TestIntegration_StreamFinalOnly_ResumeExposesOnlyFinalIteration(t *testing.
 	lambda, err := compose.AnyLambda[int, int, struct{}](
 		nil,
 		func(ctx context.Context, in int, _ ...struct{}) (*schema.StreamReader[int], error) {
-			wasInterrupted, _, _ := compose.GetInterruptState[int](ctx)
+			wasInterrupted, hasState, savedIn := compose.GetInterruptState[int](ctx)
+			if wasInterrupted && hasState {
+				in = savedIn
+			}
 			if in == 10 && !wasInterrupted && !interrupted {
 				interrupted = true
 				return nil, compose.StatefulInterrupt(ctx, "stream-final-only", in)
@@ -683,7 +686,7 @@ func TestIntegration_StreamFinalOnly_ResumeExposesOnlyFinalIteration(t *testing.
 	if err == nil {
 		t.Fatal("expected interrupt error, got nil")
 	}
-	sr, err = compiled.Stream(ctx, 0, compose.WithCheckPointID(cpID))
+	sr, err = compiled.Stream(compose.Resume(ctx, firstRootInterruptID(t, err)), 0, compose.WithCheckPointID(cpID))
 	if err != nil {
 		t.Fatalf("resume stream: %v", err)
 	}
@@ -715,7 +718,10 @@ func TestIntegration_StreamEveryIteration_ResumeFromFirstUnpublishedIteration(t 
 	lambda, err := compose.AnyLambda[int, int, struct{}](
 		nil,
 		func(ctx context.Context, in int, _ ...struct{}) (*schema.StreamReader[int], error) {
-			wasInterrupted, _, _ := compose.GetInterruptState[int](ctx)
+			wasInterrupted, hasState, savedIn := compose.GetInterruptState[int](ctx)
+			if wasInterrupted && hasState {
+				in = savedIn
+			}
 			if in == 10 && !wasInterrupted && !interrupted {
 				interrupted = true
 				return nil, compose.StatefulInterrupt(ctx, "stream-every-iteration", in)
@@ -761,7 +767,7 @@ func TestIntegration_StreamEveryIteration_ResumeFromFirstUnpublishedIteration(t 
 	if err == nil {
 		t.Fatal("expected interrupt error, got nil")
 	}
-	sr, err = compiled.Stream(ctx, 0, compose.WithCheckPointID(cpID))
+	sr, err = compiled.Stream(compose.Resume(ctx, firstRootInterruptID(t, err)), 0, compose.WithCheckPointID(cpID))
 	if err != nil {
 		t.Fatalf("resume stream: %v", err)
 	}
