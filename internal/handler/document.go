@@ -731,7 +731,12 @@ func (h *DocumentHandler) ListDocuments(c *gin.Context) {
 		return
 	}
 
-	if ownershipError := h.documentListOwnershipError(ctx, c, opts); ownershipError != "" {
+	ownershipError, err := h.documentListOwnershipError(ctx, c, opts)
+	if err != nil {
+		respondPermissionError(c, err, false)
+		return
+	}
+	if ownershipError != "" {
 		common.RespondError(c, common.CodeDataError, ownershipError)
 		return
 	}
@@ -811,14 +816,23 @@ func documentReadAccessScopeForRequest(ctx context.Context, c *gin.Context, data
 	return scope, false, err
 }
 
-func (h *DocumentHandler) documentListOwnershipError(ctx context.Context, c *gin.Context, opts dao.DocumentListOptions) string {
+func (h *DocumentHandler) documentListOwnershipError(ctx context.Context, c *gin.Context, opts dao.DocumentListOptions) (string, error) {
+	if c.Query("id") == "" && opts.Name == "" {
+		return "", nil
+	}
+	readScope, err := documentReadAccessScope(ctx, opts.KbID)
+	if err != nil {
+		return "", err
+	}
+	opts.AccessScope = &readScope
+
 	if docID := c.Query("id"); docID != "" {
 		idOpts := opts
 		idOpts.DocIDs = []string{docID}
 		idOpts.Name = ""
 		_, total, err := h.documentService.ListDocumentsByDatasetIDWithOptions(ctx, idOpts, 1, 1)
 		if err == nil && total == 0 {
-			return fmt.Sprintf("you don't own the document %s", docID)
+			return fmt.Sprintf("you don't own the document %s", docID), nil
 		}
 	}
 	if opts.Name != "" {
@@ -827,10 +841,10 @@ func (h *DocumentHandler) documentListOwnershipError(ctx context.Context, c *gin
 		nameOpts.DocIDFilterApplied = false
 		_, total, err := h.documentService.ListDocumentsByDatasetIDWithOptions(ctx, nameOpts, 1, 1)
 		if err == nil && total == 0 {
-			return fmt.Sprintf("you don't own the document %s", opts.Name)
+			return fmt.Sprintf("you don't own the document %s", opts.Name), nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 func documentReadAccessScope(ctx context.Context, datasetID string) (permission.QueryScope, error) {
