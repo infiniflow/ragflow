@@ -37,7 +37,7 @@ class Chat(Base):
 
     def update(self, update_message: dict):
         if not isinstance(update_message, dict):
-            raise Exception("ValueError('`update_message` must be a dict')")
+            raise TypeError("`update_message` must be a dict")
         res = self.patch(f"/chats/{self.id}", update_message)
         res = res.json()
         if res.get("code") != 0:
@@ -69,7 +69,7 @@ class Chat(Base):
         res = res.json()
         if res.get("code") == 0:
             result_list = []
-            for data in res["data"]:
+            for data in res.get("data") or []:
                 result_list.append(Session(self.rag, data))
             return result_list
         raise Exception(res["message"])

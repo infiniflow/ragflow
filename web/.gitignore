@@ -1,12 +1,19 @@
+# Dependencies and downloaded assets
 /node_modules
+/public/drawio/
+
+# Local configuration
 /.env.local
 /.umirc.local.ts
 /config/config.local.ts
+
+# Build outputs and caches
 /src/.umi/*
 /src/.umi-production/*
 /src/.umi-test
 /dist
 .swc
 
+# Storybook
 *storybook.log
 storybook-static

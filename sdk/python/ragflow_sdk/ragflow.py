@@ -67,7 +67,7 @@ class RAGFlow:
 
         res = self.get("/models", params={"type": model_type}).json()
         if res.get("code") != 0:
-            raise RuntimeError(res["message"])
+            raise RAGFlowError(res.get("message"))
         models = []
         for model in res["data"]:
             # The server also lists built-ins without a tenant-configured provider instance.
@@ -147,6 +147,8 @@ class RAGFlow:
             raise RAGFlowError(res["message"])
 
     def get_dataset(self, name: str):
+        if not name or name.isspace():
+            raise ValueError("Dataset name must not be blank")
         _list = self.list_datasets(name=name)
         if len(_list) > 0:
             return _list[0]
@@ -173,7 +175,7 @@ class RAGFlow:
         res = res.json()
         result_list = []
         if res.get("code") == 0:
-            for data in res["data"]:
+            for data in res.get("data") or []:
                 result_list.append(DataSet(self, data))
             return result_list
         raise RAGFlowError(res["message"])
@@ -242,7 +244,7 @@ class RAGFlow:
         res = res.json()
         result_list = []
         if res.get("code") == 0:
-            for data in res["data"]["chats"]:
+            for data in (res.get("data") or {}).get("chats") or []:
                 result_list.append(Chat(self, data))
             return result_list
         raise RAGFlowError(res["message"])
@@ -283,7 +285,7 @@ class RAGFlow:
         res = res.json()
         if res.get("code") == 0:
             chunks = []
-            for chunk_data in res["data"].get("chunks"):
+            for chunk_data in (res.get("data") or {}).get("chunks") or []:
                 chunk = Chunk(self, chunk_data)
                 chunks.append(chunk)
             return chunks
@@ -303,7 +305,7 @@ class RAGFlow:
         result_list = []
         if res.get("code") == 0:
             data = res.get("data") or {}
-            data_list = data.get("canvas", [])
+            data_list = data.get("canvas") or []
             for data in data_list:
                 result_list.append(Agent(self, data))
             return result_list
@@ -394,7 +396,7 @@ class RAGFlow:
             {
                 "page": page,
                 "page_size": page_size,
-                "tenant_id": tenant_id,
+                "owner_ids": tenant_id,
                 "memory_type": memory_type,
                 "storage_type": storage_type,
                 "keywords": keywords,
@@ -403,10 +405,12 @@ class RAGFlow:
         res = res.json()
         if res.get("code") != 0:
             raise RAGFlowError(res["message"])
+        data = res.get("data") or {}
         result_list = []
-        for data in res["data"]["memory_list"]:
-            result_list.append(Memory(self, data))
-        return {"code": res.get("code", 0), "message": res.get("message"), "memory_list": result_list, "total_count": res["data"]["total_count"]}
+        for item in data.get("memory_list") or []:
+            result_list.append(Memory(self, item))
+        total_count = data.get("total_count")
+        return {"code": res.get("code", 0), "message": res.get("message"), "memory_list": result_list, "total_count": 0 if total_count is None else total_count}
 
     def delete_memory(self, memory_id: str):
         res = self.delete(f"/memories/{memory_id}", {})

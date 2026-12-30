@@ -29,9 +29,9 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"ragflow/internal/common"
-	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	"ragflow/internal/service"
+	"ragflow/internal/service/historycodec"
 )
 
 // ChatSessionHandler chat session (conversation) handler
@@ -48,8 +48,8 @@ func NewChatSessionHandler(chatSessionService *service.ChatSessionService, userS
 	}
 }
 
-func sessionHistoryQuery(c *gin.Context) (entity.ConversationHistoryOptions, error) {
-	var options entity.ConversationHistoryOptions
+func sessionHistoryQuery(c *gin.Context) (historycodec.ConversationHistoryOptions, error) {
+	var options historycodec.ConversationHistoryOptions
 	for name, target := range map[string]*bool{
 		"include_reference": &options.IncludeReference,
 		"include_prompt":    &options.IncludePrompt,
@@ -131,25 +131,43 @@ func (h *ChatSessionHandler) ListChatSessions(c *gin.Context) {
 
 type ChatCompletionsRequest struct {
 	service.TurnOptions
-	ChannelContext   *service.ChatChannelExecutionContext `json:"channel_context,omitempty"`
-	ChatID           string                               `json:"chat_id,omitempty"`
-	SessionID        string                               `json:"session_id,omitempty"`
-	ConversationID   string                               `json:"conversation_id,omitempty"`
-	Messages         []map[string]interface{}             `json:"messages,omitempty"`
-	Question         string                               `json:"question,omitempty"`
-	Query            string                               `json:"query,omitempty"`
-	Files            []interface{}                        `json:"files,omitempty"`
-	LLMID            string                               `json:"llm_id,omitempty"`
-	Legacy           bool                                 `json:"legacy,omitempty"`
-	Stream           *bool                                `json:"stream"`
-	Thinking         string                               `json:"thinking"`
-	Temperature      *float64                             `json:"temperature,omitempty"`
-	TopP             *float64                             `json:"top_p,omitempty"`
-	FrequencyPenalty *float64                             `json:"frequency_penalty,omitempty"`
-	PresencePenalty  *float64                             `json:"presence_penalty,omitempty"`
-	MaxTokens        *int                                 `json:"max_tokens,omitempty"`
+	ChannelContext    *service.ChatChannelExecutionContext `json:"channel_context,omitempty"`
+	ChatID            string                               `json:"chat_id,omitempty"`
+	SessionID         string                               `json:"session_id,omitempty"`
+	ConversationID    string                               `json:"conversation_id,omitempty"`
+	Messages          []map[string]interface{}             `json:"messages,omitempty"`
+	Question          string                               `json:"question,omitempty"`
+	Query             string                               `json:"query,omitempty"`
+	Files             []interface{}                        `json:"files,omitempty"`
+	LLMID             string                               `json:"llm_id,omitempty"`
+	Legacy            bool                                 `json:"legacy,omitempty"`
+	Stream            *bool                                `json:"stream"`
+	Thinking          string                               `json:"thinking"`
+	Temperature       *float64                             `json:"temperature,omitempty"`
+	TopP              *float64                             `json:"top_p,omitempty"`
+	FrequencyPenalty  *float64                             `json:"frequency_penalty,omitempty"`
+	RepetitionPenalty *float64                             `json:"repetition_penalty,omitempty"`
+	PresencePenalty   *float64                             `json:"presence_penalty,omitempty"`
+	MaxTokens         *int                                 `json:"max_tokens,omitempty"`
 
 	StoreHistoryMessages *bool `json:"store_history_messages,omitempty"`
+}
+
+// addPenalties copies the penalties the caller sent into genConfig.
+func addPenalties(genConfig map[string]interface{}, frequency, presence, repetition *float64) error {
+	if err := service.ValidateRepetitionPenalty(repetition); err != nil {
+		return err
+	}
+	for key, value := range map[string]*float64{
+		"frequency_penalty":  frequency,
+		"presence_penalty":   presence,
+		"repetition_penalty": repetition,
+	} {
+		if value != nil {
+			genConfig[key] = *value
+		}
+	}
+	return nil
 }
 
 // ChatCompletions chat completion
@@ -225,11 +243,9 @@ func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
 	if req.TopP != nil {
 		genConfig["top_p"] = *req.TopP
 	}
-	if req.FrequencyPenalty != nil {
-		genConfig["frequency_penalty"] = *req.FrequencyPenalty
-	}
-	if req.PresencePenalty != nil {
-		genConfig["presence_penalty"] = *req.PresencePenalty
+	if err := addPenalties(genConfig, req.FrequencyPenalty, req.PresencePenalty, req.RepetitionPenalty); err != nil {
+		common.RespondError(c, common.CodeBadRequest, err.Error())
+		return
 	}
 	if req.MaxTokens != nil {
 		if *req.MaxTokens <= 0 {
@@ -269,7 +285,7 @@ func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
 		"messages", "question", "query", "files",
 		"llm_id",
 		"legacy", "stream", "thinking",
-		"temperature", "top_p", "frequency_penalty", "presence_penalty", "max_tokens",
+		"temperature", "top_p", "frequency_penalty", "repetition_penalty", "presence_penalty", "max_tokens",
 	}
 	for _, key := range knownKeys {
 		delete(rawBody, key)

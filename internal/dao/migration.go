@@ -615,47 +615,94 @@ func migrateIngestionTaskPipelineLogID(ctx context.Context, db *gorm.DB) error {
 // columns. It is explicit because runtime AutoMigrate cannot be trusted to
 // converge an existing schema safely.
 func migrateIngestionLogRunIdentity(ctx context.Context, db *gorm.DB) error {
+	if err := migratePipelineOperationLogRunIdentity(ctx, db); err != nil {
+		return err
+	}
+	return migrateIngestionTaskLogRunIdentity(ctx, db)
+}
+
+func migratePipelineOperationLogRunIdentity(ctx context.Context, db *gorm.DB) error {
 	migrator := db.WithContext(ctx).Migrator()
-	if migrator.HasTable(&entity.PipelineOperationLog{}) {
-		if !migrator.HasColumn(&entity.PipelineOperationLog{}, "run_count") {
-			if err := db.WithContext(ctx).Exec(
-				"ALTER TABLE pipeline_operation_log ADD COLUMN run_count int NULL",
-			).Error; err != nil && !isDuplicateColumnError(err) {
-				return fmt.Errorf("add pipeline_operation_log.run_count: %w", err)
-			}
-		}
-		if err := createIngestionLogIndexIfMissing(migrator, &entity.PipelineOperationLog{}, "idx_pipeline_operation_log_document_run", "add pipeline_operation_log document/run index"); err != nil {
-			return err
-		}
-		if !migrator.HasColumn(&entity.PipelineOperationLog{}, "pipeline_version_id") {
-			if err := db.WithContext(ctx).Exec(
-				"ALTER TABLE pipeline_operation_log ADD COLUMN pipeline_version_id varchar(32) NULL",
-			).Error; err != nil && !isDuplicateColumnError(err) {
-				return fmt.Errorf("add pipeline_operation_log.pipeline_version_id: %w", err)
-			}
+	if !migrator.HasTable(&entity.PipelineOperationLog{}) {
+		return nil
+	}
+	if !migrator.HasColumn(&entity.PipelineOperationLog{}, "run_count") {
+		if err := db.WithContext(ctx).Exec(
+			"ALTER TABLE pipeline_operation_log ADD COLUMN run_count int NULL",
+		).Error; err != nil && !isDuplicateColumnError(err) {
+			return fmt.Errorf("add pipeline_operation_log.run_count: %w", err)
 		}
 	}
-
-	if migrator.HasTable(&entity.IngestionTaskLog{}) {
-		if !migrator.HasColumn(&entity.IngestionTaskLog{}, "pipeline_log_id") {
-			if err := db.WithContext(ctx).Exec(
-				"ALTER TABLE ingestion_task_log ADD COLUMN pipeline_log_id varchar(32) NULL",
-			).Error; err != nil && !isDuplicateColumnError(err) {
-				return fmt.Errorf("add ingestion_task_log.pipeline_log_id: %w", err)
-			}
-		}
-		if !migrator.HasColumn(&entity.IngestionTaskLog{}, "event_type") {
-			if err := db.WithContext(ctx).Exec(
-				"ALTER TABLE ingestion_task_log ADD COLUMN event_type tinyint NOT NULL DEFAULT 4",
-			).Error; err != nil && !isDuplicateColumnError(err) {
-				return fmt.Errorf("add ingestion_task_log.event_type: %w", err)
-			}
-		}
-		if err := createIngestionLogIndexIfMissing(migrator, &entity.IngestionTaskLog{}, "idx_ingestion_task_log_pipeline_id", "add ingestion_task_log pipeline index"); err != nil {
-			return err
+	if err := relaxPipelineLogRunCountNullability(ctx, db); err != nil {
+		return fmt.Errorf("make pipeline_operation_log.run_count nullable: %w", err)
+	}
+	if err := createIngestionLogIndexIfMissing(migrator, &entity.PipelineOperationLog{}, "idx_pipeline_operation_log_document_run", "add pipeline_operation_log document/run index"); err != nil {
+		return err
+	}
+	if !migrator.HasColumn(&entity.PipelineOperationLog{}, "pipeline_version_id") {
+		if err := db.WithContext(ctx).Exec(
+			"ALTER TABLE pipeline_operation_log ADD COLUMN pipeline_version_id varchar(32) NULL",
+		).Error; err != nil && !isDuplicateColumnError(err) {
+			return fmt.Errorf("add pipeline_operation_log.pipeline_version_id: %w", err)
 		}
 	}
 	return nil
+}
+
+func migrateIngestionTaskLogRunIdentity(ctx context.Context, db *gorm.DB) error {
+	migrator := db.WithContext(ctx).Migrator()
+	if !migrator.HasTable(&entity.IngestionTaskLog{}) {
+		return nil
+	}
+	if !migrator.HasColumn(&entity.IngestionTaskLog{}, "pipeline_log_id") {
+		if err := db.WithContext(ctx).Exec(
+			"ALTER TABLE ingestion_task_log ADD COLUMN pipeline_log_id varchar(32) NULL",
+		).Error; err != nil && !isDuplicateColumnError(err) {
+			return fmt.Errorf("add ingestion_task_log.pipeline_log_id: %w", err)
+		}
+	}
+	if !migrator.HasColumn(&entity.IngestionTaskLog{}, "event_type") {
+		if err := db.WithContext(ctx).Exec(
+			"ALTER TABLE ingestion_task_log ADD COLUMN event_type tinyint NOT NULL DEFAULT 4",
+		).Error; err != nil && !isDuplicateColumnError(err) {
+			return fmt.Errorf("add ingestion_task_log.event_type: %w", err)
+		}
+	}
+	return createIngestionLogIndexIfMissing(migrator, &entity.IngestionTaskLog{}, "idx_ingestion_task_log_pipeline_id", "add ingestion_task_log pipeline index")
+}
+
+// relaxPipelineLogRunCountNullability keeps dataset-level logs representable.
+// Their synthetic document has no numbered file run, so run_count must be NULL.
+// Existing Go schemas can have run_count NOT NULL even though the model field
+// is a pointer; AutoMigrate keeps that stored shape and won't repair it.
+func relaxPipelineLogRunCountNullability(ctx context.Context, db *gorm.DB) error {
+	columns, err := db.WithContext(ctx).Migrator().ColumnTypes(&entity.PipelineOperationLog{})
+	if err != nil {
+		return err
+	}
+	for _, column := range columns {
+		if !strings.EqualFold(column.Name(), "run_count") {
+			continue
+		}
+		if nullable, known := column.Nullable(); known && nullable {
+			return nil
+		}
+		switch db.Dialector.Name() {
+		case "mysql":
+			return db.WithContext(ctx).Exec(
+				"ALTER TABLE pipeline_operation_log MODIFY COLUMN run_count int NULL",
+			).Error
+		case "postgres":
+			return db.WithContext(ctx).Exec(
+				"ALTER TABLE pipeline_operation_log ALTER COLUMN run_count DROP NOT NULL",
+			).Error
+		case "sqlite":
+			return db.WithContext(ctx).Migrator().AlterColumn(&entity.PipelineOperationLog{}, "RunCount")
+		default:
+			return fmt.Errorf("unsupported database dialect %q", db.Dialector.Name())
+		}
+	}
+	return errors.New("pipeline_operation_log.run_count column was not found")
 }
 
 type ingestionLogSchemaMigrator interface {

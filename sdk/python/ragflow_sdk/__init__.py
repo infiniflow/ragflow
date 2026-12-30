@@ -34,6 +34,11 @@ from .modules.chunk import Chunk
 from .modules.agent import Agent
 from .modules.memory import Memory
 
-__version__ = importlib.metadata.version("ragflow_sdk")
+try:
+    __version__ = importlib.metadata.version("ragflow-sdk")
+except importlib.metadata.PackageNotFoundError:
+    # Running from a source checkout without installing the distribution
+    # (e.g. the SDK's own test suite) has no package metadata to read.
+    __version__ = "unknown"
 
 __all__ = ["RAGFlow", "DataSet", "Chat", "Session", "Document", "Chunk", "Agent", "Memory"]

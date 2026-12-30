@@ -77,6 +77,18 @@ function Dot() {
   );
 }
 
+// Generated version titles append the server-local wall-clock time. Render the
+// suffix from the version's millisecond instant so it follows the viewer's
+// timezone instead of the server's.
+const VersionTitleTimestampPattern = /_(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})$/;
+
+function formatVersionTitle(title?: string, createTime?: number) {
+  if (!title || !createTime) return title ?? '';
+  const match = title.match(VersionTitleTimestampPattern);
+  if (!match || match.index === undefined) return title;
+  return `${title.slice(0, match.index)}_${formatDate(createTime)}`;
+}
+
 type PendingAction =
   | { kind: 'delete'; versionId: string; title: string }
   | { kind: 'restore'; versionId: string; title: string }
@@ -289,7 +301,9 @@ export default function AgentVersionHistory() {
                         onClick={handleClick(x.id)}
                       >
                         <div className="flex h-full items-center gap-2">
-                          <span className="truncate min-w-0">{x.title}</span>
+                          <span className="truncate min-w-0">
+                            {formatVersionTitle(x.title, x.create_time)}
+                          </span>
                           {x.release && <Dot></Dot>}
                           {x.alias && (
                             <span className="shrink-0 max-w-[20%] truncate text-accent-primary text-xs">
@@ -343,7 +357,9 @@ export default function AgentVersionHistory() {
                 <section className="flex shrink-0 justify-between gap-2 pb-2">
                   <div className="min-w-0">
                     <div className="flex min-w-0 items-center">
-                      <span className="pb-1 truncate">{agent?.title}</span>
+                      <span className="pb-1 truncate">
+                        {formatVersionTitle(agent?.title, agent?.create_time)}
+                      </span>
                       {selectedAlias && (
                         <RAGFlowTooltip asChild tooltip={selectedAlias}>
                           <span className="ml-2 max-w-[30%] truncate text-accent-primary text-sm">

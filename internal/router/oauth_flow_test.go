@@ -148,8 +148,7 @@ oauth:
 		t.Fatalf("kvrocks.Init: %v", err)
 	}
 
-	db, sqlDB := testutil.OpenSQLite(t)
-	sqlDB.SetMaxOpenConns(1)
+	db := testutil.OpenTestSQLite(t)
 	if err := db.AutoMigrate(&entity.User{}, &entity.Tenant{}, &entity.UserTenant{}, &entity.File{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}

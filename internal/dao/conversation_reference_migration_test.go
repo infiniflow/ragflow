@@ -24,6 +24,7 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/service/historycodec"
 )
 
 func setupConversationReferenceMigrationDB(t *testing.T) *gorm.DB {
@@ -62,7 +63,7 @@ func TestMigrateConversationReferences(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			historyMessages, err := entity.ParseConversationHistory("session", raw)
+			historyMessages, err := historycodec.ParseConversationHistory("session", raw)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -135,7 +136,7 @@ func TestConversationReferenceCleanupForMigratedDatabase(t *testing.T) {
 		t.Run(version, func(t *testing.T) {
 			db := setupConversationReferenceMigrationDB(t)
 			insertConversation(t, db, "conversation", "session")
-			historyMessages, err := entity.ParseConversationHistory("session", json.RawMessage(`[{"role":"user"},{"role":"assistant"}]`))
+			historyMessages, err := historycodec.ParseConversationHistory("session", json.RawMessage(`[{"role":"user"},{"role":"assistant"}]`))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -177,7 +178,7 @@ func TestConversationReferenceCleanupSkipsUnmatchedReferences(t *testing.T) {
 	db := setupConversationReferenceMigrationDB(t)
 	insertConversation(t, db, "api_4_conversation", "unmatched")
 	insertConversation(t, db, "conversation", "surviving")
-	historyMessages, err := entity.ParseConversationHistory("surviving", json.RawMessage(`[{"role":"user"},{"role":"assistant"}]`))
+	historyMessages, err := historycodec.ParseConversationHistory("surviving", json.RawMessage(`[{"role":"user"},{"role":"assistant"}]`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +230,7 @@ func TestConversationReferenceCleanupSkipsUnmatchedReferences(t *testing.T) {
 func TestMigrateConversationReferencesSkipsMalformedPayloads(t *testing.T) {
 	db := setupConversationReferenceMigrationDB(t)
 	insertConversation(t, db, "conversation", "session")
-	historyMessages, err := entity.ParseConversationHistory("session", json.RawMessage(`[{"role":"user"},{"role":"assistant"},{"role":"user"},{"role":"assistant"}]`))
+	historyMessages, err := historycodec.ParseConversationHistory("session", json.RawMessage(`[{"role":"user"},{"role":"assistant"},{"role":"user"},{"role":"assistant"}]`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +268,7 @@ func TestMigrateConversationReferenceMetadata(t *testing.T) {
 		t.Run(tables[0], func(t *testing.T) {
 			db := setupConversationReferenceMigrationDB(t)
 			insertConversation(t, db, tables[0], "session")
-			historyMessages, err := entity.ParseConversationHistory("session", json.RawMessage(`[{"role":"user"},{"role":"assistant","reference":[{"old":"inline chunks"}]},{"role":"assistant"}]`))
+			historyMessages, err := historycodec.ParseConversationHistory("session", json.RawMessage(`[{"role":"user"},{"role":"assistant","reference":[{"old":"inline chunks"}]},{"role":"assistant"}]`))
 			if err != nil {
 				t.Fatal(err)
 			}

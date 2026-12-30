@@ -115,6 +115,7 @@ export const SearchToolOperators = [
   Operator.BattleTraining,
   Operator.SpecStreamSearch,
   Operator.SpecStreamExtract,
+  Operator.ScrapeDoExtract,
   Operator.AnySearchSearch,
   Operator.AnySearchDiscover,
   Operator.AnySearchExtract,
@@ -613,6 +614,23 @@ export const initialSpecStreamExtractValues = {
   api_key: '',
   url: '',
   outputs: {
+    json: {
+      value: {},
+      type: 'object',
+    },
+  },
+};
+
+export const initialScrapeDoExtractValues = {
+  api_key: '',
+  url: '',
+  render: false,
+  super: false,
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
     json: {
       value: {},
       type: 'object',
@@ -1241,6 +1259,7 @@ export const RestrictedUpstreamMap = {
   [Operator.BattleTraining]: [Operator.Begin, Operator.Retrieval],
   [Operator.SpecStreamSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.SpecStreamExtract]: [Operator.Begin],
+  [Operator.ScrapeDoExtract]: [Operator.Begin],
   [Operator.AnySearchSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.AnySearchExtract]: [Operator.Begin],
   [Operator.Datacircle]: [Operator.Begin, Operator.Retrieval],
@@ -1314,6 +1333,7 @@ export const NodeMap = {
   [Operator.BattleTraining]: 'ragNode',
   [Operator.SpecStreamSearch]: 'ragNode',
   [Operator.SpecStreamExtract]: 'ragNode',
+  [Operator.ScrapeDoExtract]: 'ragNode',
   [Operator.AnySearchSearch]: 'ragNode',
   [Operator.AnySearchExtract]: 'ragNode',
   [Operator.Datacircle]: 'ragNode',

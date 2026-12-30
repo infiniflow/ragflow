@@ -86,6 +86,12 @@ func CompilationRowType(row map[string]any) string {
 	return compilationString(row["type_kwd"])
 }
 
+// IsWikiStagingRow reports whether a row belongs in the document's Wiki snapshot.
+func IsWikiStagingRow(row map[string]any) bool {
+	kind := CompilationRowType(row)
+	return kind == "wiki_page" || kind == "wiki_section"
+}
+
 // compilationRowTypes are the type_kwd values a compiled row can carry while its
 // compile_kwd is empty - the older shape of the same rows. Reading compile_kwd
 // alone would classify such a row as a plain chunk and let a document replay

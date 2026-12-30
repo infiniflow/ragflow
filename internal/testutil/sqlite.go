@@ -17,23 +17,29 @@
 package testutil
 
 import (
-	"database/sql"
+	"fmt"
+	"sync/atomic"
 	"testing"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 )
 
-// OpenSQLite opens an in-memory SQLite database and its connection pool.
-func OpenSQLite(t *testing.T) (*gorm.DB, *sql.DB) {
+var testSQLiteCounter atomic.Uint64
+
+// OpenTestSQLite opens a fresh in-memory SQLite database for a test and
+// registers cleanup for the underlying connection pool.
+func OpenTestSQLite(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: NewDBLogger()})
+	dsn := fmt.Sprintf("file:testutil-%d?mode=memory&cache=shared", testSQLiteCounter.Add(1))
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{Logger: NewDBLogger()})
 	if err != nil {
-		t.Fatalf("open sqlite: %v", err)
+		t.Fatalf("open test sqlite: %v", err)
 	}
 	sqlDB, err := db.DB()
 	if err != nil {
-		t.Fatalf("get sql database: %v", err)
+		t.Fatalf("get test sqlite handle: %v", err)
 	}
-	return db, sqlDB
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	return db
 }

@@ -274,6 +274,9 @@ func resolveModelConfigByID(ctx context.Context, db *gorm.DB, tenantID string, m
 	if err != nil {
 		return nil, err
 	}
+	if instance.ProviderID != provider.ID {
+		return nil, fmt.Errorf("model instance does not belong to the model provider")
+	}
 	// A disabled instance must not be used: its credentials are no longer
 	// accepted by the provider, and running against it would hide that the
 	// selected deployment is unavailable. Mirrors the service-layer check.
@@ -281,23 +284,30 @@ func resolveModelConfigByID(ctx context.Context, db *gorm.DB, tenantID string, m
 		return nil, fmt.Errorf("model instance %q is disabled", instance.InstanceName)
 	}
 
-	apiKey := instance.APIKey
+	return enrolledModelConfig(provider.ProviderName, modelObj.ModelName, modelObj, instance)
+}
+
+func dispatchInstanceCredentials(instance *entity.TenantModelInstance) (apiKey, region, baseURL string) {
 	var extra map[string]string
 	_ = json.Unmarshal([]byte(instance.Extra), &extra)
-	region := extra["region"]
-	baseURL := extra["base_url"]
+	return instance.APIKey, extra["region"], extra["base_url"]
+}
 
-	catalogName := modelModule.CatalogProviderName(provider.ProviderName)
+// ID and composite references share driver construction and context limits
+// once the caller has checked the selected model and instance.
+func enrolledModelConfig(providerName, modelName string, modelObj *entity.TenantModel, instance *entity.TenantModelInstance) (*resolvedModelConfig, error) {
+	apiKey, region, baseURL := dispatchInstanceCredentials(instance)
+	catalogName := modelModule.CatalogProviderName(providerName)
 	providerInfo := dao.GetModelProviderManager().FindProvider(catalogName)
 	if providerInfo == nil {
-		return nil, fmt.Errorf("provider %q driver not found", provider.ProviderName)
+		return nil, fmt.Errorf("provider %q driver not found", providerName)
 	}
-	driver, err := newModelDriverForBaseURLLocal(providerInfo.ModelDriver, provider.ProviderName, region, baseURL)
+	driver, err := newModelDriverForBaseURLLocal(providerInfo.ModelDriver, providerName, region, baseURL)
 	if err != nil {
 		return nil, err
 	}
 	contextLength := 0
-	if mi, _ := dao.GetModelProviderManager().GetModelByName(catalogName, modelObj.ModelName); mi != nil {
+	if mi, _ := dao.GetModelProviderManager().GetModelByName(catalogName, modelName); mi != nil {
 		if mi.ContextLength != nil {
 			contextLength = *mi.ContextLength
 		} else if mi.MaxTokens != nil {
@@ -334,6 +344,14 @@ func resolveModelConfigFromProviderInstance(ctx context.Context, db *gorm.DB, te
 	if err != nil {
 		return nil, "", nil, 0, fmt.Errorf("provider %q lookup failed: %w", providerName, err)
 	}
+	// OvisOCR3 requires an enrolled tenant model. A provider catalog entry
+	// by itself does not authorize the use of an instance or its credentials.
+	requireEnrolled := strings.EqualFold(catalogName, "OvisOCR3")
+	if requireEnrolled {
+		if _, err := authorizeTenantModelProviderDispatch(ctx, db, tenantID, provider); err != nil {
+			return nil, "", nil, 0, err
+		}
+	}
 	instance, err := instanceDAO.GetByProviderIDAndInstanceName(ctx, db, provider.ID, instanceName)
 	if err != nil {
 		return nil, "", nil, 0, fmt.Errorf("instance %q lookup failed: %w", instanceName, err)
@@ -346,65 +364,44 @@ func resolveModelConfigFromProviderInstance(ctx context.Context, db *gorm.DB, te
 		return nil, "", nil, 0, fmt.Errorf("model instance %q is disabled", instanceName)
 	}
 
-	apiKey := instance.APIKey
-	var extra map[string]string
-	_ = json.Unmarshal([]byte(instance.Extra), &extra)
-	region := extra["region"]
-	baseURL := extra["base_url"]
-
 	modelObj, modelErr := modelDAO.GetByProviderIDAndInstanceIDAndModelTypeAndModelName(
 		ctx, db, provider.ID, instance.ID, int(modelType), pureModelName,
 	)
-	switch {
-	case modelErr == nil:
+	if requireEnrolled {
+		if modelErr != nil {
+			return nil, "", nil, 0, fmt.Errorf("OvisOCR3 model lookup: %w", modelErr)
+		}
+		if modelType != entity.ModelTypeOCR || modelObj.ID == "" || modelObj.Status != "active" {
+			return nil, "", nil, 0, fmt.Errorf("OvisOCR3 requires an active OCR model")
+		}
+		if err := authorizeTenantModelDispatch(ctx, db, tenantID, modelObj, provider, instance); err != nil {
+			return nil, "", nil, 0, err
+		}
+	}
+	if modelErr == nil {
 		if modelObj.Status == "inactive" {
 			return nil, "", nil, 0, fmt.Errorf("model %q is disabled", modelName)
 		}
-		providerInfo := dao.GetModelProviderManager().FindProvider(catalogName)
-		if providerInfo == nil {
-			return nil, "", nil, 0, fmt.Errorf("provider %q driver not found", providerName)
-		}
-		driver, err := newModelDriverForBaseURLLocal(providerInfo.ModelDriver, providerName, region, baseURL)
+		resolved, err := enrolledModelConfig(providerName, pureModelName, modelObj, instance)
 		if err != nil {
 			return nil, "", nil, 0, err
 		}
-		contextLength := 0
-		if mi, _ := dao.GetModelProviderManager().GetModelByName(catalogName, pureModelName); mi != nil {
-			if mi.ContextLength != nil {
-				contextLength = *mi.ContextLength
-			} else if mi.MaxTokens != nil {
-				contextLength = *mi.MaxTokens
-			}
-		}
-		if modelObj != nil && strings.TrimSpace(modelObj.Extra) != "" {
-			var tenantExtra tenantModelExtra
-			if err := json.Unmarshal([]byte(modelObj.Extra), &tenantExtra); err != nil {
-				return nil, "", nil, 0, err
-			}
-			if maxTokens := modelcontext.MaxTokensFromJSON(tenantExtra.MaxTokens); maxTokens > 0 {
-				contextLength = maxTokens
-			}
-		}
-		apiConfig := &modelModule.APIConfig{ApiKey: &apiKey, Region: &region, BaseURL: &baseURL}
-		return driver, modelObj.ModelName, apiConfig, contextLength, nil
-	case !errorsIsRecordNotFound(modelErr):
+		return resolved.driver, modelObj.ModelName, resolved.apiConfig, resolved.contextLength, nil
+	}
+	if !errorsIsRecordNotFound(modelErr) {
 		return nil, "", nil, 0, fmt.Errorf("model %q lookup failed: %w", modelName, modelErr)
 	}
 
-	targetProvider := dao.GetModelProviderManager().FindProvider(catalogName)
+	manager := dao.GetModelProviderManager()
+	targetProvider := manager.FindProvider(catalogName)
 	if targetProvider == nil {
 		return nil, "", nil, 0, fmt.Errorf("model provider config not found: %s", providerName)
 	}
-	var llmInfo *modelModule.Model
-	for i := range targetProvider.Models {
-		if strings.EqualFold(targetProvider.Models[i].Name, pureModelName) {
-			llmInfo = targetProvider.Models[i]
-			break
-		}
-	}
+	llmInfo := manager.FindModel(targetProvider, pureModelName)
 	if llmInfo == nil {
 		return nil, "", nil, 0, fmt.Errorf("model config not found: %s", modelName)
 	}
+	apiKey, region, baseURL := dispatchInstanceCredentials(instance)
 	driver, err := newModelDriverForBaseURLLocal(targetProvider.ModelDriver, providerName, region, baseURL)
 	if err != nil {
 		return nil, "", nil, 0, err

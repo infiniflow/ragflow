@@ -390,7 +390,7 @@ func (s *UserService) GetUserByID(ctx context.Context, id string) (*UserResponse
 		Status:   user.Status,
 		CreatedAt: func() string {
 			if user.CreateTime != nil {
-				return time.Unix(*user.CreateTime, 0).Format("2006-01-02 15:04:05")
+				return time.UnixMilli(*user.CreateTime).Format(time.RFC3339)
 			}
 			return ""
 		}(),
@@ -594,7 +594,7 @@ func (s *UserService) GetUserProfile(ctx context.Context, user *entity.User) map
 	createTime := user.CreateTime
 	createDate := ""
 	if user.CreateDate != nil {
-		createDate = user.CreateDate.Format("2006-01-02T15:04:05")
+		createDate = user.CreateDate.Format(time.RFC3339)
 	}
 
 	// Format update time and date (from database fields)
@@ -604,13 +604,13 @@ func (s *UserService) GetUserProfile(ctx context.Context, user *entity.User) map
 		updateTime = *user.UpdateTime
 	}
 	if user.UpdateDate != nil {
-		updateDate = user.UpdateDate.Format("2006-01-02T15:04:05")
+		updateDate = user.UpdateDate.Format(time.RFC3339)
 	}
 
 	// Format last login time
 	var lastLoginTime string
 	if user.LastLoginTime != nil {
-		lastLoginTime = user.LastLoginTime.Format("2006-01-02T15:04:05")
+		lastLoginTime = user.LastLoginTime.Format(time.RFC3339)
 	}
 
 	// Get avatar

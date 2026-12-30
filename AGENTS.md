@@ -1,5 +1,7 @@
 # RAGFlow Instructions
 
+When working in the enterprise repository, also read [AGENTS-ee.md](AGENTS-ee.md) in this directory and follow its EE-specific rules.
+
 Use this file as the local operating guide for the current codebase. Prefer the code and the current AGENTS.md over any older convention or remembered project shape.
 
 ## Core Stance
@@ -63,21 +65,12 @@ Use this file as the local operating guide for the current codebase. Prefer the 
 - Remove commented-out Go code instead of leaving recovery notes in place.
 - Keep package comments and doc comments aligned with the current runtime path, not with migration history.
 
-## Enterprise stubs
-Enterprise-only code lives in the downstream enterprise repository, never here: it is written as `*_ee.go` / `*_ee_test.go` files carrying `//go:build ee`. This tree keeps only what the open-source build needs:
+## Protected enterprise extension points
 
-- A capability the shared code cannot implement open-source gets a `stub.go` in the same package with `//go:build !ee`, exposing exactly the surface the shared call sites use.
-- A capability that is absent from this tree altogether needs no stub: the downstream repository carries that file and its build tag on its own.
-- Keep stubs minimal: when shared code calls several enterprise functions in a row, collapse them into one entry point instead of stubbing each one.
-- Review every stub from the caller's side: it returns a zero value or an error, and the open-source build still has to behave correctly — the call site needs the fallback that keeps normal operation intact.
-- Never inline enterprise content into a shared file (a config section, an environment variable, a frontend module). The edition is selected by build tags, directory aliases, or an environment variable, and the enterprise repository ships the counterpart file.
-- The frontend follows the same naming split: OSS no-op modules live under `web/src/ee-stub/`, shared imports stay `@/ee/...`, and directory-level aliases resolve them to the stubs. The enterprise repository keeps real implementations under `web/src/ee/`.
-- Both trees must build: this one with `bash build.sh --go`, the enterprise one with `RAGFLOW_GO_TAGS=ee bash build.sh --go`.
-- New tests are Go tests run through `bash build.sh --test`, never pytest. Integration and system tests must exercise the real implementation — no mocks or stubs of the code under test.
-- Validate every CE/EE PR pair with `go run ./tools/try_merge_ee <ee-pr> <ce-pr> <ce-worktree>` from the enterprise checkout before submission or update. Use `--skip-build`, `--skip-path-coverage`, or `--skip-stub-check` only when the corresponding checks are intentionally unavailable, and record every skipped check with the validation result.
+Treat `stub.go`, `ee_stub.go`, `*_ee_stub.go`, other enterprise-related `*_stub.go` files, and `web/src/ee-stub/` as protected extension points. Do not refactor, rename, move, or delete them during OSS development or general cleanup, even if they appear unused or trivial. Preserve their interfaces, build constraints, and shared call sites. Changes to these extension points require explicitly requested enterprise work coordinated with the enterprise implementations, because otherwise they can break EE features.
 
-### Desktop vs. server split
-The `desktop` build tag selects the single-process desktop product, not an edition, and it never goes through `_stub.go` — that suffix is reserved for the open-source/enterprise split above.
+## Desktop vs. server split
+The `desktop` build tag selects the single-process desktop product.
 
 - Desktop-only code lives in `*_desktop.go` carrying `//go:build desktop`; the server counterpart lives in `*_default.go` carrying `//go:build !desktop`. Do not invent a third naming scheme.
 - The pair names the feature, not the variant: `internal/webui/assets_desktop.go` + `internal/webui/assets_default.go`, `internal/engine/backends_desktop.go` + `internal/engine/backends_default.go`, `internal/server/bootstrap/config_desktop.go` + `internal/server/bootstrap/config_default.go`.
@@ -116,6 +109,7 @@ bash build.sh --test-manual               # manual tier (very slow)
 bash build.sh --test-all                  # integration + e2e (never includes manual)
 ```
 Rules:
+- New backend tests are Go tests run through `bash build.sh --test`, never pytest. Integration and system tests must exercise the real implementation without mocks or stubs of the code under test.
 - New tests that touch a real external service MUST carry `integration`/`e2e`/`manual` — do not rely on `t.Skip` + env vars to soft-isolate them in the default unit run. Keep an env guard as a harmless secondary safety net if desired.
 - `manual` is never wired into CI or any automated pipeline.
 - `unit` (no tag) must stay free of external-service dependencies so `bash build.sh --test` runs without MySQL/MinIO/ES/Infinity/LLM. The native CGO static libraries (`office_oxide`/`pdfium`/`pdf_oxide`) are still required at build time and are wired by `build.sh --test`; that is expected, not an external service.

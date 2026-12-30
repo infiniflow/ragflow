@@ -20,7 +20,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/glebarez/sqlite"
+	"ragflow/internal/testutil"
+
 	"gorm.io/gorm"
 )
 
@@ -63,10 +64,7 @@ func createLegacySchemaOn(t *testing.T, db *gorm.DB) {
 
 func openLegacySchema(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("open sqlite: %v", err)
-	}
+	db := testutil.OpenTestSQLite(t)
 	createLegacySchemaOn(t, db)
 	return db
 }

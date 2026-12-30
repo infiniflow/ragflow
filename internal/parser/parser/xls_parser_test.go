@@ -418,6 +418,58 @@ func buildTestBIFF8Workbook(t *testing.T, sheets []struct {
 	return data
 }
 
+func TestXLSParser_IgnoresEmbeddedChartCells(t *testing.T) {
+	// A worksheet chart is a nested BOF...EOF substream whose cached series
+	// values reuse the cell records, numbered from A1.
+	chart := func(text string) []byte {
+		return slices.Concat(
+			biff8TestRecord(0x0809, []byte{0, 6, 0x20, 0}),
+			biff8TestLabel(0, 0, text),
+			biff8TestLabel(5, 3, text),
+			biff8TestRecord(0x000a, nil),
+		)
+	}
+	data := buildTestBIFF8Workbook(t, []struct {
+		name    string
+		records []byte
+	}{
+		{name: "Charts", records: slices.Concat(
+			biff8TestLabel(0, 0, "Fruit"), biff8TestLabel(0, 1, "Count"),
+			biff8TestLabel(1, 0, "Apple"), biff8TestLabel(1, 1, "20"),
+			chart("first"), chart("second"),
+		)},
+		{name: "Plain", records: slices.Concat(
+			biff8TestLabel(0, 0, "City"), biff8TestLabel(1, 0, "Pune"),
+		)},
+	})
+	original := slices.Clone(data)
+
+	p, err := NewXLSParser("")
+	if err != nil {
+		t.Fatalf("NewXLSParser: %v", err)
+	}
+	res := p.ParseWithResult(t.Context(), "charts.xls", data)
+	if res.Err != nil {
+		t.Fatalf("ParseWithResult: %v", res.Err)
+	}
+	want := [][][]string{{{"Fruit", "Count"}, {"Apple", "20"}}, {{"City"}, {"Pune"}}}
+	if len(res.JSON) != len(want) {
+		t.Fatalf("items = %d, want %d", len(res.JSON), len(want))
+	}
+	for i, item := range res.JSON {
+		td, ok := item.ToMap()["table"].(*entity.TableData)
+		if !ok {
+			t.Fatalf("sheet %d has no table: %#v", i+1, item.ToMap())
+		}
+		if got := tableutil.ResolveRows(td, tableutil.RowsTable); !slices.EqualFunc(got, want[i], slices.Equal) {
+			t.Errorf("sheet %d rows = %q, want %q", i+1, got, want[i])
+		}
+	}
+	if !slices.Equal(data, original) {
+		t.Error("parsing modified the caller's bytes")
+	}
+}
+
 func TestXLSParser_PreservesBIFF8MergedCellsAcrossSpacerRows(t *testing.T) {
 	sheet1 := append([]byte{}, biff8TestLabel(0, 0, "Phase")...)
 	sheet1 = append(sheet1, biff8TestLabel(0, 1, "Task")...)

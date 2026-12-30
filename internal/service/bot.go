@@ -30,7 +30,6 @@ import (
 	"errors"
 	"fmt"
 	"ragflow/internal/license"
-	"strings"
 
 	"ragflow/internal/agent/canvas"
 	"ragflow/internal/agent/dsl"
@@ -179,16 +178,6 @@ func (s *BotService) AgentbotCompletion(
 type agentEmbedWebContextKey struct{}
 
 var errEmbedWebSessionReadOnly = errors.New("web embed sessions are read-only")
-
-const embedWebSessionNamePrefix = "(embed web)"
-
-func embedWebSessionName(subject string) string {
-	subject = strings.TrimSpace(subject)
-	if subject == "" {
-		return embedWebSessionNamePrefix
-	}
-	return common.TruncateRunes(embedWebSessionNamePrefix+" "+subject, common.NameLimit255)
-}
 
 // AgentbotLogs returns the stored execution timeline for an agentbot run.
 // Access is scoped to the caller's accessible tenants, matching the Python

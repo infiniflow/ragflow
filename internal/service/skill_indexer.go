@@ -980,7 +980,7 @@ func (s *SkillIndexerService) generateEmbedding(ctx context.Context, text, embdI
 			return s.modelFactory.NewEmbeddingModel(permission.WithTenantID(ctx, tenantID), embdID)
 		}, nil,
 		func(ctx context.Context, embeddingModel *models.EmbeddingModel) error {
-			resp, invErr := embeddingModel.Embed(ctx, models.EmbedRequest{Texts: []string{text}}, nil, nil)
+			resp, invErr := embeddingModel.Embed(ctx, models.EmbedRequest{Texts: []string{text}}, nil, nil, models.ModelCallTaskSkillEmbedding)
 			if invErr != nil {
 				return fmt.Errorf("failed to encode text: %w", invErr)
 			}
@@ -1022,7 +1022,7 @@ func (s *SkillIndexerService) generateEmbeddings(ctx context.Context, texts []st
 		}, nil,
 		func(ctx context.Context, embeddingModel *models.EmbeddingModel) error {
 			// Encode all texts in a single batch API call.
-			resp, invErr := embeddingModel.Embed(ctx, models.EmbedRequest{Texts: texts}, nil, nil)
+			resp, invErr := embeddingModel.Embed(ctx, models.EmbedRequest{Texts: texts}, nil, nil, models.ModelCallTaskSkillEmbedding)
 			if invErr != nil {
 				common.Error(fmt.Sprintf("Failed to encode texts: %v", invErr), invErr)
 				return fmt.Errorf("failed to encode texts: %w", invErr)
@@ -1065,7 +1065,7 @@ func (s *SkillIndexerService) getEmbeddingDimension(ctx context.Context, tenantI
 			return s.modelFactory.NewEmbeddingModel(permission.WithTenantID(ctx, tenantID), embdID)
 		}, nil,
 		func(ctx context.Context, embeddingModel *models.EmbeddingModel) error {
-			resp, invErr := embeddingModel.Embed(ctx, models.EmbedRequest{Texts: []string{"ok"}}, nil, nil)
+			resp, invErr := embeddingModel.Embed(ctx, models.EmbedRequest{Texts: []string{"ok"}}, nil, nil, models.ModelCallTaskModelVerification)
 			if invErr != nil {
 				return fmt.Errorf("failed to encode test text: %w", invErr)
 			}

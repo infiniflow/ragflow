@@ -67,9 +67,6 @@ func LockChatTurnAtPosition(db *gorm.DB, sessionID string, position int) (*entit
 	}
 	return &turn, err
 }
-func DeleteChatTurnOperations(db *gorm.DB, turnID string) error {
-	return db.Where("turn_id = ?", turnID).Delete(&entity.ChatTurnOperation{}).Error
-}
 
 // DeleteChatTurns removes operation inputs and receipts in the conversation deletion transaction.
 func DeleteChatTurns(db *gorm.DB, ids []string) error {
@@ -81,9 +78,10 @@ func DeleteChatTurns(db *gorm.DB, ids []string) error {
 	if err := db.Model(&entity.ChatTurn{}).Clauses(clause.Locking{Strength: "UPDATE"}).Where("session_id IN ?", ids).Order("id").Pluck("id", &turnIDs).Error; err != nil {
 		return err
 	}
+	operations := NewChatTurnOperationDAO()
 	for len(turnIDs) > 0 {
 		batch := turnIDs[:min(len(turnIDs), 1000)]
-		if err := db.Where("turn_id IN ?", batch).Delete(&entity.ChatTurnOperation{}).Error; err != nil {
+		if err := operations.DeleteByTurnIDs(db, batch); err != nil {
 			return err
 		}
 		turnIDs = turnIDs[len(batch):]
@@ -132,13 +130,6 @@ func ReadChatTurnPhase(db *gorm.DB, id string) (string, error) {
 // UpdateChatTurn writes prepared settlement fields within the caller transaction.
 func UpdateChatTurn(db *gorm.DB, id string, updates map[string]interface{}) error {
 	return db.Model(&entity.ChatTurn{}).Where("id = ?", id).Updates(updates).Error
-}
-
-// ReadReplayInputs reads accepted inputs in turn and operation order.
-func ReadReplayInputs(ctx context.Context, db *gorm.DB, sessionID string) ([]entity.ChatTurnOperation, error) {
-	var rows []entity.ChatTurnOperation
-	err := db.WithContext(ctx).Model(&entity.ChatTurnOperation{}).Select("chat_turn_operation.turn_id, chat_turn_operation.replay").Joins("JOIN chat_turn ON chat_turn.id = chat_turn_operation.turn_id").Where("chat_turn.session_id = ? AND chat_turn.phase <> ? AND chat_turn_operation.status = ? AND chat_turn_operation.replay <> ?", sessionID, "deleted", "accepted", "").Order("chat_turn.position,chat_turn_operation.sequence").Find(&rows).Error
-	return rows, err
 }
 
 // ReadChatTurnView reads the saved answer snapshot and its metadata.

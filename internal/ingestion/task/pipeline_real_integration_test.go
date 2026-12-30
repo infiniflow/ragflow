@@ -423,7 +423,26 @@ func taskRepoRoot(t *testing.T) string {
 func mustLoadTaskTestConfig(t *testing.T) *config.Config {
 	t.Helper()
 	common.InitLogger("info", common.FileOutput{}, "")
-	configPath := filepath.Join(taskRepoRoot(t), "conf", "service_conf.yaml")
+	srcPath := filepath.Join(taskRepoRoot(t), "conf", "service_conf.yaml")
+	raw, err := os.ReadFile(srcPath)
+	if err != nil {
+		t.Fatalf("read service config %s: %v", srcPath, err)
+	}
+	// EE deployment config sets general.default_inference_url, which routes PDF
+	// parsing to a remote DeepDoc service. These tests inject an in-process
+	// MockDocAnalyzer, so EE and OSS must load the same local-only config:
+	// drop only the default_inference_url key and keep every other line.
+	var kept []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "default_inference_url:") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	configPath := filepath.Join(t.TempDir(), "service_conf.yaml")
+	if err := os.WriteFile(configPath, []byte(strings.Join(kept, "\n")), 0o644); err != nil {
+		t.Fatalf("write test service config %s: %v", configPath, err)
+	}
 	if err := server.Init(configPath); err != nil {
 		t.Fatalf("init service config from %s: %v", configPath, err)
 	}
