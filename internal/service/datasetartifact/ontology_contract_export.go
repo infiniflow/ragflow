@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 	"gorm.io/gorm"
@@ -44,7 +45,7 @@ type ModelContractExport struct {
 	// which only ever happens when a model has never been published.
 	Version       int    `json:"version"`
 	PublishStatus string `json:"publish_status"`
-	PublishedAt   string `json:"published_at,omitempty"`
+	PublishedAt   *int64 `json:"published_at,omitempty"`
 	PublishedBy   string `json:"published_by,omitempty"`
 	// Markdown is the human-readable rendering.
 	Markdown string `json:"markdown"`
@@ -86,7 +87,7 @@ func (s *DatasetArtifactService) ExportModelContract(ctx context.Context, db *go
 		Name:          name,
 		Version:       version,
 		PublishStatus: normalizePublishStatus(template),
-		PublishedAt:   TimeStr(template.PublishedAt),
+		PublishedAt:   template.PublishedAt,
 		PublishedBy:   stringOrEmpty(template.PublishedBy),
 	}
 	export.Schema = buildContractSchema(config, version)
@@ -288,8 +289,8 @@ func renderContractMarkdown(export *ModelContractExport, config map[string]inter
 	}
 	b.WriteString("\n\n")
 	fmt.Fprintf(&b, "状态：%s", export.PublishStatus)
-	if export.PublishedAt != "" {
-		fmt.Fprintf(&b, " · %s", export.PublishedAt)
+	if export.PublishedAt != nil {
+		fmt.Fprintf(&b, " · %s", time.UnixMilli(*export.PublishedAt).UTC().Format(time.RFC3339))
 	}
 	if export.PublishedBy != "" {
 		fmt.Fprintf(&b, " · %s", export.PublishedBy)

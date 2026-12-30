@@ -78,6 +78,18 @@ function Dot() {
   );
 }
 
+// Generated version titles append the server-local wall-clock time. Render the
+// suffix from the version's millisecond instant so it follows the viewer's
+// timezone instead of the server's.
+const VersionTitleTimestampPattern = /_(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})$/;
+
+function formatVersionTitle(title?: string, createTime?: number) {
+  if (!title || !createTime) return title ?? '';
+  const match = title.match(VersionTitleTimestampPattern);
+  if (!match || match.index === undefined) return title;
+  return `${title.slice(0, match.index)}_${formatDate(createTime)}`;
+}
+
 type PendingAction =
   | { kind: 'delete'; versionId: string; title: string }
   | { kind: 'restore'; versionId: string; title: string }
@@ -278,6 +290,10 @@ export default function AgentVersionHistory() {
               ) : (
                 <ul className="space-y-4 text-sm">
                   {pagedList.map((x) => {
+                    const versionTitle = formatVersionTitle(
+                      x.title,
+                      x.create_time,
+                    );
                     return (
                       <li
                         key={x.id}
@@ -293,10 +309,10 @@ export default function AgentVersionHistory() {
                           <TruncatedText
                             as="span"
                             className="truncate min-w-0"
-                            tooltip={x.title}
+                            tooltip={versionTitle}
                             tooltipSide="right"
                           >
-                            {x.title}
+                            {versionTitle}
                           </TruncatedText>
                           {x.release && <Dot></Dot>}
                           {x.alias && (
@@ -351,7 +367,9 @@ export default function AgentVersionHistory() {
                 <section className="flex shrink-0 justify-between gap-2 pb-2">
                   <div className="min-w-0">
                     <div className="flex min-w-0 items-center">
-                      <span className="pb-1 truncate">{agent?.title}</span>
+                      <span className="pb-1 truncate">
+                        {formatVersionTitle(agent?.title, agent?.create_time)}
+                      </span>
                       {selectedAlias && (
                         <RAGFlowTooltip asChild tooltip={selectedAlias}>
                           <span className="ml-2 max-w-[30%] truncate text-accent-primary text-sm">
