@@ -311,6 +311,7 @@ const AuralSwitchSuffixes = new Set([
   'alac',
   'wv',
   'mp3',
+  'm4a',
   'aac',
   'ogg',
   'vorbis',
