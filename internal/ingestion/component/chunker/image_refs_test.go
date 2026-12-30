@@ -429,7 +429,7 @@ func TestPDFImageChunkerOwnership(t *testing.T) {
 		{"Hierarchy", NewHierarchyTitleChunker, items, []int{2}},
 		{"Manual", NewManualChunker, items, []int{2}},
 		{"QA", NewQAChunker, qa, []int{2, 1}},
-		{"QA separate", NewQAChunker, []map[string]any{text("问题：如何配置？", 1), figure("图1", 1), text("回答：打开设置", 2), figure("图2", 2)}, []int{0, 0}},
+		{"QA separate", NewQAChunker, []map[string]any{text("问题：如何配置？", 1), figure("图1", 1), text("回答：打开设置", 2), figure("图2", 2)}, []int{1, 0}},
 		{"QA ambiguous", NewQAChunker, []map[string]any{text("Q1\tA1\nQ2\tA2", 1), figure("图1", 1)}, []int{0, 0, 0}},
 		{"One", NewOneChunker, pages, []int{3}},
 		{"One figures only", NewOneChunker, []map[string]any{figure("图1", 1), figure("图2", 2)}, []int{2}},

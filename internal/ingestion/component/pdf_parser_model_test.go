@@ -27,6 +27,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"ragflow/internal/common"
 	doctype "ragflow/internal/deepdoc/parser/type"
@@ -121,7 +122,7 @@ func tenantPDFParserFixture(t *testing.T, provider string) (*gorm.DB, string, ch
 			&entity.TenantModelInstance{ID: "instance-" + inst.id, ProviderID: "provider", InstanceName: inst.id, APIKey: key, Status: "active", Extra: extra},
 			&entity.TenantModel{ID: "model-" + inst.id, ProviderID: "provider", InstanceID: "instance-" + inst.id,
 				ModelName: provider + "-model", ModelType: int(entity.ModelTypeOCR), Status: "active",
-				Extra: `{"somark_image_format":"base64","somark_enable_inline_image":false}`},
+				Extra: `{"somark_image_format":"base64","somark_enable_inline_image":false,"somark_enable_page_rotate":true}`},
 		} {
 			if err := db.Create(row).Error; err != nil {
 				t.Fatal(err)
@@ -131,40 +132,10 @@ func tenantPDFParserFixture(t *testing.T, provider string) (*gorm.DB, string, ch
 	return db, provider + "-model@b@" + provider, requests
 }
 
-func TestPDFPlainTextIgnoresWholePageOCRLayoutReference(t *testing.T) {
-	for _, provider := range []string{"XiaomiOCR", "OvisOCR2"} {
+func TestPDFPlainTextIgnoresPageOCRLayoutReference(t *testing.T) {
+	for _, provider := range []string{"XiaomiOCR", "OvisOCR2", "OvisOCR3"} {
 		t.Run(provider, func(t *testing.T) {
-			db, composite, _ := tenantPDFParserFixture(t, provider)
-			assertPlainText := func(t *testing.T, method, ref string) {
-				t.Helper()
-				setups := map[string]schema.ParserSetup{
-					"pdf": {"parse_method": method, "layout_recognizer": ref},
-				}
-				inputs := map[string]any{"tenant_id": "tenant-1"}
-				_, handled, err := maybeDispatchPDFVision(t.Context(), db, utility.FileTypePDF, "fixture.pdf", makeTestPDF(3), inputs, setups)
-				if handled || err != nil {
-					t.Fatalf("%s must bypass external OCR: handled=%v, err=%v", method, handled, err)
-				}
-			}
-			t.Run("composite", func(t *testing.T) { assertPlainText(t, "plain_text", composite) })
-			t.Run("active model ID", func(t *testing.T) { assertPlainText(t, "plain_text", "model-b") })
-			t.Run("inactive model ID", func(t *testing.T) {
-				if err := db.Model(&entity.TenantModel{}).Where("id = ?", "model-b").Update("status", "inactive").Error; err != nil {
-					t.Fatal(err)
-				}
-				assertPlainText(t, "plain_text", "model-b")
-			})
-			t.Run("deleted instance", func(t *testing.T) {
-				if err := db.Where("instance_id = ?", "instance-b").Delete(&entity.TenantModel{}).Error; err != nil {
-					t.Fatal(err)
-				}
-				if err := db.Where("id = ?", "instance-b").Delete(&entity.TenantModelInstance{}).Error; err != nil {
-					t.Fatal(err)
-				}
-				for _, method := range []string{"plain_text", "plaintext", "Plain Text"} {
-					assertPlainText(t, method, "model-b")
-				}
-			})
+			checkPlainTextIgnoresPageOCR(t, provider)
 		})
 	}
 }
@@ -173,6 +144,7 @@ func TestWholePageOCRPDFRequiresLayoutRecognizer(t *testing.T) {
 	for _, tc := range []struct{ method, provider string }{
 		{"xiaomiocr", "XiaomiOCR"},
 		{"ovisocr2", "OvisOCR2"},
+		{"ovisocr3", "OvisOCR3"},
 	} {
 		t.Run(tc.provider, func(t *testing.T) {
 			setups := map[string]schema.ParserSetup{
@@ -183,6 +155,62 @@ func TestWholePageOCRPDFRequiresLayoutRecognizer(t *testing.T) {
 				t.Fatalf("handled=%v, err=%v, want %s layout_recognizer error", handled, err, tc.provider)
 			}
 		})
+	}
+}
+
+func checkPlainTextIgnoresPageOCR(t *testing.T, provider string) {
+	t.Helper()
+	db, composite, _ := tenantPDFParserFixture(t, provider)
+	assertPlainText := func(t *testing.T, method, ref string) {
+		t.Helper()
+		setups := map[string]schema.ParserSetup{
+			"pdf": {"parse_method": method, "layout_recognizer": ref},
+		}
+		inputs := map[string]any{"tenant_id": "tenant-1"}
+		_, handled, err := maybeDispatchPDFVision(t.Context(), db, utility.FileTypePDF, "fixture.pdf", makeTestPDF(3), inputs, setups)
+		if handled || err != nil {
+			t.Fatalf("%s must bypass external OCR: handled=%v, err=%v", method, handled, err)
+		}
+	}
+	t.Run("composite", func(t *testing.T) { assertPlainText(t, "plain_text", composite) })
+	t.Run("active model ID", func(t *testing.T) { assertPlainText(t, "plain_text", "model-b") })
+	t.Run("inactive model ID", func(t *testing.T) {
+		if err := db.Model(&entity.TenantModel{}).Where("id = ?", "model-b").Update("status", "inactive").Error; err != nil {
+			t.Fatal(err)
+		}
+		assertPlainText(t, "plain_text", "model-b")
+	})
+	t.Run("deleted instance", func(t *testing.T) {
+		if err := db.Where("instance_id = ?", "instance-b").Delete(&entity.TenantModel{}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Where("id = ?", "instance-b").Delete(&entity.TenantModelInstance{}).Error; err != nil {
+			t.Fatal(err)
+		}
+		for _, method := range []string{"plain_text", "plaintext", "Plain Text"} {
+			assertPlainText(t, method, "model-b")
+		}
+	})
+}
+
+// checkSelectedInstanceRequests checks that requests carry the credentials and
+// options of instance B.
+func checkSelectedInstanceRequests(t *testing.T, provider string, requests <-chan pdfParserRequest) {
+	t.Helper()
+	if len(requests) == 0 {
+		t.Fatal("selected parser never received an HTTP request")
+	}
+	for len(requests) > 0 {
+		request := <-requests
+		if provider == "SoMark" && request.Key != "fixture-key-b" {
+			t.Fatalf("wrong SoMark instance credentials")
+		}
+		if request.Path == "/parse/async" && !strings.Contains(request.Features, `"enable_page_rotate":true`) {
+			t.Fatalf("page rotation of the selected model was not requested: %s", request.Features)
+		}
+		if provider == "OpenDataLoader" && request.Authorization != "Bearer fixture-key-b" {
+			t.Fatalf("wrong OpenDataLoader instance credentials")
+		}
 	}
 }
 
@@ -219,18 +247,7 @@ func TestTenantPDFParserModelSelection(t *testing.T) {
 					if !reflect.DeepEqual(before, after) {
 						t.Fatal("runtime credentials/options mutated saved setup")
 					}
-					if len(requests) == 0 {
-						t.Fatal("selected parser never received an HTTP request")
-					}
-					for len(requests) > 0 {
-						request := <-requests
-						if provider == "SoMark" && request.Key != "fixture-key-b" {
-							t.Fatalf("wrong SoMark instance credentials")
-						}
-						if provider == "OpenDataLoader" && request.Authorization != "Bearer fixture-key-b" {
-							t.Fatalf("wrong OpenDataLoader instance credentials")
-						}
-					}
+					checkSelectedInstanceRequests(t, provider, requests)
 				})
 			}
 		}
@@ -664,14 +681,18 @@ func TestTenantPDFParserExplicitOptions(t *testing.T) {
 }
 
 // TestTenantPDFParserFailureDoesNotFallback returns the selected backend's
-// failure rather than silently trying another instance or a VLM.
+// failure rather than silently trying another instance or a VLM. SoMark is
+// asked again after a 503, but always the same instance.
 func TestTenantPDFParserFailureDoesNotFallback(t *testing.T) {
+	retryDelay := common.SoMarkRetryDelay
+	common.SoMarkRetryDelay = time.Millisecond
+	t.Cleanup(func() { common.SoMarkRetryDelay = retryDelay })
 	for _, provider := range []string{"SoMark", "OpenDataLoader"} {
 		t.Run(provider, func(t *testing.T) {
 			db, ref, otherRequests := tenantPDFParserFixture(t, provider)
-			calls := make(chan struct{}, 2)
+			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				calls <- struct{}{}
+				calls.Add(1)
 				w.WriteHeader(http.StatusServiceUnavailable)
 				_, _ = w.Write([]byte(`{"code":1,"message":"fixture backend unavailable"}`))
 			}))
@@ -683,8 +704,8 @@ func TestTenantPDFParserFailureDoesNotFallback(t *testing.T) {
 			}
 			_, handled, err := maybeDispatchTenantPDFParser(t.Context(), db, "sample.pdf", []byte("pdf"), "tenant-1",
 				schema.ParserSetup{"parse_method": ref})
-			if !handled || err == nil || len(calls) != 1 || len(otherRequests) != 0 {
-				t.Fatalf("selected backend failure fell back: handled=%v err=%v", handled, err)
+			if !handled || err == nil || calls.Load() == 0 || len(otherRequests) != 0 {
+				t.Fatalf("selected backend failure fell back: handled=%v err=%v calls=%d", handled, err, calls.Load())
 			}
 		})
 	}

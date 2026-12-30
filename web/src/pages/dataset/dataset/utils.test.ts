@@ -178,6 +178,7 @@ describe('getDocumentRunningStatus', () => {
 describe('getFileTypeByExtension', () => {
   it('maps media extensions to their file types', () => {
     expect(getFileTypeByExtension('mp3')).toBe(FileType.Audio);
+    expect(getFileTypeByExtension('M4A')).toBe(FileType.Audio);
     expect(getFileTypeByExtension('wav')).toBe(FileType.Audio);
     expect(getFileTypeByExtension('mp4')).toBe(FileType.Video);
     expect(getFileTypeByExtension('mov')).toBe(FileType.Video);
@@ -380,6 +381,7 @@ describe('builtinParserSwitchTarget', () => {
     expect(switchTarget('clip.asf')).toBe('picture');
     expect(switchTarget('clip.mpa')).toBe('picture');
     expect(switchTarget('song.mp3')).toBe('audio');
+    expect(switchTarget('Voice Memo.M4A')).toBe('audio');
     expect(switchTarget('song.opus')).toBe('audio');
     expect(switchTarget('deck.ppt')).toBe('presentation');
     expect(switchTarget('deck.pptx')).toBe('presentation');

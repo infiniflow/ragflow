@@ -20,135 +20,6 @@ import (
 	"strings"
 )
 
-type modelDriverConstructor func(baseURL map[string]string, urlSuffix URLSuffix) ModelDriver
-
-var modelDriverConstructors = map[string]modelDriverConstructor{
-	"deepdoc":               func(u map[string]string, s URLSuffix) ModelDriver { return NewDeepDocModel(u, s) },
-	"anthropic":             func(u map[string]string, s URLSuffix) ModelDriver { return NewAnthropicModel(u, s) },
-	"zhipu-ai":              func(u map[string]string, s URLSuffix) ModelDriver { return NewZhipuAIModel(u, s) },
-	"deepseek":              func(u map[string]string, s URLSuffix) ModelDriver { return NewDeepSeekModel(u, s) },
-	"moonshot":              func(u map[string]string, s URLSuffix) ModelDriver { return NewMoonshotModel(u, s) },
-	"minimax":               func(u map[string]string, s URLSuffix) ModelDriver { return NewMinimaxModel(u, s) },
-	"giteeai":               func(u map[string]string, s URLSuffix) ModelDriver { return NewGiteeModel(u, s) },
-	"siliconflow":           func(u map[string]string, s URLSuffix) ModelDriver { return NewSiliconflowModel(u, s) },
-	"gemini":                func(u map[string]string, s URLSuffix) ModelDriver { return NewGoogleModel(u, s) },
-	"tongyi-qianwen":        func(u map[string]string, s URLSuffix) ModelDriver { return NewAliyunModel(u, s) },
-	"volcengine":            func(u map[string]string, s URLSuffix) ModelDriver { return NewVolcEngine(u, s) },
-	"vllm":                  func(u map[string]string, s URLSuffix) ModelDriver { return NewVllmModel(u, s) },
-	"openai-api-compatible": func(u map[string]string, s URLSuffix) ModelDriver { return NewOpenAIAPICompatibleModel(u, s) },
-	// Not chat-completions-shaped: this provider speaks TypeSafe System One,
-	// where one request carries many questions and the answer is a labelled
-	// verdict per question rather than a message.
-	"systemone":         func(u map[string]string, s URLSuffix) ModelDriver { return NewSystemOneModel(u, s) },
-	"mws":               func(u map[string]string, s URLSuffix) ModelDriver { return NewMWSModel(u, s) },
-	"xai":               func(u map[string]string, s URLSuffix) ModelDriver { return NewXAIModel(u, s) },
-	"hubris":            func(u map[string]string, s URLSuffix) ModelDriver { return NewHubrisModel(u, s) },
-	"lm-studio":         func(u map[string]string, s URLSuffix) ModelDriver { return NewLmStudioModel(u, s) },
-	"llmman":            func(u map[string]string, s URLSuffix) ModelDriver { return NewLlmmanModel(u, s) },
-	"ollama":            func(u map[string]string, s URLSuffix) ModelDriver { return NewOllamaModel(u, s) },
-	"openai":            func(u map[string]string, s URLSuffix) ModelDriver { return NewOpenAIModel(u, s) },
-	"groq":              func(u map[string]string, s URLSuffix) ModelDriver { return NewGroqModel(u, s) },
-	"azure-openai":      func(u map[string]string, s URLSuffix) ModelDriver { return NewAzureOpenAIModel(u, s) },
-	"nvidia":            func(u map[string]string, s URLSuffix) ModelDriver { return NewNvidiaModel(u, s) },
-	"openrouter":        func(u map[string]string, s URLSuffix) ModelDriver { return NewOpenRouterModel(u, s) },
-	"huggingface":       func(u map[string]string, s URLSuffix) ModelDriver { return NewHuggingFaceModel(u, s) },
-	"baiduyiyan":        func(u map[string]string, s URLSuffix) ModelDriver { return NewBaiduModel(u, s) },
-	"cheaper inference": func(u map[string]string, s URLSuffix) ModelDriver { return NewCheaperInferenceModel(u, s) },
-	"cohere":            func(u map[string]string, s URLSuffix) ModelDriver { return NewCoHereModel(u, s) },
-	"aimlapi.com":       func(u map[string]string, s URLSuffix) ModelDriver { return NewAimlapiModel(u, s) },
-	"cometapi":          func(u map[string]string, s URLSuffix) ModelDriver { return NewCometAPIModel(u, s) },
-	"daoxe":             func(u map[string]string, s URLSuffix) ModelDriver { return NewDaoxeModel(u, s) },
-	"fish audio":        func(u map[string]string, s URLSuffix) ModelDriver { return NewFishAudioModel(u, s) },
-	"mistral":           func(u map[string]string, s URLSuffix) ModelDriver { return NewMistralModel(u, s) },
-	"upstage":           func(u map[string]string, s URLSuffix) ModelDriver { return NewUpstageModel(u, s) },
-	"stepfun":           func(u map[string]string, s URLSuffix) ModelDriver { return NewStepFunModel(u, s) },
-	"baichuan":          func(u map[string]string, s URLSuffix) ModelDriver { return NewBaichuanModel(u, s) },
-	"jina":              func(u map[string]string, s URLSuffix) ModelDriver { return NewJinaModel(u, s) },
-	"localai":           func(u map[string]string, s URLSuffix) ModelDriver { return NewLocalAIModel(u, s) },
-	"xinference":        func(u map[string]string, s URLSuffix) ModelDriver { return NewXinferenceModel(u, s) },
-	"astraflow":         func(u map[string]string, s URLSuffix) ModelDriver { return NewAstraflowModel(u, s) },
-	"modelscope":        func(u map[string]string, s URLSuffix) ModelDriver { return NewModelScopeModel(u, s) },
-	"longcat":           func(u map[string]string, s URLSuffix) ModelDriver { return NewLongCatModel(u, s) },
-	"tencent hunyuan":   func(u map[string]string, s URLSuffix) ModelDriver { return NewHunyuanModel(u, s) },
-	"tokenpony":         func(u map[string]string, s URLSuffix) ModelDriver { return NewTokenPonyModel(u, s) },
-	"tokenhub":          func(u map[string]string, s URLSuffix) ModelDriver { return NewTokenHubModel(u, s) },
-	"demon route":       func(u map[string]string, s URLSuffix) ModelDriver { return NewDemonRouteModel(u, s) },
-	"trustedrouter":     func(u map[string]string, s URLSuffix) ModelDriver { return NewTrustedRouterModel(u, s) },
-	"ai stupid level":   func(u map[string]string, s URLSuffix) ModelDriver { return NewAIStupidLevelModel(u, s) },
-	"novitaai":          func(u map[string]string, s URLSuffix) ModelDriver { return NewNovitaModel(u, s) },
-	"avian":             func(u map[string]string, s URLSuffix) ModelDriver { return NewAvianModel(u, s) },
-	"ragcon":            func(u map[string]string, s URLSuffix) ModelDriver { return NewRAGconModel(u, s) },
-	"replicate":         func(u map[string]string, s URLSuffix) ModelDriver { return NewReplicateModel(u, s) },
-	"togetherai":        func(u map[string]string, s URLSuffix) ModelDriver { return NewTogetherAIModel(u, s) },
-	"ppio":              func(u map[string]string, s URLSuffix) ModelDriver { return NewPPIOModel(u, s) },
-	"voyage ai":         func(u map[string]string, s URLSuffix) ModelDriver { return NewVoyageModel(u, s) },
-	"paddleocr":         func(u map[string]string, s URLSuffix) ModelDriver { return NewPaddleOCRModel(u, s) },
-	"somark":            func(u map[string]string, s URLSuffix) ModelDriver { return NewSoMarkModel(u, s) },
-	"xunfei spark":      func(u map[string]string, s URLSuffix) ModelDriver { return NewXunFeiModel(u, s) },
-	"deepinfra":         func(u map[string]string, s URLSuffix) ModelDriver { return NewDeepInfraModel(u, s) },
-	"mineru.net":        func(u map[string]string, s URLSuffix) ModelDriver { return NewMinerUModel(u, s) },
-	"jiekou.ai":         func(u map[string]string, s URLSuffix) ModelDriver { return NewJieKouAIModel(u, s) },
-	"302.ai":            func(u map[string]string, s URLSuffix) ModelDriver { return NewAI302Model(u, s) },
-	"mineru":            func(u map[string]string, s URLSuffix) ModelDriver { return NewMinerLocalUModel(u, s) },
-	"xiaomiocr":         func(u map[string]string, s URLSuffix) ModelDriver { return newXiaomiOCRModel(u, s) },
-	"ovisocr2":          func(u map[string]string, s URLSuffix) ModelDriver { return newOvisOCR2Model(u, s) },
-	"monkeyocrv2":       func(u map[string]string, s URLSuffix) ModelDriver { return NewMonkeyOCRv2Model(u, s) },
-	// MonkeyOCR's RAGFlow adapter uses the same /file_parse ZIP protocol as MinerU.
-	"monkeyocr":       func(u map[string]string, s URLSuffix) ModelDriver { return NewMonkeyOCRModel(u, s) },
-	"unlimited_ocr":   func(u map[string]string, s URLSuffix) ModelDriver { return NewUnlimitedOCRModel(u, s) },
-	"unlimited-ocr-2": func(u map[string]string, s URLSuffix) ModelDriver { return NewUnlimitedOCRModel(u, s) },
-	"futurmix":        func(u map[string]string, s URLSuffix) ModelDriver { return NewFuturMixModel(u, s) },
-	"perplexity":      func(u map[string]string, s URLSuffix) ModelDriver { return NewPerplexityModel(u, s) },
-	"gpustack":        func(u map[string]string, s URLSuffix) ModelDriver { return NewGPUStackModel(u, s) },
-	"n1n":             func(u map[string]string, s URLSuffix) ModelDriver { return NewN1NModel(u, s) },
-	"bedrock":         func(u map[string]string, s URLSuffix) ModelDriver { return NewBedrockModel(u, s) },
-	"paddleocr.local": func(u map[string]string, s URLSuffix) ModelDriver { return NewPaddleOCRLocalModel(u, s) },
-	"minicpm-ocr":     func(u map[string]string, s URLSuffix) ModelDriver { return NewMiniCPMOCRModel(u, s) },
-	"orcarouter":      func(u map[string]string, s URLSuffix) ModelDriver { return NewOrcaRouterModel(u, s) },
-	"huaweicloud":     func(u map[string]string, s URLSuffix) ModelDriver { return NewHuaweiCloudModel(u, s) },
-	"qiniu":           func(u map[string]string, s URLSuffix) ModelDriver { return NewQiniuModel(u, s) },
-	"xiaomi":          func(u map[string]string, s URLSuffix) ModelDriver { return NewXiaomiModel(u, s) },
-	"funasr":          func(u map[string]string, s URLSuffix) ModelDriver { return NewFunASRModel(u, s) },
-	"greenpt":         func(u map[string]string, s URLSuffix) ModelDriver { return NewGreenPTModel(u, s) },
-	"synthorai":       func(u map[string]string, s URLSuffix) ModelDriver { return NewSynthoraiModel(u, s) },
-	"radeon cloud":    func(u map[string]string, s URLSuffix) ModelDriver { return NewRadeonCloudModel(u, s) },
-	"anonrouter":      func(u map[string]string, s URLSuffix) ModelDriver { return NewAnonRouterModel(u, s) },
-	"api-route":       func(u map[string]string, s URLSuffix) ModelDriver { return NewApiRouteModel(u, s) },
-	"shengsuanyun":    func(u map[string]string, s URLSuffix) ModelDriver { return NewShengsuanyunModel(u, s) },
-	"opper":           func(u map[string]string, s URLSuffix) ModelDriver { return NewOpperModel(u, s) },
-	"empiriolabs ai":  func(u map[string]string, s URLSuffix) ModelDriver { return NewEmpirioLabsModel(u, s) },
-	"runcrate":        func(u map[string]string, s URLSuffix) ModelDriver { return NewRuncrateModel(u, s) },
-	// System One protocol, like "systemone", with Nace's own model catalog.
-	"nace":             func(u map[string]string, s URLSuffix) ModelDriver { return NewNaceModel(u, s) },
-	"worldrouter":      func(u map[string]string, s URLSuffix) ModelDriver { return NewWorldRouterModel(u, s) },
-	"cloudgpu":         func(u map[string]string, s URLSuffix) ModelDriver { return NewCloudGPUModel(u, s) },
-	"obscurify.ai":     func(u map[string]string, s URLSuffix) ModelDriver { return NewObscurifyModel(u, s) },
-	"cheapaimodel":     func(u map[string]string, s URLSuffix) ModelDriver { return NewCheapaimodelModel(u, s) },
-	"new api":          func(u map[string]string, s URLSuffix) ModelDriver { return NewNewAPIModel(u, s) },
-	"hostinger router": func(u map[string]string, s URLSuffix) ModelDriver { return NewHostingerRouterModel(u, s) },
-	"wally":            func(u map[string]string, s URLSuffix) ModelDriver { return NewWallyModel(u, s) },
-	"onomeo":           func(u map[string]string, s URLSuffix) ModelDriver { return NewOnomeoModel(u, s) },
-	"synap":            func(u map[string]string, s URLSuffix) ModelDriver { return NewSynapModel(u, s) },
-	"wiro ai":          func(u map[string]string, s URLSuffix) ModelDriver { return NewWiroModel(u, s) },
-	"crusoe":           func(u map[string]string, s URLSuffix) ModelDriver { return NewCrusoeModel(u, s) },
-	"martllm":          func(u map[string]string, s URLSuffix) ModelDriver { return NewMartLLMModel(u, s) },
-	"hopbase":          func(u map[string]string, s URLSuffix) ModelDriver { return NewHopBaseModel(u, s) },
-	"greennode":        func(u map[string]string, s URLSuffix) ModelDriver { return NewGreenNodeModel(u, s) },
-	"morse":            func(u map[string]string, s URLSuffix) ModelDriver { return NewMorseModel(u, s) },
-	"scaleway":         func(u map[string]string, s URLSuffix) ModelDriver { return NewScalewayModel(u, s) },
-	"teamorouter":      func(u map[string]string, s URLSuffix) ModelDriver { return NewTeamoRouterModel(u, s) },
-	"straitly":         func(u map[string]string, s URLSuffix) ModelDriver { return NewStraitlyModel(u, s) },
-	"sarvam":           func(u map[string]string, s URLSuffix) ModelDriver { return NewSarvamModel(u, s) },
-	"uncensoredlabs":   func(u map[string]string, s URLSuffix) ModelDriver { return NewUncensoredLabsModel(u, s) },
-	"lunomi":           func(u map[string]string, s URLSuffix) ModelDriver { return NewLunomiModel(u, s) },
-	"ruapi":            func(u map[string]string, s URLSuffix) ModelDriver { return NewRuAPIModel(u, s) },
-	"vuto":             func(u map[string]string, s URLSuffix) ModelDriver { return NewVutoModel(u, s) },
-	"infer":            func(u map[string]string, s URLSuffix) ModelDriver { return NewInferModel(u, s) },
-	"atmorouter":       func(u map[string]string, s URLSuffix) ModelDriver { return NewAtmoRouterModel(u, s) },
-	"amd token lab":    func(u map[string]string, s URLSuffix) ModelDriver { return NewAMDTokenLabModel(u, s) },
-	"bf16":             func(u map[string]string, s URLSuffix) ModelDriver { return NewBF16Model(u, s) },
-}
-
 // ModelFactory creates ModelDriver instances based on provider name
 type ModelFactory struct {
 }
@@ -158,10 +29,265 @@ func NewModelFactory() *ModelFactory {
 	return &ModelFactory{}
 }
 
+func newLocalOCRDriver(provider string, urls map[string]string, suffix URLSuffix) ModelDriver {
+	switch provider {
+	case "deepdoc":
+		return NewDeepDocModel(urls, suffix)
+	case "xiaomiocr":
+		return newXiaomiOCRModel(urls, suffix)
+	case "ovisocr2":
+		return newOvisOCR2Model(urls, suffix)
+	case "ovisocr3":
+		return newOvisOCR3Model(urls, suffix)
+	}
+	return nil
+}
+
 // CreateModelDriver creates a ModelDriver for the given provider and model
 func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string]string, urlSuffix URLSuffix) (ModelDriver, error) {
-	if ctor, ok := modelDriverConstructors[strings.ToLower(providerName)]; ok {
-		return ctor(baseURL, urlSuffix), nil
+	providerLower := strings.ToLower(providerName)
+	if driver := newLocalOCRDriver(providerLower, baseURL, urlSuffix); driver != nil {
+		return driver, nil
 	}
-	return NewDummyModel(baseURL, urlSuffix), nil
+	switch providerLower {
+	case "anthropic":
+		return NewAnthropicModel(baseURL, urlSuffix), nil
+	case "zhipu-ai":
+		return NewZhipuAIModel(baseURL, urlSuffix), nil
+	case "deepseek":
+		return NewDeepSeekModel(baseURL, urlSuffix), nil
+	case "moonshot":
+		return NewMoonshotModel(baseURL, urlSuffix), nil
+	case "minimax":
+		return NewMinimaxModel(baseURL, urlSuffix), nil
+	case "giteeai":
+		return NewGiteeModel(baseURL, urlSuffix), nil
+	case "siliconflow":
+		return NewSiliconflowModel(baseURL, urlSuffix), nil
+	case "gemini":
+		return NewGoogleModel(baseURL, urlSuffix), nil
+	case "tongyi-qianwen":
+		return NewAliyunModel(baseURL, urlSuffix), nil
+	case "volcengine":
+		return NewVolcEngine(baseURL, urlSuffix), nil
+	case "vllm":
+		return NewVllmModel(baseURL, urlSuffix), nil
+	case "openai-api-compatible":
+		return NewOpenAIAPICompatibleModel(baseURL, urlSuffix), nil
+	case "systemone":
+		// Not chat-completions-shaped: this provider speaks TypeSafe System One,
+		// where one request carries many questions and the answer is a labelled
+		// verdict per question rather than a message.
+		return NewSystemOneModel(baseURL, urlSuffix), nil
+	case "mws":
+		return NewMWSModel(baseURL, urlSuffix), nil
+	case "xai":
+		return NewXAIModel(baseURL, urlSuffix), nil
+	case "hubris":
+		return NewHubrisModel(baseURL, urlSuffix), nil
+	case "lm-studio":
+		return NewLmStudioModel(baseURL, urlSuffix), nil
+	case "llmman":
+		return NewLlmmanModel(baseURL, urlSuffix), nil
+	case "ollama":
+		return NewOllamaModel(baseURL, urlSuffix), nil
+	case "openai":
+		return NewOpenAIModel(baseURL, urlSuffix), nil
+	case "groq":
+		return NewGroqModel(baseURL, urlSuffix), nil
+	case "azure-openai":
+		return NewAzureOpenAIModel(baseURL, urlSuffix), nil
+	case "nvidia":
+		return NewNvidiaModel(baseURL, urlSuffix), nil
+	case "openrouter":
+		return NewOpenRouterModel(baseURL, urlSuffix), nil
+	case "huggingface":
+		return NewHuggingFaceModel(baseURL, urlSuffix), nil
+	case "baiduyiyan":
+		return NewBaiduModel(baseURL, urlSuffix), nil
+	case "cheaper inference":
+		return NewCheaperInferenceModel(baseURL, urlSuffix), nil
+	case "cohere":
+		return NewCoHereModel(baseURL, urlSuffix), nil
+	case "aimlapi.com":
+		return NewAimlapiModel(baseURL, urlSuffix), nil
+	case "cometapi":
+		return NewCometAPIModel(baseURL, urlSuffix), nil
+	case "daoxe":
+		return NewDaoxeModel(baseURL, urlSuffix), nil
+	case "fish audio":
+		return NewFishAudioModel(baseURL, urlSuffix), nil
+	case "mistral":
+		return NewMistralModel(baseURL, urlSuffix), nil
+	case "upstage":
+		return NewUpstageModel(baseURL, urlSuffix), nil
+	case "stepfun":
+		return NewStepFunModel(baseURL, urlSuffix), nil
+	case "baichuan":
+		return NewBaichuanModel(baseURL, urlSuffix), nil
+	case "jina":
+		return NewJinaModel(baseURL, urlSuffix), nil
+	case "localai":
+		return NewLocalAIModel(baseURL, urlSuffix), nil
+	case "xinference":
+		return NewXinferenceModel(baseURL, urlSuffix), nil
+	case "astraflow":
+		return NewAstraflowModel(baseURL, urlSuffix), nil
+	case "modelscope":
+		return NewModelScopeModel(baseURL, urlSuffix), nil
+	case "longcat":
+		return NewLongCatModel(baseURL, urlSuffix), nil
+	case "tencent hunyuan":
+		return NewHunyuanModel(baseURL, urlSuffix), nil
+	case "tokenpony":
+		return NewTokenPonyModel(baseURL, urlSuffix), nil
+	case "tokenhub":
+		return NewTokenHubModel(baseURL, urlSuffix), nil
+	case "demon route":
+		return NewDemonRouteModel(baseURL, urlSuffix), nil
+	case "trustedrouter":
+		return NewTrustedRouterModel(baseURL, urlSuffix), nil
+	case "ai stupid level":
+		return NewAIStupidLevelModel(baseURL, urlSuffix), nil
+	case "novitaai":
+		return NewNovitaModel(baseURL, urlSuffix), nil
+	case "avian":
+		return NewAvianModel(baseURL, urlSuffix), nil
+	case "ragcon":
+		return NewRAGconModel(baseURL, urlSuffix), nil
+	case "replicate":
+		return NewReplicateModel(baseURL, urlSuffix), nil
+	case "togetherai":
+		return NewTogetherAIModel(baseURL, urlSuffix), nil
+	case "ppio":
+		return NewPPIOModel(baseURL, urlSuffix), nil
+	case "voyage ai":
+		return NewVoyageModel(baseURL, urlSuffix), nil
+	case "paddleocr":
+		return NewPaddleOCRModel(baseURL, urlSuffix), nil
+	case "somark":
+		return NewSoMarkModel(baseURL, urlSuffix), nil
+	case "xunfei spark":
+		return NewXunFeiModel(baseURL, urlSuffix), nil
+	case "deepinfra":
+		return NewDeepInfraModel(baseURL, urlSuffix), nil
+	case "mineru.net":
+		return NewMinerUModel(baseURL, urlSuffix), nil
+	case "jiekou.ai":
+		return NewJieKouAIModel(baseURL, urlSuffix), nil
+	case "302.ai":
+		return NewAI302Model(baseURL, urlSuffix), nil
+	case "mineru":
+		return NewMinerLocalUModel(baseURL, urlSuffix), nil
+	case "monkeyocrv2":
+		return NewMonkeyOCRv2Model(baseURL, urlSuffix), nil
+	case "monkeyocr":
+		// MonkeyOCR's RAGFlow adapter uses the same /file_parse ZIP protocol as MinerU.
+		return NewMonkeyOCRModel(baseURL, urlSuffix), nil
+	case "unlimited_ocr", "unlimited-ocr-2":
+		return NewUnlimitedOCRModel(baseURL, urlSuffix), nil
+	case "futurmix":
+		return NewFuturMixModel(baseURL, urlSuffix), nil
+	case "perplexity":
+		return NewPerplexityModel(baseURL, urlSuffix), nil
+	case "gpustack":
+		return NewGPUStackModel(baseURL, urlSuffix), nil
+	case "n1n":
+		return NewN1NModel(baseURL, urlSuffix), nil
+	case "bedrock":
+		return NewBedrockModel(baseURL, urlSuffix), nil
+	case "paddleocr.local":
+		return NewPaddleOCRLocalModel(baseURL, urlSuffix), nil
+	case "minicpm-ocr":
+		return NewMiniCPMOCRModel(baseURL, urlSuffix), nil
+	case "orcarouter":
+		return NewOrcaRouterModel(baseURL, urlSuffix), nil
+	case "huaweicloud":
+		return NewHuaweiCloudModel(baseURL, urlSuffix), nil
+	case "qiniu":
+		return NewQiniuModel(baseURL, urlSuffix), nil
+	case "xiaomi":
+		return NewXiaomiModel(baseURL, urlSuffix), nil
+	case "funasr":
+		return NewFunASRModel(baseURL, urlSuffix), nil
+	case "greenpt":
+		return NewGreenPTModel(baseURL, urlSuffix), nil
+	case "synthorai":
+		return NewSynthoraiModel(baseURL, urlSuffix), nil
+	case "radeon cloud":
+		return NewRadeonCloudModel(baseURL, urlSuffix), nil
+	case "anonrouter":
+		return NewAnonRouterModel(baseURL, urlSuffix), nil
+	case "api-route":
+		return NewApiRouteModel(baseURL, urlSuffix), nil
+	case "shengsuanyun":
+		return NewShengsuanyunModel(baseURL, urlSuffix), nil
+	case "opper":
+		return NewOpperModel(baseURL, urlSuffix), nil
+	case "empiriolabs ai":
+		return NewEmpirioLabsModel(baseURL, urlSuffix), nil
+	case "runcrate":
+		return NewRuncrateModel(baseURL, urlSuffix), nil
+	case "nace":
+		// System One protocol, like "systemone", with Nace's own model catalog.
+		return NewNaceModel(baseURL, urlSuffix), nil
+	case "worldrouter":
+		return NewWorldRouterModel(baseURL, urlSuffix), nil
+	case "cloudgpu":
+		return NewCloudGPUModel(baseURL, urlSuffix), nil
+	case "obscurify.ai":
+		return NewObscurifyModel(baseURL, urlSuffix), nil
+	case "cheapaimodel":
+		return NewCheapaimodelModel(baseURL, urlSuffix), nil
+	case "new api":
+		return NewNewAPIModel(baseURL, urlSuffix), nil
+	case "hostinger router":
+		return NewHostingerRouterModel(baseURL, urlSuffix), nil
+	case "wally":
+		return NewWallyModel(baseURL, urlSuffix), nil
+	case "onomeo":
+		return NewOnomeoModel(baseURL, urlSuffix), nil
+	case "synap":
+		return NewSynapModel(baseURL, urlSuffix), nil
+	case "wiro ai":
+		return NewWiroModel(baseURL, urlSuffix), nil
+	case "crusoe":
+		return NewCrusoeModel(baseURL, urlSuffix), nil
+	case "martllm":
+		return NewMartLLMModel(baseURL, urlSuffix), nil
+	case "hopbase":
+		return NewHopBaseModel(baseURL, urlSuffix), nil
+	case "greennode":
+		return NewGreenNodeModel(baseURL, urlSuffix), nil
+	case "morse":
+		return NewMorseModel(baseURL, urlSuffix), nil
+	case "scaleway":
+		return NewScalewayModel(baseURL, urlSuffix), nil
+	case "teamorouter":
+		return NewTeamoRouterModel(baseURL, urlSuffix), nil
+	case "straitly":
+		return NewStraitlyModel(baseURL, urlSuffix), nil
+	case "sarvam":
+		return NewSarvamModel(baseURL, urlSuffix), nil
+	case "uncensoredlabs":
+		return NewUncensoredLabsModel(baseURL, urlSuffix), nil
+	case "lunomi":
+		return NewLunomiModel(baseURL, urlSuffix), nil
+	case "ruapi":
+		return NewRuAPIModel(baseURL, urlSuffix), nil
+	case "vuto":
+		return NewVutoModel(baseURL, urlSuffix), nil
+	case "infer":
+		return NewInferModel(baseURL, urlSuffix), nil
+	case "atmorouter":
+		return NewAtmoRouterModel(baseURL, urlSuffix), nil
+	case "amd token lab":
+		return NewAMDTokenLabModel(baseURL, urlSuffix), nil
+	case "bf16":
+		return NewBF16Model(baseURL, urlSuffix), nil
+	case "airub":
+		return NewAirubModel(baseURL, urlSuffix), nil
+	default:
+		return NewDummyModel(baseURL, urlSuffix), nil
+	}
 }

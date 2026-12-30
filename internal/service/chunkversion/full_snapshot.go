@@ -169,7 +169,7 @@ func SnapshotRow(snapshot entity.JSONMap) entity.JSONMap {
 		}
 		row[key] = value
 	}
-	if err := entity.NormalizeChunkExtra(row); err != nil {
+	if err := entity.NormalizeChunkMetadata(row); err != nil {
 		return nil
 	}
 	return row
@@ -184,6 +184,10 @@ func FullSnapshotRow(snapshot entity.JSONMap) (entity.JSONMap, SnapshotMeta, boo
 		return nil, meta, false
 	}
 	row := SnapshotRow(snapshot)
+	// A partial restore must clear extra when its last value moved out.
+	if row != nil && snapshot["extra"] != nil && row["extra"] == nil {
+		row["extra"] = map[string]any{}
+	}
 	if vector, ok := SnapshotVector(row[meta.VectorField]); !ok || len(vector) == 0 {
 		return nil, meta, false
 	}

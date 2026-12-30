@@ -35,7 +35,7 @@ The following built-in parsing methods are available:
 - **General**: A general-purpose parsing method suitable for most conventional documents. It identifies document content and creates chunks according to the configured chunking rules.
 - **Q&A**: Designed for data organized as question-answer pairs. Each Q&A pair is treated as an individual chunk.
 - **Manual**: Designed for PDFs with a clear hierarchical section structure, such as product manuals and operation guides. Documents are chunked based on their section structure.
-- **Table**: Designed for structured tabular data such as XLSX and CSV/TXT files. Each row is typically treated as an individual chunk.
+- **Table** supports structured tabular data such as XLSX, CSV, TSV, and TXT files. Use the `.tsv` extension for tab-separated fields, including fields that contain commas. Each row is typically treated as an individual chunk.
 - **Paper**: Designed for PDF papers, research reports, and other academic documents. Documents are chunked based on structural elements such as abstracts, sections, and subsections.
 - **Book**: Designed for DOCX, PDF, and TXT books or other long documents with a chapter-based structure.
 - **Laws**: Designed for legal documents in DOCX, PDF, and TXT formats. Chunk boundaries are identified based on the structural characteristics of legal documents.
@@ -94,6 +94,14 @@ To use Xiaomi-OCR-0, add a **XiaomiOCR** instance under **Model providers** with
 
 **OvisOCR2 (whole-page OCR).** Serve [ATH-MaaS/OvisOCR2](https://huggingface.co/ATH-MaaS/OvisOCR2) (Apache-2.0) with an OpenAI-compatible vLLM server (for example, `vllm serve ATH-MaaS/OvisOCR2 --max-model-len 8192`). Under **Model providers**, add an **OvisOCR2** instance using the server's base URL (for example, `http://host.docker.internal:8000/v1`, reachable from RAGFlow) and select the served model as the PDF parsing method or image OCR model in the dataset or pipeline Parser. RAGFlow renders the selected pages and indexes Markdown text, LaTeX formulas, and HTML tables with their source page numbers.
 
+**OvisOCR3 (whole-page OCR).** Serve [ATH-MaaS/OvisOCR3](https://huggingface.co/ATH-MaaS/OvisOCR3) (Apache-2.0) with an OpenAI-compatible server such as vLLM. Use a dedicated endpoint with image input and enough context for the page and up to 16,384 output tokens.
+
+1. In **Model providers**, add **OvisOCR3**. Enter a base URL reachable from RAGFlow (for example, `http://ocr:8000/v1`) and a bearer API key if the server requires one.
+2. Select the served model name from `GET /models`. Verification sends a small test image to `POST /chat/completions` using the selected name.
+3. Choose the model as the PDF parsing method or the image OCR model. RAGFlow sends one PNG per selected PDF page or input image (PNG or JPEG). The server receives the document content, so use a trusted endpoint.
+
+Each page returns Markdown with HTML tables and LaTeX formulas. PDF results retain source page numbers. Figure placeholders are removed because the model does not supply the corresponding image files. A truncated response fails the page. Cross-page table reconstruction is outside this mode.
+
 ##### Table Parsing
 
 Spreadsheet files use RAGFlow's built-in structured parser. Vision models are configured through the shared **Enable vision enhancement** setting above.
@@ -101,7 +109,7 @@ Spreadsheet files use RAGFlow's built-in structured parser. Vision models are co
 ##### Image Parsing
 
 - **OCR**: Extracts text from images and is enabled by default.
-- **OCR model**: Select **DeepDoc** for local OCR or an available **PaddleOCR** model.
+- **OCR model**: Select **DeepDoc** for local OCR or a configured OCR model such as **PaddleOCR** or **OvisOCR3**.
 - **Enable vision enhancement**: Adds visual descriptions using the shared model and prompt settings above. It can run together with OCR.
 
 Keep OCR or vision enhancement enabled so images can produce searchable text. To turn OCR off, first enable vision enhancement.

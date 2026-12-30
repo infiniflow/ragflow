@@ -413,7 +413,7 @@ func TestLoadBuiltinTemplates_AllYAMLDefinitions(t *testing.T) {
 		if uerr := yaml.Unmarshal(raw, &doc); uerr != nil {
 			t.Fatalf("decode %s: %v", entry.Name(), uerr)
 		}
-		wantIDs[stem] = struct{}{}
+		wantIDs[strings.TrimSuffix(stem, "-ee")] = struct{}{}
 	}
 
 	templates, err := loadBuiltinTemplatesFromFS(os.DirFS(dir))

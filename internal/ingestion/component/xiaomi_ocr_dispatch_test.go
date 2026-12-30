@@ -172,7 +172,7 @@ func TestWholePageOCRPDFSelectedPage(t *testing.T) {
 				_, _ = w.Write([]byte(tc.responseBody))
 			}))
 			defer server.Close()
-			setWholePageOCRFixtureEndpoint(t, db, server.URL)
+			setPageOCRFixtureEndpoint(t, db, server.URL)
 
 			for _, sel := range []struct{ name, ref string }{{"model ID", "model-b"}, {"composite selector", composite}} {
 				t.Run(sel.name, func(t *testing.T) {
@@ -218,7 +218,7 @@ func TestXiaomiOCRPDFPreservesSeparateTables(t *testing.T) {
 				_, _ = fmt.Fprintf(w, `{"choices":[{"finish_reason":"stop","message":{"content":%q}}]}`, tc.markdown)
 			}))
 			defer server.Close()
-			setWholePageOCRFixtureEndpoint(t, db, server.URL)
+			setPageOCRFixtureEndpoint(t, db, server.URL)
 
 			setups := map[string]schema.ParserSetup{
 				"pdf": {"parse_method": "xiaomiocr", "layout_recognizer": composite},
@@ -248,7 +248,7 @@ func TestXiaomiOCRPDFPreservesSeparateTables(t *testing.T) {
 	}
 }
 
-func setWholePageOCRFixtureEndpoint(t *testing.T, db *gorm.DB, serverURL string) {
+func setPageOCRFixtureEndpoint(t *testing.T, db *gorm.DB, serverURL string) {
 	t.Helper()
 	extra, _ := json.Marshal(map[string]string{"base_url": serverURL + "/v1"})
 	if err := db.Model(&entity.TenantModelInstance{}).Where("id = ?", "instance-b").Update("extra", string(extra)).Error; err != nil {

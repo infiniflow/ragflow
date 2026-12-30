@@ -43,6 +43,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
+	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/parser/media"
 	"ragflow/internal/parser/parser"
@@ -147,7 +148,7 @@ func maybeDispatchPDFVision(
 	if strings.EqualFold(method, "deepdoc") || parser.HasParseMethod(utility.FileTypePDF, method) {
 		return parser.ParseResult{}, false, nil
 	}
-	tenantID := getStringOr(inputs, "tenant_id", "")
+	tenantID := globals.GlobalOrInput(ctx, inputs, "tenant_id", "")
 	// The tenant-selected parser and the built-in backends share one
 	// normalization boundary so a future normalization fix cannot miss one
 	// of the two paths. Markdown-only responses
@@ -1811,71 +1812,54 @@ func paddleOCRRequestTimeout(setup schema.ParserSetup, apiConfig *modelModule.AP
 	return timeout
 }
 
-var (
-	wholePageOCRProviders = map[string]string{
-		"xiaomiocr": "XiaomiOCR",
-		"ovisocr2":  "OvisOCR2",
-	}
-	selectedPDFOCRProviders = map[string]string{
-		"minicpm-ocr": "MiniCPM-OCR",
-		"xiaomiocr":   "XiaomiOCR",
-		"ovisocr2":    "OvisOCR2",
-		"nace":        "Nace",
-	}
-)
-
-func wholePageOCRProviderName(name string) (string, bool) {
-	provider, ok := wholePageOCRProviders[strings.ToLower(modelModule.CatalogProviderName(strings.TrimSpace(name)))]
-	return provider, ok
-}
-
 // A composite selector carries the provider. A UUID must be resolved in its tenant.
 var selectedPDFOCRProvider = defaultSelectedPDFOCRProvider
 
-func resolveSelectedPDFOCRProviderName(ctx context.Context, db *gorm.DB, tenantID, selector string) string {
+func defaultSelectedPDFOCRProvider(ctx context.Context, db *gorm.DB, tenantID, selector string) string {
+	selector = strings.TrimSpace(selector)
+	var name string
 	if strings.Contains(selector, "@") {
 		_, _, provider, err := common.ParseCompositeModelName(selector)
 		if err != nil {
 			return ""
 		}
-		return provider
+		name = provider
+	} else {
+		if db == nil || tenantID == "" || selector == "" {
+			return ""
+		}
+		resolved, err := resolveModelConfigByRef(ctx, db, tenantID, entity.ModelTypeOCR, selector)
+		if err != nil {
+			// A disabled whole-page OCR model still identifies its provider. Keep
+			// its reference out of generic VLM dispatch.
+			_, provider, lookupErr := lookupTenantModelForDispatch(ctx, db, tenantID, selector)
+			if lookupErr == nil {
+				return explicitPDFOCRProvider(modelModule.CatalogProviderName(provider.ProviderName))
+			}
+			return ""
+		}
+		name = resolved.driver.Name()
 	}
-	if db == nil || tenantID == "" || selector == "" {
-		return ""
-	}
-	resolved, err := resolveModelConfigByRef(ctx, db, tenantID, entity.ModelTypeOCR, selector)
-	if err == nil {
-		return resolved.driver.Name()
-	}
-	// A disabled whole-page OCR model still identifies its provider. Keep
-	// its reference out of generic VLM dispatch.
-	_, provider, lookupErr := lookupTenantModelForDispatch(ctx, db, tenantID, selector)
-	if lookupErr != nil {
-		return ""
-	}
-	if wholePage, ok := wholePageOCRProviderName(provider.ProviderName); ok {
-		return wholePage
-	}
-	return ""
-}
-
-func defaultSelectedPDFOCRProvider(ctx context.Context, db *gorm.DB, tenantID, selector string) string {
-	selector = strings.TrimSpace(selector)
-	canonical := strings.ToLower(modelModule.CatalogProviderName(resolveSelectedPDFOCRProviderName(ctx, db, tenantID, selector)))
-	if canonical == "mistral" {
+	switch strings.ToLower(modelModule.CatalogProviderName(name)) {
+	case "mistral":
 		// Mistral also serves vision models. A UUID was already resolved as OCR.
 		if strings.Contains(selector, "@") && !modelModule.IsMistralOCRModelReference(selector) {
 			return ""
 		}
 		return "Mistral OCR"
+	case "minicpm-ocr":
+		return "MiniCPM-OCR"
+	case "nace":
+		return "Nace"
+	default:
+		return explicitPDFOCRProvider(name)
 	}
-	return selectedPDFOCRProviders[canonical]
 }
 
 func dispatchSelectedOCRPDF(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID, selector, provider string, setup schema.ParserSetup) (parser.ParseResult, error) {
 	var options *modelModule.OCRConfig
 	switch provider {
-	case "XiaomiOCR", "OvisOCR2", "Nace", "Mistral OCR":
+	case "XiaomiOCR", "OvisOCR2", "OvisOCR3", "Nace", "Mistral OCR":
 		pages, err := utility.NormalizePDFPages(setup["pages"])
 		if err != nil {
 			return parser.ParseResult{}, fmt.Errorf("parser: %s pages: %w", provider, err)
@@ -1885,9 +1869,12 @@ func dispatchSelectedOCRPDF(ctx context.Context, db *gorm.DB, filename string, b
 	if tenantID == "" {
 		return parser.ParseResult{}, fmt.Errorf("parser: %s requires tenant_id", provider)
 	}
-	// Group failover: resolution runs once per attempt and its errors are
-	// terminal; only the OCRFile invocation failure flips a gp- reference's
-	// current member inactive and replays once.
+	// OvisOCR3 renders pages locally. A bad document or a refused payload
+	// must not retire a healthy member, even after earlier pages succeeded.
+	var canRetry func(error) bool
+	if provider == "OvisOCR3" {
+		canRetry = ocrFailoverCanRetry
+	}
 	type ocrModelTarget struct {
 		driver    modelModule.ModelDriver
 		modelName string
@@ -1915,7 +1902,7 @@ func dispatchSelectedOCRPDF(ctx context.Context, db *gorm.DB, filename string, b
 			}
 			result = parser.OCRPDFResult(ctx, provider, filename, binary, resp)
 			return nil
-		}, func(t *ocrModelTarget) string { return t.modelID }, nil)
+		}, func(t *ocrModelTarget) string { return t.modelID }, canRetry)
 	if err != nil {
 		return parser.ParseResult{}, err
 	}
@@ -2984,7 +2971,8 @@ func dispatchPDFVision(
 			}, nil,
 			func(ctx context.Context, t *pdfVisionTarget) error {
 				target = t
-				r, invErr := pdfVisionChatInvoker(ctx, t.driver, t.modelName, buildPDFVisionMessages(prompt, page.ImageURL), t.apiConfig)
+				callCtx := withParserModelIdentity(ctx, tenantID, t.modelID)
+				r, invErr := pdfVisionChatInvoker(callCtx, t.driver, t.modelName, buildPDFVisionMessages(prompt, page.ImageURL), t.apiConfig)
 				resp = r
 				return invErr
 			},
@@ -3050,9 +3038,9 @@ func defaultPDFVisionChatInvoker(
 	apiConfig *modelModule.APIConfig,
 ) (*modelModule.ChatResponse, error) {
 	vision := true
-	chatModel := modelModule.NewChatModel(driver, &modelName, apiConfig)
+	chatModel := newParserChatModel(ctx, driver, modelName, apiConfig)
 	finish := agentruntime.TrackIO(ctx, "Parser", "VLM", "media=pdf")
-	resp, err := chatModel.ChatWithMessages(ctx, messages, &modelModule.ChatConfig{Vision: &vision}, nil)
+	resp, err := chatModel.ChatWithMessages(ctx, messages, &modelModule.ChatConfig{Vision: &vision}, nil, modelModule.ModelCallTaskPDFVision)
 	finish()
 	return resp, err
 }

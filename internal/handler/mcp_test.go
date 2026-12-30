@@ -57,11 +57,11 @@ func TestNewMCPServerResponsePreservesNullDescriptionAndFormatsDates(t *testing.
 	if response.Description != nil {
 		t.Fatalf("description = %q, want nil", *response.Description)
 	}
-	if response.CreateDate != "2026-05-28T10:30:20" {
-		t.Fatalf("create_date = %q, want date without timezone", response.CreateDate)
+	if response.CreateDate != "2026-05-28T10:30:20+08:00" {
+		t.Fatalf("create_date = %q, want RFC3339 with timezone", response.CreateDate)
 	}
-	if response.UpdateDate != "2026-05-28T11:30:20" {
-		t.Fatalf("update_date = %q, want date without timezone", response.UpdateDate)
+	if response.UpdateDate != "2026-05-28T11:30:20+08:00" {
+		t.Fatalf("update_date = %q, want RFC3339 with timezone", response.UpdateDate)
 	}
 
 	payload, err := json.Marshal(response)
@@ -71,8 +71,8 @@ func TestNewMCPServerResponsePreservesNullDescriptionAndFormatsDates(t *testing.
 	if !bytes.Contains(payload, []byte(`"description":null`)) {
 		t.Fatalf("payload %s does not preserve description:null", payload)
 	}
-	if bytes.Contains(payload, []byte(`+08:00`)) {
-		t.Fatalf("payload %s includes timezone in date fields", payload)
+	if !bytes.Contains(payload, []byte(`+08:00`)) {
+		t.Fatalf("payload %s must keep the timezone offset in date fields", payload)
 	}
 	if bytes.Contains(payload, []byte("ragflow-secret")) || !bytes.Contains(payload, []byte(`"authorization_token":"********"`)) {
 		t.Fatalf("payload %s exposes the MCP authorization token", payload)

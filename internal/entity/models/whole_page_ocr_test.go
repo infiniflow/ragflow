@@ -18,6 +18,7 @@ package models
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -32,13 +33,29 @@ import (
 	"ragflow/internal/common"
 )
 
+type wholePageTestDriver interface {
+	ModelDriver
+	OCRFile(ctx context.Context, model *string, content []byte, filename *string, config *APIConfig, options *OCRConfig, usage *common.ModelUsage) (*OCRFileResponse, error)
+	VerifyOCRConnection(ctx context.Context, config *APIConfig) error
+	setTestHTTPClient(c *http.Client)
+	recognizePageForTest(ctx context.Context, endpoint, model, imageURL string, config *APIConfig, total *TokenUsage) (string, error)
+}
+
+func (m *pageOCRModel) setTestHTTPClient(c *http.Client) {
+	m.baseModel.httpClient = c
+}
+
+func (m *pageOCRModel) recognizePageForTest(ctx context.Context, endpoint, model, imageURL string, config *APIConfig, total *TokenUsage) (string, error) {
+	return m.recognizePage(ctx, endpoint, model, imageURL, config, total)
+}
+
 type wholePageTestProvider struct {
 	providerName string
 	driverName   string
 	modelID      string
 	wantPrompt   string
 	wantThinking bool
-	newDriver    func(URLSuffix) *wholePageOCRModel
+	newDriver    func(URLSuffix) wholePageTestDriver
 	postProcess  func(string) string
 }
 
@@ -49,7 +66,7 @@ var wholePageTestProviders = []wholePageTestProvider{
 		modelID:      "SeerRay-Lab/Xiaomi-OCR-0",
 		wantPrompt:   xiaomiPagePrompt,
 		wantThinking: true,
-		newDriver:    func(s URLSuffix) *wholePageOCRModel { return newXiaomiOCRModel(nil, s) },
+		newDriver:    func(s URLSuffix) wholePageTestDriver { return newXiaomiOCRModel(nil, s) },
 		postProcess:  xiaomiOCRMarkdown,
 	},
 	{
@@ -57,8 +74,8 @@ var wholePageTestProviders = []wholePageTestProvider{
 		driverName:   "ovisocr2",
 		modelID:      "ATH-MaaS/OvisOCR2",
 		wantPrompt:   ovisOCR2PagePrompt,
-		wantThinking: false,
-		newDriver:    func(s URLSuffix) *wholePageOCRModel { return newOvisOCR2Model(nil, s) },
+		wantThinking: true,
+		newDriver:    func(s URLSuffix) wholePageTestDriver { return newOvisOCR2Model(nil, s) },
 		postProcess:  ovisOCR2Markdown,
 	},
 }
@@ -127,7 +144,7 @@ func assertWholePageChatMessage(t *testing.T, req wholePageChatReq, wantPrompt s
 		return
 	}
 	cfg, err := png.DecodeConfig(base64.NewDecoder(base64.StdEncoding, strings.NewReader(b64)))
-	if err != nil || cfg.Width > wholePageOCRDefaultMaxEdge || cfg.Height > wholePageOCRDefaultMaxEdge {
+	if err != nil || cfg.Width > pageOCRMaxEdge || cfg.Height > pageOCRMaxEdge {
 		t.Errorf("unexpected encoded image: %+v, err=%v", cfg, err)
 	}
 	if textPart.Type != "text" || textPart.Text != wantPrompt {
@@ -175,7 +192,7 @@ func TestWholePageOCRListModelsAndConnection(t *testing.T) {
 
 			baseURL := srv.URL + "/v1"
 			driver := p.newDriver(URLSuffix{Chat: "chat/completions", Models: "models"})
-			driver.baseModel.httpClient = srv.Client()
+			driver.setTestHTTPClient(srv.Client())
 
 			models, err := driver.ListModels(t.Context(), &APIConfig{BaseURL: &baseURL})
 			if err != nil || len(models) != 1 || models[0].Name != p.modelID || len(models[0].ModelTypes) != 1 || models[0].ModelTypes[0] != "ocr" {
@@ -203,7 +220,7 @@ func TestWholePageOCRFileImage(t *testing.T) {
 			apiKey := "secret-key"
 			modelName := p.modelID
 			driver := p.newDriver(URLSuffix{Chat: "chat/completions", Models: "models"})
-			driver.baseModel.httpClient = srv.Client()
+			driver.setTestHTTPClient(srv.Client())
 
 			var usage common.ModelUsage
 			resp, err := driver.OCRFile(t.Context(), &modelName, pngBytes, nil, &APIConfig{BaseURL: &baseURL, ApiKey: &apiKey}, nil, &usage)
@@ -266,8 +283,8 @@ func TestWholePageOCRRejectsIncompletePage(t *testing.T) {
 				}))
 				defer srv.Close()
 				driver := p.newDriver(URLSuffix{})
-				driver.baseModel.httpClient = srv.Client()
-				if text, err := driver.recognizePage(t.Context(), srv.URL, p.modelID, "data:image/png;base64,test", &APIConfig{BaseURL: &srv.URL}, &TokenUsage{}); err == nil || text != "" {
+				driver.setTestHTTPClient(srv.Client())
+				if text, err := driver.recognizePageForTest(t.Context(), srv.URL, p.modelID, "data:image/png;base64,test", &APIConfig{BaseURL: &srv.URL}, &TokenUsage{}); err == nil || text != "" {
 					t.Fatalf("text=%q, err=%v", text, err)
 				}
 			})

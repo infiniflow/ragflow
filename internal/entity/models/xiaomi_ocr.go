@@ -16,23 +16,34 @@
 
 package models
 
+import "context"
+
 // The whole-page prompt from Xiaomi's reference inference pipeline.
 const xiaomiPagePrompt = "Extract all information from the main body of the document image and represent it in markdown format, ignoring headers and footers. Tables should be expressed in OTSL format, formulas in the document should be represented using LATEX format, and the parsing should be organized according to the reading order."
 
-var xiaomiOCRSpec = wholePageOCRSpec{
-	driverName:  "xiaomiocr",
-	displayName: "XiaomiOCR",
-	prompt:      xiaomiPagePrompt,
-	maxEdge:     wholePageOCRDefaultMaxEdge,
-	extraPayload: map[string]any{
-		"top_p":                0.8,
-		"repetition_penalty":   1.0,
-		"presence_penalty":     0.0,
-		"chat_template_kwargs": map[string]bool{"enable_thinking": false},
-	},
-	postProcess: xiaomiOCRMarkdown,
+type xiaomiOCRModel struct {
+	*pageOCRModel
 }
 
-func newXiaomiOCRModel(baseURL map[string]string, urlSuffix URLSuffix) *wholePageOCRModel {
-	return newWholePageOCRModel(baseURL, urlSuffix, xiaomiOCRSpec)
+func newXiaomiOCRModel(urls map[string]string, suffix URLSuffix) *xiaomiOCRModel {
+	return &xiaomiOCRModel{&pageOCRModel{
+		VllmModel: NewVllmModel(urls, suffix),
+		provider:  "XiaomiOCR",
+		prompt:    xiaomiPagePrompt,
+		settings: map[string]any{
+			"temperature": 0, "top_p": 0.8, "max_tokens": 4096,
+			"repetition_penalty": 1.0, "presence_penalty": 0.0,
+		},
+		markdown:     xiaomiOCRMarkdown,
+		collectUsage: collectModelUsage,
+	}}
+}
+
+func (m *xiaomiOCRModel) NewInstance(urls map[string]string) ModelDriver {
+	return newXiaomiOCRModel(urls, m.baseModel.URLSuffix)
+}
+
+// XiaomiOCR verifies connectivity through discovery instead of an image probe.
+func (m *xiaomiOCRModel) VerifyOCRConnection(ctx context.Context, config *APIConfig) error {
+	return m.CheckConnection(ctx, config)
 }

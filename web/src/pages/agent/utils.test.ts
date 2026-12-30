@@ -36,7 +36,7 @@ import {
 import { graphToDsl, initialEmptyDsl } from './utils/dsl-bridge';
 
 describe('transformParserParams instance selector', () => {
-  it.each(['mineru', 'xiaomiocr', 'ovisocr2'])(
+  it.each(['mineru', 'xiaomiocr', 'ovisocr2', 'ovisocr3'])(
     'preserves the engine and instance selector for %s through save',
     (engine) => {
       const config = {

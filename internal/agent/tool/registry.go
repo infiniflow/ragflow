@@ -41,6 +41,7 @@ var registry = map[string]Factory{
 	"anysearch_extract":          buildAnySearchExtractTool,
 	"anysearch_search":           buildAnySearchTool,
 	"arxiv":                      buildArxivTool,
+	"automatio":                  buildAutomatioTool,
 	"bgpt":                       buildBGPTTool,
 	"battle_training":            buildBattleTrainingTool,
 	"code_exec":                  noConfig("code_exec", func() einotool.BaseTool { return NewCodeExecTool() }),
@@ -75,6 +76,7 @@ var registry = map[string]Factory{
 	"retrieval":                  buildRetrievalTool,
 	"search_my_dataset":          buildRetrievalTool,
 	"search_my_dateset":          buildRetrievalTool,
+	"scrapedo_extract":           buildScrapeDoExtractTool,
 	"search1api":                 buildSearch1APITool,
 	"search1api_crawl":           buildSearch1APICrawlTool,
 	"searchapi":                  buildSearchAPITool,
@@ -103,6 +105,8 @@ var canvasToolNames = map[string]string{
 	"anysearchdiscover": "anysearch_discover",
 	"anysearchextract":  "anysearch_extract",
 	"anysearchsearch":   "anysearch_search",
+	"automatiosearch":   "automatio",
+	"automatio_search":  "automatio",
 	"battletraining":    "battle_training",
 	"codeexec":          "code_exec",
 	"exasearch":         "exa",
@@ -118,6 +122,7 @@ var canvasToolNames = map[string]string{
 	"perplexitysearch":  "perplexity",
 	"queritcontents":    "querit_contents",
 	"queritsearch":      "querit_search",
+	"scrapedoextract":   "scrapedo_extract",
 	"search1apicrawl":   "search1api_crawl",
 	"search1apisearch":  "search1api",
 	"searchapisearch":   "searchapi",
@@ -314,6 +319,22 @@ func buildArxivTool(params map[string]any) (einotool.BaseTool, error) {
 		return nil, fmt.Errorf("agent tool: tool %q has unsupported sort_by %q", "arxiv", sortBy)
 	}
 	return NewArxivToolWithParams(nil, topN, sortBy), nil
+}
+
+func buildAutomatioTool(params map[string]any) (einotool.BaseTool, error) {
+	defaults := automatioDefaults{}
+	apiKey := ""
+	err := applyNodeParamRules(automatioProvider, params, []nodeParamRule{
+		stringNodeParam("api_key", &apiKey, false, false),
+		stringNodeParam("query", &defaults.Query, false, true),
+		stringNodeParam("country", &defaults.Country, true, false),
+		stringNodeParam("language", &defaults.Language, true, false),
+		boundedIntNodeParam("top_n", 1, automatioMaxResults, &defaults.TopN),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return newAutomatioTool(nil, apiKey, defaults), nil
 }
 
 func buildBattleTrainingTool(params map[string]any) (einotool.BaseTool, error) {
@@ -1530,6 +1551,31 @@ func buildAnySearchExtractTool(params map[string]any) (einotool.BaseTool, error)
 		}
 	}
 	return newAnySearchExtractTool(nil, apiKey, defaultURL), nil
+}
+
+// buildScrapeDoExtractTool reads the node settings. A missing or null setting
+// keeps its default; a missing api_key is reported when the tool runs.
+func buildScrapeDoExtractTool(params map[string]any) (einotool.BaseTool, error) {
+	var config scrapeDoExtractConfig
+	for name, target := range map[string]*string{"api_key": &config.APIKey, "url": &config.DefaultURL} {
+		if value, ok := params[name]; ok && value != nil {
+			text, valid := value.(string)
+			if !valid {
+				return nil, fmt.Errorf("agent tool: tool %q requires string node-level param %s", scrapeDoExtractToolName, name)
+			}
+			*target = text
+		}
+	}
+	for name, target := range map[string]*bool{"render": &config.Render, "super": &config.Super} {
+		if value, ok := params[name]; ok && value != nil {
+			flag, valid := value.(bool)
+			if !valid {
+				return nil, fmt.Errorf("agent tool: tool %q requires boolean node-level param %s", scrapeDoExtractToolName, name)
+			}
+			*target = flag
+		}
+	}
+	return newScrapeDoExtractTool(nil, config), nil
 }
 
 // buildDeepLTool and buildQWeatherTool take the node-level api_key without

@@ -94,3 +94,36 @@ it.each([LLMFactory.XiaomiOCR, LLMFactory.OvisOCR2])(
     });
   },
 );
+
+it('verifies and saves the selected OvisOCR3 deployment as OCR', () => {
+  const { config, fields, hasModelNameField } = renderHook(() =>
+    useProviderFields({
+      llmFactory: LLMFactory.OvisOCR3,
+      hideWhenInstanceExists: () => true,
+    }),
+  ).result.current;
+  const values = {
+    instance_name: 'local',
+    base_url: 'http://localhost:8000/v1',
+    model_info: [{ model_name: 'ovis-local', model_type: ['ocr'] }],
+  };
+  expect(hasModelNameField).toBe(true);
+  expect(fields.find((field) => field.name === 'base_url')?.required).toBe(
+    true,
+  );
+  expect(fields.find((field) => field.name === 'api_key')?.required).toBe(
+    false,
+  );
+  expect(
+    config.verifyTransform?.({ ...values, api_key: 'test-key' }),
+  ).toMatchObject({
+    apiKey: 'test-key',
+    baseUrl: values.base_url,
+    modelInfo: values.model_info,
+  });
+  expect(config.submitTransform?.(values)).toMatchObject({
+    ...values,
+    llm_factory: 'OvisOCR3',
+    api_key: '',
+  });
+});

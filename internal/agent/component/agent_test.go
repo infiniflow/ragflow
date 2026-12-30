@@ -1984,6 +1984,10 @@ func TestAgent_CanvasAliasToolKeepsCanonicalToolParams(t *testing.T) {
 		{"gainflow", "GainflowSearch", "gainflow", `{"query":"ragflow","freshness":"bogus"}`, "freshness"},
 		// An unknown time_period fails after the key check and before any request.
 		{"serpwiz", "SerpWizSearch", "serpwiz", `{"query":"ragflow","time_period":"bogus"}`, "time_period"},
+		// The canceled context below fails after the key check and before any request.
+		{"automatio", "AutomatioSearch", "automatio", `{"query":"ragflow"}`, "search canceled"},
+		// A private address fails after the key check and before any request.
+		{"scrapedo_extract", "ScrapeDoExtract", "scrapedo_extract", `{"url":"http://127.0.0.1/"}`, "not a public web address"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2004,7 +2008,10 @@ func TestAgent_CanvasAliasToolKeepsCanonicalToolParams(t *testing.T) {
 			if !ok {
 				t.Fatalf("tool %T is not invokable", tools[0])
 			}
-			out, err := invokable.InvokableRun(t.Context(), tc.args)
+			// No case may send a real request.
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			out, err := invokable.InvokableRun(ctx, tc.args)
 			if err != nil {
 				t.Fatalf("InvokableRun: %v", err)
 			}

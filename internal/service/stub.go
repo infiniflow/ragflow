@@ -521,8 +521,6 @@ func authorizeChatSessionFeedback(ctx context.Context, _ string, session *entity
 	return checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChatSession, ID: session.ID}, permission.OperationUpdate)
 }
 
-func additionalBuiltinTemplates() ([]*BuiltinTemplate, error) { return nil, nil }
-
 func IngestionPipelinePreviewEnabled() bool { return false }
 
 func checkSearchUpdatePermission(ctx context.Context, searchID string) error {

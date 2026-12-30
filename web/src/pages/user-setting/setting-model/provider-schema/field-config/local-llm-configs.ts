@@ -53,6 +53,7 @@ export const LocalLlmConfigs: Record<string, ProviderConfig> = {
   ),
   [LLMFactory.XiaomiOCR]: buildLocalConfig(LLMFactory.XiaomiOCR, 'XiaomiOCR'),
   [LLMFactory.OvisOCR2]: buildLocalConfig(LLMFactory.OvisOCR2, 'OvisOCR2'),
+  [LLMFactory.OvisOCR3]: buildLocalConfig(LLMFactory.OvisOCR3, 'OvisOCR3'),
   [LLMFactory.Xinference]: buildLocalConfig(
     LLMFactory.Xinference,
     'Xinference',

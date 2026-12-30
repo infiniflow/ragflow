@@ -15,20 +15,14 @@
  */
 
 import { useTranslate } from '@/hooks/common-hooks';
+import { LLMFactory } from '@/constants/llm';
 import { cn } from '@/lib/utils';
 import { parseModelValue } from '@/utils/llm-util';
 import { camelCase } from 'lodash';
 import { ReactNode, useMemo } from 'react';
 import { useFormContext, useWatch } from 'react-hook-form';
-import {
-  buildPickerModelNodes,
-  deepDocProviderName,
-  instanceIDForDeepDocNode,
-  pdfEngineForProvider,
-  resolveFieldProvider,
-  resolveLayoutRecognizeValue,
-} from './layout-recognize-helpers';
 import { MinerUOptionsFormField } from './mineru-options-form-field';
+import { UnlimitedOCROptionsFormField } from './unlimited-ocr-options-form-field';
 import { useModelTree } from './model-tree-select';
 import { PaddleOCROptionsFormField } from './paddleocr-options-form-field';
 import { TreeSelect, TreeSelectNode } from './tree-select';
@@ -39,7 +33,6 @@ import {
   FormLabel,
   FormMessage,
 } from './ui/form';
-import { UnlimitedOCROptionsFormField } from './unlimited-ocr-options-form-field';
 
 export const enum ParseDocumentType {
   DeepDOC = 'DeepDOC',
@@ -62,6 +55,57 @@ function renderExperimentalLeaf(node: TreeSelectNode) {
       </span>
     </div>
   );
+}
+
+const deepDocProviderName = 'DeepDoc';
+const deepDocInMemoryRef = 'deepdoc@default@infiniflow';
+const minerUProviderNames = ['MinerU', 'MinerU.Net'];
+// These PDF engines require a separate layout_recognizer model reference.
+const PdfOcrEngines = new Set([
+  LLMFactory.XiaomiOCR.toLowerCase(),
+  LLMFactory.OvisOCR2.toLowerCase(),
+  LLMFactory.OvisOCR3.toLowerCase(),
+]);
+
+/**
+ * Collapses the model layer for providers whose instances each carry a single
+ * model (DeepDoc, MinerU), so selecting an instance is enough and the tree
+ * shows the operator-defined instance name instead of a generic model name.
+ * Instances with more than one model keep their model leaves: hiding the model
+ * layer there would make two models on one instance indistinguishable.
+ */
+function collapseInstanceModels(nodes: TreeSelectNode[]): TreeSelectNode[] {
+  const collapsedProviders = [deepDocProviderName, ...minerUProviderNames];
+  return nodes.map((node) => {
+    if (!collapsedProviders.includes(node.id) || !node.children?.length) {
+      return node;
+    }
+    return {
+      ...node,
+      children: node.children.map((instance) => {
+        const models = instance.children;
+        if (!models || models.length !== 1) return instance;
+        const model = models[0];
+        return {
+          id: model.id,
+          title: instance.title,
+          label: instance.label,
+          searchKeywords: instance.searchKeywords,
+          disabled: instance.disabled,
+        };
+      }),
+    };
+  });
+}
+
+function pdfEngineForProvider(provider: string): string | undefined {
+  const engine = provider.toLowerCase();
+  if (PdfOcrEngines.has(engine)) return engine;
+  switch (engine) {
+    case LLMFactory.MinerU.toLowerCase():
+    case LLMFactory.MinerUNet.toLowerCase():
+      return 'mineru';
+  }
 }
 
 export function LayoutRecognizeFormField({
@@ -111,7 +155,6 @@ export function LayoutRecognizeFormField({
   });
 
   const treeData = useMemo(() => {
-    const hasInstanceField = instanceField !== '__instance_unused__';
     const list = optionsWithoutLLM
       ? optionsWithoutLLM
       : [
@@ -122,7 +165,13 @@ export function LayoutRecognizeFormField({
           ParseDocumentType.TCADPParser,
           ParseDocumentType.MonkeyOCRv2,
         ]
-          .filter((x) => !(hasInstanceField && x === ParseDocumentType.DeepDOC))
+          .filter(
+            (x) =>
+              !(
+                instanceField !== '__instance_unused__' &&
+                x === ParseDocumentType.DeepDOC
+              ),
+          )
           .map((x) => ({
             label: x === ParseDocumentType.PlainText ? t(camelCase(x)) : x,
             value: x,
@@ -133,23 +182,31 @@ export function LayoutRecognizeFormField({
       title: x.label,
     }));
 
-    const { deepDocNodes, otherNodes } = buildPickerModelNodes(
-      modelTree,
-      hasInstanceField,
-    );
+    const hasInstanceField = instanceField !== '__instance_unused__';
+    const models = hasInstanceField
+      ? collapseInstanceModels(modelTree)
+      : modelTree.filter((node) => !PdfOcrEngines.has(node.id.toLowerCase()));
     // DeepDoc is the default engine for PDF parsing; keep its tree at the top
     // instead of burying it after static options and ranked model providers.
+    const deepDocNodes = hasInstanceField
+      ? models.filter((node) => node.id === deepDocProviderName)
+      : [];
+    const otherNodes = hasInstanceField
+      ? models.filter((node) => node.id !== deepDocProviderName)
+      : models;
     return [...deepDocNodes, ...prependNodes, ...otherNodes];
   }, [modelTree, optionsWithoutLLM, t, instanceField]);
-
-  const deepDocLower = ParseDocumentType.DeepDOC.toLowerCase();
 
   return (
     <FormField
       control={form.control}
       name={name}
       render={({ field }) => {
-        const provider = resolveFieldProvider(allAddedModels, field.value);
+        const provider =
+          allAddedModels.find((model) => model.model_id === field.value)
+            ?.provider_name ??
+          parseModelValue(field.value)?.model_provider ??
+          field.value;
         const isMinerU =
           typeof provider === 'string' &&
           pdfEngineForProvider(provider) === 'mineru';
@@ -157,56 +214,122 @@ export function LayoutRecognizeFormField({
           typeof provider === 'string' &&
           provider.toLowerCase().replaceAll('_', '-').includes('unlimited-ocr');
         const namePrefix = name.split('.').slice(0, -1).join('.');
-        const normalizedValue = resolveLayoutRecognizeValue({
-          allAddedModels,
-          fieldValue: field.value,
-          layoutRecognizerField,
-          watchedInstanceID,
-          watchedLayoutRecognizer,
-          deepDocLower,
-        });
+        const method =
+          typeof field.value === 'string' ? field.value.toLowerCase() : '';
+        const isDeepDocMethod =
+          method === ParseDocumentType.DeepDOC.toLowerCase();
+        const hasBuiltInNode = allAddedModels.some(
+          (model) => model.model_id === ParseDocumentType.DeepDOC.toLowerCase(),
+        );
+        const hasInMemoryNode = allAddedModels.some(
+          (model) => model.model_id === deepDocInMemoryRef,
+        );
+        // A tree node carries a model_id. Real DeepDoc instances need their
+        // instance_id persisted: the backend resolves instance references by
+        // tenant_model_instance.id, not by tenant_model.id.
+        const instanceIDForNode = (nodeID: string) => {
+          if (
+            nodeID === ParseDocumentType.DeepDOC.toLowerCase() ||
+            nodeID === deepDocInMemoryRef
+          ) {
+            return nodeID === ParseDocumentType.DeepDOC.toLowerCase()
+              ? ''
+              : nodeID;
+          }
+          return (
+            allAddedModels.find((model) => model.model_id === nodeID)
+              ?.instance_id || nodeID
+          );
+        };
+        const nodeIDForInstance = (instanceID: string) => {
+          if (instanceID === deepDocInMemoryRef) {
+            return instanceID;
+          }
+          // Only a real instance reference maps to a node. Legacy model_id
+          // values are invalid here and must not appear as a selected node.
+          return (
+            allAddedModels.find(
+              (model) =>
+                (model.provider_name === deepDocProviderName ||
+                  minerUProviderNames.includes(model.provider_name)) &&
+                model.instance_id === instanceID,
+            )?.model_id ?? ''
+          );
+        };
+        const nodeIDForLayout = (reference: string) => {
+          if (method === 'mineru') {
+            return nodeIDForInstance(reference) || reference;
+          }
+          const selector = parseModelValue(reference);
+          if (selector?.model_provider.toLowerCase() !== method) {
+            return reference;
+          }
+          return (
+            allAddedModels.find(
+              (model) =>
+                model.provider_name.toLowerCase() === method &&
+                model.name === selector.model_name &&
+                model.instance_name === selector.model_instance,
+            )?.model_id ?? reference
+          );
+        };
+        const normalizedValue =
+          layoutRecognizerField && isDeepDocMethod
+            ? typeof watchedInstanceID === 'string' &&
+              watchedInstanceID.trim() !== ''
+              ? nodeIDForInstance(watchedInstanceID)
+              : hasBuiltInNode
+                ? ParseDocumentType.DeepDOC.toLowerCase()
+                : hasInMemoryNode
+                  ? deepDocInMemoryRef
+                  : ParseDocumentType.DeepDOC.toLowerCase()
+            : layoutRecognizerField &&
+                (method === 'mineru' || PdfOcrEngines.has(method)) &&
+                typeof watchedLayoutRecognizer === 'string' &&
+                watchedLayoutRecognizer.trim() !== ''
+              ? nodeIDForLayout(watchedLayoutRecognizer)
+              : field.value;
         const handleChange = (value: string) => {
           const selectedProvider = allAddedModels.find(
             (model) => model.model_id === value,
           )?.provider_name;
           if (
-            instanceField !== '__instance_unused__' &&
-            selectedProvider === deepDocProviderName
+            instanceField === '__instance_unused__' ||
+            selectedProvider !== deepDocProviderName
           ) {
-            form.setValue(name, deepDocLower, {
-              shouldDirty: true,
-              shouldValidate: true,
-            });
-            form.setValue(
-              instanceField,
-              instanceIDForDeepDocNode(allAddedModels, value, deepDocLower),
-              { shouldDirty: true, shouldValidate: true },
+            const engine = pdfEngineForProvider(
+              selectedProvider ?? parseModelValue(value)?.model_provider ?? '',
             );
+            if (layoutRecognizerField && engine) {
+              form.setValue(name, engine, {
+                shouldDirty: true,
+                shouldValidate: true,
+              });
+              form.setValue(layoutRecognizerField, value, {
+                shouldDirty: true,
+                shouldValidate: true,
+              });
+            } else {
+              field.onChange(value);
+              if (layoutRecognizerField) {
+                form.setValue(layoutRecognizerField, '', {
+                  shouldDirty: true,
+                  shouldValidate: true,
+                });
+              }
+            }
+            // A parser that is not DeepDoc must not keep a stale instance
+            // reference; otherwise the backend would route it back to DeepDoc.
             return;
           }
-          const engine = pdfEngineForProvider(
-            selectedProvider ?? parseModelValue(value)?.model_provider ?? '',
-          );
-          if (layoutRecognizerField && engine) {
-            form.setValue(name, engine, {
-              shouldDirty: true,
-              shouldValidate: true,
-            });
-            form.setValue(layoutRecognizerField, value, {
-              shouldDirty: true,
-              shouldValidate: true,
-            });
-            return;
-          }
-          field.onChange(value);
-          // A parser that is not DeepDoc must not keep a stale instance
-          // reference; otherwise the backend would route it back to DeepDoc.
-          if (layoutRecognizerField) {
-            form.setValue(layoutRecognizerField, '', {
-              shouldDirty: true,
-              shouldValidate: true,
-            });
-          }
+          form.setValue(name, ParseDocumentType.DeepDOC.toLowerCase(), {
+            shouldDirty: true,
+            shouldValidate: true,
+          });
+          form.setValue(instanceField, instanceIDForNode(value), {
+            shouldDirty: true,
+            shouldValidate: true,
+          });
         };
         return (
           <>
@@ -239,9 +362,10 @@ export function LayoutRecognizeFormField({
                       showSearch
                       defaultExpandAll
                       loading={!modelsFetched || modelsError}
-                      renderSelected={(node) =>
-                        node ? (node.label ?? node.title) : null
-                      }
+                      renderSelected={(node) => {
+                        if (!node) return null;
+                        return node.label ?? node.title;
+                      }}
                     />
                   </FormControl>
                 </div>

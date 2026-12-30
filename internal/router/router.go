@@ -181,6 +181,9 @@ func (r *Router) Setup(engine *gin.Engine) {
 		// searchbots
 		apiNoAuth.GET("/searchbots/detail", r.searchBotHandler.SearchBotDetail)
 
+		// SoMark sends the browser back here after a sign-in.
+		apiNoAuth.GET("/somark/oauth/callback", r.providerHandler.SoMarkSignInCallback)
+
 		apiNoAuth.GET("/dify/retrieval/health", r.difyRetrievalHandler.HealthCheck)
 
 		registerUnauthenticatedFeatureRoutes(apiNoAuth, r)
@@ -449,7 +452,6 @@ func (r *Router) Setup(engine *gin.Engine) {
 				memory.GET("/:memory_id/config", r.memoryHandler.GetMemoryConfig)
 				memory.POST("/:memory_id/answer", r.memoryHandler.AnswerMemory)
 				memory.GET("/:memory_id/status", r.memoryHandler.GetMemoryStatus)
-				memory.POST("/:memory_id/retrieve", r.memoryHandler.RetrieveMemoryFacts)
 				memory.GET("/:memory_id/consolidation", r.memoryHandler.GetMemoryConsolidation)
 				memory.POST("/:memory_id/consolidate", r.memoryHandler.TriggerMemoryConsolidation)
 				memory.POST("/:memory_id/consolidation/reset", r.memoryHandler.ResetMemoryConsolidation)
@@ -487,6 +489,14 @@ func (r *Router) Setup(engine *gin.Engine) {
 				skills.POST("/index", r.skillSearchHandler.IndexSkills)
 				skills.DELETE("/index", r.skillSearchHandler.DeleteSkillIndex)
 				skills.POST("/reindex", r.skillSearchHandler.Reindex)
+			}
+
+			// SoMark browser sign-in
+			somark := v1.Group("/somark/oauth", ToggleModel())
+			{
+				somark.POST("/start", r.providerHandler.StartSoMarkSignIn)
+				somark.POST("/result", r.providerHandler.PollSoMarkSignIn)
+				somark.POST("/status", r.providerHandler.SoMarkAuthStatus)
 			}
 
 			// provider pool route group

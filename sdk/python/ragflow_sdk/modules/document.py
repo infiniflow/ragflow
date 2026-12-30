@@ -27,8 +27,10 @@ class _DocumentMetadata(Base):
         # Metadata is user data only. Even "rag" is a field, not the SDK client.
         self.__dict__.update(fields)
 
+    @property
     def to_json(self):
-        return vars(self).copy()
+        # Keep the exporter callable even when the field map itself contains "to_json".
+        return vars(self).copy
 
 
 class Document(Base):
@@ -77,10 +79,14 @@ class Document(Base):
         if res.get("code") != 0:
             raise Exception(res["message"])  # noqa: TRY002
 
+        # The server omits an empty metadata map after an explicit clear.
+        if update_message.get("meta_fields") == {}:
+            self.meta_fields = _DocumentMetadata({})
+
         # The server omits missing or unavailable events. A cached event may
         # belong to a previous run even when ingestion_status is unchanged.
         self.latest_ingestion_event = None
-        self._update_from_dict(self.rag, res.get("data", {}))
+        self._update_from_dict(self.rag, res.get("data") or {})
         return self
 
     def download(self):
@@ -105,7 +111,7 @@ class Document(Base):
         res = res.json()
         if res.get("code") == 0:
             chunks = []
-            for data in res["data"].get("chunks"):
+            for data in (res.get("data") or {}).get("chunks") or []:
                 chunk = Chunk(self.rag, data)
                 chunks.append(chunk)
             return chunks

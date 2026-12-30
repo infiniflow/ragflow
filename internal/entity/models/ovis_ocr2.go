@@ -16,19 +16,34 @@
 
 package models
 
+import "context"
+
 // The whole-page prompt from OvisOCR2's reference inference pipeline.
 const ovisOCR2PagePrompt = `Extract all readable content from the image in natural human reading order and output the result as a single Markdown document. For charts or images, represent them using an HTML image tag: <img src="images/bbox_{left}_{top}_{right}_{bottom}.jpg" />, where left, top, right, bottom are bounding box coordinates scaled to [0, 1000). Format formulas as LaTeX. Format tables as HTML: <table>...</table>. Transcribe all other text as standard Markdown. Preserve the original text without translation or paraphrasing.`
 
-var ovisOCR2Spec = wholePageOCRSpec{
-	driverName:  "ovisocr2",
-	displayName: "OvisOCR2",
-	prompt:      ovisOCR2PagePrompt,
-	maxEdge:     wholePageOCRDefaultMaxEdge,
-	postProcess: ovisOCR2Markdown,
+type ovisOCR2Model struct {
+	*pageOCRModel
 }
 
-func newOvisOCR2Model(baseURL map[string]string, urlSuffix URLSuffix) *wholePageOCRModel {
-	return newWholePageOCRModel(baseURL, urlSuffix, ovisOCR2Spec)
+func newOvisOCR2Model(urls map[string]string, suffix URLSuffix) *ovisOCR2Model {
+	return &ovisOCR2Model{&pageOCRModel{
+		VllmModel:      NewVllmModel(urls, suffix),
+		provider:       "OvisOCR2",
+		prompt:         ovisOCR2PagePrompt,
+		settings:       map[string]any{"temperature": 0, "max_tokens": 4096},
+		markdown:       ovisOCR2Markdown,
+		collectUsage:   collectModelUsage,
+		sameOriginOnly: true,
+	}}
+}
+
+func (m *ovisOCR2Model) NewInstance(urls map[string]string) ModelDriver {
+	return newOvisOCR2Model(urls, m.baseModel.URLSuffix)
+}
+
+// OvisOCR2 verifies connectivity through discovery instead of an image probe.
+func (m *ovisOCR2Model) VerifyOCRConnection(ctx context.Context, config *APIConfig) error {
+	return m.CheckConnection(ctx, config)
 }
 
 func ovisOCR2Markdown(text string) string {

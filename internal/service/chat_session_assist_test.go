@@ -27,6 +27,8 @@ import (
 	"testing"
 	"time"
 
+	"go.uber.org/zap/zapcore"
+
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
@@ -190,9 +192,43 @@ func TestChatPredictionDeduplication(t *testing.T) {
 }
 
 func TestChatPredictionOutput(t *testing.T) {
-	for _, raw := range []string{"", "NO_PREDICTION", "确认，生成表格。", "确认并执行。", "第三条先删掉，我确认前两条。", "I approve, go ahead.", "Approved.", "Confirmed, proceed.", "Yes, send the email.", "OK, proceed.", "Sure, do it.", "Send it.", "已确认，继续。", "<think>hidden", "one\ntwo", "```code```", `{"question":"what?"}`, "Q", strings.Repeat("电", 101)} {
-		if got := normalizeChatPrediction(raw, "Q"); got != "" {
+	logs := captureServiceLogs(t, zapcore.WarnLevel)
+
+	for _, tc := range []struct{ raw, reason string }{
+		{"", "no_visible_text"},
+		{"<think>hidden", "no_visible_text"},
+		{"NO_PREDICTION", ""},
+		{"Q", "duplicate_question"},
+		{strings.Repeat("电", 101), "too_long"},
+		{"one\ntwo", "multiline"},
+		{"```code```", "backtick"},
+		{`{"question":"what?"}`, "json_prefix"},
+		{"[1]", "json_prefix"},
+		{"确认，生成表格。", "approval"},
+		{"确认并执行。", "approval"},
+		{"第三条先删掉，我确认前两条。", "approval"},
+		{"I approve, go ahead.", "approval"},
+		{"Approved.", "approval"},
+		{"Confirmed, proceed.", "approval"},
+		{"Yes, send the email.", "approval"},
+		{"OK, proceed.", "approval"},
+		{"Sure, do it.", "approval"},
+		{"Send it.", "approval"},
+		{"已确认，继续。", "approval"},
+	} {
+		if got := normalizeChatPrediction(tc.raw, "Q"); got != "" {
 			t.Errorf("accepted %q", got)
+		}
+		entries := logs.TakeAll()
+		if tc.reason == "" {
+			if len(entries) != 0 {
+				t.Errorf("unexpected warning for %q: %+v", tc.raw, entries)
+			}
+			continue
+		}
+		if len(entries) != 1 || entries[0].Message != "chat prediction rejected" ||
+			len(entries[0].Context) != 1 || entries[0].ContextMap()["reason"] != tc.reason {
+			t.Errorf("prediction %q: want reason %q, got %+v", tc.raw, tc.reason, entries)
 		}
 	}
 }
