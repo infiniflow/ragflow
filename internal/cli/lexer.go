@@ -427,6 +427,8 @@ func (l *Lexer) lookupIdent(ident string) Token {
 		return Token{Type: TokenOCRRecognition, Value: ident}
 	case "DLA":
 		return Token{Type: TokenDLA, Value: ident}
+	case "INFER":
+		return Token{Type: TokenInfer, Value: ident}
 	case "WORKER":
 		return Token{Type: TokenWorker, Value: ident}
 	case "WORKERS":
@@ -459,6 +461,8 @@ func (l *Lexer) lookupIdent(ident string) Token {
 		return Token{Type: TokenMetadata, Value: ident}
 	case "TABLE":
 		return Token{Type: TokenTable, Value: ident}
+	case "VLM":
+		return Token{Type: TokenVLM, Value: ident}
 	case "AVAILABLE":
 		return Token{Type: TokenAvailable, Value: ident}
 	case "SUPPORTED":

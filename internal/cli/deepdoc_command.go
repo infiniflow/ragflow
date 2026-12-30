@@ -18,7 +18,10 @@ package cli
 
 import (
 	"fmt"
+	"os"
 	"strconv"
+
+	"github.com/segmentio/asm/base64"
 )
 
 // DeepDocShowVersionCommand show RAGFlow deepdoc version
@@ -192,6 +195,71 @@ func (c *CLI) DeepDocUnloadModel(commandCount int, cmd *Command) (ResponseIf, er
 	}
 
 	return HandleSimpleResponse(resp, fmt.Sprintf("unload model"))
+}
+
+func (c *CLI) DeepDocInferModel(commandCount int, cmd *Command) (ResponseIf, error) {
+
+	if c.Config.CLIMode != DeepDocMode {
+		return nil, fmt.Errorf("this command is only allowed in DEDOC mode")
+	}
+
+	deepDocServerClient := c.DeepDocServerClientMap[c.Config.DeepDocClientConfig.CurrentDeepDocServer]
+
+	modelType, ok := cmd.Params["model_type"].(string)
+	if !ok {
+		return nil, fmt.Errorf("no model type")
+	}
+
+	path, ok := cmd.Params["path"].(string)
+	if !ok {
+		return nil, fmt.Errorf("no path")
+	}
+
+	// image is a path, read the file and turn it into base64
+	imageContent, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read image: %w", err)
+	}
+	base64Content := base64.StdEncoding.EncodeToString(imageContent)
+
+	var payload map[string]interface{}
+	var url string
+	switch modelType {
+	case "dla":
+		url = "/deepdoc/inference/dla"
+		payload = map[string]interface{}{
+			"image": base64Content,
+		}
+	case "ocr-det":
+		url = "/deepdoc/inference/ocr-det"
+		payload = map[string]interface{}{
+			"image": base64Content,
+		}
+	case "ocr-rec":
+		url = "/deepdoc/inference/ocr-rec"
+		payload = map[string]interface{}{
+			"images": []interface{}{base64Content},
+		}
+	case "table":
+		url = "/deepdoc/inference/table"
+		payload = map[string]interface{}{
+			"image": base64Content,
+		}
+	case "vlm":
+		url = "/deepdoc/inference/vlm"
+		payload = map[string]interface{}{
+			"image": base64Content,
+		}
+	default:
+		return nil, fmt.Errorf("unknown model type: %s", modelType)
+	}
+
+	resp, err := deepDocServerClient.Request(commandCount, "POST", url, "web", nil, payload)
+	if err != nil {
+		return nil, fmt.Errorf("failed to infer model: %w", err)
+	}
+
+	return HandleCommonDataResponse(resp, fmt.Sprintf("infer model"))
 }
 
 func (c *CLI) DeepDocListDevices(commandCount int, cmd *Command) (ResponseIf, error) {
