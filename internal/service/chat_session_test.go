@@ -375,15 +375,19 @@ func (f *fakeSessionStore) FilterResources(ctx context.Context, refs []permissio
 // ---------------------------------------------------------------------------
 
 type fakePipeline struct {
+	chat       *entity.Chat
 	resultChan <-chan AsyncChatResult
 	err        error
 	userID     string
 	messages   []map[string]interface{}
+	kwargs     map[string]interface{}
 }
 
 func (f *fakePipeline) AsyncChat(ctx context.Context, chat *entity.Chat, messages []map[string]interface{}, stream bool, kwargs map[string]interface{}) (<-chan AsyncChatResult, error) {
 	f.userID = permission.UserIDFromContext(ctx)
 	f.messages = messages
+	f.chat = chat
+	f.kwargs = kwargs
 	return f.resultChan, f.err
 }
 
@@ -557,6 +561,13 @@ func (f *fakeChatModelConfigResolver) ResolveDefaultInfo(ctx context.Context, _ 
 		return nil, f.err
 	}
 	return &modelModule.ModelInfo{ID: "resolved-model-id", Name: "resolved-model"}, nil
+}
+
+func (f *fakeChatModelConfigResolver) DefaultModelReference(context.Context, entity.ModelType) (string, error) {
+	if f.err != nil {
+		return "", f.err
+	}
+	return "resolved-model-id", nil
 }
 
 func (f *fakeChatModelConfigResolver) ResolveModelType(_ context.Context, modelRef string) ([]entity.ModelType, error) {
@@ -1651,6 +1662,134 @@ func TestChatCompletionsModelIDOverrideUsesModelResolver(t *testing.T) {
 	}
 	if store.dialogs["dialog-1"].LLMID != modelID {
 		t.Fatalf("dialog LLMID=%q, want model id %q", store.dialogs["dialog-1"].LLMID, modelID)
+	}
+}
+
+// aliasModelResolver resolves each known reference to a tenant model row ID.
+type aliasModelResolver struct {
+	fakeChatModelConfigResolver
+	ids          map[string]string
+	defaultModel string
+	lookups      int
+}
+
+func (r *aliasModelResolver) DefaultModelReference(context.Context, entity.ModelType) (string, error) {
+	if r.defaultModel == "" {
+		return "", errors.New("no default model")
+	}
+	return r.defaultModel, nil
+}
+
+func (r *aliasModelResolver) ResolveInfo(_ context.Context, _ entity.ModelType, ref string) (*modelModule.ModelInfo, error) {
+	r.lookups++
+	id, ok := r.ids[ref]
+	if !ok {
+		return nil, fmt.Errorf("unknown model %q", ref)
+	}
+	return &modelModule.ModelInfo{ID: id}, nil
+}
+
+func TestOverrideDialogModelRepetitionPenalty(t *testing.T) {
+	resolver := &aliasModelResolver{ids: map[string]string{"saved": "row-1", "row-1": "row-1", "other": "row-2"}}
+	for ref, keeps := range map[string]bool{"saved": true, "row-1": true, "other": false, "unknown": false} {
+		dialog := &entity.Chat{LLMID: "saved", LLMSetting: entity.JSONMap{"repetition_penalty": 1.15, "top_p": 0.5}}
+		overrideDialogModel(t.Context(), resolver, dialog, ref)
+		if _, ok := dialog.LLMSetting["repetition_penalty"]; ok != keeps {
+			t.Errorf("%s: repetition penalty kept = %v, want %v", ref, ok, keeps)
+		}
+		if dialog.LLMID != ref || dialog.LLMSetting["top_p"] != 0.5 {
+			t.Errorf("%s: dialog = %q %v", ref, dialog.LLMID, dialog.LLMSetting)
+		}
+	}
+}
+
+func TestOverrideDialogModelDefaultModelRepetitionPenalty(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		defaultModel string
+		model        string
+		keeps        bool
+	}{
+		{name: "names the default", defaultModel: "saved", model: "row-1", keeps: true},
+		{name: "another model", defaultModel: "saved", model: "other"},
+		{name: "no default configured", model: "row-1"},
+	} {
+		resolver := &aliasModelResolver{ids: map[string]string{"saved": "row-1", "row-1": "row-1", "other": "row-2"}, defaultModel: tt.defaultModel}
+		dialog := &entity.Chat{LLMSetting: entity.JSONMap{"repetition_penalty": 1.15}}
+		overrideDialogModel(t.Context(), resolver, dialog, tt.model)
+		if _, ok := dialog.LLMSetting["repetition_penalty"]; ok != tt.keeps {
+			t.Errorf("%s: repetition penalty kept = %v, want %v", tt.name, ok, tt.keeps)
+		}
+	}
+}
+
+func TestOverrideDialogModelSkipsLookupWithoutPenalty(t *testing.T) {
+	resolver := &aliasModelResolver{}
+	dialog := &entity.Chat{LLMID: "saved", LLMSetting: entity.JSONMap{"top_p": 0.5}}
+	overrideDialogModel(t.Context(), resolver, dialog, "other")
+	if resolver.lookups != 0 || dialog.LLMID != "other" {
+		t.Fatalf("lookups = %d, model = %q", resolver.lookups, dialog.LLMID)
+	}
+}
+
+func TestChatCompletionsModelOverrideRepetitionPenalty(t *testing.T) {
+	const savedModel = "saved-model@default@Provider"
+	for _, tt := range []struct {
+		name        string
+		model       string
+		config      map[string]any
+		want        *float64
+		usesDefault bool
+	}{
+		{name: "default model named explicitly inherits setting", model: "saved-row-id", want: new(1.15), usesDefault: true},
+		{name: "same model inherits setting", model: savedModel, want: new(1.15)},
+		{name: "neutral value overrides setting", model: savedModel, config: map[string]any{"repetition_penalty": 1.0}, want: new(1.0)},
+		{name: "same model by row id inherits setting", model: "saved-row-id", want: new(1.15)},
+		{name: "different model omits setting", model: "other-model@default@Provider"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			store := newFakeSessionStore()
+			store.dialogs["dialog-1"] = &entity.Chat{
+				ID:           "dialog-1",
+				TenantID:     "tenant-owner",
+				LLMID:        savedModel,
+				LLMSetting:   entity.JSONMap{"repetition_penalty": 1.15},
+				PromptConfig: entity.JSONMap{"parameters": []any{}},
+			}
+			if tt.usesDefault {
+				store.dialogs["dialog-1"].LLMID = ""
+			}
+			store.dialogExists["tenant-owner|dialog-1"] = true
+			pipeline := &fakePipeline{resultChan: makeResultChan(AsyncChatResult{Answer: "ok", Final: true})}
+			svc := &ChatSessionService{
+				chatSessionDAO:    store,
+				permissionChecker: store,
+				pipeline:          pipeline,
+				modelFactory: &aliasModelResolver{defaultModel: savedModel, ids: map[string]string{
+					savedModel:                     "saved-row-id",
+					"saved-row-id":                 "saved-row-id",
+					"other-model@default@Provider": "other-row-id",
+				}},
+			}
+			ctx := permission.WithIdentity(t.Context(), "tenant-owner", "tenant-owner")
+			_, err := svc.ChatCompletions(ctx, "dialog-1", "", []map[string]any{{"role": "user", "content": "hi"}},
+				"", nil, tt.model, tt.config, map[string]any{"store_history_messages": false}, false, false, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// An inherited value must not become a request argument: those
+			// identify the request when it is retried.
+			if _, ok := pipeline.kwargs["repetition_penalty"]; ok != (tt.config != nil) {
+				t.Fatalf("request arguments = %v", pipeline.kwargs)
+			}
+			got := BuildChatConfig(pipeline.chat, nil).RepetitionPenalty
+			switch {
+			case tt.want == nil && got != nil:
+				t.Fatalf("repetition penalty = %v, want omitted", *got)
+			case tt.want != nil && (got == nil || *got != *tt.want):
+				t.Fatalf("repetition penalty = %v, want %v", got, *tt.want)
+			}
+		})
 	}
 }
 

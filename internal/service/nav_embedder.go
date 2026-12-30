@@ -80,7 +80,7 @@ func (e *NavEmbedder) encode(ctx context.Context, tenantID string, texts []strin
 		return nil, nil
 	}
 	request := modelModule.EmbedRequest{Texts: nonEmpty, Query: query}
-	embeds, err := model.Embed(ctx, request, nil, nil)
+	embeds, err := model.Embed(ctx, request, nil, nil, modelModule.ModelCallTaskRetrievalEmbedding)
 	if err != nil {
 		return nil, err
 	}

@@ -987,6 +987,8 @@ type previousIndexEngine struct {
 	failOffset int
 }
 
+func (*previousIndexEngine) GetType() string { return string(engine.EngineElasticsearch) }
+
 func (e *previousIndexEngine) RefreshChunkIndex(context.Context, string) error {
 	e.refreshes++
 	return e.refreshErr

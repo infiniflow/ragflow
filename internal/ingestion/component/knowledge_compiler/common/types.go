@@ -74,7 +74,8 @@ type Param struct {
 	CompilationTemplateGroupID string
 	// BuiltinCompilerID selects one of the compiler definitions shipped with
 	// the product (the YAML files under
-	// internal/ingestion/knowledge_compile/templates, named by their file stem).
+	// internal/ingestion/knowledge_compile/templates, named by their file stem
+	// without the edition suffix).
 	// It resolves through the built-in compiler seam only — never through the
 	// tenant's compilation_template table — so the same id compiles the same way
 	// for every tenant and cannot be shadowed by a user template of the same

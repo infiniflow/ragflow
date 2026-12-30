@@ -425,12 +425,10 @@ const (
 	EnvMediaMaxImagesPerRun = "RAGFLOW_MEDIA_MAX_IMAGES_PER_RUN"
 	EnvMediaMaxBytesPerRun  = "RAGFLOW_MEDIA_MAX_BYTES_PER_RUN"
 
-	// Generic prompt-keyed LLM response cache (Kvrocks). The TTL and per-tenant
-	// entry quota are read per cache construction; an oversized single response
-	// is skipped rather than stored.
-	EnvLLMCacheTTLHours            = "RAGFLOW_LLM_CACHE_TTL_HOURS"
-	EnvLLMCacheMaxEntriesPerTenant = "RAGFLOW_LLM_CACHE_MAX_ENTRIES_PER_TENANT"
-	EnvLLMCacheMaxValueBytes       = "RAGFLOW_LLM_CACHE_MAX_VALUE_BYTES"
+	// Generic prompt-keyed LLM response cache (Kvrocks). These values are
+	// deployment defaults; Admin settings are shared through Kvrocks at runtime.
+	EnvLLMCacheTTLHours   = "RAGFLOW_LLM_CACHE_TTL_HOURS"
+	EnvLLMCacheMaxEntries = "RAGFLOW_LLM_CACHE_MAX_ENTRIES"
 	// Wiki MAP extract history retention for DocEngine GC.
 	EnvWikiMapRetentionDays = "RAGFLOW_WIKI_MAP_RETENTION_DAYS"
 
