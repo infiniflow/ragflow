@@ -2,7 +2,7 @@ import type { Config } from 'jest';
 
 // The clipboard tests use the assistant's real Markdown parser. Transform
 // the ESM-only unified packages and their dependencies for Jest's CJS runtime.
-const markdownModules = [
+const MarkdownModules = [
   'unified|remark|rehype|micromark|mdast|hast|unist|vfile',
   'bail|devlop|escape-string-regexp|hastscript|is-plain-obj|trough|zwitch',
   'ccount|character-entities|decode-named-character-reference|longest-streak',
@@ -10,7 +10,7 @@ const markdownModules = [
   'comma-separated-tokens|space-separated-tokens|web-namespaces',
 ].join('|');
 // The ontology layout and canvas editor also import ESM-only packages.
-const uiModules =
+const UiModules =
   'd3-force|d3-dispatch|d3-quadtree|d3-timer|react-resizable-panels';
 
 const config: Config = {
@@ -38,7 +38,7 @@ const config: Config = {
     '^human-id$': '<rootDir>/__mocks__/human-id.js',
   },
   transformIgnorePatterns: [
-    `/node_modules/(?!(?:${markdownModules})(?:-|/)|(?:${uiModules})/)`,
+    `/node_modules/(?!(?:${MarkdownModules})(?:-|/)|(?:${UiModules})/)`,
   ],
   setupFilesAfterEnv: ['<rootDir>/jest-setup.ts'],
   collectCoverageFrom: [
