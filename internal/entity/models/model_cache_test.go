@@ -135,3 +135,15 @@ func TestCacheAllowsValuesLargerThanOneMiB(t *testing.T) {
 		t.Fatalf("large value cached = (%d bytes, %t), want %d bytes and hit", len(got), ok, len(value))
 	}
 }
+
+// Calls that differ only in repetition penalty must not share a cached reply.
+func TestCacheKeyIncludesRepetitionPenalty(t *testing.T) {
+	key := func(penalty *float64) string {
+		request, _ := prepareChatCacheRequest(nil, &ChatConfig{RepetitionPenalty: penalty})
+		return modelCacheScope{operation: "chat"}.key(request)
+	}
+	unset, low, high := key(nil), key(new(1.1)), key(new(1.5))
+	if unset == low || low == high {
+		t.Fatalf("cache keys are shared: unset=%q low=%q high=%q", unset, low, high)
+	}
+}
