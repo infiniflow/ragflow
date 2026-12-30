@@ -1752,14 +1752,25 @@ func TestChatCompletionsModelOverrideRepetitionPenalty(t *testing.T) {
 			store.dialogs["dialog-1"] = &entity.Chat{
 				ID:           "dialog-1",
 				TenantID:     "tenant-owner",
+				Status:       strPtr("1"),
 				LLMID:        savedModel,
 				LLMSetting:   entity.JSONMap{"repetition_penalty": 1.15},
 				PromptConfig: entity.JSONMap{"parameters": []any{}},
+				KBIDs:        entity.JSONSlice{},
 			}
 			if tt.usesDefault {
 				store.dialogs["dialog-1"].LLMID = ""
 			}
 			store.dialogExists["tenant-owner|dialog-1"] = true
+			db := setupServiceTestDB(t)
+			pushServiceDB(t, db)
+			if err := db.AutoMigrate(&entity.Chat{}); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Create(store.dialogs["dialog-1"]).Error; err != nil {
+				t.Fatal(err)
+			}
+			ctx := serviceTestContext(t, "tenant-owner", "tenant-owner")
 			pipeline := &fakePipeline{resultChan: makeResultChan(AsyncChatResult{Answer: "ok", Final: true})}
 			svc := &ChatSessionService{
 				chatSessionDAO:    store,
@@ -1771,7 +1782,6 @@ func TestChatCompletionsModelOverrideRepetitionPenalty(t *testing.T) {
 					"other-model@default@Provider": "other-row-id",
 				}},
 			}
-			ctx := permission.WithIdentity(t.Context(), "tenant-owner", "tenant-owner")
 			_, err := svc.ChatCompletions(ctx, "dialog-1", "", []map[string]any{{"role": "user", "content": "hi"}},
 				"", nil, tt.model, tt.config, map[string]any{"store_history_messages": false}, false, false, nil)
 			if err != nil {

@@ -1,16 +1,19 @@
 # .rooignore for RAGFlow
-# Purpose: reduce indexing noise, token waste, and accidental reads of generated files
+# Reduce indexing noise and accidental reads of generated files.
 
-# Git / platform
+# Git and CI
 .git/
 .github/
 
-# IDE / local editor
+# IDE and local editor files
 .idea/
 .vscode/
 .trae/
 
-# Python caches / build artifacts
+# Python environments, caches and packaging outputs
+.venv/
+venv/
+env/
 __pycache__/
 *.pyc
 *.pyo
@@ -19,21 +22,13 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 .hypothesis/
-.coverage
 *.egg-info/
 ragflow.egg-info/
 sdk/python/ragflow_sdk.egg-info/
 sdk/python/build/
 sdk/python/dist/
-build/
-dist/
 
-# Virtual environments
-.venv/
-venv/
-env/
-
-# Node / frontend dependencies and build output
+# Frontend dependencies and build outputs
 node_modules/
 web/node_modules/
 web/dist/
@@ -41,7 +36,19 @@ web/build/
 web/.cache/
 *.tsbuildinfo
 
-# Logs / runtime artifacts
+# Native and compiled build outputs
+build/
+dist/
+target/
+bin/
+internal/binding/cpp/build/
+internal/binding/cpp/cmake-build-release/
+internal/binding/cpp/cmake-build-debug/
+
+# Test coverage
+.coverage
+
+# Logs and runtime artifacts
 logs/
 docker/ragflow-logs/
 *.log
@@ -60,7 +67,7 @@ nltk_data/
 uv-x86_64*.tar.gz
 uv-aarch64*.tar.gz
 
-# Temp / data / local storage
+# Temporary files and local storage
 tmp/
 cache/
 backup/
@@ -69,17 +76,10 @@ docker/oceanbase/conf
 docker/oceanbase/data
 docker/seekdb
 
-# Native / compiled build dirs
-target/
-bin/
-internal/binding/cpp/build/
-internal/binding/cpp/cmake-build-release/
-internal/binding/cpp/cmake-build-debug/
-
 # Optional: skip tests and docs from indexing
 # test/
 # tests/
 # docs/
 
-# Ignore Roo's own config file
+# Roo configuration
 .rooignore
