@@ -70,24 +70,8 @@ class Chunk(Base):
         self.document_keyword = _first_str(self.document_keyword) or docnm
         self.document_name = _first_str(self.document_name) or self.document_keyword
 
-    def to_json(self):
-        res = super().to_json()
-        if getattr(self, "compile_kwd", None):
-            res["compile_kwd"] = self.compile_kwd
-        if getattr(self, "source_doc_ids", None):
-            res["source_doc_ids"] = self.source_doc_ids
-        if getattr(self, "source_image_id", None):
-            res["source_image_id"] = self.source_image_id
-        if getattr(self, "mom_id", None):
-            res["mom_id"] = self.mom_id
-        if getattr(self, "image_refs", None):
-            res["image_refs"] = self.image_refs
-        if getattr(self, "matched_image_descriptions", None):
-            res["matched_image_descriptions"] = self.matched_image_descriptions
-        return res
-
-    def update(self, update_message):
-        res = self.post("/datasets/{}/documents/{}/chunks/{}".format(self.dataset_id, self.document_id, self.id), update_message)
+    def update(self, update_message: dict):
+        res = self.patch(f"/datasets/{self.dataset_id}/documents/{self.document_id}/chunks/{self.id}", update_message)
+        res = res.json()
         if res.get("code") != 0:
-            raise ChunkUpdateError(code=res.get("code"), message=res.get("message"), details=res)
-        return True
+            raise ChunkUpdateError(code=res.get("code"), message=res.get("message"), details=res.get("details"))
