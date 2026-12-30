@@ -131,14 +131,12 @@ func TestSerpWiz_ClampedIntParsingAndResultTrimming(t *testing.T) {
 
 func TestSerpWiz_GuardrailsSkipUpstream(t *testing.T) {
 	t.Parallel()
-	runSearchGuardrailCases(t, []searchGuardrailCase{
-		{"blank query", "key", `{"query":"   "}`, ""},
-		{"missing key", "  ", `{"query":"q"}`, "serpwiz: api_key is required"},
-		{"bad time_period", "key", `{"query":"q","time_period":"last_decade"}`, "serpwiz: time_period must be one of"},
-		{"overlong query", "key", fmt.Sprintf(`{"query":"%s"}`, strings.Repeat("a", serpWizMaxQueryRunes+1)), "serpwiz: query must be at most"},
-	}, func(helper *HTTPHelper, apiKey string) einotool.InvokableTool {
+	runSearchGuardrailCases(t, "serpwiz", func(helper *HTTPHelper, apiKey string) einotool.InvokableTool {
 		return newSerpWizTool(helper, apiKey, serpWizDefaults{})
-	})
+	},
+		searchGuardrailCase{"bad time_period", "key", `{"query":"q","time_period":"last_decade"}`, "serpwiz: time_period must be one of"},
+		searchGuardrailCase{"overlong query", "key", fmt.Sprintf(`{"query":"%s"}`, strings.Repeat("a", serpWizMaxQueryRunes+1)), "serpwiz: query must be at most"},
+	)
 }
 
 func TestSerpWiz_StatusAndRedirectHandling(t *testing.T) {

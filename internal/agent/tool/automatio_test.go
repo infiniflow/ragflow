@@ -98,13 +98,9 @@ func TestAutomatio_ResultsAreTrimmed(t *testing.T) {
 
 func TestAutomatio_GuardrailsSkipUpstream(t *testing.T) {
 	t.Parallel()
-	runSearchGuardrailCases(t, []searchGuardrailCase{
-		{"blank query", "key", `{"query":"   "}`, ""},
-		{"missing key", "  ", `{"query":"q"}`, "automatio: api_key is required"},
-		{"bad arguments", "key", `{`, "automatio: parse arguments"},
-	}, func(helper *HTTPHelper, apiKey string) einotool.InvokableTool {
+	runSearchGuardrailCases(t, "automatio", func(helper *HTTPHelper, apiKey string) einotool.InvokableTool {
 		return newAutomatioTool(helper, apiKey, automatioDefaults{})
-	})
+	}, searchGuardrailCase{"bad arguments", "key", `{`, "automatio: parse arguments"})
 }
 
 func TestAutomatio_FailedResponses(t *testing.T) {

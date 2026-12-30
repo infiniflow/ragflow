@@ -104,9 +104,15 @@ type searchGuardrailCase struct {
 	name, apiKey, args, wantErr string
 }
 
-func runSearchGuardrailCases(t *testing.T, cases []searchGuardrailCase, newTool func(helper *HTTPHelper, apiKey string) einotool.InvokableTool) {
+// runSearchGuardrailCases runs the blank-query and missing-key cases every
+// keyed search tool shares, then the provider's own cases.
+func runSearchGuardrailCases(t *testing.T, provider string, newTool func(helper *HTTPHelper, apiKey string) einotool.InvokableTool, own ...searchGuardrailCase) {
 	t.Helper()
-	for _, tc := range cases {
+	shared := []searchGuardrailCase{
+		{"blank query", "key", `{"query":"   "}`, ""},
+		{"missing key", "  ", `{"query":"q"}`, provider + ": api_key is required"},
+	}
+	for _, tc := range append(shared, own...) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			helper, _, hits := mockSearchServer(t, http.StatusOK, `{"results":[{"title":"x"}]}`)
