@@ -99,6 +99,7 @@ func (e *Engine) InsertMetadata(ctx context.Context, metadata []map[string]inter
 
 	// Build bulk request body
 	var buf bytes.Buffer
+	encodedCount := 0
 	for _, doc := range metadata {
 		docIDRaw, hasID := doc["id"]
 		kbIDRaw, hasKBID := doc["kb_id"]
@@ -128,6 +129,7 @@ func (e *Engine) InsertMetadata(ctx context.Context, metadata []map[string]inter
 		if err := json.NewEncoder(&buf).Encode(doc); err != nil {
 			return nil, fmt.Errorf("failed to encode document: %w", err)
 		}
+		encodedCount++
 	}
 
 	// Execute bulk request
@@ -139,12 +141,12 @@ func (e *Engine) InsertMetadata(ctx context.Context, metadata []map[string]inter
 
 	// A bulk request can index some documents and reject or omit others, so
 	// validate the response shape and every item status.
-	if err := esoscommon.CheckBulkResult("opensearch", bulkResponse, indexName, len(metadata)); err != nil {
+	if err := esoscommon.CheckBulkResult("opensearch", bulkResponse, indexName, encodedCount); err != nil {
 		common.Error("Bulk metadata insert failed", err, zap.String("index_name", indexName))
 		return nil, err
 	}
 
-	common.Info("OpenSearchConnection.InsertMetadata result", zap.String("index_name", indexName), zap.Int("count", len(metadata)))
+	common.Info("OpenSearchConnection.InsertMetadata result", zap.String("index_name", indexName), zap.Int("count", encodedCount))
 	return []string{}, nil
 }
 

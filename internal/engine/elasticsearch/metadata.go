@@ -104,6 +104,7 @@ func (e *Engine) InsertMetadata(ctx context.Context, metadata []map[string]inter
 
 	// Build bulk request body
 	var buf bytes.Buffer
+	encodedCount := 0
 	for _, doc := range metadata {
 		docIDRaw, hasID := doc["id"]
 		kbIDRaw, hasKBID := doc["kb_id"]
@@ -133,6 +134,7 @@ func (e *Engine) InsertMetadata(ctx context.Context, metadata []map[string]inter
 		if err := json.NewEncoder(&buf).Encode(doc); err != nil {
 			return nil, fmt.Errorf("failed to encode document: %w", err)
 		}
+		encodedCount++
 	}
 
 	// Execute bulk request
@@ -164,12 +166,12 @@ func (e *Engine) InsertMetadata(ctx context.Context, metadata []map[string]inter
 	// Check for errors or incomplete acknowledgements in the bulk response.
 	// ES reports HTTP 200 even when individual bulk items fail or items are
 	// omitted, so verify the response shape and every item status.
-	if err := esoscommon.CheckBulkResult("elasticsearch", bulkResponse, indexName, len(metadata)); err != nil {
+	if err := esoscommon.CheckBulkResult("elasticsearch", bulkResponse, indexName, encodedCount); err != nil {
 		common.Error("Elasticsearch bulk request failed", err)
 		return nil, err
 	}
 
-	common.Info("ElasticsearchConnection.InsertMetadata result", zap.String("index_name", indexName), zap.Int("count", len(metadata)))
+	common.Info("ElasticsearchConnection.InsertMetadata result", zap.String("index_name", indexName), zap.Int("count", encodedCount))
 	return []string{}, nil
 }
 

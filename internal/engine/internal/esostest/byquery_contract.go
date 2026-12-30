@@ -72,6 +72,18 @@ func RunMetadataByQueryContracts(t *testing.T, newEngine func(*testing.T, http.R
 	t.Run("InsertMetadataRejectsIncompleteBulk", func(t *testing.T) {
 		assertIncompleteBulkMetadataRejected(t, newEngine)
 	})
+	t.Run("InsertMetadataCountsOnlyEncodedDocs", func(t *testing.T) {
+		eng := newEngine(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return jsonResponse(http.StatusOK, `{"took":1,"errors":false,"items":[{"index":{"_id":"doc-1","status":201}}]}`), nil
+		}))
+		docs := []map[string]any{
+			{"id": "doc-1", "kb_id": "kb-1", "meta_fields": map[string]any{"author": "a"}},
+			{},
+		}
+		if _, err := eng.InsertMetadata(t.Context(), docs, "t1"); err != nil {
+			t.Fatalf("InsertMetadata failed for mixed batch with 1 encoded doc and 1 ack: %v", err)
+		}
+	})
 }
 
 // AssertIncompleteByQueryRejected runs the standard incomplete HTTP 200
