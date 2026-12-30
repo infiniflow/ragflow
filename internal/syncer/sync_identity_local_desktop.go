@@ -20,6 +20,7 @@ package syncer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	fsconnector "ragflow/internal/syncer/connector/filesystem"
 	"strings"
@@ -67,6 +68,11 @@ type localFilesystemPolicy struct {
 	sourceIDByDoc map[string]string
 	fsBySourceID  map[string]localsource.FileState
 	claimed       map[string]bool
+	// failedParseTasks holds the latest FAILED ingestion task per document as of
+	// policy construction. It is read-only after construction (CanSkipUnchanged
+	// may be called concurrently). Keeping the set in memory avoids one SQLite
+	// query per unchanged file on large trees.
+	failedParseTasks map[string]*entity.IngestionTask
 }
 
 func newLocalFilesystemPolicy(ctx context.Context, taskContext dao.SyncTaskContext) (*localFilesystemPolicy, error) {
@@ -84,18 +90,19 @@ func newLocalFilesystemPolicy(ctx context.Context, taskContext dao.SyncTaskConte
 	root, _ := config["root"].(string)
 
 	p := &localFilesystemPolicy{
-		kbID:          kbID,
-		connectorID:   connectorID,
-		sourceType:    sourceType,
-		root:          root,
-		embdID:        taskContext.Knowledgebase.EmbdID,
-		byID:          map[string]entity.Document{},
-		byLocator:     map[string][]string{},
-		byContent:     map[string][]string{},
-		locatorByDoc:  map[string]string{},
-		sourceIDByDoc: map[string]string{},
-		fsBySourceID:  map[string]localsource.FileState{},
-		claimed:       map[string]bool{},
+		kbID:             kbID,
+		connectorID:      connectorID,
+		sourceType:       sourceType,
+		root:             root,
+		embdID:           taskContext.Knowledgebase.EmbdID,
+		byID:             map[string]entity.Document{},
+		byLocator:        map[string][]string{},
+		byContent:        map[string][]string{},
+		locatorByDoc:     map[string]string{},
+		sourceIDByDoc:    map[string]string{},
+		fsBySourceID:     map[string]localsource.FileState{},
+		claimed:          map[string]bool{},
+		failedParseTasks: map[string]*entity.IngestionTask{},
 	}
 
 	var docs []entity.Document
@@ -117,6 +124,25 @@ func newLocalFilesystemPolicy(ctx context.Context, taskContext dao.SyncTaskConte
 		}
 		if d.ContentHash != nil && *d.ContentHash != "" {
 			p.byContent[*d.ContentHash] = append(p.byContent[*d.ContentHash], d.ID)
+		}
+	}
+	if len(docs) > 0 {
+		docIDs := make([]string, 0, len(docs))
+		for _, d := range docs {
+			docIDs = append(docIDs, d.ID)
+		}
+		var failedTasks []*entity.IngestionTask
+		if err := dao.DB.WithContext(ctx).
+			Select("document_id", "status", "update_time", "update_date", "create_time").
+			Where("dataset_id = ? AND status = ? AND document_id IN ?", kbID, common.FAILED, docIDs).
+			Order("COALESCE(create_time, 0) DESC").
+			Find(&failedTasks).Error; err != nil {
+			return nil, err
+		}
+		for _, task := range failedTasks {
+			if _, seen := p.failedParseTasks[task.DocumentID]; !seen {
+				p.failedParseTasks[task.DocumentID] = task
+			}
 		}
 	}
 
@@ -286,10 +312,15 @@ func (p *localFilesystemPolicy) CanSkipUnchanged(sd syncerconnector.SourceDocume
 	}
 	// Both content_hash and source_revision are written together at the very end
 	// of afterSyncDocumentUpsert (after parse enqueue succeeded). Equality with
-	// the source content hash therefore proves a fully acknowledged revision.
-	return resolved.StoredFingerprint == sd.Fingerprint &&
-		resolved.StoredRevision == sd.Fingerprint &&
-		resolved.StoredLocator == sd.Locator
+	// the source content hash proves the revision was enqueued, but not that
+	// parsing succeeded: a FAILED task past its cooldown must reach Upsert so
+	// ensureSyncDocumentPostWrite can re-enqueue it.
+	if resolved.StoredFingerprint != sd.Fingerprint ||
+		resolved.StoredRevision != sd.Fingerprint ||
+		resolved.StoredLocator != sd.Locator {
+		return false
+	}
+	return !service.ShouldRetryFailedParse(p.failedParseTasks[resolved.DocID], time.Now())
 }
 
 func (p *localFilesystemPolicy) relFor(sourceID, docID string) string {
@@ -392,21 +423,26 @@ func (p *localFilesystemPolicy) Retain(ctx context.Context, sourceID string) (st
 }
 
 // Prune removes only source documents absent from the complete on-disk
-// snapshot's retained set (mirrors the default prune behaviour).
+// snapshot's retained set (mirrors the default prune behaviour). A failed
+// removal does not stop the rest of the batch: errors are joined and returned
+// after every candidate has been attempted, so the failed ones can be retried
+// on the next pass without stranding the others.
 func (p *localFilesystemPolicy) Prune(ctx context.Context, load func(context.Context) (map[string]struct{}, error), retain map[string]struct{}, remove func(context.Context, string) error) (int64, error) {
 	existing, err := load(ctx)
 	if err != nil {
 		return 0, err
 	}
 	var removed int64
+	var errs []error
 	for docID := range existing {
 		if _, ok := retain[docID]; ok {
 			continue
 		}
 		if err := remove(ctx, docID); err != nil {
-			return removed, err
+			errs = append(errs, err)
+			continue
 		}
 		removed++
 	}
-	return removed, nil
+	return removed, errors.Join(errs...)
 }

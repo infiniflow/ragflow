@@ -126,7 +126,12 @@ func TestIsRetryableWriteError(t *testing.T) {
 		{"connection refused", syscall.ECONNREFUSED, true},
 		{"sqlite busy", codedError(5), true},
 		{"sqlite locked", codedError(6), true},
+		{"sqlite busy recovery extended", codedError(261), true},
+		{"sqlite busy snapshot extended", codedError(517), true},
+		{"sqlite locked shared cache extended", codedError(262), true},
+		{"sqlite busy timeout extended", codedError(773), true},
 		{"sqlite constraint", codedError(19), false},
+		{"sqlite foreign key extended", codedError(787), false},
 		{"plain", errors.New("boom"), false},
 		{"nil", nil, false},
 	}

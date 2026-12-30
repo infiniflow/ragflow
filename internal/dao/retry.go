@@ -111,11 +111,13 @@ func isRetryableWriteError(err error) bool {
 		}
 		return false
 	}
-	// Both SQLite drivers this build can use report codes through Code() int;
-	// 5 is SQLITE_BUSY, 6 is SQLITE_LOCKED.
+	// Both SQLite drivers this build can use report codes through Code() int.
+	// Mask to the primary result code: extended codes such as SQLITE_BUSY_RECOVERY
+	// (261) and SQLITE_BUSY_SNAPSHOT (517) keep 5 (SQLITE_BUSY) or 6 (SQLITE_LOCKED)
+	// in the low 8 bits.
 	var coded interface{ Code() int }
 	if errors.As(err, &coded) {
-		switch coded.Code() {
+		switch coded.Code() & 0xff {
 		case 5, 6:
 			return true
 		}

@@ -33,6 +33,7 @@ import (
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
+	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/dao/localsource"
 	"ragflow/internal/entity"
@@ -55,7 +56,7 @@ func setupLocalPolicyDB(t *testing.T) (*gorm.DB, string) {
 		return db
 	}
 	db := openDB()
-	if err := db.AutoMigrate(&entity.Document{}); err != nil {
+	if err := db.AutoMigrate(&entity.Document{}, &entity.IngestionTask{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := localsource.EnsureSchema(context.Background(), db); err != nil {
@@ -526,5 +527,94 @@ func TestCandidateOwnedElsewhereAndFallbackNotClaimed(t *testing.T) {
 	}
 	if res.DocID == newID || res.DocID == "" {
 		t.Fatalf("fallback returned claimed newID %q (res=%+v)", newID, res)
+	}
+}
+
+func TestLocalFilesystemPolicyPruneAggregatesErrors(t *testing.T) {
+	p := &localFilesystemPolicy{}
+	existing := map[string]struct{}{"d1": {}, "d2": {}, "d3": {}, "d4": {}}
+	retain := map[string]struct{}{"d2": {}}
+	blockedErr := errors.New("document d3 is RUNNING")
+	attempted := map[string]int{}
+	remove := func(_ context.Context, docID string) error {
+		attempted[docID]++
+		if docID == "d3" {
+			return blockedErr
+		}
+		return nil
+	}
+	removed, err := p.Prune(context.Background(), func(context.Context) (map[string]struct{}, error) {
+		return existing, nil
+	}, retain, remove)
+
+	if !errors.Is(err, blockedErr) {
+		t.Fatalf("Prune error = %v, want joined RUNNING error", err)
+	}
+	if removed != 2 {
+		t.Fatalf("removed = %d, want 2 (d1 and d4 removed despite d3 failing)", removed)
+	}
+	for _, id := range []string{"d1", "d3", "d4"} {
+		if attempted[id] != 1 {
+			t.Fatalf("remove(%q) attempted %d times, want 1", id, attempted[id])
+		}
+	}
+	if attempted["d2"] != 0 {
+		t.Fatal("retained document was removed")
+	}
+}
+
+func TestLocalFilesystemPolicyCanSkipUnchangedRespectsFailedParseCooldown(t *testing.T) {
+	db, _ := setupLocalPolicyDB(t)
+	ctx := context.Background()
+	fp := "hash-abc"
+	locA := "notes/a.md"
+	locB := "notes/b.md"
+	nameA, nameB := "a.md", "b.md"
+	nameAPtr, nameBPtr := &nameA, &nameB
+	for _, d := range []entity.Document{
+		{ID: "doc-a", Name: nameAPtr, ParserConfig: entity.JSONMap{}, KbID: "kb-1", SourceType: "filesystem/conn-1", ContentHash: &fp, SourceRevision: &fp, SourceLocator: &locA},
+		{ID: "doc-b", Name: nameBPtr, ParserConfig: entity.JSONMap{}, KbID: "kb-1", SourceType: "filesystem/conn-1", ContentHash: &fp, SourceRevision: &fp, SourceLocator: &locB},
+	} {
+		d.UserID = "user-1"
+		d.Suffix = "md"
+		d.Type = "md"
+		d.ParserID = "naive"
+		d.CreatedBy = "user-1"
+		if err := db.Create(&d).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	stale := now.Add(-2 * service.SyncFailedParseRetryCooldown)
+	staleMs := stale.UnixMilli()
+	nowMs := now.UnixMilli()
+	for _, task := range []entity.IngestionTask{
+		{ID: "task-a", DocumentID: "doc-a", DatasetID: "kb-1", UserID: "user-1", Status: common.FAILED, BaseModel: entity.BaseModel{UpdateTime: &staleMs, UpdateDate: &stale}},
+		{ID: "task-b", DocumentID: "doc-b", DatasetID: "kb-1", UserID: "user-1", Status: common.FAILED, BaseModel: entity.BaseModel{UpdateTime: &nowMs, UpdateDate: &now}},
+	} {
+		if err := db.Create(&task).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	root := t.TempDir()
+	p, err := newLocalFilesystemPolicy(ctx, dao.SyncTaskContext{
+		Knowledgebase: entity.Knowledgebase{ID: "kb-1", EmbdID: "embd"},
+		Connector: entity.Connector{
+			ID: "conn-1", Source: "filesystem", Config: entity.ConnectorConfig{"root": root},
+		},
+	})
+	if err != nil {
+		t.Fatalf("newLocalFilesystemPolicy: %v", err)
+	}
+	sdA := syncerconnector.SourceDocument{Fingerprint: fp, Locator: locA}
+	resA := service.ResolvedDocumentID{DocID: "doc-a", StoredFingerprint: fp, StoredRevision: fp, StoredLocator: locA}
+	if p.CanSkipUnchanged(sdA, resA) {
+		t.Fatal("FAILED parse past cooldown must not be skipped as unchanged")
+	}
+	sdB := syncerconnector.SourceDocument{Fingerprint: fp, Locator: locB}
+	resB := service.ResolvedDocumentID{DocID: "doc-b", StoredFingerprint: fp, StoredRevision: fp, StoredLocator: locB}
+	if !p.CanSkipUnchanged(sdB, resB) {
+		t.Fatal("FAILED parse inside cooldown should still be skipped by CanSkipUnchanged")
 	}
 }
