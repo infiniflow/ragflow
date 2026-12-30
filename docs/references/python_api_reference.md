@@ -2370,7 +2370,7 @@ The number of memories on each page. Defaults to `50`.
 
 ##### tenant_id: `string` or `list[str]`, *Optional*
 
-The owner's ID, supports search multiple IDs.
+The resource owner ID(s) to filter by; sent as the `owner_ids` query parameter (supports repeated keys and comma-separated values). Matches `memory.user_id`, falling back to `memory.tenant_id` when `user_id` is empty.
 
 ##### memory_type: `string` or `list[str]`, *Optional*
 

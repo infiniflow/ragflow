@@ -5961,14 +5961,14 @@ Failure:
 
 ### List Memory
 
-**GET** `/api/v1/memories?tenant_id={tenant_ids}&memory_type={memory_types}&storage_type={storage_type}&keywords={keywords}&page={page}&page_size={page_size}`
+**GET** `/api/v1/memories?owner_ids={owner_ids}&memory_type={memory_types}&storage_type={storage_type}&keywords={keywords}&page={page}&page_size={page_size}`
 
 List memories.
 
 #### Request
 
 - Method: GET
-- URL:  `/api/v1/memories?tenant_id={tenant_ids}&memory_type={memory_types}&storage_type={storage_type}&keywords={keywords}&page={page}&page_size={page_size}`
+- URL:  `/api/v1/memories?owner_ids={owner_ids}&memory_type={memory_types}&storage_type={storage_type}&keywords={keywords}&page={page}&page_size={page_size}`
 - Headers:
   - `'Content-Type: application/json'`
   - `'Authorization: Bearer <YOUR_API_KEY>'`
@@ -5982,9 +5982,9 @@ curl --location 'http://{address}/api/v1/memories?keywords=&page_size=50&page=1&
 
 ##### Query parameters
 
-- `tenant_id`: `string` or `list[string]`, *Optional*
+- `owner_ids`: `string` or `list[string]`, *Optional*
 
-  The owner's ID, supports search multiple IDs.
+  Resource owner user IDs (supports repeated keys and comma-separated values). Matches `memory.user_id`, falling back to `memory.tenant_id` when `user_id` is empty.
 
 - `memory_type`: `enum<string>` or `list[enum<string>]`, *Optional*
 
