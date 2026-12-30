@@ -126,7 +126,12 @@ class Session(Base):
             raise Exception(f"Unknown session type: {self.__session_type}")  # noqa: TRY002
 
         if stream:
-            yield from self._stream_messages(res)
+            last_content = ""
+            for message in self._stream_messages(res):
+                if message.content:
+                    last_content = message.content
+                yield message
+            self._record_exchange(question, last_content)
             return
 
         try:
@@ -135,7 +140,28 @@ class Session(Base):
             raise Exception(f"Invalid response {res}")  # noqa: TRY002
         if json_data.get("code", 0) != 0:
             raise Exception(json_data.get("message", "Unknown API error"))  # noqa: TRY002
-        yield self._structure_answer(json_data["data"], include_agent_metadata=self.__session_type == "agent")
+        answer = self._structure_answer(json_data["data"], include_agent_metadata=self.__session_type == "agent")
+        self._record_exchange(question, answer.content)
+        yield answer
+
+    def _record_exchange(self, question, answer_content):
+        """Append one ask() exchange to the local history exactly once.
+
+        The server history already contains the current user message, so
+        merging it and also appending the local question would duplicate
+        that message; only the local copy is appended here, and it is
+        skipped when the history already ends with the same user message.
+        """
+        if not isinstance(self.messages, list):
+            self.messages = []
+        if question:
+            last = self.messages[-1] if self.messages else None
+            already_recorded = isinstance(last, dict) and last.get("role") == "user" and last.get("content") == question
+            if not already_recorded:
+                self.messages.append({"role": "user", "content": question})
+        if answer_content:
+            self.messages.append({"role": "assistant", "content": answer_content})
+        self.message = self.messages
 
     def _stream_messages(self, res):
         # SSE is UTF-8 by spec (HTML5 §9.2.1), but requests decodes with the
