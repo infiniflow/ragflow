@@ -264,10 +264,19 @@ func (s *DocumentService) Upsert(ctx context.Context, input service.DocumentUpse
 	}
 	if syncDocumentMoved(existing, w) {
 		// Same revision, different path: the source renamed or moved the file.
-		// Update the address only; the chunks and vectors still describe the
-		// same bytes, so nothing is re-parsed.
+		// Update the address without discarding healthy chunks and vectors; if
+		// the previous parse failed, the retry check below can still enqueue it.
 		if err := s.applySyncDocumentMove(ctx, input, existing, filename, w); err != nil {
 			return service.DocumentUpsertResult{}, err
+		}
+		if input.AutoParse {
+			task, taskErr := s.ingestionTaskDAO.GetByDocumentID(ctx, dao.DB, existing.ID)
+			if taskErr != nil {
+				return service.DocumentUpsertResult{}, taskErr
+			}
+			if err := s.retryFailedSyncParseIfNeeded(ctx, input, existing, task); err != nil {
+				return service.DocumentUpsertResult{}, err
+			}
 		}
 		return service.DocumentUpsertResult{DocID: input.DocumentID, Action: service.DocumentActionUpdated}, nil
 	}
@@ -465,6 +474,14 @@ func withSyncDocumentPublication(ctx context.Context, input service.DocumentUpse
 		defer cancel()
 	}
 	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if tx.Dialector.Name() == "sqlite" {
+			// SQLite ignores FOR UPDATE: take the writer lock before
+			// GuardPublication and the write closure read, so deferred snapshot
+			// upgrades cannot fail with SQLITE_BUSY / SQLITE_BUSY_SNAPSHOT.
+			if err := tx.Exec("UPDATE document SET id = id WHERE id = ?", input.DocumentID).Error; err != nil {
+				return err
+			}
+		}
 		connector := input.TaskContext.Connector
 		if strings.EqualFold(connector.Source, "sharepoint") {
 			current, err := dao.NewConnectorDAO().GetByIDForUpdate(ctx, tx, connector.ID)
@@ -615,14 +632,54 @@ func (s *DocumentService) ensureSyncDocumentPostWrite(ctx context.Context, input
 	if err != nil {
 		return err
 	}
-	if task != nil {
+	return s.retryFailedSyncParseIfNeeded(ctx, input, doc, task)
+}
+
+// retryFailedSyncParseIfNeeded enqueues parsing for an unchanged or moved
+// document when it has no task row yet, or when its last parse ended FAILED and
+// the retry cooldown has elapsed. Tasks in any other state, and FAILED tasks
+// still inside their cooldown, are left untouched.
+func (s *DocumentService) retryFailedSyncParseIfNeeded(ctx context.Context, input service.DocumentUpsertInput, doc *entity.Document, task *entity.IngestionTask) error {
+	if !input.AutoParse {
+		return nil
+	}
+	if task != nil && !service.ShouldRetryFailedParse(task, time.Now()) {
 		return nil
 	}
 	parseCtx, err := syncDocumentParseContext(ctx, input.TaskContext)
 	if err != nil {
 		return err
 	}
-	return s.StartParseDocuments(parseCtx, doc, &input.TaskContext.Knowledgebase, StartParseOptions{})
+	// A FAILED task may have left partial chunks behind; clear them together
+	// with the terminal task row so the retry runs under a fresh identity.
+	//
+	// Cleanup deletes the FAILED task row before purging caches and engine
+	// chunks, and enqueue happens after cleanup. Clear the content_hash
+	// acknowledgement first (the same contract as publishSyncDocumentTx): if
+	// cleanup or enqueue fails, no FAILED row remains, so an acknowledged hash
+	// would make the next scan skip the document forever. Restore it only after
+	// parse enqueue succeeds, even if the caller's context was canceled meanwhile.
+	previousHash := ""
+	if doc.ContentHash != nil {
+		previousHash = *doc.ContentHash
+	}
+	if err := dao.DB.WithContext(ctx).Model(&entity.Document{}).
+		Where("id = ?", doc.ID).
+		Update("content_hash", "").Error; err != nil {
+		return err
+	}
+	if err := s.StartParseDocuments(parseCtx, doc, &input.TaskContext.Knowledgebase, StartParseOptions{RerunWithDelete: task != nil}); err != nil {
+		return err
+	}
+	ackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupBatchTimeout)
+	defer cancel()
+	if err := dao.DB.WithContext(ackCtx).Model(&entity.Document{}).
+		Where("id = ?", doc.ID).
+		Update("content_hash", previousHash).Error; err != nil {
+		return err
+	}
+	doc.ContentHash = &previousHash
+	return nil
 }
 
 // updateSyncDocumentFile updates the file-manager row linked to a synced document.
