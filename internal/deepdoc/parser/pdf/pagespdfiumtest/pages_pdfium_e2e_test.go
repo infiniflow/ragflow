@@ -32,6 +32,7 @@ import (
 
 	deepdocpdf "ragflow/internal/deepdoc/parser/pdf"
 	deepdoctype "ragflow/internal/deepdoc/parser/pdf/type"
+	doctype "ragflow/internal/deepdoc/parser/type"
 )
 
 // noopDocAnalyzer reports unhealthy and returns empty results, forcing the
@@ -50,7 +51,8 @@ func (noopDocAnalyzer) OCRDetect(context.Context, image.Image) ([]deepdoctype.OC
 func (noopDocAnalyzer) OCRRecognize(context.Context, image.Image) ([]deepdoctype.OCRText, error) {
 	return nil, nil
 }
-func (noopDocAnalyzer) Health() bool { return false }
+func (noopDocAnalyzer) Table() doctype.TableBuilder { return doctype.NoopTableBuilder{} }
+func (noopDocAnalyzer) Health() bool                { return false }
 
 // pageKeys extracts the set of processed page numbers from PageHeight.
 func pageKeys(m map[int]float64) map[int]struct{} {
@@ -102,7 +104,10 @@ func TestPagesRealPdf_PdfiumFilter(t *testing.T) {
 		cfg := deepdoctype.DefaultParserConfig()
 		cfg.Pages = [][]int{{1, 1}}
 		p := deepdocpdf.NewParser(cfg)
-		result, err := p.ParseRaw(t.Context(), eng, mock)
+		localParser := deepdocpdf.NewLocalPageParser(p, func() (doctype.DocAnalyzer, bool) {
+			return mock, true
+		})
+		result, err := p.ParseWithPageClient(t.Context(), eng, localParser)
 		if err != nil {
 			t.Fatalf("ParseRaw: %v", err)
 		}
@@ -119,7 +124,10 @@ func TestPagesRealPdf_PdfiumFilter(t *testing.T) {
 	// Group 2: control — no Pages restriction -> all pages.
 	t.Run("no pages -> all pages (control)", func(t *testing.T) {
 		p := deepdocpdf.NewParser(deepdoctype.DefaultParserConfig())
-		result, err := p.ParseRaw(t.Context(), eng, mock)
+		localParser := deepdocpdf.NewLocalPageParser(p, func() (doctype.DocAnalyzer, bool) {
+			return mock, true
+		})
+		result, err := p.ParseWithPageClient(t.Context(), eng, localParser)
 		if err != nil {
 			t.Fatalf("ParseRaw: %v", err)
 		}
@@ -135,7 +143,10 @@ func TestPagesRealPdf_PdfiumFilter(t *testing.T) {
 			cfg := deepdoctype.DefaultParserConfig()
 			cfg.Pages = [][]int{{1, 1}, {total, total}}
 			p := deepdocpdf.NewParser(cfg)
-			result, err := p.ParseRaw(t.Context(), eng, mock)
+			localParser := deepdocpdf.NewLocalPageParser(p, func() (doctype.DocAnalyzer, bool) {
+				return mock, true
+			})
+			result, err := p.ParseWithPageClient(t.Context(), eng, localParser)
 			if err != nil {
 				t.Fatalf("ParseRaw: %v", err)
 			}

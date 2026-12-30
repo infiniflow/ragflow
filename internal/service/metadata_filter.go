@@ -242,7 +242,7 @@ func GenMetaFilter(ctx context.Context, chatModel *modelModule.ChatModel, metaDa
 	}
 
 	// Call LLM using ChatModel
-	response, err := chatModel.ChatWithMessages(ctx, messages, nil, nil)
+	response, err := chatModel.ChatWithMessages(ctx, messages, nil, nil, modelModule.ModelCallTaskMetadataFilter)
 	if err != nil {
 		common.Warn("ChatWithMessages failed for GenMetaFilter",
 			zap.String("model",

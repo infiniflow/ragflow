@@ -35,6 +35,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
+	"ragflow/internal/service/historycodec"
 )
 
 func TestBuildAgentMessageEventsThinkingProtocol(t *testing.T) {
@@ -1103,15 +1104,21 @@ func TestGetAgentSessionServiceSuccess(t *testing.T) {
 	createAgentSessionTestConversation(t, "session-1", "canvas-1", "user-1", 1000)
 
 	ctx := serviceTestContext(t, "user-1", "user-1")
-	if err := dao.NewAPI4ConversationDAO().UpdateHistory(ctx, dao.DB, "session-1", "canvas-1", nil, dao.ConversationHistoryUpdate{
+	if err := NewAPIConversationHistoryStore().UpdateHistory(ctx, dao.DB, "session-1", "canvas-1", nil, ConversationHistoryUpdate{
 		Message: map[string]interface{}{"role": "assistant", "content": "answer", "reference": map[string]interface{}{
-			"chunks":   []interface{}{map[string]interface{}{"chunk_id": "chunk", "doc_id": "document", "content_with_weight": "evidence"}},
+			"chunks": []interface{}{
+				map[string]interface{}{
+					"chunk_id": "chunk", "doc_id": "document", "content_with_weight": "evidence",
+					"extra": map[string]interface{}{entity.ChunkImageRefsKey: []entity.ChunkImageRef{{ImageID: "dataset-image", TextOffset: 2}}},
+				},
+				map[string]interface{}{"id": "a81bbd7997f7c9f0", "chunk_id": "4230998055aafcb5", "doc_id": "4230998055aafcb5", "content": "web result"},
+			},
 			"doc_aggs": []interface{}{},
 		}},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	session, code, err := NewAgentService().GetAgentSession(ctx, "canvas-1", "session-1", false, entity.ConversationHistoryOptions{IncludeReference: true})
+	session, code, err := NewAgentService().GetAgentSession(ctx, "canvas-1", "session-1", false, historycodec.ConversationHistoryOptions{IncludeReference: true})
 	if err != nil {
 		t.Fatalf("GetAgentSession failed: %v", err)
 	}
@@ -1133,8 +1140,16 @@ func TestGetAgentSessionServiceSuccess(t *testing.T) {
 		t.Fatalf("answer reference is not an object: %v", messages[1])
 	}
 	chunks := reference["chunks"].([]interface{})
-	if len(chunks) != 1 || chunks[0].(map[string]interface{})["document_id"] != "document" || chunks[0].(map[string]interface{})["id"] != "chunk" {
+	if len(chunks) != 2 || chunks[0].(map[string]interface{})["document_id"] != "document" || chunks[0].(map[string]interface{})["id"] != "chunk" {
 		t.Fatalf("unexpected reference chunks: %v", chunks)
+	}
+	images := entity.DecodeChunkImageRefs(chunks[0].(map[string]interface{}))
+	if len(images) != 1 || images[0].ImageID != "dataset-image" || images[0].TextOffset != 2 {
+		t.Fatalf("saved chunk lost its image references: %v", images)
+	}
+	web := chunks[1].(map[string]interface{})
+	if web["id"] != "a81bbd7997f7c9f0" || web["chunk_id"] != "4230998055aafcb5" || web["document_id"] != "4230998055aafcb5" {
+		t.Fatalf("saved web reference lost a citation or document identifier: %v", web)
 	}
 	body, err := json.Marshal(session)
 	if err != nil {

@@ -16,17 +16,10 @@
 
 package common
 
-// DeepCopyMap returns a deep copy of a string-keyed map. Nested maps and slices
-// are copied recursively; every other value (primitives, structs,
-// pointers) is returned by reference, except []byte which is copied
-// defensively so a caller that mutates the copy cannot corrupt the original.
-// This matches the legacy per-package deepCopyMap copies used by the parser
-// config, DSL reset, graph scratchpad, and DSL normalize packages, whose
-// values are JSON-native (decoded from or destined for JSON), so sharing
-// non-collection values by reference is safe. The graph checkpoint package
-// keeps its own deep-copy helper that JSON-round-trips values (int -> float64),
-// a deliberately different contract, and is not consolidated here.
-//
+import "slices"
+
+// DeepCopyMap recursively copies JSON maps and arrays, including typed
+// vectors, keyword lists, integer slices and bytes. Other values are shared.
 // A nil input returns nil.
 func DeepCopyMap(src map[string]any) map[string]any {
 	if src == nil {
@@ -69,13 +62,17 @@ func deepCopyValue(v any) any {
 		return DeepCopyMap(typed)
 	case []any:
 		return DeepCopySlice(typed)
+	case []float64:
+		return slices.Clone(typed)
+	case []float32:
+		return slices.Clone(typed)
+	case []int:
+		return slices.Clone(typed)
+	case []string:
+		return slices.Clone(typed)
+	case []byte:
+		return slices.Clone(typed)
 	default:
-		// Non-collection values are shared by reference. The callers above deal
-		// in JSON-native data, so this is safe; a []byte is copied defensively
-		// so a future caller that mutates the copy cannot corrupt the original.
-		if b, ok := typed.([]byte); ok {
-			return append([]byte(nil), b...)
-		}
 		return v
 	}
 }

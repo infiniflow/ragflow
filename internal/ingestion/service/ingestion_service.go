@@ -144,7 +144,8 @@ type Ingestor struct {
 	// real MemoryMessageService. Defaults to defaultRunMemoryTask, which calls
 	// memorySvc.HandleSaveToMemoryTask with the envelope task id and a unique
 	// database lease owner.
-	runMemoryTask func(ctx context.Context, taskID, leaseOwner string) (servicepkg.MemoryTaskDisposition, error)
+	rawSlots, extractSlots chan struct{}
+	runMemoryTask          func(ctx context.Context, taskID, leaseOwner string) (servicepkg.MemoryTaskDisposition, error)
 
 	// reconcileMemoryTasks republishes due durable memory task wake-ups. Tests
 	// may replace it to verify lifecycle behavior without a database or broker.
@@ -241,6 +242,10 @@ func NewIngestor(name string, maxConcurrency int32, tier common.Tier, deps *inge
 		deps:                     deps,
 	}
 	ingestor.runDocumentTask = ingestor.defaultRunDocumentTask
+	// Leave at least one worker available to the other phase when possible.
+	width := max(1, maxConcurrency-1)
+	ingestor.rawSlots = make(chan struct{}, width)
+	ingestor.extractSlots = make(chan struct{}, width)
 	ingestor.runMemoryTask = ingestor.defaultRunMemoryTask
 	ingestor.reconcileMemoryTasks = ingestor.defaultReconcileMemoryTasks
 	ingestor.cancelCheck = ingestor.defaultCancelCheck
@@ -251,6 +256,33 @@ func NewIngestor(name string, maxConcurrency int32, tier common.Tier, deps *inge
 // ingestionDB is the relational handle injected at assembly time. The history
 // writers on the task path use it; nil means this ingestor has no database and
 // the history is not recorded.
+// attributionUserIDForTask resolves the user to attribute a background task's
+// model usage to. Tasks created from an authenticated request carry task.UserID;
+// tasks created without a login (e.g. system-triggered runs) fall back to the
+// tenant owner, matching the authorization fallback in
+// dispatchModelAuthorizationContext so usage attribution never changes who may
+// use a model. Returns "" when no user can be resolved (e.g. nil DB in tests).
+func attributionUserIDForTask(ctx context.Context, db *gorm.DB, task *entity.IngestionTask) string {
+	if db == nil || task == nil {
+		return ""
+	}
+	if task.UserID != "" {
+		return task.UserID
+	}
+	if task.DatasetID == "" {
+		return ""
+	}
+	tenantID, err := dao.GetTenantIDByKBID(ctx, db, task.DatasetID)
+	if err != nil || tenantID == "" {
+		return ""
+	}
+	owner, err := dao.NewUserTenantDAO().GetOwnerByTenantID(ctx, db, tenantID)
+	if err != nil || owner == nil {
+		return ""
+	}
+	return owner.UserID
+}
+
 func (e *Ingestor) ingestionDB() *gorm.DB {
 	if e == nil || e.deps == nil {
 		return nil
@@ -816,10 +848,13 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 	// Attribute the run to the user who created the task: the pipeline's model
 	// resolutions and usage records (embedder, knowledge compiler) run on this
 	// context, and without an authenticated user their usage rows carry an
-	// empty user_id and user_email. WithIdentity keeps the tenant already on
-	// the context (pipeline components re-scope it per dataset downstream).
-	if task.UserID != "" {
-		taskCtx.Ctx = permission.WithIdentity(taskCtx.Ctx, task.UserID, permission.TenantIDFromContext(taskCtx.Ctx))
+	// empty user_id and user_email. Tasks created without a login fall back to
+	// the tenant owner — the same fallback used by model-group authorization —
+	// so attribution never changes who may use a model. WithIdentity keeps the
+	// tenant already on the context (pipeline components re-scope it per
+	// dataset downstream).
+	if userID := attributionUserIDForTask(taskCtx.Ctx, e.ingestionDB(), task); userID != "" {
+		taskCtx.Ctx = permission.WithIdentity(taskCtx.Ctx, userID, permission.TenantIDFromContext(taskCtx.Ctx))
 	}
 	// The ingestor name and NATS subject already ride on the root context
 	// (set in NewIngestor); here we add the worker that claimed this task so the
@@ -950,12 +985,6 @@ func (e *Ingestor) workerLoop(w *worker) {
 	}
 }
 
-func (e *Ingestor) executeMemoryTask(ctx context.Context, taskCtx *taskpkg.TaskContext) {
-	hb := NewHeartbeat(taskCtx.ID(), taskCtx.Handle, e.heartbeatInterval).WithContext(ctx)
-	hb.Start()
-	e.executeMemoryTaskWithHeartbeat(ctx, taskCtx, hb)
-}
-
 // executeMemoryTaskWithHeartbeat settles a memory handle with the heartbeat
 // that the receiving worker started before admission.
 func (e *Ingestor) executeMemoryTaskWithHeartbeat(ctx context.Context, taskCtx *taskpkg.TaskContext, hb *Heartbeat) {
@@ -1004,6 +1033,26 @@ func (e *Ingestor) executeMemoryTaskWithHeartbeat(ctx context.Context, taskCtx *
 // the runMemoryTask field so tests can substitute a panicking/failing runner
 // without a live DB or real MemoryMessageService.
 func (e *Ingestor) defaultRunMemoryTask(ctx context.Context, taskID, leaseOwner string) (servicepkg.MemoryTaskDisposition, error) {
+	// Check capacity before claiming so saturation costs no retry attempt.
+	var task entity.MemoryTask
+	if err := e.deps.DB.WithContext(ctx).Select("kind").Where("task_id = ?", taskID).Take(&task).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return servicepkg.MemoryTaskLeaveUnsettled, err
+	}
+	var slots chan struct{}
+	switch task.Kind {
+	case entity.MemoryTaskKindRaw:
+		slots = e.rawSlots
+	case entity.MemoryTaskKindExtract:
+		slots = e.extractSlots
+	}
+	if slots != nil {
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		default:
+			return servicepkg.MemoryTaskLeaveUnsettled, nil
+		}
+	}
 	return e.memorySvc.HandleSaveToMemoryTask(ctx, taskID, leaseOwner)
 }
 

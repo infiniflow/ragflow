@@ -78,7 +78,7 @@ func titleSentenceSplit(text string) []string {
 	if text == "" {
 		return nil
 	}
-	idxs := sentenceBoundaryRe.FindAllStringIndex(text, -1)
+	idxs := findBalancedSplitIndices(text, sentenceBoundaryRe)
 	var out []string
 	prev := 0
 	for _, idx := range idxs {

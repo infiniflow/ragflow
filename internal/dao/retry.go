@@ -22,6 +22,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"net"
 	"syscall"
 	"time"
@@ -34,6 +35,12 @@ import (
 // needs; anything longer is a symptom the caller should hear about, not paper
 // over.
 const writeRetryAttempts = 3
+
+// sqliteBusyRetryWindow bounds how long a write keeps retrying SQLite busy/locked
+// errors. Under WAL a single lock wait can run to the driver's busy timeout while
+// a scheduled-out writer holds the lock; three quick tries then give up long
+// before the contending writers finish. Overridden in tests.
+var sqliteBusyRetryWindow = 30 * time.Second
 
 // RetryWrite runs fn, retrying the errors a second attempt can fix: a deadlock, a
 // lock wait timeout, a lost or refused connection, a busy SQLite database.
@@ -49,29 +56,57 @@ const writeRetryAttempts = 3
 // The retry has to stay in the same call stack: the snapshot content was read
 // from the engine at the moment of the write, and if the document were compiled
 // again before the retry ran, the later body would be recorded under the earlier
-// version. That is why the bound is short and why there is no queue behind it.
+// version. Non-SQLite transient errors keep the short 3-try bound; SQLite busy
+// errors retry within sqliteBusyRetryWindow, always interruptible via ctx.
 func RetryWrite(ctx context.Context, fn func() error) error {
 	var err error
-	for attempt := 0; attempt < writeRetryAttempts; attempt++ {
-		if attempt > 0 {
-			timer := time.NewTimer(writeRetryBackoff(attempt))
-			select {
-			case <-ctx.Done():
-				// The write error is what the caller logs; the cancellation only
-				// says why there is no next attempt.
-				timer.Stop()
+	var busyDeadline time.Time
+	for attempt := 0; ; attempt++ {
+		if err != nil {
+			if !isRetryableWriteError(err) {
 				return err
-			case <-timer.C:
+			}
+			if isSQLiteBusyError(err) {
+				if busyDeadline.IsZero() {
+					busyDeadline = time.Now().Add(sqliteBusyRetryWindow)
+				}
+				delay := writeBusyBackoff(attempt)
+				remaining := time.Until(busyDeadline)
+				if remaining <= 0 {
+					return err
+				}
+				if delay > remaining {
+					delay = remaining
+				}
+				if !waitWriteRetry(ctx, delay) {
+					return err
+				}
+			} else {
+				if attempt >= writeRetryAttempts {
+					return err
+				}
+				if !waitWriteRetry(ctx, writeRetryBackoff(attempt)) {
+					return err
+				}
 			}
 		}
 		if err = fn(); err == nil {
 			return nil
 		}
-		if !isRetryableWriteError(err) {
-			return err
-		}
 	}
-	return err
+}
+
+func waitWriteRetry(ctx context.Context, delay time.Duration) bool {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		// The write error is what the caller logs; the cancellation only says
+		// why there is no next attempt.
+		return false
+	case <-timer.C:
+		return true
+	}
 }
 
 // writeRetryBackoff is the wait before the given attempt: 50ms, then 200ms. Short
@@ -82,6 +117,33 @@ func writeRetryBackoff(attempt int) time.Duration {
 		return 50 * time.Millisecond
 	}
 	return 200 * time.Millisecond
+}
+
+// writeBusyBackoff spaces SQLite busy retries from 50ms up to a 500ms cap with
+// half jitter so concurrent contenders neither spin hot nor time out and retry
+// in lockstep (a lockstep convoy keeps failing in synchronized waves).
+func writeBusyBackoff(attempt int) time.Duration {
+	capDelay := 50 * time.Millisecond
+	for i := 1; i < attempt && capDelay < 500*time.Millisecond; i++ {
+		capDelay *= 2
+	}
+	if capDelay > 500*time.Millisecond {
+		capDelay = 500 * time.Millisecond
+	}
+	half := int64(capDelay / 2)
+	return time.Duration(half + rand.Int64N(half+1))
+}
+
+func isSQLiteBusyError(err error) bool {
+	var coded interface{ Code() int }
+	if !errors.As(err, &coded) {
+		return false
+	}
+	switch coded.Code() & 0xff {
+	case 5, 6: // SQLITE_BUSY, SQLITE_LOCKED
+		return true
+	}
+	return false
 }
 
 // isRetryableWriteError reports whether the error describes a transient condition
@@ -111,11 +173,13 @@ func isRetryableWriteError(err error) bool {
 		}
 		return false
 	}
-	// Both SQLite drivers this build can use report codes through Code() int;
-	// 5 is SQLITE_BUSY, 6 is SQLITE_LOCKED.
+	// Both SQLite drivers this build can use report codes through Code() int.
+	// Mask to the primary result code: extended codes such as SQLITE_BUSY_RECOVERY
+	// (261) and SQLITE_BUSY_SNAPSHOT (517) keep 5 (SQLITE_BUSY) or 6 (SQLITE_LOCKED)
+	// in the low 8 bits.
 	var coded interface{ Code() int }
 	if errors.As(err, &coded) {
-		switch coded.Code() {
+		switch coded.Code() & 0xff {
 		case 5, 6:
 			return true
 		}

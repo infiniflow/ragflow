@@ -48,7 +48,7 @@ func spanGridFixture() (grid [][]pdf.TSRCell, boxes []pdf.TextBox, rowStrips []p
 		// spanning cell covering r0+r1 in c0+c1; top edge 0.3px above r0
 		{X0: 0, Y0: 0.3, X1: 100, Y1: 80, Label: "table spanning cell"},
 	}
-	grid = (&DeepDocTableBuilder{}).GroupCells(cells)
+	grid = (&DeepDocTableBuilder{}).groupCells(cells)
 	boxes = []pdf.TextBox{
 		{X0: 5, X1: 30, Top: 5, Bottom: 35, Text: "A"},     // r0 c0 area
 		{X0: 55, X1: 95, Top: 5, Bottom: 35, Text: "B"},    // r0 c1 area

@@ -206,7 +206,7 @@ func backfillTenantModelMaxTokens(ctx context.Context, db *gorm.DB) (int, error)
 			if result.RowsAffected == 0 {
 				return fmt.Errorf("tenant model %q disappeared during max_tokens backfill", id)
 			}
-			updated++
+			updated += int(result.RowsAffected)
 		}
 		return nil
 	}); err != nil {

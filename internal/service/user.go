@@ -41,7 +41,6 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/dao"
-	"ragflow/internal/service/billing"
 )
 
 // UserService user service
@@ -338,9 +337,6 @@ func completePasswordLogin(ctx context.Context, user *entity.User) (*entity.User
 	}
 	user.AccessToken = &token
 	user.LastLoginTime = &now
-	if billingService := billing.Get(); billingService != nil && billingService.Enabled() {
-		billingService.SyncLoginTokenRateLimit(ctx, user.ID, token)
-	}
 	return user, common.CodeSuccess, nil
 }
 
@@ -350,12 +346,16 @@ func validateLoginTenant(ctx context.Context, user *entity.User) (common.ErrorCo
 			return code, err
 		}
 	}
-	if _, err := ResolveLoginTenantID(ctx, user); err != nil {
+	tenantID, err := ResolveLoginTenantID(ctx, user)
+	if err != nil {
 		var coded *common.CodedError
 		if errors.As(err, &coded) {
 			return coded.Code, err
 		}
 		return common.CodeServerError, err
+	}
+	if user != nil {
+		user.LoginTenantID = &tenantID
 	}
 	return common.CodeSuccess, nil
 }
@@ -374,7 +374,7 @@ func (s *UserService) GetUserByID(ctx context.Context, id string) (*UserResponse
 		Status:   user.Status,
 		CreatedAt: func() string {
 			if user.CreateTime != nil {
-				return time.Unix(*user.CreateTime, 0).Format("2006-01-02 15:04:05")
+				return time.UnixMilli(*user.CreateTime).Format(time.RFC3339)
 			}
 			return ""
 		}(),
@@ -578,7 +578,7 @@ func (s *UserService) GetUserProfile(ctx context.Context, user *entity.User) map
 	createTime := user.CreateTime
 	createDate := ""
 	if user.CreateDate != nil {
-		createDate = user.CreateDate.Format("2006-01-02T15:04:05")
+		createDate = user.CreateDate.Format(time.RFC3339)
 	}
 
 	// Format update time and date (from database fields)
@@ -588,13 +588,13 @@ func (s *UserService) GetUserProfile(ctx context.Context, user *entity.User) map
 		updateTime = *user.UpdateTime
 	}
 	if user.UpdateDate != nil {
-		updateDate = user.UpdateDate.Format("2006-01-02T15:04:05")
+		updateDate = user.UpdateDate.Format(time.RFC3339)
 	}
 
 	// Format last login time
 	var lastLoginTime string
 	if user.LastLoginTime != nil {
-		lastLoginTime = user.LastLoginTime.Format("2006-01-02T15:04:05")
+		lastLoginTime = user.LastLoginTime.Format(time.RFC3339)
 	}
 
 	// Get avatar
@@ -796,6 +796,11 @@ func (s *UserService) resolveAPITokenIdentity(ctx context.Context, apiToken *ent
 	user, err := s.userDAO.GetByID(ctx, dao.DB, *apiToken.UserID)
 	if err != nil {
 		return nil, common.CodeUnauthorized, fmt.Errorf("user not found for API token")
+	}
+	// Deactivation only rotates the login token, so API and beta keys must
+	// check the account status themselves.
+	if user.IsActive != "1" {
+		return nil, common.CodeUnauthorized, fmt.Errorf("this account has been disabled")
 	}
 	if user.AccessToken == nil || *user.AccessToken == "" {
 		return nil, common.CodeUnauthorized, fmt.Errorf("user has empty access_token in database")

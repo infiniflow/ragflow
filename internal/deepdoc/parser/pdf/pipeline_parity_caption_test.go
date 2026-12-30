@@ -60,12 +60,11 @@ func replayPipelineText(t *testing.T, name string) (goText, pyText string) {
 		engine.ClearChars()
 	}
 
-	RegisterReplayTableBuilder()
 	cfg := pdf.DefaultParserConfig()
 	cfg.SortByTop = true
 	analyzer := NewPythonIntermediateDocAnalyzer(name, dlaDir, tsrDir, ocrDir, engine.PageDims())
 	p := NewParser(cfg)
-	result, err := p.ParseRaw(t.Context(), engine, analyzer)
+	result, err := p.ParseRawViaPageClient(t.Context(), engine, analyzer)
 	if err != nil {
 		t.Fatal(err)
 	}

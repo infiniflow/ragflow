@@ -94,41 +94,43 @@ func (c *ConnectorConfig) GormDataType() string {
 // MarshalJSON formats connector timestamps to match the Python API contract.
 func (c Connector) MarshalJSON() ([]byte, error) {
 	type connectorJSON struct {
-		ID             string  `json:"id"`
-		TenantID       string  `json:"tenant_id"`
-		Name           string  `json:"name"`
-		Source         string  `json:"source"`
-		InputType      string  `json:"input_type"`
-		ConfigRevision int64   `json:"config_revision"`
-		Config         JSONMap `json:"config"`
-		RefreshFreq    int64   `json:"refresh_freq"`
-		PruneFreq      int64   `json:"prune_freq"`
-		TimeoutSecs    int64   `json:"timeout_secs"`
-		IndexingStart  *string `json:"indexing_start"`
-		Status         string  `json:"status"`
-		CreateTime     *int64  `json:"create_time,omitempty"`
-		CreateDate     *string `json:"create_date,omitempty"`
-		UpdateTime     *int64  `json:"update_time,omitempty"`
-		UpdateDate     *string `json:"update_date,omitempty"`
+		ID                string  `json:"id"`
+		TenantID          string  `json:"tenant_id"`
+		Name              string  `json:"name"`
+		Source            string  `json:"source"`
+		InputType         string  `json:"input_type"`
+		ConfigRevision    int64   `json:"config_revision"`
+		Config            JSONMap `json:"config"`
+		RefreshFreq       int64   `json:"refresh_freq"`
+		PruneFreq         int64   `json:"prune_freq"`
+		TimeoutSecs       int64   `json:"timeout_secs"`
+		IndexingStart     *string `json:"indexing_start"`
+		IndexingStartTime *int64  `json:"indexing_start_time,omitempty"`
+		Status            string  `json:"status"`
+		CreateTime        *int64  `json:"create_time,omitempty"`
+		CreateDate        *string `json:"create_date,omitempty"`
+		UpdateTime        *int64  `json:"update_time,omitempty"`
+		UpdateDate        *string `json:"update_date,omitempty"`
 	}
 
 	return json.Marshal(connectorJSON{
-		ID:             c.ID,
-		TenantID:       c.TenantID,
-		Name:           c.Name,
-		Source:         c.Source,
-		InputType:      c.InputType,
-		ConfigRevision: c.ConfigRevision,
-		Config:         JSONMap(c.Config),
-		RefreshFreq:    c.RefreshFreq,
-		PruneFreq:      c.PruneFreq,
-		TimeoutSecs:    c.TimeoutSecs,
-		IndexingStart:  formatConnectorTime(c.IndexingStart),
-		Status:         c.Status,
-		CreateTime:     c.CreateTime,
-		CreateDate:     formatConnectorTime(c.CreateDate),
-		UpdateTime:     c.UpdateTime,
-		UpdateDate:     formatConnectorTime(c.UpdateDate),
+		ID:                c.ID,
+		TenantID:          c.TenantID,
+		Name:              c.Name,
+		Source:            c.Source,
+		InputType:         c.InputType,
+		ConfigRevision:    c.ConfigRevision,
+		Config:            JSONMap(c.Config),
+		RefreshFreq:       c.RefreshFreq,
+		PruneFreq:         c.PruneFreq,
+		TimeoutSecs:       c.TimeoutSecs,
+		IndexingStart:     formatConnectorTime(c.IndexingStart),
+		IndexingStartTime: timeMillisPtr(c.IndexingStart),
+		Status:            c.Status,
+		CreateTime:        c.CreateTime,
+		CreateDate:        formatConnectorTime(c.CreateDate),
+		UpdateTime:        c.UpdateTime,
+		UpdateDate:        formatConnectorTime(c.UpdateDate),
 	})
 }
 
@@ -136,7 +138,7 @@ func formatConnectorTime(value *time.Time) *string {
 	if value == nil {
 		return nil
 	}
-	formatted := value.Format("2006-01-02T15:04:05")
+	formatted := value.Format(time.RFC3339)
 	return &formatted
 }
 
@@ -195,6 +197,8 @@ type SyncLogs struct {
 	// never consume another class's budget. ErrorCount keeps the total
 	// failure count for diagnostics.
 	RetryCount int64 `gorm:"column:retry_count;default:0" json:"retry_count"`
+	// PollScope identifies the selection covered by the polling boundary.
+	PollScope string `gorm:"column:poll_scope;size:64" json:"-"`
 	// FetchRetrySet is the JSON list of documents the run failed to fetch. It
 	// rides on the next scheduled task so the advance of the completion
 	// watermark and the retry obligation commit in one transaction, and it is
@@ -222,6 +226,7 @@ type ConnectorSyncLog struct {
 	TaskType             string     `gorm:"column:task_type" json:"task_type"`
 	KbID                 string     `gorm:"column:kb_id" json:"kb_id"`
 	UpdateDate           *time.Time `gorm:"column:update_date" json:"update_date,omitempty"`
+	UpdateTime           *int64     `gorm:"column:update_time" json:"update_time,omitempty"`
 	NewDocsIndexed       int64      `gorm:"column:new_docs_indexed" json:"new_docs_indexed"`
 	TotalDocsIndexed     int64      `gorm:"column:total_docs_indexed" json:"total_docs_indexed"`
 	DocsRemovedFromIndex int64      `gorm:"column:docs_removed_from_index" json:"docs_removed_from_index"`
@@ -242,12 +247,13 @@ func (c ConnectorSyncLog) MarshalJSON() ([]byte, error) {
 		TaskType             string  `json:"task_type"`
 		KbID                 string  `json:"kb_id"`
 		UpdateDate           *string `json:"update_date,omitempty"`
+		UpdateTime           *int64  `json:"update_time,omitempty"`
 		NewDocsIndexed       int64   `json:"new_docs_indexed"`
 		TotalDocsIndexed     int64   `json:"total_docs_indexed"`
 		DocsRemovedFromIndex int64   `json:"docs_removed_from_index"`
 		ErrorMsg             string  `json:"error_msg"`
 		ErrorCount           int64   `json:"error_count"`
-		TimeStarted          *string `json:"time_started,omitempty"`
+		TimeStarted          *int64  `json:"time_started,omitempty"`
 		RefreshFreq          int64   `json:"refresh_freq"`
 		PruneFreq            int64   `json:"prune_freq"`
 		KbName               string  `json:"kb_name"`
@@ -260,12 +266,13 @@ func (c ConnectorSyncLog) MarshalJSON() ([]byte, error) {
 		TaskType:             c.TaskType,
 		KbID:                 c.KbID,
 		UpdateDate:           formatConnectorLogTime(c.UpdateDate),
+		UpdateTime:           c.UpdateTime,
 		NewDocsIndexed:       c.NewDocsIndexed,
 		TotalDocsIndexed:     c.TotalDocsIndexed,
 		DocsRemovedFromIndex: c.DocsRemovedFromIndex,
 		ErrorMsg:             c.ErrorMsg,
 		ErrorCount:           c.ErrorCount,
-		TimeStarted:          formatConnectorLogTime(c.TimeStarted),
+		TimeStarted:          timeMillisPtr(c.TimeStarted),
 		RefreshFreq:          c.RefreshFreq,
 		PruneFreq:            c.PruneFreq,
 		KbName:               c.KbName,
@@ -277,6 +284,14 @@ func formatConnectorLogTime(value *time.Time) *string {
 	if value == nil {
 		return nil
 	}
-	formatted := value.Format("2006-01-02 15:04:05")
+	formatted := value.Format(time.RFC3339)
 	return &formatted
+}
+
+func timeMillisPtr(value *time.Time) *int64 {
+	if value == nil {
+		return nil
+	}
+	ms := value.UnixMilli()
+	return &ms
 }

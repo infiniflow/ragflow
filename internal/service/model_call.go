@@ -70,7 +70,7 @@ func (s *ModelCallService) ChatToModelWithMessages(ctx context.Context, modelRef
 		}, nil,
 		func(ctx context.Context, chatModel *modelModule.ChatModel) error {
 			populateModelUsage(ctx, usage, chatModel.Info(), chatModel.APIConfig, tenantID)
-			resp, invErr := chatModel.ChatWithMessages(ctx, messages, config, usage)
+			resp, invErr := chatModel.ChatWithMessages(ctx, messages, config, usage, modelModule.ModelCallTaskExternalModelAPI)
 			callCode = common.CodeServerError
 			if invErr != nil {
 				return invErr
@@ -111,7 +111,7 @@ func (s *ModelCallService) ChatToModelStreamWithSender(ctx context.Context, mode
 		func(ctx context.Context, chatModel *modelModule.ChatModel) error {
 			populateModelUsage(ctx, usage, chatModel.Info(), chatModel.APIConfig, tenantID)
 			callCode = common.CodeServerError
-			if invErr := chatModel.ChatStreamlyWithSender(ctx, messages, config, usage, wrappedSender); invErr != nil {
+			if invErr := chatModel.ChatStreamlyWithSender(ctx, messages, config, usage, wrappedSender, modelModule.ModelCallTaskExternalModelAPI); invErr != nil {
 				return invErr
 			}
 			callCode = common.CodeSuccess
@@ -155,7 +155,7 @@ func (s *ModelCallService) EmbedText(ctx context.Context, modelRef string, texts
 				return verr
 			}
 			callCode = common.CodeServerError
-			embeds, invErr := embeddingModel.Embed(ctx, modelModule.EmbedRequest{Texts: texts}, config, nil)
+			embeds, invErr := embeddingModel.Embed(ctx, modelModule.EmbedRequest{Texts: texts}, config, nil, modelModule.ModelCallTaskExternalModelAPI)
 			if invErr != nil {
 				return invErr
 			}
@@ -389,6 +389,10 @@ func (s *ModelCallService) AudioSpeechStream(ctx context.Context, modelRef strin
 	return common.CodeSuccess, nil
 }
 
+func ocrFileFailoverCanRetry(err error) bool {
+	return !errors.Is(err, modelModule.ErrPaddleOCRNoReplay) && AuxChatFailoverCanRetry(err)
+}
+
 func (s *ModelCallService) OCRFile(ctx context.Context, modelRef string, content []byte, url *string, config *modelModule.OCRConfig) (*modelModule.OCRFileResponse, common.ErrorCode, error) {
 	tenantID, code, err := s.tenantIDForRequest(ctx)
 	if err != nil {
@@ -419,7 +423,7 @@ func (s *ModelCallService) OCRFile(ctx context.Context, modelRef string, content
 			return nil
 		},
 		func(m *modelModule.OCRModel) string { return m.ModelID },
-		AuxChatFailoverCanRetry)
+		ocrFileFailoverCanRetry)
 	if err != nil {
 		return nil, callCode, err
 	}

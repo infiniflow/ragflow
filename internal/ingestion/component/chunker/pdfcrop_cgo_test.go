@@ -822,7 +822,7 @@ func TestCropImageChunksCachedPDFFigures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	figure := schema.ChunkDoc{DocType: "image", Text: "caption", MediaRef: &ref, Extra: map[string]json.RawMessage{"media_preview": json.RawMessage("true")}, PDFPositions: jsonPositions(t, []float64{1, 10, 100, 10, 100})}
+	figure := schema.ChunkDoc{DocType: "image", Text: "caption", MediaRef: &ref, Fields: map[string]any{"media_preview": true}, PDFPositions: jsonPositions(t, []float64{1, 10, 100, 10, 100})}
 	empty := figure
 	empty.Text = ""
 	got := cropImageChunks(t.Context(), mockCropEngine{}, []schema.ChunkDoc{figure, empty})
@@ -838,7 +838,7 @@ func TestCropImageChunksSkipsDeniedFiguresButKeepsPreviews(t *testing.T) {
 	ctx := media.WithCache(t.Context(), &chunkerMediaCache{})
 	pos := jsonPositions(t, []float64{1, 10, 100, 10, 100})
 	got := cropImageChunks(ctx, mockCropEngine{}, []schema.ChunkDoc{
-		{DocType: "image", Text: "only caption", PDFPositions: pos, Extra: map[string]json.RawMessage{"media_omitted": json.RawMessage("true")}},
+		{DocType: "image", Text: "only caption", PDFPositions: pos, Fields: map[string]any{"media_omitted": true}},
 		{DocType: "table", Text: "table", PDFPositions: pos},
 		{DocType: "text", Text: "body", PDFPositions: pos},
 		{DocType: "image", Text: "uncached", PDFPositions: pos},

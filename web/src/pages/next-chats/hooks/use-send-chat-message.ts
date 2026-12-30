@@ -17,12 +17,15 @@
 import { NextMessageInputOnPressEnterParameter } from '@/components/message-input/next';
 import { MessageType } from '@/constants/chat';
 import { useHandleMessageInputChange } from '@/hooks/logic-hooks';
-import { useFetchChat, useGetChatSearchParams } from '@/hooks/use-chat-request';
+import {
+  useRefreshChatTitle,
+  useFetchChat,
+  useGetChatSearchParams,
+} from '@/hooks/use-chat-request';
 import { useVirtualMessages } from '@/hooks/use-virtual-messages';
 import { buildMessageListWithUuid } from '@/utils/chat';
 import { IMessage, Message } from '@/interfaces/database/chat';
 import notification from '@/utils/notification';
-import { trim } from 'lodash';
 import { type RefObject, useCallback, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router';
@@ -44,6 +47,16 @@ import { useCreateConversationBeforeSendMessage } from './use-chat-url';
 import { useSmartAutoScroll } from './use-smart-auto-scroll';
 import { useFindPrologueFromDialogList } from './use-select-conversation-list';
 import { useUploadFile } from './use-upload-file';
+
+// Include next-line (U+0085) alongside JavaScript whitespace and BOM.
+function trimChatPreview(text: string) {
+  const space = /[\s\u0085]/u;
+  let start = 0;
+  let end = text.length;
+  while (start < end && space.test(text[start])) start++;
+  while (end > start && space.test(text[end - 1])) end--;
+  return text.slice(start, end);
+}
 
 /**
  * Subscribes to the current conversation's entry in the chat stream store and
@@ -96,6 +109,7 @@ export const useSendMessage = (
 ) => {
   const { conversationId } = useGetChatSearchParams();
   const { t } = useTranslation();
+  const refreshTitle = useRefreshChatTitle();
   const { handleInputChange, value, setValue } = useHandleMessageInputChange();
 
   const { handleUploadFile, isUploading, removeFile, files, clearFiles } =
@@ -121,6 +135,7 @@ export const useSendMessage = (
     ): QueuedMessage => ({
       sessionId,
       chatId: chatId ?? '',
+      refreshTitle,
       userId,
       clientMessageId: message.id,
       question: message.content,
@@ -133,7 +148,7 @@ export const useSendMessage = (
       enableThinking: options.enableThinking,
       enableInternet: options.enableInternet,
     }),
-    [chatId, userId, currentDialog],
+    [chatId, userId, currentDialog, refreshTitle],
   );
 
   const last = messages.at(-1);
@@ -235,14 +250,15 @@ export const useSendMessage = (
       enableInternet,
       immediate,
     }: NextMessageInputOnPressEnterParameter) => {
-      if (!userId || restoring || !trim(value) || isUploading) return;
+      const question = trimChatPreview(value);
+      if (!userId || restoring || !question || isUploading) return;
       const entry = useChatStreamStore.getState().sessions[conversationId];
       if (entry?.isStreaming || entry?.queue?.length) {
         if (entry.isStreaming && entry.messages.at(-1)?.turn_view_version !== 1)
           return;
         const message = makeEntry(
           conversationId,
-          { content: value.trim(), files, id: uuid(), role: MessageType.User },
+          { content: question, files, id: uuid(), role: MessageType.User },
           { enableThinking, enableInternet },
         );
         if (!queueMessage(message)) return;
@@ -252,7 +268,8 @@ export const useSendMessage = (
         return;
       }
 
-      const data = await createConversationBeforeSendMessage(value);
+      const name = trimChatPreview(Array.from(question).slice(0, 30).join(''));
+      const data = await createConversationBeforeSendMessage(name);
 
       if (data === undefined) {
         return;
@@ -301,11 +318,11 @@ export const useSendMessage = (
       appendQuestion(targetConversationId, questionMessage);
 
       setValue('');
-      sendMessage({
+      void sendMessage({
         currentConversationId: targetConversationId,
         message: {
           id,
-          content: value.trim(),
+          content: question,
           role: MessageType.User,
           files,
           conversationId: targetConversationId,
@@ -353,6 +370,7 @@ export const useSendMessage = (
 
   return {
     handlePressEnter,
+    hasAttachments: files.length > 0,
     handleInputChange,
     value,
     setValue,

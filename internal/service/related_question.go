@@ -36,7 +36,7 @@ func GenerateRelatedQuestions(ctx context.Context, question, searchID string, se
 	if modelFactory == nil {
 		return nil, fmt.Errorf("model factory not configured")
 	}
-	searchConfig, tenantID, err := relatedQuestionsSearchConfig(ctx, searchID, searchSvc)
+	ctx, searchConfig, tenantID, err := relatedQuestionsSearchConfig(ctx, searchID, searchSvc)
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +60,7 @@ func GenerateRelatedQuestions(ctx context.Context, question, searchID string, se
 	// flips inactive and retries on the next member.
 	var response *modelModule.ChatResponse
 	err = chatRef.Invoke(ctx, func(ctx context.Context, chatModel *modelModule.ChatModel) error {
-		r, callErr := chatModel.ChatWithMessages(ctx, messages, relatedQuestionsConfig(searchConfig), nil)
+		r, callErr := chatModel.ChatWithMessages(ctx, messages, relatedQuestionsConfig(searchConfig), nil, modelModule.ModelCallTaskRelatedQuestions)
 		response = r
 		return callErr
 	})
@@ -76,19 +76,19 @@ func GenerateRelatedQuestions(ctx context.Context, question, searchID string, se
 	return []string{}, nil
 }
 
-func relatedQuestionsSearchConfig(ctx context.Context, searchID string, searchSvc *SearchService) (map[string]interface{}, string, error) {
+func relatedQuestionsSearchConfig(ctx context.Context, searchID string, searchSvc *SearchService) (context.Context, map[string]interface{}, string, error) {
 	if searchID == "" {
-		return map[string]interface{}{}, "", nil
+		return ctx, map[string]interface{}{}, "", nil
 	}
 	if searchSvc == nil {
-		return nil, "", fmt.Errorf("search service not configured")
+		return ctx, nil, "", fmt.Errorf("search service not configured")
 	}
-	detail, err := searchSvc.GetDetail(ctx, searchID)
+	ctx, detail, err := searchSvc.ResolveExecution(ctx, searchID)
 	if err != nil {
-		return nil, "", err
+		return ctx, nil, "", err
 	}
 	tenantID, _ := detail["tenant_id"].(string)
-	return relatedQuestionsSearchConfigFromDetail(detail), strings.TrimSpace(tenantID), nil
+	return ctx, relatedQuestionsSearchConfigFromDetail(detail), strings.TrimSpace(tenantID), nil
 }
 
 func relatedQuestionsSearchConfigFromDetail(detail map[string]interface{}) map[string]interface{} {

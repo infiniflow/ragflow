@@ -72,6 +72,12 @@ func TestDingTalkExtractText(t *testing.T) {
 		{name: "content object text", data: map[string]any{"content": map[string]any{"text": "hello"}}, want: "hello"},
 		{name: "content object recognition", data: map[string]any{"content": map[string]any{"recognition": "hello"}}, want: "hello"},
 		{name: "content string", data: map[string]any{"content": "hello"}, want: "hello"},
+		{name: "richText segments", data: map[string]any{"richText": []any{map[string]any{"text": "hello "}, map[string]any{"text": "world"}}}, want: "hello world"},
+		{name: "content richText segments", data: map[string]any{"content": map[string]any{"richText": []any{map[string]any{"text": "hello "}, map[string]any{"pictureDownloadCode": "x"}, map[string]any{"text": "world"}}}}, want: "hello world"},
+		{name: "recognition", data: map[string]any{"recognition": "hello"}, want: "hello"},
+		{name: "content text wins over richText", data: map[string]any{"content": map[string]any{"text": "old"}, "richText": []any{map[string]any{"text": "new"}}}, want: "old"},
+		{name: "content string wins over recognition", data: map[string]any{"content": "old", "recognition": "new"}, want: "old"},
+		{name: "wrapped recognition wins over top-level richText", data: map[string]any{"content": map[string]any{"recognition": "old"}, "richText": []any{map[string]any{"text": "new"}}}, want: "old"},
 	}
 
 	for _, tt := range tests {

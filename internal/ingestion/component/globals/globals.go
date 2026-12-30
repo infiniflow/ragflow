@@ -66,6 +66,8 @@ var GlobalMetadataKeys = []string{
 	"file",
 	"tenant_id",
 	"kb_id",
+	"dataset_id",
+	"memory_id",
 	"lang",
 }
 

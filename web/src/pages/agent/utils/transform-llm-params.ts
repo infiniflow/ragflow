@@ -22,7 +22,7 @@ import { ExtractorFormSchemaType } from '../form/extractor-form';
 // LLM setting keys LLM-backed pipeline operators (Extractor, Compiler) keep in
 // their DSL params. Mirrors LlmSettingSchema (components/llm-setting-items/next)
 // — duplicated here as a plain list so this module doesn't import the form
-// components.
+// components. repetition_penalty is left out: these operators do not forward it.
 export const LlmSettingParamKeys = [
   'llm_id',
   'temperature',
