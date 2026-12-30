@@ -37,6 +37,7 @@ import (
 	"ragflow/internal/ingestion/chunkcache"
 	"ragflow/internal/ingestion/component"
 	"ragflow/internal/ingestion/task/indexdoc"
+	"ragflow/internal/ingestion/testutil"
 	"ragflow/internal/server/config"
 )
 
@@ -118,7 +119,7 @@ func runEmbeddingPipeline(t *testing.T, svc *PipelineExecutor, model *indexTestE
 	if !slices.Equal(model.inputs, wantInputs) || indexdoc.GetEmbeddingTokenConsumption(out) != len(wantInputs) {
 		t.Fatalf("model inputs %v, want %v, tokens %v", model.inputs, wantInputs, out["embedding_token_consumption"])
 	}
-	rows := indexdoc.NormalizeChunks(out)
+	rows := testutil.NormalizeChunks(t, out)
 	if len(rows) != 4 {
 		t.Fatalf("got %d rows", len(rows))
 	}
@@ -194,7 +195,7 @@ func TestTerminalTokenizerRenewsCachedVectors(t *testing.T) {
 	if store.TTL(keyB) != chunkcache.TTL {
 		t.Fatal("nearly expired vector was not renewed")
 	}
-	rows := indexdoc.NormalizeChunks(runEmbeddingPipeline(t, svc, model, "doc.pdf"))
+	rows := testutil.NormalizeChunks(t, runEmbeddingPipeline(t, svc, model, "doc.pdf"))
 	rows = append(rows, map[string]any{"id": "parent"})
 	batch, err := svc.indexWriter.embeddings.LoadBatch(t.Context(), 2, rows[2:])
 	if err != nil {
