@@ -93,11 +93,11 @@ def test_ask_accumulates_agent_deltas_into_history():
     rag.post.return_value.iter_lines.return_value = [
         b'data:{"event":"message","data":{"content":"Hello ","reference":[]}}',
         b'data:{"event":"message","data":{"content":"world","reference":[]}}', # waiting_for_user tips are yielded but must not be appended to history.
-        b'data:{"event":"waiting_for_user","data":{"content":"tip"}}', 
+        b'data:{"event":"waiting_for_user","data":{"tips":"tip"}}', 
         b'data:{"event":"message_end","data":{"content":"","reference":[]}}',
     ]
     session = Session(rag, {"id": "session-1", "agent_id": "agent-1", "messages": []})
     streamed = list(session.ask("q", stream=True))
     assert [message.content for message in streamed] == ["Hello ", "world", "tip"]
-    assert streamed[-1].waiting_for_user == {"content": "tip"}
+    assert streamed[-1].waiting_for_user == {"tips": "tip"}
     assert session.messages[-1] == {"role": "assistant", "content": "Hello world"}
