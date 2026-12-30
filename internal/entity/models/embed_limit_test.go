@@ -315,6 +315,8 @@ type indexedEmbedDriver struct {
 	attempts [][]string
 }
 
+func (*indexedEmbedDriver) Name() string { return "indexed-test-driver" }
+
 func (d *indexedEmbedDriver) Embed(_ context.Context, _ *string, request EmbedRequest, _ *APIConfig, _ *EmbeddingConfig, _ *common.ModelUsage) ([]EmbeddingData, error) {
 	d.attempts = append(d.attempts, append([]string(nil), request.Texts...))
 	out := make([]EmbeddingData, len(request.Texts))

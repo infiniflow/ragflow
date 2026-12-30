@@ -376,8 +376,8 @@ func TestEmbedChunks_ReusesInProcessFloat32FieldVector(t *testing.T) {
 	if err != nil {
 		t.Fatalf("embedChunks: %v", err)
 	}
-	if got := stub.calls.Load(); got != 1 {
-		t.Fatalf("expected 1 embedder call (title only), got %d", got)
+	if got := stub.calls.Load(); got != 0 {
+		t.Fatalf("expected 0 embedder calls when FilenameEmbdWeight is 0 and vector is reused, got %d", got)
 	}
 	assertVectorClose(t, vecOf(t, out[0], "q_4_vec"), []float64{1, 2, 3, 4}, 1e-6)
 }
