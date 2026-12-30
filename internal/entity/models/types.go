@@ -408,6 +408,9 @@ type ChatConfig struct {
 	// RequireThinkingOff distinguishes an explicit off request from the default
 	// false Thinking value supplied when no preference was given.
 	RequireThinkingOff bool `json:"-"`
+	// ThinkingDefaulted distinguishes an implicit false from a deliberate opt-out.
+	ThinkingDefaulted   bool `json:"-"`
+	functionToolSummary bool
 	// JSONMode asks an OpenAI-compatible provider for a JSON object reply
 	// (`response_format: {"type": "json_object"}`). Knowledge compilation sets
 	// it so a prose reply does not fail JSON parsing. nil leaves the request
@@ -1053,6 +1056,7 @@ func (m *ChatModel) withDefaults(config *ChatConfig) *ChatConfig {
 	}
 	if config.Thinking == nil {
 		config.Thinking = new(false)
+		config.ThinkingDefaulted = true
 	}
 	if m.info == nil {
 		return config

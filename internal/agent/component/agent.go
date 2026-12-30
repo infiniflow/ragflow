@@ -95,6 +95,7 @@ type AgentParam struct {
 	SystemPrompt             string
 	UserPrompt               string
 	Thinking                 string
+	thinkingDefaulted        bool
 	MaxTokens                *int
 	TopP                     *float64
 	Temperature              *float64
@@ -417,7 +418,7 @@ func (m *roundLimitedChatModel) Generate(ctx context.Context, input []*schema.Me
 		var err error
 		response, err = inner.Generate(ctx, input, opts...)
 		return err
-	})
+	}, func(err error) bool { return !errors.Is(err, models.ErrLunaToolReasoning) })
 	if err != nil {
 		return nil, err
 	}
@@ -563,8 +564,8 @@ func retryChatModelStream(ctx context.Context, inner model.ToolCallingChatModel,
 					return context.Canceled
 				}
 			}
-		}, func(error) bool {
-			return !emitted && !readerClosed
+		}, func(err error) bool {
+			return !emitted && !readerClosed && !errors.Is(err, models.ErrLunaToolReasoning)
 		})
 		if err != nil {
 			writer.Send(nil, err)
@@ -1673,10 +1674,11 @@ func buildAgentChatModel(ctx context.Context, p AgentParam) (*models.EinoChatMod
 	cfg := &models.APIConfig{ApiKey: &apiKey}
 	cm := models.NewChatModel(d, &modelID, cfg)
 	chatCfg := &models.ChatConfig{
-		TopP:        p.TopP,
-		MaxTokens:   p.MaxTokens,
-		Temperature: p.Temperature,
-		Thinking:    new(p.Thinking == "enabled"),
+		TopP:              p.TopP,
+		MaxTokens:         p.MaxTokens,
+		Temperature:       p.Temperature,
+		Thinking:          new(p.Thinking == "enabled"),
+		ThinkingDefaulted: p.thinkingDefaulted || (p.Thinking != "enabled" && p.Thinking != "disabled"),
 	}
 	return models.NewEinoChatModel(cm, chatCfg), nil
 }
@@ -2052,9 +2054,11 @@ func mergeAgentParam(base AgentParam, inputs map[string]any) AgentParam {
 	gateSampler(inputs, "temperatureEnabled", &p.Temperature, &p.TemperatureDisabled)
 	if v, ok := stringFrom(inputs, "thinking"); ok {
 		p.Thinking = v
+		p.thinkingDefaulted = false
 	}
 	if p.Thinking == "" || p.Thinking == "default" {
 		p.Thinking = "disabled"
+		p.thinkingDefaulted = true
 	}
 	if v, ok := intFrom(inputs, "max_rounds"); ok {
 		p.MaxRounds = v

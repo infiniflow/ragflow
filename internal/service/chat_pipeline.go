@@ -1576,7 +1576,7 @@ func (s *ChatPipelineService) AsyncChat(
 					return model.ChatStreamlyWithSender(ctx, chatMessages, chatCfg, nil, onDelta)
 				},
 				func(m *modelModule.ChatModel) string { return m.ModelID },
-				func(error) bool { return fullAnswer == "" })
+				func(err error) bool { return fullAnswer == "" && !errors.Is(err, modelModule.ErrLunaToolReasoning) })
 			if driverErr != nil {
 				if ctx.Err() != nil {
 					return
@@ -1672,7 +1672,7 @@ func (s *ChatPipelineService) AsyncChat(
 					return nil
 				},
 				func(m *modelModule.ChatModel) string { return m.ModelID },
-				nil)
+				func(err error) bool { return !errors.Is(err, modelModule.ErrLunaToolReasoning) })
 			timer.Exit(common.PhaseGenerateAnswer)
 
 			if err != nil {
@@ -5381,7 +5381,7 @@ func chatConfigWithTemperature(chatCfg *modelModule.ChatConfig, temp *float64) *
 }
 
 func BuildChatConfig(dialog *entity.Chat, config map[string]interface{}) *modelModule.ChatConfig {
-	cfg := &modelModule.ChatConfig{Thinking: new(false)}
+	cfg := &modelModule.ChatConfig{Thinking: new(false), ThinkingDefaulted: true}
 
 	if dialog.LLMSetting != nil {
 		if v, ok := dialog.LLMSetting["stream"].(bool); ok {
@@ -5389,8 +5389,10 @@ func BuildChatConfig(dialog *entity.Chat, config map[string]interface{}) *modelM
 		}
 		if v, ok := dialog.LLMSetting["thinking"].(bool); ok {
 			cfg.Thinking = &v
+			cfg.ThinkingDefaulted = false
 		} else if v, ok := dialog.LLMSetting["thinking"].(string); ok {
 			cfg.Thinking = new(v == "enabled")
+			cfg.ThinkingDefaulted = v != "disabled" && v != "enabled"
 		}
 		if v, ok := chatConfigPositiveInt(dialog.LLMSetting["max_tokens"]); ok {
 			i := v
@@ -5431,8 +5433,10 @@ func BuildChatConfig(dialog *entity.Chat, config map[string]interface{}) *modelM
 		}
 		if v, ok := config["thinking"].(bool); ok {
 			cfg.Thinking = &v
+			cfg.ThinkingDefaulted = false
 		} else if v, ok := config["thinking"].(string); ok {
 			cfg.Thinking = new(v == "enabled")
+			cfg.ThinkingDefaulted = v != "disabled" && v != "enabled"
 		}
 		if v, ok := chatConfigPositiveInt(config["max_tokens"]); ok {
 			i := v

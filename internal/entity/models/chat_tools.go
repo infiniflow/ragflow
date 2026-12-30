@@ -19,6 +19,7 @@ package models
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -113,6 +114,8 @@ func (cm *ChatModel) ChatWithTools(ctx context.Context, system string, history [
 		answer, tokens, err := runToolLoop(ctx, cm, h, toolsList, chatCfg, maxRounds)
 		if err == nil {
 			return answer, tokens, nil
+		} else if errors.Is(err, ErrLunaToolReasoning) {
+			return "", 0, err
 		}
 		if ctx.Err() != nil {
 			return "", 0, ctx.Err()
@@ -207,6 +210,7 @@ func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsLis
 		Content: toolRoundLimitPrompt,
 	})
 	cfg := *chatCfg
+	cfg.functionToolSummary = hasFunctionTool(toolsList)
 	cfg.Tools = nil
 	cfg.ToolChoice = nil
 	resp, err := cm.ChatWithMessages(ctx, history, &cfg, nil)
@@ -273,6 +277,8 @@ func (cm *ChatModel) ChatStreamlyWithTools(ctx context.Context, system string, h
 		totalTokens, err := runStreamToolLoop(ctx, cm, h, toolsList, chatCfg, maxRounds, sender)
 		if err == nil {
 			return totalTokens, nil
+		} else if errors.Is(err, ErrLunaToolReasoning) {
+			return 0, err
 		}
 		if ctx.Err() != nil {
 			return 0, ctx.Err()
@@ -420,6 +426,7 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 		Content: toolRoundLimitPrompt,
 	})
 	cfg := *chatCfg
+	cfg.functionToolSummary = hasFunctionTool(toolsList)
 	cfg.Tools = nil
 	cfg.ToolChoice = nil
 	cfg.Stream = boolPtr(true)

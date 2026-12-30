@@ -375,6 +375,9 @@ func (m *EinoChatModel) Generate(ctx context.Context, msgs []*schema.Message, op
 			m.mu.Unlock()
 			return resp, nil
 		}
+		if errors.Is(err, ErrLunaToolReasoning) {
+			return nil, err
+		}
 		lastErr = err
 		cacheable = cacheable && cacheableSweepFailure(err)
 		m.reportMemberFailure(ctx, cm, err)
@@ -673,6 +676,7 @@ func (m *EinoChatModel) chatConfigWithOptsTools(base *ChatConfig, opts []model.O
 			choice = "auto"
 		case schema.ToolChoiceForbidden:
 			choice = "none"
+			cfg.functionToolSummary = hasFunctionTool(cfg.Tools)
 			cfg.Tools = nil
 		case schema.ToolChoiceForced:
 			choice = "required"
@@ -1008,6 +1012,10 @@ func (m *EinoChatModel) Stream(ctx context.Context, msgs []*schema.Message, opts
 				m.sweep.failedAt = time.Time{}
 				m.sweep.err = nil
 				m.mu.Unlock()
+				return
+			}
+			if errors.Is(err, ErrLunaToolReasoning) {
+				_ = sw.Send(nil, err)
 				return
 			}
 			lastErr = err
