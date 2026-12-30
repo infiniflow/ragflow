@@ -32,8 +32,10 @@ package component
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
+	"math/big"
 	"strconv"
 	"strings"
 
@@ -428,20 +430,19 @@ func evaluateClause(clause map[string]any, state *runtime.CanvasState) (bool, er
 		// the whole canvas run. Falling through to the next condition or
 		// the else targets matches how the string operators already
 		// tolerate unparseable operands.
-		ln, lok := numericize(lv)
-		rn, rok := numericize(right)
-		if !lok || !rok {
+		cmp, ok := compareSwitchNumbers(lv, right)
+		if !ok {
 			return false, nil
 		}
 		switch op {
 		case ">":
-			return ln > rn, nil
+			return cmp > 0, nil
 		case "<":
-			return ln < rn, nil
+			return cmp < 0, nil
 		case ">=":
-			return ln >= rn, nil
+			return cmp >= 0, nil
 		default:
-			return ln <= rn, nil
+			return cmp <= 0, nil
 		}
 	}
 	return false, fmt.Errorf("unknown operator %q", op)
@@ -508,12 +509,76 @@ func equalFoldValues(a, b any) bool {
 	// Numeric strings should still numeric-compare (so "1" == 1 holds
 	// at the DSL level), but otherwise fall back to case-folded string
 	// compare.
-	if an, ok := numericize(as); ok {
-		if bn, ok2 := numericize(bs); ok2 {
-			return an == bn
+	if _, ok := numericize(as); ok {
+		if _, ok2 := numericize(bs); ok2 {
+			cmp, _ := compareSwitchNumbers(as, bs)
+			return cmp == 0
 		}
 	}
 	return strings.EqualFold(as, bs)
+}
+
+// compareSwitchNumbers orders two Switch operands numerically. ok is false
+// when either operand is not a finite number, which ordered operators treat
+// as a non-match.
+//
+// numericize rounds through float64, so distinct integers from 2^53 on can
+// compare equal (and an ordered comparison of neighbours then reports no
+// difference). When the float64 values are equal and at least that large,
+// the exact decimal values decide the order instead. Float rounding is
+// monotonic, so operands whose float64 values already differ keep that order.
+func compareSwitchNumbers(a, b any) (int, bool) {
+	af, aok := switchNumericFloat(a)
+	bf, bok := switchNumericFloat(b)
+	if !aok || !bok {
+		return 0, false
+	}
+	switch {
+	case af < bf:
+		return -1, true
+	case af > bf:
+		return 1, true
+	}
+	if math.Abs(af) >= 1<<53 {
+		ar, br := exactSwitchNumber(a), exactSwitchNumber(b)
+		if ar != nil && br != nil {
+			return ar.Cmp(br), true
+		}
+	}
+	return 0, true
+}
+
+// switchNumericFloat applies numericize, and also accepts the integer kinds
+// numericize leaves out: json.Number, which checkpoint restore keeps for
+// integers outside float64's safe range, and uint64.
+func switchNumericFloat(v any) (float64, bool) {
+	switch x := v.(type) {
+	case json.Number:
+		return numericize(x.String())
+	case uint64:
+		return numericize(strconv.FormatUint(x, 10))
+	}
+	return numericize(v)
+}
+
+// exactSwitchNumber returns the exact value of a Switch operand that
+// switchNumericFloat accepted. Numeric strings are parsed as decimals;
+// other kinds go through runtime.ExactNumberRatio. It returns nil when the
+// value cannot be represented exactly, so the caller keeps the float64 result.
+func exactSwitchNumber(v any) *big.Rat {
+	switch x := v.(type) {
+	case string:
+		ratio, ok := new(big.Rat).SetString(x)
+		if !ok {
+			return nil
+		}
+		return ratio
+	case json.Number:
+		return runtime.ExactNumberRatio(x)
+	case uint64:
+		return new(big.Rat).SetUint64(x)
+	}
+	return runtime.ExactNumberRatio(v)
 }
 
 // numericize attempts to convert v to float64. Returns ok=false if v
