@@ -45,6 +45,12 @@ class Chunk(Base):
         self.vector_similarity = 0.0
         self.term_similarity = 0.0
         self.positions = []
+        # list-chunks sends the document name as docnm_kwd (str or list);
+        # capture it before the whitelist below pops unknown keys.
+        docnm = res_dict.get("docnm_kwd")
+        if isinstance(docnm, (list, tuple)):
+            docnm = next((item for item in docnm if isinstance(item, str) and item), "")
+        self.docnm_kwd = docnm if isinstance(docnm, str) else ""
         doc_type = res_dict.get("doc_type_kwd")
         self.doc_type = doc_type if isinstance(doc_type, str) else ""
         optional_fields = ("compile_kwd", "source_doc_ids", "image_refs", "matched_image_descriptions")
@@ -58,7 +64,7 @@ class Chunk(Base):
 
         # for backward compatibility
         if not self.document_name:
-            self.document_name = self.document_keyword
+            self.document_name = self.document_keyword or self.docnm_kwd
 
     def update(self, update_message: dict):
         res = self.patch(f"/datasets/{self.dataset_id}/documents/{self.document_id}/chunks/{self.id}", update_message)
