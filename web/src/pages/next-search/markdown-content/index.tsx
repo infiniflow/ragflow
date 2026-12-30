@@ -33,7 +33,6 @@ import { useTranslation } from 'react-i18next';
 import 'katex/dist/katex.min.css'; // `rehype-katex` does not import the CSS for you
 
 import {
-  currentReg,
   decodeAngleBracketEntities,
   escapeUnmatchedAngleBrackets,
   parseCitationIndex,
@@ -43,7 +42,10 @@ import {
   replaceThinkToSection,
   unescapeAngleBrackets,
 } from '@/utils/chat';
-import { citationMarkerReg } from '@/utils/citation-utils';
+import {
+  citationMarkerReg,
+  citationWholeMarkerReg,
+} from '@/utils/citation-utils';
 import { getDirAttribute } from '@/utils/text-direction';
 
 import { Button } from '@/components/ui/button';
@@ -76,6 +78,7 @@ const MarkdownContent = ({
   reference,
   clickDocumentButton,
   content,
+  loading,
 }: {
   content: string;
   loading: boolean;
@@ -251,26 +254,42 @@ const MarkdownContent = ({
 
   const renderReference = useCallback(
     (text: string) => {
-      const replacedText = reactStringReplace(text, currentReg, (match) => {
-        const chunkIndex = getChunkIndex(match) as number;
+      const replacedText = reactStringReplace(
+        text,
+        citationWholeMarkerReg,
+        (match) => {
+          const chunkIndex = getChunkIndex(match);
+          if (typeof chunkIndex !== 'number') {
+            return match;
+          }
+          // The chunks arrive with the final answer, so only an explicit marker
+          // renders before them. Any other number without a chunk, such as the
+          // year in "[2024]", is the answer's own text.
+          if (
+            !reference?.chunks?.[chunkIndex] &&
+            !(loading && match.startsWith('[ID:'))
+          ) {
+            return match;
+          }
 
-        return (
-          <Popover>
-            <PopoverTrigger>
-              <span className="text-text-secondary bg-bg-card rounded-2xl px-1 mx-1 text-nowrap">
-                [{chunkIndex + 1}]
-              </span>
-            </PopoverTrigger>
-            <PopoverContent className="!w-fit">
-              {getPopoverContent(chunkIndex)}
-            </PopoverContent>
-          </Popover>
-        );
-      });
+          return (
+            <Popover>
+              <PopoverTrigger>
+                <span className="text-text-secondary bg-bg-card rounded-2xl px-1 mx-1 text-nowrap">
+                  [{chunkIndex + 1}]
+                </span>
+              </PopoverTrigger>
+              <PopoverContent className="!w-fit">
+                {getPopoverContent(chunkIndex)}
+              </PopoverContent>
+            </Popover>
+          );
+        },
+      );
 
       return replacedText;
     },
-    [getPopoverContent],
+    [getPopoverContent, loading, reference?.chunks],
   );
 
   const dir = getDirAttribute(content.replace(citationMarkerReg, ''));
