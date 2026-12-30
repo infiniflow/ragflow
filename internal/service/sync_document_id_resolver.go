@@ -21,6 +21,7 @@ import (
 	"encoding/hex"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	syncerconnector "ragflow/internal/syncer/connector"
 
 	"github.com/zeebo/xxh3"
 )
@@ -77,8 +78,7 @@ func (r *DocumentIDResolver) ListFingerprintsBySourceType(ctx context.Context, k
 
 // Resolve chooses the legacy ID when already present in the KB.
 func (r *DocumentIDResolver) Resolve(ctx context.Context, kbID, connectorID, sourceType, sourceID string) (ResolvedDocumentID, error) {
-	legacyID := Hash128(connectorID + ":" + sourceID)
-	newID := Hash128(kbID + ":" + connectorID + ":" + sourceID)
+	legacyID, newID := syncerconnector.ConnectorDocumentIDs(kbID, connectorID, sourceID)
 
 	states, err := r.store.GetSyncStatesByIDs(ctx, kbID, sourceType, []string{legacyID, newID})
 	if err != nil {

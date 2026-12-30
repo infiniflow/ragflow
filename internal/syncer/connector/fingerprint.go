@@ -42,6 +42,13 @@ func contentFingerprint(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// ConnectorDocumentIDs returns the legacy and current RAGFlow document IDs for
+// a source. Only the current ID includes the knowledge base.
+func ConnectorDocumentIDs(kbID, connectorID, sourceID string) (legacyID, newID string) {
+	return contentFingerprint([]byte(connectorID + ":" + sourceID)),
+		contentFingerprint([]byte(kbID + ":" + connectorID + ":" + sourceID))
+}
+
 func syncSourceDocumentFilenameFromDocument(doc SourceDocument) string {
 	name := strings.TrimSpace(syncFilenameUnsafeRE.ReplaceAllString(doc.SemanticIdentifier, "_"))
 	if name == "" {
