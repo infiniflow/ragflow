@@ -21,6 +21,8 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -29,9 +31,13 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/agent/runtime"
+	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/engine"
+	enginetypes "ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion"
+	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
 	pipelinepkg "ragflow/internal/ingestion/pipeline"
 	indexdoc "ragflow/internal/ingestion/task/indexdoc"
 	"ragflow/internal/testutil"
@@ -50,6 +56,7 @@ func TestProcessOutputPurgesRunStateOnSuccessfulNoOutput(t *testing.T) {
 	}{
 		{name: "nil output", output: nil},
 		{name: "empty output", output: map[string]any{}},
+		{name: "empty with invalid Wiki state", output: map[string]any{wikiActiveStatesKey: 42}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			taskCtx := &TaskContext{
@@ -112,16 +119,49 @@ func TestMarkCompiledProductsHidden(t *testing.T) {
 }
 
 func TestWikiActiveStatesDecodeCheckpointValues(t *testing.T) {
-	states, err := wikiActiveStates(map[string]any{
-		"wiki_active_map_states": []any{map[string]any{
-			"key": "state-1", "tenant_id": "tenant-1", "dataset_id": "kb-1", "document_id": "doc-1", "payload": `{"plan":[]}`,
-		}},
-	})
-	if err != nil {
-		t.Fatalf("wikiActiveStates failed: %v", err)
+	want := []kccommon.WikiMapActiveState{{
+		Key: "state-1", TenantID: "tenant-1", DatasetID: "kb-1", DocumentID: "doc-1", Payload: []byte(`{"plan":[]}`),
+	}}
+	state := map[string]any{
+		"key": "state-1", "tenant_id": "tenant-1", "dataset_id": "kb-1", "document_id": "doc-1", "payload": `{"plan":[]}`,
 	}
-	if len(states) != 1 || states[0].Key != "state-1" || string(states[0].Payload) != `{"plan":[]}` {
-		t.Fatalf("decoded states = %#v", states)
+	for _, raw := range []any{want, []map[string]any{state}, []any{state}} {
+		got, err := decodeWikiActiveStates(raw)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("decode %T: states = %#v, err = %v", raw, got, err)
+		}
+	}
+	payload := slices.Clone(want[0].Payload)
+	state["payload"] = payload
+	got, err := decodeWikiActiveStates([]map[string]any{state})
+	payload[0] = 'X'
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("decoded Wiki state must own its payload: states = %#v, err = %v", got, err)
+	}
+	for _, raw := range []any{
+		[]any{42},
+		[]any{state, map[string]any{"payload": true}},
+		[]map[string]any{{"payload": true}},
+		[]map[string]any{{"payload": "ok"}},
+	} {
+		if _, err := decodeWikiActiveStates(raw); err == nil {
+			t.Errorf("accepted invalid Wiki state: %#v", raw)
+		}
+	}
+}
+
+func TestPipelineExecutor_DecodesWikiStateAfterWrite(t *testing.T) {
+	var wrote bool
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0).
+		WithInsertFunc(func(context.Context, []map[string]any, string, string) ([]string, error) {
+			wrote = true
+			return nil, nil
+		})
+	_, err := svc.processOutput(t.Context(), map[string]any{
+		"chunks": []map[string]any{{"text": "child"}}, wikiActiveStatesKey: 42,
+	}, time.Now())
+	if !wrote || err == nil || !strings.Contains(err.Error(), "unsupported type int") {
+		t.Fatalf("wrote = %t, err = %v; want a Wiki decode error after writing", wrote, err)
 	}
 }
 
@@ -336,7 +376,7 @@ func TestInsertChunks_EmptyChunks(t *testing.T) {
 		},
 	)
 	ctx := t.Context()
-	err := svc.indexWriter.Write(ctx, nil)
+	_, err := svc.indexWriter.Write(ctx, nil)
 	if err != nil {
 		t.Errorf("expected no error for nil chunks, got %v", err)
 	}
@@ -353,7 +393,7 @@ func TestInsertChunks_BaseNameAndDatasetID(t *testing.T) {
 	)
 	ctx := t.Context()
 	chunks := []map[string]any{{"text": "hello"}}
-	err := svc.indexWriter.Write(ctx, chunks)
+	_, err := svc.indexWriter.Write(ctx, chunks)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -896,7 +936,7 @@ func TestPipelineExecutor_ProcessOutputMaterializesParentChunk(t *testing.T) {
 
 	_, err := svc.processOutput(t.Context(), map[string]any{
 		"chunks": []map[string]any{
-			{"text": "child one", "mom": "full parent passage"},
+			{"text": "child one", "mom": "full parent passage", "q_2_vec": []float64{1, 2}},
 			{"text": "child two", "mom": "full parent passage"},
 		},
 	}, time.Now())
@@ -922,6 +962,9 @@ func TestPipelineExecutor_ProcessOutputMaterializesParentChunk(t *testing.T) {
 	if parent == nil {
 		t.Fatal("hidden parent row was not persisted")
 	}
+	if _, ok := parent["q_2_vec"]; ok {
+		t.Fatal("parent inherited a child vector")
+	}
 	parentID, _ := parent["id"].(string)
 	if parentID == "" {
 		t.Fatalf("parent id = %#v, want deterministic non-empty id", parent["id"])
@@ -933,6 +976,90 @@ func TestPipelineExecutor_ProcessOutputMaterializesParentChunk(t *testing.T) {
 		if _, exists := child["mom"]; exists {
 			t.Errorf("child retained pipeline-only mom field: %#v", child)
 		}
+	}
+}
+
+type previousIndexEngine struct {
+	engine.DocEngine
+	refreshes  int
+	refreshErr error
+	searchErr  error
+	failOffset int
+}
+
+func (e *previousIndexEngine) RefreshChunkIndex(context.Context, string) error {
+	e.refreshes++
+	return e.refreshErr
+}
+
+func (e *previousIndexEngine) Search(_ context.Context, req *enginetypes.SearchRequest) (*enginetypes.SearchResult, error) {
+	// A previous worker stopped after a bulk write with refresh disabled.
+	if e.refreshes == 0 {
+		return &enginetypes.SearchResult{}, nil
+	}
+	if e.searchErr != nil && req.Offset == e.failOffset {
+		return nil, e.searchErr
+	}
+	rows := []map[string]any{{"id": "source"}}
+	if req.IncludeUnavailable {
+		rows = append(rows, map[string]any{"id": "parent"}, map[string]any{"id": "wiki", "compile_kwd": "wiki_page"})
+	}
+	// Simulate an engine that returns fewer rows per page than requested.
+	start := min(req.Offset, len(rows))
+	return &enginetypes.SearchResult{Chunks: rows[start:min(start+2, len(rows))], Total: int64(len(rows))}, nil
+}
+
+func TestPipelineExecutorKeepsExistingIDsOnFailedReparse(t *testing.T) {
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow", 2)
+	previous := &previousIndexEngine{}
+	svc.deps.Engine = previous
+	var deleted []string
+	svc.WithInsertFunc(func(_ context.Context, batch []map[string]any, _, _ string) ([]string, error) {
+		if batch[0]["id"] == "wiki" {
+			return nil, errors.New("partial insert")
+		}
+		return nil, nil
+	}).WithDeleteChunksFunc(func(_ context.Context, filter map[string]any, _, _ string) (int64, error) {
+		if previous.refreshes != 2 || filter["doc_id"] != svc.taskCtx.Doc.ID || filter["kb_id"] != svc.taskCtx.Doc.KbID {
+			t.Errorf("want refresh before scan and cleanup: refreshes=%d filter=%v", previous.refreshes, filter)
+		}
+		deleted = append(deleted, filter["id"].([]string)...)
+		return int64(len(deleted)), nil
+	})
+	_, err := svc.processOutput(t.Context(), map[string]any{"chunks": []map[string]any{
+		{"id": "source", "text": "source"}, {"id": "parent", "text": "hidden"},
+		{"id": "wiki", "text": "page", "compile_kwd": "wiki_page"}, {"id": "new", "text": "new"},
+		{"id": "unattempted", "text": "last"},
+	}}, time.Now())
+	if err == nil || !strings.Contains(err.Error(), "partial insert") || !slices.Equal(deleted, []string{"new"}) {
+		t.Fatalf("deleted %v, error %v", deleted, err)
+	}
+}
+
+func TestPipelineExecutorStopsOnIncompleteIndexSnapshot(t *testing.T) {
+	failure := errors.New("snapshot unavailable")
+	for name, previous := range map[string]*previousIndexEngine{
+		"refresh":    {refreshErr: failure},
+		"first page": {searchErr: failure},
+		"later page": {searchErr: failure, failOffset: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow", 2)
+			svc.deps.Engine = previous
+			svc.WithInsertFunc(func(context.Context, []map[string]any, string, string) ([]string, error) {
+				t.Fatal("inserted with an incomplete snapshot")
+				return nil, nil
+			}).WithDeleteChunksFunc(func(context.Context, map[string]any, string, string) (int64, error) {
+				t.Fatal("compensated without a write")
+				return 0, nil
+			})
+			_, err := svc.processOutput(t.Context(), map[string]any{
+				"chunks": []map[string]any{{"id": "source", "text": "replacement"}},
+			}, time.Now())
+			if !errors.Is(err, failure) {
+				t.Fatalf("expected snapshot failure, got %v", err)
+			}
+		})
 	}
 }
 
@@ -948,10 +1075,11 @@ func TestPipelineExecutorCompensatesAfterExhaustingCombinedWriteRetries(t *testi
 		})
 
 	_, err := svc.processOutput(t.Context(), map[string]any{
-		"chunks": []map[string]any{{"text": "child", "mom": "parent"}},
+		"chunks":            []map[string]any{{"text": "child", "mom": "parent"}},
+		wikiActiveStatesKey: 42, // A later Wiki error must not hide the write failure.
 	}, time.Now())
-	if err == nil {
-		t.Fatal("processOutput succeeded after exhausted writes")
+	if err == nil || !strings.Contains(err.Error(), "index unavailable") {
+		t.Fatalf("expected index failure, got %v", err)
 	}
 	ids, ok := deleted["id"].([]string)
 	if !ok || len(ids) != 2 {
@@ -985,21 +1113,80 @@ func TestPipelineExecutorBoundsCompensationCleanup(t *testing.T) {
 	}
 }
 
-func TestRunPipeline_AlreadyHasVectors(t *testing.T) {
-	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0).
-		WithInsertFunc(func(ctx context.Context, chunks []map[string]any, baseName, datasetID string) ([]string, error) {
+func TestRunPipeline_PreservesVectorsAcrossRetries(t *testing.T) {
+	taskCtx := makeTaskCtx()
+	taskCtx.Doc.Status = strPtr("0")
+	taskCtx.KB.Pagerank = 7
+	rows := []map[string]any{
+		{"text": "first", "q_2_vec": []float64{1, 2}},
+		{"text": "second", "q_2_vec": []float64{3, 4}},
+		{"text": "last", "q_2_vec": []float64{5, 6}},
+	}
+	want := map[string][]float64{"first": {1, 2}, "second": {3, 4}, "last": {5, 6}}
+	var writes []string
+	svc := mustNewPipelineExecutor(t, taskCtx, "flow-1", 1).
+		WithInsertFunc(func(_ context.Context, batch []map[string]any, _, _ string) ([]string, error) {
+			row := batch[0]
+			text := row["content_with_weight"].(string)
+			writes = append(writes, text)
+			if !slices.Equal(row["q_2_vec"].([]float64), want[text]) {
+				t.Fatalf("unexpected vector for %q: %v", text, row["q_2_vec"])
+			}
+			if row["available_int"] != 0 || row[common.PAGERANK_FLD] != int64(7) {
+				t.Fatalf("unexpected index fields: %v", row)
+			}
+			if text == "second" && len(writes) == 2 {
+				return nil, errors.New("transient write error")
+			}
 			return nil, nil
 		})
-
-	output := map[string]any{
-		"chunks": []map[string]any{
-			{"text": "hello", "q_768_vec": []float64{0.1, 0.2}},
-		},
+	if _, err := svc.processOutput(t.Context(), map[string]any{"chunks": rows}, time.Now()); err != nil {
+		t.Fatal(err)
 	}
-	ctx := t.Context()
-	_, err := svc.processOutput(ctx, output, time.Now())
-	if err != nil {
-		t.Errorf("unexpected error: %v", err)
+	if !slices.Equal(writes, []string{"first", "second", "second", "last"}) {
+		t.Fatalf("unexpected write sequence: %v", writes)
+	}
+	for i, row := range rows {
+		if row["text"] == nil || row["doc_id"] != nil || !slices.Equal(row["q_2_vec"].([]float64), want[row["text"].(string)]) {
+			t.Fatalf("input row %d changed: %v", i, row)
+		}
+	}
+}
+
+func TestPipelineExecutor_CancelAfterFirstVectorBatch(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	vec := []float64{1, 2}
+	rows := []map[string]any{
+		{"id": "a", "text": "first", "q_2_vec": vec},
+		{"id": "b", "text": "second", "q_2_vec": []float64{3, 4}},
+	}
+	var deleted []string
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 1).
+		WithInsertFunc(func(_ context.Context, batch []map[string]any, _, _ string) ([]string, error) {
+			if len(batch) != 1 || batch[0]["id"] != "a" || &batch[0]["q_2_vec"].([]float64)[0] != &vec[0] {
+				t.Fatal("expected only the first row with its original vector")
+			}
+			cancel()
+			return nil, nil
+		}).
+		WithDeleteChunksFunc(func(cleanup context.Context, condition map[string]any, _, _ string) (int64, error) {
+			if err := cleanup.Err(); err != nil {
+				t.Fatalf("cleanup inherited cancellation: %v", err)
+			}
+			deleted = condition["id"].([]string)
+			return 1, nil
+		})
+	svc.purgeTaskState = func(context.Context, string) error {
+		t.Fatal("canceled runs must retain their retry cache")
+		return nil
+	}
+	_, err := svc.processOutput(ctx, map[string]any{"chunks": rows, wikiActiveStatesKey: 42}, time.Now())
+	if !errors.Is(err, context.Canceled) || !slices.Contains(deleted, "a") {
+		t.Fatalf("err = %v, deleted = %v", err, deleted)
+	}
+	if !slices.Equal(vec, []float64{1, 2}) || rows[0]["doc_id"] != nil {
+		t.Fatal("partial write changed the input")
 	}
 }
 
@@ -1260,53 +1447,21 @@ func TestPipelineExecutorRunPipelineWithDSLForwardsSink(t *testing.T) {
 	}
 }
 
-func TestCountOriginalChunkIDs(t *testing.T) {
-	// Empty list
-	if n := countOriginalChunkIDs(nil); n != 0 {
-		t.Fatalf("nil chunks: got %d, want 0", n)
+func TestOriginalChunkIDs(t *testing.T) {
+	if ids := originalChunkIDs(nil); len(ids) != 0 {
+		t.Fatalf("empty input returned %v", ids)
 	}
-
-	// All unique
 	chunks := []map[string]any{
-		{"id": "a"},
-		{"id": "b"},
-		{"id": "c"},
-	}
-	if n := countOriginalChunkIDs(chunks); n != 3 {
-		t.Fatalf("all unique: got %d, want 3", n)
-	}
-
-	// Duplicates present — this is the key case
-	chunks = []map[string]any{
-		{"id": "x"},
-		{"id": "y"},
-		{"id": "x"}, // duplicate of [0]
-		{"id": "z"},
-		{"id": "y"}, // duplicate of [1]
-	}
-	if n := countOriginalChunkIDs(chunks); n != 3 {
-		t.Fatalf("with duplicates: got %d, want 3", n)
-	}
-
-	// Missing id fields are skipped
-	chunks = []map[string]any{
-		{"id": "one"},
-		{"text": "no id"},
-		{"id": "two"},
-	}
-	if n := countOriginalChunkIDs(chunks); n != 2 {
-		t.Fatalf("mixed present/absent ids: got %d, want 2", n)
-	}
-
-	// Compiler products are stored as chunks too, but are derived artifacts.
-	chunks = []map[string]any{
-		{"id": "source-1"},
-		{"id": "source-2"},
+		{"id": "b"}, {"id": "a"}, {"id": "b"}, {"text": "no id"},
 		{"id": "wiki-page-1", "compile_kwd": "wiki_page"},
 		{"id": "wiki-section-1", "compile_kwd": "wiki_section"},
+		{"id": "c"}, {"id": "a"},
 	}
-	if n := countOriginalChunkIDs(chunks); n != 2 {
-		t.Fatalf("compiler products: got %d, want 2", n)
+	if ids := originalChunkIDs(chunks); !slices.Equal(ids, []string{"b", "a", "c"}) {
+		t.Fatalf("expected unique source IDs in first-seen order, got %v", ids)
+	}
+	if n := countOriginalChunkIDs(chunks); n != 3 {
+		t.Fatalf("preview counted %d source chunks, want 3", n)
 	}
 }
 
@@ -1344,7 +1499,7 @@ func TestWrittenChunkIDsCoversEveryRowTheRunWrote(t *testing.T) {
 
 	// The document counter keeps counting source chunks only: parent rows and
 	// compiled products are derived artifacts.
-	if n := countOriginalChunkIDs(chunks); n != 1 {
+	if n := len(originalChunkIDs(chunks)); n != 1 {
 		t.Fatalf("source chunk count = %d, want 1", n)
 	}
 }

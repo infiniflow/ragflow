@@ -54,7 +54,7 @@ func TestAnySearchExtractLive(t *testing.T) {
 
 			// read runs one extraction and checks the request it caused: how many
 			// requests, the auth header, the method, path and body.
-			read := func(t *testing.T, pageURL string, wantRequests int) (anySearchExtractEnvelope, []anySearchLiveRequest) {
+			read := func(t *testing.T, pageURL string, wantRequests int) (webExtractEnvelope, []anySearchLiveRequest) {
 				t.Helper()
 				out, err := extract.InvokableRun(ctx, anySearchExtractCall(pageURL))
 				if err != nil {
@@ -78,7 +78,7 @@ func TestAnySearchExtractLive(t *testing.T) {
 				}
 				return env, requests
 			}
-			logStep := func(t *testing.T, step string, env anySearchExtractEnvelope, requests []anySearchLiveRequest) {
+			logStep := func(t *testing.T, step string, env webExtractEnvelope, requests []anySearchLiveRequest) {
 				status, requestID := 0, ""
 				if len(requests) > 0 {
 					status, requestID = requests[0].Status, requests[0].RequestID

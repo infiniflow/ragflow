@@ -16,10 +16,7 @@
 
 package types
 
-import (
-	"encoding/json"
-	"testing"
-)
+import "testing"
 
 func TestWikiPageContent(t *testing.T) {
 	const body = "  # Alpha\n\n[Beta](artifact/kb1/entity/beta)\n"
@@ -182,28 +179,16 @@ func TestLoneExistsField(t *testing.T) {
 	}
 }
 
-func TestMergeChunkEmbeddingInputPreservesStringExtra(t *testing.T) {
-	original := `{"pdf_drawing":{"order":0}}`
-	encoded, err := json.Marshal(original)
-	if err != nil {
-		t.Fatal(err)
+func TestStripChunkEmbeddingInputPreservesSiblingFields(t *testing.T) {
+	original := map[string]any{
+		"annotation":           "keep",
+		chunkEmbeddingInputKey: ChunkEmbeddingInput{Title: "example", Fields: []string{"text"}},
 	}
-	merged, err := MergeChunkEmbeddingInput(json.RawMessage(encoded), json.RawMessage(`{"title":"drawing","fields":["text"],"title_weight":0.1}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, ok := merged.(string)
-	if !ok {
-		t.Fatalf("merged extra type = %T, want string", merged)
-	}
-	var envelope map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(got), &envelope); err != nil {
-		t.Fatalf("merged extra is not valid JSON: %v", err)
-	}
-	if _, ok := envelope["pdf_drawing"]; !ok {
-		t.Fatal("merged extra lost pdf_drawing payload")
-	}
-	if _, ok := envelope[chunkEmbeddingInputKey]; !ok {
-		t.Fatal("merged extra lost embedding input")
+	row := map[string]any{"extra": original}
+	StripChunkEmbeddingInput(row)
+	visible := row["extra"].(map[string]any)
+	input, err := ReadChunkEmbeddingInput(original)
+	if err != nil || input == nil || input.Title != "example" || len(visible) != 1 || visible["annotation"] != "keep" {
+		t.Fatalf("visible=%v input=%v err=%v", visible, input, err)
 	}
 }

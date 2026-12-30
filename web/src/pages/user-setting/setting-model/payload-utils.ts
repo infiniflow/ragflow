@@ -52,6 +52,7 @@ export const MODEL_EXTRA_KEYS = new Set([
   'somark_enable_table_image',
   'somark_enable_image_understanding',
   'somark_keep_header_footer',
+  'somark_enable_page_rotate',
 ]);
 
 export const MODEL_FIELD_NAMES = new Set<string>([

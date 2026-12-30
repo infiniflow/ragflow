@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"os"
 	"ragflow/internal/common"
+	"ragflow/internal/engine/internal/esoscommon"
 	"ragflow/internal/server/config"
 	"ragflow/internal/utility"
 	"time"
@@ -39,8 +40,22 @@ import (
 
 // Engine is the Elasticsearch engine implementation
 type Engine struct {
+	esoscommon.ChunkResults
+	esoscommon.ChunkWalker
 	client *elasticsearch.Client
 	config *config.ElasticsearchConfig
+}
+
+func newEngineWithClient(client *elasticsearch.Client, cfg *config.ElasticsearchConfig) *Engine {
+	return &Engine{
+		ChunkWalker: esoscommon.ChunkWalker{
+			Perform:         client.Perform,
+			BuildQuery:      buildBoolQueryFromCondition,
+			AddVectorFields: addVectorFields,
+		},
+		client: client,
+		config: cfg,
+	}
 }
 
 // NewEngine creates an Elasticsearch engine
@@ -78,10 +93,7 @@ func NewEngine(ctx context.Context, esConfig config.ElasticsearchConfig) (*Engin
 	newCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	engine := &Engine{
-		client: client,
-		config: &esConfig,
-	}
+	engine := newEngineWithClient(client, &esConfig)
 
 	// Create two index templates for different index types
 	// Template for chunk indices (ragflow_*) - priority 1

@@ -197,3 +197,36 @@ func TestNotCheckDatabaseFlag(t *testing.T) {
 		t.Fatalf("--not-check-database startup arguments = %+v, err = %v", args, err)
 	}
 }
+
+func TestMigrationControlFlags(t *testing.T) {
+	args, err := parseArgsFrom([]string{
+		"server", "--migrate", "--migrate-until", "17",
+		"--migration-param", "17:login_days=30",
+		"--migration-param", "17:source=operator",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if args.MigrationStopAfter != 17 || args.MigrationRerun != 0 {
+		t.Fatalf("migration bounds = until %d, rerun %d", args.MigrationStopAfter, args.MigrationRerun)
+	}
+	want := map[int]map[string]string{17: {"login_days": "30", "source": "operator"}}
+	if !reflect.DeepEqual(args.MigrationParameters, want) {
+		t.Fatalf("migration parameters = %#v, want %#v", args.MigrationParameters, want)
+	}
+
+	args, err = parseArgsFrom([]string{"server", "--migrate", "--migrate-rerun", "17"})
+	if err != nil || args.MigrationRerun != 17 {
+		t.Fatalf("rerun arguments = %+v, err = %v", args, err)
+	}
+	for _, argv := range [][]string{
+		{"server", "--api", "--migrate-until", "17"},
+		{"server", "--migrate", "--migrate-until", "17", "--migrate-rerun", "17"},
+		{"server", "--migrate", "--migration-param", "17:login_days=30", "--migration-param", "17:login_days=60"},
+		{"server", "--migrate", "--migration-param", "bad"},
+	} {
+		if _, err := parseArgsFrom(argv); err == nil {
+			t.Errorf("accepted invalid migration arguments %v", argv)
+		}
+	}
+}
