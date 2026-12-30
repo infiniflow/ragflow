@@ -41,10 +41,14 @@ import CSVFileViewer from '@/components/document-preview/csv-preview';
 
 // TODO: The interface returns an incorrect content-type for the SVG.
 
+function isDelimitedExtension(ext: string | undefined): ext is 'csv' | 'tsv' {
+  return ext === 'csv' || ext === 'tsv';
+}
+
 const DocumentViewer = () => {
   const { id: documentId } = useParams();
   const [currentQueryParameters] = useSearchParams();
-  const ext = currentQueryParameters.get('ext');
+  const ext = currentQueryParameters.get('ext')?.toLowerCase();
   const resource =
     currentQueryParameters.get('resource') === 'files' ? 'files' : 'document';
   const api =
@@ -84,9 +88,9 @@ const DocumentViewer = () => {
       {(ext === 'xlsx' || ext === 'xls') && (
         <ExcelCsvPreviewer url={api}></ExcelCsvPreviewer>
       )}
-      {ext === 'csv' && (
+      {isDelimitedExtension(ext) && (
         <section className="m-1">
-          <CSVFileViewer url={api} />
+          <CSVFileViewer url={api} fileType={ext} />
         </section>
       )}
 

@@ -2642,6 +2642,7 @@ export default {
         enableTextCrossPage: '페이지 간 텍스트 연결 사용',
         enableTableCrossPage: '페이지 간 표 연결 사용',
         keepHeaderFooter: '머리글/바닥글 유지',
+        enablePageRotate: '페이지 회전 보정 사용',
       },
       modelTypes: {
         chat: '채팅',

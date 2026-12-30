@@ -27,6 +27,7 @@ import (
 	"context"
 	"encoding/csv"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
@@ -82,15 +83,20 @@ func (p *CSVParser) ParseWithResult(ctx context.Context, filename string, data [
 				"name":     filename,
 				"size":     len(data),
 				"encoding": encName,
-				"format":   "csv",
+				"format":   delimitedFileFormat(filename),
 				"sheets":   1,
 			},
 		}
 	}
 
-	records, err := newCSVReader(text, detectCSVDelimiter(text)).ReadAll()
+	format := delimitedFileFormat(filename)
+	delimiter := '\t'
+	if format == "csv" {
+		delimiter = detectCSVDelimiter(text)
+	}
+	records, err := newCSVReader(text, delimiter).ReadAll()
 	if err != nil {
-		return ParseResult{Err: fmt.Errorf("csv parse: %w", err)}
+		return ParseResult{Err: fmt.Errorf("%s parse: %w", format, err)}
 	}
 
 	// Clean illegal control characters from all cells.
@@ -102,16 +108,45 @@ func (p *CSVParser) ParseWithResult(ctx context.Context, filename string, data [
 	}
 	// One wire shape for csv as for xlsx: a single segmented HTML table with
 	// row-aligned positions (csv has no in-cell image anchors).
-	items := buildSheetItems(records, csvSheetName, 1, 1, dataRows, nil, nil)
+	items := MapsToItems(buildSheetItems(records, csvSheetName, 1, 1, dataRows, nil, nil))
+	markDelimitedPadding(items, records)
 	return ParseResult{
 		File: map[string]any{
 			"name":     filename,
 			"size":     len(data),
 			"encoding": encName,
-			"format":   "csv",
+			"format":   format,
 			"sheets":   1,
 		},
-		JSON: MapsToItems(items),
+		JSON: items,
+	}
+}
+
+func delimitedFileFormat(filename string) string {
+	if strings.EqualFold(filepath.Ext(filename), ".tsv") {
+		return "tsv"
+	}
+	return "csv"
+}
+
+// A missing field is different from an explicit trailing delimiter for QA.
+// The renderer skips blank rows, so use source row numbers rather than grid indices.
+func markDelimitedPadding(items []DocItem, records [][]string) {
+	for _, item := range items {
+		table, ok := item.(TableItem)
+		if !ok || table.Table == nil {
+			continue
+		}
+		for i, pos := range table.Positions {
+			box, ok := pos.(RowColumnBox)
+			if !ok || box.R0 < 1 || box.R0 > len(records) || i >= len(table.Table.Grid) {
+				continue
+			}
+			row := table.Table.Grid[i]
+			for col := len(records[box.R0-1]); col < len(row); col++ {
+				row[col].Padding = true
+			}
+		}
 	}
 }
 

@@ -27,13 +27,17 @@ class Session(Base):
         self.id = None
         self.name = "New session"
         self.messages = [{"role": "assistant", "content": "Hi! I am your assistant, can I help you?"}]
-        for key, value in res_dict.items():
-            if key == "chat_id" and value is not None:
-                self.chat_id = None
-                self.__session_type = "chat"
-            if key == "agent_id" and value is not None:
-                self.agent_id = None
-                self.__session_type = "agent"
+        self.chat_id = None
+        self.agent_id = None
+        # Decide the type from the payload fields, not their order: a payload
+        # carrying both ids used to route by whichever key came last, and a
+        # payload carrying neither left the type unset so ask() raised
+        # AttributeError instead of its "Unknown session type" error.
+        self.__session_type = None
+        if res_dict.get("agent_id") is not None:
+            self.__session_type = "agent"
+        elif res_dict.get("chat_id") is not None:
+            self.__session_type = "chat"
         super().__init__(rag, res_dict)
 
     def ask(
@@ -143,6 +147,8 @@ class Session(Base):
                 json_data = json.loads(content)
             except json.JSONDecodeError:
                 continue  # Skip lines that are not valid JSON
+            if not isinstance(json_data, dict):
+                continue  # Skip valid JSON that is not an event object
 
             if json_data.get("code", 0) != 0:
                 raise Exception(json_data.get("message", "Unknown API error"))  # noqa: TRY002
@@ -231,6 +237,8 @@ class Session(Base):
         return res
 
     def update(self, update_message):
+        if self.__session_type != "chat":
+            raise Exception(f"Session.update is only supported for chat sessions, got session type: {self.__session_type}")  # noqa: TRY002
         res = self.patch(f"/chats/{self.chat_id}/sessions/{self.id}", update_message)
         res = res.json()
         if res.get("code") != 0:
