@@ -87,6 +87,53 @@ func TestBuildWAVConcatenatedPCM(t *testing.T) {
 	}
 }
 
+func TestSplitWAVDashScopePlaceholders(t *testing.T) {
+	var format *wavFormat
+	var combined []byte
+	for _, segment := range [][]byte{{1, 2}, {3, 4, 5, 6}} {
+		wav := testWAV(segment)
+		binary.LittleEndian.PutUint32(wav[4:8], 0x7fffffbf)
+		binary.LittleEndian.PutUint32(wav[40:44], 0x7fffff9b)
+		f, pcm, err := splitWAV(wav)
+		if err != nil {
+			t.Fatalf("splitWAV: %v", err)
+		}
+		if format == nil {
+			format = f
+		}
+		combined = append(combined, pcm...)
+	}
+
+	want := testWAV([]byte{1, 2, 3, 4, 5, 6})
+	if got := buildWAV(format, combined); !bytes.Equal(got, want) {
+		t.Errorf("rebuilt WAV = %x, want %x", got, want)
+	}
+}
+
+func TestSplitWAVRejectsOversizedChunks(t *testing.T) {
+	for _, tc := range []struct {
+		name                        string
+		riffSize, fmtSize, dataSize uint32
+		pcm                         []byte
+	}{
+		{"truncated data", 40, 16, 4, []byte{1, 2}},
+		{"unpaired data placeholder", 38, 16, 0x7fffff9b, []byte{1, 2}},
+		{"RIFF placeholder with truncated data", 0x7fffffbf, 16, 4, []byte{1, 2}},
+		{"oversized fmt", 0x7fffffbf, 0x7fffff9b, 2, []byte{1, 2}},
+		{"placeholders without audio", 0x7fffffbf, 16, 0x7fffff9b, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wav := testWAV(tc.pcm)
+			binary.LittleEndian.PutUint32(wav[4:8], tc.riffSize)
+			binary.LittleEndian.PutUint32(wav[16:20], tc.fmtSize)
+			binary.LittleEndian.PutUint32(wav[40:44], tc.dataSize)
+			if _, _, err := splitWAV(wav); err == nil {
+				t.Fatal("expected an error for an oversized chunk")
+			}
+		})
+	}
+}
+
 func TestSplitWAVRejectsNonWAV(t *testing.T) {
 	if _, _, err := splitWAV([]byte("not a wav")); err == nil {
 		t.Fatal("error = nil, want parse error")

@@ -447,15 +447,19 @@ export const useSendMessageWithSse = () => {
 
 export const useSpeechWithSse = (url: string = api.chatsTts) => {
   const read = useCallback(
-    async (body: any) => {
+    async (body: any, signal?: AbortSignal) => {
       const response = await fetch(url, {
         method: 'POST',
+        signal,
         headers: {
           [Authorization]: getAuthorization(),
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(body),
       });
+      if (response.headers.get('Content-Type')?.startsWith('audio/')) {
+        return response;
+      }
       try {
         const res = await response.clone().json();
         if (res?.code !== 0) {

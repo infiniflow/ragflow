@@ -21,6 +21,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { IRemoveMessageById } from '@/hooks/logic-hooks';
+import { useSpeech } from '@/hooks/use-speech';
 import { cn } from '@/lib/utils';
 import { removeThinkSection } from '@/utils/chat';
 import {
@@ -42,7 +43,7 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
-import { useRemoveMessage, useSendFeedback, useSpeech } from './hooks';
+import { useRemoveMessage, useSendFeedback } from './hooks';
 
 interface IProps {
   messageId: string;

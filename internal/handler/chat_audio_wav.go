@@ -39,8 +39,14 @@ func splitWAV(b []byte) (*wavFormat, []byte, error) {
 		chunkID := string(b[off : off+4])
 		size := int(binary.LittleEndian.Uint32(b[off+4 : off+8]))
 		off += 8
-		if size < 0 || off+size > len(b) {
-			return nil, nil, fmt.Errorf("malformed WAV chunk %q: size %d exceeds buffer", chunkID, size)
+		if size < 0 || size > len(b)-off {
+			// DashScope Qwen TTS leaves fixed RIFF and data sizes in the
+			// header even though the PCM extends only to the end of the file.
+			dashScopeSizes := binary.LittleEndian.Uint32(b[4:8]) == 0x7fffffbf && size == 0x7fffff9b
+			if chunkID != "data" || !dashScopeSizes || off == len(b) {
+				return nil, nil, fmt.Errorf("malformed WAV chunk %q: size %d exceeds buffer", chunkID, size)
+			}
+			size = len(b) - off
 		}
 		switch chunkID {
 		case "fmt ":
