@@ -21,6 +21,8 @@ class Base:
         self._update_from_dict(rag, res_dict)
 
     def _update_from_dict(self, rag, res_dict):
+        if not res_dict:
+            return
         for k, v in res_dict.items():
             if isinstance(v, dict):
                 self.__dict__[k] = Base(rag, v)
@@ -28,10 +30,14 @@ class Base:
                 self.__dict__[k] = v
 
     def to_json(self):
+        # Name-mangled private attributes (e.g. Session.__session_type,
+        # stored as _Session__session_type) are internal state, not
+        # server fields, and must not leak into the serialized form.
+        private_prefixes = tuple(f"_{cls.__name__.lstrip('_')}__" for cls in type(self).__mro__)
         pr = {}
         for name in dir(self):
             value = getattr(self, name)
-            if not name.startswith("__") and not callable(value) and name != "rag":
+            if not name.startswith("__") and not name.startswith(private_prefixes) and not callable(value) and name != "rag":
                 if isinstance(value, Base):
                     pr[name] = value.to_json()
                 else:

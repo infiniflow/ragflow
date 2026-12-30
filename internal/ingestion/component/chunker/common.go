@@ -119,7 +119,12 @@ func splitByDelim(text string, pattern *regexp.Regexp, keepDelim bool) []string 
 	if pattern == nil {
 		return []string{text}
 	}
-	idxs := pattern.FindAllStringIndex(text, -1)
+	var idxs [][]int
+	if keepDelim {
+		idxs = findBalancedSplitIndices(text, pattern)
+	} else {
+		idxs = pattern.FindAllStringIndex(text, -1)
+	}
 	if len(idxs) == 0 {
 		return []string{text}
 	}

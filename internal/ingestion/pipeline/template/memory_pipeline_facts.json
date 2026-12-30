@@ -48,26 +48,6 @@
         "upstream": [
           "MemoryMessage:memory_facts"
         ],
-        "downstream": [
-          "Tokenizer:memory_facts"
-        ]
-      },
-      "Tokenizer:memory_facts": {
-        "obj": {
-          "component_name": "Tokenizer",
-          "params": {
-            "fields": "text",
-            "filename_embd_weight": 0.1,
-            "outputs": {},
-            "search_method": [
-              "embedding",
-              "full_text"
-            ]
-          }
-        },
-        "upstream": [
-          "Compiler:memory_facts"
-        ],
         "downstream": []
       }
     },
@@ -113,7 +93,7 @@
           },
           "sourcePosition": "left",
           "targetPosition": "right",
-          "type": "messageNode"
+          "type": "memoryMessageNode"
         },
         {
           "data": {
@@ -135,33 +115,6 @@
           "sourcePosition": "left",
           "targetPosition": "right",
           "type": "compilationNode"
-        },
-        {
-          "data": {
-            "label": "Tokenizer",
-            "name": "Tokenizer:memory_facts",
-            "form": {
-              "fields": "text",
-              "filename_embd_weight": 0.1,
-              "outputs": {},
-              "search_method": [
-                "embedding",
-                "full_text"
-              ]
-            }
-          },
-          "id": "Tokenizer:memory_facts",
-          "measured": {
-            "height": 49,
-            "width": 200
-          },
-          "position": {
-            "x": 950,
-            "y": 200
-          },
-          "sourcePosition": "left",
-          "targetPosition": "right",
-          "type": "tokenizerNode"
         }
       ],
       "edges": [
@@ -177,13 +130,6 @@
           "source": "MemoryMessage:memory_facts",
           "sourceHandle": "start",
           "target": "Compiler:memory_facts",
-          "targetHandle": "end"
-        },
-        {
-          "id": "xy-edge__Compiler:memory_factsstart-Tokenizer:memory_factsend",
-          "source": "Compiler:memory_facts",
-          "sourceHandle": "start",
-          "target": "Tokenizer:memory_facts",
           "targetHandle": "end"
         }
       ]

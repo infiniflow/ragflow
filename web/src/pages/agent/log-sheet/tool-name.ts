@@ -31,6 +31,7 @@ const BrandCasedOperators: readonly Operator[] = [
   Operator.TinyFishSearch,
   Operator.SpecStreamSearch,
   Operator.SpecStreamExtract,
+  Operator.ScrapeDoExtract,
   Operator.AnySearchSearch,
   Operator.AnySearchDiscover,
   Operator.AnySearchExtract,

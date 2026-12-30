@@ -18,7 +18,7 @@ In the tables below, **No** means manual input is optional; keep any default sho
 
 | Tool Category | Typical Components | Use Case |
 | --- | --- | --- |
-| Web search | Tavily, Google, DuckDuckGo, SearXNG, Keenable, Sofya, Search1API, Perplexity, AnySearch, SpecStream, SearchApi, SerpWiz, Octen, TinyFish, Exa, Gainflow, battle.training | Retrieve web pages, news, public information, or content from specified sites. |
+| Web search | Tavily, Google, DuckDuckGo, SearXNG, Keenable, Sofya, Search1API, Perplexity, AnySearch, SpecStream, SearchApi, SerpWiz, Octen, TinyFish, Exa, Gainflow, battle.training, Scrape.do | Retrieve web pages, news, public information, or content from specified sites. |
 | Academic search | Google Scholar, ArXiv, PubMed, BGPT | Retrieve papers, medical literature, and research materials. |
 | Data and financial queries | Execute SQL, Yahoo Finance, WenCai, Datacircle | Query databases, market data, financial screening results, or GTM API plans and prices. |
 | Content output | Email, Document Generator | Send emails or generate downloadable documents. |
@@ -406,7 +406,7 @@ Octen searches the live web through the [Octen Web Search API](https://docs.octe
 
 | Field | Type | Required | Default Value | Description |
 | --- | --- | --- | --- | --- |
-| query | string | Yes | `sys.query` | Variable whose value is searched, such as `sys.query`, a Begin input, an upstream output, or the Iteration item. Only used by a standalone node. Queries longer than 500 characters are truncated. |
+| query | string | Yes | `sys.query` | Variable whose value is searched, such as `sys.query`, a Begin input, an upstream output, or the Iteration item. Only used by a standalone node. Queries longer than 1000 characters are truncated. |
 | api_key | string | Yes | Empty | Octen API key. |
 | time_range | string | No | any | Limit results to a recent time window: `day`, `week`, `month`, `year`, or `any`. The Agent can override the node value. |
 | top_n | integer | No | 5 | Default number of results, from 1 to 20. The model can override it with max_results, clamped to 1 to 20. |
@@ -508,6 +508,34 @@ SpecStream Extract reads one web page or document (PDF, Word, Excel) through the
 #### Output Result
 
 `json` contains the extracted page `url`, `status`, `title`, `text`, `published`, and `read_from` fields returned by SpecStream.
+
+### Scrape.do Extract
+
+Scrape.do Extract reads one web page through the [Scrape.do API](https://scrape.do/documentation/) and returns its title and text in Markdown. When it is added to an Agent as a tool, the Agent supplies the URL. An API key is required. The credits used per request depend on the page and on the **Render JavaScript** and **Residential and mobile proxies** settings.
+
+#### Parameter Description
+
+| Field | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| url | string | Yes | Empty | The absolute HTTP or HTTPS URL of the page to read. It can contain variables, such as `{sys.query}`; a variable without a value stops the run with an error. As an Agent tool, the Agent supplies the URL. |
+| api_key | string | Yes | Empty | Scrape.do API key. |
+| render | boolean | No | false | When true, open the page in a browser and run its JavaScript before reading it. |
+| super | boolean | No | false | When true, send the request through residential and mobile proxies. |
+
+A URL with a user name or password is refused, and so are local names and private IP literals, such as `localhost` and `192.168.0.1`. Hostnames are not resolved locally for private-address checks. A refused URL is reported as an error and no request is made.
+
+#### Configuration Example
+
+| Configuration Item | Example Value |
+| --- | --- |
+| URL | `https://ragflow.io/docs/dev/` |
+| API Key | `<your-scrapedo-api-key>` |
+| Render JavaScript | Off |
+| Residential and mobile proxies | Off |
+
+#### Output Result
+
+`formalized_content` contains the page title, URL, and text for use as Agent context. `json` contains the `url`, `title`, `content`, `content_chars`, `truncated`, and `request_id` fields. Content is cut at 50,000 characters, and `truncated` is then `true`. Files that are not text, such as PDF documents and images, are not supported. If a page does not fit the remaining model context, an Agent replaces it with an error before the next model call.
 
 ### Perplexity
 
@@ -639,7 +667,7 @@ Searches in a `queries` call are independent. If one fails, the other results ar
 
 Both the standalone component and Agent tool runs record search results as retrieval references. Their document and display IDs are derived from the full result text before display truncation, using RAGFlow's shared citation contract.
 
-Before the next model call, an Agent checks AnySearch tool output against the configured model context window, accounting for tool definitions and response space. Oversized tool messages are replaced with an explicit error asking for a smaller search. Recorded retrieval sources and standalone Canvas JSON are retained.
+Before the next model call, an Agent checks AnySearch tool output against the configured model context window, accounting for tool definitions and response space. Oversized tool messages are replaced with an explicit error asking for fewer results or less content. Recorded retrieval sources and standalone Canvas JSON are retained.
 
 ### AnySearch Extract
 

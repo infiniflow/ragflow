@@ -33,13 +33,12 @@ import (
 	"ragflow/internal/common"
 )
 
-// hostLocalOnly refuses a request that did not arrive from this machine.
-//
-// Both handlers in this file act on the host itself: one lists the host's
-// directories, the other draws a dialog on the host's desktop. The peer address
-// is what decides, not a token and not a header: the desktop build binds
-// `api.host`, 0.0.0.0 by default, so a valid token is not evidence of being
-// local, and X-Forwarded-For is whatever the client chose to send.
+// hostLocalOnly refuses a request that did not arrive over a loopback TCP
+// connection. Both handlers in this file act on the host itself, so the peer
+// address is what decides, not a token and not X-Forwarded-For. Note that
+// requests proxied by the loopback web UI arrive from 127.0.0.1, which is why
+// the security middleware's Host/Origin checks and loopback-only binding are
+// the other half of the boundary.
 func hostLocalOnly(c *gin.Context) bool {
 	host, _, err := net.SplitHostPort(c.Request.RemoteAddr)
 	if err != nil {

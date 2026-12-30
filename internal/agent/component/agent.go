@@ -2076,13 +2076,14 @@ func mergeAgentParam(base AgentParam, inputs map[string]any) AgentParam {
 	if v, ok := stringFrom(inputs, "visual_files_var"); ok {
 		p.VisualFilesVar = v
 	}
-	if tools, params, subAgents, ok := agentToolsFrom(inputs, "tools"); ok {
+	overrides, _ := nestedMapFrom(inputs, "tool_params")
+	if len(overrides) > 0 {
+		p.ToolParams = mergeToolParams(p.ToolParams, overrides)
+	}
+	if tools, params, subAgents, ok := agentToolsFrom(inputs, "tools", overrides); ok {
 		p.Tools = tools
 		p.SubAgents = subAgents
 		p.ToolParams = mergeToolParams(p.ToolParams, params)
-	}
-	if v, ok := nestedMapFrom(inputs, "tool_params"); ok {
-		p.ToolParams = mergeToolParams(p.ToolParams, v)
 	}
 	if v, ok := boolFrom(inputs, "optimize_multi_turn"); ok {
 		p.OptimizeMultiTurn = v
@@ -2296,43 +2297,174 @@ func jsonValueMatchesSchemaType(v any, typ string) bool {
 // []string; the canvas DSL shape stores tool component objects with
 // component_name and params. Child Agent objects are returned separately
 // because they are dynamic tools, not entries in the static tool registry.
-func agentToolsFrom(inputs map[string]any, name string) ([]string, map[string]map[string]any, []SubAgentTool, bool) {
-	v, ok := inputs[name]
-	if !ok {
-		return nil, nil, nil, false
-	}
-	switch x := v.(type) {
+func agentToolsFrom(inputs map[string]any, name string, overrides map[string]map[string]any) ([]string, map[string]map[string]any, []SubAgentTool, bool) {
+	switch items := inputs[name].(type) {
 	case []string:
-		return x, nil, nil, true
+		return items, nil, nil, true
 	case []any:
-		out := make([]string, 0, len(x))
-		params := make(map[string]map[string]any)
-		subAgents := make([]SubAgentTool, 0)
-		for _, item := range x {
-			switch tool := item.(type) {
-			case string:
-				if strings.TrimSpace(tool) == "" {
-					continue
-				}
-				out = append(out, tool)
-			case map[string]any:
-				if subAgent, ok := subAgentToolObject(tool); ok {
-					subAgents = append(subAgents, subAgent)
-					continue
-				}
-				toolName, toolParams, ok := agentToolObject(tool)
-				if !ok {
-					continue
-				}
-				out = append(out, toolName)
-				if len(toolParams) != 0 {
-					params[strings.ToLower(strings.TrimSpace(toolName))] = toolParams
-				}
+		tools := canvasTools{
+			names:      make([]string, 0, len(items)),
+			params:     make(map[string]map[string]any),
+			subAgents:  make([]SubAgentTool, 0),
+			reserved:   make(map[string]struct{}),
+			advertised: make(map[string]struct{}),
+		}
+		normalized := mergeToolParams(nil, overrides)
+		// A string entry owns its node-level settings even when an inline
+		// object with the same lookup key comes first.
+		objectOverrides := maps.Clone(normalized)
+		for _, item := range items {
+			if key, ok := item.(string); ok {
+				delete(objectOverrides, strings.ToLower(strings.TrimSpace(key)))
 			}
 		}
-		return out, params, subAgents, true
+		for _, item := range items {
+			switch tool := item.(type) {
+			case string:
+				tools.addString(tool, normalized)
+			case map[string]any:
+				tools.addObject(tool, objectOverrides)
+			}
+		}
+		tools.assignRetrievalAliases(normalized)
+		return tools.names, tools.params, tools.subAgents, true
+	default:
+		return nil, nil, nil, false
 	}
-	return nil, nil, nil, false
+}
+
+type retrievalAlias struct {
+	index  int
+	name   string
+	params map[string]any
+}
+
+type canvasTools struct {
+	names     []string
+	params    map[string]map[string]any
+	subAgents []SubAgentTool
+	// Lookup keys and model-facing names both block generated aliases.
+	// Only the latter determine whether two retrieval functions collide.
+	reserved   map[string]struct{}
+	advertised map[string]struct{}
+	duplicates []retrievalAlias
+}
+
+func (t *canvasTools) addString(name string, overrides map[string]map[string]any) {
+	key := strings.ToLower(strings.TrimSpace(name))
+	if key == "" {
+		return
+	}
+	component := name
+	params := cloneMap(overrides[key])
+	if params != nil {
+		if c, ok := stringFrom(params, "component_name"); ok && c != "" {
+			component = c
+		}
+		params["component_name"] = component
+	}
+	function, _ := stringFrom(params, "function_name")
+	t.add(name, key, component, function, params)
+}
+
+func (t *canvasTools) addObject(tool map[string]any, overrides map[string]map[string]any) {
+	if child, ok := subAgentToolObject(tool); ok {
+		t.reserved[strings.ToLower(child.Name)] = struct{}{}
+		t.subAgents = append(t.subAgents, child)
+		return
+	}
+	name, params, ok := agentToolObject(tool)
+	if !ok {
+		return
+	}
+	key := strings.ToLower(strings.TrimSpace(name))
+	component, _ := params["component_name"].(string)
+	function, _ := params["function_name"].(string)
+	if cfg := overrides[key]; cfg != nil && t.params[key] == nil {
+		if agenttool.RetrievalFunctionName(component, function) != "" {
+			applyRetrievalOverrides(params, cfg)
+			function, _ = stringFrom(params, "function_name")
+		} else {
+			// Non-retrieval tools replace the whole parameter map.
+			params = cfg
+		}
+	}
+	t.add(name, key, component, function, params)
+}
+
+func (t *canvasTools) add(name, key, component, function string, params map[string]any) {
+	t.names = append(t.names, name)
+	if visible := strings.ToLower(agenttool.RetrievalFunctionName(component, function)); visible != "" {
+		_, taken := t.advertised[visible]
+		if taken || t.params[key] != nil {
+			if params == nil {
+				params = map[string]any{"component_name": component}
+			}
+			t.duplicates = append(t.duplicates, retrievalAlias{len(t.names) - 1, visible, params})
+			return
+		}
+		t.advertised[visible] = struct{}{}
+		t.reserved[visible] = struct{}{}
+	}
+	t.reserved[key] = struct{}{}
+	if params != nil {
+		t.params[key] = params
+	}
+}
+
+// Resolve lookup keys first: a later override may explicitly claim an
+// earlier generated function name.
+func (t *canvasTools) assignRetrievalAliases(overrides map[string]map[string]any) {
+	if len(t.duplicates) == 0 {
+		return
+	}
+	for _, child := range t.subAgents {
+		t.advertised[strings.ToLower(child.Name)] = struct{}{}
+	}
+	for _, dup := range t.duplicates {
+		key := uniqueAgentToolName(dup.name, t.reserved)
+		t.reserved[key] = struct{}{}
+		t.names[dup.index] = key
+		t.params[key] = dup.params
+
+		cfg := overrides[key]
+		applyRetrievalOverrides(dup.params, cfg)
+		function, _ := stringFrom(cfg, "function_name")
+		visible := strings.ToLower(strings.TrimSpace(function))
+		if _, taken := t.advertised[visible]; visible == "" || taken {
+			delete(dup.params, "function_name")
+			continue
+		}
+		t.advertised[visible] = struct{}{}
+	}
+	t.assignRetrievalFunctionNames()
+}
+
+func (t *canvasTools) assignRetrievalFunctionNames() {
+	maps.Copy(t.reserved, t.advertised)
+	for _, dup := range t.duplicates {
+		if _, configured := dup.params["function_name"]; configured {
+			continue
+		}
+		name := t.names[dup.index]
+		if _, taken := t.advertised[name]; taken {
+			name = uniqueAgentToolName(dup.name, t.reserved)
+			t.reserved[name] = struct{}{}
+		}
+		dup.params["function_name"] = name
+	}
+}
+
+func applyRetrievalOverrides(params, overrides map[string]any) {
+	// Both fields select the same datasets. An inherited dataset_ids
+	// would otherwise take precedence over a new kb_ids in the factory.
+	_, datasets := overrides["dataset_ids"]
+	_, kb := overrides["kb_ids"]
+	if datasets || kb {
+		delete(params, "dataset_ids")
+		delete(params, "kb_ids")
+	}
+	maps.Copy(params, overrides)
 }
 
 func subAgentToolObject(item map[string]any) (SubAgentTool, bool) {
