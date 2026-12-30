@@ -46,3 +46,16 @@ def test_document_keyword_takes_precedence_over_docnm_kwd():
 def test_missing_or_empty_docnm_kwd_keeps_empty_document_name():
     assert make_chunk({}).document_name == ""
     assert make_chunk({"docnm_kwd": []}).document_name == ""
+
+
+def test_normalized_keys_populate_id_and_document_name():
+    chunk = Chunk(MagicMock(), {"chunk_id": "chunk-9", "document_keyword": "normalized.pdf"})
+    assert chunk.id == "chunk-9"
+    assert chunk.chunk_id == "chunk-9"
+    assert chunk.document_name == "normalized.pdf"
+
+
+def test_raw_id_takes_precedence_over_chunk_id():
+    chunk = Chunk(MagicMock(), {"id": "raw-1", "chunk_id": "normalized-1", "docnm_kwd": "report.pdf"})
+    assert chunk.id == "raw-1"
+    assert chunk.document_name == "report.pdf"
