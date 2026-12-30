@@ -328,14 +328,19 @@ func FetchProviderModels(ctx context.Context, providerName, apiKey, baseURL, reg
 						remoteModel := map[string]interface{}{
 							"name":        m.Name,
 							"model_types": m.ModelTypes,
-							// Internal merge hint, removed by mergeProviderModels.
+							// Internal merge hints, removed by mergeProviderModels.
 							"model_types_inferred": m.ModelTypesInferred,
+							"prefer_live_context":  m.PreferLiveContext && legacyMaxTokens > 0,
 							"context_length":       m.ContextLength,
 							"max_output":           m.MaxOutput,
 							"max_tokens":           legacyMaxTokens,
 						}
-						if len(m.Features) > 0 {
+						if m.Features != nil {
 							remoteModel["features"] = m.Features
+							// Drafts default to tools on, even for an explicitly empty feature list.
+							if len(m.Features) == 0 {
+								remoteModel["extra"] = map[string]any{models.FeatureTools: false}
+							}
 						}
 						remoteModels = append(remoteModels, remoteModel)
 					}
@@ -436,11 +441,13 @@ func mergeProviderModels(staticModels, remoteModels []map[string]interface{}) []
 		name = strings.TrimSpace(name)
 		inferred, _ := m["model_types_inferred"].(bool)
 		delete(m, "model_types_inferred")
+		preferLiveContext, _ := m["prefer_live_context"].(bool)
+		delete(m, "prefer_live_context")
 		if existing, exists := merged[key]; exists {
 			if (len(providerModelMapTypes(m)) == 0 || inferred) && len(providerModelMapTypes(existing)) > 0 {
 				m["model_types"] = existing["model_types"]
 			}
-			if maxTokens, ok := existing["max_tokens"]; ok && maxTokens != nil {
+			if maxTokens, ok := existing["max_tokens"]; ok && maxTokens != nil && !preferLiveContext {
 				m["max_tokens"] = maxTokens
 			}
 			if _, ok := m["features"]; !ok && existing["features"] != nil {

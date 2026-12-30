@@ -1,0 +1,54 @@
+{
+  "name": "Tokenlane",
+  "url": {
+    "default": "https://api.tokenlane.de/v1"
+  },
+  "url_suffix": {
+    "chat": "chat/completions",
+    "embedding": "embeddings",
+    "rerank": "rerank",
+    "decision": "systemone",
+    "models": "models?output_modalities=all"
+  },
+  "class": "tokenlane",
+  "models": [
+    {
+      "name": "tokenlane/allround",
+      "context_length": 256000,
+      "model_types": [
+        "chat",
+        "vision"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "baai/bge-m3",
+      "context_length": 8192,
+      "model_types": [
+        "embedding"
+      ],
+      "max_dimension": 1024,
+      "dimensions": [
+        1024
+      ],
+      "max_batch_size": 32,
+      "tokenizer": "xlmr-spm"
+    },
+    {
+      "name": "baai/bge-reranker-v2-m3",
+      "context_length": 8192,
+      "model_types": [
+        "rerank"
+      ]
+    },
+    {
+      "name": "tokenlane/decisions",
+      "context_length": 262144,
+      "model_types": [
+        "decision"
+      ]
+    }
+  ]
+}

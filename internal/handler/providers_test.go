@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -178,6 +179,73 @@ func indexProviderModels(t *testing.T, list []map[string]interface{}) map[string
 		indexed[key] = m
 	}
 	return indexed
+}
+
+func TestTokenlanePickerUsesDiscoveredLimitsAndTools(t *testing.T) {
+	t.Setenv(common.EnvAllowAnyHost, "true")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Error("discovery sent an inference key")
+		}
+		_, _ = w.Write([]byte(`{"data":[
+			{"id":"tokenlane/allround","architecture":{"output_modalities":["text"]},"guaranteed_context_length":8192,"supported_parameters":["tools"]},
+			{"id":"tokenlane/decisions","architecture":{"output_modalities":["decisions"]},"guaranteed_context_length":32768},
+			{"id":"baai/bge-m3","architecture":{"output_modalities":["embeddings"]},"context_length":0},
+			{"id":"local/chat","architecture":{"output_modalities":["text"]},"supported_parameters":["max_tokens"]}
+		]}`))
+	}))
+	defer srv.Close()
+
+	items, err := FetchProviderModels(t.Context(), "Tokenlane", "fixture", srv.URL+"/v1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := indexProviderModels(t, items)
+	for name, want := range map[string]int{"tokenlane/allround": 8192, "tokenlane/decisions": 32768, "baai/bge-m3": 8192} {
+		if limit := got[name]["max_tokens"]; limit != want {
+			t.Errorf("%s max_tokens=%v, want %d", name, limit, want)
+		}
+	}
+	if _, leaked := got["tokenlane/allround"]["prefer_live_context"]; leaked {
+		t.Error("internal merge hint returned to the picker")
+	}
+	if !reflect.DeepEqual(got["tokenlane/allround"]["features"], []string{"is_tools"}) {
+		t.Error("tool support missing when adding a model to an existing instance")
+	}
+	if !reflect.DeepEqual(got["local/chat"]["extra"], map[string]any{"is_tools": false}) {
+		t.Error("draft will enable tools for a model that does not support them")
+	}
+}
+
+func TestTokenlanePickerDistinguishesMissingAndDisabledTools(t *testing.T) {
+	t.Setenv(common.EnvAllowAnyHost, "true")
+	for _, tt := range []struct {
+		name       string
+		parameters string
+		wantTools  bool
+	}{
+		{"unspecified inherits the catalog", "", true},
+		{"disabled overrides the catalog", `,"supported_parameters":[]`, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(`{"data":[{"id":"tokenlane/allround","architecture":{"output_modalities":["text"]}` + tt.parameters + `}]}`))
+			}))
+			defer srv.Close()
+			items, err := FetchProviderModels(t.Context(), "Tokenlane", "fixture", srv.URL+"/v1", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			item := indexProviderModels(t, items)["tokenlane/allround"]
+			features, _ := item["features"].([]string)
+			if slices.Contains(features, modelModule.FeatureTools) != tt.wantTools {
+				t.Errorf("features = %v, want tool support %v", features, tt.wantTools)
+			}
+			if !tt.wantTools && !reflect.DeepEqual(item["extra"], map[string]any{"is_tools": false}) {
+				t.Error("draft must not re-enable tools")
+			}
+		})
+	}
 }
 
 func TestMergeProviderModelsMatchesNamesCaseInsensitively(t *testing.T) {
