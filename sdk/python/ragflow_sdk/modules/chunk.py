@@ -13,8 +13,13 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 #
-
 from .base import Base
+
+
+def _first_str(value):
+    if isinstance(value, (list, tuple)):
+        return next((item for item in value if isinstance(item, str) and item), "")
+    return value if isinstance(value, str) else ""
 
 
 class ChunkUpdateError(Exception):
@@ -47,13 +52,10 @@ class Chunk(Base):
         self.term_similarity = 0.0
         self.positions = []
         # list-chunks sends the document name as docnm_kwd (str or list);
-        # capture it before the whitelist below pops unknown keys.
-        docnm = res_dict.get("docnm_kwd")
-        if isinstance(docnm, (list, tuple)):
-            docnm = next((item for item in docnm if isinstance(item, str) and item), "")
-        self.docnm_kwd = docnm if isinstance(docnm, str) else ""
-        doc_type = res_dict.get("doc_type_kwd")
-        self.doc_type = doc_type if isinstance(doc_type, str) else ""
+        # pop it before the whitelist below drops unknown keys.
+        docnm = _first_str(res_dict.pop("docnm_kwd", ""))
+        self.docnm_kwd = docnm
+        self.doc_type = _first_str(res_dict.pop("doc_type_kwd", ""))
         optional_fields = ("compile_kwd", "source_doc_ids", "image_refs", "matched_image_descriptions")
         # Retrieval also sends mom_id for ordinary text chunks.
         if res_dict.get("source_image_id"):
@@ -62,26 +64,30 @@ class Chunk(Base):
             if k not in self.__dict__ and k not in optional_fields:
                 res_dict.pop(k)
         super().__init__(rag, res_dict)
+        # Retrieval returns "id"; list-chunks returns "chunk_id".
+        self.id = self.id or self.chunk_id
+        self.chunk_id = self.chunk_id or self.id
+        self.document_keyword = _first_str(self.document_keyword) or docnm
+        self.document_name = _first_str(self.document_name) or self.document_keyword
 
-        # Normalized payloads may carry chunk_id / document_keyword instead
-        # of the raw id / docnm_kwd keys; handle both spellings. Base copies
-        # payload values verbatim, so list-valued name fields (docnm_kwd can
-        # be a list) must be flattened back to a string here.
-        if not self.id:
-            self.id = self.chunk_id
-        if not self.chunk_id:
-            self.chunk_id = self.id
-        for attr in ("document_name", "document_keyword", "docnm_kwd"):
-            value = getattr(self, attr, "")
-            if isinstance(value, (list, tuple)):
-                value = next((item for item in value if isinstance(item, str) and item), "")
-            setattr(self, attr, value if isinstance(value, str) else "")
-        # for backward compatibility
-        if not self.document_name:
-            self.document_name = self.document_keyword or self.docnm_kwd
+    def to_json(self):
+        res = super().to_json()
+        if getattr(self, "compile_kwd", None):
+            res["compile_kwd"] = self.compile_kwd
+        if getattr(self, "source_doc_ids", None):
+            res["source_doc_ids"] = self.source_doc_ids
+        if getattr(self, "source_image_id", None):
+            res["source_image_id"] = self.source_image_id
+        if getattr(self, "mom_id", None):
+            res["mom_id"] = self.mom_id
+        if getattr(self, "image_refs", None):
+            res["image_refs"] = self.image_refs
+        if getattr(self, "matched_image_descriptions", None):
+            res["matched_image_descriptions"] = self.matched_image_descriptions
+        return res
 
-    def update(self, update_message: dict):
-        res = self.patch(f"/datasets/{self.dataset_id}/documents/{self.document_id}/chunks/{self.id}", update_message)
-        res = res.json()
+    def update(self, update_message):
+        res = self.post("/datasets/{}/documents/{}/chunks/{}".format(self.dataset_id, self.document_id, self.id), update_message)
         if res.get("code") != 0:
-            raise ChunkUpdateError(code=res.get("code"), message=res.get("message"), details=res.get("details"))
+            raise ChunkUpdateError(code=res.get("code"), message=res.get("message"), details=res)
+        return True
