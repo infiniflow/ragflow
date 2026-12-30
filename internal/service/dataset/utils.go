@@ -163,7 +163,7 @@ func datasetToMap(ctx context.Context, kb *entity.Knowledgebase) map[string]inte
 		item["update_time"] = *kb.UpdateTime
 	}
 	if kb.UpdateDate != nil {
-		item["update_date"] = kb.UpdateDate.Format("2006-01-02 15:04:05")
+		item["update_date"] = kb.UpdateDate.Format(time.RFC3339)
 	}
 	if kb.Avatar != nil {
 		item["avatar"] = *kb.Avatar
@@ -187,19 +187,22 @@ func datasetToMap(ctx context.Context, kb *entity.Knowledgebase) map[string]inte
 		item["graphrag_task_id"] = *kb.GraphragTaskID
 	}
 	if kb.GraphragTaskFinishAt != nil {
-		item["graphrag_task_finish_at"] = kb.GraphragTaskFinishAt.Format("2006-01-02 15:04:05")
+		item["graphrag_task_finish_at"] = kb.GraphragTaskFinishAt.Format(time.RFC3339)
+		item["graphrag_task_finish_time"] = kb.GraphragTaskFinishAt.UnixMilli()
 	}
 	if kb.RaptorTaskID != nil {
 		item["raptor_task_id"] = *kb.RaptorTaskID
 	}
 	if kb.RaptorTaskFinishAt != nil {
-		item["raptor_task_finish_at"] = kb.RaptorTaskFinishAt.Format("2006-01-02 15:04:05")
+		item["raptor_task_finish_at"] = kb.RaptorTaskFinishAt.Format(time.RFC3339)
+		item["raptor_task_finish_time"] = kb.RaptorTaskFinishAt.UnixMilli()
 	}
 	if kb.MindmapTaskID != nil {
 		item["mindmap_task_id"] = *kb.MindmapTaskID
 	}
 	if kb.MindmapTaskFinishAt != nil {
-		item["mindmap_task_finish_at"] = kb.MindmapTaskFinishAt.Format("2006-01-02 15:04:05")
+		item["mindmap_task_finish_at"] = kb.MindmapTaskFinishAt.Format(time.RFC3339)
+		item["mindmap_task_finish_time"] = kb.MindmapTaskFinishAt.UnixMilli()
 	}
 	if kb.UpdateTime != nil {
 		item["update_time"] = *kb.UpdateTime
@@ -232,7 +235,14 @@ func timePointerValue(t *time.Time) interface{} {
 	if t == nil {
 		return nil
 	}
-	return t.Format("2006-01-02 15:04:05")
+	return t.Format(time.RFC3339)
+}
+
+func timeMillisValue(t *time.Time) interface{} {
+	if t == nil {
+		return int64(0)
+	}
+	return t.UnixMilli()
 }
 
 func jsonMapValue(m entity.JSONMap) interface{} {

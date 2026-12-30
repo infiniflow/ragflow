@@ -180,7 +180,7 @@ class RAGFlow:
         res = res.json()
         result_list = []
         if res.get("code") == 0:
-            for data in res["data"]:
+            for data in res.get("data") or []:
                 result_list.append(DataSet(self, data))
             return result_list
         raise RAGFlowError(res["message"])
@@ -249,7 +249,7 @@ class RAGFlow:
         res = res.json()
         result_list = []
         if res.get("code") == 0:
-            for data in res["data"]["chats"]:
+            for data in (res.get("data") or {}).get("chats") or []:
                 result_list.append(Chat(self, data))
             return result_list
         raise RAGFlowError(res["message"])
@@ -290,7 +290,7 @@ class RAGFlow:
         res = res.json()
         if res.get("code") == 0:
             chunks = []
-            for chunk_data in res["data"].get("chunks"):
+            for chunk_data in (res.get("data") or {}).get("chunks") or []:
                 chunk = Chunk(self, chunk_data)
                 chunks.append(chunk)
             return chunks
@@ -310,7 +310,7 @@ class RAGFlow:
         result_list = []
         if res.get("code") == 0:
             data = res.get("data") or {}
-            data_list = data.get("canvas", [])
+            data_list = data.get("canvas") or []
             for data in data_list:
                 result_list.append(Agent(self, data))
             return result_list
@@ -401,7 +401,7 @@ class RAGFlow:
             {
                 "page": page,
                 "page_size": page_size,
-                "tenant_id": tenant_id,
+                "owner_ids": tenant_id,
                 "memory_type": memory_type,
                 "storage_type": storage_type,
                 "keywords": keywords,
@@ -410,10 +410,12 @@ class RAGFlow:
         res = res.json()
         if res.get("code") != 0:
             raise RAGFlowError(res["message"])
+        data = res.get("data") or {}
         result_list = []
-        for data in res["data"]["memory_list"]:
-            result_list.append(Memory(self, data))
-        return {"code": res.get("code", 0), "message": res.get("message"), "memory_list": result_list, "total_count": res["data"]["total_count"]}
+        for item in data.get("memory_list") or []:
+            result_list.append(Memory(self, item))
+        total_count = data.get("total_count")
+        return {"code": res.get("code", 0), "message": res.get("message"), "memory_list": result_list, "total_count": 0 if total_count is None else total_count}
 
     def delete_memory(self, memory_id: str):
         res = self.delete(f"/memories/{memory_id}", {})
@@ -439,7 +441,15 @@ class RAGFlow:
         user_id: str | None = None,
         similarity_threshold: float = 0.2,
         keywords_similarity_weight: float = 0.7,
-        top_n: int = 10,
+        top_n: int = 20,
+        message_type: str | list[str] | None = None,
+        offset: int | None = None,
+        as_of: str | None = None,
+        valid_at_from: str | None = None,
+        valid_at_to: str | None = None,
+        query_date: str | None = None,
+        raw_agent_chars: int | None = None,
+        overrides: dict[str, Any] | None = None,
     ) -> list[dict]:
         params = {
             "query": query,
@@ -451,6 +461,21 @@ class RAGFlow:
             "keywords_similarity_weight": keywords_similarity_weight,
             "top_n": top_n,
         }
+        for key, value in {
+            "message_type": message_type,
+            "offset": offset,
+            "as_of": as_of,
+            "valid_at_from": valid_at_from,
+            "valid_at_to": valid_at_to,
+            "query_date": query_date,
+            "raw_agent_chars": raw_agent_chars,
+        }.items():
+            if value is not None:
+                params[key] = value
+        if overrides is not None:
+            for key, value in overrides.items():
+                if value is not None:
+                    params[f"overrides[{key}]"] = value
         res = self.get("/messages/search", params)
         res = res.json()
         if res.get("code") != 0:

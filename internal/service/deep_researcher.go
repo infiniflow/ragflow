@@ -632,7 +632,7 @@ func (dr *DeepResearcher) chatOnce(
 		modelModule.Message{Role: "system", Content: systemPrompt},
 		modelModule.Message{Role: "user", Content: userPrompt},
 	}
-	resp, err := dr.ChatModel.ChatWithMessages(ctx, msgs, cfg, nil)
+	resp, err := dr.ChatModel.ChatWithMessages(ctx, msgs, cfg, nil, modelModule.ModelCallTaskDeepResearch)
 	if err != nil {
 		return "", err
 	}
