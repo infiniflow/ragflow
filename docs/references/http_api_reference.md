@@ -1463,7 +1463,7 @@ curl --request GET \
     - `5` / `SCHEDULE`: Document is scheduled and waiting to be processed
   Defaults to all statuses.
 - `metadata_condition`: (*Query parameter*), `object` (JSON in query)
-  Optional metadata filter applied to documents when `document_ids` is not provided. Uses the same structure as retrieval:
+  Optional metadata filter. Combined with other filters, including `id`, it lists only documents that match all of them. Uses the same structure as retrieval:
   - `logic`: `"and"` (default) or `"or"`
   - `conditions`: array of `{ "name": string, "comparison_operator": string, "value": string }`
     - `comparison_operator` supports: `is`, `not is`, `contains`, `not contains`, `in`, `not in`, `start with`, `end with`, `>`, `<`, `≥`, `≤`, `empty`, `not empty`
@@ -1489,7 +1489,11 @@ curl -G \
 
 #### Response
 
-Success:
+On success, `data.docs` contains the current page and `data.total` counts list rows across pages. A document linked to multiple files can appear more than once, with each row contributing to `data.total`. Use the document ID to identify distinct documents. `data.has_active_tasks` indicates whether to keep polling for ingestion activity in the dataset.
+
+The server applies `create_time_from` and `create_time_to` after counting and paging. With either filter, `data.total` includes documents outside the time range. A later page can still contain matches even when `data.docs` is empty. Use `page`, `page_size`, and `data.total` to decide when to stop.
+
+Success (selected fields):
 
 ```json
 {
@@ -1497,46 +1501,29 @@ Success:
     "data": {
         "docs": [
             {
-                "chunk_count": 0,
-                "create_date": "Mon, 14 Oct 2024 09:11:01 GMT",
-                "create_time": 1728897061948,
-                "created_by": "69736c5e723611efb51b0242ac120007",
                 "id": "3bcfbf8a8a0c11ef8aba0242ac120006",
-                "knowledgebase_id": "7898da028a0511efbf750242ac120005",
-                "location": "Test_2.txt",
+                "dataset_id": "7898da028a0511efbf750242ac120005",
                 "name": "Test_2.txt",
-                "parser_config": {
-                    "chunk_token_count": 128,
-                    "delimiter": "\n",
-                    "layout_recognize": "DeepDOC"
-                },
-                "chunk_method": "naive",
-                "process_begin_at": null,
-                "process_duration": 0.0,
-                "progress": 0.0,
-                "progress_msg": "",
-                "run": "UNSTART",
                 "size": 7,
-                "source_type": "local",
-                "status": "1",
-                "thumbnail": null,
-                "token_count": 0,
                 "type": "doc",
-                "update_date": "Mon, 14 Oct 2024 09:11:01 GMT",
+                "chunk_count": 0,
+                "ingestion_status": "UNSTART",
+                "create_time": 1728897061948,
                 "update_time": 1728897061948
             }
         ],
-        "total_datasets": 1
+        "total": 1,
+        "has_active_tasks": false
     }
 }
 ```
 
-Failure:
+A caller without read access to the dataset can receive HTTP 200 with a nonzero `code`. Check `code` before reading `data.docs`. A permission error does not indicate an empty dataset.
 
 ```json
 {
-    "code": 102,
-    "message": "You don't own the dataset 7898da028a0511efbf750242ac1220005. "
+    "code": 403,
+    "message": "Permission denied"
 }
 ```
 
@@ -2808,7 +2795,7 @@ curl --request POST \
   - `"refine_multiturn"`: `boolean`
   - `"reasoning"`: `boolean`
   - `"cross_languages"`: `list[string]`
-  - `"web_search_provider"`: `string` The web search service to use. Supported values are `"anysearch"`, `"brave"`, `"exa"`, `"firecrawl"`, `"keirolabs"`, `"linkup"`, `"parallel"`, `"perplexity"`, `"querit"`, `"search1api"`, `"searchapi"`, `"serply"`, `"specstream"`, `"tapline"`, `"tavily"`, and `"youcom"`. If omitted, Tavily is selected only when `"tavily_api_key"` is configured; otherwise web search is disabled.
+  - `"web_search_provider"`: `string` The web search service to use. Supported values are `"anysearch"`, `"brave"`, `"exa"`, `"firecrawl"`, `"keirolabs"`, `"linkup"`, `"octen"`, `"olostep"`, `"parallel"`, `"perplexity"`, `"querit"`, `"search1api"`, `"searchapi"`, `"serply"`, `"specstream"`, `"tapline"`, `"tavily"`, and `"youcom"`. If omitted, Tavily is selected only when `"tavily_api_key"` is configured; otherwise web search is disabled.
   - `"anysearch_api_key"`: `string` The optional [AnySearch](https://anysearch.com/console/api-keys) API key. Set `web_search_provider` to `"anysearch"` when using this field. Omit it or leave it blank for anonymous search; service limits apply.
   - `"tavily_api_key"`: `string`
   - `"brave_api_key"`: `string` The Brave Search API key. Set `web_search_provider` to `"brave"` when using this field.
@@ -2816,6 +2803,8 @@ curl --request POST \
   - `"firecrawl_api_key"`: `string` The [Firecrawl](https://www.firecrawl.dev/search) API key. Set `web_search_provider` to `"firecrawl"` when using this field. See the [Firecrawl Search API reference](https://docs.firecrawl.dev/api-reference/endpoint/search) for details.
   - `"keirolabs_api_key"`: `string` The [Keirolabs](https://www.keirolabs.cloud) API key. Set `web_search_provider` to `"keirolabs"` when using this field.
   - `"linkup_api_key"`: `string` The Linkup API key. Set `web_search_provider` to `"linkup"` when using this field.
+  - `"octen_api_key"`: `string` The [Octen](https://octen.ai/platform/api-keys) API key. Set `web_search_provider` to `"octen"` when using this field. See the [Octen Web Search documentation](https://docs.octen.ai/api-reference/search) for details.
+  - `"olostep_api_key"`: `string` The [Olostep](https://www.olostep.com/dashboard/api-keys) API key. Set `web_search_provider` to `"olostep"` when using this field. See the [Olostep Search API reference](https://docs.olostep.com/features/search) for details.
   - `"parallel_api_key"`: `string` The Parallel API key. Set `web_search_provider` to `"parallel"` when using this field.
   - `"perplexity_api_key"`: `string` The [Perplexity](https://www.perplexity.ai/account/api/keys) API key. Set `web_search_provider` to `"perplexity"` when using this field. Results come from the Perplexity Search API. See the [Perplexity Search API documentation](https://docs.perplexity.ai/docs/search/quickstart) for details.
   - `"querit_api_key"`: `string` The Querit API key. Set `web_search_provider` to `"querit"` when using this field.

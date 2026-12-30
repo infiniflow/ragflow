@@ -40,9 +40,20 @@ import (
 )
 
 type Engine struct {
+	esoscommon.ChunkResults
+	esoscommon.ChunkWalker
 	client    *opensearch.Client
 	apiClient *opensearchapi.Client
 	config    *config.OpenSearchConfig
+}
+
+func newEngineWithClient(client *opensearch.Client, apiClient *opensearchapi.Client, cfg *config.OpenSearchConfig) *Engine {
+	return &Engine{
+		ChunkWalker: esoscommon.ChunkWalker{Perform: client.Perform, BuildQuery: buildBoolQueryFromCondition},
+		client:      client,
+		apiClient:   apiClient,
+		config:      cfg,
+	}
 }
 
 func NewEngine(ctx context.Context, osConfig config.OpenSearchConfig) (*Engine, error) {
@@ -121,11 +132,7 @@ func NewEngine(ctx context.Context, osConfig config.OpenSearchConfig) (*Engine, 
 		return nil, err
 	}
 
-	engine := &Engine{
-		client:    client,
-		apiClient: apiClient,
-		config:    &osConfig,
-	}
+	engine := newEngineWithClient(client, apiClient, &osConfig)
 
 	// Create two index templates for different index types
 	// Template for chunk indices (ragflow_*) - priority 1
@@ -384,7 +391,7 @@ func (e *Engine) decodeSearch(ctx context.Context, indices []string, body io.Rea
 	if err != nil {
 		return fmt.Errorf("failed to read search response: %w", err)
 	}
-	if resp.StatusCode == http.StatusNotFound && isIndexNotFoundBody(respBody) {
+	if resp.StatusCode == http.StatusNotFound && esoscommon.IsIndexNotFoundBody(respBody) {
 		return &indexNotFoundError{index: strings.Join(indices, ",")}
 	}
 	if resp.StatusCode >= 400 {

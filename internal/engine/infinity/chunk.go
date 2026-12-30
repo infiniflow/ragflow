@@ -26,6 +26,7 @@ import (
 	"os"
 	"ragflow/internal/common"
 	"ragflow/internal/engine/types"
+	"ragflow/internal/entity"
 	"ragflow/internal/utility"
 	"reflect"
 	"regexp"
@@ -588,21 +589,9 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 		}
 	}
 
-	// Transform chunks using helper function
-	insertChunks := make([]map[string]interface{}, len(chunks))
-	memoryIndex := isMemoryIndexName(baseName)
-	for i, chunk := range chunks {
-		if memoryIndex {
-			// Memory rows keep the message mapping's columns; kb_id and
-			// doc_id are not message columns.
-			insertChunks[i] = shapeMemoryMessageRow(chunk, embeddingCols)
-			continue
-		}
-		insertChunks[i] = transformChunkFields(chunk, embeddingCols)
-		// kb_id is owned by the engine at the write boundary (mirrors ES
-		// chunk.go InsertChunks). The ingestion producer no longer stamps it,
-		// so the producer value (if any) is intentionally overridden here.
-		insertChunks[i]["kb_id"] = datasetID
+	insertChunks, err := prepareChunkRows(chunks, embeddingCols, datasetID, isMemoryIndexName(baseName))
+	if err != nil {
+		return nil, err
 	}
 	if err := e.dropUndeclaredFields(tableName, insertChunks, columns); err != nil {
 		return nil, err
@@ -653,6 +642,24 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 
 	common.Info("InfinityConnection.InsertChunks result", zap.String("tableName", tableName), zap.Int("count", len(insertChunks)))
 	return []string{}, nil
+}
+
+func prepareChunkRows(chunks []map[string]any, embeddingCols [][2]any, datasetID string, memoryIndex bool) ([]map[string]any, error) {
+	rows := make([]map[string]any, len(chunks))
+	for i, chunk := range chunks {
+		row, err := transformChunkFields(chunk, embeddingCols)
+		if err != nil {
+			return nil, err
+		}
+		if memoryIndex {
+			shapeMemoryMessageRow(row)
+		} else {
+			// The engine owns kb_id even when a producer supplied it.
+			row["kb_id"] = datasetID
+		}
+		rows[i] = row
+	}
+	return rows, nil
 }
 
 // vectorColumnPattern matches the q_<dim>_vec columns the engine adds per
@@ -838,18 +845,13 @@ func (e *Engine) UpdateChunks(ctx context.Context, condition map[string]interfac
 		}
 	}
 
-	// Process remove operation first
-	removeValue := make(map[string]interface{})
-	if removeData, ok := newValue["remove"].(map[string]interface{}); ok {
-		removeValue = removeData
+	// Work on the storage projection so SDK encodings never mutate the caller.
+	newValue, err = transformChunkFields(newValue, nil)
+	if err != nil {
+		return err
 	}
+	removeValue, _ := newValue["remove"].(map[string]any)
 	delete(newValue, "remove")
-
-	// Transform new_value fields using helper function (no embeddings needed for update)
-	transformed := transformChunkFields(newValue, nil)
-	for k, v := range transformed {
-		newValue[k] = v
-	}
 
 	// Project the update the way an insert is projected, so the logical fields
 	// reach the message mapping's columns (status -> status_int). Without it the
@@ -1562,7 +1564,9 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 				// service reads (mirrors the Elasticsearch engine).
 				normalizeMemoryMessageRows(searchChunks)
 			} else if !isSkillIndex {
-				applyFieldMappings(searchChunks)
+				if err := applyFieldMappings(searchChunks); err != nil {
+					return nil, err
+				}
 			} else {
 				// For skill index, only handle ROW_ID -> row_id() mapping
 				for _, chunk := range searchChunks {
@@ -1573,16 +1577,7 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 				}
 			}
 
-			// Parse total_hits_count from ExtraInfo
-			var tableTotal int64
-			if df.ExtraInfo != "" {
-				var extraResult map[string]interface{}
-				if err := json.Unmarshal([]byte(df.ExtraInfo), &extraResult); err == nil {
-					if count, ok := extraResult["total_hits_count"].(float64); ok {
-						tableTotal = int64(count)
-					}
-				}
-			}
+			tableTotal := totalHitCount(df.ExtraInfo)
 
 			// Log every query shape at debug level: which table, which filter, whether
 			// a match was applied, and the row/total counts. A query that silently
@@ -1643,6 +1638,16 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 		Chunks: allResults,
 		Total:  totalHits,
 	}, nil
+}
+
+func totalHitCount(info string) int64 {
+	var stats struct {
+		Total float64 `json:"total_hits_count"`
+	}
+	if info == "" || json.Unmarshal([]byte(info), &stats) != nil {
+		return 0
+	}
+	return int64(stats.Total)
 }
 
 func formatRankFeatures(features map[string]float64) string {
@@ -1824,17 +1829,11 @@ func (e *Engine) SearchByRegexp(ctx context.Context, req *types.RegexpSearchRequ
 		}
 
 		chunks := chunksFromColumnData(df.ColumnData)
-		applyFieldMappings(chunks)
-
-		var tableTotal int64
-		if df.ExtraInfo != "" {
-			var extraResult map[string]interface{}
-			if err := json.Unmarshal([]byte(df.ExtraInfo), &extraResult); err == nil {
-				if count, ok := extraResult["total_hits_count"].(float64); ok {
-					tableTotal = int64(count)
-				}
-			}
+		if err := applyFieldMappings(chunks); err != nil {
+			return nil, err
 		}
+
+		tableTotal := totalHitCount(df.ExtraInfo)
 
 		common.Debug("Infinity regexp search",
 			zap.String("table", tableName),
@@ -2084,7 +2083,9 @@ func (e *Engine) GetChunk(ctx context.Context, tableName, chunkID string, datase
 	}
 
 	common.Debug("infinity get chunk", zap.String("chunkID", chunkID), zap.Any("tables", tableNames))
-	decodeJSONFields(chunk)
+	if err := decodeJSONFields(chunk); err != nil {
+		return nil, err
+	}
 	decodeVarcharJSONFields(chunk)
 
 	// Memory rows come back under the message mapping's storage columns, which
@@ -2094,21 +2095,7 @@ func (e *Engine) GetChunk(ctx context.Context, tableName, chunkID string, datase
 		return chunk, nil
 	}
 
-	// Apply field mappings (same as in GetFields)
-	// docnm -> docnm_kwd, title_tks, title_sm_tks
-	if val, ok := chunk["docnm"].(string); ok {
-		chunk["docnm_kwd"] = val
-		chunk["title_tks"] = val
-		chunk["title_sm_tks"] = val
-	}
-
-	// content -> content_with_weight, content_ltks, content_sm_ltks
-	if val, ok := chunk["content"].(string); ok {
-		chunk["content_with_weight"] = val
-		chunk["content_ltks"] = val
-		chunk["content_sm_ltks"] = val
-	}
-
+	projectChunkText(chunk)
 	// important_keywords -> important_kwd (split by comma), important_tks
 	if val, ok := chunk["important_keywords"].(string); ok {
 		if val == "" {
@@ -2121,20 +2108,6 @@ func (e *Engine) GetChunk(ctx context.Context, tableName, chunkID string, datase
 	} else {
 		chunk["important_kwd"] = []interface{}{}
 		chunk["important_tks"] = []interface{}{}
-	}
-
-	// questions -> question_kwd (split by newline), question_tks
-	if val, ok := chunk["questions"].(string); ok {
-		if val == "" {
-			chunk["question_kwd"] = []interface{}{}
-		} else {
-			parts := strings.Split(val, "\n")
-			chunk["question_kwd"] = parts
-		}
-		chunk["question_tks"] = val
-	} else {
-		chunk["question_kwd"] = []interface{}{}
-		chunk["question_tks"] = []interface{}{}
 	}
 
 	if posVal, ok := chunk["position_int"].(string); ok {
@@ -2154,6 +2127,36 @@ func (e *Engine) GetChunk(ctx context.Context, tableName, chunkID string, datase
 	}
 
 	return chunk, nil
+}
+
+func projectChunkText(chunk map[string]any) {
+	// docnm -> docnm_kwd, title_tks, title_sm_tks
+	if val, ok := chunk["docnm"].(string); ok {
+		chunk["docnm_kwd"] = val
+		chunk["title_tks"] = val
+		chunk["title_sm_tks"] = val
+	}
+
+	// content -> content_with_weight, content_ltks, content_sm_ltks
+	if val, ok := chunk["content"].(string); ok {
+		chunk["content_with_weight"] = val
+		chunk["content_ltks"] = val
+		chunk["content_sm_ltks"] = val
+	}
+
+	// questions -> question_kwd (split by newline), question_tks
+	if val, ok := chunk["questions"].(string); ok {
+		if val == "" {
+			chunk["question_kwd"] = []interface{}{}
+		} else {
+			parts := strings.Split(val, "\n")
+			chunk["question_kwd"] = parts
+		}
+		chunk["question_tks"] = val
+	} else {
+		chunk["question_kwd"] = []interface{}{}
+		chunk["question_tks"] = []interface{}{}
+	}
 }
 
 // splitKeywordList reads a "###"-joined keyword column back as a list.
@@ -2195,23 +2198,18 @@ func chunksFromColumnData(columnData map[string][]interface{}) []map[string]inte
 	return rows
 }
 
-// applyFieldMappings applies field mappings to chunks (side-effect only).
-// Used by Search() to mutate chunks with derived fields before returning.
-func applyFieldMappings(chunks []map[string]interface{}) {
+// applyFieldMappings decodes stored values and derives the fields returned by Search.
+func applyFieldMappings(chunks []map[string]interface{}) error {
 	for _, chunk := range chunks {
-		decodeJSONFields(chunk)
+		if err := decodeJSONFields(chunk); err != nil {
+			return err
+		}
 		// Search always projects tag_feas once a text or vector match exists,
 		// so a search hit carries the column's JSON text unless it is decoded
 		// here too. GetChunk decodes the same column, and the Elasticsearch
 		// backend returns it from _source as an object.
 		decodeVarcharJSONFields(chunk)
-		// docnm -> docnm_kwd, title_tks, title_sm_tks
-		if val, ok := chunk["docnm"].(string); ok {
-			chunk["docnm_kwd"] = val
-			chunk["title_tks"] = val
-			chunk["title_sm_tks"] = val
-		}
-
+		projectChunkText(chunk)
 		// important_keywords -> important_kwd (split by comma/semicolon/Chinese punctuations), important_tks
 		if val, ok := chunk["important_keywords"].(string); ok {
 			if val == "" {
@@ -2224,27 +2222,6 @@ func applyFieldMappings(chunks []map[string]interface{}) {
 		} else {
 			chunk["important_kwd"] = []interface{}{}
 			chunk["important_tks"] = []interface{}{}
-		}
-
-		// questions -> question_kwd (split by newline), question_tks
-		if val, ok := chunk["questions"].(string); ok {
-			if val == "" {
-				chunk["question_kwd"] = []interface{}{}
-			} else {
-				parts := strings.Split(val, "\n")
-				chunk["question_kwd"] = parts
-			}
-			chunk["question_tks"] = val
-		} else {
-			chunk["question_kwd"] = []interface{}{}
-			chunk["question_tks"] = []interface{}{}
-		}
-
-		// content -> content_with_weight, content_ltks, content_sm_ltks
-		if val, ok := chunk["content"].(string); ok {
-			chunk["content_with_weight"] = val
-			chunk["content_ltks"] = val
-			chunk["content_sm_ltks"] = val
 		}
 
 		// authors -> authors_tks, authors_sm_tks
@@ -2305,6 +2282,7 @@ func applyFieldMappings(chunks []map[string]interface{}) {
 			delete(chunk, "ROW_ID")
 		}
 	}
+	return nil
 }
 
 func memoryMessageStatusBool(value interface{}) bool {
@@ -2406,8 +2384,7 @@ func normalizeMemoryMessageRows(rows []map[string]interface{}) {
 // `must_not exists forget_at` and reads back as a truthy "null" (showing the
 // message as disabled). Infinity 0.7.4 has no IS NULL / isnull() / coalesce()
 // to rescue it (3069/3030).
-func shapeMemoryMessageRow(chunk map[string]interface{}, embeddingCols [][2]interface{}) map[string]interface{} {
-	row := transformChunkFields(chunk, embeddingCols)
+func shapeMemoryMessageRow(row map[string]any) {
 	delete(row, "doc_id")
 	delete(row, "kb_id")
 	for key, value := range row {
@@ -2415,7 +2392,6 @@ func shapeMemoryMessageRow(chunk map[string]interface{}, embeddingCols [][2]inte
 			delete(row, key)
 		}
 	}
-	return row
 }
 
 // GetFields extracts the requested fields from Infinity search results
@@ -2449,7 +2425,6 @@ func (e *Engine) GetFields(chunks []map[string]interface{}, fields []string) map
 	needImportantKwdEmptyCount := fieldsAll["important_kwd"]
 
 	for _, chunk := range chunks {
-		decodeJSONFields(chunk)
 		// Build column map for case-insensitive lookup (Python line 747)
 		columnMap := make(map[string]string)
 		for k := range chunk {
@@ -3639,63 +3614,44 @@ func equivalentConditionToStrRaw(condition map[string]interface{}, tableColumns 
 // representation for list columns: a slice passes through, nil becomes [], a
 // JSON non-list value is wrapped, a legacy "###" string is split, and object
 // columns such as source_chunk_hashes keep their shape.
-func decodeJSONFields(chunk map[string]interface{}) {
-	for fieldName, value := range chunk {
-		if !fieldJSON(fieldName) {
-			continue
-		}
-		listField := fieldJSONList(fieldName)
-		text, ok := value.(string)
-		if !ok {
-			// Infinity hands a Json/Array column back as the raw
-			// length-prefixed multi-value byte blob (see
-			// decodeInfinityJSONBytes) rather than the JSON text a legacily
-			// typed varchar column returns, so decode that shape too. Without
-			// it every reader of such a column saw raw bytes: the structure
-			// graph could not read compilation_template_ids off the entity /
-			// relation rows, so it could not bucket them per template — it fell
-			// back to a synthetic "legacy" bucket with zero relations and the
-			// navigation tree's document level stayed flat instead of nesting
-			// into its entity tree.
-			if raw, isBytes := value.([]byte); isBytes {
-				if decoded, ok := decodeInfinityJSONBytes(raw); ok {
-					if listField {
-						decoded = asJSONList(decoded)
-					}
-					chunk[fieldName] = decoded
-					continue
-				}
-			}
-			if listField {
-				chunk[fieldName] = asJSONList(value)
-			}
-			continue
-		}
-		if text == "" {
-			if listField {
-				chunk[fieldName] = []interface{}{}
-			}
-			continue
-		}
-		var decoded interface{}
-		if err := json.Unmarshal([]byte(text), &decoded); err == nil {
-			if listField {
-				decoded = asJSONList(decoded)
-			}
-			chunk[fieldName] = decoded
-			continue
-		}
-		if listField {
-			parts := strings.Split(text, "###")
-			decodedList := make([]interface{}, 0, len(parts))
-			for _, part := range parts {
-				if part != "" {
-					decodedList = append(decodedList, part)
-				}
-			}
-			chunk[fieldName] = decodedList
+func decodeJSONFields(chunk map[string]any) error {
+	if err := entity.NormalizeChunkExtra(chunk); err != nil {
+		return err
+	}
+	for name, value := range chunk {
+		if fieldJSON(name) {
+			chunk[name] = decodeJSONColumn(value, fieldJSONList(name))
 		}
 	}
+	return nil
+}
+
+func decodeJSONColumn(value any, list bool) any {
+	switch raw := value.(type) {
+	case []byte:
+		// Native JSON and array columns use length-prefixed values.
+		if decoded, ok := decodeInfinityJSONBytes(raw); ok {
+			value = decoded
+		}
+	case string:
+		var decoded any
+		if json.Unmarshal([]byte(raw), &decoded) == nil {
+			value = decoded
+		} else if list {
+			parts := strings.Split(raw, "###")
+			items := make([]any, 0, len(parts))
+			for _, part := range parts {
+				if part != "" {
+					items = append(items, part)
+				}
+			}
+			return items
+		}
+	}
+	if list {
+		return asJSONList(value)
+	}
+	return value
 }
 
 // decodeVarcharJSONFields parses the JSON text transformChunkFields writes into
@@ -4123,7 +4079,7 @@ func normalizeTagFeasValue(decoded interface{}) interface{} {
 // - other *_kwd keyword fields: lists join with ###
 // - chunk_data / extra: dict -> JSON string (chunk-table varchar columns)
 // - Missing embeddings filled with zeros if embeddingCols provided
-func transformChunkFields(chunk map[string]interface{}, embeddingCols [][2]interface{}) map[string]interface{} {
+func transformChunkFields(chunk map[string]interface{}, embeddingCols [][2]interface{}) (map[string]interface{}, error) {
 	d := make(map[string]interface{})
 
 	for k, v := range chunk {
@@ -4240,11 +4196,11 @@ func transformChunkFields(chunk map[string]interface{}, embeddingCols [][2]inter
 		case "chunk_data":
 			d["chunk_data"] = utility.ConvertMapToJSONString(v)
 		case "extra":
-			// JSON-encode a map-valued `extra`; raw, the SDK reads the map as a
-			// sparse-vector literal and rejects the string keys. meta_fields is
-			// not a chunk column — InsertMetadata encodes it on the doc-meta path
-			// (infinity/metadata.go).
-			d[k] = utility.ConvertMapToJSONString(v)
+			text, err := entity.EncodeChunkExtra(v)
+			if err != nil {
+				return nil, err
+			}
+			d[k] = text
 		default:
 			if fieldJSON(k) {
 				d[k] = encodeJSONField(k, v)
@@ -4291,15 +4247,11 @@ func transformChunkFields(chunk map[string]interface{}, embeddingCols [][2]inter
 			continue
 		}
 		if _, exists := d[name]; !exists {
-			zeros := make([]float64, size)
-			for i := range zeros {
-				zeros[i] = 0
-			}
-			d[name] = zeros
+			d[name] = make([]float64, size)
 		}
 	}
 
-	return d
+	return d, nil
 }
 
 // encodeJSONField renders a json column value as the string Infinity stores. The

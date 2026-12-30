@@ -25,6 +25,7 @@ import { INextOperatorForm } from '../../interface';
 import { GoogleCountryOptions, GoogleLanguageOptions } from '../../options';
 import { useStandardToolForm } from '../tool-form/use-tool-form';
 import { ApiKeyField } from './api-key-field';
+import { requiredApiKeySchema } from './api-key-schema';
 import { FormWrapper } from './form-wrapper';
 import { SelectFormField } from './labeled-select';
 import {
@@ -47,9 +48,7 @@ export function useGoogleSearchProviderPartialSchema(requireApiKey = false) {
   return useMemo(
     () => ({
       api_key: requireApiKey
-        ? z
-            .string()
-            .refine((value) => value.trim().length > 0, t('apiKeyRequired'))
+        ? requiredApiKeySchema(t('apiKeyRequired'))
         : z.string().optional(),
       time_period: z.string().optional(),
       country: z.string().optional(),

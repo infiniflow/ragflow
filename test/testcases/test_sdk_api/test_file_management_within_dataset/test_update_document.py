@@ -101,6 +101,45 @@ def test_document_preserves_rag_metadata_on_update(fields):
 
 
 @pytest.mark.p2
+@pytest.mark.parametrize(
+    "data, expected",
+    [
+        ({"id": "d1"}, {}),
+        ({"meta_fields": {}}, {}),
+        ({"meta_fields": {"rag": "hybrid"}}, {"rag": "hybrid"}),
+    ],
+    ids=["omitted", "empty", "nonempty"],
+)
+def test_clear_document_metadata(data, expected):
+    rag = Mock()
+    document = Document(rag, {"dataset_id": "ds1", "id": "d1", "meta_fields": {"author": "Ada"}})
+    rag.patch.return_value.json.return_value = {"code": 0, "data": data}
+
+    updated = document.update({"meta_fields": {}})
+
+    rag.patch.assert_called_once_with("/datasets/ds1/documents/d1", {"meta_fields": {}})
+    assert updated is document
+    assert document.meta_fields.to_json() == expected
+    assert document.to_json()["meta_fields"] == expected
+
+
+@pytest.mark.p2
+def test_rename_and_failed_clear_preserve_document_metadata():
+    rag = Mock()
+    document = Document(rag, {"dataset_id": "ds1", "id": "d1", "meta_fields": {"author": "Ada"}})
+    rag.patch.return_value.json.side_effect = [
+        {"code": 0, "data": {"name": "new.txt"}},
+        {"code": 102, "message": "update rejected"},
+    ]
+
+    document.update({"name": "new.txt"})
+    assert document.meta_fields.author == "Ada"
+    with pytest.raises(Exception, match="update rejected"):
+        document.update({"meta_fields": {}})
+    assert document.meta_fields.author == "Ada"
+
+
+@pytest.mark.p2
 def test_meta_fields_rejects_non_dictionary_without_backend():
     rag = Mock()
     document = Document(rag, {"dataset_id": "dataset-1", "id": "document-1"})

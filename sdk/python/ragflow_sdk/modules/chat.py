@@ -37,7 +37,7 @@ class Chat(Base):
 
     def update(self, update_message: dict):
         if not isinstance(update_message, dict):
-            raise Exception("ValueError('`update_message` must be a dict')")
+            raise TypeError("`update_message` must be a dict")
         res = self.patch(f"/chats/{self.id}", update_message)
         res = res.json()
         if res.get("code") != 0:
@@ -51,13 +51,25 @@ class Chat(Base):
         raise Exception(res.get("message"))
 
     def list_sessions(
-        self, page: int = 1, page_size: int = 30, orderby: str = "create_time", desc: bool = True, id: str | None = None, name: str | None = None, user_id: str | None = None
+        self,
+        page: int = 1,
+        page_size: int = 30,
+        orderby: str = "create_time",
+        desc: bool = True,
+        id: str | None = None,
+        name: str | None = None,
+        user_id: str | None = None,
+        *,
+        include_history: bool = True,
     ) -> list[Session]:
-        res = self.get(f"/chats/{self.id}/sessions", {"page": page, "page_size": page_size, "orderby": orderby, "desc": desc, "id": id, "name": name, "user_id": user_id})
+        params = {"page": page, "page_size": page_size, "orderby": orderby, "desc": desc, "id": id, "name": name, "user_id": user_id}
+        if not include_history:
+            params["include_history"] = False
+        res = self.get(f"/chats/{self.id}/sessions", params)
         res = res.json()
         if res.get("code") == 0:
             result_list = []
-            for data in res["data"]:
+            for data in res.get("data") or []:
                 result_list.append(Session(self.rag, data))
             return result_list
         raise Exception(res["message"])

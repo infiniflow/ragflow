@@ -61,7 +61,11 @@ function renderExperimentalLeaf(node: TreeSelectNode) {
 const deepDocProviderName = 'DeepDoc';
 const deepDocInMemoryRef = 'deepdoc@default@infiniflow';
 const minerUProviderNames = ['MinerU', 'MinerU.Net'];
-const xiaomiOCREngine = LLMFactory.XiaomiOCR.toLowerCase();
+// These PDF engines require a separate layout_recognizer model reference.
+const PdfOcrEngines = new Set([
+  LLMFactory.XiaomiOCR.toLowerCase(),
+  LLMFactory.OvisOCR3.toLowerCase(),
+]);
 const MonkeyOCREngines = new Set([
   'monkeyocr',
   ParseDocumentType.MonkeyOCRv2.toLowerCase(),
@@ -100,13 +104,11 @@ function collapseInstanceModels(nodes: TreeSelectNode[]): TreeSelectNode[] {
 
 function pdfEngineForProvider(provider: string): string | undefined {
   const engine = provider.toLowerCase();
-  if (MonkeyOCREngines.has(engine)) return engine;
+  if (PdfOcrEngines.has(engine) || MonkeyOCREngines.has(engine)) return engine;
   switch (engine) {
     case LLMFactory.MinerU.toLowerCase():
     case LLMFactory.MinerUNet.toLowerCase():
       return 'mineru';
-    case xiaomiOCREngine:
-      return xiaomiOCREngine;
   }
 }
 
@@ -147,7 +149,7 @@ function nodeIDForOCRModel(
       model.name === selector.model_name &&
       model.instance_name === selector.model_instance,
   );
-  if (engine === xiaomiOCREngine) return matches[0]?.model_id ?? reference;
+  if (PdfOcrEngines.has(engine)) return matches[0]?.model_id ?? reference;
 
   const tenant = selector.tenant_id || (matches.length > 1 && resourceTenantId);
   const scoped = tenant
@@ -183,7 +185,7 @@ function pdfLayoutNodeID(
   if (!reference) return value;
   if (method === 'mineru')
     return nodeIDForInstance(reference, models) || reference;
-  if (method === xiaomiOCREngine || MonkeyOCREngines.has(method)) {
+  if (PdfOcrEngines.has(method) || MonkeyOCREngines.has(method)) {
     return nodeIDForOCRModel(reference, method, models, resourceTenantId);
   }
   return value;
@@ -262,7 +264,7 @@ export function LayoutRecognizeFormField({
     const hasInstanceField = instanceField !== '__instance_unused__';
     const models = hasInstanceField
       ? collapseInstanceModels(modelTree)
-      : modelTree.filter((node) => node.id.toLowerCase() !== xiaomiOCREngine);
+      : modelTree.filter((node) => !PdfOcrEngines.has(node.id.toLowerCase()));
     // DeepDoc is the default engine for PDF parsing; keep its tree at the top
     // instead of burying it after static options and ranked model providers.
     const deepDocNodes = hasInstanceField

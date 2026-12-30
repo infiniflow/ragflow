@@ -514,6 +514,7 @@ func exesqlQueryOne(ctx context.Context, db *sql.DB, stmt string, maxRows int) (
 	if err != nil {
 		return nil, nil, err
 	}
+	cols = exesqlColumnNames(cols)
 
 	out := make([]map[string]any, 0, 16)
 	for rows.Next() {
@@ -538,6 +539,35 @@ func exesqlQueryOne(ctx context.Context, db *sql.DB, stmt string, maxRows int) (
 		return nil, nil, err
 	}
 	return cols, out, nil
+}
+
+// Keep the last occurrence under the original key, as existing row lookups
+// expect. Suffix earlier duplicates without taking an explicit SQL alias.
+func exesqlColumnNames(cols []string) []string {
+	last := make(map[string]int, len(cols))
+	for i, name := range cols {
+		last[name] = i
+	}
+	if len(last) == len(cols) {
+		return cols
+	}
+
+	names := slices.Clone(cols)
+	suffix := make(map[string]int)
+	for i, name := range cols {
+		if last[name] == i {
+			continue
+		}
+		for {
+			suffix[name]++
+			candidate := name + "_" + strconv.Itoa(suffix[name])
+			if _, reserved := last[candidate]; !reserved {
+				names[i] = candidate
+				break
+			}
+		}
+	}
+	return names
 }
 
 // exesqlNormalizeCell mirrors the Python tool's per-cell conversions:

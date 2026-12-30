@@ -27,10 +27,12 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 )
 
-type chunkInserter interface {
+type chunkStore interface {
+	GetFields([]map[string]any, []string) map[string]map[string]any
 	InsertChunks(context.Context, []map[string]any, string, string, string) ([]string, error)
 }
 
@@ -50,10 +52,13 @@ func AssertStoredField(t *testing.T, doc map[string]any, key string, want any) {
 
 // CheckInsertChunksWritesIngestionShape verifies that the bulk request preserves
 // the index field names emitted by indexdoc.ProcessChunksForPipeline.
-func CheckInsertChunksWritesIngestionShape[E chunkInserter](t *testing.T, newEngine func(*testing.T, string) E, bulkHeaders http.Header) {
+func CheckInsertChunksWritesIngestionShape[E chunkStore, R any](t *testing.T, newEngine func(*testing.T, string) E, bulkHeaders http.Header, convert func(*R, string) []map[string]any) {
 	t.Helper()
 	var bulkBody []byte
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "_mapping") {
+			t.Errorf("write requested mapping %s", r.URL.Path)
+		}
 		if r.URL.Path != "/_bulk" {
 			return
 		}
@@ -74,6 +79,7 @@ func CheckInsertChunksWritesIngestionShape[E chunkInserter](t *testing.T, newEng
 	wantVec := slices.Clone(vec)
 	chunk := map[string]any{
 		"q_2_vec":              vec,
+		"extra":                map[string]any{"embedding_input": map[string]any{"fields": []string{"text"}}},
 		"doc_id":               "doc-1",
 		"id":                   "chunk-1",
 		"kb_id":                "producer-kb-1",
@@ -110,6 +116,19 @@ func CheckInsertChunksWritesIngestionShape[E chunkInserter](t *testing.T, newEng
 	}
 
 	doc := docs[0]
+	AssertStoredField(t, doc, "extra", `{"embedding_input":{"fields":["text"]}}`)
+	var response R
+	if err := json.Unmarshal([]byte(`{"hits":{"hits":[{"_id":"chunk-1","_source":`+string(lines[1])+`}]}}`), &response); err != nil {
+		t.Fatal(err)
+	}
+	got := convert(&response, "")
+	if len(got) != 1 {
+		t.Fatalf("decoded %d hits, want 1", len(got))
+	}
+	wantExtra := map[string]any{"embedding_input": map[string]any{"fields": []any{"text"}}}
+	AssertStoredField(t, got[0], "extra", wantExtra)
+	AssertStoredField(t, engine.GetFields(got, []string{"extra"})["chunk-1"], "extra", wantExtra)
+
 	AssertStoredField(t, doc, "q_2_vec", []any{wantVec[0], wantVec[1]})
 	if !slices.Equal(vec, wantVec) {
 		t.Fatalf("InsertChunks changed the input vector: %v", vec)

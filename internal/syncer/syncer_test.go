@@ -1016,26 +1016,29 @@ func TestSyncRunnerSubmitsBatchesBeforeWaiting(t *testing.T) {
 	taskService := service.NewSyncTaskService(taskDAO)
 	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
 	start := time.Now()
-	var secondBatchAt time.Time
+	var firstBatchAt, secondBatchAt time.Time
 	connector := &connectormock.Connector{
 		SyncBatches: []syncerconnector.SyncBatch{
 			{Documents: []syncerconnector.SourceDocument{{SourceID: "a", UpdatedAt: start}, {SourceID: "b", UpdatedAt: start}}},
 			{Documents: []syncerconnector.SourceDocument{{SourceID: "c", UpdatedAt: start}}},
 		},
 		OnSyncBatch: func(index int) {
-			if index == 1 {
+			switch index {
+			case 0:
+				firstBatchAt = time.Now()
+			case 1:
 				secondBatchAt = time.Now()
 			}
 		},
 	}
-	sink := &fakeSink{delay: 80 * time.Millisecond}
+	sink := &fakeSink{delay: 200 * time.Millisecond}
 	coordinator := newCoordinator(taskDAO, taskService, newTestRegistry(map[string]*connectormock.Connector{"conn-1": connector}), sink, nil, fakeStore{})
 	taskContext, _ := taskDAO.GetTaskContext(t.Context(), "task-1")
 	if _, err := coordinator.Execute(t.Context(), taskContext, testLockLease()); err != nil {
 		t.Fatalf("execute: %v", err)
 	}
-	if secondBatchAt.Sub(start) >= 70*time.Millisecond {
-		t.Fatalf("second batch was blocked by first batch for %s", secondBatchAt.Sub(start))
+	if secondBatchAt.Sub(firstBatchAt) >= 150*time.Millisecond {
+		t.Fatalf("second batch was blocked by first batch for %s", secondBatchAt.Sub(firstBatchAt))
 	}
 }
 
@@ -2881,11 +2884,16 @@ func TestSyncCheckpointConfigRevisionRestartsSameWindow(t *testing.T) {
 	}
 }
 
-func TestSharePointUnscopedCheckpointStartsFresh(t *testing.T) {
-	ctx := t.Context()
+func newCheckpointMigrationFixture(connector entity.Connector) (*memorySyncCheckpointStore, SyncRunner, dao.SyncTaskContext) {
 	store := newMemorySyncCheckpointStore()
 	runner := SyncRunner{config: SyncRunnerConfig{MaxAnchorRestartCount: 1}, checkpoints: store}
-	task := dao.SyncTaskContext{Task: entity.SyncLogs{ID: "task"}, Connector: entity.Connector{ID: "sp", Source: "sharepoint"}, Knowledgebase: entity.Knowledgebase{ID: "kb"}}
+	task := dao.SyncTaskContext{Task: entity.SyncLogs{ID: "task"}, Connector: connector, Knowledgebase: entity.Knowledgebase{ID: "kb"}}
+	return store, runner, task
+}
+
+func TestSharePointUnscopedCheckpointStartsFresh(t *testing.T) {
+	ctx := t.Context()
+	store, runner, task := newCheckpointMigrationFixture(entity.Connector{ID: "sp", Source: "sharepoint"})
 	end := time.Now().UTC()
 	old := syncerconnector.SyncCheckpointState{TaskID: "task", ConnectorID: "sp", KBID: "kb", WindowEnd: end.Add(-time.Hour), RestartCount: 1, Checkpoint: &syncerconnector.SyncCheckpoint{Cursor: "sharepoint_drive_drv-A"}}
 	if err := store.SaveSyncCheckpoint(ctx, "task", old); err != nil {
@@ -2894,5 +2902,68 @@ func TestSharePointUnscopedCheckpointStartsFresh(t *testing.T) {
 	state, err := runner.prepareCheckpoint(ctx, task, nil, end)
 	if err != nil || state.Checkpoint != nil || state.RestartCount != 0 || !state.WindowEnd.Equal(end) {
 		t.Fatalf("fresh window: %+v, err = %v", state, err)
+	}
+}
+
+func TestOutlookReceiptOnlyCheckpointMigration(t *testing.T) {
+	store, runner, task := newCheckpointMigrationFixture(entity.Connector{ID: "mail", Source: "outlook", ConfigRevision: 2})
+	start := time.Now().UTC().Truncate(time.Second)
+	end := start.Add(time.Hour)
+	const anchor = `"user_id":"user-1","page_url":"https://graph.example.test/page","source_id":"m2"`
+	base := syncerconnector.SyncCheckpointState{
+		Version: 1, TaskID: "task", ConnectorID: "mail", KBID: "kb", ConfigRevision: 1,
+		WindowStart: &start, WindowEnd: end, NextCommitSeq: 4, Added: 3, RestartCount: 1,
+		Checkpoint: &syncerconnector.SyncCheckpoint{Cursor: "{" + anchor + "}"},
+	}
+	t.Run("migrates receipt-only checkpoint", func(t *testing.T) {
+		for _, revision := range []int64{1, 2} {
+			assertOutlookReceiptOnlyMigrated(t, store, runner, task, base, revision, start, end)
+		}
+	})
+	t.Run("enforces exhausted restart limit for non-receipt cursors", func(t *testing.T) {
+		cursors := []string{`{"window_version":1,` + anchor + "}", `{"window_version":2,` + anchor + "}", "{}", "invalid"}
+		assertOutlookRestartLimitGuards(t, store, runner, task, base, cursors, end)
+	})
+}
+
+func assertOutlookReceiptOnlyMigrated(t *testing.T, store *memorySyncCheckpointStore, runner SyncRunner, task dao.SyncTaskContext, state syncerconnector.SyncCheckpointState, revision int64, start, end time.Time) {
+	t.Helper()
+	ctx := t.Context()
+	state.ConfigRevision = revision
+	if err := store.SaveSyncCheckpoint(ctx, "task", state); err != nil {
+		t.Fatal(err)
+	}
+	got, err := runner.prepareCheckpoint(ctx, task, nil, end.Add(time.Hour))
+	assertMigratedOutlookState(t, got, err)
+	saved, err := store.LoadSyncCheckpoint(ctx, "task")
+	assertSavedOutlookWindow(t, saved, err, start, end)
+}
+
+func assertMigratedOutlookState(t *testing.T, got syncerconnector.SyncCheckpointState, err error) {
+	t.Helper()
+	if err != nil || got.Checkpoint != nil || got.Added != 0 || got.NextCommitSeq != 1 || got.ConfigRevision != 2 || got.RestartCount != 1 {
+		t.Fatalf("migration: %+v, err = %v", got, err)
+	}
+}
+
+func assertSavedOutlookWindow(t *testing.T, saved *syncerconnector.SyncCheckpointState, err error, start, end time.Time) {
+	t.Helper()
+	if err != nil || saved == nil || saved.Checkpoint != nil || saved.WindowStart == nil || !saved.WindowStart.Equal(start) || !saved.WindowEnd.Equal(end) || saved.RestartCount != 1 {
+		t.Fatalf("saved window: %+v, err = %v", saved, err)
+	}
+}
+
+func assertOutlookRestartLimitGuards(t *testing.T, store *memorySyncCheckpointStore, runner SyncRunner, task dao.SyncTaskContext, state syncerconnector.SyncCheckpointState, cursors []string, end time.Time) {
+	t.Helper()
+	ctx := t.Context()
+	state.ConfigRevision = 1
+	for _, cursor := range cursors {
+		state.Checkpoint = &syncerconnector.SyncCheckpoint{Cursor: cursor}
+		if err := store.SaveSyncCheckpoint(ctx, "task", state); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runner.prepareCheckpoint(ctx, task, nil, end); err == nil {
+			t.Fatalf("cursor %q bypassed exhausted restart limit", cursor)
+		}
 	}
 }

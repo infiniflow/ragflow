@@ -42,6 +42,7 @@ import (
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
+	"ragflow/internal/ingestion/knowledge_compile"
 	"ragflow/internal/permission"
 	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/service"
@@ -551,27 +552,32 @@ func (f *failingDeleteMetadataEngine) SearchMetadata(context.Context, *types.Sea
 	return &types.SearchMetadataResult{}, nil
 }
 
-// setupServiceTestDB initializes an in-memory SQLite database for service tests.
+var serviceTestDBID atomic.Uint64
+
 func setupServiceTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	// Use a cache=shared in-memory database keyed by the test name (same scheme
-	// as setupConcurrentServiceTestDB). An ordinary ":memory:" SQLite database is a
-	// separate database per connection, so the fire-and-forget ingest-log goroutine
-	// opens a second connection that sees an empty schema and fails with "no such
-	// table". cache=shared lets every connection reuse the migrated schema while
-	// still isolating each test by name.
-	dsn := "file:" + strings.ReplaceAll(t.Name(), "/", "_") + "?mode=memory&cache=shared"
+	// The asynchronous ingest log can open a second connection and outlive the
+	// test. Share a schema across its connections. Give each -count run a fresh name.
+	dsn := fmt.Sprintf("file:document-%d?mode=memory&cache=shared", serviceTestDBID.Add(1))
 	return setupServiceTestDBWithDSN(t, dsn)
 }
 
 func setupConcurrentServiceTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	dsn := "file:" + strings.ReplaceAll(t.Name(), "/", "_") + "?mode=memory&cache=shared"
-	return setupServiceTestDBWithDSN(t, dsn)
+	return setupServiceTestDB(t)
 }
 
 func setupServiceTestDBWithDSN(t *testing.T, dsn string) *gorm.DB {
 	t.Helper()
+
+	// NewDocumentService would otherwise bind the process-wide publisher to
+	// this test's database. Only expose Publish so SetScheduler leaves the
+	// worker's claimer alone.
+	if knowledge_compile.DefaultPublisher() == nil {
+		type publisherOnly struct{ knowledge_compile.Publisher }
+		knowledge_compile.SetScheduler(publisherOnly{knowledge_compile.NewFakeScheduler()})
+		t.Cleanup(func() { knowledge_compile.SetScheduler(nil) })
+	}
 
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
 		TranslateError: true,
