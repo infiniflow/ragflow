@@ -127,14 +127,16 @@ func newLocalFilesystemPolicy(ctx context.Context, taskContext dao.SyncTaskConte
 		}
 	}
 	if len(docs) > 0 {
-		docIDs := make([]string, 0, len(docs))
-		for _, d := range docs {
-			docIDs = append(docIDs, d.ID)
-		}
+		// Use a subquery rather than binding every document ID: SQLite caps bound
+		// variables at 32,766, so a large dataset's IN list would fail policy
+		// construction on every sync and prune.
+		docScope := dao.DB.WithContext(ctx).Model(&entity.Document{}).
+			Select("id").
+			Where("kb_id = ? AND source_type = ?", kbID, sourceType)
 		var failedTasks []*entity.IngestionTask
 		if err := dao.DB.WithContext(ctx).
 			Select("document_id", "status", "update_time", "update_date", "create_time").
-			Where("dataset_id = ? AND status = ? AND document_id IN ?", kbID, common.FAILED, docIDs).
+			Where("dataset_id = ? AND status = ? AND document_id IN (?)", kbID, common.FAILED, docScope).
 			Order("COALESCE(create_time, 0) DESC").
 			Find(&failedTasks).Error; err != nil {
 			return nil, err

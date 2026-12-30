@@ -465,20 +465,35 @@ fn read_small_text(path: &Path) -> String {
 }
 
 enum ExistingBackend {
-    Attached { ui_url: String, pid: u32 },
-    RestartDifferentDataDir { ui_url: String, pid: u32 },
+    Attached {
+        ui_url: String,
+        pid: u32,
+    },
+    RestartDifferentDataDir {
+        ui_url: String,
+        pid: u32,
+    },
     SpawnFresh,
-    Unresponsive { pid: u32, waited: Duration },
+    Unresponsive {
+        pid: u32,
+        ui_url: Option<String>,
+        waited: Duration,
+    },
     Aborted,
 }
 
 /// Looks for a daemon already serving this data directory and waits briefly
 /// for one that is still booting, instead of killing it or starting a second.
+/// `daemon.json` only appears once the backend is serving; before that, a
+/// backend spawned by an earlier shell is tracked through `sidecar.pid` (which
+/// the spawning shell writes immediately after spawn) and `ui-ready.json`.
 fn find_existing_backend(shared: &SharedState, app: &tauri::AppHandle) -> ExistingBackend {
-    let (daemon_file, data_dir, ready_timeout, stopping_check) = {
+    let (daemon_file, pid_file, ready_file, data_dir, ready_timeout, stopping_check) = {
         let inner = lock_inner(shared);
         (
             inner.daemon_file.clone(),
+            inner.pid_file.clone(),
+            inner.ready_file.clone(),
             inner.data_dir.clone(),
             inner.ready_timeout,
             inner.stopping,
@@ -498,13 +513,22 @@ fn find_existing_backend(shared: &SharedState, app: &tauri::AppHandle) -> Existi
         }
         check_show_request(shared, app);
 
-        let mut starting_pid: Option<u32> = None;
-        if let Some(candidate) = read_daemon_candidate(&daemon_file, &data_dir) {
-            if !is_pid_alive(candidate.pid) {
-                // Stale daemon.json left by a killed or crashed daemon.
-                let _ = std::fs::remove_file(&daemon_file);
-                return ExistingBackend::SpawnFresh;
+        // (pid, best-known ui_url) of a live backend that has not answered ping.
+        let mut starting: Option<(u32, Option<String>)> = None;
+        let mut live_daemon: Option<DaemonCandidate> = None;
+        match read_daemon_candidate(&daemon_file, &data_dir) {
+            Some(candidate) if pid_is_our_backend(candidate.pid) => {
+                live_daemon = Some(candidate);
             }
+            Some(_) => {
+                // Stale daemon.json: either the daemon exited or its PID was
+                // reused by an unrelated process. Never attach or signal it.
+                let _ = std::fs::remove_file(&daemon_file);
+            }
+            None => {}
+        }
+
+        if let Some(candidate) = live_daemon {
             if http_ping_ok(&candidate.ui_url) {
                 let expected_dir = normalize_dir(&data_dir);
                 let actual_dir = normalize_dir(Path::new(&candidate.data_dir_raw));
@@ -521,21 +545,66 @@ fn find_existing_backend(shared: &SharedState, app: &tauri::AppHandle) -> Existi
             }
             // Process alive and owns this data_dir, but UI/API has not answered
             // ping yet: keep waiting so a mid-startup daemon is adopted, not replaced.
-            starting_pid = Some(candidate.pid);
+            starting = Some((candidate.pid, Some(candidate.ui_url)));
+        } else if let Some(orphan_pid) = read_pid_file(&pid_file) {
+            if orphan_pid != std::process::id()
+                && is_pid_alive(orphan_pid)
+                && pid_is_our_backend(orphan_pid)
+            {
+                // A backend spawned by a previous shell is still booting (or
+                // already published ui-ready.json but crashed before publishing
+                // daemon.json). Adopt it once ready, never spawn a competitor
+                // that would only fail on the data-directory lock.
+                let url = ready_url_for_pid(&ready_file, orphan_pid);
+                if let Some(u) = url.as_deref() {
+                    if http_ping_ok(u) {
+                        return ExistingBackend::Attached {
+                            ui_url: u.to_string(),
+                            pid: orphan_pid,
+                        };
+                    }
+                }
+                starting = Some((orphan_pid, url));
+            } else {
+                // Dead or non-backend PID recorded: clean the stale marker so a
+                // fresh spawn does not keep rediscovering it.
+                let _ = std::fs::remove_file(&pid_file);
+            }
         }
 
-        let Some(pid) = starting_pid else {
+        let Some((pid, url_hint)) = starting else {
             // Nothing running for this data_dir: spawn immediately.
             return ExistingBackend::SpawnFresh;
         };
+        // Remember the live starting PID while waiting so Quit and Stop Backend
+        // can terminate it even during the startup window.
+        {
+            let mut inner = lock_inner(shared);
+            inner.backend_pid = Some(pid);
+            inner.ui_url = url_hint.clone();
+        }
         if Instant::now() >= deadline {
             return ExistingBackend::Unresponsive {
                 pid,
+                ui_url: url_hint,
                 waited: ready_timeout,
             };
         }
         std::thread::sleep(Duration::from_millis(400));
     }
+}
+
+fn read_pid_file(path: &Path) -> Option<u32> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    raw.trim().parse::<u32>().ok().filter(|p| *p > 0)
+}
+
+fn ready_url_for_pid(ready_file: &Path, pid: u32) -> Option<String> {
+    let value = read_ready_json(ready_file)?;
+    if value.get("pid")?.as_u64()? as u32 != pid {
+        return None;
+    }
+    ready_url_from_value(&value)
 }
 
 struct DaemonCandidate {
@@ -589,10 +658,11 @@ fn run_supervisor(shared: SharedState, app: tauri::AppHandle) {
             if inner.stopping {
                 return;
             }
-            // Re-read the saved data_dir from settings.json on each restart so
-            // applying a new working directory takes effect on Restart.
-            if let Some(saved) = inner.settings_file.as_deref().and_then(settings_data_dir) {
-                inner.data_dir = saved;
+            // Re-read the data_dir on each restart so applying a new working
+            // directory takes effect on Restart, preserving data_dir's
+            // precedence (RAGFLOW_DATA_DIR env override first, then settings).
+            if let Some(dir) = current_data_dir(inner.settings_file.as_deref()) {
+                inner.data_dir = dir;
             }
             inner.restart = false;
             inner.status = "starting";
@@ -653,9 +723,23 @@ fn run_supervisor(shared: SharedState, app: tauri::AppHandle) {
             }
             ExistingBackend::RestartDifferentDataDir { ui_url, pid } => {
                 stop_daemon_process(None, Some(ui_url), &ready_file, Some(pid), stop_timeout);
+                let pf = lock_inner(&shared).pid_file.clone();
+                let _ = std::fs::remove_file(&pf);
                 continue;
             }
-            ExistingBackend::Unresponsive { pid, waited } => {
+            ExistingBackend::Unresponsive {
+                pid,
+                ui_url,
+                waited,
+            } => {
+                // Keep (backend_pid, ui_url) populated in Inner: Quit and Stop
+                // Backend uses them, and the Restart path below uses them to
+                // terminate the stuck daemon before discovering again.
+                {
+                    let mut inner = lock_inner(&shared);
+                    inner.backend_pid = Some(pid);
+                    inner.ui_url = ui_url.clone();
+                }
                 mark_failed(
                     &shared,
                     format!(
@@ -667,6 +751,17 @@ fn run_supervisor(shared: SharedState, app: tauri::AppHandle) {
                 show_placeholder(&app);
                 show_main_window(&app);
                 wait_for_restart(&shared, &app);
+                if lock_inner(&shared).stopping {
+                    // Quit-and-Stop's worker owns termination from here.
+                    return;
+                }
+                stop_daemon_process(None, ui_url, &ready_file, Some(pid), stop_timeout);
+                {
+                    let mut inner = lock_inner(&shared);
+                    inner.ui_url = None;
+                    inner.backend_pid = None;
+                    let _ = std::fs::remove_file(&inner.pid_file);
+                }
                 continue;
             }
             ExistingBackend::Aborted => return,
@@ -818,7 +913,7 @@ fn monitor_attached(
     loop {
         check_show_request(shared, app);
         let mut restart = false;
-        let mut failed = false;
+        let mut failure_msg: Option<String> = None;
         {
             let mut inner = lock_inner(shared);
             if inner.stopping {
@@ -828,10 +923,14 @@ fn monitor_attached(
                 inner.restart = false;
                 restart = true;
             } else if !is_pid_alive(pid) {
+                // Process is gone: clear its identity.
                 inner.status = "failed";
                 inner.ui_url = None;
                 inner.backend_pid = None;
-                failed = true;
+                failure_msg = Some(
+                    "The RAGFlow backend daemon stopped. Your data is on disk; click Restart to start it again."
+                        .to_string(),
+                );
             } else if last_probe.elapsed() >= Duration::from_secs(3) {
                 last_probe = Instant::now();
                 if http_ping_ok(ui_url) {
@@ -839,10 +938,16 @@ fn monitor_attached(
                 } else {
                     ping_failures += 1;
                     if ping_failures >= 3 {
+                        // Health checks failed but the process is still alive:
+                        // retain backend_pid/ui_url so Quit-and-Stop and Restart
+                        // can both terminate it.
                         inner.status = "failed";
-                        inner.ui_url = None;
-                        inner.backend_pid = None;
-                        failed = true;
+                        inner.ui_url = Some(ui_url.to_string());
+                        inner.backend_pid = Some(pid);
+                        failure_msg = Some(
+                            "The RAGFlow backend stopped responding to health checks. Click Restart to stop it and start a fresh one, or Quit and Stop Backend to stop it."
+                                .to_string(),
+                        );
                     }
                 }
             }
@@ -859,13 +964,29 @@ fn monitor_attached(
             let _ = std::fs::remove_file(&pf);
             return;
         }
-        if failed {
-            let msg = "The RAGFlow backend daemon stopped. Your data is on disk; click Restart to start it again."
-                .to_string();
+        if let Some(msg) = failure_msg {
             mark_failed(shared, msg, log_path);
             show_placeholder(app);
             show_main_window(app);
             wait_for_restart(shared, app);
+            if lock_inner(shared).stopping {
+                return;
+            }
+            // Restart after a failure must also stop the daemon if it is still
+            // alive; no-op if the process already exited.
+            stop_daemon_process(
+                None,
+                Some(ui_url.to_string()),
+                ready_file,
+                Some(pid),
+                stop_timeout,
+            );
+            {
+                let mut inner = lock_inner(shared);
+                inner.ui_url = None;
+                inner.backend_pid = None;
+                let _ = std::fs::remove_file(&inner.pid_file);
+            }
             return;
         }
         std::thread::sleep(Duration::from_millis(500));
@@ -1039,6 +1160,15 @@ fn stop_daemon_process(
         }
     }
     let target_pid = child.as_ref().map(|c| c.id()).or(pid);
+    if child.is_none() {
+        if let Some(p) = target_pid {
+            // A persisted PID may be stale or reused by an unrelated process.
+            // Verify executable identity before HTTP shutdown or any signal.
+            if !pid_is_our_backend(p) {
+                return;
+            }
+        }
+    }
     let shutdown_url = ui_url
         .as_deref()
         .filter(|u| valid_loopback_url(u).is_some())
@@ -1069,7 +1199,9 @@ fn stop_daemon_process(
 
         if !nudged && Instant::now() >= nudge_at {
             if let Some(p) = target_pid {
-                nudge_process(p);
+                if pid_is_our_backend(p) {
+                    nudge_process(p);
+                }
             }
             nudged = true;
         }
@@ -1080,7 +1212,113 @@ fn stop_daemon_process(
         let _ = c.kill();
         let _ = c.wait();
     } else if let Some(p) = target_pid {
-        force_kill_process(p);
+        if pid_is_our_backend(p) {
+            force_kill_process(p);
+        }
+    }
+}
+
+/// Whether `pid` is a live RAGFlow desktop backend executable (and not this
+/// shell process). Used before attaching to or signalling a PID read from a
+/// runtime file so a reused PID never targets an unrelated process.
+fn pid_is_our_backend(pid: u32) -> bool {
+    if pid == 0 || pid == std::process::id() || !is_pid_alive(pid) {
+        return false;
+    }
+    let Some(exe) = process_executable_path(pid) else {
+        return false;
+    };
+    let trimmed = exe.trim();
+    let base = Path::new(trimmed)
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| trimmed.to_string());
+    is_backend_executable_name(&base)
+}
+
+fn is_backend_executable_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    if matches!(
+        lower.as_str(),
+        "ragflow-desktop" | "ragflow-desktop.exe" | "ragflow_desktop" | "ragflow_desktop.exe"
+    ) || lower.starts_with("ragflow_desktop-")
+    {
+        return true;
+    }
+    if let Ok(sidecar) = std::env::var("RAGFLOW_SIDECAR") {
+        if let Some(custom) = Path::new(sidecar.trim())
+            .file_name()
+            .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        {
+            if custom.len() >= 6 && lower == custom {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn process_executable_path(pid: u32) -> Option<String> {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return None;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // argv[0] ends at the first NUL; paths containing spaces stay intact.
+        let bytes = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+        let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
+        if end == 0 {
+            return None;
+        }
+        Some(String::from_utf8_lossy(&bytes[..end]).into_owned())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        let n = unsafe {
+            libc::proc_pidpath(
+                pid as libc::c_int,
+                buf.as_mut_ptr() as *mut libc::c_void,
+                buf.len() as u32,
+            )
+        };
+        if n <= 0 {
+            return None;
+        }
+        buf.truncate(n as usize);
+        Some(String::from_utf8_lossy(&buf).into_owned())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let out = Command::new("tasklist")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let first_field = text.split(',').next()?.trim().trim_matches('"');
+        if first_field.is_empty() || first_field.starts_with("INFO:") {
+            None
+        } else {
+            Some(first_field.to_string())
+        }
+    }
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+    {
+        let out = Command::new("ps")
+            .args(["-p", &pid.to_string(), "-o", "comm="])
+            .output()
+            .ok()?;
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if s.is_empty() {
+            None
+        } else {
+            Some(s)
+        }
     }
 }
 
@@ -1241,19 +1479,24 @@ fn seed_settings(app: &tauri::AppHandle, path: &Path) -> Result<(), Box<dyn std:
     write_settings(path, &chosen)
 }
 
+fn preferred_data_dir(env_dir: Option<&str>, settings_file: Option<&Path>) -> Option<PathBuf> {
+    if let Some(dir) = env_dir.map(str::trim).filter(|d| !d.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    settings_file.and_then(settings_data_dir)
+}
+
+fn current_data_dir(settings_file: Option<&Path>) -> Option<PathBuf> {
+    let env_dir = std::env::var("RAGFLOW_DATA_DIR").ok();
+    preferred_data_dir(env_dir.as_deref(), settings_file)
+}
+
 fn data_dir(
     app: &tauri::AppHandle,
     settings_file: Option<&Path>,
 ) -> Result<PathBuf, Box<dyn std::error::Error>> {
-    if let Ok(dir) = std::env::var("RAGFLOW_DATA_DIR") {
-        if !dir.trim().is_empty() {
-            return Ok(PathBuf::from(dir));
-        }
-    }
-    if let Some(path) = settings_file {
-        if let Some(dir) = settings_data_dir(path) {
-            return Ok(dir);
-        }
+    if let Some(dir) = current_data_dir(settings_file) {
+        return Ok(dir);
     }
     default_data_dir(app)
 }
@@ -1446,6 +1689,116 @@ mod tests {
         assert_eq!(candidate.ui_url, "http://127.0.0.1:4567");
         assert!(is_pid_alive(std::process::id()));
         let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn preferred_data_dir_keeps_env_override_precedence() {
+        let dir = std::env::temp_dir().join(format!("rf-shell-pref-dir-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = dir.join("settings.json");
+        write_settings(&settings, Path::new("/tmp/rf-from-settings")).unwrap();
+
+        assert_eq!(
+            preferred_data_dir(Some("/tmp/rf-from-env"), Some(&settings)),
+            Some(PathBuf::from("/tmp/rf-from-env"))
+        );
+        assert_eq!(
+            preferred_data_dir(Some("   "), Some(&settings)),
+            Some(PathBuf::from("/tmp/rf-from-settings"))
+        );
+        assert_eq!(
+            preferred_data_dir(None, Some(&settings)),
+            Some(PathBuf::from("/tmp/rf-from-settings"))
+        );
+        assert_eq!(preferred_data_dir(None, None), None);
+
+        let _ = std::fs::remove_file(&settings);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn backend_executable_name_matching_rules() {
+        assert!(is_backend_executable_name("ragflow-desktop"));
+        assert!(is_backend_executable_name("ragflow-desktop.exe"));
+        assert!(is_backend_executable_name("ragflow_desktop-9f8e7d6c"));
+        assert!(!is_backend_executable_name("ragflow"));
+        assert!(!is_backend_executable_name("ragflow-desktop-helper"));
+        assert!(!is_backend_executable_name("sleep"));
+        assert!(!is_backend_executable_name("bash"));
+    }
+
+    #[test]
+    fn process_executable_path_resolves_current_test_binary() {
+        let exe = process_executable_path(std::process::id()).expect("self executable path");
+        let base = Path::new(exe.trim())
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .expect("basename");
+        assert!(is_backend_executable_name(&base), "unexpected exe: {exe}");
+        // A shell must never classify its own PID as a backend to stop.
+        assert!(!pid_is_our_backend(std::process::id()));
+        assert!(!pid_is_our_backend(0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_daemon_process_never_signals_unrelated_pid() {
+        let sleep_bin = ["/bin/sleep", "/usr/bin/sleep"]
+            .into_iter()
+            .find(|p| Path::new(p).is_file())
+            .expect("sleep binary");
+        let mut child = Command::new(sleep_bin)
+            .arg("30")
+            .spawn()
+            .expect("spawn sleep");
+        let pid = child.id();
+        assert!(is_pid_alive(pid));
+        assert!(!pid_is_our_backend(pid));
+
+        let started = Instant::now();
+        let ready_file = std::env::temp_dir().join("rf-nonexistent-ready-file.json");
+        stop_daemon_process(
+            None,
+            Some("http://127.0.0.1:1".to_string()),
+            &ready_file,
+            Some(pid),
+            Duration::from_secs(6),
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "stop_daemon_process should bail out before shutdown/signals"
+        );
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "unrelated process must not be signalled"
+        );
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn ready_url_and_pid_file_matching() {
+        let dir = std::env::temp_dir().join(format!("rf-shell-ready-pid-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pid_file = dir.join("sidecar.pid");
+        std::fs::write(&pid_file, "  4242\n").unwrap();
+        assert_eq!(read_pid_file(&pid_file), Some(4242));
+
+        let ready_file = dir.join("ui-ready.json");
+        std::fs::write(
+            &ready_file,
+            br#"{"url":"http://127.0.0.1:4567","pid":4242}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            ready_url_for_pid(&ready_file, 4242).as_deref(),
+            Some("http://127.0.0.1:4567")
+        );
+        assert_eq!(ready_url_for_pid(&ready_file, 9999), None);
+
+        let _ = std::fs::remove_file(&pid_file);
+        let _ = std::fs::remove_file(&ready_file);
         let _ = std::fs::remove_dir(&dir);
     }
 }

@@ -21,6 +21,7 @@ package syncer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"os"
@@ -616,5 +617,61 @@ func TestLocalFilesystemPolicyCanSkipUnchangedRespectsFailedParseCooldown(t *tes
 	resB := service.ResolvedDocumentID{DocID: "doc-b", StoredFingerprint: fp, StoredRevision: fp, StoredLocator: locB}
 	if !p.CanSkipUnchanged(sdB, resB) {
 		t.Fatal("FAILED parse inside cooldown should still be skipped by CanSkipUnchanged")
+	}
+}
+
+func TestLocalFilesystemPolicyLoadsFailedTasksBeyondSQLiteVariableLimit(t *testing.T) {
+	db, _ := setupLocalPolicyDB(t)
+	ctx := context.Background()
+
+	// Exceed SQLite's 32,766 bound-variable limit for a single IN list.
+	const docCount = 33000
+	batch := make([]entity.Document, 0, 500)
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		for i := 0; i < docCount; i++ {
+			batch = append(batch, entity.Document{
+				ID:           fmt.Sprintf("doc-%d", i),
+				KbID:         "kb-1",
+				SourceType:   "filesystem/conn-1",
+				ParserConfig: entity.JSONMap{},
+			})
+		}
+		if err := tx.CreateInBatches(&batch, 500).Error; err != nil {
+			return err
+		}
+		// A document from another source_type in the same dataset must not match.
+		return tx.Create(&entity.Document{
+			ID: "doc-other-source", KbID: "kb-1", SourceType: "filesystem/other", ParserConfig: entity.JSONMap{},
+		}).Error
+	}); err != nil {
+		t.Fatalf("seed documents: %v", err)
+	}
+
+	stale := time.Now().Add(-2 * service.SyncFailedParseRetryCooldown)
+	staleMs := stale.UnixMilli()
+	for _, task := range []entity.IngestionTask{
+		{ID: "task-last-doc", DocumentID: "doc-32999", DatasetID: "kb-1", UserID: "user-1", Status: common.FAILED, BaseModel: entity.BaseModel{UpdateTime: &staleMs, UpdateDate: &stale}},
+		{ID: "task-other-source", DocumentID: "doc-other-source", DatasetID: "kb-1", UserID: "user-1", Status: common.FAILED, BaseModel: entity.BaseModel{UpdateTime: &staleMs, UpdateDate: &stale}},
+	} {
+		if err := db.Create(&task).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	root := t.TempDir()
+	p, err := newLocalFilesystemPolicy(ctx, dao.SyncTaskContext{
+		Knowledgebase: entity.Knowledgebase{ID: "kb-1"},
+		Connector: entity.Connector{
+			ID: "conn-1", Source: "filesystem", Config: entity.ConnectorConfig{"root": root},
+		},
+	})
+	if err != nil {
+		t.Fatalf("newLocalFilesystemPolicy with %d documents: %v", docCount, err)
+	}
+	if p.failedParseTasks["doc-32999"] == nil {
+		t.Fatal("missing FAILED task for last document")
+	}
+	if p.failedParseTasks["doc-other-source"] != nil {
+		t.Fatal("FAILED task for another source_type must not be included")
 	}
 }

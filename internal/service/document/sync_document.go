@@ -663,7 +663,34 @@ func (s *DocumentService) retryFailedSyncParseIfNeeded(ctx context.Context, inpu
 	}
 	// A FAILED task may have left partial chunks behind; clear them together
 	// with the terminal task row so the retry runs under a fresh identity.
-	return s.StartParseDocuments(parseCtx, doc, &input.TaskContext.Knowledgebase, StartParseOptions{RerunWithDelete: task != nil})
+	//
+	// Cleanup deletes the FAILED task row before purging caches and engine
+	// chunks, and enqueue happens after cleanup. Clear the content_hash
+	// acknowledgement first (the same contract as publishSyncDocumentTx): if
+	// cleanup or enqueue fails, no FAILED row remains, so an acknowledged hash
+	// would make the next scan skip the document forever. Restore it only after
+	// parse enqueue succeeds, even if the caller's context was canceled meanwhile.
+	previousHash := ""
+	if doc.ContentHash != nil {
+		previousHash = *doc.ContentHash
+	}
+	if err := dao.DB.WithContext(ctx).Model(&entity.Document{}).
+		Where("id = ?", doc.ID).
+		Update("content_hash", "").Error; err != nil {
+		return err
+	}
+	if err := s.StartParseDocuments(parseCtx, doc, &input.TaskContext.Knowledgebase, StartParseOptions{RerunWithDelete: task != nil}); err != nil {
+		return err
+	}
+	ackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupBatchTimeout)
+	defer cancel()
+	if err := dao.DB.WithContext(ackCtx).Model(&entity.Document{}).
+		Where("id = ?", doc.ID).
+		Update("content_hash", previousHash).Error; err != nil {
+		return err
+	}
+	doc.ContentHash = &previousHash
+	return nil
 }
 
 // updateSyncDocumentFile updates the file-manager row linked to a synced document.

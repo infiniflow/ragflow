@@ -791,6 +791,59 @@ func TestSyncDocumentFailedParseRetryRespectsCooldownThenReenqueues(t *testing.T
 	}
 }
 
+func TestSyncDocumentFailedParseRetrySurvivesCleanupFailure(t *testing.T) {
+	svc, db, _, input := setupSyncDocumentTest(t, false)
+	publisher := &recordingTaskPublisher{}
+	svc.ingestionTaskSvc.SetTaskPublisher(publisher)
+
+	// Acknowledge the unchanged revision with auto-parse off, then attach a FAILED task.
+	if _, err := svc.Upsert(t.Context(), input); err != nil {
+		t.Fatalf("seed upsert: %v", err)
+	}
+	kbID := input.TaskContext.Knowledgebase.ID
+	insertTestIngestionTaskWithStatus(t, "failed-cleanup-task", "user-1", input.DocumentID, kbID, common.FAILED)
+	stale := time.Now().Add(-2 * service.SyncFailedParseRetryCooldown)
+	if err := db.Model(&entity.IngestionTask{}).Where("id = ?", "failed-cleanup-task").
+		Updates(map[string]any{"update_time": stale.UnixMilli(), "update_date": stale}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// purgeTaskState runs after the FAILED task row has already been deleted:
+	// this reproduces cleanup failing after the task row is gone.
+	svc.purgeTaskState = func(context.Context, string) error {
+		return errors.New("injected purge failure")
+	}
+	input.AutoParse = true
+	if _, err := svc.Upsert(t.Context(), input); err == nil || !strings.Contains(err.Error(), "injected purge failure") {
+		t.Fatalf("cleanup-failure Upsert error = %v, want injected purge failure", err)
+	}
+	if _, err := svc.ingestionTaskDAO.GetByID(t.Context(), db, "failed-cleanup-task"); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("FAILED task should be deleted before purge, lookup err = %v", err)
+	}
+	doc, err := dao.NewDocumentDAO().GetByID(t.Context(), db, input.DocumentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.ContentHash == nil || *doc.ContentHash != "" {
+		t.Fatalf("content_hash acknowledgement after failed cleanup = %v, want invalidated empty string", doc.ContentHash)
+	}
+
+	// Next scan must not treat the document as unchanged: it re-runs Upsert and
+	// enqueues a fresh parse, after which content_hash is acknowledged again.
+	svc.purgeTaskState = func(context.Context, string) error { return nil }
+	result, err := svc.Upsert(t.Context(), input)
+	if err != nil {
+		t.Fatalf("recovery Upsert: %v", err)
+	}
+	if len(publisher.messages) != 1 {
+		t.Fatalf("recovery parse publications = %d, want 1 (action %v)", len(publisher.messages), result.Action)
+	}
+	doc, err = dao.NewDocumentDAO().GetByID(t.Context(), db, input.DocumentID)
+	if err != nil || doc.ContentHash == nil || *doc.ContentHash != input.SourceDocument.Fingerprint {
+		t.Fatalf("content_hash after recovery = %+v, err = %v, want %q", doc.ContentHash, err, input.SourceDocument.Fingerprint)
+	}
+}
+
 func TestSyncDocumentPureRenameOfFailedParseReenqueuesAfterCooldown(t *testing.T) {
 	svc, _, kb := setupReferenceSyncTest(t)
 	svc.purgeTaskState = func(context.Context, string) error { return nil }
