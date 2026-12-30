@@ -258,7 +258,7 @@ func ProjectEngineRowToChunk(row map[string]any) map[string]any {
 func componentInputField(key string) bool {
 	switch key {
 	case "id", "docnm_kwd", "doc_type_kwd", "img_id",
-		"summary", "extra", "content_ltks", "content_sm_ltks",
+		"summary", "content_ltks", "content_sm_ltks",
 		"title_tks", "title_sm_tks":
 		return true
 	}
@@ -266,7 +266,7 @@ func componentInputField(key string) bool {
 	// component input (and in ES can be a string that ChunkDoc cannot decode),
 	// so it is deliberately excluded here. isDerivedColumn still recognizes
 	// vector fields so the freshly computed vector is written back.
-	return false
+	return entity.IsChunkObject(key)
 }
 
 func engineText(row map[string]any) string {
@@ -582,7 +582,10 @@ func (s *ChunkService) deriveFieldsFromDSL(
 			return nil
 		}
 	}
-	row := chunkEditRow(existing, d, bodyChanged)
+	row, err := chunkEditRow(existing, d, bodyChanged)
+	if err != nil {
+		return err
+	}
 	// Skip placeholders added for absent stored columns on a metadata-only edit.
 	// They exist only in the component row (to short-circuit the Extractor) and
 	// must never be copied back into d as engine writes.
@@ -609,35 +612,7 @@ func (s *ChunkService) deriveFieldsFromDSL(
 	if len(updated) != 1 {
 		return fmt.Errorf("post-process: unexpected row count %d", len(updated))
 	}
-	for key, value := range updated[0] {
-		if key == "extra" {
-			d[key] = value
-			continue
-		}
-		if !isDerivedColumn(key) {
-			continue
-		}
-		// A skip placeholder exists only to short-circuit the Extractor; it is
-		// not a value to write to the engine.
-		if skipInputs[key] {
-			continue
-		}
-		// The tagger has no skip check: on an unchanged body it re-runs and
-		// regenerates tags from text. A manual tag edit is not in d (it was
-		// made in an earlier edit), so it would be overwritten by copyback.
-		// Keep the stored/manual tag when the body did not change.
-		if !bodyChanged && key == common.TAG_FLD {
-			continue
-		}
-		// d is assembled only from fields the caller explicitly submitted.
-		// A derived column already in d is a user edit, not a stale value to
-		// be recomputed from the pipeline; copying the derived value over it
-		// would silently revert what the user just saved.
-		if _, edited := d[key]; edited {
-			continue
-		}
-		d[key] = value
-	}
+	copyDerivedFields(d, existing, updated[0], skipInputs, bodyChanged)
 	// On a body change the stored derived columns were dropped from the input
 	// row. If the pipeline then produced no replacement for one of them, the
 	// partial engine update would otherwise keep the stale stored value. Clear
@@ -703,7 +678,40 @@ func (s *ChunkService) deriveFieldsFromDSL(
 	return nil
 }
 
-func chunkEditRow(existing, d map[string]any, bodyChanged bool) map[string]any {
+func copyDerivedFields(d, existing, updated map[string]any, skipInputs map[string]bool, bodyChanged bool) {
+	for key, value := range updated {
+		// Copy newly separated objects with the extra patch. Existing columns stay in place.
+		if entity.IsChunkObject(key) && (key == "extra" || existing[key] == nil) {
+			d[key] = value
+			continue
+		}
+		if !isDerivedColumn(key) {
+			continue
+		}
+		// A skip placeholder exists only to short-circuit the Extractor; it is
+		// not a value to write to the engine.
+		if skipInputs[key] {
+			continue
+		}
+		// The tagger has no skip check: on an unchanged body it re-runs and
+		// regenerates tags from text. A manual tag edit is not in d (it was
+		// made in an earlier edit), so it would be overwritten by copyback.
+		// Keep the stored/manual tag when the body did not change.
+		if !bodyChanged && key == common.TAG_FLD {
+			continue
+		}
+		// d is assembled only from fields the caller explicitly submitted.
+		// A derived column already in d is a user edit, not a stale value to
+		// be recomputed from the pipeline; copying the derived value over it
+		// would silently revert what the user just saved.
+		if _, edited := d[key]; edited {
+			continue
+		}
+		d[key] = value
+	}
+}
+
+func chunkEditRow(existing, d map[string]any, bodyChanged bool) (map[string]any, error) {
 	row := make(map[string]any, len(existing)+len(d))
 	for k, v := range existing {
 		if bodyChanged && isDerivedColumn(k) {
@@ -712,16 +720,18 @@ func chunkEditRow(existing, d map[string]any, bodyChanged bool) map[string]any {
 		row[k] = v
 	}
 	maps.Copy(row, d)
-	// Only the vector input belongs to the tokenizer. Keep producer metadata
-	// and any image offsets reanchored on the edited text.
-	if bodyChanged && row["extra"] != nil {
-		types.StripChunkEmbeddingInput(row)
-		if row["extra"] == nil {
-			// An omitted field would leave the old settings in a partial update.
-			row["extra"] = map[string]any{}
-		}
+	hadExtra := row["extra"] != nil
+	if err := entity.NormalizeChunkMetadata(row); err != nil {
+		return nil, err
 	}
-	return row
+	if bodyChanged {
+		types.StripChunkEmbeddingInput(row)
+	}
+	if hadExtra && row["extra"] == nil {
+		// An omitted field would leave stale metadata in a partial update.
+		row["extra"] = map[string]any{}
+	}
+	return row, nil
 }
 
 // extractorDisabledFields reports which derived fields no enabled Extractor

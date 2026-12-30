@@ -27,13 +27,17 @@ class Session(Base):
         self.id = None
         self.name = "New session"
         self.messages = [{"role": "assistant", "content": "Hi! I am your assistant, can I help you?"}]
-        for key, value in res_dict.items():
-            if key == "chat_id" and value is not None:
-                self.chat_id = None
-                self.__session_type = "chat"
-            if key == "agent_id" and value is not None:
-                self.agent_id = None
-                self.__session_type = "agent"
+        self.chat_id = None
+        self.agent_id = None
+        # Decide the type from the payload fields, not their order: a payload
+        # carrying both ids used to route by whichever key came last, and a
+        # payload carrying neither left the type unset so ask() raised
+        # AttributeError instead of its "Unknown session type" error.
+        self.__session_type = None
+        if res_dict.get("agent_id") is not None:
+            self.__session_type = "agent"
+        elif res_dict.get("chat_id") is not None:
+            self.__session_type = "chat"
         super().__init__(rag, res_dict)
 
     def ask(
@@ -119,7 +123,7 @@ class Session(Base):
             raise Exception(f"Invalid response {res}")  # noqa: TRY002
         if json_data.get("code", 0) != 0:
             raise Exception(json_data.get("message", "Unknown API error"))  # noqa: TRY002
-        yield self._structure_answer(json_data["data"])
+        yield self._structure_answer(json_data["data"], include_agent_metadata=self.__session_type == "agent")
 
     def _stream_messages(self, res):
         # SSE is UTF-8 by spec (HTML5 §9.2.1), but requests decodes with the
@@ -143,6 +147,8 @@ class Session(Base):
                 json_data = json.loads(content)
             except json.JSONDecodeError:
                 continue  # Skip lines that are not valid JSON
+            if not isinstance(json_data, dict):
+                continue  # Skip valid JSON that is not an event object
 
             if json_data.get("code", 0) != 0:
                 raise Exception(json_data.get("message", "Unknown API error"))  # noqa: TRY002
@@ -183,7 +189,7 @@ class Session(Base):
                 return None
         return message
 
-    def _structure_answer(self, json_data):
+    def _structure_answer(self, json_data, *, include_agent_metadata=False):
         """Construct a Message object from streaming or non-streaming response payloads."""
         answer = ""
         event = None
@@ -209,7 +215,12 @@ class Session(Base):
             if self.__session_type == "agent":
                 reference_count = len(chunks) if isinstance(chunks, list) else 0
                 logger.debug("Session.ask parsed agent references session_id=%s event=%s reference_count=%s", self.id, event, reference_count)
+        if include_agent_metadata and "usage" in json_data:
+            temp_dict["usage"] = json_data["usage"]
         message = Message(self.rag, temp_dict)
+        if include_agent_metadata and "structured" in json_data:
+            # Component IDs and output keys are arbitrary JSON keys and can collide with Base attributes.
+            message.structured = json_data["structured"]
         return message
 
     def _ask_chat(self, question: str, stream: bool, **kwargs):
@@ -231,10 +242,17 @@ class Session(Base):
         return res
 
     def update(self, update_message):
+        if self.__session_type != "chat":
+            raise Exception(f"Session.update is only supported for chat sessions, got session type: {self.__session_type}")  # noqa: TRY002
         res = self.patch(f"/chats/{self.chat_id}/sessions/{self.id}", update_message)
         res = res.json()
         if res.get("code") != 0:
             raise Exception(res.get("message"))  # noqa: TRY002
+        # The service trims and truncates the name, so keep the persisted value
+        # from the response instead of the one passed in.
+        data = res.get("data")
+        if isinstance(data, dict):
+            self._update_from_dict(self.rag, data)
 
 
 class Message(Base):

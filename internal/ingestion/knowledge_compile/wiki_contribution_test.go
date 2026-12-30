@@ -194,7 +194,7 @@ func TestProcessBatchRewritesSharedWikiAfterGraphReadFailure(t *testing.T) {
 	}}}
 	reader := &survivingWikiReader{engineReader: engineReader{eng: eng}, page: live, err: wikiErr}
 	scheduler := NewFakeScheduler()
-	consumer := NewConsumer(scheduler, WithReader(reader), WithWriter(engineWriter{eng: eng}),
+	consumer := NewConsumer(scheduler, WithReader(reader), WithWriter(engineWriter{eng: eng, pageVersionRecorder: silentPageHistory{}}),
 		WithDeduperFactory(func(context.Context, string) (Deduper, error) { return NewNoopDeduper(), nil }),
 		withWikiContributionStore(store))
 	run := func() error {

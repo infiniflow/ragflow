@@ -2366,6 +2366,7 @@ export default {
         enableTextCrossPage: 'ページをまたぐテキストの結合を有効化',
         enableTableCrossPage: 'ページをまたぐテーブルの結合を有効化',
         keepHeaderFooter: 'ヘッダー・フッターを保持',
+        enablePageRotate: 'ページの向き補正を有効化',
       },
 
       modelTypes: {

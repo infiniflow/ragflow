@@ -14,9 +14,10 @@
  *  limitations under the License.
  */
 
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 
 import MarkdownContent from '..';
+import { StreamingText } from '../streaming-text';
 
 jest.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -77,7 +78,75 @@ jest.mock('@/constants/markdown-rehype-plugins', () => ({
   RehypeSanitizeAssistantMarkdown: jest.fn(),
 }));
 
+describe('StreamingText', () => {
+  it('keeps a short leaf of a restored Markdown block still until it grows', () => {
+    const previous = '已显示的列表项';
+    const { container, rerender } = render(<StreamingText text={previous} />);
+    expect(container.childElementCount).toBe(0);
+    rerender(<StreamingText text={previous + '继续'} />);
+    expect(container.firstChild?.textContent).toBe(previous);
+    expect(container.lastElementChild).toHaveTextContent('继续');
+  });
+
+  it('reveals each new run together without replaying earlier text', () => {
+    const first = '共青城东站 🚄';
+    const next = '工程数量表中的内容已经核对。';
+    const { container, rerender } = render(<StreamingText text="" />);
+    rerender(<StreamingText text={first} />);
+    const original = container.firstElementChild;
+    rerender(<StreamingText text={first + next} />);
+    expect(container.textContent).toBe(first + next);
+    expect(container.firstElementChild).toBe(original);
+    expect(original).toHaveTextContent(first);
+    expect(container.lastElementChild).toHaveTextContent(next);
+
+    fireEvent.animationEnd(original!);
+    expect(container.lastElementChild).toHaveTextContent(next);
+    fireEvent.animationEnd(container.lastElementChild!);
+    expect(container.childElementCount).toBe(0);
+    rerender(<StreamingText text={first + next + '结果'} />);
+    expect(container.firstChild?.textContent).toBe(first + next);
+    expect(container.lastElementChild).toHaveTextContent('结果');
+  });
+});
+
 describe('MarkdownContent', () => {
+  it.each([true, false])(
+    'shows all pending text when reduced motion is enabled (initially %s)',
+    (initiallyReduced) => {
+      const original = window.matchMedia;
+      const preference = Object.assign(new EventTarget(), {
+        matches: initiallyReduced,
+      });
+      window.matchMedia = jest.fn().mockReturnValue(preference);
+      try {
+        const text = '完整回答'.repeat(12);
+        const props = {
+          structured: true,
+          loading: true,
+          reference: undefined as any,
+        };
+        const { container, rerender } = render(
+          <MarkdownContent {...props} content={text} />,
+        );
+        if (!initiallyReduced) {
+          expect(container).not.toHaveTextContent(text);
+          act(() => {
+            preference.matches = true;
+            preference.dispatchEvent(new Event('change'));
+          });
+        }
+        expect(container).toHaveTextContent(text);
+        rerender(
+          <MarkdownContent {...props} content={text + '继续补充回答'} />,
+        );
+        expect(container).toHaveTextContent(text + '继续补充回答');
+      } finally {
+        window.matchMedia = original;
+      }
+    },
+  );
+
   it('renders > in code blocks instead of the &gt; entity', () => {
     // The message pipeline escapes standalone angle brackets and restores
     // them as entities; code content must decode them back at render time.

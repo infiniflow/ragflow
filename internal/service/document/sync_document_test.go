@@ -104,6 +104,28 @@ func assertSyncDocumentState(t *testing.T, db *gorm.DB, store *fakeUploadStorage
 	return doc
 }
 
+func assertSyncUpsertAdded(t *testing.T, svc *DocumentService, db *gorm.DB, store *fakeUploadStorage, input service.DocumentUpsertInput) *entity.Document {
+	t.Helper()
+	result, err := svc.Upsert(t.Context(), input)
+	if err != nil || result.Action != service.DocumentActionAdded {
+		t.Fatalf("Upsert = %+v, err = %v, want added document", result, err)
+	}
+	return assertSyncDocumentState(t, db, store, input, input.SourceDocument.Fingerprint)
+}
+
+func TestSyncDocumentUpsertTSV(t *testing.T) {
+	svc, db, store, input := setupSyncDocumentTest(t, false)
+	input.SourceType = "webdav_connector-1"
+	input.SourceDocument.SemanticIdentifier = "places.TSV"
+	input.SourceDocument.Extension = ".tsv"
+	input.SourceDocument.Blob = []byte("city\tlandmark\nParis, France\tLouvre\n")
+
+	doc := assertSyncUpsertAdded(t, svc, db, store, input)
+	if doc.Type != "doc" {
+		t.Errorf("persisted document type = %q, want doc", doc.Type)
+	}
+}
+
 func TestSyncDocumentUpsertUTF8Filename(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -153,11 +175,7 @@ func TestSyncDocumentUpsertUTF8Filename(t *testing.T) {
 			svc, db, store, input := setupSyncDocumentTest(t, false)
 			input.SourceDocument.SemanticIdentifier = tt.title
 			input.SourceDocument.Extension = tt.extension
-			result, err := svc.Upsert(t.Context(), input)
-			if err != nil || result.Action != service.DocumentActionAdded {
-				t.Fatalf("Upsert = %+v, err = %v, want added document", result, err)
-			}
-			doc := assertSyncDocumentState(t, db, store, input, input.SourceDocument.Fingerprint)
+			doc := assertSyncUpsertAdded(t, svc, db, store, input)
 			if doc.Name == nil {
 				t.Fatal("persisted document has no name")
 			}

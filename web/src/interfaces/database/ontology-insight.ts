@@ -116,7 +116,7 @@ export interface IOntologyContractExport {
   name: string;
   version: number;
   publish_status: string;
-  published_at?: string;
+  published_at?: number;
   published_by?: string;
   markdown: string;
   machine: string;
