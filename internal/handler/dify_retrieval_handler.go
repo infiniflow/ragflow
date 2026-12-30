@@ -17,6 +17,7 @@
 package handler
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -101,7 +102,9 @@ type difyCondition struct {
 
 type difyMetadataCondition struct {
 	Conditions []difyCondition `json:"conditions"`
-	Logic      string          `json:"logic"`
+	// Dify sends logical_operator; logic is the RAGFlow spelling used by the other retrieval APIs.
+	LogicalOperator string `json:"logical_operator"`
+	Logic           string `json:"logic"`
 }
 
 // toMetaFilterConditions converts Dify-format conditions to internal MetaFilterConditions.
@@ -111,14 +114,18 @@ func (c difyMetadataCondition) toMetaFilterConditions() []service.MetaFilterCond
 	}
 	result := make([]service.MetaFilterCondition, len(c.Conditions))
 	for i, dc := range c.Conditions {
-		v := ""
-		if dc.Value != nil {
-			v = fmt.Sprint(dc.Value)
+		var value interface{} = ""
+		switch v := dc.Value.(type) {
+		case nil:
+		case []interface{}:
+			value = v // "in" and "not in" carry a list; formatting it would merge the members.
+		default:
+			value = fmt.Sprint(v)
 		}
 		result[i] = service.MetaFilterCondition{
 			Key:   dc.Name,
 			Op:    dc.ComparisonOperator,
-			Value: v,
+			Value: value,
 		}
 	}
 	return result
@@ -298,10 +305,7 @@ func (h *DifyRetrievalHandler) Retrieval(c *gin.Context) {
 	}
 	var docIDs []string
 	if hasConditions {
-		logic := req.MetadataCondition.Logic
-		if logic == "" {
-			logic = "and"
-		}
+		logic := cmp.Or(req.MetadataCondition.LogicalOperator, req.MetadataCondition.Logic, "and")
 		filteredIDs := service.ApplyMetaFilterWithDocUniverse(metas, conditions, logic, universe)
 		docIDs = append(docIDs, filteredIDs...)
 		if len(docIDs) == 0 {

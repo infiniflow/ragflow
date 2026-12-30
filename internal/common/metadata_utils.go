@@ -75,6 +75,9 @@ type MetaFilterInput struct {
 var operatorMapping = map[string]string{
 	"is":          "=",
 	"not is":      "≠",
+	"is not":      "≠",
+	"before":      "<",
+	"after":       ">",
 	">=":          "≥",
 	"<=":          "≤",
 	"!=":          "≠",
