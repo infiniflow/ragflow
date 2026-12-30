@@ -63,12 +63,30 @@ func assembleTable(ctx context.Context, scale float64, croppedImg image.Image, m
 		reportAssembleFailure(ctx, "TSR failed", pageNum, tsrErr)
 	}
 	boxInCrop := buildTableBoxInCrop(cells, boxes, match, scale, cropOffX, cropOffY, rot, tsrErr)
+	cells = mergeContinuationRows(cells, boxInCrop, croppedImg, rot, a)
 	positions := tableBoxPositions(boxes, match, pageNum)
 	grid, headerRows := buildTableGrid(cells, boxInCrop, croppedImg, rot, a)
 	item := buildTableItem(cells, grid, positions, scale, cropOffX, cropOffY, match, headerRows, pageNum)
 	writeTableAnnotations(boxes, match.BoxIdx, cells, scale, cropOffX, cropOffY, a.groupCells)
 	a.attachSpanInfo(&item)
 	return item
+}
+
+// mergeContinuationRows folds the phantom "table row" components that a
+// cross-page continuation emits once per wrapped text line back onto physical
+// rows before the grid is built, so per-box R/C annotations and the item's
+// cells see physical rows (issue #18569). A rotated crop carries no upright
+// gridline to read, so only the cell geometry decides there; a builder that
+// renders its own HTML keeps its cell stream untouched.
+func mergeContinuationRows(cells []pdf.TSRCell, boxInCrop []pdf.TextBox, croppedImg image.Image, rot doctype.TableRotation, a tableAssembler) []pdf.TSRCell {
+	if len(cells) == 0 || len(boxInCrop) == 0 || a.rendersOwnHTML() {
+		return cells
+	}
+	var separator func(prev, cur pdf.TSRCell) bool
+	if rot.Angle == 0 {
+		separator = ImageGridlineSeparator(croppedImg, cells)
+	}
+	return MergeContinuationRowComponents(cells, boxInCrop, separator)
 }
 
 func withInferencePermit(ctx context.Context, fn func()) error {

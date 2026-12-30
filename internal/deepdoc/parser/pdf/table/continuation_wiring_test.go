@@ -1,0 +1,75 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+package table
+
+import (
+	"context"
+	"image"
+	"testing"
+
+	pdf "ragflow/internal/deepdoc/parser/pdf/type"
+)
+
+// continuationAssembler returns a fixed TSR result and reuses the OSS builder
+// for grouping, so the assembled item reflects the real grid path.
+type continuationAssembler struct {
+	cells   []pdf.TSRCell
+	builder *DeepDocTableBuilder
+}
+
+func (a *continuationAssembler) detectCells(context.Context, image.Image) ([]pdf.TSRCell, error) {
+	return a.cells, nil
+}
+
+func (a *continuationAssembler) groupCells(cells []pdf.TSRCell) [][]pdf.TSRCell {
+	return a.builder.groupCells(cells)
+}
+
+func (a *continuationAssembler) finalizeGrid(grid [][]pdf.TSRCell, _ []pdf.TextBox) [][]pdf.TSRCell {
+	return grid
+}
+
+func (a *continuationAssembler) attachSpanInfo(*pdf.TableItem) {}
+func (a *continuationAssembler) rendersOwnHTML() bool          { return false }
+
+// TestAssembleTableMergesContinuationRows guards the wiring: the phantom-row
+// merge has to run inside assembleTable, before the grid and the item's cells
+// are built, or a cross-page continuation keeps one grid row per wrapped text
+// line (issue #18569). The page image here is blank, so no horizontal rule is
+// found and the pass decides on cell geometry and text alone.
+func TestAssembleTableMergesContinuationRows(t *testing.T) {
+	cells, boxes := realAssetPage13()
+	if got := len(GridRowBands(cells)); got != 15 {
+		t.Fatalf("precondition: expected 15 TSR row bands, got %d", got)
+	}
+
+	a := &continuationAssembler{cells: cells, builder: &DeepDocTableBuilder{}}
+	match := pdf.TableMatch{Region: pdf.DLARegion{X0: 0, Y0: 0, X1: 600, Y1: 3000}}
+	for i := range boxes {
+		match.BoxIdx = append(match.BoxIdx, i)
+	}
+	page := image.NewRGBA(image.Rect(0, 0, 600, 3000))
+	for i := range page.Pix {
+		page.Pix[i] = 0xff
+	}
+
+	item := assembleTable(context.Background(), 1, page, match, boxes, a)
+
+	if got := len(GridRowBands(item.Cells)); got != 5 {
+		t.Fatalf("assembled table kept phantom rows: got %d row bands, want 5", got)
+	}
+}
