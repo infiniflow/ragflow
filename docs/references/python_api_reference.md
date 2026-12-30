@@ -1786,8 +1786,8 @@ Each reference can contain the following keys:
   The name of the referenced document.
 - `document_metadata` `dict`
   Optional document metadata, returned only when `extra_body.reference_metadata.include` is `true`.
-- `position` `list[str]`
-  The location information of the chunk within the referenced document.
+- `positions` `list[list[int | float]]`
+  Each inner list contains numeric coordinates for one location of the chunk in the document. If no location is available, this key may be absent or its value may be `[]`.
 - `dataset_id` `string`
   The ID of the dataset to which the referenced document belongs.
 - `similarity` `float`
