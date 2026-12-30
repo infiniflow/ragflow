@@ -1107,26 +1107,16 @@ func (d *DatasetService) ListDatasetFilters(ctx context.Context) (map[string]int
 			return err
 		}
 		if permission.ResourcePermissionFilterEnabled() {
-			for _, option := range []struct {
-				id         string
-				permission int32
-			}{
-				{"read", permission.ResourcePermissionRead},
-				{"write", permission.ResourcePermissionWrite},
-				{"manage", permission.ResourcePermissionManage},
-				{"owner", permission.ResourcePermissionOwner},
-			} {
-				filterQuery := query
-				filterQuery.PermissionFilter = option.permission
-				filterScope, err := checker.QueryScope(cachedCtx, filterQuery)
-				if err != nil {
-					return err
-				}
+			permissionCounts, err := permission.CountResourcePermissionFilters(cachedCtx, query, checker.QueryScope, func(scope permission.QueryScope) (int64, error) {
 				var count int64
-				if err := filterScope.Apply(tx.Model(&entity.Knowledgebase{})).Count(&count).Error; err != nil {
-					return err
-				}
-				permissions = append(permissions, &entity.DatasetPermissionFilter{ID: option.id, Count: count})
+				err := scope.Apply(tx.Model(&entity.Knowledgebase{})).Count(&count).Error
+				return count, err
+			})
+			if err != nil {
+				return err
+			}
+			for _, filter := range permissionCounts {
+				permissions = append(permissions, &entity.DatasetPermissionFilter{ID: filter.ID, Count: filter.Count})
 			}
 		}
 		return nil

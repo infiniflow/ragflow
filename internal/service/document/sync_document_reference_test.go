@@ -22,6 +22,7 @@ import (
 	"errors"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 	"ragflow/internal/service"
 	"ragflow/internal/storage"
 	syncerconnector "ragflow/internal/syncer/connector"
@@ -229,6 +230,13 @@ func TestListSourceDirectoriesFollowsLocator(t *testing.T) {
 	}
 	if len(nested) != 1 || nested[0].Path != "2024/Q4" || nested[0].Total != 1 {
 		t.Fatalf("nested folders = %+v, want 2024/Q4 with 1 document", nested)
+	}
+	denied, err := svc.ListSourceDirectories(t.Context(), kb.ID, "", &permission.QueryScope{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(denied) != 0 {
+		t.Fatalf("source folders with a denying access scope = %+v, want none", denied)
 	}
 
 	docs, total, err := svc.ListDocumentsByDatasetIDWithOptions(t.Context(), dao.DocumentListOptions{

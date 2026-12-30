@@ -451,6 +451,14 @@ function DatasetSettingForm() {
                   </div>
                   <GeneralForm></GeneralForm>
 
+                  <DocumentUploadPermissionConfig
+                    datasetId={knowledgeDetails?.id}
+                    datasetName={knowledgeDetails?.name}
+                    datasetAvatar={knowledgeDetails?.avatar}
+                    tenantId={knowledgeDetails?.tenant_id}
+                    readOnly={readOnly}
+                  />
+
                   {!IS_DESKTOP_BUILD && (
                     <>
                       <Divider />
@@ -462,12 +470,6 @@ function DatasetSettingForm() {
                       />
                     </>
                   )}
-
-                  <DocumentUploadPermissionConfig
-                    datasetId={knowledgeDetails?.id}
-                    tenantId={knowledgeDetails?.tenant_id}
-                    readOnly={readOnly}
-                  />
                 </fieldset>
 
                 <Divider />

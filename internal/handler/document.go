@@ -679,13 +679,12 @@ func (h *DocumentHandler) ListDocuments(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
-	permissionFilter, err := parsePermissionFilter(c)
+	accessScope, invalidPermissionFilter, err := documentReadAccessScopeForRequest(ctx, c, datasetID)
 	if err != nil {
-		common.RespondError(c, common.CodeArgumentError, err.Error())
-		return
-	}
-	accessScope, err := documentReadAccessScopeWithPermissionFilter(ctx, datasetID, permissionFilter)
-	if err != nil {
+		if invalidPermissionFilter {
+			common.RespondError(c, common.CodeArgumentError, err.Error())
+			return
+		}
 		respondPermissionError(c, err, false)
 		return
 	}
@@ -695,20 +694,31 @@ func (h *DocumentHandler) ListDocuments(c *gin.Context) {
 		common.RespondError(c, common.CodeDataError, errMsg)
 		return
 	}
-	opts.AccessScope = &accessScope
-	opts, errMsg = h.applyDocumentMetadataFilter(c, opts)
-	if errMsg != "" {
-		common.RespondError(c, common.CodeDataError, errMsg)
-		return
-	}
-
 	if c.Query("type") == "filter" {
-		filters, total, err := h.documentService.GetDocumentFiltersByDatasetID(ctx, opts)
+		filterScope, err := documentReadAccessScope(ctx, datasetID)
+		if err != nil {
+			respondPermissionError(c, err, false)
+			return
+		}
+		filterOpts := opts
+		filterOpts.AccessScope = &filterScope
+		filterOpts, errMsg = h.applyDocumentMetadataFilter(c, filterOpts)
+		if errMsg != "" {
+			common.RespondError(c, common.CodeDataError, errMsg)
+			return
+		}
+		filters, total, err := h.documentService.GetDocumentFiltersByDatasetID(ctx, filterOpts)
 		if err != nil {
 			common.RespondError(c, common.CodeExceptionError, "failed to get document filters: "+err.Error())
 			return
 		}
 		common.RespondSuccess(c, gin.H{"total": total, "filter": filters}, "success")
+		return
+	}
+	opts.AccessScope = &accessScope
+	opts, errMsg = h.applyDocumentMetadataFilter(c, opts)
+	if errMsg != "" {
+		common.RespondError(c, common.CodeDataError, errMsg)
 		return
 	}
 
@@ -721,25 +731,9 @@ func (h *DocumentHandler) ListDocuments(c *gin.Context) {
 		return
 	}
 
-	if docID := c.Query("id"); docID != "" {
-		idOpts := opts
-		idOpts.DocIDs = []string{docID}
-		idOpts.Name = ""
-		_, idTotal, idErr := h.documentService.ListDocumentsByDatasetIDWithOptions(ctx, idOpts, 1, 1)
-		if idErr == nil && idTotal == 0 {
-			common.RespondError(c, common.CodeDataError, fmt.Sprintf("you don't own the document %s", docID))
-			return
-		}
-	}
-	if opts.Name != "" {
-		nameOpts := opts
-		nameOpts.DocIDs = nil
-		nameOpts.DocIDFilterApplied = false
-		_, nameTotal, nameErr := h.documentService.ListDocumentsByDatasetIDWithOptions(ctx, nameOpts, 1, 1)
-		if nameErr == nil && nameTotal == 0 {
-			common.RespondError(c, common.CodeDataError, fmt.Sprintf("you don't own the document %s", opts.Name))
-			return
-		}
+	if ownershipError := h.documentListOwnershipError(ctx, c, opts); ownershipError != "" {
+		common.RespondError(c, common.CodeDataError, ownershipError)
+		return
 	}
 
 	docs := make([]map[string]interface{}, 0, len(documents))
@@ -806,6 +800,37 @@ func (h *DocumentHandler) ListDocuments(c *gin.Context) {
 		hasActiveTasks = true
 	}
 	common.RespondSuccess(c, gin.H{"total": total, "docs": docs, "has_active_tasks": hasActiveTasks}, "success")
+}
+
+func documentReadAccessScopeForRequest(ctx context.Context, c *gin.Context, datasetID string) (permission.QueryScope, bool, error) {
+	permissionFilter, err := parsePermissionFilter(c)
+	if err != nil {
+		return permission.QueryScope{}, true, err
+	}
+	scope, err := documentReadAccessScopeWithPermissionFilter(ctx, datasetID, permissionFilter)
+	return scope, false, err
+}
+
+func (h *DocumentHandler) documentListOwnershipError(ctx context.Context, c *gin.Context, opts dao.DocumentListOptions) string {
+	if docID := c.Query("id"); docID != "" {
+		idOpts := opts
+		idOpts.DocIDs = []string{docID}
+		idOpts.Name = ""
+		_, total, err := h.documentService.ListDocumentsByDatasetIDWithOptions(ctx, idOpts, 1, 1)
+		if err == nil && total == 0 {
+			return fmt.Sprintf("you don't own the document %s", docID)
+		}
+	}
+	if opts.Name != "" {
+		nameOpts := opts
+		nameOpts.DocIDs = nil
+		nameOpts.DocIDFilterApplied = false
+		_, total, err := h.documentService.ListDocumentsByDatasetIDWithOptions(ctx, nameOpts, 1, 1)
+		if err == nil && total == 0 {
+			return fmt.Sprintf("you don't own the document %s", opts.Name)
+		}
+	}
+	return ""
 }
 
 func documentReadAccessScope(ctx context.Context, datasetID string) (permission.QueryScope, error) {

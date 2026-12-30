@@ -409,9 +409,6 @@ func (s *MemoryService) ListMemoryFilters(ctx context.Context) (*MemoryFiltersRe
 	}
 	resp := &MemoryFiltersResponse{}
 	resp.Filter.Permission = make([]MemoryFilterOption, 0)
-	if len(owners) == 0 {
-		return resp, nil
-	}
 	for _, row := range owners {
 		label := row.ID
 		if row.Nickname != nil && *row.Nickname != "" {
@@ -421,30 +418,17 @@ func (s *MemoryService) ListMemoryFilters(ctx context.Context) (*MemoryFiltersRe
 		resp.Total += row.Count
 	}
 	if permission.ResourcePermissionFilterEnabled() {
-		for _, option := range []struct {
-			id         string
-			permission int32
-		}{
-			{"read", permission.ResourcePermissionRead},
-			{"write", permission.ResourcePermissionWrite},
-			{"manage", permission.ResourcePermissionManage},
-			{"owner", permission.ResourcePermissionOwner},
-		} {
-			filterScope, err := checker.QueryScope(cachedCtx, permission.ScopeQuery{
-				Kind:             permission.ResourceKindMemory,
-				Operation:        permission.OperationRead,
-				PermissionFilter: option.permission,
-			})
-			if err != nil {
-				return nil, err
-			}
+		query := permission.ScopeQuery{Kind: permission.ResourceKindMemory, Operation: permission.OperationRead}
+		permissionCounts, err := permission.CountResourcePermissionFilters(cachedCtx, query, checker.QueryScope, func(scope permission.QueryScope) (int64, error) {
 			var count int64
-			if err := filterScope.Apply(s.db.WithContext(cachedCtx).Model(&entity.Memory{})).Count(&count).Error; err != nil {
-				return nil, err
-			}
-			if count > 0 {
-				resp.Filter.Permission = append(resp.Filter.Permission, MemoryFilterOption{ID: option.id, Label: option.id, Count: count})
-			}
+			err := scope.Apply(s.db.WithContext(cachedCtx).Model(&entity.Memory{})).Count(&count).Error
+			return count, err
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, filter := range permissionCounts {
+			resp.Filter.Permission = append(resp.Filter.Permission, MemoryFilterOption{ID: filter.ID, Label: filter.ID, Count: filter.Count})
 		}
 	}
 
