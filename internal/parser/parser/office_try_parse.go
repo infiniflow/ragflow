@@ -92,7 +92,7 @@ func tryParseOffice(data []byte) utility.FileType {
 					return utility.FileTypeOTHER
 				}
 			default:
-				if _, ok := xlsStreamName(f.Name); ok && !accept(utility.FileTypeXLS) {
+				if isXLSStreamName(f.Name) && !accept(utility.FileTypeXLS) {
 					return utility.FileTypeOTHER
 				}
 			}

@@ -30,6 +30,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/xuri/excelize/v2"
 
@@ -227,17 +228,18 @@ func TestXLSParser_GenuineBIFF8SpreadsheetJSONOutput(t *testing.T) {
 	}
 }
 
+func biff8TestUTF16(text string) []byte {
+	var b []byte
+	for _, unit := range utf16.Encode([]rune(text)) {
+		b = binary.LittleEndian.AppendUint16(b, unit)
+	}
+	return b
+}
+
 func TestXLSParser_WorkbookStreamNameIsCaseInsensitive(t *testing.T) {
 	data, err := base64.StdEncoding.DecodeString(genuineBIFF8FixtureBase64)
 	if err != nil {
 		t.Fatalf("decode BIFF8 fixture: %v", err)
-	}
-	utf16Name := func(name string) []byte {
-		var b []byte
-		for _, c := range []byte(name) {
-			b = append(b, c, 0)
-		}
-		return b
 	}
 	want := ItemsToMaps((&XLSParser{}).ParseWithResult(t.Context(), "inventory.xls", data).JSON)
 	if len(want) != 2 {
@@ -246,13 +248,13 @@ func TestXLSParser_WorkbookStreamNameIsCaseInsensitive(t *testing.T) {
 	if got := NormalizeXLSStreamNames(data); &got[0] != &data[0] {
 		t.Error("a workbook with the usual stream name was copied")
 	}
-	if bytes.Count(data, utf16Name("Workbook")) != 1 {
+	if bytes.Count(data, biff8TestUTF16("Workbook")) != 1 {
 		t.Fatal("fixture has no unique Workbook directory entry")
 	}
 
 	for _, name := range []string{"WORKBOOK", "workbook", "WorkBook"} {
 		t.Run(name, func(t *testing.T) {
-			renamed := bytes.Replace(data, utf16Name("Workbook"), utf16Name(name), 1)
+			renamed := bytes.Replace(data, biff8TestUTF16("Workbook"), biff8TestUTF16(name), 1)
 			original := bytes.Clone(renamed)
 			if got := tryParseOffice(renamed); got != utility.FileTypeXLS {
 				t.Errorf("tryParseOffice = %q, want %q", got, utility.FileTypeXLS)
@@ -268,6 +270,72 @@ func TestXLSParser_WorkbookStreamNameIsCaseInsensitive(t *testing.T) {
 				t.Error("parsing modified the caller's bytes")
 			}
 		})
+	}
+}
+
+// A cell can hold the same bytes as a directory entry for a "WORKBOOK" stream:
+// the name, then 18 (the name length) at offset 64 and 2 (a stream) at 66.
+func TestXLSParser_StreamNameNormalizationKeepsCellText(t *testing.T) {
+	text := biff8TestUTF16("WORKBOOK" + strings.Repeat("x", 24) + "\u0012\u0102" + strings.Repeat("y", 30))
+	label := append([]byte{0, 0, 0, 0, 0, 0, byte(len(text) / 2), 0, 1}, text...) // row, column, format, length, UTF-16
+	build := func(padding int) []byte {
+		records := append(biff8TestRecord(0x00ec, make([]byte, padding)), biff8TestRecord(0x0204, label)...)
+		return buildTestBIFF8Workbook(t, []struct {
+			name    string
+			records []byte
+		}{{name: "Data", records: records}})
+	}
+	padding := cfbDirEntrySize - bytes.Index(build(0), text)%cfbDirEntrySize
+	canonical := build(padding)
+	if off := bytes.Index(canonical, text); off%cfbDirEntrySize != 0 {
+		t.Fatalf("cell text starts at %d, want a multiple of %d", off, cfbDirEntrySize)
+	}
+	cell := func(data []byte) string {
+		res := (&XLSParser{}).ParseWithResult(t.Context(), "data.xls", data)
+		if res.Err != nil || len(res.JSON) != 1 {
+			t.Fatalf("ParseWithResult: %d items, error %v", len(res.JSON), res.Err)
+		}
+		return res.JSON[0].ToMap()["table"].(*entity.TableData).Grid[0][0].Text
+	}
+	want := cell(canonical)
+	if !strings.HasPrefix(want, "WORKBOOKxxx") {
+		t.Fatalf("cell = %q, want the text of the label", want)
+	}
+
+	entry := bytes.Index(canonical, biff8TestUTF16("Workbook"))
+	renamed := bytes.Clone(canonical)
+	copy(renamed[entry:], biff8TestUTF16("WORKBOOK"))
+	if !bytes.Equal(NormalizeXLSStreamNames(renamed), canonical) {
+		t.Error("normalization changed more than the name of the workbook stream")
+	}
+	if got := cell(renamed); got != want {
+		t.Errorf("cell = %q, want %q", got, want)
+	}
+}
+
+func TestNormalizeXLSStreamNames_LeavesNestedStoragesAlone(t *testing.T) {
+	canonical, err := base64.StdEncoding.DecodeString(genuineBIFF8FixtureBase64)
+	if err != nil {
+		t.Fatalf("decode BIFF8 fixture: %v", err)
+	}
+	// The fixture's directory has a root, the workbook and two free entries.
+	workbook := bytes.Index(canonical, biff8TestUTF16("Workbook"))
+	storage := canonical[workbook+cfbDirEntrySize : workbook+2*cfbDirEntrySize]
+	nested := canonical[workbook+2*cfbDirEntrySize : workbook+3*cfbDirEntrySize]
+	copy(nested, canonical[workbook:])
+	copy(nested, biff8TestUTF16("WORKBOOK"))
+	copy(storage, biff8TestUTF16("MBD1\x00"))
+	storage[cfbDirNameLength], storage[cfbDirObjectType] = 10, 1
+	binary.LittleEndian.PutUint32(storage[cfbDirChild:], 3)
+	binary.LittleEndian.PutUint32(canonical[workbook+cfbDirRightSibling:], 2)
+
+	if got := NormalizeXLSStreamNames(canonical); &got[0] != &canonical[0] {
+		t.Error("a file was copied because of a stream in a nested storage")
+	}
+	renamed := bytes.Clone(canonical)
+	copy(renamed[workbook:], biff8TestUTF16("WORKBOOK"))
+	if !bytes.Equal(NormalizeXLSStreamNames(renamed), canonical) {
+		t.Error("normalization did not rename the root workbook stream only")
 	}
 }
 
