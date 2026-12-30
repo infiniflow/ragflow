@@ -1766,32 +1766,39 @@ The auto-generated message ID.
 
 The content of the message. Defaults to `"Hi! I am your assistant, can I help you?"`.
 
-##### reference: `list[Chunk]`
+##### reference: `list[dict] | None`
 
-A list of `Chunk` objects representing references to the message, each containing the following attributes:
+Each reference is a dictionary. If the response omits `reference.chunks`, `message.reference` is `None`. An empty chunk list gives `[]`. When streaming, check each message for references because a `message_end` event can carry references even when `message.content` is empty.
+
+```python
+for ref in message.reference or []:
+    print(ref.get("id"))
+```
+
+The keys in each reference depend on the source. For example, web search results may omit dataset fields or set them to `None`.
 
 - `id` `string`
   The chunk ID.
 - `content` `string`
   The content of the chunk.
-- `image_id` `string`
-  The ID of the snapshot of the chunk. Applicable only when the source of the chunk is an image, PPT, PPTX, or PDF file.
+- `image_id` `string | None`
+  The ID of the chunk's image or snapshot, if available.
 - `document_id` `string`
   The ID of the referenced document.
 - `document_name` `string`
   The name of the referenced document.
-- `document_metadata` `dict`
-  Optional document metadata, returned only when `extra_body.reference_metadata.include` is `true`.
-- `position` `list[str]`
-  The location information of the chunk within the referenced document.
-- `dataset_id` `string`
-  The ID of the dataset to which the referenced document belongs.
-- `similarity` `float`
-  A composite similarity score of the chunk ranging from `0` to `1`, with a higher value indicating greater similarity. It is the weighted sum of `vector_similarity` and `term_similarity`.
-- `vector_similarity` `float`
-  A vector similarity score of the chunk ranging from `0` to `1`, with a higher value indicating greater similarity between vector embeddings.
-- `term_similarity` `float`
-  A keyword similarity score of the chunk ranging from `0` to `1`, with a higher value indicating greater similarity between keywords.
+- `document_metadata` `dict | None`
+  Metadata for the referenced document, if available.
+- `positions` `list[list[int | float]] | None`
+  Each inner list contains numeric coordinates for one location of the chunk in the document. If no location is available, the key may be missing or its value may be `None` or `[]`. Iterate over `ref.get("positions") or []` to handle all three cases.
+- `dataset_id` `string | None`
+  The ID of the dataset containing the document, if applicable.
+- `similarity` `int | float | None`
+  The relevance score from the retrieval or search tool, if available.
+- `vector_similarity` `int | float | None`
+  The similarity between the query and chunk embeddings.
+- `term_similarity` `int | float | None`
+  The keyword similarity between the query and the chunk.
 
 #### Examples
 
