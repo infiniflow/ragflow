@@ -19,6 +19,7 @@ from .base import Base
 
 class Memory(Base):
     def __init__(self, rag, res_dict):
+        res_dict = dict(res_dict)
         self.id = ""
         self.name = ""
         self.avatar = None

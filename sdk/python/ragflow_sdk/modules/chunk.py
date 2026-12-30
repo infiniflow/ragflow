@@ -27,6 +27,7 @@ class ChunkUpdateError(Exception):
 
 class Chunk(Base):
     def __init__(self, rag, res_dict):
+        res_dict = dict(res_dict)
         self.id = ""
         self.content = ""
         self.image_id = ""

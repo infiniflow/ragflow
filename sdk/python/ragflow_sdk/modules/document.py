@@ -37,6 +37,7 @@ class Document(Base):
             super().__init__(rag, res_dict)
 
     def __init__(self, rag, res_dict):
+        res_dict = dict(res_dict)
         self.id = ""
         self.name = ""
         self.thumbnail = None
