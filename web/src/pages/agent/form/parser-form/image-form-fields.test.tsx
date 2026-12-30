@@ -14,7 +14,13 @@
  *  limitations under the License.
  */
 
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import { FormProvider, useForm } from 'react-hook-form';
 import { FileType } from '@/constants/file';
 import message from '@/components/ui/message';
@@ -253,15 +259,27 @@ describe('image OCR model tree', () => {
     expect(screen.queryByText('SILICONFLOW')).not.toBeInTheDocument();
   });
 
-  it('derives paddleocr + model id when an external instance is selected', () => {
-    setModels(ocrModels);
+  it.each([
+    ['Cloud B', 'cloud-b'],
+    ['Ovis Local', 'ovis-uuid'],
+  ])('derives paddleocr + model id for %s', async (instance, id) => {
+    setModels([
+      ...ocrModels,
+      addedModel({
+        provider_name: 'OvisOCR3',
+        instance_name: 'Ovis Local',
+        model_id: 'ovis-uuid',
+      }),
+    ]);
     render(<ParserImageForm />);
 
     fireEvent.click(screen.getByTestId('image-ocr-model'));
-    fireEvent.click(screen.getByText('Cloud B'));
+    await act(async () => {
+      fireEvent.click(screen.getByText(instance));
+    });
 
     expect(screen.getByTestId('saved-values')).toHaveTextContent(
-      '"parse_method":"paddleocr","layout_recognizer":"cloud-b"',
+      `"parse_method":"paddleocr","layout_recognizer":"${id}"`,
     );
   });
 
