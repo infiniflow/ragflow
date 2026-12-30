@@ -99,6 +99,7 @@ export interface ITenantUser {
   role: string;
   status: string;
   update_date: string;
+  update_time?: number;
   user_id: string;
 }
 
@@ -111,4 +112,5 @@ export interface ITenant {
   status: string;
   tenant_id: string;
   update_date: string;
+  update_time?: number;
 }

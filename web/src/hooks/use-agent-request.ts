@@ -869,6 +869,7 @@ export const useFetchVersionList = () => {
   const { data, isFetching: loading } = useQuery<
     Array<{
       created_at: string;
+      create_time?: number;
       title: string;
       id: string;
       release?: boolean;
@@ -894,6 +895,7 @@ export interface ICanvasVersionRow {
   id: string;
   title: string;
   created_at: string;
+  create_time?: number;
   release?: boolean;
   alias?: string;
 }
