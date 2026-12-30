@@ -22,11 +22,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
 	"ragflow/internal/common"
@@ -156,15 +154,7 @@ func (m *mockDocEngine) GetChunk(ctx context.Context, _, _ string, _ []string) (
 
 func setupDifyTest(t *testing.T, userID string) (*DifyRetrievalHandler, *gin.Engine) {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
-	if err != nil {
-		t.Fatalf("open sqlite: %v", err)
-	}
-	sqlDB, err := db.DB()
-	if err != nil {
-		t.Fatalf("get Dify test database connection: %v", err)
-	}
-	t.Cleanup(func() { _ = sqlDB.Close() })
+	db := testutil.OpenTestSQLite(t)
 	if err := db.AutoMigrate(&entity.Knowledgebase{}, &entity.Document{}, &entity.UserTenant{}); err != nil {
 		t.Fatalf("migrate Dify test tables: %v", err)
 	}
