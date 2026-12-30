@@ -186,3 +186,13 @@ export const replaceIdWithText = (
 
   return obj;
 };
+
+// Redirect the node references in a form (`Agent:HipSignsRhyme`, also inside
+// text such as `{Agent:HipSignsRhyme@content}`) to other nodes.
+export const replaceNodeIds = (
+  form: Record<string, any> | undefined,
+  nodeIds: Map<string, string>,
+) =>
+  replaceIdWithText(form, (text) =>
+    text?.replace(/[\w-]+:[\w-]+/g, (id) => nodeIds.get(id) ?? id),
+  );

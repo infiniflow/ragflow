@@ -216,6 +216,87 @@ describe('useGraphStore.deleteIterationNodeById', () => {
   });
 });
 
+describe('useGraphStore.duplicateNode', () => {
+  beforeEach(() => {
+    useGraphStore.setState({ nodes: [], edges: [] });
+  });
+
+  it.each([
+    [Operator.Loop, Operator.LoopStart],
+    [Operator.Iteration, Operator.IterationStart],
+  ])('copies a %s with its connected steps', (group, start) => {
+    const nodes = [
+      createNode('begin', Operator.Begin),
+      createNode('group:0', group, {
+        data: {
+          label: group,
+          name: 'Group',
+          form: { outputs: { result: { ref: 'agent:0@content' } } },
+        },
+      }),
+      createNode('start:0', start, { parentId: 'group:0' }),
+      createNode('agent:0', Operator.Agent, {
+        parentId: 'group:0',
+        data: {
+          label: Operator.Agent,
+          name: 'Agent',
+          form: { user_prompt: 'Use {start:0@item} and {begin@topic}' },
+        },
+      }),
+    ];
+    const edges = [
+      createEdge('outer', 'begin', 'group:0'),
+      createEdge('inner', 'start:0', 'agent:0', {
+        sourceHandle: NodeHandleId.Start,
+        targetHandle: NodeHandleId.End,
+      }),
+    ];
+    useGraphStore.setState({ nodes, edges });
+
+    useGraphStore.getState().duplicateNode('group:0', 'Group');
+
+    const state = useGraphStore.getState();
+    expect(state.nodes.slice(0, 4)).toEqual(nodes);
+    expect(state.edges.slice(0, 2)).toEqual(edges);
+
+    const [groupCopy, startCopy, agentCopy] = state.nodes.slice(4);
+    expect(startCopy).toMatchObject({
+      parentId: groupCopy.id,
+      data: { label: start },
+    });
+    expect(agentCopy.parentId).toBe(groupCopy.id);
+    expect(state.edges.slice(2)).toEqual([
+      expect.objectContaining({
+        source: startCopy.id,
+        target: agentCopy.id,
+        sourceHandle: NodeHandleId.Start,
+        targetHandle: NodeHandleId.End,
+      }),
+    ]);
+    expect(groupCopy.data.form.outputs.result.ref).toBe(
+      `${agentCopy.id}@content`,
+    );
+    expect(agentCopy.data.form.user_prompt).toBe(
+      `Use {${startCopy.id}@item} and {begin@topic}`,
+    );
+  });
+
+  it('copies the steps of a nested group', () => {
+    const nodes = [
+      createNode('iteration:0', Operator.Iteration),
+      createNode('loop:0', Operator.Loop, { parentId: 'iteration:0' }),
+      createNode('message:0', Operator.Message, { parentId: 'loop:0' }),
+    ];
+    useGraphStore.setState({ nodes, edges: [] });
+
+    useGraphStore.getState().duplicateNode('iteration:0', 'Iteration');
+
+    const [iteration, loop, message] = useGraphStore.getState().nodes.slice(3);
+    expect(loop.parentId).toBe(iteration.id);
+    expect(message.parentId).toBe(loop.id);
+  });
+});
+
 describe('useGraphStore.toggleBottomCollapse', () => {
   const buildSubgraph = () => {
     const nodes = [

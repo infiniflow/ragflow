@@ -53,6 +53,7 @@ import {
   getOperatorIndex,
   isEdgeEqual,
   mapEdgeMouseEvent,
+  replaceNodeIds,
 } from './utils';
 import { deleteAllDownstreamAgentsAndTool } from './utils/delete-node';
 import {
@@ -412,7 +413,11 @@ const useGraphStore = create<RFState>()(
           get();
         const node = getNode(id);
 
-        if (node?.data.label === Operator.Iteration) {
+        if (
+          [Operator.Iteration, Operator.Loop].includes(
+            node?.data.label as Operator,
+          )
+        ) {
           duplicateIterationNode(id, name);
           return;
         }
@@ -427,7 +432,7 @@ const useGraphStore = create<RFState>()(
         });
       },
       duplicateIterationNode: (id: string, name: string) => {
-        const { getNode, generateNodeName, nodes } = get();
+        const { getNode, generateNodeName, nodes, edges } = get();
         const node = getNode(id);
 
         const iterationNode: RAGFlowNodeType = {
@@ -439,21 +444,56 @@ const useGraphStore = create<RFState>()(
           ...generateDuplicateNode(node?.position, node?.data?.label),
         };
 
-        const children = nodes
-          .filter((x) => x.parentId === node?.id)
-          .map((x) => ({
-            ...(x || {}),
+        // Original node id -> copied node id
+        const copiedIds = new Map([[id, iterationNode.id]]);
+
+        // Parents come before their children, so a nested group is already
+        // in the map when its own children are copied.
+        const children = collectDescendantNodeIds(nodes, id).map((childId) => {
+          const x = getNode(childId)!;
+          const child = {
+            ...x,
             data: {
-              ...duplicateNodeForm(x?.data),
+              ...duplicateNodeForm(x.data),
               name: generateNodeName(x.data.name),
             },
-            ...omit(generateDuplicateNode(x?.position, x?.data?.label), [
+            ...omit(generateDuplicateNode(x.position, x.data.label), [
               'position',
             ]),
-            parentId: iterationNode.id,
-          }));
+            hidden: false,
+            parentId: copiedIds.get(x.parentId!),
+          };
+          copiedIds.set(childId, child.id);
+          return child;
+        });
 
-        set({ nodes: nodes.concat(iterationNode, ...children) });
+        set({
+          nodes: nodes.concat(
+            [iterationNode, ...children].map((x) => ({
+              ...x,
+              data: {
+                ...x.data,
+                form: replaceNodeIds(x.data.form, copiedIds),
+              },
+            })),
+          ),
+          // Like any copied node, the group itself starts unconnected.
+          edges: edges
+            .filter((x) => copiedIds.has(x.source) && copiedIds.has(x.target))
+            .reduce(
+              (pre, x) =>
+                addEdge(
+                  {
+                    source: copiedIds.get(x.source)!,
+                    target: copiedIds.get(x.target)!,
+                    sourceHandle: x.sourceHandle ?? null,
+                    targetHandle: x.targetHandle ?? null,
+                  },
+                  pre,
+                ),
+              edges,
+            ),
+        });
       },
       deleteEdge: () => {
         const { edges, selectedEdgeIds } = get();

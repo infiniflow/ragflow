@@ -46,6 +46,7 @@ export {
   getNodeDragHandle,
   getRelativePositionToIterationNode,
   replaceIdWithText,
+  replaceNodeIds,
 } from './utils/node-helpers';
 export {
   generateSwitchHandleText,
