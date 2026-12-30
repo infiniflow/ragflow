@@ -29,7 +29,6 @@ class RecordingRAGFlow(RAGFlow):
         {"parse_type": 2, "pipeline_id": PIPELINE_ID},
         {"parse_type": 2, "pipeline_id": PIPELINE_ID, "pipeline_version_id": ""},
         {"parse_type": 2, "pipeline_id": PIPELINE_ID, "pipeline_version_id": "   "},
-        {"parse_type": 2, "pipeline_id": PIPELINE_ID, "pipeline_version_id": 123},
         {"parse_type": 1, "parser_id": "general", "pipeline_version_id": "v1"},
     ],
 )
@@ -44,3 +43,12 @@ def test_create_dataset_sends_stripped_pipeline_version_id():
     rag = RecordingRAGFlow()
     rag.create_dataset(name="ds", parse_type=2, pipeline_id=PIPELINE_ID, pipeline_version_id="  v1  ")
     assert rag.calls[0][1]["pipeline_version_id"] == "v1"
+
+
+def test_create_dataset_rejects_non_string_pipeline_version_id():
+    rag = RecordingRAGFlow()
+    # Exercise the runtime guard used when beartype is unavailable.
+    create_dataset = getattr(RAGFlow.create_dataset, "__wrapped__", RAGFlow.create_dataset)
+    with pytest.raises(ValueError, match="pipeline_version_id must be a string"):
+        create_dataset(rag, name="ds", parse_type=2, pipeline_id=PIPELINE_ID, pipeline_version_id=123)
+    assert rag.calls == []
