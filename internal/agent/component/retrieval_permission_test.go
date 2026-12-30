@@ -18,7 +18,6 @@ package component
 
 import (
 	"errors"
-	"net/url"
 	"testing"
 
 	"ragflow/internal/agent/runtime"
@@ -27,7 +26,6 @@ import (
 	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/testutil"
 
-	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 )
 
@@ -35,10 +33,7 @@ import (
 // permission checks of a Retrieval node read.
 func openPermissionDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
-	if err != nil {
-		t.Fatalf("open sqlite: %v", err)
-	}
+	db := testutil.OpenTestSQLite(t)
 	if err := db.AutoMigrate(&entity.UserCanvas{}, &entity.Knowledgebase{}, &entity.Memory{}, &entity.UserTenant{}); err != nil {
 		t.Fatalf("migrate permission tables: %v", err)
 	}
