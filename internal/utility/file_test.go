@@ -117,6 +117,14 @@ func TestM4AUploadAndParserRouting(t *testing.T) {
 	}
 }
 
+func TestGetContentTypeM4A(t *testing.T) {
+	for _, ext := range []string{"m4a", ".M4A"} {
+		if got := GetContentType(ext, string(FileTypeAURAL)); got != "audio/mp4" {
+			t.Errorf("GetContentType(%q) = %q, want audio/mp4", ext, got)
+		}
+	}
+}
+
 func TestGetFileType_UnknownExtension_ReturnsOTHER(t *testing.T) {
 	cases := []struct {
 		name     string

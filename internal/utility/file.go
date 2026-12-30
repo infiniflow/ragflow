@@ -411,6 +411,8 @@ var CONTENT_TYPE_MAP = map[string]string{
 	// PPTX
 	"ppt":  "application/vnd.ms-powerpoint",
 	"pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+	// Audio formats
+	"m4a": "audio/mp4",
 	// Video formats
 	"mp4":  "video/mp4",
 	"mov":  "video/quicktime",
