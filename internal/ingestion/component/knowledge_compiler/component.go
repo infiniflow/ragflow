@@ -31,6 +31,7 @@ import (
 	"ragflow/internal/agent/runtime"
 	clog "ragflow/internal/common"
 	enginetypes "ragflow/internal/engine/types"
+	entitymodels "ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
 	"ragflow/internal/ingestion/component/knowledge_compiler/mindmap"
@@ -39,7 +40,6 @@ import (
 	"ragflow/internal/ingestion/component/knowledge_compiler/wiki"
 	"ragflow/internal/ingestion/component/progress"
 	"ragflow/internal/ingestion/component/schema"
-	"ragflow/internal/ingestion/llmcache"
 	"ragflow/internal/tokenizer"
 
 	"go.uber.org/zap"
@@ -124,11 +124,11 @@ func (c *KnowledgeCompilerComponent) Invoke(ctx context.Context, db *gorm.DB, in
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	cacheBefore := llmcache.Snapshot()
+	cacheBefore := entitymodels.SnapshotModelCacheStats()
 	defer func() {
-		delta := llmcache.Snapshot().Sub(cacheBefore)
+		delta := entitymodels.SnapshotModelCacheStats().Sub(cacheBefore)
 		if delta.Hits+delta.Misses+delta.Writes+delta.WriteErrors+delta.LookupErrors > 0 {
-			clog.Info("knowledge_compiler: LLM cache stats",
+			clog.Info("knowledge_compiler: model cache stats",
 				zap.Int64("hits", delta.Hits), zap.Int64("misses", delta.Misses),
 				zap.Int64("writes", delta.Writes), zap.Int64("write_errors", delta.WriteErrors),
 				zap.Int64("lookup_errors", delta.LookupErrors), zap.Int64("evictions", delta.Evictions))
