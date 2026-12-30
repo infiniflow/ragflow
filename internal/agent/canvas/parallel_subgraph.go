@@ -366,7 +366,7 @@ func resolveParallelItemRef(itemOut map[string]any, ref string) any {
 		cpnID := ref[:at]
 		param := ref[at+1:]
 		if bucket, ok := itemOut[cpnID].(map[string]any); ok {
-			return dotTraverseAny(bucket, param)
+			return runtime.ValueAtPath(bucket, param)
 		}
 	}
 	return nil
@@ -379,28 +379,4 @@ func indexAt(s string) int {
 		}
 	}
 	return -1
-}
-
-func dotTraverseAny(v any, path string) any {
-	if path == "" {
-		return v
-	}
-	cur := v
-	segStart := 0
-	for i := 0; i <= len(path); i++ {
-		if i < len(path) && path[i] != '.' {
-			continue
-		}
-		seg := path[segStart:i]
-		segStart = i + 1
-		m, ok := cur.(map[string]any)
-		if !ok || seg == "" {
-			return nil
-		}
-		cur = m[seg]
-		if cur == nil {
-			return nil
-		}
-	}
-	return cur
 }

@@ -87,20 +87,24 @@ export const NavItems: NavItem[] = [
     icon: LucideLayoutGrid,
     activeAliases: [Routes.Chat, Routes.Searches, Routes.Search],
   },
-  {
-    key: NavItemKey.Studio,
-    path: Routes.Agents,
-    search: `?${AgentQuery.CanvasCategory}=${AgentListItemType.CompilationTemplateGroup}`,
-    labelKey: 'sidebar.studio',
-    icon: LucideSparkles,
-    activeAliases: [
-      Routes.AgentTemplates,
-      Routes.Agent,
-      Routes.Pipeline,
-      Routes.AgentLogPage,
-      Routes.CompilationTemplatesEditNext,
-    ],
-  },
+  ...(IS_DESKTOP_BUILD
+    ? []
+    : [
+        {
+          key: NavItemKey.Studio,
+          path: Routes.Agents,
+          search: `?${AgentQuery.CanvasCategory}=${AgentListItemType.CompilationTemplateGroup}`,
+          labelKey: 'sidebar.studio',
+          icon: LucideSparkles,
+          activeAliases: [
+            Routes.AgentTemplates,
+            Routes.Agent,
+            Routes.Pipeline,
+            Routes.AgentLogPage,
+            Routes.CompilationTemplatesEditNext,
+          ],
+        },
+      ]),
   ...(IS_DESKTOP_BUILD
     ? []
     : [
@@ -165,6 +169,32 @@ export const IntegrationsNavItem = {
   labelKey: 'sidebar.integrations',
   icon: LucidePlug,
 };
+
+// Runtime guards complement the build-time IS_DESKTOP_BUILD branches above:
+// they are no-ops when isDesktop is false (server UI unchanged) and filter out
+// the same server-only items when a desktop backend is connected at runtime.
+export function filterNavItemsForDesktop(
+  items: NavItem[],
+  isDesktop: boolean,
+): NavItem[] {
+  if (!isDesktop) return items;
+  return items.filter(
+    (item) =>
+      item.key !== NavItemKey.Studio &&
+      item.key !== NavItemKey.Library &&
+      item.key !== NavItemKey.Team,
+  );
+}
+
+export function filterIntegrationChildrenForDesktop(
+  items: IntegrationChild[],
+  isDesktop: boolean,
+): IntegrationChild[] {
+  if (!isDesktop) return items;
+  return items.filter(
+    (item) => item.key !== 'data-source' && item.key !== 'chat-channel',
+  );
+}
 
 // Page-level pill tabs rendered above the list pages of a sidebar group.
 export interface PageTabGroup {

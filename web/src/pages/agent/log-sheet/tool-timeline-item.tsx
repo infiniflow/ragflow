@@ -55,11 +55,14 @@ type IToolIcon =
   | Operator.Search1APISearch
   | Operator.Search1APICrawl
   | Operator.SearchApiSearch
+  | Operator.SerpWizSearch
   | Operator.TinyFishSearch
   | Operator.OctenSearch
   | Operator.ExaSearch
+  | Operator.GainflowSearch
   | Operator.SpecStreamSearch
   | Operator.SpecStreamExtract
+  | Operator.ScrapeDoExtract
   | Operator.AnySearchSearch
   | Operator.AnySearchDiscover
   | Operator.AnySearchExtract
@@ -228,7 +231,7 @@ const ToolTimelineItem = ({
                     )}
                     {isShare && !isEmpty(tool.arguments) && (
                       <AccordionContent>
-                        <div className="space-y-2 bg-muted p-2">
+                        <div className="space-y-2 bg-bg-card p-2">
                           {tool &&
                             tool.arguments &&
                             Object.entries(tool.arguments).length &&

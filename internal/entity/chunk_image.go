@@ -18,6 +18,7 @@ package entity
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"strings"
 )
@@ -34,6 +35,7 @@ type ChunkImageRef struct {
 	ImageID     string      `json:"image_id"`
 	TextOffset  int         `json:"text_offset"`
 	Caption     string      `json:"caption,omitempty"`
+	MatchRank   int         `json:"match_rank,omitempty"` // One-based retrieval rank among this passage’s matched images.
 	Page        int         `json:"page,omitempty"`
 	Positions   [][]float64 `json:"positions,omitempty"`
 	RowIndex    *int        `json:"row_index,omitempty"`
@@ -41,6 +43,21 @@ type ChunkImageRef struct {
 }
 
 const ChunkImageRefsKey = "image_refs"
+
+// SourceImageID links a description child to an image owned by its parent.
+// Unlike image_refs, this pointer never claims ownership of the object.
+func SourceImageID(row map[string]any) string {
+	extra, _ := row["extra"].(map[string]any)
+	id, _ := extra["source_image_id"].(string)
+	return id
+}
+
+// StoredChunkImages reads the image references and the source image ID.
+func StoredChunkImages(row map[string]any) ([]ChunkImageRef, string) {
+	extra, _ := row["extra"].(map[string]any)
+	id, _ := extra["source_image_id"].(string)
+	return decodeChunkImageRefs(extra[ChunkImageRefsKey]), id
+}
 
 // DecodeChunkImageRefs handles both indexed rows and formatted API references.
 func DecodeChunkImageRefs(row map[string]any) []ChunkImageRef {
@@ -52,21 +69,23 @@ func DecodeChunkImageRefs(row map[string]any) []ChunkImageRef {
 
 // StoredChunkImageRefs reads the persisted representation of the image list.
 func StoredChunkImageRefs(row map[string]any) []ChunkImageRef {
-	return decodeChunkImageRefs(decodeChunkExtra(row["extra"])[ChunkImageRefsKey])
+	refs, _ := StoredChunkImages(row)
+	return refs
 }
 
-// SetChunkImageRefs writes an explicit empty array on removal. Search engines
-// merge partial updates, so omitting the field would keep the previous images.
-func SetChunkImageRefs(row map[string]any, refs []ChunkImageRef) {
-	extra := maps.Clone(decodeChunkExtra(row["extra"]))
-	if extra == nil {
-		extra = make(map[string]any, 1)
+// SetChunkImageRefs updates a copy of the metadata so snapshots keep their original references.
+func SetChunkImageRefs(row map[string]any, refs []ChunkImageRef) error {
+	stored, err := ChunkExtraObject(row["extra"])
+	if err != nil {
+		return fmt.Errorf("update image refs: %w", err)
 	}
+	extra := maps.Clone(stored)
 	if refs == nil {
 		refs = []ChunkImageRef{}
 	}
 	extra[ChunkImageRefsKey] = refs
 	row["extra"] = extra
+	return nil
 }
 
 // ChunkImageObjectKey validates the dataset prefix before accessing storage.
@@ -76,23 +95,6 @@ func ChunkImageObjectKey(datasetID, imageID string) string {
 		return ""
 	}
 	return key
-}
-
-func decodeChunkExtra(value any) map[string]any {
-	var extra map[string]any
-	switch value := value.(type) {
-	case JSONMap:
-		return map[string]any(value)
-	case map[string]any:
-		return value
-	case string:
-		_ = json.Unmarshal([]byte(value), &extra)
-	case []byte:
-		_ = json.Unmarshal(value, &extra)
-	case json.RawMessage:
-		_ = json.Unmarshal(value, &extra)
-	}
-	return extra
 }
 
 func decodeChunkImageRefs(value any) []ChunkImageRef {
@@ -117,10 +119,7 @@ func decodeChunkImageRefs(value any) []ChunkImageRef {
 
 // ProjectChunkImageRefs moves inline references out of the storage envelope for display.
 func ProjectChunkImageRefs(row map[string]any) {
-	if row["extra"] == nil {
-		return
-	}
-	extra := decodeChunkExtra(row["extra"])
+	extra, _ := row["extra"].(map[string]any)
 	if _, exists := extra[ChunkImageRefsKey]; !exists {
 		return
 	}

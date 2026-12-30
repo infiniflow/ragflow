@@ -33,46 +33,69 @@ const migrationDir = "internal/migration/"
 
 var versionName = regexp.MustCompile(`^v([0-9]{6})_[a-z0-9_]+\.go$`)
 
-func git(args ...string) []string {
+func gitOutput(args ...string) []byte {
 	output, err := exec.Command("git", args...).Output()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "git %v: %v\n", args, err)
 		os.Exit(1)
 	}
-	return strings.Split(strings.TrimSuffix(string(output), "\x00"), "\x00")
+	return output
+}
+
+func git(args ...string) []string {
+	return strings.Split(strings.TrimSuffix(string(gitOutput(args...)), "\x00"), "\x00")
+}
+
+func isMigrationSource(file string) bool {
+	return path.Dir(file)+"/" == migrationDir && strings.HasSuffix(file, ".go") && !strings.HasSuffix(file, "_test.go")
 }
 
 func isVersionFile(file string) bool {
 	name := path.Base(file)
-	return path.Dir(file)+"/" == migrationDir && !strings.HasSuffix(name, "_test.go") && len(name) > 1 &&
+	return isMigrationSource(file) && len(name) > 1 &&
 		name[0] == 'v' && name[1] >= '0' && name[1] <= '9'
 }
 
 func main() {
-	baseFiles := make(map[string]bool)
-	var changedFiles []string
-	var baseMax string
+	var base string
 	if len(os.Args) == 2 {
-		changedFiles = git("diff", "--name-only", "-z", os.Args[1], "--", migrationDir)
-		for _, file := range git("ls-tree", "-rz", "--name-only", os.Args[1], "--", migrationDir) {
-			if match := versionName.FindStringSubmatch(path.Base(file)); isVersionFile(file) && match != nil {
-				baseFiles[file] = true
-				baseMax = max(baseMax, match[1])
-			}
-		}
+		base = os.Args[1]
 	}
+	if !checkMigrations(base) {
+		os.Exit(1)
+	}
+}
+
+func checkMigrations(base string) bool {
 	failed := false
 	fail := func(format string, args ...any) {
 		fmt.Fprintf(os.Stderr, format+"\n", args...)
 		failed = true
 	}
-	for _, file := range changedFiles {
-		// A migration's test file is not history: no database ever applies it.
-		// Adding a migration raises the version the runner records, and an
-		// assertion that pinned the old number has to move with it. The version
-		// checks below skip _test.go for the same reason.
-		if baseFiles[file] && !strings.HasSuffix(file, "_test.go") {
-			fail("%s: add a new migration version to change a published migration", file)
+	baseFiles := make(map[string]bool)
+	var baseMax string
+	if base != "" {
+		for _, file := range git("ls-tree", "-rz", "--name-only", base, "--", migrationDir) {
+			if !isMigrationSource(file) {
+				continue
+			}
+			source, err := parser.ParseFile(token.NewFileSet(), file, gitOutput("show", base+":"+file), parser.SkipObjectResolution)
+			if err != nil {
+				fail("%s:%s: %v", base, file, err)
+				continue
+			}
+			if total, _ := countMigrationRegistrations(source); total == 0 {
+				continue
+			}
+			baseFiles[file] = true
+			if match := versionName.FindStringSubmatch(path.Base(file)); match != nil {
+				baseMax = max(baseMax, match[1])
+			}
+		}
+		for _, file := range git("diff", "--name-only", "--no-renames", "-z", base, "--", migrationDir) {
+			if baseFiles[file] {
+				fail("%s: add a new migration version to change a published migration", file)
+			}
 		}
 	}
 	versions := make(map[string][]string)
@@ -127,11 +150,15 @@ func main() {
 		if autoMigrateCalls > allow {
 			fail("%s: AutoMigrate is reserved for the historical metadata baseline", file)
 		}
-		if !isVersionFile(file) {
+		if !isMigrationSource(file) {
+			continue
+		}
+		total, inInit := countMigrationRegistrations(source)
+		if total == 0 && !isVersionFile(file) {
 			continue
 		}
 		match := versionName.FindStringSubmatch(path.Base(file))
-		if match == nil || match[1] == "000000" || !registersMigration(source) {
+		if match == nil || match[1] == "000000" || total != 1 || inInit != 1 {
 			fail("%s: expected vNNNNNN_description.go with a positive version and one registration in init", file)
 			continue
 		}
@@ -155,16 +182,13 @@ func main() {
 		}
 		version := match[1]
 		versions[version] = append(versions[version], file)
-		// The OSS PR can reserve the latest ID before the EE implementation lands.
+		// Complete an existing latest-version pair in either synchronization order.
 		completesBasePair := version == baseMax && expectedTag == "//go:build ee" &&
-			baseFiles[strings.TrimSuffix(file, "_ee.go")+"_ee_stub.go"]
+			baseFiles[strings.TrimSuffix(file, "_ee.go")+"_ee_stub.go"] ||
+			version == baseMax && expectedTag == "//go:build !ee" &&
+				baseFiles[strings.TrimSuffix(file, "_ee_stub.go")+"_ee.go"]
 		if !baseFiles[file] && version <= baseMax && !completesBasePair {
 			fail("%s: new migration version must be greater than %s", file, baseMax)
-		}
-	}
-	for file := range baseFiles {
-		if _, err := os.Stat(file); os.IsNotExist(err) {
-			fail("%s: published migration files must remain in the history", file)
 		}
 	}
 	for version, files := range versions {
@@ -181,31 +205,35 @@ func main() {
 		}
 		fail("migration %s has duplicate files: %v", version, files)
 	}
-	if failed {
-		os.Exit(1)
-	}
+	return !failed
 }
 
-func registersMigration(source *ast.File) bool {
-	count := 0
+func countMigrationRegistrations(source *ast.File) (total, inInit int) {
+	ast.Inspect(source, func(node ast.Node) bool {
+		if isRegistrationCall(node) {
+			total++
+		}
+		return true
+	})
 	for _, decl := range source.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok || fn.Recv != nil || fn.Name.Name != "init" || fn.Body == nil {
 			continue
 		}
 		for _, stmt := range fn.Body.List {
-			expr, ok := stmt.(*ast.ExprStmt)
-			if !ok {
-				continue
-			}
-			call, ok := expr.X.(*ast.CallExpr)
-			if !ok {
-				continue
-			}
-			if name, ok := call.Fun.(*ast.Ident); ok && name.Name == "register" {
-				count++
+			if expr, ok := stmt.(*ast.ExprStmt); ok && isRegistrationCall(expr.X) {
+				inInit++
 			}
 		}
 	}
-	return count == 1
+	return total, inInit
+}
+
+func isRegistrationCall(node ast.Node) bool {
+	call, ok := node.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	name, ok := call.Fun.(*ast.Ident)
+	return ok && name.Name == "register"
 }

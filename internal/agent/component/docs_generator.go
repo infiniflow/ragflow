@@ -472,7 +472,7 @@ func sanitizeFilename(raw, ext string) string {
 	// Delegate control-char stripping and forbidden-char mapping to the
 	// shared component; collapse whitespace to a single underscore.
 	base := strings.Join(strings.Fields(utility.SanitizeFileNameComponent(raw)), "_")
-	base = utility.TruncateRunes(base, maxBase)
+	base = common.TruncateRunes(base, maxBase)
 	if base == "" {
 		return "file" + ext
 	}

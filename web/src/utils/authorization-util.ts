@@ -15,6 +15,7 @@
  */
 
 import { IS_DESKTOP_BUILD } from '@/constants/build-target';
+import { isDesktopRuntimeConfirmed } from '@/hooks/use-is-desktop';
 import {
   AdminAuthorization,
   AdminToken,
@@ -120,6 +121,9 @@ export default storage;
 
 // Will not jump to the login page
 export function redirectToLogin() {
-  if (IS_DESKTOP_BUILD) return;
+  // During `npm run dev` IS_DESKTOP_BUILD can be false even while connected to a
+  // desktop sidecar; never bounce a loopback desktop user to a non-existent
+  // login page.
+  if (IS_DESKTOP_BUILD || isDesktopRuntimeConfirmed()) return;
   window.location.href = location.origin + `/login`;
 }

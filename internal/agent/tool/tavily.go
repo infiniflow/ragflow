@@ -30,7 +30,6 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/tokenizer"
-	"ragflow/internal/utility"
 )
 
 const tavilyToolName = "tavily_search"
@@ -392,7 +391,7 @@ func buildTavilyReferences(envelope map[string]any) ([]map[string]any, []map[str
 		}
 		content = tavilyDataImagePattern.ReplaceAllString(content, "")
 		content = rewriteTavilyImageURLs(content, tavilyText(item["url"]))
-		content = utility.TruncateRunes(content, 10000)
+		content = common.TruncateRunes(content, 10000)
 		if content == "" {
 			continue
 		}

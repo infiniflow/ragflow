@@ -18,7 +18,6 @@ package common
 
 import (
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -187,6 +186,11 @@ const (
 	EnvKosa8NodeTemplate                 = "KOSA8_NODE_TEMPLATE"
 	EnvKosa8Timeout                      = "KOSA8_TIMEOUT"
 	EnvKosa8AllowInternet                = "KOSA8_ALLOW_INTERNET"
+	EnvAgent37APIKey                     = "AGENT37_API_KEY"
+	EnvAgent37Template                   = "AGENT37_TEMPLATE"
+	EnvAgent37InstanceType               = "AGENT37_INSTANCE_TYPE"
+	EnvAgent37Timeout                    = "AGENT37_TIMEOUT"
+	EnvAgent37AllowInternet              = "AGENT37_ALLOW_INTERNET"
 	EnvUCloudSandboxAPIKey               = "UCLOUD_SANDBOX_API_KEY"
 	EnvUCloudSandboxRegion               = "UCLOUD_SANDBOX_REGION"
 	EnvUCloudSandboxDomain               = "UCLOUD_SANDBOX_DOMAIN"
@@ -314,7 +318,11 @@ const (
 	EnvSOMarkEnableTableImage            = "SOMARK_ENABLE_TABLE_IMAGE"
 	EnvSOMarkEnableImageUnderstanding    = "SOMARK_ENABLE_IMAGE_UNDERSTANDING"
 	EnvSOMarkKeepHeaderFooter            = "SOMARK_KEEP_HEADER_FOOTER"
+	EnvSOMarkEnablePageRotate            = "SOMARK_ENABLE_PAGE_ROTATE"
 	EnvSOMarkPollTimeout                 = "SOMARK_POLL_TIMEOUT"
+	EnvSOMarkClientID                    = "SOMARK_CLIENT_ID"
+	EnvSOMarkAuthOrigin                  = "SOMARK_AUTH_ORIGIN"
+	EnvSOMarkAPIBaseURL                  = "SOMARK_API_BASE_URL"
 	EnvTCADPAPIServerURL                 = "TCADP_APISERVER_URL"
 	EnvTCADPAPIKey                       = "TCADP_API_KEY"
 	EnvFirecrawlAPIKey                   = "FIRECRAWL_API_KEY"
@@ -416,6 +424,13 @@ const (
 	EnvMediaImageMaxBytes   = "RAGFLOW_MEDIA_IMAGE_MAX_BYTES"
 	EnvMediaMaxImagesPerRun = "RAGFLOW_MEDIA_MAX_IMAGES_PER_RUN"
 	EnvMediaMaxBytesPerRun  = "RAGFLOW_MEDIA_MAX_BYTES_PER_RUN"
+
+	// Generic prompt-keyed LLM response cache (Kvrocks). These values are
+	// deployment defaults; Admin settings are shared through Kvrocks at runtime.
+	EnvLLMCacheTTLHours   = "RAGFLOW_LLM_CACHE_TTL_HOURS"
+	EnvLLMCacheMaxEntries = "RAGFLOW_LLM_CACHE_MAX_ENTRIES"
+	// Wiki MAP extract history retention for DocEngine GC.
+	EnvWikiMapRetentionDays = "RAGFLOW_WIKI_MAP_RETENTION_DAYS"
 
 	// Typed-decision model. Unset RAGFLOW_DECISION_DIR leaves the feature off:
 	// every caller degrades to unfiltered behaviour, so a deployment without the
@@ -625,138 +640,92 @@ const (
 	EnvChapterMaxPages            = "PARSER_CHAPTER_MAX_PAGES"
 	EnvChapterConcurrency         = "PARSER_CHAPTER_CONCURRENCY"
 
-	// EnvMemoryConsolidationMergeBatchSize overrides how many source rows one
-	// consolidation merge exchange carries. Unset or non-positive keeps the
-	// default (12); values above the pass load size (200) are clamped to it.
+	// Memory ingestion.
+	// EnvMemoryIngestWriteTopics enables writing topic rows during extraction.
+	// Defaults to false.
+	EnvMemoryIngestWriteTopics = "RAGFLOW_MEMORY_INGEST_WRITE_TOPICS"
+	// EnvMemoryIngestWriteTranscript enables storing transcript chunks for memories
+	// with extraction enabled. Defaults to false.
+	EnvMemoryIngestWriteTranscript = "RAGFLOW_MEMORY_INGEST_WRITE_TRANSCRIPT"
+	// EnvMemoryIngestMaxMemoryIDs limits distinct target memories per write request.
+	// Defaults to 16.
+	EnvMemoryIngestMaxMemoryIDs = "RAGFLOW_MEMORY_INGEST_MAX_MEMORY_IDS"
+	// EnvMemoryIngestMaxBatchTurns limits conversation turns per write request.
+	// Defaults to 200.
+	EnvMemoryIngestMaxBatchTurns = "RAGFLOW_MEMORY_INGEST_MAX_BATCH_TURNS"
+	// EnvMemoryIngestMaxBatchChars caps the combined length of user inputs and agent
+	// responses per request. Defaults to 768000 Unicode code points.
+	EnvMemoryIngestMaxBatchChars = "RAGFLOW_MEMORY_INGEST_MAX_BATCH_CHARS"
+	// EnvMemoryIngestWindowChars limits each extraction window and transcript chunk
+	// to 3000 Unicode code points by default.
+	EnvMemoryIngestWindowChars = "RAGFLOW_MEMORY_INGEST_WINDOW_CHARS"
+	// EnvMemoryIngestEarlierContextChars caps prior conversation context at 6000
+	// Unicode code points by default. Set to zero to skip the lookup.
+	EnvMemoryIngestEarlierContextChars = "RAGFLOW_MEMORY_INGEST_EARLIER_CONTEXT_CHARS"
+
+	// Memory retrieval.
+	// EnvMemoryRetrievalArmCandidateCap limits candidates fetched per recall arm.
+	// Defaults to 120.
+	EnvMemoryRetrievalArmCandidateCap = "RAGFLOW_MEMORY_RETRIEVAL_ARM_CANDIDATE_CAP"
+	// EnvMemoryRetrievalFusionPoolCap limits candidates retained after combining
+	// recall arms. Defaults to 300.
+	EnvMemoryRetrievalFusionPoolCap = "RAGFLOW_MEMORY_RETRIEVAL_FUSION_POOL_CAP"
+	// EnvMemoryRetrievalRerankPoolCap limits candidates sent to the reranker.
+	// Defaults to 300 and must not exceed the fusion pool cap.
+	EnvMemoryRetrievalRerankPoolCap = "RAGFLOW_MEMORY_RETRIEVAL_RERANK_POOL_CAP"
+
+	// Memory consolidation.
+	// EnvMemoryConsolidationBatchSize limits source rows loaded per consolidation
+	// pass. Defaults to 200.
+	EnvMemoryConsolidationBatchSize = "RAGFLOW_MEMORY_CONSOLIDATION_BATCH_SIZE"
+	// EnvMemoryConsolidationMergeBatchSize limits source rows per merge request.
+	// Defaults to 12 and must not exceed the consolidation batch size.
 	EnvMemoryConsolidationMergeBatchSize = "RAGFLOW_MEMORY_CONSOLIDATION_MERGE_BATCH_SIZE"
+	// EnvMemoryConsolidationObservationScan limits recent observations scanned
+	// before selecting a merge group. Defaults to 300.
+	EnvMemoryConsolidationObservationScan = "RAGFLOW_MEMORY_CONSOLIDATION_OBSERVATION_SCAN"
+	// EnvMemoryConsolidationObservationLimit limits observations selected from the
+	// recent scan. Defaults to 60 and must not exceed the scan limit.
+	EnvMemoryConsolidationObservationLimit = "RAGFLOW_MEMORY_CONSOLIDATION_OBSERVATION_LIMIT"
+
+	// Memory graph.
+	// EnvMemoryGraphWriteLinks enables automatic writes of temporal, semantic and
+	// causal links during extraction. Defaults to false.
+	EnvMemoryGraphWriteLinks = "RAGFLOW_MEMORY_GRAPH_WRITE_LINKS"
+	// EnvMemoryGraphEntityCandidateScan limits candidate entities examined when
+	// resolving a name. Defaults to 200.
+	EnvMemoryGraphEntityCandidateScan = "RAGFLOW_MEMORY_GRAPH_ENTITY_CANDIDATE_SCAN"
+	// EnvMemoryGraphEntityMentionLimit limits distinct source message IDs stored per
+	// entity. Defaults to 200.
+	EnvMemoryGraphEntityMentionLimit = "RAGFLOW_MEMORY_GRAPH_ENTITY_MENTION_LIMIT"
+
+	// Memory answer.
+	// EnvMemoryAnswerMaxContextTokens caps the retrieved context sent to the answer
+	// model. Defaults to 16384 tokens with a minimum of 8.
+	EnvMemoryAnswerMaxContextTokens = "RAGFLOW_MEMORY_ANSWER_MAX_CONTEXT_TOKENS"
+
+	// Memory diagnostics.
+	// EnvMemoryTraceDir sets the local directory for retrieval and answer traces. An
+	// empty value disables tracing.
+	EnvMemoryTraceDir = "RAGFLOW_MEMORY_TRACE_DIR"
 )
 
 // EnvLLMHTTPResponseHeaderTimeout bounds how long an outbound provider call may
 // wait for response headers. An endpoint that accepts the connection and then
 // never answers otherwise blocks each retry attempt for the full client default
-// (20m on both shared clients), so retries consume wall time instead of
-// retrying. One override covers both shared clients because a hung endpoint is
-// indistinguishable to the caller; each client keeps its own default while the
-// override is unset.
-// The value is a Go duration ("45s", "5m"), read once when a client is first
-// built. Unset, malformed, or non-positive keeps the client default.
+// (20m), so retries consume wall time instead of retrying. It applies to the
+// shared provider clients: the SSRF client, the scheme-safe client, and the MWS
+// transport. Clients that set one overall timeout instead, such as the
+// MonkeyOCRv2 document-parser request, keep that timeout and do not read this
+// value.
+// The value is a Go duration ("45s", "5m"), read when a client is built.
+// Unset, malformed, or non-positive keeps the client default.
 const EnvLLMHTTPResponseHeaderTimeout = "LLM_HTTP_RESPONSE_HEADER_TIMEOUT"
 
-// DeepDocModelFiles is the single source of truth for the weights the
-// in-process (Go) DeepDoc backend requires to serve. The Go backend consumes
-// the FlatBuffer (.ort) serialization — the static ONNX Runtime build linked
-// into the Go binary supports .ort only, not the protobuf .onnx format, so
-// this slice must NOT re-add the .onnx names; it is the Go presence check,
-// not a shared list.
-// cmd/ resolves the model directory against it; the native analyzer validates
-// file presence against it via HasModelFiles. Order is insignificant (callers
-// do set-membership checks); keep it stable so logs and diffs stay readable.
-//
-// External consumers that re-list these names must stay in sync:
-//   - deps/download_deps.py re-lists them as DEEPDOC_MODEL_FILES
-//     (it fetches the files one by one, so it MUST be edited by hand when this
-//     slice changes);
-var DeepDocModelFiles = []string{
-	"det.ort",
-	"layout.ort",
-	"tsr.ort",
-	"rec.ort",
-	"ocr.res",
-}
-
-// HasModelFiles reports whether dir contains every file listed in
-// DeepDocModelFiles. It is the single presence check shared by the server
-// (cmd/ragflow_server.go) and the in-process analyzer (infnative:
-// NewAnalyzer / canServe); those call sites must not re-roll this loop.
-func HasModelFiles(dir string) bool {
-	for _, f := range DeepDocModelFiles {
-		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
-			return false
-		}
-	}
-	return true
-}
-
-// DeepDocModelDir resolves the directory holding the in-process (Go) DeepDoc
-// weights. It is the single source of truth shared by the DeepDoc server boot
-// path and any runtime probe (e.g. the /system/doc-analyzers availability
-// check) so the two never disagree about where the weights live.
-//
-// Resolution order:
-//  1. the explicit DEEPDOC_MODEL_DIR env, when set;
-//  2. the first MODEL_ASSETS_DIR candidate that actually contains the
-//     required weights (see HasModelFiles / DeepDocModelFiles);
-//  3. the directory a packaged app ships next to its executable — the only
-//     layout that exists when the app is launched from Finder, which has no
-//     useful working directory;
-//  4. the repo-default internal/rag/res/deepdoc layout;
-//  5. as a last resort the canonical default, so a missing-weights error
-//     message points at the conventional location.
-func DeepDocModelDir() string {
-	if v := strings.TrimSpace(GetEnv(EnvDeepDocModelDir)); v != "" {
-		return v
-	}
-	wd, _ := os.Getwd()
-	candidates := append([]string(nil), ModelAssetCandidates("huggingface.co/InfiniFlow/deepdoc")...)
-	candidates = append(candidates, packagedDeepDocModelDirs()...)
-	candidates = append(candidates,
-		filepath.Join(wd, "internal", "rag", "res", "deepdoc"),
-		filepath.Join(wd, "huggingface.co", "InfiniFlow", "deepdoc"),
-	)
-	for _, c := range candidates {
-		if HasModelFiles(c) {
-			return c
-		}
-	}
-	return filepath.Join(wd, "internal", "rag", "res", "deepdoc")
-}
-
-// packagedDeepDocModelDirs lists the model directories a packaged app ships,
-// resolved from the executable: beside it on Windows and Linux, or two levels up
-// inside a macOS bundle, where Contents/Resources/binaries/<engine> has the
-// weights at Contents/Resources/deepdoc.
-func packagedDeepDocModelDirs() []string {
-	exe, err := os.Executable()
-	if err != nil {
-		return nil
-	}
-	exeDir := filepath.Dir(exe)
-	return []string{
-		filepath.Join(exeDir, "deepdoc"),
-		filepath.Join(exeDir, "..", "deepdoc"),
-		filepath.Join(exeDir, "..", "..", "deepdoc"),
-	}
-}
-
-// DeepDocORTVersion is the onnxruntime native release the in-process (Go)
-// DeepDoc backend is built and tested against (e.g. "1.29.0"). It is ONE OF
-// TWO raw version declarations that must stay equal (the other is
-// ARG ORT_VERSION in Dockerfile) — NOT a single source of truth. The
-// download URL and extracted dir name are built from those ORT_VERSION
-// constants, not from this one. The Go binding
-// (github.com/infiniflow/onnxruntime_go, the org mirror of yalue/onnxruntime_go)
-// and the pip onnxruntime== pin must
-// track this MINOR version: the binding uses its own release numbering
-// (v1.29.0 <-> ORT 1.29.x) and is ABI-compatible with this native release on
-// the same minor line. ONNX Runtime is linked statically (libonnxruntime.a),
-// so there is no .so / SONAME at runtime.
-//
-// To bump ORT, the two Go-side native pins above must change together
-// (drift breaks the static link or the runtime OrtGetApiBase lookup):
-//   - DeepDocORTVersion (here, Go)
-//   - ARG ORT_VERSION in Dockerfile
-//
-// The dev downloader tools/scripts/download_dev_deps.py carries its own copy of
-// ORT_VERSION used only to fetch the matching infiniflow/ragflow-build release;
-// build.sh no longer greps it, so the Docker build needs no extra COPY of the
-// script. Keep all three (this, Dockerfile ARG, the downloader) on the same
-// version when bumping.
-//
-// Separately, keep these on the same ORT minor line but version them
-// independently of the Go native lib (see pyproject.toml / development.md):
-//   - the onnxruntime== / onnxruntime-gpu== pins in pyproject.toml (Python side)
-//   - the onnxruntime_go binding minor in go.mod.
-const DeepDocORTVersion = "1.29.0"
+// EnvDeepDocEEModelDir is the sole source of the standalone DeepDoc server's
+// weight directory. It is intentionally edition-scoped (no RAGFLOW prefix) so
+// the standalone deployment is configured independently of the shared config.
+const EnvDeepDocEEModelDir = "DEEPDOC_EE_MODEL_DIR"
 
 // Adaptive-K tunables for the DeepDoc inference gate. Kept here so every
 // layer shares one definition of each key rather than duplicating env names.

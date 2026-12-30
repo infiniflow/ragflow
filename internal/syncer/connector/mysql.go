@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"ragflow/internal/common"
 	"sort"
 	"strconv"
 	"strings"
@@ -478,7 +479,7 @@ func (c *MySQLConnector) rowToSourceDocument(row map[string]any, orderedColumns 
 			} else {
 				// Cap by runes: a byte cut can split a multi-byte character
 				// and leave an invalid UTF-8 document name.
-				semanticID = truncateRunes(semanticID, 100)
+				semanticID = common.TruncateRunes(semanticID, 100)
 			}
 		}
 	}

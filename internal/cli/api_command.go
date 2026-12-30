@@ -632,24 +632,9 @@ func (c *CLI) APICreateAPIKeyCommand(commandCount int, cmd *Command) (ResponseIf
 		return nil, fmt.Errorf("failed to create key: %w", err)
 	}
 
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("failed to create key: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
-	}
-
-	var createResult CommonDataResponse
-	if err = json.Unmarshal(resp.Body, &createResult); err != nil {
-		return nil, fmt.Errorf("create key failed: invalid JSON (%w)", err)
-	}
-
-	if createResult.Code != 0 {
-		return nil, fmt.Errorf("%s", createResult.Message)
-	}
-
-	var result SimpleResponse
-	result.Code = 0
-	result.Message = "API Key created successfully"
-	result.Duration = resp.Duration
-	return &result, nil
+	// The created key is the only response carrying the full token; print the
+	// response fields so the operator can copy it (list responses are masked).
+	return HandleCommonDataResponse(resp, "create key")
 }
 
 func (c *CLI) APICreateDatasetCommand(commandCount int, cmd *Command) (ResponseIf, error) {
@@ -841,12 +826,12 @@ func (c *CLI) APIDeleteAPIKeyCommand(commandCount int, cmd *Command) (ResponseIf
 		return nil, err
 	}
 
-	apiKey, ok := cmd.Params["api_key"].(string)
-	if !ok {
-		return nil, fmt.Errorf("key not provided")
+	keyID, ok := cmd.Params["key_id"].(string)
+	if !ok || keyID == "" {
+		return nil, fmt.Errorf("key_id not provided")
 	}
 
-	resp, err := httpClient.Request(commandCount, "DELETE", utils.APIPath("/system/keys", apiKey), httpClient.AuthKind(), nil, nil)
+	resp, err := httpClient.Request(commandCount, "DELETE", utils.APIPath("/system/keys", keyID), httpClient.AuthKind(), nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to delete key: %w", err)
 	}
@@ -905,7 +890,12 @@ func (c *CLI) APISetAPIKeyCommand(commandCount int, cmd *Command) (ResponseIf, e
 		return nil, fmt.Errorf("token validation failed: %s", result.Message)
 	}
 
-	// Token is valid, keep it set
+	// Token is valid, keep it set. The filesystem engine caches the root folder
+	// of the account the key belongs to, and the new key can belong to a
+	// different tenant on the same server, so start from a fresh engine the same
+	// way a login does.
+	c.setFilesystemClient(c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer])
+
 	var successResult SimpleResponse
 	successResult.Code = 0
 	successResult.Message = "API key set successfully"
@@ -945,6 +935,9 @@ func (c *CLI) APIUnsetAPIKeyCommand(commandCount int, cmd *Command) (ResponseIf,
 
 	c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer].APIKey = nil
 	c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer].useAPIKey = false
+	// Without the key the client falls back to the login token, which can be a
+	// different account, so the cached root folder has to go with it.
+	c.setFilesystemClient(c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer])
 
 	var result SimpleResponse
 	result.Code = 0

@@ -147,8 +147,8 @@ func (s *SiliconflowModel) Embed(ctx context.Context, modelName *string, request
 		return []EmbeddingData{}, nil
 	}
 	// Per-request input cap: resolved from the provider capability (batch_size
-	// added to all_models.json by #17877/#17878) and falling back to a safe
-	// default. This defends against callers that bypass batch splitting upstream.
+	// in all_models.json) and falling back to a safe default. This defends
+	// against callers that bypass batch splitting upstream.
 	var modelNameStr string
 	if modelName != nil {
 		modelNameStr = *modelName

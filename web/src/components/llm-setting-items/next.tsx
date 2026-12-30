@@ -54,6 +54,7 @@ interface LlmSettingFieldItemsProps {
     | 'top_p'
     | 'presence_penalty'
     | 'frequency_penalty'
+    | 'repetition_penalty'
     | 'max_tokens'
     | 'thinking'
   >;
@@ -64,6 +65,17 @@ interface LlmSettingFieldItemsProps {
   llmRequired?: boolean;
 }
 
+export const defaultLlmSettingFields: NonNullable<
+  LlmSettingFieldItemsProps['showFields']
+> = [
+  'temperature',
+  'top_p',
+  'presence_penalty',
+  'frequency_penalty',
+  'max_tokens',
+  'thinking',
+];
+
 export const LLMIdFormField = {
   llm_id: z.string(),
 };
@@ -73,6 +85,7 @@ export const LlmSettingEnabledSchema = {
   topPEnabled: z.boolean().optional(),
   presencePenaltyEnabled: z.boolean().optional(),
   frequencyPenaltyEnabled: z.boolean().optional(),
+  repetitionPenaltyEnabled: z.boolean().optional(),
   maxTokensEnabled: z.boolean().optional(),
 };
 
@@ -81,6 +94,7 @@ export const LlmSettingFieldSchema = {
   top_p: z.number().optional(),
   presence_penalty: z.coerce.number().optional(),
   frequency_penalty: z.coerce.number().optional(),
+  repetition_penalty: z.coerce.number().positive().optional(),
   max_tokens: z.number().optional(),
   parameter: z.string().optional(),
   thinking: z.enum(['default', 'enabled', 'disabled']).optional(),
@@ -92,20 +106,37 @@ export const LlmSettingSchema = {
   ...LlmSettingEnabledSchema,
 };
 
+function RepetitionPenaltyField({
+  showFields,
+  name,
+}: {
+  showFields: string[];
+  name: string;
+}) {
+  if (!showFields.includes('repetition_penalty')) {
+    return null;
+  }
+
+  return (
+    <SliderInputSwitchFormField
+      name={name}
+      checkName="repetitionPenaltyEnabled"
+      label="repetitionPenalty"
+      defaultValue={1}
+      max={2}
+      step={0.01}
+      min={0.01}
+    ></SliderInputSwitchFormField>
+  );
+}
+
 export function LlmSettingFieldItems({
   prefix,
   enabledPrefix,
   modelTypes,
   llmSelectTestId,
   llmOptionTestIdPrefix,
-  showFields = [
-    'temperature',
-    'top_p',
-    'presence_penalty',
-    'frequency_penalty',
-    'max_tokens',
-    'thinking',
-  ],
+  showFields = defaultLlmSettingFields,
   llmId,
   showCollapse = false,
   collapseOpen,
@@ -261,6 +292,10 @@ export function LlmSettingFieldItems({
           }}
         ></SliderInputSwitchFormField>
       )}
+      <RepetitionPenaltyField
+        showFields={showFields}
+        name={getFieldWithPrefix('repetition_penalty')}
+      />
       {showFields.some((item) => item === 'max_tokens') && (
         <SliderInputSwitchFormField
           name={getFieldWithPrefix('max_tokens')}

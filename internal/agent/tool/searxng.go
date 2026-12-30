@@ -23,6 +23,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"ragflow/internal/common"
 	"regexp"
 	"strconv"
 	"strings"
@@ -32,7 +33,6 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"ragflow/internal/tokenizer"
-	"ragflow/internal/utility"
 )
 
 const (
@@ -143,19 +143,19 @@ func (s *SearXNGTool) InvokableRun(ctx context.Context, argsJSON string, _ ...to
 		return searxngJSON(searxngEnvelope{Results: []any{}}), nil
 	}
 
+	if err := ctx.Err(); err != nil {
+		return searxngErrJSON(err), err
+	}
 	host, pinnedIP, err := s.resolve(params.SearXNGURL)
 	if err != nil {
 		return searxngErrJSON(err), err
 	}
 
 	endpoint := buildSearXNGURL(params.SearXNGURL, params.Query)
-	if ctx.Err() != nil {
-		return searxngJSON(searxngEnvelope{Results: []any{}}), nil
-	}
 	results, requestErr := s.fetch(ctx, endpoint, host, pinnedIP)
 	if requestErr != nil {
-		if ctx.Err() != nil {
-			return searxngJSON(searxngEnvelope{Results: []any{}}), nil
+		if err := ctx.Err(); err != nil {
+			return searxngErrJSON(err), err
 		}
 		return searxngErrJSON(requestErr), requestErr
 	}
@@ -264,7 +264,7 @@ func buildSearXNGReferences(envelope map[string]any) ([]map[string]any, []map[st
 			continue
 		}
 		content = searxngDataImagePattern.ReplaceAllString(content, "")
-		content = utility.TruncateRunes(content, 10000)
+		content = common.TruncateRunes(content, 10000)
 		if content == "" {
 			continue
 		}

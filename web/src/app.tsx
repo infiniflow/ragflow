@@ -29,10 +29,15 @@ import localeData from 'dayjs/plugin/localeData';
 import weekOfYear from 'dayjs/plugin/weekOfYear';
 import weekYear from 'dayjs/plugin/weekYear';
 import weekday from 'dayjs/plugin/weekday';
-import React from 'react';
 import { RouterProvider } from 'react-router';
 import StarModal from '@/ee/components/star-modal';
 import { routers } from '@/ee/merge-routes';
+import {
+  isServerOnlyDesktopPath,
+  useIsDesktopRuntime,
+} from '@/hooks/use-is-desktop';
+import React, { useEffect, useSyncExternalStore } from 'react';
+
 import { ThemeProvider } from './components/theme-provider';
 import { TooltipProvider } from './components/ui/tooltip';
 import { ThemeEnum } from './constants/common';
@@ -79,9 +84,38 @@ const queryClient = new QueryClient({
   },
 });
 
+function subscribeRouterLocation(callback: () => void) {
+  return routers.subscribe(() => callback());
+}
+
+function getRouterPathname() {
+  return routers.state.location.pathname;
+}
+
+// Redirects direct visits to server-only routes (e.g. /agents, /files, /team)
+// back to /datasets when the connected backend reports desktop=true. Works via
+// the data router's own state/subscription API so it covers every route layout
+// and never touches server navigation when desktop=false.
+function DesktopRouteGuard() {
+  const isDesktop = useIsDesktopRuntime();
+  const pathname = useSyncExternalStore(
+    subscribeRouterLocation,
+    getRouterPathname,
+  );
+
+  useEffect(() => {
+    if (isDesktop && isServerOnlyDesktopPath(pathname)) {
+      void routers.navigate('/datasets', { replace: true });
+    }
+  }, [isDesktop, pathname]);
+
+  return null;
+}
+
 function Root({ children }: React.PropsWithChildren) {
   return (
     <>
+      <DesktopRouteGuard />
       {children}
 
       <Sonner position="top-right" expand richColors closeButton />

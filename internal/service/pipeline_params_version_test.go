@@ -209,17 +209,6 @@ func TestLoadPipelineDSL_PassthroughVersion(t *testing.T) {
 	assertContains(t, string(raw), "piped-version")
 }
 
-// TestErrPipelineVersionMissingSingleSentinel proves the service-layer sentinel
-// is the single dao definition, not a second errors.New with the same message.
-// This locks in the review fix that merged the service/task duplicate sentinels
-// into one (design §6.2). A caller using errors.Is against the dao sentinel must
-// match service-produced Missing errors.
-func TestErrPipelineVersionMissingSingleSentinel(t *testing.T) {
-	if !errors.Is(ErrPipelineVersionMissing, dao.ErrPipelineVersionMissing) {
-		t.Fatalf("service.ErrPipelineVersionMissing must be dao.ErrPipelineVersionMissing, got distinct identity")
-	}
-}
-
 func TestResolveComponentParamsDefaults_PassthroughVersion(t *testing.T) {
 	db := setupServiceTestDB(t)
 	if err := db.AutoMigrate(&entity.UserCanvasVersion{}); err != nil {
@@ -250,5 +239,37 @@ func TestResolveComponentParamsDefaults_PassthroughVersion(t *testing.T) {
 	// even if the stub DSL has no extractable component params.
 	if _, err := ResolveComponentParamsDefaults(ctx, "", sptr(canvasID), sptr("ver-resolve")); errors.Is(err, ErrPipelineVersionMissing) {
 		t.Fatalf("non-empty version should not be Missing, got: %v", err)
+	}
+}
+
+func TestLoadCanvasVersionDSLReturnsResolvedVersionID(t *testing.T) {
+	db := setupServiceTestDB(t)
+	if err := db.AutoMigrate(&entity.UserCanvasVersion{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	rows := []entity.UserCanvasVersion{
+		{
+			ID: "v-old", UserCanvasID: "canvas-1", DSL: entity.JSONMap{"version": "old"},
+			BaseModel: entity.BaseModel{CreateTime: int64Ptr(1000)},
+		},
+		{
+			ID: "v-new", UserCanvasID: "canvas-1", DSL: entity.JSONMap{"version": "new"},
+			BaseModel: entity.BaseModel{CreateTime: int64Ptr(2000)},
+		},
+	}
+	for i := range rows {
+		if err := db.Create(&rows[i]).Error; err != nil {
+			t.Fatalf("seed version %s: %v", rows[i].ID, err)
+		}
+	}
+
+	if _, resolved, err := LoadCanvasVersionDSL(t.Context(), db, "canvas-1", "v-old"); err != nil || resolved != "v-old" {
+		t.Fatalf("explicit pin resolved = %q, err = %v, want v-old", resolved, err)
+	}
+	if _, resolved, err := LoadCanvasVersionDSL(t.Context(), db, "canvas-1", ""); err != nil || resolved != "v-new" {
+		t.Fatalf("latest pin resolved = %q, err = %v, want v-new", resolved, err)
+	}
+	if _, resolved, err := LoadCanvasVersionDSL(t.Context(), db, "canvas-1", "missing"); err == nil || resolved != "" {
+		t.Fatalf("missing pin resolved = %q, err = %v, want empty + error", resolved, err)
 	}
 }

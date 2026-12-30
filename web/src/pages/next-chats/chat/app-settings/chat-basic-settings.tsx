@@ -18,7 +18,10 @@
 
 import { AvatarNameDescription } from '@/components/avatar-name-description';
 import { KnowledgeBaseFormField } from '@/components/knowledge-base-item';
-import { LlmSettingFieldItems } from '@/components/llm-setting-items/next';
+import {
+  defaultLlmSettingFields,
+  LlmSettingFieldItems,
+} from '@/components/llm-setting-items/next';
 import {
   FormControl,
   FormField,
@@ -31,6 +34,7 @@ import { useTranslate } from '@/hooks/common-hooks';
 import { prefixName } from '@/utils/form';
 import { getDirAttribute } from '@/utils/text-direction';
 import { useFormContext, useWatch } from 'react-hook-form';
+import { KnowledgeLayer } from './knowledge-layer';
 
 interface ChatBasicSettingProps {
   prefix?: string;
@@ -74,6 +78,7 @@ export default function ChatBasicSetting({
         showCollapse
         collapseOpen={collapseOpen}
         onCollapseOpenChange={onCollapseOpenChange}
+        showFields={[...defaultLlmSettingFields, 'repetition_penalty']}
       ></LlmSettingFieldItems>
 
       <FormField
@@ -98,6 +103,7 @@ export default function ChatBasicSetting({
         name={prefixName(prefix, 'dataset_ids')}
         accessUserId={accessUserId}
       ></KnowledgeBaseFormField>
+      <KnowledgeLayer prefix={prefix} />
     </div>
   );
 }

@@ -248,6 +248,81 @@ def test_parse_documents_keyboard_interrupt_triggers_cancel_then_returns_status(
     assert state == {"cancel_calls": 1, "status_calls": 1}
 
 
+def _interrupt_with_statuses(monkeypatch, statuses):
+    """Interrupt a parse whose documents are in the given ingestion statuses.
+
+    The stop endpoint fails at the first document that is not running, like the server does.
+    """
+    dataset = DataSet(None, {"id": "dataset-1"})
+    interrupts = [KeyboardInterrupt()]
+
+    class _Response:
+        def __init__(self, body):
+            self.body = body
+
+        def json(self):
+            return self.body
+
+    def _stop(_path, body):
+        for doc_id in body["document_ids"]:
+            if statuses[doc_id] != "RUNNING":
+                return _Response({"code": 102, "message": f"Can't stop {doc_id}"})
+            statuses[doc_id] = "STOPPED"
+        return _Response({"code": 0})
+
+    def _list_documents(id=None, **_kwargs):
+        return [Document(None, {"id": id, "ingestion_status": statuses[id], "chunk_count": 1, "token_count": 2})]
+
+    def _sleep(_seconds):
+        if interrupts:
+            raise interrupts.pop()
+        pytest.fail("every document must have a final status after the cancellation")
+
+    monkeypatch.setattr(dataset, "async_parse_documents", lambda _document_ids: None)
+    monkeypatch.setattr(dataset, "rm", _stop)
+    monkeypatch.setattr(dataset, "list_documents", _list_documents)
+    monkeypatch.setattr("time.sleep", _sleep)
+    return dataset
+
+
+@pytest.mark.p2
+def test_parse_documents_interrupt_cancels_the_unfinished_documents(monkeypatch):
+    statuses = {"doc-1": "COMPLETED", "doc-2": "RUNNING", "doc-3": "FAILED", "doc-4": "RUNNING"}
+    dataset = _interrupt_with_statuses(monkeypatch, statuses)
+
+    finished = dataset.parse_documents([*statuses, "doc-2"])
+    assert sorted(finished) == [("doc-1", "DONE", 1, 2), ("doc-2", "CANCEL", 1, 2), ("doc-3", "FAIL", 1, 2), ("doc-4", "CANCEL", 1, 2)]
+
+
+@pytest.mark.p2
+def test_parse_documents_interrupt_surfaces_cancel_error_after_trying_every_document(monkeypatch):
+    statuses = {"doc-1": "UNSTART", "doc-2": "RUNNING"}
+    dataset = _interrupt_with_statuses(monkeypatch, statuses)
+
+    with pytest.raises(Exception, match="Can't stop doc-1"):
+        dataset.parse_documents(list(statuses))
+    assert statuses == {"doc-1": "UNSTART", "doc-2": "STOPPED"}
+
+
+@pytest.mark.p2
+def test_parse_documents_interrupt_goes_on_when_the_status_lookup_fails(monkeypatch):
+    statuses = {"doc-1": "COMPLETED", "doc-2": "RUNNING"}
+    dataset = _interrupt_with_statuses(monkeypatch, statuses)
+
+    lookups = []
+
+    def _lookup_fails(**kwargs):
+        lookups.append(kwargs)
+        raise Exception("lookup failed")
+
+    monkeypatch.setattr(dataset, "list_documents", _lookup_fails)
+
+    with pytest.raises(Exception, match="Can't stop doc-1"):
+        dataset._cancel_unfinished_documents(list(statuses))
+    assert lookups == [{"id": "doc-1"}]
+    assert statuses == {"doc-1": "COMPLETED", "doc-2": "STOPPED"}
+
+
 def test_parse_documents_returns_first_completed_status(monkeypatch):
     dataset = DataSet(None, {"id": "dataset-1"})
     state = {"status_calls": 0}

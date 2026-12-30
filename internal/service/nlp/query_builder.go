@@ -64,9 +64,8 @@ var (
 	reSimpleToken    = regexp.MustCompile(`^[0-9a-z\.\+#_\*-]+$`)
 	rePunct          = regexp.MustCompile(`[ :|\r\n\t,，.。?？/\` + "`" + `!！&^%()\[\]{}<>*~'"\\]+`)
 	reCleanQuote     = regexp.MustCompile(`[ \"'^]+`)
-	reSingleChar     = regexp.MustCompile(`^[a-z0-9]$`)
 	reLeadSign       = regexp.MustCompile(`^[\+\-]+`)
-	reQuerySpecial   = regexp.MustCompile(`[.^+\(\)-]`)
+	reQuerySpecial   = regexp.MustCompile(`^[.^+\(\)-]`)
 	reSpecialChar    = regexp.MustCompile(`[,\.\/;'\[\]\\\` + "`" + `~!@#$%\^&\*\(\)=\+_<>\?:"\{\}\|，。；'‘’【】、！￥……（）——《》？："""-]+`)
 	reCleanTerm      = regexp.MustCompile(`[ \"']+`)
 )
@@ -182,6 +181,33 @@ func (qb *QueryBuilder) RmWWW(txt string) string {
 		txt = original
 	}
 	return txt
+}
+
+// addHyphenatedPhrases puts complete hyphenated terms ahead of their split
+// tokens so identifiers such as "PPR-9087" are ranked as a whole phrase.
+func (qb *QueryBuilder) addHyphenatedPhrases(query string, txt string) string {
+	var phrases []string
+	terms := strings.Fields(txt)
+	if len(terms) > 256 {
+		terms = terms[:256]
+	}
+	for _, term := range terms {
+		if !strings.Contains(term, "-") {
+			continue
+		}
+		// Infinity treats hyphen as a regular analyzer token, not an
+		// escapable query character. Escaping it would leave a backslash in
+		// the phrase because Infinity does not unescape hyphens.
+		term = strings.ReplaceAll(qb.SubSpecialChar(term), `\-`, "-")
+		if term != "" {
+			phrases = append(phrases, fmt.Sprintf(`"%s"^5.0`, term))
+		}
+	}
+	if len(phrases) == 0 {
+		return query
+	}
+
+	return strings.Join(append(phrases, query), " ")
 }
 
 // AddSpaceBetweenEngZh adds spaces between English letters and Chinese characters to improve tokenization.
@@ -310,8 +336,6 @@ func (qb *QueryBuilder) Question(txt string, tbl string, minMatch float64, langu
 
 			// Clean token: remove special chars
 			tk = reCleanQuote.ReplaceAllString(tk, "")
-			// Remove single alphanumeric chars
-			tk = reSingleChar.ReplaceAllString(tk, "")
 			// Remove leading +/-
 			tk = reLeadSign.ReplaceAllString(tk, "")
 			tk = strings.TrimSpace(tk)
@@ -365,7 +389,11 @@ func (qb *QueryBuilder) Question(txt string, tbl string, minMatch float64, langu
 				continue
 			}
 			// Format: (token^weight synonym)
-			q = append(q, fmt.Sprintf("(%s^%.4f %s)", tk, w, syns[i]))
+			if syns[i] != "" {
+				q = append(q, fmt.Sprintf("(%s^%.4f %s)", tk, w, syns[i]))
+			} else {
+				q = append(q, fmt.Sprintf("(%s^%.4f)", tk, w))
+			}
 		}
 
 		// Add phrase queries for adjacent tokens.
@@ -389,6 +417,7 @@ func (qb *QueryBuilder) Question(txt string, tbl string, minMatch float64, langu
 
 		// query is the final query string built from all query parts.
 		query := strings.Join(q, " ")
+		query = qb.addHyphenatedPhrases(query, txtFinal)
 		return &types.MatchTextExpr{
 			Fields:       qb.queryFields,
 			MatchingText: query,
@@ -602,6 +631,7 @@ func (qb *QueryBuilder) Question(txt string, tbl string, minMatch float64, langu
 		if query == "" {
 			query = otxt
 		}
+		query = qb.addHyphenatedPhrases(query, txtChinese)
 		return &types.MatchTextExpr{
 			Fields:       qb.queryFields,
 			MatchingText: query,

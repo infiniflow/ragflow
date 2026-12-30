@@ -363,11 +363,12 @@ func (s *imapSyncSession) inWindow(t time.Time) bool {
 }
 
 func (s *imapSyncSession) checkpoint(lastDoc *SourceDocument) *SyncCheckpoint {
+	hasMore := s.hasMore && (len(s.todoEmailIDs) > 0 || len(s.todoMailboxes) > 0)
 	cursor := imapCursor{
 		TodoMailboxes: s.todoMailboxes,
-		HasMore:       s.hasMore,
+		HasMore:       hasMore,
 	}
-	if s.currentMailbox != "" {
+	if s.currentMailbox != "" && len(s.todoEmailIDs) > 0 {
 		cursor.CurrentMailbox = &imapMailboxCursor{
 			Mailbox:      s.currentMailbox,
 			TodoEmailIDs: s.todoEmailIDs,
@@ -679,7 +680,7 @@ func walkIMAPParts(entity *message.Entity, sizeThreshold int64) (string, []imapA
 			}
 		case "text/html":
 			if htmlBody == "" {
-				htmlBody = imapHTMLToText(string(payload))
+				htmlBody = mailHTMLToText(string(payload))
 			}
 		}
 		return nil
@@ -738,8 +739,8 @@ func imapAttachmentExtension(filename string) string {
 	return ""
 }
 
-// imapHTMLToText flattens HTML into space-separated text.
-func imapHTMLToText(value string) string {
+// mailHTMLToText flattens HTML into space-separated text.
+func mailHTMLToText(value string) string {
 	document, err := xhtml.Parse(strings.NewReader(value))
 	if err != nil {
 		return htmlToText(value)

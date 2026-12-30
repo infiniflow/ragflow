@@ -13,6 +13,7 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 #
+from collections.abc import Iterator
 from typing import Any
 
 from .base import Base
@@ -44,6 +45,12 @@ class DataSet(Base):
                 res_dict.pop(k)
         super().__init__(rag, res_dict)
 
+    def _update_from_dict(self, rag, res_dict):
+        super()._update_from_dict(rag, res_dict)
+        # Base wraps nested dicts in a plain Base, which create_dataset() rejects.
+        if isinstance(res_dict.get("parser_config"), dict):
+            self.parser_config = self.ParserConfig(rag, res_dict["parser_config"])
+
     @property
     def parse_type(self) -> int:
         """1 when parsed by a builtin parser, 2 when parsed by an ingestion pipeline."""
@@ -57,7 +64,9 @@ class DataSet(Base):
         if res.get("code") != 0:
             raise Exception(res["message"])
 
-        data = res.get("data", {})
+        data = res.get("data")
+        if data is None:
+            return self
         # BuiltIn datasets omit pipeline_id from the response; clear the previous
         # mode before merging so a Pipeline -> BuiltIn update cannot leave stale state.
         self.pipeline_id = data.get("pipeline_id") or None
@@ -71,7 +80,7 @@ class DataSet(Base):
         res = res.json()
         if res.get("code") == 0:
             doc_list = []
-            for doc in res["data"]:
+            for doc in res.get("data") or []:
                 document = Document(self.rag, doc)
                 doc_list.append(document)
             return doc_list
@@ -90,32 +99,76 @@ class DataSet(Base):
         create_time_from: int = 0,
         create_time_to: int = 0,
     ):
-        # Validate that id and ids are not used together
-        if id and ids:
-            raise ValueError("Cannot use both 'id' and 'ids' parameters at the same time.")
+        data = self._document_page(
+            id=id,
+            ids=ids,
+            name=name,
+            keywords=keywords,
+            page=page,
+            page_size=page_size,
+            orderby=orderby,
+            desc=desc,
+            create_time_from=create_time_from,
+            create_time_to=create_time_to,
+        )
+        return [Document(self.rag, row) for row in data["docs"]]
 
-        params = {
-            "id": id,
-            "name": name,
-            "keywords": keywords,
-            "page": page,
-            "page_size": page_size,
-            "orderby": orderby,
-            "desc": desc,
-            "create_time_from": create_time_from,
-            "create_time_to": create_time_to,
-        }
-        # Handle ids parameter - requests expands list values into multiple query params
+    def iter_documents(
+        self,
+        *,
+        id: str | None = None,
+        ids: list[str] | None = None,
+        name: str | None = None,
+        keywords: str | None = None,
+        page_size: int = 30,
+        orderby: str = "create_time",
+        desc: bool = True,
+        create_time_from: int = 0,
+        create_time_to: int = 0,
+    ) -> Iterator[Document]:
+        """Yield matching document rows in server order, fetching one page at a time."""
+        # Capture the selection before returning the lazy iterator.
+        return self._iter_document_rows(
+            id=id,
+            ids=ids.copy() if ids is not None else None,
+            name=name,
+            keywords=keywords,
+            page_size=page_size,
+            orderby=orderby,
+            desc=desc,
+            create_time_from=create_time_from,
+            create_time_to=create_time_to,
+        )
+
+    def _iter_document_rows(self, *, page_size: int, **filters: Any) -> Iterator[Document]:
+        page = 1
+        known_total: int | None = None
+        while True:
+            data = self._document_page(page=page, page_size=page_size, **filters)
+            docs = data["docs"]
+            for row in docs:
+                yield Document(self.rag, row)
+            raw_total = data.get("total")
+            if isinstance(raw_total, int) and not isinstance(raw_total, bool):
+                known_total = raw_total
+            # Creation time filters apply after pagination. Even an empty page may have a successor.
+            if known_total is not None:
+                if page * page_size >= known_total:
+                    return
+            elif len(docs) < page_size:
+                return
+            page += 1
+
+    def _document_page(self, *, ids: list[str] | None, **params: Any) -> dict[str, Any]:
+        if params["id"] and ids:
+            raise ValueError("Cannot use both 'id' and 'ids' parameters at the same time.")
         if ids:
             params["ids"] = ids
-        res = self.get(f"/datasets/{self.id}/documents", params=params)
-        res = res.json()
-        documents = []
-        if res.get("code") == 0:
-            for document in res["data"].get("docs"):
-                documents.append(Document(self.rag, document))
-            return documents
-        raise Exception(res["message"])
+        res = self.get(f"/datasets/{self.id}/documents", params=params).json()
+        if res.get("code") != 0:
+            raise Exception(res["message"])
+        data = res.get("data") or {}
+        return {**data, "docs": data.get("docs") or [], "total": data.get("total")}
 
     def delete_documents(self, ids: list[str] | None = None, delete_all: bool = False):
         res = self.rm(f"/datasets/{self.id}/documents", {"ids": ids, "delete_all": delete_all})
@@ -162,9 +215,26 @@ class DataSet(Base):
             self.async_parse_documents(document_ids)
             return self._get_documents_status(document_ids)
         except KeyboardInterrupt:
-            self.async_cancel_parse_documents(document_ids)
+            self._cancel_unfinished_documents(document_ids)
 
         return self._get_documents_status(document_ids)
+
+    def _cancel_unfinished_documents(self, document_ids):
+        # A stop request fails at the first document that has already finished and
+        # leaves the others parsing, so send one request per document.
+        error = None
+        for doc_id in dict.fromkeys(document_ids):
+            try:
+                self.async_cancel_parse_documents([doc_id])
+            except Exception as e:  # noqa: BLE001 - SDK raises plain Exception; re-raised below.
+                try:
+                    docs = self.list_documents(id=doc_id)
+                except Exception:  # noqa: BLE001 - keep the stop error and go on with the next document.
+                    docs = []
+                if not docs or docs[0].ingestion_status not in {"COMPLETED", "FAILED"}:
+                    error = error or e
+        if error:
+            raise error
 
     def async_cancel_parse_documents(self, document_ids):
         res = self.rm(f"/datasets/{self.id}/chunks", {"document_ids": document_ids})

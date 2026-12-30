@@ -203,7 +203,12 @@ func officeIRTableData(el docxIRElement, caption string) *entity.TableData {
 		rows = append(rows, cells)
 		headerFlags = append(headerFlags, row.IsHeader)
 	}
-	return tableutil.BuildTableData(rows, headerFlags, strings.TrimSpace(caption))
+	caption = strings.TrimSpace(caption)
+	td, err := tableutil.BuildTableData(rows, headerFlags, caption)
+	if err != nil {
+		return tableutil.BuildUnexpandedTableData(rows, headerFlags, caption)
+	}
+	return td
 }
 
 type docxTableImage struct {
@@ -565,7 +570,7 @@ func buildDOCXJSONSectionsCore(irJSON string, sink *officeMediaSink, options doc
 					headings = pushDOCXHeading(headings, level, docxElementText(el, "\n"))
 				}
 				// A "Caption"-styled paragraph (office_oxide 0.1.16 exposes the
-				// Word style name via the IR "style" field, yfedoseev/office_oxide#455)
+				// Word style name via the IR "style" field)
 				// is attached to the next table as its caption and is not emitted as a
 				// standalone text section. It is consumed by the next top-level table.
 				if topLevel && strings.EqualFold(strings.TrimSpace(el.Style), "Caption") {
@@ -582,7 +587,7 @@ func buildDOCXJSONSectionsCore(irJSON string, sink *officeMediaSink, options doc
 				if len(el.Rows) == 0 {
 					continue
 				}
-				// A "Caption"-styled paragraph that preceded this table (office_oxide#455)
+				// A "Caption"-styled paragraph that preceded this table
 				// overrides the synthesized heading-location caption.
 				caption := docxHeadingLocationCaption(headings)
 				if topLevel && pendingCaption != "" {

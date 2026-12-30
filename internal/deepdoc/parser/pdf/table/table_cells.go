@@ -517,7 +517,7 @@ func CaptionKind(s pdf.Section) string {
 	t := strings.TrimSpace(s.Text)
 	// A citing sentence stays body text even when the layout labelled it a
 	// caption: MergeCaptions would otherwise inject the prose into the nearest
-	// table's <caption> (#20672) or delete it when no table is near. The label
+	// table's <caption> or delete it when no table is near. The label
 	// still decides for real captions, including ones without a marker.
 	if tableCaptionProse(t) {
 		return ""

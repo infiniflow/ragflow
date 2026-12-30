@@ -481,7 +481,7 @@ func insertFolderTestDocument(t *testing.T, id, kbID, name string) {
 		KbID:         kbID,
 		ParserID:     "naive",
 		ParserConfig: entity.JSONMap{},
-		CreatedBy:    "user-1",
+		CreatedBy:    "tenant-1",
 		Name:         sptr(name),
 		Location:     sptr(name),
 		Type:         "pdf",
@@ -508,8 +508,18 @@ func insertFolderTestFile2Document(t *testing.T, id, fileID, docID string) {
 // every linked document, not just the first one.
 func TestMoveFilesRenameUpdatesAllLinkedDocuments(t *testing.T) {
 	db := setupFolderTestDB(t)
+	valid := string(entity.StatusValid)
+	if err := db.Create(&entity.UserTenant{ID: "tenant-owner", UserID: "tenant-1", TenantID: "tenant-1", Role: string(permission.RoleOwner), Status: &valid}).Error; err != nil {
+		t.Fatal(err)
+	}
 	insertFolderTestFile(t, "file-1", "folder-1", "old.pdf")
+	if err := db.Create(&entity.Knowledgebase{ID: "kb-1", TenantID: "tenant-1", CreatedBy: "tenant-1"}).Error; err != nil {
+		t.Fatal(err)
+	}
 	insertFolderTestDocument(t, "doc-1", "kb-1", "old.pdf")
+	if err := db.Create(&entity.Knowledgebase{ID: "kb-2", TenantID: "tenant-1", CreatedBy: "tenant-1"}).Error; err != nil {
+		t.Fatal(err)
+	}
 	insertFolderTestDocument(t, "doc-2", "kb-2", "old.pdf")
 	insertFolderTestFile2Document(t, "f2d-1", "file-1", "doc-1")
 	insertFolderTestFile2Document(t, "f2d-2", "file-1", "doc-2")
@@ -579,7 +589,14 @@ func TestMoveFilesRenameRejectsOverlongName(t *testing.T) {
 // linked documents keep stale names.
 func TestRenameLinkedDocumentsLookupErrorPropagates(t *testing.T) {
 	db := setupFolderTestDB(t)
+	valid := string(entity.StatusValid)
+	if err := db.Create(&entity.UserTenant{ID: "tenant-owner", UserID: "tenant-1", TenantID: "tenant-1", Role: string(permission.RoleOwner), Status: &valid}).Error; err != nil {
+		t.Fatal(err)
+	}
 	insertFolderTestFile(t, "file-1", "folder-1", "old.pdf")
+	if err := db.Create(&entity.Knowledgebase{ID: "kb-1", TenantID: "tenant-1", CreatedBy: "tenant-1"}).Error; err != nil {
+		t.Fatal(err)
+	}
 	insertFolderTestDocument(t, "doc-1", "kb-1", "old.pdf")
 	insertFolderTestFile2Document(t, "f2d-1", "file-1", "doc-1")
 
@@ -610,6 +627,15 @@ func TestRenameLinkedDocumentsLookupErrorPropagates(t *testing.T) {
 // name to every linked document.
 func TestMoveEntryRecursiveRenameUpdatesAllLinkedDocuments(t *testing.T) {
 	db := setupFolderTestDB(t)
+	valid := string(entity.StatusValid)
+	if err := db.Create(&entity.UserTenant{ID: "tenant-owner", UserID: "tenant-1", TenantID: "tenant-1", Role: string(permission.RoleOwner), Status: &valid}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"kb-1", "kb-2"} {
+		if err := db.Create(&entity.Knowledgebase{ID: id, TenantID: "tenant-1", CreatedBy: "tenant-1"}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
 	insertFolderTestFile(t, "file-1", "folder-1", "old.pdf")
 	insertFolderTestDocument(t, "doc-1", "kb-1", "old.pdf")
 	insertFolderTestDocument(t, "doc-2", "kb-2", "old.pdf")
@@ -617,7 +643,7 @@ func TestMoveEntryRecursiveRenameUpdatesAllLinkedDocuments(t *testing.T) {
 	insertFolderTestFile2Document(t, "f2d-2", "file-1", "doc-2")
 
 	svc := testFileService()
-	ctx := t.Context()
+	ctx := fileTestContext(t, "tenant-1", "tenant-1")
 	destFolder, err := dao.NewFileDAO().GetByID(ctx, db, "folder-1")
 	if err != nil {
 		// folder-1 does not exist as a row; construct the minimal folder entity
@@ -802,4 +828,20 @@ func TestMoveFilesSingleFolderWithSubtreeStillMoves(t *testing.T) {
 
 	movedA := childByName(t, "D", "A")
 	childByName(t, movedA.ID, "B")
+}
+
+func TestMoveFilesRejectsDatasetManagedFolderTree(t *testing.T) {
+	seedMoveHierarchyDB(t)
+	ctx := fileTestContext(t, "tenant-1", "tenant-1")
+	if err := dao.DB.Model(&entity.File{}).Where("id = ?", "B").Updates(map[string]interface{}{"source_type": string(entity.FileSourceKnowledgebase), "user_id": "tenant-1", "dataset_id": ""}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := testFileService().MoveFiles(ctx, []string{"A"}, "D", ""); err == nil || !strings.Contains(err.Error(), "dataset-managed") {
+		t.Fatalf("move managed subtree: %v", err)
+	}
+	requireParent(t, "A", "R")
+	requireParent(t, "B", "A")
+	if got := countChildren(t, "D"); got != 0 {
+		t.Fatalf("destination changed: %d children", got)
+	}
 }

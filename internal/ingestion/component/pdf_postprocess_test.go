@@ -21,12 +21,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"image"
 	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -152,8 +154,8 @@ func TestMinerUContentMarksBackendDescribedImages(t *testing.T) {
 	if withDesc == nil {
 		t.Fatal("image item dropped")
 	}
-	if withDesc[backendDescribedKey] != true {
-		t.Fatalf("backend-described image not marked: %#v", withDesc)
+	if withDesc["vlm_caption"] != "Caption" {
+		t.Errorf("lost original caption: %v", withDesc)
 	}
 	if text, _ := withDesc["text"].(string); !strings.Contains(text, "backend desc") {
 		t.Fatalf("backend description lost from text: %q", text)
@@ -165,7 +167,7 @@ func TestMinerUContentMarksBackendDescribedImages(t *testing.T) {
 	if withoutDesc == nil {
 		t.Fatal("image item dropped")
 	}
-	if _, ok := withoutDesc[backendDescribedKey]; ok {
+	if _, ok := withoutDesc["vlm_caption"]; ok {
 		t.Fatalf("undescribed image wrongly marked: %#v", withoutDesc)
 	}
 }
@@ -177,7 +179,7 @@ func TestVisionEnhancementSkipsBackendDescribedImages(t *testing.T) {
 	marked := parser.DocItemFromMap(map[string]any{
 		"doc_type_kwd": "image", "layout": "figure",
 		"text": "Caption\nbackend desc", "image": png,
-		backendDescribedKey: true,
+		"vlm_caption": "Caption",
 	})
 	plain := parser.DocItemFromMap(map[string]any{
 		"doc_type_kwd": "image", "layout": "figure",
@@ -198,31 +200,15 @@ func TestVisionEnhancementSkipsBackendDescribedImages(t *testing.T) {
 	if text, _ := first["text"].(string); text != "Caption\nbackend desc" {
 		t.Fatalf("backend-described text duplicated or changed: %q", text)
 	}
-	if _, ok := first[backendDescribedKey]; ok {
-		t.Fatalf("marker leaked to output: %#v", first)
+	if first["vlm_caption"] != "Caption" {
+		t.Fatal("backend caption lost")
 	}
 	second := enhanced.JSON[1].ToMap()
+	if second["vlm_caption"] != "Caption" {
+		t.Errorf("lost original caption: %v", second)
+	}
 	if text, _ := second["text"].(string); !strings.Contains(text, "a diagram of a pipeline") {
 		t.Fatalf("undescribed image not enhanced: %q", text)
-	}
-	if _, ok := second[backendDescribedKey]; ok {
-		t.Fatalf("marker leaked to output: %#v", second)
-	}
-}
-
-func TestStripBackendDescribedResultClearsMarker(t *testing.T) {
-	result := parser.ParseResult{JSON: []parser.DocItem{
-		parser.DocItemFromMap(map[string]any{"doc_type_kwd": "image", "text": "t", backendDescribedKey: true}),
-		parser.NewTextJSONItem("plain"),
-	}}
-	stripped := stripBackendDescribedResult(result)
-	for _, item := range stripped.JSON {
-		if _, ok := item.ToMap()[backendDescribedKey]; ok {
-			t.Fatalf("marker leaked: %#v", item.ToMap())
-		}
-	}
-	if text, _ := stripped.JSON[0].ToMap()["text"].(string); text != "t" {
-		t.Fatalf("text changed: %q", text)
 	}
 }
 
@@ -305,49 +291,162 @@ func TestPDFInlineIdentityAndMIME(t *testing.T) {
 	}
 }
 
+type monkeyOCRArchiveImageCase struct {
+	name     string
+	key      string
+	target   string
+	member   string
+	wantMIME string
+	data     []byte
+	wantPNG  bool
+}
+
+// resolveCachedPDFFigure caches the figures in result and resolves the media
+// reference of its first item. It is shared by the unit tests and the
+// integration && cgo PDF figure lifecycle test.
+func resolveCachedPDFFigure(t *testing.T, ctx context.Context, pdf []byte, result *parser.ParseResult) (map[string]any, []byte, *entity.MediaRef) {
+	t.Helper()
+	if err := cachePDFFigures(ctx, pdf, result); err != nil {
+		t.Fatal(err)
+	}
+	item := result.JSON[0].ToMap()
+	data, ref, err := ResolveMediaRef(ctx, item)
+	if err != nil || ref == nil {
+		t.Fatalf("resolve cached PDF figure: ref=%v err=%v warnings=%v", ref, err, result.Warnings)
+	}
+	return item, data, ref
+}
+
+func buildMonkeyOCRArchive(t *testing.T, tc monkeyOCRArchiveImageCase) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	writer := zip.NewWriter(&buf)
+	layout, _ := writer.Create("sample/sample.json")
+	_, _ = layout.Write([]byte(`{"layouts":[{"label":"Picture","content":"![figure](` + tc.target + `)"}]}`))
+	if tc.member != "" {
+		file, _ := writer.Create("sample/images/" + tc.member)
+		_, _ = file.Write(tc.data)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func assertCachedFigureBytes(t *testing.T, tc monkeyOCRArchiveImageCase, data []byte) {
+	t.Helper()
+	if tc.wantPNG {
+		if !bytes.HasPrefix(data, []byte("\x89PNG")) {
+			t.Fatalf("cached %s: want PNG bytes, got %d bytes", tc.name, len(data))
+		}
+		return
+	}
+	if !bytes.Equal(data, tc.data) {
+		t.Fatalf("cached %s: bytes=%d, want %d", tc.name, len(data), len(tc.data))
+	}
+}
+
+type figureByteStore interface {
+	Get(ctx context.Context, bucket, key string, args ...string) ([]byte, error)
+}
+
+func assertUploadedFigureBytes(t *testing.T, ctx context.Context, store figureByteStore, tc monkeyOCRArchiveImageCase, data []byte) {
+	t.Helper()
+	if _, err := DefaultImageUploader(ctx, "kb", tc.key, data); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.Get(ctx, "kb", tc.key)
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("upload %s: bytes=%d err=%v", tc.name, len(got), err)
+	}
+}
+
+func checkMonkeyOCRArchiveImage(t *testing.T, store figureByteStore, tc monkeyOCRArchiveImageCase) {
+	t.Helper()
+	archive := buildMonkeyOCRArchive(t, tc)
+	ctx := media.WithCache(t.Context(), &materializeCache{})
+	result, err := monkeyOCRv2ParseArchive(ctx, "sample.pdf", archive, media.NewBudget())
+	if err != nil || len(result.JSON) != 1 {
+		t.Fatalf("archive: %v, %v", result.JSON, err)
+	}
+	item, data, ref := resolveCachedPDFFigure(t, ctx, nil, &result)
+	if ref.MIME != tc.wantMIME || item["image"] != nil || item["media_omitted"] != nil {
+		t.Fatalf("cached %s: item=%v ref=%v warnings=%v", tc.name, item, ref, result.Warnings)
+	}
+	assertCachedFigureBytes(t, tc, data)
+	assertUploadedFigureBytes(t, ctx, store, tc, data)
+}
+
 func TestPDFMonkeyOCRArchiveImages(t *testing.T) {
 	withSVGTranscoderForTest(t, nil)
 	const svg = `<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>`
+	const commentedSVG = `<!-- chart --><svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>`
 	var encoded bytes.Buffer
 	if err := tiff.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, 4, 4)), nil); err != nil {
 		t.Fatal(err)
 	}
+	avif, err := os.ReadFile("testdata/chart.avif")
+	if err != nil {
+		t.Fatal(err)
+	}
+	emf, err := os.ReadFile("../../parser/media/testdata/metafile_test.emf")
+	if err != nil {
+		t.Fatal(err)
+	}
 	store := withMemoryStorage(t)
-	for _, tc := range []struct {
-		name, mime string
-		data       []byte
-	}{
-		{"figure.svg", "image/svg+xml", []byte(svg)},
-		{"figure.tiff", "image/tiff", encoded.Bytes()},
+	for _, tc := range []monkeyOCRArchiveImageCase{
+		{"svg zip member", "figure.svg", "images/figure.svg", "figure.svg", "image/svg+xml", []byte(svg), false},
+		{"tiff zip member", "figure.tiff", "images/figure.tiff", "figure.tiff", "image/tiff", encoded.Bytes(), false},
+		{"avif zip member", "chart.avif", "images/chart.avif", "chart.avif", "image/avif", avif, false},
+		{"commented svg zip member", "commented.svg", "images/commented.svg", "commented.svg", "image/svg+xml", []byte(commentedSVG), false},
+		{"emf zip member", "chart.emf", "images/chart.emf", "chart.emf", "image/png", emf, true},
+		{"emf data uri", "chart-uri.emf", "data:image/x-emf;base64," + base64.StdEncoding.EncodeToString(emf), "", "image/png", emf, true},
 	} {
-		var buf bytes.Buffer
-		writer := zip.NewWriter(&buf)
-		layout, _ := writer.Create("sample/sample.json")
-		_, _ = layout.Write([]byte(`{"layouts":[{"label":"Picture","content":"![figure](images/` + tc.name + `)"}]}`))
-		file, _ := writer.Create("sample/images/" + tc.name)
-		_, _ = file.Write(tc.data)
-		if err := writer.Close(); err != nil {
-			t.Fatal(err)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			checkMonkeyOCRArchiveImage(t, store, tc)
+		})
+	}
+}
+
+func TestPDFInlineUnknownAndMalformedPayloads(t *testing.T) {
+	t.Run("unrecognized payloads remain omitted", func(t *testing.T) {
 		ctx := media.WithCache(t.Context(), &materializeCache{})
-		result, err := monkeyOCRv2ParseArchive(ctx, "sample.pdf", buf.Bytes(), media.NewBudget())
-		if err != nil || len(result.JSON) != 1 {
-			t.Fatalf("archive: %v, %v", result.JSON, err)
+		for _, payload := range [][]byte{
+			[]byte("not an image at all"),
+			[]byte("<!-- unterminated <svg/>"),
+			[]byte("\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1"),
+		} {
+			result := parser.ParseResult{JSON: []parser.DocItem{parser.ImageItem{Text: "x", Image: base64.StdEncoding.EncodeToString(payload)}}}
+			if err := cachePDFFigures(ctx, nil, &result); err != nil {
+				t.Fatal(err)
+			}
+			m := result.JSON[0].ToMap()
+			if m["media_ref"] != nil || m["media_omitted"] != true {
+				t.Fatalf("unknown payload %q cached: %v", payload, m)
+			}
 		}
+	})
+
+	t.Run("malformed emf keeps original bytes via sink policy", func(t *testing.T) {
+		ctx := media.WithCache(t.Context(), &materializeCache{})
+		headerOnlyEMF := make([]byte, 44)
+		binary.LittleEndian.PutUint32(headerOnlyEMF, 1)
+		copy(headerOnlyEMF[40:44], " EMF")
+
+		result := parser.ParseResult{JSON: []parser.DocItem{parser.ImageItem{Text: "x", Image: base64.StdEncoding.EncodeToString(headerOnlyEMF)}}}
 		if err := cachePDFFigures(ctx, nil, &result); err != nil {
 			t.Fatal(err)
 		}
-		item := result.JSON[0].ToMap()
-		data, ref, err := ResolveMediaRef(ctx, item)
-		if err != nil || ref == nil || ref.MIME != tc.mime || !bytes.Equal(data, tc.data) || item["image"] != nil {
-			t.Fatalf("cached %s: %v, %v, warnings=%v", tc.name, item, err, result.Warnings)
+		m := result.JSON[0].ToMap()
+		data, ref, err := ResolveMediaRef(ctx, m)
+		if err != nil || ref == nil || ref.MIME != "image/x-emf" || !bytes.Equal(data, headerOnlyEMF) {
+			t.Fatalf("malformed emf: item=%v ref=%v bytes=%d err=%v warnings=%v", m, ref, len(data), err, result.Warnings)
 		}
-		if _, err := DefaultImageUploader(ctx, "kb", tc.name, data); err != nil {
-			t.Fatal(err)
+		if m["media_omitted"] != nil || m["image"] != nil {
+			t.Fatalf("malformed emf should be cached without inline bytes or media_omitted: %v", m)
 		}
-		got, err := store.Get(ctx, "kb", tc.name)
-		if err != nil || !bytes.Equal(got, tc.data) {
-			t.Fatalf("upload %s: bytes=%d err=%v", tc.name, len(got), err)
+		if !strings.Contains(strings.Join(result.Warnings, "\n"), "kept 1 image(s) in original format after transcode failure") {
+			t.Fatalf("warnings = %v, want sink transcode-failure warning", result.Warnings)
 		}
-	}
+	})
 }

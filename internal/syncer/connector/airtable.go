@@ -22,9 +22,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"ragflow/internal/common"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -312,7 +315,7 @@ func (c *AirtableConnector) sourceDocument(recordID, fieldName string, attachmen
 		SemanticIdentifier: attachment.Filename,
 		Extension:          strings.ToLower(filepath.Ext(attachment.Filename)),
 		FetchRef:           &FetchReference{Key: string(fetch), SizeHint: attachment.Size},
-		UpdatedAt:          createdAt,
+		UpdatedAt:          attachment.UpdatedAt,
 		SizeBytes:          attachment.Size,
 		Metadata: map[string]any{
 			"record_id":     recordID,
@@ -376,8 +379,36 @@ func airtableRecordBlob(record airtableRecord) []byte {
 	return blob
 }
 
+// airtableRecordFingerprint leaves out attachment links, which Airtable reissues
+// every few hours, so an unchanged record keeps its fingerprint between syncs.
 func airtableRecordFingerprint(record airtableRecord) string {
+	record.Fields = maps.Clone(record.Fields)
+	for name, value := range record.Fields {
+		record.Fields[name] = airtableWithoutAttachmentLinks(value)
+	}
 	return contentFingerprint(airtableRecordBlob(record))
+}
+
+func airtableWithoutAttachmentLinks(value any) any {
+	list, ok := value.([]any)
+	if !ok {
+		return value
+	}
+	list = slices.Clone(list)
+	for i, item := range list {
+		obj, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if _, ok := airtableAttachmentFromMap(obj); !ok {
+			continue
+		}
+		obj = maps.Clone(obj)
+		delete(obj, "url")
+		delete(obj, "thumbnails")
+		list[i] = obj
+	}
+	return list
 }
 
 func airtableSourceID(recordID, attachmentID string) string {
@@ -390,7 +421,7 @@ func airtableRecordSourceID(recordID string) string {
 
 func airtableRecordTitle(record airtableRecord) string {
 	if name := strings.TrimSpace(stringConfig(record.Fields["Name"])); name != "" {
-		return truncateRunes(name, 120)
+		return common.TruncateRunes(name, 120)
 	}
 	fieldNames := make([]string, 0, len(record.Fields))
 	for fieldName := range record.Fields {
@@ -400,7 +431,7 @@ func airtableRecordTitle(record airtableRecord) string {
 	for _, fieldName := range fieldNames {
 		value := strings.TrimSpace(stringConfig(record.Fields[fieldName]))
 		if value != "" && len([]rune(value)) < 100 {
-			return truncateRunes(value, 50)
+			return common.TruncateRunes(value, 50)
 		}
 	}
 	return "Record " + record.ID
@@ -414,7 +445,6 @@ func airtableAttachmentFingerprint(recordID, fieldName string, attachment airtab
 		"filename":      attachment.Filename,
 		"size":          attachment.Size,
 		"type":          attachment.Type,
-		"url":           attachment.URL,
 	})
 }
 
@@ -444,8 +474,8 @@ func includeAirtableAttachment(request SyncRequest, recordID string, attachment 
 	if request.FromBeginning {
 		return true
 	}
-	createdAt := parseOutlookTime(attachment.CreatedTime)
-	if createdAt.IsZero() {
+	updatedAt := attachment.UpdatedAt
+	if updatedAt.IsZero() {
 		return false
 	}
 	if len(request.Fingerprints) > 0 {
@@ -453,10 +483,10 @@ func includeAirtableAttachment(request SyncRequest, recordID string, attachment 
 		stored, ok := request.Fingerprints[airtableSourceID(recordID, attachment.ID)]
 		return fingerprint == "" || !ok || stored == "" || stored != fingerprint
 	}
-	if request.WindowStart != nil && createdAt.Before(*request.WindowStart) {
+	if request.WindowStart != nil && updatedAt.Before(*request.WindowStart) {
 		return false
 	}
-	if !request.WindowEnd.IsZero() && !createdAt.Before(request.WindowEnd) {
+	if !request.WindowEnd.IsZero() && !updatedAt.Before(request.WindowEnd) {
 		return false
 	}
 	return true
@@ -556,7 +586,7 @@ func (s *airtableSyncSession) nextDocumentPage(ctx context.Context) ([]airtableB
 				included = append(included, buffered)
 			}
 		}
-		for _, attachment := range airtableAttachments(record) {
+		for _, attachment := range s.connector.attachments(record) {
 			if !s.connector.isAcceptedAttachment(record.ID, attachment) {
 				continue
 			}
@@ -726,7 +756,7 @@ func (s *airtablePruneSession) nextSlimPage(ctx context.Context) ([]SlimDocument
 		if _, ok := s.connector.recordDocument(record); ok {
 			documents = append(documents, SlimDocument{SourceID: airtableRecordSourceID(record.ID)})
 		}
-		for _, attachment := range airtableAttachments(record) {
+		for _, attachment := range s.connector.attachments(record) {
 			if s.connector.isAcceptedAttachment(record.ID, attachment) {
 				documents = append(documents, SlimDocument{SourceID: airtableSourceID(record.ID, attachment.ID)})
 			}
@@ -744,8 +774,9 @@ func (s *airtablePruneSession) nextSlimPage(ctx context.Context) ([]SlimDocument
 	return documents, nil
 }
 
-func airtableAttachments(record airtableRecord) []airtableAttachment {
+func (c *AirtableConnector) attachments(record airtableRecord) []airtableAttachment {
 	attachments := []airtableAttachment{}
+	updatedAt := c.recordUpdatedAt(record)
 	fieldNames := make([]string, 0, len(record.Fields))
 	for fieldName := range record.Fields {
 		fieldNames = append(fieldNames, fieldName)
@@ -768,6 +799,7 @@ func airtableAttachments(record airtableRecord) []airtableAttachment {
 			}
 			attachment.FieldName = fieldName
 			attachment.CreatedTime = record.CreatedTime
+			attachment.UpdatedAt = updatedAt
 			attachments = append(attachments, attachment)
 		}
 	}
@@ -835,6 +867,7 @@ type airtableAttachment struct {
 	Size        int64
 	FieldName   string
 	CreatedTime string
+	UpdatedAt   time.Time
 }
 
 type airtableFetchReference struct {

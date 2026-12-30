@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"ragflow/internal/common"
 	"regexp"
 	"sort"
 	"strings"
@@ -30,7 +31,6 @@ import (
 
 	"ragflow/internal/agent/runtime"
 	agenttool "ragflow/internal/agent/tool"
-	"ragflow/internal/utility"
 )
 
 const maxToolLogResultRunes = 4096
@@ -98,18 +98,18 @@ func (t *toolInvocationRecordingTool) InvokableRun(ctx context.Context, argsJSON
 	logResult = redactToolLogText(logResult)
 	redactedArgs := redactToolLogValue(args)
 	if encoded, marshalErr := json.Marshal(redactedArgs); marshalErr == nil && len(encoded) > maxToolLogInputRunes {
-		redactedArgs = map[string]any{"_truncated": true, "preview": utility.TruncateRunes(string(encoded), maxToolLogInputRunes)}
+		redactedArgs = map[string]any{"_truncated": true, "preview": common.TruncateRunes(string(encoded), maxToolLogInputRunes)}
 	}
 	entry := map[string]any{
 		"tool_name":    t.name,
 		"arguments":    redactedArgs,
-		"result":       utility.TruncateRunes(logResult, maxToolLogResultRunes),
+		"result":       common.TruncateRunes(logResult, maxToolLogResultRunes),
 		"started_at":   started.UnixMilli(),
 		"elapsed_time": finished.Sub(started).Seconds(),
 		"status":       status,
 	}
 	if err != nil {
-		entry["error"] = utility.TruncateRunes(redactToolLogText(err.Error()), maxToolLogResultRunes)
+		entry["error"] = common.TruncateRunes(redactToolLogText(err.Error()), maxToolLogResultRunes)
 	}
 	t.recorder.mu.Lock()
 	if len(t.recorder.entries) < maxToolLogInvocations {

@@ -39,7 +39,7 @@ import (
 	"ragflow/internal/service/datasetartifact"
 	"ragflow/internal/service/nlp"
 	"ragflow/internal/testutil"
-	"ragflow/internal/tokenizer"
+	"ragflow/internal/testutil/tokenizertest"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -320,12 +320,7 @@ func TestOpenGaussHydrateChunkVectors(t *testing.T) {
 func TestOpenGaussRetrievalAcrossDatasets(t *testing.T) {
 	engine := openGaussTestEngine(t)
 	ctx := t.Context()
-	if !tokenizer.IsInitialized() {
-		if err := tokenizer.Init(&tokenizer.PoolConfig{MinSize: 1, MaxSize: 2}); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(tokenizer.Close)
-	}
+	tokenizertest.Init(t)
 	if err := nlp.InitQueryBuilder(""); err != nil {
 		t.Fatal(err)
 	}

@@ -487,8 +487,8 @@ func pushErr(ctx context.Context, out chan<- RunEvent, msg, sessionID string) {
 
 // safeEventJSON marshals v to a JSON string, falling back to
 // runtime.SafeJSONMarshal when the value contains non-serializable
-// types (funcs, channels). Mirrors the Python PR #14210
-// _canvas_json_default fallback for SSE event serialization.
+// types (funcs, channels). Mirrors Python's _canvas_json_default
+// fallback for SSE event serialization.
 func safeEventJSON(v any) string {
 	b, err := json.Marshal(v)
 	if err != nil {

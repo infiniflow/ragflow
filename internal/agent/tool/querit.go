@@ -31,7 +31,6 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/tokenizer"
-	"ragflow/internal/utility"
 )
 
 const (
@@ -435,7 +434,7 @@ func (q *QueritTool) BuildReferences(_ context.Context, response map[string]any)
 			continue
 		}
 		content = queritDataImagePattern.ReplaceAllString(content, "")
-		content = utility.TruncateRunes(content, 10000)
+		content = common.TruncateRunes(content, 10000)
 		if content == "" {
 			continue
 		}

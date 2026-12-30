@@ -2401,3 +2401,22 @@ func TestUserTurnTrimmed(t *testing.T) {
 		t.Fatal("a fitted slice without a user turn must not report trimmed")
 	}
 }
+
+func TestExtractorSkipsImageDescriptions(t *testing.T) {
+	stub := withStubChatInvoker(t, stubResponse{Content: "body summary"})
+	comp, err := NewExtractorComponent(map[string]any{"llm_id": "llm-1", "summary": map[string]any{"enabled": true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := comp.Invoke(t.Context(), nil, map[string]any{"chunks": []map[string]any{
+		{"text": "body", "id": "owner"},
+		{"text": "generated description", "mom_id": "owner", "extra": map[string]any{"source_image_id": "kb-img"}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, ok := schema.ChunkCarrierToMaps(out["chunks"])
+	if !ok || len(rows) != 2 || stub.Calls() != 1 || rows[0]["summary"] != "body summary" || rows[1]["summary"] != nil || rows[1]["text"] != "generated description" {
+		t.Fatalf("calls=%d rows=%v", stub.Calls(), rows)
+	}
+}

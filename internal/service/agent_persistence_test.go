@@ -30,6 +30,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
+	"ragflow/internal/service/historycodec"
 )
 
 func TestAgentRunSessionUpdateFailurePreventsSuccessEvents(t *testing.T) {
@@ -41,7 +42,7 @@ func TestAgentRunSessionUpdateFailurePreventsSuccessEvents(t *testing.T) {
 	dao.DB = testDB
 	t.Cleanup(func() { dao.DB = originalDB })
 
-	if err := dao.NewAPI4ConversationDAO().Create(t.Context(), testDB, &entity.API4Conversation{
+	if err := NewAPIConversationHistoryStore().Create(t.Context(), testDB, &entity.API4Conversation{
 		ID:       "session-update-failure",
 		DialogID: "canvas-update-failure",
 		UserID:   "user-1",
@@ -167,7 +168,7 @@ func TestPersistAgentRunSessionPreservesThinking(t *testing.T) {
 	dao.DB = testDB
 	t.Cleanup(func() { dao.DB = originalDB })
 
-	if err := dao.NewAPI4ConversationDAO().Create(t.Context(), testDB, &entity.API4Conversation{
+	if err := NewAPIConversationHistoryStore().Create(t.Context(), testDB, &entity.API4Conversation{
 		ID:       "session-think",
 		DialogID: "canvas-think",
 		UserID:   "user-1",
@@ -185,7 +186,7 @@ func TestPersistAgentRunSessionPreservesThinking(t *testing.T) {
 		t.Fatalf("persist: %v", err)
 	}
 
-	conv, err := dao.NewAPI4ConversationDAO().GetByID(t.Context(), testDB, "session-think", dao.ConversationHistoryOptions{IncludeReference: true})
+	conv, err := NewAPIConversationHistoryStore().GetByID(t.Context(), testDB, "session-think", historycodec.ConversationHistoryOptions{IncludeReference: true})
 	if err != nil {
 		t.Fatalf("reload session: %v", err)
 	}
@@ -262,7 +263,7 @@ func TestPersistAgentRunSessionPreservesThinking(t *testing.T) {
 			t.Fatalf("concurrent run: %v", err)
 		}
 	}
-	conv, err = dao.NewAPI4ConversationDAO().GetByID(ctx, testDB, "session-think", dao.ConversationHistoryOptions{IncludeReference: true})
+	conv, err = NewAPIConversationHistoryStore().GetByID(ctx, testDB, "session-think", historycodec.ConversationHistoryOptions{IncludeReference: true})
 	if err != nil {
 		t.Fatal(err)
 	}

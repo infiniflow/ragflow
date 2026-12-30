@@ -30,8 +30,8 @@ import (
 	"github.com/cloudwego/eino/schema"
 	"golang.org/x/net/html"
 
+	"ragflow/internal/common"
 	"ragflow/internal/tokenizer"
-	"ragflow/internal/utility"
 )
 
 const googleScholarToolName = "google_scholar_search"
@@ -239,7 +239,7 @@ func buildGoogleScholarReferences(envelope map[string]any) ([]map[string]any, []
 			"Snippet: " + googleScholarText(paper["snippet"]),
 		}, "\n")
 		content = googleScholarDataImagePattern.ReplaceAllString(content, "")
-		content = utility.TruncateRunes(content, 10000)
+		content = common.TruncateRunes(content, 10000)
 		if content == "" {
 			continue
 		}

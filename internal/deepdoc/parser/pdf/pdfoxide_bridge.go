@@ -52,6 +52,10 @@ func (e *PDFOxideEngine) RenderPage(pageNum int, dpi float64) ([]byte, error) {
 	return e.Inner.RenderPage(pageNum, dpi)
 }
 
+func (e *PDFOxideEngine) RenderRegion(pageNum int, dpi float64, clip image.Rectangle) (*image.RGBA, error) {
+	return pdfium.RenderRegion(e.RawData(), pageNum, dpi, clip)
+}
+
 func (e *PDFOxideEngine) RenderPageImage(pageNum int, dpi float64) (image.Image, error) {
 	return e.Inner.RenderPageImage(pageNum, dpi)
 }

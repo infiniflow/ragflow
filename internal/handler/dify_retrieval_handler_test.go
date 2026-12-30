@@ -554,6 +554,34 @@ func TestDifyRetrieval_InvalidJSON(t *testing.T) {
 	}
 }
 
+func TestDifyRetrievalIgnoresRetiredSettings(t *testing.T) {
+	h, r := setupDifyTest(t, "user1")
+	createDifyTestDocument(t, "doc1")
+	h.metadataSvc = &mockMetadataService{
+		labelQuestionFn: func(ctx context.Context, question string, kbs []*entity.Knowledgebase) map[string]float64 {
+			return map[string]float64{"tag_1": 0.8}
+		},
+	}
+	var baseline string
+	for _, body := range []string{
+		`{"knowledge_id":"kb1","query":"test"}`,
+		`{"knowledge_id":"kb1","query":"test","use_kg":true,"toc_enhance":true}`,
+	} {
+		w := httptest.NewRecorder()
+		req, _ := http.NewRequest("POST", "/api/v1/dify/retrieval", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		}
+		if baseline == "" {
+			baseline = w.Body.String()
+		} else if w.Body.String() != baseline {
+			t.Fatalf("retrieval response changed with retired settings: %s", w.Body.String())
+		}
+	}
+}
+
 func strPtr(s string) *string { return &s }
 
 func TestDifyRetrieval_KBDBError(t *testing.T) {
@@ -867,5 +895,19 @@ func TestDifyRetrieval_InvalidMetadataConditionIsBadRequestWithoutMetadataRead(t
 	}
 	if mock.universeCalls != 0 {
 		t.Fatalf("metadata was read %d times for an invalid condition, want 0", mock.universeCalls)
+	}
+}
+
+func TestDifyRetrievalImageDescription(t *testing.T) {
+	h, r := setupDifyTest(t, "user1")
+	h.retrievalSvc = &mockRetrievalService{retrievalFn: func(context.Context, *nlp.RetrievalRequest) (*nlp.RetrievalResult, error) {
+		return &nlp.RetrievalResult{Chunks: []map[string]any{{"doc_id": "doc1", "content_with_weight": "original", "matched_image_descriptions": []string{"ERR_10086"}}}}, nil
+	}}
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/api/v1/dify/retrieval", strings.NewReader("{\"knowledge_id\":\"kb1\",\"query\":\"diagnostic\"}"))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "ERR_10086") {
+		t.Fatalf("missing image evidence: %s", w.Body.String())
 	}
 }

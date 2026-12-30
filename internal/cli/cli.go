@@ -590,7 +590,7 @@ func ParseArgs(args []string) (*CommandLineConfig, error) {
 	case DeepDocMode:
 		DeepDocConfig := &DeepDocServerConfig{
 			DeepDocHost: "127.0.0.1",
-			DeepDocPort: 9384,
+			DeepDocPort: 9388,
 		}
 
 		for i := 0; i < len(args); i++ {
@@ -1106,6 +1106,8 @@ func (c *CLI) Run() error {
 			prompt = fmt.Sprintf("RAGFlow(ingestor/%s)> ", c.Config.IngestorClientConfig.CurrentIngestorServer)
 		case SyncerMode:
 			prompt = fmt.Sprintf("RAGFlow(syncer/%s)> ", c.Config.FileSyncerClientConfig.CurrentFileSyncerServer)
+		case DeepDocMode:
+			prompt = fmt.Sprintf("RAGFlow(deepdoc/%s)> ", c.Config.DeepDocClientConfig.CurrentDeepDocServer)
 		default:
 			return fmt.Errorf("unexpected CLI mode: %s", cliConfig.CLIMode)
 		}
@@ -1210,7 +1212,7 @@ Commands (User Mode):
   CREATE KEY;                                            - Create new API key
   ADD PROVIDER 'name';                                   - Create a provider without API key
   ADD PROVIDER 'name' INSTANCE 'instance' KEY 'api_key'; - Create a provider instance with API key
-  DROP KEY 'api_key';                                    - Delete an API key
+  DROP KEY 'key_id';                                     - Delete an API key
   DELETE PROVIDER 'name';                                - Delete a provider
   SET KEY 'api_key';                                     - Set and validate API key
   SHOW KEY;                                              - Show current API key

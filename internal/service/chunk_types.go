@@ -103,11 +103,14 @@ func PendingChunk(req *AddChunkRequest) map[string]interface{} {
 		"dataset_id":         req.DatasetID,
 		"document_id":        req.DocumentID,
 		"important_keywords": req.ImportantKeywords,
-		"questions":          req.Questions,
 		"tag_kwd":            req.TagKwd,
 	}
-	if chunk["important_keywords"] == nil {
+	// A nil slice stored in the map is a non-nil interface but encodes as null.
+	if req.ImportantKeywords == nil {
 		chunk["important_keywords"] = []string{}
+	}
+	if req.TagKwd == nil {
+		chunk["tag_kwd"] = []string{}
 	}
 	questions := make([]string, 0, len(req.Questions))
 	for _, q := range req.Questions {
@@ -116,9 +119,6 @@ func PendingChunk(req *AddChunkRequest) map[string]interface{} {
 		}
 	}
 	chunk["questions"] = questions
-	if chunk["tag_kwd"] == nil {
-		chunk["tag_kwd"] = []string{}
-	}
 	// No image_id here: the real value embeds a hash of the uploaded image
 	// bytes, which is only known after the background task stores the image.
 	// A fabricated "<dataset>-<chunkID>" would be a storage key that never
@@ -253,6 +253,7 @@ type SourcedChunk struct {
 	DatasetID        string // kb_id or dataset_id
 	ImageID          string // image_id or img_id
 	ImageRefs        []entity.ChunkImageRef
+	ImageEvidence    []string               `json:"-"`
 	Positions        string                 // positions or position_int
 	URL              string                 // url
 	Similarity       float64                // similarity score
@@ -270,7 +271,9 @@ func NewSourcedChunks(raw []map[string]interface{}) []SourcedChunk {
 		if ck == nil {
 			continue
 		}
+		descriptions, _ := ck["matched_image_descriptions"].([]string)
 		out = append(out, SourcedChunk{
+			ImageEvidence:    descriptions,
 			ID:               getStr(ck, "chunk_id", "id"),
 			Content:          getStr(ck, "content_with_weight", "content"),
 			DocID:            getStr(ck, "doc_id", "document_id"),

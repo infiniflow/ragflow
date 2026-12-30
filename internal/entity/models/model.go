@@ -495,11 +495,10 @@ func (pm *ProviderManager) GetModelByNameOrAlias(modelName string) *Model {
 const DefaultEmbeddingBatchSize = 16
 
 // GetEmbeddingBatchSize returns the max texts per Embed request for the named
-// model. It consults the model provider capability (batch_size, added to
-// all_models.json by #17877/#17878) and falls back to
-// DefaultEmbeddingBatchSize when unset or unknown. The
-// TOKENIZER_EMBEDDING_BATCH_SIZE env var, when valid, overrides everything for
-// local tuning.
+// model. It consults the model provider capability (batch_size in
+// all_models.json) and falls back to DefaultEmbeddingBatchSize when unset or
+// unknown. The TOKENIZER_EMBEDDING_BATCH_SIZE env var, when valid, overrides
+// everything for local tuning.
 func GetEmbeddingBatchSize(modelName string) int {
 	if v := os.Getenv("TOKENIZER_EMBEDDING_BATCH_SIZE"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
@@ -626,6 +625,9 @@ func (pm *ProviderManager) ListModels(providerName string) ([]map[string]interfa
 		}
 		if model.Tools != nil {
 			modelData["tools"] = "supported"
+		}
+		if model.Tools != nil && model.Tools.Support {
+			modelData["features"] = []string{FeatureTools}
 		}
 		modelList = append(modelList, modelData)
 	}

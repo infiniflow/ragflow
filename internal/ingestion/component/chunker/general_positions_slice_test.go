@@ -69,7 +69,7 @@ func TestSplitGeneralChildrenSlicesPositionsAbut(t *testing.T) {
 		Positions:    json.RawMessage(`[[1,10,20,0,100]]`),
 	}
 	pattern := compileDelimPattern([]string{";"})
-	got := splitGeneralChildren([]schema.ChunkDoc{chunk}, pattern)
+	got := splitGeneralChildren([]schema.ChunkDoc{chunk}, nil, pattern)
 	if len(got) != 2 {
 		t.Fatalf("children pieces = %d, want 2", len(got))
 	}

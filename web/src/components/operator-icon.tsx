@@ -18,8 +18,12 @@ import { IconFontFill } from '@/components/icon-font';
 import SvgIcon from '@/components/svg-icon';
 import queritLogo from '@/assets/querit.png';
 import search1apiLogo from '@/assets/search1api.png';
+import scrapedoLogo from '@/assets/scrapedo.png';
 import searchapiLogo from '@/assets/searchapi.png';
+import serpwizLogo from '@/assets/svg/serpwiz.svg';
 import exaLogo from '@/assets/exa.png';
+import gainflowLogo from '@/assets/svg/gainflow.svg';
+import battleTrainingLogo from '@/assets/svg/battle-training.svg';
 import octenLogo from '@/assets/svg/octen.svg';
 import specstreamLogo from '@/assets/svg/specstream.svg';
 import onecliLogo from '@/assets/svg/onecli.svg';
@@ -54,6 +58,7 @@ export const OperatorIconMap = {
   [Operator.Begin]: 'house-plus',
   [Operator.Categorize]: 'a-QuestionClassification',
   [Operator.Message]: 'reply',
+  [Operator.MemoryMessage]: 'reply',
   [Operator.Iteration]: 'loop',
   [Operator.Switch]: 'condition',
   [Operator.Code]: 'code-set',
@@ -90,11 +95,15 @@ export const SVGIconMap = {
   [Operator.Search1APISearch]: 'search1api',
   [Operator.Search1APICrawl]: 'search1api',
   [Operator.SearchApiSearch]: 'searchapi',
+  [Operator.SerpWizSearch]: 'serpwiz',
   [Operator.TinyFishSearch]: 'tinyfish',
   [Operator.OctenSearch]: 'octen',
   [Operator.ExaSearch]: 'exa',
+  [Operator.GainflowSearch]: 'gainflow',
+  [Operator.BattleTraining]: 'battle-training',
   [Operator.SpecStreamSearch]: 'specstream',
   [Operator.SpecStreamExtract]: 'specstream',
+  [Operator.ScrapeDoExtract]: 'scrapedo',
   [Operator.AnySearchSearch]: 'anysearch',
   [Operator.AnySearchDiscover]: 'anysearch',
   [Operator.OneCLIRequest]: 'onecli',
@@ -118,6 +127,32 @@ export const LucideIconMap = {
   [Operator.TokenChunker]: LucideBlocks,
   [Operator.TitleChunker]: LucideHeading,
   [Operator.Extractor]: LucideFileStack,
+};
+
+export const LogoIconMap: Partial<Record<Operator, string>> = {
+  [Operator.QueritContents]: queritLogo,
+  [Operator.QueritSearch]: queritLogo,
+  [Operator.Search1APISearch]: search1apiLogo,
+  [Operator.Search1APICrawl]: search1apiLogo,
+  [Operator.SearchApiSearch]: searchapiLogo,
+  [Operator.SerpWizSearch]: serpwizLogo,
+  [Operator.ExaSearch]: exaLogo,
+  [Operator.BattleTraining]: battleTrainingLogo,
+  [Operator.GainflowSearch]: gainflowLogo,
+  [Operator.OctenSearch]: octenLogo,
+  [Operator.TinyFishSearch]: tinyfishLogo,
+  [Operator.SpecStreamSearch]: specstreamLogo,
+  [Operator.SpecStreamExtract]: specstreamLogo,
+  [Operator.ScrapeDoExtract]: scrapedoLogo,
+  [Operator.AnySearchSearch]: anySearchLogo,
+  [Operator.AnySearchDiscover]: anySearchLogo,
+  [Operator.AnySearchExtract]: anySearchLogo,
+  [Operator.OneCLIRequest]: onecliLogo,
+};
+
+// Logos too dark for the dark theme get a light tile there.
+const LogoClassMap: Partial<Record<Operator, string>> = {
+  [Operator.ScrapeDoExtract]: 'dark:rounded-sm dark:bg-text-primary',
 };
 
 function ScoredSwitchMark({ className }: { className?: string }) {
@@ -170,99 +205,13 @@ const OperatorIcon = ({ name, className }: IProps) => {
     LucideIconMap[name as keyof typeof LucideIconMap] ??
     EnterpriseOperatorIconMap[name];
 
-  if (name === Operator.QueritContents || name === Operator.QueritSearch) {
+  const logo = LogoIconMap[name];
+  if (logo) {
     return (
       <img
-        src={queritLogo}
+        src={logo}
         alt=""
-        className={cn('size-5 object-contain', className)}
-      />
-    );
-  }
-
-  if (name === Operator.Search1APISearch || name === Operator.Search1APICrawl) {
-    return (
-      <img
-        src={search1apiLogo}
-        alt=""
-        className={cn('size-5 object-contain', className)}
-      />
-    );
-  }
-
-  if (name === Operator.SearchApiSearch) {
-    return (
-      <img
-        src={searchapiLogo}
-        alt=""
-        className={cn('size-5 object-contain', className)}
-      />
-    );
-  }
-
-  if (name === Operator.ExaSearch) {
-    return (
-      <img
-        src={exaLogo}
-        alt=""
-        className={cn('size-5 object-contain', className)}
-      />
-    );
-  }
-
-  if (name === Operator.OctenSearch) {
-    return (
-      <img
-        src={octenLogo}
-        alt=""
-        className={cn('size-5 object-contain', className)}
-      />
-    );
-  }
-
-  if (name === Operator.TinyFishSearch) {
-    return (
-      <img
-        src={tinyfishLogo}
-        alt=""
-        className={cn('size-5 object-contain', className)}
-      />
-    );
-  }
-
-  if (
-    name === Operator.SpecStreamSearch ||
-    name === Operator.SpecStreamExtract
-  ) {
-    return (
-      <img
-        src={specstreamLogo}
-        alt=""
-        className={cn('size-5 object-contain', className)}
-      />
-    );
-  }
-
-  if (
-    name === Operator.AnySearchSearch ||
-    name === Operator.AnySearchDiscover ||
-    name === Operator.AnySearchExtract
-  ) {
-    return (
-      <img
-        src={anySearchLogo}
-        alt=""
-        className={cn('size-5 object-contain', className)}
-      />
-    );
-  }
-
-  if (name === Operator.OneCLIRequest) {
-    return (
-      <img
-        src={onecliLogo}
-        alt=""
-        className={cn('size-5 object-contain', className)}
+        className={cn('size-5 object-contain', LogoClassMap[name], className)}
       />
     );
   }
