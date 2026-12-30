@@ -465,6 +465,7 @@ type chatCacheConfig struct {
 	TopP               *float64         `json:"top_p,omitempty"`
 	PresencePenalty    *float64         `json:"presence_penalty,omitempty"`
 	FrequencyPenalty   *float64         `json:"frequency_penalty,omitempty"`
+	RepetitionPenalty  *float64         `json:"repetition_penalty,omitempty"`
 	DoSample           *bool            `json:"do_sample,omitempty"`
 	Stop               *[]string        `json:"stop,omitempty"`
 	ModelClass         *string          `json:"model_class,omitempty"`
@@ -568,7 +569,8 @@ func snapshotChatConfig(config *ChatConfig) chatCacheConfig {
 		Stream: config.Stream, Vision: config.Vision, Thinking: config.Thinking,
 		MaxTokens: config.MaxTokens, Temperature: config.Temperature, TopP: config.TopP,
 		PresencePenalty: config.PresencePenalty, FrequencyPenalty: config.FrequencyPenalty,
-		DoSample: config.DoSample, Stop: config.Stop, ModelClass: config.ModelClass,
+		RepetitionPenalty: config.RepetitionPenalty,
+		DoSample:          config.DoSample, Stop: config.Stop, ModelClass: config.ModelClass,
 		Effort: config.Effort, Verbosity: config.Verbosity, JSONMode: config.JSONMode,
 		JSONResponseMode:   config.JSONResponseMode,
 		RequireThinkingOff: config.RequireThinkingOff,
