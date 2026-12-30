@@ -1763,9 +1763,16 @@ The auto-generated message ID.
 
 The content of the message. Defaults to `"Hi! I am your assistant, can I help you?"`.
 
-##### reference: `list[Chunk]`
+##### reference: `list[dict] | None`
 
-A list of `Chunk` objects representing references to the message, each containing the following attributes:
+Each reference is a dictionary. If the response omits `reference.chunks`, `message.reference` is `None`. An empty chunk list gives `[]`. When streaming, check each message for references because a `message_end` event can carry references even when `message.content` is empty.
+
+```python
+for ref in message.reference or []:
+    print(ref.get("id"))
+```
+
+Each reference can contain the following keys:
 
 - `id` `string`
   The chunk ID.
