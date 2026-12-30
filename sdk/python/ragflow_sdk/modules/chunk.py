@@ -28,6 +28,7 @@ class ChunkUpdateError(Exception):
 class Chunk(Base):
     def __init__(self, rag, res_dict):
         self.id = ""
+        self.chunk_id = ""
         self.content = ""
         self.image_id = ""
         self.important_keywords = []
@@ -62,6 +63,19 @@ class Chunk(Base):
                 res_dict.pop(k)
         super().__init__(rag, res_dict)
 
+        # Normalized payloads may carry chunk_id / document_keyword instead
+        # of the raw id / docnm_kwd keys; handle both spellings. Base copies
+        # payload values verbatim, so list-valued name fields (docnm_kwd can
+        # be a list) must be flattened back to a string here.
+        if not self.id:
+            self.id = self.chunk_id
+        if not self.chunk_id:
+            self.chunk_id = self.id
+        for attr in ("document_name", "document_keyword", "docnm_kwd"):
+            value = getattr(self, attr, "")
+            if isinstance(value, (list, tuple)):
+                value = next((item for item in value if isinstance(item, str) and item), "")
+            setattr(self, attr, value if isinstance(value, str) else "")
         # for backward compatibility
         if not self.document_name:
             self.document_name = self.document_keyword or self.docnm_kwd
