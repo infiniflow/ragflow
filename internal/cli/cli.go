@@ -195,6 +195,7 @@ func ReadAPIServerConfig(defaultApiServerConfig *APIServerConfig, configFile str
 		}
 	}
 
+	applyDesktopDaemonEndpoint(defaultApiServerConfig)
 	if defaultApiServerConfig.IP == "" {
 		defaultApiServerConfig.IP = "127.0.0.1"
 	}

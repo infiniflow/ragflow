@@ -264,6 +264,7 @@ func main() {
 	}
 
 	desktop.SetDesktopShutdownCancel(cancel)
+	defer desktop.RemoveOwnDaemonRuntime()
 	// What the build tag changes: the desktop build boots its in-process
 	// backends here, before the configuration is read, and stops them on the way
 	// out. The server build starts none, so its stop function does nothing.
