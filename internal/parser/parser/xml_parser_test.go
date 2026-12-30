@@ -17,6 +17,8 @@
 package parser
 
 import (
+	"encoding/xml"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -26,35 +28,6 @@ import (
 
 	"ragflow/internal/utility"
 )
-
-func xmlTexts(t *testing.T, res ParseResult) []string {
-	t.Helper()
-	texts := make([]string, 0, len(res.JSON))
-	for i, item := range ItemsToMaps(res.JSON) {
-		if got, _ := item[DocTypeKey].(string); got != DocTypeText {
-			t.Errorf("item %d doc_type_kwd = %q, want %q", i, got, DocTypeText)
-		}
-		text, _ := item["text"].(string)
-		texts = append(texts, text)
-	}
-	return texts
-}
-
-func assertXMLTexts(t *testing.T, res ParseResult, want ...string) {
-	t.Helper()
-	if res.Err != nil {
-		t.Fatalf("ParseWithResult: %v", res.Err)
-	}
-	got := xmlTexts(t, res)
-	if len(got) != len(want) {
-		t.Fatalf("got %d items %#v, want %#v", len(got), got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("item %d = %q, want %q", i, got[i], want[i])
-		}
-	}
-}
 
 func TestGetParser_RoutesXML(t *testing.T) {
 	p, ft, err := GetParser(utility.FileTypeXML, nil)
@@ -85,7 +58,7 @@ func TestXMLParser_RepeatingChildren(t *testing.T) {
 </catalog>
 `)
 	res := NewXMLParser().ParseWithResult(t.Context(), "catalog.xml", data)
-	assertXMLTexts(t, res,
+	assertItemTexts(t, res,
 		"id: 1\ntitle: Go in Action\nauthor: William Kennedy\nyear: 2015",
 		"id: 2\ntitle: The Go Programming Language\nauthor: Alan Donovan\nyear: 2015",
 	)
@@ -109,7 +82,7 @@ func TestXMLParser_RSSNestedWrappers(t *testing.T) {
 </rss>
 `)
 	res := NewXMLParser().ParseWithResult(t.Context(), "feed.rss.xml", data)
-	assertXMLTexts(t, res,
+	assertItemTexts(t, res,
 		"version: 2.0\ntitle: Example Feed\nlink: https://example.com/",
 		"version: 2.0\ntitle: First post\nlink: https://example.com/1\ndescription: Hello world",
 		"version: 2.0\ntitle: Second post\nlink: https://example.com/2",
@@ -130,7 +103,7 @@ func TestXMLParser_AtomNestedWrappers(t *testing.T) {
 </feed>
 `)
 	res := NewXMLParser().ParseWithResult(t.Context(), "atom.xml", data)
-	assertXMLTexts(t, res,
+	assertItemTexts(t, res,
 		"title: Example Feed",
 		"title: Atom-Powered Robots Run Amok\nid: urn:uuid:1225c695-cfb8-4ebb-aaaa-80da344efa6a",
 		"title: Second entry\nid: urn:uuid:2225c695-cfb8-4ebb-aaaa-80da344efa6a",
@@ -147,7 +120,7 @@ func TestXMLParser_SingleDocumentFlatten(t *testing.T) {
 </person>
 `)
 	res := NewXMLParser().ParseWithResult(t.Context(), "person.xml", data)
-	assertXMLTexts(t, res,
+	assertItemTexts(t, res,
 		"id: p1\nname: Alice\ncontact.email: alice@example.com\ncontact.phone: 555-0100",
 	)
 }
@@ -160,7 +133,7 @@ func TestXMLParser_SingleRepeatingChildIsDocument(t *testing.T) {
 </catalog>
 `)
 	res := NewXMLParser().ParseWithResult(t.Context(), "solo.xml", data)
-	assertXMLTexts(t, res, "id: 1\ntitle: Solo")
+	assertItemTexts(t, res, "id: 1\ntitle: Solo")
 }
 
 func TestXMLParser_NamespacesUseLocalNames(t *testing.T) {
@@ -176,7 +149,7 @@ func TestXMLParser_NamespacesUseLocalNames(t *testing.T) {
 </c:catalog>
 `)
 	res := NewXMLParser().ParseWithResult(t.Context(), "ns.xml", data)
-	assertXMLTexts(t, res,
+	assertItemTexts(t, res,
 		"id: 1\ntitle: Go\ncreator: Kennedy",
 		"id: 2\ntitle: Rust\ncreator: Klabnik",
 	)
@@ -189,7 +162,7 @@ func TestXMLParser_DefaultNamespace(t *testing.T) {
 </catalog>
 `)
 	res := NewXMLParser().ParseWithResult(t.Context(), "xmlns.xml", data)
-	assertXMLTexts(t, res, "id: 1\ntitle: Go", "id: 2\ntitle: Rust")
+	assertItemTexts(t, res, "id: 1\ntitle: Go", "id: 2\ntitle: Rust")
 }
 
 func TestXMLParser_DecodesCharset(t *testing.T) {
@@ -221,7 +194,7 @@ func TestXMLParser_DecodesCharset(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			res := NewXMLParser().ParseWithResult(t.Context(), "doc.xml", tc.data)
-			assertXMLTexts(t, res, tc.want)
+			assertItemTexts(t, res, tc.want)
 			if res.File["encoding"] != tc.encoding {
 				t.Errorf("encoding = %v, want %q", res.File["encoding"], tc.encoding)
 			}
@@ -232,7 +205,7 @@ func TestXMLParser_DecodesCharset(t *testing.T) {
 func TestXMLParser_UTF8BOM(t *testing.T) {
 	data := []byte("\xef\xbb\xbf<root><item>a</item><item>b</item></root>")
 	res := NewXMLParser().ParseWithResult(t.Context(), "bom.xml", data)
-	assertXMLTexts(t, res, "a", "b")
+	assertItemTexts(t, res, "a", "b")
 }
 
 func TestXMLParser_EmptyAndWhitespace(t *testing.T) {
@@ -253,7 +226,7 @@ func TestXMLParser_EmptyAndWhitespace(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			res := p.ParseWithResult(t.Context(), "empty.xml", tc.data)
-			assertXMLTexts(t, res, tc.want)
+			assertItemTexts(t, res, tc.want)
 		})
 	}
 }
@@ -261,7 +234,7 @@ func TestXMLParser_EmptyAndWhitespace(t *testing.T) {
 func TestXMLParser_SkipsEmptyElementsInRecord(t *testing.T) {
 	data := []byte(`<book id="1"><title>Go</title><note>  </note><blurb/></book>`)
 	res := NewXMLParser().ParseWithResult(t.Context(), "book.xml", data)
-	assertXMLTexts(t, res, "id: 1\ntitle: Go")
+	assertItemTexts(t, res, "id: 1\ntitle: Go")
 }
 
 func TestXMLParser_MalformedFallsBackToRawText(t *testing.T) {
@@ -281,7 +254,7 @@ func TestXMLParser_MalformedFallsBackToRawText(t *testing.T) {
 			if res.Err != nil {
 				t.Fatalf("malformed XML should not fail parse: %v", res.Err)
 			}
-			assertXMLTexts(t, res, strings.TrimSpace(tc.data))
+			assertItemTexts(t, res, strings.TrimSpace(tc.data))
 		})
 	}
 }
@@ -292,7 +265,7 @@ func TestXMLParser_CDATAAndEntities(t *testing.T) {
   <item><title>A &lt; B &amp; C</title></item>
 </root>`)
 	res := NewXMLParser().ParseWithResult(t.Context(), "cdata.xml", data)
-	assertXMLTexts(t, res, "title: Go & Rust", "title: A < B & C")
+	assertItemTexts(t, res, "title: Go & Rust", "title: A < B & C")
 }
 
 func TestXMLParser_PreservesChildOrderAndRepeatedFields(t *testing.T) {
@@ -303,7 +276,7 @@ func TestXMLParser_PreservesChildOrderAndRepeatedFields(t *testing.T) {
   <year>2015</year>
 </book>`)
 	res := NewXMLParser().ParseWithResult(t.Context(), "book.xml", data)
-	assertXMLTexts(t, res, "title: Go\nauthor: Ann\nauthor.id: 2\nauthor: Bob\nyear: 2015")
+	assertItemTexts(t, res, "title: Go\nauthor: Ann\nauthor.id: 2\nauthor: Bob\nyear: 2015")
 }
 
 func TestXMLParser_FileMetadata(t *testing.T) {
@@ -340,7 +313,7 @@ func TestXMLParser_TextOutsideRootFallsBackToRawText(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			res := p.ParseWithResult(t.Context(), "outside.xml", []byte(tc.data))
-			assertXMLTexts(t, res, strings.TrimSpace(tc.data))
+			assertItemTexts(t, res, strings.TrimSpace(tc.data))
 		})
 	}
 }
@@ -356,7 +329,7 @@ func TestXMLParser_WhitespaceOutsideRootStillParses(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			res := p.ParseWithResult(t.Context(), "space.xml", []byte(tc.data))
-			assertXMLTexts(t, res, tc.want)
+			assertItemTexts(t, res, tc.want)
 		})
 	}
 }
@@ -364,13 +337,13 @@ func TestXMLParser_WhitespaceOutsideRootStillParses(t *testing.T) {
 func TestXMLParser_MixedContentDocumentOrder(t *testing.T) {
 	data := []byte(`<root><p>Use <b>two</b> tablets daily.</p></root>`)
 	res := NewXMLParser().ParseWithResult(t.Context(), "mixed.xml", data)
-	assertXMLTexts(t, res, "Use\nb: two\ntablets daily.")
+	assertItemTexts(t, res, "Use\nb: two\ntablets daily.")
 }
 
 func TestXMLParser_UnwrapPreservesAttributes(t *testing.T) {
 	data := []byte(`<person id="p1"><contact><email>a@example.com</email></contact></person>`)
 	res := NewXMLParser().ParseWithResult(t.Context(), "person.xml", data)
-	assertXMLTexts(t, res, "id: p1\nemail: a@example.com")
+	assertItemTexts(t, res, "id: p1\nemail: a@example.com")
 }
 
 func TestXMLParser_MultipleRepeatingGroups(t *testing.T) {
@@ -381,7 +354,7 @@ func TestXMLParser_MultipleRepeatingGroups(t *testing.T) {
   <movie><title>D</title></movie>
 </root>`)
 	res := NewXMLParser().ParseWithResult(t.Context(), "catalog.xml", data)
-	assertXMLTexts(t, res, "title: A", "title: B", "title: C", "title: D")
+	assertItemTexts(t, res, "title: A", "title: B", "title: C", "title: D")
 }
 
 func TestXMLParser_MultipleRepeatingGroupsDocumentOrder(t *testing.T) {
@@ -392,7 +365,7 @@ func TestXMLParser_MultipleRepeatingGroupsDocumentOrder(t *testing.T) {
   <movie><title>D</title></movie>
 </root>`)
 	res := NewXMLParser().ParseWithResult(t.Context(), "catalog.xml", data)
-	assertXMLTexts(t, res, "title: A", "title: C", "title: B", "title: D")
+	assertItemTexts(t, res, "title: A", "title: C", "title: B", "title: D")
 }
 
 func TestXMLParser_SiblingsBetweenRecordsAreKept(t *testing.T) {
@@ -407,7 +380,7 @@ func TestXMLParser_SiblingsBetweenRecordsAreKept(t *testing.T) {
 		{"repeated leaves", `<root><tag>a</tag><tag>b</tag><row><v>A</v></row><row><v>B</v></row></root>`, []string{"tag: a\ntag: b", "v: A", "v: B"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assertXMLTexts(t, NewXMLParser().ParseWithResult(t.Context(), "rows.xml", []byte(tc.data)), tc.want...)
+			assertItemTexts(t, NewXMLParser().ParseWithResult(t.Context(), "rows.xml", []byte(tc.data)), tc.want...)
 		})
 	}
 }
@@ -424,7 +397,7 @@ func TestXMLParser_ContainerAttributesReachEveryRecord(t *testing.T) {
 		{"only attributes", `<list id="7"><row/><row/></list>`, []string{"id: 7"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assertXMLTexts(t, NewXMLParser().ParseWithResult(t.Context(), "list.xml", []byte(tc.data)), tc.want...)
+			assertItemTexts(t, NewXMLParser().ParseWithResult(t.Context(), "list.xml", []byte(tc.data)), tc.want...)
 		})
 	}
 }
@@ -432,7 +405,7 @@ func TestXMLParser_ContainerAttributesReachEveryRecord(t *testing.T) {
 func TestXMLParser_CommentsDoNotSplitText(t *testing.T) {
 	data := `<root><p>` + strings.Repeat("ab<!---->", 1000) + `<b>x</b>tail</p></root>`
 	res := NewXMLParser().ParseWithResult(t.Context(), "comments.xml", []byte(data))
-	assertXMLTexts(t, res, strings.Repeat("ab", 1000)+"\nb: x\ntail")
+	assertItemTexts(t, res, strings.Repeat("ab", 1000)+"\nb: x\ntail")
 }
 
 func TestXMLParser_RepeatedLeafSiblingsStayOneRecord(t *testing.T) {
@@ -445,7 +418,7 @@ func TestXMLParser_RepeatedLeafSiblingsStayOneRecord(t *testing.T) {
 	}
 	b.WriteString(`</book>`)
 	res := NewXMLParser().ParseWithResult(t.Context(), "authors.xml", []byte(b.String()))
-	got := xmlTexts(t, res)
+	got := itemTexts(t, res)
 	if len(got) != 1 {
 		t.Fatalf("got %d items, want 1", len(got))
 	}
@@ -461,7 +434,7 @@ func TestXMLParser_ExcessiveNestingFallsBackToRawText(t *testing.T) {
 	depth := maxXMLDepth + 1
 	data := []byte(strings.Repeat("<n>", depth) + "x" + strings.Repeat("</n>", depth))
 	res := NewXMLParser().ParseWithResult(t.Context(), "deep.xml", data)
-	assertXMLTexts(t, res, string(data))
+	assertItemTexts(t, res, string(data))
 }
 
 func TestXMLParser_FlatOutputLimitFallsBackToRawText(t *testing.T) {
@@ -471,11 +444,11 @@ func TestXMLParser_FlatOutputLimitFallsBackToRawText(t *testing.T) {
 
 	over := []byte(`<root><a>hello world this flattened line is too long</a></root>`)
 	res := NewXMLParser().ParseWithResult(t.Context(), "over.xml", over)
-	assertXMLTexts(t, res, string(over))
+	assertItemTexts(t, res, string(over))
 
 	under := []byte(`<root><a>ok</a></root>`)
 	res = NewXMLParser().ParseWithResult(t.Context(), "under.xml", under)
-	assertXMLTexts(t, res, "a: ok")
+	assertItemTexts(t, res, "a: ok")
 }
 
 func TestXMLParser_HeldKeyPrefixesCountTowardFlatLimit(t *testing.T) {
@@ -486,7 +459,7 @@ func TestXMLParser_HeldKeyPrefixesCountTowardFlatLimit(t *testing.T) {
 	// The empty siblings emit nothing, so only the nested keys grow.
 	over := "<root><b>ok</b>" + strings.Repeat("<longername><b/>", 5) + strings.Repeat("</longername>", 5) + "</root>"
 	res := NewXMLParser().ParseWithResult(t.Context(), "over.xml", []byte(over))
-	assertXMLTexts(t, res, over)
+	assertItemTexts(t, res, over)
 
 	// Sibling keys are released before the next one is held.
 	var under strings.Builder
@@ -496,5 +469,52 @@ func TestXMLParser_HeldKeyPrefixesCountTowardFlatLimit(t *testing.T) {
 	}
 	under.WriteString("</root>")
 	res = NewXMLParser().ParseWithResult(t.Context(), "under.xml", []byte(under.String()))
-	assertXMLTexts(t, res, "b: ok")
+	assertItemTexts(t, res, "b: ok")
+}
+
+func TestXMLParser_EmptyRecordsDoNotFormatInheritedAttrs(t *testing.T) {
+	const attrs = 1000
+	var doc strings.Builder
+	inherited := make([]xml.Attr, 0, attrs)
+	want := make([]string, 0, attrs)
+	doc.WriteString("<root")
+	for i := 0; i < attrs; i++ {
+		name := "a" + strconv.Itoa(i)
+		inherited = append(inherited, xml.Attr{Name: xml.Name{Local: name}, Value: "x"})
+		want = append(want, name+": x")
+		doc.WriteString(" " + name + `="x"`)
+	}
+	doc.WriteString(">" + strings.Repeat("<r/>", 1000) + "</root>")
+
+	n := 0
+	allocs := testing.AllocsPerRun(10, func() {
+		text, err := flattenXMLElem(inherited, &xmlElem{name: "r"}, &n)
+		if text != "" || err != nil {
+			t.Fatalf("empty record = %q, %v", text, err)
+		}
+	})
+	if allocs >= attrs {
+		t.Errorf("an empty record made %v allocations for %d inherited attributes", allocs, attrs)
+	}
+	if n != 0 {
+		t.Errorf("empty records counted %d bytes toward the limit", n)
+	}
+
+	res := NewXMLParser().ParseWithResult(t.Context(), "empty.xml", []byte(doc.String()))
+	assertItemTexts(t, res, strings.Join(want, "\n"))
+}
+
+func TestXMLParser_InheritedAttrsCountTowardFlatLimit(t *testing.T) {
+	orig := maxXMLFlatBytes
+	t.Cleanup(func() { maxXMLFlatBytes = orig })
+
+	// Each record flattens to "id: 1\nb: ok", 11 bytes.
+	data := `<root id="1"><r><b>ok</b></r><r/><r><b>ok</b></r></root>`
+	maxXMLFlatBytes = 22
+	res := NewXMLParser().ParseWithResult(t.Context(), "under.xml", []byte(data))
+	assertItemTexts(t, res, "id: 1\nb: ok", "id: 1\nb: ok")
+
+	maxXMLFlatBytes = 21
+	res = NewXMLParser().ParseWithResult(t.Context(), "over.xml", []byte(data))
+	assertItemTexts(t, res, data)
 }

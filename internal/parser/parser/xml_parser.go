@@ -385,19 +385,33 @@ func (a *xmlFlatAcc) release(key string) {
 }
 
 // flattenXMLElem puts the inherited attributes before the element's own lines.
-// An element with no lines of its own flattens to nothing.
+// An element with no lines of its own flattens to nothing, and the inherited
+// attributes are not formatted for it: a list can hold many empty records.
 func flattenXMLElem(inherited []xml.Attr, el *xmlElem, n *int) (string, error) {
+	own := xmlFlatAcc{n: *n}
+	if err := writeXMLFlat("", el, &own); err != nil {
+		return "", err
+	}
+	if len(own.lines) == 0 {
+		return "", nil
+	}
+	if len(inherited) == 0 {
+		*n = own.n
+		return strings.Join(own.lines, "\n"), nil
+	}
 	acc := xmlFlatAcc{n: *n}
 	if err := writeXMLAttrs("", inherited, &acc); err != nil {
 		return "", err
 	}
-	own := len(acc.lines)
-	if err := writeXMLFlat("", el, &acc); err != nil {
-		return "", err
+	extra := own.n - *n
+	if len(acc.lines) > 0 {
+		extra++
 	}
-	if len(acc.lines) == own {
-		return "", nil
+	if acc.n+extra > maxXMLFlatBytes {
+		return "", errXMLFlatTooLarge
 	}
+	acc.n += extra
+	acc.lines = append(acc.lines, own.lines...)
 	*n = acc.n
 	return strings.Join(acc.lines, "\n"), nil
 }

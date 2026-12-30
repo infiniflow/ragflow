@@ -117,57 +117,87 @@ func GetFileType(filename string) FileType {
 		return FileTypeVIDEO
 	}
 
-	switch suffix {
-	case "pdf":
-		return FileTypePDF
-	case "xls":
-		return FileTypeXLS
-	case "xlsx":
-		return FileTypeXLSX
-	case "csv":
-		return FileTypeCSV
-	case "doc":
-		return FileTypeDOC
-	case "docx":
-		return FileTypeDOCX
-	case "ppt":
-		return FileTypePPT
-	case "pptx":
-		return FileTypePPTX
-	case "html", "htm":
-		return FileTypeHTML
-	case "md", "markdown", "mdx":
-		return FileTypeMarkdown
-	case "txt", "py", "js", "java", "c", "cpp", "h", "php",
-		"go", "ts", "sh", "cs", "kt", "sql":
-		return FileTypeTXT
-	case "epub":
-		return FileTypeEPUB
-	case "json", "jsonl", "ldjson":
-		return FileTypeJSON
-	case "xml":
-		return FileTypeXML
-	case "eml", "msg":
-		return FileTypeEMAIL
-	case "da", "wave", "wav", "mp3", "aac", "flac", "ogg",
-		"aiff", "au", "midi", "wma", "ape", "alac", "wv", "opus":
-		return FileTypeAURAL
-	case "png", "jpg", "jpeg", "gif", "bmp":
-		return FileTypeVISUAL
-	case "tiff", "tif", "webp", "svg", "ico":
-		return FileTypeVISUAL
-	case "avif", "heic", "apng", "wmf", "emf", "wmz", "emz":
-		return FileTypeVISUAL
-	default:
-		return FileTypeOTHER
+	if ft, ok := builtinFileTypes[suffix]; ok {
+		return ft
 	}
+	return FileTypeOTHER
+}
+
+// builtinFileTypes maps a lowercase extension to its built-in FileType.
+var builtinFileTypes = map[string]FileType{
+	"pdf":      FileTypePDF,
+	"xls":      FileTypeXLS,
+	"xlsx":     FileTypeXLSX,
+	"csv":      FileTypeCSV,
+	"doc":      FileTypeDOC,
+	"docx":     FileTypeDOCX,
+	"ppt":      FileTypePPT,
+	"pptx":     FileTypePPTX,
+	"html":     FileTypeHTML,
+	"htm":      FileTypeHTML,
+	"md":       FileTypeMarkdown,
+	"markdown": FileTypeMarkdown,
+	"mdx":      FileTypeMarkdown,
+	"txt":      FileTypeTXT,
+	"py":       FileTypeTXT,
+	"js":       FileTypeTXT,
+	"java":     FileTypeTXT,
+	"c":        FileTypeTXT,
+	"cpp":      FileTypeTXT,
+	"h":        FileTypeTXT,
+	"php":      FileTypeTXT,
+	"go":       FileTypeTXT,
+	"ts":       FileTypeTXT,
+	"sh":       FileTypeTXT,
+	"cs":       FileTypeTXT,
+	"kt":       FileTypeTXT,
+	"sql":      FileTypeTXT,
+	"epub":     FileTypeEPUB,
+	"json":     FileTypeJSON,
+	"jsonl":    FileTypeJSON,
+	"ldjson":   FileTypeJSON,
+	"xml":      FileTypeXML,
+	"eml":      FileTypeEMAIL,
+	"msg":      FileTypeEMAIL,
+	"da":       FileTypeAURAL,
+	"wave":     FileTypeAURAL,
+	"wav":      FileTypeAURAL,
+	"mp3":      FileTypeAURAL,
+	"aac":      FileTypeAURAL,
+	"flac":     FileTypeAURAL,
+	"ogg":      FileTypeAURAL,
+	"aiff":     FileTypeAURAL,
+	"au":       FileTypeAURAL,
+	"midi":     FileTypeAURAL,
+	"wma":      FileTypeAURAL,
+	"ape":      FileTypeAURAL,
+	"alac":     FileTypeAURAL,
+	"wv":       FileTypeAURAL,
+	"opus":     FileTypeAURAL,
+	"png":      FileTypeVISUAL,
+	"jpg":      FileTypeVISUAL,
+	"jpeg":     FileTypeVISUAL,
+	"gif":      FileTypeVISUAL,
+	"bmp":      FileTypeVISUAL,
+	"tiff":     FileTypeVISUAL,
+	"tif":      FileTypeVISUAL,
+	"webp":     FileTypeVISUAL,
+	"svg":      FileTypeVISUAL,
+	"ico":      FileTypeVISUAL,
+	"avif":     FileTypeVISUAL,
+	"heic":     FileTypeVISUAL,
+	"apng":     FileTypeVISUAL,
+	"wmf":      FileTypeVISUAL,
+	"emf":      FileTypeVISUAL,
+	"wmz":      FileTypeVISUAL,
+	"emz":      FileTypeVISUAL,
 }
 
 // extensionFileTypes holds extra extension→FileType mappings registered by
 // editions (e.g. enterprise) that the community build does not know about.
-// Lookups consult this map before the built-in switch, so an edition can add
+// Lookups consult this map before builtinFileTypes, so an edition can add
 // brand-new types or redirect an existing extension without the community
-// switch changing.
+// table changing.
 var extensionFileTypes = map[string]FileType{}
 
 // RegisterExtensionFileType registers an additional extension→FileType mapping.

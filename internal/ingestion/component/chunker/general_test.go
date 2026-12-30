@@ -297,6 +297,17 @@ func TestGeneralStrategyForFileType(t *testing.T) {
 	}
 }
 
+func TestIsKnownGeneralFileType(t *testing.T) {
+	for _, ft := range []string{"xml", "XML", " xml ", "json", "txt", "pdf"} {
+		if !isKnownGeneralFileType(ft) {
+			t.Errorf("isKnownGeneralFileType(%q) = false, want true", ft)
+		}
+	}
+	if isKnownGeneralFileType("application/x-custom") {
+		t.Errorf("isKnownGeneralFileType(unknown) = true, want false")
+	}
+}
+
 func TestGeneralChunkerLogsUnknownFileTypeFallback(t *testing.T) {
 	core, logs := observer.New(zap.DebugLevel)
 	originalLogger := common.Logger
@@ -332,6 +343,20 @@ func TestGeneralChunkerLogsUnknownFileTypeFallback(t *testing.T) {
 	}
 	if logs.FilterMessage("GeneralChunker: unknown file_type; using text fallback").Len() != 0 {
 		t.Fatalf("canonical text fallback emitted unknown-file diagnostic: %v", logs.All())
+	}
+
+	logs.TakeAll()
+	_, err = component.Invoke(t.Context(), nil, map[string]any{
+		"name":          "document.xml",
+		"file_type":     "xml",
+		"output_format": "json",
+		"json":          []map[string]any{{"text": "alpha", "doc_type_kwd": "text"}},
+	})
+	if err != nil {
+		t.Fatalf("Invoke XML file type: %v", err)
+	}
+	if logs.FilterMessage("GeneralChunker: unknown file_type; using text fallback").Len() != 0 {
+		t.Fatalf("XML emitted unknown-file diagnostic: %v", logs.All())
 	}
 }
 

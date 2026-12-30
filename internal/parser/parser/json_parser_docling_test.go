@@ -58,7 +58,7 @@ func TestJSONParser_ImportsDoclingReadingOrder(t *testing.T) {
 	if res.Err != nil {
 		t.Fatal(res.Err)
 	}
-	assertJSONTexts(t, res, "Results\n", "A repeated paragraph\n", "A repeated paragraph\n")
+	assertItemTexts(t, res, "Results\n", "A repeated paragraph\n", "A repeated paragraph\n")
 	if res.File["page_count"] != 2 || res.File["name"] != name || res.File["size"] != len(data) {
 		t.Fatalf("unexpected file metadata: %#v", res.File)
 	}
@@ -90,7 +90,7 @@ func TestJSONParser_DoclingKeepsPageWhenGeometryIsInvalid(t *testing.T) {
 		]}]
 	}`)
 	res := NewJSONParser().ParseWithResult(t.Context(), "report.json", data)
-	assertJSONTexts(t, res, "Text without a usable box\n")
+	assertItemTexts(t, res, "Text without a usable box\n")
 	item := res.JSON[0].ToMap()
 	if item["page_number"] != 2 || item["positions"] != nil || item["_pdf_positions"] != nil {
 		t.Fatalf("unexpected page metadata: %#v", item)
@@ -101,8 +101,8 @@ func TestJSONParser_DoclingDetectionKeepsOrdinaryRecords(t *testing.T) {
 	p := NewJSONParser()
 	ordinary := `{"body":{"children":[]},"schema_name":"OtherDocument","texts":[]}`
 	docling := `{"body":{"children":[]},"schema_name":"DoclingDocument","texts":[]}`
-	assertJSONTexts(t, p.ParseWithResult(t.Context(), "other.json", []byte(ordinary)), ordinary)
-	assertJSONTexts(t, p.ParseWithResult(t.Context(), "records.jsonl", []byte(docling+"\n")), docling)
+	assertItemTexts(t, p.ParseWithResult(t.Context(), "other.json", []byte(ordinary)), ordinary)
+	assertItemTexts(t, p.ParseWithResult(t.Context(), "records.jsonl", []byte(docling+"\n")), docling)
 }
 
 func TestJSONParser_DoclingPreservesTablesWithCaptionsAndProvenance(t *testing.T) {
@@ -247,7 +247,7 @@ func TestJSONParser_DoclingEmptyTableFallsBackToCaption(t *testing.T) {
 	if res.Err != nil {
 		t.Fatal(res.Err)
 	}
-	assertJSONTexts(t, res, "Table 2: Empty placeholder")
+	assertItemTexts(t, res, "Table 2: Empty placeholder")
 }
 
 func TestJSONParser_DoclingPreservesPictures(t *testing.T) {
@@ -398,7 +398,7 @@ func TestJSONParser_DoclingInlineGroupSkipsBlankFragmentProvenance(t *testing.T)
 	if res.Err != nil {
 		t.Fatal(res.Err)
 	}
-	assertJSONTexts(t, res, "Body\n")
+	assertItemTexts(t, res, "Body\n")
 	item := res.JSON[0].ToMap()
 	wantPos := [][]any{{2, 20.0, 80.0, 30.0, 45.0}}
 	if item["page_number"] != 2 || !reflect.DeepEqual(item["positions"], wantPos) ||
