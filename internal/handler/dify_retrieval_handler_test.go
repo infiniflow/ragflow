@@ -231,6 +231,21 @@ func setupDifyTestNoAuth() (*DifyRetrievalHandler, *gin.Engine) {
 
 // --- Tests ---
 
+func postDifyRetrieval(r *gin.Engine, body string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	req, _ := http.NewRequest("POST", "/api/v1/dify/retrieval", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	return w
+}
+
+func migrateDifyMetadataFields(t *testing.T) {
+	t.Helper()
+	if err := dao.DB.AutoMigrate(&entity.DatasetMetadataField{}); err != nil {
+		t.Fatalf("migrate metadata field table: %v", err)
+	}
+}
+
 func TestDifyRetrieval_HealthCheck(t *testing.T) {
 	_, r := setupDifyTest(t, "user1")
 	w := httptest.NewRecorder()
@@ -255,10 +270,7 @@ func TestDifyRetrieval_HealthCheck(t *testing.T) {
 func TestDifyRetrieval_Basic(t *testing.T) {
 	_, r := setupDifyTest(t, "user1")
 	body := `{"knowledge_id": "kb1", "query": "test question"}`
-	w := httptest.NewRecorder()
-	req, _ := http.NewRequest("POST", "/api/v1/dify/retrieval", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	r.ServeHTTP(w, req)
+	w := postDifyRetrieval(r, body)
 
 	if w.Code != http.StatusOK {
 		t.Errorf("expected 200, got %d: %s", w.Code, w.Body.String())
@@ -285,10 +297,7 @@ func TestDifyRetrieval_IncludesCustomDocumentMetadata(t *testing.T) {
 		},
 	}
 	body := `{"knowledge_id": "kb1", "query": "test question"}`
-	w := httptest.NewRecorder()
-	req, _ := http.NewRequest("POST", "/api/v1/dify/retrieval", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	r.ServeHTTP(w, req)
+	w := postDifyRetrieval(r, body)
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
@@ -877,9 +886,7 @@ func TestDifyRetrieval_MembershipConditionSkipsDocumentUniverse(t *testing.T) {
 // condition is a 400 and must not charge a metadata read.
 func TestDifyRetrieval_InvalidMetadataConditionIsBadRequestWithoutMetadataRead(t *testing.T) {
 	h, r := setupDifyTest(t, "user1")
-	if err := dao.DB.AutoMigrate(&entity.DatasetMetadataField{}); err != nil {
-		t.Fatalf("migrate metadata field table: %v", err)
-	}
+	migrateDifyMetadataFields(t)
 	mock := &mockMetadataUniverseService{}
 	h.metadataSvc = mock
 	// "start with" without a value is rejected by NormalizeMetaConditions.
@@ -932,9 +939,7 @@ func TestDifyRetrieval_DifyMetadataConditions(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			h, r := setupDifyTest(t, "user1")
-			if err := dao.DB.AutoMigrate(&entity.DatasetMetadataField{}); err != nil {
-				t.Fatalf("migrate metadata field table: %v", err)
-			}
+			migrateDifyMetadataFields(t)
 			createDifyTestDocument(t, "doc1")
 			createDifyTestDocument(t, "doc2")
 			h.metadataSvc = &mockMetadataUniverseService{
@@ -947,10 +952,7 @@ func TestDifyRetrieval_DifyMetadataConditions(t *testing.T) {
 			}
 			docIDs := captureDifyRetrievalDocIDs(h)
 			body := `{"knowledge_id":"kb1","query":"test","metadata_condition":` + tc.condition + `}`
-			w := httptest.NewRecorder()
-			req, _ := http.NewRequest("POST", "/api/v1/dify/retrieval", strings.NewReader(body))
-			req.Header.Set("Content-Type", "application/json")
-			r.ServeHTTP(w, req)
+			w := postDifyRetrieval(r, body)
 			if w.Code != http.StatusOK {
 				t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
 			}
