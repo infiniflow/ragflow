@@ -34,18 +34,6 @@ func newAMDTokenLabForTest(baseURL string) *AMDTokenLabModel {
 	)
 }
 
-// assertAMDTokenLabHeaders checks the key and the attribution header that
-// every request to AMD Token Lab must carry.
-func assertAMDTokenLabHeaders(t *testing.T, r *http.Request) {
-	t.Helper()
-	if got := r.Header.Get("Authorization"); got != "Bearer sk-gw-test" {
-		t.Errorf("Authorization=%q", got)
-	}
-	if got := r.Header.Get("X-Source"); got != "ragflow" {
-		t.Errorf("X-Source=%q, want ragflow", got)
-	}
-}
-
 func TestAMDTokenLabName(t *testing.T) {
 	if got := newAMDTokenLabForTest("http://unused").Name(); got != "amd-tokenlab" {
 		t.Errorf("Name()=%q", got)
@@ -88,7 +76,7 @@ func TestAMDTokenLabChatSendsAPIKeyAndSource(t *testing.T) {
 		if r.URL.Path != "/chat/completions" {
 			t.Errorf("path=%s", r.URL.Path)
 		}
-		assertAMDTokenLabHeaders(t, r)
+		assertAttributedRequest(t, r, "X-Source", "ragflow")
 		var body struct {
 			Model string `json:"model"`
 		}
@@ -130,7 +118,7 @@ func TestAMDTokenLabStreamSendsSource(t *testing.T) {
 		if r.URL.Path != "/chat/completions" {
 			t.Errorf("path=%s", r.URL.Path)
 		}
-		assertAMDTokenLabHeaders(t, r)
+		assertAttributedRequest(t, r, "X-Source", "ragflow")
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = io.WriteString(w, strings.Join([]string{
 			`data: {"choices":[{"delta":{"content":"po"}}]}`,
@@ -170,7 +158,7 @@ func TestAMDTokenLabListModelsKeepsTextModels(t *testing.T) {
 		if r.Method != http.MethodGet || r.URL.Path != "/models" {
 			t.Errorf("%s %s", r.Method, r.URL.Path)
 		}
-		assertAMDTokenLabHeaders(t, r)
+		assertAttributedRequest(t, r, "X-Source", "ragflow")
 		entry := func(id string, contextLength int, input, output []string) map[string]any {
 			return map[string]any{
 				"id":             id,

@@ -34,25 +34,13 @@ func newRadeonCloudForTest(baseURL string) *RadeonCloudModel {
 	)
 }
 
-// assertRadeonCloudHeaders checks the key and the attribution header that
-// every request to Radeon Cloud must carry.
-func assertRadeonCloudHeaders(t *testing.T, r *http.Request) {
-	t.Helper()
-	if got := r.Header.Get("Authorization"); got != "Bearer sk-gw-test" {
-		t.Errorf("Authorization=%q", got)
-	}
-	if got := r.Header.Get("X-Source"); got != "ragflow" {
-		t.Errorf("X-Source=%q, want ragflow", got)
-	}
-}
-
 func TestRadeonCloudChatSendsAPIKeyAndSource(t *testing.T) {
 	withSSRFBypass(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/chat/completions" {
 			t.Errorf("path=%s", r.URL.Path)
 		}
-		assertRadeonCloudHeaders(t, r)
+		assertAttributedRequest(t, r, "X-Source", "ragflow")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"id":      "chat-radeon-cloud",
 			"choices": []map[string]any{{"message": map[string]any{"content": "pong"}}},
@@ -85,7 +73,7 @@ func TestRadeonCloudStreamSendsSource(t *testing.T) {
 		if r.URL.Path != "/chat/completions" {
 			t.Errorf("path=%s", r.URL.Path)
 		}
-		assertRadeonCloudHeaders(t, r)
+		assertAttributedRequest(t, r, "X-Source", "ragflow")
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = io.WriteString(w, strings.Join([]string{
 			`data: {"choices":[{"delta":{"content":"po"}}]}`,
@@ -128,7 +116,7 @@ func TestRadeonCloudListModelsUsesReportedModalities(t *testing.T) {
 		if r.Method != http.MethodGet || r.URL.Path != "/models" {
 			t.Errorf("%s %s", r.Method, r.URL.Path)
 		}
-		assertRadeonCloudHeaders(t, r)
+		assertAttributedRequest(t, r, "X-Source", "ragflow")
 		entry := func(id string, contextLength int, input, output []string) map[string]any {
 			return map[string]any{
 				"id":             id,

@@ -36,6 +36,18 @@ func withSSRFBypass(t *testing.T) {
 	t.Setenv(common.EnvAllowAnyHost, "true")
 }
 
+// assertAttributedRequest checks the test API key and the header by which a
+// provider tells RAGFlow's requests from others.
+func assertAttributedRequest(t *testing.T, r *http.Request, header, value string) {
+	t.Helper()
+	if got := r.Header.Get("Authorization"); got != "Bearer "+testAPIKey {
+		t.Errorf("Authorization=%q", got)
+	}
+	if got := r.Header.Get(header); got != value {
+		t.Errorf("%s=%q, want %q", header, got, value)
+	}
+}
+
 func newStaticBodyServer(t *testing.T, body string) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

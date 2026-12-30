@@ -84,15 +84,19 @@ func newCompatibleGateway(t *testing.T) *compatibleGateway {
 }
 
 // sentChatBody makes one chat call and returns the payload the gateway received.
-func (g *compatibleGateway) sentChatBody(t *testing.T, driver ModelDriver, modelName string, cfg *ChatConfig, stream bool) map[string]any {
+// Without messages it sends a single user message.
+func (g *compatibleGateway) sentChatBody(t *testing.T, driver ModelDriver, modelName string, cfg *ChatConfig, stream bool, messages ...Message) map[string]any {
 	t.Helper()
-	apiConfig, prompt := &APIConfig{ApiKey: &testAPIKey}, []Message{{Role: "user", Content: "ping"}}
+	if len(messages) == 0 {
+		messages = []Message{{Role: "user", Content: "ping"}}
+	}
+	apiConfig := &APIConfig{ApiKey: &testAPIKey}
 	var err error
 	if stream {
 		discard := func(*string, *string) error { return nil }
-		err = driver.ChatStreamlyWithSender(t.Context(), modelName, prompt, apiConfig, cfg, nil, discard)
+		err = driver.ChatStreamlyWithSender(t.Context(), modelName, messages, apiConfig, cfg, nil, discard)
 	} else {
-		_, err = driver.ChatWithMessages(t.Context(), modelName, prompt, apiConfig, cfg, nil)
+		_, err = driver.ChatWithMessages(t.Context(), modelName, messages, apiConfig, cfg, nil)
 	}
 	if err != nil {
 		t.Fatalf("chat with %s (stream=%t): %v", modelName, stream, err)

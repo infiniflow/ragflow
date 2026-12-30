@@ -19,8 +19,11 @@ package models
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -75,6 +78,54 @@ func TestBaseModelEndpointURLUsesConfiguredBase(t *testing.T) {
 	}
 	if userURL != "https://api.minimax.io/v1/text/chatcompletion_v2" {
 		t.Errorf("EndpointURL(user base)=%q, want the user base without a duplicated version", userURL)
+	}
+}
+
+// fetchModelList returns the entries of "data". A missing URL suffix, a refused
+// key and an answer without a list are errors.
+func TestFetchModelList(t *testing.T) {
+	cases := []struct {
+		name    string
+		suffix  string
+		status  int
+		answer  string
+		want    []string
+		wantErr string
+	}{
+		{"list", " /models/ ", http.StatusOK, `{"data":[{"id":"a"},{"id":"b"}]}`, []string{"a", "b"}, ""},
+		{"empty list", "models", http.StatusOK, `{"data":[]}`, nil, ""},
+		{"no suffix", " / ", http.StatusOK, `{"data":[]}`, nil, "test: models URL suffix is not configured"},
+		{"refused key", "models", http.StatusUnauthorized, `{"data":[]}`, nil, "status 401"},
+		{"no list", "models", http.StatusOK, `{"success":true}`, nil, "invalid models list format"},
+		{"no JSON", "models", http.StatusOK, `<html></html>`, nil, "failed to parse response"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/models" {
+					t.Errorf("path=%s", r.URL.Path)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.answer)
+			}))
+			defer server.Close()
+
+			base := &BaseModel{BaseURL: map[string]string{"default": server.URL}, URLSuffix: URLSuffix{Models: tc.suffix}, httpClient: server.Client()}
+			items, err := fetchModelList[ModelListItem](t.Context(), base, "test", &APIConfig{ApiKey: &testAPIKey})
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err=%v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			var got []string
+			for _, item := range items {
+				got = append(got, item.ID)
+			}
+			if err != nil || !slices.Equal(got, tc.want) {
+				t.Errorf("models=%v err=%v, want %v", got, err, tc.want)
+			}
+		})
 	}
 }
 
