@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"ragflow/internal/entity"
 )
 
 // ChunkResults projects the shared search hit format of Elasticsearch and OpenSearch.
@@ -57,7 +59,7 @@ func (ChunkResults) GetFields(chunks []map[string]any, fields []string) map[stri
 func projectField(key string, value any) any {
 	switch v := value.(type) {
 	case map[string]any:
-		if key == "extra" {
+		if entity.IsChunkObject(key) {
 			return v
 		}
 		// Rank features are consumed as JSON by the reranker.

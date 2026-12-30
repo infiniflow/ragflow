@@ -874,6 +874,7 @@ func autoMigrateModels() []interface{} {
 		&entity.IngestionTask{},
 		&entity.IngestionTaskLog{},
 		&entity.KnowledgeCompileDataset{},
+		&entity.KnowledgeCompileWriteLock{},
 		&entity.KnowledgeCompileBacklog{},
 		&entity.KnowledgeCompileInflight{},
 		&entity.WikiDocumentDirty{},
@@ -1128,9 +1129,6 @@ func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
 	}
 	if err = runMigrationStep(ctx, db, "Migrate chat channel conversations", MigrateChatChannelConversations); err != nil {
 		return err
-	}
-	if err = runMigrationStep(ctx, db, "Seed system settings", SeedSystemSettings); err != nil {
-		return fmt.Errorf("failed to seed system settings: %w", err)
 	}
 	// Conversation lists filter by dialog and usually order by update time.
 	for _, table := range []string{"conversation", "api_4_conversation"} {

@@ -174,14 +174,6 @@ func (d *ChunkDoc) UnmarshalJSON(data []byte) error {
 		delete(raw, key)
 	}
 	*d = ChunkDoc(decoded)
-	if value, ok := raw["extra"]; ok {
-		delete(raw, "extra")
-		extra, err := entity.DecodeChunkExtra(value)
-		if err != nil {
-			return fmt.Errorf("chunk extra: %w", err)
-		}
-		d.Extra = extra
-	}
 	// A JSON `media_ref: {}` decodes into a non-nil zero value. Normalize it
 	// back to nil so an empty object keeps meaning "no reference"; partially
 	// filled references stay and are rejected by the materializer. A
@@ -196,7 +188,19 @@ func (d *ChunkDoc) UnmarshalJSON(data []byte) error {
 	if len(raw) > 0 {
 		d.Fields = make(map[string]any, len(raw))
 		for k, v := range raw {
-			d.Fields[k] = decodeField(v)
+			if entity.IsChunkObject(k) {
+				d.Fields[k] = v
+			} else {
+				d.Fields[k] = decodeField(v)
+			}
+		}
+		if err := entity.NormalizeChunkMetadata(d.Fields); err != nil {
+			return err
+		}
+		d.Extra, _ = d.Fields["extra"].(map[string]any)
+		delete(d.Fields, "extra")
+		if len(d.Fields) == 0 {
+			d.Fields = nil
 		}
 	}
 	return nil

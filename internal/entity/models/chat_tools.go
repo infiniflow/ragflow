@@ -73,7 +73,7 @@ const (
 )
 
 // ChatWithTools runs the non-streaming tool-calling loop.
-func (cm *ChatModel) ChatWithTools(ctx context.Context, system string, history []Message, chatCfg *ChatConfig) (string, int, error) {
+func (cm *ChatModel) ChatWithTools(ctx context.Context, system string, history []Message, chatCfg *ChatConfig, tasks ...ModelCallTask) (string, int, error) {
 	tc := cm.ToolConfig
 	if tc == nil {
 		return "", 0, fmt.Errorf("ChatWithTools called without bound tools")
@@ -110,7 +110,7 @@ func (cm *ChatModel) ChatWithTools(ctx context.Context, system string, history [
 		h := make([]Message, len(baseHistory))
 		copy(h, baseHistory)
 
-		answer, tokens, err := runToolLoop(ctx, cm, h, toolsList, chatCfg, maxRounds)
+		answer, tokens, err := runToolLoop(ctx, cm, h, toolsList, chatCfg, maxRounds, tasks...)
 		if err == nil {
 			return answer, tokens, nil
 		}
@@ -121,7 +121,7 @@ func (cm *ChatModel) ChatWithTools(ctx context.Context, system string, history [
 	return "", 0, fmt.Errorf("ChatWithTools failed after %d retries", maxRetries)
 }
 
-func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsList interface{}, chatCfg *ChatConfig, maxRounds int) (string, int, error) {
+func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsList interface{}, chatCfg *ChatConfig, maxRounds int, tasks ...ModelCallTask) (string, int, error) {
 	// Aggregate prompt/completion/total across all tool-calling rounds so
 	// multi-round tool conversations report the cumulative grand total instead
 	// of overwriting earlier rounds.
@@ -153,7 +153,7 @@ func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsLis
 		tcChoice := "auto"
 		cfg.ToolChoice = &tcChoice
 
-		resp, err := cm.ChatWithMessages(ctx, history, &cfg, nil)
+		resp, err := cm.ChatWithMessages(ctx, history, &cfg, nil, tasks...)
 		if err != nil {
 			return "", totalTokens, fmt.Errorf("round %d: %w", round, err)
 		}
@@ -209,7 +209,7 @@ func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsLis
 	cfg := *chatCfg
 	cfg.Tools = nil
 	cfg.ToolChoice = nil
-	resp, err := cm.ChatWithMessages(ctx, history, &cfg, nil)
+	resp, err := cm.ChatWithMessages(ctx, history, &cfg, nil, tasks...)
 	if err != nil {
 		return "", totalTokens, fmt.Errorf("final call: %w", err)
 	}
@@ -233,7 +233,7 @@ func terminalSet(cm *ChatModel) map[string]struct{} {
 }
 
 // ChatStreamlyWithTools runs the streaming tool-calling loop.
-func (cm *ChatModel) ChatStreamlyWithTools(ctx context.Context, system string, history []Message, chatCfg *ChatConfig, sender func(*string, *string) error) (int, error) {
+func (cm *ChatModel) ChatStreamlyWithTools(ctx context.Context, system string, history []Message, chatCfg *ChatConfig, sender func(*string, *string) error, tasks ...ModelCallTask) (int, error) {
 	tc := cm.ToolConfig
 	if tc == nil {
 		return 0, fmt.Errorf("ChatStreamlyWithTools called without bound tools")
@@ -270,7 +270,7 @@ func (cm *ChatModel) ChatStreamlyWithTools(ctx context.Context, system string, h
 		h := make([]Message, len(baseHistory))
 		copy(h, baseHistory)
 
-		totalTokens, err := runStreamToolLoop(ctx, cm, h, toolsList, chatCfg, maxRounds, sender)
+		totalTokens, err := runStreamToolLoop(ctx, cm, h, toolsList, chatCfg, maxRounds, sender, tasks...)
 		if err == nil {
 			return totalTokens, nil
 		}
@@ -281,7 +281,7 @@ func (cm *ChatModel) ChatStreamlyWithTools(ctx context.Context, system string, h
 	return 0, fmt.Errorf("ChatStreamlyWithTools failed after %d retries", maxRetries)
 }
 
-func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsList interface{}, chatCfg *ChatConfig, maxRounds int, sender func(*string, *string) error) (int, error) {
+func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsList interface{}, chatCfg *ChatConfig, maxRounds int, sender func(*string, *string) error, tasks ...ModelCallTask) (int, error) {
 	// Aggregate token counts across every tool-calling round (each round is a
 	// separate provider request). Committing per round avoids the previous
 	// bug where a later round's total overwrote earlier rounds.
@@ -360,7 +360,7 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 				}
 			}
 			return nil
-		})
+		}, tasks...)
 		// Close any unclosed think block after stream completes
 		if pendingThinkClose {
 			pendingThinkClose = false
@@ -453,7 +453,7 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 		}
 		exceedTokens += tokenizer.NumTokensFromString(*delta)
 		return sender(delta, nil)
-	})
+	}, tasks...)
 	if pendingThinkClose {
 		thinkClose := "</think>"
 		if closeErr := sender(&thinkClose, nil); err == nil {

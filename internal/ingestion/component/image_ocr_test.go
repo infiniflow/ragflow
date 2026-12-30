@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -666,13 +667,28 @@ func TestImageOCRUnlimitedWithoutURLFailsEarly(t *testing.T) {
 	}
 }
 
-// TestImageOCRZhipuAndXiaomiSupported is a P1 guard: both drivers really parse
+func TestOvisOCR3TruncatedImageDoesNotFailOver(t *testing.T) {
+	// Keep the PNG header so image dispatch can validate the dimensions.
+	data := picturePNG(t)
+	data = data[:len(data)/2]
+	if _, err := decodeDispatchImage(data, false); err != nil {
+		t.Fatal(err)
+	}
+	db, requests := imageOCRFixture(t, "OvisOCR3", false)
+	_, err := extractSelectedImageOCR(t.Context(), db, "tenant-1", "model-b", data)
+	if !errors.Is(err, io.ErrUnexpectedEOF) || ocrFailoverCanRetry(err) || len(requests.list()) != 0 {
+		t.Fatalf("truncated image: err=%v requests=%d", err, len(requests.list()))
+	}
+}
+
+// TestImageOCRSelectedDrivers verifies that the selected drivers can parse
 // images, so the image selector gate must admit them and route to their server.
-func TestImageOCRZhipuAndXiaomiSupported(t *testing.T) {
+func TestImageOCRSelectedDrivers(t *testing.T) {
 	cases := []struct {
 		name, provider, path, response, wantText string
 	}{
 		{"zhipu", "ZHIPU-AI", "/layout_parsing", `{"md_results":"zhipu text"}`, "zhipu text"},
+		{"ovisocr3", "OvisOCR3", "/v1/chat/completions", `{"choices":[{"message":{"content":"ovis text"}}]}`, "ovis text"},
 		{"xiaomi", "XiaomiOCR", "/v1/chat/completions", `{"choices":[{"message":{"content":"xiaomi text"}}]}`, "xiaomi text"},
 	}
 	for _, tc := range cases {
