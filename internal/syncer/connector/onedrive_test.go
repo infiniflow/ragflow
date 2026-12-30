@@ -518,6 +518,26 @@ func onedriveMustTimePointer(t *testing.T, value string) *time.Time {
 	return &parsed
 }
 
+// newOneDriveRetryConnector serves one error followed by a successful read.
+func newOneDriveRetryConnector(status int, retryAfter string) (*OneDriveConnector, *int) {
+	connector := newOneDriveTestConnector()
+	connector.accessToken = "fixture-token"
+	connector.tokenExpiry = time.Now().Add(time.Hour)
+	attempts := 0
+	connector.httpClient = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		attempts++
+		if attempts == 1 {
+			return &http.Response{
+				StatusCode: status,
+				Header:     http.Header{"Retry-After": {retryAfter}},
+				Body:       io.NopCloser(strings.NewReader("throttled")),
+			}, nil
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("ready"))}, nil
+	})}
+	return connector, &attempts
+}
+
 func TestOneDriveRetryAfter(t *testing.T) {
 	for _, tc := range []struct {
 		name, header string
@@ -542,27 +562,17 @@ func TestOneDriveRetryAfter(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				started := time.Now()
-				attempts := 0
-				connector := &OneDriveConnector{
-					accessToken: "fixture-token", tokenExpiry: time.Now().Add(time.Hour),
-					httpClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-						attempts++
-						if attempts == 1 {
-							return &http.Response{StatusCode: tc.status, Header: http.Header{"Retry-After": {tc.header}}, Body: io.NopCloser(strings.NewReader("throttled"))}, nil
-						}
-						return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ready"))}, nil
-					})},
-				}
+				connector, attempts := newOneDriveRetryConnector(tc.status, tc.header)
 				body, err := connector.doGraphRequest(t.Context(), "https://graph.example.test/files", 32)
 				if tc.stop {
 					var throttled *onedriveHTTPError
-					if !errors.As(err, &throttled) || throttled.status != tc.status || attempts != 1 || time.Since(started) != 0 {
-						t.Fatalf("body=%q err=%v attempts=%d elapsed=%v", body, err, attempts, time.Since(started))
+					if !errors.As(err, &throttled) || throttled.status != tc.status || *attempts != 1 || time.Since(started) != 0 {
+						t.Fatalf("body=%q err=%v attempts=%d elapsed=%v", body, err, *attempts, time.Since(started))
 					}
 					return
 				}
-				if err != nil || string(body) != "ready" || attempts != 2 || time.Since(started) != tc.want {
-					t.Fatalf("body=%q err=%v attempts=%d elapsed=%v want=%v", body, err, attempts, time.Since(started), tc.want)
+				if err != nil || string(body) != "ready" || *attempts != 2 || time.Since(started) != tc.want {
+					t.Fatalf("body=%q err=%v attempts=%d elapsed=%v want=%v", body, err, *attempts, time.Since(started), tc.want)
 				}
 			})
 		})
@@ -571,19 +581,12 @@ func TestOneDriveRetryAfter(t *testing.T) {
 
 func TestOneDriveRetryAfterHonorsCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		attempts := 0
-		connector := &OneDriveConnector{
-			accessToken: "fixture-token", tokenExpiry: time.Now().Add(time.Hour),
-			httpClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-				attempts++
-				return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {"60"}}, Body: io.NopCloser(strings.NewReader("throttled"))}, nil
-			})},
-		}
+		connector, attempts := newOneDriveRetryConnector(http.StatusTooManyRequests, "60")
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 		defer cancel()
 		_, err := connector.doGraphRequest(ctx, "https://graph.example.test/files", 32)
-		if !errors.Is(err, context.DeadlineExceeded) || attempts != 1 {
-			t.Fatalf("err=%v attempts=%d", err, attempts)
+		if !errors.Is(err, context.DeadlineExceeded) || *attempts != 1 {
+			t.Fatalf("err=%v attempts=%d", err, *attempts)
 		}
 	})
 }
