@@ -1402,6 +1402,9 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       frequencyPenaltyMessage: '频率惩罚是必填项',
       frequencyPenaltyTip:
         '与存在惩罚类似，这减少了模型频繁重复相同单词的倾向。',
+      repetitionPenalty: '重复惩罚',
+      repetitionPenaltyTip:
+        '惩罚已经出现过的词元。1 表示中性，数值越大重复越少。仅当模型服务商支持该参数（例如 vLLM）时启用。',
       maxTokens: '最大 Token 数',
       maxTokensMessage: '最大 Token 数是必填项',
       maxTokensTip: `模型的最大上下文大小；无效或不正确的值会导致错误。`,

@@ -14,7 +14,7 @@
 //  limitations under the License.
 //
 
-package llmcache
+package models
 
 import (
 	"context"
@@ -62,6 +62,11 @@ func (m *MemoryBackend) Get(_ context.Context, key string) (string, error) {
 	return m.values[key], nil
 }
 
+func (m *MemoryBackend) GetModelCache(ctx context.Context, key string) (string, bool, error) {
+	value, err := m.Get(ctx, key)
+	return value, value != "", err
+}
+
 func (m *MemoryBackend) Set(_ context.Context, key, value string, exp time.Duration) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -72,6 +77,78 @@ func (m *MemoryBackend) Set(_ context.Context, key, value string, exp time.Durat
 		delete(m.expires, key)
 	}
 	return true
+}
+
+func (m *MemoryBackend) SetWithGlobalLimit(_ context.Context, key, value string, exp time.Duration, maxEntries int64) (bool, int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	now := time.Now()
+	if m.zsets[modelCacheIndexKey] == nil {
+		m.zsets[modelCacheIndexKey] = map[string]float64{}
+	}
+	m.removeExpiredCacheEntriesLocked(now)
+
+	m.values[key] = value
+	m.expires[key] = now.Add(exp)
+	m.zsets[modelCacheIndexKey][key] = float64(now.Add(exp).UnixMilli())
+
+	var evictions int64
+	stored := true
+	for int64(len(m.zsets[modelCacheIndexKey])) > maxEntries {
+		oldest, found := m.oldestCacheEntryLocked(key)
+		if !found {
+			break
+		}
+		m.deleteCacheEntryLocked(oldest)
+		evictions++
+		if oldest == key {
+			stored = false
+		}
+	}
+	return stored, evictions, nil
+}
+
+func (m *MemoryBackend) removeExpiredCacheEntriesLocked(now time.Time) {
+	for member, score := range m.zsets[modelCacheIndexKey] {
+		memberExpiry, hasExpiry := m.expires[member]
+		if score > float64(now.UnixMilli()) && (!hasExpiry || now.Before(memberExpiry)) {
+			continue
+		}
+		m.deleteCacheEntryLocked(member)
+	}
+}
+
+func (m *MemoryBackend) oldestCacheEntryLocked(protectedKey string) (string, bool) {
+	var oldest string
+	var oldestScore float64
+	found := false
+	for member, score := range m.zsets[modelCacheIndexKey] {
+		if member == protectedKey && len(m.zsets[modelCacheIndexKey]) > 1 {
+			continue
+		}
+		if !found || score < oldestScore || (score == oldestScore && member < oldest) {
+			oldest = member
+			oldestScore = score
+			found = true
+		}
+	}
+	return oldest, found
+}
+
+func (m *MemoryBackend) deleteCacheEntryLocked(key string) {
+	delete(m.zsets[modelCacheIndexKey], key)
+	delete(m.values, key)
+	delete(m.expires, key)
+}
+
+func (m *MemoryBackend) DeleteWithGlobalLimit(_ context.Context, key string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.zsets[modelCacheIndexKey], key)
+	delete(m.values, key)
+	delete(m.expires, key)
+	return nil
 }
 
 func (m *MemoryBackend) Delete(_ context.Context, key string) bool {

@@ -2524,7 +2524,7 @@ func (s *MemoryService) memoryMessageDenseExpr(ctx context.Context, question str
 	if err := memoryTaskContextError(ctx); err != nil {
 		return nil, err
 	}
-	embeddings, err := embeddingModel.Embed(ctx, models.EmbedRequest{Texts: []string{question}, Query: true}, &models.EmbeddingConfig{Dimension: 0}, nil)
+	embeddings, err := embeddingModel.Embed(ctx, models.EmbedRequest{Texts: []string{question}, Query: true}, &models.EmbeddingConfig{Dimension: 0}, nil, models.ModelCallTaskMemoryEmbedding)
 	if err != nil {
 		return nil, memoryQueryEmbeddingError{err}
 	}

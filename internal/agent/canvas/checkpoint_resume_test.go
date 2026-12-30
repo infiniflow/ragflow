@@ -153,20 +153,25 @@ func TestRetrievalCheckpointIsolatesConcurrentNodeUpdates(t *testing.T) {
 func TestLoopResumePreservesLargeVariable(t *testing.T) {
 	const searchID = "11099848653006015581"
 	for _, tc := range []struct {
-		name, variable, operator string
-		value                    any
+		name, variable, operator, mode string
+		value                          any
 	}{
-		{"scalar", "saved", ">", float64(0)},
-		{"list equality", "ids", "is", []any{float64(9007199254740992)}},
-		{"list contains", "ids", "contains", float64(9007199254740992)},
+		{"scalar", "saved", ">", "constant", float64(0)},
+		{"adjacent IDs", "saved", "≠", "variable", "loop@next"},
+		{"list equality", "ids", "is", "constant", []any{float64(9007199254740992)}},
+		{"list contains", "ids", "contains", "constant", float64(9007199254740992)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &Canvas{
 				Components: map[string]CanvasComponent{
 					"loop": {Obj: CanvasComponentObj{ComponentName: "Loop", Params: map[string]any{
 						"maximum_loop_count":         3,
-						"loop_termination_condition": []any{map[string]any{"variable": tc.variable, "operator": tc.operator, "value": tc.value, "input_mode": "constant"}},
-						"loop_variables":             []any{map[string]any{"variable": "saved", "input_mode": "variable", "value": "search_0@id", "type": "number"}, map[string]any{"variable": "ids", "input_mode": "variable", "value": "search_0@ids", "type": "array"}},
+						"loop_termination_condition": []any{map[string]any{"variable": tc.variable, "operator": tc.operator, "value": tc.value, "input_mode": tc.mode}},
+						"loop_variables": []any{
+							map[string]any{"variable": "saved", "input_mode": "variable", "value": "search_0@id", "type": "number"},
+							map[string]any{"variable": "next", "input_mode": "variable", "value": "search_0@next", "type": "number"},
+							map[string]any{"variable": "ids", "input_mode": "variable", "value": "search_0@ids", "type": "array"},
+						},
 					}}},
 					"input": {Obj: CanvasComponentObj{ComponentName: "UserFillUp", Params: map[string]any{
 						"inputs": map[string]any{"value": map[string]any{"type": "line"}},
@@ -186,6 +191,7 @@ func TestLoopResumePreservesLargeVariable(t *testing.T) {
 			ctx := newContext()
 			state, _ := GetStateFromContext(ctx)
 			state.SetVar("search_0", "id", json.Number(searchID))
+			state.SetVar("search_0", "next", json.Number("11099848653006015582"))
 			state.SetVar("search_0", "ids", []any{json.Number("9007199254740992")})
 			const checkpoint = "loop-large-id"
 			_, err = compiled.Workflow.Invoke(ctx, map[string]any{}, compose.WithCheckPointID(checkpoint))
@@ -198,6 +204,9 @@ func TestLoopResumePreservesLargeVariable(t *testing.T) {
 			}
 			resumed := compose.ResumeWithData(newContext(), interruptID, "answer")
 			out, err := compiled.Workflow.Invoke(resumed, map[string]any{}, compose.WithCheckPointID(checkpoint))
+			if IsInterruptError(err) {
+				t.Fatal("loop requested another user input after the stop condition was met")
+			}
 			if err != nil {
 				t.Fatal(err)
 			}

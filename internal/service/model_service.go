@@ -35,6 +35,7 @@ import (
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
+	"ragflow/internal/transaction"
 	"regexp"
 	"sort"
 	"strings"
@@ -905,7 +906,7 @@ func (m *ModelProviderService) CreateProviderInstance(ctx context.Context, provi
 		Extra:        extraStr,
 	}
 	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := m.modelInstanceDAO.Create(ctx, tx, tenantModelInstance); err != nil {
+		if err := transaction.CreateTenantModelInstance(ctx, tx, m.modelInstanceDAO, tenantModelInstance); err != nil {
 			return err
 		}
 		if err := permission.NewDatabaseChecker(tx).GrantResourceOwner(ctx, permission.ResourceRef{
@@ -993,7 +994,7 @@ func (m *ModelProviderService) CreateNameOnlyProviderInstance(ctx context.Contex
 		Extra:        "{}",
 	}
 	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := m.modelInstanceDAO.Create(ctx, tx, tenantModelInstance); err != nil {
+		if err := transaction.CreateTenantModelInstance(ctx, tx, m.modelInstanceDAO, tenantModelInstance); err != nil {
 			return err
 		}
 		return permission.NewDatabaseChecker(tx).GrantResourceOwner(ctx, permission.ResourceRef{
@@ -1604,7 +1605,7 @@ func verifyProviderModel(ctx context.Context, driver modelModule.ModelDriver, pr
 			case "chat", "vlm", "vision", "image2text":
 				msg := []modelModule.Message{{Role: "user", Content: "Hi"}}
 				chatModel := modelModule.NewChatModel(driver, &modelName, apiConfig)
-				_, err = chatModel.ChatWithMessages(ctx, msg, nil, nil)
+				_, err = chatModel.ChatWithMessages(ctx, msg, nil, nil, modelModule.ModelCallTaskModelVerification)
 			case "embedding":
 				// Provider discovery can return models without catalog limits. Apply
 				// the strict validator whenever the model has the metadata required
@@ -1622,7 +1623,7 @@ func verifyProviderModel(ctx context.Context, driver modelModule.ModelDriver, pr
 						maxTokens = *model.MaxTokens
 					}
 					embeddingModel := modelModule.NewEmbeddingModel(driver, &modelName, apiConfig, maxTokens)
-					_, err = embeddingModel.Embed(ctx, modelModule.EmbedRequest{Texts: []string{"test"}}, nil, nil)
+					_, err = embeddingModel.Embed(ctx, modelModule.EmbedRequest{Texts: []string{"test"}}, nil, nil, modelModule.ModelCallTaskModelVerification)
 				}
 			case "rerank":
 				rerankRequest := modelModule.RerankRequest{

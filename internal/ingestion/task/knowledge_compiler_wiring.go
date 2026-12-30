@@ -36,7 +36,6 @@ import (
 	knowledgecompiler "ragflow/internal/ingestion/component/knowledge_compiler"
 	kc "ragflow/internal/ingestion/component/knowledge_compiler/common"
 	"ragflow/internal/ingestion/knowledge_compile"
-	"ragflow/internal/ingestion/llmcache"
 	"ragflow/internal/ingestion/task/indexdoc"
 	"ragflow/internal/permission"
 	"ragflow/internal/service"
@@ -88,6 +87,7 @@ func InitKnowledgeCompilerDeps(db *gorm.DB, eng engine.DocEngine, kv ...*kvrocks
 	if len(kv) > 0 {
 		kcWiringDeps.KV = kv[0]
 	}
+	models.ConfigureModelCache(kcWiringDeps.KV)
 }
 
 func init() {
@@ -961,14 +961,6 @@ func newKnowledgeCompilerDepsResolver() kc.DepsResolver {
 			return embedderVectorSize(ctx, embedder)
 		})
 		chatInvoker := kc.ChatInvoker(&kcChatInvoker{factory: modelFactory, tenantID: tenantID, llmID: llmID, db: kcWiringDeps.DB})
-		if kcWiringDeps.KV != nil {
-			if cache := llmcache.New(kcWiringDeps.KV); cache != nil {
-				chatInvoker = kc.WithLLMCache(chatInvoker, cache, kc.LLMCacheScope{
-					TenantID:      tenantID,
-					ModelIdentity: llmCacheModelIdentity(llmID, modelInfo),
-				})
-			}
-		}
 
 		return kc.Deps{
 			BatchSubmitter:  knowledge_compile.SubmitCompilerLLMJobs,
@@ -984,14 +976,6 @@ func newKnowledgeCompilerDepsResolver() kc.DepsResolver {
 			Tokenizer:       kcTokenizer{},
 		}, nil
 	}
-}
-
-func llmCacheModelIdentity(llmID string, info *models.ModelInfo) string {
-	parts := []string{strings.TrimSpace(llmID)}
-	if info != nil {
-		parts = append(parts, strings.TrimSpace(info.ID), strings.TrimSpace(info.Name), strings.TrimSpace(info.ProviderName), strings.TrimSpace(info.InstanceName))
-	}
-	return strings.Join(parts, "|")
 }
 
 // kcTokenizer counts tokens with the cl100k_base BPE table the rest of the
@@ -1073,7 +1057,7 @@ func (c *kcChatInvoker) Chat(ctx context.Context, req kc.ChatRequest) (*kc.ChatR
 				r, err := func() (*models.ChatResponse, error) {
 					finishIO := runtime.TrackIO(callCtx, "Compiler", "LLM call", "")
 					defer finishIO()
-					return chatModel.ChatWithMessages(attemptCtx, msgs, config, nil)
+					return chatModel.ChatWithMessages(attemptCtx, msgs, config, nil, models.ModelCallTaskKnowledgeCompiler)
 				}()
 				if err != nil {
 					kcChatLimiter.penalize(rateKey, err)
@@ -1121,7 +1105,7 @@ func (c *kcChatInvoker) Chat(ctx context.Context, req kc.ChatRequest) (*kc.ChatR
 func chatConfigForRequest(req kc.ChatRequest) *models.ChatConfig {
 	if req.Temperature == nil && req.TopP == nil && req.PresencePenalty == nil &&
 		req.FrequencyPenalty == nil && req.MaxTokens == nil && req.Thinking == nil &&
-		!req.DisableThinking && !req.JSONMode {
+		!req.DisableThinking && !req.JSONMode && !req.JSONArray {
 		return nil
 	}
 	config := &models.ChatConfig{
@@ -1144,6 +1128,11 @@ func chatConfigForRequest(req kc.ChatRequest) *models.ChatConfig {
 	if req.JSONMode {
 		on := true
 		config.JSONMode = &on
+	}
+	if req.JSONArray {
+		config.JSONResponseMode = models.JSONResponseModeObjectOrArray
+	} else if req.JSONMode {
+		config.JSONResponseMode = models.JSONResponseModeObject
 	}
 	return config
 }
@@ -1271,7 +1260,7 @@ func kcEncodeBatches(ctx context.Context, mdl *models.EmbeddingModel, texts []st
 			// Embed inside the model's window: compile products include the summaries
 			// and entity descriptions that feed the nav index, and an over-window input
 			// is a hard 400/20015 that fails the whole batch instead of being trimmed.
-			embeds, jobErr := mdl.Embed(ctx, models.EmbedRequest{Texts: batchTexts}, config, nil)
+			embeds, jobErr := mdl.Embed(ctx, models.EmbedRequest{Texts: batchTexts}, config, nil, models.ModelCallTaskKnowledgeCompiler)
 			if jobErr != nil {
 				return fmt.Errorf("knowledge_compiler: embed: %w", jobErr)
 			}

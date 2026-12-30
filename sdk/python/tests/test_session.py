@@ -258,3 +258,33 @@ def test_chat_stream_still_filters_agent_input_requests():
     messages = list(session.ask("Start", stream=True))
 
     assert [msg.content for msg in messages] == ["Chat reply"]
+
+
+def test_session_without_chat_or_agent_id_reports_unknown_type():
+    """A payload with neither id must reach ask()'s unknown-type error, not AttributeError."""
+    import pytest
+
+    session = Session(MockRAG(), {"id": "sess_unknown", "name": "Unknown"})
+    assert session.chat_id is None
+    assert session.agent_id is None
+    with pytest.raises(Exception, match="Unknown session type: None"):
+        list(session.ask("hi"))
+
+
+def test_session_type_does_not_depend_on_payload_key_order():
+    """Both ids present: routing must not flip with JSON key order."""
+    chat_first = Session(MockRAG(), {"id": "s", "chat_id": "c", "agent_id": "a"})
+    agent_first = Session(MockRAG(), {"id": "s", "agent_id": "a", "chat_id": "c"})
+    assert chat_first._Session__session_type == agent_first._Session__session_type == "agent"
+    assert chat_first.chat_id == agent_first.chat_id == "c"
+    assert chat_first.agent_id == agent_first.agent_id == "a"
+
+
+def test_agent_session_update_reports_unsupported_type():
+    """update() is chat-only; an agent session must say so instead of AttributeError on chat_id."""
+    import pytest
+
+    session = Session(MockRAG(), {"id": "sess_agent_update", "agent_id": "ag_1"})
+    assert session.chat_id is None
+    with pytest.raises(Exception, match="only supported for chat sessions"):
+        session.update({"name": "renamed"})

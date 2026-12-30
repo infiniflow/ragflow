@@ -683,6 +683,10 @@ func (s *ChunkService) Get(ctx context.Context, req *service.GetChunkRequest) (*
 		return nil, chunkNotFoundError{message: "chunk not found"}
 	}
 
+	return chunkResponse(chunk)
+}
+
+func chunkResponse(chunk map[string]any) (*service.GetChunkResponse, error) {
 	// Return the stored row without tokenized/vector runtime fields.
 	result := make(map[string]interface{}, len(chunk))
 	for k, v := range chunk {
@@ -701,6 +705,9 @@ func (s *ChunkService) Get(ctx context.Context, req *service.GetChunkRequest) (*
 	// is the only text it has.
 	if _, ok := result["content_with_weight"]; ok {
 		delete(result, "content")
+	}
+	if err := entity.NormalizeChunkMetadata(result); err != nil {
+		return nil, err
 	}
 	types.StripChunkEmbeddingInput(result)
 	entity.ProjectChunkImageRefs(result)
@@ -835,6 +842,44 @@ func (s *ChunkService) getDocumentsByIDs(ctx context.Context, docIDs []string) (
 	return s.documentDAO.GetByIDs(ctx, dao.DB, docIDs)
 }
 
+func validateParseDocuments(ctx context.Context, datasetID string, docIDs []string, docByID map[string]*entity.Document) (common.ErrorCode, error) {
+	notFound := make([]string, 0)
+	for _, docID := range docIDs {
+		doc := docByID[docID]
+		if doc == nil || doc.KbID != datasetID {
+			notFound = append(notFound, docID)
+			continue
+		}
+		if err := service.CheckDocumentWrite(ctx, docID, datasetID, permission.OperationRun, ""); err != nil {
+			code, permissionErr := permissionresponse.Normalize(err)
+			return code, permissionErr
+		}
+	}
+	if len(notFound) > 0 {
+		return common.CodeDataError, fmt.Errorf("documents not found: %v", notFound)
+	}
+	for _, docID := range docIDs {
+		if err := document.RequireDocumentParserFeature(ctx, docByID[docID]); err != nil {
+			if errors.Is(err, license.ErrFeatureDisabled) {
+				return common.CodeForbidden, err
+			}
+			return common.CodeServerError, err
+		}
+	}
+
+	// Batch pre-check: refuse the whole request if any document's ingestion
+	// task is non-terminal (RUNNING/STOPPING), so we never partially clean.
+	if err := document.NewDocumentService().AssertIngestionTasksTerminal(ctx, docIDs); err != nil {
+		return common.CodeDataError, err
+	}
+	for _, docID := range docIDs {
+		if err := document.ValidateDocumentParseSelection(docByID[docID]); err != nil {
+			return common.CodeDataError, err
+		}
+	}
+	return common.CodeSuccess, nil
+}
+
 func (s *ChunkService) Parse(ctx context.Context, datasetID string, req *service.ParseFileRequest) (map[string]interface{}, common.ErrorCode, error) {
 	if req == nil || len(req.DocumentIDs) == 0 {
 		return nil, common.CodeDataError, fmt.Errorf("`document_ids` is required")
@@ -846,8 +891,6 @@ func (s *ChunkService) Parse(ctx context.Context, datasetID string, req *service
 	}
 
 	docIDs, duplicateMessages := checkDuplicateIDs(req.DocumentIDs, "document")
-	notFound := make([]string, 0)
-
 	docs, err := s.getDocumentsByIDs(ctx, docIDs)
 	if err != nil {
 		return nil, common.CodeServerError, err
@@ -856,33 +899,8 @@ func (s *ChunkService) Parse(ctx context.Context, datasetID string, req *service
 	for _, doc := range docs {
 		docByID[doc.ID] = doc
 	}
-	for _, docID := range docIDs {
-		doc := docByID[docID]
-		if doc == nil || doc.KbID != datasetID {
-			notFound = append(notFound, docID)
-			continue
-		}
-		if err := service.CheckDocumentWrite(ctx, docID, datasetID, permission.OperationRun, ""); err != nil {
-			code, permissionErr := permissionresponse.Normalize(err)
-			return nil, code, permissionErr
-		}
-	}
-	if len(notFound) > 0 {
-		return nil, common.CodeDataError, fmt.Errorf("documents not found: %v", notFound)
-	}
-	for _, docID := range docIDs {
-		if err := document.RequireDocumentParserFeature(ctx, docByID[docID]); err != nil {
-			if errors.Is(err, license.ErrFeatureDisabled) {
-				return nil, common.CodeForbidden, err
-			}
-			return nil, common.CodeServerError, err
-		}
-	}
-
-	// Batch pre-check: refuse the whole request if any document's ingestion
-	// task is non-terminal (RUNNING/STOPPING), so we never partially clean.
-	if err = (document.NewDocumentService().AssertIngestionTasksTerminal(ctx, docIDs)); err != nil {
-		return nil, common.CodeDataError, err
+	if code, err := validateParseDocuments(ctx, datasetID, docIDs, docByID); err != nil {
+		return nil, code, err
 	}
 
 	startParse := s.startParseDocumentsFunc
