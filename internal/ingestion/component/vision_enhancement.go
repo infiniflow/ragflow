@@ -41,6 +41,7 @@ import (
 	pdflayout "ragflow/internal/deepdoc/parser/pdf/layout"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
+	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/progress"
 	"ragflow/internal/parser/parser"
 	"ragflow/internal/rag/prompts"
@@ -162,7 +163,7 @@ func maybeDispatchVisionEnhancement(
 		return dispatched, false, nil
 	}
 
-	tenantID := getStringOr(inputs, "tenant_id", "")
+	tenantID := globals.GlobalOrInput(ctx, inputs, "tenant_id", "")
 	family := resolveParserFamily(fileType)
 	// An explicit enhancement language wins; otherwise captions follow the
 	// knowledge base language, which also drives tokenization. The family
@@ -601,9 +602,9 @@ func defaultVisionChatInvoker(
 	chatCtx, cancel := context.WithTimeout(ctx, visionChatTimeout())
 	defer cancel()
 	config := &modelModule.ChatConfig{Vision: new(true), Thinking: new(false)}
-	chatModel := modelModule.NewChatModel(driver, &modelName, apiConfig)
+	chatModel := newParserChatModel(chatCtx, driver, modelName, apiConfig)
 	finish := agentruntime.TrackIO(chatCtx, "Parser", "VLM", "operation=vision_enhancement")
-	resp, err := chatModel.ChatWithMessages(chatCtx, messages, config, nil)
+	resp, err := chatModel.ChatWithMessages(chatCtx, messages, config, nil, modelModule.ModelCallTaskVisionEnhancement)
 	finish()
 	return resp, err
 }
@@ -761,7 +762,8 @@ func chatWithModelFailover(
 		},
 		func(ctx context.Context, t *resolvedModelTarget) error {
 			target = t
-			r, invErr := invoker(ctx, t.driver, t.modelName, messages, t.apiConfig)
+			callCtx := withParserModelIdentity(ctx, tenantID, t.modelID)
+			r, invErr := invoker(callCtx, t.driver, t.modelName, messages, t.apiConfig)
 			if invErr == nil {
 				resp = r
 			}

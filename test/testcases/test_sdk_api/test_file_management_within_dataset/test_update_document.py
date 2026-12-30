@@ -101,6 +101,35 @@ def test_document_preserves_rag_metadata_on_update(fields):
 
 
 @pytest.mark.p2
+@pytest.mark.parametrize("whole_document", [False, True], ids=["metadata", "document"])
+def test_document_exports_metadata_named_to_json(whole_document):
+    fields = {"to_json": "exported", "author": "Ada"}
+    rag = Mock()
+    document = Document(rag, {"dataset_id": "ds1", "id": "d1", "meta_fields": fields})
+
+    def export_fields():
+        return document.to_json()["meta_fields"] if whole_document else document.meta_fields.to_json()
+
+    exported = export_fields()
+    assert exported == fields
+    exported["author"] = "Grace"
+    assert document.meta_fields.author == "Ada"
+
+    rag.patch.return_value.json.side_effect = [
+        {"code": 0, "data": {"meta_fields": exported}},
+        {"code": 0, "data": {"name": "renamed.txt"}},
+        {"code": 0, "data": {}},
+    ]
+    document.update({"meta_fields": exported})
+    rag.patch.assert_called_once_with("/datasets/ds1/documents/d1", {"meta_fields": exported})
+    assert export_fields() == {"to_json": "exported", "author": "Grace"}
+    document.update({"name": "renamed.txt"})
+    assert export_fields() == exported
+    document.update({"meta_fields": {}})
+    assert export_fields() == {}
+
+
+@pytest.mark.p2
 @pytest.mark.parametrize(
     "data, expected",
     [

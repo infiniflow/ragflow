@@ -54,7 +54,7 @@ func TestAnySearchChatEntryPointFailures(t *testing.T) {
 		}{{"unauthorized", 401, 401}, {"rate_limited", 429, 429}, {"business_error", 200, 23}} {
 			t.Run(mode.name+"/"+failure.name, func(t *testing.T) {
 				var searches, modelCalls, failedToolResults atomic.Int32
-				logs := captureAnySearchLogs(t, zapcore.InfoLevel)
+				logs := captureServiceLogs(t, zapcore.InfoLevel)
 				llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					modelCalls.Add(1)
 					var request struct {

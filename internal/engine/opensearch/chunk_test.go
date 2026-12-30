@@ -515,6 +515,31 @@ func TestFormatOrderedTagFeas(t *testing.T) {
 	}
 }
 
+func TestLargeDocumentFilter(t *testing.T) {
+	// JSON-decoded filters reach the engine as []any rather than []string.
+	ids := make([]any, 65537)
+	for i := range ids {
+		ids[i] = itoa(i)
+	}
+	q := buildBoolQueryFromCondition(map[string]any{"doc_id": ids}, nil, false, false)
+	filters := q["bool"].(map[string]any)["filter"].([]any)
+	if len(filters) != 1 {
+		t.Fatalf("got %d document filters, want one", len(filters))
+	}
+	group, ok := filters[0].(map[string]any)["bool"].(map[string]any)
+	if !ok || group["minimum_should_match"] != 1 {
+		t.Fatal("document lists must be alternatives within a required filter")
+	}
+	parts := group["should"].([]any)
+	if len(parts) != 2 {
+		t.Fatalf("got %d clauses for 65,537 ids", len(parts))
+	}
+	last := parts[1].(map[string]any)["terms"].(map[string]any)["doc_id"].([]any)
+	if len(last) != 1 || last[0] != ids[len(ids)-1] {
+		t.Fatal("missing last document after the terms limit")
+	}
+}
+
 func TestBuildQueryStringQueryMinimumShouldMatchHalfUp(t *testing.T) {
 	tests := []struct {
 		fraction float64

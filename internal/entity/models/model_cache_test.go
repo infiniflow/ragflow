@@ -14,10 +14,11 @@
 //  limitations under the License.
 //
 
-package llmcache
+package models
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -25,31 +26,31 @@ import (
 )
 
 func TestCacheDoCachesRawResponseAndCounts(t *testing.T) {
-	cache := New(NewMemoryBackend(), WithTTL(time.Hour), WithMaxEntriesPerTenant(10))
-	before := Snapshot()
-	key := Key("test", "tenant-1", "prompt")
+	cache := NewModelCache(NewMemoryBackend(), WithModelCacheTTL(time.Hour), WithModelCacheMaxEntries(100))
+	before := SnapshotModelCacheStats()
+	key := ModelCacheKey("test", "prompt")
 	calls := 0
 	load := func(context.Context) (string, bool, error) {
 		calls++
 		return "raw response", true, nil
 	}
-	first, err := cache.Do(t.Context(), "tenant-1", key, load)
+	first, err := cache.Do(t.Context(), key, load)
 	if err != nil || first != "raw response" || calls != 1 {
 		t.Fatalf("first Do = (%q, %v), calls=%d", first, err, calls)
 	}
-	second, err := cache.Do(t.Context(), "tenant-1", key, load)
+	second, err := cache.Do(t.Context(), key, load)
 	if err != nil || second != "raw response" || calls != 1 {
 		t.Fatalf("second Do = (%q, %v), calls=%d", second, err, calls)
 	}
-	delta := Snapshot().Sub(before)
+	delta := SnapshotModelCacheStats().Sub(before)
 	if delta.Misses != 1 || delta.Hits != 1 || delta.Writes != 1 {
 		t.Fatalf("stats delta = %+v, want misses=1 hits=1 writes=1", delta)
 	}
 }
 
 func TestCacheDoDoesNotStoreUncacheableValue(t *testing.T) {
-	cache := New(NewMemoryBackend(), WithTTL(time.Hour))
-	key := Key("test", "tenant-1", "uncacheable")
+	cache := NewModelCache(NewMemoryBackend(), WithModelCacheTTL(time.Hour))
+	key := ModelCacheKey("test", "uncacheable")
 	calls := 0
 	load := func(context.Context) (string, bool, error) {
 		calls++
@@ -58,20 +59,20 @@ func TestCacheDoDoesNotStoreUncacheableValue(t *testing.T) {
 		}
 		return "good", true, nil
 	}
-	if got, _ := cache.Do(t.Context(), "tenant-1", key, load); got != "bad json" {
+	if got, _ := cache.Do(t.Context(), key, load); got != "bad json" {
 		t.Fatalf("first value = %q", got)
 	}
-	if got, _ := cache.Do(t.Context(), "tenant-1", key, load); got != "good" {
+	if got, _ := cache.Do(t.Context(), key, load); got != "good" {
 		t.Fatalf("second value = %q", got)
 	}
-	if got, _ := cache.Do(t.Context(), "tenant-1", key, load); got != "good" || calls != 2 {
+	if got, _ := cache.Do(t.Context(), key, load); got != "good" || calls != 2 {
 		t.Fatalf("third value = %q calls=%d, want cached good with 2 calls", got, calls)
 	}
 }
 
 func TestCacheDoCoalescesConcurrentLoads(t *testing.T) {
-	cache := New(NewMemoryBackend(), WithTTL(time.Hour))
-	key := Key("test", "tenant-1", "singleflight")
+	cache := NewModelCache(NewMemoryBackend(), WithModelCacheTTL(time.Hour))
+	key := ModelCacheKey("test", "singleflight")
 	var calls atomic.Int64
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -88,7 +89,7 @@ func TestCacheDoCoalescesConcurrentLoads(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			results[i], _ = cache.Do(t.Context(), "tenant-1", key, load)
+			results[i], _ = cache.Do(t.Context(), key, load)
 		}(i)
 	}
 	<-started
@@ -100,41 +101,49 @@ func TestCacheDoCoalescesConcurrentLoads(t *testing.T) {
 	}
 }
 
-func TestCacheQuotaEvictsOldestEntries(t *testing.T) {
+func TestCacheGlobalEntryLimitEvictsOldestEntries(t *testing.T) {
 	backend := NewMemoryBackend()
-	cache := New(backend, WithTTL(time.Hour), WithMaxEntriesPerTenant(2))
-	before := Snapshot()
-	for i, key := range []string{"k1", "k2", "k3"} {
-		cacheKey := Key("test", "tenant-1", key)
-		if _, err := cache.Do(t.Context(), "tenant-1", cacheKey, func(context.Context) (string, bool, error) {
-			return key, true, nil
+	cache := NewModelCache(backend, WithModelCacheTTL(time.Hour), WithModelCacheMaxEntries(2))
+	before := SnapshotModelCacheStats()
+	for _, key := range []string{"k1", "k2", "k3"} {
+		cacheKey := ModelCacheKey("test", key)
+		if _, err := cache.Do(t.Context(), cacheKey, func(context.Context) (string, bool, error) {
+			return "xx", true, nil
 		}); err != nil {
 			t.Fatal(err)
 		}
-		_ = i
 	}
-	if got := backend.ZCount(t.Context(), indexPrefix+"tenant-1", 0, 1e18); got != 2 {
+	if got := backend.ZCount(t.Context(), modelCacheIndexKey, 0, 1e18); got != 2 {
 		t.Fatalf("indexed entries = %d, want 2", got)
 	}
-	if delta := Snapshot().Sub(before); delta.Evictions != 1 {
+	if delta := SnapshotModelCacheStats().Sub(before); delta.Evictions != 1 {
 		t.Fatalf("evictions = %d, want 1", delta.Evictions)
 	}
 }
 
-func TestCacheSkipsOversizedValues(t *testing.T) {
+func TestCacheAllowsValuesLargerThanOneMiB(t *testing.T) {
 	backend := NewMemoryBackend()
-	cache := New(backend, WithTTL(time.Hour), WithMaxValueBytes(4))
-	before := Snapshot()
-	key := Key("test", "tenant-1", "large")
-	if _, err := cache.Do(t.Context(), "tenant-1", key, func(context.Context) (string, bool, error) {
-		return "too large", true, nil
+	cache := NewModelCache(backend, WithModelCacheTTL(time.Hour), WithModelCacheMaxEntries(2))
+	key := ModelCacheKey("test", "larger-than-one-mib")
+	value := strings.Repeat("x", (1<<20)+1)
+	if _, err := cache.Do(t.Context(), key, func(context.Context) (string, bool, error) {
+		return value, true, nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := cache.Get(t.Context(), key); ok {
-		t.Fatal("oversized value was cached")
+	if got, ok := cache.Get(t.Context(), key); !ok || got != value {
+		t.Fatalf("large value cached = (%d bytes, %t), want %d bytes and hit", len(got), ok, len(value))
 	}
-	if delta := Snapshot().Sub(before); delta.SkippedOversize != 1 {
-		t.Fatalf("skipped oversize = %d, want 1", delta.SkippedOversize)
+}
+
+// Calls that differ only in repetition penalty must not share a cached reply.
+func TestCacheKeyIncludesRepetitionPenalty(t *testing.T) {
+	key := func(penalty *float64) string {
+		request, _ := prepareChatCacheRequest(nil, &ChatConfig{RepetitionPenalty: penalty})
+		return modelCacheScope{operation: "chat"}.key(request)
+	}
+	unset, low, high := key(nil), key(new(1.1)), key(new(1.5))
+	if unset == low || low == high {
+		t.Fatalf("cache keys are shared: unset=%q low=%q high=%q", unset, low, high)
 	}
 }

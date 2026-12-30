@@ -15,6 +15,10 @@
  */
 
 import { Operator } from '@/constants/agent';
+import {
+  isAutomatioOperator,
+  isAutomatioToolRecord,
+} from '../automatio-tool-name';
 import { isExaOperator, isExaToolRecord } from '../exa-tool-name';
 import { isGainflowOperator } from '../gainflow-tool-name';
 import { isOctenOperator } from '../octen-tool-name';
@@ -48,6 +52,7 @@ export function isApiKeyRequiredOperator(value: unknown): boolean {
   return (
     ApiKeyRequiredOperators.includes(value) ||
     isPerplexityOperator(value) ||
+    isAutomatioOperator(value) ||
     isExaOperator(value) ||
     isGainflowOperator(value) ||
     isOctenOperator(value) ||
@@ -63,6 +68,7 @@ export function isApiKeyRequiredOperator(value: unknown): boolean {
 export function isApiKeyRequiredTool(tool: unknown): boolean {
   return (
     isApiKeyRequiredOperator(embeddedToolName(tool)) ||
+    isAutomatioToolRecord(tool) ||
     isExaToolRecord(tool) ||
     isOneCLIToolRecord(tool) ||
     isScrapeDoToolRecord(tool)

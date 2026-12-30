@@ -81,12 +81,21 @@ type EinoChatModel struct {
 		err      error
 	}
 
-	chatCfg    *ChatConfig
-	tools      []*schema.ToolInfo
-	toolChoice *string
+	chatCfg         *ChatConfig
+	tools           []*schema.ToolInfo
+	toolChoice      *string
+	defaultCallTask ModelCallTask
 
 	mu     sync.Mutex // guards cursor + sweep
 	cursor int        // chain index to try first on the next call
+}
+
+// WithModelCallTask tags one Eino Generate or Stream invocation. The model
+// cache policy decides centrally whether the task uses cached responses.
+func WithModelCallTask(task ModelCallTask) model.Option {
+	return model.WrapImplSpecificOptFn(func(target *ModelCallTask) {
+		*target = task
+	})
 }
 
 // failoverCooldown is how long a full-chain failure short-circuits later
@@ -136,6 +145,28 @@ func NewEinoChatModel(cm *ChatModel, chatConfig *ChatConfig) *EinoChatModel {
 	return &EinoChatModel{
 		chain:   []*ChatModel{cm},
 		chatCfg: chatConfig,
+	}
+}
+
+// WithDefaultCallTask returns a copy tagged for frameworks that invoke the
+// model without forwarding per-call model options. An explicit
+// WithModelCallTask option on Generate or Stream still takes precedence.
+func (m *EinoChatModel) WithDefaultCallTask(task ModelCallTask) *EinoChatModel {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	cursor := m.cursor
+	m.mu.Unlock()
+	return &EinoChatModel{
+		chain:           m.chain,
+		labels:          m.labels,
+		onMemberFailure: m.onMemberFailure,
+		chatCfg:         m.chatCfg,
+		tools:           append([]*schema.ToolInfo(nil), m.tools...),
+		toolChoice:      m.toolChoice,
+		defaultCallTask: task,
+		cursor:          cursor,
 	}
 }
 
@@ -488,7 +519,7 @@ func (m *EinoChatModel) generateOnce(ctx context.Context, cm *ChatModel, msgs []
 		zap.String("skeleton", describeInternalMessages(internal)))
 	attempt()
 	captureModelInput(ctx, *cm.ModelName, internal)
-	resp, err := cm.ChatWithMessages(ctx, internal, chatCfg, nil)
+	resp, err := cm.ChatWithMessages(ctx, internal, chatCfg, nil, m.callTask(opts...))
 	if err != nil {
 		// The chat paths surface this to the user as `**ERROR**: <err>`
 		// (errorAnswerText in agentic-rag/agentic_rag_graph.go, chat_pipeline.go),
@@ -975,7 +1006,7 @@ func (m *EinoChatModel) Stream(ctx context.Context, msgs []*schema.Message, opts
 			attemptCfg.UsageResult = nil
 			attempt()
 			captureModelInput(ctx, *cm.ModelName, internalMessage)
-			err := cm.ChatStreamlyWithSender(ctx, internalMessage, attemptCfg, nil, sender)
+			err := cm.ChatStreamlyWithSender(ctx, internalMessage, attemptCfg, nil, sender, m.callTask(opts...))
 			if err != nil {
 				// Same user-visible shape as generateOnce's error: lead with the
 				// model name and keep the provider's own sentence. Tagging it HERE
@@ -1078,6 +1109,7 @@ func (m *EinoChatModel) WithTools(tools []*schema.ToolInfo) (model.ToolCallingCh
 		chatCfg:         m.chatCfg,
 		toolChoice:      m.toolChoice,
 		onMemberFailure: m.onMemberFailure,
+		defaultCallTask: m.defaultCallTask,
 		cursor:          cursor,
 	}
 	cp.tools = append([]*schema.ToolInfo(nil), tools...)
@@ -1102,6 +1134,7 @@ func (m *EinoChatModel) WithToolChoice(choice string) *EinoChatModel {
 		chatCfg:         m.chatCfg,
 		tools:           append([]*schema.ToolInfo(nil), m.tools...),
 		onMemberFailure: m.onMemberFailure,
+		defaultCallTask: m.defaultCallTask,
 		cursor:          cursor,
 	}
 	if choice == "" {
@@ -1110,6 +1143,14 @@ func (m *EinoChatModel) WithToolChoice(choice string) *EinoChatModel {
 	}
 	cp.toolChoice = &choice
 	return &cp
+}
+
+func (m *EinoChatModel) callTask(opts ...model.Option) ModelCallTask {
+	task := model.GetImplSpecificOptions(new(ModelCallTask), opts...)
+	if task != nil && *task != "" {
+		return *task
+	}
+	return m.defaultCallTask
 }
 
 // Tools returns the tools currently bound to the wrapper (used by

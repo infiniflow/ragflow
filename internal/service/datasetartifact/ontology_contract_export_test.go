@@ -14,16 +14,21 @@
 //  limitations under the License.
 //
 
-//go:build !cgo
-
-package models
+package datasetartifact
 
 import (
-	"context"
-	"fmt"
-	"image"
+	"strings"
+	"testing"
 )
 
-func xiaomiOCRPDF(context.Context, []byte, *OCRConfig, func(image.Image) (string, error)) (*OCRFileResponse, error) {
-	return nil, fmt.Errorf("XiaomiOCR PDF rendering requires cgo")
+func TestRenderContractMarkdownFormatsPublishedAtRFC3339(t *testing.T) {
+	publishedMS := int64(1000)
+	markdown := renderContractMarkdown(&ModelContractExport{
+		Name:          "Model",
+		PublishStatus: "published",
+		PublishedAt:   &publishedMS,
+	}, map[string]interface{}{})
+	if !strings.Contains(markdown, "· 1970-01-01T00:00:01Z") {
+		t.Fatalf("markdown missing RFC3339 published time: %s", markdown)
+	}
 }
