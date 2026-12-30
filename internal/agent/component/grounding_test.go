@@ -132,6 +132,107 @@ func TestGrounding_Applied(t *testing.T) {
 	}
 }
 
+// TestGrounding_OriginalInstructions: the Agent's resolved system prompt,
+// including template values and the structured JSON rule, reaches the
+// grounding request in <original_instructions>.
+func TestGrounding_OriginalInstructions(t *testing.T) {
+	const chineseAnswer = "智能手机市场在第三季度增长了 7.8%。"
+	tests := []struct {
+		name         string
+		systemPrompt string
+		firstPass    string
+		grounded     string
+		outputs      map[string]any
+		wantInSystem []string
+	}{
+		{
+			name:         "resolved prompt keeps language",
+			systemPrompt: "Keep the user's language and markdown. {{sys.locale}}",
+			firstPass:    chineseAnswer,
+			grounded:     chineseAnswer + " [ID:0]",
+			wantInSystem: []string{
+				"<original_instructions>",
+				"Keep the user's language and markdown. 简洁清晰",
+			},
+		},
+		{
+			name:         "structured output rule",
+			systemPrompt: "Keep the user's language. {{sys.locale}}",
+			firstPass:    "```json\n{\"id\":1}\n```",
+			grounded:     `{"id":1}`,
+			outputs: map[string]any{
+				"structured": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"id": map[string]any{"type": "integer"},
+					},
+					"required": []any{"id"},
+				},
+			},
+			wantInSystem: []string{
+				"<original_instructions>",
+				"Keep the user's language. 简洁清晰",
+				"Return your final answer as a single valid JSON object containing these keys: id",
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			inv := &groundingStreamingInvoker{groundingTestInvoker: groundingTestInvoker{responses: []string{tc.grounded}}}
+			prev := getDefaultChatInvoker()
+			SetDefaultChatInvoker(inv)
+			defer SetDefaultChatInvoker(prev)
+
+			withAgentRunner(t, func(_ context.Context, _ AgentParam) (*schema.Message, error) {
+				return &schema.Message{Role: schema.Assistant, Content: tc.firstPass}, nil
+			})
+
+			state := canvas.NewCanvasState("r1", "t1")
+			state.Sys["locale"] = "简洁清晰"
+			state.SetRetrievalChunks([]map[string]any{
+				{"id": "0", "content": "English source: smartphone shipments grew 7.8% in Q3 2024."},
+			})
+			ctx := runtime.WithState(t.Context(), state)
+			ctx = runtime.WithAgentMessageEmitter(ctx, func(string, string) {})
+
+			params := AgentParam{ModelID: "stub", Cite: true, SystemPrompt: tc.systemPrompt}
+			if tc.outputs != nil {
+				params = agentParamFromMap(map[string]any{
+					"model_id":      "stub",
+					"cite":          true,
+					"system_prompt": tc.systemPrompt,
+					"outputs":       tc.outputs,
+				})
+			}
+			out, err := NewAgentComponent(params).Invoke(ctx, nil, map[string]any{"user_prompt": "q"})
+			if err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			if got := out["grounding_status"]; got != "applied" {
+				t.Errorf("grounding_status=%v, want 'applied'", got)
+			}
+			if inv.calls != 1 {
+				t.Fatalf("grounding calls=%d, want 1", inv.calls)
+			}
+			if len(inv.lastReq.Messages) != 2 {
+				t.Fatalf("grounding messages=%d, want 2", len(inv.lastReq.Messages))
+			}
+			sysMsg := inv.lastReq.Messages[0].Content
+			for _, want := range tc.wantInSystem {
+				if !strings.Contains(sysMsg, want) {
+					t.Errorf("grounding system prompt missing %q: %q", want, sysMsg)
+				}
+			}
+			if strings.Contains(sysMsg, "{{sys.locale}}") {
+				t.Errorf("grounding system prompt kept unresolved reference: %q", sysMsg)
+			}
+			if got := inv.lastReq.Messages[1].Content; got != tc.firstPass {
+				t.Errorf("grounding user message=%q, want first-pass answer %q", got, tc.firstPass)
+			}
+		})
+	}
+}
+
 func TestGrounding_StructuredEmitsCleanedContentOnce(t *testing.T) {
 	inv := &groundingStreamingInvoker{groundingTestInvoker: groundingTestInvoker{
 		responses: []string{"```json\n{\"id\":1}\n```"},

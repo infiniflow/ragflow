@@ -55,7 +55,7 @@ func TestLimitCitationSources_OverlappingSearchAndRetrieval(t *testing.T) {
 	if !slices.Equal(kept, []prompts.CitationSource{a, b}) {
 		t.Fatalf("kept = %v, want a and b once each", kept)
 	}
-	_, ids := prompts.CitationPlusPrompt(kept)
+	_, ids := prompts.CitationPlusPrompt(kept, "")
 	if got := filterCitationMarkers("answer [ID:b][ID:unknown]", ids); got != "answer [ID:b]" {
 		t.Fatalf("filtered answer = %q", got)
 	}
