@@ -18,10 +18,6 @@ package models
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
-	"io"
-	"net/http"
 	"strings"
 
 	"ragflow/internal/common"
@@ -34,30 +30,19 @@ const flatkeyProviderName = "Flatkey"
 // so its support can find the calls that RAGFlow made.
 const flatkeyUserAgent = "RAGFlow"
 
-// FlatkeyModel drives Flatkey (https://router.flatkey.ai/v1), a gateway that
-// serves DeepSeek, GLM, Kimi, Qwen, MiniMax, Gemini and other models through
-// OpenAI-compatible chat and model-list endpoints, and TypeSafe's Jev through
-// the System One decision endpoint.
-//
-// The embedded OpenAIAPICompatibleModel supplies the shared plumbing. Chat
-// requests are built here, because the models do not agree on how reasoning is
-// switched and some refuse the thinking payload that the embedded driver adds.
+// FlatkeyModel drives Flatkey (https://router.flatkey.ai/v1), an AI
+// infrastructure platform for image, video and text models. RAGFlow uses its
+// text models through OpenAI-compatible chat and model-list endpoints, and
+// TypeSafe's Jev through the System One decision endpoint.
 type FlatkeyModel struct {
 	*OpenAIAPICompatibleModel
 }
 
-// NewFlatkeyModel creates a Flatkey driver. Flatkey authenticates every call,
-// so the driver does not keep the embedded driver's allowance for an empty
-// API key.
+// NewFlatkeyModel creates a Flatkey driver.
 func NewFlatkeyModel(baseURL map[string]string, urlSuffix URLSuffix) *FlatkeyModel {
-	model := NewOpenAIAPICompatibleModel(baseURL, urlSuffix)
-	model.baseModel.AllowEmptyAPIKey = false
-	model.baseModel.requestHeaders = setFlatkeyUserAgent
+	model := newAttributedCompatibleModel(baseURL, urlSuffix, "User-Agent", flatkeyUserAgent)
+	model.adaptChatBody = adaptFlatkeyChatBody
 	return &FlatkeyModel{OpenAIAPICompatibleModel: model}
-}
-
-func setFlatkeyUserAgent(req *http.Request) {
-	req.Header.Set("User-Agent", flatkeyUserAgent)
 }
 
 // Name returns the driver name.
@@ -106,9 +91,11 @@ func flatkeyReasoningFor(modelName string) (flatkeyReasoning, bool) {
 // missesFlatkeyReasoning reports whether an earlier assistant turn lacks the
 // reasoning that a thinking model wants back: every assistant turn once the
 // request offers tools, and every turn that called one. The tool loop gets
-// here, because it keeps a turn's tool calls but not its reasoning.
-func missesFlatkeyReasoning(chatModelConfig *ChatConfig, messages []Message) bool {
-	offersTools := chatModelConfig != nil && chatModelConfig.Tools != nil
+// here, because it keeps a turn's tool calls but not its reasoning. Kimi K3.1
+// Pro always reasons and cannot be asked for an answer without it, so it does
+// not complete a tool round until the loop keeps the reasoning too.
+func missesFlatkeyReasoning(cfg *ChatConfig, messages []Message) bool {
+	offersTools := cfg != nil && cfg.Tools != nil
 	for _, message := range messages {
 		if message.Role == "assistant" && message.ReasoningContent == "" && (offersTools || len(message.ToolCalls) > 0) {
 			return true
@@ -122,20 +109,21 @@ func missesFlatkeyReasoning(chatModelConfig *ChatConfig, messages []Message) boo
 // thinking on and no effort nothing is sent: these models reason by default.
 // A model that would refuse the history for its missing reasoning answers
 // this request without thinking.
-func applyFlatkeyReasoning(reqBody map[string]any, modelName string, chatModelConfig *ChatConfig, messages []Message) {
+func applyFlatkeyReasoning(reqBody map[string]any, cfg *ChatConfig, messages []Message) {
+	modelName, _ := reqBody["model"].(string)
 	reasoning, known := flatkeyReasoningFor(modelName)
 	if !known {
 		return
 	}
 
 	effort, thinking := "", true
-	if chatModelConfig != nil {
-		if chatModelConfig.Effort != nil {
-			effort = strings.ToLower(strings.TrimSpace(*chatModelConfig.Effort))
+	if cfg != nil {
+		if cfg.Effort != nil {
+			effort = strings.ToLower(strings.TrimSpace(*cfg.Effort))
 		}
-		thinking = effort != "none" && (chatModelConfig.Thinking == nil || *chatModelConfig.Thinking)
+		thinking = effort != "none" && (cfg.Thinking == nil || *cfg.Thinking)
 	}
-	if reasoning.replay && missesFlatkeyReasoning(chatModelConfig, messages) {
+	if reasoning.replay && missesFlatkeyReasoning(cfg, messages) {
 		thinking = false
 	}
 	if !thinking {
@@ -157,18 +145,19 @@ func applyFlatkeyReasoning(reqBody map[string]any, modelName string, chatModelCo
 	}
 }
 
-// buildFlatkeyRequestBody builds a Chat Completions request. It starts from
-// the shared request builder, leaves out do_sample and an empty stop list,
-// adds the reasoning field the model accepts, and sends the reasoning of
-// earlier assistant turns back, which DeepSeek V4 requires once tools are in
-// use.
-func buildFlatkeyRequestBody(chatModelConfig *ChatConfig, modelName string, messages []Message, stream bool) map[string]any {
-	reqBody := buildRequestBody(chatModelConfig, modelName, messages, stream)
-	delete(reqBody, "do_sample")
+// adaptFlatkeyChatBody adjusts the shared chat request body. The models do not
+// agree on how reasoning is switched and some refuse the shared thinking
+// fields, so each model gets the field it accepts instead. do_sample and an
+// empty stop list are left out. The reasoning of earlier assistant turns goes
+// back with them, which DeepSeek V4 requires once tools are in use.
+func adaptFlatkeyChatBody(reqBody map[string]any, cfg *ChatConfig, messages []Message) {
+	for _, field := range []string{"thinking", "chat_template_kwargs", "do_sample"} {
+		delete(reqBody, field)
+	}
 	if stop, ok := reqBody["stop"].([]string); ok && len(stop) == 0 {
 		delete(reqBody, "stop")
 	}
-	applyFlatkeyReasoning(reqBody, modelName, chatModelConfig, messages)
+	applyFlatkeyReasoning(reqBody, cfg, messages)
 
 	if history, ok := reqBody["messages"].([]map[string]any); ok {
 		for i, message := range messages {
@@ -177,74 +166,10 @@ func buildFlatkeyRequestBody(chatModelConfig *ChatConfig, modelName string, mess
 			}
 		}
 	}
-
-	if stream {
-		reqBody["stream_options"] = map[string]any{"include_usage": true}
-	}
-	return reqBody
 }
 
-// ChatWithMessages sends multiple messages with roles and returns response
-func (m *FlatkeyModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
-	if err := m.baseModel.APIConfigCheck(apiConfig); err != nil {
-		return nil, err
-	}
-
-	if len(messages) == 0 {
-		return nil, fmt.Errorf("messages is empty")
-	}
-
-	url, err := m.baseModel.EndpointURL(apiConfig, m.baseModel.URLSuffix.Chat)
-	if err != nil {
-		return nil, err
-	}
-
-	reqBody := buildFlatkeyRequestBody(chatModelConfig, modelName, messages, false)
-
-	body, err := m.baseModel.doRequest(ctx, url, apiConfig, reqBody, nonStreamCallTimeout)
-	if err != nil {
-		return nil, err
-	}
-
-	return HandleNonStreamingResponse(ctx, body, modelUsage, chatModelConfig, OpenAIParserConfig)
-}
-
-// ChatStreamlyWithSender sends messages and streams response via sender function
-func (m *FlatkeyModel) ChatStreamlyWithSender(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
-	if err := m.baseModel.APIConfigCheck(apiConfig); err != nil {
-		return err
-	}
-
-	if len(messages) == 0 {
-		return fmt.Errorf("messages is empty")
-	}
-	if sender == nil {
-		return fmt.Errorf("sender is required")
-	}
-	if chatModelConfig != nil {
-		chatModelConfig.ToolCallsResult = nil
-		chatModelConfig.UsageResult = nil
-	}
-
-	url, err := m.baseModel.EndpointURL(apiConfig, m.baseModel.URLSuffix.Chat)
-	if err != nil {
-		return err
-	}
-
-	reqBody := buildFlatkeyRequestBody(chatModelConfig, modelName, messages, true)
-
-	return m.baseModel.doStreamRequest(ctx, url, apiConfig, reqBody, streamCallTimeout, func(body io.ReadCloser) error {
-		return HandleStreamingResponse(body, modelUsage, chatModelConfig, OpenAIParserConfig, sender)
-	})
-}
-
-// flatkeyModelList is the response of GET /v1/models.
-type flatkeyModelList struct {
-	Models []flatkeyModelListItem `json:"data"`
-}
-
-// flatkeyModelListItem is one model of the list. Type is "text", "image",
-// "video" or "audio", and ContextLength is set for text models only.
+// flatkeyModelListItem is one model of GET /v1/models. Type is "text",
+// "image", "video" or "audio", and ContextLength is set for text models only.
 type flatkeyModelListItem struct {
 	ID            string `json:"id"`
 	Type          string `json:"type"`
@@ -253,81 +178,36 @@ type flatkeyModelListItem struct {
 
 // ListModels lists the text models the API key can call. Picture, video and
 // audio models are left out, because they do not work with chat completions.
-// The list states no output limit and no image input, so models of the
-// Flatkey catalogue take both from there; other models get name-inferred
-// types.
 func (m *FlatkeyModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
-	if err := m.baseModel.APIConfigCheck(apiConfig); err != nil {
-		return nil, err
-	}
-	modelsSuffix := strings.Trim(strings.TrimSpace(m.baseModel.URLSuffix.Models), "/")
-	if modelsSuffix == "" {
-		return nil, fmt.Errorf("flatkey: models URL suffix is not configured")
-	}
-	url, err := m.baseModel.EndpointURL(apiConfig, modelsSuffix)
+	items, err := fetchModelList[flatkeyModelListItem](ctx, &m.baseModel, "flatkey", apiConfig)
 	if err != nil {
 		return nil, err
 	}
-	body, err := m.baseModel.doGetRequest(ctx, url, apiConfig, nonStreamCallTimeout)
-	if err != nil {
-		return nil, err
-	}
-	var modelList flatkeyModelList
-	if err = json.Unmarshal(body, &modelList); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
-	}
-	if modelList.Models == nil {
-		return nil, fmt.Errorf("invalid models list format")
-	}
 
-	var provider *Provider
-	pm := GetProviderManager()
-	if pm != nil {
-		provider = pm.FindProvider(flatkeyProviderName)
-	}
-
-	models := make([]ListModelResponse, 0, len(modelList.Models))
-	for _, item := range modelList.Models {
-		name := strings.TrimSpace(item.ID)
-		if name == "" || (item.Type != "" && item.Type != "text") {
-			continue
+	models := make([]ListModelResponse, 0, len(items))
+	for _, item := range items {
+		if name := strings.TrimSpace(item.ID); name != "" && (item.Type == "" || item.Type == "text") {
+			models = append(models, flatkeyListedModel(name, item.ContextLength))
 		}
-		model := ListModelResponse{
-			Name:               name,
-			ModelTypes:         flatkeyModelTypes(name),
-			ModelTypesInferred: true,
-		}
-		if item.ContextLength != nil && *item.ContextLength > 0 {
-			model.ContextLength = item.ContextLength
-		}
-		if provider != nil {
-			if entry := pm.FindModel(provider, name); entry != nil {
-				if len(entry.ModelTypes) > 0 {
-					model.ModelTypes = append([]string(nil), entry.ModelTypes...)
-					model.ModelTypesInferred = false
-				}
-				if model.ContextLength == nil {
-					model.ContextLength = entry.ContextLength
-				}
-				model.MaxOutput = entry.MaxOutput
-			}
-		}
-		models = append(models, model)
 	}
 	return models, nil
 }
 
-// flatkeyModelTypes infers a listed model's types from its name. The shared
-// name rules do not know Jev, TypeSafe's decision model, which cannot chat.
-func flatkeyModelTypes(modelName string) []string {
-	name := strings.ToLower(modelName)
-	if i := strings.LastIndex(name, "/"); i >= 0 {
-		name = name[i+1:]
+// flatkeyListedModel describes one model of the list. The list states no
+// output limit and no image input, so models of the Flatkey catalogue take
+// both from there; other models get name-inferred types.
+func flatkeyListedModel(name string, contextLength *int) ListModelResponse {
+	model := ListModelResponse{Name: name, ModelTypes: InferModelTypes(name), ModelTypesInferred: true}
+	if pm := GetProviderManager(); pm != nil {
+		if entry, err := pm.GetModelByName(flatkeyProviderName, name); err == nil {
+			applyCatalogModel(&model, entry)
+			model.ModelTypesInferred = false
+		}
 	}
-	if strings.HasPrefix(name, "jev-") {
-		return []string{modelTypeDecision}
+	if contextLength != nil && *contextLength > 0 {
+		model.ContextLength = contextLength
 	}
-	return InferModelTypes(modelName)
+	return model
 }
 
 // CheckConnection verifies the API key with a model-list call, which
