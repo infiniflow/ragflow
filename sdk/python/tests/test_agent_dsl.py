@@ -27,11 +27,11 @@ def test_agent_dsl_is_built_as_agent_dsl_with_defaults():
     agent = _agent({"components": {"begin": {}}})
 
     assert isinstance(agent.dsl, Agent.Dsl)
-    assert agent.dsl.components == {"begin": {}}
+    assert agent.dsl.components.to_json() == {"begin": {}}
     # Fields the server omitted fall back to Agent.Dsl defaults instead of
     # raising AttributeError on a plain Base instance.
     assert agent.dsl.answer == []
-    assert agent.dsl.graph == {}
+    assert agent.dsl.graph["edges"] == [] and len(agent.dsl.graph["nodes"]) == 1
     assert agent.dsl.history == []
     assert agent.dsl.messages == []
     assert agent.dsl.path == []
