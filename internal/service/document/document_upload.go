@@ -51,14 +51,10 @@ func (s *DocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.K
 	if userID == "" {
 		return nil, []string{permission.ErrUnauthenticated.Error()}
 	}
-	if err := snapshotDatasetProfile(ctx, kb); err != nil {
-		return nil, []string{err.Error()}
-	}
-	storageImpl, storageErr := storageForUpload(kb)
+	storageImpl, uploadProfile, storageErr := prepareDatasetUpload(ctx, kb)
 	if storageErr != nil {
 		return nil, []string{storageErr.Error()}
 	}
-	uploadProfile := kb.StorageProfile
 
 	// The parse settings each document is created under are recorded under the
 	// upload's version, which this request allocates at the end (see
@@ -489,14 +485,10 @@ func (s *DocumentService) UploadWebDocument(ctx context.Context, kb *entity.Know
 	if userID == "" {
 		return nil, common.CodeUnauthorized, permission.ErrUnauthenticated
 	}
-	if err := snapshotDatasetProfile(ctx, kb); err != nil {
-		return nil, common.CodeServerError, err
-	}
-	storageImpl, storageErr := storageForUpload(kb)
+	storageImpl, uploadProfile, storageErr := prepareDatasetUpload(ctx, kb)
 	if storageErr != nil {
 		return nil, common.CodeServerError, storageErr
 	}
-	uploadProfile := kb.StorageProfile
 	// The settings the document is created under are recorded under the upload's
 	// version, allocated at the end of the request (see InsertDocument).
 	ctx = datasetversion.WithStateSink(ctx)

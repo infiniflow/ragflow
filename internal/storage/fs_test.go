@@ -102,11 +102,17 @@ func TestFSStorageRejectsMissingParentThroughEscapingSymlink(t *testing.T) {
 	}
 }
 
-func TestFSStorageAcceptsDotDotPrefixedFilename(t *testing.T) {
+func openTestFS(t *testing.T) *FSStorage {
+	t.Helper()
 	store, err := NewFSStorage(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
+	return store
+}
+
+func TestFSStorageAcceptsDotDotPrefixedFilename(t *testing.T) {
+	store := openTestFS(t)
 	if err := store.Put(context.Background(), "kb1", "..notes.txt", []byte("ok")); err != nil {
 		t.Fatal(err)
 	}
@@ -120,10 +126,7 @@ func TestFSStorageAcceptsDotDotPrefixedFilename(t *testing.T) {
 }
 
 func TestFSStorageObjectExistsTreatsFileChildAsMissing(t *testing.T) {
-	store, err := NewFSStorage(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := openTestFS(t)
 	if err := store.Put(context.Background(), "kb1", "x", []byte("file")); err != nil {
 		t.Fatal(err)
 	}

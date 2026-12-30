@@ -183,13 +183,6 @@ func (r *RoutingEngine) SearchByRegexp(ctx context.Context, req *types.RegexpSea
 	if err != nil {
 		return nil, err
 	}
-	if len(routes) == 1 && len(routes[0].kbIDs) == 0 {
-		searcher, ok := routes[0].engine.(regexpSearcher)
-		if !ok {
-			return nil, fmt.Errorf("document engine does not support regexp search")
-		}
-		return searcher.SearchByRegexp(ctx, req)
-	}
 	if len(routes) == 1 {
 		searcher, ok := routes[0].engine.(regexpSearcher)
 		if !ok {

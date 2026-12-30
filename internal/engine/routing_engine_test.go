@@ -121,15 +121,21 @@ func (s *stubDocEngine) FilterDocIdsByMetaPushdown(context.Context, *gorm.DB, []
 	return nil
 }
 
+func ictihatLookup(_ context.Context, datasetID string) (string, error) {
+	if datasetID == "kb-ictihat" {
+		return "ictihat", nil
+	}
+	return "", nil
+}
+
+func groupedRouting(primary, grouped DocEngine) *RoutingEngine {
+	return NewRoutingEngine(primary, map[string]DocEngine{"ictihat": grouped}, ictihatLookup)
+}
+
 func TestRoutingEngineUsesDatasetGroup(t *testing.T) {
 	primary := &stubDocEngine{name: "primary"}
 	grouped := &stubDocEngine{name: "ictihat"}
-	routing := NewRoutingEngine(primary, map[string]DocEngine{"ictihat": grouped}, func(_ context.Context, datasetID string) (string, error) {
-		if datasetID == "kb-ictihat" {
-			return "ictihat", nil
-		}
-		return "", nil
-	})
+	routing := groupedRouting(primary, grouped)
 
 	if err := routing.CreateChunkStore(context.Background(), "ragflow_t", "kb-user", 8, "naive", "English"); err != nil {
 		t.Fatal(err)
@@ -217,12 +223,7 @@ func TestRoutingEngineRegexpCapsMergedResults(t *testing.T) {
 	}
 	primary := &stubRegexpEngine{stubDocEngine: stubDocEngine{name: "primary"}, chunks: primaryChunks}
 	grouped := &stubRegexpEngine{stubDocEngine: stubDocEngine{name: "ictihat"}, chunks: groupChunks}
-	routing := NewRoutingEngine(primary, map[string]DocEngine{"ictihat": grouped}, func(_ context.Context, datasetID string) (string, error) {
-		if datasetID == "kb-ictihat" {
-			return "ictihat", nil
-		}
-		return "", nil
-	})
+	routing := groupedRouting(primary, grouped)
 	result, err := routing.SearchByRegexp(context.Background(), &types.RegexpSearchRequest{KbIDs: []string{"kb-user", "kb-ictihat"}})
 	if err != nil {
 		t.Fatal(err)
@@ -275,12 +276,7 @@ func (s *refreshEngine) MetadataStoreExists(context.Context, string) (bool, erro
 func TestRefreshDatasetChunkIndexUsesOnlyDatasetEngine(t *testing.T) {
 	primary := &refreshEngine{stubDocEngine: stubDocEngine{name: "primary"}}
 	grouped := &refreshEngine{stubDocEngine: stubDocEngine{name: "ictihat"}, err: fmt.Errorf("offline")}
-	routing := NewRoutingEngine(primary, map[string]DocEngine{"ictihat": grouped}, func(_ context.Context, datasetID string) (string, error) {
-		if datasetID == "kb-ictihat" {
-			return "ictihat", nil
-		}
-		return "", nil
-	})
+	routing := groupedRouting(primary, grouped)
 	if err := RefreshDatasetChunkIndex(context.Background(), routing, "ragflow_t", "kb-user"); err != nil {
 		t.Fatal(err)
 	}
@@ -363,12 +359,7 @@ func (s *scopedEngine) GetChunk(_ context.Context, _, _ string, datasetIDs []str
 func TestRoutingEngineScopesSearchAndGetChunk(t *testing.T) {
 	primary := &scopedEngine{stubDocEngine: stubDocEngine{name: "primary"}}
 	grouped := &scopedEngine{stubDocEngine: stubDocEngine{name: "ictihat"}}
-	routing := NewRoutingEngine(primary, map[string]DocEngine{"ictihat": grouped}, func(_ context.Context, datasetID string) (string, error) {
-		if datasetID == "kb-ictihat" {
-			return "ictihat", nil
-		}
-		return "", nil
-	})
+	routing := groupedRouting(primary, grouped)
 	kbIDs := []string{"kb-user", "kb-ictihat"}
 	if _, err := routing.Search(context.Background(), &types.SearchRequest{KbIDs: kbIDs, Limit: 10}); err != nil {
 		t.Fatal(err)
@@ -429,12 +420,7 @@ func (s *crossEngine) GetScores(result map[string]interface{}) map[string]float6
 }
 
 func newCrossRouting(primary, grouped *crossEngine) *RoutingEngine {
-	return NewRoutingEngine(primary, map[string]DocEngine{"ictihat": grouped}, func(_ context.Context, datasetID string) (string, error) {
-		if datasetID == "kb-ictihat" {
-			return "ictihat", nil
-		}
-		return "", nil
-	})
+	return groupedRouting(primary, grouped)
 }
 
 func TestRoutingEngineUnscopedSearchStaysOnPrimary(t *testing.T) {
@@ -464,12 +450,7 @@ func TestRoutingEngineUnscopedDatasetSearchFansOut(t *testing.T) {
 func TestRoutingEngineCrossEngineSearchDefaultLimit(t *testing.T) {
 	primary := &limitEngine{stubDocEngine: stubDocEngine{name: "primary"}, hits: 30}
 	grouped := &limitEngine{stubDocEngine: stubDocEngine{name: "ictihat"}, hits: 30}
-	routing := NewRoutingEngine(primary, map[string]DocEngine{"ictihat": grouped}, func(_ context.Context, datasetID string) (string, error) {
-		if datasetID == "kb-ictihat" {
-			return "ictihat", nil
-		}
-		return "", nil
-	})
+	routing := groupedRouting(primary, grouped)
 	result, err := routing.Search(context.Background(), &types.SearchRequest{
 		IndexNames: []string{"ragflow_t"},
 		KbIDs:      []string{"kb-user", "kb-ictihat"},

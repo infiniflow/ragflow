@@ -66,6 +66,17 @@ func assertDatasetProfileUnchanged(ctx context.Context, tx *gorm.DB, kbID, expec
 	return nil
 }
 
+func prepareDatasetUpload(ctx context.Context, kb *entity.Knowledgebase) (storage.Storage, string, error) {
+	if err := snapshotDatasetProfile(ctx, kb); err != nil {
+		return nil, "", err
+	}
+	impl, err := storageForUpload(kb)
+	if err != nil {
+		return nil, "", err
+	}
+	return impl, kb.StorageProfile, nil
+}
+
 func storageForUpload(kb *entity.Knowledgebase) (storage.Storage, error) {
 	if kb == nil {
 		return nil, fmt.Errorf("dataset is required")

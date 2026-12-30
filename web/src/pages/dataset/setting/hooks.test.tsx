@@ -37,6 +37,18 @@ const mockUseFetchDatasetPipelineConfiguration = jest.mocked(
   useFetchDatasetPipelineConfiguration,
 );
 
+function setupDatasetSettingSave() {
+  const saveKnowledgeConfiguration = jest.fn();
+  mockUseUpdateKnowledge.mockReturnValue({
+    saveKnowledgeConfiguration,
+    loading: false,
+  } as never);
+  const {
+    result: { current },
+  } = renderHook(() => useSaveDatasetSetting());
+  return { handleSave: current.handleSave, saveKnowledgeConfiguration };
+}
+
 describe('useSaveDatasetSetting parser_config metadata scoping', () => {
   beforeEach(() => {
     mockUseUpdateKnowledge.mockReset();
@@ -45,20 +57,8 @@ describe('useSaveDatasetSetting parser_config metadata scoping', () => {
     } as never);
   });
 
-  function setup() {
-    const saveKnowledgeConfiguration = jest.fn();
-    mockUseUpdateKnowledge.mockReturnValue({
-      saveKnowledgeConfiguration,
-      loading: false,
-    } as never);
-    const {
-      result: { current },
-    } = renderHook(() => useSaveDatasetSetting());
-    return { handleSave: current.handleSave, saveKnowledgeConfiguration };
-  }
-
   it('keeps the extractor node metadata authoritative and emits no flat metadata key', async () => {
-    const { handleSave, saveKnowledgeConfiguration } = setup();
+    const { handleSave, saveKnowledgeConfiguration } = setupDatasetSettingSave();
 
     await handleSave({
       parse_type: 'built-in',
@@ -94,7 +94,7 @@ describe('useSaveDatasetSetting parser_config metadata scoping', () => {
   });
 
   it('does not emit a flat metadata key when the pipeline has no extractor', async () => {
-    const { handleSave, saveKnowledgeConfiguration } = setup();
+    const { handleSave, saveKnowledgeConfiguration } = setupDatasetSettingSave();
 
     await handleSave({
       parse_type: 'built-in',
@@ -124,20 +124,8 @@ describe('useSaveDatasetSetting pipeline_version_id passthrough', () => {
     } as never);
   });
 
-  function setup() {
-    const saveKnowledgeConfiguration = jest.fn();
-    mockUseUpdateKnowledge.mockReturnValue({
-      saveKnowledgeConfiguration,
-      loading: false,
-    } as never);
-    const {
-      result: { current },
-    } = renderHook(() => useSaveDatasetSetting());
-    return { handleSave: current.handleSave, saveKnowledgeConfiguration };
-  }
-
   it('passes a pinned pipeline_version_id through in pipeline mode', async () => {
-    const { handleSave, saveKnowledgeConfiguration } = setup();
+    const { handleSave, saveKnowledgeConfiguration } = setupDatasetSettingSave();
 
     await handleSave({
       parse_type: 2,
@@ -150,7 +138,7 @@ describe('useSaveDatasetSetting pipeline_version_id passthrough', () => {
   });
 
   it('keeps an explicit empty pipeline_version_id (track latest)', async () => {
-    const { handleSave, saveKnowledgeConfiguration } = setup();
+    const { handleSave, saveKnowledgeConfiguration } = setupDatasetSettingSave();
 
     await handleSave({
       parse_type: 2,
@@ -163,7 +151,7 @@ describe('useSaveDatasetSetting pipeline_version_id passthrough', () => {
   });
 
   it('drops pipeline_version_id in built-in mode', async () => {
-    const { handleSave, saveKnowledgeConfiguration } = setup();
+    const { handleSave, saveKnowledgeConfiguration } = setupDatasetSettingSave();
 
     await handleSave({
       parse_type: 1,

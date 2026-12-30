@@ -370,24 +370,60 @@ func (data *userDeletionData) deleteExternalData(ctx context.Context, docEngine 
 				}
 			}
 		}
-		metadataEngine, err := engine.ForDataset(ctx, docEngine, kbID)
-		if err != nil {
-			return fmt.Errorf("resolve document metadata for dataset %s: %w", kbID, err)
-		}
-		metadataExists, err := metadataEngine.MetadataStoreExists(ctx, tenantID)
-		if err != nil {
-			return fmt.Errorf("check document metadata for dataset %s: %w", kbID, err)
-		}
-		if metadataExists {
-			for start := 0; start < len(docIDs); start += 1000 {
-				end := min(start+1000, len(docIDs))
-				if _, err := metadataEngine.DeleteMetadata(ctx, map[string]interface{}{"id": docIDs[start:end]}, tenantID); err != nil {
-					return fmt.Errorf("remove document metadata for dataset %s: %w", kbID, err)
-				}
-			}
+		if err := deleteSurvivingDocumentMetadata(ctx, docEngine, kbID, tenantID, docIDs); err != nil {
+			return err
 		}
 	}
 	return tenantCleanupErr
+}
+
+func (data *userDeletionData) captureDeletionRoutes(ctx context.Context, tx *gorm.DB, lockIDs []string, deleting map[string]struct{}) error {
+	data.cleanupRoutes = make(map[string]string, len(lockIDs))
+	if len(lockIDs) == 0 {
+		return nil
+	}
+	var datasets []entity.Knowledgebase
+	if err := tx.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).
+		Select("id", "tenant_id", "created_by", "name", "storage_profile").
+		Where("id IN ?", lockIDs).
+		Order("id").
+		Find(&datasets).Error; err != nil {
+		return fmt.Errorf("lock datasets for deletion: %w", err)
+	}
+	lockedDeleting := make([]entity.Knowledgebase, 0, len(data.datasetIDs))
+	if data.datasetNames == nil {
+		data.datasetNames = map[string]string{}
+	}
+	for _, dataset := range datasets {
+		data.datasetNames[dataset.ID] = dataset.Name
+		data.cleanupRoutes[dataset.ID] = dataset.StorageProfile
+		if _, gone := deleting[dataset.ID]; gone {
+			lockedDeleting = append(lockedDeleting, dataset)
+		}
+	}
+	data.datasets = lockedDeleting
+	return nil
+}
+
+func deleteSurvivingDocumentMetadata(ctx context.Context, docEngine engine.DocEngine, kbID, tenantID string, docIDs []string) error {
+	metadataEngine, err := engine.ForDataset(ctx, docEngine, kbID)
+	if err != nil {
+		return fmt.Errorf("resolve document metadata for dataset %s: %w", kbID, err)
+	}
+	metadataExists, err := metadataEngine.MetadataStoreExists(ctx, tenantID)
+	if err != nil {
+		return fmt.Errorf("check document metadata for dataset %s: %w", kbID, err)
+	}
+	if !metadataExists {
+		return nil
+	}
+	for start := 0; start < len(docIDs); start += 1000 {
+		end := min(start+1000, len(docIDs))
+		if _, err := metadataEngine.DeleteMetadata(ctx, map[string]interface{}{"id": docIDs[start:end]}, tenantID); err != nil {
+			return fmt.Errorf("remove document metadata for dataset %s: %w", kbID, err)
+		}
+	}
+	return nil
 }
 
 func dropUserChunkStore(ctx context.Context, docEngine engine.DocEngine, indexName string, ids []string) error {
@@ -446,28 +482,8 @@ func (data *userDeletionData) reloadDeletionSnapshot(ctx context.Context, tx *go
 		}
 	}
 	sort.Strings(lockIDs)
-	data.cleanupRoutes = make(map[string]string, len(lockIDs))
-	if len(lockIDs) > 0 {
-		var datasets []entity.Knowledgebase
-		if err := tx.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).
-			Select("id", "tenant_id", "created_by", "name", "storage_profile").
-			Where("id IN ?", lockIDs).
-			Order("id").
-			Find(&datasets).Error; err != nil {
-			return fmt.Errorf("lock datasets for deletion: %w", err)
-		}
-		lockedDeleting := make([]entity.Knowledgebase, 0, len(data.datasetIDs))
-		if data.datasetNames == nil {
-			data.datasetNames = map[string]string{}
-		}
-		for _, dataset := range datasets {
-			data.datasetNames[dataset.ID] = dataset.Name
-			data.cleanupRoutes[dataset.ID] = dataset.StorageProfile
-			if _, gone := deleting[dataset.ID]; gone {
-				lockedDeleting = append(lockedDeleting, dataset)
-			}
-		}
-		data.datasets = lockedDeleting
+	if err := data.captureDeletionRoutes(ctx, tx, lockIDs, deleting); err != nil {
+		return err
 	}
 	query := tx.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).
 		Select("id", "kb_id", "name", "location", "token_num", "chunk_num")

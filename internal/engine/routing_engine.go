@@ -145,12 +145,7 @@ func (r *RoutingEngine) metadataRoutes(ctx context.Context, kbIDs []string) ([]d
 	if len(kbIDs) > 0 {
 		return r.datasetRoutes(ctx, kbIDs)
 	}
-	engines := r.allEngines()
-	routes := make([]datasetRoute, 0, len(engines))
-	for _, impl := range engines {
-		routes = append(routes, datasetRoute{engine: impl})
-	}
-	return routes, nil
+	return r.allEngineRoutes(), nil
 }
 
 // chunkRoutes selects the engines for a chunk search. Dataset IDs route to the
@@ -163,12 +158,16 @@ func (r *RoutingEngine) chunkRoutes(ctx context.Context, kbIDs, indexNames []str
 	if !searchesDatasetIndex(indexNames) {
 		return []datasetRoute{{engine: r.primary}}, nil
 	}
+	return r.allEngineRoutes(), nil
+}
+
+func (r *RoutingEngine) allEngineRoutes() []datasetRoute {
 	engines := r.allEngines()
 	routes := make([]datasetRoute, 0, len(engines))
 	for _, impl := range engines {
 		routes = append(routes, datasetRoute{engine: impl})
 	}
-	return routes, nil
+	return routes
 }
 
 func searchesDatasetIndex(indexNames []string) bool {

@@ -21,11 +21,13 @@ import (
 	"fmt"
 	"strings"
 
+	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/server"
 	"ragflow/internal/service"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func requestedResourceGroup(resourceGroup, storageProfile *string) (*string, error) {
@@ -54,6 +56,17 @@ func requestedResourceGroup(resourceGroup, storageProfile *string) (*string, err
 	return &normalized, nil
 }
 
+func lockDatasetForCleanup(tx *gorm.DB, datasetID string) (entity.Knowledgebase, error) {
+	var lockedKB entity.Knowledgebase
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Select("id", "tenant_id", "name", "storage_profile").
+		Where("id = ?", datasetID).
+		First(&lockedKB).Error; err != nil {
+		return lockedKB, fmt.Errorf("lock dataset %s: %w", datasetID, err)
+	}
+	return lockedKB, nil
+}
+
 func datasetStorageProfile(resourceGroup, storageProfile *string) (string, error) {
 	requested, err := requestedResourceGroup(resourceGroup, storageProfile)
 	if err != nil || requested == nil {
@@ -75,6 +88,13 @@ func applyRequestedResourceGroup(req service.UpdateDatasetRequest, kb *entity.Kn
 }
 
 var errResourceGroupLocked = errors.New("resource_group cannot change after documents exist")
+
+func resourceGroupChangeCode(err error) common.ErrorCode {
+	if errors.Is(err, errResourceGroupLocked) {
+		return common.CodeDataError
+	}
+	return common.CodeServerError
+}
 
 func rejectResourceGroupChange(tx *gorm.DB, datasetID string, lockedKB entity.Knowledgebase, updates map[string]interface{}) error {
 	profileValue, ok := updates["storage_profile"].(string)

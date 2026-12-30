@@ -328,9 +328,9 @@ func (d *DatasetService) CreateDataset(ctx context.Context, req *service.CreateD
 	}
 	parserConfig = service.ApplyComponentScopedParserConfig(parserConfig, llmID)
 
-	storageProfile, profileErr := datasetStorageProfile(req.ResourceGroup, req.StorageProfile)
-	if profileErr != nil {
-		return nil, common.CodeDataError, profileErr
+	storageProfile, err := datasetStorageProfile(req.ResourceGroup, req.StorageProfile)
+	if err != nil {
+		return nil, common.CodeDataError, err
 	}
 
 	kb := &entity.Knowledgebase{
@@ -591,12 +591,9 @@ func (d *DatasetService) DeleteDatasetTx(ctx context.Context, db *gorm.DB, kb *e
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		// Lock the dataset before its documents so the captured profile matches
 		// the rows that cleanup will remove.
-		var lockedKB entity.Knowledgebase
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Select("id", "tenant_id", "name", "storage_profile").
-			Where("id = ?", kb.ID).
-			First(&lockedKB).Error; err != nil {
-			return fmt.Errorf("lock dataset %s: %w", kb.ID, err)
+		lockedKB, err := lockDatasetForCleanup(tx, kb.ID)
+		if err != nil {
+			return err
 		}
 		// Match the run-identity paths: lock documents before ingestion tasks.
 		// Project only the columns the external cleanup needs.

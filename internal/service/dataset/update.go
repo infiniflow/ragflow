@@ -262,11 +262,7 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 			updates[key] = value
 		}
 		if err := rejectResourceGroupChange(tx, datasetID, *lockedKB, updates); err != nil {
-			if errors.Is(err, errResourceGroupLocked) {
-				txCode = common.CodeDataError
-			} else {
-				txCode = common.CodeServerError
-			}
+			txCode = resourceGroupChangeCode(err)
 			return err
 		}
 		if permissionValue, ok := updates["permission"].(string); ok {
