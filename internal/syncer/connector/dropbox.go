@@ -53,7 +53,7 @@ type DropboxConnector struct {
 	httpClient     *http.Client
 }
 
-// NewDropboxConnector creates a Dropbox connector from Python-compatible config.
+// NewDropboxConnector creates a Dropbox connector from connector config.
 func NewDropboxConnector(config map[string]any) (*DropboxConnector, error) {
 	credentials, _ := config["credentials"].(map[string]any)
 	connector := &DropboxConnector{

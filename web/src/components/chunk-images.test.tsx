@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { useAuthenticatedImageUrl } from '@/components/image';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { ReferenceImageList } from './next-message-item/reference-image-list';
@@ -195,4 +211,25 @@ it('keeps the expanded table in a scroll container', () => {
   details.open = false;
   fireEvent(details, new Event('toggle'));
   expect(screen.getByRole('cell').textContent).toBe('excerpt');
+});
+
+it('prioritizes the matched image in chat without reordering the original references', () => {
+  jest
+    .mocked(useAuthenticatedImageUrl)
+    .mockImplementation((url) => ({ src: url || '', status: 'ready' }));
+  const refs = [
+    { image_id: 'a', text_offset: 0 },
+    { image_id: 'b', text_offset: 2, match_rank: 2 },
+    { image_id: 'c', text_offset: 3, match_rank: 1 },
+  ];
+  const chunks = [
+    { id: 'chunk', document_id: 'doc', image_refs: refs },
+  ] as import('@/interfaces/database/chat').IReferenceChunk[];
+  render(
+    <ReferenceImageList referenceChunks={chunks} messageContent="see [ID:0]" />,
+  );
+  expect(
+    screen.getAllByRole('img').map((img) => img.getAttribute('src')),
+  ).toEqual(['/image/c', '/image/b', '/image/a']);
+  expect(refs[0].image_id).toBe('a');
 });

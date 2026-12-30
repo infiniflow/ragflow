@@ -139,8 +139,7 @@ func TrackProgress(cpnID string, cb ProgressCallback, fn func() error) error {
 // first). fn receives the child context so it can honor cancellation at
 // its own yield points.
 //
-// On timeout: returns context.DeadlineExceeded (matching Python's
-// asyncio.TimeoutError semantics).
+// On timeout: returns context.DeadlineExceeded.
 // On parent cancellation: returns the parent ctx's error (typically
 // context.Canceled).
 // On fn completion within d: returns fn's error (may be nil).
@@ -175,8 +174,7 @@ func WithTimeout(ctx context.Context, d time.Duration, fn func(ctx context.Conte
 }
 
 // TrackElapsed records the wall-clock duration of fn and stamps the
-// output map with two synthetic keys mirroring Python `ProcessBase`
-// (base.py:42, 58):
+// output map with two synthetic keys:
 //
 //	"_created_time"  RFC3339Nano-formatted timestamp taken BEFORE fn runs.
 //	"_elapsed_time"  float64 seconds (with sub-second precision) that
@@ -184,9 +182,9 @@ func WithTimeout(ctx context.Context, d time.Duration, fn func(ctx context.Conte
 //
 // Any keys already present in fn's result map are preserved verbatim;
 // the two synthetic keys are added only if absent (fn-supplied values
-// win on conflict — fn is the authoritative source of business data).
-// This matches the Python ProcessBase convention: a component that
-// computes its own elapsed time is trusted over the helper's stopwatch.
+// win on conflict — fn is the authoritative source of business data, so
+// a component that computes its own elapsed time is trusted over the
+// helper's stopwatch).
 //
 // On error: the returned map is nil and the error is propagated
 // untouched. The "name" parameter is recorded in the error message

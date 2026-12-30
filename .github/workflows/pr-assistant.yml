@@ -1,26 +1,10 @@
 name: PR Assistant
 
-# Enforces the PR title format and the description writing bar on every pull
-# request.
-#
-# `pull_request_target` (not `pull_request`): the jobs here only read the PR
-# payload and call the GitHub API, so they do not need the PR's code, and a
-# fork's workflow file must not be the one that decides whether the fork passed.
-# Nothing below checks out or executes the PR's code.
-#
-# Steps keep their identity through `id` + `GITHUB_OUTPUT`, and each check
-# still comments under its own identifier, so a push edits the existing comment
-# instead of adding another; a fixed problem deletes its comment
-# (the `everpcpc/comment-on-pr-action` behavior). Every check runs even when an
-# earlier one fails (`if: always()`), so one push reports all of them.
-
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize, edited, ready_for_review, converted_to_draft]
+  pull_request:
+    types: [opened, reopened, edited, ready_for_review, converted_to_draft]
 
 permissions:
-  pull-requests: write
-  issues: write
   contents: read
 
 concurrency:
@@ -36,115 +20,19 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      # The validators only use the standard library; installing the
-      # interpreter once avoids relaunching `uv run` for every script.
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
 
       - name: Check the PR title
-        id: title
         run: python .github/scripts/check_pr_title.py
 
       - name: Check the description quality
-        id: quality
         if: always()
         run: python .github/scripts/check_pr_quality.py
 
-      # The validator scripts are code; they get their own tests. A gate whose
-      # own logic is untested fails shut in the wrong places. They run in the
-      # same job - the same reason the checks share it.
       - name: Test the PR Assistant validators
         if: always()
         run: |
           python .github/scripts/test_check_pr_title.py
           python .github/scripts/test_check_pr_quality.py
-
-      # --- comments and labels, per check -----------------------------------
-
-      - name: Reconcile the PR type labels
-        if: always() && steps.title.outputs.title != ''
-        uses: actions/github-script@v9
-        with:
-          script: |
-            const desired = (process.env.LABELS || '').split(',').filter(Boolean);
-            const managed = [
-              'pr-feature', 'pr-bugfix', 'pr-refactor', 'pr-build',
-              'pr-doc', 'pr-chore', 'pr-performance', 'pr-test', 'pr-backport',
-            ];
-            const current = await github.paginate(github.rest.issues.listLabelsOnIssue, {
-              ...context.repo,
-              issue_number: context.issue.number,
-              per_page: 100,
-            });
-            const existing = current.map((label) => label.name);
-            const stale = existing.filter((name) => managed.includes(name) && !desired.includes(name));
-            for (const name of stale) {
-              await github.rest.issues.removeLabel({
-                ...context.repo,
-                issue_number: context.issue.number,
-                name,
-              });
-            }
-            const missing = desired.filter((name) => !existing.includes(name));
-            if (missing.length) {
-              await github.rest.issues.addLabels({
-                ...context.repo,
-                issue_number: context.issue.number,
-                labels: missing,
-              });
-            }
-        env:
-          LABELS: ${{ steps.title.outputs.labels }}
-
-      - name: Comment on a non-semantic title
-        if: always() && steps.title.outputs.title == 'not-semantic'
-        uses: everpcpc/comment-on-pr-action@v1
-        with:
-          token: ${{ github.token }}
-          identifier: pr-assistant-title
-          body: |
-            The PR title is not semantic. @${{ github.event.pull_request.user.login }} please update it.
-
-            Valid format:
-
-            ```
-            fix(executor): keep the read timestamp on a resumed task
-              ^      ^            ^
-              |      |            +-> Imperative summary.
-              |      +-> Optional scope: lowercase letters, digits, hyphens.
-              +-------> Type: feat, fix, perf, refactor, test, ci, docs, chore
-            ```
-
-      - name: Remove the stale title comment
-        if: always() && steps.title.outputs.title == 'semantic'
-        uses: everpcpc/comment-on-pr-action@v1
-        with:
-          token: ${{ github.token }}
-          identifier: pr-assistant-title
-          delete: true
-
-      - name: Comment on a description below the bar
-        if: always() && steps.quality.outputs.quality == 'invalid'
-        uses: everpcpc/comment-on-pr-action@v1
-        with:
-          token: ${{ github.token }}
-          identifier: pr-assistant-quality
-          body: |
-            The PR description does not meet the writing bar.
-            @${{ github.event.pull_request.user.login }} please update it.
-
-            ${{ steps.quality.outputs.problems }}
-
-            Describe the change as you would explain it to a reviewer: the concrete
-            problem, why it matters, and how you validated it - in your own words.
-            Do not paste model transcripts, long logs, or stack traces; link a gist
-            or attach them as a file.
-
-      - name: Remove the stale quality comment
-        if: always() && steps.quality.outputs.quality == 'valid'
-        uses: everpcpc/comment-on-pr-action@v1
-        with:
-          token: ${{ github.token }}
-          identifier: pr-assistant-quality
-          delete: true

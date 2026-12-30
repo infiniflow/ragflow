@@ -65,7 +65,7 @@ export function FileIcon({
     return (
       <span
         className={cn(
-          'inline-flex items-center justify-center size-4',
+          'inline-flex shrink-0 items-center justify-center size-4',
           className,
         )}
       >
@@ -76,7 +76,7 @@ export function FileIcon({
   return (
     <span
       className={cn(
-        'inline-flex items-center justify-center size-4',
+        'inline-flex shrink-0 items-center justify-center size-4',
         className,
       )}
     >

@@ -23,14 +23,7 @@ import (
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
 )
 
-// mindMapExtractionPrompt is based on MIND_MAP_EXTRACTION_PROMPT, extended
-// with the JSON tree and source-chunk provenance contract. It is the SYSTEM
-// message; the user turn is
-// the fixed string "Output:" (see userMessage).
-const mindMapExtractionPrompt = `
-- Role: You're a talent text processor to summarize a piece of text into a mind map.
-
-- Step of task:
+const defaultInstructions = `- Step of task:
   1. Generate a title for user's 'TEXT'。
   2. Classify the 'TEXT' into sections of a mind map.
   3. If the subject matter is really complex, split them into sub-sections and sub-subsections.
@@ -39,69 +32,106 @@ const mindMapExtractionPrompt = `
 - Output requirement:
   - Generate at least 4 levels.
   - Always try to maximize the number of sub-sections.
-  - In language of 'Text'
+  - In language of 'Text'`
+
+const mindMapExtractionPrompt = `
+- Role: You're a talent text processor to summarize a piece of text into a mind map.
+
+%s
   - Return JSON only, with this shape:
     {"id":"node title","source_chunk_ids":["chunk id",...],"children":[{"id":"child title","source_chunk_ids":["chunk id",...],"children":[]}]}
   - Every node MUST include source_chunk_ids containing only the IDs of source chunks that support that node.
   - Each source chunk is enclosed by [CHUNK_ID: ...] and [END_CHUNK].
 
 -TEXT-
-{input_text}
+%s
 
 `
 
-// userMessage is the fixed user turn appended after the rendered system
-// prompt (: [{"role": "user", "content": "Output:"}])
 const userMessage = "Output:"
 
-// mindmapMaxLength stands in for chat_mdl.max_length — the ChatInvoker seam
-// does not expose the model window, so the batch budget uses the same
-// conservative constant the other variants use. derives the budget as
-// max(max_length*0.8, max_length-512).
-const mindmapMaxLength = 4096
-
-// batchBudget mirrors max(max_length*0.8, max_length-512).
-func batchBudget() int {
-	a := mindmapMaxLength * 8 / 10
-	b := mindmapMaxLength - 512
-	if a > b {
-		return a
+func templateGuidance(cfg map[string]any, language string) string {
+	var sections []string
+	if rules := strings.TrimSpace(common.LocalizeGuidance(common.Get(cfg, "global_rules"), language)); rules != "" {
+		sections = append(sections, rules)
 	}
-	return b
+	for _, section := range []struct{ key, heading string }{
+		{"entity", "Node types"},
+		{"relation", "Relationships"},
+	} {
+		spec := common.GetMap(cfg, section.key)
+		description := common.LocalizeGuidance(common.Get(spec, "description"), language)
+		fields := common.RenderTypeGuidance(common.TemplateFields(spec), language, common.LocalizeGuidance)
+		if body := strings.TrimSpace(description + "\n" + fields); body != "" {
+			sections = append(sections, section.heading+":\n"+body)
+		}
+	}
+	return strings.Join(sections, "\n\n")
 }
 
-// renderPrompt mirrors perform_variable_replacements for the single
-// {input_text} variable (prompt_variables is empty at the call site)
-func renderPrompt(text string) string {
-	return strings.ReplaceAll(mindMapExtractionPrompt, "{input_text}", text)
+func renderPrompt(text, guidance string) string {
+	instructions := defaultInstructions
+	if guidance != "" {
+		instructions = fmt.Sprintf(`- Use the following template to select and name topics and group them under their parents.
+  Use the language of the source text unless the template specifies otherwise.
+
+%s
+
+- Output requirement:
+  - Express the hierarchy through children only. Do not emit cross-links or extra fields.`, guidance)
+	}
+	return fmt.Sprintf(mindMapExtractionPrompt, instructions, text)
 }
 
 type mindmapBatch struct {
-	text string
-	ids  []string
+	prompt string
+	ids    []string
 }
 
-func packMindmapBatches(chunks []common.Chunk, tok common.Tokenizer) []mindmapBatch {
+// Keep each source chunk intact. The packing target limits grouping, while
+// the model window limits the complete request, even for a single chunk.
+func packMindmapBatches(chunks []common.Chunk, deps common.Deps, param common.Param) ([]mindmapBatch, error) {
+	const defaultWindow, defaultReserve = 4096, 512
+	window := deps.ModelContextLen
+	if window <= 0 {
+		window = defaultWindow
+	}
+	reserve := defaultReserve
+	if limit := param.ChatSettings.MaxTokens; limit != nil && *limit > 0 {
+		reserve = *limit
+	}
+	guidance := templateGuidance(param.TemplateConfig, param.Language)
+	tok := deps.Tokenizer
+	userTokens := numTokens(tok, userMessage)
+	overhead := numTokens(tok, renderPrompt("", guidance)) + userTokens
+	budget := min(defaultWindow-defaultReserve, window-reserve-overhead)
+
 	var batches []mindmapBatch
 	var sections []string
 	var ids []string
-	cnt := 0
-	flush := func() {
+	nextOffset := 0
+	flush := func() error {
 		if len(sections) == 0 {
-			return
+			return nil
 		}
-		batches = append(batches, mindmapBatch{
-			text: strings.Join(sections, "\n\n"),
-			ids:  append([]string(nil), ids...),
-		})
+		prompt := renderPrompt(strings.Join(sections, "\n\n"), guidance)
+		if tokens := numTokens(tok, prompt) + userTokens; tokens > window-reserve {
+			return fmt.Errorf("mindmap: batch %d exceeds the %d-token context window (about %d input tokens, %d reserved for output). Reduce the chunk size or shorten the template", len(batches)+1, window, tokens, reserve)
+		}
+		batches = append(batches, mindmapBatch{prompt: prompt, ids: ids})
 		sections = nil
 		ids = nil
-		cnt = 0
+		nextOffset = 0
+		return nil
 	}
+	separatorTokens := numTokens(tok, "\n\n")
 	for i, chunk := range chunks {
 		text := common.FirstNonEmpty(chunk.Text, chunk.Content)
 		if strings.TrimSpace(text) == "" {
 			continue
+		}
+		if budget <= 0 {
+			return nil, fmt.Errorf("mindmap: no room for source text in the %d-token context window (about %d prompt tokens, %d reserved for output)", window, overhead, reserve)
 		}
 		id := strings.TrimSpace(chunk.ID)
 		if id == "" {
@@ -109,40 +139,19 @@ func packMindmapBatches(chunks []common.Chunk, tok common.Tokenizer) []mindmapBa
 		}
 		section := "[CHUNK_ID: " + id + "]\n" + text + "\n[END_CHUNK]"
 		sectionTokens := numTokens(tok, section)
-		if cnt+sectionTokens >= batchBudget() && len(sections) > 0 {
-			flush()
+		if len(sections) > 0 && nextOffset+sectionTokens > budget {
+			if err := flush(); err != nil {
+				return nil, err
+			}
 		}
 		sections = append(sections, section)
 		ids = append(ids, id)
-		cnt += sectionTokens
+		nextOffset += sectionTokens + separatorTokens
 	}
-	flush()
-	return batches
-}
-
-// packSections mirrors MindMapExtractor.__call__'s batching: sections are
-// concatenated WITHOUT a separator into batches whose token count stays
-// under the budget; a single section is never split (an oversized section
-// forms its own batch).
-func packSections(sections []string, tok common.Tokenizer) []string {
-	budget := batchBudget()
-	var batches []string
-	var cur strings.Builder
-	cnt := 0
-	for _, s := range sections {
-		sc := numTokens(tok, s)
-		if cnt+sc >= budget && cur.Len() > 0 {
-			batches = append(batches, cur.String())
-			cur.Reset()
-			cnt = 0
-		}
-		cur.WriteString(s)
-		cnt += sc
+	if err := flush(); err != nil {
+		return nil, err
 	}
-	if cur.Len() > 0 {
-		batches = append(batches, cur.String())
-	}
-	return batches
+	return batches, nil
 }
 
 func numTokens(tok common.Tokenizer, s string) int {

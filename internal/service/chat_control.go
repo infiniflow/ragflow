@@ -37,6 +37,7 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/observability"
 	"ragflow/internal/permission"
+	"ragflow/internal/service/historycodec"
 )
 
 var errTurnHidden = errors.New("turn not found")
@@ -134,7 +135,7 @@ func (s *ChatSessionService) TurnView(ctx context.Context, chatID, sessionID, id
 	if !ValidTurnID(id) {
 		return nil, errTurnHidden
 	}
-	session, code, err := s.GetSession(ctx, chatID, sessionID, dao.ConversationHistoryOptions{NoHistory: true})
+	session, code, err := s.GetSession(ctx, chatID, sessionID, historycodec.ConversationHistoryOptions{NoHistory: true})
 	if err != nil || code != common.CodeSuccess || session == nil {
 		return nil, errTurnHidden
 	}
@@ -142,7 +143,7 @@ func (s *ChatSessionService) TurnView(ctx context.Context, chatID, sessionID, id
 	if err != nil || !turnEnabled(chat.TenantID, "view") || validateChatDatasetAccess(ctx, chat.KBIDs) != nil {
 		return nil, errTurnHidden
 	}
-	raw, datasets, err := dao.ChatTurnView(ctx, dao.DB, sessionID, id)
+	raw, datasets, err := chatTurnView(ctx, dao.DB, sessionID, id)
 	if err != nil || len(raw) > maxTurnView || validateChatDatasetAccess(ctx, datasets) != nil {
 		return nil, errTurnHidden
 	}
@@ -167,23 +168,23 @@ func (s *ChatSessionService) TurnView(ctx context.Context, chatID, sessionID, id
 	return &view, nil
 }
 
-func (s *ChatSessionService) authorizeTurn(ctx context.Context, chatID, sessionID string) (*entity.Chat, error) {
+func (s *ChatSessionService) authorizeTurn(ctx context.Context, chatID, sessionID string) (*entity.Chat, *entity.ChatSession, error) {
 	if permission.UserIDFromContext(ctx) == "" || authorizeChatSessionLookup(ctx, chatID, s.permissionChecker) != nil {
-		return nil, errTurnHidden
+		return nil, nil, errTurnHidden
 	}
 	chat, err := s.chatSessionDAO.GetDialogByID(ctx, dao.DB, chatID)
 	if err != nil {
-		return nil, errTurnHidden
+		return nil, nil, errTurnHidden
 	}
-	session, err := s.chatSessionDAO.GetBySessionIDAndChatID(ctx, dao.DB, sessionID, chatID, dao.ConversationHistoryOptions{NoHistory: true})
+	session, err := s.chatSessionDAO.GetBySessionIDAndChatID(ctx, dao.DB, sessionID, chatID, historycodec.ConversationHistoryOptions{NoHistory: true})
 	if err != nil || session.Source != entity.ChatSessionSourceNormal || authorizeChatSessionConversation(ctx, chatID, chat.TenantID, session, s.permissionChecker) != nil {
-		return nil, errTurnHidden
+		return nil, nil, errTurnHidden
 	}
-	return chat, nil
+	return chat, session, nil
 }
 
 func (s *ChatSessionService) ChatTurn(ctx context.Context, chatID, sessionID, turnID string, action TurnAction) (map[string]any, error) {
-	chat, err := s.authorizeTurn(ctx, chatID, sessionID)
+	chat, _, err := s.authorizeTurn(ctx, chatID, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -233,6 +234,10 @@ func (s *ChatSessionService) ChatTurn(ctx context.Context, chatID, sessionID, tu
 		}
 		data["operations"] = receipts
 	}
+	return s.controlChatTurn(ctx, turn, action, data)
+}
+
+func (s *ChatSessionService) controlChatTurn(ctx context.Context, turn entity.ChatTurn, action TurnAction, data map[string]any) (map[string]any, error) {
 	data["capabilities"] = turnCapabilities{}
 	if turn.Phase == "recovering" {
 		if action.Kind != "" {
@@ -279,7 +284,7 @@ func (s *ChatSessionService) applyTurnAction(ctx context.Context, turn entity.Ch
 		}
 		return nil, dao.ErrTurnExpired
 	}
-	chat, err := s.authorizeTurn(ctx, e.chatID, turn.SessionID)
+	chat, _, err := s.authorizeTurn(ctx, e.chatID, turn.SessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -597,7 +602,7 @@ func (s *ChatSessionService) heartbeat(e *turnExecution, kv *kvrocks.Client) {
 		e.mu.Unlock()
 		if phase == turnWaiting {
 			caller := permission.WithIdentity(ctx, owner.UserID, owner.TenantID)
-			chat, err := s.authorizeTurn(caller, e.chatID, owner.SessionID)
+			chat, _, err := s.authorizeTurn(caller, e.chatID, owner.SessionID)
 			if err != nil || !turnQuestionsEnabled(owner.TenantID) || validateChatDatasetAccess(caller, chat.KBIDs) != nil || chatConfigVersion(caller, chat) != e.config {
 				e.cancel()
 			}

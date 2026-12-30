@@ -87,11 +87,8 @@ func extractComponentParams(dslJSON []byte, overrides map[string]any) ([]Compone
 			}
 			params[k] = common.DeepCopyValue(v)
 		}
-		// Canvases saved by the -era frontend nest the Parser's
-		// per-family setups under a "setups" key; lift them so the extracted
-		// defaults (and the parser_config built from them) stay flat.
 		if common.IsParserComponent(cpnID, comp.Obj.ComponentName) {
-			params = schema.FlattenLegacyParserSetups(params)
+			params = schema.NormalizeParserSetups(params)
 		}
 		out = append(out, ComponentParamsSchema{
 			CpnID:          cpnID,

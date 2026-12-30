@@ -64,7 +64,9 @@ func ValidateSystemSettingValue(setting SystemSettings, value string) error {
 }
 
 func InferSystemSettingDataType(name string) string {
-	if strings.EqualFold(name, "api_key.max_count") {
+	if strings.EqualFold(name, "api_key.max_count") ||
+		strings.EqualFold(name, "model_cache.max_entries") ||
+		strings.EqualFold(name, "model_cache.ttl_hours") {
 		return "integer"
 	}
 	if name == "sandbox.provider_type" {

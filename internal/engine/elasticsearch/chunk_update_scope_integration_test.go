@@ -64,7 +64,7 @@ func TestUpdateSingleChunkScopeRealES(t *testing.T) {
 		}
 	}
 	checkResponse(client.Indices.Create(index, client.Indices.Create.WithContext(ctx),
-		client.Indices.Create.WithBody(strings.NewReader(`{"settings":{"number_of_shards":1,"number_of_replicas":0},"mappings":{"properties":{"id":{"type":"keyword"},"kb_id":{"type":"keyword"},"doc_id":{"type":"keyword"},"available_int":{"type":"integer"},"tag_feas":{"type":"rank_features"}}}}`))))
+		client.Indices.Create.WithBody(strings.NewReader(`{"settings":{"number_of_shards":1,"number_of_replicas":0},"mappings":{"properties":{"id":{"type":"keyword"},"kb_id":{"type":"keyword"},"doc_id":{"type":"keyword"},"available_int":{"type":"integer"},"extra":{"type":"text"},"tag_feas":{"type":"rank_features"}}}}`))))
 	t.Logf("temporary tenant index: %s", index)
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -95,6 +95,7 @@ func TestUpdateSingleChunkScopeRealES(t *testing.T) {
 				"id": chunkID, "doc_id": "doc-b", "available_int": 1,
 				"content_with_weight": "original body", "obsolete_kwd": "keep until matched",
 				"tag_feas": map[string]float64{"old_tag": 0.25},
+				"extra":    map[string]any{"embedding_input": map[string]any{"title": "reader's copy"}},
 			}
 			if _, err := engine.InsertChunks(ctx, []map[string]interface{}{chunk}, index, "kb-b", ""); err != nil {
 				t.Fatal(err)
@@ -111,51 +112,67 @@ func TestUpdateSingleChunkScopeRealES(t *testing.T) {
 				map[string]interface{}{
 					"id": chunkID, "available_int": 0, "content_with_weight": "chunk's body\nsecond line",
 					"tag_feas": map[string]float64{"new_tag": 0.4}, "remove": "obsolete_kwd",
+					"extra": map[string]any{},
 				}, index, tt.datasetID)
-			res, err := client.Get(index, chunkID, client.Get.WithContext(ctx))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer res.Body.Close()
-			if res.IsError() {
-				t.Fatalf("read fixture by _id: %s", res.String())
-			}
-			var stored struct {
-				Source map[string]interface{} `json:"_source"`
-			}
-			if err := json.NewDecoder(res.Body).Decode(&stored); err != nil {
-				t.Fatal(err)
-			}
+			source := readScopedChunkSource(t, ctx, client, index, chunkID)
 			t.Logf("requested kb_id=%s doc_id=%s; update error=%v; before available_int=1; after=%v",
-				tt.datasetID, tt.documentID, updateErr, stored.Source)
-			if stored.Source["kb_id"] != "kb-b" || stored.Source["doc_id"] != "doc-b" {
-				t.Fatalf("fixture identity changed: %v", stored.Source)
+				tt.datasetID, tt.documentID, updateErr, source)
+			if source["kb_id"] != "kb-b" || source["doc_id"] != "doc-b" {
+				t.Fatalf("fixture identity changed: %v", source)
 			}
-			if stored.Source["available_int"] != tt.wantAvailable {
-				t.Errorf("scope violation: available_int=%v, want %v", stored.Source["available_int"], tt.wantAvailable)
+			if source["available_int"] != tt.wantAvailable {
+				t.Errorf("scope violation: available_int=%v, want %v", source["available_int"], tt.wantAvailable)
 			}
-			if tt.name == "matching_scope" && updateErr != nil {
-				t.Fatalf("positive control update failed: %v", updateErr)
-			}
-			if tt.name != "matching_scope" && !errors.Is(updateErr, types.ErrDocumentNotFound) {
-				t.Fatalf("mismatched scope error = %v, want ErrDocumentNotFound", updateErr)
-			}
-			wantContent, wantTag, wantScore := "original body", "old_tag", 0.25
-			if tt.name == "matching_scope" {
-				wantContent, wantTag, wantScore = "chunk's body\nsecond line", "new_tag", 0.4
-				if _, exists := stored.Source["obsolete_kwd"]; exists {
-					t.Error("matched update did not remove obsolete_kwd")
-				}
-			} else if stored.Source["obsolete_kwd"] != "keep until matched" {
-				t.Error("mismatched update removed obsolete_kwd")
-			}
-			if stored.Source["content_with_weight"] != wantContent || stored.Source["id"] != chunkID {
-				t.Errorf("content or chunk id changed unexpectedly: %v", stored.Source)
-			}
-			tags, ok := stored.Source["tag_feas"].(map[string]interface{})
-			if !ok || len(tags) != 1 || tags[wantTag] != wantScore {
-				t.Errorf("tag_feas = %v, want only %s=%v", stored.Source["tag_feas"], wantTag, wantScore)
-			}
+			checkScopedUpdate(t, source, chunkID, tt.name == "matching_scope", updateErr)
 		})
+	}
+}
+
+func readScopedChunkSource(t *testing.T, ctx context.Context, client *elasticsearch.Client, index, chunkID string) map[string]any {
+	t.Helper()
+	res, err := client.Get(index, chunkID, client.Get.WithContext(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.IsError() {
+		t.Fatalf("read fixture by _id: %s", res.String())
+	}
+	var stored struct {
+		Source map[string]interface{} `json:"_source"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&stored); err != nil {
+		t.Fatal(err)
+	}
+	return stored.Source
+}
+
+func checkScopedUpdate(t *testing.T, source map[string]any, chunkID string, matched bool, updateErr error) {
+	t.Helper()
+	wantExtra := `{"embedding_input":{"title":"reader's copy"}}`
+	wantContent, wantTag, wantScore := "original body", "old_tag", 0.25
+	if matched {
+		if updateErr != nil {
+			t.Fatalf("positive control update failed: %v", updateErr)
+		}
+		wantExtra = "{}"
+		wantContent, wantTag, wantScore = "chunk's body\nsecond line", "new_tag", 0.4
+		if _, exists := source["obsolete_kwd"]; exists {
+			t.Error("matched update did not remove obsolete_kwd")
+		}
+	} else if !errors.Is(updateErr, types.ErrDocumentNotFound) {
+		t.Fatalf("mismatched scope error = %v, want ErrDocumentNotFound", updateErr)
+	} else if source["obsolete_kwd"] != "keep until matched" {
+		t.Error("mismatched update removed obsolete_kwd")
+	}
+	if source["extra"] != wantExtra {
+		t.Errorf("stored extra = %v, want %s", source["extra"], wantExtra)
+	}
+	if source["content_with_weight"] != wantContent || source["id"] != chunkID {
+		t.Errorf("content or chunk id changed unexpectedly: %v", source)
+	}
+	tags, ok := source["tag_feas"].(map[string]interface{})
+	if !ok || len(tags) != 1 || tags[wantTag] != wantScore {
+		t.Errorf("tag_feas = %v, want only %s=%v", source["tag_feas"], wantTag, wantScore)
 	}
 }

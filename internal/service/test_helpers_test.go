@@ -73,6 +73,7 @@ func setupServiceTestDB(t testing.TB) *gorm.DB {
 	if err = db.AutoMigrate(
 		&entity.Document{},
 		&entity.Knowledgebase{},
+		&entity.DatasetModelRef{},
 		&entity.Task{},
 		&entity.IngestionTask{},
 		&entity.IngestionTaskLog{},
@@ -111,7 +112,7 @@ func pushServiceDB(t testing.TB, testDB *gorm.DB) {
 	})
 }
 
-func serviceTestContext(t *testing.T, userID, tenantID string, additionalMemberIDs ...string) context.Context {
+func serviceTestContext(t testing.TB, userID, tenantID string, additionalMemberIDs ...string) context.Context {
 	t.Helper()
 	if dao.DB != nil {
 		sqlDB, err := dao.DB.DB()
@@ -151,7 +152,7 @@ func serviceTestContext(t *testing.T, userID, tenantID string, additionalMemberI
 
 func getAPIConversationForTest(t *testing.T, db *gorm.DB, id string) *entity.API4Conversation {
 	t.Helper()
-	conversation, err := dao.NewAPI4ConversationDAO().GetByID(t.Context(), db, id)
+	conversation, err := NewAPIConversationHistoryStore().GetByID(t.Context(), db, id)
 	if err != nil {
 		t.Fatalf("failed to load API conversation %s: %v", id, err)
 	}

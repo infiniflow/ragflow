@@ -26,10 +26,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"ragflow/internal/blobs"
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/parser/parser"
+	"ragflow/internal/storage"
 	"ragflow/internal/utility"
 	"testing"
 )
@@ -259,7 +259,7 @@ func (r mirrorTestResolver) OpenLocator(context.Context, string, string) (io.Rea
 
 func TestReadMirroredFileReadsThroughLocator(t *testing.T) {
 	source := "mirrortest1"
-	blobs.Register(source, mirrorTestResolver{data: []byte("source bytes")})
+	storage.Register(source, mirrorTestResolver{data: []byte("source bytes")})
 	locator := "folder/report.md"
 	file := &entity.File{ID: "f-1", Name: "report.md", SourceType: source + "/c1", SourceLocator: &locator}
 	svc := NewFileService(nil)
@@ -274,7 +274,7 @@ func TestReadMirroredFileReadsThroughLocator(t *testing.T) {
 
 func TestReadMirroredFileMapsUnavailableSourceToClientError(t *testing.T) {
 	source := "mirrortest2"
-	blobs.Register(source, mirrorTestResolver{err: fmt.Errorf("open: %w", fs.ErrNotExist)})
+	storage.Register(source, mirrorTestResolver{err: fmt.Errorf("open: %w", fs.ErrNotExist)})
 	locator := "gone.md"
 	file := &entity.File{ID: "f-2", Name: "gone.md", SourceType: source + "/c1", SourceLocator: &locator}
 	svc := NewFileService(nil)

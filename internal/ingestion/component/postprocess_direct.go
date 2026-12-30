@@ -39,14 +39,16 @@ type PostChunkDirectRequest struct {
 	Chunks          []map[string]any
 }
 
+// NewExtractorForEdit builds only the phases that can update derived fields.
+func NewExtractorForEdit(params map[string]any) (*ExtractorComponent, error) {
+	return newExtractorComponent(params, false)
+}
+
 // RunPostChunkDirect runs the production Extractor stage (Invoke) over an
 // already-chunked set of rows, using explicit parameters. Model/target
 // resolution is derived from the TenantID in the request (injected into a
 // local state), so a caller never has to smuggle a CanvasState through the
-// context. Delegating to Invoke — rather than re-listing phases locally — is
-// what keeps the API edit path identical to the ingestion canvas: every phase
-// (including Tags and any future one) runs, and disabled phases never touch
-// the LLM.
+// context. Edits only persist derived fields, so the body must stay unchanged.
 func RunPostChunkDirect(ctx context.Context, req PostChunkDirectRequest) (map[string]any, error) {
 	if len(req.Chunks) == 0 {
 		return map[string]any{
@@ -54,11 +56,7 @@ func RunPostChunkDirect(ctx context.Context, req PostChunkDirectRequest) (map[st
 		}, nil
 	}
 
-	// Build the one production Extractor component and invoke it as a whole.
-	// Re-listing individual phases here (as an early version did) silently
-	// dropped the Tags phase and would drop any future phase: the API edit path
-	// must run the exact same Extractor the ingestion canvas runs.
-	comp, err := NewExtractorComponent(req.ExtractorParams)
+	comp, err := NewExtractorForEdit(req.ExtractorParams)
 	if err != nil {
 		return nil, err
 	}

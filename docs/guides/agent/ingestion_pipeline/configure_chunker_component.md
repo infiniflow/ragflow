@@ -21,11 +21,21 @@ Choose **Image strategy** on the chunker that produces the final chunks. The set
 - **Standard** (default) uses the chunker's usual handling of images and previews.
 - **Image references** uses the chunker's usual text splitting rules, then places each figure at its original position in the resulting text. Image captions do not count toward the chunk size. For example, if a single chunk contains a description, two diagrams and a conclusion, retrieving the conclusion also returns both diagrams in reading order. Text overlap does not duplicate images. An image without a reliable owner, such as one between ambiguous Q&A pairs, can remain separate.
 
-For XLSX files, choose the built-in **Table** template. In **Parser**, select **DeepDOC** for **Spreadsheet**. Then open **Table Chunker** and set **Image strategy** to **Image references**.
+For XLSX files, choose the built-in **Table** template. The Parser uses the built-in structured spreadsheet parser. Then open **Table Chunker** and set **Image strategy** to **Image references**.
 
 **Table Chunker** uses the worksheet and original data row to match each picture to a chunk. Pictures appear below the table. Pictures anchored to a header or a row without data stay separate. Switching strategies preserves row grouping and the **Include header and caption in each chunk** setting.
 
 Image references work without a vision model. The **Image context window** is hidden in this mode. Its value is retained for switching back to Standard. The **Table context window** still applies where available. Reparse existing documents after changing the strategy.
+
+When the parser provides a vision model description for an inline figure, **Image references** indexes it as a separate child of the original passage. For example, a passage with three described figures produces four searchable chunks. If you configured text children, the descriptions share their existing parent. Each description can add a vector when the indexer embeds text. If the indexer embeds only summaries, descriptions get no vector because they skip the Extractor.
+
+A description match returns the original passage and all its figures. Chat shows matching figures first in the citation gallery and uses any prompt space left after the passages for their matching descriptions.
+
+Deleting a description keeps its image. Disabling a passage also hides matches from its descriptions. Deleting the passage removes its descriptions. With configured text children, include any remaining descriptions when deleting the last text child.
+
+**Rolling upgrades and rollback.** Upgrade all retrieval services before ingesting documents with description children. An older reader can return a disabled passage through a still-searchable description. Before downgrading readers, pause ingestion and keep the upgraded readers serving queries while you reparse affected documents with vision enhancement and any parser-provided descriptions disabled, or restore an index from before the upgrade. Verify that no description children remain (check for `extra.source_image_id`) before switching readers.
+
+MinerU may provide `vlm_caption` even when RAGFlow vision enhancement is disabled. To stop creating description children during a reparse, temporarily switch the chunker to **Standard**, or use a parser that does not provide figure descriptions. If neither option is available, restore an index from before the feature was enabled. Verify that no `extra.source_image_id` rows remain before serving traffic with the downgraded reader.
 
 In a custom pipeline, connect the parser directly to the chunker. In a pipeline with an intermediate Page Chunker that groups slides, set the strategy only on the final chunker. In `parser_config`, use the actual component ID as the key.
 

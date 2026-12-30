@@ -78,7 +78,7 @@ func TestDeepResearcherCancelDrainsSubResearch(t *testing.T) {
 			ModelName:   &modelName,
 			APIConfig:   &modelModule.APIConfig{},
 		},
-		map[string]interface{}{},
+		map[string]interface{}{"use_kg": true, "toc_enhance": true},
 		func(ctx context.Context, question string) (*nlp.RetrievalResult, error) {
 			// The first retrieval (top level) completes immediately so the
 			// recursion reaches the parallel step; sub-research retrievals
@@ -89,7 +89,7 @@ func TestDeepResearcherCancelDrainsSubResearch(t *testing.T) {
 			}
 			return &nlp.RetrievalResult{}, nil
 		},
-		false, nil, nil, nil, nil,
+		false,
 	)
 
 	ctx, cancel := context.WithCancel(context.Background())

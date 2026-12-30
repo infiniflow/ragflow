@@ -44,8 +44,12 @@ var _ mediacache.Backend = (*kvrocks.Client)(nil)
 // Pipeline is a compiled ingestion canvas plus task-scoped metadata.
 type Pipeline struct {
 	taskID     string
+	runID      string // ingestion run identity (pipeline operation log id)
 	documentID string // owning document; numeric progress is mirrored back to
 	// the document table for existing status projections.
+	terminalIDs       []string
+	terminalTokenizer bool
+
 	canvas  *canvas.Canvas
 	tracker *canvas.RunTracker       // optional injected; nil -> resolve at Run
 	kv      *kvrocks.Client          // optional; nil -> no tracker fallback (unit/test runs)
@@ -71,6 +75,12 @@ func WithRunTracker(t *canvas.RunTracker) PipelineOption {
 // rule). A nil client disables the RunTracker fallback.
 func WithKV(kv *kvrocks.Client) PipelineOption {
 	return func(p *Pipeline) { p.kv = kv }
+}
+
+// WithRunID binds the ingestion run identity (the pipeline operation log id)
+// so components can scope per-run work; a retried task gets a fresh run id.
+func WithRunID(runID string) PipelineOption {
+	return func(p *Pipeline) { p.runID = runID }
 }
 
 // WithDocumentID binds the pipeline's owning document so numeric progress can
@@ -130,12 +140,19 @@ func NewPipelineFromDSL(dsl []byte, taskID string, opts ...PipelineOption) (*Pip
 	if err != nil {
 		return nil, fmt.Errorf("pipeline: decode canvas DSL: %w", err)
 	}
+	// Canvas skips non-object nodes. A pipeline must reject a partial graph.
+	if raw, _ := canvasDSL["components"].(map[string]any); len(raw) != len(cnv.Components) {
+		return nil, errors.New("pipeline: invalid component in canvas DSL")
+	}
 	if err := ValidatePipeline(cnv); err != nil {
 		return nil, err
 	}
+	terminalIDs, terminalTokenizer := resolveTerminals(cnv.Components)
 	p := &Pipeline{
-		taskID: taskID,
-		canvas: cnv,
+		terminalIDs:       terminalIDs,
+		terminalTokenizer: terminalTokenizer,
+		taskID:            taskID,
+		canvas:            cnv,
 	}
 	for _, o := range opts {
 		o(p)
@@ -161,6 +178,50 @@ func ValidatePipeline(cnv *canvas.Canvas) error {
 	return nil
 }
 
+// ValidatePipelineDSL enforces ingestion pipeline constraints on a persisted
+// DSL map (inner canvas DSL or {"dsl": ...} envelope) without decoding params
+// or compiling a runnable pipeline. Accepts the same component identity rules
+// as ValidatePipeline so publish-time and run-time checks cannot diverge.
+func ValidatePipelineDSL(dsl map[string]any) error {
+	if env, ok := dsl["dsl"].(map[string]any); ok && len(env) > 0 {
+		dsl = env
+	}
+	components, _ := dsl["components"].(map[string]any)
+	extractorCount := 0
+	for id, raw := range components {
+		comp, _ := raw.(map[string]any)
+		name := ""
+		if obj, ok := comp["obj"].(map[string]any); ok {
+			name, _ = obj["component_name"].(string)
+		}
+		if name == "" {
+			name, _ = comp["name"].(string)
+		}
+		if common.IsExtractorComponent(id, name) {
+			extractorCount++
+		}
+	}
+	if extractorCount > 1 {
+		return fmt.Errorf("pipeline validation error: at most 1 Extractor component is allowed, found %d", extractorCount)
+	}
+	return nil
+}
+
+// HasTerminalTokenizer identifies a single final Tokenizer whose vectors are
+// consumed only by the document index writer. Intermediate consumers need
+// the actual vectors in their component inputs.
+func (p *Pipeline) HasTerminalTokenizer() bool {
+	return p.terminalTokenizer
+}
+
+// ExtractPayload selects the output of the terminal resolved at compile time.
+func (p *Pipeline) ExtractPayload(out map[string]any) (map[string]any, error) {
+	if out == nil {
+		return nil, nil
+	}
+	return extractPayload(p.terminalIDs, out)
+}
+
 // WithComponentFactory installs an instance-scoped factory override for this
 // pipeline. It is used during canvas compilation so one pipeline run can
 // construct task-specific component instances without mutating the process-wide
@@ -177,7 +238,7 @@ func (p *Pipeline) componentOverrides(overrides map[string]any) map[string]any {
 	result := cloneMapOrEmpty(overrides)
 	for id, node := range p.canvas.Components {
 		if params, ok := overrides[id].(map[string]any); ok && common.IsExtractorComponent(id, node.Obj.ComponentName) {
-			result[id] = normalizeExtractorOverrides(params)
+			result[id] = normalizeExtractorOverrides(params, node.Obj.Params)
 		}
 
 		// Give a shared parser the smallest image window its consumers request.
@@ -329,6 +390,7 @@ func (p *Pipeline) Run(ctx context.Context, inputs map[string]any, overrideParam
 	// this the manifest is never populated and PurgeTask on success becomes a
 	// no-op, leaving orphaned cache entries until TTL expiry.
 	globals.SetTaskID(runCtx, p.taskID)
+	globals.SetRunID(runCtx, p.runID)
 	mediaCache := p.media
 	if mediaCache == nil && p.kv != nil {
 		mediaCache = mediacache.New(p.kv, p.taskID)

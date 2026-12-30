@@ -178,3 +178,17 @@ func TestLoneExistsField(t *testing.T) {
 		}
 	}
 }
+
+func TestStripChunkEmbeddingInputPreservesSiblingFields(t *testing.T) {
+	original := map[string]any{
+		"annotation":           "keep",
+		chunkEmbeddingInputKey: ChunkEmbeddingInput{Title: "example", Fields: []string{"text"}},
+	}
+	row := map[string]any{"extra": original}
+	StripChunkEmbeddingInput(row)
+	visible := row["extra"].(map[string]any)
+	input, err := ReadChunkEmbeddingInput(original)
+	if err != nil || input == nil || input.Title != "example" || len(visible) != 1 || visible["annotation"] != "keep" {
+		t.Fatalf("visible=%v input=%v err=%v", visible, input, err)
+	}
+}

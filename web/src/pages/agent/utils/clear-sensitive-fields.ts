@@ -16,11 +16,16 @@
 
 import { Operator } from '@/constants/agent';
 import { cloneDeepWith, get, isPlainObject } from 'lodash';
-import { embeddedToolName, isPerplexityOperator } from './perplexity-tool-name';
+import { isExaOperator, isExaToolRecord } from './exa-tool-name';
+import { isGainflowOperator, isGainflowToolRecord } from './gainflow-tool-name';
 import { isOctenOperator } from './octen-tool-name';
 import { isOneCLIOperator, isOneCLIToolRecord } from './onecli-tool-name';
+import { embeddedToolName, isPerplexityOperator } from './perplexity-tool-name';
+import { isScrapeDoOperator, isScrapeDoToolRecord } from './scrapedo-tool-name';
+import { isSerpWizOperator, isSerpWizToolRecord } from './serpwiz-tool-name';
 import {
   agentToolFunctionName,
+  goAgentToolNames,
   isTinyFishOperator,
   isTinyFishToolRecord,
 } from './tinyfish-tool-name';
@@ -52,75 +57,88 @@ const WebhookSecretFields = {
   hmac: 'secret',
 } as const;
 
-function isQueritOperator(value: unknown) {
-  if (typeof value !== 'string') {
-    return false;
-  }
-
-  return ['querit', 'queritcontents', 'queritsearch'].includes(
-    value.replace(/_/g, '').toLowerCase(),
+function matchesNormalizedAlias(
+  value: unknown,
+  aliases: readonly string[],
+): boolean {
+  return (
+    typeof value === 'string' &&
+    aliases.includes(value.replace(/_/g, '').toLowerCase())
   );
 }
 
-function isSearch1APIOperator(value: unknown) {
-  if (typeof value !== 'string') {
-    return false;
-  }
+const isQueritOperator = (value: unknown) =>
+  matchesNormalizedAlias(value, ['querit', 'queritcontents', 'queritsearch']);
 
-  return ['search1api', 'search1apisearch', 'search1apicrawl'].includes(
-    value.replace(/_/g, '').toLowerCase(),
-  );
-}
+const isSearch1APIOperator = (value: unknown) =>
+  matchesNormalizedAlias(value, [
+    'search1api',
+    'search1apisearch',
+    'search1apicrawl',
+  ]);
 
-function isSearchApiOperator(value: unknown) {
-  if (typeof value !== 'string') {
-    return false;
-  }
+const isSearchApiOperator = (value: unknown) =>
+  matchesNormalizedAlias(value, ['searchapi', 'searchapisearch']);
 
-  return ['searchapi', 'searchapisearch'].includes(
-    value.replace(/_/g, '').toLowerCase(),
-  );
-}
+const isSpecStreamOperator = (value: unknown) =>
+  matchesNormalizedAlias(value, [
+    'specstream',
+    'specstreamsearch',
+    'specstreamextract',
+  ]);
 
-function isSpecStreamOperator(value: unknown) {
-  if (typeof value !== 'string') {
-    return false;
-  }
-
-  return ['specstream', 'specstreamsearch', 'specstreamextract'].includes(
-    value.replace(/_/g, '').toLowerCase(),
-  );
-}
-
-function isAnySearchOperator(value: unknown) {
-  if (typeof value !== 'string') {
-    return false;
-  }
-
-  return [
+const isAnySearchOperator = (value: unknown) =>
+  matchesNormalizedAlias(value, [
     'anysearch',
     'anysearchsearch',
     'anysearchdiscover',
     'anysearchextract',
-  ].includes(value.replace(/_/g, '').toLowerCase());
-}
+  ]);
+
+const nodeLabelApiKeyPredicates: Array<(value: string) => boolean> = [
+  isQueritOperator,
+  isSearch1APIOperator,
+  isSearchApiOperator,
+  isTinyFishOperator,
+  isExaOperator,
+  isGainflowOperator,
+  isScrapeDoOperator,
+  isSerpWizOperator,
+  isOctenOperator,
+  isSpecStreamOperator,
+  isAnySearchOperator,
+  isPerplexityOperator,
+  (value) => nodeLabelApiKeyOperators.includes(value),
+];
 
 function isNodeLabelApiKeyOperator(value: unknown) {
-  if (typeof value !== 'string') {
-    return false;
-  }
-
   return (
-    isQueritOperator(value) ||
-    isSearch1APIOperator(value) ||
-    isSearchApiOperator(value) ||
-    isTinyFishOperator(value) ||
-    isOctenOperator(value) ||
-    isSpecStreamOperator(value) ||
-    isAnySearchOperator(value) ||
-    isPerplexityOperator(value) ||
-    nodeLabelApiKeyOperators.includes(value)
+    typeof value === 'string' &&
+    nodeLabelApiKeyPredicates.some((predicate) => predicate(value))
   );
+}
+
+const embeddedApiKeyToolPredicates: Array<
+  (value: Record<string, any>) => boolean
+> = [
+  (value) => apiKeyOperators.includes(value.component_name),
+  (value) => isQueritOperator(value.component_name),
+  (value) => isSearch1APIOperator(value.component_name),
+  (value) => isAnySearchOperator(embeddedToolName(value)),
+  (value) => isPerplexityOperator(embeddedToolName(value)),
+  isTinyFishToolRecord,
+  isOneCLIToolRecord,
+  (value) => isSearchApiOperator(embeddedToolName(value)),
+  isExaToolRecord,
+  isGainflowToolRecord,
+  isScrapeDoToolRecord,
+  isSerpWizToolRecord,
+  (value) => isOctenOperator(embeddedToolName(value)),
+  (value) => isSpecStreamOperator(embeddedToolName(value)),
+];
+
+function isEmbeddedApiKeyTool(value: Record<string, any>): boolean {
+  return embeddedApiKeyToolPredicates.some((predicate) => predicate(value));
 }
 
 /** Returns a copy with recognized webhook credentials blanked. */
@@ -156,6 +174,10 @@ type ToolParamsSecretOwner = {
 };
 
 const toolParamsSecretOwners: ToolParamsSecretOwner[] = [
+  { isOperator: isExaOperator, isToolRecord: isExaToolRecord },
+  { isOperator: isGainflowOperator, isToolRecord: isGainflowToolRecord },
+  { isOperator: isScrapeDoOperator, isToolRecord: isScrapeDoToolRecord },
+  { isOperator: isSerpWizOperator, isToolRecord: isSerpWizToolRecord },
   { isOperator: isTinyFishOperator, isToolRecord: isTinyFishToolRecord },
   // For OneCLI `api_key` holds the agent session's token.
   { isOperator: isOneCLIOperator, isToolRecord: isOneCLIToolRecord },
@@ -200,17 +222,14 @@ function clearToolParamsSecrets(
     if (!isPlainObject(entry) || !get(entry, 'api_key')) {
       continue;
     }
-    // An entry may name its own component; the Agent then builds the tool
-    // listed under this key from it, as BuildByName does for a function name.
-    // Otherwise the key or the tool it belongs to decides. BuildByName reads
-    // only `component_name` from these params, so `name` or `tool_name` on an
-    // entry must not change which tool the entry is taken for.
-    const entryComponent =
+    // Like BuildByName, only registered components override the tool name.
+    // An imported entry can say "Agent" even when its key selects Exa.
+    const component =
       typeof entry.component_name === 'string'
-        ? entry.component_name.trim()
+        ? normalizedToolKey(entry.component_name)
         : '';
-    const buildsOwnedTool = entryComponent
-      ? isToolRecord({ component_name: entryComponent, function_name: key })
+    const buildsOwnedTool = goAgentToolNames.has(component)
+      ? isOperator(component)
       : isOperator(key) || ownedNames.has(normalizedToolKey(key));
     if (buildsOwnedTool) {
       sanitized[key] = { ...entry, api_key: '' };
@@ -223,57 +242,54 @@ function clearToolParamsSecrets(
   }
 }
 
+function clearAnyToolParamsSecrets(value: Record<string, any>) {
+  for (const owner of toolParamsSecretOwners) {
+    const sanitized = clearToolParamsSecrets(value, owner);
+    if (sanitized) {
+      return clearSensitiveFields(sanitized);
+    }
+  }
+}
+
+function clearObjectSecrets(value: Record<string, any>) {
+  // A sub-Agent can have both a model key and nested tool credentials.
+  if (
+    typeof value.component_name === 'string' &&
+    value.component_name.trim().toLowerCase() === 'agent' &&
+    value.params?.api_key
+  ) {
+    return clearSensitiveFields({
+      ...value,
+      params: { ...value.params, api_key: '' },
+    });
+  }
+
+  if (isEmbeddedApiKeyTool(value) && get(value, 'params.api_key')) {
+    return { ...value, params: { ...value.params, api_key: '' } };
+  }
+
+  if (
+    isNodeLabelApiKeyOperator(get(value, 'data.label')) &&
+    get(value, 'data.form.api_key')
+  ) {
+    return {
+      ...value,
+      data: {
+        ...value.data,
+        form: {
+          ...value.data.form,
+          api_key: '',
+        },
+      },
+    };
+  }
+
+  return clearAnyToolParamsSecrets(value) ?? clearWebhookSecrets(value);
+}
+
 /** Returns a copy of the DSL with recognized credentials removed. */
 export function clearSensitiveFields<T>(obj: T): T {
-  return cloneDeepWith(obj, (value) => {
-    if (!isPlainObject(value)) {
-      return;
-    }
-
-    if (
-      (apiKeyOperators.includes(value.component_name) ||
-        isQueritOperator(value.component_name) ||
-        isSearch1APIOperator(value.component_name) ||
-        isAnySearchOperator(embeddedToolName(value)) ||
-        isPerplexityOperator(embeddedToolName(value)) ||
-        isTinyFishToolRecord(value) ||
-        isOneCLIToolRecord(value) ||
-        isSearchApiOperator(embeddedToolName(value)) ||
-        isOctenOperator(embeddedToolName(value)) ||
-        isSpecStreamOperator(embeddedToolName(value))) &&
-      get(value, 'params.api_key')
-    ) {
-      return { ...value, params: { ...value.params, api_key: '' } };
-    }
-
-    if (
-      isNodeLabelApiKeyOperator(get(value, 'data.label')) &&
-      get(value, 'data.form.api_key')
-    ) {
-      return {
-        ...value,
-        data: {
-          ...value.data,
-          form: {
-            ...value.data.form,
-            api_key: '',
-          },
-        },
-      };
-    }
-
-    for (const owner of toolParamsSecretOwners) {
-      const sanitizedToolParams = clearToolParamsSecrets(value, owner);
-      if (sanitizedToolParams) {
-        // Keep sanitizing the rest of this object (its other tool_params
-        // entries, tools, forms, etc.).
-        return clearSensitiveFields(sanitizedToolParams);
-      }
-    }
-
-    const sanitizedWebhookForm = clearWebhookSecrets(value);
-    if (sanitizedWebhookForm) {
-      return sanitizedWebhookForm;
-    }
-  });
+  return cloneDeepWith(obj, (value) =>
+    isPlainObject(value) ? clearObjectSecrets(value) : undefined,
+  );
 }

@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"ragflow/internal/common"
 	"sort"
 	"strconv"
 	"strings"
@@ -546,7 +547,7 @@ func sleepForAzureDevOps(ctx context.Context, delay time.Duration) error {
 func truncateAzureDevOpsBody(body []byte) string {
 	// Cap by runes: a byte cut can split a multi-byte character.
 	const limit = 300
-	return truncateRunes(string(body), limit)
+	return common.TruncateRunes(string(body), limit)
 }
 
 // listRepositories resolves the repositories to index, deterministically ordered.

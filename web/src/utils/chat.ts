@@ -76,10 +76,16 @@ export const generateConversationId = () => {
 };
 
 // When rendering each message, add a prefix to the id to ensure uniqueness.
+// Prefer clientKey when present so optimistic→server ID updates keep the
+// virtualizer key and DOM element stable across the first SSE frame.
 export const buildMessageUuidWithRole = (
   message: Partial<Message | IMessage>,
 ) => {
-  return `${message.role}_${message.id}`;
+  const key =
+    'clientKey' in message && message.clientKey
+      ? message.clientKey
+      : message.id;
+  return `${message.role}_${key}`;
 };
 
 /** Merges streamed deltas, replacing the visible text with a final answer. */
@@ -256,7 +262,11 @@ export function decodeAngleBracketEntities(content: string): string {
 export function setInitialChatVariableEnabledFieldValue(
   field: ChatVariableEnabledField,
 ) {
-  return field !== ChatVariableEnabledField.MaxTokensEnabled;
+  // Repetition penalty is opt-in: many providers reject the parameter.
+  return (
+    field !== ChatVariableEnabledField.MaxTokensEnabled &&
+    field !== ChatVariableEnabledField.RepetitionPenaltyEnabled
+  );
 }
 
 const ShowImageFields = ['image', 'table'];
@@ -266,12 +276,13 @@ export function showImage(filed?: string) {
 }
 
 export function setChatVariableEnabledFieldValuePage() {
-  const variableCheckBoxFieldMap = Object.values(
-    ChatVariableEnabledField,
-  ).reduce<Record<string, boolean>>((pre, cur) => {
-    pre[cur] = cur !== ChatVariableEnabledField.MaxTokensEnabled;
-    return pre;
-  }, {});
+  // Picking a preset must not change the opt-in repetition penalty switch.
+  const variableCheckBoxFieldMap = Object.values(ChatVariableEnabledField)
+    .filter((x) => x !== ChatVariableEnabledField.RepetitionPenaltyEnabled)
+    .reduce<Record<string, boolean>>((pre, cur) => {
+      pre[cur] = cur !== ChatVariableEnabledField.MaxTokensEnabled;
+      return pre;
+    }, {});
 
   return variableCheckBoxFieldMap;
 }

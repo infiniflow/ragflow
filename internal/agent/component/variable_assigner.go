@@ -22,7 +22,7 @@
 // operator returns an "ERROR:..." sentinel) writes the new value back to
 // the state bucket the variable ref points at.
 //
-// The eleven operators mirror agent/component/variable_assigner.py:
+// The eleven supported operators are:
 //
 //	overwrite, clear, set, append, extend, remove_first, remove_last,
 //	"+= -= *= /="
@@ -430,11 +430,9 @@ func asRefString(param any) string {
 	return ""
 }
 
-// stripVarBraces removes one or two layers of surrounding `{` `}` plus
-// whitespace from s, matching the chained .strip("{").strip("}").strip(" ").
-// strip("{").strip("}") at agent/canvas.py:196. The double-layer case
-// handles "{{cpn_1@y}}" → "cpn_1@y" so canvas.GetVar can resolve it
-// against the cpn output bucket.
+// stripVarBraces removes up to two layers of surrounding `{` `}` plus
+// whitespace from s (so "{{cpn_1@y}}" becomes "cpn_1@y" for state.GetVar
+// to resolve against the cpn output bucket).
 func stripVarBraces(s string) string {
 	s = strings.TrimSpace(s)
 	for range 2 {
@@ -448,14 +446,13 @@ func stripVarBraces(s string) string {
 }
 
 // resolveParamValue returns the value of param. Strings are looked up
-// in state first (treating them as refs); anything else is passed
-// through unchanged. The Python _canvas.get_variable_value does the
-// same after stripping the surrounding {{ }}; non-string params
-// (numbers, lists, dicts) are passed verbatim.
+// in state first (treating them as variable refs after stripping any
+// surrounding braces); non-string params (numbers, lists, dicts) are
+// passed verbatim.
 func resolveParamValue(state *runtime.CanvasState, param any) any {
 	if s, ok := param.(string); ok && s != "" {
-		// Try the parameter as a bare ref first (matches Python's
-		// canvas.get_variable_value which strips braces then splits on @).
+		// Try the parameter as a bare ref first by stripping braces before
+		// state.GetVar splits on @.
 		bare := stripVarBraces(s)
 		if v, err := state.GetVar(bare); err == nil && v != nil {
 			return v
@@ -466,10 +463,9 @@ func resolveParamValue(state *runtime.CanvasState, param any) any {
 	return param
 }
 
-// compatibleElemType mirrors the Python isinstance check used in
-// _append / _extend. The Python code uses strict isinstance; the Go
-// port relaxes this to "same Go kind" (int / float64 / string) so
-// JSON-decoded numbers from LLM output compose correctly.
+// compatibleElemType checks element type compatibility for _append /
+// _extend using goKind (int / float / string) so JSON-decoded numbers
+// from LLM output compose cleanly.
 func compatibleElemType(a, b any) bool {
 	return goKind(a) == goKind(b)
 }
@@ -493,10 +489,7 @@ func goKind(v any) string {
 }
 
 // isNumberish returns true for numeric values (int, float, including
-// JSON-decoded numbers). Booleans are explicitly excluded — Python's
-// numbers.Number is a superclass of int/float/complex/Decimal but
-// Python's isinstance(True, numbers.Number) is False; the spec matches
-// that.
+// JSON-decoded numbers). Booleans are explicitly excluded.
 func isNumberish(v any) bool {
 	if _, ok := v.(bool); ok {
 		return false

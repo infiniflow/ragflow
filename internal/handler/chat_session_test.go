@@ -98,13 +98,13 @@ func TestChatSessionHandlerChatCompletionsPromptQueryAndTemplate(t *testing.T) {
 	for _, tc := range []struct {
 		query, body string
 		wantPrompt  *bool
-		template    any
+		wantArgs    map[string]any
 	}{
-		{"", `{"include_prompt":"custom"}`, nil, "custom"},
-		{"", `{"include_prompt":false}`, nil, false},
-		{"?include_prompt=false", `{"include_prompt":"custom"}`, new(false), "custom"},
-		{"?include_prompt=true", `{"include_prompt":false}`, new(true), false},
-		{"?include_prompt=false", `{"question":"hi"}`, new(false), nil},
+		{"", `{"include_prompt":"custom"}`, nil, map[string]any{"include_prompt": "custom"}},
+		{"", `{"include_prompt":false}`, nil, map[string]any{"include_prompt": false}},
+		{"?include_prompt=false", `{"include_prompt":"custom","repetition_penalty":1.25}`, new(false), map[string]any{"include_prompt": "custom"}},
+		{"?include_prompt=true", `{"include_prompt":false}`, new(true), map[string]any{"include_prompt": false}},
+		{"?include_prompt=false", `{"question":"hi"}`, new(false), map[string]any{}},
 	} {
 		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 		ctx.Request = httptest.NewRequest(http.MethodPost, "/api/v1/chat/completions"+tc.query, strings.NewReader(tc.body))
@@ -117,8 +117,8 @@ func TestChatSessionHandlerChatCompletionsPromptQueryAndTemplate(t *testing.T) {
 		if !reflect.DeepEqual(req.IncludePrompt, tc.wantPrompt) {
 			t.Errorf("%s %s: incorrect response option", tc.query, tc.body)
 		}
-		if value, ok := kwargs["include_prompt"]; ok != (tc.template != nil) || value != tc.template {
-			t.Errorf("%s %s: unexpected template arguments %v", tc.query, tc.body, kwargs)
+		if !reflect.DeepEqual(kwargs, tc.wantArgs) {
+			t.Errorf("%s %s: got template arguments %v, want %v", tc.query, tc.body, kwargs, tc.wantArgs)
 		}
 	}
 }
@@ -181,6 +181,27 @@ func TestChatSessionHandlerChatCompletionsRejectsNonPositiveMaxTokens(t *testing
 	}
 	if got := body["message"]; got != "`max_tokens` must be greater than 0." {
 		t.Fatalf("message=%v", got)
+	}
+}
+
+func TestChatSessionHandlerChatCompletionsRejectsNonPositiveRepetitionPenalty(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, value := range []string{"0", "-1.2"} {
+		t.Run(value, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(recorder)
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/api/v1/chat/completions", strings.NewReader(`{"repetition_penalty":`+value+`}`))
+			ctx.Request.Header.Set("Content-Type", "application/json")
+			(&ChatSessionHandler{}).ChatCompletions(ctx)
+
+			var body map[string]any
+			if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode response body: %v", err)
+			}
+			if body["code"] != float64(common.CodeBadRequest) || body["message"] != "`repetition_penalty` must be greater than 0." {
+				t.Fatalf("unexpected response: %#v", body)
+			}
+		})
 	}
 }
 

@@ -170,7 +170,7 @@ func (h *AgentHandler) handleOpenAICompat(c *gin.Context, req *agentChatCompleti
 	// The non-stream path below collects the whole answer before writing it
 	// once, so http.Server.WriteTimeout applies to it exactly as it does to the
 	// stream branch. Clear the deadline before the collection starts, mirroring
-	// openai_chat.go which clears it before branching (issue #21649).
+	// openai_chat.go which clears it before branching.
 	clearResponseWriteDeadline(c)
 	response, err := collectOpenAICompatCompletion(events, completionID, req.AgentID, promptTokens)
 	if err != nil {
@@ -183,7 +183,7 @@ func (h *AgentHandler) handleOpenAICompat(c *gin.Context, req *agentChatCompleti
 // streamOpenAICompat writes the OpenAI-compatible chat.completion.chunk stream
 // for an agent run: one `data: {...}` frame per canvas event, then
 // `data: [DONE]`. It clears the server write deadline first so an answer that
-// takes longer than http.Server.WriteTimeout is not truncated (issue #21649).
+// takes longer than http.Server.WriteTimeout is not truncated.
 // handleOpenAICompat already clears before starting the run, so this call keeps
 // the guarantee for the function's own contract and costs one syscall.
 func (h *AgentHandler) streamOpenAICompat(

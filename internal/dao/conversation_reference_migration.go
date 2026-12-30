@@ -20,12 +20,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 
 	"ragflow/internal/common"
+	"ragflow/internal/migration/progress"
 )
 
 const (
@@ -44,7 +44,10 @@ func migrateMessageReferences(ctx context.Context, db *gorm.DB, messageTable, re
 	}
 	lastConversation, activeConversation := "", ""
 	lastPosition, lastAssistant := -1, -1
-	unmatched := 0
+	unmatched, invalid := 0, 0
+	tracker := progress.TrackRows(db.Table(referenceTable).
+		Where("conversation_id > ? OR (conversation_id = ? AND position > ?)", lastConversation, lastConversation, lastPosition), referenceTable)
+	defer tracker.Close()
 	for {
 		var rows []referenceRow
 		if err := db.Table(referenceTable).
@@ -61,29 +64,33 @@ func migrateMessageReferences(ctx context.Context, db *gorm.DB, messageTable, re
 				if row.ConversationID != activeConversation {
 					activeConversation, lastAssistant = row.ConversationID, -1
 				}
-				if !json.Valid([]byte(row.Reference)) {
-					return fmt.Errorf("invalid reference JSON for conversation %s position %d", row.ConversationID, row.Position)
-				}
 				position := row.MessagePos
 				if position == nil {
 					// Array references follow assistant order after the first user.
 					// Explicit associations belong to later targeted writes and must
-					// not consume an entry from the old reference array.
+					// not consume an entry from the old reference array. A malformed
+					// entry still consumes its slot to keep later citations aligned.
 					var answer struct{ Position int }
 					err := tx.Table(messageTable).Select("position").
 						Where("conversation_id = ? AND role = ? AND position > ?", row.ConversationID, "assistant", lastAssistant).
 						Where("position >= (SELECT MIN(position) FROM "+messageTable+" WHERE conversation_id = ? AND role = ?)", row.ConversationID, "user").
 						Where("NOT EXISTS (SELECT 1 FROM "+referenceTable+" r WHERE r.conversation_id = ? AND r.message_position = "+messageTable+".position)", row.ConversationID).
 						Order("position").Take(&answer).Error
-					if errors.Is(err, gorm.ErrRecordNotFound) {
-						unmatched++
-						continue
-					}
-					if err != nil {
+					if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 						return err
 					}
-					lastAssistant = answer.Position
-					position = &answer.Position
+					if err == nil {
+						lastAssistant = answer.Position
+						position = &answer.Position
+					}
+				}
+				if !json.Valid([]byte(row.Reference)) {
+					invalid++
+					continue
+				}
+				if position == nil {
+					unmatched++
+					continue
 				}
 				query := tx.Table(messageTable).Where("conversation_id = ? AND position = ? AND role = ?", row.ConversationID, *position, "assistant")
 				result := query.Session(&gorm.Session{}).Where("reference IS NULL OR reference = ? OR reference = ? OR TRIM(reference) LIKE ?", "", "null", "[%").Update("reference", row.Reference)
@@ -106,6 +113,11 @@ func migrateMessageReferences(ctx context.Context, db *gorm.DB, messageTable, re
 		}
 		last := rows[len(rows)-1]
 		lastConversation, lastPosition = last.ConversationID, last.Position
+		tracker.Add(int64(len(rows)))
+	}
+	if invalid > 0 {
+		common.Warn("Skipped malformed references during migration",
+			zap.String("table", referenceTable), zap.Int("references", invalid))
 	}
 	if unmatched > 0 {
 		// References can outlive deleted messages or unsuccessful turns. They
@@ -123,26 +135,31 @@ func migrateMessageReferenceMetadata(ctx context.Context, db *gorm.DB, table str
 		return nil
 	}
 	lastConversation, lastPosition := "", -1
+	invalid := 0
+	query := db.Table(table).Where("metadata LIKE ?", `%"reference"%`)
+	tracker := progress.TrackRows(query.Session(&gorm.Session{}).
+		Where("conversation_id > ? OR (conversation_id = ? AND position > ?)", lastConversation, lastConversation, lastPosition), table)
+	defer tracker.Close()
 	for {
 		var rows []struct {
 			ConversationID string
 			Position       int
 			Metadata       string
 		}
-		if err := db.Table(table).Select("conversation_id", "position", "metadata").
-			Where("metadata LIKE ?", `%"reference"%`).
+		if err := query.Session(&gorm.Session{}).Select("conversation_id", "position", "metadata").
 			Where("conversation_id > ? OR (conversation_id = ? AND position > ?)", lastConversation, lastConversation, lastPosition).
 			Order("conversation_id, position").Limit(conversationHistoryBatchSize).Find(&rows).Error; err != nil {
 			return err
 		}
 		if len(rows) == 0 {
-			return nil
+			break
 		}
 		if err := db.Transaction(func(tx *gorm.DB) error {
 			for _, row := range rows {
 				var metadata map[string]json.RawMessage
 				if err := json.Unmarshal([]byte(row.Metadata), &metadata); err != nil {
-					return fmt.Errorf("decode metadata for conversation %s position %d: %w", row.ConversationID, row.Position, err)
+					invalid++
+					continue
 				}
 				reference, ok := metadata["reference"]
 				if !ok {
@@ -167,5 +184,11 @@ func migrateMessageReferenceMetadata(ctx context.Context, db *gorm.DB, table str
 		}
 		last := rows[len(rows)-1]
 		lastConversation, lastPosition = last.ConversationID, last.Position
+		tracker.Add(int64(len(rows)))
 	}
+	if invalid > 0 {
+		common.Warn("Skipped malformed message metadata during migration",
+			zap.String("table", table), zap.Int("messages", invalid))
+	}
+	return nil
 }

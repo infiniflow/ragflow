@@ -300,13 +300,11 @@ func insertTableBoxes(boxes []pdf.TextBox, tables []pdf.TableItem, removeSet map
 	return out
 }
 
-// extractTableAndReplace pops table boxes and replaces them with consolidated
-// HTML boxes (one per table).  This matches Python's _extract_table_figure which
-// pops all boxes inside a table DLA region and inserts a single HTML box.
+// extractTableAndReplace pops table boxes inside a table DLA region and
+// replaces them with consolidated HTML boxes (one per table).
 //
 // Table boxes whose text matches the data-source discard pattern
-// (r"(数据|资料|图表)*来源[:： ]") are removed entirely without replacement —
-// matching Python's _extract_table_figure discard behavior.
+// (r"(数据|资料|图表)*来源[:： ]") are removed entirely without replacement.
 
 // pagePosition pairs a table index with one of its Position indices. It is used
 // to build a per-page index so callers only test a box against table positions
@@ -569,11 +567,9 @@ func mergeFigureGroups(boxes []pdf.TextBox, groups map[figKey][]int, removeSet m
 // into one block, using the matched DLA region for the complete image bounds.
 //
 // Figure boxes whose text matches the data-source discard pattern
-// (r"(数据|资料|图表)*来源[:： ]") have that text removed, matching Python's
-// _extract_table_figure discard behavior (pdf_parser.py:1050-1052). The
-// region's geometry box survives, so the figure image is preserved even when
-// the attribution line was its only text — a deliberate divergence from
-// Python, which drops the whole region once the box is popped.
+// (r"(数据|资料|图表)*来源[:： ]") have that text removed. The region's geometry
+// box survives, so the figure image is preserved even when the attribution
+// line was its only text.
 func ConsolidateFigures(boxes []pdf.TextBox) []pdf.TextBox {
 	removeSet := markDataSourceBoxesForRemoval(boxes)
 	groups := groupFigureBoxes(boxes, removeSet)

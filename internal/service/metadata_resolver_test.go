@@ -482,6 +482,17 @@ func TestFilterDocIDsByMetaPushdownSurfacesTheEngineContract(t *testing.T) {
 	}
 }
 
+// TestFilterDocIDsByMetaPushdownNormalizesLogic: the engines only know the lower-case
+// spelling and answer "not viable" to any other one.
+func TestFilterDocIDsByMetaPushdownNormalizesLogic(t *testing.T) {
+	eng := &pushdownDocEngine{ids: []string{"d1"}}
+	conditions := []map[string]any{{"key": "author", "op": "is", "value": "Luo"}}
+	_, ok := NewMetadataServiceForTest(nil, eng).FilterDocIDsByMetaPushdown(t.Context(), []string{"kb1"}, conditions, "AND")
+	if !ok || eng.gotLogic != "and" {
+		t.Errorf("engine logic = %q ok=%v, want and", eng.gotLogic, ok)
+	}
+}
+
 // TestFilterDocIDsByMetaPushdownGuards pins the guards: a missing engine, no datasets or
 // no conditions answer "not viable" WITHOUT reaching the engine (the caller then falls
 // back, or reports a miss when the fallback has nothing either).

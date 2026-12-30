@@ -19,7 +19,6 @@ package handler
 import (
 	"github.com/gin-gonic/gin"
 
-	"ragflow/internal/capability"
 	"ragflow/internal/common"
 )
 
@@ -28,7 +27,7 @@ import (
 // same bundle serves both builds.
 func Capabilities(c *gin.Context) {
 	common.RespondSuccess(c, gin.H{
-		"local_file_source": capability.LocalFileSource,
-		"desktop":           capability.Desktop,
+		"local_file_source": localFileSourceEnabled,
+		"desktop":           desktopBuild,
 	}, "")
 }

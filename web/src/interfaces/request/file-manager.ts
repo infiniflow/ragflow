@@ -24,6 +24,7 @@ export interface IFileListRequestBody extends IPaginationRequestBody {
 export interface IConnectRequestBody {
   fileIds: string[];
   kbIds: string[];
+  removeKbIds: string[];
 }
 
 export type ConnectFileToKnowledgeMode = 'add' | 'replace';

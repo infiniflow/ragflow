@@ -75,12 +75,11 @@ func TestPipelineParity14TextTableInterleaved(t *testing.T) {
 
 	// Register the replay TableBuilder so Go builds its grid from Python's
 	// replayed TSR intermediates (not a fresh analysis).
-	RegisterReplayTableBuilder()
 	cfg := pdf.DefaultParserConfig()
 	cfg.SortByTop = true
 	analyzer := NewPythonIntermediateDocAnalyzer(name, dlaDir, tsrDir, ocrDir, engine.PageDims())
 	p := NewParser(cfg)
-	result, err := p.ParseRaw(t.Context(), engine, analyzer)
+	result, err := p.ParseRawViaPageClient(t.Context(), engine, analyzer)
 	if err != nil {
 		t.Fatal(err)
 	}

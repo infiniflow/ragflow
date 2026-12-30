@@ -97,7 +97,7 @@ func TestUpdateMemoryRoundTripPairedIDsStayResolved(t *testing.T) {
 	if err := dao.DB.Create(&entity.Memory{
 		ID: "mem-paired", Name: "Paired model memory", TenantID: "owner-1", MemoryType: dao.MemoryTypeRaw,
 		StorageType: "table", EmbdID: "resolved-embd", LLMID: "resolved-llm",
-		TenantEmbdID: ptrString("resolved-embd"), TenantLLMID: ptrString("resolved-llm"),
+		TenantEmbdID: sptr("resolved-embd"), TenantLLMID: sptr("resolved-llm"),
 		Permissions: string(entity.TenantPermissionTeam), MemorySize: MemorySizeLimit,
 	}).Error; err != nil {
 		t.Fatalf("seed memory: %v", err)
@@ -107,6 +107,28 @@ func TestUpdateMemoryRoundTripPairedIDsStayResolved(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatalf("seed user tenant: %v", err)
 	}
+	if err := dao.DB.Create(&entity.TenantModelProvider{ID: "provider-paired", UserID: "owner-1", ProviderName: "OpenAI", TenantID: "owner-1"}).Error; err != nil {
+		t.Fatalf("seed provider: %v", err)
+	}
+	if err := dao.DB.Create(&entity.TenantModelInstance{ID: "instance-paired", InstanceName: "default", ProviderID: "provider-paired", APIKey: "test-key", Status: "active"}).Error; err != nil {
+		t.Fatalf("seed instance: %v", err)
+	}
+	for _, row := range []struct {
+		id        string
+		modelName string
+		modelType entity.ModelType
+	}{
+		{id: "resolved-llm", modelName: "gpt-4o", modelType: entity.ModelTypeChat},
+		{id: "resolved-embd", modelName: "text-embedding", modelType: entity.ModelTypeEmbedding},
+	} {
+		if err := dao.DB.Create(&entity.TenantModel{
+			ID: row.id, ModelName: row.modelName, ProviderID: "provider-paired", InstanceID: "instance-paired",
+			ModelType: int(row.modelType), Status: "active",
+		}).Error; err != nil {
+			t.Fatalf("seed model %s: %v", row.id, err)
+		}
+	}
+
 	ctx := serviceTestContext(t, "owner-1", "owner-1", "owner-1")
 
 	compositeLLM := "gpt-4o@default@OpenAI"
@@ -132,5 +154,3 @@ func TestUpdateMemoryRoundTripPairedIDsStayResolved(t *testing.T) {
 		t.Fatalf("embd_id=%q tenant_embd_id=%v, want both %q", updated.EmbdID, updated.TenantEmbdID, resolvedEmbd)
 	}
 }
-
-func ptrString(s string) *string { return &s }

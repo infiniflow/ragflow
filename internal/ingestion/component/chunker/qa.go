@@ -94,6 +94,12 @@ func (c *QAChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 	if err != nil {
 		return inputErrorOutput(err), nil
 	}
+	// The CSV parser also accepts TSV. Keep the actual source format for
+	// continuation rows, including when the parser reported a generic CSV.
+	upstream.FileType = strings.TrimSpace(upstream.FileType)
+	if (upstream.FileType == "" || strings.EqualFold(upstream.FileType, "csv")) && inferGeneralFileType(upstream) == "tsv" {
+		upstream.FileType = "tsv"
+	}
 
 	lang, _ := inputs["lang"].(string)
 	fileType := upstream.FileType
@@ -125,7 +131,7 @@ func (c *QAChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 						owner = qaFigureRow(rows, *fig.Source)
 					}
 				}
-				if parent, _ := fig.Source.GetExtraString("parent_table_id"); owner < 0 || parent != "" {
+				if parent, _ := fig.Source.StringField("parent_table_id"); owner < 0 || parent != "" {
 					if fig.Leading {
 						docs = append(docs, *fig.Source)
 					} else {
@@ -136,7 +142,7 @@ func (c *QAChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 				doc := &paired[first+owner]
 				if fig.Leading {
 					doc.Figures = append(doc.Figures, fig)
-				} else if _, inline := fig.Source.Extra["text_offset"]; inline && end-first == 1 {
+				} else if _, inline := fig.Source.Fields["text_offset"]; inline && end-first == 1 {
 					// Anchor in the parsed field, independent of the source separator
 					// and of the localized labels added by qaChunks.
 					pair := pairs[first]
@@ -167,8 +173,8 @@ func (c *QAChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 
 func (c *QAChunkerComponent) qaChunks(qaPairs []qaPair, lang string) []schema.ChunkDoc {
 	qPrefix, aPrefix := "问题：", "回答："
-	// The component's lang wins, else the dataset language (as Python's
-	// qa.chunk(lang=...)); Chinese when neither is set.
+	// The component's lang wins, else the dataset language; Chinese when
+	// neither is set.
 	prefixLang := c.param.Lang
 	if prefixLang == "" {
 		prefixLang = lang
@@ -245,9 +251,9 @@ type qaPair struct {
 // cannot be confused with leading text that way and keep accepting a space.
 var rmQAPrefixRe = regexp.MustCompile(`(?i)^(?:(?:问题|答案|回答|问|答)[\t:： ]+|(?:user|assistant|question|answer|q|a) *[\t:：][\t:： ]*)`)
 
-// rmQAPrefix mirrors rag/app/qa.py's rmPrefix: strip the cell first and only
-// then remove a leading question/answer label. The table path hands over cells
-// exactly as the parser read them, so a single leading space used to defeat the
+// rmQAPrefix strips surrounding whitespace first and only then removes a
+// leading question/answer label. The table path hands over cells exactly as
+// the parser read them, so a single leading space used to defeat the
 // ^-anchored pattern and leave the label in place — the chunk then read
 // "问题： Q: …" instead of "问题：…", duplicating the prefix the chunker adds.
 func rmQAPrefix(txt string) string {
@@ -311,8 +317,7 @@ func extractQATextTab(lines []string) []qaPair {
 }
 
 // extractQATextCSV uses a full-text csv.Reader so that quoted fields
-// that span multiple physical lines are parsed correctly (mirrors the
-// fix in infiniflow/ragflow#16881)
+// spanning multiple physical lines are parsed correctly.
 //
 // Because csv.Reader can merge several physical lines into one record,
 // we track the byte offset via InputOffset() and map it back to the
@@ -375,9 +380,8 @@ func extractQATextCSV(text string, lines []string) []qaPair {
 }
 
 // detectDelimiter decides how a text Q&A payload separates question from
-// answer, mirroring Python's csv_pair_delimiter (rag/app/qa.py): TAB is the
-// documented delimiter, but a file that reads as comma separated must keep
-// reading with comma.
+// answer: TAB is the documented delimiter, but a file that reads as comma
+// separated must keep reading with comma.
 //
 // A file with no TAB anywhere is comma separated. Otherwise the payload is read
 // as comma-separated records, and a record that carries a TAB is TAB separated
@@ -473,7 +477,13 @@ func extractQAJSON(items []schema.ChunkDoc, fileType string, references bool) []
 			rows = tableutil.ResolveRows(td, tableutil.RowsQA)
 		}
 		if len(rows) > 0 {
-			tmp = qaPairsFromRows(rows, strictCSV, item.Positions, item.SheetIndex != nil || item.Sheet != "")
+			delimiter := ""
+			if strictCSV {
+				delimiter = ","
+			} else if strings.EqualFold(fileType, "tsv") {
+				delimiter = "\t"
+			}
+			tmp = qaPairsFromRows(rows, delimiter, item.Positions, item.SheetIndex != nil || item.Sheet != "")
 		} else {
 			tmp = extractQAText(txt)
 		}
@@ -497,13 +507,9 @@ func extractQAJSON(items []schema.ChunkDoc, fileType string, references bool) []
 	return pairs
 }
 
-// extractQATable turns table markup from an HTML payload into Q&A pairs: the
-// JSON dispatch routes on the same walker, so both paths share
-// qaPairsFromRows. These items carry no positions payload of their own.
-
 // qaPairsFromRows builds the pairs of one table: the first two non-empty
-// cells of a row become the question and the answer. strictPairs is the CSV
-// contract and requires a row to have exactly two cells
+// cells of a row become the question and the answer. CSV and TSV inputs
+// provide their delimiter and require a row to have exactly two cells
 // instead of taking the first two.
 //
 // positions is the item's own positions payload, and spreadsheetPositions
@@ -515,7 +521,7 @@ func extractQAJSON(items []schema.ChunkDoc, fileType string, references bool) []
 // mirroring 's enumerate over the extracted pairs — PDF items
 // write layout boxes into the same field, so they must not be reinterpreted
 // as spreadsheet rows.
-func qaPairsFromRows(rows [][]string, strictPairs bool, positions json.RawMessage, spreadsheetPositions bool) []qaPair {
+func qaPairsFromRows(rows [][]string, delimiter string, positions json.RawMessage, spreadsheetPositions bool) []qaPair {
 	var matrix [][]float64
 	if len(positions) > 0 {
 		if err := json.Unmarshal(positions, &matrix); err != nil {
@@ -533,10 +539,9 @@ func qaPairsFromRows(rows [][]string, strictPairs bool, positions json.RawMessag
 	}
 	pairs := make([]qaPair, 0, len(rows))
 	for i, cells := range rows {
-		// requires exactly two fields for CSV pairs
-		if strictPairs && len(cells) != 2 {
+		if delimiter != "" && len(cells) != 2 {
 			if len(pairs) > 0 {
-				pairs[len(pairs)-1].Answer += "\n" + strings.Join(cells, ",")
+				pairs[len(pairs)-1].Answer += "\n" + strings.Join(cells, delimiter)
 			}
 			continue
 		}
