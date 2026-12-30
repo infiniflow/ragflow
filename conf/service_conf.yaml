@@ -55,6 +55,12 @@ os:
   hosts: 'http://localhost:1201'
   username: 'admin'
   password: 'infini_rag_flow_OS_01'
+  # Optional: shard and replica counts for newly created indices, per index type
+  # (chunk, doc_meta, skill, memory). Omitted values keep the bundled defaults.
+  # index_settings:
+  #   chunk:
+  #     number_of_shards: 2
+  #     number_of_replicas: 1
 infinity:
   uri: 'localhost:23817'
   postgres_port: 5432

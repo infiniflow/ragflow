@@ -29,6 +29,7 @@ import (
 	"github.com/opensearch-project/opensearch-go/v4"
 	"github.com/opensearch-project/opensearch-go/v4/opensearchapi"
 
+	"ragflow/internal/server/config"
 	"ragflow/internal/utility"
 )
 
@@ -161,7 +162,7 @@ func TestCreateIndexTemplateRegistration(t *testing.T) {
 		apiClient: apiClient,
 	}
 
-	err = eng.CreateIndexTemplate(context.Background(), "ragflow_doc_meta_mapping", "ragflow_doc_meta_*", "doc_meta_es_mapping.json", 2)
+	err = eng.CreateIndexTemplate(context.Background(), "ragflow_doc_meta_mapping", "ragflow_doc_meta_*", "doc_meta_es_mapping.json", config.OpenSearchIndexSettings{}, 2)
 	if err != nil {
 		t.Fatalf("CreateIndexTemplate: %v", err)
 	}

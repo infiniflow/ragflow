@@ -48,6 +48,9 @@ type OpenSearchConfig struct {
 	ClientCertPath string `mapstructure:"client_cert_path"`
 	// ClientKeyPath is the optional path to a PEM client private key for mTLS.
 	ClientKeyPath string `mapstructure:"client_key_path"`
+	// IndexSettings overrides shard and replica counts for newly created
+	// indices, per index type.
+	IndexSettings OpenSearchIndexSettingsByType `mapstructure:"index_settings"`
 }
 
 // OceanBaseConfig mirrors the existing oceanbase/seekdb service_conf.yaml
@@ -117,7 +120,8 @@ type VastbaseConfig struct {
 }
 
 // ParseDocEngineConfig reads every document-engine section from the
-// service configuration into the doc engine settings.
+// service configuration into the doc engine settings, except os.index_settings,
+// which ParseOpenSearchIndexSettings loads once the engine is known.
 func (c *Config) ParseDocEngineConfig(v *viper.Viper) error {
 	c.parseInfinityConfig(v)
 	c.parseElasticsearchConfig(v)
@@ -441,6 +445,9 @@ func (o OpenSearchConfig) ExportConfigs() map[string]interface{} {
 	}
 	if o.ClientKeyPath != "" {
 		osConfigs["client_key_path"] = o.ClientKeyPath
+	}
+	if indexSettings := o.IndexSettings.exportConfigs(); len(indexSettings) > 0 {
+		osConfigs["index_settings"] = indexSettings
 	}
 	return osConfigs
 }
