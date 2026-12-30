@@ -46,20 +46,8 @@ const (
 // a stub without touching the shared global guard.
 var azureAssertURLSafe = common.AssertURLSafe
 
-// azureBlobTextExtensions mirrors the extension set used by the OneDrive
-// family of file sources in the blob connector.
-var azureBlobTextExtensions = map[string]struct{}{
-	".pdf":  {},
-	".docx": {},
-	".doc":  {},
-	".xlsx": {},
-	".xls":  {},
-	".pptx": {},
-	".ppt":  {},
-	".txt":  {},
-	".md":   {},
-	".csv":  {},
-	".tsv":  {},
+// Azure Blob accepts the same document formats as OneDrive plus these four.
+var azureBlobExtraTextExtensions = map[string]struct{}{
 	".html": {},
 	".htm":  {},
 	".json": {},
@@ -604,7 +592,10 @@ func azureBlobExtension(name string) string {
 
 func azureBlobSupportedExtension(name string, allowImages bool) bool {
 	extension := azureBlobExtension(name)
-	if _, ok := azureBlobTextExtensions[extension]; ok {
+	if _, ok := onedriveSupportedExtensions[extension]; ok {
+		return true
+	}
+	if _, ok := azureBlobExtraTextExtensions[extension]; ok {
 		return true
 	}
 	if allowImages {

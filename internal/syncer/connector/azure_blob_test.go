@@ -236,6 +236,19 @@ func TestAzureBlobStorageConnectorOpenSyncDefersListing(t *testing.T) {
 	}
 }
 
+func TestAzureBlobExtraFormatsStayOutOfOneDrive(t *testing.T) {
+	drive := &OneDriveConnector{}
+	for _, name := range []string{"page.html", "page.htm", "data.json", "data.xml"} {
+		if !azureBlobSupportedExtension(name, false) {
+			t.Errorf("Azure Blob rejected %q", name)
+		}
+		item := onedriveDriveItem{ID: "file", Name: name, File: &onedriveFacet{}}
+		if drive.isAcceptedItem(item) {
+			t.Errorf("OneDrive accepted Azure-only format %q", name)
+		}
+	}
+}
+
 func TestAzureBlobAcceptsTSVWithoutImages(t *testing.T) {
 	if !azureBlobSupportedExtension("docs/report.TSV", false) {
 		t.Fatal("TSV should be accepted without enabling image sync")
