@@ -114,18 +114,7 @@ func (b *DeepDocTableBuilder) groupCells(cells []pdf.TSRCell) [][]pdf.TSRCell {
 		cols = []pdf.TSRCell{{X0: x0, Y0: rows[0].Y0, X1: x1, Y1: rows[len(rows)-1].Y1, Label: "table column"}}
 	}
 
-	grid := make([][]pdf.TSRCell, len(rows))
-	for r := range rows {
-		grid[r] = make([]pdf.TSRCell, len(cols))
-		for c := range cols {
-			grid[r][c] = pdf.TSRCell{
-				X0: cols[c].X0,
-				Y0: rows[r].Y0,
-				X1: cols[c].X1,
-				Y1: rows[r].Y1,
-			}
-		}
-	}
+	grid := newGridFromBands(rows, cols)
 
 	if header != nil {
 		for ri := range rows {
@@ -163,6 +152,23 @@ func (b *DeepDocTableBuilder) groupCells(cells []pdf.TSRCell) [][]pdf.TSRCell {
 		grid[firstR][firstC].Label = sp.Label
 	}
 
+	return grid
+}
+
+// newGridFromBands gives one empty cell for each crossing of a row and a column.
+func newGridFromBands(rows, cols []pdf.TSRCell) [][]pdf.TSRCell {
+	grid := make([][]pdf.TSRCell, len(rows))
+	for r := range rows {
+		grid[r] = make([]pdf.TSRCell, len(cols))
+		for c := range cols {
+			grid[r][c] = pdf.TSRCell{
+				X0: cols[c].X0,
+				Y0: rows[r].Y0,
+				X1: cols[c].X1,
+				Y1: rows[r].Y1,
+			}
+		}
+	}
 	return grid
 }
 

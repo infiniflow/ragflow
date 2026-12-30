@@ -103,8 +103,7 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 			jt := items[next]
 			right := &tables[jt.idx]
 			if !pageEdgeTablesMatch(it.region, jt.region, pageHeights, medianHeights) ||
-				anchor.RenderVH != right.RenderVH ||
-				anchor.KeepGrid != right.KeepGrid || // cleaned and rendered in different ways
+				!sameGridHandling(&anchor, right) ||
 				hasTableBoundary(boxesByPage[it.page], it.region, jt.region) ||
 				hasTableBoundary(boxesByPage[jt.page], it.region, jt.region) {
 				break
@@ -193,24 +192,7 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 					anchor.Grid = padGridCols(rebuilt, uniCols)
 				}
 			}
-			// Re-run the post-GroupCells cleanup that processOneTable would
-			// otherwise have applied per-page: stackGrids rebuilds the grid
-			// from raw (un-cleaned) per-page cells, so the empty / orphan
-			// cleanup done inside ConstructTable never runs on the merged
-			// grid. Without it, an extra "table row" detected next to a
-			// "table projected row header" on a cross-page continuation
-			// page leaks into the merged grid as a row of empty cells,
-			// inflating item.Grid with a spurious empty row that R-based
-			// grouping never produces. See table_construct.go DropAllEmptyRows
-			// for the matching per-page fix.
-			if len(anchor.Grid) > 0 && HasText(anchor.Grid) {
-				if !anchor.KeepGrid {
-					anchor.Grid = DropAllEmptyRows(anchor.Grid)
-					anchor.Grid = CleanupOrphanColumns(anchor.Grid)
-					anchor.Grid = CleanupOrphanRows(anchor.Grid)
-				}
-				anchor.Rows = RowsToStrings(anchor.Grid)
-			}
+			cleanMergedGrid(&anchor)
 		}
 		if hasContSpan {
 			anchor.VHPageSpans = vhSpans
@@ -225,6 +207,38 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 		}
 	}
 	return result
+}
+
+// sameGridHandling reports whether two parts of a table are cleaned and rendered
+// in the same way, so that one grid can hold both.
+func sameGridHandling(anchor, right *pdf.TableItem) bool {
+	return anchor.RenderVH == right.RenderVH && anchor.KeepGrid == right.KeepGrid
+}
+
+// cleanMergedGrid finishes a grid joined from several pages.
+//
+// Re-run the post-GroupCells cleanup that processOneTable would
+// otherwise have applied per-page: stackGrids rebuilds the grid
+// from raw (un-cleaned) per-page cells, so the empty / orphan
+// cleanup done inside ConstructTable never runs on the merged
+// grid. Without it, an extra "table row" detected next to a
+// "table projected row header" on a cross-page continuation
+// page leaks into the merged grid as a row of empty cells,
+// inflating item.Grid with a spurious empty row that R-based
+// grouping never produces. See table_construct.go DropAllEmptyRows
+// for the matching per-page fix.
+//
+// A complete grid (KeepGrid) keeps its empty rows and columns.
+func cleanMergedGrid(anchor *pdf.TableItem) {
+	if len(anchor.Grid) == 0 || !HasText(anchor.Grid) {
+		return
+	}
+	if !anchor.KeepGrid {
+		anchor.Grid = DropAllEmptyRows(anchor.Grid)
+		anchor.Grid = CleanupOrphanColumns(anchor.Grid)
+		anchor.Grid = CleanupOrphanRows(anchor.Grid)
+	}
+	anchor.Rows = RowsToStrings(anchor.Grid)
 }
 
 func tableRegionPositions(item pdf.TableItem) []pdf.Position {

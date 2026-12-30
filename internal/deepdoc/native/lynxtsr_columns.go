@@ -76,31 +76,12 @@ func resizeLinearFixed(src []byte, sw, sh, w, h int) []byte {
 	if sw == w && sh == h {
 		return slices.Clone(src)
 	}
+	if sw == 2*w && sh == 2*h {
+		return resizeToHalf(src, w, h)
+	}
 	out := make([]byte, w*h*3)
-	if sw == 2*w && sh == 2*h { // exactly half: the mean of four pixels
-		for y := range h {
-			for x := range w {
-				for c := range 3 {
-					a := (2*y*sw+2*x)*3 + c
-					b := a + sw*3
-					out[(y*w+x)*3+c] = byte((int(src[a]) + int(src[a+3]) + int(src[b]) + int(src[b+3]) + 2) >> 2)
-				}
-			}
-		}
-		return out
-	}
 	xs, ys := fixedWeights(sw, w, true), fixedWeights(sh, h, false)
-	line := func(y int) []int {
-		row := make([]int, w*3)
-		s := src[y*sw*3:]
-		for x, p := range xs {
-			for c := range 3 {
-				row[x*3+c] = (int(s[p.lo*3+c])*p.a + int(s[p.hi*3+c])*p.b) >> 4
-			}
-		}
-		return row
-	}
-	cached := map[int][]int{}
+	cached := map[int][]int{} // the two source rows in use, already resized
 	for y, p := range ys {
 		for k := range cached {
 			if k != p.lo && k != p.hi {
@@ -109,7 +90,7 @@ func resizeLinearFixed(src []byte, sw, sh, w, h int) []byte {
 		}
 		for _, k := range []int{p.lo, p.hi} {
 			if cached[k] == nil {
-				cached[k] = line(k)
+				cached[k] = resizeRowFixed(src[k*sw*3:], xs)
 			}
 		}
 		lo, hi := cached[p.lo], cached[p.hi]
@@ -118,6 +99,32 @@ func resizeLinearFixed(src []byte, sw, sh, w, h int) []byte {
 		}
 	}
 	return out
+}
+
+// resizeToHalf is the resize to exactly half the size: the mean of four pixels.
+func resizeToHalf(src []byte, w, h int) []byte {
+	out := make([]byte, w*h*3)
+	line := 2 * w * 3
+	for y := range h {
+		for x := range w {
+			for c := range 3 {
+				a := 2*y*line + 2*x*3 + c
+				b := a + line
+				out[(y*w+x)*3+c] = byte((int(src[a]) + int(src[a+3]) + int(src[b]) + int(src[b+3]) + 2) >> 2)
+			}
+		}
+	}
+	return out
+}
+
+func resizeRowFixed(src []byte, xs []fixedWeight) []int {
+	row := make([]int, len(xs)*3)
+	for x, p := range xs {
+		for c := range 3 {
+			row[x*3+c] = (int(src[p.lo*3+c])*p.a + int(src[p.hi*3+c])*p.b) >> 4
+		}
+	}
+	return row
 }
 
 type fixedWeight struct{ lo, hi, a, b int }
@@ -153,25 +160,45 @@ type lynxRun struct{ from, to, peak int }
 // runs of positive score by their peak, then the other local peaks, which are
 // used when the runs are fewer than the column count asks for.
 func lynxColumnCuts(sc []float32, count int, picture *lynxPicture) []int {
-	n := len(sc)
-	var peaks []int
-	for i := 1; i < n-1; i++ {
-		if sc[i] >= sc[i-1] && sc[i] > sc[i+1] {
-			peaks = append(peaks, i)
-		}
-	}
+	peaks := localPeaks(sc)
 	need := min(max(count, 1), len(peaks)+1) - 1
 	if need == 0 {
 		return nil
 	}
+	runs := positiveRuns(sc)
+	sort.SliceStable(runs, func(i, j int) bool { return sc[runs[i].peak] > sc[runs[j].peak] })
+	sort.SliceStable(peaks, func(i, j int) bool { return sc[peaks[i]] > sc[peaks[j]] })
+
+	grey := greyOf(picture)
+	base := oneCutPerRun(runs, peaks, need)
+	cuts := base
+	if need > 1 {
+		if text := textColumns(grey, picture.w, picture.h); text != nil {
+			cuts = oneCutPerGap(len(sc), runs, peaks, base, need, text)
+		}
+	}
+	return cutsIntoEmptyGaps(sc, cuts, readTextLines(grey, picture.w, picture.h), picture)
+}
+
+func localPeaks(sc []float32) []int {
+	var peaks []int
+	for i := 1; i < len(sc)-1; i++ {
+		if sc[i] >= sc[i-1] && sc[i] > sc[i+1] {
+			peaks = append(peaks, i)
+		}
+	}
+	return peaks
+}
+
+func positiveRuns(sc []float32) []lynxRun {
 	var runs []lynxRun
-	for i := 1; i < n-1; {
+	for i := 1; i < len(sc)-1; {
 		if sc[i] <= 0 {
 			i++
 			continue
 		}
 		r := lynxRun{from: i, peak: i}
-		for ; i < n-1 && sc[i] > 0; i++ {
+		for ; i < len(sc)-1 && sc[i] > 0; i++ {
 			if sc[i] > sc[r.peak] {
 				r.peak = i
 			}
@@ -179,33 +206,26 @@ func lynxColumnCuts(sc []float32, count int, picture *lynxPicture) []int {
 		}
 		runs = append(runs, r)
 	}
-	sort.SliceStable(runs, func(i, j int) bool { return sc[runs[i].peak] > sc[runs[j].peak] })
-	sort.SliceStable(peaks, func(i, j int) bool { return sc[peaks[i]] > sc[peaks[j]] })
+	return runs
+}
 
-	// One cut per run, with no look at the text.
+// oneCutPerRun takes the best candidates, one per run, with no look at the text.
+func oneCutPerRun(runs []lynxRun, peaks []int, need int) []int {
 	used := runs[:min(need, len(runs))]
-	var base []int
+	var cuts []int
 	for _, r := range used {
-		base = append(base, r.peak)
+		cuts = append(cuts, r.peak)
 	}
 	for _, q := range peaks {
-		if len(base) >= need {
+		if len(cuts) >= need {
 			break
 		}
-		if !slices.Contains(base, q) && !insideRun(used, q) {
-			base = append(base, q)
+		if !slices.Contains(cuts, q) && !insideRun(used, q) {
+			cuts = append(cuts, q)
 		}
 	}
-	slices.Sort(base)
-
-	grey := greyOf(picture)
-	cuts := base
-	if need > 1 {
-		if text := textColumns(grey, picture.w, picture.h); text != nil {
-			cuts = oneCutPerGap(n, runs, peaks, base, need, text)
-		}
-	}
-	return cutsIntoEmptyGaps(sc, cuts, readTextLines(grey, picture.w, picture.h), picture)
+	slices.Sort(cuts)
+	return cuts
 }
 
 func insideRun(runs []lynxRun, q int) bool {
@@ -215,23 +235,7 @@ func insideRun(runs []lynxRun, q int) bool {
 // oneCutPerGap keeps a candidate only when text lies between it and its nearest
 // kept neighbour on each side.
 func oneCutPerGap(n int, runs []lynxRun, peaks, base []int, need int, text []int) []int {
-	cum := make([]int, len(text)+1)
-	for i, v := range text {
-		cum[i+1] = cum[i] + v
-	}
-	edges := append(append([]int{0}, base...), n)
-	widths := make([]int, len(edges)-1)
-	for i := range widths {
-		widths[i] = edges[i+1] - edges[i]
-	}
-	wide := lynxGapGuard * medianInt(widths)
-	sameGap := func(a, b int) bool {
-		if float64(b-a) >= wide {
-			return false
-		}
-		x0, x1 := (a+1)*lynxBand, min(b*lynxBand, len(text))
-		return !(x1 > x0 && cum[x1]-cum[x0] >= 2)
-	}
+	between := newTextBetween(n, base, text)
 	var cuts []int
 	var taken []lynxRun
 	try := func(q int, run *lynxRun) {
@@ -239,7 +243,7 @@ func oneCutPerGap(n int, runs []lynxRun, peaks, base []int, need int, text []int
 			return
 		}
 		at, _ := slices.BinarySearch(cuts, q)
-		if at > 0 && sameGap(cuts[at-1], q) || at < len(cuts) && sameGap(q, cuts[at]) {
+		if at > 0 && between.sameGap(cuts[at-1], q) || at < len(cuts) && between.sameGap(q, cuts[at]) {
 			return
 		}
 		cuts = slices.Insert(cuts, at, q)
@@ -254,6 +258,34 @@ func oneCutPerGap(n int, runs []lynxRun, peaks, base []int, need int, text []int
 		try(peaks[i], nil)
 	}
 	return cuts
+}
+
+// textBetween tells whether text lies between two cuts.
+type textBetween struct {
+	sum  []int   // the pixel columns with text before each pixel column
+	wide float64 // cuts this far apart never share a gap
+}
+
+func newTextBetween(n int, base, text []int) textBetween {
+	t := textBetween{sum: make([]int, len(text)+1)}
+	for i, v := range text {
+		t.sum[i+1] = t.sum[i] + v
+	}
+	edges := append(append([]int{0}, base...), n)
+	widths := make([]int, len(edges)-1)
+	for i := range widths {
+		widths[i] = edges[i+1] - edges[i]
+	}
+	t.wide = lynxGapGuard * medianInt(widths)
+	return t
+}
+
+func (t textBetween) sameGap(a, b int) bool {
+	if float64(b-a) >= t.wide {
+		return false
+	}
+	x0, x1 := (a+1)*lynxBand, min(b*lynxBand, len(t.sum)-1)
+	return !(x1 > x0 && t.sum[x1]-t.sum[x0] >= 2)
 }
 
 // ---- reading the picture ------------------------------------------------------
@@ -350,55 +382,11 @@ type textLines struct {
 }
 
 func readTextLines(grey []byte, w, h int) textLines {
-	// The background of a pixel row is its median grey, read at every third pixel.
-	diff := make([]byte, len(grey))
-	sample := make([]byte, 0, w/3+1)
-	for y := range h {
-		row := grey[y*w : (y+1)*w]
-		sample = sample[:0]
-		for x := 0; x < w; x += 3 {
-			sample = append(sample, row[x])
-		}
-		slices.Sort(sample)
-		back := sample[len(sample)/2]
-		for x, v := range row {
-			diff[y*w+x] = max(v, back) - min(v, back)
-		}
+	ink := inkOf(grey, w, h)
+	if h >= 24 {
+		dropDownLines(ink, w, h)
 	}
-	level := byte(max(otsu(diff), 24))
-	ink := make([]bool, len(diff))
-	for i, v := range diff {
-		ink[i] = v > level
-	}
-	if h >= 24 { // ruling lines down the page are not text
-		for x := range w {
-			sum := 0
-			for y := range h {
-				if ink[y*w+x] {
-					sum++
-				}
-			}
-			if sum*10 >= 7*h {
-				for y := range h {
-					ink[y*w+x] = false
-				}
-			}
-		}
-	}
-	var lines [][2]int
-	for y := 0; y < h; {
-		if !slices.Contains(ink[y*w:(y+1)*w], true) {
-			y++
-			continue
-		}
-		from := y
-		for y < h && slices.Contains(ink[y*w:(y+1)*w], true) {
-			y++
-		}
-		if y-from >= 2 {
-			lines = append(lines, [2]int{from, y})
-		}
-	}
+	lines := inkBands(ink, w, h)
 	if len(lines) == 0 {
 		return textLines{height: 8}
 	}
@@ -419,6 +407,68 @@ func readTextLines(grey []byte, w, h int) textLines {
 		out.at[i] = closeGaps(row, reach)
 	}
 	return out
+}
+
+// inkOf marks the pixels that differ from the background of their pixel row,
+// which is its median grey, read at every third pixel.
+func inkOf(grey []byte, w, h int) []bool {
+	diff := make([]byte, len(grey))
+	sample := make([]byte, 0, w/3+1)
+	for y := range h {
+		row := grey[y*w : (y+1)*w]
+		sample = sample[:0]
+		for x := 0; x < w; x += 3 {
+			sample = append(sample, row[x])
+		}
+		slices.Sort(sample)
+		back := sample[len(sample)/2]
+		for x, v := range row {
+			diff[y*w+x] = max(v, back) - min(v, back)
+		}
+	}
+	level := byte(max(otsu(diff), 24))
+	ink := make([]bool, len(diff))
+	for i, v := range diff {
+		ink[i] = v > level
+	}
+	return ink
+}
+
+// dropDownLines clears the ruling lines down the page, which are not text.
+func dropDownLines(ink []bool, w, h int) {
+	for x := range w {
+		sum := 0
+		for y := range h {
+			if ink[y*w+x] {
+				sum++
+			}
+		}
+		if sum*10 < 7*h {
+			continue
+		}
+		for y := range h {
+			ink[y*w+x] = false
+		}
+	}
+}
+
+// inkBands lists the bands of at least two pixel rows that hold ink.
+func inkBands(ink []bool, w, h int) [][2]int {
+	var bands [][2]int
+	for y := 0; y < h; {
+		if !slices.Contains(ink[y*w:(y+1)*w], true) {
+			y++
+			continue
+		}
+		from := y
+		for y < h && slices.Contains(ink[y*w:(y+1)*w], true) {
+			y++
+		}
+		if y-from >= 2 {
+			bands = append(bands, [2]int{from, y})
+		}
+	}
+	return bands
 }
 
 func medianHeight(lines [][2]int) float64 {
@@ -483,95 +533,131 @@ func cutsIntoEmptyGaps(sc []float32, cuts []int, lines textLines, picture *lynxP
 	if len(cuts) == 0 || len(lines.at) < 2 {
 		return cuts
 	}
-	w := picture.w
-	gaps := whiteGaps(lines, w)
-	if len(gaps) == 0 {
-		return cuts
-	}
-	drawn := map[int]bool{}
-	isDrawn := func(q int) bool {
-		v, ok := drawn[q]
-		if !ok {
-			v = picture.drawnAt(q*lynxBand + lynxBand/2)
-			drawn[q] = v
-		}
-		return v
-	}
+	m := &cutMover{sc: sc, lines: lines, picture: picture, drawn: map[int]bool{}}
+	m.gaps = whiteGaps(lines, picture.w)
 	for range lynxMoves {
-		px := []int{0}
-		for _, q := range cuts {
-			px = append(px, min(q*lynxBand+lynxBand, w))
-		}
-		px = append(px, w)
-		var free []span
-		var column []int // the column each free gap lies in
-		for _, g := range gaps {
-			if !slices.ContainsFunc(px[1:len(px)-1], func(x int) bool { return x >= g.from-1 && x <= g.to+1 }) {
-				free = append(free, g)
-				at := sort.SearchInts(px, g.from+1) - 1
-				column = append(column, at)
-			}
-		}
-		if len(free) == 0 {
-			return cuts
-		}
-		type strip struct {
-			text float64
-			at   int
-		}
-		var poor []strip
-		for i := range len(px) - 1 {
-			if t := lines.inside(span{px[i], px[i+1]}); t <= max(1, lynxMovePoor*float64(len(lines.at))) {
-				poor = append(poor, strip{t, i})
-			}
-		}
-		if len(poor) == 0 {
-			return cuts
-		}
-		sort.SliceStable(poor, func(i, j int) bool { return poor[i].text < poor[j].text })
-
-		best, gain := -1, 0.0
-		for i, g := range free {
-			k := column[i]
-			v := min(lines.inside(span{px[k], g.from}), lines.inside(span{g.to, px[k+1]}))
-			if best < 0 || v > gain || v == gain && g.to-g.from > free[best].to-free[best].from {
-				best, gain = i, v
-			}
-		}
-		moved := false
-		for _, s := range poor {
-			if gain < s.text+lynxMoveMargin || s.at == column[best] {
-				continue
-			}
-			give := -1
-			for _, c := range []int{s.at - 1, s.at} {
-				if c >= 0 && c < len(cuts) && !isDrawn(cuts[c]) && (give < 0 || sc[cuts[c]] < sc[cuts[give]]) {
-					give = c
-				}
-			}
-			if give < 0 {
-				continue
-			}
-			to := -1
-			for q := max((free[best].from+lynxBand-1)/lynxBand, 1); q < min(free[best].to/lynxBand, len(sc)-1); q++ {
-				if !slices.Contains(cuts, q) && (to < 0 || sc[q] > sc[to]) {
-					to = q
-				}
-			}
-			if to < 0 {
-				break
-			}
-			cuts = slices.Delete(slices.Clone(cuts), give, give+1)
-			cuts = append(cuts, to)
-			slices.Sort(cuts)
-			moved = true
+		moved := m.move(cuts)
+		if moved == nil {
 			break
 		}
-		if !moved {
-			return cuts
-		}
+		cuts = moved
 	}
 	return cuts
+}
+
+type cutMover struct {
+	sc      []float32
+	lines   textLines
+	picture *lynxPicture
+	gaps    []span
+	drawn   map[int]bool // the answers of isDrawn
+}
+
+// freeGap is a white gap with no cut in it, and the column it lies in.
+type freeGap struct {
+	span
+	column int
+}
+
+// poorColumn is a column with almost no text of its own.
+type poorColumn struct {
+	text float64
+	at   int
+}
+
+// move makes the one best move, or returns nil when there is none.
+func (m *cutMover) move(cuts []int) []int {
+	px := []int{0}
+	for _, q := range cuts {
+		px = append(px, min(q*lynxBand+lynxBand, m.picture.w))
+	}
+	px = append(px, m.picture.w)
+	free, poor := m.freeGaps(px), m.poorColumns(px)
+	if len(free) == 0 || len(poor) == 0 {
+		return nil
+	}
+	best, gain := m.bestGap(free, px)
+	for _, p := range poor {
+		if gain < p.text+lynxMoveMargin || p.at == best.column {
+			continue
+		}
+		give := m.weakestCut(cuts, p.at)
+		if give < 0 {
+			continue
+		}
+		to := m.placeIn(best.span, cuts)
+		if to < 0 {
+			return nil
+		}
+		moved := append(slices.Delete(slices.Clone(cuts), give, give+1), to)
+		slices.Sort(moved)
+		return moved
+	}
+	return nil
+}
+
+func (m *cutMover) freeGaps(px []int) []freeGap {
+	var free []freeGap
+	for _, g := range m.gaps {
+		if !slices.ContainsFunc(px[1:len(px)-1], func(x int) bool { return x >= g.from-1 && x <= g.to+1 }) {
+			free = append(free, freeGap{g, sort.SearchInts(px, g.from+1) - 1})
+		}
+	}
+	return free
+}
+
+// poorColumns lists the columns with almost no text, the emptiest first.
+func (m *cutMover) poorColumns(px []int) []poorColumn {
+	var poor []poorColumn
+	for i := range len(px) - 1 {
+		if t := m.lines.inside(span{px[i], px[i+1]}); t <= max(1, lynxMovePoor*float64(len(m.lines.at))) {
+			poor = append(poor, poorColumn{t, i})
+		}
+	}
+	sort.SliceStable(poor, func(i, j int) bool { return poor[i].text < poor[j].text })
+	return poor
+}
+
+// bestGap is the gap with the most text on its poorer side, then the widest.
+func (m *cutMover) bestGap(free []freeGap, px []int) (best freeGap, gain float64) {
+	for i, g := range free {
+		v := min(m.lines.inside(span{px[g.column], g.from}), m.lines.inside(span{g.to, px[g.column+1]}))
+		if i == 0 || v > gain || v == gain && g.to-g.from > best.to-best.from {
+			best, gain = g, v
+		}
+	}
+	return best, gain
+}
+
+// weakestCut is the lower scored cut beside a column, or -1 when both are drawn.
+func (m *cutMover) weakestCut(cuts []int, column int) int {
+	give := -1
+	for _, c := range []int{column - 1, column} {
+		if c >= 0 && c < len(cuts) && !m.isDrawn(cuts[c]) && (give < 0 || m.sc[cuts[c]] < m.sc[cuts[give]]) {
+			give = c
+		}
+	}
+	return give
+}
+
+// placeIn is the best scored free position in a gap, or -1.
+func (m *cutMover) placeIn(g span, cuts []int) int {
+	to := -1
+	for q := max((g.from+lynxBand-1)/lynxBand, 1); q < min(g.to/lynxBand, len(m.sc)-1); q++ {
+		if !slices.Contains(cuts, q) && (to < 0 || m.sc[q] > m.sc[to]) {
+			to = q
+		}
+	}
+	return to
+}
+
+func (m *cutMover) isDrawn(q int) bool {
+	v, ok := m.drawn[q]
+	if !ok {
+		v = m.picture.drawnAt(q*lynxBand + lynxBand/2)
+		m.drawn[q] = v
+	}
+	return v
 }
 
 // whiteGaps lists the gaps between columns of text. One line may cross a gap: a
@@ -653,37 +739,50 @@ func (p *lynxPicture) drawnAt(x int) bool {
 		for i := range n {
 			grey[i] = float64(int(row[i*3])+int(row[i*3+1])+int(row[i*3+2])) / 3
 		}
-		hit := make([]bool, n)
-		for _, s := range []int{2, 4} { // a stripe up to about 4 pixels wide
-			for i := s; i < n-s; i++ {
-				l, r := grey[i-s], grey[i+s]
-				if min(l, r)-grey[i] > lynxDrawnStep || grey[i]-max(l, r) > lynxDrawnStep {
-					hit[i] = true
-				}
-			}
-		}
-		for i := a - lo; i <= b-lo; i++ {
-			if hit[i] || i > 0 && hit[i-1] || i+1 < n && hit[i+1] {
+		hit := thinStripes(grey)
+		for i := a - lo; i <= b-lo; i++ { // 6 pixels or more from both ends
+			if hit[i-1] || hit[i] || hit[i+1] {
 				near[i]++
 			}
-			far := 0.0 // the mean of 4 pixels on each side, 1 pixel skipped
-			for c := range 3 {
-				l, r := 0, 0
-				for k := range 4 {
-					l += int(row[(i-5+k)*3+c])
-					r += int(row[(i+2+k)*3+c])
-				}
-				far = max(far, math.Abs(float64(l)/4-float64(r)/4))
-			}
-			if far > lynxDrawnStep {
+			if colourStep(row, i) > lynxDrawnStep {
 				step[i]++
 			}
 		}
 	}
 	for i := a - lo; i <= b-lo; i++ {
-		if float64(near[i])/float64(p.h) >= lynxDrawnShare || float64(step[i])/float64(p.h) >= lynxDrawnShare {
+		if float64(max(near[i], step[i]))/float64(p.h) >= lynxDrawnShare {
 			return true
 		}
 	}
 	return false
+}
+
+// thinStripes marks the pixels darker or lighter than both their sides, for a
+// stripe up to about 4 pixels wide.
+func thinStripes(grey []float64) []bool {
+	hit := make([]bool, len(grey))
+	for _, s := range []int{2, 4} {
+		for i := s; i < len(grey)-s; i++ {
+			l, r := grey[i-s], grey[i+s]
+			if min(l, r)-grey[i] > lynxDrawnStep || grey[i]-max(l, r) > lynxDrawnStep {
+				hit[i] = true
+			}
+		}
+	}
+	return hit
+}
+
+// colourStep is the largest change of a colour channel over pixel i, between
+// the means of 4 pixels on each side, 1 pixel skipped.
+func colourStep(row []byte, i int) float64 {
+	far := 0.0
+	for c := range 3 {
+		l, r := 0, 0
+		for k := range 4 {
+			l += int(row[(i-5+k)*3+c])
+			r += int(row[(i+2+k)*3+c])
+		}
+		far = max(far, math.Abs(float64(l)/4-float64(r)/4))
+	}
+	return far
 }

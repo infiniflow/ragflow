@@ -132,15 +132,11 @@ func (a *lynxTSRAssembler) groupCells(cells []pdf.TSRCell) [][]pdf.TSRCell {
 			spans = append(spans, c)
 		}
 	}
-	headers := a.found.headerRows()
-	grid := make([][]pdf.TSRCell, len(rows))
-	for r := range rows {
-		grid[r] = make([]pdf.TSRCell, len(cols))
-		for c := range cols {
-			grid[r][c] = pdf.TSRCell{X0: cols[c].X0, Y0: rows[r].Y0, X1: cols[c].X1, Y1: rows[r].Y1}
-			if r < headers {
-				grid[r][c].Label = labelHeader
-			}
+	grid := newGridFromBands(rows, cols)
+	headers := min(a.found.headerRows(), len(grid))
+	for _, row := range grid[:headers] {
+		for c := range row {
+			row[c].Label = labelHeader
 		}
 	}
 	at := 0

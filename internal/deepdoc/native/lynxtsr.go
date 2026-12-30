@@ -298,49 +298,60 @@ func lynxPrintGrid(cell, row []float32, rows, cols int) *lynxGrid {
 	for r := range rows {
 		joinsAbove := r > 0 && 1/(1+math.Exp(-float64(row[r]))) >= lynxJoinRow
 		for c := range cols {
-			s := cell[(r*cols+c)*4:][:4]
-			top := max(s[0], s[1], s[2], s[3])
-			var p [4]float64
-			sum := 0.0
-			for k := range p {
-				p[k] = math.Exp(float64(s[k] - top))
-				sum += p[k]
-			}
-			left := (p[lynxLeft] + p[lynxCross]) / sum
+			place, left := lynxPlace(cell[(r*cols+c)*4:][:4], joinsAbove)
+			g.at[r][c] = place
 			weakest[c] = min(weakest[c], left)
-			v := argmax(s)
-			if left < lynxJoinLeft {
-				v = lynxStart
-				if s[lynxUp] > s[lynxStart] {
-					v = lynxUp
-				}
-			}
-			if joinsAbove {
-				if v == lynxLeft || v == lynxCross {
-					v = lynxCross
-				} else {
-					v = lynxUp
-				}
-			}
-			g.at[r][c] = v
 		}
 	}
 	g.legalize()
-	for c := 1; c < cols; c++ {
-		if weakest[c] >= lynxDropColumn || !g.joinsLeft(c) {
-			continue
-		}
-		for r := range rows {
-			if g.at[r][c] == lynxLeft {
-				g.at[r][c] = lynxStart
-			} else {
-				g.at[r][c] = lynxUp
-			}
-		}
-	}
+	g.keepUnsureColumns(weakest)
 	g.legalize()
 	g.collapse()
 	return g
+}
+
+// lynxPlace reads the four scores of one place: what the place is, and how sure
+// the model is that it continues the cell on its left.
+func lynxPlace(s []float32, joinsAbove bool) (place int, left float64) {
+	top := max(s[0], s[1], s[2], s[3])
+	var p [4]float64
+	sum := 0.0
+	for k := range p {
+		p[k] = math.Exp(float64(s[k] - top))
+		sum += p[k]
+	}
+	left = (p[lynxLeft] + p[lynxCross]) / sum
+	place = argmax(s)
+	if left < lynxJoinLeft {
+		place = lynxStart
+		if s[lynxUp] > s[lynxStart] {
+			place = lynxUp
+		}
+	}
+	if joinsAbove {
+		if place == lynxLeft || place == lynxCross {
+			return lynxCross, left
+		}
+		return lynxUp, left
+	}
+	return place, left
+}
+
+// keepUnsureColumns gives a column in which no cell starts its cells back,
+// unless every place in it was sure to continue the column on its left.
+func (g *lynxGrid) keepUnsureColumns(weakest []float64) {
+	for c := 1; c < len(weakest); c++ {
+		if weakest[c] >= lynxDropColumn || !g.joinsLeft(c) {
+			continue
+		}
+		for _, row := range g.at {
+			if row[c] == lynxLeft {
+				row[c] = lynxStart
+			} else {
+				row[c] = lynxUp
+			}
+		}
+	}
 }
 
 // joinsLeft reports whether no cell starts in column c.
@@ -368,42 +379,55 @@ func (g *lynxGrid) joinsUp(r int) bool {
 func (g *lynxGrid) legalize() {
 	for r, row := range g.at {
 		for c := range row {
-			if r == 0 && row[c] == lynxUp || c == 0 && row[c] == lynxLeft {
-				row[c] = lynxStart
-			}
-			if r == 0 && row[c] == lynxCross {
-				row[c] = lynxStart
-				if c > 0 {
-					row[c] = lynxLeft
-				}
-			}
-			if c == 0 && row[c] == lynxCross {
-				row[c] = lynxUp // r > 0 here: the first row was settled above
-			}
-			switch row[c] {
-			case lynxCross:
-				up := g.at[r-1][c] != lynxStart
-				left := row[c-1] != lynxStart
-				switch {
-				case up && left:
-				case up:
-					row[c] = lynxUp
-				case left:
-					row[c] = lynxLeft
-				default:
-					row[c] = lynxStart
-				}
-			case lynxUp:
-				if g.at[r-1][c] == lynxLeft {
-					row[c] = lynxStart
-				}
-			case lynxLeft:
-				if row[c-1] == lynxUp {
-					row[c] = lynxStart
-				}
-			}
+			row[c] = insideTable(row[c], r == 0, c == 0)
+			g.agree(r, c)
 		}
 	}
+}
+
+// insideTable corrects a place that would continue a cell outside the table.
+func insideTable(place int, firstRow, firstColumn bool) int {
+	switch {
+	case firstRow && firstColumn:
+		return lynxStart
+	case firstRow && place == lynxUp, firstColumn && place == lynxLeft:
+		return lynxStart
+	case firstRow && place == lynxCross:
+		return lynxLeft
+	case firstColumn && place == lynxCross:
+		return lynxUp
+	}
+	return place
+}
+
+// agree corrects a place that its neighbours above and on the left contradict.
+func (g *lynxGrid) agree(r, c int) {
+	row := g.at[r]
+	switch row[c] {
+	case lynxCross:
+		row[c] = crossPlace(g.at[r-1][c] != lynxStart, row[c-1] != lynxStart)
+	case lynxUp:
+		if g.at[r-1][c] == lynxLeft {
+			row[c] = lynxStart
+		}
+	case lynxLeft:
+		if row[c-1] == lynxUp {
+			row[c] = lynxStart
+		}
+	}
+}
+
+// crossPlace is what stays of a place that continues both ways.
+func crossPlace(up, left bool) int {
+	switch {
+	case up && left:
+		return lynxCross
+	case up:
+		return lynxUp
+	case left:
+		return lynxLeft
+	}
+	return lynxStart
 }
 
 // collapse drops the rows and columns no cell starts in.
@@ -446,56 +470,72 @@ func pick[T any](v []T, at []int) []T {
 // cells lists the cells row by row. Where the grid implies two cells that
 // overlap, a span stops at the other cell, and a place left over is its own.
 func (g *lynxGrid) cells() []LynxCell {
-	rows, cols := len(g.at), len(g.colOf)
-	taken := make([][]bool, rows)
-	for r := range taken {
-		taken[r] = make([]bool, cols)
+	l := &lynxCellList{grid: g, taken: make([][]bool, len(g.at))}
+	for r := range l.taken {
+		l.taken[r] = make([]bool, len(g.colOf))
 	}
-	var out []LynxCell
-	add := func(r, c, r1, c1 int) {
-		for y := r; y < r1; y++ {
-			for x := c; x < c1; x++ {
-				taken[y][x] = true
-			}
-		}
-		out = append(out, LynxCell{Row: r, Col: c, RowSpan: r1 - r, ColSpan: c1 - c})
-	}
-	free := func(r, c, c1 int) bool {
-		for x := c; x < c1; x++ {
-			if taken[r][x] || g.at[r][x] == lynxStart {
-				return false
-			}
-		}
-		return true
-	}
-	for r := range rows {
-		for c := range cols {
-			if g.at[r][c] != lynxStart || taken[r][c] {
-				continue
-			}
-			c1 := c + 1
-			for c1 < cols && g.at[r][c1] == lynxLeft && !taken[r][c1] {
-				c1++
-			}
-			r1 := r + 1
-			for r1 < rows && g.at[r1][c] == lynxUp && free(r1, c, c1) {
-				r1++
-			}
-			add(r, c, r1, c1)
-		}
-	}
-	for r := range rows {
-		for c := range cols {
-			if !taken[r][c] {
-				add(r, c, r+1, c+1)
+	for r, row := range g.at {
+		for c, place := range row {
+			if place == lynxStart && !l.taken[r][c] {
+				r1, c1 := l.reach(r, c)
+				l.add(r, c, r1, c1)
 			}
 		}
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Row != out[j].Row {
-			return out[i].Row < out[j].Row
+	for r := range g.at {
+		for c, taken := range l.taken[r] {
+			if !taken {
+				l.add(r, c, r+1, c+1)
+			}
 		}
-		return out[i].Col < out[j].Col
+	}
+	sort.Slice(l.cells, func(i, j int) bool {
+		a, b := l.cells[i], l.cells[j]
+		if a.Row != b.Row {
+			return a.Row < b.Row
+		}
+		return a.Col < b.Col
 	})
-	return out
+	return l.cells
+}
+
+// lynxCellList collects the cells of a grid and the places they take.
+type lynxCellList struct {
+	grid  *lynxGrid
+	taken [][]bool
+	cells []LynxCell
+}
+
+// add takes the places of a cell that ends before row r1 and column c1.
+func (l *lynxCellList) add(r, c, r1, c1 int) {
+	for y := r; y < r1; y++ {
+		for x := c; x < c1; x++ {
+			l.taken[y][x] = true
+		}
+	}
+	l.cells = append(l.cells, LynxCell{Row: r, Col: c, RowSpan: r1 - r, ColSpan: c1 - c})
+}
+
+// reach follows the cell that starts at r, c to the right, then down.
+func (l *lynxCellList) reach(r, c int) (r1, c1 int) {
+	at := l.grid.at
+	c1 = c + 1
+	for c1 < len(at[r]) && at[r][c1] == lynxLeft && !l.taken[r][c1] {
+		c1++
+	}
+	r1 = r + 1
+	for r1 < len(at) && at[r1][c] == lynxUp && l.free(r1, c, c1) {
+		r1++
+	}
+	return r1, c1
+}
+
+// free reports whether a cell from above can take columns c to c1 of row r.
+func (l *lynxCellList) free(r, c, c1 int) bool {
+	for x := c; x < c1; x++ {
+		if l.taken[r][x] || l.grid.at[r][x] == lynxStart {
+			return false
+		}
+	}
+	return true
 }
