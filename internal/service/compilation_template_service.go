@@ -85,8 +85,8 @@ type TemplateListItem struct {
 	Description string         `json:"description"`
 	Kind        string         `json:"kind"`
 	Config      entity.JSONMap `json:"config"`
-	CreateTime  string         `json:"create_time,omitempty"`
-	UpdateTime  string         `json:"update_time,omitempty"`
+	CreateTime  *int64         `json:"create_time,omitempty"`
+	UpdateTime  *int64         `json:"update_time,omitempty"`
 }
 
 // BuiltinTemplate is the palette representation of a built-in template,

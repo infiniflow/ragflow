@@ -45,6 +45,7 @@ export interface IDocumentInfo {
   pipeline_version_id?: string;
   pipeline_version_outdated?: boolean;
   process_begin_at?: string;
+  process_begin_time?: number;
   process_duration: number;
   progress: number;
   progress_msg: string;

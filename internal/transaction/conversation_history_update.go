@@ -105,7 +105,7 @@ func deleteConversationHistoryMessage(ctx context.Context, db *gorm.DB, table, i
 			return err
 		}
 		if turn != nil {
-			if err := dao.DeleteChatTurnOperations(db, turn.ID); err != nil {
+			if err := dao.NewChatTurnOperationDAO().DeleteByTurnIDs(db, []string{turn.ID}); err != nil {
 				return err
 			}
 			if err := dao.UpdateChatTurn(db, turn.ID, map[string]interface{}{"phase": "deleted", "position": -1, "saved": false}); err != nil {
