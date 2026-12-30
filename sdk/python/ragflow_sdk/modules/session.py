@@ -189,6 +189,19 @@ class Session(Base):
                 return None
         return message
 
+    @staticmethod
+    def _extract_waiting_payload(event, json_data):
+        if event == "waiting_for_user" and isinstance(json_data.get("data"), dict):
+            return json_data["data"]
+        return None
+
+    @staticmethod
+    def _apply_waiting_payload(message, event, waiting_payload):
+        if event == "waiting_for_user" and isinstance(waiting_payload, dict):
+            # Surface the pause form like the streaming path does, so
+            # non-streaming callers do not lose cpn_id/tips/inputs.
+            message.waiting_for_user = waiting_payload
+
     def _structure_answer(self, json_data, *, include_agent_metadata=False):
         """Construct a Message object from streaming or non-streaming response payloads."""
         answer = ""
@@ -198,8 +211,7 @@ class Session(Base):
         if self.__session_type == "agent":
             event = json_data.get("event")
             message_id = json_data.get("message_id")
-            if event == "waiting_for_user" and isinstance(json_data.get("data"), dict):
-                waiting_payload = json_data["data"]
+            waiting_payload = self._extract_waiting_payload(event, json_data)
             if isinstance(json_data.get("data"), dict):
                 json_data = json_data["data"]
             answer = json_data.get("content", "")
@@ -221,10 +233,7 @@ class Session(Base):
         if include_agent_metadata and "usage" in json_data:
             temp_dict["usage"] = json_data["usage"]
         message = Message(self.rag, temp_dict)
-        if event == "waiting_for_user" and isinstance(waiting_payload, dict):
-            # Surface the pause form like the streaming path does, so
-            # non-streaming callers do not lose cpn_id/tips/inputs.
-            message.waiting_for_user = waiting_payload
+        self._apply_waiting_payload(message, event, waiting_payload)
         if include_agent_metadata and "structured" in json_data:
             # Component IDs and output keys are arbitrary JSON keys and can collide with Base attributes.
             message.structured = json_data["structured"]

@@ -1145,10 +1145,10 @@ func newAgentChatTestContext() (*gin.Context, *httptest.ResponseRecorder) {
 
 func waitingForUserTestEvent(sessionID string) canvas.RunEvent {
 	return canvas.RunEvent{
-		Type: "waiting_for_user",
+		Type:      "waiting_for_user",
 		MessageID: "msg-wait",
 		SessionID: sessionID,
-		Data: `{"cpn_id":"form-1","tips":"Where?","inputs":{"city":{"type":"line"}}}`,
+		Data:      `{"cpn_id":"form-1","tips":"Where?","inputs":{"city":{"type":"line"}}}`,
 	}
 }
 
