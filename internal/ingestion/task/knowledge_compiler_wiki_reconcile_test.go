@@ -34,6 +34,7 @@ import (
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	kc "ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/ingestion/knowledge_compile"
 	"ragflow/internal/testutil"
 )
@@ -667,5 +668,27 @@ func TestDirtyWikiPublishesAfterReleasingReconciliationLock(t *testing.T) {
 	}
 	if publisher.calls != 1 {
 		t.Fatalf("completion calls=%d,want 1", publisher.calls)
+	}
+}
+
+func TestDirtyWikiReconcileStripsPrecomputedVectorProvenance(t *testing.T) {
+	eng, _, request := dirtyWikiReconcileSetup(t, true)
+	page := dirtyWikiReconcilePage("page-with-prov", "concept/prov")
+	page[schema.PrecomputedVectorModelKey] = "embd-model-1"
+	page[schema.PrecomputedVectorTextKey] = "accepted wiki text"
+
+	state := dirtyWikiReconcileState(t, "state-prov", "concept/prov")
+	if err := replaceDirtyWikiProducts(t.Context(), request, []map[string]any{page}, []string{"concept/prov"}, nil, []kc.WikiMapActiveState{state}, false); err != nil {
+		t.Fatalf("replaceDirtyWikiProducts: %v", err)
+	}
+	stored := eng.rows["page-with-prov"]
+	if stored == nil {
+		t.Fatal("expected reconciled wiki page to be inserted")
+	}
+	if _, exists := stored[schema.PrecomputedVectorModelKey]; exists {
+		t.Fatalf("provenance key %s leaked into dirty-wiki InsertChunks", schema.PrecomputedVectorModelKey)
+	}
+	if _, exists := stored[schema.PrecomputedVectorTextKey]; exists {
+		t.Fatalf("provenance key %s leaked into dirty-wiki InsertChunks", schema.PrecomputedVectorTextKey)
 	}
 }

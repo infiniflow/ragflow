@@ -35,6 +35,7 @@ import (
 	"ragflow/internal/entity/models"
 	knowledgecompiler "ragflow/internal/ingestion/component/knowledge_compiler"
 	kc "ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/ingestion/knowledge_compile"
 	"ragflow/internal/ingestion/task/indexdoc"
 	"ragflow/internal/permission"
@@ -567,6 +568,7 @@ func replaceLockedDirtyWikiProducts(ctx context.Context, request knowledge_compi
 	if len(rows) > 0 {
 		for _, row := range rows {
 			indexdoc.RenameTextToContentWithWeight(row)
+			schema.StripPrecomputedVectorProvenance(row)
 		}
 		if _, err := docEngine.InsertChunks(ctx, rows, indexName, request.DatasetID, ""); err != nil {
 			return err
