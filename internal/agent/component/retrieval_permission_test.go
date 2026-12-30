@@ -31,7 +31,10 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestCheckCanvasRetrievalDependencies(t *testing.T) {
+// openPermissionDB returns an empty in-memory database with the tables that the
+// permission checks of a Retrieval node read.
+func openPermissionDB(t *testing.T) *gorm.DB {
+	t.Helper()
 	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
@@ -39,6 +42,11 @@ func TestCheckCanvasRetrievalDependencies(t *testing.T) {
 	if err := db.AutoMigrate(&entity.UserCanvas{}, &entity.Knowledgebase{}, &entity.Memory{}, &entity.UserTenant{}); err != nil {
 		t.Fatalf("migrate permission tables: %v", err)
 	}
+	return db
+}
+
+func TestCheckCanvasRetrievalDependencies(t *testing.T) {
+	db := openPermissionDB(t)
 
 	valid := string(entity.StatusValid)
 	canvas := entity.UserCanvas{ID: "canvas-1", UserID: "canvas-owner", Permission: string(entity.TenantPermissionTeam)}

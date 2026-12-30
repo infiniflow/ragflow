@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -58,14 +57,17 @@ func recordSearches(t *testing.T) (datasets, memories *searchRecorder) {
 	return datasets, memories
 }
 
-func TestRetrievalComponent_DatasetVariables(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
-	if err != nil {
-		t.Fatalf("open sqlite: %v", err)
-	}
-	if err := db.AutoMigrate(&entity.UserCanvas{}, &entity.Knowledgebase{}, &entity.Memory{}, &entity.UserTenant{}); err != nil {
-		t.Fatalf("migrate permission tables: %v", err)
-	}
+// datasetVariableCanvas is a canvas run by a member of its owner's team. Its
+// variables hold datasets, some of which the member must not use.
+type datasetVariableCanvas struct {
+	db                 *gorm.DB
+	state              *runtime.CanvasState
+	datasets, memories *searchRecorder
+}
+
+func newDatasetVariableCanvas(t *testing.T) *datasetVariableCanvas {
+	t.Helper()
+	db := openPermissionDB(t)
 	valid := string(entity.StatusValid)
 	team, me := string(entity.TenantPermissionTeam), string(entity.TenantPermissionMe)
 	for _, row := range []any{
@@ -111,23 +113,28 @@ func TestRetrievalComponent_DatasetVariables(t *testing.T) {
 	state.SetVar("begin", "private", "kb-private")
 	state.SetGlobal("__item__", "kb-south")
 	state.SetGlobal("__index__", 0)
-	ctx := permission.WithIdentity(runtime.WithState(t.Context(), state), "caller", "owner")
 	previousDB := dao.DB
 	dao.DB = db
 	t.Cleanup(func() { dao.DB = previousDB })
 	datasets, memories := recordSearches(t)
+	return &datasetVariableCanvas{db: db, state: state, datasets: datasets, memories: memories}
+}
 
-	invoke := func(t *testing.T, params map[string]any) (map[string]any, error) {
-		t.Helper()
-		datasets.requests, memories.requests = nil, nil
-		params["query"] = "vacation policy"
-		component, err := newRetrievalComponent(params)
-		if err != nil {
-			t.Fatalf("newRetrievalComponent: %v", err)
-		}
-		return component.Invoke(ctx, db, nil)
+// invoke runs a Retrieval node with the given configuration and inputs.
+func (c *datasetVariableCanvas) invoke(t *testing.T, params, inputs map[string]any) (map[string]any, error) {
+	t.Helper()
+	c.datasets.requests, c.memories.requests = nil, nil
+	params["query"] = "vacation policy"
+	component, err := newRetrievalComponent(params)
+	if err != nil {
+		t.Fatalf("newRetrievalComponent: %v", err)
 	}
+	ctx := permission.WithIdentity(runtime.WithState(t.Context(), c.state), "caller", "owner")
+	return component.Invoke(ctx, c.db, inputs)
+}
 
+func TestRetrievalComponent_DatasetVariables(t *testing.T) {
+	canvas := newDatasetVariableCanvas(t)
 	for _, tc := range []struct {
 		selected []any
 		want     []string
@@ -149,46 +156,55 @@ func TestRetrievalComponent_DatasetVariables(t *testing.T) {
 		for _, field := range []string{"dataset_ids", "kb_ids"} {
 			for _, source := range []string{"", "dataset"} {
 				t.Run(fmt.Sprintf("%s=%v from %q", field, tc.selected, source), func(t *testing.T) {
-					_, err := invoke(t, map[string]any{field: tc.selected, "retrieval_from": source, "memory_ids": []any{"memory-1"}})
+					_, err := canvas.invoke(t, map[string]any{field: tc.selected, "retrieval_from": source, "memory_ids": []any{"memory-1"}}, nil)
 					if err != nil {
 						t.Fatalf("Invoke: %v", err)
 					}
-					if len(datasets.requests) != 1 || !slices.Equal(datasets.requests[0].DatasetIDs, tc.want) || len(memories.requests) != 0 {
-						t.Fatalf("dataset searches = %v, memory searches = %v, want one search of %v", datasets.requests, memories.requests, tc.want)
+					if len(canvas.datasets.requests) != 1 || !slices.Equal(canvas.datasets.requests[0].DatasetIDs, tc.want) || len(canvas.memories.requests) != 0 {
+						t.Fatalf("dataset searches = %v, memory searches = %v, want one search of %v", canvas.datasets.requests, canvas.memories.requests, tc.want)
 					}
 				})
 			}
 		}
 	}
+}
 
+func TestRetrievalComponent_BlankDatasetVariables(t *testing.T) {
+	canvas := newDatasetVariableCanvas(t)
 	for _, selected := range []string{"env.blank", "env.none"} {
 		for _, source := range []string{"", "dataset"} {
 			t.Run(fmt.Sprintf("%s from %q", selected, source), func(t *testing.T) {
-				output, err := invoke(t, map[string]any{"dataset_ids": []any{selected}, "retrieval_from": source, "memory_ids": []any{"memory-1"}})
+				output, err := canvas.invoke(t, map[string]any{"dataset_ids": []any{selected}, "retrieval_from": source, "memory_ids": []any{"memory-1"}}, nil)
 				if err != nil {
 					t.Fatalf("Invoke: %v", err)
 				}
-				if output["_ERROR"] != "No dataset is selected." || len(datasets.requests)+len(memories.requests) != 0 {
-					t.Fatalf("output = %v, dataset searches = %v, memory searches = %v", output, datasets.requests, memories.requests)
+				if output["_ERROR"] != "No dataset is selected." || len(canvas.datasets.requests)+len(canvas.memories.requests) != 0 {
+					t.Fatalf("output = %v, dataset searches = %v, memory searches = %v", output, canvas.datasets.requests, canvas.memories.requests)
 				}
 			})
 		}
 	}
+}
 
-	// Switching a node from datasets to memories keeps its dataset selection.
+// Switching a node from datasets to memories keeps its dataset selection.
+func TestRetrievalComponent_MemorySourceIgnoresDatasetVariables(t *testing.T) {
+	canvas := newDatasetVariableCanvas(t)
 	for _, selected := range []string{"begin@missing", "env.unset", "env.number"} {
 		t.Run("memory source ignores "+selected, func(t *testing.T) {
-			if _, err := invoke(t, map[string]any{
+			if _, err := canvas.invoke(t, map[string]any{
 				"dataset_ids": []any{selected}, "retrieval_from": "memory", "memory_ids": []any{"memory-1"},
-			}); err != nil {
+			}, nil); err != nil {
 				t.Fatalf("Invoke: %v", err)
 			}
-			if len(memories.requests) != 1 || len(datasets.requests) != 0 {
-				t.Fatalf("dataset searches = %v, memory searches = %v", datasets.requests, memories.requests)
+			if len(canvas.memories.requests) != 1 || len(canvas.datasets.requests) != 0 {
+				t.Fatalf("dataset searches = %v, memory searches = %v", canvas.datasets.requests, canvas.memories.requests)
 			}
 		})
 	}
+}
 
+func TestRetrievalComponent_UnusableDatasets(t *testing.T) {
+	canvas := newDatasetVariableCanvas(t)
 	for _, tc := range []struct {
 		selected []any
 		entry    string
@@ -205,13 +221,17 @@ func TestRetrievalComponent_DatasetVariables(t *testing.T) {
 		{[]any{"env.list", "North"}, "North", permission.ErrResourceNotFound},
 	} {
 		t.Run(fmt.Sprintf("reject %v", tc.selected), func(t *testing.T) {
-			if _, err := invoke(t, map[string]any{"dataset_ids": tc.selected}); !errors.Is(err, tc.want) || len(datasets.requests) != 0 {
-				t.Fatalf("error = %v, dataset searches = %v, want %v", err, datasets.requests, tc.want)
+			if _, err := canvas.invoke(t, map[string]any{"dataset_ids": tc.selected}, nil); !errors.Is(err, tc.want) || len(canvas.datasets.requests) != 0 {
+				t.Fatalf("error = %v, dataset searches = %v, want %v", err, canvas.datasets.requests, tc.want)
 			} else if want := fmt.Sprintf("agent Retrieval dependency permission: dataset %q: %v", tc.entry, tc.want); err.Error() != want {
 				t.Fatalf("error = %v, want %s", err, want)
 			}
 		})
 	}
+}
+
+func TestRetrievalComponent_InvalidDatasetVariables(t *testing.T) {
+	canvas := newDatasetVariableCanvas(t)
 	for selected, want := range map[string]string{
 		"env.unset":    `dataset variable "env.unset" is empty`,
 		"env.number":   `dataset variable "env.number" must be a string or string list`,
@@ -220,39 +240,37 @@ func TestRetrievalComponent_DatasetVariables(t *testing.T) {
 		"env.indirect": `dataset "env.indirect" was not found`,
 	} {
 		t.Run("invalid "+selected, func(t *testing.T) {
-			if _, err := invoke(t, map[string]any{"dataset_ids": []any{selected}}); err == nil || !strings.Contains(err.Error(), want) {
+			if _, err := canvas.invoke(t, map[string]any{"dataset_ids": []any{selected}}, nil); err == nil || !strings.Contains(err.Error(), want) {
 				t.Fatalf("error = %v, want %q", err, want)
 			}
 		})
 	}
+}
 
-	t.Run("search error", func(t *testing.T) {
-		agenttool.SetRetrievalService(agenttool.NewNLPRetrievalAdapterFromDeps(nil, dao.NewDocumentDAO(), agenttool.RetrievalModelConstructors{
-			Embedding: func(context.Context, *entity.Knowledgebase) (*models.EmbeddingModel, error) {
-				return nil, errors.New("no such model")
-			},
-		}, nil))
-		defer agenttool.SetRetrievalService(datasets)
-		for _, selected := range []string{"env.name", "env.list", "begin@kb", "item", "kb-south"} {
-			want := "resolve embedding model for dataset " + selected + ": no such model"
-			if _, err := invoke(t, map[string]any{"dataset_ids": []any{selected}}); err == nil || !strings.HasSuffix(err.Error(), want) {
-				t.Fatalf("error = %v, want %q", err, want)
-			}
+func TestRetrievalComponent_DatasetSearchError(t *testing.T) {
+	canvas := newDatasetVariableCanvas(t)
+	agenttool.SetRetrievalService(agenttool.NewNLPRetrievalAdapterFromDeps(nil, dao.NewDocumentDAO(), agenttool.RetrievalModelConstructors{
+		Embedding: func(context.Context, *entity.Knowledgebase) (*models.EmbeddingModel, error) {
+			return nil, errors.New("no such model")
+		},
+	}, nil))
+	for _, selected := range []string{"env.name", "env.list", "begin@kb", "item", "kb-south"} {
+		want := "resolve embedding model for dataset " + selected + ": no such model"
+		if _, err := canvas.invoke(t, map[string]any{"dataset_ids": []any{selected}}, nil); err == nil || !strings.HasSuffix(err.Error(), want) {
+			t.Fatalf("error = %v, want %q", err, want)
 		}
-	})
+	}
+}
 
+func TestRetrievalComponent_DatasetInputShapes(t *testing.T) {
+	canvas := newDatasetVariableCanvas(t)
 	// The caller of a component can pass the selection as []string.
 	t.Run("input []string", func(t *testing.T) {
-		datasets.requests = nil
-		component, err := newRetrievalComponent(map[string]any{"query": "vacation policy"})
-		if err != nil {
-			t.Fatalf("newRetrievalComponent: %v", err)
-		}
-		if _, err := component.Invoke(ctx, db, map[string]any{"dataset_ids": []string{"env.strings", "begin@kb"}}); err != nil {
+		if _, err := canvas.invoke(t, map[string]any{}, map[string]any{"dataset_ids": []string{"env.strings", "begin@kb"}}); err != nil {
 			t.Fatalf("Invoke: %v", err)
 		}
-		if len(datasets.requests) != 1 || !slices.Equal(datasets.requests[0].DatasetIDs, []string{"kb-south", "kb-north"}) {
-			t.Fatalf("searches = %v, want one search of what the variables hold", datasets.requests)
+		if len(canvas.datasets.requests) != 1 || !slices.Equal(canvas.datasets.requests[0].DatasetIDs, []string{"kb-south", "kb-north"}) {
+			t.Fatalf("searches = %v, want one search of what the variables hold", canvas.datasets.requests)
 		}
 	})
 
@@ -262,14 +280,9 @@ func TestRetrievalComponent_DatasetVariables(t *testing.T) {
 		"sys.query", "kb-south,sys.query",
 	} {
 		t.Run(fmt.Sprintf("invalid input %#v", selected), func(t *testing.T) {
-			datasets.requests = nil
-			component, err := newRetrievalComponent(map[string]any{"dataset_ids": []any{"kb-south"}, "query": "vacation policy"})
-			if err != nil {
-				t.Fatalf("newRetrievalComponent: %v", err)
-			}
-			output, err := component.Invoke(ctx, db, map[string]any{"dataset_ids": selected})
-			if err == nil || len(datasets.requests) != 0 {
-				t.Fatalf("output = %v, dataset searches = %v, want an error", output, datasets.requests)
+			output, err := canvas.invoke(t, map[string]any{"dataset_ids": []any{"kb-south"}}, map[string]any{"dataset_ids": selected})
+			if err == nil || len(canvas.datasets.requests) != 0 {
+				t.Fatalf("output = %v, dataset searches = %v, want an error", output, canvas.datasets.requests)
 			}
 		})
 	}

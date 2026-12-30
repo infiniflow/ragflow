@@ -166,19 +166,12 @@ func (r *RetrievalTool) InvokableRun(ctx context.Context, argumentsInJSON string
 	if args.RetrievalFrom != "dataset" && args.RetrievalFrom != "memory" {
 		return "", fmt.Errorf("retrieval: unsupported retrieval_from %q", args.RetrievalFrom)
 	}
-	if args.RetrievalFrom == "dataset" && len(args.DatasetIDs) == 0 {
-		return "", fmt.Errorf("retrieval: dataset_ids is required")
-	}
 	if args.RetrievalFrom == "memory" && len(args.MemoryIDs) == 0 {
 		return "", fmt.Errorf("retrieval: memory_ids is required")
 	}
-	if args.RetrievalFrom == "dataset" {
-		resolvedDatasetIDs, entries, err := resolveRetrievalDatasetIDs(ctx, args.DatasetIDs)
-		if err != nil {
-			return "", err
-		}
-		args.DatasetIDs = resolvedDatasetIDs
-		ctx = WithDatasetEntries(ctx, entries)
+	ctx, err = resolveDatasetArgs(ctx, &args)
+	if err != nil {
+		return "", err
 	}
 	resolvedFilter, err := resolveRetrievalFilter(ctx, args.MetaDataFilter)
 	if err != nil {
@@ -464,6 +457,24 @@ func ResolveDatasetVariable(ctx context.Context, db *gorm.DB, ref string) ([]str
 		return nil, err
 	}
 	return datasets.kbIDs, nil
+}
+
+// resolveDatasetArgs replaces the variables in the dataset selection of args, and
+// records in the returned context which entry each dataset came from. A memory
+// search does not use the selection, so it is left alone.
+func resolveDatasetArgs(ctx context.Context, args *retrievalArgs) (context.Context, error) {
+	if args.RetrievalFrom != "dataset" {
+		return ctx, nil
+	}
+	if len(args.DatasetIDs) == 0 {
+		return ctx, fmt.Errorf("retrieval: dataset_ids is required")
+	}
+	datasetIDs, entries, err := resolveRetrievalDatasetIDs(ctx, args.DatasetIDs)
+	if err != nil {
+		return ctx, err
+	}
+	args.DatasetIDs = datasetIDs
+	return WithDatasetEntries(ctx, entries), nil
 }
 
 // resolveRetrievalDatasetIDs replaces the variables in a dataset selection with
