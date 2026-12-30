@@ -137,21 +137,22 @@ func ListReadableDocumentIDs(ctx context.Context, db *gorm.DB, datasetIDs, candi
 }
 
 func queryReadableDocumentIDs(ctx context.Context, db *gorm.DB, datasetIDs, candidateIDs []string) ([]string, error) {
+	ids := make([]string, 0, len(datasetIDs))
+	for _, id := range datasetIDs {
+		ids = append(ids, strings.TrimSpace(id))
+	}
+	ids = uniqueStringValues(ids)
+	if len(ids) == 0 {
+		if candidateIDs != nil && len(candidateIDs) == 0 {
+			return []string{}, nil
+		}
+		return nil, nil
+	}
+
 	checker := NewDatabaseChecker(db)
 	if batch, ok := checker.policy.(interface {
 		documentReadScope(context.Context, []string) (QueryScope, error)
 	}); ok {
-		ids := make([]string, 0, len(datasetIDs))
-		for _, id := range datasetIDs {
-			ids = append(ids, strings.TrimSpace(id))
-		}
-		ids = uniqueStringValues(ids)
-		if len(ids) == 0 {
-			if candidateIDs != nil && len(candidateIDs) == 0 {
-				return []string{}, nil
-			}
-			return nil, nil
-		}
 		scope, err := batch.documentReadScope(ctx, ids)
 		if err != nil {
 			return nil, err
@@ -164,46 +165,35 @@ func queryReadableDocumentIDs(ctx context.Context, db *gorm.DB, datasetIDs, cand
 		if err != nil {
 			return nil, err
 		}
-		byDataset := make(map[string][]string, len(ids))
-		for _, row := range rows {
-			byDataset[row.KbID] = append(byDataset[row.KbID], row.ID)
-		}
-		var results []string
-		for _, id := range ids {
-			results = append(results, byDataset[id]...)
-		}
-		return results, nil
+		return documentsInDatasetOrder(ids, rows), nil
 	}
+	return readableDocumentsByDataset(ctx, checker, db, ids, candidateIDs)
+}
+
+func documentsInDatasetOrder(datasetIDs []string, rows []readableDocument) []string {
+	byDataset := make(map[string][]string, len(datasetIDs))
+	for _, row := range rows {
+		byDataset[row.KbID] = append(byDataset[row.KbID], row.ID)
+	}
+	var results []string
+	for _, id := range datasetIDs {
+		results = append(results, byDataset[id]...)
+	}
+	return results
+}
+
+func readableDocumentsByDataset(ctx context.Context, checker *Checker, db *gorm.DB, datasetIDs, candidateIDs []string) ([]string, error) {
 	if candidateIDs != nil && len(candidateIDs) == 0 {
-		seen := make(map[string]struct{}, len(datasetIDs))
 		for _, datasetID := range datasetIDs {
-			datasetID = strings.TrimSpace(datasetID)
-			if datasetID == "" {
-				continue
-			}
-			if _, ok := seen[datasetID]; ok {
-				continue
-			}
-			seen[datasetID] = struct{}{}
 			if err := checker.CheckResource(ctx, ResourceRef{Kind: ResourceKindDataset, ID: datasetID}, OperationRead); err != nil {
 				return nil, err
 			}
 		}
 		return []string{}, nil
 	}
-	seenDatasets := make(map[string]struct{}, len(datasetIDs))
 	seenDocuments := make(map[string]struct{})
 	var documentIDs []string
 	for _, datasetID := range datasetIDs {
-		datasetID = strings.TrimSpace(datasetID)
-		if datasetID == "" {
-			continue
-		}
-		if _, exists := seenDatasets[datasetID]; exists {
-			continue
-		}
-		seenDatasets[datasetID] = struct{}{}
-
 		scope, err := checker.QueryScope(ctx, ScopeQuery{
 			Kind:      ResourceKindDocument,
 			Parent:    ResourceRef{Kind: ResourceKindDataset, ID: datasetID},
