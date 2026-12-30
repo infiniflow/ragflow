@@ -37,6 +37,7 @@ var flatkeySpec = compatibleProviderSpec{
 	construct: func(baseURL map[string]string, urlSuffix URLSuffix) ModelDriver {
 		return NewFlatkeyModel(baseURL, urlSuffix)
 	},
+	headers: map[string]string{"User-Agent": "RAGFlow"},
 }
 
 func TestFlatkeyProvider(t *testing.T) {
@@ -68,8 +69,7 @@ func testFlatkeyReasoning(t *testing.T, cases []flatkeyReasoningCase) {
 	for _, tc := range cases {
 		for _, stream := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s stream %t", tc.name, stream), func(t *testing.T) {
-				gateway := newCompatibleGateway(t)
-				body := gateway.sentChatBody(t, flatkeySpec.driver(gateway.URL), tc.model, tc.cfg, stream, tc.messages...)
+				body := newCompatibleGateway(t, flatkeySpec).sentChatBody(t, tc.model, tc.cfg, stream, tc.messages...)
 				sent := map[string]any{}
 				for _, field := range []string{"thinking", "reasoning_effort", "chat_template_kwargs"} {
 					if value, ok := body[field]; ok {
@@ -144,8 +144,7 @@ func TestFlatkeyMissingReasoning(t *testing.T) {
 
 // The reasoning of an earlier assistant turn goes back with that turn only.
 func TestFlatkeyReplaysReasoning(t *testing.T) {
-	gateway := newCompatibleGateway(t)
-	body := gateway.sentChatBody(t, flatkeySpec.driver(gateway.URL), "deepseek-v4-1-flash-1214", nil, false,
+	body := newCompatibleGateway(t, flatkeySpec).sentChatBody(t, "deepseek-v4-1-flash-1214", nil, false,
 		Message{Role: "user", Content: "What is the weather in Lisbon?"},
 		Message{Role: "assistant", ReasoningContent: "I need the weather tool.", ToolCalls: []map[string]any{{"id": "call_1", "type": "function"}}},
 		Message{Role: "tool", Content: "18 degrees", ToolCallID: "call_1"},
@@ -164,16 +163,14 @@ func TestFlatkeyReplaysReasoning(t *testing.T) {
 
 // do_sample and an empty stop list are not sent. The other settings are.
 func TestFlatkeySettings(t *testing.T) {
-	gateway := newCompatibleGateway(t)
-	driver := flatkeySpec.driver(gateway.URL)
-
-	body := gateway.sentChatBody(t, driver, "glm-5.3", &ChatConfig{DoSample: ptr(true), Temperature: ptr(0.2), MaxTokens: ptr(512), Stop: &[]string{}}, false)
+	gateway := newCompatibleGateway(t, flatkeySpec)
+	body := gateway.sentChatBody(t, "glm-5.3", &ChatConfig{DoSample: ptr(true), Temperature: ptr(0.2), MaxTokens: ptr(512), Stop: &[]string{}}, false)
 	delete(body, "messages")
 	if want := map[string]any{"model": "glm-5.3", "stream": false, "temperature": 0.2, "max_tokens": 512.0}; !reflect.DeepEqual(body, want) {
 		t.Errorf("settings=%v, want %v", body, want)
 	}
 
-	body = gateway.sentChatBody(t, driver, "glm-5.3", &ChatConfig{Stop: &[]string{"END"}}, false)
+	body = gateway.sentChatBody(t, "glm-5.3", &ChatConfig{Stop: &[]string{"END"}}, false)
 	if !reflect.DeepEqual(body["stop"], []any{"END"}) {
 		t.Errorf("stop=%v, want [END]", body["stop"])
 	}
@@ -200,7 +197,7 @@ func newFlatkeyGateway(t *testing.T, answer string) *flatkeyGateway {
 
 	gateway := &flatkeyGateway{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assertAttributedRequest(t, r, "User-Agent", "RAGFlow")
+		assertProviderRequest(t, r, flatkeySpec.headers)
 		gateway.requests = append(gateway.requests, r.Method+" "+r.URL.Path)
 		if r.Method == http.MethodPost {
 			if err := json.NewDecoder(r.Body).Decode(&gateway.payload); err != nil {
@@ -236,23 +233,14 @@ func TestFlatkeyListModels(t *testing.T) {
 	}
 
 	chat, vision, decision := []string{modelTypeChat}, []string{modelTypeChat, modelTypeVision}, []string{modelTypeDecision}
-	want := []ListModelResponse{
+	assertListedModels(t, list, []ListModelResponse{
 		{Name: "glm-5.4", ModelTypes: vision, ContextLength: ptr(1000000), MaxOutput: ptr(128000)},
 		{Name: "deepseek-v4-pro", ModelTypes: chat, ContextLength: ptr(1048576), MaxOutput: ptr(393216)},
 		{Name: "typesafe/jev-1.13", ModelTypes: decision, ContextLength: ptr(64000)},
 		{Name: "typesafe/jev-9", ModelTypes: decision, ModelTypesInferred: true},
 		{Name: "some-new-model", ModelTypes: chat, ModelTypesInferred: true, ContextLength: ptr(200000)},
 		{Name: "untyped-model", ModelTypes: chat, ModelTypesInferred: true},
-	}
-	if got, names := joinModelNames(list, ","), joinModelNames(want, ","); got != names {
-		t.Fatalf("models=%s, want %s", got, names)
-	}
-	for i, model := range list {
-		if !reflect.DeepEqual(model, want[i]) {
-			fields, _ := json.Marshal(model)
-			t.Errorf("%s: %s inferred=%t", model.Name, fields, model.ModelTypesInferred)
-		}
-	}
+	})
 }
 
 // A decision goes to the System One endpoint of the shipped configuration.

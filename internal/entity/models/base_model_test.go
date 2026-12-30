@@ -19,9 +19,7 @@ package models
 import (
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -101,15 +99,7 @@ func TestFetchModelList(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/models" {
-					t.Errorf("path=%s", r.URL.Path)
-				}
-				w.WriteHeader(tc.status)
-				_, _ = io.WriteString(w, tc.answer)
-			}))
-			defer server.Close()
-
+			server := newStaticServer(t, "GET /models", tc.status, tc.answer)
 			base := &BaseModel{BaseURL: map[string]string{"default": server.URL}, URLSuffix: URLSuffix{Models: tc.suffix}, httpClient: server.Client()}
 			items, err := fetchModelList[ModelListItem](t.Context(), base, "test", &APIConfig{ApiKey: &testAPIKey})
 			if tc.wantErr != "" {
