@@ -17,7 +17,9 @@
 package elasticsearch
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -1395,6 +1397,63 @@ func TestChunkObjectMappingCreateAndVerify(t *testing.T) {
 			_, err := eng.InsertChunks(t.Context(), rows, "ragflow_test", "kb", "")
 			if err == nil || creates.Load() != tc.wantCreates || !strings.Contains(err.Error(), tc.wantError) {
 				t.Fatalf("creates=%d err=%v", creates.Load(), err)
+			}
+		})
+	}
+}
+
+func TestMemoryShardRetry(t *testing.T) {
+	const unavailable = `{"error":{"type":"search_phase_execution_exception","phase":"dfs","reason":"all shards failed","root_cause":[{"type":"no_shard_available_action_exception"}]}}`
+	const rejected = `{"error":{"type":"search_phase_execution_exception","phase":"query","caused_by":{"reason":"Search rejected due to missing shards [[memory_test][0]]"}}}`
+	const payload = `{"query":{"match_all":{}}}`
+	for _, tc := range []struct {
+		name, index, failure string
+		delete, cancel       bool
+		wantCalls            int32
+	}{
+		{"search", "memory_test", unavailable, false, false, 2},
+		{"delete", "memory_test", rejected, true, false, 2},
+		{"other index", "ragflow_test", unavailable, false, false, 1},
+		{"other 503", "memory_test", `{"error":{"type":"unavailable_shards_exception"}}`, false, false, 1},
+		{"partial delete", "memory_test", `{"deleted":1,"failures":[{"cause":{"type":"no_shard_available_action_exception"}}]}`, true, false, 1},
+		{"cancel", "memory_test", unavailable, false, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if body, err := io.ReadAll(r.Body); err != nil || string(body) != payload {
+					t.Errorf("request body %q, err %v", body, err)
+				}
+				w.Header().Set("X-Elastic-Product", "Elasticsearch")
+				w.Header().Set("Content-Type", "application/json")
+				if calls.Add(1) == 1 {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = io.WriteString(w, tc.failure)
+					if tc.cancel {
+						cancel()
+					}
+					return
+				}
+				_, _ = io.WriteString(w, `{"deleted":1,"hits":{"total":{"value":0},"hits":[]}}`)
+			}))
+			defer srv.Close()
+			client, err := elasticsearch.NewClient(elasticsearch.Config{Addresses: []string{srv.URL}, DisableRetry: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			engine := &Engine{client: client}
+			if tc.delete {
+				_, _, err = engine.execDeleteByQuery(ctx, tc.index, []byte(payload), true)
+			} else {
+				_, _, err = engine.searchOneIndex(ctx, tc.index, []byte(payload))
+			}
+			if calls.Load() != tc.wantCalls || (err == nil) != (tc.wantCalls == 2) {
+				t.Fatalf("calls=%d, want %d, err=%v", calls.Load(), tc.wantCalls, err)
+			}
+			if tc.cancel && !errors.Is(err, context.Canceled) {
+				t.Fatalf("expected cancellation, got %v", err)
 			}
 		})
 	}
