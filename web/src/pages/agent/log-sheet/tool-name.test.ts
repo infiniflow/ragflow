@@ -25,6 +25,7 @@ jest.mock('@/constants/agent', () => ({
     TinyFishSearch: 'TinyFishSearch',
     OctenSearch: 'OctenSearch',
     ExaSearch: 'ExaSearch',
+    AutomatioSearch: 'AutomatioSearch',
     GainflowSearch: 'GainflowSearch',
     BattleTraining: 'BattleTraining',
     SpecStreamExtract: 'SpecStreamExtract',
@@ -80,6 +81,13 @@ describe('getToolOperatorName', () => {
     'maps the SerpWiz timeline name %p to its operator',
     (toolName) => {
       expect(getToolOperatorName(toolName)).toBe(Operator.SerpWizSearch);
+    },
+  );
+
+  it.each(['AutomatioSearch', 'automatio_search', 'automatiosearch'])(
+    'maps the Automatio timeline name %p to its operator',
+    (toolName) => {
+      expect(getToolOperatorName(toolName)).toBe(Operator.AutomatioSearch);
     },
   );
 

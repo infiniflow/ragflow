@@ -83,6 +83,7 @@ export const FileTypeSuffixMap = {
     'wave',
     'wav',
     'mp3',
+    'm4a',
     'aac',
     'flac',
     'ogg',

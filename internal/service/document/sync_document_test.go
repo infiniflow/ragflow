@@ -740,3 +740,138 @@ func TestSyncDocumentDisplayPathPreservedWithSafeStorageKey(t *testing.T) {
 		})
 	}
 }
+
+func TestSyncDocumentFailedParseRetryRespectsCooldownThenReenqueues(t *testing.T) {
+	svc, db, _, input := setupSyncDocumentTest(t, false)
+	svc.purgeTaskState = func(context.Context, string) error { return nil }
+	publisher := &recordingTaskPublisher{}
+	svc.ingestionTaskSvc.SetTaskPublisher(publisher)
+
+	// Acknowledge the unchanged revision with auto-parse off, then attach a FAILED task.
+	if _, err := svc.Upsert(t.Context(), input); err != nil {
+		t.Fatalf("seed upsert: %v", err)
+	}
+	kbID := input.TaskContext.Knowledgebase.ID
+	insertTestIngestionTaskWithStatus(t, "failed-task", "user-1", input.DocumentID, kbID, common.FAILED)
+	now := time.Now()
+	if err := db.Model(&entity.IngestionTask{}).Where("id = ?", "failed-task").
+		Updates(map[string]any{"update_time": now.UnixMilli(), "update_date": now}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// Still inside the cooldown: unchanged file must not be re-enqueued.
+	input.AutoParse = true
+	result, err := svc.Upsert(t.Context(), input)
+	if err != nil || result.Action != service.DocumentActionSkipped {
+		t.Fatalf("cooldown Upsert = %+v, err = %v", result, err)
+	}
+	if len(publisher.messages) != 0 {
+		t.Fatalf("FAILED task inside cooldown re-enqueued %d times, want 0", len(publisher.messages))
+	}
+
+	// Cooldown elapsed: FAILED task is cleaned up and a fresh parse is enqueued.
+	stale := time.Now().Add(-2 * service.SyncFailedParseRetryCooldown)
+	if err := db.Model(&entity.IngestionTask{}).Where("id = ?", "failed-task").
+		Updates(map[string]any{"update_time": stale.UnixMilli(), "update_date": stale}).Error; err != nil {
+		t.Fatal(err)
+	}
+	result, err = svc.Upsert(t.Context(), input)
+	if err != nil || result.Action != service.DocumentActionSkipped {
+		t.Fatalf("post-cooldown Upsert = %+v, err = %v", result, err)
+	}
+	if len(publisher.messages) != 1 || publisher.messages[0].TaskID == "failed-task" {
+		t.Fatalf("replacement parse publications = %#v, want one new task", publisher.messages)
+	}
+	if _, err := svc.ingestionTaskDAO.GetByID(t.Context(), db, "failed-task"); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("old FAILED task was not replaced, lookup err = %v", err)
+	}
+	tasks, err := svc.ingestionTaskDAO.GetByDocumentID(t.Context(), db, input.DocumentID)
+	if err != nil || tasks.ID != publisher.messages[0].TaskID || tasks.Status == common.FAILED {
+		t.Fatalf("latest task = %+v, err = %v", tasks, err)
+	}
+}
+
+func TestSyncDocumentFailedParseRetrySurvivesCleanupFailure(t *testing.T) {
+	svc, db, _, input := setupSyncDocumentTest(t, false)
+	publisher := &recordingTaskPublisher{}
+	svc.ingestionTaskSvc.SetTaskPublisher(publisher)
+
+	// Acknowledge the unchanged revision with auto-parse off, then attach a FAILED task.
+	if _, err := svc.Upsert(t.Context(), input); err != nil {
+		t.Fatalf("seed upsert: %v", err)
+	}
+	kbID := input.TaskContext.Knowledgebase.ID
+	insertTestIngestionTaskWithStatus(t, "failed-cleanup-task", "user-1", input.DocumentID, kbID, common.FAILED)
+	stale := time.Now().Add(-2 * service.SyncFailedParseRetryCooldown)
+	if err := db.Model(&entity.IngestionTask{}).Where("id = ?", "failed-cleanup-task").
+		Updates(map[string]any{"update_time": stale.UnixMilli(), "update_date": stale}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// purgeTaskState runs after the FAILED task row has already been deleted:
+	// this reproduces cleanup failing after the task row is gone.
+	svc.purgeTaskState = func(context.Context, string) error {
+		return errors.New("injected purge failure")
+	}
+	input.AutoParse = true
+	if _, err := svc.Upsert(t.Context(), input); err == nil || !strings.Contains(err.Error(), "injected purge failure") {
+		t.Fatalf("cleanup-failure Upsert error = %v, want injected purge failure", err)
+	}
+	if _, err := svc.ingestionTaskDAO.GetByID(t.Context(), db, "failed-cleanup-task"); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("FAILED task should be deleted before purge, lookup err = %v", err)
+	}
+	doc, err := dao.NewDocumentDAO().GetByID(t.Context(), db, input.DocumentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.ContentHash == nil || *doc.ContentHash != "" {
+		t.Fatalf("content_hash acknowledgement after failed cleanup = %v, want invalidated empty string", doc.ContentHash)
+	}
+
+	// Next scan must not treat the document as unchanged: it re-runs Upsert and
+	// enqueues a fresh parse, after which content_hash is acknowledged again.
+	svc.purgeTaskState = func(context.Context, string) error { return nil }
+	result, err := svc.Upsert(t.Context(), input)
+	if err != nil {
+		t.Fatalf("recovery Upsert: %v", err)
+	}
+	if len(publisher.messages) != 1 {
+		t.Fatalf("recovery parse publications = %d, want 1 (action %v)", len(publisher.messages), result.Action)
+	}
+	doc, err = dao.NewDocumentDAO().GetByID(t.Context(), db, input.DocumentID)
+	if err != nil || doc.ContentHash == nil || *doc.ContentHash != input.SourceDocument.Fingerprint {
+		t.Fatalf("content_hash after recovery = %+v, err = %v, want %q", doc.ContentHash, err, input.SourceDocument.Fingerprint)
+	}
+}
+
+func TestSyncDocumentPureRenameOfFailedParseReenqueuesAfterCooldown(t *testing.T) {
+	svc, _, kb := setupReferenceSyncTest(t)
+	svc.purgeTaskState = func(context.Context, string) error { return nil }
+	publisher := &recordingTaskPublisher{}
+	svc.ingestionTaskSvc.SetTaskPublisher(publisher)
+
+	input := referenceUpsertInput(kb, "2024/report.md", "1000:11")
+	if _, err := svc.Upsert(t.Context(), input); err != nil {
+		t.Fatalf("seed reference upsert: %v", err)
+	}
+	insertTestIngestionTaskWithStatus(t, "failed-ref-task", "user-1", input.DocumentID, kb.ID, common.FAILED)
+	stale := time.Now().Add(-2 * service.SyncFailedParseRetryCooldown)
+	if err := dao.DB.Model(&entity.IngestionTask{}).Where("id = ?", "failed-ref-task").
+		Updates(map[string]any{"update_time": stale.UnixMilli(), "update_date": stale}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	input.AutoParse = true
+	input.SourceDocument.Locator = "archive/report.md"
+	result, err := svc.Upsert(t.Context(), input)
+	if err != nil || result.Action != service.DocumentActionUpdated {
+		t.Fatalf("moved Upsert = %+v, err = %v", result, err)
+	}
+	if len(publisher.messages) != 1 {
+		t.Fatalf("pure rename of FAILED parse publications = %d, want 1", len(publisher.messages))
+	}
+	doc, err := dao.NewDocumentDAO().GetByID(t.Context(), dao.DB, input.DocumentID)
+	if err != nil || doc.SourceLocator == nil || *doc.SourceLocator != "archive/report.md" {
+		t.Fatalf("moved source_locator = %+v, err = %v", doc, err)
+	}
+}

@@ -92,3 +92,41 @@ func PublishSyncerTasks(taskIDs []string) {
 		}
 	}
 }
+
+// SyncerTaskWakeupPublisher publishes a syncer task message that JetStream will
+// not deduplicate against an earlier publish of the same task ID.
+type SyncerTaskWakeupPublisher interface {
+	PublishSyncerTaskWakeup(taskID string) error
+}
+
+// WakeupSyncerTasks delivers an immediate, non-deduplicated wake-up for existing
+// scheduled tasks. A manual scan reuses an existing SCHEDULED row; publishing it
+// with WithMsgID(taskID) inside JetStream's deduplication window is silently
+// dropped, leaving a task in retry backoff asleep until its timer fires. When
+// the engine has no dedicated wakeup method, fall back to PublishSyncerTask.
+func WakeupSyncerTasks(taskIDs []string) {
+	if len(taskIDs) == 0 {
+		return
+	}
+	mq := engine.GetMessageQueueEngine()
+	wakeup, hasWakeup := mq.(SyncerTaskWakeupPublisher)
+	publisher, hasPublish := mq.(SyncerTaskPublisher)
+	if !hasWakeup && !hasPublish {
+		common.Warn("syncer task publisher is not configured")
+		return
+	}
+	for _, taskID := range taskIDs {
+		if taskID == "" {
+			continue
+		}
+		var err error
+		if hasWakeup {
+			err = wakeup.PublishSyncerTaskWakeup(taskID)
+		} else {
+			err = publisher.PublishSyncerTask(taskID)
+		}
+		if err != nil {
+			common.Warn("syncer task wakeup failed: " + taskID + ": " + err.Error())
+		}
+	}
+}
