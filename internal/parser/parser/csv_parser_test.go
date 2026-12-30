@@ -234,8 +234,11 @@ func TestCSVParser_DetectsRaggedDelimiter(t *testing.T) {
 	}
 	text := tableItemHTML(t, res.JSON[0].ToMap())
 	if !strings.Contains(text, "<tr><td>Widget</td><td>EU</td><td>12</td></tr>") ||
-		!strings.Contains(text, "<tr><td>Cable</td><td>US</td></tr>") {
-		t.Fatalf("row widths not preserved in markup: %q", text)
+		!strings.Contains(text, "<tr><td>Cable</td><td>US</td><td></td></tr>") {
+		t.Fatalf("semicolon-separated cells not preserved in markup: %q", text)
+	}
+	if table := res.JSON[0].(TableItem).Table; !table.Grid[2][2].Padding {
+		t.Fatal("missing third field was not marked as padding")
 	}
 }
 
