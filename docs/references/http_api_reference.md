@@ -6825,7 +6825,7 @@ Reports whether a memory has finished ingesting, without returning its rows. Pol
 
 **POST** `/api/v1/memories/{memory_id}/retrieve`
 
-Lists or searches the facts one memory has extracted. By default, recall searches the memory's fact types and observations without automatically adding topic, transcript, or raw session-lead rows. To search stored raw conversations, include `raw` in `types`.
+Lists or searches the facts one memory has extracted. When `types` is omitted, the default recall range follows the memory's configuration: a Facts-enabled memory searches its fact types and observations without automatically adding topic, transcript, or raw session-lead rows, while a raw-only memory searches `raw` plus any transcript and topic rows enabled by its ingest switches. Explicit `types` overrides this default.
 
 #### Request
 
@@ -6859,7 +6859,7 @@ Lists or searches the facts one memory has extracted. By default, recall searche
 
 - `types`: `list[string]`, *Optional*. Each item must be a single canonical lowercase value from `raw`, `memory_facts`, `observation`, `memory_topics`, `memory_transcript`, `entity`, and `link`. The whitelist applies to the entire page. An empty array acts like an omitted field. Unknown names, commas, surrounding whitespace and empty items return code `101`.
 
-  When omitted, recall searches the memory's configured fact types and observations without adding automatic topic, transcript, or raw session-lead supplements. Combining `memory_facts` with `raw` stays on the four-arm RRF path; including `memory_topics`, `memory_transcript`, `entity`, or `link` routes through the engine query path.
+  When omitted, recall selects the range from the memory's configuration. A Facts-enabled memory searches its configured fact types and observations without adding automatic topic, transcript, or raw session-lead supplements. A raw-only memory always includes `raw`; it also includes `memory_transcript` when `RAGFLOW_MEMORY_INGEST_WRITE_TRANSCRIPT` is enabled and `memory_topics` when `RAGFLOW_MEMORY_INGEST_WRITE_TOPICS` is enabled. The two switches are independent, so either derived type can be searched without the other. Passing a non-empty `types` list takes precedence over the automatic default: recall searches only the listed rows, with the same validation and quota-override checks as before. Combining `memory_facts` with `raw` stays on the four-arm RRF path; including `memory_topics`, `memory_transcript`, `entity`, or `link` routes through the engine query path.
 
   On the RRF path, each arm fetches `min(arm_candidate_cap, max(30, limit × 3))` candidates (bounded by the `RAGFLOW_MEMORY_RETRIEVAL_*` environment variables, defaults `120` / `300` / `300`), ranks a fixed page-one head (`min(limit × 3, fusion_pool_cap)` without a reranker or `min(limit × 5, rerank_pool_cap)` with one), keeps the unranked fused tail, deduplicates once, and slices by `offset`. For a fixed `limit`, candidate set, and reranker output, paging across offsets consumes the same bounded sequence once.
 
@@ -7023,7 +7023,7 @@ curl --location --request POST 'http://{address}/api/v1/memories/6c8983badede11f
 
 - `types`: `list[string]`, *Optional*
 
-  A whitelist for every recalled row. Uses the same canonical types and validation as [Retrieve Memory Facts](#retrieve-memory-facts). Invalid values return code `101`.
+  A whitelist for every recalled row. When omitted, recall uses the same automatic default scope as [Retrieve Memory Facts](#retrieve-memory-facts). Uses the same canonical types and validation as [Retrieve Memory Facts](#retrieve-memory-facts). Invalid values return code `101`.
 
 - `query_date`: `string`, *Optional*
 

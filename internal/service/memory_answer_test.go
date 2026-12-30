@@ -143,6 +143,10 @@ func readMemoryAnswerPrompt(t *testing.T, prompts <-chan []modelModule.Message) 
 func TestAnswerMemoryUsesTheSameTemporalDateAsFactRecall(t *testing.T) {
 	setupMemoryMessageTestDB(t)
 	seedMemoryMessages(t)
+	if err := dao.DB.Model(&entity.Memory{}).Where("id = ?", "mem-owned").
+		Update("memory_type", int64(dao.MemoryTypeRaw|dao.MemoryTypeFacts)).Error; err != nil {
+		t.Fatalf("enable facts on mem-owned: %v", err)
+	}
 	prompts := setupMemoryAnswerChatProvider(t, "user-1")
 	backend := &armsRecordingEngine{answer: func(req *enginetypes.SearchRequest) ([]map[string]interface{}, error) {
 		if types, _ := req.Filter["message_type"].([]string); slices.Contains(types, memoryTopicsMessageType) {

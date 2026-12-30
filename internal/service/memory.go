@@ -1728,13 +1728,13 @@ func (s *MemoryService) Retrieve(ctx context.Context, memoryID string, req Memor
 		return nil, common.CodeArgumentError, err
 	}
 	explicitTypes := len(requestedTypes) > 0
+	searchTypes := requestedTypes
+	if !explicitTypes {
+		searchTypes = s.defaultMessageTypes(ctx, memoryID)
+	}
 	scoped := req.scope()
 	scoped["memory_id"] = []string{memoryID}
-	if explicitTypes {
-		scoped["message_type"] = requestedTypes
-	} else {
-		scoped["message_type"] = s.factMessageTypes(ctx, memoryID)
-	}
+	scoped["message_type"] = searchTypes
 	rows, code, err := s.searchMessage(ctx, scoped, params, explicitTypes)
 	// Raw rows carry the whole turn, which is not a page: a types filter that
 	// includes raw used to return entire conversations. A cap applies whenever
@@ -1760,14 +1760,15 @@ func (s *MemoryService) Retrieve(ctx context.Context, memoryID string, req Memor
 // whole conversations on the page.
 const memoryRawTranscriptDefaultChars = 1200
 
-// factMessageTypes returns the derived row types one memory can actually hold:
-// the pipelines it selected plus the observations those rows consolidate into.
-// Naming every built-in pipeline (the previous behaviour) pulled note rows into a
-// facts-only memory's results as soon as both pipelines were enabled on it.
+// defaultMessageTypes returns the row types recall searches when the caller did
+// not name types. A facts-enabled memory searches its fact rows and the
+// observations those rows consolidate into. A raw-only memory always searches
+// raw, and appends transcript or topic rows when their independent ingest
+// switches enable writing them.
 //
 // A configuration read failure falls back to the full list: a search that is too
 // broad still answers, while a search that is too narrow silently loses rows.
-func (s *MemoryService) factMessageTypes(ctx context.Context, memoryID string) []string {
+func (s *MemoryService) defaultMessageTypes(ctx context.Context, memoryID string) []string {
 	mem, err := s.getMemoryConfig(ctx, memoryID)
 	if err != nil || mem == nil {
 		if err != nil {
@@ -1775,23 +1776,21 @@ func (s *MemoryService) factMessageTypes(ctx context.Context, memoryID string) [
 		}
 		return FactOnlyMessageTypes()
 	}
-	return factMessageTypesFor(mem.Memory.MemoryType)
+	return defaultMessageTypesFor(mem.Memory.MemoryType, s.effectiveIngestConfig())
 }
 
-// factMessageTypesFor maps a memory's type bitmask to the derived row types its
-// search may return. Observations are always included: they are written by
-// consolidation from whichever pipeline produced the source rows.
-func factMessageTypesFor(configured int64) []string {
-	types := make([]string, 0, 4)
+func defaultMessageTypesFor(configured int64, ingest config.MemoryIngestConfig) []string {
 	if configured&int64(dao.MemoryTypeFacts) != 0 {
-		types = append(types, "memory_facts")
+		return []string{"memory_facts", memoryObservationType}
 	}
-	if len(types) == 0 {
-		// A memory that selected neither pipeline still has whatever an earlier
-		// configuration produced; keep it reachable instead of returning nothing.
-		return FactOnlyMessageTypes()
+	types := []string{"raw"}
+	if ingest.WriteTranscript {
+		types = append(types, memoryTranscriptMessageType)
 	}
-	return append(types, memoryObservationType)
+	if ingest.WriteTopics {
+		types = append(types, memoryTopicsMessageType)
+	}
+	return types
 }
 
 func validateMemorySearchModels(memories []*entity.Memory) error {
