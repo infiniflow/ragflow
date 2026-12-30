@@ -143,11 +143,19 @@ export function collectLoopIssues(
       (row: Record<string, any>) => !row?.variable?.trim(),
     ) ||
     form?.loop_termination_condition?.some(
-      (row: Record<string, any>) =>
-        !row?.variable?.trim() ||
-        !row?.operator?.trim() ||
-        row.value == null ||
-        (typeof row.value === 'string' && !row.value.trim()),
+      (row: Record<string, any>) => {
+        const operator = row?.operator?.trim();
+        if (!row?.variable?.trim() || !operator) {
+          return true;
+        }
+        if (operator === 'empty' || operator === 'not empty') {
+          return false;
+        }
+        return (
+          row.value == null ||
+          (typeof row.value === 'string' && !row.value.trim())
+        );
+      },
     );
   return incomplete
     ? [missingRequired(target, 'flow.loopRowsIncomplete', true)]

@@ -438,6 +438,43 @@ describe('collectCanvasIssues: iteration/loop children references', () => {
     ).toHaveLength(0);
   });
 
+  it('accepts Loop unary empty conditions without a comparison value', () => {
+    const issues = collect({
+      nodes: [
+        makeNode('Loop:p1', 'Loop', {
+          loop_termination_condition: [
+            { variable: 'Loop:p1@answer', operator: 'empty', value: '' },
+            { variable: 'Loop:p1@answer', operator: 'not empty' },
+          ],
+          outputs: { answer: { type: 'string' } },
+        }),
+      ],
+      edges: [makeEdge('Loop:p1', 'Message:m1')],
+    });
+
+    expect(
+      issues.filter((x) => x.messageKey === 'flow.loopRowsIncomplete'),
+    ).toHaveLength(0);
+  });
+
+  it('still flags a Loop binary condition without a comparison value', () => {
+    const issues = collect({
+      nodes: [
+        makeNode('Loop:p1', 'Loop', {
+          loop_termination_condition: [
+            { variable: 'Loop:p1@answer', operator: 'is', value: '' },
+          ],
+          outputs: { answer: { type: 'string' } },
+        }),
+      ],
+      edges: [makeEdge('Loop:p1', 'Message:m1')],
+    });
+
+    expect(
+      issues.filter((x) => x.messageKey === 'flow.loopRowsIncomplete'),
+    ).toHaveLength(1);
+  });
+
   it('lets a Loop reference its own variables and child outputs', () => {
     const issues = collect({
       nodes: [
