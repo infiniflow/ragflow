@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -113,9 +114,9 @@ func (c *claimRequestChat) Chat(ctx context.Context, req common.ChatRequest) (*c
 	return c.countingWikiMapChat.Chat(ctx, req)
 }
 
-// Cache fixtures use the old MAP fingerprint before canonical guidance was
-// read. The combined fixture includes the prior claim-only rendering version.
-// Only changed guidance needs a new request, then the result must be reusable.
+// Cache fixtures predate the explicit chat-settings version. Their MAP rows
+// must be refreshed once because generation settings are unknown. Active-state
+// scoping still changes only when the saved guidance rendering changes.
 func TestVersionedMapRefreshesSavedGuidance(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -123,7 +124,7 @@ func TestVersionedMapRefreshesSavedGuidance(t *testing.T) {
 		config    map[string]any
 		oldKey    string
 		oldActive string
-		wantCalls int
+		newActive bool
 		guidance  []string
 	}{
 		{
@@ -131,7 +132,7 @@ func TestVersionedMapRefreshesSavedGuidance(t *testing.T) {
 			config: map[string]any{"claim": map[string]any{"fields": []any{map[string]any{
 				"statement": "Extract audited financial claims.", "subject": "Use legal entity names.",
 			}}}},
-			oldKey: "9c642c4dc3c80dca321f0d9e0bf3d73ada735e1d73e3f12a6031182b77e22aa9", wantCalls: 1,
+			oldKey: "9c642c4dc3c80dca321f0d9e0bf3d73ada735e1d73e3f12a6031182b77e22aa9", newActive: true,
 			oldActive: "e483b7cc26f82581f10a6a7d9b789cfd92d0718f236b0edb06a77fd090c2a6cb",
 		},
 		{
@@ -149,7 +150,7 @@ func TestVersionedMapRefreshesSavedGuidance(t *testing.T) {
 			config:    map[string]any{"entity": map[string]any{"fields": []any{map[string]any{"type": "sensor", "description": "An installed physical sensor.", "rule": "Keep its exact commissioning identifier."}}}},
 			oldKey:    "2aba3689af18d4f2826737da24e496006ff303813bb13379919c9b9f36bcd85e",
 			oldActive: "bb279aa92aa9b60d4bd6e3578b7fc8474232b16c18fd501fafeb0722b014d2e0",
-			wantCalls: 1,
+			newActive: true,
 			guidance:  []string{"sensor", "An installed physical sensor.", "Keep its exact commissioning identifier."},
 		},
 		{
@@ -157,7 +158,7 @@ func TestVersionedMapRefreshesSavedGuidance(t *testing.T) {
 			config:    map[string]any{"relation": map[string]any{"fields": []any{map[string]any{"type": "calibrates", "description": "Calibration performed on equipment.", "rule": "Direction is technician to sensor."}}}},
 			oldKey:    "4ebf5eb5310d51227137f1260e5178e03cc16ef12655887b8033f362ceebfe3a",
 			oldActive: "98d2ab4f5adf878341cf2f4de8f7767f111bd6524a2f5332aad0120128079c2d",
-			wantCalls: 1,
+			newActive: true,
 			guidance:  []string{"calibrates", "Calibration performed on equipment.", "Direction is technician to sensor."},
 		},
 		{
@@ -165,7 +166,7 @@ func TestVersionedMapRefreshesSavedGuidance(t *testing.T) {
 			config:    map[string]any{"entity": map[string]any{"fields": []any{map[string]any{"type": "sensor", "description": "", "rule": ""}}}},
 			oldKey:    "9ae6c8e69518e1f5b12c817ef506167b9b204616db3a04ec8509fb7640646762",
 			oldActive: "62abb1a62b7806e0604bfd28c58529ddb3ef04fce7d52289ab2f70ea78f899c5",
-			wantCalls: 1,
+			newActive: true,
 			guidance:  []string{"sensor"},
 		},
 		{
@@ -173,7 +174,7 @@ func TestVersionedMapRefreshesSavedGuidance(t *testing.T) {
 			config:    map[string]any{"entity": map[string]any{"fields": []any{}}, "relation": map[string]any{"fields": []any{}}},
 			oldKey:    "c0caf21eea57d8d8d1a3bd85d666c7d040450487aa440998bda60f84e1c50e2f",
 			oldActive: "0ac014733e54da6bf33670be9bcbafd1b0f2898b65266bb6b5cb9db27b07e9ee",
-			wantCalls: 0,
+			newActive: false,
 			guidance:  []string{},
 		},
 		{
@@ -181,7 +182,7 @@ func TestVersionedMapRefreshesSavedGuidance(t *testing.T) {
 			config:    map[string]any{"entity": map[string]any{"fields": []any{map[string]any{"type": "  ", "description": "ignored", "rule": "ignored"}}}},
 			oldKey:    "7fb96c2e0a8534a5adf4f84647b890f612580d69f8ece3a1314ce370b56f0524",
 			oldActive: "91d9b232e7b7f6e185289f7b2bc48d5857b573dd1922524256da58e3f36d7674",
-			wantCalls: 1,
+			newActive: true,
 			guidance:  []string{},
 		},
 		{
@@ -189,29 +190,29 @@ func TestVersionedMapRefreshesSavedGuidance(t *testing.T) {
 			config:    map[string]any{"entity": map[string]any{"fields": []any{map[string]any{"type": "sensor", "description": "Installed sensor", "rule": "Keep ID"}}}, "claim": map[string]any{"fields": []any{map[string]any{"statement": "Extract audited financial claims.", "subject": "Use legal entity names."}}}},
 			oldKey:    "ab22dc3331a2febbbccc5a84971159d79e5835049e519cdd739377288724cea1",
 			oldActive: "21fa972bf5c9c62a220644758767241c194ca88385a94041f4f5b4f40cc93550",
-			wantCalls: 1,
+			newActive: true,
 			guidance:  []string{"sensor", "Installed sensor", "Keep ID", "Extract audited financial claims.", "Use legal entity names."},
 		},
 		{
 			name: "existing v1 Chinese type guidance", language: "Chinese",
 			config: map[string]any{"entity": map[string]any{"fields": []any{map[string]any{"type": "sensor", "description": map[string]any{"zh": "Chinese sensor.", "en": "English sensor."}}}}},
-			oldKey: "b104b7f474c8c09cf9f8095bb03176e4bd3bdd2d2959dcf16c06bdf3f27d38fc", oldActive: "4182bced78ac95cf5fe0a5913bd37aa210cd286a3c5ed42dd3c880c7b9200bdd", wantCalls: 1,
+			oldKey: "b104b7f474c8c09cf9f8095bb03176e4bd3bdd2d2959dcf16c06bdf3f27d38fc", oldActive: "4182bced78ac95cf5fe0a5913bd37aa210cd286a3c5ed42dd3c880c7b9200bdd", newActive: true,
 			guidance: []string{"Chinese sensor."},
 		},
 		{
 			name: "existing v1 zh type guidance", language: "zh",
 			config: map[string]any{"entity": map[string]any{"fields": []any{map[string]any{"type": "sensor", "description": map[string]any{"zh": "Chinese sensor.", "en": "English sensor."}}}}},
-			oldKey: "6405d7664430c02c4462a76c52e47b83aa762e6a2a5a2db72bd25887aba46b10", oldActive: "6c26634c23f8c1fdbaa937f3353b2b538fe248ff98c882670a44f1fb5a26aef1", wantCalls: 0,
+			oldKey: "6405d7664430c02c4462a76c52e47b83aa762e6a2a5a2db72bd25887aba46b10", oldActive: "6c26634c23f8c1fdbaa937f3353b2b538fe248ff98c882670a44f1fb5a26aef1", newActive: false,
 		},
 		{
 			name: "existing v1 en type guidance", language: "en",
 			config: map[string]any{"entity": map[string]any{"fields": []any{map[string]any{"type": "sensor", "description": map[string]any{"zh": "Chinese sensor.", "en": "English sensor."}}}}},
-			oldKey: "e18c502d1791c1a165ae7338a431b0a19da3aee241740e80397d8947329e2893", oldActive: "80f1a1d15b01bae259c0386d5d0f46395aa8722677cdeb09de6435135fc05aa2", wantCalls: 0,
+			oldKey: "e18c502d1791c1a165ae7338a431b0a19da3aee241740e80397d8947329e2893", oldActive: "80f1a1d15b01bae259c0386d5d0f46395aa8722677cdeb09de6435135fc05aa2", newActive: false,
 		},
 		{
 			name: "existing v1 custom-language type guidance", language: "custom-language",
 			config: map[string]any{"entity": map[string]any{"fields": []any{map[string]any{"type": "sensor", "description": map[string]any{"zh": "Chinese sensor.", "en": "English sensor."}}}}},
-			oldKey: "da72efcb958244bd99dd0a2ce33736381b687d49c390d0135aa3d9433a3a7d17", oldActive: "3beb8f2d2636be76758591d2157344a06632cc47390cb8dc57d93a52e0cee897", wantCalls: 0,
+			oldKey: "da72efcb958244bd99dd0a2ce33736381b687d49c390d0135aa3d9433a3a7d17", oldActive: "3beb8f2d2636be76758591d2157344a06632cc47390cb8dc57d93a52e0cee897", newActive: false,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -248,24 +249,22 @@ func TestVersionedMapRefreshesSavedGuidance(t *testing.T) {
 			if err := first.runMap(); err != nil {
 				t.Fatal(err)
 			}
-			if len(chat.requests) != tc.wantCalls {
-				t.Fatalf("MAP requests = %d, want %d; old cache may have bypassed corrected guidance", len(chat.requests), tc.wantCalls)
+			if len(chat.requests) != 1 {
+				t.Fatalf("MAP requests = %d, want 1; legacy cache must refresh", len(chat.requests))
 			}
-			if len(store.activeReads) != 1 || store.activeReads[0] != first.activeStateKey || first.mapChanged != (tc.wantCalls > 0) {
+			if len(store.activeReads) != 1 || store.activeReads[0] != first.activeStateKey || !first.mapChanged {
 				t.Fatalf("unexpected active-state read/change: keys=%v changed=%t", store.activeReads, first.mapChanged)
 			}
-			if (first.activeStateKey != tc.oldActive) != (tc.wantCalls > 0) {
+			if (first.activeStateKey != tc.oldActive) != tc.newActive {
 				t.Fatalf("active-state scope did not follow saved guidance rendering: key=%s old=%s", first.activeStateKey, tc.oldActive)
 			}
-			if tc.wantCalls > 0 {
-				for _, guidance := range tc.guidance {
-					if !strings.Contains(chat.requests[0].UserPrompt, guidance) {
-						t.Errorf("refresh request missing %q", guidance)
-					}
+			for _, guidance := range tc.guidance {
+				if !strings.Contains(chat.requests[0].UserPrompt, guidance) {
+					t.Errorf("refresh request missing %q", guidance)
 				}
-				if len(first.mapExtracts) != 1 || len(first.mapExtracts[0].Claims) != 1 || first.mapExtracts[0].Claims[0].Statement != "Alpha exists" {
-					t.Fatalf("MAP result did not replace old cached extraction: %#v", first.mapExtracts)
-				}
+			}
+			if len(first.mapExtracts) != 1 || len(first.mapExtracts[0].Claims) != 1 || first.mapExtracts[0].Claims[0].Statement != "Alpha exists" {
+				t.Fatalf("MAP result did not replace old cached extraction: %#v", first.mapExtracts)
 			}
 			activePayload, err := json.Marshal(first.nextActiveState)
 			if err != nil {
@@ -280,7 +279,7 @@ func TestVersionedMapRefreshesSavedGuidance(t *testing.T) {
 			if err := second.runMap(); err != nil {
 				t.Fatal(err)
 			}
-			if len(chat.requests) != tc.wantCalls || len(store.payloads) != 1+tc.wantCalls || second.mapChanged || second.activeStateKey != first.activeStateKey {
+			if len(chat.requests) != 1 || len(store.payloads) != 2 || second.mapChanged || second.activeStateKey != first.activeStateKey {
 				t.Fatalf("repeated run did not reuse cache: requests=%d versions=%d", len(chat.requests), len(store.payloads))
 			}
 		})
@@ -530,5 +529,204 @@ func TestWikiMapFingerprintPreservesGlobalLanguage(t *testing.T) {
 	}
 	if fingerprints["Chinese"] == fingerprints["zh"] {
 		t.Fatal("distinct global rules share a MAP cache identity")
+	}
+}
+
+func TestVersionedMapRespectsChatSettings(t *testing.T) {
+	store := &memoryWikiMapVersionStore{payloads: map[string][]byte{}}
+	chat := &claimRequestChat{}
+	zero, positive := 0.0, 0.5
+	yes, no := true, false
+	maxTokens := 2048
+	for _, tc := range []struct {
+		name      string
+		settings  common.ChatSettings
+		wantCalls int
+	}{
+		{"defaults", common.ChatSettings{}, 1},
+		{"default reuse", common.ChatSettings{}, 1},
+		{"temperature zero", common.ChatSettings{Temperature: &zero}, 2},
+		{"temperature positive", common.ChatSettings{Temperature: &positive}, 3},
+		{"temperature zero reuse", common.ChatSettings{Temperature: &zero}, 3},
+		{"top p", common.ChatSettings{TopP: &positive}, 4},
+		{"presence penalty", common.ChatSettings{PresencePenalty: &positive}, 5},
+		{"frequency penalty", common.ChatSettings{FrequencyPenalty: &positive}, 6},
+		{"max tokens", common.ChatSettings{MaxTokens: &maxTokens}, 7},
+		{"thinking on", common.ChatSettings{Thinking: &yes, ThinkingSet: true}, 8},
+		{"thinking off", common.ChatSettings{Thinking: &no, ThinkingSet: true}, 9},
+		{"thinking explicitly default", common.ChatSettings{ThinkingSet: true}, 10},
+		{"ignored thinking", common.ChatSettings{Thinking: &yes}, 10},
+		{"original defaults reuse", common.ChatSettings{}, 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pipeline := &wikiPipeline{
+				ctx:    t.Context(),
+				deps:   common.Deps{Chat: common.WithChatSettings(chat, tc.settings), WikiMapVersions: store},
+				param:  common.Param{TemplateID: "tpl-1", Language: "English", TemplateConfig: map[string]any{"mode": "entity"}, ChatSettings: tc.settings},
+				inputs: common.Inputs{Chunks: []common.Chunk{{ID: "c1", Text: "Alpha exists."}}},
+				docID:  "doc-1", tenantID: "tenant-1", datasetID: "kb-1", llmID: "llm-1",
+			}
+			if err := pipeline.runMap(); err != nil {
+				t.Fatal(err)
+			}
+			if got := chat.callCount(); got != tc.wantCalls {
+				t.Fatalf("MAP calls = %d, want %d", got, tc.wantCalls)
+			}
+			if len(pipeline.mapExtracts) != 1 || len(pipeline.mapExtracts[0].Entities) != 1 {
+				t.Fatalf("unexpected MAP extracts: %#v", pipeline.mapExtracts)
+			}
+		})
+	}
+}
+
+// The same document and model can switch extraction settings between dirty
+// recompilations. The active state must describe the last committed run, not
+// the historical cache entry selected by the current settings.
+func TestVersionedMapChatSettingsRestoreCurrentPages(t *testing.T) {
+	store := &claimGuidanceCacheStore{activeStates: map[string][]byte{}}
+	chat := &settingsSwitchWikiChat{}
+	tempA, tempB := 0.0, 0.5
+	keep := entityPageSlug("Alpha", "thing")
+	remove := entityPageSlug("Beta", "thing")
+	run := func(temp *float64) common.Outputs {
+		t.Helper()
+		param := common.Param{}.Defaults()
+		param.TemplateID = "tpl-1"
+		param.LLMID = "llm-1"
+		param.Language = "English"
+		param.TemplateConfig = map[string]any{"mode": "entity"}
+		param.ChatSettings.Temperature = temp
+		out, err := Run(t.Context(), common.Deps{
+			TenantID: "tenant-1", DatasetID: "kb-1", ModelContextLen: common.DefaultLLMContextLength,
+			Chat:  common.WithChatSettings(chat, param.ChatSettings),
+			Embed: settingsSwitchWikiEmbedder{}, WikiMapVersions: store,
+		}, param, common.Inputs{
+			DocID:           "doc-1",
+			Chunks:          []common.Chunk{{ID: "c1", Text: "Alpha and Beta source."}},
+			VariantSpecific: map[string]any{"wiki_incremental": true},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(out.WikiActiveStates) != 1 {
+			t.Fatalf("active states = %d, want one", len(out.WikiActiveStates))
+		}
+		// The real backing store installs the pending state on successful
+		// commit; this in-memory store reproduces that boundary.
+		if err := store.PutWikiMapActiveState(t.Context(), out.WikiActiveStates[0]); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	assertPage := func(out common.Outputs, slug, marker string) {
+		t.Helper()
+		for _, product := range out.Products {
+			if product.Meta["kind"] == "page" && product.Meta["slug"] == slug && strings.Contains(product.Content, marker) {
+				return
+			}
+		}
+		t.Fatalf("expected regenerated page %q with %q, got %d products", slug, marker, len(out.Products))
+	}
+	first := run(&tempA)
+	assertPage(first, keep, "revision A")
+	second := run(&tempB)
+	assertPage(second, keep, "revision B")
+	assertPage(second, remove, "revision B")
+	third := run(&tempA)
+	if chat.mapCalls != 2 {
+		t.Errorf("A→B→A MAP calls = %d, want 2 (reuse historical A extraction)", chat.mapCalls)
+	}
+	assertPage(third, keep, "revision A")
+	if !slices.Contains(third.AffectedPageSlugs, keep) || !slices.Contains(third.AffectedPageSlugs, remove) || !slices.Contains(third.RemovedPageSlugs, remove) {
+		t.Errorf("switch back must replace Alpha and remove Beta: affected=%v removed=%v", third.AffectedPageSlugs, third.RemovedPageSlugs)
+	}
+	if first.WikiActiveStates[0].Key != second.WikiActiveStates[0].Key || first.WikiActiveStates[0].Key != third.WikiActiveStates[0].Key || len(store.activeStates) != 1 {
+		t.Errorf("settings must share current active state, found %d snapshots", len(store.activeStates))
+	}
+	fourth := run(&tempA)
+	if chat.mapCalls != 2 || len(fourth.Products) != 0 || len(fourth.AffectedPageSlugs) != 0 {
+		t.Errorf("unchanged A should be no-op: calls=%d products=%d affected=%v", chat.mapCalls, len(fourth.Products), fourth.AffectedPageSlugs)
+	}
+}
+
+type settingsSwitchWikiEmbedder struct{}
+
+func (settingsSwitchWikiEmbedder) Encode(_ context.Context, texts []string) ([][]float32, error) {
+	vectors := make([][]float32, len(texts))
+	for i, text := range texts {
+		vectors[i] = []float32{1, 0}
+		if strings.Contains(text, "Beta revision B") {
+			vectors[i] = []float32{0, 1}
+		}
+	}
+	return vectors, nil
+}
+
+func (settingsSwitchWikiEmbedder) Dimensions() int { return 2 }
+
+type settingsSwitchWikiChat struct {
+	mu       sync.Mutex
+	mapCalls int
+}
+
+func (c *settingsSwitchWikiChat) Chat(_ context.Context, req common.ChatRequest) (*common.ChatResponse, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	isB := req.Temperature != nil && *req.Temperature > 0
+	if strings.Contains(req.SystemPrompt, "knowledge compilation writer") {
+		content := "# Details\n\nrevision A.\n"
+		if isB {
+			content = "# Details\n\nAlpha revision B.\n"
+			if strings.Contains(req.UserPrompt, "- Title: Beta\n") {
+				content = "# Details\n\nBeta revision B.\n"
+			}
+		}
+		return &common.ChatResponse{Content: content}, nil
+	}
+	c.mapCalls++
+	content := `{"entities":[{"name":"Alpha","type":"thing","source_chunk_ids":["c1"]}],"claims":[{"statement":"revision A","subject":"Alpha","source_chunk_ids":["c1"]}]}`
+	if isB {
+		content = `{"entities":[{"name":"Alpha","type":"thing","source_chunk_ids":["c1"]},{"name":"Beta","type":"thing","source_chunk_ids":["c1"]}],"claims":[{"statement":"revision B","subject":"Alpha","source_chunk_ids":["c1"]},{"statement":"Beta revision B","subject":"Beta","source_chunk_ids":["c1"]}]}`
+	}
+	return &common.ChatResponse{Content: content}, nil
+}
+
+func TestVersionedMapRejectsLegacyModelFingerprint(t *testing.T) {
+	store := &memoryWikiMapVersionStore{payloads: map[string][]byte{}}
+	chat := &countingWikiMapChat{}
+	newPipeline := func() *wikiPipeline {
+		return &wikiPipeline{
+			ctx: t.Context(), deps: common.Deps{Chat: chat, WikiMapVersions: store},
+			param:  common.Param{TemplateID: "tpl-1", Language: "English", TemplateConfig: map[string]any{"mode": "entity"}},
+			inputs: common.Inputs{Chunks: []common.Chunk{{ID: "c1", Text: "Alpha exists."}}},
+			docID:  "doc-1", tenantID: "tenant-1", datasetID: "kb-1", llmID: "llm-1",
+		}
+	}
+	first := newPipeline()
+	fingerprint, err := first.wikiMapTemplateFingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyKey := wikiMapHash(strings.Join([]string{
+		first.tenantID, first.datasetID, first.docID, "c1", wikiMapHash("Alpha exists."),
+		fingerprint, wikiMapHash(first.llmID),
+	}, "\x00"))
+	// No record of the generation settings was stored by the old schema.
+	store.payloads[legacyKey], err = json.Marshal(wikiExtract{Claims: []wikiClaim{{Statement: "legacy unknown settings", Subject: "Alpha", SourceChunkIDs: []string{"c1"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.runMap(); err != nil {
+		t.Fatal(err)
+	}
+	if chat.callCount() != 1 || len(first.mapExtracts) != 1 || len(first.mapExtracts[0].Claims) != 1 || first.mapExtracts[0].Claims[0].Statement != "Alpha exists" {
+		t.Fatalf("legacy result reused: calls=%d extracts=%#v", chat.callCount(), first.mapExtracts)
+	}
+	second := newPipeline()
+	if err := second.runMap(); err != nil {
+		t.Fatal(err)
+	}
+	if chat.callCount() != 1 {
+		t.Fatalf("new default-setting version not reused: calls=%d", chat.callCount())
 	}
 }
