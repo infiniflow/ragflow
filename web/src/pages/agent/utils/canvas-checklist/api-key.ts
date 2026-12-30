@@ -17,7 +17,14 @@
 import { Operator } from '@/constants/agent';
 import { isGainflowOperator } from '../gainflow-tool-name';
 import { isOctenOperator } from '../octen-tool-name';
-import { isPerplexityOperator } from '../perplexity-tool-name';
+import {
+  embeddedToolName,
+  isPerplexityOperator,
+} from '../perplexity-tool-name';
+import {
+  isScrapeDoOperator,
+  isScrapeDoToolRecord,
+} from '../scrapedo-tool-name';
 import { isSerpWizOperator } from '../serpwiz-tool-name';
 import { isTinyFishOperator } from '../tinyfish-tool-name';
 
@@ -41,8 +48,18 @@ export function isApiKeyRequiredOperator(value: unknown): boolean {
     isPerplexityOperator(value) ||
     isGainflowOperator(value) ||
     isOctenOperator(value) ||
+    isScrapeDoOperator(value) ||
     isSerpWizOperator(value) ||
     isTinyFishOperator(value)
+  );
+}
+
+// The run falls back to a tool's function name, so a record without a known
+// component can still be a Scrape.do tool.
+export function isApiKeyRequiredTool(tool: unknown): boolean {
+  return (
+    isApiKeyRequiredOperator(embeddedToolName(tool)) ||
+    isScrapeDoToolRecord(tool)
   );
 }
 

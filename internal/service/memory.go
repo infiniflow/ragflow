@@ -2508,7 +2508,7 @@ func (s *MemoryService) memoryMessageDenseExpr(ctx context.Context, question str
 	if err := memoryTaskContextError(ctx); err != nil {
 		return nil, err
 	}
-	embeddings, err := embeddingModel.Embed(ctx, models.EmbedRequest{Texts: []string{question}, Query: true}, &models.EmbeddingConfig{Dimension: 0}, nil)
+	embeddings, err := embeddingModel.Embed(ctx, models.EmbedRequest{Texts: []string{question}, Query: true}, &models.EmbeddingConfig{Dimension: 0}, nil, models.ModelCallTaskMemoryEmbedding)
 	if err != nil {
 		return nil, memoryQueryEmbeddingError{err}
 	}
@@ -2935,6 +2935,7 @@ func (s *MemoryService) listMemoryMessages(ctx context.Context, memory *entity.M
 	sourceIDs := make([]interface{}, 0, len(rawResult.Chunks))
 	for _, chunk := range rawResult.Chunks {
 		message := memoryMessageFromChunk(chunk, selectFields)
+		decorateMemoryMessageTimes(message)
 		message["extract"] = []map[string]interface{}{}
 		if messageID, ok := message["message_id"]; ok {
 			sourceIDs = append(sourceIDs, messageID)
@@ -2966,6 +2967,7 @@ func (s *MemoryService) listMemoryMessages(ctx context.Context, memory *entity.M
 			groupedExtracts := make(map[string][]map[string]interface{})
 			for _, chunk := range extractResult.Chunks {
 				message := memoryMessageFromChunk(chunk, selectFields)
+				decorateMemoryMessageTimes(message)
 				sourceID := memoryMessageKey(message["source_id"])
 				groupedExtracts[sourceID] = append(groupedExtracts[sourceID], message)
 			}
@@ -2988,9 +2990,42 @@ func (s *MemoryService) listMemoryMessages(ctx context.Context, memory *entity.M
 func memoryMessageListFields() []string {
 	return []string{
 		"message_id", "message_type", "source_id", "memory_id", "user_id", "agent_id", "session_id",
-		"valid_at", "invalid_at", "forget_at", "status",
+		"valid_at", "invalid_at", "forget_at", "valid_at_flt", "invalid_at_flt", "status",
 		"consolidated_at", "meta",
 	}
+}
+
+// decorateMemoryMessageTimes adds millisecond timestamps so the client can
+// render the stored wall-clock strings in the browser's timezone.
+func decorateMemoryMessageTimes(message map[string]interface{}) {
+	if message == nil {
+		return
+	}
+	if ms, ok := memoryEpochMillisFromSeconds(message["valid_at_flt"]); ok {
+		message["valid_at_time"] = ms
+	} else if parsed, ok := memoryParseStoredTime(message["valid_at"]); ok {
+		message["valid_at_time"] = parsed.UnixMilli()
+	}
+	if ms, ok := memoryEpochMillisFromSeconds(message["invalid_at_flt"]); ok {
+		message["invalid_at_time"] = ms
+	} else if text := strings.TrimSpace(memoryStringParam(message["invalid_at"])); text != "" && text != memoryOpenEndText {
+		if parsed, ok := memoryParseStoredTime(text); ok {
+			message["invalid_at_time"] = parsed.UnixMilli()
+		}
+	}
+	if parsed, ok := memoryParseStoredTime(message["forget_at"]); ok {
+		message["forget_at_time"] = parsed.UnixMilli()
+	}
+	delete(message, "valid_at_flt")
+	delete(message, "invalid_at_flt")
+}
+
+func memoryEpochMillisFromSeconds(value interface{}) (int64, bool) {
+	seconds := memoryFloatParam(value, 0)
+	if seconds <= 0 || int64(seconds) == memoryOpenEndEpochSeconds {
+		return 0, false
+	}
+	return int64(seconds * 1000), true
 }
 
 // memoryMessageFromChunk projects one stored row onto the list fields. The row's
@@ -3077,6 +3112,10 @@ func (s *MemoryService) memoryMessageTasks(memoryID string) (map[string]map[stri
 		if task.ProgressMsg != nil {
 			progressMsg = *task.ProgressMsg
 		}
+		var progressEvents []map[string]interface{}
+		if task.ProgressMsg != nil {
+			progressEvents = parseMemoryProgressEvents(*task.ProgressMsg)
+		}
 		var chunkIDs interface{}
 		if task.ChunkIDs != nil {
 			chunkIDs = *task.ChunkIDs
@@ -3086,14 +3125,15 @@ func (s *MemoryService) memoryMessageTasks(memoryID string) (map[string]map[stri
 			createTime = *task.CreateTime
 		}
 		taskMap := map[string]interface{}{
-			"id":           task.ID,
-			"doc_id":       task.DocID,
-			"from_page":    task.FromPage,
-			"progress":     task.Progress,
-			"progress_msg": progressMsg,
-			"digest":       digest,
-			"chunk_ids":    chunkIDs,
-			"create_time":  createTime,
+			"id":              task.ID,
+			"doc_id":          task.DocID,
+			"from_page":       task.FromPage,
+			"progress":        task.Progress,
+			"progress_msg":    progressMsg,
+			"progress_events": progressEvents,
+			"digest":          digest,
+			"chunk_ids":       chunkIDs,
+			"create_time":     createTime,
 		}
 		taskByMessageID[digest] = taskMap
 	}
@@ -3199,8 +3239,36 @@ func formatDateToString(t int64) *string {
 		t = t / 1000
 	}
 	timeObj := time.Unix(t, 0)
-	s := timeObj.Format("2006-01-02 15:04:05")
+	s := timeObj.Format(time.RFC3339)
 	return &s
+}
+
+// parseMemoryProgressEvents splits the stamped progress_msg lines into
+// timestamped events so the client can render them in the browser timezone.
+func parseMemoryProgressEvents(text string) []map[string]interface{} {
+	events := make([]map[string]interface{}, 0)
+	for _, raw := range strings.Split(text, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		event := map[string]interface{}{
+			"id":         len(events) + 1,
+			"ts":         int64(0),
+			"event_type": 0,
+			"component":  "",
+			"phase":      0,
+			"message":    line,
+		}
+		if len(line) > len(memoryTimeLayout)+1 {
+			if parsed, err := time.ParseInLocation(memoryTimeLayout, line[:len(memoryTimeLayout)], time.Local); err == nil {
+				event["ts"] = parsed.UnixMilli()
+				event["message"] = strings.TrimSpace(line[len(memoryTimeLayout):])
+			}
+		}
+		events = append(events, event)
+	}
+	return events
 }
 
 // formatRetDataFromMemoryListItem converts a MemoryListItem to CreateMemoryResponse

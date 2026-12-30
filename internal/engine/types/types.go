@@ -19,6 +19,7 @@ package types
 import (
 	"errors"
 	"fmt"
+	"maps"
 
 	"ragflow/internal/common"
 )
@@ -29,6 +30,35 @@ var ErrDocumentNotFound = errors.New("document not found")
 // not exist yet (e.g. no chunks were ever indexed). Callers may treat it as a
 // tolerable no-op.
 var ErrIndexNotFound = errors.New("index does not exist")
+
+// ScopedCondition copies a SQL mutation filter and binds it to the target dataset.
+func ScopedCondition(condition map[string]any, kind, datasetID string) map[string]any {
+	scoped := make(map[string]any, len(condition)+1)
+	maps.Copy(scoped, condition)
+	switch kind {
+	case "memory":
+		scoped["memory_id"] = datasetID
+	case "chunk":
+		scoped["kb_id"] = datasetID
+	}
+	return scoped
+}
+
+// RejectChunkObjects prevents stores without dedicated object columns from
+// flattening inserts or silently dropping part of an update.
+func RejectChunkObjects(engine, kind string, rows ...map[string]any) error {
+	if kind != "chunk" {
+		return nil
+	}
+	for _, key := range ChunkObjectColumns() {
+		for i, row := range rows {
+			if _, ok := row[key]; ok {
+				return fmt.Errorf("%s: chunk %d column %q: %w", engine, i, key, errors.ErrUnsupported)
+			}
+		}
+	}
+	return nil
+}
 
 // SearchRequest unified search request for all engines
 type SearchRequest struct {

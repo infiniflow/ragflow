@@ -31,6 +31,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -2725,6 +2726,24 @@ func TestMapDocumentListItemIncludesPipelineVersionID(t *testing.T) {
 	}
 	if item["pipeline_id"] != pipelineID {
 		t.Fatalf("pipeline_id mapping regressed: %v", item["pipeline_id"])
+	}
+}
+
+func TestMapDocumentListItemEmitsProcessBeginTime(t *testing.T) {
+	begin := time.Date(2026, 12, 24, 5, 48, 56, 0, time.UTC)
+	doc := &entity.DocumentListItem{
+		ID:             "doc-1",
+		KbID:           "kb-1",
+		ProcessBeginAt: &begin,
+	}
+	item := mapDocumentListItem(doc, map[string]interface{}{}, nil)
+
+	if got, ok := item["process_begin_time"].(int64); !ok || got != begin.UnixMilli() {
+		t.Fatalf("process_begin_time = %v, want %d", item["process_begin_time"], begin.UnixMilli())
+	}
+	unstarted := mapDocumentListItem(&entity.DocumentListItem{ID: "doc-2", KbID: "kb-1"}, map[string]interface{}{}, nil)
+	if got := unstarted["process_begin_time"]; got != int64(0) {
+		t.Fatalf("unstarted process_begin_time = %v, want 0", got)
 	}
 }
 

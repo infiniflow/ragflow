@@ -60,7 +60,11 @@ function renderExperimentalLeaf(node: TreeSelectNode) {
 const deepDocProviderName = 'DeepDoc';
 const deepDocInMemoryRef = 'deepdoc@default@infiniflow';
 const minerUProviderNames = ['MinerU', 'MinerU.Net'];
-const xiaomiOCREngine = LLMFactory.XiaomiOCR.toLowerCase();
+// These PDF engines require a separate layout_recognizer model reference.
+const PdfOcrEngines = new Set([
+  LLMFactory.XiaomiOCR.toLowerCase(),
+  LLMFactory.OvisOCR3.toLowerCase(),
+]);
 
 /**
  * Collapses the model layer for providers whose instances each carry a single
@@ -94,12 +98,12 @@ function collapseInstanceModels(nodes: TreeSelectNode[]): TreeSelectNode[] {
 }
 
 function pdfEngineForProvider(provider: string): string | undefined {
-  switch (provider.toLowerCase()) {
+  const engine = provider.toLowerCase();
+  if (PdfOcrEngines.has(engine)) return engine;
+  switch (engine) {
     case LLMFactory.MinerU.toLowerCase():
     case LLMFactory.MinerUNet.toLowerCase():
       return 'mineru';
-    case xiaomiOCREngine:
-      return xiaomiOCREngine;
   }
 }
 
@@ -180,7 +184,7 @@ export function LayoutRecognizeFormField({
     const hasInstanceField = instanceField !== '__instance_unused__';
     const models = hasInstanceField
       ? collapseInstanceModels(modelTree)
-      : modelTree.filter((node) => node.id.toLowerCase() !== xiaomiOCREngine);
+      : modelTree.filter((node) => !PdfOcrEngines.has(node.id.toLowerCase()));
     // DeepDoc is the default engine for PDF parsing; keep its tree at the top
     // instead of burying it after static options and ranked model providers.
     const deepDocNodes = hasInstanceField
@@ -256,13 +260,13 @@ export function LayoutRecognizeFormField({
             return nodeIDForInstance(reference) || reference;
           }
           const selector = parseModelValue(reference);
-          if (selector?.model_provider.toLowerCase() !== xiaomiOCREngine) {
+          if (selector?.model_provider.toLowerCase() !== method) {
             return reference;
           }
           return (
             allAddedModels.find(
               (model) =>
-                model.provider_name.toLowerCase() === xiaomiOCREngine &&
+                model.provider_name.toLowerCase() === method &&
                 model.name === selector.model_name &&
                 model.instance_name === selector.model_instance,
             )?.model_id ?? reference
@@ -279,7 +283,7 @@ export function LayoutRecognizeFormField({
                   ? deepDocInMemoryRef
                   : ParseDocumentType.DeepDOC.toLowerCase()
             : layoutRecognizerField &&
-                (method === 'mineru' || method === xiaomiOCREngine) &&
+                (method === 'mineru' || PdfOcrEngines.has(method)) &&
                 typeof watchedLayoutRecognizer === 'string' &&
                 watchedLayoutRecognizer.trim() !== ''
               ? nodeIDForLayout(watchedLayoutRecognizer)

@@ -480,7 +480,7 @@ func (s *DocumentService) toResponseWithTask(ctx context.Context, doc *entity.Do
 		} else {
 			ts = *doc.CreateTime
 		}
-		createdAt = time.Unix(ts, 0).Format("2006-01-02 15:04:05")
+		createdAt = time.Unix(ts, 0).Format(time.RFC3339)
 	}
 	updatedAt := ""
 	if doc.UpdateTime != nil {
@@ -489,7 +489,7 @@ func (s *DocumentService) toResponseWithTask(ctx context.Context, doc *entity.Do
 		if ts > 1000000000000 {
 			ts /= 1000
 		}
-		updatedAt = time.Unix(ts, 0).Format("2006-01-02 15:04:05")
+		updatedAt = time.Unix(ts, 0).Format(time.RFC3339)
 	}
 	taskStatus := ""
 	if task != nil && task.Status != "" {
@@ -529,6 +529,8 @@ func (s *DocumentService) toResponseWithTask(ctx context.Context, doc *entity.Do
 		RestoredVersion:         doc.RestoredVersion,
 		IngestionStatus:         ingestionStatus,
 		Status:                  doc.Status,
+		CreateTime:              doc.CreateTime,
+		UpdateTime:              doc.UpdateTime,
 		CreatedAt:               createdAt,
 		UpdatedAt:               updatedAt,
 	}

@@ -152,6 +152,7 @@ export enum Operator {
   BattleTraining = 'BattleTraining',
   SpecStreamSearch = 'SpecStreamSearch',
   SpecStreamExtract = 'SpecStreamExtract',
+  ScrapeDoExtract = 'ScrapeDoExtract',
   AnySearchSearch = 'AnySearchSearch',
   AnySearchDiscover = 'AnySearchDiscover',
   AnySearchExtract = 'AnySearchExtract',

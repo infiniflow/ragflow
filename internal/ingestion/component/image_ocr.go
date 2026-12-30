@@ -53,9 +53,6 @@ func extractSelectedImageOCR(ctx context.Context, db *gorm.DB, tenantID, modelID
 			return nil, fmt.Errorf("selected image OCR model: %w", err)
 		}
 		model, instance := resolved.model, resolved.instance
-		if instance.ProviderID != model.ProviderID {
-			return nil, fmt.Errorf("selected image OCR instance does not belong to the model provider")
-		}
 		if instance.Status != "active" {
 			return nil, fmt.Errorf("selected image OCR instance is disabled")
 		}
