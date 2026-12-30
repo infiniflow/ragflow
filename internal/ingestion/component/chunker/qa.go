@@ -520,7 +520,7 @@ func extractQAJSON(items []schema.ChunkDoc, fileType string, references bool) []
 		// A PDF (or DOCX) Q&A document arrives as paragraph blocks: one
 		// labelled question or answer per block, with no delimiter for
 		// extractQAText to split on. Pair those blocks up instead of
-		// silently indexing the document as empty (#23118).
+		// silently indexing the document as empty.
 		pairs = extractQALabelledBlocks(items, references)
 	}
 	return pairs
@@ -560,10 +560,10 @@ func hasLabelledQABlocks(items []schema.ChunkDoc, references bool) bool {
 	return question && answer
 }
 
-// mergePositionRows appends the position rows of add to existing, so a
+// appendPositionRows appends the position rows of add to existing, so a
 // chunk built from several blocks cites every contributing block, not
 // just the question's.
-func mergePositionRows(existing, add json.RawMessage) json.RawMessage {
+func appendPositionRows(existing, add json.RawMessage) json.RawMessage {
 	if len(add) == 0 {
 		return existing
 	}
@@ -608,8 +608,8 @@ func extractQALabelledBlocks(items []schema.ChunkDoc, references bool) []qaPair 
 			return
 		}
 		if itemIndex != lastItem {
-			current.PDFPositions = mergePositionRows(current.PDFPositions, item.PDFPositions)
-			current.Positions = mergePositionRows(current.Positions, item.Positions)
+			current.PDFPositions = appendPositionRows(current.PDFPositions, item.PDFPositions)
+			current.Positions = appendPositionRows(current.Positions, item.Positions)
 			lastItem = itemIndex
 		}
 		if text == "" {

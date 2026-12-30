@@ -123,8 +123,8 @@ func TestQAChunker_LabelledBlocksWithComma(t *testing.T) {
 		t.Fatalf("chunk = %q, want %q", got, want)
 	}
 	for _, key := range []string{"_pdf_positions", "positions"} {
-		rows, _ := chunks[0][key].([]any)
-		if len(rows) != 3 {
+		rows, ok := chunks[0][key].([][]float64)
+		if !ok || len(rows) != 3 {
 			t.Fatalf("%s = %v, want 3 rows (question, answer, continuation)", key, chunks[0][key])
 		}
 	}
