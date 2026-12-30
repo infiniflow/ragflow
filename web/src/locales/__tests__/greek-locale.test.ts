@@ -14,6 +14,9 @@
  *  limitations under the License.
  */
 
+import { LanguageAbbreviation } from '@/constants/common';
+
+import { supportedLanguages } from '../config';
 import el from '../el';
 import en from '../en';
 
@@ -22,7 +25,11 @@ const flatten = (
   prefix = '',
   result: Record<string, unknown> = {},
 ): Record<string, unknown> => {
-  if (value && typeof value === 'object' && !Array.isArray(value)) {
+  if (Array.isArray(value)) {
+    value.forEach((child, index) => {
+      flatten(child, prefix ? `${prefix}.${index}` : `${index}`, result);
+    });
+  } else if (value && typeof value === 'object') {
     for (const [key, child] of Object.entries(value)) {
       flatten(child, prefix ? `${prefix}.${key}` : key, result);
     }
@@ -63,6 +70,13 @@ describe('Greek locale consistency', () => {
   it('labels the 15-day weather period correctly', () => {
     expect(el.translation.flow.qWeatherTimePeriodOptions['15d']).toBe(
       '15 ημέρες',
+    );
+  });
+
+  it('registers Greek in the lazy language loader', () => {
+    expect(LanguageAbbreviation.El).toBe('el');
+    expect(supportedLanguages.map(({ code }) => code)).toContain(
+      LanguageAbbreviation.El,
     );
   });
 });
