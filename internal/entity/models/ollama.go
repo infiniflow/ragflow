@@ -62,6 +62,27 @@ func (o *OllamaModel) Name() string {
 
 func buildOllamaRequestBody(cfg *ChatConfig, modelName string, messages []Message, stream bool) map[string]any {
 	reqBody := buildRequestBody(cfg, modelName, messages, stream)
+	// Ollama's /api/chat ignores top-level OpenAI sampling fields; generation
+	// controls must be sent under "options" (num_predict instead of max_tokens).
+	for _, key := range []string{"temperature", "do_sample", "top_p", "presence_penalty", "frequency_penalty", "max_tokens", "stop"} {
+		delete(reqBody, key)
+	}
+	if cfg != nil {
+		options := map[string]any{}
+		setOpt(options, "temperature", cfg.Temperature)
+		setOpt(options, "top_p", cfg.TopP)
+		setOpt(options, "presence_penalty", cfg.PresencePenalty)
+		setOpt(options, "frequency_penalty", cfg.FrequencyPenalty)
+		if cfg.MaxTokens != nil {
+			options["num_predict"] = *cfg.MaxTokens
+		}
+		if cfg.Stop != nil {
+			options["stop"] = *cfg.Stop
+		}
+		if len(options) > 0 {
+			reqBody["options"] = options
+		}
+	}
 	reqBody["messages"] = buildOllamaMessages(messages)
 	if cfg != nil && cfg.Thinking != nil {
 		reqBody["think"] = *cfg.Thinking

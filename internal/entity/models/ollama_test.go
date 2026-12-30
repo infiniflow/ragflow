@@ -233,6 +233,38 @@ func ollamaToolCallTestMessages() []Message {
 	}
 }
 
+func TestOllamaRequestBodyPlacesGenerationOptionsUnderOptions(t *testing.T) {
+	temperature, topP, maxTokens, presence, frequency := 0.2, 0.25, 7, 0.1, 0.3
+	stop := []string{"END", "STOP"}
+	doSample := false
+	body := buildOllamaRequestBody(&ChatConfig{
+		Temperature:      &temperature,
+		TopP:             &topP,
+		MaxTokens:        &maxTokens,
+		PresencePenalty:  &presence,
+		FrequencyPenalty: &frequency,
+		Stop:             &stop,
+		DoSample:         &doSample,
+	}, "llama3.2", []Message{{Role: "user", Content: "hello"}}, false)
+
+	for _, key := range []string{"temperature", "top_p", "max_tokens", "presence_penalty", "frequency_penalty", "stop", "do_sample"} {
+		if _, exists := body[key]; exists {
+			t.Fatalf("top-level %q must not be sent to Ollama: %#v", key, body)
+		}
+	}
+	options, ok := body["options"].(map[string]any)
+	if !ok {
+		t.Fatalf("options = %#v, want map", body["options"])
+	}
+	if options["temperature"] != 0.2 || options["top_p"] != 0.25 || options["num_predict"] != 7 ||
+		options["presence_penalty"] != 0.1 || options["frequency_penalty"] != 0.3 {
+		t.Fatalf("options = %#v, want configured generation settings", options)
+	}
+	if stops, ok := options["stop"].([]string); !ok || len(stops) != 2 || stops[0] != "END" {
+		t.Fatalf("options.stop = %#v, want [END STOP]", options["stop"])
+	}
+}
+
 // assertOllamaToolCallArgumentsAreObjects verifies that every assistant
 // tool_call in the request payload carries function.arguments as a JSON
 // object (Ollama format), not a JSON string (OpenAI format).
