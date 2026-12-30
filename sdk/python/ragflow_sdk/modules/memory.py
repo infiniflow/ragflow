@@ -35,6 +35,9 @@ class Memory(Base):
         self.temperature = 0.5
         self.system_prompt = ""
         self.user_prompt = ""
+        # Filter a copy: popping unknown fields must not delete them
+        # from the caller's dict.
+        res_dict = dict(res_dict)
         for k in list(res_dict.keys()):
             if k not in self.__dict__:
                 res_dict.pop(k)

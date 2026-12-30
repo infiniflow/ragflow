@@ -40,6 +40,9 @@ class DataSet(Base):
         self.language = None
         self.parser_config = None
         self.pagerank = 0
+        # Filter a copy: popping unknown fields must not delete them
+        # from the caller's dict.
+        res_dict = dict(res_dict)
         for k in list(res_dict.keys()):
             if k not in self.__dict__:
                 res_dict.pop(k)

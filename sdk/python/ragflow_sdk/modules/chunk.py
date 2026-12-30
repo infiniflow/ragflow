@@ -51,6 +51,9 @@ class Chunk(Base):
         # Retrieval also sends mom_id for ordinary text chunks.
         if res_dict.get("source_image_id"):
             optional_fields += ("source_image_id", "mom_id")
+        # Filter a copy: popping unknown fields must not delete them
+        # from the caller's dict.
+        res_dict = dict(res_dict)
         for k in list(res_dict.keys()):
             if k not in self.__dict__ and k not in optional_fields:
                 res_dict.pop(k)
