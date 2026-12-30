@@ -54,5 +54,33 @@ def test_empty_messages_clears_greeting():
 
 def test_no_history_keeps_greeting_in_both_fields():
     session = make_session({})
-    assert session.messages == [{"role": "assistant", "content": "Hi, I'm your assistant, can I help you?"}]
+    assert session.messages == [{"role": "assistant", "content": "Hi! I am your assistant, can I help you?"}]
     assert session.message == session.messages
+
+
+def make_chat_session(history):
+    rag = MagicMock()
+    rag.post.return_value.json.return_value = {"code": 0, "data": {"id": "m1", "answer": "Answer", "reference": {}}}
+    return Session(rag, {"id": "session-1", "chat_id": "chat-1", "message": history})
+
+
+def test_ask_records_user_message_exactly_once():
+    session = make_chat_session(list(HISTORY))
+    answers = list(session.ask("New question", stream=False))
+    assert [a.content for a in answers] == ["Answer"]
+    assert session.messages == [
+        *HISTORY,
+        {"role": "user", "content": "New question"},
+        {"role": "assistant", "content": "Answer"},
+    ]
+    assert session.message == session.messages
+
+
+def test_ask_does_not_duplicate_user_message_already_in_history():
+    history = [*HISTORY, {"role": "user", "content": "New question"}]
+    session = make_chat_session(history)
+    list(session.ask("New question", stream=False))
+    assert [m for m in session.messages if m == {"role": "user", "content": "New question"}] == [
+        {"role": "user", "content": "New question"}
+    ]
+    assert session.messages[-1] == {"role": "assistant", "content": "Answer"}
