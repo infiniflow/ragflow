@@ -124,14 +124,21 @@ func decodeLogicalRow(row map[string]interface{}, kind string) map[string]interf
 }
 
 // decodeColumnValue converts one physical column value to its logical form:
-// vector text to float slices, keyword joins back to lists, JSON columns to
-// maps.
+// vector text to float slices, keyword joins back to lists, and JSON text
+// to maps or PDF outlines.
 func decodeColumnValue(kind, column string, value interface{}) interface{} {
 	if value == nil {
 		return nil
 	}
 	text, isText := value.(string)
 	switch {
+	case kind == "chunk" && column == "__outline__":
+		if isText && strings.HasPrefix(strings.TrimSpace(text), "[") {
+			var outline []any
+			if err := json.Unmarshal([]byte(text), &outline); err == nil {
+				return outline
+			}
+		}
 	case vectorColumnPattern.MatchString(column):
 		if isText {
 			return parseFloatVectorText(text)

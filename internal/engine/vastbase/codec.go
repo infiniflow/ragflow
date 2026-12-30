@@ -112,7 +112,7 @@ func normalizeChunk(document map[string]interface{}) (map[string]interface{}, er
 
 // encodeColumnValue converts one document value into its physical column
 // representation: kb_id keeps only the first element of a list, integer
-// arrays flatten, maps serialize as JSON, and keyword lists join.
+// arrays flatten, maps and PDF outlines serialize as JSON, and keyword lists join.
 func encodeColumnValue(columnName string, value interface{}) (interface{}, error) {
 	if value == nil {
 		return nil, nil
@@ -132,6 +132,12 @@ func encodeColumnValue(columnName string, value interface{}) (interface{}, error
 	case map[string]interface{}:
 		encoded, err := json.Marshal(value)
 		return string(encoded), err
+	case []any, []map[string]any:
+		// The PDF chunker stores bookmarks in a dynamic TEXT column.
+		if columnName == "__outline__" {
+			encoded, err := json.Marshal(value)
+			return string(encoded), err
+		}
 	}
 	if fieldKeyword(columnName) {
 		if values, ok := interfaceSlice(value); ok {

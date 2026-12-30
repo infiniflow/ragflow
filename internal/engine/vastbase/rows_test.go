@@ -17,9 +17,52 @@
 package vastbase
 
 import (
+	"database/sql/driver"
 	"reflect"
 	"testing"
 )
+
+func TestChunkPDFOutlineRoundTrip(t *testing.T) {
+	const field = "__outline__"
+	outline := []any{map[string]any{"title": "目录 \"A\"###B", "depth": 1.0}}
+	row, err := normalizeChunk(map[string]any{field: outline})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound, err := driver.DefaultParameterConverter.ConvertValue(row[field])
+	if err != nil {
+		t.Fatalf("bind PDF outline: %v", err)
+	}
+	if got := decodeLogicalRow(map[string]any{field: bound}, "chunk")[field]; !reflect.DeepEqual(got, outline) {
+		t.Fatalf("decoded outline = %#v, want %#v", got, outline)
+	}
+
+	updated, err := encodeUpdateValue("chunk", field, []map[string]any{{"title": "Next"}})
+	if err != nil || updated != `[{"title":"Next"}]` {
+		t.Fatalf("encoded update = %#v, %v", updated, err)
+	}
+	if _, err := normalizeChunk(map[string]any{field: []any{make(chan int)}}); err == nil {
+		t.Fatal("expected an error for an unencodable outline")
+	}
+}
+
+func TestChunkPDFOutlineText(t *testing.T) {
+	for _, tc := range []struct{ value, want any }{
+		{nil, nil},
+		{"", ""},
+		{"[broken", "[broken"},
+		{" [] ", []any{}},
+		{`[{"title":"A"}]`, []any{map[string]any{"title": "A"}}},
+	} {
+		encoded, err := encodeUpdateValue("chunk", "__outline__", tc.value)
+		if err != nil || encoded != tc.value {
+			t.Fatalf("existing value %#v changed to %#v, %v", tc.value, encoded, err)
+		}
+		if got := decodeColumnValue("chunk", "__outline__", encoded); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("decode %#v = %#v, want %#v", encoded, got, tc.want)
+		}
+	}
+}
 
 // TestDecodeColumnValueBranches checks per-column-kind decoding: vectors,
 // arrays, keyword joins, and JSON.
