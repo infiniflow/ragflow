@@ -1076,6 +1076,77 @@ func TestAgentChatCompletions_DefaultBranchNonStreaming(t *testing.T) {
 	}
 }
 
+func TestAgentChatCompletions_NonStreamingReturnsWaitingForUserForm(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		events []canvas.RunEvent
+	}{
+		{
+			name: "pause after workflow_started",
+			events: []canvas.RunEvent{
+				{Type: "workflow_started", SessionID: "sess-1", Data: `{}`},
+				{Type: "waiting_for_user", SessionID: "sess-1", MessageID: "msg-wait", Data: `{"cpn_id":"form-1","tips":"Where?","inputs":{"city":{"type":"line"}}}`},
+				{Type: "done", SessionID: "sess-1", Data: ``},
+			},
+		},
+		{
+			name: "pause after earlier message_end",
+			events: []canvas.RunEvent{
+				{Type: "message", SessionID: "sess-1", MessageID: "msg-1", Data: `{"content":"Select a city"}`},
+				{Type: "message_end", SessionID: "sess-1", MessageID: "msg-1", Data: `{"content":"Select a city","reference":{"chunks":[{"id":"c1"}]}}`},
+				{Type: "waiting_for_user", SessionID: "sess-1", MessageID: "msg-wait", Data: `{"cpn_id":"form-1","tips":"Where?","inputs":{"city":{"type":"line"}}}`},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gin.SetMode(gin.TestMode)
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest("POST", "/api/v1/agents/chat/completions",
+				strings.NewReader(`{"agent_id":"a1","query":"hello","stream":false}`))
+			c.Request.Header.Set("Content-Type", "application/json")
+			c.Set("user", &entity.User{ID: "u1"})
+			c.Set("user_id", "u1")
+
+			h := &AgentHandler{chatRunner: &stubChatRunner{events: tc.events}}
+			h.AgentChatCompletions(c)
+
+			var response struct {
+				Code int `json:"code"`
+				Data struct {
+					Event     string         `json:"event"`
+					MessageID string         `json:"message_id"`
+					SessionID string         `json:"session_id"`
+					Data      map[string]any `json:"data"`
+				} `json:"data"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+				t.Fatalf("decode response: %v body=%s", err, w.Body.String())
+			}
+			if response.Data.Event != "waiting_for_user" {
+				t.Fatalf("event = %q, want waiting_for_user; body=%s", response.Data.Event, w.Body.String())
+			}
+			if response.Data.Data["cpn_id"] != "form-1" || response.Data.Data["tips"] != "Where?" {
+				t.Fatalf("waiting_for_user data = %#v, want form payload", response.Data.Data)
+			}
+			if _, ok := response.Data.Data["inputs"].(map[string]any); !ok {
+				t.Fatalf("waiting_for_user inputs = %#v, want input schema", response.Data.Data["inputs"])
+			}
+			if response.Data.SessionID != "sess-1" || response.Data.MessageID != "msg-wait" {
+				t.Fatalf("ids = (%q, %q), want (sess-1, msg-wait)", response.Data.SessionID, response.Data.MessageID)
+			}
+			if tc.name == "pause after earlier message_end" {
+				if response.Data.Data["content"] != "Select a city" {
+					t.Fatalf("content = %#v, want accumulated message content", response.Data.Data["content"])
+				}
+				if response.Data.Data["reference"] == nil {
+					t.Fatal("accumulated reference lost from waiting_for_user payload")
+				}
+			}
+		})
+	}
+}
+
 func TestAgentChatCompletions_NonStreamingReturnsRunnerErrorAsMessage(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()

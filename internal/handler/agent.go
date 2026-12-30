@@ -1317,6 +1317,7 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 	structuredOutput := map[string]any{}
 	var runUsage any
 	var finalAns *canvas.RunEvent
+	var waitingForUser *canvas.RunEvent
 	hasEvents := false
 	for ev := range events {
 		h.persistAgentToolInvocations(c.Request.Context(), req.AgentID, ev)
@@ -1374,6 +1375,10 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 			copy := ev
 			finalAns = &copy
 		}
+		if ev.Type == "waiting_for_user" {
+			copy := ev
+			waitingForUser = &copy
+		}
 		if ev.Type == "workflow_finished" {
 			continue
 		}
@@ -1381,6 +1386,9 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 			copy := ev
 			finalAns = &copy
 		}
+	}
+	if waitingForUser != nil {
+		finalAns = waitingForUser
 	}
 
 	if !hasEvents || finalAns == nil {
