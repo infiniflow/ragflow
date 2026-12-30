@@ -700,51 +700,31 @@ func htmlTableImages(table *html.Node, state *htmlWalkState) []htmlTableImage {
 	var images []htmlTableImage
 	rowCount := 0
 	columnCounts := make(map[int]int)
-	var walk func(node *html.Node, row, column int)
-	walk = func(node *html.Node, row, column int) {
+	var walk func(node *html.Node, row, column int, nested bool)
+	walk = func(node *html.Node, row, column int, nested bool) {
 		if state.err != nil {
 			return
 		}
 		if node.Type == html.ElementNode {
 			switch node.Data {
+			case "table":
+				// ParseTableHTML folds nested tables into their enclosing cell.
+				// Keep finding images there without advancing the outer grid.
+				nested = node != table
 			case "tr":
-				rowCount++
-				row = rowCount
-				column = 0
+				if !nested {
+					rowCount++
+					row = rowCount
+					column = 0
+				}
 			case "td", "th":
-				columnCounts[row]++
-				column = columnCounts[row]
+				if !nested {
+					columnCounts[row]++
+					column = columnCounts[row]
+				}
 			case "img":
-				src := htmlAttribute(node, "src")
-				normalized, ref, ok := state.imageSource(src)
-				if !ok {
-					if state.err != nil {
-						return
-					}
-					if state.resolveImage != nil || state.resolveMedia != nil || state.skipImages {
-						// ParseTableHTML's cellText ignores <img>, so replace
-						// an unresolved table image with its Markdown reference.
-						alt := htmlAttribute(node, "alt")
-						replacement := alt
-						if shouldPreserveImageReference(src) {
-							replacement = "![" + alt + "](" + src + ")"
-						}
-						node.Type, node.Data, node.Attr = html.TextNode, replacement, nil
-					} else if media.IsDataImageSource(src) {
-						removeHTMLImageSource(node)
-					}
-				} else {
-					images = append(images, htmlTableImage{
-						src:    normalized,
-						ref:    ref,
-						alt:    htmlAttribute(node, "alt"),
-						row:    row,
-						column: column,
-					})
-					// The image is emitted as its own item below, so leave its
-					// alt text and table cell in the markup without duplicating
-					// the (potentially large) data URI.
-					removeHTMLImageSource(node)
+				if image, ok := state.resolveTableImage(node, row, column); ok {
+					images = append(images, image)
 				}
 			}
 		}
@@ -752,11 +732,38 @@ func htmlTableImages(table *html.Node, state *htmlWalkState) []htmlTableImage {
 			if state.err != nil {
 				return
 			}
-			walk(child, row, column)
+			walk(child, row, column, nested)
 		}
 	}
-	walk(table, 0, 0)
+	walk(table, 0, 0, false)
 	return images
+}
+
+func (s *htmlWalkState) resolveTableImage(node *html.Node, row, column int) (htmlTableImage, bool) {
+	src := htmlAttribute(node, "src")
+	normalized, ref, ok := s.imageSource(src)
+	if s.err != nil {
+		return htmlTableImage{}, false
+	}
+	alt := htmlAttribute(node, "alt")
+	if ok {
+		// The image is emitted separately. Leave its alt text in the markup
+		// without duplicating the (potentially large) data URI.
+		removeHTMLImageSource(node)
+		return htmlTableImage{src: normalized, ref: ref, alt: alt, row: row, column: column}, true
+	}
+	if s.resolveImage != nil || s.resolveMedia != nil || s.skipImages {
+		// ParseTableHTML's cellText ignores <img>, so replace an unresolved
+		// table image with its Markdown reference.
+		replacement := alt
+		if shouldPreserveImageReference(src) {
+			replacement = "![" + alt + "](" + src + ")"
+		}
+		node.Type, node.Data, node.Attr = html.TextNode, replacement, nil
+	} else if media.IsDataImageSource(src) {
+		removeHTMLImageSource(node)
+	}
+	return htmlTableImage{}, false
 }
 
 func removeHTMLImageSource(n *html.Node) {

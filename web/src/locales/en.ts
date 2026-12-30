@@ -1522,6 +1522,9 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       frequencyPenaltyMessage: 'Frequency penalty is required',
       frequencyPenaltyTip:
         'Similar to the presence penalty, this reduces the model’s tendency to repeat the same words frequently.',
+      repetitionPenalty: 'Repetition penalty',
+      repetitionPenaltyTip:
+        'Penalizes tokens that already appeared. 1 is neutral, higher values reduce repetition. Only enable it if your provider accepts this parameter, such as vLLM.',
       maxTokens: 'Max tokens',
       maxTokensMessage: 'Max tokens is required',
       maxTokensTip: `The maximum context size of the model; an invalid or incorrect value will cause an error. `,
@@ -4508,6 +4511,14 @@ Best for: Documents with flowing, contextually connected content — such as boo
       searchApiTimePeriodMonth: 'Past month',
       searchApiTimePeriodYear: 'Past year',
       searchApiApiKeyTip: 'Required. Create an API Key at searchapi.io.',
+      automatioSearch: 'Automatio',
+      automatioSearchDescription:
+        'Search the web with Automatio, an AI agent platform. Each result carries a title, URL, short preview and, when known, a date. Requires an API key.',
+      automatioCountryTip:
+        'Two-letter country code, such as us or de. Leave blank for no preference.',
+      automatioLanguageTip:
+        'Two-letter language code, such as en or de. Leave blank for no preference.',
+      automatioApiKeyTip: 'Required. Create an API key at automatio.ai.',
       serpWizSearch: 'SerpWiz',
       serpWizSearchDescription:
         'Search Google with the SerpWiz Search API. Each result carries a title, URL, description and, when known, a publication date. Requires an API key.',

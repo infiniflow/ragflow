@@ -212,7 +212,7 @@ func TestTokenizerComponent_Invoke_NilChunks(t *testing.T) {
 }
 
 func TestTokenizerComponent_Invoke_EmbeddingOnly(t *testing.T) {
-	extra := map[string]any{"cad": map[string]any{"sheet_id": "sheet-1"}}
+	extra := map[string]any{"source": map[string]any{"id": "source-1"}}
 	cIntf, err := NewTokenizerComponentWithResolver(map[string]any{
 		"search_method": []any{"embedding"},
 	}, func(ctx context.Context, _, _ string) (Embedder, string, error) {

@@ -36,12 +36,10 @@ const (
 
 // WithDatasetRewriteLock runs fn while no compile worker can write the dataset.
 //
-// It drops the live claim first (the cancelled batch is re-queued and
-// re-processed later, so nothing is lost) and then takes the per-dataset lock
-// the workers take before their destructive writes. That is the same pairing
-// RebuildDataset uses, and it is what makes clearing the wiki state safe: a
-// worker that already merged cannot write its contribution baseline back after
-// the clear, and one that starts later runs against the restored chunks.
+// It takes the per-dataset write fence used by workers and, for a standalone
+// rewrite, cancels the live claim while holding that fence. The requeued batch
+// cannot be claimed until the restore is finished, and a worker cannot write
+// its old contribution baseline after the clear.
 //
 // Without an installed scheduler (or with a scheduler that does not implement
 // the lock, as the nil assembly point does) fn runs unlocked: the caller is
@@ -57,10 +55,12 @@ func WithDatasetRewriteLock(ctx context.Context, datasetID string, guard Dataset
 	case DatasetRewriteLockOnly:
 		return claimer.WithDatasetLock(ctx, datasetID, func(string) error { return fn() })
 	default:
-		if err := claimer.CancelInflight(ctx, datasetID, ""); err != nil {
-			return err
-		}
-		return claimer.WithDatasetLock(ctx, datasetID, func(string) error { return fn() })
+		return claimer.WithDatasetLock(ctx, datasetID, func(string) error {
+			if err := claimer.CancelInflight(ctx, datasetID, ""); err != nil {
+				return err
+			}
+			return fn()
+		})
 	}
 }
 
@@ -69,8 +69,9 @@ type DatasetRewriteGuard int
 
 const (
 	// DatasetRewriteCancelAndLock is a standalone rewrite: the batch a worker
-	// holds in flight is requeued first, then the dataset's write lock is taken.
-	// This is what RebuildDataset and a restore that holds no lease use.
+	// holds in flight is requeued while the dataset's write fence is held. This
+	// prevents another worker from claiming it before the rewrite finishes. This
+	// is what RebuildDataset and a restore that holds no lease use.
 	DatasetRewriteCancelAndLock DatasetRewriteGuard = iota
 
 	// DatasetRewriteLockOnly is a rewrite whose lease was lost to someone else -
@@ -82,8 +83,8 @@ const (
 
 	// DatasetRewriteUnderLease is a rewrite that holds the dataset's lease. It
 	// takes neither step, because both would fight the lease: CancelInflight sees
-	// it as live and would clear it, and the row lock would put engine and
-	// object-store I/O inside a transaction that other lock takers wait on.
+	// it as live and would clear it, and taking the write fence would serialize
+	// the rewrite against a worker that already owns the lease.
 	// Nothing is lost - no worker can claim a leased dataset, and the batch one
 	// had in flight was requeued when the lease changed hands.
 	DatasetRewriteUnderLease

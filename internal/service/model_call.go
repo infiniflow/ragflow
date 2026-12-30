@@ -70,7 +70,7 @@ func (s *ModelCallService) ChatToModelWithMessages(ctx context.Context, modelRef
 		}, nil,
 		func(ctx context.Context, chatModel *modelModule.ChatModel) error {
 			populateModelUsage(ctx, usage, chatModel.Info(), chatModel.APIConfig, tenantID)
-			resp, invErr := chatModel.ChatWithMessages(ctx, messages, config, usage)
+			resp, invErr := chatModel.ChatWithMessages(ctx, messages, config, usage, modelModule.ModelCallTaskExternalModelAPI)
 			callCode = common.CodeServerError
 			if invErr != nil {
 				return invErr
@@ -111,7 +111,7 @@ func (s *ModelCallService) ChatToModelStreamWithSender(ctx context.Context, mode
 		func(ctx context.Context, chatModel *modelModule.ChatModel) error {
 			populateModelUsage(ctx, usage, chatModel.Info(), chatModel.APIConfig, tenantID)
 			callCode = common.CodeServerError
-			if invErr := chatModel.ChatStreamlyWithSender(ctx, messages, config, usage, wrappedSender); invErr != nil {
+			if invErr := chatModel.ChatStreamlyWithSender(ctx, messages, config, usage, wrappedSender, modelModule.ModelCallTaskExternalModelAPI); invErr != nil {
 				return invErr
 			}
 			callCode = common.CodeSuccess
@@ -155,7 +155,7 @@ func (s *ModelCallService) EmbedText(ctx context.Context, modelRef string, texts
 				return verr
 			}
 			callCode = common.CodeServerError
-			embeds, invErr := embeddingModel.Embed(ctx, modelModule.EmbedRequest{Texts: texts}, config, nil)
+			embeds, invErr := embeddingModel.Embed(ctx, modelModule.EmbedRequest{Texts: texts}, config, nil, modelModule.ModelCallTaskExternalModelAPI)
 			if invErr != nil {
 				return invErr
 			}

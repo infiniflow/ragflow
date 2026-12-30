@@ -60,7 +60,7 @@ func GenerateRelatedQuestions(ctx context.Context, question, searchID string, se
 	// flips inactive and retries on the next member.
 	var response *modelModule.ChatResponse
 	err = chatRef.Invoke(ctx, func(ctx context.Context, chatModel *modelModule.ChatModel) error {
-		r, callErr := chatModel.ChatWithMessages(ctx, messages, relatedQuestionsConfig(searchConfig), nil)
+		r, callErr := chatModel.ChatWithMessages(ctx, messages, relatedQuestionsConfig(searchConfig), nil, modelModule.ModelCallTaskRelatedQuestions)
 		response = r
 		return callErr
 	})

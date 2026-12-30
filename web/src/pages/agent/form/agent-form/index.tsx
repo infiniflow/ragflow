@@ -191,7 +191,10 @@ function AgentForm({ node }: INextOperatorForm) {
       <Form {...form}>
         <FormWrapper>
           {isSubAgent && <DescriptionField></DescriptionField>}
-          <LargeModelFormField resourceTenantId={resourceTenantId} />
+          <LargeModelFormField
+            resourceTenantId={resourceTenantId}
+            showRepetitionPenalty
+          />
           {findLlmByUuid(llmId)?.model_type?.includes('vlm') && (
             <QueryVariable
               name="visual_files_var"

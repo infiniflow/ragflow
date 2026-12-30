@@ -33,8 +33,9 @@ const (
 // post-processing consumer. It is the scheduling system of record together with
 // KnowledgeCompileBacklog and
 // KnowledgeCompileInflight. The claim_* fields hold the owner/lease used for
-// crash recovery. NATS notify is only a wake-up; same-KB serialization comes
-// from locking this row before changing either queue, not from the broker.
+// crash recovery. NATS notify is only a wake-up; publishers serialize queue
+// positions and scheduler state by locking this row. Destructive writes use the
+// separate KnowledgeCompileWriteLock fence.
 type KnowledgeCompileDataset struct {
 	DatasetID      string     `gorm:"primaryKey;column:dataset_id;size:64" json:"dataset_id"`
 	TenantID       string     `gorm:"column:tenant_id;size:64;not null;default:''" json:"tenant_id"`
@@ -66,6 +67,17 @@ type KnowledgeCompileDataset struct {
 
 // TableName pins the scheduling table name.
 func (KnowledgeCompileDataset) TableName() string { return "knowledge_compile_docs" }
+
+// KnowledgeCompileWriteLock is the per-dataset cross-process fence for
+// destructive knowledge-compile writes and rewrites. It is kept separate from
+// KnowledgeCompileDataset so queue publishers and lease heartbeats do not wait
+// for engine I/O performed while this lock is held.
+type KnowledgeCompileWriteLock struct {
+	DatasetID string `gorm:"primaryKey;column:dataset_id;size:64" json:"dataset_id"`
+}
+
+// TableName pins the per-dataset write-lock table name.
+func (KnowledgeCompileWriteLock) TableName() string { return "knowledge_compile_write_locks" }
 
 // KnowledgeCompileEntry is an ordered queue event. Duplicate document events
 // are allowed; neither queue has a primary key. Positions are allocated while

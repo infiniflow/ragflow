@@ -47,6 +47,29 @@ func tenantPDFParserEngine(provider string) string {
 	return ""
 }
 
+// These whole-page OCR drivers require an explicit engine and a separate
+// model selector. A stale layout_recognizer alone must not activate them.
+func explicitPDFOCRProvider(name string) string {
+	switch strings.ToLower(name) {
+	case "xiaomiocr":
+		return "XiaomiOCR"
+	case "ovisocr3":
+		return "OvisOCR3"
+	}
+	return ""
+}
+
+func dispatchExplicitPageOCR(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID, provider string, setup schema.ParserSetup) (parser.ParseResult, error) {
+	selector := strings.TrimSpace(getStringOr(setup, "layout_recognizer", ""))
+	if selector == "" {
+		return parser.ParseResult{}, fmt.Errorf("parser: %s requires layout_recognizer", provider)
+	}
+	if db == nil {
+		return parser.ParseResult{}, fmt.Errorf("parser: %s model resolution requires a database", provider)
+	}
+	return dispatchSelectedOCRPDF(ctx, db, filename, binary, tenantID, selector, provider, setup)
+}
+
 var errStalePDFLayout = errors.New("parser: deleted layout model for plain text")
 
 // maybeDispatchTenantPDFParser resolves an explicit model at execution time.
@@ -54,12 +77,8 @@ var errStalePDFLayout = errors.New("parser: deleted layout model for plain text"
 // reference never falls back to another instance, environment settings or VLM.
 func maybeDispatchTenantPDFParser(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID string, setup schema.ParserSetup) (parser.ParseResult, bool, error) {
 	method := strings.TrimSpace(getStringOr(setup, "parse_method", ""))
-	if strings.EqualFold(method, "xiaomiocr") {
-		selector := strings.TrimSpace(getStringOr(setup, "layout_recognizer", ""))
-		if selector == "" {
-			return parser.ParseResult{}, true, fmt.Errorf("parser: XiaomiOCR requires layout_recognizer")
-		}
-		res, err := dispatchSelectedOCRPDF(ctx, db, filename, binary, tenantID, selector, "XiaomiOCR", setup)
+	if provider := explicitPDFOCRProvider(method); provider != "" {
+		res, err := dispatchExplicitPageOCR(ctx, db, filename, binary, tenantID, provider, setup)
 		return res, true, err
 	}
 	selector, selected := resolvePDFVisionModelID(setup)

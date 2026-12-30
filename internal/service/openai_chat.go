@@ -135,11 +135,12 @@ type OpenAIChatRequest struct {
 	ExtraBody interface{}              `json:"extra_body,omitempty"`
 	Reasoning interface{}              `json:"reasoning,omitempty"`
 
-	Temperature      *float64 `json:"temperature,omitempty"`
-	TopP             *float64 `json:"top_p,omitempty"`
-	FrequencyPenalty *float64 `json:"frequency_penalty,omitempty"`
-	PresencePenalty  *float64 `json:"presence_penalty,omitempty"`
-	MaxTokens        *int     `json:"max_tokens,omitempty"`
+	Temperature       *float64 `json:"temperature,omitempty"`
+	TopP              *float64 `json:"top_p,omitempty"`
+	FrequencyPenalty  *float64 `json:"frequency_penalty,omitempty"`
+	RepetitionPenalty *float64 `json:"repetition_penalty,omitempty"`
+	PresencePenalty   *float64 `json:"presence_penalty,omitempty"`
+	MaxTokens         *int     `json:"max_tokens,omitempty"`
 }
 
 func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, chatID string, bodyBytes []byte) {
@@ -170,8 +171,8 @@ func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, chatID string,
 		s.writeDataError(c, "You have to provide messages.")
 		return
 	}
-	if req.MaxTokens != nil && *req.MaxTokens <= 0 {
-		s.writeArgError(c, "`max_tokens` must be greater than 0.")
+	if err := validateGenerationLimits(req.MaxTokens, req.RepetitionPenalty); err != nil {
+		s.writeArgError(c, err.Error())
 		return
 	}
 
@@ -278,7 +279,7 @@ func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, chatID string,
 			s.writeArgError(c, fmt.Sprintf("`llm_id` %s doesn't exist", req.Model))
 			return
 		}
-		dialog.LLMID = resolvedModel
+		overrideDialogModel(permission.WithTenantID(ctx, dialog.TenantID), s.pipeline.ModelFactory, dialog, resolvedModel)
 	}
 
 	genCfg := extractGenerationConfig(&req)
@@ -651,6 +652,9 @@ func extractGenerationConfig(req *OpenAIChatRequest) map[string]interface{} {
 	}
 	if req.FrequencyPenalty != nil {
 		cfg["frequency_penalty"] = *req.FrequencyPenalty
+	}
+	if req.RepetitionPenalty != nil {
+		cfg["repetition_penalty"] = *req.RepetitionPenalty
 	}
 	if req.PresencePenalty != nil {
 		cfg["presence_penalty"] = *req.PresencePenalty

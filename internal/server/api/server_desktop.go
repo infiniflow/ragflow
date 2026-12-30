@@ -250,11 +250,21 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 		IdleTimeout:  120 * time.Second,
 	}
 	apiListener, err := net.Listen("tcp", addr)
+	if err != nil && arguments.Port == nil {
+		// A daemon left running by a closed UI may still own the preferred port,
+		// or another local service may hold 9380. Unforced desktop starts fall
+		// back to an ephemeral loopback port and publish it in daemon.json.
+		fallbackAddr := "127.0.0.1:0"
+		common.Warn(fmt.Sprintf("API port %s unavailable (%v); falling back to %s", addr, err, fallbackAddr))
+		addr = fallbackAddr
+		apiListener, err = net.Listen("tcp", addr)
+	}
 	if err != nil {
 		return fmt.Errorf("listen API server on %s: %w", addr, err)
 	}
 	defer apiListener.Close()
 	bootstrap.SetDesktopBoundAPIAddr(apiListener.Addr().String())
+	srv.Addr = apiListener.Addr().String()
 
 	errorChannel := make(chan error, 2)
 
@@ -299,7 +309,7 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 			"    /_/ |_|/_/  |_|\\____//_/    /_/ \\____/ |__/|__/\n",
 	)
 	common.Info(fmt.Sprintf("RAGFlow Go Version: %s", common.GetRAGFlowVersion()))
-	common.Info(fmt.Sprintf("Server starting on port: %d", apiServerConfig.HTTPPort))
+	common.Info(fmt.Sprintf("Server starting on address: %s", apiListener.Addr().String()))
 
 	// Start server in a goroutine
 	go bootstrap.Serve(serverName, srv, apiListener, errorChannel)
