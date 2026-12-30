@@ -79,6 +79,10 @@ func ParseTableHTMLWithContext(ctx context.Context, s string, budget *SpanBudget
 	if err != nil {
 		return nil, err
 	}
+	return parseTableDocument(ctx, doc, budget, isBlockTag)
+}
+
+func parseTableDocument(ctx context.Context, doc *html.Node, budget *SpanBudget, isBlockTag func(string) bool) (*entity.TableData, error) {
 	var rows [][]CellInput
 	var headerFlags []bool
 	// rowScopedFlags[i] reports whether rows[i] contains a row/rowgroup-scoped

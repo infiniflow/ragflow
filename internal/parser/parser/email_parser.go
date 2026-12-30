@@ -158,24 +158,7 @@ func (p *EmailParser) parseEmail(ctx context.Context, filename string, data []by
 			if err := ctx.Err(); err != nil {
 				return ParseResult{Err: fmt.Errorf("email: HTML body: %w", err)}
 			}
-			var parts []string
-			seenTable := false
-			for _, item := range MapsToItems(body) {
-				switch item := item.(type) {
-				case TextItem:
-					if !seenTable {
-						parts = append(parts, item.Text)
-					} else {
-						bodyItems = append(bodyItems, item.ToMap())
-					}
-				case TableItem:
-					seenTable = true
-					bodyItems = append(bodyItems, item.ToMap())
-				}
-			}
-			// Keep leading prose on the email item; retain tables and following
-			// blocks in source order for the chunker's structured-table path.
-			content["text"] = strings.Join(parts, "\n")
+			content["text"], bodyItems = splitEmailBody(MapsToItems(body))
 		}
 	}
 
@@ -202,6 +185,28 @@ func (p *EmailParser) parseEmail(ctx context.Context, filename string, data []by
 		File: map[string]any{"name": filename},
 		JSON: MapsToItems(items),
 	}
+}
+
+// splitEmailBody keeps leading prose on the email item and returns tables
+// and following blocks in source order for the chunker.
+func splitEmailBody(items []DocItem) (string, []map[string]any) {
+	var bodyItems []map[string]any
+	var parts []string
+	seenTable := false
+	for _, item := range items {
+		switch item := item.(type) {
+		case TextItem:
+			if !seenTable {
+				parts = append(parts, item.Text)
+			} else {
+				bodyItems = append(bodyItems, item.ToMap())
+			}
+		case TableItem:
+			seenTable = true
+			bodyItems = append(bodyItems, item.ToMap())
+		}
+	}
+	return strings.Join(parts, "\n"), bodyItems
 }
 
 // searchableEmailHeaders returns the user-facing headers as a separate JSON
@@ -848,30 +853,11 @@ func (p *EmailParser) rechunkEmailAttachments(ctx context.Context, content map[s
 		return nil, nil
 	}
 
-	raw, ok := content["attachments"].([]map[string]any)
-	if !ok || len(raw) == 0 {
-		return nil, nil
-	}
-
+	attachments, _ := content["attachments"].([]map[string]any)
 	var extra []map[string]any
-	for _, att := range raw {
-		fn, _ := att["filename"].(string)
-		payload, _ := att["payload"].(string)
-		// Prefer the byte-exact raw bytes (when present) so a re-parsed
-		// attachment is not silently corrupted by a prior charset decode.
-		if rawPayload, ok := att["raw"].(string); ok && rawPayload != "" {
-			payload = rawPayload
-		}
-		if fn == "" || payload == "" {
-			// Empty payload (e.g. an embedded .msg with no exposed bytes) or
-			// a missing filename — nothing to re-parse.
-			continue
-		}
-		if len(payload) > maxRechunkPayloadBytes {
-			// Too large to re-parse inline; re-chunking re-runs the heavy
-			// parsers (PDF/OCR/...), which would otherwise dominate or stall
-			// ingestion on a single huge attachment. The attachment remains
-			// referenced in metadata.
+	for _, att := range attachments {
+		fn, payload, ok := attachmentForRechunk(att)
+		if !ok {
 			continue
 		}
 		ft := utility.GetFileType(fn)
@@ -921,17 +907,32 @@ func (p *EmailParser) rechunkEmailAttachments(ctx context.Context, content map[s
 			continue
 		}
 
-		for _, it := range res.JSON {
-			if table, ok := it.(TableItem); ok && ft == utility.FileTypeEMAIL {
-				extra = append(extra, table.ToMap())
-				continue
-			}
-			if t, ok := it.ToMap()["text"].(string); ok {
-				if t = strings.TrimSpace(t); t != "" {
-					extra = append(extra, NewTextJSONItem(t).ToMap())
-				}
+		extra = appendAttachmentItems(extra, res.JSON, ft)
+	}
+	return extra, nil
+}
+
+func attachmentForRechunk(att map[string]any) (filename, payload string, ok bool) {
+	filename, _ = att["filename"].(string)
+	// Prefer original bytes to avoid re-parsing a charset-decoded payload.
+	payload, _ = att["raw"].(string)
+	if payload == "" {
+		payload, _ = att["payload"].(string)
+	}
+	return filename, payload, filename != "" && payload != "" && len(payload) <= maxRechunkPayloadBytes
+}
+
+func appendAttachmentItems(extra []map[string]any, items []DocItem, ft utility.FileType) []map[string]any {
+	for _, it := range items {
+		if table, ok := it.(TableItem); ok && ft == utility.FileTypeEMAIL {
+			extra = append(extra, table.ToMap())
+			continue
+		}
+		if t, ok := it.ToMap()["text"].(string); ok {
+			if t = strings.TrimSpace(t); t != "" {
+				extra = append(extra, NewTextJSONItem(t).ToMap())
 			}
 		}
 	}
-	return extra, nil
+	return extra
 }

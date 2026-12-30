@@ -45,16 +45,9 @@ func TestGeneralChunkerKeepsHTMLOnlyEmailBody(t *testing.T) {
 			if table, ok := parsed.JSON[1].(parser.TableItem); !ok || table.Table == nil {
 				t.Fatalf("expected structured table, got %#v", parsed.JSON[1])
 			}
-			component, err := NewGeneralChunker(map[string]any{"chunk_token_size": 512})
-			if err != nil {
-				t.Fatal(err)
-			}
-			out, err := component.Invoke(t.Context(), nil, map[string]any{
+			out := invokeGeneralChunker(t, map[string]any{
 				"name": "notice.eml", "file_type": "email", "json": parsed.JSON,
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
 			text := strings.Join(outputTexts(t, out), "\n")
 			for _, want := range []string{"Shipment FX0225 arrives on Friday.", "Contact: Alice & Bob.", "Hangzhou", "22393", "Please confirm receipt."} {
 				if !strings.Contains(text, want) {
