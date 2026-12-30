@@ -2369,7 +2369,7 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 		"chunk_order_int":      chunkOrder,
 		"important_kwd":        importantKeywords,
 		"question_kwd":         questionKwd,
-		"create_time":          now.Format(time.RFC3339),
+		"create_time":          now.Format("2006-01-02 15:04:05"),
 		"create_timestamp_flt": float64(now.UnixNano()) / float64(time.Second),
 		"kb_id":                req.DatasetID,
 		"docnm_kwd":            docName,
