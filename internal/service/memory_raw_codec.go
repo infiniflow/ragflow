@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -35,7 +34,6 @@ type memoryRawTurnMeta struct {
 	AssistantStart int
 	AssistantEnd   int
 	ConversationAt string
-	Execution      map[string][][2]int
 }
 
 type memoryRenderedRaw struct {
@@ -43,10 +41,7 @@ type memoryRenderedRaw struct {
 	Turns   []memoryRawTurnMeta
 }
 
-// renderMemoryRawContent renders a batch with the exact baseline transcript
-// shape while recording each turn's answer spans. Optional execution evidence
-// is appended inside its turn only when the input passes validation; malformed
-// execution data is omitted without discarding the question and answer.
+// Raw and the compiler share one transcript so evidence byte ranges address the stored text.
 func renderMemoryRawContent(turns []MemoryTurn) memoryRenderedRaw {
 	var b strings.Builder
 	rendered := make([]memoryRawTurnMeta, 0, len(turns))
@@ -58,9 +53,6 @@ func renderMemoryRawContent(turns []MemoryTurn) memoryRenderedRaw {
 			AssistantStart: assistantStart,
 			AssistantEnd:   assistantEnd,
 			ConversationAt: memoryRawTurnTime(turn),
-		}
-		if execution := normalizeMemoryTurnExecution(turn.Execution); len(execution) > 0 {
-			meta.Execution = appendMemoryTurnExecution(&b, execution)
 		}
 		rendered = append(rendered, meta)
 	}
@@ -74,63 +66,12 @@ func memoryRawTurnTime(turn MemoryTurn) string {
 	return turn.CreatedAt
 }
 
-func validMemorySectionKind(kind string) bool {
-	return kind != "" && strings.TrimSpace(kind) == kind && !strings.ContainsAny(kind, "[]\r\n") && utf8.ValidString(kind)
-}
-
-// Merge adjacent sections only. An intervening edit separates two reads,
-// and repeated attempts remain visible in the text.
-func normalizeMemoryTurnExecution(sections []MemoryExecutionSection) []MemoryExecutionSection {
-	if len(sections) == 0 {
-		return nil
-	}
-	var merged []MemoryExecutionSection
-	for i := 0; i < len(sections); {
-		kind := sections[i].Kind
-		if !validMemorySectionKind(kind) {
-			return nil
-		}
-		j := i
-		var text strings.Builder
-		for j < len(sections) && sections[j].Kind == kind {
-			value := sections[j].Text
-			if value == "" || !utf8.ValidString(value) {
-				return nil
-			}
-			if j > i {
-				text.WriteByte('\n')
-			}
-			text.WriteString(value)
-			j++
-		}
-		merged = append(merged, MemoryExecutionSection{Kind: kind, Text: text.String()})
-		i = j
-	}
-	return merged
-}
-
-func appendMemoryTurnExecution(b *strings.Builder, sections []MemoryExecutionSection) map[string][][2]int {
-	spans := make(map[string][][2]int)
-	for _, section := range sections {
-		b.WriteString("\n[")
-		b.WriteString(section.Kind)
-		b.WriteString("]\n")
-		start := b.Len()
-		b.WriteString(section.Text)
-		spans[section.Kind] = append(spans[section.Kind], [2]int{start, b.Len()})
-	}
-	return spans
-}
-
 // encodeMemoryRawMeta renders the raw row's meta JSON. Only parent Raw rows
 // carry turn metadata; transcript chunks never call this helper.
 func encodeMemoryRawMeta(turns []memoryRawTurnMeta, reference time.Time, original string) (string, error) {
 	encoded := make([][]any, 0, len(turns))
 	for _, turn := range turns {
 		columns := []any{turn.UserStart, turn.UserEnd, turn.AssistantStart, turn.AssistantEnd, turn.ConversationAt}
-		if execution := turn.Execution; execution != nil {
-			columns = append(columns, execution)
-		}
 		encoded = append(encoded, columns)
 	}
 	if len(encoded) == 0 {
@@ -148,9 +89,6 @@ func encodeMemoryRawMeta(turns []memoryRawTurnMeta, reference time.Time, origina
 }
 
 // decodeMemoryRawTurns restores the batch from a raw row's content and meta.
-// Every range is validated against the full content and UTF-8 rune
-// boundaries; an invalid optional execution object is ignored without
-// discarding its valid question and answer.
 func decodeMemoryRawTurns(content, meta string) ([]MemoryTurn, memoryConversationClock, error) {
 	if !utf8.ValidString(content) {
 		return nil, memoryConversationClock{}, errors.New("memory raw: content is not valid UTF-8")
@@ -181,22 +119,13 @@ func decodeMemoryRawTurns(content, meta string) ([]MemoryTurn, memoryConversatio
 			return nil, memoryConversationClock{}, errors.New("overlapping raw turn spans")
 		}
 		previousEnd = end
-		if len(columns) == 6 {
-			limit := len(content)
-			if index+1 < len(envelope.Turns) {
-				if next := envelope.Turns[index+1]; len(next) > 0 {
-					limit, _ = memoryOffset(next[0])
-				}
-			}
-			turn.Execution = decodeMemoryTurnExecution(content, columns[5], end, limit)
-		}
 		turns = append(turns, turn)
 	}
 	return turns, memoryConversationClock{at: envelope.Reference, original: envelope.Original, valid: !envelope.Reference.IsZero()}, nil
 }
 
 func decodeMemoryTurn(content string, columns []any, index int) (MemoryTurn, int, int, error) {
-	if len(columns) < 5 || len(columns) > 6 {
+	if len(columns) != 5 {
 		return MemoryTurn{}, 0, 0, fmt.Errorf("memory raw: turn %d has invalid columns", index)
 	}
 	userStart, ok1 := memoryOffset(columns[0])
@@ -250,46 +179,4 @@ func validateMemorySpan(content string, start, end int) error {
 		return errors.New("range is not valid UTF-8")
 	}
 	return nil
-}
-
-func decodeMemoryTurnExecution(content string, raw any, lower, upper int) []MemoryExecutionSection {
-	object, _ := raw.(map[string]any)
-	type span struct {
-		kind       string
-		start, end int
-	}
-	var spans []span
-	for kind, value := range object {
-		ranges, _ := value.([]any)
-		if !validMemorySectionKind(kind) || len(ranges) == 0 {
-			return nil
-		}
-		for _, pair := range ranges {
-			start, end, ok := decodeMemorySpanValue(pair)
-			if !ok || start < lower || start >= end || end > upper || validateMemorySpan(content, start, end) != nil {
-				return nil
-			}
-			spans = append(spans, span{kind, start, end})
-		}
-	}
-	sort.Slice(spans, func(i, j int) bool { return spans[i].start < spans[j].start })
-	var sections []MemoryExecutionSection
-	for _, s := range spans {
-		if s.start < lower {
-			return nil
-		}
-		sections = append(sections, MemoryExecutionSection{Kind: s.kind, Text: content[s.start:s.end]})
-		lower = s.end
-	}
-	return sections
-}
-
-func decodeMemorySpanValue(value any) (int, int, bool) {
-	pair, ok := value.([]any)
-	if !ok || len(pair) != 2 {
-		return 0, 0, false
-	}
-	start, a := memoryOffset(pair[0])
-	end, b := memoryOffset(pair[1])
-	return start, end, a && b
 }

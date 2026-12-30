@@ -99,9 +99,6 @@ func encodeMemoryTurnsForInput(turns []MemoryTurn) []map[string]any {
 		if turn.OriginalConversationAt != "" {
 			item["original_conversation_at"] = turn.OriginalConversationAt
 		}
-		if len(turn.Execution) > 0 {
-			item["execution"] = turn.Execution
-		}
 		encoded = append(encoded, item)
 	}
 	return encoded
@@ -131,18 +128,6 @@ func decodeMemoryTurnsFromInput(value any) []MemoryTurn {
 			AgentResponse:          stringFromJSONMap(item, "agent_response"),
 			CreatedAt:              stringFromJSONMap(item, "conversation_at"),
 			OriginalConversationAt: stringFromJSONMap(item, "original_conversation_at"),
-		}
-		switch sections := item["execution"].(type) {
-		case []MemoryExecutionSection:
-			turn.Execution = sections
-		case []any:
-			for _, value := range sections {
-				section, _ := value.(map[string]any)
-				kind, _ := section["kind"].(string)
-				text, _ := section["text"].(string)
-				turn.Execution = append(turn.Execution, MemoryExecutionSection{Kind: kind, Text: text})
-			}
-			turn.Execution = normalizeMemoryTurnExecution(turn.Execution)
 		}
 		turns = append(turns, turn)
 	}

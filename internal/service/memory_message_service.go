@@ -74,15 +74,6 @@ type MemoryTurn struct {
 	AgentResponse          string
 	CreatedAt              string
 	OriginalConversationAt string
-	// Execution is the optional, already sanitized execution context carried
-	// into the raw row's sixth meta column. Ordinary API callers need not set it.
-	Execution []MemoryExecutionSection
-}
-
-// MemoryExecutionSection carries cleaned text in the order emitted by the host.
-type MemoryExecutionSection struct {
-	Kind string `json:"kind"`
-	Text string `json:"text"`
 }
 
 // turns returns the message as a list of turns, so callers that predate batching
@@ -313,12 +304,7 @@ func (s *MemoryMessageService) queueSaveToMemoryTask(ctx context.Context, memory
 	if key == "" {
 		key = newUUIDString()
 	}
-	turns := append([]MemoryTurn(nil), msg.turns()...)
-	for i := range turns {
-		turns[i].Execution = normalizeMemoryTurnExecution(turns[i].Execution)
-	}
-	msg.Turns = turns
-	fields := []any{msg.UserID, msg.AgentID, msg.SessionID, turns}
+	fields := []any{msg.UserID, msg.AgentID, msg.SessionID, msg.turns()}
 	if fallback := msg.fallbackTime(); fallback != "" {
 		fields = append(fields, fallback)
 	}

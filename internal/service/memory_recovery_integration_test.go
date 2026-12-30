@@ -28,7 +28,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -540,12 +539,8 @@ func TestMemoryRawEngine(t *testing.T) {
 			svc := NewMemoryMessageService(NewMemoryService(db, store))
 			svc.taskPublisher = &recordingTaskPublisher{}
 			msg := MemoryMessage{AgentID: "agent", UserID: "user", SessionID: "s"}
-			var sections []MemoryExecutionSection
-			for range 7 {
-				sections = append(sections, MemoryExecutionSection{"read", "中文🙂"}, MemoryExecutionSection{"test", "ok"})
-			}
 			for i := 0; i < 200; i++ {
-				msg.Turns = append(msg.Turns, MemoryTurn{UserInput: "中文🙂", AgentResponse: "reply", Execution: sections})
+				msg.Turns = append(msg.Turns, MemoryTurn{UserInput: "中文🙂", AgentResponse: fmt.Sprintf("reply %d", i)})
 			}
 			projection, r := newMemoryTaskPair("raw", id, 1001, memoryNow())
 			r.Kind, r.State = entity.MemoryTaskKindRaw, entity.MemoryTaskStatePreparing
@@ -587,7 +582,7 @@ func TestMemoryRawEngine(t *testing.T) {
 				}
 			}
 			restored, err := svc.memories.readRawMemoryMessage(ctx, tenant, id, 1001)
-			if err != nil || len(restored.Turns) != 200 || !slices.Equal(restored.Turns[199].Execution, sections) {
+			if err != nil || len(restored.Turns) != 200 || restored.Turns[199] != msg.Turns[199] {
 				t.Fatal(len(restored.Turns), err)
 			}
 			deadline := time.Now().Add(12 * time.Second)

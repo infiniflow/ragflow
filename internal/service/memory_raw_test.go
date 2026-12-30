@@ -18,7 +18,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -58,8 +57,8 @@ func TestMemoryRawHandoff(t *testing.T) {
 	pub := &recordingTaskPublisher{}
 	svc.taskPublisher = pub
 	msg := MemoryMessage{AgentID: "agent", SessionID: "session", Turns: []MemoryTurn{
-		{UserInput: " 你好🙂\nAgent Response: ", AgentResponse: " \n ", Execution: []MemoryExecutionSection{{"read", "读🙂"}, {"read", "读🙂"}, {"edit", "修改"}, {"read", "检查"}}},
-		{UserInput: "next", AgentResponse: strings.Repeat("二", 60), Execution: []MemoryExecutionSection{{"", "invalid"}}},
+		{UserInput: " 你好🙂\nAgent Response: ", AgentResponse: " \n "},
+		{UserInput: "next", AgentResponse: strings.Repeat("二", 60)},
 	}}
 	accept := func() AcceptedMemoryTask {
 		res, err := svc.queueSaveToMemoryTask(ctx, []string{"mem-1"}, msg, "same")
@@ -148,7 +147,7 @@ func TestMemoryRawHandoff(t *testing.T) {
 		t.Fatal(tasks, err)
 	}
 	restored, err := svc.memories.readRawMemoryMessage(ctx, "tenant-1", f.MemoryID, f.SourceID)
-	if err != nil || renderTranscript(restored.Turns) != renderTranscript(msg.Turns) || !slices.Equal(restored.Turns[0].Execution, []MemoryExecutionSection{{"read", "读🙂\n读🙂"}, {"edit", "修改"}, {"read", "检查"}}) || restored.Turns[1].Execution != nil {
+	if err != nil || renderTranscript(restored.Turns) != renderTranscript(msg.Turns) {
 		t.Fatal(restored, err)
 	}
 	store.sources[docs[0].DocumentID]["status"] = false
@@ -237,37 +236,26 @@ func TestMemoryRawConcurrentReplayAndPartialRetry(t *testing.T) {
 	}
 }
 
-func TestMemoryRawSectionOrder(t *testing.T) {
-	rendered := renderMemoryRawContent([]MemoryTurn{
-		{UserInput: "问", AgentResponse: "答", Execution: []MemoryExecutionSection{{"read", "甲🙂"}, {"read", "乙"}, {"edit", "改动"}, {"read", "确认"}}},
-		{UserInput: "next", AgentResponse: "ok"},
-	})
-	meta, err := encodeMemoryRawMeta(rendered.Turns, time.Time{}, "")
-	if err != nil {
-		t.Fatal(err)
+func TestMemoryRawEvidenceOffsets(t *testing.T) {
+	turns := []MemoryTurn{
+		{UserInput: "你好🙂", AgentResponse: "第一轮", CreatedAt: "2026-03-01 10:00:00"},
+		{UserInput: "下一步？", AgentResponse: "确认结果"},
 	}
-	var envelope struct {
-		Turns [][]json.RawMessage `json:"turns"`
+	raw := renderMemoryRawContent(turns)
+	conversation := renderTranscript(turns)
+	if raw.Content != conversation {
+		t.Fatalf("raw %q differs from compiler transcript %q", raw.Content, conversation)
 	}
-	if err := json.Unmarshal([]byte(meta), &envelope); err != nil || len(envelope.Turns) != 2 || len(envelope.Turns[0]) != 6 || len(envelope.Turns[1]) != 5 {
-		t.Fatal(meta, err)
+	units := component.BuildMemoryTranscriptUnits(conversation, toComponentTranscriptTurns(turns))
+	windows := component.SplitConversationWindows(conversation, units, component.MemoryWindowOptions{WindowTurns: 1})
+	sources := component.BuildMemoryWindowSources("task", conversation, units, windows)
+	if len(sources) != len(turns) {
+		t.Fatalf("got %d windows, want %d", len(sources), len(turns))
 	}
-	var spans map[string][][2]int
-	if err := json.Unmarshal(envelope.Turns[0][5], &spans); err != nil || len(spans) != 2 || len(spans["read"]) != 2 || len(spans["edit"]) != 1 {
-		t.Fatal(meta, err)
-	}
-	first := spans["read"][0]
-	if rendered.Content[first[0]:first[1]] != "甲🙂\n乙" || strings.Contains(meta, "甲") {
-		t.Fatal(meta, rendered.Content)
-	}
-	turns, _, err := decodeMemoryRawTurns(rendered.Content, meta)
-	if err != nil || !slices.Equal(turns[0].Execution, []MemoryExecutionSection{{"read", "甲🙂\n乙"}, {"edit", "改动"}, {"read", "确认"}}) || renderMemoryRawContent(turns).Content != rendered.Content {
-		t.Fatal(turns, err)
-	}
-	for _, bad := range []string{`{"read":[[2,6]]}`, `{"read":[[2,4]],"edit":[[3,5]]}`, `{"read":[[2,3.5]]}`} {
-		turns, _, err := decodeMemoryRawTurns("qa123QB", `{"turns":[[0,1,1,2,"",`+bad+`],[5,6,6,7,""]]}`)
-		if err != nil || turns[0].Execution != nil || turns[1].UserInput != "Q" {
-			t.Fatal(turns, err)
+	for i, source := range sources {
+		got := memoryAnswerSliceSnippet(raw.Content, source.StartByte, source.EndByte)
+		if want := renderTranscript(turns[i : i+1]); got != want {
+			t.Fatalf("turn %d evidence = %q, want %q", i, got, want)
 		}
 	}
 }
@@ -278,8 +266,8 @@ func TestMemoryRawMalformedOffsets(t *testing.T) {
 			t.Fatal(meta)
 		}
 	}
-	turns, _, err := decodeMemoryRawTurns("中x", `{"turns":[[0,3,3,4,"",{"read":[[1,3]]}]]}`)
-	if err != nil || turns[0].UserInput != "中" || turns[0].AgentResponse != "x" || turns[0].Execution != nil {
+	turns, _, err := decodeMemoryRawTurns("中x", `{"turns":[[0,3,3,4,""]]}`)
+	if err != nil || turns[0].UserInput != "中" || turns[0].AgentResponse != "x" {
 		t.Fatal(turns, err)
 	}
 }
