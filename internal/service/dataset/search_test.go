@@ -93,6 +93,72 @@ func TestSearchDatasetsResolvesSavedRerankerInSearchTenant(t *testing.T) {
 	}
 }
 
+func TestApplySavedSearchConfigHonorsExplicitRequest(t *testing.T) {
+	cfg := map[string]interface{}{
+		"similarity_threshold":     0.1,
+		"vector_similarity_weight": 0.2,
+		"top_k":                    float64(42),
+		"rerank_candidates_count":  float64(42),
+		"cross_languages":          []interface{}{"en"},
+		"keyword":                  true,
+		"rerank_id":                "cfg-model",
+		"meta_data_filter":         map[string]interface{}{"method": "manual", "source": "cfg"},
+		"chat_id":                  "chat-1",
+	}
+	st, wt, top, cand := 0.9, 0.8, 256, 128
+	kw := false
+	reqModel := "req-model"
+	req := &service.SearchDatasetsRequest{
+		SimilarityThreshold:    &st,
+		VectorSimilarityWeight: &wt,
+		KNNTopK:                &top,
+		RerankCandidatesCount:  &cand,
+		CrossLanguages:         []string{"zh"},
+		Keyword:                &kw,
+		RerankID:               &reqModel,
+		MetadataFilter:         map[string]interface{}{"method": "manual", "source": "req"},
+	}
+	got := applySavedSearchConfig(req, searchTunables{
+		metadataFilter:         req.MetadataFilter,
+		similarityThreshold:    *req.SimilarityThreshold,
+		vectorSimilarityWeight: *req.VectorSimilarityWeight,
+		knnTopK:                *req.KNNTopK,
+		rerankCandidatesCount:  *req.RerankCandidatesCount,
+		crossLanguages:         req.CrossLanguages,
+		keyword:                *req.Keyword,
+		rerankID:               *req.RerankID,
+	}, cfg)
+	if got.similarityThreshold != 0.9 || got.vectorSimilarityWeight != 0.8 || got.knnTopK != 256 || got.rerankCandidatesCount != 128 {
+		t.Fatalf("explicit numeric fields were overridden: %+v", got)
+	}
+	if !slices.Equal(got.crossLanguages, []string{"zh"}) || got.keyword || got.rerankID != "req-model" {
+		t.Fatalf("explicit switch fields were overridden: %+v", got)
+	}
+	if got.metadataFilter["source"] != "req" {
+		t.Fatalf("explicit metadata filter was overridden: %+v", got.metadataFilter)
+	}
+	if got.chatID != "chat-1" {
+		t.Fatalf("chat_id = %q, want chat-1", got.chatID)
+	}
+
+	// A request that leaves fields unset still inherits the saved config.
+	got = applySavedSearchConfig(&service.SearchDatasetsRequest{}, searchTunables{
+		similarityThreshold:    0.2,
+		vectorSimilarityWeight: 0.3,
+		knnTopK:                1024,
+		rerankCandidatesCount:  64,
+	}, cfg)
+	if got.similarityThreshold != 0.1 || got.vectorSimilarityWeight != 0.2 || got.knnTopK != 42 || got.rerankCandidatesCount != 42 {
+		t.Fatalf("saved config not applied to unset request: %+v", got)
+	}
+	if !slices.Equal(got.crossLanguages, []string{"en"}) || !got.keyword || got.rerankID != "cfg-model" {
+		t.Fatalf("saved config switches not applied: %+v", got)
+	}
+	if got.metadataFilter["source"] != "cfg" {
+		t.Fatalf("saved metadata filter not applied: %+v", got.metadataFilter)
+	}
+}
+
 func TestSearchDatasetRequestToSearchDatasetsRequest(t *testing.T) {
 	page := 2
 	pageSize := 15

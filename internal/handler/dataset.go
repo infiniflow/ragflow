@@ -1194,10 +1194,6 @@ func (h *DatasetsHandler) SearchDatasets(c *gin.Context) {
 		defaultSize := common.DefaultPageSize
 		req.PageSize = &defaultSize
 	}
-	if req.KNNTopK == nil && req.TopK == nil {
-		defaultTopK := 1024
-		req.KNNTopK = &defaultTopK
-	}
 	if req.KNNNumCandidates == nil {
 		defaultNumCandidates := 2048
 		req.KNNNumCandidates = &defaultNumCandidates

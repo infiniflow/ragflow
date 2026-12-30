@@ -188,51 +188,34 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			return nil, fmt.Errorf("invalid search_id")
 		}
 		if searchConfig, ok := searchDetail["search_config"].(map[string]interface{}); ok && searchConfig != nil {
-			rerankCandidatesCount = 100
-			if scMetadataFilter, ok := searchConfig["meta_data_filter"].(map[string]interface{}); ok {
-				metadataFilter = scMetadataFilter
-			}
-			if scST, ok := searchConfig["similarity_threshold"].(float64); ok {
-				similarityThreshold = scST
-			}
-			if scVSW, ok := searchConfig["vector_similarity_weight"].(float64); ok {
-				vectorSimilarityWeight = scVSW
-			}
-			if scTopK, ok := searchConfig["top_k"].(float64); ok {
-				knnTopK = int(scTopK)
-				if knnTopK < 1 {
-					knnTopK = 1
-				} else if knnTopK > 2048 {
-					knnTopK = 2048
+			tunables := applySavedSearchConfig(req, searchTunables{
+				metadataFilter:         metadataFilter,
+				similarityThreshold:    similarityThreshold,
+				vectorSimilarityWeight: vectorSimilarityWeight,
+				knnTopK:                knnTopK,
+				rerankCandidatesCount:  rerankCandidatesCount,
+				crossLanguages:         crossLanguages,
+				keyword:                keyword,
+				rerankID:               rerankID,
+			}, searchConfig)
+			metadataFilter = tunables.metadataFilter
+			similarityThreshold = tunables.similarityThreshold
+			vectorSimilarityWeight = tunables.vectorSimilarityWeight
+			knnTopK = tunables.knnTopK
+			rerankCandidatesCount = tunables.rerankCandidatesCount
+			crossLanguages = tunables.crossLanguages
+			keyword = tunables.keyword
+			rerankID = tunables.rerankID
+			chatID = tunables.chatID
+			if req.RerankID == nil && rerankID != "" {
+				searchTenantID, _ := searchDetail["tenant_id"].(string)
+				searchTenantID = strings.TrimSpace(searchTenantID)
+				if searchTenantID == "" {
+					return nil, fmt.Errorf("search %s has no tenant", searchID)
 				}
+				rerankCtx = permission.WithIdentity(ctx, userID, searchTenantID)
+				rerankFailoverTenantID = searchTenantID
 			}
-			if scRerankCandidatesCount, ok := common.GetInt(searchConfig["rerank_candidates_count"]); ok {
-				rerankCandidatesCount = scRerankCandidatesCount
-			}
-			if scLangs, ok := searchConfig["cross_languages"].([]interface{}); ok {
-				crossLanguages = make([]string, len(scLangs))
-				for i, l := range scLangs {
-					if s, ok := l.(string); ok {
-						crossLanguages[i] = s
-					}
-				}
-			}
-			if scKeyword, ok := searchConfig["keyword"].(bool); ok {
-				keyword = scKeyword
-			}
-			if scRerankID, ok := searchConfig["rerank_id"].(string); ok {
-				rerankID = scRerankID
-				if rerankID != "" {
-					searchTenantID, _ := searchDetail["tenant_id"].(string)
-					searchTenantID = strings.TrimSpace(searchTenantID)
-					if searchTenantID == "" {
-						return nil, fmt.Errorf("search %s has no tenant", searchID)
-					}
-					rerankCtx = permission.WithIdentity(ctx, userID, searchTenantID)
-					rerankFailoverTenantID = searchTenantID
-				}
-			}
-			chatID, _ = searchConfig["chat_id"].(string)
 		} else {
 			common.Warn("Invalid search_id: search_config missing or invalid", zap.String("searchID", searchID))
 			return nil, fmt.Errorf("invalid search_id")
@@ -500,6 +483,84 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		return nil, err
 	}
 	return result, nil
+}
+
+type searchTunables struct {
+	metadataFilter         map[string]interface{}
+	similarityThreshold    float64
+	vectorSimilarityWeight float64
+	knnTopK                int
+	rerankCandidatesCount  int
+	crossLanguages         []string
+	keyword                bool
+	rerankID               string
+	chatID                 string
+}
+
+// applySavedSearchConfig fills only the tunables the request left unset.
+// Explicit request fields take precedence over the saved search config,
+// matching the Python {**search_config, **request} merge semantics.
+func applySavedSearchConfig(req *service.SearchDatasetsRequest, cur searchTunables, cfg map[string]interface{}) searchTunables {
+	explicitMetadata := req.MetadataCondition != nil || req.MetadataFilter != nil
+	explicitThreshold := req.SimilarityThreshold != nil
+	explicitWeight := req.VectorSimilarityWeight != nil || req.KeywordsSimilarityWeight != nil
+	explicitTopK := req.KNNTopK != nil || req.TopK != nil
+	explicitCandidates := req.RerankCandidatesCount != nil
+	explicitLanguages := req.CrossLanguages != nil
+	explicitKeyword := req.Keyword != nil
+	explicitRerank := req.RerankID != nil
+
+	if !explicitCandidates {
+		// A saved search keeps the Python default window unless configured.
+		cur.rerankCandidatesCount = 100
+	}
+	if !explicitMetadata {
+		if v, ok := cfg["meta_data_filter"].(map[string]interface{}); ok {
+			cur.metadataFilter = v
+		}
+	}
+	if !explicitThreshold {
+		if v, ok := cfg["similarity_threshold"].(float64); ok {
+			cur.similarityThreshold = v
+		}
+	}
+	if !explicitWeight {
+		if v, ok := cfg["vector_similarity_weight"].(float64); ok {
+			cur.vectorSimilarityWeight = v
+		}
+	}
+	if !explicitTopK {
+		if v, ok := cfg["top_k"].(float64); ok {
+			cur.knnTopK = min(max(int(v), 1), 2048)
+		}
+	}
+	if !explicitCandidates {
+		if v, ok := common.GetInt(cfg["rerank_candidates_count"]); ok {
+			cur.rerankCandidatesCount = v
+		}
+	}
+	if !explicitLanguages {
+		if langs, ok := cfg["cross_languages"].([]interface{}); ok {
+			cur.crossLanguages = make([]string, len(langs))
+			for i, l := range langs {
+				if value, ok := l.(string); ok {
+					cur.crossLanguages[i] = value
+				}
+			}
+		}
+	}
+	if !explicitKeyword {
+		if v, ok := cfg["keyword"].(bool); ok {
+			cur.keyword = v
+		}
+	}
+	if !explicitRerank {
+		if v, ok := cfg["rerank_id"].(string); ok {
+			cur.rerankID = v
+		}
+	}
+	cur.chatID, _ = cfg["chat_id"].(string)
+	return cur
 }
 
 type docMetadataEnricher interface {
