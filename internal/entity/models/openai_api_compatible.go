@@ -84,6 +84,18 @@ func (m *OpenAIAPICompatibleModel) ListModels(ctx context.Context, apiConfig *AP
 	return filtered, nil
 }
 
+// chatEndpoint validates the input shared by the streaming and non-streaming chat
+// calls and returns the chat completion URL.
+func (m *OpenAIAPICompatibleModel) chatEndpoint(apiConfig *APIConfig, messages []Message) (string, error) {
+	if err := m.baseModel.APIConfigCheck(apiConfig); err != nil {
+		return "", err
+	}
+	if len(messages) == 0 {
+		return "", fmt.Errorf("messages is empty")
+	}
+	return m.baseModel.EndpointURL(apiConfig, m.baseModel.URLSuffix.Chat)
+}
+
 // chatRequestBody builds the chat completion payload. Streaming requests ask for
 // the token usage in the final chunk.
 func (m *OpenAIAPICompatibleModel) chatRequestBody(cfg *ChatConfig, modelName string, messages []Message, stream bool) map[string]any {
@@ -100,15 +112,7 @@ func (m *OpenAIAPICompatibleModel) chatRequestBody(cfg *ChatConfig, modelName st
 
 // ChatWithMessages sends multiple messages with roles and returns response
 func (m *OpenAIAPICompatibleModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
-	if err := m.baseModel.APIConfigCheck(apiConfig); err != nil {
-		return nil, err
-	}
-
-	if len(messages) == 0 {
-		return nil, fmt.Errorf("messages is empty")
-	}
-
-	url, err := m.baseModel.EndpointURL(apiConfig, m.baseModel.URLSuffix.Chat)
+	url, err := m.chatEndpoint(apiConfig, messages)
 	if err != nil {
 		return nil, err
 	}
@@ -125,20 +129,12 @@ func (m *OpenAIAPICompatibleModel) ChatWithMessages(ctx context.Context, modelNa
 
 // ChatStreamlyWithSender sends messages and streams response via sender function
 func (m *OpenAIAPICompatibleModel) ChatStreamlyWithSender(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
-	if err := m.baseModel.APIConfigCheck(apiConfig); err != nil {
+	url, err := m.chatEndpoint(apiConfig, messages)
+	if err != nil {
 		return err
-	}
-
-	if len(messages) == 0 {
-		return fmt.Errorf("messages is empty")
 	}
 	if sender == nil {
 		return fmt.Errorf("sender is required")
-	}
-
-	url, err := m.baseModel.EndpointURL(apiConfig, m.baseModel.URLSuffix.Chat)
-	if err != nil {
-		return err
 	}
 
 	reqBody := m.chatRequestBody(chatModelConfig, modelName, messages, true)
