@@ -82,10 +82,10 @@ const RestoreLeaseTTL = 30 * time.Minute
 // inflight row is created, so reclaimOne - which only acts on a dataset that has
 // one - cannot mistake the restore for a crashed worker.
 //
-// The row lock is held only for this transaction. The exclusion itself lives in
-// claim_expires_at, not in a long-lived row lock, because the content phase that
-// follows touches the engine, the object store and the page histories, none of
-// which participates in a database transaction.
+// The scheduler row and write fence are held only for this transaction. The
+// exclusion itself lives in claim_expires_at, not in a long-lived database lock,
+// because the content phase that follows touches the engine, object store and
+// page histories, none of which participates in a database transaction.
 func BeginRestoreLease(ctx context.Context, datasetID string, ttl time.Duration) (string, error) {
 	db := dao.DB
 	if db == nil || datasetID == "" {
@@ -94,16 +94,21 @@ func BeginRestoreLease(ctx context.Context, datasetID string, ttl time.Duration)
 	if ttl <= 0 {
 		ttl = RestoreLeaseTTL
 	}
+	if db.Dialector.Name() == "sqlite" {
+		unlock, err := acquireDatasetWriteLock(ctx, sqliteDatasetWriteLockKey)
+		if err != nil {
+			return "", err
+		}
+		defer unlock()
+	}
 	token := generateHolder()
 	expires := time.Now().Add(ttl)
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var row entity.KnowledgeCompileDataset
-		found := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("dataset_id = ?", datasetID).Limit(1).Find(&row)
-		if found.Error != nil {
-			return found.Error
+		row, found, err := lockSchedulerRow(tx, datasetID)
+		if err != nil {
+			return err
 		}
-		if found.RowsAffected == 0 {
+		if !found {
 			row = entity.KnowledgeCompileDataset{DatasetID: datasetID}
 			// Two restores can pass the lookup together. The second insert is a
 			// no-op, and reading the row back after it is what keeps the Save below
@@ -111,12 +116,11 @@ func BeginRestoreLease(ctx context.Context, datasetID string, ttl time.Duration)
 			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
 				return err
 			}
-			read := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-				Where("dataset_id = ?", datasetID).Limit(1).Find(&row)
-			if read.Error != nil {
-				return read.Error
+			row, found, err = loadSchedulerRow(tx, datasetID, true)
+			if err != nil {
+				return err
 			}
-			if read.RowsAffected == 0 {
+			if !found {
 				return fmt.Errorf("knowledge_compile: take the restore lease of %s: the scheduling row disappeared", datasetID)
 			}
 		}
@@ -166,14 +170,19 @@ func EndRestoreLease(ctx context.Context, datasetID, token string) error {
 	if db == nil || datasetID == "" || token == "" {
 		return nil
 	}
-	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var row entity.KnowledgeCompileDataset
-		found := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("dataset_id = ?", datasetID).Limit(1).Find(&row)
-		if found.Error != nil {
-			return found.Error
+	if db.Dialector.Name() == "sqlite" {
+		unlock, err := acquireDatasetWriteLock(ctx, sqliteDatasetWriteLockKey)
+		if err != nil {
+			return err
 		}
-		if found.RowsAffected == 0 || row.ClaimToken != token {
+		defer unlock()
+	}
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		row, found, err := lockSchedulerRow(tx, datasetID)
+		if err != nil {
+			return err
+		}
+		if !found || row.ClaimToken != token {
 			return nil
 		}
 		var backlog int64

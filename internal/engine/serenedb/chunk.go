@@ -25,6 +25,7 @@ import (
 	"strings"
 
 	"ragflow/internal/common"
+	"ragflow/internal/engine/types"
 
 	"github.com/lib/pq"
 	"go.uber.org/zap"
@@ -231,6 +232,9 @@ func (e *serenedbEngine) InsertChunks(ctx context.Context, chunks []map[string]i
 	if len(chunks) == 0 {
 		return []string{}, nil
 	}
+	if err := types.RejectChunkObjects(e.GetType(), "chunk", chunks...); err != nil {
+		return nil, err
+	}
 	tableName := chunkTableName(baseName)
 	exists, err := e.tableExists(ctx, tableName)
 	if err != nil {
@@ -303,6 +307,9 @@ func buildUpsert(tableName string, cols []string, rows [][]interface{}) (string,
 // UpdateChunks applies field updates to rows matching condition. add/remove on
 // array columns map to list_append/array_remove; other fields are set directly.
 func (e *serenedbEngine) UpdateChunks(ctx context.Context, condition, newValue map[string]interface{}, baseName, datasetID string) error {
+	if err := types.RejectChunkObjects(e.GetType(), "chunk", newValue); err != nil {
+		return err
+	}
 	tableName := chunkTableName(baseName)
 	exists, err := e.tableExists(ctx, tableName)
 	if err != nil {
