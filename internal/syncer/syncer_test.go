@@ -256,6 +256,18 @@ func setupSyncerDB(t *testing.T) *gorm.DB {
 	return db
 }
 
+// setupRunningSyncTask prepares the running sync task shared by coordinator tests.
+func setupRunningSyncTask(t *testing.T) (*gorm.DB, *dao.SyncTaskDAO, *service.SyncTaskService) {
+	t.Helper()
+	db := setupSyncerDB(t)
+	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
+	taskDAO := dao.NewSyncTaskDAO(db)
+	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error; err != nil {
+		t.Fatalf("mark sync task running: %v", err)
+	}
+	return db, taskDAO, service.NewSyncTaskService(taskDAO)
+}
+
 // insertTaskContext inserts one connector, mapping, KB, and sync task.
 func insertTaskContext(t *testing.T, db *gorm.DB, connectorID, kbID, taskID, taskType string) {
 	t.Helper()
@@ -1041,11 +1053,7 @@ func TestSyncRunnerSubmitsBatchesBeforeWaiting(t *testing.T) {
 
 // TestSyncRunnerProcessesBatchJobsInParallel verifies source batches run as parallel BatchJobs.
 func TestSyncRunnerProcessesBatchJobsInParallel(t *testing.T) {
-	db := setupSyncerDB(t)
-	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
-	taskDAO := dao.NewSyncTaskDAO(db)
-	taskService := service.NewSyncTaskService(taskDAO)
+	_, taskDAO, taskService := setupRunningSyncTask(t)
 	now := time.Now()
 	connector := &connectormock.Connector{SyncBatches: []syncerconnector.SyncBatch{
 		{Documents: []syncerconnector.SourceDocument{{SourceID: "a", UpdatedAt: now}}},
@@ -1274,11 +1282,7 @@ func TestCheckTaskCanceledDuringQuery(t *testing.T) {
 
 // TestSyncRunnerResultWaitHonorsCancel verifies Run does not block forever waiting for job results after cancellation.
 func TestSyncRunnerResultWaitHonorsCancel(t *testing.T) {
-	db := setupSyncerDB(t)
-	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
-	taskDAO := dao.NewSyncTaskDAO(db)
-	taskService := service.NewSyncTaskService(taskDAO)
+	_, taskDAO, taskService := setupRunningSyncTask(t)
 	taskContext, err := taskDAO.GetTaskContext(t.Context(), "task-1")
 	if err != nil {
 		t.Fatalf("get context: %v", err)
@@ -1343,11 +1347,7 @@ func TestBatchFailureDoesNotAdvanceWaterline(t *testing.T) {
 
 // TestTransientFailureReschedulesTask verifies retryable source failures keep the same task scheduled.
 func TestTransientFailureReschedulesTask(t *testing.T) {
-	db := setupSyncerDB(t)
-	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
-	taskDAO := dao.NewSyncTaskDAO(db)
-	taskService := service.NewSyncTaskService(taskDAO)
+	db, taskDAO, taskService := setupRunningSyncTask(t)
 	connector := &connectormock.Connector{SyncErrAt: 1}
 	worker := NewTaskWorker(make(chan TaskEnvelope, 1), taskDAO, taskService, newCoordinator(taskDAO, taskService, newTestRegistry(map[string]*connectormock.Connector{"conn-1": connector}), &fakeSink{}, nil, fakeStore{}), NewConnectorLock())
 	worker.handle(t.Context(), TaskEnvelope{TaskID: "task-1"})
@@ -1370,11 +1370,7 @@ func TestTransientFailureReschedulesTask(t *testing.T) {
 // TestNonTransientFailureReschedulesTask verifies every task execution error
 // (not only "transient" ones) keeps the same task scheduled for retry.
 func TestNonTransientFailureReschedulesTask(t *testing.T) {
-	db := setupSyncerDB(t)
-	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
-	taskDAO := dao.NewSyncTaskDAO(db)
-	taskService := service.NewSyncTaskService(taskDAO)
+	db, taskDAO, taskService := setupRunningSyncTask(t)
 	connector := &connectormock.Connector{SyncBatches: []syncerconnector.SyncBatch{{Documents: []syncerconnector.SourceDocument{{SourceID: "bad", Blob: []byte("x"), UpdatedAt: time.Now()}}}}}
 	sink := &fakeSink{errBySourceID: map[string]error{"bad": errors.New("boom")}}
 	worker := NewTaskWorker(make(chan TaskEnvelope, 1), taskDAO, taskService, newCoordinator(taskDAO, taskService, newTestRegistry(map[string]*connectormock.Connector{"conn-1": connector}), sink, nil, fakeStore{}), NewConnectorLock())
@@ -1521,11 +1517,7 @@ func TestErrorClassSwitchResetsRetryBudget(t *testing.T) {
 
 // TestTransientFetchFailureSavesCompletedBatchCheckpoint verifies source failures do not discard completed batch progress.
 func TestTransientFetchFailureSavesCompletedBatchCheckpoint(t *testing.T) {
-	db := setupSyncerDB(t)
-	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
-	taskDAO := dao.NewSyncTaskDAO(db)
-	taskService := service.NewSyncTaskService(taskDAO)
+	db, taskDAO, taskService := setupRunningSyncTask(t)
 	checkpoints := newMemorySyncCheckpointStore()
 	firstTime := time.Date(2026, 8, 12, 1, 0, 0, 0, time.UTC)
 	connector := &connectormock.Connector{
@@ -1563,11 +1555,7 @@ func TestTransientFetchFailureSavesCompletedBatchCheckpoint(t *testing.T) {
 
 // TestSyncCheckpointDeletedAfterSuccess verifies completed tasks remove their checkpoint.
 func TestSyncCheckpointDeletedAfterSuccess(t *testing.T) {
-	db := setupSyncerDB(t)
-	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
-	taskDAO := dao.NewSyncTaskDAO(db)
-	taskService := service.NewSyncTaskService(taskDAO)
+	_, taskDAO, taskService := setupRunningSyncTask(t)
 	checkpoints := newMemorySyncCheckpointStore()
 
 	firstTime := time.Date(2026, 8, 11, 1, 0, 0, 0, time.UTC)
@@ -1596,11 +1584,7 @@ func TestSyncCheckpointDeletedAfterSuccess(t *testing.T) {
 
 // TestSyncCheckpointStopsBeforeFailedBatch verifies failed batches do not advance the resume point.
 func TestSyncCheckpointStopsBeforeFailedBatch(t *testing.T) {
-	db := setupSyncerDB(t)
-	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
-	taskDAO := dao.NewSyncTaskDAO(db)
-	taskService := service.NewSyncTaskService(taskDAO)
+	db, taskDAO, taskService := setupRunningSyncTask(t)
 	checkpoints := newMemorySyncCheckpointStore()
 
 	firstTime := time.Date(2026, 8, 11, 1, 0, 0, 0, time.UTC)
@@ -1671,11 +1655,7 @@ func TestSyncCheckpointStopsBeforeFailedBatch(t *testing.T) {
 // TestSyncRunnerRestartsAfterInvalidOpenSyncResume verifies a stale resume anchor restarts
 // the same task window with a cleared checkpoint.
 func TestSyncRunnerRestartsAfterInvalidOpenSyncResume(t *testing.T) {
-	db := setupSyncerDB(t)
-	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
-	taskDAO := dao.NewSyncTaskDAO(db)
-	taskService := service.NewSyncTaskService(taskDAO)
+	db, taskDAO, taskService := setupRunningSyncTask(t)
 	checkpoints := newMemorySyncCheckpointStore()
 	windowStart := time.Date(2026, 8, 12, 1, 0, 0, 0, time.UTC)
 	windowEnd := windowStart.Add(time.Hour)
@@ -1749,11 +1729,7 @@ func TestSyncRunnerRestartsAfterInvalidOpenSyncResume(t *testing.T) {
 // TestSyncRunnerRestartsAfterInvalidNextBatchResume verifies pending work is collected
 // before the same source window is reprocessed from the beginning.
 func TestSyncRunnerRestartsAfterInvalidNextBatchResume(t *testing.T) {
-	db := setupSyncerDB(t)
-	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
-	taskDAO := dao.NewSyncTaskDAO(db)
-	taskService := service.NewSyncTaskService(taskDAO)
+	db, taskDAO, taskService := setupRunningSyncTask(t)
 	checkpoints := newMemorySyncCheckpointStore()
 	windowStart := time.Date(2026, 8, 12, 1, 0, 0, 0, time.UTC)
 	windowEnd := windowStart.Add(time.Hour)
@@ -1828,11 +1804,7 @@ func TestSyncRunnerRestartsAfterInvalidNextBatchResume(t *testing.T) {
 
 // TestSyncRunnerStopsAfterRepeatedInvalidResumeAnchors verifies the restart budget is bounded.
 func TestSyncRunnerStopsAfterRepeatedInvalidResumeAnchors(t *testing.T) {
-	db := setupSyncerDB(t)
-	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
-	taskDAO := dao.NewSyncTaskDAO(db)
-	taskService := service.NewSyncTaskService(taskDAO)
+	_, taskDAO, taskService := setupRunningSyncTask(t)
 	checkpoints := newMemorySyncCheckpointStore()
 	windowStart := time.Date(2026, 8, 12, 1, 0, 0, 0, time.UTC)
 	windowEnd := windowStart.Add(time.Hour)
@@ -2022,11 +1994,7 @@ func testLockLease() ConnectorLockLease {
 // TestFetchSkippedDocumentDoesNotFailSync verifies a connector that marks one
 // document as fetch-skipped still completes the task and processes the rest.
 func TestFetchSkippedDocumentDoesNotFailSync(t *testing.T) {
-	db := setupSyncerDB(t)
-	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
-	taskDAO := dao.NewSyncTaskDAO(db)
-	taskService := service.NewSyncTaskService(taskDAO)
+	db, taskDAO, taskService := setupRunningSyncTask(t)
 	connector := &connectormock.Connector{
 		SyncBatches: []syncerconnector.SyncBatch{{Documents: []syncerconnector.SourceDocument{
 			{SourceID: "source-bad", FetchRef: &syncerconnector.FetchReference{Key: "bad"}, UpdatedAt: time.Now()},
@@ -2060,11 +2028,7 @@ func TestFetchSkippedDocumentDoesNotFailSync(t *testing.T) {
 // stops costing a fetch per task.
 func TestFetchSkippedDocumentRidesOnTheNextTask(t *testing.T) {
 	failedAt := time.Date(2026, 8, 10, 10, 0, 0, 0, time.UTC)
-	db := setupSyncerDB(t)
-	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
-	taskDAO := dao.NewSyncTaskDAO(db)
-	taskService := service.NewSyncTaskService(taskDAO)
+	db, taskDAO, taskService := setupRunningSyncTask(t)
 	connector := &connectormock.Connector{
 		SeedRetries: true,
 		SyncBatches: []syncerconnector.SyncBatch{{Documents: []syncerconnector.SourceDocument{
@@ -2143,11 +2107,7 @@ func TestFetchSkippedDocumentRidesOnTheNextTask(t *testing.T) {
 // behind for the following task.
 func TestFetchRetrySetClearsAfterARecoveredFetch(t *testing.T) {
 	failedAt := time.Date(2026, 8, 10, 10, 0, 0, 0, time.UTC)
-	db := setupSyncerDB(t)
-	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
-	taskDAO := dao.NewSyncTaskDAO(db)
-	taskService := service.NewSyncTaskService(taskDAO)
+	db, taskDAO, taskService := setupRunningSyncTask(t)
 	connector := &connectormock.Connector{
 		SeedRetries: true,
 		SyncBatches: []syncerconnector.SyncBatch{{Documents: []syncerconnector.SourceDocument{
@@ -2201,11 +2161,7 @@ func TestFetchRetrySetClearsAfterARecoveredFetch(t *testing.T) {
 // later history for as long as the file stays empty.
 func TestIneligibleDocumentDoesNotHoldTheWatermark(t *testing.T) {
 	staleAt := time.Date(2026, 8, 10, 10, 0, 0, 0, time.UTC)
-	db := setupSyncerDB(t)
-	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
-	taskDAO := dao.NewSyncTaskDAO(db)
-	taskService := service.NewSyncTaskService(taskDAO)
+	db, taskDAO, taskService := setupRunningSyncTask(t)
 	connector := &connectormock.Connector{
 		SyncBatches: []syncerconnector.SyncBatch{{Documents: []syncerconnector.SourceDocument{
 			{SourceID: "source-empty", FetchRef: &syncerconnector.FetchReference{Key: "empty"}, UpdatedAt: staleAt},
@@ -2243,11 +2199,7 @@ func TestIneligibleDocumentDoesNotHoldTheWatermark(t *testing.T) {
 // the window without ever retrying its fetch; resuming from the earlier anchor
 // relists it instead.
 func TestFetchSkipHoldsCheckpointBeforeSkippedBatch(t *testing.T) {
-	db := setupSyncerDB(t)
-	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
-	taskDAO := dao.NewSyncTaskDAO(db)
-	taskService := service.NewSyncTaskService(taskDAO)
+	_, taskDAO, taskService := setupRunningSyncTask(t)
 	taskContext, err := taskDAO.GetTaskContext(t.Context(), "task-1")
 	if err != nil {
 		t.Fatalf("get context: %v", err)

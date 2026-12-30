@@ -30,11 +30,7 @@ import (
 
 func assertSkippedDocumentSyncCompletes(t *testing.T, docs []syncerconnector.SourceDocument, skipSourceID string, skipErr error, reason string) {
 	t.Helper()
-	db := setupSyncerDB(t)
-	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
-	taskDAO := dao.NewSyncTaskDAO(db)
-	taskService := service.NewSyncTaskService(taskDAO)
+	db, taskDAO, taskService := setupRunningSyncTask(t)
 
 	connector := &connectormock.Connector{SyncBatches: []syncerconnector.SyncBatch{{Documents: docs}}}
 	sink := &fakeSink{errBySourceID: map[string]error{skipSourceID: skipErr}}
