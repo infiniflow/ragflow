@@ -95,3 +95,34 @@ describe('MWS provider configuration', () => {
     });
   });
 });
+
+describe('Lingee-OCR local provider configuration', () => {
+  it('uses the static model picker and requires a custom self-hosted endpoint', () => {
+    expect(LIST_MODEL_PROVIDERS.has(LLMFactory.LingeeOCR)).toBe(true);
+    const config = LocalLlmConfigs[LLMFactory.LingeeOCR];
+
+    expect(config).toMatchObject({
+      llmFactory: LLMFactory.LingeeOCR,
+      title: 'Lingee-OCR',
+    });
+    expect(
+      config.fields.find((field) => field.name === 'base_url'),
+    ).toMatchObject({ required: true, label: 'addLlmBaseUrl' });
+    expect(
+      config.fields.find((field) => field.name === 'api_key'),
+    ).toMatchObject({ required: false });
+    expect(
+      config.submitTransform?.({
+        instance_name: 'lingee',
+        base_url: 'http://host.docker.internal:18000',
+        model_info: [{ model_name: 'Lingee-OCR', model_type: ['ocr'] }],
+      }),
+    ).toMatchObject({
+      instance_name: 'lingee',
+      llm_factory: LLMFactory.LingeeOCR,
+      base_url: 'http://host.docker.internal:18000',
+      api_key: '',
+      model_info: [{ model_name: 'Lingee-OCR', model_type: ['ocr'] }],
+    });
+  });
+});

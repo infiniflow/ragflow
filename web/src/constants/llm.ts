@@ -103,6 +103,7 @@ export enum LLMFactory {
   Xiaomi = 'Xiaomi',
   XiaomiOCR = 'XiaomiOCR',
   OvisOCR3 = 'OvisOCR3',
+  LingeeOCR = 'Lingee-OCR',
   HuaweiCloud = 'HuaweiCloud',
   OrcaRouter = 'OrcaRouter',
   Qiniu = 'Qiniu',

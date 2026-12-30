@@ -1859,7 +1859,7 @@ func defaultSelectedPDFOCRProvider(ctx context.Context, db *gorm.DB, tenantID, s
 func dispatchSelectedOCRPDF(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID, selector, provider string, setup schema.ParserSetup) (parser.ParseResult, error) {
 	var options *modelModule.OCRConfig
 	switch provider {
-	case "XiaomiOCR", "OvisOCR3", "Nace", "Mistral OCR":
+	case "XiaomiOCR", "OvisOCR3", "Lingee-OCR", "Nace", "Mistral OCR":
 		pages, err := utility.NormalizePDFPages(setup["pages"])
 		if err != nil {
 			return parser.ParseResult{}, fmt.Errorf("parser: %s pages: %w", provider, err)
@@ -1869,10 +1869,10 @@ func dispatchSelectedOCRPDF(ctx context.Context, db *gorm.DB, filename string, b
 	if tenantID == "" {
 		return parser.ParseResult{}, fmt.Errorf("parser: %s requires tenant_id", provider)
 	}
-	// OvisOCR3 renders pages locally. A bad document or a refused payload
-	// must not retire a healthy member, even after earlier pages succeeded.
+	// Whole-page OCR providers reject a bad document or a refused payload;
+	// that must not retire a healthy member, even after earlier pages succeeded.
 	var canRetry func(error) bool
-	if provider == "OvisOCR3" {
+	if provider == "OvisOCR3" || provider == "Lingee-OCR" {
 		canRetry = ocrFailoverCanRetry
 	}
 	type ocrModelTarget struct {

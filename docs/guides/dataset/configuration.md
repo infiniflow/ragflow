@@ -100,6 +100,14 @@ To use Xiaomi-OCR-0, add a **XiaomiOCR** instance under **Model providers** with
 
 Each page returns Markdown with HTML tables and LaTeX formulas. PDF results retain source page numbers. Figure placeholders are removed because the model does not supply the corresponding image files. A truncated response fails the page. Cross-page table reconstruction is outside this mode.
 
+**Lingee-OCR (self-hosted).** Follow the [Lingee-OCR deployment instructions](https://github.com/sharonjunjun/Lingee-OCR) to download the [model weights](https://huggingface.co/sharonjunjun/Lingee-OCR) and run `MODEL_DIR=/path/to/Lingee-OCR bash scripts/serve.sh` on a GPU host. The script builds the pinned SoMark OXR server and binds it to `127.0.0.1:18000` by default. If RAGFlow runs in another container, connect both containers to the same private Docker network and use the OXR container address, such as `http://lingee-ocr:8000`.
+
+1. In **Model providers**, add **Lingee-OCR** and enter the server's base URL. The trailing `/v1` is optional.
+2. Supply an API key if your deployment requires one. RAGFlow sends the key or the placeholder `dummy` in the required `api_key` form field. Verification sends a small PNG to `POST /v1/parse/sync`.
+3. Select the model for PDF parsing or image OCR. RAGFlow sends images such as PNG and JPEG directly and renders each selected PDF page as a PNG. Each request returns Markdown in `data.result.outputs.markdown`. PDF results retain their source page numbers.
+
+Review the [OXR Open Source License](https://huggingface.co/sharonjunjun/Lingee-OCR/blob/main/LICENSE) for commercial licensing thresholds and the [Powered by SoMark OXR](https://github.com/SoMarkAI/OXR) attribution requirement.
+
 ##### Table Parsing
 
 Spreadsheet files use RAGFlow's built-in structured parser. Vision models are configured through the shared **Enable vision enhancement** setting above.
@@ -107,7 +115,7 @@ Spreadsheet files use RAGFlow's built-in structured parser. Vision models are co
 ##### Image Parsing
 
 - **OCR**: Extracts text from images and is enabled by default.
-- **OCR model**: Select **DeepDoc** for local OCR or a configured OCR model such as **PaddleOCR** or **OvisOCR3**.
+- **OCR model**: Select **DeepDoc** for local OCR or a configured OCR model such as **PaddleOCR**, **OvisOCR3**, or **Lingee-OCR**.
 - **Enable vision enhancement**: Adds visual descriptions using the shared model and prompt settings above. It can run together with OCR.
 
 Keep OCR or vision enhancement enabled so images can produce searchable text. To turn OCR off, first enable vision enhancement.

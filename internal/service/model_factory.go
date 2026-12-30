@@ -1074,11 +1074,12 @@ func (s *ModelFactory) resolveTenantModel(ctx context.Context, modelType entity.
 	instanceEntity := identity.instanceEntity
 
 	catalogName := modelModule.CatalogProviderName(providerEntity.ProviderName)
-	// As in PDF ingestion, a catalog entry alone cannot authorize an
-	// OvisOCR3 request against the tenant's configured instance.
-	if modelType == entity.ModelTypeOCR && strings.EqualFold(catalogName, "OvisOCR3") &&
+	// As in PDF ingestion, a catalog entry alone cannot authorize a whole-page
+	// OCR request against the tenant's configured instance.
+	if modelType == entity.ModelTypeOCR &&
+		(strings.EqualFold(catalogName, "OvisOCR3") || strings.EqualFold(catalogName, "Lingee-OCR")) &&
 		(identity.modelEntity == nil || strings.TrimSpace(identity.modelEntity.ID) == "") {
-		return nil, fmt.Errorf("%w: OvisOCR3 requires an enrolled OCR model", errModelConfigUnavailable)
+		return nil, fmt.Errorf("%w: %s requires an enrolled OCR model", errModelConfigUnavailable, catalogName)
 	}
 	providerInfo := dao.GetModelProviderManager().FindProvider(catalogName)
 	if providerInfo == nil {

@@ -92,6 +92,41 @@ it('creates a XiaomiOCR instance with a required endpoint and no API key', () =>
   });
 });
 
+it('verifies and saves the selected Lingee-OCR deployment as OCR', () => {
+  const { config, fields, hasModelNameField } = renderHook(() =>
+    useProviderFields({
+      llmFactory: LLMFactory.LingeeOCR,
+      hideWhenInstanceExists: () => true,
+      urlHint: 'http://host.docker.internal:18000/v1',
+    }),
+  ).result.current;
+  const values = {
+    instance_name: 'lingee',
+    base_url: 'http://host.docker.internal:18000',
+    model_info: [{ model_name: 'Lingee-OCR', model_type: ['ocr'] }],
+  };
+  expect(hasModelNameField).toBe(true);
+  expect(fields.find((field) => field.name === 'base_url')).toMatchObject({
+    required: true,
+    placeholder: 'http://host.docker.internal:18000/v1',
+  });
+  expect(fields.find((field) => field.name === 'api_key')?.required).toBe(
+    false,
+  );
+  expect(
+    config.verifyTransform?.({ ...values, api_key: 'lingee-key' }),
+  ).toMatchObject({
+    apiKey: 'lingee-key',
+    baseUrl: values.base_url,
+    modelInfo: values.model_info,
+  });
+  expect(config.submitTransform?.(values)).toMatchObject({
+    ...values,
+    llm_factory: 'Lingee-OCR',
+    api_key: '',
+  });
+});
+
 it('verifies and saves the selected OvisOCR3 deployment as OCR', () => {
   const { config, fields, hasModelNameField } = renderHook(() =>
     useProviderFields({

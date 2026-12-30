@@ -37,6 +37,8 @@ func newLocalOCRDriver(provider string, urls map[string]string, suffix URLSuffix
 		return newXiaomiOCRModel(urls, suffix)
 	case "ovisocr3":
 		return newOvisOCR3Model(urls, suffix)
+	case "lingee-ocr", "lingeeocr":
+		return NewLingeeOCRModel(urls, suffix)
 	}
 	return nil
 }
