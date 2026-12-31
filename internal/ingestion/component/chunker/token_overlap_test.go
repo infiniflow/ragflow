@@ -21,6 +21,7 @@ import (
 	"ragflow/internal/ingestion/component/schema"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestTokenChunker_TextOverlapPreservesInterLineSpace pins the fix for the
@@ -106,5 +107,29 @@ func TestTokenChunker_TextOverlapPreservesInterLineSpace(t *testing.T) {
 	}
 	if spacePreserved == 0 {
 		t.Errorf("no chunk preserved an inter-line space across a boundary; the regression fixture is not exercised")
+	}
+}
+
+// TestMergeUnitsOverlapTrimIsNotQuadratic: a long run with no delimiter is
+// hard-split into pieces that already fill the target, so no overlap prefix
+// can fit in front of them. overlapFitPrefix used to discover that by
+// re-tokenizing the remaining overlap once per rune, O(R*(R+C)) per chunk,
+// which made a modest file take minutes to hours at overlapped_percent=90.
+func TestMergeUnitsOverlapTrimIsNotQuadratic(t *testing.T) {
+	text := strings.Repeat("lorem ipsum dolor sit amet consectetur ", 4000) // ~160 KB, no delimiter
+	done := make(chan []schema.ChunkDoc, 1)
+	go func() { done <- mergeUnits([]schema.ChunkDoc{{Text: text}}, 512, 90, "") }()
+	select {
+	case out := <-done:
+		if len(out) < 2 {
+			t.Fatalf("got %d chunks, want the run split into several", len(out))
+		}
+		for i, c := range out {
+			if n := tokenizeStr(c.Text); n > 512 {
+				t.Fatalf("chunk %d has %d tokens, over the 512 cap", i, n)
+			}
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("mergeUnits(target=512, overlap=90) on a 160 KB delimiter-free run did not finish in 10s")
 	}
 }

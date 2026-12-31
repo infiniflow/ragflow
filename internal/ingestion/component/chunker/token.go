@@ -1611,6 +1611,13 @@ func overlapFitPrefix(overlap, current string, target int) (string, int) {
 		return overlap, 0
 	}
 	runes := []rune(overlap)
+	// A unit that already fills the target (every hard-split piece does)
+	// leaves no room for any overlap. Without this check the loop below would
+	// re-tokenize the whole remaining overlap once per rune, O(R*(R+C)) per
+	// chunk, only to drop the overlap anyway.
+	if tokenizeStr(current) >= target {
+		return "", len(runes)
+	}
 	for c := 1; c <= len(runes); c++ {
 		suffix := string(runes[c:])
 		if tokenizeStr(suffix+current) <= target {
