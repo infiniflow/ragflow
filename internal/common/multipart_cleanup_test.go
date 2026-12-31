@@ -38,13 +38,17 @@ type multipartCleanupTestKey struct{}
 // spilled part stays on disk after the response; with it, nothing is left.
 func TestMultipartFormCleanupRemovesSpilledParts(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	for _, withCleanup := range []bool{false, true} {
+	for _, tc := range []struct {
+		withCleanup, panics bool
+	}{{false, false}, {true, false}, {true, true}} {
+		withCleanup := tc.withCleanup
 		tmp := t.TempDir()
 		t.Setenv("TMPDIR", tmp)
 		t.Setenv("TMP", tmp)
 		t.Setenv("TEMP", tmp)
 
 		engine := gin.New()
+		engine.Use(gin.CustomRecovery(func(c *gin.Context, _ any) { c.AbortWithStatus(http.StatusOK) }))
 		if withCleanup {
 			engine.Use(MultipartFormCleanup())
 		}
@@ -56,6 +60,9 @@ func TestMultipartFormCleanupRemovesSpilledParts(t *testing.T) {
 			if err := c.Request.ParseMultipartForm(1 << 10); err != nil {
 				c.Status(http.StatusBadRequest)
 				return
+			}
+			if tc.panics {
+				panic("handler failed after parsing the upload")
 			}
 			c.Status(http.StatusOK)
 		})
@@ -84,7 +91,7 @@ func TestMultipartFormCleanupRemovesSpilledParts(t *testing.T) {
 		case !withCleanup && len(left) == 0:
 			t.Fatal("control: expected the spilled part to leak without the cleanup middleware")
 		case withCleanup && len(left) != 0:
-			t.Fatalf("cleanup middleware left %d temp files: %v", len(left), left)
+			t.Fatalf("cleanup middleware left %d temp files (handler panicked: %v): %v", len(left), tc.panics, left)
 		}
 		_ = os.RemoveAll(tmp)
 	}

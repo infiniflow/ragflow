@@ -26,12 +26,18 @@ import "github.com/gin-gonic/gin"
 // middleware does, on every authenticated request) makes handlers parse the
 // form on a copy, so the server never sees it and every upload part that
 // spilled to disk stays in the temp directory. This runs after the handler
-// chain and cleans up whichever request c.Request ended up being.
+// chain, including after a panic, and cleans up whichever request
+// c.Request ended up being.
 func MultipartFormCleanup() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		// Deferred so a handler that panics after parsing (and is recovered
+		// further up) still has its spilled parts removed. c.Request is read
+		// when the chain unwinds, so it is the copy the handlers used.
+		defer func() {
+			if form := c.Request.MultipartForm; form != nil {
+				_ = form.RemoveAll()
+			}
+		}()
 		c.Next()
-		if form := c.Request.MultipartForm; form != nil {
-			_ = form.RemoveAll()
-		}
 	}
 }
