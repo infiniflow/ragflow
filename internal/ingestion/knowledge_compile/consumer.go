@@ -750,6 +750,14 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 		zap.Int("entries", len(entries)))
 	supportsStructure := c.writer.SupportsDatasetStructure()
 	docs := c.classifyBatchDocuments(kb, entries, supportsStructure)
+	var completedStructureDocs []string
+	for _, entry := range docs.completed {
+		if len(entry.Variants) == 0 || hasStructureVariant(entry.Variants) {
+			if docID := strings.TrimSpace(entry.DocID); docID != "" {
+				completedStructureDocs = append(completedStructureDocs, docID)
+			}
+		}
+	}
 	finish := func(message string) {
 		c.mu.Lock()
 		for _, id := range docs.clearTombs {
@@ -836,7 +844,11 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 	if len(docs.replaced) > 0 {
 		c.reportProgress(ctx, tenant, kb, token, taskTypes, 0.28, "merging_structure", fmt.Sprintf("Updating structure for %d document(s)", len(docs.replaced)))
 		if err := c.withWriteLock(ctx, kb, token, func() error {
+			extraTemplates, extraDocs := c.structureGraphVersionScope(ctx, tenant, kb, completedStructureDocs)
 			structureErr = c.writer.MergeStructure(ctx, tenant, kb, incoming, docs.replaced)
+			if structureErr == nil {
+				c.recordCompiledStructureVersions(ctx, tenant, kb, incoming, completedStructureDocs, extraTemplates, extraDocs)
+			}
 			return structureErr
 		}); err != nil {
 			if structureErr == nil || len(wikiDiff.affectedKeys) == 0 || ctx.Err() != nil || errors.Is(err, errClaimSuperseded) {
@@ -2017,6 +2029,67 @@ func structureBuckets(products []kccommon.Product, entities structureEntities) [
 		return buckets[i].Type < buckets[j].Type
 	})
 	return buckets
+}
+
+func structureDocumentIDsFromProducts(products []kccommon.Product) []string {
+	seen := make(map[string]bool)
+	var docIDs []string
+	for _, p := range products {
+		if p.Variant != kccommon.VariantStructure && p.Variant != kccommon.VariantMindmap {
+			continue
+		}
+		docID := strings.TrimSpace(p.DocID)
+		if docID == "" || seen[docID] {
+			continue
+		}
+		seen[docID] = true
+		docIDs = append(docIDs, docID)
+	}
+	sort.Strings(docIDs)
+	return docIDs
+}
+
+func structureTemplateIDsFromProducts(products []kccommon.Product) []string {
+	seen := make(map[string]bool)
+	var templateIDs []string
+	for _, p := range products {
+		if p.Variant != kccommon.VariantStructure && p.Variant != kccommon.VariantMindmap {
+			continue
+		}
+		templateID := strings.TrimSpace(p.TemplateID)
+		if templateID == "" || seen[templateID] {
+			continue
+		}
+		seen[templateID] = true
+		templateIDs = append(templateIDs, templateID)
+	}
+	sort.Strings(templateIDs)
+	return templateIDs
+}
+
+type structureGraphVersionScopeReader interface {
+	StructureGraphVersionScope(ctx context.Context, tenant, kb string, docIDs []string) ([]string, []string, error)
+}
+
+func (c *Consumer) structureGraphVersionScope(ctx context.Context, tenant, kb string, docIDs []string) ([]string, []string) {
+	reader, ok := c.writer.(structureGraphVersionScopeReader)
+	if !ok || len(docIDs) == 0 {
+		return nil, nil
+	}
+	templateIDs, documentIDs, err := reader.StructureGraphVersionScope(ctx, tenant, kb, docIDs)
+	if err != nil {
+		common.Warn("knowledge_compile: failed to resolve structure graph version scope",
+			zap.String("kb_id", kb), zap.Error(err))
+		return nil, nil
+	}
+	return templateIDs, documentIDs
+}
+
+func (c *Consumer) recordCompiledStructureVersions(ctx context.Context, tenant, kb string, products []kccommon.Product, completedDocs, extraTemplates, extraDocs []string) {
+	c.recordCompiledDocumentGraphPageCommits(ctx, tenant, kb, products, completedDocs)
+	templateIDs := common.DeduplicateSorted(append(structureTemplateIDsFromProducts(products), extraTemplates...))
+	documentIDs := common.DeduplicateSorted(append(structureDocumentIDsFromProducts(products), extraDocs...))
+	c.recordCompiledGraphPageCommits(ctx, tenant, kb, templateIDs, documentIDs)
 }
 
 func normalizedStructureEntityName(name string) string {

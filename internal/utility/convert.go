@@ -269,3 +269,25 @@ func ConvertMapToJSONString(v interface{}) interface{} {
 	}
 	return v
 }
+
+// SplitTypeList splits a "|"-separated class list. A property that is
+// legitimately polymorphic declares every class it may run from or to, so the
+// graph can expand it into one edge per combination without any prose parsing.
+func SplitTypeList(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, "|")
+	out := make([]string, 0, len(parts))
+	seen := map[string]bool{}
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	return out
+}

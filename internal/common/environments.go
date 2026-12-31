@@ -147,7 +147,6 @@ const (
 	EnvRerankTokenLimitMode              = "RERANK_TOKEN_LIMIT_MODE"
 	EnvComponentExecTimeout              = "COMPONENT_EXEC_TIMEOUT"
 	EnvDocEngine                         = "DOC_ENGINE"
-	EnvMaxFileNumPerUser                 = "MAX_FILE_NUM_PER_USER"
 	EnvMaxContentLength                  = "MAX_CONTENT_LENGTH"
 	EnvMaxJSONContentLength              = "MAX_JSON_CONTENT_LENGTH"
 	EnvMaxMultipartContentLength         = "MAX_MULTIPART_CONTENT_LENGTH"
@@ -641,11 +640,12 @@ const (
 	EnvChapterConcurrency         = "PARSER_CHAPTER_CONCURRENCY"
 
 	// Memory ingestion.
-	// EnvMemoryIngestWriteTopics enables writing topic rows during extraction.
+	// EnvMemoryIngestWriteTopics enables writing ordered topic rows when each raw
+	// conversation is prepared.
 	// Defaults to false.
 	EnvMemoryIngestWriteTopics = "RAGFLOW_MEMORY_INGEST_WRITE_TOPICS"
-	// EnvMemoryIngestWriteTranscript enables storing transcript chunks for memories
-	// with extraction enabled. Defaults to false.
+	// EnvMemoryIngestWriteTranscript enables storing transcript chunks for every
+	// memory raw write, including raw-only memories. Defaults to false.
 	EnvMemoryIngestWriteTranscript = "RAGFLOW_MEMORY_INGEST_WRITE_TRANSCRIPT"
 	// EnvMemoryIngestMaxMemoryIDs limits distinct target memories per write request.
 	// Defaults to 16.
@@ -656,9 +656,9 @@ const (
 	// EnvMemoryIngestMaxBatchChars caps the combined length of user inputs and agent
 	// responses per request. Defaults to 768000 Unicode code points.
 	EnvMemoryIngestMaxBatchChars = "RAGFLOW_MEMORY_INGEST_MAX_BATCH_CHARS"
-	// EnvMemoryIngestWindowChars limits each extraction window and transcript chunk
-	// to 3000 Unicode code points by default.
-	EnvMemoryIngestWindowChars = "RAGFLOW_MEMORY_INGEST_WINDOW_CHARS"
+	// EnvMemoryIngestTranscriptWindowChars limits each transcript chunk to 3000
+	// Unicode code points by default.
+	EnvMemoryIngestTranscriptWindowChars = "RAGFLOW_MEMORY_INGEST_TRANSCRIPT_WINDOW_CHARS"
 	// EnvMemoryIngestEarlierContextChars caps prior conversation context at 6000
 	// Unicode code points by default. Set to zero to skip the lookup.
 	EnvMemoryIngestEarlierContextChars = "RAGFLOW_MEMORY_INGEST_EARLIER_CONTEXT_CHARS"

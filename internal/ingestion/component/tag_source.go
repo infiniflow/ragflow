@@ -538,7 +538,7 @@ func parseCSVQuoteAwareReader(r io.Reader, delimiter rune) []schema.TagLabel {
 // that is actually OOXML (renamed .xlsx) falls through to the excelize path.
 func parseXLSXTagSource(data []byte) []schema.TagLabel {
 	if bytes.HasPrefix(data, parser.CompoundDocumentSignature) {
-		return parseBIFF8TagSource(data)
+		return parseBIFF8TagSource(parser.NormalizeXLSStreamNames(data))
 	}
 	f, err := excelize.OpenReader(bytes.NewReader(data))
 	if err != nil {

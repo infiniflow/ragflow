@@ -30,6 +30,23 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+// idQueryBatchSize bounds the ids per IN query to stay under SQL placeholder limits.
+const idQueryBatchSize = 400
+
+// forEachIDBatch invokes fn with slices of at most idQueryBatchSize ids.
+func forEachIDBatch(ids []string, fn func(batch []string) error) error {
+	for start := 0; start < len(ids); start += idQueryBatchSize {
+		end := start + idQueryBatchSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		if err := fn(ids[start:end]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // DocumentDAO document data access object
 type DocumentDAO struct{}
 
@@ -150,13 +167,15 @@ type SourceDirectoryCount struct {
 }
 
 // ListSourceDirectoryCounts groups a dataset's documents by their source folder.
-func (dao *DocumentDAO) ListSourceDirectoryCounts(ctx context.Context, db *gorm.DB, kbID string) ([]SourceDirectoryCount, error) {
+func (dao *DocumentDAO) ListSourceDirectoryCounts(ctx context.Context, db *gorm.DB, kbID string, accessScope *permission.QueryScope) ([]SourceDirectoryCount, error) {
 	var rows []SourceDirectoryCount
-	err := db.WithContext(ctx).Model(&entity.Document{}).
+	query := db.WithContext(ctx).Model(&entity.Document{}).
 		Select("source_dir, COUNT(*) AS total").
-		Where("kb_id = ? AND source_dir IS NOT NULL AND source_dir <> ''", kbID).
-		Group("source_dir").
-		Scan(&rows).Error
+		Where("document.kb_id = ? AND document.source_dir IS NOT NULL AND document.source_dir <> ''", kbID)
+	if accessScope != nil {
+		query = accessScope.Apply(query)
+	}
+	err := query.Group("source_dir").Scan(&rows).Error
 	if err != nil {
 		return nil, err
 	}
@@ -292,6 +311,29 @@ func (dao *DocumentDAO) ListByKBIDWithOptions(ctx context.Context, db *gorm.DB, 
 		Limit(opts.Limit).
 		Scan(&documents).Error
 	return documents, total, err
+}
+
+// CountByKBIDWithOptions counts the same joined document rows used by the
+// paginated list, including its access scope and filters.
+func (dao *DocumentDAO) CountByKBIDWithOptions(ctx context.Context, db *gorm.DB, opts DocumentListOptions) (int64, error) {
+	if opts.documentCircuit().IsCircuitOpen() {
+		return 0, nil
+	}
+
+	var total int64
+	query := db.WithContext(ctx).Table("document").
+		Joins("JOIN file2document ON file2document.document_id = document.id").
+		Joins("JOIN file ON file.id = file2document.file_id")
+	var ingestionStatus string
+	if len(opts.RunStatuses) > 0 {
+		ingestionStatus = buildDocumentListIngestionStatusExpression(db)
+		query = query.Joins(latestIngestionTaskJoin)
+	}
+	query = applyDocumentListFilters(query, opts, true, ingestionStatus)
+	if err := query.Count(&total).Error; err != nil {
+		return 0, err
+	}
+	return total, nil
 }
 
 // GetFilterByKBID returns aggregate filter counts for documents in a dataset.
@@ -618,14 +660,35 @@ func (dao *DocumentDAO) ListParserConfigsByKBIDs(ctx context.Context, db *gorm.D
 	return result, nil
 }
 
-// GetByIDs retrieves documents by multiple IDs
+// GetByIDs retrieves documents by multiple IDs in batches.
 func (dao *DocumentDAO) GetByIDs(ctx context.Context, db *gorm.DB, ids []string) ([]*entity.Document, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
+	unique := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return nil, nil
+	}
 	var documents []*entity.Document
-	err := db.WithContext(ctx).Model(&entity.Document{}).Where("id IN ?", ids).Find(&documents).Error
-	if err != nil {
+	if err := forEachIDBatch(unique, func(batch []string) error {
+		var rows []*entity.Document
+		if err := db.WithContext(ctx).Model(&entity.Document{}).Where("id IN ?", batch).Find(&rows).Error; err != nil {
+			return err
+		}
+		documents = append(documents, rows...)
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 	return documents, nil
@@ -636,26 +699,6 @@ func (dao *DocumentDAO) GetByDocumentIDAndDatasetID(ctx context.Context, db *gor
 	var document entity.Document
 	err := db.WithContext(ctx).Where("id = ? AND kb_id = ?", documentID, datasetID).First(&document).Error
 	return &document, err
-}
-
-// CountByTenantID counts documents belonging to datasets owned by a tenant.
-func (dao *DocumentDAO) CountByTenantID(ctx context.Context, db *gorm.DB, tenantID string) (int64, error) {
-	var count int64
-	err := db.WithContext(ctx).Model(&entity.Document{}).
-		Joins("JOIN knowledgebase ON knowledgebase.id = document.kb_id").
-		Where("knowledgebase.tenant_id = ?", tenantID).
-		Count(&count).Error
-	return count, err
-}
-
-// CountByUserID counts documents attributed to a user. created_by may contain
-// either a user ID or a tenant ID, so it is not a reliable user scope.
-func (dao *DocumentDAO) CountByUserID(ctx context.Context, db *gorm.DB, userID string) (int64, error) {
-	var count int64
-	err := db.WithContext(ctx).Model(&entity.Document{}).
-		Where("user_id = ?", userID).
-		Count(&count).Error
-	return count, err
 }
 
 // CountByKBAndSourceTypes counts documents from the selected sources in one dataset.

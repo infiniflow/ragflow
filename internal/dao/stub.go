@@ -43,9 +43,9 @@ var mysqlFollowStoredNullabilityEE = map[string]bool{}
 // tenantDAOTestExtraModels adds no tables beyond the community schema.
 func tenantDAOTestExtraModels() []interface{} { return nil }
 
-// permissionDataModelsEE returns no additional entities in the community
+// PermissionDataModelsEE returns no additional entities in the community
 // edition.
-func permissionDataModelsEE() []interface{} { return nil }
+func PermissionDataModelsEE() []interface{} { return nil }
 
 // billingDataModelsEE returns no billing tables in the community edition.
 func billingDataModelsEE() []interface{} { return nil }

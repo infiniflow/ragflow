@@ -98,6 +98,7 @@ export const useArtifactGraphData = ({
             source: source.id,
             target: target.id,
             type: relation.type,
+            source_chunk_ids: relation.source_chunk_ids,
           },
         ];
       },

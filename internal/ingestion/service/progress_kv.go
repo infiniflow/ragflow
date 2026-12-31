@@ -77,6 +77,18 @@ func (e *Ingestor) beginProgressAttempt(ctx context.Context, task *entity.Ingest
 	beginner.BeginAttempt(ctx, *task.PipelineLogID, task.DocumentID, task.DatasetID, attemptID, time.Now().UTC())
 }
 
+// openProgressAttempt starts the progress window of the attempt carried by ctx.
+// It is a no-op when no progress store is configured.
+func (e *Ingestor) openProgressAttempt(ctx context.Context, task *entity.IngestionTask) {
+	starter := e.progressAttemptStarter
+	if starter == nil && e.deps != nil && e.deps.KV != nil {
+		starter = ingestprogress.New(e.deps.KV)
+	}
+	if starter != nil {
+		e.beginProgressAttempt(ctx, task, starter)
+	}
+}
+
 // markProgressTerminal flips the run's snapshot to terminal. Best-effort:
 // when Kvrocks is unavailable the authoritative MySQL run state still drives
 // the UI, so a failure here is only logged by ingestprogress.

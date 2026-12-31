@@ -307,6 +307,7 @@ const MessageItem = ({
               <ReferenceImageList
                 referenceChunks={reference.chunks}
                 messageContent={messageContent}
+                onOpenReference={clickDocumentButton}
               ></ReferenceImageList>
             )}
             {/* The knowledge layer's receipt travels with the answer it

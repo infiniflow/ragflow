@@ -42,6 +42,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cloudwego/eino/callbacks"
 	"github.com/cloudwego/eino/components/model"
 	einotool "github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/compose"
@@ -1187,6 +1188,9 @@ func (t *subAgentTool) InvokableRun(ctx context.Context, argsJSON string, _ ...e
 
 	ctx = context.WithValue(ctx, subAgentDepthKey{}, depth+1)
 	ctx = runtime.WithoutAgentMessageEmission(ctx)
+	// Inherited ReAct callbacks can route the child's tool results to the
+	// parent's MessageFuture instead of the child's own stream.
+	ctx = callbacks.InitCallbacks(ctx, nil)
 
 	inputs := map[string]any{}
 	if strings.TrimSpace(argsJSON) != "" {
@@ -1198,6 +1202,11 @@ func (t *subAgentTool) InvokableRun(ctx context.Context, argsJSON string, _ ...e
 	out, err := NewAgentComponent(t.spec.Param).Invoke(ctx, dao.DB, inputs)
 	if err != nil {
 		return "", fmt.Errorf("sub-agent tool %q: %w", normalizeAgentToolName(t.spec.Name), err)
+	}
+	// The tool returns plain text. Forward the child's files separately so
+	// the parent can still show them even if its answer omits the links.
+	if artifacts, ok := out["artifacts"].([]artifactEntry); ok {
+		recordArtifacts(ctx, artifacts)
 	}
 	if content, ok := out["content"].(string); ok {
 		return content, nil
@@ -1672,13 +1681,11 @@ type toolCallCollector struct {
 
 type artifactCollector struct {
 	future    react.MessageFuture
+	mu        sync.Mutex
 	artifacts []artifactEntry
 }
 
 func prepareArtifactCollector(ctx context.Context) context.Context {
-	if _, ok := ctx.Value(artifactCollectorKey{}).(*artifactCollector); ok {
-		return ctx
-	}
 	return context.WithValue(ctx, artifactCollectorKey{}, &artifactCollector{})
 }
 
@@ -1714,8 +1721,13 @@ func getArtifactCollector(ctx context.Context) react.MessageFuture {
 //	{ "_ARTIFACTS": [{ "name": "report.pdf", "url": "https://..." }, ...] }
 func collectArtifactsFromToolCalls(ctx context.Context, _ *schema.Message) []artifactEntry {
 	collector, _ := ctx.Value(artifactCollectorKey{}).(*artifactCollector)
-	if collector != nil && len(collector.artifacts) > 0 {
-		return append([]artifactEntry(nil), collector.artifacts...)
+	if collector != nil {
+		collector.mu.Lock()
+		artifacts := slices.Clone(collector.artifacts)
+		collector.mu.Unlock()
+		if len(artifacts) > 0 {
+			return artifacts
+		}
 	}
 	future := getArtifactCollector(ctx)
 	if future == nil {
@@ -1754,14 +1766,18 @@ func collectArtifactsFromToolCalls(ctx context.Context, _ *schema.Message) []art
 }
 
 func recordArtifactsFromToolMessage(ctx context.Context, msg *schema.Message) {
+	recordArtifacts(ctx, extractArtifactsFromToolMessage(msg))
+}
+
+func recordArtifacts(ctx context.Context, artifacts []artifactEntry) {
 	collector, ok := ctx.Value(artifactCollectorKey{}).(*artifactCollector)
-	if !ok {
+	if !ok || len(artifacts) == 0 {
 		return
 	}
-	for _, artifact := range extractArtifactsFromToolMessage(msg) {
-		if artifact.Name == "" || artifact.URL == "" {
-			continue
-		}
+	// Parallel child tools and the parent's stream can publish concurrently.
+	collector.mu.Lock()
+	defer collector.mu.Unlock()
+	for _, artifact := range artifacts {
 		seen := false
 		for _, existing := range collector.artifacts {
 			if existing.URL == artifact.URL {

@@ -1860,6 +1860,11 @@ func (e *Engine) getMemoryMessage(ctx context.Context, indexName, docID string) 
 	}
 	result, err := e.doSearch(ctx, []string{indexName}, bytes.NewReader(b), nil)
 	if err != nil {
+		var nf *indexNotFoundError
+		if errors.As(err, &nf) {
+			// A tenant without indexed documents has no physical index yet.
+			return nil, nil
+		}
 		return nil, err
 	}
 	hits, ok := result["hits"].(map[string]interface{})
@@ -2108,36 +2113,29 @@ func (e *Engine) getIndexProperties(ctx context.Context, indexName string) (map[
 	return extractMappingProperties(indexMapping), nil
 }
 
-func (e *Engine) memoryMessageVectorMappingExists(ctx context.Context, indexName, fieldName string) (bool, error) {
-	properties, err := e.getIndexProperties(ctx, indexName)
-	if err != nil {
-		return false, err
-	}
-	if properties == nil {
-		return false, nil
-	}
-	_, ok := properties[fieldName]
-	return ok, nil
-}
-
 func (e *Engine) ensureMemoryMessageVectorMapping(ctx context.Context, indexName string, vectorSize int) error {
 	if vectorSize <= 0 {
 		return fmt.Errorf("memory vector size must be positive, got %d", vectorSize)
 	}
 
 	fieldName := esoscommon.MemoryMessageVectorField(vectorSize)
-	exists, err := e.memoryMessageVectorMappingExists(ctx, indexName, fieldName)
+	stored, err := e.getIndexProperties(ctx, indexName)
 	if err != nil {
 		return err
 	}
 
-	// The extra storage fields are re-sent on every call: adding a property is
-	// idempotent in OpenSearch, and an index created before the fact-type and
-	// consolidation columns existed must gain them here (dynamic mapping would
-	// guess the consolidated_at type from the first write).
+	// OpenSearch rejects changes to existing field options such as meta.doc_values.
 	properties := esoscommon.MemoryMessageExtraProperties()
-	if !exists {
+	for name := range properties {
+		if _, ok := stored[name]; ok {
+			delete(properties, name)
+		}
+	}
+	if _, ok := stored[fieldName]; !ok {
 		properties[fieldName] = esoscommon.MemoryMessageVectorProperty(vectorSize, esoscommon.OSVectorField)
+	}
+	if len(properties) == 0 {
+		return nil
 	}
 	body := map[string]interface{}{"properties": properties}
 	data, err := json.Marshal(body)

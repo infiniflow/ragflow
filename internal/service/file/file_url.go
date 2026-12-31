@@ -64,7 +64,7 @@ func (s *FileService) UploadFromURL(ctx context.Context, rawURL string) (map[str
 
 	contentType := headers.Get("Content-Type")
 	filename := normalizeRemoteUploadFilename(finalURL, contentType, data)
-	if err = s.checkUploadInfoHealth(ctx, filename); err != nil {
+	if err = s.checkUploadInfoHealth(filename); err != nil {
 		return nil, err
 	}
 	filename, contentType, data = utility.NormalizeUploadInfoContent(filename, contentType, data)

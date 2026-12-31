@@ -54,8 +54,8 @@ func (m *pageOCRModel) Name() string { return strings.ToLower(m.provider) }
 
 // Only OvisOCR3 opts into local input rejection. A per-member timeout
 // remains eligible for failover, even if it occurred while opening a PDF.
-func (m *pageOCRModel) inputError(err error) error {
-	if m.provider != "OvisOCR3" || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+func pageOCRInputError(provider string, err error) error {
+	if provider != "OvisOCR3" || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return err
 	}
 	return &localInputError{err}
@@ -98,17 +98,17 @@ func (m *pageOCRModel) OCRFile(ctx context.Context, model *string, content []byt
 	recognize := func(page image.Image) (string, error) {
 		imageURL, err := pageOCRImageURL(page)
 		if err != nil {
-			return "", m.inputError(err)
+			return "", pageOCRInputError(m.provider, err)
 		}
 		return m.recognizePage(ctx, endpoint, *model, imageURL, config, &total)
 	}
 	var result *OCRFileResponse
 	if ocrMIMEType(content) == "application/pdf" {
-		result, err = m.recognizePDF(ctx, content, options, recognize)
+		result, err = recognizePDFPages(ctx, m.provider, content, options, recognize)
 	} else {
 		page, decodeErr := m.decodeImage(content)
 		if decodeErr != nil {
-			return nil, m.inputError(decodeErr)
+			return nil, pageOCRInputError(m.provider, decodeErr)
 		}
 		var text string
 		text, err = recognize(page)
