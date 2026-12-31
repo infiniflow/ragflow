@@ -18,7 +18,6 @@ package models
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -328,20 +327,11 @@ func googleImagePart(imageURL string) (*genai.Part, error) {
 	if !strings.HasPrefix(imageURL, "data:") {
 		return genai.NewPartFromURI(imageURL, googleImageURLMIMEType(imageURL)), nil
 	}
-	const marker = ";base64,"
-	header, payload, found := strings.Cut(strings.TrimPrefix(imageURL, "data:"), marker)
-	if !found || header == "" || payload == "" {
-		return nil, fmt.Errorf("gemini: unsupported image data URL, want data:<mime>;base64,<data>")
-	}
-	// The ingestion side accepts padded and unpadded standard base64.
-	data, err := base64.StdEncoding.DecodeString(payload)
+	mimeType, data, err := decodeDataImageURL(imageURL)
 	if err != nil {
-		var rawErr error
-		if data, rawErr = base64.RawStdEncoding.DecodeString(payload); rawErr != nil {
-			return nil, fmt.Errorf("gemini: invalid base64 image data: %w", err)
-		}
+		return nil, fmt.Errorf("gemini: %w", err)
 	}
-	return genai.NewPartFromBytes(data, header), nil
+	return genai.NewPartFromBytes(data, mimeType), nil
 }
 
 func googleImageURLMIMEType(imageURL string) string {
