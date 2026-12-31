@@ -111,6 +111,7 @@ export const SVGIconMap = {
   [Operator.OneCLIRequest]: 'onecli',
   [Operator.AnySearchExtract]: 'anysearch',
   [Operator.Datacircle]: 'datacircle',
+  [Operator.SkipTheRest]: 'skip-the-rest',
   [Operator.Wikipedia]: 'wikipedia',
   [Operator.YahooFinance]: 'yahoo-finance',
   [Operator.WenCai]: 'wencai',
