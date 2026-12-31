@@ -140,13 +140,16 @@ func TestAgentFirstPassCitationFallback(t *testing.T) {
 		{"duplicated ID in prompt", prompt + "\n[ID:r1] Something else.", cited, true, false},
 		{"unseen second source", prompt, cited + " Free shipping[ID:r2].", true, false},
 		{"abbreviation after negation", "[ID:r4] No U.S. residents qualify for refunds.", "residents qualify for refunds[ID:r4].", true, false},
+		{"split abbreviation", "[ID:r4] No U.S. residents qualify for refunds.", "No U[ID:r4].S[ID:r4]. residents qualify for refunds[ID:r4].", true, false},
 		{"abbreviated qualifier", "[ID:r5] Only in the U.S. Returns are accepted.", "Returns are accepted[ID:r5].", true, false},
 		{"abbreviated exception", "[ID:r6] All refunds are valid except Mon. and Tue.", "All refunds are valid except Mon[ID:r6].", true, false},
 		{"clear boundaries", "[ID:r7] 支持退货。请保留收据。", "支持退货[ID:r7]。请保留收据[ID:r7]。", true, true},
 		{"omit negation", other, "refunds after 1.5 days[ID:r3].", true, false},
 		{"decimal suffix", other, "5 days[ID:r3].", true, false},
+		{"split decimal", other, "No refunds after 1[ID:r3].5 days[ID:r3]. 请保留收据[ID:r3]。", true, false},
 		{"verbatim bilingual", other, "No refunds after 1.5 days [ID:r3]. 请保留收据[ID:r3]。", true, true},
 		{"both sources", prompt + "\n[ID:r2] Free shipping.", cited + " Free shipping[ID:r2].", true, true},
+		{"joined sources", prompt + "\n[ID:r2] Free shipping.", cited + "Free shipping[ID:r2].", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state := runtime.NewCanvasState("returns", "run")

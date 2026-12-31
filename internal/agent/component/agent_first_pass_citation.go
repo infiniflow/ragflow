@@ -113,6 +113,10 @@ func (seen firstPassCitations) supports(answer string, current []prompts.Citatio
 		passage.WriteString(match[3])
 		rest := answer[len(match[0]):]
 		answer = strings.TrimLeftFunc(rest, unicode.IsSpace)
+		// A marker inside a decimal or abbreviation is not a sentence boundary.
+		if match[3] == "." && answer != "" && len(rest) == len(answer) {
+			return false
+		}
 		if supported[prompts.CitationSource{ID: id, Content: passage.String()}] {
 			passage.Reset()
 			id = ""
