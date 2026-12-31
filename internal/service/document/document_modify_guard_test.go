@@ -23,6 +23,8 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+
+	"gorm.io/gorm"
 )
 
 func TestBatchUpdateDocumentStatusChecksEachTask(t *testing.T) {
@@ -69,6 +71,29 @@ func TestBatchUpdateDocumentStatusChecksEachTask(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestUpdateDatasetDocumentRejectsTaskStartedAfterValidation(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertTestDoc(t, "doc-1", "kb-1", 0, 0)
+
+	// Start parsing after the initial PATCH validation reads an idle document.
+	started := false
+	if err := db.Callback().Query().After("gorm:query").Register("test:start_parse", func(tx *gorm.DB) {
+		if !started && tx.Statement.Table == "ingestion_task" {
+			started = true
+			insertTestIngestionTaskWithStatus(t, "task-1", "user-1", "doc-1", "kb-1", common.RUNNING)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	code, err := setAvailabilityThroughEntry(documentTestContext(t.Context()), testDocumentService(t), "single", "0")
+	const want = `document is currently "Parsing" and cannot be modified; stop parsing or wait for it to finish before updating it`
+	if code != common.CodeDataError || err == nil || err.Error() != want {
+		t.Fatalf("PATCH rejection: code=%v err=%v, want a document validation error", code, err)
 	}
 }
 

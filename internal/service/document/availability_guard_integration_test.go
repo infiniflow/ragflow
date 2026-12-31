@@ -20,7 +20,6 @@ package document
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -35,7 +34,6 @@ import (
 	"time"
 
 	"ragflow/internal/common"
-	"ragflow/internal/dao"
 	"ragflow/internal/engine/elasticsearch"
 	enginetypes "ragflow/internal/engine/types"
 	"ragflow/internal/entity"
@@ -48,7 +46,7 @@ import (
 	"gorm.io/gorm/logger"
 )
 
-func availabilityTestStores(t *testing.T, extraModels ...any) (*gorm.DB, *gorm.DB, string) {
+func availabilityTestStores(t *testing.T) (*gorm.DB, *gorm.DB, string) {
 	t.Helper()
 	dsn, esURL := os.Getenv("RAGFLOW_TEST_MYSQL_DSN"), os.Getenv("RAGFLOW_TEST_ES_URL")
 	if dsn == "" || esURL == "" {
@@ -71,7 +69,6 @@ func availabilityTestStores(t *testing.T, extraModels ...any) (*gorm.DB, *gorm.D
 	}
 	apiDB, publisherDB := openDB(), openDB()
 	models := []any{&entity.User{}, &entity.UserTenant{}, &entity.Tenant{}, &entity.Knowledgebase{}, &entity.Document{}, &entity.IngestionTask{}}
-	models = append(models, extraModels...)
 	for _, model := range models {
 		if apiDB.Migrator().HasTable(model) {
 			t.Fatal("refusing to modify an existing schema: use an empty throwaway database")
@@ -204,7 +201,7 @@ func TestDocumentPublicationRejectsActiveStatusChanges(t *testing.T) {
 					svc.docEngine = es
 					actorCtx := documentTestActorContext(ctx, "user-1", tenantID)
 					t.Run("active_guard", func(t *testing.T) {
-						if err := setAvailabilityThroughEntry(actorCtx, svc, entry, strconv.Itoa(desired)); err == nil {
+						if _, err := setAvailabilityThroughEntry(actorCtx, svc, entry, strconv.Itoa(desired)); err == nil {
 							t.Fatal("active document status change was acknowledged")
 						}
 						if err := apiDB.Where("id = ?", "doc-1").Take(&doc).Error; err != nil {
@@ -262,18 +259,19 @@ func TestDocumentPublicationRejectsActiveStatusChanges(t *testing.T) {
 						}
 					}
 					t.Run("zero_count_transition", func(t *testing.T) {
-						if err := setAvailabilityThroughEntry(actorCtx, svc, entry, strconv.Itoa(desired)); err != nil {
+						if _, err := setAvailabilityThroughEntry(actorCtx, svc, entry, strconv.Itoa(desired)); err != nil {
 							t.Fatal(err)
 						}
 						assertVisibility(t)
 					})
 					t.Run("same_status", func(t *testing.T) {
-						// A disable may have left visible rows. In the other direction,
-						// all rows can be hidden intentionally by a chunk edit.
-						if err := es.UpdateChunks(ctx, map[string]any{"doc_id": "doc-1"}, map[string]any{"available_int": 1 - desired}, indexName, "kb-1"); err != nil {
-							t.Fatal(err)
+						if desired == 1 {
+							// Repeating an enable must preserve manually hidden chunks.
+							if err := es.UpdateChunks(ctx, map[string]any{"doc_id": "doc-1"}, map[string]any{"available_int": 0}, indexName, "kb-1"); err != nil {
+								t.Fatal(err)
+							}
 						}
-						if err := setAvailabilityThroughEntry(actorCtx, svc, entry, strconv.Itoa(desired)); err != nil {
+						if _, err := setAvailabilityThroughEntry(actorCtx, svc, entry, strconv.Itoa(desired)); err != nil {
 							t.Fatal(err)
 						}
 						got, err := es.Search(ctx, &enginetypes.SearchRequest{IndexNames: []string{indexName}, KbIDs: []string{"kb-1"}, Limit: 10, Filter: map[string]any{"doc_id": "doc-1", "available_int": 1}})
@@ -284,132 +282,5 @@ func TestDocumentPublicationRejectsActiveStatusChanges(t *testing.T) {
 				})
 			}
 		}
-	}
-}
-
-func TestStatusUpdateSerializesTaskCreation(t *testing.T) {
-	_, observer, esURL := availabilityTestStores(t, &entity.PipelineOperationLog{})
-	upstream, err := url.Parse(esURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, prior := range []string{"", common.FAILED, common.STOPPED} {
-		docID := "doc-new"
-		if prior != "" {
-			docID = "doc-" + prior
-		}
-		t.Run(docID, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-			defer cancel()
-			arrived, release := make(chan struct{}), make(chan struct{})
-			unblock := sync.OnceFunc(func() { close(release) })
-			pause := sync.OnceFunc(func() { close(arrived) })
-			forward := httputil.NewSingleHostReverseProxy(upstream)
-			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if strings.HasSuffix(r.URL.Path, "/_update_by_query") {
-					pause()
-					select {
-					case <-release:
-					case <-ctx.Done():
-						http.Error(w, "status update timed out", http.StatusGatewayTimeout)
-						return
-					}
-				}
-				forward.ServeHTTP(w, r)
-			}))
-			t.Cleanup(proxy.Close)
-			es, err := elasticsearch.NewEngine(ctx, config.ElasticsearchConfig{
-				Hosts: proxy.URL, Username: os.Getenv("RAGFLOW_TEST_ES_USERNAME"), Password: os.Getenv("RAGFLOW_TEST_ES_PASSWORD"),
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			tenantID := fmt.Sprintf("lock_%x", time.Now().UnixNano())
-			kbID, index := "kb-"+docID, "ragflow_"+tenantID
-			if err := es.CreateChunkStore(ctx, index, kbID, 2, "general", "English"); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() {
-				cleanup, stop := context.WithTimeout(context.Background(), 10*time.Second)
-				defer stop()
-				if err := es.DropChunkStore(cleanup, index, kbID); err != nil {
-					t.Error(err)
-				}
-			})
-			if _, err := es.InsertChunks(ctx, []map[string]any{{"id": "source", "doc_id": docID, "available_int": 1}}, index, kbID, "English"); err != nil {
-				t.Fatal(err)
-			}
-			insertTestKB(t, kbID, tenantID, 2, 0, 1)
-			insertTestDoc(t, docID, kbID, 0, 1)
-			otherID := docID + "-other"
-			insertTestDoc(t, otherID, kbID, 0, 0)
-			if prior != "" {
-				insertTestIngestionTaskWithStatus(t, "task-"+docID, "user-1", docID, kbID, prior)
-			}
-			svc := testDocumentService(t)
-			svc.docEngine = es
-			svc.ingestionTaskSvc.SetTaskPublisher(&recordingTaskPublisher{})
-			actor := documentTestActorContext(ctx, "user-1", tenantID)
-			done := make(chan struct{})
-			var statusErr error
-			go func() {
-				defer close(done)
-				_, _, statusErr = svc.BatchUpdateDocumentStatus(actor, kbID, "0", []string{docID})
-			}()
-			defer func() { unblock(); <-done }()
-			select {
-			case <-arrived:
-			case <-done:
-				t.Fatalf("disable returned before ES update: %v", statusErr)
-			case <-ctx.Done():
-				t.Fatal(ctx.Err())
-			}
-			// A second session must be able to lock the document during ES I/O.
-			probeCtx, stopProbe := context.WithTimeout(ctx, 2*time.Second)
-			err = observer.WithContext(probeCtx).Transaction(func(tx *gorm.DB) error {
-				_, err := dao.NewDocumentDAO().GetByIDForUpdate(probeCtx, tx, docID)
-				return err
-			})
-			stopProbe()
-			if err != nil {
-				t.Fatalf("status switch held a row lock across the store write: %v", err)
-			}
-			start := func(ctx context.Context, id string) error {
-				_, err := svc.ingestionTaskSvc.CreateAndEnqueue(ctx, &entity.IngestionTask{DocumentID: id, DatasetID: kbID, UserID: "user-1"})
-				return err
-			}
-			if err := start(ctx, otherID); err != nil {
-				t.Fatalf("independent document could not start: %v", err)
-			}
-			waitCtx, stop := context.WithTimeout(ctx, time.Second)
-			err = start(waitCtx, docID)
-			stop()
-			if !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("parse while disable was updating ES: got %v, want lock wait deadline", err)
-			}
-			current, err := dao.NewIngestionTaskDAO().GetByDocumentID(ctx, observer, docID)
-			if err != nil || (prior == "" && current != nil) || (prior != "" && (current == nil || current.Status != prior)) {
-				t.Fatalf("blocked parse changed the persisted task: task=%v err=%v", current, err)
-			}
-			unblock()
-			<-done
-			if statusErr != nil {
-				t.Fatal(statusErr)
-			}
-			if err := start(ctx, docID); err != nil {
-				t.Fatalf("parse after disable: %v", err)
-			}
-			if _, _, err = svc.BatchUpdateDocumentStatus(actor, kbID, "1", []string{docID}); err == nil {
-				t.Fatal("enable succeeded after task creation")
-			}
-			doc, err := dao.NewDocumentDAO().GetByID(ctx, observer, docID)
-			if err != nil || doc.Status == nil || *doc.Status != "0" {
-				t.Fatalf("document not disabled: doc=%v err=%v", doc, err)
-			}
-			result, err := es.Search(ctx, &enginetypes.SearchRequest{IndexNames: []string{index}, KbIDs: []string{kbID}, Filter: map[string]any{"doc_id": docID, "available_int": 1}})
-			if err != nil || result.Total != 0 {
-				t.Fatalf("disabled chunk still searchable: result=%v err=%v", result, err)
-			}
-		})
 	}
 }

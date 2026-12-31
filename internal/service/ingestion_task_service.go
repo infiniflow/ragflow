@@ -1104,15 +1104,8 @@ func (s *IngestionTaskService) createAndEnqueueWithKBCache(ctx context.Context, 
 			return nil, fmt.Errorf("document id %s already exists, status: %s, task id: %s", task.DocumentID, existing.Status, existing.ID)
 		}
 	}
-	// Once CREATED is visible the task guard takes over. Never wait for queue
-	// publication while holding a document's admission lock.
-	unlock, err := LockDocumentIngestion(ctx, task.DocumentID)
-	if err != nil {
-		return nil, err
-	}
 	task.Status = common.CREATED
 	created, err := s.createDocumentIngestionTask(ctx, task)
-	unlock()
 	if err != nil {
 		return nil, err
 	}
@@ -1146,11 +1139,6 @@ func (s *IngestionTaskService) retryWithFreshRunIdentity(ctx context.Context, ta
 		return "", err
 	}
 	input.OperationStatus = string(entity.TaskStatusUnstart)
-	unlock, err := LockDocumentIngestion(ctx, task.DocumentID)
-	if err != nil {
-		return "", err
-	}
-	defer unlock()
 	var boundLogID string
 	err = dao.RetryWrite(ctx, func() error {
 		boundLogID = ""

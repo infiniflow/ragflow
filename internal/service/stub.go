@@ -545,21 +545,7 @@ func (s *IngestionTaskService) hasDatasetRunIdentity(context.Context, *entity.In
 }
 
 func (s *IngestionTaskService) createDocumentIngestionTask(ctx context.Context, task *entity.IngestionTask) (*entity.IngestionTask, error) {
-	// Use the same row order as retries: a status commit can now check
-	// for a new run under the document lock even on another server.
-	var created *entity.IngestionTask
-	err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		doc, err := s.documentDAO.GetByIDForUpdate(ctx, tx, task.DocumentID)
-		if err != nil {
-			return err
-		}
-		if doc.KbID != task.DatasetID {
-			return fmt.Errorf("document %s does not belong to dataset %s", doc.ID, task.DatasetID)
-		}
-		created, err = s.ingestionTaskDAO.Create(ctx, tx, task)
-		return err
-	})
-	return created, err
+	return s.ingestionTaskDAO.Create(ctx, dao.DB, task)
 }
 
 func lockDatasetForDocumentIngestion(context.Context, *gorm.DB, string) error { return nil }

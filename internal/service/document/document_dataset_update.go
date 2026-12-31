@@ -45,7 +45,6 @@ import (
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // ErrDocumentNameTaken is returned when a restore cannot put a document back
@@ -67,7 +66,7 @@ func (s *DocumentService) BatchUpdateDocumentStatus(ctx context.Context, dataset
 	result := make(map[string]interface{}, len(documentIDs))
 	hasError := false
 
-	documents, err := s.documentDAO.GetByIDs(ctx, dao.DB.Select("id", "kb_id"), documentIDs)
+	documents, err := s.documentDAO.GetByIDs(ctx, dao.DB.Select("id", "kb_id", "status", "name", "chunk_num"), documentIDs)
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("failed to fetch documents: %w", err)
 	}
@@ -82,7 +81,7 @@ func (s *DocumentService) BatchUpdateDocumentStatus(ctx context.Context, dataset
 		}
 	}
 	checkWrite := service.PrepareDocumentWriteCheck(ctx, datasetID, inDataset, permission.OperationUpdate, permission.OperationUpdate)
-	authorized := make([]string, 0, len(inDataset))
+	authorized := make([]*entity.Document, 0, len(inDataset))
 	var permissionDenied error
 	otherFailures := 0
 	for _, docID := range documentIDs {
@@ -104,7 +103,7 @@ func (s *DocumentService) BatchUpdateDocumentStatus(ctx context.Context, dataset
 			hasError = true
 			continue
 		}
-		authorized = append(authorized, docID)
+		authorized = append(authorized, doc)
 	}
 	if len(authorized) == 0 {
 		if hasError {
@@ -121,8 +120,8 @@ func (s *DocumentService) BatchUpdateDocumentStatus(ctx context.Context, dataset
 		return result, common.CodeDataError, fmt.Errorf("dataset not found")
 	}
 
-	if err := s.switchDocumentAvailability(ctx, kb, authorized, statusInt, result); err != nil {
-		return result, common.CodeServerError, err
+	if code, err := s.switchDocumentAvailability(ctx, kb, authorized, statusInt, result); err != nil {
+		return result, code, err
 	}
 	if hasError {
 		return result, common.CodeServerError, fmt.Errorf("partial failure: %v", result)
@@ -130,42 +129,39 @@ func (s *DocumentService) BatchUpdateDocumentStatus(ctx context.Context, dataset
 	return result, common.CodeSuccess, nil
 }
 
-// switchDocumentAvailability runs after authorization on either endpoint. One
-// batch still records a single version for the documents that actually change.
-func (s *DocumentService) switchDocumentAvailability(ctx context.Context, kb *entity.Knowledgebase, documentIDs []string, statusInt int, result map[string]interface{}) error {
-	unlockAdmission, err := service.LockDocumentIngestion(ctx, documentIDs...)
-	if err != nil {
-		return err
-	}
-	defer unlockAdmission()
-
-	// The permission check may have preceded another switch. Read the current
-	// status and the latest run under the same lock used to admit a parse.
+// switchDocumentAvailability runs after authorization on either endpoint.
+// A batch collects per-document errors and records one version for all changes.
+// A single PATCH passes no result map and returns its validation error directly.
+func (s *DocumentService) switchDocumentAvailability(ctx context.Context, kb *entity.Knowledgebase, documents []*entity.Document, statusInt int, result map[string]interface{}) (common.ErrorCode, error) {
 	datasetID, status := kb.ID, strconv.Itoa(statusInt)
-	documents, err := s.documentDAO.GetByIDs(ctx, dao.DB.Select("id", "kb_id", "status", "name", "chunk_num"), documentIDs)
-	if err != nil {
-		return fmt.Errorf("failed to read document status: %w", err)
-	}
-	accessibleDocuments := make(map[string]*entity.Document, len(documents))
+	documentIDs := make([]string, 0, len(documents))
 	for _, doc := range documents {
-		accessibleDocuments[doc.ID] = doc
+		if doc == nil || doc.ID == "" || doc.KbID != datasetID {
+			return common.CodeDataError, errors.New("Document not found in this dataset.")
+		}
+		documentIDs = append(documentIDs, doc.ID)
 	}
-	tasks, err := s.availabilityTasks(ctx, dao.DB, documentIDs)
+	if s.ingestionTaskDAO == nil {
+		return common.CodeServerError, errors.New("ingestion task DAO not initialized")
+	}
+	tasks, err := s.ingestionTaskDAO.GetLatestByDocumentIDs(ctx, dao.DB.Select("document_id", "status"), documentIDs)
 	if err != nil {
-		return fmt.Errorf("failed to read document tasks: %w", err)
+		return common.CodeServerError, fmt.Errorf("failed to read document tasks: %w", err)
 	}
 
+	single := result == nil
+	if single {
+		result = make(map[string]interface{}, 1)
+	}
 	hasError, indexed := false, false
 	var unchanged []string
-	switched := make([]DocumentStatusChange, 0, len(documentIDs))
-	for _, docID := range documentIDs {
-		doc := accessibleDocuments[docID]
-		if doc == nil || doc.KbID != datasetID {
-			result[docID] = map[string]string{"error": "Document not found in this dataset."}
-			hasError = true
-			continue
-		}
-		if _, err := validateDocumentTask(tasks[docID]); err != nil {
+	switched := make([]DocumentStatusChange, 0, len(documents))
+	for _, doc := range documents {
+		docID := doc.ID
+		if code, err := validateDocumentTask(tasks[docID]); err != nil {
+			if single {
+				return code, err
+			}
 			result[docID] = map[string]string{"error": err.Error()}
 			hasError = true
 			continue
@@ -188,50 +184,29 @@ func (s *DocumentService) switchDocumentAvailability(ctx context.Context, kb *en
 		})
 	}
 
-	// A repeated enable must preserve manually hidden chunks. A repeated
-	// disable can safely hide rows a prior publication left visible.
+	// Publication precedes the counter update, so zero counts alone cannot
+	// rule out indexed chunks. Probe the store once for the whole switch.
+	if !indexed && s.docEngine != nil && len(switched) > 0 {
+		indexed, err = s.docEngine.ChunkStoreExists(ctx, "ragflow_"+kb.TenantID, datasetID)
+		if err != nil {
+			return common.CodeServerError, fmt.Errorf("check document index: %w", err)
+		}
+	}
 	if len(unchanged) > 0 {
 		s.sweepProjectionIntentsForDocuments(ctx, unchanged)
 	}
-	repairDisabled := statusInt == 0 && len(unchanged) > 0
-	// Publication precedes the counter update, so zero counts alone cannot
-	// rule out indexed chunks. Probe the store once for the whole batch.
-	if !indexed && s.docEngine != nil && (len(switched) > 0 || repairDisabled) {
-		indexed, err = s.docEngine.ChunkStoreExists(ctx, "ragflow_"+kb.TenantID, datasetID)
-		if err != nil {
-			return fmt.Errorf("check document index: %w", err)
-		}
-	}
-	if repairDisabled && indexed {
-		for _, id := range unchanged {
-			if err := s.repairDisabledDocument(ctx, kb, id); err != nil {
-				result[id] = map[string]string{"error": err.Error()}
-				hasError = true
-			}
-		}
-	}
 	if len(switched) > 0 {
-		if err := s.applyAvailabilityChanges(ctx, kb, switched, statusInt, indexed, tasks, result); err != nil {
-			return err
+		if err := s.applyAvailabilityChanges(ctx, kb, switched, statusInt, indexed, result); err != nil {
+			return common.CodeServerError, err
 		}
 	}
 	if hasError {
-		return fmt.Errorf("partial failure: %v", result)
+		return common.CodeServerError, fmt.Errorf("partial failure: %v", result)
 	}
-	return nil
+	return common.CodeSuccess, nil
 }
 
-// A repair has no status transition, version or notification of its own.
-func (s *DocumentService) repairDisabledDocument(ctx context.Context, kb *entity.Knowledgebase, id string) error {
-	unlock, err := lockDocumentProjection(ctx, id)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	return s.refreshDocumentAvailability(ctx, kb.TenantID, kb.ID, id, 0)
-}
-
-func (s *DocumentService) applyAvailabilityChanges(ctx context.Context, kb *entity.Knowledgebase, switched []DocumentStatusChange, statusInt int, indexed bool, tasks map[string]*entity.IngestionTask, result map[string]interface{}) error {
+func (s *DocumentService) applyAvailabilityChanges(ctx context.Context, kb *entity.Knowledgebase, switched []DocumentStatusChange, statusInt int, indexed bool, result map[string]interface{}) error {
 	datasetID := kb.ID
 	// The switch is written engine first, rows second: retrieval visibility and the
 	// status that owns it cannot commit together, and this order is the one that
@@ -299,7 +274,7 @@ func (s *DocumentService) applyAvailabilityChanges(ctx context.Context, kb *enti
 		}
 	}
 
-	if err := s.commitDocumentAvailability(ctx, datasetID, switched, intents, docIDs, tasks); err != nil {
+	if err := ApplyDocumentStatusChangesEE(ctx, dao.DB, datasetID, switched, intents); err != nil {
 		return rollback(err, "the status switch could not be recorded")
 	}
 
@@ -425,50 +400,6 @@ func writeDocumentStatusColumns(ctx context.Context, tx *gorm.DB, changes []Docu
 		}
 	}
 	return nil
-}
-
-// Exclude the potentially large pipeline schema from both task reads.
-func (s *DocumentService) availabilityTasks(ctx context.Context, db *gorm.DB, ids []string) (map[string]*entity.IngestionTask, error) {
-	if s.ingestionTaskDAO == nil {
-		return nil, errors.New("ingestion task DAO not initialized")
-	}
-	return s.ingestionTaskDAO.GetLatestByDocumentIDs(ctx, db.Select("id", "document_id", "status", "pipeline_log_id"), ids)
-}
-
-// Another API process can admit and even finish a run while the index is
-// being updated. Check the run identity as well as the task state while the
-// status transaction holds the document rows. A conflict rolls the status
-// and version back and the caller compensates the index as for any DB error.
-func (s *DocumentService) commitDocumentAvailability(ctx context.Context, datasetID string, changes []DocumentStatusChange, intents, ids []string, checked map[string]*entity.IngestionTask) error {
-	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := ApplyDocumentStatusChangesEE(ctx, tx, datasetID, changes, intents); err != nil {
-			return err
-		}
-		// Use a current read even under MySQL REPEATABLE READ.
-		current, err := s.availabilityTasks(ctx, tx.Clauses(clause.Locking{Strength: "UPDATE"}), ids)
-		if err != nil {
-			return err
-		}
-		for _, id := range ids {
-			if !sameIngestionRun(checked[id], current[id]) {
-				return fmt.Errorf("document %s started a different parse during the status switch", id)
-			}
-		}
-		return nil
-	})
-}
-
-func sameIngestionRun(before, after *entity.IngestionTask) bool {
-	if before == nil || after == nil {
-		return before == after
-	}
-	if before.ID != after.ID || before.Status != after.Status {
-		return false
-	}
-	if before.PipelineLogID == nil || after.PipelineLogID == nil {
-		return before.PipelineLogID == after.PipelineLogID
-	}
-	return *before.PipelineLogID == *after.PipelineLogID
 }
 
 func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, documentID string, req *UpdateDatasetDocumentRequest, present map[string]bool) (*UpdateDatasetDocumentResponse, common.ErrorCode, error) {
@@ -770,6 +701,7 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 		if err = s.updateDocumentNameOnly(ctx, doc, kb, *req.Name); err != nil {
 			return nil, common.CodeDataError, err
 		}
+		doc.Name = req.Name
 	}
 	// A save resends the settings form, so parserUpdates is filled even when
 	// nothing moved. The write stays - it also reconciles the row with the current
@@ -795,8 +727,8 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 
 	statusSaved := present["enabled"] && req.Enabled != nil
 	if statusSaved {
-		if err = s.switchDocumentAvailability(ctx, kb, []string{doc.ID}, *req.Enabled, make(map[string]interface{}, 1)); err != nil {
-			return nil, common.CodeServerError, err
+		if code, err := s.switchDocumentAvailability(ctx, kb, []*entity.Document{doc}, *req.Enabled, nil); err != nil {
+			return nil, code, err
 		}
 	}
 
@@ -865,7 +797,7 @@ func activeTaskStatusLabel(status string) string {
 	}
 }
 
-// validateDocumentModifiable rejects configuration edits while the document is
+// validateDocumentModifiable rejects edits while the document is
 // actively parsing or scheduled.
 func (s *DocumentService) validateDocumentModifiable(ctx context.Context, doc *entity.Document) (common.ErrorCode, error) {
 	if s.ingestionTaskDAO == nil {
@@ -888,7 +820,7 @@ func validateDocumentTask(task *entity.IngestionTask) (common.ErrorCode, error) 
 	switch {
 	case common.IsActiveTaskStatus(task.Status):
 		return common.CodeDataError, fmt.Errorf(
-			"document is currently %q and cannot be modified; stop parsing or wait for it to finish before updating its configuration", activeTaskStatusLabel(task.Status))
+			"document is currently %q and cannot be modified; stop parsing or wait for it to finish before updating it", activeTaskStatusLabel(task.Status))
 	case common.IsTerminalTaskStatus(task.Status):
 		return common.CodeSuccess, nil
 	default:

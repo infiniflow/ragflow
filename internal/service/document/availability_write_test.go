@@ -34,6 +34,7 @@ import (
 
 type zeroCountAvailabilityEngine struct {
 	sourceAvailabilityDocEngine
+	probes    int
 	exists    bool
 	existsErr error
 }
@@ -82,14 +83,14 @@ func (e *availabilityRecoveryEngine) UpdateChunks(_ context.Context, condition, 
 	return nil
 }
 
-func setAvailabilityThroughEntry(ctx context.Context, svc *DocumentService, entry, status string) error {
+func setAvailabilityThroughEntry(ctx context.Context, svc *DocumentService, entry, status string) (common.ErrorCode, error) {
 	if entry == "batch" {
-		_, _, err := svc.BatchUpdateDocumentStatus(ctx, "kb-1", status, []string{"doc-1"})
-		return err
+		_, code, err := svc.BatchUpdateDocumentStatus(ctx, "kb-1", status, []string{"doc-1"})
+		return code, err
 	}
 	enabled, _ := strconv.Atoi(status)
-	_, _, err := svc.UpdateDatasetDocument(ctx, "kb-1", "doc-1", &UpdateDatasetDocumentRequest{Enabled: &enabled}, map[string]bool{"enabled": true})
-	return err
+	_, code, err := svc.UpdateDatasetDocument(ctx, "kb-1", "doc-1", &UpdateDatasetDocumentRequest{Enabled: &enabled}, map[string]bool{"enabled": true})
+	return code, err
 }
 
 func TestDocumentAvailabilityKeepsManualChunkSwitches(t *testing.T) {
@@ -102,7 +103,7 @@ func TestDocumentAvailabilityKeepsManualChunkSwitches(t *testing.T) {
 			eng := &availabilityRecoveryEngine{rows: map[string]int{"hidden": 0, "visible": 1}}
 			svc := testDocumentService(t)
 			svc.docEngine = eng
-			if err := setAvailabilityThroughEntry(documentTestContext(t.Context()), svc, entry, "1"); err != nil {
+			if _, err := setAvailabilityThroughEntry(documentTestContext(t.Context()), svc, entry, "1"); err != nil {
 				t.Fatal(err)
 			}
 			if eng.updates != 0 || eng.rows["hidden"] != 0 {
@@ -112,29 +113,33 @@ func TestDocumentAvailabilityKeepsManualChunkSwitches(t *testing.T) {
 	}
 }
 
-func TestDocumentAvailabilityRepeatingDisableHidesStaleChunks(t *testing.T) {
-	db := setupServiceTestDB(t)
-	pushServiceDB(t, db)
-	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
-	insertTestDoc(t, "doc-1", "kb-1", 0, 0)
-	if err := db.Model(&entity.Document{}).Where("id = ?", "doc-1").Update("status", "0").Error; err != nil {
-		t.Fatal(err)
-	}
-	eng := &availabilityRecoveryEngine{rows: map[string]int{"late": 1}}
-	svc := testDocumentService(t)
-	svc.docEngine = eng
-	if err := setAvailabilityThroughEntry(documentTestContext(t.Context()), svc, "batch", "0"); err != nil {
-		t.Fatal(err)
-	}
-	if eng.rows["late"] != 0 {
-		t.Fatal("the disabled document still has a visible chunk")
+func TestDocumentAvailabilityRepeatedDisableSkipsChunkWrites(t *testing.T) {
+	for _, entry := range []string{"single", "batch"} {
+		t.Run(entry, func(t *testing.T) {
+			db := setupServiceTestDB(t)
+			pushServiceDB(t, db)
+			insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+			insertTestDoc(t, "doc-1", "kb-1", 0, 0)
+			if err := db.Model(&entity.Document{}).Where("id = ?", "doc-1").Update("status", "0").Error; err != nil {
+				t.Fatal(err)
+			}
+			eng := &zeroCountAvailabilityEngine{exists: true}
+			svc := testDocumentService(t)
+			svc.docEngine = eng
+			if _, err := setAvailabilityThroughEntry(documentTestContext(t.Context()), svc, entry, "0"); err != nil {
+				t.Fatal(err)
+			}
+			if eng.probes != 0 || len(eng.updateConditions) != 0 {
+				t.Fatalf("repeat disable probed %d times and wrote %d updates", eng.probes, len(eng.updateConditions))
+			}
+		})
 	}
 }
 
 // A committed index write may precede the count update. A failed switch
 // has to compensate those chunks too, including a partially applied prefix.
 func TestDocumentAvailabilityRecoversAfterPartialFailure(t *testing.T) {
-	for _, failure := range []string{"index_batch", "database_update", "new_task", "retried_task", "canceled"} {
+	for _, failure := range []string{"index_batch", "database_update", "canceled"} {
 		t.Run(failure, func(t *testing.T) {
 			db := setupServiceTestDB(t)
 			pushServiceDB(t, db)
@@ -163,20 +168,8 @@ func TestDocumentAvailabilityRecoversAfterPartialFailure(t *testing.T) {
 				}); err != nil {
 					t.Fatal(err)
 				}
-			case "new_task":
-				eng.onUpdate = func() {
-					insertTestIngestionTaskWithStatus(t, "task-1", "user-1", "doc-1", "kb-1", common.CREATED)
-				}
-			case "retried_task":
-				// A retry may already have returned to the same terminal status.
-				insertTestIngestionTaskWithStatus(t, "task-1", "user-1", "doc-1", "kb-1", common.FAILED)
-				eng.onUpdate = func() {
-					if err := db.Model(&entity.IngestionTask{}).Where("id = ?", "task-1").Update("pipeline_log_id", "another-run").Error; err != nil {
-						t.Fatal(err)
-					}
-				}
 			}
-			if err := setAvailabilityThroughEntry(ctx, svc, "batch", "0"); err == nil {
+			if _, err := setAvailabilityThroughEntry(ctx, svc, "batch", "0"); err == nil {
 				t.Fatal("switch unexpectedly succeeded")
 			}
 			doc, err := dao.NewDocumentDAO().GetByID(t.Context(), db, "doc-1")
@@ -195,48 +188,57 @@ func TestDocumentAvailabilityRecoversAfterPartialFailure(t *testing.T) {
 	}
 }
 
-func (e *zeroCountAvailabilityEngine) ChunkStoreExists(context.Context, string, string) (bool, error) {
+func (e *zeroCountAvailabilityEngine) ChunkStoreExists(_ context.Context, indexName, datasetID string) (bool, error) {
+	e.probes++
+	if indexName != "ragflow_tenant-1" || datasetID != "kb-1" {
+		return false, fmt.Errorf("unexpected store %s/%s", indexName, datasetID)
+	}
 	return e.exists, e.existsErr
 }
 
 // Index rows can be visible before the ingestor applies its source counters.
 func TestBatchAvailabilityDoesNotTrustPendingChunkCounts(t *testing.T) {
-	for _, mode := range []string{"indexed_before_counts", "empty_index", "index_check_failed"} {
-		t.Run(mode, func(t *testing.T) {
-			db := setupServiceTestDB(t)
-			pushServiceDB(t, db)
-			insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
-			insertTestDoc(t, "doc-1", "kb-1", 0, 0)
-			if err := db.Model(&entity.Document{}).Where("id = ?", "doc-1").Update("status", "1").Error; err != nil {
-				t.Fatal(err)
-			}
-			eng := &zeroCountAvailabilityEngine{exists: mode == "indexed_before_counts"}
-			if mode == "index_check_failed" {
-				eng.existsErr = errors.New("index unavailable")
-			}
-			svc := testDocumentService(t)
-			svc.docEngine = eng
-			_, code, err := svc.BatchUpdateDocumentStatus(documentTestContext(t.Context()), "kb-1", "0", []string{"doc-1"})
-			doc, loadErr := dao.NewDocumentDAO().GetByID(t.Context(), db, "doc-1")
-			if loadErr != nil {
-				t.Fatal(loadErr)
-			}
-			if mode == "index_check_failed" {
-				if err == nil || *doc.Status != "1" {
-					t.Fatalf("failed storage check acknowledged or changed status: code=%d err=%v status=%v", code, err, *doc.Status)
+	for _, entry := range []string{"single", "batch"} {
+		for _, mode := range []string{"indexed_before_counts", "empty_index", "index_check_failed"} {
+			t.Run(entry+"/"+mode, func(t *testing.T) {
+				db := setupServiceTestDB(t)
+				pushServiceDB(t, db)
+				insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+				insertTestDoc(t, "doc-1", "kb-1", 0, 0)
+				eng := &zeroCountAvailabilityEngine{exists: mode == "indexed_before_counts"}
+				if mode == "index_check_failed" {
+					eng.existsErr = errors.New("index unavailable")
 				}
-				return
-			}
-			if err != nil || code != common.CodeSuccess || *doc.Status != "0" {
-				t.Fatalf("disable failed: code=%d err=%v status=%v", code, err, *doc.Status)
-			}
-			wantUpdates := 0
-			if eng.exists {
-				wantUpdates = 1
-			}
-			if len(eng.updateConditions) != wantUpdates {
-				t.Fatalf("visibility updates=%d, want %d regardless of pending zero counters", len(eng.updateConditions), wantUpdates)
-			}
-		})
+				svc := testDocumentService(t)
+				svc.docEngine = eng
+				code, err := setAvailabilityThroughEntry(documentTestContext(t.Context()), svc, entry, "0")
+				if eng.probes != 1 {
+					t.Fatalf("store probes=%d, want 1", eng.probes)
+				}
+				doc, loadErr := dao.NewDocumentDAO().GetByID(t.Context(), db, "doc-1")
+				if loadErr != nil {
+					t.Fatal(loadErr)
+				}
+				if mode == "index_check_failed" {
+					if code != common.CodeServerError || !errors.Is(err, eng.existsErr) || *doc.Status != "1" || len(eng.updateConditions) != 0 {
+						t.Fatalf("failed storage check acknowledged or changed status: code=%d err=%v status=%v", code, err, *doc.Status)
+					}
+					return
+				}
+				if err != nil || code != common.CodeSuccess || *doc.Status != "0" {
+					t.Fatalf("disable failed: code=%d err=%v status=%v", code, err, *doc.Status)
+				}
+				wantUpdates := 0
+				if eng.exists {
+					wantUpdates = 1
+					if len(eng.updateValues) != 1 || eng.updateValues[0]["available_int"] != 0 {
+						t.Fatalf("expected a visibility write to 0, got %v", eng.updateValues)
+					}
+				}
+				if len(eng.updateConditions) != wantUpdates {
+					t.Fatalf("visibility updates=%d, want %d regardless of pending zero counters", len(eng.updateConditions), wantUpdates)
+				}
+			})
+		}
 	}
 }
