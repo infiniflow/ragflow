@@ -1157,7 +1157,8 @@ RAGFlow.retrieve(
   rerank_id: str | None = None,
   keyword: bool = False,
   cross_languages: list[str] | None = None,
-  metadata_condition: dict | None = None)
+  metadata_condition: dict | None = None,
+  highlight: bool | None = None)
 ```
 
 Retrieves chunks from specified datasets.
@@ -1214,6 +1215,10 @@ The languages that should be translated into, in order to achieve keywords retri
 ##### metadata_condition: `dict`
 
 filter condition for `meta_fields`.
+
+##### highlight: `bool`
+
+Set to `True` to request snippets with matching terms wrapped in `<em>` tags. Read a snippet with `getattr(chunk, "highlight", None)` because some chunks have no highlighted matches. The full text remains in `chunk.content`. Omitting this option leaves highlighting disabled by default.
 
 #### Returns
 
