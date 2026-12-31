@@ -18,6 +18,7 @@ package table
 
 import (
 	"image"
+	"image/draw"
 	"math"
 
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
@@ -100,22 +101,15 @@ func ImageGridlineSeparator(img image.Image, cells []pdf.TSRCell) func(prev, cur
 
 // toGray flattens an image to one grey value per pixel in row-major order.
 // It reports false for images whose bounds do not describe a usable raster.
+// image/draw does the conversion, so every source type it understands (RGBA,
+// NRGBA, Gray, Paletted, YCbCr) is handled without a per-pixel type switch.
 func toGray(img image.Image) ([]uint8, bool) {
 	bounds := img.Bounds()
 	width, height := bounds.Dx(), bounds.Dy()
 	if width <= 0 || height <= 0 {
 		return nil, false
 	}
-	gray := make([]uint8, width*height)
-	i := 0
-	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
-		for x := bounds.Min.X; x < bounds.Max.X; x++ {
-			r, g, b, _ := img.At(x, y).RGBA()
-			// Rec. 601 luma on the 16-bit values RGBA returns.
-			lum := (299*int(r) + 587*int(g) + 114*int(b)) / 1000
-			gray[i] = uint8(lum >> 8)
-			i++
-		}
-	}
-	return gray, true
+	gray := image.NewGray(image.Rect(0, 0, width, height))
+	draw.Draw(gray, gray.Bounds(), img, bounds.Min, draw.Src)
+	return gray.Pix, true
 }

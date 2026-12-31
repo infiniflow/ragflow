@@ -65,18 +65,7 @@ func MergeContinuationRowComponents(cells []pdf.TSRCell, boxes []pdf.TextBox, ha
 		return cells
 	}
 
-	var rowComps, otherComps, cols []pdf.TSRCell
-	for _, c := range cells {
-		switch {
-		case isRowBandLabel(c.Label):
-			rowComps = append(rowComps, c)
-		default:
-			otherComps = append(otherComps, c)
-			if strings.HasSuffix(strings.TrimSpace(c.Label), "table column") {
-				cols = append(cols, c)
-			}
-		}
-	}
+	rowComps, otherComps, cols := classifyTSRComponents(cells)
 	if len(rowComps) < 2 || len(cols) == 0 {
 		return cells
 	}
@@ -84,48 +73,85 @@ func MergeContinuationRowComponents(cells []pdf.TSRCell, boxes []pdf.TextBox, ha
 	SortYFirstly(rowComps, 10)
 	SortXFirstly(cols, 10)
 
-	x0 := rowComps[0].X0
-	x1 := rowComps[0].X1
-	y0 := rowComps[0].Y0
-	y1 := rowComps[0].Y1
-	for _, c := range rowComps[1:] {
-		x0 = minFloat(x0, c.X0)
-		x1 = maxFloat(x1, c.X1)
-		y0 = minFloat(y0, c.Y0)
-		y1 = maxFloat(y1, c.Y1)
-	}
-	x0 -= 5
-	x1 += 5
-	y0 -= 5
-	y1 += 5
-
-	// The callers hand this function the boxes of one table, so the table
-	// scope is already applied; only empty text is skipped here. (The Python
-	// pass filters the whole page by layout_type == "table" for the same
-	// reason.)
-	tblBoxes := make([]pdf.TextBox, 0, len(boxes))
-	for _, b := range boxes {
-		if strings.TrimSpace(b.Text) == "" {
-			continue
-		}
-		if b.X1 > x0 && b.X0 < x1 && b.Bottom > y0 && b.Top < y1 {
-			tblBoxes = append(tblBoxes, b)
-		}
-	}
+	tblBoxes := tableBoxesWithin(boxes, rowBandBounds(rowComps))
 	if len(tblBoxes) < 3 {
 		return cells
 	}
 
-	heights := make([]float64, len(tblBoxes))
-	for i, b := range tblBoxes {
+	gapLimit := continuationGapFactor * medianBoxHeight(tblBoxes)
+	colOf := columnIndexer(cols)
+	labelBoxes, columnBoxes := splitBoxesByColumn(tblBoxes, colOf)
+	merged := mergePhantomRowBands(rowComps, tblBoxes, labelBoxes, columnBoxes, colOf, gapLimit, hasSeparator)
+
+	out := make([]pdf.TSRCell, 0, len(otherComps)+len(merged))
+	out = append(out, otherComps...)
+	out = append(out, merged...)
+	return out
+}
+
+// classifyTSRComponents splits the cells into row bands, the structural
+// components the grid builder consumes separately, and the column components
+// the merge uses to place text.
+func classifyTSRComponents(cells []pdf.TSRCell) (rowComps, otherComps, cols []pdf.TSRCell) {
+	for _, c := range cells {
+		if isRowBandLabel(c.Label) {
+			rowComps = append(rowComps, c)
+			continue
+		}
+		otherComps = append(otherComps, c)
+		if strings.HasSuffix(strings.TrimSpace(c.Label), "table column") {
+			cols = append(cols, c)
+		}
+	}
+	return rowComps, otherComps, cols
+}
+
+// rowBandBounds returns the row components' bounding box, widened by a small
+// margin so text sitting on the edge still counts as inside the table.
+func rowBandBounds(rowComps []pdf.TSRCell) pdf.TSRCell {
+	b := rowComps[0]
+	for _, c := range rowComps[1:] {
+		b.X0 = minFloat(b.X0, c.X0)
+		b.X1 = maxFloat(b.X1, c.X1)
+		b.Y0 = minFloat(b.Y0, c.Y0)
+		b.Y1 = maxFloat(b.Y1, c.Y1)
+	}
+	b.X0 -= 5
+	b.X1 += 5
+	b.Y0 -= 5
+	b.Y1 += 5
+	return b
+}
+
+// tableBoxesWithin keeps the text boxes that carry text and fall inside the
+// table bounds.
+func tableBoxesWithin(boxes []pdf.TextBox, bounds pdf.TSRCell) []pdf.TextBox {
+	out := make([]pdf.TextBox, 0, len(boxes))
+	for _, b := range boxes {
+		if strings.TrimSpace(b.Text) == "" {
+			continue
+		}
+		if b.X1 > bounds.X0 && b.X0 < bounds.X1 && b.Bottom > bounds.Y0 && b.Top < bounds.Y1 {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+func medianBoxHeight(boxes []pdf.TextBox) float64 {
+	heights := make([]float64, len(boxes))
+	for i, b := range boxes {
 		heights[i] = b.Bottom - b.Top
 	}
 	sort.Float64s(heights)
-	medH := heights[len(heights)/2]
-	gapLimit := continuationGapFactor * medH
+	return heights[len(heights)/2]
+}
 
+// columnIndexer places a box in its column: 0 is the label column, and a box
+// outside every column is reported as unplaceable.
+func columnIndexer(cols []pdf.TSRCell) func(pdf.TextBox) (int, bool) {
 	labelX1 := cols[0].X1
-	colOf := func(b pdf.TextBox) (int, bool) {
+	return func(b pdf.TextBox) (int, bool) {
 		cx := (b.X0 + b.X1) / 2
 		if cx < labelX1 {
 			return 0, true
@@ -137,10 +163,11 @@ func MergeContinuationRowComponents(cells []pdf.TSRCell, boxes []pdf.TextBox, ha
 		}
 		return 0, false
 	}
+}
 
-	var labelBoxes []pdf.TextBox
-	columnBoxes := make(map[int][]pdf.TextBox)
-	for _, b := range tblBoxes {
+func splitBoxesByColumn(boxes []pdf.TextBox, colOf func(pdf.TextBox) (int, bool)) (labelBoxes []pdf.TextBox, columnBoxes map[int][]pdf.TextBox) {
+	columnBoxes = make(map[int][]pdf.TextBox)
+	for _, b := range boxes {
 		ci, ok := colOf(b)
 		if !ok {
 			continue
@@ -151,7 +178,12 @@ func MergeContinuationRowComponents(cells []pdf.TSRCell, boxes []pdf.TextBox, ha
 		}
 		columnBoxes[ci] = append(columnBoxes[ci], b)
 	}
+	return labelBoxes, columnBoxes
+}
 
+// mergePhantomRowBands walks the row bands in reading order and folds each one
+// into its predecessor when the text says it is a continuation.
+func mergePhantomRowBands(rowComps []pdf.TSRCell, tblBoxes, labelBoxes []pdf.TextBox, columnBoxes map[int][]pdf.TextBox, colOf func(pdf.TextBox) (int, bool), gapLimit float64, hasSeparator func(prev, cur pdf.TSRCell) bool) []pdf.TSRCell {
 	merged := make([]pdf.TSRCell, 0, len(rowComps))
 	for _, comp := range rowComps {
 		if len(merged) == 0 {
@@ -159,103 +191,111 @@ func MergeContinuationRowComponents(cells []pdf.TSRCell, boxes []pdf.TextBox, ha
 			continue
 		}
 		acc := &merged[len(merged)-1]
-		boundary := acc.Y1
-
-		hasTextAbove := false
-		for _, b := range tblBoxes {
-			if b.Top < boundary && b.Bottom > acc.Y0 {
-				hasTextAbove = true
-				break
-			}
-		}
-		if !hasTextAbove {
-			// Component covering no text: split-line or padding strip. A
-			// visible rule still marks a real boundary.
-			if hasSeparator != nil && hasSeparator(*acc, comp) {
-				merged = append(merged, comp)
-				continue
-			}
+		if rowBandContinues(acc, comp, tblBoxes, labelBoxes, columnBoxes, colOf, gapLimit, hasSeparator) {
 			acc.Y1 = maxFloat(acc.Y1, comp.Y1)
 			acc.Score = maxFloat(acc.Score, comp.Score)
 			continue
 		}
+		merged = append(merged, comp)
+	}
+	return merged
+}
 
-		var bTexts []pdf.TextBox
-		for _, b := range tblBoxes {
-			if b.Top >= boundary-1 && b.Top < comp.Y1+1 {
-				bTexts = append(bTexts, b)
-			}
-		}
+// rowBandContinues reports whether comp continues the row band in acc rather
+// than starting a new physical row. Every uncertain case keeps the boundary.
+func rowBandContinues(acc *pdf.TSRCell, comp pdf.TSRCell, tblBoxes, labelBoxes []pdf.TextBox, columnBoxes map[int][]pdf.TextBox, colOf func(pdf.TextBox) (int, bool), gapLimit float64, hasSeparator func(prev, cur pdf.TSRCell) bool) bool {
+	boundary := acc.Y1
+	if !hasTextAbove(tblBoxes, *acc) {
+		// Component covering no text: split-line or padding strip. A visible
+		// rule still marks a real boundary.
+		return hasSeparator == nil || !hasSeparator(*acc, comp)
+	}
+	if hasSeparator != nil && hasSeparator(*acc, comp) {
+		return false
+	}
+	bTexts := boxesStartingIn(tblBoxes, boundary-1, comp.Y1+1)
+	if startsNewLabelRun(bTexts, labelBoxes, colOf, gapLimit) {
+		return false
+	}
+	freshStarts, tightContinuations := columnFlow(columnBoxes, boundary, comp.Y1, gapLimit)
+	// A fresh text run in every content column means a real row line (new
+	// cells). A wrapped paragraph keeps at least one column flowing at the
+	// regular line pitch; when only the label column wraps (new label runs
+	// were excluded above) the split is still phantom.
+	return tightContinuations > 0 || (freshStarts == 0 && len(bTexts) > 0)
+}
 
-		if hasSeparator != nil && hasSeparator(*acc, comp) {
-			merged = append(merged, comp)
-			continue
-		}
-
-		newLabel := false
-		for _, tb := range bTexts {
-			if ci, ok := colOf(tb); !ok || ci != 0 {
-				continue
-			}
-			prev := false
-			for _, ta := range labelBoxes {
-				if tb.Top-gapLimit <= ta.Bottom && ta.Bottom <= tb.Top+1 {
-					prev = true
-					break
-				}
-			}
-			if !prev {
-				newLabel = true
-				break
-			}
-		}
-		if newLabel {
-			merged = append(merged, comp)
-			continue
-		}
-
-		freshStarts, tightContinuations := 0, 0
-		for _, cbs := range columnBoxes {
-			below := infFloat
-			for _, b := range cbs {
-				if b.Top >= boundary-1 && b.Top < comp.Y1+1 {
-					below = minFloat(below, b.Top)
-				}
-			}
-			if below == infFloat {
-				continue
-			}
-			above := -infFloat
-			for _, b := range cbs {
-				// Text that starts above the boundary counts as preceding evidence
-				// even when it runs past it; a box that starts below cannot.
-				if b.Bottom > boundary-4*gapLimit && b.Top < boundary {
-					above = maxFloat(above, b.Bottom)
-				}
-			}
-			if above > -infFloat && below-above <= gapLimit {
-				tightContinuations++
-			} else {
-				freshStarts++
-			}
-		}
-		// A fresh text run in every content column means a real row line (new
-		// cells). A wrapped paragraph keeps at least one column flowing at the
-		// regular line pitch; when only the label column wraps (new label runs
-		// were excluded above) the split is still phantom.
-		continuation := tightContinuations > 0 || (freshStarts == 0 && len(bTexts) > 0)
-		if continuation {
-			acc.Y1 = maxFloat(acc.Y1, comp.Y1)
-			acc.Score = maxFloat(acc.Score, comp.Score)
-		} else {
-			merged = append(merged, comp)
+func hasTextAbove(boxes []pdf.TextBox, acc pdf.TSRCell) bool {
+	for _, b := range boxes {
+		if b.Top < acc.Y1 && b.Bottom > acc.Y0 {
+			return true
 		}
 	}
+	return false
+}
 
-	out := make([]pdf.TSRCell, 0, len(otherComps)+len(merged))
-	out = append(out, otherComps...)
-	out = append(out, merged...)
+// boxesStartingIn keeps the boxes whose top edge starts in [lo, hi).
+func boxesStartingIn(boxes []pdf.TextBox, lo, hi float64) []pdf.TextBox {
+	var out []pdf.TextBox
+	for _, b := range boxes {
+		if b.Top >= lo && b.Top < hi {
+			out = append(out, b)
+		}
+	}
 	return out
+}
+
+// startsNewLabelRun reports whether any label-column text below the boundary
+// begins a run rather than continuing the one above it.
+func startsNewLabelRun(bTexts, labelBoxes []pdf.TextBox, colOf func(pdf.TextBox) (int, bool), gapLimit float64) bool {
+	for _, tb := range bTexts {
+		if ci, ok := colOf(tb); !ok || ci != 0 {
+			continue
+		}
+		if !labelContinues(tb, labelBoxes, gapLimit) {
+			return true
+		}
+	}
+	return false
+}
+
+func labelContinues(box pdf.TextBox, labelBoxes []pdf.TextBox, gapLimit float64) bool {
+	for _, ta := range labelBoxes {
+		if box.Top-gapLimit <= ta.Bottom && ta.Bottom <= box.Top+1 {
+			return true
+		}
+	}
+	return false
+}
+
+// columnFlow counts, per content column with text below the boundary, whether
+// the text keeps flowing at the regular line pitch (tight) or starts fresh.
+func columnFlow(columnBoxes map[int][]pdf.TextBox, boundary, compY1, gapLimit float64) (freshStarts, tightContinuations int) {
+	for _, cbs := range columnBoxes {
+		below := infFloat
+		for _, b := range cbs {
+			if b.Top >= boundary-1 && b.Top < compY1+1 {
+				below = minFloat(below, b.Top)
+			}
+		}
+		if below == infFloat {
+			continue
+		}
+		above := -infFloat
+		for _, b := range cbs {
+			// Text that starts above the boundary counts as preceding evidence
+			// even when it runs past it; a box that starts below cannot.
+			if b.Bottom > boundary-4*gapLimit && b.Top < boundary {
+				above = maxFloat(above, b.Bottom)
+			}
+		}
+		if above > -infFloat && below-above <= gapLimit {
+			tightContinuations++
+		} else {
+			freshStarts++
+		}
+	}
+	return freshStarts, tightContinuations
 }
 
 // isRowBandLabel reports whether a TSR label names a table row band.

@@ -83,17 +83,15 @@ func mergeContinuationRows(cells []pdf.TSRCell, boxInCrop []pdf.TextBox, cropped
 		return cells
 	}
 	// The cells are rotated back into the page frame before this point, so a
-	// quarter-turn crop carries its TSR row bands as vertical strips here and
-	// a horizontal-row merge would join the wrong components. A half turn
-	// keeps horizontal bands and is safe to merge.
-	if rot.Angle%180 != 0 {
+	// corrected crop no longer carries upright row bands: a quarter turn runs
+	// them as vertical strips, and a half turn leaves the rendered rules and
+	// the text mirrored, which the separator scan cannot read. The merge needs
+	// both the bands and the rule evidence, so a rotated table keeps its TSR
+	// components untouched rather than risking a wrong merge.
+	if rot.Angle != 0 {
 		return cells
 	}
-	var separator func(prev, cur pdf.TSRCell) bool
-	if rot.Angle == 0 {
-		separator = ImageGridlineSeparator(croppedImg, cells)
-	}
-	return MergeContinuationRowComponents(cells, boxInCrop, separator)
+	return MergeContinuationRowComponents(cells, boxInCrop, ImageGridlineSeparator(croppedImg, cells))
 }
 
 func withInferencePermit(ctx context.Context, fn func()) error {

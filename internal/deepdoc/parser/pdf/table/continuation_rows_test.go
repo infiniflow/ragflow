@@ -34,12 +34,20 @@ func contCells() []pdf.TSRCell {
 	}
 }
 
-// TestMergeContinuationRowComponents_OrdinaryTableUnchanged is the negative
-// control: a table whose rows each start a new label and new cells keeps every
-// boundary, so the pass returns the same number of row components.
-func TestMergeContinuationRowComponents_OrdinaryTableUnchanged(t *testing.T) {
-	cells := contCells()
-	boxes := []pdf.TextBox{
+// contRowCells is contCells without its column components, for the guard that
+// needs row bands but no columns.
+func contRowCells() []pdf.TSRCell {
+	return []pdf.TSRCell{
+		{X0: 0, Y0: 20, X1: 300, Y1: 40, Label: "table row"},
+		{X0: 0, Y0: 40, X1: 300, Y1: 60, Label: "table row"},
+		{X0: 0, Y0: 60, X1: 300, Y1: 80, Label: "table row"},
+	}
+}
+
+// contBoxes is the text of the three one-line rows in contCells, in the same
+// order: a label, an amount and a sentence per row.
+func contBoxes() []pdf.TextBox {
+	return []pdf.TextBox{
 		{X0: 2, X1: 98, Top: 22, Bottom: 38, Text: "United States"},
 		{X0: 102, X1: 198, Top: 22, Bottom: 38, Text: "1200.00"},
 		{X0: 202, X1: 298, Top: 22, Bottom: 38, Text: "Standard terms apply."},
@@ -52,6 +60,14 @@ func TestMergeContinuationRowComponents_OrdinaryTableUnchanged(t *testing.T) {
 		{X0: 102, X1: 198, Top: 62, Bottom: 78, Text: "1274.00"},
 		{X0: 202, X1: 298, Top: 62, Bottom: 78, Text: "Rates unchanged."},
 	}
+}
+
+// TestMergeContinuationRowComponents_OrdinaryTableUnchanged is the negative
+// control: a table whose rows each start a new label and new cells keeps every
+// boundary, so the pass returns the same number of row components.
+func TestMergeContinuationRowComponents_OrdinaryTableUnchanged(t *testing.T) {
+	cells := contCells()
+	boxes := contBoxes()
 
 	// Compact one-line rows are geometrically indistinguishable from a wrapped
 	// paragraph, so the rendered rule is what keeps them apart.
@@ -66,10 +82,7 @@ func TestMergeContinuationRowComponents_OrdinaryTableUnchanged(t *testing.T) {
 // table region with fewer than three text boxes is returned untouched.
 func TestMergeContinuationRowComponents_TooFewBoxesUnchanged(t *testing.T) {
 	cells := contCells()
-	boxes := []pdf.TextBox{
-		{X0: 2, X1: 98, Top: 22, Bottom: 38, Text: "United States"},
-		{X0: 102, X1: 198, Top: 22, Bottom: 38, Text: "1200.00"},
-	}
+	boxes := contBoxes()[:2]
 
 	out := MergeContinuationRowComponents(cells, boxes, nil)
 	if got, want := len(rowComponents(out)), len(rowComponents(cells)); got != want {
@@ -81,11 +94,7 @@ func TestMergeContinuationRowComponents_TooFewBoxesUnchanged(t *testing.T) {
 // without TSR column components there is no way to tell a wrapped cell from a
 // new row, so the cells come back untouched.
 func TestMergeContinuationRowComponents_NoColumnsUnchanged(t *testing.T) {
-	cells := []pdf.TSRCell{
-		{X0: 0, Y0: 20, X1: 300, Y1: 40, Label: "table row"},
-		{X0: 0, Y0: 40, X1: 300, Y1: 60, Label: "table row"},
-		{X0: 0, Y0: 60, X1: 300, Y1: 80, Label: "table row"},
-	}
+	cells := contRowCells()
 	boxes := []pdf.TextBox{
 		{X0: 2, X1: 98, Top: 22, Bottom: 38, Text: "a"},
 		{X0: 102, X1: 198, Top: 42, Bottom: 58, Text: "b"},
@@ -116,14 +125,7 @@ func TestMergeContinuationRowComponents_KeepsHeaderComponents(t *testing.T) {
 	header := pdf.TSRCell{X0: 0, Y0: 0, X1: 300, Y1: 20, Label: "table column header"}
 	projected := pdf.TSRCell{X0: 0, Y0: 20, X1: 60, Y1: 40, Label: "table projected row header"}
 	cells := append([]pdf.TSRCell{header, projected}, contCells()...)
-	boxes := []pdf.TextBox{
-		{X0: 2, X1: 98, Top: 22, Bottom: 38, Text: "United States"},
-		{X0: 102, X1: 198, Top: 22, Bottom: 38, Text: "1200.00"},
-		{X0: 202, X1: 298, Top: 22, Bottom: 38, Text: "Standard terms apply."},
-		{X0: 2, X1: 98, Top: 42, Bottom: 58, Text: "Canada"},
-		{X0: 102, X1: 198, Top: 42, Bottom: 58, Text: "1237.00"},
-		{X0: 202, X1: 298, Top: 42, Bottom: 58, Text: "No material change."},
-	}
+	boxes := contBoxes()[:6]
 
 	out := MergeContinuationRowComponents(cells, boxes, nil)
 	var gotHeader, gotProjected *pdf.TSRCell

@@ -19,6 +19,7 @@ package table
 import (
 	"context"
 	"image"
+	"image/color"
 	"testing"
 
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
@@ -89,27 +90,58 @@ func TestAssembleTableMergesContinuationRows(t *testing.T) {
 	}
 }
 
-// TestMergeContinuationRowsSkipsQuarterTurns pins the rotation guard: a crop
-// rotated by 90 or 270 degrees is rotated back before the merge, so its row
-// bands run as vertical strips and the horizontal-row merge must not run.
-func TestMergeContinuationRowsSkipsQuarterTurns(t *testing.T) {
-	cells, boxes := realAssetPage13()
-	a := &continuationAssembler{cells: cells, builder: &DeepDocTableBuilder{}}
-	page := image.NewRGBA(image.Rect(0, 0, 600, 3000))
-	for i := range page.Pix {
-		page.Pix[i] = 0xff // blank paper: no horizontal rule to find
+// TestMergeContinuationRowsSkipsRotatedCrops pins the rotation guard. The
+// cells are rotated back into the page frame before the merge, so a corrected
+// crop carries no upright row bands: a quarter turn runs them as vertical
+// strips, and a half turn leaves the rendered rules and the text mirrored,
+// which the separator scan cannot read. The compact three-row fixture is the
+// case that would collapse without the guard, because its rows are only kept
+// apart by a rendered rule.
+func TestMergeContinuationRowsSkipsRotatedCrops(t *testing.T) {
+	a := &continuationAssembler{builder: &DeepDocTableBuilder{}}
+	compact := contCells()
+	compactBoxes := contBoxes()
+	// Blank paper: no rule to read, which is what a rotated crop leaves the
+	// separator scan with. Without the guard these compact rows collapse.
+	blank := image.NewRGBA(image.Rect(0, 0, 600, 3000))
+	for i := range blank.Pix {
+		blank.Pix[i] = 0xff
 	}
 
-	for _, angle := range []int{90, 270} {
+	for _, angle := range []int{90, 180, 270} {
 		rot := doctype.TableRotation{Angle: angle, OrigW: 600, OrigH: 3000}
-		got := mergeContinuationRows(cells, boxes, page, rot, a)
-		if bands := len(GridRowBands(got)); bands != 15 {
-			t.Fatalf("angle %d: row bands changed to %d, want 15", angle, bands)
+		got := mergeContinuationRows(compact, compactBoxes, blank, rot, a)
+		if bands := len(GridRowBands(got)); bands != 3 {
+			t.Fatalf("angle %d: row bands changed to %d, want the 3 TSR bands untouched", angle, bands)
 		}
 	}
 
-	rot := doctype.TableRotation{Angle: 0}
-	if bands := len(GridRowBands(mergeContinuationRows(cells, boxes, page, rot, a))); bands != 5 {
-		t.Fatalf("upright crop: row bands %d, want 5", bands)
+	// Control one: the same compact fixture upright keeps its three rows when
+	// the rendered rule is there, because a rule always keeps the boundary.
+	ruled := ruledPage(600, 3000, []int{20, 40, 60, 80})
+	if bands := len(GridRowBands(mergeContinuationRows(compact, compactBoxes, ruled, doctype.TableRotation{}, a))); bands != 3 {
+		t.Fatalf("upright ruled crop: row bands %d, want 3", bands)
 	}
+
+	// Control two: the upright real page still merges its phantom rows.
+	cells, boxes := realAssetPage13()
+	if bands := len(GridRowBands(mergeContinuationRows(cells, boxes, blank, doctype.TableRotation{}, a))); bands != 5 {
+		t.Fatalf("upright real page: row bands %d, want 5", bands)
+	}
+}
+
+// ruledPage is a white page with a dark horizontal rule at each y in rules.
+func ruledPage(w, h int, rules []int) *image.RGBA {
+	page := image.NewRGBA(image.Rect(0, 0, w, h))
+	for i := range page.Pix {
+		page.Pix[i] = 0xff
+	}
+	for _, y := range rules {
+		for dy := -2; dy <= 2; dy++ {
+			for x := 0; x < 300; x++ {
+				page.Set(x, y+dy, color.RGBA{A: 0xff})
+			}
+		}
+	}
+	return page
 }
