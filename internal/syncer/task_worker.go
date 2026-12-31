@@ -180,21 +180,7 @@ func (w *TaskWorker) handle(ctx context.Context, envelope TaskEnvelope) {
 			return
 		}
 		if lost := lease.isLost(); lost || ctx.Err() != nil { // the task is canceled by system, this need to rerun
-			restored, rescheduleErr := w.rescheduleClaimed(context.WithoutCancel(ctx), taskContext.Task.ID, taskContext.Task.TimeStarted)
-			if rescheduleErr != nil {
-				common.Warn("syncer task reschedule failed after execution cancellation", zap.String("task_id", taskContext.Task.ID), zap.Error(rescheduleErr))
-				nackEnvelope(envelope)
-				return
-			}
-			if restored {
-				message, delay := "[WARN] Worker stopped. Task queued to resume", 3*time.Second
-				if lost {
-					message, delay = "[WARN] Connector lock lost. Task queued to resume", connectorLockRetryDelay
-				}
-				recordTaskEvent(envelope.TaskID, dao.EventTypeSystem, taskContext.Task.TaskType, message)
-				w.scheduleRetry(context.WithoutCancel(ctx), taskContext.Task.ID, delay)
-			}
-			ackEnvelope(envelope)
+			w.handleInterruptedExecution(ctx, envelope, taskContext, lost)
 			return
 		}
 		maxRetries := maxTaskRetries(err)
@@ -222,6 +208,26 @@ func (w *TaskWorker) handle(ctx context.Context, envelope TaskEnvelope) {
 	logSyncTaskDuration(taskContext, startedAt)
 	recordTaskEvent(envelope.TaskID, dao.EventTypeTerminal, taskContext.Task.TaskType, "Task completed")
 	w.scheduleNext(ctx, outcome.NextTaskID)
+	ackEnvelope(envelope)
+}
+
+// handleInterruptedExecution queues a claimed task to run again after a shutdown
+// or, when lost is set, after its connector lock was lost. Neither uses a retry.
+func (w *TaskWorker) handleInterruptedExecution(ctx context.Context, envelope TaskEnvelope, taskContext dao.SyncTaskContext, lost bool) {
+	restored, rescheduleErr := w.rescheduleClaimed(context.WithoutCancel(ctx), taskContext.Task.ID, taskContext.Task.TimeStarted)
+	if rescheduleErr != nil {
+		common.Warn("syncer task reschedule failed after execution cancellation", zap.String("task_id", taskContext.Task.ID), zap.Error(rescheduleErr))
+		nackEnvelope(envelope)
+		return
+	}
+	if restored {
+		message, delay := "[WARN] Worker stopped. Task queued to resume", 3*time.Second
+		if lost {
+			message, delay = "[WARN] Connector lock lost. Task queued to resume", connectorLockRetryDelay
+		}
+		recordTaskEvent(envelope.TaskID, dao.EventTypeSystem, taskContext.Task.TaskType, message)
+		w.scheduleRetry(context.WithoutCancel(ctx), taskContext.Task.ID, delay)
+	}
 	ackEnvelope(envelope)
 }
 
