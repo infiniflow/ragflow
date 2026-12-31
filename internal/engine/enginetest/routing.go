@@ -14,7 +14,7 @@
 //  limitations under the License.
 //
 
-package testutil
+package enginetest
 
 import (
 	"context"

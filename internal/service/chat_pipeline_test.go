@@ -33,6 +33,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
+	"ragflow/internal/engine/enginetest"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/permission"
@@ -617,9 +618,9 @@ func TestChunkDatasetIDs(t *testing.T) {
 }
 
 func TestHydrateChunkVectorsReachesGroupEngine(t *testing.T) {
-	primary := &testutil.RouteSearchEngine{Name: "elasticsearch"}
-	grouped := &testutil.RouteSearchEngine{Name: "ictihat"}
-	routing := testutil.IctihatRouting(primary, grouped)
+	primary := &enginetest.RouteSearchEngine{Name: "elasticsearch"}
+	grouped := &enginetest.RouteSearchEngine{Name: "ictihat"}
+	routing := enginetest.IctihatRouting(primary, grouped)
 	chunks := []map[string]interface{}{{"chunk_id": "chunk-1", "kb_id": "kb-ictihat"}}
 	hits, err := HydrateChunkVectors(t.Context(), map[string]interface{}{"chunks": chunks}, []string{"t"}, nil, 2, routing)
 	if err != nil {

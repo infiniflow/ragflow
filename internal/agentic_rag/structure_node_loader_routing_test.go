@@ -21,13 +21,13 @@ import (
 	"testing"
 
 	"ragflow/internal/engine"
-	"ragflow/internal/testutil"
+	"ragflow/internal/engine/enginetest"
 )
 
 func TestStructureNodeLoaderReachesGroupEngine(t *testing.T) {
-	primary := &testutil.RouteSearchEngine{Name: "primary"}
-	grouped := &testutil.RouteSearchEngine{Name: "ictihat"}
-	routing := testutil.IctihatRouting(primary, grouped)
+	primary := &enginetest.RouteSearchEngine{Name: "primary"}
+	grouped := &enginetest.RouteSearchEngine{Name: "ictihat"}
+	routing := enginetest.IctihatRouting(primary, grouped)
 	previous := engine.Get()
 	engine.SetDocEngine(routing)
 	t.Cleanup(func() { engine.SetDocEngine(previous) })
