@@ -76,6 +76,8 @@ import (
 	"math"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 
@@ -776,10 +778,35 @@ var pythonRepetitionRe = regexp.MustCompile(`\{,(\d+)\}`)
 // anchors at the START of the string (not the end). We mirror that by
 // prepending `^` (unless the caller already anchored) so Go's
 // MatchString behaves exactly like re.match.
+//
+// matchRegexLevel calls this for every pattern of every candidate line, so the
+// result (including nil for an invalid pattern) is cached per pattern string.
 func compileLevelPattern(pattern string) *regexp.Regexp {
 	if pattern == "" {
 		return nil
 	}
+	if cached, ok := levelPatternCache.Load(pattern); ok {
+		return cached.(*regexp.Regexp)
+	}
+	re := compileLevelPatternUncached(pattern)
+	// Patterns come from templates and user-defined pipelines; cap the cache
+	// so an unusual stream of distinct patterns cannot grow it without bound.
+	if levelPatternCacheSize.Load() < maxLevelPatternCache {
+		if _, loaded := levelPatternCache.LoadOrStore(pattern, re); !loaded {
+			levelPatternCacheSize.Add(1)
+		}
+	}
+	return re
+}
+
+const maxLevelPatternCache = 4096
+
+var (
+	levelPatternCache     sync.Map // pattern -> *regexp.Regexp, nil if invalid
+	levelPatternCacheSize atomic.Int64
+)
+
+func compileLevelPatternUncached(pattern string) *regexp.Regexp {
 	pattern = pythonRepetitionRe.ReplaceAllString(pattern, "{0,$1}")
 	anchored := pattern
 	if !strings.HasPrefix(pattern, "^") {

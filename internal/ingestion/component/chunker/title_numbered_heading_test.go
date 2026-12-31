@@ -372,3 +372,28 @@ func TestResolveTitleLevels_LongPunctuationRun(t *testing.T) {
 		t.Errorf("prose after exclamation run got level %d, want bodyLevel", levels[1])
 	}
 }
+
+// TestMatchRegexLevelDoesNotRecompilePerLine: matchRegexLevel runs once per
+// candidate line for every level pattern of every group, so recompiling the
+// patterns each time turns a long plain-text file into millions of
+// regexp.Compile calls.
+func TestMatchRegexLevelDoesNotRecompilePerLine(t *testing.T) {
+	group := []string{
+		`第[零一二三四五六七八九十百0-9]+(分?编|部分)`,
+		`第[零一二三四五六七八九十百0-9]+章`,
+		`第[零一二三四五六七八九十百0-9]+节`,
+		`[\(（][0-9]{,2}[\)）]`,
+	}
+	if lvl := matchRegexLevel("ab", group, true); lvl != 0 {
+		t.Fatalf("unexpected level %d", lvl)
+	}
+	allocs := testing.AllocsPerRun(200, func() {
+		_ = matchRegexLevel("ab", group, true)
+	})
+	if allocs > 10 {
+		t.Fatalf("matchRegexLevel allocates %.0f objects per line: the level patterns are compiled again for every line", allocs)
+	}
+	if lvl := matchRegexLevel("第三章 总则", group, true); lvl != 2 {
+		t.Fatalf("cached patterns must still match: level = %d, want 2", lvl)
+	}
+}
