@@ -216,3 +216,22 @@ func TestSigV4DoDeleteByQueryRetriesConflict(t *testing.T) {
 		t.Fatalf("deleted = %#v, want 2", result["deleted"])
 	}
 }
+
+func TestSigV4BodyHelpersPreserveLargeNumbers(t *testing.T) {
+	body := []byte(`{"query":{"term":{"id":9007199254740993}},"track_total_hits":false}`)
+	searchBody, err := setSearchBodyField(body, "track_total_hits", "true")
+	if err != nil {
+		t.Fatalf("setSearchBodyField() error = %v", err)
+	}
+	if !strings.Contains(string(searchBody), "9007199254740993") {
+		t.Fatalf("search body lost large integer precision: %s", searchBody)
+	}
+
+	updateBody, err := ensureBodyField([]byte(`{"query":{"term":{"id":9007199254740993}}}`), "conflicts", "proceed")
+	if err != nil {
+		t.Fatalf("ensureBodyField() error = %v", err)
+	}
+	if !strings.Contains(string(updateBody), "9007199254740993") {
+		t.Fatalf("update body lost large integer precision: %s", updateBody)
+	}
+}

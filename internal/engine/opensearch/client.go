@@ -401,12 +401,26 @@ func bulkIndices(body []byte) []string {
 	return indices
 }
 
-func setSearchBodyField(body []byte, field, raw string) ([]byte, error) {
+// decodeJSONObject decodes a JSON object without converting numeric values to
+// float64. Re-encoding untouched fields must not round large integers such as
+// 9007199254740993.
+func decodeJSONObject(body []byte) (map[string]interface{}, error) {
 	payload := make(map[string]interface{})
-	if len(bytes.TrimSpace(body)) > 0 {
-		if err := json.Unmarshal(body, &payload); err != nil {
-			return nil, fmt.Errorf("decode search body: %w", err)
-		}
+	if len(bytes.TrimSpace(body)) == 0 {
+		return payload, nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	if err := decoder.Decode(&payload); err != nil {
+		return nil, err
+	}
+	return payload, nil
+}
+
+func setSearchBodyField(body []byte, field, raw string) ([]byte, error) {
+	payload, err := decodeJSONObject(body)
+	if err != nil {
+		return nil, fmt.Errorf("decode search body: %w", err)
 	}
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "true":
@@ -424,11 +438,9 @@ func setSearchBodyField(body []byte, field, raw string) ([]byte, error) {
 }
 
 func ensureBodyField(body []byte, field, value string) ([]byte, error) {
-	payload := make(map[string]interface{})
-	if len(bytes.TrimSpace(body)) > 0 {
-		if err := json.Unmarshal(body, &payload); err != nil {
-			return nil, fmt.Errorf("decode request body: %w", err)
-		}
+	payload, err := decodeJSONObject(body)
+	if err != nil {
+		return nil, fmt.Errorf("decode request body: %w", err)
 	}
 	if existing, ok := payload[field]; !ok || existing == nil || existing == "" {
 		payload[field] = value
