@@ -22,21 +22,24 @@ import (
 	"reflect"
 	"testing"
 
+	"ragflow/internal/agent/runtime"
 	agenttool "ragflow/internal/agent/tool"
 	"ragflow/internal/common"
 	"ragflow/internal/permission"
+	"ragflow/internal/service"
 )
 
 type captureMessageSearcher struct {
-	params map[string]any
+	request service.MemorySearchRequest
+	called  bool
 }
 
-func (s *captureMessageSearcher) SearchMessage(
+func (s *captureMessageSearcher) SearchMessages(
 	_ context.Context,
-	_ map[string]any,
-	params map[string]any,
+	req service.MemorySearchRequest,
 ) ([]map[string]any, common.ErrorCode, error) {
-	s.params = params
+	s.request = req
+	s.called = true
 	return nil, common.CodeSuccess, nil
 }
 
@@ -90,8 +93,8 @@ func TestMemoryAdapterTranslatesQueryWithCrossLanguages(t *testing.T) {
 		!reflect.DeepEqual(translator.languages, []string{"English"}) {
 		t.Fatalf("CrossLanguages args = (%q, %q, %#v)", translator.tenantID, translator.query, translator.languages)
 	}
-	if got := searcher.params["query"]; got != "what happened yesterday?" {
-		t.Fatalf("searched query = %#v, want the translated query", got)
+	if got := searcher.request.Query; got != "what happened yesterday?" {
+		t.Fatalf("searched query = %q, want the translated query", got)
 	}
 }
 
@@ -106,8 +109,8 @@ func TestMemoryAdapterSkipsTranslationWithoutCrossLanguages(t *testing.T) {
 	if translator.calls != 0 {
 		t.Fatalf("CrossLanguages calls = %d, want 0", translator.calls)
 	}
-	if got := searcher.params["query"]; got != "¿qué pasó ayer?" {
-		t.Fatalf("searched query = %#v, want the original query", got)
+	if got := searcher.request.Query; got != "¿qué pasó ayer?" {
+		t.Fatalf("searched query = %q, want the original query", got)
 	}
 }
 
@@ -126,8 +129,8 @@ func TestMemoryAdapterKeepsOriginalQueryWhenTranslationFails(t *testing.T) {
 			if _, err := adapter.Search(memoryRequestContext(t), nil, memoryRequest("English")); err != nil {
 				t.Fatal(err)
 			}
-			if got := searcher.params["query"]; got != "¿qué pasó ayer?" {
-				t.Fatalf("searched query = %#v, want the original query", got)
+			if got := searcher.request.Query; got != "¿qué pasó ayer?" {
+				t.Fatalf("searched query = %q, want the original query", got)
 			}
 		})
 	}
@@ -149,7 +152,44 @@ func TestMemoryAdapterRejectsCrossLanguagesWithoutTranslator(t *testing.T) {
 	if _, err := adapter.Search(memoryRequestContext(t), nil, memoryRequest("English")); err == nil {
 		t.Fatal("expected an error when cross_languages is set and no translator is configured")
 	}
-	if searcher.params != nil {
+	if searcher.called {
 		t.Fatal("memory search must not run with an untranslated query")
+	}
+}
+
+func TestMemoryAdapterForwardsScopeAndWeights(t *testing.T) {
+	searcher := &captureMessageSearcher{}
+	adapter := &MemoryAdapter{svc: searcher}
+	threshold := 0.35
+	weight := 0.4
+	req := agenttool.RetrievalRequest{
+		Query:                    "find",
+		MemoryIDs:                []string{"mem-1", "mem-2", "mem-1"},
+		TopN:                     7,
+		UserID:                   "user-9",
+		KeywordsSimilarityWeight: &weight,
+		SimilarityThreshold:      &threshold,
+	}
+	if _, err := adapter.Search(memoryRequestContext(t), nil, req); err != nil {
+		t.Fatal(err)
+	}
+	if !searcher.called || !reflect.DeepEqual(searcher.request.MemoryIDs, []string{"mem-1", "mem-2"}) ||
+		searcher.request.Query != "find" || searcher.request.Limit != 7 || searcher.request.UserID != "user-9" ||
+		searcher.request.SimilarityThreshold == nil || *searcher.request.SimilarityThreshold != 0.35 ||
+		searcher.request.KeywordsSimilarityWeight == nil || *searcher.request.KeywordsSimilarityWeight != 0.4 {
+		t.Fatalf("captured request = %+v", searcher.request)
+	}
+}
+
+func TestMemoryAdapterRejectsMismatchedCanvasUser(t *testing.T) {
+	searcher := &captureMessageSearcher{}
+	adapter := &MemoryAdapter{svc: searcher}
+	state := runtime.NewCanvasState("run", "session")
+	state.Sys["canvas_id"] = "canvas"
+	state.Sys["user_id"] = "other-user"
+	ctx := runtime.WithState(memoryRequestContext(t), state)
+	_, err := adapter.Search(ctx, nil, memoryRequest())
+	if !errors.Is(err, permission.ErrIdentityMismatch) || searcher.called {
+		t.Fatalf("expected rejection before search, got err=%v called=%t", err, searcher.called)
 	}
 }

@@ -35,6 +35,10 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 	if err := validateIdentifier(baseName); err != nil {
 		return nil, err
 	}
+	kind := tableKind(baseName, datasetID)
+	if err := types.RejectChunkObjects(e.GetType(), kind, chunks...); err != nil {
+		return nil, err
+	}
 	vectorSize := 0
 	for _, chunk := range chunks {
 		vectorSize = vectorDimension(chunk)
@@ -64,7 +68,7 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 	// instead of a column it does not have. Read before the transaction so the
 	// metadata query does not borrow a second connection mid-transaction.
 	var schema chunkTableSchema
-	if !strings.HasPrefix(baseName, "memory_") && !strings.HasPrefix(baseName, "skill_") && datasetID != "skill" {
+	if kind == "chunk" {
 		schema, err = e.loadChunkTableSchema(ctx, baseName)
 		if err != nil {
 			return nil, err
@@ -222,13 +226,12 @@ func (e *Engine) UpdateChunks(ctx context.Context, condition, newValue map[strin
 		return err
 	}
 	kind := tableKind(baseName, datasetID)
-	condition = copyMap(condition)
-	_, scopedByDocument := condition["doc_id"]
-	if kind == "memory" {
-		condition["memory_id"] = datasetID
-	} else if kind == "chunk" {
-		condition["kb_id"] = datasetID
+	if err := types.RejectChunkObjects(e.GetType(), kind, newValue); err != nil {
+		return err
 	}
+	condition = types.ScopedCondition(condition, kind, datasetID)
+	_, scopedByDocument := condition["doc_id"]
+
 	exists, err := e.tableExists(ctx, baseName)
 	if err != nil {
 		return err
@@ -382,12 +385,8 @@ func (e *Engine) DeleteChunks(ctx context.Context, condition map[string]interfac
 		return 0, err
 	}
 	kind := tableKind(baseName, datasetID)
-	condition = copyMap(condition)
-	if kind == "memory" {
-		condition["memory_id"] = datasetID
-	} else if kind == "chunk" {
-		condition["kb_id"] = datasetID
-	}
+	condition = types.ScopedCondition(condition, kind, datasetID)
+
 	exists, err := e.tableExists(ctx, baseName)
 	if err != nil {
 		return 0, err

@@ -27,11 +27,11 @@ import (
 	"context"
 	"encoding/csv"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
 	"ragflow/internal/parser/charset"
-	"ragflow/internal/parser/tableutil"
 )
 
 const csvSheetName = "Data"
@@ -50,7 +50,9 @@ const (
 )
 
 // CSVParser reads RFC-4180 CSV data and emits structured table JSON items.
-type CSVParser struct{}
+type CSVParser struct {
+	charsetLanguage
+}
 
 func NewCSVParser() *CSVParser {
 	return &CSVParser{}
@@ -71,7 +73,7 @@ func (p *CSVParser) ConfigureFromSetup(setup map[string]any) {
 // a header item followed by ordered data-row items.
 func (p *CSVParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
 
-	decoded, encName := charset.DecodeToUTF8(data, "text/csv")
+	decoded, encName := charset.DecodeToUTF8(data, "text/csv", p.language)
 	// encoding/csv only ends a record at LF or CRLF; a bare CR (the CSV a Mac
 	// writes) would join every row into one.
 	text := normalizeTextNewlines(string(decoded))
@@ -81,59 +83,70 @@ func (p *CSVParser) ParseWithResult(ctx context.Context, filename string, data [
 				"name":     filename,
 				"size":     len(data),
 				"encoding": encName,
-				"format":   "csv",
+				"format":   delimitedFileFormat(filename),
 				"sheets":   1,
 			},
 		}
 	}
 
-	records, err := newCSVReader(text, detectCSVDelimiter(text)).ReadAll()
+	format := delimitedFileFormat(filename)
+	delimiter := '\t'
+	if format == "csv" {
+		delimiter = detectCSVDelimiter(text)
+	}
+	records, err := newCSVReader(text, delimiter).ReadAll()
 	if err != nil {
-		return ParseResult{Err: fmt.Errorf("csv parse: %w", err)}
+		return ParseResult{Err: fmt.Errorf("%s parse: %w", format, err)}
 	}
 
 	// Clean illegal control characters from all cells.
 	records = trimTrailingEmptyColumns(cleanIllegalControlChars(records))
 
+	dataRows := make([]int, len(records)-1)
+	for i := range dataRows {
+		dataRows[i] = i + 2
+	}
+	// One wire shape for csv as for xlsx: a single segmented HTML table with
+	// row-aligned positions (csv has no in-cell image anchors).
+	items := MapsToItems(buildSheetItems(records, csvSheetName, 1, 1, dataRows, nil, nil))
+	markDelimitedPadding(items, records)
 	return ParseResult{
 		File: map[string]any{
 			"name":     filename,
 			"size":     len(data),
 			"encoding": encName,
-			"format":   "csv",
+			"format":   format,
 			"sheets":   1,
 		},
-		JSON: []DocItem{csvTableItem(records)},
+		JSON: items,
 	}
 }
 
-// CSV has no merged cells or image anchors. Build the same table and position
-// matrix as a worksheet, without padding short records to the header width.
-// QA needs to distinguish a continuation ("more") from an empty answer ("more,").
-func csvTableItem(records [][]string) TableItem {
-	rows := make([][]tableutil.CellInput, 0, len(records))
-	matrix := make([][]float64, 0, len(records))
-	for i, record := range records {
-		start, end := 1, len(record)
-		if i > 0 {
-			start, end = nonEmptyColumnRange(record)
-			if start == 0 {
+func delimitedFileFormat(filename string) string {
+	if strings.EqualFold(filepath.Ext(filename), ".tsv") {
+		return "tsv"
+	}
+	return "csv"
+}
+
+// A missing field is different from an explicit trailing delimiter for QA.
+// The renderer skips blank rows, so use source row numbers rather than grid indices.
+func markDelimitedPadding(items []DocItem, records [][]string) {
+	for _, item := range items {
+		table, ok := item.(TableItem)
+		if !ok || table.Table == nil {
+			continue
+		}
+		for i, pos := range table.Positions {
+			box, ok := pos.(RowColumnBox)
+			if !ok || box.R0 < 1 || box.R0 > len(records) || i >= len(table.Table.Grid) {
 				continue
 			}
+			row := table.Table.Grid[i]
+			for col := len(records[box.R0-1]); col < len(row); col++ {
+				row[col].Padding = true
+			}
 		}
-		row := make([]tableutil.CellInput, len(record))
-		for j, cell := range record {
-			row[j].Text = strings.TrimSpace(cell)
-		}
-		rows = append(rows, row)
-		n := float64(i + 1)
-		matrix = append(matrix, []float64{1, n, n, float64(start), float64(end)})
-	}
-	return TableItem{
-		Table:     tableutil.BuildTableData(rows, []bool{true}, csvSheetName),
-		Sheet:     csvSheetName,
-		Positions: SpreadsheetPositions(matrix),
-		Extra:     map[string]any{"sheet_index": 1},
 	}
 }
 

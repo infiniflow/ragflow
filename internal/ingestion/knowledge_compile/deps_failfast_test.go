@@ -105,11 +105,8 @@ func TestEngineWriterWithoutEngineFailsFast(t *testing.T) {
 		{"WriteMerged", func() error {
 			return w.WriteMerged(ctx, "tenant-1", "kb-1", oneProduct)
 		}},
-		{"WriteMergedStructure", func() error {
-			return w.WriteMergedStructure(ctx, "tenant-1", "kb-1", []StructureBucket{{}})
-		}},
-		{"DeleteStructureForDocs", func() error {
-			return w.DeleteStructureForDocs(ctx, "tenant-1", "kb-1", oneDoc)
+		{"MergeStructure", func() error {
+			return w.MergeStructure(ctx, "tenant-1", "kb-1", oneProduct, map[string][]string{"doc-1": nil})
 		}},
 		{"DeleteDocLevelForDocs", func() error {
 			return w.DeleteDocLevelForDocs(ctx, "tenant-1", "kb-1", oneDoc)

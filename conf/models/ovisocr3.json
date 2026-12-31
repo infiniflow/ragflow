@@ -1,0 +1,15 @@
+{
+  "name": "OvisOCR3",
+  "class": "local",
+  "url_hint": "http://host.docker.internal:8000/v1",
+  "url_suffix": {
+    "chat": "chat/completions",
+    "models": "models"
+  },
+  "models": [
+    {
+      "name": "ATH-MaaS/OvisOCR3",
+      "model_types": ["ocr"]
+    }
+  ]
+}

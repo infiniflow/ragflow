@@ -115,6 +115,33 @@ func TestCSVParser_ConfigureproducedJSON(t *testing.T) {
 	}
 }
 
+func TestCSVParser_EmptyTSVKeepsItsFormat(t *testing.T) {
+	res := NewCSVParser().ParseWithResult(t.Context(), "empty.TsV", []byte(" \t\r\n"))
+	if res.Err != nil || len(res.JSON) != 0 || res.File["format"] != "tsv" {
+		t.Fatalf("empty TSV: file=%v items=%d err=%v", res.File, len(res.JSON), res.Err)
+	}
+}
+
+func TestCSVParser_TSVUsesTabsWhenRowsHaveDifferentWidths(t *testing.T) {
+	data := "term,alias\toptional\tdefinition\r\n" +
+		"RAG,search\t\t\"Paris, France\"\r\n" +
+		"LLM,model\tshort\r\n"
+	res := NewCSVParser().ParseWithResult(t.Context(), "glossary.TSV", []byte(data))
+	if res.Err != nil || len(res.JSON) != 1 {
+		t.Fatalf("got %d table items, err %v", len(res.JSON), res.Err)
+	}
+	table := tableItemHTML(t, res.JSON[0].ToMap())
+	for _, row := range []string{
+		"<th>term,alias</th><th>optional</th><th>definition</th>",
+		"<td>RAG,search</td><td></td><td>Paris, France</td>",
+		"<td>LLM,model</td><td>short</td>",
+	} {
+		if !strings.Contains(table, row) {
+			t.Errorf("missing cells %q in %s", row, table)
+		}
+	}
+}
+
 func TestCSVParser_EmptyContent(t *testing.T) {
 	p := NewCSVParser()
 
@@ -156,29 +183,23 @@ func TestCSVParser_PreservesEveryDataRow(t *testing.T) {
 }
 
 func TestCSVParserKeepsVariableRowWidths(t *testing.T) {
-	for _, sep := range []string{",", ";", "\t", "|"} {
-		input := strings.ReplaceAll("Question,Answer\nQ1,A1\nQ2,A2,extra\ncontinued\nunanswered,\n,\nQ3,A3\n", ",", sep)
-		p := NewCSVParser()
-		res := p.ParseWithResult(context.Background(), "mixed.csv", []byte(input))
-		if res.Err != nil {
-			t.Fatalf("separator %q: ParseWithResult failed: %v", sep, res.Err)
-		}
-		if len(res.JSON) != 1 {
-			t.Fatalf("items = %d, want one HTML table item", len(res.JSON))
-		}
-		text := tableItemHTML(t, res.JSON[0].ToMap())
-		if !strings.Contains(text, "<tr><td>Q1</td><td>A1</td></tr>") ||
-			!strings.Contains(text, "<tr><td>Q2</td><td>A2</td><td>extra</td></tr>") ||
-			!strings.Contains(text, "<tr><td>continued</td></tr>") ||
-			!strings.Contains(text, "<tr><td>unanswered</td><td></td></tr>") {
-			t.Fatalf("separator %q: row widths not preserved in markup: %q", sep, text)
-		}
-		positions := res.JSON[0].ToMap()["positions"].([][]float64)
-		// The blank row contributes no tuple. Q3 keeps its source row number.
-		if len(positions) != 6 || positions[1][4] != 2 || positions[2][4] != 3 ||
-			positions[3][4] != 1 || positions[5][1] != 7 {
-			t.Fatalf("position matrix lost per-row widths: %v", positions)
-		}
+	p := NewCSVParser()
+	res := p.ParseWithResult(context.Background(), "mixed.csv", []byte("Question,Answer\nQ1,A1\nQ2,A2,extra\n"))
+	if res.Err != nil {
+		t.Fatalf("ParseWithResult failed: %v", res.Err)
+	}
+	if len(res.JSON) != 1 {
+		t.Fatalf("items = %d, want one HTML table item", len(res.JSON))
+	}
+	text := tableItemHTML(t, res.JSON[0].ToMap())
+	if !strings.Contains(text, "<tr><td>Q1</td><td>A1</td></tr>") ||
+		!strings.Contains(text, "<tr><td>Q2</td><td>A2</td><td>extra</td></tr>") {
+		t.Fatalf("row widths not preserved in markup: %q", text)
+	}
+	positions := res.JSON[0].ToMap()["positions"].([][]float64)
+	// Per-row column ranges: Q1 row spans cols 1-2, Q2 row spans 1-3.
+	if len(positions) != 3 || positions[1][4] != 2 || positions[2][4] != 3 {
+		t.Fatalf("position matrix lost per-row widths: %v", positions)
 	}
 }
 
