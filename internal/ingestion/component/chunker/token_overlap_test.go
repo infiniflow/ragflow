@@ -133,3 +133,15 @@ func TestMergeUnitsOverlapTrimIsNotQuadratic(t *testing.T) {
 		t.Fatal("mergeUnits(target=512, overlap=90) on a 160 KB delimiter-free run did not finish in 10s")
 	}
 }
+
+// TestOverlapFitPrefixKeepsBoundaryMergedSuffix: a short suffix can still fit
+// in front of a unit that already fills the target when its last token merges
+// with the unit's first one (" t" + "he he" is " the", " he"). The bounded scan
+// must keep it, as the full scan does.
+func TestOverlapFitPrefixKeepsBoundaryMergedSuffix(t *testing.T) {
+	overlap := strings.Repeat("x", 300) + " t"
+	suffix, trimmed := overlapFitPrefix(overlap, "he he", 2)
+	if suffix != " t" || trimmed != len([]rune(overlap))-2 {
+		t.Fatalf("overlapFitPrefix = (%q, %d), want (%q, %d)", suffix, trimmed, " t", len([]rune(overlap))-2)
+	}
+}

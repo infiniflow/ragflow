@@ -1606,19 +1606,26 @@ func adjustCutPastTag(text string, cut, target int) int {
 // target tokens (hard cap with overlap enabled). It returns the trimmed
 // overlap and the number of runes removed from its front, so callers can
 // adjust the position-tail cut to the actual overlap region.
+// maxBoundaryMergeRunes bounds the overlap suffix overlapFitPrefix considers
+// in front of a unit that already fills the target.
+const maxBoundaryMergeRunes = 64
+
 func overlapFitPrefix(overlap, current string, target int) (string, int) {
 	if tokenizeStr(overlap+current) <= target {
 		return overlap, 0
 	}
 	runes := []rune(overlap)
-	// A unit that already fills the target (every hard-split piece does)
-	// leaves no room for any overlap. Without this check the loop below would
-	// re-tokenize the whole remaining overlap once per rune, O(R*(R+C)) per
-	// chunk, only to drop the overlap anyway.
-	if tokenizeStr(current) >= target {
-		return "", len(runes)
+	start := 1
+	// When the unit already fills the target (every hard-split piece does), a
+	// suffix fits only if BPE merges it into the unit's first token at the
+	// boundary, which takes a few characters at most. Scanning the whole
+	// overlap would re-tokenize it once per rune, O(R*(R+C)) per chunk, so the
+	// scan starts at the last maxBoundaryMergeRunes runes and still returns the
+	// longest suffix that fits there.
+	if len(runes) > maxBoundaryMergeRunes && tokenizeStr(current) >= target {
+		start = len(runes) - maxBoundaryMergeRunes
 	}
-	for c := 1; c <= len(runes); c++ {
+	for c := start; c <= len(runes); c++ {
 		suffix := string(runes[c:])
 		if tokenizeStr(suffix+current) <= target {
 			return suffix, c
