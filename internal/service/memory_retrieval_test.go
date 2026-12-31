@@ -125,6 +125,32 @@ func TestFuseKeepsPureReciprocalRankOrder(t *testing.T) {
 	}
 }
 
+func TestMemoryFusionAndChronologyOrderMessageIDs(t *testing.T) {
+	const stamp = "2026-03-01 00:00:00"
+	for _, pair := range []struct{ older, newer any }{
+		{int64(9), "10"},
+		{int64(9999999999999999), json.Number("10000000000000000")},
+		{"item-a", "item-b"},
+	} {
+		older := memoryTestRow("a", "first", stamp, nil, map[string]any{"message_id": pair.older})
+		newer := memoryTestRow("b", "second", stamp, nil, map[string]any{"message_id": pair.newer})
+		fused := fuseMemoryArms([]memoryArmResult{
+			{Name: "semantic", Rows: []map[string]any{older}},
+			{Name: "bm25", Rows: []map[string]any{newer}},
+		}, memoryRRFDefaultK, 0, nil)
+		if len(fused) != 2 {
+			t.Fatalf("fused %d rows, want 2", len(fused))
+		}
+		if got := fused[0].Row["message_id"]; got != pair.newer {
+			t.Errorf("fusion broke the tie with %v, want %v", got, pair.newer)
+		}
+		page := groupMemoryPageByChronology(fused, len(fused))
+		if got := page[0].Row["message_id"]; got != pair.older {
+			t.Errorf("chronology starts with %v, want %v", got, pair.older)
+		}
+	}
+}
+
 // TestQuestionWindowReadsExplicitDates pins the window extraction, including the
 // forms it must refuse.
 func TestQuestionWindowReadsExplicitDates(t *testing.T) {
