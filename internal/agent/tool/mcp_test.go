@@ -407,7 +407,7 @@ func TestMCPToolAdapter_InvokableRunDispatchesCallTool(t *testing.T) {
 }
 
 // TestMCPToolAdapter_InvokableRunIsError: a tools/call response
-// with isError=true comes back as the tool's output, marked as an error.
+// with isError=true comes back as the tool's output in an _ERROR envelope.
 func TestMCPToolAdapter_InvokableRunIsError(t *testing.T) {
 	ctx := t.Context()
 	defer mcpLoopbackOverride(t)()
@@ -434,8 +434,9 @@ func TestMCPToolAdapter_InvokableRunIsError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("isError must reach the model as output, got Go error %v", err)
 	}
-	if !strings.Contains(out, "isError") || !strings.Contains(out, "bad input") {
-		t.Errorf("output should carry the marked tool error, got %q", out)
+	var envelope map[string]string
+	if json.Unmarshal([]byte(out), &envelope) != nil || !strings.Contains(envelope["_ERROR"], "isError") || !strings.Contains(envelope["_ERROR"], "bad input") {
+		t.Errorf("output should be an _ERROR envelope carrying the tool error, got %q", out)
 	}
 }
 
