@@ -38,12 +38,12 @@ import {
   citationWholeMarkerReg,
 } from '@/utils/citation-utils';
 import { getExtension } from '@/utils/document-util';
+import { sanitizeChunkText } from '@/utils/dom-util';
 import { supportsSourceLocate } from '@/utils/source-locate';
 import { getDirAttribute } from '@/utils/text-direction';
 import { InfoCircleOutlined } from '@ant-design/icons';
 import * as HoverCardPrimitive from '@radix-ui/react-hover-card';
 import classNames from 'classnames';
-import DOMPurify from 'dompurify';
 import 'katex/dist/katex.min.css';
 import { omit } from 'lodash';
 import pipe from 'lodash/fp/pipe';
@@ -224,7 +224,7 @@ const FloatingChatWidgetMarkdown = ({
           <div className="space-y-2 flex-1 min-w-0">
             <div
               dangerouslySetInnerHTML={{
-                __html: DOMPurify.sanitize(chunkItem?.content ?? ''),
+                __html: sanitizeChunkText(chunkItem?.content ?? ''),
               }}
               className="max-h-[250px] overflow-y-auto text-xs leading-relaxed p-2 bg-gray-50 dark:bg-gray-800 rounded prose-sm"
             ></div>

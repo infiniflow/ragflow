@@ -23,6 +23,7 @@ import {
 } from '@/constants/markdown-remark-plugins';
 import { IReferenceChunk, IReferenceObject } from '@/interfaces/database/chat';
 import { getExtension } from '@/utils/document-util';
+import { sanitizeChunkText } from '@/utils/dom-util';
 import { supportsSourceLocate } from '@/utils/source-locate';
 import { downloadFileFromBlob } from '@/utils/file-util';
 import request from '@/utils/request';
@@ -442,7 +443,7 @@ function MarkdownContent({
           <div className={'space-y-2 max-w-[40vw] w-full'}>
             <div
               dangerouslySetInnerHTML={{
-                __html: DOMPurify.sanitize(chunkItem?.content ?? ''),
+                __html: sanitizeChunkText(chunkItem?.content ?? ''),
               }}
               className={classNames(styles.chunkContentText, 'w-full')}
               dir="auto"

@@ -333,4 +333,86 @@ describe('MarkdownContent citations', () => {
 
     expect(request).toHaveBeenCalledTimes(1);
   });
+
+  it('preserves angle-bracket text and renders <em> highlights in citation popovers', () => {
+    const chunk = buildChunk(
+      'c4f289731eb20d53',
+      'Use List<String> names to store <em>highlighted</em> entries.',
+      'doc-generics',
+    );
+    const reference = {
+      chunks: [chunk],
+      doc_aggs: {
+        'doc-generics': {
+          doc_id: 'doc-generics',
+          doc_name: 'Generics.md',
+          count: 1,
+        },
+      },
+      total: 1,
+    } as any;
+
+    render(
+      <MarkdownContent
+        content={'See generics example [ID:c4f289731eb20d53].'}
+        loading={false}
+        reference={reference}
+      />,
+    );
+
+    const popover = screen.getByTestId('popover');
+    expect(popover.textContent).toContain('List<String> names');
+    const em = popover.querySelector('em');
+    expect(em).not.toBeNull();
+    expect(em?.textContent).toBe('highlighted');
+  });
+
+  it('renders <img> tags as literal text without loading images in plain and table chunks', () => {
+    const plainChunk = buildChunk(
+      'd5039a842fc31e64',
+      'Pixel probe <img src="https://tracker.example/p.gif"> here.',
+      'doc-plain',
+    );
+    const tableChunk = buildChunk(
+      'e614ab9530d42f75',
+      '<table><tr><td><img src="https://tracker.example/p.gif"></td></tr></table>',
+      'doc-table',
+    );
+    const reference = {
+      chunks: [plainChunk, tableChunk],
+      doc_aggs: {
+        'doc-plain': {
+          doc_id: 'doc-plain',
+          doc_name: 'Plain.txt',
+          count: 1,
+        },
+        'doc-table': {
+          doc_id: 'doc-table',
+          doc_name: 'Table.html',
+          count: 1,
+        },
+      },
+      total: 2,
+    } as any;
+
+    render(
+      <MarkdownContent
+        content={
+          'Plain [ID:d5039a842fc31e64] and table [ID:e614ab9530d42f75] chunks.'
+        }
+        loading={false}
+        reference={reference}
+      />,
+    );
+
+    const popovers = screen.getAllByTestId('popover');
+    expect(popovers).toHaveLength(2);
+    for (const popover of popovers) {
+      expect(popover.querySelectorAll('img')).toHaveLength(0);
+      expect(popover.textContent).toContain(
+        '<img src="https://tracker.example/p.gif">',
+      );
+    }
+    expect(popovers[1].querySelector('table')).not.toBeNull();
+  });
 });
