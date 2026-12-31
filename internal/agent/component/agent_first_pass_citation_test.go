@@ -172,6 +172,10 @@ func TestAgentFirstPassCitationFallback(t *testing.T) {
 		{"indented initialism", "[ID:r4] No U.S. residents qualify for refunds.", "    No U.S. residents qualify for refunds[ID:r4].", true, false},
 		{"indented after break", "[ID:r7] 支持退货。请保留收据。", "支持退货[ID:r7]。\n\n    请保留收据[ID:r7]。", true, false},
 		{"exact initialism", "[ID:r4] No U.S. residents qualify for refunds.", "No U.S. residents qualify for refunds[ID:r4].", true, true},
+		{"exclamation drops negation", "[ID:r11] No Yahoo! customers qualify for refunds.", "customers qualify for refunds[ID:r11].", true, false},
+		{"question drops condition", "[ID:r12] Late return? No fee.", "No fee[ID:r12].", true, false},
+		{"terminal exclamation", "[ID:r13] Save the receipt!", "Save the receipt[ID:r13]!", true, true},
+		{"terminal question", "[ID:r14] Need help?", "Need help[ID:r14]?", true, true},
 		{"unmarked first sentence", "[ID:r8] First claim. Second claim.", "First claim. Second claim[ID:r8].", true, false},
 		{"brand after sentence", "[ID:r9] Returns are limited to the U.S. eBay purchases are excluded.", "Returns are limited to the U.S. eBay purchases are excluded[ID:r9].", true, false},
 		{"lowercase after sentence", "[ID:r10] Orders ship to the U.S. returns cost extra.", "Orders ship to the U.S. returns cost extra[ID:r10].", true, false},
@@ -197,6 +201,10 @@ func TestAgentFirstPassCitationFallback(t *testing.T) {
 				map[string]any{"id": "r5", "content": "Only in the U.S. Returns are accepted."},
 				map[string]any{"id": "r6", "content": "All refunds are valid except Mon. and Tue."},
 				map[string]any{"id": "r9", "content": "Returns are limited to the U.S. eBay purchases are excluded."},
+				map[string]any{"id": "r11", "content": "No Yahoo! customers qualify for refunds."},
+				map[string]any{"id": "r12", "content": "Late return? No fee."},
+				map[string]any{"id": "r13", "content": "Save the receipt!"},
+				map[string]any{"id": "r14", "content": "Need help?"},
 				map[string]any{"id": "r10", "content": "Orders ship to the U.S. returns cost extra."},
 				map[string]any{"id": "r8", "content": "First claim. Second claim."},
 				map[string]any{"id": "r7", "content": "支持退货。请保留收据。"},
@@ -307,8 +315,9 @@ func TestAgentFirstPassCitationGroundedCode(t *testing.T) {
 				}
 				return &schema.Message{Role: schema.Assistant, Content: draft}, nil
 			})
-			reply := grounded + "[ID:unknown](see policy)"
-			want := grounded + "(see policy)"
+			const link = ` [**policy**](https://example.org/a(b)/[ID:path] "see [ID:title]")`
+			reply := grounded + link + "[ID:unknown](see policy)"
+			want := grounded + link + "(see policy)"
 			if strings.HasPrefix(mode, "stream") {
 				withStubInvoker(t, &groundingStreamingInvoker{groundingTestInvoker: groundingTestInvoker{responses: []string{reply}}})
 			} else {
@@ -335,6 +344,11 @@ func TestAgentFirstPassCitationRepairFailure(t *testing.T) {
 		{"tilde fence", "~~~go\n[ID:r1]\n~~~\nAnswer[ID:x].", "~~~go\n[ID:r1]\n~~~\nAnswer."},
 		{"escaped tick", "A \\`literal[ID:x] then `[ID:r1]`.", "A \\`literal then `[ID:r1]`."},
 		{"indented code", "Example:\n\n    show [ID:r1]\n\nAnswer[ID:x].", "Example:\n\n    show [ID:r1]\n\nAnswer."},
+		{"link destination", "See [policy](https://example.org/[ID:ref]) now[ID:ghost].", "See [policy](https://example.org/[ID:ref]) now."},
+		{"image title", `View ![](photo[ID:img] "See [ID:ref]") here[ID:ghost].`, `View ![](photo[ID:img] "See [ID:ref]") here.`},
+		{"emphasis in marker", "No refunds[ID:_draft_][ID:**ghost**].", "No refunds."},
+		{"soft break in marker", "No refunds[ID:unknown\nsource].", "No refunds."},
+		{"reference destination", "See [policy][p] now[ID:ghost].\n\n[p]: /[ID:ref]", "See [policy][p] now.\n\n[p]: /[ID:ref]"},
 		{"parenthetical prose", "No refunds[ID:ghost](see policy).", "No refunds(see policy)."},
 		{"markers only", "[ID:r1] [ID:ghost]", ""},
 		{"punctuated marker", "[ID:r1].", ""},

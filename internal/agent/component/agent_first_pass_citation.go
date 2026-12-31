@@ -157,9 +157,9 @@ func visibleCitationSources(p AgentParam, state *runtime.CanvasState) firstPassC
 	return visible
 }
 
-// An internal period can end an abbreviation ("No U.S. residents ...").
-// Require the whole passage across such periods, including its qualifiers.
-var citationPassageEnd = regexp.MustCompile(`[。！？]|[!?](?:\s|$)|\.\s*$`)
+// An internal ASCII stop can be part of an abbreviation or name ("Yahoo!").
+// Splitting there could turn "No Yahoo! customers ..." into a positive claim.
+var citationPassageEnd = regexp.MustCompile(`[。！？]|[.!?]\s*$`)
 
 // Only accept dotted initials in an opening noun phrase. In "ship to the
 // U.S. eBay purchases ..." the period could end an uncited sentence even
@@ -170,7 +170,10 @@ var citedSentence = regexp.MustCompile(`^(` + openingInitialism + `(?:[^\[\]\r\n
 
 func (seen firstPassCitations) supports(answer string, current []prompts.CitationSource) bool {
 	// Parse before trimming: four spaces can make a quotation a code block.
-	if len(seen) == 0 || !strings.Contains(answer, "[ID:") || len(citationLiterals(answer)) != 0 {
+	if len(seen) == 0 || !strings.Contains(answer, "[ID:") {
+		return false
+	}
+	if _, literal := citationProse(answer); literal {
 		return false
 	}
 	supported := seen.supportedSentences(current)
@@ -236,29 +239,33 @@ func hasCitationProse(text string) bool {
 var draftCitation = regexp.MustCompile(`\\?` + citationGroundingMarkerCaptureRe.String())
 var draftMarkdown = goldmark.DefaultParser()
 
-// Use source offsets rather than rendering Markdown again. Link labels are
-// literals only when the parser recognized a link, not for "(see policy)".
-func citationLiterals(answer string) []text.Segment {
+// Filter only ordinary text. Goldmark omits link destinations, titles and
+// reference definitions from text nodes. Leave those source bytes untouched.
+// A marker can cross text nodes, a soft break or emphasis delimiters
+// (for example, [ID:_draft_]). Keep those pieces in one filter pass.
+func citationProse(answer string) ([]text.Segment, bool) {
 	var spans []text.Segment
+	var literal bool
 	doc := draftMarkdown.Parse(text.NewReader([]byte(answer)))
 	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
 			return ast.WalkContinue, nil
 		}
 		switch node := n.(type) {
-		case *ast.CodeBlock, *ast.FencedCodeBlock:
-			if lines := n.Lines(); lines.Len() > 0 {
-				spans = append(spans, text.NewSegment(lines.At(0).Start, lines.At(lines.Len()-1).Stop))
-			}
+		case *ast.CodeBlock, *ast.FencedCodeBlock, *ast.CodeSpan, *ast.Link, *ast.Image, *ast.AutoLink:
+			literal = true
+			return ast.WalkSkipChildren, nil
 		case *ast.Text:
-			switch node.Parent().(type) {
-			case *ast.CodeSpan, *ast.Link, *ast.Image:
-				spans = append(spans, node.Segment)
+			seg := node.Segment
+			if last := len(spans) - 1; last >= 0 && strings.Trim(answer[spans[last].Stop:seg.Start], "*_ \t\r\n") == "" {
+				spans[last].Stop = seg.Stop
+			} else {
+				spans = append(spans, seg)
 			}
 		}
 		return ast.WalkContinue, nil
 	})
-	return spans
+	return spans, literal
 }
 
 func stripDraftCitations(answer string) string {
@@ -282,11 +289,12 @@ func filterMarkdownCitations(answer string, allowed map[string]struct{}) string 
 
 	var result strings.Builder
 	start := 0
-	for _, span := range citationLiterals(answer) {
-		result.WriteString(filter(answer[start:span.Start]))
-		result.WriteString(answer[span.Start:span.Stop])
+	spans, _ := citationProse(answer)
+	for _, span := range spans {
+		result.WriteString(answer[start:span.Start])
+		result.WriteString(filter(answer[span.Start:span.Stop]))
 		start = span.Stop
 	}
-	result.WriteString(filter(answer[start:]))
+	result.WriteString(answer[start:])
 	return result.String()
 }
