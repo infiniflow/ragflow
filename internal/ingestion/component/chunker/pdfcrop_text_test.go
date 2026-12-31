@@ -40,20 +40,17 @@ func (e textCropEngine) RenderPageImage(int, float64) (image.Image, error) {
 	return e.page, nil
 }
 
+func textPreviewPage(width, height int, ink ...image.Rectangle) *image.RGBA {
+	page := image.NewRGBA(image.Rect(0, 0, width, height))
+	draw.Draw(page, page.Bounds(), image.White, image.Point{}, draw.Src)
+	for _, r := range ink {
+		draw.Draw(page, r, image.Black, image.Point{}, draw.Src)
+	}
+	return page
+}
+
 func TestCropImageChunksPreservesCompleteTextLines(t *testing.T) {
-	page := image.NewRGBA(image.Rect(0, 0, 240, 400))
-	for y := 0; y < 400; y++ {
-		for x := 0; x < 240; x++ {
-			page.SetRGBA(x, y, color.RGBA{255, 255, 255, 255})
-		}
-	}
-	for _, top := range []int{100, 200} {
-		for y := top; y < top+24; y++ {
-			for x := 40; x < 100; x++ {
-				page.SetRGBA(x, y, color.RGBA{0, 0, 0, 255})
-			}
-		}
-	}
+	page := textPreviewPage(240, 400, image.Rect(40, 100, 100, 124), image.Rect(40, 200, 100, 224))
 	pos := jsonPositions(t, []float64{1, 10, 60, 112.0 / 3, 212.0 / 3})
 	for _, tc := range []struct {
 		name     string
@@ -90,12 +87,7 @@ func TestCropImageChunksPreservesCompleteTextLines(t *testing.T) {
 }
 
 func TestCropImageChunksKeepsSeparateMediaBoxes(t *testing.T) {
-	page := image.NewRGBA(image.Rect(0, 0, 240, 400))
-	for y := 0; y < 400; y++ {
-		for x := 0; x < 240; x++ {
-			page.SetRGBA(x, y, color.RGBA{255, 255, 255, 255})
-		}
-	}
+	page := textPreviewPage(240, 400)
 	for _, typ := range []string{"image", "table"} {
 		t.Run(typ, func(t *testing.T) {
 			pos := jsonPositions(t,
@@ -142,8 +134,7 @@ func previewMarks(img image.Image) map[color.RGBA]image.Rectangle {
 }
 
 func TestTextPreviewPreservesPageLayout(t *testing.T) {
-	page := image.NewRGBA(image.Rect(0, 0, 600, 600))
-	draw.Draw(page, page.Bounds(), image.White, image.Point{}, draw.Src)
+	page := textPreviewPage(600, 600)
 	title, rule, signature, name := color.RGBA{0, 60, 0, 255}, color.RGBA{0, 128, 0, 255}, color.RGBA{0, 0, 0, 255}, color.RGBA{0, 0, 100, 255}
 	// The rule and signature have no text boxes.
 	want := map[color.RGBA]image.Rectangle{
@@ -241,10 +232,8 @@ func TestTextPreviewFieldsAboveWideRow(t *testing.T) {
 				t.Fatalf("got %v, want %d regions", regions, tc.want)
 			}
 			// A marker in the shared area must appear exactly once in the PNG.
-			page := image.NewRGBA(image.Rect(0, 0, 600, 300))
-			draw.Draw(page, page.Bounds(), image.White, image.Point{}, draw.Src)
 			marker := image.Rect(120, 156, 132, 174)
-			draw.Draw(page, marker, image.Black, image.Point{}, draw.Src)
+			page := textPreviewPage(600, 300, marker)
 			out := cropImageChunks(t.Context(), textCropEngine{page: page}, chunks)
 			if got := previewMarks(previewImage(t, out[0]))[color.RGBA{A: 255}]; got.Size() != marker.Size() {
 				t.Errorf("left field repeated or clipped: %v", got)
@@ -255,9 +244,7 @@ func TestTextPreviewFieldsAboveWideRow(t *testing.T) {
 
 func TestTextPreviewCloseFieldsAppearOnce(t *testing.T) {
 	for _, blocked := range []bool{false, true} {
-		page := image.NewRGBA(image.Rect(0, 0, 600, 300))
-		draw.Draw(page, page.Bounds(), image.White, image.Point{}, draw.Src)
-		draw.Draw(page, image.Rect(75, 120, 180, 144), image.Black, image.Point{}, draw.Src)
+		page := textPreviewPage(600, 300, image.Rect(75, 120, 180, 144))
 		rows := [][]float64{{1, 25, 60, 40, 48}, {1, 100, 160, 50, 60}, {1, 25, 170, 70, 80}}
 		chunks := []schema.ChunkDoc{{Text: "form"}}
 		if blocked {
@@ -277,13 +264,56 @@ func TestTextPreviewCloseFieldsAppearOnce(t *testing.T) {
 	}
 }
 
+func TestTextPreviewBlockedOverlap(t *testing.T) {
+	page := textPreviewPage(300, 300, image.Rect(151, 36, 152, 45))
+	// Both boxes own the center. Each also has a narrow strip on its own
+	// side of the overlap, so splitting across a row would lose pixels.
+	markers := map[color.RGBA]image.Rectangle{
+		{R: 255, A: 255}: image.Rect(60, 66, 90, 84),
+		{G: 255, A: 255}: image.Rect(30, 78, 33, 87),
+		{B: 255, A: 255}: image.Rect(150, 63, 153, 72),
+	}
+	for c, r := range markers {
+		draw.Draw(page, r, image.NewUniform(c), image.Point{}, draw.Src)
+	}
+	chunks := []schema.ChunkDoc{
+		{Text: "fields", Positions: jsonPositions(t, []float64{1, 10, 50, 10, 30}, []float64{1, 11, 51, 20, 40})},
+		{Text: "neighbor", Positions: jsonPositions(t, []float64{1, 50.5, 50.8, 12, 15})},
+	}
+	for _, engine := range []pdf.PDFEngine{textCropEngine{page: page}, sparsePreviewEngine{page: page}} {
+		out := cropImageChunks(t.Context(), engine, chunks)
+		got := previewMarks(previewImage(t, out[0]))
+		if len(got) != len(markers) {
+			t.Errorf("%T unexpected marks: %v", engine, got)
+		}
+		for c, r := range markers {
+			if got[c].Size() != r.Size() {
+				t.Errorf("%T mark %v has size %v, want %v", engine, c, got[c].Size(), r.Size())
+			}
+		}
+	}
+}
+
+func TestTextPreviewOverlapKeepsDetachedFieldSeparate(t *testing.T) {
+	// The top-right field is inside the bounding rectangle of the other
+	// two fields, but touches neither of their visible parts.
+	chunks := []schema.ChunkDoc{
+		{Text: "fields", Positions: jsonPositions(t,
+			[]float64{1, 85, 95, 12, 14}, []float64{1, 10, 50, 18, 35}, []float64{1, 11, 91, 25, 45})},
+		{Text: "neighbor", Positions: jsonPositions(t, []float64{1, 50.5, 51, 20, 21})},
+	}
+	pos, pages := indexPreviewPositions(chunks)
+	regions := textPreviewRegions(pos[0], pages, 0)
+	if len(regions) != 2 || len(regions[1].Parts) != 2 {
+		t.Fatalf("expected one separate field and two overlapping fields, got %v", regions)
+	}
+}
+
 func TestTextPreviewNeighborOrder(t *testing.T) {
 	body := schema.ChunkDoc{Text: "body", Positions: jsonPositions(t, []float64{1, 50, 100, 50, 60})}
 	side := schema.ChunkDoc{Text: "side", Positions: jsonPositions(t, []float64{1, 103, 130, 50, 60})}
 	tables := schema.ChunkDoc{DocType: "table", Positions: jsonPositions(t, []float64{1, 101, 108, 35, 49}, []float64{1, 101, 108, 61, 70})}
-	page := image.NewRGBA(image.Rect(0, 0, 450, 300))
-	draw.Draw(page, page.Bounds(), image.White, image.Point{}, draw.Src)
-	draw.Draw(page, image.Rect(180, 132, 240, 198), image.Black, image.Point{}, draw.Src)
+	page := textPreviewPage(450, 300, image.Rect(180, 132, 240, 198))
 	for _, chunks := range [][]schema.ChunkDoc{{body, tables, side}, {body, side, tables}} {
 		out := cropImageChunks(t.Context(), textCropEngine{page: page}, chunks)
 		if h := previewMarks(previewImage(t, out[0]))[color.RGBA{A: 255}].Dy(); h != 66 {
@@ -293,8 +323,7 @@ func TestTextPreviewNeighborOrder(t *testing.T) {
 }
 
 func TestTextPreviewIncludesOnlyOwnedFigures(t *testing.T) {
-	page := image.NewRGBA(image.Rect(0, 0, 300, 600))
-	draw.Draw(page, page.Bounds(), image.White, image.Point{}, draw.Src)
+	page := textPreviewPage(300, 600)
 	colors := []color.RGBA{{1, 0, 0, 255}, {2, 0, 0, 255}, {3, 0, 0, 255}, {4, 0, 0, 255}, {5, 0, 0, 255}}
 	var figures []schema.ChunkFigure
 	for i, c := range colors {
@@ -341,9 +370,7 @@ func TestTextPreviewIncludesOnlyOwnedFigures(t *testing.T) {
 }
 
 func TestTextPreviewStopsAtTouchingTable(t *testing.T) {
-	page := image.NewRGBA(image.Rect(0, 0, 300, 300))
-	draw.Draw(page, page.Bounds(), image.White, image.Point{}, draw.Src)
-	draw.Draw(page, image.Rect(60, 120, 210, 180), image.Black, image.Point{}, draw.Src)
+	page := textPreviewPage(300, 300, image.Rect(60, 120, 210, 180))
 	draw.Draw(page, image.Rect(60, 105, 210, 120), image.NewUniform(color.RGBA{255, 0, 0, 255}), image.Point{}, draw.Src)
 	draw.Draw(page, image.Rect(60, 180, 210, 195), image.NewUniform(color.RGBA{255, 0, 0, 255}), image.Point{}, draw.Src)
 	// A layout box may extend a point beyond the table's visible border.
@@ -363,8 +390,7 @@ func TestTextPreviewStopsAtTouchingTable(t *testing.T) {
 }
 
 func TestTextPreviewSplitsPageSpan(t *testing.T) {
-	page := image.NewRGBA(image.Rect(0, 0, 300, 300))
-	draw.Draw(page, page.Bounds(), image.White, image.Point{}, draw.Src)
+	page := textPreviewPage(300, 300)
 	first, second := color.RGBA{255, 0, 0, 255}, color.RGBA{0, 0, 255, 255}
 	draw.Draw(page, image.Rect(30, 240, 120, 300), image.NewUniform(first), image.Point{}, draw.Src)
 	draw.Draw(page, image.Rect(30, 0, 120, 90), image.NewUniform(second), image.Point{}, draw.Src)
@@ -378,9 +404,7 @@ func TestTextPreviewSplitsPageSpan(t *testing.T) {
 }
 
 func TestTextPreviewKeepsLinesAcrossSiblingCuts(t *testing.T) {
-	page := image.NewRGBA(image.Rect(0, 0, 300, 300))
-	draw.Draw(page, page.Bounds(), image.White, image.Point{}, draw.Src)
-	draw.Draw(page, image.Rect(60, 120, 210, 180), image.Black, image.Point{}, draw.Src)
+	page := textPreviewPage(300, 300, image.Rect(60, 120, 210, 180))
 	// A proportional split at 50pt crosses the middle of a 20pt line.
 	parts := childSplit{parts: []childPart{{"甲", 0, 3}, {"乙", 3, 6}}}
 	for _, tc := range []struct {
@@ -421,9 +445,7 @@ func TestTextPreviewKeepsSeparateRegions(t *testing.T) {
 		{"touching padded edges", []float64{1, 10, 72, 43, 53}, image.Rect(210, 90, 216, 120), [][]float64{{1, 70, 72, 30, 40}, {1, 72, 74, 43, 53}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			page := image.NewRGBA(image.Rect(0, 0, 360, 2200))
-			draw.Draw(page, page.Bounds(), image.White, image.Point{}, draw.Src)
-			draw.Draw(page, tc.foreign, image.Black, image.Point{}, draw.Src)
+			page := textPreviewPage(360, 2200, tc.foreign)
 			first, second := color.RGBA{255, 0, 0, 255}, color.RGBA{0, 0, 255, 255}
 			marker := image.Rect(0, 0, 12, 18)
 			draw.Draw(page, marker.Add(image.Pt(36, 96)), image.NewUniform(first), image.Point{}, draw.Src)

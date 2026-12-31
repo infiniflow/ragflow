@@ -128,6 +128,26 @@ func TestGeneralNoUsableFiguresKeepsStandardChunks(t *testing.T) {
 	}
 }
 
+func checkChildMarkers(t *testing.T, ctx context.Context, store storage.Storage, id string, child int) {
+	t.Helper()
+	// The first two markers lie outside the text boxes, in the
+	// referenced figures. Each child must show only its own marker.
+	data, err := store.Get(ctx, "kb", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	marks := previewMarks(img)
+	for j, c := range []color.RGBA{{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}} {
+		if _, ok := marks[c]; ok != (j == child) {
+			t.Errorf("child %d marker %d present = %v", child, j, ok)
+		}
+	}
+}
+
 func TestImageReferencesCropAndParent(t *testing.T) {
 	ctx := withIngestionGlobals(t, "kb", "doc")
 	store := useImageStorage(t)
@@ -324,22 +344,7 @@ func TestImageReferencesCropAndParent(t *testing.T) {
 					if got := strings.TrimSpace(toString(chunks[i]["context_below"])); got != want {
 						t.Errorf("child %d context = %q, want %q", i, got, want)
 					}
-					// The first two markers lie outside the text boxes, in the
-					// referenced figures. Each child must show only its own marker.
-					data, err := store.Get(ctx, "kb", chunks[i]["id"].(string))
-					if err != nil {
-						t.Fatal(err)
-					}
-					img, err := png.Decode(bytes.NewReader(data))
-					if err != nil {
-						t.Fatal(err)
-					}
-					marks := previewMarks(img)
-					for j, c := range []color.RGBA{{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}} {
-						if _, ok := marks[c]; ok != (j == i) {
-							t.Errorf("child %d marker %d present = %v", i, j, ok)
-						}
-					}
+					checkChildMarkers(t, ctx, store, chunks[i]["id"].(string), i)
 				}
 			}
 			if _, err := indexdoc.ProcessChunksForPipeline(chunks, "doc", "sample.pdf", time.Now()); err != nil {

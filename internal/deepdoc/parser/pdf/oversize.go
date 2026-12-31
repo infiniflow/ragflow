@@ -140,10 +140,20 @@ type regionRender struct {
 	clip                 image.Rectangle
 }
 
-// Size the whole preview before rendering so all text regions share the
-// pixel budget, including the rows needed for line correction.
+func needsRegionRender(engine pdf.PDFEngine, positions []pdf.Position) bool {
+	for _, pos := range positions {
+		for _, pn := range pos.PageNumbers {
+			w, h, _ := oversized(engine, pn)
+			width, height := math.Ceil(w*pdf.DlaScale), math.Ceil(h*pdf.DlaScale)
+			if width > MaxCropEdge || height > MaxCropEdge || width*height > MaxCropPixels {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func planLargePage(engine pdf.PDFEngine, positions []pdf.Position, text []util.TextRegion) ([]regionRender, []util.TextCrop, error) {
-	const budget = 16_000_000
 	if text != nil {
 		positions = make([]pdf.Position, len(text))
 		for i, r := range text {
@@ -153,18 +163,7 @@ func planLargePage(engine pdf.PDFEngine, positions []pdf.Position, text []util.T
 			positions[i] = r.Position
 		}
 	}
-	large := false
-	for _, pos := range positions {
-		for _, pn := range pos.PageNumbers {
-			w, h, _ := oversized(engine, pn)
-			width, height := math.Ceil(w*pdf.DlaScale), math.Ceil(h*pdf.DlaScale)
-			if width > MaxCropEdge || height > MaxCropEdge || width*height > MaxCropPixels {
-				large = true
-				break
-			}
-		}
-	}
-	if !large {
+	if !needsRegionRender(engine, positions) {
 		return nil, nil, nil
 	}
 	var plan []regionRender
@@ -192,6 +191,12 @@ func planLargePage(engine pdf.PDFEngine, positions []pdf.Position, text []util.T
 		}
 	}
 
+	return fitRenderBudget(plan, text)
+}
+
+// Reserve correction rows and stitch gaps before rendering any region.
+func fitRenderBudget(plan []regionRender, text []util.TextRegion) ([]regionRender, []util.TextCrop, error) {
+	const budget = 16_000_000
 	crops := make([]util.TextCrop, len(text))
 	factor := 1.0
 	for {

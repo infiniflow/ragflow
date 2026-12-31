@@ -76,50 +76,63 @@ func indexPreviewPositions(chunks []schema.ChunkDoc) ([][]pdf.Position, map[int]
 				}
 			}
 		}
-		var boxes []pdf.Position
-		// The two text fields can encode the same page as either 1 or [1].
-		// Deduplicate after splitting page spans, before building either index.
-		seen := make(map[[5]float64]bool)
-		for n, p := range raw {
-			for j, pn := range p.PageNumbers {
-				b := p
-				b.PageNumbers = p.PageNumbers[j : j+1]
-				if j > 0 {
-					b.Top = 0
-				}
-				if j+1 < len(p.PageNumbers) {
-					b.Bottom = math.MaxFloat64
-				}
-				if !media && n < body {
-					key := [5]float64{float64(pn), b.Left, b.Right, b.Top, b.Bottom}
-					if seen[key] {
-						continue
-					}
-					seen[key] = true
-				}
-				pages[pn] = append(pages[pn], previewBox{b, i, media || n >= body})
-				if !media {
-					boxes = append(boxes, b)
-				}
-			}
-		}
-		if media {
-			boxes = raw
-		} else {
-			slices.SortStableFunc(boxes, func(a, b pdf.Position) int {
-				return cmp.Or(cmp.Compare(a.PageNumbers[0], b.PageNumbers[0]), cmp.Compare(a.Top, b.Top), cmp.Compare(a.Left, b.Left))
-			})
-		}
+		boxes := indexPageBoxes(pages, raw, i, body, media)
 		positions[i] = util.LimitCropPositions(boxes, util.MaxPreviewPages)
 	}
 	return positions, pages
+}
+
+// Deduplicate text after splitting page spans. The two position fields
+// can encode the same page as either 1 or [1].
+func indexPageBoxes(pages map[int][]previewBox, raw []pdf.Position, owner, body int, media bool) []pdf.Position {
+	var boxes []pdf.Position
+	seen := make(map[[5]float64]bool)
+	for n, p := range raw {
+		for j, pn := range p.PageNumbers {
+			b := p
+			b.PageNumbers = p.PageNumbers[j : j+1]
+			if j > 0 {
+				b.Top = 0
+			}
+			if j+1 < len(p.PageNumbers) {
+				b.Bottom = math.MaxFloat64
+			}
+			isMedia := media || n >= body
+			if !isMedia {
+				key := [5]float64{float64(pn), b.Left, b.Right, b.Top, b.Bottom}
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+			}
+			pages[pn] = append(pages[pn], previewBox{b, owner, isMedia})
+			if !media {
+				boxes = append(boxes, b)
+			}
+		}
+	}
+	if media {
+		return raw
+	}
+	slices.SortStableFunc(boxes, func(a, b pdf.Position) int {
+		return cmp.Or(cmp.Compare(a.PageNumbers[0], b.PageNumbers[0]), cmp.Compare(a.Top, b.Top), cmp.Compare(a.Left, b.Left))
+	})
+	return boxes
+}
+
+func overlapsX(a, b pdf.Position) bool {
+	return a.Left < b.Right && b.Left < a.Right
+}
+
+func containsBox(outer, inner pdf.Position) bool {
+	return outer.Left <= inner.Left && outer.Right >= inner.Right && outer.Top <= inner.Top && outer.Bottom >= inner.Bottom
 }
 
 // A continuous block must overlap horizontally. Allow up to an inch of
 // vertical space for a heading, a rule or a signature within the same block.
 func mergeTextRegion(a, b pdf.Position, page []previewBox, owner int) (pdf.Position, bool) {
 	const maxGap = 72
-	if a.PageNumbers[0] != b.PageNumbers[0] || a.Right <= b.Left || b.Right <= a.Left || b.Top-a.Bottom > maxGap {
+	if a.PageNumbers[0] != b.PageNumbers[0] || !overlapsX(a, b) || b.Top-a.Bottom > maxGap {
 		return a, false
 	}
 	r := a
@@ -128,12 +141,12 @@ func mergeTextRegion(a, b pdf.Position, page []previewBox, owner int) (pdf.Posit
 		if other.owner == owner {
 			continue
 		}
-		left, right := max(r.Left, other.Left), min(r.Right, other.Right)
-		top, bottom := max(r.Top, other.Top), min(r.Bottom, other.Bottom)
+		shared := pdf.Position{
+			Left: max(r.Left, other.Left), Right: min(r.Right, other.Right),
+			Top: max(r.Top, other.Top), Bottom: min(r.Bottom, other.Bottom),
+		}
 		// Shared lines already inside either source are safe to retain.
-		if left < right && top < bottom &&
-			!(left >= a.Left && right <= a.Right && bottom <= a.Bottom) &&
-			!(left >= b.Left && right <= b.Right && top >= b.Top && bottom <= b.Bottom) {
+		if shared.Left < shared.Right && shared.Top < shared.Bottom && !containsBox(a, shared) && !containsBox(b, shared) {
 			return a, false
 		}
 	}
@@ -153,7 +166,7 @@ func textPreviewRegions(positions []pdf.Position, pages map[int][]previewBox, ow
 			if prev.PageNumbers[0] != r.PageNumbers[0] {
 				break
 			}
-			if i < len(regions)-1 && (prev.Bottom <= r.Top || prev.Right <= r.Left || prev.Left >= r.Right) {
+			if i < len(regions)-1 && (prev.Bottom <= r.Top || !overlapsX(prev, r)) {
 				continue
 			}
 			merged, ok := mergeTextRegion(prev, r, page, owner)
@@ -165,31 +178,76 @@ func textPreviewRegions(positions []pdf.Position, pages map[int][]previewBox, ow
 		}
 		regions = append(regions[:keep], r)
 	}
+	return padTextRegions(regions, pages, owner)
+}
+
+func padTextRegions(regions []pdf.Position, pages map[int][]previewBox, owner int) []util.TextRegion {
 	padded := make([]util.TextRegion, len(regions))
+	// Link overlapping source boxes to the earliest crop in reading order.
+	// Compare the original boxes so a group's empty corners cannot join it to another field.
+	parent := make([]int, len(regions))
+	root := func(i int) int {
+		for parent[i] != i {
+			i = parent[i]
+		}
+		return i
+	}
 	for i, r := range regions {
+		parent[i] = i
 		p := padTextRegion(r, pages[r.PageNumbers[0]], owner)
-		// Split the gap between separate crops of this chunk. Neither
-		// padding nor line correction may render the same rows twice.
 		for j := i - 1; j >= 0 && regions[j].PageNumbers[0] == r.PageNumbers[0]; j-- {
 			prev := &padded[j]
-			if regions[j].Bottom > r.Top || prev.Right <= p.Left || prev.Left >= p.Right {
+			if !overlapsX(prev.Position, p.Position) {
 				continue
 			}
+			if regions[j].Bottom > r.Top {
+				a, b := root(j), root(i)
+				parent[max(a, b)] = min(a, b)
+				continue
+			}
+			// Neither padding nor line correction may cross the gap's midpoint.
 			mid := (regions[j].Bottom + r.Top) / 2
 			prev.Bottom, prev.MaxBottom = min(prev.Bottom, mid), min(prev.MaxBottom, mid)
 			p.Top, p.MinTop = max(p.Top, mid), max(p.MinTop, mid)
 		}
 		padded[i] = p
 	}
+	for i := len(padded) - 1; i > 0; i-- {
+		if j := root(i); j != i {
+			addOverlappingPart(&padded[j], padded[i])
+			padded = slices.Delete(padded, i, i+1)
+		}
+	}
 	return padded
 }
 
+// An outside box blocked a rectangular merge. Keep the exact union so
+// neither side loses its own pixels on shared rows.
+func addOverlappingPart(a *util.TextRegion, b util.TextRegion) {
+	if len(a.Parts) == 0 {
+		a.Parts = []pdf.Position{a.Position}
+	}
+	a.Parts = append(a.Parts, b.Position)
+	a.Left, a.Right = min(a.Left, b.Left), max(a.Right, b.Right)
+	if b.Top < a.Top {
+		a.Top, a.MinTop = b.Top, b.MinTop
+	} else if b.Top == a.Top {
+		a.MinTop = max(a.MinTop, b.MinTop)
+	}
+	if b.Bottom > a.Bottom {
+		a.Bottom, a.MaxBottom = b.Bottom, b.MaxBottom
+	} else if b.Bottom == a.Bottom {
+		a.MaxBottom = min(a.MaxBottom, b.MaxBottom)
+	}
+}
+
+const previewMargin = 4
+
 // Leave room for rules extending past a heading, without widening a short
 // label to the full page. Adjacent text slices may share one rasterized line.
-func padTextRegion(r pdf.Position, page []previewBox, owner int) util.TextRegion {
-	const margin = 4
-	p := util.TextRegion{Position: r, MaxBottom: math.MaxFloat64}
-	sideMargin := func(b pdf.Position) float64 { return (b.Right-b.Left)/10 + margin }
+func padTextSides(r pdf.Position, page []previewBox) pdf.Position {
+	p := r
+	sideMargin := func(b pdf.Position) float64 { return (b.Right-b.Left)/10 + previewMargin }
 	room := sideMargin(r)
 	p.Left, p.Right = max(0, r.Left-room), r.Right+room
 	for _, b := range page {
@@ -203,10 +261,15 @@ func padTextRegion(r pdf.Position, page []previewBox, owner int) util.TextRegion
 			p.Right = r.Right
 		}
 	}
-	// Only neighbors inside the final width can limit vertical correction.
-	p.Top, p.Bottom = max(0, r.Top-margin), r.Bottom+margin
+	return p
+}
+
+// Only neighbors inside the final width can limit vertical correction.
+func padTextRegion(r pdf.Position, page []previewBox, owner int) util.TextRegion {
+	p := util.TextRegion{Position: padTextSides(r, page), MaxBottom: math.MaxFloat64}
+	p.Top, p.Bottom = max(0, r.Top-previewMargin), r.Bottom+previewMargin
 	for _, b := range page {
-		if b.owner == owner || b.Right <= p.Left || b.Left >= p.Right {
+		if b.owner == owner || !overlapsX(b.Position, p.Position) {
 			continue
 		}
 		switch {

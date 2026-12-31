@@ -28,6 +28,8 @@ import (
 type TextRegion struct {
 	pdf.Position
 	MinTop, MaxBottom float64
+	// Parts restricts a non-rectangular region to its visible rectangles.
+	Parts []pdf.Position
 }
 
 // TextBoundaryRadius is the maximum vertical search distance in PDF points.
@@ -39,6 +41,7 @@ type TextCrop struct {
 	Page            int
 	Body, Window    image.Rectangle
 	atTop, atBottom bool
+	parts           []image.Rectangle // relative to Body.Min, including on locally rendered pages
 }
 
 // TextCanvasPixels bounds the stitched image even if line correction uses
@@ -52,15 +55,19 @@ func TextCanvasPixels(crops []TextCrop) int64 {
 	return int64(width) * int64(height)
 }
 
+func pixelRect(r pdf.Position, scale float64, bounds image.Rectangle) image.Rectangle {
+	return image.Rectangle{
+		Min: image.Pt(int(r.Left*scale), int(r.Top*scale)),
+		Max: image.Pt(int(min(float64(bounds.Max.X), r.Right*scale)), int(min(float64(bounds.Max.Y), r.Bottom*scale))),
+	}.Intersect(bounds)
+}
+
 // PixelCrop limits the search to 12 PDF points and the neighboring content.
 func (r TextRegion) PixelCrop(scale float64, bounds image.Rectangle) TextCrop {
 	if len(r.PageNumbers) != 1 {
 		return TextCrop{}
 	}
-	body := image.Rectangle{
-		Min: image.Pt(int(r.Left*scale), int(r.Top*scale)),
-		Max: image.Pt(int(min(float64(bounds.Max.X), r.Right*scale)), int(min(float64(bounds.Max.Y), r.Bottom*scale))),
-	}.Intersect(bounds)
+	body := pixelRect(r.Position, scale, bounds)
 	if body.Empty() {
 		return TextCrop{}
 	}
@@ -72,10 +79,21 @@ func (r TextRegion) PixelCrop(scale float64, bounds image.Rectangle) TextCrop {
 	if r.MaxBottom > 0 {
 		window.Max.Y = max(body.Max.Y, int(min(float64(window.Max.Y), r.MaxBottom*scale)))
 	}
-	return TextCrop{
+	crop := TextCrop{
 		Page: r.PageNumbers[0], Body: body, Window: window,
 		atTop: window.Min.Y == bounds.Min.Y, atBottom: window.Max.Y == bounds.Max.Y,
 	}
+	for _, part := range r.Parts {
+		rect := pixelRect(part, scale, bounds)
+		if part.Top == r.Top {
+			rect.Min.Y = window.Min.Y
+		}
+		if part.Bottom == r.Bottom {
+			rect.Max.Y = window.Max.Y
+		}
+		crop.parts = append(crop.parts, rect.Sub(body.Min))
+	}
+	return crop
 }
 
 // CropTextSectionPositions encodes the regions in their planned order.
@@ -107,7 +125,10 @@ func CropTextSectionRaster(crops []TextCrop, pages map[int]image.Image, maxPixel
 		b := c.Body
 		y0 := snapTextBoundary(img, b.Min.X, b.Max.X, b.Min.Y, -1, b.Min.Y-c.Window.Min.Y, c.atTop)
 		y1 := snapTextBoundary(img, b.Min.X, b.Max.X, b.Max.Y, 1, c.Window.Max.Y-b.Max.Y, c.atBottom)
-		plan.addCrop(c.Page, b.Min.X, y0, b.Max.X, y1, false)
+		segment := plan.addCrop(c.Page, b.Min.X, y0, b.Max.X, y1, false)
+		for _, part := range c.parts {
+			segment.parts = append(segment.parts, part.Add(b.Min))
+		}
 	}
 	if !measureSectionRasterPlan(plan, pages) || rasterPlanExceedsLimit(plan, maxPixels) {
 		return nil
