@@ -159,6 +159,7 @@ export enum Operator {
   AnySearchExtract = 'AnySearchExtract',
   OneCLIRequest = 'OneCLIRequest',
   Datacircle = 'Datacircle',
+  SkipTheRest = 'SkipTheRest',
   DocGenerator = 'DocGenerator',
   Placeholder = 'Placeholder',
   DataOperations = 'DataOperations',
