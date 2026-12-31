@@ -17,7 +17,9 @@
 package mcpclient
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -27,6 +29,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -311,6 +314,36 @@ func TestFetchToolsSSE(t *testing.T) {
 	}
 	if len(tools) != 2 || tools[0].Name != "alpha" || tools[1].Name != "ragflow_retrieval" {
 		t.Fatalf("expected [alpha, ragflow_retrieval], got %+v", tools)
+	}
+}
+
+func TestSSEBufferedResponseBeforeStreamEnd(t *testing.T) {
+	// Both the response and the end of the stream can arrive before the POST returns.
+	const event = "data: " + `{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}` + "\n\n"
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for _, readErr := range []error{io.EOF, io.ErrUnexpectedEOF} {
+		for range 64 {
+			pending := newPendingResponses()
+			waiter := pending.register(1)
+			stream := newSSEReader(io.MultiReader(strings.NewReader(event), iotest.ErrReader(readErr)))
+			stream.dispatch(ctx, pending)
+
+			res, err := pending.await(ctx, waiter)
+			if err != nil || res == nil || string(res.Result) != `{"tools":[]}` {
+				t.Fatalf("lost response before %v: got %+v, %v", readErr, res, err)
+			}
+
+			// A later page has no reply and must still see the stream's terminal state.
+			_, err = pending.await(ctx, pending.register(2))
+			if readErr == io.EOF {
+				if err == nil || !strings.Contains(err.Error(), "stream closed before response arrived") {
+					t.Fatalf("expected stream closure, got %v", err)
+				}
+			} else if !errors.Is(err, readErr) {
+				t.Fatalf("expected %v, got %v", readErr, err)
+			}
+		}
 	}
 }
 
