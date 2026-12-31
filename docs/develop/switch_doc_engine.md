@@ -93,6 +93,11 @@ config/credentials files, EKS IRSA (`AWS_ROLE_ARN` +
 `AWS_WEB_IDENTITY_TOKEN_FILE`), ECS task role, or EC2 instance role. In this
 mode `username` and `password` are ignored.
 
+Credential refresh uses the upstream `opensearch-go` AWS signer. The startup
+credential check is bounded to 10 seconds; after startup, refreshes of expired
+credentials are governed by the AWS SDK credential-provider timeouts and do not
+inherit the request deadline.
+
 The IAM principal must be allowed by the domain access policy (for example
 `es:ESHttp*`) and mapped to an OpenSearch role that can perform what startup
 does: `GET /` for the version check, create the `ragflow_*` and
