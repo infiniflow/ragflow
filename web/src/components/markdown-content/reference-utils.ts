@@ -26,6 +26,9 @@ export interface ReferenceMatch {
 
 export type ReferenceGroup = ReferenceMatch[];
 
+export const CitationBadgeClassName =
+  'mx-1 inline-flex h-4 items-center whitespace-nowrap rounded-full bg-bg-card px-1 align-middle text-xs font-light leading-none text-text-secondary';
+
 export const findAllReferenceMatches = (text: string): ReferenceMatch[] => {
   const matches: ReferenceMatch[] = [];
   let match;

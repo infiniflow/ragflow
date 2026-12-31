@@ -39,6 +39,21 @@ class Session(Base):
         elif res_dict.get("chat_id") is not None:
             self.__session_type = "chat"
         super().__init__(rag, res_dict)
+        self._sync_history(res_dict)
+
+    def _sync_history(self, res_dict):
+        # Server payloads carry history as "message" (singular); keep the
+        # public "messages" attribute in sync with it (and vice versa).
+        if "messages" in res_dict and res_dict["messages"] is not None:
+            history = res_dict["messages"]
+        elif "message" in res_dict:
+            history = res_dict["message"]
+        else:
+            history = self.messages
+        if history is None:
+            history = []
+        self.messages = list(history) if isinstance(history, (list, tuple)) else history
+        self.message = self.messages
 
     def ask(
         self,
@@ -106,15 +121,20 @@ class Session(Base):
                 return_trace,
             )
 
+        effective_question = self._effective_question(question, kwargs)
         if self.__session_type == "agent":
-            res = self._ask_agent(question, stream, **kwargs)
+            res = self._ask_agent(effective_question, stream, **kwargs)
         elif self.__session_type == "chat":
-            res = self._ask_chat(question, stream, **kwargs)
+            res = self._ask_chat(effective_question, stream, **kwargs)
         else:
             raise Exception(f"Unknown session type: {self.__session_type}")  # noqa: TRY002
 
         if stream:
-            yield from self._stream_messages(res)
+            last_content = ""
+            for message in self._stream_messages(res):
+                last_content = self._accumulate_streamed_content(last_content, message, self.__session_type)
+                yield message
+            self._record_exchange(effective_question, last_content, kwargs)
             return
 
         try:
@@ -123,7 +143,49 @@ class Session(Base):
             raise Exception(f"Invalid response {res}")  # noqa: TRY002
         if json_data.get("code", 0) != 0:
             raise Exception(json_data.get("message", "Unknown API error"))  # noqa: TRY002
-        yield self._structure_answer(json_data["data"], include_agent_metadata=self.__session_type == "agent")
+        answer = self._structure_answer(json_data["data"], include_agent_metadata=self.__session_type == "agent")
+        self._record_exchange(effective_question, answer.content, kwargs)
+        yield answer
+
+    def _effective_question(self, question, kwargs):
+        if self.__session_type == "agent" and "query" in kwargs:
+            return kwargs["query"]
+        if self.__session_type == "chat" and "question" in kwargs:
+            return kwargs["question"]
+        return question
+
+    @staticmethod
+    def _accumulate_streamed_content(last_content, message, session_type):
+        if not message.content:
+            return last_content
+        if session_type != "agent":
+            return message.content
+        if message.waiting_for_user:
+            return last_content
+        return last_content + message.content
+
+    def _record_exchange(self, question, answer_content, kwargs=None):
+        """Append one ask() exchange to the local history exactly once.
+
+        The server history already contains the current user message, so
+        merging it and also appending the local question would duplicate
+        that message; only the local copy is appended here, and it is
+        skipped when the history already ends with the same user message.
+        Calls targeting a different ``session_id`` leave this session's
+        history untouched.
+        """
+        if kwargs and "session_id" in kwargs and kwargs["session_id"] != self.id:
+            return
+        if not isinstance(self.messages, list):
+            self.messages = []
+        if question:
+            last = self.messages[-1] if self.messages else None
+            already_recorded = isinstance(last, dict) and last.get("role") == "user" and last.get("content") == question
+            if not already_recorded:
+                self.messages.append({"role": "user", "content": question})
+        if answer_content:
+            self.messages.append({"role": "assistant", "content": answer_content})
+        self.message = self.messages
 
     def _stream_messages(self, res):
         # SSE is UTF-8 by spec (HTML5 §9.2.1), but requests decodes with the
@@ -269,6 +331,8 @@ class Session(Base):
         data = res.get("data")
         if isinstance(data, dict):
             self._update_from_dict(self.rag, data)
+            if "messages" in data or "message" in data:
+                self._sync_history(data)
 
 
 class Message(Base):

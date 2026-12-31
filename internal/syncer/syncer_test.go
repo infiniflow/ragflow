@@ -143,6 +143,7 @@ type fakeTaskHandle struct {
 
 func (h *fakeTaskHandle) GetMessage() common.TaskMessage { return h.msg }
 func (h *fakeTaskHandle) Subject() string                { return "" }
+func (h *fakeTaskHandle) LastDelivery() bool             { return false }
 func (h *fakeTaskHandle) Ack() error {
 	h.mu.Lock()
 	defer h.mu.Unlock()

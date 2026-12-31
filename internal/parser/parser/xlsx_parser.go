@@ -67,7 +67,7 @@ func (p *XLSXParser) ParseWithResult(ctx context.Context, filename string, data 
 		return ParseResult{Err: ctx.Err()}
 	}
 
-	normalized, normalizeWarnings, changed, normalizeErr := normalizeXLSXForRead(data)
+	normalized, normalizeWarnings, changed, normalizeErr := normalizeXLSXForRead(ctx, data)
 	if normalizeErr != nil {
 		return ParseResult{Err: fmt.Errorf("xlsx parse: %w; normalize: %v", err, normalizeErr)}
 	}
@@ -100,11 +100,14 @@ func parseXLSXBytes(data []byte, sink *officeMediaSink) ([]map[string]any, []str
 	}
 	defer f.Close()
 
+	dates, warnings, err := prepareXLSXDates(f, data)
+	if err != nil {
+		return nil, nil, 0, err
+	}
 	sheets := f.GetSheetList()
 	items := make([]map[string]any, 0)
-	warnings := make([]string, 0)
 	for sheetIdx, sheet := range sheets {
-		records, dataRows, headerRow, ranges, sheetWarnings, err := readSpreadsheetRecords(f, sheet)
+		records, dataRows, headerRow, ranges, sheetWarnings, err := readSpreadsheetRecords(f, sheet, dates)
 		if err != nil {
 			return nil, warnings, len(sheets), err
 		}

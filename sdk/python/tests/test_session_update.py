@@ -64,3 +64,24 @@ def test_update_without_a_payload_leaves_the_session_unchanged():
     session.update({"name": "renamed"})
 
     assert session.name == "original"
+
+
+@pytest.mark.parametrize("field", ["messages", "message"])
+@pytest.mark.parametrize("history", [[], [{"role": "assistant", "content": "Latest answer"}]])
+def test_update_syncs_history_aliases(field, history):
+    _, session = _session_with_patch_response({"code": 0, "data": {"id": "s", "name": "renamed", field: history}})
+
+    session.update({"name": "renamed"})
+
+    assert session.messages == history
+    assert session.message is session.messages
+
+
+def test_update_without_history_keeps_history():
+    _, session = _session_with_patch_response({"code": 0, "data": {"id": "s", "name": "renamed"}})
+    previous = session.messages
+
+    session.update({"name": "renamed"})
+
+    assert session.messages is previous
+    assert session.message is session.messages

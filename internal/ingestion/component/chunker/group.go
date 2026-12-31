@@ -759,10 +759,7 @@ func mergePositionRows(sources []json.RawMessage, accept func([]any) bool) [][]a
 	var out [][]any
 	seen := make(map[string]bool)
 	for _, src := range sources {
-		rows, ok := decodePositionRows(src)
-		if !ok {
-			continue
-		}
+		rows, _ := decodePositionRows(src)
 		for _, row := range rows {
 			if len(row) < 5 || (accept != nil && !accept(row)) {
 				continue
@@ -789,10 +786,8 @@ func mergePositionRows(sources []json.RawMessage, accept func([]any) bool) [][]a
 // flat array). JSON-decoded numbers are float64, and a page cell may itself
 // be a list, so the rows stay []any rather than being coerced to [][]float64.
 //
-// A flat sequence whose length is a multiple of five is grouped by five so
-// every tuple survives; a flat length that is not a multiple of five has
-// ambiguous tuple boundaries and is preserved verbatim as one row so the
-// first tuple still reaches cropping (sorting abstains via firstPositionRow).
+// Preserve incomplete flat sequences for grouping, but report false so
+// preview cropping can fall back to a field with unambiguous coordinates.
 func decodePositionRows(src json.RawMessage) ([][]any, bool) {
 	if len(src) == 0 {
 		return nil, false
@@ -806,7 +801,7 @@ func decodePositionRows(src json.RawMessage) ([][]any, bool) {
 		return nil, false
 	}
 	if len(flat)%5 != 0 {
-		return [][]any{flat}, true
+		return [][]any{flat}, false
 	}
 	grouped := make([][]any, 0, len(flat)/5)
 	for i := 0; i < len(flat); i += 5 {

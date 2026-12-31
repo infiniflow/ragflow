@@ -883,6 +883,65 @@ func newStructureMerge(products []kccommon.Product, replaced map[string][]string
 	return m
 }
 
+// StructureGraphVersionScope returns the dataset-level graph templates and
+// source documents named by rows that reference any of docIDs. It runs before
+// MergeStructure so a completed document whose last graph rows were removed can
+// still name the templates whose dataset graph version changed.
+func (w engineWriter) StructureGraphVersionScope(ctx context.Context, tenant, kb string, docIDs []string) ([]string, []string, error) {
+	if len(docIDs) == 0 || w.eng == nil {
+		return nil, nil, nil
+	}
+	wanted := make(map[string]bool, len(docIDs))
+	for _, docID := range docIDs {
+		if id := strings.TrimSpace(docID); id != "" {
+			wanted[id] = true
+		}
+	}
+	if len(wanted) == 0 {
+		return nil, nil, nil
+	}
+	seenTemplates := map[string]bool{}
+	seenDocs := map[string]bool{}
+	var templateIDs, documentIDs []string
+	fields := []string{"id", "compilation_template_ids", "source_doc_ids"}
+	filter := map[string]any{
+		"kb_id":     kb,
+		"scope_kwd": "dataset",
+		"type_kwd":  []string{"entity", "relation"},
+	}
+	err := w.walkCompilationRows(ctx, tenant, kb, fields, filter, func(row map[string]any) error {
+		matched := false
+		for _, docID := range firstStringSlice(row["source_doc_ids"]) {
+			docID = strings.TrimSpace(docID)
+			if !wanted[docID] {
+				continue
+			}
+			matched = true
+			if docID != "" && !seenDocs[docID] {
+				seenDocs[docID] = true
+				documentIDs = append(documentIDs, docID)
+			}
+		}
+		if !matched {
+			return nil
+		}
+		for _, templateID := range firstStringSlice(row["compilation_template_ids"]) {
+			templateID = strings.TrimSpace(templateID)
+			if templateID != "" && !seenTemplates[templateID] {
+				seenTemplates[templateID] = true
+				templateIDs = append(templateIDs, templateID)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	sort.Strings(templateIDs)
+	sort.Strings(documentIDs)
+	return templateIDs, documentIDs, nil
+}
+
 func (w engineWriter) walkCompilationRows(ctx context.Context, tenant, kb string, fields []string, filter map[string]any, visit func(map[string]any) error) error {
 	req := &types.SearchRequest{
 		IndexNames:   []string{"ragflow_" + tenant},

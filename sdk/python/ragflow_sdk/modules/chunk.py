@@ -56,7 +56,7 @@ class Chunk(Base):
         docnm = _first_str(res_dict.pop("docnm_kwd", ""))
         self.docnm_kwd = docnm
         self.doc_type = _first_str(res_dict.pop("doc_type_kwd", ""))
-        optional_fields = ("compile_kwd", "source_doc_ids", "image_refs", "matched_image_descriptions")
+        optional_fields = ("compile_kwd", "source_doc_ids", "image_refs", "matched_image_descriptions", "highlight")
         # Retrieval also sends mom_id for ordinary text chunks.
         if res_dict.get("source_image_id"):
             optional_fields += ("source_image_id", "mom_id")

@@ -68,3 +68,10 @@ func ReplayWikiActiveStates(context.Context, *gorm.DB, string, string, []string,
 func WriteWikiMapActiveStates(context.Context, *gorm.DB, engine.DocEngine, []kccommon.WikiMapActiveState) error {
 	return nil
 }
+
+// Graph page version recording is only available in the enterprise edition.
+func (c *Consumer) recordCompiledDocumentGraphPageCommits(ctx context.Context, tenant, kb string, products []kccommon.Product, completedDocs []string) {
+}
+
+func (c *Consumer) recordCompiledGraphPageCommits(ctx context.Context, tenant, kb string, templateIDs, documentIDs []string) {
+}

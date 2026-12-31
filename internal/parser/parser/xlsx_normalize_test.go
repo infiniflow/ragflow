@@ -27,6 +27,8 @@ import (
 	"github.com/xuri/excelize/v2"
 )
 
+const xlsxWorkbookXML = "xl/workbook.xml"
+
 func TestXLSXParser_NormalizesInvalidSheetName(t *testing.T) {
 	data := newTestXLSX(t, func(f *excelize.File) {
 		mustSetCell(t, f, "Sheet1", "A1", "Name")
@@ -63,7 +65,7 @@ func TestNormalizeXLSXForReadPreservesWorkbookXMLOutsideSheetName(t *testing.T) 
 	data = xlsxWithWorkbookSheetName(t, data, "Visible:Data")
 	original := readXLSXEntry(t, data, xlsxWorkbookXML)
 
-	normalized, _, changed, err := normalizeXLSXForRead(data)
+	normalized, _, changed, err := normalizeXLSXForRead(t.Context(), data)
 	if err != nil {
 		t.Fatalf("normalizeXLSXForRead: %v", err)
 	}

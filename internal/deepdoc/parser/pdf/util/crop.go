@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/draw"
 	"math"
 	"sort"
 
@@ -52,6 +53,7 @@ func cropSectionImageRaster(posTag string, decodedImages map[int]image.Image, zo
 }
 
 type sectionRasterSegment struct {
+	parts  []image.Rectangle
 	page   int
 	x0     int
 	y0     int
@@ -61,9 +63,10 @@ type sectionRasterSegment struct {
 }
 
 type sectionRasterPlan struct {
-	segments []sectionRasterSegment
-	width    int
-	height   int
+	segments    []sectionRasterSegment
+	width       int
+	height      int
+	textPreview bool
 }
 
 const (
@@ -202,13 +205,17 @@ func measureSectionRasterPlan(plan *sectionRasterPlan, decodedImages map[int]ima
 		}
 		plan.height += height + sectionRasterGap
 	}
+	if plan.textPreview {
+		plan.height -= sectionRasterGap
+	}
 	return plan.width > 0 && plan.height > 0
 }
 
-func (p *sectionRasterPlan) addCrop(page, x0, y0, x1, y1 int, isEdge bool) {
+func (p *sectionRasterPlan) addCrop(page, x0, y0, x1, y1 int, isEdge bool) *sectionRasterSegment {
 	p.segments = append(p.segments, sectionRasterSegment{
 		page: page, x0: x0, y0: y0, x1: x1, y1: y1, isEdge: isEdge,
 	})
+	return &p.segments[len(p.segments)-1]
 }
 
 func cropSize(img image.Image, x0, y0, x1, y1 int) (int, int) {
@@ -220,41 +227,37 @@ func cropSize(img image.Image, x0, y0, x1, y1 int) (int, int) {
 }
 
 func renderSectionRaster(plan *sectionRasterPlan, decodedImages map[int]image.Image) image.Image {
-	segments := make([]image.Image, 0, len(plan.segments))
-	for _, segment := range plan.segments {
-		cropped := FastCrop(decodedImages[segment.page], segment.x0, segment.y0, segment.x1, segment.y1)
-		if segment.isEdge {
-			cropped = applyEdgeOverlay(cropped)
-		}
-		segments = append(segments, cropped)
+	if plan.textPreview && len(plan.segments) == 1 && len(plan.segments[0].parts) == 0 {
+		s := plan.segments[0]
+		return FastCrop(decodedImages[s.page], s.x0, s.y0, s.x1, s.y1)
 	}
 	stitched := image.NewRGBA(image.Rect(0, 0, plan.width, plan.height))
-	for y := 0; y < plan.height; y++ {
-		row := stitched.Pix[stitched.PixOffset(0, y):stitched.PixOffset(plan.width, y)]
-		for i := 0; i < len(row); i += 4 {
-			row[i], row[i+1], row[i+2], row[i+3] = 245, 245, 245, 255
-		}
+	background := image.NewUniform(color.Gray{Y: 245})
+	if plan.textPreview {
+		background = image.White
 	}
-
-	curY := 0
-	for _, segment := range segments {
-		srcW, srcH := segment.Bounds().Dx(), segment.Bounds().Dy()
-		if rgba, ok := segment.(*image.RGBA); ok {
-			srcMinX, srcMinY := segment.Bounds().Min.X, segment.Bounds().Min.Y
-			for row := 0; row < srcH; row++ {
-				srcStart := rgba.PixOffset(srcMinX, srcMinY+row)
-				srcRow := rgba.Pix[srcStart : srcStart+srcW*4]
-				dstStart := stitched.PixOffset(0, curY+row)
-				copy(stitched.Pix[dstStart:], srcRow)
+	draw.Draw(stitched, stitched.Bounds(), background, image.Point{}, draw.Src)
+	y := 0
+	for _, s := range plan.segments {
+		src := decodedImages[s.page]
+		if len(s.parts) == 0 {
+			cropped := FastCrop(src, s.x0, s.y0, s.x1, s.y1)
+			if s.isEdge {
+				cropped = applyEdgeOverlay(cropped)
 			}
-		} else {
-			for y := 0; y < srcH; y++ {
-				for x := 0; x < srcW; x++ {
-					stitched.Set(x, curY+y, segment.At(x+segment.Bounds().Min.X, y+segment.Bounds().Min.Y))
-				}
-			}
+			draw.Draw(stitched, cropped.Bounds().Add(image.Pt(0, y)), cropped, image.Point{}, draw.Src)
+			y += cropped.Bounds().Dy() + sectionRasterGap
+			continue
 		}
-		curY += srcH + sectionRasterGap
+		// Paint overlapping parts at the same page offsets. Uncovered corners
+		// stay white and common pixels appear only once in the stitched image.
+		rect := image.Rect(s.x0, s.y0, s.x1, s.y1)
+		offset := image.Pt(0, y).Sub(rect.Min)
+		for _, part := range s.parts {
+			clip := part.Intersect(rect)
+			draw.Draw(stitched, clip.Add(offset), src, clip.Min, draw.Src)
+		}
+		y += rect.Dy() + sectionRasterGap
 	}
 	return stitched
 }
@@ -603,14 +606,6 @@ func CropImageRegion(img image.Image, r pdf.DLARegion) (image.Image, error) {
 
 // CropMediaSectionPositions crops typed PDF positions for image/table
 // previews: exactly the position bounds, no context bands, no edge dimming.
-// Figure and table previews are clean DLA-snapped crops, whereas only text
-// previews go through CropSectionImage with its 120pt context bands and
-// edge dimming; routing media through the text path would tack darkened
-// neighbour content above and below every figure.
-//
-// Implementation reuses buildSectionRasterPlan and drops its top/bottom
-// context segments (isEdge): the body segments are computed identically in
-// both paths, so there is no second page-spanning loop to keep in sync.
 func CropMediaSectionPositions(positions []pdf.Position, decodedImages map[int]image.Image, zoom float64) string {
 	return encodeCroppedImage(CropMediaSectionRaster(positions, decodedImages, zoom))
 }

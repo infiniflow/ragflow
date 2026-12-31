@@ -179,6 +179,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **AstraFlow** | Multi-provider aggregator |
 | **Avian** | Multi-provider aggregator |
 | **Baidu (Qianwen)** | Ernie + third-party models |
+| **BeatAPI** | Anthropic Messages for Claude and OpenAI Chat Completions for GPT, Gemini, DeepSeek, Grok, GLM, Kimi and Qwen |
 | **BF16** | OpenAI-compatible API (prompts and completions are not stored) for 1M-context uncensored open-weight models (DeepSeek V4.1 Flash, GLM-5.3, Kimi K3.1 Pro, Qwen4 35B-A3B) |
 | **cheapaimodel** | OpenAI-compatible gateway for open-weight models (DeepSeek, GLM, Kimi) plus Grok |
 | **CloudGPU** | GPU cloud with an OpenAI-compatible inference API for open models |
@@ -192,11 +193,13 @@ The following providers are **aggregators** — they host models from multiple u
 | **GiteeAI** | Chinese aggregator |
 | **GreenNode** | VNG Cloud model-as-a-service: OpenAI-compatible chat, embedding and rerank for self-hosted (GLM, Qwen, Gemma) and third-party (DeepSeek, MiniMax, Kimi, Claude, GPT, etc.) models, with a 10 requests/minute default account limit |
 | **GreenPT** | GLM-based models |
+| **Guts Verse** | OpenAI-compatible API gateway that passes requests to third-party model providers |
 | **HopBase** | Enterprise AI gateway: one OpenAI-compatible key for Claude, GPT, Gemini, DeepSeek, Qwen, GLM, Kimi and more, with high-concurrency routing and automatic failover |
 | **Hostinger Router** | OpenAI-compatible router with EU/US regional model variants |
 | **Huawei Cloud** | Hosts GLM, Kimi, etc. |
 | **Infer** | OpenAI-compatible API for Claude, GPT, Gemini and Grok models, with up to four routes per model (Low cost, Balanced, Stable, Official) chosen by a suffix on the model ID |
 | **JieKouAI** | Multi-provider aggregator |
+| **Lebrel** | Prepaid OpenAI-compatible API with an uncensored variant of DeepSeek V4.1 Flash plus routed DeepSeek, Kimi, Qwen and GLM models |
 | **MartLLM** | Marketplace of third-party sellers behind one OpenAI-compatible API (prepaid) |
 | **LongCat** | Meituan's model platform |
 | **Lunomi** | Zero-data-retention OpenAI- and Anthropic-compatible inference API for uncensored open-weight models with 1M context and automatic prefix caching |

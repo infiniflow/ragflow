@@ -95,11 +95,7 @@ func (h *AgentHandler) UploadAgentFile(c *gin.Context) {
 		common.RespondError(c, common.CodeArgumentError, "invalid multipart form: "+err.Error())
 		return
 	}
-	defer func() {
-		if c.Request.MultipartForm != nil {
-			_ = c.Request.MultipartForm.RemoveAll()
-		}
-	}()
+	defer cleanupMultipartForm(c)
 	form := c.Request.MultipartForm
 	if form == nil {
 		common.RespondError(c, common.CodeArgumentError, "missing multipart form.")

@@ -45,6 +45,7 @@ export const LIST_MODEL_PROVIDERS = new Set<string>([
   LLMFactory.RadeonCloud,
   LLMFactory.Xinference,
   LLMFactory.LocalAI,
+  LLMFactory.Lebrel,
   LLMFactory.FunASR,
   LLMFactory.BaiduYiYan,
   LLMFactory.NewAPI,
@@ -58,6 +59,7 @@ export const LIST_MODEL_PROVIDERS = new Set<string>([
   LLMFactory.Onomeo,
   LLMFactory.HopBase,
   LLMFactory.GreenNode,
+  LLMFactory.GutsVerse,
   LLMFactory.Morse,
   LLMFactory.Scaleway,
   LLMFactory.TeamoRouter,
@@ -73,6 +75,7 @@ export const LIST_MODEL_PROVIDERS = new Set<string>([
   LLMFactory.BF16,
   LLMFactory.Airub,
   LLMFactory.Flatkey,
+  LLMFactory.BeatAPI,
 
   // LLMFactory.HuggingFace,
   // LLMFactory.GoogleCloud,
