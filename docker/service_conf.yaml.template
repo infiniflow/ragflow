@@ -177,8 +177,6 @@ user_default_llm:
 #   port: 5432
 #   max_connections: 100
 #   stale_timeout: 30
-# GaussDB metadata DB is configured through GAUSSDB_METADATA_* environment
-# variables and is intentionally not rendered into service_conf.yaml.
 # Named placements a dataset can select with resource_group (alias:
 # storage_profile). Each group has its own object store and may use a MinIO,
 # S3 endpoint, or directory on another server. elasticsearch is optional and
