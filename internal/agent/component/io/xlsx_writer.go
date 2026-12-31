@@ -36,6 +36,7 @@ import (
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
 )
 
 // XLSXOptions is the public contract for the XLSX writer, reserved for
@@ -141,6 +142,12 @@ func startsXLSXTable(lines []string) bool {
 	if len(lines) < 2 || !strings.Contains(lines[0], "|") || !strings.Contains(lines[1], "|") {
 		return false
 	}
+	// Indented examples can continue a paragraph instead of opening a code block.
+	for _, line := range lines[:2] {
+		if width, _ := util.IndentWidth([]byte(line), 0); width >= 4 {
+			return false
+		}
+	}
 	rules := splitTableRow(lines[1])
 	if len(rules) == 0 || len(splitTableRow(lines[0])) != len(rules) {
 		return false
@@ -161,7 +168,10 @@ func xlsxTableRows(content string, lines []string) []bool {
 	if !strings.Contains(content, "|") {
 		return rows
 	}
-	blocks := parser.NewParser(parser.WithBlockParsers(parser.DefaultBlockParsers()...))
+	blocks := parser.NewParser(
+		parser.WithBlockParsers(parser.DefaultBlockParsers()...),
+		parser.WithParagraphTransformers(parser.DefaultParagraphTransformers()...),
+	)
 	doc := blocks.Parse(text.NewReader([]byte(content)))
 	offset, first := 0, 0
 	for block := doc.FirstChild(); block != nil; block = block.NextSibling() {
@@ -183,8 +193,10 @@ func xlsxTableRows(content string, lines []string) []bool {
 			if !inTable {
 				inTable = startsXLSXTable(lines[i:end])
 			}
-			// A plain line immediately before another table can name its sheet.
-			rows[i] = inTable && (strings.Contains(lines[i], "|") || !startsXLSXTable(lines[i+1:end]))
+			// A caption like "Table 2: Costs | USD" can separate two tables.
+			label, _, piped := strings.Cut(lines[i], "|")
+			caption := !piped || (strings.HasPrefix(strings.ToLower(strings.TrimSpace(label)), "table ") && strings.Contains(label, ": "))
+			rows[i] = inTable && !(caption && startsXLSXTable(lines[i+1:end]))
 		}
 	}
 	return rows

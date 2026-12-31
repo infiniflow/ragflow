@@ -310,6 +310,16 @@ func TestWriteXLSX_CellsStayInTheirColumn(t *testing.T) {
 			want:    [][]string{{"SKU", "Amount"}, {"Q", "73"}},
 		},
 		{
+			name:    "real table after a link definition with indented body",
+			content: "[ref]: /url\nSKU | Amount\n--- | ---\n    X | 25\nY | 35\n",
+			want:    [][]string{{"SKU", "Amount"}, {"X", "25"}, {"Y", "35"}},
+		},
+		{
+			name:    "data label before a row of placeholders",
+			content: "SKU | Amount\n--- | ---\nDept: Sales | 100\nA | 1\n| - | - |\nB | 2",
+			want:    [][]string{{"SKU", "Amount"}, {"Dept: Sales", "100"}, {"A", "1"}, {"-", "-"}, {"B", "2"}},
+		},
+		{
 			name:    "row of dashes is data",
 			content: "| A | B |\n|-|:-:|\n| - | - |\n| 1 | 2 |\n",
 			want:    [][]string{{"A", "B"}, {"-", "-"}, {"1", "2"}},
@@ -375,11 +385,13 @@ C | 25`
 }
 
 func TestWriteXLSX_TitleBetweenAdjacentTables(t *testing.T) {
-	content := "Table 1: Sales\n| A | B |\n|---|---|\n| X | 1 |\nTable 2: Costs\n| C | D |\n|---|---|\n| Y | 2 |"
-	f := openXLSX(t, content)
-	want := []string{"Table 1 Sales", "Table 2 Costs"}
-	if got := f.GetSheetList(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("sheets = %v, want %v", got, want)
+	for _, suffix := range []string{"", " | USD"} {
+		content := "Table 1: Sales\n| A | B |\n|---|---|\n| X | 1 |\nTable 2: Costs" + suffix + "\n| C | D |\n|---|---|\n| Y | 2 |"
+		f := openXLSX(t, content)
+		want := []string{"Table 1 Sales", "Table 2 Costs" + suffix}
+		if got := f.GetSheetList(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("sheets = %v, want %v", got, want)
+		}
 	}
 }
 
@@ -395,6 +407,9 @@ func TestWriteXLSX_UnframedTextStaysInDataSheet(t *testing.T) {
 	for _, content := range []string{
 		"alpha | beta\ngamma | delta",
 		"    SKU | Amount\n    --- | ---\n    B | 125",
+		"Intro:\n    SKU | Amount\n    --- | ---\n    B | 125",
+		"Intro:\nSKU | Amount\n\t--- | ---\nB | 125",
+		"[ref]: /url \"description\nSKU | Amount\n--- | ---\nA | 125\n\"\n\nSee [ref].",
 		"SKU | Amount\n--- | --- | ---\nB | 125",
 		"SKU | Name | Amount\n--- |  | ---\nB | C | 125",
 		"~~~use `text`\nSKU | Amount\n--- | ---\nB | 125\n~~~",
