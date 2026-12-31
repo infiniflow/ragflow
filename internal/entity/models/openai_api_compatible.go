@@ -37,6 +37,7 @@ import (
 // OpenAIAPIChat class.
 type OpenAIAPICompatibleModel struct {
 	*VllmModel
+	chatRequestBuilder func(*ChatConfig, string, []Message, bool) map[string]any
 	// adaptChatBody, when non-nil, adjusts the chat request body for a provider
 	// whose parameters differ from the shared ones. It gets the config and the
 	// messages the body was built from. It runs last, for both streaming and
@@ -112,11 +113,16 @@ func (m *OpenAIAPICompatibleModel) chatEndpoint(apiConfig *APIConfig, messages [
 // chatRequestBody builds the chat completion payload. Streaming requests ask for
 // the token usage in the final chunk.
 func (m *OpenAIAPICompatibleModel) chatRequestBody(cfg *ChatConfig, modelName string, messages []Message, stream bool) map[string]any {
-	reqBody := buildRequestBody(cfg, modelName, messages, stream)
+	var reqBody map[string]any
+	if m.chatRequestBuilder != nil {
+		reqBody = m.chatRequestBuilder(cfg, modelName, messages, stream)
+	} else {
+		reqBody = buildRequestBody(cfg, modelName, messages, stream)
+		applyVllmCompatibleThinking(reqBody, modelName, cfg)
+	}
 	if stream {
 		reqBody["stream_options"] = map[string]any{"include_usage": true}
 	}
-	applyVllmCompatibleThinking(reqBody, modelName, cfg)
 	if m.adaptChatBody != nil {
 		m.adaptChatBody(reqBody, cfg, messages)
 	}

@@ -9,6 +9,7 @@ This document explains the JSON field conventions used in `conf/models/*.json` a
 - [Migration Note](#migration-note)
 - [Decimal vs. Binary Conventions](#decimal-vs-binary-conventions)
 - [Vendor Breakdown](#vendor-breakdown)
+- [Provider Setup](#provider-setup)
 - [Aggregators & Platforms](#aggregators--platforms)
 - [How to Add a New Model](#how-to-add-a-new-model)
 - [How to Update an Existing Model](#how-to-update-an-existing-model)
@@ -162,6 +163,14 @@ A quick test: if `n & (n-1) == 0`, the value is a power of 2 (binary). Otherwise
 3. **Anthropic, xAI, GLM/Zhipu, MiniMax, Cohere, Baichuan, Amazon** use decimal (powers of 10, or vendor-specific round numbers).
 4. **Some vendors mix conventions** within their own catalog (e.g. Anthropic uses decimal for context but binary for output).
 5. **When in doubt**, check the official API documentation linked above. The number in this config should match the vendor's stated limit exactly.
+
+---
+
+## Provider Setup
+
+### Protoface
+
+Protoface provides an OpenAI-compatible API at `https://llm.protoface.com/v1` for DeepSeek V4.1 Flash, Kimi K3.1 Pro, GLM 5.3 and GLM 5.3 Flash. See the [LLM inference guide](https://docs.protoface.com/guides/llm-inference) for setup and model identifiers.
 
 ---
 

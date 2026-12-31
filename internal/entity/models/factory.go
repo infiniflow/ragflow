@@ -35,6 +35,7 @@ func registerDriver[T ModelDriver](newDriver func(map[string]string, URLSuffix) 
 }
 
 var modelDrivers = map[string]driverConstructor{
+	"protoface":             registerDriver(NewProtofaceModel),
 	"deepdoc":               registerDriver(NewDeepDocModel),
 	"xiaomiocr":             registerDriver(newXiaomiOCRModel),
 	"ovisocr3":              registerDriver(newOvisOCR3Model),

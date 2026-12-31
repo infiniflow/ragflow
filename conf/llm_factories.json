@@ -3665,6 +3665,14 @@
             "url": "https://vuto.ai/v2"
         },
         {
+            "name": "Protoface",
+            "logo": "",
+            "tags": "LLM,IMAGE2TEXT",
+            "status": "1",
+            "llm": [],
+            "url": "https://llm.protoface.com/v1"
+        },
+        {
             "name": "Infer",
             "logo": "",
             "tags": "LLM",
