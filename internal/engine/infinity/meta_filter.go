@@ -106,6 +106,10 @@ func (t *MetaFilterTranslator) Translate(flt map[string]interface{}) (string, er
 		}
 	}
 
+	if common.IsWholeDayCondition(flt) {
+		return "", fmt.Errorf("operator %q on a date cannot be pushed down: it covers the whole day", op)
+	}
+
 	if op != "empty" && op != "not empty" {
 		if literal, ok := unpairedParenOperand(op, value, flt); ok {
 			return "", fmt.Errorf("value %q cannot be pushed down: its parentheses do not pair up, and the SDK filter parser would regroup the predicate around them", literal)

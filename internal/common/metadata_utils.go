@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -253,6 +254,31 @@ func MetaConditionMaps(conditions []MetaCondition) []map[string]any {
 	return out
 }
 
+// IsWholeDayCondition reports whether a condition tests a date for equality or
+// membership, which covers every timestamp on that day. An engine that can only
+// compare exact values has to leave such a condition to MetaFilter.
+func IsWholeDayCondition(condition map[string]any) bool {
+	operator, _ := condition["op"].(string)
+	if !metaEqualityOperators[operator] && !metaSetOperators[operator] {
+		return false
+	}
+	if fieldType, _ := condition["field_type"].(string); fieldType != "" && fieldType != MetadataTypeTime {
+		return false
+	}
+	members := []interface{}{condition["value"]}
+	if metaSetOperators[operator] {
+		set, err := normalizeMetaSetValue(condition["value"])
+		if err != nil {
+			return false
+		}
+		members = set
+	}
+	return slices.ContainsFunc(members, func(member interface{}) bool {
+		text, ok := member.(string)
+		return ok && isDate(strings.TrimSpace(text))
+	})
+}
+
 // MetaConditionsNeedDocUniverse reports whether any condition is `empty` or
 // `not empty`, the only operators that read MetaFilterInput.DocIDs.
 func MetaConditionsNeedDocUniverse(conditions []MetaCondition) bool {
@@ -348,16 +374,25 @@ func normalizeMetaCondition(condition MetaCondition, fieldTypes map[string]strin
 		}
 	}
 
-	if metaTextOperators[condition.Operator] {
-		text := strings.TrimSpace(fmt.Sprint(condition.Value))
+	value, err := normalizeMetaScalarValue(condition.Value, fieldType, condition.Operator)
+	condition.Value = value
+	return condition, err
+}
+
+// normalizeMetaScalarValue trims the value of a text operator and writes the
+// value for a time field the way that field stores it.
+func normalizeMetaScalarValue(value interface{}, fieldType, operator string) (interface{}, error) {
+	if metaTextOperators[operator] {
+		text := strings.TrimSpace(fmt.Sprint(value))
 		if text == "" {
-			return condition, fmt.Errorf("operator %q requires a non-empty value", condition.Operator)
+			return nil, fmt.Errorf("operator %q requires a non-empty value", operator)
 		}
-		condition.Value = text
-	} else if fieldType == MetadataTypeTime {
-		condition.Value = normalizeMetaTimeValue(condition.Value)
+		return text, nil
 	}
-	return condition, nil
+	if fieldType == MetadataTypeTime {
+		return normalizeMetaTimeValue(value), nil
+	}
+	return value, nil
 }
 
 // normalizeMetaTimeValue writes a filter value the way a time field stores it.

@@ -295,3 +295,14 @@ func TestNormalizeMemoryKeepsConsolidationColumns(t *testing.T) {
 		}
 	}
 }
+
+func TestMetadataPushdownDeclinesWholeDayDateConditions(t *testing.T) {
+	for _, condition := range []map[string]interface{}{
+		{"key": "updated_at", "op": "=", "value": "2024-06-20", "field_type": "time"},
+		{"key": "updated_at", "op": "in", "value": []interface{}{"2024-06-20"}},
+	} {
+		if predicate, _, err := buildMetaPushdownPredicate([]map[string]interface{}{condition}, "and"); err == nil {
+			t.Errorf("%v: translated to %q, want a decline", condition, predicate)
+		}
+	}
+}

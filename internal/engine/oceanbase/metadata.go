@@ -304,6 +304,9 @@ func buildMetaPushdownPredicate(conditions []map[string]interface{}, logic strin
 		if op == "≠" || op == "not in" {
 			return "", nil, fmt.Errorf("metadata operator %s is unsafe for multi-valued fields", op)
 		}
+		if common.IsWholeDayCondition(condition) {
+			return "", nil, fmt.Errorf("metadata operator %s on a date covers the whole day", op)
+		}
 		switch op {
 		case "=":
 			candidate, err := encodeJSONCandidate(value)
