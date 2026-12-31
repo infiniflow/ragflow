@@ -1014,11 +1014,24 @@ func TestModelProviderInstanceKeyChangeListReplaceClearAndDrop(t *testing.T) {
 	if _, err := service.saveInstanceChange(ctx, inst, instanceChange{
 		providerName: "OpenAI", instanceName: "keyloss",
 		baseURL: "https://api.openai.com", region: "default",
-	}); err == nil {
-		t.Fatal("saveInstanceChange(partial keep) error = nil, want decrypt error")
+	}); err == nil || !strings.Contains(err.Error(), "resubmit a string API key") || !strings.Contains(err.Error(), "clear_api_key") {
+		t.Fatalf("saveInstanceChange(partial keep) error = %v, want recovery guidance", err)
 	}
 	if after := rawAPIKey("instance-keyloss"); after != before {
 		t.Fatalf("partial keep rewrote api_key: %q -> %q", before, after)
+	}
+
+	// A structured credential without clear_api_key gets the same guidance
+	// and must not overwrite the stored value.
+	if _, err := service.saveInstanceChange(ctx, inst, instanceChange{
+		providerName: "OpenAI", instanceName: "keyloss",
+		apiKey: json.RawMessage(`{"aws_access_key_id":"AKIAEXAMPLE"}`),
+		baseURL: "https://api.openai.com", region: "default",
+	}); err == nil || !strings.Contains(err.Error(), "clear_api_key") {
+		t.Fatalf("saveInstanceChange(structured keep) error = %v, want recovery guidance", err)
+	}
+	if after := rawAPIKey("instance-keyloss"); after != before {
+		t.Fatalf("structured keep rewrote api_key: %q -> %q", before, after)
 	}
 
 	// Clearing under the wrong key succeeds and empties the stored value.

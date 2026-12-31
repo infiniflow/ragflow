@@ -2356,7 +2356,7 @@ func (m *ModelProviderService) saveInstanceChange(ctx context.Context, instance 
 					forceCredentialUpdate = true
 				} else {
 					code = common.CodeBadRequest
-					return err
+					return errors.New("the stored API key cannot be decrypted; resubmit a string API key, or resubmit every credential field with clear_api_key set to true")
 				}
 			} else {
 				existingStr = string(es)
