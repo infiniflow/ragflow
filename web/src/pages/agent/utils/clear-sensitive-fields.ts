@@ -16,6 +16,10 @@
 
 import { Operator } from '@/constants/agent';
 import { cloneDeepWith, get, isPlainObject } from 'lodash';
+import {
+  isAutomatioOperator,
+  isAutomatioToolRecord,
+} from './automatio-tool-name';
 import { isExaOperator, isExaToolRecord } from './exa-tool-name';
 import {
   isFamulorOperator,
@@ -105,6 +109,7 @@ const nodeLabelApiKeyPredicates: Array<(value: string) => boolean> = [
   isSearchApiOperator,
   isTinyFishOperator,
   isExaOperator,
+  isAutomatioOperator,
   isFamulorOperator,
   isGainflowOperator,
   isScrapeDoOperator,
@@ -137,6 +142,7 @@ const embeddedApiKeyToolPredicates: Array<
   isExaToolRecord,
   isFamulorToolRecord,
   isGainflowToolRecord,
+  isAutomatioToolRecord,
   isScrapeDoToolRecord,
   isSerpWizToolRecord,
   (value) => isOctenOperator(embeddedToolName(value)),
@@ -180,6 +186,7 @@ type ToolParamsSecretOwner = {
 };
 
 const toolParamsSecretOwners: ToolParamsSecretOwner[] = [
+  { isOperator: isAutomatioOperator, isToolRecord: isAutomatioToolRecord },
   { isOperator: isExaOperator, isToolRecord: isExaToolRecord },
   { isOperator: isFamulorOperator, isToolRecord: isFamulorToolRecord },
   { isOperator: isGainflowOperator, isToolRecord: isGainflowToolRecord },

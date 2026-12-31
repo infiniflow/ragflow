@@ -25,6 +25,7 @@ const BrandCasedOperators: readonly Operator[] = [
   Operator.SearchApiSearch,
   Operator.SerpWizSearch,
   Operator.ExaSearch,
+  Operator.AutomatioSearch,
   Operator.GainflowSearch,
   Operator.BattleTraining,
   Operator.Famulor,

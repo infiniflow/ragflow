@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -297,11 +298,15 @@ func (f *FamulorTool) InvokableRun(ctx context.Context, argsJSON string, _ ...to
 	}
 	status, raw, err := f.doFamulor(ctx, op, req)
 	if err != nil {
-		return famulorErrJSON(operation, err), nil
+		return famulorJSON(famulorEnvelope{Operation: operation, Status: status, Error: famulorOutcomeError(op, status, err).Error()}), nil
 	}
 	raw = f.redact(raw)
 	if status < 200 || status >= 300 {
-		return famulorErrJSON(operation, famulorStatusError(status, raw)), nil
+		err := famulorStatusError(status, raw)
+		if status >= 500 || status == http.StatusRequestTimeout {
+			err = famulorOutcomeError(op, status, err)
+		}
+		return famulorJSON(famulorEnvelope{Operation: operation, Status: status, Error: err.Error()}), nil
 	}
 	return f.envelope(operation, status, raw), nil
 }
@@ -411,9 +416,27 @@ func famulorObject(name string, raw json.RawMessage) (map[string]any, bool, erro
 }
 
 func famulorTags(raw json.RawMessage) ([]string, bool, error) {
-	value, ok, err := famulorJSONValue("tags", raw)
-	if err != nil || !ok {
-		return nil, false, err
+	var value any
+	if text := strings.TrimSpace(string(raw)); text != "" && text != "null" {
+		var decodeErr error
+		value, decodeErr = famulorDecode(raw)
+		if decodeErr != nil {
+			return nil, false, errors.New("famulor: tags must be valid JSON")
+		}
+	}
+	if text, isText := value.(string); isText {
+		text = strings.TrimSpace(text)
+		value = text
+		if strings.HasPrefix(text, "[") {
+			var decodeErr error
+			value, decodeErr = famulorDecode([]byte(text))
+			if decodeErr != nil {
+				return nil, false, errors.New("famulor: tags must be a JSON array of strings")
+			}
+		}
+	}
+	if value == nil {
+		return nil, false, nil
 	}
 	switch v := value.(type) {
 	case string:
@@ -707,13 +730,15 @@ func (f *FamulorTool) doFamulor(ctx context.Context, op famulorOperation, req fa
 	}
 	resp, err := f.helper.Do(ctx, op.Method, endpoint, string(req.body), "application/json", headers)
 	if err != nil {
-		if errors.Is(err, context.Canceled) {
+		var timeout net.Error
+		switch {
+		case errors.Is(err, context.Canceled):
 			return 0, nil, errors.New("famulor: the call was canceled")
+		case errors.Is(err, context.DeadlineExceeded), errors.As(err, &timeout) && timeout.Timeout():
+			return 0, nil, errors.New("famulor: the Famulor API gave no answer in time")
+		default:
+			return 0, nil, errors.New("famulor: could not reach the Famulor API; check network access")
 		}
-		if errors.Is(err, context.DeadlineExceeded) {
-			return 0, nil, famulorTimeoutError(op)
-		}
-		return 0, nil, errors.New("famulor: could not reach the Famulor API; check network access")
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, famulorMaxResponseBytes+1))
@@ -726,14 +751,21 @@ func (f *FamulorTool) doFamulor(ctx context.Context, op famulorOperation, req fa
 	return resp.StatusCode, raw, nil
 }
 
-// famulorTimeoutError keeps retry advice to reads. A write that timed out may
-// already have been applied (a lead created, a call placed), so the model is
-// told to check with a read operation instead of repeating it.
-func famulorTimeoutError(op famulorOperation) error {
-	if op.Write {
-		return fmt.Errorf("famulor: the Famulor API gave no answer in time; %s may already have been applied, so do not repeat it. Check the result with a read operation first", op.Name)
+// famulorOutcomeError keeps retry advice to reads. A write whose response is
+// incomplete or uncertain may already have been applied (a lead created, a
+// call placed), so the model must check with a read operation first.
+func famulorOutcomeError(op famulorOperation, status int, err error) error {
+	message := err.Error()
+	if status != 0 && !strings.Contains(message, fmt.Sprintf("HTTP %d", status)) {
+		message += fmt.Sprintf(" (HTTP %d)", status)
 	}
-	return errors.New("famulor: the Famulor API gave no answer in time; retry")
+	if op.Write {
+		return fmt.Errorf("%s; %s may already have been applied, so do not repeat it. Check the result with a read operation first", message, op.Name)
+	}
+	if strings.Contains(message, "gave no answer in time") {
+		return errors.New(message + "; retry")
+	}
+	return errors.New(message)
 }
 
 func famulorStatusError(status int, raw []byte) error {

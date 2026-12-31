@@ -15,7 +15,11 @@
  */
 
 import { Operator } from '@/constants/agent';
-import { isFamulorOperator } from '../famulor-tool-name';
+import {
+  isAutomatioOperator,
+  isAutomatioToolRecord,
+} from '../automatio-tool-name';
+import { isFamulorOperator, isFamulorToolRecord } from '../famulor-tool-name';
 import { isGainflowOperator } from '../gainflow-tool-name';
 import { isOctenOperator } from '../octen-tool-name';
 import {
@@ -27,7 +31,10 @@ import {
   isScrapeDoToolRecord,
 } from '../scrapedo-tool-name';
 import { isSerpWizOperator } from '../serpwiz-tool-name';
-import { isTinyFishOperator } from '../tinyfish-tool-name';
+import {
+  agentToolFunctionName,
+  isTinyFishOperator,
+} from '../tinyfish-tool-name';
 
 // Tools whose API key is required by the service, on the canvas and inside an
 // agent's tool list alike — an empty key always fails at run time.
@@ -47,6 +54,7 @@ export function isApiKeyRequiredOperator(value: unknown): boolean {
   return (
     ApiKeyRequiredOperators.includes(value) ||
     isPerplexityOperator(value) ||
+    isAutomatioOperator(value) ||
     isFamulorOperator(value) ||
     isGainflowOperator(value) ||
     isOctenOperator(value) ||
@@ -57,10 +65,12 @@ export function isApiKeyRequiredOperator(value: unknown): boolean {
 }
 
 // The run falls back to a tool's function name, so a record without a known
-// component can still be a Scrape.do tool.
+// component can still be an Automatio or a Scrape.do tool.
 export function isApiKeyRequiredTool(tool: unknown): boolean {
   return (
     isApiKeyRequiredOperator(embeddedToolName(tool)) ||
+    isAutomatioToolRecord(tool) ||
+    isFamulorToolRecord(tool) ||
     isScrapeDoToolRecord(tool)
   );
 }
@@ -68,4 +78,42 @@ export function isApiKeyRequiredTool(tool: unknown): boolean {
 // The tool constructors trim the key, so whitespace alone is a missing key.
 export function isBlankApiKey(value: unknown): boolean {
   return typeof value !== 'string' || !value.trim();
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+// The Agent replaces Famulor's whole parameter map when tool_params contains
+// an entry for the function name. Other tools keep their existing checklist.
+export function embeddedToolApiKey(
+  tool: Record<string, any>,
+  form: Record<string, any> | undefined,
+): unknown {
+  if (!isFamulorToolRecord(tool)) {
+    return tool?.params?.api_key;
+  }
+  const key = (agentToolFunctionName(tool) || embeddedToolName(tool) || '')
+    .trim()
+    .toLowerCase();
+  const tools: unknown[] = Array.isArray(form?.tools) ? form.tools : [];
+  const ownedByString = tools.some(
+    (item) => typeof item === 'string' && item.trim().toLowerCase() === key,
+  );
+  const first = tools.find((item) => {
+    if (!isRecord(item)) return false;
+    const name = agentToolFunctionName(item) || embeddedToolName(item) || '';
+    return name.trim().toLowerCase() === key;
+  });
+  if (!ownedByString && first === tool && isRecord(form?.tool_params)) {
+    for (const [name, value] of Object.entries(form.tool_params)) {
+      if (
+        name.trim().toLowerCase() === key &&
+        isRecord(value) &&
+        Object.keys(value).length > 0
+      ) {
+        return value.api_key;
+      }
+    }
+  }
+  return tool?.params?.api_key;
 }

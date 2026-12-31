@@ -26,6 +26,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
 	"ragflow/internal/common"
@@ -2929,5 +2930,60 @@ func TestStopRunningTaskTreatsTerminalAsIdempotent(t *testing.T) {
 	}
 	if got == nil || got.Status != common.COMPLETED {
 		t.Fatalf("expected live COMPLETED task, got %+v", got)
+	}
+}
+
+func TestIngestionTaskServiceConcurrentEventWritesOnWALSQLite(t *testing.T) {
+	dsn := "file:" + t.TempDir() + "/events.db?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{TranslateError: true})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.SetMaxOpenConns(6)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	if err := db.AutoMigrate(&entity.IngestionTask{}, &entity.IngestionTaskLog{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	pushServiceDB(t, db)
+	if err := db.Create(&entity.IngestionTask{
+		ID: "task-conc", UserID: "user-1", DocumentID: "doc-conc", DatasetID: "kb-conc", Status: common.RUNNING,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewIngestionTaskService()
+	const writers = 8
+	const perWriter = 15
+	errCh := make(chan error, writers*perWriter*2)
+	var wg sync.WaitGroup
+	for w := 0; w < writers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < perWriter; i++ {
+				if err := svc.RecordLifecycle(t.Context(), "run-conc", "task-conc", "Parser", 1, "Parser Done"); err != nil {
+					errCh <- err
+				}
+				if err := svc.RecordMessage(t.Context(), "run-conc", "task-conc", "detail"); err != nil {
+					errCh <- err
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Errorf("concurrent event write failed: %v", err)
+	}
+	var count int64
+	if err := db.Model(&entity.IngestionTaskLog{}).Where("task_id = ?", "task-conc").Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != writers*perWriter*2 {
+		t.Fatalf("persisted event rows = %d, want %d", count, writers*perWriter*2)
 	}
 }

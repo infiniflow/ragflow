@@ -148,6 +148,7 @@ export enum Operator {
   TinyFishSearch = 'TinyFishSearch',
   OctenSearch = 'OctenSearch',
   ExaSearch = 'ExaSearch',
+  AutomatioSearch = 'AutomatioSearch',
   GainflowSearch = 'GainflowSearch',
   BattleTraining = 'BattleTraining',
   Famulor = 'Famulor',

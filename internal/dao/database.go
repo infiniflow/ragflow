@@ -874,6 +874,7 @@ func autoMigrateModels() []interface{} {
 		&entity.IngestionTask{},
 		&entity.IngestionTaskLog{},
 		&entity.KnowledgeCompileDataset{},
+		&entity.KnowledgeCompileWriteLock{},
 		&entity.KnowledgeCompileBacklog{},
 		&entity.KnowledgeCompileInflight{},
 		&entity.WikiDocumentDirty{},
@@ -914,7 +915,7 @@ func autoMigrateModels() []interface{} {
 		// mode 8 session -> Codex thread mapping (runtime table; see codexagent).
 		&entity.CodexThreadMap{},
 	}
-	dataModels = append(dataModels, permissionDataModelsEE()...)
+	dataModels = append(dataModels, PermissionDataModelsEE()...)
 	dataModels = append(dataModels, billingDataModelsEE()...)
 	dataModels = append(dataModels, chunkVersionDataModelsEE()...)
 	dataModels = append(dataModels, fileCommitDataModelsEE()...)

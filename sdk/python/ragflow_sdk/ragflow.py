@@ -28,6 +28,13 @@ class RAGFlowError(Exception):
     """An operation on the RAGFlow client failed."""
 
 
+def _normalize_optional_id(value: Any, field: str) -> str | None:
+    """Type-check and strip an optional mode-critical id."""
+    if value is not None and not isinstance(value, str):
+        raise ValueError(f"{field} must be a string")
+    return value.strip() if value is not None else None
+
+
 class RAGFlow:
     def __init__(self, api_key, base_url, version="v1"):
         """
@@ -96,16 +103,15 @@ class RAGFlow:
         ``"general"``. ``parse_type=2`` selects an ingestion pipeline and requires
         ``pipeline_id`` and a pinned ``pipeline_version_id``.
         """
-        if parser_id is not None and not isinstance(parser_id, str):
-            raise ValueError("parser_id must be a string")
-        if pipeline_id is not None and not isinstance(pipeline_id, str):
-            raise ValueError("pipeline_id must be a string")
-        parser_id = parser_id.strip() if parser_id is not None else None
-        pipeline_id = pipeline_id.strip() if pipeline_id is not None else None
+        parser_id = _normalize_optional_id(parser_id, "parser_id")
+        pipeline_id = _normalize_optional_id(pipeline_id, "pipeline_id")
+        pipeline_version_id = _normalize_optional_id(pipeline_version_id, "pipeline_version_id")
 
         if parse_type == 1:
             if pipeline_id:
                 raise ValueError("pipeline_id must not be set when parse_type is 1 (BuiltIn)")
+            if pipeline_version_id:
+                raise ValueError("pipeline_version_id must be omitted when parse_type is 1 (BuiltIn)")
             if parser_id == "":
                 raise ValueError("parser_id must not be empty when parse_type is 1 (BuiltIn)")
             selection = {"parser_id": parser_id or "general"}
@@ -114,7 +120,9 @@ class RAGFlow:
                 raise ValueError("parser_id must not be set when parse_type is 2 (Pipeline)")
             if not pipeline_id:
                 raise ValueError("pipeline_id is required when parse_type is 2 (Pipeline)")
-            selection = {"pipeline_id": pipeline_id}
+            if not pipeline_version_id:
+                raise ValueError("pipeline_version_id is required when parse_type is 2 (Pipeline)")
+            selection = {"pipeline_id": pipeline_id, "pipeline_version_id": pipeline_version_id}
         else:
             raise ValueError("parse_type must be 1 (BuiltIn) or 2 (Pipeline)")
 
@@ -130,9 +138,6 @@ class RAGFlow:
             payload["parser_config"] = parser_config.to_json()
         if language is not None:
             payload["language"] = language
-
-        if pipeline_version_id is not None:
-            payload["pipeline_version_id"] = pipeline_version_id
 
         res = self.post("/datasets", payload)
         res = res.json()
@@ -396,7 +401,7 @@ class RAGFlow:
             {
                 "page": page,
                 "page_size": page_size,
-                "tenant_id": tenant_id,
+                "owner_ids": tenant_id,
                 "memory_type": memory_type,
                 "storage_type": storage_type,
                 "keywords": keywords,
@@ -436,7 +441,15 @@ class RAGFlow:
         user_id: str | None = None,
         similarity_threshold: float = 0.2,
         keywords_similarity_weight: float = 0.7,
-        top_n: int = 10,
+        top_n: int = 20,
+        message_type: str | list[str] | None = None,
+        offset: int | None = None,
+        as_of: str | None = None,
+        valid_at_from: str | None = None,
+        valid_at_to: str | None = None,
+        query_date: str | None = None,
+        raw_agent_chars: int | None = None,
+        overrides: dict[str, Any] | None = None,
     ) -> list[dict]:
         params = {
             "query": query,
@@ -448,6 +461,21 @@ class RAGFlow:
             "keywords_similarity_weight": keywords_similarity_weight,
             "top_n": top_n,
         }
+        for key, value in {
+            "message_type": message_type,
+            "offset": offset,
+            "as_of": as_of,
+            "valid_at_from": valid_at_from,
+            "valid_at_to": valid_at_to,
+            "query_date": query_date,
+            "raw_agent_chars": raw_agent_chars,
+        }.items():
+            if value is not None:
+                params[key] = value
+        if overrides is not None:
+            for key, value in overrides.items():
+                if value is not None:
+                    params[f"overrides[{key}]"] = value
         res = self.get("/messages/search", params)
         res = res.json()
         if res.get("code") != 0:

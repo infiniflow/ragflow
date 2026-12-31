@@ -22,9 +22,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
+	einotool "github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 	"github.com/eino-contrib/jsonschema"
 )
@@ -49,6 +51,18 @@ func mockSearchServer(t *testing.T, status int, body string) (*HTTPHelper, *http
 	return NewHTTPHelper().WithClient(&http.Client{Transport: rewriteHostTransport(srv.URL)}), &captured, hits
 }
 
+// mockRedirectServer answers every request with a redirect to a second server.
+// It returns the transport to the first one and the request count of the second.
+func mockRedirectServer(t *testing.T, status int) (http.RoundTripper, *atomic.Int32) {
+	t.Helper()
+	targetHits := &atomic.Int32{}
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { targetHits.Add(1) }))
+	t.Cleanup(target.Close)
+	source := httptest.NewServer(http.RedirectHandler(target.URL, status))
+	t.Cleanup(source.Close)
+	return rewriteHostTransport(source.URL), targetHits
+}
+
 func decodeSearchJSONEnvelope(t *testing.T, raw string) searchJSONEnvelope {
 	t.Helper()
 	var env searchJSONEnvelope
@@ -56,6 +70,62 @@ func decodeSearchJSONEnvelope(t *testing.T, raw string) searchJSONEnvelope {
 		t.Fatalf("unmarshal search envelope %q: %v", raw, err)
 	}
 	return env
+}
+
+// invokeSearchTool runs a search tool and returns its decoded and raw envelope.
+func invokeSearchTool(t *testing.T, searchTool einotool.InvokableTool, args string) (searchJSONEnvelope, string) {
+	t.Helper()
+	raw, err := searchTool.InvokableRun(t.Context(), args)
+	if err != nil {
+		t.Fatalf("InvokableRun: %v", err)
+	}
+	return decodeSearchJSONEnvelope(t, raw), raw
+}
+
+// assertSearchToolError runs a query and checks the error text of the envelope.
+func assertSearchToolError(t *testing.T, searchTool einotool.InvokableTool, want string) string {
+	t.Helper()
+	env, raw := invokeSearchTool(t, searchTool, `{"query":"q"}`)
+	if env.Error != want {
+		t.Fatalf("error = %q, want %q", env.Error, want)
+	}
+	return raw
+}
+
+func assertTrimmedSearchResults(t *testing.T, env searchJSONEnvelope, wantLen int, wantURL, wantDate string) {
+	t.Helper()
+	if len(env.Results) != wantLen || env.Results[0]["url"] != wantURL || env.Results[0]["date"] != wantDate {
+		t.Fatalf("trimmed results = %#v", env.Results)
+	}
+}
+
+// searchGuardrailCase is an invocation that must end before any request. An
+// empty wantErr expects an empty result without an error.
+type searchGuardrailCase struct {
+	name, apiKey, args, wantErr string
+}
+
+// runSearchGuardrailCases runs the blank-query and missing-key cases every
+// keyed search tool shares, then the provider's own cases.
+func runSearchGuardrailCases(t *testing.T, provider string, newTool func(helper *HTTPHelper, apiKey string) einotool.InvokableTool, own ...searchGuardrailCase) {
+	t.Helper()
+	shared := []searchGuardrailCase{
+		{"blank query", "key", `{"query":"   "}`, ""},
+		{"missing key", "  ", `{"query":"q"}`, provider + ": api_key is required"},
+	}
+	for _, tc := range append(shared, own...) {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			helper, _, hits := mockSearchServer(t, http.StatusOK, `{"results":[{"title":"x"}]}`)
+			env, _ := invokeSearchTool(t, newTool(helper, tc.apiKey), tc.args)
+			if !strings.HasPrefix(env.Error, tc.wantErr) || (tc.wantErr == "" && env.Error != "") || len(env.Results) != 0 {
+				t.Fatalf("envelope = %#v, want error prefix %q", env, tc.wantErr)
+			}
+			if hits.Load() != 0 {
+				t.Errorf("upstream hits = %d, want 0", hits.Load())
+			}
+		})
+	}
 }
 
 func toolJSONSchema(t *testing.T, info *schema.ToolInfo) *jsonschema.Schema {
@@ -69,7 +139,11 @@ func toolJSONSchema(t *testing.T, info *schema.ToolInfo) *jsonschema.Schema {
 
 func marshalToolSchemaJSON(t *testing.T, info *schema.ToolInfo) []byte {
 	t.Helper()
-	raw, err := json.Marshal(toolJSONSchema(t, info))
+	jsonSchema, err := info.ParamsOneOf.ToJSONSchema()
+	if err != nil {
+		t.Fatalf("ToJSONSchema: %v", err)
+	}
+	raw, err := json.Marshal(jsonSchema)
 	if err != nil {
 		t.Fatalf("marshal schema: %v", err)
 	}

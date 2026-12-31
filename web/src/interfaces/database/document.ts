@@ -45,6 +45,7 @@ export interface IDocumentInfo {
   pipeline_version_id?: string;
   pipeline_version_outdated?: boolean;
   process_begin_at?: string;
+  process_begin_time?: number;
   process_duration: number;
   progress: number;
   progress_msg: string;
@@ -102,4 +103,5 @@ export type IDocumentInfoFilter = {
   run_status: Record<string, number>;
   suffix: Record<string, number>;
   metadata: Record<string, Record<string, number>>;
+  permission?: Array<{ id: string; count: number }>;
 };

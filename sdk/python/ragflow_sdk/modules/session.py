@@ -123,7 +123,7 @@ class Session(Base):
             raise Exception(f"Invalid response {res}")  # noqa: TRY002
         if json_data.get("code", 0) != 0:
             raise Exception(json_data.get("message", "Unknown API error"))  # noqa: TRY002
-        yield self._structure_answer(json_data["data"])
+        yield self._structure_answer(json_data["data"], include_agent_metadata=self.__session_type == "agent")
 
     def _stream_messages(self, res):
         # SSE is UTF-8 by spec (HTML5 §9.2.1), but requests decodes with the
@@ -189,7 +189,7 @@ class Session(Base):
                 return None
         return message
 
-    def _structure_answer(self, json_data):
+    def _structure_answer(self, json_data, *, include_agent_metadata=False):
         """Construct a Message object from streaming or non-streaming response payloads."""
         answer = ""
         event = None
@@ -215,7 +215,12 @@ class Session(Base):
             if self.__session_type == "agent":
                 reference_count = len(chunks) if isinstance(chunks, list) else 0
                 logger.debug("Session.ask parsed agent references session_id=%s event=%s reference_count=%s", self.id, event, reference_count)
+        if include_agent_metadata and "usage" in json_data:
+            temp_dict["usage"] = json_data["usage"]
         message = Message(self.rag, temp_dict)
+        if include_agent_metadata and "structured" in json_data:
+            # Component IDs and output keys are arbitrary JSON keys and can collide with Base attributes.
+            message.structured = json_data["structured"]
         return message
 
     def _ask_chat(self, question: str, stream: bool, **kwargs):
@@ -243,6 +248,11 @@ class Session(Base):
         res = res.json()
         if res.get("code") != 0:
             raise Exception(res.get("message"))  # noqa: TRY002
+        # The service trims and truncates the name, so keep the persisted value
+        # from the response instead of the one passed in.
+        data = res.get("data")
+        if isinstance(data, dict):
+            self._update_from_dict(self.rag, data)
 
 
 class Message(Base):

@@ -1403,22 +1403,7 @@ func TestAgent_CanvasSubAgentToolBuildsDynamicTool(t *testing.T) {
 	if len(agent.param.SubAgents) != 1 {
 		t.Fatalf("sub agents = %d, want 1", len(agent.param.SubAgents))
 	}
-	ctx := t.Context()
-
-	tools, err := buildAgentTools(ctx, agent.param)
-	if err != nil {
-		t.Fatalf("buildAgentTools: %v", err)
-	}
-	if len(tools) != 1 {
-		t.Fatalf("len(tools) = %d, want 1", len(tools))
-	}
-	info, err := tools[0].Info(ctx)
-	if err != nil {
-		t.Fatalf("tool.Info: %v", err)
-	}
-	if info.Name != "NewPumasLick" {
-		t.Fatalf("tool name = %q, want NewPumasLick", info.Name)
-	}
+	_, info := buildSingleAgentToolInfo(t, agent.param, "NewPumasLick")
 	if info.Desc != "child agent description" {
 		t.Fatalf("tool desc = %q, want child agent description", info.Desc)
 	}
@@ -1971,6 +1956,8 @@ func TestAgent_CanvasAliasToolKeepsCanonicalToolParams(t *testing.T) {
 		{"gainflow", "GainflowSearch", "gainflow", `{"query":"ragflow","freshness":"bogus"}`, "freshness"},
 		// An unknown time_period fails after the key check and before any request.
 		{"serpwiz", "SerpWizSearch", "serpwiz", `{"query":"ragflow","time_period":"bogus"}`, "time_period"},
+		// The canceled context below fails after the key check and before any request.
+		{"automatio", "AutomatioSearch", "automatio", `{"query":"ragflow"}`, "search canceled"},
 		// A private address fails after the key check and before any request.
 		{"scrapedo_extract", "ScrapeDoExtract", "scrapedo_extract", `{"url":"http://127.0.0.1/"}`, "not a public web address"},
 	}
@@ -1993,7 +1980,10 @@ func TestAgent_CanvasAliasToolKeepsCanonicalToolParams(t *testing.T) {
 			if !ok {
 				t.Fatalf("tool %T is not invokable", tools[0])
 			}
-			out, err := invokable.InvokableRun(t.Context(), tc.args)
+			// No case may send a real request.
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			out, err := invokable.InvokableRun(ctx, tc.args)
 			if err != nil {
 				t.Fatalf("InvokableRun: %v", err)
 			}
@@ -2049,7 +2039,7 @@ func TestAgent_OneCLIToolBuildsFromCanvasToolRecord(t *testing.T) {
 
 // buildSingleAgentToolFromParam builds the tools of an Agent parameter set and
 // checks that there is exactly one with the model-facing name wantName.
-func buildSingleAgentToolFromParam(t *testing.T, param AgentParam, wantName string) einotool.BaseTool {
+func buildSingleAgentToolInfo(t *testing.T, param AgentParam, wantName string) (einotool.BaseTool, *schema.ToolInfo) {
 	t.Helper()
 	tools, err := buildAgentTools(t.Context(), param)
 	if err != nil {
@@ -2065,7 +2055,13 @@ func buildSingleAgentToolFromParam(t *testing.T, param AgentParam, wantName stri
 	if info.Name != wantName {
 		t.Fatalf("tool name = %q, want %s", info.Name, wantName)
 	}
-	return tools[0]
+	return tools[0], info
+}
+
+func buildSingleAgentToolFromParam(t *testing.T, param AgentParam, wantName string) einotool.BaseTool {
+	t.Helper()
+	single, _ := buildSingleAgentToolInfo(t, param, wantName)
+	return single
 }
 
 // buildSingleAgentTool builds the Agent's tools from params, checks that

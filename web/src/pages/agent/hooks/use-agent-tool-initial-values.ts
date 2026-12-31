@@ -65,6 +65,7 @@ const ToolPickFields: Partial<Record<Operator, readonly string[]>> = {
   ],
   [Operator.SearchApiSearch]: GoogleSearchToolFields,
   [Operator.SerpWizSearch]: GoogleSearchToolFields,
+  [Operator.AutomatioSearch]: ['api_key', 'country', 'language', 'top_n'],
   [Operator.TinyFishSearch]: [
     'api_key',
     'domain_type',

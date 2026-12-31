@@ -37,6 +37,11 @@ import (
 // OpenAIAPIChat class.
 type OpenAIAPICompatibleModel struct {
 	*VllmModel
+	// adaptChatBody, when non-nil, adjusts the chat request body for a provider
+	// whose parameters differ from the shared ones. It gets the config and the
+	// messages the body was built from. It runs last, for both streaming and
+	// non-streaming calls.
+	adaptChatBody func(reqBody map[string]any, cfg *ChatConfig, messages []Message)
 }
 
 // NewOpenAIAPICompatibleModel creates a new OpenAI-API-Compatible model instance
@@ -44,6 +49,18 @@ func NewOpenAIAPICompatibleModel(baseURL map[string]string, urlSuffix URLSuffix)
 	return &OpenAIAPICompatibleModel{
 		VllmModel: NewVllmModel(baseURL, urlSuffix),
 	}
+}
+
+// newAttributedCompatibleModel creates the embedded driver of a provider that
+// authenticates every call, so an empty API key is refused, and that tells
+// RAGFlow's requests from others by a header.
+func newAttributedCompatibleModel(baseURL map[string]string, urlSuffix URLSuffix, header, value string) *OpenAIAPICompatibleModel {
+	model := NewOpenAIAPICompatibleModel(baseURL, urlSuffix)
+	model.baseModel.AllowEmptyAPIKey = false
+	model.baseModel.requestHeaders = func(req *http.Request) {
+		req.Header.Set(header, value)
+	}
+	return model
 }
 
 // Name returns the provider identifier
@@ -80,24 +97,40 @@ func (m *OpenAIAPICompatibleModel) ListModels(ctx context.Context, apiConfig *AP
 	return filtered, nil
 }
 
+// chatEndpoint validates the input shared by the streaming and non-streaming chat
+// calls and returns the chat completion URL.
+func (m *OpenAIAPICompatibleModel) chatEndpoint(apiConfig *APIConfig, messages []Message) (string, error) {
+	if err := m.baseModel.APIConfigCheck(apiConfig); err != nil {
+		return "", err
+	}
+	if len(messages) == 0 {
+		return "", fmt.Errorf("messages is empty")
+	}
+	return m.baseModel.EndpointURL(apiConfig, m.baseModel.URLSuffix.Chat)
+}
+
+// chatRequestBody builds the chat completion payload. Streaming requests ask for
+// the token usage in the final chunk.
+func (m *OpenAIAPICompatibleModel) chatRequestBody(cfg *ChatConfig, modelName string, messages []Message, stream bool) map[string]any {
+	reqBody := buildRequestBody(cfg, modelName, messages, stream)
+	if stream {
+		reqBody["stream_options"] = map[string]any{"include_usage": true}
+	}
+	applyVllmCompatibleThinking(reqBody, modelName, cfg)
+	if m.adaptChatBody != nil {
+		m.adaptChatBody(reqBody, cfg, messages)
+	}
+	return reqBody
+}
+
 // ChatWithMessages sends multiple messages with roles and returns response
 func (m *OpenAIAPICompatibleModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
-	if err := m.baseModel.APIConfigCheck(apiConfig); err != nil {
-		return nil, err
-	}
-
-	if len(messages) == 0 {
-		return nil, fmt.Errorf("messages is empty")
-	}
-
-	url, err := m.baseModel.EndpointURL(apiConfig, m.baseModel.URLSuffix.Chat)
+	url, err := m.chatEndpoint(apiConfig, messages)
 	if err != nil {
 		return nil, err
 	}
 
-	// Build request body
-	reqBody := buildRequestBody(chatModelConfig, modelName, messages, false)
-	applyVllmCompatibleThinking(reqBody, modelName, chatModelConfig)
+	reqBody := m.chatRequestBody(chatModelConfig, modelName, messages, false)
 
 	body, err := m.baseModel.doRequest(ctx, url, apiConfig, reqBody, nonStreamCallTimeout)
 	if err != nil {
@@ -109,29 +142,15 @@ func (m *OpenAIAPICompatibleModel) ChatWithMessages(ctx context.Context, modelNa
 
 // ChatStreamlyWithSender sends messages and streams response via sender function
 func (m *OpenAIAPICompatibleModel) ChatStreamlyWithSender(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
-	if err := m.baseModel.APIConfigCheck(apiConfig); err != nil {
+	url, err := m.chatEndpoint(apiConfig, messages)
+	if err != nil {
 		return err
-	}
-
-	if len(messages) == 0 {
-		return fmt.Errorf("messages is empty")
 	}
 	if sender == nil {
 		return fmt.Errorf("sender is required")
 	}
 
-	url, err := m.baseModel.EndpointURL(apiConfig, m.baseModel.URLSuffix.Chat)
-	if err != nil {
-		return err
-	}
-
-	// Build request body with streaming enabled
-	reqBody := buildRequestBody(chatModelConfig, modelName, messages, true)
-	reqBody["stream_options"] = map[string]interface{}{
-		"include_usage": true,
-	}
-
-	applyVllmCompatibleThinking(reqBody, modelName, chatModelConfig)
+	reqBody := m.chatRequestBody(chatModelConfig, modelName, messages, true)
 
 	return m.baseModel.doStreamRequest(ctx, url, apiConfig, reqBody, streamCallTimeout, func(body io.ReadCloser) error {
 		return HandleStreamingResponse(body, modelUsage, chatModelConfig, OpenAIParserConfig, sender)

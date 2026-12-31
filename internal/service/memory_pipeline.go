@@ -31,10 +31,10 @@ import (
 	"ragflow/internal/permission"
 )
 
-// memoryPipelineNodeIDs locates the MemoryMessage and Compiler nodes in the
-// memory pipeline canvas so run-level overrides address the actual node ids
-// (which come from the editable DSL).
-func memoryPipelineNodeIDs(dsl map[string]any) (string, string, error) {
+// memoryPipelineCompilerID validates the MemoryMessage and Compiler nodes in
+// the memory pipeline canvas and returns the Compiler node id for run-level
+// overrides.
+func memoryPipelineCompilerID(dsl map[string]any) (string, error) {
 	components, _ := dsl["components"].(map[string]any)
 	var memoryMessageID, compilerID string
 	for id, raw := range components {
@@ -49,9 +49,9 @@ func memoryPipelineNodeIDs(dsl map[string]any) (string, string, error) {
 		}
 	}
 	if memoryMessageID == "" || compilerID == "" {
-		return "", "", fmt.Errorf("memory pipeline is missing MemoryMessage or Compiler node")
+		return "", fmt.Errorf("memory pipeline is missing MemoryMessage or Compiler node")
 	}
-	return memoryMessageID, compilerID, nil
+	return compilerID, nil
 }
 
 // compileMemoryKindViaPipeline executes the memory pipeline canvas for one
@@ -82,7 +82,7 @@ func (s *MemoryMessageService) compileMemoryKindViaPipeline(
 	if dsl == nil {
 		return nil, fmt.Errorf("%w: memory pipeline for %s not found", errPermanentMemoryTask, kind)
 	}
-	memoryMessageID, compilerID, err := memoryPipelineNodeIDs(dsl)
+	compilerID, err := memoryPipelineCompilerID(dsl)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errPermanentMemoryTask, err)
 	}
@@ -104,7 +104,6 @@ func (s *MemoryMessageService) compileMemoryKindViaPipeline(
 			"original_conversation_at": turn.OriginalConversationAt,
 		})
 	}
-	windowOptions := s.memoryWindowOptionsForKind(kind)
 	inputs := map[string]any{
 		"tenant_id":       mem.TenantID,
 		"memory_id":       mem.ID,
@@ -118,11 +117,6 @@ func (s *MemoryMessageService) compileMemoryKindViaPipeline(
 
 	run := func(attempt int) (map[string]any, error) {
 		overrideParams := map[string]any{
-			memoryMessageID: map[string]any{
-				"window_chars":       windowOptions.WindowChars,
-				"window_turns":       windowOptions.WindowTurns,
-				"window_gap_minutes": windowOptions.WindowGapMinutes,
-			},
 			compilerID: map[string]any{
 				"resolved_template": kccommon.TemplateInfo{
 					ID:     template.ID,

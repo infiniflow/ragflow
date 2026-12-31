@@ -29,10 +29,10 @@ import (
 	"ragflow/internal/utility"
 )
 
-func (m *pageOCRModel) recognizePDF(ctx context.Context, content []byte, options *OCRConfig, recognize func(image.Image) (string, error)) (*OCRFileResponse, error) {
+func recognizePDFPages(ctx context.Context, provider string, content []byte, options *OCRConfig, recognize func(image.Image) (string, error)) (*OCRFileResponse, error) {
 	_, count, err := pdfium.PageSizes(ctx, content, nil)
 	if err != nil {
-		return nil, m.inputError(err)
+		return nil, pageOCRInputError(provider, err)
 	}
 	var indexes []int
 	for i := 0; i < count; i++ {
@@ -41,11 +41,11 @@ func (m *pageOCRModel) recognizePDF(ctx context.Context, content []byte, options
 		}
 	}
 	if len(indexes) == 0 {
-		return nil, m.inputError(fmt.Errorf("%s: no PDF pages selected", m.provider))
+		return nil, pageOCRInputError(provider, fmt.Errorf("%s: no PDF pages selected", provider))
 	}
 	sizes, _, err := pdfium.PageSizes(ctx, content, indexes)
 	if err != nil {
-		return nil, m.inputError(err)
+		return nil, pageOCRInputError(provider, err)
 	}
 	var pages []OCRPage
 	var texts []string
@@ -56,13 +56,13 @@ func (m *pageOCRModel) recognizePDF(ctx context.Context, content []byte, options
 		size := sizes[i]
 		// Bound the bitmap at render time, before allocating memory for large sheets.
 		dpi := math.Min(150, 72*pageOCRMaxEdge/math.Max(size[0], size[1]))
-		page, err := pdfium.RenderPage(content, i, dpi)
+		page, err := pdfium.RenderPageContext(ctx, content, i, dpi)
 		if err != nil {
-			return nil, m.inputError(fmt.Errorf("%s render page %d: %w", m.provider, i+1, err))
+			return nil, pageOCRInputError(provider, fmt.Errorf("%s render page %d: %w", provider, i+1, err))
 		}
 		text, err := recognize(page)
 		if err != nil {
-			return nil, fmt.Errorf("%s page %d: %w", m.provider, i+1, err)
+			return nil, fmt.Errorf("%s page %d: %w", provider, i+1, err)
 		}
 		texts = append(texts, text)
 		// The model gives reading order for the page, without region coordinates.

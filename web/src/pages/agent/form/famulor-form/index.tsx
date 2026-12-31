@@ -134,6 +134,7 @@ function FamulorForm({ node }: INextOperatorForm) {
       initialValues={initialFamulorValues}
       partialSchema={partialSchema}
       validateOnChange
+      hideQuery
     >
       <FamulorWidgets canvasNode></FamulorWidgets>
     </StandardSearchNodeForm>

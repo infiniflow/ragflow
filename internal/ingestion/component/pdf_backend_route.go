@@ -83,8 +83,7 @@ var dedicatedBackends = []pdfBackend{
 	{
 		name: "monkeyocrv2",
 		match: func(s backendSelector) bool {
-			return strings.EqualFold(strings.TrimSpace(s.method()), "monkeyocrv2") ||
-				selectorNamesParser(s.layoutLower(), true, parserPrefix("monkeyocrv2"))
+			return selectorNamesParser(s.layoutLower(), true, parserPrefix("monkeyocrv2"))
 		},
 		probe: func(ctx context.Context, db *gorm.DB, tenantID, selector string) bool {
 			return isMonkeyOCRv2LayoutModelID(ctx, db, tenantID, selector)
@@ -134,7 +133,7 @@ var dedicatedBackends = []pdfBackend{
 		tenantLabel: "MonkeyOCR",
 		logName:     "MonkeyOCR",
 		match: func(s backendSelector) bool {
-			return isMonkeyOCRPDFSelector(s.method(), s.layoutLower())
+			return selectorNamesParser(s.layoutLower(), true, parserPrefix("monkeyocr"))
 		},
 		probe: func(ctx context.Context, db *gorm.DB, tenantID, selector string) bool {
 			return isMonkeyOCRLayoutModelID(ctx, db, tenantID, selector)
@@ -196,7 +195,9 @@ func selectDedicatedBackend(ctx context.Context, db *gorm.DB, tenantID string, s
 		}
 		matched := backend.match(selector)
 		byUUID := false
-		if !matched && (!backend.probeNeedsTenant || tenantID != "") && selector.isUUIDProbeCandidate() {
+		if selector.explicitEngine != "" {
+			matched = backend.name == selector.explicitEngine
+		} else if !matched && (!backend.probeNeedsTenant || tenantID != "") && selector.isUUIDProbeCandidate() {
 			byUUID = backend.probe(ctx, db, tenantID, selector.candidate())
 		}
 		if !matched && !byUUID {
@@ -288,18 +289,22 @@ type visionSelection struct {
 
 // resolveVisionBackend decides the generic leg only after no dedicated
 // backend handled the request. It is a decision, not an execution.
-func resolveVisionBackend(ctx context.Context, db *gorm.DB, tenantID string, setup schema.ParserSetup) *visionSelection {
+func resolveVisionBackend(ctx context.Context, db *gorm.DB, tenantID string, setup schema.ParserSetup) (*visionSelection, error) {
 	modelID, useVision := resolvePDFVisionModelID(setup)
 	if !useVision {
-		return nil
+		return nil, nil
 	}
-	if provider := selectedPDFOCRProvider(ctx, db, tenantID, modelID); provider != "" {
+	provider, err := selectedPDFOCRProvider(ctx, db, tenantID, modelID)
+	if err != nil {
+		return nil, err
+	}
+	if provider != "" {
 		if explicitPDFOCRProvider(provider) != "" {
-			return &visionSelection{kind: visionExplicitOCRBypass, modelID: modelID}
+			return &visionSelection{kind: visionExplicitOCRBypass, modelID: modelID}, nil
 		}
-		return &visionSelection{kind: visionSelectedOCR, modelID: modelID, provider: provider}
+		return &visionSelection{kind: visionSelectedOCR, modelID: modelID, provider: provider}, nil
 	}
-	return &visionSelection{kind: visionGeneric, modelID: modelID}
+	return &visionSelection{kind: visionGeneric, modelID: modelID}, nil
 }
 
 func runVision(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID string, setup schema.ParserSetup, sel *visionSelection) (parser.ParseResult, bool, error) {

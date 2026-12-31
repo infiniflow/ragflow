@@ -32,8 +32,11 @@ import (
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
+	"sync"
+
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/engine"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	"ragflow/internal/permission/testsupport"
@@ -249,5 +252,56 @@ func TestLocalSourceScanClearsReplacedStateOnMatchingVolume(t *testing.T) {
 	}
 	if connector.SourceState != "" {
 		t.Fatalf("source_state = %q after matching volume scan, want empty", connector.SourceState)
+	}
+}
+
+type scanRecordingSyncMQ struct {
+	engine.MessageQueue
+	mu      sync.Mutex
+	publish []string
+	wakeup  []string
+}
+
+func (m *scanRecordingSyncMQ) PublishSyncerTask(taskID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.publish = append(m.publish, taskID)
+	return nil
+}
+
+func (m *scanRecordingSyncMQ) PublishSyncerTaskWakeup(taskID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.wakeup = append(m.wakeup, taskID)
+	return nil
+}
+
+func TestLocalSourceScanUsesNonDeduplicatedWakeup(t *testing.T) {
+	db := setupLocalSourceHandlerDB(t)
+	root := t.TempDir()
+	seedLocalSource(t, db, "kb-1", "conn-1", root)
+
+	mq := &scanRecordingSyncMQ{}
+	orig := engine.GetMessageQueueEngine()
+	engine.SetMessageQueueEngine(mq)
+	t.Cleanup(func() { engine.SetMessageQueueEngine(orig) })
+
+	h := &LocalSourceHandler{documents: document.NewDocumentService()}
+	c, w := localSourceContext(t, http.MethodPost, "/api/v1/datasets/kb-1/local-source/scan", "user-1", "tenant-1")
+	h.Scan(c)
+
+	var body struct {
+		Code int `json:"code"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Code != int(common.CodeSuccess) {
+		t.Fatalf("scan failed: %s (err=%v)", w.Body.String(), err)
+	}
+	mq.mu.Lock()
+	defer mq.mu.Unlock()
+	if len(mq.wakeup) == 0 {
+		t.Fatal("manual scan did not publish a non-deduplicated task wakeup")
+	}
+	if len(mq.publish) != 0 {
+		t.Fatalf("manual scan used deduplicated publish for tasks: %v", mq.publish)
 	}
 }

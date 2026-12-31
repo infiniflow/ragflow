@@ -32,6 +32,7 @@ func newXinferenceForTest(baseURL string) *XinferenceModel {
 			Chat:      "v1/chat/completions",
 			Embedding: "v1/embeddings",
 			Models:    "v1/models",
+			OCR:       "v1/images/ocr",
 			Rerank:    "v1/rerank",
 		},
 	)
@@ -225,7 +226,7 @@ func TestXinferenceListModelsAndCheckConnection(t *testing.T) {
 		if got := r.Header.Get("Authorization"); got != "Bearer sk-test" {
 			t.Errorf("Authorization=%q, want Bearer sk-test", got)
 		}
-		_, _ = io.WriteString(w, `{"object":"list","data":[{"id":"qwen2.5-instruct"},{"id":"custom-chat"}]}`)
+		_, _ = io.WriteString(w, `{"object":"list","data":[{"id":"qwen2.5-instruct"},{"id":"custom-chat"},{"id":"local-docs","model_name":"TeleOCR","model_type":"image"}]}`)
 	}))
 	defer srv.Close()
 
@@ -236,7 +237,7 @@ func TestXinferenceListModelsAndCheckConnection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListModels: %v", err)
 	}
-	if joinModelNames(models, ",") != "qwen2.5-instruct,custom-chat" {
+	if joinModelNames(models, ",") != "qwen2.5-instruct,custom-chat,local-docs" || strings.Join(models[2].ModelTypes, ",") != "ocr" {
 		t.Errorf("models=%v", models)
 	}
 	if err = x.CheckConnection(ctx, apiConfig); err != nil {
@@ -504,9 +505,6 @@ func TestXinferenceUnsupportedMethodsReturnNoSuchMethod(t *testing.T) {
 	}
 	if err := x.AudioSpeechWithSender(ctx, &model, nil, &APIConfig{}, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "no such method") {
 		t.Errorf("AudioSpeechWithSender: expected no such method, got %v", err)
-	}
-	if _, err := x.OCRFile(ctx, &model, nil, nil, &APIConfig{}, nil, nil); err == nil || !strings.Contains(err.Error(), "no such method") {
-		t.Errorf("OCRFile: expected no such method, got %v", err)
 	}
 }
 

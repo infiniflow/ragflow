@@ -964,6 +964,8 @@ describe('collectCanvasIssues: required tool API key', () => {
     [' octen ', 'OctenSearch:s7'],
     ['GainflowSearch', 'GainflowSearch:g1'],
     [' gainflow ', 'GainflowSearch:g2'],
+    ['AutomatioSearch', 'AutomatioSearch:a1'],
+    [' automatio_search ', 'AutomatioSearch:a2'],
     ['SerpWizSearch', 'SerpWizSearch:sw1'],
     [' serpwiz ', 'SerpWizSearch:sw2'],
     ['serpwiz_search', 'SerpWizSearch:sw3'],
@@ -999,6 +1001,7 @@ describe('collectCanvasIssues: required tool API key', () => {
     ['SearchApiSearch'],
     ['ExaSearch'],
     ['GainflowSearch'],
+    ['AutomatioSearch'],
     ['SerpWizSearch'],
     ['OctenSearch'],
     ['SpecStreamSearch'],
@@ -1207,6 +1210,10 @@ describe('collectCanvasIssues: required tool API key', () => {
       'Scrape.do',
       { component_name: 'CustomReader', function_name: 'scrapedo_extract' },
     ],
+    [
+      'Automatio',
+      { component_name: 'CustomSearch', function_name: 'automatio_search' },
+    ],
   ])(
     'flags an agent-embedded %s tool %j without an API key on the Tool node',
     (name, record) => {
@@ -1299,6 +1306,39 @@ describe('collectCanvasIssues: required tool API key', () => {
         }),
       );
     }
+  });
+
+  it('checks Famulor function names and the effective tool_params API key', () => {
+    const missing = (tool: Record<string, unknown>, toolParams?: unknown) =>
+      collect({
+        nodes: [
+          makeNode('Agent:a1', 'Agent', {
+            llm_id: 'model-1',
+            tools: [tool],
+            ...(toolParams ? { tool_params: toolParams } : {}),
+          }),
+        ],
+        edges: [],
+      }).filter((issue) => issue.messageKey === 'flow.apiKeyMissing');
+
+    const custom = {
+      component_name: 'CustomTool',
+      function_name: 'famulor',
+      params: { api_key: '' },
+    };
+    expect(missing(custom)).toHaveLength(1);
+    expect(
+      missing(custom, { famulor: { api_key: 'fam_test' } }),
+    ).toHaveLength(0);
+    expect(
+      missing(
+        { ...custom, params: { api_key: 'fam_inline' } },
+        { Famulor: { api_key: '' } },
+      ),
+    ).toHaveLength(1);
+    expect(
+      missing({ component_name: 'CustomTool', function_name: 'other' }),
+    ).toHaveLength(0);
   });
 
   it('flags embedded SerpWiz aliases when api_key is blank', () => {

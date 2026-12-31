@@ -425,12 +425,10 @@ const (
 	EnvMediaMaxImagesPerRun = "RAGFLOW_MEDIA_MAX_IMAGES_PER_RUN"
 	EnvMediaMaxBytesPerRun  = "RAGFLOW_MEDIA_MAX_BYTES_PER_RUN"
 
-	// Generic prompt-keyed LLM response cache (Kvrocks). The TTL and per-tenant
-	// entry quota are read per cache construction; an oversized single response
-	// is skipped rather than stored.
-	EnvLLMCacheTTLHours            = "RAGFLOW_LLM_CACHE_TTL_HOURS"
-	EnvLLMCacheMaxEntriesPerTenant = "RAGFLOW_LLM_CACHE_MAX_ENTRIES_PER_TENANT"
-	EnvLLMCacheMaxValueBytes       = "RAGFLOW_LLM_CACHE_MAX_VALUE_BYTES"
+	// Generic prompt-keyed LLM response cache (Kvrocks). These values are
+	// deployment defaults; Admin settings are shared through Kvrocks at runtime.
+	EnvLLMCacheTTLHours   = "RAGFLOW_LLM_CACHE_TTL_HOURS"
+	EnvLLMCacheMaxEntries = "RAGFLOW_LLM_CACHE_MAX_ENTRIES"
 	// Wiki MAP extract history retention for DocEngine GC.
 	EnvWikiMapRetentionDays = "RAGFLOW_WIKI_MAP_RETENTION_DAYS"
 
@@ -643,11 +641,12 @@ const (
 	EnvChapterConcurrency         = "PARSER_CHAPTER_CONCURRENCY"
 
 	// Memory ingestion.
-	// EnvMemoryIngestWriteTopics enables writing topic rows during extraction.
+	// EnvMemoryIngestWriteTopics enables writing ordered topic rows when each raw
+	// conversation is prepared.
 	// Defaults to false.
 	EnvMemoryIngestWriteTopics = "RAGFLOW_MEMORY_INGEST_WRITE_TOPICS"
-	// EnvMemoryIngestWriteTranscript enables storing transcript chunks for memories
-	// with extraction enabled. Defaults to false.
+	// EnvMemoryIngestWriteTranscript enables storing transcript chunks for every
+	// memory raw write, including raw-only memories. Defaults to false.
 	EnvMemoryIngestWriteTranscript = "RAGFLOW_MEMORY_INGEST_WRITE_TRANSCRIPT"
 	// EnvMemoryIngestMaxMemoryIDs limits distinct target memories per write request.
 	// Defaults to 16.
@@ -658,9 +657,9 @@ const (
 	// EnvMemoryIngestMaxBatchChars caps the combined length of user inputs and agent
 	// responses per request. Defaults to 768000 Unicode code points.
 	EnvMemoryIngestMaxBatchChars = "RAGFLOW_MEMORY_INGEST_MAX_BATCH_CHARS"
-	// EnvMemoryIngestWindowChars limits each extraction window and transcript chunk
-	// to 3000 Unicode code points by default.
-	EnvMemoryIngestWindowChars = "RAGFLOW_MEMORY_INGEST_WINDOW_CHARS"
+	// EnvMemoryIngestTranscriptWindowChars limits each transcript chunk to 3000
+	// Unicode code points by default.
+	EnvMemoryIngestTranscriptWindowChars = "RAGFLOW_MEMORY_INGEST_TRANSCRIPT_WINDOW_CHARS"
 	// EnvMemoryIngestEarlierContextChars caps prior conversation context at 6000
 	// Unicode code points by default. Set to zero to skip the lookup.
 	EnvMemoryIngestEarlierContextChars = "RAGFLOW_MEMORY_INGEST_EARLIER_CONTEXT_CHARS"
