@@ -28,6 +28,11 @@ import (
 	"testing"
 	"time"
 
+	einotool "github.com/cloudwego/eino/components/tool"
+	"github.com/cloudwego/eino/compose"
+	"github.com/cloudwego/eino/flow/agent/react"
+	"github.com/cloudwego/eino/schema"
+
 	mcpclient "ragflow/internal/mcp/client"
 )
 
@@ -402,7 +407,7 @@ func TestMCPToolAdapter_InvokableRunDispatchesCallTool(t *testing.T) {
 }
 
 // TestMCPToolAdapter_InvokableRunIsError: a tools/call response
-// with isError=true surfaces as a Go error.
+// with isError=true comes back as the tool's output, marked as an error.
 func TestMCPToolAdapter_InvokableRunIsError(t *testing.T) {
 	ctx := t.Context()
 	defer mcpLoopbackOverride(t)()
@@ -425,12 +430,66 @@ func TestMCPToolAdapter_InvokableRunIsError(t *testing.T) {
 	defer srv.Close()
 
 	a := NewMCPToolAdapterFull(mcpclient.Tool{Name: "echo"}, srv.URL, nil, 2*time.Second, srv.Client())
-	_, err := a.InvokableRun(ctx, `{}`)
-	if err == nil {
-		t.Fatalf("expected error for isError response")
+	out, err := a.InvokableRun(ctx, `{}`)
+	if err != nil {
+		t.Fatalf("isError must reach the model as output, got Go error %v", err)
 	}
-	if !strings.Contains(err.Error(), "isError") {
-		t.Errorf("error should mention isError, got %v", err)
+	if !strings.Contains(out, "isError") || !strings.Contains(out, "bad input") {
+		t.Errorf("output should carry the marked tool error, got %q", out)
+	}
+}
+
+// TestMCPToolAdapter_IsErrorReachesModel drives a real ReAct agent whose MCP
+// tool answers isError=true. The error is a tool result the model can act on
+// (fix the arguments, pick another tool), so the loop must hand it back as a
+// ToolMessage instead of aborting the run.
+func TestMCPToolAdapter_IsErrorReachesModel(t *testing.T) {
+	ctx := t.Context()
+	defer mcpLoopbackOverride(t)()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req struct {
+			Method string `json:"method"`
+		}
+		_ = json.Unmarshal(body, &req)
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":0,"result":{}}`))
+		case "tools/call":
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"unknown floor: attic"}],"isError":true}}`))
+		default:
+			w.WriteHeader(http.StatusAccepted)
+		}
+	}))
+	defer srv.Close()
+
+	adapter := NewMCPToolAdapterFull(mcpclient.Tool{Name: "play_media"}, srv.URL, nil, 2*time.Second, srv.Client())
+	mdl := newReactScriptedModel("play_media", `{"floor":"attic"}`, "there is no attic floor")
+	agent, err := react.NewAgent(ctx, &react.AgentConfig{
+		ToolCallingModel: mdl,
+		ToolsConfig:      compose.ToolsNodeConfig{Tools: []einotool.BaseTool{adapter}},
+		MaxStep:          5,
+	})
+	if err != nil {
+		t.Fatalf("react.NewAgent: %v", err)
+	}
+
+	out, err := agent.Generate(ctx, []*schema.Message{schema.UserMessage("play music upstairs")})
+	if err != nil {
+		t.Fatalf("agent.Generate aborted on a tool-level MCP error: %v", err)
+	}
+	if out.Content != "there is no attic floor" || mdl.turn != 2 {
+		t.Fatalf("content = %q after %d model turns, want the final answer after 2", out.Content, mdl.turn)
+	}
+	var sawToolError bool
+	for _, msg := range mdl.rounds[1] {
+		if msg.Role == schema.Tool && strings.Contains(msg.Content, "unknown floor: attic") {
+			sawToolError = true
+		}
+	}
+	if !sawToolError {
+		t.Errorf("round 2 input has no ToolMessage carrying the MCP error text")
 	}
 }
 

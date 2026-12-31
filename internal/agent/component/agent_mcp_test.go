@@ -367,8 +367,8 @@ func checkSavedRetrieval(t *testing.T, transport string) {
 	}
 
 	call := tools[0].(einotool.InvokableTool)
-	if _, err := call.InvokableRun(ctx, `{"question":"q"}`); err == nil || !strings.Contains(err.Error(), "isError") || len(calls) != 0 {
-		t.Fatalf("scope silently widened: %v", err)
+	if out, err := call.InvokableRun(ctx, `{"question":"q"}`); err != nil || !strings.Contains(out, "isError") || len(calls) != 0 {
+		t.Fatalf("scope silently widened: %q, %v", out, err)
 	}
 	if _, err := call.InvokableRun(ctx, `{"question":"q","dataset_ids":["ds"]}`); err != nil {
 		t.Fatal(err)
