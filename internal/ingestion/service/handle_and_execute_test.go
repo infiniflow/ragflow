@@ -23,6 +23,8 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
@@ -32,6 +34,86 @@ import (
 	servicepkg "ragflow/internal/service"
 	"ragflow/internal/service/ingestprogress"
 )
+
+// runOutcomes are the ways a document pipeline can end.
+var runOutcomes = map[string]func() error{
+	"success":  func() error { return nil },
+	"canceled": func() error { return context.Canceled },
+	"timeout":  func() error { return context.DeadlineExceeded },
+	"failure":  func() error { return errors.New("boom") },
+	"panic":    func() error { panic("boom") },
+}
+
+// taskFixture is a seeded RUNNING ingestion task with an ingestor and the
+// delivery that carries it.
+type taskFixture struct {
+	db       *gorm.DB
+	ingestor *Ingestor
+	handle   *fakeTaskHandle
+	docID    string
+}
+
+func newTaskFixture(t *testing.T) *taskFixture {
+	t.Helper()
+	db := testutil.SetupTestDB(t)
+	t.Cleanup(testutil.ReplaceDBForTest(t, db))
+	_, _, docID, taskID := testutil.SeedTestData(t, db)
+	return &taskFixture{
+		db:       db,
+		ingestor: newUnitIngestor(t.Name(), 1),
+		handle:   &fakeTaskHandle{msg: common.TaskMessage{TaskID: taskID, TaskType: common.TaskTypeIngestionTask}},
+		docID:    docID,
+	}
+}
+
+func (f *taskFixture) task(t *testing.T) *entity.IngestionTask {
+	t.Helper()
+	task, err := f.ingestor.ingestionTaskSvc.GetTask(t.Context(), f.handle.msg.TaskID)
+	if err != nil {
+		t.Fatalf("load task: %v", err)
+	}
+	return task
+}
+
+func (f *taskFixture) progress(t *testing.T) float64 {
+	t.Helper()
+	var doc entity.Document
+	if err := f.db.First(&doc, "id = ?", f.docID).Error; err != nil {
+		t.Fatalf("load document: %v", err)
+	}
+	return doc.Progress
+}
+
+func (f *taskFixture) runStatus(t *testing.T, task *entity.IngestionTask) string {
+	t.Helper()
+	var run entity.PipelineOperationLog
+	if err := f.db.First(&run, "id = ?", *task.PipelineLogID).Error; err != nil {
+		t.Fatalf("load run: %v", err)
+	}
+	return run.OperationStatus
+}
+
+// startNewRun rebinds the task to a new run at 0.4 progress, as a re-parse does.
+func (f *taskFixture) startNewRun(t *testing.T) {
+	t.Helper()
+	task := map[string]any{"pipeline_log_id": "run-new", "status": common.RUNNING}
+	if err := f.db.Model(&entity.IngestionTask{}).Where("id = ?", f.handle.msg.TaskID).Updates(task).Error; err != nil {
+		t.Fatalf("start new run: %v", err)
+	}
+	if err := f.db.Model(&entity.Document{}).Where("id = ?", f.docID).Update("progress", 0.4).Error; err != nil {
+		t.Fatalf("set new run progress: %v", err)
+	}
+}
+
+// assertSettlement checks how often a delivery was renewed and acked, and that
+// it was never nacked.
+func assertSettlement(t *testing.T, handle *fakeTaskHandle, renewed, acked int64) {
+	t.Helper()
+	if handle.inProgress.Load() != renewed || handle.acks.Load() != acked || handle.nacks.Load() != 0 {
+		t.Fatalf("inProgress=%d acks=%d nacks=%d, want %d/%d/0",
+			handle.inProgress.Load(), handle.acks.Load(), handle.nacks.Load(), renewed, acked)
+	}
+}
 
 type capturingProgressBeginner struct{ attemptIDs []string }
 
@@ -390,88 +472,66 @@ func TestHandleAndExecute_AlreadyTerminalTaskAcks(t *testing.T) {
 // TestHandleAndExecute_StoppingTaskConvergedAndAcks verifies that a task in STOPPING
 // status that no worker owns is finalized to STOPPED and then Acked.
 func TestHandleAndExecute_StoppingTaskConvergedAndAcks(t *testing.T) {
-	db := testutil.SetupTestDB(t)
-	cleanup := testutil.ReplaceDBForTest(t, db)
-	defer cleanup()
-
-	_, _, _, taskID := testutil.SeedTestData(t, db)
-	if err := db.Model(&entity.IngestionTask{}).Where("id = ?", taskID).
-		Update("status", common.STOPPING).Error; err != nil {
-		t.Fatalf("set status STOPPING: %v", err)
+	f := newTaskFixture(t)
+	taskID := f.handle.msg.TaskID
+	if _, err := f.ingestor.ingestionTaskSvc.RequestStop(t.Context(), taskID); err != nil {
+		t.Fatalf("RequestStop: %v", err)
 	}
 
-	ingestor := newUnitIngestor("test-stopping-converge", 1)
-	handle := &fakeTaskHandle{msg: common.TaskMessage{
-		TaskID:   taskID,
-		TaskType: common.TaskTypeIngestionTask,
-	}}
+	f.ingestor.handleAndExecute(nil, f.handle)
 
-	ingestor.handleAndExecute(nil, handle)
-
-	if handle.acks.Load() != 1 || handle.nacks.Load() != 0 {
-		t.Fatalf("expected 1 Ack/0 Nack for STOPPING task, got acks=%d nacks=%d", handle.acks.Load(), handle.nacks.Load())
+	assertSettlement(t, f.handle, 0, 1)
+	if got := f.task(t).Status; got != common.STOPPED {
+		t.Fatalf("task status = %s, want STOPPED", got)
 	}
-
-	var task entity.IngestionTask
-	if err := db.Where("id = ?", taskID).First(&task).Error; err != nil {
-		t.Fatalf("reload task: %v", err)
+	if got := f.progress(t); got != -1 {
+		t.Fatalf("document.progress = %v, want -1", got)
 	}
-	if task.Status != common.STOPPED {
-		t.Fatalf("task status = %s, want STOPPED", task.Status)
-	}
-	var doc entity.Document
-	if err := db.First(&doc, "id = ?", "doc-1").Error; err != nil {
-		t.Fatalf("reload document: %v", err)
-	}
-	if doc.Progress != -1 {
-		t.Fatalf("document.progress = %v, want -1", doc.Progress)
-	}
-	if !ingestor.claimTask(taskID) {
+	if !f.ingestor.claimTask(taskID) {
 		t.Fatal("claim must be released after finalizing")
 	}
 }
 
 // TestHandleAndExecute_StoppingTaskWithLiveWorkerIsNotFinalized: a redelivery
 // that arrives while the worker is still winding down must leave the task in
-// STOPPING, or the user could re-parse next to the old worker.
+// STOPPING, or the user could re-parse next to the old worker. That redelivery
+// can be the last one, so the worker must settle the stop however its run ends.
 func TestHandleAndExecute_StoppingTaskWithLiveWorkerIsNotFinalized(t *testing.T) {
-	db := testutil.SetupTestDB(t)
-	defer testutil.ReplaceDBForTest(t, db)()
-	_, _, _, taskID := testutil.SeedTestData(t, db)
+	for name, outcome := range runOutcomes {
+		t.Run(name, func(t *testing.T) {
+			f := newTaskFixture(t)
+			redelivery := &fakeTaskHandle{last: true, msg: f.handle.msg}
+			f.ingestor.runDocumentTask = func(ctx context.Context, task *entity.IngestionTask) error {
+				if _, err := f.ingestor.ingestionTaskSvc.RequestStop(ctx, task.ID); err != nil {
+					t.Errorf("RequestStop: %v", err)
+				}
+				f.ingestor.handleAndExecute(nil, redelivery)
+				if got := f.task(t).Status; got != common.STOPPING {
+					t.Errorf("status after redelivery = %s, want STOPPING", got)
+				}
+				select {
+				case <-ctx.Done():
+				case <-time.After(5 * time.Second):
+					t.Error("the stop did not reach the worker")
+				}
+				return outcome()
+			}
 
-	ingestor := newUnitIngestor("test-stopping-owned", 1)
-	message := common.TaskMessage{TaskID: taskID, TaskType: common.TaskTypeIngestionTask}
-	owner := &fakeTaskHandle{msg: message}
-	redelivery := &fakeTaskHandle{msg: message}
-	ingestor.runDocumentTask = func(ctx context.Context, task *entity.IngestionTask) error {
-		if _, err := ingestor.ingestionTaskSvc.RequestStop(ctx, task.ID); err != nil {
-			t.Errorf("RequestStop: %v", err)
-		}
-		ingestor.handleAndExecute(nil, redelivery)
-		current, err := ingestor.ingestionTaskSvc.GetTask(context.WithoutCancel(ctx), task.ID)
-		if err != nil {
-			t.Errorf("load task: %v", err)
-		} else if current.Status != common.STOPPING {
-			t.Errorf("status after redelivery = %s, want STOPPING", current.Status)
-		}
-		return context.Canceled
-	}
+			f.ingestor.handleAndExecute(nil, f.handle)
 
-	ingestor.handleAndExecute(nil, owner)
-
-	if redelivery.inProgress.Load() != 1 || redelivery.acks.Load() != 0 || redelivery.nacks.Load() != 0 {
-		t.Fatalf("redelivery: inProgress=%d acks=%d nacks=%d, want 1/0/0",
-			redelivery.inProgress.Load(), redelivery.acks.Load(), redelivery.nacks.Load())
-	}
-	if owner.acks.Load() != 1 || owner.nacks.Load() != 0 {
-		t.Fatalf("owner: acks=%d nacks=%d, want 1/0", owner.acks.Load(), owner.nacks.Load())
-	}
-	task, err := ingestor.ingestionTaskSvc.GetTask(t.Context(), taskID)
-	if err != nil {
-		t.Fatalf("load task: %v", err)
-	}
-	if task.Status != common.STOPPED {
-		t.Fatalf("status = %s, want STOPPED settled by the owning worker", task.Status)
+			assertSettlement(t, redelivery, 1, 0)
+			assertSettlement(t, f.handle, 0, 1)
+			task := f.task(t)
+			if task.Status != common.STOPPED {
+				t.Fatalf("status = %s, want STOPPED settled by the owning worker", task.Status)
+			}
+			if got := f.runStatus(t, task); got != string(entity.TaskStatusCancel) {
+				t.Fatalf("run status = %q, want CANCEL", got)
+			}
+			if got := f.progress(t); name != "success" && got != -1 {
+				t.Fatalf("document.progress = %v, want -1", got)
+			}
+		})
 	}
 }
 
@@ -479,50 +539,23 @@ func TestHandleAndExecute_StoppingTaskWithLiveWorkerIsNotFinalized(t *testing.T)
 // finalize the stop and let the user re-parse while this worker still runs. No
 // outcome of the old run may reach the new one.
 func TestHandleAndExecute_LateWorkerLeavesReplacedRunAlone(t *testing.T) {
-	for name, outcome := range map[string]func() error{
-		"success":  func() error { return nil },
-		"canceled": func() error { return context.Canceled },
-		"timeout":  func() error { return context.DeadlineExceeded },
-		"failure":  func() error { return errors.New("boom") },
-		"panic":    func() error { panic("boom") },
-	} {
+	for name, outcome := range runOutcomes {
 		t.Run(name, func(t *testing.T) {
-			db := testutil.SetupTestDB(t)
-			defer testutil.ReplaceDBForTest(t, db)()
-			_, _, docID, taskID := testutil.SeedTestData(t, db)
-
-			ingestor := newUnitIngestor("test-late-worker", 1)
-			ingestor.runDocumentTask = func(context.Context, *entity.IngestionTask) error {
-				if err := db.Model(&entity.IngestionTask{}).Where("id = ?", taskID).
-					Updates(map[string]interface{}{"pipeline_log_id": "run-new", "status": common.RUNNING}).Error; err != nil {
-					t.Errorf("start new run: %v", err)
-				}
-				if err := db.Model(&entity.Document{}).Where("id = ?", docID).Update("progress", 0.4).Error; err != nil {
-					t.Errorf("set new run progress: %v", err)
-				}
+			f := newTaskFixture(t)
+			f.ingestor.runDocumentTask = func(context.Context, *entity.IngestionTask) error {
+				f.startNewRun(t)
 				return outcome()
 			}
-			handle := &fakeTaskHandle{msg: common.TaskMessage{TaskID: taskID, TaskType: common.TaskTypeIngestionTask}}
 
-			ingestor.handleAndExecute(nil, handle)
+			f.ingestor.handleAndExecute(nil, f.handle)
 
-			task, err := ingestor.ingestionTaskSvc.GetTask(t.Context(), taskID)
-			if err != nil {
-				t.Fatalf("load task: %v", err)
+			if got := f.task(t).Status; got != common.RUNNING {
+				t.Fatalf("new run status = %s, want RUNNING", got)
 			}
-			if task.Status != common.RUNNING {
-				t.Fatalf("new run status = %s, want RUNNING", task.Status)
+			if got := f.progress(t); got != 0.4 {
+				t.Fatalf("document.progress = %v, want 0.4 from the new run", got)
 			}
-			var doc entity.Document
-			if err := db.First(&doc, "id = ?", docID).Error; err != nil {
-				t.Fatalf("load document: %v", err)
-			}
-			if doc.Progress != 0.4 {
-				t.Fatalf("document.progress = %v, want 0.4 from the new run", doc.Progress)
-			}
-			if handle.acks.Load() != 1 || handle.nacks.Load() != 0 {
-				t.Fatalf("old delivery: acks=%d nacks=%d, want 1/0", handle.acks.Load(), handle.nacks.Load())
-			}
+			assertSettlement(t, f.handle, 0, 1)
 		})
 	}
 }
@@ -530,35 +563,40 @@ func TestHandleAndExecute_LateWorkerLeavesReplacedRunAlone(t *testing.T) {
 // TestReplacedRunIsNotSettled covers a worker that finds its run replaced before
 // the pipeline starts, and one that finds it replaced when the pipeline ends.
 func TestReplacedRunIsNotSettled(t *testing.T) {
-	db := testutil.SetupTestDB(t)
-	defer testutil.ReplaceDBForTest(t, db)()
-	_, _, docID, taskID := testutil.SeedTestData(t, db)
-	ingestor := newUnitIngestor("test-replaced-run", 1)
-	oldRun, err := ingestor.ingestionTaskSvc.GetTask(t.Context(), taskID)
-	if err != nil {
-		t.Fatalf("load task: %v", err)
-	}
-	if err := db.Model(&entity.IngestionTask{}).Where("id = ?", taskID).Update("pipeline_log_id", "run-new").Error; err != nil {
-		t.Fatalf("start new run: %v", err)
-	}
+	f := newTaskFixture(t)
+	oldRun := f.task(t)
+	f.startNewRun(t)
 
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
-	if !ingestor.runTask(canceled, oldRun) {
+	if !f.ingestor.runTask(canceled, oldRun) {
 		t.Fatal("runTask = false, want the old delivery settled")
 	}
-	var doc entity.Document
-	if err := db.First(&doc, "id = ?", docID).Error; err != nil {
-		t.Fatalf("load document: %v", err)
-	}
-	if doc.Progress < 0 {
-		t.Fatalf("document.progress = %v, want the new run's progress untouched", doc.Progress)
+	if got := f.progress(t); got != 0.4 {
+		t.Fatalf("document.progress = %v, want 0.4 from the new run", got)
 	}
 
-	err = ingestor.settleDocumentResult(t.Context(), oldRun, &taskpkg.TaskContext{}, nil, 1)
+	err := f.ingestor.settleDocumentResult(t.Context(), oldRun, &taskpkg.TaskContext{}, nil, 1)
 	if !errors.Is(err, servicepkg.ErrTaskRunReplaced) {
 		t.Fatalf("settleDocumentResult error = %v, want ErrTaskRunReplaced", err)
 	}
+}
+
+// TestFailLastDeliverySettlesAcceptedStop: the user can stop the task after its
+// last delivery was picked up. No message is left to finalize that stop.
+func TestFailLastDeliverySettlesAcceptedStop(t *testing.T) {
+	f := newTaskFixture(t)
+	running := f.task(t)
+	if _, err := f.ingestor.ingestionTaskSvc.RequestStop(t.Context(), running.ID); err != nil {
+		t.Fatalf("RequestStop: %v", err)
+	}
+
+	f.ingestor.failLastDelivery(t.Context(), NewHeartbeat(running.ID, f.handle, time.Minute), f.handle, running)
+
+	if got := f.task(t).Status; got != common.STOPPED {
+		t.Fatalf("status = %s, want STOPPED", got)
+	}
+	assertSettlement(t, f.handle, 0, 1)
 }
 
 // TestHandleAndExecute_DocumentDuplicateClaimRenewsLease verifies that a redelivered
@@ -624,49 +662,32 @@ func TestHandleAndExecute_DocumentDuplicateClaimRenewsLease(t *testing.T) {
 // not be delivered again must be failed without running it, or another crash
 // would leave it RUNNING for good.
 func TestHandleAndExecute_LastDeliveryFailsTask(t *testing.T) {
-	db := testutil.SetupTestDB(t)
-	defer testutil.ReplaceDBForTest(t, db)()
-	_, _, docID, taskID := testutil.SeedTestData(t, db)
-
-	ingestor := newUnitIngestor("test-last-delivery", 1)
-	ingestor.runDocumentTask = func(context.Context, *entity.IngestionTask) error {
+	f := newTaskFixture(t)
+	f.handle.last = true
+	f.ingestor.runDocumentTask = func(context.Context, *entity.IngestionTask) error {
 		t.Error("the last delivery must not run the task")
 		return nil
 	}
 	progress := &fakeProgressBeginner{}
-	ingestor.progressAttemptStarter = progress
-	handle := &fakeTaskHandle{last: true, msg: common.TaskMessage{TaskID: taskID, TaskType: common.TaskTypeIngestionTask}}
+	f.ingestor.progressAttemptStarter = progress
 
-	ingestor.handleAndExecute(nil, handle)
+	f.ingestor.handleAndExecute(nil, f.handle)
 
 	if len(progress.calls) != 1 {
 		t.Fatalf("progress attempts opened = %d, want 1 to replace the interrupted one", len(progress.calls))
 	}
-	task, err := ingestor.ingestionTaskSvc.GetTask(t.Context(), taskID)
-	if err != nil {
-		t.Fatalf("load task: %v", err)
-	}
+	task := f.task(t)
 	if task.Status != common.FAILED {
 		t.Fatalf("task status = %s, want FAILED", task.Status)
 	}
-	var doc entity.Document
-	if err := db.First(&doc, "id = ?", docID).Error; err != nil {
-		t.Fatalf("load document: %v", err)
+	if got := f.progress(t); got != -1 {
+		t.Fatalf("document.progress = %v, want -1", got)
 	}
-	if doc.Progress != -1 {
-		t.Fatalf("document.progress = %v, want -1", doc.Progress)
+	if got := f.runStatus(t, task); got != string(entity.TaskStatusFail) {
+		t.Fatalf("run status = %q, want FAIL", got)
 	}
-	var run entity.PipelineOperationLog
-	if err := db.First(&run, "id = ?", *task.PipelineLogID).Error; err != nil {
-		t.Fatalf("load run: %v", err)
-	}
-	if run.OperationStatus != string(entity.TaskStatusFail) {
-		t.Fatalf("run status = %q, want FAIL", run.OperationStatus)
-	}
-	if handle.acks.Load() != 1 || handle.nacks.Load() != 0 {
-		t.Fatalf("acks=%d nacks=%d, want 1/0", handle.acks.Load(), handle.nacks.Load())
-	}
-	if !ingestor.claimTask(taskID) {
+	assertSettlement(t, f.handle, 0, 1)
+	if !f.ingestor.claimTask(task.ID) {
 		t.Fatal("claim must be released after failing the task")
 	}
 }
@@ -674,28 +695,18 @@ func TestHandleAndExecute_LastDeliveryFailsTask(t *testing.T) {
 // TestHandleAndExecute_LastDeliveryKeepsLiveTask: the last delivery can reach a
 // task that a worker of this process still runs. That worker settles it.
 func TestHandleAndExecute_LastDeliveryKeepsLiveTask(t *testing.T) {
-	db := testutil.SetupTestDB(t)
-	defer testutil.ReplaceDBForTest(t, db)()
-	_, _, _, taskID := testutil.SeedTestData(t, db)
-
-	ingestor := newUnitIngestor("test-last-delivery-live", 1)
-	if !ingestor.claimTask(taskID) {
+	f := newTaskFixture(t)
+	f.handle.last = true
+	if !f.ingestor.claimTask(f.handle.msg.TaskID) {
 		t.Fatal("first claim should succeed")
 	}
-	handle := &fakeTaskHandle{last: true, msg: common.TaskMessage{TaskID: taskID, TaskType: common.TaskTypeIngestionTask}}
 
-	ingestor.handleAndExecute(nil, handle)
+	f.ingestor.handleAndExecute(nil, f.handle)
 
-	task, err := ingestor.ingestionTaskSvc.GetTask(t.Context(), taskID)
-	if err != nil {
-		t.Fatalf("load task: %v", err)
+	if got := f.task(t).Status; got != common.RUNNING {
+		t.Fatalf("task status = %s, want RUNNING", got)
 	}
-	if task.Status != common.RUNNING {
-		t.Fatalf("task status = %s, want RUNNING", task.Status)
-	}
-	if handle.inProgress.Load() != 1 || handle.acks.Load() != 0 || handle.nacks.Load() != 0 {
-		t.Fatalf("inProgress=%d acks=%d nacks=%d, want 1/0/0", handle.inProgress.Load(), handle.acks.Load(), handle.nacks.Load())
-	}
+	assertSettlement(t, f.handle, 1, 0)
 }
 
 // TestHandleAndExecute_MemoryUnsettledDispositionDefersToDurableRecovery
