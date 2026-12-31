@@ -37,9 +37,17 @@ import (
 // a random port and returns its host/port.
 func newEmbeddedNatsServer(t *testing.T) (string, int) {
 	t.Helper()
-	storeDir := t.TempDir()
+	ns := startNatsServerAt(t, -1, t.TempDir())
+	return "127.0.0.1", ns.Addr().(*net.TCPAddr).Port
+}
+
+// startNatsServerAt starts an in-process JetStream-enabled NATS server on the
+// given port (-1 picks a random one), keeping its state in storeDir.
+func startNatsServerAt(t *testing.T, port int, storeDir string) *server.Server {
+	t.Helper()
 	opts := &server.Options{
-		Port:      -1,
+		Host:      "127.0.0.1",
+		Port:      port,
 		JetStream: true,
 		StoreDir:  storeDir,
 		NoLog:     true,
@@ -72,8 +80,7 @@ func newEmbeddedNatsServer(t *testing.T) (string, int) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	})
-	addr := ns.Addr().(*net.TCPAddr)
-	return "127.0.0.1", addr.Port
+	return ns
 }
 
 // TestPublishTaskDeliversRepeatedTaskIDs: publishing the same task_id twice
