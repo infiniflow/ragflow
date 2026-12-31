@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"strings"
 
+	"ragflow/internal/common"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 )
@@ -64,9 +65,13 @@ var fullSnapshotExcluded = map[string]struct{}{
 	"create_time": {},
 	"update_time": {},
 	"_score":      {},
-	"snapshot":    {},
-	"version":     {},
-	"dataset_id":  {},
+	// ES hit metadata added to Search/Scroll rows: reserved metadata fields
+	// that Elasticsearch refuses inside a bulk request's _source document.
+	"_id":        {},
+	"_index":     {},
+	"snapshot":   {},
+	"version":    {},
+	"dataset_id": {},
 	// The legacy alias of the body is never written: a restored row carrying both
 	// would let the panel submit the stale copy back and silently undo the edit.
 	// The body itself is kept under content_with_weight.
@@ -121,7 +126,9 @@ func FullSnapshot(row map[string]interface{}, meta SnapshotMeta) entity.JSONMap 
 		snapshot[key] = value
 	}
 	meta.SchemaRevision = FullSnapshotSchemaRevision
-	if meta.VectorField == "" {
+	// Structural parent rows carry no vector column; do not name a vector field
+	// the row does not contain.
+	if _, ok := row[meta.VectorField]; meta.VectorField == "" || !ok {
 		meta.VectorField = VectorFieldOf(row)
 	}
 	snapshot[SnapshotMetaKey] = map[string]interface{}{
@@ -169,24 +176,44 @@ func SnapshotRow(snapshot entity.JSONMap) entity.JSONMap {
 		}
 		row[key] = value
 	}
+	// Snapshots written before _id/_index were excluded can already carry ES hit
+	// metadata; strip them on read too so an old snapshot replays cleanly.
+	delete(row, "_id")
+	delete(row, "_index")
 	if err := entity.NormalizeChunkMetadata(row); err != nil {
 		return nil
 	}
 	return row
 }
 
-// FullSnapshotRow returns the recorded row and its metadata, or false for an
-// incomplete snapshot that must be rebuilt. It is the single admission test
-// for every reader that wants to copy rather than rebuild.
+// FullSnapshotRow returns a snapshot that can be copied back without deriving
+// fields. Ordinary chunks need vector and tokens; structural parent rows
+// (hidden, no doc_type_kwd, no parent link) carry neither and are copied as written.
 func FullSnapshotRow(snapshot entity.JSONMap) (entity.JSONMap, SnapshotMeta, bool) {
 	meta := SnapshotMetaOf(snapshot)
-	if meta.SchemaRevision < FullSnapshotSchemaRevision || meta.VectorField == "" {
+	if meta.SchemaRevision < FullSnapshotSchemaRevision {
 		return nil, meta, false
 	}
 	row := SnapshotRow(snapshot)
 	// A partial restore must clear extra when its last value moved out.
 	if row != nil && snapshot["extra"] != nil && row["extra"] == nil {
 		row["extra"] = map[string]any{}
+	}
+	if meta.VectorField == "" {
+		content, _ := row["content_with_weight"].(string)
+		available, ok := numberToInt(row["available_int"])
+		docType, hasDocType := row["doc_type_kwd"].(string)
+		momID, _ := row["mom_id"].(string)
+		// Vectorless rows are only structural parents: parent order or no order,
+		// never a disabled ordinary chunk with a source order.
+		order, hasOrder := numberToInt(row["chunk_order_int"])
+		if strings.TrimSpace(content) == "" || !ok || available != 0 ||
+			(hasDocType && docType != "") || strings.TrimSpace(momID) != "" ||
+			VectorFieldOf(row) != "" ||
+			(hasOrder && order < common.ParentChunkOrderBase) {
+			return nil, meta, false
+		}
+		return row, meta, true
 	}
 	if vector, ok := SnapshotVector(row[meta.VectorField]); !ok || len(vector) == 0 {
 		return nil, meta, false
@@ -282,6 +309,13 @@ func numberToInt(value interface{}) (int, bool) {
 		return int(typed), true
 	case float32:
 		return int(typed), true
+	case json.Number:
+		if parsed, err := typed.Int64(); err == nil {
+			return int(parsed), true
+		}
+		if parsed, err := typed.Float64(); err == nil {
+			return int(parsed), true
+		}
 	}
 	return 0, false
 }

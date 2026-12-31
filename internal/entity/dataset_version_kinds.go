@@ -34,6 +34,10 @@ const (
 	// feature first observed it, seeded lazily. It is what a restore to "the
 	// initial state" resolves to.
 	DatasetVersionKindBaseline = "baseline"
+	// DatasetVersionKindCheckpoint is a complete, immutable restore baseline
+	// written for legacy datasets whose early history could not be reconstructed.
+	// Versions before it stay visible but cannot be restored.
+	DatasetVersionKindCheckpoint = "checkpoint"
 	// DatasetVersionKindDatasetConfig is a change to the dataset's own
 	// configuration. It is spelled dataset_config to read as the counterpart of
 	// document_config. It names a kind, not the snapshots: those live in
@@ -147,8 +151,8 @@ const (
 // configuration instead of copying it.
 func DatasetVersionKindRecordsState(kind string) bool {
 	switch kind {
-	case DatasetVersionKindBaseline, DatasetVersionKindDatasetConfig,
-		DatasetVersionKindRestore:
+	case DatasetVersionKindBaseline, DatasetVersionKindCheckpoint,
+		DatasetVersionKindDatasetConfig, DatasetVersionKindRestore:
 		return true
 	}
 	return false
@@ -160,8 +164,8 @@ func DatasetVersionKindRecordsState(kind string) bool {
 // a configuration change inherit it through DatasetVersion.DocumentsHash.
 func DatasetVersionKindEstablishesDocuments(kind string) bool {
 	switch kind {
-	case DatasetVersionKindBaseline, DatasetVersionKindUpload,
-		DatasetVersionKindDelete, DatasetVersionKindRestore:
+	case DatasetVersionKindBaseline, DatasetVersionKindCheckpoint,
+		DatasetVersionKindUpload, DatasetVersionKindDelete, DatasetVersionKindRestore:
 		return true
 	}
 	return false

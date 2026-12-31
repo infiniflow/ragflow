@@ -120,9 +120,16 @@ func (u *docStateUpdater) apply(ctx context.Context, r *taskpkg.PipelineResult) 
 	// parent rows and compiled products carry the same document and are
 	// written into the engine by the same run, so treating them as "not kept"
 	// would tombstone them the moment the parse lands.
-	dropped, err := recordParseVersion(ctx, u.db, r.DocID, r.KbID, r.DocName, r.WrittenChunkIDs, r.DatasetVersion)
+	dropped, retained, err := recordParseVersionWithRetained(ctx, u.db, r.DocID, r.KbID, r.DocName, r.WrittenChunkIDs, r.DatasetVersion)
 	if err != nil {
 		return err
+	}
+	if len(retained) > 0 {
+		// Best effort: retained rows are open chunks, but may include a
+		// concurrent non-source row; the next parse recomputes counters.
+		if err := u.docSvc.ApplyDocCounts(ctx, r.DocID, r.KbID, r.ChunkCount+len(retained), r.TokenConsumption, r.Duration); err != nil {
+			common.Warn(fmt.Sprintf("failed to adjust doc counts for retained chunks: %v", err))
+		}
 	}
 	u.removeDroppedChunks(ctx, r, dropped)
 	return nil
@@ -172,15 +179,15 @@ func (u *docStateUpdater) removeDroppedChunks(ctx context.Context, r *taskpkg.Pi
 //
 // Two things have to happen here rather than inside the executor:
 //
-//   - the version's counters come from the dataset row, and the row only reaches
-//     its post-parse counts after ApplyDocCounts above;
 //   - a re-parse replaces the document's chunk set, so the chunks the new run did
 //     not produce have to be tombstoned before the version that describes the
 //     result. Chunk ids are derived from the text, so anything the run left out is
 //     a chunk that disappeared; without the tombstone a replay of this version
 //     would rebuild it from its last content row. keptChunkIDs is every row the
 //     run wrote — source chunks, parent rows and compiled products — because all
-//     of them exist in the document's history as open chunks.
+//     of them exist in the document's history as open chunks;
+//   - chunks retained by a newer settled row are excluded from the diff and
+//     reported so the caller can include them in the document counters.
 //
 // The version also has to follow the chunk baselines the parser wrote: a restore
 // replays the chunk history up to the version's own anchor, and an anchor taken
@@ -210,16 +217,24 @@ func (u *docStateUpdater) removeDroppedChunks(ctx context.Context, r *taskpkg.Pi
 // number no version names, and the replay reads past those rows: the document
 // keeps the state its last successful version recorded.
 func recordParseVersion(ctx context.Context, db *gorm.DB, docID, datasetID, docName string, keptChunkIDs []string, pinnedVersion int64) ([]string, error) {
+	dropped, _, err := recordParseVersionWithRetained(ctx, db, docID, datasetID, docName, keptChunkIDs, pinnedVersion)
+	return dropped, err
+}
+
+// recordParseVersionWithRetained also returns chunks dropped by this run that
+// were retained because a newer settled row owns them.
+func recordParseVersionWithRetained(ctx context.Context, db *gorm.DB, docID, datasetID, docName string, keptChunkIDs []string, pinnedVersion int64) ([]string, []string, error) {
 	if docID == "" || datasetID == "" || db == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	writeCtx := context.WithoutCancel(ctx)
 
 	openIDs, err := chunkversion.OpenChunkIDs(writeCtx, db, docID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to list the chunk history of document %s: %w", docID, err)
+		return nil, nil, fmt.Errorf("failed to list the chunk history of document %s: %w", docID, err)
 	}
 	dropped := missingIDs(openIDs, keptChunkIDs)
+	var retained []string
 	// anchor is the one number this run occupies. A run that wrote chunks pinned
 	// it before writing them; any other run takes one here, and the version row
 	// below carries it too, so every run advances the dataset by exactly one.
@@ -227,9 +242,42 @@ func recordParseVersion(ctx context.Context, db *gorm.DB, docID, datasetID, docN
 	if anchor <= 0 {
 		reserved, reserveErr := datasetversion.ReserveVersion(writeCtx, db, datasetID)
 		if reserveErr != nil {
-			return nil, fmt.Errorf("failed to reserve a dataset version for document %s: %w", docID, reserveErr)
+			return nil, nil, fmt.Errorf("failed to reserve a dataset version for document %s: %w", docID, reserveErr)
 		}
 		anchor = reserved
+	}
+	if anchor > 0 && len(dropped) > 0 {
+		// A chunk whose settled history already holds a row at a newer dataset
+		// version was changed after this run reserved its anchor (a concurrent
+		// edit or add, or a removal). The anchor of this parse is older than that
+		// change, so a tombstone here would lose to the newer row at every replay
+		// anchor >= that change while the engine row was still deleted. Leave
+		// those chunks to the newer state and delete only what this run owns.
+		//
+		// Known assumption: if a concurrent parse of this document keeps an
+		// unchanged chunk, AppendParseBaseline deduplicates it and writes no row
+		// at that newer anchor, so this guard cannot see it; concurrent parses
+		// must not rely on retaining the same unchanged chunk id.
+		modified, modErr := chunkversion.ChunksModifiedAfter(writeCtx, db, docID, anchor, dropped)
+		if modErr != nil {
+			return nil, nil, fmt.Errorf("failed to check the chunk history of document %s before tombstones: %w", docID, modErr)
+		}
+		if len(modified) > 0 {
+			owned := make([]string, 0, len(dropped))
+			for _, chunkID := range dropped {
+				if _, newer := modified[chunkID]; newer {
+					retained = append(retained, chunkID)
+					continue
+				}
+				owned = append(owned, chunkID)
+			}
+			dropped = owned
+		}
+		if len(retained) > 0 {
+			// A tombstone settling between OpenChunkIDs and ChunksModifiedAfter
+			// must not be counted as retained; keep only chunks still open now.
+			retained = chunkversion.FilterOpenChunkIDs(writeCtx, db, docID, retained)
+		}
 	}
 	if anchor > 0 && len(dropped) > 0 {
 		// The tombstones belong to this run, so they carry its number: a replay
@@ -239,11 +287,9 @@ func recordParseVersion(ctx context.Context, db *gorm.DB, docID, datasetID, docN
 		// two can share the dataset number.
 		// No actor: a re-parse dropped these chunks, so the history credits the
 		// parse rather than a person.
+		// Close-time tombstones are best effort so a history hiccup does not block
+		// version close; note a lost tombstone lets replay rebuild dropped chunks.
 		if err := chunkversion.AppendTombstones(writeCtx, db, datasetID, docID, anchor, dropped, ""); err != nil {
-			// The run's version row is written below on the same number, so a lost
-			// tombstone makes that version keep describing the chunks it dropped -
-			// a restore of it would bring them back. Logged, not returned: the parse
-			// did succeed and the rows are already gone from the engine.
 			common.Warn("Ingestion: failed to record the chunks the parse dropped",
 				zap.String("dataset_id", datasetID),
 				zap.String("document_id", docID),
@@ -251,8 +297,8 @@ func recordParseVersion(ctx context.Context, db *gorm.DB, docID, datasetID, docN
 				zap.Error(err))
 		}
 	}
-	// A parse that produced no chunks still needs a history row, or a restore
-	// cannot tell it from a lost history. Best effort, like the per-batch baselines.
+	// A parse that produced no chunks still needs a history row; best effort
+	// for the same reason as the close-time tombstones above.
 	if anchor > 0 && len(keptChunkIDs) == 0 {
 		if err := chunkversion.AppendEmptyParseBaseline(writeCtx, db, datasetID, anchor, docID); err != nil {
 			common.Warn("Ingestion: failed to record that the parse produced no chunks",
@@ -300,9 +346,9 @@ func recordParseVersion(ctx context.Context, db *gorm.DB, docID, datasetID, docN
 		)
 	}
 	if err != nil {
-		return dropped, err
+		return dropped, retained, err
 	}
-	return dropped, datasetversion.FlushStates(writeCtx, db, datasetID, version)
+	return dropped, retained, datasetversion.FlushStates(writeCtx, db, datasetID, version)
 }
 
 // missingIDs returns the ids of `known` that `kept` does not contain.

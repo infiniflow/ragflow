@@ -57,6 +57,7 @@ func IsContentKind(kind string) bool {
 // a row whose kind is not one this build writes describes a state it cannot read.
 var recordedVersionKinds = map[string]struct{}{
 	entity.DatasetVersionKindBaseline:         {},
+	entity.DatasetVersionKindCheckpoint:       {},
 	entity.DatasetVersionKindUpload:           {},
 	entity.DatasetVersionKindDelete:           {},
 	entity.DatasetVersionKindParse:            {},

@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"ragflow/internal/common"
+	"ragflow/internal/engine"
 	enginetypes "ragflow/internal/engine/types"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
 	"ragflow/internal/ingestion/knowledge_compile"
@@ -122,12 +123,13 @@ func (s *DocumentService) loadAvailabilityToggleChunkIDs(ctx context.Context, in
 	for offset := 0; ; offset += sourceChunkAvailabilityBatchSize {
 		searchCtx, cancel := context.WithTimeout(ctx, cleanupBatchTimeout)
 		result, err := s.docEngine.Search(searchCtx, &enginetypes.SearchRequest{
-			IndexNames:   []string{indexName},
-			KbIDs:        []string{datasetID},
-			Offset:       offset,
-			Limit:        sourceChunkAvailabilityBatchSize,
-			SelectFields: []string{"id", "compile_kwd", "type_kwd", "toc_kwd"},
-			Filter:       map[string]any{"doc_id": []string{documentID}},
+			IndexNames:                []string{indexName},
+			KbIDs:                     []string{datasetID},
+			Offset:                    offset,
+			Limit:                     sourceChunkAvailabilityBatchSize,
+			SelectFields:              []string{"id", "compile_kwd", "type_kwd", "toc_kwd"},
+			IncludeCompilationMarkers: true,
+			Filter:                    map[string]any{"doc_id": []string{documentID}},
 		})
 		cancel()
 		if err != nil {
@@ -163,6 +165,33 @@ type noRefreshChunkDeleter interface {
 
 type chunkIndexRefresher interface {
 	RefreshChunkIndex(ctx context.Context, index string) error
+}
+
+func (s *DocumentService) loadSourceChunkIDs(ctx context.Context, indexName, datasetID, documentID string, includeUnavailable bool) ([]string, error) {
+	ids := make([]string, 0)
+	err := engine.WalkRows(ctx, s.docEngine, &enginetypes.SearchRequest{
+		IndexNames:                []string{indexName},
+		KbIDs:                     []string{datasetID},
+		Limit:                     sourceChunkAvailabilityBatchSize,
+		SelectFields:              []string{"id", "compile_kwd", "type_kwd"},
+		IncludeCompilationMarkers: true,
+		Filter:                    map[string]any{"doc_id": []string{documentID}},
+		IncludeUnavailable:        includeUnavailable,
+	}, func(page []map[string]interface{}) error {
+		for _, row := range page {
+			if enginetypes.IsNavigationRow(row) || enginetypes.IsCompilationRow(row) {
+				continue
+			}
+			if id := strings.TrimSpace(documentStoreString(row["id"])); id != "" {
+				ids = append(ids, id)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return ids, nil
 }
 
 func (s *DocumentService) deleteSourceChunks(ctx context.Context, indexName, datasetID string, ids []string) error {

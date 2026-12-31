@@ -22,7 +22,15 @@ import (
 	"context"
 
 	"gorm.io/gorm"
+
+	"ragflow/internal/engine"
+	"ragflow/internal/entity"
 )
+
+// ChunkHistoryAvailable is false: the community edition keeps no chunk history.
+func ChunkHistoryAvailable() bool {
+	return false
+}
 
 // AppendParseBaseline records nothing: the community edition keeps no chunk
 // history.
@@ -36,11 +44,6 @@ func AppendEmptyParseBaseline(context.Context, *gorm.DB, string, int64, string) 
 	return nil
 }
 
-// AppendAddBaseline records nothing: the community edition keeps no chunk
-// history, so a manually added chunk has no timeline to start.
-func AppendAddBaseline(context.Context, *gorm.DB, string, string, string, int64, SnapshotMeta, map[string]interface{}, string) {
-}
-
 // HasEmptyParseMarker has no history to consult: the community edition keeps no
 // parse marker, so a restored empty document reads as unparsed.
 func HasEmptyParseMarker(context.Context, *gorm.DB, string) (bool, error) {
@@ -49,6 +52,32 @@ func HasEmptyParseMarker(context.Context, *gorm.DB, string) (bool, error) {
 
 // OpenChunkIDs has no history to consult.
 func OpenChunkIDs(context.Context, *gorm.DB, string) ([]string, error) {
+	return nil, nil
+}
+
+// MarkPreHistoryChunksRemoved records nothing in this edition.
+func MarkPreHistoryChunksRemoved(context.Context, *gorm.DB, string, string, int64) error {
+	return nil
+}
+
+// DeleteTombstonesAt records nothing in this edition.
+func DeleteTombstonesAt(context.Context, *gorm.DB, string, string, int64) error {
+	return nil
+}
+
+// FilterOpenChunkIDs keeps the input: this edition has no chunk history.
+func FilterOpenChunkIDs(_ context.Context, _ *gorm.DB, _ string, chunkIDs []string) []string {
+	return chunkIDs
+}
+
+// EnsureLegacyBaseline records nothing in this edition.
+func EnsureLegacyBaseline(context.Context, *gorm.DB, engine.DocEngine, *entity.Knowledgebase, string) error {
+	return nil
+}
+
+// ChunksModifiedAfter reports none: without a history there is no newer row to
+// guard a tombstone against.
+func ChunksModifiedAfter(context.Context, *gorm.DB, string, int64, []string) (map[string]struct{}, error) {
 	return nil, nil
 }
 

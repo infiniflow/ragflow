@@ -108,12 +108,13 @@ func (s *DocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.K
 	// intents whose object is actually gone: an intent that outlives its object is
 	// what lets the sweep finish a removal this process could not.
 	discardBlobs := func() {
+		cleanupCtx := context.WithoutCancel(ctx)
 		for _, blob := range staged {
-			if rmErr := storage.RemoveBlob(ctx, storageImpl, kb.ID, blob.location); rmErr != nil {
+			if rmErr := storage.RemoveBlob(cleanupCtx, storageImpl, kb.ID, blob.location); rmErr != nil {
 				common.Warn(fmt.Sprintf("UploadLocalDocuments: failed to remove blob %s/%s, keeping its intent: %v", kb.ID, blob.location, rmErr))
 				continue
 			}
-			blobIntentDiscard(ctx, blob.intents)
+			blobIntentDiscard(cleanupCtx, blob.intents)
 		}
 	}
 	for _, fh := range files {
@@ -167,7 +168,7 @@ func (s *DocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.K
 			// This file never reached storage, so its intent has no object to
 			// outlive; the files already staged stay, they are still part of the
 			// batch the transaction below commits.
-			blobIntentDiscard(ctx, intentIDs)
+			blobIntentDiscard(context.WithoutCancel(ctx), intentIDs)
 			errMsgs = append(errMsgs, fh.Filename+": "+putErr.Error())
 			continue
 		}
@@ -203,6 +204,11 @@ func (s *DocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.K
 	// version that cannot be written takes the documents with it instead of
 	// producing content no restore can reach.
 	txErr := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// The dataset may predate the version history: record its baseline from
+		// the state the upload started from, before the documents below exist.
+		if err := datasetversion.EnsureBaseline(ctx, tx, kb.ID, userID); err != nil {
+			return err
+		}
 		for _, p := range prepared {
 			if err := s.insertDocumentTx(ctx, tx, p.doc); err != nil {
 				return fmt.Errorf("%s: %w", p.name, err)
@@ -287,6 +293,9 @@ func (s *DocumentService) UploadEmptyDocument(ctx context.Context, kb *entity.Kn
 	// commit: an addition the history cannot name would be content no restore can
 	// reach.
 	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := datasetversion.EnsureBaseline(ctx, tx, kb.ID, userID); err != nil {
+			return err
+		}
 		if err := s.insertDocumentTx(ctx, tx, doc); err != nil {
 			return err
 		}
@@ -540,13 +549,16 @@ func (s *DocumentService) UploadWebDocument(ctx context.Context, kb *entity.Know
 		return nil, common.CodeServerError, intentErr
 	}
 	if err = storageImpl.Put(ctx, kb.ID, location, blob); err != nil {
-		blobIntentDiscard(ctx, intentIDs)
+		blobIntentDiscard(context.WithoutCancel(ctx), intentIDs)
 		return nil, common.CodeServerError, err
 	}
 
 	selection, parserConfig := resolveDocumentParser(ctx, kb, filename, filetype, kb.ParserConfig)
 	doc := s.newDatasetDocument(kb, userID, filename, location, string(filetype), selection, parserConfig, "web", int64(len(blob)), blob)
 	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := datasetversion.EnsureBaseline(ctx, tx, kb.ID, userID); err != nil {
+			return err
+		}
 		if err := s.insertDocumentTx(ctx, tx, doc); err != nil {
 			return err
 		}
@@ -568,10 +580,11 @@ func (s *DocumentService) UploadWebDocument(ctx context.Context, kb *entity.Know
 		// rolled back, so a refused upload leaves nothing in storage either. A
 		// removal that does not finish keeps its intent - the sweep is then what
 		// takes the object, and dropping the record would leave it unfindable.
-		if rmErr := storage.RemoveBlob(ctx, storageImpl, kb.ID, location); rmErr != nil {
+		cleanupCtx := context.WithoutCancel(ctx)
+		if rmErr := storage.RemoveBlob(cleanupCtx, storageImpl, kb.ID, location); rmErr != nil {
 			common.Warn(fmt.Sprintf("UploadWebDocument: failed to remove blob %s/%s, keeping its intent: %v", kb.ID, location, rmErr))
 		} else {
-			blobIntentDiscard(ctx, intentIDs)
+			blobIntentDiscard(cleanupCtx, intentIDs)
 		}
 		return nil, common.CodeServerError, err
 	}

@@ -18,6 +18,7 @@ package task
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -109,6 +110,16 @@ func (w *chunkIndexWriter) insertBatch(ctx context.Context, insert InsertFunc, s
 		_, err := insert(ctx, batch, w.baseName, w.datasetID)
 		if err == nil {
 			return nil
+		}
+		// A baseline failure happens after the engine insert already succeeded
+		// and its own history retries were spent: do not re-upsert the engine
+		// batch. Preserve cancellation so the task is stopped.
+		var baselineErr *parseBaselineError
+		if errors.As(err, &baselineErr) {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return fmt.Errorf("insert chunk batch %d-%d canceled: %w", start, end, errors.Join(ctxErr, err))
+			}
+			return fmt.Errorf("insert chunk batch %d-%d: %w", start, end, err)
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr

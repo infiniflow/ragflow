@@ -1329,6 +1329,7 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 			vectorData = matchDense.EmbeddingData
 		}
 
+		needCompilation := req.IncludeCompilationMarkers && !isSkillIndex && !isMemoryIndex
 		for _, tableName := range tableNames {
 			tbl, err := db.GetTable(tableName)
 			if err != nil {
@@ -1347,13 +1348,32 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 			if mergeMemoryOrder {
 				tableOutputColumns = unionSortColumns(tableOutputColumns, orderBy)
 			}
-			tableOutputColumns, tableColumns, err := resolveTableColumns(tbl, tableOutputColumns, filterCopy)
+			tableOutputColumns, tableColumns, err := resolveTableColumns(tbl, tableOutputColumns, filterCopy, needCompilation)
 			if err != nil {
 				common.Warn("Failed to load Infinity columns for search", zap.String("tableName", tableName), zap.Error(err))
 				if queryErr == nil {
 					queryErr = fmt.Errorf("load columns for %s: %w", tableName, err)
 				}
 				continue
+			}
+			if needCompilation && len(tableColumns) > 0 {
+				markerFields := []string{"compile_kwd", "type_kwd", "compilation_template_kind_kwd"}
+				filtered := make([]string, 0, len(tableOutputColumns)+len(markerFields))
+				for _, field := range tableOutputColumns {
+					isMarker := slices.Contains(markerFields, field)
+					if isMarker {
+						if _, ok := tableColumns[field]; !ok {
+							continue
+						}
+					}
+					filtered = append(filtered, field)
+				}
+				for _, field := range markerFields {
+					if _, ok := tableColumns[field]; ok && !slices.Contains(filtered, field) {
+						filtered = append(filtered, field)
+					}
+				}
+				tableOutputColumns = filtered
 			}
 			tableFilterParts := append([]string(nil), filterParts...)
 			if len(filterCopy) > 0 {
@@ -2966,10 +2986,10 @@ func (e *Engine) GetScores(knnResult map[string]interface{}) map[string]float64 
 
 // Wildcards and optional object columns depend on the physical table.
 // Ordinary projections avoid the extra ShowColumns request.
-func resolveTableColumns(table *infinity.Table, fields []string, filter map[string]any) ([]string, columnSet, error) {
+func resolveTableColumns(table *infinity.Table, fields []string, filter map[string]any, needColumns bool) ([]string, columnSet, error) {
 	wildcard := hasPartialWildcard(fields)
 	objects := slices.ContainsFunc(fields, isChunkObjectColumn)
-	if !wildcard && !objects && !hasJSONListFilter(filter) {
+	if !wildcard && !objects && !hasJSONListFilter(filter) && !needColumns {
 		return fields, nil, nil
 	}
 	columns, err := loadTableColumns(table)
@@ -3014,6 +3034,10 @@ func buildSearchOutputColumns(req *types.SearchRequest, isSkillIndex, isMemoryIn
 	// Allow caller to override output columns (used by KG search, etc.).
 	if len(req.SelectFields) > 0 {
 		outputColumns = convertSelectFields(req.SelectFields, false, isMemoryIndex)
+	}
+	if req.IncludeVectors && !isSkillIndex && !isMemoryIndex {
+		// q_*_vec is expanded against the table's real columns below.
+		outputColumns = append(outputColumns, "q_*_vec")
 	}
 
 	// Infinity binds a "_score" projection to SCORE(), which it allows only with

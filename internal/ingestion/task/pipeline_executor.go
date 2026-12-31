@@ -146,6 +146,13 @@ type noRefreshChunkInserter interface {
 	InsertChunksNoRefresh(ctx context.Context, chunks []map[string]interface{}, baseName string, datasetID string, language string) ([]string, error)
 }
 
+// parseBaselineError marks a failed history write after engine chunks landed,
+// so compensation does not delete durable rows.
+type parseBaselineError struct{ err error }
+
+func (e *parseBaselineError) Error() string { return e.err.Error() }
+func (e *parseBaselineError) Unwrap() error { return e.err }
+
 // insertChunksForIngestion writes non-final chunks through the engine's
 // no-refresh path when it offers one, falling back to the plain inserter
 // otherwise.
@@ -171,7 +178,11 @@ func insertChunksForIngestion(eng engine.DocEngine, db *gorm.DB, language string
 		} else {
 			ids, err = eng.InsertChunks(ctx, chunks, baseName, datasetID, language)
 		}
-		recordParseBaseline(ctx, db, anchor, datasetID, meta, chunks, err)
+		if err == nil {
+			if histErr := recordParseBaselineWithRetry(ctx, db, anchor, datasetID, meta, chunks); histErr != nil {
+				err = &parseBaselineError{err: histErr}
+			}
+		}
 		return ids, err
 	}
 }
@@ -185,9 +196,44 @@ func insertFinalChunksForIngestion(eng engine.DocEngine, db *gorm.DB, language s
 		// compiled rows, and writing them whole would drop their verdict.
 		kccommon.CarryOver(ctx, eng, baseName, datasetID, chunks)
 		ids, err := eng.InsertChunks(ctx, chunks, baseName, datasetID, language)
-		recordParseBaseline(ctx, db, anchor, datasetID, meta, chunks, err)
+		if err == nil {
+			if histErr := recordParseBaselineWithRetry(ctx, db, anchor, datasetID, meta, chunks); histErr != nil {
+				err = &parseBaselineError{err: histErr}
+			}
+		}
 		return ids, err
 	}
+}
+
+// recordParseBaselineWithRetry retries failed history baselines a few times
+// without re-running the main engine chunk insert. AppendParseBaseline skips
+// chunks already baselined at this anchor, so retries do not duplicate landed rows.
+func recordParseBaselineWithRetry(ctx context.Context, db *gorm.DB, anchor *parseBaselineAnchor, datasetID string, meta chunkversion.SnapshotMeta, chunks []map[string]any) error {
+	const attempts = 3
+	var err error
+	for attempt := 1; attempt <= attempts; attempt++ {
+		err = recordParseBaseline(ctx, db, anchor, datasetID, meta, chunks)
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		if attempt == attempts {
+			break
+		}
+		delay := time.Duration(attempt) * 100 * time.Millisecond
+		common.Warn("Ingestion: parse baseline write failed, retrying history write only",
+			zap.Int("attempt", attempt),
+			zap.Int("max_attempts", attempts),
+			zap.Duration("delay", delay),
+			zap.Error(err))
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return err
 }
 
 // parseBaselineAnchor is the dataset version number a parse anchors its chunk
@@ -208,25 +254,35 @@ type parseBaselineAnchor struct {
 	version int64
 }
 
-// number returns the number the run's baselines are anchored at, reserving it on
-// the first batch. Zero means no number could be taken; the baselines are then
-// skipped (a chunk with no history is still a chunk).
-func (a *parseBaselineAnchor) number(ctx context.Context, db *gorm.DB, datasetID string) int64 {
+// reserve returns the run's anchor number, reserving it on the first call. A
+// reservation error is returned so the caller can fail and retry the batch
+// instead of closing a parse version with no usable chunk history.
+func (a *parseBaselineAnchor) reserve(ctx context.Context, db *gorm.DB, datasetID string) (int64, error) {
 	if a == nil || db == nil || datasetID == "" {
-		return 0
+		return 0, nil
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.version > 0 {
-		return a.version
+		return a.version, nil
 	}
 	version, err := datasetversion.ReserveVersion(ctx, db, datasetID)
+	if err != nil {
+		return 0, fmt.Errorf("reserve the parse history anchor of dataset %s: %w", datasetID, err)
+	}
+	a.version = version
+	return version, nil
+}
+
+// number is the non-failing form for best-effort anchor users (such as wiki
+// staging) that treat an unavailable anchor as "no history".
+func (a *parseBaselineAnchor) number(ctx context.Context, db *gorm.DB, datasetID string) int64 {
+	version, err := a.reserve(ctx, db, datasetID)
 	if err != nil {
 		common.Warn("Ingestion: failed to reserve a dataset version for the parse baseline",
 			zap.String("dataset_id", datasetID), zap.Error(err))
 		return 0
 	}
-	a.version = version
 	return version
 }
 
@@ -241,29 +297,32 @@ func (a *parseBaselineAnchor) Version() int64 {
 	return a.version
 }
 
-// recordParseBaseline stores version 0 of the chunks a batch just wrote.
-//
-// Without it a chunk nobody edits has no history at all, and a content version
-// could not put it back once the document is removed: the parser writes the
-// engine row and moves on. A failure only logs — the chunk content is already
-// indexed, and the history is an observation of it rather than a precondition.
+// recordParseBaseline stores the parse baseline of the chunks a batch just
+// wrote. Transient failures are retried by recordParseBaselineWithRetry; if they
+// persist the run fails and its reserved anchor never closes a version row.
 //
 // The anchor is taken before the parse finishes because the run's version row is
 // recorded once the whole document is written and has to include every baseline
 // it covers; it is reserved rather than recorded because a version row per batch
 // would fill the history with entries describing a run that has not finished.
-func recordParseBaseline(ctx context.Context, db *gorm.DB, anchor *parseBaselineAnchor, datasetID string, meta chunkversion.SnapshotMeta, chunks []map[string]any, insertErr error) {
-	if insertErr != nil || len(chunks) == 0 || db == nil {
-		return
+func recordParseBaseline(ctx context.Context, db *gorm.DB, anchor *parseBaselineAnchor, datasetID string, meta chunkversion.SnapshotMeta, chunks []map[string]any) error {
+	if len(chunks) == 0 || db == nil {
+		return nil
 	}
-	datasetVersion := anchor.number(ctx, db, datasetID)
+	if !chunkversion.ChunkHistoryAvailable() {
+		return nil
+	}
+	datasetVersion, err := anchor.reserve(ctx, db, datasetID)
+	if err != nil {
+		return err
+	}
 	if datasetVersion <= 0 {
-		return
+		return nil
 	}
 	if err := chunkversion.AppendParseBaseline(ctx, db, datasetID, datasetVersion, meta, chunks); err != nil {
-		common.Warn("Ingestion: failed to record the parse baseline of the chunks",
-			zap.String("dataset_id", datasetID), zap.Error(err))
+		return fmt.Errorf("record the parse baseline of dataset %s at version %d: %w", datasetID, datasetVersion, err)
 	}
+	return nil
 }
 
 // NewPipelineExecutor builds the executor for one document run. deps carries
@@ -477,6 +536,13 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, pipelineOutput map
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if s.taskCtx != nil && s.deps != nil && !s.taskCtx.IsDebug() {
+		// Queued or worker-side parses bypass StartParseDocuments, so capture the
+		// pre-history baseline in the worker right before the document's rows move.
+		if err := chunkversion.EnsureLegacyBaseline(ctx, s.deps.DB, s.deps.Engine, &s.taskCtx.KB, s.taskCtx.Doc.ID); err != nil {
+			return nil, fmt.Errorf("capture the legacy chunk baseline before indexing: %w", err)
+		}
+	}
 
 	chunks, err := s.prepareIndexChunks(ctx, pipelineOutput)
 	if err != nil {
@@ -545,6 +611,19 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, pipelineOutput map
 	finishIndexWrite()
 	reportIndexStep(ctx, indexWriteStart, fmt.Sprintf("Write chunks | count=%d", len(indexChunks)), indexWriteErr)
 	if indexWriteErr != nil {
+		var baselineErr *parseBaselineError
+		if errors.As(indexWriteErr, &baselineErr) {
+			// Keep these indexed rows rather than compensating by deleting them;
+			// the run ends failed (or cancelled upstream if ctx was cancelled).
+			// Their image references are now live in the engine, so the upload
+			// journal must not settle as unpublished.
+			component.ImageUploadRunFromContext(ctx).DeferSettlement()
+			common.Warn("Ingestion: chunks were indexed but their parse baseline could not be recorded; keeping the indexed rows for a later re-parse",
+				zap.String("document_id", s.taskCtx.Doc.ID),
+				zap.String("dataset_id", s.taskCtx.Doc.KbID),
+				zap.Error(indexWriteErr))
+			return nil, fmt.Errorf("write chunks: %w", indexWriteErr)
+		}
 		if cleanupErr := s.compensateFailedIndexWrite(ctx, indexChunks[:submitted], previous.ids); cleanupErr != nil {
 			component.ImageUploadRunFromContext(ctx).DeferSettlement()
 			return nil, fmt.Errorf("write chunks: %w; compensate partial index write: %v", indexWriteErr, cleanupErr)
@@ -752,13 +831,7 @@ func (s *PipelineExecutor) terminalDuration(start time.Time) float64 {
 // builtInMetadataFromParserConfig extracts the built-in metadata config
 // (update_time / file_name) and whether auto-metadata is enabled from the
 // component-scoped Extractor node's modular metadata config. Legacy flat
-// fields (enable_metadata / metadata_config / built_in_metadata at either the
-// top level or on the node) are intentionally not supported.
-// builtInMetadataFromParserConfig extracts the built-in metadata config
-// (update_time / file_name) and whether auto-metadata is enabled from the
-// component-scoped Extractor node's modular metadata config. Legacy flat
-// fields (enable_metadata / metadata_config / built_in_metadata at either the
-// top level or on the node) are intentionally not supported.
+// fields are intentionally not supported.
 //
 // The config lookup and the field-list normalisation live in common (see
 // ExtractorMetadataConfig / MetadataRawFieldList) so the ingestion pipeline and the agentic
@@ -908,13 +981,7 @@ func (s *PipelineExecutor) recordDocumentWikiStagingVersions(ctx context.Context
 		return nil
 	}
 	kb := &s.taskCtx.KB
-	// The rows belong to the version this run reserved, not to whatever the head
-	// is: the run's version row is written after the whole document is indexed, and
-	// recording them under the head would put them one version too early.
-	version := s.historyAnchor.number(ctx, s.deps.DB, kb.ID)
-	if version <= 0 {
-		return nil
-	}
+	// Filter before reserving so runs without wiki rows do not consume a number.
 	rows := make([]map[string]any, 0)
 	for _, chunk := range chunks {
 		if enginetypes.IsWikiStagingRow(chunk) {
@@ -922,6 +989,13 @@ func (s *PipelineExecutor) recordDocumentWikiStagingVersions(ctx context.Context
 		}
 	}
 	if len(rows) == 0 {
+		return nil
+	}
+	// The rows belong to the version this run reserved, not to whatever the head
+	// is: the run's version row is written after the whole document is indexed, and
+	// recording them under the head would put them one version too early.
+	version := s.historyAnchor.number(ctx, s.deps.DB, kb.ID)
+	if version <= 0 {
 		return nil
 	}
 	language := ""

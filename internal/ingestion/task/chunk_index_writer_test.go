@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 )
@@ -44,6 +45,101 @@ func TestChunkIndexWriter_EmptyChunks(t *testing.T) {
 	}
 	if !called {
 		t.Fatal("insertFunc was not called for empty chunks")
+	}
+}
+
+// TestChunkIndexWriterKeepsParseBaselineErrorAfterRetries pins that a baseline
+// insert is not retried by the writer on a baseline failure (history retries
+// belong to the baseline writer), and the typed error survives wrapping so the
+// caller skips index compensation.
+func TestChunkIndexWriterDoesNotRetryEngineInsertOnBaselineError(t *testing.T) {
+	calls := 0
+	w := newChunkIndexWriter(
+		func(context.Context, []map[string]any, string, string) ([]string, error) {
+			calls++
+			return nil, &parseBaselineError{err: errors.New("history write refused")}
+		},
+		"base",
+		"kb-1",
+		3,
+	)
+	_, err := w.Write(t.Context(), make([]map[string]any, 2))
+	if err == nil {
+		t.Fatal("Write returned nil error for a baseline failure")
+	}
+	if calls != 1 {
+		t.Fatalf("insert attempts = %d, want 1 (no main engine re-upsert on baseline failure)", calls)
+	}
+	var baselineErr *parseBaselineError
+	if !errors.As(err, &baselineErr) {
+		t.Fatalf("error = %v, want parseBaselineError preserved", err)
+	}
+}
+
+// cancelInBackoffContext lets the writer's pre-attempt ctx.Err() checks pass
+// and reports cancellation only when it waits on Done during backoff.
+type cancelInBackoffContext struct {
+	context.Context
+	calls int
+	once  sync.Once
+	done  chan struct{}
+}
+
+func (c *cancelInBackoffContext) Err() error {
+	c.calls++
+	if c.calls >= 3 {
+		return context.Canceled
+	}
+	return nil
+}
+
+func (c *cancelInBackoffContext) Done() <-chan struct{} {
+	if c.calls >= 2 {
+		c.once.Do(func() { close(c.done) })
+	}
+	return c.done
+}
+
+func TestChunkIndexWriterEngineErrorReturnsCanceledInBackoff(t *testing.T) {
+	calls := 0
+	w := newChunkIndexWriter(
+		func(context.Context, []map[string]any, string, string) ([]string, error) {
+			calls++
+			return nil, errors.New("engine insert refused")
+		},
+		"base",
+		"kb-1",
+		3,
+	)
+	ctx := &cancelInBackoffContext{Context: t.Context(), done: make(chan struct{})}
+	_, err := w.Write(ctx, make([]map[string]any, 1))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want context.Canceled on engine retry backoff cancellation", err)
+	}
+	if calls != 1 {
+		t.Fatalf("insert attempts = %d, want 1 before cancellation", calls)
+	}
+}
+
+func TestChunkIndexWriterBaselineErrorAfterInsertCancelMatchesContextCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	w := newChunkIndexWriter(
+		func(context.Context, []map[string]any, string, string) ([]string, error) {
+			cancel()
+			return nil, &parseBaselineError{err: errors.New("history write refused")}
+		},
+		"base",
+		"kb-1",
+		3,
+	)
+	_, err := w.Write(ctx, make([]map[string]any, 1))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want errors.Is(err, context.Canceled) after cancellation", err)
+	}
+	var baselineErr *parseBaselineError
+	if !errors.As(err, &baselineErr) {
+		t.Fatalf("error = %v, want parseBaselineError preserved so processOutput does not compensate-delete engine rows", err)
 	}
 }
 

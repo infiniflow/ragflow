@@ -30,7 +30,30 @@ import (
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
+
+// LockDatasetRow locks the dataset row in the caller's transaction so callers
+// can take dataset locks before history or document row locks.
+func LockDatasetRow(ctx context.Context, tx *gorm.DB, datasetID string) error {
+	if tx == nil || datasetID == "" {
+		return nil
+	}
+	var id string
+	err := tx.WithContext(ctx).
+		Model(&entity.Knowledgebase{}).
+		Clauses(clause.Locking{Strength: "UPDATE"}).
+		Select("id").
+		Where("id = ?", datasetID).
+		Take(&id).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return fmt.Errorf("dataset %s not found", datasetID)
+	}
+	if err != nil {
+		return fmt.Errorf("failed to lock the dataset %s: %w", datasetID, err)
+	}
+	return nil
+}
 
 // GetTenantIDByKBID is a convenience function that retrieves the tenant ID
 // for a given knowledge base ID. It is a package-level helper so both the
