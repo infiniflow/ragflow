@@ -176,6 +176,67 @@ func TestQAChunkerLabelledInlineFigure(t *testing.T) {
 	}
 }
 
+// All diagrams attach to continuation blocks. PDF order still governs
+// the figures, while the question text follows the parser's block order.
+func TestQAChunkerLabelledAttachedFigureOrder(t *testing.T) {
+	box := func(top int) [][]int { return [][]int{{1, 0, 100, top, top + 5}} }
+	items := []map[string]any{
+		{"text": "Q: Compare", "_pdf_positions": box(10)},
+		{"text": "bottom", "_pdf_positions": box(70)},
+		{"text": "top", "_pdf_positions": box(40)},
+		{"text": "A: Done.", "_pdf_positions": box(100)},
+		{"doc_type_kwd": "image", "text": "first", "image": pngBase64, "_pdf_positions": box(50)},
+		{"doc_type_kwd": "image", "text": "second", "image": pngBase64, "_pdf_positions": box(80)},
+	}
+	rows := qaFigureBlocks(t, schema.ImageReferences, items...)
+	if len(rows) != 1 || rows[0]["text"] != "Question: Compare\nbottom\ntop\tAnswer: Done." {
+		t.Fatalf("expected one pair in parser text order, got %v", rows)
+	}
+	figs, _ := rows[0][schema.ChunkFiguresKey].([]schema.ChunkFigure)
+	if len(figs) != 2 {
+		t.Fatalf("got %d figures, want 2", len(figs))
+	}
+	if figs[0].Source.Text != "first" || figs[1].Source.Text != "second" {
+		t.Fatalf("expected PDF order, got %q then %q", figs[0].Source.Text, figs[1].Source.Text)
+	}
+}
+
+func TestQAChunkerLabelledInlineOwnership(t *testing.T) {
+	t.Run("question continuation", func(t *testing.T) {
+		const question = "Question: What is shown?\nSee this diagram here"
+		rows := qaFigureBlocks(t, schema.ImageReferences,
+			map[string]any{"text": "Q: What is shown?"},
+			map[string]any{"text": "See this diagram here"},
+			map[string]any{"doc_type_kwd": "image", "image": pngBase64, "text": "diagram", "text_offset": 4},
+			map[string]any{"text": "A: A circuit."},
+		)
+		if len(rows) != 1 || rows[0]["text"] != question+"\tAnswer: A circuit." {
+			t.Fatalf("expected one pair with its diagram, got %v", rows)
+		}
+		figs, _ := rows[0][schema.ChunkFiguresKey].([]schema.ChunkFigure)
+		if len(figs) != 1 || figs[0].Offset != len(question) || figs[0].Leading {
+			t.Fatalf("expected diagram at the question boundary, got %+v", figs)
+		}
+	})
+
+	t.Run("answer also starts next question", func(t *testing.T) {
+		rows := qaFigureBlocks(t, schema.ImageReferences,
+			map[string]any{"text": "Q: First?"},
+			map[string]any{"text": "A: One.\nQ: Second?"},
+			map[string]any{"doc_type_kwd": "image", "image": pngBase64, "text": "diagram", "text_offset": 0},
+			map[string]any{"text": "A: Two."},
+		)
+		if len(rows) != 2 || rows[0]["text"] != "Question: First?\tAnswer: One." || rows[1]["text"] != "Question: Second?\tAnswer: Two." {
+			t.Fatalf("expected two pairs, got %v", rows)
+		}
+		first, _ := rows[0][schema.ChunkFiguresKey].([]schema.ChunkFigure)
+		second, _ := rows[1][schema.ChunkFiguresKey].([]schema.ChunkFigure)
+		if len(first) != 1 || first[0].Offset != len("Question: First?") || first[0].Leading || len(second) != 0 {
+			t.Fatalf("only the first pair should own the diagram, got %+v and %+v", first, second)
+		}
+	})
+}
+
 func TestQAChunkerUnansweredFigure(t *testing.T) {
 	rows := qaFigureBlocks(t, schema.ImageReferences,
 		map[string]any{"text": "Q: Unanswered?", "page_number": 1},

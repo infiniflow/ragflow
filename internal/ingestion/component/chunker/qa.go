@@ -37,7 +37,6 @@ import (
 	"fmt"
 	"io"
 	"regexp"
-	"slices"
 	"strings"
 
 	"ragflow/internal/agent/runtime"
@@ -217,7 +216,8 @@ func collectQAFigures(items []schema.ChunkDoc, pairs []qaPair, pdf bool) (map[in
 	if len(starts) == 0 {
 		return nil, nil
 	}
-	order := figureReadingOrder(items, pdf && slices.ContainsFunc(items, isDocumentFigure))
+	// Even when every figure is attached, its host block can be out of PDF order.
+	order := figureReadingOrder(items, pdf)
 	claimed := make(map[int]bool)
 	between := make(map[int][]schema.ChunkFigure)
 	active, start := -1, 0
@@ -257,7 +257,10 @@ func takeQAFigures(items []schema.ChunkDoc, span []int, claimed map[int]bool) []
 		for _, fig := range item.Figures {
 			_, table := fig.Source.StringField("parent_table_id")
 			_, inline := fig.Source.Fields["text_offset"]
-			if table || inline || n == 0 && fig.Leading || n == len(span)-1 && !fig.Leading {
+			// Only the question block can map its own inline offsets onto the pair.
+			onQuestion := n == 0 && (fig.Leading || inline)
+			afterAnswer := n == len(span)-1 && !fig.Leading
+			if table || onQuestion || afterAnswer {
 				keep = append(keep, fig)
 				continue
 			}
