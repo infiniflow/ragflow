@@ -22,11 +22,12 @@ import (
 )
 
 // tocHeadingPattern matches TOC heading text — case-insensitive match against
-// contents/目录/目次/table of contents/致谢/acknowledge after stripping all
-// spaces (ASCII + fullwidth).
+// contents/目录/目次/table of contents after stripping all spaces
+// (ASCII + fullwidth). Only a heading that names the TOC qualifies: matching
+// 致谢 (acknowledgements) here deleted that section from the document.
 // The heading is matched after whitespacePattern has removed its spaces, so a
 // multi-word heading is listed without them: "Table of Contents" reads "tableofcontents".
-var tocHeadingPattern = regexp.MustCompile(`(?i)^(contents|目录|目次|tableofcontents|致谢|acknowledge)$`)
+var tocHeadingPattern = regexp.MustCompile(`(?i)^(contents|目录|目次|tableofcontents)$`)
 
 var asciiTextRe = regexp.MustCompile("^[" + "`" + "a-zA-Z0-9\\s.,':;/\"?<>!()\\-]+$")
 

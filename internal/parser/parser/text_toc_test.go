@@ -208,3 +208,27 @@ func TestRemoveContentsTableKeepsMarkup(t *testing.T) {
 		t.Errorf("got %v, want unchanged %v", got, items)
 	}
 }
+
+// TestRemoveTOCKeepsAcknowledgements covers both removal passes: an
+// acknowledgements heading is body content, not the start of a TOC.
+func TestRemoveTOCKeepsAcknowledgements(t *testing.T) {
+	document := func() []map[string]any {
+		return []map[string]any{
+			{"text": "第五章 结论"},
+			{"text": "本文提出了一种方法。"},
+			{"text": "致谢"},
+			{"text": "感谢我的导师。"},
+			{"text": "附录A 数据"},
+			{"text": "实验数据如下。"},
+			{"text": "感谢我的家人。"},
+		}
+	}
+	outlines := []docxOutline{{Title: "第五章 结论"}, {Title: "致谢"}, {Title: "附录A 数据"}}
+	for name, outlines := range map[string][]docxOutline{"without outlines": nil, "with outlines": outlines} {
+		t.Run(name, func(t *testing.T) {
+			if got := removeTOCWord(document(), outlines, false); !reflect.DeepEqual(got, document()) {
+				t.Errorf("got %v, want the document unchanged", got)
+			}
+		})
+	}
+}
