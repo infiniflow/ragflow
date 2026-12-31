@@ -20,6 +20,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/agent/workflowx"
@@ -30,6 +32,8 @@ import (
 const (
 	parallelItemInputNodeKey   = "__parallel_item_input__"
 	parallelItemCollectNodeKey = "__parallel_item_collect__"
+	// An empty ID cannot be addressed by a component output ref.
+	parallelItemReferencesKey = ""
 )
 
 type parallelExpansion struct {
@@ -76,7 +80,7 @@ func buildParallelExpansion(ctx context.Context, c *Canvas, parallelID string) (
 		return nil, fmt.Errorf("agent: parallel %q: %w", parallelID, err)
 	}
 
-	sub, err := buildParallelItemWorkflow(ctx, c, parallelID, members)
+	sub, err := buildParallelItemWorkflow(ctx, c, parallelID, members, outputRefs)
 	if err != nil {
 		return nil, fmt.Errorf("agent: parallel %q: %w", parallelID, err)
 	}
@@ -146,8 +150,24 @@ func buildParallelItemWorkflow(
 	c *Canvas,
 	parallelID string,
 	members map[string]bool,
+	outputRefs map[string]string,
 ) (*compose.Workflow[map[string]any, map[string]any], error) {
-	sub, err := buildSubWorkflow(ctx, c, members, parallelID, nil)
+	// Only whole outputs identify a complete set of hits. An indexed field
+	// or a downstream Agent response cannot vouch for the other candidates.
+	exportedRetrievals := make(map[string][]string)
+	for _, ref := range outputRefs {
+		id, field, ok := strings.Cut(ref, "@")
+		if !ok || !members[id] || !strings.EqualFold(strings.TrimSpace(c.Components[id].Obj.ComponentName), "Retrieval") {
+			continue
+		}
+		switch field {
+		case "formalized_content", "chunks", "json":
+			if !slices.Contains(exportedRetrievals[id], field) {
+				exportedRetrievals[id] = append(exportedRetrievals[id], field)
+			}
+		}
+	}
+	sub, err := buildSubWorkflow(ctx, c, members, parallelID, nil, exportedRetrievals)
 	if err != nil {
 		return nil, err
 	}
@@ -192,6 +212,10 @@ func buildParallelItemWorkflow(
 					cp[k] = v
 				}
 				out[cpnID] = cp
+			}
+			// Completed items are restored from their results, without their local state.
+			if refs := localState.ParallelRetrievals(out); len(refs) > 0 {
+				out[parallelItemReferencesKey] = refs
 			}
 			return out, nil
 		}),
@@ -293,19 +317,8 @@ func buildParallelOuterWorkflow(
 
 	collector := outer.AddLambdaNode(
 		collectKey,
-		compose.InvokableLambda(func(_ context.Context, outputs []map[string]any) (map[string]any, error) {
-			out := map[string]any{
-				"__cpn_id__": key,
-				"_result":    outputs,
-			}
-			for outputName, ref := range outputRefs {
-				values := make([]any, 0, len(outputs))
-				for _, itemOut := range outputs {
-					values = append(values, resolveParallelItemRef(itemOut, ref))
-				}
-				out[outputName] = values
-			}
-			return out, nil
+		compose.InvokableLambda(func(ctx context.Context, outputs []map[string]any) (map[string]any, error) {
+			return collectParallelOutputs(ctx, key, outputRefs, outputs)
 		}),
 		compose.WithNodeName(collectKey),
 	)
@@ -313,6 +326,49 @@ func buildParallelOuterWorkflow(
 	outer.End().AddInput(collectKey)
 
 	return outer, nil
+}
+
+func collectParallelOutputs(ctx context.Context, key string, outputRefs map[string]string, outputs []map[string]any) (map[string]any, error) {
+	state, err := GetStateFromContext(ctx)
+	if err != nil || state == nil {
+		return nil, fmt.Errorf("agent: parallel %q collector: no canvas state in context", key)
+	}
+	mergeParallelReferences(state, outputs)
+	out := map[string]any{
+		"__cpn_id__": key,
+		"_result":    outputs,
+	}
+	for outputName, ref := range outputRefs {
+		values := make([]any, 0, len(outputs))
+		for _, itemOut := range outputs {
+			values = append(values, resolveParallelItemRef(itemOut, ref))
+		}
+		out[outputName] = values
+	}
+	return out, nil
+}
+
+func mergeParallelReferences(state *CanvasState, outputs []map[string]any) {
+	var chunks, docs []map[string]any
+	for _, item := range outputs {
+		refs, ok := item[parallelItemReferencesKey].([]any)
+		if !ok {
+			continue
+		}
+		delete(item, parallelItemReferencesKey)
+		for _, ref := range refs {
+			source := ref.(map[string]any)
+			for _, chunk := range source["chunks"].([]any) {
+				chunks = append(chunks, chunk.(map[string]any))
+			}
+			for _, doc := range source["doc_aggs"].([]any) {
+				docs = append(docs, doc.(map[string]any))
+			}
+		}
+	}
+	if len(chunks) > 0 {
+		state.SetRetrievalReferences(chunks, docs)
+	}
 }
 
 func toParallelItems(raw any) ([]map[string]any, error) {

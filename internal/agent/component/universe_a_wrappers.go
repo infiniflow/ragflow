@@ -233,8 +233,13 @@ func (c *retrievalComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 		zap.String("tool_output", out),
 	)
 
-	return normalizeRetrievalOutputs(parseToolEnvelope(out)), nil
-
+	outputs := normalizeRetrievalOutputs(parseToolEnvelope(out))
+	if export := runtime.ComponentExecutionOptionsFromContext(ctx).ParallelRetrieval; export != nil {
+		if state, err := runtime.GetStateFromContext(ctx); err == nil && state != nil {
+			state.CaptureParallelRetrievalOutputs(export, outputs)
+		}
+	}
+	return outputs, nil
 }
 
 func checkCanvasRetrievalDependencies(ctx context.Context, db *gorm.DB, inputs map[string]any) error {

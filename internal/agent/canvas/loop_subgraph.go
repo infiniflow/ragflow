@@ -107,7 +107,7 @@ func buildLoopExpansion(ctx context.Context, c *Canvas, loopID string) (*loopExp
 
 	maxIters := readMaxLoopCount(loopComp.Obj.Params)
 
-	sub, err := buildSubWorkflow(ctx, c, members, loopID, initValues)
+	sub, err := buildSubWorkflow(ctx, c, members, loopID, initValues, nil)
 	if err != nil {
 		return nil, fmt.Errorf("agent: loop %q: %w", loopID, err)
 	}
@@ -184,6 +184,7 @@ func buildSubWorkflow(
 	members map[string]bool,
 	loopID string,
 	initValues map[string]initVarSpec,
+	exportedRetrievals map[string][]string,
 ) (*compose.Workflow[map[string]any, map[string]any], error) {
 	_ = ctx
 	sub := compose.NewWorkflow[map[string]any, map[string]any]()
@@ -256,7 +257,7 @@ func buildSubWorkflow(
 		if name == "" {
 			return nil, fmt.Errorf("agent: loop %q member %q has empty component_name", loopID, cpnID)
 		}
-		nodeOpts := resolveComponentExecutionOptions(c, cpnID, name)
+		nodeOpts := resolveMemberExecutionOptions(c, cpnID, name, exportedRetrievals[cpnID])
 		body, err := buildNodeBodyWithOptions(ctx, cpnID, name, c.Components[cpnID].DisplayName, c.Components[cpnID].Obj.Params, nodeOpts)
 		if err != nil {
 			return nil, err
@@ -323,6 +324,14 @@ func buildSubWorkflow(
 	initNode.AddInput(compose.START)
 
 	return sub, nil
+}
+
+func resolveMemberExecutionOptions(c *Canvas, cpnID, name string, fields []string) runtime.ComponentExecutionOptions {
+	opts := resolveComponentExecutionOptions(c, cpnID, name)
+	if len(fields) > 0 {
+		opts.ParallelRetrieval = &runtime.ParallelRetrievalExport{ID: cpnID, Fields: fields}
+	}
+	return opts
 }
 
 func snapshotLoopVariables(ctx context.Context, loopID string) ([]byte, error) {

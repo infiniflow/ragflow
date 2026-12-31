@@ -244,18 +244,29 @@ func (r *RetrievalTool) InvokableRun(ctx context.Context, argumentsInJSON string
 		formalizedContent = args.EmptyResponse
 	}
 	out := retrievalResult{FormalizedContent: formalizedContent, Chunks: payload}
-	// Record chunks into canvas state so the Agent's post-stream
-	// citation grounding call can read them. The recording is
-	// best-effort — when the canvas state is not
-	// attached (e.g. unit tests), we skip silently.
-	if state, sErr := runtime.GetStateFromContext(ctx); sErr == nil && state != nil && len(chunks) > 0 && args.RetrievalFrom == "dataset" {
-		state.SetRetrievalReferences(referenceChunksFromRetrieval(chunks), referenceDocAggsFromRetrieval(chunks))
-	}
 	result, err := stubJSONWithErr(out)
+	recordRetrievalReferences(ctx, chunks, args.RetrievalFrom, err == nil)
 	if err != nil {
 		return "", err
 	}
 	return result, nil
+}
+
+func recordRetrievalReferences(ctx context.Context, chunks []RetrievalChunk, retrievalFrom string, encoded bool) {
+	if retrievalFrom != "dataset" || len(chunks) == 0 {
+		return
+	}
+	state, err := runtime.GetStateFromContext(ctx)
+	if err != nil || state == nil {
+		return
+	}
+	// Local grounding records all hits. Parallel can only export a result that was encoded successfully.
+	refs := referenceChunksFromRetrieval(chunks)
+	docs := referenceDocAggsFromRetrieval(chunks)
+	state.SetRetrievalReferences(refs, docs)
+	if export := runtime.ComponentExecutionOptionsFromContext(ctx).ParallelRetrieval; export != nil && encoded {
+		state.SaveParallelRetrieval(export.ID, refs, docs)
+	}
 }
 
 func (r *RetrievalTool) mergeDefaults(args retrievalArgs) retrievalArgs {
