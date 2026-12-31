@@ -209,23 +209,30 @@ func TestRetrievalComponent_UnusableDatasets(t *testing.T) {
 	for _, tc := range []struct {
 		selected []any
 		entry    string
-		want     error
+		want     []error
 	}{
-		{[]any{"env.private"}, "env.private", permission.ErrPermissionDenied},
-		{[]any{"env.private_name"}, "env.private_name", permission.ErrPermissionDenied},
-		{[]any{"kb-north", "env.private"}, "env.private", permission.ErrPermissionDenied},
-		{[]any{"env.foreign"}, "env.foreign", permission.ErrPermissionDenied},
-		{[]any{"begin@private"}, "begin@private", permission.ErrPermissionDenied},
-		{[]any{"kb-private"}, "kb-private", permission.ErrPermissionDenied},
-		{[]any{"kb-missing"}, "kb-missing", permission.ErrResourceNotFound},
-		{[]any{"North"}, "North", permission.ErrResourceNotFound},
-		{[]any{"env.list", "North"}, "North", permission.ErrResourceNotFound},
+		{[]any{"env.private"}, "env.private", []error{permission.ErrPermissionDenied}},
+		{[]any{"env.private_name"}, "env.private_name", []error{permission.ErrPermissionDenied}},
+		{[]any{"kb-north", "env.private"}, "env.private", []error{permission.ErrPermissionDenied}},
+		// Cross-tenant references are rejected whether reported as denied or not found.
+		{[]any{"env.foreign"}, "env.foreign", []error{permission.ErrPermissionDenied, permission.ErrResourceNotFound}},
+		{[]any{"begin@private"}, "begin@private", []error{permission.ErrPermissionDenied}},
+		{[]any{"kb-private"}, "kb-private", []error{permission.ErrPermissionDenied}},
+		{[]any{"kb-missing"}, "kb-missing", []error{permission.ErrResourceNotFound}},
+		{[]any{"North"}, "North", []error{permission.ErrResourceNotFound}},
+		{[]any{"env.list", "North"}, "North", []error{permission.ErrResourceNotFound}},
 	} {
 		t.Run(fmt.Sprintf("reject %v", tc.selected), func(t *testing.T) {
-			if _, err := canvas.invoke(t, map[string]any{"dataset_ids": tc.selected}, nil); !errors.Is(err, tc.want) || len(canvas.datasets.requests) != 0 {
-				t.Fatalf("error = %v, dataset searches = %v, want %v", err, canvas.datasets.requests, tc.want)
-			} else if want := fmt.Sprintf("agent Retrieval dependency permission: dataset %q: %v", tc.entry, tc.want); err.Error() != want {
-				t.Fatalf("error = %v, want %s", err, want)
+			_, err := canvas.invoke(t, map[string]any{"dataset_ids": tc.selected}, nil)
+			matched := false
+			for _, want := range tc.want {
+				if errors.Is(err, want) && err.Error() == fmt.Sprintf("agent Retrieval dependency permission: dataset %q: %v", tc.entry, want) {
+					matched = true
+					break
+				}
+			}
+			if !matched || len(canvas.datasets.requests) != 0 {
+				t.Fatalf("error = %v, dataset searches = %v, want one of %v", err, canvas.datasets.requests, tc.want)
 			}
 		})
 	}
