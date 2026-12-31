@@ -291,20 +291,20 @@ func (m *ModelProviderService) DeleteModelProvider(ctx context.Context, provider
 	}
 
 	// Delete all models and instances under this provider.
-	instances, err := m.modelInstanceDAO.GetAllInstancesByProviderID(ctx, dao.DB, provider.ID)
+	instanceIDs, err := m.modelInstanceDAO.ListInstanceIDsByProviderID(ctx, dao.DB, provider.ID)
 	if err != nil {
 		return common.CodeServerError, err
 	}
-	for _, instance := range instances {
+	for _, instanceID := range instanceIDs {
 		if err = permission.NewDatabaseChecker(dao.DB).CheckResource(
 			ctx,
-			permission.ResourceRef{Kind: permission.ResourceKindModelInstance, ID: instance.ID},
+			permission.ResourceRef{Kind: permission.ResourceKindModelInstance, ID: instanceID},
 			permission.OperationDelete,
 		); err != nil {
 			code, normalizedErr := permissionresponse.NormalizeHidden(err)
 			return code, normalizedErr
 		}
-		models, modelErr := m.modelDAO.GetModelsByInstanceID(ctx, dao.DB, instance.ID)
+		models, modelErr := m.modelDAO.GetModelsByInstanceID(ctx, dao.DB, instanceID)
 		if modelErr != nil {
 			return common.CodeServerError, modelErr
 		}
@@ -319,11 +319,7 @@ func (m *ModelProviderService) DeleteModelProvider(ctx context.Context, provider
 			}
 		}
 	}
-	if len(instances) > 0 {
-		instanceIDs := make([]string, len(instances))
-		for i, inst := range instances {
-			instanceIDs[i] = inst.ID
-		}
+	if len(instanceIDs) > 0 {
 		if _, err = m.modelDAO.DeleteByInstanceIDs(ctx, dao.DB, instanceIDs); err != nil {
 			return common.CodeServerError, err
 		}
@@ -852,13 +848,47 @@ func (m *ModelProviderService) resolveInstance(ctx context.Context, provider *en
 	return m.modelInstanceDAO.GetByProviderIDAndInstanceName(ctx, dao.DB, provider.ID, instanceIDOrName)
 }
 
+// resolveInstanceWithoutSecret is resolveInstance without decrypting api_key,
+// so listing, altering, and dropping instances still work after the
+// connector key is lost or changed. Credential use keeps resolveInstance.
+func (m *ModelProviderService) resolveInstanceWithoutSecret(ctx context.Context, provider *entity.TenantModelProvider, instanceIDOrName string) (*entity.TenantModelInstance, error) {
+	instanceIDOrName = strings.TrimSpace(instanceIDOrName)
+	if instanceIDOrName == "" {
+		return nil, gorm.ErrRecordNotFound
+	}
+	instance, err := m.modelInstanceDAO.GetByIDWithoutSecret(ctx, dao.DB, instanceIDOrName)
+	if err == nil {
+		if instance.ProviderID == provider.ID {
+			return instance, nil
+		}
+		owner, ownerErr := m.modelProviderDAO.GetByID(ctx, dao.DB, instance.ProviderID)
+		if ownerErr != nil {
+			if errors.Is(ownerErr, gorm.ErrRecordNotFound) {
+				return nil, gorm.ErrRecordNotFound
+			}
+			return nil, ownerErr
+		}
+		if owner.TenantID != provider.TenantID {
+			return nil, gorm.ErrRecordNotFound
+		}
+		return nil, fmt.Errorf("%w: instance %q belongs to provider %q", errInstanceProviderMismatch, instanceIDOrName, instance.ProviderID)
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+	return m.modelInstanceDAO.GetByProviderIDAndInstanceNameWithoutSecret(ctx, dao.DB, provider.ID, instanceIDOrName)
+}
+
 // instanceLookupError renders the caller-facing message for a failed instance
 // lookup. Callers keep their own error code.
 func instanceLookupError(provider *entity.TenantModelProvider, instanceIDOrName string, err error) error {
 	if errors.Is(err, errInstanceProviderMismatch) {
 		return fmt.Errorf("instance '%s' does not belong to provider '%s'", instanceIDOrName, provider.ProviderName)
 	}
-	return fmt.Errorf("no instance found for provider '%s' and instance '%s'", provider.ProviderName, instanceIDOrName)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return fmt.Errorf("no instance found for provider '%s' and instance '%s'", provider.ProviderName, instanceIDOrName)
+	}
+	return err
 }
 
 func (m *ModelProviderService) CreateProviderInstance(ctx context.Context, providerIDOrName, instanceName, apiKey, baseURL, region string, modelInfo []CreateInstanceModelInfo) (common.ErrorCode, error) {
@@ -1088,7 +1118,7 @@ func (m *ModelProviderService) ListProviderInstances(ctx context.Context, provid
 				ownerIDs = append(ownerIDs, provider.UserID)
 			}
 		}
-		providerInstances, listErr := m.modelInstanceDAO.GetAllInstancesByProviderID(ctx, dao.DB, provider.ID)
+		providerInstances, listErr := m.modelInstanceDAO.ListInstancesByProviderID(ctx, dao.DB, provider.ID)
 		if listErr != nil {
 			return nil, common.CodeServerError, listErr
 		}
@@ -1182,10 +1212,10 @@ func (m *ModelProviderService) ShowProviderInstance(ctx context.Context, provide
 
 	instance, err := m.resolveInstance(ctx, provider, instanceIDOrName)
 	if err != nil {
-		if errors.Is(err, errInstanceProviderMismatch) {
+		if errors.Is(err, errInstanceProviderMismatch) || errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, common.CodeNotFound, instanceLookupError(provider, instanceIDOrName, err)
 		}
-		return nil, common.CodeNotFound, fmt.Errorf("no instance found for provider '%s' and instance '%s'", providerName, instanceIDOrName)
+		return nil, common.CodeServerError, err
 	}
 	access, err := permission.NewDatabaseChecker(dao.DB).ResolveAccess(ctx, permission.ResourceRef{
 		Kind: permission.ResourceKindModelInstance,
@@ -1242,7 +1272,7 @@ func (m *ModelProviderService) resolveAuthorizedInstance(ctx context.Context, pr
 		return nil, nil, common.CodeServerError, err
 	}
 
-	instance, err := m.resolveInstance(ctx, provider, instanceName)
+	instance, err := m.resolveInstanceWithoutSecret(ctx, provider, instanceName)
 	if err != nil {
 		if errors.Is(err, errInstanceProviderMismatch) || errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil, common.CodeNotFound, instanceLookupError(provider, instanceName, err)
@@ -2304,10 +2334,35 @@ func (m *ModelProviderService) saveInstanceChange(ctx context.Context, instance 
 	code := common.CodeServerError
 	err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var current entity.TenantModelInstance
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&current, "id = ?", instance.ID).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "instance_name", "provider_id", "status", "extra").Take(&current, "id = ?", instance.ID).Error; err != nil {
 			return err
 		}
-		credential, err := change.credential(string(current.APIKey))
+		var storedRow struct {
+			APIKey string `gorm:"column:api_key"`
+		}
+		if err := tx.Table("tenant_model_instance").Select("api_key").Where("id = ?", instance.ID).Take(&storedRow).Error; err != nil {
+			return err
+		}
+		// Decrypt outside the credential merge: a ciphertext that cannot be read
+		// must never be written back. Replacement and clearing stay possible.
+		existingStr := storedRow.APIKey
+		forceCredentialUpdate := false
+		if strings.HasPrefix(existingStr, "enc:v1:") {
+			var es common.EncryptedString
+			if err := es.Scan(existingStr); err != nil {
+				var submitted string
+				if change.clearAPIKey || (json.Unmarshal(change.apiKey, &submitted) == nil && strings.TrimSpace(submitted) != "") {
+					existingStr = ""
+					forceCredentialUpdate = true
+				} else {
+					code = common.CodeBadRequest
+					return err
+				}
+			} else {
+				existingStr = string(es)
+			}
+		}
+		credential, err := change.credential(existingStr)
 		if err != nil {
 			code = common.CodeBadRequest
 			return err
@@ -2317,7 +2372,7 @@ func (m *ModelProviderService) saveInstanceChange(ctx context.Context, instance 
 			return err
 		}
 		updates := map[string]interface{}{"extra": extra}
-		if credential != string(current.APIKey) {
+		if credential != existingStr || forceCredentialUpdate {
 			updates["api_key"] = credential
 		}
 		if change.instanceName != "" && change.instanceName != current.InstanceName {
@@ -2352,12 +2407,12 @@ func (m *ModelProviderService) AlterProviderInstance(ctx context.Context, provid
 	}
 	providerName := provider.ProviderName
 
-	instance, err := m.resolveInstance(ctx, provider, instanceIDOrName)
+	instance, err := m.resolveInstanceWithoutSecret(ctx, provider, instanceIDOrName)
 	if err != nil {
-		if errors.Is(err, errInstanceProviderMismatch) {
+		if errors.Is(err, errInstanceProviderMismatch) || errors.Is(err, gorm.ErrRecordNotFound) {
 			return common.CodeNotFound, instanceLookupError(provider, instanceIDOrName, err)
 		}
-		return common.CodeNotFound, fmt.Errorf("no instance found for provider '%s' and instance '%s'", providerName, instanceIDOrName)
+		return common.CodeServerError, err
 	}
 	if err = permission.NewDatabaseChecker(dao.DB).CheckResource(
 		ctx,
@@ -2515,7 +2570,7 @@ func (m *ModelProviderService) DropProviderInstances(ctx context.Context, provid
 	notExistInstances := make([]string, 0)
 	instanceIDs := make([]string, 0, len(instanceIDOrNames))
 	for _, idOrName := range instanceIDOrNames {
-		instance, resolveErr := m.resolveInstance(ctx, provider, idOrName)
+		instance, resolveErr := m.resolveInstanceWithoutSecret(ctx, provider, idOrName)
 		if resolveErr != nil {
 			if errors.Is(resolveErr, errInstanceProviderMismatch) {
 				return common.CodeNotFound, instanceLookupError(provider, idOrName, resolveErr)
@@ -2585,7 +2640,7 @@ func (m *ModelProviderService) DropInstanceModels(ctx context.Context, providerI
 		return common.CodeDataError, fmt.Errorf("no provider found for provider '%s'", providerIDOrName)
 	}
 
-	instance, err := m.resolveInstance(ctx, provider, instanceIDOrName)
+	instance, err := m.resolveInstanceWithoutSecret(ctx, provider, instanceIDOrName)
 	if err != nil {
 		if errors.Is(err, errInstanceProviderMismatch) {
 			return common.CodeDataError, instanceLookupError(provider, instanceIDOrName, err)
@@ -2664,7 +2719,7 @@ func (m *ModelProviderService) ListInstanceModels(ctx context.Context, providerN
 		return nil, err
 	}
 
-	instance, err := m.resolveInstance(ctx, provider, instanceName)
+	instance, err := m.resolveInstanceWithoutSecret(ctx, provider, instanceName)
 	if err != nil {
 		if errors.Is(err, errInstanceProviderMismatch) {
 			return nil, instanceLookupError(provider, instanceName, err)
@@ -2815,7 +2870,7 @@ func (m *ModelProviderService) AlterModel(ctx context.Context, providerName, ins
 		return common.CodeServerError, err
 	}
 
-	instance, err := m.resolveInstance(ctx, provider, instanceName)
+	instance, err := m.resolveInstanceWithoutSecret(ctx, provider, instanceName)
 	if err != nil {
 		if errors.Is(err, errInstanceProviderMismatch) || errors.Is(err, gorm.ErrRecordNotFound) {
 			return common.CodeNotFound, instanceLookupError(provider, instanceName, err)
@@ -3046,7 +3101,7 @@ func (m *ModelProviderService) AddModel(ctx context.Context, request *AddModelRe
 		}
 		return common.CodeDataError, fmt.Errorf("no provider found for provider '%s'", request.ProviderName)
 	}
-	instance, err := m.resolveInstance(ctx, provider, request.InstanceName)
+	instance, err := m.resolveInstanceWithoutSecret(ctx, provider, request.InstanceName)
 	if err != nil {
 		if errors.Is(err, errInstanceProviderMismatch) {
 			return common.CodeDataError, instanceLookupError(provider, request.InstanceName, err)

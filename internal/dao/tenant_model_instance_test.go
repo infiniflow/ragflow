@@ -23,6 +23,7 @@ import (
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
+	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/testutil"
 )
@@ -107,5 +108,46 @@ func TestTenantModelInstanceDAOCreateUsesCallerTransaction(t *testing.T) {
 	}
 	if count != 0 {
 		t.Fatalf("instance count after rollback = %d, want 0", count)
+	}
+}
+
+const testTenantModelInstanceConnectorKey = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+
+func TestTenantModelInstanceDAOReadsWithoutSecretAfterKeyLoss(t *testing.T) {
+	db := setupTenantModelInstanceDAOTestDB(t)
+	d := NewTenantModelInstanceDAO()
+
+	t.Setenv(common.EnvRAGFlowConnectorKey, testTenantModelInstanceConnectorKey)
+	seedTenantModelInstance(t, db, &entity.TenantModelInstance{
+		ID: "instance-1", InstanceName: "default", ProviderID: "provider-1",
+		APIKey: common.EncryptedString("sk-secret"), Status: "active", Extra: "{}",
+	})
+
+	// With the key gone, stored ciphertext cannot be read back. Metadata
+	// reads must still work; full reads keep failing closed.
+	t.Setenv(common.EnvRAGFlowConnectorKey, "")
+
+	list, err := d.ListInstancesByProviderID(t.Context(), db, "provider-1")
+	if err != nil {
+		t.Fatalf("list instances without secret: %v", err)
+	}
+	if len(list) != 1 || list[0].ID != "instance-1" {
+		t.Fatalf("list instances without secret: got %v, want [instance-1]", list)
+	}
+	if _, err := d.GetByIDWithoutSecret(t.Context(), db, "instance-1"); err != nil {
+		t.Fatalf("get by id without secret: %v", err)
+	}
+	if _, err := d.GetByProviderIDAndInstanceNameWithoutSecret(t.Context(), db, "provider-1", "default"); err != nil {
+		t.Fatalf("get by name without secret: %v", err)
+	}
+	ids, err := d.ListInstanceIDsByProviderID(t.Context(), db, "provider-1")
+	if err != nil {
+		t.Fatalf("list instance ids: %v", err)
+	}
+	if !slices.Equal(ids, []string{"instance-1"}) {
+		t.Fatalf("list instance ids: got %v, want [instance-1]", ids)
+	}
+	if _, err := d.GetAllInstancesByProviderID(t.Context(), db, "provider-1"); err == nil {
+		t.Fatal("full read without key: expected decrypt error, got nil")
 	}
 }
