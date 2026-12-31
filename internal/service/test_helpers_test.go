@@ -321,3 +321,17 @@ func insertTestIngestionTaskWithStatus(t *testing.T, id, userID, docID, datasetI
 		t.Fatalf("insert test ingestion task: %v", err)
 	}
 }
+
+// setupTaskBoundToRun opens a test DB holding "task-1" in the given status,
+// bound to the given pipeline run.
+func setupTaskBoundToRun(t *testing.T, status, runID string) *gorm.DB {
+	t.Helper()
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestIngestionTaskWithStatus(t, "task-1", "user-1", "doc-1", "kb-1", status)
+	if err := db.Model(&entity.IngestionTask{}).Where("id = ?", "task-1").
+		Update("pipeline_log_id", runID).Error; err != nil {
+		t.Fatalf("bind task to run %s: %v", runID, err)
+	}
+	return db
+}

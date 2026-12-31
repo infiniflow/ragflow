@@ -19,9 +19,14 @@ package component
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/components/tool"
@@ -30,6 +35,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"ragflow/internal/agent/runtime"
+	agenttool "ragflow/internal/agent/tool"
 )
 
 // artifactTool is an invokable tool that returns a JSON envelope with _ARTIFACTS.
@@ -174,6 +180,137 @@ func TestArtifactCollectorPreparedByInvokeReceivesRunnerFuture(t *testing.T) {
 	got := collectArtifactsFromToolCalls(ctx, nil)
 	if len(got) != 0 {
 		t.Fatalf("got %#v, want no artifacts without a hosted URL", got)
+	}
+}
+
+func TestAgentNestedArtifacts(t *testing.T) {
+	setupAgentModelTest(t)
+	sandbox := agenttool.GetSandboxClient()
+	agenttool.SetSandboxClient(fakeSandboxClient(func(_ context.Context, req agenttool.SandboxRequest) (*agenttool.SandboxResponse, error) {
+		file := req.Script + ".png"
+		return &agenttool.SandboxResponse{Metadata: map[string]any{
+			"artifacts": []map[string]any{{"name": file, "url": "/" + file}},
+		}}, nil
+	}))
+	t.Cleanup(func() { agenttool.SetSandboxClient(sandbox) })
+
+	// Exercise Eino's graph callbacks, which route tool results to a MessageFuture.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serveArtifactModel(t, w, r)
+	}))
+	defer server.Close()
+	param := func(name string) AgentParam {
+		return AgentParam{ModelID: name, Driver: "OpenAI-API-Compatible", APIKey: "stub", BaseURL: server.URL,
+			UserPrompt: "task", MaxRounds: 5, Tools: []string{"code_exec"}}
+	}
+	parent := param("parent")
+	parent.SubAgents = []SubAgentTool{{Name: "child", Param: param("child")}, {Name: "empty", Param: param("empty")}}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	var live strings.Builder
+	ctx = runtime.WithAgentMessageEmitter(ctx, func(s, _ string) { live.WriteString(s) })
+	out, err := NewAgentComponent(parent).Invoke(ctx, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The parent stream and the child can publish in either order.
+	const a, b = "\n\n![A.png](/A.png)", "\n\n![B.png](/B.png)"
+	if got := live.String(); got != out["content"] || (got != "parent"+a+b && got != "parent"+b+a) {
+		t.Errorf("recorded %q, streamed %q, want parent with A and B once each", out["content"], got)
+	}
+	artifacts, _ := out["artifacts"].([]artifactEntry)
+	urls := make(map[string]int)
+	for _, artifact := range artifacts {
+		urls[artifact.URL]++
+	}
+	if len(artifacts) != 2 || urls["/A.png"] != 1 || urls["/B.png"] != 1 {
+		t.Errorf("parent artifacts: %#v", artifacts)
+	}
+}
+
+func serveArtifactModel(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Model    string
+		Stream   bool
+		Messages []struct{ Role, Content string }
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	var results []string
+	for _, m := range req.Messages {
+		if m.Role == "tool" {
+			results = append(results, m.Content)
+		}
+	}
+	var name, args string
+	switch req.Model {
+	case "parent":
+		switch len(results) {
+		case 0:
+			name, args = "execute_code", `{"language":"python","code":"A"}`
+		case 1:
+			name, args = "child", `{"user_prompt":"draw"}`
+		case 2:
+			name, args = "empty", `{"user_prompt":"report"}`
+		default:
+			if results[1] != "child\n\n![B.png](/B.png)" || results[2] != "empty" {
+				t.Errorf("unexpected tool results: %q", results)
+			}
+		}
+	case "child":
+		if len(results) == 0 {
+			name, args = "execute_code", `{"language":"python","code":"B"}`
+		}
+	}
+	message := map[string]any{"role": "assistant", "content": req.Model}
+	reason := "stop"
+	if name != "" {
+		call := map[string]any{"index": 0, "id": req.Model + name, "type": "function", "function": schema.FunctionCall{Name: name, Arguments: args}}
+		message = map[string]any{"role": "assistant", "tool_calls": []any{call}}
+		reason = "tool_calls"
+	}
+	if req.Stream {
+		w.Header().Set("Content-Type", "text/event-stream")
+		delta, _ := json.Marshal(message)
+		fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":%s,\"finish_reason\":%q}]}\n\ndata: [DONE]\n\n", delta, reason)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": message, "finish_reason": reason}}})
+}
+
+func checkArtifactChild(t *testing.T, ctx context.Context, name, want string) {
+	t.Helper()
+	child := &subAgentTool{spec: SubAgentTool{Name: name, Param: AgentParam{ModelID: name, UserPrompt: "task"}}}
+	got, err := child.InvokableRun(ctx, "{}")
+	if err != nil || got != want {
+		t.Errorf("%s returned %q, %v, want %q", name, got, err, want)
+	}
+}
+
+func TestAgentParallelChildArtifacts(t *testing.T) {
+	ctx := prepareArtifactCollector(t.Context())
+	withAgentRunner(t, func(ctx context.Context, p AgentParam) (*schema.Message, error) {
+		result := fmt.Sprintf(`{"_ARTIFACTS":[{"name":"%[1]s.png","url":"/%[1]s.png"},{"name":"shared.png","url":"/shared.png"}]}`, p.ModelID)
+		recordArtifactsFromToolMessage(ctx, schema.ToolMessage(result, p.ModelID))
+		return schema.AssistantMessage("done", nil), nil
+	})
+	var wg sync.WaitGroup
+	for _, name := range []string{"left", "right"} {
+		wg.Go(func() {
+			want := fmt.Sprintf("done\n\n![%[1]s.png](/%[1]s.png)\n\n![shared.png](/shared.png)", name)
+			checkArtifactChild(t, ctx, name, want)
+		})
+	}
+	wg.Wait()
+	urls := make(map[string]int)
+	for _, a := range collectArtifactsFromToolCalls(ctx, nil) {
+		urls[a.URL]++
+	}
+	if len(urls) != 3 || urls["/left.png"] != 1 || urls["/right.png"] != 1 || urls["/shared.png"] != 1 {
+		t.Errorf("parent artifact counts: %v", urls)
 	}
 }
 
