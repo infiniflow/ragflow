@@ -255,7 +255,7 @@ function EmbedDialog({
 ></iframe>
 <script>
 window.addEventListener('message',e=>{
-  if(e.origin!=='${location.origin.replace(/:\d+/, ':9222')}')return;
+  if(e.origin!=='${location.origin}')return;
   if(e.data.type==='CREATE_CHAT_WINDOW'){
     if(document.getElementById('chat-win'))return;
     const i=document.createElement('iframe');
