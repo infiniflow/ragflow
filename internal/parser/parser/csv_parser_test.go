@@ -235,6 +235,18 @@ func TestDetectCSVDelimiter(t *testing.T) {
 		{"whitespace-only row", "Name;Region\n   \nWidget;EU\n", ';'},
 		{"whitespace-only lines before the header", strings.Repeat("  \n", csvSampleRows) + "Name;Region\nWidget;EU\n", ';'},
 		{"rows disagree under every separator", "Name,Note\nWidget\n", ','},
+		{"ragged semicolon", "A;B\n1;2\n3;4;5\n", ';'},
+		{"ragged tab with a quoted newline", "A\tB\n\"1\ncontinued\"\t2\nnote\n", '\t'},
+		{"ragged pipe with blanks", "\nA|B\n   \n1|2|3\n4|5\n", '|'},
+		{"one split row", "A;B\nnote\n", ','},
+		{"no majority", "A;B\n1;2\n3\n4\n", ','},
+		{"single-column heading", "Notes\nred; green\nblue; black\n", ','},
+		{"prose with repeated punctuation", "open; try again\ncancel\nsave; close the window\n", ','},
+		{"consistent padded fields", "Name; Region\nWidget; EU\nCable; US\n", ';'},
+		{"ambiguous ragged delimiters", "A;B|C\n1;2|3\nnote\n", ','},
+		{"consistent beats ragged", "A;B|C\n1;2|3\n4|5\n", '|'},
+		{"comma with quoted incidental semicolons", "A,\"B;C\"\n1,\"2;3\"\nnote\n", ','},
+		{"variable comma rows with semicolon lists", "A,B;C;D\n1,2,3;4;5\nnote\n", ','},
 	}
 	for _, tc := range cases {
 		if got := detectCSVDelimiter(tc.text); got != tc.want {

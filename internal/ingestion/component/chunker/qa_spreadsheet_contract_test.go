@@ -70,6 +70,29 @@ func TestDelimitedQAFirstRowIsData(t *testing.T) {
 	}
 }
 
+func TestCSVQAContinuationDoesNotHideTheDelimiter(t *testing.T) {
+	for _, sep := range []string{",", ";", "\t", "|"} {
+		input := strings.ReplaceAll("q1,a1\ncontinued\nq2,a2\nunanswered,\n", ",", sep)
+		res := parser.NewCSVParser().ParseWithResult(t.Context(), "qa.csv", []byte(input))
+		if res.Err != nil {
+			t.Fatal(res.Err)
+		}
+		chunks := invokeDelimitedQA(t, map[string]any{
+			"name": "qa.csv", "file_type": "csv", "json": res.JSON,
+		})
+		if len(chunks) != 2 || chunks[0]["text"] != "Question: q1\tAnswer: a1\ncontinued" ||
+			chunks[1]["text"] != "Question: q2\tAnswer: a2" {
+			t.Errorf("delimiter %q: expected two pairs with a continuation on the first, got %#v", sep, chunks)
+			continue
+		}
+		// The continuation contributes to the answer but still occupies a source row.
+		top, ok := chunks[1]["top_int"].([]any)
+		if !ok || len(top) != 1 || top[0] != float64(2) {
+			t.Errorf("delimiter %q: second question top_int = %#v, want [2]", sep, chunks[1]["top_int"])
+		}
+	}
+}
+
 func TestCSVTypedRowsFoldMalformedRowIntoPreviousAnswer(t *testing.T) {
 	chunks := invokeDelimitedQA(t, map[string]any{
 		"name":          "qa.csv",
