@@ -26,7 +26,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"ragflow/internal/license"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -40,6 +40,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/license"
 	"ragflow/internal/permission"
 	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/service"
@@ -225,6 +226,8 @@ type fakeDocumentService struct {
 	uploadLocalKB          *entity.Knowledgebase
 	uploadLocalPath        string
 	uploadOverride         map[string]interface{}
+	uploadWebData          map[string]interface{}
+	uploadWebCalled        bool
 	ingestCode             common.ErrorCode
 	ingestErr              error
 	ingestUserID           string
@@ -481,6 +484,10 @@ func (f *fakeDocumentService) UploadLocalDocuments(ctx context.Context, kb *enti
 	return f.uploadLocalData, f.uploadLocalErrs
 }
 func (f *fakeDocumentService) UploadWebDocument(ctx context.Context, kb *entity.Knowledgebase, name, url string) (map[string]interface{}, common.ErrorCode, error) {
+	f.uploadWebCalled = true
+	if f.uploadWebData != nil {
+		return f.uploadWebData, common.CodeSuccess, nil
+	}
 	return nil, common.CodeServerError, fmt.Errorf("not implemented")
 }
 func (f *fakeDocumentService) UploadEmptyDocument(ctx context.Context, kb *entity.Knowledgebase, name string) (map[string]interface{}, common.ErrorCode, error) {
@@ -2897,4 +2904,147 @@ func TestResyncDatasetHandler(t *testing.T) {
 	if body.Data.Started != 6 || body.Data.Total != 7 {
 		t.Fatalf("data = %#v", body.Data)
 	}
+}
+
+type fakeFileUploadService struct {
+	called bool
+	infos  []map[string]interface{}
+	code   common.ErrorCode
+	err    error
+}
+
+func (f *fakeFileUploadService) UploadDocumentInfos(ctx context.Context, files []*multipart.FileHeader) ([]map[string]interface{}, common.ErrorCode, error) {
+	f.called = true
+	return f.infos, f.code, f.err
+}
+
+func (f *fakeFileUploadService) UploadDocumentInfoByURL(ctx context.Context, rawURL string) (map[string]interface{}, common.ErrorCode, error) {
+	return nil, common.CodeSuccess, nil
+}
+
+func getTempFilePath(f multipart.File) string {
+	if n, ok := f.(interface{ Name() string }); ok {
+		return n.Name()
+	}
+	v := reflect.ValueOf(f)
+	if v.Kind() == reflect.Struct {
+		closerField := v.FieldByName("Closer")
+		if closerField.IsValid() && !closerField.IsNil() {
+			if n, ok := closerField.Interface().(interface{ Name() string }); ok {
+				return n.Name()
+			}
+		}
+	}
+	return ""
+}
+
+func useUploadDB(t *testing.T) {
+	t.Helper()
+	previous := dao.DB
+	dao.DB = setupUploadHandlerDB(t, "normal")
+	t.Cleanup(func() { dao.DB = previous })
+}
+
+func spooledTempPath(t *testing.T, c *gin.Context, field string) string {
+	t.Helper()
+	if err := c.Request.ParseMultipartForm(1); err != nil {
+		t.Fatalf("parse multipart form: %v", err)
+	}
+	f, err := c.Request.MultipartForm.File[field][0].Open()
+	if err != nil {
+		t.Fatalf("open multipart part %q: %v", field, err)
+	}
+	defer f.Close()
+	tempPath := getTempFilePath(f)
+	if tempPath == "" {
+		t.Fatal("spooled multipart file does not expose a temp path")
+	}
+	if _, err := os.Stat(tempPath); err != nil {
+		t.Fatalf("spooled temp file missing before handler: %v", err)
+	}
+	return tempPath
+}
+
+func requireTempFileGone(t *testing.T, tempPath string) {
+	t.Helper()
+	if _, err := os.Stat(tempPath); !os.IsNotExist(err) {
+		t.Fatalf("spooled temp file still present after handler, stat err: %v", err)
+	}
+}
+
+func requireUploadSuccess(t *testing.T, w *httptest.ResponseRecorder) {
+	t.Helper()
+	body := w.Body.String()
+	if w.Code != http.StatusOK || !strings.Contains(body, `"code":0`) {
+		t.Fatalf("upload did not succeed: status=%d body=%s", w.Code, body)
+	}
+}
+
+// TestUploadDocumentsHandler_LocalCleansUpMultipartTempFiles verifies that
+// temporary files spooled to disk during local document upload are removed.
+func TestUploadDocumentsHandler_LocalCleansUpMultipartTempFiles(t *testing.T) {
+	useUploadDB(t)
+	fake := &fakeDocumentService{
+		uploadLocalData: []map[string]interface{}{{"id": "cleanup-local"}},
+	}
+	h := &DocumentHandler{
+		documentService: fake,
+		datasetService:  dataset.NewDatasetService(),
+	}
+	c, w := setupUploadContext(t, "/api/v1/datasets/ds-1/documents?type=local", nil, "local.txt", []byte("local upload spooled to disk"))
+	tempPath := spooledTempPath(t, c, "file")
+
+	h.UploadDocuments(c)
+
+	requireUploadSuccess(t, w)
+	if fake.uploadLocalKB == nil {
+		t.Fatal("local upload service was not called")
+	}
+	requireTempFileGone(t, tempPath)
+}
+
+// TestUploadInfoHandler_CleansUpMultipartTempFiles verifies that temporary files
+// spooled to disk during document info uploads are removed.
+func TestUploadInfoHandler_CleansUpMultipartTempFiles(t *testing.T) {
+	fakeUpload := &fakeFileUploadService{
+		infos: []map[string]interface{}{{"id": "cleanup-info"}},
+		code:  common.CodeSuccess,
+	}
+	h := &DocumentHandler{fileService: fakeUpload}
+	c, w := setupUploadContext(t, "/api/v1/documents/upload", nil, "info.txt", []byte("info upload spooled to disk"))
+	tempPath := spooledTempPath(t, c, "file")
+
+	h.UploadInfo(c)
+
+	requireUploadSuccess(t, w)
+	if !fakeUpload.called {
+		t.Fatal("UploadDocumentInfos was not called")
+	}
+	requireTempFileGone(t, tempPath)
+}
+
+// TestUploadDocumentsHandler_WebCleansUpMultipartTempFiles verifies that
+// temporary files spooled to disk during web document uploads are removed.
+func TestUploadDocumentsHandler_WebCleansUpMultipartTempFiles(t *testing.T) {
+	useUploadDB(t)
+	fake := &fakeDocumentService{
+		uploadWebData: map[string]interface{}{"id": "cleanup-web"},
+	}
+	h := &DocumentHandler{
+		documentService: fake,
+		datasetService:  dataset.NewDatasetService(),
+	}
+	c, w := setupUploadContext(t, "/api/v1/datasets/ds-1/documents?type=web", map[string]string{
+		"name": "cleanup_web",
+		"url":  "https://example.com/page",
+	}, "attachment.bin", []byte("web upload attachment spooled to disk"))
+	tempPath := spooledTempPath(t, c, "file")
+
+	h.UploadDocuments(c)
+
+	requireUploadSuccess(t, w)
+	if !fake.uploadWebCalled {
+		t.Fatal("web upload service was not called")
+	}
+	requireTempFileGone(t, tempPath)
 }

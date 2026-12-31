@@ -331,6 +331,8 @@ class Session(Base):
         data = res.get("data")
         if isinstance(data, dict):
             self._update_from_dict(self.rag, data)
+            if "messages" in data or "message" in data:
+                self._sync_history(data)
 
 
 class Message(Base):
