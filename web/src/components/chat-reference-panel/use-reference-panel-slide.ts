@@ -15,9 +15,8 @@
  */
 
 import { useLatest, useMemoizedFn } from 'ahooks';
-import noop from 'lodash/noop';
 import { animate, usePresence } from 'motion/react';
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 
 const PanelSlideDuration = 0.3;
@@ -49,6 +48,8 @@ export function useReferencePanelSlide({
   const [isPresent, safeToRemove] = usePresence();
   // null hands width control back to ResizablePanelGroup so dragging works.
   const [overrideFlexGrow, setOverrideFlexGrow] = useState<number | null>(0);
+  const overrideFlexGrowRef = useLatest(overrideFlexGrow);
+  const safeToRemoveRef = useLatest(safeToRemove);
   const targetSizeRef = useLatest(defaultSize);
   const lastFlexGrowRef = useRef(0);
   const measureRef = useRef<HTMLDivElement | null>(null);
@@ -62,14 +63,20 @@ export function useReferencePanelSlide({
     setOverrideFlexGrow(null);
   });
 
-  useEffect(() => {
+  // Run before paint and read callbacks from refs so parent re-renders (e.g.
+  // virtualizer ResizeObserver notifications while the pane resizes) never
+  // restart the animation, and releasing style.flexGrow to null never flashes
+  // the un-animated PanelGroup width on screen.
+  useLayoutEffect(() => {
+    const currentFlexGrow = overrideFlexGrowRef.current;
     const startFlexGrow = isPresent
       ? lastFlexGrowRef.current
-      : getCurrentPanelFlexGrow(
+      : (currentFlexGrow ??
+        getCurrentPanelFlexGrow(
           containerRef.current,
           measureRef.current,
           lastFlexGrowRef.current,
-        );
+        ));
 
     const controls = animate(
       startFlexGrow,
@@ -78,15 +85,18 @@ export function useReferencePanelSlide({
         duration: PanelSlideDuration,
         ease: PanelSlideEase,
         onUpdate: updateFlexGrow,
-        onComplete: isPresent ? releaseWidthOverride : (safeToRemove ?? noop),
+        onComplete: isPresent
+          ? releaseWidthOverride
+          : () => safeToRemoveRef.current?.(),
       },
     );
     return () => controls.stop();
   }, [
     isPresent,
     containerRef,
-    safeToRemove,
+    overrideFlexGrowRef,
     targetSizeRef,
+    safeToRemoveRef,
     updateFlexGrow,
     releaseWidthOverride,
   ]);

@@ -14,6 +14,11 @@
  *  limitations under the License.
  */
 
+import {
+  ResizableReferencePanel,
+  type ChatReference,
+} from '@/components/chat-reference-panel';
+import { getReferencePanelSizeBounds } from '@/components/chat-reference-panel/utils';
 import EmbedDialog from '@/components/embed-dialog';
 import { useShowEmbedModal } from '@/components/embed-dialog/use-show-embed-dialog';
 import { PageFrame } from '@/components/page-frame';
@@ -34,7 +39,6 @@ import {
 } from '@/interfaces/database/chat';
 import { RootLayoutContainer } from '@/layouts/root-layout';
 import { useSize } from 'ahooks';
-import clamp from 'lodash/clamp';
 import isEmpty from 'lodash/isEmpty';
 import { LucideSend } from 'lucide-react';
 import { AnimatePresence } from 'motion/react';
@@ -45,32 +49,9 @@ import { useHandleClickConversationCard } from '../hooks/use-click-card';
 import { ChatSettings } from './app-settings/chat-settings';
 import { MultipleChatBox } from './chat-box/next-multiple-chat-box';
 import { SingleChatBox } from './chat-box/single-chat-box';
-import { ResizableReferencePanel, type ChatReference } from './reference-panel';
 import { ChatSidebar } from './sidebar';
 import { useAddChatBox } from './use-add-box';
 import { useSwitchDebugMode } from './use-switch-debug-mode';
-
-// Right panel share of (message list + reference panel), in percent: 1/3..2/3.
-const ReferencePanelMinSize = 100 / 3;
-const ReferencePanelMaxSize = 200 / 3;
-const ReferencePanelDefaultSize = ReferencePanelMinSize;
-const ReferencePanelMinPixelWidth = 400;
-
-function getRightPanelSizeBounds(width?: number) {
-  const minPixelPercent = width
-    ? (ReferencePanelMinPixelWidth / width) * 100
-    : ReferencePanelMinSize;
-  const minSize = clamp(minPixelPercent, ReferencePanelMinSize, 50);
-  const maxSize = Math.max(
-    minSize,
-    clamp(100 - minPixelPercent, ReferencePanelMinSize, ReferencePanelMaxSize),
-  );
-  return {
-    defaultSize: clamp(ReferencePanelDefaultSize, minSize, maxSize),
-    minSize,
-    maxSize,
-  };
-}
 
 export default function Chat() {
   const { t } = useTranslation();
@@ -158,7 +139,7 @@ export default function Chat() {
     activeReference !== null && !settingsVisible && !isDebugMode;
 
   const splitWrapperRef = useRef<HTMLDivElement | null>(null);
-  const { defaultSize, minSize, maxSize } = getRightPanelSizeBounds(
+  const { defaultSize, minSize, maxSize } = getReferencePanelSizeBounds(
     useSize(splitWrapperRef)?.width,
   );
 

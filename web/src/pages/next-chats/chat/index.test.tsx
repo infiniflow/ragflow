@@ -157,7 +157,14 @@ jest.mock('./app-settings/chat-settings', () => ({
 jest.mock('./chat-box/single-chat-box', () => ({
   SingleChatBox: MockSingleChatBox,
 }));
-jest.mock('./reference-panel', () => ({
+jest.mock('@/components/chat-reference-panel/utils', () => ({
+  getReferencePanelSizeBounds: () => ({
+    defaultSize: 100 / 3,
+    minSize: 100 / 3,
+    maxSize: 200 / 3,
+  }),
+}));
+jest.mock('@/components/chat-reference-panel', () => ({
   ResizableReferencePanel: ({ onClose }: { onClose?: () => void }) => (
     <>
       <div role="separator" aria-label="Resize reference panel" />
