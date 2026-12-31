@@ -118,12 +118,12 @@ export default function ChunkResultBar({
       />
 
       <Button
-        variant="outline"
+        variant="default"
         size="icon"
-        onClick={() => createChunk()}
+        onClick={createChunk}
         disabled={!canEditDocument}
       >
-        <Plus size={44} />
+        <Plus />
       </Button>
     </div>
   );
