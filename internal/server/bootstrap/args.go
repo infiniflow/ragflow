@@ -40,14 +40,17 @@ type ServerArgs struct {
 	// UI, when set, serves the frontend bundled into the desktop build on a
 	// loopback port. UIReadyFile is where that port is published for the window
 	// shell; both are no-ops in the server build.
-	UI                 *bool
-	UIReadyFile        *string
-	AllowNewerDatabase bool
-	InitSuperUser      bool         // Used by admin;
-	Port               *int         // Used by admin, api
-	Name               *string      // server name
-	EnablePProf        *bool        // enable pprof
-	Ready              func() error // called after service startup
+	UI                  *bool
+	UIReadyFile         *string
+	AllowNewerDatabase  bool
+	MigrationStopAfter  int
+	MigrationRerun      int
+	MigrationParameters map[int]map[string]string
+	InitSuperUser       bool         // Used by admin;
+	Port                *int         // Used by admin, api
+	Name                *string      // server name
+	EnablePProf         *bool        // enable pprof
+	Ready               func() error // called after service startup
 
 	// DeepdocInferenceConcurrency, when set, overrides the DeepDoc inference
 	// concurrency from env/config. nil means "unspecified".

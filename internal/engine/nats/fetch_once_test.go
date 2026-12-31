@@ -1,5 +1,5 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
 //  Licensed under the Apache License, Version 2.0 (the "License");
 //  you may not use this file except in compliance with the License.
@@ -71,6 +71,10 @@ type fakePullConsumer struct {
 
 func (c *fakePullConsumer) Fetch(int, ...jetstream.FetchOpt) (jetstream.MessageBatch, error) {
 	return c.batch, nil
+}
+
+func (c *fakePullConsumer) CachedInfo() *jetstream.ConsumerInfo {
+	return &jetstream.ConsumerInfo{Config: jetstream.ConsumerConfig{MaxDeliver: 16}}
 }
 
 // A fetch canceled mid-batch still delivers messages. pullLane drops the

@@ -17,12 +17,14 @@
 package tool
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"ragflow/internal/common"
 	"regexp"
 	"strconv"
@@ -52,7 +54,7 @@ var searxngNewlinePattern = regexp.MustCompile(`\n+`)
 // while top_n is Canvas-only configuration.
 type searxngParams struct {
 	Query      string `json:"query" doc:"The search keywords to execute with SearXNG. The keywords should be the most important words/terms(includes synonyms) from the original request." required:"true"`
-	SearXNGURL string `json:"searxng_url,omitempty" doc:"The base URL of your SearXNG instance (e.g., http://localhost:4000). This is required to connect to your SearXNG server."`
+	SearXNGURL string `json:"searxng_url,omitempty" doc:"Optional SearXNG base URL. Omit it to use the configured instance."`
 	TopN       int    `json:"top_n" schema:"-"`
 }
 
@@ -119,9 +121,11 @@ func buildSearXNGURL(baseURL, query string) string {
 }
 
 func mergeSearXNGDefaults(defaults, params searxngParams) searxngParams {
-	if defaults.SearXNGURL != "" {
-		params.SearXNGURL = defaults.SearXNGURL
-	}
+	params.SearXNGURL = cmp.Or(
+		strings.TrimSpace(defaults.SearXNGURL),
+		strings.TrimSpace(params.SearXNGURL),
+		strings.TrimSpace(os.Getenv("SEARXNG_URL")),
+	)
 	params.TopN = defaults.TopN
 	return params
 }
@@ -138,24 +142,23 @@ func (s *SearXNGTool) InvokableRun(ctx context.Context, argsJSON string, _ ...to
 	if strings.TrimSpace(params.Query) == "" {
 		return searxngJSON(searxngEnvelope{Results: []any{}}), nil
 	}
-	params.SearXNGURL = strings.TrimSpace(params.SearXNGURL)
 	if params.SearXNGURL == "" {
 		return searxngJSON(searxngEnvelope{Results: []any{}}), nil
 	}
 
+	if err := ctx.Err(); err != nil {
+		return searxngErrJSON(err), err
+	}
 	host, pinnedIP, err := s.resolve(params.SearXNGURL)
 	if err != nil {
 		return searxngErrJSON(err), err
 	}
 
 	endpoint := buildSearXNGURL(params.SearXNGURL, params.Query)
-	if ctx.Err() != nil {
-		return searxngJSON(searxngEnvelope{Results: []any{}}), nil
-	}
 	results, requestErr := s.fetch(ctx, endpoint, host, pinnedIP)
 	if requestErr != nil {
-		if ctx.Err() != nil {
-			return searxngJSON(searxngEnvelope{Results: []any{}}), nil
+		if err := ctx.Err(); err != nil {
+			return searxngErrJSON(err), err
 		}
 		return searxngErrJSON(requestErr), requestErr
 	}

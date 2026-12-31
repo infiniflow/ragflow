@@ -305,6 +305,50 @@ func TestUpdateDataset_ParseTypeBuiltinClearsPipelineID(t *testing.T) {
 	}
 }
 
+// TestUpdateDataset_PipelineSwitchClearsParserID mirrors the BuiltIn switch
+// above: switching a BuiltIn dataset (stored parser_id "naive") to a Pipeline
+// canvas must clear the stored parser_id in the same update, otherwise
+// datasetToMap reports the stale parser_id beside the new pipeline_id.
+func TestUpdateDataset_PipelineSwitchClearsParserID(t *testing.T) {
+	db := setupDatasetUpdateTestDB(t)
+	pushServiceDB(t, db)
+	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Original")
+
+	pipelineID := "abcdef0123456789abcdef0123456789"
+	parseType := 2
+	seedDatasetUpdateCanvas(t, pipelineID, "tenant-1",
+		datasetUpdateCanvasDSL("Parser:CustomP", "chunk_token_num"))
+	verID := "version0000000000000000000000cc"
+	seedCanvasVersion(t, db, pipelineID, verID, 0)
+
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+	result, code, err := testDatasetUpdateService(t).UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{
+		PipelineID:        &pipelineID,
+		ParseType:         &parseType,
+		PipelineVersionID: &verID,
+	})
+	if err != nil {
+		t.Fatalf("UpdateDataset failed: %v", err)
+	}
+	if code != common.CodeSuccess {
+		t.Fatalf("expected success code, got %d", code)
+	}
+	if result["parser_id"] != "" {
+		t.Fatalf("expected parser_id cleared for Pipeline mode, got %#v", result["parser_id"])
+	}
+	if result["pipeline_id"] != pipelineID {
+		t.Fatalf("expected pipeline_id %q, got %#v", pipelineID, result["pipeline_id"])
+	}
+
+	persisted, err := dao.NewKnowledgebaseDAO().GetByID(ctx, db, "kb-1")
+	if err != nil {
+		t.Fatalf("get updated kb: %v", err)
+	}
+	if persisted.ParserID != "" {
+		t.Fatalf("persisted parser_id = %q, want cleared", persisted.ParserID)
+	}
+}
+
 // TestUpdateDataset_ParseTypePipelineRejectsParserID locks in the new explicit
 // contract: parse_type=2 (Pipeline) must not carry a parser_id. The previous
 // lenient behavior silently ignored the contradictory id; now it is rejected so
@@ -696,6 +740,47 @@ func TestDatasetServiceUpdateDatasetValidatesName(t *testing.T) {
 	}
 	if err.Error() != "String should have at least 1 character" {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+// The description limit is stated in characters, and the column is longtext, so
+// a description under 65535 characters must be accepted even when its UTF-8
+// encoding is longer than 65535 bytes.
+func TestDatasetServiceUpdateDatasetCountsDescriptionLimitInCharacters(t *testing.T) {
+	db := setupDatasetUpdateTestDB(t)
+	pushServiceDB(t, db)
+	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Original")
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+
+	// 30000 CJK characters are 90000 bytes.
+	description := strings.Repeat("数", 30000)
+	_, _, err := testDatasetUpdateService(t).UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{Description: &description})
+	if err != nil {
+		t.Fatalf("a 30000-character description was rejected: %v", err)
+	}
+	persisted, err := dao.NewKnowledgebaseDAO().GetByID(ctx, db, "kb-1")
+	if err != nil {
+		t.Fatalf("get updated kb: %v", err)
+	}
+	if persisted.Description == nil || *persisted.Description != description {
+		t.Fatal("the 30000-character description was not persisted")
+	}
+
+	tooLong := strings.Repeat("数", 65536)
+	_, code, err := testDatasetUpdateService(t).UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{Description: &tooLong})
+	if err == nil {
+		t.Fatal("a 65536-character description was accepted")
+	}
+	if code != common.CodeDataError {
+		t.Fatalf("expected data error code, got %d", code)
+	}
+	if err.Error() != "String should have at most 65535 characters" {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	atLimit := strings.Repeat("a", 65535)
+	if _, _, err := testDatasetUpdateService(t).UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{Description: &atLimit}); err != nil {
+		t.Fatalf("a 65535-character description was rejected: %v", err)
 	}
 }
 

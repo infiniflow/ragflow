@@ -21,12 +21,16 @@ jest.mock('@/constants/agent', () => ({
     Search1APICrawl: 'Search1APICrawl',
     Search1APISearch: 'Search1APISearch',
     SearchApiSearch: 'SearchApiSearch',
+    SerpWizSearch: 'SerpWizSearch',
     TinyFishSearch: 'TinyFishSearch',
     OctenSearch: 'OctenSearch',
     ExaSearch: 'ExaSearch',
+    AutomatioSearch: 'AutomatioSearch',
     GainflowSearch: 'GainflowSearch',
+    BattleTraining: 'BattleTraining',
     SpecStreamExtract: 'SpecStreamExtract',
     SpecStreamSearch: 'SpecStreamSearch',
+    ScrapeDoExtract: 'ScrapeDoExtract',
     AnySearchSearch: 'AnySearchSearch',
     AnySearchDiscover: 'AnySearchDiscover',
     AnySearchExtract: 'AnySearchExtract',
@@ -73,6 +77,20 @@ describe('getToolOperatorName', () => {
     },
   );
 
+  it.each(['SerpWizSearch', 'serpwiz_search', 'serpwizsearch'])(
+    'maps the SerpWiz timeline name %p to its operator',
+    (toolName) => {
+      expect(getToolOperatorName(toolName)).toBe(Operator.SerpWizSearch);
+    },
+  );
+
+  it.each(['AutomatioSearch', 'automatio_search', 'automatiosearch'])(
+    'maps the Automatio timeline name %p to its operator',
+    (toolName) => {
+      expect(getToolOperatorName(toolName)).toBe(Operator.AutomatioSearch);
+    },
+  );
+
   it.each(['ExaSearch', 'exa_search', 'exasearch'])(
     'maps the Exa timeline name %p to its operator',
     (toolName) => {
@@ -84,6 +102,13 @@ describe('getToolOperatorName', () => {
     'maps the Gainflow timeline name %p to its operator',
     (toolName) => {
       expect(getToolOperatorName(toolName)).toBe(Operator.GainflowSearch);
+    },
+  );
+
+  it.each(['BattleTraining', 'battle_training'])(
+    'maps the battle.training timeline name %p to its operator',
+    (toolName) => {
+      expect(getToolOperatorName(toolName)).toBe(Operator.BattleTraining);
     },
   );
 
@@ -105,6 +130,13 @@ describe('getToolOperatorName', () => {
     'maps the SpecStream search timeline name %p to its operator',
     (toolName) => {
       expect(getToolOperatorName(toolName)).toBe(Operator.SpecStreamSearch);
+    },
+  );
+
+  it.each(['ScrapeDoExtract', 'scrapedo_extract', 'scrapedoextract'])(
+    'maps the Scrape.do extract timeline name %p to its operator',
+    (toolName) => {
+      expect(getToolOperatorName(toolName)).toBe(Operator.ScrapeDoExtract);
     },
   );
 

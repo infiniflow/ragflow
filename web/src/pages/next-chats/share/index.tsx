@@ -46,6 +46,7 @@ const ChatContainer = () => {
 
   const {
     handlePressEnter,
+    draft,
     handleInputChange,
     value,
     sendLoading,
@@ -81,7 +82,7 @@ const ChatContainer = () => {
         handleReset={removeAllMessagesExceptFirst}
         hideReset={sendLoading}
       >
-        <div className="flex flex-1 flex-col p-2.5 h-[90vh] m-3">
+        <div className="flex flex-1 flex-col p-2.5 min-h-0 md:h-[90vh] md:m-3">
           <div
             className={
               'flex flex-1 flex-col overflow-auto scrollbar-auto m-auto w-full md:w-5/6'
@@ -118,6 +119,7 @@ const ChatContainer = () => {
             <div className="w-full md:w-5/6">
               <NextMessageInput
                 isShared
+                {...draft}
                 value={value}
                 disabled={hasError}
                 sendDisabled={sendDisabled}

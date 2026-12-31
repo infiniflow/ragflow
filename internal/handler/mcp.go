@@ -33,7 +33,7 @@ import (
 )
 
 const (
-	mcpServerDateFormat = "2006-01-02T15:04:05"
+	mcpServerDateFormat = time.RFC3339
 )
 
 // MCPHandler handles MCP server requests.

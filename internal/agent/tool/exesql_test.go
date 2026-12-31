@@ -21,6 +21,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -62,6 +63,14 @@ func sqlmockDialer(t *testing.T) (exesqlDialer, sqlmock.Sqlmock, func()) {
 	}
 	d := func(_, _ string) (*sql.DB, error) { return db, nil }
 	return d, mock, func() { _ = db.Close() }
+}
+
+func rejectingExeSQLTool(t *testing.T, conn exesqlConnParams) *ExeSQLTool {
+	t.Helper()
+	return NewExeSQLTool(conn).WithExeSQLDialer(func(_, _ string) (*sql.DB, error) {
+		t.Fatal("dialer called for rejected SQL")
+		return nil, nil
+	})
 }
 
 func TestExeSQL_NoCredentials(t *testing.T) {
@@ -113,11 +122,7 @@ func TestExeSQL_RejectsNonSelect(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			e := NewExeSQLTool(testConn()).
-				WithExeSQLDialer(func(_, _ string) (*sql.DB, error) {
-					t.Fatal("dialer called for rejected SQL")
-					return nil, nil
-				})
+			e := rejectingExeSQLTool(t, testConn())
 			_, err := e.InvokableRun(ctx,
 				`{"sql":`+jsonString(c.sql)+`}`)
 			if !errors.Is(err, ErrExeSQLNotSelect) {
@@ -313,6 +318,47 @@ func TestExeSQL_RejectsMySQLExecutableComment(t *testing.T) {
 	}
 }
 
+func TestExeSQL_RejectsWriteAfterBacktickEndingWithBackslash(t *testing.T) {
+	t.Parallel()
+
+	rejected := []struct {
+		name string
+		sql  string
+	}{
+		{"into_outfile", "SELECT `col\\` INTO OUTFILE '/tmp/pwn' -- `"},
+		{"stacked_drop", "SELECT `col\\`; DROP TABLE users -- `"},
+		{"executable_comment", "SELECT `col\\` /*!50000 DROP TABLE users */ -- `"},
+	}
+
+	ctx := t.Context()
+	for _, dbType := range []string{"mysql", "mariadb", "oceanbase"} {
+		for _, tc := range rejected {
+			t.Run(dbType+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				conn := testConn()
+				conn.DBType = dbType
+				e := rejectingExeSQLTool(t, conn)
+				_, err := e.InvokableRun(ctx, `{"sql":`+jsonString(tc.sql)+`}`)
+				if !errors.Is(err, ErrExeSQLNotSelect) {
+					t.Fatalf("err = %v, want ErrExeSQLNotSelect", err)
+				}
+			})
+		}
+
+		t.Run(dbType+"/allows_doubled_backtick_and_trailing_backslash_select", func(t *testing.T) {
+			t.Parallel()
+			for _, sqlText := range []string{
+				"SELECT `col``; DROP` FROM t",
+				"SELECT `path\\` FROM t",
+			} {
+				if err := validateExeSQLStatements(sqlText, dbType); err != nil {
+					t.Errorf("validateExeSQLStatements(%q, %q) = %v, want nil", sqlText, dbType, err)
+				}
+			}
+		})
+	}
+}
+
 func TestExeSQL_Info(t *testing.T) {
 	ctx := t.Context()
 	t.Parallel()
@@ -403,6 +449,43 @@ func TestExeSQL_ComponentContractAndTemplateResolution(t *testing.T) {
 	}
 	if err = mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("sql expectations: %v", err)
+	}
+}
+
+func TestExeSQL_DuplicateColumnNames(t *testing.T) {
+	dialer, mock, cleanup := sqlmockDialer(t)
+	defer cleanup()
+	const query = "SELECT 11 AS id, 22 AS id, 33 AS id, 44 AS id_1 UNION ALL SELECT 55, NULL, 33, 66"
+	mock.ExpectQuery(query).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "id", "id", "id_1"}).
+			AddRow(11, 22, 33, 44).
+			AddRow(55, nil, 33, 66))
+	exesql := NewExeSQLTool(testConn()).WithExeSQLDialer(dialer)
+	out, err := exesql.InvokableRun(t.Context(), `{"sql":"`+query+`"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+	var envelope map[string]any
+	if err := json.Unmarshal([]byte(out), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	wantRows := []any{
+		map[string]any{"id_2": 11.0, "id_3": 22.0, "id": 33.0, "id_1": 44.0},
+		map[string]any{"id_2": 55.0, "id_3": nil, "id": 33.0, "id_1": 66.0},
+	}
+	if !reflect.DeepEqual(envelope["rows"], wantRows) {
+		t.Errorf("tool rows = %v, want %v", envelope["rows"], wantRows)
+	}
+	outputs := exesql.BuildComponentOutputs(envelope)
+	if !reflect.DeepEqual(outputs["json"], []any{wantRows}) {
+		t.Errorf("canvas json = %v, want %v", outputs["json"], []any{wantRows})
+	}
+	want := "| id_2 | id_3 | id | id_1 |\n| --- | --- | --- | --- |\n| 11 | 22 | 33 | 44 |\n| 55 |  | 33 | 66 |"
+	if got := outputs["formalized_content"]; got != want {
+		t.Errorf("formalized_content:\n%s\nwant:\n%s", got, want)
 	}
 }
 

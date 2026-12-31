@@ -87,9 +87,9 @@ func TestDispatch_PDFNaceOCR(t *testing.T) {
 	for _, instance := range []string{"mineru-prod", "paddleocr-prod", "somark-prod", "unlimited-ocr-prod"} {
 		composites["ndi-parse-low@"+instance+"@Nace"] = true
 	}
-	selectedPDFOCRProvider = func(ctx context.Context, db *gorm.DB, tenantID, selector string) string {
+	selectedPDFOCRProvider = func(ctx context.Context, db *gorm.DB, tenantID, selector string) (string, error) {
 		if tenantID == "test-tenant" && selector == modelID {
-			return "Nace"
+			return "Nace", nil
 		}
 		return origSelector(ctx, db, tenantID, selector)
 	}

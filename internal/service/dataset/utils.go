@@ -26,6 +26,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	pipelinepkg "ragflow/internal/ingestion/pipeline"
 )
 
 // pipelineVersionOutdated reports whether a dataset pinned pipeline version is
@@ -110,7 +111,7 @@ func datasetListItemToMap(latestByCanvas map[string]string, kb *entity.Knowledge
 		"similarity_threshold":       kb.SimilarityThreshold,
 		"keywords_similarity_weight": 1 - kb.VectorSimilarityWeight,
 		"parser_id":                  datasetParserIDForResponse(kb.ParserID),
-		"parser_config":              jsonMapValue(kb.ParserConfig),
+		"parser_config":              jsonMapValue(pipelinepkg.NormalizeBuiltinParserConfig(kb.ParserID, kb.PipelineID, kb.ParserConfig)),
 		"pagerank":                   kb.Pagerank,
 		"embedding_model":            kb.EmbdID,
 		"nickname":                   kb.Nickname,
@@ -151,7 +152,7 @@ func datasetToMap(ctx context.Context, kb *entity.Knowledgebase) map[string]inte
 		"similarity_threshold":       kb.SimilarityThreshold,
 		"keywords_similarity_weight": 1 - kb.VectorSimilarityWeight,
 		"parser_id":                  datasetParserIDForResponse(kb.ParserID),
-		"parser_config":              kb.ParserConfig,
+		"parser_config":              pipelinepkg.NormalizeBuiltinParserConfig(kb.ParserID, kb.PipelineID, kb.ParserConfig),
 		"pagerank":                   kb.Pagerank,
 		"create_time":                kb.CreateTime,
 		// The dataset header shows "Updated <date> · v<version>"; the version is
@@ -162,7 +163,7 @@ func datasetToMap(ctx context.Context, kb *entity.Knowledgebase) map[string]inte
 		item["update_time"] = *kb.UpdateTime
 	}
 	if kb.UpdateDate != nil {
-		item["update_date"] = kb.UpdateDate.Format("2006-01-02 15:04:05")
+		item["update_date"] = kb.UpdateDate.Format(time.RFC3339)
 	}
 	if kb.Avatar != nil {
 		item["avatar"] = *kb.Avatar
@@ -186,19 +187,22 @@ func datasetToMap(ctx context.Context, kb *entity.Knowledgebase) map[string]inte
 		item["graphrag_task_id"] = *kb.GraphragTaskID
 	}
 	if kb.GraphragTaskFinishAt != nil {
-		item["graphrag_task_finish_at"] = kb.GraphragTaskFinishAt.Format("2006-01-02 15:04:05")
+		item["graphrag_task_finish_at"] = kb.GraphragTaskFinishAt.Format(time.RFC3339)
+		item["graphrag_task_finish_time"] = kb.GraphragTaskFinishAt.UnixMilli()
 	}
 	if kb.RaptorTaskID != nil {
 		item["raptor_task_id"] = *kb.RaptorTaskID
 	}
 	if kb.RaptorTaskFinishAt != nil {
-		item["raptor_task_finish_at"] = kb.RaptorTaskFinishAt.Format("2006-01-02 15:04:05")
+		item["raptor_task_finish_at"] = kb.RaptorTaskFinishAt.Format(time.RFC3339)
+		item["raptor_task_finish_time"] = kb.RaptorTaskFinishAt.UnixMilli()
 	}
 	if kb.MindmapTaskID != nil {
 		item["mindmap_task_id"] = *kb.MindmapTaskID
 	}
 	if kb.MindmapTaskFinishAt != nil {
-		item["mindmap_task_finish_at"] = kb.MindmapTaskFinishAt.Format("2006-01-02 15:04:05")
+		item["mindmap_task_finish_at"] = kb.MindmapTaskFinishAt.Format(time.RFC3339)
+		item["mindmap_task_finish_time"] = kb.MindmapTaskFinishAt.UnixMilli()
 	}
 	if kb.UpdateTime != nil {
 		item["update_time"] = *kb.UpdateTime
@@ -231,7 +235,14 @@ func timePointerValue(t *time.Time) interface{} {
 	if t == nil {
 		return nil
 	}
-	return t.Format("2006-01-02 15:04:05")
+	return t.Format(time.RFC3339)
+}
+
+func timeMillisValue(t *time.Time) interface{} {
+	if t == nil {
+		return int64(0)
+	}
+	return t.UnixMilli()
 }
 
 func jsonMapValue(m entity.JSONMap) interface{} {

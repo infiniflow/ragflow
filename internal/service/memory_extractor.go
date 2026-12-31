@@ -14,22 +14,6 @@
 //  limitations under the License.
 //
 
-// memory_extractor.go — async memory extraction worker.
-//
-// The worker covers the memory path:
-//
-//	handle_task (task_type == "memory")
-//	handle_save_to_memory_task / save_extracted_to_memory_only / extract_by_llm
-//
-// queueSaveToMemoryTask persists the raw message and publishes a
-// task_type="memory" TaskMessage on the NATS tasks.RAGFLOW subject. The
-// Ingestor's shared consumer + worker pool dispatches it by TaskType to
-// HandleSaveToMemoryTask (see internal/ingestion/service/handleAndExecute and
-// executeMemoryTaskWithHeartbeat), which runs LLM extraction for the non-raw memory types
-// configured on the memory and persists the extracted messages with source_id
-// pointing at the raw message so listMemoryMessages can aggregate them under
-// `extract`. Publishing over NATS instead of a Redis stream keeps the worker
-// path isolated and removes cross-consumer contention.
 package service
 
 import (
@@ -46,7 +30,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/entity"
-	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/ingestion/component"
 	"ragflow/internal/permission"
 
 	"go.uber.org/zap"
@@ -184,68 +168,18 @@ type memoryFactSource struct {
 
 type memoryTurnSpan struct{ start, end, number int }
 
-func memoryWindowSources(taskID, conversation string, turns []MemoryTurn, windows []string) map[string]memoryFactSource {
-	spans := make([]memoryTurnSpan, 0, len(turns))
-	pos := 0
-	for i, turn := range turns {
-		text := renderTranscript([]MemoryTurn{turn})
-		spans = append(spans, memoryTurnSpan{pos, pos + len(text), i + 1})
-		pos += len(text) + 1
+func memoryFactSourceFromInfo(info component.MemoryWindowSourceInfo) memoryFactSource {
+	source := memoryFactSource{
+		WindowID:    info.WindowID,
+		StartByte:   info.StartByte,
+		EndByte:     info.EndByte,
+		TurnNumbers: info.TurnNumbers,
+		windowText:  info.WindowText,
 	}
-	sources := make(map[string]memoryFactSource)
-	cursor := 0
-	for i, window := range windows {
-		if cursor > len(conversation) {
-			break
-		}
-		offset := strings.Index(conversation[cursor:], window)
-		if offset < 0 {
-			continue
-		}
-		start := cursor + offset
-		end := start + len(window)
-		id := fmt.Sprintf("%s#%d", taskID, i)
-		source := memoryFactSource{WindowID: id, StartByte: start, EndByte: end, windowText: window}
-		for _, turn := range spans {
-			if turn.start < end && start < turn.end {
-				source.TurnNumbers = append(source.TurnNumbers, turn.number)
-				source.turnSpans = append(source.turnSpans, turn)
-			}
-		}
-		sources[id] = source
-		cursor = end
+	for _, span := range info.TurnSpans {
+		source.turnSpans = append(source.turnSpans, memoryTurnSpan{start: span.Start, end: span.End, number: span.Number})
 	}
-	return sources
-}
-
-// memoryWindowPromptText attaches each client's timestamp to the dialogue from
-// that turn in this window. The source retains its byte offsets into the raw row.
-func memoryWindowPromptText(source memoryFactSource, turns []MemoryTurn) string {
-	var prompt strings.Builder
-	cursor := 0
-	for _, span := range source.turnSpans {
-		turn := turns[span.number-1]
-		stored := strings.TrimSpace(turn.CreatedAt)
-		if turn.OriginalConversationAt == "" || stored == "" {
-			continue
-		}
-		start := max(span.start-source.StartByte, 0)
-		end := min(span.end-source.StartByte, len(source.windowText))
-		dialogueStart := span.start + len(memoryConversationTimePrefix) + len(stored) + len("\n") - source.StartByte
-		prompt.WriteString(source.windowText[cursor:start])
-		if dialogue := max(start, dialogueStart); dialogue < end {
-			prompt.WriteString(memoryConversationTimePrefix)
-			prompt.WriteString(turn.OriginalConversationAt)
-			prompt.WriteByte('\n')
-			prompt.WriteString(source.windowText[dialogue:end])
-		}
-		cursor = end
-	}
-	if cursor == 0 {
-		return source.windowText
-	}
-	prompt.WriteString(source.windowText[cursor:])
-	return strings.TrimSpace(prompt.String())
+	return source
 }
 
 type memoryExtractionCheckpoint struct {
@@ -310,8 +244,14 @@ func (s *MemoryMessageService) runClaimedMemoryTask(ctx context.Context, task *e
 	if s.resumeTask != nil {
 		resumeTask = s.resumeTask
 	}
-	if memoryTaskKind(task) == entity.MemoryTaskKindConsolidate {
+	switch task.Kind {
+	case entity.MemoryTaskKindRaw:
+		resumeTask = s.resumeRawMemoryTask
+	case entity.MemoryTaskKindExtract:
+	case entity.MemoryTaskKindConsolidate:
 		resumeTask = s.resumeConsolidationTask
+	default:
+		return MemoryTaskLeaveUnsettled, errors.New("unknown memory task kind")
 	}
 	err := func() (err error) {
 		defer func() {
@@ -386,15 +326,6 @@ func (s *MemoryMessageService) failTaskMissingDurableState(ctx context.Context, 
 	}
 	common.Warn(failure.Error())
 	return MemoryTaskAcknowledge, failure
-}
-
-// memoryTaskKind reads the task's state machine. Rows written before the kind
-// column existed are extraction tasks.
-func memoryTaskKind(task *entity.MemoryTask) string {
-	if task == nil || strings.TrimSpace(task.Kind) == "" {
-		return entity.MemoryTaskKindExtract
-	}
-	return task.Kind
 }
 
 // memoryTaskRetryDelay applies bounded exponential backoff using the attempt
@@ -472,24 +403,28 @@ func (s *MemoryMessageService) renewMemoryTaskLease(ctx context.Context, cancel 
 	}
 }
 
+func (s *MemoryMessageService) extractionInput(ctx context.Context, task *entity.MemoryTask) (MemoryMessage, error) {
+	if task.SourceID <= 0 {
+		return MemoryMessage{}, fmt.Errorf("%w: invalid source id", errPermanentMemoryTask)
+	}
+	mem, err := s.memoryConfigFn(ctx, task.MemoryID)
+	if err != nil {
+		return MemoryMessage{}, classifyMemoryTaskDependencyError(err)
+	}
+	return s.memories.readRawMemoryMessage(ctx, mem.TenantID, task.MemoryID, task.SourceID)
+}
+
 // resumeMemoryTask advances from the last durable checkpoint through
 // completion without consulting the generic task progress projection.
 func (s *MemoryMessageService) resumeMemoryTask(ctx context.Context, task *entity.MemoryTask, leaseOwner string) error {
-	var (
-		msg         MemoryMessage
-		inputLoaded bool
-	)
+	var msg MemoryMessage
 	loadInput := func() error {
-		if inputLoaded {
+		if msg.AgentID != "" {
 			return nil
 		}
 		var err error
-		msg, err = memoryMessageFromTaskInput(task.Input)
-		if err != nil {
-			return fmt.Errorf("%w: decode task %s input: %v", errPermanentMemoryTask, task.TaskID, err)
-		}
-		inputLoaded = true
-		return nil
+		msg, err = s.extractionInput(ctx, task)
+		return err
 	}
 
 	for {
@@ -500,12 +435,6 @@ func (s *MemoryMessageService) resumeMemoryTask(ctx context.Context, task *entit
 		case entity.MemoryTaskStatePending:
 			if err := loadInput(); err != nil {
 				return err
-			}
-			prepared, _ := task.Input[memorySourcePreparationKey].(bool)
-			if !prepared {
-				if err := s.verifyLegacyMemorySource(ctx, task); err != nil {
-					return err
-				}
 			}
 			extraction, extractErr := s.extractMemoryTask(ctx, task, msg)
 			if extractErr != nil {
@@ -527,8 +456,10 @@ func (s *MemoryMessageService) resumeMemoryTask(ctx context.Context, task *entit
 			_ = s.updateTaskProgress(ctx, task, 0.5, fmt.Sprintf("Extracted %d messages from raw dialogue.", len(extraction)))
 
 		case entity.MemoryTaskStateExtracted:
-			if err := loadInput(); err != nil {
-				return err
+			if len(task.Extraction) > 0 {
+				if err := loadInput(); err != nil {
+					return err
+				}
 			}
 			// Python raises when the extraction cannot be embedded, so the
 			// task fails (and retries while attempts remain) instead of
@@ -544,17 +475,6 @@ func (s *MemoryMessageService) resumeMemoryTask(ctx context.Context, task *entit
 				return fmt.Errorf("memory: task %s before storage checkpoint: %w", task.TaskID, dao.ErrMemoryTaskLeaseLost)
 			}
 			task.State = entity.MemoryTaskStateStored
-			if s.memories.effectiveIngestConfig().WriteTopics {
-				mem, cfgErr := s.memories.getMemoryConfig(ctx, task.MemoryID)
-				if cfgErr != nil || mem.Memory.MemoryType == dao.MemoryTypeRaw {
-					continue
-				}
-				// The session's own order is a property no fact row carries: one
-				// statement is one claim, and a question about the order the user
-				// raised things cannot be answered from claims alone. Derive it
-				// here, where the transcript is in hand and the order is known.
-				s.storeSessionTopics(ctx, mem, msg, task)
-			}
 
 		case entity.MemoryTaskStateStored:
 			return s.completeExtraction(ctx, task, leaseOwner)
@@ -586,16 +506,6 @@ func (s *MemoryMessageService) extractMemoryTask(ctx context.Context, task *enti
 		memoryTypes = dao.GetMemoryTypeHuman(mem.Memory.MemoryType)
 	}
 	kinds := resolveMemoryCompileKinds(memoryTypes)
-	if len(kinds) == 0 && dao.MemoryTypeNeedsFactsBackfill(mem.Memory.MemoryType) {
-		// A row written before the pipelines were collapsed carries a notes bit
-		// and no facts bit. Decoding it yields no compile kind, and returning
-		// here marks the task complete with zero rows: the memory looks
-		// extracted while nothing was ever written. The migration backfills
-		// these rows; this keeps one working until it runs.
-		common.Warn(fmt.Sprintf("memory: %s carries a legacy memory_type (%d); extracting as memory_facts",
-			mem.ID, mem.Memory.MemoryType))
-		kinds = append([]string(nil), MemoryCompileKinds...)
-	}
 	if len(kinds) == 0 {
 		return []extractedMemory{}, nil
 	}
@@ -684,102 +594,26 @@ func (s *MemoryMessageService) storeMemoryTaskExtraction(ctx context.Context, ta
 // customization. Adding or retuning a memory type is a template change, not a
 // change here.
 func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemoryResponse, kinds []string, msg MemoryMessage, task *entity.MemoryTask) ([]extractedMemory, error) {
-	// Every turn carries its own time: that is the reference for relative dates.
-	// Without it the template would have to guess "yesterday" from the model's
-	// clock. A batched session renders as one multi-turn transcript, so a later
-	// turn can refine or contradict an earlier one inside a single extraction.
 	turns := msg.turns()
-	conversation := renderTranscript(turns)
-	// The compiler stamps provenance with the chunk id; the task id identifies
-	// the conversation, and each window adds its own index.
 	taskID := task.TaskID
-
-	// llm_id is authoritative (backfilled to a tenant_model UUID or gp- group
-	// reference); the legacy tenant_llm_id column is no longer read.
 	llmRef := mem.LLMID
 	runCtx := permission.WithTenantID(ctx, mem.TenantID)
 	_ = s.updateTaskProgress(ctx, task, 0.15, "Prepared conversation and models.")
 
-	// The conversation is handed over as windows and each window gets its own
-	// extraction call (the compile stage is told ChunksPerBatch=1). Extraction
-	// volume is what decides whether a specific number, date or name survives:
-	// packing eighty windows into one call makes the model summarise the
-	// conversation instead of extracting it. Duplicates that per-window calls
-	// produce are merged afterwards by the compile stage's LLM-judged dedup and,
-	// across conversations, by consolidation.
-	windows := splitMemoryWindows(conversation, s.memories.effectiveIngestConfig().WindowChars)
-	if len(windows) == 0 {
-		windows = []string{conversation}
-	}
-	windowSources := memoryWindowSources(taskID, conversation, turns, windows)
-	for i := range windows {
-		source := windowSources[fmt.Sprintf("%s#%d", taskID, i)]
-		windows[i] = memoryWindowPromptText(source, turns)
-	}
-	earlier := s.memorySessionContext(ctx, mem, msg, task.SourceID)
-	chunks := memoryConversationChunks(taskID, windows, earlier, memoryScopeContext(mem))
 	clock := msg.lastTurnAt()
 	if !clock.valid {
 		clock.at = memoryNow()
 	}
+	earlier := s.memorySessionContext(ctx, mem, msg, task.SourceID)
 	collected := make([]extractedMemory, 0, len(kinds))
 	for _, kind := range kinds {
-		items, err := s.compileMemoryKind(runCtx, mem, kind, chunks, llmRef, taskID, clock, windowSources)
+		items, err := s.compileMemoryKindViaPipeline(runCtx, mem, kind, llmRef, taskID, clock, turns, earlier)
 		if err != nil {
-			// A model that cannot be resolved (deleted, no access, malformed
-			// provider config) will never resolve on retry: keep it permanent.
-			if errors.Is(err, errModelConfigUnavailable) {
-				return nil, err
-			}
 			return nil, err
 		}
 		collected = append(collected, items...)
 	}
 	return collected, nil
-}
-
-// memoryEarlierContextPrelude marks text the compiler must read but not extract
-// from: the earlier turns of the same session, which are how a later turn's
-// "the same one" or "that approach" becomes a statement with a referent.
-const memoryEarlierContextPrelude = "Earlier conversation (context only — do not extract from it):\n"
-
-// memoryWindowHeader labels one window among several, so a batch the compiler
-// packs from two windows still shows which text is contiguous.
-const memoryWindowHeader = "Conversation window %d/%d:\n"
-
-// memoryScopeHeader labels the memory's own scope. hindsight's retain request
-// carries the same line ahead of the chunk ("Context: ..."), and it is what lets
-// the extractor read "the app" as the bank's subject instead of leaving the
-// reference in the statement for a reader who no longer has the conversation.
-const memoryScopeHeader = "Context: "
-
-// memoryConversationChunks cuts a conversation into the chunks the compiler
-// batches over: one per window, each cut at a turn or sentence boundary, with
-// the session's earlier turns attached to the first as read-only context and the
-// memory's scope carried on every window (hindsight's per-request `Context:`
-// line).
-func memoryConversationChunks(sourceID string, windows []string, earlier, scope string) []kccommon.Chunk {
-	earlier = strings.TrimSpace(earlier)
-	chunks := make([]kccommon.Chunk, 0, len(windows))
-	for i, window := range windows {
-		if window == "" && len(windows) > 1 {
-			continue
-		}
-		if len(chunks) == 0 && earlier != "" {
-			window = memoryEarlierContextPrelude + earlier + "\n\n" + window
-		}
-		if len(windows) > 1 {
-			window = fmt.Sprintf(memoryWindowHeader, i+1, len(windows)) + window
-		}
-		if scope != "" {
-			window = memoryScopeHeader + scope + "\n\n" + window
-		}
-		chunks = append(chunks, kccommon.Chunk{
-			ID:   fmt.Sprintf("%s#%d", sourceID, i),
-			Text: window,
-		})
-	}
-	return chunks
 }
 
 func materializeMemoryExtraction(ctx context.Context, extracted []extractedMemory, reference time.Time, kv *kvrocks.Client) []extractedMemory {
@@ -877,64 +711,6 @@ func decodeMemoryExtraction(encoded entity.JSONSlice) ([]extractedMemory, error)
 	return extracted, nil
 }
 
-// memoryMessageFromTaskInput reads the dialogue persisted with the durable task.
-func memoryMessageFromTaskInput(input entity.JSONMap) (MemoryMessage, error) {
-	msg := MemoryMessage{
-		UserID:                 stringFromJSONMap(input, "user_id"),
-		AgentID:                stringFromJSONMap(input, "agent_id"),
-		SessionID:              stringFromJSONMap(input, "session_id"),
-		UserInput:              stringFromJSONMap(input, "user_input"),
-		AgentResponse:          stringFromJSONMap(input, "agent_response"),
-		CreatedAt:              stringFromJSONMap(input, "conversation_at"),
-		OriginalConversationAt: stringFromJSONMap(input, "original_conversation_at"),
-		Turns:                  turnsFromTaskInput(input["turns"]),
-	}
-	if msg.AgentID == "" {
-		return MemoryMessage{}, errors.New("agent_id is required")
-	}
-	if epoch := memoryInt64Param(input["conversation_at_unix"]); epoch != 0 {
-		msg.anchorAt = time.Unix(epoch, 0).In(time.Local)
-	}
-	if clock := msg.lastTurnAt(); clock.valid {
-		msg.CreatedAt = clock.at.In(time.Local).Format(memoryTimeLayout)
-		msg.OriginalConversationAt = clock.original
-	}
-	return msg, nil
-}
-
-// turnsFromTaskInput decodes the optional session batch carried by a task. The
-// value arrives either as the decoded JSON form ([]any of map[string]any) or as
-// the typed form a test builds, so both are accepted.
-func turnsFromTaskInput(value any) []MemoryTurn {
-	var raw []map[string]any
-	switch typed := value.(type) {
-	case nil:
-		return nil
-	case []map[string]any:
-		raw = typed
-	case []any:
-		raw = make([]map[string]any, 0, len(typed))
-		for _, item := range typed {
-			if turn, ok := item.(map[string]any); ok {
-				raw = append(raw, turn)
-			}
-		}
-	default:
-		return nil
-	}
-	turns := make([]MemoryTurn, 0, len(raw))
-	for _, turn := range raw {
-		turns = append(turns, MemoryTurn{
-			UserInput:              stringFromJSONMap(turn, "user_input"),
-			AgentResponse:          stringFromJSONMap(turn, "agent_response"),
-			CreatedAt:              stringFromJSONMap(turn, "conversation_at"),
-			OriginalConversationAt: stringFromJSONMap(turn, "original_conversation_at"),
-		})
-	}
-	return turns
-}
-
-// stringFromJSONMap returns the named string value or an empty string.
 func stringFromJSONMap(values entity.JSONMap, key string) string {
 	value, _ := values[key].(string)
 	return value

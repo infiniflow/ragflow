@@ -23,8 +23,9 @@
 // competing workers claims a closed batch (backlog -> inflight) per KB, runs
 // dataset-level dedup on that batch, and writes the merged dataset-level
 // products with available_int=1. The MySQL scheduling row and its backlog and
-// inflight tables are the scheduling system of record; the row lock serializes
-// same-KB processing.
+// inflight tables are the scheduling system of record. Queue publishers
+// serialize position allocation on the scheduler row; destructive compiler
+// writes use a separate per-dataset fence.
 package knowledge_compile
 
 import (
@@ -87,6 +88,11 @@ func SetScheduler(s Publisher) {
 	defaultPublisher = s
 	if c, ok := s.(Claimer); ok {
 		defaultClaimer = c
+	} else {
+		// Clearing the publisher must not leave a claimer bound to the previous
+		// database behind (SetScheduler(nil) is how tests restore the process
+		// default).
+		defaultClaimer = nil
 	}
 }
 

@@ -87,6 +87,9 @@ func TestBackendSelectorModelRef(t *testing.T) {
 		byUUID, uuidOnly     bool
 		want                 string
 	}{
+		{"explicit MonkeyOCR ID", "monkeyocr", "model-b", false, false, "model-b"},
+		{"explicit MonkeyOCRv2 layout wins", "read@a@MonkeyOCRv2", " model-b ", false, false, "model-b"},
+		{"explicit MonkeyOCR default", "monkeyocr", "MonkeyOCR", false, false, ""},
 		{"bare name", "mineru", "", false, false, ""},
 		{"composite forwarded", "model-x@default@MinerU", "", false, false, "model-x@default@MinerU"},
 		{"uuid forwarded", "uuid-mineru", "", true, false, "uuid-mineru"},

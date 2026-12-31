@@ -233,7 +233,7 @@ func TestCropChunkPreview_PanicReleasesPages(t *testing.T) {
 
 	ctx := context.Background()
 	fut, err := cropWorkerPool().Submit(ctx, func(context.Context) {
-		cropChunkPreview(cache, render, "image", positions)
+		cropChunkPreview(cache, render, positions, nil)
 	})
 	if err != nil {
 		t.Fatalf("submit crop job: %v", err)

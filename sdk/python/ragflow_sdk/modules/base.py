@@ -18,24 +18,66 @@
 class Base:
     def __init__(self, rag, res_dict):
         self.rag = rag
+        self.__shadowed_fields = {}
         self._update_from_dict(rag, res_dict)
 
+    def _private_prefixes(self):
+        return tuple(f"_{stripped}__" for cls in type(self).__mro__ if (stripped := cls.__name__.lstrip("_")))
+
+    def _shadows_protected_attr(self, key):
+        if not isinstance(key, str):
+            return False
+        if key == "rag":
+            return True
+        for cls in type(self).__mro__:
+            if key in cls.__dict__:
+                attr = cls.__dict__[key]
+                return callable(attr) or isinstance(attr, (classmethod, staticmethod))
+        return False
+
     def _update_from_dict(self, rag, res_dict):
+        if not res_dict:
+            return
+        private_prefixes = self._private_prefixes()
+        shadowed = self.__dict__.setdefault("_Base__shadowed_fields", {})
         for k, v in res_dict.items():
-            if isinstance(v, dict):
-                self.__dict__[k] = Base(rag, v)
+            if isinstance(k, str) and (k in ("__dict__", "__class__", "__weakref__") or k.startswith(private_prefixes)):
+                continue
+            wrapped = Base(rag, v) if isinstance(v, dict) else v
+            if self._shadows_protected_attr(k):
+                if k != "rag":
+                    self.__dict__.pop(k, None)
+                shadowed[k] = wrapped
             else:
-                self.__dict__[k] = v
+                self.__dict__[k] = wrapped
+
+    @staticmethod
+    def _serialize_value(value):
+        if isinstance(value, Base):
+            return Base._serialize_value(value.to_json())
+        if isinstance(value, dict):
+            return {k: Base._serialize_value(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [Base._serialize_value(v) for v in value]
+        if isinstance(value, tuple):
+            return tuple(Base._serialize_value(v) for v in value)
+        return value
 
     def to_json(self):
+        # Name-mangled private attributes (e.g. Session.__session_type,
+        # stored as _Session__session_type) are internal state, not
+        # server fields, and must not leak into the serialized form.
+        excluded_prefixes = ("__", *self._private_prefixes())
         pr = {}
         for name in dir(self):
+            if name.startswith(excluded_prefixes) or name == "rag":
+                continue
             value = getattr(self, name)
-            if not name.startswith("__") and not callable(value) and name != "rag":
-                if isinstance(value, Base):
-                    pr[name] = value.to_json()
-                else:
-                    pr[name] = value
+            if not callable(value):
+                pr[name] = self._serialize_value(value)
+        for name, value in self.__dict__.get("_Base__shadowed_fields", {}).items():
+            if not name.startswith(excluded_prefixes) and not callable(value) and (name == "rag" or name not in pr):
+                pr[name] = self._serialize_value(value)
         return pr
 
     def post(self, path, json=None, stream=False, files=None):

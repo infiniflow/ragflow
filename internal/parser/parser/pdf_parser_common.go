@@ -213,6 +213,7 @@ type PDFParser struct {
 	SoMarkEnableTableImage            bool
 	SoMarkEnableImageUnderstanding    bool
 	SoMarkKeepHeaderFooter            bool
+	SoMarkEnablePageRotate            bool
 	TCADPAPIServer                    string
 	TCADPAPIKey                       string
 	TCADPTableResultType              string
@@ -243,6 +244,15 @@ func NewPDFParser() *PDFParser {
 
 func (p *PDFParser) String() string {
 	return "PDFParser"
+}
+
+// setupBools sets the switches that setup holds, by their key in it.
+func setupBools(setup map[string]any, switches map[string]*bool) {
+	for key, target := range switches {
+		if v, ok := setup[key].(bool); ok {
+			*target = v
+		}
+	}
 }
 
 func (p *PDFParser) ConfigureFromSetup(setup map[string]any) {
@@ -339,27 +349,16 @@ func (p *PDFParser) ConfigureFromSetup(setup map[string]any) {
 	if v, ok := setup["somark_cs_format"].(string); ok && v != "" {
 		p.SoMarkCSFormat = v
 	}
-	if v, ok := setup["somark_enable_text_cross_page"].(bool); ok {
-		p.SoMarkEnableTextCrossPage = v
-	}
-	if v, ok := setup["somark_enable_table_cross_page"].(bool); ok {
-		p.SoMarkEnableTableCrossPage = v
-	}
-	if v, ok := setup["somark_enable_title_level_recognition"].(bool); ok {
-		p.SoMarkEnableTitleLevelRecognition = v
-	}
-	if v, ok := setup["somark_enable_inline_image"].(bool); ok {
-		p.SoMarkEnableInlineImage = v
-	}
-	if v, ok := setup["somark_enable_table_image"].(bool); ok {
-		p.SoMarkEnableTableImage = v
-	}
-	if v, ok := setup["somark_enable_image_understanding"].(bool); ok {
-		p.SoMarkEnableImageUnderstanding = v
-	}
-	if v, ok := setup["somark_keep_header_footer"].(bool); ok {
-		p.SoMarkKeepHeaderFooter = v
-	}
+	setupBools(setup, map[string]*bool{
+		"somark_enable_text_cross_page":         &p.SoMarkEnableTextCrossPage,
+		"somark_enable_table_cross_page":        &p.SoMarkEnableTableCrossPage,
+		"somark_enable_title_level_recognition": &p.SoMarkEnableTitleLevelRecognition,
+		"somark_enable_inline_image":            &p.SoMarkEnableInlineImage,
+		"somark_enable_table_image":             &p.SoMarkEnableTableImage,
+		"somark_enable_image_understanding":     &p.SoMarkEnableImageUnderstanding,
+		"somark_keep_header_footer":             &p.SoMarkKeepHeaderFooter,
+		"somark_enable_page_rotate":             &p.SoMarkEnablePageRotate,
+	})
 	if v, ok := setup["tcadp_apiserver"].(string); ok && v != "" {
 		p.TCADPAPIServer = v
 	}
@@ -412,6 +411,7 @@ var pdfParseMethodSpellings = map[string]string{
 	"paddleocr":       "paddleocr",
 	"somark":          "somark",
 	"xiaomiocr":       "xiaomiocr",
+	"ovisocr3":        "ovisocr3",
 }
 
 // IsPDFParseMethod reports whether raw names a PDF parse method rather than
@@ -474,13 +474,19 @@ func (p *PDFParser) ParseWithResult(ctx context.Context, filename string, data [
 
 // deepdocPageParser resolves the single PageParser for this parse: the
 // configured resolver (local in-process via *LocalPageParser or remote via the
-// HTTP parser), or the default local parser when no resolver is installed.
-// A resolver returning (nil, nil) violates its contract and fails loud rather
-// than silently falling back to in-process parsing.
-func (p *PDFParser) deepdocPageParser() (deepdocpdf.PageParser, error) {
+// HTTP parser), or the default local parser built from deepdocParser when no
+// resolver is installed and no explicit instance was selected. An explicit
+// reference with no resolver is a configuration error in builds that route
+// DeepDoc instances; builds without instance routing ignore persisted
+// references and stay in-memory-only. A resolver returning (nil, nil) fails
+// loud rather than silently falling back to in-process parsing.
+func (p *PDFParser) deepdocPageParser(deepdocParser *deepdocpdf.Parser) (deepdocpdf.PageParser, error) {
 	if p.PageServiceResolver == nil {
+		if strings.TrimSpace(p.DeepDocInstanceID) != "" && rejectExplicitDeepDocInstanceWithoutResolver() {
+			return nil, fmt.Errorf("parser: deepdoc instance %q specified but no instance resolver is installed", p.DeepDocInstanceID)
+		}
 		return deepdocpdf.NewLocalPageParser(
-			deepdocpdf.NewParser(deepdoctype.DefaultParserConfig()),
+			deepdocParser,
 			deepdoctype.NativeDocAnalyzerFactory,
 		), nil
 	}
@@ -527,7 +533,7 @@ func (p *PDFParser) parseWithResult(ctx context.Context, filename string, data [
 	cfg.OnPageDone = p.OnPageDone
 	cfg.OnModelCall = p.OnModelCall
 	deepdocParser := deepdocpdf.NewParser(cfg)
-	pp, perr := p.deepdocPageParser()
+	pp, perr := p.deepdocPageParser(deepdocParser)
 	if perr != nil {
 		return ParseResult{Err: perr}
 	}

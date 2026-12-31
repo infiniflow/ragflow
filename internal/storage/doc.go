@@ -34,14 +34,14 @@
 // keys continue to resolve. The table below is the contract; do not "unify"
 // it.
 //
-//	                      | minio              | s3                  | oss
-//	----------------------+--------------------+---------------------+---------------------
-//	bucket=="" prefix=="" | fnm                | fnm                 | fnm
-//	bucket=="" prefix!="" | prefix/fnm         | prefix/bucket/fnm   | prefix/fnm
-//	bucket!="" prefix=="" | bucket/fnm         | bucket/fnm          | fnm
-//	bucket!="" prefix!="" | prefix/bucket/fnm  | prefix/bucket/fnm   | prefix/fnm
+//	                      | minio              | s3                  | oss                 | gcs
+//	----------------------+--------------------+---------------------+---------------------+--------------------
+//	bucket=="" prefix=="" | fnm                | fnm                 | fnm                 | fnm
+//	bucket=="" prefix!="" | prefix/fnm         | prefix/bucket/fnm   | prefix/fnm          | fnm
+//	bucket!="" prefix=="" | bucket/fnm         | bucket/fnm          | fnm                 | bucket/fnm
+//	bucket!="" prefix!="" | prefix/bucket/fnm  | prefix/bucket/fnm   | prefix/fnm          | prefix/bucket/fnm
 //
-// GCS and the in-memory backend perform no folding at all.
+// The in-memory backend performs no folding at all.
 //
 // Consequences to be aware of:
 //

@@ -52,27 +52,7 @@ func nextTargets(out map[string]any) []string {
 // reference that matches the state must route to "matched_0" (the
 // fallback name when no explicit "to" is provided).
 func TestSwitch_AndMatches(t *testing.T) {
-	s, _ := NewSwitchComponent(nil)
-	state := canvas.NewCanvasState("run-1", "task-1")
-	state.Sys["x"] = "yes"
-	ctx := withStateForTest(t.Context(), state)
-
-	inputs := map[string]any{
-		"conditions": []any{
-			map[string]any{
-				"op": "and",
-				"clauses": []any{
-					map[string]any{"left": "{{sys.x}}", "op": "==", "right": "yes"},
-				},
-			},
-		},
-		"default": "fallback",
-	}
-	out, err := s.Invoke(ctx, nil, inputs)
-	if err != nil {
-		t.Fatalf("Invoke: %v", err)
-	}
-	targets := nextTargets(out)
+	targets := routeSwitch(t, "{{sys.x}}", "==", "yes", map[string]any{"x": "yes"}, "", "fallback")
 	if len(targets) != 1 || targets[0] != "matched_0" {
 		t.Errorf("_next: got %v, want [\"matched_0\"]", targets)
 	}
@@ -125,27 +105,7 @@ func TestSwitch_OrMatches(t *testing.T) {
 // TestSwitch_DefaultFallback: when no condition matches, the default
 // cpn_id from inputs["default"] is returned.
 func TestSwitch_DefaultFallback(t *testing.T) {
-	s, _ := NewSwitchComponent(nil)
-	state := canvas.NewCanvasState("run-3", "task-3")
-	state.Sys["x"] = "no"
-	ctx := withStateForTest(t.Context(), state)
-
-	inputs := map[string]any{
-		"conditions": []any{
-			map[string]any{
-				"op": "and",
-				"clauses": []any{
-					map[string]any{"left": "{{sys.x}}", "op": "==", "right": "yes"},
-				},
-			},
-		},
-		"default": "fallback_0",
-	}
-	out, err := s.Invoke(ctx, nil, inputs)
-	if err != nil {
-		t.Fatalf("Invoke: %v", err)
-	}
-	targets := nextTargets(out)
+	targets := routeSwitch(t, "{{sys.x}}", "==", "yes", map[string]any{"x": "no"}, "", "fallback_0")
 	if len(targets) != 1 || targets[0] != "fallback_0" {
 		t.Errorf("_next: got %v, want [\"fallback_0\"]", targets)
 	}

@@ -17,6 +17,7 @@
 package tool
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net"
@@ -26,6 +27,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"ragflow/internal/tokenizer"
 )
@@ -118,28 +120,58 @@ func TestSearXNGInfoMatchesPythonModelSchema(t *testing.T) {
 	if info.Desc != searxngToolDescription {
 		t.Fatalf("Desc = %q, want Python description", info.Desc)
 	}
-	jsonSchema, err := info.ParamsOneOf.ToJSONSchema()
-	if err != nil {
-		t.Fatalf("ToJSONSchema: %v", err)
+	props := assertSearchToolSchema(t, info, "searxng_search", []string{"query", "searxng_url"}, []string{"query"})
+	if _, leaked := props["top_n"]; leaked {
+		t.Fatalf("schema leaked node config top_n: %#v", props)
 	}
-	raw, err := json.Marshal(jsonSchema)
-	if err != nil {
-		t.Fatalf("marshal schema: %v", err)
-	}
-	schemaText := string(raw)
-	for _, key := range []string{`"query"`, `"searxng_url"`, `"required":["query"]`} {
-		if !strings.Contains(schemaText, key) {
-			t.Fatalf("schema missing %s: %s", key, schemaText)
+}
+
+func TestSearXNGURLPrecedence(t *testing.T) {
+	t.Setenv("SEARXNG_URL", "  https://default.example.com  ")
+	for _, tc := range []struct {
+		node, argument, want string
+	}{
+		{" https://node.example.com ", "https://arg.example.com", "https://node.example.com"},
+		{" ", " https://arg.example.com ", "https://arg.example.com"},
+		{"", " ", "https://default.example.com"},
+		{"", "", "https://default.example.com"},
+	} {
+		searchTool := newSearXNGToolWithDefaults(nil, searxngParams{SearXNGURL: tc.node})
+		var resolved string
+		searchTool.resolve = func(rawURL string) (string, net.IP, error) {
+			resolved = rawURL
+			return "", nil, ErrSSRFBlocked
+		}
+		args, err := json.Marshal(searxngParams{Query: "ragflow", SearXNGURL: tc.argument})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = searchTool.InvokableRun(t.Context(), string(args))
+		if resolved != tc.want || !errors.Is(err, ErrSSRFBlocked) {
+			t.Errorf("node %q, argument %q: resolved %q, err %v, want %q and ErrSSRFBlocked", tc.node, tc.argument, resolved, err, tc.want)
 		}
 	}
-	if strings.Contains(schemaText, `"top_n"`) {
-		t.Fatalf("schema leaked node config top_n: %s", schemaText)
+}
+
+func TestSearXNGSearchWithEnvironmentURL(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/search" || r.URL.Query().Get("q") != "ragflow" {
+			t.Errorf("unexpected request: %s", r.URL)
+		}
+		_, _ = w.Write([]byte(`{"results":[{"title":"RAGFlow"}]}`))
+	}))
+	defer server.Close()
+	t.Setenv("SEARXNG_URL", server.URL)
+	searchTool := newLocalSearXNGTool(t, defaultSearXNGParams())
+	out, err := searchTool.InvokableRun(t.Context(), `{"query":"ragflow"}`)
+	if err != nil || out != `{"results":[{"title":"RAGFlow"}]}` {
+		t.Fatalf("InvokableRun = %s, %v", out, err)
 	}
 }
 
 func TestSearXNGEmptyTryRunInputsSkipRequest(t *testing.T) {
 	ctx := t.Context()
-	t.Parallel()
+	t.Setenv("SEARXNG_URL", "")
 
 	searchTool := NewSearXNGTool()
 	var resolves atomic.Int32
@@ -277,6 +309,52 @@ func TestRenderSearXNGReferencesStopsBeforeOverBudgetBlock(t *testing.T) {
 	if got := renderSearXNGReferences(chunks, 0); !strings.Contains(got, "Title: First") || !strings.Contains(got, "Title: Second") {
 		t.Fatalf("unlimited rendering dropped blocks: %q", got)
 	}
+}
+
+func TestSearXNGCallerCancellation(t *testing.T) {
+	t.Parallel()
+
+	check := func(t *testing.T, ctx context.Context, searchTool *SearXNGTool, want error) {
+		t.Helper()
+		out, err := searchTool.InvokableRun(ctx, `{"query":"ragflow"}`)
+		if !errors.Is(err, want) {
+			t.Errorf("InvokableRun error = %v, want %v", err, want)
+		}
+		var envelope searxngEnvelope
+		if err := json.Unmarshal([]byte(out), &envelope); err != nil {
+			t.Fatal(err)
+		}
+		if envelope.Error != want.Error() || len(envelope.Results) != 0 {
+			t.Errorf("output = %s, want _ERROR for %v and no results", out, want)
+		}
+	}
+
+	t.Run("expired before resolution", func(t *testing.T) {
+		ctx, cancel := context.WithDeadline(t.Context(), time.Unix(1, 0))
+		defer cancel()
+		defaults := defaultSearXNGParams()
+		defaults.SearXNGURL = "https://searx.example.com"
+		searchTool := newSearXNGToolWithDefaults(nil, defaults)
+		searchTool.resolve = func(string) (string, net.IP, error) {
+			t.Error("unexpected resolution after caller deadline")
+			return "", nil, errors.New("unexpected resolution")
+		}
+		check(t, ctx, searchTool, context.DeadlineExceeded)
+	})
+
+	t.Run("canceled during request", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			cancel()
+			<-r.Context().Done()
+		}))
+		defer server.Close()
+
+		defaults := defaultSearXNGParams()
+		defaults.SearXNGURL = server.URL
+		check(t, ctx, newLocalSearXNGTool(t, defaults), context.Canceled)
+	})
 }
 
 func TestSearXNGDoesNotRetryFailedRequest(t *testing.T) {

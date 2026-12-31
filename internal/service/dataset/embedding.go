@@ -446,22 +446,15 @@ func (d *DatasetService) sampleRandomChunksWithVectors(ctx context.Context, tena
 		if len(vector) == 0 {
 			continue
 		}
-		input, err := enginetypes.ReadChunkEmbeddingInput(chunkMap["extra"])
+		input, err := sampleEmbeddingInput(chunkMap["extra"], datasetString(chunkMap["docnm_kwd"]))
 		if err != nil {
 			return nil, fmt.Errorf("failed to read embedding input for chunk %s: %w", chunkID, err)
-		}
-		// Older chunks lack recorded inputs. Compare their stored body text.
-		fields := []string{"text"}
-		var title string
-		var titleWeight float64
-		if input != nil {
-			fields, title, titleWeight = input.Fields, input.Title, input.TitleWeight
 		}
 		content, ok := component.GetStoredChunkEmbeddingText(schema.ChunkDoc{
 			Text:      datasetString(chunkMap["content_with_weight"]),
 			Questions: datasetStringSlice(chunkMap["question_kwd"]),
 			Keywords:  datasetStringSlice(chunkMap["important_kwd"]),
-		}, fields)
+		}, input.Fields)
 		if !ok {
 			continue
 		}
@@ -472,8 +465,8 @@ func (d *DatasetService) sampleRandomChunksWithVectors(ctx context.Context, tena
 			VectorField: vectorField,
 			Vector:      vector,
 			Content:     content,
-			Title:       title,
-			TitleWeight: titleWeight,
+			Title:       input.Title,
+			TitleWeight: input.TitleWeight,
 		})
 	}
 
@@ -484,6 +477,21 @@ func (d *DatasetService) sampleRandomChunksWithVectors(ctx context.Context, tena
 		return nil, errNoEmbeddingCheckSamples
 	}
 	return samples, nil
+}
+
+func sampleEmbeddingInput(value any, title string) (*enginetypes.ChunkEmbeddingInput, error) {
+	extra, err := entity.ChunkExtraObject(value)
+	if err != nil {
+		return nil, err
+	}
+	input, err := enginetypes.ReadChunkEmbeddingInput(extra)
+	if err != nil || input != nil {
+		return input, err
+	}
+	defaults := schema.TokenizerParam{}.Defaults()
+	return &enginetypes.ChunkEmbeddingInput{
+		Title: title, Fields: defaults.Fields, TitleWeight: defaults.FilenameEmbdWeight,
+	}, nil
 }
 
 func (d *DatasetService) verifyEmbeddingAvailability(ctx context.Context, embdID, tenantID string) (bool, string) {

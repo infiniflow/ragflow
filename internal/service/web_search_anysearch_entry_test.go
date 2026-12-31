@@ -82,7 +82,7 @@ func runAnySearchChatEntryPointModes(t *testing.T, live bool) {
 			var liveSource atomic.Value
 			var liveAgenticSnippet atomic.Value
 			var liveRequestIDs atomic.Value
-			logs := captureAnySearchLogs(t, zapcore.InfoLevel)
+			logs := captureServiceLogs(t, zapcore.InfoLevel)
 			llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				modelCalls.Add(1)
 				var req struct {
