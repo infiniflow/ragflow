@@ -35,6 +35,29 @@ def _normalize_optional_id(value: Any, field: str) -> str | None:
     return value.strip() if value is not None else None
 
 
+def _resolve_parser_selection(parse_type: Any, parser_id: str | None, pipeline_id: str | None, pipeline_version_id: str | None) -> dict[str, str]:
+    """Validate the parser mode and return the corresponding dataset fields."""
+    if isinstance(parse_type, bool) or not isinstance(parse_type, int) or parse_type not in (1, 2):
+        raise ValueError("parse_type must be 1 (BuiltIn) or 2 (Pipeline)")
+
+    if parse_type == 1:
+        if pipeline_id:
+            raise ValueError("pipeline_id must not be set when parse_type is 1 (BuiltIn)")
+        if pipeline_version_id:
+            raise ValueError("pipeline_version_id must be omitted when parse_type is 1 (BuiltIn)")
+        if parser_id == "":
+            raise ValueError("parser_id must not be empty when parse_type is 1 (BuiltIn)")
+        return {"parser_id": parser_id or "general"}
+
+    if parser_id:
+        raise ValueError("parser_id must not be set when parse_type is 2 (Pipeline)")
+    if not pipeline_id:
+        raise ValueError("pipeline_id is required when parse_type is 2 (Pipeline)")
+    if not pipeline_version_id:
+        raise ValueError("pipeline_version_id is required when parse_type is 2 (Pipeline)")
+    return {"pipeline_id": pipeline_id, "pipeline_version_id": pipeline_version_id}
+
+
 class RAGFlow:
     def __init__(self, api_key, base_url, version="v1"):
         """
@@ -106,25 +129,7 @@ class RAGFlow:
         parser_id = _normalize_optional_id(parser_id, "parser_id")
         pipeline_id = _normalize_optional_id(pipeline_id, "pipeline_id")
         pipeline_version_id = _normalize_optional_id(pipeline_version_id, "pipeline_version_id")
-
-        if parse_type == 1:
-            if pipeline_id:
-                raise ValueError("pipeline_id must not be set when parse_type is 1 (BuiltIn)")
-            if pipeline_version_id:
-                raise ValueError("pipeline_version_id must be omitted when parse_type is 1 (BuiltIn)")
-            if parser_id == "":
-                raise ValueError("parser_id must not be empty when parse_type is 1 (BuiltIn)")
-            selection = {"parser_id": parser_id or "general"}
-        elif parse_type == 2:
-            if parser_id:
-                raise ValueError("parser_id must not be set when parse_type is 2 (Pipeline)")
-            if not pipeline_id:
-                raise ValueError("pipeline_id is required when parse_type is 2 (Pipeline)")
-            if not pipeline_version_id:
-                raise ValueError("pipeline_version_id is required when parse_type is 2 (Pipeline)")
-            selection = {"pipeline_id": pipeline_id, "pipeline_version_id": pipeline_version_id}
-        else:
-            raise ValueError("parse_type must be 1 (BuiltIn) or 2 (Pipeline)")
+        selection = _resolve_parser_selection(parse_type, parser_id, pipeline_id, pipeline_version_id)
 
         payload: dict[str, Any] = {
             "name": name,
