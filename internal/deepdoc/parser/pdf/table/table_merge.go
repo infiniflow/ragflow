@@ -18,8 +18,11 @@ package table
 
 import (
 	"math"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
+	"unicode"
 
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
 )
@@ -108,7 +111,7 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 				hasTableBoundary(boxesByPage[jt.page], it.region, jt.region) {
 				break
 			}
-			candidateHeader, candidateHeaderOK := tableHeaderOf(right)
+			candidateHeader, candidateHeaderOK := continuationHeaderOf(right, anchorHeader)
 			if !canMergeTableHeader(anchorHeader, anchorHeaderOK, candidateHeader, candidateHeaderOK) ||
 				!pageColumnsMatch(tables[it.idx], *right, it.region, jt.region) {
 				break
@@ -117,8 +120,10 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 			// repeats the anchor's header must not contribute a second header
 			// block to the merged grid.
 			cells, grid := right.Cells, right.Grid
-			if anchorHeaderOK && candidateHeaderOK && candidateHeader.hasText &&
-				candidateHeader.text == anchorHeader.text {
+			switch {
+			case !candidateHeaderOK:
+				cells, grid = headerRowsAsData(*right)
+			case anchorHeaderOK && candidateHeader.hasText && candidateHeader.text == anchorHeader.text:
 				cells, grid = dropTableHeaderRows(*right, candidateHeader.rows)
 			}
 			contStart := len(anchor.Cells)
@@ -327,6 +332,95 @@ func tableHeaderOf(item *pdf.TableItem) (tableHeaderSignature, bool) {
 		text:    strings.Join(headerRows, "\x1e"),
 		hasText: hasText,
 	}, true
+}
+
+// continuationHeaderOf is tableHeaderOf for the part on the next page. The first
+// row of a complete grid (KeepGrid) is called the header without a detection. So
+// when it does not repeat the anchor's header and reads like the rows under it,
+// the part has no header.
+func continuationHeaderOf(item *pdf.TableItem, anchor tableHeaderSignature) (tableHeaderSignature, bool) {
+	header, ok := tableHeaderOf(item)
+	if ok && item.KeepGrid && header.text != anchor.text && startsWithData(item.Grid) {
+		return tableHeaderSignature{}, false
+	}
+	return header, ok
+}
+
+// startsWithData compares the first row with its columns: a header has words or
+// years over numbers, and a row of data has numbers there too. Columns of words
+// tell nothing, and a table of only those counts as going on.
+func startsWithData(grid [][]pdf.TSRCell) bool {
+	like, unlike := 0, 0
+	for c, top := range grid[0] {
+		kinds, filled := map[cellKind]int{}, 0
+		for _, row := range grid[1:] {
+			if kind := cellKindOf(row[c].Text); kind != cellEmpty {
+				kinds[kind]++
+				filled++
+			}
+		}
+		kind := cellKindOf(top.Text)
+		for _, column := range []cellKind{cellNumber, cellYear} {
+			switch {
+			case kind == cellEmpty || 2*kinds[column] <= filled:
+			case kind == column:
+				like++
+			default:
+				unlike++
+			}
+		}
+	}
+	return like >= unlike
+}
+
+type cellKind int
+
+const (
+	cellEmpty cellKind = iota
+	cellWords
+	cellNumber // digits and no letters, so also money and percentages
+	cellYear
+)
+
+var yearText = regexp.MustCompile(`^(19|20)[0-9]{2}$`)
+
+func cellKindOf(text string) cellKind {
+	text = strings.TrimSpace(text)
+	switch {
+	case text == "":
+		return cellEmpty
+	case yearText.MatchString(text):
+		return cellYear
+	case strings.ContainsFunc(text, unicode.IsDigit) && !strings.ContainsFunc(text, unicode.IsLetter):
+		return cellNumber
+	}
+	return cellWords
+}
+
+// headerRowsAsData is a continuation part without a header: the rows called its
+// header are ordinary rows. The part itself is not changed.
+func headerRowsAsData(item pdf.TableItem) ([]pdf.TSRCell, [][]pdf.TSRCell) {
+	if !item.KeepGrid || item.HeaderRows <= 0 {
+		return item.Cells, item.Grid
+	}
+	plain := func(cells []pdf.TSRCell) []pdf.TSRCell {
+		out := slices.Clone(cells)
+		for i := range out {
+			switch out[i].Label {
+			case labelHeader:
+				out[i].Label = ""
+			case labelSpanHeader:
+				out[i].Label = labelSpan
+			}
+		}
+		return out
+	}
+	grid := slices.Clone(item.Grid)
+	for r := range grid[:item.HeaderRows] {
+		grid[r] = plain(grid[r])
+	}
+	cells := slices.DeleteFunc(slices.Clone(item.Cells), func(c pdf.TSRCell) bool { return c.Label == labelHeader })
+	return cells, grid
 }
 
 // canMergeTableHeader rejects a geometry-only cross-page candidate when both
