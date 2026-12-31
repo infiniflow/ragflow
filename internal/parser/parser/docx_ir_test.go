@@ -45,7 +45,7 @@ func TestBuildDOCXJSONSections_FromJSON(t *testing.T) {
 
 	got := buildDOCXJSONSections(irJSON, nil)
 	want := []map[string]any{
-		{"text": "Title", "doc_type_kwd": "text", "layout": "heading"},
+		{"text": "Title", "doc_type_kwd": "text", "layout": "heading", "heading_level": 1},
 		{"text": "Hello", "doc_type_kwd": "text"},
 		// The table sits under heading "Title", so it carries the
 		// heading-location caption (mirrors Python __get_nearest_title).
@@ -641,5 +641,33 @@ func TestDOCXFormHeadingRequiresHeadingEvidence(t *testing.T) {
 		if got := docxFormHeading(row); got != tc.want {
 			t.Errorf("heading = %q, want %q", got, tc.want)
 		}
+	}
+}
+
+func TestBuildDOCXJSONSections_EmitsHeadingLevelAndPreservesHeaderFooterLayout(t *testing.T) {
+	irJSON := `{"sections":[{
+		"header":{"content":[{"type":"heading","level":2,"content":[{"type":"text","text":"Doc Header"}]}]},
+		"elements":[
+			{"type":"heading","level":1,"content":[{"type":"text","text":"Architecture"}]},
+			{"type":"heading","level":2,"content":[{"type":"text","text":"Storage"}]},
+			{"type":"heading","level":3,"content":[{"type":"text","text":"WAL"}]},
+			{"type":"heading","level":0,"content":[{"type":"text","text":"Unleveled Heading"}]},
+			{"type":"paragraph","content":[{"type":"text","text":"Body text"}]}
+		],
+		"footer":{"content":[{"type":"paragraph","content":[{"type":"text","text":"Architecture"}]}]}
+	}]}`
+
+	sections := buildDOCXJSONSectionsCore(irJSON, nil, docxSectionOptions{includeHeaderFooter: true})
+	want := []map[string]any{
+		{"text": "Doc Header", "doc_type_kwd": "text", "layout": "heading", "heading_level": 2},
+		{"text": "Architecture", "doc_type_kwd": "text", "layout": "heading", "heading_level": 1},
+		{"text": "Storage", "doc_type_kwd": "text", "layout": "heading", "heading_level": 2},
+		{"text": "WAL", "doc_type_kwd": "text", "layout": "heading", "heading_level": 3},
+		{"text": "Unleveled Heading", "doc_type_kwd": "text", "layout": "heading", "heading_level": 1},
+		{"text": "Body text", "doc_type_kwd": "text"},
+		{"text": "Architecture", "doc_type_kwd": "text"},
+	}
+	if !reflect.DeepEqual(sections, want) {
+		t.Fatalf("sections mismatch:\n got: %+v\nwant: %+v", sections, want)
 	}
 }

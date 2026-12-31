@@ -586,6 +586,13 @@ type docxSectionOptions struct {
 	docxData            []byte
 }
 
+func docxHeadingLevel(level int) int {
+	if level <= 0 {
+		return 1
+	}
+	return level
+}
+
 // buildDOCXJSONSectionsCore converts Office IR elements to structured items.
 // The heading hierarchy supplies body table captions, with an explicit
 // Caption-styled paragraph taking precedence. A nil sink skips embedded images.
@@ -628,11 +635,7 @@ func buildDOCXJSONSectionsCore(irJSON string, sink *officeMediaSink, options doc
 			switch el.Type {
 			case "paragraph", "heading":
 				if el.Type == "heading" {
-					level := el.Level
-					if level <= 0 {
-						level = 1
-					}
-					headings = pushDOCXHeading(headings, level, docxElementText(el, "\n"))
+					headings = pushDOCXHeading(headings, docxHeadingLevel(el.Level), docxElementText(el, "\n"))
 				}
 				sections = appendDOCXParagraphSections(sections, el, el.Type == "heading", sink)
 
@@ -758,6 +761,7 @@ func appendDOCXParagraphSections(sections []map[string]any, el docxIRElement, he
 		}
 		if heading {
 			item["layout"] = "heading"
+			item["heading_level"] = docxHeadingLevel(el.Level)
 		}
 		sections = append(sections, item)
 	}

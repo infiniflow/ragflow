@@ -782,3 +782,108 @@ func TestHierarchyTitleChunker_HeadingPathSurvivesMedia(t *testing.T) {
 		})
 	}
 }
+
+func TestTitleChunker_PreservesAssertedHeadingLevels(t *testing.T) {
+	items := []map[string]any{
+		{"text": "Architecture", "doc_type_kwd": "text", "layout": "heading", "heading_level": 1},
+		{"text": "Storage", "doc_type_kwd": "text", "layout": "heading", "heading_level": 2},
+		{"text": "WAL", "doc_type_kwd": "text", "layout": "heading", "heading_level": 3},
+		{"text": "WAL details.", "doc_type_kwd": "text"},
+		{"text": "Query", "doc_type_kwd": "text", "layout": "heading", "heading_level": 2},
+		{"text": "Query details.", "doc_type_kwd": "text"},
+		{"text": "Operations", "doc_type_kwd": "text", "layout": "heading", "heading_level": 1},
+		{"text": "Ops details.", "doc_type_kwd": "text"},
+	}
+
+	t.Run("hierarchy=1 merges subheadings under level-1 headings", func(t *testing.T) {
+		got := hierarchyChunkTexts(t, map[string]any{
+			"hierarchy": 1,
+			"levels":    [][]string{{`^# `, `^## `}},
+		}, items)
+		want := []string{
+			"Architecture\nStorage\nWAL\nWAL details.\nQuery\nQuery details.\n",
+			"Operations\nOps details.\n",
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("hierarchy=1 chunks mismatch\ngot:  %q\nwant: %q", got, want)
+		}
+	})
+
+	t.Run("hierarchy=2 splits at level-2 and carries level-1 ancestor", func(t *testing.T) {
+		got := hierarchyChunkTexts(t, map[string]any{
+			"hierarchy": 2,
+			"levels":    [][]string{{`^# `, `^## `}},
+		}, items)
+		want := []string{
+			"Architecture\nStorage\nWAL\nWAL details.\n",
+			"Architecture\nQuery\nQuery details.\n",
+			"Operations\nOps details.\n",
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("hierarchy=2 chunks mismatch\ngot:  %q\nwant: %q", got, want)
+		}
+	})
+
+	t.Run("group chunker respects native heading depth", func(t *testing.T) {
+		longBody := strings.Repeat("detailed section documentation content ", 12)
+		longItems := []map[string]any{
+			{"text": "Architecture", "doc_type_kwd": "text", "layout": "heading", "heading_level": 1},
+			{"text": "Storage", "doc_type_kwd": "text", "layout": "heading", "heading_level": 2},
+			{"text": longBody, "doc_type_kwd": "text"},
+			{"text": "Query", "doc_type_kwd": "text", "layout": "heading", "heading_level": 2},
+			{"text": longBody, "doc_type_kwd": "text"},
+			{"text": "Operations", "doc_type_kwd": "text", "layout": "heading", "heading_level": 1},
+			{"text": longBody, "doc_type_kwd": "text"},
+		}
+		c, err := NewGroupTitleChunker(map[string]any{
+			"hierarchy": 1,
+			"levels":    [][]string{{`^# `, `^## `}},
+		})
+		if err != nil {
+			t.Fatalf("NewGroupTitleChunker: %v", err)
+		}
+		out, err := c.Invoke(t.Context(), nil, map[string]any{
+			"name":   "spec.docx",
+			"chunks": longItems,
+		})
+		if err != nil {
+			t.Fatalf("Invoke: %v", err)
+		}
+		chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
+		if len(chunks) != 2 {
+			t.Fatalf("got %d chunks, want 2 (Architecture with Storage+Query, then Operations): %#v", len(chunks), chunks)
+		}
+		if got := toString(chunks[0]["text"]); !strings.Contains(got, "Architecture\nStorage\n") || !strings.Contains(got, "\nQuery\n") {
+			t.Fatalf("chunk[0] did not keep level-2 headings under Architecture: %q", got)
+		}
+		if got := toString(chunks[1]["text"]); !strings.HasPrefix(got, "Operations\n") {
+			t.Fatalf("chunk[1] = %q, want Operations section", got)
+		}
+	})
+}
+
+func TestResolveTitleLevels_AssertedHeadingLevelPrecedenceAndValidation(t *testing.T) {
+	p := &titleChunkerParam{}
+	p.Update(map[string]any{
+		"levels":    [][]string{{`^Chapter `, `^Section `}},
+		"hierarchy": 2,
+	})
+
+	records := []lineRecord{
+		{text: "Chapter 1", docType: "text", layout: "heading", fields: map[string]any{"heading_level": 1}},
+		{text: "Section 1", docType: "text", layout: "heading", fields: map[string]any{"heading_level": 2}},
+		{text: "Appendix", docType: "text", layout: "heading", fields: map[string]any{"heading_level": float64(1)}},
+		{text: "Appendix Notes", docType: "text", layout: "heading", fields: map[string]any{"heading_level": float64(2)}},
+		{text: "Legacy Heading", docType: "text", layout: "heading"},
+		{text: "Zero Level", docType: "text", layout: "heading", fields: map[string]any{"heading_level": 0}},
+		{text: "Fractional Level", docType: "text", layout: "heading", fields: map[string]any{"heading_level": 1.5}},
+		{text: "String Level", docType: "text", layout: "heading", fields: map[string]any{"heading_level": "two"}},
+		{text: "Body line", docType: "text"},
+	}
+
+	got := resolveTitleLevels(records, p)
+	want := []int{1, 2, 3, 4, 3, 3, 3, 3, bodyLevel}
+	if !slices.Equal(got, want) {
+		t.Fatalf("levels = %v, want %v", got, want)
+	}
+}
