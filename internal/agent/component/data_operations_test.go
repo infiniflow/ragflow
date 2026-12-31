@@ -179,10 +179,15 @@ func TestDataOperations_LiteralEval(t *testing.T) {
 	state := canvas.NewCanvasState("run-4", "task-4")
 	state.Outputs["cpn_0"] = map[string]any{"items": []any{
 		map[string]any{
-			"plain":  "hello",
-			"json":   `{"k": 1, "nested": [2, 3]}`,
-			"number": "42",
-			"bool":   "true",
+			"plain":    "hello",
+			"json":     `{"k": 1, "nested": [2, 3]}`,
+			"negative": "-2.5",
+			"exponent": " -1e3 ",
+			"minus":    "-",
+			"label":    "-draft",
+			"array":    "[1, 2]",
+			"number":   "42",
+			"bool":     "true",
 		},
 	}}
 	ctx := canvas.WithState(t.Context(), state)
@@ -204,6 +209,16 @@ func TestDataOperations_LiteralEval(t *testing.T) {
 		t.Errorf("json: not a map, got %T (%v)", item["json"], item["json"])
 	} else if got, want := jm["k"], 1.0; got != want {
 		t.Errorf("json.k: got %v, want %v", got, want)
+	}
+	for key, want := range map[string]any{
+		"negative": -2.5, "exponent": -1000.0, "minus": "-", "label": "-draft",
+	} {
+		if got := item[key]; got != want {
+			t.Errorf("%s: got %T(%v), want %T(%v)", key, got, got, want, want)
+		}
+	}
+	if a, ok := item["array"].([]any); !ok || len(a) != 2 || a[0] != 1.0 || a[1] != 2.0 {
+		t.Errorf("array: got %v, want [1 2]", item["array"])
 	}
 	if got, want := item["number"], 42.0; got != want {
 		t.Errorf("number: got %v, want %v", got, want)
