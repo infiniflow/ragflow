@@ -716,9 +716,14 @@ func (n *NatsEngine) fetchOnce(ctx context.Context, consumer jetstream.Consumer,
 		}
 		return nil, err
 	}
+	// The consumer's own limit, not common.TaskMaxDeliver: a consumer the broker
+	// refused to update keeps the limit it was created with.
+	maxDeliver := consumer.CachedInfo().Config.MaxDeliver
 	resultMessages := make([]common.TaskHandle, 0, messageCount)
 	for message := range messages.Messages() {
-		resultMessages = append(resultMessages, NewNatsMessageHandle(message))
+		handle := NewNatsMessageHandle(message)
+		handle.maxDeliver = maxDeliver
+		resultMessages = append(resultMessages, handle)
 	}
 	if batchErr := messages.Error(); batchErr != nil {
 		if errors.Is(batchErr, context.Canceled) {
@@ -791,6 +796,9 @@ func (n *NatsEngine) CheckStatus() string {
 
 type NatsMessageHandle struct {
 	message jetstream.Msg
+	// maxDeliver is the delivery limit of the consumer the message came from.
+	// Zero or less means the limit is unknown or absent.
+	maxDeliver int
 }
 
 func NewNatsMessageHandle(message jetstream.Msg) *NatsMessageHandle {
@@ -798,6 +806,19 @@ func NewNatsMessageHandle(message jetstream.Msg) *NatsMessageHandle {
 }
 
 func (m *NatsMessageHandle) Subject() string { return m.message.Subject() }
+
+// LastDelivery reports whether this delivery reached the consumer's limit. An
+// unknown limit or delivery count reports false.
+func (m *NatsMessageHandle) LastDelivery() bool {
+	if m.maxDeliver <= 0 {
+		return false
+	}
+	metadata, err := m.message.Metadata()
+	if err != nil || metadata == nil {
+		return false
+	}
+	return metadata.NumDelivered >= uint64(m.maxDeliver)
+}
 
 func (m *NatsMessageHandle) GetMessage() common.TaskMessage {
 	// convert to task message
