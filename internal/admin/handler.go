@@ -492,7 +492,7 @@ func (h *Handler) UpdateUserActivateStatus(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
-	if err := h.service.UpdateUserActivateStatus(ctx, identifier, *req.Enabled); err != nil {
+	if err := h.service.UpdateUserActivateStatus(ctx, c.GetString("user_id"), identifier, *req.Enabled); err != nil {
 		respondUserMutationError(c, err, common.CodeServerError)
 		return
 	}

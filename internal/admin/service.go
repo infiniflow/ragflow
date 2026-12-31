@@ -44,10 +44,12 @@ import (
 	"ragflow/internal/transaction"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // Service admin service layer
@@ -300,9 +302,9 @@ func (s *Service) GetUserDetails(ctx context.Context, username string) (map[stri
 	}, nil
 }
 
-func (s *Service) getUserForMutation(ctx context.Context, identifier string) (*entity.User, error) {
+func (s *Service) getUserForMutation(ctx context.Context, db *gorm.DB, identifier string) (*entity.User, error) {
 	if strings.Contains(identifier, "@") {
-		users, err := s.userDAO.ListByEmail(ctx, dao.DB, identifier)
+		users, err := s.userDAO.ListByEmail(ctx, db, identifier)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get user: %w", err)
 		}
@@ -314,7 +316,7 @@ func (s *Service) getUserForMutation(ctx context.Context, identifier string) (*e
 		}
 		return users[0], nil
 	}
-	user, err := s.userDAO.GetByID(ctx, dao.DB, identifier)
+	user, err := s.userDAO.GetByID(ctx, db, identifier)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, common.ErrUserNotFound
 	}
@@ -332,7 +334,7 @@ func (s *Service) getUserForMutation(ctx context.Context, identifier string) (*e
 //   - *servicepkg.DeleteUserResult
 //   - error: error message
 func (s *Service) DeleteUser(ctx context.Context, identifier string) (*servicepkg.DeleteUserResult, error) {
-	user, err := s.getUserForMutation(ctx, identifier)
+	user, err := s.getUserForMutation(ctx, dao.DB, identifier)
 	if err != nil {
 		return nil, err
 	}
@@ -382,7 +384,7 @@ func (s *Service) DeleteUser(ctx context.Context, identifier string) (*servicepk
 // Returns:
 //   - error: error message
 func (s *Service) ChangePassword(ctx context.Context, actorID, identifier, newPassword string) error {
-	user, err := s.getUserForMutation(ctx, identifier)
+	user, err := s.getUserForMutation(ctx, dao.DB, identifier)
 	if err != nil {
 		return err
 	}
@@ -414,39 +416,58 @@ func (s *Service) ChangePassword(ctx context.Context, actorID, identifier, newPa
 	return nil
 }
 
-// UpdateUserActivateStatus update user activate status
-// Parameters:
-//   - identifier: user ID or email address
-//   - isActive: true to activate, false to deactivate
-//
-// Returns:
-//   - error: error message
-func (s *Service) UpdateUserActivateStatus(ctx context.Context, identifier string, isActive bool) error {
-	user, err := s.getUserForMutation(ctx, identifier)
-	if err != nil {
-		return err
-	}
-
-	targetStatus := "0"
+// UpdateUserActivateStatus enables or disables a user by ID or email.
+func (s *Service) UpdateUserActivateStatus(ctx context.Context, actorID, identifier string, isActive bool) error {
 	if isActive {
-		targetStatus = "1"
+		user, err := s.getUserForMutation(ctx, dao.DB, identifier)
+		if err != nil || user.IsActive == "1" {
+			return err
+		}
+		return dao.DB.WithContext(ctx).Model(user).Update("is_active", "1").Error
 	}
 
-	if user.IsActive == targetStatus {
-		return nil
-	}
+	return s.reduceUserAccess(ctx, actorID, identifier, "deactivate", func(tx *gorm.DB, user *entity.User) error {
+		if user.IsActive == "0" {
+			return nil
+		}
+		return tx.Model(user).Updates(map[string]any{
+			"is_active":    "0",
+			"access_token": "INVALID_" + common.GenerateToken(),
+		}).Error
+	})
+}
 
-	user.IsActive = targetStatus
-	if !isActive {
-		invalidToken := "INVALID_" + common.GenerateToken()
-		user.AccessToken = &invalidToken
-	}
+// SQLite has no FOR UPDATE. Serialize these transactions across service instances.
+var sqliteAccessMu sync.Mutex
 
-	if err = s.userDAO.Update(ctx, dao.DB, user); err != nil {
-		return fmt.Errorf("failed to update user: %w", err)
+func (s *Service) reduceUserAccess(ctx context.Context, actorID, identifier, action string, apply func(*gorm.DB, *entity.User) error) error {
+	if dao.DB.Dialector.Name() == "sqlite" {
+		sqliteAccessMu.Lock()
+		defer sqliteAccessMu.Unlock()
 	}
-
-	return nil
+	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Lock in the same order before looking up either target. Two rows
+		// suffice to prove another active administrator will remain.
+		lock := clause.Locking{Strength: "UPDATE"}
+		var ids []string
+		if err := tx.Model(&entity.User{}).Clauses(lock).
+			Where("is_superuser = ? AND is_active = ? AND status = ?", true, "1", entity.StatusValid).
+			Order("id").Limit(2).Pluck("id", &ids).Error; err != nil {
+			return fmt.Errorf("lock active administrators: %w", err)
+		}
+		user, err := s.getUserForMutation(ctx, tx.Clauses(lock), identifier)
+		if err != nil {
+			return err
+		}
+		if actorID == user.ID {
+			return common.NewCodedError(common.CodeConflict, "can't "+action+" current user: "+identifier)
+		}
+		if len(ids) < 2 && user.IsSuperuser != nil && *user.IsSuperuser &&
+			user.IsActive == "1" && user.Status != nil && *user.Status == string(entity.StatusValid) {
+			return common.NewCodedError(common.CodeConflict, "At least one active superuser is required")
+		}
+		return apply(tx, user)
+	})
 }
 
 // GrantAdmin grant admin privileges
@@ -457,7 +478,7 @@ func (s *Service) UpdateUserActivateStatus(ctx context.Context, identifier strin
 // Returns:
 //   - error: error message
 func (s *Service) GrantAdmin(ctx context.Context, actorID, identifier string) error {
-	user, err := s.getUserForMutation(ctx, identifier)
+	user, err := s.getUserForMutation(ctx, dao.DB, identifier)
 	if err != nil {
 		return err
 	}
@@ -470,45 +491,17 @@ func (s *Service) GrantAdmin(ctx context.Context, actorID, identifier string) er
 		return nil
 	}
 
-	isSuperuser := true
-	user.IsSuperuser = &isSuperuser
-
-	if err = s.userDAO.Update(ctx, dao.DB, user); err != nil {
-		return fmt.Errorf("failed to update user: %w", err)
-	}
-
-	return nil
+	return dao.DB.WithContext(ctx).Model(user).Update("is_superuser", true).Error
 }
 
-// RevokeAdmin revoke admin privileges
-// Parameters:
-//   - actorID: ID of the administrator making the change
-//   - identifier: user ID or email address
-//
-// Returns:
-//   - error: error message
+// RevokeAdmin revokes admin privileges by ID or email.
 func (s *Service) RevokeAdmin(ctx context.Context, actorID, identifier string) error {
-	user, err := s.getUserForMutation(ctx, identifier)
-	if err != nil {
-		return err
-	}
-
-	if actorID == user.ID {
-		return common.NewCodedError(common.CodeConflict, "can't revoke current user: "+identifier)
-	}
-
-	if user.IsSuperuser == nil || !*user.IsSuperuser {
-		return nil
-	}
-
-	isSuperuser := false
-	user.IsSuperuser = &isSuperuser
-
-	if err = s.userDAO.Update(ctx, dao.DB, user); err != nil {
-		return fmt.Errorf("failed to update user: %w", err)
-	}
-
-	return nil
+	return s.reduceUserAccess(ctx, actorID, identifier, "revoke", func(tx *gorm.DB, user *entity.User) error {
+		if user.IsSuperuser == nil || !*user.IsSuperuser {
+			return nil
+		}
+		return tx.Model(user).Update("is_superuser", false).Error
+	})
 }
 
 // API Key methods
