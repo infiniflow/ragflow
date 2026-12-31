@@ -192,7 +192,9 @@ func printListResponse(data map[string]interface{}, totalKey, listKey string, fo
 		return
 	}
 
-	fmt.Printf("Total: %0.0f\n", total)
+	if format != OutputFormatCSV && format != OutputFormatJSON {
+		fmt.Printf("Total: %0.0f\n", total)
+	}
 	PrintTableSimpleByFormat(rows, format)
 }
 

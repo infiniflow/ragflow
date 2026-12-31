@@ -26,7 +26,13 @@ func (c *CLI) ExecuteCommand(commandCount int, cmd *Command) (ResponseIf, error)
 	switch c.Config.CLIMode {
 	case APIMode:
 		// Interactive mode: execute command with user privileges
-		return c.ExecuteUserCommand(commandCount, cmd)
+		response, err := c.ExecuteUserCommand(commandCount, cmd)
+		switch response.(type) {
+		case *ListDocumentsResponse, *ListSyncLogsResponse, *ListAgentsResponse,
+			*ListChatsResponse, *ListSearchesResponse, *ListMemoriesResponse:
+			response.SetOutputFormat(c.Config.OutputFormat)
+		}
+		return response, err
 	case AdminMode:
 		// Admin mode: execute command with admin privileges
 		return c.ExecuteAdminCommand(commandCount, cmd)

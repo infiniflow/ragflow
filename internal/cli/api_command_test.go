@@ -49,6 +49,37 @@ func TestAPIShowVersionCommandReadsVersionObject(t *testing.T) {
 	}
 }
 
+func TestAPIListAgentsHonorsOutputFormat(t *testing.T) {
+	c := newAPIKeyTestCLI(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/agents" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"code":0,"data":{"total":1,"canvas":[{"id":"agent-1","name":"First"}]}}`)
+	}))
+	cases := []struct {
+		format OutputFormat
+		want   string
+	}{
+		{OutputFormatCSV, "id,name\r\nagent-1,First\r\n"},
+		{OutputFormatJSON, "[\n  {\n    \"id\": \"agent-1\",\n    \"name\": \"First\"\n  }\n]\n"},
+		{OutputFormatTable, "Total: 1\n+---------+-------+\n| id      | name  |\n+---------+-------+\n| agent-1 | First |\n+---------+-------+\n"},
+	}
+	for _, tc := range cases {
+		t.Run(string(tc.format), func(t *testing.T) {
+			c.Config.OutputFormat = tc.format
+			out := captureStdout(t, func() {
+				if err := c.execute("LIST AGENTS;"); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if out != tc.want {
+				t.Fatalf("list output = %q, want %q", out, tc.want)
+			}
+		})
+	}
+}
+
 func TestDevUpdateChunkCommandUsesChunkResource(t *testing.T) {
 	updated := make(chan struct{}, 1)
 	client := newTestHTTPClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
