@@ -218,6 +218,56 @@ func TestTextPreviewGapLimit(t *testing.T) {
 	}
 }
 
+func TestTextPreviewFieldsAboveWideRow(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		left    float64
+		blocked bool
+		want    int
+	}{
+		{"covers left field", 25, false, 1},
+		{"overlaps left field", 40, false, 1},
+		{"table below left field", 40, true, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chunks := []schema.ChunkDoc{{Text: "form", Positions: jsonPositions(t,
+				[]float64{1, 25, 60, 50, 60}, []float64{1, 100, 160, 50, 60}, []float64{1, tc.left, 170, 70, 80})}}
+			if tc.blocked {
+				chunks = append(chunks, schema.ChunkDoc{DocType: "table", Positions: jsonPositions(t, []float64{1, 25, 35, 62, 68})})
+			}
+			pos, pages := indexPreviewPositions(chunks)
+			regions := textPreviewRegions(pos[0], pages, 0)
+			if len(regions) != tc.want {
+				t.Fatalf("got %v, want %d regions", regions, tc.want)
+			}
+			// A marker in the shared area must appear exactly once in the PNG.
+			page := image.NewRGBA(image.Rect(0, 0, 600, 300))
+			draw.Draw(page, page.Bounds(), image.White, image.Point{}, draw.Src)
+			marker := image.Rect(120, 156, 132, 174)
+			draw.Draw(page, marker, image.Black, image.Point{}, draw.Src)
+			out := cropImageChunks(t.Context(), textCropEngine{page: page}, chunks)
+			if got := previewMarks(previewImage(t, out[0]))[color.RGBA{A: 255}]; got.Size() != marker.Size() {
+				t.Errorf("left field repeated or clipped: %v", got)
+			}
+		})
+	}
+}
+
+func TestTextPreviewNeighborOrder(t *testing.T) {
+	body := schema.ChunkDoc{Text: "body", Positions: jsonPositions(t, []float64{1, 50, 100, 50, 60})}
+	side := schema.ChunkDoc{Text: "side", Positions: jsonPositions(t, []float64{1, 103, 130, 50, 60})}
+	tables := schema.ChunkDoc{DocType: "table", Positions: jsonPositions(t, []float64{1, 101, 108, 35, 49}, []float64{1, 101, 108, 61, 70})}
+	page := image.NewRGBA(image.Rect(0, 0, 450, 300))
+	draw.Draw(page, page.Bounds(), image.White, image.Point{}, draw.Src)
+	draw.Draw(page, image.Rect(180, 132, 240, 198), image.Black, image.Point{}, draw.Src)
+	for _, chunks := range [][]schema.ChunkDoc{{body, tables, side}, {body, side, tables}} {
+		out := cropImageChunks(t.Context(), textCropEngine{page: page}, chunks)
+		if h := previewMarks(previewImage(t, out[0]))[color.RGBA{A: 255}].Dy(); h != 66 {
+			t.Errorf("first neighbor %q: kept %d of 66 rows", chunks[1].DocType, h)
+		}
+	}
+}
+
 func TestTextPreviewIncludesOnlyOwnedFigures(t *testing.T) {
 	page := image.NewRGBA(image.Rect(0, 0, 300, 600))
 	draw.Draw(page, page.Bounds(), image.White, image.Point{}, draw.Src)
@@ -270,12 +320,13 @@ func TestTextPreviewStopsAtTouchingTable(t *testing.T) {
 	page := image.NewRGBA(image.Rect(0, 0, 300, 300))
 	draw.Draw(page, page.Bounds(), image.White, image.Point{}, draw.Src)
 	draw.Draw(page, image.Rect(60, 120, 210, 180), image.Black, image.Point{}, draw.Src)
+	draw.Draw(page, image.Rect(60, 105, 210, 120), image.NewUniform(color.RGBA{255, 0, 0, 255}), image.Point{}, draw.Src)
 	draw.Draw(page, image.Rect(60, 180, 210, 195), image.NewUniform(color.RGBA{255, 0, 0, 255}), image.Point{}, draw.Src)
 	// A layout box may extend a point beyond the table's visible border.
 	for _, top := range []float64{60, 59} {
 		chunks := []schema.ChunkDoc{
 			{Text: "heading", Positions: jsonPositions(t, []float64{1, 20, 70, 40, 60})},
-			{DocType: "table", ImgID: "table", Positions: jsonPositions(t, []float64{1, 20, 70, top, 65})},
+			{DocType: "table", ImgID: "table", Positions: jsonPositions(t, []float64{1, 20, 70, 35, 40}, []float64{1, 20, 70, top, 65})},
 		}
 		for _, engine := range []pdf.PDFEngine{textCropEngine{page: page}, sparsePreviewEngine{page: page}} {
 			out := cropImageChunks(t.Context(), engine, chunks)

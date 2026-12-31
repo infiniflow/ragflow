@@ -42,6 +42,19 @@ func TestCropTextSectionPositionsKeepsUnresolvableCrop(t *testing.T) {
 	}
 }
 
+func TestTextCropRespectsBothNeighbors(t *testing.T) {
+	page := makeTestPageImage(100, 100, color.RGBA{255, 255, 255, 255}).(*image.RGBA)
+	for y := 35; y < 65; y++ {
+		page.Set(20, y, image.Black)
+	}
+	r := TextRegion{Position: pdf.Position{PageNumbers: []int{0}, Right: 50, Top: 40, Bottom: 60}, MinTop: 38, MaxBottom: 62}
+	crop := r.PixelCrop(1, page.Bounds())
+	got := CropTextSectionRaster([]TextCrop{crop}, map[int]image.Image{0: page}, 10_000)
+	if got == nil || got.Bounds().Dy() != 20 {
+		t.Fatal("line correction crossed a neighbor")
+	}
+}
+
 func TestSnapTextBoundary(t *testing.T) {
 	// Use a non-zero origin and a second column with no whitespace, proving
 	// that the search stays inside both the page and the selected column.
@@ -81,7 +94,7 @@ func TestSnapTextBoundary(t *testing.T) {
 
 func TestCropTextSectionPositionsExcludesNeighboringLines(t *testing.T) {
 	for _, wide := range []bool{false, true} {
-		t.Run(fmt.Sprintf("wider context %v", wide), func(t *testing.T) {
+		t.Run(fmt.Sprintf("wider second region %v", wide), func(t *testing.T) {
 			page := makeTestPageImage(100, 500, color.RGBA{255, 255, 255, 255}).(*image.RGBA)
 			for i, top := range []int{20, 100, 140, 240, 300, 360} {
 				for y := top; y < top+20; y++ {
@@ -96,8 +109,7 @@ func TestCropTextSectionPositionsExcludesNeighboringLines(t *testing.T) {
 					{Position: pdf.Position{PageNumbers: []int{0}, Left: 10, Right: 50, Top: 150, Bottom: 210}},
 					{Position: pdf.Position{PageNumbers: []int{0}, Left: 10, Right: 90, Top: 210, Bottom: 250}},
 				}
-				// The wider context must not leave a fragment of this adjacent
-				// column's line at its inner edge.
+				// Only the second region extends into the adjacent column.
 				for y := 130; y < 145; y++ {
 					for x := 70; x < 80; x++ {
 						page.SetRGBA(x, y, color.RGBA{0, 0, 200, 255})
@@ -117,7 +129,7 @@ func TestCropTextSectionPositionsExcludesNeighboringLines(t *testing.T) {
 				if wide {
 					p = color.RGBAModel.Convert(img.At(60, y)).(color.RGBA)
 					if p.R == 0 && p.G == 0 && p.B > 0 {
-						t.Fatal("context clips adjacent column's line")
+						t.Fatal("preview includes part of the adjacent column")
 					}
 				}
 			}

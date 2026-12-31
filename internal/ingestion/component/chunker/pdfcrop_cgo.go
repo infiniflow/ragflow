@@ -121,12 +121,7 @@ func cropWorkerPool() *utility.WorkerPool[cropJob, struct{}] {
 	return cropPool
 }
 
-// cropConcurrency returns the process-wide crop worker count. The CGO pdfium
-// render is serialized by pdfsync.Mu inside the engine, so raising this mostly
-// parallelises the pure-Go crop + PNG-encode path (CropSectionImage ->
-// image/png), which was the dominant cost in the serial loop. Crop reuses the
-// existing process-wide PDF page budget (pdf.SetPageConcurrency, resolved from
-// CLI > env > config), so there is one source of truth for PDF concurrency.
+// Crop workers share the process-wide PDF page concurrency limit.
 func cropConcurrency() int {
 	if n := deepdocpdf.PageConcurrency(); n > 0 {
 		return n
@@ -134,16 +129,9 @@ func cropConcurrency() int {
 	return 1
 }
 
-// cropImageChunks crops image/table chunks and renders text previews (for
-// text chunks that carry PDF positions, mirroring
-// restore_pdf_text_previews). Each spanned page is rendered at most once and
-// cached; the cache is shared across chunks so two chunks on the same page
-// reuse one render.
-//
-// Concurrency: the per-chunk crop + PNG-encode (the dominant CPU cost,
-// CropSectionImage -> image/png) is dispatched to the process-wide crop worker
-// pool. The pdfium CGO render is serialized by pdfsync.Mu inside the engine, so
-// concurrent renders are safe — only the Go-side encode runs in parallel.
+// cropImageChunks shares rendered pages across previews and renders oversized
+// pages by region. PDFium serializes rendering, while workers crop and encode
+// each chunk independently.
 func cropImageChunks(ctx context.Context, engine deepdoctype.PDFEngine, chunks []schema.ChunkDoc) []schema.ChunkDoc {
 	if engine == nil {
 		return chunks

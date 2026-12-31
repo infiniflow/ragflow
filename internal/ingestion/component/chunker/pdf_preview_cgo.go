@@ -142,18 +142,31 @@ func mergeTextRegion(a, b pdf.Position, page []previewBox, owner int) (pdf.Posit
 
 func textPreviewRegions(positions []pdf.Position, pages map[int][]previewBox, owner int) []util.TextRegion {
 	var regions []util.TextRegion
-	for len(positions) > 0 {
-		r := positions[0]
-		page := pages[r.PageNumbers[0]]
-		positions = positions[1:]
-		for len(positions) > 0 {
-			merged, ok := mergeTextRegion(r, positions[0], page, owner)
-			if !ok {
+	for _, pos := range positions {
+		r, keep := pos, len(regions)
+		page := pages[pos.PageNumbers[0]]
+		// A wide row can expand the last region over earlier fields. Fold
+		// those fields in only if the whole merge preserves reading order
+		// and stays clear of other chunks. Otherwise keep the row separate.
+		for i := keep - 1; i >= 0; i-- {
+			prev := regions[i].Position
+			if prev.PageNumbers[0] != r.PageNumbers[0] {
 				break
 			}
-			r, positions = merged, positions[1:]
+			if i < len(regions)-1 && (prev.Bottom <= r.Top || prev.Right <= r.Left || prev.Left >= r.Right) {
+				continue
+			}
+			merged, ok := mergeTextRegion(prev, r, page, owner)
+			if !ok || i != keep-1 {
+				r, keep = pos, len(regions)
+				break
+			}
+			r, keep = merged, i
 		}
-		regions = append(regions, padTextRegion(r, page, owner))
+		regions = append(regions[:keep], util.TextRegion{Position: r})
+	}
+	for i, r := range regions {
+		regions[i] = padTextRegion(r.Position, pages[r.PageNumbers[0]], owner)
 	}
 	return regions
 }
@@ -166,19 +179,20 @@ func padTextRegion(r pdf.Position, page []previewBox, owner int) util.TextRegion
 	sideMargin := func(b pdf.Position) float64 { return (b.Right-b.Left)/10 + margin }
 	room := sideMargin(r)
 	p.Left, p.Right = max(0, r.Left-room), r.Right+room
+	for _, b := range page {
+		if b.Top >= r.Bottom || b.Bottom <= r.Top {
+			continue
+		}
+		if b.Right <= r.Left && b.Right+sideMargin(b.Position) >= p.Left {
+			p.Left = r.Left
+		}
+		if b.Left >= r.Right && b.Left-sideMargin(b.Position) <= p.Right {
+			p.Right = r.Right
+		}
+	}
+	// Only neighbors inside the final width can limit vertical correction.
 	p.Top, p.Bottom = max(0, r.Top-margin), r.Bottom+margin
 	for _, b := range page {
-		// Keep the gap between adjacent boxes if their margins would overlap.
-		if b.Top < r.Bottom && b.Bottom > r.Top {
-			if b.Right <= r.Left && b.Right+sideMargin(b.Position) >= p.Left {
-				p.Left = r.Left
-				continue
-			}
-			if b.Left >= r.Right && b.Left-sideMargin(b.Position) <= p.Right {
-				p.Right = r.Right
-				continue
-			}
-		}
 		if b.owner == owner || b.Right <= p.Left || b.Left >= p.Right {
 			continue
 		}

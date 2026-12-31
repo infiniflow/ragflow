@@ -95,6 +95,29 @@ func TestOversizePreview(t *testing.T) {
 	}
 }
 
+func TestOversizeTextPixelBudget(t *testing.T) {
+	eng := &wideEngine{MockEngine: &MockEngine{NumPages: 1}}
+	// A 3984 x 3984 body fits at 3 px/pt until the search rows are added.
+	var text []util.TextRegion
+	for _, x := range []float64{0, 2000} {
+		text = append(text, util.TextRegion{Position: pdf.Position{PageNumbers: []int{0}, Left: x, Right: x + 1328, Top: 496, Bottom: 1824}})
+		plan, crops, err := planLargePage(eng, nil, text)
+		if err != nil || len(plan) != len(text) {
+			t.Fatalf("expected %d renders, got %v, %v", len(text), plan, err)
+		}
+		pixels := 0
+		for i, r := range plan {
+			pixels += r.clip.Dx() * r.clip.Dy()
+			if r.scale != plan[0].scale || r.scale < 2 || r.clip.Dy() <= crops[i].Body.Dy() {
+				t.Errorf("lost resolution or correction rows: %v", r)
+			}
+		}
+		if pixels > 16_000_000 {
+			t.Errorf("planned %d pixels", pixels)
+		}
+	}
+}
+
 func TestCropLargePageMixedAndLimits(t *testing.T) {
 	eng := &wideEngine{MockEngine: &MockEngine{NumPages: 2}}
 	small := pdf.Position{PageNumbers: []int{1}, Right: 10, Bottom: 10}
