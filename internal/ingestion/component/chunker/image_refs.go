@@ -88,20 +88,23 @@ func isRenderableImageMIME(mime string, allowTIFF bool) bool {
 	}
 }
 
+// Use PDF coordinates only to locate images. Preserve parser order for
+// text extraction, including when parsers emit figures at the end.
+func figureReadingOrder(items []schema.ChunkDoc, pdf bool) []int {
+	if pdf {
+		return pdfReadingOrder(items)
+	}
+	order := make([]int, len(items))
+	for i := range order {
+		order[i] = i
+	}
+	return order
+}
+
 // Take figures out of the text budget. Page boundaries constrain ownership,
 // never the chunker's choice of where to split. Unowned figures stay standalone.
 func detachFigures(items []schema.ChunkDoc, pdf bool) []schema.ChunkDoc {
-	// Use PDF coordinates only to locate images. Preserve parser order for
-	// the original chunker (including parsers that emit figures at the end).
-	var order []int
-	if pdf {
-		order = pdfReadingOrder(items)
-	} else {
-		order = make([]int, len(items))
-		for i := range order {
-			order[i] = i
-		}
-	}
+	order := figureReadingOrder(items, pdf)
 	attached := make([]bool, len(items))
 	for i := 0; i < len(items); {
 		if !isDocumentFigure(items[order[i]]) {
