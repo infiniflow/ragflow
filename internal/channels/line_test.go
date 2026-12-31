@@ -118,6 +118,33 @@ func TestLineWebhookDispatchesTextMessage(t *testing.T) {
 	}
 }
 
+// TestLineTurnOutlivesAPITimeout checks that a chat turn is not bounded by the
+// LINE API client timeout: answering can take far longer than one HTTP call.
+func TestLineTurnOutlivesAPITimeout(t *testing.T) {
+	ch := newLineChannel(lineAccount{AccountID: "account-1", ChannelSecret: "secret", ChannelAccessToken: "token"})
+	remaining := make(chan time.Duration, 1)
+	ch.SetMessageHandler(func(ctx context.Context, msg core.IncomingMessage) error {
+		deadline, ok := ctx.Deadline()
+		if !ok {
+			remaining <- time.Hour
+			return nil
+		}
+		remaining <- time.Until(deadline)
+		return nil
+	})
+
+	ch.enqueueIncoming(core.IncomingMessage{Channel: "line", AccountID: "account-1", ChatID: "user-1", MessageID: "message-1", Text: "hello"})
+
+	select {
+	case left := <-remaining:
+		if left <= ch.account.Timeout {
+			t.Fatalf("turn budget = %v, want more than the %v API timeout", left.Round(time.Second), ch.account.Timeout)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("message handler was not invoked")
+	}
+}
+
 func TestLineEnqueueDoesNotMarkDroppedMessageSeen(t *testing.T) {
 	ch := newLineChannel(lineAccount{AccountID: "account-1", ChannelSecret: "secret", ChannelAccessToken: "token"})
 	worker := &lineWorker{queue: make(chan core.IncomingMessage, 1)}

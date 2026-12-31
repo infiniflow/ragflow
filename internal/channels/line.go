@@ -50,6 +50,9 @@ const (
 	lineWorkerIdle         = 5 * time.Minute
 	lineReplyTokenTTL      = 2 * time.Minute
 	lineMessageTTL         = 10 * time.Minute
+	// lineTurnBudget bounds one chat turn (retrieval, generation, reply). It is
+	// separate from account.Timeout, which bounds a single LINE API call.
+	lineTurnBudget = 5 * time.Minute
 )
 
 type lineAccount struct {
@@ -343,7 +346,7 @@ func (c *lineChannel) runWorker(ctx context.Context, chatID string, worker *line
 			if ctx.Err() != nil {
 				return
 			}
-			handlerCtx, cancel := context.WithTimeout(ctx, c.account.Timeout)
+			handlerCtx, cancel := context.WithTimeout(ctx, lineTurnBudget)
 			c.handleIncoming(handlerCtx, msg)
 			cancel()
 			resetTimer(idle, lineWorkerIdle)
