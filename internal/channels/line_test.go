@@ -23,6 +23,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -122,26 +123,68 @@ func TestLineWebhookDispatchesTextMessage(t *testing.T) {
 // LINE API client timeout: answering can take far longer than one HTTP call.
 func TestLineTurnOutlivesAPITimeout(t *testing.T) {
 	ch := newLineChannel(lineAccount{AccountID: "account-1", ChannelSecret: "secret", ChannelAccessToken: "token"})
-	remaining := make(chan time.Duration, 1)
+	type budget struct {
+		left time.Duration
+		ok   bool
+	}
+	got := make(chan budget, 1)
 	ch.SetMessageHandler(func(ctx context.Context, msg core.IncomingMessage) error {
 		deadline, ok := ctx.Deadline()
-		if !ok {
-			remaining <- time.Hour
-			return nil
-		}
-		remaining <- time.Until(deadline)
+		got <- budget{left: time.Until(deadline), ok: ok}
 		return nil
 	})
 
 	ch.enqueueIncoming(core.IncomingMessage{Channel: "line", AccountID: "account-1", ChatID: "user-1", MessageID: "message-1", Text: "hello"})
 
 	select {
-	case left := <-remaining:
-		if left <= ch.account.Timeout {
-			t.Fatalf("turn budget = %v, want more than the %v API timeout", left.Round(time.Second), ch.account.Timeout)
+	case b := <-got:
+		if !b.ok {
+			t.Fatal("turn context has no deadline, want lineTurnBudget")
+		}
+		if b.left <= ch.account.Timeout || b.left > lineTurnBudget || b.left < lineTurnBudget-10*time.Second {
+			t.Fatalf("turn budget = %v, want about %v (more than the %v API timeout)", b.left.Round(time.Second), lineTurnBudget, ch.account.Timeout)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("message handler was not invoked")
+	}
+}
+
+// lineRoundTrip answers LINE API calls in tests and records their paths.
+type lineRoundTrip struct {
+	status map[string]int
+	paths  []string
+}
+
+func (rt *lineRoundTrip) RoundTrip(req *http.Request) (*http.Response, error) {
+	rt.paths = append(rt.paths, req.URL.Path)
+	return &http.Response{StatusCode: rt.status[req.URL.Path], Body: io.NopCloser(strings.NewReader("{}")), Header: http.Header{}, Request: req}, nil
+}
+
+// TestLineSendFallsBackToPushWhenReplyTokenRejected: LINE answers 400 and
+// delivers nothing when a reply token is no longer valid, which a turn longer
+// than about a minute can hit. The answer must then be pushed to the chat; a
+// server error on /reply may have been delivered, so it must not be pushed.
+func TestLineSendFallsBackToPushWhenReplyTokenRejected(t *testing.T) {
+	for _, c := range []struct {
+		replyStatus int
+		wantPaths   []string
+		wantErr     bool
+	}{
+		{replyStatus: http.StatusBadRequest, wantPaths: []string{"/v2/bot/message/reply", "/v2/bot/message/push"}},
+		{replyStatus: http.StatusInternalServerError, wantPaths: []string{"/v2/bot/message/reply"}, wantErr: true},
+	} {
+		ch := newLineChannel(lineAccount{AccountID: "account-1", ChannelSecret: "secret", ChannelAccessToken: "token"})
+		rt := &lineRoundTrip{status: map[string]int{"/v2/bot/message/reply": c.replyStatus, "/v2/bot/message/push": http.StatusOK}}
+		ch.client = &http.Client{Transport: rt}
+		ch.storeReplyToken("message-1", "reply-1")
+
+		err := ch.Send(context.Background(), core.OutgoingMessage{ChatID: "user-1", ReplyToMessageID: "message-1", Text: "answer"})
+		if (err != nil) != c.wantErr {
+			t.Fatalf("reply %d: err = %v, want error %v", c.replyStatus, err, c.wantErr)
+		}
+		if strings.Join(rt.paths, ",") != strings.Join(c.wantPaths, ",") {
+			t.Fatalf("reply %d: called %v, want %v", c.replyStatus, rt.paths, c.wantPaths)
+		}
 	}
 }
 

@@ -230,10 +230,18 @@ func (c *lineChannel) Send(ctx context.Context, msg core.OutgoingMessage) error 
 
 	if msg.ReplyToMessageID != "" {
 		if token := c.takeReplyToken(msg.ReplyToMessageID); token != "" {
-			return c.postLineMessage(ctx, "/reply", map[string]any{
+			err := c.postLineMessage(ctx, "/reply", map[string]any{
 				"replyToken": token,
 				"messages":   []map[string]string{{"type": "text", "text": text}},
 			})
+			// LINE answers 400 for an expired or already used reply token and
+			// delivers nothing, which a long turn can run into; push instead.
+			// Other failures (transport errors, 5xx) may have been delivered,
+			// so they are returned rather than risking a duplicate message.
+			var apiErr *lineAPIError
+			if !errors.As(err, &apiErr) || apiErr.status != http.StatusBadRequest || strings.TrimSpace(msg.ChatID) == "" {
+				return err
+			}
 		}
 	}
 	if strings.TrimSpace(msg.ChatID) == "" {
@@ -437,9 +445,19 @@ func (c *lineChannel) postLineMessage(ctx context.Context, path string, body map
 	defer resp.Body.Close()
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
 	if resp.StatusCode >= 400 {
-		return fmt.Errorf("line send failed: status=%d response=%s", resp.StatusCode, string(respBody))
+		return &lineAPIError{status: resp.StatusCode, body: string(respBody)}
 	}
 	return nil
+}
+
+// lineAPIError is an HTTP error response from the LINE Messaging API.
+type lineAPIError struct {
+	status int
+	body   string
+}
+
+func (e *lineAPIError) Error() string {
+	return fmt.Sprintf("line send failed: status=%d response=%s", e.status, e.body)
 }
 
 func acquireLineWebhookServer(host string, port int) (*lineWebhookServer, error) {
