@@ -80,9 +80,7 @@ def test_ask_does_not_duplicate_user_message_already_in_history():
     history = [*HISTORY, {"role": "user", "content": "New question"}]
     session = make_chat_session(history)
     list(session.ask("New question", stream=False))
-    assert [m for m in session.messages if m == {"role": "user", "content": "New question"}] == [
-        {"role": "user", "content": "New question"}
-    ]
+    assert [m for m in session.messages if m == {"role": "user", "content": "New question"}] == [{"role": "user", "content": "New question"}]
     assert session.messages[-1] == {"role": "assistant", "content": "Answer"}
 
 
