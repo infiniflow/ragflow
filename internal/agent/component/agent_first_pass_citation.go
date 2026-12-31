@@ -17,13 +17,18 @@
 package component
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"unicode"
 
+	"github.com/cloudwego/eino/schema"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/text"
+	"gorm.io/gorm"
 
 	"ragflow/internal/agent/component/prompts"
 	"ragflow/internal/agent/runtime"
@@ -37,6 +42,85 @@ const firstPassCitationPrompt = "If the retrieved passages directly answer the q
 // firstPassCitations binds an ID to the exact text visible before this call.
 // Other canvas branches may add or replace sources while the model is running.
 type firstPassCitations map[string]string
+
+func mergeCitationFlags(p *AgentParam, inputs map[string]any) {
+	if v, ok := boolFrom(inputs, "cite"); ok {
+		p.Cite = v
+	}
+	if v, ok := boolFrom(inputs, "cite_first_pass"); ok {
+		p.CiteFirstPass = v
+	}
+}
+
+func prepareFirstPassCitations(p *AgentParam, state *runtime.CanvasState, evidence *agenttool.SearchEvidence, images []string) firstPassCitations {
+	if !p.CiteFirstPass || evidence == nil || len(images) != 0 {
+		return nil
+	}
+	seen := visibleCitationSources(*p, state)
+	if len(seen) > 0 {
+		p.SystemPrompt = appendPromptText(p.SystemPrompt, firstPassCitationPrompt)
+	}
+	return seen
+}
+
+func groundAgentAnswer(ctx context.Context, db *gorm.DB, p AgentParam, evidence *agenttool.SearchEvidence, seen firstPassCitations, msg *schema.Message) (string, string, error) {
+	content := msg.Content
+	if !p.Cite {
+		return content, "", nil
+	}
+	var sources []prompts.CitationSource
+	if evidence != nil {
+		for _, hit := range evidence.Chunks() {
+			sources = append(sources, prompts.CitationSource{ID: hit.ID, Content: hit.Content})
+		}
+	}
+	chunks := limitCitationSources(append(sources, chunksFromState(ctx)...), citationGroundingSourceTokenBudget)
+	// Only a request that actually showed the model citation instructions
+	// needs draft filtering and buffered Markdown repair.
+	p.CiteFirstPass = len(seen) > 0
+	if !p.CiteFirstPass {
+		return groundCitationDraft(ctx, db, p, content, msg.ReasoningContent, chunks)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", "", err
+	}
+	if len(msg.ToolCalls) == 0 && seen.supports(content, chunks) {
+		return content, "applied", ctx.Err()
+	}
+	// Grounding can fall back to its input. Remove unverified markers,
+	// but give a marker-only answer one chance to recover.
+	if draft := stripDraftCitations(content); hasCitationProse(draft) {
+		content = draft
+	}
+	answer, status, err := groundCitationDraft(ctx, db, p, content, msg.ReasoningContent, chunks)
+	if err != nil {
+		return "", "", err
+	}
+	if err := ctx.Err(); err != nil {
+		return "", "", err
+	}
+	if !hasCitationProse(stripDraftCitations(answer)) {
+		return "", "", errors.New("component: Agent citation grounding produced no answer text")
+	}
+	return answer, status, nil
+}
+
+func groundCitationDraft(ctx context.Context, db *gorm.DB, p AgentParam, content, thinking string, chunks []prompts.CitationSource) (string, string, error) {
+	if len(chunks) == 0 {
+		return content, "no_chunks", nil
+	}
+	grounded, err := applyCitationGrounding(ctx, db, p, content, thinking, chunks)
+	if err != nil {
+		if ctx.Err() != nil || runtime.AgentMessageEventsEmitted(ctx) {
+			return "", "", fmt.Errorf("component: Agent citation grounding stream: %w", err)
+		}
+		return content, "error: " + err.Error(), nil
+	}
+	if grounded != content {
+		return grounded, "applied", nil
+	}
+	return content, "", nil
+}
 
 func visibleCitationSources(p AgentParam, state *runtime.CanvasState) firstPassCitations {
 	if len(p.Tools) > 0 || len(p.SubAgents) > 0 || len(p.OutputStructure) > 0 {
@@ -89,10 +173,11 @@ func (seen firstPassCitations) supports(answer string, current []prompts.Citatio
 	if len(seen) == 0 || !strings.Contains(answer, "[ID:") || len(citationLiterals(answer)) != 0 {
 		return false
 	}
-	answer = strings.TrimSpace(answer)
-	if answer == "" {
-		return false
-	}
+	supported := seen.supportedSentences(current)
+	return len(supported) > 0 && matchesCitedPassages(strings.TrimSpace(answer), supported)
+}
+
+func (seen firstPassCitations) supportedSentences(current []prompts.CitationSource) map[prompts.CitationSource]bool {
 	supported := make(map[prompts.CitationSource]bool)
 	for _, source := range current {
 		text, ok := seen[source.ID]
@@ -100,7 +185,7 @@ func (seen firstPassCitations) supports(answer string, current []prompts.Citatio
 			continue
 		}
 		if text != source.Content {
-			return false
+			return nil
 		}
 		start := 0
 		for _, end := range citationPassageEnd.FindAllStringIndex(text, -1) {
@@ -111,7 +196,10 @@ func (seen firstPassCitations) supports(answer string, current []prompts.Citatio
 			start = end[1]
 		}
 	}
+	return supported
+}
 
+func matchesCitedPassages(answer string, supported map[prompts.CitationSource]bool) bool {
 	var passage strings.Builder
 	var id string
 	for answer != "" {

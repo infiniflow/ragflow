@@ -932,6 +932,10 @@ func applyCitationGrounding(ctx context.Context, db *gorm.DB, p AgentParam, cont
 	} else {
 		grounded = filterCitationMarkers(resp.Content, ids)
 	}
+	return finishCitationGrounding(content, grounded, emittedVisible)
+}
+
+func finishCitationGrounding(content, grounded string, emittedVisible bool) (string, error) {
 	if strings.TrimSpace(grounded) == "" {
 		return content, nil
 	}
@@ -1441,13 +1445,7 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 		evidence = &agenttool.SearchEvidence{}
 	}
 	ctx = agenttool.WithSearchEvidence(ctx, evidence)
-	var firstPass firstPassCitations
-	if p.CiteFirstPass && evidence != nil && len(imageFiles) == 0 {
-		firstPass = visibleCitationSources(p, state)
-		if len(firstPass) > 0 {
-			p.SystemPrompt = appendPromptText(p.SystemPrompt, firstPassCitationPrompt)
-		}
-	}
+	firstPass := prepareFirstPassCitations(&p, state, evidence, imageFiles)
 	msg, err := agentRunner(ctx, p)
 	// Tool-call memory summarization. After the ReAct loop
 	// completes, summarize the tool calls via an LLM and append to
@@ -1493,57 +1491,11 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 		zap.String("driver", p.Driver),
 		zap.String("modelID", p.ModelID),
 		zap.Int("content_len", len(msg.Content)))
-	content := msg.Content
-	thinking := msg.ReasoningContent
-
-	var groundingStatus string
-	if p.Cite {
-		var sources []prompts.CitationSource
-		if evidence != nil {
-			for _, hit := range evidence.Chunks() {
-				sources = append(sources, prompts.CitationSource{ID: hit.ID, Content: hit.Content})
-			}
-		}
-		chunks := limitCitationSources(append(sources, chunksFromState(ctx)...), citationGroundingSourceTokenBudget)
-		if len(firstPass) > 0 && ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		verified := len(msg.ToolCalls) == 0 && firstPass.supports(content, chunks)
-		if len(firstPass) > 0 && !verified {
-			// A failed repair can return its input. Never pass rejected draft
-			// citations through as if they were accepted references.
-			// A marker-only reply still needs one repair attempt.
-			if draft := stripDraftCitations(content); hasCitationProse(draft) {
-				content = draft
-			}
-		}
-		switch {
-		case len(chunks) == 0:
-			groundingStatus = "no_chunks"
-		case verified:
-			groundingStatus = "applied"
-		default:
-			p.CiteFirstPass = len(firstPass) > 0
-			grounded, gErr := applyCitationGrounding(ctx, db, p, content, thinking, chunks)
-			if gErr == nil && grounded != content {
-				content = grounded
-				groundingStatus = "applied"
-			} else if gErr != nil {
-				if ctx.Err() != nil || runtime.AgentMessageEventsEmitted(ctx) {
-					return nil, fmt.Errorf("component: Agent citation grounding stream: %w", gErr)
-				}
-				groundingStatus = "error: " + gErr.Error()
-			}
-		}
-		if len(firstPass) > 0 {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			if !verified && !hasCitationProse(stripDraftCitations(content)) {
-				return nil, errors.New("component: Agent citation grounding produced no answer text")
-			}
-		}
+	content, groundingStatus, err := groundAgentAnswer(ctx, db, p, evidence, firstPass, msg)
+	if err != nil {
+		return nil, err
 	}
+	thinking := msg.ReasoningContent
 	artifacts := collectArtifactsFromToolCalls(ctx, msg)
 	artifactMD := formatArtifactMarkdown(artifacts, content)
 	out := map[string]any{
@@ -2132,12 +2084,7 @@ func mergeAgentParam(base AgentParam, inputs map[string]any) AgentParam {
 	if v, ok := intFrom(inputs, "optimize_history_window"); ok {
 		p.OptimizeHistoryWindow = v
 	}
-	if v, ok := boolFrom(inputs, "cite"); ok {
-		p.Cite = v
-	}
-	if v, ok := boolFrom(inputs, "cite_first_pass"); ok {
-		p.CiteFirstPass = v
-	}
+	mergeCitationFlags(&p, inputs)
 	if keys := agentOutputStructureFrom(inputs); len(keys) > 0 {
 		p.OutputStructure = keys
 	}

@@ -116,6 +116,36 @@ func TestAgentFirstPassCitations(t *testing.T) {
 	}
 }
 
+func firstPassState(chunks ...map[string]any) *runtime.CanvasState {
+	state := runtime.NewCanvasState("returns", "run")
+	state.SetRetrievalChunks(chunks)
+	return state
+}
+
+func firstPassRepairContext(t *testing.T) (context.Context, *strings.Builder) {
+	state := firstPassState(map[string]any{"id": "r1", "content": "No refunds."})
+	var visible strings.Builder
+	ctx := runtime.WithAgentMessageEmitter(runtime.WithState(t.Context(), state), func(text, _ string) { visible.WriteString(text) })
+	return ctx, &visible
+}
+
+func invokeFirstPassRepair(ctx context.Context) (map[string]any, error) {
+	c := NewAgentComponent(AgentParam{ModelID: "stub", Cite: true, SystemPrompt: "[ID:r1] No refunds.", UserPrompt: "Policy?"})
+	return c.Invoke(ctx, nil, map[string]any{"cite_first_pass": true})
+}
+
+func TestAgentCitationOverrides(t *testing.T) {
+	base := AgentParam{Cite: true, CiteFirstPass: true}
+	disabled := mergeAgentParam(base, map[string]any{"cite_first_pass": false})
+	if !disabled.Cite || disabled.CiteFirstPass {
+		t.Fatal("disabling first-pass verification must preserve grounding")
+	}
+	invalid := mergeAgentParam(base, map[string]any{"cite": false, "cite_first_pass": "false"})
+	if invalid.Cite || !invalid.CiteFirstPass {
+		t.Fatal("only boolean overrides should change the corresponding flag")
+	}
+}
+
 func TestAgentFirstPassCitationFallback(t *testing.T) {
 	const source = "Returns are accepted within 30 days."
 	const other = "[ID:r3] No refunds after 1.5 days. 请保留收据。"
@@ -159,19 +189,18 @@ func TestAgentFirstPassCitationFallback(t *testing.T) {
 		{"joined sources", prompt + "\n[ID:r2] Free shipping.", cited + "Free shipping[ID:r2].", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			state := runtime.NewCanvasState("returns", "run")
-			state.SetRetrievalChunks([]map[string]any{
-				{"id": "r1", "content": source},
-				{"id": "r2", "content": "Free shipping."},
-				{"id": "r3", "content": "No refunds after 1.5 days. 请保留收据。"},
-				{"id": "r4", "content": "No U.S. residents qualify for refunds."},
-				{"id": "r5", "content": "Only in the U.S. Returns are accepted."},
-				{"id": "r6", "content": "All refunds are valid except Mon. and Tue."},
-				{"id": "r9", "content": "Returns are limited to the U.S. eBay purchases are excluded."},
-				{"id": "r10", "content": "Orders ship to the U.S. returns cost extra."},
-				{"id": "r8", "content": "First claim. Second claim."},
-				{"id": "r7", "content": "支持退货。请保留收据。"},
-			})
+			state := firstPassState(
+				map[string]any{"id": "r1", "content": source},
+				map[string]any{"id": "r2", "content": "Free shipping."},
+				map[string]any{"id": "r3", "content": "No refunds after 1.5 days. 请保留收据。"},
+				map[string]any{"id": "r4", "content": "No U.S. residents qualify for refunds."},
+				map[string]any{"id": "r5", "content": "Only in the U.S. Returns are accepted."},
+				map[string]any{"id": "r6", "content": "All refunds are valid except Mon. and Tue."},
+				map[string]any{"id": "r9", "content": "Returns are limited to the U.S. eBay purchases are excluded."},
+				map[string]any{"id": "r10", "content": "Orders ship to the U.S. returns cost extra."},
+				map[string]any{"id": "r8", "content": "First claim. Second claim."},
+				map[string]any{"id": "r7", "content": "支持退货。请保留收据。"},
+			)
 			ctx := runtime.WithState(t.Context(), state)
 			withAgentRunner(t, func(_ context.Context, p AgentParam) (*schema.Message, error) {
 				if !tc.enabled && p.SystemPrompt != "" {
@@ -201,8 +230,7 @@ func TestAgentFirstPassCitationFallback(t *testing.T) {
 }
 
 func TestAgentFirstPassCitationCanceled(t *testing.T) {
-	state := runtime.NewCanvasState("returns", "run")
-	state.SetRetrievalChunks([]map[string]any{{"id": "r1", "content": "No refunds."}})
+	state := firstPassState(map[string]any{"id": "r1", "content": "No refunds."})
 	ctx, cancel := context.WithCancel(runtime.WithState(t.Context(), state))
 	defer cancel()
 	withAgentRunner(t, func(context.Context, AgentParam) (*schema.Message, error) {
@@ -272,10 +300,7 @@ func TestAgentFirstPassCitationGroundedCode(t *testing.T) {
 	const grounded = "See ``[ID:example]`` and `line one\n[ID:code]`. Returns[ID:r1]."
 	for _, mode := range []string{"stream", "batch", "stream-added-code", "batch-added-code"} {
 		t.Run(mode, func(t *testing.T) {
-			state := runtime.NewCanvasState("returns", "run")
-			state.SetRetrievalChunks([]map[string]any{{"id": "r1", "content": "No refunds."}})
-			var visible strings.Builder
-			ctx := runtime.WithAgentMessageEmitter(runtime.WithState(t.Context(), state), func(text, _ string) { visible.WriteString(text) })
+			ctx, visible := firstPassRepairContext(t)
 			withAgentRunner(t, func(context.Context, AgentParam) (*schema.Message, error) {
 				if strings.HasSuffix(mode, "-added-code") {
 					return &schema.Message{Role: schema.Assistant, Content: "Returns[ID:ghost]."}, nil
@@ -289,8 +314,7 @@ func TestAgentFirstPassCitationGroundedCode(t *testing.T) {
 			} else {
 				withStubInvoker(t, &stubInvoker{resp: &ChatInvokeResponse{Content: reply}})
 			}
-			c := NewAgentComponent(AgentParam{ModelID: "stub", Cite: true, SystemPrompt: "[ID:r1] No refunds.", UserPrompt: "Policy?"})
-			out, err := c.Invoke(ctx, nil, map[string]any{"cite_first_pass": true})
+			out, err := invokeFirstPassRepair(ctx)
 			if err != nil || visible.String() != want || out["content"] != want || out["grounding_status"] != "applied" {
 				t.Fatalf("visible=%q, output=%v, err=%v", visible.String(), out, err)
 			}
@@ -318,17 +342,13 @@ func TestAgentFirstPassCitationRepairFailure(t *testing.T) {
 		{"escaped marker", `Refunds allowed\[ID:0123456789abcdef].`, "Refunds allowed."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			state := runtime.NewCanvasState("returns", "run")
-			state.SetRetrievalChunks([]map[string]any{{"id": "r1", "content": "No refunds."}})
-			var visible strings.Builder
-			ctx := runtime.WithAgentMessageEmitter(runtime.WithState(t.Context(), state), func(text, _ string) { visible.WriteString(text) })
+			ctx, visible := firstPassRepairContext(t)
 			withAgentRunner(t, func(context.Context, AgentParam) (*schema.Message, error) {
 				return &schema.Message{Role: schema.Assistant, Content: tc.reply}, nil
 			})
 			inv := &stubInvoker{err: errors.New("repair failed")}
 			withStubInvoker(t, inv)
-			c := NewAgentComponent(AgentParam{ModelID: "stub", Cite: true, SystemPrompt: "[ID:r1] No refunds.", UserPrompt: "Policy?"})
-			out, err := c.Invoke(ctx, nil, map[string]any{"cite_first_pass": true})
+			out, err := invokeFirstPassRepair(ctx)
 			if inv.calls != 1 || visible.String() != tc.want {
 				t.Fatalf("calls=%d, visible=%q, want %q", inv.calls, visible.String(), tc.want)
 			}
