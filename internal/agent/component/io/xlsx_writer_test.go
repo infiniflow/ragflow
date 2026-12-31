@@ -315,6 +315,11 @@ func TestWriteXLSX_CellsStayInTheirColumn(t *testing.T) {
 			want:    [][]string{{"SKU", "Amount"}, {"X", "25"}, {"Y", "35"}},
 		},
 		{
+			name:    "caption-like header before a row of placeholders",
+			content: "Table Name: Metric | Amount\n--- | ---\n| - | - |\nA | 1",
+			want:    [][]string{{"Table Name: Metric", "Amount"}, {"-", "-"}, {"A", "1"}},
+		},
+		{
 			name:    "data label before a row of placeholders",
 			content: "SKU | Amount\n--- | ---\nDept: Sales | 100\nA | 1\n| - | - |\nB | 2",
 			want:    [][]string{{"SKU", "Amount"}, {"Dept: Sales", "100"}, {"A", "1"}, {"-", "-"}, {"B", "2"}},

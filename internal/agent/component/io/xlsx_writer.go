@@ -188,46 +188,63 @@ func xlsxTableRows(content string, lines []string) []bool {
 		first += strings.Count(content[offset:start], "\n")
 		offset = start
 		end := first + segments.Len()
-		inTable := false
-		for i := first; i < end; i++ {
-			if !inTable {
-				inTable = startsXLSXTable(lines[i:end])
-			}
-			// A caption like "Table 2: Costs | USD" can separate two tables.
-			label, _, piped := strings.Cut(lines[i], "|")
-			caption := !piped || (strings.HasPrefix(strings.ToLower(strings.TrimSpace(label)), "table ") && strings.Contains(label, ": "))
-			rows[i] = inTable && !(caption && startsXLSXTable(lines[i+1:end]))
-		}
+		markXLSXTableRows(lines[first:end], rows[first:end])
 	}
 	return rows
+}
+
+func markXLSXTableRows(lines []string, rows []bool) {
+	inTable := false
+	for i, line := range lines {
+		if !inTable {
+			// The first header is part of the table even if it looks like a caption.
+			inTable = startsXLSXTable(lines[i:])
+		} else {
+			// A caption like "Table 2: Costs | USD" can separate two tables.
+			label, _, piped := strings.Cut(line, "|")
+			caption := !piped || (strings.HasPrefix(strings.ToLower(strings.TrimSpace(label)), "table ") && strings.Contains(label, ": "))
+			if caption && startsXLSXTable(lines[i+1:]) {
+				inTable = false
+			}
+		}
+		rows[i] = inTable
+	}
+}
+
+func xlsxTitleCandidate(line string) string {
+	if strings.HasPrefix(strings.ToLower(line), "table") || strings.HasPrefix(line, "#") || strings.Contains(line, ":") {
+		return strings.TrimSpace(strings.TrimLeft(line, "#"))
+	}
+	return ""
+}
+
+func makeXLSXTable(title string, index int, records [][]string) xlsxTable {
+	rows := make([][]any, 0, len(records)-1)
+	for _, cells := range records[1:] {
+		row := make([]any, len(cells))
+		for j, cell := range cells {
+			row[j] = xlsxCell(cell)
+		}
+		rows = append(rows, row)
+	}
+	return xlsxTable{sheetName: sanitizeSheetName(title, index), header: records[0], rows: rows}
 }
 
 // parseMarkdownTables splits content into markdown tables. Title
 // candidates (lines starting with "table", markdown headings, or
 // containing ':') directly preceding a table name its sheet.
 func parseMarkdownTables(content string) []xlsxTable {
-	type rawTable struct {
-		title string
-		rows  [][]string
-	}
-	var tables []rawTable
+	var out []xlsxTable
 	var current [][]string
 	var pendingTitle string
-	inTable := false
 	afterHeader := false
-
-	appendTable := func() {
-		if len(current) > 0 {
-			tables = append(tables, rawTable{title: pendingTitle, rows: current})
+	flush := func() {
+		// Header-only tables don't consume a sheet number.
+		if len(current) > 1 {
+			out = append(out, makeXLSXTable(pendingTitle, len(out), current))
 		}
 		current = nil
-	}
-	titleCandidate := func(stripped string) string {
-		lower := strings.ToLower(stripped)
-		if strings.HasPrefix(lower, "table") || strings.HasPrefix(stripped, "#") || strings.Contains(stripped, ":") {
-			return strings.TrimSpace(strings.TrimLeft(stripped, "#"))
-		}
-		return ""
+		pendingTitle = ""
 	}
 
 	lines := strings.Split(content, "\n")
@@ -236,67 +253,29 @@ func parseMarkdownTables(content string) []xlsxTable {
 		stripped := strings.TrimSpace(line)
 		// Keep accepting fully framed rows without a Markdown delimiter.
 		isRow := rows[i] || (strings.HasPrefix(stripped, "|") && strings.Contains(stripped[1:], "|"))
-		if !inTable && stripped != "" && !isRow {
-			pendingTitle = titleCandidate(stripped)
-		}
-		if isRow {
-			cells := splitTableRow(stripped)
-			// Between data rows "| - | - |" is a row of "no value" marks.
-			minDashes := 3
-			if !inTable || afterHeader {
-				minDashes = 1
+		if !isRow {
+			if len(current) > 0 {
+				flush()
 			}
-			afterHeader = false
-			if isSeparatorRow(cells, minDashes) {
-				continue
-			}
-			if !inTable {
-				inTable = true
-				current = nil
-				afterHeader = true
-			}
-			current = append(current, cells)
-			continue
-		}
-		if inTable {
-			appendTable()
-			inTable = false
-			pendingTitle = ""
 			if stripped != "" {
-				pendingTitle = titleCandidate(stripped)
+				pendingTitle = xlsxTitleCandidate(stripped)
 			}
-		}
-	}
-	if inTable {
-		appendTable()
-	}
-
-	out := make([]xlsxTable, 0, len(tables))
-	kept := 0
-	for _, t := range tables {
-		var header []string
-		var rows [][]any
-		for i, cells := range t.rows {
-			if i == 0 {
-				header = cells
-				continue
-			}
-			row := make([]any, len(cells))
-			for j, c := range cells {
-				row[j] = xlsxCell(c)
-			}
-			rows = append(rows, row)
-		}
-		// A header-only table with no data rows yields no sheet: the
-		// parsed table is empty and is dropped, so the sheet-number
-		// fallback below only counts tables that actually land in the
-		// workbook.
-		if len(rows) == 0 {
 			continue
 		}
-		kept++
-		out = append(out, xlsxTable{sheetName: sanitizeSheetName(t.title, kept-1), header: header, rows: rows})
+		cells := splitTableRow(stripped)
+		// Between data rows "| - | - |" is a row of "no value" marks.
+		minDashes := 3
+		if len(current) == 0 || afterHeader {
+			minDashes = 1
+		}
+		afterHeader = false
+		if isSeparatorRow(cells, minDashes) {
+			continue
+		}
+		afterHeader = len(current) == 0
+		current = append(current, cells)
 	}
+	flush()
 	return out
 }
 
