@@ -28,6 +28,7 @@ import (
 	"maps"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"ragflow/internal/agent/runtime"
@@ -195,8 +196,13 @@ func (c *retrievalComponent) Outputs() map[string]string {
 func (c *retrievalComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	merged := c.applyDefaults(inputs)
 	normalizeLegacyRetrievalInputs(ctx, db, merged)
+	entries, err := resolveDatasetVariables(ctx, db, merged)
+	if err != nil {
+		return nil, fmt.Errorf("agent: Retrieval: %w", err)
+	}
+	ctx = agenttool.WithDatasetEntries(ctx, entries)
 	if err := checkCanvasRetrievalDependencies(ctx, db, merged); err != nil {
-		return nil, fmt.Errorf("agent Retrieval dependency permission: %w", err)
+		return nil, fmt.Errorf("agent Retrieval dependency permission: %w", agenttool.NameDatasetEntries(err, entries))
 	}
 	query, _ := merged["query"].(string)
 	if state, err := runtime.GetStateFromContext(ctx); err == nil && state != nil {
@@ -235,6 +241,58 @@ func (c *retrievalComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 
 	return normalizeRetrievalOutputs(parseToolEnvelope(out)), nil
 
+}
+
+// resolveDatasetVariables replaces the variables in a node's dataset selection
+// with the IDs of the datasets they hold, so that the permission check and the
+// search see the same datasets. The editor stores a dataset as its ID, so an
+// entry in variable form is never a dataset name. It returns the variable that
+// each of those IDs came from.
+func resolveDatasetVariables(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]string, error) {
+	retrievalFrom, _ := inputs["retrieval_from"].(string)
+	retrievalFrom = strings.TrimSpace(retrievalFrom)
+	selected, valid := inputs["dataset_ids"].([]string)
+	if items, ok := inputs["dataset_ids"].([]any); ok {
+		selected = toStringSlice(items)
+		valid = len(selected) == len(items)
+	}
+	// Anything but a list of strings is left as is, so that it still fails.
+	if !valid || strings.EqualFold(retrievalFrom, "memory") || !slices.ContainsFunc(selected, agenttool.IsDatasetVariable) {
+		return nil, nil
+	}
+	if state, err := runtime.GetStateFromContext(ctx); err != nil || state == nil || db == nil {
+		return nil, nil
+	}
+	if retrievalFrom == "" {
+		// Blank variables must not turn a dataset selection into a memory search.
+		inputs["retrieval_from"] = "dataset"
+	}
+	datasetIDs := make([]string, 0, len(selected))
+	entries := make(map[string]string, len(selected))
+	seen := make(map[string]struct{}, len(selected))
+	for _, entry := range selected {
+		ids := []string{entry}
+		if agenttool.IsDatasetVariable(entry) {
+			var err error
+			if ids, err = agenttool.ResolveDatasetVariable(ctx, db, entry); err != nil {
+				return nil, err
+			}
+			for _, id := range ids {
+				entries[id] = entry
+			}
+		}
+		for _, id := range ids {
+			// A variable can hold a dataset that is also selected directly.
+			// The search trims IDs, so compare them trimmed.
+			key := strings.TrimSpace(id)
+			if _, ok := seen[key]; !ok {
+				seen[key] = struct{}{}
+				datasetIDs = append(datasetIDs, id)
+			}
+		}
+	}
+	inputs["dataset_ids"] = datasetIDs
+	return entries, nil
 }
 
 func checkCanvasRetrievalDependencies(ctx context.Context, db *gorm.DB, inputs map[string]any) error {
