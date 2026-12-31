@@ -685,11 +685,7 @@ func TestMinimaxValidatesInputs(t *testing.T) {
 	emptyKey := " "
 	send := func(*string, *string) error { return nil }
 
-	tests := []struct {
-		name string
-		run  func() error
-		want string
-	}{
+	tests := []errorTestCase{
 		{
 			name: "chat api key",
 			run: func() error {
@@ -748,14 +744,7 @@ func TestMinimaxValidatesInputs(t *testing.T) {
 		},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := tt.run()
-			if err == nil || !strings.Contains(err.Error(), tt.want) {
-				t.Fatalf("expected %q error, got %v", tt.want, err)
-			}
-		})
-	}
+	runErrorTests(t, tests)
 }
 
 func TestMinimaxAdaptiveModelsRequest(t *testing.T) {

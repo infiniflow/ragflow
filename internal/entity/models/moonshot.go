@@ -141,24 +141,7 @@ func (m *MoonshotModel) ChatStreamlyWithSender(ctx context.Context, modelName st
 	if err != nil {
 		return err
 	}
-	reqBody := buildRequestBody(chatModelConfig, modelName, messages, true)
-	// Request token usage in the streaming response; without
-	// stream_options.include_usage the final chunk carries no top-level usage.
-	reqBody["stream_options"] = map[string]interface{}{"include_usage": true}
-
-	if chatModelConfig != nil {
-		if chatModelConfig.Thinking != nil {
-			if *chatModelConfig.Thinking {
-				reqBody["thinking"] = map[string]interface{}{
-					"type": "enabled",
-				}
-			} else {
-				reqBody["thinking"] = map[string]interface{}{
-					"type": "disabled",
-				}
-			}
-		}
-	}
+	reqBody := buildStreamRequestBodyWithThinking(chatModelConfig, modelName, messages)
 
 	return m.baseModel.doStreamRequest(ctx, url, apiConfig, reqBody, streamCallTimeout, func(body io.ReadCloser) error {
 		return HandleStreamingResponse(body, modelUsage, chatModelConfig, OpenAIParserConfig, sender)
