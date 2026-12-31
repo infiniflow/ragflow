@@ -347,7 +347,7 @@ func continuationHeaderOf(item *pdf.TableItem, anchor tableHeaderSignature) (tab
 }
 
 // startsWithData compares the first row with its columns: a header has words or
-// years over numbers, and a row of data has numbers there too. Columns of words
+// years over amounts, and a row of data has amounts there too. Columns of words
 // tell nothing, and a table of only those counts as going on.
 func startsWithData(grid [][]pdf.TSRCell) bool {
 	like, unlike := 0, 0
@@ -360,10 +360,10 @@ func startsWithData(grid [][]pdf.TSRCell) bool {
 			}
 		}
 		kind := cellKindOf(top.Text)
-		for _, column := range []cellKind{cellNumber, cellYear} {
+		for _, column := range []cellKind{cellNumber, cellQuantity, cellYear} {
 			switch {
 			case kind == cellEmpty || 2*kinds[column] <= filled:
-			case kind == column:
+			case kind == column || kind == cellNumber && column == cellQuantity:
 				like++
 			default:
 				unlike++
@@ -376,23 +376,30 @@ func startsWithData(grid [][]pdf.TSRCell) bool {
 type cellKind int
 
 const (
-	cellEmpty cellKind = iota
+	cellEmpty cellKind = iota // also a dash alone
 	cellWords
-	cellNumber // digits and no letters, so also money and percentages
-	cellYear
+	cellNumber   // digits and no letters, so also "$ 7" and "7%"
+	cellQuantity // an amount with letters: "7 kg", "USD 500"
+	cellYear     // also at the end of a date: "FY 2025", "31 Dec 2025"
 )
 
-var yearText = regexp.MustCompile(`^(19|20)[0-9]{2}$`)
+var (
+	yearText     = regexp.MustCompile(`(?:^|[\s\pL/]|[0-9][-–])(?:19|20)[0-9]{2}年?$`)
+	quantityText = regexp.MustCompile(`^(?:\p{Sc}|[A-Z]{3}|Rs\.?|[-+(~<>\s])*[0-9]`)
+)
 
 func cellKindOf(text string) cellKind {
 	text = strings.TrimSpace(text)
+	digits, letters := strings.ContainsFunc(text, unicode.IsDigit), strings.ContainsFunc(text, unicode.IsLetter)
 	switch {
-	case text == "":
+	case !digits && !letters:
 		return cellEmpty
 	case yearText.MatchString(text):
 		return cellYear
-	case strings.ContainsFunc(text, unicode.IsDigit) && !strings.ContainsFunc(text, unicode.IsLetter):
+	case !letters:
 		return cellNumber
+	case quantityText.MatchString(text):
+		return cellQuantity
 	}
 	return cellWords
 }
