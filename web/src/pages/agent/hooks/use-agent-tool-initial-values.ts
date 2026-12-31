@@ -87,6 +87,7 @@ const ToolPickFields: Partial<Record<Operator, readonly string[]>> = {
   [Operator.ScrapeDoExtract]: ['api_key', 'render', 'super'],
   [Operator.AnySearchExtract]: ['api_key'],
   [Operator.Datacircle]: ['sort', 'top_n'],
+  [Operator.SkipTheRest]: ['operation', 'people'],
 };
 
 const ToolOmitFields: Partial<Record<Operator, readonly string[]>> = {
