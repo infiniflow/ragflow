@@ -97,6 +97,37 @@ type BedrockFormValues = {
   model_type: ('chat' | 'embedding')[];
 };
 
+const BEDROCK_FIELDS_BY_MODE: Record<AuthMode, string[]> = {
+  access_key_secret: ['bedrock_ak', 'bedrock_sk'],
+  iam_role: ['aws_role_arn'],
+  assume_role: [],
+  bedrock_api_key: ['bedrock_api_key'],
+};
+
+export function hasCompleteBedrockCredential(
+  values: {
+    bedrock_ak?: string;
+    bedrock_sk?: string;
+    aws_role_arn?: string;
+    bedrock_api_key?: string;
+  },
+  authMode: AuthMode,
+): boolean {
+  const requiredFields = BEDROCK_FIELDS_BY_MODE[authMode];
+  return (
+    requiredFields.length > 0 &&
+    requiredFields.every((field) => {
+      const value = values[field as keyof typeof values];
+      return (
+        value !== undefined &&
+        value !== null &&
+        value !== '' &&
+        value !== SAVED_CREDENTIAL_MASK
+      );
+    })
+  );
+}
+
 interface BedrockInstanceCardProps {
   providerName: string;
   instance: IProviderInstance;
@@ -359,12 +390,7 @@ export const BedrockInstanceCard = forwardRef<
   const buildPayload = useCallback(
     (values: BedrockFormValues, instanceName: string, forDraft: boolean) => {
       const cleaned: Record<string, any> = { ...values };
-      const fieldsByMode: Record<AuthMode, string[]> = {
-        access_key_secret: ['bedrock_ak', 'bedrock_sk'],
-        iam_role: ['aws_role_arn'],
-        assume_role: [],
-        bedrock_api_key: ['bedrock_api_key'],
-      };
+      const fieldsByMode = BEDROCK_FIELDS_BY_MODE;
       (Object.keys(fieldsByMode) as AuthMode[]).forEach((mode) => {
         if (mode !== values.auth_mode) {
           fieldsByMode[mode].forEach((f) => {
@@ -396,7 +422,10 @@ export const BedrockInstanceCard = forwardRef<
         payload.llm_factory = providerName;
       } else {
         const storedAuthMode = instanceDetails?.api_key_config?.auth_mode;
-        if (storedAuthMode && storedAuthMode !== values.auth_mode) {
+        if (
+          (storedAuthMode && storedAuthMode !== values.auth_mode) ||
+          hasCompleteBedrockCredential(values, values.auth_mode)
+        ) {
           payload.clear_api_key = true;
         }
       }

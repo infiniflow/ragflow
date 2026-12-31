@@ -23,7 +23,10 @@ import {
 } from '@testing-library/react';
 import { createRef } from 'react';
 
-import { BedrockInstanceCard } from './bedrock-instance-card';
+import {
+  BedrockInstanceCard,
+  hasCompleteBedrockCredential,
+} from './bedrock-instance-card';
 import {
   applySavedCredentialEdits,
   buildApiKeyValue,
@@ -208,6 +211,43 @@ describe('BedrockInstanceCard', () => {
         { bedrock_api_key: true },
       ),
     ).toEqual({ auth_mode: 'bedrock_api_key', bedrock_api_key: null });
+  });
+
+  it('detects complete same-mode credential replacement without treating partial edits as complete', () => {
+    expect(
+      hasCompleteBedrockCredential(
+        { bedrock_ak: 'AKIAEXAMPLE', bedrock_sk: 'secret' },
+        'access_key_secret',
+      ),
+    ).toBe(true);
+    expect(
+      hasCompleteBedrockCredential(
+        { aws_role_arn: 'arn:aws:iam::123456789012:role/model' },
+        'iam_role',
+      ),
+    ).toBe(true);
+    expect(
+      hasCompleteBedrockCredential(
+        { bedrock_api_key: 'api-key' },
+        'bedrock_api_key',
+      ),
+    ).toBe(true);
+    expect(
+      hasCompleteBedrockCredential(
+        { bedrock_ak: 'AKIAEXAMPLE', bedrock_sk: SAVED_CREDENTIAL_MASK },
+        'access_key_secret',
+      ),
+    ).toBe(false);
+    expect(
+      hasCompleteBedrockCredential(
+        { bedrock_ak: 'AKIAEXAMPLE' },
+        'access_key_secret',
+      ),
+    ).toBe(false);
+    expect(
+      hasCompleteBedrockCredential({ bedrock_api_key: '' }, 'bedrock_api_key'),
+    ).toBe(false);
+    expect(hasCompleteBedrockCredential({}, 'assume_role')).toBe(false);
   });
 
   it('creates an API key instance without manual model fields', async () => {
