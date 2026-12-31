@@ -14,7 +14,12 @@
  *  limitations under the License.
  */
 
+import { LucideIconMap } from '@/components/operator-icon';
 import { Operator } from '@/constants/agent';
+import en from '@/locales/en';
+import zh from '@/locales/zh';
+import { NodeMap, RestrictedUpstreamMap } from '../constant';
+import { needsSingleStepDebugging, showCopyIcon } from './operator';
 import {
   buildPipelineNextOperators,
   isChunkerOperator,
@@ -23,71 +28,83 @@ import {
 } from './pipeline-connection';
 
 describe('isChunkerOperator', () => {
-  it('treats TokenChunker and TitleChunker as chunkers', () => {
+  it('treats TokenChunker, TitleChunker, and TableChunker as chunkers', () => {
     expect(isChunkerOperator(Operator.TokenChunker)).toBe(true);
     expect(isChunkerOperator(Operator.TitleChunker)).toBe(true);
+    expect(isChunkerOperator(Operator.TableChunker)).toBe(true);
   });
 
-  it('excludes every other operator, including legacy GeneralChunker', () => {
-    expect(isChunkerOperator(Operator.Parser)).toBe(false);
-    expect(isChunkerOperator(Operator.GeneralChunker)).toBe(false);
-    expect(isChunkerOperator(Operator.Tokenizer)).toBe(false);
-    expect(isChunkerOperator(Operator.Extractor)).toBe(false);
-    expect(isChunkerOperator(Operator.Compiler)).toBe(false);
-    expect(isChunkerOperator(Operator.File)).toBe(false);
+  it('excludes every other operator, including unexposed chunkers', () => {
+    for (const op of [
+      Operator.Parser,
+      Operator.GeneralChunker,
+      Operator.PageChunker,
+      Operator.OneChunker,
+      Operator.QAChunker,
+      Operator.ManualChunker,
+      Operator.Tokenizer,
+      Operator.Extractor,
+      Operator.Compiler,
+      Operator.File,
+    ]) {
+      expect(isChunkerOperator(op)).toBe(false);
+    }
   });
 });
 
 describe('isValidPipelineConnection', () => {
-  it('allows a Parser to feed a chunker', () => {
+  it('allows a Parser to feed a canvas chunker', () => {
     expect(
       isValidPipelineConnection(Operator.Parser, Operator.TokenChunker),
     ).toBe(true);
     expect(
       isValidPipelineConnection(Operator.Parser, Operator.TitleChunker),
     ).toBe(true);
+    expect(
+      isValidPipelineConnection(Operator.Parser, Operator.TableChunker),
+    ).toBe(true);
   });
 
-  it('rejects a Parser feeding any non-chunker operator', () => {
-    expect(isValidPipelineConnection(Operator.Parser, Operator.Tokenizer)).toBe(
-      false,
-    );
-    expect(isValidPipelineConnection(Operator.Parser, Operator.Extractor)).toBe(
-      false,
-    );
-    expect(isValidPipelineConnection(Operator.Parser, Operator.Compiler)).toBe(
-      false,
-    );
-    expect(isValidPipelineConnection(Operator.Parser, Operator.Parser)).toBe(
-      false,
-    );
-    expect(
-      isValidPipelineConnection(Operator.Parser, Operator.GeneralChunker),
-    ).toBe(false);
+  it('rejects a Parser feeding any non-chunker or unexposed chunker operator', () => {
+    for (const op of [
+      Operator.Tokenizer,
+      Operator.Extractor,
+      Operator.Compiler,
+      Operator.Parser,
+      Operator.GeneralChunker,
+      Operator.PageChunker,
+      Operator.OneChunker,
+      Operator.QAChunker,
+    ]) {
+      expect(isValidPipelineConnection(Operator.Parser, op)).toBe(false);
+    }
   });
 
   it('rejects a chunker feeding another chunker', () => {
-    expect(
-      isValidPipelineConnection(Operator.TokenChunker, Operator.TitleChunker),
-    ).toBe(false);
-    expect(
-      isValidPipelineConnection(Operator.TitleChunker, Operator.TokenChunker),
-    ).toBe(false);
-    expect(
-      isValidPipelineConnection(Operator.TokenChunker, Operator.TokenChunker),
-    ).toBe(false);
+    for (const [source, target] of [
+      [Operator.TokenChunker, Operator.TitleChunker],
+      [Operator.TokenChunker, Operator.TableChunker],
+      [Operator.TitleChunker, Operator.TokenChunker],
+      [Operator.TitleChunker, Operator.TableChunker],
+      [Operator.TableChunker, Operator.TokenChunker],
+      [Operator.TableChunker, Operator.TitleChunker],
+      [Operator.TableChunker, Operator.TableChunker],
+      [Operator.TokenChunker, Operator.TokenChunker],
+    ] as const) {
+      expect(isValidPipelineConnection(source, target)).toBe(false);
+    }
   });
 
   it('allows a chunker to feed the next pipeline stages', () => {
-    expect(
-      isValidPipelineConnection(Operator.TokenChunker, Operator.Tokenizer),
-    ).toBe(true);
-    expect(
-      isValidPipelineConnection(Operator.TitleChunker, Operator.Extractor),
-    ).toBe(true);
-    expect(
-      isValidPipelineConnection(Operator.TokenChunker, Operator.Compiler),
-    ).toBe(true);
+    for (const chunker of [
+      Operator.TokenChunker,
+      Operator.TitleChunker,
+      Operator.TableChunker,
+    ]) {
+      expect(isValidPipelineConnection(chunker, Operator.Extractor)).toBe(true);
+      expect(isValidPipelineConnection(chunker, Operator.Compiler)).toBe(true);
+      expect(isValidPipelineConnection(chunker, Operator.Tokenizer)).toBe(true);
+    }
   });
 
   it('routes a memory pipeline from the conversation to the extractor', () => {
@@ -131,6 +148,7 @@ describe('isSingleInstanceOperator', () => {
     expect(isSingleInstanceOperator(Operator.Compiler)).toBe(true);
     expect(isSingleInstanceOperator(Operator.TokenChunker)).toBe(true);
     expect(isSingleInstanceOperator(Operator.TitleChunker)).toBe(true);
+    expect(isSingleInstanceOperator(Operator.TableChunker)).toBe(true);
     expect(isSingleInstanceOperator(Operator.GeneralChunker)).toBe(true);
   });
 
@@ -164,22 +182,52 @@ describe('buildPipelineNextOperators', () => {
     ).not.toContain(Operator.Compiler);
   });
 
-  it('hides both chunker variants once one is on the canvas', () => {
-    const hasTokenChunker = (operator: Operator) =>
-      operator === Operator.TokenChunker;
-    const result = buildPipelineNextOperators(
-      Operator.TokenChunker,
-      hasTokenChunker,
-    );
-    expect(result.operators).not.toContain(Operator.TitleChunker);
-    expect(result.operators).not.toContain(Operator.TokenChunker);
-  });
+  it.each([
+    Operator.TokenChunker,
+    Operator.TitleChunker,
+    Operator.TableChunker,
+  ])(
+    'hides all chunker variants after Parser once %s is on the canvas',
+    (presentChunker) => {
+      const hasChunker = (operator: Operator) => operator === presentChunker;
+      expect(
+        buildPipelineNextOperators(Operator.Parser, hasChunker).operators,
+      ).toEqual([]);
+    },
+  );
 
-  it('offers both chunker variants as first-level options after Parser', () => {
+  it('offers all canvas chunker variants as first-level options after Parser', () => {
     const result = buildPipelineNextOperators(Operator.Parser, noOperator);
     expect(result.operators).toEqual([
       Operator.TokenChunker,
       Operator.TitleChunker,
+      Operator.TableChunker,
     ]);
+  });
+
+  it('offers downstream stages after TableChunker', () => {
+    expect(
+      buildPipelineNextOperators(Operator.TableChunker, noOperator).operators,
+    ).toEqual([Operator.Extractor, Operator.Compiler, Operator.Tokenizer]);
+  });
+});
+
+describe('TableChunker canvas metadata', () => {
+  it('wires chunkerNode rendering, icon, toolbar flags, upstream guard, and labels', () => {
+    expect(NodeMap[Operator.TableChunker]).toBe('chunkerNode');
+    expect(RestrictedUpstreamMap[Operator.TableChunker]).toEqual([
+      Operator.Begin,
+    ]);
+    expect(needsSingleStepDebugging(Operator.TableChunker)).toBe(false);
+    expect(showCopyIcon(Operator.TableChunker)).toBe(false);
+    expect(LucideIconMap[Operator.TableChunker]).toBeDefined();
+    expect(en.translation.flow.tableChunker).toBe('Table Chunker');
+    expect(zh.translation.flow.tableChunker).toBe('Table Chunker');
+    expect(en.translation.flow.tableChunkerDescription).not.toContain(
+      'No additional configuration',
+    );
+    expect(zh.translation.flow.tableChunkerDescription).not.toContain(
+      '无需额外配置',
+    );
   });
 });

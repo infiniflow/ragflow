@@ -45,6 +45,7 @@ import {
   LucideFileStack,
   LucideHeading,
   LucideListPlus,
+  LucideTable,
 } from 'lucide-react';
 import { Component } from 'react';
 import { Operator } from '../constants/agent';
@@ -128,6 +129,7 @@ export const LucideIconMap = {
   [Operator.GeneralChunker]: LucideBlocks,
   [Operator.TokenChunker]: LucideBlocks,
   [Operator.TitleChunker]: LucideHeading,
+  [Operator.TableChunker]: LucideTable,
   [Operator.Extractor]: LucideFileStack,
 };
 

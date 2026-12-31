@@ -4748,7 +4748,9 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
         '手册类文档分块方式，适用于产品手册、用户指南等，可根据文档结构进行分块并保留必要的上下文。',
       oneChunkerDescription: '将整篇文档合为一个分块。',
       qAChunkerDescription: '每组问题和答案生成一个分块。',
-      tableChunkerDescription: '此 Chunker 无需额外配置。',
+      tableChunker: 'Table Chunker',
+      tableChunkerDescription:
+        '按数据行拆分表格，可配置每块行数以及是否在每个分块中携带表头和标题。',
       pageChunkerDescription: '保留解析器提供的页面或幻灯片边界。',
       extractor: 'Extractor',
       extractorDescription:
