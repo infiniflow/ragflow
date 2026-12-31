@@ -36,7 +36,6 @@ import (
 
 	"ragflow/internal/agent/runtime"
 	agenttool "ragflow/internal/agent/tool"
-	"ragflow/internal/entity/models"
 )
 
 // artifactTool is an invokable tool that returns a JSON envelope with _ARTIFACTS.
@@ -185,13 +184,7 @@ func TestArtifactCollectorPreparedByInvokeReceivesRunnerFuture(t *testing.T) {
 }
 
 func TestAgentNestedArtifacts(t *testing.T) {
-	setupAllowAnyHost(t, true)
-	if err := models.InitProviderManager("../../../conf/models"); err != nil {
-		t.Fatal(err)
-	}
-	previous := getDefaultChatInvoker()
-	SetDefaultChatInvoker(nil)
-	t.Cleanup(func() { SetDefaultChatInvoker(previous) })
+	setupAgentModelTest(t)
 	sandbox := agenttool.GetSandboxClient()
 	agenttool.SetSandboxClient(fakeSandboxClient(func(_ context.Context, req agenttool.SandboxRequest) (*agenttool.SandboxResponse, error) {
 		file := req.Script + ".png"

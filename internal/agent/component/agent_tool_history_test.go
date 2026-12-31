@@ -33,9 +33,8 @@ import (
 	"ragflow/internal/entity/models"
 )
 
-// Drive actual nested runners and HTTP adapters to check tool history across
-// the parent and child callback scopes.
-func TestAgentToolHistoryNestedAndConcurrent(t *testing.T) {
+func setupAgentModelTest(t *testing.T) {
+	t.Helper()
 	setupAllowAnyHost(t, true)
 	if err := models.InitProviderManager("../../../conf/models"); err != nil {
 		t.Fatal(err)
@@ -43,6 +42,12 @@ func TestAgentToolHistoryNestedAndConcurrent(t *testing.T) {
 	previous := getDefaultChatInvoker()
 	SetDefaultChatInvoker(nil)
 	t.Cleanup(func() { SetDefaultChatInvoker(previous) })
+}
+
+// Drive actual nested runners and HTTP adapters to check tool history across
+// the parent and child callback scopes.
+func TestAgentToolHistoryNestedAndConcurrent(t *testing.T) {
+	setupAgentModelTest(t)
 	var mu sync.Mutex
 	summaries := map[string][]string{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
