@@ -343,46 +343,49 @@ func buildCanonicalTable(headerRow int, header []string, body []spreadsheetSegme
 	headerFlags := make([]bool, len(sources))
 	for i, src := range sources {
 		headerFlags[i] = src.num <= headerRow
-		cells := trimCells(src.cells)
-		rowMerges := merges.forRow(src.num)
-		if len(rowMerges) == 0 {
-			row := make([]tableutil.CellInput, len(cells))
-			for j, text := range cells {
-				row[j].Text = text
-			}
-			logical[i] = row
-			continue
-		}
-		// A merge origin past the row's truncation point still has to be
-		// emitted so the grid can place the span; GetRows truncates at the
-		// last valued cell.
-		width := len(cells)
-		for _, m := range rowMerges {
-			if m.sr == src.num && m.sc > width {
-				width = m.sc
-			}
-		}
-		row := make([]tableutil.CellInput, 0, width)
-		for c := 0; c < width; c++ {
-			m, origin := mergeAt(rowMerges, src.num, c+1)
-			if m != nil && !origin {
-				continue
-			}
-			text := ""
-			if c < len(cells) {
-				text = cells[c]
-			}
-			in := tableutil.CellInput{Text: text}
-			if m != nil && origin {
-				in.ColSpan = m.ec - m.sc + 1
-				in.RowSpan = m.er - m.sr + 1
-			}
-			row = append(row, in)
-		}
-		logical[i] = row
+		logical[i] = buildCanonicalRow(trimCells(src.cells), src.num, merges.forRow(src.num))
 	}
 
 	return buildCanonicalTableData(logical, headerFlags, sheet, len(header))
+}
+
+// buildCanonicalRow emits cells and merge origins, skipping covered positions.
+func buildCanonicalRow(cells []string, rowNum int, rowMerges []mergeRange) []tableutil.CellInput {
+	if len(rowMerges) == 0 {
+		row := make([]tableutil.CellInput, len(cells))
+		for j, text := range cells {
+			row[j].Text = text
+		}
+		return row
+	}
+
+	// A merge origin past the row's truncation point still has to be
+	// emitted so the grid can place the span; GetRows truncates at the
+	// last valued cell.
+	width := len(cells)
+	for _, m := range rowMerges {
+		if m.sr == rowNum && m.sc > width {
+			width = m.sc
+		}
+	}
+	row := make([]tableutil.CellInput, 0, width)
+	for c := 0; c < width; c++ {
+		m, origin := mergeAt(rowMerges, rowNum, c+1)
+		if m != nil && !origin {
+			continue
+		}
+		text := ""
+		if c < len(cells) {
+			text = cells[c]
+		}
+		in := tableutil.CellInput{Text: text}
+		if m != nil {
+			in.ColSpan = m.ec - m.sc + 1
+			in.RowSpan = m.er - m.sr + 1
+		}
+		row = append(row, in)
+	}
+	return row
 }
 
 // clampMergeRanges keeps only the consecutive rows of each merge that are
