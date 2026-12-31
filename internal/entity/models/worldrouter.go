@@ -23,6 +23,7 @@ import (
 
 var worldRouterNonChatModelPrefixes = []string{
 	"gpt-image-",
+	"happywan-",
 	"kling-",
 	"pixverse-",
 	"seedance-",
@@ -40,11 +41,13 @@ type WorldRouterModel struct {
 func NewWorldRouterModel(baseURL map[string]string, urlSuffix URLSuffix) *WorldRouterModel {
 	model := NewOpenAIAPICompatibleModel(baseURL, urlSuffix)
 	model.baseModel.AllowEmptyAPIKey = false
-	// WorldRouter rejects both forms of vLLM thinking controls. Supported
-	// reasoning_effort values vary by route, so keep the model default.
+	// WorldRouter rejects these vLLM thinking and sampling options.
+	// Supported reasoning_effort values vary by route, so keep the model default.
 	model.adaptChatBody = func(body map[string]any, _ *ChatConfig, _ []Message) {
 		delete(body, "thinking")
 		delete(body, "chat_template_kwargs")
+		delete(body, "do_sample")
+		delete(body, "repetition_penalty")
 	}
 	return &WorldRouterModel{OpenAIAPICompatibleModel: model}
 }
@@ -77,7 +80,7 @@ func (m *WorldRouterModel) ListModels(ctx context.Context, apiConfig *APIConfig)
 
 func worldRouterSupportsChatModel(model ListModelResponse) bool {
 	name := strings.ToLower(strings.TrimSpace(model.Name))
-	if name == "" || name == "mock-test" || name == "happywan-prime" {
+	if name == "" || name == "mock-test" {
 		return false
 	}
 	for _, prefix := range worldRouterNonChatModelPrefixes {

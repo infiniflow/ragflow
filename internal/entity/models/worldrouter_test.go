@@ -134,6 +134,7 @@ func TestWorldRouterListModelsFiltersUnsupportedModels(t *testing.T) {
 				{"id": "mock-test"},
 				{"id": "gpt-image-2"},
 				{"id": "happywan-prime", "output_modalities": []string{"video"}},
+				{"id": "HappyWan-next"},
 				{"id": "pixverse-c1"},
 				{"id": "seedance-2.5"},
 				{"id": "bge-m3"},
@@ -220,6 +221,27 @@ func TestWorldRouterThinkingIsProviderSpecific(t *testing.T) {
 		}
 		if _, ok := compatible.chatRequestBody(cfg, model, nil, false)[field]; !ok {
 			t.Errorf("compatible driver lost %s for %s", field, model)
+		}
+	}
+}
+
+func TestWorldRouterSamplingOptions(t *testing.T) {
+	worldRouter := newWorldRouterForTest("http://unused")
+	compatible := NewOpenAIAPICompatibleModel(nil, URLSuffix{})
+	cfg := &ChatConfig{DoSample: new(false), RepetitionPenalty: new(1.2), Temperature: new(0.4)}
+	for _, stream := range []bool{false, true} {
+		body := worldRouter.chatRequestBody(cfg, "gpt-5.4", nil, stream)
+		other := compatible.chatRequestBody(cfg, "gpt-5.4", nil, stream)
+		for _, key := range []string{"do_sample", "repetition_penalty"} {
+			if _, ok := body[key]; ok {
+				t.Errorf("WorldRouter sent %s (stream=%t)", key, stream)
+			}
+			if _, ok := other[key]; !ok {
+				t.Errorf("compatible driver lost %s (stream=%t)", key, stream)
+			}
+		}
+		if body["temperature"] != 0.4 {
+			t.Errorf("temperature = %v (stream=%t)", body["temperature"], stream)
 		}
 	}
 }
