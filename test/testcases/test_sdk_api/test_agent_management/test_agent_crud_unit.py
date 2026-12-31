@@ -39,7 +39,7 @@ def test_list_agents_pagination_and_deserialization(client, wire, dsl, options):
     assert_call(wire, "get", "/agents", params={"page": 1, "page_size": 30, "orderby": "update_time", "desc": True} | options)
     assert all(isinstance(agent, Agent) and agent.rag is client for agent in agents)
     assert [(agent.id, agent.title) for agent in agents] == [("a1", "One"), ("a2", "Two")]
-    assert agents[0].dsl.to_json() == dsl
+    assert agents[0].dsl.to_json() == {**dsl, "answer": [], "history": [], "messages": [], "path": [], "reference": []}
 
 
 def test_list_agents_empty(client, wire):
@@ -53,7 +53,7 @@ def test_get_agent_detail(client, wire, dsl):
     assert_call(wire, "get", "/agents/a1")
     assert isinstance(agent, Agent) and agent.rag is client
     assert (agent.id, agent.title, agent.description, agent.canvas_type) == ("a1", "One", "details", "Agent")
-    assert agent.dsl.to_json() == dsl
+    assert agent.dsl.to_json() == {**dsl, "answer": [], "history": [], "messages": [], "path": [], "reference": []}
     assert (agent.tenant_id, agent.last_publish_time) == ("t1", 123)
 
 
