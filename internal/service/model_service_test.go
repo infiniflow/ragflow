@@ -945,6 +945,108 @@ func TestProviderModelListingUsesOwnedTenant(t *testing.T) {
 	}
 }
 
+func TestModelProviderInstanceKeyChangeListReplaceClearAndDrop(t *testing.T) {
+	db := setupModelProviderServiceTestDB(t)
+	useModelProviderServiceTestDB(t, db)
+	seedModelProviderServiceScope(t, db)
+
+	keyA := "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+	keyB := strings.Repeat("A", 43) + "="
+	ctx := serviceTestContext(t, "user-1", "user-1")
+	service := NewModelProviderService()
+
+	rawAPIKey := func(id string) string {
+		t.Helper()
+		var rows []map[string]interface{}
+		if err := db.Raw("SELECT api_key FROM tenant_model_instance WHERE id = ?", id).Scan(&rows).Error; err != nil {
+			t.Fatalf("read raw api_key for %s: %v", id, err)
+		}
+		if len(rows) != 1 {
+			t.Fatalf("raw api_key rows for %s = %d, want 1", id, len(rows))
+		}
+		value, _ := rows[0]["api_key"].(string)
+		return value
+	}
+
+	t.Setenv(common.EnvRAGFlowConnectorKey, keyA)
+	for _, inst := range []*entity.TenantModelInstance{
+		{ID: "instance-keyloss", ProviderID: "provider-1", InstanceName: "keyloss", APIKey: common.EncryptedString("sk-secret"), Status: "active", Extra: "{}"},
+		{ID: "instance-keyloss-drop", ProviderID: "provider-1", InstanceName: "keyloss-drop", APIKey: common.EncryptedString("sk-drop"), Status: "active", Extra: "{}"},
+	} {
+		if err := db.Create(inst).Error; err != nil {
+			t.Fatalf("seed %s: %v", inst.ID, err)
+		}
+	}
+
+	// A different key: listing must not decrypt api_key.
+	t.Setenv(common.EnvRAGFlowConnectorKey, keyB)
+	instances, code, err := service.ListProviderInstances(ctx, "OpenAI")
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("ListProviderInstances() = (%v, %v), want success under a different key", code, err)
+	}
+	found := false
+	for _, item := range instances {
+		if item["id"] == "instance-keyloss" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("ListProviderInstances() = %v, want instance-keyloss listed", instances)
+	}
+
+	// Replacing the key under the wrong key succeeds and stores under the current key.
+	inst := &entity.TenantModelInstance{ID: "instance-keyloss"}
+	code, err = service.saveInstanceChange(ctx, inst, instanceChange{
+		providerName: "OpenAI", instanceName: "keyloss",
+		apiKey: json.RawMessage(`"sk-new"`), baseURL: "https://api.openai.com", region: "default",
+	})
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("saveInstanceChange(replace) = (%v, %v), want success under a different key", code, err)
+	}
+	if got := string(reloadTenantModelInstance(t, db, "instance-keyloss").APIKey); got != "sk-new" {
+		t.Fatalf("replaced api_key = %q, want sk-new under the current key", got)
+	}
+
+	// Partial keep under the original key: the stored value is unreadable,
+	// so it must fail instead of writing the ciphertext back.
+	before := rawAPIKey("instance-keyloss")
+	t.Setenv(common.EnvRAGFlowConnectorKey, keyA)
+	if _, err := service.saveInstanceChange(ctx, inst, instanceChange{
+		providerName: "OpenAI", instanceName: "keyloss",
+		baseURL: "https://api.openai.com", region: "default",
+	}); err == nil {
+		t.Fatal("saveInstanceChange(partial keep) error = nil, want decrypt error")
+	}
+	if after := rawAPIKey("instance-keyloss"); after != before {
+		t.Fatalf("partial keep rewrote api_key: %q -> %q", before, after)
+	}
+
+	// Clearing under the wrong key succeeds and empties the stored value.
+	code, err = service.saveInstanceChange(ctx, inst, instanceChange{
+		providerName: "OpenAI", instanceName: "keyloss", clearAPIKey: true,
+		baseURL: "https://api.openai.com", region: "default",
+	})
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("saveInstanceChange(clear) = (%v, %v), want success under a different key", code, err)
+	}
+	if got := rawAPIKey("instance-keyloss"); got != "" {
+		t.Fatalf("cleared api_key = %q, want empty", got)
+	}
+
+	// Dropping an instance whose key is unreadable succeeds.
+	t.Setenv(common.EnvRAGFlowConnectorKey, keyB)
+	code, err = service.DropProviderInstances(ctx, "OpenAI", []string{"instance-keyloss-drop"})
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("DropProviderInstances() = (%v, %v), want success under a different key", code, err)
+	}
+	var count int64
+	if err := db.Model(&entity.TenantModelInstance{}).Where("id = ?", "instance-keyloss-drop").Count(&count).Error; err != nil {
+		t.Fatalf("count dropped instance: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("instance-keyloss-drop rows after drop = %d, want 0", count)
+	}
+}
 func TestShowProviderInstanceUsesOwnedTenantProvider(t *testing.T) {
 	db := setupModelProviderServiceTestDB(t)
 	useModelProviderServiceTestDB(t, db)

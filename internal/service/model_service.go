@@ -1272,7 +1272,7 @@ func (m *ModelProviderService) resolveAuthorizedInstance(ctx context.Context, pr
 		return nil, nil, common.CodeServerError, err
 	}
 
-	instance, err := m.resolveInstanceWithoutSecret(ctx, provider, instanceName)
+	instance, err := m.resolveInstance(ctx, provider, instanceName)
 	if err != nil {
 		if errors.Is(err, errInstanceProviderMismatch) || errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil, common.CodeNotFound, instanceLookupError(provider, instanceName, err)
