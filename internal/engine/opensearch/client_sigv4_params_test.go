@@ -235,3 +235,33 @@ func TestSigV4BodyHelpersPreserveLargeNumbers(t *testing.T) {
 		t.Fatalf("update body lost large integer precision: %s", updateBody)
 	}
 }
+
+func TestSigV4UpdateChunksByQueryUsesBodyConflicts(t *testing.T) {
+	var query, body string
+	var refreshed bool
+	engine := newSigV4ParamEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/_refresh") {
+			refreshed = true
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		query = r.URL.RawQuery
+		raw, _ := io.ReadAll(r.Body)
+		body = string(raw)
+		_, _ = w.Write([]byte(`{"updated":1}`))
+	})
+
+	err := engine.updateChunksByQuery(t.Context(), "idx", map[string]interface{}{"id": "c1"}, map[string]interface{}{"content_with_weight": "hello"})
+	if err != nil {
+		t.Fatalf("updateChunksByQuery() error = %v", err)
+	}
+	if strings.Contains(query, "conflicts") || strings.Contains(query, "refresh") || strings.Contains(query, "slices") {
+		t.Fatalf("SigV4 update_by_query must not set conflicts/refresh/slices in query, got %q", query)
+	}
+	if !strings.Contains(body, `"conflicts":"proceed"`) {
+		t.Fatalf("update_by_query body missing conflicts=proceed: %s", body)
+	}
+	if !refreshed {
+		t.Fatal("expected explicit /_refresh after update_by_query")
+	}
+}

@@ -49,11 +49,19 @@ type Engine struct {
 }
 
 func newEngineWithClient(client *opensearch.Client, apiClient *opensearchapi.Client, cfg *config.OpenSearchConfig) *Engine {
+	scrollMethod := http.MethodPost
+	if cfg != nil && strings.EqualFold(strings.TrimSpace(cfg.AuthType), openSearchAuthAWSSigV4) {
+		scrollMethod = http.MethodGet
+	}
 	return &Engine{
-		ChunkWalker: esoscommon.ChunkWalker{Perform: client.Perform, BuildQuery: buildBoolQueryFromCondition},
-		client:      client,
-		apiClient:   apiClient,
-		config:      cfg,
+		ChunkWalker: esoscommon.ChunkWalker{
+			Perform:             client.Perform,
+			BuildQuery:          buildBoolQueryFromCondition,
+			InitialScrollMethod: scrollMethod,
+		},
+		client:    client,
+		apiClient: apiClient,
+		config:    cfg,
 	}
 }
 
@@ -784,6 +792,7 @@ func (e *Engine) doUpdateByQuery(ctx context.Context, indices []string, body io.
 		requestBody = bytes.NewReader(bodyBytes)
 		delete(queryParams, "conflicts")
 		delete(queryParams, "refresh")
+		delete(queryParams, "slices")
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, path, requestBody)
@@ -840,6 +849,7 @@ func deleteByQueryParams(refresh, sigV4 bool) map[string]string {
 	if sigV4 {
 		delete(params, "conflicts")
 		delete(params, "refresh")
+		delete(params, "slices")
 	}
 	return params
 }

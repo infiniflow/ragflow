@@ -19,7 +19,10 @@ package esoscommon
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"ragflow/internal/engine/types"
@@ -144,5 +147,31 @@ func TestScrollPaginateEmptyFirstPageClosesNothing(t *testing.T) {
 	}
 	if len(fake.closedFor) != 0 {
 		t.Fatalf("closed = %v, want no clear without a cursor", fake.closedFor)
+	}
+}
+
+func TestScrollUsesConfiguredInitialMethod(t *testing.T) {
+	var methods []string
+	var firstQuery string
+	walker := ChunkWalker{
+		InitialScrollMethod: http.MethodGet,
+		Perform: func(r *http.Request) (*http.Response, error) {
+			methods = append(methods, r.Method)
+			if len(methods) == 1 {
+				firstQuery = r.URL.RawQuery
+			}
+			body := `{"_scroll_id":"s1","timed_out":false,"terminated_early":false,"_shards":{"failed":0},"hits":{"hits":[]}}`
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+		},
+	}
+	err := walker.Scroll(t.Context(), []string{"idx"}, nil, nil, func([]map[string]any) error { return nil })
+	if err != nil {
+		t.Fatalf("Scroll() error = %v", err)
+	}
+	if len(methods) == 0 || methods[0] != http.MethodGet {
+		t.Fatalf("initial scroll method = %v, want GET", methods)
+	}
+	if !strings.Contains(firstQuery, "scroll=1m") {
+		t.Fatalf("initial scroll query = %q, want scroll=1m", firstQuery)
 	}
 }

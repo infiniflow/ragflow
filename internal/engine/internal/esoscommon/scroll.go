@@ -45,6 +45,10 @@ type ChunkWalker struct {
 	Perform         performRequest
 	BuildQuery      func(map[string]any, []string, bool, bool) map[string]any
 	AddVectorFields func(map[string]any, []string)
+	// InitialScrollMethod controls the first search request. SigV4-signed AWS
+	// OpenSearch POST requests ignore URL query parameters, so SigV4 callers
+	// use GET; an empty value keeps the existing POST behavior.
+	InitialScrollMethod string
 }
 
 var _ types.RowWalker = ChunkWalker{}
@@ -78,7 +82,11 @@ func (w ChunkWalker) Scroll(ctx context.Context, indices []string, query map[str
 	fetch := func(ctx context.Context, id string) (scrollPage, error) {
 		path := "/_search/scroll"
 		body := map[string]any{"scroll": scrollKeepAlive, "scroll_id": id}
+		method := http.MethodPost
 		if id == "" {
+			if w.InitialScrollMethod != "" {
+				method = w.InitialScrollMethod
+			}
 			path = "/" + url.PathEscape(strings.Join(indices, ",")) + "/_search?scroll=" + scrollKeepAlive + "&allow_partial_search_results=false"
 			// A tenant with no index must not hide rows from other tenants.
 			if len(indices) > 1 {
@@ -86,7 +94,7 @@ func (w ChunkWalker) Scroll(ctx context.Context, indices []string, query map[str
 			}
 			body = search
 		}
-		res, err := scrollRequest(ctx, w.Perform, http.MethodPost, path, body)
+		res, err := scrollRequest(ctx, w.Perform, method, path, body)
 		if err != nil {
 			return scrollPage{}, fmt.Errorf("scroll request: %w", err)
 		}
