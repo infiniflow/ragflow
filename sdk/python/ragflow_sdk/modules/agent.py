@@ -48,12 +48,12 @@ class Agent(Base):
             return Session(self.rag, res.get("data"))
         raise Exception(res.get("message"))
 
-    def list_sessions(self, page: int = 1, page_size: int = 30, orderby: str = "create_time", desc: bool = True, id: str = None) -> list[Session]:
+    def list_sessions(self, page: int = 1, page_size: int = 30, orderby: str = "create_time", desc: bool = True, id: str | None = None) -> list[Session]:
         res = self.get(f"/agents/{self.id}/sessions", {"page": page, "page_size": page_size, "orderby": orderby, "desc": desc, "id": id})
         res = res.json()
         if res.get("code") == 0:
             result_list = []
-            for data in res.get("data"):
+            for data in res.get("data") or []:
                 temp_agent = Session(self.rag, data)
                 result_list.append(temp_agent)
             return result_list

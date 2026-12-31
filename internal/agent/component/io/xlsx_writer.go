@@ -45,6 +45,8 @@ var (
 	floatRe       = regexp.MustCompile(`^[+-]?(\d+\.\d+|\d+\.|\.\d+)([eE][+-]?\d+)?$`)
 	floatExpRe    = regexp.MustCompile(`^[+-]?\d+[eE][+-]?\d+$`)
 	leadingZeroRe = regexp.MustCompile(`^[+-]?0\d+$`)
+
+	separatorCellRe = regexp.MustCompile(`^:?(-+):?$`)
 )
 
 // xlsxCell converts cell text to a native numeric type when it is safe,
@@ -65,7 +67,11 @@ func xlsxCell(cell string) any {
 	}
 	if intRe.MatchString(candidate) {
 		if n, err := strconv.Atoi(candidate); err == nil {
-			return n
+			// Excel numbers have 15 significant decimal digits and use binary64.
+			digits := strings.TrimRight(strings.TrimLeft(candidate, "+-0"), "0")
+			if len(digits) <= 15 && int(float64(n)) == n {
+				return n
+			}
 		}
 		return cell
 	}
@@ -76,6 +82,52 @@ func xlsxCell(cell string) any {
 		return cell
 	}
 	return cell
+}
+
+// splitTableRow returns the trimmed cells of a Markdown table line. Empty cells
+// are kept, so that every value stays in its column, and "\|" is a literal pipe
+// inside a cell.
+func splitTableRow(line string) []string {
+	line = strings.TrimPrefix(strings.TrimSpace(line), "|")
+	var cells []string
+	var cell strings.Builder
+	for i := 0; i < len(line); i++ {
+		switch {
+		case line[i] == '\\' && i+1 < len(line) && line[i+1] == '|':
+			cell.WriteByte('|')
+			i++
+		case line[i] == '\\' && i+1 < len(line) && line[i+1] == '\\':
+			cell.WriteString(`\\`)
+			i++
+		case line[i] == '|':
+			cells = append(cells, strings.TrimSpace(cell.String()))
+			cell.Reset()
+		default:
+			cell.WriteByte(line[i])
+		}
+	}
+	// What follows the last pipe is a cell only when the line isn't closed.
+	if rest := strings.TrimSpace(cell.String()); rest != "" {
+		cells = append(cells, rest)
+	}
+	return cells
+}
+
+// isSeparatorRow reports whether cells draw a line instead of holding data: each
+// is empty or a run of at least minDashes dashes, and one of them is a run.
+func isSeparatorRow(cells []string, minDashes int) bool {
+	found := false
+	for _, c := range cells {
+		if c == "" {
+			continue
+		}
+		m := separatorCellRe.FindStringSubmatch(c)
+		if m == nil || len(m[1]) < minDashes {
+			return false
+		}
+		found = true
+	}
+	return found
 }
 
 type xlsxTable struct {
@@ -90,16 +142,17 @@ type xlsxTable struct {
 func parseMarkdownTables(content string) []xlsxTable {
 	type rawTable struct {
 		title string
-		lines []string
+		rows  [][]string
 	}
 	var tables []rawTable
-	var current []string
+	var current [][]string
 	var pendingTitle string
 	inTable := false
+	afterHeader := false
 
 	appendTable := func() {
 		if len(current) > 0 {
-			tables = append(tables, rawTable{title: pendingTitle, lines: current})
+			tables = append(tables, rawTable{title: pendingTitle, rows: current})
 		}
 		current = nil
 	}
@@ -117,15 +170,22 @@ func parseMarkdownTables(content string) []xlsxTable {
 			pendingTitle = titleCandidate(stripped)
 		}
 		if strings.HasPrefix(stripped, "|") && strings.Contains(stripped[1:], "|") {
-			cleaned := strings.NewReplacer(" ", "", "|", "", "-", "", ":", "").Replace(stripped)
-			if cleaned == "" {
-				continue // separator line like |---|---|
+			cells := splitTableRow(stripped)
+			// Between data rows "| - | - |" is a row of "no value" marks.
+			minDashes := 3
+			if !inTable || afterHeader {
+				minDashes = 1
+			}
+			afterHeader = false
+			if isSeparatorRow(cells, minDashes) {
+				continue
 			}
 			if !inTable {
 				inTable = true
 				current = nil
+				afterHeader = true
 			}
-			current = append(current, stripped)
+			current = append(current, cells)
 			continue
 		}
 		if inTable {
@@ -146,23 +206,13 @@ func parseMarkdownTables(content string) []xlsxTable {
 	for _, t := range tables {
 		var header []string
 		var rows [][]any
-		for i, line := range t.lines {
-			cells := strings.Split(line, "|")
-			// Python drops empty cells ([c for c in cells if c]);
-			// mirror that.
-			kept := make([]string, 0, len(cells))
-			for _, c := range cells {
-				c = strings.TrimSpace(c)
-				if c != "" {
-					kept = append(kept, c)
-				}
-			}
+		for i, cells := range t.rows {
 			if i == 0 {
-				header = kept
+				header = cells
 				continue
 			}
-			row := make([]any, len(kept))
-			for j, c := range kept {
+			row := make([]any, len(cells))
+			for j, c := range cells {
 				row[j] = xlsxCell(c)
 			}
 			rows = append(rows, row)

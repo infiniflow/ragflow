@@ -14,6 +14,7 @@
  *  limitations under the License.
  */
 
+import { handleSuggestionKey } from './message-input/suggestion';
 import CopyToClipboard from '@/components/copy-to-clipboard';
 import PdfSheet from '@/components/pdf-drawer';
 import { useClickDrawer } from '@/components/pdf-drawer/hooks';
@@ -179,7 +180,6 @@ const FloatingChatWidget = () => {
   const { t } = useTranslation();
   const [isOpen, setIsOpen] = useState(false);
   const [isMinimized, setIsMinimized] = useState(false);
-  const [inputValue, setInputValue] = useState('');
   const [lastResponseId, setLastResponseId] = useState<string | null>(null);
   const [displayMessages, setDisplayMessages] = useState<any[]>([]);
   const [isLoaded, setIsLoaded] = useState(false);
@@ -232,7 +232,7 @@ const FloatingChatWidget = () => {
   const {
     handlePressEnter,
     handleInputChange,
-    value: hookValue,
+    value: inputValue,
     sendLoading,
     derivedMessages,
     hasError,
@@ -287,13 +287,6 @@ const FloatingChatWidget = () => {
     },
     [submitBeginParams],
   );
-
-  // Sync our local input with the hook's value when needed
-  useEffect(() => {
-    if (hookValue && hookValue !== inputValue) {
-      setInputValue(hookValue);
-    }
-  }, [hookValue, inputValue]);
 
   const { data, loading: infoLoading } = (
     isFromAgent ? useFetchExternalAgentInputs : useFetchExternalChatInfo
@@ -637,42 +630,74 @@ const FloatingChatWidget = () => {
       lastDisplayMessage?.role === MessageType.User ||
       isStreamStalled);
 
-  const handleSendMessage = useCallback(() => {
-    if (!inputValue.trim() || sendLoading || isWaiting || isInitialLoading)
-      return;
-
-    // Update the hook's internal state first
-    const syntheticEvent = {
-      target: { value: inputValue },
-      currentTarget: { value: inputValue },
-      preventDefault: () => {},
-    } as any;
-
-    handleInputChange(syntheticEvent);
-
-    // Wait for state to update, then send
-    setTimeout(() => {
+  const inputDisabled =
+    hasError || sendLoading || isWaiting || isInitialLoading;
+  const sendDisabled = inputDisabled || !inputValue.trim();
+  const handleSendMessage = () => {
+    if (!sendDisabled)
       handlePressEnter({ enableThinking: '0', enableInternet: false });
-      // Clear our local input after sending
-      setInputValue('');
-    }, 50);
-  }, [
-    inputValue,
-    sendLoading,
-    isWaiting,
-    isInitialLoading,
-    handleInputChange,
-    handlePressEnter,
-  ]);
+  };
 
-  const handleKeyPress = useCallback(
-    (e: React.KeyboardEvent) => {
-      if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-        e.preventDefault();
-        handleSendMessage();
-      }
-    },
-    [handleSendMessage],
+  const draft =
+    'draft' in hookResult && !inputValue && !inputDisabled
+      ? hookResult.draft
+      : undefined;
+  const suggestion = draft?.promptSuggestion;
+  const handleDraftKey = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (draft)
+      handleSuggestionKey(
+        event,
+        suggestion,
+        draft.onAcceptSuggestion,
+        draft.onDismissSuggestion,
+      );
+  };
+  const handleKeyPress = (event: React.KeyboardEvent) => {
+    if (
+      event.key === 'Enter' &&
+      !event.shiftKey &&
+      !event.nativeEvent.isComposing
+    ) {
+      event.preventDefault();
+      handleSendMessage();
+    }
+  };
+
+  const composer = (
+    <div className="flex items-end space-x-3">
+      <div className="min-w-0 flex-1">
+        {suggestion && (
+          <button
+            type="button"
+            className="mb-2 w-full whitespace-normal rounded-xl border border-border-button px-3 py-2 text-left text-sm [overflow-wrap:anywhere] hover:underline"
+            title={t('chat.acceptPrediction', { suggestion })}
+            onClick={draft.onAcceptSuggestion}
+          >
+            {suggestion}
+          </button>
+        )}
+        <textarea
+          value={inputValue}
+          onChange={handleInputChange}
+          onKeyDown={handleDraftKey}
+          onKeyPress={handleKeyPress}
+          placeholder={t('chat.typeYourMessage')}
+          rows={1}
+          className="w-full resize-none border border-gray-300 rounded-2xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:border-transparent"
+          style={inputStyle}
+          disabled={inputDisabled}
+        />
+      </div>
+      <button
+        type="button"
+        onClick={handleSendMessage}
+        disabled={sendDisabled}
+        className="shrink-0 p-3 text-white rounded-full disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+        style={{ backgroundColor: widgetAccentColor }}
+      >
+        <Send size={18} />
+      </button>
+    </div>
   );
 
   // Assistant bubble body shared by the window and full modes. Messages
@@ -994,40 +1019,7 @@ const FloatingChatWidget = () => {
               className="border-t border-gray-200 p-4"
               style={bodyContainerStyle}
             >
-              <div className="flex items-end space-x-3">
-                <div className="flex-1">
-                  <textarea
-                    value={inputValue}
-                    onChange={(e) => {
-                      const newValue = e.target.value;
-                      setInputValue(newValue);
-                      handleInputChange(e);
-                    }}
-                    onKeyPress={handleKeyPress}
-                    placeholder={t('chat.typeYourMessage')}
-                    rows={1}
-                    className="w-full resize-none border border-gray-300 rounded-2xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:border-transparent"
-                    style={inputStyle}
-                    disabled={
-                      hasError || sendLoading || isWaiting || isInitialLoading
-                    }
-                  />
-                </div>
-                <button
-                  type="button"
-                  onClick={handleSendMessage}
-                  disabled={
-                    !inputValue.trim() ||
-                    sendLoading ||
-                    isWaiting ||
-                    isInitialLoading
-                  }
-                  className="p-3 text-white rounded-full disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-                  style={{ backgroundColor: widgetAccentColor }}
-                >
-                  <Send size={18} />
-                </button>
-              </div>
+              {composer}
               {renderFooter()}
             </div>
           </div>
@@ -1200,41 +1192,7 @@ const FloatingChatWidget = () => {
 
               {/* Input Area */}
               <div className="border-t border-gray-200 p-4">
-                <div className="flex items-end space-x-3">
-                  <div className="flex-1">
-                    <textarea
-                      value={inputValue}
-                      onChange={(e) => {
-                        const newValue = e.target.value;
-                        setInputValue(newValue);
-                        // Also update the hook's state
-                        handleInputChange(e);
-                      }}
-                      onKeyPress={handleKeyPress}
-                      placeholder={t('chat.typeYourMessage')}
-                      rows={1}
-                      className="w-full resize-none border border-gray-300 rounded-2xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:border-transparent"
-                      style={inputStyle}
-                      disabled={
-                        hasError || sendLoading || isWaiting || isInitialLoading
-                      }
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleSendMessage}
-                    disabled={
-                      !inputValue.trim() ||
-                      sendLoading ||
-                      isWaiting ||
-                      isInitialLoading
-                    }
-                    className="p-3 text-white rounded-full disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-                    style={{ backgroundColor: widgetAccentColor }}
-                  >
-                    <Send size={18} />
-                  </button>
-                </div>
+                {composer}
                 {renderFooter()}
               </div>
             </div>
@@ -1267,12 +1225,14 @@ const FloatingChatWidget = () => {
         )}
       </div>
       {beginParamsDialog}
-      <PdfSheet
-        visible={visible}
-        hideModal={hideModal}
-        documentId={documentId}
-        chunk={selectedChunk}
-      />
+      {visible && (
+        <PdfSheet
+          visible={visible}
+          hideModal={hideModal}
+          documentId={documentId}
+          chunk={selectedChunk}
+        />
+      )}
     </div>
   );
 };

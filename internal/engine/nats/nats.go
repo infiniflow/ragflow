@@ -845,6 +845,19 @@ func NewNatsMessageHandle(message jetstream.Msg, maxDeliver uint64) *NatsMessage
 
 func (m *NatsMessageHandle) Subject() string { return m.message.Subject() }
 
+// LastDelivery reports whether this delivery reached the consumer's limit. An
+// unknown limit or delivery count reports false.
+func (m *NatsMessageHandle) LastDelivery() bool {
+	if m.maxDeliver == 0 {
+		return false
+	}
+	metadata, err := m.message.Metadata()
+	if err != nil || metadata == nil {
+		return false
+	}
+	return metadata.NumDelivered >= m.maxDeliver
+}
+
 func (m *NatsMessageHandle) GetMessage() common.TaskMessage {
 	// convert to task message
 	var taskMessage common.TaskMessage

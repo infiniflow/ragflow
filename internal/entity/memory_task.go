@@ -31,23 +31,21 @@ const (
 	MemoryTaskStateFailed    MemoryTaskState = "failed"
 )
 
-// Memory task kinds. Extraction turns one conversation into rows (preparing -> pending ->
-// extracted -> stored -> completed); consolidation folds stored rows into
-// observations (pending -> completed) and runs on its own durable task because
-// it is not tied to a single source message.
+// Raw writes finish from preparing. Extraction starts separately at pending
+// and checkpoints extracted and stored. Consolidation operates across sources.
 const (
 	MemoryTaskKindExtract     = "extract"
+	MemoryTaskKindRaw         = "raw"
 	MemoryTaskKindConsolidate = "consolidate"
 )
 
 // MemoryTask stores the authoritative execution state for an asynchronous
-// memory extraction task. Task.Progress remains a UI projection and is not an
+// memory task. Task.Progress remains a UI projection and is not an
 // execution checkpoint.
 type MemoryTask struct {
 	TaskID   string `gorm:"column:task_id;primaryKey;size:32" json:"task_id"`
 	MemoryID string `gorm:"column:memory_id;size:32;not null;index" json:"memory_id"`
-	// Kind tells the worker which state machine the row follows. Rows written
-	// before the column existed are extraction tasks.
+	// Kind tells the worker which state machine the row follows.
 	Kind           string          `gorm:"column:kind;size:16;not null;default:'extract';index" json:"kind"`
 	SourceID       int64           `gorm:"column:source_id;not null" json:"source_id"`
 	Input          JSONMap         `gorm:"column:input;type:longtext;not null" json:"input"`

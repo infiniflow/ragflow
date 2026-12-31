@@ -73,6 +73,21 @@ func TestEmbedChunkTextSkipsChunkWithNothingToEmbed(t *testing.T) {
 	}
 }
 
+func TestEmbedChunkTextZeroTitleWeightSkipsTitle(t *testing.T) {
+	embedder := newStubEmbedder(2)
+	embedder.resultsByCall = []embeddingCallResult{{vectors: [][]float64{{2, 4}}}}
+	field, vector, err := EmbedChunkText(t.Context(), embedder, "doc.pdf", "alpha", 0)
+	if err != nil {
+		t.Fatalf("EmbedChunkText: %v", err)
+	}
+	if got := embedder.callInputs; len(got) != 1 || len(got[0]) != 1 || got[0][0] != "alpha" {
+		t.Errorf("encode calls = %v, want only the content [[alpha]]", got)
+	}
+	if field != "q_2_vec" || len(vector) != 2 || vector[0] != 2 || vector[1] != 4 {
+		t.Errorf("field = %q, vector = %v, want q_2_vec [2 4]", field, vector)
+	}
+}
+
 // TestEmbedChunkTextBlankNameSkipsTitleWeight keeps the pipeline's rule for
 // documents without a usable name: no title vector, no weighting.
 func TestEmbedChunkTextBlankNameSkipsTitleWeight(t *testing.T) {

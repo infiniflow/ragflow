@@ -27,6 +27,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/engine/types"
+	"ragflow/internal/utility"
 )
 
 // loadTemplateConfig reads a template's config. The declared ontology lives
@@ -388,7 +389,7 @@ func parseDeclaredOntology(cfg map[string]interface{}) declaredOntology {
 			label:       strings.TrimSpace(jsonStringAt(field, "label")),
 			description: strings.TrimSpace(jsonStringAt(field, "description")),
 			aliases:     jsonStringListAt(field, "aliases"),
-			parents:     SplitTypeList(jsonStringAt(field, "parent")),
+			parents:     utility.SplitTypeList(jsonStringAt(field, "parent")),
 		}
 	}
 
@@ -411,8 +412,8 @@ func parseDeclaredOntology(cfg map[string]interface{}) declaredOntology {
 			aliases:     jsonStringListAt(field, "aliases"),
 			kind:        strings.TrimSpace(jsonStringAt(field, "kind")),
 			datatype:    strings.TrimSpace(jsonStringAt(field, "datatype")),
-			domains:     SplitTypeList(jsonStringAt(field, "domain")),
-			ranges:      SplitTypeList(jsonStringAt(field, "range")),
+			domains:     utility.SplitTypeList(jsonStringAt(field, "domain")),
+			ranges:      utility.SplitTypeList(jsonStringAt(field, "range")),
 			required:    jsonBoolAt(field, "required"),
 			via:         strings.TrimSpace(jsonStringAt(field, "via")),
 		}
@@ -992,28 +993,6 @@ var genericClassNames = map[string]bool{
 	"thing": true, "entity": true, "object": true, "item": true,
 	"element": true, "resource": true, "data": true, "value": true,
 	"node": true, "class": true, "property": true, "attribute": true,
-}
-
-// SplitTypeList splits a "|"-separated class list. A property that is
-// legitimately polymorphic declares every class it may run from or to, so the
-// graph can expand it into one edge per combination without any prose parsing.
-func SplitTypeList(raw string) []string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return nil
-	}
-	parts := strings.Split(raw, "|")
-	out := make([]string, 0, len(parts))
-	seen := map[string]bool{}
-	for _, p := range parts {
-		p = strings.TrimSpace(p)
-		if p == "" || seen[p] {
-			continue
-		}
-		seen[p] = true
-		out = append(out, p)
-	}
-	return out
 }
 
 // buildOntologyGraph merges the template's declared ontology with the instances

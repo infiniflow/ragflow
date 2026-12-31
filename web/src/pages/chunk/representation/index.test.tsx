@@ -18,12 +18,12 @@ import { CompilationTemplateKind } from '@/constants/compilation';
 import { render, screen } from '@testing-library/react';
 import Representation from '.';
 
-const mockKnowledgeGraphView = jest.fn();
+const mockGraphEditKnowledgeView = jest.fn();
 const mockRepresentationRenderer = jest.fn();
 
-jest.mock('@/components/structure-graph/knowledge-graph-view', () => ({
-  KnowledgeGraphView: (props: unknown) => {
-    mockKnowledgeGraphView(props);
+jest.mock('@/ee/pages/chunk/graph-edit-knowledge-view', () => ({
+  GraphEditKnowledgeView: (props: unknown) => {
+    mockGraphEditKnowledgeView(props);
     return <div data-testid="shared-graph-view" />;
   },
 }));
@@ -97,7 +97,7 @@ describe('Representation graph layout', () => {
       screen.queryByTestId('representation-renderer'),
     ).not.toBeInTheDocument();
 
-    const props = mockKnowledgeGraphView.mock.calls.at(-1)![0];
+    const props = mockGraphEditKnowledgeView.mock.calls.at(-1)![0];
     expect(props).toEqual(
       expect.objectContaining({
         searchValue: 'Tokyo',

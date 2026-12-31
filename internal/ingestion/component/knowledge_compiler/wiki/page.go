@@ -21,6 +21,7 @@ import (
 	"hash/fnv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	appcommon "ragflow/internal/common"
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
@@ -264,7 +265,14 @@ func firstParagraph(md string) string {
 			continue
 		}
 		if len(s) > 300 {
-			return s[:300]
+			// Cap at 300 bytes without splitting a multibyte UTF-8
+			// character: back the boundary up to a rune start, or the
+			// topic would carry invalid UTF-8 into topic_kwd.
+			end := 300
+			for end > 0 && !utf8.RuneStart(s[end]) {
+				end--
+			}
+			return s[:end]
 		}
 		return s
 	}

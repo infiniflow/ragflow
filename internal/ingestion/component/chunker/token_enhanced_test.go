@@ -24,6 +24,7 @@ import (
 
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/parser/parser"
 	"ragflow/internal/parser/tableutil"
 )
 
@@ -571,6 +572,53 @@ func TestTokenChunkerPDFCustomChildrenPositionsFollowSourceText(t *testing.T) {
 	}
 }
 
+func TestTokenChunkerMarkdownCodeBlock(t *testing.T) {
+	p, err := parser.NewMarkdownParser(parser.GoMarkdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const code = "if enabled:\n    print(\"SEP\")"
+	run := func(t *testing.T, before, after, delimiter string, size int) []string {
+		t.Helper()
+		md := before + "~~~python\n" + code + "\n~~~\n" + after
+		parsed := p.ParseWithResult(t.Context(), "example.md", []byte(md))
+		if parsed.Err != nil {
+			t.Fatal(parsed.Err)
+		}
+		return chunkTexts(invokeTokenChunks(t, map[string]any{
+			"chunk_token_size": size, "delimiters": []string{delimiter},
+		}, map[string]any{
+			"name": "example.md", "file_type": "md", "output_format": "json", "json": parsed.JSON,
+		}))
+	}
+
+	const size = 4
+	t.Run("custom delimiters preserve oversized records", func(t *testing.T) {
+		const prose = "This prose record exceeds four tokens"
+		got := run(t, prose+"SEPright\n\n", "\ntail", "`SEP`", size)
+		if want := []string{prose, "right", code, "tail"}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	})
+	t.Run("newline keeps fitting code together", func(t *testing.T) {
+		got := run(t, "Introduction to the following example\n\n", "", "\n", tokenizeStr("\n"+code))
+		if len(got) != 2 || got[1] != "\n"+code {
+			t.Fatalf("got %q, want introduction followed by intact code", got)
+		}
+	})
+	t.Run("bare delimiter enforces token cap on oversized code", func(t *testing.T) {
+		got := run(t, "", "", "\n", size)
+		if strings.Join(got, "") != code {
+			t.Fatalf("got %q, want lossless split of %q", got, code)
+		}
+		for _, part := range got {
+			if tokenizeStr(part) > size {
+				t.Fatalf("chunk %q exceeds %d tokens", part, size)
+			}
+		}
+	})
+}
+
 func TestTokenChunkerMarkdownHeadingsTablesAndImages(t *testing.T) {
 	td := &entity.TableData{Grid: gridOf([]string{"K", "V"}, []string{"a", "1"}, []string{"b", "2"}), HeaderRows: 1}
 	chunks := invokeTokenChunks(t, map[string]any{
@@ -611,20 +659,20 @@ func TestTokenChunkerSplitTableRoutesDOCXRowIndexFigures(t *testing.T) {
 	// 1 = header, 2 = r1 (data 0), 3 = r2 (data 1), 4 = r3 (data 2), 5 = r4 (data 3).
 	cases := []struct {
 		name       string
-		rowIndex   string
+		rowIndex   int
 		wantMarker string
 	}{
-		{name: "header row lands on first part", rowIndex: "1", wantMarker: "<td>r1</td>"},
-		{name: "first data row", rowIndex: "2", wantMarker: "<td>r1</td>"},
-		{name: "middle data row", rowIndex: "4", wantMarker: "<td>r3</td>"},
-		{name: "last data row", rowIndex: "5", wantMarker: "<td>r4</td>"},
+		{name: "header row lands on first part", rowIndex: 1, wantMarker: "<td>r1</td>"},
+		{name: "first data row", rowIndex: 2, wantMarker: "<td>r1</td>"},
+		{name: "middle data row", rowIndex: 4, wantMarker: "<td>r3</td>"},
+		{name: "last data row", rowIndex: 5, wantMarker: "<td>r4</td>"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			figSrc := schema.ChunkDoc{
 				DocType: "image",
 				Image:   "img-bytes",
-				Extra:   map[string]json.RawMessage{"row_index": json.RawMessage(tc.rowIndex)},
+				Fields:  map[string]any{"row_index": tc.rowIndex},
 			}
 			unit := schema.ChunkDoc{
 				DocType:   "table",
@@ -648,7 +696,7 @@ func TestTokenChunkerSplitTableRoutesDOCXRowIndexFigures(t *testing.T) {
 				t.Fatal("figure dropped during table split")
 			}
 			if !strings.Contains(parts[figPart].Text, tc.wantMarker) {
-				t.Fatalf("row_index=%s figure routed to part %d (%q), want part carrying %s", tc.rowIndex, figPart, parts[figPart].Text, tc.wantMarker)
+				t.Fatalf("row_index=%d figure routed to part %d (%q), want part carrying %s", tc.rowIndex, figPart, parts[figPart].Text, tc.wantMarker)
 			}
 		})
 	}

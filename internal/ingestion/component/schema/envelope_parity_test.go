@@ -46,9 +46,9 @@ func TestChunksSerializationParity(t *testing.T) {
 		},
 		"with extra": {
 			Text: "body",
-			Extra: map[string]json.RawMessage{
-				"custom_key":  json.RawMessage(`"v"`),
-				"page_number": json.RawMessage(`3`),
+			Fields: map[string]any{
+				"custom_key":  "v",
+				"page_number": 3,
 			},
 		},
 		"with positions": {
@@ -117,22 +117,22 @@ func TestChunkDocMarshalJSON_PropagatesError(t *testing.T) {
 
 // TestChunkDoc_RetiredCKTypeNotLeaked locks #21259's ck_type retirement
 // contract through the refactored wireMap path: a ck_type that ends up in
-// ChunkDoc.Extra (e.g. set programmatically) must not be re-emitted by ToMap /
-// ChunkDocsToMaps, while legitimate Extra keys survive.
+// ChunkDoc.Fields (e.g. set programmatically) must not be re-emitted by ToMap /
+// ChunkDocsToMaps, while legitimate Fields keys survive.
 func TestChunkDoc_RetiredCKTypeNotLeaked(t *testing.T) {
 	d := ChunkDoc{
 		Text: "body",
-		Extra: map[string]json.RawMessage{
-			"ck_type": json.RawMessage(`"text"`), // retired parser key
-			"custom":  json.RawMessage(`"keep"`),
+		Fields: map[string]any{
+			"ck_type": "text", // retired parser key
+			"custom":  "keep",
 		},
 	}
 	m := d.ToMap()
 	if _, leaked := m["ck_type"]; leaked {
-		t.Fatalf("retired ck_type leaked from Extra through ToMap: %+v", m)
+		t.Fatalf("retired ck_type leaked from Fields through ToMap: %+v", m)
 	}
 	if m["custom"] != "keep" {
-		t.Fatalf("legitimate Extra key dropped: %+v", m)
+		t.Fatalf("legitimate Fields key dropped: %+v", m)
 	}
 	// Same guarantee through the map wire form used by the envelope bridge.
 	maps := ChunkDocsToMaps([]ChunkDoc{d})

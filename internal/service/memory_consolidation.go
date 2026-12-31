@@ -2114,6 +2114,7 @@ func (s *MemoryService) readConsolidation(ctx context.Context, memory *entity.Me
 	view["last_error"] = state.LastError
 	if state.ConsolidatedAt != nil {
 		view["consolidated_at"] = state.ConsolidatedAt.Format(memoryTimeLayout)
+		view["consolidated_at_time"] = state.ConsolidatedAt.UnixMilli()
 	}
 	return view, countErr
 }
@@ -2194,7 +2195,8 @@ func (s *MemoryService) listMemoryObservations(ctx context.Context, memory *enti
 	observations := make([]map[string]interface{}, 0, len(result.Chunks))
 	for _, chunk := range result.Chunks {
 		meta := decodeMemoryRowMeta(chunk["meta"])
-		observations = append(observations, map[string]interface{}{
+		consolidatedAt := memoryStringParam(chunk["consolidated_at"])
+		observation := map[string]interface{}{
 			"id":              memoryStringParam(chunk["id"]),
 			"message_id":      memoryInt64Param(chunk["message_id"]),
 			"message_type":    memoryObservationType,
@@ -2205,9 +2207,13 @@ func (s *MemoryService) listMemoryObservations(ctx context.Context, memory *enti
 			"source_count":    len(meta.SourceMessageIDs),
 			"history":         meta.History,
 			"valid_at":        memoryStringParam(chunk["valid_at"]),
-			"consolidated_at": memoryStringParam(chunk["consolidated_at"]),
+			"consolidated_at": consolidatedAt,
 			"status":          chunk["status"],
-		})
+		}
+		if parsed, ok := memoryParseStoredTime(consolidatedAt); ok {
+			observation["consolidated_at_time"] = parsed.UnixMilli()
+		}
+		observations = append(observations, observation)
 	}
 	return observations, nil
 }

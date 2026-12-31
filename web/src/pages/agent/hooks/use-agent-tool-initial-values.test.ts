@@ -18,6 +18,7 @@ import { renderHook } from '@testing-library/react';
 import {
   initialAnySearchExtractValues,
   initialAnySearchSearchValues,
+  initialScrapeDoExtractValues,
   Operator,
 } from '../constant';
 import { getQueritAgentInitialValues } from './querit-agent-initial-values';
@@ -70,6 +71,7 @@ describe('useAgentToolInitialValues', () => {
       initialFormValuesMap: {
         [Operator.AnySearchSearch]: { ...initialAnySearchSearchValues },
         [Operator.AnySearchExtract]: { ...initialAnySearchExtractValues },
+        [Operator.ScrapeDoExtract]: { ...initialScrapeDoExtractValues },
       },
     } as any);
   });
@@ -96,6 +98,14 @@ describe('useAgentToolInitialValues', () => {
     expect(
       result.current.initializeAgentToolValues(Operator.AnySearchExtract),
     ).toEqual({ api_key: '' });
+  });
+
+  it('creates Scrape.do Extract tool params without url or outputs', () => {
+    const { result } = renderHook(() => useAgentToolInitialValues());
+
+    expect(
+      result.current.initializeAgentToolValues(Operator.ScrapeDoExtract),
+    ).toEqual({ api_key: '', render: false, super: false });
   });
 
   it('does not reuse canvas defaults for a Tavily Search agent tool', () => {

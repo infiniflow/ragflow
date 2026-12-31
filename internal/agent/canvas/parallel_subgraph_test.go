@@ -31,24 +31,14 @@ import (
 
 func TestParallelResumePreservesProducerState(t *testing.T) {
 	const searchID = "11099848653006015581"
-	c := &Canvas{
-		Components: map[string]CanvasComponent{
-			"parallel": {Obj: CanvasComponentObj{ComponentName: "Parallel", Params: map[string]any{
-				"items_ref": "sys.items",
-				"outputs":   map[string]any{"results": map[string]any{"ref": "consumer@result"}},
-			}}},
-			"producer": {Obj: CanvasComponentObj{ComponentName: "VariableAssigner", Params: map[string]any{
-				"variables": []any{map[string]any{"variable": "env.saved", "operator": "set", "parameter": "search_0@id"}},
-			}}, Upstream: []string{"parallel"}, Downstream: []string{"input"}},
-			"input": {Obj: CanvasComponentObj{ComponentName: "UserFillUp", Params: map[string]any{
-				"inputs": map[string]any{"value": map[string]any{"type": "line"}},
-			}}, Upstream: []string{"producer"}, Downstream: []string{"consumer"}},
-			"consumer": {Obj: CanvasComponentObj{ComponentName: "StringTransform", Params: map[string]any{
-				"method": "merge", "script": "{{env.saved}}:{{input@value}}", "delimiters": []any{"|"},
-			}}, Upstream: []string{"input"}},
-		},
-		NodeParents: map[string]string{"producer": "parallel", "input": "parallel", "consumer": "parallel"},
-	}
+	parent := CanvasComponentObj{ComponentName: "Parallel", Params: map[string]any{
+		"items_ref": "sys.items",
+		"outputs":   map[string]any{"results": map[string]any{"ref": "consumer@result"}},
+	}}
+	producer := CanvasComponentObj{ComponentName: "VariableAssigner", Params: map[string]any{
+		"variables": []any{map[string]any{"variable": "env.saved", "operator": "set", "parameter": "search_0@id"}},
+	}}
+	c := newProducerResumeCanvas("parallel", parent, producer, "{{env.saved}}:{{input@value}}")
 	store, _ := newTestStore(t, time.Minute)
 	compiled, err := Compile(t.Context(), c, WithCheckPointStore(store))
 	if err != nil {

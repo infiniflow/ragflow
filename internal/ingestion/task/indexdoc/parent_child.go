@@ -98,7 +98,10 @@ func MaterializeParentChunks(datasetID string, chunks []map[string]any) []map[st
 		// Only one child carries the references, and it may arrive after its siblings.
 		if imageRefs != nil || (!exists && imageIdentity != "") {
 			refs := entity.DecodeChunkImageRefs(map[string]any{entity.ChunkImageRefsKey: imageRefs})
-			entity.SetChunkImageRefs(parent, refs)
+			if refs == nil {
+				refs = []entity.ChunkImageRef{}
+			}
+			parent["extra"] = map[string]any{entity.ChunkImageRefsKey: refs}
 		}
 	}
 	return parents
