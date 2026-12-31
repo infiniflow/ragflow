@@ -635,7 +635,6 @@ func TestReadUploadInfoData_RejectsOversizedInput(t *testing.T) {
 }
 
 func TestUploadInfosRejectsNameOverLimitAfterNormalization(t *testing.T) {
-	t.Setenv(common.EnvMaxFileNumPerUser, "")
 	store := &fakeStorage{}
 	factory := storage.GetStorageFactory()
 	original := factory.GetStorage()
