@@ -498,6 +498,8 @@ A list of dictionaries representing the documents to upload, each containing the
 - Success: A list of uploaded `Document` objects.
 - Failure: `Exception`
 
+If the server saves some files and rejects others, the SDK raises `ragflow_sdk.modules.dataset.PartialUploadError`, a subclass of `Exception`. Its `uploaded_documents` list contains the saved `Document` objects. Use their IDs to continue processing those files. Retrying the entire batch can create duplicates.
+
 #### Examples
 
 ```python

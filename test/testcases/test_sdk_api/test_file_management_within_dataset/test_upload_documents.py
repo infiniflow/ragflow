@@ -16,8 +16,11 @@
 import string
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
+from ragflow_sdk import DataSet, Document
+from ragflow_sdk.modules.dataset import PartialUploadError
 
 DOCUMENT_NAME_MAX_CHARS = 255
 TEXT_FILE_CONTENT = "This is the content of a test TXT file."
@@ -26,6 +29,46 @@ TEXT_FILE_CONTENT = "This is the content of a test TXT file."
 def _create_text_file(path: Path) -> Path:
     path.write_text(TEXT_FILE_CONTENT, encoding="utf-8")
     return path
+
+
+@pytest.mark.parametrize("status_field", ["ingestion_status", "run"])
+def test_partial_upload_reports_saved_documents(status_field):
+    rag = Mock()
+    rag.post.return_value.json.return_value = {
+        "code": 500,
+        "message": "bad.unknown: This type of file has not been supported yet!",
+        "data": [
+            {"id": "doc-1", "dataset_id": "ds-1", "name": "ok.txt", status_field: "UNSTART"},
+            {"id": "doc-2", "dataset_id": "ds-1", "name": "notes.md", status_field: "UNSTART"},
+        ],
+    }
+    dataset = DataSet(rag, {"id": "ds-1"})
+    files = [{"display_name": name, "blob": b"hello"} for name in ("ok.txt", "bad.unknown", "notes.md")]
+
+    with pytest.raises(PartialUploadError) as error:
+        dataset.upload_documents(files)
+
+    documents = error.value.uploaded_documents
+    assert [(doc.id, doc.name) for doc in documents] == [("doc-1", "ok.txt"), ("doc-2", "notes.md")]
+    for doc in documents:
+        assert isinstance(doc, Document)
+        assert doc.dataset_id == "ds-1"
+        assert getattr(doc, status_field) == "UNSTART"
+        assert doc.rag is rag
+    assert error.value.code == 500
+    assert str(error.value) == "bad.unknown: This type of file has not been supported yet!"
+
+
+@pytest.mark.parametrize("payload", [{}, {"data": None}, {"data": []}, {"data": {"field": "file"}}, {"data": [{"field": "file"}]}])
+def test_failed_upload_without_saved_documents_preserves_error(payload):
+    rag = Mock()
+    rag.post.return_value.json.return_value = {"code": 500, "message": "Upload failed", **payload}
+    dataset = DataSet(rag, {"id": "ds-1"})
+
+    with pytest.raises(Exception, match="^Upload failed$") as error:
+        dataset.upload_documents([{"display_name": "bad.unknown", "blob": b"unsupported"}])
+
+    assert not isinstance(error.value, PartialUploadError)
 
 
 @pytest.mark.integration
@@ -166,7 +209,7 @@ class TestDocumentsUpload:
         dataset = add_dataset_func
         content = b"valid document in a mixed upload"
 
-        with pytest.raises(Exception, match="rejected\\.exe: This type of file has not been supported yet!"):
+        with pytest.raises(PartialUploadError, match="rejected\\.exe: This type of file has not been supported yet!") as error:
             dataset.upload_documents(
                 [
                     {"display_name": "accepted.txt", "blob": content},
@@ -176,6 +219,7 @@ class TestDocumentsUpload:
 
         documents = dataset.list_documents(page_size=10)
         assert len(documents) == 1
+        assert [doc.id for doc in error.value.uploaded_documents] == [documents[0].id]
         assert documents[0].name == "accepted.txt"
         assert documents[0].download() == content
 

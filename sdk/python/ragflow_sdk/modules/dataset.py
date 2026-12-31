@@ -20,6 +20,16 @@ from .base import Base
 from .document import Document
 
 
+class PartialUploadError(Exception):
+    """An upload failed for some files after the server saved others."""
+
+    def __init__(self, message, *, code=None, uploaded_documents: list[Document] | None = None):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.uploaded_documents = uploaded_documents or []
+
+
 class DataSet(Base):
     class ParserConfig(Base):
         def __init__(self, rag, res_dict):
@@ -82,12 +92,15 @@ class DataSet(Base):
         files = [("file", (ele["display_name"], ele["blob"])) for ele in document_list]
         res = self.post(path=url, json=None, files=files)
         res = res.json()
-        if res.get("code") == 0:
-            doc_list = []
-            for doc in res.get("data") or []:
-                document = Document(self.rag, doc)
-                doc_list.append(document)
-            return doc_list
+        code = res.get("code")
+        rows = res.get("data")
+        if code == 0:
+            return [Document(self.rag, row) for row in rows or []]
+
+        # A mixed batch commits the accepted files even though the response reports an error.
+        if code and isinstance(rows, list) and rows and all(isinstance(row, dict) and row.get("id") for row in rows):
+            documents = [Document(self.rag, row) for row in rows]
+            raise PartialUploadError(res.get("message"), code=code, uploaded_documents=documents)
         raise Exception(res.get("message"))
 
     def list_documents(
