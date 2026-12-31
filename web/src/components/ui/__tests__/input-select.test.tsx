@@ -41,33 +41,37 @@ function Region({ onChange }: { onChange: (value: unknown) => void }) {
   );
 }
 
+function renderTypedRegion(typed: string) {
+  const onChange = jest.fn();
+  render(<Region onChange={onChange} />);
+  const input = screen.getByRole('textbox');
+  act(() => input.focus());
+  fireEvent.change(input, { target: { value: typed } });
+  return { input, onChange };
+}
+
+function clickOption(input: HTMLElement, label: string) {
+  const option = screen.getByText(label);
+  // The browser moves focus away from the input unless mousedown is prevented.
+  if (fireEvent.mouseDown(option)) act(() => input.blur());
+  fireEvent.click(option);
+  act(() => jest.advanceTimersByTime(200));
+}
+
 describe('InputSelect', () => {
   beforeEach(() => jest.useFakeTimers());
   afterEach(() => jest.useRealTimers());
 
   it('keeps the clicked option instead of the typed text', () => {
-    const onChange = jest.fn();
-    render(<Region onChange={onChange} />);
-    const input = screen.getByRole('textbox');
-    act(() => input.focus());
-    fireEvent.change(input, { target: { value: 'tokyo' } });
-
-    // The browser moves focus away from the input unless mousedown is prevented.
-    const option = screen.getByText('asia-northeast1 (Tokyo)');
-    if (fireEvent.mouseDown(option)) act(() => input.blur());
-    fireEvent.click(option);
-    act(() => jest.advanceTimersByTime(200));
+    const { input, onChange } = renderTypedRegion('tokyo');
+    clickOption(input, 'asia-northeast1 (Tokyo)');
 
     expect(onChange).toHaveBeenCalledTimes(1);
     expect(onChange).toHaveBeenLastCalledWith('asia-northeast1');
   });
 
   it('has the typed text when the next button is clicked', () => {
-    const onChange = jest.fn();
-    render(<Region onChange={onChange} />);
-    const input = screen.getByRole('textbox');
-    act(() => input.focus());
-    fireEvent.change(input, { target: { value: 'europe-west4' } });
+    const { input, onChange } = renderTypedRegion('europe-west4');
     act(() => input.blur());
 
     expect(onChange).toHaveBeenLastCalledWith('europe-west4');
@@ -89,10 +93,7 @@ describe('InputSelect', () => {
     fireEvent.click(container.firstElementChild!);
     const input = screen.getByRole('textbox');
     act(() => input.focus());
-    const option = screen.getByText('global');
-    if (fireEvent.mouseDown(option)) act(() => input.blur());
-    fireEvent.click(option);
-    act(() => jest.advanceTimersByTime(200));
+    clickOption(input, 'global');
     expect(screen.queryByText('asia-northeast1 (Tokyo)')).toBeNull();
 
     fireEvent.click(screen.getByRole('textbox'));
