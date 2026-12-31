@@ -41,7 +41,7 @@ func (m *AirubModel) NewInstance(baseURL map[string]string) ModelDriver {
 // useAirubCompletionLimit sends the output limit of the OpenAI models as
 // max_completion_tokens, the parameter OpenAI defines for its reasoning models.
 // Models of other vendors keep max_tokens.
-func useAirubCompletionLimit(reqBody map[string]any) {
+func useAirubCompletionLimit(reqBody map[string]any, _ *ChatConfig, _ []Message) {
 	modelName, _ := reqBody["model"].(string)
 	limit, ok := reqBody["max_tokens"]
 	if !ok || !strings.HasPrefix(strings.ToLower(modelName), "gpt-") {

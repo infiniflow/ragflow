@@ -57,11 +57,15 @@ func resolvePDFDispatchSetup(setup schema.ParserSetup) pdfDispatchSetup {
 // backendSelector is the shared selector view: layout_recognizer takes
 // precedence over parse_method, with the latter as the legacy fallback.
 type backendSelector struct {
-	setup pdfDispatchSetup
+	setup          pdfDispatchSetup
+	explicitEngine string
+	explicitRef    string
 }
 
 func newBackendSelector(setup schema.ParserSetup) backendSelector {
-	return backendSelector{setup: resolvePDFDispatchSetup(setup)}
+	s := backendSelector{setup: resolvePDFDispatchSetup(setup)}
+	s.explicitEngine, s.explicitRef = monkeyOCRSelection(s.setup.Method, s.setup.Layout)
+	return s
 }
 
 func (b backendSelector) method() string      { return b.setup.Method }
@@ -90,9 +94,12 @@ func (b backendSelector) explicitPaddleOCRModelID() string {
 }
 
 // modelRef builds the model reference handed to a backend resolver. A
-// resolved UUID always wins; a composite selector is forwarded only for
-// backends that accept it (PaddleOCR deliberately accepts UUIDs only).
+// selected engine keeps its reference even when empty. Inferred backends
+// accept a resolved ID or a supported composite.
 func (b backendSelector) modelRef(byUUID, uuidOnly bool) string {
+	if b.explicitEngine != "" {
+		return b.explicitRef
+	}
 	candidate := b.candidate()
 	if byUUID {
 		return candidate
@@ -101,4 +108,27 @@ func (b backendSelector) modelRef(byUUID, uuidOnly bool) string {
 		return candidate
 	}
 	return ""
+}
+
+func isMonkeyOCREngine(s string) bool {
+	return strings.EqualFold(s, "monkeyocr") || strings.EqualFold(s, "monkeyocrv2")
+}
+
+// An explicit MonkeyOCR engine owns its selector even if the model is
+// unavailable. Inferring another engine here would bypass its resolver.
+// layout_recognizer takes precedence over a composite in parse_method.
+func monkeyOCRSelection(method, layout string) (engine, ref string) {
+	method = strings.TrimSpace(method)
+	engine = strings.ToLower(method[strings.LastIndexByte(method, '@')+1:])
+	if !isMonkeyOCREngine(engine) {
+		return "", ""
+	}
+	ref = strings.TrimSpace(layout)
+	if strings.EqualFold(ref, engine) {
+		ref = ""
+	}
+	if ref == "" && strings.Contains(method, "@") {
+		ref = method
+	}
+	return engine, ref
 }

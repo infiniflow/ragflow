@@ -262,6 +262,7 @@ describe('image OCR model tree', () => {
   it.each([
     ['Cloud B', 'cloud-b'],
     ['Ovis Local', 'ovis-uuid'],
+    ['Local documents', 'doc-ocr'],
   ])('derives paddleocr + model id for %s', async (instance, id) => {
     setModels([
       ...ocrModels,
@@ -269,6 +270,12 @@ describe('image OCR model tree', () => {
         provider_name: 'OvisOCR3',
         instance_name: 'Ovis Local',
         model_id: 'ovis-uuid',
+      }),
+      addedModel({
+        model_id: 'doc-ocr',
+        name: 'TeleOCR',
+        provider_name: 'Xinference',
+        instance_name: 'Local documents',
       }),
     ]);
     render(<ParserImageForm />);

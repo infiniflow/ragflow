@@ -126,9 +126,52 @@ func TestSearXNGInfoMatchesPythonModelSchema(t *testing.T) {
 	}
 }
 
+func TestSearXNGURLPrecedence(t *testing.T) {
+	t.Setenv("SEARXNG_URL", "  https://default.example.com  ")
+	for _, tc := range []struct {
+		node, argument, want string
+	}{
+		{" https://node.example.com ", "https://arg.example.com", "https://node.example.com"},
+		{" ", " https://arg.example.com ", "https://arg.example.com"},
+		{"", " ", "https://default.example.com"},
+		{"", "", "https://default.example.com"},
+	} {
+		searchTool := newSearXNGToolWithDefaults(nil, searxngParams{SearXNGURL: tc.node})
+		var resolved string
+		searchTool.resolve = func(rawURL string) (string, net.IP, error) {
+			resolved = rawURL
+			return "", nil, ErrSSRFBlocked
+		}
+		args, err := json.Marshal(searxngParams{Query: "ragflow", SearXNGURL: tc.argument})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = searchTool.InvokableRun(t.Context(), string(args))
+		if resolved != tc.want || !errors.Is(err, ErrSSRFBlocked) {
+			t.Errorf("node %q, argument %q: resolved %q, err %v, want %q and ErrSSRFBlocked", tc.node, tc.argument, resolved, err, tc.want)
+		}
+	}
+}
+
+func TestSearXNGSearchWithEnvironmentURL(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/search" || r.URL.Query().Get("q") != "ragflow" {
+			t.Errorf("unexpected request: %s", r.URL)
+		}
+		_, _ = w.Write([]byte(`{"results":[{"title":"RAGFlow"}]}`))
+	}))
+	defer server.Close()
+	t.Setenv("SEARXNG_URL", server.URL)
+	searchTool := newLocalSearXNGTool(t, defaultSearXNGParams())
+	out, err := searchTool.InvokableRun(t.Context(), `{"query":"ragflow"}`)
+	if err != nil || out != `{"results":[{"title":"RAGFlow"}]}` {
+		t.Fatalf("InvokableRun = %s, %v", out, err)
+	}
+}
+
 func TestSearXNGEmptyTryRunInputsSkipRequest(t *testing.T) {
 	ctx := t.Context()
-	t.Parallel()
+	t.Setenv("SEARXNG_URL", "")
 
 	searchTool := NewSearXNGTool()
 	var resolves atomic.Int32

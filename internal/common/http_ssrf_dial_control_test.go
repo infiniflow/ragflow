@@ -17,6 +17,8 @@
 package common
 
 import (
+	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -61,6 +63,36 @@ func TestSSRFDialControlAllowsAPrivateAddressWithTheOptIn(t *testing.T) {
 	}
 }
 
+func usePublicDNSAnswer(t *testing.T) {
+	t.Helper()
+	previous := AssertURLSafeWithContext
+	AssertURLSafeWithContext = func(_ context.Context, rawURL string) (string, string, error) {
+		return assertURLSafe(rawURL, func(string) ([]string, error) { return []string{"8.8.8.8"}, nil })
+	}
+	t.Cleanup(func() { AssertURLSafeWithContext = previous })
+}
+
+func TestSSRFTransportPassesRequestContextToDNS(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://example.invalid", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := AssertURLSafeWithContext
+	AssertURLSafeWithContext = func(got context.Context, rawURL string) (string, string, error) {
+		cancel()
+		if got != ctx || rawURL != req.URL.String() {
+			t.Fatal("guard did not receive request context and URL")
+		}
+		return "", "", got.Err()
+	}
+	t.Cleanup(func() { AssertURLSafeWithContext = previous })
+	if _, err := (&strictSSRFTransport{}).RoundTrip(req); !errors.Is(err, context.Canceled) {
+		t.Fatalf("RoundTrip error = %v, want cancellation", err)
+	}
+}
+
 // The request-level check can approve a public address while the connection is
 // made to a private one; that is the rebinding window. The hook stops the
 // connection at connect time, before any byte of the request is sent.
@@ -75,9 +107,7 @@ func TestSSRFClientRefusesAConnectionToAnAddressValidationDidNotSee(t *testing.T
 	// The guard's resolver reports a public address, the dialer reaches the
 	// loopback server the test started: the two disagree exactly as they do
 	// when a name is rebound between the check and the connect.
-	lookup := LookupHost
-	LookupHost = func(string) ([]string, error) { return []string{"8.8.8.8"}, nil }
-	t.Cleanup(func() { LookupHost = lookup })
+	usePublicDNSAnswer(t)
 
 	response, err := GetSSRFHTTPClient().Get(server.URL)
 	if err == nil {
@@ -227,9 +257,7 @@ func TestSSRFClientValidatesTheAddressOfATLSConnection(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer server.Close()
 
-	lookup := LookupHost
-	LookupHost = func(string) ([]string, error) { return []string{"8.8.8.8"}, nil }
-	t.Cleanup(func() { LookupHost = lookup })
+	usePublicDNSAnswer(t)
 
 	if _, err := newSSRFHTTPClient().Get(server.URL); err == nil {
 		t.Fatal("want the TLS connection to a loopback address to be refused")

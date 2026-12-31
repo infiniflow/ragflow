@@ -52,7 +52,7 @@ func (p *XLSParser) ParseWithResult(ctx context.Context, filename string, data [
 	if err := checkWPSLicense(ctx, filename); err != nil {
 		return ParseResult{Err: err}
 	}
-	items, sheetsCount, err := parseBIFF8Bytes(ctx, data)
+	items, sheetsCount, err := parseBIFF8Bytes(ctx, NormalizeXLSStreamNames(data))
 	if err := ctx.Err(); err != nil {
 		return ParseResult{Err: err}
 	}

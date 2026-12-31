@@ -3689,6 +3689,22 @@
             "url": "https://api.airub.ru/v1"
         },
         {
+            "name": "Flatkey",
+            "logo": "",
+            "tags": "LLM,IMAGE2TEXT",
+            "status": "1",
+            "llm": [],
+            "url": "https://router.flatkey.ai/v1"
+        },
+        {
+            "name": "BeatAPI",
+            "logo": "",
+            "tags": "LLM,IMAGE2TEXT",
+            "status": "1",
+            "llm": [],
+            "url": "https://direct.beatapi.io/v1"
+        },
+        {
             "name": "StepFun",
             "logo": "",
             "tags": "LLM,IMAGE2TEXT,SPEECH2TEXT,TTS",
