@@ -163,6 +163,7 @@ var modelDrivers = map[string]driverConstructor{
 	"airub":            registerDriver(NewAirubModel),
 	"flatkey":          registerDriver(NewFlatkeyModel),
 	"beatapi":          registerDriver(NewBeatAPIModel),
+	"guts verse":       registerDriver(NewGutsVerseModel),
 }
 
 // CreateModelDriver creates a driver for a registered provider.

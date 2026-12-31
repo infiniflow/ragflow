@@ -129,6 +129,7 @@ const svgIcons = [
   LLMFactory.FunASR,
   LLMFactory.AIMLAPI,
   LLMFactory.GreenPT,
+  LLMFactory.GutsVerse,
   LLMFactory.Synthorai,
   LLMFactory.ApiRoute,
   LLMFactory.MWS,

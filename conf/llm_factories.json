@@ -105,6 +105,14 @@
             ]
         },
         {
+            "name": "Guts Verse",
+            "logo": "",
+            "tags": "LLM,IMAGE2TEXT",
+            "status": "1",
+            "llm": [],
+            "url": "https://api.gutsverse.com/v1"
+        },
+        {
             "name": "Radeon Cloud",
             "logo": "",
             "tags": "LLM,IMAGE2TEXT",

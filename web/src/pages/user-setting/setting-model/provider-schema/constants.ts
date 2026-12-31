@@ -59,6 +59,7 @@ export const LIST_MODEL_PROVIDERS = new Set<string>([
   LLMFactory.Onomeo,
   LLMFactory.HopBase,
   LLMFactory.GreenNode,
+  LLMFactory.GutsVerse,
   LLMFactory.Morse,
   LLMFactory.Scaleway,
   LLMFactory.TeamoRouter,
