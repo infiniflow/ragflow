@@ -82,6 +82,7 @@ export const API_KEY_GATED_LIST_PROVIDERS: string[] = [
   LLMFactory.AMDTokenLab,
   LLMFactory.Airub,
   LLMFactory.Flatkey,
+  LLMFactory.QuickSilverPro,
 ];
 
 /**

@@ -167,6 +167,7 @@ const svgIcons = [
   LLMFactory.BF16,
   LLMFactory.Airub,
   LLMFactory.Flatkey,
+  LLMFactory.QuickSilverPro,
 ];
 
 export const LlmIcon = ({

@@ -287,6 +287,8 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewAirubModel(baseURL, urlSuffix), nil
 	case "flatkey":
 		return NewFlatkeyModel(baseURL, urlSuffix), nil
+	case "quicksilver pro":
+		return NewQuickSilverProModel(baseURL, urlSuffix), nil
 	default:
 		return NewDummyModel(baseURL, urlSuffix), nil
 	}
