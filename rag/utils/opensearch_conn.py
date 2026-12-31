@@ -889,11 +889,11 @@ class OSConnection(DocStoreConnection):
 
     def get_scores(self, res) -> dict[str, float]:
         """
-        Map hit `_id` to its raw `_score`. Used by rag/nlp/search.py:_knn_scores()
-        to recover the cosine similarity returned by a KNN-only second-pass search
-        without pulling the chunk vectors out of the index. OpenSearch hit headers
-        carry `_score` exactly like Elasticsearch, so this mirrors
-        ESConnectionBase.get_scores.
+        Map hit `_id` to the cosine similarity behind its `_score`. Used by
+        rag/nlp/search.py:_knn_scores() to recover the cosine similarity returned
+        by a KNN-only second-pass search without pulling the chunk vectors out of
+        the index. A cosinesimil hit scores (1 + cos) / 2, as in Elasticsearch, so
+        this mirrors ESConnectionBase.get_scores, including the floor at 0.
         """
         out = {}
         for d in res.get("hits", {}).get("hits", []):
@@ -901,7 +901,7 @@ class OSConnection(DocStoreConnection):
             if doc_id is None:
                 continue
             score = d.get("_score")
-            out[doc_id] = float(score) if score is not None else 0.0
+            out[doc_id] = max(0.0, 2.0 * float(score) - 1.0) if score is not None else 0.0
         return out
 
     def __getSource(self, res):
