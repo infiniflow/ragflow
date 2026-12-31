@@ -4161,7 +4161,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       datacircleSortProvider: '提供商',
       skipTheRest: 'Skip The Rest',
       skipTheRestDescription:
-        '查找适合团队的商务软件，并计算该人数的费用。每个价格都附有厂商官网页面。无需 API Key。',
+        '查找适合团队的商务软件，并计算该人数的费用。所问人数的价格附有厂商官网页面。无需 API Key。',
       skipTheRestOperation: '操作',
       skipTheRestOperationTip:
         '查找：用自然语言描述需求。费用：填写一个工具的名称。比较：填写两到四个名称，用英文逗号分隔。作为 Agent 工具时，Agent 可以为每次调用选择操作。',

@@ -4361,7 +4361,7 @@ export default {
       datacircleSortProvider: '供應商',
       skipTheRest: 'Skip The Rest',
       skipTheRestDescription:
-        '尋找適合團隊的商務軟體，並計算該人數的費用。每個價格都附有廠商官網頁面。不需 API Key。',
+        '尋找適合團隊的商務軟體，並計算該人數的費用。所問人數的價格附有廠商官網頁面。不需 API Key。',
       skipTheRestOperation: '操作',
       skipTheRestOperationTip:
         '尋找：以自然語言描述需求。費用：填寫一個工具的名稱。比較：填寫兩到四個名稱，以英文逗號分隔。作為智能體工具時，智能體可在每次呼叫時選擇操作。',
