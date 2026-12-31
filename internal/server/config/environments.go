@@ -51,7 +51,6 @@ type Environments struct {
 
 	DictionaryPath         string        `mapstructure:"ragflow_dict_path"`
 	TTSCacheTTLSeconds     time.Duration `mapstructure:"ttscache_ttl_seconds"`
-	MAXFileNumberPerUser   int           `mapstructure:"max_file_number_per_user"`
 	MAXContentLength       int           `mapstructure:"max_content_length"`
 	HomePath               string        `mapstructure:"home_path"`
 	UserProfile            string        `mapstructure:"user_profile"`
@@ -277,15 +276,6 @@ func (c *Config) GetEnvironments() error {
 		} else {
 			c.environments.TTSCacheTTLSeconds = time.Duration(n) * time.Second
 		}
-	}
-
-	maxFileNumberPerUserStr := common.GetEnv(common.EnvMaxFileNumPerUser)
-	if maxFileNumberPerUserStr != "" {
-		maxFileNumberPerUser, err := strconv.Atoi(maxFileNumberPerUserStr)
-		if err != nil {
-			return err
-		}
-		c.environments.MAXFileNumberPerUser = maxFileNumberPerUser
 	}
 
 	maxContentLengthStr := common.GetEnv(common.EnvMaxContentLength)
@@ -620,8 +610,6 @@ func (c *Config) GetDeployBase() string {
 func (c *Config) GetDictionaryPath() string { return c.environments.DictionaryPath }
 
 func (c *Config) GetTTSCacheTTLSeconds() time.Duration { return c.environments.TTSCacheTTLSeconds }
-
-func (c *Config) GetMaxFileNumPerUser() int { return c.environments.MAXFileNumberPerUser }
 
 func (c *Config) GetMaxContentLength() int { return c.environments.MAXContentLength }
 
