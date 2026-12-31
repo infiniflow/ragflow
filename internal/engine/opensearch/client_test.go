@@ -152,19 +152,8 @@ func TestNewEngine_VersionValidation(t *testing.T) {
 
 	t.Run("accepts OpenSearch 2.19 and proceeds to template setup", func(t *testing.T) {
 		var paths []string
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
+		server := httptest.NewServer(newOpenSearchTestHandler(func(r *http.Request) {
 			paths = append(paths, r.Method+" "+r.URL.Path)
-			switch {
-			case r.Method == http.MethodGet && r.URL.Path == "/":
-				_, _ = w.Write([]byte(`{"version":{"distribution":"opensearch","number":"2.19.0"}}`))
-			case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/_index_template/"):
-				_, _ = w.Write([]byte(`{"acknowledged":true}`))
-			case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/_cat/indices/"):
-				_, _ = w.Write([]byte(`[]`))
-			default:
-				_, _ = w.Write([]byte(`{}`))
-			}
 		}))
 		defer server.Close()
 
@@ -181,4 +170,25 @@ func TestNewEngine_VersionValidation(t *testing.T) {
 			t.Fatalf("expected info + template setup calls, got %v", paths)
 		}
 	})
+}
+
+// newOpenSearchTestHandler answers the startup probes NewEngine makes: the
+// version check, index-template creation, and index listing.
+func newOpenSearchTestHandler(onRequest func(*http.Request)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if onRequest != nil {
+			onRequest(r)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/":
+			_, _ = w.Write([]byte(`{"version":{"distribution":"opensearch","number":"2.19.0"}}`))
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/_index_template/"):
+			_, _ = w.Write([]byte(`{"acknowledged":true}`))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/_cat/indices/"):
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}
 }

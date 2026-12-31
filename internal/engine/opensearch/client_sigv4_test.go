@@ -42,23 +42,11 @@ func TestNewEngineAWSSigV4SignsRequests(t *testing.T) {
 	var authHeaders []string
 	var contentSHAHeaders []string
 
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(newOpenSearchTestHandler(func(r *http.Request) {
 		mu.Lock()
 		authHeaders = append(authHeaders, r.Header.Get("Authorization"))
 		contentSHAHeaders = append(contentSHAHeaders, r.Header.Get("X-Amz-Content-Sha256"))
 		mu.Unlock()
-
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/":
-			_, _ = w.Write([]byte(`{"version":{"distribution":"opensearch","number":"2.19.0"}}`))
-		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/_index_template/"):
-			_, _ = w.Write([]byte(`{"acknowledged":true}`))
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/_cat/indices/"):
-			_, _ = w.Write([]byte(`[]`))
-		default:
-			_, _ = w.Write([]byte(`{}`))
-		}
 	}))
 	defer server.Close()
 

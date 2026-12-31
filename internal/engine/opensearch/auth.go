@@ -70,6 +70,9 @@ func applyOpenSearchSigV4(ctx context.Context, cfg config.OpenSearchConfig, osCf
 	if err := validateSigV4Addresses(osCfg.Addresses); err != nil {
 		return err
 	}
+	if cfg.InsecureSkipVerify {
+		return fmt.Errorf("OpenSearch aws_sigv4 does not support os.insecure_skip_verify: use os.ca_cert_path instead")
+	}
 
 	service := strings.TrimSpace(cfg.AWSService)
 	if service == "" {

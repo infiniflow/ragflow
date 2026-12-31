@@ -85,7 +85,8 @@ os:
 
 `aws_sigv4` requires an `https://` `os.hosts` endpoint. `http://` addresses are
 rejected at start-up because signed headers and temporary session tokens must
-not be sent in clear text.
+not be sent in clear text. `insecure_skip_verify: true` is also rejected in this
+mode; use `ca_cert_path` for a private CA instead.
 
 Credentials come from the AWS default chain: environment variables, the shared
 config/credentials files, EKS IRSA (`AWS_ROLE_ARN` +

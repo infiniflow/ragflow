@@ -32,11 +32,13 @@ func TestParseOpenSearchConfigDefaultsAndOverrides(t *testing.T) {
 		t.Fatal(err)
 	}
 	defaults := c.GetOpenSearchConfig()
-	if defaults.Hosts != "http://localhost:1201" || defaults.Username != "admin" ||
-		defaults.Password != "infini_rag_flow_OS_01" || defaults.AuthType != "basic" ||
-		defaults.AWSRegion != "" || defaults.AWSService != "" ||
-		defaults.InsecureSkipVerify != false ||
-		defaults.CACertPath != "" || defaults.ClientCertPath != "" || defaults.ClientKeyPath != "" {
+	wantDefaults := OpenSearchConfig{
+		Hosts:    "http://localhost:1201",
+		Username: "admin",
+		Password: "infini_rag_flow_OS_01",
+		AuthType: "basic",
+	}
+	if defaults != wantDefaults {
 		t.Fatalf("unexpected defaults: %#v", defaults)
 	}
 
@@ -58,16 +60,19 @@ func TestParseOpenSearchConfigDefaultsAndOverrides(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := c.GetOpenSearchConfig()
-	if got.Hosts != "https://os-node1:9200,https://os-node2:9200" ||
-		got.Username != "custom_admin" ||
-		got.Password != "custom_pass" ||
-		got.AuthType != "aws_sigv4" ||
-		got.AWSRegion != "us-east-2" ||
-		got.AWSService != "es" ||
-		got.InsecureSkipVerify != true ||
-		got.CACertPath != "/path/to/ca.pem" ||
-		got.ClientCertPath != "/path/to/client.pem" ||
-		got.ClientKeyPath != "/path/to/client-key.pem" {
+	want := OpenSearchConfig{
+		Hosts:              "https://os-node1:9200,https://os-node2:9200",
+		Username:           "custom_admin",
+		Password:           "custom_pass",
+		AuthType:           "aws_sigv4",
+		AWSRegion:          "us-east-2",
+		AWSService:         "es",
+		InsecureSkipVerify: true,
+		CACertPath:         "/path/to/ca.pem",
+		ClientCertPath:     "/path/to/client.pem",
+		ClientKeyPath:      "/path/to/client-key.pem",
+	}
+	if got != want {
 		t.Fatalf("unexpected overrides: %#v", got)
 	}
 }

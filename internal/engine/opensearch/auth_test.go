@@ -187,65 +187,63 @@ func TestApplyOpenSearchAuthRejectsUnknownType(t *testing.T) {
 	}
 }
 
-func TestApplyOpenSearchAuthSigV4RequiresRegion(t *testing.T) {
-	stubAWSConfig(t, aws.Config{
-		Credentials: credentials.NewStaticCredentialsProvider("AKID", "SECRET", ""),
-	}, nil)
+func TestApplyOpenSearchAuthSigV4Errors(t *testing.T) {
+	previous := loadAWSConfig
+	t.Cleanup(func() { loadAWSConfig = previous })
 
-	err := applyOpenSearchAuth(context.Background(), config.OpenSearchConfig{
-		AuthType: "aws_sigv4",
-	}, newSigV4OSConfig())
-	if err == nil || !strings.Contains(err.Error(), "requires a region") {
-		t.Fatalf("applyOpenSearchAuth() error = %v, want missing region", err)
-	}
-}
-
-func TestApplyOpenSearchAuthSigV4RequiresCredentials(t *testing.T) {
-	stubAWSConfig(t, aws.Config{Region: "us-east-2"}, nil)
-
-	err := applyOpenSearchAuth(context.Background(), config.OpenSearchConfig{
-		AuthType: "aws_sigv4",
-	}, newSigV4OSConfig())
-	if err == nil || !strings.Contains(err.Error(), "found no AWS credentials") {
-		t.Fatalf("applyOpenSearchAuth() error = %v, want missing credentials", err)
-	}
-}
-
-func TestApplyOpenSearchAuthSigV4CredentialRetrievalError(t *testing.T) {
-	stubAWSConfig(t, aws.Config{
-		Region:      "us-east-2",
-		Credentials: failingCredentialsProvider{},
-	}, nil)
-
-	err := applyOpenSearchAuth(context.Background(), config.OpenSearchConfig{
-		AuthType: "aws_sigv4",
-	}, newSigV4OSConfig())
-	if err == nil || !strings.Contains(err.Error(), "could not load AWS credentials") {
-		t.Fatalf("applyOpenSearchAuth() error = %v, want credential retrieval error", err)
-	}
-}
-
-func TestApplyOpenSearchAuthSigV4RejectsEmptyCredentials(t *testing.T) {
-	stubAWSConfig(t, aws.Config{
-		Region:      "us-east-2",
-		Credentials: emptyCredentialsProvider{},
-	}, nil)
-
-	err := applyOpenSearchAuth(context.Background(), config.OpenSearchConfig{
-		AuthType: "aws_sigv4",
-	}, newSigV4OSConfig())
-	if err == nil || !strings.Contains(err.Error(), "found no AWS credentials") {
-		t.Fatalf("applyOpenSearchAuth() error = %v, want empty credentials error", err)
-	}
-}
-
-func TestApplyOpenSearchAuthSigV4LoadError(t *testing.T) {
-	stubAWSConfig(t, aws.Config{}, errors.New("boom"))
-
-	err := applyOpenSearchAuth(context.Background(), config.OpenSearchConfig{
-		AuthType: "aws_sigv4",
-	}, newSigV4OSConfig())
-	if err == nil || !strings.Contains(err.Error(), "load AWS config") {
-		t.Fatalf("applyOpenSearchAuth() error = %v, want load error", err)
+	baseCfg := config.OpenSearchConfig{AuthType: "aws_sigv4"}
+	for _, tc := range []struct {
+		name    string
+		cfg     config.OpenSearchConfig
+		awsCfg  aws.Config
+		loadErr error
+		wantErr string
+	}{
+		{
+			name:    "missing region",
+			cfg:     baseCfg,
+			awsCfg:  aws.Config{Credentials: credentials.NewStaticCredentialsProvider("AKID", "SECRET", "")},
+			wantErr: "requires a region",
+		},
+		{
+			name:    "missing credentials",
+			cfg:     baseCfg,
+			awsCfg:  aws.Config{Region: "us-east-2"},
+			wantErr: "found no AWS credentials",
+		},
+		{
+			name:    "credential retrieval error",
+			cfg:     baseCfg,
+			awsCfg:  aws.Config{Region: "us-east-2", Credentials: failingCredentialsProvider{}},
+			wantErr: "could not load AWS credentials",
+		},
+		{
+			name:    "empty credentials",
+			cfg:     baseCfg,
+			awsCfg:  aws.Config{Region: "us-east-2", Credentials: emptyCredentialsProvider{}},
+			wantErr: "found no AWS credentials",
+		},
+		{
+			name:    "load error",
+			cfg:     baseCfg,
+			loadErr: errors.New("boom"),
+			wantErr: "load AWS config",
+		},
+		{
+			name:    "insecure skip verify",
+			cfg:     config.OpenSearchConfig{AuthType: "aws_sigv4", InsecureSkipVerify: true},
+			awsCfg:  aws.Config{Region: "us-east-2", Credentials: credentials.NewStaticCredentialsProvider("AKID", "SECRET", "")},
+			wantErr: "insecure_skip_verify",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			loadAWSConfig = func(context.Context, ...func(*awsconfig.LoadOptions) error) (aws.Config, error) {
+				return tc.awsCfg, tc.loadErr
+			}
+			err := applyOpenSearchAuth(context.Background(), tc.cfg, newSigV4OSConfig())
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("applyOpenSearchAuth() error = %v, want %q", err, tc.wantErr)
+			}
+		})
 	}
 }
