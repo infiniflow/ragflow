@@ -52,7 +52,9 @@ func (a *continuationAssembler) rendersOwnHTML() bool          { return false }
 // merge has to run inside assembleTable, before the grid and the item's cells
 // are built, or a cross-page continuation keeps one grid row per wrapped text
 // line (issue #18569). The page image here is blank, so no horizontal rule is
-// found and the pass decides on cell geometry and text alone.
+// found and the pass decides on cell geometry and text alone. The continuation
+// flag is what the page orchestrator stamps for a table at the top of a page
+// after the first.
 func TestAssembleTableMergesContinuationRows(t *testing.T) {
 	cells, boxes := realAssetPage13()
 	if got := len(GridRowBands(cells)); got != 15 {
@@ -69,7 +71,7 @@ func TestAssembleTableMergesContinuationRows(t *testing.T) {
 		page.Pix[i] = 0xff
 	}
 
-	item := assembleTable(context.Background(), 1, page, match, boxes, a)
+	item := assembleTable(doctype.WithTableContinuation(context.Background(), true), 1, page, match, boxes, a)
 
 	if got := len(GridRowBands(item.Cells)); got != 5 {
 		t.Fatalf("assembled table kept phantom rows: got %d row bands, want 5", got)
@@ -87,6 +89,13 @@ func TestAssembleTableMergesContinuationRows(t *testing.T) {
 	}
 	if maxR != 4 {
 		t.Fatalf("box annotations kept phantom rows: highest R is %d, want 4", maxR)
+	}
+
+	// Control: without the continuation flag the same table is assembled
+	// exactly as it is on main, one grid row per TSR component.
+	ordinary := assembleTable(context.Background(), 1, page, match, boxes, a)
+	if got := len(GridRowBands(ordinary.Cells)); got != 15 {
+		t.Fatalf("ordinary table changed: got %d row bands, want the 15 TSR components untouched", got)
 	}
 }
 
@@ -110,7 +119,7 @@ func TestMergeContinuationRowsSkipsRotatedCrops(t *testing.T) {
 
 	for _, angle := range []int{90, 180, 270} {
 		rot := doctype.TableRotation{Angle: angle, OrigW: 600, OrigH: 3000}
-		got := mergeContinuationRows(compact, compactBoxes, blank, rot, a)
+		got := mergeContinuationRows(compact, compactBoxes, blank, rot, true, a)
 		if bands := len(GridRowBands(got)); bands != 3 {
 			t.Fatalf("angle %d: row bands changed to %d, want the 3 TSR bands untouched", angle, bands)
 		}
@@ -119,13 +128,13 @@ func TestMergeContinuationRowsSkipsRotatedCrops(t *testing.T) {
 	// Control one: the same compact fixture upright keeps its three rows when
 	// the rendered rule is there, because a rule always keeps the boundary.
 	ruled := ruledPage(600, 3000, []int{20, 40, 60, 80})
-	if bands := len(GridRowBands(mergeContinuationRows(compact, compactBoxes, ruled, doctype.TableRotation{}, a))); bands != 3 {
+	if bands := len(GridRowBands(mergeContinuationRows(compact, compactBoxes, ruled, doctype.TableRotation{}, true, a))); bands != 3 {
 		t.Fatalf("upright ruled crop: row bands %d, want 3", bands)
 	}
 
 	// Control two: the upright real page still merges its phantom rows.
 	cells, boxes := realAssetPage13()
-	if bands := len(GridRowBands(mergeContinuationRows(cells, boxes, blank, doctype.TableRotation{}, a))); bands != 5 {
+	if bands := len(GridRowBands(mergeContinuationRows(cells, boxes, blank, doctype.TableRotation{}, true, a))); bands != 5 {
 		t.Fatalf("upright real page: row bands %d, want 5", bands)
 	}
 }

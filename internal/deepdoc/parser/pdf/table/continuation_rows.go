@@ -327,3 +327,35 @@ func maxFloat(a, b float64) float64 {
 	}
 	return b
 }
+
+// ContinuesFromPreviousPage reports whether the table at region is the tail of
+// a table that the previous page began. A page after the first whose topmost
+// content is the table is that tail; a table with a heading, a paragraph or any
+// other text above it starts on this page and is not one. A page whose only
+// content is the table is treated as a fresh table, because nothing tells it
+// apart from a table that simply fills the page.
+//
+// scale converts the box coordinates (PDF points) to the page pixels that the
+// DLA region is expressed in.
+func ContinuesFromPreviousPage(pageNum int, region pdf.DLARegion, boxes []pdf.TextBox, tableBoxes []int, scale float64) bool {
+	if pageNum == 0 {
+		return false
+	}
+	inTable := make(map[int]bool, len(tableBoxes))
+	for _, idx := range tableBoxes {
+		inTable[idx] = true
+	}
+	topmost := infFloat
+	for i, b := range boxes {
+		if inTable[i] || strings.TrimSpace(b.Text) == "" {
+			continue
+		}
+		if top := b.Top * scale; top < topmost {
+			topmost = top
+		}
+	}
+	if topmost == infFloat {
+		return false
+	}
+	return region.Y0 <= topmost
+}
