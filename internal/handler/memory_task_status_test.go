@@ -35,6 +35,7 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/testutil"
 	"ragflow/internal/permission"
+	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/service"
 )
 
@@ -101,6 +102,11 @@ func setupMemorySourceHTTP(t *testing.T) (*gin.Engine, *gorm.DB, *memorySourceHT
 		&entity.Memory{ID: "mem-other", Name: "Other", UserID: "user-2", TenantID: "user-2", MemoryType: dao.MemoryTypeRaw, StorageType: "table", EmbdID: "e", LLMID: "l", Permissions: "me", ForgettingPolicy: "FIFO"},
 	} {
 		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tenantID := range []string{"user-1", "user-2"} {
+		if err := testsupport.PrepareEnterprisePermissionFixture(db, tenantID, tenantID); err != nil {
 			t.Fatal(err)
 		}
 	}
