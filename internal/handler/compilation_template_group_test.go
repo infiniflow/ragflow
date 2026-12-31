@@ -191,57 +191,85 @@ func TestCompilationTemplateGroupHandlerRejectsMalformedSections(t *testing.T) {
 	} {
 		for _, operation := range []string{"create", "update"} {
 			t.Run(tc.name+"/"+operation, func(t *testing.T) {
-				db := setupGroupHandlerDB(t)
-				router := newCompilationTemplateGroupHandlerRouter()
-				var before entity.CompilationTemplate
-				var response groupSaveResponse
-				if operation == "create" {
-					response = postCompilationTemplateGroup(t, router, payload(tc.config))
-				} else {
-					created := postCompilationTemplateGroup(t, router, payload(validConfig))
-					if created.Code != int(common.CodeSuccess) {
-						t.Fatalf("create valid graph: %+v", created)
-					}
-					id, _ := created.Data["id"].(string)
-					if err := db.Where("group_id = ?", id).Take(&before).Error; err != nil {
-						t.Fatal(err)
-					}
-					response = putCompilationTemplateGroup(t, router, id, payload(tc.config))
-				}
-				if response.Code != int(common.CodeDataError) || response.Message != tc.message {
-					// Include the actual saved compiler input when the regression
-					// accepts bad configuration, so the failure shows its effect.
-					var saved entity.CompilationTemplate
-					if err := db.Take(&saved).Error; err == nil {
-						_, edgePrompt := structure.HypergraphPrompts(map[string]any(saved.Config), "en")
-						t.Logf("persisted config=%v; edge extraction enabled=%v", saved.Config, edgePrompt != "")
-					}
-					t.Fatalf("response = code:%d message:%q, want data error %q", response.Code, response.Message, tc.message)
-				}
-				var count int64
-				if err := db.Model(&entity.CompilationTemplate{}).Count(&count).Error; err != nil {
-					t.Fatal(err)
-				}
-				if operation == "create" {
-					var groupCount int64
-					if err := db.Model(&entity.CompilationTemplateGroup{}).Count(&groupCount).Error; err != nil {
-						t.Fatal(err)
-					}
-					if count != 0 || groupCount != 0 {
-						t.Fatalf("rejected create persisted %d templates and %d groups", count, groupCount)
-					}
-				} else {
-					var after entity.CompilationTemplate
-					if err := db.Take(&after, "id = ?", before.ID).Error; err != nil {
-						t.Fatal(err)
-					}
-					oldConfig, _ := json.Marshal(before.Config)
-					newConfig, _ := json.Marshal(after.Config)
-					if count != 1 || string(oldConfig) != string(newConfig) {
-						t.Fatalf("rejected update changed saved configuration: before=%s after=%s count=%d", oldConfig, newConfig, count)
-					}
-				}
+				assertMalformedSectionRejected(t, operation, payload(validConfig), payload(tc.config), tc.message)
 			})
 		}
+	}
+}
+
+func assertMalformedSectionRejected(t *testing.T, operation, validBody, invalidBody, message string) {
+	t.Helper()
+	db := setupGroupHandlerDB(t)
+	router := newCompilationTemplateGroupHandlerRouter()
+	before, response := saveMalformedSectionCase(t, db, router, operation, validBody, invalidBody)
+	if response.Code != int(common.CodeDataError) || response.Message != message {
+		// Include the actual saved compiler input when the regression
+		// accepts bad configuration, so the failure shows its effect.
+		logPersistedMalformedSection(t, db)
+		t.Fatalf("response = code:%d message:%q, want data error %q", response.Code, response.Message, message)
+	}
+	assertMalformedSectionStoreUnchanged(t, db, operation, before)
+}
+
+func saveMalformedSectionCase(t *testing.T, db *gorm.DB, router *gin.Engine, operation, validBody, invalidBody string) (entity.CompilationTemplate, groupSaveResponse) {
+	t.Helper()
+	if operation == "create" {
+		return entity.CompilationTemplate{}, postCompilationTemplateGroup(t, router, invalidBody)
+	}
+	created := postCompilationTemplateGroup(t, router, validBody)
+	if created.Code != int(common.CodeSuccess) {
+		t.Fatalf("create valid graph: %+v", created)
+	}
+	id, _ := created.Data["id"].(string)
+	var before entity.CompilationTemplate
+	if err := db.Where("group_id = ?", id).Take(&before).Error; err != nil {
+		t.Fatal(err)
+	}
+	return before, putCompilationTemplateGroup(t, router, id, invalidBody)
+}
+
+func logPersistedMalformedSection(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	var saved entity.CompilationTemplate
+	if err := db.Take(&saved).Error; err == nil {
+		_, edgePrompt := structure.HypergraphPrompts(map[string]any(saved.Config), "en")
+		t.Logf("persisted config=%v; edge extraction enabled=%v", saved.Config, edgePrompt != "")
+	}
+}
+
+func assertMalformedSectionStoreUnchanged(t *testing.T, db *gorm.DB, operation string, before entity.CompilationTemplate) {
+	t.Helper()
+	var count int64
+	if err := db.Model(&entity.CompilationTemplate{}).Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if operation == "create" {
+		assertRejectedCreatePersistedNothing(t, db, count)
+		return
+	}
+	assertRejectedUpdateKeptConfig(t, db, before, count)
+}
+
+func assertRejectedCreatePersistedNothing(t *testing.T, db *gorm.DB, templateCount int64) {
+	t.Helper()
+	var groupCount int64
+	if err := db.Model(&entity.CompilationTemplateGroup{}).Count(&groupCount).Error; err != nil {
+		t.Fatal(err)
+	}
+	if templateCount != 0 || groupCount != 0 {
+		t.Fatalf("rejected create persisted %d templates and %d groups", templateCount, groupCount)
+	}
+}
+
+func assertRejectedUpdateKeptConfig(t *testing.T, db *gorm.DB, before entity.CompilationTemplate, count int64) {
+	t.Helper()
+	var after entity.CompilationTemplate
+	if err := db.Take(&after, "id = ?", before.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	oldConfig, _ := json.Marshal(before.Config)
+	newConfig, _ := json.Marshal(after.Config)
+	if count != 1 || string(oldConfig) != string(newConfig) {
+		t.Fatalf("rejected update changed saved configuration: before=%s after=%s count=%d", oldConfig, newConfig, count)
 	}
 }
