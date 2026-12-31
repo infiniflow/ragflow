@@ -637,30 +637,32 @@ export function useInstanceSave({
   const { t: tSetting } = useTranslate('setting');
   const [saving, setSaving] = useState(false);
 
-  const save = useCallback(async () => {
-    if (saving) return;
+  /** Resolves to whether the instance was saved. */
+  const save = useCallback(async (): Promise<boolean> => {
+    if (saving) return false;
     setSaving(true);
     try {
-      if (!(await validate())) return;
+      if (!(await validate())) return false;
       const payload = getSavePayload();
       if (!payload) {
         message.info(tSetting('noChangesToSave'));
-        return;
+        return false;
       }
       if (isDraft && existingNames?.has(payload.instanceName)) {
         message.error(tSetting('instanceNameExists'));
-        return;
+        return false;
       }
 
       const ret =
         payload.apiKind === 'add'
           ? await addProviderInstance(payload.payload as any)
           : await updateProviderInstance(payload.payload as any);
-      if (ret?.code !== 0) return;
+      if (ret?.code !== 0) return false;
       if (payload.apiKind === 'update') {
         markSaved();
       }
       onSaved?.(payload);
+      return true;
     } finally {
       setSaving(false);
     }

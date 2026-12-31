@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -148,15 +149,16 @@ func TestTrackProgress_PassesThroughReturnValue(t *testing.T) {
 // --- WithTimeout ---
 
 func TestWithTimeout_Success(t *testing.T) {
-	ctx := t.Context()
-	err := WithTimeout(ctx, 50*time.Millisecond, func(ctx context.Context) error {
-		// simulate fast work
-		time.Sleep(5 * time.Millisecond)
-		return nil
+	synctest.Test(t, func(t *testing.T) {
+		err := WithTimeout(t.Context(), 50*time.Millisecond, func(ctx context.Context) error {
+			// simulate fast work
+			time.Sleep(5 * time.Millisecond)
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("expected nil error, got %v", err)
+		}
 	})
-	if err != nil {
-		t.Fatalf("expected nil error, got %v", err)
-	}
 }
 
 func TestWithTimeout_Timeout(t *testing.T) {

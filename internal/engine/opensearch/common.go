@@ -18,7 +18,6 @@ package opensearch
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -38,18 +37,8 @@ func (e *indexNotFoundError) Error() string {
 	return fmt.Sprintf("index not found: %s", e.index)
 }
 
-// isIndexNotFoundBody reports whether a 404 search error body carries an
-// index_not_found_exception (as opposed to an unrelated 404).
-func isIndexNotFoundBody(body []byte) bool {
-	var failure struct {
-		Error struct {
-			Type string `json:"type"`
-		} `json:"error"`
-	}
-	return json.Unmarshal(body, &failure) == nil && failure.Error.Type == "index_not_found_exception"
-}
-
 func (e *Engine) dropIndex(ctx context.Context, indexName string) error {
+	defer e.chunkMappings.Forget(indexName)
 	if indexName == "" {
 		return fmt.Errorf("index name cannot be empty")
 	}

@@ -18,13 +18,17 @@ import BackButton from '@/components/back-button';
 import { OntologyModelsSheet } from '@/components/ontology-models-sheet';
 import { RAGFlowAvatar } from '@/components/ragflow-avatar';
 import { SidebarPageFrame } from '@/components/sidebar-page-frame';
+import { autoSelectFirstAvailableView } from '@/ee/constants/feature-flags';
 import { useNavigatePage } from '@/hooks/logic-hooks/navigate-hooks';
-import { useFetchKnowledgeBaseConfiguration } from '@/hooks/use-knowledge-request';
+import {
+  useCompilationPresence,
+  useFetchKnowledgeBaseConfiguration,
+} from '@/hooks/use-knowledge-request';
 import { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router';
 
-import { StructureKinds, ViewMode } from './constants';
+import { firstAvailableViewMode, StructureKinds, ViewMode } from './constants';
 import { DatasetStructureView } from './dataset-structure-view';
 import { LlmWikiView } from './llm-wiki-view';
 import { NavTreeView } from './nav-tree-view';
@@ -35,11 +39,22 @@ export default function Compilation() {
   const { id } = useParams();
   const { navigateToDataFile } = useNavigatePage();
   const { data: knowledgeBase } = useFetchKnowledgeBaseConfiguration();
-  const [viewMode, setViewMode] = useState<ViewMode>(ViewMode.LlmWiki);
+  const presence = useCompilationPresence();
+  const [selectedViewMode, setSelectedViewMode] = useState<ViewMode | null>(
+    null,
+  );
   const [artifactsOpen, setArtifactsOpen] = useState(true);
 
+  // Until the user picks a view, the enterprise page opens the first artifact
+  // that actually has data once presence is known; community keeps the wiki
+  // view default (empty state).
+  const viewMode =
+    selectedViewMode ??
+    (autoSelectFirstAvailableView ? firstAvailableViewMode(presence) : null) ??
+    ViewMode.LlmWiki;
+
   const handleViewModeChange = useCallback((value: ViewMode) => {
-    setViewMode(value);
+    setSelectedViewMode(value);
   }, []);
 
   const handleBack = useCallback(() => {

@@ -31,6 +31,7 @@ import (
 	"testing"
 	"time"
 
+	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/elasticsearch"
@@ -39,6 +40,35 @@ import (
 	"ragflow/internal/server/config"
 	"ragflow/internal/tokenizer"
 )
+
+func queryMemoryMessageStrategy(ctx context.Context, svc *MemoryService, memories []*entity.Memory, filterDict, params map[string]interface{}, explicitTypes bool) ([]map[string]interface{}, common.ErrorCode, error) {
+	topN, offset := memorySearchPageBounds(params)
+	question := strings.TrimSpace(memoryStringParam(params["query"]))
+	messageTypes, err := memoryMessageTypes(filterDict["message_type"])
+	if err != nil {
+		return nil, common.CodeArgumentError, err
+	}
+	validity, err := parseMemoryValidityFilter(params)
+	if err != nil {
+		return nil, common.CodeArgumentError, err
+	}
+	condition := make(map[string]interface{}, len(filterDict))
+	for k, v := range filterDict {
+		condition[k] = v
+	}
+	condition["status"] = 1
+	condition["must_not"] = memoryMessageExclusions(len(messageTypes) == 0)
+	if memoryValidityPushdownSupported(svc.docEngine) {
+		for k, v := range validity.numericConditions(true) {
+			condition[k] = v
+		}
+	}
+	var allowedTypes map[string]struct{}
+	if explicitTypes && len(messageTypes) > 0 {
+		allowedTypes = memoryTypeSet(messageTypes)
+	}
+	return svc.searchMemoryStrategy(ctx, memories, messageTypes, condition, allowedTypes, explicitTypes, validity, question, topN, offset, params, memoryFactsSearchOptions{rerank: memoryFactsRerankOption{mode: memoryRerankSingle}})
+}
 
 // TestMemoryGraphWriteSideAgainstRealES proves the write side end to end on a
 // real Elasticsearch: the rows a memory ingest produces are read back from the
@@ -812,7 +842,7 @@ func TestMemoryTimeFiltersAgainstRealES(t *testing.T) {
 	svc := &MemoryService{docEngine: backend}
 	recall := func(t *testing.T, params map[string]interface{}, want ...string) {
 		t.Helper()
-		rows, code, err := svc.queryMessage(ctx, []*entity.Memory{mem}, map[string]interface{}{
+		rows, code, err := queryMemoryMessageStrategy(ctx, svc, []*entity.Memory{mem}, map[string]interface{}{
 			"message_type": []string{"memory_facts"},
 		}, params, true)
 		if err != nil || code != 0 {
@@ -1134,8 +1164,29 @@ func TestMemoryRetrievalAgainstRealES(t *testing.T) {
 
 	svc := NewMemoryService(nil, esEngine)
 
+	t.Run("blank search browses visible messages by date", func(t *testing.T) {
+		seedUnifiedSearchMemory(t, mem.ID, mem.TenantID, dao.MemoryTypeFacts, mem.EmbdID, nil)
+		search := NewMemoryService(dao.DB, esEngine)
+		rows, code, err := search.SearchMessages(ctx, MemorySearchRequest{
+			MemoryIDs: []string{mem.ID}, Query: "  ", UserID: "u-1",
+		})
+		if err != nil || code != common.CodeSuccess || len(rows) != 10 {
+			t.Fatalf("browse: got %d messages, code=%v err=%v", len(rows), code, err)
+		}
+		if fmt.Sprint(rows[0]["message_id"]) != "202" {
+			t.Fatalf("expected newest raw message first, got %v", rows[0])
+		}
+		for _, row := range rows {
+			switch row["message_type"] {
+			case "raw", "memory_facts", memoryObservationType:
+			default:
+				t.Fatalf("unexpected derived message: %v", row)
+			}
+		}
+	})
+
 	t.Run("default omits supplemental rows", func(t *testing.T) {
-		rows, code, err := svc.queryMessage(ctx, []*entity.Memory{mem}, map[string]interface{}{
+		rows, code, err := queryMemoryMessageStrategy(ctx, svc, []*entity.Memory{mem}, map[string]interface{}{
 			"message_type": []string{"memory_facts", memoryObservationType},
 		}, map[string]interface{}{
 			"query": "alpha zephyr", "fusion": "rrf", "arms": "bm25", "top_n": 10,
@@ -1165,7 +1216,7 @@ func TestMemoryRetrievalAgainstRealES(t *testing.T) {
 			{[]string{memoryEntityMessageType}, false, map[string]bool{memoryEntityMessageType: true}},
 			{[]string{memoryLinkMessageType}, false, map[string]bool{memoryLinkMessageType: true}},
 		} {
-			rows, code, err := svc.queryMessage(ctx, []*entity.Memory{mem}, map[string]interface{}{
+			rows, code, err := queryMemoryMessageStrategy(ctx, svc, []*entity.Memory{mem}, map[string]interface{}{
 				"message_type": tc.types,
 			}, map[string]interface{}{
 				"query": "alpha zephyr", "fusion": "rrf", "arms": "bm25", "top_n": 10,
@@ -1192,7 +1243,7 @@ func TestMemoryRetrievalAgainstRealES(t *testing.T) {
 	t.Run("cross-date pagination is stable", func(t *testing.T) {
 		var collected []string
 		for _, offset := range []int{0, 6, 2, 4, 8} {
-			rows, code, err := svc.queryMessage(ctx, []*entity.Memory{mem}, map[string]interface{}{
+			rows, code, err := queryMemoryMessageStrategy(ctx, svc, []*entity.Memory{mem}, map[string]interface{}{
 				"message_type": []string{"memory_facts"},
 			}, map[string]interface{}{
 				"query": "alpha zephyr", "fusion": "rrf", "arms": "bm25", "top_n": 2, "offset": offset,
@@ -1218,7 +1269,7 @@ func TestMemoryRetrievalAgainstRealES(t *testing.T) {
 	})
 
 	t.Run("on-demand overview attaches raw leads lazily", func(t *testing.T) {
-		page0, code, err := svc.queryMessage(ctx, []*entity.Memory{mem}, map[string]interface{}{
+		page0, code, err := queryMemoryMessageStrategy(ctx, svc, []*entity.Memory{mem}, map[string]interface{}{
 			"message_type": []string{"memory_facts"},
 		}, map[string]interface{}{
 			"query": "alpha zephyr", "fusion": "rrf", "arms": "bm25", "top_n": 2, "offset": 0, "overview_quota": 2,
@@ -1232,7 +1283,7 @@ func TestMemoryRetrievalAgainstRealES(t *testing.T) {
 				t.Fatalf("overview row missing lazy raw excerpt: %v", row)
 			}
 		}
-		page1, code, err := svc.queryMessage(ctx, []*entity.Memory{mem}, map[string]interface{}{
+		page1, code, err := queryMemoryMessageStrategy(ctx, svc, []*entity.Memory{mem}, map[string]interface{}{
 			"message_type": []string{"memory_facts"},
 		}, map[string]interface{}{
 			"query": "alpha zephyr", "fusion": "rrf", "arms": "bm25", "top_n": 2, "offset": 2, "overview_quota": 2,
@@ -1251,7 +1302,7 @@ func TestMemoryRetrievalAgainstRealES(t *testing.T) {
 		capped := NewMemoryService(nil, esEngine, WithMemoryConfig(config.MemoryConfig{Retrieval: config.MemoryRetrievalConfig{
 			ArmCandidateCap: 2, FusionPoolCap: 3, RerankPoolCap: 3,
 		}}))
-		rows, code, err := capped.queryMessage(ctx, []*entity.Memory{mem}, map[string]interface{}{
+		rows, code, err := queryMemoryMessageStrategy(ctx, capped, []*entity.Memory{mem}, map[string]interface{}{
 			"message_type": []string{"memory_facts"},
 		}, map[string]interface{}{
 			"query": "alpha zephyr", "fusion": "rrf", "arms": "bm25", "top_n": 10,
@@ -1462,7 +1513,7 @@ func TestMemoryGraphDeploymentAgainstRealES(t *testing.T) {
 				!slices.Equal(decodeMemoryRowMeta(entityResult.Chunks[0]["meta"]).SourceMessageIDs, []int64{51, 52}) {
 				t.Fatalf("entity with unique sources not stored: %+v, %v", entityResult, err)
 			}
-			links, code, err := current.queryMessage(ctx, []*entity.Memory{mem},
+			links, code, err := queryMemoryMessageStrategy(ctx, current, []*entity.Memory{mem},
 				map[string]interface{}{"memory_id": []string{mem.ID}, "message_type": []string{memoryLinkMessageType}},
 				map[string]interface{}{"top_n": 30}, true)
 			if err != nil {

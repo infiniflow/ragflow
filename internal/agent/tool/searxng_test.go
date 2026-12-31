@@ -120,28 +120,58 @@ func TestSearXNGInfoMatchesPythonModelSchema(t *testing.T) {
 	if info.Desc != searxngToolDescription {
 		t.Fatalf("Desc = %q, want Python description", info.Desc)
 	}
-	jsonSchema, err := info.ParamsOneOf.ToJSONSchema()
-	if err != nil {
-		t.Fatalf("ToJSONSchema: %v", err)
+	props := assertSearchToolSchema(t, info, "searxng_search", []string{"query", "searxng_url"}, []string{"query"})
+	if _, leaked := props["top_n"]; leaked {
+		t.Fatalf("schema leaked node config top_n: %#v", props)
 	}
-	raw, err := json.Marshal(jsonSchema)
-	if err != nil {
-		t.Fatalf("marshal schema: %v", err)
-	}
-	schemaText := string(raw)
-	for _, key := range []string{`"query"`, `"searxng_url"`, `"required":["query"]`} {
-		if !strings.Contains(schemaText, key) {
-			t.Fatalf("schema missing %s: %s", key, schemaText)
+}
+
+func TestSearXNGURLPrecedence(t *testing.T) {
+	t.Setenv("SEARXNG_URL", "  https://default.example.com  ")
+	for _, tc := range []struct {
+		node, argument, want string
+	}{
+		{" https://node.example.com ", "https://arg.example.com", "https://node.example.com"},
+		{" ", " https://arg.example.com ", "https://arg.example.com"},
+		{"", " ", "https://default.example.com"},
+		{"", "", "https://default.example.com"},
+	} {
+		searchTool := newSearXNGToolWithDefaults(nil, searxngParams{SearXNGURL: tc.node})
+		var resolved string
+		searchTool.resolve = func(rawURL string) (string, net.IP, error) {
+			resolved = rawURL
+			return "", nil, ErrSSRFBlocked
+		}
+		args, err := json.Marshal(searxngParams{Query: "ragflow", SearXNGURL: tc.argument})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = searchTool.InvokableRun(t.Context(), string(args))
+		if resolved != tc.want || !errors.Is(err, ErrSSRFBlocked) {
+			t.Errorf("node %q, argument %q: resolved %q, err %v, want %q and ErrSSRFBlocked", tc.node, tc.argument, resolved, err, tc.want)
 		}
 	}
-	if strings.Contains(schemaText, `"top_n"`) {
-		t.Fatalf("schema leaked node config top_n: %s", schemaText)
+}
+
+func TestSearXNGSearchWithEnvironmentURL(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/search" || r.URL.Query().Get("q") != "ragflow" {
+			t.Errorf("unexpected request: %s", r.URL)
+		}
+		_, _ = w.Write([]byte(`{"results":[{"title":"RAGFlow"}]}`))
+	}))
+	defer server.Close()
+	t.Setenv("SEARXNG_URL", server.URL)
+	searchTool := newLocalSearXNGTool(t, defaultSearXNGParams())
+	out, err := searchTool.InvokableRun(t.Context(), `{"query":"ragflow"}`)
+	if err != nil || out != `{"results":[{"title":"RAGFlow"}]}` {
+		t.Fatalf("InvokableRun = %s, %v", out, err)
 	}
 }
 
 func TestSearXNGEmptyTryRunInputsSkipRequest(t *testing.T) {
 	ctx := t.Context()
-	t.Parallel()
+	t.Setenv("SEARXNG_URL", "")
 
 	searchTool := NewSearXNGTool()
 	var resolves atomic.Int32

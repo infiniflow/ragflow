@@ -23,7 +23,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"ragflow/internal/service/datasetartifact"
 	"slices"
 	"sort"
 	"strings"
@@ -85,8 +84,8 @@ type TemplateListItem struct {
 	Description string         `json:"description"`
 	Kind        string         `json:"kind"`
 	Config      entity.JSONMap `json:"config"`
-	CreateTime  string         `json:"create_time,omitempty"`
-	UpdateTime  string         `json:"update_time,omitempty"`
+	CreateTime  *int64         `json:"create_time,omitempty"`
+	UpdateTime  *int64         `json:"update_time,omitempty"`
 }
 
 // BuiltinTemplate is the palette representation of a built-in template,
@@ -235,7 +234,7 @@ func ValidateOntologyTemplate(configMap map[string]interface{}) error {
 			name:    name,
 			aliases: splitTemplateValues(f["aliases"]),
 		})
-		if parents := datasetartifact.SplitTypeList(yamlStr(f["parent"])); len(parents) > 0 {
+		if parents := utility.SplitTypeList(yamlStr(f["parent"])); len(parents) > 0 {
 			parentOf[name] = parents
 		}
 	}
@@ -292,7 +291,7 @@ func ValidateOntologyTemplate(configMap map[string]interface{}) error {
 			// Infer from the declaration: a range naming a declared entity is an
 			// object property, anything else a datatype property.
 			kind = "datatype"
-			for _, r := range datasetartifact.SplitTypeList(rangeRaw) {
+			for _, r := range utility.SplitTypeList(rangeRaw) {
 				if entities[r] {
 					kind = "object"
 					break
@@ -302,18 +301,18 @@ func ValidateOntologyTemplate(configMap map[string]interface{}) error {
 
 		switch kind {
 		case "object":
-			if len(datasetartifact.SplitTypeList(domain)) == 0 {
+			if len(utility.SplitTypeList(domain)) == 0 {
 				return fmt.Errorf("object property %q declares no domain", name)
 			}
-			if len(datasetartifact.SplitTypeList(rangeRaw)) == 0 {
+			if len(utility.SplitTypeList(rangeRaw)) == 0 {
 				return fmt.Errorf("object property %q declares no range", name)
 			}
-			for _, d := range datasetartifact.SplitTypeList(domain) {
+			for _, d := range utility.SplitTypeList(domain) {
 				if !entities[d] {
 					return fmt.Errorf("property %q declares unknown domain entity %q", name, d)
 				}
 			}
-			for _, r := range datasetartifact.SplitTypeList(rangeRaw) {
+			for _, r := range utility.SplitTypeList(rangeRaw) {
 				if !entities[r] {
 					return fmt.Errorf("property %q declares unknown range entity %q", name, r)
 				}
@@ -330,10 +329,10 @@ func ValidateOntologyTemplate(configMap map[string]interface{}) error {
 				return fmt.Errorf("object property %q declares required, which only applies to datatype properties", name)
 			}
 		case "datatype":
-			if len(datasetartifact.SplitTypeList(domain)) == 0 {
+			if len(utility.SplitTypeList(domain)) == 0 {
 				return fmt.Errorf("datatype property %q declares no domain", name)
 			}
-			for _, d := range datasetartifact.SplitTypeList(domain) {
+			for _, d := range utility.SplitTypeList(domain) {
 				if !entities[d] {
 					return fmt.Errorf("property %q declares unknown domain entity %q", name, d)
 				}
@@ -685,13 +684,9 @@ func loadBuiltinTemplates() ([]*BuiltinTemplate, error) {
 	if err != nil {
 		return nil, err
 	}
-	extra, err := additionalBuiltinTemplates()
-	if err != nil {
-		return nil, err
-	}
-	return slices.DeleteFunc(append(templates, extra...), func(template *BuiltinTemplate) bool {
+	return slices.DeleteFunc(templates, func(template *BuiltinTemplate) bool {
 		_, err := kccommon.KindToVariant(template.Kind)
-		return err != nil
+		return err != nil || kccommon.RequireCompilationFeature(template.Kind) != nil
 	}), nil
 }
 
@@ -718,8 +713,8 @@ func BuiltinTemplateByID(id string) (*BuiltinTemplate, error) {
 	return nil, fmt.Errorf("compilation template %q not found", id)
 }
 
-// builtinTemplateDoc is one built-in template YAML file. The template id is the
-// file stem, so a file holds exactly one template.
+// builtinTemplateDoc is one built-in template YAML file. The template ID is the
+// file stem without the edition suffix.
 type builtinTemplateDoc struct {
 	Kind        string                 `yaml:"kind"`
 	DisplayName string                 `yaml:"display_name"`
@@ -752,7 +747,7 @@ func loadBuiltinTemplatesFromFS(files fs.FS) ([]*BuiltinTemplate, error) {
 			continue
 		}
 		templates = append(templates, &BuiltinTemplate{
-			ID:          strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name())),
+			ID:          strings.TrimSuffix(strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name())), "-ee"),
 			Kind:        doc.Kind,
 			DisplayName: doc.DisplayName,
 			Description: doc.Description,

@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -30,6 +31,7 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/agent/runtime"
+	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/schema"
@@ -196,16 +198,13 @@ func cropTitleChunkMaps(chunks []map[string]any, crop func([]schema.ChunkDoc) []
 		// builder. Mark them for the shared crop helper without extending
 		// ID trust to General/Token chunks decoded from upstream input.
 		if docs[i].ID != "" {
-			if docs[i].Extra == nil {
-				docs[i].Extra = make(map[string]json.RawMessage)
-			}
-			docs[i].Extra[titleMediaContextIDKey] = json.RawMessage("true")
+			docs[i].SetField(titleMediaContextIDKey, true)
 		}
 	}
 	cropped := crop(docs)
 	for i := range cropped {
 		clearStructuralLayout(&cropped[i])
-		delete(cropped[i].Extra, titleMediaContextIDKey)
+		delete(cropped[i].Fields, titleMediaContextIDKey)
 	}
 	return schema.ChunkDocsToMaps(cropped)
 }
@@ -373,7 +372,7 @@ func (c *TokenChunkerComponent) mergeByTokenSize(text string, delimPattern, chil
 			// units. A unit that still exceeds the budget is re-split by the
 			// hard-cap expansion in mergeUnits (sentence boundaries first,
 			// hard token-split fallback), so no chunk ever exceeds the target.
-			parts := sentenceDelimiter.Split(sec, -1)
+			parts := splitBalancedDropped(sec, sentenceDelimiter)
 			hadPart := false
 			for _, part := range parts {
 				// Keep the raw split fragment, including any inter-line
@@ -459,10 +458,11 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, db *gorm.
 					perItem[i] = splitTokenTable(items[i], c.param.ChunkTokenSize, upstream.DocID)
 					continue
 				}
-				perItem[i] = chunkFromItem(items[i], delimPattern, !customDelim)
 				src := items[i]
+				pattern := itemDelimiterPattern(src, delimPattern)
+				perItem[i] = chunkFromItem(src, pattern, !customDelim)
 				if customDelim && itemDocType(src) == "text" {
-					dropFigureDelimiters(&src, src.Text, delimPattern)
+					dropFigureDelimiters(&src, src.Text, pattern)
 				}
 				splitFigures(src, perItem[i])
 			}
@@ -516,9 +516,9 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, db *gorm.
 		if strings.TrimSpace(removeTag(schema.ContextualText(m))) == "" && !hasMediaPayload(m) {
 			continue
 		}
-		if m.Extra != nil {
-			delete(m.Extra, entity.DOCXCellContextKey)
-			delete(m.Extra, entity.SlideVisionContextKey)
+		if m.Fields != nil {
+			delete(m.Fields, entity.DOCXCellContextKey)
+			delete(m.Fields, entity.SlideVisionContextKey)
 		}
 		materialized = append(materialized, materializeMediaContext(m))
 	}
@@ -535,6 +535,19 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, db *gorm.
 // ---------------------------------------------------------------------------
 // JSON-payload internals
 // ---------------------------------------------------------------------------
+
+// Primary delimiters in code are literal. Only non-custom mode
+// enforces the token cap via mergeUnitsWithSources.
+func itemDelimiterPattern(src schema.ChunkDoc, pattern *regexp.Regexp) *regexp.Regexp {
+	if src.Layout == "code" {
+		return nil
+	}
+	return pattern
+}
+
+func isProseItem(item schema.ChunkDoc) bool {
+	return itemDocType(item) == "text" && tableDataOf(item) == nil && item.Layout != "code"
+}
 
 // Parser item boundaries separate paragraphs. Custom delimiters separate chunks.
 func mergeCustomDelimiterItems(items []schema.ChunkDoc, perItem [][]schema.ChunkDoc, pattern *regexp.Regexp, maxDelimiterBytes int) []schema.ChunkDoc {
@@ -554,7 +567,8 @@ func mergeCustomDelimiterItems(items []schema.ChunkDoc, perItem [][]schema.Chunk
 		}
 	}
 	for i, pieces := range perItem {
-		if itemDocType(items[i]) != "text" || tableDataOf(items[i]) != nil {
+		// Keep code out of the prose buffer and cross-item delimiter matches.
+		if !isProseItem(items[i]) {
 			flush()
 			out = append(out, pieces...)
 			continue
@@ -653,11 +667,19 @@ func mergeChunkMetadata(dst *schema.ChunkDoc, src schema.ChunkDoc) bool {
 	return true
 }
 
+func valuesConflict[T comparable](a, b *T) bool {
+	return a != nil && b != nil && *a != *b
+}
+
+func chunkMergeBlocked(prev, next schema.ChunkDoc, threshold float64) bool {
+	return float64(intValue(prev.TKNums)) > threshold || chunkExtraConflicts(prev, next)
+}
+
 func metadataConflicts(dst, src schema.ChunkDoc) bool {
 	// Conflicting scalar metadata needs separate chunks to remain representable.
-	if (dst.PageNumber != nil && src.PageNumber != nil && *dst.PageNumber != *src.PageNumber) ||
-		(dst.SheetIndex != nil && src.SheetIndex != nil && *dst.SheetIndex != *src.SheetIndex) ||
-		(dst.MediaRef != nil && src.MediaRef != nil && *dst.MediaRef != *src.MediaRef) {
+	if chunkExtraConflicts(dst, src) || valuesConflict(dst.PageNumber, src.PageNumber) ||
+		valuesConflict(dst.SheetIndex, src.SheetIndex) ||
+		valuesConflict(dst.MediaRef, src.MediaRef) {
 		return true
 	}
 	for _, pair := range [][2]string{
@@ -668,8 +690,8 @@ func metadataConflicts(dst, src schema.ChunkDoc) bool {
 			return true
 		}
 	}
-	for key, value := range src.Extra {
-		if existing, ok := dst.Extra[key]; ok && string(existing) != string(value) {
+	for key, value := range src.Fields {
+		if existing, ok := dst.Fields[key]; ok && !reflect.DeepEqual(existing, value) {
 			return true
 		}
 	}
@@ -794,7 +816,8 @@ func buildChunkDoc(it schema.ChunkDoc, ckType, text, ctxAbove, ctxBelow string) 
 		PageNumber:   it.PageNumber,
 		Sheet:        it.Sheet,
 		SheetIndex:   it.SheetIndex,
-		Extra:        cloneExtra(it.Extra),
+		Extra:        common.DeepCopyMap(it.Extra),
+		Fields:       common.DeepCopyMap(it.Fields),
 	}
 	// buildChunkDoc rewrites every unit to its content type, so the parser's
 	// block-kind assertion no longer applies to the emitted chunk.
@@ -1017,7 +1040,7 @@ func mergeUnitsWithSources(units []schema.ChunkDoc, target int, overlapPct float
 		prev := &merged[prevIdx]
 		// UNDER_CAP: a projected join that would exceed target starts a fresh
 		// chunk. The scaled threshold reserves room for the overlap prefix.
-		startNew := float64(intValue(prev.TKNums)) > threshold || intValue(prev.TKNums)+tk > target
+		startNew := intValue(prev.TKNums)+tk > target || chunkMergeBlocked(*prev, ck, threshold)
 		if !startNew {
 			// The hard cap must hold on the ACTUAL joined text: joinSep (e.g.
 			// "\n" on the JSON path) can add tokens beyond the running sum, so
@@ -1091,6 +1114,7 @@ func mergeUnitsWithSources(units []schema.ChunkDoc, target int, overlapPct float
 			continue
 		}
 		// Merge into the previous chunk, maintaining the running token sum.
+		inheritChunkExtra(prev, ck)
 		prevVisLen := 0
 		if tracked {
 			prevVisLen = len(visibleSourceText(prev.Text))
@@ -1310,7 +1334,7 @@ func splitSentencesLossless(text string) []string {
 	if text == "" {
 		return nil
 	}
-	idxs := sentenceDelimiter.FindAllStringIndex(text, -1)
+	idxs := findBalancedSplitIndices(text, sentenceDelimiter)
 	var out []string
 	prev := 0
 	for _, idx := range idxs {
@@ -1333,12 +1357,13 @@ func splitSentencesLossless(text string) []string {
 // where the former loop re-encoded a shrinking remainder every round and went
 // quadratic on long boundary-less inputs. Pieces concatenate back to the input
 // exactly, and every cut lands on an original token boundary, so a piece is a
-// true byte prefix of the remainder (a cut may leave raw UTF-8 continuation
-// bytes at the tail when the boundary splits a multibyte rune; the next
-// piece's head repairs them). A token cut never lands inside a @@...##
-// coordinate tag: the cut is extended past the closing "##" when the budget
-// allows, otherwise backed off to before the "@@" — so a tag is never split
-// across two pieces.
+// true byte prefix of the remainder. A token cut never lands inside a
+// multibyte rune, which cl100k often spreads over two or three tokens: each
+// piece is indexed on its own, so half a rune would become U+FFFD and the
+// character would be lost. The cut backs off to the last token boundary
+// between two runes. It never lands inside a @@...## coordinate tag either:
+// the cut is extended past the closing "##" when the budget allows, otherwise
+// backed off to before the "@@" — so a tag is never split across two pieces.
 //
 // When the encoder is unavailable, hardSplitPieceByteLoop (the former
 // per-round-trim loop) takes over and degrades to byte-length trimming.
@@ -1356,8 +1381,45 @@ func hardSplitPiece(text string, docType string, target int) []schema.ChunkDoc {
 		return []schema.ChunkDoc{{Text: text, DocType: docType, TKNums: intPtr(tokenizeStr(text))}}
 	}
 
-	// offsets[i] = byte length of the first i tokens decoded. Token ids repeat
-	// heavily in natural text, so per-id byte lengths are memoized.
+	offsets := tokenByteOffsets(tokens)
+	if offsets[len(tokens)] != len(text) {
+		// Unreachable with a byte-level BPE (decode∘encode is the identity on
+		// the byte string); a mismatch here would corrupt every piece, so
+		// degrade to the byte loop instead of emitting it.
+		return hardSplitPieceByteLoop(text, docType, target)
+	}
+
+	tags := findTagSpans(text)
+	var out []schema.ChunkDoc
+	p, tagIdx := 0, 0
+	for p < len(tokens) {
+		q := min(p+target, len(tokens))
+		// Consume tags that end at or before the cut; they can no longer
+		// matter. A tag the cut lands inside is resolved below and
+		// deliberately not consumed: after a back-off the next cut can
+		// re-enter the same tag.
+		for tagIdx < len(tags) && tags[tagIdx].end <= offsets[q] {
+			tagIdx++
+		}
+		if tagIdx < len(tags) && tags[tagIdx].splitBy(offsets[q]) {
+			q = cutOutsideTag(text, offsets, tags[tagIdx], p, q, target)
+		} else {
+			q = cutOutsideRune(text, offsets, p, q)
+		}
+		if q <= p {
+			q = p + 1 // never stall (defensive; unreachable above)
+		}
+		piece := text[offsets[p]:offsets[q]]
+		out = append(out, schema.ChunkDoc{Text: piece, DocType: docType, TKNums: intPtr(tokenizeStr(piece))})
+		p = q
+	}
+	return out
+}
+
+// tokenByteOffsets returns offsets where offsets[i] is the byte length of the
+// first i tokens decoded. Token ids repeat heavily in natural text, so per-id
+// byte lengths are memoized.
+func tokenByteOffsets(tokens []int) []int {
 	offsets := make([]int, len(tokens)+1)
 	lens := make(map[int]int, len(tokens)/2)
 	for i, tok := range tokens {
@@ -1368,17 +1430,21 @@ func hardSplitPiece(text string, docType string, target int) []schema.ChunkDoc {
 		}
 		offsets[i+1] = offsets[i] + l
 	}
-	if offsets[len(tokens)] != len(text) {
-		// Unreachable with a byte-level BPE (decode∘encode is the identity on
-		// the byte string); a mismatch here would corrupt every piece, so
-		// degrade to the byte loop instead of emitting it.
-		return hardSplitPieceByteLoop(text, docType, target)
-	}
+	return offsets
+}
 
-	// @@...## tag spans in byte offsets. The leftmost-first scan with the
-	// resume index mirrors adjustCutPastTag's paired-tag search; spans come
-	// out sorted and non-overlapping.
-	type tagSpan struct{ start, end int }
+// tagSpan is the byte range [start, end) of one @@...## coordinate tag.
+type tagSpan struct{ start, end int }
+
+// splitBy reports whether a cut at byte offset i would split the tag.
+func (s tagSpan) splitBy(i int) bool {
+	return s.start < i && i < s.end
+}
+
+// findTagSpans returns the @@...## tag spans of text. The leftmost-first scan
+// with the resume index mirrors adjustCutPastTag's paired-tag search; spans
+// come out sorted and non-overlapping.
+func findTagSpans(text string) []tagSpan {
 	var tags []tagSpan
 	for i := 0; i < len(text); {
 		s := strings.Index(text[i:], "@@")
@@ -1393,51 +1459,61 @@ func hardSplitPiece(text string, docType string, target int) []schema.ChunkDoc {
 		tags = append(tags, tagSpan{s, s + 2 + eRel + 2})
 		i = tags[len(tags)-1].end
 	}
+	return tags
+}
 
-	var out []schema.ChunkDoc
-	p, tagIdx := 0, 0
-	for p < len(tokens) {
-		q := p + target
-		if q > len(tokens) {
-			q = len(tokens)
-		}
-		// Consume tags that end at or before the cut; they can no longer
-		// matter. A tag the cut lands inside is resolved below and
-		// deliberately not consumed: after a back-off the next cut can
-		// re-enter the same tag.
-		for tagIdx < len(tags) && tags[tagIdx].end <= offsets[q] {
-			tagIdx++
-		}
-		if tagIdx < len(tags) && tags[tagIdx].start < offsets[q] && offsets[q] < tags[tagIdx].end {
-			tag := tags[tagIdx]
-			endTok := q
-			for endTok < len(tokens) && offsets[endTok] < tag.end {
-				endTok++
-			}
-			startTok := q
-			for startTok > p && offsets[startTok] > tag.start {
-				startTok--
-			}
-			// Extend past the tag when the piece stays within budget, or when
-			// the tag starts the piece and backing off would stall; otherwise
-			// back off to the last token boundary at or before the "@@".
-			// startTok == p exactly when the piece begins at (or inside) the
-			// tag, so the forced extension of adjustCutPastTag's leading-tag
-			// case is preserved.
-			if endTok-p <= target || startTok == p {
-				q = endTok
-			} else {
-				q = startTok
-			}
-		}
-		if q <= p {
-			q = p + 1 // never stall (defensive; unreachable above)
-		}
-		piece := text[offsets[p]:offsets[q]]
-		out = append(out, schema.ChunkDoc{Text: piece, DocType: docType, TKNums: intPtr(tokenizeStr(piece))})
-		p = q
+// cutOutsideTag moves the cut q of the piece starting at token p, which lands
+// inside tag, to a token boundary outside both the tag and any rune.
+//
+// It extends past the tag when the piece stays within budget, or when the tag
+// starts the piece and backing off would stall; otherwise it backs off to the
+// last token boundary at or before the "@@". startTok == p exactly when the
+// piece begins at (or inside) the tag, so the forced extension of
+// adjustCutPastTag's leading-tag case is preserved.
+func cutOutsideTag(text string, offsets []int, tag tagSpan, p, q, target int) int {
+	endTok := q
+	for endTok < len(offsets)-1 && (offsets[endTok] < tag.end || isInsideRune(text, offsets[endTok])) {
+		endTok++
 	}
-	return out
+	startTok := q
+	for startTok > p && (offsets[startTok] > tag.start || isInsideRune(text, offsets[startTok])) {
+		startTok--
+	}
+	if endTok-p <= target || startTok == p {
+		return endTok
+	}
+	return startTok
+}
+
+// cutOutsideRune backs the cut q of the piece starting at token p off to the
+// last token boundary between two runes. When the budget is smaller than one
+// rune, it moves forward instead and keeps the rune whole.
+func cutOutsideRune(text string, offsets []int, p, q int) int {
+	for cut := q; cut > p; cut-- {
+		if !isInsideRune(text, offsets[cut]) {
+			return cut
+		}
+	}
+	for isInsideRune(text, offsets[q]) {
+		q++
+	}
+	return q
+}
+
+// isInsideRune reports whether byte offset i of text falls inside a multibyte
+// rune. Bytes that are not part of a valid rune never count,
+// so malformed input cannot push a cut away from its token boundary.
+func isInsideRune(text string, i int) bool {
+	if i <= 0 || i >= len(text) || utf8.RuneStart(text[i]) {
+		return false
+	}
+	for s := i - 1; s >= 0 && i-s < utf8.UTFMax; s-- {
+		if utf8.RuneStart(text[s]) {
+			_, size := utf8.DecodeRuneInString(text[s:])
+			return s+size > i
+		}
+	}
+	return false
 }
 
 // hardSplitPieceByteLoop is the pre-O(L) body of hardSplitPiece, kept as the
@@ -1568,18 +1644,8 @@ func cloneChunkDoc(in schema.ChunkDoc) schema.ChunkDoc {
 	if in.Positions != nil {
 		out.Positions = append(json.RawMessage(nil), in.Positions...)
 	}
-	out.Extra = cloneExtra(in.Extra)
-	return out
-}
-
-func cloneExtra(in map[string]json.RawMessage) map[string]json.RawMessage {
-	if in == nil {
-		return nil
-	}
-	out := make(map[string]json.RawMessage, len(in))
-	for key, value := range in {
-		out[key] = append(json.RawMessage(nil), value...)
-	}
+	out.Extra = common.DeepCopyMap(in.Extra)
+	out.Fields = common.DeepCopyMap(in.Fields)
 	return out
 }
 
@@ -1678,7 +1744,12 @@ func splitByChildren(chunks []schema.ChunkDoc, sources [][]pdfSourceSpan, patter
 
 // Token folds blank runs into the preceding child, or the first child for a leading run.
 func tokenChildParts(text string, pattern *regexp.Regexp, keepDelim bool) childSplit {
-	matches := pattern.FindAllStringIndex(text, -1)
+	var matches [][]int
+	if keepDelim {
+		matches = findBalancedSplitIndices(text, pattern)
+	} else {
+		matches = pattern.FindAllStringIndex(text, -1)
+	}
 	split := childSplit{parts: make([]childPart, 0, len(matches)+1), dropped: !keepDelim && len(matches) > 0}
 	var leading string
 	add := func(start, end int) {

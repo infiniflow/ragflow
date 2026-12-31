@@ -16,6 +16,7 @@
 
 import { AgentBackground } from '@/components/canvas/background';
 import { ConfirmDeleteDialog } from '@/components/confirm-delete-dialog';
+import { TruncatedText } from '@/components/truncated-text';
 import { SidebarPageFrame } from '@/components/sidebar-page-frame';
 import Spotlight from '@/components/spotlight';
 import {
@@ -75,6 +76,18 @@ function Dot() {
   return (
     <span className="w-2 h-2 inline-block rounded-full bg-accent-primary flex-shrink-0" />
   );
+}
+
+// Generated version titles append the server-local wall-clock time. Render the
+// suffix from the version's millisecond instant so it follows the viewer's
+// timezone instead of the server's.
+const VersionTitleTimestampPattern = /_(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})$/;
+
+function formatVersionTitle(title?: string, createTime?: number) {
+  if (!title || !createTime) return title ?? '';
+  const match = title.match(VersionTitleTimestampPattern);
+  if (!match || match.index === undefined) return title;
+  return `${title.slice(0, match.index)}_${formatDate(createTime)}`;
 }
 
 type PendingAction =
@@ -277,6 +290,10 @@ export default function AgentVersionHistory() {
               ) : (
                 <ul className="space-y-4 text-sm">
                   {pagedList.map((x) => {
+                    const versionTitle = formatVersionTitle(
+                      x.title,
+                      x.create_time,
+                    );
                     return (
                       <li
                         key={x.id}
@@ -289,7 +306,14 @@ export default function AgentVersionHistory() {
                         onClick={handleClick(x.id)}
                       >
                         <div className="flex h-full items-center gap-2">
-                          <span className="truncate min-w-0">{x.title}</span>
+                          <TruncatedText
+                            as="span"
+                            className="truncate min-w-0"
+                            tooltip={versionTitle}
+                            tooltipSide="right"
+                          >
+                            {versionTitle}
+                          </TruncatedText>
                           {x.release && <Dot></Dot>}
                           {x.alias && (
                             <span className="shrink-0 max-w-[20%] truncate text-accent-primary text-xs">
@@ -343,7 +367,9 @@ export default function AgentVersionHistory() {
                 <section className="flex shrink-0 justify-between gap-2 pb-2">
                   <div className="min-w-0">
                     <div className="flex min-w-0 items-center">
-                      <span className="pb-1 truncate">{agent?.title}</span>
+                      <span className="pb-1 truncate">
+                        {formatVersionTitle(agent?.title, agent?.create_time)}
+                      </span>
                       {selectedAlias && (
                         <RAGFlowTooltip asChild tooltip={selectedAlias}>
                           <span className="ml-2 max-w-[30%] truncate text-accent-primary text-sm">

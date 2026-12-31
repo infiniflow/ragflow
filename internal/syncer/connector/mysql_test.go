@@ -245,7 +245,7 @@ func TestMySQLConnectorOpenSyncAllTables(t *testing.T) {
 			ids = append(ids, doc.SourceID)
 		}
 	}
-	if len(ids) != 2 || ids[0] != "mysql:mydb:2" || ids[1] != "mysql:mydb:1" {
+	if len(ids) != 2 || ids[0] != "mysql-table:mydb:order:2" || ids[1] != "mysql-table:mydb:sales-data:1" {
 		t.Fatalf("source ids = %v", ids)
 	}
 }
@@ -557,7 +557,7 @@ func TestMySQLConnectorOpenSyncResumeMultiTable(t *testing.T) {
 		)
 	})
 
-	anchor := "mysql:mydb:1"
+	anchor := "mysql-table:mydb:products:1"
 	session, err := connector.OpenSync(t.Context(), SyncRequest{
 		FromBeginning: true,
 		Resume:        &SyncCheckpoint{Cursor: encodeRDBMSCursor("products", "id", anchor), SourceID: anchor},
@@ -565,16 +565,7 @@ func TestMySQLConnectorOpenSyncResumeMultiTable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenSync failed: %v", err)
 	}
-	batch, err := session.NextBatch(context.Background())
-	if err != nil {
-		t.Fatalf("NextBatch failed: %v", err)
-	}
-	if len(batch.Documents) != 1 || batch.Documents[0].SourceID != "mysql:mydb:3" {
-		t.Fatalf("documents = %+v", batch.Documents)
-	}
-	if _, err = session.NextBatch(context.Background()); !errors.Is(err, io.EOF) {
-		t.Fatalf("NextBatch EOF = %v", err)
-	}
+	assertSyncBatchThenEOF(t, session, "mysql-table:mydb:products:3")
 }
 
 // TestMySQLConnectorOpenSyncResumeAnchorMissing verifies an anchor that is no
@@ -769,9 +760,7 @@ func TestMySQLConnectorOpenSyncCheckpointQueryName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NextBatch failed: %v", err)
 	}
-	if len(batch.Documents) != 1 || batch.Documents[0].SourceID != "mysql:mydb:1" {
-		t.Fatalf("documents = %+v", batch.Documents)
-	}
+	assertSyncBatchSourceIDs(t, batch, "mysql-table:mydb:orders:1")
 	if batch.Checkpoint == nil {
 		t.Fatalf("checkpoint is nil, want resume checkpoint")
 	}

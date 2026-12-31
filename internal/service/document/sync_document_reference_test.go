@@ -22,6 +22,7 @@ import (
 	"errors"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 	"ragflow/internal/service"
 	"ragflow/internal/storage"
 	syncerconnector "ragflow/internal/syncer/connector"
@@ -215,7 +216,7 @@ func TestListSourceDirectoriesFollowsLocator(t *testing.T) {
 		t.Fatalf("upsert nested: %v", err)
 	}
 
-	root, err := svc.ListSourceDirectories(t.Context(), kb.ID, "")
+	root, err := svc.ListSourceDirectories(t.Context(), kb.ID, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,14 +224,13 @@ func TestListSourceDirectoriesFollowsLocator(t *testing.T) {
 		t.Fatalf("root folders = %+v, want one folder with 2 documents", root)
 	}
 
-	nested, err := svc.ListSourceDirectories(t.Context(), kb.ID, "2024")
+	nested, err := svc.ListSourceDirectories(t.Context(), kb.ID, "2024", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(nested) != 1 || nested[0].Path != "2024/Q4" || nested[0].Total != 1 {
 		t.Fatalf("nested folders = %+v, want 2024/Q4 with 1 document", nested)
 	}
-
 	docs, total, err := svc.ListDocumentsByDatasetIDWithOptions(t.Context(), dao.DocumentListOptions{
 		KbID:       kb.ID,
 		ParentPath: &[]string{"2024"}[0],
@@ -240,6 +240,20 @@ func TestListSourceDirectoriesFollowsLocator(t *testing.T) {
 	}
 	if total != 1 || len(docs) != 1 || docs[0].ID != "doc-fs" {
 		t.Fatalf("2024 listing = %d docs (total %d), want only doc-fs", len(docs), total)
+	}
+}
+
+func TestListSourceDirectoriesRespectsAccessScope(t *testing.T) {
+	svc, _, kb := setupReferenceSyncTest(t)
+	if _, err := svc.Upsert(t.Context(), referenceUpsertInput(kb, "private/report.md", "1000:11")); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	folders, err := svc.ListSourceDirectories(t.Context(), kb.ID, "", &permission.QueryScope{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(folders) != 0 {
+		t.Fatalf("source folders with a denying access scope = %+v, want none", folders)
 	}
 }
 

@@ -32,9 +32,9 @@ import (
 	"go.uber.org/zap/zapcore"
 
 	"ragflow/internal/common"
-	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
+	"ragflow/internal/service/historycodec"
 )
 
 // The controlled model acknowledges failed retrieval. This verifies delivery
@@ -54,7 +54,7 @@ func TestAnySearchChatEntryPointFailures(t *testing.T) {
 		}{{"unauthorized", 401, 401}, {"rate_limited", 429, 429}, {"business_error", 200, 23}} {
 			t.Run(mode.name+"/"+failure.name, func(t *testing.T) {
 				var searches, modelCalls, failedToolResults atomic.Int32
-				logs := captureAnySearchLogs(t, zapcore.InfoLevel)
+				logs := captureServiceLogs(t, zapcore.InfoLevel)
 				llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					modelCalls.Add(1)
 					var request struct {
@@ -177,7 +177,7 @@ func TestAnySearchChatEntryPointFailures(t *testing.T) {
 				if sessionID == "" {
 					t.Fatal("completion did not create a saved session")
 				}
-				saved, err := dao.NewChatSessionDAO().GetByID(ctx, db, sessionID, entity.ConversationHistoryOptions{IncludeReference: true})
+				saved, err := NewChatSessionHistoryStore().GetByID(ctx, db, sessionID, historycodec.ConversationHistoryOptions{IncludeReference: true})
 				if err != nil {
 					t.Fatal(err)
 				}

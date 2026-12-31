@@ -84,6 +84,10 @@ func (s *stubBotService) AgentbotLogs(ctx context.Context, agentID, messageID st
 	return nil, common.CodeDataError, errors.New("not stubbed")
 }
 
+func (s *stubBotService) ChatbotPrediction(context.Context, string, string, string) (string, error) {
+	return "", errors.New("not stubbed")
+}
+
 func (s *stubBotService) ChatbotCompletion(ctx context.Context, dialogID string, req service.ChatbotCompletionRequest) (<-chan service.ChatbotSSEFrame, common.ErrorCode, error) {
 	if s.chatbotCompleteFn != nil {
 		return s.chatbotCompleteFn(ctx, dialogID, req)

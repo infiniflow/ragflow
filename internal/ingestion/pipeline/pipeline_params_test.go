@@ -177,6 +177,7 @@ func TestBuildParserConfig_DropsLegacyFlatFields(t *testing.T) {
 	raw := map[string]any{
 		"chunk_token_num":    256,
 		"image_context_size": 10,
+		"toc_extraction":     true,
 	}
 	result := buildTestParserConfig(t, dslJSON, raw)
 	for key := range raw {
@@ -374,9 +375,13 @@ func TestNormalizeParserConfigSetups(t *testing.T) {
 		},
 		"Extractor:AutoExtractDefault": map[string]any{"llm_id": "llm-a"},
 		"metadata":                     map[string]any{"enabled": true},
+		"toc_extraction":               true,
 	}
 
 	out := NormalizeParserConfigSetups(raw)
+	if _, ok := out["toc_extraction"]; ok {
+		t.Fatal("retired toc_extraction setting survived runtime normalization")
+	}
 
 	parser, ok := out["Parser:HipSignsRhyme"].(map[string]any)
 	if !ok {

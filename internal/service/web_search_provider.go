@@ -31,12 +31,13 @@ import (
 	"time"
 
 	"ragflow/internal/agentic_rag"
+	"ragflow/internal/service/octen"
 	"ragflow/internal/service/youcom"
 )
 
 // Providers, endpoints and clients are listed alphabetically by provider id
-// (anysearch, brave, exa, firecrawl, keirolabs, linkup, parallel, perplexity, querit,
-// search1api, searchapi, serply, specstream, tapline, tavily, youcom) so a new provider has exactly
+// (anysearch, brave, exa, firecrawl, keirolabs, linkup, octen, olostep, parallel, perplexity,
+// querit, search1api, searchapi, serply, specstream, tapline, tavily, youcom) so a new provider has exactly
 // one obvious place in each list.
 // Tavily's endpoint lives with its retrieval code in chat_pipeline.go, which is
 // why it has no entry here.
@@ -47,6 +48,8 @@ const (
 	webSearchProviderFirecrawl  = "firecrawl"
 	webSearchProviderKeirolabs  = "keirolabs"
 	webSearchProviderLinkup     = "linkup"
+	webSearchProviderOcten      = "octen"
+	webSearchProviderOlostep    = "olostep"
 	webSearchProviderParallel   = "parallel"
 	webSearchProviderPerplexity = "perplexity"
 	webSearchProviderQuerit     = "querit"
@@ -65,6 +68,7 @@ const (
 	firecrawlWebSearchEndpoint  = "https://api.firecrawl.dev/v2/search"
 	keirolabsWebSearchEndpoint  = "https://api.keirolabs.cloud/api/v2/search/lite"
 	linkupWebSearchEndpoint     = "https://api.linkup.so/v1/search"
+	olostepWebSearchEndpoint    = "https://api.olostep.com/v1/searches"
 	parallelWebSearchEndpoint   = "https://api.parallel.ai/v1/search"
 	perplexityWebSearchEndpoint = "https://api.perplexity.ai/search"
 	queritWebSearchEndpoint     = "https://api.querit.ai/v1/search"
@@ -93,6 +97,8 @@ var (
 	firecrawlWebSearchHTTPClient  = &http.Client{Timeout: 30 * time.Second}
 	keirolabsWebSearchHTTPClient  = &http.Client{Timeout: 30 * time.Second}
 	linkupWebSearchHTTPClient     = &http.Client{Timeout: 30 * time.Second}
+	octenWebSearchHTTPClient      = &http.Client{Timeout: 30 * time.Second, CheckRedirect: refuseWebSearchRedirect}
+	olostepWebSearchHTTPClient    = &http.Client{Timeout: 30 * time.Second}
 	parallelWebSearchHTTPClient   = &http.Client{Timeout: 30 * time.Second}
 	perplexityWebSearchHTTPClient = &http.Client{Timeout: 30 * time.Second}
 	queritWebSearchHTTPClient     = &http.Client{Timeout: 30 * time.Second}
@@ -173,6 +179,16 @@ var webSearchProviders = map[string]webSearchProviderSpec{
 		client:   &linkupWebSearchHTTPClient,
 		endpoint: linkupWebSearchEndpoint,
 		retrieve: retrieveLinkupWebSearch,
+	},
+	webSearchProviderOcten: {
+		client:   &octenWebSearchHTTPClient,
+		endpoint: octen.SearchEndpoint,
+		retrieve: retrieveOctenWebSearch,
+	},
+	webSearchProviderOlostep: {
+		client:   &olostepWebSearchHTTPClient,
+		endpoint: olostepWebSearchEndpoint,
+		retrieve: retrieveOlostepWebSearch,
 	},
 	webSearchProviderParallel: {
 		client:   &parallelWebSearchHTTPClient,
@@ -504,6 +520,31 @@ func webSearchRequest(
 	return responseBody, nil
 }
 
+// postWebSearchJSON sends payload as JSON with a Bearer key, the request most
+// providers share, and returns the response body.
+func postWebSearchJSON(
+	ctx context.Context,
+	client *http.Client,
+	provider string,
+	endpoint string,
+	apiKey string,
+	payload map[string]interface{},
+) ([]byte, error) {
+	requestBody, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("%s: marshal request: %w", provider, err)
+	}
+	responseBody, err := webSearchRequest(ctx, client, http.MethodPost, endpoint, map[string]string{
+		"Accept":        "application/json",
+		"Content-Type":  "application/json",
+		"Authorization": "Bearer " + apiKey,
+	}, bytes.NewReader(requestBody))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", provider, err)
+	}
+	return responseBody, nil
+}
+
 // --- AnySearch --------------------------------------------------------------
 
 type anySearchWebSearchResult struct {
@@ -788,21 +829,12 @@ func retrieveFirecrawlWebSearch(
 	apiKey string,
 	query string,
 ) (map[string]interface{}, error) {
-	requestBody, err := json.Marshal(map[string]interface{}{
+	responseBody, err := postWebSearchJSON(ctx, client, "firecrawl", endpoint, apiKey, map[string]interface{}{
 		"query": query,
 		"limit": webSearchResultCount,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("firecrawl: marshal request: %w", err)
-	}
-
-	responseBody, err := webSearchRequest(ctx, client, http.MethodPost, endpoint, map[string]string{
-		"Accept":        "application/json",
-		"Content-Type":  "application/json",
-		"Authorization": "Bearer " + apiKey,
-	}, bytes.NewReader(requestBody))
-	if err != nil {
-		return nil, fmt.Errorf("firecrawl: %w", err)
+		return nil, err
 	}
 	results, err := decodeFirecrawlWebSearchResults(responseBody)
 	if err != nil {
@@ -904,22 +936,13 @@ func retrieveLinkupWebSearch(
 	apiKey string,
 	query string,
 ) (map[string]interface{}, error) {
-	requestBody, err := json.Marshal(map[string]interface{}{
+	responseBody, err := postWebSearchJSON(ctx, client, "linkup", endpoint, apiKey, map[string]interface{}{
 		"q":          query,
 		"depth":      "standard",
 		"outputType": "searchResults",
 	})
 	if err != nil {
-		return nil, fmt.Errorf("linkup: marshal request: %w", err)
-	}
-
-	responseBody, err := webSearchRequest(ctx, client, http.MethodPost, endpoint, map[string]string{
-		"Accept":        "application/json",
-		"Content-Type":  "application/json",
-		"Authorization": "Bearer " + apiKey,
-	}, bytes.NewReader(requestBody))
-	if err != nil {
-		return nil, fmt.Errorf("linkup: %w", err)
+		return nil, err
 	}
 	results, err := decodeLinkupWebSearchResults(responseBody)
 	if err != nil {
@@ -932,6 +955,81 @@ func retrieveLinkupWebSearch(
 			URL:     result.URL,
 			Content: result.Content,
 		}
+	}), nil
+}
+
+// --- Octen ------------------------------------------------------------------
+
+// octenFetcher adapts the shared request helper to the octen leaf package and
+// keeps the key, URL and query out of the errors callers log.
+func octenFetcher(client *http.Client) octen.Fetcher {
+	return func(ctx context.Context, endpoint string, headers map[string]string, body []byte) ([]byte, error) {
+		responseBody, err := webSearchRequest(ctx, client, http.MethodPost, endpoint, headers, bytes.NewReader(body))
+		if err != nil {
+			return nil, redactWebSearchError("octen", err)
+		}
+		return responseBody, nil
+	}
+}
+
+func retrieveOctenWebSearch(
+	ctx context.Context,
+	client *http.Client,
+	endpoint string,
+	apiKey string,
+	query string,
+) (map[string]interface{}, error) {
+	results, err := octen.Search(ctx, octenFetcher(client), octen.Request{
+		Endpoint: endpoint,
+		APIKey:   apiKey,
+		Query:    query,
+		Count:    webSearchResultCount,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return buildWebSearchPayload("octen", results, func(result octen.Result) webSearchHit {
+		return webSearchHit{Title: result.Title, URL: result.URL, Content: result.Highlight}
+	}), nil
+}
+
+// --- Olostep ----------------------------------------------------------------
+
+type olostepWebSearchLink struct {
+	Title       string `json:"title"`
+	URL         string `json:"url"`
+	Description string `json:"description"`
+}
+
+func retrieveOlostepWebSearch(
+	ctx context.Context,
+	client *http.Client,
+	endpoint string,
+	apiKey string,
+	query string,
+) (map[string]interface{}, error) {
+	payload := map[string]interface{}{"query": query, "limit": webSearchResultCount}
+	responseBody, err := postWebSearchJSON(ctx, client, "olostep", endpoint, apiKey, payload)
+	if err != nil {
+		return nil, err
+	}
+	envelope, err := decodeWebSearchEnvelope(responseBody, "olostep")
+	if err != nil {
+		return nil, err
+	}
+	// The hits are in result.links; a response with no result has none.
+	result, exists := envelope["result"]
+	if !exists {
+		return webSearchPayload("olostep", nil), nil
+	}
+	links, err := decodeWebSearchResults[olostepWebSearchLink](result, "olostep", "links")
+	if err != nil {
+		return nil, err
+	}
+
+	return buildWebSearchPayload("olostep", links, func(link olostepWebSearchLink) webSearchHit {
+		return webSearchHit{Title: link.Title, URL: link.URL, Content: link.Description}
 	}), nil
 }
 
@@ -1107,22 +1205,13 @@ func retrieveQueritWebSearch(
 	apiKey string,
 	query string,
 ) (map[string]interface{}, error) {
-	requestBody, err := json.Marshal(map[string]interface{}{
+	responseBody, err := postWebSearchJSON(ctx, client, "querit", endpoint, apiKey, map[string]interface{}{
 		"query":        query,
 		"count":        webSearchResultCount,
 		"chunksPerDoc": 1,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("querit: marshal request: %w", err)
-	}
-
-	responseBody, err := webSearchRequest(ctx, client, http.MethodPost, endpoint, map[string]string{
-		"Accept":        "application/json",
-		"Authorization": "Bearer " + apiKey,
-		"Content-Type":  "application/json",
-	}, bytes.NewReader(requestBody))
-	if err != nil {
-		return nil, fmt.Errorf("querit: %w", err)
+		return nil, err
 	}
 	results, err := decodeQueritWebSearchResults(responseBody)
 	if err != nil {
@@ -1187,21 +1276,12 @@ func retrieveSearch1APIWebSearch(
 	apiKey string,
 	query string,
 ) (map[string]interface{}, error) {
-	requestBody, err := json.Marshal(map[string]interface{}{
+	responseBody, err := postWebSearchJSON(ctx, client, "search1api", endpoint, apiKey, map[string]interface{}{
 		"query":       query,
 		"max_results": webSearchResultCount,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("search1api: marshal request: %w", err)
-	}
-
-	responseBody, err := webSearchRequest(ctx, client, http.MethodPost, endpoint, map[string]string{
-		"Accept":        "application/json",
-		"Authorization": "Bearer " + apiKey,
-		"Content-Type":  "application/json",
-	}, bytes.NewReader(requestBody))
-	if err != nil {
-		return nil, fmt.Errorf("search1api: %w", err)
+		return nil, err
 	}
 	results, err := decodeSearch1APIWebSearchResults(responseBody)
 	if err != nil {

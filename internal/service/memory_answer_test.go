@@ -143,6 +143,10 @@ func readMemoryAnswerPrompt(t *testing.T, prompts <-chan []modelModule.Message) 
 func TestAnswerMemoryUsesTheSameTemporalDateAsFactRecall(t *testing.T) {
 	setupMemoryMessageTestDB(t)
 	seedMemoryMessages(t)
+	if err := dao.DB.Model(&entity.Memory{}).Where("id = ?", "mem-owned").
+		Update("memory_type", int64(dao.MemoryTypeRaw|dao.MemoryTypeFacts)).Error; err != nil {
+		t.Fatalf("enable facts on mem-owned: %v", err)
+	}
 	prompts := setupMemoryAnswerChatProvider(t, "user-1")
 	backend := &armsRecordingEngine{answer: func(req *enginetypes.SearchRequest) ([]map[string]interface{}, error) {
 		if types, _ := req.Filter["message_type"].([]string); slices.Contains(types, memoryTopicsMessageType) {
@@ -164,7 +168,7 @@ func TestAnswerMemoryUsesTheSameTemporalDateAsFactRecall(t *testing.T) {
 		{date: "invalid", want: []string{"2", "1"}},
 	} {
 		const question = "What happened last month?"
-		rows, code, err := svc.Retrieve(ctx, "mem-owned", MemoryRetrieveRequest{Query: question, Overrides: MemoryRetrieveOverrides{Arms: new("temporal")}, QueryDate: tc.date})
+		rows, code, err := retrieveMemorySearch(svc, ctx, "mem-owned", MemorySearchRequest{Query: question, Overrides: MemorySearchOverrides{Arms: new("temporal")}, QueryDate: tc.date})
 		if err != nil || code != 0 {
 			t.Fatalf("Retrieve (%q) returned code %v, error %v", tc.date, code, err)
 		}

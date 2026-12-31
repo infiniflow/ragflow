@@ -410,6 +410,386 @@ func (r *Client) Set(ctx context.Context, key string, value string, exp time.Dur
 	return true
 }
 
+const (
+	modelCacheIndexKey       = "model:index:global"
+	modelCacheTTLConfigKey   = "model:config:ttl_ms"
+	modelCacheLimitConfigKey = "model:config:max_entries"
+	modelCacheMetricsKey     = "model:metrics:global"
+	maxModelCacheEntries     = int64(1<<53 - 1)
+)
+
+var getModelCacheScript = redis.NewScript(`
+local value = redis.call('GET', KEYS[1])
+if value then
+	redis.call('HINCRBY', KEYS[2], 'hits', 1)
+	return {1, value}
+end
+redis.call('HINCRBY', KEYS[2], 'misses', 1)
+return {0, ''}
+`)
+
+var setWithGlobalLimitScript = redis.NewScript(`
+local index_key = KEYS[1]
+local cache_key = KEYS[2]
+local ttl_key = KEYS[3]
+local max_entries_key = KEYS[4]
+local metrics_key = KEYS[5]
+local value = ARGV[1]
+local ttl_ms = tonumber(redis.call('GET', ttl_key))
+if ttl_ms == nil then
+	ttl_ms = tonumber(ARGV[2])
+	redis.call('SET', ttl_key, ttl_ms)
+end
+local max_entries = tonumber(redis.call('GET', max_entries_key))
+if max_entries == nil then
+	max_entries = tonumber(ARGV[3])
+	redis.call('SET', max_entries_key, max_entries)
+end
+local redis_time = redis.call('TIME')
+local now = tonumber(redis_time[1]) * 1000 + math.floor(tonumber(redis_time[2]) / 1000)
+local expiry = now + ttl_ms
+
+local entries = redis.call('ZRANGE', index_key, 0, -1, 'WITHSCORES')
+for i = 1, #entries, 2 do
+	local member = entries[i]
+	local expiry = tonumber(entries[i + 1]) or 0
+	if expiry <= now or redis.call('EXISTS', member) == 0 then
+		redis.call('DEL', member)
+		redis.call('ZREM', index_key, member)
+	end
+end
+
+redis.call('SET', cache_key, value, 'PX', ttl_ms)
+redis.call('ZADD', index_key, expiry, cache_key)
+local evictions = 0
+while redis.call('ZCARD', index_key) > max_entries do
+	local oldest = redis.call('ZRANGE', index_key, 0, 0)
+	if #oldest > 0 and oldest[1] == cache_key then
+		oldest = redis.call('ZRANGE', index_key, 1, 1)
+	end
+	if #oldest == 0 then
+		break
+	end
+	redis.call('ZREM', index_key, oldest[1])
+	redis.call('DEL', oldest[1])
+	evictions = evictions + 1
+end
+
+local stored = redis.call('EXISTS', cache_key)
+if stored == 1 then
+	redis.call('HINCRBY', metrics_key, 'writes', 1)
+end
+if evictions > 0 then
+	redis.call('HINCRBY', metrics_key, 'evictions', evictions)
+end
+return {stored, evictions}
+`)
+
+var deleteWithGlobalLimitScript = redis.NewScript(`
+redis.call('ZREM', KEYS[1], KEYS[2])
+redis.call('DEL', KEYS[2])
+redis.call('HINCRBY', KEYS[3], 'lookup_errors', 1)
+return 1
+`)
+
+var setModelCacheConfigScript = redis.NewScript(`
+local ttl_key = KEYS[1]
+local max_entries_key = KEYS[2]
+local index_key = KEYS[3]
+local metrics_key = KEYS[4]
+local requested_ttl_ms = tonumber(ARGV[1])
+local requested_max_entries = tonumber(ARGV[2])
+local default_ttl_ms = tonumber(ARGV[3])
+local default_max_entries = tonumber(ARGV[4])
+local redis_time = redis.call('TIME')
+local now = tonumber(redis_time[1]) * 1000 + math.floor(tonumber(redis_time[2]) / 1000)
+if requested_ttl_ms > 0 then
+	redis.call('SET', ttl_key, requested_ttl_ms)
+end
+if requested_max_entries > 0 then
+	redis.call('SET', max_entries_key, requested_max_entries)
+end
+local ttl_ms = tonumber(redis.call('GET', ttl_key))
+if ttl_ms == nil then
+	ttl_ms = default_ttl_ms
+	redis.call('SET', ttl_key, ttl_ms)
+end
+local max_entries = tonumber(redis.call('GET', max_entries_key))
+if max_entries == nil then
+	max_entries = default_max_entries
+	redis.call('SET', max_entries_key, max_entries)
+end
+local expiry_limit = now + ttl_ms
+
+local entries = redis.call('ZRANGE', index_key, 0, -1, 'WITHSCORES')
+for i = 1, #entries, 2 do
+	local member = entries[i]
+	local expiry = tonumber(entries[i + 1]) or 0
+	if expiry <= now or redis.call('EXISTS', member) == 0 then
+		redis.call('ZREM', index_key, member)
+		redis.call('DEL', member)
+	elseif expiry > expiry_limit then
+		redis.call('ZADD', index_key, expiry_limit, member)
+		redis.call('PEXPIRE', member, ttl_ms)
+	end
+end
+
+local evictions = 0
+while redis.call('ZCARD', index_key) > max_entries do
+	local oldest = redis.call('ZPOPMIN', index_key, 1)
+	if #oldest == 0 then
+		break
+	end
+	redis.call('DEL', oldest[1])
+	evictions = evictions + 1
+end
+if evictions > 0 then
+	redis.call('HINCRBY', metrics_key, 'evictions', evictions)
+end
+return {evictions, redis.call('ZCARD', index_key)}
+`)
+
+var modelCacheMetricsScript = redis.NewScript(`
+local metrics_key = KEYS[1]
+local index_key = KEYS[2]
+local redis_time = redis.call('TIME')
+local now = tonumber(redis_time[1]) * 1000 + math.floor(tonumber(redis_time[2]) / 1000)
+local entries = redis.call('ZRANGE', index_key, 0, -1, 'WITHSCORES')
+for i = 1, #entries, 2 do
+	local member = entries[i]
+	local expiry = tonumber(entries[i + 1]) or 0
+	if expiry <= now or redis.call('EXISTS', member) == 0 then
+		redis.call('DEL', member)
+		redis.call('ZREM', index_key, member)
+	end
+end
+return {
+	tonumber(redis.call('HGET', metrics_key, 'hits')) or 0,
+	tonumber(redis.call('HGET', metrics_key, 'misses')) or 0,
+	tonumber(redis.call('HGET', metrics_key, 'writes')) or 0,
+	tonumber(redis.call('HGET', metrics_key, 'write_errors')) or 0,
+	tonumber(redis.call('HGET', metrics_key, 'lookup_errors')) or 0,
+	tonumber(redis.call('HGET', metrics_key, 'evictions')) or 0,
+	redis.call('ZCARD', index_key),
+	tonumber(redis.call('GET', KEYS[3])) or 0,
+	tonumber(redis.call('GET', KEYS[4])) or 0,
+}
+`)
+
+func scriptInt(value any) (int64, error) {
+	return strconv.ParseInt(fmt.Sprint(value), 10, 64)
+}
+
+// ModelCacheMetrics is the globally aggregated cache activity snapshot.
+type ModelCacheMetrics struct {
+	Hits         int64
+	Misses       int64
+	Writes       int64
+	WriteErrors  int64
+	LookupErrors int64
+	Evictions    int64
+	Entries      int64
+	MaxEntries   int64
+	TTLSeconds   int64
+}
+
+func (r *Client) recordModelCacheMetric(name string, count int64) {
+	if r == nil || r.client == nil || count <= 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_ = r.client.HIncrBy(ctx, modelCacheMetricsKey, name, count).Err()
+}
+
+// GetModelCache reads one model response and increments the shared hit or miss
+// counter atomically so usage from every model-calling process is observable.
+func (r *Client) GetModelCache(ctx context.Context, key string) (string, bool, error) {
+	if r == nil || r.client == nil {
+		return "", false, errors.New("kvrocks client is not initialized")
+	}
+	result, err := getModelCacheScript.Run(ctx, r.client, []string{key, modelCacheMetricsKey}).Result()
+	if err != nil {
+		r.recordModelCacheMetric("lookup_errors", 1)
+		return "", false, fmt.Errorf("get model cache entry: %w", err)
+	}
+	values, ok := result.([]interface{})
+	if !ok || len(values) != 2 {
+		r.recordModelCacheMetric("lookup_errors", 1)
+		return "", false, fmt.Errorf("unexpected model cache get result %T", result)
+	}
+	found, err := scriptInt(values[0])
+	if err != nil {
+		r.recordModelCacheMetric("lookup_errors", 1)
+		return "", false, fmt.Errorf("parse model cache get result: %w", err)
+	}
+	return fmt.Sprint(values[1]), found == 1, nil
+}
+
+// SetWithGlobalLimit stores a cache value and enforces one global entry limit.
+// Admin-persisted Kvrocks settings override the supplied deployment defaults.
+func (r *Client) SetWithGlobalLimit(ctx context.Context, key, value string, exp time.Duration, maxEntries int64) (bool, int64, error) {
+	if r == nil || r.client == nil {
+		return false, 0, errors.New("kvrocks client is not initialized")
+	}
+	if exp <= 0 || maxEntries <= 0 || maxEntries > maxModelCacheEntries {
+		return false, 0, errors.New("kvrocks model cache requires positive ttl and entry limit")
+	}
+	ttlMillis := exp.Milliseconds()
+	if ttlMillis <= 0 {
+		ttlMillis = 1
+	}
+	result, err := setWithGlobalLimitScript.Run(ctx, r.client, []string{
+		modelCacheIndexKey,
+		key,
+		modelCacheTTLConfigKey,
+		modelCacheLimitConfigKey,
+		modelCacheMetricsKey,
+	}, value, ttlMillis, maxEntries).Result()
+	if err != nil {
+		r.recordModelCacheMetric("write_errors", 1)
+		common.Warn("Redis model cache write error", zap.Error(err))
+		return false, 0, fmt.Errorf("set cache entry within global limit: %w", err)
+	}
+	values, ok := result.([]interface{})
+	if !ok || len(values) != 2 {
+		r.recordModelCacheMetric("write_errors", 1)
+		return false, 0, fmt.Errorf("unexpected global cache script result %T", result)
+	}
+	stored, err := scriptInt(values[0])
+	if err != nil {
+		r.recordModelCacheMetric("write_errors", 1)
+		return false, 0, fmt.Errorf("parse global cache stored result: %w", err)
+	}
+	evictions, err := scriptInt(values[1])
+	if err != nil {
+		r.recordModelCacheMetric("write_errors", 1)
+		return false, 0, fmt.Errorf("parse global cache eviction result: %w", err)
+	}
+	return stored == 1, evictions, nil
+}
+
+// DeleteWithGlobalLimit removes a cache value and its global index entry.
+func (r *Client) DeleteWithGlobalLimit(ctx context.Context, key string) error {
+	if r == nil || r.client == nil {
+		return errors.New("kvrocks client is not initialized")
+	}
+	if _, err := deleteWithGlobalLimitScript.Run(ctx, r.client, []string{modelCacheIndexKey, key, modelCacheMetricsKey}).Result(); err != nil {
+		r.recordModelCacheMetric("lookup_errors", 1)
+		common.Warn("Redis model cache delete error", zap.Error(err))
+		return fmt.Errorf("delete cache entry from global index: %w", err)
+	}
+	return nil
+}
+
+// SetModelCacheConfig updates the shared model-cache limit and TTL immediately.
+// Lowering the TTL shortens existing entries; raising it does not extend them.
+func (r *Client) SetModelCacheConfig(ctx context.Context, maxEntries int64, ttl time.Duration) (int64, int64, error) {
+	if r == nil || r.client == nil {
+		return 0, 0, errors.New("kvrocks client is not initialized")
+	}
+	if maxEntries <= 0 || maxEntries > maxModelCacheEntries || ttl <= 0 {
+		return 0, 0, errors.New("model cache configuration requires positive ttl and entry limit")
+	}
+	ttlMillis := ttl.Milliseconds()
+	if ttlMillis <= 0 {
+		ttlMillis = 1
+	}
+	return r.setModelCacheConfig(ctx, ttlMillis, maxEntries, ttlMillis, maxEntries)
+}
+
+// UpdateModelCacheMaxEntries changes the shared entry limit without racing a
+// concurrent TTL update. Missing settings are initialized from defaults.
+func (r *Client) UpdateModelCacheMaxEntries(ctx context.Context, maxEntries, defaultMaxEntries int64, defaultTTL time.Duration) (int64, int64, error) {
+	if maxEntries <= 0 || maxEntries > maxModelCacheEntries || defaultMaxEntries <= 0 || defaultMaxEntries > maxModelCacheEntries || defaultTTL <= 0 {
+		return 0, 0, errors.New("model cache configuration requires positive ttl and entry limit")
+	}
+	return r.setModelCacheConfig(ctx, 0, maxEntries, defaultTTL.Milliseconds(), defaultMaxEntries)
+}
+
+// UpdateModelCacheTTL changes the shared TTL without racing a concurrent entry
+// limit update. Missing settings are initialized from defaults.
+func (r *Client) UpdateModelCacheTTL(ctx context.Context, ttl time.Duration, defaultMaxEntries int64, defaultTTL time.Duration) (int64, int64, error) {
+	if ttl <= 0 || defaultMaxEntries <= 0 || defaultMaxEntries > maxModelCacheEntries || defaultTTL <= 0 {
+		return 0, 0, errors.New("model cache configuration requires positive ttl and entry limit")
+	}
+	ttlMillis := ttl.Milliseconds()
+	if ttlMillis <= 0 {
+		ttlMillis = 1
+	}
+	return r.setModelCacheConfig(ctx, ttlMillis, 0, defaultTTL.Milliseconds(), defaultMaxEntries)
+}
+
+func (r *Client) setModelCacheConfig(ctx context.Context, ttlMillis, maxEntries, defaultTTLMillis, defaultMaxEntries int64) (int64, int64, error) {
+	if r == nil || r.client == nil {
+		return 0, 0, errors.New("kvrocks client is not initialized")
+	}
+	if defaultTTLMillis <= 0 || defaultMaxEntries <= 0 || defaultMaxEntries > maxModelCacheEntries || maxEntries > maxModelCacheEntries {
+		return 0, 0, errors.New("model cache configuration requires positive ttl and entry limit")
+	}
+	result, err := setModelCacheConfigScript.Run(ctx, r.client, []string{
+		modelCacheTTLConfigKey,
+		modelCacheLimitConfigKey,
+		modelCacheIndexKey,
+		modelCacheMetricsKey,
+	}, ttlMillis, maxEntries, defaultTTLMillis, defaultMaxEntries).Result()
+	if err != nil {
+		return 0, 0, fmt.Errorf("update shared model cache settings: %w", err)
+	}
+	values, ok := result.([]interface{})
+	if !ok || len(values) != 2 {
+		return 0, 0, fmt.Errorf("unexpected model cache config script result %T", result)
+	}
+	evictions, err := scriptInt(values[0])
+	if err != nil {
+		return 0, 0, fmt.Errorf("parse model cache config eviction result: %w", err)
+	}
+	entries, err := scriptInt(values[1])
+	if err != nil {
+		return 0, 0, fmt.Errorf("parse model cache config entry count: %w", err)
+	}
+	return evictions, entries, nil
+}
+
+// ModelCacheMetrics returns globally aggregated cache activity and current live
+// entry count from shared Kvrocks state.
+func (r *Client) ReadModelCacheMetrics(ctx context.Context) (ModelCacheMetrics, error) {
+	if r == nil || r.client == nil {
+		return ModelCacheMetrics{}, errors.New("kvrocks client is not initialized")
+	}
+	result, err := modelCacheMetricsScript.Run(ctx, r.client, []string{
+		modelCacheMetricsKey,
+		modelCacheIndexKey,
+		modelCacheLimitConfigKey,
+		modelCacheTTLConfigKey,
+	}).Result()
+	if err != nil {
+		return ModelCacheMetrics{}, fmt.Errorf("read model cache metrics: %w", err)
+	}
+	values, ok := result.([]interface{})
+	if !ok || len(values) != 9 {
+		return ModelCacheMetrics{}, fmt.Errorf("unexpected model cache metrics script result %T", result)
+	}
+	parsed := make([]int64, len(values))
+	for i, value := range values {
+		parsed[i], err = scriptInt(value)
+		if err != nil {
+			return ModelCacheMetrics{}, fmt.Errorf("parse model cache metric %d: %w", i, err)
+		}
+	}
+	return ModelCacheMetrics{
+		Hits:         parsed[0],
+		Misses:       parsed[1],
+		Writes:       parsed[2],
+		WriteErrors:  parsed[3],
+		LookupErrors: parsed[4],
+		Evictions:    parsed[5],
+		Entries:      parsed[6],
+		MaxEntries:   parsed[7],
+		TTLSeconds:   parsed[8] / 1000,
+	}, nil
+}
+
 // MediaPut atomically writes one media payload, records it on the manifest,
 // and charges the run quota. accepted is false when a configured count or byte
 // cap rejects the payload. inserted is false for a digest already charged by

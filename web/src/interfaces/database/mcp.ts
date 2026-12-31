@@ -16,6 +16,7 @@
 
 export interface IMcpServer {
   headers?: Record<string, string>;
+  create_time?: number;
   create_date: string;
   description: null;
   id: string;
@@ -23,6 +24,7 @@ export interface IMcpServer {
   server_type: string;
   tenant_id: string;
   user_id?: string;
+  update_time?: number;
   update_date: string;
   url: string;
   variables: Record<string, any> & { tools?: IMCPToolObject };

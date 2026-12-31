@@ -28,6 +28,7 @@ import (
 
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/service"
 	"ragflow/internal/testutil"
 )
 
@@ -136,14 +137,10 @@ func TestLoadDSLFromCanvas_VersionedReadsVersionDSL(t *testing.T) {
 	}
 }
 
-// TestErrPipelineVersionMissingSingleSentinel proves the task-layer sentinel is
-// the single dao definition, not a second errors.New with the same message. This
-// locks in the review fix that merged the service/task duplicate sentinels into
-// one (design §6.2): a runtime Missing error must match a dao.ErrPipelineVersionMissing
-// check, and must equal the service-layer sentinel identity.
+// TestErrPipelineVersionMissingSingleSentinel verifies runtime errors share the service sentinel.
 func TestErrPipelineVersionMissingSingleSentinel(t *testing.T) {
-	if !errors.Is(ErrPipelineVersionMissing, dao.ErrPipelineVersionMissing) {
-		t.Fatalf("task.ErrPipelineVersionMissing must be dao.ErrPipelineVersionMissing, got distinct identity")
+	if !errors.Is(ErrPipelineVersionMissing, service.ErrPipelineVersionMissing) {
+		t.Fatalf("task.ErrPipelineVersionMissing must be service.ErrPipelineVersionMissing, got distinct identity")
 	}
 }
 

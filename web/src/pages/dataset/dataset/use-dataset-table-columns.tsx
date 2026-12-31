@@ -75,6 +75,7 @@ export function useDatasetTableColumns({
       createSelectionColumn<IDocumentInfo>(),
       {
         accessorKey: 'name',
+        sortingFn: 'text',
         header: ({ column }) => {
           return (
             <div className="flex items-center gap-1">

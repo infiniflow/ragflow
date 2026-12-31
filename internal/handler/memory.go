@@ -686,18 +686,30 @@ func (h *MemoryHandler) AddMessage(c *gin.Context) {
 		Turns:                  turns,
 	}
 
-	ok, message, err := h.memoryService.AddMessage(c.Request.Context(), []string(reqBody.MemoryIDs), msg)
+	res, message, err := h.memoryService.AddMessage(c.Request.Context(), []string(reqBody.MemoryIDs), msg, c.GetHeader("Idempotency-Key"))
+	respondMemorySubmission(c, res, message, err)
+}
+
+func respondMemorySubmission(c *gin.Context, res *service.QueueSaveResult, message string, err error) {
 	var limitErr *service.MemoryIngestLimitError
 	if errors.As(err, &limitErr) {
 		common.RespondError(c, common.CodeArgumentError, limitErr.Error())
 		return
 	}
-	if err != nil || !ok {
+	if err != nil || res == nil {
 		common.RespondError(c, common.CodeServerError, "Some messages failed to add. Detail:"+message)
 		return
 	}
-
-	common.RespondSuccess(c, nil, message)
+	data := gin.H{"tasks": res.Tasks}
+	if len(res.Failed)+len(res.NotFound) > 0 {
+		status, code := http.StatusOK, common.CodeServerError
+		if res.Conflict {
+			status, code = http.StatusConflict, common.CodeConflict
+		}
+		common.Respond(c, status, code, data, "Some messages failed to add. Detail:"+message)
+		return
+	}
+	common.Respond(c, http.StatusAccepted, common.CodeSuccess, data, message)
 }
 
 // ForgetMessage handles DELETE request for forgetting messages.
@@ -730,6 +742,10 @@ func (h *MemoryHandler) ForgetMessage(c *gin.Context) {
 		errMsg := err.Error()
 		if isMemoryServiceNotFound(err) {
 			common.RespondError(c, common.CodeNotFound, errMsg)
+			return
+		}
+		if errors.Is(err, service.ErrMemorySourceTaskConflict) {
+			common.Respond(c, http.StatusConflict, common.CodeConflict, nil, err.Error())
 			return
 		}
 
@@ -816,6 +832,10 @@ func (h *MemoryHandler) UpdateMessage(c *gin.Context) {
 			common.RespondError(c, common.CodeNotFound, err.Error())
 			return
 		}
+		if errors.Is(err, service.ErrMemorySourceTaskConflict) {
+			common.Respond(c, http.StatusConflict, common.CodeConflict, nil, err.Error())
+			return
+		}
 		common.RespondError(c, common.CodeServerError, "Internal server error:"+err.Error())
 		return
 	}
@@ -872,54 +892,21 @@ func (h *MemoryHandler) GetMessageContent(c *gin.Context) {
 //   - query (optional): Search query text
 //   - similarity_threshold (optional): Similarity threshold, default 0.2
 //   - keywords_similarity_weight (optional): Keyword weight, default 0.7
-//   - top_n (optional): Number of results to return, default 5
+//   - top_n (optional): Number of results to return, default 20, max 100
+//   - offset (optional): Number of rows to skip, default 0
+//   - message_type (optional): Message type whitelist, repeatable or comma-separated
 //   - agent_id (optional): Agent ID filter
 //   - session_id (optional): Session ID filter
 //   - user_id (optional): User ID filter
+//   - query_date, as_of, valid_at_from, valid_at_to (optional): time filters
+//   - raw_agent_chars (optional): cap Raw content for non-empty queries; 0 returns full text
+//   - overrides[<name>] (optional): strict retrieval experiment overrides
 func (h *MemoryHandler) SearchMessage(c *gin.Context) {
-
-	memoryIDs := splitQueryValues(c, "memory_id")
-
-	query := c.Query("query")
-
-	similarityThreshold, keywordsSimilarityWeight, ok := parseMemoryRetrievalWeights(c)
+	req, ok := parseMemorySearchRequest(c)
 	if !ok {
 		return
 	}
-	topN, ok := parseMemoryPageLimit(c, "top_n", 5)
-	if !ok {
-		return
-	}
-
-	agentID := c.DefaultQuery("agent_id", "")
-	sessionID := c.DefaultQuery("session_id", "")
-
-	filterDict := map[string]interface{}{
-		"memory_id":  memoryIDs,
-		"agent_id":   agentID,
-		"session_id": sessionID,
-		"user_id":    c.DefaultQuery("user_id", ""),
-	}
-	// message_type narrows the shared message index to one or more fact types
-	// (semantic/episodic/procedural) or raw conversations.
-	if messageTypes := splitQueryValues(c, "message_type"); len(messageTypes) > 0 {
-		filterDict["message_type"] = messageTypes
-	}
-
-	params := map[string]interface{}{
-		"query":                      query,
-		"similarity_threshold":       similarityThreshold,
-		"keywords_similarity_weight": keywordsSimilarityWeight,
-		"top_n":                      topN,
-		"offset":                     c.DefaultQuery("offset", "0"),
-	}
-	for _, key := range []string{"as_of", "valid_at_from", "valid_at_to"} {
-		if value := strings.TrimSpace(c.Query(key)); value != "" {
-			params[key] = value
-		}
-	}
-
-	res, code, err := h.memoryService.SearchMessage(c.Request.Context(), filterDict, params)
+	res, code, err := h.memoryService.SearchMessages(c.Request.Context(), req)
 	if err != nil {
 		common.RespondError(c, code, err.Error())
 		return

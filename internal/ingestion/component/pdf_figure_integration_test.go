@@ -68,13 +68,9 @@ func TestPDFFigureMediaLifecycle(t *testing.T) {
 	figure["doc_type_kwd"] = "image"
 	figure["text"] = "diagram"
 	result := parser.ParseResult{JSON: parser.MapsToItems([]map[string]any{figure})}
-	if err := cachePDFFigures(ctx, makeTestPDF(1), &result); err != nil {
-		t.Fatal(err)
-	}
-	item := result.JSON[0].ToMap()
-	data, ref, err := ResolveMediaRef(ctx, item)
-	if err != nil || ref == nil || ref.Scope != id {
-		t.Fatalf("reference %v, error %v", ref, err)
+	item, data, ref := resolveCachedPDFFigure(t, ctx, makeTestPDF(1), &result)
+	if ref.Scope != id {
+		t.Fatalf("reference %v", ref)
 	}
 	if _, err := png.Decode(bytes.NewReader(data)); err != nil {
 		t.Fatal(err)
