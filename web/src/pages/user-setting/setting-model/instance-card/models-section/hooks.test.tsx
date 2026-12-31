@@ -18,6 +18,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { useRef } from 'react';
 
+import message from '@/components/ui/message';
 import { modelNameKey } from '@/utils/llm-util';
 import { SAVED_CREDENTIAL_MASK, useInstanceSaveState } from '../hooks';
 import {
@@ -75,6 +76,11 @@ describe('buildModelInfo', () => {
     ]);
   });
 });
+
+jest.mock('@/components/ui/message');
+jest.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
 
 const mockListProviderModels = jest.fn();
 const mockUpdateProviderInstance = jest.fn();
@@ -445,7 +451,7 @@ describe('Bedrock model credentials', () => {
   });
 });
 
-describe('API-key-gated model listing (SystemOne / RAGcon)', () => {
+describe('API-key-gated model listing', () => {
   beforeEach(() => {
     mockListProviderModels.mockReset().mockResolvedValue({ code: 0, data: [] });
   });
@@ -482,7 +488,35 @@ describe('API-key-gated model listing (SystemOne / RAGcon)', () => {
     );
   });
 
-  it.each(['RAGcon'])(
+  it.each([false, true])(
+    'blocks a blank WorldRouter key on manual lookup (previously saved: %s)',
+    async (saved) => {
+      jest.mocked(message.error).mockClear();
+      const { result } = renderHook(() =>
+        useModelsCatalog({
+          providerName: 'WorldRouter',
+          instanceName: saved ? 'saved-instance' : DRAFT_INSTANCE_SENTINEL,
+          hideActions: false,
+          instanceDetailsLoaded: saved,
+          resolveCreds: () => ({
+            apiKey: '  ',
+            baseUrl: undefined,
+            hasStoredCredentials: saved,
+            credentialChanged: saved,
+          }),
+          instanceModels: undefined,
+          apiKeyValue: '  ',
+          baseUrlValue: undefined,
+        }),
+      );
+
+      await act(async () => result.current.handleListModels());
+      expect(mockListProviderModels).not.toHaveBeenCalled();
+      expect(message.error).toHaveBeenCalledWith('setting.apiKeyMessage');
+    },
+  );
+
+  it.each(['RAGcon', 'WorldRouter'])(
     'defers the %s draft auto-fetch without an API key',
     async (providerName) => {
       let apiKey = '';
@@ -549,7 +583,7 @@ describe('API-key-gated model listing (SystemOne / RAGcon)', () => {
     },
   );
 
-  it.each(['RAGcon', 'Nace'])(
+  it.each(['RAGcon', 'Nace', 'WorldRouter'])(
     'auto-fetches a saved %s instance using server-stored credentials',
     async (providerName) => {
       let apiKey = '';

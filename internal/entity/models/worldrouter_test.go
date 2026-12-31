@@ -133,6 +133,7 @@ func TestWorldRouterListModelsFiltersUnsupportedModels(t *testing.T) {
 				{"id": "new-chat-model"},
 				{"id": "mock-test"},
 				{"id": "gpt-image-2"},
+				{"id": "happywan-prime", "output_modalities": []string{"video"}},
 				{"id": "pixverse-c1"},
 				{"id": "seedance-2.5"},
 				{"id": "bge-m3"},
@@ -147,5 +148,91 @@ func TestWorldRouterListModelsFiltersUnsupportedModels(t *testing.T) {
 	}
 	if got := joinModelNames(list, ","); got != "gpt-6-luna,new-chat-model" {
 		t.Errorf("models=%q", got)
+	}
+}
+
+func TestWorldRouterVerificationAndStreaming(t *testing.T) {
+	withSSRFBypass(t)
+	const name = "gpt-5.4"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/chat/completions" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		if r.Header.Get("Authorization") != "Bearer "+worldRouterTestAPIKey {
+			t.Error("expected the tenant API key")
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		if body["model"] != name {
+			t.Errorf("got model %v", body["model"])
+		}
+		if _, ok := body["thinking"]; ok {
+			http.Error(w, "Unsupported chat parameter", http.StatusBadRequest)
+			return
+		}
+		if body["stream"] == true {
+			options, _ := body["stream_options"].(map[string]any)
+			if options["include_usage"] != true {
+				t.Error("missing stream usage")
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"pong\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"pong"}}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}`))
+	}))
+	defer srv.Close()
+	driver := newWorldRouterForTest("http://unused").NewInstance(map[string]string{"default": srv.URL + "/v1"})
+	modelName := name
+	chat := NewChatModel(driver, &modelName, &APIConfig{ApiKey: &worldRouterTestAPIKey})
+	msg := []Message{{Role: "user", Content: "Hi"}}
+	reply, err := chat.ChatWithMessages(t.Context(), msg, nil, nil, ModelCallTaskModelVerification)
+	if err != nil {
+		t.Error(err)
+	} else if reply == nil || reply.Answer == nil || *reply.Answer != "pong" {
+		t.Error("missing verification response")
+	}
+	gotText := false
+	err = chat.ChatStreamlyWithSender(t.Context(), msg, nil, nil, func(text, _ *string) error {
+		if text != nil && *text == "pong" {
+			gotText = true
+		}
+		return nil
+	})
+	if err != nil {
+		t.Error(err)
+	} else if !gotText {
+		t.Error("missing stream content")
+	}
+}
+
+func TestWorldRouterThinkingIsProviderSpecific(t *testing.T) {
+	worldRouter := newWorldRouterForTest("http://unused")
+	compatible := NewOpenAIAPICompatibleModel(nil, URLSuffix{})
+	cfg := &ChatConfig{Thinking: new(true)}
+	for model, field := range map[string]string{"gpt-5.4": "thinking", "qwen3": "chat_template_kwargs"} {
+		if _, ok := worldRouter.chatRequestBody(cfg, model, nil, false)[field]; ok {
+			t.Errorf("WorldRouter sent %s for %s", field, model)
+		}
+		if _, ok := compatible.chatRequestBody(cfg, model, nil, false)[field]; !ok {
+			t.Errorf("compatible driver lost %s for %s", field, model)
+		}
+	}
+}
+
+func TestWorldRouterRejectsBlankKey(t *testing.T) {
+	withSSRFBypass(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("a blank key should fail before dispatch")
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	blank := "   "
+	if _, err := newWorldRouterForTest(srv.URL).ListModels(t.Context(), &APIConfig{ApiKey: &blank}); err == nil {
+		t.Error("expected a missing key error")
 	}
 }
