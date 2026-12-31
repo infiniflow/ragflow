@@ -27,6 +27,7 @@ import GoogleScholarForm from './google-scholar-form';
 import KeenableForm from './keenable-form';
 import SofyaForm from './sofya-form';
 import DatacircleForm from './datacircle-form';
+import SkipTheRestForm from './skip-the-rest-form';
 import Search1APIForm from './search1api-form';
 import SearchApiForm from './searchapi-form';
 import AutomatioForm from './automatio-form';
@@ -98,4 +99,5 @@ export const ToolFormConfigMap = {
   [Operator.OneCLIRequest]: OneCLIRequestForm,
   [Operator.AnySearchExtract]: AnySearchExtractForm,
   [Operator.Datacircle]: DatacircleForm,
+  [Operator.SkipTheRest]: SkipTheRestForm,
 };
