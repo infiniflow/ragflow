@@ -260,6 +260,31 @@ func (b *BaseModel) newJSONPostRequest(ctx context.Context, url string, apiConfi
 	return req, nil
 }
 
+// sendRequest sends req with the model's HTTP client, checks for HTTP 200, and
+// returns the response body using the bounded model response/error readers.
+func (b *BaseModel) sendRequest(req *http.Request) ([]byte, error) {
+	resp, err := b.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("failed to send request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, err := readModelErrorBody(resp.Body)
+		if err != nil {
+			return nil, fmt.Errorf("API request failed with status %d; failed to read error response: %w", resp.StatusCode, err)
+		}
+		return nil, &APIStatusError{Status: resp.StatusCode, Body: string(body), hideBody: b.hideAPIErrorBody}
+	}
+
+	body, err := readModelResponseBody(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+
+	return body, nil
+}
+
 // doRequest sends a JSON POST request and returns the response body.
 func (b *BaseModel) doRequest(ctx context.Context, url string, apiConfig *APIConfig, reqBody map[string]any, timeout time.Duration) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -270,27 +295,7 @@ func (b *BaseModel) doRequest(ctx context.Context, url string, apiConfig *APICon
 		return nil, err
 	}
 
-	resp, err := b.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	var body []byte
-	if resp.StatusCode != http.StatusOK {
-		body, err = readModelErrorBody(resp.Body)
-		if err != nil {
-			return nil, fmt.Errorf("API request failed with status %d; failed to read error response: %w", resp.StatusCode, err)
-		}
-		return nil, &APIStatusError{Status: resp.StatusCode, Body: string(body), hideBody: b.hideAPIErrorBody}
-	}
-
-	body, err = readModelResponseBody(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-
-	return body, nil
+	return b.sendRequest(req)
 }
 
 // newTimedGETRequest appends query parameters to endpoint and builds a GET
@@ -328,26 +333,7 @@ func (b *BaseModel) doGetRequest(ctx context.Context, url string, apiConfig *API
 	req.Header.Set("Content-Type", "application/json")
 	b.applyAuth(req, apiConfig)
 
-	resp, err := b.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, err := readModelErrorBody(resp.Body)
-		if err != nil {
-			return nil, fmt.Errorf("API request failed with status %d; failed to read error response: %w", resp.StatusCode, err)
-		}
-		return nil, &APIStatusError{Status: resp.StatusCode, Body: string(body), hideBody: b.hideAPIErrorBody}
-	}
-
-	body, err := readModelResponseBody(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-
-	return body, nil
+	return b.sendRequest(req)
 }
 
 // doStreamRequest sends a JSON POST request and calls handler with the response body.

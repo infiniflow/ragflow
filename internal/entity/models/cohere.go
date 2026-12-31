@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -744,19 +745,13 @@ func (c *CoHereModel) doJSONRequest(req *http.Request, apiConfig *APIConfig, sta
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", fmt.Sprintf("bearer %s", strings.TrimSpace(*apiConfig.ApiKey)))
 
-	resp, err := c.baseModel.httpClient.Do(req)
+	body, err := c.baseModel.sendRequest(req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response body: %w", err)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf(statusErrFormat, resp.StatusCode, string(body))
+		var statusErr *APIStatusError
+		if errors.As(err, &statusErr) {
+			return nil, fmt.Errorf(statusErrFormat, statusErr.Status, statusErr.Body)
+		}
+		return nil, err
 	}
 
 	return body, nil
