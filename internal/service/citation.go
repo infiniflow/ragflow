@@ -229,8 +229,13 @@ func applyCitations(answer string, sentences []string, sentenceIdx []int, cites 
 	for i, p := range rawPieces {
 		// The marker belongs to the sentence, so it goes before the whitespace
 		// that separates the sentence from the next one (a newline ends a list
-		// item, and a marker after it would start the next line).
-		body := strings.TrimRight(p, " \t\r\n")
+		// item, and a marker after it would start the next line). A fenced code
+		// block keeps its trailing newline: a marker on the closing fence line
+		// would stop the fence from closing.
+		body := p
+		if !strings.HasPrefix(p, "```") {
+			body = strings.TrimRight(p, " \t\r\n")
+		}
 		b.WriteString(body)
 		if markers, ok := citedChunks[i]; ok {
 			b.WriteString(markers)

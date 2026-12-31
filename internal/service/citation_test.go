@@ -311,6 +311,25 @@ func TestInsertCitationsWithVectors_MarkerFollowsItsSentence(t *testing.T) {
 	}
 }
 
+// TestInsertCitationsWithVectors_CodeBlockKeepsClosingFence: a cited fenced
+// code block keeps its closing fence on its own line, so the prose after it is
+// not swallowed into the block.
+func TestInsertCitationsWithVectors_CodeBlockKeepsClosingFence(t *testing.T) {
+	answer := "Intro text here.\n```py\nprint(1)\n```\nAfter text here."
+	sentences, idx := splitAnswer(answer)
+	if len(sentences) != 3 || !strings.HasPrefix(sentences[1], "```") {
+		t.Fatalf("unexpected split %q", sentences)
+	}
+	got, cited := InsertCitationsWithVectors(answer, []SourcedChunk{{ID: "c0"}},
+		[][]float64{{0, 1}, {1, 0}, {0, 1}}, [][]float64{{1, 0}}, sentences, idx)
+	if len(cited) != 1 || !strings.Contains(got, "[ID:0]") {
+		t.Fatalf("code block was not cited: %q", got)
+	}
+	if !strings.Contains(got, "print(1)\n```\n") || strings.Contains(got, "``` [ID:0]") {
+		t.Fatalf("marker landed on the closing fence: %q", got)
+	}
+}
+
 func TestSplitAnswer_Arabic(t *testing.T) {
 	// Arabic: "Hello world. This is a test." in Arabic script
 	sentences, _ := splitAnswer("مرحبا بالعالم. هذا اختبار.")
