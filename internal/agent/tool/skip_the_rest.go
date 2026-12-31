@@ -62,8 +62,9 @@ var skipTheRestToolFields = []string{
 // people is decoded loosely: a missing, blank or non-numeric value means
 // "use the node's Team size" rather than failing the run.
 type skipTheRestArgs struct {
-	Query     string `json:"query" doc:"For find: what the software has to do, with the budget if there is one, such as \"send invoices, under $50 a month\". For cost: the name of one tool. For compare: two to four names, separated by commas."`
+	Query     string `json:"query" doc:"For find: what the software has to do, with the budget if there is one, such as \"send invoices, under $50 a month\". For cost: the name of one tool. For compare: two to four names, separated by commas." required:"true"`
 	Operation string `json:"operation,omitempty" doc:"\"find\" (default) software for a need, \"cost\" of one named tool, or \"compare\" named tools." enum:"find,cost,compare"`
+	Kind      string `json:"kind,omitempty" doc:"For find, only after an answer that listed kinds: the kind of software meant, spelled as in that list."`
 	People    any    `json:"people,omitempty" doc:"Number of people who will use the software. Leave it out when unknown." type:"integer"`
 }
 
@@ -131,6 +132,9 @@ func (s *SkipTheRestTool) InvokableRun(ctx context.Context, argsJSON string, _ .
 		params.Set("tools", query)
 	default:
 		params.Set("words", query)
+		if kind := strings.TrimSpace(args.Kind); kind != "" {
+			params.Set("kind", kind)
+		}
 	}
 	if people := skipTheRestPeopleArg(args.People, s.defaults.People); people > 0 {
 		params.Set("people", strconv.Itoa(people))
@@ -149,7 +153,10 @@ func skipTheRestEnvelope(operation string, raw map[string]any) string {
 	var found []any
 	switch operation {
 	case "cost":
-		found = []any{raw}
+		// An answer without a name is no tool; it must not become an empty one.
+		if searchReferenceText(raw["name"]) != "" {
+			found = []any{raw}
+		}
 	case "compare":
 		found = envelopeSlice(raw, "tools")
 	default:
@@ -173,6 +180,9 @@ func skipTheRestEnvelope(operation string, raw map[string]any) string {
 	}
 	if others := skipTheRestNames(raw["others_that_fit"]); len(others) > 0 {
 		envelope["also_fit"] = others
+	}
+	if kinds := skipTheRestKinds(raw["kinds"]); len(kinds) > 0 {
+		envelope["kinds"] = kinds
 	}
 	return skipTheRestJSON(envelope)
 }
@@ -278,11 +288,13 @@ func (s *SkipTheRestTool) BuildReferences(_ context.Context, envelope map[string
 }
 
 // BuildComponentOutputs puts the sentence that sums the answer up in front of
-// the references. It stands alone when the need was not understood.
+// the references. When the need was not understood it stands alone, with the
+// kinds of software it asks to choose from.
 func (s *SkipTheRestTool) BuildComponentOutputs(envelope map[string]any) map[string]any {
 	chunks, _ := buildSkipTheRestReferences(envelope)
 	content := skipTheRestNonEmpty(
 		searchReferenceText(envelope["says"]),
+		skipTheRestLabeled("Kinds: ", skipTheRestKindsText(envelope["kinds"])),
 		renderSearchReferences(chunks, skipTheRestPromptMaxTokens),
 	)
 	return map[string]any{
@@ -395,6 +407,41 @@ func skipTheRestNames(value any) []string {
 		}
 	}
 	return names
+}
+
+// skipTheRestKinds keeps what is needed to choose a kind of software: the
+// value to ask again with and its name.
+func skipTheRestKinds(value any) []map[string]any {
+	items, _ := value.([]any)
+	kinds := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		if entry, ok := item.(map[string]any); ok {
+			if kind := searchReferenceText(entry["kind"]); kind != "" {
+				kinds = append(kinds, map[string]any{"kind": kind, "name": searchReferenceText(entry["name"])})
+			}
+		}
+	}
+	return kinds
+}
+
+// skipTheRestKindsText renders the kinds as "small-crm (CRM for small teams)".
+func skipTheRestKindsText(value any) string {
+	items, _ := value.([]any)
+	texts := make([]string, 0, len(items))
+	for _, item := range items {
+		entry, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		text := searchReferenceText(entry["kind"])
+		if name := searchReferenceText(entry["name"]); text != "" && name != "" {
+			text += " (" + name + ")"
+		}
+		if text != "" {
+			texts = append(texts, text)
+		}
+	}
+	return strings.Join(texts, "; ")
 }
 
 func skipTheRestList(value any) string {

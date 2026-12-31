@@ -87,6 +87,8 @@ func TestSkipTheRest_Requests(t *testing.T) {
 			skipTheRestDefaults{}, map[string]string{"tools": "A, B"}},
 		{"the node's settings fill in", `{"query":"Planner","people":""}`, skipTheRestTestCost, "/api/cost",
 			skipTheRestDefaults{Operation: "cost", People: 12}, map[string]string{"tool": "Planner", "people": "12"}},
+		{"find takes a kind", `{"query":"for work","kind":" small-crm "}`, skipTheRestTestFound, "/api/find",
+			skipTheRestDefaults{}, map[string]string{"words": "for work", "kind": "small-crm"}},
 		{"an unusable team size counts as unknown", `{"query":"crm","people":-3}`, skipTheRestTestFound, "/api/find",
 			skipTheRestDefaults{}, map[string]string{"words": "crm"}},
 	}
@@ -154,6 +156,27 @@ func TestSkipTheRest_AnAnswerInWordsAloneIsNoError(t *testing.T) {
 	}
 }
 
+func TestSkipTheRest_KindsToChooseFromAreKept(t *testing.T) {
+	t.Parallel()
+	helper, _, _ := skipTheRestTestServer(t, http.StatusOK, `{"says":"Ask again with a kind.","kinds":[
+		{"kind":"small-crm","name":"CRM for small teams","is":"Keep every customer in one place.","tools":20},
+		{"kind":"help-desk"},{"name":"no value to ask with"}]}`)
+	tool := newSkipTheRestTool(helper, skipTheRestDefaults{})
+	envelope := runSkipTheRest(t, tool, `{"query":"something for work"}`)
+
+	want := []any{
+		map[string]any{"kind": "small-crm", "name": "CRM for small teams"},
+		map[string]any{"kind": "help-desk", "name": ""},
+	}
+	if !reflect.DeepEqual(envelope["kinds"], want) {
+		t.Errorf("kinds = %#v, want %#v", envelope["kinds"], want)
+	}
+	content := tool.BuildComponentOutputs(envelope)["formalized_content"]
+	if wantText := "Ask again with a kind.\nKinds: small-crm (CRM for small teams); help-desk"; content != wantText {
+		t.Errorf("formalized_content = %q, want %q", content, wantText)
+	}
+}
+
 func TestSkipTheRest_ErrorsReachTheModel(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -169,6 +192,8 @@ func TestSkipTheRest_ErrorsReachTheModel(t *testing.T) {
 		{"rate limited", `{"query":"crm"}`, `not json`, "upstream returned 429", http.StatusTooManyRequests, 1},
 		{"no JSON", `{"query":"crm"}`, `<html>`, "decode response", http.StatusOK, 1},
 		{"another shape", `{"query":"crm"}`, `{"results":[]}`, "holds no tools", http.StatusOK, 1},
+		{"an empty cost", `{"query":"Planner","operation":"cost"}`, `{}`, "holds no tools", http.StatusOK, 1},
+		{"a null cost", `{"query":"Planner","operation":"cost"}`, `null`, "holds no tools", http.StatusOK, 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -295,12 +320,16 @@ func TestSkipTheRest_Info(t *testing.T) {
 			Type string   `json:"type"`
 			Enum []string `json:"enum"`
 		} `json:"properties"`
+		Required []string `json:"required"`
 	}
 	if err = json.Unmarshal(encoded, &decoded); err != nil {
 		t.Fatalf("decode Info schema: %v", err)
 	}
-	if len(decoded.Properties) != 3 || decoded.Properties["query"].Type != "string" || decoded.Properties["people"].Type != "integer" {
+	if len(decoded.Properties) != 4 || decoded.Properties["query"].Type != "string" || decoded.Properties["people"].Type != "integer" {
 		t.Errorf("properties = %+v", decoded.Properties)
+	}
+	if want := []string{"query"}; !reflect.DeepEqual(decoded.Required, want) {
+		t.Errorf("required = %v, want %v", decoded.Required, want)
 	}
 	if got := decoded.Properties["operation"].Enum; !reflect.DeepEqual(got, skipTheRestOperations) {
 		t.Errorf("operation enum = %v, want %v (tag order must match skipTheRestOperations)", got, skipTheRestOperations)
