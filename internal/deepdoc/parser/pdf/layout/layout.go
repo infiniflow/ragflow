@@ -556,7 +556,8 @@ func groupBoxesByPage(boxes []pdf.TextBox) (map[int][]int, []int) {
 
 // shouldMergeBoxes determines whether two boxes should be merged
 func shouldMergeBoxes(prev, curr *pdf.TextBox, mh, mw float64, isEnglish bool) bool {
-	if prev.LayoutType == pdf.LayoutTypeFigure || curr.LayoutType == pdf.LayoutTypeFigure {
+	if prev.LayoutType == pdf.LayoutTypeFigure || curr.LayoutType == pdf.LayoutTypeFigure ||
+		prev.LayoutType == pdf.LayoutTypeTable || curr.LayoutType == pdf.LayoutTypeTable {
 		return false
 	}
 	// Check layout number
@@ -693,7 +694,7 @@ func mergeColumnBoxes(sortedBoxes []pdf.TextBox, mh, mw float64, isEnglish bool)
 		if strings.TrimSpace(curr.Text) == "" {
 			if len(out) > 0 {
 				prev := &out[len(out)-1]
-				if curr.Top-prev.Bottom <= mh*1.5 && util.OverlapX(prev, &curr) >= 0.3 {
+				if prev.LayoutType != pdf.LayoutTypeTable && curr.Top-prev.Bottom <= mh*1.5 && util.OverlapX(prev, &curr) >= 0.3 {
 					// Direct assignment extends/sets prev.Bottom to curr.Bottom;
 					// note that if curr.Bottom < prev.Bottom this can shrink a tall merged box.
 					prev.Bottom = curr.Bottom
@@ -702,7 +703,7 @@ func mergeColumnBoxes(sortedBoxes []pdf.TextBox, mh, mw float64, isEnglish bool)
 			continue
 		}
 
-		if len(out) == 0 {
+		if curr.LayoutType == pdf.LayoutTypeTable || len(out) == 0 {
 			out = append(out, curr)
 			continue
 		}

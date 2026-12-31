@@ -87,12 +87,12 @@ func tryParseOffice(data []byte) utility.FileType {
 				if !accept(utility.FileTypeDOC) {
 					return utility.FileTypeOTHER
 				}
-			case "Workbook", "Book":
-				if !accept(utility.FileTypeXLS) {
-					return utility.FileTypeOTHER
-				}
 			case "PowerPoint Document":
 				if !accept(utility.FileTypePPT) {
+					return utility.FileTypeOTHER
+				}
+			default:
+				if isXLSStreamName(f.Name) && !accept(utility.FileTypeXLS) {
 					return utility.FileTypeOTHER
 				}
 			}

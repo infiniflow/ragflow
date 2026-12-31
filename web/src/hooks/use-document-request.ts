@@ -91,6 +91,7 @@ import {
   useSetPaginationParams,
 } from './route-hook';
 import { KnowledgeApiAction } from './use-knowledge-request';
+import { getPermissionListParams } from '@/ee/hooks/permission-list-params';
 import { DocumentApiAction, DocumentKeys } from './document-query-keys';
 import { useDocumentListState } from './use-document-list-state';
 
@@ -318,6 +319,7 @@ export const useFetchDocumentList = (loop = true, parentPath = '') => {
           run_status: adaptDocumentRunStatusFilter(run as string[] | undefined),
           return_empty_metadata: returnEmptyMetadata,
           metadata: filterValue.metadata as Record<string, string[]>,
+          ...getPermissionListParams(filterValue),
           // Always send it: an empty value means "the source root". Omitting it
           // means "no folder filter", which returns every document of the
           // dataset and makes the root view look flat.

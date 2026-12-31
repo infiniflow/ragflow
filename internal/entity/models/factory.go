@@ -285,6 +285,8 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewBF16Model(baseURL, urlSuffix), nil
 	case "airub":
 		return NewAirubModel(baseURL, urlSuffix), nil
+	case "flatkey":
+		return NewFlatkeyModel(baseURL, urlSuffix), nil
 	default:
 		return NewDummyModel(baseURL, urlSuffix), nil
 	}
