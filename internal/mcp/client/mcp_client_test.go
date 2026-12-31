@@ -430,4 +430,11 @@ func TestReadJSONRPCFromSSERejectsOversizedEvent(t *testing.T) {
 	if res, err := readJSONRPCFromSSE(strings.NewReader(small), 1); err != nil || res == nil {
 		t.Fatalf("small SSE event: res = %v, err = %v", res, err)
 	}
+
+	// Keep-alive comments are separate blocks and must not use up the next
+	// event's budget, even when together they pass the limit.
+	keepAlive := strings.Repeat(": "+strings.Repeat("k", 64<<10)+"\n\n", 160)
+	if res, err := readJSONRPCFromSSE(strings.NewReader(keepAlive+small), 1); err != nil || res == nil {
+		t.Fatalf("event after %d bytes of keep-alive comments: res = %v, err = %v", len(keepAlive), res, err)
+	}
 }

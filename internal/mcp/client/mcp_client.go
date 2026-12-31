@@ -702,6 +702,9 @@ func (s *sseReader) nextEvent(ctx context.Context) (*sseEvent, error) {
 		line = strings.TrimRight(line, "\r\n")
 		if line == "" {
 			if len(dataLines) == 0 && ev.event == "" {
+				// A blank line after comments only ends an empty block; the
+				// limit applies to each event, not to the whole stream.
+				size = 0
 				continue
 			}
 			ev.data = strings.Join(dataLines, "\n")
