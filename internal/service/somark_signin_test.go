@@ -490,8 +490,9 @@ func newSoMarkSignIns(t *testing.T) *soMarkSignIns {
 }
 
 // soMarkFlowToken is the access token of a sign-in. It is long, to see that it
-// fits in api_key.
-func soMarkFlowToken(deviceCode string) string { return strings.Repeat("a", 700) + deviceCode }
+// fits in api_key. The repeated letters are outside hex, so a generated session
+// id cannot look like a leaked token.
+func soMarkFlowToken(deviceCode string) string { return strings.Repeat("z", 700) + deviceCode }
 
 func (f *soMarkSignIns) serve(w http.ResponseWriter, r *http.Request) {
 	answer := func(status int, data map[string]any) {
@@ -515,7 +516,7 @@ func (f *soMarkSignIns) serve(w http.ResponseWriter, r *http.Request) {
 		answer(http.StatusOK, map[string]any{"status": "pending"})
 	case 2:
 		f.onApproval()
-		answer(http.StatusOK, map[string]any{"access_token": soMarkFlowToken(body.DeviceCode), "refresh_token": strings.Repeat("r", 100) + body.DeviceCode,
+		answer(http.StatusOK, map[string]any{"access_token": soMarkFlowToken(body.DeviceCode), "refresh_token": strings.Repeat("x", 100) + body.DeviceCode,
 			"expires_in": 900, "base_url": f.site + "/api/v1", "project": map[string]string{"name": "演示项目"}})
 	default:
 		answer(http.StatusGone, nil)
@@ -539,7 +540,7 @@ func (f *soMarkSignIns) poll(t *testing.T, ctx context.Context, flowID, want str
 	if err != nil || result.Status != want {
 		t.Fatalf("poll = %+v, %v, want %s", result, err, want)
 	}
-	if answer, _ := json.Marshal(result); strings.Contains(string(answer), "aaaa") || strings.Contains(string(answer), "rrrr") {
+	if answer, _ := json.Marshal(result); strings.Contains(string(answer), "zzzz") || strings.Contains(string(answer), "xxxx") {
 		t.Fatalf("the answer to the page holds a token: %s", answer)
 	}
 	return result
@@ -591,7 +592,7 @@ func TestSoMarkSignInApproval(t *testing.T) {
 	}
 
 	// The connection can be checked before the instance is saved, by this user.
-	if token := f.token(t, credential); !strings.HasPrefix(token, "aaaa") {
+	if token := f.token(t, credential); !strings.HasPrefix(token, "zzzz") {
 		t.Fatalf("token = %q", token)
 	}
 	if _, err := soMarkSessionToken(other, credential, f.site+"/api/v1/parse/async"); !errors.Is(err, common.ErrSoMarkSignInAgain) {
@@ -617,7 +618,7 @@ func TestSoMarkSignInSavedWithInstance(t *testing.T) {
 	if length := utf8.RuneCountInString(stored); length > 4096/2 {
 		t.Fatalf("the credential takes %d of the 4096 characters of api_key", length)
 	}
-	if token := f.token(t, stored); !strings.HasPrefix(token, "aaaa") {
+	if token := f.token(t, stored); !strings.HasPrefix(token, "zzzz") {
 		t.Fatalf("token = %q", token)
 	}
 	if status, _, err := f.SoMarkInstanceAuthStatus(f.ctx, "SoMark", "new"); err != nil || status.Method != SoMarkAuthBySignIn || status.ProjectName != "演示项目" || status.ExpiresAt == 0 {
@@ -663,7 +664,7 @@ func TestSoMarkSignInIsForSoMarkOnly(t *testing.T) {
 				t.Fatal("the instance was created")
 			}
 			var leaks int64
-			if err := f.db.Model(&entity.TenantModelInstance{}).Where("instance_name = ? OR api_key LIKE ?", "leak", "%aaaa%").Count(&leaks).Error; err != nil || leaks != 0 {
+			if err := f.db.Model(&entity.TenantModelInstance{}).Where("instance_name = ? OR api_key LIKE ?", "leak", "%zzzz%").Count(&leaks).Error; err != nil || leaks != 0 {
 				t.Fatalf("instances = %d, err = %v", leaks, err)
 			}
 		})
