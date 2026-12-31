@@ -181,6 +181,7 @@ func TestParseLogConfigFormat(t *testing.T) {
 		{env: "", want: "text"},
 		{env: "text", want: "text"},
 		{env: "json", want: "json"},
+		{env: " JSON ", want: "json"},
 		{env: "xml", wantErr: true},
 	} {
 		t.Run("format="+tc.env, func(t *testing.T) {

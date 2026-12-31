@@ -263,7 +263,7 @@ user_default_llm:
 #   region: '${TENCENT_REGION}'
 # log:
 #   level: info              # debug | info | warn | error
-#   format: text             # text | json (one object per line, with time and severity); env RAGFLOW_LOG_FORMAT overrides it
+#   format: text             # text | json (one object per line, with time, severity and message); env RAGFLOW_LOG_FORMAT overrides it
 #   path: server_main.log    # empty/missing = binary default (server_main.log / admin_server.log / ingestion_server.log)
 #   max_size: 100            # MB before rotation
 #   max_backups: 10          # retained rotated files

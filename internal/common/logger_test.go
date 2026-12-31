@@ -99,8 +99,10 @@ func TestLogRequestResponseWarnColorsResponseByOutcome(t *testing.T) {
 }
 
 func TestInitLoggerJSONFormat(t *testing.T) {
-	previousLogger, previousSugar, previousLevel := Logger, Sugar, atomicLevel
-	t.Cleanup(func() { Logger, Sugar, atomicLevel = previousLogger, previousSugar, previousLevel })
+	previousLogger, previousSugar, previousLevel, previousJSON := Logger, Sugar, atomicLevel, jsonLogs
+	t.Cleanup(func() {
+		Logger, Sugar, atomicLevel, jsonLogs = previousLogger, previousSugar, previousLevel, previousJSON
+	})
 
 	dir := t.TempDir()
 	InitLogger("debug", FileOutput{Format: LogFormatJSON, Path: dir, Filename: "server.log"}, "api")
@@ -123,8 +125,8 @@ func TestInitLoggerJSONFormat(t *testing.T) {
 		if err := json.Unmarshal([]byte(line), &entry); err != nil {
 			t.Fatalf("line %q is not JSON: %v", line, err)
 		}
-		if entry["severity"] != want[i].severity || entry["msg"] != want[i].msg || entry["service"] != "api" {
-			t.Errorf("entry = %v, want severity %s, msg %q, service api", entry, want[i].severity, want[i].msg)
+		if entry["severity"] != want[i].severity || entry["message"] != want[i].msg || entry["service"] != "api" {
+			t.Errorf("entry = %v, want severity %s, message %q, service api", entry, want[i].severity, want[i].msg)
 		}
 		if _, err := time.Parse(time.RFC3339Nano, fmt.Sprint(entry["time"])); err != nil {
 			t.Errorf("time = %v, want RFC 3339: %v", entry["time"], err)

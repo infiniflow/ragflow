@@ -40,12 +40,13 @@ var (
 	Logger      *zap.Logger
 	Sugar       *zap.SugaredLogger
 	atomicLevel zap.AtomicLevel
+	jsonLogs    bool
 
 	stdLogOnce sync.Once
 	stdLogger  *log.Logger
 )
 
-// FileOutput describes the rotated log file destination.
+// FileOutput describes the log format and the rotated log file destination.
 //
 // Path is required to enable file output; empty disables the file destination
 // (stdout only). When Path is set, the file is written under ./logs/<Path>
@@ -56,8 +57,8 @@ var (
 // (nil) can be distinguished from "explicitly false"; when nil it defaults to
 // DefaultLogCompress (true).
 type FileOutput struct {
-	// Format is LogFormatText or LogFormatJSON; empty means text. InitLogger
-	// applies it to stdout as well as to the file.
+	// Format is LogFormatText or LogFormatJSON; empty means text. It applies to
+	// stdout as well as to the file.
 	Format     string
 	Filename   string
 	Path       string
@@ -123,13 +124,15 @@ func (s coloredLineWriteSyncer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// newJSONLogEncoder writes one JSON object per line, with the `time` and
-// `severity` fields that log collectors such as Cloud Logging recognize.
+// newJSONLogEncoder writes one JSON object per line, with the `time`,
+// `severity` and `message` fields that log collectors such as Cloud Logging
+// recognize.
 func newJSONLogEncoder(cfg zapcore.EncoderConfig) zapcore.Encoder {
 	cfg.TimeKey = "time"
 	cfg.EncodeTime = zapcore.RFC3339NanoTimeEncoder
 	cfg.LevelKey = "severity"
 	cfg.EncodeLevel = encodeSeverity
+	cfg.MessageKey = "message"
 	return zapcore.NewJSONEncoder(cfg)
 }
 
@@ -142,6 +145,11 @@ func encodeSeverity(level zapcore.Level, enc zapcore.PrimitiveArrayEncoder) {
 	default:
 		enc.AppendString(level.CapitalString())
 	}
+}
+
+// IsJSONLogFormat reports whether InitLogger last selected the JSON format.
+func IsJSONLogFormat() bool {
+	return jsonLogs
 }
 
 func parseZapLevel(level string) (zapcore.Level, error) {
@@ -198,7 +206,7 @@ func InitLogger(level string, file FileOutput, serviceName string) {
 		StacktraceKey: "stacktrace",
 		LineEnding:    zapcore.DefaultLineEnding,
 		EncodeLevel:   zapcore.LowercaseLevelEncoder,
-		// RFC 3339 with fixed-width millisecond precision and explicit
+		// Text format: RFC 3339 with fixed-width millisecond precision and explicit
 		// timezone offset (UTC rendered as "Z", other zones as "+HH:MM"
 		// / "-HH:MM"). Easier to ingest than the default "2006-01-02
 		// 15:04:05" layout — which had no ms and no zone — and avoids
@@ -243,9 +251,10 @@ func InitLogger(level string, file FileOutput, serviceName string) {
 		syncers = append(syncers, zapcore.AddSync(ljLogger))
 	}
 
+	jsonLogs = file.Format == LogFormatJSON
 	var core zapcore.Core
-	if file.Format == LogFormatJSON {
-		// ANSI colors would end up escaped inside the JSON strings.
+	if jsonLogs {
+		// Strip the color markers: raw ANSI escapes would make the JSON invalid.
 		core = zapcore.NewCore(
 			newJSONLogEncoder(encoderConfig),
 			coloredLineWriteSyncer{WriteSyncer: zap.CombineWriteSyncers(syncers...)},

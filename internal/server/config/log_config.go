@@ -18,6 +18,7 @@ package config
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/spf13/viper"
 
@@ -74,7 +75,10 @@ func (c *Config) ParseLogConfig(v *viper.Viper) error {
 	}
 
 	if v.IsSet("log.format") {
-		c.log.Format = v.GetString("log.format")
+		c.log.Format = strings.ToLower(strings.TrimSpace(v.GetString("log.format")))
+		if c.log.Format == "" {
+			c.log.Format = common.LogFormatText
+		}
 		if c.log.Format != common.LogFormatText && c.log.Format != common.LogFormatJSON {
 			return fmt.Errorf("invalid log format %q: must be text or json (check the log.format config key)", c.log.Format)
 		}
