@@ -21,6 +21,26 @@ import (
 	"testing"
 )
 
+func TestEncryptedStringPrefixedPlaintextRoundTrip(t *testing.T) {
+	t.Setenv(EnvRAGFlowConnectorKey, testConnectorKey)
+	original := EncryptedString("enc:v1:not-ciphertext")
+	v, err := original.Value()
+	if err != nil {
+		t.Fatalf("Value: %v", err)
+	}
+	s, ok := v.(string)
+	if !ok || s == string(original) {
+		t.Fatalf("Value: got %q, want encrypted form different from plaintext", v)
+	}
+	var got EncryptedString
+	if err := got.Scan(v); err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if got != original {
+		t.Fatalf("round trip: got %q, want %q", got, original)
+	}
+}
+
 func TestEncryptedStringRoundTripWithKey(t *testing.T) {
 	t.Setenv(EnvRAGFlowConnectorKey, testConnectorKey)
 

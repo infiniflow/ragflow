@@ -405,7 +405,11 @@ func buildTenantModelInstanceCanonicalSet(ctx context.Context, db *gorm.DB) (map
 	for _, row := range rows {
 		key := row.APIKey.String
 		var es common.EncryptedString
-		if err := es.Scan(key); err == nil {
+		if err := es.Scan(key); err != nil {
+			if strings.HasPrefix(key, "enc:v1:") {
+				return nil, err
+			}
+		} else {
 			key = string(es)
 		}
 		existing[row.ProviderID+"\x00"+stripIsToolsFromAPIKey(key)] = true
@@ -474,7 +478,13 @@ const tenantModelInstanceAPIKeyMaxLen = 4096
 // is neither dropped from the database nor stored truncated here.
 func dropOverlengthTenantModelInstanceKeys(rows []tenantLLMSourceRecord) (kept, overlength []tenantLLMSourceRecord) {
 	for _, row := range rows {
-		if utf8.RuneCountInString(row.APIKey.String) > tenantModelInstanceAPIKeyMaxLen {
+		stored := row.APIKey.String
+		if v, err := common.EncryptedString(row.APIKey.String).Value(); err == nil {
+			if s, ok := v.(string); ok {
+				stored = s
+			}
+		}
+		if utf8.RuneCountInString(stored) > tenantModelInstanceAPIKeyMaxLen {
 			overlength = append(overlength, row)
 			continue
 		}
@@ -599,7 +609,11 @@ func buildTenantModelInstanceLookup(ctx context.Context, db *gorm.DB) (map[strin
 	for _, row := range rows {
 		key := row.APIKey.String
 		var es common.EncryptedString
-		if err := es.Scan(key); err == nil {
+		if err := es.Scan(key); err != nil {
+			if strings.HasPrefix(key, "enc:v1:") {
+				return nil, err
+			}
+		} else {
 			key = string(es)
 		}
 		lookup[row.ProviderID+"\x00"+stripIsToolsFromAPIKey(key)] = row.ID

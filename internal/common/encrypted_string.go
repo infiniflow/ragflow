@@ -44,9 +44,6 @@ func (e EncryptedString) Value() (driver.Value, error) {
 	if e == "" {
 		return "", nil
 	}
-	if strings.HasPrefix(string(e), connectorCredentialsPrefix) {
-		return string(e), nil
-	}
 	key, err := ConnectorKey()
 	if err != nil {
 		return nil, err
