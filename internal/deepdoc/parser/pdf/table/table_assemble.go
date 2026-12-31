@@ -75,9 +75,9 @@ func assembleTable(ctx context.Context, scale float64, croppedImg image.Image, m
 // mergeContinuationRows folds the phantom "table row" components that a
 // cross-page continuation emits once per wrapped text line back onto physical
 // rows before the grid is built, so per-box R/C annotations and the item's
-// cells see physical rows (issue #18569). A rotated crop carries no upright
-// gridline to read, so only the cell geometry decides there; a builder that
-// renders its own HTML keeps its cell stream untouched.
+// cells see physical rows (issue #18569). A rotated crop is skipped entirely,
+// because its bands are no longer upright and its rules are not readable, and
+// a builder that renders its own HTML keeps its cell stream untouched.
 func mergeContinuationRows(cells []pdf.TSRCell, boxInCrop []pdf.TextBox, croppedImg image.Image, rot doctype.TableRotation, a tableAssembler) []pdf.TSRCell {
 	if len(cells) == 0 || len(boxInCrop) == 0 || a.rendersOwnHTML() {
 		return cells

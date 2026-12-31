@@ -37,11 +37,7 @@ func contCells() []pdf.TSRCell {
 // contRowCells is contCells without its column components, for the guard that
 // needs row bands but no columns.
 func contRowCells() []pdf.TSRCell {
-	return []pdf.TSRCell{
-		{X0: 0, Y0: 20, X1: 300, Y1: 40, Label: "table row"},
-		{X0: 0, Y0: 40, X1: 300, Y1: 60, Label: "table row"},
-		{X0: 0, Y0: 60, X1: 300, Y1: 80, Label: "table row"},
-	}
+	return contCells()[3:]
 }
 
 // contBoxes is the text of the three one-line rows in contCells, in the same
