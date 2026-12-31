@@ -149,7 +149,7 @@ Parameter description:
 
 For a text Agent that quotes a preceding Retrieval node, you can enable first-pass citations in the canvas DSL. Set both `"cite": true` and `"cite_first_pass": true` in the Agent's `obj.params` and include the Retrieval node's `formalized_content` in the prompt, for example `{retrieval_0@formalized_content}`. Replace `retrieval_0` with your node ID. If the DSL includes `graph.nodes`, also set both flags in the matching Agent node's `data.form` so the canvas editor preserves them on save.
 
-The Agent buffers the first answer. It can skip the second model call when every sentence exactly matches a sentence in the cited passage and has one marker before its final punctuation, as in `Returns are accepted within 30 days[ID:r1].` Paraphrases and unverified answers still go through citation grounding. The option defaults to off and does not apply to Agents with tools, sub-agents, image input, or structured output.
+The Agent buffers the first answer. It can skip the second model call when every sentence exactly matches a sentence in the cited passage and has one marker before its final punctuation, as in `Returns are accepted within 30 days[ID:0123456789abcdef].` Use the ID that Retrieval returned. An internal period may belong to an abbreviation, so a quotation spanning those periods must preserve the whole passage. Paraphrases and unverified answers still go through citation grounding. The option defaults to off and does not apply to Agents with tools, sub-agents, image input, or structured output.
 
 If an Agent run fails, check the error details in the run results, correct the cause, and run again.
 

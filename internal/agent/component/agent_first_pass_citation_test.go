@@ -44,10 +44,10 @@ func TestAgentFirstPassCitations(t *testing.T) {
 		t.Fatal(err)
 	}
 	const source = "Returns are accepted within 30 days."
-	const answer = "Returns are accepted within 30 days[ID:r1]."
+	const answer = "Returns are accepted within 30 days[ID:0123456789abcdef]."
 	previous := agenttool.GetRetrievalService()
 	agenttool.SetRetrievalService(&fakeAgentRetrievalService{chunks: []agenttool.RetrievalChunk{
-		{ID: "r1", Content: source, DocumentName: "Return policy"},
+		{ID: "0123456789abcdef", Content: source, DocumentName: "Return policy"},
 	}})
 	t.Cleanup(func() { agenttool.SetRetrievalService(previous) })
 	var requests atomic.Int32
@@ -59,12 +59,12 @@ func TestAgentFirstPassCitations(t *testing.T) {
 			return
 		}
 		if len(req.Messages) != 2 || !strings.Contains(req.Messages[0].Content, "[ID:") ||
-			strings.Count(req.Messages[1].Content, "[ID:r1] Title: Return policy\n"+source) != 1 {
+			strings.Count(req.Messages[1].Content, "[ID:0123456789abcdef] Title: Return policy\n"+source) != 1 {
 			t.Errorf("unexpected first request: %+v", req.Messages)
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Returns are accepted within 30 days[ID:\"}}]}\n\n"+
-			"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"r1].\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+			"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"0123456789abcdef].\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 	}))
 	defer server.Close()
 
@@ -139,6 +139,10 @@ func TestAgentFirstPassCitationFallback(t *testing.T) {
 		{"overlong marker", prompt, "Returns are accepted within 30 days[ID:" + strings.Repeat("x", citationMarkerMaxLength) + "].", true, false},
 		{"duplicated ID in prompt", prompt + "\n[ID:r1] Something else.", cited, true, false},
 		{"unseen second source", prompt, cited + " Free shipping[ID:r2].", true, false},
+		{"abbreviation after negation", "[ID:r4] No U.S. residents qualify for refunds.", "residents qualify for refunds[ID:r4].", true, false},
+		{"abbreviated qualifier", "[ID:r5] Only in the U.S. Returns are accepted.", "Returns are accepted[ID:r5].", true, false},
+		{"abbreviated exception", "[ID:r6] All refunds are valid except Mon. and Tue.", "All refunds are valid except Mon[ID:r6].", true, false},
+		{"clear boundaries", "[ID:r7] 支持退货。请保留收据。", "支持退货[ID:r7]。请保留收据[ID:r7]。", true, true},
 		{"omit negation", other, "refunds after 1.5 days[ID:r3].", true, false},
 		{"decimal suffix", other, "5 days[ID:r3].", true, false},
 		{"verbatim bilingual", other, "No refunds after 1.5 days [ID:r3]. 请保留收据[ID:r3]。", true, true},
@@ -150,6 +154,10 @@ func TestAgentFirstPassCitationFallback(t *testing.T) {
 				{"id": "r1", "content": source},
 				{"id": "r2", "content": "Free shipping."},
 				{"id": "r3", "content": "No refunds after 1.5 days. 请保留收据。"},
+				{"id": "r4", "content": "No U.S. residents qualify for refunds."},
+				{"id": "r5", "content": "Only in the U.S. Returns are accepted."},
+				{"id": "r6", "content": "All refunds are valid except Mon. and Tue."},
+				{"id": "r7", "content": "支持退货。请保留收据。"},
 			})
 			ctx := runtime.WithState(t.Context(), state)
 			withAgentRunner(t, func(_ context.Context, p AgentParam) (*schema.Message, error) {
@@ -252,6 +260,9 @@ func TestAgentFirstPassCitationRepairFailure(t *testing.T) {
 		{"mid sentence", "Returns[ID:ghost] in 90 days[ID: r1], with receipt[ID:r1][ID:x].", "Returns in 90 days, with receipt."},
 		{"literal", literal + " Returns[ID:ghost].", literal + " Returns."},
 		{"markers only", "[ID:r1] [ID:ghost]", ""},
+		{"punctuated marker", "[ID:r1].", ""},
+		{"punctuated markers", "[ID:r1]。 [ID:ghost]！", ""},
+		{"escaped marker", `Refunds allowed\[ID:0123456789abcdef].`, "Refunds allowed."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state := runtime.NewCanvasState("returns", "run")

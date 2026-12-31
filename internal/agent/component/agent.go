@@ -1506,7 +1506,7 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 			// A failed repair can return its input. Never pass rejected draft
 			// citations through as if they were accepted references.
 			// A marker-only reply still needs one repair attempt.
-			if draft := stripDraftCitations(content); strings.TrimSpace(draft) != "" {
+			if draft := stripDraftCitations(content); hasCitationProse(draft) {
 				content = draft
 			}
 		}
@@ -1531,7 +1531,7 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			if !verified && strings.TrimSpace(stripDraftCitations(content)) == "" {
+			if !verified && !hasCitationProse(stripDraftCitations(content)) {
 				return nil, errors.New("component: Agent citation grounding produced no answer text")
 			}
 		}

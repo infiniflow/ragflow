@@ -69,9 +69,9 @@ func visibleCitationSources(p AgentParam, state *runtime.CanvasState) firstPassC
 	return visible
 }
 
-// Require a complete source sentence. In particular, a period inside a decimal
-// or a domain does not start a new sentence.
-var citationSentenceEnd = regexp.MustCompile(`[。！？]|[.!?](?:\s|$)`)
+// An internal period can end an abbreviation ("No U.S. residents ...").
+// Require the whole passage across such periods, including its qualifiers.
+var citationPassageEnd = regexp.MustCompile(`[。！？]|[!?](?:\s|$)|\.\s*$`)
 var citedSentence = regexp.MustCompile(`^((?:[^\[\]\r\n.!?。！？]|[0-9]\.[0-9])+?) ?\[ID:([A-Za-z0-9_-]+)\]([.!?。！？])`)
 
 func (seen firstPassCitations) supports(answer string, current []prompts.CitationSource) bool {
@@ -92,23 +92,42 @@ func (seen firstPassCitations) supports(answer string, current []prompts.Citatio
 			return false
 		}
 		start := 0
-		for _, end := range citationSentenceEnd.FindAllStringIndex(text, -1) {
+		for _, end := range citationPassageEnd.FindAllStringIndex(text, -1) {
 			sentence := strings.TrimSpace(text[start:end[1]])
-			if strings.ContainsFunc(sentence, unicode.IsLetter) || strings.ContainsFunc(sentence, unicode.IsNumber) {
+			if hasCitationProse(sentence) {
 				supported[prompts.CitationSource{ID: source.ID, Content: sentence}] = true
 			}
 			start = end[1]
 		}
 	}
 
+	var passage strings.Builder
+	var id string
 	for answer != "" {
 		match := citedSentence.FindStringSubmatch(answer)
-		if match == nil || !supported[prompts.CitationSource{ID: match[2], Content: match[1] + match[3]}] {
+		if match == nil || (id != "" && id != match[2]) {
 			return false
 		}
-		answer = strings.TrimSpace(answer[len(match[0]):])
+		id = match[2]
+		passage.WriteString(match[1])
+		passage.WriteString(match[3])
+		rest := answer[len(match[0]):]
+		answer = strings.TrimLeftFunc(rest, unicode.IsSpace)
+		if supported[prompts.CitationSource{ID: id, Content: passage.String()}] {
+			passage.Reset()
+			id = ""
+		} else if match[3] == "." {
+			// A quotation may continue only with the same source and spacing.
+			passage.WriteString(rest[:len(rest)-len(answer)])
+		} else {
+			return false
+		}
 	}
-	return true
+	return id == ""
+}
+
+func hasCitationProse(text string) bool {
+	return strings.ContainsFunc(text, unicode.IsLetter) || strings.ContainsFunc(text, unicode.IsNumber)
 }
 
 // Match code spans, fences and Markdown links as a whole so marker-shaped
@@ -118,7 +137,8 @@ var draftCitation = regexp.MustCompile("(?s)```.*?(?:```|$)|~~~.*?(?:~~~|$)|`[^`
 
 func stripDraftCitations(answer string) string {
 	return draftCitation.ReplaceAllStringFunc(answer, func(s string) string {
-		if strings.HasPrefix(s, "[ID:") && strings.HasSuffix(s, "]") && len(s) <= citationMarkerMaxLength {
+		marker := strings.TrimPrefix(s, "\\")
+		if strings.HasPrefix(marker, "[ID:") && strings.HasSuffix(marker, "]") && len(marker) <= citationMarkerMaxLength {
 			return ""
 		}
 		return s
