@@ -120,6 +120,7 @@ def test_sdk_propagates_api_error(sdk, document, monkeypatch, operation):
     "options",
     [
         {},
+        {"page": 4, "page_size": 30, "top_k": 256, "rerank_candidates_count": 120},
         {
             "page": 2,
             "page_size": 1,

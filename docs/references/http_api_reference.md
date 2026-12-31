@@ -2623,7 +2623,7 @@ curl --request POST \
 - `"knn_num_candidates"`: `integer`
   The number of approximate nearest-neighbor candidates considered for vector search. It must be greater than or equal to `"knn_top_k"`. Defaults to the greater of `2048` and `"knn_top_k"`. This parameter currently applies only to Elasticsearch.
 - `"rerank_candidates_count"`: `integer`
-  The number of initial retrieval candidates to rank. It must be at least `"page"` multiplied by `"page_size"`. Defaults to `64`.
+  The number of candidates to rank before pagination, from `1` to `1024`. Defaults to `64`. Keep this value fixed across pages. The page must start within the candidate pool, so `(page - 1) * page_size < rerank_candidates_count`. With `page_size=30`, the default pool allows up to 4 chunks on page 3. If you specify a rerank model with `rerank_id`, only page 1 is supported.
 - `"include_knowledge_compilation"`: `boolean`
   Whether to include knowledge-compilation chunks in the results. Defaults to `true`.
 - `"knowledge_compilation_scope"`: `string`
