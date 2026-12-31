@@ -157,9 +157,9 @@ func visibleCitationSources(p AgentParam, state *runtime.CanvasState) firstPassC
 	return visible
 }
 
-// An internal ASCII stop can be part of an abbreviation or name ("Yahoo!").
+// An internal punctuation mark can be part of an abbreviation or name ("Yahoo!").
 // Splitting there could turn "No Yahoo! customers ..." into a positive claim.
-var citationPassageEnd = regexp.MustCompile(`[。！？]|[.!?]\s*$`)
+var citationPassageEnd = regexp.MustCompile(`。|[.!?！？]\s*$`)
 
 // Only accept dotted initials in an opening noun phrase. In "ship to the
 // U.S. eBay purchases ..." the period could end an uncited sentence even
@@ -246,6 +246,14 @@ var draftMarkdown = goldmark.DefaultParser()
 func citationProse(answer string) ([]text.Segment, bool) {
 	var spans []text.Segment
 	var literal bool
+	add := func(seg text.Segment) {
+		// A block quote repeats its prefix after a soft line break.
+		if last := len(spans) - 1; last >= 0 && strings.Trim(answer[spans[last].Stop:seg.Start], "*_> \t\r\n") == "" {
+			spans[last].Stop = seg.Stop
+			return
+		}
+		spans = append(spans, seg)
+	}
 	doc := draftMarkdown.Parse(text.NewReader([]byte(answer)))
 	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
@@ -256,11 +264,16 @@ func citationProse(answer string) ([]text.Segment, bool) {
 			literal = true
 			return ast.WalkSkipChildren, nil
 		case *ast.Text:
-			seg := node.Segment
-			if last := len(spans) - 1; last >= 0 && strings.Trim(answer[spans[last].Stop:seg.Start], "*_ \t\r\n") == "" {
-				spans[last].Stop = seg.Stop
-			} else {
-				spans = append(spans, seg)
+			add(node.Segment)
+		case *ast.HTMLBlock:
+			// Goldmark puts the prose following a standalone <br> in
+			// this block too, with no child Text nodes.
+			lines := node.Lines()
+			for i := 0; i < lines.Len(); i++ {
+				add(lines.At(i))
+			}
+			if node.HasClosure() {
+				add(node.ClosureLine)
 			}
 		}
 		return ast.WalkContinue, nil

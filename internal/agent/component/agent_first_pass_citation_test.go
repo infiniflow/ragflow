@@ -174,6 +174,8 @@ func TestAgentFirstPassCitationFallback(t *testing.T) {
 		{"exact initialism", "[ID:r4] No U.S. residents qualify for refunds.", "No U.S. residents qualify for refunds[ID:r4].", true, true},
 		{"exclamation drops negation", "[ID:r11] No Yahoo! customers qualify for refunds.", "customers qualify for refunds[ID:r11].", true, false},
 		{"question drops condition", "[ID:r12] Late return? No fee.", "No fee[ID:r12].", true, false},
+		{"fullwidth drops negation", "[ID:r15] No Yahoo！ customers qualify.", "customers qualify[ID:r15].", true, false},
+		{"fullwidth drops condition", "[ID:r16] Late return？ No fee.", "No fee[ID:r16].", true, false},
 		{"terminal exclamation", "[ID:r13] Save the receipt!", "Save the receipt[ID:r13]!", true, true},
 		{"terminal question", "[ID:r14] Need help?", "Need help[ID:r14]?", true, true},
 		{"unmarked first sentence", "[ID:r8] First claim. Second claim.", "First claim. Second claim[ID:r8].", true, false},
@@ -204,6 +206,8 @@ func TestAgentFirstPassCitationFallback(t *testing.T) {
 				map[string]any{"id": "r11", "content": "No Yahoo! customers qualify for refunds."},
 				map[string]any{"id": "r12", "content": "Late return? No fee."},
 				map[string]any{"id": "r13", "content": "Save the receipt!"},
+				map[string]any{"id": "r15", "content": "No Yahoo！ customers qualify."},
+				map[string]any{"id": "r16", "content": "Late return？ No fee."},
 				map[string]any{"id": "r14", "content": "Need help?"},
 				map[string]any{"id": "r10", "content": "Orders ship to the U.S. returns cost extra."},
 				map[string]any{"id": "r8", "content": "First claim. Second claim."},
@@ -316,8 +320,8 @@ func TestAgentFirstPassCitationGroundedCode(t *testing.T) {
 				return &schema.Message{Role: schema.Assistant, Content: draft}, nil
 			})
 			const link = ` [**policy**](https://example.org/a(b)/[ID:path] "see [ID:title]")`
-			reply := grounded + link + "[ID:unknown](see policy)"
-			want := grounded + link + "(see policy)"
+			reply := grounded + link + "[ID:unknown](see policy)\n\n> Note[ID:ghost\n> source].\n\n<br>\nEnd[ID:no]."
+			want := grounded + link + "(see policy)\n\n> Note.\n\n<br>\nEnd."
 			if strings.HasPrefix(mode, "stream") {
 				withStubInvoker(t, &groundingStreamingInvoker{groundingTestInvoker: groundingTestInvoker{responses: []string{reply}}})
 			} else {
@@ -347,6 +351,9 @@ func TestAgentFirstPassCitationRepairFailure(t *testing.T) {
 		{"link destination", "See [policy](https://example.org/[ID:ref]) now[ID:ghost].", "See [policy](https://example.org/[ID:ref]) now."},
 		{"image title", `View ![](photo[ID:img] "See [ID:ref]") here[ID:ghost].`, `View ![](photo[ID:img] "See [ID:ref]") here.`},
 		{"emphasis in marker", "No refunds[ID:_draft_][ID:**ghost**].", "No refunds."},
+		{"html block", "<br>\nRefunds[ID:ghost](see policy).", "<br>\nRefunds(see policy)."},
+		{"html paragraph", "<p>Refunds[ID:ghost](see policy).</p>", "<p>Refunds(see policy).</p>"},
+		{"quoted break", "> Refunds[ID:ghost\n> source](see policy).", "> Refunds(see policy)."},
 		{"soft break in marker", "No refunds[ID:unknown\nsource].", "No refunds."},
 		{"reference destination", "See [policy][p] now[ID:ghost].\n\n[p]: /[ID:ref]", "See [policy][p] now.\n\n[p]: /[ID:ref]"},
 		{"parenthetical prose", "No refunds[ID:ghost](see policy).", "No refunds(see policy)."},
