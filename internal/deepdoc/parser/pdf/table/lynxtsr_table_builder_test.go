@@ -219,35 +219,43 @@ func TestStructureGridHeaderRows(t *testing.T) {
 	}
 }
 
-// lynxTablePart builds one page's part of a table with the header name, from, to.
-func lynxTablePart(t *testing.T) func(int, float64, float64, []pdf.TextBox, ...StructureCell) pdf.TableItem {
-	return func(page int, top, bottom float64, texts []pdf.TextBox, merged ...StructureCell) pdf.TableItem {
+// lynxPages builds two parts of a table from the words of their rows, one at the
+// foot of a page and one at the top of the next. merged are the merged cells of
+// the second part.
+func lynxPages(t *testing.T, first, second []string, merged ...StructureCell) (pdf.TableItem, pdf.TableItem) {
+	t.Helper()
+	part := func(page int, top, bottom float64, rows []string, merged ...StructureCell) pdf.TableItem {
 		client := &fakeGrid{grid: lynxGrid([]float64{0, 50, 100, 150, 200}, []float64{0, 100, 200, 300}, merged...)}
-		_, item := buildLynxTable(t, client, texts)
+		_, item := buildLynxTable(t, client, boxesOfRows(rows))
 		item.Page = page
 		item.RegionLeft, item.RegionRight, item.RegionTop, item.RegionBottom = 50, 200, top, bottom
 		item.Positions = []pdf.Position{{PageNumbers: []int{page}, Left: 50, Right: 200, Top: top, Bottom: bottom}}
 		return item
 	}
+	return part(0, 690, 790, first), part(1, 10, 110, second, merged...)
+}
+
+// joinPages joins the parts of two pages that are 800 high, with lines of 10.
+func joinPages(parts ...pdf.TableItem) []pdf.TableItem {
+	return MergeTablesAcrossPages(parts, map[int]float64{0: 10, 1: 10}, map[int]float64{0: 800, 1: 800}, nil)
+}
+
+func htmlOf(item pdf.TableItem) string {
+	return compactHTML(strings.ReplaceAll(ConstructTable(item.Cells, nil, "", &item), `"`, ""))
 }
 
 // TestLynxTSRTableAcrossPages joins a table with its continuation on the next
 // page, which repeats the header. Every row of both pages stays, also the empty
 // one, and the merged cells of the second page keep their spans.
 func TestLynxTSRTableAcrossPages(t *testing.T) {
-	part := lynxTablePart(t)
-	heights, line := map[int]float64{0: 800, 1: 800}, map[int]float64{0: 10, 1: 10}
-	got := MergeTablesAcrossPages([]pdf.TableItem{
-		part(0, 690, 790, []pdf.TextBox{textAt(10, 10, "name"), textAt(110, 10, "from"), textAt(210, 10, "to"), textAt(10, 60, "a"), textAt(110, 60, "1"), textAt(210, 60, "2"), textAt(10, 160, "b"), textAt(110, 160, "3")}),
-		part(1, 10, 110, []pdf.TextBox{textAt(10, 10, "name"), textAt(110, 10, "from"), textAt(210, 10, "to"), textAt(10, 60, "c"), textAt(150, 60, "both"), textAt(10, 110, "d"), textAt(10, 160, "e")}, StructureCell{1, 1, 1, 2}),
-	}, line, heights, nil)
+	got := joinPages(lynxPages(t, []string{"name|from|to", "a|1|2", "", "b|3"}, []string{"name|from|to", "c|both", "d", "e"}, StructureCell{1, 1, 1, 2}))
 	if len(got) != 1 {
 		t.Fatalf("%d tables, want the two parts joined", len(got))
 	}
 	if len(got[0].Rows) != len(got[0].Grid) {
 		t.Errorf("%d text rows for a grid of %d", len(got[0].Rows), len(got[0].Grid))
 	}
-	html := compactHTML(strings.ReplaceAll(ConstructTable(got[0].Cells, nil, "", &got[0]), `"`, ""))
+	html := htmlOf(got[0])
 	if n := strings.Count(html, "<tr>"); n != 7 {
 		t.Errorf("%d rows, want 4 of the first page and 3 of the second: %s", n, html)
 	}
@@ -259,8 +267,8 @@ func TestLynxTSRTableAcrossPages(t *testing.T) {
 	}
 }
 
-// boxesOfRows puts the words of each row into the grid of lynxTablePart.
-func boxesOfRows(rows ...string) []pdf.TextBox {
+// boxesOfRows puts the words of each row into the grid of lynxPages.
+func boxesOfRows(rows []string) []pdf.TextBox {
 	var out []pdf.TextBox
 	for r, row := range rows {
 		for c, text := range strings.Split(row, "|") {
@@ -276,8 +284,6 @@ func boxesOfRows(rows ...string) []pdf.TextBox {
 // repeat the header. LynxTSR's grid calls every first row the header, so the
 // texts have to tell a row of data from the header of another table.
 func TestLynxTSRTableGoesOnWithData(t *testing.T) {
-	part := lynxTablePart(t)
-	heights, line := map[int]float64{0: 800, 1: 800}, map[int]float64{0: 10, 1: 10}
 	for _, tc := range []struct {
 		name   string
 		joined bool
@@ -306,9 +312,8 @@ func TestLynxTSRTableGoesOnWithData(t *testing.T) {
 		{"a header of year ranges", false, []string{"city|2024-2025|2025-2026", "d|7|8", "e|9|10", "f|11|12"}},
 		{"a header of years", false, []string{"city|2025|2026", "d|7|8", "e|9|10", "f|11|12"}},
 	} {
-		first := part(0, 690, 790, boxesOfRows("name|from|to", "a|1|2", "b|3|4", "b|3|4"))
-		second := part(1, 10, 110, boxesOfRows(tc.next...))
-		got := MergeTablesAcrossPages([]pdf.TableItem{first, second}, line, heights, nil)
+		first, second := lynxPages(t, []string{"name|from|to", "a|1|2", "b|3|4", "b|3|4"}, tc.next)
+		got := joinPages(first, second)
 		if joined := len(got) == 1; joined != tc.joined {
 			t.Errorf("%s: joined %v, want %v", tc.name, joined, tc.joined)
 			continue
@@ -316,7 +321,7 @@ func TestLynxTSRTableGoesOnWithData(t *testing.T) {
 		if !tc.joined {
 			continue
 		}
-		html := compactHTML(strings.ReplaceAll(ConstructTable(got[0].Cells, nil, "", &got[0]), `"`, ""))
+		html := htmlOf(got[0])
 		if rows, headers := strings.Count(html, "<tr>"), strings.Count(html, "<th>"); rows != 8 || headers != 3 {
 			t.Errorf("%s: %d rows and %d header cells, want 8 and 3: %s", tc.name, rows, headers, html)
 		}
@@ -342,19 +347,14 @@ func headerCells(cells []pdf.TSRCell) int {
 // TestLynxTSRTableGoesOnWithMergedRow starts the second page with a cell merged
 // over the table, which is a row of data too and keeps its span.
 func TestLynxTSRTableGoesOnWithMergedRow(t *testing.T) {
-	part := lynxTablePart(t)
-	heights, line := map[int]float64{0: 800, 1: 800}, map[int]float64{0: 10, 1: 10}
-	got := MergeTablesAcrossPages([]pdf.TableItem{
-		part(0, 690, 790, boxesOfRows("name|from|to", "a|1|2", "b|3|4", "b|3|4")),
-		part(1, 10, 110, boxesOfRows("|group", "d|7|8", "e|9|10", "f|11|12"), StructureCell{0, 0, 1, 3}),
-	}, line, heights, nil)
+	got := joinPages(lynxPages(t, []string{"name|from|to", "a|1|2"}, []string{"|group", "d|7|8", "e|9|10", "f|11|12"}, StructureCell{0, 0, 1, 3}))
 	if len(got) != 1 {
 		t.Fatalf("%d tables, want the two parts joined", len(got))
 	}
 	if n := headerCells(slices.Concat(got[0].Grid...)); n != 3 {
 		t.Errorf("%d header cells in the grid, want 3", n)
 	}
-	if html := compactHTML(strings.ReplaceAll(ConstructTable(got[0].Cells, nil, "", &got[0]), `"`, "")); !strings.Contains(html, "<td colspan=3>group<") {
+	if html := htmlOf(got[0]); !strings.Contains(html, "<td colspan=3>group<") {
 		t.Errorf("the merged row is not a row of data with its span: %s", html)
 	}
 }
@@ -362,21 +362,17 @@ func TestLynxTSRTableGoesOnWithMergedRow(t *testing.T) {
 // TestDetectedHeadersKeepTablesApart is the other models' case: their header
 // rows were seen on the page, so two different ones are two tables.
 func TestDetectedHeadersKeepTablesApart(t *testing.T) {
-	part := lynxTablePart(t)
-	first, second := part(0, 690, 790, boxesOfRows("name|from|to", "a|1|2")), part(1, 10, 110, boxesOfRows("c|5|6", "d|7|8"))
+	first, second := lynxPages(t, []string{"name|from|to", "a|1|2"}, []string{"c|5|6", "d|7|8"})
 	first.KeepGrid, second.KeepGrid = false, false
-	heights, line := map[int]float64{0: 800, 1: 800}, map[int]float64{0: 10, 1: 10}
-	if got := MergeTablesAcrossPages([]pdf.TableItem{first, second}, line, heights, nil); len(got) != 2 {
+	if got := joinPages(first, second); len(got) != 2 {
 		t.Errorf("%d tables, want 2", len(got))
 	}
 }
 
 func TestTablesOfTwoBuildersAreNotJoined(t *testing.T) {
-	part := lynxTablePart(t)
-	first, second := part(0, 690, 790, boxesOfRows("name|from|to", "a")), part(1, 10, 110, boxesOfRows("name|from|to", "b"))
+	first, second := lynxPages(t, []string{"name|from|to", "a"}, []string{"name|from|to", "b"})
 	second.KeepGrid = false
-	heights, line := map[int]float64{0: 800, 1: 800}, map[int]float64{0: 10, 1: 10}
-	if got := MergeTablesAcrossPages([]pdf.TableItem{first, second}, line, heights, nil); len(got) != 2 {
+	if got := joinPages(first, second); len(got) != 2 {
 		t.Errorf("%d tables, want 2: one keeps its grid and the other is cleaned", len(got))
 	}
 }
