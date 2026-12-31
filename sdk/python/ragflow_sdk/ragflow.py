@@ -273,6 +273,7 @@ class RAGFlow:
         keyword: bool = False,
         cross_languages: list[str] | None = None,
         metadata_condition: dict | None = None,
+        highlight: bool | None = None,
     ):
         if document_ids is None:
             document_ids = []
@@ -290,7 +291,8 @@ class RAGFlow:
             "cross_languages": cross_languages,
             "metadata_condition": metadata_condition,
         }
-        # Send a POST request to the backend service (using requests library as an example, actual implementation may vary)
+        if highlight is not None:
+            data_json["highlight"] = highlight
         res = self.post("/retrieval", json=data_json)
         res = res.json()
         if res.get("code") == 0:
