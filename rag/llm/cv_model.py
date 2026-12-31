@@ -40,6 +40,7 @@ from rag.utils.url_utils import ensure_v1
 
 
 from common.misc_utils import thread_pool_exec
+from common.radeon_cloud_utils import source_headers as radeon_cloud_source_headers
 
 
 def _qwen3_no_think_extra_body(model_name: str) -> dict[str, bool] | None:
@@ -1361,6 +1362,16 @@ class AIMLAPICV(GptV4):
         self.client = self.client.with_options(default_headers=headers)
         self.async_client = self.async_client.with_options(default_headers=headers)
         logging.info("[aimlapi.com] CV initialized with model %s", model_name)
+
+
+class RadeonCloudCV(GptV4):
+    _FACTORY_NAME = "Radeon Cloud"
+
+    def __init__(self, key, model_name, lang="Chinese", base_url="https://developer.amd.com.cn/radeon/api/v1", **kwargs):
+        super().__init__(key, model_name, lang=lang, base_url=base_url or "https://developer.amd.com.cn/radeon/api/v1", **kwargs)
+        headers = radeon_cloud_source_headers()
+        self.client = self.client.with_options(default_headers=headers)
+        self.async_client = self.async_client.with_options(default_headers=headers)
 
 
 class RAGconCV(GptV4):
