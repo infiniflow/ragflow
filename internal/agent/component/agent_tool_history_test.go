@@ -33,8 +33,8 @@ import (
 	"ragflow/internal/entity/models"
 )
 
-// Drive actual nested runners and HTTP adapters. The outer Eino future also
-// observes nested model callbacks, so holder identity alone is not sufficient.
+// Drive actual nested runners and HTTP adapters to check tool history across
+// the parent and child callback scopes.
 func TestAgentToolHistoryNestedAndConcurrent(t *testing.T) {
 	setupAllowAnyHost(t, true)
 	if err := models.InitProviderManager("../../../conf/models"); err != nil {
