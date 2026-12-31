@@ -182,22 +182,9 @@ func (c *CoHereModel) ChatWithMessages(ctx context.Context, modelName string, me
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Authorization", fmt.Sprintf("bearer %s", strings.TrimSpace(*apiConfig.ApiKey)))
-
-	resp, err := c.baseModel.httpClient.Do(req)
+	body, err := c.doJSONRequest(req, apiConfig, "cohere chat API error: %d %s")
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response body: %w", err)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("cohere chat API error: %d %s", resp.StatusCode, string(body))
+		return nil, err
 	}
 
 	return parseChatCompletionResponse(body, chatModelConfig, modelUsage, func(body []byte, chatConfig *ChatConfig) (chatResponseParts, error) {
@@ -741,6 +728,19 @@ func (c *CoHereModel) listModelsPage(ctx context.Context, endpoint string, apiCo
 	}
 	defer cancel()
 
+	body, err := c.doJSONRequest(req, apiConfig, "cohere API request failed with status %d: %s")
+	if err != nil {
+		return nil, err
+	}
+
+	var result cohereModelsPage
+	if err := json.Unmarshal(body, &result); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal response: %w", err)
+	}
+	return &result, nil
+}
+
+func (c *CoHereModel) doJSONRequest(req *http.Request, apiConfig *APIConfig, statusErrFormat string) ([]byte, error) {
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", fmt.Sprintf("bearer %s", strings.TrimSpace(*apiConfig.ApiKey)))
 
@@ -756,14 +756,10 @@ func (c *CoHereModel) listModelsPage(ctx context.Context, endpoint string, apiCo
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("cohere API request failed with status %d: %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf(statusErrFormat, resp.StatusCode, string(body))
 	}
 
-	var result cohereModelsPage
-	if err := json.Unmarshal(body, &result); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal response: %w", err)
-	}
-	return &result, nil
+	return body, nil
 }
 
 func (c *CoHereModel) Balance(ctx context.Context, apiConfig *APIConfig) (map[string]interface{}, error) {
