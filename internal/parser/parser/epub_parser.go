@@ -398,9 +398,9 @@ func normalizeEPUBMarkup(source string) string {
 
 // extractEPUBTextItems reads chapters in spine order and preserves their blocks.
 // An item that cannot be read is skipped; when items were
-// skipped and no other item could be read, it returns an error instead of an
-// empty result. An item that holds no text (an image-only chapter) still counts
-// as read, and an empty item counts as neither.
+// skipped, it warns on partial results and returns an error when no item
+// could be read. An item that holds no text (an image-only chapter) still
+// counts as read, and an empty item counts as neither.
 //
 // With removeTOC the TOC locations the package metadata declares are dropped:
 // a separate TOC page leaves the spine, and a navigation document keeps only
@@ -493,8 +493,12 @@ func extractEPUBTextItems(ctx context.Context, r *zip.Reader, opf *opfManifest, 
 	if state.err != nil {
 		return nil, detectedEncoding, warnings, state.err
 	}
-	if len(failures) > 0 && read == 0 {
-		return nil, detectedEncoding, warnings, fmt.Errorf("no readable content: %d of %d content items could not be read (%s)", len(failures), len(opf.Spine), failures[0])
+	if len(failures) > 0 {
+		detail := fmt.Sprintf("%d of %d content items could not be read (%s)", len(failures), len(opf.Spine), failures[0])
+		if read == 0 {
+			return nil, detectedEncoding, warnings, fmt.Errorf("no readable content: %s", detail)
+		}
+		warnings = append(warnings, "epub: "+detail)
 	}
 	return items, detectedEncoding, warnings, nil
 }
