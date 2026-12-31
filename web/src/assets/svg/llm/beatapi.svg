@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 29 29">
+  <title>BeatAPI</title>
+  <rect width="29" height="29" rx="6" fill="#0d0d0d"/>
+  <g transform="translate(5.34 4.9) scale(0.8)" fill="#ffffff">
+    <rect x="1" y="0.5" width="4.1" height="23" rx="2.05" />
+    <rect x="6.6" y="0.5" width="4.1" height="11" rx="2.05" />
+    <rect x="6.6" y="13" width="4.1" height="10.5" rx="2.05" />
+    <rect x="12.2" y="2" width="4.1" height="10" rx="2.05" />
+    <rect x="12.2" y="13.4" width="4.1" height="9.6" rx="2.05" />
+    <rect x="17.8" y="4.3" width="4.1" height="7.2" rx="2.05" />
+    <rect x="17.8" y="14.4" width="4.1" height="7.2" rx="2.05" />
+  </g>
+</svg>

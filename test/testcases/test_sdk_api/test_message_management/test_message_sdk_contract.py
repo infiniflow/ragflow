@@ -22,6 +22,8 @@ import pytest
 import requests
 from ragflow_sdk import Memory, RAGFlow
 
+ADD_MESSAGE_FIELDS = {"agent_id": "agent", "session_id": "session", "user_input": "question", "agent_response": "answer"}
+
 
 @pytest.fixture
 def sdk():
@@ -42,16 +44,26 @@ def assert_request(calls, method, path, query=None, body=None):
 @pytest.mark.parametrize("user_id", [None, "external-user"])
 def test_add_request_and_response(sdk, mock_api, memory_ids, user_id):
     calls = mock_api({"code": 0, "message": "All add to task.", "data": None})
-    arguments = dict(memory_id=memory_ids, agent_id="agent", session_id="session", user_input="question", agent_response="answer")
+    arguments = {"memory_id": memory_ids, **ADD_MESSAGE_FIELDS}
     if user_id is not None:
         arguments["user_id"] = user_id
     assert sdk.add_message(**arguments) == "All add to task."
     assert_request(calls, "POST", "/messages", body={**arguments, "user_id": user_id or ""})
 
 
+@pytest.mark.parametrize("conversation_at", ["2026-03-01T23:30:00-08:00", "2026-03-01 20:00:00", "2026-03-01", None])
+def test_add_message_conversation_at(sdk, mock_api, conversation_at):
+    calls = mock_api({"code": 0, "message": "All add to task."}, status=202)
+    body = {"memory_id": ["memory"], "user_id": "external-user", **ADD_MESSAGE_FIELDS}
+    assert sdk.add_message(**body, conversation_at=conversation_at) == "All add to task."
+    if conversation_at is not None:
+        body["conversation_at"] = conversation_at
+    assert_request(calls, "POST", "/messages", body=body)
+
+
 @pytest.mark.parametrize("missing", ["memory_id", "agent_id", "session_id", "user_input", "agent_response"])
 def test_add_requires_arguments(sdk, missing):
-    arguments = dict(memory_id=["memory"], agent_id="agent", session_id="session", user_input="question", agent_response="answer")
+    arguments = {"memory_id": ["memory"], **ADD_MESSAGE_FIELDS}
     del arguments[missing]
     with pytest.raises(TypeError, match=missing):
         sdk.add_message(**arguments)

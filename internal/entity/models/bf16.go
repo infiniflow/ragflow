@@ -16,10 +16,7 @@
 
 package models
 
-import (
-	"context"
-	"encoding/json"
-)
+import "context"
 
 const bf16ProviderName = "BF16"
 
@@ -41,23 +38,19 @@ func (m *BF16Model) NewInstance(baseURL map[string]string) ModelDriver {
 	return NewBF16Model(baseURL, m.baseModel.URLSuffix)
 }
 
-type bf16VisionExtension struct {
+type bf16ModelListItem struct {
+	catalogModelFields
 	BF16 *struct {
 		SupportsVision *bool `json:"supports_vision"`
 	} `json:"bf16"`
 }
 
-// ListModels fetches BF16's /models response and preserves live token limits
-// and vision capability metadata (supports_vision, input_modalities,
-// modalities.input, architecture.input_modalities, bf16.supports_vision).
-// When a payload omits those fields, it falls back to the bundled
-// conf/models/bf16.json catalog so multimodal models such as
-// deepseek/deepseek-v4.1-flash-uncensored keep their vision capability instead
-// of falling back to name-based inference.
-func (m *BF16Model) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
-	return discoverOpenAIModels(ctx, &m.baseModel, apiConfig, openAIModelDiscoveryOptions{
-		providerName:   bf16ProviderName,
-		declaredVision: bf16DeclaredVision,
+func (m *BF16Model) ListModels(ctx context.Context, api *APIConfig) ([]ListModelResponse, error) {
+	return listCatalogModels(ctx, &m.baseModel, api, bf16ProviderName, func(item bf16ModelListItem) catalogModelEntry {
+		if item.SupportsVision == nil && item.BF16 != nil {
+			item.SupportsVision = item.BF16.SupportsVision
+		}
+		return catalogModelEntry{catalogModelFields: item.catalogModelFields}
 	})
 }
 
@@ -65,15 +58,4 @@ func (m *BF16Model) ListModels(ctx context.Context, apiConfig *APIConfig) ([]Lis
 func (m *BF16Model) CheckConnection(ctx context.Context, apiConfig *APIConfig) error {
 	_, err := m.ListModels(ctx, apiConfig)
 	return err
-}
-
-func bf16DeclaredVision(item openAIModelListItem, raw json.RawMessage) (bool, bool) {
-	if item.SupportsVision != nil {
-		return *item.SupportsVision, true
-	}
-	var ext bf16VisionExtension
-	if json.Unmarshal(raw, &ext) == nil && ext.BF16 != nil && ext.BF16.SupportsVision != nil {
-		return *ext.BF16.SupportsVision, true
-	}
-	return openAIDeclaredVision(item)
 }

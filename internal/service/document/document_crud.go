@@ -36,6 +36,7 @@ import (
 	"ragflow/internal/service/chunkversion"
 	"ragflow/internal/service/datasetversion"
 	"ragflow/internal/storage"
+	"ragflow/internal/transaction"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -556,7 +557,7 @@ func (s *DocumentService) removeDocumentVersioned(ctx context.Context, docID str
 		if err != nil {
 			return err
 		}
-		txErr = dao.WithConnectorRevisionLock(ctx, dao.DB, connectorID, revision, func(tx *gorm.DB, _ *entity.Connector) error { return remove(tx) })
+		txErr = transaction.WithConnectorRevisionLock(ctx, dao.DB, connectorID, revision, func(tx *gorm.DB, _ *entity.Connector) error { return remove(tx) })
 	} else {
 		removal, err = s.prepareDocumentRemoval(ctx, doc, kb, taskTerminalMessageDocumentDeleted)
 		if err != nil {

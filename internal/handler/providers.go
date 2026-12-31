@@ -269,137 +269,98 @@ func (h *ProviderHandler) fetchSavedProviderModels(ctx context.Context, provider
 // with models discovered from the configured provider endpoint. Admin uses the
 // same catalog behavior while resolving its system-scoped provider data.
 func FetchProviderModels(ctx context.Context, providerName, apiKey, baseURL, region string) ([]map[string]interface{}, error) {
-	// 1. Get static models from config (maybe nil when models list is empty)
 	staticModels, _ := dao.GetModelProviderManager().ListModels(providerName)
-	if staticModels == nil {
-		staticModels = []map[string]interface{}{}
-	}
-
-	// 2. Attempt live API fetch when the provider has enough connection data.
-	apiKey = strings.TrimSpace(apiKey)
-	baseURL = strings.TrimSpace(baseURL)
-	region = strings.TrimSpace(region)
+	apiKey, baseURL, region = strings.TrimSpace(apiKey), strings.TrimSpace(baseURL), strings.TrimSpace(region)
 	if region == "" {
 		region = "default"
 	}
 	var remoteModels []map[string]interface{}
-	remoteFetched := false
-	// remoteFetchErr records why a requested live fetch produced nothing, so it
-	// can be reported when the catalog has no fallback. For a provider that
-	// bundles models an unreachable upstream is not worth failing the request
-	// over — the catalog is still usable — but for one whose whole model list
-	// comes from the live call, an empty result with a swallowed error is
-	// indistinguishable from "this provider serves nothing".
-	var remoteFetchErr error
-
-	bedrockProvider := strings.EqualFold(providerName, "Bedrock")
-	bedrockAPIKeyAuth := false
-	if bedrockProvider && apiKey != "" {
-		var key struct {
-			AuthMode string `json:"auth_mode"`
-		}
-		if err := json.Unmarshal([]byte(apiKey), &key); err == nil {
-			bedrockAPIKeyAuth = key.AuthMode == "bedrock_api_key"
-		}
+	var fetchErr error
+	bedrock := strings.EqualFold(providerName, "Bedrock")
+	// Bedrock SigV4 uses only the bundled catalog.
+	canFetch := apiKey != "" || baseURL != ""
+	if bedrock {
+		canFetch = usesBedrockAPIKey(apiKey)
 	}
-
-	canFetchRemote := baseURL != "" || apiKey != ""
-	if bedrockProvider {
-		// Bedrock's existing SigV4 modes keep using the static catalog. Only
-		// API-key auth needs a live catalog scoped to the supplied credential.
-		canFetchRemote = bedrockAPIKeyAuth
+	if canFetch {
+		remoteModels, fetchErr = listRemoteProviderModels(ctx, providerName, apiKey, baseURL, region)
 	}
-	if canFetchRemote {
-		providerInfo := dao.GetModelProviderManager().FindProvider(providerName)
-		if providerInfo != nil && providerInfo.ModelDriver != nil {
-			driver := providerInfo.ModelDriver
-			if baseURL != "" {
-				driver = driver.NewInstance(map[string]string{region: baseURL})
-			}
-			if driver != nil {
-				apiConfig := &models.APIConfig{ApiKey: &apiKey, Region: &region}
-				if liveModels, err := driver.ListModels(ctx, apiConfig); err == nil {
-					remoteFetched = true
-					for _, m := range liveModels {
-						legacyMaxTokens := 0
-						if m.ContextLength != nil {
-							legacyMaxTokens = *m.ContextLength
-						}
-						remoteModel := map[string]interface{}{
-							"name":        m.Name,
-							"model_types": m.ModelTypes,
-							// Internal merge hint, removed by mergeProviderModels.
-							"model_types_inferred": m.ModelTypesInferred,
-							"context_length":       m.ContextLength,
-							"max_output":           m.MaxOutput,
-							"max_tokens":           legacyMaxTokens,
-						}
-						if m.Features != nil {
-							remoteModel["features"] = m.Features
-						}
-						remoteModels = append(remoteModels, remoteModel)
-					}
-				} else if bedrockAPIKeyAuth {
-					return nil, common.NewCodedError(common.CodeServerError, err.Error())
-				} else if strings.EqualFold(providerName, "MinerU") {
-					return nil, common.NewCodedError(common.CodeDataError, err.Error())
-				} else {
-					remoteFetchErr = err
-				}
-			}
+	if fetchErr != nil {
+		if bedrock {
+			return nil, common.NewCodedError(common.CodeServerError, fetchErr.Error())
+		}
+		if len(staticModels) == 0 || strings.EqualFold(providerName, "MinerU") {
+			return nil, common.NewCodedError(common.CodeDataError, fetchErr.Error())
+		}
+		// Keep the existing array response shape for saved and draft listings.
+		for _, item := range staticModels {
+			item["catalog_fallback"] = true
 		}
 	}
-	if remoteFetched {
-		var filterErr error
-		staticModels, filterErr = reconcileStaticCatalogModels(providerName, bedrockAPIKeyAuth, staticModels, remoteModels)
-		if filterErr != nil {
-			return nil, filterErr
+	if bedrock && remoteModels != nil {
+		if len(remoteModels) == 0 {
+			return nil, common.NewCodedError(common.CodeDataError, "No Bedrock models were discovered")
 		}
+		staticModels = filterDiscoveredModels(staticModels, remoteModels)
+	} else if remoteModels != nil {
+		staticModels = filterAinestraStaticModels(providerName, staticModels, remoteModels)
 	}
-
-	// 3. Nothing to show. A failed live fetch is reported here rather than being
-	// flattened into an empty list: the model list callback is the only signal
-	// the user gets about whether the base URL and key are right, and an empty
-	// success makes a wrong credential look like a provider with no models.
-	if len(staticModels) == 0 && len(remoteModels) == 0 {
-		if remoteFetchErr != nil {
-			return nil, common.NewCodedError(common.CodeDataError, remoteFetchErr.Error())
-		}
-		return []map[string]interface{}{}, nil
-	}
-
-	// 4. Merge: static as base, remote overrides on name conflicts.
 	result := mergeProviderModels(staticModels, remoteModels)
-
-	// 5. Fill missing model types using only the merged list.
 	fillProviderModelMapTypes(result)
-
 	return result, nil
 }
 
-// reconcileStaticCatalogModels adjusts bundled catalog entries after a
-// successful live model listing. Bedrock API-key auth intersects the static
-// catalog with discovered models, while multi-group Ainestra Cloud listings
-// that return route-prefixed IDs ("<route_slug>/<model>") drop uncallable bare
-// catalog entries.
-func reconcileStaticCatalogModels(
-	providerName string,
-	bedrockAPIKeyAuth bool,
-	staticModels, remoteModels []map[string]interface{},
-) ([]map[string]interface{}, error) {
-	if bedrockAPIKeyAuth {
-		return filterBedrockStaticModels(staticModels, remoteModels)
+func usesBedrockAPIKey(apiKey string) bool {
+	var key struct {
+		AuthMode string `json:"auth_mode"`
 	}
-	if strings.EqualFold(providerName, "Ainestra Cloud") && hasRoutePrefixedModel(remoteModels) {
-		return filterOutBareModels(staticModels), nil
-	}
-	return staticModels, nil
+	return json.Unmarshal([]byte(apiKey), &key) == nil && key.AuthMode == "bedrock_api_key"
 }
 
-func filterBedrockStaticModels(staticModels, remoteModels []map[string]interface{}) ([]map[string]interface{}, error) {
-	if len(remoteModels) == 0 {
-		return nil, common.NewCodedError(common.CodeDataError, "No Bedrock models were discovered")
+// A nil slice means no driver was available. An empty slice means discovery succeeded.
+func listRemoteProviderModels(ctx context.Context, name, key, baseURL, region string) ([]map[string]interface{}, error) {
+	provider := dao.GetModelProviderManager().FindProvider(name)
+	if provider == nil || provider.ModelDriver == nil {
+		return nil, nil
 	}
+	driver := provider.ModelDriver
+	if baseURL != "" {
+		driver = driver.NewInstance(map[string]string{region: baseURL})
+	}
+	if driver == nil {
+		return nil, nil
+	}
+	live, err := driver.ListModels(ctx, &models.APIConfig{ApiKey: &key, Region: &region})
+	if err != nil {
+		return nil, err
+	}
+	result := make([]map[string]interface{}, 0, len(live))
+	for _, m := range live {
+		legacyMaxTokens := 0
+		if m.ContextLength != nil {
+			legacyMaxTokens = *m.ContextLength
+		}
+		remoteModel := map[string]interface{}{
+			"name":        m.Name,
+			"model_types": m.ModelTypes,
+			// Internal merge hint, removed by mergeProviderModels.
+			"model_types_inferred": m.ModelTypesInferred,
+			"context_length":       m.ContextLength,
+			"max_output":           m.MaxOutput,
+			"max_tokens":           legacyMaxTokens,
+		}
+		if len(m.Features) > 0 {
+			remoteModel["features"] = m.Features
+		}
+		if m.FeaturesDeclared {
+			remoteModel["features_declared"] = true
+		}
+		result = append(result, remoteModel)
+	}
+	return result, nil
+}
+
+func filterDiscoveredModels(staticModels, remoteModels []map[string]interface{}) []map[string]interface{} {
 	remoteNames := make(map[string]struct{}, len(remoteModels))
 	for _, model := range remoteModels {
 		if name, ok := model["name"].(string); ok {
@@ -414,7 +375,14 @@ func filterBedrockStaticModels(staticModels, remoteModels []map[string]interface
 			}
 		}
 	}
-	return filtered, nil
+	return filtered
+}
+
+func filterAinestraStaticModels(providerName string, staticModels, remoteModels []map[string]interface{}) []map[string]interface{} {
+	if !strings.EqualFold(providerName, "Ainestra Cloud") || !hasRoutePrefixedModel(remoteModels) {
+		return staticModels
+	}
+	return filterOutBareModels(staticModels)
 }
 
 func hasRoutePrefixedModel(modelsList []map[string]interface{}) bool {
@@ -436,6 +404,7 @@ func filterOutBareModels(modelsList []map[string]interface{}) []map[string]inter
 	return filtered
 }
 
+// mergeProviderModels collapses the bundled catalog listing and a live upstream
 // listing into a single entry per model, sorted by name.
 //
 // Names are matched case-insensitively and trimmed — an upstream listing can
@@ -446,10 +415,11 @@ func filterOutBareModels(modelsList []map[string]interface{}) []map[string]inter
 // Remote entries override the catalog entry, with three exceptions: a remote
 // entry that carries no model types, or types the driver only guessed from the
 // model name (`model_types_inferred`), inherits the catalog's types; a remote
-// entry that declares no `features` inherits the catalog's, so a tool-capable
-// model stays tool-capable when the upstream listing is silent; and the
-// legacy `max_tokens` alias remains the input/context window. `max_output` is
-// kept as a separate provider generation ceiling.
+// entry that omits `features`, `tools`, or `thinking` inherits the catalog's
+// declared capability flags so tool-capable or thinking-capable models retain
+// their metadata when the upstream listing is silent; and the legacy
+// `max_tokens` alias remains the input/context window. `max_output` is kept as
+// a separate provider generation ceiling.
 func mergeProviderModels(staticModels, remoteModels []map[string]interface{}) []map[string]interface{} {
 	merged := make(map[string]map[string]interface{}, len(staticModels)+len(remoteModels))
 	for _, m := range staticModels {
@@ -478,24 +448,8 @@ func mergeProviderModels(staticModels, remoteModels []map[string]interface{}) []
 		if key == "" {
 			continue
 		}
-		name = strings.TrimSpace(name)
-		inferred, _ := m["model_types_inferred"].(bool)
-		delete(m, "model_types_inferred")
-		if existing, exists := merged[key]; exists {
-			if (len(providerModelMapTypes(m)) == 0 || inferred) && len(providerModelMapTypes(existing)) > 0 {
-				m["model_types"] = existing["model_types"]
-			}
-			if maxTokens, ok := existing["max_tokens"]; ok && maxTokens != nil {
-				m["max_tokens"] = maxTokens
-			}
-			if _, ok := m["features"]; !ok && existing["features"] != nil {
-				m["features"] = existing["features"]
-			}
-			if existingName, ok := existing["name"].(string); ok {
-				name = existingName
-			}
-		}
-		m["name"] = name
+		m["name"] = strings.TrimSpace(name)
+		inheritCatalogCapabilities(m, merged[key])
 		merged[key] = m
 	}
 
@@ -509,6 +463,36 @@ func mergeProviderModels(staticModels, remoteModels []map[string]interface{}) []
 		return providerModelKey(ni) < providerModelKey(nj)
 	})
 	return result
+}
+
+func inheritCatalogCapabilities(remote, catalog map[string]interface{}) {
+	inferred, _ := remote["model_types_inferred"].(bool)
+	declared, _ := remote["features_declared"].(bool)
+	delete(remote, "model_types_inferred")
+	delete(remote, "features_declared")
+	if declared && remote["features"] == nil {
+		// An explicit negative must reach the draft as [], even for new names.
+		remote["features"] = []string{}
+	}
+	if catalog == nil {
+		return
+	}
+	remote["name"] = catalog["name"]
+	if (inferred || len(providerModelMapTypes(remote)) == 0) && len(providerModelMapTypes(catalog)) > 0 {
+		remote["model_types"] = catalog["model_types"]
+	}
+	if catalog["max_tokens"] != nil {
+		remote["max_tokens"] = catalog["max_tokens"]
+	}
+	fields := []string{"thinking"}
+	if !declared {
+		fields = append(fields, "features", "tools")
+	}
+	for _, field := range fields {
+		if _, present := remote[field]; !present && catalog[field] != nil {
+			remote[field] = catalog[field]
+		}
+	}
 }
 
 func fillProviderModelMapTypes(result []map[string]interface{}) {

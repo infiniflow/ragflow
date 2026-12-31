@@ -590,6 +590,18 @@ func fetchModelList[T any](ctx context.Context, base *BaseModel, provider string
 	if suffix == "" {
 		return nil, fmt.Errorf("%s: models URL suffix is not configured", provider)
 	}
+	return requestModelEntries[T](ctx, base, apiConfig, suffix, requireModelData)
+}
+
+// Some providers accept an absent data field as an empty inventory.
+type modelListPolicy int
+
+const (
+	requireModelData modelListPolicy = iota
+	allowMissingModelData
+)
+
+func requestModelEntries[T any](ctx context.Context, base *BaseModel, apiConfig *APIConfig, suffix string, policy modelListPolicy) ([]T, error) {
 	url, err := base.EndpointURL(apiConfig, suffix)
 	if err != nil {
 		return nil, err
@@ -604,7 +616,7 @@ func fetchModelList[T any](ctx context.Context, base *BaseModel, provider string
 	if err = json.Unmarshal(body, &list); err != nil {
 		return nil, fmt.Errorf("failed to parse response: %w", err)
 	}
-	if list.Data == nil {
+	if policy == requireModelData && list.Data == nil {
 		return nil, fmt.Errorf("invalid models list format")
 	}
 	return list.Data, nil

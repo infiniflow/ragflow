@@ -153,6 +153,7 @@ export enum LLMFactory {
   BF16 = 'BF16',
   Airub = 'airub',
   Flatkey = 'Flatkey',
+  BeatAPI = 'BeatAPI',
   AinestraCloud = 'Ainestra Cloud',
 }
 
@@ -286,6 +287,7 @@ export const IconMap = {
   [LLMFactory.BF16]: 'bf16',
   [LLMFactory.Airub]: 'airub',
   [LLMFactory.Flatkey]: 'flatkey',
+  [LLMFactory.BeatAPI]: 'beatapi',
   [LLMFactory.AinestraCloud]: 'ainestra',
 };
 
@@ -371,6 +373,7 @@ export const APIMapUrl = {
   [LLMFactory.Airub]: 'https://airub.ru/connect',
   [LLMFactory.Flatkey]:
     'https://console.flatkey.ai/sign-up?redirect=/keys&utm_source=ragflow',
+  [LLMFactory.BeatAPI]: 'https://beatapi.io/dashboard/apikeys',
   [LLMFactory.AinestraCloud]:
     'https://ainestracloud.com/?utm_source=ragflow&utm_medium=provider',
   [LLMFactory.MWS]:

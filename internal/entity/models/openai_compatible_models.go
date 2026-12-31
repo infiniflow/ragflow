@@ -24,28 +24,13 @@ import (
 )
 
 type openAIModelListItem struct {
-	ID               string   `json:"id"`
-	Type             string   `json:"type"`
-	Task             string   `json:"task"`
-	SupportAPIs      []string `json:"support_apis"`
-	SupportedAPIs    []string `json:"supported_apis"`
-	Endpoints        []string `json:"endpoints"`
-	ContextLength    *int     `json:"context_length"`
-	ContextWindow    *int     `json:"context_window"`
-	MaxOutputTokens  *int     `json:"max_output_tokens"`
-	MaxTokens        *int     `json:"max_tokens"`
-	SupportsVision   *bool    `json:"supports_vision"`
-	SupportsTools    *bool    `json:"supports_tools"`
-	InputModalities  []string `json:"input_modalities"`
-	OutputModalities []string `json:"output_modalities"`
-	Modalities       struct {
-		Input  []string `json:"input"`
-		Output []string `json:"output"`
-	} `json:"modalities"`
-	Architecture struct {
-		InputModalities  []string `json:"input_modalities"`
-		OutputModalities []string `json:"output_modalities"`
-	} `json:"architecture"`
+	catalogModelFields
+	Type          string   `json:"type"`
+	Task          string   `json:"task"`
+	SupportAPIs   []string `json:"support_apis"`
+	SupportedAPIs []string `json:"supported_apis"`
+	Endpoints     []string `json:"endpoints"`
+	SupportsTools *bool    `json:"supports_tools"`
 }
 
 type openAIModelDiscoveryOptions struct {
@@ -148,6 +133,7 @@ func buildOpenAIModelResponse(
 	}
 	if opts.resolveFeatures != nil {
 		resp.Features = opts.resolveFeatures(item, entry)
+		resp.FeaturesDeclared = resp.Features != nil
 	}
 	return resp, true, nil
 }
@@ -164,7 +150,7 @@ func shouldIncludeOpenAIModel(item openAIModelListItem, opts openAIModelDiscover
 	if opts.includeItem != nil && !opts.includeItem(item) {
 		return false
 	}
-	outMods := openAIOutputModalities(item)
+	outMods := outputModalities(item.catalogModelFields)
 	return len(outMods) == 0 || sliceContainsFold(outMods, "text")
 }
 
@@ -267,7 +253,7 @@ func resolveOpenAIVision(
 	if opts.declaredVision != nil {
 		return opts.declaredVision(item, raw)
 	}
-	return openAIDeclaredVision(item)
+	return declaredVision(catalogModelEntry{catalogModelFields: item.catalogModelFields})
 }
 
 func acceptsDeclaredChatModel(
@@ -283,42 +269,6 @@ func acceptsDeclaredChatModel(
 		return true
 	}
 	return sliceContainsFold(InferModelTypes(inferTarget), modelTypeChat)
-}
-
-func firstPositiveInt(values ...*int) *int {
-	for _, ptr := range values {
-		if ptr != nil && *ptr > 0 {
-			v := *ptr
-			return &v
-		}
-	}
-	return nil
-}
-
-func openAIOutputModalities(item openAIModelListItem) []string {
-	if len(item.OutputModalities) > 0 {
-		return item.OutputModalities
-	}
-	if len(item.Modalities.Output) > 0 {
-		return item.Modalities.Output
-	}
-	return item.Architecture.OutputModalities
-}
-
-func openAIDeclaredVision(item openAIModelListItem) (bool, bool) {
-	if item.SupportsVision != nil {
-		return *item.SupportsVision, true
-	}
-	for _, mods := range [][]string{
-		item.InputModalities,
-		item.Modalities.Input,
-		item.Architecture.InputModalities,
-	} {
-		if len(mods) > 0 {
-			return sliceContainsFold(mods, "image"), true
-		}
-	}
-	return false, false
 }
 
 func sliceContainsFold(values []string, target string) bool {

@@ -38,6 +38,7 @@ type PreviewProps = {
   className?: string;
   url: string;
   positions?: number[][];
+  pdfScaleValue?: string;
 };
 const DocumentPreview = function ({
   fileType,
@@ -46,6 +47,7 @@ const DocumentPreview = function ({
   setWidthAndHeight,
   url,
   positions,
+  pdfScaleValue,
 }: PreviewProps & Partial<IProps>) {
   const isPdf = fileType === 'pdf';
 
@@ -58,6 +60,7 @@ const DocumentPreview = function ({
             highlights={highlights}
             setWidthAndHeight={setWidthAndHeight}
             url={url}
+            pdfScaleValue={pdfScaleValue}
           ></PdfPreviewer>
         </section>
       )}
@@ -122,7 +125,7 @@ const DocumentPreview = function ({
         </section>
       )}
       {['ppt', 'pptx'].indexOf(fileType) > -1 && (
-        <section>
+        <section className="h-full">
           <PptPreviewer className={className} url={url} />
         </section>
       )}

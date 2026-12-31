@@ -35,6 +35,29 @@ def _normalize_optional_id(value: Any, field: str) -> str | None:
     return value.strip() if value is not None else None
 
 
+def _resolve_parser_selection(parse_type: Any, parser_id: str | None, pipeline_id: str | None, pipeline_version_id: str | None) -> dict[str, str]:
+    """Validate the parser mode and return the corresponding dataset fields."""
+    if isinstance(parse_type, bool) or not isinstance(parse_type, int) or parse_type not in (1, 2):
+        raise ValueError("parse_type must be 1 (BuiltIn) or 2 (Pipeline)")
+
+    if parse_type == 1:
+        if pipeline_id:
+            raise ValueError("pipeline_id must not be set when parse_type is 1 (BuiltIn)")
+        if pipeline_version_id:
+            raise ValueError("pipeline_version_id must be omitted when parse_type is 1 (BuiltIn)")
+        if parser_id == "":
+            raise ValueError("parser_id must not be empty when parse_type is 1 (BuiltIn)")
+        return {"parser_id": parser_id or "general"}
+
+    if parser_id:
+        raise ValueError("parser_id must not be set when parse_type is 2 (Pipeline)")
+    if not pipeline_id:
+        raise ValueError("pipeline_id is required when parse_type is 2 (Pipeline)")
+    if not pipeline_version_id:
+        raise ValueError("pipeline_version_id is required when parse_type is 2 (Pipeline)")
+    return {"pipeline_id": pipeline_id, "pipeline_version_id": pipeline_version_id}
+
+
 class RAGFlow:
     def __init__(self, api_key, base_url, version="v1"):
         """
@@ -106,25 +129,7 @@ class RAGFlow:
         parser_id = _normalize_optional_id(parser_id, "parser_id")
         pipeline_id = _normalize_optional_id(pipeline_id, "pipeline_id")
         pipeline_version_id = _normalize_optional_id(pipeline_version_id, "pipeline_version_id")
-
-        if parse_type == 1:
-            if pipeline_id:
-                raise ValueError("pipeline_id must not be set when parse_type is 1 (BuiltIn)")
-            if pipeline_version_id:
-                raise ValueError("pipeline_version_id must be omitted when parse_type is 1 (BuiltIn)")
-            if parser_id == "":
-                raise ValueError("parser_id must not be empty when parse_type is 1 (BuiltIn)")
-            selection = {"parser_id": parser_id or "general"}
-        elif parse_type == 2:
-            if parser_id:
-                raise ValueError("parser_id must not be set when parse_type is 2 (Pipeline)")
-            if not pipeline_id:
-                raise ValueError("pipeline_id is required when parse_type is 2 (Pipeline)")
-            if not pipeline_version_id:
-                raise ValueError("pipeline_version_id is required when parse_type is 2 (Pipeline)")
-            selection = {"pipeline_id": pipeline_id, "pipeline_version_id": pipeline_version_id}
-        else:
-            raise ValueError("parse_type must be 1 (BuiltIn) or 2 (Pipeline)")
+        selection = _resolve_parser_selection(parse_type, parser_id, pipeline_id, pipeline_version_id)
 
         payload: dict[str, Any] = {
             "name": name,
@@ -268,6 +273,7 @@ class RAGFlow:
         keyword: bool = False,
         cross_languages: list[str] | None = None,
         metadata_condition: dict | None = None,
+        highlight: bool | None = None,
     ):
         if document_ids is None:
             document_ids = []
@@ -285,7 +291,8 @@ class RAGFlow:
             "cross_languages": cross_languages,
             "metadata_condition": metadata_condition,
         }
-        # Send a POST request to the backend service (using requests library as an example, actual implementation may vary)
+        if highlight is not None:
+            data_json["highlight"] = highlight
         res = self.post("/retrieval", json=data_json)
         res = res.json()
         if res.get("code") == 0:
@@ -423,9 +430,25 @@ class RAGFlow:
         if res.get("code") != 0:
             raise RAGFlowError(res["message"])
 
-    def add_message(self, memory_id: list[str], agent_id: str, session_id: str, user_input: str, agent_response: str, user_id: str = "") -> str:
-        """Append messages to memories; ``user_id`` is forwarded only for API-key auth (external subject)."""
+    def add_message(
+        self,
+        memory_id: list[str],
+        agent_id: str,
+        session_id: str,
+        user_input: str,
+        agent_response: str,
+        user_id: str = "",
+        *,
+        conversation_at: str | None = None,
+    ) -> str:
+        """Append a conversation turn to one or more memories.
+
+        For API key authentication, supply the external user's ``user_id``.
+        When importing history, pass the original time as ``conversation_at``.
+        """
         payload = {"memory_id": memory_id, "agent_id": agent_id, "session_id": session_id, "user_input": user_input, "agent_response": agent_response, "user_id": user_id}
+        if conversation_at is not None:
+            payload["conversation_at"] = conversation_at
         res = self.post("/messages", payload)
         res = res.json()
         if res.get("code") != 0:

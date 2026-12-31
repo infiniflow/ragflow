@@ -71,8 +71,8 @@ func assertIntPtr(t *testing.T, label string, got *int, want int) {
 func assertListedModelFeatures(t *testing.T, got ListModelResponse, want expectedAinestraModel) {
 	t.Helper()
 	if want.explicitNoTool {
-		if got.Features == nil || len(got.Features) != 0 {
-			t.Errorf("%s Features=%#v, want non-nil empty slice", want.name, got.Features)
+		if !got.FeaturesDeclared || got.Features == nil || len(got.Features) != 0 {
+			t.Errorf("%s Features=%#v FeaturesDeclared=%v, want non-nil empty slice with FeaturesDeclared=true", want.name, got.Features, got.FeaturesDeclared)
 		}
 		return
 	}
@@ -202,7 +202,7 @@ func TestAinestraListModelsRejectsMalformedOrErrorResponse(t *testing.T) {
 	}
 
 	malformedSrv := newStaticBodyServer(t, `{"data":[{"id":"custom-chat","context_length":"bad"}]}`)
-	if _, err := NewBF16Model(map[string]string{"default": malformedSrv.URL}, URLSuffix{Models: "models"}).ListModels(t.Context(), &APIConfig{ApiKey: &testAPIKey}); err == nil {
+	if _, err := ainestraSpec.driver(malformedSrv.URL).ListModels(t.Context(), &APIConfig{ApiKey: &testAPIKey}); err == nil {
 		t.Fatal("expected parse error for malformed record field")
 	}
 }
