@@ -50,6 +50,9 @@ func TestMigrationHistory(t *testing.T) {
 	}{
 		{"rename helper and append migration", map[string]string{"v000005_new.go": registered}, true},
 		{"complete latest edition pair", map[string]string{"v000004_feature_ee.go": "//go:build ee\n\n" + registered}, true},
+		{"complete earlier edition pair", map[string]string{"v000001_earlier_ee.go": "//go:build ee\n\n" + registered}, true},
+		{"mismatched earlier edition pair", map[string]string{"v000001_other_ee.go": "//go:build ee\n\n" + registered}, false},
+		{"insert earlier edition pair", map[string]string{"v000002_new_ee.go": "//go:build ee\n\n" + registered, "v000002_new_ee_stub.go": "//go:build !ee\n\n" + registered}, false},
 		{"modify published migration", map[string]string{published: registered + "// changed\n"}, false},
 		{"remove published registration", map[string]string{published: helper}, false},
 		{"delete published migration", map[string]string{published: ""}, false},
@@ -81,6 +84,7 @@ func TestMigrationHistory(t *testing.T) {
 			}
 			write(published, registered)
 			write(misnamedHelper, helper)
+			write("v000001_earlier_ee_stub.go", "//go:build !ee\n\n"+registered)
 			write("v000004_feature_ee_stub.go", "//go:build !ee\n\n"+registered)
 			runGit("add", ".")
 			runGit("-c", "user.name=Migration Test", "-c", "user.email=migration@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "base")
