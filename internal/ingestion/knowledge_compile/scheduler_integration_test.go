@@ -48,7 +48,7 @@ func TestMySQLSchedulerQueues_Integration(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { pool.Close() })
-	models := []interface{}{&entity.KnowledgeCompileDataset{}, &entity.KnowledgeCompileBacklog{}, &entity.KnowledgeCompileInflight{}}
+	models := []interface{}{&entity.KnowledgeCompileDataset{}, &entity.KnowledgeCompileWriteLock{}, &entity.KnowledgeCompileBacklog{}, &entity.KnowledgeCompileInflight{}}
 	for _, model := range models {
 		if db.Migrator().HasTable(model) {
 			t.Fatalf("%T already exists; this test requires an empty database", model)

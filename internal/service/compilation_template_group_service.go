@@ -25,7 +25,6 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
-	"ragflow/internal/service/datasetartifact"
 
 	"gorm.io/gorm"
 )
@@ -75,8 +74,8 @@ type GroupListItem struct {
 	Name        string              `json:"name"`
 	Description string              `json:"description"`
 	Scope       string              `json:"scope"`
-	CreateTime  string              `json:"create_time,omitempty"`
-	UpdateTime  string              `json:"update_time,omitempty"`
+	CreateTime  *int64              `json:"create_time,omitempty"`
+	UpdateTime  *int64              `json:"update_time,omitempty"`
 	Templates   []*TemplateListItem `json:"templates"`
 }
 
@@ -308,8 +307,8 @@ func (s *CompilationTemplateGroupService) buildGroupItem(ctx context.Context, te
 			Description: derefString(c.Description),
 			Kind:        c.Kind,
 			Config:      fillConfigDefaultLLM(ctx, c.Config, tenantID),
-			CreateTime:  datasetartifact.TimeStr(c.CreateTime),
-			UpdateTime:  datasetartifact.TimeStr(c.UpdateTime),
+			CreateTime:  c.CreateTime,
+			UpdateTime:  c.UpdateTime,
 		})
 	}
 	return &GroupListItem{
@@ -317,8 +316,8 @@ func (s *CompilationTemplateGroupService) buildGroupItem(ctx context.Context, te
 		Name:        group.Name,
 		Description: derefString(group.Description),
 		Scope:       group.Scope,
-		CreateTime:  datasetartifact.TimeStr(group.CreateTime),
-		UpdateTime:  datasetartifact.TimeStr(group.UpdateTime),
+		CreateTime:  group.CreateTime,
+		UpdateTime:  group.UpdateTime,
 		Templates:   items,
 	}, nil
 }

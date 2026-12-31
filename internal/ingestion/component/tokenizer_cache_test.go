@@ -18,26 +18,22 @@ package component
 
 import (
 	"context"
-	"encoding/json"
-	"ragflow/internal/agent/runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"ragflow/internal/agent/runtime"
 	"ragflow/internal/ingestion/chunkcache"
 	"ragflow/internal/ingestion/component/schema"
 )
 
-// vecOf reads a float64 vector stored by SetExtraValue back out of the chunk.
+// vecOf reads a float64 vector stored by SetField back out of the chunk.
 func vecOf(t *testing.T, doc schema.ChunkDoc, key string) []float64 {
 	t.Helper()
-	raw, ok := doc.Extra[key]
+	v, ok := doc.Fields[key].([]float64)
 	if !ok {
-		t.Fatalf("missing extra %s", key)
-	}
-	var v []float64
-	if err := json.Unmarshal(raw, &v); err != nil {
-		t.Fatalf("unmarshal %s: %v", key, err)
+		t.Fatalf("missing vector %s", key)
 	}
 	return v
 }
@@ -114,19 +110,14 @@ func (m *memCacheStore) countEmbKeys() int {
 	defer m.mu.Unlock()
 	n := 0
 	for k := range m.data {
-		if len(k) >= len("kc:emb:") && k[:len("kc:emb:")] == "kc:emb:" {
+		if strings.HasPrefix(k, "kc:emb:v2:") {
 			n++
 		}
 	}
 	return n
 }
 
-// chunkWithID builds a ChunkDoc carrying a chunk id in Extra (so the cache
-// key can be derived) plus the given body text.
-func chunkWithID(id, text string) schema.ChunkDoc {
-	doc, _ := schema.ChunkDocFromMap(map[string]any{"id": id, "text": text})
-	return doc
-}
+func chunkWithID(id, text string) schema.ChunkDoc { return schema.ChunkDoc{ID: id, Text: text} }
 
 func TestEmbedChunks_PerChunkCacheMissThenHit(t *testing.T) {
 	comp, stub := withStubEmbedder(t, 4)
@@ -164,6 +155,54 @@ func TestEmbedChunks_PerChunkCacheMissThenHit(t *testing.T) {
 		if vec1[i] != vec2[i] {
 			t.Fatalf("cached vector differs from embedded vector: %v vs %v", vec1, vec2)
 		}
+	}
+}
+
+func TestEmbedChunks_ZeroTitleWeightSkipsTitleOnMissAndHit(t *testing.T) {
+	comp, stub := withStubEmbedder(t, 2)
+	comp.param.FilenameEmbdWeight = 0
+	store := newMemCacheStore()
+
+	// Use a fresh chunk each time so the second vector must come from the cache.
+	for pass, wantTokens := range []int{len("alpha"), 0} {
+		chunks := []schema.ChunkDoc{chunkWithID("c1", "alpha")}
+		out, tokens, err := comp.embedChunks(t.Context(), "tenant", "kb", false, "doc.pdf", chunks, store)
+		if err != nil {
+			t.Fatalf("pass %d: embedChunks: %v", pass, err)
+		}
+		if tokens != wantTokens {
+			t.Errorf("pass %d: tokens = %d, want %d", pass, tokens, wantTokens)
+		}
+		if v := vecOf(t, out[0], "q_2_vec"); len(v) != 2 || v[0] != 1 || v[1] != 0 {
+			t.Errorf("pass %d: vector = %v, want [1 0]", pass, v)
+		}
+	}
+	if got := stub.callInputs; len(got) != 1 || len(got[0]) != 1 || got[0][0] != "alpha" {
+		t.Errorf("encode calls = %v, want only the uncached content [[alpha]]", got)
+	}
+}
+
+func TestEmbedChunks_ZeroTitleWeightRejectsEmptyContentVector(t *testing.T) {
+	comp, stub := withStubEmbedder(t, 2)
+	comp.param.FilenameEmbdWeight = 0
+	stub.resultsByCall = []embeddingCallResult{{vectors: [][]float64{nil}}}
+	chunks := []schema.ChunkDoc{chunkWithID("c1", "alpha")}
+	if _, _, err := comp.embedChunks(t.Context(), "tenant", "kb", false, "doc.pdf", chunks, nil); err == nil {
+		t.Fatal("expected an error instead of writing q_0_vec")
+	}
+}
+
+func TestEmbedChunks_RejectsEmptyEncodedTitle(t *testing.T) {
+	comp, stub := withStubEmbedder(t, 2)
+	comp.param.FilenameEmbdWeight = 0.1
+	stub.resultsByCall = []embeddingCallResult{{vectors: [][]float64{nil}}}
+	store := newMemCacheStore()
+	chunks := []schema.ChunkDoc{chunkWithID("c1", "alpha")}
+	if _, _, err := comp.embedChunks(t.Context(), "tenant", "kb", false, "doc.pdf", chunks, store); err == nil {
+		t.Fatal("empty title vector must not be treated as a skipped title")
+	}
+	if len(chunks[0].Fields) != 0 || store.countEmbKeys() != 0 {
+		t.Fatal("failed merge must not attach or cache a vector")
 	}
 }
 
@@ -267,10 +306,7 @@ func TestEmbedChunks_CacheKeyScopedByFields(t *testing.T) {
 
 	store := newMemCacheStore()
 	doc := schema.ChunkDoc{Text: "hello", Questions: []string{"q1", "q2"}}
-	doc.Extra = map[string]json.RawMessage{}
-	if err := doc.SetExtraValue("id", "chunk-1"); err != nil {
-		t.Fatalf("SetExtraValue(id): %v", err)
-	}
+	doc.ID = "chunk-1"
 	chunks := []schema.ChunkDoc{doc}
 
 	// Fields=["text"]: only the body is embedded -> cache miss, 1 call.

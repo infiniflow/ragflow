@@ -155,6 +155,7 @@ type SearchEvidence struct {
 }
 
 type searchHit struct {
+	index    int
 	original string
 	excerpts []string
 }
@@ -182,6 +183,11 @@ func (e *SearchEvidence) add(chunks []RetrievalChunk, originals []string) {
 			original = originals[i]
 		}
 		if hit, ok := e.byID[c.ID]; ok {
+			if len(c.ImageRefs) > 0 {
+				// The first hit's image slice may still be held by a caller of Chunks.
+				first := &e.chunks[hit.index]
+				first.ImageRefs = runtime.MergeImageRefs(slices.Clone(first.ImageRefs), c.ImageRefs)
+			}
 			// Compare before highlighting. Image descriptions can differ
 			// between queries even when the chunk ID is identical.
 			if hit.original == c.Content {
@@ -194,7 +200,7 @@ func (e *SearchEvidence) add(chunks []RetrievalChunk, originals []string) {
 			}
 			continue
 		}
-		e.byID[c.ID] = &searchHit{original: original, excerpts: []string{c.Content}}
+		e.byID[c.ID] = &searchHit{index: len(e.chunks), original: original, excerpts: []string{c.Content}}
 		e.chunks = append(e.chunks, c)
 	}
 }
@@ -258,19 +264,29 @@ func narrowByKeywords(chunks []RetrievalChunk, keywords string) ([]RetrievalChun
 	return out, originals
 }
 
-// splitKeywords normalizes a keyword string into a list of terms. When fewer
-// than 3 comma terms exist, it falls back to space-split bigrams.
+// isKeywordDelimiter accepts the CJK list punctuation models emit for Chinese
+// keywords even though the schema asks for commas.
+func isKeywordDelimiter(r rune) bool {
+	switch r {
+	case ',', '，', ';', '；', '、', '\r', '\n':
+		return true
+	}
+	return false
+}
+
+// splitKeywords keeps delimiter-separated terms intact and uses bigrams for free text.
 func splitKeywords(keywords string) []string {
-	if strings.TrimSpace(keywords) == "" {
+	keywords = strings.TrimSpace(keywords)
+	if keywords == "" {
 		return nil
 	}
 	kwds := make([]string, 0, 8)
-	for k := range strings.SplitSeq(keywords, ",") {
+	for k := range strings.FieldsFuncSeq(keywords, isKeywordDelimiter) {
 		if k = strings.TrimSpace(k); k != "" {
 			kwds = append(kwds, strings.ToLower(k))
 		}
 	}
-	if len(kwds) < 3 {
+	if !strings.ContainsFunc(keywords, isKeywordDelimiter) {
 		words := make([]string, 0, 8)
 		for w := range strings.SplitSeq(keywords, " ") {
 			if w = strings.TrimSpace(w); w != "" {

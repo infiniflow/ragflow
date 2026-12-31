@@ -25,8 +25,8 @@ import (
 	"time"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/ingestion/component"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
-	"ragflow/internal/server/config"
 )
 
 // TestWithMemoryPromptOverridesHonoursSavedPrompts pins the other half of the
@@ -135,23 +135,15 @@ func TestMemoryExtractionUsesClientClockAndTemperature(t *testing.T) {
 			const rawID = 42
 			stored := buildRawMessage(rawID, "mem-1", msg)
 			raw := stored["content"].(string)
-			if !strings.Contains(raw, memoryConversationTimePrefix+wantLocal) || strings.Contains(raw, latest) || stored["valid_at"] != wantLocal || stored["mentioned_at"] != wantLocal {
+			if !strings.Contains(raw, component.MemoryConversationTimePrefix+wantLocal) || strings.Contains(raw, latest) || stored["valid_at"] != wantLocal || stored["mentioned_at"] != wantLocal {
 				t.Fatalf("raw row = %+v, want server-local timestamps", stored)
 			}
-			projection, task := buildMemoryTaskRecords(rawID, "mem-1", msg)
-			input, err := json.Marshal(task.Input)
+			projection, task := newMemoryTaskPair(newUUIDString(), "mem-1", rawID, memoryNow())
+			decoded, err := NewMemoryService(nil, &recoveryStore{source: stored}).readRawMemoryMessage(t.Context(), "tenant", "mem-1", rawID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			var roundTrip entity.JSONMap
-			if err := json.Unmarshal(input, &roundTrip); err != nil {
-				t.Fatal(err)
-			}
-			decoded, err := memoryMessageFromTaskInput(roundTrip)
-			if err != nil {
-				t.Fatal(err)
-			}
-			quote := memoryConversationTimePrefix + latest + "\nUser Input: " + inputText
+			quote := component.MemoryConversationTimePrefix + latest + "\nUser Input: " + inputText
 			reply, err := json.Marshal([]map[string]any{{
 				"name": "Report delivery to Alice is planned", "description": quote,
 				"fact_type": "world", "fact_kind": "event",
@@ -183,7 +175,7 @@ func TestMemoryExtractionUsesClientClockAndTemperature(t *testing.T) {
 			if !strings.Contains(req.UserPrompt, quote) {
 				t.Fatalf("user prompt lost the client timestamp: %q", req.UserPrompt)
 			}
-			if tc.batch && !strings.Contains(req.UserPrompt, memoryConversationTimePrefix+earlier) {
+			if tc.batch && !strings.Contains(req.UserPrompt, component.MemoryConversationTimePrefix+earlier) {
 				t.Fatalf("earlier turn lost its timestamp: %q", req.UserPrompt)
 			}
 			sources := items[0].Meta.Sources
@@ -203,31 +195,38 @@ func TestMemoryWindowPromptKeepsClientTimeAcrossCuts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	turns := []MemoryTurn{{
+	turnModels := toComponentTranscriptTurns([]MemoryTurn{{
 		UserInput: "我们明天交付。", AgentResponse: "可以。",
 		CreatedAt: local, OriginalConversationAt: preserved,
-	}}
-	conversation := renderTranscript(turns)
+	}})
+	conversation := component.RenderMemoryTranscript(turnModels)
 	const taskID = "task-split-time"
 	for _, budget := range []int{1, 38, 40} {
 		t.Run(fmt.Sprint(budget), func(t *testing.T) {
-			windows := splitMemoryWindows(conversation, budget)
-			sources := memoryWindowSources(taskID, conversation, turns, windows)
-			for i, originalWindow := range windows {
-				source := sources[fmt.Sprintf("%s#%d", taskID, i)]
-				if got := conversation[source.StartByte:source.EndByte]; got != originalWindow {
-					t.Fatalf("raw source slice = %q, want %q", got, originalWindow)
-				}
-				windows[i] = memoryWindowPromptText(source, turns)
-				if windows[i] != "" && !strings.HasPrefix(windows[i], memoryConversationTimePrefix+original+"\n") {
-					t.Fatalf("window %d lost its turn's client time: %q", i, windows[i])
-				}
+			units := component.BuildMemoryTranscriptUnits(conversation, turnModels)
+			windowInfos := component.SplitConversationWindows(conversation, units, component.MemoryWindowOptions{WindowChars: budget})
+			sourceInfos := component.BuildMemoryWindowSources(taskID, conversation, units, windowInfos)
+			sources := make(map[string]component.MemoryWindowSourceInfo, len(sourceInfos))
+			for _, source := range sourceInfos {
+				sources[source.WindowID] = source
 			}
-			rendered := strings.Join(windows, "")
-			if !strings.Contains(rendered, memoryConversationTimePrefix+original) || strings.Contains(rendered, "2026-03-02") || strings.Contains(rendered, "04:00:00") {
+			prompts := make([]string, 0, len(windowInfos))
+			for i, window := range windowInfos {
+				source := sources[fmt.Sprintf("%s#%d", taskID, i)]
+				if got := conversation[source.StartByte:source.EndByte]; got != window.Text {
+					t.Fatalf("raw source slice = %q, want %q", got, window.Text)
+				}
+				prompt := component.BuildMemoryWindowPromptText(source, turnModels)
+				if prompt != "" && !strings.HasPrefix(prompt, component.MemoryConversationTimePrefix+original+"\n") {
+					t.Fatalf("window %d lost its turn's client time: %q", i, prompt)
+				}
+				prompts = append(prompts, prompt)
+			}
+			rendered := strings.Join(prompts, "")
+			if !strings.Contains(rendered, component.MemoryConversationTimePrefix+original) || strings.Contains(rendered, "2026-03-02") || strings.Contains(rendered, "04:00:00") {
 				t.Fatalf("rendered windows lost the client timestamp or kept a local timestamp fragment: %q", rendered)
 			}
-			chunks := memoryConversationChunks(taskID, windows, "prior history", "")
+			chunks := component.BuildMemoryPromptChunks(taskID, prompts, "prior history", "")
 			for _, chunk := range chunks {
 				if _, ok := sources[chunk.ID]; !ok {
 					t.Fatalf("chunk %q lost its source after a partial timestamp was dropped", chunk.ID)
@@ -246,8 +245,13 @@ func TestMemoryExtractionCarriesEachTurnsClockInItsModelRequests(t *testing.T) {
 	t.Cleanup(func() { time.Local = serverZone })
 	const early = "2026-03-01T23:00:00-08:00"
 	const late = "2026-03-02T18:00:00+08:00"
-	for _, budget := range []int{40, config.DefaultMemoryIngestConfig().WindowChars} {
+	for _, budget := range []int{40, component.DefaultMemoryWindowChars} {
 		t.Run(fmt.Sprint(budget), func(t *testing.T) {
+			setMemoryMessageNodeParams(t, "memory_facts", map[string]any{
+				"window_chars":       budget,
+				"window_turns":       component.DefaultMemoryWindowTurns,
+				"window_gap_minutes": component.DefaultMemoryWindowGapMinutes,
+			})
 			earlyLocal, earlyOriginal, err := NormalizeConversationAt(early)
 			if err != nil {
 				t.Fatal(err)
@@ -263,15 +267,9 @@ func TestMemoryExtractionCarriesEachTurnsClockInItsModelRequests(t *testing.T) {
 					{UserInput: "乙方案后天交付。", AgentResponse: "乙方案后天发出。", CreatedAt: lateLocal, OriginalConversationAt: lateOriginal},
 				},
 			}
-			chat := &memoryCompileTestChat{reply: `{"items":[]}`}
-			kccommon.SetDepsResolver(func(context.Context, string, string, string) (kccommon.Deps, error) {
-				return kccommon.Deps{Chat: chat, Embed: memoryCompileTestEmbedder{}}, nil
-			})
-			t.Cleanup(func() { kccommon.SetDepsResolver(nil) })
-			cfg := config.DefaultMemoryIngestConfig()
-			cfg.WindowChars = budget
-			svc := NewMemoryMessageService(NewMemoryService(setupConsolidationTestDB(t), nil, WithMemoryConfig(config.MemoryConfig{Ingest: cfg})))
-			projection, task := buildMemoryTaskRecords(42, "mem-1", msg)
+			chat := useEmptyMemoryExtraction(t)
+			svc := NewMemoryMessageService(NewMemoryService(setupConsolidationTestDB(t), nil))
+			projection, task := newMemoryTaskPair(newUUIDString(), "mem-1", 42, memoryNow())
 			if err := svc.insertMemoryTask(t.Context(), projection, task); err != nil {
 				t.Fatal(err)
 			}
@@ -286,7 +284,7 @@ func TestMemoryExtractionCarriesEachTurnsClockInItsModelRequests(t *testing.T) {
 						continue
 					}
 					found = true
-					if !strings.Contains(req.UserPrompt, memoryConversationTimePrefix+tc.stamp) {
+					if !strings.Contains(req.UserPrompt, component.MemoryConversationTimePrefix+tc.stamp) {
 						t.Fatalf("request carries dialogue %q without its timestamp %q", tc.text, tc.stamp)
 					}
 					if !strings.Contains(req.SystemPrompt, "The batch observation time is "+late) ||
@@ -297,6 +295,85 @@ func TestMemoryExtractionCarriesEachTurnsClockInItsModelRequests(t *testing.T) {
 				if !found {
 					t.Fatalf("no model request carried dialogue %q", tc.text)
 				}
+			}
+		})
+	}
+}
+
+func TestMemoryExtractionUsesMemoryMessageNodeWindowParams(t *testing.T) {
+	cases := []struct {
+		name   string
+		params map[string]any
+		turns  []MemoryTurn
+		first  string
+		second string
+	}{
+		{
+			name: "turn cap",
+			params: map[string]any{
+				"window_chars":       component.DefaultMemoryWindowChars,
+				"window_turns":       1,
+				"window_gap_minutes": component.DefaultMemoryWindowGapMinutes,
+			},
+			turns: []MemoryTurn{
+				{UserInput: "TURN_ALPHA", AgentResponse: "ok", CreatedAt: "2026-03-01 10:00:00"},
+				{UserInput: "TURN_OMEGA", AgentResponse: "ok", CreatedAt: "2026-03-01 10:01:00"},
+			},
+			first: "TURN_ALPHA", second: "TURN_OMEGA",
+		},
+		{
+			name: "silence gap",
+			params: map[string]any{
+				"window_chars":       component.DefaultMemoryWindowChars,
+				"window_turns":       component.DefaultMemoryWindowTurns,
+				"window_gap_minutes": 1,
+			},
+			turns: []MemoryTurn{
+				{UserInput: "GAP_ALPHA", AgentResponse: "ok", CreatedAt: "2026-03-01 10:00:00"},
+				{UserInput: "GAP_OMEGA", AgentResponse: "ok", CreatedAt: "2026-03-01 10:10:00"},
+			},
+			first: "GAP_ALPHA", second: "GAP_OMEGA",
+		},
+		{
+			name: "char budget",
+			params: map[string]any{
+				"window_chars":       40,
+				"window_turns":       component.DefaultMemoryWindowTurns,
+				"window_gap_minutes": component.DefaultMemoryWindowGapMinutes,
+			},
+			turns: []MemoryTurn{
+				{UserInput: "CHAR_ALPHA" + strings.Repeat("x", 120) + "CHAR_OMEGA", AgentResponse: "ok", CreatedAt: "2026-03-01 10:00:00"},
+			},
+			first: "CHAR_ALPHA", second: "CHAR_OMEGA",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			setMemoryMessageNodeParams(t, "memory_facts", tc.params)
+			chat := useEmptyMemoryExtraction(t)
+			svc := NewMemoryMessageService(NewMemoryService(setupConsolidationTestDB(t), nil))
+			projection, task := newMemoryTaskPair(newUUIDString(), "mem-1", 42, memoryNow())
+			if err := svc.insertMemoryTask(t.Context(), projection, task); err != nil {
+				t.Fatal(err)
+			}
+			mem := &CreateMemoryResponse{Memory: entity.Memory{ID: task.MemoryID, Temperature: 0.1}}
+			msg := MemoryMessage{AgentID: "agent-1", SessionID: "session-1", Turns: tc.turns}
+			if _, err := svc.extractByLLM(t.Context(), mem, []string{"memory_facts"}, msg, task); err != nil {
+				t.Fatal(err)
+			}
+			sawFirst, sawSecond := false, false
+			for _, req := range chat.requests {
+				hasFirst := strings.Contains(req.UserPrompt, tc.first)
+				hasSecond := strings.Contains(req.UserPrompt, tc.second)
+				if hasFirst && hasSecond {
+					t.Fatalf("model request combined both windows: %q", req.UserPrompt)
+				}
+				sawFirst = sawFirst || hasFirst
+				sawSecond = sawSecond || hasSecond
+			}
+			if !sawFirst || !sawSecond {
+				t.Fatalf("model requests did not cover both windows (first=%v, second=%v): %+v",
+					sawFirst, sawSecond, chat.requests)
 			}
 		})
 	}
@@ -381,4 +458,14 @@ func TestInferMemoryOccurredStartChineseAndEnglish(t *testing.T) {
 	if observationKeyFromText("Ａｃｍｅ") == observationKeyFromText("Acme") {
 		t.Fatal("observationKeyFromText must not drift")
 	}
+}
+
+func useEmptyMemoryExtraction(t *testing.T) *memoryCompileTestChat {
+	t.Helper()
+	chat := &memoryCompileTestChat{reply: `{"items":[]}`}
+	kccommon.SetDepsResolver(func(context.Context, string, string, string) (kccommon.Deps, error) {
+		return kccommon.Deps{Chat: chat, Embed: memoryCompileTestEmbedder{}}, nil
+	})
+	t.Cleanup(func() { kccommon.SetDepsResolver(nil) })
+	return chat
 }

@@ -18,7 +18,6 @@ package models
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
@@ -178,12 +177,6 @@ func (m *CrusoeModel) ChatStreamlyWithSender(ctx context.Context, modelName stri
 	})
 }
 
-// crusoeModelList is the part of the endpoint's GET /models response the
-// driver reads.
-type crusoeModelList struct {
-	Models []crusoeModelListItem `json:"data"`
-}
-
 // crusoeModelListItem is one deployment of the list. context_length is the
 // context window and top_provider.max_completion_tokens the output limit.
 type crusoeModelListItem struct {
@@ -206,34 +199,13 @@ type crusoeModelListItem struct {
 // from top_provider.max_completion_tokens, and a model whose
 // architecture.modality is "multimodal" is listed as a vision model.
 func (m *CrusoeModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
-	if err := m.baseModel.APIConfigCheck(apiConfig); err != nil {
-		return nil, err
-	}
-
-	modelsSuffix := strings.Trim(strings.TrimSpace(m.baseModel.URLSuffix.Models), "/")
-	if modelsSuffix == "" {
-		return nil, fmt.Errorf("crusoe: models URL suffix is not configured")
-	}
-	url, err := m.baseModel.EndpointURL(apiConfig, modelsSuffix)
+	items, err := fetchModelList[crusoeModelListItem](ctx, &m.baseModel, "crusoe", apiConfig)
 	if err != nil {
 		return nil, err
 	}
 
-	body, err := m.baseModel.doGetRequest(ctx, url, apiConfig, nonStreamCallTimeout)
-	if err != nil {
-		return nil, err
-	}
-
-	var modelList crusoeModelList
-	if err = json.Unmarshal(body, &modelList); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
-	}
-	if modelList.Models == nil {
-		return nil, fmt.Errorf("invalid models list format")
-	}
-
-	models := make([]ListModelResponse, 0, len(modelList.Models))
-	for _, item := range modelList.Models {
+	models := make([]ListModelResponse, 0, len(items))
+	for _, item := range items {
 		name := strings.TrimSpace(item.ID)
 		if name == "" || !crusoeIsPublicChatModel(item) {
 			continue

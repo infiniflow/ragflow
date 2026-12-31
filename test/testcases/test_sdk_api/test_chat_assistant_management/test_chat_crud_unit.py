@@ -191,6 +191,16 @@ def test_chat_list_sessions_forwards_restful_query_params(sdk_client, wire):
     assert wire["calls"][-1][2]["params"]["page_size"] == 0
 
 
+def test_chat_list_sessions_without_history(sdk_client, wire):
+    wire["response"]["data"] = [{"id": "session-1", "chat_id": "chat-1", "name": "one", "messages": []}]
+    chat = Chat(sdk_client, {"id": "chat-1"})
+    (session,) = chat.list_sessions(page=2, user_id="user-1", include_history=False)
+    params = wire["calls"].pop()[2]["params"]
+    assert params["include_history"] is False
+    assert (params["page"], params["user_id"]) == (2, "user-1")
+    assert (session.id, session.name, session.messages) == ("session-1", "one", [])
+
+
 def test_integration_settings_require_explicit_isolation(monkeypatch):
     for key in ("RAGFLOW_SDK_BASE_URL", "RAGFLOW_SDK_API_KEY", "RAGFLOW_SDK_ISOLATED"):
         monkeypatch.delenv(key, raising=False)

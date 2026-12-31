@@ -62,7 +62,7 @@ func openLeaseTestDB(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := db.AutoMigrate(&entity.KnowledgeCompileDataset{}, &entity.KnowledgeCompileBacklog{},
+	if err := db.AutoMigrate(&entity.KnowledgeCompileDataset{}, &entity.KnowledgeCompileWriteLock{}, &entity.KnowledgeCompileBacklog{},
 		&entity.KnowledgeCompileInflight{}); err != nil {
 		t.Fatalf("migrate the compile tables: %v", err)
 	}

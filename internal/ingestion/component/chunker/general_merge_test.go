@@ -184,14 +184,14 @@ func TestMergeMarkdownUnitsOverlapKeepsCurrentChunkMetadata(t *testing.T) {
 			ImgID:      "previous-image-id",
 			PageNumber: &previousPage,
 			Positions:  json.RawMessage(`[[0,0,10,0,10]]`),
-			Extra:      map[string]json.RawMessage{"previous": json.RawMessage(`true`)},
+			Fields:     map[string]any{"previous": true},
 		},
 		{
 			Text:       "gamma delta",
 			DocType:    "text",
 			PageNumber: &currentPage,
 			Positions:  json.RawMessage(`[[0,0,10,20,30]]`),
-			Extra:      map[string]json.RawMessage{"current": json.RawMessage(`true`)},
+			Fields:     map[string]any{"current": true},
 		},
 	}
 	for i := range units {
@@ -218,11 +218,11 @@ func TestMergeMarkdownUnitsOverlapKeepsCurrentChunkMetadata(t *testing.T) {
 	if string(got[1].Positions) != `[[0,0,10,0,10],[0,0,10,20,30]]` {
 		t.Errorf("overlap chunk positions = %s, want previous and current positions", got[1].Positions)
 	}
-	if _, ok := got[1].Extra["previous"]; ok {
-		t.Errorf("overlap chunk inherited previous extra metadata: %#v", got[1].Extra)
+	if _, ok := got[1].Fields["previous"]; ok {
+		t.Errorf("overlap chunk inherited previous extra metadata: %#v", got[1].Fields)
 	}
-	if _, ok := got[1].Extra["current"]; !ok {
-		t.Errorf("overlap chunk lost current extra metadata: %#v", got[1].Extra)
+	if _, ok := got[1].Fields["current"]; !ok {
+		t.Errorf("overlap chunk lost current extra metadata: %#v", got[1].Fields)
 	}
 }
 
@@ -326,7 +326,7 @@ func TestShortMarkdownHeadingBudgetIgnoresATXMarker(t *testing.T) {
 func TestMergeGeneralUnitsOverlapDoesNotCopyPreviousMediaMetadata(t *testing.T) {
 	previousPage := 4
 	units := []schema.ChunkDoc{
-		{Text: "first", DocType: "text", TKNums: intPtr(2), Image: "previous-image", ImgID: "previous-image-id", PageNumber: &previousPage, Extra: map[string]json.RawMessage{"source": json.RawMessage(`"previous"`)}},
+		{Text: "first", DocType: "text", TKNums: intPtr(2), Image: "previous-image", ImgID: "previous-image-id", PageNumber: &previousPage, Fields: map[string]any{"source": "previous"}},
 		{Text: "second", DocType: "text", TKNums: intPtr(2)},
 		{Text: "third", DocType: "text", TKNums: intPtr(2)},
 	}
@@ -342,8 +342,8 @@ func TestMergeGeneralUnitsOverlapDoesNotCopyPreviousMediaMetadata(t *testing.T) 
 	if current.PageNumber != nil {
 		t.Fatalf("overlap chunk copied previous page number: %v", current.PageNumber)
 	}
-	if _, ok := current.Extra["source"]; ok {
-		t.Fatalf("overlap chunk copied previous extra metadata: %#v", current.Extra)
+	if _, ok := current.Fields["source"]; ok {
+		t.Fatalf("overlap chunk copied previous extra metadata: %#v", current.Fields)
 	}
 }
 
@@ -381,7 +381,7 @@ func TestMergeGeneralUnitsCombinesPositionsAndMetadata(t *testing.T) {
 		Image:        "image-a",
 		Positions:    json.RawMessage(`[[0,0,10,0,10]]`),
 		PDFPositions: json.RawMessage(`[[0,0,10,0,10]]`),
-		Extra:        map[string]json.RawMessage{"source_order": json.RawMessage(`1`)},
+		Fields:       map[string]any{"source_order": 1},
 		PageNumber:   intPtr(4),
 	}
 	second := schema.ChunkDoc{
@@ -390,7 +390,7 @@ func TestMergeGeneralUnitsCombinesPositionsAndMetadata(t *testing.T) {
 		TKNums:       intPtr(1),
 		Positions:    json.RawMessage(`[[0,0,10,20,30]]`),
 		PDFPositions: json.RawMessage(`[[0,0,10,20,30]]`),
-		Extra:        map[string]json.RawMessage{"heading_level": json.RawMessage(`2`)},
+		Fields:       map[string]any{"heading_level": 2},
 	}
 
 	got := mergeGeneralUnits([]schema.ChunkDoc{first, second}, 1, 0, "\n")
@@ -409,8 +409,8 @@ func TestMergeGeneralUnitsCombinesPositionsAndMetadata(t *testing.T) {
 	if string(got[0].PDFPositions) != `[[0,0,10,0,10],[0,0,10,20,30]]` {
 		t.Errorf("PDF positions = %s", got[0].PDFPositions)
 	}
-	if string(got[0].Extra["source_order"]) != "1" || string(got[0].Extra["heading_level"]) != "2" {
-		t.Errorf("extra metadata = %#v", got[0].Extra)
+	if got[0].Fields["source_order"] != 1 || got[0].Fields["heading_level"] != 2 {
+		t.Errorf("extra metadata = %#v", got[0].Fields)
 	}
 }
 

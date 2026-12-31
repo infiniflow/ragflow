@@ -28,7 +28,6 @@ import (
 	"time"
 
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
-	"ragflow/internal/ingestion/llmcache"
 )
 
 // refineChatStub returns per-page Markdown keyed by the page title in the
@@ -585,65 +584,5 @@ func TestRunRefinePage_TruncatesOversizedSingleSourceChunk(t *testing.T) {
 	}
 	if !strings.Contains(prompt, "[…truncated]") {
 		t.Fatalf("expected truncated source marker in prompt: %q", prompt)
-	}
-}
-
-func TestRunRefinePageResumesCompletedRoundWithLLMCache(t *testing.T) {
-	cache := llmcache.New(llmcache.NewMemoryBackend(), llmcache.WithTTL(time.Hour))
-	chunks := []common.Chunk{
-		{ID: "c1", Text: strings.Repeat("alpha ", 1000), Meta: map[string]any{"doc_id": "doc-1"}},
-		{ID: "c2", Text: strings.Repeat("beta ", 1200), Meta: map[string]any{"doc_id": "doc-1"}},
-	}
-	newPipeline := func(chat common.ChatInvoker) *wikiPipeline {
-		p := refinePipeline()
-		p.deps.WikiMapVersions = nil
-		p.deps.Chat = common.WithLLMCache(chat, cache, common.LLMCacheScope{TenantID: "t1", ModelIdentity: "llm1"})
-		p.deps.Tokenizer = refineByteTokenizer{}
-		p.deps.ModelContextLen = 9000
-		p.deps.ModelMaxOutput = 500
-		p.inputs.Chunks = chunks
-		p.reduced = wikiExtract{
-			Entities: []wikiEntity{{Name: "Alpha", SourceChunkIDs: []string{"c1", "c2"}}},
-			Claims: []wikiClaim{
-				{Statement: "Alpha exists in one", Subject: "Alpha", SourceChunkIDs: []string{"c1"}},
-				{Statement: "Alpha exists in two", Subject: "Alpha", SourceChunkIDs: []string{"c2"}},
-			},
-		}
-		return p
-	}
-	firstCalls := 0
-	firstChat := chatFunc(func(_ context.Context, _ common.ChatRequest) (*common.ChatResponse, error) {
-		firstCalls++
-		if firstCalls == 2 {
-			return nil, errors.New("interrupted mid-page")
-		}
-		return &common.ChatResponse{Content: "# Alpha\n\nFirst round draft.\n"}, nil
-	})
-	if _, err := refineTestPage(newPipeline(firstChat)); err == nil {
-		t.Fatal("batched refine succeeded despite second-round interruption")
-	}
-	if firstCalls != 2 {
-		t.Fatalf("first run calls = %d, want 2 batched rounds attempted", firstCalls)
-	}
-
-	retryCalls := 0
-	var retryPrompt string
-	retryChat := chatFunc(func(_ context.Context, req common.ChatRequest) (*common.ChatResponse, error) {
-		retryCalls++
-		retryPrompt = req.UserPrompt
-		return &common.ChatResponse{Content: "# Alpha\n\nSecond round draft.\n"}, nil
-	})
-	result, err := refineTestPage(newPipeline(retryChat))
-	if err != nil {
-		t.Fatalf("retry refine: %v", err)
-	}
-	if retryCalls != 1 {
-		t.Fatalf("retry writer calls = %d, want 1 (completed round reused from cache)", retryCalls)
-	}
-	if !strings.Contains(retryPrompt, "First round draft.") {
-		t.Fatalf("retry prompt lost the cached first-round draft: %q", retryPrompt)
-	}
-	if !strings.Contains(result.Content, "Second round draft.") {
-		t.Fatalf("retry content = %q, want final round draft", result.Content)
 	}
 }

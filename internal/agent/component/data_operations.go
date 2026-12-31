@@ -437,30 +437,23 @@ func matchRule(state *runtime.CanvasState, obj map[string]any, rule map[string]a
 		return false
 	}
 	op := strings.ToLower(asString(rule["operator"]))
-	if op == "" {
-		op = "equals"
+	switch op {
+	case "", "equals":
+		op = "="
+	case "!=":
+		op = "≠"
 	}
-	target := normValue(rule["value"])
+	target := newOperand(rule["value"])
 	// Try to resolve {{...}} in target via state.
 	if s, ok := rule["value"].(string); ok && strings.Contains(s, "{{") {
 		if resolved, err := runtime.ResolveTemplateOperand(s, state); err == nil {
-			target = resolved
+			target.raw = resolved
+		}
+		if resolved, err := runtime.ResolveTemplateFunc(s, state, shownValue); err == nil {
+			target.shown = resolved
 		}
 	}
-	v := normValue(obj[key])
-	switch op {
-	case "=", "equals":
-		return v == target
-	case "≠", "!=":
-		return v != target
-	case "contains":
-		return strings.Contains(v, target)
-	case "start with":
-		return strings.HasPrefix(v, target)
-	case "end with":
-		return strings.HasSuffix(v, target)
-	}
-	return false
+	return matchFilter(op, newOperand(obj[key]), target)
 }
 
 // asString is a forgiving cast for params that may arrive as int/str.

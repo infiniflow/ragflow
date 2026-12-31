@@ -557,6 +557,7 @@ func TestGetScopesChunkLookupToDocumentDataset(t *testing.T) {
 		"docnm_kwd":           "doc.txt",
 		"content_with_weight": "invoice body",
 		"content_ltks":        []string{"invoice", "body"},
+		"extra":               map[string]any{"annotation": "keep", "embedding_input": map[string]any{"title": "internal"}},
 		"available_int":       0,
 	}}
 	svc := &ChunkService{
@@ -597,6 +598,9 @@ func TestGetScopesChunkLookupToDocumentDataset(t *testing.T) {
 	}
 	if got := resp.Chunk["available_int"]; got != 0 {
 		t.Fatalf("available_int = %v, want stored availability 0", got)
+	}
+	if extra, ok := resp.Chunk["extra"].(map[string]any); !ok || len(extra) != 1 || extra["annotation"] != "keep" {
+		t.Fatalf("public extra = %#v", resp.Chunk["extra"])
 	}
 	if engine.chunk["available_int"] != 0 {
 		t.Fatal("stored availability should remain unchanged")
@@ -2033,10 +2037,10 @@ func TestRemoveChunksParentScope(t *testing.T) {
 			eng := &familyDeleteEngine{rows: []map[string]any{
 				{"id": "p", "doc_id": "doc-1", "available_int": 0, "chunk_order_int": common.ParentChunkOrderBase, "content_with_weight": "first\nsecond (edited)"},
 				{"id": "direct", "doc_id": "doc-1", "chunk_order_int": 2},
-				{"id": "figure", "doc_id": "doc-1", "mom_id": "direct", "extra": `{"source_image_id":"kb-1-figure"}`},
+				{"id": "figure", "doc_id": "doc-1", "mom_id": "direct", "extra": map[string]any{"source_image_id": "kb-1-figure"}},
 				{"id": "group", "doc_id": "doc-1", "chunk_order_int": common.ParentChunkOrderBase + 5, "available_int": 0},
 				{"id": "body", "doc_id": "doc-1", "mom_id": "group"},
-				{"id": "desc", "doc_id": "doc-1", "mom_id": "group", "extra": `{"source_image_id":"kb-1-figure"}`},
+				{"id": "desc", "doc_id": "doc-1", "mom_id": "group", "extra": map[string]any{"source_image_id": "kb-1-figure"}},
 				{"id": "owner", "doc_id": "doc-1", "chunk_order_int": common.ParentChunkOrderBase + 2, "available_int": 0},
 				{"id": "only", "doc_id": "doc-1", "mom_id": "owner"},
 				{"id": unnumbered, "doc_id": "doc-1", "available_int": 0, "content_with_weight": "unmarked"},
@@ -3034,6 +3038,30 @@ func TestChunkServiceParse_RejectsBatchWithRunningIngestionTask(t *testing.T) {
 	_, _, err := svc.Parse(ctx, "kb-1", &service.ParseFileRequest{DocumentIDs: []string{"doc-1", "doc-2"}})
 	if err == nil {
 		t.Fatal("expected error for RUNNING ingestion task, got nil")
+	}
+}
+
+func TestChunkServiceParse_RejectsRetiredParserBeforeStartingBatch(t *testing.T) {
+	db := setupChunkTestDB(t)
+	pushChunkTestDB(t, db)
+	insertChunkTestKB(t, "kb-1", "user-1")
+	insertChunkTestDoc(t, "valid-doc", "kb-1")
+	insertChunkTestDoc(t, "retired-parser-doc", "kb-1")
+	if err := db.Model(&entity.Document{}).Where("id = ?", "retired-parser-doc").Update("parser_id", "knowledge_graph").Error; err != nil {
+		t.Fatal(err)
+	}
+
+	svc := newParseTestService(t)
+	svc.startParseDocumentsFunc = func(_ context.Context, doc *entity.Document, _ *entity.Knowledgebase, _ document.StartParseOptions) error {
+		t.Errorf("started parsing %s despite the invalid parser in the batch", doc.ID)
+		return nil
+	}
+
+	_, code, err := svc.Parse(chunkTestContext(t, "user-1", "user-1"), "kb-1", &service.ParseFileRequest{
+		DocumentIDs: []string{"valid-doc", "retired-parser-doc"},
+	})
+	if err == nil || code != common.CodeDataError || !strings.Contains(err.Error(), "knowledge_graph") {
+		t.Fatalf("Parse() code=%v, err=%v; want retired parser error", code, err)
 	}
 }
 
