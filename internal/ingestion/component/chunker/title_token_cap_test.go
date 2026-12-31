@@ -235,6 +235,25 @@ func TestEnforceTitleTokenCap_TokenizerZeroFallback(t *testing.T) {
 	assertCapInvariants(t, got, 20, body)
 }
 
+func TestHardSplitByTokens_CountsOnlyFinalTail(t *testing.T) {
+	charTokenizer()
+	defer restoreTokenizer()
+
+	count := numTokens
+	var counted []string
+	numTokens = func(s string) int {
+		counted = append(counted, s)
+		return count(s)
+	}
+
+	if got := hardSplitByTokens("abcdef", 2); !reflect.DeepEqual(got, []string{"ab", "cd", "ef"}) {
+		t.Fatalf("pieces = %q, want [ab cd ef]", got)
+	}
+	if !reflect.DeepEqual(counted, []string{"ef"}) {
+		t.Fatalf("numTokens inputs = %q, want [ef]", counted)
+	}
+}
+
 // TestHardSplitByTokens_EnglishRemainderStaysWhole pins the over-fragmentation
 // fix: a remainder that already satisfies the TOKEN cap must be kept whole even
 // when its RUNE count exceeds the cap (English text is ~4 runes/token). The
