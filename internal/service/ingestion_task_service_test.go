@@ -590,13 +590,7 @@ func TestMarkTerminalRejectsReplacedRun(t *testing.T) {
 	} {
 		for _, status := range []string{common.CREATED, common.SCHEDULED, common.RUNNING, common.STOPPING, common.COMPLETED} {
 			t.Run(name+"/"+status, func(t *testing.T) {
-				db := setupServiceTestDB(t)
-				pushServiceDB(t, db)
-				insertTestIngestionTaskWithStatus(t, "task-1", "user-1", "doc-1", "kb-1", status)
-				if err := db.Model(&entity.IngestionTask{}).Where("id = ?", "task-1").
-					Update("pipeline_log_id", "run-new").Error; err != nil {
-					t.Fatalf("bind new run: %v", err)
-				}
+				setupTaskBoundToRun(t, status, "run-new")
 
 				if err := mark(t.Context()); !errors.Is(err, ErrTaskRunReplaced) {
 					t.Fatalf("error = %v, want ErrTaskRunReplaced", err)
@@ -2577,12 +2571,7 @@ func TestIngestionTaskServiceAdvanceRejectsMissingIdentity(t *testing.T) {
 func TestIngestionTaskServiceCleanupMissingRun(t *testing.T) {
 	for _, status := range []string{common.STOPPED, common.COMPLETED, common.FAILED, common.CREATED, common.SCHEDULED, common.RUNNING, common.STOPPING} {
 		t.Run(status, func(t *testing.T) {
-			db := setupServiceTestDB(t)
-			pushServiceDB(t, db)
-			insertTestIngestionTaskWithStatus(t, "task-1", "user-1", "doc-1", "kb-1", status)
-			if err := db.Model(&entity.IngestionTask{}).Where("id = ?", "task-1").Update("pipeline_log_id", "deleted-run").Error; err != nil {
-				t.Fatal(err)
-			}
+			db := setupTaskBoundToRun(t, status, "deleted-run")
 			svc := NewIngestionTaskService()
 			svc.purgeTaskState = func(context.Context, string) error { return nil }
 			terminal := common.IsTerminalTaskStatus(status)

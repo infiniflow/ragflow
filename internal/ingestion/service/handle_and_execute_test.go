@@ -27,6 +27,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	"ragflow/internal/entity"
+	taskpkg "ragflow/internal/ingestion/task"
 	"ragflow/internal/ingestion/testutil"
 	servicepkg "ragflow/internal/service"
 	"ragflow/internal/service/ingestprogress"
@@ -523,6 +524,40 @@ func TestHandleAndExecute_LateWorkerLeavesReplacedRunAlone(t *testing.T) {
 				t.Fatalf("old delivery: acks=%d nacks=%d, want 1/0", handle.acks.Load(), handle.nacks.Load())
 			}
 		})
+	}
+}
+
+// TestReplacedRunIsNotSettled covers a worker that finds its run replaced before
+// the pipeline starts, and one that finds it replaced when the pipeline ends.
+func TestReplacedRunIsNotSettled(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	defer testutil.ReplaceDBForTest(t, db)()
+	_, _, docID, taskID := testutil.SeedTestData(t, db)
+	ingestor := newUnitIngestor("test-replaced-run", 1)
+	oldRun, err := ingestor.ingestionTaskSvc.GetTask(t.Context(), taskID)
+	if err != nil {
+		t.Fatalf("load task: %v", err)
+	}
+	if err := db.Model(&entity.IngestionTask{}).Where("id = ?", taskID).Update("pipeline_log_id", "run-new").Error; err != nil {
+		t.Fatalf("start new run: %v", err)
+	}
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if !ingestor.runTask(canceled, oldRun) {
+		t.Fatal("runTask = false, want the old delivery settled")
+	}
+	var doc entity.Document
+	if err := db.First(&doc, "id = ?", docID).Error; err != nil {
+		t.Fatalf("load document: %v", err)
+	}
+	if doc.Progress < 0 {
+		t.Fatalf("document.progress = %v, want the new run's progress untouched", doc.Progress)
+	}
+
+	err = ingestor.settleDocumentResult(t.Context(), oldRun, &taskpkg.TaskContext{}, nil, 1)
+	if !errors.Is(err, servicepkg.ErrTaskRunReplaced) {
+		t.Fatalf("settleDocumentResult error = %v, want ErrTaskRunReplaced", err)
 	}
 }
 
