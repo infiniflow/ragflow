@@ -239,29 +239,32 @@ func hasCitationProse(text string) bool {
 var draftCitation = regexp.MustCompile(`\\?` + citationGroundingMarkerCaptureRe.String())
 var draftMarkdown = goldmark.DefaultParser()
 
-// Filter only ordinary text. Goldmark omits link destinations, titles and
-// reference definitions from text nodes. Leave those source bytes untouched.
-// A marker can cross text nodes, a soft break or emphasis delimiters
-// (for example, [ID:_draft_]). Keep those pieces in one filter pass.
+// Goldmark can split a prose marker across inline nodes, for example
+// at a hard break or <br>. Keep the source between text nodes in one pass,
+// but never cross a block boundary, a code span or a recognized link.
+// Link destinations, titles and reference definitions have no Text nodes.
 func citationProse(answer string) ([]text.Segment, bool) {
 	var spans []text.Segment
-	var literal bool
+	var literal, join bool
 	add := func(seg text.Segment) {
-		// A block quote repeats its prefix after a soft line break.
-		if last := len(spans) - 1; last >= 0 && strings.Trim(answer[spans[last].Stop:seg.Start], "*_> \t\r\n") == "" {
-			spans[last].Stop = seg.Stop
-			return
+		if join {
+			spans[len(spans)-1].Stop = seg.Stop
+		} else {
+			spans = append(spans, seg)
 		}
-		spans = append(spans, seg)
+		join = true
 	}
 	doc := draftMarkdown.Parse(text.NewReader([]byte(answer)))
 	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
 			return ast.WalkContinue, nil
 		}
+		if n.Type() == ast.TypeBlock {
+			join = false
+		}
 		switch node := n.(type) {
 		case *ast.CodeBlock, *ast.FencedCodeBlock, *ast.CodeSpan, *ast.Link, *ast.Image, *ast.AutoLink:
-			literal = true
+			literal, join = true, false
 			return ast.WalkSkipChildren, nil
 		case *ast.Text:
 			add(node.Segment)

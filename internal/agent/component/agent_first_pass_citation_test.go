@@ -320,8 +320,8 @@ func TestAgentFirstPassCitationGroundedCode(t *testing.T) {
 				return &schema.Message{Role: schema.Assistant, Content: draft}, nil
 			})
 			const link = ` [**policy**](https://example.org/a(b)/[ID:path] "see [ID:title]")`
-			reply := grounded + link + "[ID:unknown](see policy)\n\n> Note[ID:ghost\n> source].\n\n<br>\nEnd[ID:no]."
-			want := grounded + link + "(see policy)\n\n> Note.\n\n<br>\nEnd."
+			reply := grounded + link + "[ID:unknown](see policy)\n\n> Note[ID:ghost\n> source].\n\n<br>\nEnd[ID:no].\n\nA[ID:ghost\\\nsource]. B[ID:ghost<br>source]."
+			want := grounded + link + "(see policy)\n\n> Note.\n\n<br>\nEnd.\n\nA. B."
 			if strings.HasPrefix(mode, "stream") {
 				withStubInvoker(t, &groundingStreamingInvoker{groundingTestInvoker: groundingTestInvoker{responses: []string{reply}}})
 			} else {
@@ -353,6 +353,8 @@ func TestAgentFirstPassCitationRepairFailure(t *testing.T) {
 		{"emphasis in marker", "No refunds[ID:_draft_][ID:**ghost**].", "No refunds."},
 		{"html block", "<br>\nRefunds[ID:ghost](see policy).", "<br>\nRefunds(see policy)."},
 		{"html paragraph", "<p>Refunds[ID:ghost](see policy).</p>", "<p>Refunds(see policy).</p>"},
+		{"hard break", "Refunds[ID:ghost\\\nsource].", "Refunds."},
+		{"inline html", "Refunds[ID:ghost<br>source].", "Refunds."},
 		{"quoted break", "> Refunds[ID:ghost\n> source](see policy).", "> Refunds(see policy)."},
 		{"soft break in marker", "No refunds[ID:unknown\nsource].", "No refunds."},
 		{"reference destination", "See [policy][p] now[ID:ghost].\n\n[p]: /[ID:ref]", "See [policy][p] now.\n\n[p]: /[ID:ref]"},
