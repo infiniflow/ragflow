@@ -177,33 +177,29 @@ func detectCSVDelimiter(text string) rune {
 		}
 		sample, truncated = text[:cut], true
 	}
-	best, bestColumns := ',', 0
-	ragged, raggedColumns := ',', 0
-	raggedValidQuotes := false
+	best, bestRank, bestColumns := ',', 0, 0
 	for _, delimiter := range csvDelimiters {
 		minColumns, maxColumns := sampleCSVColumnRange(sample, delimiter, truncated)
 		if minColumns < 2 {
 			continue
 		}
+		// Valid quotes outrank a consistent width from a lenient split.
+		rank := 0
 		if minColumns == maxColumns {
-			if minColumns > bestColumns {
-				best, bestColumns = delimiter, minColumns
-			}
-		} else {
-			validQuotes := csvSampleHasValidQuotes(sample, delimiter, truncated)
-			if (validQuotes && !raggedValidQuotes) || (validQuotes == raggedValidQuotes && minColumns > raggedColumns) {
-				ragged, raggedColumns, raggedValidQuotes = delimiter, minColumns, validQuotes
-			}
+			rank++
 		}
-	}
-	if bestColumns == 0 {
-		return ragged
+		if csvSampleHasValidQuotes(sample, delimiter, truncated) {
+			rank += 2
+		}
+		if rank > bestRank || (rank == bestRank && minColumns > bestColumns) {
+			best, bestRank, bestColumns = delimiter, rank, minColumns
+		}
 	}
 	return best
 }
 
 // Lenient readers can split inside quoted fields when guessing the wrong
-// delimiter. Prefer valid quoting when choosing among ragged candidates.
+// delimiter. Check quotes separately from the lenient width sample.
 func csvSampleHasValidQuotes(sample string, delimiter rune, truncated bool) bool {
 	reader := newCSVReader(sample, delimiter)
 	reader.LazyQuotes = false
@@ -220,9 +216,8 @@ func csvSampleHasValidQuotes(sample string, delimiter rune, truncated bool) bool
 	return true
 }
 
-// sampleCSVColumnRange counts fields in the nonblank sampled rows. A consistent
-// width gives the strongest evidence for a delimiter. A ragged export can
-// still be split when every sampled row has multiple fields.
+// sampleCSVColumnRange counts fields in the nonblank sampled rows. A ragged
+// export can still be split when every sampled row has multiple fields.
 //
 // When truncated is set, the sample is a prefix of a longer file, so the row it
 // ends in stops wherever the read did, between two fields or inside a quoted
