@@ -91,11 +91,6 @@ func TestFamulor_PostDispatchErrorsWarnAboutWrites(t *testing.T) {
 					t.Fatal("expected an error")
 				}
 				wantStatus := status
-				if !write && status >= 500 {
-					// The shared HTTP helper turns exhausted read 5xx retries into
-					// a generic error.
-					wantStatus = 0
-				}
 				if env.Status != wantStatus {
 					t.Errorf("status = %d, want %d; error=%s", env.Status, wantStatus, env.Error)
 				}

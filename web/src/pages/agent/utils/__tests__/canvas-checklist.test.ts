@@ -1327,9 +1327,9 @@ describe('collectCanvasIssues: required tool API key', () => {
       params: { api_key: '' },
     };
     expect(missing(custom)).toHaveLength(1);
-    expect(
-      missing(custom, { famulor: { api_key: 'fam_test' } }),
-    ).toHaveLength(0);
+    expect(missing(custom, { famulor: { api_key: 'fam_test' } })).toHaveLength(
+      0,
+    );
     expect(
       missing(
         { ...custom, params: { api_key: 'fam_inline' } },
@@ -1339,6 +1339,45 @@ describe('collectCanvasIssues: required tool API key', () => {
     expect(
       missing({ component_name: 'CustomTool', function_name: 'other' }),
     ).toHaveLength(0);
+  });
+
+  it('checks effective Famulor components and string tool entries', () => {
+    const missing = (tool: unknown, toolParams?: unknown) =>
+      collect({
+        nodes: [
+          makeNode('Agent:a1', 'Agent', {
+            llm_id: 'model-1',
+            tools: [tool],
+            ...(toolParams ? { tool_params: toolParams } : {}),
+          }),
+        ],
+        edges: [],
+      }).filter((issue) => issue.messageKey === 'flow.apiKeyMissing');
+
+    const custom = {
+      component_name: 'CustomTool',
+      function_name: 'account_lookup',
+      params: { api_key: 'fam_inline' },
+    };
+    expect(
+      missing(custom, {
+        account_lookup: { component_name: 'Famulor', api_key: '' },
+      }),
+    ).toHaveLength(1);
+    expect(
+      missing(custom, {
+        account_lookup: { component_name: 'Famulor', api_key: 'fam_test' },
+      }),
+    ).toHaveLength(0);
+    expect(missing('famulor')).toHaveLength(1);
+    expect(missing('famulor', { famulor: { api_key: ' ' } })).toHaveLength(1);
+    expect(
+      missing('famulor', { famulor: { api_key: 'fam_test' } }),
+    ).toHaveLength(0);
+    expect(
+      missing('lookup', { lookup: { component_name: 'Famulor' } }),
+    ).toHaveLength(1);
+    expect(missing('retrieval')).toHaveLength(0);
   });
 
   it('flags embedded SerpWiz aliases when api_key is blank', () => {

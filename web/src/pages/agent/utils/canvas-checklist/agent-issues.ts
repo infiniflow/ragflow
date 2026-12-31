@@ -23,6 +23,7 @@ import {
   embeddedToolApiKey,
   isApiKeyRequiredTool,
   isBlankApiKey,
+  resolvedFamulorApiKeyCheck,
 } from './api-key';
 import { collectRetrievalBindingIssues } from './retrieval';
 import { collectSearchFilterIssues } from './search-filter';
@@ -139,9 +140,19 @@ export function collectAgentIssues(
           }),
         );
       }
-      if (needsApiKey && isBlankApiKey(embeddedToolApiKey(tool, form))) {
+      const famulorCheck = resolvedFamulorApiKeyCheck(tool, form);
+      const missingApiKey = famulorCheck
+        ? famulorCheck.required && isBlankApiKey(famulorCheck.apiKey)
+        : needsApiKey && isBlankApiKey(embeddedToolApiKey(tool, form));
+      if (missingApiKey) {
         issues.push({
           ...toolTarget,
+          ...(typeof tool === 'string'
+            ? {
+                nodeName: (node.data?.name ?? node.id) + ' / ' + tool,
+                operatorLabel: 'Famulor',
+              }
+            : {}),
           type: CanvasIssueType.MissingRequired,
           messageKey: 'flow.apiKeyMissing',
         });

@@ -2110,6 +2110,15 @@ func TestAgent_FamulorToolBuildsFromCanvasToolRecord(t *testing.T) {
 			if !strings.Contains(out, "write actions are disabled") {
 				t.Fatalf("output = %s, want the write-disabled error", out)
 			}
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			readOut, readErr := invokable.InvokableRun(ctx, `{"operation":"get_balance"}`)
+			if readErr != nil {
+				t.Fatalf("canceled read: %v", readErr)
+			}
+			if !strings.Contains(readOut, "the call was canceled") || strings.Contains(readOut, "API key is missing") {
+				t.Fatalf("read output = %s, want cancellation with the configured API key", readOut)
+			}
 			if strings.Contains(out, "fam_configured-key") {
 				t.Fatalf("output leaks the API key: %s", out)
 			}

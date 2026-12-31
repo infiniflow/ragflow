@@ -730,6 +730,10 @@ func (f *FamulorTool) doFamulor(ctx context.Context, op famulorOperation, req fa
 	}
 	resp, err := f.helper.Do(ctx, op.Method, endpoint, string(req.body), "application/json", headers)
 	if err != nil {
+		var statusErr *httpHelperStatusError
+		if errors.As(err, &statusErr) {
+			return statusErr.status, nil, famulorStatusError(statusErr.status, nil)
+		}
 		var timeout net.Error
 		switch {
 		case errors.Is(err, context.Canceled):

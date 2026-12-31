@@ -117,3 +117,64 @@ export function embeddedToolApiKey(
   }
   return tool?.params?.api_key;
 }
+
+// Resolve imported Famulor entries, including string entries and objects whose
+// tool_params select Famulor through a different function name.
+export function resolvedFamulorApiKeyCheck(
+  tool: unknown,
+  form: Record<string, any> | undefined,
+): { required: boolean; apiKey: unknown } | undefined {
+  const isString = typeof tool === 'string';
+  if (!isString && !isRecord(tool)) return undefined;
+  const record = isRecord(tool) ? tool : undefined;
+  const name = isString
+    ? tool
+    : agentToolFunctionName(record) || embeddedToolName(record) || '';
+  const key = name.trim().toLowerCase();
+  if (!key) return undefined;
+  const tools: unknown[] = Array.isArray(form?.tools) ? form.tools : [];
+  let override: Record<string, unknown> | undefined;
+  if (isRecord(form?.tool_params)) {
+    for (const [n, value] of Object.entries(form.tool_params)) {
+      if (
+        n.trim().toLowerCase() === key &&
+        isRecord(value) &&
+        Object.keys(value).length > 0
+      ) {
+        override = value;
+        break;
+      }
+    }
+  }
+  if (isString) {
+    const component =
+      typeof override?.component_name === 'string' && override.component_name
+        ? override.component_name
+        : tool;
+    if (isFamulorOperator(component)) {
+      return { required: true, apiKey: override?.api_key };
+    }
+    return undefined;
+  }
+  if (!record || !override) return undefined;
+  if (
+    tools.some(
+      (item) => typeof item === 'string' && item.trim().toLowerCase() === key,
+    )
+  ) {
+    return undefined;
+  }
+  const first = tools.find((item) => {
+    if (!isRecord(item)) return false;
+    const n = agentToolFunctionName(item) || embeddedToolName(item) || '';
+    return n.trim().toLowerCase() === key;
+  });
+  if (first !== tool) return undefined;
+  if (embeddedToolName(record)?.trim().toLowerCase() === 'retrieval') {
+    return undefined;
+  }
+  if (isFamulorOperator(override.component_name)) {
+    return { required: true, apiKey: override.api_key };
+  }
+  return undefined;
+}

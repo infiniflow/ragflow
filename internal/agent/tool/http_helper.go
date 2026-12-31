@@ -337,7 +337,10 @@ func (h *HTTPHelper) doRawWithClient(
 
 		// Retry 5xx only when repeating the request cannot duplicate an action.
 		if resp.StatusCode >= 500 && retryableMethod {
-			lastErr = fmt.Errorf("http_helper: %s %s returned %d", method, SanitizeURL(url), resp.StatusCode)
+			lastErr = &httpHelperStatusError{
+				status:  resp.StatusCode,
+				message: fmt.Sprintf("http_helper: %s %s returned %d", method, SanitizeURL(url), resp.StatusCode),
+			}
 			// drain body so the connection can be reused
 			_, _ = io.Copy(io.Discard, resp.Body)
 			_ = resp.Body.Close()
@@ -356,6 +359,15 @@ func (h *HTTPHelper) doRawWithClient(
 	}
 	return nil, errors.New("http_helper: exhausted retries with no recorded error")
 }
+
+// httpHelperStatusError preserves the final HTTP status when retries are
+// exhausted, without changing the error message seen by existing callers.
+type httpHelperStatusError struct {
+	status  int
+	message string
+}
+
+func (e *httpHelperStatusError) Error() string { return e.message }
 
 // backoff returns an exponentially increasing duration with full jitter,
 // capped at max. attempt is 1-indexed; the first retry uses BaseBackoff. The
