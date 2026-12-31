@@ -16,9 +16,7 @@
 
 package models
 
-import (
-	"strings"
-)
+import "strings"
 
 // ModelFactory creates ModelDriver instances based on provider name
 type ModelFactory struct {
@@ -29,167 +27,150 @@ func NewModelFactory() *ModelFactory {
 	return &ModelFactory{}
 }
 
-func newLocalOCRDriver(provider string, urls map[string]string, suffix URLSuffix) ModelDriver {
-	switch provider {
-	case "deepdoc":
-		return NewDeepDocModel(urls, suffix)
-	case "xiaomiocr":
-		return newXiaomiOCRModel(urls, suffix)
-	case "ovisocr3":
-		return newOvisOCR3Model(urls, suffix)
-	}
-	return nil
+type driverConstructor func(map[string]string, URLSuffix) ModelDriver
+
+// Adapt constructors returning concrete driver types to the registry signature.
+func registerDriver[T ModelDriver](newDriver func(map[string]string, URLSuffix) T) driverConstructor {
+	return func(urls map[string]string, suffix URLSuffix) ModelDriver { return newDriver(urls, suffix) }
 }
 
-// modelDriverConstructor builds the driver of one provider.
-type modelDriverConstructor func(baseURL map[string]string, urlSuffix URLSuffix) ModelDriver
-
-// driverOf adapts a driver's constructor, which returns the driver's own type,
-// to a modelDriverConstructor.
-func driverOf[T ModelDriver](newDriver func(map[string]string, URLSuffix) T) modelDriverConstructor {
-	return func(baseURL map[string]string, urlSuffix URLSuffix) ModelDriver {
-		return newDriver(baseURL, urlSuffix)
-	}
-}
-
-// modelDriverConstructors maps a provider name, in lower case, to the
-// constructor of its driver. Adding a provider is one more entry here.
-var modelDriverConstructors = map[string]modelDriverConstructor{
-	"anthropic":             driverOf(NewAnthropicModel),
-	"zhipu-ai":              driverOf(NewZhipuAIModel),
-	"deepseek":              driverOf(NewDeepSeekModel),
-	"moonshot":              driverOf(NewMoonshotModel),
-	"minimax":               driverOf(NewMinimaxModel),
-	"giteeai":               driverOf(NewGiteeModel),
-	"siliconflow":           driverOf(NewSiliconflowModel),
-	"gemini":                driverOf(NewGoogleModel),
-	"tongyi-qianwen":        driverOf(NewAliyunModel),
-	"volcengine":            driverOf(NewVolcEngine),
-	"vllm":                  driverOf(NewVllmModel),
-	"openai-api-compatible": driverOf(NewOpenAIAPICompatibleModel),
+var modelDrivers = map[string]driverConstructor{
+	"deepdoc":               registerDriver(NewDeepDocModel),
+	"xiaomiocr":             registerDriver(newXiaomiOCRModel),
+	"ovisocr3":              registerDriver(newOvisOCR3Model),
+	"anthropic":             registerDriver(NewAnthropicModel),
+	"zhipu-ai":              registerDriver(NewZhipuAIModel),
+	"deepseek":              registerDriver(NewDeepSeekModel),
+	"moonshot":              registerDriver(NewMoonshotModel),
+	"minimax":               registerDriver(NewMinimaxModel),
+	"giteeai":               registerDriver(NewGiteeModel),
+	"siliconflow":           registerDriver(NewSiliconflowModel),
+	"gemini":                registerDriver(NewGoogleModel),
+	"tongyi-qianwen":        registerDriver(NewAliyunModel),
+	"volcengine":            registerDriver(NewVolcEngine),
+	"vllm":                  registerDriver(NewVllmModel),
+	"openai-api-compatible": registerDriver(NewOpenAIAPICompatibleModel),
 	// Not chat-completions-shaped: this provider speaks TypeSafe System One,
 	// where one request carries many questions and the answer is a labelled
 	// verdict per question rather than a message.
-	"systemone":         driverOf(NewSystemOneModel),
-	"mws":               driverOf(NewMWSModel),
-	"xai":               driverOf(NewXAIModel),
-	"hubris":            driverOf(NewHubrisModel),
-	"lm-studio":         driverOf(NewLmStudioModel),
-	"llmman":            driverOf(NewLlmmanModel),
-	"ollama":            driverOf(NewOllamaModel),
-	"openai":            driverOf(NewOpenAIModel),
-	"groq":              driverOf(NewGroqModel),
-	"azure-openai":      driverOf(NewAzureOpenAIModel),
-	"nvidia":            driverOf(NewNvidiaModel),
-	"openrouter":        driverOf(NewOpenRouterModel),
-	"huggingface":       driverOf(NewHuggingFaceModel),
-	"baiduyiyan":        driverOf(NewBaiduModel),
-	"cheaper inference": driverOf(NewCheaperInferenceModel),
-	"cohere":            driverOf(NewCoHereModel),
-	"aimlapi.com":       driverOf(NewAimlapiModel),
-	"cometapi":          driverOf(NewCometAPIModel),
-	"daoxe":             driverOf(NewDaoxeModel),
-	"fish audio":        driverOf(NewFishAudioModel),
-	"mistral":           driverOf(NewMistralModel),
-	"upstage":           driverOf(NewUpstageModel),
-	"stepfun":           driverOf(NewStepFunModel),
-	"baichuan":          driverOf(NewBaichuanModel),
-	"jina":              driverOf(NewJinaModel),
-	"localai":           driverOf(NewLocalAIModel),
-	"xinference":        driverOf(NewXinferenceModel),
-	"astraflow":         driverOf(NewAstraflowModel),
-	"modelscope":        driverOf(NewModelScopeModel),
-	"longcat":           driverOf(NewLongCatModel),
-	"tencent hunyuan":   driverOf(NewHunyuanModel),
-	"tokenpony":         driverOf(NewTokenPonyModel),
-	"tokenhub":          driverOf(NewTokenHubModel),
-	"demon route":       driverOf(NewDemonRouteModel),
-	"trustedrouter":     driverOf(NewTrustedRouterModel),
-	"ai stupid level":   driverOf(NewAIStupidLevelModel),
-	"novitaai":          driverOf(NewNovitaModel),
-	"avian":             driverOf(NewAvianModel),
-	"ragcon":            driverOf(NewRAGconModel),
-	"replicate":         driverOf(NewReplicateModel),
-	"togetherai":        driverOf(NewTogetherAIModel),
-	"ppio":              driverOf(NewPPIOModel),
-	"voyage ai":         driverOf(NewVoyageModel),
-	"paddleocr":         driverOf(NewPaddleOCRModel),
-	"somark":            driverOf(NewSoMarkModel),
-	"xunfei spark":      driverOf(NewXunFeiModel),
-	"deepinfra":         driverOf(NewDeepInfraModel),
-	"mineru.net":        driverOf(NewMinerUModel),
-	"jiekou.ai":         driverOf(NewJieKouAIModel),
-	"302.ai":            driverOf(NewAI302Model),
-	"mineru":            driverOf(NewMinerLocalUModel),
-	"monkeyocrv2":       driverOf(NewMonkeyOCRv2Model),
+	"systemone":         registerDriver(NewSystemOneModel),
+	"mws":               registerDriver(NewMWSModel),
+	"xai":               registerDriver(NewXAIModel),
+	"hubris":            registerDriver(NewHubrisModel),
+	"lm-studio":         registerDriver(NewLmStudioModel),
+	"llmman":            registerDriver(NewLlmmanModel),
+	"ollama":            registerDriver(NewOllamaModel),
+	"openai":            registerDriver(NewOpenAIModel),
+	"groq":              registerDriver(NewGroqModel),
+	"azure-openai":      registerDriver(NewAzureOpenAIModel),
+	"nvidia":            registerDriver(NewNvidiaModel),
+	"openrouter":        registerDriver(NewOpenRouterModel),
+	"huggingface":       registerDriver(NewHuggingFaceModel),
+	"baiduyiyan":        registerDriver(NewBaiduModel),
+	"cheaper inference": registerDriver(NewCheaperInferenceModel),
+	"cohere":            registerDriver(NewCoHereModel),
+	"aimlapi.com":       registerDriver(NewAimlapiModel),
+	"cometapi":          registerDriver(NewCometAPIModel),
+	"daoxe":             registerDriver(NewDaoxeModel),
+	"fish audio":        registerDriver(NewFishAudioModel),
+	"mistral":           registerDriver(NewMistralModel),
+	"upstage":           registerDriver(NewUpstageModel),
+	"stepfun":           registerDriver(NewStepFunModel),
+	"baichuan":          registerDriver(NewBaichuanModel),
+	"jina":              registerDriver(NewJinaModel),
+	"localai":           registerDriver(NewLocalAIModel),
+	"xinference":        registerDriver(NewXinferenceModel),
+	"astraflow":         registerDriver(NewAstraflowModel),
+	"modelscope":        registerDriver(NewModelScopeModel),
+	"longcat":           registerDriver(NewLongCatModel),
+	"tencent hunyuan":   registerDriver(NewHunyuanModel),
+	"tokenpony":         registerDriver(NewTokenPonyModel),
+	"tokenhub":          registerDriver(NewTokenHubModel),
+	"demon route":       registerDriver(NewDemonRouteModel),
+	"trustedrouter":     registerDriver(NewTrustedRouterModel),
+	"ai stupid level":   registerDriver(NewAIStupidLevelModel),
+	"novitaai":          registerDriver(NewNovitaModel),
+	"avian":             registerDriver(NewAvianModel),
+	"ragcon":            registerDriver(NewRAGconModel),
+	"replicate":         registerDriver(NewReplicateModel),
+	"togetherai":        registerDriver(NewTogetherAIModel),
+	"ppio":              registerDriver(NewPPIOModel),
+	"voyage ai":         registerDriver(NewVoyageModel),
+	"paddleocr":         registerDriver(NewPaddleOCRModel),
+	"somark":            registerDriver(NewSoMarkModel),
+	"xunfei spark":      registerDriver(NewXunFeiModel),
+	"deepinfra":         registerDriver(NewDeepInfraModel),
+	"mineru.net":        registerDriver(NewMinerUModel),
+	"jiekou.ai":         registerDriver(NewJieKouAIModel),
+	"302.ai":            registerDriver(NewAI302Model),
+	"mineru":            registerDriver(NewMinerLocalUModel),
+	"monkeyocrv2":       registerDriver(NewMonkeyOCRv2Model),
 	// MonkeyOCR's RAGFlow adapter uses the same /file_parse ZIP protocol as MinerU.
-	"monkeyocr":       driverOf(NewMonkeyOCRModel),
-	"unlimited_ocr":   driverOf(NewUnlimitedOCRModel),
-	"unlimited-ocr-2": driverOf(NewUnlimitedOCRModel),
-	"futurmix":        driverOf(NewFuturMixModel),
-	"perplexity":      driverOf(NewPerplexityModel),
-	"gpustack":        driverOf(NewGPUStackModel),
-	"n1n":             driverOf(NewN1NModel),
-	"bedrock":         driverOf(NewBedrockModel),
-	"paddleocr.local": driverOf(NewPaddleOCRLocalModel),
-	"minicpm-ocr":     driverOf(NewMiniCPMOCRModel),
-	"orcarouter":      driverOf(NewOrcaRouterModel),
-	"huaweicloud":     driverOf(NewHuaweiCloudModel),
-	"qiniu":           driverOf(NewQiniuModel),
-	"xiaomi":          driverOf(NewXiaomiModel),
-	"funasr":          driverOf(NewFunASRModel),
-	"greenpt":         driverOf(NewGreenPTModel),
-	"synthorai":       driverOf(NewSynthoraiModel),
-	"radeon cloud":    driverOf(NewRadeonCloudModel),
-	"anonrouter":      driverOf(NewAnonRouterModel),
-	"api-route":       driverOf(NewApiRouteModel),
-	"shengsuanyun":    driverOf(NewShengsuanyunModel),
-	"opper":           driverOf(NewOpperModel),
-	"empiriolabs ai":  driverOf(NewEmpirioLabsModel),
-	"runcrate":        driverOf(NewRuncrateModel),
+	"monkeyocr":       registerDriver(NewMonkeyOCRModel),
+	"unlimited_ocr":   registerDriver(NewUnlimitedOCRModel),
+	"unlimited-ocr-2": registerDriver(NewUnlimitedOCRModel),
+	"futurmix":        registerDriver(NewFuturMixModel),
+	"perplexity":      registerDriver(NewPerplexityModel),
+	"gpustack":        registerDriver(NewGPUStackModel),
+	"n1n":             registerDriver(NewN1NModel),
+	"bedrock":         registerDriver(NewBedrockModel),
+	"paddleocr.local": registerDriver(NewPaddleOCRLocalModel),
+	"minicpm-ocr":     registerDriver(NewMiniCPMOCRModel),
+	"orcarouter":      registerDriver(NewOrcaRouterModel),
+	"huaweicloud":     registerDriver(NewHuaweiCloudModel),
+	"qiniu":           registerDriver(NewQiniuModel),
+	"xiaomi":          registerDriver(NewXiaomiModel),
+	"funasr":          registerDriver(NewFunASRModel),
+	"greenpt":         registerDriver(NewGreenPTModel),
+	"synthorai":       registerDriver(NewSynthoraiModel),
+	"radeon cloud":    registerDriver(NewRadeonCloudModel),
+	"anonrouter":      registerDriver(NewAnonRouterModel),
+	"api-route":       registerDriver(NewApiRouteModel),
+	"shengsuanyun":    registerDriver(NewShengsuanyunModel),
+	"opper":           registerDriver(NewOpperModel),
+	"empiriolabs ai":  registerDriver(NewEmpirioLabsModel),
+	"runcrate":        registerDriver(NewRuncrateModel),
 	// System One protocol, like "systemone", with Nace's own model catalog.
-	"nace":             driverOf(NewNaceModel),
-	"worldrouter":      driverOf(NewWorldRouterModel),
-	"cloudgpu":         driverOf(NewCloudGPUModel),
-	"obscurify.ai":     driverOf(NewObscurifyModel),
-	"cheapaimodel":     driverOf(NewCheapaimodelModel),
-	"new api":          driverOf(NewNewAPIModel),
-	"hostinger router": driverOf(NewHostingerRouterModel),
-	"wally":            driverOf(NewWallyModel),
-	"onomeo":           driverOf(NewOnomeoModel),
-	"synap":            driverOf(NewSynapModel),
-	"wiro ai":          driverOf(NewWiroModel),
-	"crusoe":           driverOf(NewCrusoeModel),
-	"martllm":          driverOf(NewMartLLMModel),
-	"hopbase":          driverOf(NewHopBaseModel),
-	"greennode":        driverOf(NewGreenNodeModel),
-	"morse":            driverOf(NewMorseModel),
-	"scaleway":         driverOf(NewScalewayModel),
-	"teamorouter":      driverOf(NewTeamoRouterModel),
-	"straitly":         driverOf(NewStraitlyModel),
-	"sarvam":           driverOf(NewSarvamModel),
-	"uncensoredlabs":   driverOf(NewUncensoredLabsModel),
-	"lunomi":           driverOf(NewLunomiModel),
-	"ruapi":            driverOf(NewRuAPIModel),
-	"vuto":             driverOf(NewVutoModel),
-	"infer":            driverOf(NewInferModel),
-	"atmorouter":       driverOf(NewAtmoRouterModel),
-	"amd token lab":    driverOf(NewAMDTokenLabModel),
-	"bf16":             driverOf(NewBF16Model),
-	"airub":            driverOf(NewAirubModel),
-	"wafer":            driverOf(NewWaferModel),
+	"nace":             registerDriver(NewNaceModel),
+	"worldrouter":      registerDriver(NewWorldRouterModel),
+	"cloudgpu":         registerDriver(NewCloudGPUModel),
+	"obscurify.ai":     registerDriver(NewObscurifyModel),
+	"cheapaimodel":     registerDriver(NewCheapaimodelModel),
+	"new api":          registerDriver(NewNewAPIModel),
+	"hostinger router": registerDriver(NewHostingerRouterModel),
+	"lebrel":           registerDriver(NewLebrelModel),
+	"wally":            registerDriver(NewWallyModel),
+	"onomeo":           registerDriver(NewOnomeoModel),
+	"synap":            registerDriver(NewSynapModel),
+	"wiro ai":          registerDriver(NewWiroModel),
+	"crusoe":           registerDriver(NewCrusoeModel),
+	"martllm":          registerDriver(NewMartLLMModel),
+	"hopbase":          registerDriver(NewHopBaseModel),
+	"greennode":        registerDriver(NewGreenNodeModel),
+	"morse":            registerDriver(NewMorseModel),
+	"scaleway":         registerDriver(NewScalewayModel),
+	"teamorouter":      registerDriver(NewTeamoRouterModel),
+	"straitly":         registerDriver(NewStraitlyModel),
+	"sarvam":           registerDriver(NewSarvamModel),
+	"uncensoredlabs":   registerDriver(NewUncensoredLabsModel),
+	"lunomi":           registerDriver(NewLunomiModel),
+	"ruapi":            registerDriver(NewRuAPIModel),
+	"vuto":             registerDriver(NewVutoModel),
+	"infer":            registerDriver(NewInferModel),
+	"atmorouter":       registerDriver(NewAtmoRouterModel),
+	"amd token lab":    registerDriver(NewAMDTokenLabModel),
+	"bf16":             registerDriver(NewBF16Model),
+	"airub":            registerDriver(NewAirubModel),
+	"flatkey":          registerDriver(NewFlatkeyModel),
+	"beatapi":          registerDriver(NewBeatAPIModel),
+	"guts verse":       registerDriver(NewGutsVerseModel),
+	"wafer":            registerDriver(NewWaferModel),
 }
 
-// CreateModelDriver creates a ModelDriver for the given provider and model.
-// The provider name is matched in lower case; a provider no driver is
-// registered for gets the dummy driver.
+// CreateModelDriver creates a driver for a registered provider.
 func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string]string, urlSuffix URLSuffix) (ModelDriver, error) {
-	providerLower := strings.ToLower(providerName)
-	if driver := newLocalOCRDriver(providerLower, baseURL, urlSuffix); driver != nil {
-		return driver, nil
-	}
-	if newDriver, ok := modelDriverConstructors[providerLower]; ok {
-		return newDriver(baseURL, urlSuffix), nil
+	if create := modelDrivers[strings.ToLower(providerName)]; create != nil {
+		return create(baseURL, urlSuffix), nil
 	}
 	return NewDummyModel(baseURL, urlSuffix), nil
 }

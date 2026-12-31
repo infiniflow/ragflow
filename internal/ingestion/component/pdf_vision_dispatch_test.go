@@ -59,7 +59,9 @@ func TestMistralOCRModelSelector(t *testing.T) {
 		{"pixtral-large-latest@default@Mistral", ""},
 		{"mistral-ocr-latest@default@OtherProvider", ""},
 	} {
-		if got := defaultSelectedPDFOCRProvider(t.Context(), nil, "", tc.selector); got != tc.want {
+		if got, err := defaultSelectedPDFOCRProvider(t.Context(), nil, "", tc.selector); err != nil {
+			t.Fatal(err)
+		} else if got != tc.want {
 			t.Errorf("Mistral OCR selector %q = %v, want %v", tc.selector, got, tc.want)
 		}
 	}

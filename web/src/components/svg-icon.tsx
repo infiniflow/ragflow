@@ -95,6 +95,7 @@ const themeIcons = [
 
 const svgIcons = [
   LLMFactory.LocalAI,
+  LLMFactory.Lebrel,
   // LLMFactory.VolcEngine,
   // LLMFactory.MiniMax,
   LLMFactory.Gemini,
@@ -129,6 +130,7 @@ const svgIcons = [
   LLMFactory.FunASR,
   LLMFactory.AIMLAPI,
   LLMFactory.GreenPT,
+  LLMFactory.GutsVerse,
   LLMFactory.Synthorai,
   LLMFactory.ApiRoute,
   LLMFactory.MWS,
@@ -167,6 +169,8 @@ const svgIcons = [
   LLMFactory.AMDTokenLab,
   LLMFactory.BF16,
   LLMFactory.Airub,
+  LLMFactory.Flatkey,
+  LLMFactory.BeatAPI,
   LLMFactory.Wafer,
 ];
 

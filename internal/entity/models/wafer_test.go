@@ -17,7 +17,6 @@
 package models
 
 import (
-	"slices"
 	"strings"
 	"testing"
 
@@ -142,29 +141,12 @@ func TestWaferListModelsAndCheckConnection(t *testing.T) {
 	}
 }
 
-func TestWaferListModelsReadsEachModelsLimits(t *testing.T) {
-	list := listWaferModels(t,
-		map[string]any{"id": "GLM-5.3-Flash", "wafer": map[string]any{"context_length": 1048576, "max_output_tokens": 196608}},
-		map[string]any{"id": "DeepSeek-V4-Pro", "wafer": map[string]any{"context_length": 1048576, "max_output_tokens": nil}},
-		map[string]any{"id": "No-Card"},
-	)
-
-	want := []listedModel{{"GLM-5.3-Flash", 1048576, 196608}, {"DeepSeek-V4-Pro", 1048576, 0}, {"No-Card", 0, 0}}
-	if got := listedModels(list); !slices.Equal(got, want) {
-		t.Errorf("models=%v, want %v", got, want)
-	}
-	for _, model := range list {
-		if !model.ModelTypesInferred {
-			t.Errorf("%s: types must stay marked as inferred, so the bundled catalog's types apply", model.Name)
-		}
-	}
-}
-
-// A live entry that omits a limit keeps the one the bundled catalog sets, so a
-// refreshed listing never drops a limit the catalog knows. A limit the API
-// reports still wins, including one that differs from the catalog's, and an id
-// outside the catalog stays without one.
-func TestWaferListModelsFallsBackToTheCatalogLimits(t *testing.T) {
+// A limit the API reports for a model is listed with it, including one that
+// differs from the bundled catalog's. A live entry that omits a limit keeps the
+// one the catalog sets, so a refreshed listing never drops a limit the catalog
+// knows. A model the catalog lists carries the catalog's types, and one outside
+// it gets types inferred from its name, marked as inferred, and no limit.
+func TestWaferListModelsMergesReportedLimitsWithTheCatalog(t *testing.T) {
 	initProviderCatalog(t, "wafer.json")
 
 	list := listWaferModels(t,
@@ -175,10 +157,14 @@ func TestWaferListModelsFallsBackToTheCatalogLimits(t *testing.T) {
 		map[string]any{"id": "No-Card"},
 	)
 
-	want := []listedModel{{"GLM-5.3-Flash", 1048576, 196608}, {"Qwen3.8-27B", 131072, 120000}, {"DeepSeek-V4-Pro", 1048576, 0}, {"Kimi-K3", 262144, 8192}, {"No-Card", 0, 0}}
-	if got := listedModels(list); !slices.Equal(got, want) {
-		t.Errorf("models=%v, want %v", got, want)
-	}
+	chat, chatVision := []string{modelTypeChat}, []string{modelTypeChat, modelTypeVision}
+	assertListedModels(t, list, []ListModelResponse{
+		{Name: "GLM-5.3-Flash", ContextLength: ptr(1048576), MaxOutput: ptr(196608), ModelTypes: chatVision},
+		{Name: "Qwen3.8-27B", ContextLength: ptr(131072), MaxOutput: ptr(120000), ModelTypes: chatVision},
+		{Name: "DeepSeek-V4-Pro", ContextLength: ptr(1048576), ModelTypes: chat},
+		{Name: "Kimi-K3", ContextLength: ptr(262144), MaxOutput: ptr(8192), ModelTypes: chatVision},
+		{Name: "No-Card", ModelTypes: chat, ModelTypesInferred: true},
+	})
 }
 
 // A 200 response with no model list is not a working endpoint: the listing

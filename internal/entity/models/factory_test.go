@@ -25,11 +25,11 @@ import (
 // The factory lower-cases a provider name before it looks the driver up, so a
 // constructor registered under a name with an upper-case letter could never be
 // reached.
-func TestModelDriverConstructorsAreKeyedInLowerCase(t *testing.T) {
-	if len(modelDriverConstructors) == 0 {
+func TestModelDriversAreKeyedInLowerCase(t *testing.T) {
+	if len(modelDrivers) == 0 {
 		t.Fatal("no model driver is registered")
 	}
-	for name := range modelDriverConstructors {
+	for name := range modelDrivers {
 		if name != strings.ToLower(name) {
 			t.Errorf("driver %q is registered under a name the factory never looks up", name)
 		}

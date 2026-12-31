@@ -82,7 +82,7 @@ class Memory(Base):
         self._refresh_from_response(res.get("data"))
         return self
 
-    def list_memory_messages(self, agent_id: str | list[str] = None, keywords: str = None, page: int = 1, page_size: int = 50):
+    def list_memory_messages(self, agent_id: str | list[str] | None = None, keywords: str | None = None, page: int = 1, page_size: int = 50):
         params = {"agent_id": agent_id, "keywords": keywords, "page": page, "page_size": page_size}
         res = self.get(f"/memories/{self.id}", params)
         res = res.json()

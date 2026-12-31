@@ -114,7 +114,9 @@ describe('NextMessageInput', () => {
     });
     const input = screen.getByTestId('chat-textarea');
     expect(input).toHaveValue('');
-    expect(input).toHaveAttribute('placeholder', 'Add a table');
+    expect(screen.getByTestId('chat-textarea-placeholder')).toHaveTextContent(
+      'Add a table',
+    );
     fireEvent.keyDown(input, { key: 'Tab', shiftKey: true });
     fireEvent.keyDown(input, { key: 'ArrowRight', isComposing: true });
     fireEvent.keyDown(input, { key: 'Enter' });

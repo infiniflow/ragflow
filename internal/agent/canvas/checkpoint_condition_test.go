@@ -26,7 +26,7 @@ func TestRestoredLoopNumberConditions(t *testing.T) {
 	state := NewCanvasState("run", "session")
 	ctx := WithState(t.Context(), state)
 	data := []byte(`{"id":11099848653006015581,"ids":[9007199254740992,9007199254740993,11099848653006015581],"count":2}`)
-	if err := restoreLoopVariables(ctx, "loop", data); err != nil {
+	if err := restoreLoopOutputs(ctx, "loop", nil, data); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {

@@ -182,10 +182,10 @@ func checkMigrations(base string) bool {
 		}
 		version := match[1]
 		versions[version] = append(versions[version], file)
-		// Complete an existing latest-version pair in either synchronization order.
-		completesBasePair := version == baseMax && expectedTag == "//go:build ee" &&
+		// Complete an existing edition pair in either synchronization order.
+		completesBasePair := expectedTag == "//go:build ee" &&
 			baseFiles[strings.TrimSuffix(file, "_ee.go")+"_ee_stub.go"] ||
-			version == baseMax && expectedTag == "//go:build !ee" &&
+			expectedTag == "//go:build !ee" &&
 				baseFiles[strings.TrimSuffix(file, "_ee_stub.go")+"_ee.go"]
 		if !baseFiles[file] && version <= baseMax && !completesBasePair {
 			fail("%s: new migration version must be greater than %s", file, baseMax)

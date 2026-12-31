@@ -22,6 +22,23 @@ The commands below start one application instance. For a custom multi-replica de
 2. Back up the metadata database and all other persistent data from the same stopped deployment. Verify that the backup can be restored. See [Backup and Restore (v1.x)](./backup_and_restore_v1.md).
 3. Use the Docker Compose files, environment template, and image shipped with the target release. Copy the required settings from the existing deployment into the new template.
 4. Keep enough free time in the maintenance window for schema changes and data backfills. Large databases can take longer to migrate.
+5. If object storage is Google Cloud Storage and `gcs.bucket` is set, follow [Move GCS objects into the configured bucket](#move-gcs-objects-into-the-configured-bucket) before starting the target release.
+
+### Move GCS objects into the configured bucket
+
+Skip this section if `gcs.bucket` is empty or the current release already stores its objects in that bucket.
+
+Earlier releases ignored `gcs.bucket` and `gcs.prefix_path` and stored objects in one bucket per ID, at `gs://<id>/<file>`. When `gcs.bucket` is set, RAGFlow now reads and writes `gs://<bucket>/[<prefix_path>/]<id>/<file>`. Existing files cannot be opened until they are copied there.
+
+To keep the existing layout, clear `gcs.bucket` in the target release configuration. No copy is needed.
+
+To use the configured bucket, stop the current deployment, then copy every bucket that RAGFlow uses. These are the buckets named after dataset and folder IDs, the `<user_id>-downloads` buckets, and the sandbox artifact bucket if code execution is enabled. Write `<prefix_path>` without leading or trailing slashes, because RAGFlow removes them, and omit `<prefix_path>/` if it is not set:
+
+```bash
+gcloud storage rsync --recursive "gs://<id>" "gs://<bucket>/<prefix_path>/<id>"
+```
+
+Run each command again with `--dry-run` and confirm that it lists nothing left to copy. Keep the original buckets until the upgraded deployment passes the [verification checks](#verify-the-upgraded-deployment).
 
 ## Run the migration
 

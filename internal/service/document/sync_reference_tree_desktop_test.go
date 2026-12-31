@@ -160,7 +160,7 @@ func TestReferenceSyncKeepsSameNameInDifferentFolders(t *testing.T) {
 		t.Fatalf("folder listing = %d docs (total %d), want only folder/index.md", len(folderDocs), folderTotal)
 	}
 
-	folders, err := svc.ListSourceDirectories(t.Context(), kb.ID, "")
+	folders, err := svc.ListSourceDirectories(t.Context(), kb.ID, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
