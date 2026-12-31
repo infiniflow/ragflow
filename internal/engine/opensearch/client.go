@@ -30,7 +30,7 @@ import (
 	"ragflow/internal/engine/internal/esoscommon"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/server/config"
-	"ragflow/internal/utility"
+
 	"strconv"
 	"strings"
 	"time"
@@ -40,9 +40,21 @@ import (
 )
 
 type Engine struct {
-	client    *opensearch.Client
-	apiClient *opensearchapi.Client
-	config    *config.OpenSearchConfig
+	esoscommon.ChunkResults
+	esoscommon.ChunkWalker
+	chunkMappings esoscommon.ChunkMappings
+	client        *opensearch.Client
+	apiClient     *opensearchapi.Client
+	config        *config.OpenSearchConfig
+}
+
+func newEngineWithClient(client *opensearch.Client, apiClient *opensearchapi.Client, cfg *config.OpenSearchConfig) *Engine {
+	return &Engine{
+		ChunkWalker: esoscommon.ChunkWalker{Perform: client.Perform, BuildQuery: buildBoolQueryFromCondition},
+		client:      client,
+		apiClient:   apiClient,
+		config:      cfg,
+	}
 }
 
 func NewEngine(ctx context.Context, osConfig config.OpenSearchConfig) (*Engine, error) {
@@ -121,11 +133,7 @@ func NewEngine(ctx context.Context, osConfig config.OpenSearchConfig) (*Engine, 
 		return nil, err
 	}
 
-	engine := &Engine{
-		client:    client,
-		apiClient: apiClient,
-		config:    &osConfig,
-	}
+	engine := newEngineWithClient(client, apiClient, &osConfig)
 
 	// Create two index templates for different index types
 	// Template for chunk indices (ragflow_*) - priority 1
@@ -252,46 +260,12 @@ func normalizeDynamicMapping(mapping map[string]interface{}) {
 }
 
 func (e *Engine) CreateIndexTemplate(ctx context.Context, templateName, indexPattern, mappingFileName string, priority ...int) error {
-	if templateName == "" || indexPattern == "" {
-		return fmt.Errorf("template name and index pattern cannot be empty")
-	}
-
-	p := 1
-	if len(priority) > 0 {
-		p = priority[0]
-	}
-
-	if mappingFileName == "" {
-		mappingFileName = "os_mapping.json"
-	}
-
-	mappingPath, err := utility.FindConfFileInProject(mappingFileName)
+	body, err := esoscommon.BuildIndexTemplate(templateName, indexPattern, mappingFileName, "os_mapping.json", priority...)
 	if err != nil {
 		return err
 	}
-
-	data, err := os.ReadFile(*mappingPath)
-	if err != nil {
-		return fmt.Errorf("failed to read mapping file %q: %w", *mappingPath, err)
-	}
-
-	var mapping map[string]interface{}
-	if err = json.Unmarshal(data, &mapping); err != nil {
-		return fmt.Errorf("failed to parse mapping file %q: %w", *mappingPath, err)
-	}
-
-	normalizeDynamicMapping(mapping)
-
-	templateBody := map[string]interface{}{
-		"index_patterns": []string{indexPattern},
-		"priority":       p,
-		"template": map[string]interface{}{
-			"settings": mapping["settings"],
-			"mappings": mapping["mappings"],
-		},
-	}
-
-	templateBytes, err := json.Marshal(templateBody)
+	normalizeDynamicMapping(body.Template)
+	templateBytes, err := json.Marshal(body)
 	if err != nil {
 		return fmt.Errorf("failed to marshal template: %w", err)
 	}
@@ -384,7 +358,7 @@ func (e *Engine) decodeSearch(ctx context.Context, indices []string, body io.Rea
 	if err != nil {
 		return fmt.Errorf("failed to read search response: %w", err)
 	}
-	if resp.StatusCode == http.StatusNotFound && isIndexNotFoundBody(respBody) {
+	if resp.StatusCode == http.StatusNotFound && esoscommon.IsIndexNotFoundBody(respBody) {
 		return &indexNotFoundError{index: strings.Join(indices, ",")}
 	}
 	if resp.StatusCode >= 400 {
@@ -567,6 +541,10 @@ func (e *Engine) doUpdateByQuery(ctx context.Context, indices []string, body io.
 }
 
 func (e *Engine) doDeleteByQuery(ctx context.Context, indices []string, body io.Reader) (map[string]interface{}, error) {
+	return e.doDeleteByQueryWithRefresh(ctx, indices, body, true)
+}
+
+func (e *Engine) doDeleteByQueryWithRefresh(ctx context.Context, indices []string, body io.Reader, refresh bool) (map[string]interface{}, error) {
 	path := "/" + strings.Join(indices, ",") + "/_delete_by_query"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, path, body)
 	if err != nil {
@@ -576,7 +554,11 @@ func (e *Engine) doDeleteByQuery(ctx context.Context, indices []string, body io.
 	q := req.URL.Query()
 	q.Set("slices", "5")
 	q.Set("conflicts", "proceed")
-	q.Set("refresh", "true")
+	if refresh {
+		q.Set("refresh", "true")
+	} else {
+		q.Set("refresh", "false")
+	}
 	req.URL.RawQuery = q.Encode()
 
 	resp, err := e.client.Perform(req)

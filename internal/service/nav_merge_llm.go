@@ -235,7 +235,7 @@ func navChatText(ctx context.Context, modelFactory *ModelFactory, tenantID, mode
 	ref := &ChatModelRef{TenantID: tenantID, Ref: modelRef, Factory: modelFactory}
 	var content string
 	err := ref.Invoke(ctx, func(ctx context.Context, chatModel *modelModule.ChatModel) error {
-		resp, err := chatModel.ChatWithMessages(ctx, msgs, config, nil)
+		resp, err := chatModel.ChatWithMessages(ctx, msgs, config, nil, modelModule.ModelCallTaskNavigationMerge)
 		if err != nil {
 			return err
 		}

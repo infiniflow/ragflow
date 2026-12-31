@@ -44,7 +44,7 @@ const (
 	mcpServerPreviewID          = "preview"
 	defaultMCPFetchTimeoutSec   = 10
 	mcpPermissionBatchSize      = 256
-	mcpServerDateFormat         = "2006-01-02T15:04:05"
+	mcpServerDateFormat         = time.RFC3339
 	maskedMCPSecret             = "********"
 )
 
@@ -97,7 +97,9 @@ type MCPServerListItem struct {
 	URL                string         `json:"url"`
 	Description        *string        `json:"description"`
 	Variables          entity.JSONMap `json:"variables"`
+	CreateTime         *int64         `json:"create_time,omitempty"`
 	CreateDate         *string        `json:"create_date"`
+	UpdateTime         *int64         `json:"update_time,omitempty"`
 	UpdateDate         *string        `json:"update_date"`
 	OperatorPermission int32          `json:"operator_permission,omitempty"`
 }
@@ -589,7 +591,9 @@ func (s *MCPService) ListMCPServers(ctx context.Context, requestedTenantID, acce
 			URL:                server.URL,
 			Description:        server.Description,
 			Variables:          MCPVariablesForResponse(variables),
+			CreateTime:         server.CreateTime,
 			CreateDate:         formatMCPServerDate(server.CreateDate),
+			UpdateTime:         server.UpdateTime,
 			UpdateDate:         formatMCPServerDate(server.UpdateDate),
 			OperatorPermission: permissionMask,
 		})

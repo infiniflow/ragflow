@@ -25,6 +25,7 @@ import (
 	dslpkg "ragflow/internal/agent/dsl"
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	"ragflow/internal/migration/progress"
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
@@ -100,6 +101,8 @@ func removeLegacyAgentSessionWorkflows(db *gorm.DB) error {
 		DSL          *string
 	}
 	const batchSize = 100
+	tracker := progress.TrackRows(db.Table("api_4_conversation"), "api_4_conversation")
+	defer tracker.Close()
 	lastID := ""
 	for {
 		var rows []session
@@ -136,6 +139,7 @@ func removeLegacyAgentSessionWorkflows(db *gorm.DB) error {
 			return err
 		}
 		lastID = rows[len(rows)-1].ID
+		tracker.Add(int64(len(rows)))
 	}
 	for _, column := range drops {
 		if err := db.Exec("ALTER TABLE api_4_conversation DROP COLUMN " + column).Error; err != nil {

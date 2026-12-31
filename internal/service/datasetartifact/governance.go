@@ -46,14 +46,6 @@ const (
 	ModelIssueWarning = "warning"
 )
 
-// TimeStr formats a Unix-millisecond timestamp for the read-side JSON payloads.
-func TimeStr(ms *int64) string {
-	if ms == nil {
-		return ""
-	}
-	return time.UnixMilli(*ms).UTC().Format("2006-01-02 15:04:05")
-}
-
 // ModelPublishIssue is one pre-publish finding.
 type ModelPublishIssue struct {
 	Code     string   `json:"code"`
@@ -130,9 +122,9 @@ type ModelSummary struct {
 	Description   string `json:"description,omitempty"`
 	Version       int    `json:"version"`
 	PublishStatus string `json:"publish_status"`
-	PublishedAt   string `json:"published_at,omitempty"`
+	PublishedAt   *int64 `json:"published_at,omitempty"`
 	PublishedBy   string `json:"published_by,omitempty"`
-	UpdatedAt     string `json:"updated_at,omitempty"`
+	UpdatedAt     *int64 `json:"updated_at,omitempty"`
 	ReviewNote    string `json:"review_note,omitempty"`
 	// UnpublishedChanges distinguishes "published, then edited" from "never
 	// published". The first has a version the corpus was compiled against that no
@@ -169,7 +161,7 @@ type ModelVersionSummary struct {
 	Name        string `json:"name"`
 	Note        string `json:"note,omitempty"`
 	PublishedBy string `json:"published_by,omitempty"`
-	PublishedAt string `json:"published_at,omitempty"`
+	PublishedAt *int64 `json:"published_at,omitempty"`
 	IsCurrent   bool   `json:"is_current"`
 }
 
@@ -276,9 +268,9 @@ func (s *CompilationTemplateGovernanceService) ListModels(ctx context.Context, d
 			Description:   stringOrEmpty(template.Description),
 			Version:       template.Version,
 			PublishStatus: normalizePublishStatus(template),
-			PublishedAt:   TimeStr(template.PublishedAt),
+			PublishedAt:   template.PublishedAt,
 			PublishedBy:   stringOrEmpty(template.PublishedBy),
-			UpdatedAt:     TimeStr(template.UpdateTime),
+			UpdatedAt:     template.UpdateTime,
 			ReviewNote:    stringOrEmpty(template.ReviewNote),
 		}
 		if template.GroupID != nil {
@@ -617,7 +609,7 @@ func (s *CompilationTemplateGovernanceService) ListVersions(ctx context.Context,
 			Name:        version.Name,
 			Note:        stringOrEmpty(version.Note),
 			PublishedBy: stringOrEmpty(version.PublishedBy),
-			PublishedAt: TimeStr(version.PublishedAt),
+			PublishedAt: version.PublishedAt,
 			IsCurrent:   version.Version == template.Version,
 		})
 	}

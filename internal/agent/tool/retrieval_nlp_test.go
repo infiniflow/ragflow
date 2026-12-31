@@ -242,6 +242,28 @@ func TestNewNLPRetrievalAdapter_NilService(t *testing.T) {
 	}
 }
 
+func TestRetrievalUserPrefixRequiresRoleDelimiter(t *testing.T) {
+	for _, tc := range []struct{ query, want string }{
+		{"user", "user"},
+		{"username reset", "username reset"},
+		{"user_id", "user_id"},
+		{"User guide", "User guide"},
+		{"user\u3000指南", "user\u3000指南"},
+		{"user:guide", "guide"},
+		{"User: username reset", "username reset"},
+		{"USER ：\t用户指南", "用户指南"},
+		{"user\u3000：指南", "指南"},
+		{"USER\u00a0:\u3000guide", "guide"},
+		{"user:\u3000：\t指南", "指南"},
+		{"user::  guide", "guide"},
+		{"find user: admin", "find user: admin"},
+	} {
+		if got := retrievalUserPrefixPattern.ReplaceAllString(tc.query, ""); got != tc.want {
+			t.Errorf("retrieval query %q became %q, want %q", tc.query, got, tc.want)
+		}
+	}
+}
+
 func TestNLPRequestFromRetrieval_ThreadsSearchControls(t *testing.T) {
 	keywordWeight := 0.25
 	similarityThreshold := 0.42

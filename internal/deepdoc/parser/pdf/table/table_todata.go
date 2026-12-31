@@ -61,5 +61,9 @@ func ToTableData(rows [][]pdf.TSRCell, caption string, headerRows map[int]bool, 
 			})
 		}
 	}
-	return tableutil.BuildTableData(inputs, headerFlags, caption)
+	td, err := tableutil.BuildTableData(inputs, headerFlags, caption)
+	if err != nil {
+		return tableutil.BuildUnexpandedTableData(inputs, headerFlags, caption)
+	}
+	return td
 }

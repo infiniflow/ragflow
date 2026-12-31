@@ -19,12 +19,12 @@ package dao
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"ragflow/internal/common"
-	"ragflow/internal/entity"
+	"ragflow/internal/migration/progress"
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
@@ -51,41 +51,41 @@ func migrateConnectorCredentials(ctx context.Context, db *gorm.DB) error {
 
 	var migrated int
 	var rows []connectorCredentialsMigrationRow
-	result := db.WithContext(ctx).Table("connector").Select("id", "config").
-		FindInBatches(&rows, connectorCredentialsMigrationBatchSize, func(_ *gorm.DB, _ int) error {
-			for _, row := range rows {
-				// The whole row is rewritten, so numbers must survive exactly; float64 rounds above 2^53.
-				// Decode stops after the first value, so json.Valid keeps rows with trailing data skipped.
-				if !json.Valid([]byte(row.Config)) {
-					continue
-				}
-				var config map[string]interface{}
-				dec := json.NewDecoder(strings.NewReader(row.Config))
-				dec.UseNumber()
-				if err := dec.Decode(&config); err != nil {
-					continue
-				}
-				if _, ok := config["credentials"]; !ok || common.HasEncryptedConnectorCredentials(config) {
-					continue
-				}
-				encrypted, err := common.EncryptConnectorCredentials(config)
-				if err != nil {
-					return fmt.Errorf("encrypt connector %q credentials: %w", row.ID, err)
-				}
-				value, err := json.Marshal(encrypted)
-				if err != nil {
-					return fmt.Errorf("encode connector %q config: %w", row.ID, err)
-				}
-				updated, err := updateConnectorConfigIfUnchanged(ctx, db, row.ID, row.Config, string(value))
-				if err != nil {
-					return fmt.Errorf("update connector %q config: %w", row.ID, err)
-				}
-				if updated {
-					migrated++
-				}
+	query := db.WithContext(ctx).Table("connector").Select("id", "config")
+	result := progress.FindInBatches(query, "connector", &rows, connectorCredentialsMigrationBatchSize, func(_ *gorm.DB, _ int) error {
+		for _, row := range rows {
+			// The whole row is rewritten, so numbers must survive exactly; float64 rounds above 2^53.
+			// Decode stops after the first value, so json.Valid keeps rows with trailing data skipped.
+			if !json.Valid([]byte(row.Config)) {
+				continue
 			}
-			return nil
-		})
+			var config map[string]interface{}
+			dec := json.NewDecoder(strings.NewReader(row.Config))
+			dec.UseNumber()
+			if err := dec.Decode(&config); err != nil {
+				continue
+			}
+			if _, ok := config["credentials"]; !ok || common.HasEncryptedConnectorCredentials(config) {
+				continue
+			}
+			encrypted, err := common.EncryptConnectorCredentials(config)
+			if err != nil {
+				return fmt.Errorf("encrypt connector %q credentials: %w", row.ID, err)
+			}
+			value, err := json.Marshal(encrypted)
+			if err != nil {
+				return fmt.Errorf("encode connector %q config: %w", row.ID, err)
+			}
+			updated, err := updateConnectorConfigIfUnchanged(ctx, db, row.ID, row.Config, string(value))
+			if err != nil {
+				return fmt.Errorf("update connector %q config: %w", row.ID, err)
+			}
+			if updated {
+				migrated++
+			}
+		}
+		return nil
+	})
 	if result.Error != nil {
 		return result.Error
 	}
@@ -104,15 +104,9 @@ func updateConnectorConfigIfUnchanged(ctx context.Context, db *gorm.DB, id, oldC
 		result := db.WithContext(ctx).Table("connector").Where("id = ? AND config = ?", id, oldConfig).Update("config", newConfig)
 		return result.RowsAffected == 1, result.Error
 	}
-	var updated bool
-	err := WithConnectorRevisionLock(ctx, db, id, -1, func(tx *gorm.DB, connector *entity.Connector) error {
-		result := tx.Table("connector").Where("id = ? AND config = ?", id, oldConfig).
-			Updates(map[string]interface{}{"config": newConfig, "config_revision": connector.ConfigRevision + 1})
-		updated = result.RowsAffected == 1
-		return result.Error
-	})
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return false, nil
-	}
-	return updated, err
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	result := db.WithContext(ctx).Table("connector").Where("id = ? AND config = ?", id, oldConfig).
+		Updates(map[string]interface{}{"config": newConfig, "config_revision": gorm.Expr("config_revision + 1")})
+	return result.RowsAffected == 1, result.Error
 }

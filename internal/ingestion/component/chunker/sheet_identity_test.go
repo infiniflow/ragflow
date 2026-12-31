@@ -26,6 +26,7 @@ import (
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/ingestion/task/indexdoc"
+	"ragflow/internal/ingestion/testutil"
 	"ragflow/internal/parser/parser"
 )
 
@@ -94,7 +95,7 @@ func TestSpreadsheetChunkersPreserveSheetIdentityThroughIndexing(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					chunks := indexdoc.NormalizeChunks(out)
+					chunks := testutil.NormalizeChunks(t, out)
 					if len(chunks) == 0 {
 						t.Fatal("no chunks")
 					}
@@ -186,7 +187,7 @@ func TestQAChunkerSheetNameOnlyPreservesSourceRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	chunks := indexdoc.NormalizeChunks(out)
+	chunks := testutil.NormalizeChunks(t, out)
 	if len(chunks) != 2 {
 		t.Fatalf("chunks=%d, want 2", len(chunks))
 	}

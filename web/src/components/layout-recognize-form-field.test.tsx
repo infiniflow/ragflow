@@ -50,10 +50,36 @@ jest.mock('./model-tree-select', () => ({
       { model_id: 'mineru-uuid', provider_name: 'MinerU' },
       { model_id: 'minerunet-uuid', provider_name: 'MinerU.Net' },
       {
+        model_id: 'monkey-uuid',
+        provider_name: 'MonkeyOCR',
+        name: 'MonkeyOCR-model',
+        instance_name: 'default',
+      },
+      {
+        model_id: 'shared-uuid',
+        provider_name: 'MonkeyOCRv2',
+        name: 'MonkeyOCRv2-Parsing',
+        instance_name: 'local',
+        tenant_id: 'shared',
+      },
+      {
+        model_id: 'monkey-v2-uuid',
+        provider_name: 'MonkeyOCRv2',
+        name: 'MonkeyOCRv2-Parsing',
+        instance_name: 'local',
+        tenant_id: 'owner-tenant',
+      },
+      {
         model_id: 'xiaomi-uuid',
         provider_name: 'XiaomiOCR',
         name: 'SeerRay-Lab/Xiaomi-OCR-0',
         instance_name: 'default',
+      },
+      {
+        model_id: 'ovis-uuid',
+        provider_name: 'OvisOCR3',
+        name: 'ATH-MaaS/OvisOCR3',
+        instance_name: 'local',
       },
       { model_id: 'other-uuid', provider_name: 'Other' },
     ],
@@ -375,6 +401,8 @@ describe('Unified parse_method / layout_recognizer contract', () => {
       ...defaultModelTree(options),
       treeData: [
         { id: 'XiaomiOCR', title: 'XiaomiOCR' },
+        { id: 'OvisOCR3', title: 'OvisOCR3' },
+        { id: 'MonkeyOCR', title: 'MonkeyOCR' },
         { id: 'Other', title: 'Other' },
       ],
     }));
@@ -387,7 +415,7 @@ describe('Unified parse_method / layout_recognizer contract', () => {
   it.each([
     { name: 'upload parser', defaultSelector: true },
     { name: 'presentation parser', defaultSelector: false },
-  ])('hides XiaomiOCR from the $name picker', ({ defaultSelector }) => {
+  ])('hides PDF engines in $name', ({ defaultSelector }) => {
     render(
       <Fixture
         method="deepdoc"
@@ -400,6 +428,9 @@ describe('Unified parse_method / layout_recognizer contract', () => {
     expect(mockTreeProps.current.data).not.toContainEqual(
       expect.objectContaining({ id: 'XiaomiOCR' }),
     );
+    expect(mockTreeProps.current.data).not.toContainEqual(
+      expect.objectContaining({ id: 'OvisOCR3' }),
+    );
     expect(mockTreeProps.current.data).toContainEqual(
       expect.objectContaining({ id: 'Other' }),
     );
@@ -407,7 +438,10 @@ describe('Unified parse_method / layout_recognizer contract', () => {
 
   it.each([
     ['mineru-uuid', 'mineru'],
+    ['monkey-uuid', 'monkeyocr'],
+    ['monkey-v2-uuid', 'monkeyocrv2'],
     ['xiaomi-uuid', 'xiaomiocr'],
+    ['ovis-uuid', 'ovisocr3'],
   ])(
     'writes %s as an engine token plus instance selector',
     async (nodeId, engine) => {
@@ -420,6 +454,9 @@ describe('Unified parse_method / layout_recognizer contract', () => {
       expect(mockTreeProps.current.data).toContainEqual(
         expect.objectContaining({ id: 'XiaomiOCR' }),
       );
+      expect(mockTreeProps.current.data).toContainEqual(
+        expect.objectContaining({ id: 'OvisOCR3' }),
+      );
       await act(async () => {
         await mockTreeProps.current.onChange!(nodeId);
       });
@@ -431,17 +468,107 @@ describe('Unified parse_method / layout_recognizer contract', () => {
     },
   );
 
-  it.each(['xiaomi-uuid', 'SeerRay-Lab/Xiaomi-OCR-0@default@XiaomiOCR'])(
-    'restores the XiaomiOCR selection %s when the form opens',
-    (reference) => {
+  it.each([
+    ['monkeyocr', 'monkey-uuid', 'monkey-uuid'],
+    ['monkeyocr', 'MonkeyOCR-model@MonkeyOCR', 'monkey-uuid'],
+    ['monkeyocrv2', 'monkey-v2-uuid', 'monkey-v2-uuid'],
+    ['monkeyocrv2', 'MonkeyOCRv2-Parsing@local@MonkeyOCRv2', 'monkey-v2-uuid'],
+    [
+      'monkeyocrv2',
+      'MonkeyOCRv2-Parsing@local@MonkeyOCRv2#other',
+      'MonkeyOCRv2-Parsing@local@MonkeyOCRv2#other',
+    ],
+    ['xiaomiocr', 'xiaomi-uuid', 'xiaomi-uuid'],
+    ['xiaomiocr', 'SeerRay-Lab/Xiaomi-OCR-0@default@XiaomiOCR', 'xiaomi-uuid'],
+    ['ovisocr3', 'ovis-uuid', 'ovis-uuid'],
+    ['ovisocr3', 'ATH-MaaS/OvisOCR3@local@OvisOCR3', 'ovis-uuid'],
+  ])(
+    'restores the %s selection %s when the form opens',
+    (method, reference, expected) => {
       render(
         <Fixture
-          method="xiaomiocr"
+          method={method}
           layoutRecognizer={reference}
           layoutRecognizerField="setups.0.layout_recognizer"
         />,
       );
-      expect(mockTreeProps.current.value).toBe('xiaomi-uuid');
+      expect(mockTreeProps.current.value).toBe(expected);
+    },
+  );
+
+  it('clears the instance when switching to standalone MonkeyOCRv2', async () => {
+    render(
+      <Fixture
+        method="monkeyocr"
+        layoutRecognizer="monkey-uuid"
+        layoutRecognizerField="setups.0.layout_recognizer"
+      />,
+    );
+    await act(async () => {
+      mockTreeProps.current.onChange!('MonkeyOCRv2');
+    });
+    expect(values().setups[0]).toMatchObject({
+      parse_method: 'MonkeyOCRv2',
+      layout_recognizer: '',
+    });
+  });
+
+  it('keeps single-field MonkeyOCR selections on non-PDF forms', async () => {
+    render(<Fixture method="DeepDOC" defaultSelector />);
+    expect(mockTreeProps.current.data).toContainEqual(
+      expect.objectContaining({ id: 'MonkeyOCR' }),
+    );
+    await act(async () => {
+      mockTreeProps.current.onChange!('monkey-uuid');
+    });
+    expect(values().parser_config).toEqual({ layout_recognize: 'monkey-uuid' });
+  });
+
+  it('displays an imported MonkeyOCR composite without rewriting the form', () => {
+    const method = 'MonkeyOCR-model@default@MonkeyOCR';
+    render(
+      <Fixture
+        method={method}
+        layoutRecognizerField="setups.0.layout_recognizer"
+      />,
+    );
+    expect(mockTreeProps.current.value).toBe('monkey-uuid');
+    expect(values().setups[0]).toMatchObject({
+      parse_method: method,
+      layout_recognizer: '',
+    });
+  });
+
+  it('prioritizes an explicit instance over a legacy MonkeyOCR composite', () => {
+    const method = 'MonkeyOCRv2-Parsing@local@MonkeyOCRv2#owner-tenant';
+    render(
+      <Fixture
+        method={method}
+        layoutRecognizer="shared-uuid"
+        layoutRecognizerField="setups.0.layout_recognizer"
+      />,
+    );
+    expect(mockTreeProps.current.value).toBe('shared-uuid');
+    expect(values().setups[0]).toMatchObject({
+      parse_method: method,
+      layout_recognizer: 'shared-uuid',
+    });
+  });
+
+  it.each([
+    ['#owner-tenant', 'monkey-v2-uuid'],
+    ['#shared', 'shared-uuid'],
+  ])(
+    'resolves equal instance names in the right tenant (%s)',
+    (suffix, expected) => {
+      render(
+        <Fixture
+          method="monkeyocrv2"
+          layoutRecognizer={'MonkeyOCRv2-Parsing@local@MonkeyOCRv2' + suffix}
+          layoutRecognizerField="setups.0.layout_recognizer"
+        />,
+      );
+      expect(mockTreeProps.current.value).toBe(expected);
     },
   );
 });

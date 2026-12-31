@@ -136,7 +136,7 @@ func TestMemoryForgettingAndVisibilityAgainstRealES(t *testing.T) {
 	topic["doc_id"] = memoryID
 	topic["id"] = fmt.Sprintf("%s_1003", memoryID)
 
-	transcripts := buildTranscriptMessages(ctx, nil, 1001, memoryID, msg, config.DefaultMemoryIngestConfig().WindowChars)
+	transcripts := testTranscriptMessages(t, 1001, memoryID, msg, config.DefaultMemoryIngestConfig().TranscriptWindowChars)
 	if len(transcripts) != 1 || transcripts[0]["source_id"] != int64(1001) {
 		t.Fatalf("transcripts = %+v, want 1 row with source_id 1001", transcripts)
 	}
@@ -144,7 +144,7 @@ func TestMemoryForgettingAndVisibilityAgainstRealES(t *testing.T) {
 	transcripts[0]["doc_id"] = memoryID
 	transcripts[0]["id"] = fmt.Sprintf("%s_1004", memoryID)
 
-	legacyTranscript := buildTranscriptMessages(ctx, nil, 0, memoryID, msg, config.DefaultMemoryIngestConfig().WindowChars)[0]
+	legacyTranscript := testTranscriptMessages(t, 0, memoryID, msg, config.DefaultMemoryIngestConfig().TranscriptWindowChars)[0]
 	legacyTranscript["message_id"] = int64(1005)
 	legacyTranscript["doc_id"] = memoryID
 	legacyTranscript["id"] = fmt.Sprintf("%s_1005", memoryID)

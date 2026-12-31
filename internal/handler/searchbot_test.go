@@ -427,15 +427,7 @@ func TestSearchBotsRetrieval_EmptyQuestion(t *testing.T) {
 }
 
 func setupSearchBotRequest(body string) (*gin.Context, *httptest.ResponseRecorder) {
-	gin.SetMode(gin.TestMode)
-	w := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest("POST", "/api/v1/searchbots/related-questions",
-		strings.NewReader(body))
-	c.Request.Header.Set("Content-Type", "application/json")
-	c.Set("user", &entity.User{ID: "user-1"})
-	c.Set("user_id", "user-1")
-	return c, w
+	return setupTestRequestContext("/api/v1/searchbots/related-questions", body, "user-1")
 }
 
 // TestSearchBotHandler_MissingQuestion verifies validation.

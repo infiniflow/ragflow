@@ -83,9 +83,6 @@ const (
 // canonicalDatasetParserID resolves a parser ID to its canonical builtin ID.
 // The registry retains legacy aliases such as naive -> general for old clients.
 func canonicalDatasetParserID(parserID string) (string, error) {
-	if parserID == "knowledge_graph" {
-		return parserID, nil
-	}
 	registry, err := pipelinepkg.DefaultRegistry()
 	if err != nil || registry == nil {
 		return "", errors.New("parser_id validation unavailable: builtin pipeline registry not loaded")
@@ -564,14 +561,16 @@ func normalizeMetadataConfigFields(fields []service.MetadataConfigField, fieldNa
 		if key == "" {
 			return nil, fmt.Errorf("%s[%d].key is required", fieldName, i)
 		}
-		if len(key) > 255 {
+		// The limits are in characters, as the messages say; counting bytes
+		// would reject valid non-ASCII keys and descriptions well short of them.
+		if utf8.RuneCountInString(key) > 255 {
 			return nil, fmt.Errorf("%s[%d].key should have at most 255 characters", fieldName, i)
 		}
 		fieldType := strings.TrimSpace(field.Type)
 		if _, ok := datasetAllowedMetadataTypes[fieldType]; !ok {
 			return nil, fmt.Errorf("%s[%d].type should be one of 'string', 'list', 'time' or 'number'", fieldName, i)
 		}
-		if field.Description != nil && len(*field.Description) > 65535 {
+		if field.Description != nil && utf8.RuneCountInString(*field.Description) > 65535 {
 			return nil, fmt.Errorf("%s[%d].description should have at most 65535 characters", fieldName, i)
 		}
 		normalizedFields = append(normalizedFields, map[string]interface{}{

@@ -25010,7 +25010,19 @@
       "max_output": 16384
     },
     {
+      "name": "paraformer",
+      "model_types": [
+        "asr"
+      ]
+    },
+    {
       "name": "paraformer-8k-v2",
+      "model_types": [
+        "asr"
+      ]
+    },
+    {
+      "name": "paraformer-en",
       "model_types": [
         "asr"
       ]
@@ -33954,6 +33966,15 @@
       ],
       "context_length": 32000,
       "max_output": 32000
+    },
+    {
+      "name": "SenseVoiceSmall",
+      "alias": [
+        "sensevoice"
+      ],
+      "model_types": [
+        "asr"
+      ]
     },
     {
       "name": "sentence-transformers/all-MiniLM-L12-v2",

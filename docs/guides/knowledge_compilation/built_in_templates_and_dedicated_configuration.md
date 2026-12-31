@@ -287,7 +287,7 @@ When configuring nodes, the main parameters are as follows. The system provides 
 
 ### RelationSpecification
 
-RelationSpecification defines the relationships between different nodes in the mind map and describes the hierarchy and content associations between nodes. The system uses relationship definitions to determine how nodes are connected, such as inclusion between the core topic and branches, or support relationships between branches and keywords.
+The compiler includes your global rules, node definitions, and relationship definitions in each extraction request. The model uses relationship types, descriptions, and rules to decide how to group topics under their parents. The resulting mind map stores a hierarchy of nodes and parent-child links. Custom type names and cross-links such as `related_to` are guidance only and do not appear as separate labels or edges.
 
 | Parameter Name | Description                                                                                                                                     |
 |----------------|-------------------------------------------------------------------------------------------------------------------------------------------------|

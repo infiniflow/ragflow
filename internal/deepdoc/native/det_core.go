@@ -201,13 +201,6 @@ func normalizeCHW(rgb []byte, h, w int) []float32 {
 
 // ---- geometry primitives shared by both builds ----
 
-type pt struct{ X, Y float64 }
-
-func (p pt) add(o pt) pt        { return pt{p.X + o.X, p.Y + o.Y} }
-func (p pt) sub(o pt) pt        { return pt{p.X - o.X, p.Y - o.Y} }
-func (p pt) scale(s float64) pt { return pt{p.X * s, p.Y * s} }
-func (p pt) len() float64       { return math.Hypot(p.X, p.Y) }
-
 // unclip expands a quad outward by `ratio`, mirroring DBPostProcess.unclip
 // (polygon.area * ratio / polygon.length, offset with a round join). It is a
 // faithful integer-space port of Clipper1's ClipperOffset (JT_ROUND /
@@ -535,15 +528,19 @@ func clipDetRes(p [4][2]float32, srcH, srcW int) [4][2]float32 {
 	return out
 }
 
-// Wire emits the detect wire format: {"output": [[ [ [x,y]*4, ... ] ]]}.
-// Boxes live at output[0][0] (page -> batch -> boxes).
-func (r DetResult) Wire() string {
+func (r DetResult) ToMap() map[string]any {
 	quads := make([][][2]float32, 0, len(r.Boxes))
 	for _, b := range r.Boxes {
 		quads = append(quads, b.Pts[:])
 	}
 	batch := [][][][2]float32{quads} // [quads]; 1 element (the page batch)
-	out, _ := json.Marshal(map[string]any{"output": [][][][][2]float32{batch}})
+	return map[string]any{"output": [][][][][2]float32{batch}}
+}
+
+// Wire emits the detect wire format: {"output": [[ [ [x,y]*4, ... ] ]]}.
+// Boxes live at output[0][0] (page -> batch -> boxes).
+func (r DetResult) Wire() string {
+	out, _ := json.Marshal(r.ToMap())
 	return string(out)
 }
 
@@ -605,5 +602,3 @@ func maxY(b [4]pt) float64 {
 	}
 	return m
 }
-
-func norm(v pt) float64 { return v.len() }

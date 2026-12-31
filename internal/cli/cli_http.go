@@ -885,6 +885,8 @@ func (c *CLI) ExecuteDeepDocCommand(commandCount int, cmd *Command) (ResponseIf,
 		return c.DeepDocLoadModel(commandCount, cmd)
 	case "deepdoc_unload_model":
 		return c.DeepDocUnloadModel(commandCount, cmd)
+	case "deepdoc_infer_model":
+		return c.DeepDocInferModel(commandCount, cmd)
 	case "deepdoc_list_devices":
 		return c.DeepDocListDevices(commandCount, cmd)
 	case "deepdoc_start_service":
