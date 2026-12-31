@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -187,6 +188,13 @@ func fakeGCS(t *testing.T, listed []string) (*gcs.Client, *[]string) {
 	return client, &seen
 }
 
+func assertRequests(t *testing.T, got, want []string) {
+	t.Helper()
+	if !slices.Equal(got, want) {
+		t.Fatalf("requests:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
 func TestGCSStorageResolve(t *testing.T) {
 	for _, tt := range []struct {
 		name               string
@@ -235,9 +243,7 @@ func TestGCSStorageSingleBucketRemoveBucketDeletesOnlyThePrefix(t *testing.T) {
 		"DELETE /storage/v1/b/shared/o/kb1/a.txt generation=2",
 		"DELETE /storage/v1/b/shared/o/kb1/b.txt generation=3",
 	}
-	if strings.Join(*seen, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("requests:\n%s\nwant:\n%s", strings.Join(*seen, "\n"), strings.Join(want, "\n"))
-	}
+	assertRequests(t, *seen, want)
 }
 
 func TestGCSStorageSingleBucketRemoveEmptyBucket(t *testing.T) {
@@ -293,7 +299,5 @@ func TestGCSStorageRemoveBucketDeletesEveryGeneration(t *testing.T) {
 		"DELETE /storage/v1/b/kb1/o/a.txt generation=2",
 		"DELETE /storage/v1/b/kb1",
 	}
-	if strings.Join(*seen, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("requests:\n%s\nwant:\n%s", strings.Join(*seen, "\n"), strings.Join(want, "\n"))
-	}
+	assertRequests(t, *seen, want)
 }
