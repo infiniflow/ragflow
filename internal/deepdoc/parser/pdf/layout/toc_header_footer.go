@@ -18,6 +18,7 @@ package layout
 
 import (
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -156,13 +157,29 @@ var (
 // TextBox.PageNumber is 0-based, because ParseRaw enumerates pages from zero.
 // The conversion happens here, once, so no caller has to know about it.
 func TOCPageRangeFromOutlines(outlines []pdf.Outline) map[int]bool {
+	first, end := TOCOutlineRange(outlines)
+	if first >= end {
+		return nil
+	}
+	pages := make(map[int]bool, 4)
+	for pg := first; pg < end; pg++ {
+		pages[pg] = true
+	}
+	return pages
+}
+
+// TOCOutlineRange returns the pages of TOCPageRangeFromOutlines as the 0-based
+// half-open interval [first, end), which is empty when there are none. Bookmarks
+// may name pages far past the document, so a caller that does not control them
+// should test its own pages against the interval instead of expanding it.
+func TOCOutlineRange(outlines []pdf.Outline) (first, end int) {
 	for i, o := range outlines {
 		if !tocStartPattern.MatchString(outlineTitle(o.Title)) {
 			continue
 		}
 		first := o.PageNumber - 1
 		if first < 0 {
-			return nil
+			return 0, 0
 		}
 		for _, next := range outlines[i+1:] {
 			if next.Level != o.Level {
@@ -171,21 +188,14 @@ func TOCPageRangeFromOutlines(outlines []pdf.Outline) map[int]bool {
 			if tocEndMarkerPattern.MatchString(outlineTitle(next.Title)) {
 				break
 			}
-			pages := make(map[int]bool, 4)
-			for pg := first; pg < next.PageNumber-1; pg++ {
-				pages[pg] = true
-			}
-			if len(pages) == 0 {
-				return nil
-			}
-			return pages
+			return first, next.PageNumber - 1
 		}
 		// No usable following entry at the same level: the TOC page is known
 		// but its extent is not, so claim only that page and leave the rest to
 		// the box shape signal.
-		return map[int]bool{first: true}
+		return first, first + 1
 	}
-	return nil
+	return 0, 0
 }
 
 // outlineTitle strips the "@@" anchor suffix pdfium appends to bookmark titles
@@ -241,8 +251,25 @@ func outlineTitle(title string) string {
 // The detector stays deliberately conservative — missing a TOC page costs
 // noise chunks, deleting a content page loses text.
 func RemoveTOCBoxes(boxes []pdf.TextBox, outlinePages map[int]bool, firstParsedPage, totalPages int) []pdf.TextBox {
-	if len(boxes) == 0 {
+	drop := TOCPages(boxes, outlinePages, firstParsedPage, totalPages)
+	if len(drop) == 0 {
 		return boxes
+	}
+	out := make([]pdf.TextBox, 0, len(boxes))
+	for i := range boxes {
+		if !drop[boxes[i].PageNumber] {
+			out = append(out, boxes[i])
+		}
+	}
+	return out
+}
+
+// TOCPages returns the 0-based pages RemoveTOCBoxes drops; see its doc comment
+// for the parameters, signals and guards. It reads only Text and PageNumber, so
+// PDF backends without box geometry can use it on boxes from TextLineBoxes.
+func TOCPages(boxes []pdf.TextBox, outlinePages map[int]bool, firstParsedPage, totalPages int) map[int]bool {
+	if len(boxes) == 0 {
+		return nil
 	}
 
 	perPage := make(map[int][]int, 64)
@@ -310,29 +337,64 @@ func RemoveTOCBoxes(boxes []pdf.TextBox, outlinePages map[int]bool, firstParsedP
 	if docPages < len(pages) {
 		docPages = len(pages)
 	}
-	drop := make(map[int]struct{}, len(boxes))
-	droppedPages := 0
+	drop := make(map[int]bool, len(selected))
 	for _, pg := range pages {
-		if !selected[pg] || shapes[pg].carriesProse() {
-			continue
-		}
-		droppedPages++
-		for _, i := range perPage[pg] {
-			drop[i] = struct{}{}
+		if selected[pg] && !shapes[pg].carriesProse() {
+			drop[pg] = true
 		}
 	}
-	if droppedPages == 0 || droppedPages == docPages {
-		return boxes
+	if len(drop) == docPages {
+		return nil
 	}
+	return drop
+}
 
-	out := make([]pdf.TextBox, 0, len(boxes)-len(drop))
-	for i := range boxes {
-		if _, ok := drop[i]; ok {
+// TextLineBoxes splits the text a PDF backend returned for a page into
+// line-sized boxes for TOCPages, whose thresholds count lines. Backends that
+// return a paragraph as one item would otherwise contribute a single long box,
+// too little for the prose guard to protect the page.
+func TextLineBoxes(page int, text string) []pdf.TextBox {
+	var boxes []pdf.TextBox
+	add := func(text string) {
+		boxes = append(boxes, pdf.TextBox{Text: text, PageNumber: page})
+	}
+	wrap := func(text string) {
+		const width = tocMaxProseRunes + 1
+		runes := []rune(text)
+		for len(runes) >= 2*width {
+			add(string(runes[:width]))
+			runes = runes[width:]
+		}
+		add(string(runes))
+	}
+	for line := range strings.Lines(text) {
+		line = strings.TrimSpace(line)
+		if line == "" {
 			continue
 		}
-		out = append(out, boxes[i])
+		shape := shapeOfPage([]pdf.TextBox{{Text: line}}, []int{0})
+		switch {
+		case shape.merged:
+			// Entry titles are short. A longer stretch between two leader
+			// runs is a paragraph sharing the line with the entries, and it
+			// must still count as prose.
+			parts := tocEntryRunPattern.Split(line, -1)
+			if !slices.ContainsFunc(parts, func(part string) bool {
+				return utf8.RuneCountInString(strings.TrimSpace(part)) > tocMaxProseRunes
+			}) {
+				add(line)
+				continue
+			}
+			for _, part := range parts {
+				wrap(strings.TrimSpace(part))
+			}
+		case shape.prose > 0:
+			wrap(line)
+		default:
+			add(line)
+		}
 	}
-	return out
+	return boxes
 }
 
 // pageShape summarises the boxes of one page.

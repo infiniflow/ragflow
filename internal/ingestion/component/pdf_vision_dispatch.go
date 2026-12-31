@@ -157,7 +157,11 @@ func maybeDispatchPDFVision(
 	// policies to already-normalized JSON and stays idempotent.
 	normalize := func(result parser.ParseResult) parser.ParseResult {
 		pdf := parser.PDFParser{}
-		return parser.AttachPDFOutlines(pdf.NormalizeResult(ctx, filename, result), binary)
+		result = parser.AttachPDFOutlines(pdf.NormalizeResult(ctx, filename, result), binary)
+		if getBoolOr(setup, "remove_toc", false) {
+			result = parser.RemovePDFTOC(result)
+		}
+		return result
 	}
 	if shouldAdaptiveChapterSplit(setup) {
 		if result, handled, err := dispatchAdaptiveChapterPDF(ctx, db, filename, binary, tenantID, setup, normalize); handled {
