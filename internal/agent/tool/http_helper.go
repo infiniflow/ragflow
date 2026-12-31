@@ -259,9 +259,25 @@ func (h *HTTPHelper) pinnedClient(pinnedIP net.IP) *http.Client {
 		},
 	}).DialContext
 	return &http.Client{
-		Timeout:   h.client.Timeout,
-		Transport: otelhttp.NewTransport(base),
+		Timeout:       h.client.Timeout,
+		Transport:     otelhttp.NewTransport(base),
+		CheckRedirect: pinnedRedirectPolicy,
 	}
+}
+
+// pinnedRedirectPolicy keeps redirects on the pinned host. The pinned dialer
+// sends every connection to the IP validated for the first host, so following
+// a redirect to another host would deliver that request, under the new Host
+// header and SNI, to the wrong server.
+func pinnedRedirectPolicy(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("http_helper: stopped after 10 redirects")
+	}
+	if !strings.EqualFold(req.URL.Hostname(), via[0].URL.Hostname()) {
+		return fmt.Errorf("http_helper: refusing redirect from %q to %q: the connection is pinned to the first host",
+			via[0].URL.Hostname(), req.URL.Hostname())
+	}
+	return nil
 }
 
 // pinnedDialer is a net.Dialer-compatible DialContext that rewrites the
