@@ -99,22 +99,8 @@ func CropLargePage(engine pdf.PDFEngine, positions []pdf.Position, text []util.T
 	if !ok {
 		return nil, nil
 	}
-	large := false
-	for _, pos := range positions {
-		for _, pn := range pos.PageNumbers {
-			w, h, _ := oversized(engine, pn)
-			width, height := math.Ceil(w*pdf.DlaScale), math.Ceil(h*pdf.DlaScale)
-			if width > MaxCropEdge || height > MaxCropEdge || width*height > MaxCropPixels {
-				large = true
-				break
-			}
-		}
-	}
-	if !large {
-		return nil, nil
-	}
 	plan, crops, err := planLargePage(engine, positions, text)
-	if err != nil {
+	if err != nil || len(plan) == 0 {
 		return nil, err
 	}
 	var local []pdf.Position
@@ -167,6 +153,20 @@ func planLargePage(engine pdf.PDFEngine, positions []pdf.Position, text []util.T
 			positions[i] = r.Position
 		}
 	}
+	large := false
+	for _, pos := range positions {
+		for _, pn := range pos.PageNumbers {
+			w, h, _ := oversized(engine, pn)
+			width, height := math.Ceil(w*pdf.DlaScale), math.Ceil(h*pdf.DlaScale)
+			if width > MaxCropEdge || height > MaxCropEdge || width*height > MaxCropPixels {
+				large = true
+				break
+			}
+		}
+	}
+	if !large {
+		return nil, nil, nil
+	}
 	var plan []regionRender
 	for _, pos := range positions {
 		for _, pn := range pos.PageNumbers {
@@ -209,13 +209,15 @@ func planLargePage(engine pdf.PDFEngine, positions []pdf.Position, text []util.T
 			}
 			pixels += r.clip.Dx() * r.clip.Dy()
 		}
-		if pixels <= budget {
+		canvas := util.TextCanvasPixels(crops)
+		if pixels <= budget && canvas <= MaxCropPixels {
 			return plan, crops, nil
 		}
 		if text == nil {
 			return nil, nil, fmt.Errorf("PDF crop exceeds 16 million pixels")
 		}
 		// Shrink by at least one percent so pixel rounding cannot stall the fit.
-		factor = min(0.99, math.Sqrt(float64(budget)/float64(pixels)))
+		ratio := min(float64(budget)/float64(pixels), float64(MaxCropPixels)/float64(canvas))
+		factor = min(0.99, math.Sqrt(ratio))
 	}
 }

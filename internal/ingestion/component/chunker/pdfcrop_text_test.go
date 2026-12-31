@@ -253,6 +253,30 @@ func TestTextPreviewFieldsAboveWideRow(t *testing.T) {
 	}
 }
 
+func TestTextPreviewCloseFieldsAppearOnce(t *testing.T) {
+	for _, blocked := range []bool{false, true} {
+		page := image.NewRGBA(image.Rect(0, 0, 600, 300))
+		draw.Draw(page, page.Bounds(), image.White, image.Point{}, draw.Src)
+		draw.Draw(page, image.Rect(75, 120, 180, 144), image.Black, image.Point{}, draw.Src)
+		rows := [][]float64{{1, 25, 60, 40, 48}, {1, 100, 160, 50, 60}, {1, 25, 170, 70, 80}}
+		chunks := []schema.ChunkDoc{{Text: "form"}}
+		if blocked {
+			// A table beside the first field forces the wide row to stay separate.
+			rows = [][]float64{rows[0], {1, 25, 170, 50, 60}}
+			chunks = append(chunks, schema.ChunkDoc{DocType: "table", ImgID: "cached", Positions: jsonPositions(t, []float64{1, 75, 90, 40, 48})})
+			draw.Draw(page, image.Rect(225, 120, 270, 144), image.Black, image.Point{}, draw.Src)
+		}
+		chunks[0].Positions = jsonPositions(t, rows...)
+		blue := color.RGBA{B: 255, A: 255}
+		draw.Draw(page, image.Rect(int(rows[1][1]*3), 150, 480, 180), image.NewUniform(blue), image.Point{}, draw.Src)
+		out := cropImageChunks(t.Context(), textCropEngine{page: page}, chunks)
+		marks := previewMarks(previewImage(t, out[0]))
+		if marks[color.RGBA{A: 255}].Size() != image.Pt(105, 24) || marks[blue].Dy() != 30 {
+			t.Errorf("blocked=%v: fields repeated or clipped: %v", blocked, marks)
+		}
+	}
+}
+
 func TestTextPreviewNeighborOrder(t *testing.T) {
 	body := schema.ChunkDoc{Text: "body", Positions: jsonPositions(t, []float64{1, 50, 100, 50, 60})}
 	side := schema.ChunkDoc{Text: "side", Positions: jsonPositions(t, []float64{1, 103, 130, 50, 60})}

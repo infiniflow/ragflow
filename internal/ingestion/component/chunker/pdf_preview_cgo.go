@@ -141,7 +141,7 @@ func mergeTextRegion(a, b pdf.Position, page []previewBox, owner int) (pdf.Posit
 }
 
 func textPreviewRegions(positions []pdf.Position, pages map[int][]previewBox, owner int) []util.TextRegion {
-	var regions []util.TextRegion
+	var regions []pdf.Position
 	for _, pos := range positions {
 		r, keep := pos, len(regions)
 		page := pages[pos.PageNumbers[0]]
@@ -149,7 +149,7 @@ func textPreviewRegions(positions []pdf.Position, pages map[int][]previewBox, ow
 		// those fields in only if the whole merge preserves reading order
 		// and stays clear of other chunks. Otherwise keep the row separate.
 		for i := keep - 1; i >= 0; i-- {
-			prev := regions[i].Position
+			prev := regions[i]
 			if prev.PageNumbers[0] != r.PageNumbers[0] {
 				break
 			}
@@ -163,12 +163,25 @@ func textPreviewRegions(positions []pdf.Position, pages map[int][]previewBox, ow
 			}
 			r, keep = merged, i
 		}
-		regions = append(regions[:keep], util.TextRegion{Position: r})
+		regions = append(regions[:keep], r)
 	}
+	padded := make([]util.TextRegion, len(regions))
 	for i, r := range regions {
-		regions[i] = padTextRegion(r.Position, pages[r.PageNumbers[0]], owner)
+		p := padTextRegion(r, pages[r.PageNumbers[0]], owner)
+		// Split the gap between separate crops of this chunk. Neither
+		// padding nor line correction may render the same rows twice.
+		for j := i - 1; j >= 0 && regions[j].PageNumbers[0] == r.PageNumbers[0]; j-- {
+			prev := &padded[j]
+			if regions[j].Bottom > r.Top || prev.Right <= p.Left || prev.Left >= p.Right {
+				continue
+			}
+			mid := (regions[j].Bottom + r.Top) / 2
+			prev.Bottom, prev.MaxBottom = min(prev.Bottom, mid), min(prev.MaxBottom, mid)
+			p.Top, p.MinTop = max(p.Top, mid), max(p.MinTop, mid)
+		}
+		padded[i] = p
 	}
-	return regions
+	return padded
 }
 
 // Leave room for rules extending past a heading, without widening a short

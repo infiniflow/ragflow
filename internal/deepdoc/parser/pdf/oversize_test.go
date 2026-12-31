@@ -82,7 +82,7 @@ func TestOversizePreview(t *testing.T) {
 		t.Fatal("preview did not directly crop region", eng.clip)
 	}
 	pos := pdf.Position{PageNumbers: []int{0}, Left: 8500, Right: 8600, Top: 200, Bottom: 240}
-	out, err = CropLargePage(&eng, []pdf.Position{pos}, []util.TextRegion{{Position: pos}})
+	out, err = CropLargePage(&eng, nil, []util.TextRegion{{Position: pos}})
 	if err != nil || out == nil || out.Bounds().Size() != image.Pt(300, 120) || eng.clip.Dy() != 192 {
 		t.Fatal("unused search rows leaked into the preview or were not rendered", eng.clip, err)
 	}
@@ -115,6 +115,27 @@ func TestOversizeTextPixelBudget(t *testing.T) {
 		if pixels > 16_000_000 {
 			t.Errorf("planned %d pixels", pixels)
 		}
+	}
+}
+
+func TestOversizeTextCanvasBudget(t *testing.T) {
+	eng := &wideEngine{MockEngine: &MockEngine{NumPages: 1}}
+	// The windows are small individually, but each tall field adds a row
+	// as wide as the heading to the stitched canvas.
+	text := []util.TextRegion{{Position: pdf.Position{PageNumbers: []int{0}, Left: 96, Right: 1304, Top: 46, Bottom: 74}}}
+	for _, x := range []float64{194, 494, 794} {
+		text = append(text, util.TextRegion{Position: pdf.Position{PageNumbers: []int{0}, Left: x, Right: x + 32, Top: 296, Bottom: 1604}})
+	}
+	plan, _, err := planLargePage(eng, nil, text)
+	if err != nil || len(plan) != len(text) {
+		t.Fatalf("expected four regions, got %v, %v", plan, err)
+	}
+	height := 6 * (len(plan) - 1)
+	for _, r := range plan {
+		height += r.clip.Dy()
+	}
+	if width := plan[0].clip.Dx(); width*height > MaxCropPixels || width < 3000 {
+		t.Fatalf("unexpected stitched canvas %dx%d", width, height)
 	}
 }
 

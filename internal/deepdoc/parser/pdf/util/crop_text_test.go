@@ -55,6 +55,14 @@ func TestTextCropRespectsBothNeighbors(t *testing.T) {
 	}
 }
 
+func TestPixelCropKeepsBodyInsideWindow(t *testing.T) {
+	r := TextRegion{Position: pdf.Position{PageNumbers: []int{0}, Right: 50, Top: 40, Bottom: 60}, MinTop: 42, MaxBottom: 58}
+	crop := r.PixelCrop(1, image.Rect(0, 0, 100, 100))
+	if crop.Body != image.Rect(0, 40, 50, 60) || crop.Window != crop.Body {
+		t.Fatalf("overlapping neighbors clipped the source rectangle: %+v", crop)
+	}
+}
+
 func TestSnapTextBoundary(t *testing.T) {
 	// Use a non-zero origin and a second column with no whitespace, proving
 	// that the search stays inside both the page and the selected column.

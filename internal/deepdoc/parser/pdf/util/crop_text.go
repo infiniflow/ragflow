@@ -41,6 +41,17 @@ type TextCrop struct {
 	atTop, atBottom bool
 }
 
+// TextCanvasPixels bounds the stitched image even if line correction uses
+// every row in every render window.
+func TextCanvasPixels(crops []TextCrop) int64 {
+	width, height := 0, max(0, len(crops)-1)*sectionRasterGap
+	for _, c := range crops {
+		width = max(width, c.Window.Dx())
+		height += c.Window.Dy()
+	}
+	return int64(width) * int64(height)
+}
+
 // PixelCrop limits the search to 12 PDF points and the neighboring content.
 func (r TextRegion) PixelCrop(scale float64, bounds image.Rectangle) TextCrop {
 	if len(r.PageNumbers) != 1 {
@@ -50,12 +61,16 @@ func (r TextRegion) PixelCrop(scale float64, bounds image.Rectangle) TextCrop {
 		Min: image.Pt(int(r.Left*scale), int(r.Top*scale)),
 		Max: image.Pt(int(min(float64(bounds.Max.X), r.Right*scale)), int(min(float64(bounds.Max.Y), r.Bottom*scale))),
 	}.Intersect(bounds)
+	if body.Empty() {
+		return TextCrop{}
+	}
 	window := body
 	radius := int(math.Ceil(TextBoundaryRadius * scale))
-	window.Min.Y = max(bounds.Min.Y, int(r.MinTop*scale), body.Min.Y-radius)
+	// Neighbor limits can suppress expansion but must preserve the body.
+	window.Min.Y = max(bounds.Min.Y, int(min(float64(body.Min.Y), r.MinTop*scale)), body.Min.Y-radius)
 	window.Max.Y = min(bounds.Max.Y, body.Max.Y+radius)
 	if r.MaxBottom > 0 {
-		window.Max.Y = int(min(float64(window.Max.Y), r.MaxBottom*scale))
+		window.Max.Y = max(body.Max.Y, int(min(float64(window.Max.Y), r.MaxBottom*scale)))
 	}
 	return TextCrop{
 		Page: r.PageNumbers[0], Body: body, Window: window,
