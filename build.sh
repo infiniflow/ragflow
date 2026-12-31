@@ -11,9 +11,8 @@ NC='\033[0m' # No Color
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$SCRIPT_DIR"
 
-# EE (enterprise) build extensions - sourced so the OSS body below stays
-# untouched and merge conflicts against the EE branch are limited to this
-# single line plus the guarded hook call inside run_native_integration_tests.
+# Optional enterprise build extensions. The shared script also runs when
+# build_ee.sh is absent.
 [[ -f "${SCRIPT_DIR}/build_ee.sh" ]] && source "${SCRIPT_DIR}/build_ee.sh"
 # Version-keyed native-lib resolution: each native lib sits under a
 # v<version>/ subdir of the user cache (~/ragflow-native-libs/<lib>/v<version>/),
@@ -64,22 +63,27 @@ STRIP_SYMBOLS=""
 # dead-strip native static archives through the external linker.
 RELEASE_SIZE=""
 
-# Extra Go build tags appended to every build (comma separated). This tree
-# carries the enterprise sources, so RAGFLOW_GO_TAGS=ee selects them through the
-# //go:build ee constraints; without it the same command lines build the
-# community edition.
+# Extra Go tags supplied by the caller for builds and tests.
 EXTRA_GO_TAGS="${RAGFLOW_GO_TAGS:-}"
 GO_BUILD_TAGS="cgo,static,sonic"
-[ -n "$EXTRA_GO_TAGS" ] && GO_BUILD_TAGS="$GO_BUILD_TAGS,$EXTRA_GO_TAGS"
 # The go test calls below predate `go build`, so they spell tags both
 # comma-separated ("cgo,static") and space-separated ("cgo static
-# integration"). Both forms accept the extra tags, so keep one variant each.
+# integration"). Go rejects a single -tags list that mixes separators, so
+# normalize EXTRA_GO_TAGS to each form instead of assuming its spelling.
+EXTRA_TAGS_CANON="$(printf '%s' "$EXTRA_GO_TAGS" | tr ' ,' ',' | tr -s ',')"
+EXTRA_TAGS_CANON="${EXTRA_TAGS_CANON#,}"
+EXTRA_TAGS_CANON="${EXTRA_TAGS_CANON%,}"
 EXTRA_TAGS_COMMA=""
 EXTRA_TAGS_SPACE=""
-if [ -n "$EXTRA_GO_TAGS" ]; then
-    EXTRA_TAGS_COMMA=",$EXTRA_GO_TAGS"
-    EXTRA_TAGS_SPACE=" $EXTRA_GO_TAGS"
+if [ -n "$EXTRA_TAGS_CANON" ]; then
+    EXTRA_TAGS_COMMA=",${EXTRA_TAGS_CANON}"
+    EXTRA_TAGS_SPACE=" $(printf '%s' "$EXTRA_TAGS_CANON" | tr ',' ' ')"
 fi
+export EXTRA_TAGS_CANON
+if declare -F configure_ee_go_build_tags >/dev/null 2>&1; then
+    configure_ee_go_build_tags
+fi
+[ -n "$EXTRA_TAGS_COMMA" ] && GO_BUILD_TAGS="$GO_BUILD_TAGS${EXTRA_TAGS_COMMA}"
 
 # Native static library settings. These are the user-cache paths (~/ragflow-native-libs/).
 # Each lib lives under a version-keyed subdir (v<version>/) placed there by
@@ -2176,10 +2180,7 @@ run_native_integration_tests() {
       go test -tags "cgo static integration fetch_testdata${EXTRA_TAGS_SPACE}" -race -count=1 \
       ./internal/deepdoc/parser/pdf/inference/native_analyzer/... )
 
-    # EE build extensions hook (build_ee.sh, sourced near the top of this
-    # script). Guarded so an empty/absent build_ee.sh is a safe no-op on the
-    # OSS path; the EE build defines run_ee_native_integration_tests to run its
-    # own native integration/parity tests at this point.
+    # Optional hook for additional native integration tests.
     if declare -F run_ee_native_integration_tests >/dev/null 2>&1; then
         run_ee_native_integration_tests
     fi
@@ -2327,7 +2328,7 @@ DEPENDENCIES:
     - Rust/cargo: required when building Infinity from a source checkout.
 
 ENVIRONMENT:
-    RAGFLOW_GO_TAGS=ee      # build the enterprise sources
+    RAGFLOW_GO_TAGS=...     # extra Go build and test tags
     RAGFLOW_CMAKE_ARGS=...  # extra configure flags for the Windows tokenizer
 
     # The binaries look for analyzer dictionaries at bin/resource.

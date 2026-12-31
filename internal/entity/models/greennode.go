@@ -86,33 +86,15 @@ type greenNodeModelEntry struct {
 // instance) falls back to name-based inference, which the catalog can still
 // override.
 func (m *GreenNodeModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
-	if err := m.baseModel.APIConfigCheck(apiConfig); err != nil {
-		return nil, err
-	}
-	url, err := m.baseModel.EndpointURL(apiConfig, m.baseModel.URLSuffix.Models)
+	inventory, err := fetchModelEntries[greenNodeModelEntry](ctx, &m.baseModel, apiConfig, requireModelData)
 	if err != nil {
 		return nil, err
 	}
-	body, err := m.baseModel.doGetRequest(ctx, url, apiConfig, nonStreamCallTimeout)
-	if err != nil {
-		return nil, err
-	}
-
-	var envelope struct {
-		Data []greenNodeModelEntry `json:"data"`
-	}
-	if err = json.Unmarshal(body, &envelope); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
-	}
-	if envelope.Data == nil {
-		return nil, fmt.Errorf("invalid models list format")
-	}
-
 	// ParseListModel adds the catalog's limits and embedding metadata for
 	// known ids; the types are then set here from the gateway.
-	entries := make([]greenNodeModelEntry, 0, len(envelope.Data))
-	list := ModelList{Models: make([]ModelListItem, 0, len(envelope.Data))}
-	for _, entry := range envelope.Data {
+	entries := make([]greenNodeModelEntry, 0, len(inventory))
+	list := ModelList{Models: make([]ModelListItem, 0, len(inventory))}
+	for _, entry := range inventory {
 		entry.ID = strings.TrimSpace(entry.ID)
 		if entry.ID == "" {
 			continue

@@ -291,6 +291,7 @@ func mentionOf(entity map[string]any) int {
 	return 1
 }
 
+// toStrings normalizes JSON-decoded string slices for payload helpers.
 func toStrings(v any) []string {
 	switch x := v.(type) {
 	case []string:

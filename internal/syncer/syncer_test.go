@@ -30,6 +30,7 @@ import (
 	syncerconnector "ragflow/internal/syncer/connector"
 	connectormock "ragflow/internal/syncer/connector/mock"
 	"ragflow/internal/testutil"
+	"ragflow/internal/transaction"
 	"strings"
 	"sync"
 	"testing"
@@ -142,6 +143,7 @@ type fakeTaskHandle struct {
 
 func (h *fakeTaskHandle) GetMessage() common.TaskMessage { return h.msg }
 func (h *fakeTaskHandle) Subject() string                { return "" }
+func (h *fakeTaskHandle) LastDelivery() bool             { return false }
 func (h *fakeTaskHandle) Ack() error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -2634,7 +2636,7 @@ func TestWebDAVResumedOlderTaskKeepsFreshScanRetry(t *testing.T) {
 		t.Fatalf("seed task-c retry set: %v", err)
 	}
 
-	if err := dao.NewConnectorDAO().ResumeFailedSyncTask(t.Context(), db, "conn-1", "kb-1", "task-a"); err != nil {
+	if err := transaction.ResumeFailedSyncTask(t.Context(), db, "conn-1", "kb-1", "task-a"); err != nil {
 		t.Fatalf("resume failed task: %v", err)
 	}
 	taskDAO := dao.NewSyncTaskDAO(db)

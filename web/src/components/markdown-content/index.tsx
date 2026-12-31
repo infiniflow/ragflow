@@ -25,7 +25,6 @@ import { citationMarkerReg } from '@/utils/citation-utils';
 import { getExtension } from '@/utils/document-util';
 import { supportsSourceLocate } from '@/utils/source-locate';
 import { getDirAttribute } from '@/utils/text-direction';
-import * as HoverCardPrimitive from '@radix-ui/react-hover-card';
 import DOMPurify from 'dompurify';
 import {
   createContext,
@@ -69,6 +68,7 @@ import {
   HoverCardTrigger,
 } from '../ui/hover-card';
 import styles from './index.module.less';
+import { CitationBadgeClassName } from './reference-utils';
 import { ReasoningSegment, splitReasoningSegments } from './reasoning-segment';
 import { splitMarkdownBlocks } from './split-markdown-blocks';
 import { StreamingText } from './streaming-text';
@@ -464,16 +464,12 @@ const MarkdownContent = ({
                     : undefined
                 }
               >
-                <bdi className="text-text-secondary bg-bg-card rounded-2xl px-1 mx-1 text-nowrap inline-block">
-                  [{chunkIndex + 1}]
-                </bdi>
+                <bdi className={CitationBadgeClassName}>[{chunkIndex + 1}]</bdi>
               </HoverCardTrigger>
               {hasReference && (
-                <HoverCardPrimitive.Portal>
-                  <HoverCardContent className="max-w-3xl">
-                    {getPopoverContent(chunkIndex)}
-                  </HoverCardContent>
-                </HoverCardPrimitive.Portal>
+                <HoverCardContent className="max-w-3xl">
+                  {getPopoverContent(chunkIndex)}
+                </HoverCardContent>
               )}
             </HoverCard>
           );

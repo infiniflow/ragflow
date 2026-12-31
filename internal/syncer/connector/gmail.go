@@ -920,7 +920,8 @@ func isGoogleRateLimited(err error) bool {
 	}
 	for _, reason := range googleErrorReasons(httpErr.body) {
 		switch reason {
-		case "rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded", "dailyLimitExceeded", "RESOURCE_EXHAUSTED":
+		case "rateLimitExceeded", "userRateLimitExceeded", "sharingRateLimitExceeded", "quotaExceeded", "dailyLimitExceeded", "RESOURCE_EXHAUSTED":
+			return true
 		}
 	}
 	return false

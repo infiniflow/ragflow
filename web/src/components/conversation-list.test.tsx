@@ -49,6 +49,28 @@ describe('ConversationList', () => {
     ).toHaveAttribute('data-selected', 'false');
   });
 
+  it('renders optional relative time descriptions while keeping the button accessible name', () => {
+    render(
+      <TooltipProvider>
+        <ConversationList
+          items={conversations}
+          label="Conversations"
+          onSelect={jest.fn()}
+          getDescription={(item) =>
+            item.id === 'session-1' ? '2 hours ago' : undefined
+          }
+        />
+      </TooltipProvider>,
+    );
+
+    expect(screen.getByRole('button', { name: 'Alpha' })).toHaveTextContent(
+      '2 hours ago',
+    );
+    expect(screen.getByRole('button', { name: 'Beta' })).toHaveTextContent(
+      /^Beta$/,
+    );
+  });
+
   it('returns the session id and temporary state when selected', () => {
     const onSelect = jest.fn();
     render(

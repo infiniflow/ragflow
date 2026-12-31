@@ -99,7 +99,9 @@ func installGoldenSeams(t *testing.T, cap *goldenRouteCapture, uuids map[string]
 	isUnlimitedOCRLayoutModelID = probe("unlimited-ocr-2")
 	isMonkeyOCRLayoutModelID = probe("monkeyocr")
 	isMonkeyOCRv2LayoutModelID = probe("monkeyocrv2")
-	selectedPDFOCRProvider = func(_ context.Context, _ *gorm.DB, _, selector string) string { return ocrProviders[selector] }
+	selectedPDFOCRProvider = func(_ context.Context, _ *gorm.DB, _, selector string) (string, error) {
+		return ocrProviders[selector], nil
+	}
 
 	// Replace every execution adapter with a stub that records which backend
 	// was selected and the modelRef it received, then returns a sentinel in

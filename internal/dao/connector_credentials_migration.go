@@ -19,12 +19,11 @@ package dao
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"ragflow/internal/common"
-	"ragflow/internal/entity"
 	"ragflow/internal/migration/progress"
 
 	"go.uber.org/zap"
@@ -105,15 +104,9 @@ func updateConnectorConfigIfUnchanged(ctx context.Context, db *gorm.DB, id, oldC
 		result := db.WithContext(ctx).Table("connector").Where("id = ? AND config = ?", id, oldConfig).Update("config", newConfig)
 		return result.RowsAffected == 1, result.Error
 	}
-	var updated bool
-	err := WithConnectorRevisionLock(ctx, db, id, -1, func(tx *gorm.DB, connector *entity.Connector) error {
-		result := tx.Table("connector").Where("id = ? AND config = ?", id, oldConfig).
-			Updates(map[string]interface{}{"config": newConfig, "config_revision": connector.ConfigRevision + 1})
-		updated = result.RowsAffected == 1
-		return result.Error
-	})
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return false, nil
-	}
-	return updated, err
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	result := db.WithContext(ctx).Table("connector").Where("id = ? AND config = ?", id, oldConfig).
+		Updates(map[string]interface{}{"config": newConfig, "config_revision": gorm.Expr("config_revision + 1")})
+	return result.RowsAffected == 1, result.Error
 }

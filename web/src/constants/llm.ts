@@ -40,6 +40,7 @@ export enum LLMFactory {
   Groq = 'Groq',
   OpenRouter = 'OpenRouter',
   LocalAI = 'LocalAI',
+  Lebrel = 'Lebrel',
   StepFun = 'StepFun',
   NVIDIA = 'NVIDIA',
   LMStudio = 'LM-Studio',
@@ -113,6 +114,7 @@ export enum LLMFactory {
   FunASR = 'FunASR',
   AIMLAPI = 'aimlapi.com',
   GreenPT = 'GreenPT',
+  GutsVerse = 'Guts Verse',
   Synthorai = 'Synthorai',
   RadeonCloud = 'Radeon Cloud',
   ApiRoute = 'API-Route',
@@ -153,6 +155,8 @@ export enum LLMFactory {
   AMDTokenLab = 'AMD Token Lab',
   BF16 = 'BF16',
   Airub = 'airub',
+  Flatkey = 'Flatkey',
+  BeatAPI = 'BeatAPI',
 }
 
 // Please lowercase the file name
@@ -177,6 +181,7 @@ export const IconMap = {
   [LLMFactory.Groq]: 'groq-next',
   [LLMFactory.OpenRouter]: 'open-router',
   [LLMFactory.LocalAI]: 'local-ai',
+  [LLMFactory.Lebrel]: 'lebrel',
   [LLMFactory.StepFun]: 'stepfun',
   [LLMFactory.NVIDIA]: 'nvidia',
   [LLMFactory.LMStudio]: 'lm-studio',
@@ -245,6 +250,7 @@ export const IconMap = {
   [LLMFactory.FunASR]: 'funasr',
   [LLMFactory.AIMLAPI]: 'aimlapi',
   [LLMFactory.GreenPT]: 'greenpt',
+  [LLMFactory.GutsVerse]: 'gutsverse',
   [LLMFactory.Synthorai]: 'synthorai',
   [LLMFactory.RadeonCloud]: 'radeon-cloud',
   [LLMFactory.ApiRoute]: 'apiroute',
@@ -284,6 +290,8 @@ export const IconMap = {
   [LLMFactory.AMDTokenLab]: 'amd-tokenlab',
   [LLMFactory.BF16]: 'bf16',
   [LLMFactory.Airub]: 'airub',
+  [LLMFactory.Flatkey]: 'flatkey',
+  [LLMFactory.BeatAPI]: 'beatapi',
 };
 
 /**
@@ -324,6 +332,7 @@ export const APIMapUrl = {
   [LLMFactory.OpenAI]: 'https://platform.openai.com/api-keys',
   [LLMFactory.AIMLAPI]: 'https://aimlapi.com/app/keys',
   [LLMFactory.GreenPT]: 'https://greenpt.ai',
+  [LLMFactory.GutsVerse]: 'https://gutsverse.com/console',
   [LLMFactory.Synthorai]: 'https://synthorai.io',
   [LLMFactory.ApiRoute]: 'https://www.api-route.com',
   [LLMFactory.DaoXE]: 'https://daoxe.com',
@@ -366,6 +375,9 @@ export const APIMapUrl = {
     'https://developer.amd.com.cn/login?source=W0f8Cqd9b&returnUrl=https%3A%2F%2Fdeveloper.amd.com.cn%2Fradeon%2Ftokenfactory',
   [LLMFactory.BF16]: 'https://bf16.ai/dashboard/keys',
   [LLMFactory.Airub]: 'https://airub.ru/connect',
+  [LLMFactory.Flatkey]:
+    'https://console.flatkey.ai/sign-up?redirect=/keys&utm_source=ragflow',
+  [LLMFactory.BeatAPI]: 'https://beatapi.io/dashboard/apikeys',
   [LLMFactory.MWS]:
     'https://mws.ru/docs/cloud-platform/gpt/general/inference-text.html',
   [LLMFactory.Anthropic]: 'https://console.anthropic.com/settings/keys',
@@ -436,6 +448,7 @@ export const APIMapUrl = {
   [LLMFactory.Ollama]: 'https://ollama.com',
   [LLMFactory.Xinference]: 'https://github.com/xorbitsai/inference',
   [LLMFactory.LocalAI]: 'https://localai.io',
+  [LLMFactory.Lebrel]: 'https://lebrel.ai/dashboard#keys',
   [LLMFactory.LMStudio]: 'https://lmstudio.ai',
   [LLMFactory.LeptonAI]: 'https://lepton.ai',
   [LLMFactory.PerfXCloud]: 'https://www.perfxcloud.cn',

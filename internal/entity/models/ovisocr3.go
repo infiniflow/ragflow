@@ -76,11 +76,11 @@ func ovisOCR3RunesAfterTable(text string) int {
 }
 
 func ovisOCR3Markdown(text string) string {
-	return cleanOvisOCRMarkdown("OvisOCR3", text)
+	text = strings.TrimSpace(ovisOCR3Region.ReplaceAllString(text, ""))
+	return collapseOvisRepeatedTail("OvisOCR3", text)
 }
 
-func cleanOvisOCRMarkdown(provider, text string) string {
-	text = strings.TrimSpace(ovisOCR3Region.ReplaceAllString(text, ""))
+func collapseOvisRepeatedTail(provider, text string) string {
 	// Use the model card's repeated-tail thresholds on Unicode characters.
 	if len(text) < 8000 {
 		return text

@@ -36,6 +36,10 @@ type ocrBlockTransform func(lines []string, i int) ([]string, int, bool)
 // preserving fenced code blocks (including inside blockquotes), indented code
 // lines, and inline backtick code spans verbatim.
 func normalizeOCRMarkdown(text string, transform ocrBlockTransform) string {
+	return normalizeOCRMarkdownWithProse(text, transform, nil)
+}
+
+func normalizeOCRMarkdownWithProse(text string, transform ocrBlockTransform, proseTransform func(string) string) string {
 	lines := strings.Split(text, "\n")
 	var out []string
 	var prose []string
@@ -43,7 +47,7 @@ func normalizeOCRMarkdown(text string, transform ocrBlockTransform) string {
 		if len(prose) == 0 {
 			return
 		}
-		out = append(out, normalizeInlineMath(strings.Join(prose, "\n")))
+		out = append(out, normalizeInlineProse(strings.Join(prose, "\n"), proseTransform))
 		prose = prose[:0]
 	}
 
@@ -154,8 +158,12 @@ func isMarkdownListMarker(trimmed string) bool {
 }
 
 func normalizeInlineMath(prose string) string {
+	return normalizeInlineProse(prose, nil)
+}
+
+func normalizeInlineProse(prose string, extra func(string) string) string {
 	if !strings.ContainsRune(prose, '`') {
-		return replaceMathDelimiters(prose)
+		return applyProseTransforms(prose, extra)
 	}
 	var out strings.Builder
 	plainStart := 0
@@ -170,13 +178,36 @@ func normalizeInlineMath(prose string) string {
 			i += ticks
 			continue
 		}
-		out.WriteString(replaceMathDelimiters(prose[plainStart:i]))
+		out.WriteString(applyProseTransforms(prose[plainStart:i], extra))
 		out.WriteString(prose[i:end])
 		i = end
 		plainStart = end
 	}
-	out.WriteString(replaceMathDelimiters(prose[plainStart:]))
+	out.WriteString(applyProseTransforms(prose[plainStart:], extra))
 	return out.String()
+}
+
+func applyProseTransforms(text string, extra func(string) string) string {
+	if extra != nil {
+		text = extra(text)
+	}
+	return replaceMathDelimiters(text)
+}
+
+func trimOuterBlankLines(text string) string {
+	lines := strings.Split(text, "\n")
+	start := 0
+	for start < len(lines) && strings.TrimSpace(lines[start]) == "" {
+		start++
+	}
+	end := len(lines)
+	for end > start && strings.TrimSpace(lines[end-1]) == "" {
+		end--
+	}
+	if start >= end {
+		return ""
+	}
+	return strings.Join(lines[start:end], "\n")
 }
 
 func countRun(s string, start int, ch byte) int {

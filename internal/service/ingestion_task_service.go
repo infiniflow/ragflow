@@ -115,6 +115,10 @@ func (e *InvalidTaskTransitionError) Error() string {
 	return fmt.Sprintf("task %s status cannot transition from %s to %s", e.TaskID, e.From, e.To)
 }
 
+// ErrTaskRunReplaced reports that a re-parse bound the task to a newer run, so
+// the caller's run may no longer settle it.
+var ErrTaskRunReplaced = errors.New("ingestion task has moved to another run")
+
 type TaskStatusConflictError struct {
 	TaskID        string
 	ExpectedFrom  string
@@ -430,7 +434,8 @@ func (s *IngestionTaskService) RemoveMany(ctx context.Context, tasks []string, o
 
 // TransitionTaskToRunning performs only the task-state transition required
 // before worker identity validation. It intentionally does not reset the
-// document or advance a pipeline log.
+// document or advance a pipeline log. A STOPPING task is returned as is: only
+// the caller knows whether a worker still owns it and will settle the stop.
 func (s *IngestionTaskService) TransitionTaskToRunning(ctx context.Context, taskID string) (*entity.IngestionTask, error) {
 	task, err := s.GetTask(ctx, taskID)
 	if err != nil {
@@ -443,14 +448,7 @@ func (s *IngestionTaskService) TransitionTaskToRunning(ctx context.Context, task
 			return nil, err
 		}
 		return task, nil
-	case common.STOPPING:
-		// Finalize through the shared path so a redelivered stop task also
-		// resets document.progress to -1, exactly like startup recovery.
-		if err := s.FinalizeStoppingTask(ctx, taskID); err != nil {
-			return nil, err
-		}
-		return s.GetTask(ctx, taskID)
-	case common.RUNNING, common.COMPLETED, common.STOPPED, common.FAILED:
+	case common.RUNNING, common.STOPPING, common.COMPLETED, common.STOPPED, common.FAILED:
 		return task, nil
 	default:
 		return task, fmt.Errorf("task %s has unsupported status %s", taskID, task.Status)
@@ -793,64 +791,62 @@ func (s *IngestionTaskService) PrepareDocumentTaskForCleanup(ctx context.Context
 	}
 }
 
-func (s *IngestionTaskService) MarkCompleted(ctx context.Context, taskID string) error {
+// transitionRun moves a task to the given status on behalf of one run. It
+// returns ErrTaskRunReplaced when the task is bound to another run, and a nil
+// task when the run is already terminal. An empty pipelineLogID skips the run
+// check, for tasks that carry no run identity.
+func (s *IngestionTaskService) transitionRun(ctx context.Context, taskID, pipelineLogID, to string) (*entity.IngestionTask, error) {
 	task, err := s.GetTask(ctx, taskID)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if task.Status == common.COMPLETED || task.Status == common.STOPPED || task.Status == common.FAILED {
-		return nil // already terminal, idempotent — mirrors MarkStopped
+	if pipelineLogID != "" && (task.PipelineLogID == nil || *task.PipelineLogID != pipelineLogID) {
+		return nil, fmt.Errorf("task %s, run %s: %w", taskID, pipelineLogID, ErrTaskRunReplaced)
 	}
-	updated, err := s.transition(ctx, taskID, common.COMPLETED)
-	if err != nil {
+	if isTerminalIngestionTask(task.Status) {
+		return nil, nil
+	}
+	return s.transitionToWithRun(ctx, dao.DB, task, []string{task.Status}, to, pipelineLogID)
+}
+
+// MarkCompleted transitions the run's task to COMPLETED. It is a no-op when the
+// task is already terminal.
+func (s *IngestionTaskService) MarkCompleted(ctx context.Context, taskID, pipelineLogID string) error {
+	updated, err := s.transitionRun(ctx, taskID, pipelineLogID, common.COMPLETED)
+	if err != nil || updated == nil {
 		return err
 	}
 	s.emitLifecycleEvent(ctx, updated, common.COMPLETED, "")
 	return nil
 }
 
-// MarkFailed transitions a task to FAILED and emits a lifecycle event carrying
-// the terminal reason. This is the public entry point used by the ingestor,
-// which has the failure reason (timeout/panic/run-identity error) available at
-// the call site. Causes preserve structured classification independently of
-// the event's ErrorInfo text.
-func (s *IngestionTaskService) MarkFailed(ctx context.Context, taskID, reason string, causes ...error) error {
-	return s.markFailed(ctx, taskID, reason, causes...)
-}
-
-// markFailed transitions a task to FAILED and emits a lifecycle event carrying
-// the terminal reason. The public MarkFailed forwards the reason supplied by
-// the ingestor (timeout/panic/run-identity error); internal paths such as
-// settlePublishFailure pass an explicit reason too.
-func (s *IngestionTaskService) markFailed(ctx context.Context, taskID, reason string, causes ...error) error {
-	task, err := s.GetTask(ctx, taskID)
-	if err != nil {
-		return err
-	}
-	if task.Status == common.FAILED || task.Status == common.COMPLETED || task.Status == common.STOPPED {
-		return nil // already terminal, idempotent — mirrors MarkStopped
-	}
-	updated, err := s.transition(ctx, taskID, common.FAILED)
-	if err != nil {
+// MarkFailed transitions the run's task to FAILED and emits a lifecycle event
+// carrying the terminal reason. It is a no-op when the task is already
+// terminal. Causes preserve structured classification independently of the
+// event's ErrorInfo text.
+func (s *IngestionTaskService) MarkFailed(ctx context.Context, taskID, pipelineLogID, reason string, causes ...error) error {
+	updated, err := s.transitionRun(ctx, taskID, pipelineLogID, common.FAILED)
+	if err != nil || updated == nil {
 		return err
 	}
 	s.emitLifecycleEvent(ctx, updated, common.FAILED, reason, causes...)
 	return nil
 }
 
-// MarkStopped transitions the task from STOPPING to STOPPED (terminal).
-// Idempotent: returns nil if the task is already in a terminal state
-// (STOPPED, COMPLETED, or FAILED).
-func (s *IngestionTaskService) MarkStopped(ctx context.Context, taskID string) error {
+// MarkStopped transitions the run's task to STOPPED, passing through STOPPING
+// when it is still RUNNING. It is a no-op when the task is already terminal.
+func (s *IngestionTaskService) MarkStopped(ctx context.Context, taskID, pipelineLogID string) error {
 	task, err := s.GetTask(ctx, taskID)
 	if err != nil {
 		return err
 	}
-	if task.Status == common.STOPPED || task.Status == common.COMPLETED || task.Status == common.FAILED {
-		return nil
+	if task.Status == common.RUNNING {
+		if _, err = s.transitionRun(ctx, taskID, pipelineLogID, common.STOPPING); err != nil {
+			return err
+		}
 	}
-	updated, err := s.transition(ctx, taskID, common.STOPPED)
-	if err != nil {
+	updated, err := s.transitionRun(ctx, taskID, pipelineLogID, common.STOPPED)
+	if err != nil || updated == nil {
 		return err
 	}
 	s.emitLifecycleEvent(ctx, updated, common.STOPPED, "")
@@ -1341,7 +1337,11 @@ func (s *IngestionTaskService) settlePublishFailure(ctx context.Context, task *e
 	if task == nil {
 		return
 	}
-	if err := s.markFailed(ctx, task.ID, "Task publish failed."); err != nil {
+	pipelineLogID := ""
+	if task.PipelineLogID != nil {
+		pipelineLogID = *task.PipelineLogID
+	}
+	if err := s.MarkFailed(ctx, task.ID, pipelineLogID, "Task publish failed."); err != nil {
 		common.Error(fmt.Sprintf("mark task %s failed after publish failure", task.ID), err)
 		return
 	}

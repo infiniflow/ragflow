@@ -47,5 +47,9 @@ func (m *ovisOCR2Model) VerifyOCRConnection(ctx context.Context, config *APIConf
 }
 
 func ovisOCR2Markdown(text string) string {
-	return normalizeOCRMarkdown(cleanOvisOCRMarkdown("OvisOCR2", text), nil)
+	text = normalizeOCRMarkdownWithProse(text, nil, func(s string) string {
+		return ovisOCR3Region.ReplaceAllString(s, "")
+	})
+	text = trimOuterBlankLines(text)
+	return collapseOvisRepeatedTail("OvisOCR2", text)
 }

@@ -26,3 +26,15 @@
  * for choosing between private and team ownership.
  */
 export const showPermissionField = true;
+
+/**
+ * Whether graph artifacts support editing interactions: relation clicks filter
+ * chunks and entities without chunk lineage clear the chunk filter.
+ */
+export const graphEditEnabled = false;
+
+/**
+ * Whether the artifacts page opens the first view with compiled data instead of
+ * always defaulting to the wiki view.
+ */
+export const autoSelectFirstAvailableView = false;

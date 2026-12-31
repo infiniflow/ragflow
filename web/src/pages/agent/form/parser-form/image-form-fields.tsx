@@ -59,6 +59,7 @@ const ImageOcrProviders = [
   'XiaomiOCR',
   'OvisOCR2',
   'OvisOCR3',
+  'Xinference',
 ];
 const DeepDocProvider = 'DeepDoc';
 const DeepDocBuiltIn = 'deepdoc';

@@ -333,6 +333,11 @@ func TestWholePageOCRMarkdownPreservesCodeContexts(t *testing.T) {
 			want:  "- outer\n    - inner $x+y$",
 		},
 		{
+			name:  "leading indented code block",
+			input: "    \\(literal\\)\n\t\\[tabbed\\]\n\nOutro \\(x\\)",
+			want:  "    \\(literal\\)\n\t\\[tabbed\\]\n\nOutro $x$",
+		},
+		{
 			name:  "standalone fences and HTML table",
 			input: "<table><tr><td>\\(x+y\\)</td></tr></table>\n\n```tex\n\\(fenced\\)\n```\n\n~~~text\n\\[tilde\\]\n~~~",
 			want:  "<table><tr><td>$x+y$</td></tr></table>\n\n```tex\n\\(fenced\\)\n```\n\n~~~text\n\\[tilde\\]\n~~~",
@@ -357,6 +362,11 @@ func TestOvisOCR2MarkdownBboxAndRepeatedTail(t *testing.T) {
 	mixed := "# Title\n\nEnergy \\(E=mc^2\\)\n\n" + region
 	if got := ovisOCR2Markdown(mixed); got != "# Title\n\nEnergy $E=mc^2$" {
 		t.Fatalf("mixed page = %q, want %q", got, "# Title\n\nEnergy $E=mc^2$")
+	}
+	inCode := "Use `" + region + "` in prose.\n\n```html\n" + region + "\n```\n\n" + region
+	wantInCode := "Use `" + region + "` in prose.\n\n```html\n" + region + "\n```"
+	if got := ovisOCR2Markdown(inCode); got != wantInCode {
+		t.Fatalf("bbox in code contexts = %q, want %q", got, wantInCode)
 	}
 
 	logs := observePageOCRLogs(t)

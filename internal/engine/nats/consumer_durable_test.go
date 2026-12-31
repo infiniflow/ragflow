@@ -243,3 +243,26 @@ func TestTaskConsumerMaxDeliverMatchesIngestorLimit(t *testing.T) {
 		t.Fatalf("MaxDeliver = %d, want common.TaskMaxDeliver = %d", got, common.TaskMaxDeliver)
 	}
 }
+
+// LastDelivery must be true on exactly the delivery after which the broker
+// gives up: earlier would fail a task that can still be retried, and never
+// would leave it RUNNING.
+func TestTaskHandleReportsLastDelivery(t *testing.T) {
+	queue := newTaskQueue(t)
+	publishTask(t, queue, "poison")
+	for delivery := 1; delivery <= common.TaskMaxDeliver; delivery++ {
+		handle := pollForTask(t, queue, 10*time.Second)
+		if handle == nil {
+			t.Fatalf("delivery %d never arrived", delivery)
+		}
+		if got, want := handle.LastDelivery(), delivery == common.TaskMaxDeliver; got != want {
+			t.Fatalf("delivery %d: LastDelivery() = %v, want %v", delivery, got, want)
+		}
+		if err := handle.Nack(); err != nil {
+			t.Fatalf("nack delivery %d: %v", delivery, err)
+		}
+	}
+	if handle := pollForTask(t, queue, 2*time.Second); handle != nil {
+		t.Fatal("the broker delivered the task again after its last delivery")
+	}
+}
