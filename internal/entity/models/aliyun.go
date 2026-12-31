@@ -658,23 +658,9 @@ func (a *AliyunModel) TranscribeAudio(ctx context.Context, modelName *string, fi
 	// when this header is present; without it the request fails as a URL error.
 	req.Header.Set("X-DashScope-OssResourceResolve", "enable")
 
-	resp, err := a.baseModel.httpClient.Do(req)
+	body, err := a.baseModel.sendRequest(req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, err := readModelErrorBody(resp.Body)
-		if err != nil {
-			return nil, fmt.Errorf("API request failed with status %d; failed to read error response: %w", resp.StatusCode, err)
-		}
-		return nil, &APIStatusError{Status: resp.StatusCode, Body: string(body)}
-	}
-
-	body, err := readModelResponseBody(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
+		return nil, err
 	}
 
 	var parsed aliyunASRResponse
