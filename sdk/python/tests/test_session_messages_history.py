@@ -54,13 +54,18 @@ def test_empty_messages_clears_greeting():
 
 def test_no_history_keeps_greeting_in_both_fields():
     session = make_session({})
-    assert session.messages == [{"role": "assistant", "content": "Hi! I am your assistant, can I help you?"}]
+    assert session.messages == [
+        {"role": "assistant", "content": "Hi! I am your assistant, can I help you?"}
+    ]
     assert session.message == session.messages
 
 
 def make_chat_session(history):
     rag = MagicMock()
-    rag.post.return_value.json.return_value = {"code": 0, "data": {"id": "m1", "answer": "Answer", "reference": {}}}
+    rag.post.return_value.json.return_value = {
+        "code": 0,
+        "data": {"id": "m1", "answer": "Answer", "reference": {}},
+    }
     return Session(rag, {"id": "session-1", "chat_id": "chat-1", "message": history})
 
 
@@ -80,7 +85,11 @@ def test_ask_does_not_duplicate_user_message_already_in_history():
     history = [*HISTORY, {"role": "user", "content": "New question"}]
     session = make_chat_session(history)
     list(session.ask("New question", stream=False))
-    assert [m for m in session.messages if m == {"role": "user", "content": "New question"}] == [{"role": "user", "content": "New question"}]
+    assert [
+        m
+        for m in session.messages
+        if m == {"role": "user", "content": "New question"}
+    ] == [{"role": "user", "content": "New question"}]
     assert session.messages[-1] == {"role": "assistant", "content": "Answer"}
 
 
@@ -107,7 +116,10 @@ def test_ask_accumulates_agent_deltas_into_history():
 
 def test_ask_records_effective_agent_query_override():
     rag = MagicMock()
-    rag.post.return_value.json.return_value = {"code": 0, "data": {"id": "m1", "content": "Reply", "reference": {}}}
+    rag.post.return_value.json.return_value = {
+        "code": 0,
+        "data": {"id": "m1", "content": "Reply", "reference": {}},
+    }
     session = Session(rag, {"id": "session-1", "agent_id": "agent-1", "messages": []})
     list(session.ask("original", query="actual", stream=False))
     assert session.messages == [
@@ -121,7 +133,9 @@ def test_ask_records_effective_agent_query_override():
         b'data:{"event":"message","data":{"content":"Streamed","reference":[]}}',
         b'data:{"event":"message_end","data":{"content":"","reference":[]}}',
     ]
-    stream_session = Session(rag_stream, {"id": "session-1", "agent_id": "agent-1", "messages": []})
+    stream_session = Session(
+        rag_stream, {"id": "session-1", "agent_id": "agent-1", "messages": []}
+    )
     list(stream_session.ask(query="only-kwarg", stream=True))
     assert stream_session.messages == [
         {"role": "user", "content": "only-kwarg"},
@@ -141,7 +155,10 @@ def test_ask_skips_history_for_foreign_session_id():
         b'data:{"event":"message","data":{"content":"Foreign reply","reference":[]}}',
         b'data:{"event":"message_end","data":{"content":"","reference":[]}}',
     ]
-    agent_session = Session(rag_stream, {"id": "session-1", "agent_id": "agent-1", "messages": list(HISTORY)})
+    agent_session = Session(
+        rag_stream,
+        {"id": "session-1", "agent_id": "agent-1", "messages": list(HISTORY)},
+    )
     list(agent_session.ask("Foreign stream", session_id="other-session", stream=True))
     assert agent_session.messages == HISTORY
     assert agent_session.message == HISTORY
