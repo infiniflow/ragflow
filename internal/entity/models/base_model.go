@@ -26,6 +26,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
 	"ragflow/internal/common"
 	"ragflow/internal/engine/clickhouse"
 	"sort"
@@ -290,6 +291,28 @@ func (b *BaseModel) doRequest(ctx context.Context, url string, apiConfig *APICon
 	}
 
 	return body, nil
+}
+
+// newTimedGETRequest appends query parameters to endpoint and builds a GET
+// request bound to a nonStreamCallTimeout child context. The caller must call
+// the returned cancel function once the request completes.
+func newTimedGETRequest(ctx context.Context, endpoint string, query url.Values) (*http.Request, context.CancelFunc, error) {
+	reqURL := endpoint
+	if encoded := query.Encode(); encoded != "" {
+		if strings.Contains(reqURL, "?") {
+			reqURL += "&" + encoded
+		} else {
+			reqURL += "?" + encoded
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, nonStreamCallTimeout)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	if err != nil {
+		cancel()
+		return nil, nil, fmt.Errorf("failed to create request: %w", err)
+	}
+	return req, cancel, nil
 }
 
 // doGetRequest sends a GET request and returns the response body.

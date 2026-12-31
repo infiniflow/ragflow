@@ -157,10 +157,23 @@ func TestCohereEmbedInputTypeFollowsQuery(t *testing.T) {
 // TestVoyageEmbedInputTypeFollowsQuery pins Python VoyageEmbed: encode sends
 // input_type="document", encode_queries sends "query".
 
-func TestCohereListModelsFollowsPagination(t *testing.T) {
+func runCohereListModelsTest(t *testing.T, handler http.HandlerFunc) ([]ListModelResponse, error) {
+	t.Helper()
 	withSSRFBypass(t)
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	m := NewCoHereModel(
+		map[string]string{"default": srv.URL},
+		URLSuffix{Chat: "v2/chat", Models: "v1/models"},
+	)
+	key := "k"
+	return m.ListModels(context.Background(), &APIConfig{ApiKey: &key})
+}
+
+func TestCohereListModelsFollowsPagination(t *testing.T) {
 	var tokens []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	got, err := runCohereListModelsTest(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/models" {
 			t.Errorf("path=%s", r.URL.Path)
 		}
@@ -179,15 +192,7 @@ func TestCohereListModelsFollowsPagination(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"models": []map[string]any{{"name": "rerank-v3.5"}},
 		})
-	}))
-	defer srv.Close()
-
-	m := NewCoHereModel(
-		map[string]string{"default": srv.URL},
-		URLSuffix{Chat: "v2/chat", Models: "v1/models"},
-	)
-	key := "k"
-	got, err := m.ListModels(context.Background(), &APIConfig{ApiKey: &key})
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,23 +205,14 @@ func TestCohereListModelsFollowsPagination(t *testing.T) {
 }
 
 func TestCohereListModelsRejectsRepeatedPageToken(t *testing.T) {
-	withSSRFBypass(t)
 	requests := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	got, err := runCohereListModelsTest(t, func(w http.ResponseWriter, r *http.Request) {
 		requests++
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"models":          []map[string]any{{"name": "command-a"}},
 			"next_page_token": "tok2",
 		})
-	}))
-	defer srv.Close()
-
-	m := NewCoHereModel(
-		map[string]string{"default": srv.URL},
-		URLSuffix{Chat: "v2/chat", Models: "v1/models"},
-	)
-	key := "k"
-	got, err := m.ListModels(context.Background(), &APIConfig{ApiKey: &key})
+	})
 	if err == nil || !strings.Contains(err.Error(), "repeated page token") {
 		t.Fatalf("got %v, err = %v; want repeated page token error", got, err)
 	}

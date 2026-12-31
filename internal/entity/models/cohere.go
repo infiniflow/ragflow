@@ -735,20 +735,11 @@ func (c *CoHereModel) listModelsPage(ctx context.Context, endpoint string, apiCo
 	if pageToken != "" {
 		query.Set("page_token", pageToken)
 	}
-	pageURL := endpoint
-	if strings.Contains(pageURL, "?") {
-		pageURL += "&" + query.Encode()
-	} else {
-		pageURL += "?" + query.Encode()
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, nonStreamCallTimeout)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(ctx, "GET", pageURL, nil)
+	req, cancel, err := newTimedGETRequest(ctx, endpoint, query)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return nil, err
 	}
+	defer cancel()
 
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", fmt.Sprintf("bearer %s", strings.TrimSpace(*apiConfig.ApiKey)))
