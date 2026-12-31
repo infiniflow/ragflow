@@ -769,7 +769,7 @@ func (r *SyncRunner) processDocument(ctx context.Context, taskContext dao.SyncTa
 	docID = resolved.DocID
 	if r.deleter != nil {
 		for _, obsoleteID := range resolved.ObsoleteIDs {
-			if err := r.deleter.DeleteDocument(ctx, obsoleteID); err != nil {
+			if err := r.deleter.DeleteDocument(service.WithDeletionScope(ctx, taskContext), obsoleteID); err != nil {
 				return service.DocumentUpsertResult{}, fmt.Errorf("delete obsolete document %s: %w", obsoleteID, err)
 			}
 		}

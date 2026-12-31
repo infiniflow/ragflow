@@ -41,6 +41,8 @@ type SyncState struct {
 	// Locator is the stored source path (source_locator). It is empty for
 	// documents whose bytes RAGFlow holds.
 	Locator string
+	// ChunkNum is the number of parsed chunks the document serves to retrieval.
+	ChunkNum int64
 }
 
 // ResolvedDocumentID contains legacy and new connector document IDs.
@@ -78,11 +80,12 @@ func (r *DocumentIDResolver) ListFingerprintsBySourceType(ctx context.Context, k
 	return r.store.ListFingerprintsBySourceType(ctx, kbID, sourceType)
 }
 
-// Resolve chooses the legacy ID when already present in the KB and returns
-// the stored state so callers can detect unchanged documents.
+// Resolve chooses the document that already represents the source in the KB and
+// returns its stored state so callers can detect unchanged documents.
 //
 // Three ID schemes are checked, oldest first, to handle documents imported
-// by earlier Python releases:
+// by earlier Python releases. When several exist, the oldest one with parsed
+// chunks wins, so retiring the others never removes the only searchable copy:
 //   - Hash128(sourceID) — Python v0.24.0–v0.25.1 stored raw hash128(external_id)
 //   - Hash128(connectorID+":"+sourceID) — Go and Python v0.27.1 legacy scheme
 //   - Hash128(kbID+":"+connectorID+":"+sourceID) — current scheme
@@ -100,20 +103,28 @@ func (r *DocumentIDResolver) Resolve(ctx context.Context, kbID, connectorID, sou
 		return ResolvedDocumentID{}, err
 	}
 
-	docID := newID
-	if _, ok := states[legacyID]; ok {
-		docID = legacyID
+	var existing []string
+	for _, candidate := range []string{oldestLegacyID, legacyID, newID} {
+		if _, ok := states[candidate]; ok {
+			existing = append(existing, candidate)
+		}
 	}
-	if _, ok := states[oldestLegacyID]; ok {
-		docID = oldestLegacyID
+
+	docID := newID
+	if len(existing) > 0 {
+		docID = existing[0]
+	}
+	for _, candidate := range existing {
+		if states[candidate].ChunkNum > 0 {
+			docID = candidate
+			break
+		}
 	}
 
 	var obsolete []string
-	for _, candidate := range []string{oldestLegacyID, legacyID, newID} {
+	for _, candidate := range existing {
 		if candidate != docID {
-			if _, ok := states[candidate]; ok {
-				obsolete = append(obsolete, candidate)
-			}
+			obsolete = append(obsolete, candidate)
 		}
 	}
 
@@ -175,14 +186,14 @@ func (s *GormDocumentStore) ListFingerprintsBySourceType(ctx context.Context, kb
 func (s *GormDocumentStore) GetSyncStatesByIDs(ctx context.Context, kbID, sourceType string, ids []string) (map[string]SyncState, error) {
 	var docs []entity.Document
 	if err := dao.GetDB().WithContext(ctx).
-		Select("id", "content_hash", "source_revision", "source_locator").
+		Select("id", "content_hash", "source_revision", "source_locator", "chunk_num").
 		Where("kb_id = ? AND source_type = ? AND id IN ?", kbID, sourceType, ids).
 		Find(&docs).Error; err != nil {
 		return nil, err
 	}
 	result := make(map[string]SyncState, len(docs))
 	for _, doc := range docs {
-		state := SyncState{}
+		state := SyncState{ChunkNum: doc.ChunkNum}
 		if doc.ContentHash != nil {
 			state.Fingerprint = *doc.ContentHash
 		}

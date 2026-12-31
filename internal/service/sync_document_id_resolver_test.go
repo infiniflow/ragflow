@@ -18,12 +18,14 @@ package service
 
 import (
 	"context"
+	"slices"
 	"testing"
 )
 
 type resolverFingerprintStore struct {
 	DocumentStore
 	fingerprints map[string]string
+	chunks       map[string]int64
 }
 
 func (s resolverFingerprintStore) GetSyncStatesByIDs(_ context.Context, _, _ string, ids []string) (map[string]SyncState, error) {
@@ -34,7 +36,7 @@ func (s resolverFingerprintStore) GetSyncStatesByIDs(_ context.Context, _, _ str
 	states := make(map[string]SyncState, len(ids))
 	for id, fingerprint := range s.fingerprints {
 		if _, ok := requested[id]; ok {
-			states[id] = SyncState{Fingerprint: fingerprint}
+			states[id] = SyncState{Fingerprint: fingerprint, ChunkNum: s.chunks[id]}
 		}
 	}
 	return states, nil
@@ -72,6 +74,37 @@ func TestDocumentIDResolverUsesChosenDocumentsFingerprint(t *testing.T) {
 				if id != tc.wantObsoleteIDs[i] {
 					t.Fatalf("ObsoleteIDs[%d] = %s, want %s", i, id, tc.wantObsoleteIDs[i])
 				}
+			}
+		})
+	}
+}
+
+func TestDocumentIDResolverKeepsSearchableDuplicate(t *testing.T) {
+	oldestLegacyID := Hash128("source")
+	legacyID := Hash128("connector:source")
+	newID := Hash128("kb:connector:source")
+	fingerprints := map[string]string{oldestLegacyID: "old-hash", legacyID: "legacy-hash", newID: "new-hash"}
+	for _, tc := range []struct {
+		name            string
+		chunks          map[string]int64
+		wantID          string
+		wantObsoleteIDs []string
+	}{
+		{"only current parsed", map[string]int64{newID: 3}, newID, []string{oldestLegacyID, legacyID}},
+		{"oldest unparsed", map[string]int64{legacyID: 2, newID: 3}, legacyID, []string{oldestLegacyID, newID}},
+		{"all parsed", map[string]int64{oldestLegacyID: 1, legacyID: 2, newID: 3}, oldestLegacyID, []string{legacyID, newID}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resolver := NewDocumentIDResolver(resolverFingerprintStore{fingerprints: fingerprints, chunks: tc.chunks})
+			got, err := resolver.Resolve(t.Context(), "kb", "connector", "github_connector", "source")
+			if err != nil {
+				t.Fatalf("resolve: %v", err)
+			}
+			if got.DocID != tc.wantID || got.StoredFingerprint != fingerprints[tc.wantID] {
+				t.Fatalf("resolved = %+v, want id = %s", got, tc.wantID)
+			}
+			if !slices.Equal(got.ObsoleteIDs, tc.wantObsoleteIDs) {
+				t.Fatalf("ObsoleteIDs = %v, want %v", got.ObsoleteIDs, tc.wantObsoleteIDs)
 			}
 		})
 	}
