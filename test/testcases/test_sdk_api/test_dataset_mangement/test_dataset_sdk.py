@@ -124,11 +124,13 @@ def test_create_dataset_treats_blank_parser_id_as_absent_for_pipeline(parser_id)
         parse_type=2,
         parser_id=parser_id,
         pipeline_id="0123456789abcdef0123456789abcdef",
+        pipeline_version_id="v1",
     )
 
     payload = rag.calls[0][2]
     assert "parser_id" not in payload
     assert payload["pipeline_id"] == "0123456789abcdef0123456789abcdef"
+    assert payload["pipeline_version_id"] == "v1"
 
 
 @pytest.mark.parametrize(
