@@ -104,7 +104,8 @@ func TestFetchToolsStreamableHTTPJSON(t *testing.T) {
 		defer mu.Unlock()
 		requestOrder = append(requestOrder, method)
 	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// TLS server: discovery refuses to send configured headers over cleartext http.
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("Authorization"); got != "Bearer fetch-token" {
 			t.Errorf("Authorization=%q, want rendered header", got)
 		}

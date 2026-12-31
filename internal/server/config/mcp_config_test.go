@@ -58,6 +58,29 @@ func TestMCPAllowPrivateHostsEnvironment(t *testing.T) {
 	}
 }
 
+func TestMCPForwardHeadersEnvironment(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  []string
+	}{
+		{"", nil},
+		{"X-Request-UserData", []string{"X-Request-UserData"}},
+		{"X-Request-UserData, X-Request-Id", []string{"X-Request-UserData", "X-Request-Id"}},
+		{" , ,", nil},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			t.Setenv(common.EnvMCPForwardHeaders, tc.value)
+			var cfg Config
+			if err := cfg.GetEnvironments(); err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.GetMCPForwardHeaders(); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("MCP_FORWARD_HEADERS=%q: MCPForwardHeaders = %v, want %v", tc.value, got, tc.want)
+			}
+		})
+	}
+}
+
 func parseMCPYAML(t *testing.T, text string) (MCPConfig, error) {
 	t.Helper()
 	v := viper.New()
