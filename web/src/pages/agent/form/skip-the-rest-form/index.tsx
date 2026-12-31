@@ -39,9 +39,13 @@ const OperationLabelKeys: Record<SkipTheRestOperation, string> = {
   [SkipTheRestOperation.Compare]: 'skipTheRestOperationCompare',
 };
 
+// The backend refuses a larger team, see skipTheRestMaxPeople in
+// internal/agent/tool/skip_the_rest.go.
+const MaxPeople = 100000;
+
 export const SkipTheRestFormPartialSchema = {
   operation: z.string().optional(),
-  people: z.coerce.number().int().min(0),
+  people: z.coerce.number().int().min(0).max(MaxPeople),
 };
 
 const FormSchema = z.object({
@@ -75,7 +79,21 @@ export function SkipTheRestWidgets() {
         label={t('skipTheRestPeople')}
         tooltip={t('skipTheRestPeopleTip')}
       >
-        {(field) => <NumberInput min={0} step={1} {...field}></NumberInput>}
+        {(field) => (
+          <NumberInput
+            min={0}
+            max={MaxPeople}
+            step={1}
+            {...field}
+            // The form is saved on every change, so only a size that the
+            // backend takes may reach it.
+            onChange={(value) =>
+              field.onChange(
+                Math.min(Math.max(Math.trunc(Number(value)), 0), MaxPeople),
+              )
+            }
+          ></NumberInput>
+        )}
       </RAGFlowFormItem>
     </>
   );
