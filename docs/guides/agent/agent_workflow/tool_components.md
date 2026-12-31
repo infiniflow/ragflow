@@ -1087,7 +1087,7 @@ The output lists the plans found, each with its provider, plan, score, price per
 
 ### Skip The Rest
 
-Skip The Rest finds online business software, such as booking tools, CRMs, help desks, invoicing, and time tracking, and works out what it costs for a team of a given size. Each price comes with the page of the software's maker that shows it and the day it was last seen there, so an Agent can cite it. It calls the public [Skip The Rest API](https://skiptherest.com/api), which needs no API key and takes 120 requests a minute.
+Skip The Rest finds online business software, such as booking tools, CRMs, help desks, invoicing, and time tracking, and works out what it costs for a team of a given size. The price for the given team size comes with the page of the software's maker that shows it and the day it was last seen there, so an Agent can cite it. What the same software costs for other team sizes is listed for comparison, without a source of its own. It calls the public [Skip The Rest API](https://skiptherest.com/api), which needs no API key and takes 120 requests a minute.
 
 When it is added to an Agent as a tool, the node settings are only defaults: the Agent picks the query, the operation, and the team size for each call.
 
