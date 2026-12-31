@@ -172,6 +172,7 @@ The following providers are **aggregators** — they host models from multiple u
 | Aggregator | Notes |
 |---|---|
 | **302ai** | Hosts OpenAI, Anthropic, Google, etc. |
+| **airub** | OpenAI-compatible API gateway available from Russia: one key for GPT, Claude, Gemini and Grok models |
 | **Alibaba Cloud (Bailian)** | Hosts Qwen and third-party models |
 | **Aliyun** | Chinese cloud platform |
 | **AMD Token Lab** | AMD's OpenAI-compatible API for open-weight models (DeepSeek, Qwen, Gemma, MiniCPM); the chat model list is read live from `/v1/models` |
@@ -186,6 +187,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **DeepInfra** | Open-source model hosting |
 | **Demon Route** | OpenAI-compatible router |
 | **EmpirioLabs AI** | AI inference provider |
+| **Flatkey** | AI infrastructure platform with one API key for image, video and text models; RAGFlow uses the text models and TypeSafe's Jev decision model |
 | **FuturMix** | Multi-provider aggregator |
 | **GiteeAI** | Chinese aggregator |
 | **GreenNode** | VNG Cloud model-as-a-service: OpenAI-compatible chat, embedding and rerank for self-hosted (GLM, Qwen, Gemma) and third-party (DeepSeek, MiniMax, Kimi, Claude, GPT, etc.) models, with a 10 requests/minute default account limit |

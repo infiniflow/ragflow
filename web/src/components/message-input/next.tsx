@@ -16,6 +16,8 @@
 
 'use client';
 
+import { handleSuggestionKey } from './suggestion';
+
 import {
   FileUpload,
   FileUploadDropzone,
@@ -85,6 +87,9 @@ interface NextMessageInputProps {
   showAudio?: boolean;
   /** Overrides the default chat placeholder. */
   placeholder?: string;
+  promptSuggestion?: string;
+  onAcceptSuggestion?(): void;
+  onDismissSuggestion?(): void;
   isUploading?: boolean;
   onPressEnter({
     enableThinking,
@@ -113,6 +118,9 @@ export function NextMessageInput({
   showUploadIcon = true,
   showAudio = true,
   placeholder,
+  promptSuggestion,
+  onAcceptSuggestion,
+  onDismissSuggestion,
   resize = 'none',
   onUpload,
   onInputChange,
@@ -124,16 +132,10 @@ export function NextMessageInput({
 }: NextMessageInputProps) {
   const { t } = useTranslation();
   const busy = sendLoading && !allowQueue;
-  const hasDraft = Boolean(value.trim());
-  const canQueueDraft =
-    allowQueue &&
-    hasDraft &&
-    !disabled &&
-    !sendDisabled &&
-    !isUploading &&
-    !busy;
+  const canInteract = !disabled && !isUploading && !busy;
+  const canSubmit = canInteract && !sendDisabled && Boolean(value.trim());
   const showStopButton =
-    sendLoading && Boolean(stopOutputMessage) && !canQueueDraft;
+    sendLoading && Boolean(stopOutputMessage) && !(allowQueue && canSubmit);
   const [files, setFiles] = React.useState<File[]>([]);
   const [audioInputValue, setAudioInputValue] = React.useState<string | null>(
     null,
@@ -262,19 +264,24 @@ export function NextMessageInput({
 
   const submit = React.useCallback(
     (immediate = false) => {
-      // Mirror the send button's disabled condition so pressing Enter with an
-      // empty message does nothing — previously it cleared the uploaded file
-      // list without sending anything.
-      if (disabled || sendDisabled || isUploading || busy || !value.trim())
-        return;
+      if (!canSubmit) return;
       pressEnter(immediate);
       setFiles([]);
     },
-    [disabled, sendDisabled, isUploading, busy, value, pressEnter],
+    [canSubmit, pressEnter],
   );
 
+  const suggestion =
+    canInteract && !sendLoading && !value && !files.length && onAcceptSuggestion
+      ? promptSuggestion
+      : undefined;
+  const acceptSuggestion = () => {
+    onAcceptSuggestion?.();
+    textareaRef.current?.focus();
+  };
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    handleSuggestionKey(e, suggestion, acceptSuggestion, onDismissSuggestion);
     if (e.key === 'Escape' && sendLoading && stopOutputMessage) {
       e.preventDefault();
       stopOutputMessage();
@@ -283,7 +290,7 @@ export function NextMessageInput({
     if (e.key !== 'Enter') return;
     const immediate = e.metaKey || e.ctrlKey;
     if (e.shiftKey) {
-      if (immediate && onSendQueued && !disabled && !busy && !isUploading) {
+      if (immediate && onSendQueued && canInteract) {
         e.preventDefault();
         if (!e.repeat) onSendQueued();
       }
@@ -308,12 +315,15 @@ export function NextMessageInput({
     [removeFile],
   );
 
+  const placeholderText =
+    suggestion ?? placeholder ?? t('chat.messagePlaceholder');
+
   const composer = (
     <form
       onSubmit={onSubmit}
       className="
-          relative flex w-full flex-col gap-2 rounded-[28px]
-          border-0.5 border-border-default bg-bg-card p-2 outline-none
+          relative flex w-full flex-col gap-2 rounded-[24px]
+          border-0.5 border-border-default bg-transparent p-2 outline-none
           has-[textarea:focus]:outline-accent-primary has-[textarea:focus]:outline-1 has-[textarea:focus]:outline-offset-2
         "
     >
@@ -378,7 +388,7 @@ export function NextMessageInput({
                 <FileUploadTrigger asChild>
                   <DropdownMenuItem
                     justifyBetween={false}
-                    disabled={disabled || isUploading || busy}
+                    disabled={!canInteract}
                     data-testid="chat-detail-attach"
                     className="items-center justify-start gap-2 px-3 py-2"
                   >
@@ -427,25 +437,48 @@ export function NextMessageInput({
           </div>
         )}
 
-        <Textarea
-          ref={textareaRef}
-          data-testid="chat-textarea"
-          value={value}
-          onChange={onInputChange}
-          placeholder={placeholder ?? t('chat.messagePlaceholder')}
-          className="
-              min-h-10 max-h-[400px] w-full min-w-0 flex-1 px-0 py-2 overflow-auto
+        <div className="relative min-w-0 flex-1">
+          <Textarea
+            ref={textareaRef}
+            data-testid="chat-textarea"
+            value={value}
+            onChange={onInputChange}
+            aria-placeholder={placeholderText}
+            className="
+              min-h-10 max-h-[400px] w-full min-w-0 px-0 py-2 overflow-auto
               !outline-none !border-transparent !bg-transparent !shadow-none !ring-transparent !ring-offset-transparent
               read-only:cursor-not-allowed read-only:opacity-50
             "
-          disabled={isUploading || disabled}
-          readOnly={busy && !allowDraft}
-          onKeyDown={handleKeyDown}
-          resize={resize === 'vertical' ? 'none' : resize}
-          autoSize={isManualMode ? undefined : { minRows: 1, maxRows: 8 }}
-        />
+            disabled={isUploading || disabled}
+            readOnly={busy && !allowDraft}
+            onKeyDown={handleKeyDown}
+            resize={resize === 'vertical' ? 'none' : resize}
+            autoSize={isManualMode ? undefined : { minRows: 1, maxRows: 8 }}
+          />
+          {!value && (
+            <span
+              aria-hidden="true"
+              data-testid="chat-textarea-placeholder"
+              className="pointer-events-none absolute inset-x-0 top-2 h-6 truncate text-base leading-6 text-text-disabled md:h-5 md:text-sm md:leading-5"
+            >
+              {placeholderText}
+            </span>
+          )}
+        </div>
 
         <div className="flex h-10 shrink-0 items-center gap-2">
+          {suggestion && (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              title={t('chat.acceptPrediction', { suggestion })}
+              aria-label={t('chat.acceptPrediction', { suggestion })}
+              onClick={acceptSuggestion}
+            >
+              Tab
+            </Button>
+          )}
           {showReasoning && (
             <>
               <SelectWithSearch
@@ -486,9 +519,7 @@ export function NextMessageInput({
               size="icon-lg"
               className="rounded-full transition-transform duration-150 active:scale-95"
               loading={busy}
-              disabled={
-                disabled || sendDisabled || isUploading || busy || !hasDraft
-              }
+              disabled={!canSubmit}
               data-testid="chat-detail-send"
             >
               {!busy && <ArrowUp className="size-5" />}

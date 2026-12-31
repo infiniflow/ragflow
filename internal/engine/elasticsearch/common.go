@@ -26,6 +26,7 @@ import (
 
 // dropIndex deletes an index
 func (e *Engine) dropIndex(ctx context.Context, indexName string) error {
+	defer e.chunkMappings.Forget(indexName)
 	if indexName == "" {
 		return fmt.Errorf("index name cannot be empty")
 	}

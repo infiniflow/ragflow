@@ -25,23 +25,28 @@
 // of any single statement, so it is derived once at write time and stored as its
 // own rows.
 //
-// The rows are derived from the transcript (not from the extracted facts): a
-// session whose extraction was thin still has an order worth answering from, and
-// the model sees the turns in the order they happened instead of the order the
-// fact extractor happened to emit. They are not consolidation sources and they
-// never merge into observations — a topic line is a position in a sequence, and
-// merging two of them is exactly the failure this exists to prevent.
+// The rows are derived from each raw conversation's full transcript while the
+// raw write is prepared, before handoff to extraction (not from the extracted
+// facts): a session whose extraction was thin still has an order worth answering
+// from, and the model sees every turn in the order it happened instead of the
+// order the fact extractor happened to emit. They are not consolidation sources
+// and they never merge into observations — a topic line is a position in a
+// sequence, and merging two of them is exactly the failure this exists to
+// prevent.
 
 package service
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"unicode/utf8"
 
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
+	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 )
 
@@ -104,15 +109,30 @@ type memorySessionTopicReply struct {
 }
 
 // storeSessionTopics derives the session's ordered topic sequence and stores one
-// row per aspect. It is best-effort: a model that cannot answer costs the
-// sequence, never the extraction that already succeeded.
-func (s *MemoryMessageService) storeSessionTopics(ctx context.Context, mem *CreateMemoryResponse, msg MemoryMessage, task *entity.MemoryTask) {
+// row per aspect. It is best-effort: model, lookup, or storage failures are
+// logged and never block the raw write, while cancellation and a lost task lease
+// remain fatal to the caller.
+func (s *MemoryMessageService) storeSessionTopics(ctx context.Context, mem *CreateMemoryResponse, msg MemoryMessage, task *entity.MemoryTask) error {
 	if s == nil || mem == nil || task == nil || s.memories == nil {
-		return
+		return nil
+	}
+	if err := memoryTaskContextError(ctx); err != nil {
+		return err
+	}
+	existing, err := s.hasSessionTopics(ctx, mem, task)
+	if err != nil {
+		if taskErr := memoryTopicTaskError(ctx, err); taskErr != nil {
+			return taskErr
+		}
+		common.Warn(fmt.Sprintf("memory: check session topics for task %s failed: %v", task.TaskID, err))
+		return nil
+	}
+	if existing {
+		return nil
 	}
 	transcript := strings.TrimSpace(renderTranscript(msg.turns()))
 	if transcript == "" {
-		return
+		return nil
 	}
 	chat := s.consolidationChat
 	if chat == nil {
@@ -121,12 +141,18 @@ func (s *MemoryMessageService) storeSessionTopics(ctx context.Context, mem *Crea
 	systemPrompt := fmt.Sprintf(memorySessionTopicSystemPrompt, memorySessionTopicLimit)
 	reply, err := chat(ctx, mem, systemPrompt, memorySessionTopicUserPrompt(transcript))
 	if err != nil {
+		if taskErr := memoryTopicTaskError(ctx, err); taskErr != nil {
+			return taskErr
+		}
 		common.Warn(fmt.Sprintf("memory: session topics for task %s failed: %v", task.TaskID, err))
-		return
+		return nil
 	}
 	headline, topics := parseSessionTopics(reply)
 	if headline == "" && len(topics) == 0 {
-		return
+		return nil
+	}
+	if err := memoryTaskContextError(ctx); err != nil {
+		return err
 	}
 
 	reference := memoryReferenceTime(msg)
@@ -153,15 +179,64 @@ func (s *MemoryMessageService) storeSessionTopics(ctx context.Context, mem *Crea
 	for _, item := range materialized {
 		messages = append(messages, buildExtractedMessage(task.SourceID, task.MemoryID, msg, item))
 	}
+	if err := memoryTaskContextError(ctx); err != nil {
+		return err
+	}
 	save := s.saveMessages
 	if save == nil {
 		save = s.embedAndSaveMessages
 	}
 	if err := save(ctx, mem, messages); err != nil {
+		if taskErr := memoryTopicTaskError(ctx, err); taskErr != nil {
+			return taskErr
+		}
 		common.Warn(fmt.Sprintf("memory: store %d session topic(s) for task %s failed: %v", len(messages), task.TaskID, err))
-		return
+		return nil
+	}
+	if err := memoryTaskContextError(ctx); err != nil {
+		return err
 	}
 	common.Info(fmt.Sprintf("memory: wrote %d ordered topic(s) for task %s (session %q)", len(messages), task.TaskID, msg.SessionID))
+	return nil
+}
+
+// hasSessionTopics scopes retry deduplication to the same memory, parent raw
+// source, and topic row type. Other raw messages in the session keep their own
+// rows and must still extract their topics.
+func (s *MemoryMessageService) hasSessionTopics(ctx context.Context, mem *CreateMemoryResponse, task *entity.MemoryTask) (bool, error) {
+	if s.memories == nil || s.memories.docEngine == nil {
+		return false, nil
+	}
+	result, err := s.memories.docEngine.Search(ctx, &types.SearchRequest{
+		IndexNames:   memorySearchIndexNames([]*entity.Memory{&mem.Memory}, s.memories.docEngine),
+		Limit:        1,
+		SelectFields: []string{"id"},
+		Filter: map[string]interface{}{
+			"memory_id":    []string{task.MemoryID},
+			"source_id":    []interface{}{task.SourceID},
+			"message_type": []string{memoryTopicsMessageType},
+		},
+		MatchExprs: []interface{}{},
+	})
+	if err != nil {
+		return false, err
+	}
+	if result == nil {
+		return false, errors.New("memory: missing session topic lookup result")
+	}
+	return result.Total > 0 || len(result.Chunks) > 0, nil
+}
+
+// memoryTopicTaskError separates task cancellation and lease loss from ordinary
+// topic extraction failures that are safe to ignore.
+func memoryTopicTaskError(ctx context.Context, err error) error {
+	if taskErr := memoryTaskContextError(ctx); taskErr != nil {
+		return taskErr
+	}
+	if errors.Is(err, dao.ErrMemoryTaskLeaseLost) || errors.Is(err, context.Canceled) {
+		return err
+	}
+	return nil
 }
 
 // parseSessionTopics reads the model's reply into ordered, cleaned labels.

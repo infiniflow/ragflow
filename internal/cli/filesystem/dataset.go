@@ -522,7 +522,8 @@ func (p *DatasetProvider) listDocuments(ctx stdctx.Context, datasetName string, 
 	var apiResp struct {
 		Code int `json:"code"`
 		Data struct {
-			Docs []map[string]interface{} `json:"docs"`
+			Docs  []map[string]interface{} `json:"docs"`
+			Total int                      `json:"total"`
 		} `json:"data"`
 		Message string `json:"message"`
 	}
@@ -543,7 +544,7 @@ func (p *DatasetProvider) listDocuments(ctx stdctx.Context, datasetName string, 
 
 	return &Result{
 		Nodes: nodes,
-		Total: len(nodes),
+		Total: max(apiResp.Data.Total, len(nodes)),
 	}, nil
 }
 

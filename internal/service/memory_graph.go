@@ -206,61 +206,6 @@ func memoryEntitiesFromItems(items []extractedMemory, resolver *memoryEntityReso
 	return out
 }
 
-// splitMemoryWindows cuts one conversation into the char-budget chunks the
-// extractor runs over, preferring turn and sentence boundaries within the
-// UTF-8 rune budget.
-func splitMemoryWindows(conversation string, budget int) []string {
-	conversation = strings.TrimSpace(conversation)
-	if conversation == "" || budget <= 0 {
-		return nil
-	}
-	var windows []string
-	for remaining := conversation; remaining != ""; {
-		cut := memoryWindowCut(remaining, budget)
-		windows = append(windows, strings.TrimSpace(remaining[:cut]))
-		remaining = strings.TrimSpace(remaining[cut:])
-	}
-	return windows
-}
-
-// memoryRunePrefixEnd returns the byte offset after the first budget runes.
-func memoryRunePrefixEnd(text string, budget int) int {
-	for offset := range text {
-		if budget == 0 {
-			return offset
-		}
-		budget--
-	}
-	return len(text)
-}
-
-// memoryWindowCut picks the last turn or sentence boundary at or before the
-// rune budget and returns its byte offset.
-func memoryWindowCut(text string, budget int) int {
-	end := memoryRunePrefixEnd(text, budget)
-	if end == len(text) {
-		return end
-	}
-	window := text[:end]
-	if idx := strings.LastIndex(window, "\nUser Input:"); idx > 0 {
-		return idx + 1
-	}
-	if idx := strings.LastIndex(window, "\nAgent Response:"); idx > 0 {
-		return idx + 1
-	}
-	if idx := strings.LastIndexAny(window, "。！？\n"); idx > 0 {
-		_, width := utf8.DecodeRuneInString(window[idx:])
-		return idx + width
-	}
-	if idx := strings.LastIndex(window, ". "); idx > 0 {
-		return idx + 2
-	}
-	if idx := strings.LastIndex(window, " "); idx > 0 {
-		return idx + 1
-	}
-	return end
-}
-
 // memoryCosine is the similarity the semantic links are drawn at.
 func memoryCosine(a, b []float64) float64 {
 	if len(a) == 0 || len(a) != len(b) {

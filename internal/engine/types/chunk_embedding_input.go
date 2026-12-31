@@ -32,18 +32,8 @@ type ChunkEmbeddingInput struct {
 	TitleWeight float64  `json:"title_weight"`
 }
 
-// MergeChunkEmbeddingInput adds the vector settings without mutating the original chunk.
-func MergeChunkEmbeddingInput(extra map[string]any, input ChunkEmbeddingInput) map[string]any {
-	out := maps.Clone(extra)
-	if out == nil {
-		out = make(map[string]any, 1)
-	}
-	out[chunkEmbeddingInputKey] = input
-	return out
-}
-
 // ReadChunkEmbeddingInput reads the input stored under the chunk's extra field.
-// A nil input means the chunk predates recording the settings.
+// A nil input means the chunk has no recorded settings.
 func ReadChunkEmbeddingInput(extra map[string]any) (*ChunkEmbeddingInput, error) {
 	value, ok := extra[chunkEmbeddingInputKey]
 	if !ok {

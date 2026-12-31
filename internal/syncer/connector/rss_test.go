@@ -102,16 +102,11 @@ func TestRSSConnectorFingerprintTracksMetadata(t *testing.T) {
 				fields + `</item></channel></rss>`), nil
 		}
 		start := mustTime(t, "2026-01-02T00:00:00Z")
-		session, err := c.OpenSync(t.Context(), SyncRequest{WindowStart: &start})
-		if err != nil {
-			t.Fatal(err)
+		documents := firstSyncBatch(t, c, SyncRequest{WindowStart: &start})
+		if len(documents) != 1 {
+			t.Fatalf("documents = %+v, want one", documents)
 		}
-		defer session.Close()
-		batch, err := session.NextBatch(t.Context())
-		if err != nil || len(batch.Documents) != 1 {
-			t.Fatalf("batch = %+v, err = %v", batch, err)
-		}
-		return batch.Documents[0]
+		return documents[0]
 	}
 
 	const fields = `<category>beta</category><link>https://example.com/v1</link><author>Lee</author>`
@@ -464,4 +459,38 @@ func mustTime(t *testing.T, value string) time.Time {
 		t.Fatalf("parse time %q: %v", value, err)
 	}
 	return parsed
+}
+
+func TestRSSConnectorAtomHTMLContentAndSummary(t *testing.T) {
+	tests := []struct {
+		name, body, want string
+	}{
+		{"escaped content", `<content type="html">&lt;p&gt;Hello &amp;amp; welcome&lt;/p&gt;&lt;p&gt;Second&lt;/p&gt;</content>`, "Hello & welcome\n\nSecond"},
+		{"escaped summary", `<summary type="html">&lt;p&gt;Summary &amp;amp; details&lt;/p&gt;</summary>`, "Summary & details"},
+		{"CDATA content", `<content type="html"><![CDATA[<p>Hello &amp; welcome</p>]]></content>`, "Hello & welcome"},
+		{"CDATA summary", `<summary type="html"><![CDATA[<p>Summary</p>]]></summary>`, "Summary"},
+		{"text/html", `<content type="text/html">&lt;b&gt;Bold&lt;/b&gt;</content>`, "Bold"},
+		{"script", `<content type="html">&lt;script&gt;hidden()&lt;/script&gt;&lt;p&gt;Visible&lt;/p&gt;</content>`, "Visible"},
+		{"literal markup", `<content type="html">&lt;p&gt;Use &amp;lt;String&amp;gt;&lt;/p&gt;</content>`, "Use <String>"},
+		{"numeric references", `<content type="html">&#x3C;p&#x3E;First&#x3C;/p&#x3E;<![CDATA[<p>Second</p>]]></content>`, "First\n\nSecond"},
+		{"xhtml", `<content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><p>Hello &amp; welcome</p></div></content>`, "Hello & welcome"},
+		{"plain text", `<content type="text">Use &lt;token&gt; &amp; &amp;amp;</content>`, "Use <token> & &amp;"},
+		{"default text", `<summary>Tom &amp; Jerry</summary>`, "Tom & Jerry"},
+		{"empty content falls back", `<content type="html"/><summary type="html">&lt;p&gt;Fallback&lt;/p&gt;</summary>`, "Fallback"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			feed := `<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>entry</id><title>Title</title>` + tc.body + `</entry></feed>`
+			doc, err := syncSingleRSSItem(t, feed)
+			if err != nil {
+				t.Fatalf("OpenSync failed: %v", err)
+			}
+			if want := "Title\n\n" + tc.want; string(doc.Blob) != want {
+				t.Errorf("blob = %q, want %q", doc.Blob, want)
+			}
+			if doc.SourceID != expectedRSSSourceID("entry") {
+				t.Errorf("source ID = %q, want %q", doc.SourceID, expectedRSSSourceID("entry"))
+			}
+		})
+	}
 }

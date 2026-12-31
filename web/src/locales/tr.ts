@@ -2530,6 +2530,7 @@ Bu otomatik etiketleme özelliği, mevcut datasete alanına özgü bilgi katman�
         enableTextCrossPage: 'Sayfalar Arası Metni Etkinleştir',
         enableTableCrossPage: 'Sayfalar Arası Tabloyu Etkinleştir',
         keepHeaderFooter: 'Üst Bilgi ve Alt Bilgiyi Koru',
+        enablePageRotate: 'Sayfa Döndürmeyi Etkinleştir',
       },
       modelTypes: {
         chat: 'Sohbet',

@@ -604,33 +604,11 @@ func (x *XiaomiModel) ParseFile(ctx context.Context, modelName *string, content 
 }
 
 func (x *XiaomiModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
-	if err := x.baseModel.APIConfigCheck(apiConfig); err != nil {
-		return nil, err
-	}
-
-	modelsSuffix := strings.Trim(strings.TrimSpace(x.baseModel.URLSuffix.Models), "/")
-	if modelsSuffix == "" {
-		return nil, fmt.Errorf("xiaomi: models URL suffix is not configured")
-	}
-	url, err := x.baseModel.EndpointURL(apiConfig, modelsSuffix)
+	items, err := fetchModelList[ModelListItem](ctx, &x.baseModel, "xiaomi", apiConfig)
 	if err != nil {
 		return nil, err
 	}
-
-	body, err := x.baseModel.doGetRequest(ctx, url, apiConfig, nonStreamCallTimeout)
-	if err != nil {
-		return nil, err
-	}
-
-	var modelList ModelList
-	if err = json.Unmarshal(body, &modelList); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
-	}
-	if modelList.Models == nil {
-		return nil, fmt.Errorf("invalid models list format")
-	}
-
-	return ParseListModel(modelList), nil
+	return ParseListModel(ModelList{Models: items}), nil
 }
 
 func (x *XiaomiModel) Balance(ctx context.Context, apiConfig *APIConfig) (map[string]interface{}, error) {

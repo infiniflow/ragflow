@@ -27,6 +27,10 @@ import (
 	"gorm.io/gorm"
 )
 
+// UnbindConnectorForTest is set by the external test package because
+// internal/transaction imports internal/dao.
+var UnbindConnectorForTest func(context.Context, *gorm.DB, string, string) error
+
 type periodicFailureOpts struct {
 	taskType      string
 	refreshFreq   int64
@@ -355,7 +359,7 @@ func TestUnbindCancelsTasksBeforeDeletingBinding(t *testing.T) {
 		t.Fatalf("register delete callback: %v", err)
 	}
 
-	if err := NewConnectorDAO().UnlinkDatasetConnector(context.Background(), db, "kb-1", "conn-1"); err != nil {
+	if err := UnbindConnectorForTest(context.Background(), db, "kb-1", "conn-1"); err != nil {
 		t.Fatalf("UnlinkDatasetConnector: %v", err)
 	}
 

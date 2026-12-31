@@ -34,6 +34,7 @@ var memoryStatusRows = []struct {
 	messageType string
 	label       string
 }{
+	{"raw", "raw"},
 	{"memory_facts", "facts"},
 	{memoryTranscriptMessageType, "transcript"},
 	{memoryTopicsMessageType, "topics"},
@@ -62,8 +63,9 @@ func (s *MemoryService) GetMemoryStatus(ctx context.Context, memoryID string) (m
 			return nil, err
 		}
 		rows[family.label] = count
-		// Transcript chunks can survive a failed raw write.
-		if family.messageType != memoryTranscriptMessageType && count > 0 {
+		// Transcript chunks and topic rows can survive a failed raw write.
+		if family.messageType != memoryTranscriptMessageType && family.messageType != memoryTopicsMessageType &&
+			family.messageType != "raw" && count > 0 {
 			hasOutput = true
 		}
 	}
@@ -92,15 +94,58 @@ func (s *MemoryService) GetMemoryStatus(ctx context.Context, memoryID string) (m
 	}, nil
 }
 
-// hasCompletedMemorySource reports whether any extraction task completed for
-// this memory, so a memory whose completed sources were all forgotten or
-// disabled still settles instead of staying settled=false forever.
-func (s *MemoryService) hasCompletedMemorySource(ctx context.Context, memory *entity.Memory, tasks *dao.MemoryTaskDAO) (bool, error) {
-	sources, err := tasks.CompletedSourcePage(ctx, s.db, memory.ID, 0, 1)
+// GetMemoryTaskStatus reports one accepted raw write and its extraction task.
+// State follows the task rows that exist, not the memory's current type config.
+func (s *MemoryService) GetMemoryTaskStatus(ctx context.Context, memoryID, rawTaskID string) (map[string]interface{}, error) {
+	memory, err := s.memoryWithAccess(ctx, memoryID, permission.OperationRead)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	return len(sources) > 0, nil
+	extractID := memoryExtractionTaskID(rawTaskID)
+	rows, err := dao.NewMemoryTaskDAO().ListByIDsForMemory(ctx, s.db, memory.ID, []string{rawTaskID, extractID})
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]*entity.MemoryTask, len(rows))
+	for i := range rows {
+		byID[rows[i].TaskID] = &rows[i]
+	}
+	rawTask := byID[rawTaskID]
+	if rawTask == nil || rawTask.Kind != entity.MemoryTaskKindRaw {
+		return nil, &ResourceNotFoundError{Resource: "MemoryTask"}
+	}
+	extract := byID[extractID]
+	if extract != nil && extract.Kind != entity.MemoryTaskKindExtract {
+		extract = nil
+	}
+	state, taskErr := "processing", ""
+	switch {
+	case rawTask.State == entity.MemoryTaskStateFailed:
+		state, taskErr = "failed", "raw message ingestion failed"
+	case extract != nil && extract.State == entity.MemoryTaskStateFailed:
+		state, taskErr = "failed", "fact extraction failed"
+	case rawTask.State == entity.MemoryTaskStateCompleted && (extract == nil || extract.State == entity.MemoryTaskStateCompleted):
+		state = "completed"
+	}
+	data := map[string]interface{}{
+		"task_id": rawTask.TaskID, "source_id": rawTask.SourceID, "state": state, "raw": string(rawTask.State),
+	}
+	if extract != nil {
+		data["extract"] = string(extract.State)
+	}
+	if taskErr != "" {
+		data["error"] = taskErr
+	}
+	return data, nil
+}
+
+// A completed source still counts after its documents are forgotten or disabled.
+func (s *MemoryService) hasCompletedMemorySource(ctx context.Context, memory *entity.Memory, tasks *dao.MemoryTaskDAO) (bool, error) {
+	kind := entity.MemoryTaskKindExtract
+	if memory.MemoryType == dao.MemoryTypeRaw {
+		kind = entity.MemoryTaskKindRaw
+	}
+	return tasks.HasCompletedSource(ctx, s.db, memory.ID, kind)
 }
 
 // countMemoryRowsByType counts the live rows of one message type.

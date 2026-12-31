@@ -27,6 +27,12 @@ import (
 	"gorm.io/gorm"
 )
 
+var (
+	SetupSyncTaskTestDB   = setupSyncTaskTestDB
+	SetupSyncSettleTestDB = setupSyncSettleTestDB
+	SeedSyncSettleFixture = seedSyncSettleFixture
+)
+
 func setupSyncSettleTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	db := setupSyncTaskTestDB(t)
@@ -225,60 +231,23 @@ func TestCompletePruneTaskWithoutChainingKeepsPendingDiscoverable(t *testing.T) 
 	}
 }
 
-// A reschedule cancels the pending task and rebuilds a replacement from the
-// last completed row, so that row has to keep the retry set as well.
-func TestCompleteSyncTaskKeepsRetrySetForRescheduledReplacement(t *testing.T) {
+func TestCompletePruneTaskClearsRetryErrorMessage(t *testing.T) {
 	db := setupSyncSettleTestDB(t)
-	taskContext := seedSyncSettleFixture(t, db, "task-1", TaskTypeSync, SyncStatusRunning, false)
-	dao := NewSyncTaskDAO(db)
-	taskContext.Task.PollScope = "scope-a"
-	windowEnd := time.Now().Truncate(time.Second)
-	retrySet := `[{"source_id":"file-1","failures":1}]`
-	nextTaskID, err := dao.CompleteSyncTask(context.Background(), taskContext, windowEnd, retrySet, nil, 0, 0, 0, "")
-	if err != nil {
-		t.Fatalf("CompleteSyncTask: %v", err)
-	}
-
-	var done entity.SyncLogs
-	if err := db.Where("id = ?", "task-1").First(&done).Error; err != nil {
-		t.Fatalf("load completed task: %v", err)
-	}
-	var next entity.SyncLogs
-	if err := db.First(&next, "id = ?", nextTaskID).Error; err != nil {
+	taskContext := seedSyncSettleFixture(t, db, "task-prune", TaskTypePrune, SyncStatusRunning, false)
+	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", "task-prune").
+		Updates(map[string]any{"error_msg": "previous attempt failed: task is RUNNING", "retry_count": 1, "error_count": 1}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if scope, err := dao.LastPollScope(t.Context(), "conn-1", "kb-1"); err != nil || scope != "scope-a" {
-		t.Fatalf("last successful scope = %q, err = %v", scope, err)
+	dao := NewSyncTaskDAO(db)
+	if _, err := dao.CompletePruneTask(context.Background(), taskContext, 2); err != nil {
+		t.Fatalf("CompletePruneTask: %v", err)
 	}
-	if done.PollScope != "scope-a" || next.PollScope != done.PollScope {
-		t.Fatal("poll scope missing from completion or successor")
+	var row entity.SyncLogs
+	if err := db.Where("id = ?", "task-prune").First(&row).Error; err != nil {
+		t.Fatal(err)
 	}
-	if done.FetchRetrySet != retrySet {
-		t.Fatalf("completed row retry set = %q, want %q", done.FetchRetrySet, retrySet)
-	}
-
-	// The user reschedules: the pending row is cancelled and the scheduler
-	// builds a replacement from the completed row.
-	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", nextTaskID).Update("status", SyncStatusCancel).Error; err != nil {
-		t.Fatalf("cancel pending task: %v", err)
-	}
-	if _, err := NewConnectorDAO().ScheduleConnectorTasks(context.Background(), db, "conn-1"); err != nil {
-		t.Fatalf("ScheduleConnectorTasks: %v", err)
-	}
-
-	var replacement entity.SyncLogs
-	if err := db.Where("connector_id = ? AND kb_id = ? AND task_type = ? AND status = ?", "conn-1", "kb-1", TaskTypeSync, SyncStatusSchedule).
-		Order("update_time DESC").First(&replacement).Error; err != nil {
-		t.Fatalf("load replacement task: %v", err)
-	}
-	if replacement.PollScope != done.PollScope {
-		t.Fatal("reschedule lost poll scope")
-	}
-	if replacement.FetchRetrySet != retrySet {
-		t.Fatalf("replacement retry set = %q, want %q", replacement.FetchRetrySet, retrySet)
-	}
-	if replacement.PollRangeStart == nil || !replacement.PollRangeStart.Time().Equal(windowEnd) {
-		t.Fatalf("replacement watermark = %v, want %v", replacement.PollRangeStart, windowEnd)
+	if row.Status != SyncStatusDone || row.ErrorMsg != "" {
+		t.Fatalf("completed prune row status=%q error_msg=%q, want Done with empty error_msg", row.Status, row.ErrorMsg)
 	}
 }
 

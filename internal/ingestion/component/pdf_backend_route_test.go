@@ -233,7 +233,7 @@ func TestResolveVisionBackendKinds(t *testing.T) {
 	}{
 		{"engine-only", "deepdoc", "tenant", "", visionNone, ""},
 		{"selected ocr", "custom-ocr", "tenant", "Nace", visionSelectedOCR, "custom-ocr"},
-		{"xiaomi sentinel", "xiaomi", "tenant", "XiaomiOCR", visionXiaomiBypass, "xiaomi"},
+		{"xiaomi sentinel", "xiaomi", "tenant", "XiaomiOCR", visionExplicitOCRBypass, "xiaomi"},
 		{"generic vlm", "custom-vlm", "tenant", "", visionGeneric, "custom-vlm"},
 		{"generic vlm empty tenant", "custom-vlm", "", "", visionGeneric, "custom-vlm"},
 	} {
@@ -244,7 +244,10 @@ func TestResolveVisionBackendKinds(t *testing.T) {
 				ocr[tc.method] = tc.provider
 			}
 			installGoldenSeams(t, cap, allUUIDs(), ocr)
-			sel := resolveVisionBackend(t.Context(), nil, tc.tenant, schema.ParserSetup{keyParseMethod: tc.method})
+			sel, err := resolveVisionBackend(t.Context(), nil, tc.tenant, schema.ParserSetup{keyParseMethod: tc.method})
+			if err != nil {
+				t.Fatal(err)
+			}
 			if sel == nil {
 				if tc.want != visionNone {
 					t.Fatalf("kind = none, want %v", tc.want)

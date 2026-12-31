@@ -31,11 +31,12 @@ import (
 	"time"
 
 	"ragflow/internal/agentic_rag"
+	"ragflow/internal/service/octen"
 	"ragflow/internal/service/youcom"
 )
 
 // Providers, endpoints and clients are listed alphabetically by provider id
-// (anysearch, brave, exa, firecrawl, keirolabs, linkup, olostep, parallel, perplexity,
+// (anysearch, brave, exa, firecrawl, keirolabs, linkup, octen, olostep, parallel, perplexity,
 // querit, search1api, searchapi, serply, specstream, tapline, tavily, youcom) so a new provider has exactly
 // one obvious place in each list.
 // Tavily's endpoint lives with its retrieval code in chat_pipeline.go, which is
@@ -47,6 +48,7 @@ const (
 	webSearchProviderFirecrawl  = "firecrawl"
 	webSearchProviderKeirolabs  = "keirolabs"
 	webSearchProviderLinkup     = "linkup"
+	webSearchProviderOcten      = "octen"
 	webSearchProviderOlostep    = "olostep"
 	webSearchProviderParallel   = "parallel"
 	webSearchProviderPerplexity = "perplexity"
@@ -95,6 +97,7 @@ var (
 	firecrawlWebSearchHTTPClient  = &http.Client{Timeout: 30 * time.Second}
 	keirolabsWebSearchHTTPClient  = &http.Client{Timeout: 30 * time.Second}
 	linkupWebSearchHTTPClient     = &http.Client{Timeout: 30 * time.Second}
+	octenWebSearchHTTPClient      = &http.Client{Timeout: 30 * time.Second, CheckRedirect: refuseWebSearchRedirect}
 	olostepWebSearchHTTPClient    = &http.Client{Timeout: 30 * time.Second}
 	parallelWebSearchHTTPClient   = &http.Client{Timeout: 30 * time.Second}
 	perplexityWebSearchHTTPClient = &http.Client{Timeout: 30 * time.Second}
@@ -176,6 +179,11 @@ var webSearchProviders = map[string]webSearchProviderSpec{
 		client:   &linkupWebSearchHTTPClient,
 		endpoint: linkupWebSearchEndpoint,
 		retrieve: retrieveLinkupWebSearch,
+	},
+	webSearchProviderOcten: {
+		client:   &octenWebSearchHTTPClient,
+		endpoint: octen.SearchEndpoint,
+		retrieve: retrieveOctenWebSearch,
 	},
 	webSearchProviderOlostep: {
 		client:   &olostepWebSearchHTTPClient,
@@ -947,6 +955,42 @@ func retrieveLinkupWebSearch(
 			URL:     result.URL,
 			Content: result.Content,
 		}
+	}), nil
+}
+
+// --- Octen ------------------------------------------------------------------
+
+// octenFetcher adapts the shared request helper to the octen leaf package and
+// keeps the key, URL and query out of the errors callers log.
+func octenFetcher(client *http.Client) octen.Fetcher {
+	return func(ctx context.Context, endpoint string, headers map[string]string, body []byte) ([]byte, error) {
+		responseBody, err := webSearchRequest(ctx, client, http.MethodPost, endpoint, headers, bytes.NewReader(body))
+		if err != nil {
+			return nil, redactWebSearchError("octen", err)
+		}
+		return responseBody, nil
+	}
+}
+
+func retrieveOctenWebSearch(
+	ctx context.Context,
+	client *http.Client,
+	endpoint string,
+	apiKey string,
+	query string,
+) (map[string]interface{}, error) {
+	results, err := octen.Search(ctx, octenFetcher(client), octen.Request{
+		Endpoint: endpoint,
+		APIKey:   apiKey,
+		Query:    query,
+		Count:    webSearchResultCount,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return buildWebSearchPayload("octen", results, func(result octen.Result) webSearchHit {
+		return webSearchHit{Title: result.Title, URL: result.URL, Content: result.Highlight}
 	}), nil
 }
 
