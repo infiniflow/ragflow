@@ -23,11 +23,13 @@ import (
 	"io"
 	"net/http"
 	"time"
+
+	"ragflow/internal/common"
 )
 
 const scoringResponseLimit = 8 << 20
 
-var scoringHTTPClient = &http.Client{Timeout: 120 * time.Second}
+var scoringHTTPClient = common.NewSSRFHTTPClient(120 * time.Second)
 
 type scoringPoster interface {
 	Post(ctx context.Context, call scoringCall) (body []byte, status int, err error)
@@ -38,7 +40,7 @@ type httpScoringPoster struct{}
 func (httpScoringPoster) Post(ctx context.Context, call scoringCall) ([]byte, int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, call.Endpoint, bytes.NewReader(call.Body))
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, common.FormatSSRFRequestError("outbound scoring request", err, call.APIKey)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
@@ -50,12 +52,12 @@ func (httpScoringPoster) Post(ctx context.Context, call scoringCall) ([]byte, in
 	}
 	resp, err := scoringHTTPClient.Do(req)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, common.FormatSSRFRequestError("outbound scoring request", err, call.APIKey)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, scoringResponseLimit))
 	if err != nil {
-		return nil, resp.StatusCode, err
+		return nil, resp.StatusCode, common.FormatSSRFRequestError("outbound scoring request", err, call.APIKey)
 	}
 	return body, resp.StatusCode, nil
 }

@@ -17,6 +17,7 @@
 package common
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -461,4 +462,138 @@ func TestParseRequestIntPositiveRejectsNegativeWithoutFormatArtifact(t *testing.
 			t.Errorf("ParseRequestIntPositive(%q) error = %q, want %q", parameter, err.Error(), want)
 		}
 	}
+}
+
+func TestNewSSRFHTTPClientDoesNotMutateSingleton(t *testing.T) {
+	resetSharedHTTPClients(t)
+	shared := GetSSRFHTTPClient()
+	custom := NewSSRFHTTPClient(45 * time.Second)
+
+	if custom == shared {
+		t.Fatal("NewSSRFHTTPClient returned the shared singleton pointer")
+	}
+	if custom.Transport != shared.Transport {
+		t.Fatal("NewSSRFHTTPClient did not reuse the shared SSRF transport")
+	}
+	if custom.Timeout != 45*time.Second || shared.Timeout != 0 {
+		t.Fatalf("custom.Timeout=%v shared.Timeout=%v, want 45s and 0", custom.Timeout, shared.Timeout)
+	}
+	if custom.CheckRedirect == nil || shared.CheckRedirect != nil {
+		t.Fatal("NewSSRFHTTPClient must set CheckRedirect without mutating GetSSRFHTTPClient()")
+	}
+}
+
+func TestCheckSSRFRedirect(t *testing.T) {
+	t.Run("enforces 10-hop redirect limit", func(t *testing.T) {
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.com/next", nil)
+		via := make([]*http.Request, 10)
+		for i := range via {
+			via[i] = req
+		}
+		if err := CheckSSRFRedirect(req, via); err == nil || !strings.Contains(err.Error(), "10 redirects") {
+			t.Fatalf("err = %v, want 10-redirect limit error", err)
+		}
+	})
+
+	t.Run("refuses cross-origin redirect when Authorization was stripped from req.Header", func(t *testing.T) {
+		t.Setenv(EnvAllowAnyHost, "1")
+		initial, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://api.example.com/v1/models", nil)
+		initial.Header.Set("Authorization", "Bearer top-secret")
+		// Go's net/http strips Authorization from req.Header on cross-host redirects.
+		next, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://evil.example.net/models", nil)
+
+		err := CheckSSRFRedirect(next, []*http.Request{initial})
+		if err == nil || !strings.Contains(err.Error(), "refusing redirect") {
+			t.Fatalf("err = %v, want cross-origin redirect refusal", err)
+		}
+		if strings.Contains(err.Error(), "top-secret") {
+			t.Fatalf("error leaked secret: %q", err.Error())
+		}
+	})
+
+	t.Run("refuses HTTPS to HTTP downgrade", func(t *testing.T) {
+		t.Setenv(EnvAllowAnyHost, "1")
+		initial, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://api.example.com/v1", nil)
+		next, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://api.example.com/v1", nil)
+
+		err := CheckSSRFRedirect(next, []*http.Request{initial})
+		if err == nil || !strings.Contains(err.Error(), "HTTPS to HTTP") {
+			t.Fatalf("err = %v, want HTTPS->HTTP downgrade refusal", err)
+		}
+	})
+
+	t.Run("normalizes IPv6 origin and default ports", func(t *testing.T) {
+		t.Setenv(EnvAllowAnyHost, "1")
+		initial, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://[::1]:80/a", nil)
+		initial.Header.Set("X-Api-Key", "k")
+		next, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://[::1]/b", nil)
+		next.Header.Set("X-Api-Key", "k")
+
+		if err := CheckSSRFRedirect(next, []*http.Request{initial}); err != nil {
+			t.Fatalf("same-origin IPv6 redirect with default port failed: %v", err)
+		}
+	})
+
+	t.Run("blocks redirect to internal address by default", func(t *testing.T) {
+		t.Setenv(EnvAllowAnyHost, "")
+		initial, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://public.example.com/a", nil)
+		next, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://169.254.169.254/latest/meta-data/", nil)
+
+		err := CheckSSRFRedirect(next, []*http.Request{initial})
+		var blocked *NonPublicAddressError
+		if !errors.As(err, &blocked) || blocked.Address != "169.254.169.254" {
+			t.Fatalf("err = %v, want NonPublicAddressError(169.254.169.254)", err)
+		}
+	})
+}
+
+func TestFormatSSRFRequestErrorAndRedactSecret(t *testing.T) {
+	const secret = "sk-live-secret-999"
+
+	t.Run("actionable non-public error preserves NonPublicAddressError and sanitizes credentials", func(t *testing.T) {
+		raw := &url.Error{
+			Op:  "Get",
+			URL: "http://user:pass@127.0.0.1:8080/v1?token=" + secret,
+			Err: &NonPublicAddressError{Address: "127.0.0.1"},
+		}
+		err := FormatSSRFRequestError("LocalAI outbound request", raw, secret)
+		var blocked *NonPublicAddressError
+		if !errors.As(err, &blocked) || blocked.Address != "127.0.0.1" {
+			t.Fatalf("errors.As(NonPublicAddressError) failed for %v", err)
+		}
+		if !strings.Contains(err.Error(), EnvAllowAnyHost) {
+			t.Fatalf("error %q missing %s guidance", err.Error(), EnvAllowAnyHost)
+		}
+		for _, leaked := range []string{"user:pass", "token=", secret} {
+			if strings.Contains(err.Error(), leaked) {
+				t.Fatalf("blocked error leaked %q: %q", leaked, err.Error())
+			}
+		}
+	})
+
+	t.Run("sanitizes wrapped url.Error without mutating original and preserves outer context", func(t *testing.T) {
+		origURL := "https://user:" + secret + "@example.com/v1/models?token=" + secret
+		urlErr := &url.Error{Op: "Get", URL: origURL, Err: errors.New("denied: " + secret)}
+		wrapped := errors.Join(errors.New("outer"), urlErr)
+
+		err := FormatSSRFRequestError("outbound request", wrapped, secret)
+		if strings.Contains(err.Error(), secret) {
+			t.Fatalf("formatted error leaked secret: %q", err.Error())
+		}
+		if !strings.Contains(err.Error(), "outer") {
+			t.Fatalf("formatted error dropped outer wrapper context: %q", err.Error())
+		}
+		if urlErr.URL != origURL {
+			t.Fatalf("FormatSSRFRequestError mutated original url.Error.URL to %q", urlErr.URL)
+		}
+	})
+
+	t.Run("empty or whitespace secret is a no-op", func(t *testing.T) {
+		if got := RedactSecret("connection refused", ""); got != "connection refused" {
+			t.Fatalf("RedactSecret empty = %q", got)
+		}
+		if got := RedactSecret("connection refused", "   "); got != "connection refused" {
+			t.Fatalf("RedactSecret whitespace = %q", got)
+		}
+	})
 }

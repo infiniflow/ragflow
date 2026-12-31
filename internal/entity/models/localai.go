@@ -26,9 +26,18 @@ import (
 	"ragflow/internal/common"
 )
 
+const localAIListModelsLimit = 8 << 20
+
 // LocalAIModel implements ModelDriver for LocalAI
 type LocalAIModel struct {
 	baseModel BaseModel
+}
+
+func localAISecret(apiConfig *APIConfig) string {
+	if apiConfig == nil || apiConfig.ApiKey == nil {
+		return ""
+	}
+	return *apiConfig.ApiKey
 }
 
 // NewLocalAIModel creates a new LocalAI model instance
@@ -38,7 +47,7 @@ func NewLocalAIModel(baseURL map[string]string, urlSuffix URLSuffix) *LocalAIMod
 			BaseURL:          baseURL,
 			URLSuffix:        urlSuffix,
 			AllowEmptyAPIKey: true,
-			httpClient:       common.GetSchemeSafeHTTPClient(),
+			httpClient:       common.NewSSRFHTTPClient(0),
 		},
 	}
 }
@@ -172,7 +181,7 @@ func (l *LocalAIModel) Embed(ctx context.Context, modelName *string, request Emb
 
 	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewBuffer(jsonData))
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return nil, fmt.Errorf("failed to create request: %w", common.FormatSSRFRequestError("LocalAI outbound request", err, localAISecret(apiConfig)))
 	}
 
 	req.Header.Set("Content-Type", "application/json")
@@ -182,7 +191,7 @@ func (l *LocalAIModel) Embed(ctx context.Context, modelName *string, request Emb
 
 	resp, err := l.baseModel.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, fmt.Errorf("failed to send request: %w", common.FormatSSRFRequestError("LocalAI outbound request", err, localAISecret(apiConfig)))
 	}
 	defer resp.Body.Close()
 
@@ -192,7 +201,7 @@ func (l *LocalAIModel) Embed(ctx context.Context, modelName *string, request Emb
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("LocalAI embeddings API error: %s, body: %s", resp.Status, string(body))
+		return nil, fmt.Errorf("LocalAI embeddings API error: %s, body: %s", resp.Status, common.RedactSecret(string(body), localAISecret(apiConfig)))
 	}
 
 	var parsed localAIEmbeddingResponse
@@ -278,7 +287,7 @@ func (l *LocalAIModel) Rerank(ctx context.Context, modelName *string, request Re
 
 	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewBuffer(jsonData))
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return nil, fmt.Errorf("failed to create request: %w", common.FormatSSRFRequestError("LocalAI outbound request", err, localAISecret(apiConfig)))
 	}
 
 	req.Header.Set("Content-Type", "application/json")
@@ -288,7 +297,7 @@ func (l *LocalAIModel) Rerank(ctx context.Context, modelName *string, request Re
 
 	resp, err := l.baseModel.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, fmt.Errorf("failed to send request: %w", common.FormatSSRFRequestError("LocalAI outbound request", err, localAISecret(apiConfig)))
 	}
 	defer resp.Body.Close()
 
@@ -298,7 +307,7 @@ func (l *LocalAIModel) Rerank(ctx context.Context, modelName *string, request Re
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("LocalAI rerank API error: %s, body: %s", resp.Status, string(body))
+		return nil, fmt.Errorf("LocalAI rerank API error: %s, body: %s", resp.Status, common.RedactSecret(string(body), localAISecret(apiConfig)))
 	}
 
 	var parsed localAIRerankResponse
@@ -335,7 +344,7 @@ func (l *LocalAIModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]
 
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return nil, fmt.Errorf("failed to create request: %w", common.FormatSSRFRequestError("LocalAI outbound request", err, localAISecret(apiConfig)))
 	}
 
 	req.Header.Set("Content-Type", "application/json")
@@ -345,17 +354,17 @@ func (l *LocalAIModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]
 
 	resp, err := l.baseModel.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		return nil, fmt.Errorf("failed to send request: %w", common.FormatSSRFRequestError("LocalAI outbound request", err, localAISecret(apiConfig)))
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, localAIListModelsLimit))
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API request failed with status %d: %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("API request failed with status %d: %s", resp.StatusCode, common.RedactSecret(string(body), localAISecret(apiConfig)))
 	}
 
 	// Parse response

@@ -30,6 +30,19 @@ Ollama uses its registry name. vLLM downloads the model using its Hugging Face r
 MiniCPM5-2B is a chat model, not an embedding model. To create and parse a RAGFlow Dataset, you must also configure an embedding model. The Ollama instructions below use `qwen3-embedding:0.6b` as a lightweight example.
 :::
 
+## Authorizing Self-Hosted Endpoints (Outbound Network Policy)
+
+RAGFlow applies a shared outbound network policy that blocks requests to internal, loopback, link-local, and cloud-metadata addresses by default—including **LocalAI** model connection checks and **ScoredSwitch** agent integrations.
+
+To explicitly authorize trusted self-hosted endpoints on private or Docker networks (for example `http://host.docker.internal:8080/v1` or an internal LAN host):
+
+1. Set `ALLOW_ANY_HOST=1` in `docker/.env` (or in the RAGFlow backend environment). Accepted truthy values are `1`, `true`, `yes`, and `on` (case-insensitive).
+2. Restart the RAGFlow backend so the updated environment variable takes effect.
+
+:::caution
+`ALLOW_ANY_HOST` is a deployment-wide setting (`ALLOW_ANY_HOST=0` by default in `docker/.env`) that permits outbound connections to private network addresses across RAGFlow integrations. Do **not** enable it in untrusted or public multi-tenant production deployments. HTTP/HTTPS scheme validation, DNS resolution, and credential-safe redirect checks remain active.
+:::
+
 ## Deploy MiniCPM5-2B Using Ollama
 
 [Ollama](https://github.com/ollama/ollama) packages model weights and configuration for straightforward local inference. See the [Ollama download page](https://ollama.com/download) for native installation options.

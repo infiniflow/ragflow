@@ -21,16 +21,21 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/png"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"ragflow/internal/agent/runtime"
+	"ragflow/internal/common"
 )
 
 func boolPtr(v bool) *bool        { return &v }
@@ -557,6 +562,7 @@ func TestScoredSwitchInvokeAssetImage(t *testing.T) {
 }
 
 func TestHTTPPosterSendsJSON(t *testing.T) {
+	t.Setenv(common.EnvAllowAnyHost, "true")
 	var gotAuth, gotType string
 	var gotBody []byte
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -584,6 +590,180 @@ func TestHTTPPosterSendsJSON(t *testing.T) {
 	}
 	if !bytes.Contains(gotBody, []byte("scoring-model")) || !bytes.Contains(body, []byte("probabilities")) {
 		t.Fatalf("sent %s got %s", gotBody, body)
+	}
+}
+
+func TestHTTPPosterBlocksInternalDestinationsByDefault(t *testing.T) {
+	t.Setenv(common.EnvAllowAnyHost, "")
+	const secretKey = "super-secret-scoring-key"
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	targets := []struct {
+		name string
+		url  string
+		addr string
+	}{
+		{name: "loopback-server", url: srv.URL, addr: "127.0.0.1"},
+		{name: "rfc1918", url: "http://10.0.0.1:8080/score", addr: "10.0.0.1"},
+		{name: "metadata", url: "http://169.254.169.254/latest/meta-data/", addr: "169.254.169.254"},
+		{name: "ipv6-loopback", url: "http://" + net.JoinHostPort("::1", "8080") + "/score", addr: "::1"},
+	}
+
+	for _, tc := range targets {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := httpScoringPoster{}.Post(t.Context(), scoringCall{
+				Endpoint: tc.url,
+				APIKey:   secretKey,
+				Body:     []byte(`{"model":"scoring-model"}`),
+			})
+			var blocked *common.NonPublicAddressError
+			if !errors.As(err, &blocked) || blocked.Address != tc.addr {
+				t.Fatalf("Post(%s) err = %v, want NonPublicAddressError(%s)", tc.url, err, tc.addr)
+			}
+			if !strings.Contains(err.Error(), common.EnvAllowAnyHost) {
+				t.Errorf("error %q should guide operators to %s", err.Error(), common.EnvAllowAnyHost)
+			}
+			if strings.Contains(err.Error(), secretKey) {
+				t.Errorf("error leaked API key: %q", err.Error())
+			}
+		})
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("blocked loopback server was hit %d times, want 0", hits.Load())
+	}
+}
+
+func TestHTTPPosterRedirectPolicy(t *testing.T) {
+	const secretKey = "scoring-redirect-secret"
+
+	t.Run("allows same-origin redirect when authorized", func(t *testing.T) {
+		t.Setenv(common.EnvAllowAnyHost, "true")
+		var targetHits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/start" {
+				http.Redirect(w, r, "/final", http.StatusTemporaryRedirect)
+				return
+			}
+			targetHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}))
+		defer srv.Close()
+
+		body, status, err := httpScoringPoster{}.Post(t.Context(), scoringCall{
+			Endpoint: srv.URL + "/start",
+			APIKey:   secretKey,
+			Body:     []byte(`{"model":"scoring-model"}`),
+		})
+		if err != nil {
+			t.Fatalf("same-origin redirect failed: %v", err)
+		}
+		if status != http.StatusOK || string(body) != `{"ok":true}` || targetHits.Load() != 1 {
+			t.Fatalf("status=%d body=%s hits=%d", status, string(body), targetHits.Load())
+		}
+	})
+
+	t.Run("denies cross-origin redirect with credentials", func(t *testing.T) {
+		t.Setenv(common.EnvAllowAnyHost, "true")
+		var targetHits atomic.Int32
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			targetHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer target.Close()
+
+		origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target.URL+"/steal", http.StatusTemporaryRedirect)
+		}))
+		defer origin.Close()
+
+		_, _, err := httpScoringPoster{}.Post(t.Context(), scoringCall{
+			Endpoint: origin.URL + "/score",
+			APIKey:   secretKey,
+			Body:     []byte(`{"model":"scoring-model"}`),
+		})
+		if err == nil || !strings.Contains(err.Error(), "refusing redirect") {
+			t.Fatalf("err = %v, want cross-origin redirect refusal", err)
+		}
+		if strings.Contains(err.Error(), secretKey) {
+			t.Errorf("error leaked API key: %q", err.Error())
+		}
+		if targetHits.Load() != 0 {
+			t.Fatalf("cross-origin target was hit %d times, want 0", targetHits.Load())
+		}
+	})
+
+	t.Run("denies cross-origin redirect with custom API key header", func(t *testing.T) {
+		t.Setenv(common.EnvAllowAnyHost, "true")
+		var targetHits atomic.Int32
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			targetHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer target.Close()
+
+		origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target.URL+"/steal", http.StatusTemporaryRedirect)
+		}))
+		defer origin.Close()
+
+		_, _, err := httpScoringPoster{}.Post(t.Context(), scoringCall{
+			Endpoint: origin.URL + "/score",
+			Headers:  map[string]string{"X-Api-Key": secretKey},
+			Body:     []byte(`{"model":"scoring-model"}`),
+		})
+		if err == nil || !strings.Contains(err.Error(), "refusing redirect") {
+			t.Fatalf("err = %v, want cross-origin redirect refusal for X-Api-Key", err)
+		}
+		if targetHits.Load() != 0 {
+			t.Fatalf("cross-origin target was hit %d times, want 0", targetHits.Load())
+		}
+	})
+
+	t.Run("denies redirect to internal destination by default", func(t *testing.T) {
+		t.Setenv(common.EnvAllowAnyHost, "")
+		initial, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://public.example.com/v1/score", nil)
+		next, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://169.254.169.254/latest/meta-data/", nil)
+		err := common.CheckSSRFRedirect(next, []*http.Request{initial})
+		if err == nil || !strings.Contains(err.Error(), "refusing HTTPS to HTTP redirect") {
+			t.Fatalf("HTTPS->HTTP downgrade err = %v", err)
+		}
+
+		httpInitial, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://public.example.com/v1/score", nil)
+		internalNext, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://169.254.169.254/latest/meta-data/", nil)
+		err = common.CheckSSRFRedirect(internalNext, []*http.Request{httpInitial})
+		var blocked *common.NonPublicAddressError
+		if !errors.As(err, &blocked) || blocked.Address != "169.254.169.254" {
+			t.Fatalf("internal redirect err = %v, want NonPublicAddressError(169.254.169.254)", err)
+		}
+	})
+}
+
+func TestFormatScoringRequestErrorRedactsCredentials(t *testing.T) {
+	const secretKey = "sk-secret-value-123"
+	rawErr := &url.Error{
+		Op:  "Post",
+		URL: "https://user:" + secretKey + "@example.com/v1/score?api_key=" + secretKey,
+		Err: errors.New("dial failed with token " + secretKey),
+	}
+	err := common.FormatSSRFRequestError("outbound scoring request", rawErr, secretKey)
+	if strings.Contains(err.Error(), secretKey) {
+		t.Fatalf("formatted error leaked secret: %q", err.Error())
+	}
+	if !strings.Contains(err.Error(), "[redacted]") {
+		t.Fatalf("formatted error missing redaction marker: %q", err.Error())
+	}
+
+	// Empty secret must never corrupt the error string.
+	plainErr := errors.New("connection refused")
+	if got := common.FormatSSRFRequestError("outbound scoring request", plainErr, ""); got.Error() != "connection refused" {
+		t.Fatalf("empty-secret formatting = %q, want %q", got.Error(), "connection refused")
 	}
 }
 

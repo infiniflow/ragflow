@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -133,6 +134,140 @@ func ProviderResponseHeaderTimeout(def time.Duration) time.Duration {
 
 func GetSSRFHTTPClient() *http.Client {
 	return ssrfHTTPClient()
+}
+
+// NewSSRFHTTPClient constructs a fresh *http.Client reusing the shared SSRF
+// transport with the given timeout and CheckSSRFRedirect policy. Because it
+// returns a new http.Client struct, callers never mutate the shared singleton.
+func NewSSRFHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Transport:     GetSSRFHTTPClient().Transport,
+		Timeout:       timeout,
+		CheckRedirect: CheckSSRFRedirect,
+	}
+}
+
+// CheckSSRFRedirect enforces the shared outbound redirect policy:
+//   - caps redirect chains at 10 hops (matching Go's default),
+//   - refuses HTTPS -> HTTP downgrades,
+//   - refuses cross-origin redirects when credential headers are present, and
+//   - validates each redirect target against AssertURLSafeWithContext.
+func CheckSSRFRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if len(via) > 0 {
+		prev := via[len(via)-1]
+		if (strings.EqualFold(via[0].URL.Scheme, "https") || strings.EqualFold(prev.URL.Scheme, "https")) &&
+			strings.EqualFold(req.URL.Scheme, "http") {
+			return fmt.Errorf("refusing HTTPS to HTTP redirect to %s://%s", req.URL.Scheme, req.URL.Host)
+		}
+		if (hasOutboundCredentialHeader(req.Header) || hasOutboundCredentialHeader(via[0].Header) || hasOutboundCredentialHeader(prev.Header)) &&
+			(!sameOutboundOrigin(req.URL, via[0].URL) || !sameOutboundOrigin(req.URL, prev.URL)) {
+			return fmt.Errorf("refusing redirect to %s://%s with credentials", req.URL.Scheme, req.URL.Host)
+		}
+	}
+	if _, _, err := AssertURLSafeWithContext(req.Context(), req.URL.String()); err != nil {
+		return err
+	}
+	return nil
+}
+
+func hasOutboundCredentialHeader(h http.Header) bool {
+	for _, key := range []string{
+		"Authorization",
+		"Proxy-Authorization",
+		"X-Api-Key",
+		"Api-Key",
+		"X-Auth-Token",
+		"Cookie",
+	} {
+		if strings.TrimSpace(h.Get(key)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func sameOutboundOrigin(a, b *url.URL) bool {
+	if a == nil || b == nil || a.Hostname() == "" || b.Hostname() == "" {
+		return false
+	}
+	return strings.EqualFold(a.Scheme, b.Scheme) &&
+		strings.EqualFold(a.Hostname(), b.Hostname()) &&
+		outboundOriginPort(a) == outboundOriginPort(b)
+}
+
+func outboundOriginPort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		return "443"
+	}
+	return "80"
+}
+
+type redactedOutboundError struct {
+	msg   string
+	cause error
+}
+
+func (e *redactedOutboundError) Error() string { return e.msg }
+func (e *redactedOutboundError) Unwrap() error { return e.cause }
+
+// RedactSecret replaces non-empty secret occurrences with "[redacted]".
+// An empty or whitespace-only secret is a no-op.
+func RedactSecret(s, secret string) string {
+	secret = strings.TrimSpace(secret)
+	if secret == "" {
+		return s
+	}
+	return strings.ReplaceAll(s, secret, "[redacted]")
+}
+
+func sanitizeOutboundURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "<invalid-url>"
+	}
+	u.User = nil
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String()
+}
+
+// FormatSSRFRequestError returns an actionable error for blocked private
+// destinations (guiding operators to ALLOW_ANY_HOST) and strips URL userinfo,
+// query parameters, and any non-empty secret from transport errors.
+func FormatSSRFRequestError(subject string, err error, secret string) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && urlErr.URL != "" {
+		sanitized := *urlErr
+		sanitized.URL = sanitizeOutboundURL(urlErr.URL)
+		if raw := urlErr.Error(); strings.Contains(msg, raw) {
+			msg = strings.ReplaceAll(msg, raw, sanitized.Error())
+		} else {
+			msg = sanitized.Error()
+		}
+	}
+	msg = RedactSecret(msg, secret)
+
+	var blocked *NonPublicAddressError
+	if errors.As(err, &blocked) {
+		return &redactedOutboundError{
+			msg:   fmt.Sprintf("%s blocked (%s); set %s=1 to authorize trusted self-hosted endpoints", subject, msg, EnvAllowAnyHost),
+			cause: err,
+		}
+	}
+	if msg == err.Error() {
+		return err
+	}
+	return &redactedOutboundError{msg: msg, cause: err}
 }
 
 func newSSRFHTTPClient() *http.Client {
