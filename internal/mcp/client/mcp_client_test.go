@@ -416,3 +416,18 @@ func TestListToolsRejectsOversizedCatalog(t *testing.T) {
 		t.Fatalf("returned partial catalog: %v, %v", tools, err)
 	}
 }
+
+// TestReadJSONRPCFromSSERejectsOversizedEvent: the streamable-HTTP JSON path
+// stops at maxResponseBytes, and an inline SSE stream must too, otherwise one
+// endless data: line is buffered whole until the request times out.
+func TestReadJSONRPCFromSSERejectsOversizedEvent(t *testing.T) {
+	huge := `data: {"jsonrpc":"2.0","id":1,"result":{"x":"` + strings.Repeat("a", maxResponseBytes+1) + `"}}` + "\n\n"
+	if _, err := readJSONRPCFromSSE(strings.NewReader(huge), 1); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("oversized SSE event: err = %v, want a size error", err)
+	}
+
+	small := `data: {"jsonrpc":"2.0","id":1,"result":{"ok":true}}` + "\n\n"
+	if res, err := readJSONRPCFromSSE(strings.NewReader(small), 1); err != nil || res == nil {
+		t.Fatalf("small SSE event: res = %v, err = %v", res, err)
+	}
+}
