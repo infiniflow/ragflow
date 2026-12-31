@@ -199,6 +199,18 @@ func TestSkipTheRest_CostReference(t *testing.T) {
 		"Other team sizes: 1 person: free; 20 people: $240 a month")
 }
 
+func TestSkipTheRest_ComparedToolsKeepTheTeamSize(t *testing.T) {
+	t.Parallel()
+	helper, _, _ := mockSearchServer(t, http.StatusOK, `{"for":"6 people","tools":[{"name":"A"},{"name":"B","for":"2 people"}]}`)
+	tool := newSkipTheRestTool(helper, skipTheRestDefaults{Operation: "compare"})
+	chunks, _ := tool.BuildReferences(t.Context(), invokeEnvelopeTool(t, tool, `{"query":"A, B"}`))
+	if len(chunks) != 2 {
+		t.Fatalf("got %d chunks, want 2", len(chunks))
+	}
+	assertReferenceContains(t, chunks[0], "Price for: 6 people")
+	assertReferenceContains(t, chunks[1], "Price for: 2 people")
+}
+
 func TestSkipTheRest_BuildByName(t *testing.T) {
 	t.Parallel()
 	built, err := BuildByName("SkipTheRest", map[string]any{"operation": "compare", "people": float64(5), "query": "{sys.query}"})

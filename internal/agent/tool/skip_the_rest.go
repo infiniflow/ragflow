@@ -166,7 +166,12 @@ func skipTheRestEnvelope(operation string, raw map[string]any) string {
 	tools := make([]map[string]any, 0, len(found))
 	for _, item := range found {
 		if entry, ok := item.(map[string]any); ok {
-			tools = append(tools, pickSearchFields(entry, skipTheRestToolFields))
+			picked := pickSearchFields(entry, skipTheRestToolFields)
+			// A comparison names the team size once, for all its tools.
+			if size := searchReferenceText(raw["for"]); size != "" && picked["for"] == nil {
+				picked["for"] = size
+			}
+			tools = append(tools, picked)
 		}
 	}
 	says := strings.Join(nonEmptySearchTexts(
