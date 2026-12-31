@@ -288,7 +288,6 @@ function CheckboxFormMultiple({
                           </div>
                         )}
                         <FilterField
-                          key={x.field}
                           item={{ ...x, id: x.field }}
                           parent={{
                             ...x,

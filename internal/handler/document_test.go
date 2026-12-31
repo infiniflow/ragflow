@@ -262,6 +262,14 @@ type fakeDocumentService struct {
 	stopAllErr           error
 }
 
+type documentDAOListService struct {
+	*fakeDocumentService
+}
+
+func (documentDAOListService) ListDocumentsByDatasetIDWithOptions(ctx context.Context, opts dao.DocumentListOptions, _, _ int) ([]*entity.DocumentListItem, int64, error) {
+	return dao.NewDocumentDAO().ListByKBIDWithOptions(ctx, dao.DB, opts)
+}
+
 func TestMapDocumentListItemIncludesLatestIngestionEvent(t *testing.T) {
 	event := &service.IngestionEventItem{ID: 42, EventType: dao.EventTypeMessage, Message: "queued"}
 	item := mapDocumentListItem(&entity.DocumentListItem{ID: "doc-1", KbID: "kb-1"}, map[string]interface{}{}, event)
@@ -379,7 +387,7 @@ func (f *fakeDocumentService) ListDocuments(ctx context.Context, page, pageSize 
 func (f *fakeDocumentService) ListDocumentsByDatasetID(ctx context.Context, kbID, keywords string, page, pageSize int) ([]*entity.DocumentListItem, int64, error) {
 	return nil, 0, nil
 }
-func (f *fakeDocumentService) ListSourceDirectories(ctx context.Context, kbID, parentPath string) ([]document.SourceDirectory, error) {
+func (f *fakeDocumentService) ListSourceDirectories(ctx context.Context, kbID, parentPath string, _ *permission.QueryScope) ([]document.SourceDirectory, error) {
 	return nil, f.err
 }
 
@@ -538,6 +546,10 @@ func setupDocumentPermissionDB(t *testing.T, accessible bool) {
 		&entity.Knowledgebase{},
 		&entity.UserTenant{},
 		&entity.Document{},
+		&entity.File{},
+		&entity.File2Document{},
+		&entity.UserCanvas{},
+		&entity.IngestionTask{},
 	); err != nil {
 		t.Fatalf("failed to migrate permission tables: %v", err)
 	}
@@ -554,9 +566,19 @@ func setupDocumentPermissionDB(t *testing.T, accessible bool) {
 	}
 	if err := db.Create(&entity.Document{
 		ID: "doc-1", KbID: "kb-owner", ParserID: "naive", ParserConfig: entity.JSONMap{},
-		CreatedBy: "owner-user", Type: "pdf", Suffix: "pdf", Status: sptr(string(entity.StatusValid)),
+		CreatedBy: "owner-user", Name: sptr("doc-1.pdf"), Type: "pdf", Suffix: "pdf", Status: sptr(string(entity.StatusValid)),
 	}).Error; err != nil {
 		t.Fatalf("insert document: %v", err)
+	}
+	if err := db.Create(&entity.File{
+		ID: "file-doc-1", TenantID: "tenant-owner", CreatedBy: "owner-user", Name: "doc-1.pdf", Type: "file",
+	}).Error; err != nil {
+		t.Fatalf("insert document file: %v", err)
+	}
+	if err := db.Create(&entity.File2Document{
+		ID: "link-doc-1", FileID: sptr("file-doc-1"), DocumentID: sptr("doc-1"),
+	}).Error; err != nil {
+		t.Fatalf("link document file: %v", err)
 	}
 	if err := db.Create(&entity.UserTenant{
 		ID:       "ut-owner",
@@ -596,6 +618,70 @@ func setupDocumentPermissionDB(t *testing.T, accessible bool) {
 	orig := dao.DB
 	dao.DB = db
 	t.Cleanup(func() { dao.DB = orig })
+}
+
+func TestDocumentListOwnershipErrorIgnoresPermissionFilter(t *testing.T) {
+	setupDocumentPermissionDB(t, true)
+	h := &DocumentHandler{
+		documentService: documentDAOListService{&fakeDocumentService{}},
+		datasetService:  dataset.NewDatasetService(),
+	}
+	c, _ := setupGinContextWithUser(http.MethodGet, "/api/v1/datasets/kb-owner/documents", "")
+	setGinContextSubject(c, "user-1", "tenant-owner")
+	readScope, err := documentReadAccessScope(c.Request.Context(), "kb-owner")
+	if err != nil {
+		t.Fatalf("documentReadAccessScope() error = %v", err)
+	}
+	assertDocumentListScopeCount(t, c.Request.Context(), dao.DocumentListOptions{
+		KbID: "kb-owner", OrderBy: "create_time", Desc: true, Limit: 1, AccessScope: &readScope,
+	}, 1)
+	assertDocumentListScopeCount(t, c.Request.Context(), dao.DocumentListOptions{
+		KbID: "kb-owner", OrderBy: "create_time", Desc: true, Limit: 1, AccessScope: &permission.QueryScope{},
+	}, 0)
+
+	tests := []struct {
+		name string
+		path string
+		opts dao.DocumentListOptions
+	}{
+		{
+			name: "id lookup",
+			path: "/api/v1/datasets/kb-owner/documents?id=doc-1",
+			opts: dao.DocumentListOptions{KbID: "kb-owner", DocIDs: []string{"doc-1"}, DocIDFilterApplied: true},
+		},
+		{
+			name: "name lookup",
+			path: "/api/v1/datasets/kb-owner/documents?name=doc-1.pdf",
+			opts: dao.DocumentListOptions{KbID: "kb-owner", Name: "doc-1.pdf"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := setupGinContextWithUser(http.MethodGet, tt.path, "")
+			setGinContextSubject(c, "user-1", "tenant-owner")
+			deniedScope := permission.QueryScope{}
+			tt.opts.AccessScope = &deniedScope
+
+			ownershipError, err := h.documentListOwnershipError(c.Request.Context(), c, tt.opts)
+			if err != nil {
+				t.Fatalf("documentListOwnershipError() error = %v", err)
+			}
+			if ownershipError != "" {
+				t.Fatalf("documentListOwnershipError() = %q, want empty for readable document excluded by a permission filter", ownershipError)
+			}
+		})
+	}
+}
+
+func assertDocumentListScopeCount(t *testing.T, ctx context.Context, opts dao.DocumentListOptions, want int64) {
+	t.Helper()
+	_, total, err := dao.NewDocumentDAO().ListByKBIDWithOptions(ctx, dao.DB, opts)
+	if err != nil {
+		t.Fatalf("ListByKBIDWithOptions() error = %v", err)
+	}
+	if total != want {
+		t.Fatalf("ListByKBIDWithOptions() total = %d, want %d", total, want)
+	}
 }
 
 func TestDocumentReadHandlersForbidden(t *testing.T) {
