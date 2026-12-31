@@ -491,3 +491,64 @@ func TestPeriodicFailureExhaustionMergesReusedSuccessorRetries(t *testing.T) {
 		})
 	}
 }
+
+func TestPeriodicFullScanExhaustionPromotesReusedIncrementalSuccessor(t *testing.T) {
+	db := setupSyncTaskTestDB(t)
+	newerStart := time.Date(2026, 12, 10, 12, 0, 0, 0, time.Local)
+	seedPeriodicFailureFixture(t, db, periodicFailureOpts{
+		taskType:      TaskTypeSync,
+		refreshFreq:   30,
+		fromBeginning: "1",
+	})
+	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").
+		Update("fetch_retry_set", `[{"SourceID":"doc-failed","Failures":1}]`).Error; err != nil {
+		t.Fatalf("seed failed task retries: %v", err)
+	}
+	incremental := "0"
+	successor := entity.SyncLogs{
+		ID:             "task-scheduled",
+		ConnectorID:    "conn-1",
+		KbID:           "kb-1",
+		TaskType:       TaskTypeSync,
+		Status:         SyncStatusSchedule,
+		FromBeginning:  &incremental,
+		PollRangeStart: entity.NewFlexibleTime(&newerStart),
+		FetchRetrySet:  `[{"SourceID":"doc-scheduled","Failures":2}]`,
+	}
+	if err := db.Create(&successor).Error; err != nil {
+		t.Fatalf("seed scheduled successor: %v", err)
+	}
+
+	failed, nextTaskID := exhaustRetries(t, db)
+	if !failed {
+		t.Fatal("failed = false, want true")
+	}
+	if nextTaskID != "task-scheduled" {
+		t.Fatalf("nextTaskID = %q, want task-scheduled", nextTaskID)
+	}
+
+	var reused entity.SyncLogs
+	if err := db.Where("id = ?", "task-scheduled").First(&reused).Error; err != nil {
+		t.Fatalf("load reused successor: %v", err)
+	}
+	if reused.FromBeginning == nil || *reused.FromBeginning != "1" {
+		t.Fatalf("reused from_beginning = %v, want 1", reused.FromBeginning)
+	}
+	if reused.PollRangeStart != nil {
+		t.Fatalf("reused poll_range_start = %v, want nil", reused.PollRangeStart)
+	}
+	var entries []struct {
+		SourceID string `json:"SourceID"`
+		Failures int    `json:"Failures"`
+	}
+	if err := json.Unmarshal([]byte(reused.FetchRetrySet), &entries); err != nil {
+		t.Fatalf("decode retry set %q: %v", reused.FetchRetrySet, err)
+	}
+	got := make(map[string]int, len(entries))
+	for _, entry := range entries {
+		got[entry.SourceID] = entry.Failures
+	}
+	if len(got) != 2 || got["doc-failed"] != 1 || got["doc-scheduled"] != 2 {
+		t.Fatalf("reused retry set = %v, want doc-failed:1 and doc-scheduled:2", got)
+	}
+}

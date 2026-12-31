@@ -915,6 +915,12 @@ func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, ta
 			updates["poll_scope"] = ""
 			updates["poll_range_start"] = nil
 		}
+		// An exhausted full scan hands its full-scan request to a reused
+		// incremental sibling so older uncommitted records are not skipped.
+		if preserveExistingRetries && fromBeginning {
+			updates["from_beginning"] = "1"
+			updates["poll_range_start"] = nil
+		}
 		if updateErr := tx.WithContext(ctx).Model(&entity.SyncLogs{}).
 			Where("id = ?", existing.ID).
 			Updates(updates).Error; updateErr != nil {
