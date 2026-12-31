@@ -174,6 +174,13 @@ func TestToolBackedComponentRegisteredFactories(t *testing.T) {
 			inputKey:  "query",
 		},
 		{
+			name:      "SkipTheRest",
+			toolName:  "SkipTheRest",
+			params:    map[string]any{"operation": "cost", "people": float64(5), "outputs": map[string]any{"formalized_content": map[string]any{}, "json": map[string]any{}}},
+			outputKey: "json",
+			inputKey:  "query",
+		},
+		{
 			name:      "SofyaSearch",
 			toolName:  "SofyaSearch",
 			params:    map[string]any{"api_key": "stored-key", "search_depth": "snippets", "top_n": float64(3), "outputs": map[string]any{"json": map[string]any{}}},
@@ -409,7 +416,7 @@ func TestToolBackedComponentWenCaiInvoke(t *testing.T) {
 }
 
 func TestToolBackedComponentRegisteredBuildWorkflow(t *testing.T) {
-	for _, componentName := range []string{"AnySearchExtract", "AnySearchSearch", "ArXiv", "AutomatioSearch", "BGPT", "Datacircle", "DuckDuckGo", "Email", "ExaSearch", "GainflowSearch", "Google", "GoogleScholar", "KeenableSearch", "OctenSearch", "PerplexitySearch", "PubMed", "QueritContents", "QueritSearch", "ScrapeDoExtract", "Search1APICrawl", "Search1APISearch", "SearchApiSearch", "SearXNG", "SerpWizSearch", "SofyaSearch", "SpecStreamExtract", "SpecStreamSearch", "WenCai", "TavilyExtract", "TavilySearch", "TinyFishSearch", "Wikipedia", "YahooFinance", "YouComSearch"} {
+	for _, componentName := range []string{"AnySearchExtract", "AnySearchSearch", "ArXiv", "AutomatioSearch", "BGPT", "Datacircle", "DuckDuckGo", "Email", "ExaSearch", "GainflowSearch", "Google", "GoogleScholar", "KeenableSearch", "OctenSearch", "PerplexitySearch", "PubMed", "QueritContents", "QueritSearch", "ScrapeDoExtract", "Search1APICrawl", "Search1APISearch", "SearchApiSearch", "SearXNG", "SerpWizSearch", "SkipTheRest", "SofyaSearch", "SpecStreamExtract", "SpecStreamSearch", "WenCai", "TavilyExtract", "TavilySearch", "TinyFishSearch", "Wikipedia", "YahooFinance", "YouComSearch"} {
 		t.Run(componentName, func(t *testing.T) {
 			c := &canvas.Canvas{
 				Components: map[string]canvas.CanvasComponent{
