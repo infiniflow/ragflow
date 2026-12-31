@@ -33,6 +33,9 @@ import (
 	"strings"
 
 	"github.com/xuri/excelize/v2"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/parser"
+	"github.com/yuin/goldmark/text"
 )
 
 // XLSXOptions is the public contract for the XLSX writer, reserved for
@@ -46,8 +49,6 @@ var (
 	floatExpRe    = regexp.MustCompile(`^[+-]?\d+[eE][+-]?\d+$`)
 	leadingZeroRe = regexp.MustCompile(`^[+-]?0\d+$`)
 
-	xlsxBoundaryRe  = regexp.MustCompile("^( {4}|\\t| {0,3}#{1,6}[ \\t])")
-	xlsxFenceRe     = regexp.MustCompile("^(```+|~~~+)")
 	separatorCellRe = regexp.MustCompile(`^:?(-+):?$`)
 )
 
@@ -136,12 +137,12 @@ type xlsxTable struct {
 
 // A pipe in prose isn't enough to start a table. Without a leading pipe,
 // require a header and a matching row of Markdown column delimiters.
-func hasTableDelimiter(header, next string) bool {
-	if !strings.Contains(next, "|") {
+func startsXLSXTable(lines []string) bool {
+	if len(lines) < 2 || !strings.Contains(lines[0], "|") || !strings.Contains(lines[1], "|") {
 		return false
 	}
-	rules := splitTableRow(next)
-	if len(rules) == 0 || len(splitTableRow(header)) != len(rules) {
+	rules := splitTableRow(lines[1])
+	if len(rules) == 0 || len(splitTableRow(lines[0])) != len(rules) {
 		return false
 	}
 	for _, rule := range rules {
@@ -152,54 +153,41 @@ func hasTableDelimiter(header, next string) bool {
 	return true
 }
 
-func xlsxFenceMarker(line string) string {
-	marker := xlsxFenceRe.FindString(line)
-	// A backtick in the info string rules out a backtick fence, so a
-	// cell starting with an inline code span can still be table data.
-	if marker != "" && marker[0] == '`' && strings.Contains(line[len(marker):], "`") {
-		return ""
+// Mark rows only within a single top-level Markdown block. A table can
+// contain a one-cell row without any pipes, but a list or quote starts a
+// new block even without a blank line. Leave cell parsing to splitTableRow.
+func xlsxTableRows(content string, lines []string) []bool {
+	rows := make([]bool, len(lines))
+	if !strings.Contains(content, "|") {
+		return rows
 	}
-	return marker
-}
-
-// xlsxTableLines supplies missing outer pipes only inside confirmed
-// tables. The existing row parser still handles escaping and empty cells.
-func xlsxTableLines(content string) []string {
-	lines := strings.Split(content, "\n")
-	var fence string
-	inTable := false
-	for i, raw := range lines {
-		line := strings.TrimSpace(raw)
-		if fence != "" {
-			if strings.HasPrefix(line, fence) && strings.Trim(line, fence[:1]) == "" {
-				fence = ""
+	blocks := parser.NewParser(parser.WithBlockParsers(parser.DefaultBlockParsers()...))
+	doc := blocks.Parse(text.NewReader([]byte(content)))
+	offset, first := 0, 0
+	for block := doc.FirstChild(); block != nil; block = block.NextSibling() {
+		// Goldmark can turn the paragraph into a Setext heading if a
+		// horizontal rule follows the last row.
+		if block.Kind() != ast.KindParagraph && block.Kind() != ast.KindHeading {
+			continue
+		}
+		segments := block.Lines()
+		if segments.Len() < 2 {
+			continue
+		}
+		start := segments.At(0).Start
+		first += strings.Count(content[offset:start], "\n")
+		offset = start
+		end := first + segments.Len()
+		inTable := false
+		for i := first; i < end; i++ {
+			if !inTable {
+				inTable = startsXLSXTable(lines[i:end])
 			}
-			continue
-		}
-		if marker := xlsxFenceMarker(line); marker != "" {
-			fence = marker
-			inTable = false
-			continue
-		}
-		// A heading can separate two tables without an intervening blank line.
-		if !strings.Contains(line, "|") || xlsxBoundaryRe.MatchString(raw) {
-			inTable = false
-			continue
-		}
-		if !inTable && i+1 < len(lines) {
-			inTable = hasTableDelimiter(line, lines[i+1])
-		}
-		if !inTable {
-			continue
-		}
-		if !strings.HasPrefix(line, "|") {
-			lines[i] = "|" + line
-		} else if !strings.Contains(line[1:], "|") {
-			// Frame a short row without escaping the new pipe after a trailing backslash.
-			lines[i] = line + " |"
+			// A plain line immediately before another table can name its sheet.
+			rows[i] = inTable && (strings.Contains(lines[i], "|") || !startsXLSXTable(lines[i+1:end]))
 		}
 	}
-	return lines
+	return rows
 }
 
 // parseMarkdownTables splits content into markdown tables. Title
@@ -230,12 +218,16 @@ func parseMarkdownTables(content string) []xlsxTable {
 		return ""
 	}
 
-	for _, line := range xlsxTableLines(content) {
+	lines := strings.Split(content, "\n")
+	rows := xlsxTableRows(content, lines)
+	for i, line := range lines {
 		stripped := strings.TrimSpace(line)
-		if !inTable && stripped != "" && !strings.HasPrefix(stripped, "|") {
+		// Keep accepting fully framed rows without a Markdown delimiter.
+		isRow := rows[i] || (strings.HasPrefix(stripped, "|") && strings.Contains(stripped[1:], "|"))
+		if !inTable && stripped != "" && !isRow {
 			pendingTitle = titleCandidate(stripped)
 		}
-		if strings.HasPrefix(stripped, "|") && strings.Contains(stripped[1:], "|") {
+		if isRow {
 			cells := splitTableRow(stripped)
 			// Between data rows "| - | - |" is a row of "no value" marks.
 			minDashes := 3
