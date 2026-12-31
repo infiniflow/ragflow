@@ -1135,6 +1135,7 @@ func (s *DocumentService) BatchUpdateDocumentMetadatas(
 	// version row says who moved, and this is what a replay of that version puts
 	// back when a later edit lands in the same millisecond.
 	metaByDocument := make(map[string]map[string]interface{}, len(planned))
+	beforeByDocument := make(map[string]map[string]interface{}, len(planned))
 	for _, write := range planned {
 		docName, patchErr := s.patchDocumentMetadata(ctx, write.docID, write.before, write.after)
 		if patchErr != nil {
@@ -1143,6 +1144,7 @@ func (s *DocumentService) BatchUpdateDocumentMetadatas(
 		}
 		applied = append(applied, write)
 		metaByDocument[write.docID] = write.after
+		beforeByDocument[write.docID] = write.before
 		metadataChanges = append(metadataChanges, entity.DatasetVersionChange{
 			DocID:       write.docID,
 			Entity:      entity.DatasetVersionChangeEntityDocument,
@@ -1159,7 +1161,7 @@ func (s *DocumentService) BatchUpdateDocumentMetadatas(
 	// is appended without them would leave the batch looking unrecorded, and the
 	// sweep would put its values back. A version that cannot be recorded takes the
 	// values with it: the batch is one change, not the part of it that landed.
-	if err := recordMetadataVersionChangesEE(ctx, datasetID, metadataChanges, metaByDocument, intents); err != nil {
+	if err := recordMetadataVersionChangesEE(ctx, datasetID, metadataChanges, metaByDocument, beforeByDocument, intents); err != nil {
 		cause := fmt.Errorf("failed to record the metadata history: %w", err)
 		return nil, common.CodeServerError, s.failMetadataWrites(ctx, applied, intents, cause)
 	}

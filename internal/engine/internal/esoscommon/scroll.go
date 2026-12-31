@@ -60,20 +60,51 @@ func (w ChunkWalker) Walk(ctx context.Context, req *types.SearchRequest, visit f
 	}
 	skill, memory := classifyIndexRoles(req.IndexNames)
 	query := w.BuildQuery(req.Filter, req.KbIDs, skill, memory)
-	return w.Scroll(ctx, req.IndexNames, query, req.SelectFields, visit)
+	return w.scroll(ctx, req.IndexNames, query, req, visit)
 }
 
 // Scroll visits one page at a time and clears the last cursor even on failure.
 func (w ChunkWalker) Scroll(ctx context.Context, indices []string, query map[string]any, fields []string, visit func([]map[string]any) error) error {
+	return w.scroll(ctx, indices, query, &types.SearchRequest{SelectFields: fields}, visit)
+}
+
+func (w ChunkWalker) scroll(ctx context.Context, indices []string, query map[string]any, req *types.SearchRequest, visit func([]map[string]any) error) error {
 	if query == nil {
 		query = map[string]any{"match_all": map[string]any{}}
 	}
 	search := map[string]any{"size": 1000, "query": query}
-	if len(fields) > 0 {
-		search["_source"] = fields
-		if w.AddVectorFields != nil {
-			w.AddVectorFields(search, fields)
+	if len(req.SelectFields) > 0 {
+		sourceFields := append([]string(nil), req.SelectFields...)
+		if req.IncludeCompilationMarkers {
+			for _, field := range []string{"compile_kwd", "type_kwd", "compilation_template_kind_kwd"} {
+				if !containsString(sourceFields, field) {
+					sourceFields = append(sourceFields, field)
+				}
+			}
 		}
+		search["_source"] = sourceFields
+		if w.AddVectorFields != nil {
+			w.AddVectorFields(search, sourceFields)
+		}
+	}
+	var vectorFields []string
+	if req.IncludeVectors {
+		vectorFields = append(vectorFields, "q_*_vec")
+	}
+	for _, field := range req.SelectFields {
+		if strings.HasSuffix(field, "_vec") && !containsString(vectorFields, field) {
+			vectorFields = append(vectorFields, field)
+		}
+	}
+	if existing, ok := search["fields"].([]string); ok {
+		for _, field := range existing {
+			if !containsString(vectorFields, field) {
+				vectorFields = append(vectorFields, field)
+			}
+		}
+	}
+	if len(vectorFields) > 0 {
+		search["fields"] = vectorFields
 	}
 	fetch := func(ctx context.Context, id string) (scrollPage, error) {
 		path := "/_search/scroll"
@@ -210,6 +241,15 @@ func decodeScrollPage(body io.Reader) (scrollPage, error) {
 		page.rows = append(page.rows, row)
 	}
 	return page, nil
+}
+
+func containsString(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
 }
 
 // classifyIndexRoles mirrors the prefix check the paged search does, so a

@@ -88,18 +88,16 @@ func EncodeChunkDeleteScope(chunkIDs []string) (string, error) {
 	return string(encoded), nil
 }
 
-// decodeChunkDeleteScope reads back what a removal's note says it deleted. An
-// unreadable scope is reported as "not the whole document, no ids", which the
-// repair treats as a removal with nothing left to record.
-func decodeChunkDeleteScope(scope string) (chunkIDs []string, wholeDocument bool) {
+// decodeChunkDeleteScope reads back what a removal's note says it deleted.
+func decodeChunkDeleteScope(scope string) (chunkIDs []string, wholeDocument bool, err error) {
 	if scope == ChunkDeleteScopeAll || scope == "" {
-		return nil, true
+		return nil, true, nil
 	}
 	var ids []string
 	if err := json.Unmarshal([]byte(scope), &ids); err != nil {
-		return nil, false
+		return nil, false, fmt.Errorf("document projection: decode the chunk delete scope: %w", err)
 	}
-	return ids, false
+	return ids, false, nil
 }
 
 // BeginChunkDeleteIntents writes the note of a chunk removal, before its engine

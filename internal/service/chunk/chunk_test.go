@@ -2292,7 +2292,7 @@ func TestDecrementChunkStatsRollsBackWhenKnowledgebaseMissing(t *testing.T) {
 
 	svc := &ChunkService{}
 	err := svc.decrementChunkStats("doc-1", "missing-kb", 0, 3, 0)
-	if err == nil || !strings.Contains(err.Error(), "knowledgebase not found") {
+	if err == nil || !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("expected missing knowledgebase error, got %v", err)
 	}
 	ctx := t.Context()

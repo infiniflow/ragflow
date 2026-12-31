@@ -141,6 +141,18 @@ func NewChunkService() *ChunkService {
 	}
 }
 
+// readChunkForSnapshot reads one engine row for a full history snapshot. ES 9.x
+// omits dense vectors from _source, so engines that expose a vector-including
+// read use it; other engines already return the vector from GetChunk.
+func readChunkForSnapshot(ctx context.Context, eng engine.DocEngine, indexName, chunkID, datasetID string) (interface{}, error) {
+	if vg, ok := eng.(interface {
+		GetChunkWithVectors(context.Context, string, string, []string) (interface{}, error)
+	}); ok {
+		return vg.GetChunkWithVectors(ctx, indexName, chunkID, []string{datasetID})
+	}
+	return eng.GetChunk(ctx, indexName, chunkID, []string{datasetID})
+}
+
 // RetrievalTest performs retrieval test for a given question against specified knowledge bases.
 //
 // Flow:
@@ -1289,6 +1301,11 @@ func (s *ChunkService) SwitchChunks(ctx context.Context, datasetID, documentID s
 	targetTenantID := kb.TenantID
 
 	indexName := fmt.Sprintf("ragflow_%s", targetTenantID)
+	if err := s.ensureLegacyChunkBaseline(ctx, kb, doc.ID); err != nil {
+		// Proceeding without the v0 baseline would write edit rows that make
+		// HasSettledHistory true and block every later baseline capture.
+		return fmt.Errorf("capture legacy baseline before switching chunks of document %s: %w", doc.ID, err)
+	}
 
 	// The rows are read before the dataset version is taken: the snapshot a
 	// version stores is the pre-toggle row, and a chunk already in the requested
@@ -1300,7 +1317,7 @@ func (s *ChunkService) SwitchChunks(ctx context.Context, datasetID, documentID s
 	targets := make([]chunkSwitchTarget, 0, len(chunkIDs))
 	moved := make(map[string]bool, len(chunkIDs))
 	for _, cid := range chunkIDs {
-		existingChunk, getErr := s.docEngine.GetChunk(ctx, indexName, cid, []string{datasetID})
+		existingChunk, getErr := readChunkForSnapshot(ctx, s.docEngine, indexName, cid, datasetID)
 		var existing map[string]interface{}
 		if getErr != nil {
 			common.Warn("Chunk switch: failed to read the chunk before toggling it",
@@ -1494,10 +1511,13 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 	// before the row is read, or this edit snapshots the content the note was about
 	// to put back and records it as the state the store holds.
 	document.SweepChunkWriteIntents(ctx, s.docEngine, req.DocumentID)
+	if err := s.ensureLegacyChunkBaseline(ctx, kb, doc.ID); err != nil {
+		return fmt.Errorf("capture legacy baseline before editing chunk %s: %w", req.ChunkID, err)
+	}
 
 	// Fetch existing chunk first
 	indexName := fmt.Sprintf("ragflow_%s", targetTenantID)
-	existingChunk, err := s.docEngine.GetChunk(ctx, indexName, req.ChunkID, []string{req.DatasetID})
+	existingChunk, err := readChunkForSnapshot(ctx, s.docEngine, indexName, req.ChunkID, req.DatasetID)
 	if err != nil {
 		return fmt.Errorf("failed to get existing chunk: %w", err)
 	}
@@ -1916,6 +1936,9 @@ func (s *ChunkService) RemoveChunks(ctx context.Context, req *service.RemoveChun
 	}
 
 	document.SweepChunkDeleteIntents(ctx, s.docEngine, req.DocID)
+	if err := s.ensureLegacyChunkBaseline(ctx, kb, doc.ID); err != nil {
+		return 0, fmt.Errorf("capture legacy baseline before removing chunks of %s: %w", req.DocID, err)
+	}
 	removal, err := s.resolveChunkDelete(ctx, indexName, doc.KbID, doc.ID, ids)
 	if removal.unlock != nil {
 		defer removal.unlock()
@@ -2001,9 +2024,8 @@ func (s *ChunkService) RemoveChunks(ctx context.Context, req *service.RemoveChun
 		return 0, partialFailure(fmt.Errorf("failed to delete chunks: %w", err))
 	}
 	if deletedCount == 0 {
-		// Nothing was there to remove: the number is given back and the note
-		// dropped, because a version describing no change would put an entry in the
-		// timeline for something that never happened.
+		// Nothing was there to remove: drop the version row and note without
+		// rewinding the counter, so a number is never reused.
 		releaseChunkDeleteVersion(ctx, doc.KbID, version)
 		document.DiscardProjectionIntents(ctx, intents)
 		return 0, nil
@@ -2073,13 +2095,11 @@ func (s *ChunkService) RemoveChunks(ctx context.Context, req *service.RemoveChun
 	return deletedCount, nil
 }
 
-// releaseChunkDeleteVersion gives back a number a removal reserved but recorded
-// nothing under. A failure is logged rather than returned: the number is then a gap
-// in the history, which nothing selects as an anchor, and failing the request over
-// it would report an error for a removal that did not happen.
+// releaseChunkDeleteVersion drops an uncommitted removal version row without
+// rewinding the counter. A failure is logged: an unused number is only a gap.
 func releaseChunkDeleteVersion(ctx context.Context, datasetID string, version int64) {
 	if err := datasetversion.ReleaseContentVersionAtVersion(ctx, datasetID, version, entity.DatasetVersionKindChunkDelete); err != nil {
-		common.Warn("Chunk delete: failed to give back the reserved dataset version",
+		common.Warn("Chunk delete: failed to release the reserved dataset version row",
 			zap.String("dataset_id", datasetID), zap.Int64("version", version), zap.Error(err))
 	}
 }
@@ -2344,6 +2364,10 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 	}
 
 	chunkID := common.ChunkID(req.DocumentID, req.Content)
+	if err := s.ensureLegacyChunkBaseline(ctx, kb, doc.ID); err != nil {
+		// Adding must not leave the document with add history but no v0 baseline.
+		return nil, fmt.Errorf("capture legacy baseline before adding a chunk to document %s: %w", doc.ID, err)
+	}
 	// Serialize concurrent writes to the same chunk (see UpdateChunk).
 	lock, lockErr := acquireChunkEditLock(ctx, chunkID)
 	if lockErr != nil {
@@ -2713,6 +2737,9 @@ func (s *ChunkService) incrementChunkStats(docID, kbID string, tokenNum, chunkNu
 		return s.incrementChunkStatsFunc(docID, kbID, tokenNum, chunkNum, duration)
 	}
 	return dao.DB.Transaction(func(tx *gorm.DB) error {
+		if err := dao.LockDatasetRow(tx.Statement.Context, tx, kbID); err != nil {
+			return err
+		}
 		result := tx.Model(&entity.Document{}).
 			Where("id = ? AND kb_id = ?", docID, kbID).
 			Updates(map[string]interface{}{
@@ -2748,6 +2775,9 @@ func (s *ChunkService) decrementChunkStats(docID, kbID string, tokenNum, chunkNu
 		return s.decrementChunkStatsFunc(docID, kbID, tokenNum, chunkNum, duration)
 	}
 	return dao.DB.Transaction(func(tx *gorm.DB) error {
+		if err := dao.LockDatasetRow(tx.Statement.Context, tx, kbID); err != nil {
+			return err
+		}
 		result := tx.Model(&entity.Document{}).
 			Where("id = ? AND kb_id = ?", docID, kbID).
 			Updates(map[string]interface{}{

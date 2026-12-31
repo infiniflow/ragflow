@@ -73,6 +73,17 @@ type SearchRequest struct {
 	// Source fields (for ES: fields to return)
 	SelectFields []string // List of field names to return
 
+	// IncludeVectors asks the engine to return dense-vector columns even where
+	// the store omits them from _source (Elasticsearch 9.x returns dense_vector
+	// only through the search `fields` projection). Engines that keep vectors
+	// in _source ignore it. It never narrows the returned source fields.
+	IncludeVectors bool
+
+	// IncludeCompilationMarkers asks the engine to add the compilation marker
+	// columns to its default projection, keeping them out of ordinary searches
+	// whose tables may predate those columns.
+	IncludeCompilationMarkers bool
+
 	// Filtering
 	Filter             map[string]interface{} // Filters for search
 	IncludeUnavailable bool                   // Do not add the retrieval-only available_int=1 default

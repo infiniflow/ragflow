@@ -160,28 +160,16 @@ func (s *DocumentService) MetadataIntentStats(context.Context) (MetadataIntentSt
 // SweepMetadataIntentsOnce is a no-op: this build keeps no intents.
 func SweepMetadataIntentsOnce(context.Context) {}
 
-// recordDocumentMetadataState records nothing: the community edition keeps no
-// document metadata history, so there is nothing a restore could put back.
-func recordDocumentMetadataState(_ context.Context, _ *gorm.DB, _, _ string, _ map[string]interface{}) error {
-	return nil
-}
-
 // recordDocumentMetadataEditEE records nothing: the community edition keeps no
 // metadata history, so there is no version to record and nothing to fail on.
 func recordDocumentMetadataEditEE(_ context.Context, _ string, _ *entity.Document, _, _ map[string]interface{}, _ []string) error {
 	return nil
 }
 
-// recordDocumentVersionMetadata records nothing: the community edition keeps no
-// versions, so there is no number to address a document's metadata by.
-func recordDocumentVersionMetadata(_ context.Context, _ *gorm.DB, _ int64, _, _ string, _ map[string]interface{}) error {
-	return nil
-}
-
 // recordMetadataVersionChangesEE records nothing: the community edition keeps no
 // dataset history, so a batch metadata write has no version to fail on and
 // nothing to compensate for.
-func recordMetadataVersionChangesEE(_ context.Context, _ string, _ []entity.DatasetVersionChange, _ map[string]map[string]interface{}, _ []string) error {
+func recordMetadataVersionChangesEE(_ context.Context, _ string, _ []entity.DatasetVersionChange, _, _ map[string]map[string]interface{}, _ []string) error {
 	return nil
 }
 
@@ -210,15 +198,20 @@ func RecordReplayedDocumentStatesAtVersionEE(_ context.Context, _ *gorm.DB, _ in
 	return nil
 }
 
-// recordDocumentParserSettingStates records nothing: the community edition keeps no
-// parser settings history, so there is nothing a restore could put back.
-func recordDocumentParserSettingStates(_ context.Context, _ *gorm.DB, _ []*entity.Document) error {
-	return nil
-}
-
 // recordDocumentVersionSettingsTx records nothing: the community edition keeps no
 // versions, so there is no number to address a document's state by.
 func recordDocumentVersionSettingsTx(_ context.Context, _ *gorm.DB, _ string, _ []entity.DatasetVersionChange, _ []*entity.Document, _ entity.JSONMap) error {
+	return nil
+}
+
+// ensureDatasetBaselineForCapture records nothing: the community edition keeps
+// no dataset version history.
+func ensureDatasetBaselineForCapture(_ context.Context, _ string) error {
+	return nil
+}
+
+// ensureLegacyDocumentMetadataBaseline records nothing in the community edition.
+func ensureLegacyDocumentMetadataBaseline(_ context.Context, _ *gorm.DB, _ *DocumentService, _ string, _ []string) error {
 	return nil
 }
 
@@ -231,6 +224,10 @@ func RestoreParserSettingsAtEE(_ context.Context, _ *gorm.DB, _ string, _ int64)
 // parkDocumentParserSettingStates parks nothing: the community edition keeps no
 // document states, and the sink it would park them in writes nothing.
 func parkDocumentParserSettingStates(_ context.Context, _ *gorm.DB, _ []*entity.Document) {}
+
+// parkDocumentStatusState parks nothing: the community edition keeps no
+// document states.
+func parkDocumentStatusState(_ context.Context, _ []*entity.Document) {}
 
 // DocumentStatusChange is one document a visibility switch moved. The community
 // edition keeps no versions, so the type only keeps the shared caller's
@@ -275,16 +272,14 @@ func RestoreDocumentStatusAtEE(_ context.Context, _ *gorm.DB, _ string, _ int64)
 func RequireDocumentParserFeature(context.Context, *entity.Document) error { return nil }
 
 // recordDeleteVersion records nothing: the community edition keeps no dataset
-// history, so there is no row to pin the reserved number to. The delete paths
-// still reserve (the edition answers zero) and call this, which keeps them free
-// of a build tag of their own.
+// history (only legacy document-removal intents call it).
 func recordDeleteVersion(context.Context, string, int64, []entity.DatasetVersionChange) error {
 	return nil
 }
 
 // recordDeleteVersionTx records nothing either: the removal paths call it inside
 // the transaction that drops the rows, which keeps them free of a build tag.
-func recordDeleteVersionTx(context.Context, *gorm.DB, string, int64, []entity.DatasetVersionChange) error {
+func recordDeleteVersionTx(context.Context, *gorm.DB, string, []entity.DatasetVersionChange) error {
 	return nil
 }
 

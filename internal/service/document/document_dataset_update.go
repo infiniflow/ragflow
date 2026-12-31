@@ -1120,6 +1120,10 @@ func (s *DocumentService) updateDocumentNameOnly(ctx context.Context, doc *entit
 	}
 
 	err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Lock KB before document/file rows, matching removal and counter writers.
+		if err := dao.LockDatasetRow(ctx, tx, kb.ID); err != nil {
+			return err
+		}
 		if err := renameRows(tx); err != nil {
 			return err
 		}
@@ -1166,6 +1170,10 @@ func (s *DocumentService) updateDocumentNameOnly(ctx context.Context, doc *entit
 func (s *DocumentService) applyParserUpdatesWithVersion(ctx context.Context, datasetID, docID string, updates map[string]interface{}, changed bool, panelDefaults map[string]any) (common.ErrorCode, error) {
 	code := common.CodeSuccess
 	err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Lock KB before the document write to match settings/removal lock order.
+		if err := dao.LockDatasetRow(ctx, tx, datasetID); err != nil {
+			return err
+		}
 		if err := s.documentDAO.UpdateByID(ctx, tx, docID, updates); err != nil {
 			code = common.CodeDataError
 			return err

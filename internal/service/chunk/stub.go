@@ -26,6 +26,12 @@ import (
 	"ragflow/internal/service/chunkversion"
 )
 
+// ensureLegacyChunkBaseline captures nothing: the community edition keeps no
+// chunk history to baseline.
+func (s *ChunkService) ensureLegacyChunkBaseline(context.Context, *entity.Knowledgebase, string) error {
+	return nil
+}
+
 // recordChunkVersionEE keeps no history: the community edition edits a chunk in
 // place.
 func (s *ChunkService) recordChunkVersionEE(context.Context, string, string, string, int64, map[string]interface{}, map[string]interface{}, chunkversion.SnapshotMeta) {
@@ -48,9 +54,14 @@ func chunkHistoryVersionAt(context.Context, string, int64, []entity.DatasetVersi
 // caller's branch is a no-op either way.
 func chunkEditMovesDataset(_, _ map[string]interface{}) bool { return true }
 
-// chunkSwitchMoves cannot tell either, and for the same reason: the toggle
-// records no version in this edition, so nothing downstream depends on it.
-func chunkSwitchMoves(_ map[string]interface{}, _ int) bool { return false }
+// chunkSwitchMoves reports whether a toggle changes visibility so SwitchChunks
+// can track applied engine writes for its in-process rollback on failure.
+func chunkSwitchMoves(existing map[string]interface{}, availableInt int) bool {
+	if existing == nil {
+		return false
+	}
+	return chunkSnapshotAvailability(existing) != availableInt
+}
 
 // beginChunkAddEE keeps no history: the chunk is inserted and nothing is
 // recorded, so there is no transaction to hold open across the insert.

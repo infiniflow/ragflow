@@ -102,11 +102,56 @@ func TestFullSnapshotRowRejectsStateItCannotCopy(t *testing.T) {
 	if _, _, ok := FullSnapshotRow(noVector); ok {
 		t.Fatalf("FullSnapshotRow(without its vector) = ok, want a rebuild")
 	}
+	hiddenNoVector := fullSnapshotRow()
+	hiddenNoVector["available_int"] = 0
+	hiddenNoVector["doc_type_kwd"] = "text"
+	hiddenNoVectorWithoutVec := FullSnapshot(hiddenNoVector, SnapshotMeta{EmbeddingID: "embd-1", Language: "en"})
+	delete(hiddenNoVectorWithoutVec, "q_1024_vec")
+	// A normal hidden chunk (doc_type_kwd set) still needs its vector.
+	hiddenNoVectorWithoutVec[SnapshotMetaKey] = map[string]interface{}{"schema_revision": FullSnapshotSchemaRevision, "vector_field": ""}
+	if _, _, ok := FullSnapshotRow(hiddenNoVectorWithoutVec); ok {
+		t.Fatalf("FullSnapshotRow(hidden chunk without vector) = ok, want rebuild")
+	}
+
+	parent := map[string]interface{}{
+		"id": "p1", "doc_id": "doc-1", "kb_id": "kb-1",
+		"content_with_weight": "parent", "available_int": 0,
+	}
+	if _, _, ok := FullSnapshotRow(FullSnapshot(parent, SnapshotMeta{EmbeddingID: "embd-1"})); !ok {
+		t.Fatal("FullSnapshotRow(structural parent row) = not ok, want a copy")
+	}
 
 	noTokens := FullSnapshot(fullSnapshotRow(), SnapshotMeta{EmbeddingID: "embd-1", Language: "en"})
 	delete(noTokens, "content_ltks")
 	if _, _, ok := FullSnapshotRow(noTokens); ok {
 		t.Fatalf("FullSnapshotRow(without its tokens) = ok, want a rebuild")
+	}
+
+	withHitMeta := fullSnapshotRow()
+	withHitMeta["_id"] = "ck-1"
+	withHitMeta["_index"] = "ragflow_tenant"
+	withHitMeta["_score"] = 1.0
+	cleanSnap := FullSnapshot(withHitMeta, SnapshotMeta{EmbeddingID: "embd-1", Language: "en"})
+	for _, reserved := range []string{"_id", "_index", "_score"} {
+		if _, leaked := cleanSnap[reserved]; leaked {
+			t.Fatalf("FullSnapshot kept ES hit metadata field %q", reserved)
+		}
+	}
+
+	// A legacy baseline snapshot written before _id/_index were excluded still
+	// replays without those reserved fields in its row.
+	dirtySnap := cleanSnap
+	dirtySnap["_id"] = "ck-1"
+	dirtySnap["_index"] = "ragflow_tenant"
+	legacyRow, _, ok := FullSnapshotRow(dirtySnap)
+	if !ok {
+		t.Fatal("FullSnapshotRow(legacy snapshot with _id/_index) = not ok, want clean copy")
+	}
+	if _, leaked := legacyRow["_id"]; leaked {
+		t.Fatal("FullSnapshotRow kept reserved field _id from legacy snapshot")
+	}
+	if _, leaked := legacyRow["_index"]; leaked {
+		t.Fatal("FullSnapshotRow kept reserved field _index from legacy snapshot")
 	}
 
 	row, meta, ok := FullSnapshotRow(FullSnapshot(fullSnapshotRow(), SnapshotMeta{EmbeddingID: "embd-1", Language: "en"}))

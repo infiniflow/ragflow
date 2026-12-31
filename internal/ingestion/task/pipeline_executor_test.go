@@ -1065,6 +1065,36 @@ func TestPipelineExecutorStopsOnIncompleteIndexSnapshot(t *testing.T) {
 	}
 }
 
+// TestPipelineExecutorDoesNotCompensateWhenBaselineFails pins the split between
+// an index write failure and a history baseline failure: the chunks already
+// landed in the engine, so the compensation path must not delete them (and leave
+// tombstones at an anchor no version will close).
+func TestPipelineExecutorDoesNotCompensateWhenBaselineFails(t *testing.T) {
+	deleteCalled := false
+	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0).
+		WithInsertFunc(func(context.Context, []map[string]any, string, string) ([]string, error) {
+			return nil, &parseBaselineError{err: errors.New("history write refused")}
+		}).
+		WithDeleteChunksFunc(func(_ context.Context, _ map[string]any, _, _ string) (int64, error) {
+			deleteCalled = true
+			return 0, nil
+		})
+
+	_, err := svc.processOutput(t.Context(), map[string]any{
+		"chunks": []map[string]any{{"text": "child", "mom": "parent"}},
+	}, time.Now())
+	if err == nil {
+		t.Fatal("processOutput succeeded after a baseline failure")
+	}
+	if deleteCalled {
+		t.Fatal("compensation deleted engine chunks after a baseline-only failure")
+	}
+	var baselineErr *parseBaselineError
+	if !errors.As(err, &baselineErr) {
+		t.Fatalf("error = %v, want the typed baseline error preserved", err)
+	}
+}
+
 func TestPipelineExecutorCompensatesAfterExhaustingCombinedWriteRetries(t *testing.T) {
 	var deleted map[string]any
 	svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow-1", 0).

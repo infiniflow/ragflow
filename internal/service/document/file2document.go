@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"go.uber.org/zap"
@@ -383,6 +384,18 @@ func (s *File2DocumentService) convertFiles(ctx context.Context, fileIDs, kbIDs,
 			}
 			if len(sources) != len(fileIDs) {
 				return ErrLinkFileNotFound
+			}
+			// Seed every touched dataset's baseline before the first document
+			// goes in, so version 0 holds the set the conversion started from.
+			targets := make([]string, 0, len(touchedKBIDs))
+			for kbID := range touchedKBIDs {
+				targets = append(targets, kbID)
+			}
+			sort.Strings(targets)
+			for _, kbID := range targets {
+				if err := datasetversion.EnsureBaseline(ctx, tx, kbID, ""); err != nil {
+					return fmt.Errorf("convertFiles: record the baseline of dataset %s: %w", kbID, err)
+				}
 			}
 			for _, p := range prepared {
 				if err := s.documentSvc.insertDocumentTx(ctx, tx, p.doc); err != nil {

@@ -390,6 +390,9 @@ func (s *DocumentService) insertSyncDocument(ctx context.Context, input service.
 	// uploaded it by hand, and a version that cannot be written must take the row
 	// with it rather than leave content no restore can reach.
 	if err = withSyncDocumentPublication(ctx, input, func(ctx context.Context, tx *gorm.DB) error {
+		if err := datasetversion.EnsureBaseline(ctx, tx, kb.ID, doc.CreatedBy); err != nil {
+			return err
+		}
 		if err := s.insertDocumentTx(ctx, tx, doc); err != nil {
 			return err
 		}

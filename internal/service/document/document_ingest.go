@@ -28,6 +28,10 @@ import (
 	"ragflow/internal/license"
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
+	"ragflow/internal/service/chunkversion"
+	"ragflow/internal/service/datasetversion"
+
+	"go.uber.org/zap"
 )
 
 func (s *DocumentService) ListIngestionTasks(ctx context.Context, datasetID *string, page, pageSize int) ([]*entity.IngestionTask, error) {
@@ -72,6 +76,128 @@ func (s *DocumentService) IngestDocuments(ctx context.Context, datasetID string,
 	}
 	common.Info(fmt.Sprintf("parse documents, dataset: %s, documents: %v", datasetID, docIDs))
 	return responses, nil
+}
+
+type parseResultsClearPlan struct {
+	version    int64
+	openIDs    []string
+	intents    []string
+	preHistory bool
+}
+
+// beginParseResultsClear reserves a dataset version and removal note before
+// delete-only clears a document's chunks. It returns an empty plan when history
+// is unavailable or there is nothing to record.
+func (s *DocumentService) beginParseResultsClear(ctx context.Context, doc *entity.Document, kb *entity.Knowledgebase) (parseResultsClearPlan, error) {
+	if !documentHistoryEnabled || doc == nil || kb == nil || s.docEngine == nil || dao.DB == nil {
+		return parseResultsClearPlan{}, nil
+	}
+	if !dao.DB.Migrator().HasTable("chunk_version") ||
+		!dao.DB.Migrator().HasTable("document_projection_intent") {
+		return parseResultsClearPlan{}, nil
+	}
+	openIDs, err := chunkversion.OpenChunkIDs(ctx, dao.DB, doc.ID)
+	if err != nil {
+		return parseResultsClearPlan{}, fmt.Errorf("read the chunk history of document %s: %w", doc.ID, err)
+	}
+	current, err := dao.NewDocumentDAO().GetByID(ctx, dao.DB, doc.ID)
+	if err != nil {
+		return parseResultsClearPlan{}, fmt.Errorf("read document %s for parse-results clear: %w", doc.ID, err)
+	}
+	if current.ChunkNum <= 0 && current.TokenNum <= 0 && len(openIDs) == 0 {
+		return parseResultsClearPlan{}, nil
+	}
+	preHistory := len(openIDs) == 0 && (current.ChunkNum > 0 || current.TokenNum > 0)
+	if preHistory {
+		// Pre-history document: enumerate live engine chunks so the clear can
+		// still leave tombstones for them.
+		indexName := chunkIndexName(kb.TenantID)
+		var found []string
+		exists, existsErr := s.docEngine.ChunkStoreExists(ctx, indexName, doc.KbID)
+		if existsErr != nil {
+			return parseResultsClearPlan{}, fmt.Errorf("check the chunk store of document %s before clearing: %w", doc.ID, existsErr)
+		}
+		if exists {
+			var readErr error
+			found, readErr = s.loadSourceChunkIDs(ctx, indexName, doc.KbID, doc.ID, true)
+			if readErr != nil {
+				return parseResultsClearPlan{}, fmt.Errorf("read the chunks of document %s before clearing: %w", doc.ID, readErr)
+			}
+		}
+		if len(found) == 0 {
+			return parseResultsClearPlan{}, nil
+		}
+		openIDs = found
+	}
+	version, err := datasetversion.ReserveVersion(ctx, dao.DB, doc.KbID)
+	if err != nil {
+		return parseResultsClearPlan{}, fmt.Errorf("reserve the version of clearing parse results: %w", err)
+	}
+	if version <= 0 {
+		return parseResultsClearPlan{}, nil
+	}
+	intents, err := BeginChunkDeleteIntents(ctx, doc.KbID, kb.TenantID, doc.ID, ChunkDeleteScopeAll, version)
+	if err != nil {
+		_ = datasetversion.ReleaseContentVersionAtVersion(context.WithoutCancel(ctx), doc.KbID, version, entity.DatasetVersionKindChunkDelete)
+		return parseResultsClearPlan{}, fmt.Errorf("record the parse-results clear of document %s: %w", doc.ID, err)
+	}
+	return parseResultsClearPlan{
+		version: version, openIDs: openIDs, intents: intents,
+		preHistory: preHistory,
+	}, nil
+}
+
+// finishParseResultsClear writes tombstones before the version row that settles them.
+func (s *DocumentService) finishParseResultsClear(ctx context.Context, doc *entity.Document, kb *entity.Knowledgebase, plan parseResultsClearPlan) error {
+	historyCtx := context.WithoutCancel(ctx)
+	if plan.preHistory {
+		if err := chunkversion.MarkPreHistoryChunksRemoved(historyCtx, dao.DB, doc.KbID, doc.ID, plan.version); err != nil {
+			return fmt.Errorf("record the pre-history removal marker of document %s: %w", doc.ID, err)
+		}
+	}
+	if err := chunkversion.AppendTombstones(historyCtx, dao.DB, doc.KbID, doc.ID,
+		plan.version, plan.openIDs, permission.UserIDFromContext(ctx)); err != nil {
+		return fmt.Errorf("record the chunk tombstones of document %s: %w", doc.ID, err)
+	}
+	name := ""
+	if doc != nil && doc.Name != nil {
+		name = *doc.Name
+	}
+	changes := ChunkDeleteChanges(doc.ID, name, nil, true)
+	recorded, err := datasetversion.EnsureContentVersionAtVersionOwnTx(historyCtx, doc.KbID,
+		entity.DatasetVersionKindChunkDelete, plan.version, changes)
+	if err != nil {
+		return fmt.Errorf("record the parse-results clear of document %s: %w", doc.ID, err)
+	}
+	if recorded > 0 {
+		s.markDocumentWikiDirty(historyCtx, kb.TenantID, doc.KbID, doc.ID, recorded)
+	}
+	DiscardProjectionIntents(historyCtx, plan.intents)
+	return nil
+}
+
+// writePreHistoryClearTombstones writes tombstones before the engine clear.
+// They stay unsettled until the clear's version row commits, so readers ignore
+// them; a crash after the clear lets the sweep settle them from the anchor.
+func (s *DocumentService) writePreHistoryClearTombstones(ctx context.Context, doc *entity.Document, plan parseResultsClearPlan) error {
+	if !plan.preHistory || len(plan.openIDs) == 0 {
+		return nil
+	}
+	return chunkversion.AppendTombstones(ctx, dao.DB, doc.KbID, doc.ID, plan.version,
+		plan.openIDs, permission.UserIDFromContext(ctx))
+}
+
+func (s *DocumentService) rollbackPreHistoryClear(ctx context.Context, doc *entity.Document, plan parseResultsClearPlan) error {
+	cleanupCtx := context.WithoutCancel(ctx)
+	if err := chunkversion.DeleteTombstonesAt(cleanupCtx, dao.DB, doc.KbID, doc.ID, plan.version); err != nil {
+		return err
+	}
+	if err := datasetversion.ReleaseContentVersionAtVersion(cleanupCtx, doc.KbID,
+		plan.version, entity.DatasetVersionKindChunkDelete); err != nil {
+		return err
+	}
+	DiscardProjectionIntents(cleanupCtx, plan.intents)
+	return nil
 }
 
 func (s *DocumentService) StopIngestionTasks(ctx context.Context, tasks []string) ([]*entity.IngestionTask, error) {
@@ -280,6 +406,20 @@ func (s *DocumentService) Ingest(ctx context.Context, req *IngestDocumentRequest
 			// StartParseDocuments so a concurrent parse cannot reuse the task
 			// while its old cache state is being removed.
 			unlock := lockDocumentParse(doc.ID)
+			if documentHistoryEnabled && s.docEngine != nil {
+				SweepChunkDeleteIntents(ctx, s.docEngine, doc.ID)
+			}
+			if documentHistoryEnabled {
+				if err := s.ensureLegacyChunkBaseline(ctx, doc, kb); err != nil {
+					unlock()
+					return common.CodeExceptionError, err
+				}
+			}
+			clearPlan, clearErr := s.beginParseResultsClear(ctx, doc, kb)
+			if clearErr != nil {
+				unlock()
+				return common.CodeExceptionError, clearErr
+			}
 			if err = s.documentDAO.UpdateByID(ctx, dao.DB, doc.ID, map[string]interface{}{
 				"progress": 0,
 				// The content this document holds is about to be replaced by the run,
@@ -287,13 +427,35 @@ func (s *DocumentService) Ingest(ctx context.Context, req *IngestDocumentRequest
 				// longer describes it.
 				"restored_version": nil,
 			}); err != nil {
+				if clearPlan.version > 0 {
+					cleanupCtx := context.WithoutCancel(ctx)
+					_ = datasetversion.ReleaseContentVersionAtVersion(cleanupCtx, doc.KbID,
+						clearPlan.version, entity.DatasetVersionKindChunkDelete)
+					DiscardProjectionIntents(cleanupCtx, clearPlan.intents)
+				}
 				unlock()
 				common.Error(fmt.Sprintf("go side, doc %s, UpdateByID failed", doc.ID), err)
 				return common.CodeExceptionError, err
 			}
+			if clearPlan.version > 0 && clearPlan.preHistory {
+				if err := s.writePreHistoryClearTombstones(ctx, doc, clearPlan); err != nil {
+					if rbErr := s.rollbackPreHistoryClear(ctx, doc, clearPlan); rbErr != nil {
+						common.Warn("Ingestion: failed to roll back pre-history clear tombstones",
+							zap.String("document_id", doc.ID), zap.Error(rbErr))
+					}
+					unlock()
+					return common.CodeExceptionError, err
+				}
+			}
 			if err := s.clearDocumentParseResults(ctx, doc, kb.TenantID, taskTerminalMessageParseResultsDeleted); err != nil {
 				unlock()
 				return common.CodeExceptionError, err
+			}
+			if clearPlan.version > 0 {
+				if err := s.finishParseResultsClear(ctx, doc, kb, clearPlan); err != nil {
+					unlock()
+					return common.CodeExceptionError, err
+				}
 			}
 			unlock()
 			continue

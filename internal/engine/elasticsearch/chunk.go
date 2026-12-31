@@ -1093,6 +1093,24 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 			}
 		}
 	}
+	if req.IncludeVectors && !isMemoryIndex {
+		vectorFields, _ := queryBody["fields"].([]string)
+		if !slices.Contains(vectorFields, "q_*_vec") {
+			vectorFields = append(vectorFields, "q_*_vec")
+		}
+		queryBody["fields"] = vectorFields
+	}
+	if req.IncludeCompilationMarkers && !isSkillIndex && !isMemoryIndex {
+		if sourceFields, ok := queryBody["_source"].([]string); ok {
+			sourceFields = append([]string(nil), sourceFields...)
+			for _, field := range []string{"compile_kwd", "type_kwd", "compilation_template_kind_kwd"} {
+				if !slices.Contains(sourceFields, field) {
+					sourceFields = append(sourceFields, field)
+				}
+			}
+			queryBody["_source"] = sourceFields
+		}
+	}
 
 	// Serialize query
 	var buf bytes.Buffer
@@ -1919,15 +1937,25 @@ func idPrefixClauses(value interface{}) []interface{} {
 
 // buildRankFeatureQuery builds rank_feature queries for learning to rank
 
-// GetChunk gets a chunk by ID using ES search API
+// GetChunk gets a chunk by ID using ES search API, without vector fields.
 func (e *Engine) GetChunk(ctx context.Context, baseName, chunkID string, datasetIDs []string) (interface{}, error) {
+	return e.getChunk(ctx, baseName, chunkID, datasetIDs, false)
+}
+
+// GetChunkWithVectors is GetChunk plus the dense vector field. ES 9.x omits
+// dense_vector from _source, so vector reads must project q_*_vec explicitly.
+func (e *Engine) GetChunkWithVectors(ctx context.Context, baseName, chunkID string, datasetIDs []string) (interface{}, error) {
+	return e.getChunk(ctx, baseName, chunkID, datasetIDs, true)
+}
+
+func (e *Engine) getChunk(ctx context.Context, baseName, chunkID string, datasetIDs []string, includeVectors bool) (interface{}, error) {
 	if strings.HasPrefix(baseName, "memory_") {
 		return e.getMemoryMessage(ctx, baseName, chunkID)
 	}
 
 	// Try search by doc_id field (which is stored in the document)
 	for _, datasetID := range datasetIDs {
-		source, found, err := e.searchChunkInDataset(ctx, baseName, chunkID, datasetID)
+		source, found, err := e.searchChunkInDataset(ctx, baseName, chunkID, datasetID, includeVectors)
 		if err != nil {
 			return nil, err
 		}
@@ -1943,8 +1971,7 @@ func (e *Engine) GetChunk(ctx context.Context, baseName, chunkID string, dataset
 	return nil, nil
 }
 
-func (e *Engine) searchChunkInDataset(ctx context.Context, baseName, chunkID, datasetID string) (map[string]interface{}, bool, error) {
-	// ES 9.x omits dense_vector fields from a default _source, so project explicitly.
+func (e *Engine) searchChunkInDataset(ctx context.Context, baseName, chunkID, datasetID string, includeVectors bool) (map[string]interface{}, bool, error) {
 	searchReq := map[string]interface{}{
 		"query": map[string]interface{}{
 			"bool": map[string]interface{}{
@@ -1955,6 +1982,11 @@ func (e *Engine) searchChunkInDataset(ctx context.Context, baseName, chunkID, da
 			},
 		},
 		"_source": []string{"*"},
+	}
+	if includeVectors {
+		// ES 9.x omits dense_vector fields from a default _source, so project
+		// explicitly and merge the returned fields below.
+		searchReq["fields"] = []string{"q_*_vec"}
 	}
 
 	body, err := json.Marshal(searchReq)
@@ -1985,8 +2017,15 @@ func (e *Engine) searchChunkInDataset(ctx context.Context, baseName, chunkID, da
 	if len(result.Hits.Hits) == 0 {
 		return nil, false, nil
 	}
-	source := result.Hits.Hits[0].Source
-	return source, source != nil, nil
+	hit := result.Hits.Hits[0]
+	source := hit.Source
+	if source == nil {
+		return nil, false, nil
+	}
+	if includeVectors && len(hit.Fields) > 0 {
+		esoscommon.MergeHitFields(source, hit.Fields)
+	}
+	return source, true, nil
 }
 
 func (e *Engine) getMemoryMessage(ctx context.Context, indexName, docID string) (interface{}, error) {

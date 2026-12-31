@@ -151,6 +151,10 @@ func (s *DocumentService) UpdateDocument(ctx context.Context, id string, req *Up
 func (s *DocumentService) ApplyDocCounts(ctx context.Context, docID, kbID string, chunkNum, tokenNum int, duration float64) error {
 	return dao.RetryWrite(ctx, func() error {
 		return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			// Lock KB before document, matching removal and settings writers.
+			if err := dao.LockDatasetRow(ctx, tx, kbID); err != nil {
+				return err
+			}
 			if tx.Dialector.Name() == "sqlite" {
 				if err := tx.Exec("UPDATE document SET id = id WHERE id = ?", docID).Error; err != nil {
 					return err
@@ -212,30 +216,60 @@ func (s *DocumentService) UpdateRunState(ctx context.Context, docID string, prog
 	return s.documentDAO.UpdateByID(ctx, dao.DB, docID, updates)
 }
 
+// ensureLegacyChunkBaseline captures a pre-history document's chunk baseline
+// before removal or re-parse. Destructive callers refuse to overwrite or delete
+// chunks when the baseline could not be recorded, so v0 stays restorable.
+func (s *DocumentService) ensureLegacyChunkBaseline(ctx context.Context, doc *entity.Document, kb *entity.Knowledgebase) error {
+	if s == nil || s.docEngine == nil || doc == nil || doc.ID == "" || kb == nil || kb.ID == "" {
+		return nil
+	}
+	// Seed v0 before capture so membership in v0 can be checked before rows move.
+	if err := ensureDatasetBaselineForCapture(ctx, kb.ID); err != nil {
+		return fmt.Errorf("ensure the dataset baseline before capturing document %s chunks: %w", doc.ID, err)
+	}
+	return s.captureLegacyChunkBaseline(ctx, doc, kb)
+}
+
+// captureLegacyChunkBaseline runs only the chunk-level baseline capture, for
+// callers (such as batch removal) that already ensured the v0 dataset baseline
+// once for the whole batch.
+func (s *DocumentService) captureLegacyChunkBaseline(ctx context.Context, doc *entity.Document, kb *entity.Knowledgebase) error {
+	if s == nil || s.docEngine == nil || doc == nil || doc.ID == "" || kb == nil || kb.ID == "" {
+		return nil
+	}
+	if err := chunkversion.EnsureLegacyBaseline(ctx, dao.DB, s.docEngine, kb, doc.ID); err != nil {
+		return fmt.Errorf("capture the legacy chunk baseline of document %s before changing its chunks: %w", doc.ID, err)
+	}
+	return nil
+}
+
+// recordPreHistoryChunksMarker records the fallback marker when a document is
+// removed without having captured chunk history.
+func recordPreHistoryChunksMarker(ctx context.Context, tx *gorm.DB, doc *entity.Document) error {
+	if doc == nil || doc.ChunkNum <= 0 {
+		return nil
+	}
+	if err := chunkversion.MarkPreHistoryChunksRemoved(ctx, tx, doc.KbID, doc.ID, 0); err != nil {
+		return fmt.Errorf("record the pre-history chunks marker of document %s: %w", doc.ID, err)
+	}
+	return nil
+}
+
 // DeleteDocument delete document — delegates to full cleanup logic.
 func (s *DocumentService) DeleteDocument(ctx context.Context, id string) error {
 	// The dataset is resolved before the delete: once the document row is gone
 	// there is nothing left to read the owning dataset from, and the version
 	// would have nowhere to attach. Its name is captured here for the same
 	// reason.
-	doc, kb, err := s.resolveDocAndKB(ctx, id)
+	doc, _, err := s.resolveDocAndKB(ctx, id)
 	if err != nil {
 		return err
 	}
 	change := documentVersionChange(entity.DatasetVersionChangeActionDelete, doc)
-	// The number is reserved before the document goes. The row itself has to be
-	// written after the removal - there is nothing to describe until it lands - so
-	// pinning the number first is what keeps the two apart from another writer's
-	// version, and what lets a failed write be retried onto the number the
-	// removal belongs to instead of taking a later one.
-	version, err := datasetversion.ReserveVersion(ctx, dao.DB, kb.ID)
-	if err != nil {
-		return err
-	}
-	// The history is part of the delete: the version is written in the same
-	// transaction as the row, so a removal is never silent to a restore and a
-	// failure leaves the document where it was.
-	return s.removeDocumentVersioned(ctx, id, version, []entity.DatasetVersionChange{change})
+	// The version is allocated inside the removal transaction, under the dataset
+	// lock, so its document set and number follow the commit order of concurrent
+	// document changes.
+	return s.removeDocumentVersioned(ctx, id, []entity.DatasetVersionChange{change})
 }
 
 // DeleteDocuments deletes multiple documents under a dataset.
@@ -308,20 +342,9 @@ func (s *DocumentService) deleteDocuments(ctx context.Context, ids []string, del
 	// which documents were removed, and a removed row has no name left to read.
 	// The open-source build keeps no history, so it reads no names either.
 	var names map[string]string
-	if documentHistoryEnabled {
+	if documentHistoryEnabled && recordVersion {
 		names = documentNamesByID(ctx, dao.DB, ids)
 	}
-	var changes []entity.DatasetVersionChange
-	if documentHistoryEnabled {
-		changes = make([]entity.DatasetVersionChange, 0, len(ids))
-	}
-	// The number is reserved just before the first removal, for the same reason a
-	// single delete reserves it: the rows are written after the removals and have
-	// to carry the number they were made under. A request whose deletions all fail
-	// therefore leaves the number unrecorded, which ReserveVersion documents as
-	// harmless - nothing selects a gap as an anchor.
-	var deleteVersion int64
-	versionReserved := false
 
 	prepared := make([]preparedRemoval, 0, len(ids))
 	// Preparation holds each document's parse lock until the batch commits, so the
@@ -337,35 +360,48 @@ func (s *DocumentService) deleteDocuments(ctx context.Context, ids []string, del
 	}
 	defer releaseLocks()
 
-	for _, docID := range ids {
-		if !versionReserved && documentHistoryEnabled && recordVersion {
-			reserved, verr := datasetversion.ReserveVersion(ctx, dao.DB, datasetID)
-			if verr != nil {
-				return 0, verr
-			}
-			deleteVersion = reserved
-			versionReserved = true
+	// Ensure the dataset v0 baseline once for the whole batch instead of opening
+	// an ensure transaction per document inside the loop.
+	batchBaselineOK := false
+	if documentHistoryEnabled && len(ids) > 0 {
+		batchBaselineErr := ensureDatasetBaselineForCapture(ctx, datasetID)
+		if batchBaselineErr != nil {
+			common.Warn("DeleteDocuments: batch baseline ensure failed, falling back per document",
+				zap.String("dataset_id", datasetID), zap.Error(batchBaselineErr))
 		}
+		batchBaselineOK = batchBaselineErr == nil
+	}
+
+	for _, docID := range ids {
 		doc, kb, err := s.resolveDocAndKB(ctx, docID)
 		if err != nil {
 			common.Warn(fmt.Sprintf("DeleteDocuments: failed to load %s: %v", docID, err))
 			continue
 		}
 		unlocks = append(unlocks, lockDocumentParse(docID))
+		if documentHistoryEnabled {
+			var baselineErr error
+			if batchBaselineOK {
+				baselineErr = s.captureLegacyChunkBaseline(ctx, doc, kb)
+			} else {
+				// Batch ensure failed (or docEngine is nil): keep per-document
+				// ensure semantics rather than skipping v0 capture silently.
+				baselineErr = s.ensureLegacyChunkBaseline(ctx, doc, kb)
+			}
+			if baselineErr != nil {
+				// Never delete a document whose v0 chunks could not be saved; skip
+				// just this document rather than failing the whole batch.
+				common.Warn("DeleteDocuments: skipping document because its legacy chunk baseline could not be captured",
+					zap.String("document_id", docID), zap.Error(baselineErr))
+				continue
+			}
+		}
 		removal, prepErr := s.prepareDocumentRemoval(ctx, doc, kb, taskTerminalMessageDocumentDeleted)
 		if prepErr != nil {
 			common.Warn(fmt.Sprintf("DeleteDocuments: failed to prepare the removal of %s: %v", docID, prepErr))
 			continue
 		}
 		prepared = append(prepared, removal)
-		if documentHistoryEnabled {
-			changes = append(changes, entity.DatasetVersionChange{
-				Entity: entity.DatasetVersionChangeEntityDocument,
-				Action: entity.DatasetVersionChangeActionDelete,
-				DocID:  docID,
-				Name:   names[docID],
-			})
-		}
 	}
 
 	// One transaction for the batch: the rows and the version that names them
@@ -374,17 +410,52 @@ func (s *DocumentService) deleteDocuments(ctx context.Context, ids []string, del
 	// request, because the caller asked for one deletion - the change set names
 	// the documents it took with it. A restore-driven removal writes no version:
 	// the restore's own version already describes where the dataset ended up.
+	removedCount := 0
 	if len(prepared) > 0 {
 		txErr := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			// Lock the dataset row first to keep KB -> document lock order.
+			if err := dao.LockDatasetRow(ctx, tx, datasetID); err != nil {
+				return err
+			}
+			if err := datasetversion.EnsureBaseline(ctx, tx, datasetID, ""); err != nil {
+				return err
+			}
+			committedChanges := make([]entity.DatasetVersionChange, 0, len(prepared))
 			for i := range prepared {
-				fileIDs, delErr := s.deleteDocRecordWithCountersTx(ctx, tx, prepared[i].doc, prepared[i].kb.ID, true)
+				current, lookupErr := s.documentDAO.GetByIDForUpdate(ctx, tx, prepared[i].doc.ID)
+				if errors.Is(lookupErr, gorm.ErrRecordNotFound) {
+					// Another replica already removed this document; do not roll
+					// back the rest of the batch for it.
+					continue
+				}
+				if lookupErr != nil {
+					return fmt.Errorf("reload document %s during batch removal: %w", prepared[i].doc.ID, lookupErr)
+				}
+				if current.KbID != datasetID {
+					return fmt.Errorf("document %s changed dataset during batch removal", current.ID)
+				}
+				if documentHistoryEnabled && recordVersion {
+					if err := recordPreHistoryChunksMarker(ctx, tx, current); err != nil {
+						return err
+					}
+				}
+				fileIDs, delErr := s.deleteDocRecordWithCountersTx(ctx, tx, current, prepared[i].kb.ID, true)
 				if delErr != nil {
 					return delErr
 				}
 				prepared[i].fileIDs = fileIDs
+				removedCount++
+				if documentHistoryEnabled && recordVersion {
+					committedChanges = append(committedChanges, entity.DatasetVersionChange{
+						Entity: entity.DatasetVersionChangeEntityDocument,
+						Action: entity.DatasetVersionChangeActionDelete,
+						DocID:  current.ID,
+						Name:   names[current.ID],
+					})
+				}
 			}
 			if documentHistoryEnabled && recordVersion {
-				return recordDeleteVersionTx(ctx, tx, datasetID, deleteVersion, changes)
+				return recordDeleteVersionTx(ctx, tx, datasetID, committedChanges)
 			}
 			return nil
 		})
@@ -411,7 +482,7 @@ func (s *DocumentService) deleteDocuments(ctx context.Context, ids []string, del
 		s.cleanupDocumentFiles(cleanupCtx, removal.doc.KbID, removal.fileIDs)
 	}
 
-	return len(prepared), nil
+	return removedCount, nil
 }
 
 // deleteDocumentFull performs full document cleanup, for a caller that records no
@@ -422,7 +493,7 @@ func (s *DocumentService) deleteDocuments(ctx context.Context, ids []string, del
 // A build that records no version passes none: the row still commits alone, and
 // the engine is still cleaned up behind it.
 func (s *DocumentService) deleteDocumentFull(ctx context.Context, docID string) error {
-	return s.removeDocumentVersioned(ctx, docID, 0, nil)
+	return s.removeDocumentVersioned(ctx, docID, nil)
 }
 
 type preparedRemoval struct {
@@ -456,6 +527,14 @@ func mergeRemovalImages(initial, final []entity.ImageRefOwner) []entity.ImageRef
 // the task, and an uncommitted billing hold. The caller holds the document's parse
 // lock. Collect image ownership while a failed read can still leave the document retriable.
 func (s *DocumentService) prepareDocumentRemoval(ctx context.Context, doc *entity.Document, kb *entity.Knowledgebase, terminalMessage string) (preparedRemoval, error) {
+	// Deletion wipes engine metadata without writing a state row; pin v0 metadata
+	// first for baseline documents that have never had a metadata state.
+	if documentHistoryEnabled {
+		if metaErr := ensureLegacyDocumentMetadataBaseline(ctx, dao.DB, s, kb.ID, []string{doc.ID}); metaErr != nil {
+			common.Warn("RemoveDocument: failed to capture legacy metadata baseline before removal",
+				zap.String("document_id", doc.ID), zap.Error(metaErr))
+		}
+	}
 	// Keep the row and its files restorable before anything irreversible runs.
 	// A failure aborts the delete: the content history promises this document
 	// can be put back, and it cannot be if its row was never copied.
@@ -511,19 +590,33 @@ func (s *DocumentService) prepareEngineRemoval(ctx context.Context, doc *entity.
 // The engine cleanup afterwards is best effort. Reporting its failure would be
 // wrong: the document is already gone and the retry cannot reach it, so the error
 // would describe a removal that did happen as one that did not.
-func (s *DocumentService) removeDocumentVersioned(ctx context.Context, docID string, version int64, changes []entity.DatasetVersionChange) error {
+func (s *DocumentService) removeDocumentVersioned(ctx context.Context, docID string, changes []entity.DatasetVersionChange) error {
 	doc, kb, err := s.resolveDocAndKB(ctx, docID)
 	if err != nil {
 		return err
 	}
 	unlock := lockDocumentParse(docID)
 	defer unlock()
+	if documentHistoryEnabled {
+		if err := s.ensureLegacyChunkBaseline(ctx, doc, kb); err != nil {
+			return err
+		}
+	}
 
 	var removal preparedRemoval
 	var fileIDs []string
 	connectorID, revision, scoped := service.PruneRevision(ctx)
 	var task *entity.IngestionTask
 	remove := func(tx *gorm.DB) error {
+		// Keep KB -> document lock order.
+		if err := dao.LockDatasetRow(ctx, tx, kb.ID); err != nil {
+			return err
+		}
+		if documentHistoryEnabled {
+			if err := datasetversion.EnsureBaseline(ctx, tx, kb.ID, ""); err != nil {
+				return err
+			}
+		}
 		// ApplyDocCounts may have committed new totals since resolveDocAndKB.
 		// Match the document -> task lock order used when a parse starts.
 		current, lookupErr := s.documentDAO.GetByIDForUpdate(ctx, tx, docID)
@@ -532,6 +625,11 @@ func (s *DocumentService) removeDocumentVersioned(ctx context.Context, docID str
 		}
 		if current.KbID != kb.ID {
 			return fmt.Errorf("document %s changed dataset during removal", docID)
+		}
+		if documentHistoryEnabled && len(changes) > 0 {
+			if err := recordPreHistoryChunksMarker(ctx, tx, current); err != nil {
+				return err
+			}
 		}
 		if scoped {
 			var taskErr error
@@ -545,11 +643,17 @@ func (s *DocumentService) removeDocumentVersioned(ctx context.Context, docID str
 			return delErr
 		}
 		fileIDs = ids
-		return recordDeleteVersionTx(ctx, tx, kb.ID, version, changes)
+		return recordDeleteVersionTx(ctx, tx, kb.ID, changes)
 	}
 	var txErr error
 	if scoped {
 		// Capture a fallback before committing, while scan errors are retriable.
+		if documentHistoryEnabled {
+			if metaErr := ensureLegacyDocumentMetadataBaseline(ctx, dao.DB, s, kb.ID, []string{doc.ID}); metaErr != nil {
+				common.Warn("RemoveDocument: failed to capture legacy metadata baseline before removal",
+					zap.String("document_id", doc.ID), zap.Error(metaErr))
+			}
+		}
 		if err := recordDocumentRemovalEE(ctx, doc, kb); err != nil {
 			return err
 		}
@@ -641,12 +745,10 @@ func (s *DocumentService) removeDocumentKeepFile(ctx context.Context, docID stri
 	}
 	unlock := lockDocumentParse(docID)
 	defer unlock()
-
-	// Reserved before the cleanup runs, for the same reason DeleteDocument does:
-	// the row is written after the removal, so the number has to be pinned first.
-	version, err := datasetversion.ReserveVersion(ctx, dao.DB, kb.ID)
-	if err != nil {
-		return err
+	if documentHistoryEnabled {
+		if err := s.ensureLegacyChunkBaseline(ctx, doc, kb); err != nil {
+			return err
+		}
 	}
 
 	// Settle and delete the task before purging its cache state. Active workers
@@ -668,10 +770,31 @@ func (s *DocumentService) removeDocumentKeepFile(ctx context.Context, docID stri
 	// engine is cleaned up behind them. File Manager removes mappings with the
 	// document; other callers retain them. Both paths keep the file and blob alive.
 	txErr := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if _, delErr := s.deleteDocRecordWithCountersTx(ctx, tx, doc, kb.ID, dropMappings); delErr != nil {
+		// Keep KB -> document lock order.
+		if err := dao.LockDatasetRow(ctx, tx, kb.ID); err != nil {
+			return err
+		}
+		if documentHistoryEnabled {
+			if err := datasetversion.EnsureBaseline(ctx, tx, kb.ID, ""); err != nil {
+				return err
+			}
+		}
+		current, lookupErr := s.documentDAO.GetByIDForUpdate(ctx, tx, docID)
+		if lookupErr != nil {
+			return fmt.Errorf("reload document %s for removal: %w", docID, lookupErr)
+		}
+		if current.KbID != kb.ID {
+			return fmt.Errorf("document %s changed dataset during removal", docID)
+		}
+		if documentHistoryEnabled {
+			if err := recordPreHistoryChunksMarker(ctx, tx, current); err != nil {
+				return err
+			}
+		}
+		if _, delErr := s.deleteDocRecordWithCountersTx(ctx, tx, current, kb.ID, dropMappings); delErr != nil {
 			return delErr
 		}
-		return recordDeleteVersionTx(ctx, tx, kb.ID, version,
+		return recordDeleteVersionTx(ctx, tx, kb.ID,
 			[]entity.DatasetVersionChange{documentVersionChange(entity.DatasetVersionChangeActionDelete, doc)})
 	})
 	if txErr != nil {
@@ -741,6 +864,8 @@ func (s *DocumentService) insertDocumentTx(ctx context.Context, tx *gorm.DB, doc
 	// added it has to put an empty map back instead of leaving whatever a
 	// later edit wrote.
 	parkDocumentMetadataState(ctx, []*entity.Document{doc})
+	// The visibility the document is created with is its first status state.
+	parkDocumentStatusState(ctx, []*entity.Document{doc})
 	return nil
 }
 
@@ -845,6 +970,15 @@ func (s *DocumentService) deleteDocEngineData(ctx context.Context, removal prepa
 func (s *DocumentService) deleteDocRecordWithCounters(ctx context.Context, doc *entity.Document, kbID string, dropMappings bool) ([]string, error) {
 	var fileIDs []string
 	err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Keep KB -> document lock order.
+		if err := dao.LockDatasetRow(ctx, tx, kbID); err != nil {
+			return err
+		}
+		if documentHistoryEnabled {
+			if err := datasetversion.EnsureBaseline(ctx, tx, kbID, ""); err != nil {
+				return err
+			}
+		}
 		var delErr error
 		fileIDs, delErr = s.deleteDocRecordWithCountersTx(ctx, tx, doc, kbID, dropMappings)
 		return delErr

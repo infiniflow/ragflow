@@ -32,11 +32,6 @@ func WithStateSink(ctx context.Context) context.Context {
 	return ctx
 }
 
-// WithStateWritesSuppressed has nothing to suppress for the same reason.
-func WithStateWritesSuppressed(ctx context.Context) context.Context {
-	return ctx
-}
-
 // FlushStates writes nothing: the community edition keeps no document states.
 //
 // EnqueueStates has no counterpart here: every caller of it lives behind the ee
@@ -98,6 +93,12 @@ func RecordVersionWithChangesAtVersion(_ context.Context, _ *gorm.DB, _, _, _ st
 // is what the callers read as "no history to write".
 func ReserveVersion(_ context.Context, _ *gorm.DB, _ string) (int64, error) {
 	return 0, nil
+}
+
+// EnsureBaseline records nothing: the community edition keeps no dataset
+// history, so a document-moving flow has no version 0 to anchor.
+func EnsureBaseline(_ context.Context, _ *gorm.DB, _, _ string) error {
+	return nil
 }
 
 // WithActor names the user a version write would be attributed to. The community

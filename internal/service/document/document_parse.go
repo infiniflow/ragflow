@@ -188,6 +188,11 @@ func (s *DocumentService) StartParseDocuments(ctx context.Context, doc *entity.D
 	}
 	unlock := lockDocumentParse(doc.ID)
 	defer unlock()
+	if documentHistoryEnabled {
+		if err := s.ensureLegacyChunkBaseline(ctx, doc, kb); err != nil {
+			return err
+		}
+	}
 
 	if err := ValidateDocumentParseSelection(doc); err != nil {
 		return err
@@ -295,17 +300,28 @@ func (s *DocumentService) applyKnowledgebaseParserConfig(ctx context.Context, do
 		delete(merged, "metadata")
 	}
 
-	if err := s.documentDAO.UpdateByID(ctx, dao.DB, doc.ID, map[string]interface{}{
-		"parser_config": entity.JSONMap(merged),
+	// Update settings and version state in one transaction, locking the
+	// dataset row before the document write to match removal writers.
+	if err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := dao.LockDatasetRow(ctx, tx, doc.KbID); err != nil {
+			return err
+		}
+		if err := s.documentDAO.UpdateByID(ctx, tx, doc.ID, map[string]interface{}{
+			"parser_config": entity.JSONMap(merged),
+		}); err != nil {
+			return err
+		}
+		updated, err := s.documentDAO.GetByID(ctx, tx, doc.ID)
+		if err != nil {
+			return err
+		}
+		return recordDocumentVersionSettingsTx(ctx, tx, doc.KbID,
+			[]entity.DatasetVersionChange{documentVersionChange(entity.DatasetVersionChangeActionUpdate, updated)},
+			[]*entity.Document{updated}, nil)
 	}); err != nil {
 		return fmt.Errorf("apply dataset parser config for document %s: %w", doc.ID, err)
 	}
 	doc.ParserConfig = merged
-	// This rewrote the document's own settings, so it is a change to their
-	// history like any other. Without the state row, a restore to a version after
-	// this parse would put back the settings from before it and drop the
-	// dataset's metadata binding from the timeline.
-	recordDocumentParserSettingStates(ctx, dao.DB, []*entity.Document{doc})
 	return nil
 }
 
@@ -470,6 +486,10 @@ func (s *DocumentService) clearDocumentParseResults(ctx context.Context, doc *en
 
 func (s *DocumentService) clearDocumentAndKBCountersForRerun(docID, kbID string) error {
 	return dao.DB.Transaction(func(tx *gorm.DB) error {
+		// Lock KB before document, matching removal writers.
+		if err := dao.LockDatasetRow(tx.Statement.Context, tx, kbID); err != nil {
+			return err
+		}
 		var current entity.Document
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("id = ? AND kb_id = ?", docID, kbID).
@@ -509,16 +529,6 @@ func (s *DocumentService) clearDocumentAndKBCountersForRerun(docID, kbID string)
 		}
 		return nil
 	})
-}
-
-func (s *DocumentService) clearKBChunkNumWhenRerun(doc *entity.Document) error {
-	if doc == nil {
-		return fmt.Errorf("document is nil")
-	}
-	return dao.GetDB().Model(&entity.Knowledgebase{}).Where("id = ?", doc.KbID).Updates(map[string]interface{}{
-		"token_num": gorm.Expr("token_num - ?", doc.TokenNum),
-		"chunk_num": gorm.Expr("chunk_num - ?", doc.ChunkNum),
-	}).Error
 }
 
 func (s *DocumentService) ParseDocuments(ctx context.Context, datasetID string, docIDs []string) ([]*service.ParseDocumentResponse, error) {
@@ -877,10 +887,13 @@ func (s *DocumentService) cleanSourceImages(ctx context.Context, indexName, data
 	var refs []entity.ImageRefOwner
 	store := storage.GetStorageFactory().GetStorage()
 	err := engine.WalkRows(ctx, s.docEngine, &enginetypes.SearchRequest{
-		IndexNames: []string{indexName}, KbIDs: []string{datasetID},
-		IncludeUnavailable: true, Limit: sourceChunkAvailabilityBatchSize,
-		SelectFields: []string{"id", "img_id", "extra", "compile_kwd", "type_kwd"},
-		Filter:       map[string]any{"doc_id": []string{documentID}},
+		IndexNames:                []string{indexName},
+		KbIDs:                     []string{datasetID},
+		IncludeUnavailable:        true,
+		Limit:                     sourceChunkAvailabilityBatchSize,
+		SelectFields:              []string{"id", "img_id", "extra", "compile_kwd", "type_kwd"},
+		IncludeCompilationMarkers: true,
+		Filter:                    map[string]any{"doc_id": []string{documentID}},
 	}, func(rows []map[string]any) error {
 		batchCtx, cancel := context.WithTimeout(ctx, cleanupBatchTimeout)
 		defer cancel()
