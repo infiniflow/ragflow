@@ -3697,6 +3697,14 @@
             "url": "https://router.flatkey.ai/v1"
         },
         {
+            "name": "QuickSilver Pro",
+            "logo": "",
+            "tags": "LLM,IMAGE2TEXT",
+            "status": "1",
+            "llm": [],
+            "url": "https://api.quicksilverpro.io/v1"
+        },
+        {
             "name": "StepFun",
             "logo": "",
             "tags": "LLM,IMAGE2TEXT,SPEECH2TEXT,TTS",
