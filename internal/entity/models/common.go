@@ -41,3 +41,12 @@ func extractThinkContent(content *string) (*string, *string) {
 
 	return &thinking, &answer
 }
+
+// rerankTopN returns the top_n to send with a rerank request. Callers may leave
+// the config nil or TopN unset, which means "score every document".
+func rerankTopN(rerankConfig *RerankConfig, documentCount int) int {
+	if rerankConfig != nil && rerankConfig.TopN > 0 {
+		return rerankConfig.TopN
+	}
+	return documentCount
+}

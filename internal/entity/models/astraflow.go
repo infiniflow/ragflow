@@ -266,16 +266,11 @@ func (a *AstraflowModel) Rerank(ctx context.Context, modelName *string, request 
 		return nil, err
 	}
 
-	topN := len(documents)
-	if rerankConfig != nil && rerankConfig.TopN > 0 {
-		topN = rerankConfig.TopN
-	}
-
 	reqBody := map[string]interface{}{
 		"model":     *modelName,
 		"query":     query,
 		"documents": documents,
-		"top_n":     topN,
+		"top_n":     rerankTopN(rerankConfig, len(documents)),
 	}
 
 	jsonData, err := json.Marshal(reqBody)

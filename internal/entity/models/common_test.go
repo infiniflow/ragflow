@@ -105,8 +105,8 @@ func modelFamilyTestString(value string) *string {
 	return &value
 }
 
-// captureEmbedBodies serves an embedding endpoint that records every request
-// body and replies with respBody. Drivers that read an OpenAI-shaped response
+// captureEmbedBodies serves an embedding or rerank endpoint that records every
+// request body and replies with respBody. Drivers that read an OpenAI-shaped response
 // can use `{"data":[{"embedding":[0.1],"index":0}]}`; Cohere needs its own
 // `{"embeddings":{"float":[[0.1]]}}` shape.
 func captureEmbedBodies(t *testing.T, respBody string) (baseURL string, bodies *[]map[string]interface{}) {
