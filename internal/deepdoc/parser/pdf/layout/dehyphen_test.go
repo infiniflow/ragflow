@@ -101,6 +101,35 @@ func TestDehyphenateNoMergeDifferentColumn(t *testing.T) {
 	}
 }
 
+func TestDehyphenateNoMergeSideBySideLines(t *testing.T) {
+	// Two page columns can share a ColID; the next box is then a neighbour.
+	right := mkHyphenBox("top-5 err.", 112, 1, 1)
+	right.X0, right.X1 = 320, 370
+	out := Dehyphenate([]pdf.TextBox{mkHyphenBox("(B) projec-", 100, 1, 1), right})
+	if len(out) != 2 || out[0].Text != "(B) projec-" {
+		t.Errorf("expected 2 boxes (no horizontal overlap), got %+v", out)
+	}
+}
+
+func TestDehyphenateKeepsFigureAndTableBoxes(t *testing.T) {
+	for _, tc := range []struct {
+		prev, curr string
+		want       int
+	}{
+		{pdf.LayoutTypeText, pdf.LayoutTypeFigure, 2},
+		{pdf.LayoutTypeText, pdf.LayoutTypeTable, 2},
+		{pdf.LayoutTypeFigure, pdf.LayoutTypeText, 2},
+		{pdf.LayoutTypeTable, pdf.LayoutTypeTable, 1},
+		{pdf.LayoutTypeText, "", 1}, // a line the layout model left unlabelled
+	} {
+		prev, curr := mkHyphenBox("we com-", 100, 1, 1), mkHyphenBox("pare speed", 112, 1, 1)
+		prev.LayoutType, curr.LayoutType = tc.prev, tc.curr
+		if out := Dehyphenate([]pdf.TextBox{prev, curr}); len(out) != tc.want {
+			t.Errorf("%q then %q: got %d boxes, want %d", tc.prev, tc.curr, len(out), tc.want)
+		}
+	}
+}
+
 func TestDehyphenateNoMergeDifferentPage(t *testing.T) {
 	in := []pdf.TextBox{
 		mkHyphenBox("pre\ufffd", 100, 1, 1),
@@ -121,6 +150,30 @@ func TestDehyphenateNoMergeNonAdjacentLines(t *testing.T) {
 	out := Dehyphenate(in)
 	if len(out) != 2 {
 		t.Errorf("expected 2 boxes (non-adjacent lines), got %d", len(out))
+	}
+}
+
+func TestDehyphenateConsecutiveLines(t *testing.T) {
+	// The middle line ends one split word and starts the next.
+	out := Dehyphenate([]pdf.TextBox{
+		mkHyphenBox("the extrac-", 100, 1, 1),
+		mkHyphenBox("tion of sepa-", 112, 1, 1),
+		mkHyphenBox("ration units", 124, 1, 1),
+	})
+	if len(out) != 1 || out[0].Text != "the extraction of separation units" {
+		t.Errorf("expected one fully rejoined box, got %+v", out)
+	}
+}
+
+func TestDehyphenateConsecutiveLinesKeepsDistantLine(t *testing.T) {
+	// The gap limit scales with the last line, not with the taller joined box.
+	out := Dehyphenate([]pdf.TextBox{
+		mkHyphenBox("extrac-", 100, 1, 1),
+		mkHyphenBox("tion of sepa-", 112, 1, 1),
+		mkHyphenBox("ration", 160, 1, 1),
+	})
+	if len(out) != 2 || out[0].Text != "extraction of sepa-" || out[1].Text != "ration" {
+		t.Errorf("expected the distant line to stay separate, got %+v", out)
 	}
 }
 

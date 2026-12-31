@@ -51,7 +51,9 @@ func (e *Engine) GroupChunks(ctx context.Context, req types.ChunkGroupRequest, v
 					delete(row, alias)
 				}
 			}
-			decodeJSONFields(row)
+			if err := decodeJSONFields(row); err != nil {
+				return err
+			}
 			if err := visit(types.ChunkGroup{Fields: row, Count: int64(count)}); err != nil {
 				return err
 			}

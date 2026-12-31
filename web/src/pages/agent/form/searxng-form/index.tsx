@@ -34,7 +34,7 @@ import { QueryVariable } from '../components/query-variable';
 
 const FormSchema = z.object({
   query: z.string(),
-  searxng_url: z.string().min(1),
+  searxng_url: z.string().optional(),
   top_n: z.string(),
 });
 

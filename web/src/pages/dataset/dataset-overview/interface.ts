@@ -74,6 +74,7 @@ export interface IFileLogItem {
   pipeline_title: string;
   avatar: string;
   process_begin_at: null | string;
+  process_begin_time?: number;
   process_duration: number;
   progress: number;
   progress_msg?: string;

@@ -35,6 +35,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
+	"ragflow/internal/service/historycodec"
 )
 
 func TestBuildAgentMessageEventsThinkingProtocol(t *testing.T) {
@@ -1103,7 +1104,7 @@ func TestGetAgentSessionServiceSuccess(t *testing.T) {
 	createAgentSessionTestConversation(t, "session-1", "canvas-1", "user-1", 1000)
 
 	ctx := serviceTestContext(t, "user-1", "user-1")
-	if err := dao.NewAPI4ConversationDAO().UpdateHistory(ctx, dao.DB, "session-1", "canvas-1", nil, dao.ConversationHistoryUpdate{
+	if err := NewAPIConversationHistoryStore().UpdateHistory(ctx, dao.DB, "session-1", "canvas-1", nil, ConversationHistoryUpdate{
 		Message: map[string]interface{}{"role": "assistant", "content": "answer", "reference": map[string]interface{}{
 			"chunks": []interface{}{
 				map[string]interface{}{
@@ -1117,7 +1118,7 @@ func TestGetAgentSessionServiceSuccess(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	session, code, err := NewAgentService().GetAgentSession(ctx, "canvas-1", "session-1", false, entity.ConversationHistoryOptions{IncludeReference: true})
+	session, code, err := NewAgentService().GetAgentSession(ctx, "canvas-1", "session-1", false, historycodec.ConversationHistoryOptions{IncludeReference: true})
 	if err != nil {
 		t.Fatalf("GetAgentSession failed: %v", err)
 	}
@@ -1262,15 +1263,33 @@ func TestCreateAgentSessionNoVersionLeavesTitleNil(t *testing.T) {
 }
 
 func TestAgentModelValidationUsesCanvasTenant(t *testing.T) {
+	ctx, canvasID, dsl := setupAgentModelValidationFixture(t)
+	svc := NewAgentService()
+	if _, code, err := svc.CreateAgentSession(ctx, &CreateAgentSessionRequest{AgentID: canvasID}); err != nil || code != common.CodeSuccess {
+		t.Fatalf("CreateAgentSession with tenant model = (%d, %v), want success", code, err)
+	}
+	if err := svc.UpdateAgent(ctx, canvasID, map[string]any{"dsl": dsl}); err != nil {
+		t.Fatalf("UpdateAgent with tenant model: %v", err)
+	}
+}
+
+func setupAgentModelValidationFixture(t *testing.T) (context.Context, string, entity.JSONMap) {
+	t.Helper()
 	setupAgentSessionServiceTest(t)
-	if err := dao.DB.AutoMigrate(
-		&entity.TenantModelProvider{},
-		&entity.TenantModelInstance{},
-		&entity.TenantModel{},
-	); err != nil {
+	migrateAgentModelValidationTables(t)
+	seedAgentModelValidationTenant(t)
+	seedAgentTenantModels(t)
+	dsl := tenantModelAgentDSL()
+	createSharedTenantModelCanvas(t, dsl)
+	return permission.WithIdentity(t.Context(), "tenant-owner", "tenant-scope"), "shared-canvas", dsl
+}
+
+func migrateAgentModelValidationTables(t *testing.T) {
+	t.Helper()
+	if err := dao.DB.AutoMigrate(&entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatalf("migrate model tables: %v", err)
 	}
-	for _, statement := range []string{
+	statements := []string{
 		`CREATE TABLE permission (
 			id TEXT PRIMARY KEY, member_id TEXT, group_id TEXT, tenant_id TEXT NOT NULL,
 			resource_type TEXT NOT NULL, resource_id TEXT, permission INTEGER NOT NULL DEFAULT 0,
@@ -1278,40 +1297,53 @@ func TestAgentModelValidationUsesCanvasTenant(t *testing.T) {
 		)`,
 		`CREATE TABLE group_member (id TEXT PRIMARY KEY, member_id TEXT, group_id TEXT, status TEXT)`,
 		`CREATE TABLE group_info (id TEXT PRIMARY KEY, tenant_id TEXT, status TEXT)`,
-	} {
+	}
+	for _, statement := range statements {
 		if err := dao.DB.Exec(statement).Error; err != nil {
 			t.Fatalf("create permission test table: %v", err)
 		}
 	}
+	if models := permissionChangeLogTestModels(); len(models) > 0 {
+		if err := dao.DB.AutoMigrate(models...); err != nil {
+			t.Fatalf("migrate enterprise permission tables: %v", err)
+		}
+	}
+}
 
-	const tenantID = "tenant-scope"
-	const creatorID = "creator-user"
-	const tenantOwnerID = "tenant-owner"
+func seedAgentModelValidationTenant(t *testing.T) {
+	t.Helper()
 	valid := string(entity.StatusValid)
-	if err := dao.DB.Create(&entity.Tenant{ID: tenantID, ParserIDs: ""}).Error; err != nil {
+	if err := dao.DB.Create(&entity.Tenant{ID: "tenant-scope", ParserIDs: ""}).Error; err != nil {
 		t.Fatalf("create Tenant: %v", err)
 	}
-	if err := dao.DB.Exec("INSERT INTO user (id, email, nickname) VALUES (?, ?, ?)", tenantOwnerID, "owner@example.test", "Tenant owner").Error; err != nil {
+	if err := dao.DB.Exec("INSERT INTO user (id, email, nickname) VALUES (?, ?, ?)", "tenant-owner", "owner@example.test", "Tenant owner").Error; err != nil {
 		t.Fatalf("create tenant owner: %v", err)
 	}
 	membership := entity.UserTenant{
-		ID: "tenant-owner-membership", UserID: tenantOwnerID, TenantID: tenantID,
+		ID: "tenant-owner-membership", UserID: "tenant-owner", TenantID: "tenant-scope",
 		Role: string(permission.RoleOwner), Status: &valid,
 	}
 	if err := dao.DB.Create(&membership).Error; err != nil {
 		t.Fatalf("create tenant owner membership: %v", err)
 	}
-	modelRows := []any{
-		&entity.TenantModelProvider{ID: "tenant-provider", UserID: tenantOwnerID, TenantID: tenantID, ProviderName: "OpenAI"},
+}
+
+func seedAgentTenantModels(t *testing.T) {
+	t.Helper()
+	rows := []any{
+		&entity.TenantModelProvider{ID: "tenant-provider", UserID: "tenant-owner", TenantID: "tenant-scope", ProviderName: "OpenAI"},
 		&entity.TenantModelInstance{ID: "tenant-instance", ProviderID: "tenant-provider", InstanceName: "default", APIKey: "test-key", Status: "active", Extra: "{}"},
 		&entity.TenantModel{ID: "tenant-model", ProviderID: "tenant-provider", InstanceID: "tenant-instance", ModelName: "gpt-test", ModelType: int(entity.ModelTypeChat), Status: "active", Extra: "{}"},
 	}
-	for _, row := range modelRows {
+	for _, row := range rows {
 		if err := dao.DB.Create(row).Error; err != nil {
 			t.Fatalf("create tenant model row %T: %v", row, err)
 		}
 	}
-	dsl := entity.JSONMap{
+}
+
+func tenantModelAgentDSL() entity.JSONMap {
+	return entity.JSONMap{
 		"components": map[string]any{
 			"agent_1": map[string]any{
 				"obj": map[string]any{
@@ -1321,28 +1353,25 @@ func TestAgentModelValidationUsesCanvasTenant(t *testing.T) {
 			},
 		},
 	}
-	tenantIDValue := tenantID
-	canvasRow := entity.UserCanvas{
-		ID: "shared-canvas", UserID: creatorID, TenantID: &tenantIDValue,
+}
+
+func createSharedTenantModelCanvas(t *testing.T, dsl entity.JSONMap) {
+	t.Helper()
+	tenantID := "tenant-scope"
+	valid := string(entity.StatusValid)
+	membershipID := "tenant-owner-membership"
+	canvas := entity.UserCanvas{
+		ID: "shared-canvas", UserID: "creator-user", TenantID: &tenantID,
 		Permission: string(entity.TenantPermissionTeam), DSL: dsl,
 	}
-	if err := dao.DB.Create(&canvasRow).Error; err != nil {
+	if err := dao.DB.Create(&canvas).Error; err != nil {
 		t.Fatalf("create shared canvas: %v", err)
 	}
 	if err := dao.DB.Exec(
 		"INSERT INTO permission (id, member_id, tenant_id, resource_type, resource_id, permission, status) VALUES (?, ?, ?, ?, ?, ?, ?)",
-		"canvas-read-write", membership.ID, tenantID, "canvas", canvasRow.ID, 3, valid,
+		"canvas-read-write", membershipID, tenantID, "canvas", canvas.ID, 3, valid,
 	).Error; err != nil {
 		t.Fatalf("grant canvas access: %v", err)
-	}
-
-	ctx := permission.WithIdentity(t.Context(), tenantOwnerID, tenantID)
-	svc := NewAgentService()
-	if _, code, err := svc.CreateAgentSession(ctx, &CreateAgentSessionRequest{AgentID: canvasRow.ID}); err != nil || code != common.CodeSuccess {
-		t.Fatalf("CreateAgentSession with tenant model = (%d, %v), want success", code, err)
-	}
-	if err := svc.UpdateAgent(ctx, canvasRow.ID, map[string]any{"dsl": dsl}); err != nil {
-		t.Fatalf("UpdateAgent with tenant model: %v", err)
 	}
 }
 

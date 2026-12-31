@@ -55,12 +55,15 @@ type IToolIcon =
   | Operator.Search1APISearch
   | Operator.Search1APICrawl
   | Operator.SearchApiSearch
+  | Operator.SerpWizSearch
   | Operator.TinyFishSearch
   | Operator.OctenSearch
   | Operator.ExaSearch
+  | Operator.AutomatioSearch
   | Operator.GainflowSearch
   | Operator.SpecStreamSearch
   | Operator.SpecStreamExtract
+  | Operator.ScrapeDoExtract
   | Operator.AnySearchSearch
   | Operator.AnySearchDiscover
   | Operator.AnySearchExtract

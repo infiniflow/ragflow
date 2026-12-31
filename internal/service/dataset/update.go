@@ -32,6 +32,7 @@ import (
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
 	"ragflow/internal/service"
+	"ragflow/internal/transaction"
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
@@ -103,7 +104,7 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 		simpleUpdates["avatar"] = *req.Avatar
 	}
 	if req.Description != nil {
-		if len(*req.Description) > 65535 {
+		if utf8.RuneCountInString(*req.Description) > 65535 {
 			return nil, common.CodeDataError, errors.New("String should have at most 65535 characters")
 		}
 		simpleUpdates["description"] = *req.Description
@@ -311,6 +312,11 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 
 		if pipelineID != nil {
 			updates["pipeline_id"] = *pipelineID
+			// Mirror the BuiltIn switch below, which clears pipeline_id and
+			// pipeline_version_id: a Pipeline dataset stores no parser_id
+			// (CreateDataset stores ""), so leaving the previous BuiltIn
+			// parser_id in the row makes datasetToMap report both modes.
+			updates["parser_id"] = ""
 		}
 		if parserIDProvided {
 			updates["parser_id"] = parserID
@@ -638,7 +644,7 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 				txCode = common.CodeServerError
 				return errors.New("database operation failed")
 			}
-			scheduledTaskIDs, err = d.connectorDAO.LinkDatasetConnectorsTx(ctx, tx, lockedKB.ID, lockedKB.TenantID, connectorLinks)
+			scheduledTaskIDs, err = transaction.LinkDatasetConnectorsTx(ctx, tx, lockedKB.ID, lockedKB.TenantID, connectorLinks)
 			if err != nil {
 				if dao.IsConnectorNotAccessibleErr(err) {
 					txCode = common.CodeDataError

@@ -41,6 +41,7 @@ type BotHandler struct {
 // botService is the subset of BotService used by these handlers. It
 // is interface-typed so the test suite can inject a stub.
 type botService interface {
+	ChatbotPrediction(ctx context.Context, dialogID, sessionID, turnID string) (string, error)
 	ChatbotInfo(ctx context.Context, dialogID string) (
 		title, avatar, prologue, llmID string, hasWebSearch bool, ec common.ErrorCode, err error)
 	AgentbotInputs(ctx context.Context, agentID string) (
@@ -187,6 +188,16 @@ func (h *BotHandler) AgentbotCompletion(c *gin.Context) {
 	if !doneSent {
 		_ = service.WriteChatbotRunEvent(c.Writer, canvas.RunEvent{Type: "done"})
 	}
+}
+
+func (h *BotHandler) ChatbotPrediction(c *gin.Context) {
+	markPublicExecution(c)
+	if id := c.GetString("agent_id"); id != "" && id != c.Param("dialog_id") {
+		common.RespondError(c, common.CodeUnauthorized, "Turn unavailable")
+		return
+	}
+	text, err := h.botService.ChatbotPrediction(c.Request.Context(), c.Param("dialog_id"), c.Param("session_id"), c.Param("turn_id"))
+	respondChatPrediction(c, text, err)
 }
 
 // ChatbotCompletion POST /api/v1/chatbots/<dialog_id>/completions

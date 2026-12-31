@@ -17,6 +17,7 @@
 package cli
 
 import (
+	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -26,7 +27,7 @@ import (
 const maxColWidth = 256
 
 // PrintTableSimpleByFormat prints data in the specified format
-// Supports: table (with borders), plain (no borders, space-separated), json
+// Supports: table (with borders), plain (no borders, space-separated), json, csv
 // - Column names in lowercase
 // - Two spaces between columns
 // - Numeric columns right-aligned
@@ -40,6 +41,8 @@ func PrintTableSimpleByFormat(data []map[string]interface{}, format OutputFormat
 			fmt.Println("[]")
 		case OutputFormatPlain:
 			fmt.Println("(empty)")
+		case OutputFormatCSV:
+			return
 		default:
 			fmt.Println("No data to print")
 		}
@@ -57,26 +60,10 @@ func PrintTableSimpleByFormat(data []map[string]interface{}, format OutputFormat
 		return
 	}
 
-	// Collect all column names
-	columnSet := make(map[string]bool)
-	for _, item := range data {
-		for key := range item {
-			columnSet[key] = true
-		}
-	}
-
-	// Sort columns
-	columns := make([]string, 0, len(columnSet))
-	for col := range columnSet {
-		columns = append(columns, col)
-	}
-	// Simple sort - in production you might want specific column ordering
-	for i := 0; i < len(columns); i++ {
-		for j := i + 1; j < len(columns); j++ {
-			if columns[i] > columns[j] {
-				columns[i], columns[j] = columns[j], columns[i]
-			}
-		}
+	columns := sortedTableColumns(data)
+	if format == OutputFormatCSV {
+		printCSV(data, columns)
+		return
 	}
 
 	// Analyze columns: check if numeric and if URI column
@@ -185,6 +172,54 @@ func PrintTableSimpleByFormat(data []map[string]interface{}, format OutputFormat
 
 		fmt.Println(separator)
 	}
+}
+
+func sortedTableColumns(data []map[string]interface{}) []string {
+	columnSet := make(map[string]bool)
+	for _, item := range data {
+		for key := range item {
+			columnSet[key] = true
+		}
+	}
+	columns := make([]string, 0, len(columnSet))
+	for col := range columnSet {
+		columns = append(columns, col)
+	}
+	for i := 0; i < len(columns); i++ {
+		for j := i + 1; j < len(columns); j++ {
+			if columns[i] > columns[j] {
+				columns[i], columns[j] = columns[j], columns[i]
+			}
+		}
+	}
+	return columns
+}
+
+// printCSV ends records with CRLF itself: csv.Writer.UseCRLF also rewrites
+// line breaks inside cells.
+func printCSV(data []map[string]interface{}, columns []string) {
+	var out, record strings.Builder
+	w := csv.NewWriter(&record)
+	writeRecord := func(fields []string) {
+		record.Reset()
+		_ = w.Write(fields)
+		w.Flush()
+		out.WriteString(strings.TrimSuffix(record.String(), "\n"))
+		out.WriteString("\r\n")
+	}
+	header := make([]string, len(columns))
+	for i, col := range columns {
+		header[i] = strings.ToLower(col)
+	}
+	writeRecord(header)
+	for _, item := range data {
+		row := make([]string, len(columns))
+		for i, col := range columns {
+			row[i] = formatValue(item[col])
+		}
+		writeRecord(row)
+	}
+	fmt.Print(out.String())
 }
 
 // formatValue formats a value for display

@@ -29,6 +29,8 @@
         align-items: center;
         gap: 18px;
         padding: 32px;
+        max-width: 760px;
+        width: calc(100% - 64px);
         text-align: center;
       }
 
@@ -74,12 +76,11 @@
 
       p {
         margin: 0;
-        max-width: 34ch;
-        color: rgba(238, 246, 247, 0.72);
+        max-width: 68ch;
+        color: rgba(238, 246, 247, 0.78);
+        overflow-wrap: anywhere;
       }
 
-      /* The engine writes its URL only after it listens; the first run also
-         migrates the store, which is slow enough to deserve an explanation. */
       .slow {
         opacity: 0;
         animation: reveal 0.4s ease-out 15s forwards;
@@ -90,14 +91,90 @@
           opacity: 1;
         }
       }
+
+      [hidden] {
+        display: none !important;
+      }
+
+      #error-box {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        width: 100%;
+        text-align: left;
+        background: rgba(0, 0, 0, 0.22);
+        border-radius: 10px;
+        padding: 20px 24px;
+      }
+
+      #error-msg {
+        font-size: 14px;
+        max-width: none;
+      }
+
+      #log-path {
+        font-size: 12px;
+        opacity: 0.75;
+      }
+
+      #log-tail {
+        margin: 0;
+        max-height: 240px;
+        overflow: auto;
+        white-space: pre-wrap;
+        word-break: break-all;
+        font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+        background: rgba(0, 0, 0, 0.28);
+        border-radius: 6px;
+        padding: 12px;
+        user-select: text;
+      }
+
+      .actions {
+        display: flex;
+        justify-content: center;
+        gap: 12px;
+      }
+
+      button {
+        cursor: pointer;
+        border: 0;
+        border-radius: 6px;
+        padding: 9px 20px;
+        font-size: 14px;
+        font-weight: 600;
+      }
+
+      #retry {
+        background: #ffffff;
+        color: #0b6e7a;
+      }
+
+      #quit {
+        background: rgba(255, 255, 255, 0.18);
+        color: #ffffff;
+      }
     </style>
   </head>
   <body>
     <main>
-      <div class="mark" aria-hidden="true"><span></span><span></span><span></span></div>
-      <h1>Starting RAGFlow</h1>
-      <p>The window opens as soon as the engine reports its address.</p>
-      <p class="slow">First start takes longer: it sets up the data directory.</p>
+      <div id="spinner-view">
+        <div class="mark" aria-hidden="true" style="margin: 0 auto 18px"><span></span><span></span><span></span></div>
+        <h1>Starting RAGFlow</h1>
+        <p>The window opens as soon as the engine reports its address.</p>
+        <p class="slow">First start takes longer: it sets up the data directory.</p>
+      </div>
+      <div id="error-box" hidden>
+        <h1 style="text-align:center">RAGFlow engine is not running</h1>
+        <p id="error-msg"></p>
+        <p id="log-path"></p>
+        <pre id="log-tail"></pre>
+      </div>
+      <div class="actions" id="error-actions" hidden>
+        <button id="retry" type="button">Restart engine</button>
+        <button id="quit" type="button">Quit</button>
+      </div>
     </main>
+    <script src="/placeholder.js"></script>
   </body>
 </html>

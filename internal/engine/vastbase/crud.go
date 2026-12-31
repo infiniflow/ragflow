@@ -17,6 +17,7 @@
 package vastbase
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"fmt"
@@ -41,6 +42,9 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 		return nil, err
 	}
 	kind := tableKind(baseName, datasetID)
+	if err := types.RejectChunkObjects(e.GetType(), kind, chunks...); err != nil {
+		return nil, err
+	}
 	vectorSize := 0
 	for _, chunk := range chunks {
 		vectorSize = vectorDimension(chunk)
@@ -82,10 +86,7 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 		case "memory":
 			document, err = normalizeMemory(chunk, datasetID)
 		case "skill":
-			documentID := stringValue(chunk["skill_id"])
-			if documentID == "" {
-				documentID = stringValue(chunk["id"])
-			}
+			documentID := cmp.Or(stringValue(chunk["skill_id"]), stringValue(chunk["id"]))
 			document, err = normalizeSkill(chunk, documentID)
 		default:
 			document, err = normalizeChunk(chunk)
@@ -267,12 +268,11 @@ func (e *Engine) UpdateChunks(ctx context.Context, condition, newValue map[strin
 		return err
 	}
 	kind := tableKind(baseName, datasetID)
-	condition = copyMap(condition)
-	if kind == "memory" {
-		condition["memory_id"] = datasetID
-	} else if kind == "chunk" {
-		condition["kb_id"] = datasetID
+	if err := types.RejectChunkObjects(e.GetType(), kind, newValue); err != nil {
+		return err
 	}
+	condition = types.ScopedCondition(condition, kind, datasetID)
+
 	exists, err := e.tableExists(ctx, baseName)
 	if err != nil {
 		return err
@@ -420,12 +420,8 @@ func (e *Engine) DeleteChunks(ctx context.Context, condition map[string]interfac
 		return 0, err
 	}
 	kind := tableKind(baseName, datasetID)
-	condition = copyMap(condition)
-	if kind == "memory" {
-		condition["memory_id"] = datasetID
-	} else if kind == "chunk" {
-		condition["kb_id"] = datasetID
-	}
+	condition = types.ScopedCondition(condition, kind, datasetID)
+
 	exists, err := e.tableExists(ctx, baseName)
 	if err != nil {
 		return 0, err

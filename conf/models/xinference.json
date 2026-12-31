@@ -6,8 +6,15 @@
     "models": "v1/models",
     "rerank": "v1/rerank",
     "asr": "v1/audio/transcriptions",
-    "tts": "v1/audio/speech"
+    "tts": "v1/audio/speech",
+    "ocr": "v1/images/ocr"
   },
   "url_hint": "http://host.docker.internal:9997",
-  "class": "local"
+  "class": "local",
+  "models": [
+    {
+      "name": "TeleOCR",
+      "model_types": ["ocr"]
+    }
+  ]
 }

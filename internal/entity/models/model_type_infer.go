@@ -122,7 +122,7 @@ func inferModelTypesByName(modelName string) []string {
 		strings.Contains(lowerName, "gpt-4o") ||
 		hasToken("vl", "vlm", "vision", "llava", "internvl", "pixtral", "qvq", "image", "video"):
 		return []string{modelTypeChat, modelTypeVision}
-	case hasToken("decision") || hasToken("nimble", "tev", "clef", "kev"):
+	case hasToken("decision") || hasToken("nimble", "tev", "clef", "kev", "jev"):
 		return []string{modelTypeDecision}
 	default:
 		return nil
