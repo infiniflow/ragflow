@@ -86,6 +86,7 @@ type DocumentStructureGraphTemplate struct {
 type DocumentStructureGraphResponse struct {
 	TotalEntities    int                              `json:"total_entities"`
 	ReturnedEntities int                              `json:"returned_entities"`
+	Version          int64                            `json:"version"`
 	Templates        []DocumentStructureGraphTemplate `json:"templates"`
 }
 
@@ -401,21 +402,34 @@ func projectRelation(row map[string]interface{}) StructureGraphRelation {
 		}
 	}
 	typ := "related"
+	desc := ""
 	if payload != nil {
 		if v, ok := payload["type"].(string); ok && strings.TrimSpace(v) != "" {
 			typ = strings.TrimSpace(v)
 		}
+		for _, k := range []string{"description", "definition_excerpt"} {
+			if v, ok := payload[k].(string); ok && strings.TrimSpace(v) != "" {
+				desc = strings.TrimSpace(v)
+				break
+			}
+		}
+	}
+	withDescription := func(out StructureGraphRelation) StructureGraphRelation {
+		if desc != "" {
+			out["description"] = desc
+		}
+		return out
 	}
 	if src == "" || tgt == "" || GraphIsInvalidSentinel(src) || GraphIsInvalidSentinel(tgt) {
 		// Fall back to the authoritative *_entity_kwd columns.
 		fallbackSrc := strings.TrimSpace(common.FirstEngineString(row["from_entity_kwd"]))
 		fallbackTgt := strings.TrimSpace(common.FirstEngineString(row["to_entity_kwd"]))
 		if fallbackSrc != "" && fallbackTgt != "" {
-			return relationNode(fallbackSrc, fallbackTgt, typ, payload, row)
+			return withDescription(relationNode(fallbackSrc, fallbackTgt, typ, payload, row))
 		}
 		return nil
 	}
-	return relationNode(src, tgt, typ, payload, row)
+	return withDescription(relationNode(src, tgt, typ, payload, row))
 }
 
 // relationNode builds the projected assertion. The source chunk ids and their
@@ -1202,6 +1216,11 @@ func (s *DatasetArtifactService) GetDocumentGraph(ctx context.Context, in Docume
 	templateDAO := dao.NewCompilationTemplateDAO()
 
 	resp := &DocumentStructureGraphResponse{Templates: []DocumentStructureGraphTemplate{}}
+	version, err := documentGraphEditVersion(ctx, in.TenantID, in.DatasetID)
+	if err != nil {
+		return nil, err
+	}
+	resp.Version = version
 	entityCountFilter := map[string]interface{}{
 		"doc_id":   []string{in.DocumentID},
 		"type_kwd": []string{"entity"},

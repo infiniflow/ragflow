@@ -32,29 +32,16 @@ const agentWebhookRoute = "/api/v1/agents/:canvas_id/webhook"
 // Multipart upload routes use a shared limit; handlers may enforce lower
 // endpoint-specific limits. Public Agent webhooks retain their 10 MB ceiling.
 func requestBodyLimitMiddleware() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		if c.Request.Body == nil || c.Request.Body == http.NoBody {
-			c.Next()
-			return
-		}
-
-		limit := common.GetMaxJSONRequestBodyBytes()
-		fullPath := c.FullPath()
+	return common.RequestBodyLimitMiddleware(func(c *gin.Context) int64 {
 		switch {
-		case fullPath == agentWebhookRoute:
-			limit = common.MaxWebhookRequestBodyBytes
+		case c.FullPath() == agentWebhookRoute:
+			return common.MaxWebhookRequestBodyBytes
 		case isMultipartUploadRequest(c):
-			limit = common.GetMaxMultipartRequestBodyBytes()
+			return common.GetMaxMultipartRequestBodyBytes()
+		default:
+			return 0
 		}
-
-		if c.Request.ContentLength > limit {
-			common.Respond(c, http.StatusRequestEntityTooLarge, common.CodeBadRequest, nil, "request body too large")
-			c.Abort()
-			return
-		}
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
-		c.Next()
-	}
+	})
 }
 
 func isMultipartUploadRequest(c *gin.Context) bool {

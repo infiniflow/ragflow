@@ -811,7 +811,7 @@ func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, ta
 		return "", err
 	}
 
-	identities, err := loadSyncLogIdentities(ctx, tx, connectorID, []string{kbID})
+	identities, err := LoadSyncLogIdentities(ctx, tx, connectorID, []string{kbID})
 	if err != nil {
 		return "", err
 	}
@@ -828,7 +828,7 @@ func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, ta
 		return "", err
 	}
 	taskID := common.GenerateToken()
-	return taskID, createSyncLog(ctx, tx, &entity.SyncLogs{
+	return taskID, CreateSyncLog(ctx, tx, &entity.SyncLogs{
 		ID:               taskID,
 		ConnectorID:      connectorID,
 		KbID:             kbID,
@@ -857,7 +857,7 @@ func lockConnectorKbMapping(ctx context.Context, tx *gorm.DB, connectorID, kbID 
 		First(&lockRow).Error
 }
 
-type syncLogIdentity struct {
+type SyncLogIdentity struct {
 	ConnectorName *string `gorm:"column:connector_name"`
 	DatasetName   *string `gorm:"column:dataset_name"`
 	OwnerUserID   *string `gorm:"column:owner_user_id"`
@@ -865,8 +865,8 @@ type syncLogIdentity struct {
 	OwnerEmail    *string `gorm:"column:owner_email"`
 }
 
-// loadSyncLogIdentities captures metadata once for all logs created in a scheduling operation.
-func loadSyncLogIdentities(ctx context.Context, tx *gorm.DB, connectorID string, kbIDs []string) (map[string]syncLogIdentity, error) {
+// LoadSyncLogIdentities captures metadata once for all logs created in a scheduling operation.
+func LoadSyncLogIdentities(ctx context.Context, tx *gorm.DB, connectorID string, kbIDs []string) (map[string]SyncLogIdentity, error) {
 	statement := &gorm.Statement{DB: tx}
 	var snapshots []struct {
 		ConnectorName *string `gorm:"column:connector_name"`
@@ -883,9 +883,9 @@ func loadSyncLogIdentities(ctx context.Context, tx *gorm.DB, connectorID string,
 		Where("connector.id = ?", connectorID).Find(&snapshots).Error; err != nil {
 		return nil, err
 	}
-	identities := make(map[string]syncLogIdentity, len(snapshots))
+	identities := make(map[string]SyncLogIdentity, len(snapshots))
 	for _, snapshot := range snapshots {
-		identities[snapshot.KbID] = syncLogIdentity{
+		identities[snapshot.KbID] = SyncLogIdentity{
 			ConnectorName: snapshot.ConnectorName,
 			DatasetName:   snapshot.DatasetName,
 			OwnerUserID:   snapshot.OwnerUserID,
@@ -896,8 +896,8 @@ func loadSyncLogIdentities(ctx context.Context, tx *gorm.DB, connectorID string,
 	return identities, nil
 }
 
-// createSyncLog persists the identity captured for this scheduling operation.
-func createSyncLog(ctx context.Context, tx *gorm.DB, task *entity.SyncLogs, identity syncLogIdentity) error {
+// CreateSyncLog persists the identity captured for this scheduling operation.
+func CreateSyncLog(ctx context.Context, tx *gorm.DB, task *entity.SyncLogs, identity SyncLogIdentity) error {
 	task.ConnectorName = identity.ConnectorName
 	task.DatasetName = identity.DatasetName
 	task.OwnerUserID = identity.OwnerUserID

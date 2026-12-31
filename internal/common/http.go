@@ -63,6 +63,32 @@ func GetMaxJSONRequestBodyBytes() int64 {
 	return getMaxConfiguredBytes(EnvMaxJSONContentLength, "", DefaultMaxJSONRequestBodyBytes)
 }
 
+// RequestBodyLimitMiddleware bounds request bodies before handlers read them.
+// A nil routeLimit or a zero result selects the configured JSON limit.
+func RequestBodyLimitMiddleware(routeLimit func(*gin.Context) int64) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c.Request.Body == nil || c.Request.Body == http.NoBody {
+			c.Next()
+			return
+		}
+
+		var limit int64
+		if routeLimit != nil {
+			limit = routeLimit(c)
+		}
+		if limit <= 0 {
+			limit = GetMaxJSONRequestBodyBytes()
+		}
+		if c.Request.ContentLength > limit {
+			Respond(c, http.StatusRequestEntityTooLarge, CodeBadRequest, nil, "request body too large")
+			c.Abort()
+			return
+		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
+		c.Next()
+	}
+}
+
 // GetMaxMultipartRequestBodyBytes returns the configured multipart upload
 // request-body limit in bytes, defaulting to 1 GiB. MAX_CONTENT_LENGTH remains
 // a fallback for existing deployments when the new variable is unset.
@@ -532,7 +558,7 @@ func (t *schemeSafeTransport) RoundTrip(req *http.Request) (*http.Response, erro
 type strictSSRFTransport struct{ base http.RoundTripper }
 
 func (t *strictSSRFTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if _, _, err := AssertURLSafe(req.URL.String()); err != nil {
+	if _, _, err := AssertURLSafeWithContext(req.Context(), req.URL.String()); err != nil {
 		return nil, err
 	}
 	return t.base.RoundTrip(req)

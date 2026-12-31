@@ -160,28 +160,17 @@ func (s *SearchService) ListSearchFilters(ctx context.Context) (*SearchFiltersRe
 	if !permission.ResourcePermissionFilterEnabled() {
 		return resp, nil
 	}
-	for _, option := range []struct {
-		id         string
-		permission int32
-	}{
-		{"read", permission.ResourcePermissionRead},
-		{"write", permission.ResourcePermissionWrite},
-		{"manage", permission.ResourcePermissionManage},
-		{"owner", permission.ResourcePermissionOwner},
-	} {
-		filterQuery := scopeQuery
-		filterQuery.PermissionFilter = option.permission
-		filterScope, err := checker.QueryScope(cachedCtx, filterQuery)
-		if err != nil {
-			return nil, err
-		}
-		var count int64
-		if err := filterScope.Apply(dao.DB.WithContext(cachedCtx).Model(&entity.Search{})).Count(&count).Error; err != nil {
-			return nil, err
-		}
-		if count > 0 {
-			resp.Filter.Permission = append(resp.Filter.Permission, SearchPermissionFilter{ID: option.id, Count: count})
-		}
+	permissionCounts, err := permission.CountResourcePermissionFilters(
+		cachedCtx,
+		scopeQuery,
+		checker.QueryScope,
+		dao.DB.Model(&entity.Search{}),
+	)
+	if err != nil {
+		return nil, err
+	}
+	for _, filter := range permissionCounts {
+		resp.Filter.Permission = append(resp.Filter.Permission, SearchPermissionFilter{ID: filter.ID, Count: filter.Count})
 	}
 	return resp, nil
 }

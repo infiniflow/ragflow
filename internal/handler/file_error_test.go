@@ -52,3 +52,22 @@ func TestRespondFileServiceError(t *testing.T) {
 		})
 	}
 }
+
+// TestUploadFileHandler_CleansUpMultipartTempFiles verifies that temporary files
+// spooled to disk during file uploads are removed after handler completion.
+func TestUploadFileHandler_CleansUpMultipartTempFiles(t *testing.T) {
+	c, w := setupUploadContext(t, "/api/v1/files", map[string]string{"parent_id": "root-1"}, "temp.txt", []byte("file upload spooled to disk"))
+	tempPath := spooledTempPath(t, c, "file")
+	// Trigger the early "No file selected!" return while the spooled file still
+	// belongs to the parsed form, proving cleanup runs on an error exit too.
+	c.Request.MultipartForm.File["other"] = c.Request.MultipartForm.File["file"]
+	delete(c.Request.MultipartForm.File, "file")
+
+	h := &FileHandler{}
+	h.UploadFile(c)
+
+	if w.Code != 200 || w.Body.Len() == 0 {
+		t.Fatalf("expected an error response body, got status=%d body=%q", w.Code, w.Body.String())
+	}
+	requireTempFileGone(t, tempPath)
+}

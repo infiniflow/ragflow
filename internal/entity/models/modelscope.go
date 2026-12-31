@@ -18,20 +18,14 @@ package models
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
 	"ragflow/internal/common"
 )
 
 // ModelScopeModel implements ModelDriver for ModelScope chat models.
 type ModelScopeModel struct {
 	baseModel BaseModel
-}
-
-type modelscopeModelListResponse struct {
-	Data []ModelListItem `json:"data"`
 }
 
 // NewModelScopeModel creates a new ModelScope model instance.
@@ -143,48 +137,7 @@ func (m *ModelScopeModel) ParseFile(ctx context.Context, modelName *string, cont
 // ListModels returns the model IDs exposed by ModelScope's OpenAI-compatible
 // /v1/models endpoint.
 func (m *ModelScopeModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
-	if err := m.baseModel.APIConfigCheck(apiConfig); err != nil {
-		return nil, err
-	}
-
-	url, err := m.baseModel.EndpointURL(apiConfig, m.baseModel.URLSuffix.Models)
-	if err != nil {
-		return nil, err
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, nonStreamCallTimeout)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-
-	req.Header.Set("Content-Type", "application/json")
-	if auth := BearerAuth(apiConfig); auth != "" {
-		req.Header.Set("Authorization", auth)
-	}
-
-	resp, err := m.baseModel.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API request failed with status %d: %s", resp.StatusCode, string(body))
-	}
-
-	var result modelscopeModelListResponse
-	if err = json.Unmarshal(body, &result); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
-	}
-
-	return ParseListModel(ModelList{Models: result.Data}), nil
+	return listStandardModels(ctx, &m.baseModel, apiConfig, allowMissingModelData)
 }
 
 func (m *ModelScopeModel) Balance(ctx context.Context, apiConfig *APIConfig) (map[string]interface{}, error) {

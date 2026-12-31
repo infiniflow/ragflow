@@ -98,6 +98,9 @@ type TaskHandle interface {
 	// Subject returns the broker subject the message actually arrived on.
 	// Routing identity belongs to the message, not to the consumer's config.
 	Subject() string
+	// LastDelivery reports whether the broker will not deliver this message
+	// again, whatever happens to this delivery.
+	LastDelivery() bool
 	Ack() error
 	Nack() error
 

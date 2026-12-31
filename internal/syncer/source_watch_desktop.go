@@ -36,6 +36,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/service"
+	"ragflow/internal/transaction"
 )
 
 const (
@@ -541,7 +542,7 @@ func localSourceConnectors(ctx context.Context) ([]localSourceRecord, error) {
 	}
 	records := make([]localSourceRecord, 0, len(rows))
 	for _, row := range rows {
-		if !localSourceActive(row.Status) {
+		if !entity.IsLocalSourceActive(row.Status) {
 			continue
 		}
 		config, err := common.DecryptConnectorCredentials(row.Config)
@@ -566,14 +567,6 @@ func localSourceConnectors(ctx context.Context) ([]localSourceRecord, error) {
 		})
 	}
 	return records, nil
-}
-
-func localSourceActive(status string) bool {
-	status = strings.TrimSpace(status)
-	return status == string(entity.TaskStatusSchedule) ||
-		strings.EqualFold(status, "SCHEDULE") ||
-		status == string(entity.TaskStatusFail) ||
-		status == string(entity.TaskStatusRunning)
 }
 
 func setLocalSourceState(ctx context.Context, connectorID, state string) {
@@ -611,7 +604,7 @@ func hasLocalSourceRunningTask(ctx context.Context, connectorID string) bool {
 }
 
 func scheduleLocalSource(ctx context.Context, connectorID string) {
-	taskIDs, err := dao.NewConnectorDAO().ScheduleLocalSourceTasks(ctx, dao.DB, connectorID)
+	taskIDs, err := transaction.ScheduleLocalSourceTasks(ctx, dao.DB, connectorID)
 	if err != nil {
 		common.Warn("local source watcher: schedule failed", zap.String("connector_id", connectorID), zap.Error(err))
 		return

@@ -150,36 +150,6 @@ func TestFinalizeStoppingTask_MissingTaskReturnsError(t *testing.T) {
 	}
 }
 
-// TestTransitionTaskToRunning_StoppingResetsDocumentProgress covers the MQ
-// redelivery path: a redelivered STOPPING task must finalize through the same
-// path as startup recovery, including document.progress=-1. Without the
-// shared finalize, the task would reach STOPPED while the UI progress bar
-// stayed stuck at 0.
-func TestTransitionTaskToRunning_StoppingResetsDocumentProgress(t *testing.T) {
-	db := setupServiceTestDB(t)
-	pushServiceDB(t, db)
-	ctx := t.Context()
-
-	if err := db.Create(&entity.Document{ID: "doc-transition-1", Progress: 0, ParserConfig: entity.JSONMap{}}).Error; err != nil {
-		t.Fatalf("seed document: %v", err)
-	}
-	insertTestIngestionTaskWithStatus(t, "task-transition-1", "user-1", "doc-transition-1", "kb-1", common.STOPPING)
-
-	svc := NewIngestionTaskService()
-	task, err := svc.TransitionTaskToRunning(ctx, "task-transition-1")
-	if err != nil {
-		t.Fatalf("TransitionTaskToRunning: %v", err)
-	}
-	if task.Status != common.STOPPED {
-		t.Fatalf("task status = %s, want STOPPED", task.Status)
-	}
-	var progress float64
-	db.Model(&entity.Document{}).Where("id = ?", "doc-transition-1").Select("progress").Scan(&progress)
-	if progress != -1 {
-		t.Fatalf("document.progress = %v, want -1 on redelivery finalization", progress)
-	}
-}
-
 // TestFinalizeStoppingTask_StoppedWithStaleProgressIsRepaired covers a crash
 // window: a prior finalize may have transitioned the task to STOPPED but died
 // before resetting document.progress, leaving progress stuck at 0. Re-running

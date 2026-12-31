@@ -21,6 +21,8 @@ import { useRef } from 'react';
 import { modelNameKey } from '@/utils/llm-util';
 import { SAVED_CREDENTIAL_MASK, useInstanceSaveState } from '../hooks';
 import {
+  buildModelInfo,
+  mergeDraftCatalog,
   DRAFT_INSTANCE_SENTINEL,
   useModelMutations,
   useModelsCatalog,
@@ -29,6 +31,50 @@ import {
   useModelVerify,
   useResolveCreds,
 } from './hooks';
+
+describe('buildModelInfo', () => {
+  const model = { name: 'model', model_types: ['chat'], max_tokens: 0 };
+
+  it.each([
+    { features: [], draft: false, saved: false },
+    { features: null, draft: true, saved: false },
+    { features: ['is_tools'], draft: true, saved: true },
+    { features: ['vision'], draft: false, saved: false },
+  ])('resolves tools for features=$features', ({ features, draft, saved }) => {
+    const items = [{ ...model, features }];
+    expect(buildModelInfo(items, true)[0].extra?.is_tools).toBe(draft);
+    expect(buildModelInfo(items)[0].extra?.is_tools).toBe(saved);
+  });
+
+  it('uses an explicit no-tools response even when a draft previously supported tools', () => {
+    const onInstanceModelsChange = jest.fn();
+    renderHook(() =>
+      useModelsDerived({
+        catalog: [{ ...model, features: [] }],
+        instanceModels: undefined,
+        instanceModelsLoading: false,
+        instanceModelsSucceeded: false,
+        draftModels: [{ ...model, features: ['is_tools'] }],
+        isDraftInstance: true,
+        onInstanceModelsChange,
+      }),
+    );
+    expect(onInstanceModelsChange).toHaveBeenCalledWith([
+      expect.objectContaining({ extra: { is_tools: false } }),
+    ]);
+  });
+
+  it('preserves explicit user changes over provider declarations', () => {
+    const items = [
+      { ...model, features: [], extra: { is_tools: true } },
+      { ...model, features: ['tools'], extra: { is_tools: false } },
+    ];
+    expect(buildModelInfo(items, true).map((m) => m.extra?.is_tools)).toEqual([
+      true,
+      false,
+    ]);
+  });
+});
 
 const mockListProviderModels = jest.fn();
 const mockUpdateProviderInstance = jest.fn();
@@ -80,6 +126,104 @@ jest.mock('@/services/llm-service', () => ({
 jest.mock('../available-models', () => ({
   sortModelTypes: (types: string[]) => types,
 }));
+
+describe('draft connection changes', () => {
+  it.each(['BeatAPI', 'airub'])(
+    'drops stale declarations for %s but preserves edits and removals',
+    async (providerName) => {
+      const model = {
+        name: 'gpt-review-new',
+        model_types: ['chat'],
+        max_tokens: 1,
+      };
+      const old = { ...model, features: [] };
+      const edited = { ...old, name: 'edited', extra: { is_tools: false } };
+      const removed = new Set(['removed']);
+      let draft = mergeDraftCatalog([], [old, edited], removed, false);
+      let apiKey = 'first';
+      mockListProviderModels
+        .mockReset()
+        .mockResolvedValueOnce({ code: 0, data: [old] })
+        .mockResolvedValueOnce({ code: 0, data: [model] })
+        .mockResolvedValueOnce({
+          code: 0,
+          data: [model, { ...model, name: 'removed' }],
+        });
+      const { result } = renderHook(() =>
+        useModelsCatalog({
+          providerName,
+          instanceName: DRAFT_INSTANCE_SENTINEL,
+          hideActions: true,
+          resolveCreds: () => ({ apiKey, baseUrl: undefined }),
+          instanceModels: undefined,
+          apiKeyValue: apiKey,
+          baseUrlValue: undefined,
+          onCatalogFetched: (items, changed) => {
+            draft = mergeDraftCatalog(draft, items, removed, changed);
+          },
+        }),
+      );
+      const refresh = async () => {
+        await act(async () => result.current.handleListModels());
+        return buildModelInfo(draft, true).map((item) => item.extra?.is_tools);
+      };
+      expect(await refresh()).toEqual([false, false]);
+      expect(await refresh()).toEqual([false, false]);
+      apiKey = 'second';
+      expect(await refresh()).toEqual([true, false]);
+    },
+  );
+});
+
+describe('BeatAPI draft refresh', () => {
+  it('keeps live no-tools on failure, accepts recovery and resets on a new key', async () => {
+    const model = { name: 'gpt-6-luna', model_types: ['chat'], max_tokens: 1 };
+    const fallback = {
+      code: 0,
+      data: [{ ...model, features: ['is_tools'], catalog_fallback: true }],
+    };
+    const noTools = { code: 0, data: [{ ...model, features: [] }] };
+    mockListProviderModels
+      .mockReset()
+      .mockResolvedValueOnce(fallback)
+      .mockResolvedValueOnce(noTools)
+      .mockResolvedValueOnce(fallback)
+      .mockResolvedValueOnce({
+        code: 0,
+        data: [{ ...model, features: ['is_tools'] }],
+      })
+      .mockResolvedValueOnce(noTools)
+      .mockResolvedValueOnce(fallback);
+    let apiKey = 'first';
+    const onCatalogFetched = jest.fn();
+    const { result } = renderHook(() =>
+      useModelsCatalog({
+        providerName: 'BeatAPI',
+        instanceName: DRAFT_INSTANCE_SENTINEL,
+        hideActions: true,
+        resolveCreds: () => ({ apiKey, baseUrl: undefined }),
+        instanceModels: undefined,
+        apiKeyValue: apiKey,
+        baseUrlValue: undefined,
+        onCatalogFetched,
+      }),
+    );
+    const refresh = async (expected: boolean) => {
+      await act(async () => result.current.handleListModels());
+      expect(
+        buildModelInfo(result.current.catalog, true)[0].extra?.is_tools,
+      ).toBe(expected);
+    };
+    await refresh(true);
+    await refresh(false);
+    await refresh(false);
+    expect(onCatalogFetched).toHaveBeenCalledTimes(2);
+    await refresh(true);
+    await refresh(false);
+    apiKey = 'second';
+    await refresh(true);
+  });
+});
 
 describe('Bedrock model credentials', () => {
   beforeEach(() => {
@@ -442,6 +586,7 @@ describe('API-key-gated model listing (SystemOne / RAGcon)', () => {
           region: undefined,
           use_saved_credentials: true,
           instance_name: 'ragcon-instance',
+          instance_id: 'instance-id',
         }),
       );
     },
@@ -475,6 +620,7 @@ describe('API-key-gated model listing (SystemOne / RAGcon)', () => {
       provider_name: 'RAGcon',
       use_saved_credentials: true,
       instance_name: 'ragcon-instance',
+      instance_id: 'instance-id',
     });
     expect(result.current.hasFetched).toBe(true);
   });
@@ -729,6 +875,19 @@ describe('model edit tool-calling default', () => {
       });
     });
     expect(result.current.editDefaultValues?.features).toEqual(['is_tools']);
+  });
+
+  it('keeps a declared empty feature list off when editing a draft', () => {
+    const { result } = renderEdit(true);
+    act(() => {
+      result.current.setEditingModel({
+        name: 'model',
+        model_types: ['chat'],
+        max_tokens: 0,
+        features: [],
+      });
+    });
+    expect(result.current.editDefaultValues?.features).toEqual([]);
   });
 
   it('keeps an explicit off state for drafts', () => {
