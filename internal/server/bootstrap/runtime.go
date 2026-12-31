@@ -45,6 +45,7 @@ func SetLogger(serverName string, logLevel string) {
 	}
 
 	fileOut := common.FileOutput{
+		Format:     logConfig.Format,
 		Filename:   logFileName,
 		Path:       logConfig.Path,
 		MaxSize:    logConfig.MaxSize,

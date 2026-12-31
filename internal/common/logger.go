@@ -56,6 +56,9 @@ var (
 // (nil) can be distinguished from "explicitly false"; when nil it defaults to
 // DefaultLogCompress (true).
 type FileOutput struct {
+	// Format is LogFormatText or LogFormatJSON; empty means text. InitLogger
+	// applies it to stdout as well as to the file.
+	Format     string
 	Filename   string
 	Path       string
 	MaxSize    int
@@ -65,6 +68,9 @@ type FileOutput struct {
 }
 
 const (
+	LogFormatText = "text"
+	LogFormatJSON = "json"
+
 	cyanLogMarker  = "[[RAGFLOW_CYAN_LOG]]"
 	greenLogMarker = "[[RAGFLOW_GREEN_LOG]]"
 	redLogMarker   = "[[RAGFLOW_RED_LOG]]"
@@ -115,6 +121,27 @@ func (s coloredLineWriteSyncer) Write(p []byte) (int, error) {
 		return 0, io.ErrShortWrite
 	}
 	return len(p), nil
+}
+
+// newJSONLogEncoder writes one JSON object per line, with the `time` and
+// `severity` fields that log collectors such as Cloud Logging recognize.
+func newJSONLogEncoder(cfg zapcore.EncoderConfig) zapcore.Encoder {
+	cfg.TimeKey = "time"
+	cfg.EncodeTime = zapcore.RFC3339NanoTimeEncoder
+	cfg.LevelKey = "severity"
+	cfg.EncodeLevel = encodeSeverity
+	return zapcore.NewJSONEncoder(cfg)
+}
+
+func encodeSeverity(level zapcore.Level, enc zapcore.PrimitiveArrayEncoder) {
+	switch {
+	case level == zapcore.WarnLevel:
+		enc.AppendString("WARNING")
+	case level > zapcore.ErrorLevel:
+		enc.AppendString("CRITICAL")
+	default:
+		enc.AppendString(level.CapitalString())
+	}
 }
 
 func parseZapLevel(level string) (zapcore.Level, error) {
@@ -217,7 +244,14 @@ func InitLogger(level string, file FileOutput, serviceName string) {
 	}
 
 	var core zapcore.Core
-	if IsLLMDebugEnabled() {
+	if file.Format == LogFormatJSON {
+		// ANSI colors would end up escaped inside the JSON strings.
+		core = zapcore.NewCore(
+			newJSONLogEncoder(encoderConfig),
+			coloredLineWriteSyncer{WriteSyncer: zap.CombineWriteSyncers(syncers...)},
+			atomicLevel,
+		)
+	} else if IsLLMDebugEnabled() {
 		cores := []zapcore.Core{
 			zapcore.NewCore(
 				zapcore.NewConsoleEncoder(encoderConfig),

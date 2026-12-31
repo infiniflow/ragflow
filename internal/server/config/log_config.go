@@ -43,7 +43,7 @@ import (
 // reason to distinguish "not set" from "0".
 type LogConfig struct {
 	Level      string `mapstructure:"level"`       // debug, info, warn, error; default "warn"
-	Format     string `mapstructure:"format"`      // json, text (reserved for future use); default "json"
+	Format     string `mapstructure:"format"`      // text, json; default "text"
 	Path       string `mapstructure:"path"`        // per-binary file override; empty = use cmd/* hardcoded default
 	MaxSize    int    `mapstructure:"max_size"`    // MB before rotation; default 100
 	MaxBackups int    `mapstructure:"max_backups"` // retained rotated files; default 10
@@ -55,7 +55,7 @@ func (c *Config) ParseLogConfig(v *viper.Viper) error {
 	// Default Log config. Rotation defaults come from common so they stay
 	// in sync with the logger's own fallback values.
 	c.log.Level = "warn"
-	c.log.Format = "json"
+	c.log.Format = common.LogFormatText
 	c.log.Path = "logs"
 	c.log.MaxSize = common.DefaultLogMaxSizeMB
 	c.log.MaxBackups = common.DefaultLogMaxBackups
@@ -75,6 +75,9 @@ func (c *Config) ParseLogConfig(v *viper.Viper) error {
 
 	if v.IsSet("log.format") {
 		c.log.Format = v.GetString("log.format")
+		if c.log.Format != common.LogFormatText && c.log.Format != common.LogFormatJSON {
+			return fmt.Errorf("invalid log format %q: must be text or json (check the log.format config key)", c.log.Format)
+		}
 	}
 
 	if v.IsSet("log.path") {
