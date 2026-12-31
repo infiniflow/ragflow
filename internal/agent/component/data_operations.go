@@ -23,7 +23,7 @@
 // Operations:
 //   - select_keys     : keep only the listed keys per dict
 //   - literal_eval    : walk input_objects; try to parse JSON-like
-//     string leaves with json.Unmarshal (tuples/sets are NOT
+//     string leaves as JSON (tuples/sets are NOT
 //     supported, matching the JSON-shaped LLM output the canvas
 //     typically consumes).
 //   - combine         : merge all input dicts into one
@@ -366,7 +366,8 @@ func recursiveEval(v any) any {
 		}
 		var parsed any
 		// Try JSON. If it fails, return the original string.
-		if err := json.Unmarshal([]byte(s), &parsed); err == nil {
+		// json.Unmarshal goes first so numbers beyond float64's range stay strings.
+		if json.Unmarshal([]byte(s), &parsed) == nil && runtime.UnmarshalCheckpointJSON([]byte(s), &parsed) == nil {
 			return parsed
 		}
 		return x
