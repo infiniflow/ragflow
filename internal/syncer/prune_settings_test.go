@@ -25,6 +25,7 @@ import (
 	"ragflow/internal/service"
 	"ragflow/internal/syncer/connector"
 	connectormock "ragflow/internal/syncer/connector/mock"
+	"ragflow/internal/transaction"
 )
 
 func TestQueuedPruneUsesCurrentConnectorSettings(t *testing.T) {
@@ -47,7 +48,7 @@ func TestQueuedPruneUsesCurrentConnectorSettings(t *testing.T) {
 				t.Fatal(err)
 			}
 			// Schedule with deletion enabled, then change just the connector settings.
-			if _, err := dao.NewConnectorDAO().ScheduleConnectorTasks(t.Context(), db, "conn"); err != nil {
+			if _, err := transaction.ScheduleConnectorTasks(t.Context(), db, "conn"); err != nil {
 				t.Fatal(err)
 			}
 			pendingPrune := entity.SyncLogs{ConnectorID: "conn", KbID: "kb", TaskType: dao.TaskTypePrune, Status: dao.SyncStatusSchedule}
