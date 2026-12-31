@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"ragflow/internal/cli/filesystem"
 )
@@ -131,4 +132,33 @@ func (p *recordingFileProvider) Search(_ context.Context, _ string, opts *filesy
 }
 func (p *recordingFileProvider) Cat(context.Context, string) ([]byte, error) {
 	return nil, nil
+}
+
+func TestSearchResultCellsCutOnRuneBoundaries(t *testing.T) {
+	cjkContent := strings.Repeat("检索结果", 6) // 24 runes, 72 bytes
+	cjkPath := "/知识库/" + strings.Repeat("文档", 30) + ".md"
+	cases := []struct {
+		name        string
+		content     string
+		path        string
+		wantContent string
+		wantPath    string
+	}{
+		{"short ascii is untouched", "a  b\nc", "/kb/a.md", "a b c", "/kb/a.md"},
+		{"ascii at the limit is untouched", strings.Repeat("x", 70), strings.Repeat("p", 50), strings.Repeat("x", 70), strings.Repeat("p", 50)},
+		{"ascii over the limit", strings.Repeat("x", 71), strings.Repeat("p", 51), strings.Repeat("x", 67) + "...", strings.Repeat("p", 47) + "..."},
+		{"24 CJK runes fit even though they are 72 bytes", cjkContent, "/kb/a.md", cjkContent, "/kb/a.md"},
+		{"long CJK content and path", strings.Repeat("检索结果", 20), cjkPath, strings.Repeat("检索结果", 16) + "检索结" + "...", string([]rune(cjkPath)[:47]) + "..."},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotContent, gotPath := searchResultCells(tc.content, tc.path)
+			if gotContent != tc.wantContent || gotPath != tc.wantPath {
+				t.Fatalf("searchResultCells = (%q, %q), want (%q, %q)", gotContent, gotPath, tc.wantContent, tc.wantPath)
+			}
+			if !utf8.ValidString(gotContent) || !utf8.ValidString(gotPath) {
+				t.Fatalf("searchResultCells produced invalid UTF-8: (%q, %q)", gotContent, gotPath)
+			}
+		})
+	}
 }

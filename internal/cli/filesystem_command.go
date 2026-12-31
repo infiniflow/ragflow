@@ -23,6 +23,7 @@ import (
 	"io"
 	"os"
 	"ragflow/internal/cli/filesystem"
+	"ragflow/internal/common"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -418,14 +419,7 @@ func (c *CLI) printFilesystemResult(result *filesystem.Result, cmdType filesyste
 			// Plain format: simple space-separated, no borders
 			fmt.Printf("%-70s  %-50s  %-10s\n", "CONTENT", "PATH", "SCORE")
 			for i, sr := range results {
-				content := strings.Join(strings.Fields(sr.Content), " ")
-				if len(content) > 70 {
-					content = content[:67] + "..."
-				}
-				displayPath := sr.Path
-				if len(displayPath) > 50 {
-					displayPath = displayPath[:47] + "..."
-				}
+				content, displayPath := searchResultCells(sr.Content, sr.Path)
 				scoreStr := "-"
 				if sr.Score > 0 {
 					scoreStr = fmt.Sprintf("%.4f", sr.Score)
@@ -445,14 +439,7 @@ func (c *CLI) printFilesystemResult(result *filesystem.Result, cmdType filesyste
 			fmt.Printf("| %-70s | %-50s | %-10s |\n", "CONTENT", "PATH", "SCORE")
 			fmt.Println(sep)
 			for i, sr := range results {
-				content := strings.Join(strings.Fields(sr.Content), " ")
-				if len(content) > 70 {
-					content = content[:67] + "..."
-				}
-				displayPath := sr.Path
-				if len(displayPath) > 50 {
-					displayPath = displayPath[:47] + "..."
-				}
+				content, displayPath := searchResultCells(sr.Content, sr.Path)
 				scoreStr := "-"
 				if sr.Score > 0 {
 					scoreStr = fmt.Sprintf("%.4f", sr.Score)
@@ -740,4 +727,25 @@ func parseListCommandArgs(args []string) (*ListCommandOptions, error) {
 	}
 
 	return opts, nil
+}
+
+// Column widths of the plain and table `search` output.
+const (
+	searchContentWidth = 70
+	searchPathWidth    = 50
+)
+
+// searchResultCells flattens a result's content onto one line and fits both
+// columns to their width. It cuts on rune boundaries: slicing the string by
+// bytes would split a multibyte character and print invalid UTF-8.
+func searchResultCells(content, path string) (string, string) {
+	return fitSearchCell(strings.Join(strings.Fields(content), " "), searchContentWidth),
+		fitSearchCell(path, searchPathWidth)
+}
+
+func fitSearchCell(s string, width int) string {
+	if utf8.RuneCountInString(s) <= width {
+		return s
+	}
+	return common.TruncateRunes(s, width-3) + "..."
 }
