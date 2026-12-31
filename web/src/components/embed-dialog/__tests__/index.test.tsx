@@ -44,7 +44,7 @@ jest.mock('react-syntax-highlighter/dist/esm/styles/prism', () => ({
   oneLight: {},
 }));
 
-import EmbedDialog from '..';
+import EmbedDialog, { buildWidgetSnippet } from '..';
 
 const renderAgentEmbedDialog = (props: Record<string, unknown> = {}) =>
   render(
@@ -100,5 +100,28 @@ describe('EmbedDialog widget settings persistence', () => {
 
     expect(screen.getByRole('radio', { name: 'chat.dark' })).toBeChecked();
     expect(screen.getByRole('radio', { name: 'chat.light' })).not.toBeChecked();
+  });
+});
+
+describe('buildWidgetSnippet', () => {
+  it('checks messages against the origin the widget iframe is served from', () => {
+    const snippet = buildWidgetSnippet(
+      'http://192.168.1.49:8080/chat/widget?shared_id=token',
+      'http://192.168.1.49:8080',
+    );
+
+    expect(snippet).toContain(
+      "if(e.origin!=='http://192.168.1.49:8080')return;",
+    );
+    expect(snippet).not.toContain('9222');
+  });
+
+  it('keeps IPv6 origins intact', () => {
+    const snippet = buildWidgetSnippet(
+      'http://[::1]:8080/chat/widget?shared_id=token',
+      'http://[::1]:8080',
+    );
+
+    expect(snippet).toContain("if(e.origin!=='http://[::1]:8080')return;");
   });
 });
