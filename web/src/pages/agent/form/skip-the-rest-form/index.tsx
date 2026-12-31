@@ -14,23 +14,16 @@
  *  limitations under the License.
  */
 
-import { FormContainer } from '@/components/form-container';
 import { SelectWithSearch } from '@/components/originui/select-with-search';
 import { RAGFlowFormItem } from '@/components/ragflow-form';
-import { Form } from '@/components/ui/form';
 import { NumberInput } from '@/components/ui/input';
 import { useTranslate } from '@/hooks/common-hooks';
-import { zodResolver } from '@hookform/resolvers/zod';
 import { memo, useMemo } from 'react';
-import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { SkipTheRestOperation, initialSkipTheRestValues } from '../../constant';
 import { useFormValues } from '../../hooks/use-form-values';
-import { useWatchFormChange } from '../../hooks/use-watch-form-change';
 import { INextOperatorForm } from '../../interface';
-import { buildOutputList } from '../../utils/build-output-list';
-import { FormWrapper } from '../components/form-wrapper';
-import { Output } from '../components/output';
+import { NodeFormShell } from '../components/node-form-shell';
 import { QueryVariable } from '../components/query-variable';
 
 const OperationLabelKeys: Record<SkipTheRestOperation, string> = {
@@ -99,31 +92,20 @@ export function SkipTheRestWidgets() {
   );
 }
 
-const SkipTheRestOutputList = buildOutputList(initialSkipTheRestValues.outputs);
-
 function SkipTheRestForm({ node }: INextOperatorForm) {
   const defaultValues = useFormValues(initialSkipTheRestValues, node);
 
-  const form = useForm<z.infer<typeof FormSchema>>({
-    defaultValues,
-    resolver: zodResolver(FormSchema),
-    mode: 'onChange',
-  });
-
-  useWatchFormChange(node?.id, form);
-
   return (
-    <Form {...form}>
-      <FormWrapper>
-        <FormContainer>
-          <QueryVariable></QueryVariable>
-          <SkipTheRestWidgets></SkipTheRestWidgets>
-        </FormContainer>
-      </FormWrapper>
-      <div className="p-5">
-        <Output list={SkipTheRestOutputList}></Output>
-      </div>
-    </Form>
+    <NodeFormShell
+      node={node}
+      defaultValues={defaultValues}
+      schema={FormSchema}
+      outputs={initialSkipTheRestValues.outputs}
+      validateOnChange
+    >
+      <QueryVariable></QueryVariable>
+      <SkipTheRestWidgets></SkipTheRestWidgets>
+    </NodeFormShell>
   );
 }
 
