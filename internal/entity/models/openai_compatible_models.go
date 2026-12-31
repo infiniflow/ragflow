@@ -79,7 +79,10 @@ func discoverOpenAIModels(
 	seen := make(map[string]struct{}, len(rawItems))
 	result := make([]ListModelResponse, 0, len(rawItems))
 	for _, raw := range rawItems {
-		resp, ok := buildOpenAIModelResponse(raw, seen, pm, provider, opts)
+		resp, ok, err := buildOpenAIModelResponse(raw, seen, pm, provider, opts)
+		if err != nil {
+			return nil, err
+		}
 		if ok {
 			result = append(result, resp)
 		}
@@ -116,25 +119,25 @@ func buildOpenAIModelResponse(
 	pm *ProviderManager,
 	provider *Provider,
 	opts openAIModelDiscoveryOptions,
-) (ListModelResponse, bool) {
+) (ListModelResponse, bool, error) {
 	var item openAIModelListItem
 	if err := json.Unmarshal(raw, &item); err != nil {
-		return ListModelResponse{}, false
+		return ListModelResponse{}, false, fmt.Errorf("failed to parse response: %w", err)
 	}
 	name := strings.TrimSpace(item.ID)
 	if name == "" || isDuplicateModel(name, seen, opts.dedupe) {
-		return ListModelResponse{}, false
+		return ListModelResponse{}, false, nil
 	}
 	if !shouldIncludeOpenAIModel(item, opts) {
-		return ListModelResponse{}, false
+		return ListModelResponse{}, false, nil
 	}
-	seen[name] = struct{}{}
 
 	entry := lookupOpenAICatalogEntry(pm, provider, name, opts)
 	modelTypes, inferred, ok := resolveOpenAIModelTypes(item, raw, name, entry, opts)
 	if !ok {
-		return ListModelResponse{}, false
+		return ListModelResponse{}, false, nil
 	}
+	seen[name] = struct{}{}
 
 	resp := ListModelResponse{
 		Name:               name,
@@ -146,7 +149,7 @@ func buildOpenAIModelResponse(
 	if opts.resolveFeatures != nil {
 		resp.Features = opts.resolveFeatures(item, entry)
 	}
-	return resp, true
+	return resp, true, nil
 }
 
 func isDuplicateModel(name string, seen map[string]struct{}, dedupe bool) bool {
@@ -228,7 +231,21 @@ func resolveOpenAIModelTypes(
 		return append([]string(nil), entry.ModelTypes...), false, true
 	}
 
+	return resolveInferredOpenAIModelTypes(item, inferTarget, opts)
+}
+
+func resolveInferredOpenAIModelTypes(
+	item openAIModelListItem,
+	inferTarget string,
+	opts openAIModelDiscoveryOptions,
+) ([]string, bool, bool) {
 	inferred := InferModelTypes(inferTarget)
+	if hasExplicitOpenAIChatSignal(item, opts) {
+		if sliceContainsFold(inferred, modelTypeChat) {
+			return inferred, false, true
+		}
+		return []string{modelTypeChat}, false, true
+	}
 	if len(inferred) == 0 {
 		return nil, false, false
 	}
@@ -236,6 +253,10 @@ func resolveOpenAIModelTypes(
 		return nil, false, false
 	}
 	return inferred, true, true
+}
+
+func hasExplicitOpenAIChatSignal(item openAIModelListItem, opts openAIModelDiscoveryOptions) bool {
+	return opts.hasExplicitChatSignal != nil && opts.hasExplicitChatSignal(item)
 }
 
 func resolveOpenAIVision(

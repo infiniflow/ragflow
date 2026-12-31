@@ -1149,6 +1149,67 @@ interface UseModelEditArgs {
   updateDraftModel?: (item: IProviderModelItem) => void;
 }
 
+function shouldDefaultToolsEnabledForEdit(
+  defaultToolsEnabled: boolean,
+  featureBooleans: Set<string>,
+  modelFeatures: string[] | null | undefined,
+): boolean {
+  if (!defaultToolsEnabled || featureBooleans.has('is_tools')) {
+    return false;
+  }
+  return !Array.isArray(modelFeatures) || hasToolFeature(modelFeatures);
+}
+
+function extractBooleanExtraFeatures(
+  extra: Record<string, unknown>,
+  featureKeySet: Set<string>,
+): { features: string[]; featureBooleans: Set<string> } {
+  const features: string[] = [];
+  const featureBooleans = new Set<string>();
+  for (const [key, value] of Object.entries(extra)) {
+    if (featureKeySet.has(key) && typeof value === 'boolean') {
+      featureBooleans.add(key);
+      if (value) {
+        features.push(key);
+      }
+    }
+  }
+  return { features, featureBooleans };
+}
+
+function buildEditDefaultValues(
+  editingModel: IProviderModelItem | null,
+  providerFeatureKeys: string[],
+  defaultToolsEnabled: boolean,
+) {
+  if (!editingModel) return undefined;
+  const extra = editingModel.extra ?? {};
+  const featureKeySet = new Set<string>(['is_tools', ...providerFeatureKeys]);
+  const { features, featureBooleans } = extractBooleanExtraFeatures(
+    extra,
+    featureKeySet,
+  );
+  if (
+    shouldDefaultToolsEnabledForEdit(
+      defaultToolsEnabled,
+      featureBooleans,
+      editingModel.features,
+    )
+  ) {
+    features.push('is_tools');
+  }
+  const remainingExtra = Object.fromEntries(
+    Object.entries(extra).filter(([k]) => !featureBooleans.has(k)),
+  );
+  return {
+    name: editingModel.name,
+    model_types: editingModel.model_types ?? [],
+    max_tokens: editingModel.max_tokens ?? 0,
+    features,
+    ...remainingExtra,
+  };
+}
+
 export function useModelEdit({
   providerName,
   providerID,
@@ -1202,46 +1263,15 @@ export function useModelEdit({
   // rather than from `editingModel.features` which merges in
   // catalog-supported features and would incorrectly pre-select
   // features the user has disabled.
-  const editDefaultValues = useMemo(() => {
-    if (!editingModel) return undefined;
-    const extra = editingModel.extra ?? {};
-    // Build the features array from `extra` booleans whose keys match
-    // the standard feature (`is_tools`) or the provider-specific
-    // whitelist. Only `true` values become selected switch-group entries.
-    const featureKeySet = new Set<string>(['is_tools', ...providerFeatureKeys]);
-    const features: string[] = [];
-    const featureBooleans = new Set<string>();
-    for (const [key, value] of Object.entries(extra)) {
-      if (featureKeySet.has(key) && typeof value === 'boolean') {
-        featureBooleans.add(key);
-        if (value === true) {
-          features.push(key);
-        }
-      }
-    }
-    // Mirror the persisted default for models that carry no explicit
-    // `extra.is_tools` flag - otherwise the switch reads "off" here but
-    // turns on as soon as the instance is saved.
-    if (
-      defaultToolsEnabled &&
-      !featureBooleans.has('is_tools') &&
-      (!Array.isArray(editingModel.features) ||
-        hasToolFeature(editingModel.features))
-    ) {
-      features.push('is_tools');
-    }
-    // Remaining extra fields (non-feature: element-format selects, etc.).
-    const remainingExtra = Object.fromEntries(
-      Object.entries(extra).filter(([k]) => !featureBooleans.has(k)),
-    );
-    return {
-      name: editingModel.name,
-      model_types: editingModel.model_types ?? [],
-      max_tokens: editingModel.max_tokens ?? 0,
-      features,
-      ...remainingExtra,
-    };
-  }, [editingModel, providerFeatureKeys, defaultToolsEnabled]);
+  const editDefaultValues = useMemo(
+    () =>
+      buildEditDefaultValues(
+        editingModel,
+        providerFeatureKeys,
+        defaultToolsEnabled,
+      ),
+    [editingModel, providerFeatureKeys, defaultToolsEnabled],
+  );
 
   // Persist edits to an existing model. For drafts the backend has no
   // instance yet, so we update the local `draftModels` list instead of

@@ -117,10 +117,20 @@ func TestAinestraFactoryDisplayNameAlias(t *testing.T) {
 	}
 }
 
-func TestAinestraListModelsCatalogFallbackAndDedupe(t *testing.T) {
+func assertAinestraListing(t *testing.T, payload string, want []expectedAinestraModel) {
+	t.Helper()
 	withSSRFBypass(t)
 	setupAinestraCatalog(t)
-	srv := newStaticBodyServer(t, `{"data":[
+	srv := newStaticBodyServer(t, payload)
+	list, err := ainestraSpec.driver(srv.URL).ListModels(t.Context(), &APIConfig{ApiKey: &testAPIKey})
+	if err != nil {
+		t.Fatalf("ListModels: %v", err)
+	}
+	assertListedModels(t, list, want)
+}
+
+func TestAinestraListModelsCatalogFallbackAndDedupe(t *testing.T) {
+	assertAinestraListing(t, `{"data":[
 		{"id":"claude-opus-5-6"},
 		{"id":"claude-opus-5-6"},
 		{"id":"chatgpt-pro/gpt-6.2-sol"},
@@ -130,13 +140,7 @@ func TestAinestraListModelsCatalogFallbackAndDedupe(t *testing.T) {
 		{"id":"bge-reranker-v2-m3"},
 		{"id":"whisper-1"},
 		{"id":"tts-1"}
-	]}`)
-
-	list, err := ainestraSpec.driver(srv.URL).ListModels(t.Context(), &APIConfig{ApiKey: &testAPIKey})
-	if err != nil {
-		t.Fatalf("ListModels: %v", err)
-	}
-	assertListedModels(t, list, []expectedAinestraModel{
+	]}`, []expectedAinestraModel{
 		{name: "claude-opus-5-6", ctxLen: 1000000, maxOutput: 128000, types: []string{modelTypeChat, modelTypeVision}, features: []string{FeatureTools}},
 		{name: "chatgpt-pro/gpt-6.2-sol", ctxLen: 1050000, maxOutput: 128000, types: []string{modelTypeChat, modelTypeVision}, features: []string{FeatureTools}},
 		{name: "deepseek-v4-pro", ctxLen: 1048576, maxOutput: 393216, types: []string{modelTypeChat}, features: []string{FeatureTools}},
@@ -145,26 +149,23 @@ func TestAinestraListModelsCatalogFallbackAndDedupe(t *testing.T) {
 }
 
 func TestAinestraListModelsLiveMetadataAndNonChatFiltering(t *testing.T) {
-	withSSRFBypass(t)
-	setupAinestraCatalog(t)
-	srv := newStaticBodyServer(t, `{"object":"list","data":[
+	assertAinestraListing(t, `{"object":"list","data":[
 		{"id":"gemini/gemini-4-carbon","support_apis":["/v1/chat/completions","/v1beta/models"],"context_length":1048576,"max_output_tokens":65536,"supports_vision":true,"supports_tools":true,"input_modalities":["text","image"],"output_modalities":["text"]},
 		{"id":"kimi-k3","context_window":1000000,"max_tokens":131072,"supports_tools":false,"architecture":{"input_modalities":["text","image"],"output_modalities":["text"]}},
+		{"id":"custom-audio-chat","support_apis":["/v1/chat/completions"]},
+		{"id":"dup-media-then-chat","type":"image"},
+		{"id":"dup-media-then-chat","support_apis":["/v1/chat/completions"]},
 		{"id":"video/seedance-2.0-mini-720p","type":"video_generation","support_apis":["/v1/videos"]},
 		{"id":"image/gpt-image-2.6-sunburst","output_modalities":["image"]},
 		{"id":"music/suno-v6","type":"music","support_apis":["/v1/music/generations"]},
 		{"id":"3d/tripo-h-v3.1-text-to-3d","task":"3d_generation","support_apis":["/v1/3d/generations"]},
 		{"id":"text-embedding-3-large","input_modalities":["text"]},
 		{"id":"whisper-1","supports_vision":false}
-	]}`)
-
-	list, err := ainestraSpec.driver(srv.URL).ListModels(t.Context(), &APIConfig{ApiKey: &testAPIKey})
-	if err != nil {
-		t.Fatalf("ListModels: %v", err)
-	}
-	assertListedModels(t, list, []expectedAinestraModel{
+	]}`, []expectedAinestraModel{
 		{name: "gemini/gemini-4-carbon", ctxLen: 1048576, maxOutput: 65536, types: []string{modelTypeChat, modelTypeVision}, features: []string{FeatureTools}},
 		{name: "kimi-k3", ctxLen: 1000000, maxOutput: 131072, types: []string{modelTypeChat, modelTypeVision}, explicitNoTool: true},
+		{name: "custom-audio-chat", types: []string{modelTypeChat}},
+		{name: "dup-media-then-chat", types: []string{modelTypeChat}},
 	})
 }
 
@@ -198,5 +199,10 @@ func TestAinestraListModelsRejectsMalformedOrErrorResponse(t *testing.T) {
 	badSrv := newStaticBodyServer(t, `{"object":"list"}`)
 	if _, err := ainestraSpec.driver(badSrv.URL).ListModels(t.Context(), &APIConfig{ApiKey: &testAPIKey}); err == nil {
 		t.Fatal("expected error for missing data array")
+	}
+
+	malformedSrv := newStaticBodyServer(t, `{"data":[{"id":"custom-chat","context_length":"bad"}]}`)
+	if _, err := NewBF16Model(map[string]string{"default": malformedSrv.URL}, URLSuffix{Models: "models"}).ListModels(t.Context(), &APIConfig{ApiKey: &testAPIKey}); err == nil {
+		t.Fatal("expected parse error for malformed record field")
 	}
 }
