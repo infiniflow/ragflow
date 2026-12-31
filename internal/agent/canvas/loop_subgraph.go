@@ -35,6 +35,7 @@
 package canvas
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -118,10 +119,10 @@ func buildLoopExpansion(ctx context.Context, c *Canvas, loopID string) (*loopExp
 		MaxIters:   maxIters,
 		Members:    members,
 		snapshot: func(ctx context.Context) ([]byte, error) {
-			return snapshotLoopVariables(ctx, loopID)
+			return snapshotLoopOutputs(ctx, loopID, members)
 		},
 		restore: func(ctx context.Context, data []byte) error {
-			return restoreLoopVariables(ctx, loopID, data)
+			return restoreLoopOutputs(ctx, loopID, members, data)
 		},
 	}, nil
 }
@@ -325,25 +326,58 @@ func buildSubWorkflow(
 	return sub, nil
 }
 
-func snapshotLoopVariables(ctx context.Context, loopID string) ([]byte, error) {
+// A variables-only snapshot is an arbitrary JSON object or null. Tag the
+// component map outside the JSON so no user variable can be mistaken for it.
+const loopOutputsPrefix = "outputs:"
+
+func snapshotLoopOutputs(ctx context.Context, loopID string, members map[string]bool) ([]byte, error) {
 	state, err := GetStateFromContext(ctx)
 	if err != nil || state == nil {
 		return nil, err
 	}
-	return json.Marshal(state.Snapshot()[loopID])
+	// Completed body nodes won't run again when the sub-workflow resumes.
+	outputs := state.Snapshot()
+	for id, values := range outputs {
+		if id != loopID && !members[id] {
+			delete(outputs, id)
+			continue
+		}
+		// An unopened stream is a request-local callback, not a completed result.
+		if members[id] && runtime.IsDeferredStream(values["content"]) {
+			delete(values, "content")
+		}
+	}
+	data, err := json.Marshal(outputs)
+	if err != nil {
+		return nil, err
+	}
+	return append([]byte(loopOutputsPrefix), data...), nil
 }
 
-func restoreLoopVariables(ctx context.Context, loopID string, data []byte) error {
+func restoreLoopOutputs(ctx context.Context, loopID string, members map[string]bool, data []byte) error {
 	state, err := GetStateFromContext(ctx)
 	if err != nil || state == nil {
 		return err
 	}
-	var values map[string]any
-	if err := runtime.UnmarshalCheckpointJSON(data, &values); err != nil {
-		return err
+	var outputs map[string]map[string]any
+	if payload, ok := bytes.CutPrefix(data, []byte(loopOutputsPrefix)); ok {
+		if err := runtime.UnmarshalCheckpointJSON(payload, &outputs); err != nil {
+			return err
+		}
+	} else {
+		var values map[string]any
+		if err := runtime.UnmarshalCheckpointJSON(data, &values); err != nil {
+			return err
+		}
+		outputs = map[string]map[string]any{loopID: values}
 	}
-	for name, value := range values {
-		state.SetVar(loopID, name, value)
+	for id, values := range outputs {
+		if id != loopID && !members[id] {
+			continue
+		}
+		for name, value := range values {
+			state.SetVar(id, name, value)
+		}
 	}
 	return nil
 }

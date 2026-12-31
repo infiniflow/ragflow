@@ -38,9 +38,10 @@ import (
 type OpenAIAPICompatibleModel struct {
 	*VllmModel
 	// adaptChatBody, when non-nil, adjusts the chat request body for a provider
-	// whose parameters differ from the shared ones. It runs last, for both
-	// streaming and non-streaming calls.
-	adaptChatBody func(reqBody map[string]any)
+	// whose parameters differ from the shared ones. It gets the config and the
+	// messages the body was built from. It runs last, for both streaming and
+	// non-streaming calls.
+	adaptChatBody func(reqBody map[string]any, cfg *ChatConfig, messages []Message)
 }
 
 // NewOpenAIAPICompatibleModel creates a new OpenAI-API-Compatible model instance
@@ -55,6 +56,18 @@ func NewOpenAIAPICompatibleModel(baseURL map[string]string, urlSuffix URLSuffix)
 func newKeyedOpenAICompatibleModel(baseURL map[string]string, urlSuffix URLSuffix) *OpenAIAPICompatibleModel {
 	model := NewOpenAIAPICompatibleModel(baseURL, urlSuffix)
 	model.baseModel.AllowEmptyAPIKey = false
+	return model
+}
+
+// newAttributedCompatibleModel creates the embedded driver of a provider that
+// authenticates every call, so an empty API key is refused, and that tells
+// RAGFlow's requests from others by a header.
+func newAttributedCompatibleModel(baseURL map[string]string, urlSuffix URLSuffix, header, value string) *OpenAIAPICompatibleModel {
+	model := NewOpenAIAPICompatibleModel(baseURL, urlSuffix)
+	model.baseModel.AllowEmptyAPIKey = false
+	model.baseModel.requestHeaders = func(req *http.Request) {
+		req.Header.Set(header, value)
+	}
 	return model
 }
 
@@ -113,7 +126,7 @@ func (m *OpenAIAPICompatibleModel) chatRequestBody(cfg *ChatConfig, modelName st
 	}
 	applyVllmCompatibleThinking(reqBody, modelName, cfg)
 	if m.adaptChatBody != nil {
-		m.adaptChatBody(reqBody)
+		m.adaptChatBody(reqBody, cfg, messages)
 	}
 	return reqBody
 }

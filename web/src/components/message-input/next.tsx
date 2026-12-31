@@ -315,12 +315,15 @@ export function NextMessageInput({
     [removeFile],
   );
 
+  const placeholderText =
+    suggestion ?? placeholder ?? t('chat.messagePlaceholder');
+
   const composer = (
     <form
       onSubmit={onSubmit}
       className="
-          relative flex w-full flex-col gap-2 rounded-[28px]
-          border-0.5 border-border-default bg-bg-card p-2 outline-none
+          relative flex w-full flex-col gap-2 rounded-[24px]
+          border-0.5 border-border-default bg-transparent p-2 outline-none
           has-[textarea:focus]:outline-accent-primary has-[textarea:focus]:outline-1 has-[textarea:focus]:outline-offset-2
         "
     >
@@ -434,25 +437,34 @@ export function NextMessageInput({
           </div>
         )}
 
-        <Textarea
-          ref={textareaRef}
-          data-testid="chat-textarea"
-          value={value}
-          onChange={onInputChange}
-          placeholder={
-            suggestion ?? placeholder ?? t('chat.messagePlaceholder')
-          }
-          className="
-              min-h-10 max-h-[400px] w-full min-w-0 flex-1 px-0 py-2 overflow-auto
+        <div className="relative min-w-0 flex-1">
+          <Textarea
+            ref={textareaRef}
+            data-testid="chat-textarea"
+            value={value}
+            onChange={onInputChange}
+            aria-placeholder={placeholderText}
+            className="
+              min-h-10 max-h-[400px] w-full min-w-0 px-0 py-2 overflow-auto
               !outline-none !border-transparent !bg-transparent !shadow-none !ring-transparent !ring-offset-transparent
               read-only:cursor-not-allowed read-only:opacity-50
             "
-          disabled={isUploading || disabled}
-          readOnly={busy && !allowDraft}
-          onKeyDown={handleKeyDown}
-          resize={resize === 'vertical' ? 'none' : resize}
-          autoSize={isManualMode ? undefined : { minRows: 1, maxRows: 8 }}
-        />
+            disabled={isUploading || disabled}
+            readOnly={busy && !allowDraft}
+            onKeyDown={handleKeyDown}
+            resize={resize === 'vertical' ? 'none' : resize}
+            autoSize={isManualMode ? undefined : { minRows: 1, maxRows: 8 }}
+          />
+          {!value && (
+            <span
+              aria-hidden="true"
+              data-testid="chat-textarea-placeholder"
+              className="pointer-events-none absolute inset-x-0 top-2 h-6 truncate text-base leading-6 text-text-disabled md:h-5 md:text-sm md:leading-5"
+            >
+              {placeholderText}
+            </span>
+          )}
+        </div>
 
         <div className="flex h-10 shrink-0 items-center gap-2">
           {suggestion && (

@@ -18,7 +18,6 @@ package models
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
@@ -141,12 +140,6 @@ func (m *WiroModel) ChatStreamlyWithSender(ctx context.Context, modelName string
 	})
 }
 
-// wiroModelList is the part of the gateway's GET /models response the driver
-// reads.
-type wiroModelList struct {
-	Models []wiroModelListItem `json:"data"`
-}
-
 // wiroModelListItem is one model of the list. context_length is the context
 // window and max_tokens the output limit.
 type wiroModelListItem struct {
@@ -166,34 +159,13 @@ type wiroModelListItem struct {
 // "chat" is one of them, since chat/completions is the route this driver
 // calls.
 func (m *WiroModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
-	if err := m.baseModel.APIConfigCheck(apiConfig); err != nil {
-		return nil, err
-	}
-
-	modelsSuffix := strings.Trim(strings.TrimSpace(m.baseModel.URLSuffix.Models), "/")
-	if modelsSuffix == "" {
-		return nil, fmt.Errorf("wiro: models URL suffix is not configured")
-	}
-	url, err := m.baseModel.EndpointURL(apiConfig, modelsSuffix)
+	items, err := fetchModelList[wiroModelListItem](ctx, &m.baseModel, "wiro", apiConfig)
 	if err != nil {
 		return nil, err
 	}
 
-	body, err := m.baseModel.doGetRequest(ctx, url, apiConfig, nonStreamCallTimeout)
-	if err != nil {
-		return nil, err
-	}
-
-	var modelList wiroModelList
-	if err = json.Unmarshal(body, &modelList); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
-	}
-	if modelList.Models == nil {
-		return nil, fmt.Errorf("invalid models list format")
-	}
-
-	models := make([]ListModelResponse, 0, len(modelList.Models))
-	for _, item := range modelList.Models {
+	models := make([]ListModelResponse, 0, len(items))
+	for _, item := range items {
 		name := strings.TrimSpace(item.ID)
 		if name == "" || !wiroHasChatEndpoint(item) {
 			continue

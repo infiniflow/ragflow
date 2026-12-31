@@ -15,7 +15,7 @@ jobs:
   assistant:
     name: assistant
     if: ${{ !contains(github.event.pull_request.title, 'Merge OSS') }}
-    runs-on: ubuntu-24.04
+    runs-on: [ "self-hosted", "ragflow-test" ]
     steps:
       - uses: actions/checkout@v6
         with:

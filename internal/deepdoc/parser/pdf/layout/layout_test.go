@@ -680,6 +680,51 @@ func TestNaiveVerticalMerge_DoesNotPromoteTitlesFromBodyColumns(t *testing.T) {
 	}
 }
 
+func TestNaiveVerticalMerge_SkipsTableBoxes(t *testing.T) {
+	// Vertically adjacent table boxes sharing LayoutNo must stay independent
+	// with their original bounds intact (consistent with TextMerge), so
+	// downstream table-cell matching does not receive cross-row merged boxes.
+	boxes := []pdf.TextBox{
+		{
+			PageNumber: 0, ColID: 0,
+			X0: 413, X1: 501, Top: 144.3, Bottom: 156.7,
+			Text: "具体指标量化分值", LayoutType: pdf.LayoutTypeTable, LayoutNo: "table-0",
+		},
+		{
+			PageNumber: 0, ColID: 0,
+			X0: 251, X1: 656, Top: 160.3, Bottom: 172.7,
+			Text:       "（1）按要求学习传达上级部署要求并制定具体措施（3分），无措施、无规划、",
+			LayoutType: pdf.LayoutTypeTable, LayoutNo: "table-0",
+		},
+		{
+			// An empty non-table box immediately below must not stretch the
+			// table box's Bottom across row lines either.
+			PageNumber: 0, ColID: 0,
+			X0: 251, X1: 656, Top: 175.0, Bottom: 190.0,
+			Text: "   ", LayoutType: pdf.LayoutTypeText, LayoutNo: "text-0",
+		},
+		{
+			PageNumber: 0, ColID: 0,
+			X0: 247, X1: 393, Top: 176.3, Bottom: 188.7,
+			Text: "无记录的，每缺一项扣1分。", LayoutType: pdf.LayoutTypeTable, LayoutNo: "table-0",
+		},
+	}
+
+	result := NaiveVerticalMerge(boxes, map[int]float64{0: 12}, map[int]float64{0: 10}, nil)
+	if len(result) != 3 {
+		t.Fatalf("expected 3 unmerged table boxes, got %d: %+v", len(result), result)
+	}
+	if result[0].Text != "具体指标量化分值" || result[0].Bottom != 156.7 {
+		t.Errorf("header table box mutated: %+v", result[0])
+	}
+	if result[1].Text != "（1）按要求学习传达上级部署要求并制定具体措施（3分），无措施、无规划、" || result[1].Bottom != 172.7 {
+		t.Errorf("row1 table box mutated or stretched: %+v", result[1])
+	}
+	if result[2].Text != "无记录的，每缺一项扣1分。" {
+		t.Errorf("row1 line2 table box mutated: %+v", result[2])
+	}
+}
+
 func TestFinalReadingOrderMerge_ColumnMajor(t *testing.T) {
 	// Same interleaved scenario as the pipeline test, but at the
 	// FinalReadingOrderMerge level: column must dominate vertical position.

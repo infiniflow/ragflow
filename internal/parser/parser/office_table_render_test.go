@@ -764,10 +764,13 @@ func TestXLSXParserFullyCoveredRowRetained(t *testing.T) {
 		mustSetCell(t, f, "Sheet1", "A1", "Group")
 		mustSetCell(t, f, "Sheet1", "B1", "Item")
 		mustSetCell(t, f, "Sheet1", "A2", "G1")
-		mustMergeCell(t, f, "Sheet1", "A2", "A3")
 		mustSetCell(t, f, "Sheet1", "B2", "x")
 		mustSetCell(t, f, "Sheet1", "A4", "G2")
 		mustSetCell(t, f, "Sheet1", "B4", "y")
+		mustSetCell(t, f, "Sheet1", "B5", "z")
+		// Merge declarations need not follow worksheet order.
+		mustMergeCell(t, f, "Sheet1", "A4", "A5")
+		mustMergeCell(t, f, "Sheet1", "A2", "A3")
 	})
 	p, _ := NewXLSXParser("")
 	res := p.ParseWithResult(t.Context(), "t.xlsx", data)
@@ -775,14 +778,14 @@ func TestXLSXParserFullyCoveredRowRetained(t *testing.T) {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
 	td := res.JSON[0].ToMap()["table"].(*entity.TableData)
-	if len(td.Grid) != 4 {
-		t.Fatalf("grid rows = %d, want header + three data rows: %+v", len(td.Grid), td.Grid)
+	if len(td.Grid) != 5 {
+		t.Fatalf("grid rows = %d, want header + four data rows: %+v", len(td.Grid), td.Grid)
 	}
 	if !td.Grid[2][0].Covered {
 		t.Fatalf("covered row lost its marker: %+v", td.Grid[2])
 	}
 	rows := tableutil.ResolveRows(td, tableutil.RowsTable)
-	if len(rows) != 4 || rows[2][0] != "G1" || rows[3][0] != "G2" {
+	if len(rows) != 5 || rows[2][0] != "G1" || rows[3][0] != "G2" || rows[4][0] != "G2" {
 		t.Fatalf("table view rows = %v, want G1 on the covered row and G2 after it", rows)
 	}
 }

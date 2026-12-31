@@ -150,13 +150,15 @@ type SourceDirectoryCount struct {
 }
 
 // ListSourceDirectoryCounts groups a dataset's documents by their source folder.
-func (dao *DocumentDAO) ListSourceDirectoryCounts(ctx context.Context, db *gorm.DB, kbID string) ([]SourceDirectoryCount, error) {
+func (dao *DocumentDAO) ListSourceDirectoryCounts(ctx context.Context, db *gorm.DB, kbID string, accessScope *permission.QueryScope) ([]SourceDirectoryCount, error) {
 	var rows []SourceDirectoryCount
-	err := db.WithContext(ctx).Model(&entity.Document{}).
+	query := db.WithContext(ctx).Model(&entity.Document{}).
 		Select("source_dir, COUNT(*) AS total").
-		Where("kb_id = ? AND source_dir IS NOT NULL AND source_dir <> ''", kbID).
-		Group("source_dir").
-		Scan(&rows).Error
+		Where("document.kb_id = ? AND document.source_dir IS NOT NULL AND document.source_dir <> ''", kbID)
+	if accessScope != nil {
+		query = accessScope.Apply(query)
+	}
+	err := query.Group("source_dir").Scan(&rows).Error
 	if err != nil {
 		return nil, err
 	}
@@ -292,6 +294,29 @@ func (dao *DocumentDAO) ListByKBIDWithOptions(ctx context.Context, db *gorm.DB, 
 		Limit(opts.Limit).
 		Scan(&documents).Error
 	return documents, total, err
+}
+
+// CountByKBIDWithOptions counts the same joined document rows used by the
+// paginated list, including its access scope and filters.
+func (dao *DocumentDAO) CountByKBIDWithOptions(ctx context.Context, db *gorm.DB, opts DocumentListOptions) (int64, error) {
+	if opts.documentCircuit().IsCircuitOpen() {
+		return 0, nil
+	}
+
+	var total int64
+	query := db.WithContext(ctx).Table("document").
+		Joins("JOIN file2document ON file2document.document_id = document.id").
+		Joins("JOIN file ON file.id = file2document.file_id")
+	var ingestionStatus string
+	if len(opts.RunStatuses) > 0 {
+		ingestionStatus = buildDocumentListIngestionStatusExpression(db)
+		query = query.Joins(latestIngestionTaskJoin)
+	}
+	query = applyDocumentListFilters(query, opts, true, ingestionStatus)
+	if err := query.Count(&total).Error; err != nil {
+		return 0, err
+	}
+	return total, nil
 }
 
 // GetFilterByKBID returns aggregate filter counts for documents in a dataset.

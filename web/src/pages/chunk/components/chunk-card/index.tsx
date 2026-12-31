@@ -128,8 +128,8 @@ const ChunkCard = ({
       as="article"
       onClick={handleCardClick}
       className={classNames(
-        'group relative flex-none cursor-pointer p-3 pt-6 shadow-none transition-colors hover:border-border-default',
-        selected && 'bg-text-primary/15',
+        'group relative flex-none cursor-pointer rounded-xl p-3 pt-6 shadow-none transition-colors hover:border-[1px] hover:border-border-default',
+        selected && 'border-[1px] border-border-default',
       )}
     >
       {/* Corner row: the chunk type, then the entry into its details, which
@@ -190,7 +190,9 @@ const ChunkCard = ({
           </Tooltip>
         )}
 
-        <section className={cn(styles.content, 'flex-1')}>
+        <section
+          className={cn(styles.content, 'flex-1 text-sm text-text-secondary')}
+        >
           <ChunkImages
             content={item.content_with_weight}
             refs={

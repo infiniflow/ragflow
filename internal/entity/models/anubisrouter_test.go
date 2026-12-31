@@ -24,13 +24,11 @@ import (
 )
 
 var anubisRouterSpec = compatibleProviderSpec{
-	name:        "anubisrouter",
-	catalogName: "Anubis Router",
-	configFile:  "anubisrouter.json",
-	chatModel:   "deepseek/deepseek-v4.1-flash",
-	construct: func(baseURL map[string]string, urlSuffix URLSuffix) ModelDriver {
-		return NewAnubisRouterModel(baseURL, urlSuffix)
-	},
+	name:       "Anubis Router",
+	driverName: "anubisrouter",
+	configFile: "anubisrouter.json",
+	chatModel:  "deepseek/deepseek-v4.1-flash",
+	construct:  registerDriver(NewAnubisRouterModel),
 }
 
 func TestAnubisRouterProvider(t *testing.T) {

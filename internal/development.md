@@ -72,12 +72,13 @@ sudo ln -s /usr/bin/ld.lld-20 /usr/bin/ld.lld
 
 ### 1.2 Install Go
 
+Check the `go` directive in [go.mod](../go.mod) for the minimum Go version. Follow the
+[Go installation instructions](https://go.dev/doc/install) for your operating system
+and CPU architecture.
+
+From the repository root, verify the active toolchain:
+
 ```shell
-wget https://go.dev/dl/go1.25.4.linux-amd64.tar.gz
-sudo rm -rf /usr/local/go
-sudo tar -C /usr/local -xzf go1.25.4.linux-amd64.tar.gz
-echo 'export PATH=$PATH:/usr/local/go/bin' >> ~/.bashrc
-source ~/.bashrc
 go version
 ```
 

@@ -36,6 +36,7 @@ import (
 	"ragflow/internal/service/chunkversion"
 	"ragflow/internal/service/datasetversion"
 	"ragflow/internal/storage"
+	"ragflow/internal/transaction"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -556,7 +557,7 @@ func (s *DocumentService) removeDocumentVersioned(ctx context.Context, docID str
 		if err != nil {
 			return err
 		}
-		txErr = dao.WithConnectorRevisionLock(ctx, dao.DB, connectorID, revision, func(tx *gorm.DB, _ *entity.Connector) error { return remove(tx) })
+		txErr = transaction.WithConnectorRevisionLock(ctx, dao.DB, connectorID, revision, func(tx *gorm.DB, _ *entity.Connector) error { return remove(tx) })
 	} else {
 		removal, err = s.prepareDocumentRemoval(ctx, doc, kb, taskTerminalMessageDocumentDeleted)
 		if err != nil {
@@ -704,6 +705,9 @@ func (s *DocumentService) InsertDocument(ctx context.Context, doc *entity.Docume
 // records the addition, and a caller that writes that version in the same
 // transaction (an upload) gives them their number when it commits.
 func (s *DocumentService) insertDocumentTx(ctx context.Context, tx *gorm.DB, doc *entity.Document) error {
+	if err := service.RejectDatasetWriteDuringOwnershipTransfer(ctx, tx, doc.KbID); err != nil {
+		return err
+	}
 	if doc.UserID == "" {
 		doc.UserID = doc.CreatedBy
 	}
@@ -857,6 +861,9 @@ func (s *DocumentService) deleteDocRecordWithCounters(ctx context.Context, doc *
 // commit, so the row and its history are the only things that have to agree
 // atomically.
 func (s *DocumentService) deleteDocRecordWithCountersTx(ctx context.Context, tx *gorm.DB, doc *entity.Document, kbID string, dropMappings bool) ([]string, error) {
+	if err := service.RejectDatasetWriteDuringOwnershipTransfer(ctx, tx, kbID); err != nil {
+		return nil, err
+	}
 	var fileIDs []string
 	if dropMappings {
 		mappings, mapErr := s.file2DocumentDAO.GetByDocumentID(ctx, tx, doc.ID)
