@@ -307,17 +307,6 @@ func (s *StringTransformComponent) doSplit(_ context.Context, state *runtime.Can
 // the resolved script.
 func (s *StringTransformComponent) doMerge(_ context.Context, state *runtime.CanvasState, inputs map[string]any) map[string]any {
 	script := s.param.Script
-	formatValue := func(value any) string {
-		v := reflect.ValueOf(value)
-		if v.Kind() == reflect.Slice || v.Kind() == reflect.Array {
-			parts := make([]string, v.Len())
-			for i := range parts {
-				parts[i] = fmt.Sprintf("%v", v.Index(i).Interface())
-			}
-			return strings.Join(parts, s.param.Delimiters[0])
-		}
-		return fmt.Sprintf("%v", value)
-	}
 
 	// The declared inputs come from the authored script, which is also what
 	// Inputs() reports. Resolving that set — rather than whatever survives the
@@ -334,45 +323,7 @@ func (s *StringTransformComponent) doMerge(_ context.Context, state *runtime.Can
 	// treat them as data and leave them alone.
 	var inserted []bool
 	if !runtime.ContainsJinjaSyntax(script) {
-		resolved := true
-		var merged strings.Builder
-		var mask []bool
-		prev := 0
-		for _, loc := range runtime.VarRefPattern.FindAllStringSubmatchIndex(script, -1) {
-			ref := script[loc[2]:loc[3]]
-			value, err := state.GetVar(ref)
-			if err != nil {
-				resolved = false
-				break
-			}
-			if value == nil {
-				// An unset {item} or {index} (no iteration running) is
-				// plain text and stays as written.
-				if ref == "item" || ref == "index" {
-					continue
-				}
-				// A ref with no value renders as "" and does not stop the
-				// other refs from resolving.
-				value = ""
-			}
-			literal := script[prev:loc[0]]
-			merged.WriteString(literal)
-			mask = append(mask, make([]bool, len(literal))...)
-			replacement := formatValue(value)
-			merged.WriteString(replacement)
-			mask = append(mask, make([]bool, len(replacement))...)
-			for i := len(mask) - len(replacement); i < len(mask); i++ {
-				mask[i] = true
-			}
-			prev = loc[1]
-		}
-		if resolved {
-			tail := script[prev:]
-			merged.WriteString(tail)
-			mask = append(mask, make([]bool, len(tail))...)
-			script = merged.String()
-			inserted = mask
-		}
+		script, inserted = s.resolveRuntimeRefs(script, state)
 	} else if resolved, err := runtime.ResolveTemplateAuto(script, state); err == nil {
 		script = resolved
 	}
@@ -395,7 +346,7 @@ func (s *StringTransformComponent) doMerge(_ context.Context, state *runtime.Can
 		} else {
 			value = ""
 		}
-		replacements[n] = formatValue(value)
+		replacements[n] = s.formatMergeValue(value)
 	}
 	// placeholderPattern admits optional whitespace inside the braces, so the
 	// substitution honours every spelling it accepts ("{{x}}", "{{ x }}") rather
@@ -418,6 +369,60 @@ func (s *StringTransformComponent) doMerge(_ context.Context, state *runtime.Can
 	}
 	out.WriteString(script[prev:])
 	return map[string]any{"result": out.String()}
+}
+
+// resolveRuntimeRefs replaces the runtime refs in script with their values from
+// state. The returned mask marks the bytes that came from a value. A lookup
+// error (an invalid ref) leaves the whole script as written, with a nil mask.
+func (s *StringTransformComponent) resolveRuntimeRefs(script string, state *runtime.CanvasState) (string, []bool) {
+	var merged strings.Builder
+	var mask []bool
+	prev := 0
+	for _, loc := range runtime.VarRefPattern.FindAllStringSubmatchIndex(script, -1) {
+		ref := script[loc[2]:loc[3]]
+		value, err := state.GetVar(ref)
+		if err != nil {
+			return script, nil
+		}
+		if value == nil {
+			// An unset {item} or {index} (no iteration running) is plain
+			// text and stays as written.
+			if ref == "item" || ref == "index" {
+				continue
+			}
+			// A ref with no value renders as "" and does not stop the
+			// other refs from resolving.
+			value = ""
+		}
+		literal := script[prev:loc[0]]
+		merged.WriteString(literal)
+		mask = append(mask, make([]bool, len(literal))...)
+		replacement := s.formatMergeValue(value)
+		merged.WriteString(replacement)
+		mask = append(mask, make([]bool, len(replacement))...)
+		for i := len(mask) - len(replacement); i < len(mask); i++ {
+			mask[i] = true
+		}
+		prev = loc[1]
+	}
+	tail := script[prev:]
+	merged.WriteString(tail)
+	mask = append(mask, make([]bool, len(tail))...)
+	return merged.String(), mask
+}
+
+// formatMergeValue renders a value for the merged script. A list is joined with
+// the first delimiter.
+func (s *StringTransformComponent) formatMergeValue(value any) string {
+	v := reflect.ValueOf(value)
+	if v.Kind() == reflect.Slice || v.Kind() == reflect.Array {
+		parts := make([]string, v.Len())
+		for i := range parts {
+			parts[i] = fmt.Sprintf("%v", v.Index(i).Interface())
+		}
+		return strings.Join(parts, s.param.Delimiters[0])
+	}
+	return fmt.Sprintf("%v", value)
 }
 
 // overlapsInserted reports whether [start,end) touches a byte that an earlier
