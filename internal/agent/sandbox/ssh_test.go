@@ -542,3 +542,25 @@ func TestSSHEncryptedKeyAndDefaultHostKeys(t *testing.T) {
 		t.Fatal("unknown host accepted")
 	}
 }
+
+// TestParseRemoteEntriesReadsFileType: remoteListDir asks GNU find for the
+// type letter (%y). With %m (permission bits only, e.g. "644") no entry ever
+// carried S_IFREG or S_IFDIR, so collectArtifacts rejected every artifact as
+// "unsupported artifact entry" and the whole run failed.
+func TestParseRemoteEntriesReadsFileType(t *testing.T) {
+	root := "/tmp/ragflow-run/artifacts"
+	out := parseRemoteEntries(root+"/chart.png\t3\tf\n"+root+"/sub\t0\td\n"+root+"/link\t7\tl\n", root)
+	if len(out) != 3 {
+		t.Fatalf("got %d entries, want 3: %+v", len(out), out)
+	}
+	want := []remoteEntry{
+		{Name: "chart.png", Size: 3, Mode: 0o100000},
+		{Name: "sub", Size: 0, Mode: 0o040000},
+		{Name: "link", Size: 7, Mode: 0},
+	}
+	for i := range want {
+		if out[i] != want[i] {
+			t.Errorf("entry %d = %+v, want %+v", i, out[i], want[i])
+		}
+	}
+}

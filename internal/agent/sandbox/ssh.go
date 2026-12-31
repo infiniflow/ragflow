@@ -713,14 +713,14 @@ func (p *SSHProvider) remoteReadFile(ctx context.Context, client *ssh.Client, re
 // its output is unambiguous across distros (no header rows).
 func (p *SSHProvider) remoteListDir(ctx context.Context, client *ssh.Client, remotePath string) ([]remoteEntry, error) {
 	// -mindepth 1 / -maxdepth 1: only direct children, not
-	// the dir itself. -printf 'P\t%s\t%m\n' is the GNU find
-	// format; the leading P is a literal path placeholder
-	// filled in below. -print0 + IFS split is more robust
-	// but adds complexity; for the artifact collection use
-	// case filenames don't contain newlines, so the simpler
-	// format is fine.
+	// the dir itself. -printf '%p\t%s\t%y\n' prints path, size
+	// and file type (GNU find). %y is the type letter; %m would
+	// only give the permission bits, which carry no file type.
+	// -print0 + IFS split is more robust but adds complexity;
+	// for the artifact collection use case filenames don't
+	// contain newlines, so the simpler format is fine.
 	cmd := fmt.Sprintf(
-		"find %s -mindepth 1 -maxdepth 1 -printf '%%p\\t%%s\\t%%m\\n'",
+		"find %s -mindepth 1 -maxdepth 1 -printf '%%p\\t%%s\\t%%y\\n'",
 		shq(remotePath),
 	)
 	stdout, stderr, exitCode, err := p.runRemoteCommand(ctx, client, cmd, p.timeout, p.maxOutputBytes)
@@ -735,6 +735,14 @@ func (p *SSHProvider) remoteListDir(ctx context.Context, client *ssh.Client, rem
 		}
 		return nil, fmt.Errorf("find %s: exit=%d stderr=%q", remotePath, exitCode, stderr)
 	}
+	return parseRemoteEntries(stdout, remotePath), nil
+}
+
+// parseRemoteEntries parses remoteListDir's `find -printf '%p\t%s\t%y\n'`
+// output. The %y type letter is mapped onto the S_IFDIR / S_IFREG bits
+// collectArtifacts checks; any other type (symlink, socket, ...) gets no type
+// bits and is rejected there.
+func parseRemoteEntries(stdout, remotePath string) []remoteEntry {
 	var out []remoteEntry
 	for _, line := range strings.Split(strings.TrimSpace(stdout), "\n") {
 		if line == "" {
@@ -745,11 +753,17 @@ func (p *SSHProvider) remoteListDir(ctx context.Context, client *ssh.Client, rem
 			continue
 		}
 		size, _ := strconv.ParseInt(parts[1], 10, 64)
-		mode, _ := strconv.ParseInt(parts[2], 8, 32) // octal mode
+		var mode int64
+		switch parts[2] {
+		case "d":
+			mode = 0o040000
+		case "f":
+			mode = 0o100000
+		}
 		name := strings.TrimPrefix(parts[0], remotePath+"/")
 		out = append(out, remoteEntry{Name: name, Size: size, Mode: mode})
 	}
-	return out, nil
+	return out
 }
 
 // remoteEntry is one row from remoteListDir.
