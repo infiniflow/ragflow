@@ -157,6 +157,19 @@ def test_retrieve_payload_and_response(sdk, monkeypatch, options):
     assert [(row.id, row.content, row.similarity, row.document_id, row.dataset_id) for row in rows] == [("chunk", "text", 0.75, "document", "dataset")]
 
 
+@pytest.mark.parametrize("available", [True, False, None])
+def test_list_chunks_filters_availability(sdk, document, monkeypatch, available):
+    get = Mock(return_value=response({"code": 0, "data": {"chunks": []}}))
+    monkeypatch.setattr(sdk, "get", get)
+
+    options = {} if available is None else {"available": available}
+    assert document.list_chunks(2, 10, "invoice", "chunk", **options) == []
+    params = {"page": 2, "page_size": 10, "keywords": "invoice", "id": "chunk"}
+    if available is not None:
+        params["available"] = available
+    get.assert_called_once_with("/datasets/dataset/documents/document/chunks", params)
+
+
 def test_list_chunks_preserves_inline_image_links(sdk, document, monkeypatch):
     refs = [{"image_id": "img-1", "text_offset": 2, "caption": "Overview"}, {"image_id": "img-2", "text_offset": 5}]
     chunks = [

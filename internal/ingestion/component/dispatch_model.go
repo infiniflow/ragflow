@@ -274,7 +274,7 @@ func resolveModelConfigByID(ctx context.Context, db *gorm.DB, tenantID string, m
 	if err != nil {
 		return nil, err
 	}
-	if instance.ProviderID != provider.ID {
+	if instance.ProviderID != provider.ID || instance.ProviderID != modelObj.ProviderID {
 		return nil, fmt.Errorf("model instance does not belong to the model provider")
 	}
 	// A disabled instance must not be used: its credentials are no longer
@@ -330,68 +330,104 @@ func enrolledModelConfig(providerName, modelName string, modelObj *entity.Tenant
 	}, nil
 }
 
+type compositeModelSelection struct {
+	providerName string
+	modelName    string
+	provider     *entity.TenantModelProvider
+	instance     *entity.TenantModelInstance
+	model        *entity.TenantModel // nil only when catalog resolution is allowed
+}
+
+// Resolve the named instance and check enrollment before using its credentials.
+// A catalog entry alone cannot authorize a MonkeyOCR or OvisOCR3 selection.
+func lookupCompositeModel(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType, ref string) (*compositeModelSelection, error) {
+	modelName, instanceName, providerName, err := common.ParseCompositeModelName(ref)
+	if err != nil {
+		return nil, err
+	}
+	provider, err := getTenantModelProviderByName(ctx, db, tenantID, providerName)
+	if err != nil {
+		return nil, fmt.Errorf("provider %q lookup failed: %w", providerName, err)
+	}
+	selection := &compositeModelSelection{providerName: providerName, modelName: modelName, provider: provider}
+	if selection.requiresEnrollment(modelType) {
+		ctx, err = authorizeTenantModelProviderDispatch(ctx, db, tenantID, provider)
+		if err != nil {
+			return nil, err
+		}
+	}
+	instance, err := dao.NewTenantModelInstanceDAO().GetByProviderIDAndInstanceName(ctx, db, provider.ID, instanceName)
+	if err != nil {
+		return nil, fmt.Errorf("instance %q lookup failed: %w", instanceName, err)
+	}
+	// A two-part reference implicitly names the default instance.
+	if !strings.EqualFold(instance.Status, "active") {
+		return nil, fmt.Errorf("model instance %q is disabled", instanceName)
+	}
+
+	selection.instance = instance
+	if err := selection.lookupModel(ctx, db, tenantID, modelType, ref); err != nil {
+		return nil, err
+	}
+	return selection, nil
+}
+
+func (s *compositeModelSelection) isOvisOCR3() bool {
+	return strings.EqualFold(modelModule.CatalogProviderName(s.providerName), "OvisOCR3")
+}
+
+func (s *compositeModelSelection) requiresEnrollment(modelType entity.ModelType) bool {
+	return s.isOvisOCR3() || (modelType == entity.ModelTypeOCR && isMonkeyOCREngine(s.provider.ProviderName))
+}
+
+func (s *compositeModelSelection) lookupModel(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType, ref string) error {
+	requireEnrolled := s.requiresEnrollment(modelType)
+	model, err := dao.NewTenantModelDAO().GetByProviderIDAndInstanceIDAndModelTypeAndModelName(
+		ctx, db, s.provider.ID, s.instance.ID, int(modelType), s.modelName,
+	)
+	if err != nil {
+		if s.isOvisOCR3() {
+			return fmt.Errorf("OvisOCR3 model lookup: %w", err)
+		}
+		if requireEnrolled {
+			return fmt.Errorf("selected OCR model lookup failed: %w", err)
+		}
+		if errorsIsRecordNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("model %q lookup failed: %w", ref, err)
+	}
+	if requireEnrolled {
+		if s.isOvisOCR3() && (modelType != entity.ModelTypeOCR || model.ID == "" || model.Status != "active") {
+			return fmt.Errorf("OvisOCR3 requires an active OCR model")
+		}
+		if err := authorizeTenantModelDispatch(ctx, db, tenantID, model, s.provider, s.instance); err != nil {
+			return err
+		}
+	}
+	if model.Status == "inactive" || (requireEnrolled && model.Status != "active") {
+		return fmt.Errorf("model %q is disabled", ref)
+	}
+	s.model = model
+	return nil
+}
+
 func resolveModelConfigFromProviderInstance(ctx context.Context, db *gorm.DB, tenantID string, modelType entity.ModelType, modelName string) (modelModule.ModelDriver, string, *modelModule.APIConfig, int, error) {
-	pureModelName, instanceName, providerName, err := common.ParseCompositeModelName(modelName)
+	selection, err := lookupCompositeModel(ctx, db, tenantID, modelType, modelName)
 	if err != nil {
 		return nil, "", nil, 0, err
 	}
-	catalogName := modelModule.CatalogProviderName(providerName)
-
-	instanceDAO := dao.NewTenantModelInstanceDAO()
-	modelDAO := dao.NewTenantModelDAO()
-
-	provider, err := getTenantModelProviderByName(ctx, db, tenantID, providerName)
-	if err != nil {
-		return nil, "", nil, 0, fmt.Errorf("provider %q lookup failed: %w", providerName, err)
-	}
-	// OvisOCR3 requires an enrolled tenant model. A provider catalog entry
-	// by itself does not authorize the use of an instance or its credentials.
-	requireEnrolled := strings.EqualFold(catalogName, "OvisOCR3")
-	if requireEnrolled {
-		if _, err := authorizeTenantModelProviderDispatch(ctx, db, tenantID, provider); err != nil {
-			return nil, "", nil, 0, err
-		}
-	}
-	instance, err := instanceDAO.GetByProviderIDAndInstanceName(ctx, db, provider.ID, instanceName)
-	if err != nil {
-		return nil, "", nil, 0, fmt.Errorf("instance %q lookup failed: %w", instanceName, err)
-	}
-	// The instance named by the reference must be usable. A two-part
-	// "model@provider" reference names the "default" instance implicitly, so
-	// an inactive default fails here instead of being answered by another
-	// instance of the same provider.
-	if !strings.EqualFold(instance.Status, "active") {
-		return nil, "", nil, 0, fmt.Errorf("model instance %q is disabled", instanceName)
-	}
-
-	modelObj, modelErr := modelDAO.GetByProviderIDAndInstanceIDAndModelTypeAndModelName(
-		ctx, db, provider.ID, instance.ID, int(modelType), pureModelName,
-	)
-	if requireEnrolled {
-		if modelErr != nil {
-			return nil, "", nil, 0, fmt.Errorf("OvisOCR3 model lookup: %w", modelErr)
-		}
-		if modelType != entity.ModelTypeOCR || modelObj.ID == "" || modelObj.Status != "active" {
-			return nil, "", nil, 0, fmt.Errorf("OvisOCR3 requires an active OCR model")
-		}
-		if err := authorizeTenantModelDispatch(ctx, db, tenantID, modelObj, provider, instance); err != nil {
-			return nil, "", nil, 0, err
-		}
-	}
-	if modelErr == nil {
-		if modelObj.Status == "inactive" {
-			return nil, "", nil, 0, fmt.Errorf("model %q is disabled", modelName)
-		}
+	providerName, pureModelName := selection.providerName, selection.modelName
+	instance, modelObj := selection.instance, selection.model
+	if modelObj != nil {
 		resolved, err := enrolledModelConfig(providerName, pureModelName, modelObj, instance)
 		if err != nil {
 			return nil, "", nil, 0, err
 		}
 		return resolved.driver, modelObj.ModelName, resolved.apiConfig, resolved.contextLength, nil
 	}
-	if !errorsIsRecordNotFound(modelErr) {
-		return nil, "", nil, 0, fmt.Errorf("model %q lookup failed: %w", modelName, modelErr)
-	}
 
+	catalogName := modelModule.CatalogProviderName(providerName)
 	manager := dao.GetModelProviderManager()
 	targetProvider := manager.FindProvider(catalogName)
 	if targetProvider == nil {

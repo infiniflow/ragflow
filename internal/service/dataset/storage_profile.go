@@ -68,7 +68,11 @@ func lockDatasetForCleanup(tx *gorm.DB, datasetID string) (entity.Knowledgebase,
 	return lockedKB, nil
 }
 
-func lockDatasetCleanupSnapshot(tx *gorm.DB, datasetID string) (entity.Knowledgebase, []entity.Document, error) {
+func lockDatasetCleanupSnapshot(ctx context.Context, tx *gorm.DB, datasetID string) (entity.Knowledgebase, []entity.Document, error) {
+	var lockedKB entity.Knowledgebase
+	if err := prepareDatasetDeletionTx(ctx, tx, datasetID); err != nil {
+		return lockedKB, nil, err
+	}
 	lockedKB, err := lockDatasetForCleanup(tx, datasetID)
 	if err != nil {
 		return lockedKB, nil, err

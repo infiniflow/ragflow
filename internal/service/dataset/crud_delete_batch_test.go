@@ -57,7 +57,9 @@ func TestDeleteDatasetsBatchesDatasetQueries(t *testing.T) {
 	}
 	// The batch load stays bounded. Each delete then reloads that dataset under
 	// the row lock so cleanup uses the profile that owned the documents.
-	if n, limit := capture.knowledgebaseSelects(), 1+testsupport.DatasetPermissionQueryCount(len(ids))+len(ids); n > limit {
+	// Enterprise deletion also locks each KB row before deleting it so a
+	// concurrent owner transfer cannot cross the delete transaction.
+	if n, limit := capture.knowledgebaseSelects(), 1+testsupport.DatasetPermissionQueryCount(len(ids))+testsupport.DatasetDeletionLockQueryCount(len(ids))+len(ids); n > limit {
 		t.Fatalf("knowledgebase SELECTs = %d for %d datasets, want <= %d; got SQL: %v", n, len(ids), limit, capture.sqls)
 	}
 }

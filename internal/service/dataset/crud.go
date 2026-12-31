@@ -585,7 +585,7 @@ func (d *DatasetService) DeleteDatasetTx(ctx context.Context, db *gorm.DB, kb *e
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		// Lock the dataset before its documents so the captured profile matches
 		// the rows that cleanup will remove.
-		lockedKB, documents, err := lockDatasetCleanupSnapshot(tx, kb.ID)
+		lockedKB, documents, err := lockDatasetCleanupSnapshot(ctx, tx, kb.ID)
 		if err != nil {
 			return err
 		}
@@ -658,44 +658,8 @@ func (d *DatasetService) DeleteDatasetTx(ctx context.Context, db *gorm.DB, kb *e
 			}
 		}
 
-		// Keep surviving children's ancestry: local blob buckets use the parent folder ID.
-		var folders []entity.File
-		if err := tx.Where("type = ? AND dataset_id = ? AND tenant_id = ?", "folder", kb.ID, kb.TenantID).Find(&folders).Error; err != nil {
-			return fmt.Errorf("load dataset folders for %s: %w", kb.ID, err)
-		}
-		if len(folders) > 0 {
-			parents := make(map[string]string, len(folders))
-			folderIDs := make([]string, 0, len(folders))
-			for _, folder := range folders {
-				parents[folder.ID] = folder.ParentID
-				folderIDs = append(folderIDs, folder.ID)
-			}
-			var survivingParents []string
-			if err := tx.Model(&entity.File{}).Where("parent_id IN ? AND id NOT IN ?", folderIDs, folderIDs).Distinct().Pluck("parent_id", &survivingParents).Error; err != nil {
-				return fmt.Errorf("load surviving dataset children for %s: %w", kb.ID, err)
-			}
-			retained := make(map[string]bool)
-			for _, parentID := range survivingParents {
-				for {
-					next, bound := parents[parentID]
-					if !bound || retained[parentID] {
-						break
-					}
-					retained[parentID] = true
-					parentID = next
-				}
-			}
-			retainedIDs := make([]string, 0, len(retained))
-			for id := range retained {
-				retainedIDs = append(retainedIDs, id)
-			}
-			if len(retainedIDs) > 0 {
-				if err := tx.Model(&entity.File{}).Where("id IN ?", retainedIDs).Updates(map[string]interface{}{
-					"dataset_id": nil, "source_type": "", "source_identity": nil, "source_locator": nil,
-				}).Error; err != nil {
-					return fmt.Errorf("retain dataset folder ancestry for %s: %w", kb.ID, err)
-				}
-			}
+		if err := retainDatasetFolderAncestry(tx, kb.ID, kb.TenantID); err != nil {
+			return err
 		}
 
 		// Delete generated folders that no longer have surviving children.
@@ -741,6 +705,61 @@ func (d *DatasetService) DeleteDatasetTx(ctx context.Context, db *gorm.DB, kb *e
 		return plan, err
 	}
 	return plan, nil
+}
+
+func prepareDatasetDeletionTx(ctx context.Context, tx *gorm.DB, datasetID string) error {
+	if err := service.RejectDatasetWriteDuringOwnershipTransfer(ctx, tx, datasetID); err != nil {
+		return err
+	}
+	if err := deleteKnowledgebasePermissionConfigEE(ctx, tx, datasetID); err != nil {
+		return fmt.Errorf("delete knowledgebase permission config for %s: %w", datasetID, err)
+	}
+	return nil
+}
+
+func retainDatasetFolderAncestry(tx *gorm.DB, datasetID, tenantID string) error {
+	// Keep surviving children's ancestry: local blob buckets use the parent folder ID.
+	var folders []entity.File
+	if err := tx.Where("type = ? AND dataset_id = ? AND tenant_id = ?", "folder", datasetID, tenantID).Find(&folders).Error; err != nil {
+		return fmt.Errorf("load dataset folders for %s: %w", datasetID, err)
+	}
+	if len(folders) == 0 {
+		return nil
+	}
+	parents := make(map[string]string, len(folders))
+	folderIDs := make([]string, 0, len(folders))
+	for _, folder := range folders {
+		parents[folder.ID] = folder.ParentID
+		folderIDs = append(folderIDs, folder.ID)
+	}
+	var survivingParents []string
+	if err := tx.Model(&entity.File{}).Where("parent_id IN ? AND id NOT IN ?", folderIDs, folderIDs).Distinct().Pluck("parent_id", &survivingParents).Error; err != nil {
+		return fmt.Errorf("load surviving dataset children for %s: %w", datasetID, err)
+	}
+	retained := make(map[string]bool)
+	for _, parentID := range survivingParents {
+		for {
+			next, bound := parents[parentID]
+			if !bound || retained[parentID] {
+				break
+			}
+			retained[parentID] = true
+			parentID = next
+		}
+	}
+	retainedIDs := make([]string, 0, len(retained))
+	for id := range retained {
+		retainedIDs = append(retainedIDs, id)
+	}
+	if len(retainedIDs) == 0 {
+		return nil
+	}
+	if err := tx.Model(&entity.File{}).Where("id IN ?", retainedIDs).Updates(map[string]interface{}{
+		"dataset_id": nil, "source_type": "", "source_identity": nil, "source_locator": nil,
+	}).Error; err != nil {
+		return fmt.Errorf("retain dataset folder ancestry for %s: %w", datasetID, err)
+	}
+	return nil
 }
 
 // deleteDatasetConnectorBindingsTx removes the dataset's source bindings and
@@ -1129,26 +1148,17 @@ func (d *DatasetService) ListDatasetFilters(ctx context.Context) (map[string]int
 			return err
 		}
 		if permission.ResourcePermissionFilterEnabled() {
-			for _, option := range []struct {
-				id         string
-				permission int32
-			}{
-				{"read", permission.ResourcePermissionRead},
-				{"write", permission.ResourcePermissionWrite},
-				{"manage", permission.ResourcePermissionManage},
-				{"owner", permission.ResourcePermissionOwner},
-			} {
-				filterQuery := query
-				filterQuery.PermissionFilter = option.permission
-				filterScope, err := checker.QueryScope(cachedCtx, filterQuery)
-				if err != nil {
-					return err
-				}
-				var count int64
-				if err := filterScope.Apply(tx.Model(&entity.Knowledgebase{})).Count(&count).Error; err != nil {
-					return err
-				}
-				permissions = append(permissions, &entity.DatasetPermissionFilter{ID: option.id, Count: count})
+			permissionCounts, err := permission.CountResourcePermissionFilters(
+				cachedCtx,
+				query,
+				checker.QueryScope,
+				tx.Model(&entity.Knowledgebase{}),
+			)
+			if err != nil {
+				return err
+			}
+			for _, filter := range permissionCounts {
+				permissions = append(permissions, &entity.DatasetPermissionFilter{ID: filter.ID, Count: filter.Count})
 			}
 		}
 		return nil

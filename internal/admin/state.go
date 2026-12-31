@@ -25,15 +25,48 @@ import (
 
 // API server state
 
+const defaultMaxServerStoreEntries = 1024
+
 // ServerStore is a thread-safe global server status storage
 type ServerStore struct {
-	mu      sync.RWMutex
-	servers map[string]*common.BaseMessage // key: server_id
+	mu         sync.RWMutex
+	servers    map[string]*common.BaseMessage // key: server_id
+	maxEntries int
 }
 
 // GlobalServerStore is the global instance
 var GlobalServerStore = &ServerStore{
-	servers: make(map[string]*common.BaseMessage),
+	servers:    make(map[string]*common.BaseMessage),
+	maxEntries: defaultMaxServerStoreEntries,
+}
+
+func (s *ServerStore) limit() int {
+	if s.maxEntries <= 0 {
+		return defaultMaxServerStoreEntries
+	}
+	return s.maxEntries
+}
+
+func (s *ServerStore) evictOldestLocked() {
+	var (
+		oldestKey string
+		oldestTS  time.Time
+		found     bool
+	)
+	for id, entry := range s.servers {
+		var ts time.Time
+		if entry != nil {
+			ts = entry.Timestamp
+		}
+		if !found || ts.Before(oldestTS) || (ts.Equal(oldestTS) && id < oldestKey) {
+			oldestKey = id
+			oldestTS = ts
+			found = true
+		}
+	}
+	if found {
+		delete(s.servers, oldestKey)
+	}
 }
 
 // UpdateServerInfo updates or adds a server status
@@ -43,17 +76,18 @@ func (s *ServerStore) UpdateServerInfo(serverName string, status *common.BaseMes
 	defer s.mu.Unlock()
 
 	switch status.ServerType {
-	case common.ServerTypeAPI:
-		s.servers[serverName] = status
-	case common.ServerTypeIngestion:
-		s.servers[serverName] = status
-	case common.ServerTypeFileSyncer:
-		s.servers[serverName] = status
-	case common.ServerTypeChatter:
-		s.servers[serverName] = status
+	case common.ServerTypeAPI, common.ServerTypeIngestion, common.ServerTypeFileSyncer, common.ServerTypeChatter:
 	default:
 		return fmt.Errorf("unknown server type: %s", status.ServerType)
 	}
+
+	if s.servers == nil {
+		s.servers = make(map[string]*common.BaseMessage)
+	}
+	if _, exists := s.servers[serverName]; !exists && len(s.servers) >= s.limit() {
+		s.evictOldestLocked()
+	}
+	s.servers[serverName] = status
 
 	return CheckClientStatus(serverName, status)
 }

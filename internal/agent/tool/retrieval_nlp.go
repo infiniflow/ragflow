@@ -64,6 +64,7 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
+	"slices"
 	"strings"
 
 	"ragflow/internal/agent/runtime"
@@ -81,7 +82,9 @@ import (
 	"gorm.io/gorm"
 )
 
-var retrievalUserPrefixPattern = regexp.MustCompile(`(?i)^user[:：\s]*`)
+// Only strip a role label. "user guide" and "username" are search terms.
+// Unicode separators plus TAB through CR and NEL match unicode.IsSpace.
+var retrievalUserPrefixPattern = regexp.MustCompile(`(?i)^user[\p{Z}\t-\r\x85]*[:：][:：\p{Z}\t-\r\x85]*`)
 
 // NLPRetrievalAdapter wraps *nlp.RetrievalService behind the
 // agent-tool RetrievalService interface. The adapter is safe to
@@ -173,7 +176,7 @@ func NewNLPRetrievalAdapterFromDeps(
 
 // Search implements RetrievalService. The translation rules live
 // at the top of this file.
-func (a *NLPRetrievalAdapter) Search(ctx context.Context, db *gorm.DB, req RetrievalRequest) ([]RetrievalChunk, error) {
+func (a *NLPRetrievalAdapter) Search(ctx context.Context, db *gorm.DB, req RetrievalRequest) (chunks []RetrievalChunk, err error) {
 	if a == nil || a.svc == nil {
 		return nil, ErrRetrievalServiceMissing
 	}
@@ -219,6 +222,9 @@ func (a *NLPRetrievalAdapter) Search(ctx context.Context, db *gorm.DB, req Retri
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		err = NameDatasetEntries(err, datasets.entries)
+	}()
 	checker := permission.NewDatabaseChecker(db)
 	if err := CheckCanvasDependencies(ctx, db, permission.ResourceKindDataset, datasets.kbIDs); err != nil {
 		_, permissionErr := permissionresponse.Normalize(err)
@@ -444,6 +450,7 @@ type resolvedDatasets struct {
 	kbs       []*entity.Knowledgebase
 	kbIDs     []string
 	tenantIDs []string
+	entries   map[string]string // selection entry by dataset ID
 }
 
 func (a *NLPRetrievalAdapter) resolveDatasets(
@@ -485,19 +492,22 @@ func (a *NLPRetrievalAdapter) resolveDatasets(
 	}
 	kbs := make([]*entity.Knowledgebase, 0, len(datasetIDs))
 	resolvedKBIDs := make([]string, 0, len(datasetIDs))
+	entries := make(map[string]string, len(datasetIDs))
 	for _, datasetID := range datasetIDs {
+		entry := datasetEntry(ctx, datasetID)
 		kb := kbsByID[datasetID]
 		if kb == nil && strings.TrimSpace(req.TenantID) != "" {
 			kb, err = a.kbDAO.GetByName(ctx, db, datasetID, req.TenantID)
 			if err != nil && err != gorm.ErrRecordNotFound {
-				return nil, fmt.Errorf("retrieval: resolve dataset %q by name: %w", datasetID, err)
+				return nil, fmt.Errorf("retrieval: resolve dataset %q by name: %w", entry, err)
 			}
 		}
 		if kb == nil {
-			return nil, fmt.Errorf("retrieval: dataset %q was not found", datasetID)
+			return nil, fmt.Errorf("retrieval: dataset %q was not found", entry)
 		}
 		kbs = append(kbs, kb)
 		resolvedKBIDs = append(resolvedKBIDs, kb.ID)
+		entries[kb.ID] = entry
 	}
 	for _, kb := range kbs {
 		if kb == nil {
@@ -506,9 +516,9 @@ func (a *NLPRetrievalAdapter) resolveDatasets(
 		appendTenantID(kb.TenantID)
 	}
 	if len(tenantIDs) == 0 {
-		return nil, fmt.Errorf("retrieval: no valid knowledge bases found for dataset_ids %v", datasetIDs)
+		return nil, fmt.Errorf("retrieval: no valid knowledge bases found for dataset_ids %v", slices.Sorted(maps.Values(entries)))
 	}
-	return &resolvedDatasets{kbs: kbs, kbIDs: resolvedKBIDs, tenantIDs: tenantIDs}, nil
+	return &resolvedDatasets{kbs: kbs, kbIDs: resolvedKBIDs, tenantIDs: tenantIDs, entries: entries}, nil
 }
 
 func validateEmbeddingModels(ctx context.Context, db *gorm.DB, kbs []*entity.Knowledgebase) error {
