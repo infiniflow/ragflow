@@ -1413,12 +1413,13 @@ export default {
       GoogleModelIDMessage: 'Пожалуйста, введите ваш ID модели!',
       addGoogleProjectID: 'Project ID',
       GoogleProjectIDMessage: 'Пожалуйста, введите ваш Project ID',
-      addGoogleServiceAccountKey:
-        'Service Account Key(Оставьте пустым, если используете Application Default Credentials)',
+      addGoogleServiceAccountKey: 'Service Account Key',
       GoogleServiceAccountKeyMessage:
-        'Пожалуйста, введите Google Cloud Service Account Key в формате base64',
+        'Пожалуйста, вставьте JSON-ключ сервисного аккаунта в исходном виде или в кодировке base64',
       addGoogleRegion: 'Google Cloud Region',
       GoogleRegionMessage: 'Пожалуйста, введите Google Cloud Region',
+      GoogleRegionTip:
+        'Расположение Vertex AI. global (по умолчанию) предоставляет большинство моделей Gemini, но не гарантирует место хранения и обработки данных. Для мультирегиона (eu, us) или региона проверьте обязательства Google по размещению данных для каждой модели: обработка может выйти за пределы выбранного региона или страны. Доступность моделей зависит от расположения.',
       modelProvidersWarn: `Пожалуйста, сначала добавьте как модель эмбеддингов, так и LLM в <b>Настройки > Провайдеры моделей</b>. Затем установите их в 'Установить модели по умолчанию'.`,
       apiVersion: 'API-Версия',
       apiVersionMessage: 'Пожалуйста, введите версию API',

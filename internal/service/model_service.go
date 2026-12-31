@@ -1424,7 +1424,7 @@ func (m *ModelProviderService) CheckConnection(ctx context.Context, providerName
 		BaseURL: &baseURL,
 	}
 
-	modelVerifyResult, verifyErr := verifyProviderModel(ctx, driver, providerInfo.Models, apiConfig, modelInfo)
+	modelVerifyResult, verifyErr := verifyConnection(ctx, driver, providerInfo.Models, apiConfig, modelInfo)
 
 	if instanceID != "" && len(modelVerifyResult) > 0 {
 		if dbErr := m.updateModelVerifyResults(ctx, providerName, instanceID, modelVerifyResult); dbErr != nil {
@@ -1511,6 +1511,16 @@ func (m *ModelProviderService) updateModelVerifyResults(ctx context.Context, pro
 	}
 
 	return nil
+}
+
+// verifyConnection verifies the requested models or, when none are given, the
+// provider itself. For Vertex AI the latter is the driver's free live listing:
+// the bundled models may not be served in the instance's location.
+func verifyConnection(ctx context.Context, driver modelModule.ModelDriver, providerModels []*modelModule.Model, apiConfig *modelModule.APIConfig, modelInfo []CheckConnectionModelInfo) (map[string]string, error) {
+	if _, isVertexAI := driver.(*modelModule.VertexAIModel); isVertexAI && len(modelInfo) == 0 {
+		return nil, driver.CheckConnection(ctx, apiConfig)
+	}
+	return verifyProviderModel(ctx, driver, providerModels, apiConfig, modelInfo)
 }
 
 // verifyProviderModel performs model-level credential verification.

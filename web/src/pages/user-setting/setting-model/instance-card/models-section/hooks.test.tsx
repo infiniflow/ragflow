@@ -14,6 +14,8 @@
  *  limitations under the License.
  */
 
+import './test-mocks';
+
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { useRef } from 'react';
@@ -102,20 +104,6 @@ jest.mock('@/hooks/use-llm-request', () => ({
   useVerifyProviderConnection: () => ({
     verifyProviderConnection: mockVerifyProviderConnection,
   }),
-}));
-
-// The module chain under test (instance-card/hooks -> provider-schema field
-// configs) reads `FormFieldType` at import time, so the stub must expose it.
-jest.mock('@/components/dynamic-form', () => ({
-  FormFieldType: new Proxy({}, { get: (_t, key) => String(key) }),
-}));
-
-jest.mock('../../provider-schema/hooks', () => ({
-  useProviderFields: jest.fn(),
-}));
-
-jest.mock('../use-custom-model-fields', () => ({
-  useCustomModelFields: () => [],
 }));
 
 jest.mock('@/services/llm-service', () => ({
@@ -624,6 +612,91 @@ describe('API-key-gated model listing (SystemOne / RAGcon)', () => {
     });
     expect(result.current.hasFetched).toBe(true);
   });
+});
+
+describe('saved Google Cloud model listing', () => {
+  it('uses the location and the new key shown in the form', () => {
+    const instance = {
+      id: 'instance-id',
+      is_owner: true,
+      credential_status: { google_service_account_key: true },
+    } as any;
+    const form = {
+      google_project_id: 'project-1',
+      google_region: 'europe-west4',
+      google_service_account_key: SAVED_CREDENTIAL_MASK,
+    };
+    const { result } = renderHook(() =>
+      useResolveCreds('Google Cloud', instance, () => form),
+    );
+
+    expect(result.current.resolveCreds()).toMatchObject({
+      apiKey: '',
+      apiKeyConfig: {
+        google_project_id: 'project-1',
+        google_region: 'europe-west4',
+      },
+      credentialChanged: false,
+    });
+
+    form.google_service_account_key = 'new-key';
+    expect(result.current.resolveCreds()).toMatchObject({
+      apiKey: form,
+      credentialChanged: true,
+    });
+  });
+
+  it.each([
+    ['ignores', true, []],
+    ['applies', false, ['global-only']],
+  ])(
+    '%s a late listing when is_owner is %s and the region changed',
+    async (_name, isOwner, expected) => {
+      let region = 'global';
+      const resolveCreds = () => ({
+        apiKey: '',
+        apiKeyConfig: { google_region: region },
+        baseUrl: undefined,
+        hasStoredCredentials: true,
+      });
+      let respond: (result: unknown) => void = () => {};
+      mockListProviderModels.mockReset().mockReturnValue(
+        new Promise((resolve) => {
+          respond = resolve;
+        }),
+      );
+      const { result } = renderHook(() =>
+        useModelsCatalog({
+          providerName: 'Google Cloud',
+          instanceName: 'vertex-instance',
+          hideActions: true,
+          resolveCreds,
+          instanceModels: undefined,
+          instance: { id: 'instance-id', is_owner: isOwner } as any,
+          apiKeyValue: '',
+          baseUrlValue: undefined,
+        }),
+      );
+
+      let listed: Promise<void> | undefined;
+      act(() => {
+        listed = result.current.handleListModels();
+      });
+      region = 'europe-west4';
+      await act(async () => {
+        respond({
+          code: 0,
+          data: [{ name: 'global-only', model_types: ['chat'] }],
+        });
+        await listed;
+      });
+
+      expect(result.current.catalog.map((model) => model.name)).toEqual(
+        expected,
+      );
+      expect(result.current.manualListLoading).toBe(false);
+    },
+  );
 });
 
 describe('saved instance model baseline', () => {

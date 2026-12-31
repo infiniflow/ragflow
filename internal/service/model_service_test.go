@@ -270,6 +270,26 @@ func TestVerifyProviderModelValidatesRemoteEmbeddingMetadata(t *testing.T) {
 	}
 }
 
+// Without a model list, a Vertex AI instance is checked with its live listing
+// and not with the bundled models, which its location may not serve.
+func TestVerifyConnectionChecksVertexAIInstance(t *testing.T) {
+	driver := modelModule.NewVertexAIModel(nil, modelModule.URLSuffix{})
+	key := "not-a-key"
+	bundled := []*modelModule.Model{{Name: "gemini-4-neon", ModelTypes: []string{"chat"}}}
+	verify := func(info []CheckConnectionModelInfo) (map[string]string, error) {
+		return verifyConnection(serviceTestContext(t, "user-1", "tenant-1"), driver, bundled, &modelModule.APIConfig{ApiKey: &key}, info)
+	}
+
+	result, err := verify(nil)
+	if err == nil || !strings.HasPrefix(err.Error(), "vertex ai: api key must be a JSON object") || len(result) != 0 {
+		t.Fatalf("instance check = %v, %v, want the driver's own error and no model result", result, err)
+	}
+	result, err = verify([]CheckConnectionModelInfo{{ModelName: "gemini-3.8-flash", ModelTypes: []string{"chat"}}})
+	if err == nil || result["gemini-3.8-flash"] != entity.ModelVerifyFail {
+		t.Fatalf("model check = %v, %v, want the requested model to fail", result, err)
+	}
+}
+
 // A decision model has no verification except the decision endpoint, so the
 // type must be dispatched to Decide; falling through the switch leaves nothing
 // passing and the model fails to add even though it works.

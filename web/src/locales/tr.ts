@@ -2438,12 +2438,13 @@ Bu otomatik etiketleme özelliği, mevcut datasete alanına özgü bilgi katman�
       GoogleModelIDMessage: 'Lütfen model kimliğinizi girin!',
       addGoogleProjectID: 'Proje Kimliği',
       GoogleProjectIDMessage: 'Lütfen Proje Kimliğinizi girin',
-      addGoogleServiceAccountKey:
-        'Hizmet Hesabı Anahtarı (Uygulama Varsayılan Kimlik Bilgilerini kullanıyorsanız boş bırakın)',
+      addGoogleServiceAccountKey: 'Hizmet Hesabı Anahtarı',
       GoogleServiceAccountKeyMessage:
-        'Lütfen Google Cloud Hizmet Hesabı Anahtarını base64 formatında girin',
+        'Lütfen hizmet hesabının JSON anahtarını ham haliyle veya base64 ile kodlanmış olarak yapıştırın',
       addGoogleRegion: 'Google Cloud Bölgesi',
       GoogleRegionMessage: 'Lütfen Google Cloud Bölgesi girin',
+      GoogleRegionTip:
+        'Vertex AI konumu. global (varsayılan) çoğu Gemini modelini sunar ancak verilerin nerede tutulduğuna dair garanti vermez. Çoklu bölge (eu, us) veya tek bir bölge seçerseniz Google’ın her model için verdiği veri yerleşimi taahhütlerini kontrol edin: işleme, seçilen bölgede veya ülkede kalmayabilir. Modellerin kullanılabilirliği konuma göre değişir.',
       modelProvidersWarn: `Lütfen önce <b>Ayarlar > Model sağlayıcıları</b> bölümünde hem embedding modelini hem de LLM'yi ekleyin.`,
       apiVersion: 'API Sürümü',
       apiVersionMessage: 'Lütfen API sürümünü girin',

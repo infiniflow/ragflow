@@ -1397,12 +1397,13 @@ export default {
       GoogleModelIDMessage: 'الرجاء إدخال معرف النموذج الخاص بك!',
       addGoogleProjectID: 'معرف المشروع',
       GoogleProjectIDMessage: 'الرجاء إدخال معرف المشروع الخاص بك',
-      addGoogleServiceAccountKey:
-        'مفتاح حساب الخدمة (اتركه فارغًا إذا كنت تستخدم بيانات اعتماد التطبيق الافتراضية)',
+      addGoogleServiceAccountKey: 'مفتاح حساب الخدمة',
       GoogleServiceAccountKeyMessage:
-        'يرجى إدخال مفتاح حساب خدمة Google Cloud بتنسيق base64',
+        'يرجى لصق مفتاح JSON لحساب الخدمة، بصيغته الخام أو بترميز base64',
       addGoogleRegion: 'منطقة جوجل السحابية',
       GoogleRegionMessage: 'الرجاء إدخال منطقة Google Cloud',
+      GoogleRegionTip:
+        'موقع Vertex AI. يوفر global (الافتراضي) معظم نماذج Gemini لكنه لا يضمن بقاء البيانات في مكان محدد. عند اختيار موقع متعدد المناطق (eu أو us) أو منطقة واحدة، راجع التزامات Google بشأن موقع البيانات لكل نموذج: فقد لا تبقى المعالجة داخل المنطقة أو البلد المحدد. يختلف توفر النماذج حسب الموقع.',
       modelProvidersWarn:
         'يرجى إضافة نموذج التضمين وLLM في <b>Settings > موفري النماذج</b> أولاً. ثم قم بتعيينها في "تعيين النماذج الافتراضية".',
       apiVersion: 'إصدار واجهة برمجة التطبيقات',

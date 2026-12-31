@@ -181,6 +181,51 @@ function isVisibleSavedConfigField(
   return true;
 }
 
+/**
+ * The project and location in the form of a saved Google Cloud instance. The
+ * server lists and verifies with them and the stored service account key.
+ */
+const googleCloudConfigEdits = (
+  providerName: string,
+  instance: IProviderInstance | undefined,
+  formValues: Record<string, any>,
+): Record<string, unknown> => {
+  if (providerName !== LLMFactory.GoogleCloud || !instance?.id) return {};
+  return Object.fromEntries(
+    ['google_project_id', 'google_region']
+      .filter((field) => formValues[field])
+      .map((field) => [field, formValues[field]]),
+  );
+};
+
+/**
+ * The api_key to list and verify models with. For Google Cloud it is the
+ * project, location and service account key in the form, so the list shows the
+ * models that location serves.
+ */
+const resolveApiKey = (
+  providerName: string,
+  formValues: Record<string, any>,
+  credentialStatus: Record<string, boolean>,
+): string | object => {
+  const serviceAccountKey = formValues.google_service_account_key;
+  if (
+    providerName === LLMFactory.GoogleCloud &&
+    typeof serviceAccountKey === 'string' &&
+    serviceAccountKey.trim() !== '' &&
+    serviceAccountKey !== SAVED_CREDENTIAL_MASK
+  ) {
+    return {
+      google_project_id: formValues.google_project_id ?? '',
+      google_region: formValues.google_region ?? '',
+      google_service_account_key: serviceAccountKey,
+    };
+  }
+  return (
+    (buildApiKeyValue(formValues, credentialStatus) as string | object) ?? ''
+  );
+};
+
 // ---------------------------------------------------------------------------
 // 1. useResolveCreds — resolve api_key / base_url from host form or instance
 // ---------------------------------------------------------------------------
@@ -259,8 +304,12 @@ export function useResolveCreds(
         }
       }
     }
+    Object.assign(
+      apiKeyConfig,
+      googleCloudConfigEdits(providerName, instance, fv),
+    );
     return {
-      apiKey: (buildApiKeyValue(fv, credentialStatus) as string | object) ?? '',
+      apiKey: resolveApiKey(providerName, fv, credentialStatus),
       apiKeyConfig,
       baseUrl: (fv.base_url as string) ?? instance?.base_url,
       region: (fv.region as string) ?? instance?.region,
@@ -281,6 +330,49 @@ export function useResolveCreds(
 // ---------------------------------------------------------------------------
 // 2. useModelsCatalog — upstream provider catalog fetch + auto-fetch
 // ---------------------------------------------------------------------------
+
+/**
+ * Whether a request for this card uses the credentials stored with the
+ * instance, and whether it also sends the form's endpoint and config: always
+ * for typed credentials, and for stored ones only when the owner asks.
+ */
+const resolveCredentialSource = (
+  instanceName: string,
+  instance: IProviderInstance | undefined,
+  { apiKey, credentialChanged }: ResolvedCreds,
+) => {
+  const isSaved = !!instanceName && instanceName !== DRAFT_INSTANCE_SENTINEL;
+  const usesStoredCredentials =
+    isSaved && !hasUnsavedProviderCredential(apiKey) && !credentialChanged;
+  return {
+    isSaved,
+    usesStoredCredentials,
+    sendsFormValues: !usesStoredCredentials || instance?.is_owner === true,
+  };
+};
+
+/**
+ * Whether the form changed while a Google Cloud listing was running: a list
+ * for another location or key must not replace the current one.
+ */
+const isStaleListing = (
+  providerName: string,
+  instanceName: string,
+  instance: IProviderInstance | undefined,
+  sent: ResolvedCreds,
+  current: ResolvedCreds,
+) =>
+  providerName === LLMFactory.GoogleCloud &&
+  resolveCredentialSource(instanceName, instance, sent).sendsFormValues &&
+  listingInputs(current) !== listingInputs(sent);
+
+/** The form values a model listing depends on, comparable with `===`. */
+const listingInputs = ({
+  apiKey,
+  apiKeyConfig,
+  baseUrl,
+  region,
+}: ResolvedCreds) => JSON.stringify([apiKey, apiKeyConfig, baseUrl, region]);
 
 interface UseModelsCatalogArgs {
   providerName: string;
@@ -307,6 +399,7 @@ interface UseModelsCatalogArgs {
   onCatalogFetched?: (
     items: IProviderModelItem[],
     connectionChanged: boolean,
+    isLive: boolean,
   ) => void;
 }
 
@@ -316,27 +409,23 @@ function catalogRequest(
   instance: IProviderInstance | undefined,
   creds: ResolvedCreds,
 ) {
-  const { apiKey, apiKeyConfig, baseUrl, region, credentialChanged } = creds;
-  const saved = instanceName && instanceName !== DRAFT_INSTANCE_SENTINEL;
-  const useStoredCredentials =
-    saved && !hasUnsavedProviderCredential(apiKey) && !credentialChanged;
-  const canOverrideSavedCredentials =
-    useStoredCredentials && instance?.is_owner === true;
+  const { isSaved, usesStoredCredentials, sendsFormValues } =
+    resolveCredentialSource(instanceName, instance, creds);
+  const hasConfigEdits = Object.keys(creds.apiKeyConfig ?? {}).length > 0;
   return {
     provider_name: providerName,
     ...(instance?.provider_id ? { provider_id: instance.provider_id } : {}),
     ...(instance?.id ? { instance_id: instance.id } : {}),
-    ...(!useStoredCredentials ? { api_key: apiKey } : {}),
-    ...(canOverrideSavedCredentials &&
-    apiKeyConfig &&
-    Object.keys(apiKeyConfig).length > 0
-      ? { api_key_config: apiKeyConfig }
+    ...(usesStoredCredentials
+      ? { use_saved_credentials: true }
+      : { api_key: creds.apiKey }),
+    ...(usesStoredCredentials && sendsFormValues && hasConfigEdits
+      ? { api_key_config: creds.apiKeyConfig }
       : {}),
-    ...(!useStoredCredentials || canOverrideSavedCredentials
-      ? { base_url: baseUrl, region }
+    ...(sendsFormValues
+      ? { base_url: creds.baseUrl, region: creds.region }
       : {}),
-    ...(useStoredCredentials ? { use_saved_credentials: true } : {}),
-    ...(saved ? { instance_name: instanceName } : {}),
+    ...(isSaved ? { instance_name: instanceName } : {}),
   };
 }
 
@@ -388,6 +477,14 @@ export function mergeDraftCatalog(
   return next;
 }
 
+// Bedrock and Google Cloud drafts list models only from the credentials the
+// user types (List models): the bundled catalog would offer models the
+// credentials or location cannot use.
+const LIVE_ONLY_DRAFT_PROVIDERS: string[] = [
+  LLMFactory.Bedrock,
+  LLMFactory.GoogleCloud,
+];
+
 function catalogReady(
   providerName: string,
   instanceName: string,
@@ -395,7 +492,7 @@ function catalogReady(
   instanceDetailsLoaded?: boolean,
 ) {
   const draft = instanceName === DRAFT_INSTANCE_SENTINEL;
-  if (draft && providerName === LLMFactory.Bedrock) return false;
+  if (draft && LIVE_ONLY_DRAFT_PROVIDERS.includes(providerName)) return false;
   if (!draft && !instanceDetailsLoaded) return false;
   if (draft && STATIC_CATALOG_LIST_PROVIDERS.includes(providerName))
     return true;
@@ -512,11 +609,11 @@ export function useModelsCatalog({
   // the union of catalog + instance models.
   const handleListModels = async () => {
     const creds = resolveCreds();
-    const { apiKey, hasStoredCredentials } = creds;
+    const hasTypedKey = hasUnsavedProviderCredential(creds.apiKey);
     if (
       providerName === LLMFactory.VolcEngine &&
-      !hasUnsavedProviderCredential(apiKey) &&
-      !hasStoredCredentials
+      !hasTypedKey &&
+      !creds.hasStoredCredentials
     ) {
       setHasFetched(true);
       return;
@@ -526,13 +623,26 @@ export function useModelsCatalog({
       const ret = await listProviderModels(
         catalogRequest(providerName, instanceName, instance, creds),
       );
-      if (ret?.code === 0) {
+      // With credentials, Google Cloud returns the models the location serves
+      // or an error. Other providers may return their bundled catalog when the
+      // live fetch fails.
+      const isLive = providerName === LLMFactory.GoogleCloud && hasTypedKey;
+      if (
+        ret?.code === 0 &&
+        !isStaleListing(
+          providerName,
+          instanceName,
+          instance,
+          creds,
+          resolveCreds(),
+        )
+      ) {
         const items = (ret.data as IProviderModelItem[]) ?? [];
         const action = acceptListing(creds, items);
         if (action === 'retain') return;
         const merged = applyCatalogOverrides(items);
         setCatalog(merged);
-        onCatalogFetchedRef.current?.(merged, action === 'reset');
+        onCatalogFetchedRef.current?.(merged, action === 'reset', isLive);
       }
       setHasFetched(true);
     } catch {

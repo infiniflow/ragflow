@@ -2547,12 +2547,13 @@ export default {
       GoogleModelIDMessage: '모델 ID를 입력해 주세요',
       addGoogleProjectID: '프로젝트 ID',
       GoogleProjectIDMessage: '프로젝트 ID를 입력해 주세요',
-      addGoogleServiceAccountKey:
-        '서비스 계정 키 (애플리케이션 기본 자격 증명을 사용하는 경우 비워두세요)',
+      addGoogleServiceAccountKey: '서비스 계정 키',
       GoogleServiceAccountKeyMessage:
-        'Google Cloud 서비스 계정 키를 base64 형식으로 입력해 주세요',
+        '서비스 계정 JSON 키를 원본 그대로 또는 base64로 인코딩하여 붙여넣어 주세요',
       addGoogleRegion: 'Google Cloud 리전',
       GoogleRegionMessage: 'Google Cloud 리전을 입력해 주세요',
+      GoogleRegionTip:
+        'Vertex AI 위치입니다. global(기본값)은 대부분의 Gemini 모델을 제공하지만 데이터 상주를 보장하지 않습니다. 멀티 리전(eu, us) 또는 리전을 선택하는 경우 Google이 모델별로 제공하는 데이터 상주 약정을 확인하세요. 처리가 선택한 리전이나 국가 안에서만 이루어지지 않을 수 있습니다. 사용 가능한 모델은 위치에 따라 다릅니다.',
       modelProvidersWarn: `먼저 <b>설정 > 모델 제공업체</b>에서 임베딩 모델과 LLM을 모두 추가하세요. 그런 다음 '기본 모델 설정'에서 설정하세요.`,
       apiVersion: 'API-Version',
       apiVersionMessage: 'API 버전을 입력해 주세요',

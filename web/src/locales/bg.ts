@@ -1294,12 +1294,13 @@ The above is the content you need to summarize.`,
       GoogleModelIDMessage: 'Моля, въведете вашия model ID!',
       addGoogleProjectID: 'Project ID',
       GoogleProjectIDMessage: 'Моля, въведете вашия Project ID',
-      addGoogleServiceAccountKey:
-        'Service Account Key (Оставете празно, ако използвате Application Default Credentials)',
+      addGoogleServiceAccountKey: 'Service Account Key',
       GoogleServiceAccountKeyMessage:
-        'Моля, въведете Google Cloud Service Account Key в base64 формат',
+        'Моля, поставете JSON ключа на сервизния акаунт – в необработен вид или кодиран в base64',
       addGoogleRegion: 'Google Cloud регион',
       GoogleRegionMessage: 'Моля, въведете Google Cloud регион',
+      GoogleRegionTip:
+        'Местоположение на Vertex AI. global (по подразбиране) предлага повечето модели Gemini, но не гарантира къде се намират данните. При мултирегион (eu, us) или регион проверете ангажиментите на Google за местонахождението на данните за всеки модел: обработката може да не остане в избрания регион или държава. Наличността на моделите варира според местоположението.',
       modelProvidersWarn: `Моля, първо добавете embedding модел и LLM в <b>Настройки > Доставчици на модели</b>. След това ги задайте в 'Задайте модели по подразбиране'.`,
       apiVersion: 'API-Version',
       apiVersionMessage: 'Моля, въведете API версия',

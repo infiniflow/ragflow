@@ -521,7 +521,7 @@ func isNumericVector(value []any) bool {
 func isSensitiveLogKey(key string) bool {
 	normalized := strings.NewReplacer("-", "", "_", "", ".", "").Replace(strings.ToLower(key))
 	switch normalized {
-	case "apikey", "authorization", "accesstoken", "refreshtoken", "devicecode", "password", "secret", "token", "key":
+	case "apikey", "authorization", "accesstoken", "refreshtoken", "devicecode", "password", "secret", "clientsecret", "token", "key", "assertion", "clientassertion":
 		return true
 	default:
 		return false

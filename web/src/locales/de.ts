@@ -1335,12 +1335,13 @@ Beispiel: Virtual Hosted Style`,
       GoogleModelIDMessage: 'Bitte geben Sie Ihre Modell-ID ein!',
       addGoogleProjectID: 'Projekt-ID',
       GoogleProjectIDMessage: 'Bitte geben Sie Ihre Projekt-ID ein',
-      addGoogleServiceAccountKey:
-        'Dienstkontoschlüssel (Lassen Sie das Feld leer, wenn Sie Anwendungsstandardanmeldedaten verwenden)',
+      addGoogleServiceAccountKey: 'Dienstkontoschlüssel',
       GoogleServiceAccountKeyMessage:
-        'Bitte geben Sie den Google Cloud Dienstkontoschlüssel im base64-Format ein',
+        'Bitte fügen Sie den JSON-Schlüssel des Dienstkontos ein, unverändert oder base64-codiert',
       addGoogleRegion: 'Google Cloud Region',
       GoogleRegionMessage: 'Bitte geben Sie die Google Cloud Region ein',
+      GoogleRegionTip:
+        'Vertex AI-Standort. global (Standard) bietet die meisten Gemini-Modelle, garantiert aber keinen Datenstandort. Prüfen Sie bei einer Multiregion (eu, us) oder einer Region, welche Zusagen Google für das jeweilige Modell zum Datenstandort macht: Die Verarbeitung bleibt möglicherweise nicht in der ausgewählten Region oder im ausgewählten Land. Die Verfügbarkeit der Modelle variiert je nach Standort.',
       modelProvidersWarn:
         'Bitte fügen Sie zuerst sowohl das Embedding-Modell als auch das LLM in <b>Einstellungen > Modellanbieter</b> hinzu. Legen Sie sie dann in "Standardmodelle festlegen" fest.',
       apiVersion: 'API-Version',

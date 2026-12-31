@@ -536,7 +536,11 @@ const InputSelect = React.forwardRef<HTMLInputElement, InputSelectProps>(
                   : ''
               }
               className="flex-grow min-w-[50px] border-none px-1 py-0 bg-transparent focus-visible:ring-0 focus-visible:ring-offset-0 h-auto "
-              onClick={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                // The input keeps the focus after an option is picked.
+                setOpen(true);
+              }}
               onFocus={handleInputFocus}
               onBlur={handleInputBlur}
               autoComplete={autoComplete}
@@ -562,7 +566,12 @@ const InputSelect = React.forwardRef<HTMLInputElement, InputSelectProps>(
           collisionPadding={4}
           onOpenAutoFocus={(e) => e.preventDefault()} // Prevent auto focus on content
         >
-          <div className="max-h-60 overflow-auto">
+          {/* Keep the input focused, so its blur handler does not replace the
+              clicked option with the typed text. */}
+          <div
+            className="max-h-60 overflow-auto"
+            onMouseDown={(e) => e.preventDefault()}
+          >
             {filteredOptions.length > 0 &&
               filteredOptions.map((option) => (
                 <div
