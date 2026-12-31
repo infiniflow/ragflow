@@ -28,6 +28,32 @@ class RAGFlowError(Exception):
     """An operation on the RAGFlow client failed."""
 
 
+def _resolve_dataset_selection(parse_type: int, parser_id: str | None, pipeline_id: str | None) -> dict[str, str]:
+    """Resolve the parser selection payload for ``create_dataset``.
+
+    ``parse_type=1`` selects a builtin parser and defaults ``parser_id`` to
+    ``"general"``. ``parse_type=2`` selects an ingestion pipeline and requires
+    ``pipeline_id``.
+    """
+    # `True == 1`, so a boolean would otherwise pass the BuiltIn check and
+    # serialize as JSON `true` where the API expects an integer parser mode.
+    if isinstance(parse_type, bool):
+        raise ValueError("parse_type must be 1 (BuiltIn) or 2 (Pipeline)")
+    if parse_type == 1:
+        if pipeline_id:
+            raise ValueError("pipeline_id must not be set when parse_type is 1 (BuiltIn)")
+        if parser_id == "":
+            raise ValueError("parser_id must not be empty when parse_type is 1 (BuiltIn)")
+        return {"parser_id": parser_id or "general"}
+    if parse_type == 2:
+        if parser_id:
+            raise ValueError("parser_id must not be set when parse_type is 2 (Pipeline)")
+        if not pipeline_id:
+            raise ValueError("pipeline_id is required when parse_type is 2 (Pipeline)")
+        return {"pipeline_id": pipeline_id}
+    raise ValueError("parse_type must be 1 (BuiltIn) or 2 (Pipeline)")
+
+
 class RAGFlow:
     def __init__(self, api_key, base_url, version="v1"):
         """
@@ -103,25 +129,7 @@ class RAGFlow:
         parser_id = parser_id.strip() if parser_id is not None else None
         pipeline_id = pipeline_id.strip() if pipeline_id is not None else None
 
-        # `True == 1`, so a boolean would otherwise pass the BuiltIn check and
-        # serialize as JSON `true` where the API expects an integer parser mode.
-        if isinstance(parse_type, bool):
-            raise ValueError("parse_type must be 1 (BuiltIn) or 2 (Pipeline)")
-
-        if parse_type == 1:
-            if pipeline_id:
-                raise ValueError("pipeline_id must not be set when parse_type is 1 (BuiltIn)")
-            if parser_id == "":
-                raise ValueError("parser_id must not be empty when parse_type is 1 (BuiltIn)")
-            selection = {"parser_id": parser_id or "general"}
-        elif parse_type == 2:
-            if parser_id:
-                raise ValueError("parser_id must not be set when parse_type is 2 (Pipeline)")
-            if not pipeline_id:
-                raise ValueError("pipeline_id is required when parse_type is 2 (Pipeline)")
-            selection = {"pipeline_id": pipeline_id}
-        else:
-            raise ValueError("parse_type must be 1 (BuiltIn) or 2 (Pipeline)")
+        selection = _resolve_dataset_selection(parse_type, parser_id, pipeline_id)
 
         payload: dict[str, Any] = {
             "name": name,

@@ -27,21 +27,10 @@ def _mock_json_response(payload: dict) -> MagicMock:
     return resp
 
 
-@pytest.mark.parametrize("parse_type", [True, False])
-def test_create_dataset_rejects_boolean_parse_type(parse_type):
+@pytest.mark.parametrize("parse_type", [True, False, 0, 3])
+def test_create_dataset_rejects_invalid_parse_type(parse_type):
     # `True == 1`, so a boolean would otherwise pass the BuiltIn check and be
     # serialized as JSON `true` where the API expects an integer parser mode.
-    rag = RAGFlow("key", "http://localhost")
-    rag.post = MagicMock()
-
-    with pytest.raises(ValueError, match="parse_type must be"):
-        rag.create_dataset(name="kb", parse_type=parse_type)
-
-    rag.post.assert_not_called()
-
-
-@pytest.mark.parametrize("parse_type", [0, 3])
-def test_create_dataset_rejects_invalid_parse_type(parse_type):
     rag = RAGFlow("key", "http://localhost")
     rag.post = MagicMock()
 
