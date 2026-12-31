@@ -168,7 +168,7 @@ func seedImageOCRDB(t *testing.T, provider, decoyURL, serverURL string) *gorm.DB
 	for _, instance := range []struct{ id, url string }{{"a", decoyURL}, {"b", serverURL}} {
 		rows = append(rows,
 			&entity.TenantModelInstance{ID: "instance-" + instance.id, ProviderID: "provider", InstanceName: instance.id,
-				APIKey: "fixture-key-" + instance.id, Status: "active", Extra: fmt.Sprintf(`{"base_url":%q}`, instance.url)},
+				APIKey: common.EncryptedString("fixture-key-" + instance.id), Status: "active", Extra: fmt.Sprintf(`{"base_url":%q}`, instance.url)},
 			&entity.TenantModel{ID: "model-" + instance.id, ProviderID: "provider", InstanceID: "instance-" + instance.id,
 				ModelName: "PaddleOCR-VL-1.5", ModelType: int(entity.ModelTypeOCR), Status: "active"})
 	}

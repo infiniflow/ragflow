@@ -108,7 +108,7 @@ func TestMistralOCRPageNumbersThroughPipeline(t *testing.T) {
 			&entity.TenantModelProvider{ID: provider, TenantID: "tenant", UserID: "tenant", ProviderName: provider},
 			&entity.TenantModelInstance{
 				ID: "instance-" + provider, ProviderID: provider, InstanceName: "default",
-				Status: "active", APIKey: key,
+				Status: "active", APIKey: common.EncryptedString(key),
 				Extra: fmt.Sprintf(`{"base_url":%q}`, server.URL+"/v1"),
 			},
 			&entity.TenantModel{

@@ -109,7 +109,7 @@ func TestNativeChatCorpus(t *testing.T) {
 	for _, row := range []any{
 		&entity.Tenant{ID: owner}, &entity.UserTenant{ID: "membership", UserID: owner, TenantID: owner, Role: "owner", LLMID: "model"},
 		&entity.TenantModelProvider{ID: "provider", TenantID: owner, UserID: owner, ProviderName: "OpenAI-API-Compatible"},
-		&entity.TenantModelInstance{ID: "instance", ProviderID: "provider", Status: "active", APIKey: key, Extra: string(extra)},
+		&entity.TenantModelInstance{ID: "instance", ProviderID: "provider", Status: "active", APIKey: common.EncryptedString(key), Extra: string(extra)},
 		&entity.TenantModel{ID: "model", ModelName: model, ProviderID: "provider", InstanceID: "instance", Status: "active", ModelType: int(entity.ModelTypeChat), Extra: `{"tool_use":true}`},
 		&entity.Knowledgebase{ID: kb, UserID: owner, CreatedBy: owner, TenantID: owner, Name: kb, EmbdID: embedding + "@Builtin", DocNum: 1, ChunkNum: 1, ParserConfig: entity.JSONMap{}, Status: &status},
 		&entity.Document{ID: doc, KbID: kb, UserID: owner, CreatedBy: owner, ChunkNum: 1, Status: &status, Name: &name, ParserConfig: entity.JSONMap{}},

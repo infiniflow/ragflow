@@ -16,7 +16,6 @@
 package common
 
 import (
-	"crypto/rand"
 	"database/sql"
 	"database/sql/driver"
 	"encoding/base64"
@@ -51,16 +50,11 @@ func (e EncryptedString) Value() (driver.Value, error) {
 	if key == nil {
 		return string(e), nil
 	}
-	gcm, err := connectorCredentialsCipher(key)
+	v, err := sealConnectorValue(key, []byte(e))
 	if err != nil {
 		return nil, err
 	}
-	nonce := make([]byte, gcm.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, fmt.Errorf("cannot generate nonce: %w", err)
-	}
-	sealed := gcm.Seal(nonce, nonce, []byte(e), nil)
-	return connectorCredentialsPrefix + base64.StdEncoding.EncodeToString(sealed), nil
+	return v, nil
 }
 
 func (e *EncryptedString) Scan(src any) error {

@@ -391,6 +391,20 @@ func migrateTenantModelInstances(ctx context.Context, db *gorm.DB) error {
 	return nil
 }
 
+// decryptStoredAPIKey returns the plaintext form of a stored api_key.
+// Values in the enc:v1: form must decrypt; a scan failure is returned so
+// callers never index ciphertext as if it were the key.
+func decryptStoredAPIKey(raw string) (string, error) {
+	if !strings.HasPrefix(raw, "enc:v1:") {
+		return raw, nil
+	}
+	var es common.EncryptedString
+	if err := es.Scan(raw); err != nil {
+		return "", err
+	}
+	return string(es), nil
+}
+
 // buildTenantModelInstanceCanonicalSet collects the canonical api_key already
 // stored for each provider so repeated runs do not insert duplicate instances.
 func buildTenantModelInstanceCanonicalSet(ctx context.Context, db *gorm.DB) (map[string]bool, error) {
@@ -403,14 +417,9 @@ func buildTenantModelInstanceCanonicalSet(ctx context.Context, db *gorm.DB) (map
 	}
 	existing := make(map[string]bool, len(rows))
 	for _, row := range rows {
-		key := row.APIKey.String
-		var es common.EncryptedString
-		if err := es.Scan(key); err != nil {
-			if strings.HasPrefix(key, "enc:v1:") {
-				return nil, err
-			}
-		} else {
-			key = string(es)
+		key, err := decryptStoredAPIKey(row.APIKey.String)
+		if err != nil {
+			return nil, err
 		}
 		existing[row.ProviderID+"\x00"+stripIsToolsFromAPIKey(key)] = true
 	}
@@ -607,14 +616,9 @@ func buildTenantModelInstanceLookup(ctx context.Context, db *gorm.DB) (map[strin
 	}
 	lookup := make(map[string]string, len(rows))
 	for _, row := range rows {
-		key := row.APIKey.String
-		var es common.EncryptedString
-		if err := es.Scan(key); err != nil {
-			if strings.HasPrefix(key, "enc:v1:") {
-				return nil, err
-			}
-		} else {
-			key = string(es)
+		key, err := decryptStoredAPIKey(row.APIKey.String)
+		if err != nil {
+			return nil, err
 		}
 		lookup[row.ProviderID+"\x00"+stripIsToolsFromAPIKey(key)] = row.ID
 	}

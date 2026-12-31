@@ -165,7 +165,7 @@ func seedDecisionModel(t *testing.T, db *gorm.DB, tenantID, modelName string, mo
 	}
 	providerID = provider.ID
 	rows := []any{
-		&entity.TenantModelInstance{ID: instanceID, InstanceName: "qwen", ProviderID: providerID, APIKey: "key-" + modelName, Extra: `{"base_url":"https://host.example/v1"}`, Status: "active"},
+		&entity.TenantModelInstance{ID: instanceID, InstanceName: "qwen", ProviderID: providerID, APIKey: common.EncryptedString("key-" + modelName), Extra: `{"base_url":"https://host.example/v1"}`, Status: "active"},
 		&entity.TenantModel{ID: modelID, ModelName: modelName, ProviderID: providerID, InstanceID: instanceID, ModelType: modelType, Status: "active"},
 	}
 	for _, row := range rows {

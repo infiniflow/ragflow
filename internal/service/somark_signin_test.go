@@ -58,7 +58,7 @@ func TestSoMarkInstanceAuthStatus(t *testing.T) {
 		"oxr, old login": {common.SoMarkSessionPrefix + "s1", oxr, SoMarkAuthOXR},
 	} {
 		t.Run(name, func(t *testing.T) {
-			instance := &entity.TenantModelInstance{ID: "instance-somark", ProviderID: "provider-somark", InstanceName: "docs", APIKey: tc.key, Status: "active", Extra: tc.extra}
+			instance := &entity.TenantModelInstance{ID: "instance-somark", ProviderID: "provider-somark", InstanceName: "docs", APIKey: common.EncryptedString(tc.key), Status: "active", Extra: tc.extra}
 			if err := db.Create(instance).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -83,7 +83,7 @@ func soMarkSignInDB(t *testing.T, apiKey string) *gorm.DB {
 	seedModelProviderServiceScope(t, db)
 	for _, row := range []any{
 		&entity.TenantModelProvider{ID: "provider-somark", UserID: "user-1", TenantID: "user-1", ProviderName: "SoMark"},
-		&entity.TenantModelInstance{ID: "i1", ProviderID: "provider-somark", InstanceName: "docs", APIKey: apiKey, Status: "active", Extra: "{}"},
+		&entity.TenantModelInstance{ID: "i1", ProviderID: "provider-somark", InstanceName: "docs", APIKey: common.EncryptedString(apiKey), Status: "active", Extra: "{}"},
 	} {
 		if err := db.Create(row).Error; err != nil {
 			t.Fatal(err)
@@ -111,7 +111,7 @@ func storedSoMarkInstance(t *testing.T, db *gorm.DB) *entity.TenantModelInstance
 
 func storedSoMarkKey(t *testing.T, db *gorm.DB) string {
 	t.Helper()
-	return storedSoMarkInstance(t, db).APIKey
+	return string(storedSoMarkInstance(t, db).APIKey)
 }
 
 func checkSoMarkRenewalStored(t *testing.T, db *gorm.DB) {
@@ -610,7 +610,7 @@ func TestSoMarkSignInSavedWithInstance(t *testing.T) {
 	if _, err := f.CreateProviderInstance(f.ctx, "SoMark", "new", credential, baseURL, "", nil); err != nil {
 		t.Fatal(err)
 	}
-	stored := f.stored(t, "new").APIKey
+	stored := string(f.stored(t, "new").APIKey)
 	if strings.Contains(stored, strings.TrimPrefix(credential, common.SoMarkSessionPrefix)) {
 		t.Fatal("the stored session has the id that the page knows")
 	}

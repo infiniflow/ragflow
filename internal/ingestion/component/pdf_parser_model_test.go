@@ -119,7 +119,7 @@ func tenantPDFParserFixture(t *testing.T, provider string) (*gorm.DB, string, ch
 			extra = "{}"
 		}
 		for _, row := range []any{
-			&entity.TenantModelInstance{ID: "instance-" + inst.id, ProviderID: "provider", InstanceName: inst.id, APIKey: key, Status: "active", Extra: extra},
+			&entity.TenantModelInstance{ID: "instance-" + inst.id, ProviderID: "provider", InstanceName: inst.id, APIKey: common.EncryptedString(key), Status: "active", Extra: extra},
 			&entity.TenantModel{ID: "model-" + inst.id, ProviderID: "provider", InstanceID: "instance-" + inst.id,
 				ModelName: provider + "-model", ModelType: int(entity.ModelTypeOCR), Status: "active",
 				Extra: `{"somark_image_format":"base64","somark_enable_inline_image":false,"somark_enable_page_rotate":true}`},

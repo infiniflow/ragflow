@@ -79,16 +79,26 @@ func EncryptConnectorCredentials(config map[string]interface{}) (map[string]inte
 	if err != nil {
 		return nil, fmt.Errorf("cannot encode connector credentials: %w", err)
 	}
-	gcm, err := connectorCredentialsCipher(key)
+	sealed, err := sealConnectorValue(key, plaintext)
 	if err != nil {
 		return nil, err
 	}
+	return withConnectorCredentials(config, sealed), nil
+}
+
+// sealConnectorValue encrypts plaintext with the connector key and returns
+// it in the stored enc:v1: form.
+func sealConnectorValue(key, plaintext []byte) (string, error) {
+	gcm, err := connectorCredentialsCipher(key)
+	if err != nil {
+		return "", err
+	}
 	nonce := make([]byte, gcm.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
-		return nil, fmt.Errorf("cannot generate connector credentials nonce: %w", err)
+		return "", fmt.Errorf("cannot generate nonce: %w", err)
 	}
 	sealed := gcm.Seal(nonce, nonce, plaintext, nil)
-	return withConnectorCredentials(config, connectorCredentialsPrefix+base64.StdEncoding.EncodeToString(sealed)), nil
+	return connectorCredentialsPrefix + base64.StdEncoding.EncodeToString(sealed), nil
 }
 
 // DecryptConnectorCredentials returns a copy of config with encrypted credentials decoded.
