@@ -330,6 +330,22 @@ func TestInsertCitationsWithVectors_CodeBlockKeepsClosingFence(t *testing.T) {
 	}
 }
 
+// TestInsertCitationsWithVectors_KeepsMarkdownHardBreak: a backslash before
+// the newline is a Markdown hard break, so the marker must not land between
+// the backslash and the newline.
+func TestInsertCitationsWithVectors_KeepsMarkdownHardBreak(t *testing.T) {
+	answer := "First line here\\\nSecond line here"
+	sentences, idx := splitAnswer(answer)
+	if len(sentences) != 2 {
+		t.Fatalf("unexpected split %q", sentences)
+	}
+	got, _ := InsertCitationsWithVectors(answer, []SourcedChunk{{ID: "c0"}},
+		[][]float64{{1, 0}, {0, 1}}, [][]float64{{1, 0}}, sentences, idx)
+	if want := "First line here [ID:0]\\\nSecond line here"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
 func TestSplitAnswer_Arabic(t *testing.T) {
 	// Arabic: "Hello world. This is a test." in Arabic script
 	sentences, _ := splitAnswer("مرحبا بالعالم. هذا اختبار.")

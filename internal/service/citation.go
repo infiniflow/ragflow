@@ -235,6 +235,11 @@ func applyCitations(answer string, sentences []string, sentenceIdx []int, cites 
 		body := p
 		if !strings.HasPrefix(p, "```") {
 			body = strings.TrimRight(p, " \t\r\n")
+			// A backslash right before the newline is a Markdown hard break;
+			// keep the backslash-newline pair together, marker in front.
+			if rest := p[len(body):]; strings.HasPrefix(rest, "\n") && endsWithUnescapedBackslash(body) {
+				body = body[:len(body)-1]
+			}
 		}
 		b.WriteString(body)
 		if markers, ok := citedChunks[i]; ok {
@@ -243,6 +248,16 @@ func applyCitations(answer string, sentences []string, sentenceIdx []int, cites 
 		b.WriteString(p[len(body):])
 	}
 	return b.String(), citedIndices
+}
+
+// endsWithUnescapedBackslash reports whether s ends in a backslash that is not
+// itself escaped by the one before it.
+func endsWithUnescapedBackslash(s string) bool {
+	n := 0
+	for i := len(s) - 1; i >= 0 && s[i] == '\\'; i-- {
+		n++
+	}
+	return n%2 == 1
 }
 
 // ---- Pure computation helpers ----
