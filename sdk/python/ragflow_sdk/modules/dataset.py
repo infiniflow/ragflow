@@ -125,9 +125,9 @@ class DataSet(Base):
         create_time_to: int = 0,
     ) -> Iterator[Document]:
         """Yield matching document rows in server order, fetching one page at a time."""
-        # The loop below stops when page * page_size reaches the total, which
-        # page_size must be between 1 and 100: the server resets values
-        # outside 1..100 to 100 while pages keep advancing, looping forever.
+        # Fail fast locally: the server rejects page_size outside 1..100, so
+        # validating here names the argument and avoids a server round-trip.
+        # Bool and non-int values are rejected for the same reason.
         if isinstance(page_size, bool) or not isinstance(page_size, int) or not 1 <= page_size <= 100:
             raise ValueError("page_size must be between 1 and 100")
         # Capture the selection before returning the lazy iterator.
