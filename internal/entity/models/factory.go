@@ -154,6 +154,7 @@ var modelDriverRegistry = map[string]modelDriverConstructor{
 	"amd token lab":    driverCtor(NewAMDTokenLabModel),
 	"bf16":             driverCtor(NewBF16Model),
 	"airub":            driverCtor(NewAirubModel),
+	"flatkey":          driverCtor(NewFlatkeyModel),
 	"ainestra cloud":   driverCtor(NewAinestraModel),
 	"ainestra":         driverCtor(NewAinestraModel),
 }

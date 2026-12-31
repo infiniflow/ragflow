@@ -18,8 +18,6 @@ package models
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"strings"
 )
 
@@ -63,30 +61,9 @@ func (m *CheapaimodelModel) NewInstance(baseURL map[string]string) ModelDriver {
 // every type but chat and vision is removed, and ids left with none
 // (embedding, rerank, audio) are not listed.
 func (m *CheapaimodelModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
-	if err := m.baseModel.APIConfigCheck(apiConfig); err != nil {
-		return nil, err
-	}
-
-	modelsSuffix := strings.Trim(strings.TrimSpace(m.baseModel.URLSuffix.Models), "/")
-	if modelsSuffix == "" {
-		return nil, fmt.Errorf("cheapaimodel: models URL suffix is not configured")
-	}
-	url, err := m.baseModel.EndpointURL(apiConfig, modelsSuffix)
+	items, err := fetchModelList[ModelListItem](ctx, &m.baseModel, "cheapaimodel", apiConfig)
 	if err != nil {
 		return nil, err
-	}
-
-	body, err := m.baseModel.doGetRequest(ctx, url, apiConfig, nonStreamCallTimeout)
-	if err != nil {
-		return nil, err
-	}
-
-	var modelList ModelList
-	if err = json.Unmarshal(body, &modelList); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
-	}
-	if modelList.Models == nil {
-		return nil, fmt.Errorf("invalid models list format")
 	}
 
 	var provider *Provider
@@ -95,14 +72,14 @@ func (m *CheapaimodelModel) ListModels(ctx context.Context, apiConfig *APIConfig
 		provider = pm.FindProvider("cheapaimodel")
 	}
 
-	remoteContext := make(map[string]*int, len(modelList.Models))
-	for _, item := range modelList.Models {
+	remoteContext := make(map[string]*int, len(items))
+	for _, item := range items {
 		if item.ContextLength != nil && *item.ContextLength > 0 {
 			remoteContext[strings.TrimSpace(item.ID)] = item.ContextLength
 		}
 	}
 
-	models := ParseListModel(modelList)
+	models := ParseListModel(ModelList{Models: items})
 	filtered := make([]ListModelResponse, 0, len(models))
 	for _, model := range models {
 		if pm != nil && provider != nil {

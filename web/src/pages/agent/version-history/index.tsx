@@ -16,6 +16,7 @@
 
 import { AgentBackground } from '@/components/canvas/background';
 import { ConfirmDeleteDialog } from '@/components/confirm-delete-dialog';
+import { TruncatedText } from '@/components/truncated-text';
 import { SidebarPageFrame } from '@/components/sidebar-page-frame';
 import Spotlight from '@/components/spotlight';
 import {
@@ -289,6 +290,10 @@ export default function AgentVersionHistory() {
               ) : (
                 <ul className="space-y-4 text-sm">
                   {pagedList.map((x) => {
+                    const versionTitle = formatVersionTitle(
+                      x.title,
+                      x.create_time,
+                    );
                     return (
                       <li
                         key={x.id}
@@ -301,9 +306,14 @@ export default function AgentVersionHistory() {
                         onClick={handleClick(x.id)}
                       >
                         <div className="flex h-full items-center gap-2">
-                          <span className="truncate min-w-0">
-                            {formatVersionTitle(x.title, x.create_time)}
-                          </span>
+                          <TruncatedText
+                            as="span"
+                            className="truncate min-w-0"
+                            tooltip={versionTitle}
+                            tooltipSide="right"
+                          >
+                            {versionTitle}
+                          </TruncatedText>
                           {x.release && <Dot></Dot>}
                           {x.alias && (
                             <span className="shrink-0 max-w-[20%] truncate text-accent-primary text-xs">

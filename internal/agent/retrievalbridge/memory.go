@@ -33,10 +33,7 @@ import (
 
 // memoryMessageSearcher is the MemoryService surface the adapter searches.
 type memoryMessageSearcher interface {
-	SearchMessage(
-		ctx context.Context,
-		filterDict, params map[string]any,
-	) ([]map[string]any, common.ErrorCode, error)
+	SearchMessages(ctx context.Context, req service.MemorySearchRequest) ([]map[string]any, common.ErrorCode, error)
 }
 
 // queryTranslator translates the query into the tool's cross_languages.
@@ -48,7 +45,7 @@ type queryTranslator interface {
 	) (string, error)
 }
 
-// MemoryAdapter exposes MemoryService.SearchMessage through the agent tool's
+// MemoryAdapter exposes MemoryService.SearchMessages through the agent tool's
 // retrieval interface.
 type MemoryAdapter struct {
 	svc        memoryMessageSearcher
@@ -116,19 +113,15 @@ func (a *MemoryAdapter) Search(
 	if req.KeywordsSimilarityWeight != nil {
 		keywordWeight = *req.KeywordsSimilarityWeight
 	}
-	filter := map[string]any{"memory_id": memoryIDs}
-	if user := strings.TrimSpace(req.UserID); user != "" {
-		filter["user_id"] = user
+	searchReq := service.MemorySearchRequest{
+		MemoryIDs:                memoryIDs,
+		Query:                    query,
+		Limit:                    req.TopN,
+		UserID:                   strings.TrimSpace(req.UserID),
+		KeywordsSimilarityWeight: &keywordWeight,
+		SimilarityThreshold:      req.SimilarityThreshold,
 	}
-	params := map[string]any{
-		"query":                      query,
-		"keywords_similarity_weight": keywordWeight,
-		"top_n":                      req.TopN,
-	}
-	if req.SimilarityThreshold != nil {
-		params["similarity_threshold"] = *req.SimilarityThreshold
-	}
-	messages, _, err := a.svc.SearchMessage(ctx, filter, params)
+	messages, _, err := a.svc.SearchMessages(ctx, searchReq)
 	if err != nil {
 		return nil, err
 	}

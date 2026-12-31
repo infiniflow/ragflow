@@ -32,8 +32,10 @@ package component
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
+	"math/big"
 	"strconv"
 	"strings"
 
@@ -387,64 +389,85 @@ func evaluateClause(clause map[string]any, state *runtime.CanvasState) (bool, er
 
 	right := clause["right"]
 	lv := leftValue(left, state)
+	switch op {
+	case "==":
+		return equalFoldValues(preserveFloat64Operand(left, state, lv), right), nil
+	case "!=":
+		return !equalFoldValues(preserveFloat64Operand(left, state, lv), right), nil
+	case ">", "<", ">=", "<=":
+		return evaluateSwitchOrderedComparison(op, preserveFloat64Operand(left, state, lv), right), nil
+	case "contains", "not contains", "start with", "end with":
+		return evaluateSwitchStringOperator(op, lv, right), nil
+	}
+	return false, fmt.Errorf("unknown operator %q", op)
+}
 
+// preserveFloat64Operand keeps a sole float64 reference's binary value:
+// rendering it as text writes the shortest decimal form, which can denote a
+// different number.
+func preserveFloat64Operand(left string, state *runtime.CanvasState, fallback any) any {
+	match := runtime.VarRefPattern.FindStringSubmatch(left)
+	if len(match) <= 1 || match[0] != left {
+		return fallback
+	}
+	value, err := state.GetVar(match[1])
+	if err != nil {
+		return fallback
+	}
+	if f, ok := value.(float64); ok && !math.IsNaN(f) && !math.IsInf(f, 0) {
+		return f
+	}
+	return fallback
+}
+
+func evaluateSwitchOrderedComparison(op string, lv, right any) bool {
+	// An operand that does not parse as a number makes the clause a
+	// non-match instead of an error: the comparison value comes
+	// straight from the condition config and defaults to "" (the
+	// component's check() only requires a branch target), so a
+	// numeric variable against an empty or text value used to abort
+	// the whole canvas run. Falling through to the next condition or
+	// the else targets matches how the string operators already
+	// tolerate unparseable operands.
+	cmp, ok := compareSwitchNumbers(lv, right)
+	if !ok {
+		return false
+	}
+	switch op {
+	case ">":
+		return cmp > 0
+	case "<":
+		return cmp < 0
+	case ">=":
+		return cmp >= 0
+	default:
+		return cmp <= 0
+	}
+}
+
+func evaluateSwitchStringOperator(op string, lv, right any) bool {
 	// For the four string operators, coerce nil on either side to "".
 	// In Python this avoids AttributeError on `.lower()`; in Go there's
 	// no crash (fmt renders nil as "<nil>"), but Python's semantic —
 	// where "foo" contains None is True — diverges from Go's "<nil>"
 	// rendering. Coercing to "" aligns the Go port with Python.
-	if op == "contains" || op == "not contains" || op == "start with" || op == "end with" {
-		if lv == nil {
-			lv = ""
-		}
-		if right == nil {
-			right = ""
-		}
+	if lv == nil {
+		lv = ""
 	}
-
+	if right == nil {
+		right = ""
+	}
+	ls, rs := fmt.Sprintf("%v", lv), fmt.Sprintf("%v", right)
 	switch op {
-	case "==":
-		return equalFoldValues(lv, right), nil
-	case "!=":
-		return !equalFoldValues(lv, right), nil
 	case "contains":
-		ls, rs := fmt.Sprintf("%v", lv), fmt.Sprintf("%v", right)
-		return common.ContainsFold(ls, rs), nil
+		return common.ContainsFold(ls, rs)
 	case "not contains":
-		ls, rs := fmt.Sprintf("%v", lv), fmt.Sprintf("%v", right)
-		return !common.ContainsFold(ls, rs), nil
+		return !common.ContainsFold(ls, rs)
 	case "start with":
-		ls, rs := fmt.Sprintf("%v", lv), fmt.Sprintf("%v", right)
-		return strings.HasPrefix(strings.ToLower(ls), strings.ToLower(rs)), nil
-	case "end with":
-		ls, rs := fmt.Sprintf("%v", lv), fmt.Sprintf("%v", right)
-		return strings.HasSuffix(strings.ToLower(ls), strings.ToLower(rs)), nil
-	case ">", "<", ">=", "<=":
-		// An operand that does not parse as a number makes the clause a
-		// non-match instead of an error: the comparison value comes
-		// straight from the condition config and defaults to "" (the
-		// component's check() only requires a branch target), so a
-		// numeric variable against an empty or text value used to abort
-		// the whole canvas run. Falling through to the next condition or
-		// the else targets matches how the string operators already
-		// tolerate unparseable operands.
-		ln, lok := numericize(lv)
-		rn, rok := numericize(right)
-		if !lok || !rok {
-			return false, nil
-		}
-		switch op {
-		case ">":
-			return ln > rn, nil
-		case "<":
-			return ln < rn, nil
-		case ">=":
-			return ln >= rn, nil
-		default:
-			return ln <= rn, nil
-		}
+		return strings.HasPrefix(strings.ToLower(ls), strings.ToLower(rs))
+	default:
+		return strings.HasSuffix(strings.ToLower(ls), strings.ToLower(rs))
 	}
-	return false, fmt.Errorf("unknown operator %q", op)
 }
 
 // leftValue resolves a {{...}} reference against state. References
@@ -508,12 +531,96 @@ func equalFoldValues(a, b any) bool {
 	// Numeric strings should still numeric-compare (so "1" == 1 holds
 	// at the DSL level), but otherwise fall back to case-folded string
 	// compare.
-	if an, ok := numericize(as); ok {
-		if bn, ok2 := numericize(bs); ok2 {
-			return an == bn
+	if _, ok := numericize(as); ok {
+		if _, ok2 := numericize(bs); ok2 {
+			// Keep float64 operands as they are: %v renders their shortest
+			// decimal form, which need not be the binary value that the
+			// ordered operators compare.
+			left, right := any(as), any(bs)
+			if _, ok := a.(float64); ok {
+				left = a
+			}
+			if _, ok := b.(float64); ok {
+				right = b
+			}
+			cmp, _ := compareSwitchNumbers(left, right)
+			return cmp == 0
 		}
 	}
 	return strings.EqualFold(as, bs)
+}
+
+// compareSwitchNumbers orders two Switch operands numerically. ok is false
+// when either operand is not a finite number, which ordered operators treat
+// as a non-match.
+//
+// numericize rounds through float64, so distinct integers from 2^53 on can
+// compare equal (and an ordered comparison of neighbours then reports no
+// difference). When the float64 values are equal and at least that large,
+// the exact decimal values decide the order instead. Float rounding is
+// monotonic, so operands whose float64 values already differ keep that order.
+func compareSwitchNumbers(a, b any) (int, bool) {
+	af, aok := switchNumericFloat(a)
+	bf, bok := switchNumericFloat(b)
+	if !aok || !bok {
+		return 0, false
+	}
+	switch {
+	case af < bf:
+		return -1, true
+	case af > bf:
+		return 1, true
+	}
+	if math.Abs(af) >= 1<<53 {
+		ar, br := exactSwitchNumber(a), exactSwitchNumber(b)
+		if ar != nil && br != nil {
+			return ar.Cmp(br), true
+		}
+	}
+	return 0, true
+}
+
+// switchNumericFloat applies numericize, and also accepts the integer kinds
+// numericize leaves out: json.Number, which checkpoint restore keeps for
+// integers outside float64's safe range, and uint64.
+func switchNumericFloat(v any) (float64, bool) {
+	switch x := v.(type) {
+	case json.Number:
+		return numericize(x.String())
+	case uint64:
+		return numericize(strconv.FormatUint(x, 10))
+	}
+	return numericize(v)
+}
+
+// maxExactSwitchLiteral bounds the cost of exact rational parsing. Longer
+// literals keep the float64 comparison.
+const maxExactSwitchLiteral = 512
+
+// exactSwitchNumber returns the exact value of a Switch operand that
+// switchNumericFloat accepted. Numeric strings are parsed as decimals;
+// other kinds go through runtime.ExactNumberRatio. It returns nil when the
+// value cannot be represented exactly, so the caller keeps the float64 result.
+func exactSwitchNumber(v any) *big.Rat {
+	switch x := v.(type) {
+	case string:
+		if len(x) > maxExactSwitchLiteral {
+			return nil
+		}
+		ratio, ok := new(big.Rat).SetString(x)
+		if !ok {
+			return nil
+		}
+		return ratio
+	case json.Number:
+		if len(x) > maxExactSwitchLiteral {
+			return nil
+		}
+		return runtime.ExactNumberRatio(x)
+	case uint64:
+		return new(big.Rat).SetUint64(x)
+	}
+	return runtime.ExactNumberRatio(v)
 }
 
 // numericize attempts to convert v to float64. Returns ok=false if v

@@ -369,7 +369,7 @@
                     "is_tools": false
                 },
                 {
-                    "llm_name": "whisper-1",
+                    "llm_name": "gpt-transcribe",
                     "tags": "SPEECH2TEXT",
                     "max_tokens": 26214400,
                     "model_type": "speech2text",
@@ -3687,6 +3687,14 @@
             "status": "1",
             "llm": [],
             "url": "https://api.airub.ru/v1"
+        },
+        {
+            "name": "Flatkey",
+            "logo": "",
+            "tags": "LLM,IMAGE2TEXT",
+            "status": "1",
+            "llm": [],
+            "url": "https://router.flatkey.ai/v1"
         },
         {
             "name": "Ainestra Cloud",

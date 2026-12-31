@@ -149,7 +149,7 @@ The image contains Go DeepDoc weights, tokenizer assets, and the BPE table. Deep
 >   # System libs mirror setup_cgo_env in build.sh for darwin: the frameworks are
 >   # required by ONNX Runtime's Core ML / system integrations, and -liconv /
 >   # -lresolv back the string/network code paths the static archive references.
->   SYS_LIBS="-framework CoreGraphics -framework CoreFoundation \
+>   SYS_LIBS="-Wl,-no_compact_unwind -framework CoreGraphics -framework CoreFoundation \
 >     -framework Security -framework SystemConfiguration \
 >     -framework Foundation \
 >     -liconv -lresolv -lm -lpthread -ldl -lutil -lc -lc++"

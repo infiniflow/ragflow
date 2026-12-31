@@ -44,7 +44,7 @@ func TestAnySearchLiveProvider(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			logs := captureAnySearchLogs(t, zapcore.InfoLevel)
+			logs := captureServiceLogs(t, zapcore.InfoLevel)
 			const query = "What is the capital of France?"
 			var response struct {
 				Code      *int   `json:"code"`

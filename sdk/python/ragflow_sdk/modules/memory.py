@@ -16,6 +16,18 @@
 
 from .base import Base
 
+# Optional model bindings returned by the memory endpoints. The server omits
+# each field when it is unset (Go `omitempty`), so absence in a full response
+# means the binding was cleared, not that it is unknown.
+_MODEL_ID_FIELDS = (
+    "tenant_embd_id",
+    "tenant_llm_id",
+    "decision_id",
+    "tenant_decision_id",
+    "rerank_id",
+    "tenant_rerank_id",
+)
+
 
 class Memory(Base):
     def __init__(self, rag, res_dict):
@@ -29,6 +41,8 @@ class Memory(Base):
         self.storage_type = "table"
         self.embd_id = ""
         self.llm_id = ""
+        for field in _MODEL_ID_FIELDS:
+            setattr(self, field, None)
         self.permissions = "me"
         self.description = ""
         self.memory_size = 5 * 1024 * 1024
@@ -41,12 +55,23 @@ class Memory(Base):
                 res_dict.pop(k)
         super().__init__(rag, res_dict)
 
+    def _refresh_from_response(self, data):
+        if not data:
+            # A null or empty payload carries no configuration to merge;
+            # keep the current values instead of clearing them.
+            return
+        # Clear model bindings the response omits before merging, so a
+        # binding removed server-side cannot linger on this object.
+        for field in _MODEL_ID_FIELDS:
+            setattr(self, field, data.get(field))
+        self._update_from_dict(self.rag, data)
+
     def update(self, update_dict: dict):
         res = self.put(f"/memories/{self.id}", update_dict)
         res = res.json()
         if res.get("code") != 0:
             raise Exception(res["message"])
-        self._update_from_dict(self.rag, res.get("data", {}))
+        self._refresh_from_response(res.get("data"))
         return self
 
     def get_config(self):
@@ -54,10 +79,10 @@ class Memory(Base):
         res = res.json()
         if res.get("code") != 0:
             raise Exception(res["message"])
-        self._update_from_dict(self.rag, res.get("data", {}))
+        self._refresh_from_response(res.get("data"))
         return self
 
-    def list_memory_messages(self, agent_id: str | list[str] = None, keywords: str = None, page: int = 1, page_size: int = 50):
+    def list_memory_messages(self, agent_id: str | list[str] | None = None, keywords: str | None = None, page: int = 1, page_size: int = 50):
         params = {"agent_id": agent_id, "keywords": keywords, "page": page, "page_size": page_size}
         res = self.get(f"/memories/{self.id}", params)
         res = res.json()

@@ -152,6 +152,7 @@ export enum LLMFactory {
   AMDTokenLab = 'AMD Token Lab',
   BF16 = 'BF16',
   Airub = 'airub',
+  Flatkey = 'Flatkey',
   AinestraCloud = 'Ainestra Cloud',
 }
 
@@ -284,6 +285,7 @@ export const IconMap = {
   [LLMFactory.AMDTokenLab]: 'amd-tokenlab',
   [LLMFactory.BF16]: 'bf16',
   [LLMFactory.Airub]: 'airub',
+  [LLMFactory.Flatkey]: 'flatkey',
   [LLMFactory.AinestraCloud]: 'ainestra',
 };
 
@@ -367,6 +369,8 @@ export const APIMapUrl = {
     'https://developer.amd.com.cn/login?source=W0f8Cqd9b&returnUrl=https%3A%2F%2Fdeveloper.amd.com.cn%2Fradeon%2Ftokenfactory',
   [LLMFactory.BF16]: 'https://bf16.ai/dashboard/keys',
   [LLMFactory.Airub]: 'https://airub.ru/connect',
+  [LLMFactory.Flatkey]:
+    'https://console.flatkey.ai/sign-up?redirect=/keys&utm_source=ragflow',
   [LLMFactory.AinestraCloud]:
     'https://ainestracloud.com/?utm_source=ragflow&utm_medium=provider',
   [LLMFactory.MWS]:

@@ -192,7 +192,10 @@ func dispatchPDFBackend(ctx context.Context, db *gorm.DB, filename string, binar
 		}
 		// A soft backend (SoMark) with no tenant instance falls through.
 	}
-	vision := resolveVisionBackend(ctx, db, tenantID, setup)
+	vision, err := resolveVisionBackend(ctx, db, tenantID, setup)
+	if err != nil {
+		return parser.ParseResult{}, true, err
+	}
 	if vision == nil {
 		return parser.ParseResult{}, false, nil
 	}
@@ -200,83 +203,51 @@ func dispatchPDFBackend(ctx context.Context, db *gorm.DB, filename string, binar
 }
 
 func dispatchMonkeyOCRv2PDF(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID string, setup schema.ParserSetup, modelRef string) (parser.ParseResult, error) {
-	// Group failover: resolution and endpoint setup run once per attempt and
-	// their errors are terminal; only the parse-request invocation failure
-	// flips a gp- reference's current member inactive and replays once.
 	type monkeyOCRv2Target struct {
 		baseURL string
 		timeout time.Duration
-		// modelName: the model (a gp- member when modelRef is a gp- group)
-		// the endpoint was resolved from; empty when the endpoint came from
-		// setup/environment configuration, in which case no member is
-		// invoked and none may be flipped.
-		modelName string
-		modelID   string
-		// fromGroup: the endpoint was resolved from the gp- group member.
-		// When the gp- resolution failed and parsing fell back to the
-		// setup/environment URL, the request never reaches a member, so its
-		// failures must not flip one — and would flip a freshly re-picked
-		// member on every retry.
-		fromGroup bool
+		modelID string
 	}
 	resolveTarget := func(ctx context.Context) (*monkeyOCRv2Target, error) {
-		baseURL := strings.TrimRight(getStringOr(setup, "monkeyocrv2_server_url", os.Getenv(common.EnvMonkeyOCRv2ServerURL)), "/")
-		timeout := monkeyOCRv2RequestTimeout(setup, nil)
-		memberResolved := false
-		resolvedMemberName := ""
-		resolvedMemberID := ""
+		// Only engine-only configurations may use a deployment-wide URL.
+		baseURL := ""
+		if modelRef == "" {
+			baseURL = strings.TrimRight(getStringOr(setup, "monkeyocrv2_server_url", os.Getenv(common.EnvMonkeyOCRv2ServerURL)), "/")
+		} else if strings.TrimSpace(tenantID) == "" {
+			return nil, fmt.Errorf("parser: selected MonkeyOCRv2 model requires tenant_id")
+		}
+		target := &monkeyOCRv2Target{baseURL: baseURL, timeout: monkeyOCRv2RequestTimeout(setup, nil)}
 		if tenantID != "" {
 			var driver modelModule.ModelDriver
 			var apiConfig *modelModule.APIConfig
 			var err error
 			if modelRef != "" {
-				driver, resolvedMemberName, resolvedMemberID, apiConfig, _, err = resolveModelConfig(ctx, db, tenantID, entity.ModelTypeOCR, modelRef)
+				driver, _, target.modelID, apiConfig, _, err = resolveModelConfig(ctx, db, tenantID, entity.ModelTypeOCR, modelRef)
 			} else {
-				driver, resolvedMemberName, resolvedMemberID, apiConfig, _, err = resolveTenantOCRModelByProvider(ctx, db, tenantID, "MonkeyOCRv2")
+				driver, _, target.modelID, apiConfig, _, err = resolveTenantOCRModelByProvider(ctx, db, tenantID, "MonkeyOCRv2")
 			}
 			if err == nil {
 				if !strings.EqualFold(driver.Name(), "monkeyocrv2") {
 					return nil, fmt.Errorf("parser: MonkeyOCRv2 requires a MonkeyOCRv2 OCR model; found %q", driver.Name())
 				}
 				if apiConfig != nil && apiConfig.BaseURL != nil && strings.TrimSpace(*apiConfig.BaseURL) != "" {
-					baseURL = strings.TrimRight(*apiConfig.BaseURL, "/")
-				} else if configuredURL := modelModule.ProviderJSONConfigValueFromAPIConfig(apiConfig, "monkeyocrv2_server_url"); configuredURL != "" {
-					baseURL = strings.TrimRight(configuredURL, "/")
+					target.baseURL = strings.TrimRight(strings.TrimSpace(*apiConfig.BaseURL), "/")
+				} else if configuredURL := modelModule.ProviderJSONConfigValueFromAPIConfig(apiConfig, "monkeyocrv2_server_url", common.EnvMonkeyOCRv2ServerURL); configuredURL != "" {
+					target.baseURL = strings.TrimRight(configuredURL, "/")
 				}
-				timeout = monkeyOCRv2RequestTimeout(setup, apiConfig)
-				memberResolved = true
-			} else if baseURL == "" {
+				target.timeout = monkeyOCRv2RequestTimeout(setup, apiConfig)
+			} else if target.baseURL == "" {
 				return nil, fmt.Errorf("parser: MonkeyOCRv2 model: %w", err)
 			}
 		}
-		if baseURL == "" {
-			return nil, fmt.Errorf("parser: MonkeyOCRv2 requires monkeyocrv2_server_url or MONKEYOCRV2_SERVER_URL")
+		if target.baseURL == "" {
+			return nil, fmt.Errorf("parser: missing MonkeyOCRv2 server URL")
 		}
-		_, refIsGroup := common.ParseGroupModelRef(modelRef)
-		if !memberResolved {
-			resolvedMemberName = ""
-			resolvedMemberID = ""
-		}
-		return &monkeyOCRv2Target{baseURL: baseURL, timeout: timeout, modelName: resolvedMemberName, modelID: resolvedMemberID, fromGroup: refIsGroup && memberResolved}, nil
+		return target, nil
 	}
 
 	var result parser.ParseResult
-	var attemptTarget *monkeyOCRv2Target
-	// Only flip while the failed invocation actually targeted the resolved
-	// group member; a fallback to the setup/environment URL says nothing
-	// about any member's health.
-	failoverCanRetry := func(err error) bool {
-		return attemptTarget != nil && attemptTarget.fromGroup && ocrFailoverCanRetry(err)
-	}
-	err := dao.InvokeWithGroupFailover(ctx, db, tenantID, entity.ModelTypeOCR, modelRef,
-		func(ctx context.Context) (*monkeyOCRv2Target, error) {
-			attemptTarget = nil
-			target, rerr := resolveTarget(ctx)
-			if rerr == nil {
-				attemptTarget = target
-			}
-			return target, rerr
-		}, nil,
+	err := dao.InvokeWithGroupFailover(ctx, db, tenantID, entity.ModelTypeOCR, modelRef, resolveTarget, nil,
 		func(ctx context.Context, target *monkeyOCRv2Target) error {
 			zipBytes, invErr := monkeyOCRv2ParseRequest(ctx, target.baseURL+"/parse", filename, binary, target.timeout)
 			if invErr != nil {
@@ -290,7 +261,7 @@ func dispatchMonkeyOCRv2PDF(ctx context.Context, db *gorm.DB, filename string, b
 			res.Warnings = append(res.Warnings, budget.Warnings()...)
 			result = res
 			return nil
-		}, func(t *monkeyOCRv2Target) string { return t.modelID }, failoverCanRetry)
+		}, func(t *monkeyOCRv2Target) string { return t.modelID }, ocrFailoverCanRetry)
 	if err != nil {
 		return parser.ParseResult{}, err
 	}
@@ -1487,36 +1458,13 @@ func appendMineruGeometryWarning(res *parser.ParseResult, err error) {
 	}
 }
 
-func isMonkeyOCRPDFSelector(method, layoutLower string) bool {
-	methodLower := strings.ToLower(strings.TrimSpace(method))
-	if strings.Contains(methodLower, "@monkeyocrv2") || strings.HasPrefix(methodLower, "monkeyocrv2") {
-		return false
-	}
-	if strings.Contains(layoutLower, "@monkeyocrv2") || strings.HasPrefix(layoutLower, "monkeyocrv2") {
-		return false
-	}
-	if methodLower == "monkeyocr" || strings.HasSuffix(methodLower, "@monkeyocr") {
-		return true
-	}
-	return selectorNamesParser(layoutLower, true, parserPrefix("monkeyocr"))
-}
-
 var resolveMonkeyOCRModelForDispatch = defaultResolveMonkeyOCRModelForDispatch
 
 func defaultResolveMonkeyOCRModelForDispatch(ctx context.Context, db *gorm.DB, tenantID, modelID string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
 	modelID = strings.TrimSpace(modelID)
-	if modelID != "" && !strings.Contains(modelID, "@") {
-		resolved, err := resolveModelConfigByRef(ctx, db, tenantID, entity.ModelTypeOCR, modelID)
-		if err != nil {
-			return nil, "", "", nil, err
-		}
-		return resolved.driver, resolved.model.ModelName, resolved.model.ID, resolved.apiConfig, nil
-	}
 	if modelID != "" {
-		// Composite "model@instance@provider" reference: never resolves
-		// through a group, so there is no member identity to carry.
-		driver, modelName, _, apiConfig, _, err := resolveModelConfig(ctx, db, tenantID, entity.ModelTypeOCR, modelID)
-		return driver, modelName, "", apiConfig, err
+		driver, modelName, memberID, apiConfig, _, err := resolveModelConfig(ctx, db, tenantID, entity.ModelTypeOCR, modelID)
+		return driver, modelName, memberID, apiConfig, err
 	}
 	driver, modelName, memberID, apiConfig, _, err := resolveTenantOCRModelByProvider(ctx, db, tenantID, "MonkeyOCR")
 	return driver, modelName, memberID, apiConfig, err
@@ -1539,6 +1487,86 @@ func defaultIsMonkeyOCRLayoutModelID(ctx context.Context, db *gorm.DB, tenantID,
 	return strings.EqualFold(driver.Name(), "monkeyocr")
 }
 
+type monkeyOCRTarget struct {
+	apiURL      string
+	apiKeyRaw   string
+	parseMethod string
+	mineruLang  string
+	backend     string
+	serverURL   string
+	extraction  mineruExtractionOptions
+	timeout     time.Duration
+	modelID     string // Exact member resolved for this attempt.
+}
+
+func resolveMonkeyOCRTarget(ctx context.Context, db *gorm.DB, tenantID, modelID string, setup schema.ParserSetup) (*monkeyOCRTarget, error) {
+	driver, _, memberID, apiConfig, err := resolveMonkeyOCRModelForDispatch(ctx, db, tenantID, modelID)
+	if err != nil {
+		return nil, fmt.Errorf("parser: MonkeyOCR model: %w", err)
+	}
+	if !strings.EqualFold(driver.Name(), "monkeyocr") {
+		return nil, fmt.Errorf(
+			"parser: MonkeyOCR requires a MonkeyOCR OCR model; found %q", driver.Name())
+	}
+
+	apiKeyRaw := ""
+	if apiConfig != nil && apiConfig.ApiKey != nil {
+		apiKeyRaw = *apiConfig.ApiKey
+	}
+	baseURL := ""
+	if modelID == "" {
+		baseURL = strings.TrimSpace(common.GetEnv(common.EnvMonkeyOCRAPIServer))
+	}
+	if apiConfig != nil && apiConfig.BaseURL != nil {
+		if v := strings.TrimSpace(*apiConfig.BaseURL); v != "" {
+			baseURL = v
+		}
+	}
+	if configured := modelModule.ProviderJSONConfigValueFromAPIConfig(apiConfig, "monkeyocr_apiserver", common.EnvMonkeyOCRAPIServer); configured != "" {
+		baseURL = configured
+	}
+	if baseURL == "" {
+		return nil, fmt.Errorf(
+			"parser: MonkeyOCR requires MONKEYOCR_APISERVER or a tenant MonkeyOCR OCR model URL")
+	}
+	apiURL := strings.TrimRight(baseURL, "/") + "/file_parse"
+
+	// parse_method in setup selects the dispatch path; the /file_parse API mode
+	// is monkeyocr_parse_method (auto, txt, ocr), mirroring mineru_parse_method.
+	parseMethod := mineruAPIParseMethod(getStringOr(setup, "monkeyocr_parse_method", ""))
+	lang := getStringOr(setup, "lang", "")
+	if lang == "" {
+		lang = getStringOr(setup, "monkeyocr_lang", "Chinese")
+	}
+	mineruLang := mineruLangCode(lang)
+	backend := modelModule.ResolveMinerUBackend(getStringOr(setup, "monkeyocr_backend", "vlm-engine"), apiKeyRaw)
+	if configured := modelModule.ProviderJSONConfigValueFromAPIConfig(apiConfig, "monkeyocr_backend", common.EnvMonkeyOCRBackend); configured != "" {
+		backend = modelModule.ResolveMinerUBackend(configured, apiKeyRaw)
+	}
+	serverURL := modelModule.ResolveMinerUServerURL(getStringOr(setup, "monkeyocr_server_url", ""), apiKeyRaw)
+	if configured := modelModule.ProviderJSONConfigValueFromAPIConfig(apiConfig, "monkeyocr_server_url", common.EnvMonkeyOCRServerURL); configured != "" {
+		serverURL = modelModule.ResolveMinerUServerURL(configured, apiKeyRaw)
+	}
+	if err := modelModule.ValidateMinerUConfig(backend, serverURL); err != nil {
+		return nil, err
+	}
+
+	// The MonkeyOCR adapter fronts the same MinerU-compatible /file_parse API,
+	// so it shares the MinerU timeout resolution (default 30m) that
+	// mineruStreamParse was already written against.
+	return &monkeyOCRTarget{
+		apiURL:      apiURL,
+		apiKeyRaw:   apiKeyRaw,
+		parseMethod: parseMethod,
+		mineruLang:  mineruLang,
+		backend:     backend,
+		serverURL:   serverURL,
+		extraction:  mineruExtractionOptions{formulaEnable: true, tableEnable: true},
+		timeout:     mineruRequestTimeout(setup, apiConfig),
+		modelID:     memberID,
+	}, nil
+}
+
 // dispatchMonkeyOCRPDF submits a PDF to the tenant's MonkeyOCR adapter
 // (MinerU-compatible /file_parse ZIP) and returns markdown sections.
 func dispatchMonkeyOCRPDF(
@@ -1550,93 +1578,13 @@ func dispatchMonkeyOCRPDF(
 	setup schema.ParserSetup,
 	modelID string,
 ) (parser.ParseResult, error) {
-	// Group failover: resolution and endpoint/config setup run once per
-	// attempt and their errors are terminal; only the stream-parse invocation
-	// failure flips a gp- reference's current member inactive and replays.
-	type monkeyOCRTarget struct {
-		apiURL      string
-		apiKeyRaw   string
-		parseMethod string
-		mineruLang  string
-		backend     string
-		serverURL   string
-		extraction  mineruExtractionOptions
-		timeout     time.Duration
-		// modelName: the model (a gp- member when modelID is a gp- group)
-		// the endpoint was resolved from; the flip retires exactly this
-		// member, never a re-picked one.
-		modelName string
-		modelID   string
-	}
-	resolveTarget := func(ctx context.Context) (*monkeyOCRTarget, error) {
-		driver, modelName, modelID, apiConfig, err := resolveMonkeyOCRModelForDispatch(ctx, db, tenantID, modelID)
-		if err != nil {
-			return nil, fmt.Errorf("parser: MonkeyOCR model: %w", err)
-		}
-		if !strings.EqualFold(driver.Name(), "monkeyocr") {
-			return nil, fmt.Errorf(
-				"parser: MonkeyOCR requires a MonkeyOCR OCR model; found %q", driver.Name())
-		}
-
-		apiKeyRaw := ""
-		if apiConfig != nil && apiConfig.ApiKey != nil {
-			apiKeyRaw = *apiConfig.ApiKey
-		}
-		baseURL := strings.TrimSpace(common.GetEnv(common.EnvMonkeyOCRAPIServer))
-		if apiConfig != nil && apiConfig.BaseURL != nil {
-			if v := strings.TrimSpace(*apiConfig.BaseURL); v != "" {
-				baseURL = v
-			}
-		}
-		if configured := modelModule.ProviderJSONConfigValueFromAPIConfig(apiConfig, "monkeyocr_apiserver", common.EnvMonkeyOCRAPIServer); configured != "" {
-			baseURL = configured
-		}
-		if baseURL == "" {
-			return nil, fmt.Errorf(
-				"parser: MonkeyOCR requires MONKEYOCR_APISERVER or a tenant MonkeyOCR OCR model URL")
-		}
-		apiURL := strings.TrimRight(baseURL, "/") + "/file_parse"
-
-		// parse_method in setup selects the dispatch path; the /file_parse API mode
-		// is monkeyocr_parse_method (auto, txt, ocr), mirroring mineru_parse_method.
-		parseMethod := mineruAPIParseMethod(getStringOr(setup, "monkeyocr_parse_method", ""))
-		lang := getStringOr(setup, "lang", "")
-		if lang == "" {
-			lang = getStringOr(setup, "monkeyocr_lang", "Chinese")
-		}
-		mineruLang := mineruLangCode(lang)
-		backend := modelModule.ResolveMinerUBackend(getStringOr(setup, "monkeyocr_backend", "vlm-engine"), apiKeyRaw)
-		if configured := modelModule.ProviderJSONConfigValueFromAPIConfig(apiConfig, "monkeyocr_backend", common.EnvMonkeyOCRBackend); configured != "" {
-			backend = modelModule.ResolveMinerUBackend(configured, apiKeyRaw)
-		}
-		serverURL := modelModule.ResolveMinerUServerURL(getStringOr(setup, "monkeyocr_server_url", ""), apiKeyRaw)
-		if configured := modelModule.ProviderJSONConfigValueFromAPIConfig(apiConfig, "monkeyocr_server_url", common.EnvMonkeyOCRServerURL); configured != "" {
-			serverURL = modelModule.ResolveMinerUServerURL(configured, apiKeyRaw)
-		}
-		if err := modelModule.ValidateMinerUConfig(backend, serverURL); err != nil {
-			return nil, err
-		}
-
-		// The MonkeyOCR adapter fronts the same MinerU-compatible /file_parse API,
-		// so it shares the MinerU timeout resolution (default 30m) that
-		// mineruStreamParse was already written against.
-		return &monkeyOCRTarget{
-			apiURL:      apiURL,
-			apiKeyRaw:   apiKeyRaw,
-			parseMethod: parseMethod,
-			mineruLang:  mineruLang,
-			backend:     backend,
-			serverURL:   serverURL,
-			extraction:  mineruExtractionOptions{formulaEnable: true, tableEnable: true},
-			timeout:     mineruRequestTimeout(setup, apiConfig),
-			modelName:   modelName,
-			modelID:     modelID,
-		}, nil
-	}
-
+	// Resolve a fresh target for each group attempt. Configuration failures
+	// must stop before the stream invocation and its failover handling.
 	var result parser.ParseResult
 	err := dao.InvokeWithGroupFailover(ctx, db, tenantID, entity.ModelTypeOCR, modelID,
-		resolveTarget, nil,
+		func(ctx context.Context) (*monkeyOCRTarget, error) {
+			return resolveMonkeyOCRTarget(ctx, db, tenantID, modelID, setup)
+		}, nil,
 		func(ctx context.Context, target *monkeyOCRTarget) error {
 			zipBytes, invErr := mineruStreamParse(ctx, target.apiURL, target.apiKeyRaw, binary, target.parseMethod, target.mineruLang, target.backend, target.serverURL, target.extraction, target.timeout)
 			if invErr != nil {
@@ -1815,51 +1763,123 @@ func paddleOCRRequestTimeout(setup schema.ParserSetup, apiConfig *modelModule.AP
 // A composite selector carries the provider. A UUID must be resolved in its tenant.
 var selectedPDFOCRProvider = defaultSelectedPDFOCRProvider
 
-func defaultSelectedPDFOCRProvider(ctx context.Context, db *gorm.DB, tenantID, selector string) string {
-	selector = strings.TrimSpace(selector)
-	var name string
+func resolvePDFOCRSelector(ctx context.Context, db *gorm.DB, tenantID, selector string) (modelName, instanceName, providerName string, err error) {
 	if strings.Contains(selector, "@") {
-		_, _, provider, err := common.ParseCompositeModelName(selector)
-		if err != nil {
-			return ""
-		}
-		name = provider
-	} else {
-		if db == nil || tenantID == "" || selector == "" {
-			return ""
-		}
+		return common.ParseCompositeModelName(selector)
+	}
+	if db == nil || tenantID == "" || selector == "" {
+		return "", "", "", nil
+	}
+	if _, group := common.ParseGroupModelRef(selector); group {
 		resolved, err := resolveModelConfigByRef(ctx, db, tenantID, entity.ModelTypeOCR, selector)
 		if err != nil {
-			// A disabled whole-page OCR model still identifies its provider. Keep
-			// its reference out of generic VLM dispatch.
-			_, provider, lookupErr := lookupTenantModelForDispatch(ctx, db, tenantID, selector)
-			if lookupErr == nil {
-				return explicitPDFOCRProvider(modelModule.CatalogProviderName(provider.ProviderName))
-			}
-			return ""
+			return "", "", "", nil
 		}
-		name = resolved.driver.Name()
+		return "", "", resolved.driver.Name(), nil
+	}
+
+	// For a UUID, distinguish a successful non-OCR lookup from a failed one.
+	// Dispatch validates the active model and instance before using credentials.
+	model, provider, err := lookupTenantModelForDispatch(ctx, db, tenantID, selector)
+	if err != nil {
+		return "", "", "", fmt.Errorf("look up PDF model %q: %w", selector, err)
+	}
+	// A disabled whole-page OCR model must not fall through to generic VLM dispatch.
+	if !entity.ModelType(model.ModelType).Has(entity.ModelTypeOCR) && explicitPDFOCRProvider(modelModule.CatalogProviderName(provider.ProviderName)) == "" {
+		return "", "", "", nil
+	}
+	return "", "", provider.ProviderName, nil
+}
+
+func defaultSelectedPDFOCRProvider(ctx context.Context, db *gorm.DB, tenantID, selector string) (string, error) {
+	selector = strings.TrimSpace(selector)
+	modelName, instanceName, name, err := resolvePDFOCRSelector(ctx, db, tenantID, selector)
+	if err != nil {
+		return "", err
 	}
 	switch strings.ToLower(modelModule.CatalogProviderName(name)) {
 	case "mistral":
-		// Mistral also serves vision models. A UUID was already resolved as OCR.
+		// Mistral also serves vision models. A UUID already passed the OCR capability check.
 		if strings.Contains(selector, "@") && !modelModule.IsMistralOCRModelReference(selector) {
-			return ""
+			return "", nil
 		}
-		return "Mistral OCR"
+		return "Mistral OCR", nil
+	case "xinference":
+		if modelName != "" {
+			ocr, err := isXinferenceOCRDeployment(ctx, db, tenantID, name, instanceName, modelName)
+			if err != nil {
+				return "", fmt.Errorf("Xinference model %q capability lookup: %w", modelName, err)
+			}
+			if !ocr {
+				return "", nil
+			}
+		}
+		return "Xinference", nil
 	case "minicpm-ocr":
-		return "MiniCPM-OCR"
+		return "MiniCPM-OCR", nil
 	case "nace":
-		return "Nace"
+		return "Nace", nil
 	default:
-		return explicitPDFOCRProvider(name)
+		return explicitPDFOCRProvider(name), nil
 	}
+}
+
+// Xinference UIDs are local to an instance. A vision model can even be named
+// TeleOCR, so an enrolled model's capabilities take priority over the catalog.
+func isXinferenceOCRDeployment(ctx context.Context, db *gorm.DB, tenantID, providerName, instanceName, uid string) (bool, error) {
+	catalogOCR := strings.EqualFold(uid, "TeleOCR")
+	if db == nil || tenantID == "" {
+		return catalogOCR, nil
+	}
+	provider, err := getTenantModelProviderByName(ctx, db, tenantID, providerName)
+	if err != nil {
+		return false, err
+	}
+	instance, err := dao.NewTenantModelInstanceDAO().GetByProviderIDAndInstanceName(ctx, db, provider.ID, instanceName)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !strings.EqualFold(instance.Status, "active") {
+		return false, fmt.Errorf("model instance %q is disabled", instanceName)
+	}
+	models, err := dao.NewTenantModelDAO().GetModelsByProviderIDAndInstanceIDAndModelName(ctx, db, provider.ID, instance.ID, uid)
+	if err != nil {
+		return false, err
+	}
+	if len(models) == 0 {
+		return catalogOCR, nil
+	}
+	return classifyXinferenceOCREnrollment(uid, models)
+}
+
+func classifyXinferenceOCREnrollment(uid string, models []*entity.TenantModel) (bool, error) {
+	var disabledOCR, activeVision bool
+	for _, model := range models {
+		caps := entity.ModelType(model.ModelType)
+		if caps.Has(entity.ModelTypeOCR) {
+			if model.Status == "active" {
+				return true, nil
+			}
+			disabledOCR = true
+		}
+		if model.Status == "active" && caps.Has(entity.ModelTypeImage2Text) {
+			activeVision = true
+		}
+	}
+	// A disabled OCR enrollment must not reach the vision catalog fallback.
+	if disabledOCR && !activeVision {
+		return false, fmt.Errorf("model %q is disabled", uid)
+	}
+	return false, nil
 }
 
 func dispatchSelectedOCRPDF(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID, selector, provider string, setup schema.ParserSetup) (parser.ParseResult, error) {
 	var options *modelModule.OCRConfig
 	switch provider {
-	case "XiaomiOCR", "OvisOCR3", "Nace", "Mistral OCR":
+	case "XiaomiOCR", "OvisOCR3", "Nace", "Mistral OCR", "Xinference":
 		pages, err := utility.NormalizePDFPages(setup["pages"])
 		if err != nil {
 			return parser.ParseResult{}, fmt.Errorf("parser: %s pages: %w", provider, err)

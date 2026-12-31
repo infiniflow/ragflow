@@ -81,7 +81,7 @@ func assertListedModelFeatures(t *testing.T, got ListModelResponse, want expecte
 	}
 }
 
-func assertListedModels(t *testing.T, got []ListModelResponse, want []expectedAinestraModel) {
+func assertAinestraModels(t *testing.T, got []ListModelResponse, want []expectedAinestraModel) {
 	t.Helper()
 	if len(got) != len(want) {
 		t.Fatalf("len(list)=%d, want %d (%v)", len(got), len(want), got)
@@ -126,7 +126,7 @@ func assertAinestraListing(t *testing.T, payload string, want []expectedAinestra
 	if err != nil {
 		t.Fatalf("ListModels: %v", err)
 	}
-	assertListedModels(t, list, want)
+	assertAinestraModels(t, list, want)
 }
 
 func TestAinestraListModelsCatalogFallbackAndDedupe(t *testing.T) {

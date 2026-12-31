@@ -26,6 +26,7 @@ import (
 	syncerconnector "ragflow/internal/syncer/connector"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -410,5 +411,42 @@ func TestLoadFilesystemConnectorUsesColumnRootIdentity(t *testing.T) {
 	}
 	if err := connector.checkVolume(); err != nil {
 		t.Fatalf("check volume after column load: %v", err)
+	}
+}
+
+func TestFilesystemConnectorOpenSyncIgnoresStaleResumeCursor(t *testing.T) {
+	root := newFilesystemTestRoot(t)
+	connector, err := NewFilesystemConnector(map[string]any{"root": root, "root_identity": RootIdentity(root)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Resume cursor points past every file on disk ("todo.md" sorts last). A retry
+	// must still enumerate from the start so files added behind the cursor during
+	// a failed attempt are not skipped until the next periodic cycle.
+	session, err := connector.OpenSync(context.Background(), syncerconnector.SyncRequest{
+		ImportMode: "reference",
+		Resume:     &syncerconnector.SyncCheckpoint{Cursor: "todo.md"},
+		WindowEnd:  time.Now().Add(-time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = session.Close() }()
+
+	got := map[string]bool{}
+	for {
+		batch, err := session.NextBatch(context.Background())
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, doc := range batch.Documents {
+			got[doc.Locator] = true
+		}
+	}
+	if len(got) != 2 || !got["todo.md"] || !got["2024/Q4/report.md"] {
+		t.Fatalf("resumed OpenSync emitted %v, want all 2 files from the start", got)
 	}
 }

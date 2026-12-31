@@ -18,7 +18,7 @@ In the tables below, **No** means manual input is optional; keep any default sho
 
 | Tool Category | Typical Components | Use Case |
 | --- | --- | --- |
-| Web search | Tavily, Google, DuckDuckGo, SearXNG, Keenable, Sofya, Search1API, Perplexity, AnySearch, SpecStream, SearchApi, SerpWiz, Octen, TinyFish, Exa, Gainflow, battle.training, Scrape.do | Retrieve web pages, news, public information, or content from specified sites. |
+| Web search | Tavily, Google, DuckDuckGo, SearXNG, Keenable, Sofya, Search1API, Perplexity, AnySearch, SpecStream, SearchApi, SerpWiz, Octen, TinyFish, Exa, Automatio, Gainflow, battle.training, Scrape.do | Retrieve web pages, news, public information, or content from specified sites. |
 | Academic search | Google Scholar, ArXiv, PubMed, BGPT | Retrieve papers, medical literature, and research materials. |
 | Data and financial queries | Execute SQL, Yahoo Finance, WenCai, Datacircle | Query databases, market data, financial screening results, or GTM API plans and prices. |
 | Content output | Email, Document Generator | Send emails or generate downloadable documents. |
@@ -397,6 +397,34 @@ SerpWiz runs a live Google web search through the [SerpWiz Google Search API](ht
 #### Output Result
 
 `json` contains the returned organic result objects, including `position`, `title`, `url`, `description` and, when known, `date`. `formalized_content` contains citation IDs, titles, URLs, and descriptions for downstream prompts.
+
+### Automatio
+
+Automatio is an AI agent platform. This tool searches the web through the [Automatio API](https://automatio.ai/api-docs) and returns each result with a title, URL, short preview and, when known, a date. The previews are not the text of the pages. As a standalone node, it searches the variable selected in **Query**. When it is added to an Agent as a tool, the Agent writes the query, and the node settings are defaults: the Agent can set the number of results for each call. An API key is required and can be created at [automatio.ai](https://automatio.ai/integrations?tab=api-keys). Each search is charged to the Automatio account.
+
+#### Parameter Description
+
+| Field | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| query | string | Yes | `sys.query` | Variable whose value is searched, such as `sys.query`, a Begin input, an upstream output, or the Iteration item. Only used by a standalone node. |
+| api_key | string | Yes | Empty | Automatio API key, sent as a Bearer token. |
+| country | string | No | Empty | Two-letter country code, such as `us` or `de`. |
+| language | string | No | Empty | Two-letter language code, such as `en` or `de`. |
+| top_n | integer | No | 10 | Default number of results, from 1 to 10. The model can override it with `max_results`, clamped to 1 to 10. |
+
+#### Configuration Example
+
+| Configuration Item | Example Value |
+| --- | --- |
+| Query | `sys.query` |
+| API Key | `<your-automatio-api-key>` |
+| Country | us |
+| Language | en |
+| Top N | 10 |
+
+#### Output Result
+
+`json` contains the returned result objects, with `title`, `url`, `description` and, when known, `date`. `formalized_content` contains citation IDs, titles, URLs, and previews for downstream prompts.
 
 ### Octen
 

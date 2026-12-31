@@ -579,6 +579,37 @@ func ParseSSEStreamTolerant[T any](r io.Reader, onEvent func(event T) error) (do
 	return false, scanner.Err()
 }
 
+// fetchModelList requests a provider's GET /models with the API key and returns
+// the entries of its "data" array. The provider name goes into the error for a
+// missing URL suffix.
+func fetchModelList[T any](ctx context.Context, base *BaseModel, provider string, apiConfig *APIConfig) ([]T, error) {
+	if err := base.APIConfigCheck(apiConfig); err != nil {
+		return nil, err
+	}
+	suffix := strings.Trim(strings.TrimSpace(base.URLSuffix.Models), "/")
+	if suffix == "" {
+		return nil, fmt.Errorf("%s: models URL suffix is not configured", provider)
+	}
+	url, err := base.EndpointURL(apiConfig, suffix)
+	if err != nil {
+		return nil, err
+	}
+	body, err := base.doGetRequest(ctx, url, apiConfig, nonStreamCallTimeout)
+	if err != nil {
+		return nil, err
+	}
+	var list struct {
+		Data []T `json:"data"`
+	}
+	if err = json.Unmarshal(body, &list); err != nil {
+		return nil, fmt.Errorf("failed to parse response: %w", err)
+	}
+	if list.Data == nil {
+		return nil, fmt.Errorf("invalid models list format")
+	}
+	return list.Data, nil
+}
+
 // ParseListModel Parse model list. Empty/whitespace IDs are skipped so
 // upstream typos do not surface as blank entries in the UI.
 //
@@ -757,6 +788,21 @@ func buildChatMessages(messages []Message) []map[string]any {
 		apiMessages[i] = apiMsg
 	}
 	return apiMessages
+}
+
+// attachReasoningContent sends the reasoning of earlier assistant turns back
+// with them. reqBody holds one item for each of messages, as buildRequestBody
+// makes it.
+func attachReasoningContent(reqBody map[string]any, messages []Message) {
+	history, ok := reqBody["messages"].([]map[string]any)
+	if !ok {
+		return
+	}
+	for i, message := range messages {
+		if message.Role == "assistant" && message.ReasoningContent != "" {
+			history[i]["reasoning_content"] = message.ReasoningContent
+		}
+	}
 }
 
 // applyChatToolConfig adds OpenAI-compatible tool configuration to a request.

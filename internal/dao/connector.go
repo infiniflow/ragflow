@@ -373,19 +373,28 @@ func (dao *ConnectorDAO) CancelRunningOrScheduledLogs(ctx context.Context, db *g
 // ScheduleConnectorTasks schedules sync and optional prune tasks for a connector.
 func (dao *ConnectorDAO) ScheduleConnectorTasks(ctx context.Context, db *gorm.DB, connectorID string) ([]string, error) {
 	var taskIDs []string
-	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var connector entity.Connector
-		if err := tx.WithContext(ctx).Where("id = ?", connectorID).First(&connector).Error; err != nil {
-			return err
-		}
-		ids, err := dao.scheduleConnectorTasksTx(ctx, tx, &connector)
-		if err != nil {
-			return err
-		}
-		taskIDs = ids
-		return tx.WithContext(ctx).Model(&entity.Connector{}).
-			Where("id = ?", connectorID).
-			Update("status", string(entity.TaskStatusSchedule)).Error
+	err := RetryWrite(ctx, func() error {
+		return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if tx.Dialector.Name() == "sqlite" {
+				// Acquire the WAL writer before reading so a concurrent writer
+				// cannot turn our first read into a stale snapshot (SQLITE_BUSY).
+				if err := tx.Exec("UPDATE connector SET id = id WHERE id = ?", connectorID).Error; err != nil {
+					return err
+				}
+			}
+			var connector entity.Connector
+			if err := tx.WithContext(ctx).Where("id = ?", connectorID).First(&connector).Error; err != nil {
+				return err
+			}
+			ids, err := dao.scheduleConnectorTasksTx(ctx, tx, &connector)
+			if err != nil {
+				return err
+			}
+			taskIDs = ids
+			return tx.WithContext(ctx).Model(&entity.Connector{}).
+				Where("id = ?", connectorID).
+				Update("status", string(entity.TaskStatusSchedule)).Error
+		})
 	})
 	return taskIDs, err
 }
@@ -397,29 +406,36 @@ func (dao *ConnectorDAO) ScheduleConnectorTasks(ctx context.Context, db *gorm.DB
 // operations keep calling ScheduleConnectorTasks.
 func (dao *ConnectorDAO) ScheduleLocalSourceTasks(ctx context.Context, db *gorm.DB, connectorID string) ([]string, error) {
 	var taskIDs []string
-	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var connector entity.Connector
-		if err := tx.WithContext(ctx).Where("id = ?", connectorID).First(&connector).Error; err != nil {
-			if IsNotFoundErr(err) {
+	err := RetryWrite(ctx, func() error {
+		return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if tx.Dialector.Name() == "sqlite" {
+				if err := tx.Exec("UPDATE connector SET id = id WHERE id = ?", connectorID).Error; err != nil {
+					return err
+				}
+			}
+			var connector entity.Connector
+			if err := tx.WithContext(ctx).Where("id = ?", connectorID).First(&connector).Error; err != nil {
+				if IsNotFoundErr(err) {
+					return nil
+				}
+				return err
+			}
+			if connector.Source != "filesystem" || !localSourceScheduleStatus(connector.Status) {
 				return nil
 			}
-			return err
-		}
-		if connector.Source != "filesystem" || !localSourceScheduleStatus(connector.Status) {
-			return nil
-		}
-		if connector.Status == string(entity.TaskStatusRunning) {
-			// A scan is already running; it schedules its successor when done.
-			return nil
-		}
-		ids, err := dao.scheduleConnectorTasksTx(ctx, tx, &connector)
-		if err != nil {
-			return err
-		}
-		taskIDs = ids
-		return tx.WithContext(ctx).Model(&entity.Connector{}).
-			Where("id = ?", connectorID).
-			Update("status", string(entity.TaskStatusSchedule)).Error
+			if connector.Status == string(entity.TaskStatusRunning) {
+				// A scan is already running; it schedules its successor when done.
+				return nil
+			}
+			ids, err := dao.scheduleConnectorTasksTx(ctx, tx, &connector)
+			if err != nil {
+				return err
+			}
+			taskIDs = ids
+			return tx.WithContext(ctx).Model(&entity.Connector{}).
+				Where("id = ?", connectorID).
+				Update("status", string(entity.TaskStatusSchedule)).Error
+		})
 	})
 	return taskIDs, err
 }

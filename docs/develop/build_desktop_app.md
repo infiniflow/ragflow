@@ -187,10 +187,11 @@ The copy is not a plain `cp`:
 Each staged archive is about 190 MB and only the newest is kept.
 
 The analyzer archive `librag_analyzer.a` (Linux and macOS, always from the `infinity-dev` package)
-is staged the same way into
-`.cache/infinity-analyzer/<version>/<os>-<arch>/v1-<size>-<mtime>/librag_analyzer.a`: its LLVM
-sections are stripped on Linux, and on macOS its `rust_eh_personality` is renamed to
-`infanalyzer_rust_eh_personality` so the third Rust archive in the link does not clash.
+is staged under `.cache/infinity-analyzer/<version>/<os>-<arch>/`. On Linux the build strips
+its LLVM sections. On macOS the packaged analyzer and engine share the same Rust standard
+library, so both use `infengine_rust_eh_personality`. With a custom engine the analyzer keeps
+its own `infanalyzer_rust_eh_personality`. The cache key includes `infengine_` for the shared
+case so switching engines cannot reuse an analyzer staged with the other name.
 
 ## Frontend bundle
 

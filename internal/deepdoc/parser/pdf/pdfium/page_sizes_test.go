@@ -24,6 +24,9 @@ import (
 	"os"
 	"reflect"
 	"testing"
+	"time"
+
+	"ragflow/internal/deepdoc/parser/pdf/pdfsync"
 )
 
 func TestPageSizesKeepsValidRequestedPages(t *testing.T) {
@@ -38,6 +41,36 @@ func TestPageSizesKeepsValidRequestedPages(t *testing.T) {
 	want := map[int][2]float64{0: {595.5, 842}, 2: {300, 400}}
 	if count != 3 || !reflect.DeepEqual(sizes, want) {
 		t.Fatalf("count=%d sizes=%v", count, sizes)
+	}
+}
+
+func TestPDFiumDeadlineWhileWaitingForLock(t *testing.T) {
+	for name, call := range map[string]func(context.Context) error{
+		"page sizes": func(ctx context.Context) error {
+			_, _, err := PageSizes(ctx, nil, nil)
+			return err
+		},
+		"render": func(ctx context.Context) error {
+			_, err := RenderPageContext(ctx, nil, 0, 72)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pdfsync.With(func() {
+				ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+				defer cancel()
+				done := make(chan error, 1)
+				go func() { done <- call(ctx) }()
+				select {
+				case err := <-done:
+					if !errors.Is(err, context.DeadlineExceeded) {
+						t.Fatalf("error=%v", err)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatal("still waiting for the PDFium lock after the deadline")
+				}
+			})
+		})
 	}
 }
 

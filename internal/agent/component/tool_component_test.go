@@ -409,7 +409,7 @@ func TestToolBackedComponentWenCaiInvoke(t *testing.T) {
 }
 
 func TestToolBackedComponentRegisteredBuildWorkflow(t *testing.T) {
-	for _, componentName := range []string{"AnySearchExtract", "AnySearchSearch", "ArXiv", "BGPT", "Datacircle", "DuckDuckGo", "Email", "ExaSearch", "GainflowSearch", "Google", "GoogleScholar", "KeenableSearch", "OctenSearch", "PerplexitySearch", "PubMed", "QueritContents", "QueritSearch", "ScrapeDoExtract", "Search1APICrawl", "Search1APISearch", "SearchApiSearch", "SearXNG", "SerpWizSearch", "SofyaSearch", "SpecStreamExtract", "SpecStreamSearch", "WenCai", "TavilyExtract", "TavilySearch", "TinyFishSearch", "Wikipedia", "YahooFinance", "YouComSearch"} {
+	for _, componentName := range []string{"AnySearchExtract", "AnySearchSearch", "ArXiv", "AutomatioSearch", "BGPT", "Datacircle", "DuckDuckGo", "Email", "ExaSearch", "GainflowSearch", "Google", "GoogleScholar", "KeenableSearch", "OctenSearch", "PerplexitySearch", "PubMed", "QueritContents", "QueritSearch", "ScrapeDoExtract", "Search1APICrawl", "Search1APISearch", "SearchApiSearch", "SearXNG", "SerpWizSearch", "SofyaSearch", "SpecStreamExtract", "SpecStreamSearch", "WenCai", "TavilyExtract", "TavilySearch", "TinyFishSearch", "Wikipedia", "YahooFinance", "YouComSearch"} {
 		t.Run(componentName, func(t *testing.T) {
 			c := &canvas.Canvas{
 				Components: map[string]canvas.CanvasComponent{
