@@ -376,7 +376,7 @@ func migrateTenantModelInstances(ctx context.Context, db *gorm.DB) error {
 		for _, row := range rows {
 			id := modelMigrationNewID()
 			if err := tx.Exec("INSERT INTO tenant_model_instance (id, instance_name, provider_id, api_key, status, extra, create_time, create_date, update_time, update_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-				id, modelMigrationInstanceName, row.ProviderID, row.APIKey.String,
+				id, modelMigrationInstanceName, row.ProviderID, common.EncryptedString(row.APIKey.String),
 				modelStatusValue(row.Status.String), "{}", nowMs, now, nowMs, now,
 			).Error; err != nil {
 				return err
@@ -403,7 +403,12 @@ func buildTenantModelInstanceCanonicalSet(ctx context.Context, db *gorm.DB) (map
 	}
 	existing := make(map[string]bool, len(rows))
 	for _, row := range rows {
-		existing[row.ProviderID+"\x00"+stripIsToolsFromAPIKey(row.APIKey.String)] = true
+		key := row.APIKey.String
+		var es common.EncryptedString
+		if err := es.Scan(key); err == nil {
+			key = string(es)
+		}
+		existing[row.ProviderID+"\x00"+stripIsToolsFromAPIKey(key)] = true
 	}
 	return existing, nil
 }
@@ -592,7 +597,12 @@ func buildTenantModelInstanceLookup(ctx context.Context, db *gorm.DB) (map[strin
 	}
 	lookup := make(map[string]string, len(rows))
 	for _, row := range rows {
-		lookup[row.ProviderID+"\x00"+stripIsToolsFromAPIKey(row.APIKey.String)] = row.ID
+		key := row.APIKey.String
+		var es common.EncryptedString
+		if err := es.Scan(key); err == nil {
+			key = string(es)
+		}
+		lookup[row.ProviderID+"\x00"+stripIsToolsFromAPIKey(key)] = row.ID
 	}
 	return lookup, nil
 }

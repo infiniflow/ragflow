@@ -269,7 +269,7 @@ func tenantPDFParserCredentials(engine string, instance *entity.TenantModelInsta
 		}
 	}
 	baseURL := strings.TrimSpace(extra.BaseURL)
-	key := instance.APIKey
+	key := string(instance.APIKey)
 	if strings.HasPrefix(strings.TrimSpace(key), "{") {
 		var config map[string]any
 		if err := json.Unmarshal([]byte(key), &config); err != nil {

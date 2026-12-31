@@ -21,6 +21,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"ragflow/internal/common"
 	"ragflow/internal/entity"
 )
 
@@ -82,12 +83,16 @@ func (dao *TenantModelInstanceDAO) ListProviderIDsWithInstances(ctx context.Cont
 }
 
 func (dao *TenantModelInstanceDAO) GetInstanceByApiKey(ctx context.Context, db *gorm.DB, apiKey, providerID string) (*entity.TenantModelInstance, error) {
-	var instance entity.TenantModelInstance
-	err := db.WithContext(ctx).Where("api_key = ? AND provider_id = ?", apiKey, providerID).First(&instance).Error
-	if err != nil {
+	var instances []entity.TenantModelInstance
+	if err := db.WithContext(ctx).Where("provider_id = ?", providerID).Find(&instances).Error; err != nil {
 		return nil, err
 	}
-	return &instance, nil
+	for i := range instances {
+		if string(instances[i].APIKey) == apiKey {
+			return &instances[i], nil
+		}
+	}
+	return nil, gorm.ErrRecordNotFound
 }
 
 func (dao *TenantModelInstanceDAO) GetByProviderIDAndInstanceName(ctx context.Context, db *gorm.DB, providerID, instanceName string) (*entity.TenantModelInstance, error) {
@@ -111,6 +116,9 @@ func (dao *TenantModelInstanceDAO) GetByID(ctx context.Context, db *gorm.DB, id 
 
 // UpdateByID updates a tenant model instance by primary key.
 func (dao *TenantModelInstanceDAO) UpdateByID(ctx context.Context, db *gorm.DB, id string, updates map[string]interface{}) error {
+	if v, ok := updates["api_key"].(string); ok {
+		updates["api_key"] = common.EncryptedString(v)
+	}
 	return db.WithContext(ctx).Model(&entity.TenantModelInstance{}).Where("id = ?", id).Updates(updates).Error
 }
 

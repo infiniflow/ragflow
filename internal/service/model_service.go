@@ -413,9 +413,9 @@ func (m *ModelProviderService) ResolveSavedProviderModelConfig(ctx context.Conte
 		return SavedProviderModelConfig{}, err
 	}
 
-	apiKey := instance.APIKey
+	apiKey := string(instance.APIKey)
 	if len(bytes.TrimSpace(options.APIKeyConfig)) > 0 && !bytes.Equal(bytes.TrimSpace(options.APIKeyConfig), []byte("null")) {
-		apiKey, err = mergeSavedProviderAPIKeyConfig(instance.APIKey, options.APIKeyConfig)
+		apiKey, err = mergeSavedProviderAPIKeyConfig(string(instance.APIKey), options.APIKeyConfig)
 		if err != nil {
 			return SavedProviderModelConfig{}, err
 		}
@@ -901,7 +901,7 @@ func (m *ModelProviderService) CreateProviderInstance(ctx context.Context, provi
 		ID:           instanceID,
 		InstanceName: instanceName,
 		ProviderID:   provider.ID,
-		APIKey:       apiKey,
+		APIKey:       common.EncryptedString(apiKey),
 		Status:       "active",
 		Extra:        extraStr,
 	}
@@ -1219,7 +1219,7 @@ func (m *ModelProviderService) ShowProviderInstance(ctx context.Context, provide
 		"status":        instance.Status,
 		"is_owner":      access.Source == permission.AccessSourceOwner,
 	}
-	configured, config, credentialStatus, credentialMasks := providerInstanceCredentialMetadata(instance.APIKey)
+	configured, config, credentialStatus, credentialMasks := providerInstanceCredentialMetadata(string(instance.APIKey))
 	result["api_key_configured"] = configured
 	result["api_key_config"] = config
 	result["credential_status"] = credentialStatus
@@ -1286,7 +1286,8 @@ func (m *ModelProviderService) ShowInstanceBalance(ctx context.Context, provider
 	region := extra["region"]
 	baseURL := extra["base_url"]
 	apiConfig.Region = &region
-	apiConfig.ApiKey = &instance.APIKey
+	k := string(instance.APIKey)
+	apiConfig.ApiKey = &k
 	apiConfig.BaseURL = &baseURL
 
 	var result map[string]interface{}
@@ -1371,7 +1372,7 @@ func (m *ModelProviderService) CheckConnection(ctx context.Context, providerName
 				code, normalizedErr := permissionresponse.NormalizeHidden(permission.ErrPermissionDenied)
 				return code, normalizedErr
 			}
-			apiKey = savedInstance.APIKey
+			apiKey = string(savedInstance.APIKey)
 			if hasSavedProviderAPIKeyConfig(req.APIKeyConfig) {
 				var err error
 				apiKey, err = mergeSavedProviderAPIKeyConfig(apiKey, req.APIKeyConfig)
@@ -1932,7 +1933,8 @@ func taskDriverConfig(provider *entity.TenantModelProvider, instance *entity.Ten
 
 	region := extra["region"]
 	apiConfig.Region = &region
-	apiConfig.ApiKey = &instance.APIKey
+	k := string(instance.APIKey)
+	apiConfig.ApiKey = &k
 
 	driver := providerInfo.ModelDriver
 	if baseURL, ok := extra["base_url"]; ok && baseURL != "" {
@@ -2305,7 +2307,7 @@ func (m *ModelProviderService) saveInstanceChange(ctx context.Context, instance 
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&current, "id = ?", instance.ID).Error; err != nil {
 			return err
 		}
-		credential, err := change.credential(current.APIKey)
+		credential, err := change.credential(string(current.APIKey))
 		if err != nil {
 			code = common.CodeBadRequest
 			return err
@@ -2315,7 +2317,7 @@ func (m *ModelProviderService) saveInstanceChange(ctx context.Context, instance 
 			return err
 		}
 		updates := map[string]interface{}{"extra": extra}
-		if credential != current.APIKey {
+		if credential != string(current.APIKey) {
 			updates["api_key"] = credential
 		}
 		if change.instanceName != "" && change.instanceName != current.InstanceName {

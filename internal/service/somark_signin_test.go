@@ -380,7 +380,7 @@ func TestAlterKeepsSoMarkSignInStoredMeanwhile(t *testing.T) {
 				t.Fatalf("code = %d, err = %v, want %d", code, err, tc.code)
 			}
 			instance := storedSoMarkInstance(t, db)
-			if instance.APIKey != tc.want {
+			if string(instance.APIKey) != tc.want {
 				t.Fatalf("api_key = %q, want %q", instance.APIKey, tc.want)
 			}
 			if tc.want == signedIn && soMarkBaseURL(instance) != "https://somark.ai/api/v1" {
@@ -743,7 +743,7 @@ func TestSoMarkSignInKeepsNewerChoice(t *testing.T) {
 				t.Fatalf("code = %d, want %d", code, tc.code)
 			}
 			var instance entity.TenantModelInstance
-			if err := f.db.Take(&instance, "provider_id = ?", "provider-somark").Error; err != nil || instance.APIKey != tc.want {
+			if err := f.db.Take(&instance, "provider_id = ?", "provider-somark").Error; err != nil || string(instance.APIKey) != tc.want {
 				t.Fatalf("api_key = %q, err = %v, want %q", instance.APIKey, err, tc.want)
 			}
 			f.poll(t, f.ctx, flowID, SoMarkSignInExpired)

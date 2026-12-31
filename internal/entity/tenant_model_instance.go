@@ -16,6 +16,8 @@
 
 package entity
 
+import "ragflow/internal/common"
+
 // TenantModelInstance tenant model instance table
 type TenantModelInstance struct {
 	ID           string `gorm:"column:id;primaryKey;size:32" json:"id"`
@@ -25,7 +27,7 @@ type TenantModelInstance struct {
 	// (IONOS model-hub keys exceed 1,700 chars) and MySQL rejects writes past a
 	// sized varchar with Error 1406, while keeping a declared maximum so the
 	// schema cannot grow unboundedly without a deliberate change.
-	APIKey string `gorm:"column:api_key;type:varchar(4096);not null" json:"api_key"`
+	APIKey common.EncryptedString `gorm:"column:api_key;type:varchar(4096);not null" json:"api_key"`
 	Status string `gorm:"column:status;size:32;default:'active'" json:"status"`
 	Extra  string `gorm:"column:extra;size:512;default:'{}'" json:"extra"`
 	BaseModel
