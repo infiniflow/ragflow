@@ -59,14 +59,38 @@ func filterUnreadableProvenance(ctx context.Context, req *RetrievalRequest, chun
 		return nil
 	}
 
+	candidates := collectProvenanceCandidates(chunks)
+	if len(candidates) == 0 {
+		return nil
+	}
+
+	readable, err := readableProvenanceIDs(ctx, req.KbIDs, candidates)
+	if err != nil {
+		// Fail closed: a page whose provenance cannot be checked is not a page
+		// we can answer, and the caller must not receive the unfiltered IDs.
+		return err
+	}
+	rewriteProvenance(chunks, provenanceSet(readable))
+	return nil
+}
+
+// provenanceField extracts the source_doc_ids value of one chunk. ok is false
+// when the chunk has no provenance field or its value is not a supported shape.
+func provenanceField(chunk map[string]interface{}) ([]string, bool) {
+	value, exists := chunk["source_doc_ids"]
+	if !exists || value == nil {
+		return nil, false
+	}
+	return provenanceIDs(value)
+}
+
+// collectProvenanceCandidates deduplicates every source document ID named by
+// the page so the permission check stays one batched lookup.
+func collectProvenanceCandidates(chunks []map[string]interface{}) []string {
 	candidates := make([]string, 0, len(chunks))
 	seen := make(map[string]struct{}, len(chunks))
 	for _, chunk := range chunks {
-		value, exists := chunk["source_doc_ids"]
-		if !exists || value == nil {
-			continue
-		}
-		ids, ok := provenanceIDs(value)
+		ids, ok := provenanceField(chunk)
 		if !ok {
 			continue
 		}
@@ -78,27 +102,24 @@ func filterUnreadableProvenance(ctx context.Context, req *RetrievalRequest, chun
 			candidates = append(candidates, id)
 		}
 	}
-	if len(candidates) == 0 {
-		return nil
-	}
+	return candidates
+}
 
-	readable, err := readableProvenanceIDs(ctx, req.KbIDs, candidates)
-	if err != nil {
-		// Fail closed: a page whose provenance cannot be checked is not a page
-		// we can answer, and the caller must not receive the unfiltered IDs.
-		return err
+func provenanceSet(ids []string) map[string]struct{} {
+	set := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		set[id] = struct{}{}
 	}
-	allowed := make(map[string]struct{}, len(readable))
-	for _, id := range readable {
-		allowed[id] = struct{}{}
-	}
+	return set
+}
 
+// rewriteProvenance keeps only the allowed source IDs on each chunk. An empty
+// list is the honest answer when the artifact does have sources, none of which
+// this caller may see; dropping the key would instead claim the artifact has no
+// provenance at all.
+func rewriteProvenance(chunks []map[string]interface{}, allowed map[string]struct{}) {
 	for _, chunk := range chunks {
-		value, exists := chunk["source_doc_ids"]
-		if !exists || value == nil {
-			continue
-		}
-		ids, ok := provenanceIDs(value)
+		ids, ok := provenanceField(chunk)
 		if !ok {
 			continue
 		}
@@ -108,10 +129,6 @@ func filterUnreadableProvenance(ctx context.Context, req *RetrievalRequest, chun
 				kept = append(kept, id)
 			}
 		}
-		// An empty list is the honest answer here: the artifact does have
-		// sources, none of which this caller may see. Dropping the key would
-		// instead claim the artifact has no provenance at all.
 		chunk["source_doc_ids"] = kept
 	}
-	return nil
 }

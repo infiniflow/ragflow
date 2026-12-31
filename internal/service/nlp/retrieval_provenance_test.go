@@ -33,16 +33,34 @@ func stubReadableProvenance(t *testing.T, readable func(candidates []string) []s
 	return &asked
 }
 
-func TestFilterUnreadableProvenanceDropsWhatTheCallerCannotRead(t *testing.T) {
-	asked := stubReadableProvenance(t, func(candidates []string) []string {
+func readableExcept(secret string) func([]string) []string {
+	return func(candidates []string) []string {
 		var readable []string
 		for _, id := range candidates {
-			if id != "doc-secret" {
+			if id != secret {
 				readable = append(readable, id)
 			}
 		}
 		return readable
-	})
+	}
+}
+
+func filterProvenanceForTest(t *testing.T, req *RetrievalRequest, chunks []map[string]interface{}) {
+	t.Helper()
+	if err := filterUnreadableProvenance(withProvenanceUser(t.Context()), req, chunks); err != nil {
+		t.Fatalf("filter returned %v", err)
+	}
+}
+
+func assertProvenance(t *testing.T, chunk map[string]interface{}, want []string) {
+	t.Helper()
+	if got := chunk["source_doc_ids"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("provenance = %#v, want %#v", got, want)
+	}
+}
+
+func TestFilterUnreadableProvenanceDropsWhatTheCallerCannotRead(t *testing.T) {
+	asked := stubReadableProvenance(t, readableExcept("doc-secret"))
 
 	chunks := []map[string]interface{}{
 		{"chunk_id": "c1", "source_doc_ids": []string{"doc-a", "doc-secret"}},
@@ -52,19 +70,11 @@ func TestFilterUnreadableProvenanceDropsWhatTheCallerCannotRead(t *testing.T) {
 	}
 	req := &RetrievalRequest{KbIDs: []string{"kb-1"}}
 
-	if err := filterUnreadableProvenance(withProvenanceUser(t.Context()), req, chunks); err != nil {
-		t.Fatalf("filter returned %v", err)
-	}
+	filterProvenanceForTest(t, req, chunks)
 
-	if got, want := chunks[0]["source_doc_ids"], []string{"doc-a"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("chunk 1 provenance = %#v, want %#v", got, want)
-	}
-	if got, want := chunks[1]["source_doc_ids"], []string{"doc-b"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("chunk 2 provenance = %#v, want %#v", got, want)
-	}
-	if got, want := chunks[2]["source_doc_ids"], []string{"doc-c"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("chunk 3 provenance = %#v, want %#v", got, want)
-	}
+	assertProvenance(t, chunks[0], []string{"doc-a"})
+	assertProvenance(t, chunks[1], []string{"doc-b"})
+	assertProvenance(t, chunks[2], []string{"doc-c"})
 	if _, exists := chunks[3]["source_doc_ids"]; exists {
 		t.Fatal("a chunk without provenance grew the key")
 	}
@@ -122,28 +132,16 @@ func TestFilterUnreadableProvenanceSkipsAnonymousAndUnscopedPaths(t *testing.T) 
 // appends dataset IDs to DocIDs and sets DocumentPermissionsChecked, so a filter
 // that honoured the flag would never run where products are returned.
 func TestFilterUnreadableProvenanceRunsForCheckedDocumentScope(t *testing.T) {
-	stubReadableProvenance(t, func(candidates []string) []string {
-		var readable []string
-		for _, id := range candidates {
-			if id != "doc-secret" {
-				readable = append(readable, id)
-			}
-		}
-		return readable
-	})
+	stubReadableProvenance(t, readableExcept("doc-secret"))
 
 	chunks := []map[string]interface{}{
 		{"chunk_id": "product", "source_doc_ids": []string{"doc-a", "doc-secret"}},
 		{"chunk_id": "page", "content_with_weight": "an ordinary chunk carries no provenance"},
 	}
 	req := &RetrievalRequest{KbIDs: []string{"kb-1"}, DocIDs: []string{"doc-a", "kb-1"}, DocumentPermissionsChecked: true}
-	if err := filterUnreadableProvenance(withProvenanceUser(t.Context()), req, chunks); err != nil {
-		t.Fatalf("filter returned %v", err)
-	}
+	filterProvenanceForTest(t, req, chunks)
 
-	if got, want := chunks[0]["source_doc_ids"], []string{"doc-a"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("product provenance = %#v, want %#v", got, want)
-	}
+	assertProvenance(t, chunks[0], []string{"doc-a"})
 }
 
 func TestFilterUnreadableProvenanceFailsClosed(t *testing.T) {

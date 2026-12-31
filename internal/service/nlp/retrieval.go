@@ -703,10 +703,7 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		return nil, err
 	}
 
-	docAggs := []map[string]interface{}{}
-	if req.Aggs != nil && *req.Aggs {
-		docAggs = aggregateDocuments(searchResult, validIdx)
-	}
+	docAggs := retrievalDocAggs(req, searchResult, validIdx)
 
 	return &RetrievalResult{
 		VectorDimension: dim,
@@ -714,6 +711,14 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		DocAggs:         docAggs,
 		Total:           total,
 	}, nil
+}
+
+func retrievalDocAggs(req *RetrievalRequest, searchResult *RetrievalSearchResult, validIdx []int) []map[string]interface{} {
+	docAggs := []map[string]interface{}{}
+	if req != nil && req.Aggs != nil && *req.Aggs {
+		docAggs = aggregateDocuments(searchResult, validIdx)
+	}
+	return docAggs
 }
 
 // aggregateDocuments groups all matching chunks independently of pagination.
