@@ -465,29 +465,49 @@ func TestOllamaListModels(t *testing.T) {
 }
 
 func TestOllamaDiscoveryProtectsAPIKey(t *testing.T) {
-	key := "test-key"
+	const key = "test-key"
 	for _, tc := range []struct {
-		name, endpoint, wantError string
-		wantCalls                 int
+		name, endpoint, redirect, apiKey, wantError string
+		wantCalls                                   int
 	}{
-		{"remote HTTP", "http://models.example", "HTTPS", 0},
-		{"HTTPS", "https://models.example", "", 1},
-		{"downgrade", "https://models.example", "refusing redirect", 1},
+		{"remote HTTP", "http://models.example", "", key, "HTTPS", 0},
+		{"HTTPS", "https://models.example", "", key, "", 1},
+		{"downgrade", "https://models.example", "http://models.example/api/tags", key, "refusing redirect", 1},
+		{"uppercase localhost", "http://LOCALHOST:11434", "", key, "HTTPS", 0},
+		{"mixed case localhost", "http://LocalHost", "", key, "HTTPS", 0},
+		{"case change redirect", "http://localhost:11434", "http://LOCALHOST:11434/next", key, "HTTPS", 1},
+		{"port change", "http://localhost", "http://localhost:81/next", key, "refusing redirect", 1},
+		{"localhost redirect", "http://localhost", "/next", key, "", 2},
+		{"IPv4 loopback", "http://127.0.0.2", "", key, "", 1},
+		{"IPv6 loopback", "http://[::1]", "", key, "", 1},
+		{"HTTPS case change", "https://localhost", "https://LocalHost/next", key, "", 2},
+		{"anonymous HTTP", "http://LOCALHOST", "/next", "  ", "", 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			driver := newOllamaForListModelsTest(tc.endpoint)
 			calls := 0
-			driver.baseModel.httpClient = &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			client := &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
 				calls++
-				if req.URL.Scheme != "https" || req.Header.Get("Authorization") != "Bearer test-key" {
-					t.Error("expected authenticated HTTPS discovery")
+				if !strings.HasPrefix(tc.endpoint, req.URL.Scheme+"://") {
+					t.Errorf("unexpected discovery scheme %q", req.URL.Scheme)
 				}
-				if tc.name == "downgrade" && calls == 1 {
-					return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"http://models.example/api/tags"}}, Body: http.NoBody}, nil
+				var wantAuth []string
+				if tc.apiKey == key {
+					wantAuth = []string{"Bearer test-key"}
+				}
+				if got := req.Header.Values("Authorization"); !reflect.DeepEqual(got, wantAuth) {
+					t.Errorf("Authorization=%q, want %q", got, wantAuth)
+				}
+				if tc.redirect != "" && calls == 1 {
+					return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {tc.redirect}}, Body: http.NoBody}, nil
 				}
 				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"models":[{"name":"llama3"}]}`))}, nil
 			})}
-			err := driver.CheckConnection(t.Context(), &APIConfig{ApiKey: &key})
+			driver.baseModel.httpClient = client
+			err := driver.CheckConnection(t.Context(), &APIConfig{ApiKey: &tc.apiKey})
+			if driver.baseModel.httpClient != client || client.CheckRedirect != nil {
+				t.Error("discovery changed the shared client")
+			}
 			if calls != tc.wantCalls || (tc.wantError == "" && err != nil) || (tc.wantError != "" && (err == nil || !strings.Contains(err.Error(), tc.wantError))) {
 				t.Fatalf("calls=%d, err=%v; want %d calls and error substring %q", calls, err, tc.wantCalls, tc.wantError)
 			}

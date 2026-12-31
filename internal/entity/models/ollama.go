@@ -576,6 +576,18 @@ func (o *OllamaModel) ParseFile(ctx context.Context, modelName *string, content 
 	return nil, fmt.Errorf("%s: no such method: ParseFile", o.Name())
 }
 
+func checkOllamaDiscoveryRequest(req *http.Request, via []*http.Request) error {
+	if err := refuseCrossOriginRedirect(req, via); err != nil {
+		return err
+	}
+	// Go’s automatic localhost proxy bypass is case-sensitive, even on same-origin redirects.
+	host := req.URL.Hostname()
+	if req.URL.Scheme != "https" && host != "localhost" && !net.ParseIP(host).IsLoopback() {
+		return fmt.Errorf("use HTTPS for Ollama discovery with an API key unless using lowercase localhost or a loopback IP")
+	}
+	return nil
+}
+
 func (o *OllamaModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
 
 	baseURL, err := o.baseModel.GetBaseURL(apiConfig)
@@ -599,13 +611,12 @@ func (o *OllamaModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]L
 	req.Header.Set("Content-Type", "application/json")
 	client := o.baseModel.httpClient
 	if auth := BearerAuth(apiConfig); auth != "" {
-		host := req.URL.Hostname()
-		if req.URL.Scheme != "https" && !strings.EqualFold(host, "localhost") && !net.ParseIP(host).IsLoopback() {
-			return nil, fmt.Errorf("use HTTPS for remote Ollama model discovery with an API key")
+		if err := checkOllamaDiscoveryRequest(req, nil); err != nil {
+			return nil, err
 		}
 		// Limit credentialed redirects without changing the shared provider client.
 		guarded := *client
-		guarded.CheckRedirect = refuseCrossOriginRedirect
+		guarded.CheckRedirect = checkOllamaDiscoveryRequest
 		client = &guarded
 		req.Header.Set("Authorization", auth)
 	}
