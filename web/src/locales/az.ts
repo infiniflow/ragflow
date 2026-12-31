@@ -2116,7 +2116,7 @@ Nümunə: Virtual host üslubu`,
       baseUrlTip:
         'API açarınız OpenAI-dandırsa, bu sahəni nəzərə almayın. Digər vasitəçi provayderlər bu baza URL-ini API açarı ilə birlikdə təqdim edəcəklər.',
       tongyiBaseUrlTip:
-        'Çindəki istifadəçilər bu sahəni boş saxlaya və ya https://dashscope.aliyuncs.com/compatible-mode/v1 ünvanından istifadə edə bilərlər. Digər ölkələrdəki istifadəçilər https://dashscope-intl.aliyuncs.com/compatible-mode/v1 ünvanından istifadə etməlidirlər',
+        'Çindəki istifadəçilər bu sahəni boş saxlaya və ya https://dashscope.aliyuncs.com ünvanından istifadə edə bilərlər. Digər ölkələrdəki istifadəçilər https://dashscope-intl.aliyuncs.com ünvanından istifadə etməlidirlər',
       siliconBaseUrlTip:
         'Çindəki istifadəçilər bu sahəni boş saxlaya və ya https://api.siliconflow.cn/v1 ünvanından istifadə edə bilərlər. Digər ölkələrdəki istifadəçilər https://api.siliconflow.com/v1 ünvanından istifadə etməlidirlər',
       tongyiBaseUrlPlaceholder:

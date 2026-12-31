@@ -2349,7 +2349,7 @@ export default {
       baseUrlTip:
         'API 키가 OpenAI에서 발급된 경우 무시하세요. 다른 중간 제공업체는 API 키와 함께 이 기본 URL을 제공합니다.',
       tongyiBaseUrlTip:
-        '중국 사용자: 입력 불필요 또는 https://dashscope.aliyuncs.com/compatible-mode/v1 사용. 해외 사용자: https://dashscope-intl.aliyuncs.com/compatible-mode/v1 사용',
+        '중국 사용자: 입력 불필요 또는 https://dashscope.aliyuncs.com 사용. 해외 사용자: https://dashscope-intl.aliyuncs.com 사용',
       siliconBaseUrlTip:
         '중국 사용자: 입력 불필요 또는 https://api.siliconflow.cn/v1 사용. 해외 사용자: https://api.siliconflow.com/v1 사용',
       tongyiBaseUrlPlaceholder: '(해외 사용자만 입력, 팁 참조)',

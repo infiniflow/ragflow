@@ -1202,7 +1202,7 @@ Beispiel: Virtual Hosted Style`,
       baseUrlTip:
         'Wenn Ihr API-SCHLÜSSEL von OpenAI stammt, ignorieren Sie dies. Andere Zwischenanbieter geben diese BASIS-URL mit dem API-SCHLÜSSEL an.',
       tongyiBaseUrlTip:
-        'Für chinesische Benutzer ist keine Eingabe erforderlich oder verwenden Sie https://dashscope.aliyuncs.com/compatible-mode/v1. Für internationale Benutzer verwenden Sie https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
+        'Für chinesische Benutzer ist keine Eingabe erforderlich oder verwenden Sie https://dashscope.aliyuncs.com. Für internationale Benutzer verwenden Sie https://dashscope-intl.aliyuncs.com',
       siliconBaseUrlTip:
         'Für chinesische Benutzer ist keine Eingabe erforderlich oder verwenden Sie https://api.siliconflow.cn/v1. Für internationale Benutzer verwenden Sie https://api.siliconflow.com/v1',
       tongyiBaseUrlPlaceholder:

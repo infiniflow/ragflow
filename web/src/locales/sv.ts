@@ -2415,7 +2415,7 @@ export default {
       baseUrlTip:
         'Om din API-nyckel kommer från OpenAI kan du lämna detta tomt. Andra mellanliggande leverantörer ger dig bas-URL:en tillsammans med API-nyckeln.',
       tongyiBaseUrlTip:
-        'För användare i Kina behöver fältet inte fyllas i, eller använd https://dashscope.aliyuncs.com/compatible-mode/v1. För internationella användare, använd https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
+        'För användare i Kina behöver fältet inte fyllas i, eller använd https://dashscope.aliyuncs.com. För internationella användare, använd https://dashscope-intl.aliyuncs.com',
       siliconBaseUrlTip:
         'För användare i Kina behöver fältet inte fyllas i, eller använd https://api.siliconflow.cn/v1. För internationella användare, använd https://api.siliconflow.com/v1',
       tongyiBaseUrlPlaceholder: '(Endast internationella användare, se tips)',
