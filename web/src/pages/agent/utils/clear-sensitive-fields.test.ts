@@ -748,6 +748,35 @@ describe('clearSensitiveFields', () => {
     expect(original.node.data.form.api_key).toBe('sw-node');
   });
 
+  it('clears Automatio credentials from canvas nodes, tools, and tool_params', () => {
+    const original = {
+      node: {
+        data: { label: 'AutomatioSearch', form: { api_key: 'am-node' } },
+      },
+      tools: [
+        'automatio',
+        {
+          component_name: 'AutomatioSearch',
+          function_name: 'web_lookup',
+          params: { api_key: 'am-tool', top_n: 5 },
+        },
+      ],
+      tool_params: {
+        automatio: { api_key: 'am-param' },
+        web_lookup: { api_key: 'am-alias' },
+      },
+    };
+
+    const result = clearSensitiveFields(original);
+    expect(result.node.data.form).toEqual({ api_key: '' });
+    expect((result.tools[1] as any).params).toEqual({ api_key: '', top_n: 5 });
+    expect(result.tool_params).toEqual({
+      automatio: { api_key: '' },
+      web_lookup: { api_key: '' },
+    });
+    expect(original.node.data.form.api_key).toBe('am-node');
+  });
+
   it('keeps the key of a tool that only mentions Exa in its domains', () => {
     const dsl = {
       tools: [

@@ -159,13 +159,13 @@ Rules:
   or chronological ordering lists be thorough and preserve specific names, advice, actions,
   comparisons, dates, numbers, and technical details while obeying any requested item count.`
 
-func (req *AnswerMemoryRequest) retrievalRequest(question string, topN int) MemoryRetrieveRequest {
-	return MemoryRetrieveRequest{
-		Query: question, Limit: topN, Types: req.Types, AgentID: req.AgentID, SessionID: req.SessionID, UserID: req.UserID,
+func (req *AnswerMemoryRequest) retrievalRequest(memoryID, question string, topN int) MemorySearchRequest {
+	return MemorySearchRequest{
+		MemoryIDs: []string{memoryID}, Query: question, Limit: topN, Types: req.Types, AgentID: req.AgentID, SessionID: req.SessionID, UserID: req.UserID,
 		AsOf: req.AsOf, ValidAtFrom: req.ValidAtFrom, ValidAtTo: req.ValidAtTo, QueryDate: req.QueryDate,
 		FactTraceID: req.FactTraceID, IncludeSourceSnippets: req.IncludeSourceSnippets,
 		RawAgentChars: new(0), // Compress during answer rendering only.
-		Overrides:     MemoryRetrieveOverrides{Arms: &req.Arms},
+		Overrides:     MemorySearchOverrides{Arms: &req.Arms},
 	}
 }
 
@@ -198,12 +198,12 @@ func (s *MemoryService) AnswerMemory(ctx context.Context, memoryID string, req *
 		topN = memoryAnswerMaxRows
 	}
 	maxTokens := s.memoryAnswerTokenBudget(req.MaxTokens)
-	retrieval := req.retrievalRequest(question, topN)
+	retrieval := req.retrievalRequest(memoryID, question, topN)
 	validity, err := parseMemoryValidityFilter(retrieval.validityParams())
 	if err != nil {
 		return nil, &memoryAnswerRequestError{message: err.Error()}
 	}
-	rows, code, err := s.Retrieve(ctx, memoryID, retrieval)
+	rows, code, err := s.SearchMessages(ctx, retrieval)
 	if err != nil {
 		if code == common.CodeArgumentError {
 			return nil, &memoryAnswerRequestError{message: err.Error()}

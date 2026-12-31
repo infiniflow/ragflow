@@ -54,8 +54,8 @@ const TenantTable = ({ searchTerm }: { searchTerm: string }) => {
     }
     if (sortOrder) {
       filtered = [...filtered].sort((a, b) => {
-        const dateA = new Date(a.update_date).getTime();
-        const dateB = new Date(b.update_date).getTime();
+        const dateA = a.update_time ?? new Date(a.update_date).getTime();
+        const dateB = b.update_time ?? new Date(b.update_date).getTime();
 
         if (sortOrder === 'asc') {
           return dateA - dateB;
@@ -132,7 +132,7 @@ const TenantTable = ({ searchTerm }: { searchTerm: string }) => {
                   <SearchHighlight text={tenant.nickname} query={searchTerm} />
                 </TableCell>
                 <TableCell className="p-4">
-                  {formatDate(tenant.update_date)}
+                  {formatDate(tenant.update_time ?? tenant.update_date)}
                 </TableCell>
                 <TableCell className="p-4">
                   <SearchHighlight text={tenant.email} query={searchTerm} />

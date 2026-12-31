@@ -525,6 +525,9 @@ func (r *chunkEmbeddingRun) initTitle(ctx context.Context, name string) (int, er
 		common.Warn("Tokenizer: empty name provided from upstream, embedding will skip title weighting")
 		return 0, nil
 	}
+	if r.weight == 0 {
+		return 0, nil
+	}
 	// Only the blank check trims whitespace. Encode the original title.
 	finish := runtime.TrackIO(ctx, "Tokenizer", "Embedding title", "chunks=1")
 	results, err := r.embedder.Encode(ctx, []string{name})

@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+
 	"fmt"
 	"io"
 	"net/http"
@@ -27,6 +28,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"ragflow/internal/common"
 	"ragflow/internal/engine/internal/esoscommon"
@@ -165,12 +167,13 @@ func (e *Engine) insertChunks(ctx context.Context, chunks []map[string]interface
 		return []string{}, nil
 	}
 
-	if baseName == "" {
-		return nil, fmt.Errorf("index name cannot be empty")
+	docs, err := esoscommon.PrepareChunkBatch(ctx, chunks, baseName, datasetID, &e.chunkMappings, e.client.Perform, func() error {
+		return e.CreateChunkStore(ctx, baseName, datasetID, 0, "", language)
+	})
+	if err != nil {
+		return nil, err
 	}
-
-	isMemoryIndex := strings.HasPrefix(baseName, "memory_")
-	if isMemoryIndex {
+	if strings.HasPrefix(baseName, "memory_") {
 		if err := e.ensureMemoryMessageVectorMappingsForDocs(ctx, baseName, chunks); err != nil {
 			return nil, err
 		}
@@ -253,24 +256,12 @@ func (e *Engine) insertChunks(ctx context.Context, chunks []map[string]interface
 	// Build and execute bulk request bodies in bounded batches.
 	var buf bytes.Buffer
 	batchChunkCount := 0
-	for _, doc := range chunks {
-		if isMemoryIndex {
-			// Memory messages arrive with logical fields; map them to
-			// the storage document (tokenization included) before write.
-			doc = esoscommon.MapMemoryMessageToESDoc(doc)
-		}
-		docID, _ := doc["doc_id"].(string)
-		chunkID, _ := doc["id"].(string)
-		if docID == "" || chunkID == "" {
-			common.Warn("Skipping chunk without doc_id or id")
-			continue
-		}
-
+	for _, doc := range docs {
 		// Action line: use json.Marshal to properly escape string values
 		action, err := json.Marshal(map[string]interface{}{
 			"index": map[string]interface{}{
 				"_index": baseName,
-				"_id":    chunkID,
+				"_id":    doc["id"],
 			},
 		})
 		if err != nil {
@@ -280,16 +271,7 @@ func (e *Engine) insertChunks(ctx context.Context, chunks []map[string]interface
 		buf.Write(action)
 		buf.WriteByte('\n')
 
-		// Document line: work with a copy to avoid mutating the original
-		docCopy, err := esoscommon.CopyChunkFields(doc)
-		if err != nil {
-			return nil, err
-		}
-		docCopy["kb_id"] = datasetID
-		if !isMemoryIndex && docCopy["available_int"] == nil {
-			docCopy["available_int"] = 1
-		}
-		if err := jsonIterator.NewEncoder(&buf).Encode(docCopy); err != nil {
+		if err := jsonIterator.NewEncoder(&buf).Encode(doc); err != nil {
 			return nil, fmt.Errorf("failed to encode document: %w", err)
 		}
 
@@ -351,7 +333,7 @@ func (e *Engine) UpdateChunks(ctx context.Context, condition map[string]interfac
 	// Add kb_id to condition
 	condition["kb_id"] = datasetID
 
-	doc, err := esoscommon.CopyChunkFields(newValue)
+	doc, err := esoscommon.PrepareChunkUpdate(ctx, newValue, baseName, &e.chunkMappings, e.client.Perform)
 	if err != nil {
 		return err
 	}
@@ -743,13 +725,64 @@ func (e *Engine) deleteChunks(ctx context.Context, condition map[string]interfac
 	return deleted, nil
 }
 
-func (e *Engine) execDeleteByQuery(ctx context.Context, indexName string, bodyBytes []byte, refresh bool) (map[string]interface{}, bool, error) {
-	req := esapi.DeleteByQueryRequest{
-		Index:   []string{indexName},
-		Body:    bytes.NewReader(bodyBytes),
-		Refresh: &refresh,
+// A new memory index can be visible before its primary shard is searchable.
+// Retry only rejected searches, never bulk failures or partial delete results.
+func withMemoryShardRetry(ctx context.Context, index string, send func() (*esapi.Response, error)) (*esapi.Response, error) {
+	for delay := 100 * time.Millisecond; ; delay *= 2 {
+		res, err := send()
+		if err != nil || res.StatusCode != http.StatusServiceUnavailable || !strings.HasPrefix(index, "memory_") || delay > 800*time.Millisecond {
+			return res, err
+		}
+		body, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil {
+			return nil, fmt.Errorf("read elasticsearch error response: %w", err)
+		}
+		if !memoryShardUnavailable(body) {
+			res.Body = io.NopCloser(bytes.NewReader(body))
+			return res, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(delay):
+		}
 	}
-	res, err := req.Do(ctx, e.client)
+}
+
+func memoryShardUnavailable(body []byte) bool {
+	var response struct {
+		Error struct {
+			Type      string
+			Phase     string
+			Reason    string
+			RootCause []struct{ Type string } `json:"root_cause"`
+			CausedBy  struct{ Reason string } `json:"caused_by"`
+		}
+	}
+	if json.Unmarshal(body, &response) != nil {
+		return false
+	}
+	failure := response.Error
+	if failure.Type != "search_phase_execution_exception" || (failure.Phase != "query" && failure.Phase != "dfs") {
+		return false
+	}
+	if strings.HasPrefix(failure.CausedBy.Reason, "Search rejected due to missing shards") {
+		return true
+	}
+	return failure.Reason == "all shards failed" && len(failure.RootCause) == 1 &&
+		failure.RootCause[0].Type == "no_shard_available_action_exception"
+}
+
+func (e *Engine) execDeleteByQuery(ctx context.Context, indexName string, bodyBytes []byte, refresh bool) (map[string]interface{}, bool, error) {
+	res, err := withMemoryShardRetry(ctx, indexName, func() (*esapi.Response, error) {
+		req := esapi.DeleteByQueryRequest{
+			Index:   []string{indexName},
+			Body:    bytes.NewReader(bodyBytes),
+			Refresh: &refresh,
+		}
+		return req.Do(ctx, e.client)
+	})
 	if err != nil {
 		common.Error("Failed to execute delete by query", err)
 		if strings.Contains(err.Error(), "not_found") {
@@ -1263,12 +1296,14 @@ func (e *Engine) SearchByRegexp(ctx context.Context, req *types.RegexpSearchRequ
 // searchOneIndex sends an ordinary search with a fresh request body. A valid
 // missing-index response is empty; other request and response failures propagate.
 func (e *Engine) searchOneIndex(ctx context.Context, indexName string, payload []byte) ([]map[string]interface{}, int64, error) {
-	res, err := e.client.Search(
-		e.client.Search.WithContext(ctx),
-		e.client.Search.WithIndex(indexName),
-		e.client.Search.WithBody(bytes.NewReader(payload)),
-		e.client.Search.WithTrackTotalHits(true),
-	)
+	res, err := withMemoryShardRetry(ctx, indexName, func() (*esapi.Response, error) {
+		return e.client.Search(
+			e.client.Search.WithContext(ctx),
+			e.client.Search.WithIndex(indexName),
+			e.client.Search.WithBody(bytes.NewReader(payload)),
+			e.client.Search.WithTrackTotalHits(true),
+		)
+	})
 	if err != nil {
 		common.Warn("Elasticsearch query failed", zap.String("index", indexName), zap.Error(err))
 		return nil, 0, err
@@ -1766,13 +1801,9 @@ func buildBoolQueryFromConditionRaw(filter map[string]interface{}, kbIDs []strin
 			}
 		}
 		if listVal, ok := v.([]interface{}); ok {
-			filterClauses = append(filterClauses, map[string]interface{}{
-				"terms": map[string]interface{}{k: listVal},
-			})
+			filterClauses = append(filterClauses, esoscommon.TermsFilter(k, listVal))
 		} else if strListVal, ok := v.([]string); ok {
-			filterClauses = append(filterClauses, map[string]interface{}{
-				"terms": map[string]interface{}{k: strListVal},
-			})
+			filterClauses = append(filterClauses, esoscommon.TermsFilter(k, strListVal))
 		} else if strVal, ok := v.(string); ok && strVal != "" {
 			filterClauses = append(filterClauses, map[string]interface{}{
 				"term": map[string]interface{}{k: strVal},
@@ -1995,6 +2026,7 @@ func (e *Engine) getMemoryMessage(ctx context.Context, indexName, docID string) 
 
 // DropChunkStore deletes a chunk index
 func (e *Engine) DropChunkStore(ctx context.Context, baseName, datasetID string) error {
+
 	return e.dropIndex(ctx, baseName)
 }
 

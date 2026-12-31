@@ -47,6 +47,7 @@ import SearchApiForm from '../form/searchapi-form';
 import SerpWizForm from '../form/serpwiz-form';
 import OctenForm from '../form/octen-form';
 import ExaForm from '../form/exa-form';
+import AutomatioForm from '../form/automatio-form';
 import GainflowForm from '../form/gainflow-form';
 import BattleTrainingForm from '../form/battle-training-form';
 import ScrapeDoExtractForm from '../form/scrapedo-extract-form';
@@ -140,6 +141,9 @@ export const FormConfigMap: Partial<Record<Operator, OperatorFormConfig>> = {
   },
   [Operator.OctenSearch]: {
     component: OctenForm,
+  },
+  [Operator.AutomatioSearch]: {
+    component: AutomatioForm,
   },
   [Operator.ExaSearch]: {
     component: ExaForm,

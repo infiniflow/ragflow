@@ -43,6 +43,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
+	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/parser/media"
 	"ragflow/internal/parser/parser"
@@ -147,7 +148,7 @@ func maybeDispatchPDFVision(
 	if strings.EqualFold(method, "deepdoc") || parser.HasParseMethod(utility.FileTypePDF, method) {
 		return parser.ParseResult{}, false, nil
 	}
-	tenantID := getStringOr(inputs, "tenant_id", "")
+	tenantID := globals.GlobalOrInput(ctx, inputs, "tenant_id", "")
 	// The tenant-selected parser and the built-in backends share one
 	// normalization boundary so a future normalization fix cannot miss one
 	// of the two paths. Markdown-only responses
@@ -2970,7 +2971,8 @@ func dispatchPDFVision(
 			}, nil,
 			func(ctx context.Context, t *pdfVisionTarget) error {
 				target = t
-				r, invErr := pdfVisionChatInvoker(ctx, t.driver, t.modelName, buildPDFVisionMessages(prompt, page.ImageURL), t.apiConfig)
+				callCtx := withParserModelIdentity(ctx, tenantID, t.modelID)
+				r, invErr := pdfVisionChatInvoker(callCtx, t.driver, t.modelName, buildPDFVisionMessages(prompt, page.ImageURL), t.apiConfig)
 				resp = r
 				return invErr
 			},
@@ -3036,9 +3038,9 @@ func defaultPDFVisionChatInvoker(
 	apiConfig *modelModule.APIConfig,
 ) (*modelModule.ChatResponse, error) {
 	vision := true
-	chatModel := modelModule.NewChatModel(driver, &modelName, apiConfig)
+	chatModel := newParserChatModel(ctx, driver, modelName, apiConfig)
 	finish := agentruntime.TrackIO(ctx, "Parser", "VLM", "media=pdf")
-	resp, err := chatModel.ChatWithMessages(ctx, messages, &modelModule.ChatConfig{Vision: &vision}, nil)
+	resp, err := chatModel.ChatWithMessages(ctx, messages, &modelModule.ChatConfig{Vision: &vision}, nil, modelModule.ModelCallTaskPDFVision)
 	finish()
 	return resp, err
 }

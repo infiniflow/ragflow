@@ -4246,6 +4246,12 @@ export default {
       searchApiTimePeriodMonth: '過去一個月',
       searchApiTimePeriodYear: '過去一年',
       searchApiApiKeyTip: '必填。請在 searchapi.io 建立 API Key。',
+      automatioSearch: 'Automatio',
+      automatioSearchDescription:
+        '使用 AI 代理平台 Automatio 搜尋網路。每筆結果包含標題、URL、簡短預覽，以及日期（若有）。需要 API Key。',
+      automatioCountryTip: '兩碼國家代碼，例如 us 或 de。留空表示不限。',
+      automatioLanguageTip: '兩碼語言代碼，例如 en 或 de。留空表示不限。',
+      automatioApiKeyTip: '必填。請在 automatio.ai 建立 API Key。',
       serpWizSearch: 'SerpWiz',
       serpWizSearchDescription:
         '使用 SerpWiz Search API 進行 Google 網路搜尋。每筆結果包含標題、URL、描述，以及發布日期（若有）。需要 API Key。',

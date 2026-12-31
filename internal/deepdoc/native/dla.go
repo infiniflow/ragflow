@@ -113,13 +113,17 @@ func (r DLAResult) ClampBoxes() []DLABox {
 	return out
 }
 
-// Wire encodes the result in the exact format the Go DocAnalyzer consumes:
-// {"bboxes": [[x0,y0,x1,y1,score,class_id], ...]}.
-func (r DLAResult) Wire() string {
+func (r DLAResult) ToMap() map[string]any {
 	rows := make([][]float32, 0, len(r.Boxes))
 	for _, b := range r.ClampBoxes() {
 		rows = append(rows, []float32{b.X0, b.Y0, b.X1, b.Y1, b.Score, float32(b.Class)})
 	}
-	b, _ := json.Marshal(map[string]any{"bboxes": rows})
+	return map[string]any{"bboxes": rows}
+}
+
+// Wire encodes the result in the exact format the Go DocAnalyzer consumes:
+// {"bboxes": [[x0,y0,x1,y1,score,class_id], ...]}.
+func (r DLAResult) Wire() string {
+	b, _ := json.Marshal(r.ToMap())
 	return string(b)
 }

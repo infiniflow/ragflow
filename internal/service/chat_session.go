@@ -71,6 +71,7 @@ type chatModelInfoResolver interface {
 	ResolveInfo(ctx context.Context, modelType entity.ModelType, modelRef string) (*modelModule.ModelInfo, error)
 	ResolveDefaultInfo(ctx context.Context, modelType entity.ModelType) (*modelModule.ModelInfo, error)
 	ResolveModelType(ctx context.Context, modelRef string) ([]entity.ModelType, error)
+	DefaultModelReference(ctx context.Context, modelType entity.ModelType) (string, error)
 }
 
 // chunkFeedbackApplier is the dispatch seam for chunk-level feedback
@@ -1280,8 +1281,9 @@ func (s *ChatSessionService) ChatCompletions(
 		if err != nil || !hasKey {
 			return fail(common.NewCodedError(common.CodeDataError, fmt.Sprintf("Cannot use specified model %s.", llmID)))
 		}
+		setting := overrideSetting(ctx, s.modelRefs(), dialog, llmID, genConfig)
 		dialog.LLMID = llmID
-		dialog.LLMSetting = genConfig
+		dialog.LLMSetting = setting
 	} else if dialog.LLMID == "" {
 		modelCtx := permission.WithTenantID(ctx, dialog.TenantID)
 		// A gp- group default must stay un-picked: resolving it to a member

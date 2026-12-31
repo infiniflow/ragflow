@@ -61,7 +61,7 @@ func (c *MemoryMessageComponent) windowOptions() MemoryWindowOptions {
 
 // NewMemoryMessageComponent builds the component from its canvas params.
 func NewMemoryMessageComponent(params map[string]any) (runtime.Component, error) {
-	opts, err := ParseMemoryWindowOptions(params, DefaultMemoryWindowChars)
+	opts, err := ParseMemoryWindowOptions(params)
 	if err != nil {
 		return nil, err
 	}

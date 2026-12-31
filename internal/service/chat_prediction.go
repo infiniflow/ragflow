@@ -26,6 +26,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 
 	"ragflow/internal/common"
@@ -67,9 +68,23 @@ func savedChatPrediction(ctx context.Context, chat *entity.Chat, session *entity
 }
 
 // Ask for a draft in the same conversation, without persisting the sampling request.
-const chatPredictionPrompt = `Do not call any tools and do not continue the task. Write the message the user is most likely to send you next, worded the way they write to you: a short, direct request of at most 20 words. Prefer a concrete next step that follows from your last reply.
-Use the language of the user's last request, even if the reply switched languages. If the user already specified a next step, prefer it. Keep the user's goal and exact target identifier when relevant. Never substitute an example, nearby record or citation number from the reply. If a lookup failed, suggest a specific new search angle for that same target, such as another source or a numbering convention. Avoid repeating the original request. Do not invent missing facts or grant approval.
-Reply with only that message, no quotes or preamble. Reply NO_PREDICTION only if the user has said they are done.`
+const chatPredictionPrompt = `Do not call any tools or continue the task.
+
+Predict the message the user is most likely to send next.
+Match the user's language and writing style.
+Keep it short and direct, at most 20 words.
+
+Prefer a concrete next step based on the latest reply.
+Preserve the user's intent and relevant identifiers.
+
+Do not repeat or paraphrase requests already attempted.
+If a lookup failed, suggest a genuinely different approach
+that has not been tried in the recent conversation.
+
+Do not invent facts or grant approval.
+
+Reply with only the predicted message, without quotes or preamble.
+Reply NO_PREDICTION only if the user has said they are done.`
 
 func predictChatMessage(ctx context.Context, turn *entity.ChatTurn, kv *kvrocks.Client) (string, error) {
 	rows, err := dao.RecentChatText(ctx, dao.DB, turn, 6)
@@ -105,11 +120,11 @@ func predictChatMessage(ctx context.Context, turn *entity.ChatTurn, kv *kvrocks.
 		return "", nil
 	}
 	suggestion := normalizeChatPrediction(text, *rows[1].Content)
-	if suggestion == "" || compliance.ValidateQuestion(ctx, suggestion) != nil {
-		if !strings.EqualFold(chatVisibleText(text), "NO_PREDICTION") {
-			common.Warn("chat prediction rejected")
-		}
+	if suggestion == "" {
 		return "", nil
+	}
+	if compliance.ValidateQuestion(ctx, suggestion) != nil {
+		return rejectChatPrediction("question_validation_failed"), nil
 	}
 
 	latest, err := dao.RecentChatText(ctx, dao.DB, turn, 2)
@@ -215,9 +230,28 @@ func chatPredictionMessages(ctx context.Context, rows []entity.ConversationMessa
 
 func normalizeChatPrediction(raw, question string) string {
 	text := chatVisibleText(raw)
-	if text == "" || strings.EqualFold(text, "NO_PREDICTION") || strings.EqualFold(text, strings.TrimSpace(question)) ||
-		utf8.RuneCountInString(text) > 100 || strings.ContainsAny(text, "\r\n\x60") || strings.HasPrefix(text, "{") || strings.HasPrefix(text, "[") || chatApprovalDraft.MatchString(text) {
+	switch {
+	case text == "":
+		return rejectChatPrediction("no_visible_text")
+	case strings.EqualFold(text, "NO_PREDICTION"):
 		return ""
+	case strings.EqualFold(text, strings.TrimSpace(question)):
+		return rejectChatPrediction("duplicate_question")
+	case utf8.RuneCountInString(text) > 100:
+		return rejectChatPrediction("too_long")
+	case strings.ContainsAny(text, "\r\n"):
+		return rejectChatPrediction("multiline")
+	case strings.Contains(text, "`"):
+		return rejectChatPrediction("backtick")
+	case strings.HasPrefix(text, "{") || strings.HasPrefix(text, "["):
+		return rejectChatPrediction("json_prefix")
+	case chatApprovalDraft.MatchString(text):
+		return rejectChatPrediction("approval")
 	}
 	return text
+}
+
+func rejectChatPrediction(reason string) string {
+	common.Warn("chat prediction rejected", zap.String("reason", reason))
+	return ""
 }

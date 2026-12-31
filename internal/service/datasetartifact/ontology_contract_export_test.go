@@ -14,8 +14,21 @@
 //  limitations under the License.
 //
 
-package migration
+package datasetartifact
 
-func init() {
-	register("Model reference migration consolidated in version 17", skipModelReferenceMigration)
+import (
+	"strings"
+	"testing"
+)
+
+func TestRenderContractMarkdownFormatsPublishedAtRFC3339(t *testing.T) {
+	publishedMS := int64(1000)
+	markdown := renderContractMarkdown(&ModelContractExport{
+		Name:          "Model",
+		PublishStatus: "published",
+		PublishedAt:   &publishedMS,
+	}, map[string]interface{}{})
+	if !strings.Contains(markdown, "· 1970-01-01T00:00:01Z") {
+		t.Fatalf("markdown missing RFC3339 published time: %s", markdown)
+	}
 }
