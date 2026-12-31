@@ -28,6 +28,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -319,13 +320,52 @@ func ChatChannelRuntimeFingerprint(channel string, credential map[string]any) st
 // every cumulative snapshot and from the final answer.
 var channelIDCitationPattern = regexp.MustCompile(`(?i)[\[(【]\s*\**\s*ID\s*[:：][^\[\]()【】\n]*(?:[\])】]|$)`)
 
-// channelNumericCitationPattern matches bare "[1]" citations. A bracket that
-// continues an expression (arr[0], f()[0], a[0][1]) is code, not a citation,
-// so the opening bracket has to start a token. \p{Zs} covers the Unicode
-// spaces (U+00A0, U+202F, U+3000, ...) a model may put before a citation; the
-// full-width punctuation of a CJK sentence counts as a boundary too, so
-// U+FF0C is listed alongside U+3001/U+3002 and the rest.
-var channelNumericCitationPattern = regexp.MustCompile(`(^|[\s\p{Zs}.;:!?"'”’、。；：！？，])(?:\[[0-9\x{0660}-\x{0669}\x{06F0}-\x{06F9}]+\])+`)
+// stripChannelNumericCitations removes bare "[n]" citations from prose while
+// leaving Markdown code regions and indexed expressions intact. The
+// expression-continuation rule is the one citation.go applies to history
+// messages: only ASCII identifier runes, the closing ")" of a call or "]"/"["
+// of a nested bracket literal keep a bracketed number. Every other rune -
+// including CJK letters and punctuation, which write no space before a
+// citation - starts a token, so the bracketed number is a citation.
+func stripChannelNumericCitations(text string) string {
+	var b strings.Builder
+	b.Grow(len(text))
+	last := 0
+	for _, span := range codeRegionPattern.FindAllStringIndex(text, -1) {
+		b.WriteString(stripChannelNumericCitationsInProse(text[last:span[0]]))
+		b.WriteString(text[span[0]:span[1]])
+		last = span[1]
+	}
+	b.WriteString(stripChannelNumericCitationsInProse(text[last:]))
+	return b.String()
+}
+
+// stripChannelNumericCitationsInProse removes the bare citations of a run of
+// text that holds no code region.
+func stripChannelNumericCitationsInProse(text string) string {
+	matches := bareCitationPattern.FindAllStringIndex(text, -1)
+	if len(matches) == 0 {
+		return text
+	}
+	var b strings.Builder
+	b.Grow(len(text))
+	last := 0
+	keptEnd := -1
+	for _, m := range matches {
+		b.WriteString(text[last:m[0]])
+		prev, _ := utf8.DecodeLastRuneInString(text[:m[0]])
+		next, _ := utf8.DecodeRuneInString(text[m[1]:])
+		kept := isIdentifierRune(prev) || prev == ')' || prev == '[' ||
+			(prev == ']' && keptEnd == m[0]) || next == ']'
+		if kept {
+			b.WriteString(text[m[0]:m[1]])
+			keptEnd = m[1]
+		}
+		last = m[1]
+	}
+	b.WriteString(text[last:])
+	return b.String()
+}
 
 // channelCitationTailPattern matches a marker a streamed snapshot may have cut
 // in half. A complete answer keeps its own trailing text (a "C#" language name,
@@ -341,7 +381,7 @@ func stripChannelCitations(text string, streaming bool) string {
 	}
 	text = stripCitations(text)
 	text = channelIDCitationPattern.ReplaceAllString(text, "")
-	return channelNumericCitationPattern.ReplaceAllString(text, "$1")
+	return stripChannelNumericCitations(text)
 }
 
 // stripChannelThink removes the <think>...</think> reasoning block from a delta. The
