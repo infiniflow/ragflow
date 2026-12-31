@@ -305,8 +305,8 @@ class TestDocumentListSDKTypes:
     @pytest.mark.p2
     @pytest.mark.parametrize("page_size", [0, -1, 101, True, None, 1.5, "10"])
     def test_iter_documents_rejects_out_of_range_page_size(self, page_size):
-        # Values outside 1..100 are reset by the server to 100 while pages keep
-        # advancing, so the iterator would not terminate; reject it locally first.
+        # The server rejects page_size outside 1..100 (and non-int/bool values);
+        # reject it locally first, without any request.
         rag = Mock()
         dataset = DataSet(rag, {"id": "dataset"})
 
