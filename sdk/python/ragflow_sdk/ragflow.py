@@ -103,6 +103,11 @@ class RAGFlow:
         parser_id = parser_id.strip() if parser_id is not None else None
         pipeline_id = pipeline_id.strip() if pipeline_id is not None else None
 
+        # `True == 1`, so a boolean would otherwise pass the BuiltIn check and
+        # serialize as JSON `true` where the API expects an integer parser mode.
+        if isinstance(parse_type, bool):
+            raise ValueError("parse_type must be 1 (BuiltIn) or 2 (Pipeline)")
+
         if parse_type == 1:
             if pipeline_id:
                 raise ValueError("pipeline_id must not be set when parse_type is 1 (BuiltIn)")
