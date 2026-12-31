@@ -23,6 +23,7 @@ from .modules.chunk import Chunk
 from .modules.dataset import DataSet
 from .modules.memory import Memory
 
+
 def _parse_response(res: Any) -> dict[str, Any]:
     """Decode an API response, so that failures surface as RAGFlowError."""
     status = getattr(res, "status_code", "unknown")
@@ -35,6 +36,7 @@ def _parse_response(res: Any) -> dict[str, Any]:
     if body.get("code") != 0 and not body.get("message"):
         body["message"] = f"Request failed (HTTP {status})"
     return body
+
 
 class RAGFlowError(Exception):
     """An operation on the RAGFlow client failed."""
