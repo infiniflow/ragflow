@@ -115,23 +115,7 @@ func RerankByModel(
 		return nil, nil, nil, err
 	}
 
-	// Normalize only the logits the model returned. An omitted document has
-	// no model evidence; including its zero in a negative batch would give
-	// it the highest normalized score.
-	scores := make([]float64, 0, len(rerankResponse.Data))
-	for _, result := range rerankResponse.Data {
-		if result.Index >= 0 && result.Index < len(insTw) {
-			scores = append(scores, result.RelevanceScore)
-		}
-	}
-	NormalizeRerankScores(scores)
-	modelSim := make([]float64, len(insTw))
-	for _, result := range rerankResponse.Data {
-		if result.Index >= 0 && result.Index < len(modelSim) {
-			modelSim[result.Index] = scores[0]
-			scores = scores[1:]
-		}
-	}
+	modelSim := normalizedModelScores(rerankResponse.Data, len(insTw))
 
 	// Combine token similarity with model similarity
 	// Model similarity is treated as vector similarity component
@@ -146,6 +130,27 @@ func RerankByModel(
 
 	common.Info("RerankByModel completed")
 	return sim, tsim, modelSim, nil
+}
+
+func normalizedModelScores(results []models.RerankResult, n int) []float64 {
+	// Normalize only the logits the model returned. An omitted document has
+	// no model evidence; including its zero in a negative batch would give
+	// it the highest normalized score.
+	scores := make([]float64, 0, len(results))
+	for _, result := range results {
+		if result.Index >= 0 && result.Index < n {
+			scores = append(scores, result.RelevanceScore)
+		}
+	}
+	NormalizeRerankScores(scores)
+	modelSim := make([]float64, n)
+	for _, result := range results {
+		if result.Index >= 0 && result.Index < n {
+			modelSim[result.Index] = scores[0]
+			scores = scores[1:]
+		}
+	}
+	return modelSim
 }
 
 // NormalizeRerankScores rescales reranker scores into [0, 1] for the
