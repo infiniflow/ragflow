@@ -64,6 +64,7 @@ const minerUProviderNames = ['MinerU', 'MinerU.Net'];
 const PdfOcrEngines = new Set([
   LLMFactory.XiaomiOCR.toLowerCase(),
   LLMFactory.OvisOCR3.toLowerCase(),
+  LLMFactory.LingeeOCR.toLowerCase(),
 ]);
 
 /**

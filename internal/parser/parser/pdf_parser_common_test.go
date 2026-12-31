@@ -406,9 +406,9 @@ func TestIsPDFParseMethod(t *testing.T) {
 	named := []string{
 		"deepdoc", "plain_text", "plaintext", "plain text", "mineru",
 		"monkeyocr", "monkeyocrv2", "docling", "opendataloader", "tcadp parser",
-		"paddleocr", "somark",
+		"paddleocr", "somark", "lingee-ocr", "lingeeocr",
 		"DeepDoc", "PLAIN_TEXT", "MinerU", "DocLing",
-		"OpenDataLoader", "TCADP Parser", "PaddleOCR", "SoMark",
+		"OpenDataLoader", "TCADP Parser", "PaddleOCR", "SoMark", "Lingee-OCR",
 		"Plain Text", "PlainText", "PLAIN TEXT",
 	}
 	for _, v := range named {
@@ -454,7 +454,7 @@ func TestIsPDFParseMethodLayoutSuffixes(t *testing.T) {
 // dispatcher-handled OCR methods remain recognized by the selector vocabulary.
 func TestPDFParseMethodTablesAgree(t *testing.T) {
 	const unsetSentinel = ""
-	dispatcherHandled := map[string]bool{"monkeyocr": true, "monkeyocrv2": true, "paddleocr": true, "unlimited_ocr": true, "xiaomiocr": true, "ovisocr3": true}
+	dispatcherHandled := map[string]bool{"monkeyocr": true, "monkeyocrv2": true, "paddleocr": true, "unlimited_ocr": true, "xiaomiocr": true, "ovisocr3": true, "lingee-ocr": true}
 	reachable := make(map[string]bool, len(pdfParseMethodSpellings))
 	for spelling, canonical := range pdfParseMethodSpellings {
 		if canonical == unsetSentinel {

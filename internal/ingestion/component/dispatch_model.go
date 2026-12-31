@@ -344,9 +344,10 @@ func resolveModelConfigFromProviderInstance(ctx context.Context, db *gorm.DB, te
 	if err != nil {
 		return nil, "", nil, 0, fmt.Errorf("provider %q lookup failed: %w", providerName, err)
 	}
-	// OvisOCR3 requires an enrolled tenant model. A provider catalog entry
-	// by itself does not authorize the use of an instance or its credentials.
-	requireEnrolled := strings.EqualFold(catalogName, "OvisOCR3")
+	// Whole-page OCR providers (OvisOCR3, Lingee-OCR) require an enrolled
+	// tenant model. A provider catalog entry by itself does not authorize the
+	// use of an instance or its credentials.
+	requireEnrolled := strings.EqualFold(catalogName, "OvisOCR3") || strings.EqualFold(catalogName, "Lingee-OCR")
 	if requireEnrolled {
 		if _, err := authorizeTenantModelProviderDispatch(ctx, db, tenantID, provider); err != nil {
 			return nil, "", nil, 0, err
@@ -369,10 +370,10 @@ func resolveModelConfigFromProviderInstance(ctx context.Context, db *gorm.DB, te
 	)
 	if requireEnrolled {
 		if modelErr != nil {
-			return nil, "", nil, 0, fmt.Errorf("OvisOCR3 model lookup: %w", modelErr)
+			return nil, "", nil, 0, fmt.Errorf("%s model lookup: %w", catalogName, modelErr)
 		}
 		if modelType != entity.ModelTypeOCR || modelObj.ID == "" || modelObj.Status != "active" {
-			return nil, "", nil, 0, fmt.Errorf("OvisOCR3 requires an active OCR model")
+			return nil, "", nil, 0, fmt.Errorf("%s requires an active OCR model", catalogName)
 		}
 		if err := authorizeTenantModelDispatch(ctx, db, tenantID, modelObj, provider, instance); err != nil {
 			return nil, "", nil, 0, err

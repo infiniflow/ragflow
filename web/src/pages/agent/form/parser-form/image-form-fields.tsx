@@ -58,6 +58,7 @@ const ImageOcrProviders = [
   'ZHIPU-AI',
   'XiaomiOCR',
   'OvisOCR3',
+  'Lingee-OCR',
 ];
 const DeepDocProvider = 'DeepDoc';
 const DeepDocBuiltIn = 'deepdoc';

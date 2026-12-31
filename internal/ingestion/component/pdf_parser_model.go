@@ -55,6 +55,8 @@ func explicitPDFOCRProvider(name string) string {
 		return "XiaomiOCR"
 	case "ovisocr3":
 		return "OvisOCR3"
+	case "lingee-ocr", "lingeeocr":
+		return "Lingee-OCR"
 	}
 	return ""
 }

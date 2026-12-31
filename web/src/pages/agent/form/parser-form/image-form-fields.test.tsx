@@ -283,6 +283,29 @@ describe('image OCR model tree', () => {
     );
   });
 
+  it('derives paddleocr + model id for selected Lingee-OCR', async () => {
+    setModels([
+      ...ocrModels,
+      addedModel({
+        model_id: 'lingee-uuid',
+        name: 'Lingee-OCR',
+        provider_name: 'Lingee-OCR',
+        instance_id: 'inst-lingee',
+        instance_name: 'Lingee Local',
+      }),
+    ]);
+    render(<ParserImageForm />);
+
+    fireEvent.click(screen.getByTestId('image-ocr-model'));
+    await act(async () => {
+      fireEvent.click(screen.getByText('Lingee Local'));
+    });
+
+    expect(screen.getByTestId('saved-values')).toHaveTextContent(
+      '"parse_method":"paddleocr","layout_recognizer":"lingee-uuid"',
+    );
+  });
+
   it('derives deepdoc + instance id, never the model id', () => {
     setModels(ocrModels);
     render(<ParserImageForm engine="paddleocr" modelRef="cloud-b" />);
