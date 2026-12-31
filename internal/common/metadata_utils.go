@@ -297,7 +297,7 @@ func normalizeMetaCondition(condition MetaCondition, fieldTypes map[string]strin
 		if err != nil {
 			return condition, err
 		}
-		condition.Value = members
+		condition.Value = normalizeMetaTimeMembers(members, fieldType)
 		return condition, nil
 	}
 
@@ -328,7 +328,7 @@ func normalizeMetaCondition(condition MetaCondition, fieldTypes map[string]strin
 			} else {
 				condition.Operator = "not in"
 			}
-			condition.Value = members
+			condition.Value = normalizeMetaTimeMembers(members, fieldType)
 			return condition, nil
 		}
 		return condition, fmt.Errorf("operator %q requires a scalar value", condition.Operator)
@@ -354,8 +354,34 @@ func normalizeMetaCondition(condition MetaCondition, fieldTypes map[string]strin
 			return condition, fmt.Errorf("operator %q requires a non-empty value", condition.Operator)
 		}
 		condition.Value = text
+	} else if fieldType == MetadataTypeTime {
+		condition.Value = normalizeMetaTimeValue(condition.Value)
 	}
 	return condition, nil
+}
+
+// normalizeMetaTimeValue writes a filter value the way a time field stores it.
+// A value that is not a date or timestamp is returned unchanged.
+func normalizeMetaTimeValue(value interface{}) interface{} {
+	if text, ok := value.(string); ok {
+		if normalized, ok := NormalizeMetadataTimeValue(text); ok {
+			return normalized
+		}
+	}
+	return value
+}
+
+// normalizeMetaTimeMembers applies normalizeMetaTimeValue to a copy of a time
+// field's set members. Members of other fields are returned as they are.
+func normalizeMetaTimeMembers(members []interface{}, fieldType string) []interface{} {
+	if fieldType != MetadataTypeTime {
+		return members
+	}
+	normalized := make([]interface{}, len(members))
+	for i, member := range members {
+		normalized[i] = normalizeMetaTimeValue(member)
+	}
+	return normalized
 }
 
 func normalizeMetaSetValue(value interface{}) ([]interface{}, error) {
@@ -608,6 +634,20 @@ func metadataComparisonKey(value interface{}, fieldType string) string {
 	return strings.ToLower(s)
 }
 
+// metadataSetContains reports whether a stored value is in the set. For a time
+// or undeclared field a date in the set covers every timestamp of that day, as
+// it does for "=".
+func metadataSetContains(lookup map[string]bool, input, fieldType string) bool {
+	if lookup[metadataComparisonKey(input, fieldType)] {
+		return true
+	}
+	if fieldType != "" && !strings.EqualFold(fieldType, MetadataTypeTime) {
+		return false
+	}
+	stored, ok := NormalizeMetadataTimeValue(input)
+	return ok && lookup[stored[:len("2006-01-02")]]
+}
+
 func filterSet(v2docs MetaValueDocs, operator string, value interface{}, fieldType string) []string {
 	list, ok := value.([]interface{})
 	if !ok {
@@ -622,7 +662,7 @@ func filterSet(v2docs MetaValueDocs, operator string, value interface{}, fieldTy
 		}
 		excluded := make(map[string]struct{})
 		for input, docids := range v2docs {
-			if !lookup[metadataComparisonKey(input, ft)] {
+			if !metadataSetContains(lookup, input, ft) {
 				continue
 			}
 			for _, id := range docids {
@@ -639,7 +679,7 @@ func filterSet(v2docs MetaValueDocs, operator string, value interface{}, fieldTy
 	}
 	var ids []string
 	for input, docids := range v2docs {
-		if lookup[metadataComparisonKey(input, ft)] {
+		if metadataSetContains(lookup, input, ft) {
 			ids = append(ids, docids...)
 		}
 	}
@@ -708,13 +748,15 @@ func compareValues(a, b, operator, fieldType string) bool {
 		return compareString(strings.ToLower(a), strings.ToLower(b), operator)
 	}
 
-	// If filter value (b) is a date, only compare if data (a) is also a date.
-	// Non-date values should not be compared against date filters (matching Python behavior).
+	// A date filter value (b) stands for the whole day, so only the day of the
+	// stored value (a) counts. A value that is not a date or timestamp matches
+	// nothing but ≠.
 	if isDate(b) {
-		if !isDate(a) {
+		stored, ok := NormalizeMetadataTimeValue(a)
+		if !ok {
 			return operator == "≠"
 		}
-		return compareString(a, b, operator)
+		return compareString(stored[:len(b)], b, operator)
 	}
 
 	// Try numeric comparison
