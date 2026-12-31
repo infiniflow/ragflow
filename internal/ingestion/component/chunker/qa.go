@@ -31,13 +31,16 @@
 package chunker
 
 import (
+	"cmp"
 	"context"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
+	"unicode"
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/entity"
@@ -119,6 +122,7 @@ func (c *QAChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 }
 
 func qaWithFigures(items []schema.ChunkDoc, pairs []qaPair, paired []schema.ChunkDoc, pdf bool) []schema.ChunkDoc {
+	takeQAInlineFigures(items, pairs)
 	claimed, between := collectQAFigures(items, pairs, pdf)
 	docs := make([]schema.ChunkDoc, 0, len(paired))
 	first := 0
@@ -145,16 +149,14 @@ func qaWithFigures(items []schema.ChunkDoc, pairs []qaPair, paired []schema.Chun
 			if fig.Leading {
 				doc.Figures = append(doc.Figures, fig)
 			} else if _, inline := fig.Source.Fields["text_offset"]; inline && end-first == 1 {
-				fig.Offset = qaInlineOffset(item.Text, doc.Text, pairs[first], fig.Offset)
+				fig.Offset = qaDelimitedInlineOffset(item.Text, doc.Text, pairs[first], fig.Offset)
 				doc.Figures = append(doc.Figures, fig)
 			} else {
 				appendFigure(doc, fig)
 			}
 		}
 		for k := first; k < end; k++ {
-			if figs := between[k]; len(figs) > 0 {
-				anchorQAFigures(&paired[k], figs)
-			}
+			anchorQAFigures(&paired[k], pairs[k], between[k])
 		}
 		docs = append(docs, paired[first:end]...)
 		docs = append(docs, trailing...)
@@ -163,12 +165,111 @@ func qaWithFigures(items []schema.ChunkDoc, pairs []qaPair, paired []schema.Chun
 	return docs
 }
 
-func anchorQAFigures(doc *schema.ChunkDoc, figs []schema.ChunkFigure) {
+// A single parser item can end one answer and start the next question.
+// Track occurrences, since two references can point to the same image.
+type qaInlineFigure struct {
+	source *schema.ChunkFigure
+	offset int // Relative to the line end until bound to a question or answer.
+	answer bool
+}
+
+// Index inline offsets by their source line before trimming whitespace
+// and stripping labels. Leading and table images use the usual layout rules.
+func qaInlineLines(lines []string, figures []schema.ChunkFigure) map[int][]qaInlineFigure {
+	var ends []int
+	var byLine map[int][]qaInlineFigure
+	for i := range figures {
+		f := &figures[i]
+		_, inline := f.Source.Fields["text_offset"]
+		_, table := f.Source.StringField("parent_table_id")
+		if !inline || table || f.Leading {
+			continue
+		}
+		if ends == nil {
+			ends = make([]int, len(lines))
+			start := 0
+			for j, line := range lines {
+				ends[j] = start + visibleLength(line)
+				start = ends[j] + 1
+			}
+			byLine = make(map[int][]qaInlineFigure)
+		}
+		line, _ := slices.BinarySearch(ends, f.Offset)
+		if line < len(lines) {
+			byLine[line] = append(byLine[line], qaInlineFigure{source: f, offset: f.Offset - ends[line]})
+		}
+	}
+	return byLine
+}
+
+// Measure inline positions from the retained end of the line so that a
+// repeated phrase, a translated label or leading whitespace cannot shift them.
+func (p *qaPair) recordInline(anchors []qaInlineFigure, item int, raw, text string, fieldStart int) {
+	// Separate continuation blocks between labels keep their boundary anchors.
+	if len(anchors) == 0 || item != p.source && p.answerSource < 0 {
+		return
+	}
+	end := strings.TrimRightFunc(raw, unicode.IsSpace)
+	trailing := visibleLength(raw[len(end):])
+	length := visibleLength(text)
+	for _, f := range anchors {
+		f.offset = fieldStart + max(0, min(length, length+f.offset+trailing))
+		f.answer = p.answerSource >= 0
+		p.inline = append(p.inline, f)
+	}
+}
+
+// Only completed pairs claim figures. Keep unmatched images available
+// for standalone emission and avoid attaching a shared block's image twice.
+func takeQAInlineFigures(items []schema.ChunkDoc, pairs []qaPair) {
+	claimed := make(map[*schema.ChunkFigure]bool)
+	for _, p := range pairs {
+		for _, f := range p.inline {
+			claimed[f.source] = true
+		}
+	}
+	if len(claimed) == 0 {
+		return
+	}
+	for i := range items {
+		var keep []schema.ChunkFigure
+		for j := range items[i].Figures {
+			if !claimed[&items[i].Figures[j]] {
+				keep = append(keep, items[i].Figures[j])
+			}
+		}
+		items[i].Figures = keep
+	}
+}
+
+func anchorQAFigures(doc *schema.ChunkDoc, pair qaPair, between []schema.ChunkFigure) {
+	if len(pair.inline) == 0 && len(between) == 0 {
+		return
+	}
 	question, _, _ := strings.Cut(doc.Text, "\t")
-	offset := visibleLength(question)
-	for _, fig := range figs {
-		fig.Offset, fig.Leading = offset, false
+	boundary := visibleLength(question)
+	if len(pair.inline) > 0 {
+		qStart := boundary - visibleLength(pair.Question)
+		aStart := visibleLength(doc.Text) - visibleLength(pair.Answer)
+		for _, anchor := range pair.inline {
+			start := qStart
+			if anchor.answer {
+				start = aStart
+			}
+			fig := *anchor.source
+			fig.Offset = max(0, start+anchor.offset)
+			doc.Figures = append(doc.Figures, fig)
+		}
+	}
+	for _, fig := range between {
+		fig.Offset, fig.Leading = boundary, false
 		doc.Figures = append(doc.Figures, fig)
+	}
+	// Merge inline anchors and block diagrams without reordering ties.
+	if len(pair.inline) > 0 {
+		slices.SortStableFunc(doc.Figures, func(a, b schema.ChunkFigure) int {
+			return cmp.Compare(a.Offset, b.Offset)
+		})
 	}
 }
 
@@ -176,8 +277,14 @@ func qaFigureOwner(item schema.ChunkDoc, fig schema.ChunkFigure, pairs []qaPair)
 	if _, table := fig.Source.StringField("parent_table_id"); table || len(pairs) == 0 {
 		return -1
 	}
+	_, inline := fig.Source.Fields["text_offset"]
+	// Completed labelled pairs already claimed their inline images. Do not
+	// fall back to the next question for an unmatched line in the same item.
+	if inline && !fig.Leading && pairs[0].answerSource >= 0 {
+		return -1
+	}
 	if len(pairs) == 1 {
-		if _, inline := fig.Source.Fields["text_offset"]; fig.Leading && !inline && pairs[0].afterUnanswered {
+		if fig.Leading && !inline && pairs[0].afterUnanswered {
 			return -1
 		}
 		return 0
@@ -190,9 +297,9 @@ func qaFigureOwner(item schema.ChunkDoc, fig schema.ChunkFigure, pairs []qaPair)
 
 // Anchor in the parsed field, independent of the source separator and the
 // localized labels added by qaChunks.
-func qaInlineOffset(text, rendered string, pair qaPair, offset int) int {
+func qaDelimitedInlineOffset(text, rendered string, pair qaPair, offset int) int {
 	answer := rmQAPrefix(pair.Answer)
-	if start := strings.LastIndex(text, answer); pair.answerSource <= pair.source && start >= 0 && offset >= visibleLength(text[:start]) {
+	if start := strings.LastIndex(text, answer); start >= 0 && offset >= visibleLength(text[:start]) {
 		return max(0, offset+visibleLength(rendered)-visibleLength(answer)-visibleLength(text[:start]))
 	}
 	question := rmQAPrefix(pair.Question)
@@ -324,8 +431,9 @@ func (c *QAChunkerComponent) qaChunks(qaPairs []qaPair, lang string) []schema.Ch
 
 type qaPair struct {
 	source          int
-	answerSource    int  // First answer label. Only a later item opens a gap for figures.
+	answerSource    int  // First answer label's item, or -1 for delimited and table pairs.
 	afterUnanswered bool // A leading diagram could belong to the skipped question.
+	inline          []qaInlineFigure
 	Question        string
 	Answer          string
 	// RowNum is the 0-based source line/record index, mapped to
@@ -605,6 +713,7 @@ func extractQAJSON(items []schema.ChunkDoc, fileType string, references bool) []
 		// table's matrix in positions[0]).
 		for _, p := range tmp {
 			p.source = i
+			p.answerSource = -1
 			p.Sheet = item.Sheet
 			p.SheetIndex = item.SheetIndex
 			p.Image = item.Image
@@ -688,7 +797,7 @@ func extractQALabelledBlocks(items []schema.ChunkDoc) []qaPair {
 	var pairs []qaPair
 	var current *qaPair
 	var question, answer strings.Builder
-	lastItem := -1
+	lastItem, fieldLength := -1, 0
 	flush := func() {
 		if current != nil && question.Len() > 0 && answer.Len() > 0 {
 			current.Question = question.String()
@@ -700,9 +809,11 @@ func extractQALabelledBlocks(items []schema.ChunkDoc) []qaPair {
 		question.Reset()
 		answer.Reset()
 		lastItem = -1
+		fieldLength = 0
 	}
-	appendText := func(text string, item schema.ChunkDoc, itemIndex int) {
+	appendText := func(itemIndex int, raw, text string, inline []qaInlineFigure) {
 		if itemIndex != lastItem {
+			item := items[itemIndex]
 			current.PDFPositions = appendPositionRows(current.PDFPositions, item.PDFPositions)
 			current.Positions = appendPositionRows(current.Positions, item.Positions)
 			lastItem = itemIndex
@@ -716,16 +827,21 @@ func extractQALabelledBlocks(items []schema.ChunkDoc) []qaPair {
 		}
 		if field.Len() > 0 {
 			field.WriteString("\n")
+			fieldLength++
 		}
+		current.recordInline(inline, itemIndex, raw, text, fieldLength)
 		field.WriteString(text)
+		fieldLength += visibleLength(text)
 	}
 	for i, item := range items {
 		if isDocumentFigure(item) || tableDataOf(item) != nil {
 			continue
 		}
 		txt, _ := itemText(item)
-		for _, line := range strings.Split(txt, "\n") {
-			line = strings.TrimSpace(line)
+		lines := strings.Split(txt, "\n")
+		inline := qaInlineLines(lines, item.Figures)
+		for n, raw := range lines {
+			line := strings.TrimSpace(raw)
 			if line == "" {
 				continue
 			}
@@ -741,20 +857,17 @@ func extractQALabelledBlocks(items []schema.ChunkDoc) []qaPair {
 					Image:           item.Image,
 					MediaRef:        item.MediaRef,
 				}
-				appendText(strings.TrimSpace(line[loc[1]:]), item, i)
+				line = strings.TrimSpace(line[loc[1]:])
+			} else if current == nil {
 				continue
-			}
-			if current == nil {
-				continue
-			}
-			if loc := qaAnswerLabelRe.FindStringIndex(line); loc != nil {
+			} else if loc := qaAnswerLabelRe.FindStringIndex(line); loc != nil {
 				if current.answerSource < 0 {
 					current.answerSource = i
+					fieldLength = 0
 				}
-				appendText(strings.TrimSpace(line[loc[1]:]), item, i)
-				continue
+				line = strings.TrimSpace(line[loc[1]:])
 			}
-			appendText(line, item, i)
+			appendText(i, raw, line, inline[n])
 		}
 	}
 	flush()

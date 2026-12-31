@@ -237,6 +237,64 @@ func TestQAChunkerLabelledInlineOwnership(t *testing.T) {
 	})
 }
 
+// A parser item can end one answer and start the next question. The
+// offsets are relative to the whole item, including the labels and newline.
+func TestQAChunkerSharedBlockInlineFigures(t *testing.T) {
+	for _, tc := range []struct {
+		name, block, answerPrefix, questionPrefix string
+		wantFirst, wantSecond                     string
+	}{
+		{"shared block", "A: red blue.\nQ: Second?", "A: red ", "A: red blue.\nQ: S",
+			"Question: First?\tAnswer: red ", "Question: S"},
+		{"repeated Unicode text", "答：图🙂例。\n问：图🙂例。", "答：图🙂", "答：图🙂例。\n问：图",
+			"Question: First?\tAnswer: 图🙂", "Question: 图"},
+		{"wrapped and padded", " A: red  \r\n  blue.\n  Q: Next?", " A: red  \r\n  bl", " A: red  \r\n  blue.\n  Q: N",
+			"Question: First?\tAnswer: red\nbl", "Question: N"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inline := func(label, prefix string) map[string]any {
+				return map[string]any{"doc_type_kwd": "image", "image": pngBase64, "text": label, "text_offset": len([]rune(prefix))}
+			}
+			rows := qaFigureBlocks(t, schema.ImageReferences,
+				map[string]any{"text": "Q: First?"},
+				map[string]any{"text": tc.block},
+				inline("answer", tc.answerPrefix), inline("question", tc.questionPrefix),
+				map[string]any{"text": "A: Two."},
+			)
+			if len(rows) != 2 {
+				t.Fatalf("got %d chunks, want two pairs", len(rows))
+			}
+			check := func(row map[string]any, caption, prefix string) {
+				t.Helper()
+				figs, _ := row[schema.ChunkFiguresKey].([]schema.ChunkFigure)
+				if len(figs) != 1 {
+					t.Errorf("%q owns %d figures, want only %q", row["text"], len(figs), caption)
+					return
+				}
+				if f := figs[0]; f.Source.Text != caption || f.Offset != len([]rune(prefix)) {
+					t.Errorf("got %q at %d, want %q after %q", f.Source.Text, f.Offset, caption, prefix)
+				}
+			}
+			check(rows[0], "answer", tc.wantFirst)
+			check(rows[1], "question", tc.wantSecond)
+		})
+	}
+}
+
+func TestQAChunkerUnansweredInlineFigure(t *testing.T) {
+	rows := qaFigureBlocks(t, schema.ImageReferences,
+		map[string]any{"text": "Q: No answer?\nQ: Second?"},
+		map[string]any{"doc_type_kwd": "image", "image": pngBase64, "text": "unclaimed", "text_offset": 6},
+		map[string]any{"text": "A: Yes."},
+	)
+	if len(rows) != 2 || rows[0]["text"] != "Question: Second?\tAnswer: Yes." || rows[1]["text"] != "unclaimed" {
+		t.Fatalf("expected a pair and a standalone diagram, got %v", rows)
+	}
+	if figs, _ := rows[0][schema.ChunkFiguresKey].([]schema.ChunkFigure); len(figs) != 0 {
+		t.Fatalf("second question claimed the unanswered question's figure: %+v", figs)
+	}
+}
+
 func TestQAChunkerUnansweredFigure(t *testing.T) {
 	rows := qaFigureBlocks(t, schema.ImageReferences,
 		map[string]any{"text": "Q: Unanswered?", "page_number": 1},
