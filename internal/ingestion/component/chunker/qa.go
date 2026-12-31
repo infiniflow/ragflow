@@ -291,7 +291,8 @@ func extractQAText(text string) []qaPair {
 // rules apply and physical lines always map 1:1 to records.
 func extractQATextTab(lines []string) []qaPair {
 	var pairs []qaPair
-	var question, answer string
+	var question string
+	var answer strings.Builder // grown in place: += would copy the answer per line
 	var row int
 
 	for i, line := range lines {
@@ -301,19 +302,21 @@ func extractQATextTab(lines []string) []qaPair {
 		parts := strings.Split(line, "\t")
 		if len(parts) != 2 {
 			if question != "" {
-				answer += "\n" + line
+				answer.WriteString("\n")
+				answer.WriteString(line)
 			}
 			continue
 		}
-		if question != "" && answer != "" {
-			pairs = append(pairs, qaPair{Question: strings.TrimSpace(question), Answer: strings.TrimSpace(answer), RowNum: row})
+		if question != "" && answer.Len() > 0 {
+			pairs = append(pairs, qaPair{Question: strings.TrimSpace(question), Answer: strings.TrimSpace(answer.String()), RowNum: row})
 		}
 		question = parts[0]
-		answer = parts[1]
+		answer.Reset()
+		answer.WriteString(parts[1])
 		row = i
 	}
 	if question != "" {
-		pairs = append(pairs, qaPair{Question: strings.TrimSpace(question), Answer: strings.TrimSpace(answer), RowNum: row})
+		pairs = append(pairs, qaPair{Question: strings.TrimSpace(question), Answer: strings.TrimSpace(answer.String()), RowNum: row})
 	}
 	return pairs
 }
@@ -340,7 +343,8 @@ func extractQATextCSV(text string, lines []string) []qaPair {
 	r.FieldsPerRecord = -1
 
 	var pairs []qaPair
-	var question, answer string
+	var question string
+	var answer strings.Builder // grown in place: += would copy the answer per row
 	var row int
 	prevLine := 0
 	recIdx := -1
@@ -364,19 +368,21 @@ func extractQATextCSV(text string, lines []string) []qaPair {
 
 		if len(record) != 2 {
 			if question != "" {
-				answer += "\n" + raw
+				answer.WriteString("\n")
+				answer.WriteString(raw)
 			}
 			continue
 		}
-		if question != "" && answer != "" {
-			pairs = append(pairs, qaPair{Question: strings.TrimSpace(question), Answer: strings.TrimSpace(answer), RowNum: row})
+		if question != "" && answer.Len() > 0 {
+			pairs = append(pairs, qaPair{Question: strings.TrimSpace(question), Answer: strings.TrimSpace(answer.String()), RowNum: row})
 		}
 		question = record[0]
-		answer = record[1]
+		answer.Reset()
+		answer.WriteString(record[1])
 		row = recIdx
 	}
 	if question != "" {
-		pairs = append(pairs, qaPair{Question: strings.TrimSpace(question), Answer: strings.TrimSpace(answer), RowNum: row})
+		pairs = append(pairs, qaPair{Question: strings.TrimSpace(question), Answer: strings.TrimSpace(answer.String()), RowNum: row})
 	}
 	return pairs
 }
@@ -695,10 +701,19 @@ func qaPairsFromRows(rows [][]string, delimiter string, positions json.RawMessag
 		}
 	}
 	pairs := make([]qaPair, 0, len(rows))
+	// Continuation rows are collected per pair and appended once at the end:
+	// growing Answer with += copies it for every row.
+	continuations := map[int]*strings.Builder{}
 	for i, cells := range rows {
 		if delimiter != "" && len(cells) != 2 {
 			if len(pairs) > 0 {
-				pairs[len(pairs)-1].Answer += "\n" + strings.Join(cells, delimiter)
+				tail := continuations[len(pairs)-1]
+				if tail == nil {
+					tail = &strings.Builder{}
+					continuations[len(pairs)-1] = tail
+				}
+				tail.WriteString("\n")
+				tail.WriteString(strings.Join(cells, delimiter))
 			}
 			continue
 		}
@@ -719,6 +734,9 @@ func qaPairsFromRows(rows [][]string, delimiter string, positions json.RawMessag
 			}
 		}
 		pairs = append(pairs, pair)
+	}
+	for i, tail := range continuations {
+		pairs[i].Answer += tail.String()
 	}
 	return pairs
 }
