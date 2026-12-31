@@ -339,9 +339,7 @@ func googleGenerateContentConfig(modelName string, chatModelConfig *ChatConfig, 
 		if chatModelConfig.Stop != nil {
 			cfg.StopSequences = *chatModelConfig.Stop
 		}
-		if googleThinkingEnabled(chatModelConfig) && googleSupportsThinking(modelName) {
-			cfg.ThinkingConfig = &genai.ThinkingConfig{IncludeThoughts: true}
-		}
+		cfg.ThinkingConfig = googleThinkingConfig(modelName, chatModelConfig)
 		if tools := googleTools(chatModelConfig.Tools); len(tools) > 0 {
 			cfg.Tools = tools
 			cfg.ToolConfig = &genai.ToolConfig{
@@ -350,10 +348,25 @@ func googleGenerateContentConfig(modelName string, chatModelConfig *ChatConfig, 
 		}
 	}
 
-	if cfg.SystemInstruction == nil && cfg.Temperature == nil && cfg.TopP == nil && cfg.MaxOutputTokens == 0 && len(cfg.StopSequences) == 0 && len(cfg.Tools) == 0 && cfg.ThinkingConfig == nil {
+	if googleConfigEmpty(cfg) {
 		return nil, nil
 	}
 	return cfg, nil
+}
+
+// googleThinkingConfig asks for thought parts when the caller enabled thinking
+// and the model accepts thinkingConfig; otherwise it returns nil.
+func googleThinkingConfig(modelName string, chatModelConfig *ChatConfig) *genai.ThinkingConfig {
+	if googleThinkingEnabled(chatModelConfig) && googleSupportsThinking(modelName) {
+		return &genai.ThinkingConfig{IncludeThoughts: true}
+	}
+	return nil
+}
+
+// googleConfigEmpty reports whether cfg sets nothing, so the request can omit it.
+func googleConfigEmpty(cfg *genai.GenerateContentConfig) bool {
+	return cfg.SystemInstruction == nil && cfg.Temperature == nil && cfg.TopP == nil && cfg.MaxOutputTokens == 0 &&
+		len(cfg.StopSequences) == 0 && len(cfg.Tools) == 0 && cfg.ThinkingConfig == nil
 }
 
 // googleThinkingEnabled reports whether the caller asked for thinking. Image

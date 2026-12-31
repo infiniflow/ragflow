@@ -36,6 +36,43 @@ func googleStreamServer(t *testing.T, chunks []string, body *[]byte) *httptest.S
 	}))
 }
 
+// googleJSONServer answers every request with the given JSON body.
+func googleJSONServer(t *testing.T, body string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// googleChatOnce sends one ChatWithMessages request for modelName to a server
+// that returns body, and fails the test on error.
+func googleChatOnce(t *testing.T, modelName, body string, thinking bool) *ChatResponse {
+	t.Helper()
+	srv := googleJSONServer(t, body)
+	model := NewGoogleModel(map[string]string{"default": srv.URL}, URLSuffix{})
+	apiKey := "test-api-key"
+	messages := []Message{{Role: "user", Content: "hi"}}
+	chatConfig := &ChatConfig{Thinking: &thinking}
+	resp, err := model.ChatWithMessages(t.Context(), modelName, messages, &APIConfig{ApiKey: &apiKey}, chatConfig, nil)
+	if err != nil {
+		t.Fatalf("%s: ChatWithMessages: %v", modelName, err)
+	}
+	return resp
+}
+
+// streamGoogle streams chunks through ChatStreamlyWithSender and returns the
+// answer, the reasoning and the request body the server received.
+func streamGoogle(t *testing.T, thinking bool, chunks ...string) (answer, reasoning string, body []byte) {
+	t.Helper()
+	srv := googleStreamServer(t, chunks, &body)
+	defer srv.Close()
+	answer, reasoning = collectGoogleStream(t, srv.URL, thinking)
+	return answer, reasoning, body
+}
+
 func collectGoogleStream(t *testing.T, srvURL string, thinking bool) (answer, reasoning string) {
 	t.Helper()
 	model := NewGoogleModel(map[string]string{"default": srvURL}, URLSuffix{})
@@ -63,14 +100,10 @@ func collectGoogleStream(t *testing.T, srvURL string, thinking bool) (answer, re
 func TestGoogleModelChatStreamlyThinkingDoesNotEchoAnswerAsReasoning(t *testing.T) {
 	withSSRFBypass(t)
 
-	var body []byte
-	srv := googleStreamServer(t, []string{
+	answer, reasoning, _ := streamGoogle(t, true,
 		`{"candidates":[{"content":{"role":"model","parts":[{"text":"Paris is "}]}}]}`,
 		`{"candidates":[{"content":{"role":"model","parts":[{"text":"the capital."}]}}]}`,
-	}, &body)
-	defer srv.Close()
-
-	answer, reasoning := collectGoogleStream(t, srv.URL, true)
+	)
 	if answer != "Paris is the capital." {
 		t.Errorf("answer = %q", answer)
 	}
@@ -82,14 +115,10 @@ func TestGoogleModelChatStreamlyThinkingDoesNotEchoAnswerAsReasoning(t *testing.
 func TestGoogleModelChatStreamlyThinkingSplitsThoughtParts(t *testing.T) {
 	withSSRFBypass(t)
 
-	var body []byte
-	srv := googleStreamServer(t, []string{
+	answer, reasoning, body := streamGoogle(t, true,
 		`{"candidates":[{"content":{"role":"model","parts":[{"text":"The user asks for a capital.","thought":true}]}}]}`,
 		`{"candidates":[{"content":{"role":"model","parts":[{"text":"Paris."}]}}]}`,
-	}, &body)
-	defer srv.Close()
-
-	answer, reasoning := collectGoogleStream(t, srv.URL, true)
+	)
 	if answer != "Paris." {
 		t.Errorf("answer = %q, want %q", answer, "Paris.")
 	}
@@ -116,13 +145,7 @@ func TestGoogleModelChatStreamlyThinkingSplitsThoughtParts(t *testing.T) {
 func TestGoogleModelChatStreamlyNoThinkingLeavesThinkingConfigUnset(t *testing.T) {
 	withSSRFBypass(t)
 
-	var body []byte
-	srv := googleStreamServer(t, []string{
-		`{"candidates":[{"content":{"role":"model","parts":[{"text":"Paris."}]}}]}`,
-	}, &body)
-	defer srv.Close()
-
-	answer, reasoning := collectGoogleStream(t, srv.URL, false)
+	answer, reasoning, body := streamGoogle(t, false, `{"candidates":[{"content":{"role":"model","parts":[{"text":"Paris."}]}}]}`)
 	if answer != "Paris." || reasoning != "" {
 		t.Errorf("answer = %q reasoning = %q", answer, reasoning)
 	}
@@ -160,20 +183,8 @@ func TestGoogleGenerateContentConfigThinkingOnlyForThinkingModels(t *testing.T) 
 func TestGoogleModelChatThinkingReturnsThoughtParts(t *testing.T) {
 	withSSRFBypass(t)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"candidates":[{"content":{"role":"model","parts":[{"text":"The user asks for a capital.","thought":true},{"text":"Paris."}]}}]}`))
-	}))
-	defer srv.Close()
-
-	model := NewGoogleModel(map[string]string{"default": srv.URL}, URLSuffix{})
-	apiKey := "test-api-key"
-	thinking := true
-	resp, err := model.ChatWithMessages(t.Context(), "gemini-2.5-flash", []Message{{Role: "user", Content: "hi"}},
-		&APIConfig{ApiKey: &apiKey}, &ChatConfig{Thinking: &thinking}, nil)
-	if err != nil {
-		t.Fatalf("ChatWithMessages: %v", err)
-	}
+	resp := googleChatOnce(t, "gemini-2.5-flash",
+		`{"candidates":[{"content":{"role":"model","parts":[{"text":"The user asks for a capital.","thought":true},{"text":"Paris."}]}}]}`, true)
 	if resp.Answer == nil || *resp.Answer != "Paris." {
 		t.Errorf("answer = %v, want %q", resp.Answer, "Paris.")
 	}
@@ -186,20 +197,7 @@ func TestGoogleModelThinkingOffDropsThoughtParts(t *testing.T) {
 	withSSRFBypass(t)
 	const body = `{"candidates":[{"content":{"role":"model","parts":[{"text":"Planning the image.","thought":true},{"text":"Paris."}]}}]}`
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(body))
-	}))
-	defer srv.Close()
-
-	model := NewGoogleModel(map[string]string{"default": srv.URL}, URLSuffix{})
-	apiKey := "test-api-key"
-	thinking := false
-	resp, err := model.ChatWithMessages(t.Context(), "gemini-2.5-flash-image", []Message{{Role: "user", Content: "hi"}},
-		&APIConfig{ApiKey: &apiKey}, &ChatConfig{Thinking: &thinking}, nil)
-	if err != nil {
-		t.Fatalf("ChatWithMessages: %v", err)
-	}
+	resp := googleChatOnce(t, "gemini-2.5-flash-image", body, false)
 	if resp.Answer == nil || *resp.Answer != "Paris." {
 		t.Errorf("answer = %v, want %q", resp.Answer, "Paris.")
 	}
@@ -207,10 +205,7 @@ func TestGoogleModelThinkingOffDropsThoughtParts(t *testing.T) {
 		t.Errorf("reason content = %q, want nil with thinking off", *resp.ReasonContent)
 	}
 
-	var streamBody []byte
-	streamSrv := googleStreamServer(t, []string{body}, &streamBody)
-	defer streamSrv.Close()
-	answer, reasoning := collectGoogleStream(t, streamSrv.URL, false)
+	answer, reasoning, _ := streamGoogle(t, false, body)
 	if answer != "Paris." || reasoning != "" {
 		t.Errorf("stream answer = %q reasoning = %q, want %q and no reasoning", answer, reasoning, "Paris.")
 	}
