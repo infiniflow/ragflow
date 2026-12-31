@@ -21,9 +21,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"ragflow/internal/common"
@@ -142,6 +144,45 @@ func TestUpdateChunkAsync_DispatchesAndReturnsProcessing(t *testing.T) {
 	}
 }
 
+// Hold the first worker until two more edits have been accepted. An
+// unordered dispatcher lets both overtake the first, even with a service lock.
+func TestUpdateChunkAsync_AcceptanceOrder(t *testing.T) {
+	var first func()
+	var edits []string
+	h := &ChunkHandler{
+		chunkService: &mockChunkSvc{
+			updateChunkFn: func(_ context.Context, req *service.UpdateChunkRequest) error {
+				if req.Content != nil {
+					edits = append(edits, *req.Content)
+				} else {
+					edits = append(edits, req.TagKwd...)
+				}
+				return nil
+			},
+		},
+		dispatchAsync: func(ctx context.Context, work func(context.Context)) {
+			if first == nil {
+				first = func() { work(ctx) }
+				return
+			}
+			work(ctx)
+		},
+	}
+	for _, body := range []string{`{"content":"first"}`, `{"tag_kwd":["tag"]}`, `{"content":"last"}`} {
+		w := serveAsyncPatch(t, h, body)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"status":"processing"`) {
+			t.Fatalf("PATCH %s was not acknowledged: %s", body, w.Body.String())
+		}
+	}
+	if first == nil {
+		t.Fatal("no worker dispatched")
+	}
+	first()
+	if want := []string{"first", "tag", "last"}; !slices.Equal(edits, want) {
+		t.Fatalf("applied edits = %v, want %v", edits, want)
+	}
+}
+
 // TestAddChunkAsync_DispatchesAndReturnsProcessing: same for add.
 func TestAddChunkAsync_DispatchesAndReturnsProcessing(t *testing.T) {
 	svc := &mockChunkSvc{
@@ -199,12 +240,10 @@ func TestUpdateChunkAsync_ValidationStillSynchronous(t *testing.T) {
 // TestUpdateChunkAsync_ContextDetachedFromRequest: the work function must
 // receive a context that survives cancellation of the HTTP request.
 func TestUpdateChunkAsync_ContextDetachedFromRequest(t *testing.T) {
-	if defaultChunkDispatch == nil {
-		t.Fatal("defaultChunkDispatch not configured")
-	}
+	h := NewChunkHandler(&mockChunkSvc{}, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	defaultChunkDispatch(ctx, func(asyncCtx context.Context) {
+	h.dispatchChunkWork(ctx, "chunk-1", func(asyncCtx context.Context) {
 		// wait briefly, then report whether the async context was cancelled
 		time.Sleep(20 * time.Millisecond)
 		done <- asyncCtx.Err()
@@ -218,6 +257,71 @@ func TestUpdateChunkAsync_ContextDetachedFromRequest(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("dispatched work never ran")
 	}
+}
+
+func TestChunkDispatch_IndependentKeysAndPanicRecovery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		h := NewChunkHandler(&mockChunkSvc{
+			addChunkFn: func(context.Context, *service.AddChunkRequest) (*service.AddChunkResponse, error) {
+				<-release
+				panic("failed add")
+			},
+		}, nil)
+		w := serveAsyncPost(t, h, `{"content":"new chunk"}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("add failed: %s", w.Body.String())
+		}
+
+		ctx, cancel := context.WithCancel(permission.WithIdentity(t.Context(), "second", ""))
+		var user string
+		h.dispatchChunkWork(ctx, common.ChunkID("doc-1", "new chunk"), func(ctx context.Context) {
+			user = permission.UserIDFromContext(ctx)
+		})
+		cancel()
+		var other bool
+		h.dispatchChunkWork(t.Context(), "other", func(context.Context) { other = true })
+		synctest.Wait()
+		if !other || user != "" {
+			t.Errorf("while add is blocked: other chunk ran = %v, next user = %q", other, user)
+		}
+
+		close(release)
+		synctest.Wait()
+		if user != "second" || len(h.writes) != 0 {
+			t.Fatalf("after panic: next user = %q, active queues = %d", user, len(h.writes))
+		}
+	})
+}
+
+func TestChunkDispatch_QueueTimeCountsTowardsTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := NewChunkHandler(&mockChunkSvc{}, nil)
+		release := make(chan struct{})
+		h.dispatchChunkWork(t.Context(), "a", func(context.Context) { <-release })
+		synctest.Wait()
+		h.dispatchChunkWork(t.Context(), "a", func(context.Context) {
+			t.Error("expired edit reached the service")
+		})
+		time.Sleep(chunkAsyncTimeout + time.Second)
+		synctest.Wait()
+
+		if q := h.writes["a"]; q == nil || q.Len() != 0 {
+			t.Error("timeout should remove only the waiting edit")
+		}
+
+		var ran bool
+		h.dispatchChunkWork(t.Context(), "a", func(context.Context) { ran = true })
+		synctest.Wait()
+		if ran {
+			t.Error("fresh edit overtook the still-running write")
+		}
+		close(release)
+		synctest.Wait()
+		if !ran || len(h.writes) != 0 {
+			t.Fatalf("fresh edit ran = %v, active queues = %d", ran, len(h.writes))
+		}
+	})
 }
 
 // TestNewChunkHandler_ConfiguresAsyncDispatch verifies production construction

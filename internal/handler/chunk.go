@@ -17,6 +17,7 @@
 package handler
 
 import (
+	"container/list"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,6 +26,7 @@ import (
 	"math"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"ragflow/internal/common"
@@ -57,15 +59,19 @@ type ChunkHandler struct {
 	// dispatchAsync runs the heavy service call off the request goroutine.
 	// Handlers must be constructed with a dispatcher; there is no inline fallback.
 	dispatchAsync func(ctx context.Context, work func(context.Context))
+
+	// Each key has one active write. The list holds only waiting writes.
+	writesMu sync.Mutex
+	writes   map[string]*list.List
 }
 
-// defaultChunkDispatch launches work in its own goroutine with a context that
-// is detached from the request and bounded by a timeout. Detachment is
-// essential: the request context is cancelled as soon as the handler returns.
-var defaultChunkDispatch = func(ctx context.Context, work func(context.Context)) {
-	bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), chunkAsyncTimeout)
+type pendingChunkWrite struct {
+	start      func()
+	stopExpiry func() bool
+}
+
+func defaultChunkDispatch(ctx context.Context, work func(context.Context)) {
 	go func() {
-		defer cancel()
 		// Work runs off the request goroutine, outside gin's Recovery. A panic
 		// here would otherwise take down the whole process.
 		defer func() {
@@ -73,7 +79,7 @@ var defaultChunkDispatch = func(ctx context.Context, work func(context.Context))
 				common.Error("async chunk work panic", fmt.Errorf("%v", r))
 			}
 		}()
-		work(bgCtx)
+		work(ctx)
 	}()
 }
 
@@ -83,13 +89,59 @@ const chunkAsyncTimeout = 30 * time.Minute
 // in the background and the user is asked to check the chunk content later.
 const chunkAsyncMessage = "Processing, please check the chunk content later"
 
-// dispatchChunkWork routes the heavy service call through the dispatcher
-// configured at construction. Handlers must be built with NewChunkHandler (or
-// inject a dispatcher in tests); there is deliberately no inline fallback, so
-// a mis-constructed handler cannot silently turn an acknowledged async edit
-// into a synchronous one.
-func (h *ChunkHandler) dispatchChunkWork(ctx context.Context, work func(context.Context)) {
-	h.dispatchAsync(ctx, work)
+// Register the write before acknowledging it. The service lock serializes
+// writers, but workers started independently can take that lock in any order.
+func (h *ChunkHandler) dispatchChunkWork(ctx context.Context, chunkID string, work func(context.Context)) {
+	// Each write retains its own identity and timeout, including time in the queue.
+	bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), chunkAsyncTimeout)
+	start := func() {
+		h.dispatchAsync(bgCtx, func(ctx context.Context) {
+			defer h.finishChunkWork(chunkID)
+			defer cancel()
+			if err := ctx.Err(); err != nil {
+				common.Error("async chunk write expired in queue", err, zap.String("chunk_id", chunkID))
+				return
+			}
+			work(ctx)
+		})
+	}
+
+	h.writesMu.Lock()
+	if h.writes == nil {
+		h.writes = make(map[string]*list.List)
+	}
+	if waiting := h.writes[chunkID]; waiting != nil {
+		// Release queued payloads even if the running write ignores cancellation.
+		pending := &pendingChunkWrite{start: start}
+		elem := waiting.PushBack(pending)
+		pending.stopExpiry = context.AfterFunc(bgCtx, func() {
+			h.writesMu.Lock()
+			waiting.Remove(elem)
+			h.writesMu.Unlock()
+			common.Error("async chunk write expired in queue", bgCtx.Err(), zap.String("chunk_id", chunkID))
+		})
+		h.writesMu.Unlock()
+		return
+	}
+	h.writes[chunkID] = list.New()
+	h.writesMu.Unlock()
+	start()
+}
+
+func (h *ChunkHandler) finishChunkWork(chunkID string) {
+	h.writesMu.Lock()
+	waiting := h.writes[chunkID]
+	for waiting.Len() > 0 {
+		next := waiting.Remove(waiting.Front()).(*pendingChunkWrite)
+		// A timeout callback may already be waiting for the mutex.
+		if next.stopExpiry() {
+			h.writesMu.Unlock()
+			next.start()
+			return
+		}
+	}
+	delete(h.writes, chunkID)
+	h.writesMu.Unlock()
 }
 
 // NewChunkHandler create chunk handler
@@ -604,7 +656,7 @@ func (h *ChunkHandler) UpdateChunk(c *gin.Context) {
 		respondCodedError(c, err)
 		return
 	}
-	h.dispatchChunkWork(ctx, func(asyncCtx context.Context) {
+	h.dispatchChunkWork(ctx, chunkID, func(asyncCtx context.Context) {
 		if err := h.chunkService.UpdateChunk(asyncCtx, &req); err != nil {
 			common.Error("async update chunk failed", err,
 				zap.String("dataset_id", datasetID),
@@ -780,7 +832,7 @@ func (h *ChunkHandler) AddChunk(c *gin.Context) {
 		return
 	}
 
-	h.dispatchChunkWork(ctx, func(asyncCtx context.Context) {
+	h.dispatchChunkWork(ctx, common.ChunkID(documentID, content), func(asyncCtx context.Context) {
 		if _, err := h.chunkService.AddChunk(asyncCtx, &req); err != nil {
 			common.Error("async add chunk failed", err,
 				zap.String("dataset_id", datasetID),
