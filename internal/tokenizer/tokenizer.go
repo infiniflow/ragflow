@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"ragflow/internal/common"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -545,13 +546,20 @@ func Tokenize(text string) (string, error) {
 	return defaultTokenizer.Tokenize(text)
 }
 
+// dottedIFolder folds the Turkish and Azerbaijani "İ" to "i", as strings.ToLower
+// does for queries. The analyzer keeps byte offsets and so skips this letter,
+// whose lower case is shorter: it splits the word there and indexes "İzmir" as
+// "İ zmir". The decomposed spellings come from macOS file names and from
+// strings.ToLower applied to them.
+var dottedIFolder = strings.NewReplacer("İ", "i", "I\u0307", "i", "i\u0307", "i")
+
 // Tokenize tokenizes the text using the tokenizer's request-scoped language.
 func (t Tokenizer) Tokenize(text string) (string, error) {
 	if engineType == "infinity" {
 		return text, nil
 	}
 	return withAnalyzerResult(t.lang, func(a *rag.Analyzer) (string, error) {
-		return a.Tokenize(text)
+		return a.Tokenize(dottedIFolder.Replace(text))
 	})
 }
 
