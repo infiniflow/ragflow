@@ -270,6 +270,21 @@ func TestWriteXLSX_CellsStayInTheirColumn(t *testing.T) {
 			want:    [][]string{{"A", "B", "C"}, {"1", "", "3"}},
 		},
 		{
+			name:    "single column with trailing pipes",
+			content: "SKU |\n--- |\nX |\nY |\n",
+			want:    [][]string{{"SKU"}, {"X"}, {"Y"}},
+		},
+		{
+			name:    "short row keeps subsequent rows in the same table",
+			content: "SKU | Amount\n--- | ---\nA | 1\n | 125\nC | 3\nD | 4\n|| 125\n| path\\\n",
+			want:    [][]string{{"SKU", "Amount"}, {"A", "1"}, {"125"}, {"C", "3"}, {"D", "4"}, {"", "125"}, {"path\\"}},
+		},
+		{
+			name:    "inline code at the start of a row",
+			content: "SKU | Amount\n--- | ---\nA | 8\n```B``` | 17\nC | 19\n",
+			want:    [][]string{{"SKU", "Amount"}, {"A", "8"}, {"```B```", "17"}, {"C", "19"}},
+		},
+		{
 			name:    "row of dashes is data",
 			content: "| A | B |\n|-|:-:|\n| - | - |\n| 1 | 2 |\n",
 			want:    [][]string{{"A", "B"}, {"-", "-"}, {"1", "2"}},
@@ -348,6 +363,7 @@ func TestWriteXLSX_UnframedTextStaysInDataSheet(t *testing.T) {
 		"    SKU | Amount\n    --- | ---\n    B | 125",
 		"SKU | Amount\n--- | --- | ---\nB | 125",
 		"SKU | Name | Amount\n--- |  | ---\nB | C | 125",
+		"~~~use `text`\nSKU | Amount\n--- | ---\nB | 125\n~~~",
 		"```text\nSKU | Amount\n--- | ---\nB | 125\n```",
 	} {
 		f := openXLSX(t, content)

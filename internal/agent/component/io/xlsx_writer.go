@@ -141,7 +141,7 @@ func hasTableDelimiter(header, next string) bool {
 		return false
 	}
 	rules := splitTableRow(next)
-	if len(rules) < 2 || len(splitTableRow(header)) != len(rules) {
+	if len(rules) == 0 || len(splitTableRow(header)) != len(rules) {
 		return false
 	}
 	for _, rule := range rules {
@@ -152,7 +152,17 @@ func hasTableDelimiter(header, next string) bool {
 	return true
 }
 
-// xlsxTableLines supplies the optional leading pipe only inside confirmed
+func xlsxFenceMarker(line string) string {
+	marker := xlsxFenceRe.FindString(line)
+	// A backtick in the info string rules out a backtick fence, so a
+	// cell starting with an inline code span can still be table data.
+	if marker != "" && marker[0] == '`' && strings.Contains(line[len(marker):], "`") {
+		return ""
+	}
+	return marker
+}
+
+// xlsxTableLines supplies missing outer pipes only inside confirmed
 // tables. The existing row parser still handles escaping and empty cells.
 func xlsxTableLines(content string) []string {
 	lines := strings.Split(content, "\n")
@@ -166,7 +176,7 @@ func xlsxTableLines(content string) []string {
 			}
 			continue
 		}
-		if marker := xlsxFenceRe.FindString(line); marker != "" {
+		if marker := xlsxFenceMarker(line); marker != "" {
 			fence = marker
 			inTable = false
 			continue
@@ -179,8 +189,14 @@ func xlsxTableLines(content string) []string {
 		if !inTable && i+1 < len(lines) {
 			inTable = hasTableDelimiter(line, lines[i+1])
 		}
-		if inTable && !strings.HasPrefix(line, "|") {
+		if !inTable {
+			continue
+		}
+		if !strings.HasPrefix(line, "|") {
 			lines[i] = "|" + line
+		} else if !strings.Contains(line[1:], "|") {
+			// Frame a short row without escaping the new pipe after a trailing backslash.
+			lines[i] = line + " |"
 		}
 	}
 	return lines
