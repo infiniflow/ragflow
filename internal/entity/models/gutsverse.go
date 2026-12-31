@@ -18,11 +18,9 @@ package models
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
-	"ragflow/internal/common"
 	"slices"
-	"strings"
+
+	"ragflow/internal/common"
 )
 
 // GutsVerseModel uses Guts Verse's OpenAI-compatible API.
@@ -52,77 +50,43 @@ func (m *GutsVerseModel) NewInstance(baseURL map[string]string) ModelDriver {
 	return NewGutsVerseModel(baseURL, m.baseModel.URLSuffix)
 }
 
-// gutsVerseModelList is the part of the GET /models response the driver reads.
-type gutsVerseModelList struct {
-	Models []struct {
-		ID            string `json:"id"`
-		Status        string `json:"status"`
-		ContextLength *int   `json:"context_length"`
-		Architecture  struct {
-			InputModalities  []string `json:"input_modalities"`
-			OutputModalities []string `json:"output_modalities"`
-		} `json:"architecture"`
-		TopProvider struct {
-			MaxCompletionTokens *int `json:"max_completion_tokens"`
-		} `json:"top_provider"`
-		SupportedParameters []string `json:"supported_parameters"`
-	} `json:"data"`
+// gutsVerseModel is an entry of the GET /models response.
+type gutsVerseModel struct {
+	catalogModelFields
+	Status      string `json:"status"`
+	TopProvider struct {
+		MaxCompletionTokens *int `json:"max_completion_tokens"`
+	} `json:"top_provider"`
+	SupportedParameters []string `json:"supported_parameters"`
 }
 
 // ListModels lists the models that answer in text, with the limits, image
-// input and tool support the list declares. The list also has image generation
-// models, which this driver does not serve, and marks inactive models offline.
+// input and tool support the list declares. Limits it leaves out come from the
+// bundled catalog. The list marks inactive models offline.
 func (m *GutsVerseModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
-	body, err := m.get(ctx, apiConfig, m.baseModel.URLSuffix.Models)
-	if err != nil {
-		return nil, err
-	}
-
-	var list gutsVerseModelList
-	if err = json.Unmarshal(body, &list); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
-	}
-	if list.Models == nil {
-		return nil, fmt.Errorf("invalid models list format")
-	}
-
-	models := make([]ListModelResponse, 0, len(list.Models))
-	for _, item := range list.Models {
-		name := strings.TrimSpace(item.ID)
-		if name == "" || item.Status == "offline" || !slices.Contains(item.Architecture.OutputModalities, "text") {
-			continue
+	return listCatalogModels(ctx, &m.baseModel, apiConfig, "Guts Verse", func(item gutsVerseModel) catalogModelEntry {
+		if item.Status == "offline" {
+			return catalogModelEntry{}
 		}
-		model := ListModelResponse{
-			Name:          name,
-			ContextLength: item.ContextLength,
-			MaxOutput:     item.TopProvider.MaxCompletionTokens,
-			ModelTypes:    []string{modelTypeChat},
+		item.MaxOutputTokens = item.TopProvider.MaxCompletionTokens
+		entry := catalogModelEntry{catalogModelFields: item.catalogModelFields}
+		if item.SupportedParameters != nil {
+			entry.tools = new(slices.Contains(item.SupportedParameters, "tools"))
 		}
-		if slices.Contains(item.Architecture.InputModalities, "image") {
-			model.ModelTypes = append(model.ModelTypes, modelTypeVision)
-		}
-		if slices.Contains(item.SupportedParameters, "tools") {
-			model.Features = []string{FeatureTools}
-		}
-		models = append(models, model)
-	}
-	return models, nil
+		return entry
+	})
 }
 
 // CheckConnection reads the key's own limits. The model list is public, so it
 // cannot tell a valid key from a wrong one.
 func (m *GutsVerseModel) CheckConnection(ctx context.Context, apiConfig *APIConfig) error {
-	_, err := m.get(ctx, apiConfig, "key")
-	return err
-}
-
-func (m *GutsVerseModel) get(ctx context.Context, apiConfig *APIConfig, suffix string) ([]byte, error) {
 	if err := m.baseModel.APIConfigCheck(apiConfig); err != nil {
-		return nil, err
+		return err
 	}
-	url, err := m.baseModel.EndpointURL(apiConfig, suffix)
+	url, err := m.baseModel.EndpointURL(apiConfig, "key")
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return m.baseModel.doGetRequest(ctx, url, apiConfig, nonStreamCallTimeout)
+	_, err = m.baseModel.doGetRequest(ctx, url, apiConfig, nonStreamCallTimeout)
+	return err
 }

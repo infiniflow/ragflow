@@ -77,6 +77,10 @@ func newCompatibleGateway(t *testing.T, spec compatibleProviderSpec) *compatible
 	mux.HandleFunc("GET /models", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, cmp.Or(spec.modelList, compatibleModelList))
 	})
+	// Read by providers whose model list is public, to check the API key.
+	mux.HandleFunc("GET /key", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{}`)
+	})
 	mux.HandleFunc("POST /chat/completions", func(w http.ResponseWriter, r *http.Request) {
 		gateway.chatBody = nil
 		if err := json.NewDecoder(r.Body).Decode(&gateway.chatBody); err != nil {
