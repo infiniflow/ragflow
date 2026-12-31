@@ -624,7 +624,7 @@ func scheduleNextPeriodicRoundAfterFailure(ctx context.Context, tx *gorm.DB, tas
 		pollRangeStart = &start
 	}
 	fromBeginning := task.FromBeginning != nil && strings.TrimSpace(*task.FromBeginning) == "1"
-	nextTaskID, err := createScheduledTask(ctx, tx, task.ConnectorID, task.KbID, task.TaskType, fromBeginning, pollRangeStart, task.PollScope, task.FetchRetrySet, task.TotalDocsIndexed)
+	nextTaskID, err := createScheduledTask(ctx, tx, task.ConnectorID, task.KbID, task.TaskType, fromBeginning, pollRangeStart, task.PollScope, task.FetchRetrySet, task.TotalDocsIndexed, true)
 	if err != nil {
 		return "", err
 	}
@@ -692,7 +692,7 @@ func (d *SyncTaskDAO) CompleteSyncTask(ctx context.Context, taskContext SyncTask
 				return err
 			}
 
-			nextTaskID, err = createScheduledTask(ctx, tx, taskContext.Connector.ID, taskContext.Knowledgebase.ID, TaskTypeSync, false, &pollRangeEnd, taskContext.Task.PollScope, mergedRetrySet, taskContext.Task.TotalDocsIndexed+totalDocs)
+			nextTaskID, err = createScheduledTask(ctx, tx, taskContext.Connector.ID, taskContext.Knowledgebase.ID, TaskTypeSync, false, &pollRangeEnd, taskContext.Task.PollScope, mergedRetrySet, taskContext.Task.TotalDocsIndexed+totalDocs, false)
 			return err
 		})
 	})
@@ -801,7 +801,7 @@ func (d *SyncTaskDAO) CompletePruneTask(ctx context.Context, taskContext SyncTas
 				return nil
 			}
 			var err error
-			nextTaskID, err = createScheduledTask(ctx, tx, taskContext.Connector.ID, taskContext.Knowledgebase.ID, TaskTypePrune, false, nil, "", "", taskContext.Task.TotalDocsIndexed)
+			nextTaskID, err = createScheduledTask(ctx, tx, taskContext.Connector.ID, taskContext.Knowledgebase.ID, TaskTypePrune, false, nil, "", "", taskContext.Task.TotalDocsIndexed, false)
 			return err
 		})
 	})
@@ -871,7 +871,7 @@ func (d *SyncTaskDAO) RecoverRunning(ctx context.Context) (int64, error) {
 }
 
 // createScheduledTask creates the next scheduled task row in sync_logs.
-func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, taskType string, fromBeginning bool, pollRangeStart *time.Time, pollScope, fetchRetrySet string, totalDocsIndexed int64) (string, error) {
+func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, taskType string, fromBeginning bool, pollRangeStart *time.Time, pollScope, fetchRetrySet string, totalDocsIndexed int64, preserveExistingRetries bool) (string, error) {
 	var existing entity.SyncLogs
 	err := tx.WithContext(ctx).
 		Where("connector_id = ? AND kb_id = ? AND task_type = ? AND status = ?", connectorID, kbID, taskType, SyncStatusSchedule).
@@ -896,8 +896,19 @@ func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, ta
 		}
 		// The scheduled row is reused, so it must carry this run's retry set:
 		// leaving the previous value would re-select documents that already
-		// succeeded, and dropping the update would lose the new failures.
-		updates := map[string]any{"fetch_retry_set": fetchRetrySet}
+		// succeeded, and dropping the update would lose the new failures. When
+		// an exhausted failure reuses a newer scheduled row, it resolved none
+		// of that row's pending retries, so merge both retry sets under the
+		// scheduled-row lock.
+		nextRetrySet := fetchRetrySet
+		if preserveExistingRetries {
+			var mergeErr error
+			nextRetrySet, mergeErr = mergePendingFetchRetrySet(fetchRetrySet, existing.FetchRetrySet, nil)
+			if mergeErr != nil {
+				return "", mergeErr
+			}
+		}
+		updates := map[string]any{"fetch_retry_set": nextRetrySet}
 		// A prune following this completion can invalidate the older selection's
 		// lower bound, even if the user restores that selection before the next run.
 		if existing.PollScope != pollScope {

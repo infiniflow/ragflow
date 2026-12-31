@@ -18,6 +18,7 @@ package dao
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -391,5 +392,102 @@ func TestUnbindCancelsTasksBeforeDeletingBinding(t *testing.T) {
 	}
 	if bindings != 0 {
 		t.Fatalf("bindings = %d, want 0 after unbind", bindings)
+	}
+}
+
+func TestPeriodicFailureExhaustionMergesReusedSuccessorRetries(t *testing.T) {
+	type retryEntry struct {
+		SourceID string `json:"SourceID"`
+		Failures int    `json:"Failures"`
+	}
+	decodeRetries := func(t *testing.T, raw string) map[string]int {
+		t.Helper()
+		var entries []retryEntry
+		if err := json.Unmarshal([]byte(raw), &entries); err != nil {
+			t.Fatalf("decode retry set %q: %v", raw, err)
+		}
+		got := make(map[string]int, len(entries))
+		for _, entry := range entries {
+			got[entry.SourceID] = entry.Failures
+		}
+		return got
+	}
+
+	cases := []struct {
+		name           string
+		failedRetries  string
+		pendingRetries string
+		wantRetries    map[string]int
+	}{
+		{
+			name:           "empty failed retry set preserves successor retries",
+			failedRetries:  "",
+			pendingRetries: `[{"SourceID":"doc-scheduled","Failures":2}]`,
+			wantRetries:    map[string]int{"doc-scheduled": 2},
+		},
+		{
+			name:           "distinct retry obligations on both rows are merged",
+			failedRetries:  `[{"SourceID":"doc-failed","Failures":1}]`,
+			pendingRetries: `[{"SourceID":"doc-scheduled","Failures":2}]`,
+			wantRetries:    map[string]int{"doc-failed": 1, "doc-scheduled": 2},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupSyncTaskTestDB(t)
+			olderStart := time.Date(2026, 12, 1, 8, 0, 0, 0, time.Local)
+			newerStart := time.Date(2026, 12, 10, 12, 0, 0, 0, time.Local)
+			seedPeriodicFailureFixture(t, db, periodicFailureOpts{
+				taskType:    TaskTypeSync,
+				refreshFreq: 30,
+				pollStart:   &olderStart,
+			})
+			if tc.failedRetries != "" {
+				if err := db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").
+					Update("fetch_retry_set", tc.failedRetries).Error; err != nil {
+					t.Fatalf("seed failed task retries: %v", err)
+				}
+			}
+			fromBeginning := "0"
+			successor := entity.SyncLogs{
+				ID:             "task-scheduled",
+				ConnectorID:    "conn-1",
+				KbID:           "kb-1",
+				TaskType:       TaskTypeSync,
+				Status:         SyncStatusSchedule,
+				FromBeginning:  &fromBeginning,
+				PollRangeStart: entity.NewFlexibleTime(&newerStart),
+				FetchRetrySet:  tc.pendingRetries,
+			}
+			if err := db.Create(&successor).Error; err != nil {
+				t.Fatalf("seed scheduled successor: %v", err)
+			}
+
+			failed, nextTaskID := exhaustRetries(t, db)
+			if !failed {
+				t.Fatal("failed = false, want true")
+			}
+			if nextTaskID != "task-scheduled" {
+				t.Fatalf("nextTaskID = %q, want task-scheduled", nextTaskID)
+			}
+
+			var reused entity.SyncLogs
+			if err := db.Where("id = ?", "task-scheduled").First(&reused).Error; err != nil {
+				t.Fatalf("load reused successor: %v", err)
+			}
+			if reused.PollRangeStart == nil || !reused.PollRangeStart.Time().Equal(newerStart) {
+				t.Fatalf("reused poll_range_start = %v, want %v", reused.PollRangeStart, newerStart)
+			}
+			got := decodeRetries(t, reused.FetchRetrySet)
+			if len(got) != len(tc.wantRetries) {
+				t.Fatalf("reused retry set = %v, want %v", got, tc.wantRetries)
+			}
+			for id, wantFailures := range tc.wantRetries {
+				if got[id] != wantFailures {
+					t.Fatalf("reused retry set[%q] = %d, want %d (full: %v)", id, got[id], wantFailures, got)
+				}
+			}
+		})
 	}
 }
