@@ -23,7 +23,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"ragflow/internal/service/datasetartifact"
 	"slices"
 	"sort"
 	"strings"
@@ -235,7 +234,7 @@ func ValidateOntologyTemplate(configMap map[string]interface{}) error {
 			name:    name,
 			aliases: splitTemplateValues(f["aliases"]),
 		})
-		if parents := datasetartifact.SplitTypeList(yamlStr(f["parent"])); len(parents) > 0 {
+		if parents := utility.SplitTypeList(yamlStr(f["parent"])); len(parents) > 0 {
 			parentOf[name] = parents
 		}
 	}
@@ -292,7 +291,7 @@ func ValidateOntologyTemplate(configMap map[string]interface{}) error {
 			// Infer from the declaration: a range naming a declared entity is an
 			// object property, anything else a datatype property.
 			kind = "datatype"
-			for _, r := range datasetartifact.SplitTypeList(rangeRaw) {
+			for _, r := range utility.SplitTypeList(rangeRaw) {
 				if entities[r] {
 					kind = "object"
 					break
@@ -302,18 +301,18 @@ func ValidateOntologyTemplate(configMap map[string]interface{}) error {
 
 		switch kind {
 		case "object":
-			if len(datasetartifact.SplitTypeList(domain)) == 0 {
+			if len(utility.SplitTypeList(domain)) == 0 {
 				return fmt.Errorf("object property %q declares no domain", name)
 			}
-			if len(datasetartifact.SplitTypeList(rangeRaw)) == 0 {
+			if len(utility.SplitTypeList(rangeRaw)) == 0 {
 				return fmt.Errorf("object property %q declares no range", name)
 			}
-			for _, d := range datasetartifact.SplitTypeList(domain) {
+			for _, d := range utility.SplitTypeList(domain) {
 				if !entities[d] {
 					return fmt.Errorf("property %q declares unknown domain entity %q", name, d)
 				}
 			}
-			for _, r := range datasetartifact.SplitTypeList(rangeRaw) {
+			for _, r := range utility.SplitTypeList(rangeRaw) {
 				if !entities[r] {
 					return fmt.Errorf("property %q declares unknown range entity %q", name, r)
 				}
@@ -330,10 +329,10 @@ func ValidateOntologyTemplate(configMap map[string]interface{}) error {
 				return fmt.Errorf("object property %q declares required, which only applies to datatype properties", name)
 			}
 		case "datatype":
-			if len(datasetartifact.SplitTypeList(domain)) == 0 {
+			if len(utility.SplitTypeList(domain)) == 0 {
 				return fmt.Errorf("datatype property %q declares no domain", name)
 			}
-			for _, d := range datasetartifact.SplitTypeList(domain) {
+			for _, d := range utility.SplitTypeList(domain) {
 				if !entities[d] {
 					return fmt.Errorf("property %q declares unknown domain entity %q", name, d)
 				}
