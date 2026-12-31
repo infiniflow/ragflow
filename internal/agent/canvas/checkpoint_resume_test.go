@@ -219,28 +219,34 @@ func TestLoopResumePreservesLargeVariable(t *testing.T) {
 	}
 }
 
-func TestLoopResumePreservesBodyOutputs(t *testing.T) {
-	merge := func(script string) CanvasComponentObj {
-		return CanvasComponentObj{ComponentName: "StringTransform", Params: map[string]any{
-			"method": "merge", "script": script, "delimiters": []any{"|"},
-		}}
-	}
-	c := &Canvas{
+func newMergeTransform(script string) CanvasComponentObj {
+	return CanvasComponentObj{ComponentName: "StringTransform", Params: map[string]any{
+		"method": "merge", "script": script, "delimiters": []any{"|"},
+	}}
+}
+
+func newProducerResumeCanvas(parentID string, parent, producer CanvasComponentObj, script string) *Canvas {
+	return &Canvas{
 		Components: map[string]CanvasComponent{
-			"loop": {Obj: CanvasComponentObj{ComponentName: "Loop", Params: map[string]any{
-				"maximum_loop_count": 1,
-				"loop_variables": []any{
-					map[string]any{"variable": "saved", "input_mode": "constant", "value": "kept", "type": "string"},
-				},
-			}}},
-			"producer": {Obj: merge("evidence"), Upstream: []string{"loop"}, Downstream: []string{"input"}},
+			parentID:   {Obj: parent},
+			"producer": {Obj: producer, Upstream: []string{parentID}, Downstream: []string{"input"}},
 			"input": {Obj: CanvasComponentObj{ComponentName: "UserFillUp", Params: map[string]any{
 				"inputs": map[string]any{"value": map[string]any{"type": "line"}},
 			}}, Upstream: []string{"producer"}, Downstream: []string{"consumer"}},
-			"consumer": {Obj: merge("{{producer@result}}:{{input@value}}"), Upstream: []string{"input"}},
+			"consumer": {Obj: newMergeTransform(script), Upstream: []string{"input"}},
 		},
-		NodeParents: map[string]string{"producer": "loop", "input": "loop", "consumer": "loop"},
+		NodeParents: map[string]string{"producer": parentID, "input": parentID, "consumer": parentID},
 	}
+}
+
+func TestLoopResumePreservesBodyOutputs(t *testing.T) {
+	loop := CanvasComponentObj{ComponentName: "Loop", Params: map[string]any{
+		"maximum_loop_count": 1,
+		"loop_variables": []any{
+			map[string]any{"variable": "saved", "input_mode": "constant", "value": "kept", "type": "string"},
+		},
+	}}
+	c := newProducerResumeCanvas("loop", loop, newMergeTransform("evidence"), "{{producer@result}}:{{input@value}}")
 	store, _ := newTestStore(t, time.Minute)
 	events := make(chan RunEvent, 32)
 	newContext := func() context.Context {
