@@ -123,24 +123,16 @@ func hardSplitByTokens(text string, cap int) []string {
 		return []string{text}
 	}
 	var out []string
-	rest := text
-	for utf8.RuneCountInString(rest) > 0 {
-		// A remainder already within the token cap stays whole. This must be
-		// checked on TOKENS: for English text runes far exceed tokens, so
-		// comparing runes against the cap would over-fragment an in-cap tail.
-		if titleTokenCount(rest) <= cap {
-			out = append(out, rest)
-			break
-		}
+	for rest := text; rest != ""; {
+		// Trimming already tokenizes the whole remainder. Only count it
+		// separately when the trimmer did not return a shorter prefix.
 		head := trimToTokenLimit(rest, cap)
-		// No progress (tokenizer unavailable / cannot shrink): fall back to a
-		// rune prefix so the loop always makes progress and the ceiling holds.
 		if head == "" || head == rest || !strings.HasPrefix(rest, head) {
-			head = runePrefix(rest, cap)
-			if head == "" || head == rest {
-				out = append(out, rest)
-				break
+			// Keep an in-budget tail intact even when it has more than cap runes.
+			if titleTokenCount(rest) <= cap {
+				return append(out, rest)
 			}
+			head = runePrefix(rest, cap)
 		}
 		out = append(out, head)
 		rest = rest[len(head):]

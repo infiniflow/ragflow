@@ -928,3 +928,22 @@ func TestTitleChunkerParam_ChunkTokenCapValidate_EmptyMethodBypass(t *testing.T)
 		t.Errorf(`method="" with cap=512 must pass: %v`, err)
 	}
 }
+
+func BenchmarkGroupTitleLongParagraph(b *testing.B) {
+	c, err := NewGroupTitleChunker(map[string]any{"levels": [][]string{{"^# "}}, "chunk_token_cap": 512})
+	if err != nil {
+		b.Fatal(err)
+	}
+	body := strings.Repeat("ab ", 8192)
+	inputs := map[string]any{"name": "t.txt", "json": []map[string]any{{"text": body, "doc_type_kwd": "text"}}}
+	var out map[string]any
+	for b.Loop() {
+		out, err = c.Invoke(b.Context(), nil, inputs)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+	if chunks, _ := schema.ChunkCarrierToMaps(out["chunks"]); len(chunks) < 2 {
+		b.Fatal("expected the paragraph to split")
+	}
+}
