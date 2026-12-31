@@ -183,20 +183,12 @@ func TestCSVParser_PreservesEveryDataRow(t *testing.T) {
 }
 
 func TestCSVParserKeepsVariableRowWidths(t *testing.T) {
-	p := NewCSVParser()
-	res := p.ParseWithResult(context.Background(), "mixed.csv", []byte("Question,Answer\nQ1,A1\nQ2,A2,extra\n"))
-	if res.Err != nil {
-		t.Fatalf("ParseWithResult failed: %v", res.Err)
-	}
-	if len(res.JSON) != 1 {
-		t.Fatalf("items = %d, want one HTML table item", len(res.JSON))
-	}
-	text := tableItemHTML(t, res.JSON[0].ToMap())
+	item, text := parseCSVTable(t, "mixed.csv", "Question,Answer\nQ1,A1\nQ2,A2,extra\n")
 	if !strings.Contains(text, "<tr><td>Q1</td><td>A1</td></tr>") ||
 		!strings.Contains(text, "<tr><td>Q2</td><td>A2</td><td>extra</td></tr>") {
 		t.Fatalf("row widths not preserved in markup: %q", text)
 	}
-	positions := res.JSON[0].ToMap()["positions"].([][]float64)
+	positions := item.ToMap()["positions"].([][]float64)
 	// Per-row column ranges: Q1 row spans cols 1-2, Q2 row spans 1-3.
 	if len(positions) != 3 || positions[1][4] != 2 || positions[2][4] != 3 {
 		t.Fatalf("position matrix lost per-row widths: %v", positions)
@@ -224,22 +216,30 @@ func TestCSVParser_ReadsTheSeparatorTheFileWasWrittenWith(t *testing.T) {
 }
 
 func TestCSVParser_DetectsRaggedDelimiter(t *testing.T) {
-	data := []byte("Name;Region;Units\nWidget;EU;12\nCable;US\n")
-	res := NewCSVParser().ParseWithResult(t.Context(), "export.csv", data)
+	item, text := parseCSVTable(t, "export.csv", "Name;Region;Units\nWidget;EU;12\nCable;US\n")
+	if !strings.Contains(text, "<tr><td>Widget</td><td>EU</td><td>12</td></tr>") ||
+		!strings.Contains(text, "<tr><td>Cable</td><td>US</td><td></td></tr>") {
+		t.Fatalf("semicolon-separated cells not preserved in markup: %q", text)
+	}
+	if !item.Table.Grid[2][2].Padding {
+		t.Fatal("missing third field was not marked as padding")
+	}
+}
+
+func parseCSVTable(t *testing.T, filename, data string) (TableItem, string) {
+	t.Helper()
+	res := NewCSVParser().ParseWithResult(t.Context(), filename, []byte(data))
 	if res.Err != nil {
 		t.Fatal(res.Err)
 	}
 	if len(res.JSON) != 1 {
 		t.Fatalf("items = %d, want one HTML table item", len(res.JSON))
 	}
-	text := tableItemHTML(t, res.JSON[0].ToMap())
-	if !strings.Contains(text, "<tr><td>Widget</td><td>EU</td><td>12</td></tr>") ||
-		!strings.Contains(text, "<tr><td>Cable</td><td>US</td><td></td></tr>") {
-		t.Fatalf("semicolon-separated cells not preserved in markup: %q", text)
+	item, ok := res.JSON[0].(TableItem)
+	if !ok {
+		t.Fatalf("item = %T, want TableItem", res.JSON[0])
 	}
-	if table := res.JSON[0].(TableItem).Table; !table.Grid[2][2].Padding {
-		t.Fatal("missing third field was not marked as padding")
-	}
+	return item, tableItemHTML(t, item.ToMap())
 }
 
 func TestDetectCSVDelimiter(t *testing.T) {
@@ -259,6 +259,7 @@ func TestDetectCSVDelimiter(t *testing.T) {
 		{"ragged pipe separated", "Name|Region|Units\nWidget|EU|12\nCable|US\n", '|'},
 		{"ragged separators inside comma fields", "Name,Region;Units;Note\nWidget,EU;12;new;flag\nCable,US;7;old\n", ','},
 		{"semicolons inside ragged quoted comma fields", raggedQuotedComma, ','},
+		{"consistent false delimiter inside ragged quoted comma fields", "Name,\"Tags (a;b)\",Note\nWidget,\"red;blue\",\"new\"\nCable,\"green;yellow\"\n", ','},
 		{"sample ends inside a quoted ragged comma field", raggedQuotedComma + "Extra,\"" + strings.Repeat("x", csvSampleBytes) + "\",tail\n", ','},
 		{"commas inside ragged quoted semicolon fields", "Name;\"Tags (a,b,c)\";Note\nWidget;\"red,blue,green,yellow\";new\nCable;\"red,blue,green\"\n", ';'},
 		{"ragged semicolon with a bare quote", "Name;Region;Units\nWidget;EU;12\"\nCable;US\n", ';'},
