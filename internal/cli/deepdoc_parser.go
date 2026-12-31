@@ -761,8 +761,8 @@ func (p *Parser) parseDeepDocAddWorker() (*Command, error) {
 		cmd.Params["model_type"] = "ocr-rec"
 	case TokenDLA:
 		cmd.Params["model_type"] = "dla"
-	case TokenTable:
-		cmd.Params["model_type"] = "table"
+	case TokenTSR:
+		cmd.Params["model_type"] = "tsr"
 	default:
 		return nil, fmt.Errorf("unknown model type: %s", p.curToken.Value)
 	}
@@ -909,8 +909,8 @@ func (p *Parser) parseDeepDocRemoveWorker() (*Command, error) {
 		cmd.Params["model_type"] = "ocr-rec"
 	case TokenDLA:
 		cmd.Params["model_type"] = "dla"
-	case TokenTable:
-		cmd.Params["model_type"] = "table"
+	case TokenTSR:
+		cmd.Params["model_type"] = "tsr"
 	case TokenNumber:
 		workerId, err := p.parseNumber()
 		if err != nil {
@@ -951,8 +951,8 @@ func (p *Parser) parseDeepDocLoadModel() (*Command, error) {
 		cmd.Params["model_type"] = "ocr-rec"
 	case TokenDLA:
 		cmd.Params["model_type"] = "dla"
-	case TokenTable:
-		cmd.Params["model_type"] = "table"
+	case TokenTSR:
+		cmd.Params["model_type"] = "tsr"
 	case TokenVLM:
 		cmd.Params["model_type"] = "vlm"
 	default:
@@ -1012,8 +1012,8 @@ func (p *Parser) parseDeepDocInfer() (*Command, error) {
 		cmd.Params["model_type"] = "ocr-det"
 	case TokenOCRRecognition:
 		cmd.Params["model_type"] = "ocr-rec"
-	case TokenTable:
-		cmd.Params["model_type"] = "table"
+	case TokenTSR:
+		cmd.Params["model_type"] = "tsr"
 	case TokenVLM:
 		cmd.Params["model_type"] = "vlm"
 	default:
