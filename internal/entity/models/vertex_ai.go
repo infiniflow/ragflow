@@ -27,6 +27,7 @@ import (
 	"net/url"
 	"ragflow/internal/common"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -41,11 +42,11 @@ import (
 const (
 	// vertexAIProviderName is the provider name in conf/models/google-cloud.json.
 	vertexAIProviderName = "Google Cloud"
-	// VertexAIDefaultLocation is the global endpoint, which serves most
+	// vertexAIDefaultLocation is the global endpoint, which serves most
 	// Gemini models, including those not yet released in regional locations.
 	// Deployments that need data residency pick a multi-region ("eu", "us")
 	// or a region instead.
-	VertexAIDefaultLocation = "global"
+	vertexAIDefaultLocation = "global"
 	// vertexListTimeout bounds ListModels and CheckConnection: one listing
 	// call plus one countTokens probe per candidate model.
 	vertexListTimeout = 90 * time.Second
@@ -102,7 +103,7 @@ type vertexAIKey struct {
 }
 
 // parseVertexAIKey decodes and validates the API key JSON. An empty region
-// selects VertexAIDefaultLocation.
+// selects vertexAIDefaultLocation.
 func parseVertexAIKey(raw string) (*vertexAIKey, []byte, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, nil, fmt.Errorf("vertex ai: api key is required")
@@ -117,7 +118,7 @@ func parseVertexAIKey(raw string) (*vertexAIKey, []byte, error) {
 	}
 	key.Region = strings.ToLower(strings.TrimSpace(key.Region))
 	if key.Region == "" {
-		key.Region = VertexAIDefaultLocation
+		key.Region = vertexAIDefaultLocation
 	}
 	if !vertexLocationPattern.MatchString(key.Region) {
 		return nil, nil, fmt.Errorf("vertex ai: invalid google_region %q (expected eu, us, global or a region such as europe-west1)", key.Region)
@@ -438,7 +439,7 @@ func vertexListModels(ctx context.Context, listClient, client *genai.Client) ([]
 
 // vertexDriverTypes are the model types this driver implements: chat and
 // vision through generateContent, embedding through embedContent.
-var vertexDriverTypes = map[string]bool{"chat": true, "vision": true, "image2text": true, "vlm": true, "embedding": true}
+var vertexDriverTypes = []string{modelTypeChat, modelTypeVision, "embedding"}
 
 // vertexDriverModels keeps only the types the driver can call. A gemini-*
 // model whose types are all unsupported (ASR, TTS, image generation) is
@@ -453,7 +454,7 @@ func vertexDriverModels(list []ListModelResponse) []ListModelResponse {
 		}
 		types := make([]string, 0, len(item.ModelTypes))
 		for _, t := range item.ModelTypes {
-			if vertexDriverTypes[strings.ToLower(t)] {
+			if slices.Contains(vertexDriverTypes, t) {
 				types = append(types, t)
 			}
 		}

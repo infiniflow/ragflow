@@ -122,6 +122,8 @@ func TestProviderLoggingRedactsForms(t *testing.T) {
 		want              []string
 	}{
 		"form":                {"application/x-www-form-urlencoded", form, []string{"api_key=%5BREDACTED%5D&lang=zh"}},
+		"signed assertion":    {"application/x-www-form-urlencoded", "assertion=sk-secret&grant_type=jwt-bearer", []string{"assertion=%5BREDACTED%5D&grant_type=jwt-bearer"}},
+		"client credentials":  {"application/x-www-form-urlencoded", "client_assertion=sk-secret&client_id=app&client_secret=sk-secret", []string{"client_assertion=%5BREDACTED%5D&client_id=app&client_secret=%5BREDACTED%5D"}},
 		"form with a charset": {"application/x-www-form-urlencoded; charset=utf-8", form, []string{"lang=zh"}},
 		"broken form":         {"application/x-www-form-urlencoded", "api_key=sk-secret&%zz", []string{redactedLogValue}},
 		"multipart form":      {writer.FormDataContentType(), parts.String(), []string{"\r\n\r\nzh\r\n", "first line\r\nlast line", redactedLogValue}},
@@ -153,50 +155,6 @@ func TestProviderLoggingRedactsForms(t *testing.T) {
 				if !strings.Contains(message, want) {
 					t.Errorf("the log lacks %q: %q", want, message)
 				}
-			}
-		})
-	}
-}
-
-// An OAuth token request is form-encoded: its credentials must not reach the
-// log, while the provider still receives them unchanged.
-func TestProviderLoggingRedactsFormCredentials(t *testing.T) {
-	tests := []struct {
-		name, payload, wantLogged string
-	}{
-		{"service account assertion", "assertion=signed-secret&grant_type=jwt-bearer", "payload=assertion=%5BREDACTED%5D&grant_type=jwt-bearer"},
-		{"client secret", "client_id=app&client_secret=signed-secret", "payload=client_id=app&client_secret=%5BREDACTED%5D"},
-		{"malformed form", "assertion=signed-secret%zz", "payload=[REDACTED]"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv(EnvLLMDebug, "true")
-			core, logs := observer.New(zapcore.WarnLevel)
-			previousLogger := Logger
-			Logger = zap.New(core)
-			t.Cleanup(func() { Logger = previousLogger })
-
-			var sent string
-			client := &http.Client{Transport: NewProviderLoggingTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
-				body, err := io.ReadAll(req.Body)
-				sent = string(body)
-				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{}`))}, err
-			}))}
-			resp, err := client.Post("https://oauth2.example.com/token", "application/x-www-form-urlencoded; charset=utf-8", strings.NewReader(tc.payload))
-			if err != nil {
-				t.Fatalf("Post() error = %v", err)
-			}
-			_ = resp.Body.Close()
-
-			if sent != tc.payload {
-				t.Errorf("provider received %q, want %q", sent, tc.payload)
-			}
-			entries := logs.All()
-			if len(entries) != 1 {
-				t.Fatalf("provider log count = %d, want 1", len(entries))
-			}
-			if message := entries[0].Message; strings.Contains(message, "signed-secret") || !strings.Contains(message, tc.wantLogged) {
-				t.Errorf("provider log = %q, want %q without the secret", message, tc.wantLogged)
 			}
 		})
 	}

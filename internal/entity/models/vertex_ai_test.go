@@ -304,10 +304,10 @@ func TestVertexServesModelSkipsImageAndLiveVariants(t *testing.T) {
 func TestVertexDriverModelsUsesCatalog(t *testing.T) {
 	loadVertexTestCatalog(t)
 	for name, want := range map[string][]string{
-		"gemini-3.5-flash":    {"chat", "vision"},
-		"gemini-3.7-flash":    {"chat", "vision"},
-		"gemini-4-argon":      {"chat", "vision"},
-		"gemini-helium":       {"chat", "vision"},
+		"gemini-3.5-flash":    {modelTypeChat, modelTypeVision},
+		"gemini-3.7-flash":    {modelTypeChat, modelTypeVision},
+		"gemini-4-argon":      {modelTypeChat, modelTypeVision},
+		"gemini-helium":       {modelTypeChat, modelTypeVision},
 		"gemini-embedding-2":  {"embedding"},
 		"gemini-transcribe-1": nil,
 	} {
@@ -322,7 +322,7 @@ func TestVertexDriverModelsUsesCatalog(t *testing.T) {
 			t.Errorf("%s is not listed", name)
 			continue
 		}
-		if got := listed[0]; len(got.ModelTypes) != len(want) || got.ModelTypes[0] != want[0] {
+		if got := listed[0]; !slices.Equal(got.ModelTypes, want) {
 			t.Errorf("%s types = %v, want %v", name, got.ModelTypes, want)
 		}
 		if want[0] == "chat" && (listed[0].ContextLength == nil || *listed[0].ContextLength != 1048576) {
@@ -340,8 +340,8 @@ func TestParseVertexAIKeyDefaultsToGlobalLocation(t *testing.T) {
 	if key.ProjectID != "project-1" {
 		t.Fatalf("project = %q, want project-1", key.ProjectID)
 	}
-	if key.Region != VertexAIDefaultLocation {
-		t.Fatalf("region = %q, want %q", key.Region, VertexAIDefaultLocation)
+	if key.Region != vertexAIDefaultLocation {
+		t.Fatalf("region = %q, want %q", key.Region, vertexAIDefaultLocation)
 	}
 	if string(decoded) != serviceAccount {
 		t.Fatalf("service account = %q, want %q", decoded, serviceAccount)
@@ -422,7 +422,7 @@ func TestVertexAIClientUsesLocationEndpoint(t *testing.T) {
 			}
 			wantLocation := tc.region
 			if wantLocation == "" {
-				wantLocation = VertexAIDefaultLocation
+				wantLocation = vertexAIDefaultLocation
 			}
 			if config.Location != wantLocation || config.Project != "project-1" {
 				t.Fatalf("project/location = %q/%q, want project-1/%q", config.Project, config.Location, wantLocation)

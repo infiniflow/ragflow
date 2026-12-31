@@ -15,7 +15,11 @@
  */
 
 import { ConfirmDeleteDialog } from '@/components/confirm-delete-dialog';
-import { DynamicForm, DynamicFormRef } from '@/components/dynamic-form';
+import {
+  DynamicForm,
+  DynamicFormRef,
+  FormFieldConfig,
+} from '@/components/dynamic-form';
 import { Button } from '@/components/ui/button';
 import {
   Collapsible,
@@ -40,6 +44,15 @@ import { useSoMarkCard } from '../use-somark-card';
 import { InstanceSaveButton } from './instance-save-button';
 import { SoMarkSection } from './somark-section';
 import { cn } from '@/lib/utils';
+
+/** The field for a user who may not edit the instance. */
+const readOnlyField = (field: FormFieldConfig): FormFieldConfig => ({
+  ...field,
+  disabled: true,
+  render:
+    field.render &&
+    ((fieldProps) => field.render?.({ ...fieldProps, disabled: true })),
+});
 
 /**
  * The saved (non-draft) variant of the provider instance card.
@@ -231,11 +244,7 @@ export function SavedModeCard({
           <DynamicForm.Root
             key={`${providerName}-${instanceName}-false`}
             ref={formRef as RefObject<DynamicFormRef>}
-            fields={
-              canManage
-                ? soMark.fields
-                : formFields.map((field) => ({ ...field, disabled: true }))
-            }
+            fields={canManage ? soMark.fields : formFields.map(readOnlyField)}
             onSubmit={() => undefined}
             defaultValues={formDefaultValues}
             labelClassName="font-normal"

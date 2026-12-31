@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-import { renderHook } from '@testing-library/react';
+import { render, renderHook, screen } from '@testing-library/react';
 
 import { LLMFactory } from '@/constants/llm';
 
@@ -123,4 +123,31 @@ it('verifies and saves the selected OvisOCR3 deployment as OCR', () => {
     llm_factory: 'OvisOCR3',
     api_key: '',
   });
+});
+
+it('shows the Google Cloud location read-only when the field is disabled', () => {
+  const { fields } = renderHook(() =>
+    useProviderFields({
+      llmFactory: LLMFactory.GoogleCloud,
+      hideWhenInstanceExists: () => true,
+    }),
+  ).result.current;
+  const region = fields.find((field) => field.name === 'google_region');
+
+  render(
+    <>
+      {region?.render?.({
+        name: 'google_region',
+        value: 'eu',
+        disabled: true,
+        onChange: jest.fn(),
+        onBlur: jest.fn(),
+        ref: jest.fn(),
+      })}
+    </>,
+  );
+
+  const input = screen.getByRole<HTMLInputElement>('textbox');
+  expect(input.value).toBe('eu');
+  expect(input.disabled).toBe(true);
 });

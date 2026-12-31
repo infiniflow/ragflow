@@ -62,6 +62,21 @@ describe('InputSelect', () => {
     expect(onChange).toHaveBeenLastCalledWith('asia-northeast1');
   });
 
+  it('has the typed text when the next button is clicked', () => {
+    const onChange = jest.fn();
+    render(<Region onChange={onChange} />);
+    const input = screen.getByRole('textbox');
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: 'europe-west4' } });
+    act(() => input.blur());
+
+    expect(onChange).toHaveBeenLastCalledWith('europe-west4');
+    // The full list would cover the button before the click ends.
+    expect(screen.queryByText('global')).toBeNull();
+    act(() => jest.advanceTimersByTime(200));
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
   it('reopens the options on a click after picking one of several', () => {
     const { container } = render(
       <InputSelect

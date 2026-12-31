@@ -352,6 +352,32 @@ const resolveCredentialSource = (
 };
 
 /**
+ * Whether listing models needs a key the form does not have: VolcEngine lists
+ * nothing without a typed or stored one.
+ */
+const isListingKeyMissing = (providerName: string, creds: ResolvedCreds) =>
+  providerName === LLMFactory.VolcEngine &&
+  !hasUnsavedProviderCredential(creds.apiKey) &&
+  !creds.hasStoredCredentials;
+
+/**
+ * Whether a listing holds the models a location really serves. With typed
+ * credentials, Google Cloud returns those or an error. Other providers may
+ * return their bundled catalog when the live fetch fails.
+ */
+const isLiveListing = (providerName: string, creds: ResolvedCreds) =>
+  providerName === LLMFactory.GoogleCloud &&
+  hasUnsavedProviderCredential(creds.apiKey);
+
+/** The form values a model listing depends on, comparable with `===`. */
+const listingInputs = ({
+  apiKey,
+  apiKeyConfig,
+  baseUrl,
+  region,
+}: ResolvedCreds) => JSON.stringify([apiKey, apiKeyConfig, baseUrl, region]);
+
+/**
  * Whether the form changed while a Google Cloud listing was running: a list
  * for another location or key must not replace the current one.
  */
@@ -365,14 +391,6 @@ const isStaleListing = (
   providerName === LLMFactory.GoogleCloud &&
   resolveCredentialSource(instanceName, instance, sent).sendsFormValues &&
   listingInputs(current) !== listingInputs(sent);
-
-/** The form values a model listing depends on, comparable with `===`. */
-const listingInputs = ({
-  apiKey,
-  apiKeyConfig,
-  baseUrl,
-  region,
-}: ResolvedCreds) => JSON.stringify([apiKey, apiKeyConfig, baseUrl, region]);
 
 interface UseModelsCatalogArgs {
   providerName: string;
@@ -477,9 +495,9 @@ export function mergeDraftCatalog(
   return next;
 }
 
-// Bedrock and Google Cloud drafts list models only from the credentials the
-// user types (List models): the bundled catalog would offer models the
-// credentials or location cannot use.
+// Bedrock and Google Cloud drafts do not list models on their own, only on a
+// click on List models: before the user types credentials, the bundled catalog
+// would offer models the credentials or location cannot use.
 const LIVE_ONLY_DRAFT_PROVIDERS: string[] = [
   LLMFactory.Bedrock,
   LLMFactory.GoogleCloud,
@@ -609,12 +627,7 @@ export function useModelsCatalog({
   // the union of catalog + instance models.
   const handleListModels = async () => {
     const creds = resolveCreds();
-    const hasTypedKey = hasUnsavedProviderCredential(creds.apiKey);
-    if (
-      providerName === LLMFactory.VolcEngine &&
-      !hasTypedKey &&
-      !creds.hasStoredCredentials
-    ) {
+    if (isListingKeyMissing(providerName, creds)) {
       setHasFetched(true);
       return;
     }
@@ -623,10 +636,6 @@ export function useModelsCatalog({
       const ret = await listProviderModels(
         catalogRequest(providerName, instanceName, instance, creds),
       );
-      // With credentials, Google Cloud returns the models the location serves
-      // or an error. Other providers may return their bundled catalog when the
-      // live fetch fails.
-      const isLive = providerName === LLMFactory.GoogleCloud && hasTypedKey;
       if (
         ret?.code === 0 &&
         !isStaleListing(
@@ -642,7 +651,11 @@ export function useModelsCatalog({
         if (action === 'retain') return;
         const merged = applyCatalogOverrides(items);
         setCatalog(merged);
-        onCatalogFetchedRef.current?.(merged, action === 'reset', isLive);
+        onCatalogFetchedRef.current?.(
+          merged,
+          action === 'reset',
+          isLiveListing(providerName, creds),
+        );
       }
       setHasFetched(true);
     } catch {
