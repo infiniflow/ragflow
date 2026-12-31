@@ -13,11 +13,22 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 #
+import json
 from collections.abc import Iterator
 from typing import Any
 
 from .base import Base
 from .document import Document
+
+
+def _document_query_filters(suffix: str | list[str] | None, run: str | list[str] | None, metadata_condition: dict[str, Any] | None) -> dict[str, Any]:
+    filters = {}
+    for key, values in (("suffix", suffix), ("run", run)):
+        if values:
+            filters[key] = values.copy() if isinstance(values, list) else values
+    if metadata_condition is not None:
+        filters["metadata_condition"] = json.dumps(metadata_condition, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    return filters
 
 
 class DataSet(Base):
@@ -102,6 +113,10 @@ class DataSet(Base):
         desc: bool = True,
         create_time_from: int = 0,
         create_time_to: int = 0,
+        *,
+        suffix: str | list[str] | None = None,
+        run: str | list[str] | None = None,
+        metadata_condition: dict[str, Any] | None = None,
     ):
         data = self._document_page(
             id=id,
@@ -114,6 +129,7 @@ class DataSet(Base):
             desc=desc,
             create_time_from=create_time_from,
             create_time_to=create_time_to,
+            **_document_query_filters(suffix, run, metadata_condition),
         )
         return [Document(self.rag, row) for row in data["docs"]]
 
@@ -129,6 +145,9 @@ class DataSet(Base):
         desc: bool = True,
         create_time_from: int = 0,
         create_time_to: int = 0,
+        suffix: str | list[str] | None = None,
+        run: str | list[str] | None = None,
+        metadata_condition: dict[str, Any] | None = None,
     ) -> Iterator[Document]:
         """Yield matching document rows in server order, fetching one page at a time."""
         # Capture the selection before returning the lazy iterator.
@@ -142,6 +161,7 @@ class DataSet(Base):
             desc=desc,
             create_time_from=create_time_from,
             create_time_to=create_time_to,
+            **_document_query_filters(suffix, run, metadata_condition),
         )
 
     def _iter_document_rows(self, *, page_size: int, **filters: Any) -> Iterator[Document]:

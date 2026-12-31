@@ -1453,18 +1453,8 @@ curl --request GET \
 - `suffix`: (*Query parameter*), `array[string]`
   Filter by file suffix. Supports multiple values, e.g., `pdf`, `txt`, and `docx`. Defaults to all suffixes.
 - `run`: (*Query parameter*), `array[string]`
-  Filter by document processing status. Supports numeric, text, and mixed formats:
-  - Numeric format: `["0", "1", "2", "3", "4", "5"]`
-  - Text format: `[UNSTART, RUNNING, CANCEL, DONE, FAIL, SCHEDULE]`
-  - Mixed format: `[UNSTART, 1, DONE]` (mixing numeric and text formats)
-  - Status mapping:
-    - `0` / `UNSTART`: Document not yet processed
-    - `1` / `RUNNING`: Document is currently being processed
-    - `2` / `CANCEL`: Document processing was canceled
-    - `3` / `DONE`: Document processing completed successfully
-    - `4` / `FAIL`: Document processing failed
-    - `5` / `SCHEDULE`: Document is scheduled and waiting to be processed
-  Defaults to all statuses.
+  Filter by ingestion status. Accepted values are `UNSTART`, `CREATED`, `SCHEDULED`, `RUNNING`, `STOPPING`, `STOPPED`, `COMPLETED` and `FAILED`.
+  Repeat the parameter to match any of several statuses, for example `run=SCHEDULED&run=RUNNING`. Omit it to list all statuses.
 - `metadata_condition`: (*Query parameter*), `object` (JSON in query)
   Optional metadata filter. Combined with other filters, including `id`, it lists only documents that match all of them. Uses the same structure as retrieval:
   - `logic`: `"and"` (default) or `"or"`
@@ -1477,7 +1467,7 @@ curl --request GET \
 
 ```bash
 curl --request GET \
-     --url 'http://{address}/api/v1/datasets/{dataset_id}/documents?suffix=pdf&run=DONE&page=1&page_size=10' \
+     --url 'http://{address}/api/v1/datasets/{dataset_id}/documents?suffix=pdf&run=COMPLETED&page=1&page_size=10' \
      --header 'Authorization: Bearer <YOUR_API_KEY>'
 ```
 
