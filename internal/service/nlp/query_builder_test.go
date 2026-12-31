@@ -18,6 +18,7 @@ package nlp
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -636,6 +637,39 @@ func TestQueryBuilder_Question_SynonymQuestionMark(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("keywords missing cleaned synonym %q: %q", "what?cat", keywords)
+	}
+}
+
+// TestQueryBuilder_Question_RepeatedQueryIsStable checks that asking the same
+// short question again builds the same query. The short-query branch escapes
+// synonyms, and the escaped text must not end up in the shared dictionary, where
+// every further query would escape it once more.
+func TestQueryBuilder_Question_RepeatedQueryIsStable(t *testing.T) {
+	tokenizer.SetEngineType("infinity")
+	defer tokenizer.SetEngineType("")
+
+	qb := NewQueryBuilder()
+	qb.synonym.dictionary = map[string][]string{
+		"688256": {"寒武纪-U"},
+	}
+
+	first, firstKeywords := qb.Question("688256", "test", 0.3, "")
+	if first == nil {
+		t.Fatal("Question returned nil expr")
+	}
+	if !strings.Contains(first.MatchingText, `寒武纪\-U`) {
+		t.Fatalf("MatchingText missing escaped synonym: %q", first.MatchingText)
+	}
+
+	second, secondKeywords := qb.Question("688256", "test", 0.3, "")
+	if second.MatchingText != first.MatchingText {
+		t.Errorf("MatchingText changed between identical queries:\nfirst:  %s\nsecond: %s", first.MatchingText, second.MatchingText)
+	}
+	if !slices.Equal(secondKeywords, firstKeywords) {
+		t.Errorf("keywords changed between identical queries:\nfirst:  %q\nsecond: %q", firstKeywords, secondKeywords)
+	}
+	if got := qb.synonym.dictionary["688256"][0]; got != "寒武纪-U" {
+		t.Errorf("synonym dictionary was modified: %q", got)
 	}
 }
 
