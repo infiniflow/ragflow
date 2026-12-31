@@ -259,9 +259,29 @@ func TestParseAPIRetrieveBareKeywordQuestion(t *testing.T) {
 	}
 }
 
+// requireParsedParams parses stmt in mode and asserts the named params hold the
+// expected values.
+func requireParsedParams(t *testing.T, mode CommandLineMode, stmt string, want map[string]string) {
+	t.Helper()
+	cmd, err := NewParser(stmt).Parse(mode)
+	if err != nil {
+		t.Errorf("%q: %v", stmt, err)
+		return
+	}
+	if cmd == nil {
+		t.Errorf("%q: no command", stmt)
+		return
+	}
+	for name, value := range want {
+		if got := cmd.Params[name]; got != value {
+			t.Errorf("%q: %s = %v, want %q", stmt, name, got, value)
+		}
+	}
+}
+
 // Workspace names go through the same lexer, so a name may be a reserved word.
 func TestSingleWorkspaceNameMayBeReservedWord(t *testing.T) {
-	cases := []struct {
+	for _, tc := range []struct {
 		stmt  string
 		param string
 		value string
@@ -273,20 +293,8 @@ func TestSingleWorkspaceNameMayBeReservedWord(t *testing.T) {
 		{"ws new features", "new_workspace", "features"},
 		{"ws delete groups", "workspace", "groups"},
 		{"ws use deploy", "workspace", "deploy"},
-	}
-	for _, tc := range cases {
-		cmd, err := NewParser(tc.stmt).Parse(CommandMode)
-		if err != nil {
-			t.Errorf("%q: %v", tc.stmt, err)
-			continue
-		}
-		if cmd == nil {
-			t.Errorf("%q: no command", tc.stmt)
-			continue
-		}
-		if got := cmd.Params[tc.param]; got != tc.value {
-			t.Errorf("%q: %s = %v, want %q", tc.stmt, tc.param, got, tc.value)
-		}
+	} {
+		requireParsedParams(t, CommandMode, tc.stmt, map[string]string{tc.param: tc.value})
 	}
 	if _, err := NewParser(`ws new "docs"`).Parse(CommandMode); err == nil {
 		t.Fatal("a quoted string is not a workspace name")
@@ -321,6 +329,7 @@ func TestParseArgsConfigRejectionNamesTheMode(t *testing.T) {
 		{"--admin", "admin mode"},
 		{"--ingestor", "ingestor mode"},
 		{"--syncer", "syncer mode"},
+		{"--deepdoc", "deepdoc mode"},
 	} {
 		for _, flag := range []string{"-f", "--config"} {
 			_, err := ParseArgs([]string{tc.mode, flag, "other.yml"})

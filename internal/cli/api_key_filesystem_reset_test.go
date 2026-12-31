@@ -18,10 +18,7 @@ package cli
 
 import (
 	"io"
-	"net"
 	"net/http"
-	"net/http/httptest"
-	"strconv"
 	"testing"
 )
 
@@ -29,16 +26,7 @@ import (
 // server, with the filesystem engine already installed the way a login leaves it.
 func newKeyChangeCLI(t *testing.T, handler http.HandlerFunc) *CLI {
 	t.Helper()
-	srv := httptest.NewServer(handler)
-	t.Cleanup(srv.Close)
-	host, portText, err := net.SplitHostPort(srv.Listener.Addr().String())
-	if err != nil {
-		t.Fatalf("split listener address: %v", err)
-	}
-	port, err := strconv.Atoi(portText)
-	if err != nil {
-		t.Fatalf("parse port: %v", err)
-	}
+	_, host, port := startTestServer(t, handler)
 	loginToken := "login-token"
 	client := NewHTTPClient()
 	client.Host = host

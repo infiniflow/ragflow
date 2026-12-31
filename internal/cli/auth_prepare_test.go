@@ -18,20 +18,19 @@ package cli
 
 import (
 	"encoding/json"
-	"net"
 	"net/http"
-	"net/http/httptest"
-	"net/url"
-	"strconv"
 	"testing"
 )
 
 // newAuthTestServer serves the ping and login endpoints the CLI touches while
-// acquiring credentials.
-func newAuthTestServer(t *testing.T) (string, int) {
+// acquiring credentials and counts the login requests. A non-nil login handler
+// replaces the default accepting login endpoint, so a test can reject or record
+// a credential itself.
+func newAuthTestServer(t *testing.T, login http.HandlerFunc) (string, int, *int) {
 	t.Helper()
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	logins := new(int)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/system/ping":
 			_, _ = w.Write([]byte("pong"))
@@ -39,28 +38,20 @@ func newAuthTestServer(t *testing.T) (string, int) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"code":0,"message":"Pong"}`))
 		case "/api/v1/auth/login", "/api/v1/admin/login":
+			if login != nil && r.URL.Path == "/api/v1/auth/login" {
+				login(w, r)
+				return
+			}
+			*logins++
 			w.Header().Set("Authorization", "token-1")
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"code":0,"message":"ok"}`))
 		default:
 			http.NotFound(w, r)
 		}
-	}))
-	t.Cleanup(server.Close)
-
-	serverURL, err := url.Parse(server.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	host, portText, err := net.SplitHostPort(serverURL.Host)
-	if err != nil {
-		t.Fatal(err)
-	}
-	port, err := strconv.Atoi(portText)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return host, port
+	})
+	_, host, port := startTestServer(t, handler)
+	return host, port, logins
 }
 
 // Command mode is the default CLI mode, so -u/-p without an API key has to
@@ -68,7 +59,7 @@ func newAuthTestServer(t *testing.T) (string, int) {
 // leaves the client unauthenticated, so a single LOGIN command can still run
 // when the configured password is stale.
 func TestCommandModeAutoLoginsWithoutAPIKey(t *testing.T) {
-	host, port := newAuthTestServer(t)
+	host, port, _ := newAuthTestServer(t, nil)
 	user, password := "alice", "pw"
 
 	config := &CommandLineConfig{
@@ -128,43 +119,22 @@ func TestEstablishesCredentialsCoversEveryLoginCommand(t *testing.T) {
 // account cannot authenticate, while the account the line names can.
 func TestRunSingleCommandAPILoginSkipsStaleConfiguredCredentials(t *testing.T) {
 	configured, stale := "bob", "stale"
-	logins := new(int)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/v1/system/ping":
-			_, _ = w.Write([]byte("pong"))
-		case "/api/v1/auth/login":
-			var payload struct {
-				Email string `json:"email"`
-			}
-			_ = json.NewDecoder(r.Body).Decode(&payload)
-			if payload.Email != "alice@example.com" {
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"code":109,"message":"wrong credentials"}`))
-				return
-			}
-			*logins++
-			w.Header().Set("Authorization", "token-alice")
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"code":0,"message":"ok"}`))
-		default:
-			http.NotFound(w, r)
+	logins := 0
+	host, port, _ := newAuthTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Email string `json:"email"`
 		}
-	}))
-	t.Cleanup(server.Close)
-
-	serverURL, err := url.Parse(server.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	host, portText, err := net.SplitHostPort(serverURL.Host)
-	if err != nil {
-		t.Fatal(err)
-	}
-	port, err := strconv.Atoi(portText)
-	if err != nil {
-		t.Fatal(err)
-	}
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		if payload.Email != "alice@example.com" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"code":109,"message":"wrong credentials"}`))
+			return
+		}
+		logins++
+		w.Header().Set("Authorization", "token-alice")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":0,"message":"ok"}`))
+	})
 
 	config := &CommandLineConfig{
 		CLIMode:      CommandMode,
@@ -187,8 +157,8 @@ func TestRunSingleCommandAPILoginSkipsStaleConfiguredCredentials(t *testing.T) {
 	if err := client.RunSingleCommand(&command); err != nil {
 		t.Fatalf("RunSingleCommand: %v", err)
 	}
-	if *logins != 1 {
-		t.Fatalf("login requests = %d, want 1 (alice only)", *logins)
+	if logins != 1 {
+		t.Fatalf("login requests = %d, want 1 (alice only)", logins)
 	}
 	token := client.APIServerClientMap[DefaultAPIServer].LoginToken
 	if token == nil || *token != "token-alice" {
@@ -199,7 +169,7 @@ func TestRunSingleCommandAPILoginSkipsStaleConfiguredCredentials(t *testing.T) {
 // A single command used to skip the login step the interactive loop performs,
 // so an admin command ran without a LoginToken and was rejected.
 func TestRunSingleCommandPreparesAdminAuth(t *testing.T) {
-	host, port := newAuthTestServer(t)
+	host, port, _ := newAuthTestServer(t, nil)
 	adminName := "admin"
 
 	config := &CommandLineConfig{
@@ -227,49 +197,12 @@ func TestRunSingleCommandPreparesAdminAuth(t *testing.T) {
 	}
 }
 
-// newRecordingAuthServer serves the ping and login endpoints and counts the
-// login requests, so a test can tell a discarded credential from one that
-// reached the server.
-func newRecordingAuthServer(t *testing.T) (string, int, *int) {
-	t.Helper()
-
-	logins := new(int)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/v1/system/ping":
-			_, _ = w.Write([]byte("pong"))
-		case "/api/v1/auth/login":
-			*logins++
-			w.Header().Set("Authorization", "token-1")
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"code":0,"message":"ok"}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(server.Close)
-
-	serverURL, err := url.Parse(server.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	host, portText, err := net.SplitHostPort(serverURL.Host)
-	if err != nil {
-		t.Fatal(err)
-	}
-	port, err := strconv.Atoi(portText)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return host, port, logins
-}
-
 // A LOGIN line prompts for the account it names, so the preparation step must
 // not run first: with a configured account that has no password, preparation
 // prompted for that account and the LOGIN prompt never got the credential,
 // which a non-interactive run cannot answer.
 func TestRunSingleCommandLoginSkipsPreparedAuth(t *testing.T) {
-	host, port, logins := newRecordingAuthServer(t)
+	host, port, logins := newAuthTestServer(t, nil)
 	configured := "bob"
 
 	config := &CommandLineConfig{
@@ -316,7 +249,7 @@ func TestRunSingleCommandLoginSkipsPreparedAuth(t *testing.T) {
 // A successful CommandMode LOGIN replaces the configured API key and resets
 // the filesystem engine, so subsequent commands run as the new account.
 func TestCommandModeLoginReplacesAPIKeyAndResetsEngine(t *testing.T) {
-	host, port := newAuthTestServer(t)
+	host, port, _ := newAuthTestServer(t, nil)
 	user, apiKey := "alice", "old-key"
 
 	config := &CommandLineConfig{
