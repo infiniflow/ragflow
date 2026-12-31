@@ -29,6 +29,18 @@ export const TableChunkPattern = /<table(?=[\s>])[\s\S]*?<\/table\s*>/i;
 /** The only markup a plain-text chunk carries: the <em> retrieval highlight. */
 const PlainChunkRenderedTags = new Set(['em']);
 
+/** Tags that can trigger external resource requests in table chunks. */
+const ResourceLoadingTags = new Set([
+  'img',
+  'image',
+  'picture',
+  'source',
+  'audio',
+  'video',
+  'track',
+  'input',
+]);
+
 /**
  * Escape every tag-like `<...` whose name `isRendered` rejects, so
  * angle-bracket text (e.g. `<<RF-SPLIT>>`) stays visible instead of being
@@ -48,18 +60,19 @@ const escapeUnrenderedTags = (
 /**
  * Turn chunk text into HTML that is safe for `dangerouslySetInnerHTML`.
  *
- * A table chunk is markup as a whole, so its tags are rendered; <img> is
- * shown as literal text so external images are never loaded. Any other chunk
- * is plain text: only the <em> highlight is rendered, and every other
- * tag-like sequence is shown as written. What is kept goes through
- * DOMPurify.
+ * A table chunk is markup as a whole, so its tags are rendered; resource-loading
+ * tags (such as <img> and <image>) are shown as literal text and resource-loading
+ * attributes are stripped so external resources are never fetched. Any other
+ * chunk is plain text: only the <em> highlight is rendered, and every other
+ * tag-like sequence is shown as written. What is kept goes through DOMPurify.
  */
 export const sanitizeChunkText = (text: string): string =>
   DOMPurify.sanitize(
     escapeUnrenderedTags(
       text,
       TableChunkPattern.test(text)
-        ? (name) => name !== 'img'
+        ? (name) => !ResourceLoadingTags.has(name)
         : (name) => PlainChunkRenderedTags.has(name),
     ),
+    { FORBID_ATTR: ['background', 'poster', 'src', 'srcset'] },
   );

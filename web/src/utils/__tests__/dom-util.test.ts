@@ -70,6 +70,24 @@ describe('sanitizeChunkText', () => {
     );
   });
 
+  it('shows HTML5 <image> tags inside a table chunk as text', () => {
+    expect(
+      sanitizeChunkText(
+        '<table><tr><td><image src="https://tracker.example/p.gif"></td></tr></table>',
+      ),
+    ).toBe(
+      '<table><tbody><tr><td>&lt;image src="https://tracker.example/p.gif"&gt;</td></tr></tbody></table>',
+    );
+  });
+
+  it('strips resource-loading attributes like background from table cells', () => {
+    expect(
+      sanitizeChunkText(
+        '<table><tr><td background="https://tracker.example/p.gif" colspan="2">A</td></tr></table>',
+      ),
+    ).toBe('<table><tbody><tr><td colspan="2">A</td></tr></tbody></table>');
+  });
+
   it('treats a tag that merely starts with "table" as text', () => {
     expect(sanitizeChunkText('<table_id>1</table_id>')).toBe(
       '&lt;table_id>1&lt;/table_id>',
