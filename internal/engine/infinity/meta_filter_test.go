@@ -759,3 +759,33 @@ func TestStringEqualPredicateDoesNotLikeEscapeScalar(t *testing.T) {
 		t.Fatalf("equality must not LIKE-escape the value, got %q", got)
 	}
 }
+
+// TestTranslateKeepsNonFiniteWordsAsStrings: strconv.ParseFloat accepts
+// "Infinity", "inf" and "NaN", but a metadata value spelled that way is text.
+// Comparing it as a double renders "= +Inf" / "= NaN", which never matches the
+// stored string, and the push-down result is treated as definitive.
+func TestTranslateKeepsNonFiniteWordsAsStrings(t *testing.T) {
+	tr := NewMetaFilterTranslator()
+	for _, value := range []string{"Infinity", "inf", "+Inf", "-Infinity", "NaN", "nan"} {
+		got, err := tr.Translate(map[string]interface{}{"op": "=", "key": "engine", "value": value})
+		if err != nil {
+			t.Fatalf("%q: unexpected error: %v", value, err)
+		}
+		want := "LOWER(JSON_EXTRACT_STRING(meta_fields, '$.engine')) = '" + strings.ToLower(value) + "'"
+		if strings.Contains(got, "JSON_EXTRACT_DOUBLE") || !strings.Contains(got, want) {
+			t.Errorf("= %q: got %q, want a string comparison containing %q", value, got, want)
+		}
+
+		got, err = tr.Translate(map[string]interface{}{"op": ">", "key": "engine", "value": value})
+		if err != nil {
+			t.Fatalf("> %q: unexpected error: %v", value, err)
+		}
+		if strings.Contains(got, "Inf") || strings.Contains(got, "NaN") {
+			t.Errorf("> %q: rendered a non-finite number: %q", value, got)
+		}
+	}
+	got, err := tr.Translate(map[string]interface{}{"op": "=", "key": "score", "value": "42.5"})
+	if err != nil || !strings.Contains(got, "JSON_EXTRACT_DOUBLE(meta_fields, '$.score') = 42.5") {
+		t.Fatalf("finite numbers must stay numeric: %q, %v", got, err)
+	}
+}
