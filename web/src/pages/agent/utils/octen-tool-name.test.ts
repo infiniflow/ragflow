@@ -65,6 +65,11 @@ describe('toolFormComponentName', () => {
       expect(toolFormComponentName(name)).toBe(Operator.AutomatioSearch),
   );
 
+  it.each(['SkipTheRest', 'skiptherest', ' skip_the_rest '])(
+    'maps %s to the Skip The Rest operator',
+    (name) => expect(toolFormComponentName(name)).toBe(Operator.SkipTheRest),
+  );
+
   it('leaves other tool names unchanged', () => {
     expect(toolFormComponentName('TavilySearch')).toBe('TavilySearch');
     expect(toolFormComponentName(undefined)).toBeUndefined();

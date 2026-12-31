@@ -33,6 +33,15 @@ export function isOctenOperator(value: unknown): boolean {
   );
 }
 
+// The backend registers the tool as `skip_the_rest` with the canvas alias
+// `skiptherest`.
+export function isSkipTheRestOperator(value: unknown): boolean {
+  return (
+    typeof value === 'string' &&
+    value.trim().replace(/_/g, '').toLowerCase() === 'skiptherest'
+  );
+}
+
 // Imported DSLs may spell the Octen tool `octen` or `octen_search` (and the
 // TinyFish tool `tinyfish` or `tinyfish_search`); map them to the operator so
 // the editor opens the matching settings form.
@@ -54,6 +63,9 @@ export function toolFormComponentName(name: string | undefined) {
   }
   if (isScrapeDoOperator(name)) {
     return Operator.ScrapeDoExtract;
+  }
+  if (isSkipTheRestOperator(name)) {
+    return Operator.SkipTheRest;
   }
   return isTinyFishOperator(name) ? Operator.TinyFishSearch : name;
 }
