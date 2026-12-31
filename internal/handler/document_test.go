@@ -2943,6 +2943,9 @@ func useUploadDB(t *testing.T) {
 	previous := dao.DB
 	dao.DB = setupUploadHandlerDB(t, "normal")
 	t.Cleanup(func() { dao.DB = previous })
+	if err := testsupport.PrepareEnterprisePermissionFixture(dao.DB, "tenant-1", "user-1", "owner-1"); err != nil {
+		t.Fatalf("prepare upload permission fixture: %v", err)
+	}
 }
 
 func spooledTempPath(t *testing.T, c *gin.Context, field string) string {
