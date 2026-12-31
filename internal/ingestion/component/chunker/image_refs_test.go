@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"image/color"
 	"image/png"
 	"maps"
 	"reflect"
@@ -157,7 +158,7 @@ func TestImageReferencesCropAndParent(t *testing.T) {
 		"name": "sample.pdf", "file_type": "pdf", "bucket": "kb", "path": "sample.pdf",
 		"json": []map[string]any{
 			block("段 A😊", "text", 210, 228), block("段 B", "text", 300, 325),
-			block("段 C", "text", 400, 429), figureOne, figureTwo,
+			block("段 C", "text", 440, 480), figureOne, figureTwo,
 		},
 	}
 	for _, tc := range []struct {
@@ -322,6 +323,22 @@ func TestImageReferencesCropAndParent(t *testing.T) {
 				for i, want := range []string{"图 1 队列", "图 2 超时\n视觉描述", ""} {
 					if got := strings.TrimSpace(toString(chunks[i]["context_below"])); got != want {
 						t.Errorf("child %d context = %q, want %q", i, got, want)
+					}
+					// The first two markers lie outside the text boxes, in the
+					// referenced figures. Each child must show only its own marker.
+					data, err := store.Get(ctx, "kb", chunks[i]["id"].(string))
+					if err != nil {
+						t.Fatal(err)
+					}
+					img, err := png.Decode(bytes.NewReader(data))
+					if err != nil {
+						t.Fatal(err)
+					}
+					marks := previewMarks(img)
+					for j, c := range []color.RGBA{{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}} {
+						if _, ok := marks[c]; ok != (j == i) {
+							t.Errorf("child %d marker %d present = %v", i, j, ok)
+						}
 					}
 				}
 			}

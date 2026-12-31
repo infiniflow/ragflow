@@ -115,16 +115,12 @@ func CropLargePage(engine pdf.PDFEngine, positions []pdf.Position, text bool) (i
 	}
 	var local []pdf.Position
 	pages := map[int]image.Image{}
-	pad := 0.
-	if text {
-		pad = 120
-	}
 	budget := 16_000_000
 	for _, pos := range positions {
 		for _, pn := range pos.PageNumbers {
 			w, h, _ := oversized(engine, pn)
-			x0, y0 := max(0., pos.Left), max(0., pos.Top-pad)
-			x1, y1 := min(w, pos.Right), min(h, pos.Bottom+pad)
+			x0, y0 := max(0., pos.Left), max(0., pos.Top)
+			x1, y1 := min(w, pos.Right), min(h, pos.Bottom)
 			if !(x1 > x0 && y1 > y0) {
 				return nil, fmt.Errorf("invalid PDF crop on page %d", pn+1)
 			}
@@ -152,7 +148,16 @@ func CropLargePage(engine pdf.PDFEngine, positions []pdf.Position, text bool) (i
 			local = append(local, pdf.Position{PageNumbers: []int{k}, Right: float64(im.Bounds().Dx()), Bottom: float64(im.Bounds().Dy())})
 		}
 	}
-	raster := util.CropMediaSectionRaster(local, pages, 1)
+	var raster image.Image
+	if text {
+		regions := make([]util.TextRegion, len(local))
+		for i, pos := range local {
+			regions[i].Position = pos
+		}
+		raster = util.CropTextSectionRaster(regions, pages, 1, MaxCropPixels)
+	} else {
+		raster = util.CropMediaSectionRaster(local, pages, 1)
+	}
 	if raster == nil {
 		return nil, fmt.Errorf("cannot assemble PDF crop within raster limits")
 	}

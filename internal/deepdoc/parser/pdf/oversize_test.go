@@ -80,6 +80,10 @@ func TestOversizePreview(t *testing.T) {
 	if err != nil || out == nil || eng.clip.Min.X < 25000 || eng.clip.Dx() > 310 {
 		t.Fatal("preview did not directly crop region", eng.clip)
 	}
+	out, err = CropLargePage(&eng, []pdf.Position{{PageNumbers: []int{0}, Left: 8500, Right: 8600, Top: 200, Bottom: 240}}, true)
+	if err != nil || out == nil || out.Bounds().Size() != image.Pt(300, 120) {
+		t.Fatal("text preview should contain just the planned region", eng.clip, err)
+	}
 }
 
 func TestCropLargePageMixedAndLimits(t *testing.T) {

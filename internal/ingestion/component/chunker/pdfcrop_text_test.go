@@ -21,6 +21,7 @@ package chunker
 import (
 	"image"
 	"image/color"
+	"image/draw"
 	"reflect"
 	"strings"
 	"testing"
@@ -74,9 +75,9 @@ func TestCropImageChunksPreservesCompleteTextLines(t *testing.T) {
 			}
 			rows := 0
 			for y := img.Bounds().Min.Y; y < img.Bounds().Max.Y; y++ {
-				// White margin identifies the body, excluding dimmed context.
+				// Sample inside the glyphs, allowing for the text preview margin.
 				if color.RGBAModel.Convert(img.At(0, y)) == (color.RGBA{255, 255, 255, 255}) &&
-					color.RGBAModel.Convert(img.At(20, y)) == (color.RGBA{0, 0, 0, 255}) {
+					color.RGBAModel.Convert(img.At(40, y)) == (color.RGBA{0, 0, 0, 255}) {
 					rows++
 				}
 			}
@@ -112,6 +113,228 @@ func TestCropImageChunksKeepsSeparateMediaBoxes(t *testing.T) {
 			}
 			if got := color.RGBAModel.Convert(img.At(0, 52)); got != (color.RGBA{245, 245, 245, 255}) {
 				t.Fatalf("media box separator = %v, want original gap", got)
+			}
+		})
+	}
+}
+
+func previewImage(t *testing.T, doc schema.ChunkDoc) image.Image {
+	t.Helper()
+	img, err := util.DecodeBase64PNG(strings.TrimPrefix(doc.Image, "data:image/png;base64,"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return img
+}
+
+func previewMarks(img image.Image) map[color.RGBA]image.Rectangle {
+	marks := make(map[color.RGBA]image.Rectangle)
+	for y := 0; y < img.Bounds().Dy(); y++ {
+		for x := 0; x < img.Bounds().Dx(); x++ {
+			c := color.RGBAModel.Convert(img.At(x, y)).(color.RGBA)
+			if c != (color.RGBA{255, 255, 255, 255}) {
+				marks[c] = marks[c].Union(image.Rect(x, y, x+1, y+1))
+			}
+		}
+	}
+	return marks
+}
+
+func TestTextPreviewPreservesPageLayout(t *testing.T) {
+	page := image.NewRGBA(image.Rect(0, 0, 600, 600))
+	draw.Draw(page, page.Bounds(), image.White, image.Point{}, draw.Src)
+	title, rule, signature, name := color.RGBA{0, 60, 0, 255}, color.RGBA{0, 128, 0, 255}, color.RGBA{0, 0, 0, 255}, color.RGBA{0, 0, 100, 255}
+	// The rule and signature have no text boxes.
+	want := map[color.RGBA]image.Rectangle{
+		title: image.Rect(90, 150, 510, 180), rule: image.Rect(63, 195, 537, 197),
+		signature: image.Rect(150, 266, 206, 320), name: image.Rect(420, 300, 480, 330),
+	}
+	for c, r := range want {
+		draw.Draw(page, r, image.NewUniform(c), image.Point{}, draw.Src)
+	}
+	draw.Draw(page, image.Rect(60, 336, 540, 480), image.NewUniform(color.RGBA{255, 0, 0, 255}), image.Point{}, draw.Src)
+	text := schema.ChunkDoc{Text: "标题 签发 核稿 人名", PDFPositions: jsonPositions(t,
+		[]float64{1, 30, 170, 50, 60}, []float64{1, 25, 45, 90, 100},
+		[]float64{1, 100, 135, 100, 110}, []float64{1, 140, 160, 100, 110})}
+	table := schema.ChunkDoc{DocType: "table", ImgID: "cached", PDFPositions: jsonPositions(t, []float64{1, 20, 180, 112, 160})}
+	out := cropImageChunks(t.Context(), textCropEngine{page: page}, []schema.ChunkDoc{text, table})
+	img := previewImage(t, out[0])
+	got := previewMarks(img)
+	if len(got) != len(want) || img.Bounds().Dy() > 216 {
+		t.Fatalf("unexpected layout %v, marks %v", img.Bounds(), got)
+	}
+	origin := want[title].Min.Sub(got[title].Min)
+	for c, r := range want {
+		if got[c].Add(origin) != r {
+			t.Errorf("mark %v moved or clipped: got %v, want %v", c, got[c].Add(origin), r)
+		}
+	}
+}
+
+func TestTextPreviewIncludesOnlyOwnedFigures(t *testing.T) {
+	page := image.NewRGBA(image.Rect(0, 0, 300, 600))
+	draw.Draw(page, page.Bounds(), image.White, image.Point{}, draw.Src)
+	colors := []color.RGBA{{1, 0, 0, 255}, {2, 0, 0, 255}, {3, 0, 0, 255}, {4, 0, 0, 255}, {5, 0, 0, 255}}
+	var figures []schema.ChunkFigure
+	for i, c := range colors {
+		top := 20 + 30*i
+		draw.Draw(page, image.Rect(60, 3*top, 210, 3*top+30), image.NewUniform(c), image.Point{}, draw.Src)
+		if i%2 == 0 {
+			figures = append(figures, schema.ChunkFigure{Index: i + 1, Offset: i / 2, Leading: i == 0, Source: &schema.ChunkDoc{
+				DocType: "image", Positions: jsonPositions(t, []float64{1, 20, 70, float64(top), float64(top + 10)}),
+			}})
+		}
+	}
+	text := schema.ChunkDoc{Text: "甲乙", PDFPositions: jsonPositions(t, []float64{1, 20, 70, 50, 60}, []float64{1, 20, 70, 110, 120})}
+	for _, typ := range []string{"image", "table", "text"} {
+		t.Run(typ, func(t *testing.T) {
+			middle := *figures[1].Source
+			middle.DocType, middle.ImgID = typ, "cached"
+			out := cropImageChunks(t.Context(), textCropEngine{page: page}, []schema.ChunkDoc{text, middle})
+			img := previewImage(t, out[0])
+			marks := previewMarks(img)
+			if len(marks) != 2 || marks[colors[1]].Dy() != 30 || marks[colors[3]].Dy() != 30 || img.Bounds().Dy() >= 180 {
+				t.Fatalf("independent %s wasn't skipped: bounds %v, marks %v", typ, img.Bounds(), marks)
+			}
+		})
+	}
+	text.Figures = append(figures, schema.ChunkFigure{Index: 6, Offset: 2, Source: &schema.ChunkDoc{DocType: "image"}})
+	for _, pos := range [][]byte{nil, jsonPositions(t, []float64{0, 20, 70, 50, 60})} {
+		if needsCrop(schema.ChunkDoc{Text: "no usable text coordinates", Positions: pos, Figures: text.Figures}) {
+			t.Fatalf("figure coordinates alone must not trigger a PDF read with text positions %s", pos)
+		}
+	}
+	text.Mom = "existing parent"
+	t.Run("references", func(t *testing.T) {
+		out := cropImageChunks(t.Context(), textCropEngine{page: page}, []schema.ChunkDoc{text})
+		marks := previewMarks(previewImage(t, out[0]))
+		for i, c := range colors {
+			if marks[c].Dy() != 30 || marks[c].Min.Y-marks[colors[0]].Min.Y != 90*i {
+				t.Fatalf("lost or repeated reference: %v", marks)
+			}
+		}
+		if !reflect.DeepEqual(out[0].Figures, text.Figures) {
+			t.Fatal("crop changed upload references")
+		}
+	})
+}
+
+func TestTextPreviewStopsAtTouchingTable(t *testing.T) {
+	page := image.NewRGBA(image.Rect(0, 0, 300, 300))
+	draw.Draw(page, page.Bounds(), image.White, image.Point{}, draw.Src)
+	draw.Draw(page, image.Rect(60, 120, 210, 180), image.Black, image.Point{}, draw.Src)
+	draw.Draw(page, image.Rect(60, 180, 210, 195), image.NewUniform(color.RGBA{255, 0, 0, 255}), image.Point{}, draw.Src)
+	// A layout box may extend a point beyond the table's visible border.
+	for _, top := range []float64{60, 59} {
+		chunks := []schema.ChunkDoc{
+			{Text: "heading", Positions: jsonPositions(t, []float64{1, 20, 70, 40, 60})},
+			{DocType: "table", ImgID: "table", Positions: jsonPositions(t, []float64{1, 20, 70, top, 65})},
+		}
+		out := cropImageChunks(t.Context(), textCropEngine{page: page}, chunks)
+		marks := previewMarks(previewImage(t, out[0]))
+		if len(marks) != 1 || marks[color.RGBA{A: 255}].Dy() != 60 {
+			t.Fatalf("glyph expansion crossed table at %v: %v", top, marks)
+		}
+	}
+}
+
+func TestTextPreviewSplitsPageSpan(t *testing.T) {
+	page := image.NewRGBA(image.Rect(0, 0, 300, 300))
+	draw.Draw(page, page.Bounds(), image.White, image.Point{}, draw.Src)
+	first, second := color.RGBA{255, 0, 0, 255}, color.RGBA{0, 0, 255, 255}
+	draw.Draw(page, image.Rect(30, 240, 120, 300), image.NewUniform(first), image.Point{}, draw.Src)
+	draw.Draw(page, image.Rect(30, 0, 120, 90), image.NewUniform(second), image.Point{}, draw.Src)
+	chunk := schema.ChunkDoc{Text: "page break", PDFPositions: []byte("[[[1,2],10,40,80,30]]")}
+	out := cropImageChunks(t.Context(), textCropEngine{page: page}, []schema.ChunkDoc{chunk})
+	img := previewImage(t, out[0])
+	marks := previewMarks(img)
+	if len(marks) != 2 || marks[first].Dy() != 60 || marks[second].Dy() != 90 || marks[second].Min.Y-marks[first].Max.Y != 6 {
+		t.Fatalf("incorrect page split: %v", marks)
+	}
+}
+
+func TestTextPreviewKeepsLinesAcrossSiblingCuts(t *testing.T) {
+	page := image.NewRGBA(image.Rect(0, 0, 300, 300))
+	draw.Draw(page, page.Bounds(), image.White, image.Point{}, draw.Src)
+	draw.Draw(page, image.Rect(60, 120, 210, 180), image.Black, image.Point{}, draw.Src)
+	// A proportional split at 50pt crosses the middle of a 20pt line.
+	parent := schema.ChunkDoc{Text: "甲乙", PDFPositions: jsonPositions(t, []float64{1, 20, 70, 40, 60})}
+	parts := childSplit{parts: []childPart{{"甲", 0, 3}, {"乙", 3, 6}}}
+	siblings := parts.appendTo(nil, parent, nil)
+	for i, ck := range cropImageChunks(t.Context(), textCropEngine{page: page}, siblings) {
+		marks := previewMarks(previewImage(t, ck))
+		if h := marks[color.RGBA{A: 255}].Dy(); h != 60 {
+			t.Errorf("child %d has %d of 60 rows", i, h)
+		}
+	}
+}
+
+func TestTextPreviewKeepsSeparateRegions(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		second  []float64
+		foreign image.Rectangle
+		table   [][]float64
+	}{
+		{"large vertical gap", []float64{1, 10, 70, 700, 710}, image.Rect(40, 900, 80, 930), nil},
+		{"disjoint sides", []float64{1, 80, 100, 30, 40}, image.Rect(225, 90, 230, 120), nil},
+		{"touching padded edges", []float64{1, 10, 72, 43, 53}, image.Rect(210, 90, 216, 120), [][]float64{{1, 70, 72, 30, 40}, {1, 72, 74, 43, 53}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			page := image.NewRGBA(image.Rect(0, 0, 360, 2200))
+			draw.Draw(page, page.Bounds(), image.White, image.Point{}, draw.Src)
+			draw.Draw(page, tc.foreign, image.Black, image.Point{}, draw.Src)
+			chunks := []schema.ChunkDoc{{Text: "body", PDFPositions: jsonPositions(t, []float64{1, 10, 70, 30, 40}, tc.second)}}
+			if tc.table != nil {
+				chunks = append(chunks, schema.ChunkDoc{DocType: "table", ImgID: "cached", PDFPositions: jsonPositions(t, tc.table...)})
+			}
+			out := cropImageChunks(t.Context(), textCropEngine{page: page}, chunks)
+			img := previewImage(t, out[0])
+			if marks := previewMarks(img); len(marks) != 0 || img.Bounds().Dy() > 120 {
+				t.Fatalf("separate regions picked up unrelated pixels or whitespace: %v %v", img.Bounds(), marks)
+			}
+		})
+	}
+}
+
+type sparsePreviewEngine struct{ mockCropEngine }
+
+func (sparsePreviewEngine) PageSize(int) (float64, float64, error) { return 5000, 5000, nil }
+func (sparsePreviewEngine) RenderRegion(_ int, _ float64, clip image.Rectangle) (*image.RGBA, error) {
+	return image.NewRGBA(image.Rectangle{Max: clip.Size()}), nil
+}
+
+func TestTextPreviewSparseLargePage(t *testing.T) {
+	pos := jsonPositions(t, []float64{1, 50, 100, 50, 70}, []float64{1, 4800, 4850, 4830, 4850})
+	out := cropImageChunks(t.Context(), sparsePreviewEngine{}, []schema.ChunkDoc{{Text: "two labels", PDFPositions: pos}})
+	if img := previewImage(t, out[0]); img.Bounds().Dy() < 120 || img.Bounds().Dy() > 200 {
+		t.Fatalf("expected two small crops, got %v", img.Bounds())
+	}
+}
+
+// The chunker owns merging. Rasterization must see each source row once.
+func TestTextPreviewKeepsContinuousRows(t *testing.T) {
+	page := image.NewRGBA(image.Rect(0, 0, 300, 300))
+	for y := 0; y < 300; y++ {
+		draw.Draw(page, image.Rect(0, y, 300, y+1), image.NewUniform(color.RGBA{R: uint8(y), A: 255}), image.Point{}, draw.Src)
+	}
+	for _, tc := range []struct {
+		name            string
+		end, top, drift float64
+	}{
+		{"touching", 45, 45, 0}, {"overlap", 60, 40, 0}, {"cut inside line", 47, 51, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pos := jsonPositions(t, []float64{1, 10, 90, 0, tc.end}, []float64{1, 10 + tc.drift, 90 + tc.drift, tc.top, 100})
+			out := cropImageChunks(t.Context(), textCropEngine{page: page}, []schema.ChunkDoc{{Text: "body", PDFPositions: pos}})
+			got := previewImage(t, out[0])
+			if got.Bounds().Dy() != 300 {
+				t.Fatalf("height = %d, want 300", got.Bounds().Dy())
+			}
+			for y := 0; y < 300; y++ {
+				if got.At(40, y) != page.At(40, y) {
+					t.Fatalf("row %d repeated or skipped", y)
+				}
 			}
 		})
 	}

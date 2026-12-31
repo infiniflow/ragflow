@@ -21,6 +21,7 @@
 package chunker
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -39,7 +40,6 @@ import (
 	"ragflow/internal/ingestion/component"
 	"ragflow/internal/ingestion/component/progress"
 	"ragflow/internal/ingestion/component/schema"
-	"ragflow/internal/parser/parser"
 	"ragflow/internal/utility"
 
 	"gorm.io/gorm"
@@ -166,12 +166,13 @@ func cropImageChunks(ctx context.Context, engine deepdoctype.PDFEngine, chunks [
 		return img, true
 	}
 
+	chunkPositions, pageBoxes := indexPreviewPositions(chunks)
 	out := make([]schema.ChunkDoc, len(chunks))
 	var candidateIndices []int
 	for i := range chunks {
 		ck := chunks[i]
 		out[i] = ck
-		if !needsCrop(ck) {
+		if !canCrop(ck) || len(chunkPositions[i]) == 0 {
 			continue
 		}
 		// Empty media without a caption, description or context cannot be retrieved.
@@ -213,25 +214,17 @@ func cropImageChunks(ctx context.Context, engine deepdoctype.PDFEngine, chunks [
 				}
 			}()
 
-			ck := out[chunkIdx]
-			chunkType := cropChunkType(ck)
-			var matrix [][]any
-			if chunkType == "text" {
-				matrix = mergePositionMatrix(ck.PDFPositions, ck.Positions)
-			} else {
-				raw := cropPositionMatrix(ck)
-				matrix, _ = decodePositionRows(raw)
+			positions := chunkPositions[chunkIdx]
+			var text []util.TextRegion
+			if !isMediaChunk(out[chunkIdx]) {
+				text = textPreviewRegions(positions, pageBoxes, chunkIdx)
+				positions = positions[:0]
+				for _, r := range text {
+					positions = append(positions, r.Position)
+				}
 			}
-			if len(matrix) == 0 {
-				return
-			}
-			positions := util.LimitCropPositions(util.PositionsFromMatrix(matrix), util.MaxPreviewPages)
-			if len(positions) == 0 {
-				return
-			}
-
 			var img string
-			if raster, err := deepdocpdf.CropLargePage(engine, positions, chunkType == "text"); err != nil {
+			if raster, err := deepdocpdf.CropLargePage(engine, positions, text != nil); err != nil {
 				common.WarnCtx(ctx, "PDF preview crop failed", zap.Int("chunk", chunkIdx), zap.Error(err))
 				return
 			} else if raster != nil {
@@ -241,7 +234,7 @@ func cropImageChunks(ctx context.Context, engine deepdoctype.PDFEngine, chunks [
 				}
 				img = base64.StdEncoding.EncodeToString(data)
 			} else {
-				img = cropChunkPreview(cache, render, chunkType, positions)
+				img = cropChunkPreview(cache, render, positions, text)
 			}
 			if img == "" {
 				return
@@ -301,7 +294,7 @@ func cropImageChunks(ctx context.Context, engine deepdoctype.PDFEngine, chunks [
 // span and returns it PNG-encoded in base64, or "" when no page resolved.
 // The pages are released when cropping ends, even if it panics: the crop pool
 // recovers the panic, and a page left referenced would stay pinned in cache.
-func cropChunkPreview(cache *util.PageCache, render func(int) (image.Image, bool), chunkType string, positions []deepdoctype.Position) string {
+func cropChunkPreview(cache *util.PageCache, render func(int) (image.Image, bool), positions []deepdoctype.Position, text []util.TextRegion) string {
 	pages := make(map[int]image.Image, len(positions))
 	defer func() {
 		for pn := range pages {
@@ -323,63 +316,45 @@ func cropChunkPreview(cache *util.PageCache, render func(int) (image.Image, bool
 	if len(pages) == 0 {
 		return ""
 	}
-	if chunkType == "text" {
-		return util.CropTextSectionPositions(positions, pages, deepdoctype.DlaScale)
+	if text != nil {
+		return util.CropTextSectionPositions(text, pages, deepdoctype.DlaScale)
 	}
-	// Media previews are clean position-only crops ( cropout): no 120pt
-	// context bands, no edge dimming. The text path above is the only one that
-	// keeps context.
 	return util.CropMediaSectionPositions(positions, pages, deepdoctype.DlaScale)
 }
 
-// needsCrop reports whether a chunk should be cropped to a page-region
-// preview from its PDF positions. Image/table chunks get their media region
-// cropped; text chunks with positions get a rendered preview of the text
-// region ( restore_pdf_text_previews). Cached or explicitly omitted
-// figures never trigger an additional crop.
-//
-// The content type on doc_type_kwd alone decides the crop kind. Headings are
-// text chunks and get the same text preview as any other body text, matching
-// the historical behavior.
-func needsCrop(ck schema.ChunkDoc) bool {
+// Cached or explicitly omitted figures never trigger an additional crop.
+func canCrop(ck schema.ChunkDoc) bool {
 	if ck.Image != "" || ck.ImgID != "" {
 		return false
 	}
-	switch cropChunkType(ck) {
-	case "image":
-		return ck.MediaRef == nil && ck.Fields["media_omitted"] != true && hasCropRegion(ck)
-	case "table", "text":
-		return hasCropRegion(ck)
-	default:
-		return false
-	}
+	return itemDocType(ck) != "image" || ck.MediaRef == nil && ck.Fields["media_omitted"] != true
 }
 
-// cropPositionMatrix selects _pdf_positions when it contains a positive-area
-// box, otherwise positions. Inspect every row so a page-only first row does
-// not hide a crop region in a later row. Return nil if neither has a region.
-func cropPositionMatrix(ck schema.ChunkDoc) json.RawMessage {
+// A reference can extend a text preview, but can't trigger one by itself.
+func needsCrop(ck schema.ChunkDoc) bool {
+	return canCrop(ck) && hasCropRegion(ck)
+}
+
+func hasCropRegion(ck schema.ChunkDoc) bool {
+	return len(cropPositions(ck)) > 0
+}
+
+// Text can have complementary coordinates in both fields. Media uses the
+// first field with a usable rectangle. Page-only entries do not request crops.
+func cropPositions(ck schema.ChunkDoc) []deepdoctype.Position {
+	media := isMediaChunk(ck)
+	var out []deepdoctype.Position
 	for _, raw := range []json.RawMessage{ck.PDFPositions, ck.Positions} {
-		for _, row := range parser.PDFPositionRowsFromJSON(raw) {
-			if row[2] > row[1] && row[4] > row[3] {
-				return raw
+		rows, _ := decodePositionRows(raw)
+		for _, p := range util.PositionsFromMatrix(rows) {
+			p.PageNumbers = slices.DeleteFunc(p.PageNumbers, func(pn int) bool { return pn < 0 })
+			if len(p.PageNumbers) > 0 && p.Right > p.Left && (p.Bottom > p.Top || !media && len(p.PageNumbers) > 1) {
+				out = append(out, p)
 			}
 		}
+		if media && len(out) > 0 || bytes.Equal(ck.PDFPositions, ck.Positions) {
+			break
+		}
 	}
-	return nil
-}
-
-// hasCropRegion reports whether the chunk carries a position with a
-// positive-area box. A page-only position (page number, no geometry) carries
-// page identity for the indexer but no region, so it must not trigger a crop.
-func hasCropRegion(ck schema.ChunkDoc) bool {
-	return len(cropPositionMatrix(ck)) > 0
-}
-
-// cropChunkType returns the content type that selects the crop. Callers must
-// pass normalized chunks: General/Token clear structural layout before
-// cropping, so passing raw parser items would lose their block-kind
-// distinction here.
-func cropChunkType(ck schema.ChunkDoc) string {
-	return itemDocType(ck)
+	return out
 }

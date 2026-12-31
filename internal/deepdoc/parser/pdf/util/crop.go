@@ -61,9 +61,10 @@ type sectionRasterSegment struct {
 }
 
 type sectionRasterPlan struct {
-	segments []sectionRasterSegment
-	width    int
-	height   int
+	segments    []sectionRasterSegment
+	width       int
+	height      int
+	textPreview bool
 }
 
 const (
@@ -202,6 +203,9 @@ func measureSectionRasterPlan(plan *sectionRasterPlan, decodedImages map[int]ima
 		}
 		plan.height += height + sectionRasterGap
 	}
+	if plan.textPreview {
+		plan.height -= sectionRasterGap
+	}
 	return plan.width > 0 && plan.height > 0
 }
 
@@ -220,6 +224,10 @@ func cropSize(img image.Image, x0, y0, x1, y1 int) (int, int) {
 }
 
 func renderSectionRaster(plan *sectionRasterPlan, decodedImages map[int]image.Image) image.Image {
+	if plan.textPreview && len(plan.segments) == 1 {
+		s := plan.segments[0]
+		return FastCrop(decodedImages[s.page], s.x0, s.y0, s.x1, s.y1)
+	}
 	segments := make([]image.Image, 0, len(plan.segments))
 	for _, segment := range plan.segments {
 		cropped := FastCrop(decodedImages[segment.page], segment.x0, segment.y0, segment.x1, segment.y1)
@@ -229,10 +237,14 @@ func renderSectionRaster(plan *sectionRasterPlan, decodedImages map[int]image.Im
 		segments = append(segments, cropped)
 	}
 	stitched := image.NewRGBA(image.Rect(0, 0, plan.width, plan.height))
+	background := uint8(245)
+	if plan.textPreview {
+		background = 255
+	}
 	for y := 0; y < plan.height; y++ {
 		row := stitched.Pix[stitched.PixOffset(0, y):stitched.PixOffset(plan.width, y)]
 		for i := 0; i < len(row); i += 4 {
-			row[i], row[i+1], row[i+2], row[i+3] = 245, 245, 245, 255
+			row[i], row[i+1], row[i+2], row[i+3] = background, background, background, 255
 		}
 	}
 
@@ -603,14 +615,6 @@ func CropImageRegion(img image.Image, r pdf.DLARegion) (image.Image, error) {
 
 // CropMediaSectionPositions crops typed PDF positions for image/table
 // previews: exactly the position bounds, no context bands, no edge dimming.
-// Figure and table previews are clean DLA-snapped crops, whereas only text
-// previews go through CropSectionImage with its 120pt context bands and
-// edge dimming; routing media through the text path would tack darkened
-// neighbour content above and below every figure.
-//
-// Implementation reuses buildSectionRasterPlan and drops its top/bottom
-// context segments (isEdge): the body segments are computed identically in
-// both paths, so there is no second page-spanning loop to keep in sync.
 func CropMediaSectionPositions(positions []pdf.Position, decodedImages map[int]image.Image, zoom float64) string {
 	return encodeCroppedImage(CropMediaSectionRaster(positions, decodedImages, zoom))
 }
