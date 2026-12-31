@@ -68,6 +68,16 @@ func WalkRows(ctx context.Context, docEngine DocEngine, req *types.SearchRequest
 // caps a page below the request would otherwise leave the rows between the cap and
 // the next offset unread, and those rows are exactly what the caller is collecting.
 func walkByOffset(ctx context.Context, docEngine DocEngine, req *types.SearchRequest, visit func(page []map[string]interface{}) error) error {
+	return walkByOffsetWithPageContext(ctx, docEngine, req, nil, visit)
+}
+
+func walkByOffsetWithPageContext(
+	ctx context.Context,
+	docEngine DocEngine,
+	req *types.SearchRequest,
+	pageContext func(context.Context) (context.Context, context.CancelFunc),
+	visit func(page []map[string]interface{}) error,
+) error {
 	pageSize := req.Limit
 	if pageSize <= 0 {
 		pageSize = fallbackWalkPageSize
@@ -80,7 +90,13 @@ func walkByOffset(ctx context.Context, docEngine DocEngine, req *types.SearchReq
 	}
 	for {
 		page.Offset = offset
-		res, err := docEngine.Search(ctx, &page)
+		searchCtx := ctx
+		cancel := func() {}
+		if pageContext != nil {
+			searchCtx, cancel = pageContext(ctx)
+		}
+		res, err := docEngine.Search(searchCtx, &page)
+		cancel()
 		if err != nil {
 			return err
 		}

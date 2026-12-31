@@ -17,7 +17,6 @@
 package elasticsearch
 
 import (
-	"bytes"
 	"context"
 	"io"
 
@@ -37,12 +36,7 @@ func (e *Engine) GroupChunks(ctx context.Context, req types.ChunkGroupRequest, v
 }
 
 func (e *Engine) performChunkGroupSearch(ctx context.Context, indexName string, payload []byte) (int, string, io.ReadCloser, error) {
-	res, err := e.client.Search(
-		e.client.Search.WithContext(ctx),
-		e.client.Search.WithIndex(indexName),
-		e.client.Search.WithBody(bytes.NewReader(payload)),
-		e.client.Search.WithAllowPartialSearchResults(false),
-	)
+	res, err := e.searchIndexWithBody(ctx, indexName, payload, e.client.Search.WithAllowPartialSearchResults(false))
 	if err != nil {
 		return 0, "", nil, err
 	}

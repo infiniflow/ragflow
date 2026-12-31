@@ -1293,16 +1293,29 @@ func (e *Engine) SearchByRegexp(ctx context.Context, req *types.RegexpSearchRequ
 // used for deterministic ordering of regexp results. Numeric fields sort
 // numerically, string fields lexicographically.
 
+// searchIndexWithBody issues a Search request against indexName with a fresh
+// body reader plus any caller-specific request options.
+func (e *Engine) searchIndexWithBody(
+	ctx context.Context,
+	indexName string,
+	payload []byte,
+	extraOpts ...func(*esapi.SearchRequest),
+) (*esapi.Response, error) {
+	opts := make([]func(*esapi.SearchRequest), 0, 3+len(extraOpts))
+	opts = append(opts,
+		e.client.Search.WithContext(ctx),
+		e.client.Search.WithIndex(indexName),
+		e.client.Search.WithBody(bytes.NewReader(payload)),
+	)
+	opts = append(opts, extraOpts...)
+	return e.client.Search(opts...)
+}
+
 // searchOneIndex sends an ordinary search with a fresh request body. A valid
 // missing-index response is empty; other request and response failures propagate.
 func (e *Engine) searchOneIndex(ctx context.Context, indexName string, payload []byte) ([]map[string]interface{}, int64, error) {
 	res, err := withMemoryShardRetry(ctx, indexName, func() (*esapi.Response, error) {
-		return e.client.Search(
-			e.client.Search.WithContext(ctx),
-			e.client.Search.WithIndex(indexName),
-			e.client.Search.WithBody(bytes.NewReader(payload)),
-			e.client.Search.WithTrackTotalHits(true),
-		)
+		return e.searchIndexWithBody(ctx, indexName, payload, e.client.Search.WithTrackTotalHits(true))
 	})
 	if err != nil {
 		common.Warn("Elasticsearch query failed", zap.String("index", indexName), zap.Error(err))

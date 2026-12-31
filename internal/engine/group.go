@@ -59,7 +59,9 @@ func VisitChunkGroups(ctx context.Context, docEngine DocEngine, req types.ChunkG
 	if _, ok := docEngine.(types.RowWalker); ok {
 		return visitChunkGroupsByWalk(ctx, docEngine, searchReq, timeout, visitRows)
 	}
-	return visitChunkGroupsByOffset(ctx, docEngine, searchReq, timeout, visitRows)
+	return walkByOffsetWithPageContext(ctx, docEngine, &searchReq, func(parent context.Context) (context.Context, context.CancelFunc) {
+		return chunkGroupContext(parent, timeout)
+	}, visitRows)
 }
 
 func validateChunkGroupRequest(docEngine DocEngine, req types.ChunkGroupRequest) error {
@@ -134,42 +136,6 @@ func visitChunkGroupsByWalk(
 	walkCtx, cancel := chunkGroupContext(ctx, timeout)
 	defer cancel()
 	return WalkRows(walkCtx, docEngine, &searchReq, visitRows)
-}
-
-func visitChunkGroupsByOffset(
-	ctx context.Context,
-	docEngine DocEngine,
-	searchReq types.SearchRequest,
-	timeout time.Duration,
-	visitRows func([]map[string]any) error,
-) error {
-	pageSize := searchReq.Limit
-	for offset := 0; ; {
-		pageReq := searchReq
-		pageReq.Offset = offset
-		searchCtx, cancel := chunkGroupContext(ctx, timeout)
-		result, err := docEngine.Search(searchCtx, &pageReq)
-		cancel()
-		if err != nil {
-			return err
-		}
-		if result == nil || len(result.Chunks) == 0 {
-			return nil
-		}
-		if err := visitRows(result.Chunks); err != nil {
-			return err
-		}
-		offset += len(result.Chunks)
-		if result.Total > 0 {
-			if int64(offset) >= result.Total {
-				return nil
-			}
-			continue
-		}
-		if len(result.Chunks) < pageSize {
-			return nil
-		}
-	}
 }
 
 func chunkGroupContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
