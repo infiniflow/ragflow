@@ -106,6 +106,17 @@ func TestRouterSetupRemovesActionRoutes(t *testing.T) {
 	}
 }
 
+func TestTenantLogConfigIsReadOnly(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	(&Router{authHandler: handler.NewAuthHandler()}).Setup(engine)
+	for _, route := range engine.Routes() {
+		if route.Path == "/api/v1/system/config/log" && route.Method == http.MethodPut {
+			t.Fatal("tenant log configuration registers PUT")
+		}
+	}
+}
+
 func TestSystemVariableRoutesAreNotRegisteredOnAPI(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	originalLogger := common.Logger

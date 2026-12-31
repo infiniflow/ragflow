@@ -370,8 +370,6 @@ func (c *CLI) ExecuteUserCommand(commandCount int, cmd *Command) (ResponseIf, er
 		return c.Logout()
 	case "api_ping_server":
 		return c.PingServerByCommand(commandCount, cmd)
-	case "api_set_log_level":
-		return c.APISetLogLevelCommand(commandCount, cmd)
 	case "api_set_cores":
 		return c.APISetCoresCommand(commandCount, cmd)
 	case "api_set_memory":

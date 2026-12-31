@@ -19,7 +19,6 @@ package handler
 import (
 	"net/http"
 	"ragflow/internal/common"
-	"ragflow/internal/server"
 	"ragflow/internal/service"
 	"ragflow/internal/utility"
 
@@ -123,45 +122,6 @@ func (h *SystemHandler) GetVersion(c *gin.Context) {
 // side and are no longer returned.
 func (h *SystemHandler) GetLogLevel(c *gin.Context) {
 	common.RespondSuccess(c, gin.H{"level": common.GetLogLevel()}, "success")
-}
-
-// SetLogLevelRequest set log level request. PkgName is accepted for
-// backward compatibility with clients that previously targeted
-// per-package levels; it is silently ignored. Only the global level
-// can be set on the Go side.
-type SetLogLevelRequest struct {
-	PkgName string `json:"pkg_name"`
-	Level   string `json:"level" binding:"required"`
-}
-
-// SetLogLevel sets the log level at runtime.
-//
-// The "pkg_name and level are required" error message is preserved
-// verbatim from the pre-Go-port handler so existing clients that
-// inspect `message` on the missing-field path keep working. On the
-// Go side `pkg_name` is no longer required (per-package filtering
-// is gone), but the message wording is unchanged for backward
-// compatibility — only `level` is enforced by binding; `pkg_name`
-// is accepted but ignored.
-func (h *SystemHandler) SetLogLevel(c *gin.Context) {
-	common.StartOperationLog(c, "set_system_log_level")
-	defer common.FinishOperationLog(c)
-	var req SetLogLevelRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		common.RespondError(c, common.CodeDataError, "pkg_name and level are required: "+err.Error())
-		return
-	}
-
-	if err := common.SetLogLevel(req.Level); err != nil {
-		common.RespondError(c, common.CodeDataError, "Invalid log level: "+req.Level)
-		return
-	}
-
-	if config := server.GetConfig(); config != nil {
-		config.SetLogLevel(req.Level)
-	}
-
-	common.RespondSuccess(c, gin.H{"level": req.Level}, "SUCCESS")
 }
 
 // ListEnvironments handle list environments

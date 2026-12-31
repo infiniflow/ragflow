@@ -2687,8 +2687,6 @@ func (p *Parser) parseAPISetCommands() (*Command, error) {
 		return p.parseAPISetDefault()
 	case TokenKey:
 		return p.parseAPISetAPIKey()
-	case TokenLog:
-		return p.parseAPISetLog()
 	case TokenMetadata:
 		return p.parseDevSetMeta()
 	case TokenCores:
@@ -2775,45 +2773,6 @@ func (p *Parser) parseAPISetAPIKey() (*Command, error) {
 	cmd := NewCommand("api_set_api_key")
 	cmd.Params["api_key"] = apiKey
 
-	// Semicolon is optional
-	if p.curToken.Type == TokenSemicolon {
-		p.nextToken()
-	}
-	return cmd, nil
-}
-
-func (p *Parser) parseAPISetLog() (*Command, error) {
-	p.nextToken() // consume LOG
-
-	switch p.curToken.Type {
-	case TokenLevel:
-		return p.parseAPISetLogLevel()
-	default:
-		return nil, fmt.Errorf("unknown log target: %s", p.curToken.Value)
-	}
-}
-
-func (p *Parser) parseAPISetLogLevel() (*Command, error) {
-	p.nextToken() // consume LEVEL
-
-	cmd := NewCommand("api_set_log_level")
-	switch p.curToken.Type {
-	case TokenDebug:
-		cmd.Params["level"] = "debug"
-	case TokenInfo:
-		cmd.Params["level"] = "info"
-	case TokenWarn:
-		cmd.Params["level"] = "warn"
-	case TokenError:
-		cmd.Params["level"] = "error"
-	case TokenFatal:
-		cmd.Params["level"] = "fatal"
-	case TokenPanic:
-		cmd.Params["level"] = "panic"
-	default:
-		return nil, fmt.Errorf("unknown log level: %s", p.curToken.Value)
-	}
-	p.nextToken()
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {
 		p.nextToken()
