@@ -779,6 +779,10 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 		e.ackHandle(hb, handle, taskMessage.TaskID)
 		return
 	case common.RUNNING:
+		if handle.LastDelivery() {
+			e.failLastDelivery(taskRootCtx, hb, handle, task)
+			return
+		}
 		validatedTask, validateErr := e.ingestionTaskSvc.ReloadAndValidateRunIdentity(taskRootCtx, task.ID)
 		if validateErr != nil {
 			var identityErr *servicepkg.InvalidRunIdentityError
@@ -798,11 +802,8 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 		}
 		task = validatedTask
 		if task.Status != common.RUNNING {
-			if task.Status == common.STOPPING {
-				// The owning worker must observe STOPPING and settle cancellation.
-				e.nackHandle(hb, handle, taskMessage.TaskID)
-				return
-			} else if !common.IsTerminalTaskStatus(task.Status) {
+			if !common.IsTerminalTaskStatus(task.Status) {
+				// For STOPPING, the owning worker must observe it and settle cancellation.
 				e.nackHandle(hb, handle, taskMessage.TaskID)
 				return
 			}
@@ -879,6 +880,35 @@ func (e *Ingestor) settleRedeliveredStop(ctx context.Context, hb *Heartbeat, han
 		e.nackHandle(hb, handle, task.ID)
 		return
 	}
+	e.ackHandle(hb, handle, task.ID)
+}
+
+// lastDeliveryMessage is the failure shown to the user for a task whose message
+// ran out of deliveries.
+const lastDeliveryMessage = "Task failed: processing was interrupted too many times, possibly because this document crashes the server."
+
+// failLastDelivery settles a task on the last delivery of its message instead
+// of running it. If this run killed the process like the ones before it, no
+// further message would arrive and the task would stay RUNNING for good.
+func (e *Ingestor) failLastDelivery(ctx context.Context, hb *Heartbeat, handle common.TaskHandle, task *entity.IngestionTask) {
+	if !e.claimTask(task.ID) {
+		// A worker of this process still runs the task and will settle it.
+		e.renewDuplicateHandle(hb, handle, task.ID)
+		return
+	}
+	defer e.releaseTask(task.ID)
+	common.Warn(fmt.Sprintf("task %s reached its last delivery without finishing, failing it", task.ID))
+	if !e.markFailed(ctx, task, lastDeliveryMessage) {
+		e.nackHandle(hb, handle, task.ID)
+		return
+	}
+	e.markTerminalProgress(task)
+	e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusFail), lastDeliveryMessage)
+	// The live progress still belongs to the interrupted attempt, which only
+	// accepts its own terminal write. Replace it with a new attempt first.
+	ctx = ingestprogress.WithAttempt(ctx, uuid.NewString())
+	e.openProgressAttempt(ctx, task)
+	e.markProgressTerminal(ctx, task, string(entity.TaskStatusFail))
 	e.ackHandle(hb, handle, task.ID)
 }
 

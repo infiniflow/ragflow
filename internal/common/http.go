@@ -558,7 +558,7 @@ func (t *schemeSafeTransport) RoundTrip(req *http.Request) (*http.Response, erro
 type strictSSRFTransport struct{ base http.RoundTripper }
 
 func (t *strictSSRFTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if _, _, err := AssertURLSafe(req.URL.String()); err != nil {
+	if _, _, err := AssertURLSafeWithContext(req.Context(), req.URL.String()); err != nil {
 		return nil, err
 	}
 	return t.base.RoundTrip(req)

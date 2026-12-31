@@ -620,6 +620,84 @@ func TestHandleAndExecute_DocumentDuplicateClaimRenewsLease(t *testing.T) {
 	}
 }
 
+// TestHandleAndExecute_LastDeliveryFailsTask: a RUNNING task whose message will
+// not be delivered again must be failed without running it, or another crash
+// would leave it RUNNING for good.
+func TestHandleAndExecute_LastDeliveryFailsTask(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	defer testutil.ReplaceDBForTest(t, db)()
+	_, _, docID, taskID := testutil.SeedTestData(t, db)
+
+	ingestor := newUnitIngestor("test-last-delivery", 1)
+	ingestor.runDocumentTask = func(context.Context, *entity.IngestionTask) error {
+		t.Error("the last delivery must not run the task")
+		return nil
+	}
+	progress := &fakeProgressBeginner{}
+	ingestor.progressAttemptStarter = progress
+	handle := &fakeTaskHandle{last: true, msg: common.TaskMessage{TaskID: taskID, TaskType: common.TaskTypeIngestionTask}}
+
+	ingestor.handleAndExecute(nil, handle)
+
+	if len(progress.calls) != 1 {
+		t.Fatalf("progress attempts opened = %d, want 1 to replace the interrupted one", len(progress.calls))
+	}
+	task, err := ingestor.ingestionTaskSvc.GetTask(t.Context(), taskID)
+	if err != nil {
+		t.Fatalf("load task: %v", err)
+	}
+	if task.Status != common.FAILED {
+		t.Fatalf("task status = %s, want FAILED", task.Status)
+	}
+	var doc entity.Document
+	if err := db.First(&doc, "id = ?", docID).Error; err != nil {
+		t.Fatalf("load document: %v", err)
+	}
+	if doc.Progress != -1 {
+		t.Fatalf("document.progress = %v, want -1", doc.Progress)
+	}
+	var run entity.PipelineOperationLog
+	if err := db.First(&run, "id = ?", *task.PipelineLogID).Error; err != nil {
+		t.Fatalf("load run: %v", err)
+	}
+	if run.OperationStatus != string(entity.TaskStatusFail) {
+		t.Fatalf("run status = %q, want FAIL", run.OperationStatus)
+	}
+	if handle.acks.Load() != 1 || handle.nacks.Load() != 0 {
+		t.Fatalf("acks=%d nacks=%d, want 1/0", handle.acks.Load(), handle.nacks.Load())
+	}
+	if !ingestor.claimTask(taskID) {
+		t.Fatal("claim must be released after failing the task")
+	}
+}
+
+// TestHandleAndExecute_LastDeliveryKeepsLiveTask: the last delivery can reach a
+// task that a worker of this process still runs. That worker settles it.
+func TestHandleAndExecute_LastDeliveryKeepsLiveTask(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	defer testutil.ReplaceDBForTest(t, db)()
+	_, _, _, taskID := testutil.SeedTestData(t, db)
+
+	ingestor := newUnitIngestor("test-last-delivery-live", 1)
+	if !ingestor.claimTask(taskID) {
+		t.Fatal("first claim should succeed")
+	}
+	handle := &fakeTaskHandle{last: true, msg: common.TaskMessage{TaskID: taskID, TaskType: common.TaskTypeIngestionTask}}
+
+	ingestor.handleAndExecute(nil, handle)
+
+	task, err := ingestor.ingestionTaskSvc.GetTask(t.Context(), taskID)
+	if err != nil {
+		t.Fatalf("load task: %v", err)
+	}
+	if task.Status != common.RUNNING {
+		t.Fatalf("task status = %s, want RUNNING", task.Status)
+	}
+	if handle.inProgress.Load() != 1 || handle.acks.Load() != 0 || handle.nacks.Load() != 0 {
+		t.Fatalf("inProgress=%d acks=%d nacks=%d, want 1/0/0", handle.inProgress.Load(), handle.acks.Load(), handle.nacks.Load())
+	}
+}
+
 // TestHandleAndExecute_MemoryUnsettledDispositionDefersToDurableRecovery
 // verifies DB lease admission controls settlement for duplicate or failed work.
 func TestHandleAndExecute_MemoryUnsettledDispositionDefersToDurableRecovery(t *testing.T) {

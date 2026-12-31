@@ -23,7 +23,11 @@ import { VirtualMessageList } from '@/components/virtual-message-list';
 import { ChatSessionSource, MessageType } from '@/constants/chat';
 import { useFetchChat, useGetChatSearchParams } from '@/hooks/use-chat-request';
 import { useFetchUserInfo } from '@/hooks/use-user-setting-request';
-import { IClientConversation, IMessage } from '@/interfaces/database/chat';
+import {
+  IClientConversation,
+  IMessage,
+  IReferenceChunk,
+} from '@/interfaces/database/chat';
 import {
   useCallback,
   useEffect,
@@ -57,9 +61,10 @@ import { ScrollToBottomButton } from './scroll-to-bottom-button';
 
 interface IProps {
   conversation: IClientConversation;
+  onOpenReference?: (documentId: string, chunk: IReferenceChunk) => void;
 }
 
-export function SingleChatBox({ conversation }: IProps) {
+export function SingleChatBox({ conversation, onOpenReference }: IProps) {
   const { t } = useTranslation();
   const { data: userInfo } = useFetchUserInfo();
   const composerWrapperRef = useRef<HTMLDivElement>(null);
@@ -117,6 +122,7 @@ export function SingleChatBox({ conversation }: IProps) {
     conversation.source === ChatSessionSource.ChatChannel;
   const { visible, hideModal, documentId, selectedChunk, clickDocumentButton } =
     useClickDrawer();
+  const handleOpenReference = onOpenReference ?? clickDocumentButton;
 
   const showInternet = useShowInternet();
 
@@ -411,7 +417,7 @@ export function SingleChatBox({ conversation }: IProps) {
           avatar={userInfo.avatar}
           avatarDialog={currentDialog.icon}
           reference={messageReferences.get(message) ?? EmptyReference}
-          clickDocumentButton={clickDocumentButton}
+          clickDocumentButton={handleOpenReference}
           canSend={canSend}
           showLikeButton={showLikeButton}
           removeMessageById={effectiveRemoveMessageById}
@@ -435,7 +441,7 @@ export function SingleChatBox({ conversation }: IProps) {
       userInfo.nickname,
       userInfo.avatar,
       messageReferences,
-      clickDocumentButton,
+      handleOpenReference,
       canSend,
       showLikeButton,
       effectiveRemoveMessageById,
@@ -445,11 +451,11 @@ export function SingleChatBox({ conversation }: IProps) {
   );
 
   return (
-    <section className="relative flex h-full min-w-0 flex-col">
+    <section className="relative flex h-full w-full min-w-[400px] flex-col">
       <div className="relative flex min-h-0 flex-1 flex-col">
         <div
           ref={messageContainerRef}
-          className="min-h-0 flex-1 overflow-auto px-5 pt-4 pb-8 scrollbar-auto xl:pr-10"
+          className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-5 pt-4 pb-8 scrollbar-auto xl:pr-10"
         >
           <VirtualMessageList
             className="mx-auto w-full max-w-[clamp(780px,60%,1120px)]"
@@ -542,7 +548,7 @@ export function SingleChatBox({ conversation }: IProps) {
             showInternet={showInternet}
           />
         </div>
-        {visible && (
+        {!onOpenReference && visible && (
           <PdfSheet
             visible={visible}
             hideModal={hideModal}

@@ -25,6 +25,7 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { TruncatedText } from '@/components/truncated-text';
 import { SearchInput } from '@/components/ui/input';
+import { Separator } from '@/components/ui/separator';
 import { ChatSessionSource } from '@/constants/chat';
 import { useChatSessionAccess } from '@/ee/pages/next-chats/chat-session-access';
 import {
@@ -38,6 +39,7 @@ import { IConversation } from '@/interfaces/database/chat';
 import { useChatSidebarCollapse } from '@/hooks/use-chat-sidebar-collapse';
 import { useSidebarCollapse } from '@/layouts/components/app-sidebar/use-sidebar-collapse';
 import { Routes } from '@/routes';
+import { formatRelativeTime } from '@/utils/date';
 import {
   LucideActivity,
   LucideLayoutList,
@@ -55,6 +57,10 @@ import { useChatUrlParams } from '../../hooks/use-chat-url';
 import { useHandleClickConversationCard } from '../../hooks/use-click-card';
 import { useSelectDerivedConversationList } from '../../hooks/use-select-conversation-list';
 import { ConversationDropdown } from '../conversation-dropdown';
+
+function getConversationRelativeTime(conversation: IConversation) {
+  return formatRelativeTime(conversation.update_time) || undefined;
+}
 
 type ChatSidebarProps = Pick<
   ReturnType<typeof useHandleClickConversationCard>,
@@ -312,9 +318,9 @@ export function ChatSidebar({
         {canCreateSession && (
           <Button
             variant="outline"
-            size="lg"
+            size="default"
             block
-            className="mt-5"
+            className="mt-5 rounded-2xl border-border-default bg-transparent text-sm text-text-primary hover:bg-bg-card"
             onClick={handleNewConversation}
             data-testid="chat-detail-session-new"
           >
@@ -329,7 +335,9 @@ export function ChatSidebar({
           className="overflow-visible px-0 pb-0 pt-5"
         />
 
-        <div className="flex justify-between items-center mb-4 pt-8">
+        <Separator className="my-[30px]" />
+
+        <div className="flex justify-between items-center mb-4">
           <div className="flex items-center gap-3">
             <span className="text-base">{t('chat.conversations')}</span>
             <data className="text-text-secondary text-xs" value={total}>
@@ -390,6 +398,7 @@ export function ChatSidebar({
 
         <div className="pb-4" role="search">
           <SearchInput
+            className="rounded-[6px] border-border-default bg-transparent text-xs"
             onChange={handleInputChange}
             value={searchString}
             data-testid="chat-detail-session-search"
@@ -436,6 +445,7 @@ export function ChatSidebar({
               selectedId={conversationId}
               onSelect={handleConversationClick}
               renderActions={renderConversationActions}
+              getDescription={getConversationRelativeTime}
               testIdPrefix="chat-detail-session"
             />
           )}
