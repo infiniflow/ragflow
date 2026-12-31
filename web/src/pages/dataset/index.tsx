@@ -14,6 +14,7 @@
  *  limitations under the License.
  */
 
+import { CollapsibleSecondarySidebar } from '@/components/secondary-sidebar';
 import { useDatasetSidebarCollapse } from '@/hooks/use-dataset-sidebar-collapse';
 import { useFetchKnowledgeBaseConfiguration } from '@/hooks/use-knowledge-request';
 import {
@@ -64,24 +65,20 @@ export default function DatasetWrapper() {
       <ModelResourceAccessUserIdContext.Provider value={data?.user_id || null}>
         <ResourceTenantIdContext.Provider value={data?.tenant_id ?? ''}>
           <KnowledgeBaseProvider knowledgeBase={data} loading={loading}>
-            <article
-              className={cn(
-                'grid size-full grid-rows-1',
-                collapsed
-                  ? 'grid-cols-[minmax(0,1fr)]'
-                  : 'grid-cols-[auto_minmax(0,1fr)]',
-              )}
-            >
-              {!collapsed && (
+            <article className="flex size-full">
+              <CollapsibleSecondarySidebar collapsed={collapsed}>
                 <DatasetSidebar
                   dataset={data}
                   onCollapse={collapseSidebars}
                   onMenuSelect={collapsePrimarySidebar}
                 />
-              )}
+              </CollapsibleSecondarySidebar>
 
               <div
-                className={cn('min-h-0 min-w-0', !isCompilation && 'pt-2.5')}
+                className={cn(
+                  'min-h-0 min-w-0 flex-1',
+                  !isCompilation && 'pt-2.5',
+                )}
               >
                 <Outlet />
               </div>

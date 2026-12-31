@@ -17,6 +17,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import {
+  CollapsibleSecondarySidebar,
   SecondarySidebar,
   SecondarySidebarMenu,
   type SecondarySidebarMenuItem,
@@ -110,5 +111,43 @@ describe('SecondarySidebar', () => {
     expect(
       screen.getByRole('navigation', { name: 'Resource menu' }),
     ).toBeInTheDocument();
+  });
+});
+
+describe('CollapsibleSecondarySidebar', () => {
+  it('renders nothing on initial mount when collapsed', () => {
+    render(
+      <CollapsibleSecondarySidebar collapsed={true}>
+        <div data-testid="panel-body" />
+      </CollapsibleSecondarySidebar>,
+    );
+
+    expect(screen.queryByTestId('panel-body')).not.toBeInTheDocument();
+  });
+
+  it('renders children immediately when initially expanded', () => {
+    render(
+      <CollapsibleSecondarySidebar collapsed={false}>
+        <div data-testid="panel-body" />
+      </CollapsibleSecondarySidebar>,
+    );
+
+    expect(screen.getByTestId('panel-body')).toBeInTheDocument();
+  });
+
+  it('mounts children when expanded after being collapsed', () => {
+    const { rerender } = render(
+      <CollapsibleSecondarySidebar collapsed={true}>
+        <div data-testid="panel-body" />
+      </CollapsibleSecondarySidebar>,
+    );
+
+    rerender(
+      <CollapsibleSecondarySidebar collapsed={false}>
+        <div data-testid="panel-body" />
+      </CollapsibleSecondarySidebar>,
+    );
+
+    expect(screen.getByTestId('panel-body')).toBeInTheDocument();
   });
 });

@@ -15,6 +15,7 @@
  */
 
 import { PageFrame } from '@/components/page-frame';
+import { CollapsibleSecondarySidebar } from '@/components/secondary-sidebar';
 import { useSearchSidebarCollapse } from '@/hooks/use-search-sidebar-collapse';
 import { useFetchUserInfo } from '@/hooks/use-user-setting-request';
 import { useCallback, useEffect, useState } from 'react';
@@ -58,14 +59,14 @@ export default function SearchPage() {
 
   return (
     <section className="flex size-full" data-testid="search-detail">
-      {!collapsed && (
+      <CollapsibleSecondarySidebar collapsed={collapsed}>
         <SearchSidebar
           title={searchData?.name ?? ''}
           settingsActive={openSetting}
           onShowSearch={handleShowSearch}
           onShowSettings={handleShowSettings}
         />
-      )}
+      </CollapsibleSecondarySidebar>
 
       <section className="min-h-0 min-w-0 flex-1 pt-2.5">
         <PageFrame>

@@ -24,7 +24,7 @@ import {
 import { AnimatePresence } from 'motion/react';
 import { useRef, useState } from 'react';
 import { ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable';
-import { ChatReferencePanel, ResizableReferencePanel } from './reference-panel';
+import { ChatReferencePanel, ResizableReferencePanel } from '.';
 
 const mockSetWidthAndHeight = jest.fn();
 const mockHighlights = [{ page: 1, rects: [[0, 0, 10, 10]] }];
