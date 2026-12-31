@@ -23,6 +23,18 @@ from .modules.chunk import Chunk
 from .modules.dataset import DataSet
 from .modules.memory import Memory
 
+def _parse_response(res: Any) -> dict[str, Any]:
+    """Decode an API response, so that failures surface as RAGFlowError."""
+    status = getattr(res, "status_code", "unknown")
+    try:
+        body = res.json()
+    except ValueError as e:
+        raise RAGFlowError(f"Invalid response from server (HTTP {status})") from e
+    if not isinstance(body, dict):
+        raise RAGFlowError(f"Invalid response from server (HTTP {status})")
+    if body.get("code") != 0 and not body.get("message"):
+        body["message"] = f"Request failed (HTTP {status})"
+    return body
 
 class RAGFlowError(Exception):
     """An operation on the RAGFlow client failed."""
@@ -72,7 +84,7 @@ class RAGFlow:
             if model_type not in ("chat", "embedding", "asr", "speech2text", "vlm", "vision", "image2text", "rerank", "tts", "ocr", "decision", "scoring"):
                 raise ValueError(f"Unsupported model_type: {model_type!r}")
 
-        res = self.get("/models", params={"type": model_type}).json()
+        res = _parse_response(self.get("/models", params={"type": model_type}))
         if res.get("code") != 0:
             raise RAGFlowError(res.get("message"))
         models = []
@@ -140,14 +152,14 @@ class RAGFlow:
             payload["language"] = language
 
         res = self.post("/datasets", payload)
-        res = res.json()
+        res = _parse_response(res)
         if res.get("code") == 0:
             return DataSet(self, res["data"])
         raise RAGFlowError(res["message"])
 
     def delete_datasets(self, ids: list[str] | None = None, delete_all: bool = False):
         res = self.delete("/datasets", {"ids": ids, "delete_all": delete_all})
-        res = res.json()
+        res = _parse_response(res)
         if res.get("code") != 0:
             raise RAGFlowError(res["message"])
 
@@ -177,7 +189,7 @@ class RAGFlow:
                 "name": name,
             },
         )
-        res = res.json()
+        res = _parse_response(res)
         result_list = []
         if res.get("code") == 0:
             for data in res.get("data") or []:
@@ -204,20 +216,20 @@ class RAGFlow:
             payload["prompt_config"] = prompt_config
         payload.update(kwargs)
         res = self.post("/chats", payload)
-        res = res.json()
+        res = _parse_response(res)
         if res.get("code") == 0:
             return Chat(self, res["data"])
         raise RAGFlowError(res["message"])
 
     def delete_chats(self, ids: list[str] | None = None, delete_all: bool = False):
         res = self.delete("/chats", {"ids": ids, "delete_all": delete_all})
-        res = res.json()
+        res = _parse_response(res)
         if res.get("code") != 0:
             raise RAGFlowError(res["message"])
 
     def get_chat(self, chat_id: str) -> Chat:
         res = self.get(f"/chats/{chat_id}")
-        res = res.json()
+        res = _parse_response(res)
         if res.get("code") == 0:
             return Chat(self, res["data"])
         raise RAGFlowError(res["message"])
@@ -246,7 +258,7 @@ class RAGFlow:
                 "owner_ids": owner_ids,
             },
         )
-        res = res.json()
+        res = _parse_response(res)
         result_list = []
         if res.get("code") == 0:
             for data in (res.get("data") or {}).get("chats") or []:
@@ -287,7 +299,7 @@ class RAGFlow:
         }
         # Send a POST request to the backend service (using requests library as an example, actual implementation may vary)
         res = self.post("/retrieval", json=data_json)
-        res = res.json()
+        res = _parse_response(res)
         if res.get("code") == 0:
             chunks = []
             for chunk_data in (res.get("data") or {}).get("chunks") or []:
@@ -306,7 +318,7 @@ class RAGFlow:
                 "desc": desc,
             },
         )
-        res = res.json()
+        res = _parse_response(res)
         result_list = []
         if res.get("code") == 0:
             data = res.get("data") or {}
@@ -318,7 +330,7 @@ class RAGFlow:
 
     def get_agent(self, agent_id: str) -> Agent:
         res = self.get(f"/agents/{agent_id}")
-        res = res.json()
+        res = _parse_response(res)
         if res.get("code") == 0:
             return Agent(self, res["data"])
         raise RAGFlowError(res["message"])
@@ -339,7 +351,7 @@ class RAGFlow:
             req["canvas_type"] = canvas_type
 
         res = self.post("/agents", req)
-        res = res.json()
+        res = _parse_response(res)
 
         if res.get("code") != 0:
             raise RAGFlowError(res["message"])
@@ -367,14 +379,14 @@ class RAGFlow:
             req["canvas_type"] = canvas_type
 
         res = self.put(f"/agents/{agent_id}", req)
-        res = res.json()
+        res = _parse_response(res)
 
         if res.get("code") != 0:
             raise RAGFlowError(res["message"])
 
     def delete_agent(self, agent_id: str) -> None:
         res = self.delete(f"/agents/{agent_id}", {})
-        res = res.json()
+        res = _parse_response(res)
 
         if res.get("code") != 0:
             raise RAGFlowError(res["message"])
@@ -382,7 +394,7 @@ class RAGFlow:
     def create_memory(self, name: str, memory_type: list[str], embd_id: str, llm_id: str):
         payload = {"name": name, "memory_type": memory_type, "embd_id": embd_id, "llm_id": llm_id}
         res = self.post("/memories", payload)
-        res = res.json()
+        res = _parse_response(res)
         if res.get("code") != 0:
             raise RAGFlowError(res["message"])
         return Memory(self, res["data"])
@@ -407,7 +419,7 @@ class RAGFlow:
                 "keywords": keywords,
             },
         )
-        res = res.json()
+        res = _parse_response(res)
         if res.get("code") != 0:
             raise RAGFlowError(res["message"])
         data = res.get("data") or {}
@@ -419,7 +431,7 @@ class RAGFlow:
 
     def delete_memory(self, memory_id: str):
         res = self.delete(f"/memories/{memory_id}", {})
-        res = res.json()
+        res = _parse_response(res)
         if res.get("code") != 0:
             raise RAGFlowError(res["message"])
 
@@ -427,7 +439,7 @@ class RAGFlow:
         """Append messages to memories; ``user_id`` is forwarded only for API-key auth (external subject)."""
         payload = {"memory_id": memory_id, "agent_id": agent_id, "session_id": session_id, "user_input": user_input, "agent_response": agent_response, "user_id": user_id}
         res = self.post("/messages", payload)
-        res = res.json()
+        res = _parse_response(res)
         if res.get("code") != 0:
             raise RAGFlowError(res["message"])
         return res["message"]
@@ -477,7 +489,7 @@ class RAGFlow:
                 if value is not None:
                     params[f"overrides[{key}]"] = value
         res = self.get("/messages/search", params)
-        res = res.json()
+        res = _parse_response(res)
         if res.get("code") != 0:
             raise RAGFlowError(res["message"])
         return res["data"]
@@ -485,7 +497,7 @@ class RAGFlow:
     def get_recent_messages(self, memory_id: list[str], agent_id: str | None = None, session_id: str | None = None, limit: int = 10) -> list[dict]:
         params = {"memory_id": memory_id, "agent_id": agent_id, "session_id": session_id, "limit": limit}
         res = self.get("/messages", params)
-        res = res.json()
+        res = _parse_response(res)
         if res.get("code") != 0:
             raise RAGFlowError(res["message"])
         return res["data"]
