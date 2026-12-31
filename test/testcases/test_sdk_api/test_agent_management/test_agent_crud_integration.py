@@ -37,7 +37,7 @@ def test_agent_crud_persistence(live_client, dsl):
     assert agent.canvas_type == "Agent"
     assert agent.permission == "me"
     assert agent.canvas_category == "agent_canvas"
-    assert agent.dsl.to_json() == dsl
+    assert agent.dsl.to_json() == {**dsl, "answer": [], "history": [], "messages": [], "path": [], "reference": []}
     assert live_client.delete_agent(agent.id) is None
     assert agent.id not in {row.id for row in live_client.list_agents()}
     with pytest.raises(Exception):
@@ -55,7 +55,7 @@ def test_agent_partial_updates_persist(live_client, dsl, patch):
     assert fresh.description == patch.get("description", "original")
     assert fresh.canvas_type == patch.get("canvas_type", "Agent")
     if "dsl" not in patch:
-        assert fresh.dsl.to_json() == dsl
+        assert fresh.dsl.to_json() == {**dsl, "answer": [], "history": [], "messages": [], "path": [], "reference": []}
     else:
         # Go omits an empty DSL map from the detail response (json omitempty).
         assert fresh.dsl is None
