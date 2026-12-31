@@ -15,7 +15,12 @@
  */
 
 import { MemorySidebarCollapseProvider } from '@/hooks/use-memory-sidebar-collapse';
-import { fireEvent, render, screen } from '@testing-library/react';
+import {
+  fireEvent,
+  render,
+  screen,
+  waitForElementToBeRemoved,
+} from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import MemoryLayout from './index';
 import {
@@ -69,17 +74,25 @@ describe('MemoryLayout', () => {
 
     const sidebar = screen.getByTestId('memory-secondary-sidebar');
 
-    expect(sidebar.parentElement?.parentElement).not.toHaveClass('pt-2.5');
-    expect(sidebar.nextElementSibling).toHaveClass('pt-2.5');
+    const wrapper = sidebar.parentElement;
+
+    expect(wrapper?.parentElement).not.toHaveClass('pt-2.5');
+    expect(wrapper?.nextElementSibling).toHaveClass('pt-2.5');
   });
 
-  it('collapses both sidebars from the secondary header', () => {
+  it('collapses both sidebars from the secondary header', async () => {
     renderLayout();
 
     fireEvent.click(
       screen.getByRole('button', { name: 'Collapse memory sidebar' }),
     );
 
+    expect(screen.getByTestId('primary-sidebar-collapsed')).toHaveTextContent(
+      'true',
+    );
+    await waitForElementToBeRemoved(() =>
+      screen.queryByTestId('memory-secondary-sidebar'),
+    );
     expect(
       screen.queryByTestId('memory-secondary-sidebar'),
     ).not.toBeInTheDocument();

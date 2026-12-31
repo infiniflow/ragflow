@@ -15,6 +15,7 @@
  */
 
 import { PageFrame } from '@/components/page-frame';
+import { CollapsibleSecondarySidebar } from '@/components/secondary-sidebar';
 import { SettingsFormLayout } from '@/components/settings-form-layout';
 import { Button } from '@/components/ui/button';
 import { Form } from '@/components/ui/form';
@@ -256,14 +257,14 @@ export function CompilationTemplateGroupEditor({
       <Form {...form}>
         <form className="flex-1 min-h-0 flex flex-col" onSubmit={handleSubmit}>
           <div className="flex min-h-0 flex-1">
-            {!sidebarCollapsed && (
+            <CollapsibleSecondarySidebar collapsed={sidebarCollapsed}>
               <CompilationTemplateEditorSidebar
                 activeView={activeView}
                 templateName={templateName}
                 onViewChange={setActiveView}
                 onCollapse={onSidebarCollapse}
               />
-            )}
+            </CollapsibleSecondarySidebar>
 
             <section className="min-h-0 min-w-0 flex-1 pt-3">
               <PageFrame>

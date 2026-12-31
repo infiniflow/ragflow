@@ -17,6 +17,7 @@
 import { ConfirmDeleteDialog } from '@/components/confirm-delete-dialog';
 import { ConversationList } from '@/components/conversation-list';
 import {
+  CollapsibleSecondarySidebar,
   SecondarySidebar,
   SecondarySidebarMenu,
   type SecondarySidebarMenuItem,
@@ -73,6 +74,16 @@ type ChatSidebarProps = Pick<
   onShowSingleChat: () => void;
 };
 
+export function CollapsibleChatSidebar(props: ChatSidebarProps) {
+  const { collapsed } = useChatSidebarCollapse();
+
+  return (
+    <CollapsibleSecondarySidebar collapsed={collapsed}>
+      <ChatSidebar {...props} />
+    </CollapsibleSecondarySidebar>
+  );
+}
+
 export function ChatSidebar({
   handleConversationCardClick,
   settingsActive,
@@ -101,7 +112,7 @@ export function ChatSidebar({
     canManageAllSessions,
     canDeleteOwnSession,
   } = useChatSessionAccess(data, userInfo.id);
-  const { collapsed, setCollapsed } = useChatSidebarCollapse();
+  const { setCollapsed } = useChatSidebarCollapse();
   const { setCollapsed: setPrimarySidebarCollapsed } = useSidebarCollapse();
   const { removeSessions } = useRemoveSessions();
   const { setConversationBoth } = useChatUrlParams();
@@ -300,10 +311,6 @@ export function ChatSidebar({
     settingsActive,
     t,
   ]);
-
-  if (collapsed) {
-    return null;
-  }
 
   return (
     <SecondarySidebar

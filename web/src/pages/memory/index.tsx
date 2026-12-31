@@ -15,6 +15,7 @@
  */
 
 import { PageFrame } from '@/components/page-frame';
+import { CollapsibleSecondarySidebar } from '@/components/secondary-sidebar';
 import Spotlight from '@/components/spotlight';
 import { useMemorySidebarCollapse } from '@/hooks/use-memory-sidebar-collapse';
 import { useSidebarCollapse } from '@/layouts/components/app-sidebar/use-sidebar-collapse';
@@ -42,12 +43,12 @@ export default function MemoryLayout() {
   return (
     <section className="flex h-full w-full flex-col">
       <div className="flex min-h-0 flex-1">
-        {!collapsed && (
+        <CollapsibleSecondarySidebar collapsed={collapsed}>
           <MemorySidebar
             onCollapse={collapseSidebars}
             onMenuSelect={collapsePrimarySidebar}
           />
-        )}
+        </CollapsibleSecondarySidebar>
         <div className="relative min-h-0 min-w-0 flex-1 pt-2.5">
           <PageFrame className="overflow-hidden">
             <Spotlight />

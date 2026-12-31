@@ -15,6 +15,13 @@
  */
 
 import { cn } from '@/lib/utils';
+import {
+  AnimatePresence,
+  LazyMotion,
+  domAnimation,
+  useReducedMotion,
+} from 'motion/react';
+import * as m from 'motion/react-m';
 import type { ComponentPropsWithoutRef, ReactNode } from 'react';
 import type { LinkProps, To } from 'react-router';
 import { SecondarySidebarHeader } from './sidebar-header';
@@ -138,5 +145,63 @@ export function SecondarySidebar({
       )}
       {children}
     </aside>
+  );
+}
+
+const SecondarySidebarTransition = {
+  duration: 0.3,
+  ease: [0.32, 0.72, 0, 1] as const,
+};
+
+const SecondarySidebarReducedMotionTransition = {
+  duration: 0.15,
+};
+
+/**
+ * Slides a fixed-width SecondarySidebar in and out by animating an
+ * overflow-hidden shell's width, so labels never rewrap while the main pane is
+ * pushed sideways.
+ */
+export function CollapsibleSecondarySidebar({
+  collapsed,
+  children,
+  className,
+}: {
+  collapsed: boolean;
+  children: ReactNode;
+  className?: string;
+}) {
+  const reduceMotion = useReducedMotion();
+  // A bounded one-shot width reveal (not scale) keeps sibling reflow and inner
+  // text undistorted, per no-layout-property-animation's intrinsic reveal exception.
+  const sizeAnimationProps = reduceMotion
+    ? {
+        initial: { opacity: 0 },
+        animate: { opacity: 1 },
+        exit: { opacity: 0 },
+        transition: SecondarySidebarReducedMotionTransition,
+      }
+    : // react-doctor-disable-next-line react-doctor/no-layout-property-animation
+      {
+        initial: { width: 0, opacity: 0 },
+        animate: { width: 'auto', opacity: 1 },
+        exit: { width: 0, opacity: 0 },
+        transition: SecondarySidebarTransition,
+      };
+
+  return (
+    <LazyMotion features={domAnimation}>
+      <AnimatePresence initial={false}>
+        {!collapsed && (
+          <m.div
+            key="secondary-sidebar"
+            {...sizeAnimationProps}
+            className={cn('flex h-full shrink-0 overflow-hidden', className)}
+          >
+            {children}
+          </m.div>
+        )}
+      </AnimatePresence>
+    </LazyMotion>
   );
 }
