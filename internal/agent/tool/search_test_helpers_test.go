@@ -81,6 +81,56 @@ func invokeSearchTool(t *testing.T, searchTool einotool.InvokableTool, args stri
 	return decodeSearchJSONEnvelope(t, raw), raw
 }
 
+// invokeEnvelopeTool runs a tool whose envelope has keys of its own and decodes
+// it. A Go error fails the test: recoverable errors must go back to the model.
+func invokeEnvelopeTool(t *testing.T, tool einotool.InvokableTool, args string) map[string]any {
+	t.Helper()
+	raw, err := tool.InvokableRun(t.Context(), args)
+	if err != nil {
+		t.Fatalf("Go error %v: recoverable errors must go back to the model", err)
+	}
+	var envelope map[string]any
+	if err := json.Unmarshal([]byte(raw), &envelope); err != nil {
+		t.Fatalf("decode envelope %q: %v", raw, err)
+	}
+	return envelope
+}
+
+// envelopeErrorCase is a call whose failure must reach the model as _ERROR.
+type envelopeErrorCase struct {
+	name, args, body, wantErr string
+	status                    int
+	wantCalls                 int32
+}
+
+func runEnvelopeErrorCases(t *testing.T, newTool func(helper *HTTPHelper) einotool.InvokableTool, cases []envelopeErrorCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			helper, _, calls := mockSearchServer(t, tc.status, tc.body)
+			envelope := invokeEnvelopeTool(t, newTool(helper), tc.args)
+			if got, _ := envelope["_ERROR"].(string); !strings.Contains(got, tc.wantErr) {
+				t.Errorf("_ERROR = %q, want it to contain %q", got, tc.wantErr)
+			}
+			if got := calls.Load(); got != tc.wantCalls {
+				t.Errorf("upstream calls = %d, want %d", got, tc.wantCalls)
+			}
+		})
+	}
+}
+
+// assertReferenceContains checks the text a reference hands to the prompt.
+func assertReferenceContains(t *testing.T, chunk map[string]any, wants ...string) {
+	t.Helper()
+	content, _ := chunk["content"].(string)
+	for _, want := range wants {
+		if !strings.Contains(content, want) {
+			t.Errorf("content missing %q:\n%s", want, content)
+		}
+	}
+}
+
 // assertSearchToolError runs a query and checks the error text of the envelope.
 func assertSearchToolError(t *testing.T, searchTool einotool.InvokableTool, want string) string {
 	t.Helper()

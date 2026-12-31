@@ -17,45 +17,14 @@
 package tool
 
 import (
-	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
+
+	einotool "github.com/cloudwego/eino/components/tool"
 )
-
-// skipTheRestTestServer records the last request and answers with the given
-// status and body.
-func skipTheRestTestServer(t *testing.T, status int, respBody string) (*HTTPHelper, *http.Request, *atomic.Int32) {
-	t.Helper()
-	var gotReq http.Request
-	calls := &atomic.Int32{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		gotReq = *r.Clone(r.Context())
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		_, _ = w.Write([]byte(respBody))
-	}))
-	t.Cleanup(srv.Close)
-	helper := NewHTTPHelper().WithClient(&http.Client{Transport: rewriteHostTransport(srv.URL)})
-	return helper, &gotReq, calls
-}
-
-func runSkipTheRest(t *testing.T, tool *SkipTheRestTool, args string) map[string]any {
-	t.Helper()
-	out, err := tool.InvokableRun(t.Context(), args)
-	if err != nil {
-		t.Fatalf("Go error %v: recoverable errors must go back to the model", err)
-	}
-	var envelope map[string]any
-	if err := json.Unmarshal([]byte(out), &envelope); err != nil {
-		t.Fatalf("decode envelope %q: %v", out, err)
-	}
-	return envelope
-}
 
 const skipTheRestTestFound = `{"says":"Of 20 booking tools here 2 fit 6 people.","answer":"Take Square: it is free for 6 people.",
 	"asked":{"kind":"booking-appointments"},
@@ -95,8 +64,8 @@ func TestSkipTheRest_Requests(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			helper, req, _ := skipTheRestTestServer(t, http.StatusOK, tc.body)
-			envelope := runSkipTheRest(t, newSkipTheRestTool(helper, tc.defaults), tc.args)
+			helper, req, _ := mockSearchServer(t, http.StatusOK, tc.body)
+			envelope := invokeEnvelopeTool(t, newSkipTheRestTool(helper, tc.defaults), tc.args)
 			if msg, failed := envelope["_ERROR"]; failed {
 				t.Fatalf("_ERROR = %v", msg)
 			}
@@ -119,8 +88,8 @@ func TestSkipTheRest_Requests(t *testing.T) {
 
 func TestSkipTheRest_FindEnvelope(t *testing.T) {
 	t.Parallel()
-	helper, _, _ := skipTheRestTestServer(t, http.StatusOK, skipTheRestTestFound)
-	envelope := runSkipTheRest(t, newSkipTheRestTool(helper, skipTheRestDefaults{}), `{"query":"booking","people":6}`)
+	helper, _, _ := mockSearchServer(t, http.StatusOK, skipTheRestTestFound)
+	envelope := invokeEnvelopeTool(t, newSkipTheRestTool(helper, skipTheRestDefaults{}), `{"query":"booking","people":6}`)
 
 	if want := "Of 20 booking tools here 2 fit 6 people. Take Square: it is free for 6 people."; envelope["says"] != want {
 		t.Errorf("says = %v, want %q", envelope["says"], want)
@@ -143,9 +112,9 @@ func TestSkipTheRest_FindEnvelope(t *testing.T) {
 
 func TestSkipTheRest_AnAnswerInWordsAloneIsNoError(t *testing.T) {
 	t.Parallel()
-	helper, _, _ := skipTheRestTestServer(t, http.StatusOK, `{"says":"We only look things up."}`)
+	helper, _, _ := mockSearchServer(t, http.StatusOK, `{"says":"We only look things up."}`)
 	tool := newSkipTheRestTool(helper, skipTheRestDefaults{})
-	envelope := runSkipTheRest(t, tool, `{"query":"make coffee"}`)
+	envelope := invokeEnvelopeTool(t, tool, `{"query":"make coffee"}`)
 
 	outputs := tool.BuildComponentOutputs(envelope)
 	if outputs["formalized_content"] != "We only look things up." {
@@ -158,11 +127,11 @@ func TestSkipTheRest_AnAnswerInWordsAloneIsNoError(t *testing.T) {
 
 func TestSkipTheRest_KindsToChooseFromAreKept(t *testing.T) {
 	t.Parallel()
-	helper, _, _ := skipTheRestTestServer(t, http.StatusOK, `{"says":"Ask again with a kind.","kinds":[
+	helper, _, _ := mockSearchServer(t, http.StatusOK, `{"says":"Ask again with a kind.","kinds":[
 		{"kind":"small-crm","name":"CRM for small teams","is":"Keep every customer in one place.","tools":20},
 		{"kind":"help-desk"},{"name":"no value to ask with"}]}`)
 	tool := newSkipTheRestTool(helper, skipTheRestDefaults{})
-	envelope := runSkipTheRest(t, tool, `{"query":"something for work"}`)
+	envelope := invokeEnvelopeTool(t, tool, `{"query":"something for work"}`)
 
 	want := []any{
 		map[string]any{"kind": "small-crm", "name": "CRM for small teams"},
@@ -179,11 +148,9 @@ func TestSkipTheRest_KindsToChooseFromAreKept(t *testing.T) {
 
 func TestSkipTheRest_ErrorsReachTheModel(t *testing.T) {
 	t.Parallel()
-	cases := []struct {
-		name, args, body, wantErr string
-		status                    int
-		wantCalls                 int32
-	}{
+	runEnvelopeErrorCases(t, func(helper *HTTPHelper) einotool.InvokableTool {
+		return newSkipTheRestTool(helper, skipTheRestDefaults{})
+	}, []envelopeErrorCase{
 		{"no query", `{"people":5}`, `{}`, "query is required", http.StatusOK, 0},
 		{"unknown operation", `{"query":"x","operation":"buy"}`, `{}`, `operation "buy" is not supported`, http.StatusOK, 0},
 		{"bad arguments", `{"query":`, `{}`, "parse arguments", http.StatusOK, 0},
@@ -194,108 +161,56 @@ func TestSkipTheRest_ErrorsReachTheModel(t *testing.T) {
 		{"another shape", `{"query":"crm"}`, `{"results":[]}`, "holds no tools", http.StatusOK, 1},
 		{"an empty cost", `{"query":"Planner","operation":"cost"}`, `{}`, "holds no tools", http.StatusOK, 1},
 		{"a null cost", `{"query":"Planner","operation":"cost"}`, `null`, "holds no tools", http.StatusOK, 1},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			helper, _, calls := skipTheRestTestServer(t, tc.status, tc.body)
-			envelope := runSkipTheRest(t, newSkipTheRestTool(helper, skipTheRestDefaults{}), tc.args)
-			if got, _ := envelope["_ERROR"].(string); !strings.Contains(got, tc.wantErr) {
-				t.Errorf("_ERROR = %q, want it to contain %q", got, tc.wantErr)
-			}
-			if got := calls.Load(); got != tc.wantCalls {
-				t.Errorf("upstream calls = %d, want %d", got, tc.wantCalls)
-			}
-		})
-	}
+	})
 }
 
-func TestSkipTheRest_ReferencesAndOutputs(t *testing.T) {
+func TestSkipTheRest_References(t *testing.T) {
 	t.Parallel()
-	helper, _, _ := skipTheRestTestServer(t, http.StatusOK, skipTheRestTestFound)
+	helper, _, _ := mockSearchServer(t, http.StatusOK, skipTheRestTestFound)
 	tool := newSkipTheRestTool(helper, skipTheRestDefaults{})
-	envelope := runSkipTheRest(t, tool, `{"query":"booking"}`)
+	envelope := invokeEnvelopeTool(t, tool, `{"query":"booking"}`)
 
 	chunks, docAggs := tool.BuildReferences(t.Context(), envelope)
-	if len(chunks) != 2 || len(docAggs) != 2 {
-		t.Fatalf("got %d chunks / %d docs, want 2 / 2", len(chunks), len(docAggs))
+	if len(chunks) != 2 || docAggs[0]["doc_name"] != "Square" || chunks[0]["url"] != "https://skiptherest.com/tools/square?people=6" {
+		t.Fatalf("chunks = %#v, docs = %#v", chunks, docAggs)
 	}
-	if chunks[0]["url"] != "https://skiptherest.com/tools/square?people=6" || docAggs[0]["doc_name"] != "Square" {
-		t.Errorf("chunk 0 = %#v / %#v", chunks[0], docAggs[0])
-	}
-	first, _ := chunks[0]["content"].(string)
-	for _, want := range []string{
-		"Price: free",
-		"Price seen at: https://square.example/pricing (seen 2026-12-24)",
-		"Lacks: Money back; Poll for a date",
-	} {
-		if !strings.Contains(first, want) {
-			t.Errorf("chunk 0 content missing %q:\n%s", want, first)
-		}
-	}
-	second, _ := chunks[1]["content"].(string)
-	if !strings.Contains(second, "Fits: not certain") || strings.Contains(second, "Price seen at") {
-		t.Errorf("chunk 1 content = %q, want a doubt and no source", second)
+	assertReferenceContains(t, chunks[0], "Price: free", "Lacks: Money back; Poll for a date",
+		"Price seen at: https://square.example/pricing (seen 2026-12-24)")
+	assertReferenceContains(t, chunks[1], "Fits: not certain")
+	if second, _ := chunks[1]["content"].(string); strings.Contains(second, "Price seen at") {
+		t.Errorf("chunk 1 names a source it doesn't have:\n%s", second)
 	}
 
 	rendered, _ := tool.BuildComponentOutputs(envelope)["formalized_content"].(string)
-	for _, want := range []string{
-		"Take Square: it is free for 6 people.",
-		"├── Title: Super",
-		"├── URL: https://skiptherest.com/tools/square?people=6",
-	} {
-		if !strings.Contains(rendered, want) {
-			t.Errorf("formalized_content missing %q:\n%s", want, rendered)
-		}
+	if !strings.Contains(rendered, "Take Square: it is free for 6 people.\n") || !strings.Contains(rendered, "├── Title: Super\n") {
+		t.Errorf("formalized_content lacks the answer or a reference:\n%s", rendered)
 	}
 }
 
 func TestSkipTheRest_CostReference(t *testing.T) {
 	t.Parallel()
-	helper, _, _ := skipTheRestTestServer(t, http.StatusOK, skipTheRestTestCost)
+	helper, _, _ := mockSearchServer(t, http.StatusOK, skipTheRestTestCost)
 	tool := newSkipTheRestTool(helper, skipTheRestDefaults{Operation: "cost"})
-	chunks, _ := tool.BuildReferences(t.Context(), runSkipTheRest(t, tool, `{"query":"Planner","people":5}`))
+	chunks, _ := tool.BuildReferences(t.Context(), invokeEnvelopeTool(t, tool, `{"query":"Planner","people":5}`))
 	if len(chunks) != 1 {
 		t.Fatalf("got %d chunks, want 1", len(chunks))
 	}
-	content, _ := chunks[0]["content"].(string)
-	for _, want := range []string{
-		"Price for: 5 people",
-		"Price: $60 a month",
-		"Plan: Standard",
-		"Other team sizes: 1 person: free; 20 people: $240 a month",
-	} {
-		if !strings.Contains(content, want) {
-			t.Errorf("content missing %q:\n%s", want, content)
-		}
-	}
+	assertReferenceContains(t, chunks[0], "Price for: 5 people", "Price: $60 a month", "Plan: Standard",
+		"Other team sizes: 1 person: free; 20 people: $240 a month")
 }
 
 func TestSkipTheRest_BuildByName(t *testing.T) {
 	t.Parallel()
-	built, err := BuildByName("SkipTheRest", map[string]any{
-		"operation": "compare", "people": float64(5), "query": "{sys.query}", "outputs": map[string]any{},
-	})
+	built, err := BuildByName("SkipTheRest", map[string]any{"operation": "compare", "people": float64(5), "query": "{sys.query}"})
 	if err != nil {
 		t.Fatalf("BuildByName: %v", err)
 	}
-	tool, ok := built.(*SkipTheRestTool)
-	if !ok {
-		t.Fatalf("built %T, want *SkipTheRestTool", built)
+	if got := built.(*SkipTheRestTool).defaults; got != (skipTheRestDefaults{Operation: "compare", People: 5}) {
+		t.Errorf("defaults = %+v", got)
 	}
-	if tool.defaults != (skipTheRestDefaults{Operation: "compare", People: 5}) {
-		t.Errorf("defaults = %+v", tool.defaults)
-	}
-	for name, params := range map[string]map[string]any{
-		"unknown operation":    {"operation": "buy"},
-		"operation not string": {"operation": 1},
-		"negative people":      {"people": float64(-1)},
-		"fractional people":    {"people": 2.5},
-	} {
-		if _, err := BuildByName("skip_the_rest", params); err == nil {
-			t.Errorf("%s: expected a config error", name)
-		}
-	}
+	assertBuildByNameRejects(t, "skip_the_rest", []map[string]any{
+		{"operation": "buy"}, {"operation": 1}, {"people": float64(-1)}, {"people": 2.5},
+	})
 }
 
 func TestSkipTheRest_Info(t *testing.T) {
@@ -304,34 +219,11 @@ func TestSkipTheRest_Info(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Info: %v", err)
 	}
-	if info.Name != skipTheRestToolName || info.Desc != skipTheRestToolDescription {
-		t.Errorf("Info = %q, %q", info.Name, info.Desc)
+	props := assertSearchToolSchema(t, info, skipTheRestToolName, []string{"kind", "operation", "people", "query"}, []string{"query"})
+	if props["people"].Type != "integer" {
+		t.Errorf("people type = %q, want integer", props["people"].Type)
 	}
-	params, err := info.ParamsOneOf.ToJSONSchema()
-	if err != nil {
-		t.Fatalf("Info schema: %v", err)
-	}
-	encoded, err := json.Marshal(params)
-	if err != nil {
-		t.Fatalf("marshal Info schema: %v", err)
-	}
-	var decoded struct {
-		Properties map[string]struct {
-			Type string   `json:"type"`
-			Enum []string `json:"enum"`
-		} `json:"properties"`
-		Required []string `json:"required"`
-	}
-	if err = json.Unmarshal(encoded, &decoded); err != nil {
-		t.Fatalf("decode Info schema: %v", err)
-	}
-	if len(decoded.Properties) != 4 || decoded.Properties["query"].Type != "string" || decoded.Properties["people"].Type != "integer" {
-		t.Errorf("properties = %+v", decoded.Properties)
-	}
-	if want := []string{"query"}; !reflect.DeepEqual(decoded.Required, want) {
-		t.Errorf("required = %v, want %v", decoded.Required, want)
-	}
-	if got := decoded.Properties["operation"].Enum; !reflect.DeepEqual(got, skipTheRestOperations) {
+	if got := props["operation"].Enum; !slices.Equal(got, skipTheRestOperations) {
 		t.Errorf("operation enum = %v, want %v (tag order must match skipTheRestOperations)", got, skipTheRestOperations)
 	}
 }

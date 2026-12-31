@@ -20,7 +20,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -31,13 +30,14 @@ import (
 
 const skipTheRestToolName = "skip_the_rest"
 
-const skipTheRestToolDescription = `Skip The Rest finds online business software (booking, CRM, help desk, forms, invoicing, newsletters, e-signing, time tracking and more) and works out what it costs for a team. Every price comes with the page of the software's maker that shows it and the day it was last seen there: pass both on with the price.
+const skipTheRestToolDescription = `Skip The Rest finds online business software (booking, CRM, help desk, forms, invoicing, newsletters, e-signing, time tracking and more) and works out what it costs for a team. The price for the team comes with the page of the software's maker that shows it and the day it was last seen there: pass both on with the price. What other team sizes pay is there to compare and has no page of its own.
    - operation "find" (default): query is what the software has to do, in plain words, with the budget if there is one. Returns up to three tools, best fit first.
    - operation "cost": query is the name of one tool. Returns what it costs for that many people and how the sum is made.
    - operation "compare": query is two to four names of tools of one kind, separated by commas.
    - Give people whenever the size of the team is known, because most prices depend on it.`
 
-const skipTheRestPromptMaxTokens = 200000
+// skipTheRestUserAgent identifies RAGFlow to Skip The Rest.
+const skipTheRestUserAgent = "RAGFlow skip-the-rest-integration/infiniflow-ragflow"
 
 // skipTheRestMaxPeople keeps a mistyped team size from reaching the API.
 const skipTheRestMaxPeople = 100000
@@ -119,7 +119,7 @@ func (s *SkipTheRestTool) InvokableRun(ctx context.Context, argsJSON string, _ .
 	if query == "" {
 		return skipTheRestErrJSON(fmt.Errorf("skip_the_rest: query is required")), nil
 	}
-	operation, err := skipTheRestOperationArg(args.Operation, s.defaults.Operation)
+	operation, err := validateSearchEnumArg(skipTheRestToolName, "operation", args.Operation, skipTheRestOperations, s.defaults.Operation, true)
 	if err != nil {
 		return skipTheRestErrJSON(err), nil
 	}
@@ -141,7 +141,8 @@ func (s *SkipTheRestTool) InvokableRun(ctx context.Context, argsJSON string, _ .
 	}
 
 	var raw map[string]any
-	if err := s.get(ctx, "/"+operation+"?"+params.Encode(), &raw); err != nil {
+	requestURL := skipTheRestBaseURL + "/" + operation + "?" + params.Encode()
+	if err := getSearchJSON(ctx, s.helper, skipTheRestToolName, requestURL, skipTheRestUserAgent, &raw); err != nil {
 		return skipTheRestErrJSON(err), nil
 	}
 	return skipTheRestEnvelope(operation, raw), nil
@@ -165,10 +166,10 @@ func skipTheRestEnvelope(operation string, raw map[string]any) string {
 	tools := make([]map[string]any, 0, len(found))
 	for _, item := range found {
 		if entry, ok := item.(map[string]any); ok {
-			tools = append(tools, skipTheRestTrimTool(entry))
+			tools = append(tools, pickSearchFields(entry, skipTheRestToolFields))
 		}
 	}
-	says := strings.Join(skipTheRestNonEmpty(
+	says := strings.Join(nonEmptySearchTexts(
 		searchReferenceText(raw["says"]), searchReferenceText(raw["answer"]),
 	), " ")
 	if says == "" && len(tools) == 0 {
@@ -184,78 +185,17 @@ func skipTheRestEnvelope(operation string, raw map[string]any) string {
 	if kinds := skipTheRestKinds(raw["kinds"]); len(kinds) > 0 {
 		envelope["kinds"] = kinds
 	}
-	return skipTheRestJSON(envelope)
-}
-
-// get calls the API and decodes its JSON answer into out. An answer other than
-// 2xx carries the API's own error message, which says what to change.
-func (s *SkipTheRestTool) get(ctx context.Context, path string, out any) error {
-	resp, err := s.helper.Do(ctx, http.MethodGet, skipTheRestBaseURL+path, "", "",
-		map[string]string{
-			"Accept": "application/json",
-			// Identifies RAGFlow to Skip The Rest.
-			"User-Agent": "RAGFlow skip-the-rest-integration/infiniflow-ragflow",
-		},
-	)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		var apiErr struct {
-			Error string `json:"error"`
-		}
-		if json.NewDecoder(resp.Body).Decode(&apiErr) == nil && strings.TrimSpace(apiErr.Error) != "" {
-			return fmt.Errorf("skip_the_rest: upstream returned %d: %s", resp.StatusCode, apiErr.Error)
-		}
-		return fmt.Errorf("skip_the_rest: upstream returned %d", resp.StatusCode)
-	}
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-		return fmt.Errorf("skip_the_rest: decode response: %w", err)
-	}
-	return nil
-}
-
-// skipTheRestOperationArg normalizes a model-supplied operation. Blank means
-// the node's operation; anything else must be a known value.
-func skipTheRestOperationArg(value, fallback string) (string, error) {
-	v := strings.ToLower(strings.TrimSpace(value))
-	if v == "" {
-		return fallback, nil
-	}
-	for _, operation := range skipTheRestOperations {
-		if v == operation {
-			return v, nil
-		}
-	}
-	return "", fmt.Errorf("skip_the_rest: operation %q is not supported, it should be one of %v", value, skipTheRestOperations)
+	return marshalSearchEnvelope(skipTheRestToolName, envelope)
 }
 
 // skipTheRestPeopleArg returns the model's team size if it gave a usable one,
 // else the node's. 0 means unknown.
 func skipTheRestPeopleArg(value any, fallback int) int {
-	people := 0
-	switch v := value.(type) {
-	case float64:
-		people = int(v)
-	case string:
-		people, _ = strconv.Atoi(strings.TrimSpace(v))
-	}
-	if people < 1 || people > skipTheRestMaxPeople {
+	people := parseClampedIntArg(value, 0, 0, skipTheRestMaxPeople+1, false)
+	if people == 0 || people > skipTheRestMaxPeople {
 		return fallback
 	}
 	return people
-}
-
-func skipTheRestTrimTool(entry map[string]any) map[string]any {
-	out := make(map[string]any, len(skipTheRestToolFields))
-	for _, key := range skipTheRestToolFields {
-		if value, ok := entry[key]; ok && value != nil {
-			out[key] = value
-		}
-	}
-	return out
 }
 
 // ComponentSpec returns the Skip The Rest Canvas surface.
@@ -292,10 +232,10 @@ func (s *SkipTheRestTool) BuildReferences(_ context.Context, envelope map[string
 // kinds of software it asks to choose from.
 func (s *SkipTheRestTool) BuildComponentOutputs(envelope map[string]any) map[string]any {
 	chunks, _ := buildSkipTheRestReferences(envelope)
-	content := skipTheRestNonEmpty(
+	content := nonEmptySearchTexts(
 		searchReferenceText(envelope["says"]),
-		skipTheRestLabeled("Kinds: ", skipTheRestKindsText(envelope["kinds"])),
-		renderSearchReferences(chunks, skipTheRestPromptMaxTokens),
+		labeledSearchText("Kinds: ", skipTheRestKindsText(envelope["kinds"])),
+		renderSearchReferences(chunks, searchPromptMaxTokens),
 	)
 	return map[string]any{
 		"formalized_content": strings.Join(content, "\n"),
@@ -306,41 +246,17 @@ func (s *SkipTheRestTool) BuildComponentOutputs(envelope map[string]any) map[str
 // buildSkipTheRestReferences makes one reference per tool, linking its page on
 // skiptherest.com, which links every price to the maker's own page.
 func buildSkipTheRestReferences(envelope map[string]any) ([]map[string]any, []map[string]any) {
-	found := envelopeSlice(envelope, "tools")
-	chunks := make([]map[string]any, 0, len(found))
-	docAggs := make([]map[string]any, 0, len(found))
-	for _, item := range found {
-		entry, ok := item.(map[string]any)
-		if !ok {
-			continue
+	var references []searchReference
+	for _, item := range envelopeSlice(envelope, "tools") {
+		if entry, ok := item.(map[string]any); ok && searchReferenceText(entry["name"]) != "" {
+			references = append(references, searchReference{
+				title:   searchReferenceText(entry["name"]),
+				url:     searchReferenceText(entry["page"]),
+				content: skipTheRestToolText(entry),
+			})
 		}
-		title := searchReferenceText(entry["name"])
-		page := searchReferenceText(entry["page"])
-		content := skipTheRestToolText(entry)
-		if title == "" || content == "" {
-			continue
-		}
-		documentID, displayID := referenceIDs(page, content)
-		chunks = append(chunks, map[string]any{
-			"id":            displayID,
-			"chunk_id":      documentID,
-			"content":       content,
-			"doc_id":        documentID,
-			"document_id":   documentID,
-			"docnm_kwd":     title,
-			"document_name": title,
-			"similarity":    1,
-			"score":         1,
-			"url":           page,
-		})
-		docAggs = append(docAggs, map[string]any{
-			"doc_name": title,
-			"doc_id":   documentID,
-			"count":    1,
-			"url":      page,
-		})
 	}
-	return chunks, docAggs
+	return buildReferenceChunks(references)
 }
 
 // skipTheRestToolText renders a tool as the lines a prompt reads.
@@ -363,20 +279,20 @@ func skipTheRestToolText(entry map[string]any) string {
 	if fits, ok := entry["surely_fits"].(bool); ok && !fits {
 		certain = "not certain, a fact about it was not found"
 	}
-	return strings.Join(skipTheRestNonEmpty(
-		skipTheRestLabeled("Tool: ", searchReferenceText(entry["name"])),
-		skipTheRestLabeled("What it is: ", searchReferenceText(entry["is"])),
-		skipTheRestLabeled("Price for: ", searchReferenceText(entry["for"])),
+	return strings.Join(nonEmptySearchTexts(
+		labeledSearchText("Tool: ", searchReferenceText(entry["name"])),
+		labeledSearchText("What it is: ", searchReferenceText(entry["is"])),
+		labeledSearchText("Price for: ", searchReferenceText(entry["for"])),
 		"Price: "+price,
-		skipTheRestLabeled("Plan: ", searchReferenceText(costs["plan"])),
-		skipTheRestLabeled("How the price is made up: ", searchReferenceText(costs["how"])),
-		skipTheRestLabeled("Price seen at: ", source),
-		skipTheRestLabeled("Other team sizes: ", skipTheRestOtherSizes(entry["with_more_or_less"])),
-		skipTheRestLabeled("Fits: ", certain),
-		skipTheRestLabeled("Against the first: ", searchReferenceText(entry["over_the_first"])),
-		skipTheRestLabeled("Lacks: ", skipTheRestList(entry["checks_failed"])),
-		skipTheRestLabeled("Take it if: ", skipTheRestList(entry["take_it_if"])),
-		skipTheRestLabeled("Leave it if: ", skipTheRestList(entry["leave_it_if"])),
+		labeledSearchText("Plan: ", searchReferenceText(costs["plan"])),
+		labeledSearchText("How the price is made up: ", searchReferenceText(costs["how"])),
+		labeledSearchText("Price seen at: ", source),
+		labeledSearchText("Other team sizes: ", skipTheRestOtherSizes(entry["with_more_or_less"])),
+		labeledSearchText("Fits: ", certain),
+		labeledSearchText("Against the first: ", searchReferenceText(entry["over_the_first"])),
+		labeledSearchText("Lacks: ", skipTheRestList(entry["checks_failed"])),
+		labeledSearchText("Take it if: ", skipTheRestList(entry["take_it_if"])),
+		labeledSearchText("Leave it if: ", skipTheRestList(entry["leave_it_if"])),
 	), "\n")
 }
 
@@ -455,33 +371,6 @@ func skipTheRestList(value any) string {
 	return strings.Join(texts, "; ")
 }
 
-func skipTheRestLabeled(label, value string) string {
-	if value == "" {
-		return ""
-	}
-	return label + value
-}
-
-func skipTheRestNonEmpty(values ...string) []string {
-	out := make([]string, 0, len(values))
-	for _, v := range values {
-		if v != "" {
-			out = append(out, v)
-		}
-	}
-	return out
-}
-
-// skipTheRestJSON encodes the tool's result: {"says": "...", "tools": [...]}
-// or {"_ERROR": "..."}.
-func skipTheRestJSON(envelope map[string]any) string {
-	b, err := json.Marshal(envelope)
-	if err != nil {
-		return fmt.Sprintf(`{"_ERROR":"skip_the_rest: marshal result: %s"}`, err)
-	}
-	return string(b)
-}
-
 func skipTheRestErrJSON(err error) string {
-	return skipTheRestJSON(map[string]any{"_ERROR": err.Error()})
+	return marshalSearchEnvelope(skipTheRestToolName, map[string]any{"_ERROR": err.Error()})
 }

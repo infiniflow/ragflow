@@ -19,38 +19,11 @@ package tool
 import (
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
+
+	einotool "github.com/cloudwego/eino/components/tool"
 )
-
-// datacircleTestServer records the last request and answers with the given
-// status and body.
-func datacircleTestServer(t *testing.T, status int, respBody string) (*HTTPHelper, *http.Request, *atomic.Int32) {
-	t.Helper()
-	var gotReq http.Request
-	calls := &atomic.Int32{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		gotReq = *r.Clone(r.Context())
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		_, _ = w.Write([]byte(respBody))
-	}))
-	t.Cleanup(srv.Close)
-	helper := NewHTTPHelper().WithClient(&http.Client{Transport: rewriteHostTransport(srv.URL)})
-	return helper, &gotReq, calls
-}
-
-func decodeDatacircleEnvelope(t *testing.T, out string) map[string]any {
-	t.Helper()
-	var env map[string]any
-	if err := json.Unmarshal([]byte(out), &env); err != nil {
-		t.Fatalf("decode envelope %q: %v", out, err)
-	}
-	return env
-}
 
 const datacircleTestPlans = `{"total":2,"offset":0,"plans":[
 	{"provider":"Acme","plan":"Growth","api":"Employee email","call":"Find email","rank":1,"score":76.3,"perThousand":4.99,
@@ -61,13 +34,10 @@ const datacircleTestPlans = `{"total":2,"offset":0,"plans":[
 
 func TestDatacircle_SearchesPlans(t *testing.T) {
 	t.Parallel()
-	helper, req, _ := datacircleTestServer(t, http.StatusOK, datacircleTestPlans)
+	helper, req, _ := mockSearchServer(t, http.StatusOK, datacircleTestPlans)
 	tool := newDatacircleTool(helper, datacircleDefaults{Sort: "price", TopN: 5})
 
-	out, err := tool.InvokableRun(t.Context(), `{"api":" Employee email ","query":"acme"}`)
-	if err != nil {
-		t.Fatalf("InvokableRun: %v", err)
-	}
+	env := invokeEnvelopeTool(t, tool, `{"api":" Employee email ","query":"acme"}`)
 	if req.Method != http.MethodGet || req.URL.Path != "/v1/plans" {
 		t.Errorf("request = %s %s, want GET /v1/plans", req.Method, req.URL.Path)
 	}
@@ -85,7 +55,6 @@ func TestDatacircle_SearchesPlans(t *testing.T) {
 		t.Errorf("User-Agent = %q", got)
 	}
 
-	env := decodeDatacircleEnvelope(t, out)
 	plans, _ := env["plans"].([]any)
 	if env["total"] != float64(2) || len(plans) != 2 {
 		t.Fatalf("envelope = %#v, want total 2 and 2 plans", env)
@@ -105,17 +74,13 @@ func TestDatacircle_SearchesPlans(t *testing.T) {
 
 func TestDatacircle_ModelArgsOverrideNodeDefaults(t *testing.T) {
 	t.Parallel()
-	helper, req, _ := datacircleTestServer(t, http.StatusOK, `{"total":0,"plans":[]}`)
+	helper, req, _ := mockSearchServer(t, http.StatusOK, `{"total":0,"plans":[]}`)
 	tool := NewDatacircleToolWith(helper)
 
-	out, err := tool.InvokableRun(t.Context(), `{"api":"email-finder","sort":"Provider","max_results":"7"}`)
-	if err != nil {
-		t.Fatalf("InvokableRun: %v", err)
-	}
+	env := invokeEnvelopeTool(t, tool, `{"api":"email-finder","sort":"Provider","max_results":"7"}`)
 	if query := req.URL.Query(); query.Get("sort") != "provider" || query.Get("limit") != "7" || query.Has("query") {
 		t.Errorf("query = %v, want sort=provider, limit=7 and no query", query)
 	}
-	env := decodeDatacircleEnvelope(t, out)
 	if plans, ok := env["plans"].([]any); !ok || len(plans) != 0 {
 		t.Errorf("plans = %#v, want an empty list", env["plans"])
 	}
@@ -123,7 +88,7 @@ func TestDatacircle_ModelArgsOverrideNodeDefaults(t *testing.T) {
 
 func TestDatacircle_NodeAPIIsTheDefault(t *testing.T) {
 	t.Parallel()
-	helper, req, _ := datacircleTestServer(t, http.StatusOK, `{"total":0,"plans":[]}`)
+	helper, req, _ := mockSearchServer(t, http.StatusOK, `{"total":0,"plans":[]}`)
 	tool := newDatacircleTool(helper, datacircleDefaults{API: "email-finder"})
 
 	if _, err := tool.InvokableRun(t.Context(), `{"query":"hunter"}`); err != nil {
@@ -142,17 +107,13 @@ func TestDatacircle_NodeAPIIsTheDefault(t *testing.T) {
 
 func TestDatacircle_ListsAPIsWithoutAPIOrQuery(t *testing.T) {
 	t.Parallel()
-	helper, req, _ := datacircleTestServer(t, http.StatusOK,
+	helper, req, _ := mockSearchServer(t, http.StatusOK,
 		`[{"api":"Employee email","slug":"email-finder","plans":5489,"providers":402,"sheetPage":"https://datacircle.dev/email-finder-api-pricing","bestPage":"https://datacircle.dev/best-email-finder-api","best":{"provider":"Acme","plan":"Growth","score":76.3,"perThousand":4.99}}]`)
 
-	out, err := NewDatacircleToolWith(helper).InvokableRun(t.Context(), `{"api":"  ","sort":"price"}`)
-	if err != nil {
-		t.Fatalf("InvokableRun: %v", err)
-	}
+	env := invokeEnvelopeTool(t, NewDatacircleToolWith(helper), `{"api":"  ","sort":"price"}`)
 	if req.URL.Path != "/v1/apis" || req.URL.RawQuery != "" {
 		t.Errorf("request = %s?%s, want /v1/apis", req.URL.Path, req.URL.RawQuery)
 	}
-	env := decodeDatacircleEnvelope(t, out)
 	apis, _ := env["apis"].([]any)
 	if len(apis) != 1 {
 		t.Fatalf("envelope = %#v, want the API list", env)
@@ -182,44 +143,20 @@ func TestDatacircle_MaxResultsArg(t *testing.T) {
 
 func TestDatacircle_ErrorsReachTheModel(t *testing.T) {
 	t.Parallel()
-	cases := []struct {
-		name, args, body, wantErr string
-		status                    int
-		wantCalls                 int32
-	}{
+	runEnvelopeErrorCases(t, func(helper *HTTPHelper) einotool.InvokableTool { return NewDatacircleToolWith(helper) }, []envelopeErrorCase{
 		{"unknown sort", `{"api":"x","sort":"cheapest"}`, `{}`, `sort "cheapest" is not supported`, http.StatusOK, 0},
 		{"bad arguments", `{"api":`, `{}`, "parse arguments", http.StatusOK, 0},
 		{"unknown api", `{"api":"email finder"}`, `{"error":"api must be one of: Employee profile, Employee email"}`,
 			"upstream returned 400: api must be one of: Employee profile, Employee email", http.StatusBadRequest, 1},
 		{"rate limited", `{}`, `not json`, "upstream returned 429", http.StatusTooManyRequests, 1},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			helper, _, calls := datacircleTestServer(t, tc.status, tc.body)
-			out, err := NewDatacircleToolWith(helper).InvokableRun(t.Context(), tc.args)
-			if err != nil {
-				t.Fatalf("Go error %v: recoverable errors must go back to the model", err)
-			}
-			if got, _ := decodeDatacircleEnvelope(t, out)["_ERROR"].(string); !strings.Contains(got, tc.wantErr) {
-				t.Errorf("_ERROR = %q, want it to contain %q", got, tc.wantErr)
-			}
-			if got := calls.Load(); got != tc.wantCalls {
-				t.Errorf("upstream calls = %d, want %d", got, tc.wantCalls)
-			}
-		})
-	}
+	})
 }
 
 func TestDatacircle_ComponentReferencesAndOutputs(t *testing.T) {
 	t.Parallel()
-	helper, _, _ := datacircleTestServer(t, http.StatusOK, datacircleTestPlans)
+	helper, _, _ := mockSearchServer(t, http.StatusOK, datacircleTestPlans)
 	tool := NewDatacircleToolWith(helper)
-	out, err := tool.InvokableRun(t.Context(), `{"api":"Employee email"}`)
-	if err != nil {
-		t.Fatalf("InvokableRun: %v", err)
-	}
-	envelope := decodeDatacircleEnvelope(t, out)
+	envelope := invokeEnvelopeTool(t, tool, `{"api":"Employee email"}`)
 
 	chunks, docAggs := tool.BuildReferences(t.Context(), envelope)
 	if len(chunks) != 2 || len(docAggs) != 2 {
@@ -228,12 +165,7 @@ func TestDatacircle_ComponentReferencesAndOutputs(t *testing.T) {
 	if chunks[0]["url"] != "https://datacircle.dev/find-email-apis/acme/growth" || docAggs[0]["doc_name"] != "Acme, Growth (Employee email)" {
 		t.Errorf("chunk 0 = %#v / %#v", chunks[0], docAggs[0])
 	}
-	content, _ := chunks[0]["content"].(string)
-	for _, want := range []string{"Provider: Acme", "Rank: 1", "Score out of 100: 76.3", "Price per 1,000 in USD: 4.99", "Pay: 49 USD", "Strengths: under $5 per 1,000, found live"} {
-		if !strings.Contains(content, want) {
-			t.Errorf("chunk 0 content missing %q:\n%s", want, content)
-		}
-	}
+	assertReferenceContains(t, chunks[0], "Provider: Acme", "Rank: 1", "Score out of 100: 76.3", "Price per 1,000 in USD: 4.99", "Pay: 49 USD", "Strengths: under $5 per 1,000, found live")
 	if second, _ := chunks[1]["content"].(string); !strings.Contains(second, "Price per 1,000 in USD: 0") || strings.Contains(second, "Rank:") {
 		t.Errorf("chunk 1 content = %q, want a 0 price and no rank", second)
 	}
