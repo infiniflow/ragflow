@@ -126,10 +126,10 @@ class DataSet(Base):
     ) -> Iterator[Document]:
         """Yield matching document rows in server order, fetching one page at a time."""
         # The loop below stops when page * page_size reaches the total, which
-        # never happens for page_size <= 0: it would fetch pages (and yield
-        # duplicates) forever instead of failing fast.
-        if isinstance(page_size, bool) or not isinstance(page_size, int) or page_size < 1:
-            raise ValueError("page_size must be a positive integer")
+        # page_size must be between 1 and 100: the server resets values
+        # outside 1..100 to 100 while pages keep advancing, looping forever.
+        if isinstance(page_size, bool) or not isinstance(page_size, int) or not 1 <= page_size <= 100:
+            raise ValueError("page_size must be between 1 and 100")
         # Capture the selection before returning the lazy iterator.
         return self._iter_document_rows(
             id=id,
