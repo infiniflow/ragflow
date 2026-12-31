@@ -2319,7 +2319,7 @@ Configurations to update. Available configurations:
 
 - `system_prompt`: (*Body parameter*), `string`, *Optional*
 
-  Defines the system-level instructions and role for the AI assistant. It is automatically assembled based on the selected `memory_type` by `PromptAssembler` in `memory/utils/prompt_util.py`. This prompt sets the foundational behavior and context for the entire conversation.
+  Defines the system-level instructions and role for the AI assistant. It is automatically assembled based on the selected `memory_type` by `PromptAssembler` in `internal/service/memory.go`. This prompt sets the foundational behavior and context for the entire conversation.
 
   - Keep the `OUTPUT REQUIREMENTS` and `OUTPUT FORMAT` parts unchanged.
 
