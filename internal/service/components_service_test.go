@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 // Tests verify catalog projection, category filtering and stable ordering
 // against the registered agent and ingestion components.
 package service

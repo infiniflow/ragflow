@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 package api
 
 import (
@@ -22,6 +24,8 @@ import (
 	"net"
 	"net/http"
 	_ "net/http/pprof"
+
+	"ragflow/internal/agentic_rag"
 	"ragflow/internal/handler"
 	"ragflow/internal/router"
 	"ragflow/internal/service"
@@ -31,6 +35,7 @@ import (
 	"ragflow/internal/service/document"
 	"ragflow/internal/service/file"
 	"ragflow/internal/service/nlp"
+	serviceontology "ragflow/internal/service/ontology"
 	"strconv"
 	"strings"
 	"time"
@@ -103,6 +108,23 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 	tenantHandler := handler.NewTenantHandler(tenantService, userTenantService, datasetsService)
 	documentHandler := handler.NewDocumentHandler(documentService, datasetsService, fileService)
 	datasetsHandler := handler.NewDatasetsHandler(datasetsService, metadataService)
+	// One compiled-rows (ABox) retrieval service serves both entry points: its
+	// REST endpoint and the agent loop's knowledge-layer prefetch. Sharing the
+	// instance is what keeps the preview a person reads and the rows a turn
+	// searches narrowed by the same structure under the same model version.
+	ontologyABoxRetrieval := serviceontology.NewOntologyABoxRetrievalService(
+		docEngine,
+		documentDAO,
+		service.FetchChunksByIDs,
+		service.ValidateDatasetEmbeddingModels,
+		service.NewModelFactory().NewEmbeddingModel,
+	)
+	agentic_rag.SetOntologyService(serviceontology.NewOntologyAdapter(ontologyABoxRetrieval))
+	// The action layer's boundary. The agent reads a contract and asks for
+	// execution; every judgement (contract state, binding switches, the process
+	// switch) happens behind this interface, never in the prompt.
+	agentic_rag.SetActionService(serviceontology.NewOntologyActionAdapter(nil))
+	ontologyABoxRetrievalHandler := handler.NewOntologyABoxRetrievalHandler(ontologyABoxRetrieval)
 	systemHandler := handler.NewSystemHandler(systemService)
 	statsHandler := handler.NewStatsHandler(statsService)
 	chunkHandler := handler.NewChunkHandler(chunkService, userService)
@@ -117,9 +139,7 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 	memoryHandler := handler.NewMemoryHandler(memoryService)
 	mcpHandler := handler.NewMCPHandler(mcpService)
 
-	// MCP server endpoint — exposes RAGFlow capabilities as MCP tools
-	// (ragflow_retrieval, ragflow_list_datasets, ragflow_list_chats) to
-	// external AI clients via JSON-RPC over HTTP.
+	// Expose RAGFlow tools to external MCP clients over HTTP.
 	mcpServerHandler := handler.NewMCPServerHandler(datasetsService, chatService)
 	skillSearchHandler := handler.NewSkillSearchHandler(docEngine, documentService)
 	providerHandler := handler.NewProviderHandler(userService, modelProviderService, modelCallService)
@@ -161,6 +181,7 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 	pipelineHandler := handler.NewPipelineHandler()
 	compilationTemplateHandler := handler.NewCompilationTemplateHandler(service.NewCompilationTemplateService())
 	compilationTemplateGroupHandler := handler.NewCompilationTemplateGroupHandler(service.NewCompilationTemplateGroupService())
+	ontologyModelHandler := handler.NewOntologyModelHandler(datasetartifact.NewCompilationTemplateGovernanceService(service.ValidateOntologyTemplate))
 	datasetArtifactHandler := handler.NewDatasetArtifactHandler(datasetartifact.NewDatasetArtifactService(), datasetsService)
 
 	// Initialize router
@@ -195,7 +216,9 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 		pipelineHandler,
 		compilationTemplateHandler,
 		compilationTemplateGroupHandler,
-		datasetArtifactHandler)
+		ontologyModelHandler,
+		datasetArtifactHandler,
+		ontologyABoxRetrievalHandler)
 
 	// Create Gin engine
 	ginEngine := gin.New()
@@ -234,7 +257,7 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 	defer cancelRequests()
 
 	// Create HTTP server with timeouts to prevent slow clients from blocking shutdown
-	addr := fmt.Sprintf(":%d", apiServerConfig.HTTPPort)
+	addr := net.JoinHostPort(apiServerConfig.Host, strconv.Itoa(apiServerConfig.HTTPPort))
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           ginEngine,

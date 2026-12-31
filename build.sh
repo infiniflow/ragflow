@@ -11,14 +11,13 @@ NC='\033[0m' # No Color
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$SCRIPT_DIR"
 
-# EE (enterprise) build extensions - sourced so the OSS body below stays
-# untouched and merge conflicts against the EE branch are limited to this
-# single line plus the guarded hook call inside run_native_integration_tests.
+# Optional enterprise build extensions. The shared script also runs when
+# build_ee.sh is absent.
 [[ -f "${SCRIPT_DIR}/build_ee.sh" ]] && source "${SCRIPT_DIR}/build_ee.sh"
 # Version-keyed native-lib resolution: each native lib sits under a
 # v<version>/ subdir of the user cache (~/ragflow-native-libs/<lib>/v<version>/),
 # so a single mounted cache holds several versions at once. The version numbers
-# come from go.mod (office_oxide / pdf_oxide), environments.go (ORT) and
+# come from go.mod (office_oxide / pdf_oxide), model_assets.go (ORT) and
 # native_lib_version.sh (pdfium) — see that file for the single source of truth.
 source "${SCRIPT_DIR}/tools/scripts/native_lib_version.sh"
 # ort_stamp.sh: pure helper that computes the relative, read-only-safe ORT
@@ -54,29 +53,37 @@ NATIVE_LIBS_DIR="$(ragflow_native_libs_dir)"
 CPP_DIR="$PROJECT_ROOT/internal/binding/cpp"
 BUILD_DIR="$CPP_DIR/cmake-build-release"
 # Desktop build: the same server and CLI entry points, compiled with the
-# `desktop` tag so the cache (pebbis), message queue (JetStream) and object
+# `desktop` tag so the cache (Ratis), message queue (JetStream) and object
 # store (S3 gateway) run in-process instead of being dialed out to. It is a
 # different binary from the server build and never overwrites it.
 
 # Strip symbols from Go binaries (set via --strip / -s)
 STRIP_SYMBOLS=""
+# Smaller release binaries (set via --release-size): omit DWARF (-w) and
+# dead-strip native static archives through the external linker.
+RELEASE_SIZE=""
 
-# Extra Go build tags appended to every build (comma separated). This tree
-# carries the enterprise sources, so RAGFLOW_GO_TAGS=ee selects them through the
-# //go:build ee constraints; without it the same command lines build the
-# community edition.
+# Extra Go tags supplied by the caller for builds and tests.
 EXTRA_GO_TAGS="${RAGFLOW_GO_TAGS:-}"
 GO_BUILD_TAGS="cgo,static,sonic"
-[ -n "$EXTRA_GO_TAGS" ] && GO_BUILD_TAGS="$GO_BUILD_TAGS,$EXTRA_GO_TAGS"
 # The go test calls below predate `go build`, so they spell tags both
 # comma-separated ("cgo,static") and space-separated ("cgo static
-# integration"). Both forms accept the extra tags, so keep one variant each.
+# integration"). Go rejects a single -tags list that mixes separators, so
+# normalize EXTRA_GO_TAGS to each form instead of assuming its spelling.
+EXTRA_TAGS_CANON="$(printf '%s' "$EXTRA_GO_TAGS" | tr ' ,' ',' | tr -s ',')"
+EXTRA_TAGS_CANON="${EXTRA_TAGS_CANON#,}"
+EXTRA_TAGS_CANON="${EXTRA_TAGS_CANON%,}"
 EXTRA_TAGS_COMMA=""
 EXTRA_TAGS_SPACE=""
-if [ -n "$EXTRA_GO_TAGS" ]; then
-    EXTRA_TAGS_COMMA=",$EXTRA_GO_TAGS"
-    EXTRA_TAGS_SPACE=" $EXTRA_GO_TAGS"
+if [ -n "$EXTRA_TAGS_CANON" ]; then
+    EXTRA_TAGS_COMMA=",${EXTRA_TAGS_CANON}"
+    EXTRA_TAGS_SPACE=" $(printf '%s' "$EXTRA_TAGS_CANON" | tr ',' ' ')"
 fi
+export EXTRA_TAGS_CANON
+if declare -F configure_ee_go_build_tags >/dev/null 2>&1; then
+    configure_ee_go_build_tags
+fi
+[ -n "$EXTRA_TAGS_COMMA" ] && GO_BUILD_TAGS="$GO_BUILD_TAGS${EXTRA_TAGS_COMMA}"
 
 # Native static library settings. These are the user-cache paths (~/ragflow-native-libs/).
 # Each lib lives under a version-keyed subdir (v<version>/) placed there by
@@ -165,12 +172,11 @@ fi
 INFINITY_EMBEDDED_CRATE="crates/embedded-ffi"
 INFINITY_EMBEDDED_PACKAGE="embedded-ffi"
 INFINITY_EMBEDDED_STAGE="$PROJECT_ROOT/.cache/infinity-embedded"
-# Namespace the archive's bundled zstd is renamed into so it cannot collide with
-# the copy pebble compiles into the binary.
+# Namespace the archive's bundled zstd is renamed into so it keeps calling its
+# own copy if another native library brings a C zstd implementation.
 INFINITY_EMBEDDED_SYMBOL_PREFIX="infzstd_"
-# Namespace for `rust_eh_personality`, which every Rust staticlib in the link
-# defines. Linux shares one definition via --allow-multiple-definition; ld64 has
-# no such flag, so the engine's copy is renamed out of the way instead.
+# The two archives in infinity-dev share one Rust standard library. On macOS
+# its personality must stay distinct from the other Rust runtimes in the link.
 INFINITY_EMBEDDED_RUST_PREFIX="infengine_"
 # Set by prepare_infinity_embedded: the artifact the desktop build links, so the
 # link-flag hook does not have to resolve (or build) it a second time.
@@ -179,6 +185,10 @@ INFINITY_EMBEDDED_RESOLVED=""
 INFINITY_EMBEDDED_LINK_FLAG=""
 # Set by prepare_infinity_embedded: the staged file itself, for reporting.
 INFINITY_EMBEDDED_STAGED=""
+# Set by build_infinity_embedded: the rustc wrapper cargo is configured to run but
+# cannot execute, so the build drops it instead of failing (see
+# _infinity_missing_rustc_wrapper).
+INFINITY_RUSTC_WRAPPER_MISSING=""
 
 # onnxruntime native library settings — static linking for the in-process
 # (Go) DeepDoc backend. libonnxruntime*.a is linked into the server binary
@@ -602,7 +612,7 @@ check_ort_version_consistency() {
 
     if [ "$env_go" != "$dockerfile" ]; then
         echo -e "${RED}Error: ONNX Runtime version is inconsistent — fix before building:${NC}" >&2
-        printf '  %-10s  %s\n' "$env_go" "internal/common/environments.go:DeepDocORTVersion"
+        printf '  %-10s  %s\n' "$env_go" "internal/common/model_assets.go:DeepDocORTVersion"
         printf '  %-10s  %s\n' "$dockerfile" "dockerfile:ARG ORT_VERSION"
         exit 1
     fi
@@ -642,7 +652,7 @@ check_onnxruntime_deps() {
     local ort_version
     ort_version="$(deepdoc_ort_version "${PROJECT_ROOT}")"
     if [ -z "$ort_version" ]; then
-        echo -e "${RED}Error: cannot parse DeepDocORTVersion from internal/common/environments.go${NC}" >&2
+        echo -e "${RED}Error: cannot parse DeepDocORTVersion from internal/common/model_assets.go${NC}" >&2
         return 1
     fi
 
@@ -982,21 +992,35 @@ prepare_windows_tokenizer() (
 # bundle is copied next to the embed directive before the link; that copy is a
 # build product and stays out of version control.
 prepare_web_bundle() {
+    local variant="${1:-server}"
     local dist="$PROJECT_ROOT/web/dist"
+    local npm_script="build"
+    local label="web/dist"
+    if [ "$variant" = "desktop" ]; then
+        dist="$PROJECT_ROOT/web/dist-desktop"
+        npm_script="build:desktop"
+        label="web/dist-desktop"
+    fi
     local target="$PROJECT_ROOT/internal/webui/dist"
 
-    if [ ! -f "$dist/index.html" ]; then
-        if [ -n "${RAGFLOW_SKIP_WEB:-}" ]; then
-            echo -e "${RED}Error: web/dist is missing and RAGFLOW_SKIP_WEB is set.${NC}" >&2
-            echo "  Run 'cd web && npm run build' first, or unset RAGFLOW_SKIP_WEB." >&2
+    # RAGFLOW_SKIP_WEB is an explicit opt-out (e.g. iterating on Go only after
+    # intentionally building the bundle yourself). Without it we ALWAYS rebuild
+    # from current sources: reusing a pre-existing dist/index.html silently
+    # embeds stale routes/menus from an older branch or earlier build.
+    if [ -n "${RAGFLOW_SKIP_WEB:-}" ]; then
+        if [ ! -f "$dist/index.html" ]; then
+            echo -e "${RED}Error: $label is missing and RAGFLOW_SKIP_WEB is set.${NC}" >&2
+            echo "  Run 'cd web && npm run $npm_script' first, or unset RAGFLOW_SKIP_WEB." >&2
             return 1
         fi
-        build_web_bundle || return 1
+    else
+        rm -rf "$dist"
+        build_web_bundle "$npm_script" "$dist" || return 1
     fi
 
     rm -rf "$target"
     cp -R "$dist" "$target" || return 1
-    echo -e "${GREEN}✓ Web bundle embedded: $(du -sh "$target" | cut -f1) from web/dist${NC}"
+    echo -e "${GREEN}✓ Web bundle embedded: $(du -sh "$target" | cut -f1) from $label${NC}"
 }
 
 # Vite needs Node 18+, which is not always the node first on PATH (a 12.x from
@@ -1016,18 +1040,20 @@ detect_node() {
 }
 
 build_web_bundle() {
+    local npm_script="${1:-build}"
+    local check_dist="${2:-$PROJECT_ROOT/web/dist}"
     local node_bin node_version
     if ! node_bin="$(detect_node)"; then
         return 1
     fi
     node_version="$("$node_bin" --version)"
-    echo "Building the web frontend ($node_version) with npm run build"
-    ( cd "$PROJECT_ROOT/web" && PATH="$(dirname "$node_bin"):$PATH" npm run build ) || {
+    echo "Building the web frontend ($node_version) with npm run $npm_script"
+    ( cd "$PROJECT_ROOT/web" && PATH="$(dirname "$node_bin"):$PATH" npm run "$npm_script" ) || {
         echo -e "${RED}Error: the web frontend build failed.${NC}" >&2
         return 1
     }
-    if [ ! -f "$PROJECT_ROOT/web/dist/index.html" ]; then
-        echo -e "${RED}Error: the web build finished without producing web/dist/index.html.${NC}" >&2
+    if [ ! -f "$check_dist/index.html" ]; then
+        echo -e "${RED}Error: the web build finished without producing ${check_dist#"$PROJECT_ROOT/"/}/index.html.${NC}" >&2
         return 1
     fi
 }
@@ -1083,7 +1109,7 @@ build_go_binaries() {
     case ",$tags," in
         *,desktop,*)
             ensure_infinity_embedded_staged || return 1
-            prepare_web_bundle || return 1
+            prepare_web_bundle desktop || return 1
             ;;
     esac
 
@@ -1115,17 +1141,40 @@ build_go_binaries() {
         return 1
     fi
 
-    local strip_flags=()
-    [ -n "$STRIP_SYMBOLS" ] && strip_flags=(-ldflags="-s -w")
+    # Default builds keep DWARF and normal external-link behavior. --strip adds
+    # `-s -w` (remove symbols and DWARF). --release-size is the smaller release
+    # profile: omit DWARF (`-w`, keeping the symbol table and Go's pclntab so
+    # panic stacks, pprof and nm stay useful) and garbage-collect unreachable
+    # native code from the C/C++/Rust static archives in the external link:
+    # ld64 uses -dead_strip, GNU ld (Linux and MinGW on Windows) uses
+    # --gc-sections. Go's own dead-code elimination is unaffected.
+    local go_ldflags=""
+    [ -n "$STRIP_SYMBOLS" ] && go_ldflags="-s -w"
+    if [ -n "$RELEASE_SIZE" ]; then
+        case " $go_ldflags " in
+            *" -w "*) ;;
+            *) go_ldflags="${go_ldflags:+$go_ldflags }-w" ;;
+        esac
+        case "$TARGET_OS" in
+            darwin)
+                go_ldflags="$go_ldflags -extldflags=-Wl,-dead_strip"
+                ;;
+            linux|windows)
+                go_ldflags="$go_ldflags -extldflags=-Wl,--gc-sections"
+                ;;
+        esac
+    fi
+    local build_flags=()
+    [ -n "$go_ldflags" ] && build_flags=(-ldflags="$go_ldflags")
 
     echo "Building RAGFlow $label binary: $cli_out, $server_out"
     set -x
     GOPROXY=${GOPROXY:-https://goproxy.cn,https://proxy.golang.org,direct} CGO_ENABLED=1 \
-        go build -tags "$tags" "${strip_flags[@]}" -o "$cli_out" cmd/ragflow-cli.go
+        go build -tags "$tags" "${build_flags[@]}" -o "$cli_out" cmd/ragflow-cli.go
 
     GOPROXY=${GOPROXY:-https://goproxy.cn,https://proxy.golang.org,direct} CGO_ENABLED=1 \
         CGO_CFLAGS="$CGO_CFLAGS" CGO_LDFLAGS="$CGO_LDFLAGS" \
-        go build -tags "$tags" "${strip_flags[@]}" -o "$server_out" \
+        go build -tags "$tags" "${build_flags[@]}" -o "$server_out" \
         ./cmd
     set +x
 
@@ -1294,6 +1343,68 @@ infinity_embedded_target_dir() {
     esac
 }
 
+# The `rustc-wrapper` a cargo config sets, if that config sets one.
+_cargo_config_rustc_wrapper() {
+    [ -f "$1" ] || return 1
+    local value
+    value="$(sed -n 's/^[[:space:]]*rustc[-_]wrapper[[:space:]]*=[[:space:]]*//p' "$1" | head -1)"
+    [ -n "$value" ] || return 1
+    # A TOML value: quoted, possibly followed by a comment.
+    printf '%s\n' "$value" \
+        | sed -e 's/[[:space:]]*#.*$//' -e "s/^[\"']//" -e "s/[\"']\$//" -e 's/[[:space:]]*$//'
+}
+
+# The `rustc-wrapper` cargo has been told to use but cannot execute, if any.
+#
+# Cargo treats a configured wrapper as required: with the binary absent every
+# build dies at "could not execute process `sccache` (never executed)" before a
+# single crate is compiled. The Infinity checkout pins sccache that way (its
+# .cargo/config.toml explains the cache), so a host that never installed it
+# cannot build the engine at all - although a wrapper only ever accelerates a
+# build. Prints the unusable program; returns 1 when cargo can build as
+# configured.
+_infinity_missing_rustc_wrapper() {
+    local root="$1" configured="" config dir
+    if [ -n "${RUSTC_WRAPPER:-}" ]; then
+        configured="$RUSTC_WRAPPER"
+    else
+        # Cargo merges the config files it finds from the working directory up to
+        # the filesystem root and then $CARGO_HOME, the closest one winning.
+        local candidates=()
+        dir="$root"
+        while :; do
+            candidates+=("${dir}/.cargo/config.toml" "${dir}/.cargo/config")
+            [ "$dir" = "/" ] && break
+            dir="$(dirname "$dir")"
+        done
+        candidates+=("${CARGO_HOME:-$HOME/.cargo}/config.toml" "${CARGO_HOME:-$HOME/.cargo}/config")
+        for config in "${candidates[@]}"; do
+            if configured="$(_cargo_config_rustc_wrapper "$config")" && [ -n "$configured" ]; then
+                break
+            fi
+            configured=""
+        done
+    fi
+    [ -n "$configured" ] || return 1
+    case "$configured" in
+        */*) [ -x "$configured" ] && return 1 ;;
+        *)   command -v "$configured" >/dev/null 2>&1 && return 1 ;;
+    esac
+    printf '%s\n' "$configured"
+}
+
+# `cargo "$@"` in the checkout, dropping a wrapper cargo cannot execute. An
+# empty RUSTC_WRAPPER cancels the config value for this run only, so the
+# checkout and the user's cargo setup stay untouched.
+_infinity_cargo() {
+    local root="$1"; shift
+    if [ -n "$INFINITY_RUSTC_WRAPPER_MISSING" ]; then
+        ( cd "$root" && RUSTC_WRAPPER='' cargo "$@" )
+    else
+        ( cd "$root" && cargo "$@" )
+    fi
+}
+
 # Build crates/embedded-ffi from the checkout. Cargo decides whether anything
 # has to be recompiled (it is a no-op in well under a second), so this is also
 # the freshness check — no mtime heuristic, which the checkout defeats by writing
@@ -1323,13 +1434,21 @@ build_infinity_embedded() {
     # library path.
     print_section "Building Infinity embedded engine (${INFINITY_EMBEDDED_PACKAGE})" >&2
     echo "  checkout: ${root}" >&2
+    INFINITY_RUSTC_WRAPPER_MISSING="$(_infinity_missing_rustc_wrapper "$root")"
+    if [ -n "$INFINITY_RUSTC_WRAPPER_MISSING" ]; then
+        echo -e "${YELLOW}Warning: rustc wrapper '${INFINITY_RUSTC_WRAPPER_MISSING}' is configured but cannot be executed; building without it.${NC}" >&2
+        case "$INFINITY_RUSTC_WRAPPER_MISSING" in
+            */*) ;;
+            *)   echo "  Install it for faster rebuilds (cargo install ${INFINITY_RUSTC_WRAPPER_MISSING}), or leave RUSTC_WRAPPER unset." >&2 ;;
+        esac
+    fi
     local cargo_target_args=()
     if [ -n "$INFINITY_CARGO_TARGET" ]; then
         cargo_target_args=(--target "$INFINITY_CARGO_TARGET")
         echo "  target: ${INFINITY_CARGO_TARGET} (matches the MinGW cgo toolchain)" >&2
     fi
     echo "  cargo build --release -p ${INFINITY_EMBEDDED_PACKAGE} --jobs ${jobs}" >&2
-    ( cd "$root" && cargo build --release -p "$INFINITY_EMBEDDED_PACKAGE" --jobs "$jobs" "${cargo_target_args[@]}" ) >&2 || {
+    _infinity_cargo "$root" build --release -p "$INFINITY_EMBEDDED_PACKAGE" --jobs "$jobs" "${cargo_target_args[@]}" >&2 || {
         echo -e "${RED}Error: cargo build -p ${INFINITY_EMBEDDED_PACKAGE} failed.${NC}" >&2
         echo "  Reproduce it directly:" >&2
         echo "    cd ${root} && cargo build --release -p ${INFINITY_EMBEDDED_PACKAGE} ${cargo_target_args[*]}" >&2
@@ -1451,13 +1570,11 @@ infinity_embedded_lib() {
 # the rest of the desktop binary. Both sides of every pair are the names as they
 # appear in the symbol table, which is what objcopy and machorename rewrite.
 #
-# The engine bundles zstd 1.5.7 (parquet's zstd feature -> zstd-sys); the desktop
-# binary gets zstd 1.4.5 from pebble (cockroachdb/pebble -> DataDog/zstd, compiled
-# by cgo). Both define ZSTD_/HUF_/HIST_/FSE_/POOL_/ZDICT_/ZBUFF_ symbols, and
-# without the rename the linker picks definitions per symbol, so one zstd could
-# allocate a context the other compresses with. Renaming covers definitions and
-# references inside this archive, so the engine keeps calling its own copy — the
-# same approach used to isolate overlapping symbols in the other Rust archives.
+# The engine bundles zstd 1.5.7 (parquet's zstd feature -> zstd-sys), defining
+# ZSTD_/HUF_/HIST_/FSE_/POOL_/ZDICT_/ZBUFF_ symbols. Renaming them covers
+# definitions and references inside this archive, so the engine keeps calling
+# its own copy even if another library in the link carries a C zstd — the same
+# approach used to isolate overlapping symbols in the other Rust archives.
 #
 # liboffice_oxide.a and libpdf_oxide.a are the other Rust staticlibs in the link
 # and also define `rust_eh_personality`. Linux tolerates that through
@@ -1505,7 +1622,16 @@ _infinity_strip_elf_sections() {
 stage_infinity_analyzer() (
     local archive="$INFINITY_DEV_PREFIX/lib/librag_analyzer.a"
     local stamp dir staged work
+    local rust_prefix="infanalyzer_"
     stamp="$(stat -c '%s-%Y' "$archive" 2>/dev/null || stat -f '%z-%m' "$archive")" || return 1
+    # The analyzer and engine in infinity-dev contain the same std object.
+    # Giving its personality two names forces ld64 to pull both copies and
+    # duplicate the rest of std. Keep custom engines independent.
+    if [[ "$TARGET_OS" == darwin && ( ( -z "$INFINITY_EMBEDDED_LIB" && -z "$INFINITY_DIR" ) ||
+          "$INFINITY_EMBEDDED_LIB" -ef "$INFINITY_DEV_PREFIX/lib/libinfinity_embedded.a" ) ]]; then
+        rust_prefix="$INFINITY_EMBEDDED_RUST_PREFIX"
+        stamp="${rust_prefix}${stamp}"
+    fi
     dir="$PROJECT_ROOT/.cache/infinity-analyzer/$INFINITY_VERSION/$TARGET_OS-$TARGET_ARCH/v1-$stamp"
     staged="$dir/librag_analyzer.a"
     if [ ! -f "$staged" ]; then
@@ -1515,8 +1641,7 @@ stage_infinity_analyzer() (
         cp "$archive" "$work/librag_analyzer.a" || return 1
         chmod u+w "$work/librag_analyzer.a" || return 1
         if [ "$TARGET_OS" = "darwin" ]; then
-            # ld64 needs a private Rust personality symbol for each archive.
-            printf '%s\n' '_rust_eh_personality _infanalyzer_rust_eh_personality' > "$work/rename.map"
+            printf '_rust_eh_personality _%srust_eh_personality\n' "$rust_prefix" > "$work/rename.map"
             rename_archive_symbols "$work/librag_analyzer.a" "$work/rename.map" || return 1
         else
             _infinity_strip_elf_sections "$work/librag_analyzer.a" || return 1
@@ -1654,20 +1779,19 @@ ensure_infinity_embedded_staged() {
     link_flag="$(native_path "$INFINITY_EMBEDDED_LINK_FLAG")"
     case " ${CGO_LDFLAGS} " in
         *" ${link_flag} "*) ;;
-        *) export CGO_LDFLAGS="$CGO_LDFLAGS ${link_flag}" ;;
+        *)
+            export CGO_LDFLAGS="$CGO_LDFLAGS ${link_flag}"
+            # The engine archive carries C++ objects (RocksDB's Windows port), and
+            # GNU ld resolves an archive's undefined symbols only against the
+            # libraries that follow it. The C++ runtime group setup_cgo_env adds
+            # sits ahead of this archive, so repeat it here; a static archive is
+            # only pulled for symbols still undefined, so the second group costs
+            # nothing.
+            if [ "$TARGET_OS" = "windows" ]; then
+                export CGO_LDFLAGS="$CGO_LDFLAGS -static-libgcc -Wl,-Bstatic -lstdc++ -lwinpthread -Wl,-Bdynamic"
+            fi
+            ;;
     esac
-    # ld64 encodes compact unwind for at most three personality routines, and the
-    # static engine is a third Rust archive in the link: each brings its own
-    # rust_eh_personality, next to libc++'s __gxx_personality_v0. Dropping the
-    # compact table leaves every object's __eh_frame in place, so unwinding and
-    # backtraces still work; only the encoded short form is gone. Linux has no
-    # such limit and keeps its defaults.
-    if [ "$(uname -s)" = "Darwin" ]; then
-        case " ${CGO_LDFLAGS} " in
-            *" -Wl,-no_compact_unwind "*) ;;
-            *) export CGO_LDFLAGS="$CGO_LDFLAGS -Wl,-no_compact_unwind" ;;
-        esac
-    fi
 }
 
 # Print the path of a libpdf_oxide.a that links next to liboffice_oxide.a on
@@ -1946,7 +2070,12 @@ setup_cgo_env() {
             export CGO_LDFLAGS="$CGO_LDFLAGS -lm -lpthread -ldl -lrt -lgcc_s -lutil -lc"
             ;;
         Darwin)
+            # office_oxide, pdf_oxide and the Infinity analyzer each bring a
+            # Rust personality routine. With libc++ that exceeds ld64's limit
+            # of three for compact unwind, even in normal server and test
+            # links. Keep __eh_frame for unwinding.
             export CGO_LDFLAGS="$CGO_LDFLAGS \
+                -Wl,-no_compact_unwind \
                 -framework CoreGraphics -framework CoreFoundation \
                 -framework Security -framework SystemConfiguration \
                 -framework Foundation \
@@ -2051,10 +2180,7 @@ run_native_integration_tests() {
       go test -tags "cgo static integration fetch_testdata${EXTRA_TAGS_SPACE}" -race -count=1 \
       ./internal/deepdoc/parser/pdf/inference/native_analyzer/... )
 
-    # EE build extensions hook (build_ee.sh, sourced near the top of this
-    # script). Guarded so an empty/absent build_ee.sh is a safe no-op on the
-    # OSS path; the EE build defines run_ee_native_integration_tests to run its
-    # own native integration/parity tests at this point.
+    # Optional hook for additional native integration tests.
     if declare -F run_ee_native_integration_tests >/dev/null 2>&1; then
         run_ee_native_integration_tests
     fi
@@ -2077,6 +2203,13 @@ run_go_tests_tagged() {
     if [ "$#" -eq 0 ]; then
         set -- ./...
     fi
+    # The integration job publishes MinIO on the runner's Docker host.
+    # Keep requests to that local port out of the runner's HTTP proxy.
+    if [[ "$tags" == "integration" && "${RAGFLOW_MINIO_HOST:-}" =~ ^host\.docker\.internal:[0-9]+$ ]]; then
+        local no_proxy_hosts="${NO_PROXY:-${no_proxy:-}}"
+        local -x NO_PROXY="${no_proxy_hosts:+$no_proxy_hosts,}$RAGFLOW_MINIO_HOST"
+    fi
+
     GOPROXY=${GOPROXY:-https://goproxy.cn,https://proxy.golang.org,direct} CGO_ENABLED=1 \
         CGO_CFLAGS="$CGO_CFLAGS" CGO_LDFLAGS="$CGO_LDFLAGS" \
         go test -tags "${tags} static${EXTRA_TAGS_SPACE}" -count=1 "$@"
@@ -2128,7 +2261,7 @@ OPTIONS:
                     bin/ragflow-desktop-cli. On Linux/macOS, the embedded
                     engine comes from the versioned infinity-dev package.
                     Same entry points as the server build,
-                    compiled with the `desktop` tag so the cache (pebbis),
+                    compiled with the `desktop` tag so the cache (Ratis),
                     message queue (JetStream), object store (S3 gateway),
                     metadata store (SQLite) and document engine (embedded
                     Infinity) are the process itself. These names never collide
@@ -2161,8 +2294,12 @@ OPTIONS:
     --check-ort-version  Verify the ONNX Runtime native version is declared
                     consistently across all sources (exit 1 on mismatch).
     --run, -r       Build and run the server
+    --release-size  Smaller release binaries: omit DWARF (-w) and dead-strip
+                    native static archives in the external link (ld64
+                    -dead_strip on macOS; GNU ld --gc-sections on Linux and
+                    Windows).
     --strip, -s     Strip debug symbols from Go binaries (-ldflags="-s -w")
-                    (disabled by default, useful for smaller production binaries)
+                    (disabled by default; can be combined with --release-size)
     --help, -h      Show this help message
 
 EXAMPLES:
@@ -2191,7 +2328,7 @@ DEPENDENCIES:
     - Rust/cargo: required when building Infinity from a source checkout.
 
 ENVIRONMENT:
-    RAGFLOW_GO_TAGS=ee      # build the enterprise sources
+    RAGFLOW_GO_TAGS=...     # extra Go build and test tags
     RAGFLOW_CMAKE_ARGS=...  # extra configure flags for the Windows tokenizer
 
     # The binaries look for analyzer dictionaries at bin/resource.
@@ -2216,6 +2353,7 @@ main() {
     for arg in "$@"; do
         case "$arg" in
             --strip|-s) STRIP_SYMBOLS="1" ;;
+            --release-size) RELEASE_SIZE="1" ;;
             *) args+=("$arg") ;;
         esac
     done

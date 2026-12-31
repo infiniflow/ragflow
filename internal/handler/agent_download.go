@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 // Gap A — `GET /api/v1/agents/download`.
 //
 // Reads the authenticated caller's downloads bucket and streams the selected
@@ -58,11 +60,10 @@ func (h *AgentHandler) DownloadAgentFile(c *gin.Context) {
 	}
 
 	// Sanitize the Content-Disposition value to prevent header
-	// injection (security review H2). The Go net/http layer rejects
-	// CR/LF in header values, but we sanitize at the source so we
-	// don't rely on the implicit defense. `filepath.Base` strips any
-	// path elements; url.PathEscape produces an RFC 5987 filename*=
-	// value.
+	// injection. The Go net/http layer rejects CR/LF in header values,
+	// but we sanitize at the source so we don't rely on the implicit
+	// defense. `filepath.Base` strips any path elements;
+	// url.PathEscape produces an RFC 5987 filename*= value.
 	safe := filepath.Base(fileID)
 	if safe == "" || safe == "." || safe == "/" || strings.ContainsAny(safe, "\r\n\"") {
 		common.RespondError(c, common.CodeArgumentError, "invalid file id.")

@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package parser
@@ -20,25 +20,16 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/xuri/excelize/v2"
 )
 
 type XLSXParser struct {
-	textOnly                       bool
-	ParseMethod                    string
-	TCADPAPIServer                 string
-	TCADPAPIKey                    string
-	TCADPTableResultType           string
-	TCADPMarkdownImageResponseType string
+	textOnly bool
 }
 
 func NewXLSXParser(_ string) (*XLSXParser, error) {
-	return &XLSXParser{
-		TCADPTableResultType:           "1",
-		TCADPMarkdownImageResponseType: "1",
-	}, nil
+	return &XLSXParser{}, nil
 }
 
 func (p *XLSXParser) String() string {
@@ -49,60 +40,12 @@ func (p *XLSXParser) ConfigureFromSetup(setup map[string]any) {
 	if p == nil || setup == nil {
 		return
 	}
-	if v, ok := setup["parse_method"].(string); ok && v != "" {
-		p.ParseMethod = v
-	}
 	deprecatedChunkRows(setup, p.String())
-	if v, ok := setup["tcadp_apiserver"].(string); ok && v != "" {
-		p.TCADPAPIServer = v
-	}
-	if v, ok := setup["tcadp_api_key"].(string); ok {
-		p.TCADPAPIKey = v
-	}
-	if v, ok := setup["table_result_type"].(string); ok && v != "" {
-		p.TCADPTableResultType = v
-	}
-	if v, ok := setup["markdown_image_response_type"].(string); ok && v != "" {
-		p.TCADPMarkdownImageResponseType = v
-	}
-}
-
-func normalizeXLSXParseMethod(raw string) string {
-	method := strings.ToLower(strings.TrimSpace(raw))
-	if method == "tcadp parser" || method == "tcadp" {
-		return "tcadp"
-	}
-	// "deepdoc" / "deepdoc parser" is the default spreadsheet parse_method
-	// (see schema.ParserParam.Defaults and the matching Python ParserParam),
-	// and the DSL templates ship "DeepDOC". Normalize to "" so the default
-	// Excelize/CSV path is taken by all three spreadsheet parsers, mirroring
-	// rag/flow/parser/parser.py:_spreadsheet which only special-cases
-	// "tcadp parser" and routes every other value to the default parser.
-	if method == "deepdoc" || method == "deepdoc parser" {
-		return ""
-	}
-	return method
 }
 
 func (p *XLSXParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
 	if err := checkWPSLicense(ctx, filename); err != nil {
 		return ParseResult{Err: err}
-	}
-	method := normalizeXLSXParseMethod(p.ParseMethod)
-	switch method {
-	case "tcadp":
-		return parseWithTCADP(
-			ctx, filename, data, "XLSX",
-			p.TCADPAPIServer, p.TCADPAPIKey,
-			p.TCADPTableResultType, p.TCADPMarkdownImageResponseType,
-		)
-	case "", "excelize":
-		// Continue with the local Excelize parser.
-	default:
-		// PDF-specific methods like "DeepDOC" / "PaddleOCR" / "MinerU"
-		// are meaningless for XLSX; treat them as the default excelize path,
-		// matching Python's behaviour where parse_method is irrelevant
-		// for spreadsheet processing.
 	}
 
 	var sink *officeMediaSink
@@ -149,7 +92,9 @@ func (p *XLSXParser) ParseWithResult(ctx context.Context, filename string, data 
 }
 
 func parseXLSXBytes(data []byte, sink *officeMediaSink) ([]map[string]any, []string, int, error) {
-	f, err := excelize.OpenReader(bytes.NewReader(data))
+	// Built-in short dates (numFmtId 14, 22) follow the reader's locale;
+	// excelize otherwise prints "mm-dd-yy", a two-digit year in US order.
+	f, err := excelize.OpenReader(bytes.NewReader(data), excelize.Options{ShortDatePattern: "yyyy-mm-dd"})
 	if err != nil {
 		return nil, nil, 0, fmt.Errorf("open XLSX: %w", err)
 	}

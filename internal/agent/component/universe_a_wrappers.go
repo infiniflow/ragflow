@@ -28,6 +28,7 @@ import (
 	"maps"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"ragflow/internal/agent/runtime"
@@ -64,10 +65,8 @@ func anySlice(v any) []any {
 	}
 }
 
-// retrievalParams mirrors the Python RetrievalParam shape: the
-// values the canvas node declares at build time, applied as
-// defaults to the per-invocation RetrievalRequest. The fields are
-// the same the Python agent/component/retrieval.py exposes.
+// retrievalParams holds the values the canvas node declares at build
+// time, applied as defaults to the per-invocation RetrievalRequest.
 type retrievalParams struct {
 	Query                    string
 	KbIDs                    []string
@@ -81,7 +80,6 @@ type retrievalParams struct {
 	EmptyResponse            string
 	CrossLanguages           []string
 	Highlight                bool
-	UseKG                    bool
 	MetaDataFilter           map[string]any
 	RetrievalFrom            string
 }
@@ -89,8 +87,7 @@ type retrievalParams struct {
 // parseRetrievalParams reads the v1 DSL node params for Retrieval.
 // Unknown keys are ignored; nil/empty/missing-key inputs yield a
 // zero-value retrievalParams which the tool layer treats as
-// "default everything". This matches Python's
-// component.retrieval.RetrievalParam.__init__ tolerance.
+// "default everything".
 func parseRetrievalParams(params map[string]any) retrievalParams {
 	out := retrievalParams{}
 	if params == nil {
@@ -140,9 +137,6 @@ func parseRetrievalParams(params map[string]any) retrievalParams {
 	if v, ok := params["highlight"].(bool); ok {
 		out.Highlight = v
 	}
-	if v, ok := params["use_kg"].(bool); ok {
-		out.UseKG = v
-	}
 	if v, ok := params["meta_data_filter"].(map[string]any); ok {
 		out.MetaDataFilter = maps.Clone(v)
 	}
@@ -179,7 +173,6 @@ func (c *retrievalComponent) Inputs() map[string]string {
 		"query":       "Natural-language search query.",
 		"dataset_ids": "Optional list of dataset IDs to restrict the search to (overrides node-level kb_ids).",
 		"top_n":       "Maximum chunks to return (default 8, overrides node-level top_n).",
-		"use_kg":      "GraphRAG toggle (returns ErrKGRetrievalServiceMissing until a kg adapter is registered).",
 	}
 }
 
@@ -203,8 +196,13 @@ func (c *retrievalComponent) Outputs() map[string]string {
 func (c *retrievalComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
 	merged := c.applyDefaults(inputs)
 	normalizeLegacyRetrievalInputs(ctx, db, merged)
+	entries, err := resolveDatasetVariables(ctx, db, merged)
+	if err != nil {
+		return nil, fmt.Errorf("agent: Retrieval: %w", err)
+	}
+	ctx = agenttool.WithDatasetEntries(ctx, entries)
 	if err := checkCanvasRetrievalDependencies(ctx, db, merged); err != nil {
-		return nil, fmt.Errorf("agent Retrieval dependency permission: %w", err)
+		return nil, fmt.Errorf("agent Retrieval dependency permission: %w", agenttool.NameDatasetEntries(err, entries))
 	}
 	query, _ := merged["query"].(string)
 	if state, err := runtime.GetStateFromContext(ctx); err == nil && state != nil {
@@ -243,6 +241,58 @@ func (c *retrievalComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 
 	return normalizeRetrievalOutputs(parseToolEnvelope(out)), nil
 
+}
+
+// resolveDatasetVariables replaces the variables in a node's dataset selection
+// with the IDs of the datasets they hold, so that the permission check and the
+// search see the same datasets. The editor stores a dataset as its ID, so an
+// entry in variable form is never a dataset name. It returns the variable that
+// each of those IDs came from.
+func resolveDatasetVariables(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]string, error) {
+	retrievalFrom, _ := inputs["retrieval_from"].(string)
+	retrievalFrom = strings.TrimSpace(retrievalFrom)
+	selected, valid := inputs["dataset_ids"].([]string)
+	if items, ok := inputs["dataset_ids"].([]any); ok {
+		selected = toStringSlice(items)
+		valid = len(selected) == len(items)
+	}
+	// Anything but a list of strings is left as is, so that it still fails.
+	if !valid || strings.EqualFold(retrievalFrom, "memory") || !slices.ContainsFunc(selected, agenttool.IsDatasetVariable) {
+		return nil, nil
+	}
+	if state, err := runtime.GetStateFromContext(ctx); err != nil || state == nil || db == nil {
+		return nil, nil
+	}
+	if retrievalFrom == "" {
+		// Blank variables must not turn a dataset selection into a memory search.
+		inputs["retrieval_from"] = "dataset"
+	}
+	datasetIDs := make([]string, 0, len(selected))
+	entries := make(map[string]string, len(selected))
+	seen := make(map[string]struct{}, len(selected))
+	for _, entry := range selected {
+		ids := []string{entry}
+		if agenttool.IsDatasetVariable(entry) {
+			var err error
+			if ids, err = agenttool.ResolveDatasetVariable(ctx, db, entry); err != nil {
+				return nil, err
+			}
+			for _, id := range ids {
+				entries[id] = entry
+			}
+		}
+		for _, id := range ids {
+			// A variable can hold a dataset that is also selected directly.
+			// The search trims IDs, so compare them trimmed.
+			key := strings.TrimSpace(id)
+			if _, ok := seen[key]; !ok {
+				seen[key] = struct{}{}
+				datasetIDs = append(datasetIDs, id)
+			}
+		}
+	}
+	inputs["dataset_ids"] = datasetIDs
+	return entries, nil
 }
 
 func checkCanvasRetrievalDependencies(ctx context.Context, db *gorm.DB, inputs map[string]any) error {
@@ -287,7 +337,7 @@ func (c *retrievalComponent) Stream(_ context.Context, _ *gorm.DB, _ map[string]
 //
 // The tool marshals its envelope with `chunks` tagged omitempty, so a
 // zero-hit search drops the key outright, as does every early-return
-// envelope (empty query, search error, GraphRAG opt-in) and
+// envelope (empty query, search error) and
 // parseToolEnvelope's `_raw` fallback. Without this, a downstream
 // {{<id>@json}} reference dies in ResolveTemplate with "Can't find variable"
 // instead of seeing the empty result set. Emptying the array — rather than
@@ -310,20 +360,18 @@ func normalizeRetrievalOutputs(decoded map[string]any) map[string]any {
 
 // applyDefaults folds the node-level params into the per-call
 // input map. Per-call values always win; node-level values fill
-// the gaps. This mirrors Python's RetrievalParam semantics where
-// the canvas DSL declares the defaults and the runtime input
-// overrides them.
+// the gaps declared in the canvas DSL.
 //
 // v1 → tool field name: the wrapper writes node-level kb_ids
-// (the v1 DSL / Python surface) but the tool's retrievalArgs
-// JSON struct only declares `dataset_ids`. Passing kb_ids
-// through unchanged would silently drop the filter (the tool's
-// json.Unmarshal would never see the key). To avoid that
-// regression, we normalise the merged map here: any `kb_ids`
-// present (whether from defaults or inputs) is copied into
-// `dataset_ids` (unless dataset_ids is already set), and the
-// stale `kb_ids` key is removed so the marshalled payload to
-// the tool carries exactly one canonical name.
+// (the v1 DSL surface) but the tool's retrievalArgs JSON struct
+// only declares `dataset_ids`. Passing kb_ids through unchanged
+// would silently drop the filter (the tool's json.Unmarshal would
+// never see the key). To avoid that regression, we normalise the
+// merged map here: any `kb_ids` present (whether from defaults or
+// inputs) is copied into `dataset_ids` (unless dataset_ids is
+// already set), and the stale `kb_ids` key is removed so the
+// marshalled payload to the tool carries exactly one canonical
+// name.
 func (c *retrievalComponent) applyDefaults(inputs map[string]any) map[string]any {
 	out := make(map[string]any, len(inputs)+8)
 	for k, v := range inputs {
@@ -368,9 +416,6 @@ func (c *retrievalComponent) applyDefaults(inputs map[string]any) map[string]any
 	}
 	if _, ok := out["highlight"]; !ok && c.params.Highlight {
 		out["highlight"] = true
-	}
-	if _, ok := out["use_kg"]; !ok && c.params.UseKG {
-		out["use_kg"] = true
 	}
 	if _, ok := out["meta_data_filter"]; !ok && c.params.MetaDataFilter != nil {
 		out["meta_data_filter"] = maps.Clone(c.params.MetaDataFilter)
@@ -582,16 +627,7 @@ func (c *codeExecComponent) Outputs() map[string]string {
 }
 
 func (c *codeExecComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
-	merged := make(map[string]any, len(c.params)+len(inputs))
-	for k, v := range c.params {
-		merged[k] = v
-	}
-	arguments := asAnyMap(c.params["arguments"])
-	for k, v := range inputs {
-		if _, ok := arguments[k]; !ok {
-			merged[k] = v
-		}
-	}
+	merged := mergeCodeExecInputs(c.params, inputs, runtime.IsComponentDebug(ctx))
 	if rawArgs, ok := merged["arguments"].(map[string]any); ok {
 		state, _ := runtime.GetStateFromContext(ctx)
 		resolvedArgs := resolveCodeExecArguments(rawArgs, merged, state)
@@ -635,6 +671,49 @@ func (c *codeExecComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[
 		return decoded, fmt.Errorf("agent: CodeExec: %w", err)
 	}
 	return decoded, nil
+}
+
+// mergeCodeExecInputs folds per-call inputs onto the node's configured params.
+// Outside single-component debug runs, non-runtime "lang"/"language" hints
+// (such as a dataset's natural language in ingestion pipelines) do not clobber
+// a valid configured runtime language, while valid runtime overrides clear any
+// stale primary "language" key unless a valid "language" input also survived.
+func mergeCodeExecInputs(params, inputs map[string]any, isDebug bool) map[string]any {
+	merged := make(map[string]any, len(params)+len(inputs))
+	for k, v := range params {
+		merged[k] = v
+	}
+	preserveConfiguredLang := !isDebug &&
+		agenttool.NormalizeCodeExecLang(stringParam(params["language"]), stringParam(params["lang"])) != ""
+	arguments := asAnyMap(params["arguments"])
+	acceptedLang := false
+	acceptedLanguage := false
+	for k, v := range inputs {
+		if shouldSkipCodeExecInput(k, v, arguments, preserveConfiguredLang) {
+			continue
+		}
+		merged[k] = v
+		if k == "lang" {
+			acceptedLang = true
+		} else if k == "language" {
+			acceptedLanguage = true
+		}
+	}
+	if acceptedLang && !acceptedLanguage {
+		delete(merged, "language")
+	}
+	return merged
+}
+
+func shouldSkipCodeExecInput(key string, val any, arguments map[string]any, preserveConfiguredLang bool) bool {
+	if _, isScriptArg := arguments[key]; isScriptArg {
+		return true
+	}
+	if !preserveConfiguredLang || (key != "lang" && key != "language") {
+		return false
+	}
+	s, ok := val.(string)
+	return !ok || agenttool.NormalizeCodeExecLang(s, "") == ""
 }
 
 func (c *codeExecComponent) Stream(_ context.Context, _ *gorm.DB, _ map[string]any) (<-chan map[string]any, error) {
@@ -943,7 +1022,8 @@ func codeExecAttachmentSection(idx int, name, mimeType, url string) string {
 	return title + "\n" + codeExecArtifactMarkdown(name, mimeType, url)
 }
 
-// codeExecAttachmentType mirrors Python's _normalize_attachment_type.
+// codeExecAttachmentType normalizes a MIME type or file extension into a
+// short attachment category label.
 func codeExecAttachmentType(name, mimeType string) string {
 	mimeType = strings.ToLower(strings.TrimSpace(mimeType))
 	switch {

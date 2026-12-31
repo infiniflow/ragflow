@@ -35,7 +35,7 @@ The following built-in parsing methods are available:
 - **General**: A general-purpose parsing method suitable for most conventional documents. It identifies document content and creates chunks according to the configured chunking rules.
 - **Q&A**: Designed for data organized as question-answer pairs. Each Q&A pair is treated as an individual chunk.
 - **Manual**: Designed for PDFs with a clear hierarchical section structure, such as product manuals and operation guides. Documents are chunked based on their section structure.
-- **Table**: Designed for structured tabular data such as XLSX and CSV/TXT files. Each row is typically treated as an individual chunk.
+- **Table** supports structured tabular data such as XLSX, CSV, TSV, and TXT files. Use the `.tsv` extension for tab-separated fields, including fields that contain commas. Each row is typically treated as an individual chunk.
 - **Paper**: Designed for PDF papers, research reports, and other academic documents. Documents are chunked based on structural elements such as abstracts, sections, and subsections.
 - **Book**: Designed for DOCX, PDF, and TXT books or other long documents with a chapter-based structure.
 - **Laws**: Designed for legal documents in DOCX, PDF, and TXT formats. Chunk boundaries are identified based on the structural characteristics of legal documents.
@@ -90,16 +90,24 @@ Configure how PDF documents are parsed. You can select a parsing method based on
 
 **Xiaomi-OCR-0 (whole-page OCR).** Serve the checkpoint with [Xiaomi's vLLM or SGLang instructions](https://github.com/xiaomi-research/Xiaomi-OCR-0#readme). Under **Model providers**, add a **XiaomiOCR** instance using the inference server's OpenAI-compatible base URL (for example, `http://ocr:8000/v1`, reachable from RAGFlow). Select the served model as the PDF parsing method in the dataset or pipeline Parser. RAGFlow renders the selected pages and indexes Markdown text, LaTeX formulas, and tables with their source page numbers.
 
-For automatic tenant setup, set `XIAOMI_OCR_SERVER_URL` (or `XIAOMI_OCR_APISERVER`) on the RAGFlow server. This registers `SeerRay-Lab/Xiaomi-OCR-0` when the tenant owner lists providers. For a custom served model name or an endpoint that requires an API key, configure the instance through **Model providers**.
+To use Xiaomi-OCR-0, add a **XiaomiOCR** instance under **Model providers** with the inference server's base URL and select the served model in your Parser. Environment variables no longer register a provider automatically; set the endpoint through **Model providers** for both the default and custom served model names, and for endpoints that require an API key.
+
+**OvisOCR3 (whole-page OCR).** Serve [ATH-MaaS/OvisOCR3](https://huggingface.co/ATH-MaaS/OvisOCR3) (Apache-2.0) with an OpenAI-compatible server such as vLLM. Use a dedicated endpoint with image input and enough context for the page and up to 16,384 output tokens.
+
+1. In **Model providers**, add **OvisOCR3**. Enter a base URL reachable from RAGFlow (for example, `http://ocr:8000/v1`) and a bearer API key if the server requires one.
+2. Select the served model name from `GET /models`. Verification sends a small test image to `POST /chat/completions` using the selected name.
+3. Choose the model as the PDF parsing method or the image OCR model. RAGFlow sends one PNG per selected PDF page or input image (PNG or JPEG). The server receives the document content, so use a trusted endpoint.
+
+Each page returns Markdown with HTML tables and LaTeX formulas. PDF results retain source page numbers. Figure placeholders are removed because the model does not supply the corresponding image files. A truncated response fails the page. Cross-page table reconstruction is outside this mode.
 
 ##### Table Parsing
 
-Select **DeepDOC** or **TCADP Parser** from the **Parser** list to extract table content and structure. Vision models are configured through the shared **Enable vision enhancement** setting above.
+Spreadsheet files use RAGFlow's built-in structured parser. Vision models are configured through the shared **Enable vision enhancement** setting above.
 
 ##### Image Parsing
 
 - **OCR**: Extracts text from images and is enabled by default.
-- **OCR model**: Select **DeepDoc** for local OCR or an available **PaddleOCR** model.
+- **OCR model**: Select **DeepDoc** for local OCR or a configured OCR model such as **PaddleOCR** or **OvisOCR3**.
 - **Enable vision enhancement**: Adds visual descriptions using the shared model and prompt settings above. It can run together with OCR.
 
 Keep OCR or vision enhancement enabled so images can produce searchable text. To turn OCR off, first enable vision enhancement.
@@ -289,15 +297,15 @@ Start with **Processed text**. To use **Questions**, first enable **Auto-questio
 
 **Pipeline** means using a custom **Ingestion Pipeline** as the dataset's parsing method. It is suitable for scenarios that require custom document processing logic or complex processing flows.
 
-Create and publish the pipeline in **Agent > Ingestion pipeline** before applying it to a Dataset. A saved draft alone is not selectable for parsing.
+Create and publish the pipeline in **Studio > Pipeline** before applying it to a Dataset. A saved draft alone is not selectable for parsing.
 
 1. Configure the pipeline, click **Save draft**, and resolve any **Checklist** issues.
 2. Click **Publish** and confirm to create a version.
 3. Open the Dataset's **Configuration > Parsing mode**.
 4. Expand the custom pipeline and select the published version you want to use within the same dropdown. There is no separate Version selector. **No published versions** means you must publish the pipeline first. Entries marked **Built in** can be selected directly.
-5. Click **Save**, then parse a sample document to validate the result.
+5. Click **Save**. If prompted to apply the settings to existing files, choose **Yes** to update them, then reparse a sample document.
 
-The Dataset retains its selected version when another version is published. To apply an update, select the new version in **Parsing mode**, save, and reparse the documents that need the updated processing. Existing chunks are not regenerated automatically.
+Publishing a version does not change the Dataset's selected version. To update existing files, select the new version, save, choose **Yes** when asked to apply the settings, then reparse the files. This replaces file-specific parser settings; **No** keeps them unchanged.
 
 > Note: For pipeline creation, node configuration, and flow orchestration, see [**Ingestion Pipeline**](../agent/ingestion_pipeline/create_ingestion_pipeline.md).
 
@@ -305,7 +313,7 @@ The Dataset retains its selected version when another version is published. To a
 
 Open **Extractor > Metadata > Settings** to configure metadata automatically generated during document parsing. Enable the **Metadata** switch for the settings to take effect during processing. The system supports two types of metadata: **Generation** and **Built-in**. You can configure them separately as needed.
 
-> Note: Changes in **Metadata generation settings** only take effect for newly parsed documents later. They do not automatically update documents that have already completed parsing. To apply the new configuration to existing documents, parse the relevant documents again.
+> To update existing documents, save the Dataset configuration, choose **Yes** when asked to apply parser settings, then reparse the files. This replaces their file-specific parser settings.
 
 #### Generation: Custom Metadata Generation
 

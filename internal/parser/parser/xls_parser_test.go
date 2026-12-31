@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package parser
 
 import (
@@ -10,9 +26,11 @@ import (
 	"image"
 	"image/png"
 	"io"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/xuri/excelize/v2"
 
@@ -20,6 +38,7 @@ import (
 	deepdoctype "ragflow/internal/deepdoc/parser/type"
 	"ragflow/internal/entity"
 	"ragflow/internal/parser/tableutil"
+	"ragflow/internal/utility"
 )
 
 func createTestExcelBytes(t *testing.T) []byte {
@@ -206,6 +225,117 @@ func TestXLSParser_GenuineBIFF8SpreadsheetJSONOutput(t *testing.T) {
 	}
 	if second["sheet_index"] != 2 {
 		t.Fatalf("second sheet_index = %v, want 2", second["sheet_index"])
+	}
+}
+
+func biff8TestUTF16(text string) []byte {
+	var b []byte
+	for _, unit := range utf16.Encode([]rune(text)) {
+		b = binary.LittleEndian.AppendUint16(b, unit)
+	}
+	return b
+}
+
+func TestXLSParser_WorkbookStreamNameIsCaseInsensitive(t *testing.T) {
+	data, err := base64.StdEncoding.DecodeString(genuineBIFF8FixtureBase64)
+	if err != nil {
+		t.Fatalf("decode BIFF8 fixture: %v", err)
+	}
+	want := ItemsToMaps((&XLSParser{}).ParseWithResult(t.Context(), "inventory.xls", data).JSON)
+	if len(want) != 2 {
+		t.Fatalf("fixture items = %d, want 2", len(want))
+	}
+	if got := NormalizeXLSStreamNames(data); &got[0] != &data[0] {
+		t.Error("a workbook with the usual stream name was copied")
+	}
+	if bytes.Count(data, biff8TestUTF16("Workbook")) != 1 {
+		t.Fatal("fixture has no unique Workbook directory entry")
+	}
+
+	for _, name := range []string{"WORKBOOK", "workbook", "WorkBook"} {
+		t.Run(name, func(t *testing.T) {
+			renamed := bytes.Replace(data, biff8TestUTF16("Workbook"), biff8TestUTF16(name), 1)
+			original := bytes.Clone(renamed)
+			if got := tryParseOffice(renamed); got != utility.FileTypeXLS {
+				t.Errorf("tryParseOffice = %q, want %q", got, utility.FileTypeXLS)
+			}
+			res := (&XLSParser{}).ParseWithResult(t.Context(), "inventory.xls", renamed)
+			if res.Err != nil {
+				t.Fatalf("ParseWithResult: %v", res.Err)
+			}
+			if got := ItemsToMaps(res.JSON); !reflect.DeepEqual(got, want) {
+				t.Errorf("items = %v, want %v", got, want)
+			}
+			if !bytes.Equal(renamed, original) {
+				t.Error("parsing modified the caller's bytes")
+			}
+		})
+	}
+}
+
+// A cell can hold the same bytes as a directory entry for a "WORKBOOK" stream:
+// the name, then 18 (the name length) at offset 64 and 2 (a stream) at 66.
+func TestXLSParser_StreamNameNormalizationKeepsCellText(t *testing.T) {
+	text := biff8TestUTF16("WORKBOOK" + strings.Repeat("x", 24) + "\u0012\u0102" + strings.Repeat("y", 30))
+	label := append([]byte{0, 0, 0, 0, 0, 0, byte(len(text) / 2), 0, 1}, text...) // row, column, format, length, UTF-16
+	build := func(padding int) []byte {
+		records := append(biff8TestRecord(0x00ec, make([]byte, padding)), biff8TestRecord(0x0204, label)...)
+		return buildTestBIFF8Workbook(t, []struct {
+			name    string
+			records []byte
+		}{{name: "Data", records: records}})
+	}
+	padding := cfbDirEntrySize - bytes.Index(build(0), text)%cfbDirEntrySize
+	canonical := build(padding)
+	if off := bytes.Index(canonical, text); off%cfbDirEntrySize != 0 {
+		t.Fatalf("cell text starts at %d, want a multiple of %d", off, cfbDirEntrySize)
+	}
+	cell := func(data []byte) string {
+		res := (&XLSParser{}).ParseWithResult(t.Context(), "data.xls", data)
+		if res.Err != nil || len(res.JSON) != 1 {
+			t.Fatalf("ParseWithResult: %d items, error %v", len(res.JSON), res.Err)
+		}
+		return res.JSON[0].ToMap()["table"].(*entity.TableData).Grid[0][0].Text
+	}
+	want := cell(canonical)
+	if !strings.HasPrefix(want, "WORKBOOKxxx") {
+		t.Fatalf("cell = %q, want the text of the label", want)
+	}
+
+	entry := bytes.Index(canonical, biff8TestUTF16("Workbook"))
+	renamed := bytes.Clone(canonical)
+	copy(renamed[entry:], biff8TestUTF16("WORKBOOK"))
+	if !bytes.Equal(NormalizeXLSStreamNames(renamed), canonical) {
+		t.Error("normalization changed more than the name of the workbook stream")
+	}
+	if got := cell(renamed); got != want {
+		t.Errorf("cell = %q, want %q", got, want)
+	}
+}
+
+func TestNormalizeXLSStreamNames_LeavesNestedStoragesAlone(t *testing.T) {
+	canonical, err := base64.StdEncoding.DecodeString(genuineBIFF8FixtureBase64)
+	if err != nil {
+		t.Fatalf("decode BIFF8 fixture: %v", err)
+	}
+	// The fixture's directory has a root, the workbook and two free entries.
+	workbook := bytes.Index(canonical, biff8TestUTF16("Workbook"))
+	storage := canonical[workbook+cfbDirEntrySize : workbook+2*cfbDirEntrySize]
+	nested := canonical[workbook+2*cfbDirEntrySize : workbook+3*cfbDirEntrySize]
+	copy(nested, canonical[workbook:])
+	copy(nested, biff8TestUTF16("WORKBOOK"))
+	copy(storage, biff8TestUTF16("MBD1\x00"))
+	storage[cfbDirNameLength], storage[cfbDirObjectType] = 10, 1
+	binary.LittleEndian.PutUint32(storage[cfbDirChild:], 3)
+	binary.LittleEndian.PutUint32(canonical[workbook+cfbDirRightSibling:], 2)
+
+	if got := NormalizeXLSStreamNames(canonical); &got[0] != &canonical[0] {
+		t.Error("a file was copied because of a stream in a nested storage")
+	}
+	renamed := bytes.Clone(canonical)
+	copy(renamed[workbook:], biff8TestUTF16("WORKBOOK"))
+	if !bytes.Equal(NormalizeXLSStreamNames(renamed), canonical) {
+		t.Error("normalization did not rename the root workbook stream only")
 	}
 }
 
@@ -400,6 +530,58 @@ func buildTestBIFF8Workbook(t *testing.T, sheets []struct {
 	}
 	copy(workbook, stream)
 	return data
+}
+
+func TestXLSParser_IgnoresEmbeddedChartCells(t *testing.T) {
+	// A worksheet chart is a nested BOF...EOF substream whose cached series
+	// values reuse the cell records, numbered from A1.
+	chart := func(text string) []byte {
+		return slices.Concat(
+			biff8TestRecord(0x0809, []byte{0, 6, 0x20, 0}),
+			biff8TestLabel(0, 0, text),
+			biff8TestLabel(5, 3, text),
+			biff8TestRecord(0x000a, nil),
+		)
+	}
+	data := buildTestBIFF8Workbook(t, []struct {
+		name    string
+		records []byte
+	}{
+		{name: "Charts", records: slices.Concat(
+			biff8TestLabel(0, 0, "Fruit"), biff8TestLabel(0, 1, "Count"),
+			biff8TestLabel(1, 0, "Apple"), biff8TestLabel(1, 1, "20"),
+			chart("first"), chart("second"),
+		)},
+		{name: "Plain", records: slices.Concat(
+			biff8TestLabel(0, 0, "City"), biff8TestLabel(1, 0, "Pune"),
+		)},
+	})
+	original := slices.Clone(data)
+
+	p, err := NewXLSParser("")
+	if err != nil {
+		t.Fatalf("NewXLSParser: %v", err)
+	}
+	res := p.ParseWithResult(t.Context(), "charts.xls", data)
+	if res.Err != nil {
+		t.Fatalf("ParseWithResult: %v", res.Err)
+	}
+	want := [][][]string{{{"Fruit", "Count"}, {"Apple", "20"}}, {{"City"}, {"Pune"}}}
+	if len(res.JSON) != len(want) {
+		t.Fatalf("items = %d, want %d", len(res.JSON), len(want))
+	}
+	for i, item := range res.JSON {
+		td, ok := item.ToMap()["table"].(*entity.TableData)
+		if !ok {
+			t.Fatalf("sheet %d has no table: %#v", i+1, item.ToMap())
+		}
+		if got := tableutil.ResolveRows(td, tableutil.RowsTable); !slices.EqualFunc(got, want[i], slices.Equal) {
+			t.Errorf("sheet %d rows = %q, want %q", i+1, got, want[i])
+		}
+	}
+	if !slices.Equal(data, original) {
+		t.Error("parsing modified the caller's bytes")
+	}
 }
 
 func TestXLSParser_PreservesBIFF8MergedCellsAcrossSpacerRows(t *testing.T) {

@@ -1,3 +1,20 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+import { withChunkerImageDefaults } from '@/components/chunker-image-schema';
 import { Button } from '@/components/ui/button';
 import { EnterpriseOperatorForm } from '@/ee/pages/agent/form/enterprise-operator-form';
 import { ParserFormContent } from '@/ee/components/pipeline-operator-content';
@@ -53,8 +70,9 @@ const FormSheet = ({
   readOnly = false,
 }: IModalProps<any> & IProps) => {
   const operatorName: Operator = node?.data.label as Operator;
-  const { clickedToolId, getAgentToolById } = useGraphStore();
+  const { clickedToolId, getAgentToolById, nodes, edges } = useGraphStore();
 
+  const formNode = withChunkerImageDefaults(node, nodes, edges);
   const currentFormMap = FormConfigMap[operatorName];
   const OperatorForm = currentFormMap?.component ?? EnterpriseOperatorForm;
   const isMcp = useIsMcp(operatorName);
@@ -146,7 +164,14 @@ const FormSheet = ({
             >
               <AgentFormContext.Provider value={node}>
                 <ParserFormContent node={node}>
-                  <OperatorForm node={node} key={node?.id}></OperatorForm>
+                  <OperatorForm
+                    node={formNode}
+                    key={
+                      formNode?.data.form?.image_strategy === undefined
+                        ? node?.id
+                        : node?.id + '-images'
+                    }
+                  ></OperatorForm>
                 </ParserFormContent>
               </AgentFormContext.Provider>
             </fieldset>

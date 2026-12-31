@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package parser
 
 import (
@@ -28,6 +44,20 @@ func assertJSONTexts(t *testing.T, res ParseResult, want ...string) {
 		if got[i] != want[i] {
 			t.Errorf("item %d = %q, want %q", i, got[i], want[i])
 		}
+	}
+}
+
+type jsonTextCase struct {
+	name, file, data string
+	want             []string
+}
+
+func runJSONTextCases(t *testing.T, cases []jsonTextCase) {
+	p := NewJSONParser()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assertJSONTexts(t, p.ParseWithResult(context.Background(), tc.file, []byte(tc.data)), tc.want...)
+		})
 	}
 }
 
@@ -66,16 +96,12 @@ func TestJSONParser_LongJSONLRecord(t *testing.T) {
 // readable. Decoded into a float64 and re-encoded with json.Marshal, an id
 // above 2^53 changed digits and "a < b" became "a \u003c b".
 func TestJSONParser_KeepsValuesAsWritten(t *testing.T) {
-	p := NewJSONParser()
-	cases := []struct {
-		name, file, data string
-		want             []string
-	}{
+	runJSONTextCases(t, []jsonTextCase{
 		{
 			name: "object",
 			file: "a.json",
 			data: `{"id": 12345678901234567890, "price": 1.50, "note": "a < b && c > d"}`,
-			want: []string{`{"id":12345678901234567890,"note":"a < b && c > d","price":1.50}`},
+			want: []string{`{"id":12345678901234567890,"price":1.50,"note":"a < b && c > d"}`},
 		},
 		{
 			name: "array",
@@ -89,12 +115,33 @@ func TestJSONParser_KeepsValuesAsWritten(t *testing.T) {
 			data: "{\"id\": 12345678901234567890}\n{\"html\": \"<b>x</b>\"}\n",
 			want: []string{`{"id":12345678901234567890}`, `{"html":"<b>x</b>"}`},
 		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			assertJSONTexts(t, p.ParseWithResult(context.Background(), tc.file, []byte(tc.data)), tc.want...)
-		})
-	}
+	})
+}
+
+// Object members keep the order the file wrote them in. Decoded into a Go map
+// and re-encoded, every object came out sorted by key: "name" after
+// "dependencies" in a package.json, "answer" before "question" in a record.
+func TestJSONParser_KeepsObjectKeyOrder(t *testing.T) {
+	runJSONTextCases(t, []jsonTextCase{
+		{
+			name: "object file",
+			file: "package.json",
+			data: "{\n  \"name\": \"my-app\",\n  \"version\": \"1.0.0\",\n  \"contributors\": [{\"name\": \"Ann\", \"email\": \"ann@example.com\"}],\n  \"dependencies\": {\"react\": \"^19.0.0\", \"axios\": \"^1.7.0\"}\n}\n",
+			want: []string{`{"name":"my-app","version":"1.0.0","contributors":[{"name":"Ann","email":"ann@example.com"}],"dependencies":{"react":"^19.0.0","axios":"^1.7.0"}}`},
+		},
+		{
+			name: "array records",
+			file: "faq.json",
+			data: `[{"question": "如何安装？", "answer": "使用 Docker。"}, {"title": "Zeta", "id": 1}]`,
+			want: []string{`{"question":"如何安装？","answer":"使用 Docker。"}`, `{"title":"Zeta","id":1}`},
+		},
+		{
+			name: "lines with cut-off records",
+			file: "people.jsonl",
+			data: "{\"age\": 30, \"name\": \"alice\"}\n{\"id\": 1, \"name\": \"bob\", \"id\": 2}\n[1, 2\n{\"q\": \"x\", \"a\": \"y\"}\n{\"cut\": 1",
+			want: []string{`{"age":30,"name":"alice"}`, `{"id":2,"name":"bob"}`, `{"q":"x","a":"y"}`},
+		},
+	})
 }
 
 // Files saved by Windows editors and Excel start with a UTF-8 BOM. The shape
@@ -198,13 +245,13 @@ func TestJSONParser_PrettyPrintedStream(t *testing.T) {
 			name:     "json file",
 			filename: "people.json",
 			input:    stream,
-			want:     []string{`{"age":30,"name":"alice"}`, `{"age":41,"name":"bob"}`},
+			want:     []string{`{"name":"alice","age":30}`, `{"name":"bob","age":41}`},
 		},
 		{
 			name:     "jsonl file",
 			filename: "people.jsonl",
 			input:    stream,
-			want:     []string{`{"age":30,"name":"alice"}`, `{"age":41,"name":"bob"}`},
+			want:     []string{`{"name":"alice","age":30}`, `{"name":"bob","age":41}`},
 		},
 		{
 			name:     "values of any type",

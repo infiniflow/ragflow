@@ -22,10 +22,12 @@ import { cn } from '@/lib/utils';
 import { formatDate } from '@/utils/date';
 import { lowerFirst } from 'lodash';
 import { Trash2 } from 'lucide-react';
+import { type MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 
 export type IGenerateLogButtonProps = {
   finish_at: string;
+  finish_time?: number;
   task_id: string;
 };
 
@@ -42,7 +44,7 @@ export type IGenerateLogProps = IGenerateLogButtonProps & {
 
 export function GenerateLogButton(props: IGenerateLogProps) {
   const { t } = useTranslation();
-  const { message, finish_at, type, onDelete } = props;
+  const { message, finish_at, finish_time, type, onDelete } = props;
 
   const { handleUnbindTask } = useUnBindTask();
 
@@ -107,20 +109,23 @@ export function GenerateLogButton(props: IGenerateLogProps) {
       className={cn('flex bg-bg-card rounded-md py-1 px-3', props.className)}
     >
       <div className="flex items-center justify-between w-full">
-        {finish_at && (
+        {(finish_time ?? finish_at) && (
           <>
             <div>
               {message || t('knowledgeDetails.generatedOn')}
-              {formatDate(finish_at)}
+              {formatDate(finish_time ?? finish_at)}
             </div>
-            <Trash2
-              size={14}
-              className="cursor-pointer"
-              onClick={(e) => {
+            <Button
+              variant="delete"
+              size="auto"
+              className="p-0"
+              onClick={(e: MouseEvent<HTMLButtonElement>) => {
                 handleDelete();
                 e.stopPropagation();
               }}
-            />
+            >
+              <Trash2 className="size-3.5" />
+            </Button>
           </>
         )}
         {!finish_at && <div>{t('knowledgeDetails.notGenerated')}</div>}

@@ -26,6 +26,7 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/service/historycodec"
 	"ragflow/internal/testutil"
 )
 
@@ -66,6 +67,13 @@ func createAgentSessionForDAOTest(t *testing.T, db *gorm.DB, id, agentID, userID
 	if err := NewAPI4ConversationDAO().Create(t.Context(), db, session); err != nil {
 		t.Fatalf("failed to create session %s: %v", id, err)
 	}
+	messages, err := historycodec.ParseConversationHistory(session.ID, session.Message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := InsertConversationMessages(t.Context(), db, apiConversationMessageTable, messages); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func createNamedAgentSessionForDAOTest(t *testing.T, db *gorm.DB, id, agentID, userID, name string, message json.RawMessage, updateTime int64) {
@@ -88,6 +96,13 @@ func createNamedAgentSessionForDAOTest(t *testing.T, db *gorm.DB, id, agentID, u
 	if err := NewAPI4ConversationDAO().Create(t.Context(), db, session); err != nil {
 		t.Fatalf("failed to create session %s: %v", id, err)
 	}
+	messages, err := historycodec.ParseConversationHistory(session.ID, session.Message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := InsertConversationMessages(t.Context(), db, apiConversationMessageTable, messages); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func createChatSessionForDAOTest(t *testing.T, db *gorm.DB, id, chatID, name string, updateTime int64) {
@@ -108,6 +123,13 @@ func createChatSessionForDAOTest(t *testing.T, db *gorm.DB, id, chatID, name str
 	}
 	if err := NewChatSessionDAO().Create(t.Context(), db, session); err != nil {
 		t.Fatalf("failed to create chat session %s: %v", id, err)
+	}
+	messages, err := historycodec.ParseConversationHistory(session.ID, session.Message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := InsertConversationMessages(t.Context(), db, conversationMessageTable, messages); err != nil {
+		t.Fatal(err)
 	}
 }
 

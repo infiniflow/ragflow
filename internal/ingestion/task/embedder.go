@@ -72,6 +72,11 @@ type embedder struct {
 	resolve  func(ctx context.Context, tenantID, embdID string) (*models.EmbeddingModel, error)
 }
 
+// NewEmbeddingEncoder uses ingestion's encoder for an already resolved model.
+func NewEmbeddingEncoder(model *models.EmbeddingModel) componentpkg.Embedder {
+	return &embedder{model: model}
+}
+
 func (e *embedder) MaxTokens() int {
 	if e == nil || e.model == nil {
 		return 0
@@ -159,7 +164,7 @@ func (e *embedder) Encode(ctx context.Context, texts []string) ([]componentpkg.E
 	var lastErr error
 	for _, limit := range overLimitLadder(limiter.Limit(maxTokens)) {
 		candidate, own := trimAll(texts, limiter.Counter(), limit)
-		embeds, usage, err := e.embedWithFailover(ctx, candidate)
+		embeds, usage, err := embedBatchWithLimitAdmission(ctx, e.quotaKey(), candidate, e.embedWithFailover)
 		if err == nil {
 			e.recordUsage(cal, calKey, own, usage)
 			return distributeTokenCount(embeds, usage, own), nil
@@ -267,7 +272,9 @@ func (e *embedder) embedWithRetry(ctx context.Context, texts []string) ([]models
 			return nil, 0, cerr
 		}
 		usage := &common.ModelUsage{StartAt: time.Now()}
-		embeds, err = e.model.Embed(ctx, req, config, usage)
+		releaseAdmission := acquireEmbedAdmission(ctx, quota)
+		embeds, err = e.model.Embed(ctx, req, config, usage, models.ModelCallTaskIngestionEmbedding)
+		releaseAdmission(err)
 		if err == nil {
 			return embeds, usage.InputTokens, nil
 		}
@@ -455,7 +462,7 @@ func (e *embedder) encodeIsolating(ctx context.Context, texts []string, limiter 
 			trimmed := counter.TrimToLimit(text, limit)
 			own := counter.Count(trimmed)
 			candidate := []string{trimmed}
-			embeds, usage, err := e.embedWithFailover(ctx, candidate)
+			embeds, usage, err := embedBatchWithLimitAdmission(ctx, e.quotaKey(), candidate, e.embedWithFailover)
 			if err == nil {
 				e.recordUsage(cal, calKey, []int{own}, usage)
 				out[i] = distributeTokenCount(embeds, usage, []int{own})[0]
@@ -819,6 +826,32 @@ func init() {
 				return "", nil
 			}
 			return kb.EmbdID, nil
+		},
+		func(ctx context.Context, tenantID, embdID string) (*models.EmbeddingModel, error) {
+			embeddingModel, err := modelFactory.NewEmbeddingModel(permission.WithTenantID(ctx, tenantID), embdID)
+			if err != nil {
+				return nil, err
+			}
+			return embeddingModel, nil
+		},
+	)
+
+	// Memory pipelines have no kb_id: the Tokenizer passes the memory id and the
+	// embedder is resolved from that memory's own embd_id. Same factory, same
+	// model provider — only the id lookup differs.
+	componentpkg.DefaultMemoryEmbedderResolver = newEmbedderResolver(
+		func(ctx context.Context, memoryID string) (string, error) {
+			if embedderResolverDB == nil {
+				return "", fmt.Errorf("embedder: resolver not initialized; call task.InitEmbedderResolver(dao.DB) at server startup")
+			}
+			memory, err := dao.NewMemoryDAO().GetByID(ctx, embedderResolverDB, memoryID)
+			if err != nil {
+				return "", err
+			}
+			if memory == nil {
+				return "", nil
+			}
+			return memory.EmbdID, nil
 		},
 		func(ctx context.Context, tenantID, embdID string) (*models.EmbeddingModel, error) {
 			embeddingModel, err := modelFactory.NewEmbeddingModel(permission.WithTenantID(ctx, tenantID), embdID)

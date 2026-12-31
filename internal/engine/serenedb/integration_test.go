@@ -1,5 +1,3 @@
-//go:build integration
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -16,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build integration
+
 // This end-to-end test drives the engine against a real SereneDB. It is
 // skipped unless SERENEDB_TEST_DSN points at a live instance (>= 26.07.4), so
 // the default test run stays pure and CI-safe. To run it:
@@ -29,6 +29,7 @@ package serenedb
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -324,5 +325,24 @@ func TestIntegrationMetadata(t *testing.T) {
 	}
 	if after["author"] != "bob" {
 		t.Errorf("DeleteMetadataKeys must keep author, got %v", after)
+	}
+}
+
+func TestIntegrationRunSQLBoundsUnboundedQueries(t *testing.T) {
+	e := liveEngine(t)
+	defer e.Close()
+	ctx := t.Context()
+
+	var query strings.Builder
+	query.WriteString("SELECT 1 AS value")
+	for range runSQLDefaultLimit + 5 {
+		query.WriteString(" UNION ALL SELECT 1 AS value")
+	}
+	rows, err := e.RunSQL(ctx, query.String()+" LIMIT ALL", "json")
+	if err != nil {
+		t.Fatalf("RunSQL LIMIT ALL: %v", err)
+	}
+	if len(rows) != runSQLDefaultLimit {
+		t.Fatalf("RunSQL LIMIT ALL returned %d rows, want %d", len(rows), runSQLDefaultLimit)
 	}
 }

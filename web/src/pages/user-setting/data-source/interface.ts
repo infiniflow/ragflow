@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-import { RunningStatus } from '@/constants/knowledge';
+import { RunningStatus, RunningStatusOld } from '@/constants/knowledge';
 import { DataSourceKey } from './constant';
 
 export interface IDataSorceInfo {
@@ -27,6 +27,7 @@ export interface IDataSorceInfo {
 export type IDataSource = IDataSourceBase & {
   config: any;
   indexing_start: null | string;
+  indexing_start_time?: number;
   input_type: string;
   prune_freq: number;
   refresh_freq: number;
@@ -54,11 +55,12 @@ export interface IDataSourceLog {
   new_docs_indexed: number;
   prune_freq?: number;
   refresh_freq?: number;
-  status: RunningStatus;
+  status: RunningStatus | RunningStatusOld;
   task_type?: string;
-  time_started?: string | null;
+  time_started?: number | null;
   total_docs_indexed?: number;
   update_date: string;
+  update_time?: number;
 }
 
 interface IDataSourceInfoItem {

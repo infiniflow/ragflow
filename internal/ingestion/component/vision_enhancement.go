@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 // Package component — vision media enhancement: enriches parsed JSON items
@@ -41,6 +41,7 @@ import (
 	pdflayout "ragflow/internal/deepdoc/parser/pdf/layout"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
+	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/progress"
 	"ragflow/internal/parser/parser"
 	"ragflow/internal/rag/prompts"
@@ -76,56 +77,6 @@ func visionChatTimeout() time.Duration {
 		return time.Duration(n) * time.Second
 	}
 	return defaultVisionChatTimeout
-}
-
-// backendDescribedKey marks items whose text already carries a backend-provided
-// vision description (MinerU folds vlm_description into text). The vision
-// enhancement collector skips such items to avoid appending a second model
-// description and spending an extra VLM call. The key is stripped before the
-// result leaves the Parser component so it never reaches the chunker or index.
-const backendDescribedKey = "_backend_described"
-
-func isBackendDescribed(m map[string]any) bool {
-	v, _ := m[backendDescribedKey].(bool)
-	return v
-}
-
-// stripBackendDescribedResult removes the transient backend-description marker
-// from every item. Enhancement skips marked items, but the marker must not leak
-// to the chunker when enhancement is disabled or bails out early.
-func stripBackendDescribedResult(result parser.ParseResult) parser.ParseResult {
-	if len(result.JSON) == 0 {
-		return result
-	}
-	needsStrip := false
-	for _, item := range result.JSON {
-		if item == nil {
-			continue
-		}
-		if _, ok := item.ToMap()[backendDescribedKey]; ok {
-			needsStrip = true
-			break
-		}
-	}
-	if !needsStrip {
-		return result
-	}
-	stripped := make([]parser.DocItem, 0, len(result.JSON))
-	for _, item := range result.JSON {
-		if item == nil {
-			continue
-		}
-		m := item.ToMap()
-		if _, ok := m[backendDescribedKey]; !ok {
-			stripped = append(stripped, item)
-			continue
-		}
-		cloned := maps.Clone(m)
-		delete(cloned, backendDescribedKey)
-		stripped = append(stripped, parser.DocItemFromMap(cloned))
-	}
-	result.JSON = stripped
-	return result
 }
 
 // isUsableVisionImage checks the encoded size and rejects raster dimensions
@@ -209,15 +160,15 @@ func maybeDispatchVisionEnhancement(
 	// Only enhance successful results that carry JSON items. Produced()
 	// replaces the historical OutputFormat != "json" check.
 	if dispatched.Err != nil || len(dispatched.JSON) == 0 {
-		return stripBackendDescribedResult(dispatched), false, nil
+		return dispatched, false, nil
 	}
 
-	tenantID := getStringOr(inputs, "tenant_id", "")
+	tenantID := globals.GlobalOrInput(ctx, inputs, "tenant_id", "")
 	family := resolveParserFamily(fileType)
 	// An explicit enhancement language wins; otherwise captions follow the
 	// knowledge base language, which also drives tokenization. The family
 	// setup's lang is an OCR engine parameter (pdf_vision_dispatch.go), not an
-	// input here — see issue #20727.
+	// input here.
 	language := resolveVisionLanguage(inputs, vision.language)
 
 	// Collect visual resources. Items whose text already
@@ -226,7 +177,7 @@ func maybeDispatchVisionEnhancement(
 	var items []int
 	for i, rawItem := range dispatched.JSON {
 		m := rawItem.ToMap()
-		if isBackendDescribed(m) {
+		if _, enhanced := m["vlm_caption"]; enhanced {
 			continue
 		}
 		if img, _ := m["image"].(string); img != "" {
@@ -238,6 +189,9 @@ func maybeDispatchVisionEnhancement(
 			continue
 		}
 		kd, _ := m["doc_type_kwd"].(string)
+		if kd == "image" && fileType == utility.FileTypePDF && m["media_omitted"] == true {
+			continue
+		}
 		if kd == "image" || kd == "table" {
 			// A page-only position carries no crop region, so it must not
 			// reach the cropper.
@@ -247,7 +201,7 @@ func maybeDispatchVisionEnhancement(
 		}
 	}
 	if len(items) == 0 {
-		return stripBackendDescribedResult(dispatched), false, nil
+		return dispatched, false, nil
 	}
 	// Resolve VLM before materializing image payloads, so disabled or
 	// unavailable enhancement does not spend time loading media. The resolved
@@ -293,7 +247,7 @@ func maybeDispatchVisionEnhancement(
 			}
 		}
 		dispatched.Warnings = append(dispatched.Warnings, warning)
-		return stripBackendDescribedResult(dispatched), false, nil
+		return dispatched, false, nil
 	}
 
 	// Prepare PDF sources outside image admission so slow storage reads do not
@@ -302,7 +256,7 @@ func maybeDispatchVisionEnhancement(
 	cropper, cerr := visionImageCropperFactory(ctx, db, inputs)
 	if cerr != nil {
 		dispatched.Warnings = append(dispatched.Warnings, fmt.Sprintf("vision enhancement skipped: %v", cerr))
-		return stripBackendDescribedResult(dispatched), false, nil
+		return dispatched, false, nil
 	}
 	// Close is invoked explicitly after materialization so the engine and the
 	// source bytes are released while model requests are still in flight. Keep
@@ -478,11 +432,11 @@ func maybeDispatchVisionEnhancement(
 	}
 	wg.Wait()
 	if err := ctx.Err(); err != nil {
-		return stripBackendDescribedResult(dispatched), modified, err
+		return dispatched, modified, err
 	}
 	for _, err := range mediaFailures {
 		if err != nil {
-			return stripBackendDescribedResult(dispatched), modified, fmt.Errorf("vision enhancement: materialize media: %w", err)
+			return dispatched, modified, fmt.Errorf("vision enhancement: materialize media: %w", err)
 		}
 	}
 	w.Report(ctx, 1.0)
@@ -506,20 +460,12 @@ func maybeDispatchVisionEnhancement(
 
 	// Candidate indices are in document order. Build output once so a table's
 	// description can follow it without changing later candidates' indices.
-	// The transient backend-description marker is stripped from every emitted
-	// item so it never reaches the chunker.
 	enhanced := make([]parser.DocItem, 0, len(dispatched.JSON)+len(items))
 	slot := 0
 	decorativeItems := 0
 	for itemIdx, item := range dispatched.JSON {
-		clean := item
-		if m := item.ToMap(); isBackendDescribed(m) {
-			cloned := maps.Clone(m)
-			delete(cloned, backendDescribedKey)
-			clean = parser.DocItemFromMap(cloned)
-		}
 		if slot >= len(items) || items[slot] != itemIdx {
-			enhanced = append(enhanced, clean)
+			enhanced = append(enhanced, item)
 			continue
 		}
 		desc := strings.TrimSpace(descriptions[slot])
@@ -528,21 +474,26 @@ func maybeDispatchVisionEnhancement(
 		if desc == "" {
 			if isDeco {
 				decorativeItems++
-				m := maps.Clone(clean.ToMap())
+				m := maps.Clone(item.ToMap())
 				delete(m, "media_ref")
 				delete(m, "image")
-				clean = parser.DocItemFromMap(m)
+				item = parser.DocItemFromMap(m)
 			}
-			enhanced = append(enhanced, clean)
+			enhanced = append(enhanced, item)
 			continue
 		}
-		m := clean.ToMap()
-		// clean.ToMap may share the underlying map for RawItem; clone before
+		m := item.ToMap()
+		// item.ToMap may share the underlying map for RawItem; clone before
 		// mutating so the source item is never modified in place.
 		m = maps.Clone(m)
 		if table, ok := m["table"].(*entity.TableData); ok && table != nil && m["doc_type_kwd"] == "table" {
-			enhanced = append(enhanced, clean, parser.NewTableNoteItem(m, desc))
+			enhanced = append(enhanced, item, parser.NewTableNoteItem(m, desc))
 		} else {
+			if m["doc_type_kwd"] == "image" {
+				// The presence of vlm_caption marks an enhanced figure, even
+				// when it had no caption. Store the long description only in text.
+				m["vlm_caption"], _ = m["text"].(string)
+			}
 			appendItemText(m, desc)
 			enhanced = append(enhanced, parser.DocItemFromMap(m))
 		}
@@ -651,9 +602,9 @@ func defaultVisionChatInvoker(
 	chatCtx, cancel := context.WithTimeout(ctx, visionChatTimeout())
 	defer cancel()
 	config := &modelModule.ChatConfig{Vision: new(true), Thinking: new(false)}
-	chatModel := modelModule.NewChatModel(driver, &modelName, apiConfig)
+	chatModel := newParserChatModel(chatCtx, driver, modelName, apiConfig)
 	finish := agentruntime.TrackIO(chatCtx, "Parser", "VLM", "operation=vision_enhancement")
-	resp, err := chatModel.ChatWithMessages(chatCtx, messages, config, nil)
+	resp, err := chatModel.ChatWithMessages(chatCtx, messages, config, nil, modelModule.ModelCallTaskVisionEnhancement)
 	finish()
 	return resp, err
 }
@@ -811,7 +762,8 @@ func chatWithModelFailover(
 		},
 		func(ctx context.Context, t *resolvedModelTarget) error {
 			target = t
-			r, invErr := invoker(ctx, t.driver, t.modelName, messages, t.apiConfig)
+			callCtx := withParserModelIdentity(ctx, tenantID, t.modelID)
+			r, invErr := invoker(callCtx, t.driver, t.modelName, messages, t.apiConfig)
 			if invErr == nil {
 				resp = r
 			}

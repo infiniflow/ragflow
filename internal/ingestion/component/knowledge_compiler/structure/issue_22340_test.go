@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package structure
 
 import (
@@ -147,8 +163,8 @@ func (m *issue22340MockChat) Chat(_ context.Context, req common.ChatRequest) (*c
 	}, nil
 }
 
-// TestIssue22340_EndToEndRelationExtraction verifies that the extraction pipeline
-// extracts relations and that FilterOrphanRelations retains them rather than reporting 0 relations.
+// TestIssue22340_EndToEndRelationExtraction verifies that extracted relations
+// reference the entities emitted by the same compiler.
 func TestIssue22340_EndToEndRelationExtraction(t *testing.T) {
 	ctx := context.Background()
 	deps := common.Deps{
@@ -224,17 +240,21 @@ func TestIssue22340_EndToEndRelationExtraction(t *testing.T) {
 		t.Errorf("relation 0 relation_type: got %v, want repairs", relationRows[0].Meta["relation_type"])
 	}
 
-	// Verify FilterOrphanRelations preserves both relations (previously dropped to 0)
-	filtered := common.FilterOrphanRelations(rows)
-	var preservedRelations int
-	for _, p := range filtered {
-		if p.Meta["kind"] == "relation" {
-			preservedRelations++
-		}
-	}
+	assertRelationEndpoints(t, entityRows, relationRows)
+}
 
-	if preservedRelations != 2 {
-		t.Fatalf("FilterOrphanRelations preserved relations: got %d, want 2 (Issue #22340 0 relations bug)", preservedRelations)
+func assertRelationEndpoints(t *testing.T, entityRows, relationRows []common.Product) {
+	t.Helper()
+	names := make(map[string]bool)
+	for _, row := range entityRows {
+		names[common.MetaString(row.Meta, "name")] = true
+	}
+	for _, row := range relationRows {
+		for _, side := range []string{"from", "to"} {
+			if name := common.MetaString(row.Meta, side); name == "" || !names[name] {
+				t.Errorf("unresolved %s endpoint %q in %v", side, name, row.Meta)
+			}
+		}
 	}
 }
 

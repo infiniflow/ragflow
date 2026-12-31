@@ -42,6 +42,7 @@ import (
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
+	"ragflow/internal/ingestion/knowledge_compile"
 	"ragflow/internal/permission"
 	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/service"
@@ -290,6 +291,11 @@ type failingDeleteDocEngine struct {
 }
 
 type generatedCleanupDocEngine struct {
+	collectErr       error
+	failSourceDelete bool
+	scanDeadline     time.Time
+	sourceScans      int
+	scanAfterDelete  bool
 	fakeChatDocEngine
 	deleteCalls      int
 	generatedDeleted bool
@@ -300,7 +306,23 @@ func (e *generatedCleanupDocEngine) ChunkStoreExists(context.Context, string, st
 	return true, nil
 }
 
-func (e *generatedCleanupDocEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+func (e *generatedCleanupDocEngine) Search(ctx context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	if slices.Contains(req.SelectFields, "img_id") || slices.Contains(req.SelectFields, "extra") {
+		e.sourceScans++
+		e.scanAfterDelete = e.generatedDeleted
+		if e.collectErr != nil {
+			return nil, e.collectErr
+		}
+		if e.failSourceDelete {
+			if e.generatedDeleted {
+				return &types.SearchResult{}, nil
+			}
+			e.scanDeadline, _ = ctx.Deadline()
+			parent := map[string]any{"id": "p", "doc_id": "doc-1"}
+			entity.SetChunkImageRefs(parent, []entity.ChunkImageRef{{ImageID: "kb-1-figure"}})
+			return &types.SearchResult{Chunks: []map[string]any{parent, {"id": "child"}}, Total: 2}, nil
+		}
+	}
 	if req.Offset > 0 {
 		return &types.SearchResult{Chunks: nil, Total: 1}, nil
 	}
@@ -312,6 +334,8 @@ func (e *generatedCleanupDocEngine) DeleteChunks(_ context.Context, condition ma
 	if available, ok := condition["available_int"].(int); ok && available == 0 {
 		e.generatedDeleted = true
 		e.generatedCond = condition
+	} else if e.failSourceDelete {
+		return 0, errors.New("source delete failed")
 	}
 	return 1, nil
 }
@@ -358,6 +382,7 @@ func (e *sourceAvailabilityDocEngine) Search(_ context.Context, req *types.Searc
 	e.search = req
 	return &types.SearchResult{Chunks: []map[string]interface{}{
 		{"id": "source-1"},
+		{"id": "retired-toc", "toc_kwd": "toc"},
 		{"id": "tree-1", "compile_kwd": "tree"},
 		// structure stamps its inferred kind verbatim; both are final products.
 		{"id": "struct-1", "compile_kwd": "hypergraph"},
@@ -365,7 +390,7 @@ func (e *sourceAvailabilityDocEngine) Search(_ context.Context, req *types.Searc
 		{"id": "wiki-1", "compile_kwd": "wiki_page"},
 		{"id": "map-1", "compile_kwd": []interface{}{"wiki_map_active"}},
 		{"id": "nav-1", "compile_kwd": "dataset_nav"},
-	}, Total: 7}, nil
+	}, Total: 8}, nil
 }
 
 func (e *sourceAvailabilityDocEngine) UpdateChunks(_ context.Context, condition map[string]interface{}, newValue map[string]interface{}, _, _ string) error {
@@ -527,27 +552,32 @@ func (f *failingDeleteMetadataEngine) SearchMetadata(context.Context, *types.Sea
 	return &types.SearchMetadataResult{}, nil
 }
 
-// setupServiceTestDB initializes an in-memory SQLite database for service tests.
+var serviceTestDBID atomic.Uint64
+
 func setupServiceTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	// Use a cache=shared in-memory database keyed by the test name (same scheme
-	// as setupConcurrentServiceTestDB). An ordinary ":memory:" SQLite database is a
-	// separate database per connection, so the fire-and-forget ingest-log goroutine
-	// opens a second connection that sees an empty schema and fails with "no such
-	// table". cache=shared lets every connection reuse the migrated schema while
-	// still isolating each test by name.
-	dsn := "file:" + strings.ReplaceAll(t.Name(), "/", "_") + "?mode=memory&cache=shared"
+	// The asynchronous ingest log can open a second connection and outlive the
+	// test. Share a schema across its connections. Give each -count run a fresh name.
+	dsn := fmt.Sprintf("file:document-%d?mode=memory&cache=shared", serviceTestDBID.Add(1))
 	return setupServiceTestDBWithDSN(t, dsn)
 }
 
 func setupConcurrentServiceTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	dsn := "file:" + strings.ReplaceAll(t.Name(), "/", "_") + "?mode=memory&cache=shared"
-	return setupServiceTestDBWithDSN(t, dsn)
+	return setupServiceTestDB(t)
 }
 
 func setupServiceTestDBWithDSN(t *testing.T, dsn string) *gorm.DB {
 	t.Helper()
+
+	// NewDocumentService would otherwise bind the process-wide publisher to
+	// this test's database. Only expose Publish so SetScheduler leaves the
+	// worker's claimer alone.
+	if knowledge_compile.DefaultPublisher() == nil {
+		type publisherOnly struct{ knowledge_compile.Publisher }
+		knowledge_compile.SetScheduler(publisherOnly{knowledge_compile.NewFakeScheduler()})
+		t.Cleanup(func() { knowledge_compile.SetScheduler(nil) })
+	}
 
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
 		TranslateError: true,
@@ -575,6 +605,10 @@ func setupServiceTestDBWithDSN(t *testing.T, dsn string) *gorm.DB {
 		&entity.TenantModel{},
 		&entity.UserCanvas{},
 		&entity.API4Conversation{},
+		// UpdateMetadataConfig rewrites the dataset's ontology-model
+		// references in the same transaction as the kb row, so any test that
+		// drives that real entry point needs the table to exist.
+		&entity.DatasetModelRef{},
 		// The metadata write paths record a hand-added field's type here; a test
 		// service without the table would be reading its own inability to type.
 		&entity.DatasetMetadataField{},
@@ -930,6 +964,118 @@ func TestDeleteDocumentFull_Basic(t *testing.T) {
 	}
 }
 
+func TestSharePointRejectsStalePublication(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	if err := db.AutoMigrate(&entity.Connector{}); err != nil {
+		t.Fatal(err)
+	}
+	c := entity.Connector{ID: "sp", Source: "sharepoint", Name: "sp", TenantID: "tenant-1", InputType: "poll", Config: entity.ConnectorConfig{}, ConfigRevision: 2}
+	if err := db.Create(&c).Error; err != nil {
+		t.Fatal(err)
+	}
+	input := service.DocumentUpsertInput{TaskContext: service.SyncTaskContext{Connector: c}}
+	input.TaskContext.Connector.ConfigRevision = 1
+	writes := 0
+	publish := func(context.Context, *gorm.DB) error { writes++; return nil }
+	if err := withSyncDocumentPublication(t.Context(), input, publish); err == nil || writes != 0 {
+		t.Fatalf("stale publication writes=%d err=%v", writes, err)
+	}
+	input.TaskContext.Connector = c
+	if err := withSyncDocumentPublication(t.Context(), input, publish); err != nil || writes != 1 {
+		t.Fatalf("current publication writes=%d err=%v", writes, err)
+	}
+}
+
+func TestSharePointPruneMergesFinalImages(t *testing.T) {
+	first := entity.ImageRefOwner{ChunkID: "first", ImageID: "image"}
+	late := entity.ImageRefOwner{ChunkID: "late", ImageID: "image"}
+	got := mergeRemovalImages([]entity.ImageRefOwner{first}, []entity.ImageRefOwner{first, late, late})
+	if !slices.Equal(got, []entity.ImageRefOwner{first, late}) {
+		t.Fatalf("image owners = %+v", got)
+	}
+}
+
+func TestSharePointPruneQueuedParseSQLiteWAL(t *testing.T) {
+	db := setupServiceTestDBWithDSN(t, "file:"+filepath.ToSlash(filepath.Join(t.TempDir(), "prune.db"))+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	pushServiceDB(t, db)
+	if err := db.AutoMigrate(&entity.Connector{}); err != nil {
+		t.Fatal(err)
+	}
+	connector := entity.Connector{ID: "sp", Source: "sharepoint", TenantID: "tenant-1", Name: "sp", InputType: "poll", Config: entity.ConnectorConfig{}, ConfigRevision: 1}
+	if err := db.Create(&connector).Error; err != nil {
+		t.Fatal(err)
+	}
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertTestDoc(t, "doc-1", "kb-1", 0, 0)
+	if err := db.Model(&entity.Document{}).Where("id = ?", "doc-1").
+		Update("source_type", service.SourceType(connector.Source, connector.ID)).Error; err != nil {
+		t.Fatal(err)
+	}
+	insertTestOpenTaskRun(t, "task-1", "log-1", "user-1", "doc-1", "kb-1")
+	svc := testDocumentService(t)
+	svc.purgeTaskState = func(context.Context, string) error {
+		t.Fatal("stale prune purged queued parse state")
+		return nil
+	}
+	scan := service.SyncTaskContext{Connector: connector, Knowledgebase: entity.Knowledgebase{ID: "kb-1", TenantID: "tenant-1"}}
+	if err := db.Model(&entity.Connector{}).Where("id = ?", connector.ID).Update("config_revision", 2).Error; err != nil {
+		t.Fatal(err)
+	}
+	removed, err := service.NewSyncPruneService(svc, nil).DeleteStale(t.Context(), scan, nil, nil)
+	if removed != 0 || err == nil || !strings.Contains(err.Error(), "connector configuration changed") {
+		t.Fatalf("stale prune removed %d documents, err = %v", removed, err)
+	}
+	task, err := svc.ingestionTaskDAO.GetByDocumentID(t.Context(), db, "doc-1")
+	if err != nil || task == nil || task.Status != common.CREATED {
+		t.Fatalf("queued parse changed: %+v, err = %v", task, err)
+	}
+	if _, err := svc.documentDAO.GetByID(t.Context(), db, "doc-1"); err != nil {
+		t.Fatalf("document missing after rejected prune: %v", err)
+	}
+	// Fail after task cleanup and verify the transaction restored the queue.
+	scan.Connector.ConfigRevision = 2
+	if err := db.Exec("CREATE TRIGGER reject_prune BEFORE DELETE ON document BEGIN SELECT RAISE(ABORT, 'reject prune'); END").Error; err != nil {
+		t.Fatal(err)
+	}
+	removed, err = service.NewSyncPruneService(svc, nil).DeleteStale(t.Context(), scan, nil, nil)
+	if removed != 0 || err == nil || !strings.Contains(err.Error(), "reject prune") {
+		t.Fatalf("failed delete: %d, %v", removed, err)
+	}
+	task, err = svc.ingestionTaskDAO.GetByDocumentID(t.Context(), db, "doc-1")
+	if err != nil || task == nil || task.Status != common.CREATED {
+		t.Fatalf("rollback lost queued parse: %+v, %v", task, err)
+	}
+	if err := db.Exec("DROP TRIGGER reject_prune").Error; err != nil {
+		t.Fatal(err)
+	}
+	// Simulate counts committed between resolving the document and taking
+	// the guarded write lock. Both aggregates must return to zero.
+	if err := db.Exec("CREATE TRIGGER finish_counts AFTER UPDATE OF id ON connector BEGIN UPDATE document SET chunk_num = 7, token_num = 13 WHERE id = 'doc-1'; UPDATE knowledgebase SET chunk_num = 7, token_num = 13 WHERE id = 'kb-1'; END").Error; err != nil {
+		t.Fatal(err)
+	}
+	svc.purgeTaskState = func(context.Context, string) error { return nil }
+	removed, err = service.NewSyncPruneService(svc, nil).DeleteStale(t.Context(), scan, nil, nil)
+	if err != nil || removed != 1 {
+		t.Fatalf("current prune removed %d documents, err = %v", removed, err)
+	}
+	var kb entity.Knowledgebase
+	if err := db.First(&kb, "id = ?", "kb-1").Error; err != nil || kb.ChunkNum != 0 || kb.TokenNum != 0 {
+		t.Fatalf("remaining counts: chunks=%d tokens=%d err=%v", kb.ChunkNum, kb.TokenNum, err)
+	}
+	if task, err := svc.ingestionTaskDAO.GetByDocumentID(t.Context(), db, "doc-1"); err != nil || task != nil {
+		t.Fatalf("task after prune: %+v, err = %v", task, err)
+	}
+	if _, err := svc.documentDAO.GetByID(t.Context(), db, "doc-1"); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("document after prune: %v", err)
+	}
+}
+
 func TestDeleteDocumentFullDeletesTaskBeforePurgingState(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
@@ -973,6 +1119,22 @@ func TestDeleteDocumentFullRemovesTheRowEvenWhenChunkDeletionFails(t *testing.T)
 	}
 	if _, err := svc.documentDAO.GetByID(t.Context(), db, "doc-1"); err == nil {
 		t.Fatal("document row must be gone: the engine cleanup does not decide whether the removal happened")
+	}
+}
+
+func TestDocumentRemovalKeepsRowOnImageCollectionFailure(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+	insertTestDoc(t, "doc-1", "kb-1", 0, 0)
+	svc := testDocumentService(t)
+	eng := &generatedCleanupDocEngine{collectErr: context.DeadlineExceeded}
+	svc.docEngine = eng
+	if err := svc.deleteDocumentFull(t.Context(), "doc-1"); !errors.Is(err, eng.collectErr) {
+		t.Fatalf("expected collection failure, got %v", err)
+	}
+	if _, err := svc.documentDAO.GetByID(t.Context(), db, "doc-1"); err != nil || eng.deleteCalls != 0 {
+		t.Fatalf("document or index removed before collection: %v, deletes=%d", err, eng.deleteCalls)
 	}
 }
 
@@ -3859,6 +4021,36 @@ func TestClearDocumentParseResultsDeletesDocumentGeneratedChunks(t *testing.T) {
 	}
 }
 
+func TestReparseReclaimsDeletedParentsOnSourceFailure(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 0, 0, 0)
+	insertTestDoc(t, "doc-1", "kb-1", 0, 0)
+	store := storage.NewMemoryStorage()
+	factory := storage.GetStorageFactory()
+	defer factory.SetStorage(factory.GetStorage())
+	factory.SetStorage(store)
+	if err := store.Put(t.Context(), "kb-1", "figure", []byte("png")); err != nil {
+		t.Fatal(err)
+	}
+	svc := testDocumentService(t)
+	eng := &generatedCleanupDocEngine{failSourceDelete: true}
+	svc.docEngine = eng
+	doc, err := svc.documentDAO.GetByID(t.Context(), db, "doc-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	if err := svc.clearDocumentParseResults(ctx, doc, "tenant-1", taskTerminalMessageSuperseded); err == nil || eng.deleteCalls != 2 {
+		t.Fatalf("expected source deletion failure after parent removal, got %v (%d calls)", err, eng.deleteCalls)
+	}
+	if !eng.scanDeadline.Equal(deadline) || store.ObjExist(ctx, "kb-1", "figure") {
+		t.Fatalf("walk deadline %v, want %v, parent image retained=%v", eng.scanDeadline, deadline, store.ObjExist(ctx, "kb-1", "figure"))
+	}
+}
+
 func TestClearDocumentParseResultsDeletesSourceChunkImages(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
@@ -3875,7 +4067,8 @@ func TestClearDocumentParseResultsDeletesSourceChunkImages(t *testing.T) {
 	t.Cleanup(func() { factory.SetStorage(previousStore) })
 
 	svc := testDocumentService(t)
-	svc.docEngine = &generatedCleanupDocEngine{}
+	eng := &generatedCleanupDocEngine{}
+	svc.docEngine = eng
 	doc, err := svc.documentDAO.GetByID(t.Context(), db, "doc-1")
 	if err != nil {
 		t.Fatalf("load document: %v", err)
@@ -3883,6 +4076,9 @@ func TestClearDocumentParseResultsDeletesSourceChunkImages(t *testing.T) {
 
 	if err := svc.clearDocumentParseResults(t.Context(), doc, "tenant-1", taskTerminalMessageSuperseded); err != nil {
 		t.Fatalf("clearDocumentParseResults failed: %v", err)
+	}
+	if eng.sourceScans != 1 || eng.scanAfterDelete {
+		t.Fatalf("source scans=%d, after parent deletion=%t", eng.sourceScans, eng.scanAfterDelete)
 	}
 	if imageStore.ObjExist(t.Context(), "kb-1", "image-001") {
 		t.Fatal("source chunk image still exists after cleanup")
@@ -4494,15 +4690,175 @@ func TestChunkImageStorageKeyHandlesHyphenatedDatasetID(t *testing.T) {
 	}
 }
 
-func TestChunkImageStorageKeyFallsBackToChunkID(t *testing.T) {
+func TestChunkImageStorageKeySkipsChunksWithoutImgID(t *testing.T) {
 	key, ok := chunkImageStorageKey("kb-1", map[string]interface{}{
+		"id":  "chunk-no-img",
 		"_id": "chunk-fallback",
 	})
-	if !ok {
-		t.Fatal("expected fallback storage key")
+	if ok || key != "" {
+		t.Fatalf("chunkImageStorageKey without img_id = (%q, %v), want (\"\", false)", key, ok)
 	}
-	if key != "chunk-fallback" {
-		t.Fatalf("key = %q, want %q", key, "chunk-fallback")
+}
+
+type countingStorage struct {
+	storage.Storage
+	objExistCalls int
+	removeCalls   int
+}
+
+func (c *countingStorage) ObjExist(ctx context.Context, bucket, fnm string, tenantID ...string) bool {
+	c.objExistCalls++
+	return c.Storage.ObjExist(ctx, bucket, fnm, tenantID...)
+}
+
+func (c *countingStorage) Remove(ctx context.Context, bucket, fnm string, tenantID ...string) error {
+	c.removeCalls++
+	return c.Storage.Remove(ctx, bucket, fnm, tenantID...)
+}
+
+func testChunkIDs(count int) []string {
+	ids := make([]string, count)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("chunk-%d", i)
+	}
+	return ids
+}
+
+func runClearParseResultsFixture(t *testing.T, eng engine.DocEngine, store storage.Storage) error {
+	t.Helper()
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 0, 0, 0)
+	insertTestDoc(t, "doc-1", "kb-1", 0, 0)
+
+	factory := storage.GetStorageFactory()
+	prev := factory.GetStorage()
+	factory.SetStorage(store)
+	t.Cleanup(func() { factory.SetStorage(prev) })
+
+	svc := testDocumentService(t)
+	svc.docEngine = eng
+	doc, err := svc.documentDAO.GetByID(t.Context(), db, "doc-1")
+	if err != nil {
+		t.Fatalf("load document: %v", err)
+	}
+	return svc.clearDocumentParseResults(t.Context(), doc, "tenant-1", taskTerminalMessageSuperseded)
+}
+
+func TestClearDocumentParseResultsSkipsStorageForTextOnlyChunks(t *testing.T) {
+	store := &countingStorage{Storage: storage.NewMemoryStorage()}
+	if err := runClearParseResultsFixture(t, &rerunDeleteDocEngine{}, store); err != nil {
+		t.Fatalf("clearDocumentParseResults failed: %v", err)
+	}
+	if store.objExistCalls != 0 || store.removeCalls != 0 {
+		t.Fatalf("text-only reparse made objExist=%d remove=%d storage calls, want 0/0", store.objExistCalls, store.removeCalls)
+	}
+}
+
+type refreshTrackingDeleteEngine struct {
+	rerunDeleteDocEngine
+	noRefreshBatches int
+	refreshBatches   int
+}
+
+func (e *refreshTrackingDeleteEngine) DeleteChunksNoRefresh(_ context.Context, _ map[string]interface{}, _ string, _ string) (int64, error) {
+	e.noRefreshBatches++
+	return 1, nil
+}
+
+func (e *refreshTrackingDeleteEngine) DeleteChunks(_ context.Context, _ map[string]interface{}, _ string, _ string) (int64, error) {
+	e.refreshBatches++
+	return 1, nil
+}
+
+func TestDeleteSourceChunksUsesNoRefreshForNonFinalBatches(t *testing.T) {
+	eng := &refreshTrackingDeleteEngine{}
+	svc := &DocumentService{docEngine: eng}
+	ids := testChunkIDs(sourceChunkAvailabilityBatchSize*2 + 3)
+	if err := svc.deleteSourceChunks(t.Context(), "ragflow_tenant-1", "kb-1", ids); err != nil {
+		t.Fatalf("deleteSourceChunks failed: %v", err)
+	}
+	if eng.noRefreshBatches != 2 || eng.refreshBatches != 1 {
+		t.Fatalf("noRefresh=%d refresh=%d, want 2/1", eng.noRefreshBatches, eng.refreshBatches)
+	}
+}
+
+type explicitRefreshDeleteEngine struct {
+	refreshTrackingDeleteEngine
+	failOnBatch   int
+	partialDelete int64
+	refreshes     int
+}
+
+func (e *explicitRefreshDeleteEngine) DeleteChunksNoRefresh(_ context.Context, _ map[string]interface{}, _ string, _ string) (int64, error) {
+	e.noRefreshBatches++
+	if e.failOnBatch > 0 && e.noRefreshBatches == e.failOnBatch {
+		return e.partialDelete, errors.New("delete batch failed")
+	}
+	return 1, nil
+}
+
+func (e *explicitRefreshDeleteEngine) RefreshChunkIndex(_ context.Context, _ string) error {
+	e.refreshes++
+	return nil
+}
+
+func TestDeleteSourceChunksExplicitRefreshBarrier(t *testing.T) {
+	multiBatchCount := sourceChunkAvailabilityBatchSize*2 + 3
+	cases := []struct {
+		name             string
+		chunkCount       int
+		failOnBatch      int
+		partialDelete    int64
+		wantErr          bool
+		wantNoRefresh    int
+		wantRefreshBatch int
+		wantRefreshes    int
+	}{
+		{
+			name:             "single batch uses DeleteChunks directly",
+			chunkCount:       2,
+			wantRefreshBatch: 1,
+		},
+		{
+			name:          "multi batch flushes once via RefreshChunkIndex",
+			chunkCount:    multiBatchCount,
+			wantNoRefresh: 3,
+			wantRefreshes: 1,
+		},
+		{
+			name:          "mid-batch failure refreshes earlier unflushed deletes",
+			chunkCount:    multiBatchCount,
+			failOnBatch:   2,
+			wantErr:       true,
+			wantNoRefresh: 2,
+			wantRefreshes: 1,
+		},
+		{
+			name:          "first-batch partial failure still refreshes index",
+			chunkCount:    multiBatchCount,
+			failOnBatch:   1,
+			partialDelete: 42,
+			wantErr:       true,
+			wantNoRefresh: 1,
+			wantRefreshes: 1,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			eng := &explicitRefreshDeleteEngine{failOnBatch: tc.failOnBatch, partialDelete: tc.partialDelete}
+			svc := &DocumentService{docEngine: eng}
+			err := svc.deleteSourceChunks(t.Context(), "ragflow_tenant-1", "kb-1", testChunkIDs(tc.chunkCount))
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("deleteSourceChunks err = %v, wantErr = %t", err, tc.wantErr)
+			}
+			if eng.noRefreshBatches != tc.wantNoRefresh || eng.refreshBatches != tc.wantRefreshBatch || eng.refreshes != tc.wantRefreshes {
+				t.Fatalf("got noRefresh=%d refreshBatches=%d refreshes=%d, want %d/%d/%d",
+					eng.noRefreshBatches, eng.refreshBatches, eng.refreshes,
+					tc.wantNoRefresh, tc.wantRefreshBatch, tc.wantRefreshes)
+			}
+		})
 	}
 }
 
@@ -5198,7 +5554,7 @@ func TestGetDocumentArtifact_AuthGate(t *testing.T) {
 		t.Fatalf("seed agent: %v", err)
 	}
 	// Seed an API4Conversation whose message references the filename.
-	if err := dao.NewAPI4ConversationDAO().Create(t.Context(), db, &entity.API4Conversation{
+	if err := service.NewAPIConversationHistoryStore().Create(t.Context(), db, &entity.API4Conversation{
 		ID:       "sess-1",
 		DialogID: "agent-1",
 		UserID:   "user-1",
@@ -5247,7 +5603,7 @@ func TestGetDocumentArtifact_AuthGate(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatalf("seed canvas 2: %v", err)
 	}
-	if err := dao.NewAPI4ConversationDAO().Create(t.Context(), db, &entity.API4Conversation{
+	if err := service.NewAPIConversationHistoryStore().Create(t.Context(), db, &entity.API4Conversation{
 		ID:       "sess-2",
 		DialogID: "agent-2",
 		UserID:   "user-2",
@@ -5402,7 +5758,7 @@ func TestGetDocumentImageForDocumentAllowsIndexedSharedBucketImage(t *testing.T)
 	svc := NewDocumentService()
 	svc.docEngine = engine
 
-	got, err := svc.GetDocumentImageForDocument(ctx, "doc-1", imageID)
+	got, err := svc.GetDocumentImageForDocument(ctx, "doc-1", imageID, "")
 	if err != nil {
 		t.Fatalf("GetDocumentImageForDocument() error = %v", err)
 	}
@@ -5411,6 +5767,63 @@ func TestGetDocumentImageForDocumentAllowsIndexedSharedBucketImage(t *testing.T)
 	}
 	if engine.request == nil || engine.request.Filter["doc_id"] != "doc-1" || engine.request.Filter["img_id"] != imageID {
 		t.Fatalf("ownership search = %#v", engine.request)
+	}
+}
+
+func TestGetDocumentImageRequiresChunkImageOwnership(t *testing.T) {
+	ctx := documentTestContextFor(t.Context(), "user-1")
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	ensureTestTenantOwner(t, "user-1", "user-1")
+	ensureTestTenantOwner(t, "another-user", "another-user")
+	insertTestKB(t, "kb-image", "user-1", 0, 0, 0)
+	if err := db.Create(&entity.Document{ID: "doc-1", KbID: "kb-image", UserID: "user-1", CreatedBy: "user-1", ParserConfig: entity.JSONMap{}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	const imageID = "kb-image-figure-1"
+	row := map[string]any{"doc_id": "doc-1", "id": "parent-1", "kb_id": "kb-image", "available_int": 0}
+	entity.SetChunkImageRefs(row, []entity.ChunkImageRef{{ImageID: imageID}})
+	eng := &imageOwnershipEngine{result: &types.SearchResult{Total: 1, Chunks: []map[string]any{row}}}
+	store := useFakeStorage(t)
+	data := []byte("\x89PNG\r\n\x1a\nfigure")
+	if err := store.Put(ctx, "kb-image", "figure-1", data); err != nil {
+		t.Fatal(err)
+	}
+	svc := testDocumentService(t)
+	svc.docEngine = eng
+	got, err := svc.GetDocumentImageForDocument(ctx, "doc-1", imageID, "parent-1")
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("get authorized parent image = %q, %v", got, err)
+	}
+	if !eng.request.IncludeUnavailable || eng.request.Filter["id"] != "parent-1" || eng.request.Filter["doc_id"] != "doc-1" {
+		t.Fatalf("parent ownership lookup = %#v", eng.request)
+	}
+
+	for _, tc := range []struct{ chunk, image, rowDoc, rowDataset string }{
+		{"foreign-chunk", imageID, "doc-1", "kb-image"},
+		{"parent-1", "kb-image-arbitrary", "doc-1", "kb-image"},
+		{"parent-1", imageID, "foreign-doc", "kb-image"},
+		{"parent-1", imageID, "doc-1", "foreign-kb"},
+	} {
+		row["doc_id"], row["kb_id"] = tc.rowDoc, tc.rowDataset
+		if _, err := svc.GetDocumentImageForDocument(ctx, "doc-1", tc.image, tc.chunk); !errors.Is(err, ErrDocumentImageNotFound) {
+			t.Errorf("unexpected access using %+v: %v", tc, err)
+		}
+	}
+	row["doc_id"], row["kb_id"] = "doc-1", "kb-image"
+	if err := dao.DB.Model(&entity.Document{}).Where("id = ?", "doc-1").
+		Updates(map[string]any{"user_id": "another-user", "created_by": "another-user"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := dao.DB.Model(&entity.Knowledgebase{}).Where("id = ?", "kb-image").
+		Updates(map[string]any{"tenant_id": "another-user", "user_id": "another-user"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.GetDocumentImageForDocument(ctx, "doc-1", imageID, "parent-1"); !errors.Is(err, ErrDocumentImageNotFound) {
+		t.Errorf("user with revoked access could read figure: %v", err)
+	}
+	if store.getCalls != 1 {
+		t.Fatalf("storage received %d reads, want only the authorized one", store.getCalls)
 	}
 }
 
@@ -5446,15 +5859,18 @@ func TestGetDocumentThumbnailAuthorizesBeforeStorage(t *testing.T) {
 	}
 }
 
-// TestStartParseDocuments_FailsBeforeClearing verifies that GetDocumentStorageAddress
-// runs before clearDocumentParseResults: when storage is invalid, we fail without
-// deleting existing parse results.
-func TestStartParseDocuments_FailsBeforeClearing(t *testing.T) {
+func setupStartParseRerunTest(t *testing.T, docUpdates map[string]interface{}) (context.Context, *gorm.DB, *entity.Document, *entity.Knowledgebase) {
+	t.Helper()
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
 	insertTestKB(t, "kb-1", "tenant-1", 0, 10, 5)
 	insertTestDoc(t, "doc-1", "kb-1", 10, 5)
 	insertTestIngestionTaskWithStatus(t, "task-1", "user-1", "doc-1", "kb-1", common.COMPLETED)
+	if len(docUpdates) > 0 {
+		if err := db.Model(&entity.Document{}).Where("id = ?", "doc-1").Updates(docUpdates).Error; err != nil {
+			t.Fatalf("update doc: %v", err)
+		}
+	}
 
 	ctx := documentTestContext(t.Context())
 	doc, err := dao.NewDocumentDAO().GetByID(ctx, db, "doc-1")
@@ -5465,14 +5881,47 @@ func TestStartParseDocuments_FailsBeforeClearing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get kb: %v", err)
 	}
+	return ctx, db, doc, kb
+}
+
+func TestStartParseDocuments_RetiredParserPreservesResults(t *testing.T) {
+	ctx, db, doc, kb := setupStartParseRerunTest(t, map[string]interface{}{
+		"location": "doc-1.txt", "parser_id": "knowledge_graph",
+	})
+
+	engine := &rerunDeleteDocEngine{}
+	svc := testDocumentService(t)
+	svc.docEngine = engine
+	parseErr := svc.StartParseDocuments(ctx, doc, kb, StartParseOptions{RerunWithDelete: true})
+	if engine.deleteCalls != 0 {
+		t.Errorf("deleted chunks %d times with an invalid parser", engine.deleteCalls)
+	}
+	remaining, err := svc.ingestionTaskDAO.GetByDocumentID(ctx, db, "doc-1")
+	if err != nil || remaining == nil || remaining.ID != "task-1" || remaining.Status != common.COMPLETED {
+		t.Fatalf("completed ingestion task was changed: task=%v, err=%v (parse error=%v)", remaining, err, parseErr)
+	}
+	current, err := dao.NewDocumentDAO().GetByID(ctx, db, "doc-1")
+	if err != nil || current == nil || current.ChunkNum != 5 || current.TokenNum != 10 {
+		t.Fatalf("document counters were changed: doc=%v, err=%v", current, err)
+	}
+	if !errors.Is(parseErr, service.ErrInvalidDocumentParser) || !strings.Contains(parseErr.Error(), "knowledge_graph") {
+		t.Fatalf("StartParseDocuments() error=%v; want ErrInvalidDocumentParser for knowledge_graph", parseErr)
+	}
+}
+
+// TestStartParseDocuments_FailsBeforeClearing verifies that GetDocumentStorageAddress
+// runs before clearDocumentParseResults: when storage is invalid, we fail without
+// deleting existing parse results.
+func TestStartParseDocuments_FailsBeforeClearing(t *testing.T) {
+	ctx, db, doc, kb := setupStartParseRerunTest(t, nil)
 
 	// Force GetDocumentStorageAddress to fail by clearing the document location.
-	if err = dao.DB.Model(&entity.Document{}).Where("id = ?", "doc-1").Update("location", "").Error; err != nil {
+	if err := db.Model(&entity.Document{}).Where("id = ?", "doc-1").Update("location", "").Error; err != nil {
 		t.Fatalf("clear location: %v", err)
 	}
 
 	svc := testDocumentService(t)
-	err = svc.StartParseDocuments(ctx, doc, kb, StartParseOptions{RerunWithDelete: true})
+	err := svc.StartParseDocuments(ctx, doc, kb, StartParseOptions{RerunWithDelete: true})
 	if err == nil {
 		t.Fatal("expected error from GetDocumentStorageAddress, got nil")
 	}
@@ -6232,6 +6681,39 @@ func TestRenameDocumentChunkStore(t *testing.T) {
 						t.Fatalf("rename error=%v updates=%d", err, engine.updates)
 					}
 				})
+			}
+		})
+	}
+}
+
+// TestUpdateDatasetDocumentRejectsMemoryPipelineParser keeps a memory pipeline
+// out of the document parser slot. A memory pipeline is a builtin template too,
+// but it starts at MemoryMessage and declares no file family, so the
+// declared-family check has nothing to reject it against and the request used to
+// be accepted, leaving a document on a pipeline that never parses it.
+func TestUpdateDatasetDocumentRejectsMemoryPipelineParser(t *testing.T) {
+	method := "facts"
+	for _, selection := range []string{"chunk_method", "parser_id"} {
+		t.Run(selection+"/"+method, func(t *testing.T) {
+			db := setupServiceTestDB(t)
+			pushServiceDB(t, db)
+			insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+			insertNamedTestDoc(t, "doc-1", "kb-1", "report.txt", 0, 0)
+
+			req := &UpdateDatasetDocumentRequest{}
+			present := map[string]bool{selection: true}
+			if selection == "parser_id" {
+				req.ParseType = new(1)
+				req.ParserID = &method
+				req.PipelineID = new("")
+				present["parse_type"] = true
+				present["pipeline_id"] = true
+			} else {
+				req.ChunkMethod = &method
+			}
+			_, code, err := testDocumentService(t).UpdateDatasetDocument(documentTestContext(t.Context()), "kb-1", "doc-1", req, present)
+			if err == nil || code != common.CodeDataError {
+				t.Fatalf("%s=%s = (%v, %v), want a data error", selection, method, code, err)
 			}
 		})
 	}

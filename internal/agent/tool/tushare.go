@@ -96,9 +96,7 @@ type tushareEnvelope struct {
 	Error  string   `json:"_ERROR,omitempty"`
 }
 
-// TushareTool is the Tushare Pro
-// Chinese financial data tool (plan §2.11.4 row 19 [numbered 19, also
-// mentioned as row 18 in the matrix header], ). It
+// TushareTool is the Tushare Pro Chinese financial data tool. It
 // performs a POST against api.tushare.pro with the token in the body
 // and returns the data.fields + data.items arrays.
 //

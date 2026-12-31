@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package document
 
 import (
@@ -6,12 +22,90 @@ import (
 	"strings"
 	"testing"
 
+	"gorm.io/gorm"
+
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	pipelinepkg "ragflow/internal/ingestion/pipeline"
 	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/service"
 )
+
+func TestGeneralParserSettingsSupportRuntimeFileFamilies(t *testing.T) {
+	for _, file := range []struct{ name, parserID string }{
+		{"report.json", "general"},
+		{"handbook.epub", "naive"},
+		{"notes.txt", "general"},
+	} {
+		t.Run(file.name, func(t *testing.T) {
+			db := setupServiceTestDB(t)
+			pushServiceDB(t, db)
+			ctx := documentTestContext(t.Context())
+			dsl, err := service.LoadPipelineDSL(ctx, false, "general", nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defaults, err := pipelinepkg.BuildParserConfig(dsl, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+			if err := db.Model(&entity.Knowledgebase{}).Where("id = ?", "kb-1").Updates(map[string]any{
+				"parser_id": "general", "parser_config": defaults, "permission": "me",
+			}).Error; err != nil {
+				t.Fatal(err)
+			}
+			insertNamedTestDoc(t, "doc-1", "kb-1", file.name, 0, 0)
+			docConfig := defaults
+			if file.parserID == "naive" {
+				docConfig = entity.JSONMap{"chunk_token_num": 512}
+			}
+			if err := db.Model(&entity.Document{}).Where("id = ?", "doc-1").Updates(map[string]any{
+				"parser_id": file.parserID, "parser_config": docConfig, "progress": 0,
+			}).Error; err != nil {
+				t.Fatal(err)
+			}
+			svc := testDocumentService(t)
+			const chunker = "GeneralChunker:SixApplesFall"
+			assertChunkSize := func(t *testing.T, want any) {
+				t.Helper()
+				stored, err := dao.NewDocumentDAO().GetByID(ctx, db, "doc-1")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := stored.ParserConfig[chunker].(map[string]any)["chunk_token_size"]; got != want {
+					t.Fatalf("stored chunk_token_size = %v, want %v", got, want)
+				}
+			}
+			t.Run("patch", func(t *testing.T) {
+				_, code, err := svc.UpdateDatasetDocument(ctx, "kb-1", "doc-1", &UpdateDatasetDocumentRequest{
+					ParserConfig: map[string]any{chunker: map[string]any{"chunk_token_size": float64(256)}},
+				}, map[string]bool{"parser_config": true})
+				if err != nil || code != common.CodeSuccess {
+					t.Fatalf("patch: code=%d err=%v", code, err)
+				}
+				assertChunkSize(t, float64(256))
+			})
+			t.Run("apply", func(t *testing.T) {
+				_, code, err := svc.ApplyDatasetParserConfig(ctx, "kb-1", nil)
+				if err != nil || code != common.CodeSuccess {
+					t.Fatalf("apply: code=%d err=%v", code, err)
+				}
+				assertChunkSize(t, defaults[chunker].(map[string]any)["chunk_token_size"])
+			})
+			t.Run("unsupported switch", func(t *testing.T) {
+				_, code, err := svc.UpdateDatasetDocument(ctx, "kb-1", "doc-1", &UpdateDatasetDocumentRequest{
+					ParseType: new(1),
+					ParserID:  new("manual"),
+				}, map[string]bool{"parse_type": true, "parser_id": true})
+				if code != common.CodeDataError || err == nil || !strings.Contains(err.Error(), "does not support file type") {
+					t.Fatalf("switch to Manual: code=%d err=%v", code, err)
+				}
+			})
+		})
+	}
+}
 
 func TestUpdateDatasetDocumentParentChildPatchUsesRequestedFields(t *testing.T) {
 	for _, tc := range []struct {
@@ -60,6 +154,20 @@ func TestUpdateDatasetDocumentParentChildPatchUsesRequestedFields(t *testing.T) 
 	}
 }
 
+func updateDocumentAndReload(t *testing.T, db *gorm.DB, req *UpdateDatasetDocumentRequest, present map[string]bool) (*UpdateDatasetDocumentResponse, *entity.Document) {
+	t.Helper()
+	ctx := documentTestContext(t.Context())
+	resp, code, err := testDocumentService(t).UpdateDatasetDocument(ctx, "kb-1", "doc-1", req, present)
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("update: code=%d err=%v", code, err)
+	}
+	doc, err := dao.NewDocumentDAO().GetByID(t.Context(), db, "doc-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp, doc
+}
+
 func TestUpdateDatasetDocumentConfigPatchPreservesOmittedSettings(t *testing.T) {
 	for _, selection := range []string{"omitted", "same builtin", "same canvas"} {
 		t.Run(selection, func(t *testing.T) {
@@ -94,14 +202,7 @@ func TestUpdateDatasetDocumentConfigPatchPreservesOmittedSettings(t *testing.T) 
 			if err := db.Model(&entity.Document{}).Where("id = ?", "doc-1").Updates(updates).Error; err != nil {
 				t.Fatal(err)
 			}
-			resp, code, err := testDocumentService(t).UpdateDatasetDocument(documentTestContext(t.Context()), "kb-1", "doc-1", req, present)
-			if err != nil || code != common.CodeSuccess {
-				t.Fatalf("update: code=%d err=%v", code, err)
-			}
-			doc, err := dao.NewDocumentDAO().GetByID(t.Context(), db, "doc-1")
-			if err != nil {
-				t.Fatal(err)
-			}
+			resp, doc := updateDocumentAndReload(t, db, req, present)
 			for _, saved := range []map[string]any{resp.ParserConfig, doc.ParserConfig} {
 				parser, _ := saved["Parser:HipSignsRhyme"].(map[string]any)
 				vlm, _ := parser["vlm"].(map[string]any)
@@ -114,6 +215,83 @@ func TestUpdateDatasetDocumentConfigPatchPreservesOmittedSettings(t *testing.T) 
 				}
 			}
 		})
+	}
+}
+
+type monkeyOCRPDFPatch struct {
+	name, method, layout string
+	patch                map[string]any
+	wantMethod           string
+	wantLayout           any
+}
+
+func (tc monkeyOCRPDFPatch) checkSaved(t *testing.T, raw any) {
+	t.Helper()
+	wantLang, ok := tc.patch["lang"]
+	if !ok {
+		wantLang = "Chinese"
+	}
+	params, _ := raw.(map[string]any)
+	pdf, _ := params["pdf"].(map[string]any)
+	if pdf["lang"] != wantLang {
+		t.Fatalf("language = %v, want %v", pdf["lang"], wantLang)
+	}
+	layout, present := pdf["layout_recognizer"]
+	if !present || pdf["parse_method"] != tc.wantMethod || layout != tc.wantLayout || pdf["remove_toc"] != true {
+		t.Fatalf("saved PDF settings = %v, want %q / %v and preserved remove_toc", pdf, tc.wantMethod, tc.wantLayout)
+	}
+}
+
+func TestUpdateDatasetDocumentMonkeyOCRPDFPatch(t *testing.T) {
+	const node = "Parser:HipSignsRhyme"
+	const old = "read@a@MonkeyOCR"
+	const next = "read@b@MonkeyOCR"
+	const nextV2 = "read@b@MonkeyOCRv2"
+	const oldID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const nextID = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	for _, tc := range []monkeyOCRPDFPatch{
+		{"replace v1", "monkeyocr", old, map[string]any{"parse_method": next}, "monkeyocr", next},
+		{"replace v2", "monkeyocrv2", "read@a@MonkeyOCRv2", map[string]any{"parse_method": nextV2}, "monkeyocrv2", nextV2},
+		{"replace UUID", "monkeyocr", oldID, map[string]any{"parse_method": nextID}, nextID, ""},
+		{"replace UUID v2", "monkeyocrv2", oldID, map[string]any{"parse_method": " " + nextID + " "}, nextID, ""},
+		{"explicit UUID layout", "monkeyocr", oldID, map[string]any{"parse_method": nextID, "layout_recognizer": oldID}, nextID, oldID},
+		{"default instance", "monkeyocr", old, map[string]any{"parse_method": "read@MonkeyOCR"}, "monkeyocr", "read@MonkeyOCR"},
+		{"two fields", "monkeyocr", old, map[string]any{"parse_method": "monkeyocrv2", "layout_recognizer": nextV2}, "monkeyocrv2", nextV2},
+		{"explicit layout", "monkeyocr", old, map[string]any{"parse_method": next, "layout_recognizer": "model-c"}, next, "model-c"},
+		{"layout only", "monkeyocr", old, map[string]any{"layout_recognizer": next}, "monkeyocr", next},
+		{"clear only", "monkeyocr", old, map[string]any{"layout_recognizer": ""}, "monkeyocr", ""},
+		{"clear inherited composite", next, oldID, map[string]any{"layout_recognizer": ""}, "monkeyocr", ""},
+		{"null inherited composite v2", nextV2, oldID, map[string]any{"layout_recognizer": nil}, "monkeyocrv2", nil},
+		{"clear", "monkeyocr", old, map[string]any{"parse_method": "monkeyocr", "layout_recognizer": ""}, "monkeyocr", ""},
+		{"empty layout", "monkeyocr", old, map[string]any{"parse_method": next, "layout_recognizer": ""}, next, ""},
+		{"null layout", "monkeyocr", old, map[string]any{"parse_method": next, "layout_recognizer": nil}, next, nil},
+		{"unrelated change", "monkeyocr", old, map[string]any{"lang": "English"}, "monkeyocr", old},
+		{"keep DeepDoc", "DeepDoc", old, map[string]any{"lang": "English"}, "DeepDoc", old},
+		{"keep MinerU", "mineru", oldID, map[string]any{"lang": "English"}, "mineru", oldID},
+	} {
+		for _, shape := range []string{"flat", "setups"} {
+			t.Run(shape+"/"+tc.name, func(t *testing.T) {
+				db := setupServiceTestDB(t)
+				pushServiceDB(t, db)
+				insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
+				insertNamedTestDoc(t, "doc-1", "kb-1", "report.pdf", 0, 0)
+				initial := &UpdateDatasetDocumentRequest{
+					ParseType: new(1), ParserID: new("general"),
+					ParserConfig: map[string]any{node: map[string]any{"pdf": map[string]any{
+						"parse_method": tc.method, "layout_recognizer": tc.layout, "remove_toc": true, "lang": "Chinese",
+					}}},
+				}
+				updateDocumentAndReload(t, db, initial, map[string]bool{"parse_type": true, "parser_id": true, "parser_config": true})
+				params := map[string]any{"pdf": tc.patch}
+				if shape == "setups" {
+					params = map[string]any{"setups": params}
+				}
+				req := &UpdateDatasetDocumentRequest{ParserConfig: map[string]any{node: params}}
+				resp, doc := updateDocumentAndReload(t, db, req, map[string]bool{"parser_config": true})
+				tc.checkSaved(t, resp.ParserConfig[node])
+				tc.checkSaved(t, doc.ParserConfig[node])
+			})
+		}
 	}
 }
 
@@ -207,14 +385,7 @@ func TestUpdateDatasetDocumentParserAliasPreservesConfig(t *testing.T) {
 						req.ParserConfig = map[string]any{"Parser:HipSignsRhyme": map[string]any{"enable_vision_enhancement": true}}
 						present["parser_config"] = true
 					}
-					resp, code, err := testDocumentService(t).UpdateDatasetDocument(documentTestContext(t.Context()), "kb-1", "doc-1", req, present)
-					if err != nil || code != common.CodeSuccess {
-						t.Fatalf("update: code=%d err=%v", code, err)
-					}
-					doc, err := dao.NewDocumentDAO().GetByID(t.Context(), db, "doc-1")
-					if err != nil {
-						t.Fatal(err)
-					}
+					resp, doc := updateDocumentAndReload(t, db, req, present)
 					if resp.ParserID != target || doc.ParserID != target {
 						t.Fatalf("parser ID not saved: response=%q stored=%q want=%q", resp.ParserID, doc.ParserID, target)
 					}
@@ -259,14 +430,7 @@ func TestUpdateDatasetDocumentSelectionWithoutConfig(t *testing.T) {
 				} else {
 					req.ChunkMethod = new("manual")
 				}
-				_, code, err := testDocumentService(t).UpdateDatasetDocument(documentTestContext(t.Context()), "kb-1", "doc-1", req, present)
-				if err != nil || code != common.CodeSuccess {
-					t.Fatalf("update: code=%d err=%v", code, err)
-				}
-				doc, err := dao.NewDocumentDAO().GetByID(t.Context(), db, "doc-1")
-				if err != nil {
-					t.Fatal(err)
-				}
+				_, doc := updateDocumentAndReload(t, db, req, present)
 				if doc.ParserID != "manual" {
 					t.Fatalf("parser=%q", doc.ParserID)
 				}
@@ -339,14 +503,7 @@ func TestUpdateDatasetDocumentUsesEffectiveParserForConfig(t *testing.T) {
 			} else if err := db.Model(&entity.Document{}).Where("id = ?", "doc-1").Update("parser_id", "manual").Error; err != nil {
 				t.Fatal(err)
 			}
-			_, code, err := testDocumentService(t).UpdateDatasetDocument(documentTestContext(t.Context()), "kb-1", "doc-1", req, present)
-			if err != nil || code != common.CodeSuccess {
-				t.Fatalf("update: code=%d err=%v", code, err)
-			}
-			doc, err := dao.NewDocumentDAO().GetByID(t.Context(), db, "doc-1")
-			if err != nil {
-				t.Fatal(err)
-			}
+			_, doc := updateDocumentAndReload(t, db, req, present)
 			chunker, ok := doc.ParserConfig["ManualChunker:NineInsectsFind"].(map[string]any)
 			if doc.ParserID != "manual" || !ok || chunker["hierarchy"] != float64(2) {
 				t.Fatalf("target template config lost: parser=%q config=%#v", doc.ParserID, doc.ParserConfig)
@@ -379,16 +536,9 @@ func TestUpdateDatasetDocumentKeepsDocumentCanvasForConfigPatch(t *testing.T) {
 	if err := db.Model(&entity.Document{}).Where("id = ?", "doc-1").Update("pipeline_id", pipelineID).Error; err != nil {
 		t.Fatal(err)
 	}
-	_, code, err := testDocumentService(t).UpdateDatasetDocument(documentTestContext(t.Context()), "kb-1", "doc-1", &UpdateDatasetDocumentRequest{
+	_, doc := updateDocumentAndReload(t, db, &UpdateDatasetDocumentRequest{
 		ParserConfig: map[string]any{"Parser:custom": map[string]any{"vlm": map[string]any{"llm_id": "vision-model"}}},
 	}, map[string]bool{"parser_config": true})
-	if err != nil || code != common.CodeSuccess {
-		t.Fatalf("update: code=%d err=%v", code, err)
-	}
-	doc, err := dao.NewDocumentDAO().GetByID(t.Context(), db, "doc-1")
-	if err != nil {
-		t.Fatal(err)
-	}
 	parser, ok := doc.ParserConfig["Parser:custom"].(map[string]any)
 	if !ok || !reflect.DeepEqual(parser["vlm"], map[string]any{"llm_id": "vision-model"}) || doc.PipelineID == nil || *doc.PipelineID != pipelineID {
 		t.Fatalf("document canvas config lost: %#v", doc)

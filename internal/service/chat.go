@@ -63,6 +63,7 @@ type ChatService struct {
 	kbDAO             *dao.KnowledgebaseDAO
 	tenantDAO         *dao.TenantDAO
 	permissionChecker *permission.Checker
+	userTenantDAO     *dao.UserTenantDAO
 }
 
 // NewChatService create chat service
@@ -72,6 +73,7 @@ func NewChatService() *ChatService {
 		kbDAO:             dao.NewKnowledgebaseDAO(),
 		tenantDAO:         dao.NewTenantDAO(),
 		permissionChecker: permission.NewDatabaseChecker(dao.DB),
+		userTenantDAO:     dao.NewUserTenantDAO(),
 	}
 }
 
@@ -227,28 +229,17 @@ func (s *ChatService) ListChatFilters(ctx context.Context) (*ChatFiltersResponse
 	if !permission.ResourcePermissionFilterEnabled() {
 		return resp, nil
 	}
-	for _, option := range []struct {
-		id         string
-		permission int32
-	}{
-		{"read", permission.ResourcePermissionRead},
-		{"write", permission.ResourcePermissionWrite},
-		{"manage", permission.ResourcePermissionManage},
-		{"owner", permission.ResourcePermissionOwner},
-	} {
-		filterQuery := scopeQuery
-		filterQuery.PermissionFilter = option.permission
-		filterScope, err := checker.QueryScope(cachedCtx, filterQuery)
-		if err != nil {
-			return nil, err
-		}
-		var count int64
-		if err := filterScope.Apply(dao.DB.WithContext(cachedCtx).Model(&entity.Chat{})).Count(&count).Error; err != nil {
-			return nil, err
-		}
-		if count > 0 {
-			resp.Filter.Permission = append(resp.Filter.Permission, ChatPermissionFilter{ID: option.id, Count: count})
-		}
+	permissionCounts, err := permission.CountResourcePermissionFilters(
+		cachedCtx,
+		scopeQuery,
+		checker.QueryScope,
+		dao.DB.Model(&entity.Chat{}),
+	)
+	if err != nil {
+		return nil, err
+	}
+	for _, filter := range permissionCounts {
+		resp.Filter.Permission = append(resp.Filter.Permission, ChatPermissionFilter{ID: filter.ID, Count: filter.Count})
 	}
 	return resp, nil
 }
@@ -285,7 +276,7 @@ func (s *ChatService) Create(ctx context.Context, req map[string]interface{}) (m
 	if _, err := s.tenantDAO.GetByID(ctx, dao.DB, tenantID); err != nil {
 		return nil, common.CodeDataError, errors.New("tenant not found")
 	}
-	membership, err := dao.NewUserTenantDAO().FilterByUserIDAndTenantID(ctx, dao.DB, userID, tenantID)
+	membership, err := s.userTenantDAO.FilterByUserIDAndTenantID(ctx, dao.DB, userID, tenantID)
 	if err != nil {
 		return nil, common.CodeForbidden, err
 	}
@@ -332,6 +323,9 @@ func (s *ChatService) Create(ctx context.Context, req map[string]interface{}) (m
 		if err != nil {
 			return nil, common.CodeDataError, err
 		}
+		// llm_id is authoritative: persist the resolved row id / gp- reference
+		// there too, keeping tenant_llm_id in sync for the dual-write window.
+		req["llm_id"] = ModelWriteRef(llmID, tenantLLMID)
 		if tenantLLMID != "" {
 			req["tenant_llm_id"] = tenantLLMID
 		}
@@ -343,6 +337,8 @@ func (s *ChatService) Create(ctx context.Context, req map[string]interface{}) (m
 		if err != nil {
 			return nil, common.CodeDataError, err
 		}
+		// rerank_id is authoritative (dual-written with tenant_rerank_id).
+		req["rerank_id"] = ModelWriteRef(rerankID, tenantRerankID)
 		if tenantRerankID != "" {
 			req["tenant_rerank_id"] = tenantRerankID
 		}
@@ -376,10 +372,13 @@ func (s *ChatService) Create(ctx context.Context, req map[string]interface{}) (m
 	}
 	if stringFromValue(req["llm_id"]) != "" && !isTruthy(req["tenant_llm_id"]) {
 		llmSetting, _ := mapFromValue(req["llm_setting"])
-		tenantLLMID, err := resolveCreateLLMID(ctx, stringFromValue(req["llm_id"]), tenantID, llmSetting)
+		defaultLLMID := stringFromValue(req["llm_id"])
+		tenantLLMID, err := resolveCreateLLMID(ctx, defaultLLMID, tenantID, llmSetting)
 		if err != nil {
 			return nil, common.CodeDataError, err
 		}
+		// llm_id is authoritative (dual-written with tenant_llm_id).
+		req["llm_id"] = ModelWriteRef(defaultLLMID, tenantLLMID)
 		if tenantLLMID != "" {
 			req["tenant_llm_id"] = tenantLLMID
 		}
@@ -1087,6 +1086,8 @@ func (s *ChatService) updateChatREST(ctx context.Context, chatID string, req map
 		if err != nil {
 			return nil, err
 		}
+		// llm_id is authoritative (dual-written with tenant_llm_id).
+		req["llm_id"] = ModelWriteRef(llmID, tenantLLMID)
 		if tenantLLMID != "" {
 			req["tenant_llm_id"] = tenantLLMID
 		}
@@ -1097,11 +1098,13 @@ func (s *ChatService) updateChatREST(ctx context.Context, chatID string, req map
 		if decisionID == "" {
 			// Clearing the override is meaningful: it falls back to the tenant
 			// default rather than disabling the gate for this chat.
+			req["decision_id"] = ""
 			req["tenant_decision_id"] = nil
 		} else if _, isGroup := common.ParseGroupModelRef(decisionID); isGroup {
-			// Keep a gp- group reference intact: the runtime expands it to the
-			// group's current active decision member and fails over across
-			// members. Collapsing it here would pin the chat to one member.
+			// Keep a gp- group reference intact and authoritative in both
+			// columns: the runtime expands it to the group's current active
+			// decision member and fails over across members.
+			req["decision_id"] = decisionID
 			req["tenant_decision_id"] = decisionID
 		} else {
 			modelFactory := NewModelFactory()
@@ -1109,6 +1112,7 @@ func (s *ChatService) updateChatREST(ctx context.Context, chatID string, req map
 			if err != nil {
 				return nil, fmt.Errorf("`decision_id` %s doesn't exist", decisionID)
 			}
+			req["decision_id"] = ModelWriteRef(decisionID, target.ID)
 			req["tenant_decision_id"] = target.ID
 		}
 	}
@@ -1119,6 +1123,8 @@ func (s *ChatService) updateChatREST(ctx context.Context, chatID string, req map
 		if err != nil {
 			return nil, err
 		}
+		// rerank_id is authoritative (dual-written with tenant_rerank_id).
+		req["rerank_id"] = ModelWriteRef(rerankID, tenantRerankID)
 		if tenantRerankID == "" {
 			req["tenant_rerank_id"] = nil
 		} else {
@@ -1241,6 +1247,11 @@ func validatePromptConfigParameters(promptConfig map[string]interface{}) error {
 }
 
 func validateChatLLMSetting(setting map[string]interface{}) error {
+	if value, exists := setting["repetition_penalty"]; exists {
+		if _, ok := chatConfigRepetitionPenalty(value); !ok {
+			return errors.New("`llm_setting.repetition_penalty` must be a finite number greater than 0")
+		}
+	}
 	for _, field := range []string{"temperature", "top_p", "presence_penalty", "frequency_penalty", "max_tokens"} {
 		value, exists := setting[field]
 		if !exists {
@@ -1472,13 +1483,23 @@ func (s *ChatService) DeleteChat(ctx context.Context, chatID string) error {
 	if _, err := s.getChatForOperation(ctx, chatID, permission.OperationDelete); err != nil {
 		return err
 	}
-	if err := s.chatDAO.UpdateByID(ctx, dao.DB, chatID, map[string]interface{}{
-		"status": string(entity.StatusInvalid),
-	}); err != nil {
+	if err := s.deleteChat(ctx, chatID); err != nil {
 		return fmt.Errorf("failed to delete chat %s: %w", chatID, err)
 	}
 
 	return nil
+}
+
+func (s *ChatService) deleteChat(ctx context.Context, chatID string) error {
+	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// The resource update locks before state cleanup, serializing first settings writes.
+		if err := s.chatDAO.UpdateByID(ctx, tx, chatID, map[string]interface{}{
+			"status": string(entity.StatusInvalid),
+		}); err != nil {
+			return err
+		}
+		return permission.DeleteBotExecutionAccess(ctx, tx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID})
+	})
 }
 
 // BulkDeleteChatsRequest matches DELETE /api/v1/chats request semantics.
@@ -1536,9 +1557,7 @@ func (s *ChatService) BulkDeleteChats(ctx context.Context, req *BulkDeleteChatsR
 			errorsList = append(errorsList, fmt.Sprintf("Chat(%s) not found.", chatID))
 			continue
 		}
-		if err := s.chatDAO.UpdateByID(ctx, dao.DB, chatID, map[string]interface{}{
-			"status": string(entity.StatusInvalid),
-		}); err != nil {
+		if err := s.deleteChat(ctx, chatID); err != nil {
 			errorsList = append(errorsList, fmt.Sprintf("Failed to delete chat %s: %v", chatID, err))
 			continue
 		}
@@ -1597,15 +1616,14 @@ func (s *ChatService) GetChat(ctx context.Context, chatID string) (*GetChatRespo
 	chat.OperatorPermission = access.PermissionMask
 	version := chatConfigVersion(ctx, chat)
 
-	// Step 4: Build response with kb_names (same as Python _build_chat_response)
+	// Step 4: Build response with kb_names
 	// Resolve kb_ids to kb_names
 	kbNames, datasetIDs := s.getDatasetNamesAndIDs(ctx, chat.KBIDs)
 
 	// Normalize fields that the frontend chat-setting form schema requires to
-	// be present and valid. The Python API returns these defaults; the Go
-	// port previously omitted them (rerank_candidates_count=0,
-	// reference_metadata=null), which made the form invalid and silently
-	// blocked Save (no request sent). Mirror Python's defaults without
+	// be present and valid. Omitting them (rerank_candidates_count=0,
+	// reference_metadata=null) makes the form invalid and silently blocks Save
+	// (no request sent). Populate these defaults on the response without
 	// touching the persisted DB row.
 	if chat.RerankCandidatesCount <= 0 {
 		chat.RerankCandidatesCount = 64

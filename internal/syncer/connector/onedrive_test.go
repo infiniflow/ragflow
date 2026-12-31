@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package connector
@@ -25,6 +25,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -100,6 +101,14 @@ func TestNormalizeOneDriveFolderPath(t *testing.T) {
 		if got != test.want {
 			t.Fatalf("normalize %q = %q, want %q", test.input, got, test.want)
 		}
+	}
+}
+
+func TestOneDriveAcceptsTSV(t *testing.T) {
+	drive := &OneDriveConnector{}
+	item := onedriveDriveItem{ID: "file", Name: "places.TsV", File: &onedriveFacet{}}
+	if !drive.isAcceptedItem(item) {
+		t.Fatalf("OneDrive rejected %q", item.Name)
 	}
 }
 
@@ -515,4 +524,77 @@ func onedriveMustTimePointer(t *testing.T, value string) *time.Time {
 	t.Helper()
 	parsed := mustTime(t, value)
 	return &parsed
+}
+
+// newOneDriveRetryConnector serves one error followed by a successful read.
+func newOneDriveRetryConnector(status int, retryAfter string) (*OneDriveConnector, *int) {
+	connector := newOneDriveTestConnector()
+	connector.accessToken = "fixture-token"
+	connector.tokenExpiry = time.Now().Add(time.Hour)
+	attempts := 0
+	connector.httpClient = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		attempts++
+		if attempts == 1 {
+			return &http.Response{
+				StatusCode: status,
+				Header:     http.Header{"Retry-After": {retryAfter}},
+				Body:       io.NopCloser(strings.NewReader("throttled")),
+			}, nil
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("ready"))}, nil
+	})}
+	return connector, &attempts
+}
+
+func TestOneDriveRetryAfter(t *testing.T) {
+	for _, tc := range []struct {
+		name, header string
+		status       int
+		want         time.Duration
+		stop         bool
+	}{
+		{"seconds", "2", 429, 2 * time.Second, false},
+		{"unavailable", " 2 ", 503, 2 * time.Second, false},
+		{"forbidden", "2", 403, 0, true},
+		{"zero", "0", 429, 0, false},
+		{"leading zeros", "0002", 429, 2 * time.Second, false},
+		{"absent", "", 429, onedriveRetryBaseDelay, false},
+		{"invalid", "bad", 429, onedriveRetryBaseDelay, false},
+		{"negative", "-2", 429, onedriveRetryBaseDelay, false},
+		{"signed", "+2", 429, onedriveRetryBaseDelay, false},
+		{"http date", "Wed, 21 Oct 2015 07:28:00 GMT", 429, onedriveRetryBaseDelay, false},
+		{"budget", "60", 429, time.Minute, false},
+		{"over budget", "61", 429, 0, true},
+		{"huge", "999999999999999999999999999999999999999", 429, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				started := time.Now()
+				connector, attempts := newOneDriveRetryConnector(tc.status, tc.header)
+				body, err := connector.doGraphRequest(t.Context(), "https://graph.example.test/files", 32)
+				if tc.stop {
+					var throttled *onedriveHTTPError
+					if !errors.As(err, &throttled) || throttled.status != tc.status || *attempts != 1 || time.Since(started) != 0 {
+						t.Fatalf("body=%q err=%v attempts=%d elapsed=%v", body, err, *attempts, time.Since(started))
+					}
+					return
+				}
+				if err != nil || string(body) != "ready" || *attempts != 2 || time.Since(started) != tc.want {
+					t.Fatalf("body=%q err=%v attempts=%d elapsed=%v want=%v", body, err, *attempts, time.Since(started), tc.want)
+				}
+			})
+		})
+	}
+}
+
+func TestOneDriveRetryAfterHonorsCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		connector, attempts := newOneDriveRetryConnector(http.StatusTooManyRequests, "60")
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+		defer cancel()
+		_, err := connector.doGraphRequest(ctx, "https://graph.example.test/files", 32)
+		if !errors.Is(err, context.DeadlineExceeded) || *attempts != 1 {
+			t.Fatalf("err=%v attempts=%d", err, *attempts)
+		}
+	})
 }

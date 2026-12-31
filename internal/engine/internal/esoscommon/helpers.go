@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package esoscommon
 
 import (
@@ -11,8 +27,8 @@ import (
 	"unicode/utf8"
 )
 
-// ChunkID returns the first non-empty chunk identifier from "id" or "_id".
-func ChunkID(chunk map[string]interface{}) (string, bool) {
+// chunkID returns the first non-empty chunk identifier from "id" or "_id".
+func chunkID(chunk map[string]interface{}) (string, bool) {
 	if id, ok := chunk["id"].(string); ok && id != "" {
 		return id, true
 	}
@@ -22,16 +38,16 @@ func ChunkID(chunk map[string]interface{}) (string, bool) {
 	return "", false
 }
 
-// CountAggregationTag increments the count for a non-blank tag.
-func CountAggregationTag(counts map[string]int, tag string) {
+// countAggregationTag increments the count for a non-blank tag.
+func countAggregationTag(counts map[string]int, tag string) {
 	if tag = strings.TrimSpace(tag); tag != "" {
 		counts[tag]++
 	}
 }
 
-// CompileHighlightPattern builds a case-insensitive regex from keywords,
+// compileHighlightPattern builds a case-insensitive regex from keywords,
 // ordered by descending rune length. Returns nil when no keyword is present.
-func CompileHighlightPattern(keywords []string) *regexp.Regexp {
+func compileHighlightPattern(keywords []string) *regexp.Regexp {
 	nonEmpty := make([]string, 0, len(keywords))
 	for _, kw := range keywords {
 		if kw != "" {

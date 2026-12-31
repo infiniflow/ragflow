@@ -21,28 +21,48 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
-	"os"
+
+	"ragflow/internal/common"
+	"ragflow/internal/engine/internal/esoscommon"
 	"ragflow/internal/server/config"
-	"ragflow/internal/utility"
+
 	"time"
 
+	"github.com/cenkalti/backoff/v5"
 	"github.com/elastic/go-elasticsearch/v8"
 	"github.com/elastic/go-elasticsearch/v8/esapi"
 )
 
 // Engine is the Elasticsearch engine implementation
 type Engine struct {
-	client *elasticsearch.Client
-	config *config.ElasticsearchConfig
+	esoscommon.ChunkResults
+	esoscommon.ChunkWalker
+	chunkMappings esoscommon.ChunkMappings
+	client        *elasticsearch.Client
+	config        *config.ElasticsearchConfig
+}
+
+func newEngineWithClient(client *elasticsearch.Client, cfg *config.ElasticsearchConfig) *Engine {
+	return &Engine{
+		ChunkWalker: esoscommon.ChunkWalker{
+			Perform:         client.Perform,
+			BuildQuery:      buildBoolQueryFromCondition,
+			AddVectorFields: addVectorFields,
+		},
+		client: client,
+		config: cfg,
+	}
 }
 
 // NewEngine creates an Elasticsearch engine
 func NewEngine(ctx context.Context, esConfig config.ElasticsearchConfig) (*Engine, error) {
 	// Create ES client
-	client, err := elasticsearch.NewClient(elasticsearch.Config{
+	clientConfig := elasticsearch.Config{
 		Addresses: []string{esConfig.Hosts},
 		Username:  esConfig.Username,
 		Password:  esConfig.Password,
@@ -55,30 +75,26 @@ func NewEngine(ctx context.Context, esConfig config.ElasticsearchConfig) (*Engin
 			TLSClientConfig:       &tls.Config{InsecureSkipVerify: true},
 			ForceAttemptHTTP2:     true,
 		},
-	})
+	}
+	client, err := elasticsearch.NewClient(clientConfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create Elasticsearch client: %w", err)
 	}
 
-	// Check connection
+	// The startup probe owns its backoff; preserve SDK retries for runtime requests.
+	clientConfig.DisableRetry = true
+	probe, err := elasticsearch.NewClient(clientConfig)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create Elasticsearch readiness client: %w", err)
+	}
+	if err := waitForElasticsearch(ctx, probe); err != nil {
+		return nil, err
+	}
+
 	newCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	req := esapi.InfoRequest{}
-	res, err := req.Do(newCtx, client)
-	if err != nil {
-		return nil, fmt.Errorf("failed to ping Elasticsearch: %w", err)
-	}
-	defer res.Body.Close()
-
-	if res.IsError() {
-		return nil, fmt.Errorf("elasticsearch returned error: %s", res.Status())
-	}
-
-	engine := &Engine{
-		client: client,
-		config: &esConfig,
-	}
+	engine := newEngineWithClient(client, &esConfig)
 
 	// Create two index templates for different index types
 	// Template for chunk indices (ragflow_*) - priority 1
@@ -92,6 +108,50 @@ func NewEngine(ctx context.Context, esConfig config.ElasticsearchConfig) (*Engin
 	engine.EnsureMetadataFieldMappings(newCtx)
 
 	return engine, nil
+}
+
+// waitForElasticsearch retries only the read-only readiness request, not index setup.
+func waitForElasticsearch(ctx context.Context, client *elasticsearch.Client) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+
+	delay := backoff.NewExponentialBackOff()
+	delay.MaxInterval = 5 * time.Second
+	var lastErr error
+	_, err := backoff.Retry(ctx, func() (struct{}, error) {
+		attemptCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		res, err := (esapi.InfoRequest{}).Do(attemptCtx, client)
+		if err != nil {
+			lastErr = fmt.Errorf("failed to ping Elasticsearch: %w", err)
+			var networkErr net.Error
+			if errors.As(err, &networkErr) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				return struct{}{}, lastErr
+			}
+			return struct{}{}, backoff.Permanent(lastErr)
+		}
+		defer res.Body.Close()
+		if !res.IsError() {
+			return struct{}{}, nil
+		}
+		lastErr = fmt.Errorf("elasticsearch returned error: %s", res.Status())
+		switch res.StatusCode {
+		case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			return struct{}{}, lastErr
+		default:
+			return struct{}{}, backoff.Permanent(lastErr)
+		}
+	}, backoff.WithBackOff(delay), backoff.WithMaxElapsedTime(2*time.Minute),
+		backoff.WithNotify(func(_ error, wait time.Duration) {
+			common.Warn(fmt.Sprintf("Elasticsearch is not ready; retrying in %s", wait.Round(time.Millisecond)))
+		}))
+	if err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("Elasticsearch readiness failed: %w (last error: %v)", ctx.Err(), lastErr)
+		}
+		return fmt.Errorf("Elasticsearch readiness failed: %w", err)
+	}
+	return nil
 }
 
 // GetType returns the engine type
@@ -127,50 +187,11 @@ func (e *Engine) Close() error {
 // CreateIndexTemplate creates an index template with the specified mapping
 // The template will be automatically applied to any new index matching the pattern
 func (e *Engine) CreateIndexTemplate(ctx context.Context, templateName, indexPattern, mappingFileName string, priority ...int) error {
-	if templateName == "" || indexPattern == "" {
-		return fmt.Errorf("template name and index pattern cannot be empty")
-	}
-
-	p := 1
-	if len(priority) > 0 {
-		p = priority[0]
-	}
-
-	if mappingFileName == "" {
-		mappingFileName = "mapping.json"
-	}
-
-	mappingPath, err := utility.FindConfFileInProject(mappingFileName)
+	body, err := esoscommon.BuildIndexTemplate(templateName, indexPattern, mappingFileName, "mapping.json", priority...)
 	if err != nil {
 		return err
 	}
-
-	// Read mapping from file
-	data, err := os.ReadFile(*mappingPath)
-	if err != nil {
-		return fmt.Errorf("failed to read mapping file %q: %w", *mappingPath, err)
-	}
-
-	var mapping map[string]interface{}
-	if err = json.Unmarshal(data, &mapping); err != nil {
-		return fmt.Errorf("failed to parse mapping file %q: %w", *mappingPath, err)
-	}
-
-	// Separate settings and mappings from the mapping file
-	templateSettings := mapping["settings"]
-	templateMappings := mapping["mappings"]
-
-	// Build template body with proper structure
-	templateBody := map[string]interface{}{
-		"index_patterns": []string{indexPattern},
-		"priority":       p, // Configurable priority to override existing templates
-		"template": map[string]interface{}{
-			"settings": templateSettings,
-			"mappings": templateMappings,
-		},
-	}
-
-	templateBytes, err := json.Marshal(templateBody)
+	templateBytes, err := json.Marshal(body)
 	if err != nil {
 		return fmt.Errorf("failed to marshal template: %w", err)
 	}

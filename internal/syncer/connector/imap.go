@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package connector
@@ -363,11 +363,12 @@ func (s *imapSyncSession) inWindow(t time.Time) bool {
 }
 
 func (s *imapSyncSession) checkpoint(lastDoc *SourceDocument) *SyncCheckpoint {
+	hasMore := s.hasMore && (len(s.todoEmailIDs) > 0 || len(s.todoMailboxes) > 0)
 	cursor := imapCursor{
 		TodoMailboxes: s.todoMailboxes,
-		HasMore:       s.hasMore,
+		HasMore:       hasMore,
 	}
-	if s.currentMailbox != "" {
+	if s.currentMailbox != "" && len(s.todoEmailIDs) > 0 {
 		cursor.CurrentMailbox = &imapMailboxCursor{
 			Mailbox:      s.currentMailbox,
 			TodoEmailIDs: s.todoEmailIDs,
@@ -620,7 +621,7 @@ func parseIMAPMessage(raw []byte, sizeThreshold int64) (SourceDocument, []Source
 func walkIMAPParts(entity *message.Entity, sizeThreshold int64) (string, []imapAttachment, error) {
 	var body string
 	var htmlBody string
-	var attachments []imapAttachment
+	var attachments imapAttachmentCollector
 	err := entity.Walk(func(path []int, part *message.Entity, partErr error) error {
 		if partErr != nil {
 			return partErr
@@ -631,13 +632,8 @@ func walkIMAPParts(entity *message.Entity, sizeThreshold int64) (string, []imapA
 		if part.MultipartReader() != nil {
 			return nil
 		}
-		disposition, dispositionParams, _ := part.Header.ContentDisposition()
 		contentType, contentTypeParams, _ := part.Header.ContentType()
-		dispositionLower := strings.ToLower(disposition)
-		filename := firstNonEmpty(dispositionParams["filename"], contentTypeParams["name"])
-		isAttachment := strings.HasPrefix(dispositionLower, "attachment") ||
-			(strings.HasPrefix(dispositionLower, "inline") && filename != "")
-
+		filename, isAttachment, namedByType := classifyIMAPPart(part.Header, contentType, contentTypeParams)
 		var payload []byte
 		var err error
 		if isAttachment {
@@ -650,17 +646,7 @@ func walkIMAPParts(entity *message.Entity, sizeThreshold int64) (string, []imapA
 		}
 
 		if isAttachment {
-			if len(payload) > 0 && int64(len(payload)) <= sizeThreshold {
-				name := strings.TrimSpace(filename)
-				if name == "" {
-					name = "attachment.bin"
-				}
-				attachments = append(attachments, imapAttachment{
-					filename:    name,
-					contentType: contentType,
-					content:     payload,
-				})
-			}
+			attachments.add(imapAttachment{filename: filename, contentType: contentType, content: payload}, sizeThreshold, namedByType)
 			// Walk only advances after the current part body is fully consumed;
 			// drain anything beyond the capped read so the next part is reached.
 			if _, err := io.Copy(io.Discard, part.Body); err != nil {
@@ -679,7 +665,7 @@ func walkIMAPParts(entity *message.Entity, sizeThreshold int64) (string, []imapA
 			}
 		case "text/html":
 			if htmlBody == "" {
-				htmlBody = imapHTMLToText(string(payload))
+				htmlBody = mailHTMLToText(string(payload))
 			}
 		}
 		return nil
@@ -690,7 +676,51 @@ func walkIMAPParts(entity *message.Entity, sizeThreshold int64) (string, []imapA
 	if body == "" {
 		body = htmlBody
 	}
-	return body, attachments, nil
+	// Files named only by Content-Type follow files with a Content-Disposition,
+	// keeping the generated IDs of the latter unchanged.
+	return body, append(attachments.regular, attachments.namedByType...), nil
+}
+
+// isIMAPNamedFileContentType reports whether a named part without a
+// Content-Disposition should be imported as a separate file.
+func isIMAPNamedFileContentType(contentType string) bool {
+	contentType = strings.ToLower(contentType)
+	switch contentType {
+	case "", "text/plain", "text/html", "message/rfc822":
+		return false
+	}
+	return !strings.HasPrefix(contentType, "image/") && !strings.HasPrefix(contentType, "multipart/")
+}
+
+type imapAttachmentCollector struct {
+	regular     []imapAttachment
+	namedByType []imapAttachment
+}
+
+func (c *imapAttachmentCollector) add(attachment imapAttachment, sizeThreshold int64, namedByType bool) {
+	if len(attachment.content) == 0 || int64(len(attachment.content)) > sizeThreshold {
+		return
+	}
+	attachment.filename = strings.TrimSpace(attachment.filename)
+	if attachment.filename == "" {
+		attachment.filename = "attachment.bin"
+	}
+	if namedByType {
+		c.namedByType = append(c.namedByType, attachment)
+	} else {
+		c.regular = append(c.regular, attachment)
+	}
+}
+
+func classifyIMAPPart(header message.Header, contentType string, contentTypeParams map[string]string) (filename string, isAttachment, namedByType bool) {
+	disposition, dispositionParams, _ := header.ContentDisposition()
+	dispositionLower := strings.ToLower(disposition)
+	filename = firstNonEmpty(dispositionParams["filename"], contentTypeParams["name"])
+	// Some senders omit Content-Disposition and name the file only in Content-Type.
+	namedByType = disposition == "" && isIMAPNamedFileContentType(contentType) && strings.TrimSpace(filename) != ""
+	isAttachment = namedByType || strings.HasPrefix(dispositionLower, "attachment") ||
+		(strings.HasPrefix(dispositionLower, "inline") && filename != "")
+	return filename, isAttachment, namedByType
 }
 
 func decodedIMAPHeader(header message.Header, key string) string {
@@ -738,8 +768,8 @@ func imapAttachmentExtension(filename string) string {
 	return ""
 }
 
-// imapHTMLToText flattens HTML into space-separated text.
-func imapHTMLToText(value string) string {
+// mailHTMLToText flattens HTML into space-separated text.
+func mailHTMLToText(value string) string {
 	document, err := xhtml.Parse(strings.NewReader(value))
 	if err != nil {
 		return htmlToText(value)

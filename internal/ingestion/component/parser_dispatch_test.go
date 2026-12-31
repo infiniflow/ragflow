@@ -46,12 +46,14 @@ import (
 	"ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/parser/parser"
+	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/testutil"
 	"ragflow/internal/utility"
 
 	"github.com/glebarez/sqlite"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
+	"golang.org/x/text/encoding/korean"
 	"gorm.io/gorm"
 )
 
@@ -1685,6 +1687,9 @@ func setupMinerUVisionDispatchDB(t *testing.T, baseURL string) (*gorm.DB, string
 	if err := db.AutoMigrate(&entity.UserTenant{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatalf("migrate model tables: %v", err)
 	}
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, "test-tenant"); err != nil {
+		t.Fatalf("prepare enterprise permission fixture: %v", err)
+	}
 	modelID := "061436bbd8474d54be5bba3efbeac109"
 	rows := []any{
 		&entity.TenantModelProvider{ID: "provider-mineru-1", UserID: "test-tenant", TenantID: "test-tenant", ProviderName: "MinerU"},
@@ -1858,6 +1863,9 @@ func TestResolveTenantOCRModelByProvider_MinerUProviderAlias(t *testing.T) {
 	}
 	if err := db.AutoMigrate(&entity.UserTenant{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatalf("migrate model tables: %v", err)
+	}
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, "test-tenant"); err != nil {
+		t.Fatalf("prepare enterprise permission fixture: %v", err)
 	}
 	rows := []any{
 		&entity.TenantModelProvider{ID: "provider-minerunet-1", UserID: "test-tenant", TenantID: "test-tenant", ProviderName: "MinerU.Net"},
@@ -2145,6 +2153,39 @@ func TestConfigureParserFromSetups_Doc(t *testing.T) {
 	}
 	if !docP.RemoveHeaderFooter {
 		t.Errorf("DOCParser.RemoveHeaderFooter = false, want true")
+	}
+}
+
+func TestConfigureParserLanguage_DecodesLegacyText(t *testing.T) {
+	for fileType, source := range map[utility.FileType]string{
+		utility.FileTypeTXT:      "가능",
+		utility.FileTypeCSV:      "가능\n",
+		utility.FileTypeJSON:     `{"status":"가능"}`,
+		utility.FileTypeMarkdown: "가능",
+		utility.FileTypeHTML:     "<p>가능</p>",
+	} {
+		t.Run(string(fileType), func(t *testing.T) {
+			raw, err := korean.EUCKR.NewEncoder().Bytes([]byte(source))
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, _, err := parser.GetParser(fileType, raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			configureParserLanguage(p, "Korean")
+			res := p.ParseWithResult(t.Context(), "status", raw)
+			if res.Err != nil {
+				t.Fatal(res.Err)
+			}
+			content, err := json.Marshal(parser.ItemsToMaps(res.JSON))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Contains(content, []byte("가능")) {
+				t.Errorf("parsed content = %s, want 가능", content)
+			}
+		})
 	}
 }
 

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package service
 
 import (
@@ -15,12 +31,10 @@ import (
 	"gorm.io/gorm"
 )
 
-// ErrPipelineVersionMissing is the single multi-version Missing sentinel. It is
-// defined once in the dao package (dao.ErrPipelineVersionMissing) and re-exported
-// here so existing callers (e.g. dataset CRUD) keep a stable symbol while the
-// error identity matches across the service and task layers (review: merge the
-// duplicate service/task sentinels into one implementation).
-var ErrPipelineVersionMissing = dao.ErrPipelineVersionMissing
+// ErrPipelineVersionMissing identifies an unavailable or mis-owned pipeline version.
+var ErrPipelineVersionMissing = errors.New("pipeline version missing or not owned by canvas")
+
+const userFacingVersionHint = "pipeline version does not exist. Please select a version again"
 
 // ErrPipelineVersionEmpty is re-exported from dao so callers (dataset/document
 // CRUD) keep a single stable symbol. It signals a Pipeline-mode Save with no
@@ -30,13 +44,13 @@ var ErrPipelineVersionEmpty = dao.ErrPipelineVersionEmpty
 
 // loadCanvasDSLJSON returns the DSL JSON for a custom canvas pipeline.
 //
-// For dataflow canvases (canvas_category = dataflow_canvas) the read is versioned
-// per design §6.1: an explicit versionID resolves that exact version; otherwise
-// the latest version is used, and a canvas with no version rows surfaces
+// For dataflow canvases (canvas_category = dataflow_canvas) the read is
+// versioned: an explicit versionID resolves that exact version; otherwise the
+// latest version is used, and a canvas with no version rows surfaces
 // ErrPipelineVersionMissing (no fallback to the legacy draft column). Agent
-// canvases are out of the multi-version scope (design §1) and keep reading the
-// live draft column directly. It is a package-level function so both document
-// and knowledge-base updates reuse it.
+// canvases are not multi-versioned and keep reading the live draft column
+// directly. It is a package-level function so both document and knowledge-base
+// updates reuse it.
 func loadCanvasDSLJSON(ctx context.Context, canvasID string, versionID *string) ([]byte, error) {
 	if strings.TrimSpace(canvasID) == "" {
 		return nil, fmt.Errorf("empty canvas id")
@@ -55,18 +69,72 @@ func loadCanvasDSLJSON(ctx context.Context, canvasID string, versionID *string) 
 		}
 		return marshalCanvasDSL(canvasID, canvas.DSL)
 	}
-	// Dataflow canvases are versioned (design section 6.1). An explicit versionID
-	// pins that exact version; an empty versionID resolves the latest published
-	// version. A missing, mis-owned, or empty-DSL version surfaces
+	// Dataflow canvases are versioned. An explicit versionID pins that exact
+	// version; an empty versionID resolves the latest published version. A
+	// missing, mis-owned, or empty-DSL version surfaces
 	// ErrPipelineVersionMissing -- there is no legacy-draft fallback for dataflow.
-	// The resolution is delegated to dao.LoadCanvasVersionDSL so the service and
-	// task layers share one implementation (review: merge duplicate resolvers).
 	pin := ""
 	if versionID != nil {
 		pin = strings.TrimSpace(*versionID)
 	}
-	dsl, _, err := dao.LoadCanvasVersionDSL(ctx, dao.DB, canvasID, pin)
+	dsl, _, err := LoadCanvasVersionDSL(ctx, dao.DB, canvasID, pin)
 	return dsl, err
+}
+
+// LoadCanvasVersionDSL resolves the DSL for a dataflow canvas version. When
+// versionID is non-empty it pins that exact version; when empty it resolves the
+// latest published version. A missing, mis-owned, or empty-DSL version returns
+// ErrPipelineVersionMissing so callers can surface a Missing (unparseable) state.
+// Both the service (component-param resolution) and task (runtime parse) layers
+// delegate here, so the resolution logic and its error contract live in one place.
+//
+// The second result is the resolved version id, used by callers that record
+// which version a run executed.
+func LoadCanvasVersionDSL(ctx context.Context, db *gorm.DB, canvasID, versionID string) ([]byte, string, error) {
+	versionDAO := dao.NewUserCanvasVersionDAO()
+	if versionID != "" {
+		v, err := versionDAO.GetByID(ctx, db, versionID)
+		if err != nil {
+			if errors.Is(err, dao.ErrUserCanvasVersionNotFound) {
+				return nil, "", fmt.Errorf("%s (version %s): %w", userFacingVersionHint, versionID, ErrPipelineVersionMissing)
+			}
+			return nil, "", fmt.Errorf("load pipeline version %s: %w", versionID, err)
+		}
+		if v.UserCanvasID != canvasID {
+			return nil, "", fmt.Errorf("%s (version %s does not belong to canvas %s): %w", userFacingVersionHint, versionID, canvasID, ErrPipelineVersionMissing)
+		}
+		if len(v.DSL) == 0 {
+			return nil, "", fmt.Errorf("%s (version %s has no DSL): %w", userFacingVersionHint, versionID, ErrPipelineVersionMissing)
+		}
+		raw, err := marshalCanvasVersionDSL(versionID, v.DSL)
+		if err != nil {
+			return nil, "", err
+		}
+		return raw, versionID, nil
+	}
+	v, err := versionDAO.GetLatest(ctx, db, canvasID)
+	if err != nil {
+		if errors.Is(err, dao.ErrUserCanvasVersionNotFound) {
+			return nil, "", fmt.Errorf("%s (canvas %s has no published version): %w", userFacingVersionHint, canvasID, ErrPipelineVersionMissing)
+		}
+		return nil, "", fmt.Errorf("load latest version for canvas %s: %w", canvasID, err)
+	}
+	if len(v.DSL) == 0 {
+		return nil, "", fmt.Errorf("%s (latest version %s has no DSL): %w", userFacingVersionHint, v.ID, ErrPipelineVersionMissing)
+	}
+	raw, err := marshalCanvasVersionDSL(v.ID, v.DSL)
+	if err != nil {
+		return nil, "", err
+	}
+	return raw, v.ID, nil
+}
+
+func marshalCanvasVersionDSL(versionID string, dsl entity.JSONMap) ([]byte, error) {
+	raw, err := json.Marshal(dsl)
+	if err != nil {
+		return nil, fmt.Errorf("marshal canvas version %s DSL: %w", versionID, err)
+	}
+	return raw, nil
 }
 
 func marshalCanvasDSL(canvasID string, dsl entity.JSONMap) ([]byte, error) {
@@ -139,17 +207,20 @@ func ResolveComponentParamsDefaults(ctx context.Context, parserID string, pipeli
 
 // ValidateDatasetEmbeddingModels checks that all knowledge bases in the list
 // either have an embedding model or none do, and that they all resolve to the
-// same base embedding model name (e.g. "BAAI/bge-m3"). Embedding references
-// are resolved through tenant_model first, so datasets storing a raw
-// tenant_model id and datasets storing a legacy "model@instance@provider"
-// composite compare equal when they point at the same model.
+// same base embedding model name (e.g. "BAAI/bge-m3"). The tenant_embd_id
+// column is authoritative; transaction.EmbeddingModelRef is the single reader
+// shared with the resolver, so the "has embedding" decision and the resolved
+// base name cannot disagree about which column carries the reference. Records
+// still holding only a legacy "model@instance@provider" composite keep working
+// through that reader's fallback.
 func ValidateDatasetEmbeddingModels(ctx context.Context, db *gorm.DB, kbs []*entity.Knowledgebase) error {
 	embdNames := make(map[string]struct{})
 	hasEmbd := false
 	noEmbd := false
 	names := transaction.NewEmbeddingBaseNameResolver(dao.NewKnowledgebaseDAO().EmbeddingBaseName)
 	for _, kb := range kbs {
-		if kb.EmbdID != "" {
+		id, raw := transaction.EmbeddingModelRef(kb)
+		if id != "" || raw != "" {
 			hasEmbd = true
 			embdNames[names.Resolve(ctx, db, kb)] = struct{}{}
 		} else {
@@ -168,7 +239,12 @@ func ValidateDatasetEmbeddingModels(ctx context.Context, db *gorm.DB, kbs []*ent
 func getEmbdIDs(kbs []*entity.Knowledgebase) []string {
 	ids := make([]string, len(kbs))
 	for i, kb := range kbs {
-		ids[i] = kb.EmbdID
+		id, raw := transaction.EmbeddingModelRef(kb)
+		if id != "" {
+			ids[i] = id
+		} else {
+			ids[i] = raw
+		}
 	}
 	return ids
 }

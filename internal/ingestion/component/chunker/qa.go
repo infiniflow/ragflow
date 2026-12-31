@@ -22,6 +22,8 @@
 //   - HTML table      → table-based Q&A (first two columns)
 //   - JSON            → typed spreadsheet cells first; otherwise text sections
 //     or the HTML-table fallback for parsers that emit table markup.
+//   - Paragraph blocks (PDF/DOCX) with labelled questions and answers and
+//     no delimiter → blocks paired in order.
 //
 // Every Q&A pair becomes a single chunk whose text is
 // "Question: {q}\tAnswer: {a}" (ingestion renames text to
@@ -37,20 +39,24 @@ import (
 	"regexp"
 	"strings"
 
-	"gorm.io/gorm"
-
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/parser/parser"
 	"ragflow/internal/parser/tableutil"
 	"ragflow/internal/tokenizer"
+
+	"gorm.io/gorm"
 )
 
 type qaChunkerParam struct {
+	chunkerImageParam
 	Lang string `json:"lang,omitempty"`
 }
 
 func (p *qaChunkerParam) Update(conf map[string]any) {
+	p.updateImageOptions(conf)
+
 	if v, ok := conf["lang"]; ok {
 		if s, ok := v.(string); ok {
 			p.Lang = s
@@ -83,11 +89,6 @@ func (c *QAChunkerComponent) Inputs() map[string]string { return ChunkerInputs }
 func (c *QAChunkerComponent) Outputs() map[string]string { return ChunkerOutputs }
 
 func (c *QAChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
-	return c.invoke(ctx, inputs)
-}
-
-// invoke extracts question-answer pairs from the decoded upstream payload.
-func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (map[string]any, error) {
 	if inputs == nil {
 		return emptyOutputs(), nil
 	}
@@ -95,11 +96,87 @@ func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (m
 	if err != nil {
 		return inputErrorOutput(err), nil
 	}
+	// The CSV parser also accepts TSV. Keep the actual source format for
+	// continuation rows, including when the parser reported a generic CSV.
+	upstream.FileType = strings.TrimSpace(upstream.FileType)
+	if (upstream.FileType == "" || strings.EqualFold(upstream.FileType, "csv")) && inferGeneralFileType(upstream) == "tsv" {
+		upstream.FileType = "tsv"
+	}
 
 	lang, _ := inputs["lang"].(string)
+	fileType := upstream.FileType
+	if strings.TrimSpace(fileType) == "" && isCSV(upstream.Name) {
+		fileType = "csv"
+	}
+	refs := c.param.prepareBody(ctx, &upstream)
+	items := schema.PickChunks(upstream.Chunks, upstream.JSONResult)
+	pairs := extractQAJSON(items, fileType, refs)
+	docs := c.qaChunks(pairs, lang)
+	if refs {
+		paired := docs
+		docs = make([]schema.ChunkDoc, 0, len(paired))
+		first := 0
+		for i, item := range items {
+			end := first
+			for end < len(pairs) && pairs[end].source == i {
+				end++
+			}
+			if isDocumentFigure(item) {
+				docs = append(docs, item)
+			}
+			var trailing []schema.ChunkDoc
+			for _, fig := range item.Figures {
+				owner := 0
+				if end-first != 1 {
+					owner = -1
+					if rows := parser.PDFPositionRowsFromJSON(item.PDFPositions); len(rows) == end-first {
+						owner = qaFigureRow(rows, *fig.Source)
+					}
+				}
+				if parent, _ := fig.Source.StringField("parent_table_id"); owner < 0 || parent != "" {
+					if fig.Leading {
+						docs = append(docs, *fig.Source)
+					} else {
+						trailing = append(trailing, *fig.Source)
+					}
+					continue
+				}
+				doc := &paired[first+owner]
+				if fig.Leading {
+					doc.Figures = append(doc.Figures, fig)
+				} else if _, inline := fig.Source.Fields["text_offset"]; inline && end-first == 1 {
+					// Anchor in the parsed field, independent of the source separator
+					// and of the localized labels added by qaChunks.
+					pair := pairs[first]
+					answer := rmQAPrefix(pair.Answer)
+					start := strings.LastIndex(item.Text, answer)
+					if start >= 0 && fig.Offset >= visibleLength(item.Text[:start]) {
+						fig.Offset += visibleLength(doc.Text) - visibleLength(answer) - visibleLength(item.Text[:start])
+					} else {
+						question := rmQAPrefix(pair.Question)
+						rendered, _, _ := strings.Cut(doc.Text, "\t")
+						if start := strings.Index(item.Text, question); start >= 0 {
+							fig.Offset += visibleLength(rendered) - visibleLength(question) - visibleLength(item.Text[:start])
+						}
+					}
+					fig.Offset = max(0, fig.Offset)
+					doc.Figures = append(doc.Figures, fig)
+				} else {
+					appendFigure(doc, fig)
+				}
+			}
+			docs = append(docs, paired[first:end]...)
+			docs = append(docs, trailing...)
+			first = end
+		}
+	}
+	return chunkOutputs(docs), nil
+}
+
+func (c *QAChunkerComponent) qaChunks(qaPairs []qaPair, lang string) []schema.ChunkDoc {
 	qPrefix, aPrefix := "问题：", "回答："
-	// The component's lang wins, else the dataset language (as Python's
-	// qa.chunk(lang=...)); Chinese when neither is set.
+	// The component's lang wins, else the dataset language; Chinese when
+	// neither is set.
 	prefixLang := c.param.Lang
 	if prefixLang == "" {
 		prefixLang = lang
@@ -107,12 +184,6 @@ func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (m
 	if strings.EqualFold(prefixLang, "english") {
 		qPrefix, aPrefix = "Question: ", "Answer: "
 	}
-
-	fileType := upstream.FileType
-	if strings.TrimSpace(fileType) == "" && isCSV(upstream.Name) {
-		fileType = "csv"
-	}
-	qaPairs := extractQAJSON(schema.PickChunks(upstream.Chunks, upstream.JSONResult), fileType)
 
 	chunks := make([]schema.ChunkDoc, 0, len(qaPairs))
 	tok := tokenizer.New(lang)
@@ -133,8 +204,6 @@ func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (m
 			Sheet:         pair.Sheet,
 			SheetIndex:    pair.SheetIndex,
 		}
-		//
-		// index), image id + coordinates carried from the source item.
 		if pair.RowNum >= 0 {
 			chunk.TopInt = []int{pair.RowNum}
 		}
@@ -152,10 +221,11 @@ func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (m
 		chunks = append(chunks, chunk)
 	}
 
-	return chunkOutputs(chunks), nil
+	return chunks
 }
 
 type qaPair struct {
+	source   int
 	Question string
 	Answer   string
 	// RowNum is the 0-based source line/record index, mapped to
@@ -183,9 +253,9 @@ type qaPair struct {
 // cannot be confused with leading text that way and keep accepting a space.
 var rmQAPrefixRe = regexp.MustCompile(`(?i)^(?:(?:问题|答案|回答|问|答)[\t:： ]+|(?:user|assistant|question|answer|q|a) *[\t:：][\t:： ]*)`)
 
-// rmQAPrefix mirrors rag/app/qa.py's rmPrefix: strip the cell first and only
-// then remove a leading question/answer label. The table path hands over cells
-// exactly as the parser read them, so a single leading space used to defeat the
+// rmQAPrefix strips surrounding whitespace first and only then removes a
+// leading question/answer label. The table path hands over cells exactly as
+// the parser read them, so a single leading space used to defeat the
 // ^-anchored pattern and leave the label in place — the chunk then read
 // "问题： Q: …" instead of "问题：…", duplicating the prefix the chunker adds.
 func rmQAPrefix(txt string) string {
@@ -199,8 +269,6 @@ func isCSV(name string) bool {
 // ---------------------------------------------------------------------------
 // Markdown QA extraction
 // ---------------------------------------------------------------------------
-
-var mdHeading = regexp.MustCompile(`^(#*)`)
 
 // ---------------------------------------------------------------------------
 // Text / delimiter-based QA extraction (txt, csv)
@@ -251,8 +319,7 @@ func extractQATextTab(lines []string) []qaPair {
 }
 
 // extractQATextCSV uses a full-text csv.Reader so that quoted fields
-// that span multiple physical lines are parsed correctly (mirrors the
-// fix in infiniflow/ragflow#16881)
+// spanning multiple physical lines are parsed correctly.
 //
 // Because csv.Reader can merge several physical lines into one record,
 // we track the byte offset via InputOffset() and map it back to the
@@ -315,9 +382,8 @@ func extractQATextCSV(text string, lines []string) []qaPair {
 }
 
 // detectDelimiter decides how a text Q&A payload separates question from
-// answer, mirroring Python's csv_pair_delimiter (rag/app/qa.py): TAB is the
-// documented delimiter, but a file that reads as comma separated must keep
-// reading with comma.
+// answer: TAB is the documented delimiter, but a file that reads as comma
+// separated must keep reading with comma.
 //
 // A file with no TAB anywhere is comma separated. Otherwise the payload is read
 // as comma-separated records, and a record that carries a TAB is TAB separated
@@ -379,10 +445,23 @@ func detectDelimiter(text string) string {
 // JSON / structured QA extraction
 // ---------------------------------------------------------------------------
 
-func extractQAJSON(items []schema.ChunkDoc, fileType string) []qaPair {
+func extractQAJSON(items []schema.ChunkDoc, fileType string, references bool) []qaPair {
 	var pairs []qaPair
 	strictCSV := strings.EqualFold(fileType, "csv")
-	for _, item := range items {
+	if !strictCSV && hasLabelledQABlocks(items, references) {
+		// Labelled blocks win over delimiter splitting: a comma inside a
+		// labelled question is punctuation, not a CSV delimiter, and
+		// splitting on it loses the real answer block. Tab-delimited
+		// rows are excluded by hasLabelledQABlocks, so they keep the
+		// delimiter path below.
+		if labelled := extractQALabelledBlocks(items, references); len(labelled) > 0 {
+			return labelled
+		}
+	}
+	for i, item := range items {
+		if references && isDocumentFigure(item) {
+			continue
+		}
 		var tmp []qaPair
 		td := tableDataOf(item)
 		txt, _ := itemText(item)
@@ -410,7 +489,13 @@ func extractQAJSON(items []schema.ChunkDoc, fileType string) []qaPair {
 			rows = tableutil.ResolveRows(td, tableutil.RowsQA)
 		}
 		if len(rows) > 0 {
-			tmp = qaPairsFromRows(rows, strictCSV, item.Positions, item.SheetIndex != nil || item.Sheet != "")
+			delimiter := ""
+			if strictCSV {
+				delimiter = ","
+			} else if strings.EqualFold(fileType, "tsv") {
+				delimiter = "\t"
+			}
+			tmp = qaPairsFromRows(rows, delimiter, item.Positions, item.SheetIndex != nil || item.Sheet != "")
 		} else {
 			tmp = extractQAText(txt)
 		}
@@ -419,6 +504,7 @@ func extractQAJSON(items []schema.ChunkDoc, fileType string) []qaPair {
 		// pair its own tuple (R1: a row chunk must not carry the whole
 		// table's matrix in positions[0]).
 		for _, p := range tmp {
+			p.source = i
 			p.Sheet = item.Sheet
 			p.SheetIndex = item.SheetIndex
 			p.Image = item.Image
@@ -430,16 +516,157 @@ func extractQAJSON(items []schema.ChunkDoc, fileType string) []qaPair {
 			pairs = append(pairs, p)
 		}
 	}
+	if len(pairs) == 0 && !strictCSV {
+		// A PDF (or DOCX) Q&A document arrives as paragraph blocks: one
+		// labelled question or answer per block, with no delimiter for
+		// extractQAText to split on. Pair those blocks up instead of
+		// silently indexing the document as empty.
+		pairs = extractQALabelledBlocks(items, references)
+	}
 	return pairs
 }
 
-// extractQATable turns table markup from an HTML payload into Q&A pairs: the
-// JSON dispatch routes on the same walker, so both paths share
-// qaPairsFromRows. These items carry no positions payload of their own.
+var (
+	qaQuestionLabelRe = regexp.MustCompile(`(?i)^\s*(?:问题|问|question|q)\s*[:：]\s*`)
+	qaAnswerLabelRe   = regexp.MustCompile(`(?i)^\s*(?:回答|答案|答|answer|a)\s*[:：]\s*`)
+)
+
+// hasLabelledQABlocks reports whether the items hold both a
+// question-labelled and an answer-labelled line and no tab anywhere.
+// A tab means delimiter rows, which keep the delimiter path even when
+// their fields carry the labels themselves.
+func hasLabelledQABlocks(items []schema.ChunkDoc, references bool) bool {
+	question, answer := false, false
+	for _, item := range items {
+		if references && isDocumentFigure(item) {
+			continue
+		}
+		if tableDataOf(item) != nil {
+			return false
+		}
+		txt, _ := itemText(item)
+		if strings.Contains(txt, "\t") {
+			return false
+		}
+		for _, line := range strings.Split(txt, "\n") {
+			line = strings.TrimSpace(line)
+			if qaQuestionLabelRe.MatchString(line) {
+				question = true
+			} else if qaAnswerLabelRe.MatchString(line) {
+				answer = true
+			}
+		}
+	}
+	return question && answer
+}
+
+// appendPositionRows appends the position rows of add to existing, so a
+// chunk built from several blocks cites every contributing block, not
+// just the question's.
+func appendPositionRows(existing, add json.RawMessage) json.RawMessage {
+	if len(add) == 0 {
+		return existing
+	}
+	if len(existing) == 0 {
+		return add
+	}
+	var rows, extra []json.RawMessage
+	if json.Unmarshal(existing, &rows) != nil || json.Unmarshal(add, &extra) != nil {
+		return existing
+	}
+	merged, err := json.Marshal(append(rows, extra...))
+	if err != nil {
+		return existing
+	}
+	return merged
+}
+
+// extractQALabelledBlocks pairs labelled question/answer blocks in order.
+// Unlabelled blocks continue the current question or answer; text before
+// the first question and a trailing question with no answer are dropped.
+func extractQALabelledBlocks(items []schema.ChunkDoc, references bool) []qaPair {
+	var pairs []qaPair
+	var current *qaPair
+	var question, answer strings.Builder
+	inAnswer := false
+	lastItem := -1
+	flush := func() {
+		if current != nil && question.Len() > 0 && answer.Len() > 0 {
+			current.Question = question.String()
+			current.Answer = answer.String()
+			current.RowNum = len(pairs)
+			pairs = append(pairs, *current)
+		}
+		current = nil
+		question.Reset()
+		answer.Reset()
+		inAnswer = false
+		lastItem = -1
+	}
+	appendText := func(text string, item schema.ChunkDoc, itemIndex int) {
+		if current == nil {
+			return
+		}
+		if itemIndex != lastItem {
+			current.PDFPositions = appendPositionRows(current.PDFPositions, item.PDFPositions)
+			current.Positions = appendPositionRows(current.Positions, item.Positions)
+			lastItem = itemIndex
+		}
+		if text == "" {
+			return
+		}
+		field := &question
+		if inAnswer {
+			field = &answer
+		}
+		if field.Len() > 0 {
+			field.WriteString("\n")
+		}
+		field.WriteString(text)
+	}
+	for i, item := range items {
+		if references && isDocumentFigure(item) {
+			continue
+		}
+		if tableDataOf(item) != nil {
+			continue
+		}
+		txt, _ := itemText(item)
+		for _, line := range strings.Split(txt, "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			if loc := qaQuestionLabelRe.FindStringIndex(line); loc != nil {
+				flush()
+				current = &qaPair{
+					source:     i,
+					Sheet:      item.Sheet,
+					SheetIndex: item.SheetIndex,
+					Image:      item.Image,
+					MediaRef:   item.MediaRef,
+				}
+				appendText(strings.TrimSpace(line[loc[1]:]), item, i)
+				continue
+			}
+			if loc := qaAnswerLabelRe.FindStringIndex(line); loc != nil {
+				if current == nil {
+					continue
+				}
+				inAnswer = true
+				appendText(strings.TrimSpace(line[loc[1]:]), item, i)
+				continue
+			}
+			appendText(line, item, i)
+		}
+	}
+	flush()
+	return pairs
+}
 
 // qaPairsFromRows builds the pairs of one table: the first two non-empty
-// cells of a row become the question and the answer. strictPairs is the CSV
-// contract and requires a row to have exactly two cells
+// cells of a row become the question and the answer. CSV and TSV inputs
+// provide their delimiter and require a row to have exactly two cells
 // instead of taking the first two.
 //
 // positions is the item's own positions payload, and spreadsheetPositions
@@ -451,7 +678,7 @@ func extractQAJSON(items []schema.ChunkDoc, fileType string) []qaPair {
 // mirroring 's enumerate over the extracted pairs — PDF items
 // write layout boxes into the same field, so they must not be reinterpreted
 // as spreadsheet rows.
-func qaPairsFromRows(rows [][]string, strictPairs bool, positions json.RawMessage, spreadsheetPositions bool) []qaPair {
+func qaPairsFromRows(rows [][]string, delimiter string, positions json.RawMessage, spreadsheetPositions bool) []qaPair {
 	var matrix [][]float64
 	if len(positions) > 0 {
 		if err := json.Unmarshal(positions, &matrix); err != nil {
@@ -469,10 +696,9 @@ func qaPairsFromRows(rows [][]string, strictPairs bool, positions json.RawMessag
 	}
 	pairs := make([]qaPair, 0, len(rows))
 	for i, cells := range rows {
-		// requires exactly two fields for CSV pairs
-		if strictPairs && len(cells) != 2 {
+		if delimiter != "" && len(cells) != 2 {
 			if len(pairs) > 0 {
-				pairs[len(pairs)-1].Answer += "\n" + strings.Join(cells, ",")
+				pairs[len(pairs)-1].Answer += "\n" + strings.Join(cells, delimiter)
 			}
 			continue
 		}
@@ -499,4 +725,26 @@ func qaPairsFromRows(rows [][]string, strictPairs bool, positions json.RawMessag
 
 func init() {
 	MustRegisterChunker(ComponentNameQAChunker)
+}
+
+// A single page box cannot distinguish several pairs. Accept a row only
+// when the source has one ordered box per pair and it contains the figure.
+func qaFigureRow(rows [][]float64, figure schema.ChunkDoc) int {
+	box, ok := firstPositionRow(lineRecord{pdfPositions: figure.PDFPositions, positions: figure.Positions})
+	if !ok || box[4] <= box[3] || box[2] <= box[1] {
+		return -1
+	}
+	match := -1
+	for i, row := range rows {
+		if i > 0 {
+			prev := rows[i-1]
+			if row[0] < prev[0] || row[0] == prev[0] && row[3] < prev[4] {
+				return -1
+			}
+		}
+		if box[0] == row[0] && box[1] >= row[1] && box[2] <= row[2] && box[3] >= row[3] && box[4] <= row[4] {
+			match = i
+		}
+	}
+	return match
 }

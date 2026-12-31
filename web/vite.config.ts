@@ -37,10 +37,66 @@ function resolveMinify(value: string | undefined): MinifyValue {
   return 'terser';
 }
 
+async function isDesktopBackendRunning(apiTarget: string): Promise<boolean> {
+  // Retry briefly: the desktop sidecar may be starting up alongside `npm run
+  // dev`. Without a short retry window, a sidecar that begins listening even
+  // 500ms after Vite starts would lock this session into server routes and
+  // server-only navigation for its entire lifetime. Explicit VITE_TARGET=desktop
+  // or `npm run dev:desktop` (mode === 'desktop') remains the zero-delay option.
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 300);
+    try {
+      const response = await fetch(
+        `${apiTarget.replace(/\/$/, '')}/api/v1/capabilities`,
+        { signal: controller.signal },
+      );
+      if (response.ok) {
+        const payload = (await response.json()) as {
+          data?: { desktop?: boolean };
+        };
+        return Boolean(payload?.data?.desktop);
+      }
+    } catch {
+      // Backend not listening yet; retry after a short pause.
+    } finally {
+      clearTimeout(timer);
+    }
+    if (attempt < 7) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  }
+  return false;
+}
+
+async function resolveDesktopTarget(
+  mode: string,
+  command: string,
+  env: Record<string, string>,
+  apiTarget: string,
+): Promise<boolean> {
+  const explicit = process.env.VITE_TARGET || env.VITE_TARGET || '';
+  if (explicit === 'desktop') return true;
+  if (explicit === 'server') return false;
+  if (mode === 'desktop') return true;
+  if (command === 'serve') return isDesktopBackendRunning(apiTarget);
+  return false;
+}
+
 // https://vitejs.dev/config/
-export default defineConfig(({ mode }) => {
+export default defineConfig(async ({ mode, command }) => {
   // Load env from .env file (also loads .env.local, .env.[mode], .env.[mode].local)
   const env = loadEnv(mode, process.cwd(), '');
+  // VITE_API_URL lets dev point at a desktop sidecar on a non-default HTTP
+  // port (e.g. when 9380 is already taken by a server instance).
+  const apiTarget =
+    process.env.VITE_API_URL || env.VITE_API_URL || 'http://127.0.0.1:9380/';
+  const desktopTarget = await resolveDesktopTarget(
+    mode,
+    command,
+    env,
+    apiTarget,
+  );
 
   // The frontend serves only the Go backend.
   const proxy = {
@@ -50,12 +106,12 @@ export default defineConfig(({ mode }) => {
       ws: true,
     },
     '/api': {
-      target: 'http://127.0.0.1:9380/',
+      target: apiTarget,
       changeOrigin: true,
       ws: true,
     },
     '/v1': {
-      target: 'http://127.0.0.1:9380/',
+      target: apiTarget,
       changeOrigin: true,
       ws: true,
     },
@@ -94,10 +150,29 @@ export default defineConfig(({ mode }) => {
       }),
       inspectorServer(),
     ],
+    define: {
+      __DESKTOP_TARGET__: JSON.stringify(desktopTarget),
+    },
     resolve: {
       alias: {
+        // Desktop builds use a trimmed route table; server builds keep the
+        // complete route tree unchanged.
+        '@/routes': path.resolve(
+          __dirname,
+          desktopTarget ? './src/routes.desktop.tsx' : './src/routes.tsx',
+        ),
         // Mirror the backend's stub.go / *_ee.go split: OSS resolves the
         // logical seam to no-op stubs, while EE uses real src/ee files.
+        // Desktop has no login/logout mutations; shared shell hooks use a
+        // no-op seam so the login request module is not bundled.
+        ...(desktopTarget
+          ? {
+              '@/hooks/use-login-request': path.resolve(
+                __dirname,
+                './src/hooks/desktop-session.ts',
+              ),
+            }
+          : {}),
         '@/ee': path.resolve(__dirname, './src/ee-stub'),
         '@': path.resolve(__dirname, './src'),
         '@parent': path.resolve(__dirname, '../'),
@@ -128,6 +203,18 @@ export default defineConfig(({ mode }) => {
         overlay: false,
       },
       proxy,
+      // The pipeline/agent editor route is lazily imported and pulls in every
+      // node and operator form, so a cold Vite dev server spends seconds
+      // transforming that graph on the first card click. Warm the routes in the
+      // background at startup so the editor opens without that stall.
+      warmup: {
+        clientFiles: [
+          './src/pages/agent/layout.tsx',
+          './src/pages/agent/index.tsx',
+          './src/pages/agent/version-history/index.tsx',
+          './src/pages/builtin-pipeline/index.tsx',
+        ],
+      },
     },
     assetsInclude: ['**/*.md'],
     base: env.VITE_BASE_URL,

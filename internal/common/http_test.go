@@ -19,8 +19,10 @@ package common
 import (
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -34,7 +36,8 @@ import (
 
 func TestDriverHTTPClientLogsProviderRequestAndResponseWhenEnabled(t *testing.T) {
 	t.Setenv(EnvLLMDebug, "true")
-	core, logs := observer.New(zapcore.InfoLevel)
+	resetSharedHTTPClients(t)
+	core, logs := observer.New(zapcore.WarnLevel)
 	previousLogger := Logger
 	Logger = zap.New(core)
 	t.Cleanup(func() {
@@ -69,6 +72,9 @@ func TestDriverHTTPClientLogsProviderRequestAndResponseWhenEnabled(t *testing.T)
 	if len(entries) != 1 {
 		t.Fatalf("provider log count = %d, want 1", len(entries))
 	}
+	if entries[0].Level != zapcore.WarnLevel {
+		t.Errorf("provider log level = %s, want warn", entries[0].Level)
+	}
 	message := entries[0].Message
 	if strings.Contains(message, `\"`) {
 		t.Errorf("provider log contains escaped JSON: %q", message)
@@ -81,6 +87,74 @@ func TestDriverHTTPClientLogsProviderRequestAndResponseWhenEnabled(t *testing.T)
 	}
 	if strings.Contains(message, "request-secret") || strings.Contains(message, "payload-secret") || strings.Contains(message, "response-secret") {
 		t.Errorf("provider log contains an unredacted secret: %q", message)
+	}
+}
+
+func captureLogs(t *testing.T) *observer.ObservedLogs {
+	t.Helper()
+	core, logs := observer.New(zapcore.WarnLevel)
+	previous := Logger
+	Logger = zap.New(core)
+	t.Cleanup(func() { Logger = previous })
+	return logs
+}
+
+// A form carries the API key as a field, in a request to SoMark for example.
+func TestProviderLoggingRedactsForms(t *testing.T) {
+	var parts strings.Builder
+	writer := multipart.NewWriter(&parts)
+	for _, field := range [][2]string{{"api_key", "sk-secret"}, {"lang", "zh"}, {"access_token", "sk-secret"}} {
+		if err := writer.WriteField(field[0], field[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file, err := writer.CreateFormFile("file", "a.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.WriteString(file, "first line\r\nlast line")
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	form := url.Values{"api_key": {"sk-secret"}, "lang": {"zh"}}.Encode()
+	for name, tc := range map[string]struct {
+		contentType, body string
+		want              []string
+	}{
+		"form":                {"application/x-www-form-urlencoded", form, []string{"api_key=%5BREDACTED%5D&lang=zh"}},
+		"form with a charset": {"application/x-www-form-urlencoded; charset=utf-8", form, []string{"lang=zh"}},
+		"broken form":         {"application/x-www-form-urlencoded", "api_key=sk-secret&%zz", []string{redactedLogValue}},
+		"multipart form":      {writer.FormDataContentType(), parts.String(), []string{"\r\n\r\nzh\r\n", "first line\r\nlast line", redactedLogValue}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logs := captureLogs(t)
+			sent := ""
+			transport := &providerLoggingTransport{now: time.Now, base: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				raw, err := io.ReadAll(req.Body)
+				sent = string(raw)
+				return &http.Response{StatusCode: http.StatusOK}, err
+			})}
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://provider.example/", strings.NewReader(tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", tc.contentType)
+			if _, err := transport.RoundTrip(req); err != nil || sent != tc.body {
+				t.Fatalf("the provider got %q, err = %v", sent, err)
+			}
+			if logs.Len() != 1 {
+				t.Fatalf("provider log count = %d, want 1", logs.Len())
+			}
+			message := logs.All()[0].Message
+			if strings.Contains(message, "sk-secret") {
+				t.Fatalf("the log contains the key: %q", message)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(message, want) {
+					t.Errorf("the log lacks %q: %q", want, message)
+				}
+			}
+		})
 	}
 }
 
@@ -127,7 +201,6 @@ func TestProviderLoggingRecordsTimingsAndTruncatesVectors(t *testing.T) {
 	}
 	timeIndex := 0
 	transport := &providerLoggingTransport{
-		debug: true,
 		base: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			return &http.Response{
 				StatusCode: http.StatusOK,
@@ -197,14 +270,19 @@ func TestProviderLoggingDisabledAvoidsPayloadWork(t *testing.T) {
 	})
 
 	payload := &trackingReadCloser{reader: strings.NewReader(`{"query":"hello"}`)}
-	client := &http.Client{Transport: NewProviderLoggingTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	base := roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		return &http.Response{
 			StatusCode: http.StatusNoContent,
 			Header:     make(http.Header),
 			Body:       http.NoBody,
 			Request:    req,
 		}, nil
-	}))}
+	})
+	transport := NewProviderLoggingTransport(&base)
+	if transport != &base {
+		t.Fatalf("disabled provider logging returned %T, want the original transport", transport)
+	}
+	client := &http.Client{Transport: transport}
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://provider.example/v1/rerank", payload)
 	if err != nil {
 		t.Fatalf("NewRequestWithContext() error = %v", err)
@@ -213,10 +291,8 @@ func TestProviderLoggingDisabledAvoidsPayloadWork(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Do() error = %v", err)
 	}
-	// The body is still wrapped so the call can be timed, but nothing is
-	// captured and nothing is logged while LLM_DEBUG is disabled.
-	if wrapped, ok := resp.Body.(*providerResponseBody); ok && wrapped.capture {
-		t.Fatalf("response body was captured while LLM_DEBUG is disabled")
+	if resp.Body != http.NoBody {
+		t.Fatalf("response body was wrapped while LLM_DEBUG is disabled")
 	}
 	_ = resp.Body.Close()
 
@@ -225,81 +301,6 @@ func TestProviderLoggingDisabledAvoidsPayloadWork(t *testing.T) {
 	}
 	if count := logs.Len(); count != 0 {
 		t.Fatalf("provider log count = %d, want 0", count)
-	}
-}
-
-// TestProviderSlowStreamReportsTimingsWithoutDebug covers the always-on timing
-// line: a slow streaming call reports took/firstToken even with LLM_DEBUG off,
-// and never carries payloads.
-func TestProviderSlowStreamReportsTimingsWithoutDebug(t *testing.T) {
-	t.Setenv(EnvLLMDebug, "")
-	core, logs := observer.New(zapcore.InfoLevel)
-	previousLogger := Logger
-	Logger = zap.New(core)
-	t.Cleanup(func() {
-		Logger = previousLogger
-	})
-
-	startedAt := time.Unix(100, 0)
-	times := []time.Time{
-		startedAt,
-		startedAt.Add(time.Second),
-		startedAt.Add(7 * time.Second),
-	}
-	timeIndex := 0
-	transport := &providerLoggingTransport{
-		base: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			header := make(http.Header)
-			header.Set("Content-Type", "text/event-stream")
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header:     header,
-				Body:       io.NopCloser(strings.NewReader("data: {\"choices\":[]}\n\n")),
-				Request:    req,
-			}, nil
-		}),
-		now: func() time.Time {
-			current := times[timeIndex]
-			timeIndex++
-			return current
-		},
-	}
-
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://provider.example/v1/chat/completions", nil)
-	if err != nil {
-		t.Fatalf("NewRequestWithContext() error = %v", err)
-	}
-	resp, err := transport.RoundTrip(req)
-	if err != nil {
-		t.Fatalf("RoundTrip() error = %v", err)
-	}
-	if _, err = io.ReadAll(resp.Body); err != nil {
-		t.Fatalf("ReadAll() error = %v", err)
-	}
-	_ = resp.Body.Close()
-
-	entries := logs.All()
-	if len(entries) != 1 {
-		t.Fatalf("provider log count = %d, want 1", len(entries))
-	}
-	fields := entries[0].ContextMap()
-	durationField := func(key string) (time.Duration, bool) {
-		switch v := fields[key].(type) {
-		case time.Duration:
-			return v, true
-		case int64:
-			return time.Duration(v), true
-		}
-		return 0, false
-	}
-	if took, ok := durationField("took"); !ok || took != 7*time.Second {
-		t.Errorf("took = %v, want 7s (fields %v)", fields["took"], fields)
-	}
-	if firstToken, ok := durationField("firstToken"); !ok || firstToken != time.Second {
-		t.Errorf("firstToken = %v, want 1s (fields %v)", fields["firstToken"], fields)
-	}
-	if _, ok := fields["payload"]; ok {
-		t.Errorf("timing log must not carry payloads while LLM_DEBUG is disabled: %v", fields)
 	}
 }
 
@@ -385,18 +386,18 @@ func TestSharedHTTPClientsConcurrentInitialization(t *testing.T) {
 
 func responseHeaderTimeoutOf(t *testing.T, client *http.Client) time.Duration {
 	t.Helper()
-	logging, ok := client.Transport.(*providerLoggingTransport)
-	if !ok {
-		t.Fatalf("client transport = %T, want *providerLoggingTransport", client.Transport)
+	rt := client.Transport
+	if logging, ok := rt.(*providerLoggingTransport); ok {
+		rt = logging.base
 	}
 	var inner http.RoundTripper
-	switch tr := logging.base.(type) {
+	switch tr := rt.(type) {
 	case *schemeSafeTransport:
 		inner = tr.base
 	case *strictSSRFTransport:
 		inner = tr.base
 	default:
-		t.Fatalf("inner transport = %T, want scheme-safe or SSRF transport", logging.base)
+		t.Fatalf("inner transport = %T, want scheme-safe or SSRF transport", rt)
 	}
 	transport, ok := inner.(*http.Transport)
 	if !ok {

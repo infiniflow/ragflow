@@ -14,6 +14,8 @@
  *  limitations under the License.
  */
 
+import { IS_DESKTOP_BUILD } from '@/constants/build-target';
+import { isDesktopRuntimeConfirmed } from '@/hooks/use-is-desktop';
 import {
   AdminAuthorization,
   AdminToken,
@@ -46,7 +48,7 @@ const AdminCredentialKeys: CredentialKeys = {
 
 type LoginCredentials = {
   authorization: string;
-  token: string;
+  token?: string;
   userInfo: string;
 };
 
@@ -62,7 +64,11 @@ const createCredentialStorage = (keys: CredentialKeys) => ({
   },
   saveLoginCredentials: (credentials: LoginCredentials) => {
     localStorage.setItem(keys.authorization, credentials.authorization);
-    localStorage.setItem(keys.token, credentials.token);
+    if (credentials.token === undefined) {
+      localStorage.removeItem(keys.token);
+    } else {
+      localStorage.setItem(keys.token, credentials.token);
+    }
     localStorage.setItem(keys.userInfo, credentials.userInfo);
   },
   removeAll: () => {
@@ -115,6 +121,9 @@ export default storage;
 
 // Will not jump to the login page
 export function redirectToLogin() {
-  // const env = import.meta.env;
+  // During `npm run dev` IS_DESKTOP_BUILD can be false even while connected to a
+  // desktop sidecar; never bounce a loopback desktop user to a non-existent
+  // login page.
+  if (IS_DESKTOP_BUILD || isDesktopRuntimeConfirmed()) return;
   window.location.href = location.origin + `/login`;
 }

@@ -19,13 +19,22 @@ package dao
 import (
 	"encoding/json"
 	"fmt"
-	"strings"
 	"testing"
 
 	"gorm.io/gorm"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/service/historycodec"
 )
+
+func setupConversationReferenceMigrationDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	db := setupConversationHistoryMigrationDB(t, false)
+	if err := db.AutoMigrate(&entity.ConversationReference{}, &entity.API4ConversationReference{}); err != nil {
+		t.Fatal(err)
+	}
+	return db
+}
 
 func TestMigrateConversationReferences(t *testing.T) {
 	for _, tables := range [][3]string{
@@ -33,7 +42,7 @@ func TestMigrateConversationReferences(t *testing.T) {
 		{"api_4_conversation", apiConversationMessageTable, apiConversationReferenceTable},
 	} {
 		t.Run(tables[0], func(t *testing.T) {
-			db := setupConversationHistoryMigrationDB(t, false)
+			db := setupConversationReferenceMigrationDB(t)
 			insertConversation(t, db, tables[0], "session")
 			messages := []map[string]interface{}{
 				{"role": "system", "content": "system"},
@@ -54,7 +63,11 @@ func TestMigrateConversationReferences(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := createHistory(t.Context(), db, tables[1], "message", "session", raw); err != nil {
+			historyMessages, err := historycodec.ParseConversationHistory("session", raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := InsertConversationMessages(t.Context(), db, tables[1], historyMessages); err != nil {
 				t.Fatal(err)
 			}
 			for i := 0; i < conversationHistoryBatchSize+3; i++ {
@@ -76,12 +89,12 @@ func TestMigrateConversationReferences(t *testing.T) {
 				t.Fatal(err)
 			}
 			for range 2 {
-				// Retry copied rows, then retry after table deletion before the marker.
+				// Retry copied rows, then retry after the source tables were dropped.
 				writeDatabaseVersion(t, db, dslVersionTargetVersion)
-				if err := migrateConversationReferences(t.Context(), db); err != nil {
+				if err := migrateConversationHistory(t.Context(), db); err != nil {
 					t.Fatal(err)
 				}
-				if got := databaseVersion(t, db); got != conversationReferenceTargetVersion {
+				if got := databaseVersion(t, db); got != dslVersionTargetVersion {
 					t.Fatalf("version = %s", got)
 				}
 				for _, table := range []string{conversationReferenceTable, apiConversationReferenceTable} {
@@ -108,7 +121,7 @@ func TestMigrateConversationReferences(t *testing.T) {
 				}
 			}
 			writeDatabaseVersion(t, db, "v1.0.0-rc3.dev8")
-			if err := migrateConversationReferences(t.Context(), db); err != nil {
+			if err := migrateConversationHistory(t.Context(), db); err != nil {
 				t.Fatal(err)
 			}
 			if got := databaseVersion(t, db); got != "v1.0.0-rc3.dev8" {
@@ -119,11 +132,15 @@ func TestMigrateConversationReferences(t *testing.T) {
 }
 
 func TestConversationReferenceCleanupForMigratedDatabase(t *testing.T) {
-	for _, version := range []string{conversationReferenceTargetVersion, "v1.0.0-rc3.dev8"} {
+	for _, version := range []string{conversationReferenceVersion, "v1.0.0-rc3.dev8"} {
 		t.Run(version, func(t *testing.T) {
-			db := setupConversationHistoryMigrationDB(t, false)
+			db := setupConversationReferenceMigrationDB(t)
 			insertConversation(t, db, "conversation", "session")
-			if err := createHistory(t.Context(), db, conversationMessageTable, "message", "session", json.RawMessage(`[{"role":"user"},{"role":"assistant"}]`)); err != nil {
+			historyMessages, err := historycodec.ParseConversationHistory("session", json.RawMessage(`[{"role":"user"},{"role":"assistant"}]`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := InsertConversationMessages(t.Context(), db, conversationMessageTable, historyMessages); err != nil {
 				t.Fatal(err)
 			}
 			if err := db.Table(conversationReferenceTable).Create(map[string]interface{}{
@@ -132,7 +149,7 @@ func TestConversationReferenceCleanupForMigratedDatabase(t *testing.T) {
 				t.Fatal(err)
 			}
 			writeDatabaseVersion(t, db, version)
-			if err := migrateConversationReferences(t.Context(), db); err != nil {
+			if err := migrateConversationHistory(t.Context(), db); err != nil {
 				t.Fatal(err)
 			}
 			if got := databaseVersion(t, db); got != version {
@@ -158,10 +175,14 @@ func TestConversationReferenceCleanupForMigratedDatabase(t *testing.T) {
 }
 
 func TestConversationReferenceCleanupSkipsUnmatchedReferences(t *testing.T) {
-	db := setupConversationHistoryMigrationDB(t, false)
+	db := setupConversationReferenceMigrationDB(t)
 	insertConversation(t, db, "api_4_conversation", "unmatched")
 	insertConversation(t, db, "conversation", "surviving")
-	if err := createHistory(t.Context(), db, conversationMessageTable, "message", "surviving", json.RawMessage(`[{"role":"user"},{"role":"assistant"}]`)); err != nil {
+	historyMessages, err := historycodec.ParseConversationHistory("surviving", json.RawMessage(`[{"role":"user"},{"role":"assistant"}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := InsertConversationMessages(t.Context(), db, conversationMessageTable, historyMessages); err != nil {
 		t.Fatal(err)
 	}
 	missingPosition := 9
@@ -183,7 +204,7 @@ func TestConversationReferenceCleanupSkipsUnmatchedReferences(t *testing.T) {
 		}
 	}
 	writeDatabaseVersion(t, db, dslVersionTargetVersion)
-	if err := migrateConversationReferences(t.Context(), db); err != nil {
+	if err := migrateConversationHistory(t.Context(), db); err != nil {
 		t.Fatal(err)
 	}
 	for _, table := range []string{conversationReferenceTable, apiConversationReferenceTable} {
@@ -191,7 +212,7 @@ func TestConversationReferenceCleanupSkipsUnmatchedReferences(t *testing.T) {
 			t.Fatalf("stale references prevented source cleanup: %s", table)
 		}
 	}
-	if got := databaseVersion(t, db); got != conversationReferenceTargetVersion {
+	if got := databaseVersion(t, db); got != dslVersionTargetVersion {
 		t.Fatalf("migration version = %s", got)
 	}
 	var messages []entity.ConversationMessage
@@ -201,25 +222,41 @@ func TestConversationReferenceCleanupSkipsUnmatchedReferences(t *testing.T) {
 	if len(messages) != 2 || string(messages[1].Reference) != `{"chunks":[{"id":"surviving"}]}` {
 		t.Fatalf("stale references changed the surviving history: %+v", messages)
 	}
-	if err := migrateConversationReferences(t.Context(), db); err != nil {
+	if err := migrateConversationHistory(t.Context(), db); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestMigrateConversationReferencesFailurePreservesVersion(t *testing.T) {
-	db := setupConversationHistoryMigrationDB(t, false)
+func TestMigrateConversationReferencesSkipsMalformedPayloads(t *testing.T) {
+	db := setupConversationReferenceMigrationDB(t)
 	insertConversation(t, db, "conversation", "session")
-	if err := db.Table(conversationReferenceTable).Create(map[string]interface{}{
-		"conversation_id": "session", "position": 0, "reference": "invalid JSON",
-	}).Error; err != nil {
+	historyMessages, err := historycodec.ParseConversationHistory("session", json.RawMessage(`[{"role":"user"},{"role":"assistant"},{"role":"user"},{"role":"assistant"}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := InsertConversationMessages(t.Context(), db, conversationMessageTable, historyMessages); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO conversation_reference (conversation_id, position, reference)
+		VALUES ('session', 0, ?), ('session', 1, ?)`, `{"score":NaN}`, `{"chunks":["second"]}`).Error; err != nil {
 		t.Fatal(err)
 	}
 	writeDatabaseVersion(t, db, dslVersionTargetVersion)
-	if err := migrateConversationReferences(t.Context(), db); err == nil {
-		t.Fatal("invalid reference accepted")
+	if err := migrateConversationHistory(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	var answers []entity.ConversationMessage
+	if err := db.Where("role = ?", "assistant").Order("position").Find(&answers).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(answers) != 2 || len(answers[0].Reference) != 0 || string(answers[1].Reference) != `{"chunks":["second"]}` {
+		t.Fatalf("unexpected migrated references: %+v", answers)
+	}
+	if db.Migrator().HasTable(conversationReferenceTable) {
+		t.Fatal("malformed reference prevented source table cleanup")
 	}
 	if got := databaseVersion(t, db); got != dslVersionTargetVersion {
-		t.Fatalf("advanced version after failure: %s", got)
+		t.Fatalf("migration version = %s, want %s", got, dslVersionTargetVersion)
 	}
 }
 
@@ -229,13 +266,21 @@ func TestMigrateConversationReferenceMetadata(t *testing.T) {
 		{"api_4_conversation", apiConversationMessageTable, apiConversationReferenceTable},
 	} {
 		t.Run(tables[0], func(t *testing.T) {
-			db := setupConversationHistoryMigrationDB(t, false)
+			db := setupConversationReferenceMigrationDB(t)
 			insertConversation(t, db, tables[0], "session")
-			if err := createHistory(t.Context(), db, tables[1], "message", "session", json.RawMessage(`[{"role":"user"},{"role":"assistant","reference":[{"old":"inline chunks"}]},{"role":"assistant"}]`)); err != nil {
+			historyMessages, err := historycodec.ParseConversationHistory("session", json.RawMessage(`[{"role":"user"},{"role":"assistant","reference":[{"old":"inline chunks"}]},{"role":"assistant"}]`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := InsertConversationMessages(t.Context(), db, tables[1], historyMessages); err != nil {
 				t.Fatal(err)
 			}
 			// Existing flattened rows stored references in their metadata column.
 			if err := db.Table(tables[1]).Where("conversation_id = ?", "session").Update("metadata", `{"reference":{"chunks":[]},"attachment":"file"}`).Error; err != nil {
+				t.Fatal(err)
+			}
+			malformed := `{"reference":{"score":NaN}}`
+			if err := db.Table(tables[1]).Where("conversation_id = ? AND position = ?", "session", 0).Update("metadata", malformed).Error; err != nil {
 				t.Fatal(err)
 			}
 			if err := db.Table(tables[2]).Create(map[string]interface{}{
@@ -243,7 +288,7 @@ func TestMigrateConversationReferenceMetadata(t *testing.T) {
 			}).Error; err != nil {
 				t.Fatal(err)
 			}
-			if err := migrateConversationReferences(t.Context(), db); err != nil {
+			if err := migrateConversationHistory(t.Context(), db); err != nil {
 				t.Fatal(err)
 			}
 			var messages []entity.ConversationMessage
@@ -251,6 +296,12 @@ func TestMigrateConversationReferenceMetadata(t *testing.T) {
 				t.Fatal(err)
 			}
 			for i, message := range messages {
+				if i == 0 {
+					if message.Metadata != malformed || len(message.Reference) != 0 {
+						t.Fatalf("migration modified malformed metadata: %+v", message)
+					}
+					continue
+				}
 				if message.Metadata != `{"attachment":"file"}` {
 					t.Fatalf("metadata still contains reference: %s", message.Metadata)
 				}
@@ -260,70 +311,6 @@ func TestMigrateConversationReferenceMetadata(t *testing.T) {
 				}
 				if string(message.Reference) != want {
 					t.Fatalf("message %d reference = %s, want %s", i, message.Reference, want)
-				}
-			}
-		})
-	}
-}
-
-func TestMessageReferencePersistenceAndProjection(t *testing.T) {
-	for _, table := range []string{conversationMessageTable, apiConversationMessageTable} {
-		t.Run(table, func(t *testing.T) {
-			db := setupConversationHistoryMigrationDB(t, false)
-			parent := "conversation"
-			if table == apiConversationMessageTable {
-				parent = "api_4_conversation"
-			}
-			insertConversation(t, db, parent, "session")
-			for _, update := range []ConversationHistoryUpdate{
-				{Message: map[string]interface{}{"id": "turn", "role": "user", "content": "question"}},
-				{QuestionID: "turn", Message: map[string]interface{}{"id": "turn", "role": "assistant", "content": "answer", "prompt": "system prompt", "usage": map[string]interface{}{"total_tokens": 10}, "elapsed_ms": 50, "reference": map[string]interface{}{"chunks": []interface{}{map[string]interface{}{"id": "chunk"}}}}},
-			} {
-				if err := updateConversationHistory(t.Context(), db, table, "session", update); err != nil {
-					t.Fatal(err)
-				}
-			}
-			for _, options := range []ConversationHistoryOptions{
-				{},
-				{IncludeUsage: true, IncludeElapsedMs: true},
-				{IncludeReference: true},
-				{IncludePrompt: true},
-				{IncludeReference: true, IncludePrompt: true, IncludeUsage: true, IncludeElapsedMs: true},
-			} {
-				var sql string
-				capture := db.Session(&gorm.Session{DryRun: true})
-				if err := capture.Callback().Query().After("gorm:query").Register("capture_history_sql", func(tx *gorm.DB) {
-					sql = tx.Statement.SQL.String()
-				}); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := loadHistory(t.Context(), capture, table, []string{"session"}, options); err != nil {
-					t.Fatal(err)
-				}
-				if err := capture.Callback().Query().Remove("capture_history_sql"); err != nil {
-					t.Fatal(err)
-				}
-				for column, include := range map[string]bool{"reference": options.IncludeReference, "prompt": options.IncludePrompt, "usage": options.IncludeUsage, "elapsed_ms": options.IncludeElapsedMs} {
-					if strings.Contains(sql, column) != include {
-						t.Fatalf("options=%+v projection %s: %s", options, column, sql)
-					}
-				}
-				if strings.Contains(sql, "SELECT *") || !strings.Contains(sql, "content") {
-					t.Fatalf("invalid projection: %s", sql)
-				}
-
-				history, err := loadHistory(t.Context(), db, table, []string{"session"}, options)
-				if err != nil {
-					t.Fatal(err)
-				}
-				var messages []map[string]interface{}
-				if err := json.Unmarshal(history["session"], &messages); err != nil {
-					t.Fatal(err)
-				}
-				for key, include := range map[string]bool{"reference": options.IncludeReference, "prompt": options.IncludePrompt, "usage": options.IncludeUsage, "elapsed_ms": options.IncludeElapsedMs} {
-					if _, ok := messages[1][key]; ok != include {
-						t.Fatalf("options=%+v key %s in %s", options, key, history["session"])
-					}
 				}
 			}
 		})

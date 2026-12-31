@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package connector
 
 import (
@@ -439,6 +455,11 @@ func jiraFixtureServer(t *testing.T) *httptest.Server {
 // wantJQL lets a test pin the lower bound the connector actually requested.
 func jiraFixtureServerWithUpdated(t *testing.T, updated, wantJQL string) *httptest.Server {
 	t.Helper()
+	return jiraFixtureServerWithIssue(t, updated, wantJQL, nil)
+}
+
+func jiraFixtureServerWithIssue(t *testing.T, updated, wantJQL string, customize func(map[string]any)) *httptest.Server {
+	t.Helper()
 	withConnectorLoopbackTestHook(t)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/rest/api/3/project/RAG", func(w http.ResponseWriter, r *http.Request) {
@@ -460,7 +481,11 @@ func jiraFixtureServerWithUpdated(t *testing.T, updated, wantJQL string) *httpte
 	})
 	var server *httptest.Server
 	mux.HandleFunc("/rest/api/3/issue/bulkfetch", func(w http.ResponseWriter, r *http.Request) {
-		jiraWriteJSON(t, w, map[string]any{"issues": []map[string]any{jiraFixtureIssue(server.URL, updated)}})
+		issue := jiraFixtureIssue(server.URL, updated)
+		if customize != nil {
+			customize(issue)
+		}
+		jiraWriteJSON(t, w, map[string]any{"issues": []map[string]any{issue}})
 	})
 	mux.HandleFunc("/attachment/10001", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("attachment body"))
@@ -619,4 +644,65 @@ func TestJiraSyncHonoursConfiguredTimeBuffer(t *testing.T) {
 	if len(batch.Documents) != 1 || batch.Documents[0].SourceID != server.URL+"/browse/RAG-7" {
 		t.Fatalf("documents = %#v, want the issue updated at 09:58:10Z", batch.Documents)
 	}
+}
+
+func TestJiraConnectorOpenSyncKeepsADFTextBoundaries(t *testing.T) {
+	for _, tc := range []struct{ name, description, want string }{
+		{"inline marks", `{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"Use "},{"type":"text","text":"node_id","marks":[{"type":"code"}]},{"type":"text","text":" unchanged"}]}]}`, "Use node_id unchanged"},
+		{"hard break", `{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"line one"},{"type":"hardBreak"},{"type":"hardBreak"},{"type":"text","text":"line two"}]}]}`, "line one\n\nline two"},
+		{"paragraphs", `{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"first"}]},{"type":"paragraph","content":[{"type":"text","text":"second"}]}]}`, "first\nsecond"},
+		{"code block", `{"type":"doc","version":1,"content":[{"type":"codeBlock","content":[{"type":"text","text":"const x = "},{"type":"text","text":"1;\nuse(x);"}]},{"type":"paragraph","content":[{"type":"text","text":"after"}]}]}`, "const x = 1;\nuse(x);\nafter"},
+		{"nested blocks", `{"type":"doc","version":1,"content":[{"type":"heading","attrs":{"level":2},"content":[{"type":"text","text":"Heading"}]},{"type":"bulletList","content":[{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"first "},{"type":"text","text":"item"}]}]},{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"second item"}]}]}]}]}`, "Heading\nfirst item\nsecond item"},
+		{"unsupported inline atom", `{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"before"},{"type":"mention","attrs":{"id":"example-id","text":"@Example"}},{"type":"text","text":"after"}]}]}`, "before after"},
+		{"task items", `{"type":"doc","version":1,"content":[{"type":"taskList","attrs":{"localId":"list"},"content":[{"type":"taskItem","attrs":{"localId":"one","state":"TODO"},"content":[{"type":"text","text":"first "},{"type":"text","text":"task"}]},{"type":"taskItem","attrs":{"localId":"two","state":"DONE"},"content":[{"type":"text","text":"second task"}]}]}]}`, "first task\nsecond task"},
+		{"trailing hard break", `{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"last line"},{"type":"hardBreak"}]}]}`, "last line"},
+		{"mention only", `{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"mention","attrs":{"id":"example-id","text":"@Example"}}]}]}`, ""},
+		{"plain string", `"unchanged body"`, "unchanged body"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var body any
+			if err := json.Unmarshal([]byte(tc.description), &body); err != nil {
+				t.Fatal(err)
+			}
+			server := jiraFixtureServerWithIssue(t, jiraFixtureUpdatedAt, "", func(issue map[string]any) {
+				fields := issue["fields"].(map[string]any)
+				fields["description"] = body
+				fields["comment"] = map[string]any{"comments": []map[string]any{{"author": map[string]any{"displayName": "Carol"}, "created": "2026-01-03T11:00:00.000+0000", "body": body}}}
+			})
+			defer server.Close()
+			connector := mustJiraResumeConnector(t, server.URL, map[string]any{"include_comments": true})
+			doc := syncSingleJiraDocument(t, connector)
+			if got := jiraBodyText(body); got != tc.want {
+				t.Errorf("jiraBodyText = %q, want %q", got, tc.want)
+			}
+			if tc.want == "" {
+				if !strings.Contains(string(doc.Blob), "## Description\nNo description provided.\n") || strings.Contains(string(doc.Blob), "## Comments") {
+					t.Fatalf("expected a fallback description and no empty comment, got %q", doc.Blob)
+				}
+			} else if !strings.Contains(string(doc.Blob), "## Description\n"+tc.want+"\n\n## Comments") || !strings.Contains(string(doc.Blob), "):\n"+tc.want+"\n") {
+				t.Fatalf("body=%q, expected contiguous text %q", doc.Blob, tc.want)
+			}
+			if doc.SizeBytes != int64(len(doc.Blob)) || doc.SourceID != server.URL+"/browse/RAG-7" {
+				t.Fatalf("document metadata changed: %+v", doc)
+			}
+		})
+	}
+}
+
+func syncSingleJiraDocument(t *testing.T, connector Connector) SourceDocument {
+	t.Helper()
+	ctx := t.Context()
+	session, err := connector.OpenSync(ctx, SyncRequest{FromBeginning: true})
+	if err != nil {
+		t.Fatalf("OpenSync failed: %v", err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	batch, err := session.NextBatch(ctx)
+	if err != nil {
+		t.Fatalf("NextBatch failed: %v", err)
+	}
+	if len(batch.Documents) != 1 {
+		t.Fatalf("documents=%d, want 1", len(batch.Documents))
+	}
+	return batch.Documents[0]
 }

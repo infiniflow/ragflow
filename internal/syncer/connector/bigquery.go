@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package connector
@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"ragflow/internal/common"
 	"regexp"
 	"sort"
 	"strconv"
@@ -52,10 +53,9 @@ var bigQueryProjectIDRE = regexp.MustCompile(bigQueryProjectIDPattern)
 
 // BigQueryConnector imports rows from Google BigQuery tables or custom queries.
 //
-// It mirrors the Python BigQueryConnector: selected content columns form the
-// document body, metadata columns are copied into document metadata, an
-// optional id column gives stable document ids, and an optional timestamp
-// column drives cursor-based incremental sync and pruning.
+// Selected content columns form the document body, metadata columns are copied
+// into document metadata, an optional id column gives stable document ids, and
+// an optional timestamp column drives cursor-based incremental sync and pruning.
 type BigQueryConnector struct {
 	projectID          string
 	datasetID          string
@@ -91,7 +91,9 @@ type bigQueryQuery interface {
 }
 
 type bigQueryJob interface {
-	Status(ctx context.Context) (bigQueryJobStatus, error)
+	// LastStatus returns the status the job was created with. It is the only
+	// status of a dry-run job, which BigQuery does not store.
+	LastStatus() bigQueryJobStatus
 	Wait(ctx context.Context) (bigQueryJobStatus, error)
 	Read(ctx context.Context) (bigQueryRowIterator, error)
 }
@@ -108,7 +110,7 @@ type bigQueryJobStatistics interface {
 }
 
 type bigQueryRowIterator interface {
-	Next(dst any) error
+	Next(dst *map[string]any) error
 	Schema() []bigQueryField
 	SetPageSize(int)
 }
@@ -158,12 +160,8 @@ func (q *gcpBigQueryQuery) SetParameters(parameters []gcpbigquery.QueryParameter
 
 type gcpBigQueryJob struct{ j *gcpbigquery.Job }
 
-func (j *gcpBigQueryJob) Status(ctx context.Context) (bigQueryJobStatus, error) {
-	status, err := j.j.Status(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return &gcpBigQueryJobStatus{status: status}, nil
+func (j *gcpBigQueryJob) LastStatus() bigQueryJobStatus {
+	return &gcpBigQueryJobStatus{status: j.j.LastStatus()}
 }
 
 func (j *gcpBigQueryJob) Wait(ctx context.Context) (bigQueryJobStatus, error) {
@@ -212,12 +210,44 @@ func (s *gcpBigQueryJobStatistics) TotalBytesProcessed() int64 {
 
 type gcpBigQueryRowIterator struct{ it *gcpbigquery.RowIterator }
 
-func (i *gcpBigQueryRowIterator) Next(dst any) error {
-	err := i.it.Next(dst)
-	if errors.Is(err, iterator.Done) {
-		return io.EOF
+func (i *gcpBigQueryRowIterator) Next(dst *map[string]any) error {
+	// The client only loads a row into its own map[string]Value.
+	var row map[string]gcpbigquery.Value
+	if err := i.it.Next(&row); err != nil {
+		if errors.Is(err, iterator.Done) {
+			return io.EOF
+		}
+		return err
 	}
-	return err
+	*dst = plainBigQueryRow(row)
+	return nil
+}
+
+// plainBigQueryRow converts a row or RECORD of the client into the plain map
+// that the content and metadata renderers expect.
+func plainBigQueryRow(row map[string]gcpbigquery.Value) map[string]any {
+	out := make(map[string]any, len(row))
+	for name, value := range row {
+		out[name] = plainBigQueryValue(value)
+	}
+	return out
+}
+
+// plainBigQueryValue converts RECORD and REPEATED values, at any depth, and
+// returns every other value as it is.
+func plainBigQueryValue(value gcpbigquery.Value) any {
+	switch typed := value.(type) {
+	case map[string]gcpbigquery.Value:
+		return plainBigQueryRow(typed)
+	case []gcpbigquery.Value:
+		out := make([]any, len(typed))
+		for i, item := range typed {
+			out[i] = plainBigQueryValue(item)
+		}
+		return out
+	default:
+		return value
+	}
 }
 
 func (i *gcpBigQueryRowIterator) Schema() []bigQueryField { return toBigQueryFields(i.it.Schema) }
@@ -229,7 +259,7 @@ func (i *gcpBigQueryRowIterator) SetPageSize(size int) {
 	i.it.PageInfo().MaxSize = size
 }
 
-// NewBigQueryConnector creates a BigQuery connector from Python-compatible config.
+// NewBigQueryConnector creates a BigQuery connector from connector config.
 func NewBigQueryConnector(config map[string]any) (*BigQueryConnector, error) {
 	credentials := configAnyMap(config["credentials"])
 	rawCredential := credentials["service_account_json"]
@@ -300,10 +330,7 @@ func (c *BigQueryConnector) Validate(ctx context.Context) error {
 	if err != nil {
 		return &ConnectorValidationError{Message: fmt.Sprintf("BigQuery validation failed: %v", err)}
 	}
-	status, err := job.Wait(ctx)
-	if err != nil {
-		return &ConnectorValidationError{Message: fmt.Sprintf("BigQuery validation failed: %v", err)}
-	}
+	status := job.LastStatus()
 	if !status.Done() {
 		return &ConnectorValidationError{Message: "BigQuery validation dry-run did not complete"}
 	}
@@ -717,8 +744,10 @@ func (c *BigQueryConnector) rowToSourceDocument(row map[string]any, schema []big
 			semanticID = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(bigQueryValueString(value), "\n", " "), "\r", " "))
 			if semanticID == "" {
 				semanticID = "bigquery_record"
-			} else if len(semanticID) > 100 {
-				semanticID = semanticID[:100]
+			} else {
+				// Cap by runes: a byte cut can split a multi-byte character
+				// and leave an invalid UTF-8 document name.
+				semanticID = common.TruncateRunes(semanticID, 100)
 			}
 		}
 	}
@@ -899,8 +928,8 @@ func sanitizeBigQueryQuery(raw string) string {
 	return strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(query), ";"))
 }
 
-// serializeBigQueryCursor mirrors Python's cursor serialization used for
-// connector config persistence. Only temporal values need a marker wrapper.
+// serializeBigQueryCursor wraps temporal and decimal cursor values with type
+// markers for connector config persistence; primitive values pass through as-is.
 func serializeBigQueryCursor(value any) any {
 	switch typed := value.(type) {
 	case time.Time:

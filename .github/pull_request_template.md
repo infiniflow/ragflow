@@ -4,16 +4,25 @@
 
 ### Current state
 
-<!-- What happens on the target branch today. A reviewer should be able to reproduce it from this text alone. -->
+<!--
+What happens on the target branch today. A reviewer should be able to reproduce it from this text alone.
+For `fix` PRs, explain why the defect occurs, not only its symptoms or triggering conditions: identify the
+underlying cause and cite the supporting evidence (failing test, trace or log line, debugger output,
+`file:line`, or the introducing commit).
+-->
 
 - Entry point: `...` (handler / CLI command / UI page), reached by `...`
 - Observed now: `...`
 - Expected instead: `...`
-- Traced on `main` at `<sha>` (`file:line`); this PR is based on `<sha>`
+- Traced on `<target-branch>` at `<sha>` (`file:line`). This PR is based on `<sha>`.
 
 ### What this PR changes
 
-<!-- The smallest complete change. Name the callers, config, migrations and tests it had to reach, plus any user-visible trade-off. -->
+<!--
+The smallest complete change. For `fix` PRs, describe the fix for the underlying cause identified in
+Current state, not only a guard against the symptom. Name the callers, config, migrations and tests it
+had to reach, plus any user-visible trade-off.
+-->
 
 - `...`
 - Behavior change for existing deployments: none | `...`
@@ -21,7 +30,13 @@
 
 ### Evidence this PR achieves its goal
 
-<!-- Reviewers verify statically and do not run your change. For every result below, give the command and the state it ran on: the base commit or a locally reverted change for the failure, this PR head for the fix. -->
+<!--
+Reviewers should be able to verify the change without running it. For each result, give the command
+and revision tested (the base commit or a local revert for the failure, the PR head for the fix).
+For `fix` PRs, show evidence that confirms the root cause stated in Current state, not only the changed
+symptom. For changes with multiple user scenarios, group evidence by scenario. Show concrete inputs,
+observed results and relevant edge cases. Keep the detail proportional to the change.
+-->
 
 **Before the change (failure reproduced)**
 ```
@@ -37,7 +52,9 @@ $ <command>
 
 **Regression test**: `Test...` in `path/file_test.go`; state how you confirmed it fails without the change and passes with it.
 
-**UI changes**: before/after screenshots or a short recording, with no real accounts, keys or user data. If a state cannot be captured, say which one is missing.
+**UI changes** — Capture before and after screenshots or a short recording in a real browser.
+Show comparable states side by side when useful. Identify fixtures and mocked services.
+Exclude real accounts, keys and user data. Explain any state you could not capture.
 
 **Not verified**: what you did not run and why (no Go toolchain, no Infinity instance, needs a real LLM or GPU, …). Delete this line only when everything above was executed.
 

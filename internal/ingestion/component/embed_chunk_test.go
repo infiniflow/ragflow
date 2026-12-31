@@ -29,8 +29,8 @@ func TestEmbedChunkTextAppliesTokenizerRules(t *testing.T) {
 		dim:       3,
 		maxTokens: 4096,
 		resultsByCall: []embeddingCallResult{
-			{vectors: [][]float64{{1, 0, 0}}}, // content
 			{vectors: [][]float64{{0, 1, 0}}}, // title
+			{vectors: [][]float64{{1, 0, 0}}}, // content
 		},
 	}
 
@@ -42,13 +42,13 @@ func TestEmbedChunkTextAppliesTokenizerRules(t *testing.T) {
 		t.Fatalf("field = %q, want q_3_vec", field)
 	}
 	if len(embedder.callInputs) != 2 {
-		t.Fatalf("encode calls = %d, want 2 (content then title)", len(embedder.callInputs))
+		t.Fatalf("encode calls = %d, want 2 (title then content)", len(embedder.callInputs))
 	}
-	if strings.Contains(embedder.callInputs[0][0], "<table>") || strings.Contains(embedder.callInputs[0][0], "<td>") {
-		t.Fatalf("embedded content = %q, want the table tags stripped", embedder.callInputs[0][0])
+	if len(embedder.callInputs[0]) != 1 || embedder.callInputs[0][0] != "Doc Title" {
+		t.Fatalf("title input = %#v, want the raw document name", embedder.callInputs[0])
 	}
-	if len(embedder.callInputs[1]) != 1 || embedder.callInputs[1][0] != "Doc Title" {
-		t.Fatalf("title input = %#v, want the raw document name", embedder.callInputs[1])
+	if strings.Contains(embedder.callInputs[1][0], "<table>") || strings.Contains(embedder.callInputs[1][0], "<td>") {
+		t.Fatalf("embedded content = %q, want the table tags stripped", embedder.callInputs[1][0])
 	}
 	// 0.25*title + 0.75*content.
 	if len(vector) != 3 || vector[0] != 0.75 || vector[1] != 0.25 || vector[2] != 0 {
@@ -70,6 +70,21 @@ func TestEmbedChunkTextSkipsChunkWithNothingToEmbed(t *testing.T) {
 	}
 	if embedder.calls.Load() != 0 {
 		t.Fatalf("encode calls = %d, want 0", embedder.calls.Load())
+	}
+}
+
+func TestEmbedChunkTextZeroTitleWeightSkipsTitle(t *testing.T) {
+	embedder := newStubEmbedder(2)
+	embedder.resultsByCall = []embeddingCallResult{{vectors: [][]float64{{2, 4}}}}
+	field, vector, err := EmbedChunkText(t.Context(), embedder, "doc.pdf", "alpha", 0)
+	if err != nil {
+		t.Fatalf("EmbedChunkText: %v", err)
+	}
+	if got := embedder.callInputs; len(got) != 1 || len(got[0]) != 1 || got[0][0] != "alpha" {
+		t.Errorf("encode calls = %v, want only the content [[alpha]]", got)
+	}
+	if field != "q_2_vec" || len(vector) != 2 || vector[0] != 2 || vector[1] != 4 {
+		t.Errorf("field = %q, vector = %v, want q_2_vec [2 4]", field, vector)
 	}
 }
 

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package document
 
 import (
@@ -17,44 +33,23 @@ import (
 	permissionresponse "ragflow/internal/permission/response"
 	"ragflow/internal/service"
 	"ragflow/internal/service/billing"
+	"ragflow/internal/service/chunkversion"
 	"ragflow/internal/service/datasetversion"
 	"ragflow/internal/storage"
+	"ragflow/internal/transaction"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
-func (s *DocumentService) GetDocumentStorageAddress(ctx context.Context, doc *entity.Document) (string, string, error) {
+// ResolveDocumentBlob maps a document to the place its bytes live: an object
+// in RAGFlow's storage, or a locator at a zero-copy source. Callers read the
+// bytes with storage.Fetch, which handles both kinds.
+func (s *DocumentService) ResolveDocumentBlob(ctx context.Context, doc *entity.Document) (storage.Ref, error) {
 	if doc == nil {
-		return "", "", fmt.Errorf("document is nil")
+		return storage.Ref{}, fmt.Errorf("document is nil")
 	}
-
-	file2DocumentDAO := dao.NewFile2DocumentDAO()
-	fileDAO := dao.NewFileDAO()
-
-	mappings, err := file2DocumentDAO.GetByDocumentID(ctx, dao.DB, doc.ID)
-	if err != nil {
-		return "", "", err
-	}
-
-	if len(mappings) > 0 && mappings[0].FileID != nil {
-		file, err := fileDAO.GetByID(ctx, dao.DB, *mappings[0].FileID)
-		if err != nil {
-			return "", "", err
-		}
-
-		if file.SourceType == "" || entity.FileSource(file.SourceType) == entity.FileSourceLocal {
-			if file.Location == nil || *file.Location == "" {
-				return "", "", fmt.Errorf("file location is empty")
-			}
-			return file.ParentID, *file.Location, nil
-		}
-	}
-
-	if doc.Location == nil || *doc.Location == "" {
-		return "", "", fmt.Errorf("document location is empty")
-	}
-	return doc.KbID, *doc.Location, nil
+	return storage.Resolve(ctx, dao.DB, doc)
 }
 
 func (s *DocumentService) DownloadDocument(ctx context.Context, datasetID, docID string) (*DownloadDocumentResp, error) {
@@ -71,17 +66,12 @@ func (s *DocumentService) DownloadDocument(ctx context.Context, datasetID, docID
 	if doc == nil || doc.KbID != datasetID {
 		return nil, ErrDocumentNotFound
 	}
-	bucket, name, err := s.GetDocumentStorageAddress(ctx, doc)
+	ref, err := s.ResolveDocumentBlob(ctx, doc)
 	if err != nil {
 		return nil, err
 	}
 
-	storageImpl := storage.GetStorageFactory().GetStorage()
-	if storageImpl == nil {
-		return nil, fmt.Errorf("storage not initialized")
-	}
-
-	data, err := storageImpl.Get(ctx, bucket, name)
+	data, err := storage.Fetch(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
@@ -159,39 +149,47 @@ func (s *DocumentService) UpdateDocument(ctx context.Context, id string, req *Up
 // document row is locked so the read-modify-write of its current counts is
 // atomic against a concurrent apply, and the aggregate is clamped at zero.
 func (s *DocumentService) ApplyDocCounts(ctx context.Context, docID, kbID string, chunkNum, tokenNum int, duration float64) error {
-	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var doc entity.Document
-		if err := tx.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("id = ? AND kb_id = ?", docID, kbID).
-			First(&doc).Error; err != nil {
-			return err
-		}
+	return dao.RetryWrite(ctx, func() error {
+		return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if tx.Dialector.Name() == "sqlite" {
+				if err := tx.Exec("UPDATE document SET id = id WHERE id = ?", docID).Error; err != nil {
+					return err
+				}
+			}
+			var doc entity.Document
+			if err := tx.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).
+				Select("chunk_num", "token_num").
+				Where("id = ? AND kb_id = ?", docID, kbID).
+				First(&doc).Error; err != nil {
+				return err
+			}
 
-		chunkDelta := int64(chunkNum) - doc.ChunkNum
-		tokenDelta := int64(tokenNum) - doc.TokenNum
+			chunkDelta := int64(chunkNum) - doc.ChunkNum
+			tokenDelta := int64(tokenNum) - doc.TokenNum
 
-		// Set the document to this run's absolute counts.
-		if err := tx.WithContext(ctx).Model(&entity.Document{}).
-			Where("id = ? AND kb_id = ?", docID, kbID).
-			Updates(map[string]interface{}{
-				"chunk_num":        int64(chunkNum),
-				"token_num":        int64(tokenNum),
-				"process_duration": duration,
-			}).Error; err != nil {
-			return err
-		}
+			// Set the document to this run's absolute counts.
+			if err := tx.WithContext(ctx).Model(&entity.Document{}).
+				Where("id = ? AND kb_id = ?", docID, kbID).
+				Updates(map[string]interface{}{
+					"chunk_num":        int64(chunkNum),
+					"token_num":        int64(tokenNum),
+					"process_duration": duration,
+				}).Error; err != nil {
+				return err
+			}
 
-		// Roll only the delta into the knowledge base aggregate; a re-applied run
-		// contributes zero. Clamp at zero so a stale aggregate cannot go negative.
-		if chunkDelta == 0 && tokenDelta == 0 {
-			return nil
-		}
-		return tx.WithContext(ctx).Model(&entity.Knowledgebase{}).
-			Where("id = ?", kbID).
-			Updates(map[string]interface{}{
-				"chunk_num": gorm.Expr("CASE WHEN chunk_num + ? >= 0 THEN chunk_num + ? ELSE 0 END", chunkDelta, chunkDelta),
-				"token_num": gorm.Expr("CASE WHEN token_num + ? >= 0 THEN token_num + ? ELSE 0 END", tokenDelta, tokenDelta),
-			}).Error
+			// Roll only the delta into the knowledge base aggregate; a re-applied run
+			// contributes zero. Clamp at zero so a stale aggregate cannot go negative.
+			if chunkDelta == 0 && tokenDelta == 0 {
+				return nil
+			}
+			return tx.WithContext(ctx).Model(&entity.Knowledgebase{}).
+				Where("id = ?", kbID).
+				Updates(map[string]interface{}{
+					"chunk_num": gorm.Expr("CASE WHEN chunk_num + ? >= 0 THEN chunk_num + ? ELSE 0 END", chunkDelta, chunkDelta),
+					"token_num": gorm.Expr("CASE WHEN token_num + ? >= 0 THEN token_num + ? ELSE 0 END", tokenDelta, tokenDelta),
+				}).Error
+		})
 	})
 }
 
@@ -325,13 +323,6 @@ func (s *DocumentService) deleteDocuments(ctx context.Context, ids []string, del
 	var deleteVersion int64
 	versionReserved := false
 
-	type preparedRemoval struct {
-		doc       *entity.Document
-		kb        *entity.Knowledgebase
-		variants  []string
-		taskTypes []string
-		fileIDs   []string
-	}
 	prepared := make([]preparedRemoval, 0, len(ids))
 	// Preparation holds each document's parse lock until the batch commits, so the
 	// ids are sorted first: two batches covering the same documents in different
@@ -361,12 +352,12 @@ func (s *DocumentService) deleteDocuments(ctx context.Context, ids []string, del
 			continue
 		}
 		unlocks = append(unlocks, lockDocumentParse(docID))
-		variants, taskTypes, prepErr := s.prepareDocumentRemoval(ctx, doc, kb, taskTerminalMessageDocumentDeleted)
+		removal, prepErr := s.prepareDocumentRemoval(ctx, doc, kb, taskTerminalMessageDocumentDeleted)
 		if prepErr != nil {
 			common.Warn(fmt.Sprintf("DeleteDocuments: failed to prepare the removal of %s: %v", docID, prepErr))
 			continue
 		}
-		prepared = append(prepared, preparedRemoval{doc: doc, kb: kb, variants: variants, taskTypes: taskTypes})
+		prepared = append(prepared, removal)
 		if documentHistoryEnabled {
 			changes = append(changes, entity.DatasetVersionChange{
 				Entity: entity.DatasetVersionChangeEntityDocument,
@@ -412,8 +403,7 @@ func (s *DocumentService) deleteDocuments(ctx context.Context, ids []string, del
 	// that is reported as not having happened while the rows are gone.
 	cleanupCtx := context.WithoutCancel(ctx)
 	for _, removal := range prepared {
-		if engineErr := s.deleteDocEngineData(cleanupCtx, removal.doc.ID, removal.kb.TenantID,
-			removal.doc.KbID, removal.variants, removal.taskTypes); engineErr != nil {
+		if engineErr := s.deleteDocEngineData(cleanupCtx, removal); engineErr != nil {
 			common.Warn("document removal: the row is gone but the engine cleanup failed, leaving unreachable chunks",
 				zap.String("documentID", removal.doc.ID), zap.String("kbID", removal.doc.KbID), zap.Error(engineErr))
 		}
@@ -435,22 +425,48 @@ func (s *DocumentService) deleteDocumentFull(ctx context.Context, docID string) 
 	return s.removeDocumentVersioned(ctx, docID, 0, nil)
 }
 
+type preparedRemoval struct {
+	doc       *entity.Document
+	kb        *entity.Knowledgebase
+	variants  []string
+	taskTypes []string
+	fileIDs   []string
+	images    []entity.ImageRefOwner
+}
+
+func mergeRemovalImages(initial, final []entity.ImageRefOwner) []entity.ImageRefOwner {
+	if len(final) == 0 {
+		return initial
+	}
+	seen := make(map[entity.ImageRefOwner]struct{}, len(initial)+len(final))
+	for _, owner := range initial {
+		seen[owner] = struct{}{}
+	}
+	for _, owner := range final {
+		if _, ok := seen[owner]; !ok {
+			initial = append(initial, owner)
+			seen[owner] = struct{}{}
+		}
+	}
+	return initial
+}
+
 // prepareDocumentRemoval settles everything that has to happen before the row is
 // deleted and cannot be undone by rolling the deletion back: the restorable copy,
 // the task, and an uncommitted billing hold. The caller holds the document's parse
-// lock. The returned types are what the engine cleanup needs once the row is gone.
-func (s *DocumentService) prepareDocumentRemoval(ctx context.Context, doc *entity.Document, kb *entity.Knowledgebase, terminalMessage string) ([]string, []string, error) {
+// lock. Collect image ownership while a failed read can still leave the document retriable.
+func (s *DocumentService) prepareDocumentRemoval(ctx context.Context, doc *entity.Document, kb *entity.Knowledgebase, terminalMessage string) (preparedRemoval, error) {
 	// Keep the row and its files restorable before anything irreversible runs.
 	// A failure aborts the delete: the content history promises this document
 	// can be put back, and it cannot be if its row was never copied.
 	if err := recordDocumentRemovalEE(ctx, doc, kb); err != nil {
-		return nil, nil, err
+		return preparedRemoval{}, err
 	}
 
 	// Settle and delete the task before purging its cache state. A conditional
 	// delete failure leaves the document and the newly active run intact.
 	if err := s.cleanupDocumentTask(ctx, doc.ID, terminalMessage); err != nil {
-		return nil, nil, err
+		return preparedRemoval{}, err
 	}
 
 	// Release an uncommitted parse hold before the document disappears.
@@ -460,11 +476,21 @@ func (s *DocumentService) prepareDocumentRemoval(ctx context.Context, doc *entit
 		}
 	}
 
-	variants, taskTypes, typeErr := s.documentKnowledgeCompileTypes(ctx, kb.TenantID, kb.ID, doc.ID)
-	if typeErr != nil {
-		return nil, nil, fmt.Errorf("resolve knowledge compile types for document %s: %w", doc.ID, typeErr)
+	return s.prepareEngineRemoval(ctx, doc, kb)
+}
+
+func (s *DocumentService) prepareEngineRemoval(ctx context.Context, doc *entity.Document, kb *entity.Knowledgebase) (preparedRemoval, error) {
+	variants, taskTypes, err := s.documentKnowledgeCompileTypes(ctx, kb.TenantID, kb.ID, doc.ID)
+	if err != nil {
+		return preparedRemoval{}, fmt.Errorf("resolve knowledge compile types for document %s: %w", doc.ID, err)
 	}
-	return variants, taskTypes, nil
+	collectCtx, cancel := context.WithTimeout(ctx, cleanupBatchTimeout)
+	defer cancel()
+	images, err := chunkversion.CollectImageRefs(collectCtx, s.docEngine, service.IndexName(kb.TenantID), doc.KbID, doc.ID)
+	if err != nil {
+		return preparedRemoval{}, fmt.Errorf("collect image references for document %s: %w", doc.ID, err)
+	}
+	return preparedRemoval{doc: doc, kb: kb, variants: variants, taskTypes: taskTypes, images: images}, nil
 }
 
 // removeDocumentVersioned removes a document's row and history in one transaction,
@@ -493,20 +519,52 @@ func (s *DocumentService) removeDocumentVersioned(ctx context.Context, docID str
 	unlock := lockDocumentParse(docID)
 	defer unlock()
 
-	variants, taskTypes, prepErr := s.prepareDocumentRemoval(ctx, doc, kb, taskTerminalMessageDocumentDeleted)
-	if prepErr != nil {
-		return prepErr
-	}
-
+	var removal preparedRemoval
 	var fileIDs []string
-	txErr := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		ids, delErr := s.deleteDocRecordWithCountersTx(ctx, tx, doc, kb.ID, true)
+	connectorID, revision, scoped := service.PruneRevision(ctx)
+	var task *entity.IngestionTask
+	remove := func(tx *gorm.DB) error {
+		// ApplyDocCounts may have committed new totals since resolveDocAndKB.
+		// Match the document -> task lock order used when a parse starts.
+		current, lookupErr := s.documentDAO.GetByIDForUpdate(ctx, tx, docID)
+		if lookupErr != nil {
+			return lookupErr
+		}
+		if current.KbID != kb.ID {
+			return fmt.Errorf("document %s changed dataset during removal", docID)
+		}
+		if scoped {
+			var taskErr error
+			task, taskErr = s.ingestionTaskSvc.PruneDocumentTaskTx(ctx, tx, docID, taskTerminalMessageDocumentDeleted)
+			if taskErr != nil {
+				return taskErr
+			}
+		}
+		ids, delErr := s.deleteDocRecordWithCountersTx(ctx, tx, current, kb.ID, true)
 		if delErr != nil {
 			return delErr
 		}
 		fileIDs = ids
 		return recordDeleteVersionTx(ctx, tx, kb.ID, version, changes)
-	})
+	}
+	var txErr error
+	if scoped {
+		// Capture a fallback before committing, while scan errors are retriable.
+		if err := recordDocumentRemovalEE(ctx, doc, kb); err != nil {
+			return err
+		}
+		removal, err = s.prepareEngineRemoval(ctx, doc, kb)
+		if err != nil {
+			return err
+		}
+		txErr = transaction.WithConnectorRevisionLock(ctx, dao.DB, connectorID, revision, func(tx *gorm.DB, _ *entity.Connector) error { return remove(tx) })
+	} else {
+		removal, err = s.prepareDocumentRemoval(ctx, doc, kb, taskTerminalMessageDocumentDeleted)
+		if err != nil {
+			return err
+		}
+		txErr = dao.DB.WithContext(ctx).Transaction(remove)
+	}
 	if txErr != nil {
 		return txErr
 	}
@@ -514,11 +572,32 @@ func (s *DocumentService) removeDocumentVersioned(ctx context.Context, docID str
 	// Past this point the document is gone, so every step is best effort and none
 	// of them reports an error. A dead client must not skip the cleanup either.
 	cleanupCtx := context.WithoutCancel(ctx)
+	if scoped {
+		// A parse can finish after the first scan. Its task is now settled,
+		// but its chunks still exist and can identify the remaining images.
+		collectCtx, cancel := context.WithTimeout(cleanupCtx, cleanupBatchTimeout)
+		final, collectErr := chunkversion.CollectImageRefs(collectCtx, s.docEngine, service.IndexName(kb.TenantID), kb.ID, docID)
+		cancel()
+		if collectErr != nil {
+			common.Warn("refresh pruned document images", zap.String("documentID", docID), zap.Error(collectErr))
+		}
+		removal.images = mergeRemovalImages(removal.images, final)
+		if task != nil {
+			if err := s.purgeRemovedTask(cleanupCtx, docID, task); err != nil {
+				common.Warn("purge removed task state", zap.Error(err))
+			}
+		}
+		if b := billing.Get(); b != nil && b.Enabled() {
+			if err := b.ReleaseDocumentHold(cleanupCtx, docID); err != nil {
+				common.Warn("release pruned document hold", zap.Error(err))
+			}
+		}
+	}
 
 	// The engine rows are the only part that can be left behind: they are
 	// unreachable once the list no longer shows the document, but they still
 	// occupy the index. The warning is what makes the leftovers countable.
-	if engineErr := s.deleteDocEngineData(cleanupCtx, docID, kb.TenantID, doc.KbID, variants, taskTypes); engineErr != nil {
+	if engineErr := s.deleteDocEngineData(cleanupCtx, removal); engineErr != nil {
 		common.Warn("document removal: the row is gone but the engine cleanup failed, leaving unreachable chunks",
 			zap.String("documentID", docID), zap.String("kbID", doc.KbID), zap.Error(engineErr))
 	}
@@ -540,13 +619,22 @@ func (s *DocumentService) removeDocumentVersioned(ctx context.Context, docID str
 // RemoveDocumentKeepFile removes a document's chunks/metadata and the document
 // row, decrementing the KB counters (doc_num/chunk_num/token_num), WITHOUT
 // deleting the underlying file record, its storage blob, or its file2document
-// mappings. Mirrors Python DocumentService.remove_document — the caller is
-// responsible for cleaning up the file2document mappings separately.
+// mappings; the caller is responsible for cleaning up the file2document
+// mappings separately.
 //
 // Chunk + metadata cleanup is delegated to deleteDocEngineData so the keep-
 // file path matches deleteDocumentFull. The doc_deleted event is published
 // from inside deleteDocEngineData; no separate PublishDeleted is needed here.
 func (s *DocumentService) RemoveDocumentKeepFile(ctx context.Context, docID string) error {
+	return s.removeDocumentKeepFile(ctx, docID, false)
+}
+
+// RemoveLinkedDocument retires document links atomically while retaining its file.
+func (s *DocumentService) RemoveLinkedDocument(ctx context.Context, docID string) error {
+	return s.removeDocumentKeepFile(ctx, docID, true)
+}
+
+func (s *DocumentService) removeDocumentKeepFile(ctx context.Context, docID string, dropMappings bool) error {
 	doc, kb, err := s.resolveDocAndKB(ctx, docID)
 	if err != nil {
 		return err
@@ -561,14 +649,13 @@ func (s *DocumentService) RemoveDocumentKeepFile(ctx context.Context, docID stri
 		return err
 	}
 
-	variants, taskTypes, typeErr := s.documentKnowledgeCompileTypes(ctx, kb.TenantID, kb.ID, docID)
-	if typeErr != nil {
-		return fmt.Errorf("resolve knowledge compile types for document %s: %w", docID, typeErr)
-	}
-
 	// Settle and delete the task before purging its cache state. Active workers
 	// must be stopped before this path can run.
 	if err := s.cleanupDocumentTask(ctx, docID, taskTerminalMessageDocumentRemoved); err != nil {
+		return err
+	}
+	removal, err := s.prepareEngineRemoval(ctx, doc, kb)
+	if err != nil {
 		return err
 	}
 	if _, delErr := s.taskDAO.DeleteByDocIDs(ctx, dao.DB, []string{docID}); delErr != nil {
@@ -578,13 +665,10 @@ func (s *DocumentService) RemoveDocumentKeepFile(ctx context.Context, docID stri
 		common.Warn(fmt.Sprintf("RemoveDocumentKeepFile: failed to delete tasks for %s: %v", docID, delErr))
 	}
 	// The row and the version commit first, exactly as in the full removal, and the
-	// engine is cleaned up behind them. The difference from that path is only where
-	// the cleanup stops: the mappings stay, because the caller removes them
-	// separately and this path keeps the file row and blob alive.
+	// engine is cleaned up behind them. File Manager removes mappings with the
+	// document; other callers retain them. Both paths keep the file and blob alive.
 	txErr := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// The mappings stay: the caller is expected to remove them separately, and
-		// this path keeps the file row and blob alive.
-		if _, delErr := s.deleteDocRecordWithCountersTx(ctx, tx, doc, kb.ID, false); delErr != nil {
+		if _, delErr := s.deleteDocRecordWithCountersTx(ctx, tx, doc, kb.ID, dropMappings); delErr != nil {
 			return delErr
 		}
 		return recordDeleteVersionTx(ctx, tx, kb.ID, version,
@@ -597,7 +681,7 @@ func (s *DocumentService) RemoveDocumentKeepFile(ctx context.Context, docID stri
 	cleanupCtx := context.WithoutCancel(ctx)
 	// Same as the full removal: the row is gone, so a refused engine write leaves
 	// unreachable chunks rather than an error the retry could act on.
-	if engineErr := s.deleteDocEngineData(cleanupCtx, docID, kb.TenantID, doc.KbID, variants, taskTypes); engineErr != nil {
+	if engineErr := s.deleteDocEngineData(cleanupCtx, removal); engineErr != nil {
 		common.Warn("document removal (keeping the file): the row is gone but the engine cleanup failed, leaving unreachable chunks",
 			zap.String("documentID", docID), zap.String("kbID", doc.KbID), zap.Error(engineErr))
 	}
@@ -606,9 +690,8 @@ func (s *DocumentService) RemoveDocumentKeepFile(ctx context.Context, docID stri
 }
 
 // InsertDocument creates a document row and increments the owning KB's doc_num
-// counter in a single transaction. Mirrors Python DocumentService.insert, which
-// updates dataset/document counters on insert. The document's ID and timestamps
-// are populated by the caller / model hooks before insertion.
+// counter in a single transaction. The document's ID and timestamps are
+// populated by the caller / model hooks before insertion.
 func (s *DocumentService) InsertDocument(ctx context.Context, doc *entity.Document) error {
 	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		return s.insertDocumentTx(ctx, tx, doc)
@@ -622,6 +705,9 @@ func (s *DocumentService) InsertDocument(ctx context.Context, doc *entity.Docume
 // records the addition, and a caller that writes that version in the same
 // transaction (an upload) gives them their number when it commits.
 func (s *DocumentService) insertDocumentTx(ctx context.Context, tx *gorm.DB, doc *entity.Document) error {
+	if err := service.RejectDatasetWriteDuringOwnershipTransfer(ctx, tx, doc.KbID); err != nil {
+		return err
+	}
 	if doc.UserID == "" {
 		doc.UserID = doc.CreatedBy
 	}
@@ -682,14 +768,26 @@ func (s *DocumentService) resolveDocAndKB(ctx context.Context, docID string) (*e
 	return doc, kb, nil
 }
 
+// A failed delete may have removed some rows. Recheck live owners on every exit.
+func (s *DocumentService) reclaimDocumentImages(ctx context.Context, index, kbID, docID string, images []entity.ImageRefOwner) {
+	if len(images) == 0 {
+		return
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupBatchTimeout)
+	defer cancel()
+	if err := chunkversion.ReclaimImageRefs(cleanupCtx, s.docEngine, index, kbID, docID, images); err != nil {
+		common.Warn("Could not reclaim document image references", zap.String("document_id", docID), zap.Error(err))
+	}
+}
+
 // deleteDocEngineData removes chunks and metadata from the document engine.
-// No-op when the engine is nil. Callers pass the resolved compile variants and
-// task types so the file-delete hot path does not search for them twice.
-func (s *DocumentService) deleteDocEngineData(ctx context.Context, docID, tenantID, kbID string, variants, taskTypes []string) error {
+func (s *DocumentService) deleteDocEngineData(ctx context.Context, removal preparedRemoval) error {
 	if s.docEngine == nil {
 		return nil
 	}
-	indexName := fmt.Sprintf("ragflow_%s", tenantID)
+	docID, tenantID, kbID := removal.doc.ID, removal.kb.TenantID, removal.doc.KbID
+	indexName := service.IndexName(tenantID)
+	defer s.reclaimDocumentImages(ctx, indexName, kbID, docID, removal.images)
 	deleteCtx, cancel := context.WithTimeout(ctx, cleanupBatchTimeout)
 	_, delErr := s.docEngine.DeleteChunks(deleteCtx, map[string]interface{}{"doc_id": docID}, indexName, kbID)
 	if delErr != nil && deleteCtx.Err() == nil {
@@ -708,13 +806,13 @@ func (s *DocumentService) deleteDocEngineData(ctx context.Context, docID, tenant
 	// this delete can put the document back, and the chunks it restores are read
 	// from that history. The removed-document cleanup drops both when the owner
 	// deletes the removal row.
-	if len(variants) == 0 {
+	if len(removal.variants) == 0 {
 		if err := s.deleteDocumentAllMetadataInKB(ctx, docID, kbID); err != nil {
 			return err
 		}
 		return nil
 	}
-	// Notify the dataset-level post-processing consumer (§11) that this document's
+	// Notify the dataset-level post-processing consumer that this document's
 	// source + per-doc compiled chunks are gone. The consumer removes the
 	// dataset-scoped merged products and triggers incremental re-dedup. Best-
 	// effort, non-fatal: the synchronous deletion above already removed the
@@ -723,7 +821,7 @@ func (s *DocumentService) deleteDocEngineData(ctx context.Context, docID, tenant
 	// never block the document delete, which already succeeded above.
 	pubCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	if err := knowledge_compile.PublishDeleted(pubCtx, tenantID, kbID, docID, variants, taskTypes); err != nil {
+	if err := knowledge_compile.PublishDeleted(pubCtx, tenantID, kbID, docID, removal.variants, removal.taskTypes); err != nil {
 		common.Warn(fmt.Sprintf("deleteDocEngineData: publish doc_deleted for %s failed: %v", docID, err))
 	}
 	if err := s.deleteDocumentAllMetadataInKB(ctx, docID, kbID); err != nil {
@@ -763,6 +861,9 @@ func (s *DocumentService) deleteDocRecordWithCounters(ctx context.Context, doc *
 // commit, so the row and its history are the only things that have to agree
 // atomically.
 func (s *DocumentService) deleteDocRecordWithCountersTx(ctx context.Context, tx *gorm.DB, doc *entity.Document, kbID string, dropMappings bool) ([]string, error) {
+	if err := service.RejectDatasetWriteDuringOwnershipTransfer(ctx, tx, kbID); err != nil {
+		return nil, err
+	}
 	var fileIDs []string
 	if dropMappings {
 		mappings, mapErr := s.file2DocumentDAO.GetByDocumentID(ctx, tx, doc.ID)
@@ -848,7 +949,17 @@ func (s *DocumentService) cleanupDocumentFiles(ctx context.Context, kbID string,
 			continue
 		}
 		if entity.FileSource(file.SourceType) != entity.FileSourceKnowledgebase {
-			continue // linked from file management — unlink only, keep the file
+			// A mirrored row (zero-copy source) exists only as this document's
+			// view; it goes with the document, together with the empty folders
+			// that held it. A file linked from the user's file manager keeps its
+			// row: only the mapping was dropped.
+			if !dao.IsMirrorRow(file) {
+				continue
+			}
+			if err := fileDAO.RemoveMirroredFile(ctx, dao.DB, file); err != nil {
+				common.Warn("Document file cleanup: failed to remove mirrored file " + fileID + ": " + err.Error())
+			}
+			continue
 		}
 		if _, delErr := fileDAO.DeleteByIDs(ctx, dao.DB, []string{fileID}); delErr != nil {
 			common.Warn(fmt.Sprintf("Document file cleanup: failed to delete file %s: %v", fileID, delErr))

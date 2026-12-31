@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package parser
 
 import (
@@ -172,6 +188,49 @@ func TestHTMLParser_EmitsTableCellImagesWithParentAndCellOrder(t *testing.T) {
 	}
 	if item["row_index"] != 1 || item["column_index"] != 1 || item["media_order"] != 1 {
 		t.Errorf("inline image position = %+v", item)
+	}
+}
+
+func TestHTMLParser_NestedTableImagesUseOuterCellPositions(t *testing.T) {
+	input := `<table>
+		<tr><th>Key</th><th>Details</th><th>Extra</th></tr>
+		<tr><td>A</td>
+			<td><table><tr><td>nested<img alt="inner" src="` + htmlMediaDataURI + `"></td></tr></table></td>
+			<td><img alt="sibling" src="` + htmlMediaDataURI + `"></td></tr>
+		<tr><td>B<img alt="last" src="` + htmlMediaDataURI + `"></td><td></td><td></td></tr>
+	</table>`
+	ctx, _ := recordingMediaContext()
+	result := NewHTMLParser().ParseWithResult(ctx, "nested.html", []byte(input))
+	if result.Err != nil {
+		t.Fatalf("ParseWithResult: %v", result.Err)
+	}
+	if len(result.JSON) != 4 {
+		t.Fatalf("got %d items, want one table and three images", len(result.JSON))
+	}
+	table := result.JSON[0].ToMap()
+	td, _ := table["table"].(*entity.TableData)
+	if td == nil || len(td.Grid) != 3 || len(td.Grid[1]) < 2 || td.Grid[1][1].Text != "nested" {
+		t.Fatalf("expected nested text in outer cell (2, 2), got %+v", td)
+	}
+	tableID, _ := table["source_table_id"].(string)
+	if tableID == "" {
+		t.Fatal("missing source_table_id")
+	}
+	for i, want := range []struct {
+		alt         string
+		row, column int
+	}{
+		{"inner", 2, 2},
+		{"sibling", 2, 3},
+		{"last", 3, 1},
+	} {
+		item := result.JSON[i+1].ToMap()
+		if item["text"] != want.alt || item["media_order"] != i+1 || item["parent_table_id"] != tableID {
+			t.Errorf("unexpected image at position %d: %+v", i+1, item)
+		}
+		if item["row_index"] != want.row || item["column_index"] != want.column {
+			t.Errorf("%s image at (%v, %v), want (%d, %d)", want.alt, item["row_index"], item["column_index"], want.row, want.column)
+		}
 	}
 }
 

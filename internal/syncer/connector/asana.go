@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package connector
@@ -158,7 +158,7 @@ type asanaSyncCursor struct {
 	SourceID   string `json:"source_id"`
 }
 
-// NewAsanaConnector creates an Asana connector from Python-compatible config.
+// NewAsanaConnector creates an Asana connector from connector config.
 func NewAsanaConnector(config map[string]any) (*AsanaConnector, error) {
 	credentials := configAnyMap(config["credentials"])
 	connector := &AsanaConnector{
@@ -835,10 +835,6 @@ func (s *asanaSyncSession) NextBatch(ctx context.Context) (SyncBatch, error) {
 		if err != nil {
 			return SyncBatch{}, err
 		}
-		docs, err = s.filterResumedDocuments(docs)
-		if err != nil {
-			return SyncBatch{}, err
-		}
 		s.documents = docs
 		s.docIdx = 0
 	}
@@ -916,13 +912,19 @@ func (s *asanaSyncSession) taskDocuments(ctx context.Context, task asanaTask) ([
 	if !ok {
 		return nil, nil
 	}
-	documents := []asanaBufferedDocument{}
-	if includeAsanaDocument(s.request, taskDoc) {
-		documents = append(documents, asanaBufferedDocument{
-			document:   taskDoc,
-			checkpoint: s.checkpoint(taskDoc),
-		})
+	all := make([]asanaBufferedDocument, 0, 1)
+	included := make([]asanaBufferedDocument, 0, 1)
+	appendDocument := func(doc SourceDocument) {
+		buffered := asanaBufferedDocument{
+			document:   doc,
+			checkpoint: s.checkpoint(doc),
+		}
+		all = append(all, buffered)
+		if includeAsanaDocument(s.request, doc) {
+			included = append(included, buffered)
+		}
 	}
+	appendDocument(taskDoc)
 
 	attachments, err := s.connector.listAttachments(ctx, task.GID)
 	if err != nil {
@@ -933,14 +935,9 @@ func (s *asanaSyncSession) taskDocuments(ctx context.Context, task asanaTask) ([
 		if !ok {
 			continue
 		}
-		if includeAsanaDocument(s.request, doc) {
-			documents = append(documents, asanaBufferedDocument{
-				document:   doc,
-				checkpoint: s.checkpoint(doc),
-			})
-		}
+		appendDocument(doc)
 	}
-	return documents, nil
+	return s.filterResumedDocuments(all, included)
 }
 
 func (s *asanaSyncSession) checkpoint(document SourceDocument) *SyncCheckpoint {
@@ -980,18 +977,40 @@ func (s *asanaSyncSession) applyResume(checkpoint *SyncCheckpoint) error {
 	return nil
 }
 
-func (s *asanaSyncSession) filterResumedDocuments(candidates []asanaBufferedDocument) ([]asanaBufferedDocument, error) {
+// filterResumedDocuments matches the resume anchor against every candidate
+// document, then returns only included documents that follow it. Fingerprint
+// and window filtering can hide a committed anchor, so matching the unfiltered
+// candidate list keeps that anchor from looking missing.
+func (s *asanaSyncSession) filterResumedDocuments(all, included []asanaBufferedDocument) ([]asanaBufferedDocument, error) {
 	if s.resumeSourceID == "" || s.resumeMatched {
-		return candidates, nil
+		return included, nil
 	}
-	for index, candidate := range candidates {
+	anchorIndex := -1
+	for index, candidate := range all {
 		if candidate.document.SourceID == s.resumeSourceID {
-			s.resumeMatched = true
-			s.resumeSourceID = ""
-			return candidates[index+1:], nil
+			anchorIndex = index
+			break
 		}
 	}
-	return nil, nil
+	if anchorIndex < 0 {
+		return nil, nil
+	}
+	s.resumeMatched = true
+	s.resumeSourceID = ""
+	if anchorIndex >= len(all)-1 {
+		return nil, nil
+	}
+	afterAnchor := make(map[string]struct{}, len(all)-anchorIndex-1)
+	for _, candidate := range all[anchorIndex+1:] {
+		afterAnchor[candidate.document.SourceID] = struct{}{}
+	}
+	filtered := make([]asanaBufferedDocument, 0, len(included))
+	for _, candidate := range included {
+		if _, ok := afterAnchor[candidate.document.SourceID]; ok {
+			filtered = append(filtered, candidate)
+		}
+	}
+	return filtered, nil
 }
 
 // asanaPruneSession streams the complete Asana slim snapshot.

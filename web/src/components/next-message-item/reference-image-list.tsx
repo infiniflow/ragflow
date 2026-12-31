@@ -24,6 +24,7 @@ import {
   CarouselNext,
   CarouselPrevious,
 } from '@/components/ui/carousel';
+import { ChunkReferenceImages } from '@/components/chunk-images';
 import { useSetModalState } from '@/hooks/common-hooks';
 import { IReferenceChunk } from '@/interfaces/database/chat';
 import { buildCitationDisplayMap, resolveCitationChunk } from '@/utils/chat';
@@ -187,40 +188,47 @@ export function ReferenceImageList({
   referenceChunks,
   messageContent,
 }: IProps) {
-  const images = useMemo(() => {
+  const { images, cited } = useMemo(() => {
     // The marker itself selects the chunk: plain-chat numeric markers index
     // the retrieved chunks array (chip renders n + 1); agent [ID:<chunkId>]
     // markers match the chunk's own id. Either way a citation lands on its
     // own chunk regardless of the payload's retrieval order.
     const keyToPosition = buildCitationDisplayMap(messageContent);
 
-    return [...keyToPosition.entries()]
-      .map(([key, position]) => {
-        const chunk = resolveCitationChunk(referenceChunks, key);
-        if (!chunk?.image_id || !chunk?.document_id) {
-          return null;
-        }
-        return {
-          id: chunk.image_id,
-          documentId: chunk.document_id,
-          documentName: chunk.document_name,
-          index: typeof key === 'number' ? key : position,
-          chunk,
-        } as ImageItem;
-      })
-      .filter((item): item is ImageItem => item !== null)
-      .sort((a, b) => a.index - b.index);
+    const cited: IReferenceChunk[] = [];
+    const images: ImageItem[] = [];
+    for (const [key, position] of keyToPosition) {
+      const chunk = resolveCitationChunk(referenceChunks, key);
+      if (!chunk) continue;
+      if (chunk.image_refs?.length) cited.push(chunk);
+      if (
+        !chunk.image_id ||
+        !chunk.document_id ||
+        chunk.image_refs?.some((ref) => ref.image_id === chunk.image_id)
+      )
+        continue;
+      images.push({
+        id: chunk.image_id,
+        documentId: chunk.document_id,
+        documentName: chunk.document_name,
+        index: typeof key === 'number' ? key : position,
+        chunk,
+      });
+    }
+    images.sort((a, b) => a.index - b.index);
+    return { images, cited };
   }, [messageContent, referenceChunks]);
 
-  const imageCount = images?.length || 0;
-
-  if (imageCount === 0) {
-    return <></>;
-  }
+  const imageCount = images.length;
 
   return (
-    <section className="@container w-full">
-      <ImageCarousel images={images} />
-    </section>
+    <>
+      {imageCount > 0 && (
+        <section className="@container w-full">
+          <ImageCarousel images={images} />
+        </section>
+      )}
+      <ChunkReferenceImages chunks={cited} />
+    </>
   );
 }

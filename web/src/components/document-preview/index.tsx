@@ -18,7 +18,7 @@ import { memo } from 'react';
 
 import { AudioExtensions, Images } from '@/constants/common';
 import { CadPreview } from '@/ee/components/document-preview/cad-preview';
-import { VisioPreview } from '@/ee/components/document-preview/visio-preview';
+import { DiagramPreview } from '@/ee/components/document-preview/diagram-preview';
 import { AudioPreviewer } from './audio-preview';
 import CSVFileViewer from './csv-preview';
 import { DocPreviewer } from './doc-preview';
@@ -68,7 +68,7 @@ const DocumentPreview = function ({
         setWidthAndHeight={setWidthAndHeight}
         url={url}
       />
-      <VisioPreview
+      <DiagramPreview
         className={className}
         fileType={fileType}
         positions={positions}
@@ -135,9 +135,9 @@ const DocumentPreview = function ({
           />
         </section>
       )}
-      {['csv'].indexOf(fileType) > -1 && (
+      {(fileType === 'csv' || fileType === 'tsv') && (
         <section className="h-full">
-          <CSVFileViewer className={className} url={url} />
+          <CSVFileViewer className={className} url={url} fileType={fileType} />
         </section>
       )}
       {['md', 'mdx'].indexOf(fileType) > -1 && (

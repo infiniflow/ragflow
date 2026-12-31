@@ -1,13 +1,32 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { NextMessageInputOnPressEnterParameter } from '@/components/message-input/next';
 import { MessageType } from '@/constants/chat';
 import { useHandleMessageInputChange } from '@/hooks/logic-hooks';
-import { useFetchChat, useGetChatSearchParams } from '@/hooks/use-chat-request';
+import {
+  useRefreshChatTitle,
+  useFetchChat,
+  useGetChatSearchParams,
+} from '@/hooks/use-chat-request';
 import { useVirtualMessages } from '@/hooks/use-virtual-messages';
 import { buildMessageListWithUuid } from '@/utils/chat';
 import { IMessage, Message } from '@/interfaces/database/chat';
 import notification from '@/utils/notification';
-import { trim } from 'lodash';
-import { useCallback, useEffect, useRef } from 'react';
+import { type RefObject, useCallback, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router';
 import { v4 as uuid } from 'uuid';
@@ -25,9 +44,19 @@ import {
 } from '../chat-stream/store';
 import { resolveResendOptions } from '../utils';
 import { useCreateConversationBeforeSendMessage } from './use-chat-url';
-import { useRegenerationAutoScroll } from './use-regeneration-auto-scroll';
+import { useSmartAutoScroll } from './use-smart-auto-scroll';
 import { useFindPrologueFromDialogList } from './use-select-conversation-list';
 import { useUploadFile } from './use-upload-file';
+
+// Include next-line (U+0085) alongside JavaScript whitespace and BOM.
+function trimChatPreview(text: string) {
+  const space = /[\s\u0085]/u;
+  let start = 0;
+  let end = text.length;
+  while (start < end && space.test(text[start])) start++;
+  while (end > start && space.test(text[end - 1])) end--;
+  return text.slice(start, end);
+}
 
 /**
  * Subscribes to the current conversation's entry in the chat stream store and
@@ -47,7 +76,7 @@ export const useCurrentChatSession = () => {
   const { virtualizer, scrollToBottom } = useVirtualMessages(
     messages,
     messageContainerRef,
-    { resetKey: conversationId },
+    { resetKey: conversationId, disableAutoFollow: true },
   );
 
   const ensureSession = useChatStreamStore((state) => state.ensureSession);
@@ -72,9 +101,15 @@ export const useCurrentChatSession = () => {
   };
 };
 
-export const useSendMessage = (userId: string, activeTurnId?: string) => {
+export const useSendMessage = (
+  userId: string,
+  activeTurnId?: string,
+  composerRef?: RefObject<HTMLDivElement>,
+  trailingSpacerRef?: RefObject<HTMLDivElement>,
+) => {
   const { conversationId } = useGetChatSearchParams();
   const { t } = useTranslation();
+  const refreshTitle = useRefreshChatTitle();
   const { handleInputChange, value, setValue } = useHandleMessageInputChange();
 
   const { handleUploadFile, isUploading, removeFile, files, clearFiles } =
@@ -82,13 +117,8 @@ export const useSendMessage = (userId: string, activeTurnId?: string) => {
 
   const { id: chatId } = useParams();
   const { data: currentDialog } = useFetchChat();
-  const {
-    messages,
-    isStreaming,
-    virtualizer,
-    messageContainerRef,
-    scrollToBottom,
-  } = useCurrentChatSession();
+  const { messages, isStreaming, virtualizer, messageContainerRef } =
+    useCurrentChatSession();
 
   const appendQuestion = useChatStreamStore((state) => state.appendQuestion);
   const removeMessageFromStore = useChatStreamStore(
@@ -105,6 +135,7 @@ export const useSendMessage = (userId: string, activeTurnId?: string) => {
     ): QueuedMessage => ({
       sessionId,
       chatId: chatId ?? '',
+      refreshTitle,
       userId,
       clientMessageId: message.id,
       question: message.content,
@@ -117,7 +148,7 @@ export const useSendMessage = (userId: string, activeTurnId?: string) => {
       enableThinking: options.enableThinking,
       enableInternet: options.enableInternet,
     }),
-    [chatId, userId, currentDialog],
+    [chatId, userId, currentDialog, refreshTitle],
   );
 
   const last = messages.at(-1);
@@ -158,12 +189,16 @@ export const useSendMessage = (userId: string, activeTurnId?: string) => {
     [conversationId, removeMessageFromStore],
   );
 
-  const { startAutoScroll } = useRegenerationAutoScroll({
-    conversationId,
-    messages,
-    isStreaming,
-    containerRef: messageContainerRef,
-  });
+  const { isAtBottom, scrollNewTurnToTop, pauseAutoFollow, jumpToBottom } =
+    useSmartAutoScroll({
+      conversationId,
+      messages,
+      isStreaming,
+      containerRef: messageContainerRef,
+      composerRef,
+      trailingSpacerRef,
+      virtualizer,
+    });
 
   // Regenerating re-asks the same question as a new turn instead of rewriting
   // the original exchange, so every earlier answer stays in the transcript.
@@ -185,7 +220,7 @@ export const useSendMessage = (userId: string, activeTurnId?: string) => {
         conversationId,
       };
 
-      startAutoScroll();
+      scrollNewTurnToTop(conversationId, questionMessage.id);
       appendQuestion(conversationId, questionMessage);
       sendMessage({
         message: questionMessage,
@@ -201,7 +236,7 @@ export const useSendMessage = (userId: string, activeTurnId?: string) => {
       isStreaming,
       appendQuestion,
       sendMessage,
-      startAutoScroll,
+      scrollNewTurnToTop,
       restoring,
     ],
   );
@@ -215,14 +250,15 @@ export const useSendMessage = (userId: string, activeTurnId?: string) => {
       enableInternet,
       immediate,
     }: NextMessageInputOnPressEnterParameter) => {
-      if (!userId || restoring || !trim(value) || isUploading) return;
+      const question = trimChatPreview(value);
+      if (!userId || restoring || !question || isUploading) return;
       const entry = useChatStreamStore.getState().sessions[conversationId];
       if (entry?.isStreaming || entry?.queue?.length) {
         if (entry.isStreaming && entry.messages.at(-1)?.turn_view_version !== 1)
           return;
         const message = makeEntry(
           conversationId,
-          { content: value.trim(), files, id: uuid(), role: MessageType.User },
+          { content: question, files, id: uuid(), role: MessageType.User },
           { enableThinking, enableInternet },
         );
         if (!queueMessage(message)) return;
@@ -232,7 +268,8 @@ export const useSendMessage = (userId: string, activeTurnId?: string) => {
         return;
       }
 
-      const data = await createConversationBeforeSendMessage(value);
+      const name = trimChatPreview(Array.from(question).slice(0, 30).join(''));
+      const data = await createConversationBeforeSendMessage(name);
 
       if (data === undefined) {
         return;
@@ -272,16 +309,20 @@ export const useSendMessage = (userId: string, activeTurnId?: string) => {
         );
       }
 
+      // Smoothly glide the newly submitted user message to the top of the
+      // viewport with a dynamic bottom runway (Gemini-style).
+      scrollNewTurnToTop(targetConversationId, id);
+
       // Route the question to the conversation it was asked in, not whichever
       // is currently displayed.
       appendQuestion(targetConversationId, questionMessage);
 
       setValue('');
-      sendMessage({
+      void sendMessage({
         currentConversationId: targetConversationId,
         message: {
           id,
-          content: value.trim(),
+          content: question,
           role: MessageType.User,
           files,
           conversationId: targetConversationId,
@@ -291,9 +332,6 @@ export const useSendMessage = (userId: string, activeTurnId?: string) => {
       });
 
       clearFiles();
-
-      // Auto scroll to bottom when sending new message
-      requestAnimationFrame(scrollToBottom);
     },
     [
       value,
@@ -303,13 +341,13 @@ export const useSendMessage = (userId: string, activeTurnId?: string) => {
       conversationId,
       makeEntry,
       createConversationBeforeSendMessage,
+      scrollNewTurnToTop,
       appendQuestion,
       hydrateFromServer,
       files,
       clearFiles,
       setValue,
       sendMessage,
-      scrollToBottom,
     ],
   );
 
@@ -332,6 +370,7 @@ export const useSendMessage = (userId: string, activeTurnId?: string) => {
 
   return {
     handlePressEnter,
+    hasAttachments: files.length > 0,
     handleInputChange,
     value,
     setValue,
@@ -348,5 +387,8 @@ export const useSendMessage = (userId: string, activeTurnId?: string) => {
     hydrateFromServer,
     stopOutputMessage,
     sendQueuedMessage,
+    isAtBottom,
+    jumpToBottom,
+    pauseAutoFollow,
   };
 };

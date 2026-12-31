@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package file
 
 import (
@@ -6,6 +22,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
@@ -18,8 +36,7 @@ import (
 	"strings"
 )
 
-// GetFileContent gets file metadata and checks permission for download
-// Matches Python's file_api_service.get_file_content function
+// GetFileContent gets file metadata and checks permission for download.
 func (s *FileService) GetFileContent(ctx context.Context, fileID string) (*entity.File, error) {
 	file, err := s.fileDAO.GetByID(ctx, dao.DB, fileID)
 	if err != nil || file == nil {
@@ -31,8 +48,34 @@ func (s *FileService) GetFileContent(ctx context.Context, fileID string) (*entit
 	return file, nil
 }
 
-// GetStorageAddress gets storage address for a file (fallback for when direct blob is empty)
-// Matches Python's File2DocumentService.get_storage_address function
+// ReadMirroredFile reads the bytes behind a mirrored file-manager row (the
+// zero-copy view of a source document). The row has no object key; its source
+// locator is resolved through the blob layer, which enforces the source's
+// containment and size limits. An unreadable source is reported as a client
+// error instead of an internal failure.
+func (s *FileService) ReadMirroredFile(ctx context.Context, file *entity.File) ([]byte, error) {
+	if file == nil || file.SourceLocator == nil || *file.SourceLocator == "" {
+		return nil, common.NewCodedError(common.CodeDataError, "file has no source locator")
+	}
+	locator := *file.SourceLocator
+	// Resolve as a locator directly: the file row's source type is the
+	// connector's "<source>/<connectorID>" namespace.
+	doc := &entity.Document{SourceType: file.SourceType, SourceLocator: &locator}
+	ref, err := storage.Resolve(ctx, nil, doc)
+	if err != nil {
+		return nil, common.NewCodedError(common.CodeDataError, "source file address is invalid: "+err.Error())
+	}
+	data, err := storage.Fetch(ctx, ref)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, common.NewCodedError(common.CodeNotFound, "source file is no longer available")
+		}
+		return nil, common.NewCodedError(common.CodeDataError, "cannot read source file: "+err.Error())
+	}
+	return data, nil
+}
+
+// GetStorageAddress gets storage address for a file (fallback for when direct blob is empty).
 func (s *FileService) GetStorageAddress(ctx context.Context, fileID string) (*StorageAddress, error) {
 	// Get file2document mapping
 	f2d, err := s.file2DocumentDAO.GetByFileID(ctx, dao.DB, fileID)
@@ -117,7 +160,6 @@ func (s *FileService) DownloadAgentFile(ctx context.Context, location string) ([
 //
 // Blobs are stored directly in "{created_by}-downloads/{id}" in object
 // storage WITHOUT a corresponding File entity row in the database.
-// Mirrors Python's FileService.get_files → get_blob(user_id, file_id).
 func (s *FileService) GetFileContents(ctx context.Context, fileDicts []map[string]interface{}) (texts []string, images []string, err error) {
 	uid := permission.UserIDFromContext(ctx)
 	if uid == "" {

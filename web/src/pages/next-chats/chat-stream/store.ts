@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 /**
  * Module-level store for the single-chat SSE stream.
  *
@@ -17,10 +33,12 @@ import {
   buildAssistantMessageFromAnswer,
   buildPrologueMessageId,
   buildQuestionAndPlaceholder,
+  clearTurnStartTime,
   mergeLocalFiles,
 } from './utils';
 
 export type QueuedMessage = ChatCompletionStreamParams & {
+  refreshTitle: (chatId: string) => void;
   clientMessageId: string;
   chatId: string;
   userId: string;
@@ -46,6 +64,7 @@ export type QueuedMessage = ChatCompletionStreamParams & {
 };
 
 export type ChatStreamSession = {
+  prediction?: { turnId: string; text?: string };
   queue?: QueuedMessage[];
   paused?: boolean;
   dispatchBlocked?: boolean;
@@ -123,6 +142,15 @@ function evictIdleSessions(
     delete next[id];
   });
   return next;
+}
+
+function predictionForMessages(
+  prediction: ChatStreamSession['prediction'],
+  messages: IMessage[],
+) {
+  return prediction?.turnId === messages.at(-1)?.turn_id
+    ? prediction
+    : undefined;
 }
 
 export const useChatStreamStore = create<ChatStreamState>()(
@@ -214,6 +242,10 @@ export const useChatStreamStore = create<ChatStreamState>()(
                   ...state.sessions,
                   [conversationId]: {
                     ...(previous ?? createSession('')),
+                    prediction: predictionForMessages(
+                      previous?.prediction,
+                      messages,
+                    ),
                     messages: mergeLocalFiles(
                       messages,
                       previous?.messages ?? [],
@@ -242,6 +274,7 @@ export const useChatStreamStore = create<ChatStreamState>()(
                   ...state.sessions,
                   [conversationId]: {
                     ...previous,
+                    prediction: undefined,
                     messages: [
                       ...previous.messages,
                       ...buildQuestionAndPlaceholder(message),
@@ -263,6 +296,17 @@ export const useChatStreamStore = create<ChatStreamState>()(
         // Guard against a duplicate start (StrictMode, double submit).
         if (get().sessions[conversationId]?.isStreaming) return false;
 
+        // Clear any stale timer baseline before a fresh or retried stream
+        // begins (e.g. a not_found retry reusing the same optimistic clientKey).
+        const trailingAssistant =
+          get().sessions[conversationId]?.messages.at(-1);
+        clearTurnStartTime(
+          trailingAssistant?.clientKey,
+          trailingAssistant?.turn_id,
+          trailingAssistant?.id,
+          current?.clientMessageId,
+        );
+
         set(
           (state) => {
             const previous =
@@ -272,6 +316,7 @@ export const useChatStreamStore = create<ChatStreamState>()(
                 ...state.sessions,
                 [conversationId]: {
                   ...previous,
+                  prediction: undefined,
                   isStreaming: true,
                   dispatchBlocked: false,
                   paused: previous.queue?.length ? previous.paused : false,
@@ -308,10 +353,12 @@ export const useChatStreamStore = create<ChatStreamState>()(
               (controller && controller !== previous.abortController)
             )
               return state;
+            const previousAssistant = previous.messages.at(-1);
             const messages = previous.messages.slice(0, -1);
             const question = messages.at(-1);
             // The server assigns the turn ID for question-only requests.
-            // Keep the local question and streamed answer paired under that ID.
+            // Keep the local question and streamed answer paired under that ID
+            // while preserving their original clientKey for virtualizer stability.
             if (
               answer.id &&
               question?.role === MessageType.User &&
@@ -323,7 +370,44 @@ export const useChatStreamStore = create<ChatStreamState>()(
                 awaitingServerId: false,
               };
             }
-            messages.push(buildAssistantMessageFromAnswer(answer));
+            const nextAssistant = buildAssistantMessageFromAnswer(
+              answer,
+              previousAssistant?.clientKey,
+            );
+            // If the live stream rendered genuine reasoning/process blocks and
+            // the terminal frame pruned them to an empty array, keep the
+            // non-duplicate streamed blocks so the process panel folds shut
+            // consistently instead of disappearing — while skipping a sole
+            // reasoning block whose text merely duplicates the final answer.
+            if (
+              previousAssistant?.turn_view?.blocks?.length &&
+              nextAssistant.turn_view &&
+              nextAssistant.turn_view.blocks.length === 0 &&
+              nextAssistant.turn_view.turn_id ===
+                previousAssistant.turn_view.turn_id
+            ) {
+              const finalAnswerText = nextAssistant.content?.trim() ?? '';
+              const nonDuplicateBlocks =
+                previousAssistant.turn_view.blocks.filter(
+                  (block) =>
+                    !(
+                      block.kind === 'reasoning' &&
+                      finalAnswerText.length > 0 &&
+                      block.text?.trim() === finalAnswerText
+                    ),
+                );
+              if (nonDuplicateBlocks.length > 0) {
+                nextAssistant.turn_view = {
+                  ...nextAssistant.turn_view,
+                  blocks: nonDuplicateBlocks.map((block) =>
+                    block.status === 'running'
+                      ? { ...block, status: 'interrupted' }
+                      : block,
+                  ),
+                };
+              }
+            }
+            messages.push(nextAssistant);
             return {
               sessions: {
                 ...state.sessions,
@@ -355,17 +439,28 @@ export const useChatStreamStore = create<ChatStreamState>()(
         if (removingStreamedQuestion) {
           session?.abortController?.abort();
         }
+        const removed = session?.messages.filter((x) => x.id === messageId);
+        removed?.forEach((msg) =>
+          clearTurnStartTime(msg.clientKey, msg.turn_id, msg.id),
+        );
 
         set(
           (state) => {
             const previous = state.sessions[conversationId];
             if (!previous) return state;
+            const messages = previous.messages.filter(
+              (x) => x.id !== messageId,
+            );
             return {
               sessions: {
                 ...state.sessions,
                 [conversationId]: {
                   ...previous,
-                  messages: previous.messages.filter((x) => x.id !== messageId),
+                  messages,
+                  prediction: predictionForMessages(
+                    previous.prediction,
+                    messages,
+                  ),
                   // Close the session right here instead of waiting for the
                   // reader's endStream, so the abort's trailing flush can't
                   // write the deleted answer back into the list.
@@ -387,6 +482,19 @@ export const useChatStreamStore = create<ChatStreamState>()(
 
       endStream: (conversationId, controller) => {
         if (!conversationId) return;
+        const currentSession = get().sessions[conversationId];
+        if (
+          currentSession &&
+          (!controller || currentSession.abortController === controller)
+        ) {
+          const lastMsg = currentSession.messages.at(-1);
+          clearTurnStartTime(
+            lastMsg?.clientKey,
+            lastMsg?.turn_id,
+            lastMsg?.id,
+            currentSession.current?.clientMessageId,
+          );
+        }
         set(
           (state) => {
             const previous = state.sessions[conversationId];

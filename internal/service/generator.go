@@ -90,7 +90,7 @@ func KeywordExtraction(ctx context.Context, chatModel *modelModule.ChatModel, co
 	}
 
 	// Call LLM using ChatModel
-	response, err := chatModel.ChatWithMessages(ctx, messages, modelConfig, nil)
+	response, err := chatModel.ChatWithMessages(ctx, messages, modelConfig, nil, modelModule.ModelCallTaskKeywordExtraction)
 	if err != nil {
 		return "", fmt.Errorf("failed to extract keywords: %w", err)
 	}
@@ -183,7 +183,7 @@ func CrossLanguages(ctx context.Context, tenantID string, llmID string, query st
 	// flips inactive and retries on the next member.
 	var response *modelModule.ChatResponse
 	err = chatRef.Invoke(ctx, func(ctx context.Context, chatModel *modelModule.ChatModel) error {
-		r, callErr := chatModel.ChatWithMessages(ctx, messages, modelConfig, nil)
+		r, callErr := chatModel.ChatWithMessages(ctx, messages, modelConfig, nil, modelModule.ModelCallTaskCrossLanguageTranslation)
 		if callErr == nil && (r == nil || r.Answer == nil) {
 			callErr = fmt.Errorf("empty response from cross languages translation")
 		}
@@ -295,9 +295,9 @@ var errorMarkerRE = regexp.MustCompile(`\*\*ERROR\*\*`)
 // FullQuestion rewrites the latest user question in light of prior
 // conversation context (pronouns, dates, follow-ups). Falls back to the
 // latest user message on LLM error.
-// When language is empty, the original language is preserved (matching Python).
+// When language is empty, the original language is preserved.
 //
-// The prompt structure mirrors Python's full_question():
+// Prompt structure:
 //   - System: fullQuestionTmpl (instructions, examples, conversation)
 //   - User: "Output: "
 func FullQuestion(
@@ -320,7 +320,7 @@ func FullQuestion(
 			continue
 		}
 		content, _ := m["content"].(string)
-		convLines = append(convLines, fmt.Sprintf("%s: %s", strings.ToUpper(role), content))
+		convLines = append(convLines, fmt.Sprintf("%s: %s", strings.ToUpper(role), historyMessageContent(role, content)))
 	}
 	conv := strings.Join(convLines, "\n")
 
@@ -344,7 +344,7 @@ func FullQuestion(
 		{Role: "system", Content: system},
 		{Role: "user", Content: "Output: "},
 	}
-	resp, err := chatModel.ChatWithMessages(ctx, msgs, nil, nil)
+	resp, err := chatModel.ChatWithMessages(ctx, msgs, nil, nil, modelModule.ModelCallTaskQuestionRewrite)
 	if err != nil {
 		return fallbackToLatestUser(messages), err
 	}

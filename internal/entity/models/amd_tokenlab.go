@@ -1,10 +1,25 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package models
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 )
@@ -24,14 +39,9 @@ type AMDTokenLabModel struct {
 
 // NewAMDTokenLabModel creates an AMD Token Lab driver.
 func NewAMDTokenLabModel(baseURL map[string]string, urlSuffix URLSuffix) *AMDTokenLabModel {
-	model := NewOpenAIAPICompatibleModel(baseURL, urlSuffix)
-	model.baseModel.AllowEmptyAPIKey = false
-	model.baseModel.requestHeaders = setAMDTokenLabSource
-	return &AMDTokenLabModel{OpenAIAPICompatibleModel: model}
-}
-
-func setAMDTokenLabSource(req *http.Request) {
-	req.Header.Set("X-Source", amdTokenLabSource)
+	return &AMDTokenLabModel{
+		OpenAIAPICompatibleModel: newAttributedCompatibleModel(baseURL, urlSuffix, "X-Source", amdTokenLabSource),
+	}
 }
 
 // Name returns the driver name.
@@ -44,9 +54,10 @@ func (m *AMDTokenLabModel) NewInstance(baseURL map[string]string) ModelDriver {
 	return NewAMDTokenLabModel(baseURL, m.baseModel.URLSuffix)
 }
 
-// amdTokenLabModelList is the GET /models response. Each entry's architecture
-// lists the modalities the model takes and returns.
-type amdTokenLabModelList struct {
+// amdModelList is the GET /models response of AMD Token Lab and Radeon Cloud,
+// which expose the same API. Each entry's architecture lists the modalities
+// the model takes and returns.
+type amdModelList struct {
 	Data []struct {
 		ID            string `json:"id"`
 		ContextLength *int   `json:"context_length"`
@@ -61,21 +72,27 @@ type amdTokenLabModelList struct {
 // is a chat model, and also a vision model when it takes images; anything
 // else is left out.
 func (m *AMDTokenLabModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
-	if err := m.baseModel.APIConfigCheck(apiConfig); err != nil {
+	return listAMDModels(ctx, &m.baseModel, apiConfig)
+}
+
+// listAMDModels reads GET /models through base, so the request carries the
+// calling driver's headers, and keeps the models that answer with text.
+func listAMDModels(ctx context.Context, base *BaseModel, apiConfig *APIConfig) ([]ListModelResponse, error) {
+	if err := base.APIConfigCheck(apiConfig); err != nil {
 		return nil, err
 	}
 
-	url, err := m.baseModel.EndpointURL(apiConfig, m.baseModel.URLSuffix.Models)
+	url, err := base.EndpointURL(apiConfig, base.URLSuffix.Models)
 	if err != nil {
 		return nil, err
 	}
 
-	body, err := m.baseModel.doGetRequest(ctx, url, apiConfig, nonStreamCallTimeout)
+	body, err := base.doGetRequest(ctx, url, apiConfig, nonStreamCallTimeout)
 	if err != nil {
 		return nil, err
 	}
 
-	var list amdTokenLabModelList
+	var list amdModelList
 	if err = json.Unmarshal(body, &list); err != nil {
 		return nil, fmt.Errorf("failed to parse response: %w", err)
 	}

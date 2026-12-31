@@ -205,7 +205,6 @@ const chunkService = {
       cross_languages: rest.cross_languages,
       meta_data_filter: rest.meta_data_filter,
       chat_id: rest.chat_id,
-      use_kg: rest.use_kg,
       include_knowledge_compilation: rest.include_knowledge_compilation,
     };
     const response = await request.post(api.retrievalTest, {

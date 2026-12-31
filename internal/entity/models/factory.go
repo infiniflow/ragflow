@@ -29,11 +29,23 @@ func NewModelFactory() *ModelFactory {
 	return &ModelFactory{}
 }
 
+func newLocalOCRDriver(provider string, urls map[string]string, suffix URLSuffix) ModelDriver {
+	switch provider {
+	case "deepdoc":
+		return NewDeepDocModel(urls, suffix)
+	case "xiaomiocr":
+		return newXiaomiOCRModel(urls, suffix)
+	case "ovisocr3":
+		return newOvisOCR3Model(urls, suffix)
+	}
+	return nil
+}
+
 // CreateModelDriver creates a ModelDriver for the given provider and model
 func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string]string, urlSuffix URLSuffix) (ModelDriver, error) {
 	providerLower := strings.ToLower(providerName)
-	if providerLower == "deepdoc" {
-		return NewDeepDocModel(baseURL, urlSuffix), nil
+	if driver := newLocalOCRDriver(providerLower, baseURL, urlSuffix); driver != nil {
+		return driver, nil
 	}
 	switch providerLower {
 	case "anthropic":
@@ -165,8 +177,6 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewAI302Model(baseURL, urlSuffix), nil
 	case "mineru":
 		return NewMinerLocalUModel(baseURL, urlSuffix), nil
-	case "xiaomiocr":
-		return &xiaomiOCRModel{NewVllmModel(baseURL, urlSuffix)}, nil
 	case "monkeyocrv2":
 		return NewMonkeyOCRv2Model(baseURL, urlSuffix), nil
 	case "monkeyocr":
@@ -241,6 +251,8 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewWiroModel(baseURL, urlSuffix), nil
 	case "crusoe":
 		return NewCrusoeModel(baseURL, urlSuffix), nil
+	case "martllm":
+		return NewMartLLMModel(baseURL, urlSuffix), nil
 	case "hopbase":
 		return NewHopBaseModel(baseURL, urlSuffix), nil
 	case "greennode":
@@ -269,6 +281,12 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewAtmoRouterModel(baseURL, urlSuffix), nil
 	case "amd token lab":
 		return NewAMDTokenLabModel(baseURL, urlSuffix), nil
+	case "bf16":
+		return NewBF16Model(baseURL, urlSuffix), nil
+	case "airub":
+		return NewAirubModel(baseURL, urlSuffix), nil
+	case "flatkey":
+		return NewFlatkeyModel(baseURL, urlSuffix), nil
 	default:
 		return NewDummyModel(baseURL, urlSuffix), nil
 	}

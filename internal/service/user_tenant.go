@@ -1,17 +1,18 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package service
 
@@ -229,13 +230,11 @@ func (s *UserTenantService) SetModelSettings(ctx context.Context, req *SetModelS
 			return common.CodeArgumentError, fmt.Errorf("model %q is unavailable", modelRef)
 		}
 		if groupID, isGroupRef := common.ParseGroupModelRef(modelRef); isGroupRef {
-			// A gp- reference must round-trip unchanged: the id column keeps the
-			// gp- ref so calls keep resolving through the group's failover
-			// picker, and the legacy composite-name column carries the group's
-			// display name instead of whichever model the group happened to
-			// pick during validation.
-			groupName, groupErr := modelGroupDisplayName(permission.WithTenantID(ctx, tenantID), tenantID, groupID)
-			if groupErr != nil {
+			// A gp- reference must round-trip unchanged in both columns so calls
+			// keep resolving through the group's failover picker. Resolving the
+			// group display name here only validates access; it is no longer
+			// written into the authoritative *_id column.
+			if _, groupErr := modelGroupDisplayName(permission.WithTenantID(ctx, tenantID), tenantID, groupID); groupErr != nil {
 				switch {
 				case errors.Is(groupErr, permission.ErrPermissionDenied), errors.Is(groupErr, permission.ErrResourceNotFound), errors.Is(groupErr, permission.ErrMembershipNotFound):
 					return common.CodeForbidden, groupErr
@@ -243,22 +242,23 @@ func (s *UserTenantService) SetModelSettings(ctx context.Context, req *SetModelS
 					return common.CodeArgumentError, fmt.Errorf("model group %q is unavailable: %w", modelRef, groupErr)
 				}
 			}
-			modelUpdates[legacyField] = groupName
+			modelUpdates[legacyField] = modelRef
 			modelUpdates[idField] = modelRef
 			continue
 		}
-		if info.InstanceName != "" {
-			modelUpdates[legacyField] = fmt.Sprintf("%s@%s@%s", info.Name, info.InstanceName, info.ProviderName)
-		} else if info.ProviderName != "" {
-			modelUpdates[legacyField] = fmt.Sprintf("%s@%s", info.Name, info.ProviderName)
-		} else {
-			modelUpdates[legacyField] = info.Name
-		}
-		var resolvedModelID interface{}
+		// The authoritative *_id column persists the resolved row id, or the
+		// original reference for builtin models (which have no row id).
+		// The legacy tenant_*_id column is sized for a row id or a gp- ref
+		// (35 chars); a builtin composite name can exceed that and would fail
+		// the write (MySQL 1406). Builtins have no row id anyway and readers no
+		// longer consult that column, so leave it NULL for them.
+		writeRef := ModelWriteRef(modelRef, info.ID)
+		modelUpdates[legacyField] = writeRef
 		if info.ID != "" {
-			resolvedModelID = info.ID
+			modelUpdates[idField] = writeRef
+		} else {
+			modelUpdates[idField] = nil
 		}
-		modelUpdates[idField] = resolvedModelID
 	}
 	if len(modelUpdates) == 0 {
 		return common.CodeSuccess, nil

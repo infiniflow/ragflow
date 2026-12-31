@@ -41,7 +41,7 @@ func makeResponse(n int, startID int, total int64) SearchResponse {
 		ID        string                 `json:"_id"`
 		Index     string                 `json:"_index"`
 		Score     float64                `json:"_score"`
-		Source    map[string]interface{} `json:"_source"`
+		Source    esoscommon.ChunkSource `json:"_source"`
 		Fields    map[string]interface{} `json:"fields"`
 		Highlight map[string]interface{} `json:"highlight,omitempty"`
 		Sort      []interface{}          `json:"sort,omitempty"`
@@ -499,21 +499,6 @@ func TestFormatOrderedTagFeas(t *testing.T) {
 		t.Fatalf("formatOrderedTagFeas output mismatch:\ngot:  %s\nwant: %s", string(raw), expectedJSON)
 	}
 
-	// Test json.Number and float rounding support
-	tagFeasWithJSONNumber := map[string]any{
-		"LowTag":  json.Number("3.2"),
-		"HighTag": json.Number("8.7"),
-		"MidTag":  float64(5.6),
-	}
-	rawNum, okNum := esoscommon.FormatOrderedTagFeas(tagFeasWithJSONNumber)
-	if !okNum {
-		t.Fatal("expected formatOrderedTagFeas with json.Number to succeed")
-	}
-	expectedNumJSON := `{"HighTag":9,"MidTag":6,"LowTag":3}`
-	if string(rawNum) != expectedNumJSON {
-		t.Fatalf("formatOrderedTagFeas with json.Number mismatch:\ngot:  %s\nwant: %s", string(rawNum), expectedNumJSON)
-	}
-
 	// Verify that jsonIterator preserves the raw byte order inside docCopy
 	docCopy := map[string]any{
 		"doc_id":   "doc-1",
@@ -527,6 +512,31 @@ func TestFormatOrderedTagFeas(t *testing.T) {
 	encodedStr := buf.String()
 	if !strings.Contains(encodedStr, `"tag_feas":{"活动咨询":9,"服务投诉":6,"价格咨询":4,"正面评价":3,"质量投诉":3}`) {
 		t.Fatalf("encoded JSON does not preserve score-descending order:\n%s", encodedStr)
+	}
+}
+
+func TestLargeDocumentFilter(t *testing.T) {
+	// JSON-decoded filters reach the engine as []any rather than []string.
+	ids := make([]any, 65537)
+	for i := range ids {
+		ids[i] = itoa(i)
+	}
+	q := buildBoolQueryFromCondition(map[string]any{"doc_id": ids}, nil, false, false)
+	filters := q["bool"].(map[string]any)["filter"].([]any)
+	if len(filters) != 1 {
+		t.Fatalf("got %d document filters, want one", len(filters))
+	}
+	group, ok := filters[0].(map[string]any)["bool"].(map[string]any)
+	if !ok || group["minimum_should_match"] != 1 {
+		t.Fatal("document lists must be alternatives within a required filter")
+	}
+	parts := group["should"].([]any)
+	if len(parts) != 2 {
+		t.Fatalf("got %d clauses for 65,537 ids", len(parts))
+	}
+	last := parts[1].(map[string]any)["terms"].(map[string]any)["doc_id"].([]any)
+	if len(last) != 1 || last[0] != ids[len(ids)-1] {
+		t.Fatal("missing last document after the terms limit")
 	}
 }
 

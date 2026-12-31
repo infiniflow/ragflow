@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package parser
 
 import (
@@ -96,6 +112,33 @@ func TestCSVParser_ConfigureproducedJSON(t *testing.T) {
 	}
 	if positions := res.JSON[0].ToMap()["positions"].([][]float64); len(positions) != 2 {
 		t.Fatalf("len(positions) = %d, want one tuple per <tr>", len(positions))
+	}
+}
+
+func TestCSVParser_EmptyTSVKeepsItsFormat(t *testing.T) {
+	res := NewCSVParser().ParseWithResult(t.Context(), "empty.TsV", []byte(" \t\r\n"))
+	if res.Err != nil || len(res.JSON) != 0 || res.File["format"] != "tsv" {
+		t.Fatalf("empty TSV: file=%v items=%d err=%v", res.File, len(res.JSON), res.Err)
+	}
+}
+
+func TestCSVParser_TSVUsesTabsWhenRowsHaveDifferentWidths(t *testing.T) {
+	data := "term,alias\toptional\tdefinition\r\n" +
+		"RAG,search\t\t\"Paris, France\"\r\n" +
+		"LLM,model\tshort\r\n"
+	res := NewCSVParser().ParseWithResult(t.Context(), "glossary.TSV", []byte(data))
+	if res.Err != nil || len(res.JSON) != 1 {
+		t.Fatalf("got %d table items, err %v", len(res.JSON), res.Err)
+	}
+	table := tableItemHTML(t, res.JSON[0].ToMap())
+	for _, row := range []string{
+		"<th>term,alias</th><th>optional</th><th>definition</th>",
+		"<td>RAG,search</td><td></td><td>Paris, France</td>",
+		"<td>LLM,model</td><td>short</td>",
+	} {
+		if !strings.Contains(table, row) {
+			t.Errorf("missing cells %q in %s", row, table)
+		}
 	}
 }
 
@@ -302,5 +345,32 @@ func TestCSVParser_GBK(t *testing.T) {
 	}
 	if enc, _ := res.File["encoding"].(string); enc != "gb18030" && enc != "gbk" && enc != "gb2312" {
 		t.Errorf("CSV File.encoding = %q, want gbk/gb2312/gb18030", enc)
+	}
+}
+
+// Excel for Mac's "CSV (Macintosh)" export ends rows with a bare CR, which
+// encoding/csv does not treat as a record terminator.
+func TestCSVParser_BareCarriageReturnRows(t *testing.T) {
+	for name, data := range map[string]string{
+		"comma":     "Name,Age\rAlice,30\rBob,25\r",
+		"semicolon": "Name;Age\rAlice;30\rBob;25\r",
+	} {
+		t.Run(name, func(t *testing.T) {
+			res := NewCSVParser().ParseWithResult(context.Background(), "mac.csv", []byte(data))
+			if res.Err != nil {
+				t.Fatalf("ParseWithResult failed: %v", res.Err)
+			}
+			if len(res.JSON) != 1 {
+				t.Fatalf("items = %#v, want one table item", res.JSON)
+			}
+			want := "<table><caption>Data</caption>\n" +
+				"<tr><th>Name</th><th>Age</th></tr>\n" +
+				"<tr><td>Alice</td><td>30</td></tr>\n" +
+				"<tr><td>Bob</td><td>25</td></tr>\n" +
+				"</table>\n"
+			if got := tableItemHTML(t, res.JSON[0].ToMap()); got != want {
+				t.Errorf("table HTML = %q, want %q", got, want)
+			}
+		})
 	}
 }
