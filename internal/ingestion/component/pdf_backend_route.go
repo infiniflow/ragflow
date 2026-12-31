@@ -83,8 +83,7 @@ var dedicatedBackends = []pdfBackend{
 	{
 		name: "monkeyocrv2",
 		match: func(s backendSelector) bool {
-			return strings.EqualFold(strings.TrimSpace(s.method()), "monkeyocrv2") ||
-				selectorNamesParser(s.layoutLower(), true, parserPrefix("monkeyocrv2"))
+			return selectorNamesParser(s.layoutLower(), true, parserPrefix("monkeyocrv2"))
 		},
 		probe: func(ctx context.Context, db *gorm.DB, tenantID, selector string) bool {
 			return isMonkeyOCRv2LayoutModelID(ctx, db, tenantID, selector)
@@ -134,7 +133,7 @@ var dedicatedBackends = []pdfBackend{
 		tenantLabel: "MonkeyOCR",
 		logName:     "MonkeyOCR",
 		match: func(s backendSelector) bool {
-			return isMonkeyOCRPDFSelector(s.method(), s.layoutLower())
+			return selectorNamesParser(s.layoutLower(), true, parserPrefix("monkeyocr"))
 		},
 		probe: func(ctx context.Context, db *gorm.DB, tenantID, selector string) bool {
 			return isMonkeyOCRLayoutModelID(ctx, db, tenantID, selector)
@@ -196,7 +195,9 @@ func selectDedicatedBackend(ctx context.Context, db *gorm.DB, tenantID string, s
 		}
 		matched := backend.match(selector)
 		byUUID := false
-		if !matched && (!backend.probeNeedsTenant || tenantID != "") && selector.isUUIDProbeCandidate() {
+		if selector.explicitEngine != "" {
+			matched = backend.name == selector.explicitEngine
+		} else if !matched && (!backend.probeNeedsTenant || tenantID != "") && selector.isUUIDProbeCandidate() {
 			byUUID = backend.probe(ctx, db, tenantID, selector.candidate())
 		}
 		if !matched && !byUUID {
