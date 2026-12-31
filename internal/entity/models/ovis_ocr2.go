@@ -30,7 +30,7 @@ func newOvisOCR2Model(urls map[string]string, suffix URLSuffix) *ovisOCR2Model {
 		VllmModel:      NewVllmModel(urls, suffix),
 		provider:       "OvisOCR2",
 		prompt:         ovisOCR2PagePrompt,
-		settings:       map[string]any{"temperature": 0, "max_tokens": 4096},
+		settings:       map[string]any{"temperature": 0, "max_tokens": 16384},
 		markdown:       ovisOCR2Markdown,
 		collectUsage:   collectModelUsage,
 		sameOriginOnly: true,
@@ -47,5 +47,5 @@ func (m *ovisOCR2Model) VerifyOCRConnection(ctx context.Context, config *APIConf
 }
 
 func ovisOCR2Markdown(text string) string {
-	return normalizeOCRMarkdown(text, nil)
+	return normalizeOCRMarkdown(cleanOvisOCRMarkdown("OvisOCR2", text), nil)
 }
