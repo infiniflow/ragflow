@@ -596,4 +596,36 @@ func TestFormatSSRFRequestErrorAndRedactSecret(t *testing.T) {
 			t.Fatalf("RedactSecret whitespace = %q", got)
 		}
 	})
+
+	t.Run("sanitizes malformed Location redirect parse error through http.Client.Do", func(t *testing.T) {
+		t.Setenv(EnvAllowAnyHost, "1")
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", "http://user:redirect-pass@example.com:bad/models?token=query-secret")
+			w.WriteHeader(http.StatusFound)
+		}))
+		defer srv.Close()
+
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/models", nil)
+		if err != nil {
+			t.Fatalf("NewRequestWithContext: %v", err)
+		}
+		_, doErr := NewSSRFHTTPClient(5 * time.Second).Do(req)
+		if doErr == nil {
+			t.Fatal("expected error for malformed Location header")
+		}
+
+		formatted := FormatSSRFRequestError("outbound request", doErr, secret)
+		for _, leaked := range []string{"redirect-pass", "query-secret", "user:"} {
+			if strings.Contains(formatted.Error(), leaked) {
+				t.Fatalf("formatted malformed-Location error leaked %q: %q", leaked, formatted.Error())
+			}
+		}
+		if !strings.Contains(formatted.Error(), "invalid redirect location") {
+			t.Fatalf("formatted error = %q, want 'invalid redirect location'", formatted.Error())
+		}
+		var urlErr *url.Error
+		if !errors.As(formatted, &urlErr) {
+			t.Fatalf("formatted error %v does not unwrap to *url.Error", formatted)
+		}
+	})
 }

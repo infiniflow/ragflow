@@ -37,7 +37,13 @@ RAGFlow applies a shared outbound network policy that blocks requests to interna
 To explicitly authorize trusted self-hosted endpoints on private or Docker networks (for example `http://host.docker.internal:8080/v1` or an internal LAN host):
 
 1. Set `ALLOW_ANY_HOST=1` in `docker/.env` (or in the RAGFlow backend environment). Accepted truthy values are `1`, `true`, `yes`, and `on` (case-insensitive).
-2. Restart the RAGFlow backend so the updated environment variable takes effect.
+2. Recreate the RAGFlow backend container so the updated environment variable takes effect (running `docker compose restart` does not reload `env_file` changes). For example, from the `docker/` directory:
+
+```bash
+docker compose up -d --force-recreate ragflow-cpu
+```
+
+Replace `ragflow-cpu` with the backend service name used in your deployment (such as `ragflow-gpu`).
 
 :::caution
 `ALLOW_ANY_HOST` is a deployment-wide setting (`ALLOW_ANY_HOST=0` by default in `docker/.env`) that permits outbound connections to private network addresses across RAGFlow integrations. Do **not** enable it in untrusted or public multi-tenant production deployments. HTTP/HTTPS scheme validation, DNS resolution, and credential-safe redirect checks remain active.

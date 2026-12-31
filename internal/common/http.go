@@ -237,6 +237,17 @@ func sanitizeOutboundURL(raw string) string {
 	return u.String()
 }
 
+func isLocationParseError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if strings.Contains(err.Error(), "Location header") {
+		return true
+	}
+	var nestedURL *url.Error
+	return errors.As(err, &nestedURL) && nestedURL.Op == "parse"
+}
+
 // FormatSSRFRequestError returns an actionable error for blocked private
 // destinations (guiding operators to ALLOW_ANY_HOST) and strips URL userinfo,
 // query parameters, and any non-empty secret from transport errors.
@@ -249,6 +260,9 @@ func FormatSSRFRequestError(subject string, err error, secret string) error {
 	if errors.As(err, &urlErr) && urlErr.URL != "" {
 		sanitized := *urlErr
 		sanitized.URL = sanitizeOutboundURL(urlErr.URL)
+		if sanitized.Err != nil && isLocationParseError(sanitized.Err) {
+			sanitized.Err = errors.New("invalid redirect location")
+		}
 		if raw := urlErr.Error(); strings.Contains(msg, raw) {
 			msg = strings.ReplaceAll(msg, raw, sanitized.Error())
 		} else {

@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -38,6 +39,20 @@ func localAISecret(apiConfig *APIConfig) string {
 		return ""
 	}
 	return *apiConfig.ApiKey
+}
+
+func formatLocalAIChatError(err error, apiConfig *APIConfig) error {
+	if err == nil {
+		return nil
+	}
+	secret := localAISecret(apiConfig)
+	var apiErr *APIStatusError
+	if errors.As(err, &apiErr) {
+		redacted := *apiErr
+		redacted.Body = common.RedactSecret(apiErr.Body, secret)
+		return &redacted
+	}
+	return common.FormatSSRFRequestError("LocalAI outbound request", err, secret)
 }
 
 // NewLocalAIModel creates a new LocalAI model instance
@@ -93,7 +108,7 @@ func (l *LocalAIModel) ChatWithMessages(ctx context.Context, modelName string, m
 
 	body, err := l.baseModel.doRequest(ctx, url, apiConfig, reqBody, nonStreamCallTimeout)
 	if err != nil {
-		return nil, err
+		return nil, formatLocalAIChatError(err, apiConfig)
 	}
 
 	return HandleNonStreamingResponse(ctx, body, modelUsage, chatModelConfig, OpenAIParserConfig)
@@ -129,9 +144,23 @@ func (l *LocalAIModel) ChatStreamlyWithSender(ctx context.Context, modelName str
 		"include_usage": true,
 	}
 
-	return l.baseModel.doStreamRequest(ctx, url, apiConfig, reqBody, streamCallTimeout, func(body io.ReadCloser) error {
-		return HandleStreamingResponse(body, modelUsage, chatModelConfig, OpenAIParserConfig, sender)
+	var senderErr error
+	err = l.baseModel.doStreamRequest(ctx, url, apiConfig, reqBody, streamCallTimeout, func(body io.ReadCloser) error {
+		return HandleStreamingResponse(body, modelUsage, chatModelConfig, OpenAIParserConfig, func(content, reasoning *string) error {
+			if serr := sender(content, reasoning); serr != nil {
+				senderErr = serr
+				return serr
+			}
+			return nil
+		})
 	})
+	if err != nil {
+		if senderErr != nil && errors.Is(err, senderErr) {
+			return err
+		}
+		return formatLocalAIChatError(err, apiConfig)
+	}
+	return nil
 }
 
 type localAIEmbeddingData struct {

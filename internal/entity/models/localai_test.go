@@ -602,3 +602,115 @@ func TestLocalAICheckConnectionRedactsCredentialsOnHTTPError(t *testing.T) {
 		t.Fatalf("error missing redaction marker: %q", err.Error())
 	}
 }
+
+func TestLocalAIChatErrorPolicy(t *testing.T) {
+	secretKey := "localai-chat-secret-key"
+
+	t.Run("chat blocks internal destination with ALLOW_ANY_HOST guidance", func(t *testing.T) {
+		t.Setenv(common.EnvAllowAnyHost, "")
+		l := newLocalAIForTest("http://127.0.0.1:8080/v1")
+		_, err := l.ChatWithMessages(t.Context(), "llama3",
+			[]Message{{Role: "user", Content: "hi"}},
+			&APIConfig{ApiKey: &secretKey}, nil, nil,
+		)
+		var blocked *common.NonPublicAddressError
+		if !errors.As(err, &blocked) || blocked.Address != "127.0.0.1" {
+			t.Fatalf("ChatWithMessages err = %v, want NonPublicAddressError(127.0.0.1)", err)
+		}
+		if !strings.Contains(err.Error(), common.EnvAllowAnyHost) {
+			t.Errorf("error %q should mention %s", err.Error(), common.EnvAllowAnyHost)
+		}
+		if strings.Contains(err.Error(), secretKey) {
+			t.Errorf("error leaked secret: %q", err.Error())
+		}
+	})
+
+	t.Run("chat redacts echoed key while preserving APIStatusError metadata", func(t *testing.T) {
+		t.Setenv(common.EnvAllowAnyHost, "1")
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Retry-After", "12")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, "rate limited for key "+secretKey)
+		}))
+		defer srv.Close()
+
+		l := newLocalAIForTest(srv.URL)
+		_, err := l.ChatWithMessages(t.Context(), "llama3",
+			[]Message{{Role: "user", Content: "hi"}},
+			&APIConfig{ApiKey: &secretKey}, nil, nil,
+		)
+		var apiErr *APIStatusError
+		if !errors.As(err, &apiErr) {
+			t.Fatalf("err = %v (%T), want *APIStatusError", err, err)
+		}
+		if apiErr.Status != http.StatusTooManyRequests || apiErr.RetryAfter <= 0 {
+			t.Fatalf("Status=%d RetryAfter=%v, want 429 and >0", apiErr.Status, apiErr.RetryAfter)
+		}
+		if strings.Contains(apiErr.Body, secretKey) || strings.Contains(err.Error(), secretKey) {
+			t.Fatalf("APIStatusError leaked secret: body=%q err=%q", apiErr.Body, err.Error())
+		}
+		if !strings.Contains(apiErr.Body, "[redacted]") {
+			t.Fatalf("APIStatusError.Body = %q, want [redacted]", apiErr.Body)
+		}
+	})
+
+	t.Run("streaming chat blocks internal destination with ALLOW_ANY_HOST guidance", func(t *testing.T) {
+		t.Setenv(common.EnvAllowAnyHost, "")
+		l := newLocalAIForTest("http://127.0.0.1:8080/v1")
+		err := l.ChatStreamlyWithSender(t.Context(), "llama3",
+			[]Message{{Role: "user", Content: "hi"}},
+			&APIConfig{ApiKey: &secretKey}, nil, nil,
+			func(*string, *string) error { return nil },
+		)
+		var blocked *common.NonPublicAddressError
+		if !errors.As(err, &blocked) || blocked.Address != "127.0.0.1" {
+			t.Fatalf("ChatStreamlyWithSender err = %v, want NonPublicAddressError(127.0.0.1)", err)
+		}
+		if !strings.Contains(err.Error(), common.EnvAllowAnyHost) {
+			t.Errorf("error %q should mention %s", err.Error(), common.EnvAllowAnyHost)
+		}
+		if strings.Contains(err.Error(), secretKey) {
+			t.Errorf("error leaked secret: %q", err.Error())
+		}
+	})
+
+	t.Run("streaming chat redacts echoed key and preserves sender callback errors unchanged", func(t *testing.T) {
+		t.Setenv(common.EnvAllowAnyHost, "1")
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, "bad token: "+secretKey)
+		}))
+		defer srv.Close()
+
+		l := newLocalAIForTest(srv.URL)
+		err := l.ChatStreamlyWithSender(t.Context(), "llama3",
+			[]Message{{Role: "user", Content: "hi"}},
+			&APIConfig{ApiKey: &secretKey}, nil, nil,
+			func(*string, *string) error { return nil },
+		)
+		var apiErr *APIStatusError
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusUnauthorized {
+			t.Fatalf("err = %v, want *APIStatusError(401)", err)
+		}
+		if strings.Contains(apiErr.Body, secretKey) || strings.Contains(err.Error(), secretKey) {
+			t.Fatalf("streaming APIStatusError leaked secret: %q", err.Error())
+		}
+
+		// Sender callback error must be returned unchanged.
+		streamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, `data: {"choices":[{"index":0,"delta":{"content":"hi"}}]}`+"\n\n")
+		}))
+		defer streamSrv.Close()
+
+		wantSenderErr := errors.New("client disconnected: " + secretKey)
+		err = newLocalAIForTest(streamSrv.URL).ChatStreamlyWithSender(t.Context(), "llama3",
+			[]Message{{Role: "user", Content: "hi"}},
+			&APIConfig{ApiKey: &secretKey}, nil, nil,
+			func(*string, *string) error { return wantSenderErr },
+		)
+		if !errors.Is(err, wantSenderErr) || strings.Contains(err.Error(), "[redacted]") {
+			t.Fatalf("sender error = %v, want unwrapped %v without redaction", err, wantSenderErr)
+		}
+	})
+}
