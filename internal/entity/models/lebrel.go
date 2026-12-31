@@ -18,15 +18,16 @@ package models
 
 import (
 	"context"
-	"fmt"
-	"io"
 	"strings"
 
 	"ragflow/internal/common"
 )
 
 // lebrelCheckModel and lebrelCheckMaxTokens set the chat call CheckConnection
-// makes: the cheapest catalog model, a few output tokens at most.
+// makes: the cheapest catalog model, a few output tokens at most. The check
+// depends on that model being served. If Lebrel retires it, or an account
+// cannot use it, the check fails with the API's own error even for a valid
+// key, and this constant has to name another catalog model.
 const (
 	lebrelCheckModel     = "qwen/qwen3.8-flash"
 	lebrelCheckMaxTokens = 8
@@ -36,20 +37,6 @@ const (
 // OpenAI-compatible endpoint for an uncensored variant of DeepSeek V4.1 Flash
 // served by Lebrel and for DeepSeek, Kimi, Qwen and GLM models it routes to
 // their upstreams.
-//
-// The embedded OpenAIAPICompatibleModel supplies the shared plumbing, the
-// response parsing and the model list. Chat requests are built here because
-// the reasoning switch differs by model family, and the vLLM payloads the
-// embedded driver sends are refused or ignored:
-//
-//   - lebrel/... (the uncensored edition) takes a boolean thinking and refuses
-//     the {"type": ...} object.
-//   - qwen/... takes a boolean enable_thinking; chat_template_kwargs is ignored,
-//     so the model would keep reasoning when asked not to.
-//   - z-ai/... (GLM) always reasons and GLM-5.3 Flash refuses a disabled
-//     switch, so "off" is sent as the lowest effort, reasoning_effort low.
-//   - deepseek/... and moonshotai/... take thinking {"type": "enabled" |
-//     "disabled"}.
 type LebrelModel struct {
 	*OpenAIAPICompatibleModel
 }
@@ -63,6 +50,7 @@ func NewLebrelModel(baseURL map[string]string, urlSuffix URLSuffix) *LebrelModel
 	model := NewOpenAIAPICompatibleModel(baseURL, urlSuffix)
 	model.baseModel.AllowEmptyAPIKey = false
 	model.baseModel.httpClient = common.GetSSRFHTTPClient()
+	model.adaptChatBody = adaptLebrelChatBody
 	return &LebrelModel{OpenAIAPICompatibleModel: model}
 }
 
@@ -76,117 +64,90 @@ func (m *LebrelModel) NewInstance(baseURL map[string]string) ModelDriver {
 	return NewLebrelModel(baseURL, m.baseModel.URLSuffix)
 }
 
-// applyLebrelReasoning writes the reasoning switch the model's family takes.
-// It sends nothing when cfg carries no preference. RAGFlow's chat paths
+// adaptLebrelChatBody adjusts the shared chat request body. It drops
+// do_sample, which is not a Chat Completions parameter, and replaces the
+// shared vLLM thinking fields, which this API refuses or ignores, with the
+// ones the model's family takes.
+func adaptLebrelChatBody(reqBody map[string]any, cfg *ChatConfig, _ []Message) {
+	for _, field := range []string{"thinking", "chat_template_kwargs", "do_sample"} {
+		delete(reqBody, field)
+	}
+	if cfg != nil {
+		applyLebrelReasoning(reqBody, cfg)
+	}
+}
+
+// applyLebrelReasoning writes the thinking switch and the effort. The switch
+// differs by model family:
+//
+//   - lebrel/... (the uncensored edition) takes a boolean thinking and refuses
+//     the {"type": ...} object.
+//   - qwen/... takes a boolean enable_thinking; chat_template_kwargs is ignored,
+//     so the model would keep reasoning when asked not to.
+//   - deepseek/... and moonshotai/... take thinking {"type": "enabled" |
+//     "disabled"}.
+//   - z-ai/... (GLM) always reasons and GLM-5.3 Flash refuses a disabled
+//     switch, so "off" is sent as the lowest effort, reasoning_effort low.
+//
+// Switched-off thinking wins over a stored effort. RAGFlow's chat paths
 // (ChatModel.withDefaults, BuildChatConfig) always set Thinking, false unless
-// enabled, so in the app thinking is off by default for every model; a
-// missing preference only reaches this driver when it is called directly.
-func applyLebrelReasoning(reqBody map[string]any, modelName string, cfg *ChatConfig) {
-	if cfg == nil {
+// enabled, so in the app thinking is off by default for every model. A model
+// of another family gets no reasoning field and keeps its own default.
+func applyLebrelReasoning(reqBody map[string]any, cfg *ChatConfig) {
+	off := cfg.Thinking != nil && !*cfg.Thinking
+	effort := lebrelEffort(cfg.Effort)
+	if off {
+		effort = ""
+	}
+
+	modelName, _ := reqBody["model"].(string)
+	family, _, _ := strings.Cut(strings.ToLower(modelName), "/")
+	switch family {
+	case "lebrel":
+		setOpt(reqBody, "thinking", cfg.Thinking)
+	case "qwen":
+		setOpt(reqBody, "enable_thinking", cfg.Thinking)
+	case "deepseek", "moonshotai":
+		if off {
+			reqBody["thinking"] = map[string]any{"type": "disabled"}
+		} else if cfg.Thinking != nil {
+			reqBody["thinking"] = map[string]any{"type": "enabled"}
+		}
+	case "z-ai":
+		if off {
+			effort = "low"
+		}
+	default:
 		return
 	}
-	name := strings.ToLower(modelName)
-	if strings.HasPrefix(name, "z-ai/") {
-		// Thinking off wins over a stored effort: GLM cannot stop reasoning,
-		// so off is the lowest effort.
-		if cfg.Thinking != nil && !*cfg.Thinking {
-			reqBody["reasoning_effort"] = "low"
-			return
-		}
-		if cfg.Effort != nil {
-			switch effort := strings.ToLower(strings.TrimSpace(*cfg.Effort)); effort {
-			case "low", "high", "max":
-				reqBody["reasoning_effort"] = effort
-			}
-		}
-		return
-	}
-	if cfg.Thinking == nil {
-		return
-	}
-	switch {
-	case strings.HasPrefix(name, "lebrel/"):
-		reqBody["thinking"] = *cfg.Thinking
-	case strings.HasPrefix(name, "qwen/"):
-		reqBody["enable_thinking"] = *cfg.Thinking
-	case strings.HasPrefix(name, "deepseek/"), strings.HasPrefix(name, "moonshotai/"):
-		thinkingType := "disabled"
-		if *cfg.Thinking {
-			thinkingType = "enabled"
-		}
-		reqBody["thinking"] = map[string]any{"type": thinkingType}
+	if effort != "" {
+		reqBody["reasoning_effort"] = effort
 	}
 }
 
-// buildLebrelRequestBody builds a Chat Completions request. It starts from the
-// shared request builder, drops do_sample, which is not a Chat Completions
-// parameter, and adds the reasoning switch. Streaming requests ask for the
-// usage of the final chunk.
-func buildLebrelRequestBody(cfg *ChatConfig, modelName string, messages []Message, stream bool) map[string]any {
-	reqBody := buildRequestBody(cfg, modelName, messages, stream)
-	delete(reqBody, "do_sample")
-	applyLebrelReasoning(reqBody, modelName, cfg)
-	if stream {
-		reqBody["stream_options"] = map[string]any{"include_usage": true}
+// lebrelEffort maps a requested effort to low, high or max, the three levels
+// every model of the catalog accepts; GLM-5.3 Flash refuses any other. The
+// levels in between go where Lebrel's API puts them for its own edition:
+// minimal is low, medium is high and xhigh is max. Any other value is not
+// sent, and the model keeps its default.
+func lebrelEffort(requested *string) string {
+	if requested == nil {
+		return ""
 	}
-	return reqBody
-}
-
-// ChatWithMessages sends multiple messages with roles and returns response
-func (m *LebrelModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
-	if err := m.baseModel.APIConfigCheck(apiConfig); err != nil {
-		return nil, err
+	switch strings.ToLower(strings.TrimSpace(*requested)) {
+	case "minimal", "low":
+		return "low"
+	case "medium", "high":
+		return "high"
+	case "xhigh", "max":
+		return "max"
 	}
-	if len(messages) == 0 {
-		return nil, fmt.Errorf("messages is empty")
-	}
-
-	url, err := m.baseModel.EndpointURL(apiConfig, m.baseModel.URLSuffix.Chat)
-	if err != nil {
-		return nil, err
-	}
-
-	reqBody := buildLebrelRequestBody(chatModelConfig, modelName, messages, false)
-
-	body, err := m.baseModel.doRequest(ctx, url, apiConfig, reqBody, nonStreamCallTimeout)
-	if err != nil {
-		return nil, err
-	}
-
-	return HandleNonStreamingResponse(ctx, body, modelUsage, chatModelConfig, OpenAIParserConfig)
-}
-
-// ChatStreamlyWithSender sends messages and streams response via sender function
-func (m *LebrelModel) ChatStreamlyWithSender(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
-	if err := m.baseModel.APIConfigCheck(apiConfig); err != nil {
-		return err
-	}
-	if len(messages) == 0 {
-		return fmt.Errorf("messages is empty")
-	}
-	if sender == nil {
-		return fmt.Errorf("sender is required")
-	}
-	if chatModelConfig != nil {
-		chatModelConfig.ToolCallsResult = nil
-		chatModelConfig.UsageResult = nil
-	}
-
-	url, err := m.baseModel.EndpointURL(apiConfig, m.baseModel.URLSuffix.Chat)
-	if err != nil {
-		return err
-	}
-
-	reqBody := buildLebrelRequestBody(chatModelConfig, modelName, messages, true)
-
-	return m.baseModel.doStreamRequest(ctx, url, apiConfig, reqBody, streamCallTimeout, func(body io.ReadCloser) error {
-		return HandleStreamingResponse(body, modelUsage, chatModelConfig, OpenAIParserConfig, sender)
-	})
+	return ""
 }
 
 // CheckConnection verifies the API key. Lebrel's model list is public and
-// answers any key, so the check is a short chat call, which needs a valid key
-// and a positive balance.
+// answers any key, so the check is a short chat call, billed as one, which
+// needs a valid key and a positive balance.
 func (m *LebrelModel) CheckConnection(ctx context.Context, apiConfig *APIConfig) error {
 	thinking, maxTokens := false, lebrelCheckMaxTokens
 	_, err := m.ChatWithMessages(ctx, lebrelCheckModel, []Message{{Role: "user", Content: "ping"}}, apiConfig,
