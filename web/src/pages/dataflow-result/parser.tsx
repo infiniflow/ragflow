@@ -22,7 +22,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import FormatPreserEditor from './components/parse-editer';
 import type { FormatPreserveEditorProps } from './components/parse-editer/interface';
-import { TimelineNodeType } from './constant';
+import { isChunkerTimelineNodeType } from './constant';
 import { useChangeChunkTextMode } from './hooks';
 import { IChunk, IDslComponent } from './interface';
 interface IProps {
@@ -84,9 +84,7 @@ const ParserContainer = (props: IProps) => {
     [],
   );
 
-  const isChunck =
-    step?.type === TimelineNodeType.tokenChunker ||
-    step?.type === TimelineNodeType.titleChunker;
+  const isChunck = isChunkerTimelineNodeType(step?.type);
 
   useEffect(() => {
     if (newChunkIndex === undefined) return;
@@ -138,10 +136,7 @@ const ParserContainer = (props: IProps) => {
               isReadonly={isReadonly}
               isChunck={isChunck}
               textMode={textMode}
-              isDelete={
-                step?.type === TimelineNodeType.tokenChunker ||
-                step?.type === TimelineNodeType.titleChunker
-              }
+              isDelete={isChunck}
               clickChunk={clickChunk}
               handleCheckboxClick={handleCheckboxClick}
               selectedChunkIds={selectedChunkIds}
