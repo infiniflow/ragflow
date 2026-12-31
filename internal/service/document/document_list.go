@@ -198,8 +198,8 @@ type SourceDirectory struct {
 // ListSourceDirectories returns the folders directly under parentPath, with the
 // number of documents in each subtree, so the dataset page can browse the source
 // structure the same way the file page does.
-func (s *DocumentService) ListSourceDirectories(ctx context.Context, kbID, parentPath string) ([]SourceDirectory, error) {
-	counts, err := s.documentDAO.ListSourceDirectoryCounts(ctx, dao.DB, kbID)
+func (s *DocumentService) ListSourceDirectories(ctx context.Context, kbID, parentPath string, accessScope *permission.QueryScope) ([]SourceDirectory, error) {
+	counts, err := s.documentDAO.ListSourceDirectoryCounts(ctx, dao.DB, kbID, accessScope)
 	if err != nil {
 		return nil, err
 	}
@@ -277,7 +277,42 @@ func (s *DocumentService) GetDocumentFiltersByDatasetID(ctx context.Context, opt
 		return nil, 0, err
 	}
 	filters["metadata"] = metadataFilter
+	if permission.ResourcePermissionFilterEnabled() {
+		permissionFilters, err := s.documentPermissionFilterCounts(ctx, opts)
+		if err != nil {
+			return nil, 0, err
+		}
+		filters["permission"] = permissionFilters
+	}
 	return filters, total, nil
+}
+
+type documentPermissionFilter struct {
+	ID    string `json:"id"`
+	Count int64  `json:"count"`
+}
+
+func (s *DocumentService) documentPermissionFilterCounts(ctx context.Context, opts dao.DocumentListOptions) ([]documentPermissionFilter, error) {
+	checker := permission.NewDatabaseChecker(dao.DB)
+	cachedCtx := permission.WithRequestCache(ctx)
+	query := permission.ScopeQuery{
+		Kind:      permission.ResourceKindDocument,
+		Parent:    permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: opts.KbID},
+		Operation: permission.OperationRead,
+	}
+	permissionCounts, err := permission.CountResourcePermissionFiltersWithCounter(cachedCtx, query, checker.QueryScope, func(accessScope permission.QueryScope) (int64, error) {
+		filterOpts := opts
+		filterOpts.AccessScope = &accessScope
+		return s.documentDAO.CountByKBIDWithOptions(cachedCtx, dao.DB, filterOpts)
+	})
+	if err != nil {
+		return nil, err
+	}
+	filters := make([]documentPermissionFilter, 0, len(permissionCounts))
+	for _, filter := range permissionCounts {
+		filters = append(filters, documentPermissionFilter{ID: filter.ID, Count: filter.Count})
+	}
+	return filters, nil
 }
 
 func (s *DocumentService) getDocumentMetadataFilter(ctx context.Context, kbID string, docIDs []string) (map[string]interface{}, error) {
@@ -445,7 +480,7 @@ func (s *DocumentService) toResponseWithTask(ctx context.Context, doc *entity.Do
 		} else {
 			ts = *doc.CreateTime
 		}
-		createdAt = time.Unix(ts, 0).Format("2006-01-02 15:04:05")
+		createdAt = time.Unix(ts, 0).Format(time.RFC3339)
 	}
 	updatedAt := ""
 	if doc.UpdateTime != nil {
@@ -454,7 +489,7 @@ func (s *DocumentService) toResponseWithTask(ctx context.Context, doc *entity.Do
 		if ts > 1000000000000 {
 			ts /= 1000
 		}
-		updatedAt = time.Unix(ts, 0).Format("2006-01-02 15:04:05")
+		updatedAt = time.Unix(ts, 0).Format(time.RFC3339)
 	}
 	taskStatus := ""
 	if task != nil && task.Status != "" {
@@ -494,6 +529,8 @@ func (s *DocumentService) toResponseWithTask(ctx context.Context, doc *entity.Do
 		RestoredVersion:         doc.RestoredVersion,
 		IngestionStatus:         ingestionStatus,
 		Status:                  doc.Status,
+		CreateTime:              doc.CreateTime,
+		UpdateTime:              doc.UpdateTime,
 		CreatedAt:               createdAt,
 		UpdatedAt:               updatedAt,
 	}

@@ -699,32 +699,18 @@ func (s *AgentService) ListAgentFilters(ctx context.Context, canvasCategory stri
 
 	permissionFilters := make([]AgentPermissionFilter, 0)
 	if (canvasCategory == "agent_canvas" || canvasCategory == "dataflow_canvas") && permission.ResourcePermissionFilterEnabled() {
-		for _, option := range []struct {
-			id         string
-			permission int32
-		}{
-			{"read", permission.ResourcePermissionRead},
-			{"write", permission.ResourcePermissionWrite},
-			{"manage", permission.ResourcePermissionManage},
-			{"owner", permission.ResourcePermissionOwner},
-		} {
-			filterScope, err := checker.QueryScope(cachedCtx, permission.ScopeQuery{
-				Kind:             permission.ResourceKindCanvas,
-				Operation:        permission.OperationRead,
-				PermissionFilter: option.permission,
-			})
-			if err != nil {
-				return nil, common.CodeServerError, fmt.Errorf("failed to scope agent permissions: %w", err)
-			}
-			filterQuery := filterScope.Apply(dao.DB.WithContext(cachedCtx).Model(&entity.UserCanvas{})).
-				Where("user_canvas.canvas_category = ?", canvasCategory)
-			var count int64
-			if err := filterQuery.Count(&count).Error; err != nil {
-				return nil, common.CodeServerError, fmt.Errorf("failed to count agent permissions: %w", err)
-			}
-			if count > 0 {
-				permissionFilters = append(permissionFilters, AgentPermissionFilter{ID: option.id, Count: count})
-			}
+		query := permission.ScopeQuery{Kind: permission.ResourceKindCanvas, Operation: permission.OperationRead}
+		permissionCounts, err := permission.CountResourcePermissionFilters(
+			cachedCtx,
+			query,
+			checker.QueryScope,
+			dao.DB.Model(&entity.UserCanvas{}).Where("user_canvas.canvas_category = ?", canvasCategory),
+		)
+		if err != nil {
+			return nil, common.CodeServerError, fmt.Errorf("failed to scope or count agent permissions: %w", err)
+		}
+		for _, filter := range permissionCounts {
+			permissionFilters = append(permissionFilters, AgentPermissionFilter{ID: filter.ID, Count: filter.Count})
 		}
 	}
 

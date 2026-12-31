@@ -48,6 +48,22 @@
   }
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .streamingText {
+    // Keep spans inline so wrapping and spacing match the settled text.
+    position: relative;
+    top: 0;
+    transition:
+      top 220ms ease-out,
+      filter 180ms ease-out;
+
+    @starting-style {
+      top: 0.14em;
+      filter: blur(0.075em);
+    }
+  }
+}
+
 .referencePopoverWrapper {
   max-width: 50vw;
 }

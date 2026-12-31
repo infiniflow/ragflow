@@ -293,7 +293,7 @@ func (d *DatasetService) ListSyncLogs(ctx context.Context, datasetID string, pag
 			taskIDs = append(taskIDs, scope.ResourceIDs...)
 		}
 	}
-	logs, total, err := d.connectorDAO.ListLogsByTaskIDs(ctx, dao.DB, taskIDs, datasetID, (page-1)*pageSize, pageSize)
+	logs, total, err := service.ListConnectorSyncLogsByTaskIDs(ctx, d.connectorDAO, taskIDs, datasetID, (page-1)*pageSize, pageSize)
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("list dataset connector sync logs: %w", err)
 	}
@@ -425,6 +425,7 @@ func datasetIngestionLogToMap(log *entity.PipelineOperationLog, latestEvent *ser
 		"operation_status":       log.OperationStatus,
 		"progress":               log.Progress,
 		"process_begin_at":       log.ProcessBeginAt,
+		"process_begin_time":     timeMillisValue(log.ProcessBeginAt),
 		"process_duration":       log.ProcessDuration,
 		"dsl":                    log.DSL,
 		"avatar":                 log.Avatar,
@@ -460,6 +461,7 @@ func fileIngestionLogToMap(log *entity.PipelineOperationLog, latestEvent *servic
 		"source_from":            log.SourceFrom,
 		"progress":               log.Progress,
 		"process_begin_at":       timePointerValue(log.ProcessBeginAt),
+		"process_begin_time":     timeMillisValue(log.ProcessBeginAt),
 		"process_duration":       log.ProcessDuration,
 		"dsl":                    jsonMapValue(log.DSL),
 		"task_type":              log.TaskType,

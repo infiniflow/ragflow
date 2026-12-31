@@ -102,6 +102,7 @@ export enum LLMFactory {
   SiliconflowIntl = 'siliconflow_intl',
   Xiaomi = 'Xiaomi',
   XiaomiOCR = 'XiaomiOCR',
+  OvisOCR3 = 'OvisOCR3',
   HuaweiCloud = 'HuaweiCloud',
   OrcaRouter = 'OrcaRouter',
   Qiniu = 'Qiniu',
@@ -150,6 +151,8 @@ export enum LLMFactory {
   Infer = 'Infer',
   AMDTokenLab = 'AMD Token Lab',
   BF16 = 'BF16',
+  Airub = 'airub',
+  Flatkey = 'Flatkey',
 }
 
 // Please lowercase the file name
@@ -280,6 +283,8 @@ export const IconMap = {
   [LLMFactory.Infer]: 'infer',
   [LLMFactory.AMDTokenLab]: 'amd-tokenlab',
   [LLMFactory.BF16]: 'bf16',
+  [LLMFactory.Airub]: 'airub',
+  [LLMFactory.Flatkey]: 'flatkey',
 };
 
 /**
@@ -361,6 +366,9 @@ export const APIMapUrl = {
   [LLMFactory.RadeonCloud]:
     'https://developer.amd.com.cn/login?source=W0f8Cqd9b&returnUrl=https%3A%2F%2Fdeveloper.amd.com.cn%2Fradeon%2Ftokenfactory',
   [LLMFactory.BF16]: 'https://bf16.ai/dashboard/keys',
+  [LLMFactory.Airub]: 'https://airub.ru/connect',
+  [LLMFactory.Flatkey]:
+    'https://console.flatkey.ai/sign-up?redirect=/keys&utm_source=ragflow',
   [LLMFactory.MWS]:
     'https://mws.ru/docs/cloud-platform/gpt/general/inference-text.html',
   [LLMFactory.Anthropic]: 'https://console.anthropic.com/settings/keys',

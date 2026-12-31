@@ -20,7 +20,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 )
@@ -40,14 +39,9 @@ type AMDTokenLabModel struct {
 
 // NewAMDTokenLabModel creates an AMD Token Lab driver.
 func NewAMDTokenLabModel(baseURL map[string]string, urlSuffix URLSuffix) *AMDTokenLabModel {
-	model := NewOpenAIAPICompatibleModel(baseURL, urlSuffix)
-	model.baseModel.AllowEmptyAPIKey = false
-	model.baseModel.requestHeaders = setAMDTokenLabSource
-	return &AMDTokenLabModel{OpenAIAPICompatibleModel: model}
-}
-
-func setAMDTokenLabSource(req *http.Request) {
-	req.Header.Set("X-Source", amdTokenLabSource)
+	return &AMDTokenLabModel{
+		OpenAIAPICompatibleModel: newAttributedCompatibleModel(baseURL, urlSuffix, "X-Source", amdTokenLabSource),
+	}
 }
 
 // Name returns the driver name.

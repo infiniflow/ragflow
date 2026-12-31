@@ -666,6 +666,14 @@ func (r *SyncRunner) processDocuments(ctx context.Context, taskContext dao.SyncT
 				localProgressFileDone(taskContext, sourceDocument, service.DocumentUpsertResult{}, err)
 				continue
 			}
+			if errors.Is(err, service.ErrInvalidDocumentParser) {
+				stats.Skipped++
+				recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "file",
+					"[WARN] Skipped document with invalid parser "+sourceDocumentName(sourceDocument)+": "+err.Error())
+				recordLocalSyncSkip(taskContext, sourceDocument, "invalid_parser", err)
+				localProgressFileDone(taskContext, sourceDocument, service.DocumentUpsertResult{}, err)
+				continue
+			}
 			if isTransientSyncReadErr(err) {
 				// File changed while its bytes were being read (desktop torn-read
 				// guard): skip this revision and let the next scan re-read it.

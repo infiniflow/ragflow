@@ -28,7 +28,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -42,8 +41,10 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/elasticsearch"
+	"ragflow/internal/engine/infinity"
 	"ragflow/internal/engine/nats"
 	"ragflow/internal/entity"
 	"ragflow/internal/server/config"
@@ -325,7 +326,21 @@ func TestMemoryRecoveryElasticsearch(t *testing.T) {
 	svc.taskPublisher = pub
 	const sourceID int64 = 9007199254740993
 	msg := MemoryMessage{AgentID: "a", UserInput: "My project is named Spring.", AgentResponse: "Saved."}
-	raw := buildRawMessage(sourceID, id, msg)
+	task, record := newMemoryTaskPair("raw", id, sourceID, memoryNow())
+	record.Kind, record.State = entity.MemoryTaskKindRaw, entity.MemoryTaskStatePreparing
+	record.Input, _, err = svc.buildMemoryRawTaskInput(ctx, id, sourceID, msg, "hash", false, 3000, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write, err := decodeMemoryRawWrite(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs, err := svc.plannedRawDocuments(id, write)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := docs[0].Row
 	raw["doc_id"] = id
 	raw["id"] = fmt.Sprintf("%s_%d", id, sourceID)
 	fact := buildExtractedMessage(sourceID, id, msg, extractedMemory{MessageID: 23, MessageType: "memory_facts", Content: "My project is named Spring.", ValidAt: "2026-11-01 08:00:00", Meta: memoryRowMeta{FactType: "world"}})
@@ -333,7 +348,7 @@ func TestMemoryRecoveryElasticsearch(t *testing.T) {
 	if _, err := store.InsertChunks(ctx, []map[string]any{raw, fact}, index, id, ""); err != nil {
 		t.Fatal(err)
 	}
-	task, record := buildMemoryTaskRecords(sourceID, id, msg)
+
 	expired := memoryNow().Add(-time.Minute)
 	record.LeaseExpiresAt = &expired
 	if err := svc.insertMemoryTask(ctx, task, record); err != nil {
@@ -383,25 +398,6 @@ func TestMemoryRecoveryElasticsearch(t *testing.T) {
 	}
 }
 
-type blockedRawWriteStore struct {
-	engine.DocEngine
-	started chan struct{}
-	release chan struct{}
-}
-
-func (e *blockedRawWriteStore) InsertChunks(ctx context.Context, chunks []map[string]any, index, dataset, language string) ([]string, error) {
-	if len(chunks) != 1 || chunks[0]["message_type"] != "raw" {
-		return e.DocEngine.InsertChunks(ctx, chunks, index, dataset, language)
-	}
-	close(e.started)
-	select {
-	case <-e.release:
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	return e.DocEngine.InsertChunks(ctx, chunks, index, dataset, language)
-}
-
 func TestMemoryRecoveryElasticsearchWriteEntryPoints(t *testing.T) {
 	if os.Getenv("ES_TEST") != "1" {
 		t.Skip("requires ES_TEST=1")
@@ -413,14 +409,6 @@ func TestMemoryRecoveryElasticsearchWriteEntryPoints(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	setupMemoryMessageTestDB(t)
-	db := dao.DB
-	t.Setenv("ALLOW_ANY_HOST", "1")
-	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8]}],"model":"recovery-embedding","usage":{"prompt_tokens":1,"total_tokens":1}}`)
-	}))
-	defer provider.Close()
 	tenant := fmt.Sprintf("recoverentry%d", time.Now().UnixNano())
 	index := MemoryIndexName(tenant)
 	if err := store.CreateChunkStore(ctx, index, "http", 8, "", ""); err != nil {
@@ -433,20 +421,7 @@ func TestMemoryRecoveryElasticsearchWriteEntryPoints(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	extra, err := json.Marshal(map[string]string{"base_url": provider.URL})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, record := range []any{
-		&entity.TenantModelProvider{ID: "recovery-provider", UserID: tenant, TenantID: tenant, ProviderName: "OpenAI-API-Compatible"},
-		&entity.TenantModelInstance{ID: "recovery-instance", ProviderID: "recovery-provider", InstanceName: "recovery", APIKey: "fixture-key", Status: "active", Extra: string(extra)},
-		&entity.TenantModel{ID: "recovery-embedding", ModelName: "recovery-embedding", ProviderID: "recovery-provider", InstanceID: "recovery-instance", ModelType: int(entity.ModelTypeEmbedding), Status: "active", Extra: "{}"},
-	} {
-		if err := db.Create(record).Error; err != nil {
-			t.Fatal(err)
-		}
-	}
-	auth := serviceTestContext(t, tenant, tenant)
+	db, auth := rawEngineTestDB(t, tenant)
 	for _, entry := range []string{"http", "agent"} {
 		t.Run(entry, func(t *testing.T) {
 			memory := entity.Memory{ID: entry, Name: entry, UserID: tenant, TenantID: tenant, MemoryType: dao.MemoryTypeRaw,
@@ -454,66 +429,26 @@ func TestMemoryRecoveryElasticsearchWriteEntryPoints(t *testing.T) {
 			if err := db.Create(&memory).Error; err != nil {
 				t.Fatal(err)
 			}
-			// Leave the raw document in ES while rolling back activation in SQL.
-			if err := db.Exec("CREATE TRIGGER block_source_activation BEFORE UPDATE OF state ON memory_task WHEN OLD.state = 'preparing' AND NEW.state = 'pending' BEGIN SELECT RAISE(ABORT, 'activate source unavailable'); END").Error; err != nil {
-				t.Fatal(err)
-			}
-			doc := &blockedRawWriteStore{DocEngine: store, started: make(chan struct{}), release: make(chan struct{})}
-			svc := NewMemoryService(db, doc)
+			svc := NewMemoryService(db, store)
 			worker := NewMemoryMessageService(svc)
 			pub := &recordingTaskPublisher{}
 			worker.taskPublisher = pub
-			save := svc.AddMessage
+			msg := MemoryMessage{AgentID: "agent", UserInput: "One raw source."}
 			if entry == "agent" {
-				save = svc.saveAgentMessage
-			}
-			runCtx, stop := context.WithCancel(auth)
-			done := make(chan error, 1)
-			go func() {
-				ok, detail, err := save(runCtx, []string{entry}, MemoryMessage{AgentID: "agent", UserInput: "One raw source."})
-				if err == nil && (ok || !strings.Contains(detail, "activate source unavailable")) {
-					err = fmt.Errorf("write returned %v, %q", ok, detail)
+				ok, detail, err := svc.saveAgentMessage(auth, []string{entry}, msg)
+				if !ok || err != nil {
+					t.Fatalf("%s %v", detail, err)
 				}
-				done <- err
-			}()
-			finished := false
-			defer func() {
-				stop()
-				if !finished {
-					<-done
+			} else {
+				res, detail, err := svc.AddMessage(auth, []string{entry}, msg, "retry")
+				if err != nil || res == nil || len(res.Tasks) != 1 {
+					t.Fatalf("%s %v", detail, err)
 				}
-			}()
-			select {
-			case <-doc.started:
-			case err := <-done:
-				finished = true
-				t.Fatalf("never reached raw storage: %v", err)
-			case <-ctx.Done():
-				t.Fatal(ctx.Err())
 			}
 			var task entity.MemoryTask
-			if err := db.Where("memory_id = ?", entry).Take(&task).Error; err != nil {
-				t.Fatal(err)
+			if err := db.Where("memory_id = ?", entry).Take(&task).Error; err != nil || task.State != entity.MemoryTaskStatePreparing {
+				t.Fatalf("%+v %v", task, err)
 			}
-			if task.State != entity.MemoryTaskStatePreparing {
-				t.Fatalf("task during raw insert %+v", task)
-			}
-			if err := worker.ReconcileMemoryTasks(ctx, 100); err != nil || len(pub.messages) != 0 {
-				t.Fatalf("published before storage %+v %v", pub.messages, err)
-			}
-			if d, err := worker.HandleSaveToMemoryTask(ctx, task.TaskID, "early"); d != MemoryTaskLeaveUnsettled || err != nil {
-				t.Fatalf("accepted early wake %v %v", d, err)
-			}
-			close(doc.release)
-			err := <-done
-			finished = true
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := db.Exec("DROP TRIGGER block_source_activation").Error; err != nil {
-				t.Fatal(err)
-			}
-			pinMemoryNow(t, task.LeaseExpiresAt.Add(time.Second))
 			if err := worker.ReconcileMemoryTasks(ctx, 100); err != nil || len(pub.messages) != 1 {
 				t.Fatalf("source recovery %+v %v", pub.messages, err)
 			}
@@ -530,6 +465,192 @@ func TestMemoryRecoveryElasticsearchWriteEntryPoints(t *testing.T) {
 			if err != nil || state["settled"] != true {
 				t.Fatalf("readiness %+v %v", state, err)
 			}
+		})
+	}
+}
+
+func rawEngineTestDB(t *testing.T, tenant string) (*gorm.DB, context.Context) {
+	t.Helper()
+	setupMemoryMessageTestDB(t)
+	db := dao.DB
+	t.Setenv("ALLOW_ANY_HOST", "1")
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8]}],"model":"recovery-embedding","usage":{"prompt_tokens":1,"total_tokens":1}}`)
+	}))
+	t.Cleanup(provider.Close)
+	extra, err := json.Marshal(map[string]string{"base_url": provider.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range []any{
+		&entity.TenantModelProvider{ID: "recovery-provider", UserID: tenant, TenantID: tenant, ProviderName: "OpenAI-API-Compatible"},
+		&entity.TenantModelInstance{ID: "recovery-instance", ProviderID: "recovery-provider", InstanceName: "recovery", APIKey: "fixture-key", Status: "active", Extra: string(extra)},
+		&entity.TenantModel{ID: "recovery-embedding", ModelName: "recovery-embedding", ProviderID: "recovery-provider", InstanceID: "recovery-instance", ModelType: int(entity.ModelTypeEmbedding), Status: "active", Extra: "{}"},
+	} {
+		if err := db.Create(record).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	return db, serviceTestContext(t, tenant, tenant)
+}
+
+func TestMemoryRawEngine(t *testing.T) {
+	for _, name := range []string{"es", "infinity"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+			defer cancel()
+			var store engine.DocEngine
+			var err error
+			if name == "es" {
+				if os.Getenv("ES_TEST") != "1" {
+					t.Skip("ES_TEST required")
+				}
+				store, err = elasticsearch.NewEngine(ctx, config.ElasticsearchConfig{Hosts: os.Getenv("ES_HOST"), Username: os.Getenv("ES_USERNAME"), Password: os.Getenv("ES_PASSWORD")})
+			} else {
+				uri := os.Getenv("RAGFLOW_INFINITY_URI")
+				if uri == "" {
+					t.Skip("RAGFLOW_INFINITY_URI required")
+				}
+				store, err = infinity.NewEngine(ctx, config.InfinityConfig{URI: uri, DBName: "default_db"})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			tenant := fmt.Sprintf("rawtest%d", time.Now().UnixNano())
+			index := MemoryIndexName(tenant)
+			const id = "rawtest"
+			db, auth := rawEngineTestDB(t, tenant)
+			mem := entity.Memory{ID: id, Name: id, TenantID: tenant, UserID: tenant, MemoryType: dao.MemoryTypeRaw | dao.MemoryTypeFacts, EmbdID: "recovery-embedding", StorageType: "table", Permissions: "me", ForgettingPolicy: "FIFO"}
+			if err := db.Create(&mem).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := store.CreateChunkStore(ctx, index, id, 8, "", ""); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				cleanup, stop := context.WithTimeout(context.Background(), 15*time.Second)
+				defer stop()
+				if err := store.DropChunkStore(cleanup, index, id); err != nil {
+					t.Error(err)
+				}
+			}()
+			svc := NewMemoryMessageService(NewMemoryService(db, store))
+			svc.taskPublisher = &recordingTaskPublisher{}
+			msg := MemoryMessage{AgentID: "agent", UserID: "user", SessionID: "s"}
+			for i := 0; i < 200; i++ {
+				msg.Turns = append(msg.Turns, MemoryTurn{UserInput: "中文🙂", AgentResponse: fmt.Sprintf("reply %d", i)})
+			}
+			projection, r := newMemoryTaskPair("raw", id, 1001, memoryNow())
+			r.Kind, r.State = entity.MemoryTaskKindRaw, entity.MemoryTaskStatePreparing
+			input, plan, err := svc.buildMemoryRawTaskInput(ctx, id, r.SourceID, msg, "hash", true, 5000, false)
+			if err != nil || len(plan.Chunks) < 2 {
+				t.Fatal(err)
+			}
+			// Match the small integer IDs allocated by the shared counter.
+			for i := range plan.Chunks {
+				plan.Chunks[i].MessageID = int64(1002 + i)
+				plan.Chunks[i].DocumentID = fmt.Sprintf("%s_%d", id, 1002+i)
+			}
+			input[memoryRawInputSourcePlan] = plan
+			r.Input = input
+			if err := svc.insertMemoryTask(ctx, projection, r); err != nil {
+				t.Fatal(err)
+			}
+			write, err := decodeMemoryRawWrite(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			docs, err := svc.plannedRawDocuments(id, write)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("meta bytes %d, planned documents %d", len(docs[0].Row["meta"].(string)), len(docs))
+			// Simulate a lost response after all but the final chunk reached the store.
+			for _, doc := range append(docs[:len(docs)-1:len(docs)-1], docs[0]) {
+				row := mapStringAny(doc.Row)
+				row["doc_id"] = id
+				row[common.VectorColumnName(8)] = []float64{1, 2, 3, 4, 5, 6, 7, 8}
+				if _, err := store.InsertChunks(ctx, []map[string]any{row}, index, id, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, owner := range []string{"replacement", "duplicate"} {
+				if _, err := svc.HandleSaveToMemoryTask(ctx, r.TaskID, owner); err != nil {
+					t.Fatal(err)
+				}
+			}
+			restored, err := svc.memories.readRawMemoryMessage(ctx, tenant, id, 1001)
+			if err != nil || len(restored.Turns) != 200 || restored.Turns[199] != msg.Turns[199] {
+				t.Fatal(len(restored.Turns), err)
+			}
+			deadline := time.Now().Add(12 * time.Second)
+			for {
+				raw, err := svc.memories.countMemoryRowsByType(ctx, &mem, "raw")
+				if err != nil {
+					t.Fatal(err)
+				}
+				chunks, err := svc.memories.countMemoryRowsByType(ctx, &mem, memoryTranscriptMessageType)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if raw == 1 && chunks == int64(len(plan.Chunks)) {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("raw=%d chunks=%d", raw, chunks)
+				}
+				time.Sleep(200 * time.Millisecond)
+			}
+			// Explicit and automatic raw-only recall should find the same source under a fixed scope.
+			for _, session := range []string{"s", "different"} {
+				explicit := MemorySearchRequest{MemoryIDs: []string{id}, Types: []string{"raw"}, SessionID: session, AgentID: "agent", UserID: "user", Limit: 5}
+				defaults := explicit
+				defaults.Types = nil
+				search, code, err := svc.memories.SearchMessages(auth, explicit)
+				if err != nil || code != common.CodeSuccess {
+					t.Fatal(code, err)
+				}
+				retrieve, code, err := svc.memories.SearchMessages(auth, defaults)
+				if err != nil || code != common.CodeSuccess {
+					t.Fatal(code, err)
+				}
+				want := 0
+				if session == "s" {
+					want = 1
+				}
+				if len(search) != want || len(retrieve) != want {
+					t.Fatalf("session %s: search %d retrieve %d", session, len(search), len(retrieve))
+				}
+				if want == 1 && (memoryInt64Param(search[0]["message_id"]) != 1001 || memoryInt64Param(retrieve[0]["message_id"]) != 1001) {
+					t.Fatal("wrong source")
+				}
+			}
+			detail, err := svc.memories.GetMessageContent(auth, id, 1001)
+			if err != nil || detail["meta"] != nil || detail["content"] != docs[0].Content {
+				t.Fatal("public source detail", err)
+			}
+			f, err := svc.memoryTaskDAO.GetByID(ctx, db, memoryExtractionTaskID(r.TaskID))
+			if err != nil || f.State != entity.MemoryTaskStatePending || f.SourceID != 1001 {
+				t.Fatal("missing extraction", err)
+			}
+			if ok, err := svc.memories.UpdateMessageStatus(auth, id, 1001, false); ok || !errors.Is(err, ErrMemorySourceTaskConflict) {
+				t.Fatalf("disable during extraction = (%v, %v)", ok, err)
+			}
+			if err := db.Model(f).Update("state", entity.MemoryTaskStateCompleted).Error; err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := svc.memories.UpdateMessageStatus(auth, id, 1001, false); err != nil || !ok {
+				t.Fatal("disable", err)
+			}
+			if _, err := svc.memories.readRawMemoryMessage(ctx, tenant, id, 1001); !errors.Is(err, errPermanentMemoryTask) {
+				t.Fatal("disabled raw read", err)
+			}
+			if err := svc.resumeRawMemoryTask(ctx, r, "stale"); !errors.Is(err, errPermanentMemoryTask) {
+				t.Fatal("disabled raw replay", err)
+			}
+
 		})
 	}
 }

@@ -286,3 +286,59 @@ func updatePendingConfluenceFullBackfill(ctx context.Context, tx *gorm.DB, conne
 		Where("id = ? AND config_revision = ?", connectorID, scheduledRevision).
 		Update("config", config).Error
 }
+
+const confluenceConnectorSource = "confluence"
+
+// unfinishedFullSyncAfter reports whether a from-beginning sync task was created
+// after latestDone and ended without completing (canceled or failed).
+func unfinishedFullSyncAfter(ctx context.Context, tx *gorm.DB, connectorID, kbID string, latestDone *entity.SyncLogs) (bool, error) {
+	if latestDone.CreateTime == nil {
+		return false, nil
+	}
+	var count int64
+	err := tx.WithContext(ctx).Model(&entity.SyncLogs{}).
+		Where("connector_id = ? AND kb_id = ? AND task_type = ? AND from_beginning = ? AND status IN ? AND create_time > ?",
+			connectorID, kbID, TaskTypeSync, "1",
+			[]string{string(entity.TaskStatusCancel), string(entity.TaskStatusFail)},
+			*latestDone.CreateTime).
+		Count(&count).Error
+	return count > 0, err
+}
+
+// ConnectorConfigFlag reports a boolean connector config value.
+func ConnectorConfigFlag(config map[string]interface{}, key string) bool {
+	return connectorConfigBool(config, key)
+}
+
+func PrepareConnectorConfigUpdate(stored *entity.Connector, incoming interface{}) (entity.ConnectorConfig, bool) {
+	config, ok := connectorConfigMap(incoming)
+	if !ok {
+		return nil, false
+	}
+	return prepareConnectorConfigUpdate(stored, config), true
+}
+
+func ConfluencePendingBackfillForKB(connector *entity.Connector, kbID string) bool {
+	return confluencePendingBackfillForKB(connector, kbID)
+}
+
+func UpdatePendingConfluenceFullBackfill(ctx context.Context, tx *gorm.DB, connectorID string, scheduledRevision int64, newlySatisfiedKBIDs []string) error {
+	return updatePendingConfluenceFullBackfill(ctx, tx, connectorID, scheduledRevision, newlySatisfiedKBIDs)
+}
+
+// PromoteScheduledConnectorSync widens a queued sync task to a full scan if it
+// is still scheduled. It reports whether the conditional update matched a row.
+func (dao *ConnectorDAO) PromoteScheduledConnectorSync(ctx context.Context, tx *gorm.DB, taskID string, promotedAt int64) (bool, error) {
+	result := tx.WithContext(ctx).Model(&entity.SyncLogs{}).
+		Where("id = ? AND status = ?", taskID, string(entity.TaskStatusSchedule)).
+		Updates(map[string]any{"from_beginning": "1", "poll_range_start": nil, "create_time": promotedAt})
+	return result.RowsAffected > 0, result.Error
+}
+
+func (dao *ConnectorDAO) HasUnfinishedConnectorFullSync(ctx context.Context, tx *gorm.DB, connectorID, kbID string, latestDone *entity.SyncLogs) (bool, error) {
+	return unfinishedFullSyncAfter(ctx, tx, connectorID, kbID, latestDone)
+}
+
+func IsConfluenceConnector(connector *entity.Connector) bool {
+	return connector.Source == confluenceConnectorSource
+}

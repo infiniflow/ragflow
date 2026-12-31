@@ -30,6 +30,7 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component"
 	"ragflow/internal/ingestion/component/knowledge_compiler/structure"
+	"ragflow/internal/server/config"
 )
 
 // TestMemoryMessageTypesValidatesNames pins the accepted filter names: the two
@@ -92,17 +93,30 @@ func TestFactOnlyMessageTypesExcludesRaw(t *testing.T) {
 	}
 }
 
-// TestFactMessageTypesFollowTheConfiguredPipelines pins the type filter: a
-// facts memory searches its fact rows, and always sees the observations
-// consolidation wrote from them.
-func TestFactMessageTypesFollowTheConfiguredPipelines(t *testing.T) {
-	facts := strings.Join(factMessageTypesFor(int64(dao.MemoryTypeRaw|dao.MemoryTypeFacts)), ",")
+// TestDefaultMessageTypesFollowMemoryAndIngestSwitches pins the automatic type
+// filter: a facts memory searches its fact rows and observations, while a
+// raw-only memory searches raw plus whichever derived channels are enabled.
+func TestDefaultMessageTypesFollowMemoryAndIngestSwitches(t *testing.T) {
+	bothSwitches := config.MemoryIngestConfig{WriteTranscript: true, WriteTopics: true}
+	facts := strings.Join(defaultMessageTypesFor(int64(dao.MemoryTypeRaw|dao.MemoryTypeFacts), bothSwitches), ",")
 	if facts != "memory_facts,observation" {
 		t.Fatalf("facts-only filter = %q", facts)
 	}
-	// A memory whose rows predate its current selection keeps them reachable.
-	if got := strings.Join(factMessageTypesFor(int64(dao.MemoryTypeRaw)), ","); got != strings.Join(FactOnlyMessageTypes(), ",") {
-		t.Fatalf("unconfigured filter = %q", got)
+	for _, testCase := range []struct {
+		name string
+		cfg  config.MemoryIngestConfig
+		want string
+	}{
+		{name: "raw only", cfg: config.DefaultMemoryIngestConfig(), want: "raw"},
+		{name: "transcript", cfg: config.MemoryIngestConfig{WriteTranscript: true}, want: "raw,memory_transcript"},
+		{name: "topics", cfg: config.MemoryIngestConfig{WriteTopics: true}, want: "raw,memory_topics"},
+		{name: "all", cfg: bothSwitches, want: "raw,memory_transcript,memory_topics"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := strings.Join(defaultMessageTypesFor(int64(dao.MemoryTypeRaw), testCase.cfg), ","); got != testCase.want {
+				t.Fatalf("raw-only filter = %q, want %q", got, testCase.want)
+			}
+		})
 	}
 }
 

@@ -14,43 +14,12 @@
 //  limitations under the License.
 //
 
-// memory_message_service.go — real MemorySaver implementation.
-//
-// queue_save_to_memory_task has this contract:
-//
-//	queue_save_to_memory_task(
-//	    memory_ids: list[str],
-//	    message_dict: dict,
-//	) -> (not_found_memory, failed_memory)
-//
-// Go equivalent:
-//
-//	type QueueSaveResult struct {
-//	    NotFound []string
-//	    Failed   []MemoryFailure
-//	}
-//
-//	func (s *MemoryMessageService) queueSaveToMemoryTask(
-//	    ctx context.Context,
-//	    memoryIDs []string,
-//	    msg MemoryMessage,
-//	) (*QueueSaveResult, error)
-//
-// The function is the entry point the Message component calls
-// after a conversation turn when `memory_save=true` is set. It
-// must:
-//
-//  1. For each memory id: look up the Memory (via MemoryService).
-//  2. Generate a raw_message_id from Redis auto-increment (namespace "memory").
-//  3. Build the raw_message envelope.
-//  4. Insert the UI Task and durable MemoryTask rows atomically.
-//  5. Call embed_and_save on the memory + [raw_message].
-//  6. Activate the task and publish a task-id wake-up for the async extractor.
-//  7. Return not-found + failed lists.
 package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -138,9 +107,7 @@ func parseMemoryConversationClock(local, original string) memoryConversationCloc
 	return memoryConversationClock{at: at, valid: err == nil && isValidMemoryTime(at)}
 }
 
-// lastTurnAt compares actual instants, which can sort differently from their
-// original wall-clock times. A batch without timed turns uses the request time.
-func (m MemoryMessage) lastTurnAt() memoryConversationClock {
+func (m MemoryMessage) latestTimedTurn() memoryConversationClock {
 	var last memoryConversationClock
 	for _, turn := range m.Turns {
 		clock := parseMemoryConversationClock(turn.CreatedAt, turn.OriginalConversationAt)
@@ -148,6 +115,22 @@ func (m MemoryMessage) lastTurnAt() memoryConversationClock {
 			last = clock
 		}
 	}
+	return last
+}
+
+// Only a batch without timed turns uses the request's explicit time.
+func (m MemoryMessage) fallbackTime() string {
+	if m.OriginalConversationAt == "" && m.CreatedAt == "" || m.latestTimedTurn().valid {
+		return ""
+	}
+	if m.OriginalConversationAt != "" {
+		return m.OriginalConversationAt
+	}
+	return m.CreatedAt
+}
+
+func (m MemoryMessage) lastTurnAt() memoryConversationClock {
+	last := m.latestTimedTurn()
 	if last.valid {
 		return last
 	}
@@ -198,70 +181,26 @@ func splitTranscriptChunks(content string, budget int) []string {
 	return chunks
 }
 
-// buildTranscriptMessages stores the conversation itself in retrieval-sized
-// chunks, alongside the whole-session raw row.
-//
-// The raw row is the conversation at session granularity (160k+ characters), so
-// it can only reach a page whole and then costs a page's entire budget. The
-// chunks are what the transcript channel reads: measured on BEAM, three
-// transcript rows on the page lifted summarization from 0.666 to 0.831, and
-// chunk-sized rows are what makes that affordable rather than a one-off.
-func buildTranscriptMessages(
-	ctx context.Context, kv *kvrocks.Client, sourceID int64, memoryID string, msg MemoryMessage, windowChars int,
-) []map[string]any {
-	content := renderTranscript(msg.turns())
-	chunks := splitTranscriptChunks(content, windowChars)
-	if len(chunks) == 0 {
-		return nil
-	}
-	// A session that fits in one chunk still gets its row. Skipping it used to
-	// look harmless — the whole-session raw row holds the same text — but the
-	// two rows have different message types, and the transcript channel reads
-	// only `memory_transcript`: every session shorter than the chunk size was
-	// therefore invisible to it. Measured on LoComo conv-26, whose sessions run
-	// 1.5-3k characters: four of nineteen sessions had no transcript row at all,
-	// and they were exactly the ones a question about the early conversation
-	// needed.
-	now := memoryReferenceTime(msg)
-	validAt := now.Format(memoryTimeLayout)
-	messages := make([]map[string]any, 0, len(chunks))
-	for _, chunk := range chunks {
-		messages = append(messages, map[string]any{
-			"message_id":     generateRawMessageID(ctx, kv),
-			"message_type":   memoryTranscriptMessageType,
-			"source_id":      sourceID,
-			"memory_id":      memoryID,
-			"user_id":        msg.UserID,
-			"agent_id":       msg.AgentID,
-			"session_id":     msg.SessionID,
-			"content":        chunk,
-			"valid_at":       validAt,
-			"mentioned_at":   validAt,
-			"invalid_at":     nil,
-			"forget_at":      nil,
-			"status":         true,
-			"valid_at_flt":   float64(now.Unix()),
-			"invalid_at_flt": float64(memoryOpenEndEpochSeconds),
-		})
-	}
-	return messages
-}
-
 // MemoryFailure describes one memory that failed to save.
 type MemoryFailure struct {
 	MemoryID string
 	FailMsg  string
 }
 
-// QueueSaveResult is the return value. NotFound / Failed mirror
-// the Python `not_found_memory` / `failed_memory` lists.
+// AcceptedMemoryTask identifies the durable raw write returned to the caller.
+type AcceptedMemoryTask struct {
+	MemoryID string                 `json:"memory_id"`
+	TaskID   string                 `json:"task_id"`
+	State    entity.MemoryTaskState `json:"state"`
+}
 type QueueSaveResult struct {
+	Tasks    []AcceptedMemoryTask
+	Conflict bool
 	NotFound []string
 	Failed   []MemoryFailure
 }
 
-// MemoryMessageService is the Go port of
-// api.db.joint_services.memory_message_service.
+// MemoryMessageService owns durable raw message ingestion and fact extraction tasks.
 type MemoryMessageService struct {
 	memories      *MemoryService
 	taskDAO       *dao.TaskDAO
@@ -351,17 +290,7 @@ func NewMemoryMessageService(memories *MemoryService) *MemoryMessageService {
 	return svc
 }
 
-// queueSaveToMemoryTask runs the memory-persistence flow for the
-// permission-filtered memory IDs and message. See the package comment for the
-// step-by-step contract. The function is synchronous — the Python
-// async version awaits `embed_and_save` and Redis calls; this Go port does the
-// same work synchronously from the HTTP request path.
-//
-// Returned QueueSaveResult has NotFound / Failed populated for
-// the per-memory outcomes. The outer error is reserved for
-// call-level failures (e.g. invalid input); per-memory failures
-// go into Failed, mirroring the Python tuple shape.
-func (s *MemoryMessageService) queueSaveToMemoryTask(ctx context.Context, memoryIDs []string, msg MemoryMessage) (*QueueSaveResult, error) {
+func (s *MemoryMessageService) queueSaveToMemoryTask(ctx context.Context, memoryIDs []string, msg MemoryMessage, key string) (*QueueSaveResult, error) {
 	if len(memoryIDs) == 0 {
 		return &QueueSaveResult{}, nil
 	}
@@ -371,16 +300,19 @@ func (s *MemoryMessageService) queueSaveToMemoryTask(ctx context.Context, memory
 	if s == nil || s.memories == nil {
 		return nil, errors.New("memory: nil MemoryMessageService or memory dependency")
 	}
-	if !msg.lastTurnAt().valid {
-		msg.anchorAt = memoryNow()
+	if key == "" {
+		key = newUUIDString()
 	}
-
-	ingest := s.memories.effectiveIngestConfig()
-	save := s.saveMessages
-	if save == nil {
-		save = s.embedAndSaveMessages
+	fields := []any{msg.UserID, msg.AgentID, msg.SessionID, msg.turns()}
+	if fallback := msg.fallbackTime(); fallback != "" {
+		fields = append(fields, fallback)
 	}
-	res := &QueueSaveResult{}
+	payload, err := json.Marshal(fields)
+	if err != nil {
+		return nil, err
+	}
+	hash := fmt.Sprintf("%x", sha256.Sum256(payload))
+	res := &QueueSaveResult{Tasks: make([]AcceptedMemoryTask, 0, len(memoryIDs))}
 	for _, memoryID := range memoryIDs {
 		// (1) Look up the memory (no access control — trusted internal queue processing).
 		mem, err := s.memories.getMemoryConfig(ctx, memoryID)
@@ -395,49 +327,49 @@ func (s *MemoryMessageService) queueSaveToMemoryTask(ctx context.Context, memory
 			}
 			continue
 		}
-		// (2) + (3) build the raw_message envelope. The Go port
-		// keeps the same field set as Python:344-386 so the
-		// downstream extractor can consume the row without
-		// schema changes.
-		rawMessageID := generateRawMessageID(ctx, s.kvrocksClient)
-		rawMessage := buildRawMessage(rawMessageID, memoryID, msg)
-		task, memoryTask := buildMemoryTaskRecords(rawMessageID, memoryID, msg)
-		if err := s.insertMemoryTask(ctx, task, memoryTask); err != nil {
-			res.Failed = append(res.Failed, MemoryFailure{
-				MemoryID: memoryID,
-				FailMsg:  fmt.Sprintf("task insert: %s", err.Error()),
-			})
-			continue
-		}
-
-		windowOptions := s.memoryWindowOptionsForMemory(mem)
-		if err := s.prepareMemorySource(ctx, memoryTask, func(writeCtx context.Context) error {
-			// Persist the authoritative raw row first. A transcript write is a
-			// derived, best-effort copy; writing it after the raw row means a
-			// failed transcript write cannot leave orphan rows pointing at a
-			// raw message that was never stored.
-			if err := save(writeCtx, mem, []map[string]any{rawMessage}); err != nil {
-				return err
-			}
-			if ingest.WriteTranscript && mem.Memory.MemoryType != dao.MemoryTypeRaw {
-				transcripts := buildTranscriptMessages(writeCtx, s.kvrocksClient, rawMessageID, memoryID, msg, windowOptions.WindowChars)
-				if len(transcripts) > 0 {
-					if err := save(writeCtx, mem, transcripts); err != nil {
-						common.Warn(fmt.Sprintf("memory: store transcript chunks for %s failed: %v", memoryID, err))
-					}
-				}
-			}
-			return nil
-		}); err != nil {
+		record, created, err := s.acceptRawTask(ctx, mem, msg, key, hash)
+		if err != nil {
 			res.Failed = append(res.Failed, MemoryFailure{MemoryID: memoryID, FailMsg: err.Error()})
 			continue
 		}
-
-		if err = publishMemoryTaskWakeup(ctx, s.taskPublisher, s.tierResolver, mem.TenantID, task.ID); err != nil {
+		if record.Kind != entity.MemoryTaskKindRaw || record.MemoryID != memoryID || record.Input["request_hash"] != hash {
+			res.Conflict = true
+			res.Failed = append(res.Failed, MemoryFailure{MemoryID: memoryID, FailMsg: "Idempotency-Key conflict"})
+			continue
+		}
+		res.Tasks = append(res.Tasks, AcceptedMemoryTask{memoryID, record.TaskID, record.State})
+		if !created {
+			continue
+		}
+		if err = publishMemoryTaskWakeup(ctx, s.taskPublisher, s.tierResolver, mem.TenantID, record.TaskID); err != nil {
 			common.Warn(fmt.Sprintf("memory: initial task wake-up failed; reconciler will retry: %v", err))
 		}
 	}
 	return res, nil
+}
+
+func (s *MemoryMessageService) acceptRawTask(ctx context.Context, mem *CreateMemoryResponse, msg MemoryMessage, key, hash string) (*entity.MemoryTask, bool, error) {
+	memoryID := mem.ID
+	ingest := s.memories.effectiveIngestConfig()
+	id := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join([]string{"memory-write-v1", permission.TenantIDFromContext(ctx), permission.UserIDFromContext(ctx), key, memoryID}, "|"))))[:32]
+	lookup := func() (*entity.MemoryTask, error) { return s.memoryTaskDAO.GetByID(ctx, s.db, id) }
+	record, err := lookup()
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return record, false, err
+	}
+	source := generateRawMessageID(ctx, s.kvrocksClient)
+	projection, record := newMemoryTaskPair(id, memoryID, source, memoryNow())
+	record.Kind, record.State = entity.MemoryTaskKindRaw, entity.MemoryTaskStatePreparing
+	record.Input, _, err = s.buildMemoryRawTaskInput(ctx, memoryID, source, msg, hash, ingest.WriteTranscript, ingest.TranscriptWindowChars, ingest.WriteTopics)
+	if err != nil {
+		return nil, false, err
+	}
+	err = s.insertMemoryTask(ctx, projection, record)
+	if dao.IsDuplicateKeyErr(err) {
+		record, err = lookup()
+		return record, false, err
+	}
+	return record, err == nil, err
 }
 
 // resolveMemoryTenant caches both tenant IDs and the default-lane fallback
@@ -481,15 +413,6 @@ func (s *MemoryMessageService) ReconcileMemoryTasks(ctx context.Context, limit i
 	for _, task := range tasks {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return errors.Join(reconcileErr, ctxErr)
-		}
-		if task.State == entity.MemoryTaskStatePreparing {
-			ready, err := s.recoverMemorySource(ctx, task, tenantByMemory)
-			if err != nil {
-				reconcileErr = errors.Join(reconcileErr, fmt.Errorf("memory: check source for %s: %w", task.TaskID, err))
-			}
-			if !ready {
-				continue
-			}
 		}
 		tenantID := s.resolveMemoryTenant(ctx, task.MemoryID, tenantByMemory)
 		if err = publishMemoryTaskWakeup(ctx, s.taskPublisher, s.tierResolver, tenantID, task.TaskID); err != nil {
@@ -574,10 +497,9 @@ func (s *MemoryMessageService) ReconcileMemoryConsolidations(ctx context.Context
 	return reconcileErr
 }
 
-// generateRawMessageID returns the Redis auto-increment id used by the Python
-// side (`REDIS_CONN.generate_auto_increment_id(namespace="memory")`). When kv
-// is nil it falls back to a wall-clock id, so callers that do not configure a
-// kvrocks client (local/test paths) still produce a unique-enough id. The
+// generateRawMessageID returns the kvrocks auto-increment id for namespace
+// "memory". When kv is nil it falls back to a wall-clock id, so callers without
+// a configured kvrocks client (local/test paths) still produce a unique-enough id. The
 // client is passed in explicitly rather than read from a package global, which
 // keeps the memory module free of mutable package-level state and its init race.
 func generateRawMessageID(ctx context.Context, kv *kvrocks.Client) int64 {
@@ -587,129 +509,6 @@ func generateRawMessageID(ctx context.Context, kv *kvrocks.Client) int64 {
 		}
 	}
 	return time.Now().UnixNano()
-}
-
-// buildRawMessage constructs the raw_message envelope that gets
-// passed to embed_and_save (and persisted in the message table
-// for the async extractor to read). Only logical message fields
-// are set here, mirroring Python queue_save_to_memory_task; the
-// doc engine maps them to storage fields at insert time
-// (Elasticsearch tokenizes content before write, Infinity
-// tokenizes on save).
-func buildRawMessage(
-	rawMessageID int64,
-	memoryID string,
-	msg MemoryMessage,
-) map[string]any {
-	// A batched session keeps every turn's own timestamp in the stored content,
-	// so the raw row stays readable and a re-extraction anchors the same way the
-	// first pass did.
-	content := renderTranscript(msg.turns())
-	// valid_at is stamped as server-local wall clock, not UTC. A turn that says
-	// when it happened keeps its own time so imported history lands in the right
-	// window; only a live turn falls back to the moment it was written. A batch
-	// is anchored to its newest turn.
-	now := memoryReferenceTime(msg)
-	validAt := now.Format(memoryTimeLayout)
-	return map[string]any{
-		"message_id":   rawMessageID,
-		"message_type": "raw",
-		"source_id":    0,
-		"memory_id":    memoryID,
-		"user_id":      msg.UserID,
-		"agent_id":     msg.AgentID,
-		"session_id":   msg.SessionID,
-		"content":      content,
-		"valid_at":     validAt,
-		// A raw turn is mentioned and valid at the same instant, so the reading
-		// side can treat every row uniformly.
-		"mentioned_at": validAt,
-		"invalid_at":   nil,
-		"forget_at":    nil,
-		"status":       true,
-		// A raw turn is valid from the moment it happened and never expires, so
-		// the windowing pass can find it by time like any other row.
-		"valid_at_flt":   float64(now.Unix()),
-		"invalid_at_flt": float64(memoryOpenEndEpochSeconds),
-	}
-}
-
-// memorySourcePreparationKey identifies extraction tasks created under the
-// preparing protocol. Older pending tasks can predate their raw document.
-const memorySourcePreparationKey = "source_preparation"
-
-// buildMemoryTaskRecords constructs the UI projection and authoritative
-// execution record that are inserted atomically before publishing a wake-up.
-func buildMemoryTaskRecords(rawMessageID int64, memoryID string, msg MemoryMessage) (*entity.Task, *entity.MemoryTask) {
-	taskID := newUUIDString()
-	progressMsg := ""
-	digest := fmt.Sprintf("%d", rawMessageID)
-	beginAt := memoryNow()
-	task := &entity.Task{
-		ID:          taskID,
-		DocID:       memoryID,
-		TaskType:    common.TaskTypeMemory,
-		Progress:    0,
-		ProgressMsg: &progressMsg,
-		BeginAt:     &beginAt,
-		Digest:      &digest,
-	}
-	clock := msg.lastTurnAt()
-	if !clock.valid {
-		clock.at = memoryNow()
-	}
-	input := entity.JSONMap{
-		memorySourcePreparationKey: true,
-		"user_id":                  msg.UserID,
-		"agent_id":                 msg.AgentID,
-		"session_id":               msg.SessionID,
-		"user_input":               msg.UserInput,
-		"agent_response":           msg.AgentResponse,
-		// The extraction worker resolves relative dates against this value.
-		// A turn that says when it happened must carry that time through,
-		// otherwise an imported 2024 turn is extracted against today's clock
-		// and every "March 29" comes back as the current year.
-		"conversation_at": clock.at.In(time.Local).Format(memoryTimeLayout),
-	}
-	if clock.original != "" {
-		input["original_conversation_at"] = clock.original
-	} else {
-		input["conversation_at_unix"] = clock.at.Unix()
-	}
-	// A session batch travels with the task: the worker extracts the turns as one
-	// conversation, which is what lets a later turn refine an earlier one instead
-	// of producing two unrelated facts.
-	// Any turn list travels as `turns`, including a one-element messages array:
-	// for that payload shape the top-level user_input / agent_response are
-	// empty, so requiring more than one turn dropped the only turn the caller
-	// sent and extraction saw an empty conversation.
-	if turns := msg.turns(); len(turns) > 0 {
-		encoded := make([]map[string]any, 0, len(turns))
-		for _, turn := range turns {
-			turnInput := map[string]any{
-				"user_input":      turn.UserInput,
-				"agent_response":  turn.AgentResponse,
-				"conversation_at": turn.CreatedAt,
-			}
-			if turn.OriginalConversationAt != "" {
-				turnInput["original_conversation_at"] = turn.OriginalConversationAt
-			}
-			encoded = append(encoded, turnInput)
-		}
-		input["turns"] = encoded
-	}
-	expires := beginAt.Add(memoryTaskLeaseTTL)
-	memoryTask := &entity.MemoryTask{
-		TaskID:         taskID,
-		MemoryID:       memoryID,
-		SourceID:       rawMessageID,
-		Input:          input,
-		State:          entity.MemoryTaskStatePreparing,
-		LeaseOwner:     newUUIDString(),
-		LeaseExpiresAt: &expires,
-		LastError:      "",
-	}
-	return task, memoryTask
 }
 
 // embedAndSaveMessages embeds every message's content with the memory's
@@ -753,7 +552,7 @@ func (s *MemoryMessageService) embedAndSaveMessagesWithVectors(ctx context.Conte
 			}
 			// Embed inside the model's window: memory contents are caller-supplied and
 			// unbounded, and the provider answers 400/20015 instead of truncating them.
-			embeds, invErr := embeddingModel.Embed(ctx, models.EmbedRequest{Texts: contents}, &models.EmbeddingConfig{Dimension: 0}, nil)
+			embeds, invErr := embeddingModel.Embed(ctx, models.EmbedRequest{Texts: contents}, &models.EmbeddingConfig{Dimension: 0}, nil, models.ModelCallTaskMemoryEmbedding)
 			if invErr != nil {
 				return fmt.Errorf("embed model: %w", invErr)
 			}
@@ -817,9 +616,7 @@ func (s *MemoryMessageService) insertMemoryTask(ctx context.Context, task *entit
 	return s.memoryTaskDAO.CreateWithTask(ctx, s.memories.db, task, memoryTask)
 }
 
-// newUUIDString is a thin wrapper so we can swap in a real UUID
-// generator later without changing call sites. Avoids an
-// import-cycle with internal/uuid at the package boundary.
+// newUUIDString returns a new 32-character hex identifier.
 func newUUIDString() string {
 	return common.GenerateUUID()
 }

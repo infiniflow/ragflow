@@ -47,6 +47,9 @@ type Pipeline struct {
 	runID      string // ingestion run identity (pipeline operation log id)
 	documentID string // owning document; numeric progress is mirrored back to
 	// the document table for existing status projections.
+	terminalIDs       []string
+	terminalTokenizer bool
+
 	canvas  *canvas.Canvas
 	tracker *canvas.RunTracker       // optional injected; nil -> resolve at Run
 	kv      *kvrocks.Client          // optional; nil -> no tracker fallback (unit/test runs)
@@ -137,12 +140,19 @@ func NewPipelineFromDSL(dsl []byte, taskID string, opts ...PipelineOption) (*Pip
 	if err != nil {
 		return nil, fmt.Errorf("pipeline: decode canvas DSL: %w", err)
 	}
+	// Canvas skips non-object nodes. A pipeline must reject a partial graph.
+	if raw, _ := canvasDSL["components"].(map[string]any); len(raw) != len(cnv.Components) {
+		return nil, errors.New("pipeline: invalid component in canvas DSL")
+	}
 	if err := ValidatePipeline(cnv); err != nil {
 		return nil, err
 	}
+	terminalIDs, terminalTokenizer := resolveTerminals(cnv.Components)
 	p := &Pipeline{
-		taskID: taskID,
-		canvas: cnv,
+		terminalIDs:       terminalIDs,
+		terminalTokenizer: terminalTokenizer,
+		taskID:            taskID,
+		canvas:            cnv,
 	}
 	for _, o := range opts {
 		o(p)
@@ -195,6 +205,21 @@ func ValidatePipelineDSL(dsl map[string]any) error {
 		return fmt.Errorf("pipeline validation error: at most 1 Extractor component is allowed, found %d", extractorCount)
 	}
 	return nil
+}
+
+// HasTerminalTokenizer identifies a single final Tokenizer whose vectors are
+// consumed only by the document index writer. Intermediate consumers need
+// the actual vectors in their component inputs.
+func (p *Pipeline) HasTerminalTokenizer() bool {
+	return p.terminalTokenizer
+}
+
+// ExtractPayload selects the output of the terminal resolved at compile time.
+func (p *Pipeline) ExtractPayload(out map[string]any) (map[string]any, error) {
+	if out == nil {
+		return nil, nil
+	}
+	return extractPayload(p.terminalIDs, out)
 }
 
 // WithComponentFactory installs an instance-scoped factory override for this

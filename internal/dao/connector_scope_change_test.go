@@ -30,7 +30,7 @@ var scopeChangeDB *gorm.DB
 
 func setupScopeChangeDB(t *testing.T, source string) *entity.SyncLogs {
 	t.Helper()
-	db := setupConnectorTestDB(t)
+	db := ScopeConnectorForTest.SetupConnectorDatabase(t)
 	scopeChangeDB = db
 	if err := db.AutoMigrate(&entity.SyncLogs{}, &entity.Knowledgebase{}, &entity.User{}); err != nil {
 		t.Fatalf("migrate: %v", err)
@@ -74,7 +74,7 @@ func taskWindow(task entity.SyncLogs) (string, bool) {
 
 func TestScheduleConnectorTasksFromBeginningIgnoresPreviousWaterline(t *testing.T) {
 	setupScopeChangeDB(t, "confluence")
-	ids, err := NewConnectorDAO().ScheduleConnectorTasksFromBeginning(context.Background(), scopeChangeDB, "conn-1")
+	ids, err := ScopeConnectorForTest.ScheduleConnectorTasksFromBeginning(context.Background(), scopeChangeDB, "conn-1")
 	if err != nil {
 		t.Fatalf("schedule: %v", err)
 	}
@@ -90,7 +90,7 @@ func TestScheduleConnectorTasksFromBeginningIgnoresPreviousWaterline(t *testing.
 
 func TestScheduleConnectorTasksKeepsWaterlineWithoutScopeChange(t *testing.T) {
 	setupScopeChangeDB(t, "confluence")
-	ids, err := NewConnectorDAO().ScheduleConnectorTasks(context.Background(), scopeChangeDB, "conn-1")
+	ids, err := ScopeConnectorForTest.ScheduleConnectorTasks(context.Background(), scopeChangeDB, "conn-1")
 	if err != nil {
 		t.Fatalf("schedule: %v", err)
 	}
@@ -116,7 +116,7 @@ func TestScheduleConnectorTasksRestartsUnfinishedFullSync(t *testing.T) {
 			if err := scopeChangeDB.Model(&entity.SyncLogs{}).Where("id = ?", "full-2").UpdateColumn("create_time", later).Error; err != nil {
 				t.Fatalf("stamp full sync: %v", err)
 			}
-			ids, err := NewConnectorDAO().ScheduleConnectorTasks(context.Background(), scopeChangeDB, "conn-1")
+			ids, err := ScopeConnectorForTest.ScheduleConnectorTasks(context.Background(), scopeChangeDB, "conn-1")
 			if err != nil {
 				t.Fatalf("schedule: %v", err)
 			}
@@ -143,7 +143,7 @@ func TestScheduleConnectorTasksIgnoresFullSyncCompletedLater(t *testing.T) {
 	if err := scopeChangeDB.Model(&entity.SyncLogs{}).Where("id = ?", "full-0").UpdateColumn("create_time", earlier).Error; err != nil {
 		t.Fatalf("stamp full sync: %v", err)
 	}
-	ids, err := NewConnectorDAO().ScheduleConnectorTasks(context.Background(), scopeChangeDB, "conn-1")
+	ids, err := ScopeConnectorForTest.ScheduleConnectorTasks(context.Background(), scopeChangeDB, "conn-1")
 	if err != nil {
 		t.Fatalf("schedule: %v", err)
 	}
@@ -178,7 +178,7 @@ func TestUpdateByIDComparesScopeAgainstLockedRevision(t *testing.T) {
 	// credentials). Under the revision lock it must compare against rev 2 (B),
 	// detect the scope change back to A, mark pending backfill, and clear
 	// previous per-dataset satisfaction.
-	if err := dao.UpdateByID(ctx, scopeChangeDB, "conn-1", map[string]any{
+	if err := ScopeConnectorForTest.UpdateByID(ctx, scopeChangeDB, "conn-1", map[string]any{
 		"config": entity.ConnectorConfig{
 			"wiki_base":  "https://wiki.example.com",
 			"index_mode": "page",
@@ -215,7 +215,7 @@ func TestUpdateByIDComparesScopeAgainstLockedRevision(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatalf("seed partial satisfaction: %v", err)
 	}
-	if err := dao.UpdateByID(ctx, scopeChangeDB, "conn-1", map[string]any{
+	if err := ScopeConnectorForTest.UpdateByID(ctx, scopeChangeDB, "conn-1", map[string]any{
 		"config": entity.ConnectorConfig{
 			"wiki_base":  "https://wiki.example.com",
 			"index_mode": "page",
@@ -283,7 +283,7 @@ func TestScheduleConnectorTasksPreservesConcurrentConfigUpdate(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = scopeChangeDB.Callback().Create().Remove(cbName) })
 
-	if _, err := dao.ScheduleConnectorTasks(ctx, scopeChangeDB, "conn-1"); err != nil {
+	if _, err := ScopeConnectorForTest.ScheduleConnectorTasks(ctx, scopeChangeDB, "conn-1"); err != nil {
 		t.Fatalf("ScheduleConnectorTasks: %v", err)
 	}
 	if !bumped {
@@ -467,7 +467,7 @@ func TestScheduleConnectorTasksHandlesClaimedTaskDuringPromotion(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = scopeChangeDB.Callback().Update().Remove(cbName) })
 
-	taskIDs, promotedIDs, err := connDAO.ScheduleConnectorTasksWithPromoted(ctx, scopeChangeDB, "conn-1")
+	taskIDs, promotedIDs, err := ScopeConnectorForTest.ScheduleConnectorTasksWithPromoted(ctx, scopeChangeDB, "conn-1")
 	if err != nil {
 		t.Fatalf("ScheduleConnectorTasksWithPromoted: %v", err)
 	}
@@ -529,7 +529,7 @@ func TestScheduleConnectorTasksTracksBackfillPerDataset(t *testing.T) {
 
 	// First schedule: kb-1 gets a full scan; kb-2 is running so marker stays
 	// with kb-1 recorded as satisfied.
-	ids, err := connDAO.ScheduleConnectorTasks(ctx, scopeChangeDB, "conn-1")
+	ids, err := ScopeConnectorForTest.ScheduleConnectorTasks(ctx, scopeChangeDB, "conn-1")
 	if err != nil {
 		t.Fatalf("first schedule: %v", err)
 	}
@@ -552,7 +552,7 @@ func TestScheduleConnectorTasksTracksBackfillPerDataset(t *testing.T) {
 
 	// Second schedule while kb-2 is still running: kb-1 must NOT be forced into
 	// another full scan.
-	ids, err = connDAO.ScheduleConnectorTasks(ctx, scopeChangeDB, "conn-1")
+	ids, err = ScopeConnectorForTest.ScheduleConnectorTasks(ctx, scopeChangeDB, "conn-1")
 	if err != nil {
 		t.Fatalf("second schedule: %v", err)
 	}
@@ -569,7 +569,7 @@ func TestScheduleConnectorTasksTracksBackfillPerDataset(t *testing.T) {
 	if err := scopeChangeDB.Model(&entity.SyncLogs{}).Where("id = ?", "run-kb2").Update("status", string(entity.TaskStatusCancel)).Error; err != nil {
 		t.Fatalf("cancel run-kb2: %v", err)
 	}
-	ids, err = connDAO.ScheduleConnectorTasks(ctx, scopeChangeDB, "conn-1")
+	ids, err = ScopeConnectorForTest.ScheduleConnectorTasks(ctx, scopeChangeDB, "conn-1")
 	if err != nil {
 		t.Fatalf("third schedule: %v", err)
 	}

@@ -26,7 +26,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/glebarez/sqlite"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 	"gorm.io/gorm"
@@ -621,15 +620,7 @@ const python027IngestionConfig = `{"auto_keywords":8,"layout_recognize":"plain t
 
 func openIngestionMigrationDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sqlDB, err := db.DB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = sqlDB.Close() })
+	db := testutil.OpenTestSQLite(t)
 	if err := db.AutoMigrate(
 		&entity.Knowledgebase{},
 		&entity.Document{},

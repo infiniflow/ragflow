@@ -17,6 +17,7 @@
 import Image, { AuthenticatedImg } from '@/components/image';
 import SvgIcon from '@/components/svg-icon';
 import { SafeImg } from '@/components/safe-img';
+import { CitationBadgeClassName } from '../markdown-content/reference-utils';
 import {
   MarkdownRemarkPlugins,
   MarkdownRemarkPluginsLite,
@@ -522,7 +523,7 @@ function MarkdownContent({
           return (
             <HoverCard key={`${String(chunkKey)}-${displayIndex}`}>
               <HoverCardTrigger>
-                <bdi className="text-text-secondary bg-bg-card rounded-2xl px-1 mx-1 text-nowrap inline-block">
+                <bdi className={CitationBadgeClassName}>
                   [{displayIndex + 1}]
                 </bdi>
               </HoverCardTrigger>

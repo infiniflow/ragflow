@@ -15,8 +15,10 @@
  */
 
 import { Operator } from '@/constants/agent';
+import { isAutomatioOperator } from './automatio-tool-name';
 import { isExaOperator } from './exa-tool-name';
 import { isGainflowOperator } from './gainflow-tool-name';
+import { isScrapeDoOperator } from './scrapedo-tool-name';
 import { isSerpWizOperator } from './serpwiz-tool-name';
 import { isTinyFishOperator } from './tinyfish-tool-name';
 
@@ -35,6 +37,9 @@ export function isOctenOperator(value: unknown): boolean {
 // TinyFish tool `tinyfish` or `tinyfish_search`); map them to the operator so
 // the editor opens the matching settings form.
 export function toolFormComponentName(name: string | undefined) {
+  if (isAutomatioOperator(name)) {
+    return Operator.AutomatioSearch;
+  }
   if (isExaOperator(name)) {
     return Operator.ExaSearch;
   }
@@ -46,6 +51,9 @@ export function toolFormComponentName(name: string | undefined) {
   }
   if (isOctenOperator(name)) {
     return Operator.OctenSearch;
+  }
+  if (isScrapeDoOperator(name)) {
+    return Operator.ScrapeDoExtract;
   }
   return isTinyFishOperator(name) ? Operator.TinyFishSearch : name;
 }

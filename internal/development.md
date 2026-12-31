@@ -72,12 +72,13 @@ sudo ln -s /usr/bin/ld.lld-20 /usr/bin/ld.lld
 
 ### 1.2 Install Go
 
+Check the `go` directive in [go.mod](../go.mod) for the minimum Go version. Follow the
+[Go installation instructions](https://go.dev/doc/install) for your operating system
+and CPU architecture.
+
+From the repository root, verify the active toolchain:
+
 ```shell
-wget https://go.dev/dl/go1.25.4.linux-amd64.tar.gz
-sudo rm -rf /usr/local/go
-sudo tar -C /usr/local -xzf go1.25.4.linux-amd64.tar.gz
-echo 'export PATH=$PATH:/usr/local/go/bin' >> ~/.bashrc
-source ~/.bashrc
 go version
 ```
 
@@ -149,7 +150,7 @@ The image contains Go DeepDoc weights, tokenizer assets, and the BPE table. Deep
 >   # System libs mirror setup_cgo_env in build.sh for darwin: the frameworks are
 >   # required by ONNX Runtime's Core ML / system integrations, and -liconv /
 >   # -lresolv back the string/network code paths the static archive references.
->   SYS_LIBS="-framework CoreGraphics -framework CoreFoundation \
+>   SYS_LIBS="-Wl,-no_compact_unwind -framework CoreGraphics -framework CoreFoundation \
 >     -framework Security -framework SystemConfiguration \
 >     -framework Foundation \
 >     -liconv -lresolv -lm -lpthread -ldl -lutil -lc -lc++"

@@ -18,9 +18,12 @@ package service
 
 import (
 	"context"
+	"time"
 
 	"gorm.io/gorm"
 
+	"ragflow/internal/common"
+	"ragflow/internal/entity"
 	syncerconnector "ragflow/internal/syncer/connector"
 )
 
@@ -56,4 +59,26 @@ func SyncIdentityPolicyFromContext(ctx context.Context) SyncIdentityPolicy {
 // calling the sink.
 type UnchangedSkipper interface {
 	CanSkipUnchanged(sourceDocument syncerconnector.SourceDocument, resolved ResolvedDocumentID) bool
+}
+
+// SyncFailedParseRetryCooldown bounds how often an unchanged document whose last
+// parse failed is re-enqueued by a sync scan. A permanently broken file must not
+// be re-parsed on every scan or watcher tick, while a transient failure still
+// recovers without the user editing the file.
+const SyncFailedParseRetryCooldown = time.Minute
+
+// ShouldRetryFailedParse reports whether an unchanged document's latest
+// ingestion task is FAILED and its retry cooldown has elapsed. update_time is
+// preferred over update_date because update_date is truncated to the second.
+func ShouldRetryFailedParse(task *entity.IngestionTask, now time.Time) bool {
+	if task == nil || task.Status != common.FAILED {
+		return false
+	}
+	if task.UpdateTime != nil {
+		return now.Sub(time.UnixMilli(*task.UpdateTime)) >= SyncFailedParseRetryCooldown
+	}
+	if task.UpdateDate != nil {
+		return now.Sub(*task.UpdateDate) >= SyncFailedParseRetryCooldown
+	}
+	return true
 }

@@ -26,11 +26,11 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
+
 	"ragflow/internal/common"
 	"ragflow/internal/engine/internal/esoscommon"
 	"ragflow/internal/server/config"
-	"ragflow/internal/utility"
+
 	"time"
 
 	"github.com/cenkalti/backoff/v5"
@@ -41,8 +41,22 @@ import (
 // Engine is the Elasticsearch engine implementation
 type Engine struct {
 	esoscommon.ChunkResults
-	client *elasticsearch.Client
-	config *config.ElasticsearchConfig
+	esoscommon.ChunkWalker
+	chunkMappings esoscommon.ChunkMappings
+	client        *elasticsearch.Client
+	config        *config.ElasticsearchConfig
+}
+
+func newEngineWithClient(client *elasticsearch.Client, cfg *config.ElasticsearchConfig) *Engine {
+	return &Engine{
+		ChunkWalker: esoscommon.ChunkWalker{
+			Perform:         client.Perform,
+			BuildQuery:      buildBoolQueryFromCondition,
+			AddVectorFields: addVectorFields,
+		},
+		client: client,
+		config: cfg,
+	}
 }
 
 // NewEngine creates an Elasticsearch engine
@@ -80,10 +94,7 @@ func NewEngine(ctx context.Context, esConfig config.ElasticsearchConfig) (*Engin
 	newCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	engine := &Engine{
-		client: client,
-		config: &esConfig,
-	}
+	engine := newEngineWithClient(client, &esConfig)
 
 	// Create two index templates for different index types
 	// Template for chunk indices (ragflow_*) - priority 1
@@ -176,50 +187,11 @@ func (e *Engine) Close() error {
 // CreateIndexTemplate creates an index template with the specified mapping
 // The template will be automatically applied to any new index matching the pattern
 func (e *Engine) CreateIndexTemplate(ctx context.Context, templateName, indexPattern, mappingFileName string, priority ...int) error {
-	if templateName == "" || indexPattern == "" {
-		return fmt.Errorf("template name and index pattern cannot be empty")
-	}
-
-	p := 1
-	if len(priority) > 0 {
-		p = priority[0]
-	}
-
-	if mappingFileName == "" {
-		mappingFileName = "mapping.json"
-	}
-
-	mappingPath, err := utility.FindConfFileInProject(mappingFileName)
+	body, err := esoscommon.BuildIndexTemplate(templateName, indexPattern, mappingFileName, "mapping.json", priority...)
 	if err != nil {
 		return err
 	}
-
-	// Read mapping from file
-	data, err := os.ReadFile(*mappingPath)
-	if err != nil {
-		return fmt.Errorf("failed to read mapping file %q: %w", *mappingPath, err)
-	}
-
-	var mapping map[string]interface{}
-	if err = json.Unmarshal(data, &mapping); err != nil {
-		return fmt.Errorf("failed to parse mapping file %q: %w", *mappingPath, err)
-	}
-
-	// Separate settings and mappings from the mapping file
-	templateSettings := mapping["settings"]
-	templateMappings := mapping["mappings"]
-
-	// Build template body with proper structure
-	templateBody := map[string]interface{}{
-		"index_patterns": []string{indexPattern},
-		"priority":       p, // Configurable priority to override existing templates
-		"template": map[string]interface{}{
-			"settings": templateSettings,
-			"mappings": templateMappings,
-		},
-	}
-
-	templateBytes, err := json.Marshal(templateBody)
+	templateBytes, err := json.Marshal(body)
 	if err != nil {
 		return fmt.Errorf("failed to marshal template: %w", err)
 	}

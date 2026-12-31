@@ -19,11 +19,14 @@ package tool
 import (
 	"encoding/json"
 	"math"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/dao"
+	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/permission"
 	"ragflow/internal/testutil"
@@ -159,6 +162,19 @@ func TestAgenticSearchKeywordWeights(t *testing.T) {
 	}
 }
 
+func publishSingleSearchReference(t *testing.T, evidence *SearchEvidence, state *runtime.CanvasState, chunkID, docID string) map[string]any {
+	t.Helper()
+	evidence.Publish(state, map[string]bool{chunkID: true})
+	chunks := state.GetRetrievalChunks()
+	if len(chunks) != 1 || chunks[0]["id"] != chunkID {
+		t.Fatalf("expected a single reference for %s, got %v", chunkID, chunks)
+	}
+	if docs := state.GetRetrievalDocAggs(); len(docs) != 1 || docs[docID]["count"] != 1 {
+		t.Errorf("expected one reference to document %s, got %v", docID, docs)
+	}
+	return chunks[0]
+}
+
 func TestAgenticSearchReferences(t *testing.T) {
 	previous := GetRetrievalService()
 	t.Cleanup(func() { SetRetrievalService(previous) })
@@ -189,14 +205,9 @@ func TestAgenticSearchReferences(t *testing.T) {
 			if hits := evidence.Chunks(); len(hits) != 1 || hits[0].ID != "c1" {
 				t.Fatalf("grounding candidates = %v", hits)
 			}
-			evidence.Publish(state, map[string]bool{"c1": true})
-			chunks := state.GetRetrievalChunks()
-			if len(chunks) != 1 || chunks[0]["id"] != "c1" || chunks[0]["dataset_id"] != "kb" || chunks[0]["content"] != want {
-				t.Errorf("reference chunks = %v", chunks)
-			}
-			docs := state.GetRetrievalDocAggs()
-			if len(docs) != 1 || docs["d1"]["count"] != 1 {
-				t.Errorf("reference documents = %v", docs)
+			chunk := publishSingleSearchReference(t, evidence, state, "c1", "d1")
+			if chunk["dataset_id"] != "kb" || chunk["content"] != want {
+				t.Errorf("reference chunk = %v", chunk)
 			}
 			if plain, err := search.InvokableRun(ctx, args); err != nil || plain != out {
 				t.Errorf("without canvas state: output = %s, err = %v", plain, err)
@@ -282,6 +293,65 @@ func TestAgenticSearchReferencesKeepDistinctExcerpts(t *testing.T) {
 	run(hits, "")
 	if got := hits.Chunks(); len(got) != 1 || !strings.Contains(got[0].Content, "*Gate* 7") || !strings.Contains(got[0].Content, content) {
 		t.Errorf("lost query-specific image evidence: %v", got)
+	}
+}
+
+func TestAgenticSearchImageRanks(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		first, second []entity.ChunkImageRef
+		want          []entity.ChunkImageRef
+	}{
+		{
+			name:   "later match",
+			first:  []entity.ChunkImageRef{{ImageID: "a"}, {ImageID: "b", TextOffset: 5}},
+			second: []entity.ChunkImageRef{{ImageID: "a"}, {ImageID: "b", MatchRank: 1}},
+			want:   []entity.ChunkImageRef{{ImageID: "a"}, {ImageID: "b", TextOffset: 5, MatchRank: 1}},
+		},
+		{
+			name:   "different matches",
+			first:  []entity.ChunkImageRef{{ImageID: "a", MatchRank: 2}, {ImageID: "b", MatchRank: 1}},
+			second: []entity.ChunkImageRef{{ImageID: "c", MatchRank: 2}, {ImageID: "a", MatchRank: 1}},
+			want:   []entity.ChunkImageRef{{ImageID: "a", MatchRank: 1}, {ImageID: "b", MatchRank: 1}, {ImageID: "c", MatchRank: 2}},
+		},
+		{
+			name:   "reverse order",
+			first:  []entity.ChunkImageRef{{ImageID: "c", MatchRank: 2}, {ImageID: "a", MatchRank: 1}},
+			second: []entity.ChunkImageRef{{ImageID: "a", MatchRank: 2}, {ImageID: "b", MatchRank: 1}},
+			want:   []entity.ChunkImageRef{{ImageID: "c", MatchRank: 2}, {ImageID: "a", MatchRank: 1}, {ImageID: "b", MatchRank: 1}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			evidence := &SearchEvidence{}
+			first := RetrievalChunk{ID: "c1", DocumentID: "d1", DocumentName: "Guide", Content: "Route", Score: 0.6, ImageRefs: tc.first}
+			before := slices.Clone(tc.first)
+			evidence.add([]RetrievalChunk{{ID: "other", Content: "Uncited"}, first}, nil)
+			snapshot := evidence.Chunks()
+			// Identical excerpts can still carry different image matches.
+			second := first
+			second.ImageRefs = tc.second
+			second.Score = 0.9
+			evidence.add([]RetrievalChunk{second}, nil)
+			if !reflect.DeepEqual(snapshot[1].ImageRefs, before) || !reflect.DeepEqual(first.ImageRefs, before) {
+				t.Fatal("previous image references changed")
+			}
+			if hits := evidence.Chunks(); len(hits) != 2 || len(hits[0].ImageRefs) != 0 || !reflect.DeepEqual(hits[1].ImageRefs, tc.want) {
+				t.Errorf("search candidates = %+v", hits)
+			}
+
+			state := runtime.NewCanvasState("run", "session")
+			evidence.Publish(state, nil)
+			if state.GetRetrievalReference() != nil {
+				t.Fatal("published uncited images")
+			}
+			chunk := publishSingleSearchReference(t, evidence, state, "c1", "d1")
+			if chunk["content"] != "Route" || chunk["similarity"] != first.Score {
+				t.Fatalf("published chunk = %+v", chunk)
+			}
+			if got := entity.DecodeChunkImageRefs(chunk); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("published images = %+v, want %+v", got, tc.want)
+			}
+		})
 	}
 }
 

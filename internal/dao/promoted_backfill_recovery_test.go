@@ -39,7 +39,7 @@ func TestScheduleRestartsCanceledPromotedTaskWithOlderCreateTime(t *testing.T) {
 	if err := scopeChangeDB.Model(&entity.SyncLogs{}).Where("id = ?", "old-fail").UpdateColumn("create_time", earlier).Error; err != nil {
 		t.Fatalf("stamp failed task: %v", err)
 	}
-	if err := NewConnectorDAO().ResumeFailedSyncTask(context.Background(), scopeChangeDB, "conn-1", "kb-1", "old-fail"); err != nil {
+	if err := ScopeConnectorForTest.ResumeFailedSyncTask(context.Background(), scopeChangeDB, "conn-1", "kb-1", "old-fail"); err != nil {
 		t.Fatalf("resume: %v", err)
 	}
 
@@ -47,7 +47,7 @@ func TestScheduleRestartsCanceledPromotedTaskWithOlderCreateTime(t *testing.T) {
 	if err := scopeChangeDB.Model(&entity.Connector{}).Where("id = ?", "conn-1").Update("config", entity.ConnectorConfig{"index_mode": "page", "page_id": "B", "pending_full_backfill": true}).Error; err != nil {
 		t.Fatalf("set marker: %v", err)
 	}
-	_, promoted, err := NewConnectorDAO().ScheduleConnectorTasksWithPromoted(context.Background(), scopeChangeDB, "conn-1")
+	_, promoted, err := ScopeConnectorForTest.ScheduleConnectorTasksWithPromoted(context.Background(), scopeChangeDB, "conn-1")
 	if err != nil {
 		t.Fatalf("schedule promote: %v", err)
 	}
@@ -58,7 +58,7 @@ func TestScheduleRestartsCanceledPromotedTaskWithOlderCreateTime(t *testing.T) {
 	if err := scopeChangeDB.Model(&entity.SyncLogs{}).Where("id = ?", "old-fail").Update("status", string(entity.TaskStatusCancel)).Error; err != nil {
 		t.Fatalf("cancel: %v", err)
 	}
-	ids, err := NewConnectorDAO().ScheduleConnectorTasks(context.Background(), scopeChangeDB, "conn-1")
+	ids, err := ScopeConnectorForTest.ScheduleConnectorTasks(context.Background(), scopeChangeDB, "conn-1")
 	if err != nil {
 		t.Fatalf("reschedule: %v", err)
 	}
