@@ -141,6 +141,7 @@ func NewRouter(
 // Setup setup routes
 func (r *Router) Setup(engine *gin.Engine) {
 	engine.Use(requestBodyLimitMiddleware())
+	engine.Use(common.MultipartFormCleanup())
 	SetupEERouter(engine)
 
 	// Mark all responses from Go with a header for debugging.
