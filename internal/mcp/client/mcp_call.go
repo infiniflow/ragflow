@@ -148,9 +148,10 @@ func callToolStreamableHTTP(ctx context.Context, endpoint string, headers map[st
 		return nil, err
 	}
 
-	var argsAny any
+	// Validate without decoding numbers into float64, which can round large IDs.
+	var arguments json.RawMessage
 	if len(args) > 0 {
-		if err = json.Unmarshal(args, &argsAny); err != nil {
+		if err = json.Unmarshal(args, &arguments); err != nil {
 			return nil, fmt.Errorf("mcp tools/call: arguments are not valid JSON: %w", err)
 		}
 	}
@@ -160,7 +161,7 @@ func callToolStreamableHTTP(ctx context.Context, endpoint string, headers map[st
 		Method:  "tools/call",
 		Params: map[string]any{
 			"name":      toolName,
-			"arguments": argsAny,
+			"arguments": arguments,
 		},
 	}, true)
 	if err != nil {

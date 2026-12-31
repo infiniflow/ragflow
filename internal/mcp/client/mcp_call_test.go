@@ -23,6 +23,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -144,9 +145,18 @@ func TestCallTool_StreamableHTTP(t *testing.T) {
 			http.Error(w, "unexpected method", http.StatusMethodNotAllowed)
 			return
 		}
-		body, _ := io.ReadAll(r.Body)
-		var req jsonRPCRequest
-		_ = json.Unmarshal(body, &req)
+		var req struct {
+			Method string `json:"method"`
+			Params struct {
+				Arguments struct {
+					OrderIDs []int64 `json:"order_ids"`
+				} `json:"arguments"`
+			} `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
 		recordRequest(req.Method)
 		w.Header().Set("Content-Type", "application/json")
 		// First call (initialize) returns a session id.
@@ -160,6 +170,9 @@ func TestCallTool_StreamableHTTP(t *testing.T) {
 		}
 		// tools/call returns the canned result.
 		if req.Method == "tools/call" {
+			if got, want := req.Params.Arguments.OrderIDs, []int64{9007199254740992, 9007199254740993}; !slices.Equal(got, want) {
+				t.Errorf("order_ids=%v, want %v", got, want)
+			}
 			_, _ = w.Write([]byte(`{
 				"jsonrpc":"2.0","id":2,
 				"result":{"content":[{"type":"text","text":"hello from mcp"}],"isError":false}
@@ -175,7 +188,7 @@ func TestCallTool_StreamableHTTP(t *testing.T) {
 		URL:        srv.URL,
 		ServerType: TransportStreamableHTTP,
 		ToolName:   "echo",
-		Arguments:  json.RawMessage(`{"msg":"hi"}`),
+		Arguments:  json.RawMessage(`{"order_ids":[9007199254740992,9007199254740993]}`),
 		Headers: map[string]string{
 			"${header_name}": "Bearer ${token}",
 			sessionHeader:    "stale-session",
