@@ -17,9 +17,11 @@
 package models
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -36,11 +38,49 @@ func withSSRFBypass(t *testing.T) {
 	t.Setenv(common.EnvAllowAnyHost, "true")
 }
 
+// assertProviderRequest checks the test API key and the headers a provider
+// sends on every request.
+func assertProviderRequest(t *testing.T, r *http.Request, headers map[string]string) {
+	t.Helper()
+	if got, want := r.Header.Get("Authorization"), "Bearer "+testAPIKey; got != want {
+		t.Errorf("%s: Authorization=%q, want %q", r.URL.Path, got, want)
+	}
+	for header, want := range headers {
+		if got := r.Header.Get(header); got != want {
+			t.Errorf("%s: %s=%q, want %q", r.URL.Path, header, got, want)
+		}
+	}
+}
+
+// assertListedModels compares a model list entry by entry.
+func assertListedModels(t *testing.T, got, want []ListModelResponse) {
+	t.Helper()
+	if names, wantNames := joinModelNames(got, ","), joinModelNames(want, ","); names != wantNames {
+		t.Fatalf("models=%s, want %s", names, wantNames)
+	}
+	for i, model := range got {
+		if !reflect.DeepEqual(model, want[i]) {
+			fields, _ := json.Marshal(model)
+			t.Errorf("%s: %s inferred=%t", model.Name, fields, model.ModelTypesInferred)
+		}
+	}
+}
+
 func newStaticBodyServer(t *testing.T, body string) *httptest.Server {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	return newStaticServer(t, "/", http.StatusOK, body)
+}
+
+// newStaticServer gives every request that matches the pattern the same answer.
+// Other requests are not found.
+func newStaticServer(t *testing.T, pattern string, status int, body string) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc(pattern, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
 		_, _ = io.WriteString(w, body)
-	}))
+	})
+	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	return server
 }

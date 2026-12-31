@@ -16,10 +16,7 @@
 
 package models
 
-import (
-	"context"
-	"net/http"
-)
+import "context"
 
 // radeonCloudSource is sent as X-Source on every request so Radeon Cloud can
 // attribute traffic to RAGFlow.
@@ -38,14 +35,9 @@ type RadeonCloudModel struct {
 
 // NewRadeonCloudModel creates a Radeon Cloud model driver.
 func NewRadeonCloudModel(baseURL map[string]string, urlSuffix URLSuffix) *RadeonCloudModel {
-	model := NewOpenAIAPICompatibleModel(baseURL, urlSuffix)
-	model.baseModel.AllowEmptyAPIKey = false
-	model.baseModel.requestHeaders = setRadeonCloudSource
-	return &RadeonCloudModel{OpenAIAPICompatibleModel: model}
-}
-
-func setRadeonCloudSource(req *http.Request) {
-	req.Header.Set("X-Source", radeonCloudSource)
+	return &RadeonCloudModel{
+		OpenAIAPICompatibleModel: newAttributedCompatibleModel(baseURL, urlSuffix, "X-Source", radeonCloudSource),
+	}
 }
 
 // Name returns the provider name.
