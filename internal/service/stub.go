@@ -552,6 +552,8 @@ func lockDatasetForDocumentIngestion(context.Context, *gorm.DB, string) error { 
 
 func CheckDatasetReembedding(context.Context, *gorm.DB, string) error { return nil }
 
+func RejectDatasetWriteDuringOwnershipTransfer(context.Context, *gorm.DB, string) error { return nil }
+
 func deleteUserBotExecutionAccessEE(context.Context, *gorm.DB, []string, []string, []string) error {
 	return nil
 }

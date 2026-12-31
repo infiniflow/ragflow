@@ -130,6 +130,7 @@ def test_sdk_propagates_api_error(sdk, document, monkeypatch, operation):
             "rerank_id": "reranker",
             "keyword": True,
             "cross_languages": ["English"],
+            "highlight": False,
             "metadata_condition": {"logic": "and", "conditions": []},
         },
     ],
@@ -187,6 +188,18 @@ def test_list_chunks_preserves_inline_image_links(sdk, document, monkeypatch):
     assert description.mom_id == parent.id
     assert ordinary.image_id == "preview"
     assert {"image_refs", "source_image_id", "mom_id", "matched_image_descriptions"}.isdisjoint(ordinary.to_json())
+
+
+def test_retrieve_preserves_highlights_separately_from_content(sdk, monkeypatch):
+    chunks = [{"id": "hit", "content": "whole passage", "highlight": "<em>passage</em>"}, {"id": "other"}]
+    post = Mock(return_value=response({"code": 0, "data": {"chunks": chunks}}))
+    monkeypatch.setattr(sdk, "post", post)
+
+    hit, other = sdk.retrieve(["dataset"], question="passage", highlight=True)
+    assert post.call_args.kwargs["json"]["highlight"] is True
+    assert hit.highlight == "<em>passage</em>"
+    assert hit.content == "whole passage"
+    assert not hasattr(other, "highlight")
 
 
 def test_retrieve_preserves_ranked_image_refs(sdk, monkeypatch):

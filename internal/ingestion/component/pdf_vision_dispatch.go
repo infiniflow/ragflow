@@ -192,7 +192,10 @@ func dispatchPDFBackend(ctx context.Context, db *gorm.DB, filename string, binar
 		}
 		// A soft backend (SoMark) with no tenant instance falls through.
 	}
-	vision := resolveVisionBackend(ctx, db, tenantID, setup)
+	vision, err := resolveVisionBackend(ctx, db, tenantID, setup)
+	if err != nil {
+		return parser.ParseResult{}, true, err
+	}
 	if vision == nil {
 		return parser.ParseResult{}, false, nil
 	}
@@ -1760,51 +1763,123 @@ func paddleOCRRequestTimeout(setup schema.ParserSetup, apiConfig *modelModule.AP
 // A composite selector carries the provider. A UUID must be resolved in its tenant.
 var selectedPDFOCRProvider = defaultSelectedPDFOCRProvider
 
-func defaultSelectedPDFOCRProvider(ctx context.Context, db *gorm.DB, tenantID, selector string) string {
-	selector = strings.TrimSpace(selector)
-	var name string
+func resolvePDFOCRSelector(ctx context.Context, db *gorm.DB, tenantID, selector string) (modelName, instanceName, providerName string, err error) {
 	if strings.Contains(selector, "@") {
-		_, _, provider, err := common.ParseCompositeModelName(selector)
-		if err != nil {
-			return ""
-		}
-		name = provider
-	} else {
-		if db == nil || tenantID == "" || selector == "" {
-			return ""
-		}
+		return common.ParseCompositeModelName(selector)
+	}
+	if db == nil || tenantID == "" || selector == "" {
+		return "", "", "", nil
+	}
+	if _, group := common.ParseGroupModelRef(selector); group {
 		resolved, err := resolveModelConfigByRef(ctx, db, tenantID, entity.ModelTypeOCR, selector)
 		if err != nil {
-			// A disabled whole-page OCR model still identifies its provider. Keep
-			// its reference out of generic VLM dispatch.
-			_, provider, lookupErr := lookupTenantModelForDispatch(ctx, db, tenantID, selector)
-			if lookupErr == nil {
-				return explicitPDFOCRProvider(modelModule.CatalogProviderName(provider.ProviderName))
-			}
-			return ""
+			return "", "", "", nil
 		}
-		name = resolved.driver.Name()
+		return "", "", resolved.driver.Name(), nil
+	}
+
+	// For a UUID, distinguish a successful non-OCR lookup from a failed one.
+	// Dispatch validates the active model and instance before using credentials.
+	model, provider, err := lookupTenantModelForDispatch(ctx, db, tenantID, selector)
+	if err != nil {
+		return "", "", "", fmt.Errorf("look up PDF model %q: %w", selector, err)
+	}
+	// A disabled whole-page OCR model must not fall through to generic VLM dispatch.
+	if !entity.ModelType(model.ModelType).Has(entity.ModelTypeOCR) && explicitPDFOCRProvider(modelModule.CatalogProviderName(provider.ProviderName)) == "" {
+		return "", "", "", nil
+	}
+	return "", "", provider.ProviderName, nil
+}
+
+func defaultSelectedPDFOCRProvider(ctx context.Context, db *gorm.DB, tenantID, selector string) (string, error) {
+	selector = strings.TrimSpace(selector)
+	modelName, instanceName, name, err := resolvePDFOCRSelector(ctx, db, tenantID, selector)
+	if err != nil {
+		return "", err
 	}
 	switch strings.ToLower(modelModule.CatalogProviderName(name)) {
 	case "mistral":
-		// Mistral also serves vision models. A UUID was already resolved as OCR.
+		// Mistral also serves vision models. A UUID already passed the OCR capability check.
 		if strings.Contains(selector, "@") && !modelModule.IsMistralOCRModelReference(selector) {
-			return ""
+			return "", nil
 		}
-		return "Mistral OCR"
+		return "Mistral OCR", nil
+	case "xinference":
+		if modelName != "" {
+			ocr, err := isXinferenceOCRDeployment(ctx, db, tenantID, name, instanceName, modelName)
+			if err != nil {
+				return "", fmt.Errorf("Xinference model %q capability lookup: %w", modelName, err)
+			}
+			if !ocr {
+				return "", nil
+			}
+		}
+		return "Xinference", nil
 	case "minicpm-ocr":
-		return "MiniCPM-OCR"
+		return "MiniCPM-OCR", nil
 	case "nace":
-		return "Nace"
+		return "Nace", nil
 	default:
-		return explicitPDFOCRProvider(name)
+		return explicitPDFOCRProvider(name), nil
 	}
+}
+
+// Xinference UIDs are local to an instance. A vision model can even be named
+// TeleOCR, so an enrolled model's capabilities take priority over the catalog.
+func isXinferenceOCRDeployment(ctx context.Context, db *gorm.DB, tenantID, providerName, instanceName, uid string) (bool, error) {
+	catalogOCR := strings.EqualFold(uid, "TeleOCR")
+	if db == nil || tenantID == "" {
+		return catalogOCR, nil
+	}
+	provider, err := getTenantModelProviderByName(ctx, db, tenantID, providerName)
+	if err != nil {
+		return false, err
+	}
+	instance, err := dao.NewTenantModelInstanceDAO().GetByProviderIDAndInstanceName(ctx, db, provider.ID, instanceName)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !strings.EqualFold(instance.Status, "active") {
+		return false, fmt.Errorf("model instance %q is disabled", instanceName)
+	}
+	models, err := dao.NewTenantModelDAO().GetModelsByProviderIDAndInstanceIDAndModelName(ctx, db, provider.ID, instance.ID, uid)
+	if err != nil {
+		return false, err
+	}
+	if len(models) == 0 {
+		return catalogOCR, nil
+	}
+	return classifyXinferenceOCREnrollment(uid, models)
+}
+
+func classifyXinferenceOCREnrollment(uid string, models []*entity.TenantModel) (bool, error) {
+	var disabledOCR, activeVision bool
+	for _, model := range models {
+		caps := entity.ModelType(model.ModelType)
+		if caps.Has(entity.ModelTypeOCR) {
+			if model.Status == "active" {
+				return true, nil
+			}
+			disabledOCR = true
+		}
+		if model.Status == "active" && caps.Has(entity.ModelTypeImage2Text) {
+			activeVision = true
+		}
+	}
+	// A disabled OCR enrollment must not reach the vision catalog fallback.
+	if disabledOCR && !activeVision {
+		return false, fmt.Errorf("model %q is disabled", uid)
+	}
+	return false, nil
 }
 
 func dispatchSelectedOCRPDF(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID, selector, provider string, setup schema.ParserSetup) (parser.ParseResult, error) {
 	var options *modelModule.OCRConfig
 	switch provider {
-	case "XiaomiOCR", "OvisOCR3", "Nace", "Mistral OCR":
+	case "XiaomiOCR", "OvisOCR3", "Nace", "Mistral OCR", "Xinference":
 		pages, err := utility.NormalizePDFPages(setup["pages"])
 		if err != nil {
 			return parser.ParseResult{}, fmt.Errorf("parser: %s pages: %w", provider, err)

@@ -26,7 +26,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"ragflow/internal/license"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -40,6 +40,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/license"
 	"ragflow/internal/permission"
 	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/service"
@@ -225,6 +226,8 @@ type fakeDocumentService struct {
 	uploadLocalKB          *entity.Knowledgebase
 	uploadLocalPath        string
 	uploadOverride         map[string]interface{}
+	uploadWebData          map[string]interface{}
+	uploadWebCalled        bool
 	ingestCode             common.ErrorCode
 	ingestErr              error
 	ingestUserID           string
@@ -260,6 +263,14 @@ type fakeDocumentService struct {
 	cancelAllRunStatuses []string
 	stopAllResult        map[string]interface{}
 	stopAllErr           error
+}
+
+type documentDAOListService struct {
+	*fakeDocumentService
+}
+
+func (documentDAOListService) ListDocumentsByDatasetIDWithOptions(ctx context.Context, opts dao.DocumentListOptions, _, _ int) ([]*entity.DocumentListItem, int64, error) {
+	return dao.NewDocumentDAO().ListByKBIDWithOptions(ctx, dao.DB, opts)
 }
 
 func TestMapDocumentListItemIncludesLatestIngestionEvent(t *testing.T) {
@@ -379,7 +390,7 @@ func (f *fakeDocumentService) ListDocuments(ctx context.Context, page, pageSize 
 func (f *fakeDocumentService) ListDocumentsByDatasetID(ctx context.Context, kbID, keywords string, page, pageSize int) ([]*entity.DocumentListItem, int64, error) {
 	return nil, 0, nil
 }
-func (f *fakeDocumentService) ListSourceDirectories(ctx context.Context, kbID, parentPath string) ([]document.SourceDirectory, error) {
+func (f *fakeDocumentService) ListSourceDirectories(ctx context.Context, kbID, parentPath string, _ *permission.QueryScope) ([]document.SourceDirectory, error) {
 	return nil, f.err
 }
 
@@ -473,6 +484,10 @@ func (f *fakeDocumentService) UploadLocalDocuments(ctx context.Context, kb *enti
 	return f.uploadLocalData, f.uploadLocalErrs
 }
 func (f *fakeDocumentService) UploadWebDocument(ctx context.Context, kb *entity.Knowledgebase, name, url string) (map[string]interface{}, common.ErrorCode, error) {
+	f.uploadWebCalled = true
+	if f.uploadWebData != nil {
+		return f.uploadWebData, common.CodeSuccess, nil
+	}
 	return nil, common.CodeServerError, fmt.Errorf("not implemented")
 }
 func (f *fakeDocumentService) UploadEmptyDocument(ctx context.Context, kb *entity.Knowledgebase, name string) (map[string]interface{}, common.ErrorCode, error) {
@@ -538,6 +553,10 @@ func setupDocumentPermissionDB(t *testing.T, accessible bool) {
 		&entity.Knowledgebase{},
 		&entity.UserTenant{},
 		&entity.Document{},
+		&entity.File{},
+		&entity.File2Document{},
+		&entity.UserCanvas{},
+		&entity.IngestionTask{},
 	); err != nil {
 		t.Fatalf("failed to migrate permission tables: %v", err)
 	}
@@ -554,9 +573,19 @@ func setupDocumentPermissionDB(t *testing.T, accessible bool) {
 	}
 	if err := db.Create(&entity.Document{
 		ID: "doc-1", KbID: "kb-owner", ParserID: "naive", ParserConfig: entity.JSONMap{},
-		CreatedBy: "owner-user", Type: "pdf", Suffix: "pdf", Status: sptr(string(entity.StatusValid)),
+		CreatedBy: "owner-user", Name: sptr("doc-1.pdf"), Type: "pdf", Suffix: "pdf", Status: sptr(string(entity.StatusValid)),
 	}).Error; err != nil {
 		t.Fatalf("insert document: %v", err)
+	}
+	if err := db.Create(&entity.File{
+		ID: "file-doc-1", TenantID: "tenant-owner", CreatedBy: "owner-user", Name: "doc-1.pdf", Type: "file",
+	}).Error; err != nil {
+		t.Fatalf("insert document file: %v", err)
+	}
+	if err := db.Create(&entity.File2Document{
+		ID: "link-doc-1", FileID: sptr("file-doc-1"), DocumentID: sptr("doc-1"),
+	}).Error; err != nil {
+		t.Fatalf("link document file: %v", err)
 	}
 	if err := db.Create(&entity.UserTenant{
 		ID:       "ut-owner",
@@ -596,6 +625,70 @@ func setupDocumentPermissionDB(t *testing.T, accessible bool) {
 	orig := dao.DB
 	dao.DB = db
 	t.Cleanup(func() { dao.DB = orig })
+}
+
+func TestDocumentListOwnershipErrorIgnoresPermissionFilter(t *testing.T) {
+	setupDocumentPermissionDB(t, true)
+	h := &DocumentHandler{
+		documentService: documentDAOListService{&fakeDocumentService{}},
+		datasetService:  dataset.NewDatasetService(),
+	}
+	c, _ := setupGinContextWithUser(http.MethodGet, "/api/v1/datasets/kb-owner/documents", "")
+	setGinContextSubject(c, "user-1", "tenant-owner")
+	readScope, err := documentReadAccessScope(c.Request.Context(), "kb-owner")
+	if err != nil {
+		t.Fatalf("documentReadAccessScope() error = %v", err)
+	}
+	assertDocumentListScopeCount(t, c.Request.Context(), dao.DocumentListOptions{
+		KbID: "kb-owner", OrderBy: "create_time", Desc: true, Limit: 1, AccessScope: &readScope,
+	}, 1)
+	assertDocumentListScopeCount(t, c.Request.Context(), dao.DocumentListOptions{
+		KbID: "kb-owner", OrderBy: "create_time", Desc: true, Limit: 1, AccessScope: &permission.QueryScope{},
+	}, 0)
+
+	tests := []struct {
+		name string
+		path string
+		opts dao.DocumentListOptions
+	}{
+		{
+			name: "id lookup",
+			path: "/api/v1/datasets/kb-owner/documents?id=doc-1",
+			opts: dao.DocumentListOptions{KbID: "kb-owner", DocIDs: []string{"doc-1"}, DocIDFilterApplied: true},
+		},
+		{
+			name: "name lookup",
+			path: "/api/v1/datasets/kb-owner/documents?name=doc-1.pdf",
+			opts: dao.DocumentListOptions{KbID: "kb-owner", Name: "doc-1.pdf"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := setupGinContextWithUser(http.MethodGet, tt.path, "")
+			setGinContextSubject(c, "user-1", "tenant-owner")
+			deniedScope := permission.QueryScope{}
+			tt.opts.AccessScope = &deniedScope
+
+			ownershipError, err := h.documentListOwnershipError(c.Request.Context(), c, tt.opts)
+			if err != nil {
+				t.Fatalf("documentListOwnershipError() error = %v", err)
+			}
+			if ownershipError != "" {
+				t.Fatalf("documentListOwnershipError() = %q, want empty for readable document excluded by a permission filter", ownershipError)
+			}
+		})
+	}
+}
+
+func assertDocumentListScopeCount(t *testing.T, ctx context.Context, opts dao.DocumentListOptions, want int64) {
+	t.Helper()
+	_, total, err := dao.NewDocumentDAO().ListByKBIDWithOptions(ctx, dao.DB, opts)
+	if err != nil {
+		t.Fatalf("ListByKBIDWithOptions() error = %v", err)
+	}
+	if total != want {
+		t.Fatalf("ListByKBIDWithOptions() total = %d, want %d", total, want)
+	}
 }
 
 func TestDocumentReadHandlersForbidden(t *testing.T) {
@@ -2811,4 +2904,147 @@ func TestResyncDatasetHandler(t *testing.T) {
 	if body.Data.Started != 6 || body.Data.Total != 7 {
 		t.Fatalf("data = %#v", body.Data)
 	}
+}
+
+type fakeFileUploadService struct {
+	called bool
+	infos  []map[string]interface{}
+	code   common.ErrorCode
+	err    error
+}
+
+func (f *fakeFileUploadService) UploadDocumentInfos(ctx context.Context, files []*multipart.FileHeader) ([]map[string]interface{}, common.ErrorCode, error) {
+	f.called = true
+	return f.infos, f.code, f.err
+}
+
+func (f *fakeFileUploadService) UploadDocumentInfoByURL(ctx context.Context, rawURL string) (map[string]interface{}, common.ErrorCode, error) {
+	return nil, common.CodeSuccess, nil
+}
+
+func getTempFilePath(f multipart.File) string {
+	if n, ok := f.(interface{ Name() string }); ok {
+		return n.Name()
+	}
+	v := reflect.ValueOf(f)
+	if v.Kind() == reflect.Struct {
+		closerField := v.FieldByName("Closer")
+		if closerField.IsValid() && !closerField.IsNil() {
+			if n, ok := closerField.Interface().(interface{ Name() string }); ok {
+				return n.Name()
+			}
+		}
+	}
+	return ""
+}
+
+func useUploadDB(t *testing.T) {
+	t.Helper()
+	previous := dao.DB
+	dao.DB = setupUploadHandlerDB(t, "normal")
+	t.Cleanup(func() { dao.DB = previous })
+}
+
+func spooledTempPath(t *testing.T, c *gin.Context, field string) string {
+	t.Helper()
+	if err := c.Request.ParseMultipartForm(1); err != nil {
+		t.Fatalf("parse multipart form: %v", err)
+	}
+	f, err := c.Request.MultipartForm.File[field][0].Open()
+	if err != nil {
+		t.Fatalf("open multipart part %q: %v", field, err)
+	}
+	defer f.Close()
+	tempPath := getTempFilePath(f)
+	if tempPath == "" {
+		t.Fatal("spooled multipart file does not expose a temp path")
+	}
+	if _, err := os.Stat(tempPath); err != nil {
+		t.Fatalf("spooled temp file missing before handler: %v", err)
+	}
+	return tempPath
+}
+
+func requireTempFileGone(t *testing.T, tempPath string) {
+	t.Helper()
+	if _, err := os.Stat(tempPath); !os.IsNotExist(err) {
+		t.Fatalf("spooled temp file still present after handler, stat err: %v", err)
+	}
+}
+
+func requireUploadSuccess(t *testing.T, w *httptest.ResponseRecorder) {
+	t.Helper()
+	body := w.Body.String()
+	if w.Code != http.StatusOK || !strings.Contains(body, `"code":0`) {
+		t.Fatalf("upload did not succeed: status=%d body=%s", w.Code, body)
+	}
+}
+
+// TestUploadDocumentsHandler_LocalCleansUpMultipartTempFiles verifies that
+// temporary files spooled to disk during local document upload are removed.
+func TestUploadDocumentsHandler_LocalCleansUpMultipartTempFiles(t *testing.T) {
+	useUploadDB(t)
+	fake := &fakeDocumentService{
+		uploadLocalData: []map[string]interface{}{{"id": "cleanup-local"}},
+	}
+	h := &DocumentHandler{
+		documentService: fake,
+		datasetService:  dataset.NewDatasetService(),
+	}
+	c, w := setupUploadContext(t, "/api/v1/datasets/ds-1/documents?type=local", nil, "local.txt", []byte("local upload spooled to disk"))
+	tempPath := spooledTempPath(t, c, "file")
+
+	h.UploadDocuments(c)
+
+	requireUploadSuccess(t, w)
+	if fake.uploadLocalKB == nil {
+		t.Fatal("local upload service was not called")
+	}
+	requireTempFileGone(t, tempPath)
+}
+
+// TestUploadInfoHandler_CleansUpMultipartTempFiles verifies that temporary files
+// spooled to disk during document info uploads are removed.
+func TestUploadInfoHandler_CleansUpMultipartTempFiles(t *testing.T) {
+	fakeUpload := &fakeFileUploadService{
+		infos: []map[string]interface{}{{"id": "cleanup-info"}},
+		code:  common.CodeSuccess,
+	}
+	h := &DocumentHandler{fileService: fakeUpload}
+	c, w := setupUploadContext(t, "/api/v1/documents/upload", nil, "info.txt", []byte("info upload spooled to disk"))
+	tempPath := spooledTempPath(t, c, "file")
+
+	h.UploadInfo(c)
+
+	requireUploadSuccess(t, w)
+	if !fakeUpload.called {
+		t.Fatal("UploadDocumentInfos was not called")
+	}
+	requireTempFileGone(t, tempPath)
+}
+
+// TestUploadDocumentsHandler_WebCleansUpMultipartTempFiles verifies that
+// temporary files spooled to disk during web document uploads are removed.
+func TestUploadDocumentsHandler_WebCleansUpMultipartTempFiles(t *testing.T) {
+	useUploadDB(t)
+	fake := &fakeDocumentService{
+		uploadWebData: map[string]interface{}{"id": "cleanup-web"},
+	}
+	h := &DocumentHandler{
+		documentService: fake,
+		datasetService:  dataset.NewDatasetService(),
+	}
+	c, w := setupUploadContext(t, "/api/v1/datasets/ds-1/documents?type=web", map[string]string{
+		"name": "cleanup_web",
+		"url":  "https://example.com/page",
+	}, "attachment.bin", []byte("web upload attachment spooled to disk"))
+	tempPath := spooledTempPath(t, c, "file")
+
+	h.UploadDocuments(c)
+
+	requireUploadSuccess(t, w)
+	if !fake.uploadWebCalled {
+		t.Fatal("web upload service was not called")
+	}
+	requireTempFileGone(t, tempPath)
 }

@@ -17,11 +17,13 @@
 package models
 
 import (
+	"cmp"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"ragflow/internal/common"
@@ -31,9 +33,14 @@ import (
 // OpenAIAPICompatibleModel, for the checks every such provider shares.
 type compatibleProviderSpec struct {
 	name       string // provider name, also the factory key
+	driverName string // what Name() returns, when it is not name
 	configFile string // bundled catalog under conf/models
 	chatModel  string
 	construct  func(baseURL map[string]string, urlSuffix URLSuffix) ModelDriver
+
+	headers    map[string]string   // sent on every request besides the API key
+	modelList  string              // answer to GET /models, when the provider has its own format
+	wantModels []ListModelResponse // what the driver lists for modelList
 }
 
 func (s compatibleProviderSpec) driver(baseURL string) ModelDriver {
@@ -44,22 +51,31 @@ func (s compatibleProviderSpec) driver(baseURL string) ModelDriver {
 // chat payload it received.
 type compatibleGateway struct {
 	*httptest.Server
+	driver   ModelDriver // the provider's driver, bound to this gateway
 	chatBody map[string]any
 }
 
 const (
 	compatibleChatAnswer = `{"id":"chat-1","choices":[{"message":{"content":"pong"}}],"usage":{"prompt_tokens":3,"completion_tokens":5,"total_tokens":8}}`
-	compatibleChatStream = "data: {\"id\":\"chat-1\",\"choices\":[{\"delta\":{\"content\":\"pong\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
-	compatibleModelList  = `{"data":[{"id":"claude-haiku-5-5"},{"id":"gpt-5.5"}]}`
+	compatibleChatStream = `data: {"id":"chat-1","choices":[{"delta":{"content":"po"}}]}
+
+data: {"id":"chat-1","choices":[{"delta":{"content":"ng"},"finish_reason":"stop"}]}
+
+data: {"id":"chat-1","choices":[],"usage":{"prompt_tokens":3,"completion_tokens":5,"total_tokens":8}}
+
+data: [DONE]
+
+`
+	compatibleModelList = `{"data":[{"id":"claude-haiku-5-5"},{"id":"gpt-5.5"}]}`
 )
 
-func newCompatibleGateway(t *testing.T) *compatibleGateway {
+func newCompatibleGateway(t *testing.T, spec compatibleProviderSpec) *compatibleGateway {
 	t.Helper()
 	withSSRFBypass(t)
 	gateway := &compatibleGateway{}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /models", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, compatibleModelList)
+		_, _ = io.WriteString(w, cmp.Or(spec.modelList, compatibleModelList))
 	})
 	mux.HandleFunc("POST /chat/completions", func(w http.ResponseWriter, r *http.Request) {
 		gateway.chatBody = nil
@@ -74,34 +90,71 @@ func newCompatibleGateway(t *testing.T) *compatibleGateway {
 		_, _ = io.WriteString(w, answer)
 	})
 	gateway.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got, want := r.Header.Get("Authorization"), "Bearer "+testAPIKey; got != want {
-			t.Errorf("%s: Authorization=%q, want %q", r.URL.Path, got, want)
-		}
+		assertProviderRequest(t, r, spec.headers)
 		mux.ServeHTTP(w, r)
 	}))
 	t.Cleanup(gateway.Close)
+	gateway.driver = spec.driver(gateway.URL)
 	return gateway
 }
 
-// sentChatBody makes one chat call and returns the payload the gateway received.
-func (g *compatibleGateway) sentChatBody(t *testing.T, driver ModelDriver, modelName string, cfg *ChatConfig, stream bool) map[string]any {
+// chat makes one chat call and returns the answer and the token usage. Without
+// messages it sends a single user message.
+func (g *compatibleGateway) chat(t *testing.T, modelName string, cfg *ChatConfig, stream bool, messages ...Message) (string, *common.ModelUsage) {
 	t.Helper()
-	apiConfig, prompt := &APIConfig{ApiKey: &testAPIKey}, []Message{{Role: "user", Content: "ping"}}
+	if len(messages) == 0 {
+		messages = []Message{{Role: "user", Content: "ping"}}
+	}
+	apiConfig, usage := &APIConfig{ApiKey: &testAPIKey}, &common.ModelUsage{}
+	var answer strings.Builder
+	collect := func(content, _ *string) error {
+		if content != nil {
+			answer.WriteString(*content)
+		}
+		return nil
+	}
 	var err error
 	if stream {
-		discard := func(*string, *string) error { return nil }
-		err = driver.ChatStreamlyWithSender(t.Context(), modelName, prompt, apiConfig, cfg, nil, discard)
+		err = g.driver.ChatStreamlyWithSender(t.Context(), modelName, messages, apiConfig, cfg, usage, collect)
 	} else {
-		_, err = driver.ChatWithMessages(t.Context(), modelName, prompt, apiConfig, cfg, nil)
+		var resp *ChatResponse
+		if resp, err = g.driver.ChatWithMessages(t.Context(), modelName, messages, apiConfig, cfg, usage); err == nil {
+			err = collect(resp.Answer, nil)
+		}
 	}
 	if err != nil {
 		t.Fatalf("chat with %s (stream=%t): %v", modelName, stream, err)
 	}
+	return strings.TrimSuffix(answer.String(), "[DONE]"), usage
+}
+
+// sentChatBody makes one chat call and returns the payload the gateway received.
+func (g *compatibleGateway) sentChatBody(t *testing.T, modelName string, cfg *ChatConfig, stream bool, messages ...Message) map[string]any {
+	t.Helper()
+	g.chat(t, modelName, cfg, stream, messages...)
 	return g.chatBody
 }
 
+// testCompatibleChat makes one chat call and checks the answer, the model it was
+// sent to and the usage. The shared stream reader records no request ID.
+func testCompatibleChat(t *testing.T, spec compatibleProviderSpec, stream bool) {
+	gateway := newCompatibleGateway(t, spec)
+	answer, usage := gateway.chat(t, spec.chatModel, nil, stream)
+	if answer != "pong" || gateway.chatBody["model"] != spec.chatModel {
+		t.Errorf("%v answered %q", gateway.chatBody["model"], answer)
+	}
+	want := common.ModelUsage{Type: "chat", InputTokens: 3, OutputTokens: 5, TotalTokens: 8}
+	if !stream {
+		want.RequestID = "chat-1"
+	}
+	if *usage != want {
+		t.Errorf("usage=%+v, want %+v", *usage, want)
+	}
+}
+
 // testCompatibleProvider runs the checks shared by all OpenAI-compatible
-// providers: identity, factory and catalog wiring, chat, and model listing.
+// providers: identity, factory and catalog wiring, chat, streaming, and model
+// listing.
 func testCompatibleProvider(t *testing.T, spec compatibleProviderSpec) {
 	want := reflect.TypeOf(spec.driver("http://unused"))
 	sameType := func(t *testing.T, source string, driver ModelDriver) {
@@ -118,8 +171,8 @@ func testCompatibleProvider(t *testing.T, spec compatibleProviderSpec) {
 		}
 		sameType(t, "factory", created)
 		sameType(t, "NewInstance", created.NewInstance(map[string]string{}))
-		if created.Name() != spec.name {
-			t.Errorf("Name()=%q, want %q", created.Name(), spec.name)
+		if name := cmp.Or(spec.driverName, spec.name); created.Name() != name {
+			t.Errorf("Name()=%q, want %q", created.Name(), name)
 		}
 	})
 
@@ -136,21 +189,20 @@ func testCompatibleProvider(t *testing.T, spec compatibleProviderSpec) {
 		}
 	})
 
-	t.Run("chat", func(t *testing.T) {
-		usage := &common.ModelUsage{}
-		resp, err := spec.driver(newCompatibleGateway(t).URL).ChatWithMessages(t.Context(), spec.chatModel,
-			[]Message{{Role: "user", Content: "ping"}}, &APIConfig{ApiKey: &testAPIKey}, nil, usage)
-		if err != nil || resp.Answer == nil || *resp.Answer != "pong" {
-			t.Fatalf("resp=%+v err=%v", resp, err)
-		}
-		assertModelUsage(t, usage, 3, 5, 8)
-	})
+	for name, stream := range map[string]bool{"chat": false, "stream": true} {
+		t.Run(name, func(t *testing.T) { testCompatibleChat(t, spec, stream) })
+	}
 
 	t.Run("models", func(t *testing.T) {
-		driver, apiConfig := spec.driver(newCompatibleGateway(t).URL), &APIConfig{ApiKey: &testAPIKey}
+		driver, apiConfig := newCompatibleGateway(t, spec).driver, &APIConfig{ApiKey: &testAPIKey}
 		listed, err := driver.ListModels(t.Context(), apiConfig)
-		if got := joinModelNames(listed, ","); err != nil || got != "claude-haiku-5-5,gpt-5.5" {
-			t.Errorf("models=%q err=%v", got, err)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if spec.modelList != "" {
+			assertListedModels(t, listed, spec.wantModels)
+		} else if got := joinModelNames(listed, ","); got != "claude-haiku-5-5,gpt-5.5" {
+			t.Errorf("models=%q", got)
 		}
 		if err := driver.CheckConnection(t.Context(), apiConfig); err != nil {
 			t.Errorf("CheckConnection: %v", err)
