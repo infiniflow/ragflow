@@ -753,6 +753,28 @@ func TestDecodeToUTF8_DropsByteOrderMark(t *testing.T) {
 	}
 }
 
+func TestDecodeToUTF8_PreservesReplacementRuneWithBOM(t *testing.T) {
+	const src = "name,notes\nWidget,previously decoded \ufffd; 検品済み\n"
+	for _, tc := range []struct {
+		label string
+		order unicode.Endianness
+	}{
+		{"utf-16le", unicode.LittleEndian},
+		{"utf-16be", unicode.BigEndian},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			data, err := unicode.UTF16(tc.order, unicode.UseBOM).NewEncoder().Bytes([]byte(src))
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, label := DecodeToUTF8(data, "text/csv")
+			if string(out) != src || label != tc.label {
+				t.Fatalf("DecodeToUTF8 = (%q, %q), want (%q, %q)", out, label, src, tc.label)
+			}
+		})
+	}
+}
+
 func TestDecodeToUTF8_KeepsNonLeadingZeroWidthNoBreakSpace(t *testing.T) {
 	src := "a\ufeffb"
 	out, _ := DecodeToUTF8([]byte(src), "text/plain")

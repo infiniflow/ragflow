@@ -111,7 +111,7 @@ func streamChatModel(ctx context.Context, chatModel *modelModule.ChatModel, mess
 			case <-ctx.Done():
 				return ctx.Err()
 			}
-		})
+		}, modelModule.ModelCallTaskMindMapGeneration)
 		if err != nil && ctx.Err() == nil {
 			errs <- err
 		}

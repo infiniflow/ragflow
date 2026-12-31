@@ -20,40 +20,42 @@ import (
 	"fmt"
 
 	"ragflow/internal/common"
+	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/parser/parser"
 )
 
 // NormalizeChunks converts pipeline output into a uniform []map[string]any slice.
 // The returned rows can be edited, but their dense vectors are shared read-only.
-func NormalizeChunks(output map[string]any) []map[string]any {
-	if output == nil {
-		return nil
+func NormalizeChunks(output map[string]any) ([]map[string]any, error) {
+	rows := CloneChunksForIndex(chunkRows(output))
+	for i, row := range rows {
+		if err := entity.NormalizeChunkMetadata(row); err != nil {
+			return nil, fmt.Errorf("chunk %d: %w", i, err)
+		}
 	}
+	return rows, nil
+}
 
+func chunkRows(output map[string]any) []map[string]any {
 	if chunks, ok := output["chunks"].([]map[string]any); ok {
-		return CloneChunksForIndex(chunks)
+		return chunks
 	}
-	// Typed []ChunkDoc carrier (post-migration chunker/tokenizer output):
-	// normalize it to the map wire form. Match the concrete typed slice only —
-	// do NOT use schema.GetChunks here, because it also accepts the legacy
-	// []any carrier and would round-trip it through ChunkDoc, dropping
-	// non-ChunkDoc fields (e.g. content_with_weight). The legacy []any carrier
-	// must stay on the value-preserving toChunkMaps path below.
+	// Route only typed chunks through ChunkDoc to preserve unknown fields on maps.
 	if typed, ok := output["chunks"].([]schema.ChunkDoc); ok {
-		return CloneChunksForIndex(schema.ChunkDocsToMaps(typed))
+		return schema.ChunkDocsToMaps(typed)
 	}
 	if chunks, ok := toChunkMaps(output["chunks"]); ok {
-		return CloneChunksForIndex(chunks)
+		return chunks
 	}
 	if json, ok := output["json"].([]map[string]any); ok {
-		return CloneChunksForIndex(json)
+		return json
 	}
 	if docs, ok := output["json"].([]parser.DocItem); ok {
-		return CloneChunksForIndex(parser.ItemsToMaps(docs))
+		return parser.ItemsToMaps(docs)
 	}
 	if json, ok := toChunkMaps(output["json"]); ok {
-		return CloneChunksForIndex(json)
+		return json
 	}
 	if md, ok := output["markdown"].(string); ok && md != "" {
 		return []map[string]any{{"text": md}}
@@ -83,9 +85,8 @@ func toChunkMaps(v any) ([]map[string]any, bool) {
 	return out, true
 }
 
-// CloneChunksForIndex copies rows, nested metadata and mutable slices for index
-// post-processing. Dense vectors are shared read-only: clone the slice before
-// changing any element.
+// CloneChunksForIndex copies rows without changing their metadata layout.
+// Dense vectors are shared read-only. Clone the slice before modifying it.
 func CloneChunksForIndex(chunks []map[string]any) []map[string]any {
 	if chunks == nil {
 		return nil

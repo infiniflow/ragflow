@@ -27,14 +27,33 @@ class Session(Base):
         self.id = None
         self.name = "New session"
         self.messages = [{"role": "assistant", "content": "Hi! I am your assistant, can I help you?"}]
-        for key, value in res_dict.items():
-            if key == "chat_id" and value is not None:
-                self.chat_id = None
-                self.__session_type = "chat"
-            if key == "agent_id" and value is not None:
-                self.agent_id = None
-                self.__session_type = "agent"
+        self.chat_id = None
+        self.agent_id = None
+        # Decide the type from the payload fields, not their order: a payload
+        # carrying both ids used to route by whichever key came last, and a
+        # payload carrying neither left the type unset so ask() raised
+        # AttributeError instead of its "Unknown session type" error.
+        self.__session_type = None
+        if res_dict.get("agent_id") is not None:
+            self.__session_type = "agent"
+        elif res_dict.get("chat_id") is not None:
+            self.__session_type = "chat"
         super().__init__(rag, res_dict)
+        self._sync_history(res_dict)
+
+    def _sync_history(self, res_dict):
+        # Server payloads carry history as "message" (singular); keep the
+        # public "messages" attribute in sync with it (and vice versa).
+        if "messages" in res_dict and res_dict["messages"] is not None:
+            history = res_dict["messages"]
+        elif "message" in res_dict:
+            history = res_dict["message"]
+        else:
+            history = self.messages
+        if history is None:
+            history = []
+        self.messages = list(history) if isinstance(history, (list, tuple)) else history
+        self.message = self.messages
 
     def ask(
         self,
@@ -102,15 +121,20 @@ class Session(Base):
                 return_trace,
             )
 
+        effective_question = self._effective_question(question, kwargs)
         if self.__session_type == "agent":
-            res = self._ask_agent(question, stream, **kwargs)
+            res = self._ask_agent(effective_question, stream, **kwargs)
         elif self.__session_type == "chat":
-            res = self._ask_chat(question, stream, **kwargs)
+            res = self._ask_chat(effective_question, stream, **kwargs)
         else:
             raise Exception(f"Unknown session type: {self.__session_type}")  # noqa: TRY002
 
         if stream:
-            yield from self._stream_messages(res)
+            last_content = ""
+            for message in self._stream_messages(res):
+                last_content = self._accumulate_streamed_content(last_content, message, self.__session_type)
+                yield message
+            self._record_exchange(effective_question, last_content, kwargs)
             return
 
         try:
@@ -119,7 +143,49 @@ class Session(Base):
             raise Exception(f"Invalid response {res}")  # noqa: TRY002
         if json_data.get("code", 0) != 0:
             raise Exception(json_data.get("message", "Unknown API error"))  # noqa: TRY002
-        yield self._structure_answer(json_data["data"])
+        answer = self._structure_answer(json_data["data"], include_agent_metadata=self.__session_type == "agent")
+        self._record_exchange(effective_question, answer.content, kwargs)
+        yield answer
+
+    def _effective_question(self, question, kwargs):
+        if self.__session_type == "agent" and "query" in kwargs:
+            return kwargs["query"]
+        if self.__session_type == "chat" and "question" in kwargs:
+            return kwargs["question"]
+        return question
+
+    @staticmethod
+    def _accumulate_streamed_content(last_content, message, session_type):
+        if not message.content:
+            return last_content
+        if session_type != "agent":
+            return message.content
+        if message.waiting_for_user:
+            return last_content
+        return last_content + message.content
+
+    def _record_exchange(self, question, answer_content, kwargs=None):
+        """Append one ask() exchange to the local history exactly once.
+
+        The server history already contains the current user message, so
+        merging it and also appending the local question would duplicate
+        that message; only the local copy is appended here, and it is
+        skipped when the history already ends with the same user message.
+        Calls targeting a different ``session_id`` leave this session's
+        history untouched.
+        """
+        if kwargs and "session_id" in kwargs and kwargs["session_id"] != self.id:
+            return
+        if not isinstance(self.messages, list):
+            self.messages = []
+        if question:
+            last = self.messages[-1] if self.messages else None
+            already_recorded = isinstance(last, dict) and last.get("role") == "user" and last.get("content") == question
+            if not already_recorded:
+                self.messages.append({"role": "user", "content": question})
+        if answer_content:
+            self.messages.append({"role": "assistant", "content": answer_content})
+        self.message = self.messages
 
     def _stream_messages(self, res):
         # SSE is UTF-8 by spec (HTML5 §9.2.1), but requests decodes with the
@@ -143,6 +209,8 @@ class Session(Base):
                 json_data = json.loads(content)
             except json.JSONDecodeError:
                 continue  # Skip lines that are not valid JSON
+            if not isinstance(json_data, dict):
+                continue  # Skip valid JSON that is not an event object
 
             if json_data.get("code", 0) != 0:
                 raise Exception(json_data.get("message", "Unknown API error"))  # noqa: TRY002
@@ -183,14 +251,29 @@ class Session(Base):
                 return None
         return message
 
-    def _structure_answer(self, json_data):
+    @staticmethod
+    def _extract_waiting_payload(event, json_data):
+        if event == "waiting_for_user" and isinstance(json_data.get("data"), dict):
+            return json_data["data"]
+        return None
+
+    @staticmethod
+    def _apply_waiting_payload(message, event, waiting_payload):
+        if event == "waiting_for_user" and isinstance(waiting_payload, dict):
+            # Surface the pause form like the streaming path does, so
+            # non-streaming callers do not lose cpn_id/tips/inputs.
+            message.waiting_for_user = waiting_payload
+
+    def _structure_answer(self, json_data, *, include_agent_metadata=False):
         """Construct a Message object from streaming or non-streaming response payloads."""
         answer = ""
         event = None
         message_id = None
+        waiting_payload = None
         if self.__session_type == "agent":
             event = json_data.get("event")
             message_id = json_data.get("message_id")
+            waiting_payload = self._extract_waiting_payload(event, json_data)
             if isinstance(json_data.get("data"), dict):
                 json_data = json_data["data"]
             answer = json_data.get("content", "")
@@ -209,7 +292,13 @@ class Session(Base):
             if self.__session_type == "agent":
                 reference_count = len(chunks) if isinstance(chunks, list) else 0
                 logger.debug("Session.ask parsed agent references session_id=%s event=%s reference_count=%s", self.id, event, reference_count)
+        if include_agent_metadata and "usage" in json_data:
+            temp_dict["usage"] = json_data["usage"]
         message = Message(self.rag, temp_dict)
+        self._apply_waiting_payload(message, event, waiting_payload)
+        if include_agent_metadata and "structured" in json_data:
+            # Component IDs and output keys are arbitrary JSON keys and can collide with Base attributes.
+            message.structured = json_data["structured"]
         return message
 
     def _ask_chat(self, question: str, stream: bool, **kwargs):
@@ -231,10 +320,17 @@ class Session(Base):
         return res
 
     def update(self, update_message):
+        if self.__session_type != "chat":
+            raise Exception(f"Session.update is only supported for chat sessions, got session type: {self.__session_type}")  # noqa: TRY002
         res = self.patch(f"/chats/{self.chat_id}/sessions/{self.id}", update_message)
         res = res.json()
         if res.get("code") != 0:
             raise Exception(res.get("message"))  # noqa: TRY002
+        # The service trims and truncates the name, so keep the persisted value
+        # from the response instead of the one passed in.
+        data = res.get("data")
+        if isinstance(data, dict):
+            self._update_from_dict(self.rag, data)
 
 
 class Message(Base):

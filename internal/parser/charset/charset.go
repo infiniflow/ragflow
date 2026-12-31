@@ -670,8 +670,9 @@ func decodeToUTF8(data []byte, hint, language string) ([]byte, string) {
 	// that overrides conflicting in-band text declarations (e.g. UTF-8 BOM with <?xml encoding="ISO-8859-1"?>).
 	// When contentType is "", DetermineEncoding reports certain=true strictly when a physical BOM is present.
 	if enc, name, certain := htmlcharset.DetermineEncoding(data, ""); certain && enc != nil {
-		if decoded, err := decodeTransform(data, enc.NewDecoder()); err == nil {
-			return []byte(decoded), name
+		// When a BOM identifies the encoding, preserve any U+FFFD in the decoded text.
+		if decoded, err := enc.NewDecoder().Bytes(data); err == nil {
+			return decoded, name
 		}
 	}
 

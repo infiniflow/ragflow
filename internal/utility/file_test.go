@@ -106,6 +106,25 @@ func TestGetFileType_ExistingFormats_NoRegression(t *testing.T) {
 	}
 }
 
+func TestM4AUploadAndParserRouting(t *testing.T) {
+	for _, name := range []string{"recording.m4a", "Voice Memo.M4A"} {
+		if got := FilenameType(name); got != FileTypeAURAL {
+			t.Errorf("FilenameType(%q) = %q, want %q", name, got, FileTypeAURAL)
+		}
+		if got := GetFileType(name); got != FileTypeAURAL {
+			t.Errorf("GetFileType(%q) = %q, want %q", name, got, FileTypeAURAL)
+		}
+	}
+}
+
+func TestGetContentTypeM4A(t *testing.T) {
+	for _, ext := range []string{"m4a", ".M4A"} {
+		if got := GetContentType(ext, string(FileTypeAURAL)); got != "audio/mp4" {
+			t.Errorf("GetContentType(%q) = %q, want audio/mp4", ext, got)
+		}
+	}
+}
+
 func TestGetFileType_UnknownExtension_ReturnsOTHER(t *testing.T) {
 	cases := []struct {
 		name     string

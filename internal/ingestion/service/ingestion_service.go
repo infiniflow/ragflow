@@ -144,7 +144,8 @@ type Ingestor struct {
 	// real MemoryMessageService. Defaults to defaultRunMemoryTask, which calls
 	// memorySvc.HandleSaveToMemoryTask with the envelope task id and a unique
 	// database lease owner.
-	runMemoryTask func(ctx context.Context, taskID, leaseOwner string) (servicepkg.MemoryTaskDisposition, error)
+	rawSlots, extractSlots chan struct{}
+	runMemoryTask          func(ctx context.Context, taskID, leaseOwner string) (servicepkg.MemoryTaskDisposition, error)
 
 	// reconcileMemoryTasks republishes due durable memory task wake-ups. Tests
 	// may replace it to verify lifecycle behavior without a database or broker.
@@ -241,6 +242,10 @@ func NewIngestor(name string, maxConcurrency int32, tier common.Tier, deps *inge
 		deps:                     deps,
 	}
 	ingestor.runDocumentTask = ingestor.defaultRunDocumentTask
+	// Leave at least one worker available to the other phase when possible.
+	width := max(1, maxConcurrency-1)
+	ingestor.rawSlots = make(chan struct{}, width)
+	ingestor.extractSlots = make(chan struct{}, width)
 	ingestor.runMemoryTask = ingestor.defaultRunMemoryTask
 	ingestor.reconcileMemoryTasks = ingestor.defaultReconcileMemoryTasks
 	ingestor.cancelCheck = ingestor.defaultCancelCheck
@@ -774,6 +779,10 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 		e.ackHandle(hb, handle, taskMessage.TaskID)
 		return
 	case common.RUNNING:
+		if handle.LastDelivery() {
+			e.failLastDelivery(taskRootCtx, hb, handle, task)
+			return
+		}
 		validatedTask, validateErr := e.ingestionTaskSvc.ReloadAndValidateRunIdentity(taskRootCtx, task.ID)
 		if validateErr != nil {
 			var identityErr *servicepkg.InvalidRunIdentityError
@@ -825,13 +834,7 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 		e.ingestionTaskSvc.PrepareValidatedRun(runCtx, task)
 		// Open a fresh progress window only after the claim succeeded and the
 		// document was reset; every later write is fenced by this attempt.
-		starter := e.progressAttemptStarter
-		if starter == nil && e.deps != nil && e.deps.KV != nil {
-			starter = ingestprogress.New(e.deps.KV)
-		}
-		if starter != nil {
-			e.beginProgressAttempt(runCtx, task, starter)
-		}
+		e.openProgressAttempt(runCtx, task)
 	default:
 		common.Warn(fmt.Sprintf("task %s in unexpected status %s, ack-skip", taskMessage.TaskID, task.Status))
 		e.ackHandle(hb, handle, taskMessage.TaskID)
@@ -859,6 +862,35 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 		taskCtx.Ctx = observability.WithWorkerName(taskCtx.Ctx, fmt.Sprintf("worker-%d", w.id))
 	}
 	e.executeTaskWithHeartbeat(taskRootCtx, taskCtx, hb)
+}
+
+// lastDeliveryMessage is the failure shown to the user for a task whose message
+// ran out of deliveries.
+const lastDeliveryMessage = "Task failed: processing was interrupted too many times, possibly because this document crashes the server."
+
+// failLastDelivery settles a task on the last delivery of its message instead
+// of running it. If this run killed the process like the ones before it, no
+// further message would arrive and the task would stay RUNNING for good.
+func (e *Ingestor) failLastDelivery(ctx context.Context, hb *Heartbeat, handle common.TaskHandle, task *entity.IngestionTask) {
+	if !e.claimTask(task.ID) {
+		// A worker of this process still runs the task and will settle it.
+		e.renewDuplicateHandle(hb, handle, task.ID)
+		return
+	}
+	defer e.releaseTask(task.ID)
+	common.Warn(fmt.Sprintf("task %s reached its last delivery without finishing, failing it", task.ID))
+	if !e.markFailed(ctx, task.ID, lastDeliveryMessage) {
+		e.nackHandle(hb, handle, task.ID)
+		return
+	}
+	e.markTerminalProgress(task)
+	e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusFail), lastDeliveryMessage)
+	// The live progress still belongs to the interrupted attempt, which only
+	// accepts its own terminal write. Replace it with a new attempt first.
+	ctx = ingestprogress.WithAttempt(ctx, uuid.NewString())
+	e.openProgressAttempt(ctx, task)
+	e.markProgressTerminal(ctx, task, string(entity.TaskStatusFail))
+	e.ackHandle(hb, handle, task.ID)
 }
 
 func (e *Ingestor) ackHandle(hb *Heartbeat, handle common.TaskHandle, taskID string) {
@@ -1028,6 +1060,26 @@ func (e *Ingestor) executeMemoryTaskWithHeartbeat(ctx context.Context, taskCtx *
 // the runMemoryTask field so tests can substitute a panicking/failing runner
 // without a live DB or real MemoryMessageService.
 func (e *Ingestor) defaultRunMemoryTask(ctx context.Context, taskID, leaseOwner string) (servicepkg.MemoryTaskDisposition, error) {
+	// Check capacity before claiming so saturation costs no retry attempt.
+	var task entity.MemoryTask
+	if err := e.deps.DB.WithContext(ctx).Select("kind").Where("task_id = ?", taskID).Take(&task).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return servicepkg.MemoryTaskLeaveUnsettled, err
+	}
+	var slots chan struct{}
+	switch task.Kind {
+	case entity.MemoryTaskKindRaw:
+		slots = e.rawSlots
+	case entity.MemoryTaskKindExtract:
+		slots = e.extractSlots
+	}
+	if slots != nil {
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		default:
+			return servicepkg.MemoryTaskLeaveUnsettled, nil
+		}
+	}
 	return e.memorySvc.HandleSaveToMemoryTask(ctx, taskID, leaseOwner)
 }
 

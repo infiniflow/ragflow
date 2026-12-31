@@ -19,7 +19,6 @@ package models
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 )
 
 // InferModel drives Infer (https://infer.flow7.org/v1), an OpenAI-compatible
@@ -50,41 +49,22 @@ func (m *InferModel) NewInstance(baseURL map[string]string) ModelDriver {
 	return NewInferModel(baseURL, m.baseModel.URLSuffix)
 }
 
-// inferModelList is the GET /models response. A generation model's entry
-// carries relay.generation.
-type inferModelList struct {
-	Data []struct {
-		ID    string `json:"id"`
-		Relay struct {
-			Generation json.RawMessage `json:"generation"`
-		} `json:"relay"`
-	} `json:"data"`
+type inferModelEntry struct {
+	ID    string `json:"id"`
+	Relay struct {
+		Generation json.RawMessage `json:"generation"`
+	} `json:"relay"`
 }
 
 // ListModels lists the models the API key can call, without image and video
 // generation models.
 func (m *InferModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
-	if err := m.baseModel.APIConfigCheck(apiConfig); err != nil {
-		return nil, err
-	}
-
-	url, err := m.baseModel.EndpointURL(apiConfig, m.baseModel.URLSuffix.Models)
+	entries, err := fetchModelEntries[inferModelEntry](ctx, &m.baseModel, apiConfig, allowMissingModelData)
 	if err != nil {
 		return nil, err
 	}
-
-	body, err := m.baseModel.doGetRequest(ctx, url, apiConfig, nonStreamCallTimeout)
-	if err != nil {
-		return nil, err
-	}
-
-	var list inferModelList
-	if err = json.Unmarshal(body, &list); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
-	}
-
-	models := make([]ListModelResponse, 0, len(list.Data))
-	for _, item := range list.Data {
+	models := make([]ListModelResponse, 0, len(entries))
+	for _, item := range entries {
 		if item.ID == "" {
 			continue
 		}

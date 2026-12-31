@@ -359,7 +359,9 @@ func minerUCloudErrorText(payload []byte) string {
 		return "HTML error page"
 	}
 	if len(text) > 300 {
-		return text[:300]
+		// MinerU returns Chinese error messages: drop the character the cut
+		// splits, so the error shown to the user stays valid UTF-8.
+		return strings.ToValidUTF8(text[:300], "")
 	}
 	return text
 }

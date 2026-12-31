@@ -26,6 +26,12 @@ func DatasetPermissionQueryCount(_ int) int {
 	return 1
 }
 
+// DatasetDeletionLockQueryCount is zero because the community cleanup stub
+// does not lock each dataset row before deletion.
+func DatasetDeletionLockQueryCount(_ int) int {
+	return 0
+}
+
 // PrepareEnterprisePermissionFixture is a no-op: the fixtures used by
 // permission-aware tests need no role or tenant-membership rows.
 func PrepareEnterprisePermissionFixture(_ *gorm.DB, _ string, _ ...string) error {
