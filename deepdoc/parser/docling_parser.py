@@ -255,7 +255,9 @@ class DoclingParser(RAGFlowPdfParser):
 
             parent = getattr(t, "parent", "")
             ref = getattr(parent, "cref", "")
-            if (label in ("section_header", "text") and ref in ("#/body",)) or label in ("list_item",):
+            # Docling can attach figure OCR and grouped prose to these containers.
+            nested_body_text = ref.startswith(("#/pictures/", "#/groups/")) and getattr(t, "content_layer", "body") == "body"
+            if label == "list_item" or (label in ("section_header", "text") and (ref == "#/body" or nested_body_text)):
                 text = getattr(t, "text", "") or ""
                 bbox = _extract_bbox_from_prov(t)
                 yield (DoclingContentType.TEXT.value, text, bbox)
