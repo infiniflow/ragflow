@@ -55,7 +55,7 @@ def test_empty_messages_clears_greeting():
 def test_no_history_keeps_greeting_in_both_fields():
     session = make_session({})
     assert session.messages == [
-        {"role": "assistant", "content": "Hi! I am your assistant, can I help you?"}
+        {"role": "assistant", "content": "Hi! I am your assistant, can I help you?"},
     ]
     assert session.message == session.messages
 
@@ -85,11 +85,7 @@ def test_ask_does_not_duplicate_user_message_already_in_history():
     history = [*HISTORY, {"role": "user", "content": "New question"}]
     session = make_chat_session(history)
     list(session.ask("New question", stream=False))
-    assert [
-        m
-        for m in session.messages
-        if m == {"role": "user", "content": "New question"}
-    ] == [{"role": "user", "content": "New question"}]
+    assert [m for m in session.messages if m == {"role": "user", "content": "New question"}] == [{"role": "user", "content": "New question"}]
     assert session.messages[-1] == {"role": "assistant", "content": "Answer"}
 
 
@@ -134,7 +130,8 @@ def test_ask_records_effective_agent_query_override():
         b'data:{"event":"message_end","data":{"content":"","reference":[]}}',
     ]
     stream_session = Session(
-        rag_stream, {"id": "session-1", "agent_id": "agent-1", "messages": []}
+        rag_stream,
+        {"id": "session-1", "agent_id": "agent-1", "messages": []},
     )
     list(stream_session.ask(query="only-kwarg", stream=True))
     assert stream_session.messages == [
