@@ -670,18 +670,28 @@ func metadataComparisonKey(value interface{}, fieldType string) string {
 	return strings.ToLower(s)
 }
 
-// metadataSetContains reports whether a stored value is in the set. For a time
-// or undeclared field a date in the set covers every timestamp of that day, as
-// it does for "=".
-func metadataSetContains(lookup map[string]bool, input, fieldType string) bool {
-	if lookup[metadataComparisonKey(input, fieldType)] {
-		return true
+// metadataSetMatcher returns a test for whether a stored value is in the set.
+// Values compare case-insensitively. For a time or undeclared field a date in
+// the set covers every timestamp of that day, as it does for "=".
+func metadataSetMatcher(list []interface{}, fieldType string) func(string) bool {
+	lookup := make(map[string]bool, len(list))
+	for _, item := range list {
+		lookup[metadataComparisonKey(item, fieldType)] = true
 	}
-	if fieldType != "" && !strings.EqualFold(fieldType, MetadataTypeTime) {
-		return false
+	// Parsing stored values is costly, so only do it for a set that has a date.
+	matchDays := (fieldType == "" || strings.EqualFold(fieldType, MetadataTypeTime)) &&
+		slices.ContainsFunc(list, func(item interface{}) bool { return isDate(toString(item)) })
+
+	return func(input string) bool {
+		if lookup[metadataComparisonKey(input, fieldType)] {
+			return true
+		}
+		if !matchDays {
+			return false
+		}
+		stored, ok := NormalizeMetadataTimeValue(input)
+		return ok && lookup[stored[:len("2006-01-02")]]
 	}
-	stored, ok := NormalizeMetadataTimeValue(input)
-	return ok && lookup[stored[:len("2006-01-02")]]
 }
 
 func filterSet(v2docs MetaValueDocs, operator string, value interface{}, fieldType string) []string {
@@ -689,16 +699,12 @@ func filterSet(v2docs MetaValueDocs, operator string, value interface{}, fieldTy
 	if !ok {
 		return nil
 	}
-	ft := fieldType
+	inSet := metadataSetMatcher(list, fieldType)
 
 	if operator == "not in" {
-		lookup := make(map[string]bool, len(list))
-		for _, item := range list {
-			lookup[metadataComparisonKey(item, ft)] = true
-		}
 		excluded := make(map[string]struct{})
 		for input, docids := range v2docs {
-			if !metadataSetContains(lookup, input, ft) {
+			if !inSet(input) {
 				continue
 			}
 			for _, id := range docids {
@@ -708,14 +714,9 @@ func filterSet(v2docs MetaValueDocs, operator string, value interface{}, fieldTy
 		return allDocsExcept(v2docs, excluded)
 	}
 
-	// "in": lower-case both sides so "abc" is in ["Abc"], matching Python and ES.
-	lookup := make(map[string]bool, len(list))
-	for _, item := range list {
-		lookup[metadataComparisonKey(item, ft)] = true
-	}
 	var ids []string
 	for input, docids := range v2docs {
-		if metadataSetContains(lookup, input, ft) {
+		if inSet(input) {
 			ids = append(ids, docids...)
 		}
 	}
@@ -788,6 +789,9 @@ func compareValues(a, b, operator, fieldType string) bool {
 	// stored value (a) counts. A value that is not a date or timestamp matches
 	// nothing but ≠.
 	if isDate(b) {
+		if isDate(a) {
+			return compareString(a, b, operator)
+		}
 		stored, ok := NormalizeMetadataTimeValue(a)
 		if !ok {
 			return operator == "≠"

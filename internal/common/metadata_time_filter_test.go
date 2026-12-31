@@ -48,6 +48,9 @@ func TestMetaFilterTimeValues(t *testing.T) {
 		{stamp, MetadataTypeTime, "=", []any{"2025-06-15T17:00:00+05:00"}, true},
 		{stamp, MetadataTypeString, "=", day, false},
 		{"unknown", "", ">", "2025-01-01", false},
+		// Shaped like a date but not one: an undeclared field still compares it.
+		{"2024-02-30", "", "=", "2024-02-30", true},
+		{"2024-02-30", "", "≠", "2024-02-30", false},
 	}
 	for _, tc := range cases {
 		conditions, err := NormalizeMetaConditions(

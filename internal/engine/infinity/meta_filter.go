@@ -90,30 +90,8 @@ func (t *MetaFilterTranslator) Translate(flt map[string]interface{}) (string, er
 	if !supportedOperators[op] {
 		return "", fmt.Errorf("unknown operator %q", op)
 	}
-	// Same value guard as ES: every non-empty operator needs a usable value.
-	if op != "empty" && op != "not empty" {
-		switch v := value.(type) {
-		case nil:
-			return "", fmt.Errorf("operator %q requires a value", op)
-		case string:
-			if strings.TrimSpace(v) == "" {
-				return "", fmt.Errorf("operator %q requires a non-empty value", op)
-			}
-		case []interface{}:
-			if len(v) == 0 {
-				return "", fmt.Errorf("operator %q requires at least one value", op)
-			}
-		}
-	}
-
-	if common.IsWholeDayCondition(flt) {
-		return "", fmt.Errorf("operator %q on a date cannot be pushed down: it covers the whole day", op)
-	}
-
-	if op != "empty" && op != "not empty" {
-		if literal, ok := unpairedParenOperand(op, value, flt); ok {
-			return "", fmt.Errorf("value %q cannot be pushed down: its parentheses do not pair up, and the SDK filter parser would regroup the predicate around them", literal)
-		}
+	if err := validateOperand(op, value, flt); err != nil {
+		return "", err
 	}
 
 	switch op {
@@ -142,6 +120,34 @@ func (t *MetaFilterTranslator) Translate(flt map[string]interface{}) (string, er
 	}
 
 	return "", fmt.Errorf("no handler for operator %q", op)
+}
+
+// validateOperand rejects a value the push-down cannot express. empty and not
+// empty take no value.
+func validateOperand(op string, value interface{}, flt map[string]interface{}) error {
+	if op == "empty" || op == "not empty" {
+		return nil
+	}
+	// Same value guard as ES: every non-empty operator needs a usable value.
+	switch v := value.(type) {
+	case nil:
+		return fmt.Errorf("operator %q requires a value", op)
+	case string:
+		if strings.TrimSpace(v) == "" {
+			return fmt.Errorf("operator %q requires a non-empty value", op)
+		}
+	case []interface{}:
+		if len(v) == 0 {
+			return fmt.Errorf("operator %q requires at least one value", op)
+		}
+	}
+	if common.IsWholeDayCondition(flt) {
+		return fmt.Errorf("operator %q on a date cannot be pushed down: it covers the whole day", op)
+	}
+	if literal, ok := unpairedParenOperand(op, value, flt); ok {
+		return fmt.Errorf("value %q cannot be pushed down: its parentheses do not pair up, and the SDK filter parser would regroup the predicate around them", literal)
+	}
+	return nil
 }
 
 // translateEmpty matches rows whose key is absent or blank ("" or "[]"). The
