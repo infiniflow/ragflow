@@ -231,6 +231,26 @@ func TestCompletePruneTaskWithoutChainingKeepsPendingDiscoverable(t *testing.T) 
 	}
 }
 
+func TestCompletePruneTaskClearsRetryErrorMessage(t *testing.T) {
+	db := setupSyncSettleTestDB(t)
+	taskContext := seedSyncSettleFixture(t, db, "task-prune", TaskTypePrune, SyncStatusRunning, false)
+	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", "task-prune").
+		Updates(map[string]any{"error_msg": "previous attempt failed: task is RUNNING", "retry_count": 1, "error_count": 1}).Error; err != nil {
+		t.Fatal(err)
+	}
+	dao := NewSyncTaskDAO(db)
+	if _, err := dao.CompletePruneTask(context.Background(), taskContext, 2); err != nil {
+		t.Fatalf("CompletePruneTask: %v", err)
+	}
+	var row entity.SyncLogs
+	if err := db.Where("id = ?", "task-prune").First(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	if row.Status != SyncStatusDone || row.ErrorMsg != "" {
+		t.Fatalf("completed prune row status=%q error_msg=%q, want Done with empty error_msg", row.Status, row.ErrorMsg)
+	}
+}
+
 // TestCompleteSyncTaskPreservesPendingRetriesItNeverProcessed covers a resumed
 // older scan completing while another scan's next task is already scheduled:
 // retries for sources the completing run never processed keep their entries

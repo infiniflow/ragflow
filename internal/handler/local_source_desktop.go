@@ -627,7 +627,7 @@ func (h *LocalSourceHandler) Scan(c *gin.Context) {
 		common.RespondError(c, common.CodeServerError, err.Error())
 		return
 	}
-	service.PublishSyncerTasks(taskIDs)
+	service.WakeupSyncerTasks(taskIDs)
 	common.RespondSuccess(c, gin.H{"task_ids": taskIDs}, "")
 }
 

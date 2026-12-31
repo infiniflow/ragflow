@@ -964,6 +964,8 @@ describe('collectCanvasIssues: required tool API key', () => {
     [' octen ', 'OctenSearch:s7'],
     ['GainflowSearch', 'GainflowSearch:g1'],
     [' gainflow ', 'GainflowSearch:g2'],
+    ['AutomatioSearch', 'AutomatioSearch:a1'],
+    [' automatio_search ', 'AutomatioSearch:a2'],
     ['SerpWizSearch', 'SerpWizSearch:sw1'],
     [' serpwiz ', 'SerpWizSearch:sw2'],
     ['serpwiz_search', 'SerpWizSearch:sw3'],
@@ -999,6 +1001,7 @@ describe('collectCanvasIssues: required tool API key', () => {
     ['SearchApiSearch'],
     ['ExaSearch'],
     ['GainflowSearch'],
+    ['AutomatioSearch'],
     ['SerpWizSearch'],
     ['OctenSearch'],
     ['SpecStreamSearch'],
@@ -1206,6 +1209,10 @@ describe('collectCanvasIssues: required tool API key', () => {
     [
       'Scrape.do',
       { component_name: 'CustomReader', function_name: 'scrapedo_extract' },
+    ],
+    [
+      'Automatio',
+      { component_name: 'CustomSearch', function_name: 'automatio_search' },
     ],
   ])(
     'flags an agent-embedded %s tool %j without an API key on the Tool node',

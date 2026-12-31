@@ -312,6 +312,11 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 
 		if pipelineID != nil {
 			updates["pipeline_id"] = *pipelineID
+			// Mirror the BuiltIn switch below, which clears pipeline_id and
+			// pipeline_version_id: a Pipeline dataset stores no parser_id
+			// (CreateDataset stores ""), so leaving the previous BuiltIn
+			// parser_id in the row makes datasetToMap report both modes.
+			updates["parser_id"] = ""
 		}
 		if parserIDProvided {
 			updates["parser_id"] = parserID

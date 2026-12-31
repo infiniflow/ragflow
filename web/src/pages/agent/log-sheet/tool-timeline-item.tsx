@@ -59,6 +59,7 @@ type IToolIcon =
   | Operator.TinyFishSearch
   | Operator.OctenSearch
   | Operator.ExaSearch
+  | Operator.AutomatioSearch
   | Operator.GainflowSearch
   | Operator.SpecStreamSearch
   | Operator.SpecStreamExtract

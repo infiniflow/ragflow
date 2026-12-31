@@ -282,12 +282,87 @@ func memoryRowAllowedByTypes(row map[string]interface{}, allowedTypes map[string
 	return ok
 }
 
+type memoryRerankMode int
+
+const (
+	// memoryRerankSingle keeps the original single-memory behavior, including
+	// the Decision fallback when the Reranker call fails.
+	memoryRerankSingle memoryRerankMode = iota
+	// memoryRerankDisabled skips reranking entirely for this request.
+	memoryRerankDisabled
+	// memoryRerankShared uses one explicitly selected Reranker across memories.
+	memoryRerankShared
+)
+
+type memoryFactsRerankOption struct {
+	mode    memoryRerankMode
+	carrier *entity.Memory
+	ref     string
+}
+
+type memoryFactsSearchOptions struct {
+	rerank memoryFactsRerankOption
+	trace  *memoryFactTrace
+}
+
+type memoryFactsRecall struct {
+	head      []*memoryFusionScore
+	tail      []*memoryFusionScore
+	threshold float64
+}
+
 func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, allowedTypes map[string]struct{}, validity memoryValidityFilter, question string, topN, offset int, params map[string]interface{}) ([]map[string]interface{}, common.ErrorCode, error) {
+	return s.searchFactsWithArmsWithOptions(ctx, memories, conditionDict, allowedTypes, validity, question, topN, offset, params, memoryFactsSearchOptions{})
+}
+
+func (s *MemoryService) searchFactsWithArmsWithOptions(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, allowedTypes map[string]struct{}, validity memoryValidityFilter, question string, topN, offset int, params map[string]interface{}, opts memoryFactsSearchOptions) ([]map[string]interface{}, common.ErrorCode, error) {
 	if len(memories) == 0 || memories[0] == nil {
 		return []map[string]interface{}{}, common.CodeSuccess, nil
 	}
-	trace := startMemoryFactTrace(s.config.TraceDir, params, topN, offset)
-	defer trace.write()
+	trace := opts.trace
+	if trace == nil {
+		trace = startMemoryFactTrace(s.config.TraceDir, params, topN, offset)
+		defer trace.write()
+	}
+	reranked := false
+	switch opts.rerank.mode {
+	case memoryRerankSingle:
+		reranked = memoryRerankEnabled(memories[0])
+	case memoryRerankShared:
+		reranked = true
+	}
+	recall, code, err := s.recallFactsWithArms(ctx, memories, conditionDict, allowedTypes, validity, question, topN, params, reranked, trace)
+	if code != common.CodeSuccess || err != nil {
+		return nil, code, err
+	}
+	candidates := append([]*memoryFusionScore(nil), recall.head...)
+	tail := append([]*memoryFusionScore(nil), recall.tail...)
+	switch opts.rerank.mode {
+	case memoryRerankSingle:
+		candidates = s.rerankMemoryRows(ctx, memories[0], question, candidates)
+	case memoryRerankShared:
+		if question != "" && len(candidates) >= 2 {
+			rerankedRows, err := s.rerankWithModel(ctx, opts.rerank.carrier, opts.rerank.ref, question, candidates)
+			if err != nil {
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return nil, common.CodeServerError, ctxErr
+				}
+				common.Warn("memory: shared rerank unavailable, keeping fused order: " + err.Error())
+			} else {
+				candidates = rerankedRows
+			}
+		}
+	}
+	return s.finalizeFactsWithArmsPage(ctx, memories, conditionDict, allowedTypes, validity, question, topN, offset, params, trace, candidates, tail, recall.threshold)
+}
+
+// recallFactsWithArms runs the four arms, fuses them, and cuts the bounded
+// rerank/shaping head plus its tail. It stops before ranking so single-library
+// recall and cross-library collection can share the exact same recall path.
+func (s *MemoryService) recallFactsWithArms(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, allowedTypes map[string]struct{}, validity memoryValidityFilter, question string, topN int, params map[string]interface{}, reranked bool, trace *memoryFactTrace) (*memoryFactsRecall, common.ErrorCode, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, common.CodeServerError, err
+	}
 	cfg := s.effectiveRetrievalConfig()
 	keywordsWeight := memoryFloatParam(params["keywords_similarity_weight"], 0.7)
 	threshold := memoryFloatParam(params["similarity_threshold"], 0.2)
@@ -392,6 +467,9 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 			trace.rows(arm.Name, arm.Rows)
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, common.CodeServerError, err
+	}
 	if attempted > 0 && succeeded == 0 {
 		return nil, common.CodeServerError, firstErr
 	}
@@ -399,7 +477,6 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	// Fix the reranked and shaped head to page-one depth so changing offset
 	// always slices the same bounded sequence, while keeping the fused tail for
 	// deeper pages.
-	reranked := memoryRerankEnabled(memories[0])
 	headDepth := memoryHeadDepth(topN, reranked, cfg)
 	headCap := cfg.FusionPoolCap
 	if reranked {
@@ -418,10 +495,26 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 		eligible = append(eligible, entry)
 	}
 	head := memoryFusionPool(eligible, headDepth, headCap)
-	candidates := append([]*memoryFusionScore(nil), head...)
-	tail := append([]*memoryFusionScore(nil), eligible[len(head):]...)
-	trace.fused("validity", candidates)
-	candidates = s.rerankMemoryRows(ctx, memories[0], question, candidates)
+	trace.fused("validity", head)
+	return &memoryFactsRecall{
+		head:      head,
+		tail:      append([]*memoryFusionScore(nil), eligible[len(head):]...),
+		threshold: threshold,
+	}, common.CodeSuccess, nil
+}
+
+// collectFactsWithArmsCandidates returns one group's fused head without
+// reranking, shaping, or paging. The heterogeneous grouping path merges these
+// candidates and ranks them once.
+func (s *MemoryService) collectFactsWithArmsCandidates(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, allowedTypes map[string]struct{}, validity memoryValidityFilter, question string, topN int, params map[string]interface{}, trace *memoryFactTrace) ([]*memoryFusionScore, common.ErrorCode, error) {
+	recall, code, err := s.recallFactsWithArms(ctx, memories, conditionDict, allowedTypes, validity, question, topN, params, true, trace)
+	if code != common.CodeSuccess || err != nil {
+		return nil, code, err
+	}
+	return recall.head, common.CodeSuccess, nil
+}
+
+func (s *MemoryService) finalizeFactsWithArmsPage(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, allowedTypes map[string]struct{}, validity memoryValidityFilter, question string, topN, offset int, params map[string]interface{}, trace *memoryFactTrace, candidates, tail []*memoryFusionScore, threshold float64) ([]map[string]interface{}, common.ErrorCode, error) {
 	// The boosts correct the probability a row already has: recency, a closed
 	// validity, and how many statements agree. They are small multipliers, so
 	// they reorder near-ties and never lift an unjudged row over a judged one.
@@ -571,7 +664,7 @@ func (s *MemoryService) fetchMemoryPrefixChannels(ctx context.Context, memories 
 	allowTranscript := len(allowedTypes) == 0 || allowedTypesContains(allowedTypes, memoryTranscriptMessageType)
 	allowEntities := len(allowedTypes) == 0 || allowedTypesContains(allowedTypes, memoryEntityMessageType)
 
-	rawQuota := memoryRawQuotaParam(params)
+	rawQuota := memoryTranscriptQuotaParam(params)
 	if !allowTranscript {
 		rawQuota = 0
 	}
@@ -684,11 +777,11 @@ func (s *MemoryService) searchMemoryEntities(ctx context.Context, memories []*en
 	return s.searchMemoryArm(ctx, memories, scope, matchExprs, limit, nil)
 }
 
-// memoryRawQuotaParam reads `raw_quota`: how many of the page's rows the caller
+// memoryTranscriptQuotaParam reads `transcript_quota`: how many of the page's rows the caller
 // is willing to spend on verbatim transcript rows. 0 keeps the page facts-only,
 // which is the shape every caller had before the quota existed.
-func memoryRawQuotaParam(params map[string]interface{}) int {
-	if value, ok := memoryGuardParam(params, "raw_quota"); ok && value > 0 {
+func memoryTranscriptQuotaParam(params map[string]interface{}) int {
+	if value, ok := memoryGuardParam(params, "transcript_quota"); ok && value > 0 {
 		return int(value)
 	}
 	return 0
@@ -1306,6 +1399,8 @@ func projectMemoryRow(entry *memoryFusionScore) map[string]interface{} {
 	meta := decodeMemoryRowMeta(entry.Row["meta"])
 	if len(meta.Sources) > 0 {
 		message["sources"] = meta.Sources
+	} else if sources, ok := entry.Row["sources"]; ok {
+		message["sources"] = sources
 	}
 	if meta.Evidence != "" {
 		message["extraction_description"] = meta.Evidence

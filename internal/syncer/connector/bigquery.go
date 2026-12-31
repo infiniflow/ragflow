@@ -91,7 +91,9 @@ type bigQueryQuery interface {
 }
 
 type bigQueryJob interface {
-	Status(ctx context.Context) (bigQueryJobStatus, error)
+	// LastStatus returns the status the job was created with. It is the only
+	// status of a dry-run job, which BigQuery does not store.
+	LastStatus() bigQueryJobStatus
 	Wait(ctx context.Context) (bigQueryJobStatus, error)
 	Read(ctx context.Context) (bigQueryRowIterator, error)
 }
@@ -108,7 +110,7 @@ type bigQueryJobStatistics interface {
 }
 
 type bigQueryRowIterator interface {
-	Next(dst any) error
+	Next(dst *map[string]any) error
 	Schema() []bigQueryField
 	SetPageSize(int)
 }
@@ -158,12 +160,8 @@ func (q *gcpBigQueryQuery) SetParameters(parameters []gcpbigquery.QueryParameter
 
 type gcpBigQueryJob struct{ j *gcpbigquery.Job }
 
-func (j *gcpBigQueryJob) Status(ctx context.Context) (bigQueryJobStatus, error) {
-	status, err := j.j.Status(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return &gcpBigQueryJobStatus{status: status}, nil
+func (j *gcpBigQueryJob) LastStatus() bigQueryJobStatus {
+	return &gcpBigQueryJobStatus{status: j.j.LastStatus()}
 }
 
 func (j *gcpBigQueryJob) Wait(ctx context.Context) (bigQueryJobStatus, error) {
@@ -212,12 +210,44 @@ func (s *gcpBigQueryJobStatistics) TotalBytesProcessed() int64 {
 
 type gcpBigQueryRowIterator struct{ it *gcpbigquery.RowIterator }
 
-func (i *gcpBigQueryRowIterator) Next(dst any) error {
-	err := i.it.Next(dst)
-	if errors.Is(err, iterator.Done) {
-		return io.EOF
+func (i *gcpBigQueryRowIterator) Next(dst *map[string]any) error {
+	// The client only loads a row into its own map[string]Value.
+	var row map[string]gcpbigquery.Value
+	if err := i.it.Next(&row); err != nil {
+		if errors.Is(err, iterator.Done) {
+			return io.EOF
+		}
+		return err
 	}
-	return err
+	*dst = plainBigQueryRow(row)
+	return nil
+}
+
+// plainBigQueryRow converts a row or RECORD of the client into the plain map
+// that the content and metadata renderers expect.
+func plainBigQueryRow(row map[string]gcpbigquery.Value) map[string]any {
+	out := make(map[string]any, len(row))
+	for name, value := range row {
+		out[name] = plainBigQueryValue(value)
+	}
+	return out
+}
+
+// plainBigQueryValue converts RECORD and REPEATED values, at any depth, and
+// returns every other value as it is.
+func plainBigQueryValue(value gcpbigquery.Value) any {
+	switch typed := value.(type) {
+	case map[string]gcpbigquery.Value:
+		return plainBigQueryRow(typed)
+	case []gcpbigquery.Value:
+		out := make([]any, len(typed))
+		for i, item := range typed {
+			out[i] = plainBigQueryValue(item)
+		}
+		return out
+	default:
+		return value
+	}
 }
 
 func (i *gcpBigQueryRowIterator) Schema() []bigQueryField { return toBigQueryFields(i.it.Schema) }
@@ -300,10 +330,7 @@ func (c *BigQueryConnector) Validate(ctx context.Context) error {
 	if err != nil {
 		return &ConnectorValidationError{Message: fmt.Sprintf("BigQuery validation failed: %v", err)}
 	}
-	status, err := job.Wait(ctx)
-	if err != nil {
-		return &ConnectorValidationError{Message: fmt.Sprintf("BigQuery validation failed: %v", err)}
-	}
+	status := job.LastStatus()
 	if !status.Done() {
 		return &ConnectorValidationError{Message: "BigQuery validation dry-run did not complete"}
 	}

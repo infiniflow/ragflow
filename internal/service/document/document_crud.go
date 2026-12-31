@@ -149,39 +149,47 @@ func (s *DocumentService) UpdateDocument(ctx context.Context, id string, req *Up
 // document row is locked so the read-modify-write of its current counts is
 // atomic against a concurrent apply, and the aggregate is clamped at zero.
 func (s *DocumentService) ApplyDocCounts(ctx context.Context, docID, kbID string, chunkNum, tokenNum int, duration float64) error {
-	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var doc entity.Document
-		if err := tx.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("id = ? AND kb_id = ?", docID, kbID).
-			First(&doc).Error; err != nil {
-			return err
-		}
+	return dao.RetryWrite(ctx, func() error {
+		return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if tx.Dialector.Name() == "sqlite" {
+				if err := tx.Exec("UPDATE document SET id = id WHERE id = ?", docID).Error; err != nil {
+					return err
+				}
+			}
+			var doc entity.Document
+			if err := tx.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).
+				Select("chunk_num", "token_num").
+				Where("id = ? AND kb_id = ?", docID, kbID).
+				First(&doc).Error; err != nil {
+				return err
+			}
 
-		chunkDelta := int64(chunkNum) - doc.ChunkNum
-		tokenDelta := int64(tokenNum) - doc.TokenNum
+			chunkDelta := int64(chunkNum) - doc.ChunkNum
+			tokenDelta := int64(tokenNum) - doc.TokenNum
 
-		// Set the document to this run's absolute counts.
-		if err := tx.WithContext(ctx).Model(&entity.Document{}).
-			Where("id = ? AND kb_id = ?", docID, kbID).
-			Updates(map[string]interface{}{
-				"chunk_num":        int64(chunkNum),
-				"token_num":        int64(tokenNum),
-				"process_duration": duration,
-			}).Error; err != nil {
-			return err
-		}
+			// Set the document to this run's absolute counts.
+			if err := tx.WithContext(ctx).Model(&entity.Document{}).
+				Where("id = ? AND kb_id = ?", docID, kbID).
+				Updates(map[string]interface{}{
+					"chunk_num":        int64(chunkNum),
+					"token_num":        int64(tokenNum),
+					"process_duration": duration,
+				}).Error; err != nil {
+				return err
+			}
 
-		// Roll only the delta into the knowledge base aggregate; a re-applied run
-		// contributes zero. Clamp at zero so a stale aggregate cannot go negative.
-		if chunkDelta == 0 && tokenDelta == 0 {
-			return nil
-		}
-		return tx.WithContext(ctx).Model(&entity.Knowledgebase{}).
-			Where("id = ?", kbID).
-			Updates(map[string]interface{}{
-				"chunk_num": gorm.Expr("CASE WHEN chunk_num + ? >= 0 THEN chunk_num + ? ELSE 0 END", chunkDelta, chunkDelta),
-				"token_num": gorm.Expr("CASE WHEN token_num + ? >= 0 THEN token_num + ? ELSE 0 END", tokenDelta, tokenDelta),
-			}).Error
+			// Roll only the delta into the knowledge base aggregate; a re-applied run
+			// contributes zero. Clamp at zero so a stale aggregate cannot go negative.
+			if chunkDelta == 0 && tokenDelta == 0 {
+				return nil
+			}
+			return tx.WithContext(ctx).Model(&entity.Knowledgebase{}).
+				Where("id = ?", kbID).
+				Updates(map[string]interface{}{
+					"chunk_num": gorm.Expr("CASE WHEN chunk_num + ? >= 0 THEN chunk_num + ? ELSE 0 END", chunkDelta, chunkDelta),
+					"token_num": gorm.Expr("CASE WHEN token_num + ? >= 0 THEN token_num + ? ELSE 0 END", tokenDelta, tokenDelta),
+				}).Error
+		})
 	})
 }
 

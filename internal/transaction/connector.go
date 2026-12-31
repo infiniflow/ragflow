@@ -214,24 +214,38 @@ func ScheduleLocalSourceTasks(ctx context.Context, db *gorm.DB, connectorID stri
 
 func scheduleConnector(ctx context.Context, db *gorm.DB, connectorID string, fromWatcher bool) ([]string, error) {
 	var taskIDs []string
-	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		connector, err := dao.NewConnectorDAO().GetByID(ctx, tx, connectorID)
-		if err != nil {
-			if fromWatcher && dao.IsNotFoundErr(err) {
-				return nil
-			}
+	err := dao.RetryWrite(ctx, func() error {
+		return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			var err error
+			taskIDs, err = scheduleConnectorInTransaction(ctx, tx, connectorID, fromWatcher)
 			return err
-		}
-		if fromWatcher && (connector.Source != "filesystem" || !entity.IsLocalSourceActive(connector.Status) || connector.Status == string(entity.TaskStatusRunning)) {
-			return nil
-		}
-		taskIDs, err = scheduleConnectorTasksTx(ctx, tx, connector)
-		if err != nil {
-			return err
-		}
-		return dao.NewConnectorDAO().SetScheduled(ctx, tx, connectorID)
+		})
 	})
 	return taskIDs, err
+}
+
+func scheduleConnectorInTransaction(ctx context.Context, tx *gorm.DB, connectorID string, fromWatcher bool) ([]string, error) {
+	if tx.Dialector.Name() == "sqlite" {
+		// Acquire the WAL writer before reading to avoid a stale snapshot.
+		if err := dao.NewConnectorDAO().LockSQLiteWriter(ctx, tx, connectorID); err != nil {
+			return nil, err
+		}
+	}
+	connector, err := dao.NewConnectorDAO().GetByID(ctx, tx, connectorID)
+	if err != nil {
+		if fromWatcher && dao.IsNotFoundErr(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if fromWatcher && (connector.Source != "filesystem" || !entity.IsLocalSourceActive(connector.Status) || connector.Status == string(entity.TaskStatusRunning)) {
+		return nil, nil
+	}
+	taskIDs, err := scheduleConnectorTasksTx(ctx, tx, connector)
+	if err != nil {
+		return nil, err
+	}
+	return taskIDs, dao.NewConnectorDAO().SetScheduled(ctx, tx, connectorID)
 }
 
 func scheduleConnectorTasksTx(ctx context.Context, tx *gorm.DB, connector *entity.Connector) ([]string, error) {
