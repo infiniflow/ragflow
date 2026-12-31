@@ -121,6 +121,7 @@ export const SearchToolOperators = [
   Operator.AnySearchDiscover,
   Operator.AnySearchExtract,
   Operator.Datacircle,
+  Operator.SkipTheRest,
   Operator.YahooFinance,
   Operator.PubMed,
   Operator.BGPT,
@@ -720,6 +721,30 @@ export const initialDatacircleValues = {
   },
 };
 
+export enum SkipTheRestOperation {
+  Find = 'find',
+  Cost = 'cost',
+  Compare = 'compare',
+}
+
+// Skip The Rest's API takes no key. People is 0 while the size of the team is
+// unknown.
+export const initialSkipTheRestValues = {
+  query: AgentGlobals.SysQuery,
+  operation: SkipTheRestOperation.Find,
+  people: 0,
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: [],
+      type: 'Array<Object>',
+    },
+  },
+};
+
 export const initialKeenableValues = {
   api_key: '',
   query: AgentGlobals.SysQuery,
@@ -1283,6 +1308,7 @@ export const RestrictedUpstreamMap = {
   [Operator.AnySearchSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.AnySearchExtract]: [Operator.Begin],
   [Operator.Datacircle]: [Operator.Begin, Operator.Retrieval],
+  [Operator.SkipTheRest]: [Operator.Begin, Operator.Retrieval],
   [Operator.ExeSQL]: [Operator.Begin],
   [Operator.Switch]: [Operator.Begin],
   [Operator.WenCai]: [Operator.Begin],
@@ -1358,6 +1384,7 @@ export const NodeMap = {
   [Operator.AnySearchSearch]: 'ragNode',
   [Operator.AnySearchExtract]: 'ragNode',
   [Operator.Datacircle]: 'ragNode',
+  [Operator.SkipTheRest]: 'ragNode',
   [Operator.ExeSQL]: 'ragNode',
   [Operator.Switch]: 'switchNode',
   [Operator.WenCai]: 'ragNode',
