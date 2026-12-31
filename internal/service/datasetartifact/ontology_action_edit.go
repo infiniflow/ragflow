@@ -309,6 +309,32 @@ type ActionContractEditView struct {
 	CreateTime int64          `json:"create_time,omitempty"`
 }
 
+const (
+	defaultContractEditPageSize = 20
+	maxContractEditPageSize     = 50
+	// maxContractEditPage keeps (page-1)*limit far from int overflow.
+	maxContractEditPage = 1 << 31
+)
+
+// ContractEditWindow turns a 1-based page and page size into the offset and
+// limit ListActionContractEdits applies. The size is normalised first so the
+// offset is computed from the page size the query really uses; deriving the
+// offset from the raw size would make page N skip or repeat rows whenever the
+// size is clamped.
+func ContractEditWindow(page, pageSize int) (offset, limit int) {
+	limit = pageSize
+	if limit <= 0 || limit > maxContractEditPageSize {
+		limit = defaultContractEditPageSize
+	}
+	if page < 1 {
+		page = 1
+	}
+	if page > maxContractEditPage {
+		page = maxContractEditPage
+	}
+	return (page - 1) * limit, limit
+}
+
 // ListActionContractEdits returns the manual edits of one action, newest first.
 //
 // Keyed by name, not by row id: a recompile mints a new id for the same action,
@@ -322,8 +348,8 @@ func (s *CompilationTemplateGovernanceService) ListActionContractEdits(
 			Code: ActionEditCodeActionNotFound, Message: "empty action name",
 		}
 	}
-	if limit <= 0 || limit > 50 {
-		limit = 20
+	if limit <= 0 || limit > maxContractEditPageSize {
+		limit = defaultContractEditPageSize
 	}
 	if offset < 0 {
 		offset = 0
