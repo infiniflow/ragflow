@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -230,6 +231,21 @@ func setupDifyTestNoAuth() (*DifyRetrievalHandler, *gin.Engine) {
 
 // --- Tests ---
 
+func postDifyRetrieval(r *gin.Engine, body string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	req, _ := http.NewRequest("POST", "/api/v1/dify/retrieval", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	return w
+}
+
+func migrateDifyMetadataFields(t *testing.T) {
+	t.Helper()
+	if err := dao.DB.AutoMigrate(&entity.DatasetMetadataField{}); err != nil {
+		t.Fatalf("migrate metadata field table: %v", err)
+	}
+}
+
 func TestDifyRetrieval_HealthCheck(t *testing.T) {
 	_, r := setupDifyTest(t, "user1")
 	w := httptest.NewRecorder()
@@ -254,10 +270,7 @@ func TestDifyRetrieval_HealthCheck(t *testing.T) {
 func TestDifyRetrieval_Basic(t *testing.T) {
 	_, r := setupDifyTest(t, "user1")
 	body := `{"knowledge_id": "kb1", "query": "test question"}`
-	w := httptest.NewRecorder()
-	req, _ := http.NewRequest("POST", "/api/v1/dify/retrieval", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	r.ServeHTTP(w, req)
+	w := postDifyRetrieval(r, body)
 
 	if w.Code != http.StatusOK {
 		t.Errorf("expected 200, got %d: %s", w.Code, w.Body.String())
@@ -284,10 +297,7 @@ func TestDifyRetrieval_IncludesCustomDocumentMetadata(t *testing.T) {
 		},
 	}
 	body := `{"knowledge_id": "kb1", "query": "test question"}`
-	w := httptest.NewRecorder()
-	req, _ := http.NewRequest("POST", "/api/v1/dify/retrieval", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	r.ServeHTTP(w, req)
+	w := postDifyRetrieval(r, body)
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
@@ -876,9 +886,7 @@ func TestDifyRetrieval_MembershipConditionSkipsDocumentUniverse(t *testing.T) {
 // condition is a 400 and must not charge a metadata read.
 func TestDifyRetrieval_InvalidMetadataConditionIsBadRequestWithoutMetadataRead(t *testing.T) {
 	h, r := setupDifyTest(t, "user1")
-	if err := dao.DB.AutoMigrate(&entity.DatasetMetadataField{}); err != nil {
-		t.Fatalf("migrate metadata field table: %v", err)
-	}
+	migrateDifyMetadataFields(t)
 	mock := &mockMetadataUniverseService{}
 	h.metadataSvc = mock
 	// "start with" without a value is rejected by NormalizeMetaConditions.
@@ -909,5 +917,49 @@ func TestDifyRetrievalImageDescription(t *testing.T) {
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "ERR_10086") {
 		t.Fatalf("missing image evidence: %s", w.Body.String())
+	}
+}
+
+// The conditions use the operators, value types and field names that Dify sends
+// to an external knowledge API.
+func TestDifyRetrieval_DifyMetadataConditions(t *testing.T) {
+	cases := []struct {
+		name      string
+		condition string
+		want      []string
+	}{
+		{"is not", `{"conditions":[{"name":"author","comparison_operator":"is not","value":"alice"}]}`, []string{"doc2"}},
+		{"in list", `{"conditions":[{"name":"author","comparison_operator":"in","value":["alice","bob"]}]}`, []string{"doc1", "doc2"}},
+		{"not in list", `{"conditions":[{"name":"author","comparison_operator":"not in","value":["alice"]}]}`, []string{"doc2"}},
+		{"before", `{"conditions":[{"name":"date","comparison_operator":"before","value":"2025-01-01"}]}`, []string{"doc1"}},
+		{"after", `{"conditions":[{"name":"date","comparison_operator":"after","value":"2025-01-01"}]}`, []string{"doc2"}},
+		{"logical_operator or", `{"logical_operator":"or","conditions":[{"name":"author","comparison_operator":"is","value":"alice"},{"name":"author","comparison_operator":"is","value":"bob"}]}`, []string{"doc1", "doc2"}},
+		{"logic or", `{"logic":"or","conditions":[{"name":"author","comparison_operator":"is","value":"alice"},{"name":"author","comparison_operator":"is","value":"bob"}]}`, []string{"doc1", "doc2"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h, r := setupDifyTest(t, "user1")
+			migrateDifyMetadataFields(t)
+			createDifyTestDocument(t, "doc1")
+			createDifyTestDocument(t, "doc2")
+			h.metadataSvc = &mockMetadataUniverseService{
+				metas: common.MetaData{
+					"author": {"alice": {"doc1"}, "bob": {"doc2"}},
+					"date":   {"2024-01-01": {"doc1"}, "2026-01-01": {"doc2"}},
+				},
+				universe:        []string{"doc1", "doc2"},
+				needDocUniverse: new(bool),
+			}
+			docIDs := captureDifyRetrievalDocIDs(h)
+			body := `{"knowledge_id":"kb1","query":"test","metadata_condition":` + tc.condition + `}`
+			w := postDifyRetrieval(r, body)
+			if w.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+			}
+			got := slices.Sorted(slices.Values(*docIDs))
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("DocIDs = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
