@@ -1004,7 +1004,7 @@ if matches:
 ### List chunks
 
 ```python
-Document.list_chunks(page: int = 1, page_size: int = 30, keywords: str = "", id: str = "") -> list[Chunk]
+Document.list_chunks(page: int = 1, page_size: int = 30, keywords: str = "", id: str = "", *, available: bool | None = None) -> list[Chunk]
 ```
 
 Lists chunks in the current document.
@@ -1026,6 +1026,10 @@ The keywords used to match chunk content. Defaults to `""`.
 ##### id: `string`
 
 The ID of the chunk to retrieve. Defaults to `""`.
+
+##### available: `bool | None`
+
+Pass `True` to list enabled chunks or `False` to list disabled chunks. Omit this filter to list both. Pagination applies to the filtered results.
 
 #### Returns
 
