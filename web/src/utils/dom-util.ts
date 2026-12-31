@@ -20,11 +20,44 @@ export const scrollToBottom = (element: HTMLElement) => {
   element.scrollTo(0, element.scrollHeight);
 };
 
+const TableChunkOpen = /<table(?=[\s>])/i;
+const TableChunkClose = /<\/table\s*>/i;
+
 /** A table chunk: the backend serializes its table as markup, so everything in
  * it is HTML rather than text. The table can share the chunk with surrounding
  * prose, so it is detected anywhere in the string, not only at the start, and
- * both the opening and closing tags must be present. */
-export const TableChunkPattern = /<table(?=[\s>])[\s\S]*?<\/table\s*>/i;
+ * both the opening and closing tags must be present. The first opening tag is
+ * located once and a closing tag is looked for after it: a lazy regex retried
+ * from every unclosed `<table` was quadratic in the chunk length. */
+export const isTableChunk = (text: string): boolean => {
+  const open = TableChunkOpen.exec(text);
+  return open !== null && TableChunkClose.test(text.slice(open.index));
+};
+
+/** Elements and attributes that make the browser fetch a URL as soon as the
+ * markup is rendered. Chunk text comes from uploaded and crawled documents, so
+ * none of it may load remote resources. */
+const RemoteFetchTags = [
+  'audio',
+  'base',
+  'embed',
+  'frame',
+  'iframe',
+  'image',
+  'img',
+  'input',
+  'link',
+  'math',
+  'meta',
+  'object',
+  'picture',
+  'source',
+  'style',
+  'svg',
+  'track',
+  'video',
+];
+const RemoteFetchAttrs = ['background', 'poster', 'src', 'srcset', 'style'];
 
 /** The only markup a plain-text chunk carries: the <em> retrieval highlight. */
 const PlainChunkRenderedTags = new Set(['em']);
@@ -52,14 +85,17 @@ const escapeUnrenderedTags = (
  * shown as literal text so external images are never loaded. Any other chunk
  * is plain text: only the <em> highlight is rendered, and every other
  * tag-like sequence is shown as written. What is kept goes through
- * DOMPurify.
+ * DOMPurify, which also drops anything that would fetch a remote resource
+ * (escaping <img> can turn markup that sat inside its attributes into live
+ * elements, such as an SVG <image href>).
  */
 export const sanitizeChunkText = (text: string): string =>
   DOMPurify.sanitize(
     escapeUnrenderedTags(
       text,
-      TableChunkPattern.test(text)
+      isTableChunk(text)
         ? (name) => name !== 'img'
         : (name) => PlainChunkRenderedTags.has(name),
     ),
+    { FORBID_TAGS: RemoteFetchTags, FORBID_ATTR: RemoteFetchAttrs },
   );
