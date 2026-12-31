@@ -248,40 +248,13 @@ func docxChildBlocks(parent ast.Node, source []byte) []docxBlock {
 		case *ast.Heading:
 			blocks = append(blocks, docxBlock{Lines: []string{inlinePDFText(n, source)}, HeadingLevel: n.Level})
 		case *ast.List:
-			depth := 1
-			for ancestor := n.Parent(); ancestor != nil; ancestor = ancestor.Parent() {
-				if _, ok := ancestor.(*ast.List); ok {
-					depth++
-				}
-			}
-			list := &docxList{Ordered: n.IsOrdered(), Start: max(1, n.Start), Indent: depth * 720}
-			for item := n.FirstChild(); item != nil; item = item.NextSibling() {
-				children := docxChildBlocks(item, source)
-				for i := range children {
-					if children[i].Indent == 0 && children[i].Rows == nil {
-						children[i].Indent = list.Indent
-						if i == 0 {
-							children[i].List = list
-						}
-					}
-				}
-				blocks = append(blocks, children...)
-			}
+			blocks = append(blocks, docxListBlocks(n, source)...)
 		case *ast.ListItem, *ast.Blockquote:
 			blocks = append(blocks, docxChildBlocks(n, source)...)
 		case *ast.CodeBlock:
 			blocks = append(blocks, docxBlock{Lines: docxCodeLines(n, source)})
 		case *ast.FencedCodeBlock:
-			if strings.EqualFold(string(n.Language(source)), "markdown") || strings.EqualFold(string(n.Language(source)), "md") {
-				blocks = append(blocks, markdownDOCXBlocks(rawPDFBlockText(n, source))...)
-			} else {
-				info := ""
-				if n.Info != nil {
-					info = string(n.Info.Text(source))
-				}
-				lines := append([]string{"```" + info}, docxCodeLines(n, source)...)
-				blocks = append(blocks, docxBlock{Lines: append(lines, "```")})
-			}
+			blocks = append(blocks, docxFencedBlocks(n, source)...)
 		case *tableast.Table:
 			rows := make([][]string, 0, n.ChildCount())
 			for row := n.FirstChild(); row != nil; row = row.NextSibling() {
@@ -299,6 +272,43 @@ func docxChildBlocks(parent ast.Node, source []byte) []docxBlock {
 		}
 	}
 	return blocks
+}
+
+func docxListBlocks(n *ast.List, source []byte) []docxBlock {
+	var blocks []docxBlock
+	depth := 1
+	for ancestor := n.Parent(); ancestor != nil; ancestor = ancestor.Parent() {
+		if _, ok := ancestor.(*ast.List); ok {
+			depth++
+		}
+	}
+	list := &docxList{Ordered: n.IsOrdered(), Start: max(1, n.Start), Indent: depth * 720}
+	for item := n.FirstChild(); item != nil; item = item.NextSibling() {
+		children := docxChildBlocks(item, source)
+		for i := range children {
+			if children[i].Indent == 0 && children[i].Rows == nil {
+				children[i].Indent = list.Indent
+				if i == 0 {
+					children[i].List = list
+				}
+			}
+		}
+		blocks = append(blocks, children...)
+	}
+	return blocks
+}
+
+func docxFencedBlocks(n *ast.FencedCodeBlock, source []byte) []docxBlock {
+	language := string(n.Language(source))
+	if strings.EqualFold(language, "markdown") || strings.EqualFold(language, "md") {
+		return markdownDOCXBlocks(rawPDFBlockText(n, source))
+	}
+	info := ""
+	if n.Info != nil {
+		info = string(n.Info.Text(source))
+	}
+	lines := append([]string{"```" + info}, docxCodeLines(n, source)...)
+	return []docxBlock{{Lines: append(lines, "```")}}
 }
 
 func docxCodeLines(node ast.Node, source []byte) []string {

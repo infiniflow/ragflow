@@ -155,12 +155,8 @@ func TestDOCXWriter_EmptyContent(t *testing.T) {
 	}
 }
 
-func TestDOCXWriter_MarkdownTables(t *testing.T) {
-	content := "Before table\n\n| A | B | C |\n| --- | --- | --- |\n| one | two | three |\n| 1 | 2 | 3 |\n\n" +
-		"```markdown\n| X | Y | Z |\n| --- | --- | --- |\n| α & < | 二 | 3 |\n| x | y | z |\n```\n\n" +
-		"| L | M | N |\n| --- | --- |\n| four | five | six |\n| 4 | 5 | 6 |\n\n" +
-		"```text\r\n| not | a | table |\r\n| --- | --- | --- |\r\n\r\n  A & B\r\n\r\n```\nAfter table\n\n" +
-		"    north-route\n    south-route\n\nOrdinary prose\ncontinues here."
+func docxTestDocument(t *testing.T, content string) string {
+	t.Helper()
 	doc, err := WriteDOCX(content, DOCXOptions{})
 	if err != nil {
 		t.Fatalf("WriteDOCX: %v", err)
@@ -173,12 +169,19 @@ func TestDOCXWriter_MarkdownTables(t *testing.T) {
 	if !ok {
 		t.Fatal("word/document.xml missing")
 	}
+	return body
+}
+
+func TestDOCXWriter_MarkdownTables(t *testing.T) {
+	content := "Before table\n\n| A | B | C |\n| --- | --- | --- |\n| one | two | three |\n| 1 | 2 | 3 |\n\n" +
+		"```markdown\n| X | Y | Z |\n| --- | --- | --- |\n| α & < | 二 | 3 |\n| x | y | z |\n```\n\n" +
+		"| L | M | N |\n| --- | --- |\n| four | five | six |\n| 4 | 5 | 6 |\n\n" +
+		"```text\n| not | a | table |\n| --- | --- | --- |\n```\nAfter table"
+	body := docxTestDocument(t, content)
 	decoder := xml.NewDecoder(strings.NewReader(body))
 	var tables, rows, cells int
-	var inCell, inText bool
+	var inCell bool
 	var values []string
-	var paragraphs [][]string
-	var lines []string
 	for {
 		tok, err := decoder.Token()
 		if err != nil {
@@ -190,12 +193,6 @@ func TestDOCXWriter_MarkdownTables(t *testing.T) {
 		switch token := tok.(type) {
 		case xml.StartElement:
 			switch token.Name.Local {
-			case "p":
-				lines = []string{""}
-			case "t":
-				inText = true
-			case "br":
-				lines = append(lines, "")
 			case "tbl":
 				tables++
 			case "tr":
@@ -205,18 +202,10 @@ func TestDOCXWriter_MarkdownTables(t *testing.T) {
 				inCell = true
 			}
 		case xml.EndElement:
-			switch token.Name.Local {
-			case "p":
-				paragraphs = append(paragraphs, lines)
-			case "t":
-				inText = false
-			case "tc":
+			if token.Name.Local == "tc" {
 				inCell = false
 			}
 		case xml.CharData:
-			if inText {
-				lines[len(lines)-1] += string(token)
-			}
 			if inCell && strings.TrimSpace(string(token)) != "" {
 				values = append(values, strings.TrimSpace(string(token)))
 			}
@@ -232,14 +221,47 @@ func TestDOCXWriter_MarkdownTables(t *testing.T) {
 	if strings.Index(body, "Before table") > strings.Index(body, "<w:tbl>") || strings.Index(body, "<w:tbl>") > strings.Index(body, "After table") {
 		t.Error("table changed its order relative to surrounding paragraphs")
 	}
-	for _, want := range [][]string{
-		{"Before table"}, {"After table"},
+	if !strings.Contains(body, "Before table") || !strings.Contains(body, "After table") {
+		t.Errorf("missing text around table: %s", truncate(body, 1200))
+	}
+}
+
+func TestDOCXWriter_CodeBlockLineBreaks(t *testing.T) {
+	content := "```text\r\n| not | a | table |\r\n| --- | --- | --- |\r\n\r\n  A & B\r\n\r\n```\n\n" +
+		"    north-route\n    south-route\n\nOrdinary prose\ncontinues here."
+	var doc struct {
+		Paragraphs []struct {
+			Run struct {
+				Parts []struct {
+					XMLName xml.Name
+					Text    string `xml:",chardata"`
+				} `xml:",any"`
+			} `xml:"r"`
+		} `xml:"body>p"`
+	}
+	if err := xml.Unmarshal([]byte(docxTestDocument(t, content)), &doc); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{
 		{"```text", "| not | a | table |", "| --- | --- | --- |", "", "  A & B", "", "```"},
 		{"north-route", "south-route"},
 		{"Ordinary prose\ncontinues here."},
-	} {
-		if !slices.ContainsFunc(paragraphs, func(got []string) bool { return slices.Equal(got, want) }) {
-			t.Errorf("missing paragraph with lines %q in %q", want, paragraphs)
+	}
+	if len(doc.Paragraphs) != len(want) {
+		t.Fatalf("got %d paragraphs, want %d", len(doc.Paragraphs), len(want))
+	}
+	for i, p := range doc.Paragraphs {
+		lines := []string{""}
+		for _, part := range p.Run.Parts {
+			switch part.XMLName.Local {
+			case "br":
+				lines = append(lines, "")
+			case "t":
+				lines[len(lines)-1] += part.Text
+			}
+		}
+		if !slices.Equal(lines, want[i]) {
+			t.Errorf("paragraph %d lines = %q, want %q", i, lines, want[i])
 		}
 	}
 }
