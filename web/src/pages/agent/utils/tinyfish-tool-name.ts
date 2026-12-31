@@ -103,6 +103,8 @@ export const goAgentToolNames: ReadonlySet<string> = new Set([
   'serpwiz',
   'serpwiz_search',
   'serpwizsearch',
+  'skip_the_rest',
+  'skiptherest',
   'sofya',
   'sofyasearch',
   'specstream',
