@@ -330,7 +330,7 @@ func normalizeMetaCondition(condition MetaCondition, fieldTypes map[string]strin
 	if metaEqualityOperators[condition.Operator] && fieldType == MetadataTypeList {
 		members, ok := metaListValue(condition.Value)
 		if !ok {
-			if !isMetaScalarValue(condition.Value) {
+			if !IsMetaScalarValue(condition.Value) {
 				return condition, fmt.Errorf("operator %q requires a scalar value", condition.Operator)
 			}
 			members = []interface{}{condition.Value}
@@ -359,7 +359,7 @@ func normalizeMetaCondition(condition MetaCondition, fieldTypes map[string]strin
 		}
 		return condition, fmt.Errorf("operator %q requires a scalar value", condition.Operator)
 	}
-	if !isMetaScalarValue(condition.Value) {
+	if !IsMetaScalarValue(condition.Value) {
 		return condition, fmt.Errorf("operator %q requires a scalar value", condition.Operator)
 	}
 
@@ -430,7 +430,7 @@ func normalizeMetaSetValue(value interface{}) ([]interface{}, error) {
 		return nil, fmt.Errorf("set operator requires at least one value")
 	}
 	for _, member := range members {
-		if !isMetaScalarValue(member) {
+		if !IsMetaScalarValue(member) {
 			return nil, fmt.Errorf("set operator requires scalar members")
 		}
 	}
@@ -464,7 +464,8 @@ func metaListValue(value interface{}) ([]interface{}, bool) {
 	}
 }
 
-func isMetaScalarValue(value interface{}) bool {
+// IsMetaScalarValue reports whether value is a string, boolean or number.
+func IsMetaScalarValue(value interface{}) bool {
 	switch value.(type) {
 	case string, bool, int, int8, int16, int32, int64,
 		uint, uint8, uint16, uint32, uint64, float32, float64:
