@@ -45,6 +45,14 @@ func chatFailure(err error) AsyncChatResult {
 	return AsyncChatResult{Answer: "**ERROR**: " + err.Error(), Phase: turnFailed, Final: true}
 }
 
+// failureText returns the user-facing reason carried by a failed result.
+// Pipeline failures encode the reason in Answer behind a "**ERROR**: " prefix;
+// keeping the extraction here gives both the native web and embed-web writers
+// one source for a precise, human-readable error message.
+func (r AsyncChatResult) failureText() string {
+	return strings.TrimPrefix(r.Answer, "**ERROR**: ")
+}
+
 // TurnOptions is consumed by the session, before generation parameters reach a model.
 type TurnOptions struct {
 	Version         int    `json:"turn_view_version"`
@@ -83,6 +91,7 @@ type turnInteraction struct {
 }
 
 type turnFrame struct {
+	TitlePending bool              `json:"title_pending,omitempty"`
 	Version      int               `json:"turn_view_version,omitempty"`
 	QueueEnabled *bool             `json:"queue_enabled,omitempty"`
 	Creation     string            `json:"creation,omitempty"`

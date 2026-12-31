@@ -541,6 +541,22 @@ export const useCreateSession = () => {
   return { data, loading, createSession: mutateAsync };
 };
 
+export function useRefreshChatTitle() {
+  const queryClient = useQueryClient();
+  return useCallback(
+    (chatId: string) => {
+      // Refresh once for fast titles and once after the server's 10s deadline.
+      const queryKey = ChatSessionKeys.list(chatId);
+      for (const delay of [2000, 11000]) {
+        window.setTimeout(() => {
+          void queryClient.invalidateQueries({ queryKey });
+        }, delay);
+      }
+    },
+    [queryClient],
+  );
+}
+
 export const useUpdateSession = () => {
   const { t } = useTranslation();
   const queryClient = useQueryClient();

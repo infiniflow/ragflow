@@ -14,10 +14,8 @@
 //  limitations under the License.
 //
 
-// AudioParser validates and stores configuration for audio files.
-// The actual speech-to-text transcription is performed by the
-// component-layer maybeDispatchAudio, which mirrors Python's
-// Parser._audio() in rag/flow/parser/parser.py.
+// AudioParser validates audio file extensions; actual speech-to-text
+// transcription is performed at the component layer by maybeDispatchAudio.
 
 package parser
 
@@ -28,11 +26,9 @@ import (
 	"strings"
 )
 
-// audioExtensions mirrors Python's ParserParam.Defaults() audio suffix
-// list: ["da","wave","wav","mp3","aac","flac","ogg","aiff","au","midi",
-// "wma","realaudio","vqf","oggvorbis","ape"].
+// audioExtensions lists the audio file suffixes accepted by AudioParser.
 var audioExtensions = map[string]bool{
-	"da": true, "wave": true, "wav": true, "mp3": true,
+	"da": true, "wave": true, "wav": true, "mp3": true, "m4a": true,
 	"aac": true, "flac": true, "ogg": true, "aiff": true,
 	"au": true, "midi": true, "wma": true, "realaudio": true,
 	"vqf": true, "oggvorbis": true, "ape": true,
@@ -47,9 +43,8 @@ func NewAudioParser() *AudioParser {
 }
 
 // ParseWithResult implements ParseResultProducer. It validates the
-// file extension against the audio extension whitelist. The actual
-// speech-to-text transcription happens via maybeDispatchAudio at the
-// component layer (mirrors Python's LLMBundle.transcription call).
+// file extension against audioExtensions; actual speech-to-text
+// transcription happens via maybeDispatchAudio at the component layer.
 func (p *AudioParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
 	ext := strings.ToLower(filepath.Ext(filename))
 	if len(ext) > 1 && ext[0] == '.' {
@@ -57,7 +52,7 @@ func (p *AudioParser) ParseWithResult(ctx context.Context, filename string, data
 	}
 	if ext == "" || !audioExtensions[ext] {
 		return ParseResult{
-			Err: fmt.Errorf("audio: unsupported extension %q (filename: %s); accepted: .da/.wav/.wave/.mp3/.aac/.flac/.ogg/.aiff/.au/.midi/.wma/.realaudio/.vqf/.oggvorbis/.ape", ext, filename),
+			Err: fmt.Errorf("audio: unsupported extension %q (filename: %s); accepted: .da/.wav/.wave/.mp3/.m4a/.aac/.flac/.ogg/.aiff/.au/.midi/.wma/.realaudio/.vqf/.oggvorbis/.ape", ext, filename),
 		}
 	}
 

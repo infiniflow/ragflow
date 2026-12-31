@@ -25,6 +25,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"ragflow/internal/common"
 	"regexp"
 	"slices"
 	"strconv"
@@ -34,7 +35,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"ragflow/internal/agent/runtime"
-	"ragflow/internal/utility"
+	"ragflow/internal/service/octen"
 )
 
 const octenToolName = "octen_search"
@@ -42,9 +43,6 @@ const octenToolName = "octen_search"
 const octenToolDescription = `Octen searches the live web and returns results with titles, URLs, an excerpt relevant to the query and, when known, a publication date. When searching:
    - Use a focused query of the most important terms (and synonyms).
    - Optionally restrict results to a recent time window.`
-
-// octenEndpoint is the Octen Web Search API: https://docs.octen.ai/api-reference/search
-const octenEndpoint = "https://api.octen.ai/search"
 
 // octenMaxResults caps one search below the API's limit of 100, because every
 // result carries an excerpt that is handed to the model as is.
@@ -77,27 +75,9 @@ type octenDefaults struct {
 	Query string
 }
 
-type octenRequestBody struct {
-	Query     string               `json:"query"`
-	Count     int                  `json:"count"`
-	Highlight octenHighlightOption `json:"highlight"`
-	TimeRange string               `json:"time_range,omitempty"`
-}
-
-type octenHighlightOption struct {
-	Enable bool `json:"enable"`
-}
-
-type octenResult struct {
-	Title         string `json:"title"`
-	URL           string `json:"url"`
-	Highlight     string `json:"highlight"`
-	TimePublished string `json:"time_published,omitempty"`
-}
-
 type octenEnvelope struct {
-	Results []octenResult `json:"results"`
-	Error   string        `json:"_ERROR,omitempty"`
+	Results []octen.Result `json:"results"`
+	Error   string         `json:"_ERROR,omitempty"`
 }
 
 // OctenTool is the Octen web search tool. It sends POST requests to
@@ -139,7 +119,11 @@ func NewOctenToolWith(h *HTTPHelper, params map[string]any) (*OctenTool, error) 
 // variable, so a standalone node searches what its Query setting names rather
 // than whatever query field the upstream node happens to output.
 func (o *OctenTool) ResolveComponentInputs(ctx context.Context, inputs map[string]any) (map[string]any, error) {
-	ref := strings.TrimSpace(o.defaults.Query)
+	return resolveSearchInputs(ctx, inputs, o.defaults.Query)
+}
+
+func resolveSearchInputs(ctx context.Context, inputs map[string]any, queryRef string) (map[string]any, error) {
+	ref := strings.TrimSpace(queryRef)
 	if ref == "" {
 		return inputs, nil
 	}
@@ -147,7 +131,7 @@ func (o *OctenTool) ResolveComponentInputs(ctx context.Context, inputs map[strin
 	// form); in a run, an upstream output must not shadow the selected variable.
 	query, ok := "", false
 	if runtime.IsComponentDebug(ctx) {
-		for _, key := range []string{o.queryFormKey(), "query"} {
+		for _, key := range []string{searchQueryFormKey(ref), "query"} {
 			if submitted := inputs[key]; submitted != nil {
 				query, ok = runtime.FormatDisplayValue(submitted), true
 				break
@@ -218,7 +202,7 @@ func (o *OctenTool) InvokableRun(ctx context.Context, argsJSON string, _ ...tool
 	}
 	query := strings.TrimSpace(args.Query)
 	if query == "" {
-		return octenJSON(octenEnvelope{Results: []octenResult{}}), nil
+		return octenJSON(octenEnvelope{Results: []octen.Result{}}), nil
 	}
 	if o.apiKey == "" {
 		return octenErrJSON(fmt.Errorf("octen: api_key is required")), nil
@@ -232,38 +216,13 @@ func (o *OctenTool) InvokableRun(ctx context.Context, argsJSON string, _ ...tool
 	}
 
 	count := octenMaxResultsArg(args.MaxResults, o.defaults.TopN)
-	body, err := json.Marshal(octenRequestBody{
-		Query:     utility.TruncateRunes(query, 500), // the API rejects queries over 500 characters
+	results, err := octen.Search(ctx, o.fetch, octen.Request{
+		Endpoint:  octen.SearchEndpoint,
+		APIKey:    o.apiKey,
+		Query:     query,
 		Count:     count,
-		Highlight: octenHighlightOption{Enable: true},
 		TimeRange: timeRange,
 	})
-	if err != nil {
-		return octenErrJSON(fmt.Errorf("octen: encode request: %w", err)), nil
-	}
-	resp, err := o.helper.Do(ctx,
-		http.MethodPost, octenEndpoint, string(body), "application/json",
-		map[string]string{
-			"Authorization": "Bearer " + o.apiKey,
-			"Accept":        "application/json",
-		},
-	)
-	if err != nil {
-		return octenErrJSON(octenTransportError(err)), nil
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return octenErrJSON(octenStatusError(resp.StatusCode)), nil
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, octenMaxResponseBytes+1))
-	if err != nil {
-		return octenErrJSON(octenTransportError(err)), nil
-	}
-	if len(raw) > octenMaxResponseBytes {
-		return octenErrJSON(fmt.Errorf("octen: response body exceeds %d bytes", octenMaxResponseBytes)), nil
-	}
-	results, err := decodeOctenResults(raw)
 	if err != nil {
 		return octenErrJSON(err), nil
 	}
@@ -271,6 +230,28 @@ func (o *OctenTool) InvokableRun(ctx context.Context, argsJSON string, _ ...tool
 		results = results[:count]
 	}
 	return octenJSON(octenEnvelope{Results: results}), nil
+}
+
+// fetch performs the HTTP POST for the octen leaf package, applying the status
+// check and response-body cap that the leaf leaves to its caller.
+func (o *OctenTool) fetch(ctx context.Context, endpoint string, headers map[string]string, body []byte) ([]byte, error) {
+	resp, err := o.helper.Do(ctx, http.MethodPost, endpoint, string(body), "application/json", headers)
+	if err != nil {
+		return nil, octenTransportError(err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, octenStatusError(resp.StatusCode)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, octenMaxResponseBytes+1))
+	if err != nil {
+		return nil, octenTransportError(err)
+	}
+	if len(raw) > octenMaxResponseBytes {
+		return nil, fmt.Errorf("octen: response body exceeds %d bytes", octenMaxResponseBytes)
+	}
+	return raw, nil
 }
 
 // octenStatusError maps a non-2xx status to a fixed message that names the
@@ -300,45 +281,6 @@ func octenTransportError(err error) error {
 		return fmt.Errorf("octen: search timed out; retry")
 	}
 	return fmt.Errorf("octen: search request failed; verify network access, then retry")
-}
-
-// decodeOctenResults reads data.results from the response. A missing data
-// object or results list is an empty answer; a non-zero or non-integer code,
-// or a results value that is not an array, is an error.
-func decodeOctenResults(raw []byte) ([]octenResult, error) {
-	var envelope map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &envelope); err != nil {
-		return nil, fmt.Errorf("octen: response is not valid JSON")
-	}
-	if envelope == nil {
-		return nil, fmt.Errorf("octen: response must be an object")
-	}
-	if codeValue, ok := envelope["code"]; ok {
-		var code *int
-		if err := json.Unmarshal(codeValue, &code); err != nil || code == nil {
-			return nil, fmt.Errorf("octen: response field code must be an integer")
-		}
-		if *code != 0 {
-			return nil, fmt.Errorf("octen: search failed (code %d)", *code)
-		}
-	}
-	dataValue, ok := envelope["data"]
-	if !ok || strings.TrimSpace(string(dataValue)) == "null" {
-		return []octenResult{}, nil
-	}
-	var data map[string]json.RawMessage
-	if err := json.Unmarshal(dataValue, &data); err != nil {
-		return nil, fmt.Errorf("octen: response field data must be an object")
-	}
-	resultsValue, ok := data["results"]
-	if !ok {
-		return []octenResult{}, nil
-	}
-	var results []octenResult
-	if strings.TrimSpace(string(resultsValue)) == "null" || json.Unmarshal(resultsValue, &results) != nil {
-		return nil, fmt.Errorf("octen: response field data.results must be an array of results")
-	}
-	return results, nil
 }
 
 // Normalize case and whitespace; blank values use fallback.
@@ -381,7 +323,7 @@ func (o *OctenTool) ComponentSpec() ComponentSpec {
 			"json":               "Raw Octen search result list.",
 		},
 		InputForm: map[string]any{
-			o.queryFormKey(): map[string]any{"name": "Query", "type": "line"},
+			searchQueryFormKey(o.defaults.Query): map[string]any{"name": "Query", "type": "line"},
 			"time_range": map[string]any{
 				"name":    "Time range",
 				"type":    "options",
@@ -392,10 +334,10 @@ func (o *OctenTool) ComponentSpec() ComponentSpec {
 	}
 }
 
-// queryFormKey names the debug input after the selected variable, which is
+// searchQueryFormKey names the debug input after the selected variable, which is
 // the key ResolveComponentInputs reads in a debug run.
-func (o *OctenTool) queryFormKey() string {
-	if ref := strings.TrimSpace(o.defaults.Query); isOctenVariableRef(ref) {
+func searchQueryFormKey(queryRef string) string {
+	if ref := strings.TrimSpace(queryRef); isOctenVariableRef(ref) {
 		return ref
 	}
 	return "query"
@@ -426,7 +368,7 @@ func buildOctenReferences(envelope map[string]any) ([]map[string]any, []map[stri
 		if !ok {
 			continue
 		}
-		content := utility.TruncateRunes(strings.Join(strings.Fields(searchReferenceText(result["highlight"])), " "), 10000)
+		content := common.TruncateRunes(strings.Join(strings.Fields(searchReferenceText(result["highlight"])), " "), 10000)
 		if content == "" {
 			continue
 		}

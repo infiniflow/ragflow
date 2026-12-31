@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -36,8 +37,10 @@ import (
 	servercfg "ragflow/internal/server"
 )
 
+var invalidMCPFunctionChar = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
+
 // buildAgentMCPTools binds the saved tool selection to servers the canvas can use.
-// Discovery happens when configuring the server; execution uses those schemas.
+// Keep the canvas allowlist, but refresh the retrieval contract before model use.
 func buildAgentMCPTools(ctx context.Context, db *gorm.DB, raw any, timeout time.Duration) ([]einotool.BaseTool, error) {
 	if raw == nil {
 		return nil, nil
@@ -54,7 +57,6 @@ func buildAgentMCPTools(ctx context.Context, db *gorm.DB, raw any, timeout time.
 		return nil, fmt.Errorf("decode Agent MCP configuration: %w", err)
 	}
 	var tools []einotool.BaseTool
-	toolIndex := 0
 	for _, selection := range selections {
 		if len(selection.Tools) == 0 {
 			continue
@@ -112,6 +114,23 @@ func buildAgentMCPTools(ctx context.Context, db *gorm.DB, raw any, timeout time.
 			variables[key] = fmt.Sprint(value)
 		}
 		allowPrivateHosts := servercfg.MCPAllowPrivateHosts()
+
+		// Saved prompts may still tell the model to omit dataset IDs and
+		// assume every passage is returned in full.
+		if _, selected := selection.Tools[retrievalToolName]; selected {
+			current, err := fetchRetrievalTool(ctx, mcpclient.FetchOptions{
+				URL: server.URL, ServerType: server.ServerType, Headers: headers, Variables: variables,
+				Timeout: timeout, AllowPrivateHosts: allowPrivateHosts,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("MCP server %q: refresh %s: %w", selection.ID, retrievalToolName, err)
+			}
+			// Some model APIs reject root oneOf. Keep the scope instructions and
+			// both parameters here; the MCP server still enforces exclusivity.
+			current.InputSchema = maps.Clone(current.InputSchema)
+			delete(current.InputSchema, "oneOf")
+			selection.Tools[retrievalToolName] = current
+		}
 		for _, name := range slices.Sorted(maps.Keys(selection.Tools)) {
 			descriptor := selection.Tools[name]
 			descriptor.Name = name
@@ -119,10 +138,35 @@ func buildAgentMCPTools(ctx context.Context, db *gorm.DB, raw any, timeout time.
 				URL: server.URL, ServerType: server.ServerType, Headers: headers, Variables: variables, Timeout: timeout,
 				AllowPrivateHosts: allowPrivateHosts,
 			})
-			adapter.SetVisibleName(fmt.Sprintf("%s_%d", name, toolIndex))
-			toolIndex++
+			// Keep the full index within OpenAI's 64-character limit so tools
+			// remain distinct even when their normalized prefixes match.
+			suffix := fmt.Sprintf("_%d", len(tools))
+			base := invalidMCPFunctionChar.ReplaceAllString(name, "_")
+			adapter.SetVisibleName(base[:min(len(base), 64-len(suffix))] + suffix)
 			tools = append(tools, adapter)
 		}
 	}
 	return tools, nil
+}
+
+const retrievalToolName = "ragflow_retrieval"
+
+func fetchRetrievalTool(ctx context.Context, opts mcpclient.FetchOptions) (mcpclient.Tool, error) {
+	// Match CallTool's transport default and protection for configured headers.
+	if opts.ServerType == "" {
+		opts.ServerType = mcpclient.TransportStreamableHTTP
+	}
+	if len(opts.Headers) > 0 && !strings.HasPrefix(strings.ToLower(opts.URL), "https://") {
+		return mcpclient.Tool{}, fmt.Errorf("MCP refuses to send credential headers over cleartext http")
+	}
+	tools, err := mcpclient.FetchTools(ctx, opts)
+	if err != nil {
+		return mcpclient.Tool{}, err
+	}
+	for _, tool := range tools {
+		if tool.Name == retrievalToolName && tool.InputSchema["type"] == "object" {
+			return tool, nil
+		}
+	}
+	return mcpclient.Tool{}, fmt.Errorf("tools/list did not return a retrieval tool with an object input schema")
 }

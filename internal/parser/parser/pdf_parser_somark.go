@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package parser
 
 import (
@@ -17,6 +33,8 @@ import (
 	pdfreader "github.com/ledongthuc/pdf"
 
 	"ragflow/internal/common"
+	"ragflow/internal/deepdoc/parser/pdf/safereader"
+	"ragflow/internal/entity/models"
 	"ragflow/internal/parser/media"
 	"ragflow/internal/utility"
 )
@@ -57,15 +75,25 @@ func parsePDFWithSoMark(ctx context.Context, filename string, data []byte, parse
 	if strings.TrimSpace(apiKey) == "" && !parser.UseTenantModelConfig {
 		apiKey = strings.TrimSpace(common.GetEnv(common.EnvSOMarkAPIKey))
 	}
-	taskID, err := soMarkSubmit(ctx, strings.TrimRight(baseURL, "/"), filename, data, parser, apiKey)
+	baseURL, apiKey = common.SoMarkEndpoint(strings.TrimRight(baseURL, "/"), apiKey)
+	oxr := common.SoMarkIsOXR(baseURL)
+	if oxr {
+		if err := models.SoMarkCheckOXR(ctx, data); err != nil {
+			return ParseResult{Err: fmt.Errorf("parser: SoMark: %w", err)}
+		}
+	}
+	taskID, err := soMarkSubmit(ctx, baseURL, filename, data, parser, apiKey)
 	if err != nil {
 		return ParseResult{Err: err}
 	}
-	result, err := soMarkPoll(ctx, strings.TrimRight(baseURL, "/"), taskID, apiKey)
+	result, err := soMarkPoll(ctx, baseURL, taskID, apiKey)
 	if err != nil {
 		return ParseResult{Err: err}
 	}
 	items, pageCount, warnings := soMarkItems(ctx, result, parser.SoMarkKeepHeaderFooter, soMarkPagePointSizes(data))
+	if oxr && parser.envOrBool(common.EnvSOMarkEnablePageRotate, parser.SoMarkEnablePageRotate) {
+		warnings = append(warnings, "the OXR Free API ignores page rotation; use the SoMark API for it")
+	}
 	if err := ctx.Err(); err != nil {
 		return ParseResult{Err: err}
 	}
@@ -96,7 +124,11 @@ func soMarkSubmit(ctx context.Context, baseURL, filename string, data []byte, pa
 		"table":   parser.envOrDefault(common.EnvSOMarkTableFormat, parser.SoMarkTableFormat, "html"),
 		"cs":      parser.envOrDefault(common.EnvSOMarkCSFormat, parser.SoMarkCSFormat, "image"),
 	})
-	featureConfig := utility.MustJSON(map[string]any{
+	// enable_word_tracing (a box per character) is left out on purpose: ingestion
+	// keeps one box per block, in ExternalRegion and in the chunk positions, and
+	// the document view highlights whole blocks. The character boxes would only
+	// make the result several times larger to download and then be dropped.
+	features := map[string]any{
 		"enable_text_cross_page":         parser.envOrBool(common.EnvSOMarkEnableTextCrossPage, parser.SoMarkEnableTextCrossPage),
 		"enable_table_cross_page":        parser.envOrBool(common.EnvSOMarkEnableTableCrossPage, parser.SoMarkEnableTableCrossPage),
 		"enable_title_level_recognition": parser.envOrBool(common.EnvSOMarkEnableTitleLevelRecognition, parser.SoMarkEnableTitleLevelRecognition),
@@ -104,46 +136,26 @@ func soMarkSubmit(ctx context.Context, baseURL, filename string, data []byte, pa
 		"enable_table_image":             parser.envOrBool(common.EnvSOMarkEnableTableImage, parser.SoMarkEnableTableImage),
 		"enable_image_understanding":     parser.envOrBool(common.EnvSOMarkEnableImageUnderstanding, parser.SoMarkEnableImageUnderstanding),
 		"keep_header_footer":             parser.envOrBool(common.EnvSOMarkKeepHeaderFooter, parser.SoMarkKeepHeaderFooter),
-	})
+	}
+	common.SoMarkSetPageRotate(features, baseURL, parser.envOrBool(common.EnvSOMarkEnablePageRotate, parser.SoMarkEnablePageRotate))
+	featureConfig := utility.MustJSON(features)
 	_ = writer.WriteField("element_formats", elementFormats)
 	_ = writer.WriteField("feature_config", featureConfig)
-	if apiKey != "" {
-		_ = writer.WriteField("api_key", apiKey)
+	if key := common.SoMarkFormKey(apiKey); key != "" {
+		_ = writer.WriteField("api_key", key)
 	}
 	if err = writer.Close(); err != nil {
 		return "", fmt.Errorf("parser: SoMark finalize form: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/parse/async", &body)
+	taskID, err := common.SoMarkSubmitTask(ctx, common.SoMarkHTTPClient(), baseURL+"/parse/async", writer.FormDataContentType(), body.Bytes(), common.SoMarkSubmitBudget, apiKey)
 	if err != nil {
-		return "", fmt.Errorf("parser: SoMark request: %w", err)
-	}
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-	resp, err := common.GetSSRFHTTPClient().Do(req)
-	if err != nil {
+		var refusal *common.SoMarkError
+		if errors.As(err, &refusal) && refusal.Message != "" {
+			return "", fmt.Errorf("parser: SoMark submit: %w (message=%s)", err, refusal.Message)
+		}
 		return "", fmt.Errorf("parser: SoMark submit: %w", err)
 	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", fmt.Errorf("parser: SoMark read submit: %w", err)
-	}
-	var payload struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
-		Data    struct {
-			TaskID string `json:"task_id"`
-		} `json:"data"`
-	}
-	if err = json.Unmarshal(raw, &payload); err != nil {
-		return "", fmt.Errorf("parser: SoMark decode submit: %w", err)
-	}
-	if payload.Code != 0 {
-		return "", fmt.Errorf("parser: SoMark submit business error code=%d message=%s", payload.Code, payload.Message)
-	}
-	if payload.Data.TaskID == "" {
-		return "", fmt.Errorf("parser: SoMark submit returned no task_id")
-	}
-	return payload.Data.TaskID, nil
+	return taskID, nil
 }
 
 // soMarkPollTimeout reads the poll budget. An unset or malformed
@@ -178,8 +190,8 @@ const (
 // "keep polling until the deadline". An empty status lands here too.
 //
 // PENDING and QUEUEING (double E) are kept as defensive aliases even though
-// the documented set is WAITING/QUEUING/CONVERTING/PROCESSING: PENDING is what
-// the implementation merged in #21710 reports, and QUEUEING is a plausible
+// the documented set is WAITING/QUEUING/CONVERTING/PROCESSING: PENDING is
+// reported by some server/client deployments, and QUEUEING is a plausible
 // spelling from a proxy that rewrites the payload. Treating either as unknown
 // would turn a live task into an immediate protocol error; the deadline still
 // bounds how long an alias can keep the loop running.
@@ -205,6 +217,8 @@ func classifySoMarkStatus(status string) soMarkStatus {
 type soMarkPollError struct {
 	err       error
 	transient bool
+	// busy marks a rate limit: SoMark works, so asking again is no failure.
+	busy bool
 }
 
 func (e *soMarkPollError) Error() string { return e.err.Error() }
@@ -253,7 +267,11 @@ func soMarkPoll(ctx context.Context, baseURL, taskID, apiKey string) (map[string
 				}
 				return nil, err
 			}
-			failures++
+			if pollErr.busy {
+				failures = 0
+			} else {
+				failures++
+			}
 			if failures >= maxSoMarkPollFailures {
 				return nil, fmt.Errorf("parser: SoMark task %s: %w (after %d consecutive transient failures)", taskID, err, failures)
 			}
@@ -283,40 +301,72 @@ func soMarkPollDeadlineError(taskID, lastStatus string, err error) error {
 // the result map; while the task is in progress it returns the raw status and
 // a nil result. Errors say whether they are transient (retry) or terminal.
 func soMarkPollOnce(ctx context.Context, baseURL, taskID, apiKey string) (result map[string]any, status string, err error) {
-	form := url.Values{"task_id": {taskID}}
-	if apiKey != "" {
-		form.Set("api_key", apiKey)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/parse/async_check", strings.NewReader(form.Encode()))
+	req, err := soMarkPollRequest(ctx, baseURL, taskID, apiKey)
 	if err != nil {
-		return nil, "", soMarkTerminalError(fmt.Errorf("parser: SoMark poll request: %w", err))
+		return nil, "", err
 	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := common.GetSSRFHTTPClient().Do(req)
+	resp, err := common.SoMarkHTTPClient().Do(req)
 	if err != nil {
-		if ctx.Err() != nil {
-			// The caller's context, not the network, ended the request.
-			return nil, "", soMarkTerminalError(fmt.Errorf("parser: SoMark poll: %w", err))
-		}
-		return nil, "", soMarkTransientError(fmt.Errorf("parser: SoMark poll: %w", err))
+		return nil, "", soMarkInterruptedError(ctx, "poll", err)
 	}
 	defer resp.Body.Close()
 	// Classify the status before touching the body: a permanent 4xx must fail
 	// fast even when the server stalls or truncates the body, and a read error
 	// on a known 4xx must not be retried as a transport blip.
-	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= http.StatusInternalServerError {
-		return nil, "", soMarkTransientError(fmt.Errorf("parser: SoMark poll: HTTP %d", resp.StatusCode))
+	if err := soMarkPollStatusError(resp.StatusCode); err != nil {
+		return nil, "", err
 	}
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, "", soMarkTerminalError(fmt.Errorf("parser: SoMark poll: HTTP %d", resp.StatusCode))
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, "", soMarkInterruptedError(ctx, "read poll", err)
 	}
-	raw, readErr := io.ReadAll(resp.Body)
-	if readErr != nil {
-		if ctx.Err() != nil {
-			return nil, "", soMarkTerminalError(fmt.Errorf("parser: SoMark read poll: %w", readErr))
-		}
-		return nil, "", soMarkTransientError(fmt.Errorf("parser: SoMark read poll: %w", readErr))
+	return soMarkPollAnswer(taskID, raw)
+}
+
+func soMarkPollRequest(ctx context.Context, baseURL, taskID, apiKey string) (*http.Request, error) {
+	form := url.Values{"task_id": {taskID}}
+	if key := common.SoMarkFormKey(apiKey); key != "" {
+		form.Set("api_key", key)
 	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/parse/async_check", strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, soMarkTerminalError(fmt.Errorf("parser: SoMark poll request: %w", err))
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	err = common.SoMarkAuthorize(ctx, req, apiKey)
+	if errors.Is(err, common.ErrSoMarkSignInAgain) {
+		return nil, soMarkTerminalError(fmt.Errorf("parser: SoMark poll: %w", err))
+	}
+	if err != nil {
+		return nil, soMarkInterruptedError(ctx, "poll", err)
+	}
+	return req, nil
+}
+
+// soMarkInterruptedError is an exchange that broke off: worth another try,
+// unless the caller's context, not the network, ended it.
+func soMarkInterruptedError(ctx context.Context, step string, err error) error {
+	err = fmt.Errorf("parser: SoMark %s: %w", step, err)
+	if ctx.Err() != nil {
+		return soMarkTerminalError(err)
+	}
+	return soMarkTransientError(err)
+}
+
+// soMarkPollStatusError classifies the HTTP status of an answer, nil for 2xx.
+func soMarkPollStatusError(status int) error {
+	if status >= http.StatusOK && status < http.StatusMultipleChoices {
+		return nil
+	}
+	return &soMarkPollError{
+		err:       fmt.Errorf("parser: SoMark poll: HTTP %d", status),
+		transient: status == http.StatusTooManyRequests || status >= http.StatusInternalServerError,
+		busy:      status == http.StatusTooManyRequests,
+	}
+}
+
+// soMarkPollAnswer reads the body of a 2xx answer.
+func soMarkPollAnswer(taskID string, raw []byte) (result map[string]any, status string, err error) {
 	var payload struct {
 		Code    int            `json:"code"`
 		Message string         `json:"message"`
@@ -326,7 +376,7 @@ func soMarkPollOnce(ctx context.Context, baseURL, taskID, apiKey string) (result
 		return nil, "", soMarkTransientError(fmt.Errorf("parser: SoMark decode poll: %w", err))
 	}
 	if payload.Code != 0 {
-		return nil, "", soMarkTransientError(fmt.Errorf("parser: SoMark poll business error code=%d message=%s", payload.Code, payload.Message))
+		return nil, "", soMarkPollRefusal(payload.Code, payload.Message)
 	}
 	status, _ = payload.Data["status"].(string)
 	switch classifySoMarkStatus(status) {
@@ -344,6 +394,15 @@ func soMarkPollOnce(ctx context.Context, baseURL, taskID, apiKey string) (result
 	default:
 		return nil, status, soMarkTerminalError(fmt.Errorf("parser: SoMark task %s returned unknown status %q", taskID, status))
 	}
+}
+
+func soMarkPollRefusal(code int, message string) error {
+	text := fmt.Sprintf("parser: SoMark poll business error code=%d message=%s", code, message)
+	if hint := common.SoMarkHint(http.StatusOK, code, ""); hint != "" {
+		text += " (" + hint + ")"
+	}
+	refusal := &common.SoMarkError{Status: http.StatusOK, Code: code}
+	return &soMarkPollError{err: errors.New(text), transient: true, busy: refusal.RateLimited()}
 }
 
 // soMarkItems converts the task result into parse items. SoMark reports boxes
@@ -388,6 +447,7 @@ func soMarkItems(ctx context.Context, result map[string]any, keepHeaderFooter bo
 			continue
 		}
 		pageNumber := soMarkPageNumber(page, pageIndex)
+		turned := soMarkPageTurned(page)
 		var pageBlocks []ExternalBlock
 		rawBlocks, _ := page["blocks"].([]any)
 		for _, blockRaw := range rawBlocks {
@@ -401,6 +461,9 @@ func soMarkItems(ctx context.Context, result map[string]any, keepHeaderFooter bo
 				continue
 			}
 			block.Page = pageNumber
+			// The boxes of a turned page are in the space of the original page, where
+			// sorting from top to bottom would scramble the text.
+			block.PreserveOrder = turned
 			if box, ok := soMarkBox(raw); ok {
 				block.Regions = []ExternalRegion{{Page: pageNumber, Box: box}}
 			}
@@ -426,6 +489,14 @@ func soMarkItems(ctx context.Context, result map[string]any, keepHeaderFooter bo
 		}
 	}
 	return items, pageCount, append(state.warnings(), warnings...)
+}
+
+// soMarkPageTurned reports whether SoMark turned the page upright before
+// reading it. The orientation is only there when page rotation was requested.
+func soMarkPageTurned(page map[string]any) bool {
+	orientation, _ := page["orientation"].(map[string]any)
+	degrees, ok := numericAny(orientation["correction_degrees"])
+	return ok && degrees != 0
 }
 
 // soMarkPageNumber returns the 1-based number of a page entry. SoMark pages
@@ -477,7 +548,7 @@ func soMarkPagePixelSize(raw any) (float64, float64) {
 // soMarkPagePointSizes reads the visible [width, height] of each page in PDF points.
 // A nil result or a zero entry means positions for that page are omitted.
 func soMarkPagePointSizes(data []byte) [][2]float64 {
-	r, err := pdfreader.NewReader(bytes.NewReader(data), int64(len(data)))
+	r, err := safereader.New(data)
 	if err != nil {
 		return nil
 	}

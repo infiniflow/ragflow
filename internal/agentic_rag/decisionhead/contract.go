@@ -1,16 +1,18 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 // Package decisionhead runs the typed-decision model (ONNX) in-process: given a
 // question, a set of option texts and a state (evidence text), it scores each
@@ -22,8 +24,7 @@
 // laya_config.json next to the checkpoint (special token ids, instruction
 // templates, language routing, head format, temperature). It is read, never
 // hardcoded: mmBERT has no [MASK] token, so a literal-name lookup resolves to
-// the unk id and moves every marker without anything raising
-// (DEPLOY_CONTRACT.md §一, §七).
+// the unk id and moves every marker without raising an error.
 package decisionhead
 
 import (
@@ -152,7 +153,7 @@ func parseCodePoint(spec string) (rune, error) {
 // (here always the question), cjk_ratio(text) > threshold -> "zh", else "en";
 // an empty text falls back. The ratio counts runes, not bytes, and the text is
 // measured alone — joining fields with spaces shifts the denominator and flips
-// borderline samples (DEPLOY_CONTRACT.md §3.4).
+// borderline samples.
 func (c *Contract) RouteLang(question string) string {
 	if strings.TrimSpace(question) == "" {
 		return c.LangRule.Fallback

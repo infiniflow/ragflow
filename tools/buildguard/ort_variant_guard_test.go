@@ -26,16 +26,16 @@ import (
 )
 
 // buildShORTVersion returns the pinned ORT version from the single source of
-// truth (internal/common/environments.go: DeepDocORTVersion). Tests must read
+// truth (internal/common/model_assets.go: DeepDocORTVersion). Tests must read
 // this instead of hardcoding a version, so a version bump cannot create a
 // false-green fixture that no longer matches the production archive naming.
 func buildShORTVersion(t *testing.T) string {
 	t.Helper()
-	src := readFile(t, filepath.Join(repoRoot(t), "internal", "common", "environments.go"))
+	src := readFile(t, filepath.Join(repoRoot(t), "internal", "common", "model_assets.go"))
 	re := regexp.MustCompile(`const\s+DeepDocORTVersion\s*=\s*"([^"]+)"`)
 	m := re.FindStringSubmatch(src)
 	if m == nil {
-		t.Fatal("cannot parse DeepDocORTVersion from internal/common/environments.go")
+		t.Fatal("cannot parse DeepDocORTVersion from internal/common/model_assets.go")
 	}
 	return m[1]
 }

@@ -113,8 +113,8 @@ func TestCompositeModelMissingModelRowChecksInstanceStatus(t *testing.T) {
 	}
 }
 
-func TestNaceSavedKeyIsNotSentToAnotherOrigin(t *testing.T) {
-	naceInstance := func(extra string) *entity.TenantModelInstance {
+func TestSavedKeyIsNotSentToAnotherOrigin(t *testing.T) {
+	instance := func(extra string) *entity.TenantModelInstance {
 		return &entity.TenantModelInstance{APIKey: "saved-key", Extra: extra}
 	}
 	for _, tc := range []struct {
@@ -130,10 +130,14 @@ func TestNaceSavedKeyIsNotSentToAnotherOrigin(t *testing.T) {
 		{"other scheme", "Nace", "", "http://console.nace.ai/v1", ""},
 		{"saved origin", "Nace", `{"base_url":"https://nace.internal:9000/v1"}`, "https://nace.internal:9000/other", "saved-key"},
 		{"saved origin, other host", "Nace", `{"base_url":"https://nace.internal:9000/v1"}`, "https://console.nace.ai/v1", ""},
-		{"other providers keep behaviour", "OpenAI", "", "https://proxy.example/v1", "saved-key"},
+		{"openai-compatible saved origin", "OpenAI-API-Compatible", `{"base_url":"http://mock-a:19093/v1"}`, "http://mock-a:19093/other", "saved-key"},
+		{"openai-compatible other host", "OpenAI-API-Compatible", `{"base_url":"http://mock-a:19093/v1"}`, "http://mock-b:19092/v1", ""},
+		{"openai-compatible other port", "OpenAI-API-Compatible", `{"base_url":"http://mock-a:19093/v1"}`, "http://mock-a:19092/v1", ""},
+		{"openai no override", "OpenAI", "", "", "saved-key"},
+		{"openai no saved origin, override", "OpenAI", "", "https://proxy.example/v1", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			key, baseURL := fillInstanceCredentials(tc.provider, naceInstance(tc.extra), "", tc.override)
+			key, baseURL := fillInstanceCredentials(tc.provider, instance(tc.extra), "", tc.override)
 			if key != tc.wantKey || (tc.override != "" && baseURL != tc.override) {
 				t.Fatalf("key=%q baseURL=%q, want key %q", key, baseURL, tc.wantKey)
 			}

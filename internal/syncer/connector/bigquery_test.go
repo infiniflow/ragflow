@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package connector
@@ -20,14 +20,18 @@ import (
 	"context"
 	"crypto/md5"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	gcpbigquery "cloud.google.com/go/bigquery"
 	"cloud.google.com/go/civil"
+	"google.golang.org/api/option"
 )
 
 type fakeBigQueryClient struct {
@@ -101,15 +105,15 @@ type fakeBigQueryJob struct {
 	status *fakeBigQueryJobStatus
 }
 
-func (f *fakeBigQueryJob) Status(context.Context) (bigQueryJobStatus, error) {
+func (f *fakeBigQueryJob) LastStatus() bigQueryJobStatus {
 	if f.status == nil {
-		return &fakeBigQueryJobStatus{done: true}, nil
+		return &fakeBigQueryJobStatus{done: true}
 	}
-	return f.status, nil
+	return f.status
 }
 
 func (f *fakeBigQueryJob) Wait(context.Context) (bigQueryJobStatus, error) {
-	return f.Status(context.Background())
+	return f.LastStatus(), nil
 }
 
 func (f *fakeBigQueryJob) Read(context.Context) (bigQueryRowIterator, error) {
@@ -144,17 +148,12 @@ type fakeBigQueryRowIterator struct {
 	page   int
 }
 
-func (f *fakeBigQueryRowIterator) Next(dst any) error {
+func (f *fakeBigQueryRowIterator) Next(dst *map[string]any) error {
 	if f.index >= len(f.rows) {
 		return io.EOF
 	}
-	row := f.rows[f.index]
+	*dst = f.rows[f.index]
 	f.index++
-	target, ok := dst.(*map[string]any)
-	if !ok {
-		return errors.New("fake iterator expects *map[string]any")
-	}
-	*target = row
 	return nil
 }
 
@@ -532,5 +531,119 @@ func TestBigQueryCursorSerialization(t *testing.T) {
 	restoredTime := deserializeBigQueryCursor(serializeBigQueryCursor(clock))
 	if restoredTime != clock {
 		t.Fatalf("restored time cursor = %#v", restoredTime)
+	}
+}
+
+// newBigQueryAPIConnector returns a connector that talks through the real
+// BigQuery client to a local server, so the calls and types of that client are
+// exercised. The server answers like the BigQuery REST API: a dry-run job is
+// complete when it is inserted and cannot be looked up afterwards.
+func newBigQueryAPIConnector(t *testing.T, schema, rows string) *BigQueryConnector {
+	t.Helper()
+	const finishedJob = `{"jobReference":{"projectId":"my-proj","jobId":"job1"},"configuration":{"query":{}},"status":{"state":"DONE"}}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method + " " + r.URL.Path {
+		case "POST /projects/my-proj/jobs":
+			var job struct {
+				Configuration struct {
+					DryRun bool `json:"dryRun"`
+				} `json:"configuration"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&job); err != nil {
+				t.Errorf("decode job: %v", err)
+			}
+			if !job.Configuration.DryRun {
+				io.WriteString(w, finishedJob)
+				return
+			}
+			io.WriteString(w, `{"jobReference":{"projectId":"my-proj"},"configuration":{"dryRun":true,"query":{}},"status":{"state":"DONE"},"statistics":{"query":{"schema":{"fields":`+schema+`}}}}`)
+		case "GET /projects/my-proj/jobs/job1":
+			io.WriteString(w, finishedJob)
+		case "POST /projects/my-proj/queries", "GET /projects/my-proj/queries/job1":
+			io.WriteString(w, `{"jobReference":{"projectId":"my-proj","jobId":"job1"},"jobComplete":true,"schema":{"fields":`+schema+`},"rows":`+rows+`}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			io.WriteString(w, `{"error":{"code":404,"message":"Not found: Job"}}`)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	connector := newFakeBigQueryConnector(t, nil, nil)
+	connector.newClient = func(ctx context.Context) (bigQueryClient, error) {
+		client, err := gcpbigquery.NewClient(ctx, connector.projectID, option.WithEndpoint(server.URL), option.WithoutAuthentication())
+		if err != nil {
+			return nil, err
+		}
+		return &gcpBigQueryClient{client: client}, nil
+	}
+	return connector
+}
+
+func TestBigQueryConnectorValidatesThroughClient(t *testing.T) {
+	const idAndName = `{"name":"id","type":"INTEGER"},{"name":"name","type":"STRING"}`
+	connector := newBigQueryAPIConnector(t, `[`+idAndName+`,{"name":"description","type":"STRING"}]`, `[]`)
+	if err := connector.Validate(context.Background()); err != nil {
+		t.Fatalf("Validate failed: %v", err)
+	}
+	connector = newBigQueryAPIConnector(t, `[`+idAndName+`]`, `[]`)
+	if err := connector.Validate(context.Background()); err == nil || !strings.Contains(err.Error(), "description") {
+		t.Fatalf("Validate error = %v, want missing description", err)
+	}
+}
+
+func TestBigQueryConnectorReadsRowsThroughClient(t *testing.T) {
+	connector := newBigQueryAPIConnector(t, `[
+		{"name":"id","type":"INTEGER"},
+		{"name":"name","type":"STRING"},
+		{"name":"description","type":"STRING"},
+		{"name":"tags","type":"STRING","mode":"REPEATED"},
+		{"name":"addresses","type":"RECORD","mode":"REPEATED","fields":[
+			{"name":"city","type":"STRING"},
+			{"name":"phones","type":"STRING","mode":"REPEATED"}
+		]},
+		{"name":"company","type":"RECORD","fields":[{"name":"title","type":"STRING"}]}
+	]`, `[
+		{"f":[{"v":"7"},{"v":"Alice"},{"v":null},{"v":[{"v":"vip"},{"v":"eu"}]},{"v":[{"v":{"f":[{"v":"Rome"},{"v":[{"v":"1"},{"v":"2"}]}]}}]},{"v":{"f":[{"v":"Acme"}]}}]},
+		{"f":[{"v":"8"},{"v":"Bob"},{"v":"New"},{"v":[{"v":"new"}]},{"v":[{"v":{"f":[{"v":"Oslo"},{"v":[]}]}}]},{"v":null}]}
+	]`)
+	connector.contentColumns = []string{"name", "description", "tags", "addresses", "company"}
+	connector.metadataColumns = []string{"tags"}
+	ctx := context.Background()
+
+	session, err := connector.OpenSync(ctx, SyncRequest{FromBeginning: true})
+	if err != nil {
+		t.Fatalf("OpenSync failed: %v", err)
+	}
+	batch, err := session.NextBatch(ctx)
+	if err != nil {
+		t.Fatalf("NextBatch failed: %v", err)
+	}
+	want := []struct{ id, blob, tags string }{
+		{"bigquery:my-proj:ds.tbl:7", "【name】:\nAlice\n\n【tags】:\n[\"vip\",\"eu\"]\n\n【addresses】:\n[{\"city\":\"Rome\",\"phones\":[\"1\",\"2\"]}]\n\n【company】:\n{\"title\":\"Acme\"}", `["vip","eu"]`},
+		{"bigquery:my-proj:ds.tbl:8", "【name】:\nBob\n\n【description】:\nNew\n\n【tags】:\n[\"new\"]\n\n【addresses】:\n[{\"city\":\"Oslo\",\"phones\":[]}]", `["new"]`},
+	}
+	if len(batch.Documents) != len(want) {
+		t.Fatalf("documents len = %d, want %d", len(batch.Documents), len(want))
+	}
+	for i, doc := range batch.Documents {
+		if doc.SourceID != want[i].id || string(doc.Blob) != want[i].blob || doc.Metadata["tags"] != want[i].tags {
+			t.Errorf("document %d = %q %q %v, want %+v", i, doc.SourceID, doc.Blob, doc.Metadata, want[i])
+		}
+	}
+	if _, err = session.NextBatch(ctx); !errors.Is(err, io.EOF) {
+		t.Fatalf("NextBatch EOF = %v", err)
+	}
+
+	prune, err := connector.OpenPrune(ctx, PruneRequest{})
+	if err != nil {
+		t.Fatalf("OpenPrune failed: %v", err)
+	}
+	slim, err := prune.NextBatch(ctx)
+	if err != nil {
+		t.Fatalf("prune NextBatch failed: %v", err)
+	}
+	if len(slim.Documents) != 2 || slim.Documents[0].SourceID != want[0].id || slim.Documents[1].SourceID != want[1].id {
+		t.Fatalf("slim documents = %+v", slim.Documents)
 	}
 }

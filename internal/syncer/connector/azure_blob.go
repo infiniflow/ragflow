@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package connector
@@ -35,10 +35,13 @@ import (
 )
 
 const (
-	azureBlobSource            = "azure_blob"
-	azureBlobDefaultBatchSize  = 2
-	azureBlobEndpointSuffix    = "blob.core.windows.net"
-	azureBlobErrorMessageLimit = 300
+	azureBlobSource           = "azure_blob"
+	azureBlobDefaultBatchSize = 2
+	// azureBlobDefaultSizeThreshold is the largest blob the connector reads into
+	// memory; larger blobs are skipped. size_threshold overrides it.
+	azureBlobDefaultSizeThreshold = 20 * 1024 * 1024
+	azureBlobEndpointSuffix       = "blob.core.windows.net"
+	azureBlobErrorMessageLimit    = 300
 )
 
 // azureAssertURLSafe is the SSRF guard used for caller-supplied endpoint URLs.
@@ -46,19 +49,8 @@ const (
 // a stub without touching the shared global guard.
 var azureAssertURLSafe = common.AssertURLSafe
 
-// azureBlobTextExtensions mirrors the extension set used by the OneDrive
-// family of file sources in the blob connector.
-var azureBlobTextExtensions = map[string]struct{}{
-	".pdf":  {},
-	".docx": {},
-	".doc":  {},
-	".xlsx": {},
-	".xls":  {},
-	".pptx": {},
-	".ppt":  {},
-	".txt":  {},
-	".md":   {},
-	".csv":  {},
+// Azure Blob accepts the same document formats as OneDrive plus these four.
+var azureBlobExtraTextExtensions = map[string]struct{}{
 	".html": {},
 	".htm":  {},
 	".json": {},
@@ -82,9 +74,10 @@ var azureBlobImageExtensions = map[string]struct{}{
 // absent, the mode is derived from whichever credential fields are populated,
 // mirroring the blob connector's fallback precedence.
 type AzureBlobStorageConnector struct {
-	batchSize   int
-	prefix      string
-	allowImages bool
+	batchSize     int
+	sizeThreshold int64
+	prefix        string
+	allowImages   bool
 
 	authMode         string
 	containerName    string
@@ -101,16 +94,20 @@ type AzureBlobStorageConnector struct {
 	validateContainer func(ctx context.Context) error
 }
 
-// NewAzureBlobStorageConnector creates an Azure Blob connector from
-// Python-compatible config.
+// NewAzureBlobStorageConnector creates an Azure Blob connector from connector config.
 func NewAzureBlobStorageConnector(config map[string]any) (*AzureBlobStorageConnector, error) {
 	credentials := configAnyMap(config["credentials"])
 	batchSize := configInt(firstNonEmpty(stringConfig(config["sync_batch_size"]), stringConfig(config["batch_size"])), azureBlobDefaultBatchSize)
 	if batchSize <= 0 {
 		batchSize = azureBlobDefaultBatchSize
 	}
+	sizeThreshold := int64(configInt(config["size_threshold"], azureBlobDefaultSizeThreshold))
+	if sizeThreshold <= 0 {
+		sizeThreshold = azureBlobDefaultSizeThreshold
+	}
 	connector := &AzureBlobStorageConnector{
 		batchSize:        batchSize,
+		sizeThreshold:    sizeThreshold,
 		prefix:           normalizeAzureBlobPrefix(stringConfig(config["prefix"])),
 		allowImages:      configBoolDefault(config["allow_images"], false),
 		authMode:         strings.ToLower(strings.TrimSpace(stringConfig(config["auth_mode"]))),
@@ -212,7 +209,8 @@ func (c *AzureBlobStorageConnector) Fetch(ctx context.Context, ref FetchReferenc
 	if err := json.Unmarshal([]byte(ref.Key), &fetch); err != nil {
 		return nil, err
 	}
-	return c.download(ctx, fetch.Name)
+	blob, err := c.download(ctx, fetch.Name)
+	return blob, downloadOverCapAsIneligible(err, fetch.Name)
 }
 
 // validateCredentials checks that the selected auth mode has all required
@@ -387,9 +385,16 @@ func (c *AzureBlobStorageConnector) collectBlobNames(ctx context.Context) ([]str
 	return names, nil
 }
 
+// download returns the body of one blob. A body above the size threshold is an
+// errDownloadOverCap error; it is never read to the end.
 func (c *AzureBlobStorageConnector) download(ctx context.Context, name string) ([]byte, error) {
+	limit := effectiveSizeThreshold(c.sizeThreshold, azureBlobDefaultSizeThreshold)
 	if c.downloadBlob != nil {
-		return c.downloadBlob(ctx, name)
+		blob, err := c.downloadBlob(ctx, name)
+		if err == nil && int64(len(blob)) > limit {
+			return nil, overCapError(limit)
+		}
+		return blob, err
 	}
 	client, err := c.ensureClient(ctx)
 	if err != nil {
@@ -400,7 +405,7 @@ func (c *AzureBlobStorageConnector) download(ctx context.Context, name string) (
 		return nil, err
 	}
 	defer response.Body.Close()
-	return io.ReadAll(response.Body)
+	return readCappedBody(response.Body, limit)
 }
 
 func (c *AzureBlobStorageConnector) sourceDocument(name string, object azureBlobObject) (SourceDocument, bool) {
@@ -603,7 +608,10 @@ func azureBlobExtension(name string) string {
 
 func azureBlobSupportedExtension(name string, allowImages bool) bool {
 	extension := azureBlobExtension(name)
-	if _, ok := azureBlobTextExtensions[extension]; ok {
+	if _, ok := onedriveSupportedExtensions[extension]; ok {
+		return true
+	}
+	if _, ok := azureBlobExtraTextExtensions[extension]; ok {
 		return true
 	}
 	if allowImages {
@@ -631,9 +639,8 @@ func azureBlobETag(rawETag string) string {
 	return strings.Trim(strings.TrimSpace(rawETag), `"`)
 }
 
+// truncateAzureBlobMessage caps msg by runes: a byte cut can split a
+// multi-byte character.
 func truncateAzureBlobMessage(msg string) string {
-	if len(msg) > azureBlobErrorMessageLimit {
-		return msg[:azureBlobErrorMessageLimit]
-	}
-	return msg
+	return common.TruncateRunes(msg, azureBlobErrorMessageLimit)
 }

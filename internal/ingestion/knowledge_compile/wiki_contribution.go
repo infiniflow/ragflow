@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package knowledge_compile
 
@@ -334,8 +335,10 @@ func wikiContributionSignature(product kccommon.Product) string {
 type wikiContributionDiffResult struct {
 	productsByDoc map[string][]kccommon.Product
 	currentByDoc  map[string]wikiDocumentContribution
-	affectedKeys  map[string]struct{}
-	affectedSlugs map[string]struct{}
+	// recoveredPrevious are legacy ownership records reconstructed from merged pages.
+	recoveredPrevious []wikiDocumentContribution
+	affectedKeys      map[string]struct{}
+	affectedSlugs     map[string]struct{}
 }
 
 func (c *Consumer) prepareWikiContributionDiff(ctx context.Context, tenantID, datasetID string, completed []BacklogEntry, deleted []string) (wikiContributionDiffResult, error) {
@@ -417,8 +420,15 @@ func (c *Consumer) prepareWikiContributionDiff(ctx context.Context, tenantID, da
 				}
 			}
 			for docID, products := range legacyProducts {
-				previousByDoc[docID] = buildWikiDocumentContribution(docID, products)
+				previous := buildWikiDocumentContribution(docID, products)
+				previousByDoc[docID] = previous
+				if len(previous.Pages) > 0 {
+					result.recoveredPrevious = append(result.recoveredPrevious, previous)
+				}
 			}
+			sort.Slice(result.recoveredPrevious, func(i, j int) bool {
+				return result.recoveredPrevious[i].DocumentID < result.recoveredPrevious[j].DocumentID
+			})
 		}
 	}
 

@@ -28,16 +28,11 @@ import (
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 	"go.uber.org/zap"
+	"gorm.io/gorm"
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
 )
-
-// ErrGraphRAGNotSupported is returned by the Retrieval tool when
-// callers pass use_kg=true. GraphRAG support is a future
-// enhancement; users must either disable use_kg or fall back to
-// the Python Canvas.
-var ErrGraphRAGNotSupported = errors.New("GraphRAG 检索暂不支持，请使用 Python Canvas 或关闭 use_kg")
 
 // retrievalToolName preserves the Python typo ("dateset") for backward
 // compatibility with existing Canvas DSLs that reference the tool by name.
@@ -46,7 +41,7 @@ const retrievalToolName = "search_my_dateset"
 const retrievalToolDescription = "This tool can be utilized for relevant content searching in the datasets."
 
 // retrievalArgs is the JSON schema the model sends into InvokableRun. We
-// accept both `query` (canonical) and `dataset_ids` / `use_kg` etc. to
+// accept both `query` (canonical) and `dataset_ids` etc. to
 // match the Python ToolMeta field set.
 type retrievalArgs struct {
 	Query                    string         `json:"query" doc:"The keywords to search the dataset. The keywords should be the most important words/terms (including synonyms) from the original request." required:"true"`
@@ -58,7 +53,6 @@ type retrievalArgs struct {
 	RerankCandidatesCount    int            `json:"rerank_candidates_count,omitempty" schema:"-"`
 	TopK                     int            `json:"top_k,omitempty" schema:"-"`
 	KeywordsSimilarityWeight *float64       `json:"keywords_similarity_weight,omitempty" schema:"-"`
-	UseKG                    bool           `json:"use_kg,omitempty" schema:"-"`
 	SimilarityThreshold      *float64       `json:"similarity_threshold,omitempty" schema:"-"`
 	RerankID                 string         `json:"rerank_id,omitempty" schema:"-"`
 	CrossLanguages           []string       `json:"cross_languages,omitempty" schema:"-"`
@@ -95,8 +89,7 @@ type chunkPayload struct {
 	Highlight  string  `json:"highlight,omitempty"`
 }
 
-// RetrievalTool is the Retrieval tool. It validates the input
-// (rejecting use_kg=true with ErrGraphRAGNotSupported) and
+// RetrievalTool is the Retrieval tool. It validates the input and
 // dispatches to the registered RetrievalService via
 // SetRetrievalService. When no service is registered, the call
 // surfaces ErrRetrievalServiceMissing.
@@ -163,16 +156,9 @@ func (r *RetrievalTool) InvokableRun(ctx context.Context, argumentsInJSON string
 		zap.Int("top_n", args.TopN),
 		zap.Int("top_k", args.TopK),
 		zap.Float64p("keywords_similarity_weight", args.KeywordsSimilarityWeight),
-		zap.Bool("use_kg", args.UseKG),
 	)
 	if args.Query == "" {
 		return stubJSONWithErr(retrievalResult{FormalizedContent: args.EmptyResponse})
-	}
-	if args.UseKG {
-		return stubJSON(retrievalResult{
-			Stub:  true,
-			Error: ErrGraphRAGNotSupported.Error(),
-		}), ErrGraphRAGNotSupported
 	}
 	if args.RetrievalFrom == "" {
 		return stubJSONWithErr(retrievalResult{FormalizedContent: args.EmptyResponse})
@@ -180,17 +166,13 @@ func (r *RetrievalTool) InvokableRun(ctx context.Context, argumentsInJSON string
 	if args.RetrievalFrom != "dataset" && args.RetrievalFrom != "memory" {
 		return "", fmt.Errorf("retrieval: unsupported retrieval_from %q", args.RetrievalFrom)
 	}
-	if args.RetrievalFrom == "dataset" && len(args.DatasetIDs) == 0 {
-		return "", fmt.Errorf("retrieval: dataset_ids is required")
-	}
 	if args.RetrievalFrom == "memory" && len(args.MemoryIDs) == 0 {
 		return "", fmt.Errorf("retrieval: memory_ids is required")
 	}
-	resolvedDatasetIDs, err := resolveRetrievalDatasetIDs(ctx, args.DatasetIDs)
+	ctx, err = resolveDatasetArgs(ctx, &args)
 	if err != nil {
 		return "", err
 	}
-	args.DatasetIDs = resolvedDatasetIDs
 	resolvedFilter, err := resolveRetrievalFilter(ctx, args.MetaDataFilter)
 	if err != nil {
 		return "", err
@@ -213,7 +195,6 @@ func (r *RetrievalTool) InvokableRun(ctx context.Context, argumentsInJSON string
 		RerankCandidatesCount:    args.RerankCandidatesCount,
 		TopK:                     args.TopK,
 		KeywordsSimilarityWeight: args.KeywordsSimilarityWeight,
-		UseKG:                    args.UseKG,
 		SimilarityThreshold:      args.SimilarityThreshold,
 		AllowDenseFallback:       new(false),
 		RerankID:                 args.RerankID,
@@ -327,7 +308,6 @@ func (r *RetrievalTool) mergeDefaults(args retrievalArgs) retrievalArgs {
 	if args.Highlight == nil {
 		args.Highlight = r.defaults.Highlight
 	}
-	args.UseKG = args.UseKG || r.defaults.UseKG
 	return args
 }
 
@@ -347,14 +327,12 @@ func resolveRetrievalQuery(ctx context.Context, query string) (string, error) {
 	return resolved, nil
 }
 
-// resolveRetrievalUserID resolves the memory user_id filter. Mirrors Python's
-// Retrieval._retrieve_memory: a variable reference — `{sys.user_id}` template
-// or bare `sys.*` / `env.*` / `component@param` form — is looked up in the
-// canvas state; anything else is a literal user id and passes through.
+// resolveRetrievalUserID resolves the memory user_id filter. A variable
+// reference — `{sys.user_id}` template or bare `sys.*` / `env.*` /
+// `component@param` form — is looked up in the canvas state; anything else
+// is a literal user id and passes through.
 //
-// Two deliberate divergences from Python, which resolves only the fully
-// braced form and passes bare refs through literally (agent/tools/retrieval.py
-// `_retrieve_memory`):
+// Resolution rules:
 //
 //   - bare ref forms are resolved too, so a canvas storing `sys.user_id`
 //     unbraced still filters per user; as a corollary, a literal user id
@@ -395,42 +373,171 @@ func resolveRetrievalUserID(ctx context.Context, userID string) (string, error) 
 	return trimmed, nil
 }
 
-func resolveRetrievalDatasetIDs(ctx context.Context, datasetIDs []string) ([]string, error) {
+// IsDatasetVariable reports whether a dataset selection entry has the form of a
+// canvas variable reference.
+func IsDatasetVariable(entry string) bool {
+	return strings.Contains(entry, "@") || strings.HasPrefix(entry, "sys.") || strings.HasPrefix(entry, "env.") ||
+		entry == "item" || entry == "index"
+}
+
+type datasetEntriesKey struct{}
+
+// WithDatasetEntries records the selection entry, as the user or the model wrote
+// it, behind each resolved dataset. Errors name the entry, so that they do not
+// show the value of a variable to the model or in the chat.
+func WithDatasetEntries(ctx context.Context, entries map[string]string) context.Context {
+	if len(entries) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, datasetEntriesKey{}, entries)
+}
+
+// datasetEntry returns the selection entry that a dataset ID or name came from.
+func datasetEntry(ctx context.Context, dataset string) string {
+	if ctx == nil {
+		return dataset
+	}
+	entries, _ := ctx.Value(datasetEntriesKey{}).(map[string]string)
+	if entry, ok := entries[dataset]; ok {
+		return entry
+	}
+	return dataset
+}
+
+// datasetEntryError keeps the cause of an error whose message was rewritten.
+type datasetEntryError struct {
+	message string
+	cause   error
+}
+
+func (e *datasetEntryError) Error() string { return e.message }
+
+func (e *datasetEntryError) Unwrap() error { return e.cause }
+
+// NameDatasetEntries makes the message of err name the selection entry behind
+// each dataset ID. Lower layers can put an ID anywhere in an error, such as in
+// the name of a table.
+func NameDatasetEntries(err error, entries map[string]string) error {
+	if err == nil {
+		return nil
+	}
+	replacements := make([]string, 0, 2*len(entries))
+	for id, entry := range entries {
+		replacements = append(replacements, id, entry)
+	}
+	message := strings.NewReplacer(replacements...).Replace(err.Error())
+	if message == err.Error() {
+		return err
+	}
+	return &datasetEntryError{message: message, cause: err}
+}
+
+// ResolveDatasetVariable returns the IDs of the datasets that a variable holds
+// by ID or name, or none when it is blank.
+func ResolveDatasetVariable(ctx context.Context, db *gorm.DB, ref string) ([]string, error) {
+	state, err := runtime.GetStateFromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	held, err := datasetVariableValue(state, ref)
+	if err != nil {
+		return nil, err
+	}
+	if held = compactStrings(held); len(held) == 0 {
+		return nil, nil
+	}
+	entries := make(map[string]string, len(held))
+	for _, dataset := range held {
+		entries[dataset] = ref
+	}
+	ctx = WithDatasetEntries(ctx, entries)
+	adapter := &NLPRetrievalAdapter{kbDAO: dao.NewKnowledgebaseDAO()}
+	datasets, err := adapter.resolveDatasets(ctx, db, RetrievalRequest{DatasetIDs: held, TenantID: canvasTenantID(ctx)})
+	if err != nil {
+		return nil, err
+	}
+	return datasets.kbIDs, nil
+}
+
+// resolveDatasetArgs replaces the variables in the dataset selection of args, and
+// records in the returned context which entry each dataset came from. A memory
+// search does not use the selection, so it is left alone.
+func resolveDatasetArgs(ctx context.Context, args *retrievalArgs) (context.Context, error) {
+	if args.RetrievalFrom != "dataset" {
+		return ctx, nil
+	}
+	if len(args.DatasetIDs) == 0 {
+		return ctx, fmt.Errorf("retrieval: dataset_ids is required")
+	}
+	datasetIDs, entries, err := resolveRetrievalDatasetIDs(ctx, args.DatasetIDs)
+	if err != nil {
+		return ctx, err
+	}
+	args.DatasetIDs = datasetIDs
+	return WithDatasetEntries(ctx, entries), nil
+}
+
+// resolveRetrievalDatasetIDs replaces the variables in a dataset selection with
+// what they hold, and returns the variable that each of those values came from.
+func resolveRetrievalDatasetIDs(ctx context.Context, datasetIDs []string) ([]string, map[string]string, error) {
 	state, err := runtime.GetStateFromContext(ctx)
 	if err != nil || state == nil {
-		return compactStrings(datasetIDs), nil
+		return compactStrings(datasetIDs), nil, nil
 	}
 	resolved := make([]string, 0, len(datasetIDs))
+	entries := map[string]string{}
 	for _, datasetID := range datasetIDs {
-		if !strings.Contains(datasetID, "@") {
+		isVariable := strings.Contains(datasetID, "@")
+		if !isVariable && dao.DB != nil && IsDatasetVariable(datasetID) {
+			// The tool also accepts dataset names, and a name can look like a variable.
+			_, err := dao.NewKnowledgebaseDAO().GetByName(ctx, dao.DB, strings.TrimSpace(datasetID), canvasTenantID(ctx))
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, nil, fmt.Errorf("retrieval: resolve dataset %q by name: %w", datasetID, err)
+			}
+			isVariable = err != nil
+		}
+		if !isVariable {
 			resolved = append(resolved, datasetID)
 			continue
 		}
-		value, getErr := state.GetVar(datasetID)
-		if getErr != nil {
-			return nil, fmt.Errorf("retrieval: resolve dataset variable %q: %w", datasetID, getErr)
+		held, err := datasetVariableValue(state, datasetID)
+		if err != nil {
+			return nil, nil, err
 		}
-		if value == nil {
-			return nil, fmt.Errorf("retrieval: dataset variable %q is empty", datasetID)
-		}
-		switch typed := value.(type) {
-		case string:
-			resolved = append(resolved, typed)
-		case []string:
-			resolved = append(resolved, typed...)
-		case []any:
-			for _, item := range typed {
-				text, ok := item.(string)
-				if !ok {
-					return nil, fmt.Errorf("retrieval: dataset variable %q contains non-string value", datasetID)
-				}
-				resolved = append(resolved, text)
-			}
-		default:
-			return nil, fmt.Errorf("retrieval: dataset variable %q must be a string or string list", datasetID)
+		for _, dataset := range compactStrings(held) {
+			resolved = append(resolved, dataset)
+			entries[dataset] = datasetID
 		}
 	}
-	return compactStrings(resolved), nil
+	return compactStrings(resolved), entries, nil
+}
+
+func datasetVariableValue(state *runtime.CanvasState, ref string) ([]string, error) {
+	value, err := state.GetVar(ref)
+	if err != nil {
+		return nil, fmt.Errorf("retrieval: resolve dataset variable %q: %w", ref, err)
+	}
+	if value == nil {
+		return nil, fmt.Errorf("retrieval: dataset variable %q is empty", ref)
+	}
+	switch typed := value.(type) {
+	case string:
+		return []string{typed}, nil
+	case []string:
+		return typed, nil
+	case []any:
+		held := make([]string, 0, len(typed))
+		for _, item := range typed {
+			text, ok := item.(string)
+			if !ok {
+				return nil, fmt.Errorf("retrieval: dataset variable %q contains non-string value", ref)
+			}
+			held = append(held, text)
+		}
+		return held, nil
+	default:
+		return nil, fmt.Errorf("retrieval: dataset variable %q must be a string or string list", ref)
+	}
 }
 
 func resolveRetrievalFilter(ctx context.Context, filter map[string]any) (map[string]any, error) {
@@ -486,13 +593,17 @@ func resolveRetrievalValue(value any, state *runtime.CanvasState) (any, error) {
 }
 
 // renderChunks concatenates the retrieved chunks into a human-
-// readable content string. Mirrors Python's
-// `kb_prompt(kbinfos, ...)` format: each chunk gets a header
-// line with its ID and document, then the content.
+// readable content string, prefixing each chunk with its `[ID:...]` header
+// and, when it is known, the name of its document.
 func renderChunks(chunks []RetrievalChunk, query string) string {
 	var sb strings.Builder
+	lineBreaks := strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ")
 	for _, c := range chunks {
-		fmt.Fprintf(&sb, "[ID:%s] %s\n", c.ID, c.Content)
+		fmt.Fprintf(&sb, "[ID:%s] ", c.ID)
+		if c.DocumentName != "" {
+			fmt.Fprintf(&sb, "Title: %s\n", lineBreaks.Replace(c.DocumentName))
+		}
+		fmt.Fprintf(&sb, "%s\n", c.Content+c.ImageEvidence)
 	}
 	return sb.String()
 }
@@ -531,6 +642,9 @@ func referenceChunksFromRetrieval(chunks []RetrievalChunk) []map[string]any {
 			"similarity":          c.Score,
 			"term_similarity":     c.TermSimilarity,
 			"vector_similarity":   c.VectorSimilarity,
+		}
+		if len(c.ImageRefs) > 0 {
+			chunk["image_refs"] = c.ImageRefs
 		}
 		if c.URL != "" {
 			chunk["url"] = c.URL

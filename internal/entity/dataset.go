@@ -137,18 +137,18 @@ type Knowledgebase struct {
 	WikiTaskFinishAt       *time.Time `gorm:"column:wiki_task_finish_at" json:"wiki_task_finish_at,omitempty"`
 	SkillTaskID            *string    `gorm:"column:skill_task_id;size:32;index" json:"skill_task_id,omitempty"`
 	SkillTaskFinishAt      *time.Time `gorm:"column:skill_task_finish_at" json:"skill_task_finish_at,omitempty"`
-	// Dataset-level structure merge task state (plan §8, mirror Python
-	// _INDEX_TYPE_TO_TASK_ID_FIELD's per-structure-index entries).
+	// Dataset-level structure merge task state (per-structure-index task IDs
+	// and finish timestamps).
 	StructureGraphTaskID         *string    `gorm:"column:structure_graph_task_id;size:32;index" json:"structure_graph_task_id,omitempty"`
 	StructureGraphTaskFinishAt   *time.Time `gorm:"column:structure_graph_task_finish_at" json:"structure_graph_task_finish_at,omitempty"`
 	StructureMindmapTaskID       *string    `gorm:"column:structure_mindmap_task_id;size:32;index" json:"structure_mindmap_task_id,omitempty"`
 	StructureMindmapTaskFinishAt *time.Time `gorm:"column:structure_mindmap_task_finish_at" json:"structure_mindmap_task_finish_at,omitempty"`
 	TimelineTaskID               *string    `gorm:"column:timeline_task_id;size:32;index" json:"timeline_task_id,omitempty"`
 	TimelineTaskFinishAt         *time.Time `gorm:"column:timeline_task_finish_at" json:"timeline_task_finish_at,omitempty"`
-	SessionGraphTaskID           *string    `gorm:"column:session_graph_task_id;size:32;index" json:"session_graph_task_id,omitempty"`
-	SessionGraphTaskFinishAt     *time.Time `gorm:"column:session_graph_task_finish_at" json:"session_graph_task_finish_at,omitempty"`
-	SessionEssenceTaskID         *string    `gorm:"column:session_essence_task_id;size:32;index" json:"session_essence_task_id,omitempty"`
-	SessionEssenceTaskFinishAt   *time.Time `gorm:"column:session_essence_task_finish_at" json:"session_essence_task_finish_at,omitempty"`
+	MemoryFactsTaskID            *string    `gorm:"column:memory_facts_task_id;size:32;index" json:"memory_facts_task_id,omitempty"`
+	MemoryFactsTaskFinishAt      *time.Time `gorm:"column:memory_facts_task_finish_at" json:"memory_facts_task_finish_at,omitempty"`
+	MemoryNotesTaskID            *string    `gorm:"column:memory_notes_task_id;size:32;index" json:"memory_notes_task_id,omitempty"`
+	MemoryNotesTaskFinishAt      *time.Time `gorm:"column:memory_notes_task_finish_at" json:"memory_notes_task_finish_at,omitempty"`
 	OperatorPermission           int32      `gorm:"-" json:"operator_permission,omitempty"`
 	Status                       *string    `gorm:"column:status;size:1;index;default:'1'" json:"status,omitempty"`
 	BaseModel
@@ -218,19 +218,22 @@ func (kb *Knowledgebase) ToMap() map[string]interface{} {
 		result["graphrag_task_id"] = *kb.GraphragTaskID
 	}
 	if kb.GraphragTaskFinishAt != nil {
-		result["graphrag_task_finish_at"] = kb.GraphragTaskFinishAt.Format("2006-01-02 15:04:05")
+		result["graphrag_task_finish_at"] = kb.GraphragTaskFinishAt.Format(time.RFC3339)
+		result["graphrag_task_finish_time"] = kb.GraphragTaskFinishAt.UnixMilli()
 	}
 	if kb.RaptorTaskID != nil {
 		result["raptor_task_id"] = *kb.RaptorTaskID
 	}
 	if kb.RaptorTaskFinishAt != nil {
-		result["raptor_task_finish_at"] = kb.RaptorTaskFinishAt.Format("2006-01-02 15:04:05")
+		result["raptor_task_finish_at"] = kb.RaptorTaskFinishAt.Format(time.RFC3339)
+		result["raptor_task_finish_time"] = kb.RaptorTaskFinishAt.UnixMilli()
 	}
 	if kb.MindmapTaskID != nil {
 		result["mindmap_task_id"] = *kb.MindmapTaskID
 	}
 	if kb.MindmapTaskFinishAt != nil {
-		result["mindmap_task_finish_at"] = kb.MindmapTaskFinishAt.Format("2006-01-02 15:04:05")
+		result["mindmap_task_finish_at"] = kb.MindmapTaskFinishAt.Format(time.RFC3339)
+		result["mindmap_task_finish_time"] = kb.MindmapTaskFinishAt.UnixMilli()
 	}
 	if kb.UpdateTime != nil {
 		result["update_time"] = *kb.UpdateTime

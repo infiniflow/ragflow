@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 // Package dsl — single-shape canvas normalizer.
 
@@ -72,8 +73,38 @@ func RestoreConversationState(dsl, state map[string]any) {
 		if initial == nil {
 			initial = definition["value"]
 		}
-		if initial == nil || value == nil || reflect.TypeOf(initial) == reflect.TypeOf(value) {
-			globals[key] = value
+		if initial != nil && value != nil && reflect.TypeOf(initial) != reflect.TypeOf(value) {
+			continue
+		}
+		if items, ok := value.([]any); ok {
+			declared, _ := definition["type"].(string)
+			if !hasCompatibleElements(items, declared) {
+				continue
+			}
+		}
+		globals[key] = value
+	}
+}
+
+// Session JSON preserves array values but not their original DSL declaration.
+func hasCompatibleElements(items []any, declared string) bool {
+	var elementType reflect.Type
+	switch declared {
+	case "array<string>":
+		elementType = reflect.TypeFor[string]()
+	case "array<number>":
+		elementType = reflect.TypeFor[float64]()
+	case "array<boolean>":
+		elementType = reflect.TypeFor[bool]()
+	case "array<object>":
+		elementType = reflect.TypeFor[map[string]any]()
+	default:
+		return true
+	}
+	for _, item := range items {
+		if reflect.TypeOf(item) != elementType {
+			return false
 		}
 	}
+	return true
 }

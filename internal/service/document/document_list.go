@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package document
 
 import (
@@ -15,9 +31,9 @@ import (
 	"ragflow/internal/service/chunkversion"
 )
 
-// documentPipelineVersionOutdated reports whether a document pinned pipeline version
-// is still the latest of its canvas (design section 6.3). Informational only;
-// a non-latest version remains usable. Returns false with no pinned pipeline.
+// documentPipelineVersionOutdated reports whether a document pinned pipeline
+// version is still the latest of its canvas. Informational only; a non-latest
+// version remains usable. Returns false with no pinned pipeline.
 func documentPipelineVersionOutdated(ctx context.Context, pipelineID, versionID *string) bool {
 	if pipelineID == nil || strings.TrimSpace(*pipelineID) == "" || versionID == nil {
 		return false
@@ -92,7 +108,7 @@ func latestVersionIDsByCanvasDocs(ctx context.Context, docs []*entity.Document) 
 // filename can be safely interpolated into a `LIKE ? ESCAPE '!'`
 // pattern. Without this, "%.png" would match any string ending in
 // ".png" and "_" would match a single character — bypassing the
-// filename-specific authorization check. PR review round 5, Major #8.
+// filename-specific authorization check.
 func escapeSQLLikePattern(s string) string {
 	r := strings.NewReplacer(`!`, `!!`, `%`, `!%`, `_`, `!_`)
 	return r.Replace(s)
@@ -182,8 +198,8 @@ type SourceDirectory struct {
 // ListSourceDirectories returns the folders directly under parentPath, with the
 // number of documents in each subtree, so the dataset page can browse the source
 // structure the same way the file page does.
-func (s *DocumentService) ListSourceDirectories(ctx context.Context, kbID, parentPath string) ([]SourceDirectory, error) {
-	counts, err := s.documentDAO.ListSourceDirectoryCounts(ctx, dao.DB, kbID)
+func (s *DocumentService) ListSourceDirectories(ctx context.Context, kbID, parentPath string, accessScope *permission.QueryScope) ([]SourceDirectory, error) {
+	counts, err := s.documentDAO.ListSourceDirectoryCounts(ctx, dao.DB, kbID, accessScope)
 	if err != nil {
 		return nil, err
 	}
@@ -261,7 +277,42 @@ func (s *DocumentService) GetDocumentFiltersByDatasetID(ctx context.Context, opt
 		return nil, 0, err
 	}
 	filters["metadata"] = metadataFilter
+	if permission.ResourcePermissionFilterEnabled() {
+		permissionFilters, err := s.documentPermissionFilterCounts(ctx, opts)
+		if err != nil {
+			return nil, 0, err
+		}
+		filters["permission"] = permissionFilters
+	}
 	return filters, total, nil
+}
+
+type documentPermissionFilter struct {
+	ID    string `json:"id"`
+	Count int64  `json:"count"`
+}
+
+func (s *DocumentService) documentPermissionFilterCounts(ctx context.Context, opts dao.DocumentListOptions) ([]documentPermissionFilter, error) {
+	checker := permission.NewDatabaseChecker(dao.DB)
+	cachedCtx := permission.WithRequestCache(ctx)
+	query := permission.ScopeQuery{
+		Kind:      permission.ResourceKindDocument,
+		Parent:    permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: opts.KbID},
+		Operation: permission.OperationRead,
+	}
+	permissionCounts, err := permission.CountResourcePermissionFiltersWithCounter(cachedCtx, query, checker.QueryScope, func(accessScope permission.QueryScope) (int64, error) {
+		filterOpts := opts
+		filterOpts.AccessScope = &accessScope
+		return s.documentDAO.CountByKBIDWithOptions(cachedCtx, dao.DB, filterOpts)
+	})
+	if err != nil {
+		return nil, err
+	}
+	filters := make([]documentPermissionFilter, 0, len(permissionCounts))
+	for _, filter := range permissionCounts {
+		filters = append(filters, documentPermissionFilter{ID: filter.ID, Count: filter.Count})
+	}
+	return filters, nil
 }
 
 func (s *DocumentService) getDocumentMetadataFilter(ctx context.Context, kbID string, docIDs []string) (map[string]interface{}, error) {
@@ -429,7 +480,7 @@ func (s *DocumentService) toResponseWithTask(ctx context.Context, doc *entity.Do
 		} else {
 			ts = *doc.CreateTime
 		}
-		createdAt = time.Unix(ts, 0).Format("2006-01-02 15:04:05")
+		createdAt = time.Unix(ts, 0).Format(time.RFC3339)
 	}
 	updatedAt := ""
 	if doc.UpdateTime != nil {
@@ -438,7 +489,7 @@ func (s *DocumentService) toResponseWithTask(ctx context.Context, doc *entity.Do
 		if ts > 1000000000000 {
 			ts /= 1000
 		}
-		updatedAt = time.Unix(ts, 0).Format("2006-01-02 15:04:05")
+		updatedAt = time.Unix(ts, 0).Format(time.RFC3339)
 	}
 	taskStatus := ""
 	if task != nil && task.Status != "" {
@@ -458,8 +509,8 @@ func (s *DocumentService) toResponseWithTask(ctx context.Context, doc *entity.Do
 		ParserID:          doc.ParserID,
 		PipelineID:        doc.PipelineID,
 		PipelineVersionID: doc.PipelineVersionID,
-		// Design section 6.3 (! indicator): true when the pinned version is no
-		// longer the latest of its canvas. Informational only; never blocks parse.
+		// True when the pinned version is no longer the latest of its canvas.
+		// Informational only; never blocks parse.
 		PipelineVersionOutdated: documentPipelineVersionOutdatedWith(ctx, latestByCanvas, doc.PipelineID, doc.PipelineVersionID),
 		Type:                    doc.Type,
 		SourceType:              doc.SourceType,
@@ -478,6 +529,8 @@ func (s *DocumentService) toResponseWithTask(ctx context.Context, doc *entity.Do
 		RestoredVersion:         doc.RestoredVersion,
 		IngestionStatus:         ingestionStatus,
 		Status:                  doc.Status,
+		CreateTime:              doc.CreateTime,
+		UpdateTime:              doc.UpdateTime,
 		CreatedAt:               createdAt,
 		UpdatedAt:               updatedAt,
 	}

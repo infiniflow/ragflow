@@ -19,8 +19,10 @@ package common
 import (
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -85,6 +87,74 @@ func TestDriverHTTPClientLogsProviderRequestAndResponseWhenEnabled(t *testing.T)
 	}
 	if strings.Contains(message, "request-secret") || strings.Contains(message, "payload-secret") || strings.Contains(message, "response-secret") {
 		t.Errorf("provider log contains an unredacted secret: %q", message)
+	}
+}
+
+func captureLogs(t *testing.T) *observer.ObservedLogs {
+	t.Helper()
+	core, logs := observer.New(zapcore.WarnLevel)
+	previous := Logger
+	Logger = zap.New(core)
+	t.Cleanup(func() { Logger = previous })
+	return logs
+}
+
+// A form carries the API key as a field, in a request to SoMark for example.
+func TestProviderLoggingRedactsForms(t *testing.T) {
+	var parts strings.Builder
+	writer := multipart.NewWriter(&parts)
+	for _, field := range [][2]string{{"api_key", "sk-secret"}, {"lang", "zh"}, {"access_token", "sk-secret"}} {
+		if err := writer.WriteField(field[0], field[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file, err := writer.CreateFormFile("file", "a.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.WriteString(file, "first line\r\nlast line")
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	form := url.Values{"api_key": {"sk-secret"}, "lang": {"zh"}}.Encode()
+	for name, tc := range map[string]struct {
+		contentType, body string
+		want              []string
+	}{
+		"form":                {"application/x-www-form-urlencoded", form, []string{"api_key=%5BREDACTED%5D&lang=zh"}},
+		"form with a charset": {"application/x-www-form-urlencoded; charset=utf-8", form, []string{"lang=zh"}},
+		"broken form":         {"application/x-www-form-urlencoded", "api_key=sk-secret&%zz", []string{redactedLogValue}},
+		"multipart form":      {writer.FormDataContentType(), parts.String(), []string{"\r\n\r\nzh\r\n", "first line\r\nlast line", redactedLogValue}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logs := captureLogs(t)
+			sent := ""
+			transport := &providerLoggingTransport{now: time.Now, base: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				raw, err := io.ReadAll(req.Body)
+				sent = string(raw)
+				return &http.Response{StatusCode: http.StatusOK}, err
+			})}
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://provider.example/", strings.NewReader(tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", tc.contentType)
+			if _, err := transport.RoundTrip(req); err != nil || sent != tc.body {
+				t.Fatalf("the provider got %q, err = %v", sent, err)
+			}
+			if logs.Len() != 1 {
+				t.Fatalf("provider log count = %d, want 1", logs.Len())
+			}
+			message := logs.All()[0].Message
+			if strings.Contains(message, "sk-secret") {
+				t.Fatalf("the log contains the key: %q", message)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(message, want) {
+					t.Errorf("the log lacks %q: %q", want, message)
+				}
+			}
+		})
 	}
 }
 

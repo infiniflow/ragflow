@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package pdf
 
 import (
@@ -6,9 +22,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 
@@ -60,9 +78,43 @@ func (r *recordingAnalyzer) lastDetectSize() (int, int, bool) {
 
 // ── Page-parallel regression tests ───────────────────────────────────────
 
-// makeMultiPageEngine builds a MockEngine with 1 page worth of embedded
-// chars per page so the unified processPage path lands on the
-// ocrMergeChars strategy.
+func localTestPageParser(p *Parser) PageParser {
+	return NewLocalPageParser(p, func() (pdf.DocAnalyzer, bool) {
+		return &MockDocAnalyzer{Healthy: true}, true
+	})
+}
+
+func makeTaggedPageEngine(numPages int) *MockEngine {
+	chars := make(map[int][]pdf.TextChar, numPages)
+	for pg := range numPages {
+		chars[pg] = []pdf.TextChar{{
+			X0: 50, X1: 200, Top: 100 + float64(pg*10), Bottom: 112 + float64(pg*10),
+			Text: fmt.Sprintf("page%d", pg), PageNumber: pg,
+		}}
+	}
+	return &MockEngine{NumPages: numPages, Chars: chars, RenderW: 100, RenderH: 100}
+}
+
+func assertPageOrder(t *testing.T, sections []pdf.Section, numPages int) {
+	t.Helper()
+	var joined strings.Builder
+	for _, sec := range sections {
+		joined.WriteString(sec.Text)
+	}
+	text := joined.String()
+	prev := -1
+	for pg := range numPages {
+		idx := strings.Index(text, fmt.Sprintf("page%d", pg))
+		if idx < 0 {
+			t.Fatalf("page%d missing from assembled text %q", pg, text)
+		}
+		if idx < prev {
+			t.Errorf("page%d at %d precedes an earlier page at %d in %q", pg, idx, prev, text)
+		}
+		prev = idx
+	}
+}
+
 func makeMultiPageEngine(numPages int) *MockEngine {
 	chars := make(map[int][]pdf.TextChar, numPages)
 	for pg := 0; pg < numPages; pg++ {
@@ -74,25 +126,14 @@ func makeMultiPageEngine(numPages int) *MockEngine {
 	return &MockEngine{NumPages: numPages, Chars: chars, RenderW: 100, RenderH: 100}
 }
 
-func TestParser_RunPageWorkers_DeterministicOrder(t *testing.T) {
-	mock := &MockDocAnalyzer{Healthy: true}
-	eng := makeMultiPageEngine(8)
+func TestParseWithPageClient_DeterministicOrder(t *testing.T) {
+	eng := makeTaggedPageEngine(8)
 	p := NewParser(pdf.DefaultParserConfig())
-
-	pages := []int{0, 1, 2, 3, 4, 5, 6, 7}
-	results, err := p.runPageWorkers(t.Context(), eng, pages,
-		mock, NewTableBuilderFor(mock))
+	res, err := p.ParseWithPageClient(t.Context(), eng, localTestPageParser(p))
 	if err != nil {
-		t.Fatalf("runPageWorkers: %v", err)
+		t.Fatalf("ParseWithPageClient: %v", err)
 	}
-	if len(results) != len(pages) {
-		t.Fatalf("expected %d results, got %d", len(pages), len(results))
-	}
-	for i, r := range results {
-		if r.PageNumber != pages[i] {
-			t.Errorf("results[%d].PageNumber = %d, want %d", i, r.PageNumber, pages[i])
-		}
-	}
+	assertPageOrder(t, res.Sections, 8)
 }
 
 func TestDefaultPageWorkersMatchPageConcurrency(t *testing.T) {
@@ -140,63 +181,40 @@ func TestSetPageWorkerPoolSizeHonorsRequestedSize(t *testing.T) {
 	}
 }
 
-func TestParser_RunPageWorkers_PoolSize4_DeterministicOrder(t *testing.T) {
-	mock := &MockDocAnalyzer{Healthy: true}
-	eng := makeMultiPageEngine(8)
+func TestParseWithPageClient_PoolSize4_DeterministicOrder(t *testing.T) {
+	eng := makeTaggedPageEngine(8)
 	setPoolSize(t, 4)
 	p := NewParser(pdf.DefaultParserConfig())
-
-	pages := []int{0, 1, 2, 3, 4, 5, 6, 7}
-	results, err := p.runPageWorkers(t.Context(), eng, pages,
-		mock, NewTableBuilderFor(mock))
+	res, err := p.ParseWithPageClient(t.Context(), eng, localTestPageParser(p))
 	if err != nil {
-		t.Fatalf("runPageWorkers: %v", err)
+		t.Fatalf("ParseWithPageClient: %v", err)
 	}
-	if len(results) != len(pages) {
-		t.Fatalf("expected %d results, got %d", len(pages), len(results))
-	}
-	for i, r := range results {
-		if r.PageNumber != pages[i] {
-			t.Errorf("results[%d].PageNumber = %d, want %d", i, r.PageNumber, pages[i])
-		}
-	}
+	assertPageOrder(t, res.Sections, 8)
 }
 
-// TestParser_RunPageWorkers_StableAcrossPoolSizes verifies that the output
-// produced with pool size 1 and pool size N is structurally equivalent:
-// same page numbers, same box count per page, same image fingerprint, same
-// TableItem count. Page concurrency is governed by the process-wide worker
-// pool, not a per-Parser knob.
-func TestParser_RunPageWorkers_StableAcrossPoolSizes(t *testing.T) {
-	mock := &MockDocAnalyzer{
-		Healthy: true,
-		DLARegions: []pdf.DLARegion{
-			{X0: 100, Y0: 200, X1: 800, Y1: 600, Label: "table", Confidence: 0.9},
-		},
-	}
+// TestParseWithPageClient_StableAcrossPoolSizes verifies that the assembled
+// PageHeight map is equivalent for pool sizes 1, 2 and 4 with every page
+// positive. Page concurrency is governed by the process-wide worker pool,
+// not a per-Parser knob.
+func TestParseWithPageClient_StableAcrossPoolSizes(t *testing.T) {
 	eng := makeMultiPageEngine(4)
-
+	var first map[int]float64
 	for _, par := range []int{1, 2, 4} {
 		setPoolSize(t, par)
 		p := NewParser(pdf.DefaultParserConfig())
-
-		pages := []int{0, 1, 2, 3}
-		results, err := p.runPageWorkers(t.Context(), eng, pages,
-			mock, NewTableBuilderFor(mock))
+		res, err := p.ParseWithPageClient(t.Context(), eng, localTestPageParser(p))
 		if err != nil {
-			t.Fatalf("poolSize=%d: runPageWorkers: %v", par, err)
+			t.Fatalf("poolSize=%d: ParseWithPageClient: %v", par, err)
 		}
-		if len(results) != len(pages) {
-			t.Fatalf("poolSize=%d: got %d results, want %d", par, len(results), len(pages))
+		for pg := 0; pg < 4; pg++ {
+			if res.PageHeight[pg] <= 0 {
+				t.Errorf("poolSize=%d: page %d has zero PageHeight", par, pg)
+			}
 		}
-		for i, r := range results {
-			if r.PageNumber != pages[i] {
-				t.Errorf("poolSize=%d: results[%d].PageNumber = %d, want %d",
-					par, i, r.PageNumber, pages[i])
-			}
-			if r.PageHeight <= 0 {
-				t.Errorf("poolSize=%d: page %d has zero PageHeight", par, r.PageNumber)
-			}
+		if first == nil {
+			first = res.PageHeight
+		} else if !reflect.DeepEqual(first, res.PageHeight) {
+			t.Errorf("poolSize=%d: PageHeight = %v, want %v", par, res.PageHeight, first)
 		}
 	}
 }
@@ -212,7 +230,7 @@ func TestParser_ParseRaw_PoolSizeEquivalence(t *testing.T) {
 	for i, par := range []int{1, 3} {
 		setPoolSize(t, par)
 		p := NewParser(pdf.DefaultParserConfig())
-		r, err := p.ParseRaw(t.Context(), eng, mock)
+		r, err := p.ParseRawViaPageClient(t.Context(), eng, mock)
 		if err != nil {
 			t.Fatalf("poolSize=%d: ParseRaw: %v", par, err)
 		}
@@ -255,8 +273,8 @@ func TestParser_ProcessPage_UnifiedPath(t *testing.T) {
 			OCRTexts: []pdf.OCRText{{Text: "Hello", Confidence: 0.9}},
 		}
 		p := NewParser(pdf.DefaultParserConfig())
-		r := p.processPage(t.Context(), eng, 0, mock, NewTableBuilderFor(mock))
-		if r.Err != nil {
+		r := p.parsePageViaParser(t.Context(), eng, 0, pdf.DlaScale, testLocalParser(mock))
+		if r.Err != "" {
 			t.Fatalf("processPage: %v", r.Err)
 		}
 		if r.PageHeight <= 0 {
@@ -284,8 +302,8 @@ func TestParser_ProcessPage_UnifiedPath(t *testing.T) {
 			OCRTexts: []pdf.OCRText{{Text: "OCR result", Confidence: 0.9}},
 		}
 		p := NewParser(pdf.DefaultParserConfig())
-		r := p.processPage(t.Context(), eng, 0, mock, NewTableBuilderFor(mock))
-		if r.Err != nil {
+		r := p.parsePageViaParser(t.Context(), eng, 0, pdf.DlaScale, testLocalParser(mock))
+		if r.Err != "" {
 			t.Fatalf("processPage: %v", r.Err)
 		}
 		if len(r.Boxes) == 0 {
@@ -303,8 +321,8 @@ func TestParser_ProcessPage_UnifiedPath(t *testing.T) {
 			OCRTexts: []pdf.OCRText{{Text: "scan OCR", Confidence: 0.9}},
 		}
 		p := NewParser(pdf.DefaultParserConfig())
-		r := p.processPage(t.Context(), eng, 0, mock, NewTableBuilderFor(mock))
-		if r.Err != nil {
+		r := p.parsePageViaParser(t.Context(), eng, 0, pdf.DlaScale, testLocalParser(mock))
+		if r.Err != "" {
 			t.Fatalf("processPage: %v", r.Err)
 		}
 		if len(r.Boxes) == 0 {
@@ -313,21 +331,18 @@ func TestParser_ProcessPage_UnifiedPath(t *testing.T) {
 	})
 }
 
-// TestParser_RunPageWorkers_CancellationHonored verifies that an already-
+// TestParseWithPageClient_CancellationHonored verifies that an already-
 // cancelled context produces empty results without panicking.
-func TestParser_RunPageWorkers_CancellationHonored(t *testing.T) {
-	mock := &MockDocAnalyzer{Healthy: true}
+func TestParseWithPageClient_CancellationHonored(t *testing.T) {
 	eng := makeMultiPageEngine(4)
 	setPoolSize(t, 2)
 	p := NewParser(pdf.DefaultParserConfig())
-
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, err := p.runPageWorkers(ctx, eng, []int{0, 1, 2, 3},
-		mock, NewTableBuilderFor(mock))
-	if err == nil {
-		t.Error("expected non-nil error from cancelled context")
+	_, err := p.ParseWithPageClient(ctx, eng, localTestPageParser(p))
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want context.Canceled", err)
 	}
 }
 
@@ -393,7 +408,7 @@ func TestParser_ProcessPages_CrossPageTableMerge(t *testing.T) {
 	for _, par := range []int{1, 4} {
 		setPoolSize(t, par)
 		p := NewParser(pdf.DefaultParserConfig())
-		result, err := p.ParseRaw(t.Context(), eng, mock)
+		result, err := p.ParseRawViaPageClient(t.Context(), eng, mock)
 		if err != nil {
 			t.Fatalf("poolSize=%d: ParseRaw: %v", par, err)
 		}
@@ -422,7 +437,7 @@ func TestParser_PageParallel_DeterministicOrder_MockEngine(t *testing.T) {
 	runParse := func(par int) *pdf.ParseResult {
 		setPoolSize(t, par)
 		p := NewParser(pdf.DefaultParserConfig())
-		r, err := p.ParseRaw(t.Context(), eng, mock)
+		r, err := p.ParseRawViaPageClient(t.Context(), eng, mock)
 		if err != nil {
 			t.Fatalf("poolSize=%d: ParseRaw: %v", par, err)
 		}
@@ -463,7 +478,7 @@ func TestParser_ParseRaw_RetryZoomReplacesPageImageAndZoom(t *testing.T) {
 	}
 	mock := &MockDocAnalyzer{Healthy: true}
 
-	result, err := p.ParseRaw(t.Context(), eng, mock)
+	result, err := p.ParseRawViaPageClient(t.Context(), eng, mock)
 	if err != nil {
 		t.Fatalf("ParseRaw: %v", err)
 	}
@@ -494,7 +509,7 @@ func TestParser_ParseRaw_RetryZoomUsesHigherDPIForOCR(t *testing.T) {
 	}
 	analyzer := &recordingAnalyzer{}
 
-	result, err := p.ParseRaw(t.Context(), eng, analyzer)
+	result, err := p.ParseRawViaPageClient(t.Context(), eng, analyzer)
 	if err != nil {
 		t.Fatalf("ParseRaw: %v", err)
 	}
@@ -596,3 +611,5 @@ func imageHash(img image.Image) string {
 	h.Write(buf.Bytes())
 	return hex.EncodeToString(h.Sum(nil))
 }
+
+func (*recordingAnalyzer) Table() pdf.TableBuilder { return pdf.NoopTableBuilder{} }

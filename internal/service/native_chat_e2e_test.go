@@ -42,6 +42,7 @@ import (
 	"ragflow/internal/server"
 	"ragflow/internal/server/bootstrap"
 	"ragflow/internal/service"
+	"ragflow/internal/service/historycodec"
 	"ragflow/internal/service/nlp"
 	"ragflow/internal/testutil"
 	"ragflow/internal/tokenizer"
@@ -252,7 +253,7 @@ func TestNativeChatCorpus(t *testing.T) {
 		if !strings.Contains(answer, "FERN-719") || expectTools && tools == 0 {
 			t.Errorf("frames=%d tools=%d answer=%q", seq, tools, answer)
 		}
-		payload, _, err := s.GetSession(ctx, chat.ID, session.ID, dao.ConversationHistoryOptions{IncludeReference: true})
+		payload, _, err := s.GetSession(ctx, chat.ID, session.ID, historycodec.ConversationHistoryOptions{IncludeReference: true})
 		if err != nil || len(payload.Messages) != 3 || payload.Messages[2]["content"] != answer {
 			t.Fatalf("history mismatch: %v", err)
 		}

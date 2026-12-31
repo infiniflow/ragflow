@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { MessageType } from '@/constants/chat';
 import {
   changeQueue,
@@ -14,6 +30,7 @@ import outcomes from './turn-results.fixture.json';
 
 const mockRequest = jest.fn();
 const mockLookup = jest.fn();
+const mockHistory = jest.fn();
 const mockGetChat = jest.fn();
 const mockInterrupt = jest.fn();
 let mockIdentity = 'owner';
@@ -33,9 +50,7 @@ jest.mock('@/ee/services/chat-interaction', () => ({
 jest.mock('@/services/chat-completion-stream', () => ({
   requestChatCompletionStream: (...args: unknown[]) => mockRequest(...args),
   fetchTurn: (...args: unknown[]) => mockLookup(...args),
-  fetchSessionHistory: async () => [
-    { role: 'user', content: 'first', id: 'q1' },
-  ],
+  fetchSessionHistory: () => mockHistory(),
   interruptTurn: (...args: unknown[]) => mockInterrupt(...args),
   parseCompletionEventStream: ({ body }: { body: unknown }) => body,
 }));
@@ -43,6 +58,7 @@ jest.mock('@/services/chat-completion-stream', () => ({
 const fixture = {
   sessionId: 's',
   chatId: 'c',
+  refreshTitle: jest.fn(),
   modelId: 'm',
   userId: 'u',
   tenantId: 't',
@@ -70,6 +86,7 @@ const enqueue = (key: string) =>
 
 beforeEach(() => {
   jest.resetAllMocks();
+  mockHistory.mockResolvedValue([{ role: 'user', content: 'first', id: 'q1' }]);
   mockIdentity = 'owner';
   useChatStreamStore.setState({ sessions: {} });
   state().ensureSession('s', 'c');
@@ -82,6 +99,60 @@ beforeEach(() => {
     data: { data: { tenant_id: 't', llm_id: 'm', config_version: 'v1' } },
   });
   mockRequest.mockResolvedValue(response(frames));
+});
+
+const titleResponse = (saved = true) =>
+  response([
+    ...frames.slice(0, -1),
+    { ...frames.at(-1), saved, title_pending: true },
+  ]);
+
+test('only a saved completed turn can offer a draft and schedule a title refresh', async () => {
+  mockRequest.mockResolvedValueOnce(titleResponse());
+  await send();
+  expect(fixture.refreshTitle).toHaveBeenCalledWith('c');
+  expect(session().prediction).toEqual({ turnId: 't1' });
+  mockRequest.mockResolvedValueOnce(titleResponse(false));
+  await send();
+  expect(fixture.refreshTitle).toHaveBeenCalledTimes(1);
+  expect(session().prediction).toBeUndefined();
+});
+
+const nextTurn = (turnId: string) =>
+  frames.map((f) => ({
+    ...f,
+    turn_id: turnId,
+    id: f.id ? 'q2' : undefined,
+    turn_view: f.turn_view && { ...f.turn_view, turn_id: turnId },
+  }));
+test('only the last queued reply owns the prediction', async () => {
+  mockRequest
+    .mockResolvedValueOnce(response(frames))
+    .mockResolvedValueOnce(response(nextTurn('t2')));
+  const run = send();
+  expect(enqueue('second')).toBe(true);
+  await run;
+  expect(mockRequest).toHaveBeenCalledTimes(2);
+  expect(session().prediction?.turnId).toBe('t2');
+});
+
+test('a regenerated answer gets a new prediction and deleting it removes the draft', async () => {
+  await send();
+  state().appendQuestion('s', {
+    id: 'again',
+    role: MessageType.User,
+    content: 'first',
+  });
+  expect(session().prediction).toBeUndefined();
+  mockRequest.mockResolvedValueOnce(response(nextTurn('regen')));
+  await runChatCompletionStream({
+    ...fixture,
+    conversationId: 's',
+    clientMessageId: 'again',
+  });
+  expect(session().prediction?.turnId).toBe('regen');
+  state().removeMessageById('s', 'q2');
+  expect(session().prediction).toBeUndefined();
 });
 
 test('sends 8 → 0 → 5 exactly once and ignores late errors after final', async () => {
@@ -182,6 +253,8 @@ test.each(outcomes.receipts)(
     await send();
     expect(mockRequest).toHaveBeenCalledTimes(1);
     expect(session().paused).toBe(true);
+    expect(session().prediction).toBeUndefined();
+    expect(fixture.refreshTitle).not.toHaveBeenCalled();
     if (receipt.creation === 'created' || receipt.creation === 'deleted') {
       expect(session().messages).toHaveLength(1);
       expect(session().queue?.length ?? 0).toBe(0);
@@ -318,7 +391,12 @@ test('a confirmed retry resumes the remaining queue', async () => {
   const run = send();
   enqueue('next');
   await run;
+  mockRequest.mockResolvedValueOnce(titleResponse());
   await checkQueuedMessage(session().queue![0]);
+  expect(fixture.refreshTitle).toHaveBeenCalledWith('c');
+  expect(fixture.refreshTitle.mock.invocationCallOrder[0]).toBeLessThan(
+    mockRequest.mock.invocationCallOrder[2],
+  );
   expect(mockRequest.mock.calls.map(([item]) => item.question)).toEqual([
     'first',
     'first',
@@ -376,9 +454,15 @@ test('a missing operation unlocks a draft once the target is released', async ()
   });
 });
 
-test('receipt reconciliation reports a completed send and clears stale priority', async () => {
-  mockRequest.mockResolvedValueOnce(response([]));
+test('recovering a lost final frame restores the draft and title hint without draining the queue', async () => {
+  mockRequest.mockResolvedValueOnce(response(frames.slice(0, -1)));
+  mockHistory.mockResolvedValueOnce([
+    { role: 'user', content: 'first', id: 'q1' },
+    { role: 'assistant', content: 'answer', id: 'q1', turn_id: 't1' },
+  ]);
   mockLookup.mockResolvedValueOnce({
+    turn_id: 't1',
+    title_pending: true,
     creation: 'created',
     phase: 'completed',
     saved: true,
@@ -388,6 +472,8 @@ test('receipt reconciliation reports a completed send and clears stale priority'
   enqueue('next');
   state().patchSession('s', { priority: 'next' });
   expect((await run).ok).toBe(true);
+  expect(session().prediction).toEqual({ turnId: 't1' });
+  expect(fixture.refreshTitle).toHaveBeenCalledWith('c');
   expect(session().priority).toBeUndefined();
   expect(session().paused).toBe(true);
 });

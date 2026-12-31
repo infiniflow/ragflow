@@ -72,12 +72,13 @@ sudo ln -s /usr/bin/ld.lld-20 /usr/bin/ld.lld
 
 ### 1.2 Install Go
 
+Check the `go` directive in [go.mod](../go.mod) for the minimum Go version. Follow the
+[Go installation instructions](https://go.dev/doc/install) for your operating system
+and CPU architecture.
+
+From the repository root, verify the active toolchain:
+
 ```shell
-wget https://go.dev/dl/go1.25.4.linux-amd64.tar.gz
-sudo rm -rf /usr/local/go
-sudo tar -C /usr/local -xzf go1.25.4.linux-amd64.tar.gz
-echo 'export PATH=$PATH:/usr/local/go/bin' >> ~/.bashrc
-source ~/.bashrc
 go version
 ```
 
@@ -149,7 +150,7 @@ The image contains Go DeepDoc weights, tokenizer assets, and the BPE table. Deep
 >   # System libs mirror setup_cgo_env in build.sh for darwin: the frameworks are
 >   # required by ONNX Runtime's Core ML / system integrations, and -liconv /
 >   # -lresolv back the string/network code paths the static archive references.
->   SYS_LIBS="-framework CoreGraphics -framework CoreFoundation \
+>   SYS_LIBS="-Wl,-no_compact_unwind -framework CoreGraphics -framework CoreFoundation \
 >     -framework Security -framework SystemConfiguration \
 >     -framework Foundation \
 >     -liconv -lresolv -lm -lpthread -ldl -lutil -lc -lc++"
@@ -244,11 +245,11 @@ The image contains Go DeepDoc weights, tokenizer assets, and the BPE table. Deep
 > **Note**: The ONNX Runtime native version is pinned in two places that must
 > stay in sync. Bumping one and not the other fails the build with
 > `Error: ONNX Runtime version is inconsistent`:
-> - `internal/common/environments.go` — `DeepDocORTVersion`
+> - `internal/common/model_assets.go` — `DeepDocORTVersion`
 > - `Dockerfile` — `ARG ORT_VERSION`
 >
 > `build.sh` and `tools/scripts/download_dev_deps.py` derive the ORT version at
-> build/download time from `DeepDocORTVersion` in `environments.go` (the Go const
+> build/download time from `DeepDocORTVersion` in `model_assets.go` (the Go const
 > is the single source of truth), so the downloader has no separate `ORT_VERSION`
 > pin to edit. To upgrade ORT, edit the two entries above to the same version,
 > then run the check.
@@ -329,7 +330,7 @@ Launching `./bin/ragflow_server` from the repo root therefore needs no
 `MODEL_DIR` / `DEEPDOC_MODEL_DIR` export; from any other CWD — or an image with
 a different WORKDIR — set `MODEL_DIR` explicitly.
 
-`common.DeepDocModelFiles` (`internal/common/environments.go`) is the
+`common.DeepDocModelFiles` (`internal/common/model_assets.go`) is the
 authoritative list — `HasModelFiles()` refuses to serve when any file in it is
 missing from the model directory.
 
@@ -969,8 +970,6 @@ RAGFlow(api/default)> RETRIEVE 'AI' ON DATASETS 'test' WITH vector_similarity_we
 
 RAGFlow(api/default)> RETRIEVE 'AI' ON DATASETS 'test' WITH keyword true;
 
-RAGFlow(api/default)> RETRIEVE 'AI' ON DATASETS 'test' WITH use_kg true;
-
 RAGFlow(api/default)> RETRIEVE 'AI' ON DATASETS 'test' WITH rerank_id 'BAAI/bge-reranker-v2-m3@CI@SILICONFLOW';
 
 RAGFlow(api/default)> RETRIEVE 'AI' ON DATASETS 'test' WITH search_id 'abc123';
@@ -983,7 +982,7 @@ RAGFlow(api/default)> RETRIEVE 'AI' ON DATASETS 'test' WITH meta_data_filter '{"
 
 RAGFlow(api/default)> RETRIEVE 'AI' ON DATASETS 'test' WITH meta_data_filter '{"method":"manual","conditions":[{"key":"author","op":"eq","value":"Luo"}]}';
 
-RAGFlow(api/default)> RETRIEVE 'AI' ON DATASETS 'test' WITH top_k 50 similarity_threshold 0.5 vector_similarity_weight 0.5 use_kg true;
+RAGFlow(api/default)> RETRIEVE 'AI' ON DATASETS 'test' WITH top_k 50 similarity_threshold 0.5 vector_similarity_weight 0.5;
 ```
 
 - Search datasets using filesystem-style search syntax:
@@ -1000,8 +999,8 @@ RAGFlow(api/default)> search "AI" datasets 'test1' 'test2'    # search in datase
 > [!Note]
 >  - `search` is the simple filesystem search command and only accepts `query [path] [-n number]`.
 >  - `RETRIEVE` / `SEARCH ... ON DATASETS ...` is the SQL-like search command and supports full `WITH` option expansion.
->  - `WITH` options include: `top_k`, `page_size`, `page`, `similarity_threshold`, `vector_similarity_weight`, `keyword`, `use_kg`, `rerank_id`, `search_id`, `cross_languages`, `doc_ids`, and `meta_data_filter`.
+>  - `WITH` options include: `top_k`, `page_size`, `page`, `similarity_threshold`, `vector_similarity_weight`, `keyword`, `rerank_id`, `search_id`, `cross_languages`, `doc_ids`, and `meta_data_filter`.
   - Example with multiple options:
 ```
-RAGFlow(api/default)> RETRIEVE 'AI' ON DATASETS 'test' WITH top_k 50 similarity_threshold 0.5 vector_similarity_weight 0.5 use_kg true;
+RAGFlow(api/default)> RETRIEVE 'AI' ON DATASETS 'test' WITH top_k 50 similarity_threshold 0.5 vector_similarity_weight 0.5;
 ```

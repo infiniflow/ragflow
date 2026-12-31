@@ -1,5 +1,3 @@
-//go:build !desktop
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -15,6 +13,8 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 //
+
+//go:build !desktop
 
 // e2e integration tests for service.RunAgent covering the full
 // production chain.
@@ -287,7 +287,7 @@ func TestRunAgent_SessionHistoryFeedsSysHistoryAndPersists(t *testing.T) {
 		"path": []any{"begin_0", "history_0", "message_0"},
 	}
 	makeCanvasWithDSL(t, "canvas-history", "user-1", "tenant-1", "v-history", dsl)
-	if err := dao.NewAPI4ConversationDAO().Create(t.Context(), testDB, &entity.API4Conversation{
+	if err := NewAPIConversationHistoryStore().Create(t.Context(), testDB, &entity.API4Conversation{
 		ID:       "session-history",
 		DialogID: "canvas-history",
 		UserID:   "user-1",
@@ -471,7 +471,7 @@ func TestRunAgent_RejectsSessionOwnedByAnotherUser(t *testing.T) {
 	}
 	makeCanvasWithDSL(t, "canvas-session-owner", "user-1", "tenant-1", "v-session-owner", dsl)
 	foreignMessage := json.RawMessage(`[{"role":"assistant","content":"foreign"}]`)
-	if err := dao.NewAPI4ConversationDAO().Create(t.Context(), testDB, &entity.API4Conversation{
+	if err := NewAPIConversationHistoryStore().Create(t.Context(), testDB, &entity.API4Conversation{
 		ID:       "session-foreign",
 		DialogID: "canvas-session-owner",
 		UserID:   "user-2",
@@ -567,7 +567,7 @@ func TestRunAgent_RealCanvas_WaitForUserResume(t *testing.T) {
 		"path": []any{"begin_0", "user_fill_up_0", "message_0"},
 	}
 	makeCanvasWithDSL(t, "canvas-fillup", "user-1", "tenant-1", "v-fillup", dsl)
-	if err := dao.NewAPI4ConversationDAO().Create(t.Context(), testDB, &entity.API4Conversation{
+	if err := NewAPIConversationHistoryStore().Create(t.Context(), testDB, &entity.API4Conversation{
 		ID:             "session-fillup",
 		DialogID:       "canvas-fillup",
 		UserID:         "user-1",
@@ -705,7 +705,7 @@ func TestRunAgent_InterruptPersistsPartialAssistantHistory(t *testing.T) {
 		"path": []any{"begin_0", "prompt_0", "user_fill_up_0"},
 	}
 	makeCanvasWithDSL(t, "canvas-partial", "user-1", "tenant-1", "v-partial", dsl)
-	if err := dao.NewAPI4ConversationDAO().Create(t.Context(), testDB, &entity.API4Conversation{
+	if err := NewAPIConversationHistoryStore().Create(t.Context(), testDB, &entity.API4Conversation{
 		ID:       "session-partial",
 		DialogID: "canvas-partial",
 		UserID:   "user-1",

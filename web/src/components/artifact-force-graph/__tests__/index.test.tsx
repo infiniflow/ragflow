@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { act, render, screen } from '@testing-library/react';
 import { createElement } from 'react';
 import { getKnowledgeGraphNodeLabel } from '@/components/structure-graph/use-knowledge-graph-node-style';
@@ -131,6 +147,43 @@ describe('ArtifactForceGraph node tooltip', () => {
   it('shows the knowledge graph type even without a description', () => {
     renderGraph('', { getNodeLabel: getKnowledgeGraphNodeLabel });
     expect(screen.getByTestId('node-tooltip')).toHaveTextContent('entity');
+  });
+
+  // The instances page rebuilds `classes` and the colour callback on every
+  // render. Handing the canvas a new graph object each time restarts the force
+  // simulation, which is what made the drift drawer look dead on first open.
+  it('reuses the graph when rebuilt inputs draw the same picture', () => {
+    const build =
+      (): import('@/interfaces/database/dataset').IArtifactGraph => ({
+        entities: ['a', 'b'].map((slug) => ({
+          slug,
+          name: slug,
+          aliases: [],
+          description: slug,
+          type: 'entity',
+          weight: 0,
+        })),
+        relations: [{ from: 'a', to: 'b' }],
+      });
+
+    const { rerender } = render(
+      <ArtifactForceGraph data={build()} getNodeColor={() => '#4e79a7'} />,
+    );
+    const first = mockGraphRender.mock.calls.at(-1)![0];
+
+    rerender(
+      <ArtifactForceGraph data={build()} getNodeColor={() => '#4e79a7'} />,
+    );
+    const second = mockGraphRender.mock.calls.at(-1)![0];
+    expect(second.graphData).toBe(first.graphData);
+
+    // A real change still gets a new object, so the canvas repaints.
+    rerender(
+      <ArtifactForceGraph data={build()} getNodeColor={() => '#111111'} />,
+    );
+    const third = mockGraphRender.mock.calls.at(-1)![0];
+    expect(third.graphData).not.toBe(first.graphData);
+    expect(third.graphData.nodes[0].__color).toBe('#111111');
   });
 
   it('keeps graph objects and fitting stable across label, pinned and hover changes', () => {

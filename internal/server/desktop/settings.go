@@ -1,5 +1,3 @@
-//go:build desktop
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -15,6 +13,8 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 //
+
+//go:build desktop
 
 package desktop
 
@@ -131,7 +131,7 @@ func SaveDesktopSettings(path string, settings DesktopSettings) error {
 	if err := os.Chmod(tempName, 0o600); err != nil {
 		return fmt.Errorf("restrict %s: %w", tempName, err)
 	}
-	if err := os.Rename(tempName, path); err != nil {
+	if err := renameAtomicReplace(tempName, path); err != nil {
 		return fmt.Errorf("replace %s: %w", path, err)
 	}
 	cleanup = false
@@ -171,6 +171,9 @@ func ValidateDataDir(path string) (string, error) {
 		return "", errors.New("choose a dedicated directory rather than the home directory")
 	}
 
+	if err := checkDataDirVolumeMounted(clean); err != nil {
+		return "", err
+	}
 	if info, err := os.Stat(clean); err == nil {
 		if !info.IsDir() {
 			return "", fmt.Errorf("%s is a file, not a directory", clean)

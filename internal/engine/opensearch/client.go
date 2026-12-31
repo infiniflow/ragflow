@@ -27,9 +27,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"ragflow/internal/engine/internal/esoscommon"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/server/config"
-	"ragflow/internal/utility"
+
 	"strconv"
 	"strings"
 	"time"
@@ -39,9 +40,21 @@ import (
 )
 
 type Engine struct {
-	client    *opensearch.Client
-	apiClient *opensearchapi.Client
-	config    *config.OpenSearchConfig
+	esoscommon.ChunkResults
+	esoscommon.ChunkWalker
+	chunkMappings esoscommon.ChunkMappings
+	client        *opensearch.Client
+	apiClient     *opensearchapi.Client
+	config        *config.OpenSearchConfig
+}
+
+func newEngineWithClient(client *opensearch.Client, apiClient *opensearchapi.Client, cfg *config.OpenSearchConfig) *Engine {
+	return &Engine{
+		ChunkWalker: esoscommon.ChunkWalker{Perform: client.Perform, BuildQuery: buildBoolQueryFromCondition},
+		client:      client,
+		apiClient:   apiClient,
+		config:      cfg,
+	}
 }
 
 func NewEngine(ctx context.Context, osConfig config.OpenSearchConfig) (*Engine, error) {
@@ -85,11 +98,7 @@ func NewEngine(ctx context.Context, osConfig config.OpenSearchConfig) (*Engine, 
 		return nil, err
 	}
 
-	engine := &Engine{
-		client:    client,
-		apiClient: apiClient,
-		config:    &osConfig,
-	}
+	engine := newEngineWithClient(client, apiClient, &osConfig)
 
 	// Create two index templates for different index types
 	// Template for chunk indices (ragflow_*) - priority 1
@@ -259,46 +268,12 @@ func normalizeDynamicMapping(mapping map[string]interface{}) {
 }
 
 func (e *Engine) CreateIndexTemplate(ctx context.Context, templateName, indexPattern, mappingFileName string, priority ...int) error {
-	if templateName == "" || indexPattern == "" {
-		return fmt.Errorf("template name and index pattern cannot be empty")
-	}
-
-	p := 1
-	if len(priority) > 0 {
-		p = priority[0]
-	}
-
-	if mappingFileName == "" {
-		mappingFileName = "os_mapping.json"
-	}
-
-	mappingPath, err := utility.FindConfFileInProject(mappingFileName)
+	body, err := esoscommon.BuildIndexTemplate(templateName, indexPattern, mappingFileName, "os_mapping.json", priority...)
 	if err != nil {
 		return err
 	}
-
-	data, err := os.ReadFile(*mappingPath)
-	if err != nil {
-		return fmt.Errorf("failed to read mapping file %q: %w", *mappingPath, err)
-	}
-
-	var mapping map[string]interface{}
-	if err = json.Unmarshal(data, &mapping); err != nil {
-		return fmt.Errorf("failed to parse mapping file %q: %w", *mappingPath, err)
-	}
-
-	normalizeDynamicMapping(mapping)
-
-	templateBody := map[string]interface{}{
-		"index_patterns": []string{indexPattern},
-		"priority":       p,
-		"template": map[string]interface{}{
-			"settings": mapping["settings"],
-			"mappings": mapping["mappings"],
-		},
-	}
-
-	templateBytes, err := json.Marshal(templateBody)
+	normalizeDynamicMapping(body.Template)
+	templateBytes, err := json.Marshal(body)
 	if err != nil {
 		return fmt.Errorf("failed to marshal template: %w", err)
 	}
@@ -465,21 +440,16 @@ func ensureBodyField(body []byte, field, value string) ([]byte, error) {
 	return encoded, nil
 }
 
-func searchShardFailures(result map[string]interface{}) int {
-	shards, ok := result["_shards"].(map[string]interface{})
-	if !ok {
+func searchShardFailures(respBody []byte) int {
+	var response struct {
+		Shards struct {
+			Failed int `json:"failed"`
+		} `json:"_shards"`
+	}
+	if err := json.Unmarshal(respBody, &response); err != nil {
 		return 0
 	}
-	switch failed := shards["failed"].(type) {
-	case float64:
-		return int(failed)
-	case int:
-		return failed
-	case int64:
-		return int(failed)
-	default:
-		return 0
-	}
+	return response.Shards.Failed
 }
 
 func numericValue(value interface{}) float64 {
@@ -524,17 +494,25 @@ func (e *Engine) prepareSearchRequest(body io.Reader, params map[string]string) 
 }
 
 func (e *Engine) doSearch(ctx context.Context, indices []string, body io.Reader, params map[string]string) (map[string]interface{}, error) {
+	var result map[string]interface{}
+	if err := e.decodeSearch(ctx, indices, body, params, &result); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func (e *Engine) decodeSearch(ctx context.Context, indices []string, body io.Reader, params map[string]string, dst any) error {
 	path := "/" + strings.Join(indices, ",") + "/_search"
 	if len(indices) == 0 {
 		path = "/_search"
 	}
 	requestBody, queryParams, requireComplete, err := e.prepareSearchRequest(body, params)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, path, requestBody)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	q := req.URL.Query()
@@ -545,31 +523,30 @@ func (e *Engine) doSearch(ctx context.Context, indices []string, body io.Reader,
 
 	resp, err := e.client.Perform(req)
 	if err != nil {
-		return nil, fmt.Errorf("search request failed: %w", err)
+		return fmt.Errorf("search request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read search response: %w", err)
+		return fmt.Errorf("failed to read search response: %w", err)
 	}
-	if resp.StatusCode == http.StatusNotFound && isIndexNotFoundBody(respBody) {
-		return nil, &indexNotFoundError{index: strings.Join(indices, ",")}
+	if resp.StatusCode == http.StatusNotFound && esoscommon.IsIndexNotFoundBody(respBody) {
+		return &indexNotFoundError{index: strings.Join(indices, ",")}
 	}
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("search error (status %d): %s", resp.StatusCode, string(respBody))
+		return fmt.Errorf("search error (status %d): %s", resp.StatusCode, string(respBody))
 	}
 
-	var result map[string]interface{}
-	if err := json.Unmarshal(respBody, &result); err != nil {
-		return nil, fmt.Errorf("failed to parse search response: %w", err)
-	}
 	if requireComplete {
-		if failed := searchShardFailures(result); failed > 0 {
-			return nil, fmt.Errorf("search failed: %d shard(s) failed", failed)
+		if failed := searchShardFailures(respBody); failed > 0 {
+			return fmt.Errorf("search failed: %d shard(s) failed", failed)
 		}
 	}
-	return result, nil
+	if err := esoscommon.DecodeChunkResponse(bytes.NewReader(respBody), dst, indices); err != nil {
+		return fmt.Errorf("failed to parse search response: %w", err)
+	}
+	return nil
 }
 
 func (e *Engine) doBulk(ctx context.Context, body io.Reader, refresh string) (map[string]interface{}, error) {
@@ -835,21 +812,45 @@ func (e *Engine) doUpdateByQuery(ctx context.Context, indices []string, body io.
 }
 
 func (e *Engine) doDeleteByQuery(ctx context.Context, indices []string, body io.Reader) (map[string]interface{}, error) {
+	return e.doDeleteByQueryWithRefresh(ctx, indices, body, true)
+}
+
+func deleteByQueryParams(refresh, sigV4 bool) map[string]string {
+	refreshValue := "true"
+	if !refresh {
+		refreshValue = "false"
+	}
+	params := map[string]string{
+		"slices":    "5",
+		"conflicts": "proceed",
+		"refresh":   refreshValue,
+	}
+	if sigV4 {
+		delete(params, "conflicts")
+		delete(params, "refresh")
+	}
+	return params
+}
+
+func decodeDeleteByQueryResult(respBody []byte, accumulatedDeleted float64) (map[string]interface{}, error) {
+	var result map[string]interface{}
+	if err := json.Unmarshal(respBody, &result); err != nil {
+		return nil, fmt.Errorf("failed to parse delete_by_query response: %w", err)
+	}
+	if accumulatedDeleted > 0 {
+		result["deleted"] = accumulatedDeleted + numericValue(result["deleted"])
+	}
+	return result, nil
+}
+
+func (e *Engine) doDeleteByQueryWithRefresh(ctx context.Context, indices []string, body io.Reader, refresh bool) (map[string]interface{}, error) {
 	path := "/" + strings.Join(indices, ",") + "/_delete_by_query"
 	sigV4 := e.usesAWSSigV4()
 	bodyBytes, err := readAllBody(body)
 	if err != nil {
 		return nil, fmt.Errorf("read delete_by_query body: %w", err)
 	}
-	queryParams := map[string]string{
-		"slices":    "5",
-		"conflicts": "proceed",
-		"refresh":   "true",
-	}
-	if sigV4 {
-		delete(queryParams, "conflicts")
-		delete(queryParams, "refresh")
-	}
+	queryParams := deleteByQueryParams(refresh, sigV4)
 
 	const maxRetries = 3
 	accumulatedDeleted := 0.0
@@ -860,8 +861,10 @@ func (e *Engine) doDeleteByQuery(ctx context.Context, indices []string, body io.
 		}
 		if status == http.StatusConflict && sigV4 {
 			accumulatedDeleted += deletedCountFromJSON(respBody)
-			if err := e.refreshIndices(ctx, indices); err != nil {
-				return nil, fmt.Errorf("delete_by_query conflict refresh failed: %w", err)
+			if refresh {
+				if err := e.refreshIndices(ctx, indices); err != nil {
+					return nil, fmt.Errorf("delete_by_query conflict refresh failed: %w", err)
+				}
 			}
 			if attempt < maxRetries {
 				continue
@@ -872,14 +875,11 @@ func (e *Engine) doDeleteByQuery(ctx context.Context, indices []string, body io.
 			return nil, fmt.Errorf("delete_by_query error (status %d): %s", status, string(respBody))
 		}
 
-		var result map[string]interface{}
-		if err := json.Unmarshal(respBody, &result); err != nil {
-			return nil, fmt.Errorf("failed to parse delete_by_query response: %w", err)
+		result, err := decodeDeleteByQueryResult(respBody, accumulatedDeleted)
+		if err != nil {
+			return nil, err
 		}
-		if accumulatedDeleted > 0 {
-			result["deleted"] = accumulatedDeleted + numericValue(result["deleted"])
-		}
-		if sigV4 {
+		if sigV4 && refresh {
 			if err := e.refreshIndices(ctx, indices); err != nil {
 				return nil, fmt.Errorf("delete_by_query succeeded but refresh failed: %w", err)
 			}

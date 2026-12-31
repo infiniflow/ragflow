@@ -14,9 +14,14 @@
  *  limitations under the License.
  */
 
-import { flexRender, type Table as TanStackTable } from '@tanstack/react-table';
-import type { ReactNode } from 'react';
-import { TableEmpty } from './table-skeleton';
+import { cn } from '@/lib/utils';
+import {
+  flexRender,
+  type Row,
+  type Table as TanStackTable,
+} from '@tanstack/react-table';
+import type { HTMLAttributes, ReactNode } from 'react';
+import { TableEmpty, TableSkeleton } from './table-skeleton';
 import {
   Table,
   TableBody,
@@ -26,34 +31,64 @@ import {
   TableRow,
 } from './ui/table';
 
-type DataTableProps<TData> = {
+type DataTableRowProps = HTMLAttributes<HTMLTableRowElement> & {
+  [key: `data-${string}`]: string | number | boolean | undefined;
+};
+
+type DataTableContentProps<TData> = {
   table: TanStackTable<TData>;
   columnsLength: number;
-  rootClassName?: string;
+  headerRowClassName?: string;
   bodyClassName?: string;
   rowClassName?: string;
   emptyContent?: ReactNode;
+  loading?: boolean;
   applyColumnCellClassName?: boolean;
+  applyColumnHeaderClassName?: boolean;
+  applyColumnSize?: boolean;
+  getRowProps?: (row: Row<TData>) => DataTableRowProps;
 };
 
-export function DataTable<TData>({
+type DataTableProps<TData> = DataTableContentProps<TData> & {
+  rootClassName?: string;
+  tableClassName?: string;
+};
+
+export function DataTableContent<TData>({
   table,
   columnsLength,
-  rootClassName,
+  headerRowClassName,
   bodyClassName,
   rowClassName,
   emptyContent,
+  loading,
   applyColumnCellClassName,
-}: DataTableProps<TData>) {
+  applyColumnHeaderClassName,
+  applyColumnSize,
+  getRowProps,
+}: DataTableContentProps<TData>) {
   const rows = table.getRowModel().rows;
 
   return (
-    <Table rootClassName={rootClassName}>
+    <>
       <TableHeader>
         {table.getHeaderGroups().map((headerGroup) => (
-          <TableRow key={headerGroup.id}>
+          <TableRow
+            key={headerGroup.id}
+            className={cn('group', headerRowClassName)}
+          >
             {headerGroup.headers.map((header) => (
-              <TableHead key={header.id}>
+              <TableHead
+                key={header.id}
+                className={
+                  applyColumnHeaderClassName
+                    ? header.column.columnDef.meta?.headerCellClassName
+                    : undefined
+                }
+                style={
+                  applyColumnSize ? { width: header.getSize() } : undefined
+                }
+              >
                 {header.isPlaceholder
                   ? null
                   : flexRender(
@@ -66,27 +101,40 @@ export function DataTable<TData>({
         ))}
       </TableHeader>
       <TableBody className={bodyClassName}>
-        {rows.length ? (
-          rows.map((row) => (
-            <TableRow
-              key={row.id}
-              data-state={row.getIsSelected() && 'selected'}
-              className={rowClassName}
-            >
-              {row.getVisibleCells().map((cell) => (
-                <TableCell
-                  key={cell.id}
-                  className={
-                    applyColumnCellClassName
-                      ? cell.column.columnDef.meta?.cellClassName
-                      : undefined
-                  }
-                >
-                  {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                </TableCell>
-              ))}
-            </TableRow>
-          ))
+        {loading ? (
+          <TableSkeleton columnsLength={columnsLength} />
+        ) : rows.length ? (
+          rows.map((row) => {
+            const { className: customRowClassName, ...rowProps } =
+              getRowProps?.(row) ?? {};
+
+            return (
+              <TableRow
+                {...rowProps}
+                key={row.id}
+                data-state={row.getIsSelected() && 'selected'}
+                className={cn('group', rowClassName, customRowClassName)}
+              >
+                {row.getVisibleCells().map((cell) => (
+                  <TableCell
+                    key={cell.id}
+                    className={
+                      applyColumnCellClassName
+                        ? cell.column.columnDef.meta?.cellClassName
+                        : undefined
+                    }
+                    style={
+                      applyColumnSize
+                        ? { width: cell.column.getSize() }
+                        : undefined
+                    }
+                  >
+                    {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                  </TableCell>
+                ))}
+              </TableRow>
+            );
+          })
         ) : emptyContent === undefined ? (
           <TableEmpty columnsLength={columnsLength} />
         ) : (
@@ -97,6 +145,18 @@ export function DataTable<TData>({
           </TableRow>
         )}
       </TableBody>
+    </>
+  );
+}
+
+export function DataTable<TData>({
+  rootClassName,
+  tableClassName,
+  ...contentProps
+}: DataTableProps<TData>) {
+  return (
+    <Table rootClassName={rootClassName} className={tableClassName}>
+      <DataTableContent {...contentProps} />
     </Table>
   );
 }

@@ -1,3 +1,21 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+import { ChunkerMediaOptions } from '@/components/chunker-image-options';
+import { extendChunkerImageSchema } from '@/components/chunker-image-schema';
 import { FormFieldType, RenderField } from '@/components/dynamic-form';
 import { SelectWithSearch } from '@/components/originui/select-with-search';
 import { useSyncExternalFormErrors } from '@/components/pipeline-operator-tabs/use-sync-external-form-errors';
@@ -58,19 +76,26 @@ const rulesSchema = z.array(
   }),
 );
 
-export const FormSchema = z.object({
-  method: z.nativeEnum(TitleChunkerMethod),
-  hierarchyHierarchy: z.string().optional(),
-  hierarchyGroup: z.string().optional(),
-  include_heading_content: z.boolean().optional(),
-  root_chunk_as_heading: z.boolean().optional(),
-  hierarchyRules: rulesSchema,
-  groupRules: rulesSchema,
-  hierarchyChunkTokenCap: z.coerce.number().int().min(128).max(8000).optional(),
-  groupChunkTokenCap: z.coerce.number().int().min(128).max(8000).optional(),
-  table_context_size: z.number().int().nonnegative().optional(),
-  image_context_size: z.number().int().nonnegative().optional(),
-});
+export const FormSchema = extendChunkerImageSchema(
+  z.object({
+    method: z.nativeEnum(TitleChunkerMethod),
+    hierarchyHierarchy: z.string().optional(),
+    hierarchyGroup: z.string().optional(),
+    include_heading_content: z.boolean().optional(),
+    root_chunk_as_heading: z.boolean().optional(),
+    hierarchyRules: rulesSchema,
+    groupRules: rulesSchema,
+    hierarchyChunkTokenCap: z.coerce
+      .number()
+      .int()
+      .min(128)
+      .max(8000)
+      .optional(),
+    groupChunkTokenCap: z.coerce.number().int().min(128).max(8000).optional(),
+    table_context_size: z.number().int().nonnegative().optional(),
+    image_context_size: z.number().int().nonnegative().optional(),
+  }),
+);
 
 export enum TitleChunkerRulesField {
   Hierarchy = 'hierarchyRules',
@@ -125,7 +150,7 @@ function LevelItem({
         <Button
           className="self-end"
           type="button"
-          variant={'ghost'}
+          variant="delete"
           size="sm"
           onClick={handleRemove}
         >
@@ -206,7 +231,7 @@ function RulesFieldArray({ name }: RulesFieldArrayProps) {
 
         return (
           <Card key={cardField.id}>
-            <CardHeader className="flex flex-row justify-between items-center py-3 px-4 border-b bg-muted/20">
+            <CardHeader className="flex flex-row justify-between items-center py-3 px-4 border-b bg-bg-canvas/20">
               <div className="flex items-center gap-2">
                 <span className="font-medium text-sm">
                   {t('flow.rule', 'Rule')} {cardIndex + 1}
@@ -215,10 +240,10 @@ function RulesFieldArray({ name }: RulesFieldArrayProps) {
               {fields.length > 1 && (
                 <Button
                   type="button"
-                  variant={'ghost'}
+                  variant="delete"
                   size="sm"
                   onClick={handleRemoveCard}
-                  className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive"
+                  className="h-7 w-7 p-0"
                 >
                   <Trash2 className="h-4 w-4" />
                 </Button>
@@ -378,22 +403,7 @@ const TitleChunkerForm = ({
             )}
           />
         )}
-        <SliderInputFormField
-          name="table_context_size"
-          max={256}
-          min={0}
-          integer
-          label={t('knowledgeConfiguration.tableContextWindow')}
-          tooltip={t('knowledgeConfiguration.tableContextWindowTip')}
-        />
-        <SliderInputFormField
-          name="image_context_size"
-          max={256}
-          min={0}
-          integer
-          label={t('knowledgeConfiguration.imageContextWindow')}
-          tooltip={t('knowledgeConfiguration.imageContextWindowTip')}
-        />
+        <ChunkerMediaOptions />
         <RAGFlowFormItem
           name={'hierarchyHierarchy'}
           label={''}

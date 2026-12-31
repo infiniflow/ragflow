@@ -27,6 +27,8 @@ import (
 	"context"
 	"encoding/csv"
 	"fmt"
+	"io"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
@@ -37,8 +39,8 @@ const csvSheetName = "Data"
 
 // csvDelimiters are the separators a spreadsheet actually writes into a file
 // named ".csv". Excel writes the list separator of the machine's locale, which
-// is a semicolon across most of Europe, and a tab separated export is routinely
-// saved as .csv. Mirrors CSV_DELIMITERS in deepdoc/parser/excel_parser.py.
+// is a semicolon across most of Europe, and a tab-separated export is routinely
+// saved as .csv.
 var csvDelimiters = []rune{',', ';', '\t', '|'}
 
 // How much of the file the separator detection looks at. A separator that
@@ -50,18 +52,11 @@ const (
 
 // CSVParser reads RFC-4180 CSV data and emits structured table JSON items.
 type CSVParser struct {
-	ParseMethod                    string
-	TCADPAPIServer                 string
-	TCADPAPIKey                    string
-	TCADPTableResultType           string
-	TCADPMarkdownImageResponseType string
+	charsetLanguage
 }
 
 func NewCSVParser() *CSVParser {
-	return &CSVParser{
-		TCADPTableResultType:           "1",
-		TCADPMarkdownImageResponseType: "1",
-	}
+	return &CSVParser{}
 }
 
 func (p *CSVParser) String() string {
@@ -72,63 +67,37 @@ func (p *CSVParser) ConfigureFromSetup(setup map[string]any) {
 	if p == nil || setup == nil {
 		return
 	}
-	if v, ok := setup["parse_method"].(string); ok && v != "" {
-		p.ParseMethod = v
-	}
 	deprecatedChunkRows(setup, p.String())
-	if v, ok := setup["tcadp_apiserver"].(string); ok && v != "" {
-		p.TCADPAPIServer = v
-	}
-	if v, ok := setup["tcadp_api_key"].(string); ok {
-		p.TCADPAPIKey = v
-	}
-	if v, ok := setup["table_result_type"].(string); ok && v != "" {
-		p.TCADPTableResultType = v
-	}
-	if v, ok := setup["markdown_image_response_type"].(string); ok && v != "" {
-		p.TCADPMarkdownImageResponseType = v
-	}
 }
 
 // ParseWithResult implements ParseResultProducer. It reads CSV rows and emits
 // a header item followed by ordered data-row items.
-// When TCADP parse_method is configured, the file is dispatched to
-// the Tencent Cloud Document Parsing API.
 func (p *CSVParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
-	method := normalizeXLSXParseMethod(p.ParseMethod)
-	switch method {
-	case "tcadp":
-		return parseWithTCADP(
-			ctx, filename, data, "CSV",
-			p.TCADPAPIServer, p.TCADPAPIKey,
-			p.TCADPTableResultType, p.TCADPMarkdownImageResponseType,
-		)
-	case "", "csv":
-		// Continue with the local CSV parser.
-	default:
-		// PDF-specific methods like "DeepDOC" / "PaddleOCR" / "MinerU"
-		// are meaningless for CSV; treat them as the default CSV path,
-		// matching Python's behaviour where parse_method is irrelevant
-		// for CSV processing.
-	}
 
-	decoded, encName := charset.DecodeToUTF8(data, "text/csv")
-	text := string(decoded)
+	decoded, encName := charset.DecodeToUTF8(data, "text/csv", p.language)
+	// encoding/csv only ends a record at LF or CRLF; a bare CR (the CSV a Mac
+	// writes) would join every row into one.
+	text := normalizeTextNewlines(string(decoded))
 	if strings.TrimSpace(text) == "" {
 		return ParseResult{
 			File: map[string]any{
 				"name":     filename,
 				"size":     len(data),
 				"encoding": encName,
-				"format":   "csv",
+				"format":   delimitedFileFormat(filename),
 				"sheets":   1,
 			},
 		}
 	}
 
-	records, err := newCSVReader(text, detectCSVDelimiter(text)).ReadAll()
+	format := delimitedFileFormat(filename)
+	delimiter := '\t'
+	if format == "csv" {
+		delimiter = detectCSVDelimiter(text)
+	}
+	records, err := newCSVReader(text, delimiter).ReadAll()
 	if err != nil {
-		return ParseResult{Err: fmt.Errorf("csv parse: %w", err)}
+		return ParseResult{Err: fmt.Errorf("%s parse: %w", format, err)}
 	}
 
 	// Clean illegal control characters from all cells.
@@ -140,16 +109,45 @@ func (p *CSVParser) ParseWithResult(ctx context.Context, filename string, data [
 	}
 	// One wire shape for csv as for xlsx: a single segmented HTML table with
 	// row-aligned positions (csv has no in-cell image anchors).
-	items := buildSheetItems(records, csvSheetName, 1, 1, dataRows, nil, nil)
+	items := MapsToItems(buildSheetItems(records, csvSheetName, 1, 1, dataRows, nil, nil))
+	markDelimitedPadding(items, records)
 	return ParseResult{
 		File: map[string]any{
 			"name":     filename,
 			"size":     len(data),
 			"encoding": encName,
-			"format":   "csv",
+			"format":   format,
 			"sheets":   1,
 		},
-		JSON: MapsToItems(items),
+		JSON: items,
+	}
+}
+
+func delimitedFileFormat(filename string) string {
+	if strings.EqualFold(filepath.Ext(filename), ".tsv") {
+		return "tsv"
+	}
+	return "csv"
+}
+
+// A missing field is different from an explicit trailing delimiter for QA.
+// The renderer skips blank rows, so use source row numbers rather than grid indices.
+func markDelimitedPadding(items []DocItem, records [][]string) {
+	for _, item := range items {
+		table, ok := item.(TableItem)
+		if !ok || table.Table == nil {
+			continue
+		}
+		for i, pos := range table.Positions {
+			box, ok := pos.(RowColumnBox)
+			if !ok || box.R0 < 1 || box.R0 > len(records) || i >= len(table.Table.Grid) {
+				continue
+			}
+			row := table.Table.Grid[i]
+			for col := len(records[box.R0-1]); col < len(row); col++ {
+				row[col].Padding = true
+			}
+		}
 	}
 }
 
@@ -162,7 +160,7 @@ func newCSVReader(text string, comma rune) *csv.Reader {
 	// TrimLeadingSpace also trims a tab when the tab is the separator, which
 	// would swallow the empty field in "Widget\t\t12".
 	reader.TrimLeadingSpace = comma != '\t'
-	reader.FieldsPerRecord = -1 // Allow variable column counts, matching Python csv.reader behaviour.
+	reader.FieldsPerRecord = -1 // Allow variable column counts per record.
 	return reader
 }
 
@@ -179,27 +177,53 @@ func detectCSVDelimiter(text string) rune {
 		}
 		sample, truncated = text[:cut], true
 	}
-	best, bestColumns := ',', 0
+	best, bestRank, bestColumns := ',', 0, 0
 	for _, delimiter := range csvDelimiters {
-		if columns := consistentColumnCount(sample, delimiter, truncated); columns > bestColumns {
-			best, bestColumns = delimiter, columns
+		minColumns, maxColumns := sampleCSVColumnRange(sample, delimiter, truncated)
+		if minColumns < 2 {
+			continue
+		}
+		// Valid quotes outrank a consistent width from a lenient split.
+		rank := 0
+		if minColumns == maxColumns {
+			rank++
+		}
+		if csvSampleHasValidQuotes(sample, delimiter, truncated) {
+			rank += 2
+		}
+		if rank > bestRank || (rank == bestRank && minColumns > bestColumns) {
+			best, bestRank, bestColumns = delimiter, rank, minColumns
 		}
 	}
 	return best
 }
 
-// consistentColumnCount returns the columns per row under delimiter, or 0 when
-// the rows disagree. A separator the file was not written with either does not
-// occur at all (one column) or occurs by accident, and then the rows do not
-// line up. Requiring the same count on every row is what keeps a comma inside a
-// sentence, or a semicolon inside a quoted field, from being read as a
-// separator.
+// Lenient readers can split inside quoted fields when guessing the wrong
+// delimiter. Check quotes separately from the lenient width sample.
+func csvSampleHasValidQuotes(sample string, delimiter rune, truncated bool) bool {
+	reader := newCSVReader(sample, delimiter)
+	reader.LazyQuotes = false
+	for rows := 0; rows < csvSampleRows; {
+		row, err := reader.Read()
+		if err != nil {
+			// The final record may have been cut in the middle of a quote.
+			return err == io.EOF || (truncated && reader.InputOffset() == int64(len(sample)))
+		}
+		if !isBlankCSVRow(row) {
+			rows++
+		}
+	}
+	return true
+}
+
+// sampleCSVColumnRange counts fields in the nonblank sampled rows. A ragged
+// export can still be split when every sampled row has multiple fields.
 //
 // When truncated is set, the sample is a prefix of a longer file, so the row it
 // ends in stops wherever the read did, between two fields or inside a quoted
 // one. That row is left out rather than counted as having fewer columns, also
 // when it is the last of the csvSampleRows rows sampled.
-func consistentColumnCount(sample string, delimiter rune, truncated bool) int {
+func sampleCSVColumnRange(sample string, delimiter rune, truncated bool) (minColumns, maxColumns int) {
 	reader := newCSVReader(sample, delimiter)
 	var rows [][]string
 	for len(rows) < csvSampleRows {
@@ -214,17 +238,13 @@ func consistentColumnCount(sample string, delimiter rune, truncated bool) int {
 	if truncated && len(rows) > 1 && reader.InputOffset() == int64(len(sample)) {
 		rows = rows[:len(rows)-1]
 	}
-	count := 0
 	for _, row := range rows {
-		if count != 0 && len(row) != count {
-			return 0
+		if minColumns == 0 || len(row) < minColumns {
+			minColumns = len(row)
 		}
-		count = len(row)
+		maxColumns = max(maxColumns, len(row))
 	}
-	if count > 1 {
-		return count
-	}
-	return 0
+	return minColumns, maxColumns
 }
 
 // isBlankCSVRow reports whether every cell of row is empty or whitespace; such

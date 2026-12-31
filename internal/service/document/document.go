@@ -111,6 +111,8 @@ type DocumentResponse struct {
 	RestoredVersion *int64  `json:"restored_version,omitempty"`
 	IngestionStatus string  `json:"ingestion_status"`
 	Status          *string `json:"status,omitempty"`
+	CreateTime      *int64  `json:"create_time,omitempty"`
+	UpdateTime      *int64  `json:"update_time,omitempty"`
 	CreatedAt       string  `json:"created_at"`
 	UpdatedAt       string  `json:"updated_at"`
 }
@@ -147,8 +149,8 @@ type UpdateDatasetDocumentRequest struct {
 	// the template stands in.
 	ParserConfigDefaults map[string]any `json:"parser_config_defaults,omitempty"`
 	MetaFields           map[string]any `json:"meta_fields"`
-	// PipelineVersionID pins the document to a specific dataflow canvas version
-	// (design section 5/C2). Empty/omitted means the latest version is used.
+	// PipelineVersionID pins the document to a specific dataflow canvas version.
+	// Empty/omitted means the latest version is used.
 	PipelineVersionID *string `json:"pipeline_version_id,omitempty"`
 	// ParseType indicates pipeline selection mode: 1 = BuiltIn (parser_id),
 	// 2 = Pipeline (pipeline_id). nil means unspecified.
@@ -195,12 +197,11 @@ var (
 
 	// ErrPreviewDocumentNotFound covers both "document row missing" and
 	// "caller may not read this document" so the preview endpoint cannot be
-	// used to probe foreign document IDs. Mirrors the Python preview route.
+	// used to probe foreign document IDs.
 	ErrPreviewDocumentNotFound = errors.New("document not found")
 	// ErrPreviewFileEmpty marks a document whose backing object has zero
-	// bytes; the handler maps it to Python's "This file is empty."
-	// preview response, so the sentinel text itself is never sent to
-	// clients.
+	// bytes; the handler maps it to the "This file is empty." preview
+	// response, so the sentinel text itself is never sent to clients.
 	ErrPreviewFileEmpty = errors.New("preview file empty")
 	// ErrPreviewNotReady marks a type whose preview artifact has not been
 	// generated yet, typically because ingestion is still running or failed.

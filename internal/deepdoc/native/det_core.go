@@ -201,13 +201,6 @@ func normalizeCHW(rgb []byte, h, w int) []float32 {
 
 // ---- geometry primitives shared by both builds ----
 
-type pt struct{ X, Y float64 }
-
-func (p pt) add(o pt) pt        { return pt{p.X + o.X, p.Y + o.Y} }
-func (p pt) sub(o pt) pt        { return pt{p.X - o.X, p.Y - o.Y} }
-func (p pt) scale(s float64) pt { return pt{p.X * s, p.Y * s} }
-func (p pt) len() float64       { return math.Hypot(p.X, p.Y) }
-
 // unclip expands a quad outward by `ratio`, mirroring DBPostProcess.unclip
 // (polygon.area * ratio / polygon.length, offset with a round join). It is a
 // faithful integer-space port of Clipper1's ClipperOffset (JT_ROUND /
@@ -386,11 +379,10 @@ func getMiniBoxes(box [4]pt) [4]pt {
 }
 
 // minAreaRect computes the minimum-area enclosing rectangle of a convex
-// polygon via rotating calipers, mirroring cv2.minAreaRect + cv2.boxPoints,
-// then reorders the 4 corners the way DBPostProcess.get_mini_boxes does
-// (sorted by x, canonical clockwise from top-left). Returns the 4 corners and
-// the smaller side length (min(w,h)). It is float-precision (no integer
-// rounding) so it matches Python's cv2.minAreaRect exactly.
+// polygon via rotating calipers (equivalent to cv2.minAreaRect + cv2.boxPoints),
+// then reorders the 4 corners (sorted by x, canonical clockwise from top-left).
+// Returns the 4 corners and the smaller side length (min(w,h)) in float
+// precision without integer rounding.
 func minAreaRect(poly []pt) ([4]pt, float64) {
 	var corners [4]pt
 	n := len(poly)
@@ -458,11 +450,9 @@ func minAreaRect(poly []pt) ([4]pt, float64) {
 	return getMiniBoxes(box), math.Min(bw, bh)
 }
 
-// boxScoreFast mirrors DBPostProcess.box_score_fast: rasterize the quad into a
-// mask and return the mean of pred over that region (cv2.mean with mask). The
-// scanline fillPoly uses the quad's sub-pixel coordinates, matching Python's
-// float fillPoly more closely than OpenCV's integer-point fillPoly, so this is
-// shared by both builds for consistent thresholding.
+// boxScoreFast rasterizes the quad into a mask and returns the mean of pred
+// over that region (equivalent to cv2.mean with mask). Vertices are truncated
+// toward zero before rasterization to match integer-point fillPoly semantics.
 func boxScoreFast(pred []float32, w, h int, box [4]pt) float32 {
 	xmin := clampi(int(math.Floor(minX(box))), 0, w-1)
 	xmax := clampi(int(math.Ceil(maxX(box))), 0, w-1)
@@ -538,16 +528,19 @@ func clipDetRes(p [4][2]float32, srcH, srcW int) [4][2]float32 {
 	return out
 }
 
-// Wire emits the detect wire format matched by deepdoc/server/adapters/
-// ocr_adapter.py detect mode: {"output": [[ [ [x,y]*4, ... ] ]]}.
-// Boxes live at output[0][0] (page -> batch -> boxes).
-func (r DetResult) Wire() string {
+func (r DetResult) ToMap() map[string]any {
 	quads := make([][][2]float32, 0, len(r.Boxes))
 	for _, b := range r.Boxes {
 		quads = append(quads, b.Pts[:])
 	}
 	batch := [][][][2]float32{quads} // [quads]; 1 element (the page batch)
-	out, _ := json.Marshal(map[string]any{"output": [][][][][2]float32{batch}})
+	return map[string]any{"output": [][][][][2]float32{batch}}
+}
+
+// Wire emits the detect wire format: {"output": [[ [ [x,y]*4, ... ] ]]}.
+// Boxes live at output[0][0] (page -> batch -> boxes).
+func (r DetResult) Wire() string {
+	out, _ := json.Marshal(r.ToMap())
 	return string(out)
 }
 
@@ -609,5 +602,3 @@ func maxY(b [4]pt) float64 {
 	}
 	return m
 }
-
-func norm(v pt) float64 { return v.len() }

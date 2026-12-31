@@ -103,7 +103,7 @@ const CodeViewer: React.FC<CodeViewerProps> = ({ content, filename }) => {
         <span className="font-semibold">{filename}</span>
         <div className="flex items-center gap-2">
           <Badge variant="secondary">{language}</Badge>
-          <span className="text-xs text-muted-foreground">
+          <span className="text-xs text-text-secondary">
             {lineCount} lines | {formatSize(charCount)}
           </span>
         </div>

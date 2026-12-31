@@ -129,7 +129,10 @@ func validateDynamicParams(component string, params map[string]any, draft bool) 
 			return fmt.Errorf("[%s] %w", component, err)
 		}
 	case "compiler":
-		if !draft && !isNonBlankString(params["compilation_template_id"]) && !isNonBlankString(params["compilation_template_group_id"]) {
+		if !draft &&
+			!isNonBlankString(params["builtin_compiler_id"]) &&
+			!isNonBlankString(params["compilation_template_id"]) &&
+			!isNonBlankString(params["compilation_template_group_id"]) {
 			return fmt.Errorf("[%s] %w", component, ErrCompilationTemplateRequired)
 		}
 	}

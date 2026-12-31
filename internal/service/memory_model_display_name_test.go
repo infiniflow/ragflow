@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package service
 
 import (
@@ -50,7 +66,7 @@ func TestMemoryResponsesResolveAuthoritativeModelIDsToDisplayNames(t *testing.T)
 
 	created, err := svc.CreateMemory(ctx, &CreateMemoryRequest{
 		Name:       "display-name-memory",
-		MemoryType: []string{"raw"},
+		MemoryType: []string{"memory_facts"},
 		EmbdID:     builtinRef,
 		LLMID:      llmRef1,
 	})
@@ -70,6 +86,12 @@ func TestMemoryResponsesResolveAuthoritativeModelIDsToDisplayNames(t *testing.T)
 	}
 	if stored.LLMID != llmRowID1 {
 		t.Fatalf("stored llm_id = %q, want authoritative row id %q", stored.LLMID, llmRowID1)
+	}
+	if stored.Temperature != 0.1 || created.Temperature != 0.1 {
+		t.Fatalf("stored temperature %g, response %g, want 0.1", stored.Temperature, created.Temperature)
+	}
+	if want := int64(dao.MemoryTypeRaw | dao.MemoryTypeFacts); stored.MemoryType != want {
+		t.Fatalf("stored memory type = %d, want %d (raw + facts)", stored.MemoryType, want)
 	}
 	if stored.TenantLLMID == nil || *stored.TenantLLMID != llmRowID1 {
 		t.Fatalf("stored tenant_llm_id = %v, want %q", stored.TenantLLMID, llmRowID1)

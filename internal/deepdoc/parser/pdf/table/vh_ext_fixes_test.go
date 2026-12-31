@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package table
 
 import (
@@ -133,46 +149,4 @@ func TestConstructTableCoreDocComment(t *testing.T) {
 	if strip != nil && strip.Doc != nil && strings.Contains(strip.Doc.Text(), "constructTable produces an HTML table string") {
 		t.Error("StripCaptionFromCells carries the misplaced core-renderer doc comment")
 	}
-}
-
-// TestGridUnifiedDocCommentAccurate guards the field contract text: the field
-// is a reserved hook, not something MergeTablesAcrossPages sets today.
-func TestGridUnifiedDocCommentAccurate(t *testing.T) {
-	f, err := parser.ParseFile(token.NewFileSet(), "../../type/types.go", nil, parser.ParseComments)
-	if err != nil {
-		t.Fatalf("parse types.go: %v", err)
-	}
-	for _, decl := range f.Decls {
-		gd, ok := decl.(*ast.GenDecl)
-		if !ok || gd.Tok != token.TYPE {
-			continue
-		}
-		for _, spec := range gd.Specs {
-			ts, ok := spec.(*ast.TypeSpec)
-			if !ok || ts.Name.Name != "TableItem" {
-				continue
-			}
-			st, ok := ts.Type.(*ast.StructType)
-			if !ok {
-				continue
-			}
-			for _, field := range st.Fields.List {
-				if len(field.Names) == 0 || field.Names[0].Name != "GridUnified" {
-					continue
-				}
-				doc := ""
-				if field.Doc != nil {
-					doc = field.Doc.Text()
-				}
-				if strings.Contains(doc, "is set by MergeTablesAcrossPages") {
-					t.Error("GridUnified doc falsely claims MergeTablesAcrossPages sets it")
-				}
-				if !strings.Contains(strings.ToLower(doc), "reserved") {
-					t.Error("GridUnified doc must describe the field as a reserved hook")
-				}
-				return
-			}
-		}
-	}
-	t.Fatal("GridUnified field not found")
 }

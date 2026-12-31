@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package models
 
 import (
@@ -6,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"strings"
 
 	"ragflow/internal/utility"
@@ -31,17 +48,21 @@ type paddleOCRPrunedResult struct {
 	RecBoxes []json.RawMessage `json:"rec_boxes"`
 }
 
+type paddleOCRLayoutPage struct {
+	Markdown struct {
+		Text string `json:"text"`
+	} `json:"markdown"`
+	PrunedResult paddleOCRPrunedResult `json:"prunedResult"`
+}
+
+type paddleOCRTextPage struct {
+	PrunedResult paddleOCRPrunedResult `json:"prunedResult"`
+}
+
 type paddleOCRResult struct {
-	LayoutParsingResults []struct {
-		Markdown struct {
-			Text string `json:"text"`
-		} `json:"markdown"`
-		PrunedResult paddleOCRPrunedResult `json:"prunedResult"`
-	} `json:"layoutParsingResults"`
-	OcrResults []struct {
-		PrunedResult paddleOCRPrunedResult `json:"prunedResult"`
-	} `json:"ocrResults"`
-	DataInfo struct {
+	LayoutParsingResults []paddleOCRLayoutPage `json:"layoutParsingResults"`
+	OcrResults           []paddleOCRTextPage   `json:"ocrResults"`
+	DataInfo             struct {
 		Pages []struct {
 			Width  float64 `json:"width"`
 			Height float64 `json:"height"`
@@ -49,65 +70,98 @@ type paddleOCRResult struct {
 	} `json:"dataInfo"`
 }
 
-// parsePaddleOCRResultBody accepts JSON arrays, objects and JSONL. Rejecting
-// malformed JSON prevents inferred page numbers from shifting silently. Failed
-// entries are omitted only while subsequent source page identity stays known.
-func parsePaddleOCRResultBody(body []byte) (*OCRFileResponse, error) {
+// decodePaddleOCREntries accepts JSON arrays, objects and JSONL. Rejecting
+// malformed JSON prevents inferred page numbers from shifting silently.
+func decodePaddleOCREntries[T any](body []byte) ([]T, error) {
 	decoder := json.NewDecoder(bytes.NewReader(body))
-	var entries []paddleOCREntry
+	var entries []T
 	for {
 		var raw json.RawMessage
 		if err := decoder.Decode(&raw); err == io.EOF {
 			break
 		} else if err != nil {
-			return nil, fmt.Errorf("paddleocr result: invalid JSON after byte %d: %w", decoder.InputOffset(), err)
+			return nil, fmt.Errorf("%w: paddleocr result: invalid JSON after byte %d: %w", ErrPaddleOCRNoReplay, decoder.InputOffset(), err)
 		}
 		if len(raw) > 0 && raw[0] == '[' {
-			var group []paddleOCREntry
+			var group []T
 			if err := json.Unmarshal(raw, &group); err != nil {
-				return nil, fmt.Errorf("paddleocr result: invalid entries: %w", err)
+				return nil, fmt.Errorf("%w: paddleocr result: invalid entries: %w", ErrPaddleOCRNoReplay, err)
 			}
 			entries = append(entries, group...)
 		} else {
-			var entry paddleOCREntry
+			var entry T
 			if err := json.Unmarshal(raw, &entry); err != nil {
-				return nil, fmt.Errorf("paddleocr result: invalid entry: %w", err)
+				return nil, fmt.Errorf("%w: paddleocr result: invalid entry: %w", ErrPaddleOCRNoReplay, err)
 			}
 			entries = append(entries, entry)
 		}
 	}
+	if len(entries) == 0 {
+		return nil, fmt.Errorf("%w: paddleocr result: no entries", ErrPaddleOCRNoReplay)
+	}
+	return entries, nil
+}
+
+func (r paddleOCRResult) hasExplicitFirstPage() bool {
+	var index *int
+	if len(r.LayoutParsingResults) > 0 {
+		index = r.LayoutParsingResults[0].PrunedResult.PageIndex
+	} else if len(r.OcrResults) > 0 {
+		index = r.OcrResults[0].PrunedResult.PageIndex
+	}
+	return index != nil && *index >= 0
+}
+
+func (entry paddleOCREntry) warning(number int, pages []OCRPage, pageIdentityKnown bool) string {
+	if entry.ErrorCode == 0 && len(pages) > 0 {
+		return ""
+	}
+	warning := fmt.Sprintf("paddleocr result: entry %d (log_id=%q)", number, entry.LogID)
+	if len(pages) > 0 && pageIdentityKnown {
+		warning += fmt.Sprintf(" (source pages %d..%d)", pages[0].Index+1, pages[len(pages)-1].Index+1)
+	}
+	if entry.ErrorCode != 0 {
+		return warning + fmt.Sprintf(": errorCode %d: %s", entry.ErrorCode, entry.ErrorMsg)
+	}
+	return warning + ": contains no pages"
+}
+
+func emptyPaddleOCRResultError(warnings []string, firstFailedEntry string) error {
+	if len(warnings) == 0 {
+		return fmt.Errorf("%w: paddleocr result: parsed empty text", ErrPaddleOCRNoReplay)
+	}
+	if firstFailedEntry == "" {
+		firstFailedEntry = warnings[0]
+	}
+	return fmt.Errorf("%w: paddleocr result: no usable text; %s", ErrPaddleOCRNoReplay, firstFailedEntry)
+}
+
+// Failed entries are omitted only while subsequent source page identity stays
+// known. The provider already processed the document, so no error permits replay.
+func parsePaddleOCRResultBody(body []byte) (*OCRFileResponse, error) {
+	entries, err := decodePaddleOCREntries[paddleOCREntry](body)
+	if err != nil {
+		return nil, err
+	}
 	response := &OCRFileResponse{}
 	var text strings.Builder
+	var firstFailedEntry string
 	nextPage := 0
 	pageIdentityKnown := true
 	for i, entry := range entries {
 		pages := paddleOCRPages(entry.Result, nextPage)
-		var firstIndex *int
-		if len(entry.Result.LayoutParsingResults) > 0 {
-			firstIndex = entry.Result.LayoutParsingResults[0].PrunedResult.PageIndex
-		} else if len(entry.Result.OcrResults) > 0 {
-			firstIndex = entry.Result.OcrResults[0].PrunedResult.PageIndex
-		}
-		if firstIndex != nil && *firstIndex >= 0 {
-			pageIdentityKnown = true
-		}
+		pageIdentityKnown = pageIdentityKnown || entry.Result.hasExplicitFirstPage()
 		if pageIdentityKnown {
 			for _, page := range pages {
 				if page.Index < nextPage {
-					return nil, fmt.Errorf("paddleocr result: entry %d (log_id=%q): source page index %d repeats or precedes an earlier page (next index %d)", i+1, entry.LogID, page.Index, nextPage)
+					return nil, fmt.Errorf("%w: paddleocr result: entry %d (log_id=%q): source page index %d repeats or precedes an earlier page (next index %d)", ErrPaddleOCRNoReplay, i+1, entry.LogID, page.Index, nextPage)
 				}
 				nextPage = page.Index + 1
 			}
 		}
-		if entry.ErrorCode != 0 || len(pages) == 0 {
-			warning := fmt.Sprintf("paddleocr result: entry %d (log_id=%q)", i+1, entry.LogID)
-			if len(pages) > 0 && pageIdentityKnown {
-				warning += fmt.Sprintf(" (source pages %d..%d)", pages[0].Index+1, nextPage)
-			}
-			if entry.ErrorCode != 0 {
-				warning += fmt.Sprintf(": errorCode %d: %s", entry.ErrorCode, entry.ErrorMsg)
-			} else {
-				warning += ": contains no pages"
+		if warning := entry.warning(i+1, pages, pageIdentityKnown); warning != "" {
+			if entry.ErrorCode != 0 && firstFailedEntry == "" {
+				firstFailedEntry = warning
 			}
 			response.Warnings = append(response.Warnings, warning)
 			if len(pages) == 0 {
@@ -116,7 +170,7 @@ func parsePaddleOCRResultBody(body []byte) (*OCRFileResponse, error) {
 			continue
 		}
 		if !pageIdentityKnown {
-			return nil, fmt.Errorf("paddleocr result: entry %d (log_id=%q): source page identity unknown after failed entry", i+1, entry.LogID)
+			return nil, fmt.Errorf("%w: paddleocr result: entry %d (log_id=%q): source page identity unknown after failed entry", ErrPaddleOCRNoReplay, i+1, entry.LogID)
 		}
 		response.Pages = append(response.Pages, pages...)
 		text.WriteString(paddleOCRText(entry.Result))
@@ -124,16 +178,50 @@ func parsePaddleOCRResultBody(body []byte) (*OCRFileResponse, error) {
 	}
 	content := strings.TrimSpace(text.String())
 	if content == "" && !hasOCRMediaBlocks(response.Pages) {
-		if len(response.Warnings) > 0 {
-			return nil, fmt.Errorf("paddleocr result: no usable text; %s", response.Warnings[0])
-		}
-		return nil, fmt.Errorf("paddleocr result: parsed empty text")
+		return nil, emptyPaddleOCRResultError(response.Warnings, firstFailedEntry)
 	}
 	// A response that only carries media regions has no text; Text stays
 	// non-nil and empty so callers can dereference it, while Pages still feeds
 	// the PDF media path.
 	response.Text = &content
 	return response, nil
+}
+
+// paddleOCRProbeEntry is the part of a paddleOCREntry that verification checks.
+// Pages are pointers so that a null page is not mistaken for an empty one.
+type paddleOCRProbeEntry struct {
+	LogID     string `json:"logId"`
+	ErrorCode int    `json:"errorCode"`
+	ErrorMsg  string `json:"errorMsg"`
+	Result    struct {
+		LayoutParsingResults []*paddleOCRLayoutPage `json:"layoutParsingResults"`
+		OcrResults           []*paddleOCRTextPage   `json:"ocrResults"`
+	} `json:"result"`
+}
+
+// verifyPaddleOCRProbeBody checks the response to a verification probe. A
+// blank probe legitimately yields no text, so unlike parsePaddleOCRResultBody
+// it requires only that every entry succeeded and holds at least one page, none
+// of them null: a body that is not a PaddleX OCR response (such as `{}` from an
+// unrelated service) still fails.
+func verifyPaddleOCRProbeBody(body []byte) error {
+	entries, err := decodePaddleOCREntries[paddleOCRProbeEntry](body)
+	if err != nil {
+		return err
+	}
+	for i, entry := range entries {
+		if entry.ErrorCode != 0 {
+			return fmt.Errorf("paddleocr result: entry %d (log_id=%q): errorCode %d: %s", i+1, entry.LogID, entry.ErrorCode, entry.ErrorMsg)
+		}
+		layouts, texts := entry.Result.LayoutParsingResults, entry.Result.OcrResults
+		if len(layouts)+len(texts) == 0 {
+			return fmt.Errorf("paddleocr result: entry %d (log_id=%q): contains no pages", i+1, entry.LogID)
+		}
+		if slices.Contains(layouts, nil) || slices.Contains(texts, nil) {
+			return fmt.Errorf("paddleocr result: entry %d (log_id=%q): contains a null page", i+1, entry.LogID)
+		}
+	}
+	return nil
 }
 
 func paddleOCRPages(result paddleOCRResult, nextPage int) []OCRPage {

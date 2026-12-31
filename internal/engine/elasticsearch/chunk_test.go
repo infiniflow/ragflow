@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -45,7 +46,7 @@ func makeResponse(n int, startID int, total int64) SearchResponse {
 		ID        string                 `json:"_id"`
 		Index     string                 `json:"_index"`
 		Score     float64                `json:"_score"`
-		Source    map[string]interface{} `json:"_source"`
+		Source    esoscommon.ChunkSource `json:"_source"`
 		Fields    map[string]interface{} `json:"fields"`
 		Highlight map[string]interface{} `json:"highlight,omitempty"`
 		Sort      []interface{}          `json:"sort,omitempty"`
@@ -494,6 +495,49 @@ func TestBuildBoolQueryFromConditionIDFilter(t *testing.T) {
 	}, []string{"id", "_id"}, "terms")
 }
 
+// TestMemoryIndexMessageIDFilterKeepsNumericTerms pins the graph arm's id read.
+// message_id is a long on the memory mapping and the arm hands over int64 ids,
+// so the terms values must stay numbers (a quoted string would not match) and
+// the field must not be renamed by the memory mapping.
+func TestMemoryIndexMessageIDFilterKeepsNumericTerms(t *testing.T) {
+	query := buildBoolQueryFromCondition(map[string]interface{}{
+		"memory_id":  []string{"mem-1"},
+		"message_id": []interface{}{int64(11), int64(12)},
+	}, nil, false, true)
+	boolQuery, ok := query["bool"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("query = %#v, want a bool query", query)
+	}
+	clauses, ok := boolQuery["filter"].([]interface{})
+	if !ok {
+		t.Fatalf("filter = %#v", boolQuery["filter"])
+	}
+	found := false
+	for _, clause := range clauses {
+		terms := clause.(map[string]interface{})["terms"]
+		termsMap, ok := terms.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		values, ok := termsMap["message_id"].([]interface{})
+		if !ok {
+			continue
+		}
+		found = true
+		if len(values) != 2 {
+			t.Fatalf("message_id terms = %v", values)
+		}
+		for index, want := range []int64{11, 12} {
+			if got, ok := values[index].(int64); !ok || got != want {
+				t.Fatalf("message_id terms[%d] = %#v, want int64 %d", index, values[index], want)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no terms clause on message_id: %#v", clauses)
+	}
+}
+
 // TestRankFeatureDoesNotWidenChunkIDScope pins why id must be a filter clause:
 // Search appends rank_feature queries to bool.should, so an id restriction
 // living in that slot is satisfied by the rank feature alone once
@@ -604,6 +648,44 @@ func TestFormatOrderedTagFeas(t *testing.T) {
 	encodedStr := buf.String()
 	if !strings.Contains(encodedStr, `"tag_feas":{"活动咨询":9,"服务投诉":6,"价格咨询":4,"正面评价":3,"质量投诉":3}`) {
 		t.Fatalf("encoded JSON does not preserve score-descending order:\n%s", encodedStr)
+	}
+}
+
+func TestLargeDocumentFilter(t *testing.T) {
+	ids := make([]string, 70000)
+	for i := range ids {
+		ids[i] = itoa(i)
+	}
+	filter := func(ids []string) map[string]any {
+		t.Helper()
+		q := buildBoolQueryFromCondition(map[string]any{"doc_id": ids}, []string{"kb"}, false, false)
+		outer := q["bool"].(map[string]any)
+		clauses := outer["filter"].([]any)
+		if len(clauses) != 2 || outer["should"] != nil {
+			t.Fatal("dataset and document scope must be separate, mandatory filters")
+		}
+		return clauses[1].(map[string]any)
+	}
+	terms := func(clause map[string]any) []string {
+		return clause["terms"].(map[string]any)["doc_id"].([]string)
+	}
+	if got := terms(filter(ids[:65536])); !slices.Equal(got, ids[:65536]) {
+		t.Fatal("a selection at the terms limit should stay a single list")
+	}
+	group, ok := filter(ids)["bool"].(map[string]any)
+	if !ok || group["minimum_should_match"] != 1 {
+		t.Fatal("expected one mandatory union of bounded document lists")
+	}
+	var got []string
+	for _, part := range group["should"].([]any) {
+		values := terms(part.(map[string]any))
+		if len(values) == 0 || len(values) > 65536 {
+			t.Fatalf("doc_id terms length = %d", len(values))
+		}
+		got = append(got, values...)
+	}
+	if !slices.Equal(got, ids) {
+		t.Fatal("split filter lost or duplicated document ids")
 	}
 }
 
