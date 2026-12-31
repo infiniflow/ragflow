@@ -20,72 +20,67 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/opensearch-project/opensearch-go/v4"
 
 	"ragflow/internal/server/config"
 )
 
 func newSigV4ParamEngine(t *testing.T, handler http.HandlerFunc) *Engine {
 	t.Helper()
-	server := httptest.NewServer(handler)
-	t.Cleanup(server.Close)
-	client, err := opensearch.NewClient(opensearch.Config{
-		Addresses:    []string{server.URL},
-		DisableRetry: true,
-	})
-	if err != nil {
-		t.Fatalf("new opensearch client: %v", err)
-	}
-	return &Engine{
-		client: client,
-		config: &config.OpenSearchConfig{AuthType: "aws_sigv4"},
-	}
+	return newTestOpenSearchEngine(t, handler, &config.OpenSearchConfig{AuthType: "aws_sigv4"})
 }
 
-func TestSigV4DoSearchMovesParamsToBody(t *testing.T) {
-	var rawQuery, body string
-	engine := newSigV4ParamEngine(t, func(w http.ResponseWriter, r *http.Request) {
-		rawQuery = r.URL.RawQuery
-		raw, _ := io.ReadAll(r.Body)
-		body = string(raw)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"_shards":{"total":1,"successful":1,"failed":0},"hits":{"total":{"value":0},"hits":[]}}`))
-	})
+func TestSigV4DoSearch(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		response    string
+		wantErrPart string
+	}{
+		{
+			name:     "moves params to body",
+			response: `{"_shards":{"total":1,"successful":1,"failed":0},"hits":{"total":{"value":0},"hits":[]}}`,
+		},
+		{
+			name:        "rejects shard failure",
+			response:    `{"_shards":{"total":2,"successful":1,"failed":1},"hits":{"total":{"value":0},"hits":[]}}`,
+			wantErrPart: "shard",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var rawQuery, body string
+			engine := newSigV4ParamEngine(t, func(w http.ResponseWriter, r *http.Request) {
+				rawQuery = r.URL.RawQuery
+				raw, _ := io.ReadAll(r.Body)
+				body = string(raw)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.response))
+			})
 
-	_, err := engine.doSearch(t.Context(), []string{"idx"}, strings.NewReader(`{"query":{"match_all":{}}}`), map[string]string{
-		"track_total_hits":             "true",
-		"allow_partial_search_results": "false",
-	})
-	if err != nil {
-		t.Fatalf("doSearch() error = %v", err)
-	}
-	if strings.Contains(rawQuery, "track_total_hits") || strings.Contains(rawQuery, "allow_partial_search_results") {
-		t.Fatalf("SigV4 search query should not carry those params, got %q", rawQuery)
-	}
-	var decoded map[string]interface{}
-	if err := json.Unmarshal([]byte(body), &decoded); err != nil {
-		t.Fatalf("decode search body: %v", err)
-	}
-	if decoded["track_total_hits"] != true {
-		t.Fatalf("track_total_hits = %#v, want true in body", decoded["track_total_hits"])
-	}
-}
-
-func TestSigV4DoSearchRejectsShardFailures(t *testing.T) {
-	engine := newSigV4ParamEngine(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"_shards":{"total":2,"successful":1,"failed":1},"hits":{"total":{"value":0},"hits":[]}}`))
-	})
-
-	_, err := engine.doSearch(t.Context(), []string{"idx"}, strings.NewReader(`{"query":{"match_all":{}}}`), map[string]string{
-		"allow_partial_search_results": "false",
-	})
-	if err == nil || !strings.Contains(err.Error(), "shard") {
-		t.Fatalf("doSearch() error = %v, want shard failure", err)
+			_, err := engine.doSearch(t.Context(), []string{"idx"}, strings.NewReader(`{"query":{"match_all":{}}}`), map[string]string{
+				"track_total_hits":             "true",
+				"allow_partial_search_results": "false",
+			})
+			if tc.wantErrPart != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErrPart) {
+					t.Fatalf("doSearch() error = %v, want %q", err, tc.wantErrPart)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("doSearch() error = %v", err)
+			}
+			if strings.Contains(rawQuery, "track_total_hits") || strings.Contains(rawQuery, "allow_partial_search_results") {
+				t.Fatalf("SigV4 search query should not carry those params, got %q", rawQuery)
+			}
+			var decoded map[string]interface{}
+			if err := json.Unmarshal([]byte(body), &decoded); err != nil {
+				t.Fatalf("decode search body: %v", err)
+			}
+			if decoded["track_total_hits"] != true {
+				t.Fatalf("track_total_hits = %#v, want true in body", decoded["track_total_hits"])
+			}
+		})
 	}
 }
 
@@ -153,17 +148,12 @@ func TestSigV4DoUpdateRetriesConflict(t *testing.T) {
 func TestSigV4DoUpdateByQueryMovesConflictsToBody(t *testing.T) {
 	var query, body string
 	var refreshed bool
-	engine := newSigV4ParamEngine(t, func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/_refresh") {
-			refreshed = true
-			_, _ = w.Write([]byte(`{}`))
-			return
-		}
+	engine := newSigV4ParamEngine(t, refreshAwareHandler(&refreshed, func(w http.ResponseWriter, r *http.Request) {
 		query = r.URL.RawQuery
 		raw, _ := io.ReadAll(r.Body)
 		body = string(raw)
 		_, _ = w.Write([]byte(`{"updated":1}`))
-	})
+	}))
 
 	if _, err := engine.doUpdateByQuery(t.Context(), []string{"idx"}, strings.NewReader(`{"query":{"match_all":{}}}`)); err != nil {
 		t.Fatalf("doUpdateByQuery() error = %v", err)
@@ -186,12 +176,7 @@ func TestSigV4DoUpdateByQueryMovesConflictsToBody(t *testing.T) {
 func TestSigV4DoDeleteByQueryRetriesConflict(t *testing.T) {
 	var calls int
 	var refreshed bool
-	engine := newSigV4ParamEngine(t, func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/_refresh") {
-			refreshed = true
-			_, _ = w.Write([]byte(`{}`))
-			return
-		}
+	engine := newSigV4ParamEngine(t, refreshAwareHandler(&refreshed, func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		w.Header().Set("Content-Type", "application/json")
 		if calls == 1 {
@@ -200,7 +185,7 @@ func TestSigV4DoDeleteByQueryRetriesConflict(t *testing.T) {
 			return
 		}
 		_, _ = w.Write([]byte(`{"deleted":1}`))
-	})
+	}))
 
 	result, err := engine.doDeleteByQuery(t.Context(), []string{"idx"}, strings.NewReader(`{"query":{"match_all":{}}}`))
 	if err != nil {
@@ -239,17 +224,12 @@ func TestSigV4BodyHelpersPreserveLargeNumbers(t *testing.T) {
 func TestSigV4UpdateChunksByQueryUsesBodyConflicts(t *testing.T) {
 	var query, body string
 	var refreshed bool
-	engine := newSigV4ParamEngine(t, func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/_refresh") {
-			refreshed = true
-			_, _ = w.Write([]byte(`{}`))
-			return
-		}
+	engine := newSigV4ParamEngine(t, refreshAwareHandler(&refreshed, func(w http.ResponseWriter, r *http.Request) {
 		query = r.URL.RawQuery
 		raw, _ := io.ReadAll(r.Body)
 		body = string(raw)
 		_, _ = w.Write([]byte(`{"updated":1}`))
-	})
+	}))
 
 	err := engine.updateChunksByQuery(t.Context(), "idx", map[string]interface{}{"id": "c1"}, map[string]interface{}{"content_with_weight": "hello"})
 	if err != nil {
@@ -263,5 +243,22 @@ func TestSigV4UpdateChunksByQueryUsesBodyConflicts(t *testing.T) {
 	}
 	if !refreshed {
 		t.Fatal("expected explicit /_refresh after update_by_query")
+	}
+}
+
+func TestSigV4DoDeleteByQueryReportsPartialOnExhaustion(t *testing.T) {
+	var refreshed bool
+	engine := newSigV4ParamEngine(t, refreshAwareHandler(&refreshed, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"deleted":1,"version_conflicts":1}`))
+	}))
+
+	_, err := engine.doDeleteByQuery(t.Context(), []string{"idx"}, strings.NewReader(`{"query":{"match_all":{}}}`))
+	if err == nil || !strings.Contains(err.Error(), "after deleting 4") {
+		t.Fatalf("doDeleteByQuery() error = %v, want partial deletion count", err)
+	}
+	if !refreshed {
+		t.Fatal("expected refresh during conflict retries")
 	}
 }

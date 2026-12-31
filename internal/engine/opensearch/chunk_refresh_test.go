@@ -18,10 +18,7 @@ package opensearch
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"testing"
-
-	"github.com/opensearch-project/opensearch-go/v4"
 )
 
 const bulkOKBody = `{"took":1,"errors":false,"items":[{"index":{"_index":"ragflow_tenant","_id":"c1","status":201}}]}`
@@ -30,21 +27,11 @@ const bulkOKBody = `{"took":1,"errors":false,"items":[{"index":{"_index":"ragflo
 // locally, recording the refresh parameter of every request it sees.
 func newBulkCaptureEngine(t *testing.T, seen *[]string) *Engine {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return newTestOpenSearchEngine(t, func(w http.ResponseWriter, r *http.Request) {
 		*seen = append(*seen, r.URL.Query().Get("refresh"))
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(bulkOKBody))
-	}))
-	t.Cleanup(server.Close)
-
-	client, err := opensearch.NewClient(opensearch.Config{
-		Addresses:    []string{server.URL},
-		DisableRetry: true,
-	})
-	if err != nil {
-		t.Fatalf("new opensearch client: %v", err)
-	}
-	return &Engine{client: client}
+	}, nil)
 }
 
 func oneChunk() []map[string]interface{} {

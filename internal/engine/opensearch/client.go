@@ -358,26 +358,48 @@ func needsRefresh(refresh string) bool {
 	return refresh != "" && !strings.EqualFold(refresh, "false")
 }
 
+func (e *Engine) performRequest(ctx context.Context, method, path, contentType string, body []byte, queryParams map[string]string) (int, []byte, error) {
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, path, reader)
+	if err != nil {
+		return 0, nil, err
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	if len(queryParams) > 0 {
+		q := req.URL.Query()
+		for k, v := range queryParams {
+			q.Set(k, v)
+		}
+		req.URL.RawQuery = q.Encode()
+	}
+	resp, err := e.client.Perform(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return 0, nil, err
+	}
+	return resp.StatusCode, respBody, nil
+}
+
 func (e *Engine) refreshIndices(ctx context.Context, indices []string) error {
 	path := "/_refresh"
 	if len(indices) > 0 {
 		path = "/" + strings.Join(indices, ",") + "/_refresh"
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, path, nil)
-	if err != nil {
-		return err
-	}
-	resp, err := e.client.Perform(req)
+	status, respBody, err := e.performRequest(ctx, http.MethodPost, path, "", nil, nil)
 	if err != nil {
 		return fmt.Errorf("refresh request failed: %w", err)
 	}
-	defer resp.Body.Close()
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("failed to read refresh response: %w", err)
-	}
-	if resp.StatusCode >= 400 {
-		return fmt.Errorf("refresh error (status %d): %s", resp.StatusCode, string(respBody))
+	if status >= 400 {
+		return fmt.Errorf("refresh error (status %d): %s", status, string(respBody))
 	}
 	return nil
 }
@@ -487,17 +509,17 @@ func numericValue(value interface{}) float64 {
 
 // ========== Perform-based helpers (ES/OS HTTP API compatible) ==========
 
-func (e *Engine) prepareSearchRequest(body io.Reader, params map[string]string) (io.Reader, map[string]string, bool, error) {
+func (e *Engine) prepareSearchRequest(body io.Reader, params map[string]string) ([]byte, map[string]string, bool, error) {
 	queryParams := make(map[string]string, len(params))
 	for k, v := range params {
 		queryParams[k] = v
 	}
-	if !e.usesAWSSigV4() {
-		return body, queryParams, false, nil
-	}
 	bodyBytes, err := readAllBody(body)
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("read search body: %w", err)
+	}
+	if !e.usesAWSSigV4() {
+		return bodyBytes, queryParams, false, nil
 	}
 	if raw, ok := queryParams["track_total_hits"]; ok {
 		bodyBytes, err = setSearchBodyField(bodyBytes, "track_total_hits", raw)
@@ -510,7 +532,7 @@ func (e *Engine) prepareSearchRequest(body io.Reader, params map[string]string) 
 	if requireComplete {
 		delete(queryParams, "allow_partial_search_results")
 	}
-	return bytes.NewReader(bodyBytes), queryParams, requireComplete, nil
+	return bodyBytes, queryParams, requireComplete, nil
 }
 
 func (e *Engine) doSearch(ctx context.Context, indices []string, body io.Reader, params map[string]string) (map[string]interface{}, error) {
@@ -530,32 +552,15 @@ func (e *Engine) decodeSearch(ctx context.Context, indices []string, body io.Rea
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, path, requestBody)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	q := req.URL.Query()
-	for k, v := range queryParams {
-		q.Set(k, v)
-	}
-	req.URL.RawQuery = q.Encode()
-
-	resp, err := e.client.Perform(req)
+	status, respBody, err := e.performRequest(ctx, http.MethodPost, path, "application/json", requestBody, queryParams)
 	if err != nil {
 		return fmt.Errorf("search request failed: %w", err)
 	}
-	defer resp.Body.Close()
-
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("failed to read search response: %w", err)
-	}
-	if resp.StatusCode == http.StatusNotFound && esoscommon.IsIndexNotFoundBody(respBody) {
+	if status == http.StatusNotFound && esoscommon.IsIndexNotFoundBody(respBody) {
 		return &indexNotFoundError{index: strings.Join(indices, ",")}
 	}
-	if resp.StatusCode >= 400 {
-		return fmt.Errorf("search error (status %d): %s", resp.StatusCode, string(respBody))
+	if status >= 400 {
+		return fmt.Errorf("search error (status %d): %s", status, string(respBody))
 	}
 
 	if requireComplete {
@@ -571,40 +576,25 @@ func (e *Engine) decodeSearch(ctx context.Context, indices []string, body io.Rea
 
 func (e *Engine) doBulk(ctx context.Context, body io.Reader, refresh string) (map[string]interface{}, error) {
 	sigV4 := e.usesAWSSigV4()
-	requestBody := body
+	bodyBytes, err := readAllBody(body)
+	if err != nil {
+		return nil, fmt.Errorf("read bulk body: %w", err)
+	}
 	var indices []string
 	if sigV4 {
-		bodyBytes, err := readAllBody(body)
-		if err != nil {
-			return nil, fmt.Errorf("read bulk body: %w", err)
-		}
-		requestBody = bytes.NewReader(bodyBytes)
 		indices = bulkIndices(bodyBytes)
 	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "/_bulk", requestBody)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/x-ndjson")
+	queryParams := map[string]string{}
 	if refresh != "" && !sigV4 {
-		q := req.URL.Query()
-		q.Set("refresh", refresh)
-		req.URL.RawQuery = q.Encode()
+		queryParams["refresh"] = refresh
 	}
 
-	resp, err := e.client.Perform(req)
+	status, respBody, err := e.performRequest(ctx, http.MethodPost, "/_bulk", "application/x-ndjson", bodyBytes, queryParams)
 	if err != nil {
 		return nil, fmt.Errorf("bulk request failed: %w", err)
 	}
-	defer resp.Body.Close()
-
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read bulk response: %w", err)
-	}
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("bulk error (status %d): %s", resp.StatusCode, string(respBody))
+	if status >= 400 {
+		return nil, fmt.Errorf("bulk error (status %d): %s", status, string(respBody))
 	}
 
 	var result map[string]interface{}
@@ -621,30 +611,22 @@ func (e *Engine) doBulk(ctx context.Context, body io.Reader, refresh string) (ma
 
 func (e *Engine) doIndex(ctx context.Context, index, docID string, body io.Reader, refresh string) (map[string]interface{}, error) {
 	path := fmt.Sprintf("/%s/_doc/%s", url.PathEscape(index), url.PathEscape(docID))
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, path, body)
+	bodyBytes, err := readAllBody(body)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read index body: %w", err)
 	}
-	req.Header.Set("Content-Type", "application/json")
 	sigV4 := e.usesAWSSigV4()
+	queryParams := map[string]string{}
 	if refresh != "" && !sigV4 {
-		q := req.URL.Query()
-		q.Set("refresh", refresh)
-		req.URL.RawQuery = q.Encode()
+		queryParams["refresh"] = refresh
 	}
 
-	resp, err := e.client.Perform(req)
+	status, respBody, err := e.performRequest(ctx, http.MethodPut, path, "application/json", bodyBytes, queryParams)
 	if err != nil {
 		return nil, fmt.Errorf("index request failed: %w", err)
 	}
-	defer resp.Body.Close()
-
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read index response: %w", err)
-	}
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("index error (status %d): %s", resp.StatusCode, string(respBody))
+	if status >= 400 {
+		return nil, fmt.Errorf("index error (status %d): %s", status, string(respBody))
 	}
 
 	var result map[string]interface{}
@@ -680,30 +662,18 @@ func updateQueryParams(params map[string]string, sigV4 bool) (map[string]string,
 }
 
 func (e *Engine) performUpdateAttempt(ctx context.Context, path string, body []byte, queryParams map[string]string, refresh string, sigV4 bool) (int, []byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, path, bytes.NewReader(body))
-	if err != nil {
-		return 0, nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	q := req.URL.Query()
+	params := make(map[string]string, len(queryParams)+1)
 	for k, v := range queryParams {
-		q.Set(k, v)
+		params[k] = v
 	}
 	if refresh != "" && !sigV4 {
-		q.Set("refresh", refresh)
+		params["refresh"] = refresh
 	}
-	req.URL.RawQuery = q.Encode()
-
-	resp, err := e.client.Perform(req)
+	status, respBody, err := e.performRequest(ctx, http.MethodPost, path, "application/json", body, params)
 	if err != nil {
 		return 0, nil, fmt.Errorf("update request failed: %w", err)
 	}
-	defer resp.Body.Close()
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return 0, nil, fmt.Errorf("failed to read update response: %w", err)
-	}
-	return resp.StatusCode, respBody, nil
+	return status, respBody, nil
 }
 
 func (e *Engine) doUpdate(ctx context.Context, index, docID string, body io.Reader, refresh string, params map[string]string) (map[string]interface{}, error) {
@@ -774,50 +744,31 @@ func (e *Engine) doDelete(ctx context.Context, index, docID string) (map[string]
 func (e *Engine) doUpdateByQuery(ctx context.Context, indices []string, body io.Reader) (map[string]interface{}, error) {
 	path := "/" + strings.Join(indices, ",") + "/_update_by_query"
 	sigV4 := e.usesAWSSigV4()
-	requestBody := body
+	bodyBytes, err := readAllBody(body)
+	if err != nil {
+		return nil, fmt.Errorf("read update_by_query body: %w", err)
+	}
 	queryParams := map[string]string{
 		"slices":    "5",
 		"conflicts": "proceed",
 		"refresh":   "true",
 	}
 	if sigV4 {
-		bodyBytes, err := readAllBody(body)
-		if err != nil {
-			return nil, fmt.Errorf("read update_by_query body: %w", err)
-		}
 		bodyBytes, err = ensureBodyField(bodyBytes, "conflicts", "proceed")
 		if err != nil {
 			return nil, err
 		}
-		requestBody = bytes.NewReader(bodyBytes)
 		delete(queryParams, "conflicts")
 		delete(queryParams, "refresh")
 		delete(queryParams, "slices")
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, path, requestBody)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	q := req.URL.Query()
-	for k, v := range queryParams {
-		q.Set(k, v)
-	}
-	req.URL.RawQuery = q.Encode()
-
-	resp, err := e.client.Perform(req)
+	status, respBody, err := e.performRequest(ctx, http.MethodPost, path, "application/json", bodyBytes, queryParams)
 	if err != nil {
 		return nil, fmt.Errorf("update_by_query request failed: %w", err)
 	}
-	defer resp.Body.Close()
-
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read update_by_query response: %w", err)
-	}
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("update_by_query error (status %d): %s", resp.StatusCode, string(respBody))
+	if status >= 400 {
+		return nil, fmt.Errorf("update_by_query error (status %d): %s", status, string(respBody))
 	}
 
 	var result map[string]interface{}
@@ -891,7 +842,7 @@ func (e *Engine) doDeleteByQueryWithRefresh(ctx context.Context, indices []strin
 			if attempt < maxRetries {
 				continue
 			}
-			return nil, fmt.Errorf("delete_by_query conflict retries exhausted (status %d): %s", status, string(respBody))
+			return nil, fmt.Errorf("delete_by_query conflict retries exhausted after deleting %d document(s) (status %d): %s", int64(accumulatedDeleted), status, string(respBody))
 		}
 		if status >= 400 {
 			return nil, fmt.Errorf("delete_by_query error (status %d): %s", status, string(respBody))
@@ -911,27 +862,11 @@ func (e *Engine) doDeleteByQueryWithRefresh(ctx context.Context, indices []strin
 }
 
 func (e *Engine) performDeleteByQuery(ctx context.Context, path string, body []byte, queryParams map[string]string) (int, []byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, path, bytes.NewReader(body))
-	if err != nil {
-		return 0, nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	q := req.URL.Query()
-	for k, v := range queryParams {
-		q.Set(k, v)
-	}
-	req.URL.RawQuery = q.Encode()
-
-	resp, err := e.client.Perform(req)
+	status, respBody, err := e.performRequest(ctx, http.MethodPost, path, "application/json", body, queryParams)
 	if err != nil {
 		return 0, nil, fmt.Errorf("delete_by_query request failed: %w", err)
 	}
-	defer resp.Body.Close()
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return 0, nil, fmt.Errorf("failed to read delete_by_query response: %w", err)
-	}
-	return resp.StatusCode, respBody, nil
+	return status, respBody, nil
 }
 
 func deletedCountFromJSON(body []byte) float64 {
