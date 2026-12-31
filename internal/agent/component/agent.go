@@ -116,7 +116,7 @@ type AgentParam struct {
 	// the Agent's own inputs (user_prompt / reasoning / context) for callers.
 	Meta            AgentMeta
 	toolInvocations *toolInvocationRecorder
-	// Cite enables post-stream grounding against canvas retrieval sources
+	// Cite enables grounding against canvas retrieval sources
 	// and, for a top-level Agent, its own search results.
 	Cite    bool
 	Driver  string
@@ -145,6 +145,8 @@ type AgentParam struct {
 	// invocation; the failover flip retires exactly it.
 	memberModelID string
 	contextLength int
+	// CiteFirstPass asks a tool-free text Agent to cite already retrieved passages.
+	CiteFirstPass bool
 }
 
 // auxiliaryChatFailover maps this Agent invocation's gp- group wiring into the
@@ -1432,6 +1434,13 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 		evidence = &agenttool.SearchEvidence{}
 	}
 	ctx = agenttool.WithSearchEvidence(ctx, evidence)
+	var firstPass firstPassCitations
+	if p.CiteFirstPass && evidence != nil && len(imageFiles) == 0 {
+		firstPass = visibleCitationSources(p, state)
+		if len(firstPass) > 0 {
+			p.SystemPrompt = appendPromptText(p.SystemPrompt, firstPassCitationPrompt)
+		}
+	}
 	msg, err := agentRunner(ctx, p)
 	// Tool-call memory summarization. After the ReAct loop
 	// completes, summarize the tool calls via an LLM and append to
@@ -1489,9 +1498,24 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 			}
 		}
 		chunks := limitCitationSources(append(sources, chunksFromState(ctx)...), citationGroundingSourceTokenBudget)
-		if len(chunks) == 0 {
+		if len(firstPass) > 0 && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		verified := len(msg.ToolCalls) == 0 && firstPass.supports(content, chunks)
+		if len(firstPass) > 0 && !verified {
+			// A failed repair can return its input. Never pass rejected draft
+			// citations through as if they were accepted references.
+			// A marker-only reply still needs one repair attempt.
+			if draft := stripDraftCitations(content); strings.TrimSpace(draft) != "" {
+				content = draft
+			}
+		}
+		switch {
+		case len(chunks) == 0:
 			groundingStatus = "no_chunks"
-		} else {
+		case verified:
+			groundingStatus = "applied"
+		default:
 			grounded, gErr := applyCitationGrounding(ctx, db, p, content, thinking, chunks)
 			if gErr == nil && grounded != content {
 				content = grounded
@@ -1501,6 +1525,14 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 					return nil, fmt.Errorf("component: Agent citation grounding stream: %w", gErr)
 				}
 				groundingStatus = "error: " + gErr.Error()
+			}
+		}
+		if len(firstPass) > 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if !verified && strings.TrimSpace(stripDraftCitations(content)) == "" {
+				return nil, errors.New("component: Agent citation grounding produced no answer text")
 			}
 		}
 	}
@@ -1592,6 +1624,7 @@ func (c *AgentComponent) Inputs() map[string]string {
 		"api_key":                 "Override API key for this call.",
 		"base_url":                "Override the driver default endpoint URL.",
 		"cite":                    "Ground the answer in canvas retrieval sources and top-level Agent search results.",
+		"cite_first_pass":         "With cite enabled, reuse verbatim sentences cited from Retrieval results in a tool-free Agent prompt (default false).",
 	}
 }
 
@@ -2093,6 +2126,9 @@ func mergeAgentParam(base AgentParam, inputs map[string]any) AgentParam {
 	}
 	if v, ok := boolFrom(inputs, "cite"); ok {
 		p.Cite = v
+	}
+	if v, ok := boolFrom(inputs, "cite_first_pass"); ok {
+		p.CiteFirstPass = v
 	}
 	if keys := agentOutputStructureFrom(inputs); len(keys) > 0 {
 		p.OutputStructure = keys

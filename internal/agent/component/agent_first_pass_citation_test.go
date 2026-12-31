@@ -1,0 +1,280 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+package component
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/cloudwego/eino/schema"
+
+	"ragflow/internal/agent/canvas"
+	"ragflow/internal/agent/runtime"
+	agenttool "ragflow/internal/agent/tool"
+	"ragflow/internal/entity/models"
+)
+
+// Exercise the saved DSL, Retrieval renderer, ReAct stream and deferred Message.
+// The model splits a marker between deltas. Neither delta may reach the reader
+// before the full answer has been checked.
+func TestAgentFirstPassCitations(t *testing.T) {
+	setupAllowAnyHost(t, true)
+	if err := models.InitProviderManager("../../../conf/models"); err != nil {
+		t.Fatal(err)
+	}
+	const source = "Returns are accepted within 30 days."
+	const answer = "Returns are accepted within 30 days[ID:r1]."
+	previous := agenttool.GetRetrievalService()
+	agenttool.SetRetrievalService(&fakeAgentRetrievalService{chunks: []agenttool.RetrievalChunk{
+		{ID: "r1", Content: source, DocumentName: "Return policy"},
+	}})
+	t.Cleanup(func() { agenttool.SetRetrievalService(previous) })
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		var req struct{ Messages []struct{ Content string } }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		if len(req.Messages) != 2 || !strings.Contains(req.Messages[0].Content, "[ID:") ||
+			strings.Count(req.Messages[1].Content, "[ID:r1] Title: Return policy\n"+source) != 1 {
+			t.Errorf("unexpected first request: %+v", req.Messages)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Returns are accepted within 30 days[ID:\"}}]}\n\n"+
+			"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"r1].\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	grounding := &groundingStreamingInvoker{}
+	withStubInvoker(t, grounding)
+	params := map[string]any{
+		"model_id": "test", "driver": "OpenAI-API-Compatible", "api_key": "synthetic", "base_url": server.URL,
+		"sys_prompt": "Use the policy.",
+		"prompts":    []any{map[string]any{"role": "user", "content": "{sys.query}\n{retrieval_0@formalized_content}"}},
+		"cite":       true, "cite_first_pass": true, "mcp": []any{}, "tools": []any{},
+	}
+
+	c := &canvas.Canvas{Components: map[string]canvas.CanvasComponent{
+		"begin": {Obj: canvas.CanvasComponentObj{ComponentName: "Begin"}, Downstream: []string{"retrieval_0"}},
+		"retrieval_0": {
+			Obj: canvas.CanvasComponentObj{ComponentName: "Retrieval", Params: map[string]any{
+				"dataset_ids": []any{"store"}, "query": "{sys.query}",
+			}},
+			Upstream: []string{"begin"}, Downstream: []string{"agent_0"},
+		},
+		"agent_0": {
+			Obj:      canvas.CanvasComponentObj{ComponentName: "Agent", Params: params},
+			Upstream: []string{"retrieval_0"}, Downstream: []string{"message_0"},
+		},
+		"message_0": {
+			Obj:      canvas.CanvasComponentObj{ComponentName: "Message", Params: map[string]any{"text": "{agent_0@content}"}},
+			Upstream: []string{"agent_0"},
+		},
+	}, Path: []string{"begin", "retrieval_0", "agent_0", "message_0"}}
+	state := runtime.NewCanvasState("returns", "run")
+	ctx := runtime.WithDeferredNodeRegistry(runtime.WithState(t.Context(), state))
+	compiled, err := canvas.Compile(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var visible []string
+	ctx = runtime.WithCanvasMessageEventEmitter(ctx, func(text string, _, _ bool) {
+		if text != "" {
+			visible = append(visible, text)
+		}
+	})
+	if _, err := compiled.Workflow.Invoke(ctx, map[string]any{"query": "When can I return an order?"}); err != nil {
+		t.Fatal(err)
+	}
+	content, _ := state.GetVar("message_0@content")
+	status, _ := state.GetVar("agent_0@grounding_status")
+	if requests.Load() != 1 || grounding.calls != 0 || content != answer || status != "applied" || len(visible) != 1 || visible[0] != answer {
+		t.Fatalf("first=%d grounding=%d status=%v content=%v visible=%q", requests.Load(), grounding.calls, status, content, visible)
+	}
+}
+
+func TestAgentFirstPassCitationFallback(t *testing.T) {
+	const source = "Returns are accepted within 30 days."
+	const other = "[ID:r3] No refunds after 1.5 days. 请保留收据。"
+	const prompt = "[ID:r1] " + source
+	const cited = "Returns are accepted within 30 days[ID:r1]."
+	for _, tc := range []struct {
+		name, prompt, reply string
+		enabled, accept     bool
+	}{
+		{"exact", prompt, cited, true, true},
+		{"default", prompt, cited, false, false},
+		{"state only", "What is the return period?", cited, true, false},
+		{"wrong passage", "[ID:r1] Other text.\n[ID:r2] " + source, cited, true, false},
+		{"altered number", prompt, "Returns are accepted within 90 days[ID:r1].", true, false},
+		{"unknown id", prompt, "Returns are accepted within 30 days[ID:ghost].", true, false},
+		{"wrong source id", prompt + "\n[ID:r2] Free shipping.", "Returns are accepted within 30 days[ID:r2].", true, false},
+		{"no citation", prompt, source, true, false},
+		{"unmarked claim", prompt, cited + " All sales are final.", true, false},
+		{"missing first citation", prompt, source + " " + cited, true, false},
+		{"truncated marker", prompt, cited + " [ID:r", true, false},
+		{"overlong marker", prompt, "Returns are accepted within 30 days[ID:" + strings.Repeat("x", citationMarkerMaxLength) + "].", true, false},
+		{"duplicated ID in prompt", prompt + "\n[ID:r1] Something else.", cited, true, false},
+		{"unseen second source", prompt, cited + " Free shipping[ID:r2].", true, false},
+		{"omit negation", other, "refunds after 1.5 days[ID:r3].", true, false},
+		{"decimal suffix", other, "5 days[ID:r3].", true, false},
+		{"verbatim bilingual", other, "No refunds after 1.5 days [ID:r3]. 请保留收据[ID:r3]。", true, true},
+		{"both sources", prompt + "\n[ID:r2] Free shipping.", cited + " Free shipping[ID:r2].", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := runtime.NewCanvasState("returns", "run")
+			state.SetRetrievalChunks([]map[string]any{
+				{"id": "r1", "content": source},
+				{"id": "r2", "content": "Free shipping."},
+				{"id": "r3", "content": "No refunds after 1.5 days. 请保留收据。"},
+			})
+			ctx := runtime.WithState(t.Context(), state)
+			withAgentRunner(t, func(_ context.Context, p AgentParam) (*schema.Message, error) {
+				if !tc.enabled && p.SystemPrompt != "" {
+					t.Fatalf("unexpected instruction: %q", p.SystemPrompt)
+				}
+				return &schema.Message{Role: schema.Assistant, Content: tc.reply, ReasoningContent: "checked"}, nil
+			})
+			inv := &stubInvoker{resp: &ChatInvokeResponse{Content: "second pass"}}
+			withStubInvoker(t, inv)
+			c, err := New("Agent", map[string]any{"model_id": "stub", "cite": true, "cite_first_pass": tc.enabled, "user_prompt": tc.prompt})
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := c.Invoke(ctx, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls, want := 1, "second pass"
+			if tc.accept {
+				calls, want = 0, tc.reply
+			}
+			if inv.calls != calls || out["content"] != want || out["grounding_status"] != "applied" || out["thinking"] != "checked" {
+				t.Fatalf("grounding calls=%d, want %d; output=%v", inv.calls, calls, out)
+			}
+		})
+	}
+}
+
+func TestAgentFirstPassCitationCanceled(t *testing.T) {
+	state := runtime.NewCanvasState("returns", "run")
+	state.SetRetrievalChunks([]map[string]any{{"id": "r1", "content": "No refunds."}})
+	ctx, cancel := context.WithCancel(runtime.WithState(t.Context(), state))
+	defer cancel()
+	withAgentRunner(t, func(context.Context, AgentParam) (*schema.Message, error) {
+		cancel()
+		return &schema.Message{Role: schema.Assistant, Content: "No refunds[ID:r1]."}, nil
+	})
+	inv := &groundingTestInvoker{}
+	withStubInvoker(t, inv)
+	c := NewAgentComponent(AgentParam{ModelID: "stub", Cite: true, UserPrompt: "[ID:r1] No refunds."})
+	out, err := c.Invoke(ctx, nil, map[string]any{"cite_first_pass": true})
+	if !errors.Is(err, context.Canceled) || out != nil || inv.calls != 0 {
+		t.Fatalf("out=%v, err=%v, grounding=%d", out, err, inv.calls)
+	}
+}
+
+func TestAgentFirstPassCitationScope(t *testing.T) {
+	const prompt = "[ID:r1] No refunds."
+	const draft = "No refunds[ID:r1]."
+	for _, tc := range []struct {
+		name      string
+		p         AgentParam
+		wantCalls int
+	}{
+		{"cite disabled", AgentParam{}, 0},
+		{"no chunks", AgentParam{Cite: true}, 0},
+		{"tool", AgentParam{Cite: true, Tools: []string{"Retrieval"}}, 1},
+		{"sub-agent tool", AgentParam{Cite: true, SubAgents: []SubAgentTool{{Name: "child"}}}, 1},
+		{"MCP", AgentParam{Cite: true, MCP: []any{map[string]any{"mcp_id": "test"}}}, 1},
+		{"structured", AgentParam{Cite: true, OutputStructure: map[string]any{"answer": "string"}}, 1},
+		{"image", AgentParam{Cite: true, VisualFilesVar: "upload@image"}, 1},
+		{"nested", AgentParam{Cite: true}, 1},
+		{"source changed", AgentParam{Cite: true}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := runtime.NewCanvasState("returns", "run")
+			state.SetVar("upload", "image", "data:image/png;base64,YQ==")
+			if tc.name != "no chunks" {
+				state.SetRetrievalChunks([]map[string]any{{"id": "r1", "content": "No refunds."}})
+			}
+			ctx := runtime.WithState(t.Context(), state)
+			if tc.name == "nested" {
+				ctx = context.WithValue(ctx, subAgentDepthKey{}, 1)
+			}
+			withAgentRunner(t, func(_ context.Context, p AgentParam) (*schema.Message, error) {
+				if tc.name == "source changed" {
+					state.SetRetrievalChunks([]map[string]any{{"id": "r1", "content": "Refunds allowed."}})
+				} else if strings.Contains(p.SystemPrompt, "[ID:") {
+					t.Fatalf("unexpected citation instructions: %q", p.SystemPrompt)
+				}
+				return &schema.Message{Role: schema.Assistant, Content: draft}, nil
+			})
+			inv := &groundingTestInvoker{}
+			withStubInvoker(t, inv)
+			out, err := NewAgentComponent(tc.p).Invoke(ctx, nil, map[string]any{"model_id": "stub", "user_prompt": prompt, "cite_first_pass": true})
+			if err != nil || inv.calls != tc.wantCalls {
+				t.Fatalf("err=%v, calls=%d, output=%v", err, inv.calls, out)
+			}
+			if tc.wantCalls == 0 && out["content"] != draft {
+				t.Fatalf("unprompted answer changed: %v", out)
+			}
+		})
+	}
+}
+
+func TestAgentFirstPassCitationRepairFailure(t *testing.T) {
+	const literal = "See [ID:ref](https://example.org) or `[ID:code]`."
+	for _, tc := range []struct{ name, reply, want string }{
+		{"mid sentence", "Returns[ID:ghost] in 90 days[ID: r1], with receipt[ID:r1][ID:x].", "Returns in 90 days, with receipt."},
+		{"literal", literal + " Returns[ID:ghost].", literal + " Returns."},
+		{"markers only", "[ID:r1] [ID:ghost]", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := runtime.NewCanvasState("returns", "run")
+			state.SetRetrievalChunks([]map[string]any{{"id": "r1", "content": "No refunds."}})
+			var visible strings.Builder
+			ctx := runtime.WithAgentMessageEmitter(runtime.WithState(t.Context(), state), func(text, _ string) { visible.WriteString(text) })
+			withAgentRunner(t, func(context.Context, AgentParam) (*schema.Message, error) {
+				return &schema.Message{Role: schema.Assistant, Content: tc.reply}, nil
+			})
+			inv := &stubInvoker{err: errors.New("repair failed")}
+			withStubInvoker(t, inv)
+			c := NewAgentComponent(AgentParam{ModelID: "stub", Cite: true, SystemPrompt: "[ID:r1] No refunds.", UserPrompt: "Policy?"})
+			out, err := c.Invoke(ctx, nil, map[string]any{"cite_first_pass": true})
+			if inv.calls != 1 || visible.String() != tc.want {
+				t.Fatalf("calls=%d, visible=%q, want %q", inv.calls, visible.String(), tc.want)
+			}
+			if tc.want == "" {
+				if err == nil || out != nil {
+					t.Fatalf("marker-only answer returned: %v, %v", out, err)
+				}
+			} else if err != nil || out["content"] != tc.want || out["grounding_status"] != "error: repair failed" {
+				t.Fatalf("output=%v, err=%v", out, err)
+			}
+		})
+	}
+}

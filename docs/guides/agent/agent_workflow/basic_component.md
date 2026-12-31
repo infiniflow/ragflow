@@ -147,6 +147,10 @@ Parameter description:
 | Message window size | Sets the number of historical messages retained by the Agent during reasoning. A larger window provides more context, but increases token consumption.                                                                         | Keep the default value in general. Increase it for multi-turn conversations, and decrease it for single-turn tasks. |
 | Citation            | Specifies whether to return citation information in answers. When the Agent uses Datasets or retrieval results to generate answers, source citations can be enabled to make it easier to view the basis for the answer. | Recommended for Dataset Q&A scenarios.                                                                       |
 
+For a text Agent that quotes a preceding Retrieval node, you can enable first-pass citations in the canvas DSL. Set both `"cite": true` and `"cite_first_pass": true` in the Agent's `obj.params` and include the Retrieval node's `formalized_content` in the prompt, for example `{retrieval_0@formalized_content}`. Replace `retrieval_0` with your node ID. If the DSL includes `graph.nodes`, also set both flags in the matching Agent node's `data.form` so the canvas editor preserves them on save.
+
+The Agent buffers the first answer. It can skip the second model call when every sentence exactly matches a sentence in the cited passage and has one marker before its final punctuation, as in `Returns are accepted within 30 days[ID:r1].` Paraphrases and unverified answers still go through citation grounding. The option defaults to off and does not apply to Agents with tools, sub-agents, image input, or structured output.
+
 If an Agent run fails, check the error details in the run results, correct the cause, and run again.
 
 **Max reflection rounds** appears after you add tools or sub-agents. **Tool timeout** appears after you select MCP tools.
