@@ -21,7 +21,7 @@ flowchart LR
         Scheduler[Scheduler<br/>Init stream + consumer<br/>Subscribe NATS<br/>startup DB recovery]
         Queue[process task queue<br/>TaskEnvelope<br/>buffer: 10]
         Worker[TaskWorker pool<br/>default: 5 goroutines<br/>Claim + heartbeat + Ack]
-        Lock[ConnectorLock<br/>connector_id + kb_id<br/>lock miss: retry in 3s]
+        Lock[ConnectorLock<br/>connector_id + kb_id<br/>lock miss: retry in 15s]
         Coordinator[TaskCoordinator<br/>Validate connector<br/>dispatch SYNC / PRUNE]
     end
 
@@ -158,7 +158,8 @@ After `TaskWorker` picks up a `TaskEnvelope` from the in-process queue:
 Error handling:
 
 - Context cancellation or process exit: the task is rescheduled to a runnable state and re-sent after 3 seconds; the current message is `Ack`ed or `Nack`ed depending on where the failure occurred.
-- Connector/KB lock contention: the task is rescheduled and re-sent after 3 seconds; the current message is `Ack`ed.
+- Connector/KB lock contention: the task is rescheduled and re-sent after 15 seconds; the current message is `Ack`ed.
+- Connector/KB lock lost while the task runs: the task is canceled, then rescheduled and re-sent in the same way.
 - User cancellation: directly `Ack` and do not reschedule.
 - Transient errors: the failure count is recorded; if the cap is not exceeded, reschedule with exponential backoff.
 - Non-transient errors: the task is marked failed and `Ack`ed.
@@ -215,7 +216,7 @@ Supplementary details (beyond the diagram):
 - Batch checkpoints are only saved after the batch job returns successfully; a failed batch is reprocessed on the next run.
 - Per-document failures first go through document-level retries with `ItemRetryCount = 3`; task-level execution errors are then retried — whitelisted transient errors 3 times, other errors 2 times.
 - A failed claim `Ack`s the current message and re-publishes the wake-up after 3 seconds if the task is still scheduled.
-- Connector/KB lock contention calls `RescheduleClaimed` and re-publishes the wake-up after 3 seconds.
+- Connector/KB lock contention calls `RescheduleClaimed` and re-publishes the wake-up after 15 seconds.
 - `Ack` only confirms the current NATS message has been handled; it does not mean the task succeeded.
 
 ### PRUNE pipeline
@@ -278,7 +279,7 @@ Supplementary details (beyond the diagram):
 - `prune_runner.go`: main PRUNE task flow; collects the full source snapshot and cleans up stale documents.
 - `job_executor.go`: shared batch job executor; fairly distributes each task's batch jobs across the global workers.
 - `checkpoint_store.go`: SYNC task checkpoint storage interface with an in-memory implementation; the production path can persist it via the message queue.
-- `connector_lock.go`: mutex per connector and KB, preventing concurrent syncs of the same source and KB.
+- `connector_lock.go`: mutex per connector and KB, preventing concurrent syncs of the same source and KB. The Redis lock lasts 60 seconds and its holder renews it every 10 seconds, so a crashed process blocks the connector for at most 60 seconds.
 - `transient_error.go`: task-level transient error detection, e.g. timeout, 429, 5xx, connection reset.
 - `*_test.go`: syncer-layer unit tests.
 

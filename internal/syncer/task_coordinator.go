@@ -25,7 +25,8 @@ import (
 	"time"
 )
 
-const connectorLockSafetyMargin = 5 * time.Second
+// maxTaskDuration bounds one task run, whatever timeout the connector asks for.
+const maxTaskDuration = 24 * time.Hour
 
 // ConnectorRegistry opens registered connectors by source.
 type ConnectorRegistry interface {
@@ -65,8 +66,16 @@ func NewTaskCoordinator(syncRunnerConfig SyncRunnerConfig, taskDAO *dao.SyncTask
 
 // Execute dispatches a sync_logs task by task type.
 func (c *TaskCoordinator) Execute(ctx context.Context, taskContext dao.SyncTaskContext, lease ConnectorLockLease) (TaskOutcome, error) {
-	runCtx, cancel := context.WithDeadline(ctx, taskExecutionDeadline(time.Now(), taskContext, lease))
+	runCtx, cancel := context.WithTimeout(ctx, taskTimeout(taskContext))
 	defer cancel()
+	// Another process may take the connector once the lock is lost.
+	go func() {
+		select {
+		case <-lease.Lost:
+			cancel()
+		case <-runCtx.Done():
+		}
+	}()
 	ctx = runCtx
 
 	recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "connector", "Opening source connection")
@@ -108,26 +117,9 @@ func (c *TaskCoordinator) Execute(ctx context.Context, taskContext dao.SyncTaskC
 	})
 }
 
-func taskExecutionDeadline(now time.Time, taskContext dao.SyncTaskContext, lease ConnectorLockLease) time.Time {
-	timeout := connectorLockTTL
-	if seconds := taskContext.Connector.TimeoutSecs; seconds > 0 && seconds <= int64(connectorLockTTL/time.Second) {
-		timeout = time.Duration(seconds) * time.Second
+func taskTimeout(taskContext dao.SyncTaskContext) time.Duration {
+	if seconds := taskContext.Connector.TimeoutSecs; seconds > 0 && seconds <= int64(maxTaskDuration/time.Second) {
+		return time.Duration(seconds) * time.Second
 	}
-
-	deadline := now.Add(timeout)
-	if lease.ExpiresAt.IsZero() {
-		if timeout > connectorLockTTL {
-			return now.Add(connectorLockTTL)
-		}
-		return deadline
-	}
-
-	lockDeadline := lease.ExpiresAt.Add(-connectorLockSafetyMargin)
-	if lockDeadline.Before(now) {
-		return now
-	}
-	if lockDeadline.Before(deadline) {
-		return lockDeadline
-	}
-	return deadline
+	return maxTaskDuration
 }

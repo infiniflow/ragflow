@@ -1972,28 +1972,23 @@ func TestMockSessionEOF(t *testing.T) {
 	}
 }
 
-// TestTaskExecutionDeadlineCapsConnectorTimeout verifies tasks cannot outlive the connector lock lease.
-func TestTaskExecutionDeadlineCapsConnectorTimeout(t *testing.T) {
-	now := time.Date(2026, 8, 10, 10, 0, 0, 0, time.UTC)
+// TestTaskTimeoutCapsConnectorTimeout verifies a connector cannot ask for more
+// than maxTaskDuration.
+func TestTaskTimeoutCapsConnectorTimeout(t *testing.T) {
 	taskContext := dao.SyncTaskContext{}
-	taskContext.Connector.TimeoutSecs = int64(connectorLockTTL.Seconds()) + 60
-	lease := ConnectorLockLease{ExpiresAt: now.Add(10 * time.Minute)}
-	if got, want := taskExecutionDeadline(now, taskContext, lease), lease.ExpiresAt.Add(-connectorLockSafetyMargin); !got.Equal(want) {
-		t.Fatalf("deadline = %s, want %s", got, want)
-	}
-	taskContext.Connector.TimeoutSecs = 30
-	if got, want := taskExecutionDeadline(now, taskContext, lease), now.Add(30*time.Second); !got.Equal(want) {
-		t.Fatalf("deadline = %s, want %s", got, want)
-	}
-	lease.ExpiresAt = now.Add(time.Second)
-	if got := taskExecutionDeadline(now, taskContext, lease); !got.Equal(now) {
-		t.Fatalf("deadline = %s, want %s", got, now)
+	for seconds, want := range map[int64]time.Duration{
+		0:                                     maxTaskDuration,
+		30:                                    30 * time.Second,
+		int64(maxTaskDuration.Seconds()) + 60: maxTaskDuration,
+	} {
+		taskContext.Connector.TimeoutSecs = seconds
+		if got := taskTimeout(taskContext); got != want {
+			t.Errorf("timeout for %d seconds = %s, want %s", seconds, got, want)
+		}
 	}
 }
 
-func testLockLease() ConnectorLockLease {
-	return ConnectorLockLease{ExpiresAt: time.Now().Add(connectorLockTTL)}
-}
+func testLockLease() ConnectorLockLease { return ConnectorLockLease{} }
 
 // TestFetchSkippedDocumentDoesNotFailSync verifies a connector that marks one
 // document as fetch-skipped still completes the task and processes the rest.
