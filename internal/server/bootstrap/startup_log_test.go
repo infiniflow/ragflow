@@ -81,6 +81,7 @@ func TestSetLoggerAppliesConfiguredFormat(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("RAGFLOW_LOG_PATH", dir)
+	t.Setenv("RAGFLOW_LOG_FORMAT", "")
 	if err := server.Init(configPath); err != nil {
 		t.Fatal(err)
 	}
