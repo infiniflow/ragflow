@@ -160,9 +160,7 @@ func allowAnyHost() bool {
 // the validated address as a string. The returned value is safe to pass to a
 // SQL driver instead of the original hostname so the connection is pinned
 // at the transport layer — closing the DNS-rebinding window between
-// validation and the actual TCP connect. Mirrors the SSRF guard
-// applied to `test_db_connection` (PR #15609, Python
-// agent/tools/exesql.py).
+// validation and the actual TCP connect.
 //
 // The function lives here (next to ResolveAndValidate) rather than in
 // the utility package because the DB-host guard is a tool concern, not

@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"ragflow/internal/cli/filesystem"
@@ -27,6 +28,44 @@ import (
 
 type recordingFileProvider struct {
 	searchOptions *filesystem.SearchOptions
+}
+
+func TestFilesystemListDatasetDocumentTotal(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data string
+		want string
+	}{
+		{"first page", `{"total":3,"docs":[{"name":"first.txt"}]}`, "... and 2 more (use -n to show more)\nTotal: 3\n"},
+		{"only page", `{"total":1,"docs":[{"name":"first.txt"}]}`, "Total: 1\n"},
+		{"missing total", `{"docs":[{"name":"first.txt"}]}`, "Total: 1\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cli := newKeyChangeCLI(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/datasets":
+					fmt.Fprint(w, `{"code":0,"data":[{"id":"kb1","name":"test"}]}`)
+				case "/api/v1/datasets/kb1/documents":
+					if r.URL.Query().Get("page_size") != "1" {
+						t.Errorf("unexpected page size in %s", r.URL)
+					}
+					fmt.Fprintf(w, `{"code":0,"data":%s}`, tc.data)
+				default:
+					t.Errorf("unexpected request to %s", r.URL)
+				}
+			})
+
+			cmd := &Command{Params: map[string]interface{}{"command": "ls datasets/test -n 1"}}
+			response, err := cli.ExecuteFilesystemCommand(1, cmd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			output := response.(*FileSystemResponse).Output
+			if !strings.Contains(output, "first.txt") || !strings.HasSuffix(output, tc.want) {
+				t.Fatalf("expected document listing ending in %q, got:\n%s", tc.want, output)
+			}
+		})
+	}
 }
 
 func TestFilesystemUsesSelectedAPIServer(t *testing.T) {
@@ -93,28 +132,3 @@ func (p *recordingFileProvider) Search(_ context.Context, _ string, opts *filesy
 func (p *recordingFileProvider) Cat(context.Context, string) ([]byte, error) {
 	return nil, nil
 }
-
-//func TestSearchFilesPassesNumberAsLimit(t *testing.T) {
-//	provider := &recordingFileProvider{}
-//	engine := filesystem.NewEngine()
-//	engine.RegisterProvider(provider)
-//	cli := &CLI{
-//		ContextEngine: engine,
-//		Config: &CommandLineConfig{
-//			OutputFormat: OutputFormatJSON,
-//		},
-//	}
-//
-//	if err := cli.executeFilesystemInner("search foo files -n 20"); err != nil {
-//		t.Fatalf("executeFilesystemInner() error = %v", err)
-//	}
-//	if provider.searchOptions == nil {
-//		t.Fatal("file provider Search() was not called")
-//	}
-//	if provider.searchOptions.Limit != 20 {
-//		t.Errorf("SearchOptions.Limit = %d, want 20", provider.searchOptions.Limit)
-//	}
-//	if provider.searchOptions.TopK != 20 {
-//		t.Errorf("SearchOptions.TopK = %d, want 20", provider.searchOptions.TopK)
-//	}
-//}

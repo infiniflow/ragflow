@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { Checkbox } from '@/components/ui/checkbox';
 import {
   Command,
@@ -8,7 +24,7 @@ import {
   CommandList,
 } from '@/components/ui/command';
 import { useListMcpServer } from '@/hooks/use-mcp-request';
-import { Operator } from '@/pages/agent/constant';
+import { Operator, SearchToolOperators } from '@/pages/agent/constant';
 import OperatorIcon from '@/components/operator-icon';
 import { t } from 'i18next';
 import { lowerFirst } from 'lodash';
@@ -19,37 +35,7 @@ import { useGetNodeTools, useUpdateAgentNodeTools } from './use-update-tools';
 const Menus = [
   {
     label: t('flow.search'),
-    list: [
-      Operator.TavilySearch,
-      Operator.TavilyExtract,
-      Operator.QueritContents,
-      Operator.QueritSearch,
-      Operator.Google,
-      // Operator.Bing,
-      Operator.DuckDuckGo,
-      Operator.Wikipedia,
-      Operator.SearXNG,
-      Operator.KeenableSearch,
-      Operator.YouComSearch,
-      Operator.SofyaSearch,
-      Operator.Search1APISearch,
-      Operator.Search1APICrawl,
-      Operator.SearchApiSearch,
-      Operator.TinyFishSearch,
-      Operator.OctenSearch,
-      Operator.SpecStreamSearch,
-      Operator.SpecStreamExtract,
-      Operator.AnySearchSearch,
-      Operator.AnySearchDiscover,
-      Operator.AnySearchExtract,
-      Operator.Datacircle,
-      Operator.YahooFinance,
-      Operator.PubMed,
-      Operator.BGPT,
-      Operator.GoogleScholar,
-      Operator.ArXiv,
-      Operator.WenCai,
-    ],
+    list: SearchToolOperators,
   },
   {
     label: t('flow.communication'),

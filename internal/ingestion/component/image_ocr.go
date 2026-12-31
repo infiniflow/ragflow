@@ -1,16 +1,18 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package component
 
@@ -51,9 +53,6 @@ func extractSelectedImageOCR(ctx context.Context, db *gorm.DB, tenantID, modelID
 			return nil, fmt.Errorf("selected image OCR model: %w", err)
 		}
 		model, instance := resolved.model, resolved.instance
-		if instance.ProviderID != model.ProviderID {
-			return nil, fmt.Errorf("selected image OCR instance does not belong to the model provider")
-		}
 		if instance.Status != "active" {
 			return nil, fmt.Errorf("selected image OCR instance is disabled")
 		}

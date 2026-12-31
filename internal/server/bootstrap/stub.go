@@ -25,6 +25,8 @@ import (
 	"ragflow/internal/utility"
 )
 
+func getEditionServerType(string) common.ServerType { return common.ServerTypeUnknown }
+
 // StartHeartbeat starts no reporter because all community services run in one process.
 func StartHeartbeat(common.ServerType, string, int, time.Duration) *utility.ScheduledTask {
 	return nil

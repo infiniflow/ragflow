@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package dataset
 
 import (
@@ -481,6 +497,32 @@ func TestNormalizeMetadataConfigFields_KeyTooLong(t *testing.T) {
 	_, err := normalizeMetadataConfigFields(fields, "metadata")
 	if err == nil {
 		t.Fatal("expected error for too-long key")
+	}
+}
+
+// The limits are in characters: a non-ASCII key or description that fits the
+// character limit must be accepted even though it is longer in bytes.
+func TestNormalizeMetadataConfigFields_LimitsCountCharacters(t *testing.T) {
+	key := strings.Repeat("键", 255)
+	desc := strings.Repeat("述", 65535)
+	fields := []service.MetadataConfigField{
+		{Key: key, Type: "string", Description: &desc},
+	}
+	got, err := normalizeMetadataConfigFields(fields, "metadata")
+	if err != nil {
+		t.Fatalf("a 255-character key and 65535-character description must be accepted: %v", err)
+	}
+	if len(got) != 1 || got[0]["key"] != key {
+		t.Fatalf("normalized fields = %v", got)
+	}
+
+	tooLongKey := strings.Repeat("键", 256)
+	if _, err := normalizeMetadataConfigFields([]service.MetadataConfigField{{Key: tooLongKey, Type: "string"}}, "metadata"); err == nil {
+		t.Fatal("expected error for a 256-character key")
+	}
+	tooLongDesc := strings.Repeat("述", 65536)
+	if _, err := normalizeMetadataConfigFields([]service.MetadataConfigField{{Key: "k", Type: "string", Description: &tooLongDesc}}, "metadata"); err == nil {
+		t.Fatal("expected error for a 65536-character description")
 	}
 }
 

@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { renderHook } from '@testing-library/react';
 import { WebSearchProvider } from '@/constants/chat';
 import { removeUselessFieldsFromValues } from '@/utils/form';
@@ -98,5 +114,30 @@ describe('AnySearch settings schema', () => {
         }),
       );
     }
+  });
+});
+
+describe('Octen settings schema', () => {
+  it('keeps the Octen key on save and requires it', () => {
+    const { result } = renderHook(useChatSettingSchema);
+    const save = (keys: Record<string, string>) =>
+      result.current.safeParse({
+        ...DefaultSettings,
+        prompt_config: {
+          ...DefaultSettings.prompt_config,
+          web_search_provider: WebSearchProvider.Octen,
+          ...keys,
+        },
+      });
+
+    expect(save({ octen_api_key: 'octen-test' }).data?.prompt_config).toEqual(
+      expect.objectContaining({
+        web_search_provider: 'octen',
+        octen_api_key: 'octen-test',
+      }),
+    );
+    expect(save({ tavily_api_key: 'other-key' }).error?.issues).toEqual([
+      expect.objectContaining({ path: ['prompt_config', 'octen_api_key'] }),
+    ]);
   });
 });

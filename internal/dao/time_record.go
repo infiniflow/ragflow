@@ -46,60 +46,6 @@ func (dao *TimeRecordDAO) GetRecent(ctx context.Context, db *gorm.DB, limit int)
 	return records, nil
 }
 
-// GetCount returns the total number of records
-func (dao *TimeRecordDAO) GetCount(ctx context.Context, db *gorm.DB) (int64, error) {
-	var count int64
-	err := db.WithContext(ctx).Model(&entity.TimeRecord{}).Count(&count).Error
-	return count, err
-}
-
-// DeleteOldest removes the oldest records (smallest ID) with limit
-func (dao *TimeRecordDAO) DeleteOldest(ctx context.Context, db *gorm.DB, limit int64) error {
-	return db.WithContext(ctx).Exec("DELETE FROM time_records ORDER BY id ASC LIMIT ?", limit).Error
-}
-
-// GetByID retrieves a single record by its ID
-func (dao *TimeRecordDAO) GetByID(ctx context.Context, db *gorm.DB, id int64) (*entity.TimeRecord, error) {
-	var record entity.TimeRecord
-	err := db.WithContext(ctx).First(&record, id).Error
-	if err != nil {
-		return nil, err
-	}
-	return &record, nil
-}
-
-// GetAll retrieves all records
-func (dao *TimeRecordDAO) GetAll(ctx context.Context, db *gorm.DB) ([]*entity.TimeRecord, error) {
-	var records []*entity.TimeRecord
-	err := db.WithContext(ctx).Find(&records).Error
-	return records, err
-}
-
-// KeepLatest keeps the latest N records and deletes older ones
-func (dao *TimeRecordDAO) KeepLatest(ctx context.Context, db *gorm.DB, count int64) error {
-	// Step 1: Get the maximum ID
-	var maxID int64
-	if err := db.WithContext(ctx).Model(&entity.TimeRecord{}).Select("COALESCE(MAX(id), 0)").Scan(&maxID).Error; err != nil {
-		return err
-	}
-
-	// If no records or count is 0, nothing to delete
-	if maxID == 0 || count <= 0 {
-		return nil
-	}
-
-	// Step 2: Calculate the threshold ID
-	thresholdID := maxID - count
-
-	// If threshold is less than 0, keep all records
-	if thresholdID <= 0 {
-		return nil
-	}
-
-	// Step 3: Delete records with ID <= threshold
-	return db.WithContext(ctx).Where("id <= ?", thresholdID).Delete(&entity.TimeRecord{}).Error
-}
-
 // DeleteAll deletes all records
 func (dao *TimeRecordDAO) DeleteAll(ctx context.Context, db *gorm.DB) error {
 	return db.WithContext(ctx).Where("1=1").Delete(&entity.TimeRecord{}).Error

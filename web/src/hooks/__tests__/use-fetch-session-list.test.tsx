@@ -1,5 +1,30 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { renderHook } from '@testing-library/react';
-import { useFetchSessionList } from '../use-chat-request';
+import {
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+} from '@tanstack/react-query';
+import {
+  ChatSessionKeys,
+  useRefreshChatTitle,
+  useFetchSessionList,
+} from '../use-chat-request';
 
 const mockUseSessionList = jest.fn();
 let mockSearchString = '';
@@ -76,4 +101,37 @@ describe('useFetchSessionList search count', () => {
       expect(result.current.total).toBe(expectedTotal);
     },
   );
+});
+
+it('refreshes the saved title even when the first list refresh is still pending', async () => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  const queryKey = ChatSessionKeys.list('chat');
+  const queryFn = jest
+    .fn()
+    .mockImplementationOnce(() => new Promise(() => {}))
+    .mockResolvedValue('Generated');
+  const observer = new QueryObserver(client, {
+    queryKey,
+    queryFn,
+    initialData: 'Preview',
+    staleTime: Infinity,
+  });
+  const unsubscribe = observer.subscribe(() => {});
+  try {
+    const { result } = renderHook(useRefreshChatTitle, {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    });
+    result.current('chat');
+    await jest.advanceTimersByTimeAsync(2000);
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(9000);
+    expect(client.getQueryData(queryKey)).toBe('Generated');
+  } finally {
+    unsubscribe();
+    client.clear();
+    jest.useRealTimers();
+  }
 });

@@ -19,12 +19,12 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"ragflow/internal/common"
 	"sort"
 	"strings"
 	"unicode/utf8"
 
 	"ragflow/internal/entity/models"
-	"ragflow/internal/utility"
 )
 
 type ResponseIf interface {
@@ -1163,7 +1163,7 @@ func truncateStr(s string, maxLen int) string {
 	if utf8.RuneCountInString(s) <= maxLen {
 		return s
 	}
-	return utility.TruncateRunes(s, maxLen) + "..."
+	return common.TruncateRunes(s, maxLen) + "..."
 }
 
 type UserQuotaResponse struct {

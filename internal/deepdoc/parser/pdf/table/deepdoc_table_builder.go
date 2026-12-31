@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package table
 
 import (
@@ -9,24 +25,46 @@ import (
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
 )
 
-// DeepDocTableBuilder implements pdf.TableBuilder for the DeepDoc
-// table structure recognition service. Label injection is handled by the
-// NewTableBuilderFor factory.
+// tsrClient is the narrow table-structure-recognition surface a table builder
+// needs. Both the in-process analyzer and the HTTP inference client satisfy
+// it; it deliberately excludes DLA/OCR so the builder stays OCR-free.
+type tsrClient interface {
+	TSR(ctx context.Context, img image.Image) ([]pdf.TSRCell, error)
+}
+
+// DeepDocTableBuilder implements the DeepDoc table structure recognition
+// service. TSR inference and the whole per-table assembly are private behind
+// the single BuildTable entry point.
 type DeepDocTableBuilder struct {
-	doc pdf.DocAnalyzer
+	client tsrClient
 }
 
-// NewDeepDocTableBuilder creates a TableBuilder. Labels must be set on the
-// underlying client by the caller (see deepdoc.go NewTableBuilderFor).
-func NewDeepDocTableBuilder(doc pdf.DocAnalyzer) *DeepDocTableBuilder {
-	return &DeepDocTableBuilder{doc: doc}
-}
-func (b *DeepDocTableBuilder) Name() string { return "deepdoc" }
-func (b *DeepDocTableBuilder) DetectCells(ctx context.Context, cropped image.Image) ([]pdf.TSRCell, error) {
-	return b.doc.TSR(ctx, cropped)
+// NewDeepDocTableBuilder creates a TableBuilder. The caller supplies the TSR
+// capability by passing the analyzer/client (which retains its TSR method).
+func NewDeepDocTableBuilder(client tsrClient) *DeepDocTableBuilder {
+	return &DeepDocTableBuilder{client: client}
 }
 
-// GroupCells builds a row×column grid from structural cells.
+// BuildTable assembles one detected table, folding TSR inference and all
+// grouping/grid/annotation steps into a single call.
+func (b *DeepDocTableBuilder) BuildTable(ctx context.Context, scale float64, croppedImg image.Image, match pdf.TableMatch, boxes []pdf.TextBox) pdf.TableItem {
+	return assembleTable(ctx, scale, croppedImg, match, boxes, b)
+}
+
+func (b *DeepDocTableBuilder) detectCells(ctx context.Context, cropped image.Image) ([]pdf.TSRCell, error) {
+	if b.client == nil {
+		return nil, nil
+	}
+	return b.client.TSR(ctx, cropped)
+}
+
+func (b *DeepDocTableBuilder) rendersOwnHTML() bool { return false }
+func (b *DeepDocTableBuilder) finalizeGrid(annotGrid [][]pdf.TSRCell, boxes []pdf.TextBox) [][]pdf.TSRCell {
+	return annotGrid
+}
+func (b *DeepDocTableBuilder) attachSpanInfo(item *pdf.TableItem) {}
+
+// groupCells builds a row×column grid from structural cells.
 //
 // Input: structural cells with labels "table row", "table column",
 // "table column header", "table spanning cell".
@@ -40,12 +78,11 @@ func (b *DeepDocTableBuilder) DetectCells(ctx context.Context, cropped image.Ima
 //  5. Span injection: for each "table spanning cell", find the first grid cell
 //     whose center falls inside the span bbox. That cell gets the span label
 //     and the span's full bbox; the covered cells keep their own geometry.
-func (b *DeepDocTableBuilder) GroupCells(cells []pdf.TSRCell) [][]pdf.TSRCell {
+func (b *DeepDocTableBuilder) groupCells(cells []pdf.TSRCell) [][]pdf.TSRCell {
 	if len(cells) == 0 {
 		return nil
 	}
 
-	// 1. Collect and sort structural elements.
 	var cols, spans []pdf.TSRCell
 	var header *pdf.TSRCell
 
@@ -68,17 +105,15 @@ func (b *DeepDocTableBuilder) GroupCells(cells []pdf.TSRCell) [][]pdf.TSRCell {
 
 	SortXFirstly(cols, 10)
 
-	// De-duplicate overlapping column lines, matching Python's layouts_cleanup.
+	// De-duplicate overlapping column lines.
 	cols = layoutCleanup(cols, nil, 5, 0.5)
 
-	// 2. If no column cells, synthesize one wide column from row extents.
 	if len(cols) == 0 {
 		x0 := rows[0].X0
 		x1 := rows[0].X1
 		cols = []pdf.TSRCell{{X0: x0, Y0: rows[0].Y0, X1: x1, Y1: rows[len(rows)-1].Y1, Label: "table column"}}
 	}
 
-	// 3. Cross-product to build grid.
 	grid := make([][]pdf.TSRCell, len(rows))
 	for r := range rows {
 		grid[r] = make([]pdf.TSRCell, len(cols))
@@ -92,11 +127,8 @@ func (b *DeepDocTableBuilder) GroupCells(cells []pdf.TSRCell) [][]pdf.TSRCell {
 		}
 	}
 
-	// 4. Header propagation.
 	if header != nil {
 		for ri := range rows {
-			// Require substantial coverage: a header component that merely
-			// touches the next row must not mark it as a header.
 			if rowOverlapRatio(rows[ri], *header) >= 0.5 {
 				for cj := range grid[ri] {
 					grid[ri][cj].Label = "table column header"
@@ -105,17 +137,9 @@ func (b *DeepDocTableBuilder) GroupCells(cells []pdf.TSRCell) [][]pdf.TSRCell {
 		}
 	}
 
-	// 5. Span injection.
-	//
-	// Find the top-left grid cell whose centre lies inside the span bbox and
-	// extend it to the span's full extent; CalSpans later derives the covered
-	// rectangle from it. Covered cells keep their own bbox so their text can
-	// still be folded into the span origin at render time.
 	for _, sp := range spans {
 		firstR, firstC := -1, -1
 		for ri := range grid {
-			// Use raw structure lines for the centre: an earlier span may have
-			// widened a grid cell and shifted its centre outside this span.
 			cy := (rows[ri].Y0 + rows[ri].Y1) / 2
 			if cy < sp.Y0 || cy > sp.Y1 {
 				continue
@@ -129,8 +153,6 @@ func (b *DeepDocTableBuilder) GroupCells(cells []pdf.TSRCell) [][]pdf.TSRCell {
 				}
 			}
 		}
-		// Keep 1-cell spans: they render harmlessly and preserve TSR
-		// recognition. Skip only when no grid cell centre falls inside.
 		if firstR == -1 {
 			continue
 		}
@@ -145,7 +167,6 @@ func (b *DeepDocTableBuilder) GroupCells(cells []pdf.TSRCell) [][]pdf.TSRCell {
 }
 
 // GridRowBands returns the TSR "table row" lines used to build the grid.
-// The header component is handled separately by GroupCells.
 func GridRowBands(cells []pdf.TSRCell) []pdf.TSRCell {
 	return rowBands(cells, func(label string) bool {
 		return strings.HasSuffix(strings.TrimSpace(strings.ToLower(label)), "table row")
@@ -153,7 +174,7 @@ func GridRowBands(cells []pdf.TSRCell) []pdf.TSRCell {
 }
 
 // AnnotationRowBands returns the TSR row and header lines used for R
-// annotation, matching Python's gather(r".* (row|header)").
+// annotation (labels ending in " row" or " header").
 func AnnotationRowBands(cells []pdf.TSRCell) []pdf.TSRCell {
 	return rowBands(cells, func(label string) bool {
 		label = strings.TrimSpace(strings.ToLower(label))
@@ -172,7 +193,6 @@ func rowBands(cells []pdf.TSRCell, match func(string) bool) []pdf.TSRCell {
 	return layoutCleanup(rows, nil, 5, 0.6)
 }
 
-// rowOverlapRatio reports the fraction of row's height covered by header.
 func rowOverlapRatio(row, header pdf.TSRCell) float64 {
 	h := row.Y1 - row.Y0
 	if h <= 0 {
@@ -185,16 +205,3 @@ func rowOverlapRatio(row, header pdf.TSRCell) float64 {
 	}
 	return (btm - top) / h
 }
-
-// FinalizeGrid returns annotGrid unchanged. The DeepDoc builder folds OCR
-// text into the grid inline during processOneTable's box-RC grouping, so
-// there is no deferred work to perform here. An EE V/H builder that defers
-// the OCR overlay overrides this with the real overlay.
-func (b *DeepDocTableBuilder) FinalizeGrid(annotGrid [][]pdf.TSRCell, boxes []pdf.TextBox) [][]pdf.TSRCell {
-	return annotGrid
-}
-
-// AttachSpanInfo is a no-op for the DeepDoc builder: its TableItem carries
-// no builder-specific span geometry. An EE V/H builder overrides this to
-// attach V/H span info.
-func (b *DeepDocTableBuilder) AttachSpanInfo(item *pdf.TableItem) {}

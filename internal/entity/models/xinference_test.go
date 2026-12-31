@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package models
 
 import (
@@ -16,6 +32,7 @@ func newXinferenceForTest(baseURL string) *XinferenceModel {
 			Chat:      "v1/chat/completions",
 			Embedding: "v1/embeddings",
 			Models:    "v1/models",
+			OCR:       "v1/images/ocr",
 			Rerank:    "v1/rerank",
 		},
 	)
@@ -209,7 +226,7 @@ func TestXinferenceListModelsAndCheckConnection(t *testing.T) {
 		if got := r.Header.Get("Authorization"); got != "Bearer sk-test" {
 			t.Errorf("Authorization=%q, want Bearer sk-test", got)
 		}
-		_, _ = io.WriteString(w, `{"object":"list","data":[{"id":"qwen2.5-instruct"},{"id":"custom-chat"}]}`)
+		_, _ = io.WriteString(w, `{"object":"list","data":[{"id":"qwen2.5-instruct"},{"id":"custom-chat"},{"id":"local-docs","model_name":"TeleOCR","model_type":"image"}]}`)
 	}))
 	defer srv.Close()
 
@@ -220,7 +237,7 @@ func TestXinferenceListModelsAndCheckConnection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListModels: %v", err)
 	}
-	if joinModelNames(models, ",") != "qwen2.5-instruct,custom-chat" {
+	if joinModelNames(models, ",") != "qwen2.5-instruct,custom-chat,local-docs" || strings.Join(models[2].ModelTypes, ",") != "ocr" {
 		t.Errorf("models=%v", models)
 	}
 	if err = x.CheckConnection(ctx, apiConfig); err != nil {
@@ -488,9 +505,6 @@ func TestXinferenceUnsupportedMethodsReturnNoSuchMethod(t *testing.T) {
 	}
 	if err := x.AudioSpeechWithSender(ctx, &model, nil, &APIConfig{}, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "no such method") {
 		t.Errorf("AudioSpeechWithSender: expected no such method, got %v", err)
-	}
-	if _, err := x.OCRFile(ctx, &model, nil, nil, &APIConfig{}, nil, nil); err == nil || !strings.Contains(err.Error(), "no such method") {
-		t.Errorf("OCRFile: expected no such method, got %v", err)
 	}
 }
 

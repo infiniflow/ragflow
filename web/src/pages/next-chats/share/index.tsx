@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { EmbedContainer } from '@/components/embed-container';
 import { NextMessageInput } from '@/components/message-input/next';
 import MessageItem from '@/components/message-item';
@@ -30,6 +46,7 @@ const ChatContainer = () => {
 
   const {
     handlePressEnter,
+    draft,
     handleInputChange,
     value,
     sendLoading,
@@ -65,7 +82,7 @@ const ChatContainer = () => {
         handleReset={removeAllMessagesExceptFirst}
         hideReset={sendLoading}
       >
-        <div className="flex flex-1 flex-col p-2.5 h-[90vh] m-3">
+        <div className="flex flex-1 flex-col p-2.5 min-h-0 md:h-[90vh] md:m-3">
           <div
             className={
               'flex flex-1 flex-col overflow-auto scrollbar-auto m-auto w-full md:w-5/6'
@@ -102,6 +119,7 @@ const ChatContainer = () => {
             <div className="w-full md:w-5/6">
               <NextMessageInput
                 isShared
+                {...draft}
                 value={value}
                 disabled={hasError}
                 sendDisabled={sendDisabled}

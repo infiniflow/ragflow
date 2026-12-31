@@ -86,7 +86,7 @@ export function buildModelTree(
     modelTypes,
     providers,
     requireModelId,
-  );
+  ).filter((m) => Boolean(m.model_id));
 
   const seenLeafIds = new Set<string>();
   const providerMap = new Map<
@@ -151,14 +151,8 @@ export function buildModelTree(
           children: models.reduce<TreeSelectNode[]>((acc, m) => {
             const modelName = getRealModelName(m.name);
 
-            const id =
-              m.model_id ||
-              buildModelValue({
-                model_name: modelName,
-                model_instance: m.instance_name,
-                model_provider: m.provider_name,
-              });
-            if (seenLeafIds.has(id)) return acc;
+            const id = m.model_id;
+            if (!id || seenLeafIds.has(id)) return acc;
             seenLeafIds.add(id);
             const leafNode: TreeSelectNode = {
               id,

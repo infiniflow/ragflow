@@ -72,7 +72,7 @@ export function McpCard({
       data={{
         name: data.name,
         description: `${toolLength} ${t('mcp.cachedTools')}`,
-        update_time: data.update_date,
+        update_time: data.update_time ?? data.update_date,
       }}
       moreDropdown={
         isSelectionMode ? (

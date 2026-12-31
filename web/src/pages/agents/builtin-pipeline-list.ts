@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { AgentCategory } from '@/constants/agent';
 import { useFetchBuiltinPipelines } from '@/hooks/use-agent-request';
 import {
@@ -46,13 +62,14 @@ export function toBuiltinListItem(
 
 // Shared hook that resolves the filtered, rendered built-in pipeline items for
 // the given category view and search keyword. Both the section and the
-// agents-list empty-state probe call this with the same arguments; React Query
-// dedupes the underlying catalog request by key, so the request fires once.
+// agents-list empty-state decision call this with the same arguments; React
+// Query dedupes the underlying catalog request by key, so the request fires
+// once.
 export function useBuiltinItems(
   canvasCategory: string,
   searchString?: string,
-): { items: IBuiltinPipelineListItem[]; loading: boolean } {
-  const { data: builtinData, loading } = useFetchBuiltinPipelines();
+): { items: IBuiltinPipelineListItem[]; loading: boolean; isError: boolean } {
+  const { data: builtinData, loading, isError } = useFetchBuiltinPipelines();
   const items = useMemo(() => {
     if (!shouldShowBuiltinForCategory(canvasCategory)) {
       return [];
@@ -61,7 +78,7 @@ export function useBuiltinItems(
       toBuiltinListItem,
     );
   }, [canvasCategory, builtinData, searchString]);
-  return { items, loading };
+  return { items, loading, isError };
 }
 
 export type AgentsEmptyState = 'content' | 'search-empty' | 'loading' | 'empty';

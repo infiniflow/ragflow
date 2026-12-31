@@ -333,9 +333,6 @@ func TestSearchBotsRetrieval_DefaultsApplied(t *testing.T) {
 	if svcReq.Size == nil || *svcReq.Size != 30 {
 		t.Errorf("Size = %v, want 30", nullableInt(svcReq.Size))
 	}
-	if svcReq.UseKG == nil || *svcReq.UseKG != false {
-		t.Errorf("UseKG = %v, want false", nullableBool(svcReq.UseKG))
-	}
 	if svcReq.Keyword == nil || *svcReq.Keyword != false {
 		t.Errorf("Keyword = %v, want false", nullableBool(svcReq.Keyword))
 	}
@@ -430,15 +427,7 @@ func TestSearchBotsRetrieval_EmptyQuestion(t *testing.T) {
 }
 
 func setupSearchBotRequest(body string) (*gin.Context, *httptest.ResponseRecorder) {
-	gin.SetMode(gin.TestMode)
-	w := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest("POST", "/api/v1/searchbots/related-questions",
-		strings.NewReader(body))
-	c.Request.Header.Set("Content-Type", "application/json")
-	c.Set("user", &entity.User{ID: "user-1"})
-	c.Set("user_id", "user-1")
-	return c, w
+	return setupTestRequestContext("/api/v1/searchbots/related-questions", body, "user-1")
 }
 
 // TestSearchBotHandler_MissingQuestion verifies validation.

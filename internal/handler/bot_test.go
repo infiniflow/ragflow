@@ -1,5 +1,3 @@
-//go:build !desktop
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -15,6 +13,8 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 //
+
+//go:build !desktop
 
 package handler
 
@@ -82,6 +82,10 @@ func (s *stubBotService) AgentbotLogs(ctx context.Context, agentID, messageID st
 		return s.agentbotLogsFn(ctx, agentID, messageID)
 	}
 	return nil, common.CodeDataError, errors.New("not stubbed")
+}
+
+func (s *stubBotService) ChatbotPrediction(context.Context, string, string, string) (string, error) {
+	return "", errors.New("not stubbed")
 }
 
 func (s *stubBotService) ChatbotCompletion(ctx context.Context, dialogID string, req service.ChatbotCompletionRequest) (<-chan service.ChatbotSSEFrame, common.ErrorCode, error) {

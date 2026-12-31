@@ -93,11 +93,11 @@ func chatVersion(chat *entity.Chat, defaultRef string) string {
 func modelMessage(msg map[string]any) map[string]any {
 	message := make(map[string]any, len(msg))
 	for key, value := range msg {
-		switch key {
+		switch strings.ToLower(key) {
 		case "prompt", "usage", "elapsed_ms", "reference", "turn_id", "turn_view", "has_turn_view", "turn_view_version",
 			"attempt_id", "client_message_id", "operation_id", "capabilities", "interaction", "phase", "status", "error_code",
 			"content_display", "metadata", "mode_fallback", "replay", "turn_replay", "saved", "released", "config_version", "active_turn_id",
-			"generation", "owner", "operations", "seq", "block_id", "delta_kind", "queue_enabled", "think_event", "creation", "turn_dataset_ids":
+			"generation", "owner", "operations", "seq", "block_id", "delta_kind", "queue_enabled", "think_event", "creation", "turn_dataset_ids", "turn_model_ref":
 			continue
 		}
 		message[key] = value
@@ -114,6 +114,7 @@ func newChatTurn(sessionID, tenantID, userID, messageID string) *entity.ChatTurn
 // completionWriter owns the single ordered stream. It publishes the terminal
 // result only after the producer closes and the history transaction settles.
 type completionWriter struct {
+	session                      *entity.ChatSession
 	ctx                          context.Context
 	stream                       chan<- string
 	streamLost                   bool
@@ -176,7 +177,12 @@ func (w *completionWriter) fail(err error) (map[string]any, error) {
 		}
 		data = map[string]any{"creation": creation, "error_code": code, "turn_view_version": 1}
 	}
-	w.send(marshalJSONWithSpaces(sseWrapper{Code: 500, Message: err.Error(), Data: data}))
+	responseCode := common.CodeServerError
+	var coded *common.CodedError
+	if errors.As(err, &coded) {
+		responseCode = coded.Code
+	}
+	w.send(marshalJSONWithSpaces(sseWrapper{Code: int(responseCode), Message: err.Error(), Data: data}))
 	return data, err
 }
 
@@ -184,9 +190,14 @@ func turnReceipt(turn *entity.ChatTurn) map[string]any {
 	if turn.Phase == "deleted" {
 		return map[string]any{"creation": "deleted"}
 	}
-	return map[string]any{"creation": "created", "id": turn.MessageID, "session_id": turn.SessionID, "turn_id": turn.ID,
+	data := map[string]any{"creation": "created", "id": turn.MessageID, "session_id": turn.SessionID, "turn_id": turn.ID,
 		"attempt_id": turn.AttemptID, "phase": turn.Phase, "last_seq": turn.LastSeq, "saved": turn.Saved,
 		"released": turn.ActiveSession == nil, "error_code": turn.ErrorCode, "turn_view_version": 1}
+	// A lost terminal frame may have hidden the first turn’s refresh hint.
+	if needsChatTitle(turn) {
+		data["title_pending"] = true
+	}
+	return data
 }
 
 func (w *completionWriter) receipt(turn *entity.ChatTurn) (map[string]any, error) {
@@ -403,6 +414,10 @@ func (s *ChatSessionService) runCompletion(w *completionWriter, dialog *entity.C
 		}
 		if final.Phase == turnFailed {
 			display = tail
+			// The error block is persisted in turn history. Never store raw
+			// upstream/driver error text here — it may carry connection strings,
+			// tokens, or stack details. Keep a client-safe reason only; the
+			// precise cause stays in server logs and the transient failure frame.
 			view.Blocks = append(view.Blocks, turnBlock{BlockID: "error", AttemptID: turn.AttemptID, Kind: "error", ErrorCode: turn.ErrorCode, Message: "Generation failed"})
 		}
 		if final.Phase != turnCompleted {
@@ -419,11 +434,9 @@ func (s *ChatSessionService) runCompletion(w *completionWriter, dialog *entity.C
 	var message map[string]any
 	if w.native || final.Phase == turnCompleted || final.Phase == turnRejected {
 		message = map[string]any{"id": w.messageID, "turn_id": turn.ID, "role": "assistant", "content": content, "content_display": display, "created_at": float64(time.Now().UnixNano()) / 1e9, "status": turn.Phase, "reference": final.Reference}
+		message["turn_dataset_ids"] = chatDatasetIDs(dialog)
 		if w.native {
 			message["turn_view_version"] = 1
-			if len(frame.View.Blocks) > 0 {
-				message["turn_dataset_ids"] = chatDatasetIDs(dialog)
-			}
 		}
 		if final.Prompt != "" {
 			message["prompt"] = final.Prompt
@@ -442,6 +455,7 @@ func (s *ChatSessionService) runCompletion(w *completionWriter, dialog *entity.C
 	if w.native && w.stream != nil {
 		turn.LastSeq++
 	}
+	var titlePending bool
 	if err := s.saveTurn(w.ctx, turn, message, frame.View); err != nil {
 		if turn.ActiveSession != nil {
 			execution.recordPending(true)
@@ -449,6 +463,8 @@ func (s *ChatSessionService) runCompletion(w *completionWriter, dialog *entity.C
 		if !w.native {
 			return w.fail(err)
 		}
+	} else {
+		titlePending = s.startChatSessionTitle(w.ctx, w.session, turn)
 	}
 	if w.native {
 		if turn.Phase == "deleted" {
@@ -468,6 +484,7 @@ func (s *ChatSessionService) runCompletion(w *completionWriter, dialog *entity.C
 		frame.Saved, frame.Released = &turn.Saved, &released
 		frame.View.Phase = turn.Phase
 		if w.stream != nil {
+			frame.TitlePending = titlePending
 			turn.LastSeq--
 		}
 	} else if runErr != nil {
@@ -519,7 +536,7 @@ func (w *completionWriter) event(frame turnFrame) {
 }
 
 func (s *ChatSessionService) saveTurn(ctx context.Context, turn *entity.ChatTurn, message map[string]any, view *turnView) error {
-	update := dao.ConversationHistoryUpdate{Turn: turn, QuestionID: turn.MessageID, Message: message}
+	update := ConversationHistoryUpdate{Turn: turn, QuestionID: turn.MessageID, Message: message}
 	if view != nil && len(view.Blocks) > 0 {
 		raw, err := json.Marshal(view)
 		if err != nil {

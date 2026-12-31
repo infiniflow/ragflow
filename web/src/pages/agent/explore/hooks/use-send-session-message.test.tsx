@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { act, renderHook } from '@testing-library/react';
 import { AgentSessionSource } from '@/constants/agent';
 import { BeginId } from '../../constant';
@@ -8,6 +24,7 @@ const mockSendPressEnter = jest.fn();
 const mockCreateAgentSession = jest.fn();
 const mockSetSessionId = jest.fn();
 
+let mockQuestion = 'Hello';
 let mockCanvasDsl: Record<string, unknown> = {};
 
 jest.mock('@/hooks/use-agent-request', () => ({
@@ -19,7 +36,7 @@ jest.mock('@/hooks/use-agent-request', () => ({
 
 jest.mock('@/pages/agent/chat/use-send-agent-message', () => ({
   useSendAgentMessage: () => ({
-    value: 'Hello',
+    value: mockQuestion,
     derivedMessages: [],
     handlePressEnter: mockSendPressEnter,
     setDerivedMessages: jest.fn(),
@@ -129,6 +146,19 @@ describe('useSendSessionMessage Begin inputs', () => {
       });
     });
     mockCanvasDsl = {};
+    mockQuestion = 'Hello';
+  });
+
+  it('limits the session name to 30 code points and keeps the full first question', async () => {
+    mockQuestion = '站'.repeat(29) + '🔋' + '测'.repeat(601);
+    mockCreateAgentSession.mockResolvedValue({ id: 'new' });
+    const view = renderSendSessionMessage({ isNew: 'true' });
+    await expect(pressEnter(view)).resolves.toBe(true);
+    expect(mockCreateAgentSession).toHaveBeenCalledWith({
+      id: 'canvas-1',
+      name: '站'.repeat(29) + '🔋',
+    });
+    expect(view.result.current.value).toBe(mockQuestion);
   });
 
   it('sends without the parameter dialog when the Begin operator has no inputs', async () => {

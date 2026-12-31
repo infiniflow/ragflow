@@ -249,7 +249,6 @@ export interface ISearchAppDetailProps {
     llm_setting: IllmSettingProps & IllmSettingEnableProps;
     top_k: number;
     rerank_candidates_count: number;
-    use_kg: boolean;
     keywords_similarity_weight?: number;
     web_search: boolean;
     chat_settingcross_languages: string[];

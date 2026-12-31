@@ -237,6 +237,7 @@ func TestDocumentListIncludesScheduledIngestionStatus(t *testing.T) {
 	if err != nil || total != 1 || len(documents) != 1 {
 		t.Fatalf("filter scheduled documents: got %d (total %d), err %v", len(documents), total, err)
 	}
+	assertDocumentCountMatchesList(t, dao, db, opts, total)
 	ids, err := dao.ListIDsByKBIDWithOptions(t.Context(), db, opts)
 	if err != nil || len(ids) != 1 || ids[0] != "doc-scheduled" {
 		t.Fatalf("filter scheduled document IDs: got %v, err %v", ids, err)
@@ -250,6 +251,14 @@ func TestDocumentListIncludesScheduledIngestionStatus(t *testing.T) {
 	}
 	if db.Migrator().HasColumn(&entity.Document{}, "run") {
 		t.Fatal("document list query added the legacy run column")
+	}
+}
+
+func assertDocumentCountMatchesList(t *testing.T, dao *DocumentDAO, db *gorm.DB, opts DocumentListOptions, expected int64) {
+	t.Helper()
+	count, err := dao.CountByKBIDWithOptions(t.Context(), db, opts)
+	if err != nil || count != expected {
+		t.Fatalf("count scheduled documents: got %d, want list total %d, err %v", count, expected, err)
 	}
 }
 
@@ -274,13 +283,14 @@ func TestDocumentListFallsBackToReadOnlyLegacyRun(t *testing.T) {
 	}{
 		{id: "unstart", run: "0", want: "UNSTART"},
 		{id: "empty", want: "UNSTART"},
-		{id: "running", run: "1", want: common.RUNNING},
+		{id: "running", run: "1", want: common.FAILED},
 		{id: "stopped", run: "2", want: common.STOPPED},
 		{id: "completed", run: "3", want: common.COMPLETED},
 		{id: "failed", run: "4", want: common.FAILED},
-		{id: "scheduled", run: "5", want: common.SCHEDULED},
+		{id: "scheduled", run: "5", want: common.FAILED},
 		{id: "unknown", run: "9", want: "UNSTART"},
 		{id: "task-wins", run: "3", task: common.RUNNING, hasTask: true, want: common.RUNNING},
+		{id: "requeued", run: "1", task: common.SCHEDULED, hasTask: true, want: common.SCHEDULED},
 		{id: "empty-task-wins", run: "3", hasTask: true, want: "UNSTART"},
 	}
 
@@ -366,14 +376,14 @@ func TestDocumentListFallsBackToReadOnlyLegacyRun(t *testing.T) {
 		t.Fatalf("get legacy filter counts: total %d, err %v", filterTotal, err)
 	}
 	counts := filters["ingestion_status"].(map[string]int64)
-	wantCounts := map[string]int64{"UNSTART": 4, common.RUNNING: 2, common.STOPPED: 1, common.COMPLETED: 1, common.FAILED: 1, common.SCHEDULED: 1}
+	wantCounts := map[string]int64{"UNSTART": 4, common.RUNNING: 1, common.STOPPED: 1, common.COMPLETED: 1, common.FAILED: 3, common.SCHEDULED: 1}
 	for status, want := range wantCounts {
 		if got := counts[status]; got != want {
 			t.Errorf("filter count for %s = %d, want %d", status, got, want)
 		}
 	}
 
-	wantAscending := []string{common.COMPLETED, common.FAILED, common.RUNNING, common.RUNNING, common.SCHEDULED, common.STOPPED, "UNSTART", "UNSTART", "UNSTART", "UNSTART"}
+	wantAscending := []string{common.COMPLETED, common.FAILED, common.FAILED, common.FAILED, common.RUNNING, common.SCHEDULED, common.STOPPED, "UNSTART", "UNSTART", "UNSTART", "UNSTART"}
 	for _, desc := range []bool{false, true} {
 		documents, total, err = dao.ListByKBIDWithOptions(t.Context(), db, DocumentListOptions{
 			KbID: "kb-legacy", OrderBy: "ingestion_status", Desc: desc, Limit: len(tests),
@@ -627,6 +637,70 @@ func TestDocumentDAOGetParsingStatusByKBID(t *testing.T) {
 	}
 	if counts["cancel_count"] != 1 {
 		t.Errorf("cancel_count = %d, want 1", counts["cancel_count"])
+	}
+}
+
+// The per-dataset counts follow the status the document list shows: the latest
+// task when one exists, otherwise the legacy run column.
+func TestDocumentDAOGetParsingStatusByKBIDs(t *testing.T) {
+	db := setupDocumentTestDB(t)
+	if err := db.AutoMigrate(&entity.IngestionTask{}); err != nil {
+		t.Fatalf("migrate IngestionTask: %v", err)
+	}
+	if err := db.Exec("ALTER TABLE document ADD COLUMN run TEXT").Error; err != nil {
+		t.Fatalf("add legacy run fixture column: %v", err)
+	}
+
+	docs := []struct {
+		kbID, id, run, task string
+	}{
+		{kbID: "kb-task", id: "task-done", task: common.COMPLETED},
+		{kbID: "kb-task", id: "task-failed", task: common.FAILED},
+		{kbID: "kb-task", id: "task-created", task: common.CREATED},
+		{kbID: "kb-task", id: "task-wins-over-run", run: "3", task: common.RUNNING},
+		{kbID: "kb-legacy", id: "legacy-done-1", run: "3"},
+		{kbID: "kb-legacy", id: "legacy-done-2", run: "3"},
+		{kbID: "kb-legacy", id: "legacy-failed", run: "4"},
+		{kbID: "kb-legacy", id: "legacy-stopped", run: "2"},
+		{kbID: "kb-legacy", id: "legacy-running", run: "1"},
+		{kbID: "kb-legacy", id: "legacy-scheduled", run: "5"},
+		{kbID: "kb-legacy", id: "legacy-unstarted", run: "0"},
+		{kbID: "kb-not-requested", id: "other-done", run: "3"},
+	}
+	for _, doc := range docs {
+		if err := db.Create(&entity.Document{ID: doc.id, KbID: doc.kbID, ParserConfig: entity.JSONMap{}}).Error; err != nil {
+			t.Fatalf("create %s: %v", doc.id, err)
+		}
+		if doc.run != "" {
+			if err := db.Table("document").Where("id = ?", doc.id).UpdateColumn("run", doc.run).Error; err != nil {
+				t.Fatalf("set legacy run for %s: %v", doc.id, err)
+			}
+		}
+		if doc.task != "" {
+			if err := db.Create(&entity.IngestionTask{ID: "task-" + doc.id, DocumentID: doc.id, Status: doc.task}).Error; err != nil {
+				t.Fatalf("create task for %s: %v", doc.id, err)
+			}
+		}
+	}
+
+	got, err := NewDocumentDAO().GetParsingStatusByKBIDs(t.Context(), db, []string{"kb-task", "kb-legacy", "kb-empty"})
+	if err != nil {
+		t.Fatalf("GetParsingStatusByKBIDs failed: %v", err)
+	}
+	want := map[string]map[string]int64{
+		"kb-task":   {"unstart_count": 1, "running_count": 1, "cancel_count": 0, "done_count": 1, "fail_count": 1},
+		"kb-legacy": {"unstart_count": 1, "running_count": 0, "cancel_count": 1, "done_count": 2, "fail_count": 3},
+		"kb-empty":  {"unstart_count": 0, "running_count": 0, "cancel_count": 0, "done_count": 0, "fail_count": 0},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got counts for %d datasets, want %d: %#v", len(got), len(want), got)
+	}
+	for kbID, wantCounts := range want {
+		for field, wantCount := range wantCounts {
+			if got[kbID][field] != wantCount {
+				t.Errorf("%s %s = %d, want %d", kbID, field, got[kbID][field], wantCount)
+			}
+		}
 	}
 }
 

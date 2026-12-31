@@ -17,6 +17,7 @@
 package component
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
 
@@ -262,6 +263,73 @@ func TestDataOperations_FilterValuesTemplateRefKeepsFormatting(t *testing.T) {
 	got, _ := out["result"].([]any)
 	if len(got) != 1 {
 		t.Fatalf("expected 1 kept dict, got %d: %v", len(got), got)
+	}
+}
+
+// TestDataOperations_FilterValuesOperands: the operand matrix of a filter rule,
+// for a literal value and for a {{ref}}. 1152921504606846976 (2^60) and
+// 1152921504606847000 are different IDs with the same float64.
+func TestDataOperations_FilterValuesOperands(t *testing.T) {
+	number, bigNumber, list := float64(1234567), float64(1<<60), []any{"a", "b"}
+	for _, tc := range []struct {
+		name  string
+		field any
+		value any
+		want  bool
+	}{
+		{"number, digits", number, "1234567", true},
+		{"number, old text", number, "1.234567e+06", true},
+		{"number, other digits", number, "1234568", false},
+		{"number, number", number, number, true},
+		{"number, ref to number", number, "{{begin_0@id}}", true},
+		{"string, number", "1234567", number, true},
+		{"string, ref to number", "1234567", "{{begin_0@id}}", true},
+		{"string, text with ref to number", "ORD-1234567", "ORD-{{begin_0@id}}", true},
+		{"string, old text of number", "1.234567e+06", "1234567", false},
+		{"largest exact number, digits", float64(1<<53 - 1), "9007199254740991", true},
+		{"first inexact number, digits", float64(1 << 53), "9007199254740992", false},
+		{"big number, digits of another ID", bigNumber, "1152921504606847000", false},
+		{"big number, old text", bigNumber, "1.152921504606847e+18", true},
+		{"big number, ref to it", bigNumber, "{{begin_0@big}}", true},
+		{"string of another ID, ref to big number", "1152921504606847000", "{{begin_0@big}}", false},
+		{"json.Number of another ID, ref to big number", json.Number("1152921504606847000"), "{{begin_0@big}}", false},
+		{"json.Number, digits", json.Number("1152921504606847000"), "1152921504606847000", true},
+		{"json.Number, digits of another ID", json.Number("1152921504606847000"), "1152921504606846976", false},
+		{"bool, text", true, "True", true},
+		{"bool, ref to bool", true, "{{begin_0@flag}}", true},
+		{"list, ref to list", list, "{{begin_0@tags}}", true},
+		{"list, ref to number", list, "{{begin_0@id}}", false},
+	} {
+		operators := map[string]bool{"=": tc.want, "equals": tc.want, "≠": !tc.want, "!=": !tc.want}
+		if tc.want {
+			operators["contains"], operators["start with"], operators["end with"] = true, true, true
+		}
+		for operator, want := range operators {
+			t.Run(tc.name+" "+operator, func(t *testing.T) {
+				c, err := NewDataOperationsComponent(map[string]any{
+					"query":         []string{"cpn_0@items"},
+					"operations":    "filter_values",
+					"filter_values": []map[string]any{{"key": "k", "operator": operator, "value": tc.value}},
+				})
+				if err != nil {
+					t.Fatalf("NewDataOperationsComponent: %v", err)
+				}
+				state := canvas.NewCanvasState("run", "task")
+				state.SetVar("begin_0", "id", number)
+				state.SetVar("begin_0", "big", bigNumber)
+				state.SetVar("begin_0", "tags", list)
+				state.SetVar("begin_0", "flag", true)
+				state.SetVar("cpn_0", "items", []any{map[string]any{"k": tc.field}})
+				out, err := c.Invoke(canvas.WithState(t.Context(), state), nil, nil)
+				if err != nil {
+					t.Fatalf("Invoke: %v", err)
+				}
+				rows, _ := out["result"].([]any)
+				if got := len(rows) == 1; got != want {
+					t.Errorf("row kept = %v, want %v", got, want)
+				}
+			})
+		}
 	}
 }
 

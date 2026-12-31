@@ -29,10 +29,9 @@ import (
 	"ragflow/internal/agent/runtime"
 )
 
-// withState attaches *CanvasState to ctx. Production code uses this
-// once per run from compile.go; cross-package tests use the exported
-// WithState (state_export.go) which delegates to the same runtime
-// helper.
+// withState attaches *CanvasState to ctx for package-internal tests.
+// Cross-package callers and tests use the exported WithState (state_export.go),
+// which delegates to the same runtime.WithState helper.
 func withState(ctx context.Context, s *CanvasState) context.Context {
 	return runtime.WithState(ctx, s)
 }

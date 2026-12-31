@@ -268,6 +268,29 @@ Create an API key in the [kosa8 dashboard](https://app.kosa8.com). Each executio
 
 The settings can also come from the `KOSA8_API_KEY`, `KOSA8_API_URL`, `KOSA8_PYTHON_TEMPLATE`, `KOSA8_NODE_TEMPLATE`, `KOSA8_TIMEOUT`, and `KOSA8_ALLOW_INTERNET` environment variables when `SANDBOX_PROVIDER_TYPE=kosa8`. Keep internet access disabled unless executed code requires it. Artifacts are read through the kosa8 files API; a kosa8 host without it runs code normally but returns no artifacts. A run longer than 90 seconds on a host that cannot time a streamed command is timed with the template's `timeout` command, and fails if the template has none.
 
+## Configure Agent37
+
+Create an API key in the [Agent37 dashboard](https://www.agent37.com/dashboard/cloud/api-keys). For the service itself, see the [Agent37 documentation](https://www.agent37.com/docs). Then select **Agent37** in **Admin > Sandbox** and configure:
+
+| Setting | Required | Default | Description |
+| --- | --- | --- | --- |
+| **API Key** | Yes | — | Begins with `sk_live_`. |
+| **Template** | No | `agent37-base` | The default includes Python 3.11 and Node.js 24, with no extra Python packages. |
+| **Instance Type** | No | `default` | `default` suits most code. Use `vm` for code that needs a full virtual machine. It needs a funded Agent37 workspace. |
+| **Allow Internet Access** | No | Disabled | Enable only when required, for example to install packages. |
+| **Timeout (seconds)** | No | `30` | Range: 1–600. |
+| **Max Output Bytes** | No | `1048576` | Combined stdout and stderr. |
+| **Max Artifacts** | No | `20` | Number of returned files. |
+| **Max Artifact Bytes** | No | `10485760` | Per returned file. |
+
+RAGFlow creates one sandbox for each execution and deletes it when the run ends. Simultaneous executions use one sandbox each and count toward your workspace's [memory limit](https://www.agent37.com/docs/agents-api/billing#memory-limit).
+
+If RAGFlow stops before it deletes a sandbox, or the deletion fails, that sandbox goes to sleep after 15 idle minutes. Agent37 deletes it when it has slept for one hour. The deletion can take up to one more hour. When a deletion fails, RAGFlow logs a warning with the sandbox ID.
+
+To add Python packages, use a [custom template](https://www.agent37.com/docs/agents-api/custom-image). The template must provide `python3` for Python code, `node` for JavaScript code, `sh`, GNU coreutils, and GNU findutils.
+
+The settings can also come from the `AGENT37_API_KEY`, `AGENT37_TEMPLATE`, `AGENT37_INSTANCE_TYPE`, `AGENT37_TIMEOUT`, and `AGENT37_ALLOW_INTERNET` environment variables when `SANDBOX_PROVIDER_TYPE=agent37`, but only while no `sandbox.*` system settings exist. RAGFlow creates these at its first start with **Self-Managed** selected, so on a standard installation select Agent37 in Admin.
+
 ## Verify code execution
 
 After saving the provider:

@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import {
   useFetchNextChunkList,
   useSwitchChunk,
@@ -33,7 +49,8 @@ import { hasEditPermission } from '@/ee/utils/permission-util';
 import FileIcon from '@/components/file-icon';
 import { TruncatedText } from '@/components/truncated-text';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
+import { PageFrame } from '@/components/page-frame';
+import { CardContent } from '@/components/ui/card';
 import message from '@/components/ui/message';
 import { RAGFlowPagination } from '@/components/ui/ragflow-pagination';
 import {
@@ -293,8 +310,8 @@ function Chunk() {
   );
 
   return (
-    <main className="h-full flex flex-col">
-      <Card className="m-2.5 ml-0 flex-1 h-0 p-0 bg-transparent shadow-none flex flex-col">
+    <main className="h-full pt-2.5">
+      <PageFrame>
         <header className="flex shrink-0 items-center gap-2 p-5 border-b-0.5 border-b-border-button">
           <Button
             variant="ghost"
@@ -414,7 +431,10 @@ function Chunk() {
                         canEditDocument={canEditDocument}
                         switchChunk={handleSwitchChunk}
                         removeChunk={handleRemoveChunk}
-                        checked={selectedChunkIds.length === data.length}
+                        checked={
+                          data.length > 0 &&
+                          selectedChunkIds.length === data.length
+                        }
                         selectedChunkIds={selectedChunkIds}
                       />
                     </div>
@@ -451,7 +471,7 @@ function Chunk() {
             </ResizablePanel>
           </ResizablePanelGroup>
         </CardContent>
-      </Card>
+      </PageFrame>
 
       {chunkUpdatingVisible && (
         <CreatingModal
@@ -539,6 +559,7 @@ function ChunkVirtualList({
                 editChunk={editChunk}
                 removeChunk={removeChunk}
                 checked={selectedChunkIds.some((x) => x === item.chunk_id)}
+                selectionActive={selectedChunkIds.length > 0}
                 handleCheckboxClick={handleCheckboxClick}
                 switchChunk={switchChunk}
                 clickChunkCard={clickChunkCard}

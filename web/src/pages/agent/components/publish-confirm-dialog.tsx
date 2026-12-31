@@ -1,5 +1,22 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { RAGFlowAvatar } from '@/components/ragflow-avatar';
 import { ButtonLoading } from '@/components/ui/button';
+import { RAGFlowTooltip } from '@/components/ui/tooltip';
 import { IFlow } from '@/interfaces/database/agent';
 import { formatDate } from '@/utils/date';
 import { BookPlus } from 'lucide-react';
@@ -12,12 +29,16 @@ interface PublishConfirmDialogProps {
   agentDetail: IFlow;
   loading: boolean;
   onPublish: (alias?: string) => void;
+  disabled?: boolean;
+  disabledReason?: string;
 }
 
 export function PublishConfirmDialog({
   agentDetail,
   loading,
   onPublish,
+  disabled,
+  disabledReason,
 }: PublishConfirmDialogProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -34,15 +55,28 @@ export function PublishConfirmDialog({
     setOpen(true);
   }, []);
 
+  const triggerButton = (
+    <ButtonLoading
+      variant={'secondary'}
+      loading={loading}
+      disabled={disabled}
+      onClick={handleTriggerClick}
+    >
+      <BookPlus /> {t('flow.release')}
+    </ButtonLoading>
+  );
+
   return (
     <>
-      <ButtonLoading
-        variant={'secondary'}
-        loading={loading}
-        onClick={handleTriggerClick}
-      >
-        <BookPlus /> {t('flow.release')}
-      </ButtonLoading>
+      {disabled && disabledReason ? (
+        <RAGFlowTooltip tooltip={disabledReason} asChild>
+          <span className="inline-flex cursor-not-allowed">
+            {triggerButton}
+          </span>
+        </RAGFlowTooltip>
+      ) : (
+        triggerButton
+      )}
       <AliasFormDialog
         open={open}
         onOpenChange={setOpen}

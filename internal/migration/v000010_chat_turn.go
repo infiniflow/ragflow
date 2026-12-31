@@ -28,11 +28,8 @@ func init() {
 }
 
 func createChatTurns(ctx context.Context, db *gorm.DB) error {
-	// The request and operation IDs are case-sensitive, including in unique indexes.
-	if db.Dialector.Name() == "mysql" {
-		db = db.Set("gorm:table_options", "DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin")
-	}
-	m := db.WithContext(ctx).Migrator()
+	db = db.WithContext(ctx)
+	m := db.Migrator()
 	for _, table := range []any{&entity.ChatTurn{}, &entity.ChatTurnOperation{}} {
 		if !m.HasTable(table) {
 			if err := m.CreateTable(table); err != nil {

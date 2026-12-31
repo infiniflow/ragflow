@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package parser
@@ -24,12 +24,16 @@ import (
 	"mime/multipart"
 	"net/textproto"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf16"
 
+	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/encoding/korean"
+
+	"ragflow/internal/parser/tableutil"
 )
 
 func mustParseEML(t *testing.T, reader io.Reader, fields []string) map[string]any {
@@ -67,6 +71,91 @@ func TestEmailParserMultipartDefaultBodyType(t *testing.T) {
 				t.Errorf("body = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestEmailParserHTMLBodySelection(t *testing.T) {
+	const htmlBody = `<html><head><meta charset="windows-1252"><style>noise</style></head>` +
+		`<body><p>仓库 &amp; dispatch</p><p>Next line<br>Friday</p></body></html>`
+	for _, tc := range []struct {
+		name, plain, want string
+		fields            []string
+	}{
+		{"plain alternative", "Keep the plain body.", "Keep the plain body.", []string{"body"}},
+		{"blank alternative", " \t ", "仓库 & dispatch\nNext line\nFriday", []string{"body"}},
+		{"body not selected", "", "", []string{"subject"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			message := "Subject: Dispatch\r\nContent-Type: multipart/alternative; boundary=parts\r\n\r\n" +
+				"--parts\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n" + tc.plain + "\r\n" +
+				"--parts\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" + htmlBody + "\r\n--parts--\r\n"
+			p := NewEmailParser()
+			p.ConfigureFromSetup(map[string]any{"fields": tc.fields})
+			result := p.ParseWithResult(t.Context(), "dispatch.eml", []byte(message))
+			if result.Err != nil {
+				t.Fatal(result.Err)
+			}
+			item := result.JSON[0].ToMap()
+			if got, _ := item["text"].(string); got != tc.want {
+				t.Errorf("text = %q, want %q", got, tc.want)
+			}
+			if tc.name == "body not selected" {
+				for _, key := range []string{"text", "text_html"} {
+					if _, ok := item[key]; ok {
+						t.Errorf("unselected body field %q is present", key)
+					}
+				}
+			} else if got := item["text_html"]; got != htmlBody {
+				t.Errorf("text_html = %q, want original HTML %q", got, htmlBody)
+			}
+		})
+	}
+}
+
+func TestEmailParserHTMLTableBudget(t *testing.T) {
+	const message = "Content-Type: text/html; charset=utf-8\r\n\r\n" +
+		`<table><tr><td colspan="2" rowspan="3">A</td></tr><tr></tr></table>` +
+		`<p>Between</p><table><tr><td colspan="2"><p>B</p>` + "\n    " + `<p>C</p></td><td>D</td></tr></table>`
+	// Only two rows exist. The first merge uses exactly three extra slots.
+	p := NewEmailParser()
+	p.tableBudget = &tableutil.SpanBudget{Remaining: 3}
+	result := p.parseEmail(t.Context(), "notice.eml", []byte(message), 0)
+	if result.Err != nil {
+		t.Fatal(result.Err)
+	}
+	if len(result.JSON) != 4 || result.JSON[2].ToMap()["text"] != "Between" {
+		t.Fatalf("unexpected body order: %#v", result.JSON)
+	}
+	first := result.JSON[1].(TableItem).Table.Grid
+	if len(first) != 2 || len(first[1]) != 2 || !first[1][1].Covered {
+		t.Fatalf("merge within budget lost: %#v", first)
+	}
+	second := result.JSON[3].(TableItem).Table.Grid
+	if p.tableBudget.Simplified != 1 || len(second) != 1 || len(second[0]) != 2 ||
+		second[0][0].Text != "B\nC" || second[0][1].Text != "D" {
+		t.Fatalf("expected original cells without expansion: %#v", second)
+	}
+}
+
+func TestEmailParserHTMLBodyDecodedOnce(t *testing.T) {
+	// The XML declaration still names the source encoding after MIME
+	// decoding. It must not be applied to the resulting UTF-8 again.
+	const htmlBody = `<?xml version="1.0" encoding="iso-8859-1"?><html><body><p>café</p></body></html>`
+	raw, err := charmap.ISO8859_1.NewEncoder().Bytes([]byte(htmlBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := append([]byte("Content-Type: text/html; charset=iso-8859-1\r\n\r\n"), raw...)
+	result := NewEmailParser().ParseWithResult(t.Context(), "notice.eml", message)
+	if result.Err != nil {
+		t.Fatal(result.Err)
+	}
+	item := result.JSON[0].ToMap()
+	if got := item["text"]; got != "café" {
+		t.Errorf("text = %q, want café", got)
+	}
+	if got := item["text_html"]; got != htmlBody {
+		t.Errorf("text_html = %q, want decoded HTML %q", got, htmlBody)
 	}
 }
 
@@ -234,6 +323,58 @@ func TestEmailParser_EmlParsesAttachmentsWithEncodedNames(t *testing.T) {
 		if !strings.Contains(joined, want+" attachment text.") {
 			t.Errorf("%s attachment was not parsed; items: %q", want, texts)
 		}
+	}
+}
+
+// A file must be read whatever way its sender described it: Apple Mail marks
+// attached documents "inline", some senders write no disposition, and others
+// write a filename the mime package rejects.
+func TestEmailParser_EmlReadsFilesWithUnusualDisposition(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		headers []string
+	}{
+		{"inline", []string{`Content-Type: text/markdown; name="report.md"`, `Content-Disposition: inline; filename=report.md`}},
+		{"no disposition", []string{`Content-Type: application/octet-stream; name="report.md"`}},
+		{"unquoted name with a space", []string{`Content-Type: application/octet-stream`, `Content-Disposition: attachment; name=upload; filename=my report.md`}},
+		{"raw UTF-8 name", []string{`Content-Type: application/octet-stream`, `Content-Disposition: attachment; filename=отчёт.md; size=12`}},
+		{"unquoted name with quotes in it", []string{`Content-Type: text/plain`, `Content-Disposition: attachment; filename=Quarterly "Sales" notes.txt`}},
+		{"no disposition, unquoted name with a space", []string{`Content-Type: application/octet-stream; name=my report.md`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines := []string{
+				"From: sender@test.com",
+				"Content-Type: multipart/mixed; boundary=parts",
+				"",
+				"--parts",
+				"Content-Type: text/plain",
+				"",
+				"See the report.",
+				"--parts",
+			}
+			lines = append(lines, tc.headers...)
+			lines = append(lines, "", "Revenue grew.", "--parts",
+				"Content-Type: image/png; name=logo.png",
+				"Content-Disposition: inline; filename=logo.png",
+				"",
+				"not text",
+				"--parts--", "")
+
+			p := NewEmailParser()
+			p.ConfigureFromSetup(map[string]any{"fields": []string{"body", "attachments"}})
+			res := p.ParseWithResult(t.Context(), "message.eml", []byte(strings.Join(lines, "\r\n")))
+			if res.Err != nil {
+				t.Fatal(res.Err)
+			}
+			var texts []string
+			for _, item := range res.JSON {
+				text, _ := item.ToMap()["text"].(string)
+				texts = append(texts, text)
+			}
+			if want := []string{"See the report.", "Revenue grew."}; !slices.Equal(texts, want) {
+				t.Fatalf("texts = %q, want %q", texts, want)
+			}
+		})
 	}
 }
 
@@ -541,6 +682,11 @@ Content-Disposition: attachment; filename=notes.txt
 
 Text attachment
 --parts
+Content-Type: text/plain
+Content-Disposition: attachment; filename=my notes.txt
+
+Attachment with an unquoted name
+--parts
 Content-Type: text/html
 Content-Disposition: attachment; filename=notes.html
 
@@ -584,9 +730,9 @@ func TestEmailParser_Base64Attachment(t *testing.T) {
 	ctx := t.Context()
 	attachmentContent := "Hello! This is the decoded content of the attachment."
 	encoded := base64.StdEncoding.EncodeToString([]byte(attachmentContent))
-	// Simulate MIME line-wrapping (typically 76 chars per line).
+	// MIME ignores whitespace and other characters outside the base64 alphabet.
 	if len(encoded) > 20 {
-		encoded = encoded[:20] + "\r\n" + encoded[20:]
+		encoded = encoded[:20] + " \r\n\t!" + encoded[20:]
 	}
 
 	boundary := "attachboundary"
@@ -1232,6 +1378,8 @@ func TestEmailParser_RechunkAttachmentTextPath(t *testing.T) {
 		"attachments": []map[string]any{
 			{"filename": "note.txt", "payload": "hello from attachment"},
 			{"filename": "pic.jpg", "payload": "<binary bytes>"},
+			{"filename": "notice.eml", "payload": "Content-Type: text/html; charset=utf-8\r\n\r\n" +
+				`<table><tr><th>Depot</th></tr><tr><td>Hangzhou</td></tr></table>`},
 		},
 	}
 
@@ -1241,14 +1389,17 @@ func TestEmailParser_RechunkAttachmentTextPath(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(extra) != 1 {
-		t.Fatalf("expected 1 indexed attachment, got %d: %#v", len(extra), extra)
+	if len(extra) != 2 {
+		t.Fatalf("expected text and table attachment items, got %d: %#v", len(extra), extra)
 	}
 	if v, _ := extra[0]["text"].(string); v != "hello from attachment" {
 		t.Errorf("text = %q, want hello from attachment", v)
 	}
-	// The flat text return was removed; verify the binary attachment is not
-	// indexed as a separate text item (only the .txt attachment should appear).
+	table, ok := DocItemFromMap(extra[1]).(TableItem)
+	if !ok || table.Table == nil || len(table.Table.Grid) != 2 || table.Table.Grid[1][0].Text != "Hangzhou" {
+		t.Errorf("nested HTML email table was lost: %#v", extra[1])
+	}
+	// Binary attachments must not appear in searchable items.
 	for _, item := range extra {
 		if s, _ := item["text"].(string); strings.Contains(s, "<binary bytes>") {
 			t.Errorf("binary payload leaked into indexed text: %q", s)
@@ -1745,6 +1896,7 @@ func TestParseEML_SinglePartTransferEncoding(t *testing.T) {
 			name:     "base64 text/html",
 			headers:  "Content-Type: text/html; charset=\"utf-8\"\r\nContent-Transfer-Encoding: base64",
 			body:     htmlB64,
+			wantText: "Quarterly revenue",
 			wantHTML: html,
 		},
 		{

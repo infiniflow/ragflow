@@ -1,16 +1,18 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package component
 
@@ -25,6 +27,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"ragflow/internal/common"
 	doctype "ragflow/internal/deepdoc/parser/type"
@@ -119,7 +122,7 @@ func tenantPDFParserFixture(t *testing.T, provider string) (*gorm.DB, string, ch
 			&entity.TenantModelInstance{ID: "instance-" + inst.id, ProviderID: "provider", InstanceName: inst.id, APIKey: key, Status: "active", Extra: extra},
 			&entity.TenantModel{ID: "model-" + inst.id, ProviderID: "provider", InstanceID: "instance-" + inst.id,
 				ModelName: provider + "-model", ModelType: int(entity.ModelTypeOCR), Status: "active",
-				Extra: `{"somark_image_format":"base64","somark_enable_inline_image":false}`},
+				Extra: `{"somark_image_format":"base64","somark_enable_inline_image":false,"somark_enable_page_rotate":true}`},
 		} {
 			if err := db.Create(row).Error; err != nil {
 				t.Fatal(err)
@@ -129,8 +132,101 @@ func tenantPDFParserFixture(t *testing.T, provider string) (*gorm.DB, string, ch
 	return db, provider + "-model@b@" + provider, requests
 }
 
-func TestPDFPlainTextIgnoresXiaomiOCRLayoutReference(t *testing.T) {
-	db, composite, _ := tenantPDFParserFixture(t, "XiaomiOCR")
+func TestMonkeyOCRPDFInstance(t *testing.T) {
+	for _, provider := range []string{"MonkeyOCR", "MonkeyOCRv2"} {
+		t.Run(provider, func(t *testing.T) {
+			db, _, _ := tenantPDFParserFixture(t, provider)
+			// Stop at the HTTP boundary. Both instances must be selectable
+			// regardless of which one the provider would pick by default.
+			requests := make(chan string, 8)
+			for _, id := range []string{"a", "b"} {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					requests <- id
+					http.Error(w, "route observed", http.StatusBadRequest)
+				}))
+				t.Cleanup(server.Close)
+				if err := db.Model(&entity.TenantModelInstance{}).Where("id = ?", "instance-"+id).
+					Update("extra", fmt.Sprintf(`{"base_url":%q}`, server.URL)).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, id := range []string{"a", "b"} {
+				ref := "model-" + id
+				composite := provider + "-model@" + id + "@" + provider
+				for _, setup := range []schema.ParserSetup{
+					{keyParseMethod: strings.ToLower(provider), keyLayoutRecognizer: ref},
+					{keyParseMethod: strings.ToLower(provider), keyLayoutRecognizer: composite},
+					{keyLayoutRecognizer: ref},
+					{keyParseMethod: ref},
+					{keyParseMethod: composite},
+					{keyParseMethod: provider + "-model@a@" + provider, keyLayoutRecognizer: composite},
+				} {
+					_, handled, err := dispatchSinglePDF(t.Context(), db, "sample.pdf", []byte("pdf"), "tenant-1", setup)
+					if !handled || len(requests) != 1 {
+						t.Fatalf("%v: handled=%v, requests=%d, err=%v", setup, handled, len(requests), err)
+					}
+					if got := <-requests; got != id {
+						t.Errorf("%v: sent to instance %s, want %s", setup, got, id)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestMonkeyOCRPDFSelector(t *testing.T) {
+	for _, engine := range []string{"monkeyocr", "monkeyocrv2"} {
+		t.Run(engine, func(t *testing.T) {
+			const group = "gp-11111111111111111111111111111111"
+			setup := schema.ParserSetup{keyParseMethod: engine, keyLayoutRecognizer: group}
+			sel := selectDedicatedBackend(t.Context(), nil, "tenant-1", setup)
+			if sel == nil || sel.backend.name != engine || sel.modelRef != group {
+				t.Fatalf("group selection lost: %+v", sel)
+			}
+			setup[keyLayoutRecognizer] = []string{"bad"}
+			_, handled, err := maybeDispatchTenantPDFParser(t.Context(), nil, "sample.pdf", nil, "tenant-1", setup)
+			if !handled || err == nil {
+				t.Fatal("malformed layout_recognizer must not use the default instance")
+			}
+		})
+	}
+}
+
+func TestMonkeyOCRPDFRejectsConflictingEngine(t *testing.T) {
+	for _, tc := range []struct{ method, provider string }{
+		{"monkeyocr", "MonkeyOCRv2"},
+		{"monkeyocr", "SoMark"},
+		{"monkeyocr", "PaddleOCR"},
+		{"monkeyocrv2", "PaddleOCR"},
+		{"monkeyocr", "OvisOCR3"},
+		{"monkeyocrv2", "OvisOCR3"},
+		{"ovisocr3", "MonkeyOCR"},
+		{"ovisocr3", "MonkeyOCRv2"},
+	} {
+		t.Run(tc.method+"/"+tc.provider, func(t *testing.T) {
+			db, composite, requests := tenantPDFParserFixture(t, tc.provider)
+			for _, ref := range []string{"model-b", composite} {
+				setup := schema.ParserSetup{keyParseMethod: tc.method, keyLayoutRecognizer: ref}
+				_, handled, err := dispatchSinglePDF(t.Context(), db, "sample.pdf", []byte("pdf"), "tenant-1", setup)
+				if !handled || err == nil || len(requests) != 0 {
+					t.Fatalf("unexpected dispatch for %v: handled=%v err=%v requests=%d", setup, handled, err, len(requests))
+				}
+			}
+		})
+	}
+}
+
+func TestPDFPlainTextIgnoresPageOCRLayoutReference(t *testing.T) {
+	for _, provider := range []string{"XiaomiOCR", "OvisOCR3"} {
+		t.Run(provider, func(t *testing.T) {
+			checkPlainTextIgnoresPageOCR(t, provider)
+		})
+	}
+}
+
+func checkPlainTextIgnoresPageOCR(t *testing.T, provider string) {
+	t.Helper()
+	db, composite, _ := tenantPDFParserFixture(t, provider)
 	assertPlainText := func(t *testing.T, method, ref string) {
 		t.Helper()
 		setups := map[string]schema.ParserSetup{
@@ -161,6 +257,27 @@ func TestPDFPlainTextIgnoresXiaomiOCRLayoutReference(t *testing.T) {
 			assertPlainText(t, method, "model-b")
 		}
 	})
+}
+
+// checkSelectedInstanceRequests checks that requests carry the credentials and
+// options of instance B.
+func checkSelectedInstanceRequests(t *testing.T, provider string, requests <-chan pdfParserRequest) {
+	t.Helper()
+	if len(requests) == 0 {
+		t.Fatal("selected parser never received an HTTP request")
+	}
+	for len(requests) > 0 {
+		request := <-requests
+		if provider == "SoMark" && request.Key != "fixture-key-b" {
+			t.Fatalf("wrong SoMark instance credentials")
+		}
+		if request.Path == "/parse/async" && !strings.Contains(request.Features, `"enable_page_rotate":true`) {
+			t.Fatalf("page rotation of the selected model was not requested: %s", request.Features)
+		}
+		if provider == "OpenDataLoader" && request.Authorization != "Bearer fixture-key-b" {
+			t.Fatalf("wrong OpenDataLoader instance credentials")
+		}
+	}
 }
 
 // TestTenantPDFParserModelSelection prevents UUID and composite references from
@@ -196,35 +313,61 @@ func TestTenantPDFParserModelSelection(t *testing.T) {
 					if !reflect.DeepEqual(before, after) {
 						t.Fatal("runtime credentials/options mutated saved setup")
 					}
-					if len(requests) == 0 {
-						t.Fatal("selected parser never received an HTTP request")
-					}
-					for len(requests) > 0 {
-						request := <-requests
-						if provider == "SoMark" && request.Key != "fixture-key-b" {
-							t.Fatalf("wrong SoMark instance credentials")
-						}
-						if provider == "OpenDataLoader" && request.Authorization != "Bearer fixture-key-b" {
-							t.Fatalf("wrong OpenDataLoader instance credentials")
-						}
-					}
+					checkSelectedInstanceRequests(t, provider, requests)
 				})
 			}
 		}
 	}
 }
 
+type invalidPDFSelection struct {
+	name   string
+	mutate func(*gorm.DB) error
+	tenant string
+}
+
+func (tc invalidPDFSelection) check(t *testing.T, provider, form string, monkey bool) {
+	t.Helper()
+	db, ref, requests := tenantPDFParserFixture(t, provider)
+	if tc.mutate != nil {
+		if err := tc.mutate(db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if form == "id" {
+		ref = "model-b"
+	}
+	setup := schema.ParserSetup{keyParseMethod: ref}
+	if monkey {
+		setup = schema.ParserSetup{keyParseMethod: strings.ToLower(provider), keyLayoutRecognizer: ref}
+	}
+	_, handled, err := dispatchSinglePDF(t.Context(), db, "sample.pdf", []byte("pdf"), tc.tenant, setup)
+	if !handled || err == nil {
+		t.Fatalf("bad selection did not fail: handled=%v err=%v", handled, err)
+	}
+	if len(requests) != 0 {
+		t.Fatal("invalid selection sent a parser request")
+	}
+}
+
 // TestTenantPDFParserRejectsInvalidSelection checks real stored records; a bad
 // explicit selection must fail without an HTTP request or a different model.
 func TestTenantPDFParserRejectsInvalidSelection(t *testing.T) {
-	for _, provider := range []string{"SoMark", "OpenDataLoader"} {
-		for _, tc := range []struct {
-			name   string
-			mutate func(*gorm.DB) error
-			tenant string
-		}{
+	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("invalid selection reached fallback URL")
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	t.Cleanup(fallback.Close)
+	t.Setenv(common.EnvMonkeyOCRv2ServerURL, fallback.URL)
+	t.Setenv(common.EnvMonkeyOCRAPIServer, fallback.URL)
+	for _, provider := range []string{"SoMark", "OpenDataLoader", "MonkeyOCR", "MonkeyOCRv2"} {
+		monkey := provider == "MonkeyOCR" || provider == "MonkeyOCRv2"
+		for _, tc := range []invalidPDFSelection{
 			{"wrong-tenant", nil, "tenant-2"},
 			{"missing-tenant", nil, ""},
+			{"missing-model", func(db *gorm.DB) error {
+				return db.Where("id = ?", "model-b").Delete(&entity.TenantModel{}).Error
+			}, "tenant-1"},
 			{"disabled-model", func(db *gorm.DB) error {
 				return db.Model(&entity.TenantModel{}).Where("id = ?", "model-b").Update("status", "inactive").Error
 			}, "tenant-1"},
@@ -259,28 +402,15 @@ func TestTenantPDFParserRejectsInvalidSelection(t *testing.T) {
 				return db.Model(&entity.TenantModel{}).Where("id = ?", "model-b").Update("extra", `{"somark_enable_inline_image":"false"}`).Error
 			}, "tenant-1"},
 		} {
-			if provider == "OpenDataLoader" && (tc.name == "malformed-model-options" || tc.name == "invalid-option-type") {
-				continue // OpenDataLoader has no SoMark-specific model options.
+			if monkey && (tc.name == "malformed-key" || tc.name == "wrong-key-type") {
+				continue // A local MonkeyOCR endpoint does not require a key.
+			}
+			if provider != "SoMark" && (tc.name == "malformed-model-options" || tc.name == "invalid-option-type") {
+				continue // SoMark-specific options.
 			}
 			for _, form := range []string{"id", "composite"} {
 				t.Run(provider+"/"+tc.name+"/"+form, func(t *testing.T) {
-					db, ref, requests := tenantPDFParserFixture(t, provider)
-					if tc.mutate != nil {
-						if err := tc.mutate(db); err != nil {
-							t.Fatal(err)
-						}
-					}
-					if form == "id" {
-						ref = "model-b"
-					}
-					_, handled, err := maybeDispatchTenantPDFParser(t.Context(), db, "sample.pdf", []byte("pdf"),
-						tc.tenant, schema.ParserSetup{"parse_method": ref})
-					if !handled || err == nil {
-						t.Fatalf("bad selection did not fail: handled=%v err=%v", handled, err)
-					}
-					if len(requests) != 0 {
-						t.Fatal("invalid selection sent a parser request")
-					}
+					tc.check(t, provider, form, monkey)
 				})
 			}
 		}
@@ -641,14 +771,18 @@ func TestTenantPDFParserExplicitOptions(t *testing.T) {
 }
 
 // TestTenantPDFParserFailureDoesNotFallback returns the selected backend's
-// failure rather than silently trying another instance or a VLM.
+// failure rather than silently trying another instance or a VLM. SoMark is
+// asked again after a 503, but always the same instance.
 func TestTenantPDFParserFailureDoesNotFallback(t *testing.T) {
+	retryDelay := common.SoMarkRetryDelay
+	common.SoMarkRetryDelay = time.Millisecond
+	t.Cleanup(func() { common.SoMarkRetryDelay = retryDelay })
 	for _, provider := range []string{"SoMark", "OpenDataLoader"} {
 		t.Run(provider, func(t *testing.T) {
 			db, ref, otherRequests := tenantPDFParserFixture(t, provider)
-			calls := make(chan struct{}, 2)
+			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				calls <- struct{}{}
+				calls.Add(1)
 				w.WriteHeader(http.StatusServiceUnavailable)
 				_, _ = w.Write([]byte(`{"code":1,"message":"fixture backend unavailable"}`))
 			}))
@@ -660,8 +794,8 @@ func TestTenantPDFParserFailureDoesNotFallback(t *testing.T) {
 			}
 			_, handled, err := maybeDispatchTenantPDFParser(t.Context(), db, "sample.pdf", []byte("pdf"), "tenant-1",
 				schema.ParserSetup{"parse_method": ref})
-			if !handled || err == nil || len(calls) != 1 || len(otherRequests) != 0 {
-				t.Fatalf("selected backend failure fell back: handled=%v err=%v", handled, err)
+			if !handled || err == nil || calls.Load() == 0 || len(otherRequests) != 0 {
+				t.Fatalf("selected backend failure fell back: handled=%v err=%v calls=%d", handled, err, calls.Load())
 			}
 		})
 	}

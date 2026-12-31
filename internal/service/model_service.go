@@ -27,6 +27,7 @@ import (
 	"image/png"
 	"math"
 	"os"
+	"time"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -34,6 +35,7 @@ import (
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
+	"ragflow/internal/transaction"
 	"regexp"
 	"sort"
 	"strings"
@@ -44,6 +46,7 @@ import (
 	"golang.org/x/image/font/basicfont"
 	"golang.org/x/image/math/fixed"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // errModelConfigUnavailable marks model configuration failures that cannot be
@@ -878,6 +881,12 @@ func (m *ModelProviderService) CreateProviderInstance(ctx context.Context, provi
 		return common.CodeNotFound, fmt.Errorf("provider '%s' does not exist", providerIDOrName)
 	}
 	instanceID := common.GenerateToken()
+	apiKey, settle, err := claimSoMarkSession(ctx, provider.ProviderName, apiKey, baseURL, instanceID)
+	if err != nil {
+		return common.CodeArgumentError, err
+	}
+	created := false
+	defer func() { settle(created) }()
 
 	extra := make(map[string]string)
 	extra["region"] = region
@@ -897,7 +906,7 @@ func (m *ModelProviderService) CreateProviderInstance(ctx context.Context, provi
 		Extra:        extraStr,
 	}
 	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := m.modelInstanceDAO.Create(ctx, tx, tenantModelInstance); err != nil {
+		if err := transaction.CreateTenantModelInstance(ctx, tx, m.modelInstanceDAO, tenantModelInstance); err != nil {
 			return err
 		}
 		if err := permission.NewDatabaseChecker(tx).GrantResourceOwner(ctx, permission.ResourceRef{
@@ -910,6 +919,7 @@ func (m *ModelProviderService) CreateProviderInstance(ctx context.Context, provi
 	if err != nil {
 		return common.CodeServerError, fmt.Errorf("fail to create model instance: %w", err)
 	}
+	created = true
 
 	return common.CodeSuccess, nil
 }
@@ -984,7 +994,7 @@ func (m *ModelProviderService) CreateNameOnlyProviderInstance(ctx context.Contex
 		Extra:        "{}",
 	}
 	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := m.modelInstanceDAO.Create(ctx, tx, tenantModelInstance); err != nil {
+		if err := transaction.CreateTenantModelInstance(ctx, tx, m.modelInstanceDAO, tenantModelInstance); err != nil {
 			return err
 		}
 		return permission.NewDatabaseChecker(tx).GrantResourceOwner(ctx, permission.ResourceRef{
@@ -1125,9 +1135,7 @@ func (m *ModelProviderService) ListProviderInstances(ctx context.Context, provid
 			extraFields = make(map[string]string)
 		}
 
-		// Emit snake_case keys to match the Python
-		// list_provider_instances response shape
-		// (provider_api_service.py:563).
+		// Emit snake_case keys expected by the provider instances API contract.
 		result = append(result, map[string]interface{}{
 			"id":                  instance.ID,
 			"user_id":             provider.UserID,
@@ -1191,8 +1199,7 @@ func (m *ModelProviderService) ShowProviderInstance(ctx context.Context, provide
 		return nil, code, normalizedErr
 	}
 
-	// Parse extra fields. Mirrors Python's:
-	//   extra_fields = json.loads(instance_obj.extra) if instance_obj.extra else {}
+	// Parse extra fields JSON, defaulting to an empty map when absent.
 	var extraFields map[string]string
 	if instance.Extra != "" {
 		if err := json.Unmarshal([]byte(instance.Extra), &extraFields); err != nil {
@@ -1506,7 +1513,7 @@ func (m *ModelProviderService) updateModelVerifyResults(ctx context.Context, pro
 	return nil
 }
 
-// verifyProviderModel mirrors Python verify_api_key's model-level verification.
+// verifyProviderModel performs model-level credential verification.
 // It tries each model and returns a map of modelName → verify status
 // ("success"/"fail") so the caller can persist the results to the database.
 // A nil error means at least one model passed verification.
@@ -1519,8 +1526,7 @@ func verifyProviderModel(ctx context.Context, driver modelModule.ModelDriver, pr
 	modelVerifyResult := make(map[string]string)
 
 	// Determine which models to verify: prefer the caller-supplied modelInfo
-	// list; fall back to the full provider model catalog.  Mirrors Python’s
-	// verify_api_key ll. 656–671.
+	// list; fall back to the full provider model catalog.
 	var modelsToVerify []*modelModule.Model
 	if len(modelInfo) > 0 {
 		for _, mi := range modelInfo {
@@ -1531,8 +1537,7 @@ func verifyProviderModel(ctx context.Context, driver modelModule.ModelDriver, pr
 			modelTypes := mi.ModelTypes
 			if len(modelTypes) == 0 {
 				// When the caller didn't supply model types, infer them from the
-				// model name using the same hint heuristics as Python's
-				// OpenAIAPICompatible._infer_model_types.
+				// model name using name-based heuristics.
 				modelTypes = modelModule.InferModelTypes(modelName)
 			}
 			modelsToVerify = append(modelsToVerify, &modelModule.Model{
@@ -1545,8 +1550,7 @@ func verifyProviderModel(ctx context.Context, driver modelModule.ModelDriver, pr
 	}
 
 	if len(modelsToVerify) == 0 {
-		// Third fallback: try to fetch remote models via the provider's API,
-		// mirroring Python's get_model_list() fallback in verify_api_key.
+		// Third fallback: fetch remote models via the provider's API.
 		remoteModels, listErr := driver.ListModels(ctx, apiConfig)
 		if listErr == nil {
 			for _, rm := range remoteModels {
@@ -1601,7 +1605,7 @@ func verifyProviderModel(ctx context.Context, driver modelModule.ModelDriver, pr
 			case "chat", "vlm", "vision", "image2text":
 				msg := []modelModule.Message{{Role: "user", Content: "Hi"}}
 				chatModel := modelModule.NewChatModel(driver, &modelName, apiConfig)
-				_, err = chatModel.ChatWithMessages(ctx, msg, nil, nil)
+				_, err = chatModel.ChatWithMessages(ctx, msg, nil, nil, modelModule.ModelCallTaskModelVerification)
 			case "embedding":
 				// Provider discovery can return models without catalog limits. Apply
 				// the strict validator whenever the model has the metadata required
@@ -1619,7 +1623,7 @@ func verifyProviderModel(ctx context.Context, driver modelModule.ModelDriver, pr
 						maxTokens = *model.MaxTokens
 					}
 					embeddingModel := modelModule.NewEmbeddingModel(driver, &modelName, apiConfig, maxTokens)
-					_, err = embeddingModel.Embed(ctx, modelModule.EmbedRequest{Texts: []string{"test"}}, nil, nil)
+					_, err = embeddingModel.Embed(ctx, modelModule.EmbedRequest{Texts: []string{"test"}}, nil, nil, modelModule.ModelCallTaskModelVerification)
 				}
 			case "rerank":
 				rerankRequest := modelModule.RerankRequest{
@@ -1718,8 +1722,7 @@ func extractAPIErrorMessage(err error) error {
 }
 
 // generateTestWAV creates a minimal silent WAV (16-bit mono PCM, 0.5 second,
-// 16000 Hz sample rate) as a byte slice. Mirrors Python
-// sequence2txt_model.py's _generate_test_wav: pure stdlib, no dependencies.
+// 16000 Hz sample rate) as a byte slice using pure stdlib with no dependencies.
 func generateTestWAV() []byte {
 	const (
 		sampleRate      = 16000
@@ -1755,8 +1758,7 @@ func generateTestWAV() []byte {
 	return buf
 }
 
-// verifyASRModel mirrors Python sequence2txt_model.py's check_available:
-// generates a minimal test WAV, writes it to a temp file, calls
+// verifyASRModel generates a minimal test WAV, writes it to a temp file, calls
 // TranscribeAudio, and checks the result for errors.
 func verifyASRModel(ctx context.Context, driver modelModule.ModelDriver, modelName string, apiConfig *modelModule.APIConfig) error {
 	wavData := generateTestWAV()
@@ -1800,6 +1802,11 @@ func verifyOCRModel(ctx context.Context, driver modelModule.ModelDriver, modelNa
 // asks nothing else.
 const decisionProbeQuestionID = "verification"
 
+// decisionProbeChoiceID names the choice question the capability probe sends.
+// Its answer is discarded: the probe only asks whether the endpoint accepts the
+// question shape memory consolidation depends on.
+const decisionProbeChoiceID = "verification_choice"
+
 // verifyDecisionModel asks the decision endpoint the verification question.
 //
 // It goes through Decide rather than CheckConnection: CheckConnection is the
@@ -1812,6 +1819,28 @@ const decisionProbeQuestionID = "verification"
 // so a deployment that answers verification answers the real thing too. Only the
 // instructions are synthetic, and deliberately so: no calibration depends on
 // them, which keeps the request cheap and independent of the judge's phrasing.
+// decisionUsageForContext builds an attributed usage for direct Decide calls
+// that bypass the model factory (no factory/model info, hence no usage template
+// to inherit identity from). Attribution comes from the active context instead.
+// Callers issuing multiple Decide calls should invoke this per call so the
+// async usage collector never sees a shared, mutated pointer.
+func decisionUsageForContext(ctx context.Context, modelName string, apiConfig *modelModule.APIConfig) *common.ModelUsage {
+	userID := permission.UserIDFromContext(ctx)
+	apiKey := ""
+	if apiConfig != nil && apiConfig.ApiKey != nil {
+		apiKey = *apiConfig.ApiKey
+	}
+	return &common.ModelUsage{
+		UserID:    userID,
+		TenantID:  permission.TenantIDFromContext(ctx),
+		UserEmail: userEmailForUsage(ctx, userID),
+		APIKey:    apiKey,
+		ModelName: modelName,
+		Type:      "decision",
+		StartAt:   time.Now(),
+	}
+}
+
 func verifyDecisionModel(ctx context.Context, driver modelModule.ModelDriver, modelName string, apiConfig *modelModule.APIConfig) error {
 	request := &modelModule.DecideRequest{
 		State: map[string]string{"passage": ""},
@@ -1819,7 +1848,7 @@ func verifyDecisionModel(ctx context.Context, driver modelModule.ModelDriver, mo
 			decisionProbeQuestionID: modelModule.Noul{Instructions: "Is this passage relevant to the query?"},
 		},
 	}
-	response, err := driver.Decide(ctx, &modelName, request, apiConfig, nil)
+	response, err := driver.Decide(ctx, &modelName, request, apiConfig, decisionUsageForContext(ctx, modelName, apiConfig))
 	if err != nil {
 		return err
 	}
@@ -1829,6 +1858,28 @@ func verifyDecisionModel(ctx context.Context, driver modelModule.ModelDriver, mo
 	answer, ok := response.Answers[decisionProbeQuestionID]
 	if !ok || answer.Type != "noul" || answer.Noul == nil || math.IsNaN(*answer.Noul) || math.IsInf(*answer.Noul, 0) || *answer.Noul < 0 || *answer.Noul > 1 {
 		return fmt.Errorf("decision model returned no valid verification probability")
+	}
+	// Choice is asked as a second, non-fatal probe: memory consolidation routes
+	// on choice labels, and a deployment whose endpoint answers only noul has to
+	// know that before a consolidation pass discovers it. It is not fatal because
+	// retrieval judging only uses noul, so a noul-only endpoint is still a usable
+	// decision model.
+	choiceRequest := &modelModule.DecideRequest{
+		State: map[string]string{"passage": ""},
+		Questions: map[string]modelModule.Question{
+			decisionProbeChoiceID: modelModule.Choice{
+				Instructions: "Which relation does the passage have to the query?",
+				Criteria: map[string]string{
+					"relevant":   "The passage answers the query.",
+					"irrelevant": "The passage does not answer the query.",
+				},
+			},
+		},
+	}
+	if _, err := driver.Decide(ctx, &modelName, choiceRequest, apiConfig, decisionUsageForContext(ctx, modelName, apiConfig)); err != nil {
+		common.Info("decision model verified for noul only; choice questions are unavailable, so memory consolidation triage stays off",
+			zap.String("model", modelName), zap.Error(err))
+		return nil
 	}
 	return nil
 }
@@ -2054,7 +2105,7 @@ func (m *ModelProviderService) ListModelsForUserInTenant(ctx context.Context, re
 	} else {
 		targetRecords = modelRecords
 	}
-	// Build model rank map from factory catalog (mirrors Python's model_rank_map).
+	// Build model rank map from factory catalog.
 	modelRankMap := make(map[string]int) // key: "providerName@modelName"
 	factoryRankMapping := make(map[string]int)
 	for i := range providerManager.Providers {
@@ -2097,7 +2148,7 @@ func (m *ModelProviderService) ListModelsForUserInTenant(ctx context.Context, re
 		})
 	}
 
-	// Add TEI Builtin embedding model if configured (mirrors Python).
+	// Add TEI Builtin embedding model if configured.
 	composeProfiles := common.GetEnv(common.EnvComposeProfiles)
 	teiModel := common.GetEnv(common.EnvTEIModel)
 	if strings.Contains(composeProfiles, "tei-") && teiModel != "" {
@@ -2197,6 +2248,93 @@ func (m *ModelProviderService) resolveModelListTenant(ctx context.Context, reque
 	return tenant, common.CodeSuccess, nil
 }
 
+// instanceChange is what a save changes on the row of an instance. An empty
+// field leaves the saved value as it is.
+type instanceChange struct {
+	providerName, instanceName string
+	apiKey                     json.RawMessage
+	clearAPIKey                bool
+	baseURL, region            string
+}
+
+// credential returns the API key to save over existing. Empty or omitted
+// credentials keep the existing value; clearAPIKey explicitly clears the stored
+// credentials. Structured credential objects merge non-empty submitted fields
+// into the saved config.
+func (c *instanceChange) credential(existing string) (string, error) {
+	credential := existing
+	if c.clearAPIKey || len(bytes.TrimSpace(c.apiKey)) > 0 {
+		merged, err := mergeProviderAPIKey(existing, c.apiKey, c.clearAPIKey)
+		if err != nil {
+			return "", err
+		}
+		credential = merged
+	}
+	// Only the server stores a sign-in. A user who could choose its id would keep
+	// the use of any later sign-in on this instance.
+	if credential != existing && strings.HasPrefix(credential, common.SoMarkSessionPrefix) {
+		return "", errors.New("a SoMark sign-in cannot be entered as an API key")
+	}
+	return soMarkCredentialFor(c.providerName, c.baseURL, credential)
+}
+
+// extra returns existing with the submitted fields; the others are preserved.
+func (c *instanceChange) extra(existing string) (string, error) {
+	merged := make(map[string]interface{})
+	if existing != "" {
+		if err := json.Unmarshal([]byte(existing), &merged); err != nil {
+			return "", err
+		}
+	}
+	if c.baseURL != "" {
+		merged["base_url"] = c.baseURL
+	}
+	if c.region != "" {
+		merged["region"] = c.region
+	}
+	encoded, err := json.Marshal(merged)
+	return string(encoded), err
+}
+
+// saveInstanceChange updates the row of instance. It reads the row again under a
+// lock: a SoMark sign-in may have been stored or renewed since instance was read.
+func (m *ModelProviderService) saveInstanceChange(ctx context.Context, instance *entity.TenantModelInstance, change instanceChange) (common.ErrorCode, error) {
+	code := common.CodeServerError
+	err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var current entity.TenantModelInstance
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&current, "id = ?", instance.ID).Error; err != nil {
+			return err
+		}
+		credential, err := change.credential(current.APIKey)
+		if err != nil {
+			code = common.CodeBadRequest
+			return err
+		}
+		extra, err := change.extra(current.Extra)
+		if err != nil {
+			return err
+		}
+		updates := map[string]interface{}{"extra": extra}
+		if credential != current.APIKey {
+			updates["api_key"] = credential
+		}
+		if change.instanceName != "" && change.instanceName != current.InstanceName {
+			updates["instance_name"] = change.instanceName
+		}
+		if err := m.modelInstanceDAO.UpdateByID(ctx, tx, instance.ID, updates); err != nil {
+			return fmt.Errorf("fail to update instance: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return code, err
+	}
+	if change.instanceName != "" {
+		instance.InstanceName = change.instanceName
+	}
+	return common.CodeSuccess, nil
+}
+
 func (m *ModelProviderService) AlterProviderInstance(ctx context.Context, providerIDOrName, instanceIDOrName, newInstanceName string, apiKey json.RawMessage, clearAPIKey bool, baseURL, region string, modelInfo []CreateInstanceModelInfo) (common.ErrorCode, error) {
 	baseURL = strings.TrimSpace(baseURL)
 	region = strings.TrimSpace(region)
@@ -2276,46 +2414,11 @@ func (m *ModelProviderService) AlterProviderInstance(ctx context.Context, provid
 		}
 	}
 
-	// Update instance record. Empty or omitted credentials keep the existing
-	// value; clear_api_key explicitly clears the stored credentials. Structured
-	// credential objects merge non-empty submitted fields into the saved config.
-	instanceUpdates := make(map[string]interface{})
-	if clearAPIKey || len(bytes.TrimSpace(apiKey)) > 0 {
-		updatedAPIKey, mergeErr := mergeProviderAPIKey(instance.APIKey, apiKey, clearAPIKey)
-		if mergeErr != nil {
-			return common.CodeBadRequest, mergeErr
-		}
-		instanceUpdates["api_key"] = updatedAPIKey
-	}
-	if newInstanceName != "" && newInstanceName != instance.InstanceName {
-		instanceUpdates["instance_name"] = newInstanceName
-		instance.InstanceName = newInstanceName
-	}
-
-	extraFields := make(map[string]interface{})
-	if baseURL != "" {
-		extraFields["base_url"] = baseURL
-	}
-	if region != "" {
-		extraFields["region"] = region
-	}
-	// Preserve existing extra fields not overwritten.
-	existingExtra := make(map[string]interface{})
-	if instance.Extra != "" {
-		if err = json.Unmarshal([]byte(instance.Extra), &existingExtra); err != nil {
-			return common.CodeServerError, err
-		}
-	}
-	for k, v := range extraFields {
-		existingExtra[k] = v
-	}
-	extraBytes, err := json.Marshal(existingExtra)
-	if err != nil {
-		return common.CodeServerError, err
-	}
-	instanceUpdates["extra"] = string(extraBytes)
-	if err = m.modelInstanceDAO.UpdateByID(ctx, dao.DB, instance.ID, instanceUpdates); err != nil {
-		return common.CodeServerError, fmt.Errorf("fail to update instance: %w", err)
+	if code, err := m.saveInstanceChange(ctx, instance, instanceChange{
+		providerName: providerName, instanceName: newInstanceName,
+		apiKey: apiKey, clearAPIKey: clearAPIKey, baseURL: baseURL, region: region,
+	}); err != nil {
+		return code, err
 	}
 
 	// Upsert models: add new ones, update existing ones, inactivate ones no longer selected.
@@ -2364,7 +2467,7 @@ func (m *ModelProviderService) AlterProviderInstance(ctx context.Context, provid
 				if mdl.MaxTokens > 0 {
 					mergedExtra["max_tokens"] = mdl.MaxTokens
 				}
-				extraBytes, _ = json.Marshal(mergedExtra)
+				extraBytes, _ := json.Marshal(mergedExtra)
 				updates["extra"] = string(extraBytes)
 				if !strings.EqualFold(existingMdl.Status, "active") {
 					updates["status"] = "active"
@@ -2405,8 +2508,8 @@ func (m *ModelProviderService) DropProviderInstances(ctx context.Context, provid
 	}
 
 	// First pass: resolve all instance IDs and collect not-found instances.
-	// Mirrors Python's drop_provider_instances which returns error immediately
-	// if any instance does not exist, without performing partial deletion.
+	// Return an error immediately if any instance does not exist, without
+	// performing partial deletion.
 	notExistInstances := make([]string, 0)
 	instanceIDs := make([]string, 0, len(instanceIDOrNames))
 	for _, idOrName := range instanceIDOrNames {
@@ -2451,8 +2554,6 @@ func (m *ModelProviderService) DropProviderInstances(ctx context.Context, provid
 	}
 
 	// Second pass: delete models and instances by IDs atomically.
-	// Mirrors Python's: delete_models_by_instance_ids(instance_ids)
-	//                   TenantModelInstanceService.delete_by_ids(instance_ids)
 	// Both deletes share one transaction so a failure of the instance delete
 	// cannot leave the tenant models already removed (partial deletion).
 	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -2973,8 +3074,8 @@ func (m *ModelProviderService) AddModel(ctx context.Context, request *AddModelRe
 		existing = obj
 	}
 
-	// Compute model type bitmask. Matches Python's calculate_model_type:
-	// empty and unrecognized type names are ignored, not rejected.
+	// Compute model type bitmask: empty and unrecognized type names are
+	// ignored rather than rejected.
 	combinedType := entity.ModelType(0)
 	for _, rawType := range request.ModelTypes {
 		mt := strings.TrimSpace(rawType)
@@ -2989,12 +3090,12 @@ func (m *ModelProviderService) AddModel(ctx context.Context, request *AddModelRe
 		maxTokens = 8192
 	}
 
-	// Build extra fields. Mirrors Python's add_model_to_instance.
+	// Build extra fields for the new model row.
 	extraFields := map[string]interface{}{
 		"max_tokens": maxTokens,
 	}
 
-	// Look up factory info to populate is_tools and thinking (matches Python).
+	// Look up factory info to populate is_tools and thinking.
 	targetProvider := dao.GetModelProviderManager().FindProvider(provider.ProviderName)
 	if targetProvider != nil {
 		targetModel := dao.GetModelProviderManager().FindModel(targetProvider, modelName)

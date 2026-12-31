@@ -49,3 +49,17 @@ func StartUIServer(_ context.Context, arguments *bootstrap.ServerArgs) error {
 func RegisterSettingsFlag(*kingpin.Application, *bootstrap.ServerArgs) {}
 
 func PrintSettingsFlagHelp() {}
+
+// SetDesktopShutdownCancel is a no-op on the server build: server shutdown is
+// driven by its own signal and admin lifecycle, not a desktop endpoint.
+func SetDesktopShutdownCancel(context.CancelFunc) {}
+
+// ReportDesktopStartupError is a no-op on the server build.
+func ReportDesktopStartupError(*bootstrap.ServerArgs, error) {}
+
+// RemoveOwnDaemonRuntime is a no-op on the server build: servers do not publish
+// a desktop daemon runtime file.
+func RemoveOwnDaemonRuntime() {}
+
+// EnsureLocalSourceTables is a no-op on the server build.
+func EnsureLocalSourceTables(context.Context) error { return nil }

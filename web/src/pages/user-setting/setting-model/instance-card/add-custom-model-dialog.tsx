@@ -148,7 +148,7 @@ export const AddCustomModelDialog = ({
           hideLabel: true,
           schema: z.any().optional(),
           render: () => (
-            <div className="text-sm font-semibold text-muted-foreground border-b pb-1 mt-4">
+            <div className="text-sm font-semibold text-text-secondary border-b pb-1 mt-4">
               {field.label}
             </div>
           ),

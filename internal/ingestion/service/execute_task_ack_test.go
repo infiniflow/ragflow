@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package service
 
 import (
@@ -26,6 +42,7 @@ import (
 // that the heartbeat must be stopped and waited on before settling.
 type fakeTaskHandle struct {
 	msg        common.TaskMessage
+	last       bool
 	acks       atomic.Int64
 	nacks      atomic.Int64
 	inProgress atomic.Int64
@@ -37,6 +54,7 @@ type fakeTaskHandle struct {
 
 func (f *fakeTaskHandle) GetMessage() common.TaskMessage { return f.msg }
 func (f *fakeTaskHandle) Subject() string                { return "" }
+func (f *fakeTaskHandle) LastDelivery() bool             { return f.last }
 
 func (f *fakeTaskHandle) Ack() error {
 	f.mu.Lock()

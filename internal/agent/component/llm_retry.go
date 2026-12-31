@@ -17,24 +17,13 @@
 // Package component — retry decorator for ChatInvoker.
 //
 // retryInvoker wraps any ChatInvoker and retries it on error with
-// exponential backoff. It mirrors Python's
-//
-//	for attempt in range(max_retries + 1):
-//	    try: return self._chat(...)
-//	    except: time.sleep(delay * 2 ** attempt)
-//
-// semantics from agent/component/llm.py (the actual loop is hidden
-// inside LLMBundle / Base._chat; for the Go port we implement it
-// directly at the ChatInvoker boundary so every chat path
-// — LLMComponent, Agent component, citation grounding — benefits
-// without touching the call sites).
+// exponential backoff (attempt delay = initialDelay * 2^attempt) at the
+// ChatInvoker boundary so every chat path — LLMComponent, Agent
+// component, citation grounding — benefits without touching call sites.
 //
 // Defaults (set by getDefaultChatInvoker): 3 retries, 2s initial
-// delay. The defaults match LLMParam's zero-value semantics: a
-// caller who leaves both fields unset still gets retries, mirroring
-// Python's LLMBundle max_retries=5 / base_delay=2.0 closely enough
-// for the Go port (we use 3/2s to keep tests snappy; per-call
-// overrides flow through LLMComponent.Invoke).
+// delay. A caller who leaves both fields unset still gets retries, and
+// per-call overrides flow through LLMComponent.Invoke.
 package component
 
 import (
@@ -80,13 +69,13 @@ func (r *retryInvoker) Unwrap() ChatInvoker {
 }
 
 // retryInvokerBackoff is the default backoff used when the param
-// leaves DelayAfterError at its zero value. Matches Python's
-// LLM_BASE_DELAY=2.0.
+// leaves DelayAfterError at its zero value.
 const retryInvokerBackoff = 2 * time.Second
 
-// retryInvokerDefaultRetries matches Python's LLMBundle default of
-// 5, but the Go port uses 3 to keep the test suite fast while still
-// demonstrating the loop. Users override via LLMParam.MaxRetries.
+// retryInvokerDefaultRetries is the default retry count used when
+// LLMParam.MaxRetries is left unset (3 keeps the test suite fast while
+// still protecting transient failures). Users override via
+// LLMParam.MaxRetries.
 const retryInvokerDefaultRetries = 3
 
 // newRetryInvoker wraps inner in a retry loop with the given

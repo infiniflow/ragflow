@@ -38,6 +38,7 @@ import (
 	"ragflow/internal/ingestion/component"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/ingestion/task/indexdoc"
+	"ragflow/internal/ingestion/testutil"
 	parserlib "ragflow/internal/parser/parser"
 	"ragflow/internal/parser/tableutil"
 )
@@ -285,6 +286,7 @@ func TestGeneralStrategyForFileType(t *testing.T) {
 		{"xls", generalStrategySpreadsheet},
 		{"xlsx", generalStrategySpreadsheet},
 		{"csv", generalStrategySpreadsheet},
+		{"tsv", generalStrategySpreadsheet},
 		{"txt", generalStrategyText},
 		{"other", generalStrategyText},
 	}
@@ -292,6 +294,9 @@ func TestGeneralStrategyForFileType(t *testing.T) {
 		t.Run(test.fileType, func(t *testing.T) {
 			if got := generalStrategyForFileType(test.fileType); got != test.want {
 				t.Errorf("generalStrategyForFileType(%q) = %v, want %v", test.fileType, got, test.want)
+			}
+			if test.want == generalStrategySpreadsheet && !isKnownGeneralFileType(test.fileType) {
+				t.Errorf("spreadsheet type %q was reported as unknown", test.fileType)
 			}
 		})
 	}
@@ -947,6 +952,39 @@ func TestGeneralMediaContextSeparatesAdjacentSourceUnits(t *testing.T) {
 	}
 }
 
+func BenchmarkGeneralChunkerDOCXRecords(b *testing.B) {
+	component, err := NewGeneralChunker(map[string]any{"delimiters": []string{"`Section:`"}})
+	if err != nil {
+		b.Fatal(err)
+	}
+	for _, size := range []int{4, 10, 100, 1000} {
+		b.Run(fmt.Sprintf("paragraphs_%d", size), func(b *testing.B) {
+			var items []map[string]any
+			for i := range 1000 {
+				text := fmt.Sprintf("Paragraph %d describes the requirements for processing the next application.", i)
+				if i%size == 0 {
+					text = "Section: " + text
+				}
+				items = append(items, map[string]any{"text": text, "doc_type_kwd": "text"})
+			}
+			input := map[string]any{
+				"name": "manual.docx", "file_type": "docx", "output_format": "json",
+				"json": parserlib.MapsToItems(items),
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				out, err := component.Invoke(b.Context(), nil, input)
+				if err != nil {
+					b.Fatal(err)
+				}
+				if got := len(out["chunks"].([]map[string]any)); got != 1000/size {
+					b.Fatalf("got %d chunks, want %d", got, 1000/size)
+				}
+			}
+		})
+	}
+}
+
 func TestGeneralChunkerDOCXCustomDelimiterGroupsMultiParagraphRecords(t *testing.T) {
 	component, err := NewGeneralChunker(map[string]any{
 		"chunk_token_size": 512,
@@ -1008,6 +1046,37 @@ func TestGeneralChunkerDOCXGroupsParagraphsBeforeFirstCustomDelimiter(t *testing
 	}
 	if got, want := outputTexts(t, out), []string{"前言一\n前言二", "Q1\n答：A1"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("chunks = %q, want %q", got, want)
+	}
+}
+
+func TestGeneralChunkerDOCXPreservesInlineFigureAcrossParagraphs(t *testing.T) {
+	chunker, err := NewGeneralChunker(map[string]any{
+		"delimiters":            []string{"`Section:`"},
+		schema.ImageStrategyKey: schema.ImageReferences,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := component.WithImageUploadRun(t.Context(), &component.ImageUploadRun{})
+	out, err := chunker.Invoke(ctx, nil, map[string]any{
+		"name": "document.docx", "file_type": "docx",
+		"json": []map[string]any{
+			{"text": "Section: 前言"},
+			{"text": "Section: 标题"},
+			{"text": "图前图后"},
+			{"doc_type_kwd": "image", "image": pngBase64, "text_offset": 2},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunks := outputChunks(t, out)
+	if len(chunks) != 2 || chunks[1]["text"] != "标题\n图前图后" {
+		t.Fatalf("unexpected chunks: %v", chunks)
+	}
+	figures, _ := chunks[1][schema.ChunkFiguresKey].([]schema.ChunkFigure)
+	if len(figures) != 1 || figures[0].Offset != 5 {
+		t.Fatalf("want one figure after %q, got %+v", "标题\n图前", figures)
 	}
 }
 
@@ -1490,7 +1559,7 @@ func TestGeneralChunkerMediaContextReachesChunkIDAndIndexContent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	chunks := indexdoc.NormalizeChunks(out)
+	chunks := testutil.NormalizeChunks(t, out)
 	if _, err := indexdoc.ProcessChunksForPipeline(chunks, "doc-1", "document.docx", time.Now()); err != nil {
 		t.Fatalf("ProcessChunksForPipeline: %v", err)
 	}

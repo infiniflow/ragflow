@@ -1,32 +1,33 @@
-//go:build cgo
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
-//
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-//
-//     http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//go:build cgo
 
 package decisionhead
 
 // session.go runs the decision-head ONNX graph in-process. It owns three things the
 // rest of the package must not reimplement: the process-global ONNX Runtime
 // environment, the single-flight gate (see `single`), and the tensor plumbing
-// between a Sequence and the model's fixed I/O contract
-// (DEPLOY_CONTRACT.md §四).
+// between a Sequence and the model's fixed I/O contract.
 //
 // The graph is 5-in/2-out: input_ids, attention_mask, marker_pos, marker_mask
 // and qtype in; logits and act_probs out. Only `logits` is trained and read.
 // `act_probs` is requested because the graph emits it, and dropped on the floor
-// because its head was never supervised (§五) — surfacing it would invite a
-// caller to route on random numbers.
+// because its head was never supervised — surfacing it would invite a caller to
+// route on random numbers.
 //
 // The package imports onnxruntime_go (cgo), so this file is gated the same way
 // as the DeepDoc native backend; every build and test path in build.sh passes

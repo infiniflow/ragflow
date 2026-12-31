@@ -1,5 +1,3 @@
-//go:build !desktop
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -16,17 +14,16 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 // Gap C — `GET /api/v1/agents/<canvas_id>/components/<component_id>/input-form`.
 // Gap D — `POST /api/v1/agents/<canvas_id>/components/<component_id>/debug`.
 //
 // Both endpoints introspect the user_canvas DSL via
 // internal/agent/dsl helpers and, for debug only, construct a runtime
-// component via the production factory. The python reference uses
-// @_require_canvas_access_sync/_async decorators which return
-// OPERATING_ERROR (103) with the python permission message; we
-// inline the check here via loader.LoadCanvasByID and surface the
-// same envelope (CodeOperatingError + canvasNoAccessMessage) so
-// existing clients can pattern-match the response.
+// component via the production factory. Missing or inaccessible canvases
+// return CodeOperatingError (103) with canvasNoAccessMessage so callers
+// receive a consistent access-denied envelope.
 
 package handler
 
@@ -36,6 +33,7 @@ import (
 	"errors"
 	"fmt"
 	"ragflow/internal/license"
+	"ragflow/internal/permission"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -81,8 +79,6 @@ func (h *AgentHandler) GetComponentInputForm(c *gin.Context) {
 // It first tries the params.inputs stored in the DSL; if the component
 // does not define one (e.g. Agent components that generate it dynamically),
 // it instantiates the runtime component and calls its GetInputForm method.
-// This mirrors Python's Canvas.get_component_input_form which invokes the
-// component's own get_input_form when the static field is absent.
 func (h *AgentHandler) componentInputForm(ctx context.Context, dslMap map[string]any, componentID string) (map[string]any, error) {
 	form, err := dsl.ExtractComponentInputForm(dslMap, componentID)
 	if err == nil {
@@ -117,6 +113,7 @@ func (h *AgentHandler) componentInputForm(ctx context.Context, dslMap map[string
 // Agent debug requires read access. include_model_inputs adds request-local
 // model-input diagnostics without requiring write access.
 func (h *AgentHandler) DebugComponent(c *gin.Context) {
+	c.Request = c.Request.WithContext(permission.NewBotExecutionContext(c.Request.Context()))
 	common.StartOperationLog(c, "request_agent_component_debug")
 	defer common.FinishOperationLog(c)
 
@@ -168,12 +165,25 @@ func (h *AgentHandler) DebugComponent(c *gin.Context) {
 		return
 	}
 
+	if cv.CanvasCategory == "agent_canvas" {
+		ctx, err := permission.AdmitBotExecution(c.Request.Context(), dao.DB, permission.ResourceRef{Kind: permission.ResourceKindCanvas, ID: canvasID})
+		if err != nil {
+			respondCodedError(c, err)
+			return
+		}
+		c.Request = c.Request.WithContext(ctx)
+	}
+
 	name, err := dsl.ExtractComponentName(cv.DSL, componentID)
 	if err != nil {
 		mapDSLError(c, componentID, err)
 		return
 	}
-	dslParams, _ := dsl.ExtractComponentParams(cv.DSL, componentID)
+	dslParams, err := dsl.ExtractComponentParams(cv.DSL, componentID)
+	if err != nil {
+		mapDSLError(c, componentID, err)
+		return
+	}
 
 	// Build the Invoke inputs map by flattening the request body's
 	// {param: {value: ...}} shape into {param: value}.
@@ -213,9 +223,6 @@ func (h *AgentHandler) DebugComponent(c *gin.Context) {
 		}
 	}
 
-	// D4: skip set_debug_inputs (python-only LLM debug hook). The
-	// raw Invoke already supports the same inputs.
-	//
 	// Begin (and other stateful components) reads a *CanvasState
 	// from the request context. We attach a fresh one here so
 	// debug works on a single component without standing up the
@@ -226,8 +233,7 @@ func (h *AgentHandler) DebugComponent(c *gin.Context) {
 	// authorize against it (e.g. knowledge retrieval) and components that
 	// resolve LLM credentials from the tenant tables (e.g. AgentComponent)
 	// behave in single-component debug mode exactly as they do in a real
-	// run. Mirrors Python's @add_tenant_id_to_kwargs decorator and keeps the
-	// two paths from drifting. The request body must not override either key.
+	// run. The request body must not override either key.
 	//
 	// Also seed cpnID@param inputs into state.Outputs so a single-component
 	// debug can resolve the {{cpn@param}} references its prompt/template
@@ -280,7 +286,7 @@ func (h *AgentHandler) DebugComponent(c *gin.Context) {
 // Centralised so both handlers return consistent error shapes. The
 // default arm surfaces unknown errors as 500 (server error) so a
 // future unmapped dsl sentinel doesn't silently masquerade as a
-// user-data problem (code-review MEDIUM).
+// user-data problem.
 func mapDSLError(c *gin.Context, componentID string, err error) {
 	switch {
 	case errors.Is(err, dsl.ErrComponentNotFound):

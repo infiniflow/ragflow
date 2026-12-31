@@ -591,7 +591,7 @@ func TestContextualTextConcatenatesMediaContext(t *testing.T) {
 // helpers
 // ---------------------------------------------------------------------------
 
-func TestFlattenLegacyParserSetups(t *testing.T) {
+func TestNormalizeParserSetups(t *testing.T) {
 	cases := []struct {
 		name   string
 		params map[string]any
@@ -648,9 +648,9 @@ func TestFlattenLegacyParserSetups(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := FlattenLegacyParserSetups(tc.params)
+			got := NormalizeParserSetups(tc.params)
 			if !reflect.DeepEqual(got, tc.want) {
-				t.Errorf("FlattenLegacyParserSetups() = %#v, want %#v", got, tc.want)
+				t.Errorf("NormalizeParserSetups() = %#v, want %#v", got, tc.want)
 			}
 		})
 	}

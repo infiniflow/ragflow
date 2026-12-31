@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 // Command machorename rewrites symbol names inside a Mach-O static archive.
 //
 // It is the macOS stand-in for `objcopy --redefine-syms`, which the build needs
@@ -378,6 +394,14 @@ func thinSymtab(obj []byte) (symtabInfo, error) {
 	return st, nil
 }
 
+// Cut at the NUL before converting to a string. Copying the rest of the
+// string table for each symbol is quadratic, and listing keeps those copies
+// alive until the whole archive has been read.
+func symbolName(table []byte, offset uint32) []byte {
+	name, _, _ := bytes.Cut(table[offset:], []byte{0})
+	return name
+}
+
 // objectSymbols lists the symbols one object defines and exports (defined,
 // external, not a debug entry).
 func objectSymbols(obj []byte) ([]string, error) {
@@ -403,8 +427,7 @@ func objectSymbols(obj []byte) ([]string, error) {
 		if strx >= st.strsize {
 			continue
 		}
-		name, _, _ := strings.Cut(string(strtab[strx:]), "\x00")
-		names = append(names, name)
+		names = append(names, string(symbolName(strtab, strx)))
 	}
 	return names, nil
 }
@@ -473,8 +496,7 @@ func renameObject(obj []byte, renames map[string]string) ([]byte, int, error) {
 		if strx >= strsize {
 			continue
 		}
-		name, _, _ := strings.Cut(string(oldStr[strx:]), "\x00")
-		newName, ok := renames[name]
+		newName, ok := renames[string(symbolName(oldStr, strx))]
 		if !ok {
 			continue
 		}

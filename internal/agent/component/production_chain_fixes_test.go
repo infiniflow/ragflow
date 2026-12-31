@@ -30,6 +30,7 @@ package component
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -680,6 +681,37 @@ func TestCodeExec_LegacyDSLWrapperBridgesParamsAndOutputs(t *testing.T) {
 	}
 }
 
+// A Code node with a declared output renders its content again from the decoded
+// result, where every number is a float64.
+func TestCodeExec_LegacyDSLWrapperKeepsLargeNumberContent(t *testing.T) {
+	prev := agenttool.GetSandboxClient()
+	agenttool.SetSandboxClient(&codeExecSandboxRecorder{
+		resp: &agenttool.SandboxResponse{
+			StructuredResult: map[string]any{"present": true, "value": json.Number("1234567")},
+		},
+	})
+	t.Cleanup(func() { agenttool.SetSandboxClient(prev) })
+
+	c, err := New(componentNameCodeExec, map[string]any{
+		"lang":    "python",
+		"script":  "def main():\n    return 1234567\n",
+		"outputs": map[string]any{"total": map[string]any{"type": "Number", "value": ""}},
+	})
+	if err != nil {
+		t.Fatalf("New(CodeExec): %v", err)
+	}
+	out, err := c.Invoke(t.Context(), nil, nil)
+	if err != nil {
+		t.Fatalf("CodeExec.Invoke: %v", err)
+	}
+	if got := out["content"]; got != "1234567" {
+		t.Errorf("CodeExec content = %v, want 1234567", got)
+	}
+	if got := out["total"]; got != float64(1234567) {
+		t.Errorf("CodeExec total = %#v, want numeric 1234567", got)
+	}
+}
+
 func TestCodeExec_LegacyDSLWrapperResolvesArgumentRefsFromState(t *testing.T) {
 	prev := agenttool.GetSandboxClient()
 	recorder := &codeExecSandboxRecorder{
@@ -851,6 +883,147 @@ func TestCodeExec_LegacyDSLWrapperPreservesExecutionError(t *testing.T) {
 	}
 	if got := out["result"]; got != nil {
 		t.Errorf("CodeExec result = %v, want nil on execution error", got)
+	}
+}
+
+func TestCodeExec_LegacyDSLWrapperPreservesConfiguredLangAgainstNaturalLanguageInput(t *testing.T) {
+	prev := agenttool.GetSandboxClient()
+	recorder := &codeExecSandboxRecorder{
+		resp: &agenttool.SandboxResponse{
+			ExitCode: 0,
+			StructuredResult: map[string]any{
+				"present": true,
+				"value":   "ok",
+			},
+		},
+	}
+	agenttool.SetSandboxClient(recorder)
+	t.Cleanup(func() { agenttool.SetSandboxClient(prev) })
+
+	c, err := New(componentNameCodeExec, map[string]any{
+		"lang":   "python",
+		"script": "def main():\n    return 'ok'\n",
+	})
+	if err != nil {
+		t.Fatalf("New(CodeExec): %v", err)
+	}
+
+	// Ingestion pipelines forward the dataset's natural language as inputs["lang"]
+	// (e.g. "English", "Chinese"). That tokenization hint must not clobber the
+	// CodeExec node's configured runtime language.
+	out, err := c.Invoke(t.Context(), nil, map[string]any{
+		"doc_id": "doc-1",
+		"lang":   "English",
+	})
+	if err != nil {
+		t.Fatalf("CodeExec.Invoke with upstream natural-language lang: %v", err)
+	}
+	if recorder.req.Lang != "python" {
+		t.Fatalf("sandbox lang = %q, want python", recorder.req.Lang)
+	}
+	if got := out["result"]; got != "ok" {
+		t.Fatalf("CodeExec result = %v, want ok", got)
+	}
+
+	// A valid runtime language in inputs still overrides the DSL default.
+	if _, err := c.Invoke(t.Context(), nil, map[string]any{"lang": "javascript"}); err != nil {
+		t.Fatalf("CodeExec.Invoke with valid runtime lang override: %v", err)
+	}
+	if recorder.req.Lang != "nodejs" {
+		t.Fatalf("sandbox lang after runtime override = %q, want nodejs", recorder.req.Lang)
+	}
+
+	// Single-component debug requests explicitly submit params.lang.value and must
+	// still fail fast when the caller specifies an unsupported runtime language.
+	debugCtx := runtime.WithComponentDebug(t.Context())
+	if _, err := c.Invoke(debugCtx, nil, map[string]any{"lang": "English"}); err == nil || !strings.Contains(err.Error(), "invalid language") {
+		t.Fatalf("CodeExec.Invoke in component debug = %v, want invalid language error", err)
+	}
+
+	// When configured via primary "language", a discarded "language" input (empty,
+	// whitespace, nil, or excluded by script arguments) must not block a valid
+	// runtime "lang" override from clearing the configured "language".
+	primaryComp, err := New(componentNameCodeExec, map[string]any{
+		"language": "python",
+		"script":   "console.log('ok')",
+	})
+	if err != nil {
+		t.Fatalf("New(CodeExec with language): %v", err)
+	}
+	for _, tc := range []struct {
+		name   string
+		inputs map[string]any
+	}{
+		{name: "empty language with valid lang", inputs: map[string]any{"language": "", "lang": "javascript"}},
+		{name: "whitespace language with valid lang", inputs: map[string]any{"language": "   ", "lang": "javascript"}},
+		{name: "nil language with valid lang", inputs: map[string]any{"language": nil, "lang": "javascript"}},
+		{name: "natural-language primary with valid lang", inputs: map[string]any{"language": "English", "lang": "javascript"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder.req.Lang = ""
+			if _, err := primaryComp.Invoke(t.Context(), nil, tc.inputs); err != nil {
+				t.Fatalf("Invoke(%s): %v", tc.name, err)
+			}
+			if recorder.req.Lang != "nodejs" {
+				t.Fatalf("Invoke(%s) sandbox lang = %q, want nodejs", tc.name, recorder.req.Lang)
+			}
+		})
+	}
+
+	if _, err := primaryComp.Invoke(debugCtx, nil, map[string]any{"lang": "English"}); err == nil || !strings.Contains(err.Error(), "invalid language") {
+		t.Fatalf("CodeExec.Invoke(language=python) in component debug = %v, want invalid language error", err)
+	}
+}
+
+func TestCodeExec_MergeInputsLanguagePrecedence(t *testing.T) {
+	tests := []struct {
+		name     string
+		params   map[string]any
+		inputs   map[string]any
+		isDebug  bool
+		wantLang string
+	}{
+		{
+			name:     "ignores natural-language dataset lang in workflow mode",
+			params:   map[string]any{"lang": "python"},
+			inputs:   map[string]any{"lang": "Chinese"},
+			wantLang: "python",
+		},
+		{
+			name:     "discarded empty language does not block valid lang override",
+			params:   map[string]any{"language": "python"},
+			inputs:   map[string]any{"language": "", "lang": "javascript"},
+			wantLang: "nodejs",
+		},
+		{
+			name:     "argument-excluded language does not block valid lang override",
+			params:   map[string]any{"language": "python", "arguments": map[string]any{"language": "string"}},
+			inputs:   map[string]any{"language": "python", "lang": "javascript"},
+			wantLang: "nodejs",
+		},
+		{
+			name:     "surviving primary language takes precedence over alias lang",
+			params:   map[string]any{"lang": "nodejs"},
+			inputs:   map[string]any{"language": "python3", "lang": "javascript"},
+			wantLang: "python",
+		},
+		{
+			name:     "debug mode preserves invalid lang for fast-fail tool validation",
+			params:   map[string]any{"language": "python"},
+			inputs:   map[string]any{"lang": "English"},
+			isDebug:  true,
+			wantLang: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			merged := mergeCodeExecInputs(tt.params, tt.inputs, tt.isDebug)
+			got := agenttool.NormalizeCodeExecLang(stringParam(merged["language"]), stringParam(merged["lang"]))
+			if got != tt.wantLang {
+				t.Fatalf("resolved lang = %q, want %q (merged=%#v)", got, tt.wantLang, merged)
+			}
+		})
 	}
 }
 
