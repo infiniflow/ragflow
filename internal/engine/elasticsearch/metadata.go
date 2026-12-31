@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 
@@ -70,7 +71,12 @@ func (e *Engine) CreateMetadataStore(ctx context.Context, tenantID string) error
 	}
 	defer res.Body.Close()
 	if res.IsError() {
-		bodyBytes, _ := io.ReadAll(res.Body)
+		bodyBytes, readErr := io.ReadAll(res.Body)
+		// Another writer can create this tenant's index after the existence check.
+		// Only that precise conflict makes creation a successful no-op.
+		if readErr == nil && res.StatusCode == http.StatusBadRequest && metadataIndexAlreadyExists(bodyBytes, indexName) {
+			return nil
+		}
 		return fmt.Errorf("elasticsearch returned error: %s, body: %s", res.Status(), string(bodyBytes))
 	}
 
@@ -86,6 +92,18 @@ func (e *Engine) CreateMetadataStore(ctx context.Context, tenantID string) error
 	}
 
 	return nil
+}
+
+func metadataIndexAlreadyExists(body []byte, indexName string) bool {
+	var failure struct {
+		Error struct {
+			Type  string `json:"type"`
+			Index string `json:"index"`
+		} `json:"error"`
+	}
+	return json.Unmarshal(body, &failure) == nil &&
+		failure.Error.Type == "resource_already_exists_exception" &&
+		failure.Error.Index == indexName
 }
 
 // InsertMetadata inserts documents into tenant's metadata index
