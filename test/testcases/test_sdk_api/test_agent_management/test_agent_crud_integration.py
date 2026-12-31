@@ -66,7 +66,7 @@ def test_agent_dsl_update_persists(live_client, dsl):
     agent = create_agent(live_client, dsl)
     dsl["graph"]["nodes"][0]["position"]["x"] = 90
     live_client.update_agent(agent.id, dsl=dsl)
-    assert live_client.get_agent(agent.id).dsl.to_json() == dsl
+    assert live_client.get_agent(agent.id).dsl.to_json() == {**dsl, "answer": [], "history": [], "messages": [], "path": [], "reference": []}
 
 
 @pytest.mark.parametrize(
@@ -96,7 +96,7 @@ def test_agent_update_rejects_nonobject_dsl(live_client, dsl, value):
     response = live_client.put(f"/agents/{agent.id}", {"dsl": value}).json()
     assert response["code"] != 0, response
     assert "dsl must be an object" in response["message"]
-    assert live_client.get_agent(agent.id).dsl.to_json() == dsl
+    assert live_client.get_agent(agent.id).dsl.to_json() == {**dsl, "answer": [], "history": [], "messages": [], "path": [], "reference": []}
 
 
 def test_agent_duplicate_title_contract(live_client, dsl):
