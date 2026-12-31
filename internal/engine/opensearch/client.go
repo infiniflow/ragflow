@@ -355,20 +355,190 @@ func (e *Engine) GetIndexStats(ctx context.Context, indices []string) ([]map[str
 	return result, nil
 }
 
+// usesAWSSigV4 reports whether this engine signs requests with AWS SigV4.
+// Amazon OpenSearch Service ignores URL query parameters on SigV4-signed POST
+// requests, so callers must move those settings into request bodies or follow
+// up with separate requests.
+func (e *Engine) usesAWSSigV4() bool {
+	return e.config != nil && strings.EqualFold(strings.TrimSpace(e.config.AuthType), openSearchAuthAWSSigV4)
+}
+
+func readAllBody(body io.Reader) ([]byte, error) {
+	if body == nil {
+		return nil, nil
+	}
+	return io.ReadAll(body)
+}
+
+func needsRefresh(refresh string) bool {
+	refresh = strings.TrimSpace(refresh)
+	return refresh != "" && !strings.EqualFold(refresh, "false")
+}
+
+func (e *Engine) refreshIndices(ctx context.Context, indices []string) error {
+	path := "/_refresh"
+	if len(indices) > 0 {
+		path = "/" + strings.Join(indices, ",") + "/_refresh"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, path, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := e.client.Perform(req)
+	if err != nil {
+		return fmt.Errorf("refresh request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("failed to read refresh response: %w", err)
+	}
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("refresh error (status %d): %s", resp.StatusCode, string(respBody))
+	}
+	return nil
+}
+
+func bulkIndices(body []byte) []string {
+	seen := map[string]struct{}{}
+	var indices []string
+	for _, line := range bytes.Split(body, []byte{10}) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 {
+			continue
+		}
+		var action map[string]map[string]interface{}
+		if err := json.Unmarshal(line, &action); err != nil {
+			continue
+		}
+		for _, meta := range action {
+			index, ok := meta["_index"].(string)
+			if !ok || index == "" {
+				continue
+			}
+			if _, ok := seen[index]; ok {
+				continue
+			}
+			seen[index] = struct{}{}
+			indices = append(indices, index)
+		}
+	}
+	return indices
+}
+
+func setSearchBodyField(body []byte, field, raw string) ([]byte, error) {
+	payload := make(map[string]interface{})
+	if len(bytes.TrimSpace(body)) > 0 {
+		if err := json.Unmarshal(body, &payload); err != nil {
+			return nil, fmt.Errorf("decode search body: %w", err)
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "true":
+		payload[field] = true
+	case "false":
+		payload[field] = false
+	default:
+		payload[field] = raw
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("encode search body: %w", err)
+	}
+	return encoded, nil
+}
+
+func ensureBodyField(body []byte, field, value string) ([]byte, error) {
+	payload := make(map[string]interface{})
+	if len(bytes.TrimSpace(body)) > 0 {
+		if err := json.Unmarshal(body, &payload); err != nil {
+			return nil, fmt.Errorf("decode request body: %w", err)
+		}
+	}
+	if existing, ok := payload[field]; !ok || existing == nil || existing == "" {
+		payload[field] = value
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("encode request body: %w", err)
+	}
+	return encoded, nil
+}
+
+func searchShardFailures(result map[string]interface{}) int {
+	shards, ok := result["_shards"].(map[string]interface{})
+	if !ok {
+		return 0
+	}
+	switch failed := shards["failed"].(type) {
+	case float64:
+		return int(failed)
+	case int:
+		return failed
+	case int64:
+		return int(failed)
+	default:
+		return 0
+	}
+}
+
+func numericValue(value interface{}) float64 {
+	switch v := value.(type) {
+	case float64:
+		return v
+	case int:
+		return float64(v)
+	case int64:
+		return float64(v)
+	default:
+		return 0
+	}
+}
+
 // ========== Perform-based helpers (ES/OS HTTP API compatible) ==========
+
+func (e *Engine) prepareSearchRequest(body io.Reader, params map[string]string) (io.Reader, map[string]string, bool, error) {
+	queryParams := make(map[string]string, len(params))
+	for k, v := range params {
+		queryParams[k] = v
+	}
+	if !e.usesAWSSigV4() {
+		return body, queryParams, false, nil
+	}
+	bodyBytes, err := readAllBody(body)
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("read search body: %w", err)
+	}
+	if raw, ok := queryParams["track_total_hits"]; ok {
+		bodyBytes, err = setSearchBodyField(bodyBytes, "track_total_hits", raw)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		delete(queryParams, "track_total_hits")
+	}
+	requireComplete := queryParams["allow_partial_search_results"] == "false"
+	if requireComplete {
+		delete(queryParams, "allow_partial_search_results")
+	}
+	return bytes.NewReader(bodyBytes), queryParams, requireComplete, nil
+}
 
 func (e *Engine) doSearch(ctx context.Context, indices []string, body io.Reader, params map[string]string) (map[string]interface{}, error) {
 	path := "/" + strings.Join(indices, ",") + "/_search"
 	if len(indices) == 0 {
 		path = "/_search"
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, path, body)
+	requestBody, queryParams, requireComplete, err := e.prepareSearchRequest(body, params)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, path, requestBody)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	q := req.URL.Query()
-	for k, v := range params {
+	for k, v := range queryParams {
 		q.Set(k, v)
 	}
 	req.URL.RawQuery = q.Encode()
@@ -394,16 +564,33 @@ func (e *Engine) doSearch(ctx context.Context, indices []string, body io.Reader,
 	if err := json.Unmarshal(respBody, &result); err != nil {
 		return nil, fmt.Errorf("failed to parse search response: %w", err)
 	}
+	if requireComplete {
+		if failed := searchShardFailures(result); failed > 0 {
+			return nil, fmt.Errorf("search failed: %d shard(s) failed", failed)
+		}
+	}
 	return result, nil
 }
 
 func (e *Engine) doBulk(ctx context.Context, body io.Reader, refresh string) (map[string]interface{}, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "/_bulk", body)
+	sigV4 := e.usesAWSSigV4()
+	requestBody := body
+	var indices []string
+	if sigV4 {
+		bodyBytes, err := readAllBody(body)
+		if err != nil {
+			return nil, fmt.Errorf("read bulk body: %w", err)
+		}
+		requestBody = bytes.NewReader(bodyBytes)
+		indices = bulkIndices(bodyBytes)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "/_bulk", requestBody)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/x-ndjson")
-	if refresh != "" {
+	if refresh != "" && !sigV4 {
 		q := req.URL.Query()
 		q.Set("refresh", refresh)
 		req.URL.RawQuery = q.Encode()
@@ -427,6 +614,11 @@ func (e *Engine) doBulk(ctx context.Context, body io.Reader, refresh string) (ma
 	if err := json.Unmarshal(respBody, &result); err != nil {
 		return nil, fmt.Errorf("failed to parse bulk response: %w", err)
 	}
+	if sigV4 && needsRefresh(refresh) {
+		if err := e.refreshIndices(ctx, indices); err != nil {
+			return nil, fmt.Errorf("bulk succeeded but refresh failed: %w", err)
+		}
+	}
 	return result, nil
 }
 
@@ -437,7 +629,8 @@ func (e *Engine) doIndex(ctx context.Context, index, docID string, body io.Reade
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if refresh != "" {
+	sigV4 := e.usesAWSSigV4()
+	if refresh != "" && !sigV4 {
 		q := req.URL.Query()
 		q.Set("refresh", refresh)
 		req.URL.RawQuery = q.Encode()
@@ -461,47 +654,96 @@ func (e *Engine) doIndex(ctx context.Context, index, docID string, body io.Reade
 	if err := json.Unmarshal(respBody, &result); err != nil {
 		return nil, fmt.Errorf("failed to parse index response: %w", err)
 	}
+	if sigV4 && needsRefresh(refresh) {
+		if err := e.refreshIndices(ctx, []string{index}); err != nil {
+			return nil, fmt.Errorf("index succeeded but refresh failed: %w", err)
+		}
+	}
 	return result, nil
 }
 
-func (e *Engine) doUpdate(ctx context.Context, index, docID string, body io.Reader, refresh string, params map[string]string) (map[string]interface{}, error) {
-	path := fmt.Sprintf("/%s/_update/%s", url.PathEscape(index), url.PathEscape(docID))
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, path, body)
+func updateQueryParams(params map[string]string, sigV4 bool) (map[string]string, int) {
+	queryParams := make(map[string]string, len(params))
+	for k, v := range params {
+		queryParams[k] = v
+	}
+	if !sigV4 {
+		return queryParams, 0
+	}
+	raw, ok := queryParams["retry_on_conflict"]
+	if !ok {
+		return queryParams, 0
+	}
+	delete(queryParams, "retry_on_conflict")
+	retries, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || retries < 0 {
+		return queryParams, 0
+	}
+	return queryParams, retries
+}
+
+func (e *Engine) performUpdateAttempt(ctx context.Context, path string, body []byte, queryParams map[string]string, refresh string, sigV4 bool) (int, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, path, bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	q := req.URL.Query()
-	for k, v := range params {
+	for k, v := range queryParams {
 		q.Set(k, v)
 	}
-	if refresh != "" {
+	if refresh != "" && !sigV4 {
 		q.Set("refresh", refresh)
 	}
 	req.URL.RawQuery = q.Encode()
 
 	resp, err := e.client.Perform(req)
 	if err != nil {
-		return nil, fmt.Errorf("update request failed: %w", err)
+		return 0, nil, fmt.Errorf("update request failed: %w", err)
 	}
 	defer resp.Body.Close()
-
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read update response: %w", err)
+		return 0, nil, fmt.Errorf("failed to read update response: %w", err)
 	}
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("%w: %s", types.ErrDocumentNotFound, docID)
-	}
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("update error (status %d): %s", resp.StatusCode, string(respBody))
-	}
+	return resp.StatusCode, respBody, nil
+}
 
-	var result map[string]interface{}
-	if err := json.Unmarshal(respBody, &result); err != nil {
-		return nil, fmt.Errorf("failed to parse update response: %w", err)
+func (e *Engine) doUpdate(ctx context.Context, index, docID string, body io.Reader, refresh string, params map[string]string) (map[string]interface{}, error) {
+	path := fmt.Sprintf("/%s/_update/%s", url.PathEscape(index), url.PathEscape(docID))
+	sigV4 := e.usesAWSSigV4()
+	bodyBytes, err := readAllBody(body)
+	if err != nil {
+		return nil, fmt.Errorf("read update body: %w", err)
 	}
-	return result, nil
+	queryParams, retries := updateQueryParams(params, sigV4)
+
+	for attempt := 0; ; attempt++ {
+		status, respBody, err := e.performUpdateAttempt(ctx, path, bodyBytes, queryParams, refresh, sigV4)
+		if err != nil {
+			return nil, err
+		}
+		if status == http.StatusConflict && attempt < retries {
+			continue
+		}
+		if status == http.StatusNotFound {
+			return nil, fmt.Errorf("%w: %s", types.ErrDocumentNotFound, docID)
+		}
+		if status >= 400 {
+			return nil, fmt.Errorf("update error (status %d): %s", status, string(respBody))
+		}
+
+		var result map[string]interface{}
+		if err := json.Unmarshal(respBody, &result); err != nil {
+			return nil, fmt.Errorf("failed to parse update response: %w", err)
+		}
+		if sigV4 && needsRefresh(refresh) {
+			if err := e.refreshIndices(ctx, []string{index}); err != nil {
+				return nil, fmt.Errorf("update succeeded but refresh failed: %w", err)
+			}
+		}
+		return result, nil
+	}
 }
 
 func (e *Engine) doDelete(ctx context.Context, index, docID string) (map[string]interface{}, error) {
@@ -534,15 +776,36 @@ func (e *Engine) doDelete(ctx context.Context, index, docID string) (map[string]
 
 func (e *Engine) doUpdateByQuery(ctx context.Context, indices []string, body io.Reader) (map[string]interface{}, error) {
 	path := "/" + strings.Join(indices, ",") + "/_update_by_query"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, path, body)
+	sigV4 := e.usesAWSSigV4()
+	requestBody := body
+	queryParams := map[string]string{
+		"slices":    "5",
+		"conflicts": "proceed",
+		"refresh":   "true",
+	}
+	if sigV4 {
+		bodyBytes, err := readAllBody(body)
+		if err != nil {
+			return nil, fmt.Errorf("read update_by_query body: %w", err)
+		}
+		bodyBytes, err = ensureBodyField(bodyBytes, "conflicts", "proceed")
+		if err != nil {
+			return nil, err
+		}
+		requestBody = bytes.NewReader(bodyBytes)
+		delete(queryParams, "conflicts")
+		delete(queryParams, "refresh")
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, path, requestBody)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	q := req.URL.Query()
-	q.Set("slices", "5")
-	q.Set("conflicts", "proceed")
-	q.Set("refresh", "true")
+	for k, v := range queryParams {
+		q.Set(k, v)
+	}
 	req.URL.RawQuery = q.Encode()
 
 	resp, err := e.client.Perform(req)
@@ -563,41 +826,98 @@ func (e *Engine) doUpdateByQuery(ctx context.Context, indices []string, body io.
 	if err := json.Unmarshal(respBody, &result); err != nil {
 		return nil, fmt.Errorf("failed to parse update_by_query response: %w", err)
 	}
+	if sigV4 {
+		if err := e.refreshIndices(ctx, indices); err != nil {
+			return nil, fmt.Errorf("update_by_query succeeded but refresh failed: %w", err)
+		}
+	}
 	return result, nil
 }
 
 func (e *Engine) doDeleteByQuery(ctx context.Context, indices []string, body io.Reader) (map[string]interface{}, error) {
 	path := "/" + strings.Join(indices, ",") + "/_delete_by_query"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, path, body)
+	sigV4 := e.usesAWSSigV4()
+	bodyBytes, err := readAllBody(body)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read delete_by_query body: %w", err)
+	}
+	queryParams := map[string]string{
+		"slices":    "5",
+		"conflicts": "proceed",
+		"refresh":   "true",
+	}
+	if sigV4 {
+		delete(queryParams, "conflicts")
+		delete(queryParams, "refresh")
+	}
+
+	const maxRetries = 3
+	accumulatedDeleted := 0.0
+	for attempt := 0; ; attempt++ {
+		status, respBody, err := e.performDeleteByQuery(ctx, path, bodyBytes, queryParams)
+		if err != nil {
+			return nil, err
+		}
+		if status == http.StatusConflict && sigV4 {
+			accumulatedDeleted += deletedCountFromJSON(respBody)
+			if err := e.refreshIndices(ctx, indices); err != nil {
+				return nil, fmt.Errorf("delete_by_query conflict refresh failed: %w", err)
+			}
+			if attempt < maxRetries {
+				continue
+			}
+			return nil, fmt.Errorf("delete_by_query conflict retries exhausted (status %d): %s", status, string(respBody))
+		}
+		if status >= 400 {
+			return nil, fmt.Errorf("delete_by_query error (status %d): %s", status, string(respBody))
+		}
+
+		var result map[string]interface{}
+		if err := json.Unmarshal(respBody, &result); err != nil {
+			return nil, fmt.Errorf("failed to parse delete_by_query response: %w", err)
+		}
+		if accumulatedDeleted > 0 {
+			result["deleted"] = accumulatedDeleted + numericValue(result["deleted"])
+		}
+		if sigV4 {
+			if err := e.refreshIndices(ctx, indices); err != nil {
+				return nil, fmt.Errorf("delete_by_query succeeded but refresh failed: %w", err)
+			}
+		}
+		return result, nil
+	}
+}
+
+func (e *Engine) performDeleteByQuery(ctx context.Context, path string, body []byte, queryParams map[string]string) (int, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, path, bytes.NewReader(body))
+	if err != nil {
+		return 0, nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	q := req.URL.Query()
-	q.Set("slices", "5")
-	q.Set("conflicts", "proceed")
-	q.Set("refresh", "true")
+	for k, v := range queryParams {
+		q.Set(k, v)
+	}
 	req.URL.RawQuery = q.Encode()
 
 	resp, err := e.client.Perform(req)
 	if err != nil {
-		return nil, fmt.Errorf("delete_by_query request failed: %w", err)
+		return 0, nil, fmt.Errorf("delete_by_query request failed: %w", err)
 	}
 	defer resp.Body.Close()
-
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read delete_by_query response: %w", err)
+		return 0, nil, fmt.Errorf("failed to read delete_by_query response: %w", err)
 	}
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("delete_by_query error (status %d): %s", resp.StatusCode, string(respBody))
-	}
+	return resp.StatusCode, respBody, nil
+}
 
+func deletedCountFromJSON(body []byte) float64 {
 	var result map[string]interface{}
-	if err := json.Unmarshal(respBody, &result); err != nil {
-		return nil, fmt.Errorf("failed to parse delete_by_query response: %w", err)
+	if err := json.Unmarshal(body, &result); err != nil {
+		return 0
 	}
-	return result, nil
+	return numericValue(result["deleted"])
 }
 
 func (e *Engine) doIndicesCreate(ctx context.Context, index string, body io.Reader) (map[string]interface{}, error) {
