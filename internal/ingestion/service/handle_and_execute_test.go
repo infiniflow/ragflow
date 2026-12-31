@@ -387,7 +387,7 @@ func TestHandleAndExecute_AlreadyTerminalTaskAcks(t *testing.T) {
 }
 
 // TestHandleAndExecute_StoppingTaskConvergedAndAcks verifies that a task in STOPPING
-// status is transitioned to STOPPED by StartRunning and then Acked.
+// status that no worker owns is finalized to STOPPED and then Acked.
 func TestHandleAndExecute_StoppingTaskConvergedAndAcks(t *testing.T) {
 	db := testutil.SetupTestDB(t)
 	cleanup := testutil.ReplaceDBForTest(t, db)
@@ -417,6 +417,112 @@ func TestHandleAndExecute_StoppingTaskConvergedAndAcks(t *testing.T) {
 	}
 	if task.Status != common.STOPPED {
 		t.Fatalf("task status = %s, want STOPPED", task.Status)
+	}
+	var doc entity.Document
+	if err := db.First(&doc, "id = ?", "doc-1").Error; err != nil {
+		t.Fatalf("reload document: %v", err)
+	}
+	if doc.Progress != -1 {
+		t.Fatalf("document.progress = %v, want -1", doc.Progress)
+	}
+	if !ingestor.claimTask(taskID) {
+		t.Fatal("claim must be released after finalizing")
+	}
+}
+
+// TestHandleAndExecute_StoppingTaskWithLiveWorkerIsNotFinalized: a redelivery
+// that arrives while the worker is still winding down must leave the task in
+// STOPPING, or the user could re-parse next to the old worker.
+func TestHandleAndExecute_StoppingTaskWithLiveWorkerIsNotFinalized(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	defer testutil.ReplaceDBForTest(t, db)()
+	_, _, _, taskID := testutil.SeedTestData(t, db)
+
+	ingestor := newUnitIngestor("test-stopping-owned", 1)
+	message := common.TaskMessage{TaskID: taskID, TaskType: common.TaskTypeIngestionTask}
+	owner := &fakeTaskHandle{msg: message}
+	redelivery := &fakeTaskHandle{msg: message}
+	ingestor.runDocumentTask = func(ctx context.Context, task *entity.IngestionTask) error {
+		if _, err := ingestor.ingestionTaskSvc.RequestStop(ctx, task.ID); err != nil {
+			t.Errorf("RequestStop: %v", err)
+		}
+		ingestor.handleAndExecute(nil, redelivery)
+		current, err := ingestor.ingestionTaskSvc.GetTask(context.WithoutCancel(ctx), task.ID)
+		if err != nil {
+			t.Errorf("load task: %v", err)
+		} else if current.Status != common.STOPPING {
+			t.Errorf("status after redelivery = %s, want STOPPING", current.Status)
+		}
+		return context.Canceled
+	}
+
+	ingestor.handleAndExecute(nil, owner)
+
+	if redelivery.inProgress.Load() != 1 || redelivery.acks.Load() != 0 || redelivery.nacks.Load() != 0 {
+		t.Fatalf("redelivery: inProgress=%d acks=%d nacks=%d, want 1/0/0",
+			redelivery.inProgress.Load(), redelivery.acks.Load(), redelivery.nacks.Load())
+	}
+	if owner.acks.Load() != 1 || owner.nacks.Load() != 0 {
+		t.Fatalf("owner: acks=%d nacks=%d, want 1/0", owner.acks.Load(), owner.nacks.Load())
+	}
+	task, err := ingestor.ingestionTaskSvc.GetTask(t.Context(), taskID)
+	if err != nil {
+		t.Fatalf("load task: %v", err)
+	}
+	if task.Status != common.STOPPED {
+		t.Fatalf("status = %s, want STOPPED settled by the owning worker", task.Status)
+	}
+}
+
+// TestHandleAndExecute_LateWorkerLeavesReplacedRunAlone: another process can
+// finalize the stop and let the user re-parse while this worker still runs. No
+// outcome of the old run may reach the new one.
+func TestHandleAndExecute_LateWorkerLeavesReplacedRunAlone(t *testing.T) {
+	for name, outcome := range map[string]func() error{
+		"success":  func() error { return nil },
+		"canceled": func() error { return context.Canceled },
+		"timeout":  func() error { return context.DeadlineExceeded },
+		"failure":  func() error { return errors.New("boom") },
+		"panic":    func() error { panic("boom") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := testutil.SetupTestDB(t)
+			defer testutil.ReplaceDBForTest(t, db)()
+			_, _, docID, taskID := testutil.SeedTestData(t, db)
+
+			ingestor := newUnitIngestor("test-late-worker", 1)
+			ingestor.runDocumentTask = func(context.Context, *entity.IngestionTask) error {
+				if err := db.Model(&entity.IngestionTask{}).Where("id = ?", taskID).
+					Updates(map[string]interface{}{"pipeline_log_id": "run-new", "status": common.RUNNING}).Error; err != nil {
+					t.Errorf("start new run: %v", err)
+				}
+				if err := db.Model(&entity.Document{}).Where("id = ?", docID).Update("progress", 0.4).Error; err != nil {
+					t.Errorf("set new run progress: %v", err)
+				}
+				return outcome()
+			}
+			handle := &fakeTaskHandle{msg: common.TaskMessage{TaskID: taskID, TaskType: common.TaskTypeIngestionTask}}
+
+			ingestor.handleAndExecute(nil, handle)
+
+			task, err := ingestor.ingestionTaskSvc.GetTask(t.Context(), taskID)
+			if err != nil {
+				t.Fatalf("load task: %v", err)
+			}
+			if task.Status != common.RUNNING {
+				t.Fatalf("new run status = %s, want RUNNING", task.Status)
+			}
+			var doc entity.Document
+			if err := db.First(&doc, "id = ?", docID).Error; err != nil {
+				t.Fatalf("load document: %v", err)
+			}
+			if doc.Progress != 0.4 {
+				t.Fatalf("document.progress = %v, want 0.4 from the new run", doc.Progress)
+			}
+			if handle.acks.Load() != 1 || handle.nacks.Load() != 0 {
+				t.Fatalf("old delivery: acks=%d nacks=%d, want 1/0", handle.acks.Load(), handle.nacks.Load())
+			}
+		})
 	}
 }
 
