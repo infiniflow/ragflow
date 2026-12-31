@@ -42,6 +42,12 @@ type tableAssembler interface {
 	rendersOwnHTML() bool
 }
 
+// gridKeeper is a tableAssembler whose finalizeGrid returns the complete grid.
+// The shared cleanup would drop its empty rows, so it is not run on it.
+type gridKeeper interface {
+	keptHeaderRows() int
+}
+
 // assembleTable assembles one detected table. It is the single implementation
 // behind TableBuilder.BuildTable and folds in the former processOneTable
 // orchestration: TSR inference, rotate-back, crop-space box mapping, grid
@@ -185,6 +191,9 @@ func buildTableGrid(cells []pdf.TSRCell, boxInCrop []pdf.TextBox, croppedImg ima
 		}
 	}
 	grid = a.finalizeGrid(grid, boxInCrop)
+	if keeper, ok := a.(gridKeeper); ok {
+		return grid, keeper.keptHeaderRows()
+	}
 	grid = DropAllEmptyRows(grid)
 	headerRows := 0
 	if len(grid) > 0 {

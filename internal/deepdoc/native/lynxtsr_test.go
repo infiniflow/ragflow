@@ -123,9 +123,11 @@ func TestLynxColumnCuts(t *testing.T) {
 		{669, 95, 35, 244, 22899108, 3, []int{113, 212}},
 		{667, 297, 109, 244, 68504670, 5, []int{71, 84, 147, 182}},
 	}
-	cases := map[int]lynxColumnAnswer{ // on these two, the scores alone would put two cuts into one white gap
-		14: {482, 88, 45, 244, 25100721, 7, []int{25, 64, 120, 138, 203, 241}},
-		96: {673, 141, 52, 244, 29641986, 8, []int{31, 60, 73, 97, 106, 146, 174}},
+	cases := map[int]lynxColumnAnswer{ // on 14 and 96, the scores alone would put two cuts into one white gap
+		11:  {378, 89, 58, 244, 35692140, 5, []int{19, 82, 186, 230}},        // a ruling line down the page is not text
+		101: {489, 129, 65, 244, 34609569, 6, []int{49, 111, 142, 157, 190}}, // a cut on a drawn line stays
+		14:  {482, 88, 45, 244, 25100721, 7, []int{25, 64, 120, 138, 203, 241}},
+		96:  {673, 141, 52, 244, 29641986, 8, []int{31, 60, 73, 97, 106, 146, 174}},
 	}
 	for i, want := range pages {
 		cases[i+1] = want
@@ -140,6 +142,18 @@ func TestLynxColumnCuts(t *testing.T) {
 		if got.W != want.W || got.H != want.H || got.Down != want.Down || got.Across != want.Across || got.Sum != want.Sum || got.Count != want.Count {
 			t.Errorf("page %d: %+v, want %+v", page, got, want)
 		}
+	}
+}
+
+// The answer is OpenCV's, for a picture of 6 x 4 pixels made half as large.
+func TestResizeToHalf(t *testing.T) {
+	src := make([]byte, 6*4*3)
+	for i := range src {
+		src[i] = byte(i*37 + 11)
+	}
+	want := []byte{80, 117, 154, 174, 83, 120, 140, 177, 86, 132, 169, 142, 98, 135, 108, 128, 101, 138}
+	if got := resizeLinearFixed(src, 6, 4, 3, 2); !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
 	}
 }
 

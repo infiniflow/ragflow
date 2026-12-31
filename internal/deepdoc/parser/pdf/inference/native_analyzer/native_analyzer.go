@@ -39,6 +39,8 @@ import (
 	"os"
 	"path/filepath"
 
+	"go.uber.org/zap"
+
 	"ragflow/internal/common"
 	"ragflow/internal/deepdoc/native"
 	tbl "ragflow/internal/deepdoc/parser/pdf/table"
@@ -100,18 +102,15 @@ const (
 var tableBuilder = TableBuilderDeepDoc
 
 // SelectTableBuilder chooses the table builder of every analyzer built after
-// it. An empty name means the default. It fails on an unknown name, and when
-// the chosen model's files are missing.
+// it. An empty name means the default, and so does an unknown one, with a
+// warning. It fails when the chosen model's files are missing.
 func SelectTableBuilder(name, modelDir string) error {
 	switch name {
-	case "", TableBuilderDeepDoc:
-		tableBuilder = TableBuilderDeepDoc
-		return nil
 	case TableBuilderLynxTSR:
 		for _, file := range []string{native.LynxTSRSplitterFile, native.LynxTSRMergerFile} {
 			info, err := os.Stat(filepath.Join(modelDir, file))
 			if err != nil {
-				return fmt.Errorf("table builder %q: %w", name, err)
+				return fmt.Errorf("table builder %q: %w (deps/download_deps.py --lynxtsr downloads its model files)", name, err)
 			}
 			if !info.Mode().IsRegular() {
 				return fmt.Errorf("table builder %q: %s is not a file", name, filepath.Join(modelDir, file))
@@ -119,8 +118,13 @@ func SelectTableBuilder(name, modelDir string) error {
 		}
 		tableBuilder = TableBuilderLynxTSR
 		return nil
+	case "", TableBuilderDeepDoc:
+	default:
+		common.Warn("unknown deepdoc.table_builder, using the default",
+			zap.String("table_builder", name), zap.String("default", TableBuilderDeepDoc))
 	}
-	return fmt.Errorf("unknown table builder %q: use %q or %q", name, TableBuilderDeepDoc, TableBuilderLynxTSR)
+	tableBuilder = TableBuilderDeepDoc
+	return nil
 }
 
 // NewAnalyzerWithTable builds a NativeAnalyzer with an injected table builder.

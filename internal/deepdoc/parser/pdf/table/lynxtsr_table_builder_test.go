@@ -137,7 +137,7 @@ func TestLynxTSRTableBuilderMergedCells(t *testing.T) {
 		textAt(110, 110, "1"), textAt(210, 110, "2"),
 	})
 	html = compactHTML(html)
-	for _, want := range []string{`rowspan=2>item<`, `colspan=2>price<`, `>low<`, `>high<`, `>a b c<`} {
+	for _, want := range []string{`rowspan=2>item<`, `colspan=2>price<`, `<th>low<`, `<th>high<`, `<td>a b c<`} {
 		if !strings.Contains(strings.ReplaceAll(html, `"`, ""), want) {
 			t.Errorf("no %q in %s", want, html)
 		}

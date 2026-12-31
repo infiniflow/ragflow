@@ -186,14 +186,17 @@ func (a *lynxTSRAssembler) finalizeGrid(_ [][]pdf.TSRCell, boxes []pdf.TextBox) 
 	return a.grid
 }
 
-// attachSpanInfo hands over the complete grid and its header rows. The shared
-// steps before it drop the rows that hold no text, and count without them.
+// attachSpanInfo marks the grid as complete for the steps after the assembly.
 func (a *lynxTSRAssembler) attachSpanInfo(item *pdf.TableItem) {
-	if len(a.grid) > 0 {
-		item.Grid = a.grid
-		item.KeepGrid = true
-		item.HeaderRows = a.found.headerRows()
+	item.KeepGrid = len(item.Grid) > 0
+}
+
+// keptHeaderRows makes the assembler a gridKeeper.
+func (a *lynxTSRAssembler) keptHeaderRows() int {
+	if len(a.found.Cells) == 0 {
+		return 0
 	}
+	return a.found.headerRows()
 }
 
 func (a *lynxTSRAssembler) rendersOwnHTML() bool { return false }

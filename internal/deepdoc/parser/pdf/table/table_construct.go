@@ -155,9 +155,9 @@ func constructTableCore(cells []pdf.TSRCell, boxes []pdf.TextBox, caption string
 			item.Grid = rows
 			item.Rows = RowsToStrings(rows)
 		}
-		spansOf := CalSpans // also folds the text of covered cells into the span
+		spansOf := CalSpans
 		if keepGrid {
-			spansOf = recordedSpans
+			spansOf = recordedSpans // the spans are known, and the covered cells hold no text
 		}
 		spanInfo, covered := spansOf(rows)
 		if item != nil {

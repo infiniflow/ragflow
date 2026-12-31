@@ -21,6 +21,7 @@ package infnative
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"ragflow/internal/deepdoc/native"
@@ -29,15 +30,13 @@ import (
 func TestSelectTableBuilder(t *testing.T) {
 	t.Cleanup(func() { tableBuilder = TableBuilderDeepDoc })
 	dir := t.TempDir()
-	for _, name := range []string{"", TableBuilderDeepDoc} {
+	for _, name := range []string{"", TableBuilderDeepDoc, "vendor_d"} {
+		tableBuilder = TableBuilderLynxTSR
 		if err := SelectTableBuilder(name, dir); err != nil || tableBuilder != TableBuilderDeepDoc {
 			t.Errorf("%q: %v, chose %q", name, err, tableBuilder)
 		}
 	}
-	if err := SelectTableBuilder("lynx", dir); err == nil {
-		t.Error("an unknown name was accepted")
-	}
-	if err := SelectTableBuilder(TableBuilderLynxTSR, dir); err == nil || tableBuilder != TableBuilderDeepDoc {
+	if err := SelectTableBuilder(TableBuilderLynxTSR, dir); err == nil || !strings.Contains(err.Error(), "--lynxtsr") || tableBuilder != TableBuilderDeepDoc {
 		t.Errorf("LynxTSR without its model files: %v, chose %q", err, tableBuilder)
 	}
 	folders := t.TempDir()
