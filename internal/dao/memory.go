@@ -38,18 +38,6 @@ const (
 	MemoryTypeFacts = 0b10000 // hindsight-style fact graph
 )
 
-// MemoryTypeLegacyNotes are the semantic/episodic/procedural bits rows carried
-// before the pipelines were collapsed into memory_facts. They are decoded only
-// to recognise a row that still needs the backfill; no new row should set them.
-const MemoryTypeLegacyNotes = 0b00010 | 0b00100 | 0b01000
-
-// MemoryTypeNeedsFactsBackfill reports a row written under the old pipeline
-// bits: it selected a notes pipeline and has no facts bit. Extraction would
-// decode it to no compile kind and store nothing.
-func MemoryTypeNeedsFactsBackfill(configured int64) bool {
-	return configured&int64(MemoryTypeFacts) == 0 && configured&int64(MemoryTypeLegacyNotes) != 0
-}
-
 // MemoryTypeMap maps memory type names to bit flags.
 var MemoryTypeMap = map[string]int{
 	"raw":          MemoryTypeRaw,

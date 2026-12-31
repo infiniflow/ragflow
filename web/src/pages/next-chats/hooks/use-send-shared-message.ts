@@ -24,6 +24,7 @@ import {
 } from '@/hooks/logic-hooks';
 import { useFetchExternalChatInfo } from '@/hooks/use-chat-request';
 import { Message } from '@/interfaces/database/chat';
+import { useChatPrediction } from './use-chat-prediction';
 import { get } from 'lodash';
 import trim from 'lodash/trim';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -61,18 +62,30 @@ export const useGetSharedChatSearchParams = () => {
     sharedId: searchParams.get('shared_id'),
     locale: searchParams.get('locale'),
     theme: searchParams.get('theme'),
-    data: data,
+    data,
     visibleAvatar: searchParams.get('visible_avatar')
       ? searchParams.get('visible_avatar') !== '1'
       : true,
   };
 };
 
+function sharedTurnId(
+  last: Message | undefined,
+  from: SharedFrom,
+  done: boolean,
+) {
+  return done &&
+    from !== SharedFrom.Agent &&
+    last?.role === MessageType.Assistant
+    ? last.turn_id
+    : undefined;
+}
+
 export const useSendSharedMessage = () => {
   const {
     from,
     sharedId: conversationId,
-    data: data,
+    data,
   } = useGetSharedChatSearchParams();
   const { handleInputChange, value, setValue } = useHandleMessageInputChange();
   const completionUrl = `/api/v1/${from === SharedFrom.Agent ? 'agentbots' : 'chatbots'}/${conversationId}/completions`;
@@ -90,6 +103,16 @@ export const useSendSharedMessage = () => {
     removeAllMessagesExceptFirst,
   } = useSelectDerivedMessages();
   const [hasError, setHasError] = useState(false);
+  const last = derivedMessages.at(-1);
+  const sessionId: string | undefined = get(last, 'session_id');
+  const draft = useChatPrediction({
+    setValue,
+    chatId: conversationId,
+    sessionId,
+    shared: true,
+    lastTurnId: sharedTurnId(last, from, done),
+    disabled: hasError || Boolean(value),
+  });
 
   const sendMessage = useCallback(
     async (
@@ -160,7 +183,9 @@ export const useSendSharedMessage = () => {
   }, [send, completionUrl, data, addNewestOneAnswer]);
 
   useEffect(() => {
-    fetchSessionId();
+    // The handshake persists a session. Cancel it if this mount is discarded.
+    const timer = window.setTimeout(fetchSessionId, 0);
+    return () => window.clearTimeout(timer);
   }, [fetchSessionId]);
 
   useEffect(() => {
@@ -176,30 +201,29 @@ export const useSendSharedMessage = () => {
     }: NextMessageInputOnPressEnterParameter) => {
       if (trim(value) === '' || !done) return;
       const id = uuid();
-      if (done) {
-        setValue('');
-        addNewestQuestion({
-          content: value,
-          doc_ids: [],
+      setValue('');
+      addNewestQuestion({
+        content: value,
+        doc_ids: [],
+        id,
+        role: MessageType.User,
+      });
+      handleSendMessage(
+        {
+          content: value.trim(),
           id,
           role: MessageType.User,
-        });
-        handleSendMessage(
-          {
-            content: value.trim(),
-            id,
-            role: MessageType.User,
-          },
-          enableThinking,
-          enableInternet,
-        );
-      }
+        },
+        enableThinking,
+        enableInternet,
+      );
     },
     [addNewestQuestion, done, handleSendMessage, setValue, value],
   );
 
   return {
     handlePressEnter,
+    draft,
     handleInputChange,
     value,
     sendLoading: !done,

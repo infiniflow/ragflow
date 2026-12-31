@@ -648,21 +648,30 @@ func (e *einoExtractorChatInvoker) Chat(ctx context.Context, req extractorChatRe
 		return nil, fmt.Errorf("extractor: resolve driver %q: %w", driver, err)
 	}
 	apiKey := req.APIKey
-	cfg := &models.APIConfig{ApiKey: &apiKey}
-	cm := models.NewChatModel(d, &modelName, cfg)
+	baseURL := req.BaseURL
+	cfg := &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}
+	info := &models.ModelInfo{
+		ID:           req.ModelID,
+		Name:         modelName,
+		ProviderName: driver,
+		UsageTemplate: &common.ModelUsage{
+			TenantID: extractorTenantIDFromCtx(ctx),
+		},
+	}
+	cm := models.NewChatModelWithInfo(d, &modelName, cfg, info, req.ModelID)
 	chatCfg := &models.ChatConfig{}
 	if req.Temperature != nil {
 		temp := *req.Temperature
 		chatCfg.Temperature = &temp
 	}
-	wrapper := models.NewEinoChatModel(cm, chatCfg)
+	wrapper := models.NewEinoChatModel(cm, chatCfg).WithDefaultCallTask(models.ModelCallTaskExtractor)
 	// Honour ctx cancel up front so the caller's WithTimeout(...)
 	// is observed even when the driver layer doesn't take a ctx.
 	common.Info(fmt.Sprintf("try to chat with message: %v", req.Messages))
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	out, err := wrapper.Generate(ctx, toExtractorEinoMessages(req.Messages))
+	out, err := wrapper.Generate(ctx, toExtractorEinoMessages(req.Messages), models.WithModelCallTask(models.ModelCallTaskExtractor))
 	if err != nil {
 		common.Error(fmt.Sprintf("error when chat with message: %v", req.Messages), err)
 		return nil, err

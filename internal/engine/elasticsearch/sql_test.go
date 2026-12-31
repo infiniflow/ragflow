@@ -73,7 +73,7 @@ func newTestEngine(t *testing.T, srvURL string) *Engine {
 	if err != nil {
 		t.Fatalf("elasticsearch.NewClient: %v", err)
 	}
-	return &Engine{client: client}
+	return newEngineWithClient(client, nil)
 }
 
 const sampleESResponse = `{

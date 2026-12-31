@@ -21,6 +21,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"golang.org/x/text/encoding"
+	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/encoding/japanese"
 	"golang.org/x/text/encoding/korean"
 	"golang.org/x/text/encoding/simplifiedchinese"
@@ -180,6 +182,57 @@ func TestDecodeToUTF8(t *testing.T) {
 	}
 }
 
+func TestDecodeToUTF8_DatasetLanguage(t *testing.T) {
+	const longChinese = "这份会议记录是中文的，请确认。"
+	tests := []struct {
+		language, text, label string
+		enc                   encoding.Encoding
+	}{
+		{"Korean", "회의록", "euc-kr", korean.EUCKR},
+		{"Korean", "서울", "euc-kr", korean.EUCKR},
+		{"Korean", "가격: 1,000원", "euc-kr", korean.EUCKR},
+		{"Korean", "회의록: 2027 예산안 검토 완료", "euc-kr", korean.EUCKR},
+		{"Korean", "사랑,사랑,사랑,사랑,사랑。\n", "euc-kr", korean.EUCKR},
+		{"ko-KR", "가능", "euc-kr", korean.EUCKR},
+		{"Korean", longChinese, "gb18030", simplifiedchinese.GBK},
+		{"Japanese", "テスト", "shift_jis", japanese.ShiftJIS},
+		{"ja", "これは日本語の文書です。文字コードを確認します。", "euc-jp", japanese.EUCJP},
+		{"Japanese", longChinese, "gb18030", simplifiedchinese.GBK},
+		{"Traditional Chinese", "會議", "big5", traditionalchinese.Big5},
+		{"zh-TW", longChinese, "gb18030", simplifiedchinese.GBK},
+		{"Chinese", "面积", "gb18030", simplifiedchinese.GBK},
+		{"", "面积", "gb18030", simplifiedchinese.GBK},
+	}
+	for _, tt := range tests {
+		t.Run(tt.language+"/"+tt.text, func(t *testing.T) {
+			raw, err := tt.enc.NewEncoder().Bytes([]byte(tt.text))
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, label := DecodeToUTF8(raw, "text/plain", tt.language)
+			if string(out) != tt.text || label != tt.label {
+				t.Errorf("DecodeToUTF8 = (%q, %q), want (%q, %q)", out, label, tt.text, tt.label)
+			}
+		})
+	}
+}
+
+func TestDecodeToUTF8_DeclaredCharsetBeatsDatasetLanguage(t *testing.T) {
+	gbk, err := simplifiedchinese.GBK.NewEncoder().Bytes([]byte("面积"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for hint, data := range map[string][]byte{
+		"text/plain; charset=gbk": gbk,
+		"text/html":               append([]byte(`<meta charset="gbk">`), gbk...),
+		"text/plain":              []byte("面积"),
+	} {
+		if out, label := DecodeToUTF8(data, hint, "Korean"); !strings.HasSuffix(string(out), "面积") {
+			t.Errorf("DecodeToUTF8(hint=%q) = (%q, %q), want 面积", hint, out, label)
+		}
+	}
+}
+
 func TestDecodeToUTF8_HZGB2312Hint(t *testing.T) {
 	// HZ-GB-2312 escape sequences (~{...~}) are pure 7-bit ASCII, hence valid UTF-8.
 	// An explicit hint must decode via HZ-GB-2312 rather than returning bytes untouched.
@@ -213,6 +266,377 @@ func TestDecodeToUTF8_XMLEncoding_HZGB2312(t *testing.T) {
 	}
 	if string(out) == string(xml) {
 		t.Fatal("XML HZ-GB-2312 declaration ignored; utf8 fast-path swallowed HZ escapes")
+	}
+}
+
+func TestDecodeToUTF8_HTMLMetaCharset_SevenBitEscapeEncodings(t *testing.T) {
+	cases := []struct {
+		name   string
+		source string
+		label  string
+		enc    encoding.Encoding
+	}{
+		{
+			name:   "iso-2022-jp meta charset",
+			source: `<html><head><meta charset="iso-2022-jp"></head><body>日本語テキスト</body></html>`,
+			label:  "iso2022jp",
+			enc:    japanese.ISO2022JP,
+		},
+		{
+			name:   "iso-2022-jp http-equiv",
+			source: `<html><head><meta http-equiv="Content-Type" content="text/html; charset=ISO-2022-JP"></head><body>日本語テキスト</body></html>`,
+			label:  "iso2022jp",
+			enc:    japanese.ISO2022JP,
+		},
+		{
+			name:   "iso-2022-jp unquoted uppercase",
+			source: `<html><head><META CHARSET=ISO-2022-JP></head><body>日本語テキスト</body></html>`,
+			label:  "iso2022jp",
+			enc:    japanese.ISO2022JP,
+		},
+		{
+			name:   "iso-2022-jp http-equiv content without semicolon",
+			source: `<html><head><meta http-equiv="Content-Type" content="text/html charset=iso-2022-jp"></head><body>日本語テキスト</body></html>`,
+			label:  "iso2022jp",
+			enc:    japanese.ISO2022JP,
+		},
+		{
+			name:   "csiso2022jp alias",
+			source: `<html><head><meta charset="csiso2022jp"></head><body>日本語テキスト</body></html>`,
+			label:  "iso2022jp",
+			enc:    japanese.ISO2022JP,
+		},
+		{
+			name:   "unknown meta skipped before iso-2022-jp",
+			source: `<html><head><meta charset="bogus"><meta charset="iso-2022-jp"></head><body>日本語テキスト</body></html>`,
+			label:  "iso2022jp",
+			enc:    japanese.ISO2022JP,
+		},
+		{
+			name:   "unknown http-equiv meta skipped before iso-2022-jp",
+			source: `<html><head><meta http-equiv="Content-Type" content="text/html; charset=bogus"><meta charset="iso-2022-jp"></head><body>日本語テキスト</body></html>`,
+			label:  "iso2022jp",
+			enc:    japanese.ISO2022JP,
+		},
+		{
+			name:   "hz-gb-2312 meta charset",
+			source: `<html><head><meta charset="hz-gb-2312"></head><body>中文测试</body></html>`,
+			label:  "hzgb2312",
+			enc:    simplifiedchinese.HZGB2312,
+		},
+		{
+			name:   "hz-gb-2312 single-quoted uppercase",
+			source: `<html><head><meta charset='HZ-GB-2312'></head><body>中文测试</body></html>`,
+			label:  "hzgb2312",
+			enc:    simplifiedchinese.HZGB2312,
+		},
+		{
+			name:   "hz-gb-2312 shifted run open at EOF",
+			source: `<html><head><meta charset="hz-gb-2312"></head><body>中文测试`,
+			label:  "hzgb2312",
+			enc:    simplifiedchinese.HZGB2312,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := tc.enc.NewEncoder().Bytes([]byte(tc.source))
+			if err != nil {
+				t.Fatalf("encode: %v", err)
+			}
+			if !utf8.Valid(raw) {
+				t.Fatalf("test fixture is not 7-bit ASCII: %q", raw)
+			}
+			out, label := DecodeToUTF8(raw, "text/html")
+			if string(out) != tc.source {
+				t.Errorf("got %q, want %q", out, tc.source)
+			}
+			if label != tc.label {
+				t.Errorf("label = %q, want %q", label, tc.label)
+			}
+		})
+	}
+}
+
+func TestDecodeToUTF8_SevenBitHTMLMetaScopedAndPrecedence(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		hint string
+	}{
+		{
+			name: "markdown code fence HZ meta with tilde text",
+			src:  "```html\n<meta charset=\"hz-gb-2312\">\n```\n~~strike~~ and a~~b\n",
+			hint: "text/markdown",
+		},
+		{
+			name: "markdown code fence ISO meta is ASCII-only",
+			src:  "<p>hello</p>\n```html\n<meta charset=\"iso-2022-jp\">\n```\n",
+			hint: "text/markdown",
+		},
+		{
+			name: "non-HTML hint does not scan meta",
+			src:  "<meta charset=\"hz-gb-2312\">\n~~~\ncode\n~~~\n",
+			hint: "text/plain",
+		},
+		{
+			name: "HTML comment meta is ignored",
+			src:  "<!-- <meta charset=\"hz-gb-2312\"> --><p>~~x~~</p>",
+			hint: "text/html",
+		},
+		{
+			name: "HTML script string meta is ignored",
+			src:  "<script>var s='<meta charset=\"hz-gb-2312\">';</script><p>~~x~~</p>",
+			hint: "text/html",
+		},
+		{
+			name: "HTML data-charset attribute is ignored",
+			src:  "<meta data-charset=\"hz-gb-2312\"><p>~~x~~</p>",
+			hint: "text/html",
+		},
+		{
+			name: "first UTF-8 meta wins over later escape meta",
+			src:  "<meta charset=\"utf-8\"><meta charset=\"hz-gb-2312\"><p>~~x~~</p>",
+			hint: "text/html",
+		},
+		{
+			name: "meta after first 1024 bytes is ignored",
+			src:  strings.Repeat(" ", 1025) + "<meta charset=\"iso-2022-jp\"><p>\x1b$BF|K\\8l%F%-%9%H\x1b(B</p>",
+			hint: "text/html",
+		},
+		{
+			name: "meta http-equiv non-param charset ignored",
+			src:  "<meta http-equiv=\"content-type\" content=\"text/html; xcharset=hz-gb-2312\"><p>~~x~~</p>",
+			hint: "text/html",
+		},
+		{
+			name: "explicit UTF-8 HTML hint blocks escape meta",
+			src:  "<meta charset=\"iso-2022-jp\"><p>\x1b$BF|K\\8l%F%-%9%H\x1b(B</p>",
+			hint: "text/html; charset=utf-8",
+		},
+		{
+			name: "explicit UTF-8 HTML hint with whitespace blocks escape meta",
+			src:  "<meta charset=\"iso-2022-jp\"><p>\x1b$BF|K\\8l%F%-%9%H\x1b(B</p>",
+			hint: "text/html; charset = utf-8",
+		},
+		{
+			name: "explicit UTF-8 HTML hint with single quotes blocks escape meta",
+			src:  "<meta charset=\"iso-2022-jp\"><p>\x1b$BF|K\\8l%F%-%9%H\x1b(B</p>",
+			hint: "text/html; charset='utf-8'",
+		},
+		{
+			name: "XML declaration without encoding blocks escape meta",
+			src:  "<?xml version=\"1.0\"?><meta charset=\"iso-2022-jp\"><p>\x1b$BF|K\\8l%F%-%9%H\x1b(B</p>",
+			hint: "application/xhtml+xml",
+		},
+		{
+			name: "XML declaration without encoding blocks HZ meta tildes",
+			src:  "<?xml version=\"1.0\"?><meta charset=\"hz-gb-2312\"><p>~~x~~</p>",
+			hint: "application/xhtml+xml",
+		},
+		{
+			name: "XML declaration without encoding blocks HZ meta payload",
+			src:  "<?xml version=\"1.0\"?><meta charset=\"hz-gb-2312\"><p>~{VPND2bJT~}</p>",
+			hint: "application/xhtml+xml",
+		},
+		{
+			name: "HZ meta without shift-in leaves ASCII tildes unchanged",
+			src:  "<html><head><meta charset=\"hz-gb-2312\"></head><body>~~x~~</body></html>",
+			hint: "text/html",
+		},
+		{
+			name: "HZ meta with trailing shift-in leaves text unchanged",
+			src:  "<meta charset=\"hz-gb-2312\">literal ~{",
+			hint: "text/html",
+		},
+		{
+			name: "HZ meta with control-only closed shifts leaves text unchanged",
+			src:  "<meta charset=\"hz-gb-2312\">literal ~{~{~}",
+			hint: "text/html",
+		},
+		{
+			name: "HZ meta with control-only EOF shifts leaves text unchanged",
+			src:  "<meta charset=\"hz-gb-2312\">literal ~{~{",
+			hint: "text/html",
+		},
+		{
+			name: "HZ meta with escaped tilde before brace leaves text unchanged",
+			src:  "<meta charset=\"hz-gb-2312\">literal ~~{x",
+			hint: "text/html",
+		},
+		{
+			name: "HZ meta with continuation-only closed shifts leaves text unchanged",
+			src:  "<meta charset=\"hz-gb-2312\">literal ~{~\n~}",
+			hint: "text/html",
+		},
+		{
+			name: "HZ meta with continuation-only EOF shifts leaves text unchanged",
+			src:  "<meta charset=\"hz-gb-2312\">literal ~{~\n",
+			hint: "text/html",
+		},
+		{
+			name: "unknown meta skipped before UTF-8 precedence barrier",
+			src:  "<meta charset=\"bogus\"><meta charset=\"utf-8\"><meta charset=\"iso-2022-jp\"><p>\x1b$BF|K\\8l%F%-%9%H\x1b(B</p>",
+			hint: "text/html",
+		},
+		{
+			name: "quoted unrelated content parameter is not a charset",
+			src:  `<meta http-equiv="content-type" content='text/html; name="charset=hz-gb-2312; x"'><meta charset="utf-8"><p>~{VPND2bJT~}</p>`,
+			hint: "text/html",
+		},
+		{
+			name: "escaped quote in quoted content parameter is not a charset",
+			src:  `<meta http-equiv="content-type" content='text/html; name="foo\"; charset=hz-gb-2312; x"'><meta charset="utf-8"><p>~{VPND2bJT~}</p>`,
+			hint: "text/html",
+		},
+		{
+			name: "declaration-free XHTML keeps UTF-8 over HZ meta",
+			src:  `<meta charset="hz-gb-2312"><p>~{VPND2bJT~}</p>`,
+			hint: "application/xhtml+xml",
+		},
+		{
+			name: "declaration-free XHTML keeps UTF-8 over ISO-2022-JP meta",
+			src:  "<meta charset=\"iso-2022-jp\"><p>\x1b$BF|K\\8l%F%-%9%H\x1b(B</p>",
+			hint: "application/xhtml+xml",
+		},
+		{
+			name: "XML declaration in text/html blocks escape meta",
+			src:  "<?xml version=\"1.0\"?><meta charset=\"iso-2022-jp\"><p>\x1b$BF|K\\8l%F%-%9%H\x1b(B</p>",
+			hint: "text/html",
+		},
+		{
+			name: "XML UTF-8 declaration blocks escape meta",
+			src:  "<?xml version=\"1.0\" encoding=\"UTF-8\"?><meta charset=\"iso-2022-jp\"><p>\x1b$BF|K\\8l%F%-%9%H\x1b(B</p>",
+			hint: "application/xhtml+xml",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, label := DecodeToUTF8([]byte(tc.src), tc.hint)
+			if string(out) != tc.src || label != "utf-8" {
+				t.Errorf("got (%q, %q), want the input unchanged as utf-8", out, label)
+			}
+		})
+	}
+}
+
+func TestHasHZShiftedText(t *testing.T) {
+	cases := []struct {
+		name string
+		data []byte
+		want bool
+	}{
+		{"lone shift-in", []byte("literal ~{"), false},
+		{"empty shift", []byte("~{~}"), false},
+		{"shift open at EOF", []byte("~{VPND2bJT"), true},
+		{"closed shift", []byte("~{VPND2bJT~}"), true},
+		{"empty shift before real shift", []byte("~{~}~{VPND2bJT"), true},
+		{"control-only closed shifts", []byte("literal ~{~{~}"), false},
+		{"control-only EOF shifts", []byte("literal ~{~{"), false},
+		{"nested shift before payload", []byte("~{~{VPND2bJT"), true},
+		{"escaped tilde before brace", []byte("literal ~~{x"), false},
+		{"escaped tilde before real shift", []byte("literal ~~~{VPND2bJT"), true},
+		{"closed continuation-only shift", []byte("literal ~{~\n~}"), false},
+		{"EOF continuation-only shift", []byte("literal ~{~\n"), false},
+		{"continuation before payload", []byte("literal ~{~\nVPND2bJT"), true},
+		{"escaped tilde inside shift", []byte("literal ~{~~~}"), false},
+		{"many shift-ins without payload", []byte(strings.Repeat("~{", 10000)), false},
+	}
+	for _, tc := range cases {
+		if got := hasHZShiftedText(tc.data); got != tc.want {
+			t.Errorf("%s: hasHZShiftedText = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestExtractCharsetHint(t *testing.T) {
+	cases := []struct {
+		hint string
+		want string
+	}{
+		{"gbk", "gbk"},
+		{"text/html", ""},
+		{"text/html; charset=utf-8", "utf-8"},
+		{"text/html; charset = utf-8", "utf-8"},
+		{`text/html; charset = "UTF-8"`, "UTF-8"},
+		{"text/html; charset='utf-8'", "utf-8"},
+		{"text/html; charset = 'iso-2022-jp'", "iso-2022-jp"},
+		{`text/html; name="charset=gbk"; charset=utf-8`, "utf-8"},
+		{"text/plain; CHARSET=cp949; name=x", "cp949"},
+		{"text/html; charset = iso-2022-jp", "iso-2022-jp"},
+		{"text/html; charset=gbk; foo", "gbk"},
+		{"text/plain; name=charset; charset=iso-2022-jp; foo", "iso-2022-jp"},
+		{"text/plain; charset=; charset=gbk; foo", "gbk"},
+		{`text/plain; charset=""; charset=gbk; foo`, "gbk"},
+		{`text/plain; charset=" "; bad`, ""},
+		{`text/plain; charset=" "; charset=iso-2022-jp; bad`, "iso-2022-jp"},
+		{`text/html; title="x; charset=utf-8"; charset=iso-2022-jp; bad`, "iso-2022-jp"},
+		{`text/html; title="x; charset=utf-8"; bad`, ""},
+		{`text/html; title="x\"; charset=utf-8"; bad`, ""},
+		{"text/plain; name=Ⱥ; charset", ""},
+		{"text/plain; name=Ⱥ; charset=iso-2022-jp; foo", "iso-2022-jp"},
+	}
+	for _, tc := range cases {
+		if got := extractCharsetHint(tc.hint); got != tc.want {
+			t.Errorf("extractCharsetHint(%q) = %q, want %q", tc.hint, got, tc.want)
+		}
+	}
+}
+
+func TestDecodeToUTF8_SpacedNonUTf8HintStillDecodes(t *testing.T) {
+	src := "日本語テキスト"
+	raw, err := japanese.ISO2022JP.NewEncoder().Bytes([]byte(src))
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	for _, hint := range []string{
+		"text/plain; charset = iso-2022-jp",
+		"text/plain; charset='iso-2022-jp'",
+		"text/plain; name=charset; charset=iso-2022-jp; foo",
+		"text/plain; name=Ⱥ; charset=iso-2022-jp; foo",
+		`text/html; title="x; charset=utf-8"; charset=iso-2022-jp; bad`,
+		`text/plain; charset=" "; charset=iso-2022-jp; bad`,
+	} {
+		out, label := DecodeToUTF8(raw, hint)
+		if string(out) != src || label != "iso2022jp" {
+			t.Errorf("hint %q: got (%q, %q), want source decoded as iso2022jp", hint, out, label)
+		}
+	}
+}
+
+func TestDecodeToUTF8_WhitespaceOnlyQuotedHintFallsBackToUTF8(t *testing.T) {
+	input := []byte("plain ASCII")
+	out, label := DecodeToUTF8(input, `text/plain; charset=" "; bad`)
+	if string(out) != string(input) || label != "utf-8" {
+		t.Errorf("got (%q, %q), want (%q, utf-8)", out, label, input)
+	}
+}
+
+func TestDecodeToUTF8_MalformedHintWithQuotedCharsetDoesNotBlockMeta(t *testing.T) {
+	isoSrc := `<meta charset="iso-2022-jp">日本語テキスト`
+	isoRaw, err := japanese.ISO2022JP.NewEncoder().Bytes([]byte(isoSrc))
+	if err != nil {
+		t.Fatalf("encode ISO-2022-JP: %v", err)
+	}
+	hzSrc := `<meta charset="hz-gb-2312">中文测试`
+	hzRaw, err := simplifiedchinese.HZGB2312.NewEncoder().Bytes([]byte(hzSrc))
+	if err != nil {
+		t.Fatalf("encode HZ-GB-2312: %v", err)
+	}
+	hint := `text/html; title="x; charset=utf-8"; bad`
+	if out, label := DecodeToUTF8(isoRaw, hint); string(out) != isoSrc || label != "iso2022jp" {
+		t.Errorf("ISO with malformed quoted hint: got (%q, %q), want (%q, iso2022jp)", out, label, isoSrc)
+	}
+	if out, label := DecodeToUTF8(hzRaw, hint); string(out) != hzSrc || label != "hzgb2312" {
+		t.Errorf("HZ with malformed quoted hint: got (%q, %q), want (%q, hzgb2312)", out, label, hzSrc)
+	}
+}
+
+func TestDecodeToUTF8_HZContinuationBeforePayload(t *testing.T) {
+	raw := []byte("<meta charset=\"hz-gb-2312\">~{~\nVPND2bJT")
+	want := "<meta charset=\"hz-gb-2312\">中文测试"
+	out, label := DecodeToUTF8(raw, "text/html")
+	if string(out) != want || label != "hzgb2312" {
+		t.Errorf("got (%q, %q), want (%q, hzgb2312)", out, label, want)
 	}
 }
 
@@ -329,6 +753,28 @@ func TestDecodeToUTF8_DropsByteOrderMark(t *testing.T) {
 	}
 }
 
+func TestDecodeToUTF8_PreservesReplacementRuneWithBOM(t *testing.T) {
+	const src = "name,notes\nWidget,previously decoded \ufffd; 検品済み\n"
+	for _, tc := range []struct {
+		label string
+		order unicode.Endianness
+	}{
+		{"utf-16le", unicode.LittleEndian},
+		{"utf-16be", unicode.BigEndian},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			data, err := unicode.UTF16(tc.order, unicode.UseBOM).NewEncoder().Bytes([]byte(src))
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, label := DecodeToUTF8(data, "text/csv")
+			if string(out) != src || label != tc.label {
+				t.Fatalf("DecodeToUTF8 = (%q, %q), want (%q, %q)", out, label, src, tc.label)
+			}
+		})
+	}
+}
+
 func TestDecodeToUTF8_KeepsNonLeadingZeroWidthNoBreakSpace(t *testing.T) {
 	src := "a\ufeffb"
 	out, _ := DecodeToUTF8([]byte(src), "text/plain")
@@ -354,5 +800,79 @@ func TestDecodeToUTF8_CP949Hint(t *testing.T) {
 		if string(got) != want || label != wantLabel {
 			t.Errorf("DecodeToUTF8(hint=%q) = (%q, %q), want (%q, %q)", hint, got, label, want, wantLabel)
 		}
+	}
+}
+
+func TestDecodeWithCharset_ValidUTF8WithReplacementChar(t *testing.T) {
+	// Valid UTF-8 containing a literal U+FFFD (0xEF 0xBF 0xBD) must be accepted
+	// rather than rejected as invalid UTF-8 and sent into fallback decoders.
+	const want = "price: \ufffd100"
+	payload := []byte(want)
+
+	for _, cs := range []string{"utf-8", "UTF-8", ""} {
+		got, err := decodeWithCharset(payload, cs)
+		if err != nil || got != want {
+			t.Errorf("decodeWithCharset(%q, %q) = (%q, %v), want (%q, nil)", payload, cs, got, err, want)
+		}
+	}
+
+	got, label, ok := decodeFirstCharsetMatch(payload, []string{"utf-8", "gb18030", "iso-8859-1"})
+	if !ok || label != "utf-8" || got != want {
+		t.Errorf("decodeFirstCharsetMatch = (%q, %q, %v), want (%q, %q, true)", got, label, ok, want, "utf-8")
+	}
+
+	// Genuinely invalid UTF-8 byte sequences must still be rejected.
+	for _, invalid := range [][]byte{{0xff, 0xfe}, {0xe4, 0xb8}, {0xA4, 0xA4, 0xA4, 0xE5}} {
+		if _, err := decodeWithCharset(invalid, "utf-8"); err == nil {
+			t.Errorf("decodeWithCharset(%x, \"utf-8\") succeeded, want error", invalid)
+		}
+	}
+}
+
+// TestDecodeToUTF8_UndeclaredCharset covers files saved in a legacy code page
+// without any declaration. chardet names the Cyrillic, Greek, Arabic and Hebrew
+// charsets, but scores them below charsetDetectConfidence. The CJK and Latin files
+// are those that such a guess would garble: the CJK decoders have to run before it,
+// and Latin text has to keep its accents.
+func TestDecodeToUTF8_UndeclaredCharset(t *testing.T) {
+	cases := []struct {
+		name  string
+		hint  string
+		enc   encoding.Encoding
+		label string
+		text  string
+	}{
+		{"russian csv", "text/plain", charmap.Windows1251, "windows-1251", "Наименование;Количество;Цена\r\nБолт М8;100;12,50\r\nГайка М8;250;4,20\r\nСаморез;1000;0,95\r\n"},
+		{"russian short values", "text/plain", charmap.Windows1251, "windows-1251", "id;Оплачено\r\n1;Да\r\n2;Нет\r\n3;Да\r\n"},
+		{"russian text", "text/plain", charmap.Windows1251, "windows-1251", "Гарантийный срок на оборудование составляет двенадцать месяцев со дня передачи товара покупателю."},
+		{"russian koi8-r", "text/plain", charmap.KOI8R, "koi8-r", "Поставщик обязан устранить недостатки в течение десяти рабочих дней."},
+		{"ukrainian text", "text/plain", charmap.Windows1251, "windows-1251", "Гарантійний строк на обладнання становить дванадцять місяців з дня передачі товару покупцеві."},
+		{"greek text", "text/plain", charmap.Windows1253, "windows-1253", "Άρθρο 5. Η εγγύηση του εξοπλισμού είναι δώδεκα μήνες από την ημερομηνία παράδοσης."},
+		{"greek text iso-8859-7", "text/plain", charmap.ISO8859_7, "iso-8859-7", "Άρθρο 5. Η εγγύηση του εξοπλισμού είναι δώδεκα μήνες από την ημερομηνία παράδοσης."},
+		{"greek text with paragraph signs", "text/plain", charmap.Windows1253, "windows-1253", "¶Ο πωλητής εγγυάται το προϊόν (Άρθρο 5).\r\n¶Η εγγύηση δεν καλύπτει:\r\n¶α) ζημιές από νερό,\r\n¶β) ζημιές από φωτιά,\r\n¶βλάβες από πτώση\r\n¶και φθορά."},
+		{"arabic text", "text/plain", charmap.Windows1256, "windows-1256", "مدة الضمان على المعدات اثنا عشر شهرا من تاريخ تسليم البضاعة إلى المشتري."},
+		{"hebrew text", "text/plain", charmap.Windows1255, "windows-1255", "תקופת האחריות על הציוד היא שנים עשר חודשים מיום מסירת הטובין לקונה."},
+		{"long ASCII table before the text", "text/plain", charmap.Windows1251, "windows-1251", strings.Repeat("1001;22;17;4;9\r\n", 100) + "Итого по складу;Количество принятых и отгруженных товаров\r\n"},
+		{"gbk weekday column", "text/csv", simplifiedchinese.GBK, "gb18030", "id,day\r\n1,周三\r\n2,周四\r\n3,周五\r\n"},
+		{"half-width katakana bank rows", "text/csv", japanese.ShiftJIS, "shift_jis", "2,0001,001,1,1234567,ﾔﾏﾀﾞ ﾀﾛｳ,10000\r\n2,0001,001,1,1234568,ﾏﾂﾓﾄ ﾊﾅｺ,10001\r\n2,0001,001,1,1234569,ﾐﾔﾓﾄ ﾌﾐｺ,10002\r\n"},
+		{"french status column", "text/csv", charmap.ISO8859_1, "iso-8859-1", "id;état\r\n1;créé\r\n2;modifié\r\n3;créé\r\n"},
+		{"icelandic message", "text/csv", charmap.ISO8859_1, "iso-8859-1", "Ert þú þá á leiðinni?"},
+		{"spanish accents", "text/csv", charmap.ISO8859_1, "iso-8859-1", "id;texto\r\n1;áéíóú\r\n2;áéíóú\r\n"},
+		{"spanish text", "text/csv", charmap.ISO8859_1, "iso-8859-1", "También se permiten vocales con acento (áéíóú y àèìòù) según el país."},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := tc.enc.NewEncoder().Bytes([]byte(tc.text))
+			if err != nil {
+				t.Fatalf("encode: %v", err)
+			}
+			got, label := DecodeToUTF8(data, tc.hint)
+			if string(got) != tc.text {
+				t.Errorf("got %q (%s), want %q", got, label, tc.text)
+			}
+			if label != tc.label {
+				t.Errorf("got label %q, want %q", label, tc.label)
+			}
+		})
 	}
 }

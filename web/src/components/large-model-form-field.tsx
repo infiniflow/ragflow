@@ -44,13 +44,14 @@ export const LargeModelFilterFormSchema = {
 
 type LargeModelFormFieldProps = Pick<
   NextInnerLLMSelectProps,
-  'resourceTenantId'
+  'resourceTenantId' | 'showRepetitionPenalty'
 > & {
   name?: string;
 };
 export function LargeModelFormField({
   resourceTenantId,
   name = 'llm_id',
+  showRepetitionPenalty,
 }: LargeModelFormFieldProps) {
   const form = useFormContext();
   const { t } = useTranslation();
@@ -129,6 +130,7 @@ export function LargeModelFormField({
                   {...field}
                   filter={filter}
                   resourceTenantId={resourceTenantId}
+                  showRepetitionPenalty={showRepetitionPenalty}
                 />
               </FormControl>
             </section>

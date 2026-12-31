@@ -25,10 +25,13 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"ragflow/internal/license"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -234,6 +237,10 @@ type fakeDocumentService struct {
 	documentList           []*entity.DocumentListItem
 	documentListTotal      int64
 	metadataByKBs          map[string]interface{}
+	conditionDatasetID     string
+	condition              map[string]interface{}
+	conditionIDs           []string
+	conditionErr           error
 	hasActiveTasks         bool
 	hasActiveTasksErr      error
 	resyncCalled           bool
@@ -382,7 +389,9 @@ func (f *fakeDocumentService) ListDocumentsByDatasetIDWithOptions(ctx context.Co
 }
 func (f *fakeDocumentService) ListDocumentIDsByDatasetIDWithOptions(ctx context.Context, opts dao.DocumentListOptions) ([]string, error) {
 	f.listOpts = opts
-	return f.listIDs, nil
+	return slices.DeleteFunc(slices.Clone(f.listIDs), func(id string) bool {
+		return opts.DocIDFilterApplied && !slices.Contains(opts.DocIDs, id)
+	}), nil
 }
 func (f *fakeDocumentService) GetDocumentFiltersByDatasetID(ctx context.Context, opts dao.DocumentListOptions) (map[string]interface{}, int64, error) {
 	f.filterOpts = opts
@@ -390,6 +399,10 @@ func (f *fakeDocumentService) GetDocumentFiltersByDatasetID(ctx context.Context,
 		return f.filterResult, f.filterTotal, nil
 	}
 	return map[string]interface{}{}, 0, nil
+}
+func (f *fakeDocumentService) FilterDocumentIDsByMetadataCondition(ctx context.Context, datasetID string, condition map[string]interface{}) ([]string, common.ErrorCode, error) {
+	f.conditionDatasetID, f.condition = datasetID, condition
+	return f.conditionIDs, common.CodeSuccess, f.conditionErr
 }
 func (f *fakeDocumentService) GetMetadataByKBs(ctx context.Context, kbIDs []string) (map[string]interface{}, error) {
 	if f.metadataByKBs != nil {
@@ -1880,6 +1893,149 @@ func TestListDocumentsHandler_MetadataFilterNarrowsDocumentIDs(t *testing.T) {
 	}
 }
 
+func TestListDocumentsHandlerAppliesMetadataCondition(t *testing.T) {
+	previousDB := dao.DB
+	t.Cleanup(func() { dao.DB = previousDB })
+	dao.DB = setupHandlerAccessDB(t)
+
+	const barByAlice = `{"logic":"and","conditions":[{"name":"tags","comparison_operator":"is","value":"bar"},{"name":"author","comparison_operator":"is","value":"alice"}]}`
+	const emptyNote = `{"logic":"and","conditions":[{"name":"note","comparison_operator":"empty"}]}`
+	all := []string{"doc-1", "doc-2", "doc-3"}
+	tests := []struct {
+		name      string
+		condition string
+		query     string
+		// matches is the answer of the service: nil for every document, an empty list for none.
+		matches []string
+		wantIDs []string
+		// skipped marks requests whose condition must not be evaluated.
+		skipped bool
+	}{
+		{name: "matching documents", condition: barByAlice, matches: []string{"doc-2"}, wantIDs: []string{"doc-2"}},
+		{name: "no matching document", condition: barByAlice, matches: []string{}, wantIDs: []string{}},
+		{name: "with requested IDs", condition: barByAlice, query: "&ids=doc-1&ids=doc-2", matches: []string{"doc-2", "doc-3"}, wantIDs: []string{"doc-2"}},
+		{name: "with a metadata filter", condition: barByAlice, query: "&metadata[lang][]=en", matches: []string{"doc-1", "doc-2"}, wantIDs: []string{"doc-2"}},
+		{name: "every document matches", condition: emptyNote, matches: nil, wantIDs: nil},
+		{name: "every document matches with requested IDs", condition: emptyNote, query: "&ids=doc-1&ids=doc-2", matches: nil, wantIDs: []string{"doc-1", "doc-2"}},
+		{name: "every document matches with a metadata filter", condition: emptyNote, query: "&ids=doc-1&ids=doc-2&metadata[lang][]=en", matches: nil, wantIDs: []string{"doc-2"}},
+		{name: "empty object", condition: `{}`, matches: []string{}, skipped: true},
+		{name: "empty conditions", condition: `{"logic":"and","conditions":[]}`, matches: []string{}, skipped: true},
+		{name: "null conditions", condition: `{"logic":"and","conditions":null}`, matches: []string{}, skipped: true},
+		{name: "documents without metadata", condition: barByAlice, query: "&return_empty_metadata=true", matches: []string{"doc-2"}, wantIDs: []string{"doc-1"}, skipped: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := &fakeDocumentService{
+				listIDs:       all,
+				conditionIDs:  tt.matches,
+				metadataByKBs: map[string]interface{}{"lang": map[string][]string{"en": {"doc-2", "doc-3"}}},
+			}
+			c, w := setupHandlerAccessContext(http.MethodGet, "/api/v1/datasets/ds-1/documents?metadata_condition="+url.QueryEscape(tt.condition)+tt.query, "")
+			c.Params = gin.Params{{Key: "dataset_id", Value: "ds-1"}}
+			(&DocumentHandler{documentService: fake}).ListDocuments(c)
+
+			if !strings.Contains(w.Body.String(), `"code":0`) {
+				t.Fatalf("response = %s, want code 0", w.Body.String())
+			}
+			if fake.listOpts.DocIDFilterApplied != (tt.wantIDs != nil) || !slices.Equal(fake.listOpts.DocIDs, tt.wantIDs) {
+				t.Fatalf("listed IDs = %#v (filter applied: %t), want %#v", fake.listOpts.DocIDs, fake.listOpts.DocIDFilterApplied, tt.wantIDs)
+			}
+			if (fake.condition == nil) != tt.skipped || (fake.conditionDatasetID == "ds-1") == tt.skipped {
+				t.Fatalf("evaluated condition = %#v in dataset %q, want skipped = %t", fake.condition, fake.conditionDatasetID, tt.skipped)
+			}
+		})
+	}
+
+	rejected := func(condition, message string) func(*testing.T) {
+		return func(t *testing.T) {
+			fake := &fakeDocumentService{conditionErr: errors.New("unusable condition")}
+			c, w := setupHandlerAccessContext(http.MethodGet, "/api/v1/datasets/ds-1/documents?metadata_condition="+url.QueryEscape(condition), "")
+			c.Params = gin.Params{{Key: "dataset_id", Value: "ds-1"}}
+			(&DocumentHandler{documentService: fake}).ListDocuments(c)
+			if body := w.Body.String(); fake.listOpts.KbID != "" || !strings.Contains(body, `"code":102`) || !strings.Contains(body, message) {
+				t.Fatalf("listed %#v, response = %s, want code 102, %q and no listing", fake.listOpts, body, message)
+			}
+		}
+	}
+	for name, condition := range map[string]string{
+		"valid condition":              barByAlice,
+		"conditions as an object":      `{"conditions":{"name":"author","comparison_operator":"is","value":"alice"}}`,
+		"conditions as a string":       `{"conditions":"author"}`,
+		"conditions as a number":       `{"conditions":1}`,
+		"condition without conditions": `{"name":"author","comparison_operator":"is","value":"alice"}`,
+		"misspelt conditions":          `{"condition":[{"name":"author","comparison_operator":"is","value":"alice"}]}`,
+		"only logic":                   `{"logic":"and"}`,
+	} {
+		t.Run("rejected by the service/"+name, rejected(condition, "unusable condition"))
+	}
+	for condition, message := range map[string]string{
+		`{"conditions":`: "metadata_condition must be valid JSON",
+		`[]`:             "metadata_condition must be an object.",
+		`null`:           "metadata_condition must be an object.",
+	} {
+		t.Run("rejected by the handler/"+condition, rejected(condition, message))
+	}
+}
+
+// documentServiceWithoutEngine is the real service. Only the metadata of the listed
+// documents, which needs a document engine, is left out.
+type documentServiceWithoutEngine struct{ *document.DocumentService }
+
+func (documentServiceWithoutEngine) GetDocumentMetadataByIDs(context.Context, string, []string) (map[string]map[string]interface{}, error) {
+	return nil, nil
+}
+
+// No document has the field "note", so every document meets an empty condition on it.
+func TestListDocumentsHandlerEmptyConditionOnMissingKey(t *testing.T) {
+	isolateKnowledgeCompilePublisher(t)
+	previousDB := dao.DB
+	t.Cleanup(func() { dao.DB = previousDB })
+	dao.DB = setupHandlerAccessDB(t)
+	if err := dao.DB.AutoMigrate(&entity.File{}, &entity.File2Document{}, &entity.UserCanvas{}, &entity.IngestionTask{}, &entity.DatasetMetadataField{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	dao.DB.Create(&entity.Document{ID: "doc-2", KbID: "ds-1", ParserConfig: entity.JSONMap{}, CreatedBy: "user-1", Status: sptr("1")})
+	for _, id := range []string{"doc-1", "doc-2"} {
+		dao.DB.Create(&entity.File{ID: "file-" + id, TenantID: "tenant-1", Name: id})
+		dao.DB.Create(&entity.File2Document{ID: "link-" + id, FileID: sptr("file-" + id), DocumentID: sptr(id)})
+	}
+	h := &DocumentHandler{documentService: documentServiceWithoutEngine{document.NewDocumentService()}}
+
+	const note = `{"name":"note","comparison_operator":"empty"}`
+	const noteAndAuthor = note + `,{"name":"author","comparison_operator":"is","value":"alice"}`
+	all := []string{"doc-1", "doc-2"}
+	for _, tt := range []struct {
+		name       string
+		logic      string
+		conditions string
+		query      string
+		wantIDs    []string
+	}{
+		{name: "and", logic: "and", conditions: note, wantIDs: all},
+		{name: "or", logic: "or", conditions: note, wantIDs: all},
+		{name: "and with a requested ID", logic: "and", conditions: note, query: "&id=doc-2", wantIDs: []string{"doc-2"}},
+		{name: "or with requested IDs", logic: "or", conditions: note, query: "&ids=doc-1", wantIDs: []string{"doc-1"}},
+		{name: "and with a condition that no document meets", logic: "and", conditions: noteAndAuthor, wantIDs: []string{}},
+		{name: "or with a condition that no document meets", logic: "or", conditions: noteAndAuthor, wantIDs: all},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			condition := fmt.Sprintf(`{"logic":%q,"conditions":[%s]}`, tt.logic, tt.conditions)
+			c, w := setupHandlerAccessContext(http.MethodGet, "/api/v1/datasets/ds-1/documents?metadata_condition="+url.QueryEscape(condition)+tt.query, "")
+			c.Params = gin.Params{{Key: "dataset_id", Value: "ds-1"}}
+			h.ListDocuments(c)
+
+			gotIDs := []string{}
+			for _, doc := range listDocsResponse(t, w) {
+				gotIDs = append(gotIDs, fmt.Sprint(doc["id"]))
+			}
+			slices.Sort(gotIDs)
+			if !slices.Equal(gotIDs, tt.wantIDs) || !strings.Contains(w.Body.String(), `"code":0`) {
+				t.Fatalf("listed %v, want %v; response = %s", gotIDs, tt.wantIDs, w.Body.String())
+			}
+		})
+	}
+}
+
 func TestStopParseDocumentsHandler_Success(t *testing.T) {
 	db := setupHandlerAccessDB(t)
 	orig := dao.DB
@@ -2570,6 +2726,24 @@ func TestMapDocumentListItemIncludesPipelineVersionID(t *testing.T) {
 	}
 	if item["pipeline_id"] != pipelineID {
 		t.Fatalf("pipeline_id mapping regressed: %v", item["pipeline_id"])
+	}
+}
+
+func TestMapDocumentListItemEmitsProcessBeginTime(t *testing.T) {
+	begin := time.Date(2026, 12, 24, 5, 48, 56, 0, time.UTC)
+	doc := &entity.DocumentListItem{
+		ID:             "doc-1",
+		KbID:           "kb-1",
+		ProcessBeginAt: &begin,
+	}
+	item := mapDocumentListItem(doc, map[string]interface{}{}, nil)
+
+	if got, ok := item["process_begin_time"].(int64); !ok || got != begin.UnixMilli() {
+		t.Fatalf("process_begin_time = %v, want %d", item["process_begin_time"], begin.UnixMilli())
+	}
+	unstarted := mapDocumentListItem(&entity.DocumentListItem{ID: "doc-2", KbID: "kb-1"}, map[string]interface{}{}, nil)
+	if got := unstarted["process_begin_time"]; got != int64(0) {
+		t.Fatalf("unstarted process_begin_time = %v, want 0", got)
 	}
 }
 

@@ -56,6 +56,7 @@ func NewSyncer(taskWorkerCount int) *Syncer {
 	registry := syncerconnector.NewRegistry()
 
 	syncerconnector.RegisterBuiltIns(registry)
+	registerLocalSourceConnector(registry)
 
 	documentService := documentservice.NewDocumentService()
 	pruneService := service.NewSyncPruneService(documentService, nil)

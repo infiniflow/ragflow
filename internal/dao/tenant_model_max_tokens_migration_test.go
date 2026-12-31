@@ -18,6 +18,7 @@ package dao
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -46,8 +47,8 @@ type legacyTenantLLMSchema struct {
 func (legacyTenantLLMSchema) TableName() string { return "tenant_llm" }
 
 func TestTenantModelMaxTokensMigrationVersionFollowsParserConfig(t *testing.T) {
-	if compareMigrationVersion(knowledgebaseParserConfigTargetVersion, tenantModelMaxTokensTargetVersion) >= 0 {
-		t.Fatalf("parser-config migration version %q must precede max_tokens version %q", knowledgebaseParserConfigTargetVersion, tenantModelMaxTokensTargetVersion)
+	if compareMigrationVersion(ingestionParserConfigTargetVersion, tenantModelMaxTokensTargetVersion) >= 0 {
+		t.Fatalf("parser-config migration version %q must precede max_tokens version %q", ingestionParserConfigTargetVersion, tenantModelMaxTokensTargetVersion)
 	}
 }
 
@@ -113,6 +114,32 @@ func seedLegacyTenantModelMaxTokens(t *testing.T, db *gorm.DB, maxTokens int64) 
 	}
 }
 
+func TestBackfillTenantModelMaxTokensReadsLegacyJoinOnce(t *testing.T) {
+	db := setupTenantModelMaxTokensMigrationDB(t)
+	seedLegacyTenantModelMaxTokens(t, db, 65536)
+	rows := make([]legacyTenantLLMSchema, 300)
+	for i := range rows {
+		rows[i] = legacyTenantLLMSchema{TenantID: "tenant-1", LLMFactory: "Ollama"}
+	}
+	if err := db.CreateInBatches(rows, 50).Error; err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	if err := db.Callback().Row().After("gorm:row").Register("test:count_legacy_model_limit_reads", func(tx *gorm.DB) {
+		if strings.Contains(tx.Statement.SQL.String(), "FROM tenant_llm tl") {
+			reads++
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := backfillTenantModelMaxTokens(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	if reads != 1 {
+		t.Fatalf("legacy model limit join ran %d times, want 1", reads)
+	}
+}
+
 func TestMigrateTenantModelMaxTokensBackfillsOnlyMissingValues(t *testing.T) {
 	db := setupTenantModelMaxTokensMigrationDB(t)
 	seedLegacyTenantModelMaxTokens(t, db, 65536)
@@ -171,7 +198,7 @@ func TestMigrateTenantModelMaxTokensBackfillsOnlyMissingValues(t *testing.T) {
 	if err := setDatabaseMigrationVersion(t.Context(), db, tenantModelMaxTokensPreviousSharedVersion); err != nil {
 		t.Fatalf("failed to set prior shared migration version: %v", err)
 	}
-	if err := setDatabaseMigrationVersion(t.Context(), db, knowledgebaseParserConfigTargetVersion); err != nil {
+	if err := setDatabaseMigrationVersion(t.Context(), db, ingestionParserConfigTargetVersion); err != nil {
 		t.Fatalf("failed to set parser-config migration version: %v", err)
 	}
 
