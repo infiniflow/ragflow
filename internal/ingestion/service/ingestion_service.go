@@ -788,7 +788,7 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 			var identityErr *servicepkg.InvalidRunIdentityError
 			if errors.As(validateErr, &identityErr) {
 				common.Error(fmt.Sprintf("task %s has permanent run identity error: %s", task.ID, identityErr.Reason), validateErr)
-				if e.markFailed(taskRootCtx, task.ID, fmt.Sprintf("Task rejected: invalid run identity (%s).", identityErr.Reason)) {
+				if e.markFailed(taskRootCtx, task, fmt.Sprintf("Task rejected: invalid run identity (%s).", identityErr.Reason)) {
 					e.recordTerminalPipelineLog(taskRootCtx, task, string(entity.TaskStatusFail), fmt.Sprintf("Task rejected: invalid run identity (%s).", identityErr.Reason))
 					e.ackHandle(hb, handle, taskMessage.TaskID)
 				} else {
@@ -802,11 +802,8 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 		}
 		task = validatedTask
 		if task.Status != common.RUNNING {
-			if task.Status == common.STOPPING {
-				// The owning worker must observe STOPPING and settle cancellation.
-				e.nackHandle(hb, handle, taskMessage.TaskID)
-				return
-			} else if !common.IsTerminalTaskStatus(task.Status) {
+			if !common.IsTerminalTaskStatus(task.Status) {
+				// For STOPPING, the owning worker must observe it and settle cancellation.
 				e.nackHandle(hb, handle, taskMessage.TaskID)
 				return
 			}
@@ -835,6 +832,9 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 		// Open a fresh progress window only after the claim succeeded and the
 		// document was reset; every later write is fenced by this attempt.
 		e.openProgressAttempt(runCtx, task)
+	case common.STOPPING:
+		e.settleRedeliveredStop(taskRootCtx, hb, handle, task)
+		return
 	default:
 		common.Warn(fmt.Sprintf("task %s in unexpected status %s, ack-skip", taskMessage.TaskID, task.Status))
 		e.ackHandle(hb, handle, taskMessage.TaskID)
@@ -864,6 +864,25 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 	e.executeTaskWithHeartbeat(taskRootCtx, taskCtx, hb)
 }
 
+// settleRedeliveredStop finalizes a redelivered STOPPING task that no worker of
+// this process runs any more. A worker that still runs it settles the stop
+// itself: finalizing here would open the task to a re-parse while that worker
+// keeps going.
+func (e *Ingestor) settleRedeliveredStop(ctx context.Context, hb *Heartbeat, handle common.TaskHandle, task *entity.IngestionTask) {
+	if !e.claimTask(task.ID) {
+		common.Info(fmt.Sprintf("task %s redelivered while its worker is still stopping, renew lease", task.ID))
+		e.renewDuplicateHandle(hb, handle, task.ID)
+		return
+	}
+	defer e.releaseTask(task.ID)
+	if err := e.ingestionTaskSvc.FinalizeStoppingTask(ctx, task.ID); err != nil {
+		common.Error(fmt.Sprintf("finalize stopping task %s", task.ID), err)
+		e.nackHandle(hb, handle, task.ID)
+		return
+	}
+	e.ackHandle(hb, handle, task.ID)
+}
+
 // lastDeliveryMessage is the failure shown to the user for a task whose message
 // ran out of deliveries.
 const lastDeliveryMessage = "Task failed: processing was interrupted too many times, possibly because this document crashes the server."
@@ -879,17 +898,15 @@ func (e *Ingestor) failLastDelivery(ctx context.Context, hb *Heartbeat, handle c
 	}
 	defer e.releaseTask(task.ID)
 	common.Warn(fmt.Sprintf("task %s reached its last delivery without finishing, failing it", task.ID))
-	if !e.markFailed(ctx, task.ID, lastDeliveryMessage) {
-		e.nackHandle(hb, handle, task.ID)
-		return
-	}
-	e.markTerminalProgress(task)
-	e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusFail), lastDeliveryMessage)
 	// The live progress still belongs to the interrupted attempt, which only
 	// accepts its own terminal write. Replace it with a new attempt first.
 	ctx = ingestprogress.WithAttempt(ctx, uuid.NewString())
 	e.openProgressAttempt(ctx, task)
-	e.markProgressTerminal(ctx, task, string(entity.TaskStatusFail))
+	if !e.settleFailure(ctx, task, lastDeliveryMessage) {
+		e.nackHandle(hb, handle, task.ID)
+		return
+	}
+	e.markTerminalProgress(task)
 	e.ackHandle(hb, handle, task.ID)
 }
 
@@ -1131,22 +1148,42 @@ func (e *Ingestor) executeTaskWithHeartbeat(ctx context.Context, taskCtx *taskpk
 	})
 }
 
-// markStopped transitions the task to STOPPED (terminal). It first calls
-// RequestStop to handle RUNNING → STOPPING, then MarkStopped for the final
-// STOPPING → STOPPED transition.
+// taskRunID returns the run a worker's task snapshot is bound to, or "" when it
+// carries no run identity.
+func taskRunID(task *entity.IngestionTask) string {
+	if task == nil || task.PipelineLogID == nil {
+		return ""
+	}
+	return *task.PipelineLogID
+}
+
+// runReplaced reports whether current is bound to another run than the
+// worker's snapshot. A re-parse reuses the task ID, so only the run tells a
+// late worker that the task is no longer its own.
+func runReplaced(task, current *entity.IngestionTask) bool {
+	runID := taskRunID(task)
+	return runID != "" && taskRunID(current) != runID
+}
+
+// taskRunReplaced reloads the task and applies runReplaced. A failed read
+// reports false: the terminal writes are bound to the run on their own.
+func (e *Ingestor) taskRunReplaced(ctx context.Context, task *entity.IngestionTask) bool {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	current, err := e.ingestionTaskSvc.GetTask(ctx, task.ID)
+	return err == nil && runReplaced(task, current)
+}
+
+// markStopped transitions the task to STOPPED (terminal).
 // The caller's context is detached before touching the DB: markStopped runs
 // on failure/cancel/shutdown paths whose context is typically already
 // cancelled, and a contaminated context would make the terminal write fail
 // exactly when it matters most.
-func (e *Ingestor) markStopped(ctx context.Context, taskID string) bool {
+func (e *Ingestor) markStopped(ctx context.Context, task *entity.IngestionTask) bool {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if _, err := e.ingestionTaskSvc.RequestStop(ctx, taskID); err != nil {
-		common.Error(fmt.Sprintf("markStopped: RequestStop task %s: %v", taskID, err), err)
-		return false
-	}
-	if err := e.ingestionTaskSvc.MarkStopped(ctx, taskID); err != nil {
-		common.Error(fmt.Sprintf("markStopped: MarkStopped task %s: %v", taskID, err), err)
+	if err := e.ingestionTaskSvc.MarkStopped(ctx, task.ID, taskRunID(task)); err != nil {
+		common.Error(fmt.Sprintf("Failed to set task %s to STOPPED", task.ID), err)
 		return false
 	}
 	return true
@@ -1157,11 +1194,14 @@ func (e *Ingestor) markStopped(ctx context.Context, taskID string) bool {
 // The caller's context is detached before touching the DB (see markStopped):
 // failure paths usually carry an already-cancelled context, and losing the
 // FAILED write would turn a settled task into a redelivery loop.
-func (e *Ingestor) markFailed(ctx context.Context, taskID, reason string, causes ...error) bool {
+func (e *Ingestor) markFailed(ctx context.Context, task *entity.IngestionTask, reason string, causes ...error) bool {
+	if task == nil {
+		return false
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if uErr := e.ingestionTaskSvc.MarkFailed(ctx, taskID, reason, causes...); uErr != nil {
-		common.Error(fmt.Sprintf("Failed to set task %s to FAILED", taskID), uErr)
+	if uErr := e.ingestionTaskSvc.MarkFailed(ctx, task.ID, taskRunID(task), reason, causes...); uErr != nil {
+		common.Error(fmt.Sprintf("Failed to set task %s to FAILED", task.ID), uErr)
 		return false
 	}
 	return true
@@ -1177,13 +1217,17 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) bool
 			common.Info(fmt.Sprintf("Task %s aborted due to ingestor shutdown, leaving for redelivery", task.ID))
 			return false
 		}
+		if e.taskRunReplaced(ctx, task) {
+			common.Info(fmt.Sprintf("Task %s moved to another run, leaving it to that run", task.ID))
+			return true
+		}
 		common.Info(fmt.Sprintf("Task %s cancelled", task.ID))
 		e.markTerminalProgress(task)
 		// The cancel branch runs with an already-cancelled context. Detach it
 		// without dropping per-task identity (e.g. the observed subject), so
 		// terminal events keep their routing metadata.
 		detachedCtx := context.WithoutCancel(ctx)
-		stopped := e.markStopped(detachedCtx, task.ID)
+		stopped := e.markStopped(detachedCtx, task)
 		if stopped {
 			e.recordTerminalPipelineLog(detachedCtx, task, string(entity.TaskStatusCancel), "Task stopped by user.")
 		}
@@ -1191,42 +1235,17 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) bool
 	default:
 	}
 
-	if err := e.runDocumentTask(ctx, task); err != nil {
+	err := e.runDocumentTask(ctx, task)
+	if e.taskRunReplaced(ctx, task) {
 		e.clearPendingCompileEvent(task.ID)
-		if errors.Is(err, context.Canceled) {
-			if e.ctx.Err() != nil || e.dispatchCtx.Err() != nil {
-				common.Info(fmt.Sprintf("Task %s pipeline interrupted by ingestor shutdown, leaving for redelivery", task.ID))
-				return false
-			}
-			common.Info(fmt.Sprintf("Task %s cancelled during pipeline", task.ID))
-			e.markTerminalProgress(task)
-			stopped := e.markStopped(ctx, task.ID)
-			if stopped {
-				e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusCancel), "Task stopped by user.")
-				e.markProgressTerminal(ctx, task, string(entity.TaskStatusCancel))
-			}
-			return stopped
-		}
-		if errors.Is(err, context.DeadlineExceeded) {
-			common.Info(fmt.Sprintf("Task %s timed out during pipeline", task.ID))
-			e.markTerminalProgress(task)
-			ok := e.markFailed(ctx, task.ID, "Task timed out.", err)
-			if ok {
-				e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusFail), "Task timed out.")
-				e.markProgressTerminal(ctx, task, string(entity.TaskStatusFail))
-			}
-			return ok
-		}
-		common.Error(fmt.Sprintf("Task %s failed", task.ID), err)
-		ok := e.markFailed(ctx, task.ID, fmt.Sprintf("Task failed: %v", err), err)
-		if ok {
-			e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusFail), fmt.Sprintf("Task failed: %v", err), err)
-			e.markProgressTerminal(ctx, task, string(entity.TaskStatusFail))
-		}
-		return ok
+		common.Info(fmt.Sprintf("Task %s moved to another run, leaving it to that run", task.ID))
+		return true
+	}
+	if err != nil {
+		return e.settleFailedRun(ctx, task, err)
 	}
 
-	settled, err := e.completeTask(ctx, task.ID)
+	settled, err := e.completeTask(ctx, task)
 	if err != nil {
 		common.Error(fmt.Sprintf("Task %s update status failed", task.ID), err)
 		return false
@@ -1239,6 +1258,56 @@ func (e *Ingestor) runTask(ctx context.Context, task *entity.IngestionTask) bool
 	e.publishPendingCompileEvent(ctx, task)
 
 	common.Info(fmt.Sprintf("Task %s completed", task.ID))
+	return true
+}
+
+// settleFailedRun settles a task whose document pipeline returned err: STOPPED
+// when it was cancelled or its stop was accepted, FAILED otherwise. It returns
+// whether the terminal status was persisted; a shutdown leaves the task for
+// redelivery.
+func (e *Ingestor) settleFailedRun(ctx context.Context, task *entity.IngestionTask, err error) bool {
+	e.clearPendingCompileEvent(task.ID)
+	if errors.Is(err, context.Canceled) {
+		if e.ctx.Err() != nil || e.dispatchCtx.Err() != nil {
+			common.Info(fmt.Sprintf("Task %s pipeline interrupted by ingestor shutdown, leaving for redelivery", task.ID))
+			return false
+		}
+		common.Info(fmt.Sprintf("Task %s cancelled during pipeline", task.ID))
+		e.markTerminalProgress(task)
+		stopped := e.markStopped(ctx, task)
+		if stopped {
+			e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusCancel), "Task stopped by user.")
+			e.markProgressTerminal(ctx, task, string(entity.TaskStatusCancel))
+		}
+		return stopped
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		common.Info(fmt.Sprintf("Task %s timed out during pipeline", task.ID))
+		e.markTerminalProgress(task)
+		return e.settleFailure(ctx, task, "Task timed out.", err)
+	}
+	common.Error(fmt.Sprintf("Task %s failed", task.ID), err)
+	return e.settleFailure(ctx, task, fmt.Sprintf("Task failed: %v", err), err)
+}
+
+// settleFailure marks the task FAILED and records that outcome. A task whose
+// stop was accepted cannot become FAILED, so it is settled as STOPPED instead:
+// a redelivery leaves the stop to its worker and may be the last one. It
+// returns whether the terminal status was persisted.
+func (e *Ingestor) settleFailure(ctx context.Context, task *entity.IngestionTask, message string, causes ...error) bool {
+	status := entity.TaskStatusFail
+	if !e.markFailed(ctx, task, message, causes...) {
+		settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		settled, err := e.settleToTerminal(settleCtx, task)
+		if err != nil || settled != entity.TaskStatusCancel {
+			return false
+		}
+		status, message, causes = settled, "Task stopped by user.", nil
+		e.markTerminalProgress(task)
+	}
+	e.recordTerminalPipelineLog(ctx, task, string(status), message, causes...)
+	e.markProgressTerminal(ctx, task, string(status))
 	return true
 }
 
@@ -1262,11 +1331,15 @@ func (e *Ingestor) markTerminalProgress(task *entity.IngestionTask) {
 // concurrent stop (or another worker) moved it - is NOT retried: the pipeline
 // already did the work, so completeOrSettle settles the task to its actual
 // terminal state and the caller Acks instead of redelivering.
-func (e *Ingestor) completeTask(ctx context.Context, taskID string) (entity.TaskStatus, error) {
+// The caller's context is detached (see markStopped): an accepted stop cancels
+// it, and a pipeline that still succeeds must settle that stop.
+func (e *Ingestor) completeTask(ctx context.Context, task *entity.IngestionTask) (entity.TaskStatus, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
 	var settled entity.TaskStatus
 	_, err := backoff.Retry(ctx, func() (struct{}, error) {
 		var retryErr error
-		settled, retryErr = e.completeOrSettle(ctx, taskID)
+		settled, retryErr = e.completeOrSettle(ctx, task)
 		return struct{}{}, retryErr
 	}, backoff.WithMaxTries(3))
 	return settled, err
@@ -1277,10 +1350,10 @@ func (e *Ingestor) completeTask(ctx context.Context, taskID string) (entity.Task
 // actual terminal state. It returns the run status corresponding to the state
 // that was persisted once the task is terminal; it returns an empty status and
 // a non-terminal (transient) error only for retry-worthy DB failures.
-func (e *Ingestor) completeOrSettle(ctx context.Context, taskID string) (entity.TaskStatus, error) {
-	if err := e.ingestionTaskSvc.MarkCompleted(ctx, taskID); err != nil {
+func (e *Ingestor) completeOrSettle(ctx context.Context, task *entity.IngestionTask) (entity.TaskStatus, error) {
+	if err := e.ingestionTaskSvc.MarkCompleted(ctx, task.ID, taskRunID(task)); err != nil {
 		if isTerminalTransitionError(err) {
-			return e.settleToTerminal(ctx, taskID)
+			return e.settleToTerminal(ctx, task)
 		}
 		return "", err
 	}
@@ -1294,23 +1367,26 @@ func (e *Ingestor) completeOrSettle(ctx context.Context, taskID string) (entity.
 func isTerminalTransitionError(err error) bool {
 	var ite *servicepkg.InvalidTaskTransitionError
 	var tce *servicepkg.TaskStatusConflictError
-	return errors.As(err, &ite) || errors.As(err, &tce)
+	return errors.As(err, &ite) || errors.As(err, &tce) || errors.Is(err, servicepkg.ErrTaskRunReplaced)
 }
 
-// settleToTerminal finalizes a task whose MarkCompleted failed because it was
-// no longer RUNNING. STOPPING is moved to STOPPED via markStopped;
+// settleToTerminal finalizes a task that could not be marked COMPLETED or FAILED
+// because it was no longer RUNNING. STOPPING is moved to STOPPED via markStopped;
 // already-terminal states (COMPLETED/STOPPED/FAILED) need no action. An
 // unexpected status returns an error so the caller nacks and redelivery
-// settles it.
-func (e *Ingestor) settleToTerminal(ctx context.Context, taskID string) (entity.TaskStatus, error) {
-	task, err := e.ingestionTaskSvc.GetTask(ctx, taskID)
+// settles it. A task that moved to another run is left to that run.
+func (e *Ingestor) settleToTerminal(ctx context.Context, task *entity.IngestionTask) (entity.TaskStatus, error) {
+	current, err := e.ingestionTaskSvc.GetTask(ctx, task.ID)
 	if err != nil {
 		return "", err
 	}
-	switch task.Status {
+	if runReplaced(task, current) {
+		return "", backoff.Permanent(servicepkg.ErrTaskRunReplaced)
+	}
+	switch current.Status {
 	case common.STOPPING:
-		if !e.markStopped(ctx, taskID) {
-			return "", fmt.Errorf("task %s: settle to STOPPED failed", taskID)
+		if !e.markStopped(ctx, task) {
+			return "", fmt.Errorf("task %s: settle to STOPPED failed", task.ID)
 		}
 		return entity.TaskStatusCancel, nil
 	case common.COMPLETED:
@@ -1320,7 +1396,7 @@ func (e *Ingestor) settleToTerminal(ctx context.Context, taskID string) (entity.
 	case common.FAILED:
 		return entity.TaskStatusFail, nil
 	default:
-		return "", fmt.Errorf("task %s in unexpected status %s after transition failure", taskID, task.Status)
+		return "", fmt.Errorf("task %s in unexpected status %s after transition failure", task.ID, current.Status)
 	}
 }
 
@@ -1365,8 +1441,7 @@ func (e *Ingestor) settleMessage(ctx context.Context, taskCtx *taskpkg.TaskConte
 				if panicErr, ok := r.(error); ok {
 					cause = panicErr
 				}
-				e.markFailed(ctx, taskID, fmt.Sprintf("Task panicked: %v", r), cause)
-				e.recordTerminalPipelineLog(ctx, task, string(entity.TaskStatusFail), fmt.Sprintf("Task panicked: %v", r), cause)
+				e.settleFailure(ctx, task, fmt.Sprintf("Task panicked: %v", r), cause)
 			}()
 			terminal = false
 		}
@@ -1382,7 +1457,7 @@ func (e *Ingestor) settleMessage(ctx context.Context, taskCtx *taskpkg.TaskConte
 		}
 		// Settlement authority is the DB, not the in-memory bool (BP1).
 		// Fall back to the in-memory bool only when the DB is unavailable.
-		if dbTerminal, ok := e.safeGetTerminal(ctx, taskCtx.IngestionTask.ID); ok {
+		if dbTerminal, ok := e.safeGetTerminal(ctx, taskCtx.IngestionTask); ok {
 			terminal = dbTerminal
 		}
 		e.ackOrNack(taskCtx, terminal)
@@ -1392,18 +1467,18 @@ func (e *Ingestor) settleMessage(ctx context.Context, taskCtx *taskpkg.TaskConte
 }
 
 // safeGetTerminal queries the DB for the task's actual status and returns
-// whether it is terminal (COMPLETED/STOPPED/FAILED). A recover guards
+// whether it is terminal (COMPLETED/STOPPED/FAILED). A task that moved to
+// another run counts as terminal: this delivery belongs to the finished run,
+// and the re-parse published its own message. A recover guards
 // against nil-DB panics in test environments — in that case (false, false)
 // is returned so the caller falls back to the in-memory bool.
-func (e *Ingestor) safeGetTerminal(ctx context.Context, taskID string) (terminal bool, ok bool) {
+func (e *Ingestor) safeGetTerminal(ctx context.Context, task *entity.IngestionTask) (terminal bool, ok bool) {
 	defer func() { recover() }()
-	task, err := e.ingestionTaskSvc.GetTask(ctx, taskID)
+	current, err := e.ingestionTaskSvc.GetTask(ctx, task.ID)
 	if err != nil {
 		return false, false
 	}
-	return task.Status == common.COMPLETED ||
-		task.Status == common.STOPPED ||
-		task.Status == common.FAILED, true
+	return runReplaced(task, current) || common.IsTerminalTaskStatus(current.Status), true
 }
 
 // ackOrNack settles the MQ message according to the terminal flag: Ack if the
@@ -1630,8 +1705,18 @@ func (e *Ingestor) defaultRunDocumentTask(ctx context.Context, ingestionTask *en
 	if err != nil {
 		return err
 	}
-	if pipelineLogID != "" {
-		found, err := dao.NewPipelineOperationLogDAO().UpdateCompletedProgress(ctx, e.deps.DB, pipelineLogID, sink.progress.Percent())
+	return e.settleDocumentResult(ctx, ingestionTask, docTaskCtx, result, sink.progress.Percent())
+}
+
+// settleDocumentResult records the outcome of a pipeline that ran to the end.
+// It returns ErrTaskRunReplaced, without writing anything, when the task has
+// moved to another run in the meantime.
+func (e *Ingestor) settleDocumentResult(ctx context.Context, ingestionTask *entity.IngestionTask, docTaskCtx *taskpkg.TaskContext, result *taskpkg.PipelineResult, percent float64) error {
+	if e.taskRunReplaced(ctx, ingestionTask) {
+		return servicepkg.ErrTaskRunReplaced
+	}
+	if pipelineLogID := taskRunID(ingestionTask); pipelineLogID != "" {
+		found, err := dao.NewPipelineOperationLogDAO().UpdateCompletedProgress(ctx, e.deps.DB, pipelineLogID, percent)
 		if err != nil {
 			common.Warn(fmt.Sprintf("update completed progress for run %s: %v", pipelineLogID, err))
 		} else if !found {

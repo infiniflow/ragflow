@@ -162,6 +162,8 @@ func TestCropImageChunks_PositionFallback(t *testing.T) {
 		{"empty", json.RawMessage(`[]`), region},
 		{"null", json.RawMessage(`null`), region},
 		{"short-row", json.RawMessage(`[[2,10,100,5]]`), region},
+		{"incomplete-flat-tuple", json.RawMessage(`[2,10,100,10,100,3]`), region},
+		{"invalid-page", json.RawMessage(`[[0,10,100,10,100]]`), region},
 		{"page-only-with-flat-fallback", jsonPositions(t, []float64{2, 0, 0, 0, 0}), flatRegion},
 		{"flat-positions-only", nil, flatRegion},
 		{"prefer-flat-PDF-region", flatRegion, otherPage},

@@ -218,3 +218,113 @@ func TestLoopResumePreservesLargeVariable(t *testing.T) {
 		})
 	}
 }
+
+func newMergeTransform(script string) CanvasComponentObj {
+	return CanvasComponentObj{ComponentName: "StringTransform", Params: map[string]any{
+		"method": "merge", "script": script, "delimiters": []any{"|"},
+	}}
+}
+
+func newProducerResumeCanvas(parentID string, parent, producer CanvasComponentObj, script string) *Canvas {
+	return &Canvas{
+		Components: map[string]CanvasComponent{
+			parentID:   {Obj: parent},
+			"producer": {Obj: producer, Upstream: []string{parentID}, Downstream: []string{"input"}},
+			"input": {Obj: CanvasComponentObj{ComponentName: "UserFillUp", Params: map[string]any{
+				"inputs": map[string]any{"value": map[string]any{"type": "line"}},
+			}}, Upstream: []string{"producer"}, Downstream: []string{"consumer"}},
+			"consumer": {Obj: newMergeTransform(script), Upstream: []string{"input"}},
+		},
+		NodeParents: map[string]string{"producer": parentID, "input": parentID, "consumer": parentID},
+	}
+}
+
+func TestLoopResumePreservesBodyOutputs(t *testing.T) {
+	loop := CanvasComponentObj{ComponentName: "Loop", Params: map[string]any{
+		"maximum_loop_count": 1,
+		"loop_variables": []any{
+			map[string]any{"variable": "saved", "input_mode": "constant", "value": "kept", "type": "string"},
+		},
+	}}
+	c := newProducerResumeCanvas("loop", loop, newMergeTransform("evidence"), "{{producer@result}}:{{input@value}}")
+	store, _ := newTestStore(t, time.Minute)
+	events := make(chan RunEvent, 32)
+	newContext := func() context.Context {
+		state := NewCanvasState("run", "session")
+		return WithRunMeta(WithState(t.Context(), state), &RunMeta{Events: events})
+	}
+	invoke := func(ctx context.Context) (map[string]any, error) {
+		compiled, err := Compile(ctx, c, WithCheckPointStore(store))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return compiled.Workflow.Invoke(ctx, map[string]any{}, compose.WithCheckPointID("run"))
+	}
+	ctx := newContext()
+	_, err := invoke(ctx)
+	id := FirstInterruptID(ExtractInterruptContexts(err))
+	if !IsInterruptError(err) || id == "" {
+		t.Fatalf("want UserFillUp interrupt, got %v", err)
+	}
+	initial, _ := GetStateFromContext(ctx)
+	if got, _ := initial.GetVar("producer@result"); got != "evidence" {
+		t.Fatalf("before pause: producer result = %v", got)
+	}
+
+	resumed := compose.ResumeWithData(newContext(), id, "answer")
+	out, err := invoke(resumed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, _ := collectLifecycleEvents(t, events)
+	if started["producer"] != 1 {
+		t.Errorf("producer invoked %d times, want once", started["producer"])
+	}
+	state, _ := GetStateFromContext(resumed)
+	if got, _ := state.GetVar("loop@saved"); got != "kept" {
+		t.Errorf("loop variable = %v, want kept", got)
+	}
+	body, _ := out["loop"].(map[string]any)
+	if body["result"] != "evidence:answer" {
+		t.Errorf("loop result = %v, want evidence:answer", body["result"])
+	}
+}
+
+func TestLoopCheckpointScopesMemberOutputs(t *testing.T) {
+	const id = json.Number("11099848653006015581")
+	saved := NewCanvasState("run", "session")
+	saved.SetVar("producer", "hit.id", id)
+	stream := &runtime.DeferredStream{Open: func(context.Context, runtime.AgentDeltaSink) (map[string]any, error) {
+		t.Fatal("checkpoint opened a deferred stream")
+		return nil, nil
+	}}
+	saved.SetVar("producer", "content", stream)
+	saved.SetVar("other", "result", make(chan int))
+	data, err := snapshotLoopOutputs(WithState(t.Context(), saved), "loop", map[string]bool{"producer": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	restored := NewCanvasState("run", "session")
+	ctx := WithState(t.Context(), restored)
+	if err := restoreLoopOutputs(ctx, "loop", map[string]bool{"producer": true}, data); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := restored.GetVar("producer@hit.id"); got != id {
+		t.Errorf("restored hit ID = %v, want %s", got, id)
+	}
+	if got, _ := restored.GetVar("producer@content"); got != nil {
+		t.Errorf("restored a deferred stream as %v", got)
+	}
+	if got, _ := saved.GetVar("producer@content"); got != stream {
+		t.Error("snapshot changed the live stream")
+	}
+
+	restored.SetVar("producer", "hit.id", "current")
+	if err := restoreLoopOutputs(ctx, "loop", nil, data); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := restored.GetVar("producer@hit.id"); got != "current" {
+		t.Errorf("overwrote output outside the loop: %v", got)
+	}
+}
