@@ -31,7 +31,7 @@ class Agent(Base):
 
     class Dsl(Base):
         def __init__(self, rag, res_dict):
-            self.answer = []                
+            self.answer = [] 
             self.components = {"begin": {"downstream": [], "obj": {"component_name": "Begin", "params": {}}, "upstream": []}}
             self.graph = {
                 "edges": [],
