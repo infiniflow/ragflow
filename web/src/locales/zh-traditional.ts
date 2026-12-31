@@ -4359,6 +4359,18 @@ export default {
       datacircleSortScore: '評分',
       datacircleSortPrice: '價格',
       datacircleSortProvider: '供應商',
+      skipTheRest: 'Skip The Rest',
+      skipTheRestDescription:
+        '尋找適合團隊的商務軟體，並計算該人數的費用。每個價格都附有廠商官網頁面。不需 API Key。',
+      skipTheRestOperation: '操作',
+      skipTheRestOperationTip:
+        '尋找：以自然語言描述需求。費用：填寫一個工具的名稱。比較：填寫兩到四個名稱，以英文逗號分隔。作為智能體工具時，智能體可在每次呼叫時選擇操作。',
+      skipTheRestOperationFind: '依需求尋找軟體',
+      skipTheRestOperationCost: '單一工具的費用',
+      skipTheRestOperationCompare: '比較工具',
+      skipTheRestPeople: '團隊人數',
+      skipTheRestPeopleTip:
+        '使用該軟體的人數。多數價格取決於人數。0 表示未知。作為智能體工具時，智能體可在每次呼叫時設定人數。',
       headerText: '頁首文字',
       footerText: '頁尾文字',
       contentPlaceholder: '輸入 Markdown 內容...',

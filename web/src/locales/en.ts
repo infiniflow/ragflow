@@ -4653,6 +4653,18 @@ Best for: Documents with flowing, contextually connected content — such as boo
       datacircleSortScore: 'Score',
       datacircleSortPrice: 'Price',
       datacircleSortProvider: 'Provider',
+      skipTheRest: 'Skip The Rest',
+      skipTheRestDescription:
+        "Find business software that fits a team and what it costs for that many people, with the maker's page behind each price. No API Key is needed.",
+      skipTheRestOperation: 'Operation',
+      skipTheRestOperationTip:
+        'Find takes a need in plain words. Cost takes the name of one tool. Compare takes two to four names, separated by commas. As an agent tool, the agent can choose for each call.',
+      skipTheRestOperationFind: 'Find software for a need',
+      skipTheRestOperationCost: 'Cost of one tool',
+      skipTheRestOperationCompare: 'Compare tools',
+      skipTheRestPeople: 'Team size',
+      skipTheRestPeopleTip:
+        'How many people will use the software. Most prices depend on it. 0 means unknown. As an agent tool, the agent can set it for each call.',
       docGenerator: 'Doc Generator',
       docGeneratorDescription: `Generate a file from Markdown content.`,
       subtitle: 'Subtitle',
