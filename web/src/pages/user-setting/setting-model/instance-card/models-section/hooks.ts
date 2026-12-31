@@ -25,6 +25,7 @@ import {
   useUpdateProviderInstance,
   useVerifyProviderConnection,
 } from '@/hooks/use-llm-request';
+import isEqual from 'lodash/isEqual';
 import { IInstanceModel, IProviderInstance } from '@/interfaces/database/llm';
 import { IModelInfo, IProviderModelItem } from '@/interfaces/request/llm';
 import llmService from '@/services/llm-service';
@@ -303,34 +304,122 @@ interface UseModelsCatalogArgs {
    * draft cards to auto-merge new models while skipping names the user
    * has already removed.
    */
-  onCatalogFetched?: (items: IProviderModelItem[]) => void;
+  onCatalogFetched?: (
+    items: IProviderModelItem[],
+    connectionChanged: boolean,
+  ) => void;
 }
 
-export function useModelsCatalog({
-  providerName,
-  instanceName,
-  hideActions,
-  resolveCreds,
-  instanceModels,
-  instance,
-  apiKeyValue,
-  baseUrlValue,
-  regionValue,
-  instanceDetailsLoaded,
-  onCatalogFetched,
-}: UseModelsCatalogArgs) {
-  const { listProviderModels } = useListProviderModels();
+function catalogRequest(
+  providerName: string,
+  instanceName: string,
+  instance: IProviderInstance | undefined,
+  creds: ResolvedCreds,
+) {
+  const { apiKey, apiKeyConfig, baseUrl, region, credentialChanged } = creds;
+  const saved = instanceName && instanceName !== DRAFT_INSTANCE_SENTINEL;
+  const useStoredCredentials =
+    saved && !hasUnsavedProviderCredential(apiKey) && !credentialChanged;
+  const canOverrideSavedCredentials =
+    useStoredCredentials && instance?.is_owner === true;
+  return {
+    provider_name: providerName,
+    ...(instance?.provider_id ? { provider_id: instance.provider_id } : {}),
+    ...(instance?.id ? { instance_id: instance.id } : {}),
+    ...(!useStoredCredentials ? { api_key: apiKey } : {}),
+    ...(canOverrideSavedCredentials &&
+    apiKeyConfig &&
+    Object.keys(apiKeyConfig).length > 0
+      ? { api_key_config: apiKeyConfig }
+      : {}),
+    ...(!useStoredCredentials || canOverrideSavedCredentials
+      ? { base_url: baseUrl, region }
+      : {}),
+    ...(useStoredCredentials ? { use_saved_credentials: true } : {}),
+    ...(saved ? { instance_name: instanceName } : {}),
+  };
+}
+
+// Only a successful live list on this draft connection can supersede a fallback.
+function useDraftListing(providerName: string, instanceName: string) {
+  const last = useRef<{
+    connection: Pick<ResolvedCreds, 'apiKey' | 'baseUrl' | 'region'> & {
+      providerName: string;
+    };
+    live: boolean;
+  } | null>(null);
+  return (
+    { apiKey, baseUrl, region }: ResolvedCreds,
+    items: IProviderModelItem[],
+  ) => {
+    if (instanceName && instanceName !== DRAFT_INSTANCE_SENTINEL)
+      return 'merge';
+    const connection = { providerName, apiKey, baseUrl, region };
+    const previous = last.current;
+    const changed =
+      previous !== null && !isEqual(previous.connection, connection);
+    const fallback = items[0]?.catalog_fallback === true;
+    if (fallback && previous?.live && !changed) return 'retain';
+    last.current = { connection, live: !fallback };
+    return changed ? 'reset' : 'merge';
+  };
+}
+
+export function mergeDraftCatalog(
+  previous: IProviderModelItem[],
+  items: IProviderModelItem[],
+  removed: Set<string>,
+  connectionChanged: boolean,
+) {
+  const listed = new Map(items.map((item) => [modelNameKey(item.name), item]));
+  const next = previous.map((model) => {
+    const key = modelNameKey(model.name);
+    const incoming = listed.get(key);
+    listed.delete(key);
+    // Draft edits live in extra. Only provider declarations expire on a
+    // connection change, including declarations for now-unlisted models.
+    const features =
+      incoming?.features ?? (connectionChanged ? null : model.features);
+    return features === model.features ? model : { ...model, features };
+  });
+  for (const [key, item] of listed) {
+    if (!removed.has(key)) next.push(item);
+  }
+  return next;
+}
+
+function catalogReady(
+  providerName: string,
+  instanceName: string,
+  creds: ResolvedCreds,
+  instanceDetailsLoaded?: boolean,
+) {
+  const draft = instanceName === DRAFT_INSTANCE_SENTINEL;
+  if (draft && providerName === LLMFactory.Bedrock) return false;
+  if (!draft && !instanceDetailsLoaded) return false;
+  if (draft && STATIC_CATALOG_LIST_PROVIDERS.includes(providerName))
+    return true;
+  if (creds.baseUrl === '') return false;
+  const key = creds.apiKey;
+  const config =
+    typeof key === 'object' ? (key as Record<string, unknown>) : undefined;
+  const needsKey =
+    API_KEY_GATED_LIST_PROVIDERS.includes(providerName) ||
+    (providerName === LLMFactory.Bedrock &&
+      config?.auth_mode === 'bedrock_api_key');
+  return (
+    !needsKey ||
+    hasProviderCredentialInput(key) ||
+    (creds.hasStoredCredentials && !creds.credentialChanged)
+  );
+}
+
+function useCatalogOverrides() {
   const [catalog, setCatalog] = useState<IProviderModelItem[]>([]);
   const [catalogOverrides, setCatalogOverrides] = useState<
     Record<string, IProviderModelItem>
   >({});
   const catalogOverridesRef = useRef(catalogOverrides);
-  const liveDraftConnection = useRef<ResolvedCreds | null>(null);
-  const [manualListLoading, setManualListLoading] = useState(false);
-  const [hasFetched, setHasFetched] = useState(false);
-  const onCatalogFetchedRef = useRef(onCatalogFetched);
-  onCatalogFetchedRef.current = onCatalogFetched;
-
   const applyCatalogOverrides = useCallback((items: IProviderModelItem[]) => {
     const overrides = catalogOverridesRef.current;
     const keys = new Set<string>();
@@ -382,18 +471,48 @@ export function useModelsCatalog({
     });
   }, []);
 
+  return {
+    catalog,
+    setCatalog,
+    applyCatalogOverrides,
+    updateCatalogModel,
+    clearCatalogOverride,
+  };
+}
+
+export function useModelsCatalog({
+  providerName,
+  instanceName,
+  hideActions,
+  resolveCreds,
+  instanceModels,
+  instance,
+  apiKeyValue,
+  baseUrlValue,
+  regionValue,
+  instanceDetailsLoaded,
+  onCatalogFetched,
+}: UseModelsCatalogArgs) {
+  const { listProviderModels } = useListProviderModels();
+  const {
+    catalog,
+    setCatalog,
+    applyCatalogOverrides,
+    updateCatalogModel,
+    clearCatalogOverride,
+  } = useCatalogOverrides();
+  const acceptListing = useDraftListing(providerName, instanceName);
+  const [manualListLoading, setManualListLoading] = useState(false);
+  const [hasFetched, setHasFetched] = useState(false);
+  const onCatalogFetchedRef = useRef(onCatalogFetched);
+  onCatalogFetchedRef.current = onCatalogFetched;
+
   // Manual "List models" handler — hits the upstream catalog endpoint.
   // The result is merged into `catalog`; the displayed list then becomes
   // the union of catalog + instance models.
   const handleListModels = async () => {
-    const {
-      apiKey,
-      apiKeyConfig,
-      baseUrl,
-      region,
-      hasStoredCredentials,
-      credentialChanged,
-    } = resolveCreds();
+    const creds = resolveCreds();
+    const { apiKey, hasStoredCredentials } = creds;
     if (
       providerName === LLMFactory.VolcEngine &&
       !hasUnsavedProviderCredential(apiKey) &&
@@ -404,56 +523,16 @@ export function useModelsCatalog({
     }
     setManualListLoading(true);
     try {
-      const useStoredCredentials =
-        instanceName &&
-        instanceName !== DRAFT_INSTANCE_SENTINEL &&
-        !hasUnsavedProviderCredential(apiKey) &&
-        !credentialChanged;
-      const canOverrideSavedCredentials =
-        useStoredCredentials && instance?.is_owner === true;
-      const ret = await listProviderModels({
-        provider_name: providerName,
-        ...(instance?.provider_id ? { provider_id: instance.provider_id } : {}),
-        ...(instance?.id ? { instance_id: instance.id } : {}),
-        ...(!useStoredCredentials ? { api_key: apiKey as any } : {}),
-        ...(canOverrideSavedCredentials &&
-        apiKeyConfig &&
-        Object.keys(apiKeyConfig).length > 0
-          ? { api_key_config: apiKeyConfig }
-          : {}),
-        ...(!useStoredCredentials || canOverrideSavedCredentials
-          ? { base_url: baseUrl, region }
-          : {}),
-        ...(useStoredCredentials ? { use_saved_credentials: true } : {}),
-        ...(instanceName && instanceName !== DRAFT_INSTANCE_SENTINEL
-          ? { instance_name: instanceName }
-          : {}),
-      });
+      const ret = await listProviderModels(
+        catalogRequest(providerName, instanceName, instance, creds),
+      );
       if (ret?.code === 0) {
         const items = (ret.data as IProviderModelItem[]) ?? [];
-        if (
-          providerName === LLMFactory.BeatAPI &&
-          instanceName === DRAFT_INSTANCE_SENTINEL
-        ) {
-          const previous = liveDraftConnection.current;
-          const fallback = items[0]?.catalog_fallback;
-          // Keep the last successful listing for this connection, including
-          // explicit empty features. A new key or endpoint starts fresh.
-          if (
-            fallback &&
-            previous &&
-            previous.apiKey === apiKey &&
-            previous.baseUrl === baseUrl &&
-            previous.region === region
-          )
-            return;
-          liveDraftConnection.current = fallback
-            ? null
-            : { apiKey, baseUrl, region };
-        }
+        const action = acceptListing(creds, items);
+        if (action === 'retain') return;
         const merged = applyCatalogOverrides(items);
         setCatalog(merged);
-        onCatalogFetchedRef.current?.(merged);
+        onCatalogFetchedRef.current?.(merged, action === 'reset');
       }
       setHasFetched(true);
     } catch {
@@ -463,59 +542,21 @@ export function useModelsCatalog({
     }
   };
 
-  // Auto-fetch the provider's available-models catalog when this section
-  // mounts (effectively "when the card is expanded"). For VolcEngine and the
-  // providers in API_KEY_GATED_LIST_PROVIDERS (SystemOne, RAGcon, Nace) we
-  // wait until an api_key is available (typed in the draft form or loaded
-  // from instance details). For providers whose form includes a
-  // `base_url` field (e.g. Ollama, Xinference, LocalAI) we defer until a
-  // non-empty URL is entered - their list-models endpoint needs the URL
-  // to know which server to query. For every other provider we fetch on
-  // mount regardless.
-  //
-  // The credential check is performed INSIDE the effect (not in the deps).
-  // Saved instances wait for their details and form reset before this reads
-  // current endpoint and region values.
-
+  // Saved instances wait for their credentials before the initial listing.
   const hasAutoFetchedRef = useRef(false);
   useEffect(() => {
     if (hasAutoFetchedRef.current) return;
     if (hideActions) return;
     if (!providerName) return;
     if (
-      providerName === LLMFactory.Bedrock &&
-      instanceName === DRAFT_INSTANCE_SENTINEL
+      !catalogReady(
+        providerName,
+        instanceName,
+        resolveCreds(),
+        instanceDetailsLoaded,
+      )
     )
       return;
-
-    const creds = resolveCreds();
-    const apiKeyConfig =
-      typeof creds.apiKey === 'object' && creds.apiKey !== null
-        ? (creds.apiKey as Record<string, unknown>)
-        : undefined;
-    // Providers that serve their model list from the bundled catalog get the
-    // list on draft open without waiting for an api_key / base_url (see
-    // STATIC_CATALOG_LIST_PROVIDERS). Saved instances still wait for their
-    // details so the fetch can reuse the stored credentials.
-    const bypassCredentialGate =
-      instanceName === DRAFT_INSTANCE_SENTINEL &&
-      STATIC_CATALOG_LIST_PROVIDERS.includes(providerName);
-    const requiresApiKey =
-      API_KEY_GATED_LIST_PROVIDERS.includes(providerName) ||
-      (providerName === LLMFactory.Bedrock &&
-        apiKeyConfig?.auth_mode === 'bedrock_api_key');
-    const hasApiKey =
-      hasProviderCredentialInput(creds.apiKey) ||
-      (creds.hasStoredCredentials && !creds.credentialChanged);
-    const waitingForInstanceDetails =
-      instanceName !== DRAFT_INSTANCE_SENTINEL && !instanceDetailsLoaded;
-    const hasBaseUrlField = creds.baseUrl !== undefined;
-    const ready =
-      !waitingForInstanceDetails &&
-      (bypassCredentialGate ||
-        ((!requiresApiKey || hasApiKey) &&
-          (!hasBaseUrlField || !!creds.baseUrl)));
-    if (!ready) return;
     const frame = requestAnimationFrame(() => {
       if (hasAutoFetchedRef.current) return;
       hasAutoFetchedRef.current = true;
@@ -581,6 +622,22 @@ interface UseModelsDerivedArgs {
   onInstanceModelsEdited?: ModelsSectionProps['onInstanceModelsEdited'];
 }
 
+function catalogFeatureMap(
+  catalog: IProviderModelItem[],
+  isDraftInstance: boolean,
+) {
+  const map = new Map<string, string[]>();
+  catalog.forEach((m) => {
+    if (
+      Array.isArray(m.features) &&
+      (isDraftInstance || m.features.length > 0)
+    ) {
+      map.set(modelNameKey(m.name), m.features);
+    }
+  });
+  return map;
+}
+
 export function useModelsDerived({
   catalog,
   instanceModels,
@@ -591,18 +648,10 @@ export function useModelsDerived({
   onInstanceModelsChange,
   onInstanceModelsEdited,
 }: UseModelsDerivedArgs) {
-  const catalogFeatures = useMemo(() => {
-    const map = new Map<string, string[]>();
-    catalog.forEach((m) => {
-      if (
-        Array.isArray(m.features) &&
-        (isDraftInstance || m.features.length > 0)
-      ) {
-        map.set(modelNameKey(m.name), m.features);
-      }
-    });
-    return map;
-  }, [catalog, isDraftInstance]);
+  const catalogFeatures = useMemo(
+    () => catalogFeatureMap(catalog, isDraftInstance),
+    [catalog, isDraftInstance],
+  );
 
   // For drafts the backend has no per-instance models yet, so the local
   // `draftModels` array stands in. For saved cards the backend list is
@@ -824,7 +873,7 @@ function buildVerifyArgs(
   // verify path in `useVerifyProvider`.
   return {
     provider_name: providerName,
-    ...(!useSavedCredentials ? { api_key: apiKey as any } : {}),
+    ...(!useSavedCredentials ? { api_key: apiKey } : {}),
     ...(useSavedCredentials &&
     instance?.is_owner === true &&
     resolvedCreds.apiKeyConfig &&
@@ -1169,6 +1218,74 @@ interface UseModelEditArgs {
   updateDraftModel?: (item: IProviderModelItem) => void;
 }
 
+function modelEditDefaults(
+  editingModel: IProviderModelItem | null,
+  providerFeatureKeys: string[],
+  isDraftInstance: boolean | undefined,
+  defaultToolsEnabled: boolean,
+) {
+  if (!editingModel) return undefined;
+  const extra = editingModel.extra ?? {};
+  // Build the features array from `extra` booleans whose keys match
+  // the standard feature (`is_tools`) or the provider-specific
+  // whitelist. Only `true` values become selected switch-group entries.
+  const featureKeySet = new Set<string>(['is_tools', ...providerFeatureKeys]);
+  const features: string[] = [];
+  const featureBooleans = new Set<string>();
+  for (const [key, value] of Object.entries(extra)) {
+    if (featureKeySet.has(key) && typeof value === 'boolean') {
+      featureBooleans.add(key);
+      if (value === true) {
+        features.push(key);
+      }
+    }
+  }
+  // Mirror draft saves without enabling catalog features on saved instances.
+  if (
+    isDraftInstance &&
+    !featureBooleans.has('is_tools') &&
+    modelToolsEnabled(editingModel, defaultToolsEnabled)
+  ) {
+    features.push('is_tools');
+  }
+  // Remaining extra fields (non-feature: element-format selects, etc.).
+  const remainingExtra = Object.fromEntries(
+    Object.entries(extra).filter(([k]) => !featureBooleans.has(k)),
+  );
+  return {
+    name: editingModel.name,
+    model_types: editingModel.model_types ?? [],
+    max_tokens: editingModel.max_tokens ?? 0,
+    features,
+    ...remainingExtra,
+  };
+}
+
+function patchSavedModel(
+  prev: IInstanceModel[] | undefined,
+  targetName: string,
+  item: IProviderModelItem,
+) {
+  if (!prev) return prev;
+  const idx = prev.findIndex(
+    (m) => modelNameKey(m.name) === modelNameKey(targetName),
+  );
+  if (idx === -1) return prev;
+  const next = [...prev];
+  const existing = next[idx];
+  next[idx] = {
+    ...existing,
+    max_tokens: item.max_tokens ?? 0,
+    model_type: item.model_types ?? [],
+    is_tools: hasToolFeature(item.features),
+    extra: {
+      is_tools: hasToolFeature(item.features),
+      ...(item.extra ?? {}),
+    },
+  };
+  return next;
+}
+
 export function useModelEdit({
   providerName,
   providerID,
@@ -1222,43 +1339,16 @@ export function useModelEdit({
   // rather than from `editingModel.features` which merges in
   // catalog-supported features and would incorrectly pre-select
   // features the user has disabled.
-  const editDefaultValues = useMemo(() => {
-    if (!editingModel) return undefined;
-    const extra = editingModel.extra ?? {};
-    // Build the features array from `extra` booleans whose keys match
-    // the standard feature (`is_tools`) or the provider-specific
-    // whitelist. Only `true` values become selected switch-group entries.
-    const featureKeySet = new Set<string>(['is_tools', ...providerFeatureKeys]);
-    const features: string[] = [];
-    const featureBooleans = new Set<string>();
-    for (const [key, value] of Object.entries(extra)) {
-      if (featureKeySet.has(key) && typeof value === 'boolean') {
-        featureBooleans.add(key);
-        if (value === true) {
-          features.push(key);
-        }
-      }
-    }
-    // Mirror draft saves without enabling catalog features on saved instances.
-    if (
-      isDraftInstance &&
-      !featureBooleans.has('is_tools') &&
-      modelToolsEnabled(editingModel, defaultToolsEnabled)
-    ) {
-      features.push('is_tools');
-    }
-    // Remaining extra fields (non-feature: element-format selects, etc.).
-    const remainingExtra = Object.fromEntries(
-      Object.entries(extra).filter(([k]) => !featureBooleans.has(k)),
-    );
-    return {
-      name: editingModel.name,
-      model_types: editingModel.model_types ?? [],
-      max_tokens: editingModel.max_tokens ?? 0,
-      features,
-      ...remainingExtra,
-    };
-  }, [editingModel, providerFeatureKeys, isDraftInstance, defaultToolsEnabled]);
+  const editDefaultValues = useMemo(
+    () =>
+      modelEditDefaults(
+        editingModel,
+        providerFeatureKeys,
+        isDraftInstance,
+        defaultToolsEnabled,
+      ),
+    [editingModel, providerFeatureKeys, isDraftInstance, defaultToolsEnabled],
+  );
 
   // Persist edits to an existing model. For drafts the backend has no
   // instance yet, so we update the local `draftModels` list instead of
@@ -1296,26 +1386,7 @@ export function useModelEdit({
           providerID ?? providerName,
           instanceID ?? instanceName,
         ),
-        (prev) => {
-          if (!prev) return prev;
-          const idx = prev.findIndex(
-            (m) => modelNameKey(m.name) === modelNameKey(targetName),
-          );
-          if (idx === -1) return prev;
-          const next = [...prev];
-          const existing = next[idx];
-          next[idx] = {
-            ...existing,
-            max_tokens: item.max_tokens ?? 0,
-            model_type: item.model_types ?? [],
-            is_tools: hasToolFeature(item.features),
-            extra: {
-              is_tools: hasToolFeature(item.features),
-              ...(item.extra ?? {}),
-            },
-          };
-          return next;
-        },
+        (prev) => patchSavedModel(prev, targetName, item),
       );
     }
     clearCatalogOverride(targetName);

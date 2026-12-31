@@ -366,16 +366,18 @@ func TestMergeProviderModelsPreservesCatalogTools(t *testing.T) {
 	}
 }
 
-func TestBeatAPICatalogFallbackAfterFailedRefresh(t *testing.T) {
+func TestProviderCatalogFallbackAfterFailedRefresh(t *testing.T) {
 	t.Setenv(common.EnvAllowAnyHost, "")
 	for _, tc := range []struct {
+		provider string
 		baseURL  string
 		fallback bool
 	}{
-		{"", false},
-		{"http://127.0.0.1/v1", true},
+		{"BeatAPI", "", false},
+		{"BeatAPI", "http://127.0.0.1/v1", true},
+		{"OpenAI", "http://127.0.0.1/v1", true},
 	} {
-		items, err := FetchProviderModels(t.Context(), "BeatAPI", "", tc.baseURL, "")
+		items, err := FetchProviderModels(t.Context(), tc.provider, "", tc.baseURL, "")
 		if err != nil || len(items) == 0 {
 			t.Fatalf("catalog = %v, err = %v", items, err)
 		}

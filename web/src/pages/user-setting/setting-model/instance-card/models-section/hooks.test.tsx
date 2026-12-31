@@ -22,6 +22,7 @@ import { modelNameKey } from '@/utils/llm-util';
 import { SAVED_CREDENTIAL_MASK, useInstanceSaveState } from '../hooks';
 import {
   buildModelInfo,
+  mergeDraftCatalog,
   DRAFT_INSTANCE_SENTINEL,
   useModelMutations,
   useModelsCatalog,
@@ -125,6 +126,54 @@ jest.mock('@/services/llm-service', () => ({
 jest.mock('../available-models', () => ({
   sortModelTypes: (types: string[]) => types,
 }));
+
+describe('draft connection changes', () => {
+  it.each(['BeatAPI', 'airub'])(
+    'drops stale declarations for %s but preserves edits and removals',
+    async (providerName) => {
+      const model = {
+        name: 'gpt-review-new',
+        model_types: ['chat'],
+        max_tokens: 1,
+      };
+      const old = { ...model, features: [] };
+      const edited = { ...old, name: 'edited', extra: { is_tools: false } };
+      const removed = new Set(['removed']);
+      let draft = mergeDraftCatalog([], [old, edited], removed, false);
+      let apiKey = 'first';
+      mockListProviderModels
+        .mockReset()
+        .mockResolvedValueOnce({ code: 0, data: [old] })
+        .mockResolvedValueOnce({ code: 0, data: [model] })
+        .mockResolvedValueOnce({
+          code: 0,
+          data: [model, { ...model, name: 'removed' }],
+        });
+      const { result } = renderHook(() =>
+        useModelsCatalog({
+          providerName,
+          instanceName: DRAFT_INSTANCE_SENTINEL,
+          hideActions: true,
+          resolveCreds: () => ({ apiKey, baseUrl: undefined }),
+          instanceModels: undefined,
+          apiKeyValue: apiKey,
+          baseUrlValue: undefined,
+          onCatalogFetched: (items, changed) => {
+            draft = mergeDraftCatalog(draft, items, removed, changed);
+          },
+        }),
+      );
+      const refresh = async () => {
+        await act(async () => result.current.handleListModels());
+        return buildModelInfo(draft, true).map((item) => item.extra?.is_tools);
+      };
+      expect(await refresh()).toEqual([false, false]);
+      expect(await refresh()).toEqual([false, false]);
+      apiKey = 'second';
+      expect(await refresh()).toEqual([true, false]);
+    },
+  );
+});
 
 describe('BeatAPI draft refresh', () => {
   it('keeps live no-tools on failure, accepts recovery and resets on a new key', async () => {
