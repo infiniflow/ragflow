@@ -17,6 +17,7 @@
 package service
 
 import (
+	"context"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -89,6 +90,27 @@ func TestGetTenantListReturnsTenantName(t *testing.T) {
 	}
 }
 
+// tenantServiceFor builds a TenantService and the identity context of userID
+// in tenantID, the arrangement shared by the membership tests.
+func tenantServiceFor(t *testing.T, userID, tenantID string) (*TenantService, context.Context) {
+	t.Helper()
+	s := &TenantService{userTenantDAO: dao.NewUserTenantDAO()}
+	return s, permission.WithIdentity(t.Context(), userID, tenantID)
+}
+
+// requireMembershipStatus reads the membership row by id and asserts its status.
+func requireMembershipStatus(t *testing.T, db *gorm.DB, id, want string) entity.UserTenant {
+	t.Helper()
+	var membership entity.UserTenant
+	if err := db.Where("id = ?", id).Take(&membership).Error; err != nil {
+		t.Fatalf("read membership %s: %v", id, err)
+	}
+	if membership.Status == nil || *membership.Status != want {
+		t.Fatalf("membership status = %v, want %s", membership.Status, want)
+	}
+	return membership
+}
+
 // TestAddMemberAuthCheck verifies that a non-owner is denied by tenant policy.
 func TestAddMemberAuthCheck(t *testing.T) {
 	db := setupTenantPermissionTestDB(t)
@@ -109,8 +131,7 @@ func TestAddMemberAuthCheck(t *testing.T) {
 func TestAddMemberEmailRequired(t *testing.T) {
 	db := setupTenantPermissionTestDB(t)
 	seedTenantMembership(t, db, "owner", "owner-user", "tenant-xyz", "owner")
-	s := &TenantService{userTenantDAO: dao.NewUserTenantDAO()}
-	ctx := permission.WithIdentity(t.Context(), "owner-user", "tenant-xyz")
+	s, ctx := tenantServiceFor(t, "owner-user", "tenant-xyz")
 	_, code, err := s.AddMember(ctx, "tenant-xyz", &AddMemberRequest{Email: ""})
 	if err == nil {
 		t.Fatal("expected error for empty email, got nil")
@@ -139,8 +160,7 @@ func TestRemoveMemberAuthCheck(t *testing.T) {
 func TestRemoveMemberSelfAllowed(t *testing.T) {
 	db := setupTenantPermissionTestDB(t)
 	seedTenantMembership(t, db, "member", "user-abc", "tenant-xyz", "normal")
-	s := &TenantService{userTenantDAO: dao.NewUserTenantDAO()}
-	ctx := permission.WithIdentity(t.Context(), "user-abc", "tenant-xyz")
+	s, ctx := tenantServiceFor(t, "user-abc", "tenant-xyz")
 	code, err := s.RemoveMember(ctx, "tenant-xyz", "user-abc")
 	if code != common.CodeSuccess {
 		t.Errorf("expected CodeSuccess, got %v: %v", code, err)
@@ -358,19 +378,12 @@ func TestAddMemberReinviteLegacyLeftStatus(t *testing.T) {
 	}
 	seedLegacyLeftMembership(t, db, "member", "invitee-user", "tenant-xyz")
 	seedTenantMembership(t, db, "owner", "owner-user", "tenant-xyz", "owner")
-	s := &TenantService{userTenantDAO: dao.NewUserTenantDAO()}
-	ctx := permission.WithIdentity(t.Context(), "owner-user", "tenant-xyz")
+	s, ctx := tenantServiceFor(t, "owner-user", "tenant-xyz")
 	_, code, err := s.AddMember(ctx, "tenant-xyz", &AddMemberRequest{Email: "invitee@example.com"})
 	if code != common.CodeSuccess || err != nil {
 		t.Fatalf("re-invite legacy left member: code=%v err=%v", code, err)
 	}
-	var membership entity.UserTenant
-	if err := db.Where("id = ?", "member").Take(&membership).Error; err != nil {
-		t.Fatalf("read membership: %v", err)
-	}
-	if membership.Status == nil || *membership.Status != entity.TenantMembershipStatusInvited {
-		t.Fatalf("membership status = %v, want invited", membership.Status)
-	}
+	membership := requireMembershipStatus(t, db, "member", entity.TenantMembershipStatusInvited)
 	if membership.Role != "" {
 		t.Errorf("membership role = %q, want empty on re-invite", membership.Role)
 	}
@@ -382,17 +395,10 @@ func TestAddMemberReinviteLegacyLeftStatus(t *testing.T) {
 func TestRemoveMemberSelfLegacyLeftIdempotent(t *testing.T) {
 	db := setupTenantPermissionTestDB(t)
 	seedLegacyLeftMembership(t, db, "member", "user-abc", "tenant-xyz")
-	s := &TenantService{userTenantDAO: dao.NewUserTenantDAO()}
-	ctx := permission.WithIdentity(t.Context(), "user-abc", "tenant-xyz")
+	s, ctx := tenantServiceFor(t, "user-abc", "tenant-xyz")
 	code, err := s.RemoveMember(ctx, "tenant-xyz", "user-abc")
 	if code != common.CodeSuccess || err != nil {
 		t.Fatalf("self-removal on legacy left row: code=%v err=%v", code, err)
 	}
-	var membership entity.UserTenant
-	if err := db.Where("id = ?", "member").Take(&membership).Error; err != nil {
-		t.Fatalf("read membership: %v", err)
-	}
-	if membership.Status == nil || *membership.Status != "5" {
-		t.Fatalf("membership status = %v, want unchanged legacy left", membership.Status)
-	}
+	requireMembershipStatus(t, db, "member", "5")
 }
