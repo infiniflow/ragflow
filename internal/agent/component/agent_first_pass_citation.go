@@ -21,6 +21,10 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/text"
+
 	"ragflow/internal/agent/component/prompts"
 	"ragflow/internal/agent/runtime"
 	agenttool "ragflow/internal/agent/tool"
@@ -72,10 +76,17 @@ func visibleCitationSources(p AgentParam, state *runtime.CanvasState) firstPassC
 // An internal period can end an abbreviation ("No U.S. residents ...").
 // Require the whole passage across such periods, including its qualifiers.
 var citationPassageEnd = regexp.MustCompile(`[。！？]|[!?](?:\s|$)|\.\s*$`)
-var citedSentence = regexp.MustCompile(`^((?:[^\[\]\r\n.!?。！？]|[0-9]\.[0-9])+?) ?\[ID:([A-Za-z0-9_-]+)\]([.!?。！？])`)
+
+// Only accept dotted initials in an opening noun phrase. In "ship to the
+// U.S. eBay purchases ..." the period could end an uncited sentence even
+// though the next word starts with a lowercase letter.
+const openingInitialism = `(?:(?:(?:No|All|Some|Any|Each|Every|Most|Many|Few) )?(?:[A-Z]\.){2,} [a-z]+\b)?`
+
+var citedSentence = regexp.MustCompile(`^(` + openingInitialism + `(?:[^\[\]\r\n.!?。！？]|[0-9]\.[0-9])*?) ?\[ID:([A-Za-z0-9_-]+)\]([.!?。！？])`)
 
 func (seen firstPassCitations) supports(answer string, current []prompts.CitationSource) bool {
-	if len(seen) == 0 {
+	// Parse before trimming: four spaces can make a quotation a code block.
+	if len(seen) == 0 || !strings.Contains(answer, "[ID:") || len(citationLiterals(answer)) != 0 {
 		return false
 	}
 	answer = strings.TrimSpace(answer)
@@ -105,7 +116,7 @@ func (seen firstPassCitations) supports(answer string, current []prompts.Citatio
 	var id string
 	for answer != "" {
 		match := citedSentence.FindStringSubmatch(answer)
-		if match == nil || (id != "" && id != match[2]) {
+		if match == nil || strings.TrimSpace(match[1]) == "" || (id != "" && id != match[2]) {
 			return false
 		}
 		id = match[2]
@@ -134,17 +145,60 @@ func hasCitationProse(text string) bool {
 	return strings.ContainsFunc(text, unicode.IsLetter) || strings.ContainsFunc(text, unicode.IsNumber)
 }
 
-// Match code spans, fences and Markdown links as a whole so marker-shaped
-// literals inside them survive a failed grounding attempt.
-var draftCitation = regexp.MustCompile("(?s)```.*?(?:```|$)|~~~.*?(?:~~~|$)|`[^`\n]*`|" +
-	`\[[^\]\n]*\]\([^\n)]*\)|\\?` + citationGroundingMarkerCaptureRe.String())
+var draftCitation = regexp.MustCompile(`\\?` + citationGroundingMarkerCaptureRe.String())
+var draftMarkdown = goldmark.DefaultParser()
+
+// Use source offsets rather than rendering Markdown again. Link labels are
+// literals only when the parser recognized a link, not for "(see policy)".
+func citationLiterals(answer string) []text.Segment {
+	var spans []text.Segment
+	doc := draftMarkdown.Parse(text.NewReader([]byte(answer)))
+	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		switch node := n.(type) {
+		case *ast.CodeBlock, *ast.FencedCodeBlock:
+			if lines := n.Lines(); lines.Len() > 0 {
+				spans = append(spans, text.NewSegment(lines.At(0).Start, lines.At(lines.Len()-1).Stop))
+			}
+		case *ast.Text:
+			switch node.Parent().(type) {
+			case *ast.CodeSpan, *ast.Link, *ast.Image:
+				spans = append(spans, node.Segment)
+			}
+		}
+		return ast.WalkContinue, nil
+	})
+	return spans
+}
 
 func stripDraftCitations(answer string) string {
-	return draftCitation.ReplaceAllStringFunc(answer, func(s string) string {
-		marker := strings.TrimPrefix(s, "\\")
-		if strings.HasPrefix(marker, "[ID:") && strings.HasSuffix(marker, "]") && len(marker) <= citationMarkerMaxLength {
-			return ""
-		}
-		return s
-	})
+	return filterMarkdownCitations(answer, nil)
+}
+
+// A nil allowlist removes all prose citations before the repair call.
+func filterMarkdownCitations(answer string, allowed map[string]struct{}) string {
+	if !strings.Contains(answer, "[ID:") {
+		return answer
+	}
+	filter := func(prose string) string {
+		return draftCitation.ReplaceAllStringFunc(prose, func(s string) string {
+			marker := strings.TrimPrefix(s, "\\")
+			if len(marker) > citationMarkerMaxLength {
+				return s
+			}
+			return filterCitationMarkersWithSet(marker, allowed)
+		})
+	}
+
+	var result strings.Builder
+	start := 0
+	for _, span := range citationLiterals(answer) {
+		result.WriteString(filter(answer[start:span.Start]))
+		result.WriteString(answer[span.Start:span.Stop])
+		start = span.Stop
+	}
+	result.WriteString(filter(answer[start:]))
+	return result.String()
 }

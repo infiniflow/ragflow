@@ -882,6 +882,8 @@ func applyCitationGrounding(ctx context.Context, db *gorm.DB, p AgentParam, cont
 		emittedVisible = emittedVisible || emitted
 		return emitted, nil
 	}
+	// A repair can introduce new code spans across delta boundaries.
+	// Filter the complete Markdown before emitting a first-pass repair.
 	streamFilter := newCitationMarkerStreamFilter(ids)
 	resp, _, err = streamChatWithGroupFailover(ctx, db, p.auxiliaryChatFailover(), inv, req,
 		func(delta string, isThink bool) (bool, error) {
@@ -894,7 +896,7 @@ func applyCitationGrounding(ctx context.Context, db *gorm.DB, p AgentParam, cont
 			// Structured output is normalized once after grounding. Streaming
 			// these deltas would duplicate that final emission, and the raw
 			// chunks would not match the cleaned content.
-			if len(p.OutputStructure) > 0 {
+			if len(p.OutputStructure) > 0 || p.CiteFirstPass {
 				return false, nil
 			}
 			return emitContent(streamFilter.Push(delta))
@@ -924,7 +926,12 @@ func applyCitationGrounding(ctx context.Context, db *gorm.DB, p AgentParam, cont
 	if resp == nil {
 		return content, fmt.Errorf("citation grounding returned no response")
 	}
-	grounded := filterCitationMarkers(resp.Content, ids)
+	var grounded string
+	if p.CiteFirstPass {
+		grounded = filterMarkdownCitations(resp.Content, streamFilter.allowed)
+	} else {
+		grounded = filterCitationMarkers(resp.Content, ids)
+	}
 	if strings.TrimSpace(grounded) == "" {
 		return content, nil
 	}
@@ -1516,6 +1523,7 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 		case verified:
 			groundingStatus = "applied"
 		default:
+			p.CiteFirstPass = len(firstPass) > 0
 			grounded, gErr := applyCitationGrounding(ctx, db, p, content, thinking, chunks)
 			if gErr == nil && grounded != content {
 				content = grounded

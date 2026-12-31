@@ -139,6 +139,13 @@ func TestAgentFirstPassCitationFallback(t *testing.T) {
 		{"overlong marker", prompt, "Returns are accepted within 30 days[ID:" + strings.Repeat("x", citationMarkerMaxLength) + "].", true, false},
 		{"duplicated ID in prompt", prompt + "\n[ID:r1] Something else.", cited, true, false},
 		{"unseen second source", prompt, cited + " Free shipping[ID:r2].", true, false},
+		{"indented initialism", "[ID:r4] No U.S. residents qualify for refunds.", "    No U.S. residents qualify for refunds[ID:r4].", true, false},
+		{"indented after break", "[ID:r7] 支持退货。请保留收据。", "支持退货[ID:r7]。\n\n    请保留收据[ID:r7]。", true, false},
+		{"exact initialism", "[ID:r4] No U.S. residents qualify for refunds.", "No U.S. residents qualify for refunds[ID:r4].", true, true},
+		{"unmarked first sentence", "[ID:r8] First claim. Second claim.", "First claim. Second claim[ID:r8].", true, false},
+		{"brand after sentence", "[ID:r9] Returns are limited to the U.S. eBay purchases are excluded.", "Returns are limited to the U.S. eBay purchases are excluded[ID:r9].", true, false},
+		{"lowercase after sentence", "[ID:r10] Orders ship to the U.S. returns cost extra.", "Orders ship to the U.S. returns cost extra[ID:r10].", true, false},
+		{"ambiguous initialism boundary", "[ID:r5] Only in the U.S. Returns are accepted.", "Only in the U.S. Returns are accepted[ID:r5].", true, false},
 		{"abbreviation after negation", "[ID:r4] No U.S. residents qualify for refunds.", "residents qualify for refunds[ID:r4].", true, false},
 		{"split abbreviation", "[ID:r4] No U.S. residents qualify for refunds.", "No U[ID:r4].S[ID:r4]. residents qualify for refunds[ID:r4].", true, false},
 		{"abbreviated qualifier", "[ID:r5] Only in the U.S. Returns are accepted.", "Returns are accepted[ID:r5].", true, false},
@@ -160,6 +167,9 @@ func TestAgentFirstPassCitationFallback(t *testing.T) {
 				{"id": "r4", "content": "No U.S. residents qualify for refunds."},
 				{"id": "r5", "content": "Only in the U.S. Returns are accepted."},
 				{"id": "r6", "content": "All refunds are valid except Mon. and Tue."},
+				{"id": "r9", "content": "Returns are limited to the U.S. eBay purchases are excluded."},
+				{"id": "r10", "content": "Orders ship to the U.S. returns cost extra."},
+				{"id": "r8", "content": "First claim. Second claim."},
 				{"id": "r7", "content": "支持退货。请保留收据。"},
 			})
 			ctx := runtime.WithState(t.Context(), state)
@@ -257,11 +267,51 @@ func TestAgentFirstPassCitationScope(t *testing.T) {
 	}
 }
 
+func TestAgentFirstPassCitationGroundedCode(t *testing.T) {
+	const draft = "See ``[ID:example]`` and `line one\n[ID:code]`. Returns[ID:ghost]."
+	const grounded = "See ``[ID:example]`` and `line one\n[ID:code]`. Returns[ID:r1]."
+	for _, mode := range []string{"stream", "batch", "stream-added-code", "batch-added-code"} {
+		t.Run(mode, func(t *testing.T) {
+			state := runtime.NewCanvasState("returns", "run")
+			state.SetRetrievalChunks([]map[string]any{{"id": "r1", "content": "No refunds."}})
+			var visible strings.Builder
+			ctx := runtime.WithAgentMessageEmitter(runtime.WithState(t.Context(), state), func(text, _ string) { visible.WriteString(text) })
+			withAgentRunner(t, func(context.Context, AgentParam) (*schema.Message, error) {
+				if strings.HasSuffix(mode, "-added-code") {
+					return &schema.Message{Role: schema.Assistant, Content: "Returns[ID:ghost]."}, nil
+				}
+				return &schema.Message{Role: schema.Assistant, Content: draft}, nil
+			})
+			reply := grounded + "[ID:unknown](see policy)"
+			want := grounded + "(see policy)"
+			if strings.HasPrefix(mode, "stream") {
+				withStubInvoker(t, &groundingStreamingInvoker{groundingTestInvoker: groundingTestInvoker{responses: []string{reply}}})
+			} else {
+				withStubInvoker(t, &stubInvoker{resp: &ChatInvokeResponse{Content: reply}})
+			}
+			c := NewAgentComponent(AgentParam{ModelID: "stub", Cite: true, SystemPrompt: "[ID:r1] No refunds.", UserPrompt: "Policy?"})
+			out, err := c.Invoke(ctx, nil, map[string]any{"cite_first_pass": true})
+			if err != nil || visible.String() != want || out["content"] != want || out["grounding_status"] != "applied" {
+				t.Fatalf("visible=%q, output=%v, err=%v", visible.String(), out, err)
+			}
+		})
+	}
+}
+
 func TestAgentFirstPassCitationRepairFailure(t *testing.T) {
 	const literal = "See [ID:ref](https://example.org) or `[ID:code]`."
 	for _, tc := range []struct{ name, reply, want string }{
 		{"mid sentence", "Returns[ID:ghost] in 90 days[ID: r1], with receipt[ID:r1][ID:x].", "Returns in 90 days, with receipt."},
 		{"literal", literal + " Returns[ID:ghost].", literal + " Returns."},
+		{"double ticks", "Use ``[ID:r1]`` literally[ID:ghost].", "Use ``[ID:r1]`` literally."},
+		{"multiline code", "Use `line one\n[ID:r1]` here[ID:ghost].", "Use `line one\n[ID:r1]` here."},
+		{"shorter run inside", "Use ``a`[ID:r1]`b`` here[ID:x].", "Use ``a`[ID:r1]`b`` here."},
+		{"unmatched opener", "Use `` then `[ID:r1]` here[ID:x].", "Use `` then `[ID:r1]` here."},
+		{"long fence", "````\n```\n[ID:r1]\n````\nAnswer[ID:x].", "````\n```\n[ID:r1]\n````\nAnswer."},
+		{"tilde fence", "~~~go\n[ID:r1]\n~~~\nAnswer[ID:x].", "~~~go\n[ID:r1]\n~~~\nAnswer."},
+		{"escaped tick", "A \\`literal[ID:x] then `[ID:r1]`.", "A \\`literal then `[ID:r1]`."},
+		{"indented code", "Example:\n\n    show [ID:r1]\n\nAnswer[ID:x].", "Example:\n\n    show [ID:r1]\n\nAnswer."},
+		{"parenthetical prose", "No refunds[ID:ghost](see policy).", "No refunds(see policy)."},
 		{"markers only", "[ID:r1] [ID:ghost]", ""},
 		{"punctuated marker", "[ID:r1].", ""},
 		{"punctuated markers", "[ID:r1]。 [ID:ghost]！", ""},
