@@ -111,6 +111,78 @@ func TestPrependHistory_SkipsInvalidEntries(t *testing.T) {
 	}
 }
 
+func TestPrependHistory_PreservesToolCallLinkage(t *testing.T) {
+	current := []schema.Message{{Role: schema.User, Content: "Should I bring a coat?"}}
+	hist := []map[string]any{
+		{"role": "user", "content": "Weather in Tokyo?"},
+		{
+			"role":    "assistant",
+			"content": "",
+			"tool_calls": []map[string]any{
+				{
+					"id":   "call_1",
+					"type": "function",
+					"function": map[string]any{
+						"name":      "get_weather",
+						"arguments": `{"city":"Tokyo"}`,
+					},
+				},
+			},
+		},
+		{"role": "tool", "tool_call_id": "call_1", "name": "get_weather", "content": "22C sunny"},
+		{"role": "assistant", "content": "It is 22C and sunny."},
+	}
+
+	out := prependHistory(current, hist, 10)
+	if len(out) != 5 {
+		t.Fatalf("expected 5 messages, got %d: %+v", len(out), out)
+	}
+	assistant := out[1]
+	if assistant.Role != schema.Assistant || len(assistant.ToolCalls) != 1 {
+		t.Fatalf("assistant tool_calls not preserved: %+v", assistant)
+	}
+	tc := assistant.ToolCalls[0]
+	if tc.ID != "call_1" || tc.Type != "function" || tc.Function.Name != "get_weather" || tc.Function.Arguments != `{"city":"Tokyo"}` {
+		t.Fatalf("tool call = %+v, want call_1/get_weather", tc)
+	}
+	toolMsg := out[2]
+	if toolMsg.Role != schema.Tool || toolMsg.ToolCallID != "call_1" || toolMsg.Name != "get_weather" || toolMsg.ToolName != "get_weather" || toolMsg.Content != "22C sunny" {
+		t.Fatalf("tool result = %+v, want call_1/get_weather/22C sunny", toolMsg)
+	}
+}
+
+func TestPrependHistory_SkipsLeadingOrphanedToolResultsAtWindowBoundary(t *testing.T) {
+	current := []schema.Message{{Role: schema.User, Content: "follow-up"}}
+	hist := []map[string]any{
+		{"role": "user", "content": "Weather in Tokyo and Paris?"},
+		{
+			"role":    "assistant",
+			"content": "",
+			"tool_calls": []any{
+				map[string]any{"id": "call_1", "type": "function", "function": map[string]any{"name": "get_weather", "arguments": `{"city":"Tokyo"}`}},
+				map[string]any{"id": "call_2", "type": "function", "function": map[string]any{"name": "get_weather", "arguments": `{"city":"Paris"}`}},
+			},
+		},
+		{"role": "tool", "tool_call_id": "call_1", "name": "get_weather", "content": "22C sunny"},
+		{"role": "tool", "tool_call_id": "call_2", "name": "get_weather", "content": "15C rainy"},
+		{"role": "assistant", "content": "Tokyo is 22C sunny; Paris is 15C rainy."},
+	}
+
+	// Window=3 lands on the two tool results + final assistant answer, leaving
+	// the originating assistant tool_calls before the window. Both leading
+	// orphaned tool results must be skipped.
+	out := prependHistory(current, hist, 3)
+	if len(out) != 2 {
+		t.Fatalf("expected 2 messages (assistant + current), got %d: %+v", len(out), out)
+	}
+	if out[0].Role != schema.Assistant || out[0].Content != "Tokyo is 22C sunny; Paris is 15C rainy." {
+		t.Fatalf("first message = %+v, want final assistant turn", out[0])
+	}
+	if out[1].Role != schema.User || out[1].Content != "follow-up" {
+		t.Fatalf("second message = %+v, want current user message", out[1])
+	}
+}
+
 // TestLLM_Invoke_HistoryWindow_PrependsFromState: end-to-end — when a
 // canvas state carries history and the LLM is configured with a
 // non-zero window size, the prior turns are prepended.

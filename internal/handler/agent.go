@@ -1093,6 +1093,21 @@ func userInputMeta(userInput any) []zap.Field {
 	return fields
 }
 
+// prepareAgentCompletionMessages resolves the run query and the messages kept
+// for the run. An explicit question/query collapses the request to one user
+// turn. Otherwise the caller's messages are kept: OpenAI-compatible clients
+// resend the whole conversation and may carry no session, so their messages
+// are the only dependable history.
+func prepareAgentCompletionMessages(req *agentChatCompletionsRequest) error {
+	question, err := service.ResolveCompletionQuestion(req.Question, req.Query, req.Messages)
+	if err != nil {
+		return err
+	}
+	req.Messages = service.CompletionMessages(req.Question, req.Query, req.Messages)
+	req.Query = question
+	return nil
+}
+
 // AgentChatCompletions POST /api/v1/agents/chat/completions
 //
 // Runs one agent turn and answers either with JSON (`stream: false`) or with an
@@ -1117,17 +1132,9 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 	}
 	common.SetOperationResource(c, "agent_id", req.AgentID)
 	common.SetOperationResource(c, "session_id", req.SessionID)
-	question, err := service.ResolveCompletionQuestion(req.Question, req.Query, req.Messages)
-	if err != nil {
+	if err := prepareAgentCompletionMessages(&req); err != nil {
 		common.RespondError(c, common.CodeArgumentError, err.Error())
 		return
-	}
-	req.Query = question
-	if req.Question != "" || req.Query != "" {
-		req.Messages = []map[string]interface{}{{"role": "user", "content": question}}
-	}
-	if len(req.Messages) > 0 {
-		req.Messages = req.Messages[len(req.Messages)-1:]
 	}
 	if req.AgentID == "" {
 		common.RespondError(c, common.CodeArgumentError, "`agent_id` is required.")
@@ -1142,7 +1149,7 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 			common.RespondError(c, common.CodeArgumentError, "channel_context requires the regular completion format")
 			return
 		}
-		ctx, sessionID, err := service.PrepareChatChannelCompletion(c.Request.Context(), *req.ChannelContext, req.AgentID, question, true)
+		ctx, sessionID, err := service.PrepareChatChannelCompletion(c.Request.Context(), *req.ChannelContext, req.AgentID, req.Query, true)
 		if err != nil {
 			if !respondPermissionErrorIf(c, err, true) {
 				common.RespondError(c, common.CodeArgumentError, err.Error())
