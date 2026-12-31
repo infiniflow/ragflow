@@ -58,7 +58,8 @@ describe('useSaveDatasetSetting parser_config metadata scoping', () => {
   });
 
   it('keeps the extractor node metadata authoritative and emits no flat metadata key', async () => {
-    const { handleSave, saveKnowledgeConfiguration } = setupDatasetSettingSave();
+    const { handleSave, saveKnowledgeConfiguration } =
+      setupDatasetSettingSave();
 
     await handleSave({
       parse_type: 'built-in',
@@ -94,7 +95,8 @@ describe('useSaveDatasetSetting parser_config metadata scoping', () => {
   });
 
   it('does not emit a flat metadata key when the pipeline has no extractor', async () => {
-    const { handleSave, saveKnowledgeConfiguration } = setupDatasetSettingSave();
+    const { handleSave, saveKnowledgeConfiguration } =
+      setupDatasetSettingSave();
 
     await handleSave({
       parse_type: 'built-in',
@@ -125,7 +127,8 @@ describe('useSaveDatasetSetting pipeline_version_id passthrough', () => {
   });
 
   it('passes a pinned pipeline_version_id through in pipeline mode', async () => {
-    const { handleSave, saveKnowledgeConfiguration } = setupDatasetSettingSave();
+    const { handleSave, saveKnowledgeConfiguration } =
+      setupDatasetSettingSave();
 
     await handleSave({
       parse_type: 2,
@@ -138,7 +141,8 @@ describe('useSaveDatasetSetting pipeline_version_id passthrough', () => {
   });
 
   it('keeps an explicit empty pipeline_version_id (track latest)', async () => {
-    const { handleSave, saveKnowledgeConfiguration } = setupDatasetSettingSave();
+    const { handleSave, saveKnowledgeConfiguration } =
+      setupDatasetSettingSave();
 
     await handleSave({
       parse_type: 2,
@@ -151,7 +155,8 @@ describe('useSaveDatasetSetting pipeline_version_id passthrough', () => {
   });
 
   it('drops pipeline_version_id in built-in mode', async () => {
-    const { handleSave, saveKnowledgeConfiguration } = setupDatasetSettingSave();
+    const { handleSave, saveKnowledgeConfiguration } =
+      setupDatasetSettingSave();
 
     await handleSave({
       parse_type: 1,
