@@ -128,7 +128,7 @@ func (dao *CompilationTemplateGroupDAO) GetSaved(ctx context.Context, db *gorm.D
 }
 
 // NameExists reports whether a valid group with the given name exists for the
-// tenant, excluding excludeID. Mirrors Python name_exists().
+// tenant, excluding excludeID.
 func (dao *CompilationTemplateGroupDAO) NameExists(ctx context.Context, db *gorm.DB, tenantID, name, excludeID string) (bool, error) {
 	q := db.WithContext(ctx).Model(&entity.CompilationTemplateGroup{}).
 		Where("tenant_id = ? AND LOWER(name) = LOWER(?) AND status = ?", tenantID, name, string(entity.StatusValid))

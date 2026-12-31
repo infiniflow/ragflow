@@ -64,8 +64,8 @@ const UserTable = ({ searchUser }: { searchUser: string }) => {
     }
     if (sortOrder) {
       filtered = [...filtered].sort((a, b) => {
-        const dateA = new Date(a.update_date).getTime();
-        const dateB = new Date(b.update_date).getTime();
+        const dateA = a.update_time ?? new Date(a.update_date).getTime();
+        const dateB = b.update_time ?? new Date(b.update_date).getTime();
 
         if (sortOrder === 'asc') {
           return dateA - dateB;
@@ -97,7 +97,7 @@ const UserTable = ({ searchUser }: { searchUser: string }) => {
     }
   };
   return (
-    <div className="rounded-lg scrollbar-auto overflow-hidden border border-border-default">
+    <div className="rounded-lg scrollbar-auto overflow-hidden">
       <Table rootClassName="rounded-lg">
         <TableHeader>
           <TableRow className="hover:bg-bg-title">
@@ -146,7 +146,7 @@ const UserTable = ({ searchUser }: { searchUser: string }) => {
                   </div>
                 </TableCell>
                 <TableCell className="p-4">
-                  {formatDate(record.update_date)}
+                  {formatDate(record.update_time ?? record.update_date)}
                 </TableCell>
                 <TableCell className="p-4">
                   <SearchHighlight text={record.email} query={searchUser} />
@@ -188,11 +188,7 @@ const UserTable = ({ searchUser }: { searchUser: string }) => {
                       ),
                     }}
                   >
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-8 w-8 p-0 hover:bg-state-error-5 hover:text-state-error"
-                    >
+                    <Button variant="delete" size="icon">
                       <Trash2 className="h-4 w-4" />
                     </Button>
                   </ConfirmDeleteDialog>

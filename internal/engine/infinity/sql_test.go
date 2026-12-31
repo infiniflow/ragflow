@@ -404,6 +404,55 @@ func TestBuildFilterFromCondition_UnconstrainedFilter(t *testing.T) {
 	}
 }
 
+// TestEquivalentConditionToStrRendersNumericRanges pins the search-side filter:
+// it is a different renderer from the update/delete one, and a range map it does
+// not understand falls through to the string fallback, which compares a numeric
+// column to Go map text and loses the filter.
+func TestEquivalentConditionToStrRendersNumericRanges(t *testing.T) {
+	got := equivalentConditionToStr(map[string]interface{}{
+		"or": []interface{}{
+			map[string]interface{}{"valid_at_flt": map[string]interface{}{"lte": float64(100), "gt": 0}},
+			map[string]interface{}{"valid_at_flt": map[string]interface{}{"lte": 0}},
+		},
+	}, nil, true)
+
+	for _, want := range []string{"valid_at_flt > 0", "valid_at_flt <= 100", "valid_at_flt <= 0"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("filter %q is missing %q", got, want)
+		}
+	}
+	if strings.Contains(got, "map[") {
+		t.Fatalf("filter %q still stringifies the range map", got)
+	}
+}
+
+// TestBuildFilterFromCondition_KeepsRowsWithoutCompanions pins the as-of / window
+// predicate on the memory table: an observation written before the numeric
+// companions existed stores the column default, so the clause has to keep it
+// instead of narrowing the query to rows that carry a value.
+func TestBuildFilterFromCondition_KeepsRowsWithoutCompanions(t *testing.T) {
+	clmns := map[string]struct {
+		Type    string
+		Default interface{}
+	}{
+		"valid_at_flt": {"Double", 0.0},
+	}
+	condition := map[string]interface{}{
+		"or": []interface{}{
+			map[string]interface{}{"valid_at_flt": map[string]interface{}{"lte": float64(100), "gt": 0}},
+			map[string]interface{}{"valid_at_flt": map[string]interface{}{"lte": 0}},
+			map[string]interface{}{"must_not": map[string]interface{}{"exists": "valid_at_flt"}},
+		},
+	}
+
+	got := buildFilterFromCondition(condition, clmns)
+	for _, want := range []string{"valid_at_flt > 0", "valid_at_flt <= 100", "valid_at_flt <= 0", "NOT (valid_at_flt"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("filter %q is missing %q", got, want)
+		}
+	}
+}
+
 // TestBuildFilterFromCondition_StringSliceIDPreservesScope pins the shape the
 // document availability switch relies on: the doc-service caller of
 // UpdateChunks (updateDocumentChunkAvailability) passes a typed []string id

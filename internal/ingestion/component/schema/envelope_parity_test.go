@@ -1,16 +1,18 @@
-// Copyright 2025 Infiniflow, Inc. All rights reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2025 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package schema
 
@@ -44,9 +46,9 @@ func TestChunksSerializationParity(t *testing.T) {
 		},
 		"with extra": {
 			Text: "body",
-			Extra: map[string]json.RawMessage{
-				"custom_key":  json.RawMessage(`"v"`),
-				"page_number": json.RawMessage(`3`),
+			Fields: map[string]any{
+				"custom_key":  "v",
+				"page_number": 3,
 			},
 		},
 		"with positions": {
@@ -115,22 +117,22 @@ func TestChunkDocMarshalJSON_PropagatesError(t *testing.T) {
 
 // TestChunkDoc_RetiredCKTypeNotLeaked locks #21259's ck_type retirement
 // contract through the refactored wireMap path: a ck_type that ends up in
-// ChunkDoc.Extra (e.g. set programmatically) must not be re-emitted by ToMap /
-// ChunkDocsToMaps, while legitimate Extra keys survive.
+// ChunkDoc.Fields (e.g. set programmatically) must not be re-emitted by ToMap /
+// ChunkDocsToMaps, while legitimate Fields keys survive.
 func TestChunkDoc_RetiredCKTypeNotLeaked(t *testing.T) {
 	d := ChunkDoc{
 		Text: "body",
-		Extra: map[string]json.RawMessage{
-			"ck_type": json.RawMessage(`"text"`), // retired parser key
-			"custom":  json.RawMessage(`"keep"`),
+		Fields: map[string]any{
+			"ck_type": "text", // retired parser key
+			"custom":  "keep",
 		},
 	}
 	m := d.ToMap()
 	if _, leaked := m["ck_type"]; leaked {
-		t.Fatalf("retired ck_type leaked from Extra through ToMap: %+v", m)
+		t.Fatalf("retired ck_type leaked from Fields through ToMap: %+v", m)
 	}
 	if m["custom"] != "keep" {
-		t.Fatalf("legitimate Extra key dropped: %+v", m)
+		t.Fatalf("legitimate Fields key dropped: %+v", m)
 	}
 	// Same guarantee through the map wire form used by the envelope bridge.
 	maps := ChunkDocsToMaps([]ChunkDoc{d})

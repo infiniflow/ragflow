@@ -31,24 +31,14 @@ import (
 
 func TestParallelResumePreservesProducerState(t *testing.T) {
 	const searchID = "11099848653006015581"
-	c := &Canvas{
-		Components: map[string]CanvasComponent{
-			"parallel": {Obj: CanvasComponentObj{ComponentName: "Parallel", Params: map[string]any{
-				"items_ref": "sys.items",
-				"outputs":   map[string]any{"results": map[string]any{"ref": "consumer@result"}},
-			}}},
-			"producer": {Obj: CanvasComponentObj{ComponentName: "VariableAssigner", Params: map[string]any{
-				"variables": []any{map[string]any{"variable": "env.saved", "operator": "set", "parameter": "search_0@id"}},
-			}}, Upstream: []string{"parallel"}, Downstream: []string{"input"}},
-			"input": {Obj: CanvasComponentObj{ComponentName: "UserFillUp", Params: map[string]any{
-				"inputs": map[string]any{"value": map[string]any{"type": "line"}},
-			}}, Upstream: []string{"producer"}, Downstream: []string{"consumer"}},
-			"consumer": {Obj: CanvasComponentObj{ComponentName: "StringTransform", Params: map[string]any{
-				"method": "merge", "script": "{{env.saved}}:{{input@value}}", "delimiters": []any{"|"},
-			}}, Upstream: []string{"input"}},
-		},
-		NodeParents: map[string]string{"producer": "parallel", "input": "parallel", "consumer": "parallel"},
-	}
+	parent := CanvasComponentObj{ComponentName: "Parallel", Params: map[string]any{
+		"items_ref": "sys.items",
+		"outputs":   map[string]any{"results": map[string]any{"ref": "consumer@result"}},
+	}}
+	producer := CanvasComponentObj{ComponentName: "VariableAssigner", Params: map[string]any{
+		"variables": []any{map[string]any{"variable": "env.saved", "operator": "set", "parameter": "search_0@id"}},
+	}}
+	c := newProducerResumeCanvas("parallel", parent, producer, "{{env.saved}}:{{input@value}}")
 	store, _ := newTestStore(t, time.Minute)
 	compiled, err := Compile(t.Context(), c, WithCheckPointStore(store))
 	if err != nil {
@@ -282,5 +272,45 @@ func TestParallelCloneFailureStopsItemBeforeInvocation(t *testing.T) {
 	_, err = runnable.Invoke(withState(t.Context(), state), map[string]any{})
 	if err == nil || !strings.Contains(err.Error(), "clone failure") {
 		t.Fatalf("Invoke error = %v; want clone failure", err)
+	}
+}
+
+func TestParallelCollectsIndexedItemOutputs(t *testing.T) {
+	c := &Canvas{
+		Components: map[string]CanvasComponent{
+			"parallel": {Obj: CanvasComponentObj{ComponentName: "Parallel", Params: map[string]any{
+				"items_ref": "sys.items", "max_concurrency": 2,
+				"outputs": map[string]any{
+					"titles":  map[string]any{"ref": "producer@result.hits.0.title"},
+					"missing": map[string]any{"ref": "producer@result.hits.1.title"},
+				},
+			}}},
+			"producer": {Obj: CanvasComponentObj{ComponentName: "VariableAggregator", Params: map[string]any{
+				"groups": []any{map[string]any{"group_name": "result", "variables": []any{map[string]any{"value": "item"}}}},
+			}}, Upstream: []string{"parallel"}},
+		},
+		NodeParents: map[string]string{"producer": "parallel"},
+	}
+	compiled, err := Compile(t.Context(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := NewCanvasState("run", "session")
+	state.Sys["items"] = []any{
+		map[string]any{"hits": []any{map[string]any{"title": "alpha"}}},
+		map[string]any{"hits": []any{map[string]any{"title": "beta"}}},
+	}
+	out, err := compiled.Workflow.Invoke(WithState(t.Context(), state), map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch, _ := out["parallel"].(map[string]any)
+	titles, _ := batch["titles"].([]any)
+	if len(titles) != 2 || titles[0] != "alpha" || titles[1] != "beta" {
+		t.Fatalf("titles = %v, want [alpha beta]", titles)
+	}
+	missing, _ := batch["missing"].([]any)
+	if len(missing) != 2 || missing[0] != nil || missing[1] != nil {
+		t.Fatalf("missing = %v, want [nil nil]", missing)
 	}
 }

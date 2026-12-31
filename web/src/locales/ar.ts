@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 export default {
   translation: {
     common: {
@@ -98,6 +114,23 @@ export default {
       searchOrEnterToAdd: 'ابحث أو اضغط Enter للإضافة',
       bulkOperate: 'إجراء جماعي',
       running: 'قيد التشغيل...',
+      renameDescription: 'أدخل اسمًا جديدًا لهذا العنصر.',
+      prev: 'السابق',
+      documentPreview: {
+        htmlTitle: 'معاينة مستند HTML',
+        emailHtmlTitle: 'معاينة HTML للبريد الإلكتروني',
+        decodeFailed: 'فشل فك ترميز محتوى المستند',
+        emailParseFallback:
+          'فشل تحليل هذه الرسالة. يُعرض المصدر الأصلي بدلًا منها.',
+        from: 'من',
+        to: 'إلى',
+        cc: 'نسخة إلى',
+        date: 'التاريخ',
+        noSubject: '(بدون موضوع)',
+        emptyEmailBody: '(لا يوجد محتوى)',
+        attachments: 'المرفقات ({{count}})',
+        unnamedAttachment: 'مرفق بدون اسم',
+      },
     },
     login: {
       loginTitle: 'سجّل الدخول إلى حسابك',
@@ -138,6 +171,33 @@ export default {
       welcome: 'مرحبا بكم في',
       dataset: 'مجموعة البيانات',
       memories: 'الذاكرة',
+    },
+    home: {
+      banner: 'أبرز التحديثات',
+      slide: 'الشريحة {{number}}',
+      recents: 'الأحدث',
+      noRecents: 'لا توجد تطبيقات حديثة',
+      templates: 'القوالب',
+      loading: 'جارٍ تحميل القوالب...',
+      noTemplates: 'لا توجد قوالب متاحة',
+    },
+    sidebar: {
+      context: 'السياق',
+      application: 'التطبيق',
+      studio: 'الاستوديو',
+      library: 'المكتبة',
+      integrations: 'عمليات التكامل',
+      team: 'الفريق',
+      mcp: 'MCP',
+      theme: 'المظهر',
+      darkTheme: 'المظهر الداكن',
+      lightTheme: 'المظهر الفاتح',
+      systemTheme: 'مظهر النظام',
+      docs: 'الوثائق',
+      language: 'اللغة',
+      version: 'الإصدار',
+      collapseSidebar: 'طي الشريط الجانبي',
+      expandSidebar: 'توسيع الشريط الجانبي',
     },
     memories: {
       llmTooltip:
@@ -192,6 +252,27 @@ export default {
         source: 'مصدر',
         enable: 'يُمكَِن',
         action: 'فعل',
+        observations: 'الملاحظات',
+        observationsDescription:
+          'تُدمج الحقائق والملاحظات القصيرة في ملاحظات مجمّعة. تكرار الحقيقة يضيف دليلًا، وتغيّر القيمة يحدّث الجملة.',
+        noObservations: 'لا توجد ملاحظات بعد.',
+        observationSources: 'عدد المصادر: {{count}}',
+        consolidateNow: 'الدمج الآن',
+        consolidationQueued: 'أُضيف الدمج إلى قائمة الانتظار.',
+        retryFailedRows: 'إعادة محاولة الصفوف الفاشلة',
+        consolidationResetQueued:
+          'مُسحت الصفوف الفاشلة وأُضيف الدمج إلى قائمة الانتظار.',
+        consolidationQueueFailed: 'فشلت إضافة الدمج إلى قائمة الانتظار.',
+        consolidationIdle: 'محدّثة',
+        consolidationPending: 'معلّق',
+        consolidationWaiting: 'في انتظار الاستخراج',
+        consolidationExhausted: 'توقفت المحاولات بعد تكرار الفشل',
+        consolidationRunning: 'قيد التشغيل',
+        consolidationFailed: 'فشل',
+        consolidatedAt: 'وقت الدمج',
+        neverConsolidated: 'لم يُدمج بعد',
+        consolidationAttempts: 'المحاولات',
+        consolidationError: 'آخر خطأ',
       },
       config: {
         memorySizeTooltip:
@@ -211,6 +292,9 @@ export default {
         systemPromptPlaceholder: 'الرجاء إدخال موجه النظام',
         userPrompt: 'موجه المستخدم',
         userPromptPlaceholder: 'الرجاء إدخال موجه المستخدم',
+        titleDescription:
+          'حدّث إعدادات الذاكرة هنا، وخصوصًا نموذج LLM والموجهات.',
+        descriptionPlaceholder: 'اكتب وصفًا للذاكرة',
       },
       sideBar: {
         messages: 'رسائل',
@@ -226,6 +310,31 @@ export default {
       searchKnowledgePlaceholder: 'يبحث',
       noMoreData: 'هذا كل شيء. لا شيء أكثر.',
       parserRequired: 'طريقة التقسيم مطلوبة',
+      builtInTemplate: 'قالب مدمج',
+      ingestionPipeline: 'خط أنابيب الاستيعاب',
+      dataFlowRequired: 'تدفق البيانات مطلوب',
+      dataSource: 'مصدر البيانات',
+      dataSourceStandard: 'قياسي',
+      dataSourceStandardHint: 'رفع الملفات بعد الإنشاء',
+      dataSourceFolder: 'مجلد محلي',
+      dataSourceFolderHint: 'فهرسة في المكان نفسه دون نسخ (سطح المكتب)',
+      folderPath: 'المجلد',
+      folderPathPlaceholder: 'اختر مجلدًا',
+      pickFolder: 'اختيار…',
+      pickFolderUnavailable:
+        'نافذة اختيار المجلد غير متاحة هنا، اكتب المسار الكامل بدلًا منها.',
+      folderBrowserTitle: 'اختر مجلدًا',
+      folderBrowserHint:
+        'تصفّح الجهاز الذي يعمل عليه خادم تطبيق سطح المكتب واختر المجلد المراد فهرسته في مكانه.',
+      folderBrowserRoots: 'وحدات التخزين',
+      folderBrowserUp: 'للأعلى',
+      folderBrowserSelect: 'اختيار هذا المجلد',
+      folderBrowserEmpty: 'لا توجد مجلدات فرعية',
+      folderBrowserLoading: 'جارٍ قراءة المجلدات…',
+      folderBrowserFailed: 'تعذّرت قراءة هذا المجلد.',
+      attachFolderFailed:
+        'أُنشئت مجموعة البيانات لكن تعذّر ربط المجلد بها. افتح مجموعة البيانات وأضف المصدر من جديد.',
+      folderPathRequired: 'اختر مجلدًا محليًا أولًا',
     },
     knowledgeDetails: {
       reselectParserAfterUploadHint:
@@ -698,6 +807,24 @@ export default {
       enable: 'يُمكَِن',
       disable: 'إبطال',
       delete: 'يمسح',
+      imageDescription: 'وصف الصورة',
+      documentFigure: 'شكل من المستند',
+      figureUnavailable: 'الصورة غير متاحة',
+      fullFigureContent: 'عرض القطعة كاملة',
+      noChange: 'لم تُجرَ أي تغييرات، ولم يُرسل شيء.',
+      processingTip: 'تم الإرسال. تجري معالجة القطعة في الخلفية.',
+      copyChunkId: 'نسخ معرّف القطعة',
+      size: 'الحجم',
+      uploadedTime: 'وقت الرفع',
+      chunks: 'القطع',
+      representation: 'التمثيل',
+      representationKinds: {
+        knowledge_graph: 'الرسم البياني المعرفي',
+        mind_map: 'خريطة ذهنية',
+        page_index: 'فهرس الصفحات',
+        tree: 'شجرة',
+        raptor: 'RAPTOR',
+      },
     },
     chat: {
       chatSupport: 'دعم الدردشة',
@@ -837,9 +964,6 @@ export default {
       howUseId: 'كيفية استخدام معرف الدردشة؟',
       description: 'وصف المساعد',
       descriptionPlaceholder: 'على سبيل المثال مساعد الدردشة للسيرة الذاتية.',
-      useKnowledgeGraph: 'استخدام الرسم البياني المعرفة',
-      useKnowledgeGraphTip:
-        'ما إذا كان سيتم استخدام الرسم البياني (الرسومات) المعرفية في قاعدة (قواعد) المعرفة المحددة أثناء الاسترداد للإجابة على الأسئلة متعددة القفزات. عند التمكين، قد يتضمن ذلك عمليات بحث متكررة عبر أجزاء تقرير الكيان والعلاقة والمجتمع، مما يؤدي إلى زيادة وقت الاسترجاع بشكل كبير.',
       keyword: 'تحليل الكلمات الرئيسية',
       keywordTip:
         'استخدم LLM لتحليل أسئلة المستخدم، واستخراج الكلمات الرئيسية التي سيتم التأكيد عليها أثناء حساب الصلة. يعمل بشكل جيد مع الاستفسارات الطويلة ولكنه سيزيد من وقت الاستجابة.',

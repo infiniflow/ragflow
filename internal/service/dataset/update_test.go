@@ -211,6 +211,46 @@ func TestUpdateDatasetPreservesParentChildChunkerRuntimeConfig(t *testing.T) {
 	}
 }
 
+// This path writes parser_config itself instead of going through the
+// knowledgebase DAO, so it has to re-index the ontology-model references on
+// its own. A stale index would leave the model library counting a dataset that
+// no longer compiles against the model, and a publish trial sampling it.
+func TestUpdateDatasetReindexesOntologyModelRefs(t *testing.T) {
+	db := setupDatasetUpdateTestDB(t)
+	pushServiceDB(t, db)
+	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Original")
+
+	// The dataset was compiled against two models. The config this update
+	// writes names none of them, so both references have to go: leaving one
+	// behind would keep the model library counting a dataset that no longer
+	// compiles against the model, and a publish trial sampling it.
+	refs := []*entity.DatasetModelRef{
+		{ID: "ref-1", TenantID: "tenant-1", DatasetID: "kb-1", RefType: "group", ModelRef: "group-1"},
+		{ID: "ref-2", TenantID: "tenant-1", DatasetID: "kb-1", RefType: "template", ModelRef: "tpl-1"},
+	}
+	if err := db.Create(&refs).Error; err != nil {
+		t.Fatalf("seed refs: %v", err)
+	}
+
+	_, code, err := testDatasetUpdateService(t).UpdateDataset(withDatasetTestContext(t.Context(), "tenant-1", "tenant-1"), "kb-1", service.UpdateDatasetRequest{
+		ParserConfig: map[string]interface{}{
+			"GeneralChunker:SixApplesFall": map[string]interface{}{"chunk_token_size": float64(256)},
+		},
+	})
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("UpdateDataset err=%v code=%d", err, code)
+	}
+
+	var remaining int64
+	if err := db.Model(&entity.DatasetModelRef{}).Where("dataset_id = ?", "kb-1").
+		Count(&remaining).Error; err != nil {
+		t.Fatalf("count refs: %v", err)
+	}
+	if remaining != 0 {
+		t.Fatalf("refs = %d, want the references of a config that names no model", remaining)
+	}
+}
+
 func TestUpdateDataset_RejectsSimultaneousParserIDAndPipelineID(t *testing.T) {
 	db := setupDatasetUpdateTestDB(t)
 	pushServiceDB(t, db)
@@ -262,6 +302,50 @@ func TestUpdateDataset_ParseTypeBuiltinClearsPipelineID(t *testing.T) {
 	}
 	if pid, ok := result["pipeline_id"]; ok && pid != nil && pid != "" {
 		t.Fatalf("expected pipeline_id to be cleared for BuiltIn mode, got %#v", pid)
+	}
+}
+
+// TestUpdateDataset_PipelineSwitchClearsParserID mirrors the BuiltIn switch
+// above: switching a BuiltIn dataset (stored parser_id "naive") to a Pipeline
+// canvas must clear the stored parser_id in the same update, otherwise
+// datasetToMap reports the stale parser_id beside the new pipeline_id.
+func TestUpdateDataset_PipelineSwitchClearsParserID(t *testing.T) {
+	db := setupDatasetUpdateTestDB(t)
+	pushServiceDB(t, db)
+	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Original")
+
+	pipelineID := "abcdef0123456789abcdef0123456789"
+	parseType := 2
+	seedDatasetUpdateCanvas(t, pipelineID, "tenant-1",
+		datasetUpdateCanvasDSL("Parser:CustomP", "chunk_token_num"))
+	verID := "version0000000000000000000000cc"
+	seedCanvasVersion(t, db, pipelineID, verID, 0)
+
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+	result, code, err := testDatasetUpdateService(t).UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{
+		PipelineID:        &pipelineID,
+		ParseType:         &parseType,
+		PipelineVersionID: &verID,
+	})
+	if err != nil {
+		t.Fatalf("UpdateDataset failed: %v", err)
+	}
+	if code != common.CodeSuccess {
+		t.Fatalf("expected success code, got %d", code)
+	}
+	if result["parser_id"] != "" {
+		t.Fatalf("expected parser_id cleared for Pipeline mode, got %#v", result["parser_id"])
+	}
+	if result["pipeline_id"] != pipelineID {
+		t.Fatalf("expected pipeline_id %q, got %#v", pipelineID, result["pipeline_id"])
+	}
+
+	persisted, err := dao.NewKnowledgebaseDAO().GetByID(ctx, db, "kb-1")
+	if err != nil {
+		t.Fatalf("get updated kb: %v", err)
+	}
+	if persisted.ParserID != "" {
+		t.Fatalf("persisted parser_id = %q, want cleared", persisted.ParserID)
 	}
 }
 
@@ -659,6 +743,47 @@ func TestDatasetServiceUpdateDatasetValidatesName(t *testing.T) {
 	}
 }
 
+// The description limit is stated in characters, and the column is longtext, so
+// a description under 65535 characters must be accepted even when its UTF-8
+// encoding is longer than 65535 bytes.
+func TestDatasetServiceUpdateDatasetCountsDescriptionLimitInCharacters(t *testing.T) {
+	db := setupDatasetUpdateTestDB(t)
+	pushServiceDB(t, db)
+	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Original")
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+
+	// 30000 CJK characters are 90000 bytes.
+	description := strings.Repeat("数", 30000)
+	_, _, err := testDatasetUpdateService(t).UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{Description: &description})
+	if err != nil {
+		t.Fatalf("a 30000-character description was rejected: %v", err)
+	}
+	persisted, err := dao.NewKnowledgebaseDAO().GetByID(ctx, db, "kb-1")
+	if err != nil {
+		t.Fatalf("get updated kb: %v", err)
+	}
+	if persisted.Description == nil || *persisted.Description != description {
+		t.Fatal("the 30000-character description was not persisted")
+	}
+
+	tooLong := strings.Repeat("数", 65536)
+	_, code, err := testDatasetUpdateService(t).UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{Description: &tooLong})
+	if err == nil {
+		t.Fatal("a 65536-character description was accepted")
+	}
+	if code != common.CodeDataError {
+		t.Fatalf("expected data error code, got %d", code)
+	}
+	if err.Error() != "String should have at most 65535 characters" {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	atLimit := strings.Repeat("a", 65535)
+	if _, _, err := testDatasetUpdateService(t).UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{Description: &atLimit}); err != nil {
+		t.Fatalf("a 65535-character description was rejected: %v", err)
+	}
+}
+
 func TestDatasetServiceUpdateDatasetRejectsDuplicateName(t *testing.T) {
 	db := setupDatasetUpdateTestDB(t)
 	pushServiceDB(t, db)
@@ -785,16 +910,15 @@ func TestDatasetServiceUpdateDatasetAcceptsProviderInstanceEmbedding(t *testing.
 	if code != common.CodeSuccess {
 		t.Fatalf("expected success code, got %d", code)
 	}
-	if result["embedding_model"] != embeddingModel {
-		t.Fatalf("expected embedding model %q, got %#v", embeddingModel, result["embedding_model"])
+	if result["embedding_model"] != "model-1" {
+		t.Fatalf("expected authoritative embedding id %q, got %#v", "model-1", result["embedding_model"])
 	}
 
 	persisted, err := dao.NewKnowledgebaseDAO().GetByID(ctx, db, "kb-1")
 	if err != nil {
 		t.Fatalf("get updated kb: %v", err)
 	}
-	// embd_id is authoritative and stores the resolved tenant_model row id;
-	// the display name remains the caller-visible embedding_model value.
+	// embd_id and the response both carry the authoritative tenant_model row id.
 	if persisted.EmbdID != "model-1" {
 		t.Fatalf("expected authoritative embedding id %q, got %q", "model-1", persisted.EmbdID)
 	}
@@ -822,10 +946,10 @@ func TestDatasetServiceUpdateDatasetAcceptsEmbeddingModelID(t *testing.T) {
 	if code != common.CodeSuccess {
 		t.Fatalf("expected success code, got %d", code)
 	}
-	// The caller passes an id; the response resolves it to the model display
-	// name, while the authoritative embd_id stays the resolved id.
-	if result["embedding_model"] != "embedding-2@test@ZHIPU-AI" {
-		t.Fatalf("expected embedding model %q, got %#v", "embedding-2@test@ZHIPU-AI", result["embedding_model"])
+	// The caller passes an id; the response returns that authoritative id as
+	// stored without resolving it to a display name.
+	if result["embedding_model"] != embeddingModelID {
+		t.Fatalf("expected authoritative embedding id %q, got %#v", embeddingModelID, result["embedding_model"])
 	}
 
 	persisted, err := dao.NewKnowledgebaseDAO().GetByID(ctx, db, "kb-1")
@@ -1613,10 +1737,8 @@ func TestUpdateDataset_SwitchCanvasToBuiltinValidatesAgainstBuiltin(t *testing.T
 
 // TestUpdateDatasetPagerankUnchangedIsANoOpOnInfinity pins Python's guard: the
 // engine capability is consulted ONLY when the requested pagerank differs from
-// the stored one (`if "pagerank" in req and req["pagerank"] != kb.pagerank`,
-// dataset_api_service.py:392). A settings form re-sending the value the dataset
-// already has must not fail on a non-ES engine; a real change still must
-// (Python's own tests assert that message:
+// the stored one. A settings form re-sending the value the dataset already has
+// must not fail on a non-ES engine; a real change still must (returning:
 // test/testcases/restful_api/test_datasets.py:620).
 func TestUpdateDatasetPagerankUnchangedIsANoOpOnInfinity(t *testing.T) {
 	db := setupDatasetUpdateTestDB(t)

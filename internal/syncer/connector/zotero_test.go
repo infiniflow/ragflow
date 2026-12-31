@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package connector
 
 import (
@@ -261,4 +277,35 @@ func (s *zoteroTestServer) downloadPDF(key string) ([]byte, string, error) {
 		return []byte("%PDF-1.4 test"), "paper-one.pdf", nil
 	}
 	return nil, "", errors.New("missing attachment")
+}
+
+func TestZoteroAttachmentFingerprint(t *testing.T) {
+	connector := &ZoteroConnector{userID: "reader"}
+	doc := func(title, parent, filename, body string, modified time.Time) SourceDocument {
+		item := zoteroAPIItem{Key: "ATTACH1", Data: zoteroItemData{Title: title, ParentItem: parent, Filename: filename}}
+		record := zoteroPDFRecord{attachment: item, title: zoteroAttachmentTitle(item), updatedAt: modified}
+		return connector.buildDocument(record, []byte(body), filename)
+	}
+	now := time.Now()
+	original := doc("Paper", "A", "p.pdf", "pdf", now)
+	if original.Fingerprint == "" {
+		t.Fatal("missing attachment fingerprint")
+	}
+	for name, changed := range map[string]SourceDocument{
+		"title":    doc("Revised", "A", "p.pdf", "pdf", now),
+		"parent":   doc("Paper", "B", "p.pdf", "pdf", now),
+		"filename": doc("Paper", "A", "renamed.pdf", "pdf", now),
+		"bytes":    doc("Paper", "A", "p.pdf", "new", now),
+	} {
+		if changed.SourceID != original.SourceID {
+			t.Errorf("%s changed attachment identity: %s", name, changed.SourceID)
+		}
+		if changed.Fingerprint == original.Fingerprint {
+			t.Errorf("%s change would be skipped as unchanged", name)
+		}
+	}
+	touched := doc("Paper", "A", "p.pdf", "pdf", now.Add(time.Hour))
+	if touched.Fingerprint != original.Fingerprint {
+		t.Error("a timestamp-only edit should not force a PDF rewrite")
+	}
 }

@@ -41,6 +41,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -198,13 +199,16 @@ Create a concise and faithful summary of the provided text content.
 // RWMutex; tests swap it via SetExtractorChatInvoker.
 type ExtractorComponent struct {
 	Param schema.ExtractorParam
-	// resume holds the extraction mode attachResumeHook registered at
+	// exclusive holds the extraction mode attachExtractorHook registered at
 	// construction; nil when none is enabled.
-	resume resumeHook
+	exclusive extractorHook
+	// final runs after all enrichments and can rewrite the body during ingestion.
+	final    extractorHook
+	disabled bool
 }
 
-// A non-nil hook owns extraction for this component.
-type resumeHook interface {
+// Each hook owns one execution phase.
+type extractorHook interface {
 	Run(ctx context.Context, db *gorm.DB, in extractorInputs, w progress.Window) error
 }
 
@@ -230,6 +234,14 @@ type resumeHook interface {
 // errors here surface as canvas compile failures so a malformed
 // param is caught at build time rather than mid-run.
 func NewExtractorComponent(params map[string]any) (runtime.Component, error) {
+	c, err := newExtractorComponent(params, true)
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func newExtractorComponent(params map[string]any, allowRewrite bool) (*ExtractorComponent, error) {
 	c := &ExtractorComponent{Param: schema.ExtractorParam{}.Defaults()}
 	p := &c.Param
 	if params != nil {
@@ -237,10 +249,12 @@ func NewExtractorComponent(params map[string]any) (runtime.Component, error) {
 			p.LLMID = v
 		}
 
-		attachResumeHook(c, params)
+		if err := attachExtractorHook(c, params, allowRewrite); err != nil {
+			return nil, err
+		}
 	}
 
-	if params != nil && c.resume == nil {
+	if params != nil && c.exclusive == nil && !c.disabled {
 
 		// 1. Keywords
 		if kwRaw, ok := params["keywords"].(map[string]any); ok {
@@ -634,21 +648,30 @@ func (e *einoExtractorChatInvoker) Chat(ctx context.Context, req extractorChatRe
 		return nil, fmt.Errorf("extractor: resolve driver %q: %w", driver, err)
 	}
 	apiKey := req.APIKey
-	cfg := &models.APIConfig{ApiKey: &apiKey}
-	cm := models.NewChatModel(d, &modelName, cfg)
+	baseURL := req.BaseURL
+	cfg := &models.APIConfig{ApiKey: &apiKey, BaseURL: &baseURL}
+	info := &models.ModelInfo{
+		ID:           req.ModelID,
+		Name:         modelName,
+		ProviderName: driver,
+		UsageTemplate: &common.ModelUsage{
+			TenantID: extractorTenantIDFromCtx(ctx),
+		},
+	}
+	cm := models.NewChatModelWithInfo(d, &modelName, cfg, info, req.ModelID)
 	chatCfg := &models.ChatConfig{}
 	if req.Temperature != nil {
 		temp := *req.Temperature
 		chatCfg.Temperature = &temp
 	}
-	wrapper := models.NewEinoChatModel(cm, chatCfg)
+	wrapper := models.NewEinoChatModel(cm, chatCfg).WithDefaultCallTask(models.ModelCallTaskExtractor)
 	// Honour ctx cancel up front so the caller's WithTimeout(...)
 	// is observed even when the driver layer doesn't take a ctx.
 	common.Info(fmt.Sprintf("try to chat with message: %v", req.Messages))
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	out, err := wrapper.Generate(ctx, toExtractorEinoMessages(req.Messages))
+	out, err := wrapper.Generate(ctx, toExtractorEinoMessages(req.Messages), models.WithModelCallTask(models.ModelCallTaskExtractor))
 	if err != nil {
 		common.Error(fmt.Sprintf("error when chat with message: %v", req.Messages), err)
 		return nil, err
@@ -813,6 +836,9 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 	// of being re-resolved in every callRaw / fitExtractorMessages.
 	ctx = withExtractorModelCache(ctx)
 	in := c.resolveInputs(inputs)
+	if c.disabled {
+		return map[string]any{"chunks": in.chunks}, ctx.Err()
+	}
 	if in.lang == "" {
 		in.lang = globals.GlobalOrInput(ctx, inputs, "lang", "")
 	}
@@ -838,17 +864,25 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 		}, nil
 	}
 
-	resumeOn := c.resume != nil
+	// Enrich the original rows in place. Image children are already model
+	// output and only need tokenization and embedding.
+	rows := in.chunks
+	isDescription := func(row map[string]any) bool { return entity.SourceImageID(row) != "" }
+	if slices.ContainsFunc(rows, isDescription) {
+		in.chunks = slices.DeleteFunc(slices.Clone(rows), isDescription)
+	}
+
+	exclusiveOn := c.exclusive != nil
 	keywordsOn := c.Param.Keywords.Enabled
 	tagsOn := c.Param.Tags.Enabled
 	remainingOn := c.Param.Questions.Enabled || c.Param.Summary.Enabled || c.Param.Metadata.Enabled
-	phaseWindows := progress.NewSplit(resumeOn, keywordsOn, tagsOn, remainingOn)
+	phaseWindows := progress.NewSplit(exclusiveOn, keywordsOn, tagsOn, remainingOn, c.final != nil)
 
 	// The attached mode runs first so its keywords and metadata are
 	// available to downstream stages without triggering generic summary
 	// shadowing.
-	if resumeOn {
-		if err := c.resume.Run(ctx, db, in, phaseWindows.Take(true).WithPhase("chunk:resume")); err != nil {
+	if exclusiveOn {
+		if err := c.exclusive.Run(ctx, db, in, phaseWindows.Take(true)); err != nil {
 			return nil, fmt.Errorf("extractor: %w", err)
 		}
 	}
@@ -873,6 +907,11 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 	if err := c.runRemainingExtractions(ctx, db, in, phaseWindows.Take(remainingOn).WithPhase("chunk:remaining")); err != nil {
 		return nil, fmt.Errorf("extractor: %w", err)
 	}
+	if c.final != nil {
+		if err := c.final.Run(ctx, db, in, phaseWindows.Take(true)); err != nil {
+			return nil, fmt.Errorf("extractor: %w", err)
+		}
+	}
 	// The tag phase swallows per-chunk failures, so a task stopped mid-run
 	// could otherwise report success. This mirrors the old node-level
 	// WithTimeout post-check: never report success on a dead context.
@@ -884,7 +923,7 @@ func (c *ExtractorComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 		zap.Int("output_chunks", len(in.chunks)),
 	)
 	return map[string]any{
-		"chunks": in.chunks,
+		"chunks": rows,
 	}, nil
 }
 
@@ -2117,50 +2156,30 @@ func buildExtractorMessages(systemPrompt, chunkText string) []eschema.Message {
 // s is not a JSON object. Trims common Markdown code fences
 // (```json ... ```) before parsing.
 func tryParseJSONObject(s string) (map[string]any, bool) {
-	trimmed := strings.TrimSpace(s)
-	// Strip a surrounding Markdown code fence. Models commonly wrap JSON in
-	// ```json ... ``` (language tag on the opening line) but some emit the tag
-	// on its own line (```\njson\n{...}); json_repair tolerates both
-	// encoding/json does not, so we drop the fence and any bare leading
-	// "json"/"JSON" language line before parsing.
-	if strings.HasPrefix(trimmed, "```") {
-		// Drop the opening fence line (````` plus an optional inline language
-		// tag such as `json`) up to and including the first newline.
-		if idx := strings.IndexByte(trimmed, '\n'); idx >= 0 {
-			trimmed = trimmed[idx+1:]
-		} else {
-			trimmed = trimmed[3:]
-		}
-		// Some models place the language tag on the next line
-		// (`````\njson\n{...}). Drop a bare leading `json`/`JSON` line so it is
-		// not mistaken for JSON content.
-		if firstNL := strings.IndexByte(trimmed, '\n'); firstNL >= 0 {
-			if firstLine := strings.TrimSpace(trimmed[:firstNL]); firstLine == "json" || firstLine == "JSON" {
-				trimmed = trimmed[firstNL+1:]
-			}
-		} else if firstLine := strings.TrimSpace(trimmed); firstLine == "json" || firstLine == "JSON" {
-			trimmed = ""
-		}
-		// Drop the closing fence if present.
-		if i := strings.LastIndex(trimmed, "```"); i >= 0 {
-			trimmed = trimmed[:i]
-		}
-		trimmed = strings.TrimSpace(trimmed)
-	}
 	var out map[string]any
-	if err := json.Unmarshal([]byte(trimmed), &out); err != nil {
-		return nil, false
-	}
-	if out == nil {
-		return nil, false
-	}
-	// An empty object carries no information the caller can act on;
-	// surface as "could not extract" so downstream code can route
-	// it to the same fallback it would use for malformed text.
-	if len(out) == 0 {
+	if err := json.Unmarshal([]byte(trimJSONFence(s)), &out); err != nil || len(out) == 0 {
 		return nil, false
 	}
 	return out, true
+}
+
+func trimJSONFence(s string) string {
+	s, fenced := strings.CutPrefix(strings.TrimSpace(s), "```")
+	if !fenced {
+		return s
+	}
+	// The language label may be inline or on its own line.
+	if first, rest, ok := strings.Cut(s, "\n"); ok && !strings.ContainsAny(first, "[{") {
+		s = rest
+	}
+	s = strings.TrimSpace(s)
+	if len(s) >= 4 && strings.EqualFold(s[:4], "json") {
+		s = s[4:]
+	}
+	if i := strings.LastIndex(s, "```"); i >= 0 {
+		s = s[:i]
+	}
+	return strings.TrimSpace(s)
 }
 
 // parseMetadataFieldDefs converts an any value (typically []any of maps)
@@ -2176,9 +2195,8 @@ func mapInt(v interface{}) int {
 	return n
 }
 
-// init registers Extractor under CategoryIngestion (per plan §4
-// Phase 2.5). Metadata is derived from the Inputs()/Outputs()
-// methods on ExtractorComponent so the API layer (Phase 4) can
+// init registers Extractor under CategoryIngestion. Metadata is derived from
+// the Inputs()/Outputs() methods on ExtractorComponent so the API layer can
 // enumerate the catalog without instantiating the component.
 func init() {
 	c := &ExtractorComponent{}

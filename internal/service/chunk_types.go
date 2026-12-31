@@ -18,11 +18,13 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
 
 	"ragflow/internal/common"
+	"ragflow/internal/entity"
 )
 
 // RetrievalTestRequest retrieval test request
@@ -33,7 +35,6 @@ type RetrievalTestRequest struct {
 	Size                   *int                   `json:"size,omitempty"`
 	RerankCandidatesCount  *int                   `json:"rerank_candidates_count,omitempty"`
 	DocIDs                 []string               `json:"doc_ids,omitempty"`
-	UseKG                  *bool                  `json:"use_kg,omitempty"`
 	TopK                   *int                   `json:"top_k,omitempty"`
 	CrossLanguages         []string               `json:"cross_languages,omitempty"`
 	SearchID               *string                `json:"search_id,omitempty"`
@@ -102,11 +103,14 @@ func PendingChunk(req *AddChunkRequest) map[string]interface{} {
 		"dataset_id":         req.DatasetID,
 		"document_id":        req.DocumentID,
 		"important_keywords": req.ImportantKeywords,
-		"questions":          req.Questions,
 		"tag_kwd":            req.TagKwd,
 	}
-	if chunk["important_keywords"] == nil {
+	// A nil slice stored in the map is a non-nil interface but encodes as null.
+	if req.ImportantKeywords == nil {
 		chunk["important_keywords"] = []string{}
+	}
+	if req.TagKwd == nil {
+		chunk["tag_kwd"] = []string{}
 	}
 	questions := make([]string, 0, len(req.Questions))
 	for _, q := range req.Questions {
@@ -115,9 +119,6 @@ func PendingChunk(req *AddChunkRequest) map[string]interface{} {
 		}
 	}
 	chunk["questions"] = questions
-	if chunk["tag_kwd"] == nil {
-		chunk["tag_kwd"] = []string{}
-	}
 	// No image_id here: the real value embeds a hash of the uploaded image
 	// bytes, which is only known after the background task stores the image.
 	// A fabricated "<dataset>-<chunkID>" would be a storage key that never
@@ -231,6 +232,8 @@ type UpdateChunkRequest struct {
 	ExpectedVersion *int `json:"expected_version,omitempty"`
 }
 
+var ErrChunkHasChildren = errors.New("delete all children of the parent chunk together")
+
 // RemoveChunksRequest request for removing chunks
 type RemoveChunksRequest struct {
 	DatasetID string   `json:"-"`
@@ -243,12 +246,14 @@ type RemoveChunksRequest struct {
 // It decouples the ask pipeline (KbPrompt, ChunksFormat) from the raw
 // map[string]interface{} that flows through the retrieval engine.
 type SourcedChunk struct {
-	ID               string                 // chunk_id or id
-	Content          string                 // content_with_weight or content
-	DocID            string                 // doc_id or document_id
-	DocName          string                 // docnm_kwd or document_name
-	DatasetID        string                 // kb_id or dataset_id
-	ImageID          string                 // image_id or img_id
+	ID               string // chunk_id or id
+	Content          string // content_with_weight or content
+	DocID            string // doc_id or document_id
+	DocName          string // docnm_kwd or document_name
+	DatasetID        string // kb_id or dataset_id
+	ImageID          string // image_id or img_id
+	ImageRefs        []entity.ChunkImageRef
+	ImageEvidence    []string               `json:"-"`
 	Positions        string                 // positions or position_int
 	URL              string                 // url
 	Similarity       float64                // similarity score
@@ -266,13 +271,16 @@ func NewSourcedChunks(raw []map[string]interface{}) []SourcedChunk {
 		if ck == nil {
 			continue
 		}
+		descriptions, _ := ck["matched_image_descriptions"].([]string)
 		out = append(out, SourcedChunk{
+			ImageEvidence:    descriptions,
 			ID:               getStr(ck, "chunk_id", "id"),
 			Content:          getStr(ck, "content_with_weight", "content"),
 			DocID:            getStr(ck, "doc_id", "document_id"),
 			DocName:          getStr(ck, "docnm_kwd", "document_name"),
 			DatasetID:        getStr(ck, "kb_id", "dataset_id"),
 			ImageID:          getStr(ck, "image_id", "img_id"),
+			ImageRefs:        entity.DecodeChunkImageRefs(ck),
 			Positions:        getStr(ck, "positions", "position_int"),
 			URL:              getStr(ck, "url"),
 			Similarity:       getFloat(ck, "similarity"),

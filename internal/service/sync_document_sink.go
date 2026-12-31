@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package service
@@ -46,6 +46,13 @@ var ErrUnsupportedDocumentType = errors.New("unsupported document type")
 // the tree still indexes. Files that grow past the limit after the scan are
 // still rejected by the read path.
 var ErrSourceDocumentTooLarge = errors.New("source document exceeds the size limit")
+
+// ErrInvalidDocumentParser reports a document whose stored built-in parser_id
+// is not recognized by the built-in ingestion registry. Like an unsupported
+// type it describes one document, not the sync: the runner skips it so
+// checkpoint progress is not blocked, while the document stays unacknowledged
+// until its parser selection is repaired.
+var ErrInvalidDocumentParser = errors.New("invalid document parser")
 
 // DocumentUpsertInput describes one normalized source document write.
 type DocumentUpsertInput struct {

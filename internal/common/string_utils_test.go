@@ -201,3 +201,41 @@ func TestCleanMarkdownBlock(t *testing.T) {
 		})
 	}
 }
+
+// TestTruncateRunesContract pins the rune-safe truncation used by every
+// migrated caller. Emoji (four-byte runes), CJK and non-positive limits are the
+// adversarial cases: a byte cut would split a rune, and a naive range loop with
+// n<=0 would return the whole string.
+func TestTruncateRunesContract(t *testing.T) {
+	cases := []struct {
+		name string
+		s    string
+		max  int
+		want string
+	}{
+		{name: "cjk", s: "中文测试", max: 2, want: "中文"},
+		{name: "emoji", s: "a😀b", max: 2, want: "a😀"},
+		{name: "within budget", s: "abc", max: 10, want: "abc"},
+		{name: "zero", s: "abc", max: 0, want: ""},
+		{name: "negative", s: "abc", max: -1, want: ""},
+		{name: "empty", s: "", max: 3, want: ""},
+		{"empty", "", 10, ""},
+		{"ascii shorter than max", "hello", 10, "hello"},
+		{"ascii exactly max", "hello", 5, "hello"},
+		{"ascii truncated", "hello world", 5, "hello"},
+		// Multibyte: each CJK rune is 3 bytes; ensure truncation counts RUNES,
+		// not bytes, so we keep exactly `max` characters, not `max` bytes.
+		{"unicode truncated by rune", "中文测试abc", 4, "中文测试"},
+		{"unicode shorter than max", "中文", 10, "中文"},
+		// Guard: non-positive max yields empty string (safe default).
+		{"max zero", "hello", 0, ""},
+		{"max negative", "hello", -3, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := TruncateRunes(c.s, c.max); got != c.want {
+				t.Errorf("TruncateRunes(%q, %d) = %q, want %q", c.s, c.max, got, c.want)
+			}
+		})
+	}
+}

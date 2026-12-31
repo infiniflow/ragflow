@@ -44,7 +44,7 @@ const imageCache = new Map<string, ImageCacheItem>();
 export const buildDocumentImageUrl = (
   id: string,
   documentId?: string,
-  t?: string | number,
+  { t, chunkId }: { t?: string | number; chunkId?: string } = {},
 ) => {
   const params = new URLSearchParams();
 
@@ -52,6 +52,7 @@ export const buildDocumentImageUrl = (
     params.set('_t', String(t));
   }
 
+  if (documentId && chunkId) params.set('chunk_id', chunkId);
   const query = params.toString();
   const path = documentId
     ? `/documents/${encodeURIComponent(documentId)}/images/${encodeURIComponent(id)}`
@@ -158,7 +159,7 @@ export const useDocumentImageUrl = (
   t?: string | number,
 ) => {
   const directUrl = useMemo(
-    () => buildDocumentImageUrl(id, documentId, t),
+    () => buildDocumentImageUrl(id, documentId, { t }),
     [documentId, id, t],
   );
   const [imageUrl, setImageUrl] = useState<string>('');
@@ -289,7 +290,7 @@ const Image = React.forwardRef<HTMLImageElement, IImage>(function Image(
     <div className="relative inline-block w-full">
       {imageElement}
       {previewButton}
-      <div className="absolute bottom-2 right-2 bg-accent-primary text-white px-2 py-0.5 rounded-xl text-xs font-normal backdrop-blur-sm">
+      <div className="absolute bottom-1 right-1 flex h-4 items-center rounded-full border-0.5 border-border-default bg-text-disabled px-1 text-xs font-light leading-none text-text-primary">
         {label}
       </div>
     </div>

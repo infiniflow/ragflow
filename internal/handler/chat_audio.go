@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package handler
 
@@ -232,11 +233,7 @@ func (h *ChatHandler) ChatAudioTranscription(c *gin.Context) {
 		common.RespondError(c, common.CodeArgumentError, "invalid multipart form: "+err.Error())
 		return
 	}
-	defer func() {
-		if c.Request.MultipartForm != nil {
-			_ = c.Request.MultipartForm.RemoveAll()
-		}
-	}()
+	defer cleanupMultipartForm(c)
 
 	fileHeader, err := c.FormFile("file")
 	if err != nil {

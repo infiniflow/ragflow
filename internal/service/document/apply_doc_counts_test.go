@@ -17,7 +17,13 @@
 package document
 
 import (
+	"fmt"
+	"path/filepath"
+	"sync"
 	"testing"
+
+	"github.com/glebarez/sqlite"
+	"gorm.io/gorm"
 
 	"ragflow/internal/entity"
 )
@@ -121,5 +127,79 @@ func TestApplyDocCounts_ProcessDurationIsAbsolute(t *testing.T) {
 	}
 	if doc.ProcessDuration != 1.25 {
 		t.Errorf("process_duration = %v, want 1.25 (last run's value, not the 4.75 sum)", doc.ProcessDuration)
+	}
+}
+
+// TestApplyDocCounts_ConcurrentWALKeepsAggregateConsistent exercises concurrent
+// ApplyDocCounts calls from separate SQLite connections in WAL mode. Leading
+// with the sqlite write lock plus RetryWrite must avoid dropping doc-count
+// updates, and the KB aggregate must equal the sum of document counters.
+func TestApplyDocCounts_ConcurrentWALKeepsAggregateConsistent(t *testing.T) {
+	dsn := "file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "counts.db")) + "?_pragma=busy_timeout(30000)&_pragma=journal_mode(WAL)"
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatalf("db handle: %v", err)
+	}
+	sqlDB.SetMaxOpenConns(6)
+	t.Cleanup(func() { sqlDB.Close() })
+	if err := db.AutoMigrate(&entity.Knowledgebase{}, &entity.Document{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if err := db.Create(&entity.Knowledgebase{ID: "kb-wal"}).Error; err != nil {
+		t.Fatalf("create kb: %v", err)
+	}
+	const docN = 8
+	for i := 0; i < docN; i++ {
+		id := fmt.Sprintf("doc-%d", i)
+		if err := db.Create(&entity.Document{ID: id, KbID: "kb-wal", ParserConfig: entity.JSONMap{}}).Error; err != nil {
+			t.Fatalf("create doc: %v", err)
+		}
+	}
+	pushServiceDB(t, db)
+	svc := testDocumentService(t)
+
+	const iterations = 5
+	errs := make(chan error, docN*iterations)
+	var wg sync.WaitGroup
+	for i := 0; i < docN; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			id := fmt.Sprintf("doc-%d", i)
+			for j := 1; j <= iterations; j++ {
+				if err := svc.ApplyDocCounts(t.Context(), id, "kb-wal", j, j*10, float64(j)); err != nil {
+					errs <- err
+					return
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent ApplyDocCounts: %v", err)
+	}
+
+	var kb entity.Knowledgebase
+	if err := db.First(&kb, "id = ?", "kb-wal").Error; err != nil {
+		t.Fatalf("load kb: %v", err)
+	}
+	var docs []entity.Document
+	if err := db.Where("kb_id = ?", "kb-wal").Find(&docs).Error; err != nil {
+		t.Fatalf("load docs: %v", err)
+	}
+	var sum int64
+	for _, d := range docs {
+		if d.ChunkNum != iterations {
+			t.Errorf("doc %s chunk_num = %d, want %d", d.ID, d.ChunkNum, iterations)
+		}
+		sum += d.ChunkNum
+	}
+	if kb.ChunkNum != sum {
+		t.Fatalf("kb chunk_num = %d, want sum of doc chunk_num %d", kb.ChunkNum, sum)
 	}
 }

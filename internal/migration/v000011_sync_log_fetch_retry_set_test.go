@@ -45,8 +45,10 @@ func TestMigrateAddsTheFetchRetrySetToAVersionedDatabase(t *testing.T) {
 	if err := db.Exec(`INSERT INTO sync_logs (id, connector_id, kb_id, status) VALUES ('log-1', 'conn-1', 'kb-1', 'DONE')`).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := recordVersion(db, 8, "Normalize the Xiaomi OCR parser config"); err != nil {
-		t.Fatal(err)
+	for id := 0; id <= 8; id++ {
+		if err := recordVersion(db, id, "Prior database version"); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	if err := Migrate(t.Context(), db); err != nil {
@@ -110,8 +112,10 @@ func TestMigrateAddsTheFetchRetrySetAtVersionTen(t *testing.T) {
 	if err := db.Exec(`INSERT INTO sync_logs (id, connector_id, kb_id, status) VALUES ('log-1', 'conn-1', 'kb-1', 'DONE')`).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := recordVersion(db, 10, "Add the chat turn view"); err != nil {
-		t.Fatal(err)
+	for id := 0; id <= 10; id++ {
+		if err := recordVersion(db, id, "Prior database version"); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	if err := Migrate(t.Context(), db); err != nil {

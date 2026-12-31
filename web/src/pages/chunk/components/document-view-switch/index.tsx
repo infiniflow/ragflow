@@ -1,8 +1,26 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import DocumentPreview from '@/components/document-preview';
 import { Button } from '@/components/ui/button';
+import { graphEditEnabled } from '@/ee/constants/feature-flags';
 import { cn } from '@/lib/utils';
 import Representation, {
   type ClaimsPanelState,
+  type ClickableEdge,
   type ClickableNode,
   type EvidencePanelState,
 } from '@/pages/chunk/representation';
@@ -35,6 +53,9 @@ interface DocumentViewSwitchProps {
   // can render them as a resizable middle column instead of inside the tree.
   onClaimsPanelChange?: (panel: ClaimsPanelState | null) => void;
   onEvidencePanelChange?: (panel: EvidencePanelState | null) => void;
+  canEditDocument?: boolean;
+  datasetId?: string;
+  documentId?: string;
 }
 
 export default function DocumentViewSwitch({
@@ -46,6 +67,9 @@ export default function DocumentViewSwitch({
   onChunkIdsChange,
   onClaimsPanelChange,
   onEvidencePanelChange,
+  canEditDocument,
+  datasetId,
+  documentId,
 }: DocumentViewSwitchProps) {
   const { t } = useTranslation();
   const [viewMode, setViewMode] = useState<ViewMode>(ViewMode.Preview);
@@ -53,6 +77,14 @@ export default function DocumentViewSwitch({
   const handleNodeClick = useCallback(
     (node: ClickableNode) => {
       onChunkIdsChange?.(node.source_chunk_ids ?? []);
+    },
+    [onChunkIdsChange],
+  );
+
+  const handleEdgeClick = useCallback(
+    (edge: ClickableEdge) => {
+      if (!graphEditEnabled || !edge.source_chunk_ids?.length) return;
+      onChunkIdsChange?.(edge.source_chunk_ids);
     },
     [onChunkIdsChange],
   );
@@ -128,6 +160,10 @@ export default function DocumentViewSwitch({
             graphSearch={graphSearch}
             onClaimsPanelChange={onClaimsPanelChange}
             onEvidencePanelChange={onEvidencePanelChange}
+            onEdgeClick={graphEditEnabled ? handleEdgeClick : undefined}
+            canEditDocument={canEditDocument}
+            datasetId={datasetId}
+            documentId={documentId}
           />
         )}
       </div>

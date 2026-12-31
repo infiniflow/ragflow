@@ -1,5 +1,3 @@
-//go:build desktop
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -15,6 +13,8 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 //
+
+//go:build desktop
 
 package api
 
@@ -34,7 +34,6 @@ import (
 	"ragflow/internal/service/file"
 	"ragflow/internal/service/nlp"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -189,7 +188,9 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 		pipelineHandler,
 		compilationTemplateHandler,
 		compilationTemplateGroupHandler,
-		datasetArtifactHandler)
+		nil,
+		datasetArtifactHandler,
+		nil)
 
 	// Create Gin engine
 	ginEngine := gin.New()
@@ -216,6 +217,8 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 		c.Abort()
 	}))
 
+	router.ApplyDesktopSecurityMiddleware(ginEngine)
+
 	// Setup routes
 	r.Setup(ginEngine)
 
@@ -224,8 +227,9 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 	requestCtx, cancelRequests := newRequestContext(ctx)
 	defer cancelRequests()
 
-	// Create HTTP server with timeouts to prevent slow clients from blocking shutdown
-	addr := fmt.Sprintf(":%d", apiServerConfig.HTTPPort)
+	// Desktop is a single-machine app: the API listens on loopback only, never
+	// on 0.0.0.0 where the whole LAN could reach it.
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(apiServerConfig.HTTPPort))
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           ginEngine,
@@ -246,10 +250,21 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 		IdleTimeout:  120 * time.Second,
 	}
 	apiListener, err := net.Listen("tcp", addr)
+	if err != nil && arguments.Port == nil {
+		// A daemon left running by a closed UI may still own the preferred port,
+		// or another local service may hold 9380. Unforced desktop starts fall
+		// back to an ephemeral loopback port and publish it in daemon.json.
+		fallbackAddr := "127.0.0.1:0"
+		common.Warn(fmt.Sprintf("API port %s unavailable (%v); falling back to %s", addr, err, fallbackAddr))
+		addr = fallbackAddr
+		apiListener, err = net.Listen("tcp", addr)
+	}
 	if err != nil {
 		return fmt.Errorf("listen API server on %s: %w", addr, err)
 	}
 	defer apiListener.Close()
+	bootstrap.SetDesktopBoundAPIAddr(apiListener.Addr().String())
+	srv.Addr = apiListener.Addr().String()
 
 	errorChannel := make(chan error, 2)
 
@@ -265,7 +280,9 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 
 		mcpCloser = mcpHandler
 		defer mcpHandler.Close()
-		mcpAddr := net.JoinHostPort(strings.Trim(mcpConfig.Host, "[]"), strconv.Itoa(mcpConfig.Port))
+		// MCP on desktop also binds loopback regardless of mcp.host so a local
+		// tool bridge is not exposed to the network without TLS.
+		mcpAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(mcpConfig.Port))
 		mcpListener, err = net.Listen("tcp", mcpAddr)
 		if err != nil {
 			return fmt.Errorf("listen MCP server on %s: %w", mcpAddr, err)
@@ -292,7 +309,7 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 			"    /_/ |_|/_/  |_|\\____//_/    /_/ \\____/ |__/|__/\n",
 	)
 	common.Info(fmt.Sprintf("RAGFlow Go Version: %s", common.GetRAGFlowVersion()))
-	common.Info(fmt.Sprintf("Server starting on port: %d", apiServerConfig.HTTPPort))
+	common.Info(fmt.Sprintf("Server starting on address: %s", apiListener.Addr().String()))
 
 	// Start server in a goroutine
 	go bootstrap.Serve(serverName, srv, apiListener, errorChannel)

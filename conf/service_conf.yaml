@@ -154,6 +154,11 @@ deepdoc:
   name: 'deepdoc'
   host: 'localhost'
   port: 9388
+  model_dir: 'models'
+  dla: 'deepdoc'
+  ocr_det: 'deepdoc'
+  ocr_rec: 'deepdoc'
+  table_builder: 'deepdoc'
 user_default_llm:
   default_models:
     embedding_model:
@@ -162,8 +167,8 @@ user_default_llm:
       api_key: 'xxx'
       base_url: 'http://localhost:6380'
 gcs:
-  bucket: '${GCS_BUCKET:-ragflow}'
-  prefix_path: '${GCS_PREFIX_PATH:-}'
+  bucket: ''
+  prefix_path: ''
   endpoint_url: '${GCS_ENDPOINT:-}'
 audit:
   type: file              # file | database

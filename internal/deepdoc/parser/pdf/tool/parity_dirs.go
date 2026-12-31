@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package tool
 
 import (
@@ -11,19 +27,19 @@ import (
 // PDFs (e.g. real_pdfs/) from the default 35-PDF fixture set so dumps and
 // parity verdicts never collide.
 type ParityDirs struct {
-	// Charspy is the Python pdfplumber chars dump directory.
+	// Charspy is the pre-extracted pdfplumber chars dump directory.
 	Charspy string
-	// Text is Python's per-box text golden.
+	// Text is the reference per-box text golden directory.
 	Text string
-	// DLA is Python's layout intermediate replay input.
+	// DLA is the layout intermediate replay input directory.
 	DLA string
-	// TSRRaw is Python's table-structure-recognition replay input.
+	// TSRRaw is the table-structure-recognition replay input directory.
 	TSRRaw string
-	// OCR is Python's raw OCR detect replay input.
+	// OCR is the raw OCR detect replay input directory.
 	OCR string
-	// Tables is Python's table grid golden.
+	// Tables is the reference table grid golden directory.
 	Tables string
-	// TableBoxes is Python's per-char R/C table-cell dump (table_boxes/),
+	// TableBoxes is the per-char R/C table-cell dump directory (table_boxes/),
 	// used by the row-segmentation replay to feed authoritative R/C labels
 	// into Go's R/C-based grouping (GroupBoxesByRC).
 	TableBoxes string

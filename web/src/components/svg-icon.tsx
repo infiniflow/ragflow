@@ -149,6 +149,7 @@ const svgIcons = [
   LLMFactory.Synap,
   LLMFactory.Wiro,
   LLMFactory.Crusoe,
+  LLMFactory.MartLLM,
   LLMFactory.HopBase,
   LLMFactory.GreenNode,
   LLMFactory.Morse,
@@ -164,6 +165,9 @@ const svgIcons = [
   LLMFactory.AtmoRouter,
   LLMFactory.AMDTokenLab,
   LLMFactory.BF16,
+  LLMFactory.Airub,
+  LLMFactory.Flatkey,
+  LLMFactory.BeatAPI,
 ];
 
 export const LlmIcon = ({

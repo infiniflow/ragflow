@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package wiki
 
 import (
@@ -5,6 +21,7 @@ import (
 	"hash/fnv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	appcommon "ragflow/internal/common"
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
@@ -248,7 +265,14 @@ func firstParagraph(md string) string {
 			continue
 		}
 		if len(s) > 300 {
-			return s[:300]
+			// Cap at 300 bytes without splitting a multibyte UTF-8
+			// character: back the boundary up to a rune start, or the
+			// topic would carry invalid UTF-8 into topic_kwd.
+			end := 300
+			for end > 0 && !utf8.RuneStart(s[end]) {
+				end--
+			}
+			return s[:end]
 		}
 		return s
 	}

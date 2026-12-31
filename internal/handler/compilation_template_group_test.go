@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package handler
 
@@ -69,6 +70,7 @@ func newCompilationTemplateGroupHandlerRouter() *gin.Engine {
 	h := NewCompilationTemplateGroupHandler(service.NewCompilationTemplateGroupService())
 	r := gin.New()
 	r.POST("/api/v1/compilation-template-groups", func(c *gin.Context) {
+		c.Set("user", &entity.User{ID: "user-1"})
 		c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), "user-1", "user-1"))
 		h.Save(c)
 	})

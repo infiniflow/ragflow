@@ -16,6 +16,7 @@
 
 import { ParseType } from '@/constants/knowledge';
 import type { DSLComponents } from '@/interfaces/database/agent';
+import { extendChunkerImageSchema } from '@/components/chunker-image-schema';
 import { applyExtractorDefinition } from '@/ee/utils/extractor-params-private';
 import isPlainObject from 'lodash/isPlainObject';
 import { Operator } from '@/constants/agent';
@@ -44,9 +45,14 @@ function getOperatorFormSchema(operatorType: Operator, t: TFunction) {
     case Operator.Parser:
       return ParserFormSchema;
     case Operator.TokenChunker:
-      return TokenChunkerFormSchema;
     case Operator.GeneralChunker:
       return TokenChunkerFormSchema;
+    case Operator.OneChunker:
+    case Operator.PageChunker:
+    case Operator.GroupTitleChunker:
+    case Operator.HierarchyTitleChunker:
+    case Operator.QAChunker:
+      return extendChunkerImageSchema(z.object({}));
     case Operator.TitleChunker:
     case Operator.ManualChunker:
       return TitleChunkerFormSchema;

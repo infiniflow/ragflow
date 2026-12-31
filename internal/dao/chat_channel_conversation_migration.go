@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package dao
@@ -26,6 +26,7 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/migration/progress"
 )
 
 // RepairChatChannelConversation repairs a deterministic session only after the
@@ -115,12 +116,16 @@ func MigrateChatChannelConversations(ctx context.Context, db *gorm.DB) error {
 		Name     string
 	}
 	lastID := ""
+	query := db.Table("conversation").
+		Where("source = ? AND (user_id IS NULL OR user_id = ?)", entity.ChatSessionSourceNormal, "").
+		Where("name LIKE ?", "channel:%")
+	tracker := progress.TrackRows(query.Session(&gorm.Session{}).Where("id > ?", lastID), "conversation")
+	defer tracker.Close()
 	for {
 		var rows []conversation
-		err := db.Table("conversation").
+		err := query.Session(&gorm.Session{}).
 			Select("id", "dialog_id", "name").
-			Where("id > ? AND source = ? AND (user_id IS NULL OR user_id = ?)", lastID, entity.ChatSessionSourceNormal, "").
-			Where("name LIKE ?", "channel:%").
+			Where("id > ?", lastID).
 			Order("id").Limit(100).Find(&rows).Error
 		if err != nil {
 			return fmt.Errorf("read historical channel conversations: %w", err)
@@ -147,15 +152,16 @@ func MigrateChatChannelConversations(ctx context.Context, db *gorm.DB) error {
 			relationship := db.Table("dialog AS d").Select("1").
 				Joins("JOIN chat_channel AS ch ON ch.tenant_id = d.tenant_id").
 				Where("d.id = conversation.dialog_id AND d.tenant_id <> ? AND ch.id = ?", "", channelID)
-			query := db.Table("conversation").
+			err := db.Table("conversation").
 				Where("id = ? AND dialog_id = ? AND name = ? AND source = ?", row.ID, row.DialogID, row.Name, entity.ChatSessionSourceNormal).
 				Where("user_id IS NULL OR user_id = ?", "").
-				Where("EXISTS (?)", relationship)
-			err := query.UpdateColumn("source", entity.ChatSessionSourceChatChannel).Error
+				Where("EXISTS (?)", relationship).
+				UpdateColumn("source", entity.ChatSessionSourceChatChannel).Error
 			if err != nil {
 				return fmt.Errorf("migrate channel conversation %s: %w", row.ID, err)
 			}
 		}
 		lastID = rows[len(rows)-1].ID
+		tracker.Add(int64(len(rows)))
 	}
 }

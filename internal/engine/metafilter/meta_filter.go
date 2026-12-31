@@ -465,7 +465,7 @@ func coerceScalar(value interface{}, flt map[string]interface{}) interface{} {
 		return s
 	}
 
-	// Try to parse as int first (like Python's ast.literal_eval preserves int vs float)
+	// Try to parse as int first to preserve int vs float distinction
 	if parsed, err := strconv.ParseInt(s, 10, 64); err == nil {
 		return parsed
 	}

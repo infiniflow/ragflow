@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package admin
@@ -213,6 +213,53 @@ func TestSetVariableRejectsUnusableRequests(t *testing.T) {
 			}
 			if response.Message != tt.wantMessage {
 				t.Fatalf("message = %q, want %q", response.Message, tt.wantMessage)
+			}
+		})
+	}
+}
+
+func TestListVariablesOptionalBody(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Setenv("MAX_JSON_CONTENT_LENGTH", "64")
+	handler, db := setupSetVariableHandler(t)
+	if err := db.Create(&[]entity.SystemSettings{{Name: "mail.port"}, {Name: "mail.server"}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	engine := gin.New()
+	engine.Use(common.RequestBodyLimitMiddleware(nil))
+	engine.GET("/api/v1/admin/variables", handler.ListVariables)
+
+	const query = `{"var_name":"mail.server"}`
+	oversized := query + strings.Repeat(" ", 65-len(query))
+	for _, tc := range []struct {
+		name    string
+		body    string
+		chunked bool
+		status  int
+		code    common.ErrorCode
+		count   int
+	}{
+		{"empty", "", false, http.StatusOK, common.CodeSuccess, 2},
+		{"chunked empty", "", true, http.StatusOK, common.CodeSuccess, 2},
+		{"chunked query at limit", oversized[:64], true, http.StatusOK, common.CodeSuccess, 1},
+		{"chunked whitespace", "  ", true, http.StatusOK, common.CodeBadRequest, 0},
+		{"chunked over limit", oversized, true, http.StatusRequestEntityTooLarge, common.CodeBadRequest, 0},
+		{"fixed over limit", oversized, false, http.StatusRequestEntityTooLarge, common.CodeBadRequest, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := serveAdminJSON(engine, http.MethodGet, "/api/v1/admin/variables", tc.body, tc.chunked)
+			var result struct {
+				Code common.ErrorCode        `json:"code"`
+				Data []entity.SystemSettings `json:"data"`
+			}
+			if err := json.Unmarshal(resp.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if resp.Code != tc.status || result.Code != tc.code || len(result.Data) != tc.count {
+				t.Fatalf("status = %d, body = %s; want status %d, code %d, %d settings", resp.Code, resp.Body.String(), tc.status, tc.code, tc.count)
+			}
+			if tc.count == 1 && result.Data[0].Name != "mail.server" {
+				t.Fatalf("got setting %q, want mail.server", result.Data[0].Name)
 			}
 		})
 	}

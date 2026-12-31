@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build cgo
 
 package chunker
@@ -146,6 +162,8 @@ func TestCropImageChunks_PositionFallback(t *testing.T) {
 		{"empty", json.RawMessage(`[]`), region},
 		{"null", json.RawMessage(`null`), region},
 		{"short-row", json.RawMessage(`[[2,10,100,5]]`), region},
+		{"incomplete-flat-tuple", json.RawMessage(`[2,10,100,10,100,3]`), region},
+		{"invalid-page", json.RawMessage(`[[0,10,100,10,100]]`), region},
 		{"page-only-with-flat-fallback", jsonPositions(t, []float64{2, 0, 0, 0, 0}), flatRegion},
 		{"flat-positions-only", nil, flatRegion},
 		{"prefer-flat-PDF-region", flatRegion, otherPage},
@@ -806,7 +824,7 @@ func TestCropImageChunksCachedPDFFigures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	figure := schema.ChunkDoc{DocType: "image", Text: "caption", MediaRef: &ref, Extra: map[string]json.RawMessage{"media_preview": json.RawMessage("true")}, PDFPositions: jsonPositions(t, []float64{1, 10, 100, 10, 100})}
+	figure := schema.ChunkDoc{DocType: "image", Text: "caption", MediaRef: &ref, Fields: map[string]any{"media_preview": true}, PDFPositions: jsonPositions(t, []float64{1, 10, 100, 10, 100})}
 	empty := figure
 	empty.Text = ""
 	got := cropImageChunks(t.Context(), mockCropEngine{}, []schema.ChunkDoc{figure, empty})
@@ -822,7 +840,7 @@ func TestCropImageChunksSkipsDeniedFiguresButKeepsPreviews(t *testing.T) {
 	ctx := media.WithCache(t.Context(), &chunkerMediaCache{})
 	pos := jsonPositions(t, []float64{1, 10, 100, 10, 100})
 	got := cropImageChunks(ctx, mockCropEngine{}, []schema.ChunkDoc{
-		{DocType: "image", Text: "only caption", PDFPositions: pos, Extra: map[string]json.RawMessage{"media_omitted": json.RawMessage("true")}},
+		{DocType: "image", Text: "only caption", PDFPositions: pos, Fields: map[string]any{"media_omitted": true}},
 		{DocType: "table", Text: "table", PDFPositions: pos},
 		{DocType: "text", Text: "body", PDFPositions: pos},
 		{DocType: "image", Text: "uncached", PDFPositions: pos},

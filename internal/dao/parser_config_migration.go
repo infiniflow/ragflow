@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package dao
 
@@ -21,6 +22,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	"ragflow/internal/migration/progress"
 	parserchunk "ragflow/internal/parser/chunk"
 
 	"go.uber.org/zap"
@@ -115,7 +117,7 @@ type parserConfigMigrationRow struct {
 	ParserConfig entity.JSONMap `gorm:"column:parser_config"`
 }
 
-func migrateParserConfigRows(ctx context.Context, db *gorm.DB, model any) (int, error) {
+func migrateParserConfigRows(ctx context.Context, db *gorm.DB, model interface{ TableName() string }) (int, error) {
 	var migrated int
 	query := db.WithContext(ctx).
 		Model(model).
@@ -123,18 +125,18 @@ func migrateParserConfigRows(ctx context.Context, db *gorm.DB, model any) (int, 
 		Where("parser_id IN ? AND (pipeline_id IS NULL OR pipeline_id = '')", []string{"general", "naive"}).
 		Order("id")
 	var rows []parserConfigMigrationRow
-	result := query.FindInBatches(&rows, parserConfigMigrationBatchSize, func(batchDB *gorm.DB, _ int) error {
+	result := progress.FindInBatches(query, model.TableName(), &rows, parserConfigMigrationBatchSize, func(batchDB *gorm.DB, _ int) error {
 		return batchDB.Transaction(func(tx *gorm.DB) error {
 			for _, row := range rows {
 				config := map[string]interface{}(row.ParserConfig)
 				if !migrateGeneralChunkerConfig(config) {
 					continue
 				}
-				if err := tx.Model(model).Where("id = ?", row.ID).
-					Update("parser_config", entity.JSONMap(config)).Error; err != nil {
-					return fmt.Errorf("update parser config %q: %w", row.ID, err)
+				result := tx.Model(model).Where("id = ?", row.ID).Update("parser_config", entity.JSONMap(config))
+				if result.Error != nil {
+					return fmt.Errorf("update parser config %q: %w", row.ID, result.Error)
 				}
-				migrated++
+				migrated += int(result.RowsAffected)
 			}
 			return nil
 		})

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package table
 
 import (
@@ -594,6 +610,25 @@ func (m *MockTableBuilder) FinalizeGrid(annotGrid [][]pdf.TSRCell, boxes []pdf.T
 // AttachSpanInfo is a no-op for the fake builder.
 func (m *MockTableBuilder) AttachSpanInfo(item *pdf.TableItem) {}
 
+// BuildTable satisfies the single-method TableBuilder contract. The mock's
+// assembly is deliberately minimal: it runs the shared routine with no TSR
+// cells, so the annotation write-back tests exercise that path in isolation.
+func (m *MockTableBuilder) BuildTable(ctx context.Context, scale float64, croppedImg image.Image, match pdf.TableMatch, boxes []pdf.TextBox) pdf.TableItem {
+	return assembleTable(ctx, scale, croppedImg, match, boxes, m)
+}
+
+func (m *MockTableBuilder) detectCells(context.Context, image.Image) ([]pdf.TSRCell, error) {
+	return nil, nil
+}
+func (m *MockTableBuilder) groupCells(cells []pdf.TSRCell) [][]pdf.TSRCell {
+	return m.GroupCells(cells)
+}
+func (m *MockTableBuilder) finalizeGrid(g [][]pdf.TSRCell, boxes []pdf.TextBox) [][]pdf.TSRCell {
+	return m.FinalizeGrid(g, boxes)
+}
+func (m *MockTableBuilder) attachSpanInfo(item *pdf.TableItem) { m.AttachSpanInfo(item) }
+func (m *MockTableBuilder) rendersOwnHTML() bool               { return false }
+
 // ── writeTableAnnotations unit tests ──────────────────────────────────
 
 func TestWriteTableAnnotations_WriteBack(t *testing.T) {
@@ -612,7 +647,7 @@ func TestWriteTableAnnotations_WriteBack(t *testing.T) {
 	tb := &MockTableBuilder{GroupCellsFn: func(cells []pdf.TSRCell) [][]pdf.TSRCell {
 		return [][]pdf.TSRCell{{cells[0]}, {cells[1]}}
 	}}
-	WriteTableAnnotations(boxes, BoxIdx, cells, scale, 0, 0, tb)
+	writeTableAnnotations(boxes, BoxIdx, cells, scale, 0, 0, tb.GroupCells)
 
 	if boxes[0].R != 0 {
 		t.Errorf("box 0 R = %d, want 0", boxes[0].R)
@@ -642,7 +677,7 @@ func TestWriteTableAnnotations_ScaleDown(t *testing.T) {
 	tb := &MockTableBuilder{GroupCellsFn: func(cells []pdf.TSRCell) [][]pdf.TSRCell {
 		return [][]pdf.TSRCell{{cells[0]}}
 	}}
-	WriteTableAnnotations(boxes, BoxIdx, cells, scale, 0, 0, tb)
+	writeTableAnnotations(boxes, BoxIdx, cells, scale, 0, 0, tb.GroupCells)
 
 	// After scale-down: RTop / 3 should be in PDF space (~10).
 	if boxes[0].RTop == 0 {
@@ -660,7 +695,7 @@ func TestWriteTableAnnotations_EmptyCells(t *testing.T) {
 	}}
 	// Should not panic with empty cells; R stays missing and C uses the
 	// X-order fallback.
-	WriteTableAnnotations(boxes, BoxIdx, cells, 3.0, 0, 0, tb)
+	writeTableAnnotations(boxes, BoxIdx, cells, 3.0, 0, 0, tb.GroupCells)
 	if boxes[0].R != -1 || boxes[0].C != 0 {
 		t.Errorf("empty cells: R=%d C=%d, want -1,0", boxes[0].R, boxes[0].C)
 	}
@@ -676,7 +711,7 @@ func TestWriteTableAnnotations_EmptyGridKeepsCFallback(t *testing.T) {
 	tb := &MockTableBuilder{GroupCellsFn: func(cells []pdf.TSRCell) [][]pdf.TSRCell {
 		return nil
 	}}
-	WriteTableAnnotations(boxes, BoxIdx, nil, 3.0, 0, 0, tb)
+	writeTableAnnotations(boxes, BoxIdx, nil, 3.0, 0, 0, tb.GroupCells)
 
 	if boxes[1].C != 0 || boxes[0].C != 1 {
 		t.Errorf("C fallback = A:%d B:%d, want A:0 B:1", boxes[1].C, boxes[0].C)

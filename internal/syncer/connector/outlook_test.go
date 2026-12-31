@@ -1,7 +1,24 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package connector
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -59,6 +76,116 @@ func TestOutlookConnectorOpenSync(t *testing.T) {
 	}
 	if _, err = session.NextBatch(context.Background()); !errors.Is(err, io.EOF) {
 		t.Fatalf("NextBatch EOF = %v", err)
+	}
+}
+
+func TestOutlookDeltaSelectsMessageTimes(t *testing.T) {
+	session := outlookSyncSession{connector: newFixtureOutlookConnector().OutlookConnector}
+	req, err := http.NewRequest(http.MethodGet, session.startURL("user-1"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := "," + req.URL.Query().Get("$select") + ","
+	if !strings.Contains(fields, ",lastModifiedDateTime,") || !strings.Contains(fields, ",receivedDateTime,") {
+		t.Fatalf("missing message timestamp in $select: %s", fields)
+	}
+}
+
+type outlookModificationCase struct {
+	name, received, modified, want string
+}
+
+func TestOutlookConnectorModificationWindow(t *testing.T) {
+	start := mustTime(t, "2026-01-02T00:00:00Z")
+	end := mustTime(t, "2026-01-04T00:00:00Z")
+	const received = "2026-01-03T12:00:00Z"
+	const old = "2026-01-01T00:00:00Z"
+	const edited = "2026-01-03T13:00:00.1234567Z"
+
+	for _, tc := range []outlookModificationCase{
+		{"edited after delivery", old, edited, edited},
+		{"receipt in window with later edit", received, "2026-01-04T00:00:01Z", received},
+		{"old receipt with future edit", old, "2026-01-04T00:00:01Z", ""},
+		{"two events in window", received, edited, edited},
+		{"only future edit", "", "2026-01-04T00:00:01Z", ""},
+		{"unchanged old mail", old, old, ""},
+		{"delivery after modification", received, old, received},
+		{"no modification time", received, "", received},
+		{"invalid modification time", received, "invalid", received},
+		{"no receipt time", "", edited, edited},
+		{"edit at window end", old, "2026-01-04T00:00:00Z", "2026-01-04T00:00:00Z"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runOutlookModificationCase(t, start, end, tc)
+		})
+	}
+}
+
+func newOutlookSingleMessageClient(t *testing.T, received, modified string) *http.Client {
+	t.Helper()
+	return &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		message := map[string]string{"id": "m1", "subject": "Updated itinerary"}
+		if received != "" {
+			message["receivedDateTime"] = received
+		}
+		if modified != "" {
+			message["lastModifiedDateTime"] = modified
+		}
+		data, err := json.Marshal(message)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := `{"value":[` + string(data) + `]}`
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+}
+
+func runOutlookModificationCase(t *testing.T, start, end time.Time, tc outlookModificationCase) {
+	t.Helper()
+	connector := newFixtureOutlookConnector()
+	connector.getDeltaPage = nil
+	connector.httpClient = newOutlookSingleMessageClient(t, tc.received, tc.modified)
+	session, err := connector.OpenSync(t.Context(), SyncRequest{WindowStart: &start, WindowEnd: end})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	batch, err := session.NextBatch(t.Context())
+	if tc.want == "" {
+		if !errors.Is(err, io.EOF) || len(batch.Documents) != 0 {
+			t.Fatalf("got %d documents, err = %v, want EOF", len(batch.Documents), err)
+		}
+		return
+	}
+	if err != nil || len(batch.Documents) != 1 {
+		t.Fatalf("got %d documents, err = %v, want one message", len(batch.Documents), err)
+	}
+	assertOutlookModifiedBatch(t, batch, mustTime(t, tc.want))
+}
+
+func assertOutlookModifiedBatch(t *testing.T, batch SyncBatch, want time.Time) {
+	t.Helper()
+	doc := batch.Documents[0]
+	if doc.SourceID != "m1" || !doc.UpdatedAt.Equal(want) {
+		t.Fatalf("got %s at %v, want m1 at %v", doc.SourceID, doc.UpdatedAt, want)
+	}
+	cp := batch.Checkpoint
+	if cp == nil || cp.SourceID != doc.SourceID || cp.UpdatedAt == nil || !cp.UpdatedAt.Equal(doc.UpdatedAt) {
+		t.Fatalf("checkpoint = %+v, want same message and time", cp)
+	}
+}
+
+func TestOutlookConnectorRestartsReceiptOnlyCheckpoint(t *testing.T) {
+	// A receipt-only scan could have skipped an edited message before m2.
+	// Even if m2 is still on the page, we cannot resume after it safely.
+	connector := newFixtureOutlookConnector()
+	checkpoint := &SyncCheckpoint{
+		SourceID: "m2",
+		Cursor:   `{"user_id":"user-1","page_url":"https://graph.example.test/page","offset":1,"source_id":"m2"}`,
+	}
+	_, err := connector.OpenSync(t.Context(), SyncRequest{Resume: checkpoint})
+	if !errors.Is(err, ErrSyncResumeInvalid) {
+		t.Fatalf("OpenSync err = %v, want ErrSyncResumeInvalid", err)
 	}
 }
 
@@ -391,4 +518,38 @@ type roundTripFunc func(req *http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
+}
+
+func TestOutlookResumeAfterAnchorEditedPastWindow(t *testing.T) {
+	connector := newFixtureOutlookConnector()
+	connector.OutlookConnector.batchSize = 2
+	start := time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC)
+	req := SyncRequest{WindowStart: &start, WindowEnd: start.Add(24 * time.Hour)}
+	anchor := outlookTestMessage("m2", "Old", "2026-01-01T03:00:00Z")
+	anchor.LastModifiedDateTime = "2026-01-03T12:00:00Z"
+	connector.OutlookConnector.getDeltaPage = func(context.Context, string) (outlookDeltaPage, error) {
+		return outlookDeltaPage{Value: []outlookMessage{
+			outlookTestMessage("m1", "Before", "2026-01-03T10:00:00Z"),
+			anchor,
+			outlookTestMessage("m3", "After", "2026-01-03T14:00:00Z"),
+		}}, nil
+	}
+	first, err := connector.OpenSync(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch, err := first.NextBatch(t.Context())
+	if err != nil || batch.Checkpoint == nil || batch.Checkpoint.SourceID != "m2" {
+		t.Fatalf("checkpoint = %+v, err = %v", batch.Checkpoint, err)
+	}
+	anchor.LastModifiedDateTime = "2026-01-05T12:00:00Z"
+	req.Resume = batch.Checkpoint
+	resumed, err := connector.OpenSync(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := resumed.NextBatch(t.Context())
+	if err != nil || len(next.Documents) != 1 || next.Documents[0].SourceID != "m3" {
+		t.Fatalf("resume = %+v, err = %v", next.Documents, err)
+	}
 }

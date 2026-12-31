@@ -19,9 +19,12 @@ package tool
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
+
+	"gorm.io/gorm"
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/permission"
@@ -75,6 +78,104 @@ func (f *navRoutingFake) searchedScopes() [][]string {
 	out := make([][]string, len(f.scopes))
 	copy(out, f.scopes)
 	return out
+}
+
+type navigationProbe struct {
+	navRoutingFake
+	call func(string) error
+}
+
+func (p *navigationProbe) Search(_ context.Context, _, datasetID, _ string, _ []float32, _ []string, _ int) ([]nav.NavHit, error) {
+	if err := p.call("search " + datasetID); err != nil {
+		return nil, err
+	}
+	return p.hits, nil
+}
+
+func (p *navigationProbe) ListClusters(context.Context, string, string, string, int, int) ([]nav.NavNode, int64, error) {
+	if err := p.call("clusters"); err != nil {
+		return nil, 0, err
+	}
+	return []nav.NavNode{{Name: "first"}, {Name: "second"}}, 2, nil
+}
+
+func (p *navigationProbe) ListChildren(context.Context, string, string, string, string, int, int) ([]nav.NavNode, int64, error) {
+	return nil, 0, p.call("children")
+}
+
+type navigationRecall func() ([]RetrievalChunk, error)
+
+func (recall navigationRecall) Search(context.Context, *gorm.DB, RetrievalRequest) ([]RetrievalChunk, error) {
+	return recall()
+}
+
+func TestDatasetNavigation_CallerCancellation(t *testing.T) {
+	for _, stage := range []string{"expired deadline", "search kb1", "search kb2", "partial", "recall", "recall with hits", "clusters", "children"} {
+		t.Run(stage, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(navTestContext(t))
+			defer cancel()
+			wantErr := context.Canceled
+			if stage == "expired deadline" {
+				expired, stop := context.WithTimeout(ctx, 0)
+				defer stop()
+				ctx = expired
+				wantErr = context.DeadlineExceeded
+			}
+
+			cancelAt := stage
+			probe := &navigationProbe{call: func(name string) error {
+				if ctx.Err() != nil {
+					t.Errorf("called %s after %v", name, ctx.Err())
+					return ctx.Err()
+				}
+				if name == cancelAt {
+					cancel()
+				}
+				return ctx.Err()
+			}}
+			if stage == "partial" {
+				cancelAt = "search kb2"
+				probe.hits = []nav.NavHit{{DocID: "first"}}
+			}
+			defer nav.SetNavService(nav.GetNavService())
+			nav.SetNavService(probe)
+			defer SetRetrievalService(GetRetrievalService())
+			SetRetrievalService(navigationRecall(func() ([]RetrievalChunk, error) {
+				if err := probe.call("recall"); err != nil {
+					return nil, err
+				}
+				if stage == "recall with hits" {
+					cancel()
+					return []RetrievalChunk{{DocumentID: "late"}}, nil
+				}
+				return nil, nil
+			}))
+
+			out, err := NewDatasetNavigationByTree().InvokableRun(ctx, `{"topic":"travel","dataset_ids":["kb1","kb2"]}`)
+			if !errors.Is(err, wantErr) || out != "" {
+				t.Fatalf("InvokableRun = (%q, %v), want empty output and %v", out, err, wantErr)
+			}
+		})
+	}
+}
+
+func TestDatasetNavigation_BackendErrorAllowsRecall(t *testing.T) {
+	for _, backendErr := range []error{errors.New("backend unavailable"), context.DeadlineExceeded} {
+		t.Run(backendErr.Error(), func(t *testing.T) {
+			defer nav.SetNavService(nav.GetNavService())
+			nav.SetNavService(&navigationProbe{call: func(string) error { return backendErr }})
+			defer SetRetrievalService(GetRetrievalService())
+			SetRetrievalService(staticRetrievalService{chunks: []RetrievalChunk{{DocumentID: "recalled"}}})
+
+			out, err := NewDatasetNavigationByTree().InvokableRun(navTestContext(t), `{"topic":"travel","dataset_ids":["kb1"]}`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if docs := decodeNavDocs(t, out); len(docs) != 1 || docs[0] != "recalled" {
+				t.Fatalf("docs = %v, want [recalled]", docs)
+			}
+		})
+	}
 }
 
 // TestDatasetNavigation_UsesTopicRouting asserts the router queries the nav tree

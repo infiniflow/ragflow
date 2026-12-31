@@ -35,7 +35,7 @@ import { buildModelTree, ModelTypeMap } from './model-tree-select';
 // reads are modelled.
 function addedModel(overrides: Record<string, unknown>) {
   return {
-    model_id: '',
+    model_id: 'model-uuid',
     model_type: ['chat'],
     name: 'm',
     provider_id: 'p',
@@ -80,6 +80,7 @@ describe('buildModelTree', () => {
     const models = [
       addedModel({ name: 'chat-model', model_type: ['chat'] }),
       addedModel({
+        model_id: 'decision-uuid',
         name: 'decision-model',
         model_type: ['decision'],
         provider_name: 'SystemOne',
@@ -87,8 +88,7 @@ describe('buildModelTree', () => {
     ];
 
     const onlyDecision = leaves(build(models, ['decision'], ['SystemOne']));
-    expect(onlyDecision).toHaveLength(1);
-    expect(onlyDecision[0]).toContain('decision-model');
+    expect(onlyDecision).toEqual(['decision-uuid']);
   });
 
   // The decision slot speaks TypeSafe System One, which only SystemOne
@@ -134,20 +134,17 @@ describe('buildModelTree', () => {
     ]);
   });
 
-  it('requires persistent model ids only when explicitly requested', () => {
+  it('omits models without a persistent model id', () => {
     const models = [
       addedModel({ model_id: 'model-uuid', name: 'uuid-model' }),
       addedModel({
         model_id: '',
-        name: 'builtin-tei',
+        name: 'legacy-model',
         provider_name: 'Builtin',
       }),
     ];
 
-    expect(leaves(build(models, ['chat']))).toEqual([
-      'model-uuid',
-      'builtin-tei@default@Builtin',
-    ]);
+    expect(leaves(build(models, ['chat']))).toEqual(['model-uuid']);
     expect(leaves(build(models, ['chat'], undefined, true))).toEqual([
       'model-uuid',
     ]);

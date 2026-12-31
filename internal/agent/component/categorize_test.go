@@ -19,6 +19,7 @@ package component
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -67,6 +68,22 @@ func TestCategorize_ChosenCategory(t *testing.T) {
 	}
 	if len(next) != 0 {
 		t.Errorf("_next=%v, want [] (placeholder; MultiBranch wires the actual routing)", next)
+	}
+}
+
+func TestCategorize_NonGroupChatErrorDoesNotRetry(t *testing.T) {
+	stub := &stubInvoker{err: errors.New("temporary chat failure")}
+	withStubInvoker(t, stub)
+
+	c := NewCategorizeComponent(CategorizeParam{
+		ModelID:    "plain-chat-model",
+		Categories: []string{"a", "b"},
+	})
+	if _, err := c.Invoke(t.Context(), nil, map[string]any{}); err == nil {
+		t.Fatal("expected chat invocation failure")
+	}
+	if stub.calls != 1 {
+		t.Fatalf("invoker calls = %d, want exactly one attempt for a non-group reference", stub.calls)
 	}
 }
 

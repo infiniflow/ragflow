@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package layout
 
 import (
@@ -13,7 +29,7 @@ import (
 // AssignColumn groups boxes into columns using the hybrid gap + KMeans
 // strategy that beats gap-only column detection on real documents.
 //
-// Decision per page (mirrors tool-py/diagnose_combined.py):
+// Decision per page:
 //  1. Geometric gap (whitespace gutter voting) finds candidate column
 //     separators. But "gap >= 2" is NOT blindly trusted:
 //     - If the resulting columns are NARROW (max column width <
@@ -44,22 +60,18 @@ func AssignColumn(boxes []pdf.TextBox) []pdf.TextBox {
 	result := make([]pdf.TextBox, len(boxes))
 	copy(result, boxes)
 
-	// Document-wide column majority, mirroring Python's _assign_column
-	// (pdf_parser.py:942 global_cols): per-page detectors (gap voting / balance
+	// Document-wide column majority: per-page detectors (gap voting / balance
 	// gate / 2D rescue) can mis-read indent-heavy single-column pages — e.g.
-	// 刑法's TOC and code-like pages, whose lines share a full-width right edge
-	// but start at staggered x0 (footnote 79, body 111, indents 144/176/270) —
-	// as 2-3 columns, which scrambles the reading order. Python sidesteps this
-	// by re-clustering EVERY page with the majority column count. Mirror that
-	// for the single-column majority: if most pages read as one column, the
-	// whole document reads as one column (ColID 0), so a few indent-staggered
-	// pages cannot break the flow. A multi-column majority keeps the per-page
-	// detector result (those documents are genuinely multi-column throughout).
-	// Deterministic majority matching Python's _assign_column global_cols
-	// (Counter(page_cols.values()).most_common(1)): the most frequent per-page
-	// column count wins; on a tie the FIRST page's count wins (Python keeps
-	// dict insertion order). Iterate in page order so the result never depends
-	// on Go map iteration order.
+	// TOC and code-like pages whose lines share a full-width right edge but
+	// start at staggered x0 — as 2-3 columns, which scrambles the reading
+	// order. When the document-wide majority is single-column, force the whole
+	// document to one column (ColID 0) so a few indent-staggered pages cannot
+	// break the flow. A multi-column majority keeps the per-page detector
+	// result (those documents are genuinely multi-column throughout).
+	//
+	// Tie-breaking is deterministic: the most frequent per-page column count
+	// wins, and on a tie the first-seen page's count wins. Iterate in page
+	// order so the result never depends on Go map iteration order.
 	type pageColumn struct {
 		k     int
 		cents []float64
@@ -233,9 +245,9 @@ func detectColumnCount(boxes []pdf.TextBox, indices []int) (int, []float64) {
 	if k, cents := detectColumnCount2D(lines); k >= 2 {
 		return k, cents
 	}
-	// L3: median-width-ratio complement (PR #10475). Fires only after gap,
-	// balance, and the 2D valley rescue all returned 1, so it never touches
-	// the pages they already handle. Targets "gutter-less" doubles/triples.
+	// L3: median-width-ratio complement. Fires only after gap, balance, and
+	// the 2D valley rescue all returned 1, so it never touches the pages they
+	// already handle. Targets "gutter-less" doubles/triples.
 	if k, cents := detectColumnCountMedian(lines); k >= 2 {
 		return k, cents
 	}
@@ -410,9 +422,9 @@ const bridgingFrac = 0.60
 // and keeping them out of the buckets avoids a single wide line skewing cents.
 const medianFullWidthFrac = 0.80
 
-// medianColCap: max column count the median-width-ratio signal (L3, from PR
-// #10475's page_w/median_w) may assign. Capped at 3 so a raw_cols estimate of
-// 4 (common on 3-column pages) does not over-shoot, and well under
+// medianColCap: max column count the median-width-ratio signal (L3,
+// page_w/median_w) may assign. Capped at 3 so a raw_cols estimate of 4
+// (common on 3-column pages) does not over-shoot, and well under
 // maxColumnCount.
 const medianColCap = 3
 
@@ -490,8 +502,8 @@ func detectColumnCount2D(lines []pdf.TextBox) (int, []float64) {
 	// their gutter is clean (≈0 glyphs) and the minority column still carries
 	// enough ink to sit above valleyFrac*peak and bound the gutter. A minority
 	// column below ~30% of peak ink (e.g. a very sparse 6-line column) merges
-	// with the gutter and is NOT recovered — that is a real limitation, not a
-	// bug; such pages fall back to the confidence-labeling track (issue #18079).
+	// with the gutter and is NOT recovered — such pages fall back to the
+	// confidence-labeling track.
 	const valleyFrac = 0.30
 	minGap := gapMinFrac * width
 	edge := int(0.05 * width / effBin)
@@ -606,10 +618,10 @@ func maxWidth(lines []pdf.TextBox) float64 {
 	return m
 }
 
-// detectColumnCountMedian is the L3 complementary signal, inspired by PR
-// #10475's _assign_column (page_w / median_line_width). It fires only after
-// gap, the balance gate, and the 2D valley rescue have ALL returned a single
-// column, so it never touches the pages they already handle correctly.
+// detectColumnCountMedian is the L3 complementary signal based on
+// page_w / median_line_width. It fires only after gap, the balance gate, and
+// the 2D valley rescue have ALL returned a single column, so it never touches
+// the pages they already handle correctly.
 //
 // It targets "gutter-less" doubles/triples: pages whose two (or three) body
 // columns are separated by a gutter so narrow/bridged that the x-projection
@@ -623,8 +635,8 @@ func maxWidth(lines []pdf.TextBox) float64 {
 //     uniformly short lines whose small median width is not a real multi-column
 //     signal -> skip.
 //
-// When it fires, columns are assigned by normalized center-x bucketing
-// (matching PR #10475's col_id assignment); the bucket means become centroids.
+// When it fires, columns are assigned by normalized center-x bucketing; the
+// bucket means become centroids.
 func detectColumnCountMedian(lines []pdf.TextBox) (int, []float64) {
 	minX0, width := pageExtent(lines)
 	if width <= 0 {
@@ -653,7 +665,7 @@ func detectColumnCountMedian(lines []pdf.TextBox) (int, []float64) {
 	if k < 2 {
 		k = 2
 	}
-	// Bucket non-full-width lines by normalized center x, mirroring PR #10475.
+	// Bucket non-full-width lines by normalized center x.
 	// Collect the SAME non-full-width lines into body so the prune step counts
 	// the line set that produced the centroids — otherwise full-width
 	// titles/abstracts (which the bucket loop skips) would be re-counted by

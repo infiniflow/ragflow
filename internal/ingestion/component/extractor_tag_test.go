@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package component
 
 import (
@@ -12,6 +28,7 @@ import (
 	"time"
 
 	"github.com/xuri/excelize/v2"
+	"golang.org/x/text/encoding/simplifiedchinese"
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
@@ -676,6 +693,18 @@ func TestParseTagSourceByFilename_TabSeparatedCSV(t *testing.T) {
 	}
 }
 
+func TestParseTagSourceByFilename_TSV(t *testing.T) {
+	data := []byte("\"Paris, France\"\tcity,capital\n\"first line\nsecond line\"\tnotes")
+	want := []schema.TagLabel{
+		{Content: "Paris, France", Tags: []string{"city", "capital"}},
+		{Content: "first line\nsecond line", Tags: []string{"notes"}},
+	}
+	got, err := parseTagSourceByFilename(data, "examples.TSV")
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v (err=%v), want %+v", got, err, want)
+	}
+}
+
 // A comma separated .csv stays comma separated when one field holds a TAB,
 // quoted, not quoted, or with a trailing empty column.
 func TestParseTagSourceByFilename_CommaCSVWithTabInField(t *testing.T) {
@@ -692,6 +721,38 @@ func TestParseTagSourceByFilename_CommaCSVWithTabInField(t *testing.T) {
 		got, err := parseTagSourceByFilename([]byte(data), "tags.csv")
 		if err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("%q: got %+v (err=%v), want %+v", data, got, err, want)
+		}
+	}
+}
+
+// A .csv or .txt tag set is decoded to UTF-8 first. A UTF-8 BOM from an
+// Excel "CSV UTF-8" export must not move the opening quote off the field
+// start, and a GBK file must not produce invalid UTF-8.
+func TestParseTagSourceByFilename_DecodesTextBeforeSplitting(t *testing.T) {
+	gbk, err := simplifiedchinese.GBK.NewEncoder().String("\u673a\u5668\u5b66\u4e60\u5165\u95e8\u6559\u7a0b,\u4eba\u5de5\u667a\u80fd\n\u6df1\u5ea6\u5b66\u4e60\u5b9e\u8df5\u6307\u5357,\u795e\u7ecf\u7f51\u7edc\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, filename, data string
+		want                 []schema.TagLabel
+	}{
+		{"bom quoted csv", "tags.csv", "\ufeff\"hello, world\",greeting\nplain text,misc\n", []schema.TagLabel{
+			{Content: "hello, world", Tags: []string{"greeting"}},
+			{Content: "plain text", Tags: []string{"misc"}},
+		}},
+		{"bom txt", "tags.txt", "\ufeffhello,greeting\nplain text,misc\n", []schema.TagLabel{
+			{Content: "hello", Tags: []string{"greeting"}},
+			{Content: "plain text", Tags: []string{"misc"}},
+		}},
+		{"gbk csv", "tags.csv", gbk, []schema.TagLabel{
+			{Content: "\u673a\u5668\u5b66\u4e60\u5165\u95e8\u6559\u7a0b", Tags: []string{"\u4eba\u5de5\u667a\u80fd"}},
+			{Content: "\u6df1\u5ea6\u5b66\u4e60\u5b9e\u8df5\u6307\u5357", Tags: []string{"\u795e\u7ecf\u7f51\u7edc"}},
+		}},
+	} {
+		got, err := parseTagSourceByFilename([]byte(tc.data), tc.filename)
+		if err != nil || !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: got %+v (err=%v), want %+v", tc.name, got, err, tc.want)
 		}
 	}
 }

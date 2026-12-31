@@ -1,5 +1,3 @@
-//go:build desktop
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -15,6 +13,8 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 //
+
+//go:build desktop
 
 package bootstrap
 
@@ -65,6 +65,7 @@ func GetDesktopEndpoints() DesktopEndpoints {
 // in-process backends. Everything else (database, document engine) is left as
 // configured: the desktop build does not start those itself.
 func ApplyConfigOverrides(cfg *config.Config) {
+	config.ApplyDesktopIngestorDefaults(cfg)
 	if desktopEndpoints == nil {
 		return
 	}

@@ -1,16 +1,18 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package component
 
@@ -238,6 +240,42 @@ func TestDispatchAdaptiveChapterPDF_ExecuteSplit(t *testing.T) {
 
 	if result.File["page_count"] != 6 {
 		t.Errorf("File page_count = %v, want 6", result.File["page_count"])
+	}
+}
+
+// A panic inside a chapter worker must be converted into a task error. The
+// task-level recovery lives in the service package and cannot catch a panic
+// raised in this goroutine, so without a local recover the whole test binary
+// (and, in production, the worker process) would crash.
+func TestDispatchAdaptiveChapterPDF_ChapterPanicDoesNotCrash(t *testing.T) {
+	orig := pdfChapterDispatchSingle
+	defer func() { pdfChapterDispatchSingle = orig }()
+
+	pdfChapterDispatchSingle = func(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID string, setup schema.ParserSetup) (parser.ParseResult, bool, error) {
+		panic("simulated backend panic")
+	}
+
+	pdfData := makeTestPDF(6)
+	setup := schema.ParserSetup{
+		"enable_adaptive_chapter_split": true,
+		"chapter_split_threshold":       4,
+		"chapter_max_pages":             3,
+		"chapter_min_pages":             2,
+		"chapter_concurrency":           2,
+	}
+	normalize := func(r parser.ParseResult) parser.ParseResult { return r }
+
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("chapter panic escaped dispatchAdaptiveChapterPDF: %v", r)
+		}
+	}()
+	_, handled, err := dispatchAdaptiveChapterPDF(t.Context(), nil, "bigdoc.pdf", pdfData, "tenant-1", setup, normalize)
+	if !handled {
+		t.Error("expected handled=true when a chapter panics")
+	}
+	if err == nil {
+		t.Fatal("expected an error from the panicking chapter, got nil")
 	}
 }
 

@@ -12,12 +12,14 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package agentic_rag
 
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -140,6 +142,19 @@ func TestMetadataSearchTool_FallbackMetaFilter(t *testing.T) {
 	r := runMetadataSearch(t, svc, `{"filters":[{"key":"author","op":"contains","value":"Zhang"}]}`)
 	if len(r.DocIDs) != 1 || r.DocIDs[0] != "doc1" {
 		t.Fatalf("fallback failed, want [doc1], got %v", r.DocIDs)
+	}
+}
+
+func TestMetadataSearchTool_LogicSpelling(t *testing.T) {
+	svc := &fakeMetadataService{
+		fields: []common.MetadataFieldDef{{Key: "author", Type: "string"}, {Key: "year", Type: "string"}},
+		metas:  common.MetaData{"author": {"Luo": {"doc1", "doc2"}}, "year": {"2024": {"doc2", "doc3"}}},
+	}
+	for logic, want := range map[string]int{"OR": 3, "AND": 1} {
+		args := fmt.Sprintf(`{"filters":[{"key":"author","op":"=","value":"Luo"},{"key":"year","op":"=","value":"2024"}],"logic":%q}`, logic)
+		if r := runMetadataSearch(t, svc, args); len(r.DocIDs) != want {
+			t.Errorf("logic %q matched %v, want %d documents", logic, r.DocIDs, want)
+		}
 	}
 }
 

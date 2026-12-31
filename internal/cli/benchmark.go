@@ -203,8 +203,6 @@ func (c *CLI) runBenchmarkConcurrent(concurrency, iterations int, nestedCmd *Com
 		failureCount += result.response.FailureCount
 	}
 
-	//totalCommands := iterations * concurrency
-
 	var benchmarkResponse BenchmarkResponse
 	benchmarkResponse.Duration = totalDuration
 	benchmarkResponse.Code = 0

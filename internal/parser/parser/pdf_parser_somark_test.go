@@ -1,8 +1,25 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package parser
 
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +35,9 @@ import (
 	"time"
 
 	"github.com/signintech/gopdf"
+
+	"ragflow/internal/common"
+	"ragflow/internal/testutil"
 )
 
 // withSoMarkPollInterval shortens the poll interval for the duration of a test
@@ -146,6 +166,108 @@ func TestSoMarkSubmitMultipartShape(t *testing.T) {
 	}
 }
 
+func TestSoMarkSubmitRetriesAndKeepsServerMessage(t *testing.T) {
+	withSSRFBypass(t)
+	previous := common.SoMarkRetryDelay
+	common.SoMarkRetryDelay = time.Millisecond
+	t.Cleanup(func() { common.SoMarkRetryDelay = previous })
+	var keys []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		keys = append(keys, r.Header.Get("Idempotency-Key"))
+		if len(keys) == 1 {
+			_, _ = w.Write([]byte(`{"code":1124,"message":"busy"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"code":1108,"message":"页数余额不足"}`))
+	}))
+	defer server.Close()
+
+	_, err := soMarkSubmit(t.Context(), server.URL, "sample.pdf", []byte("%PDF"), NewPDFParser(), "key")
+	if len(keys) != 2 || keys[0] == "" || keys[0] != keys[1] {
+		t.Fatalf("Idempotency-Keys = %q, want one key sent twice", keys)
+	}
+	for _, want := range []string{"parser: SoMark submit:", "code=1108", "top up", "message=页数余额不足"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("error = %v, want %q in it", err, want)
+		}
+	}
+}
+
+// TestSoMarkSubmitPageRotate covers the switch per kind of address, and that the
+// character boxes, which ingestion cannot keep, are never requested.
+func TestSoMarkSubmitPageRotate(t *testing.T) {
+	withSSRFBypass(t)
+	var features map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseMultipartForm(1 << 20)
+		features = nil
+		if err := json.Unmarshal([]byte(r.FormValue("feature_config")), &features); err != nil {
+			t.Errorf("feature_config: %v", err)
+		}
+		_, _ = w.Write([]byte(`{"code":0,"data":{"task_id":"task-4"}}`))
+	}))
+	defer server.Close()
+	for _, tc := range []struct {
+		name, env  string
+		hosted, on bool
+		want       any
+	}{
+		{name: "hosted off", hosted: true, want: false},
+		{name: "hosted on", hosted: true, on: true, want: true},
+		{name: "private off", want: nil},
+		{name: "private on", on: true, want: true},
+		{name: "private on by environment", env: "true", want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(common.EnvSOMarkEnablePageRotate, tc.env)
+			if tc.hosted {
+				t.Setenv(common.EnvSOMarkAuthOrigin, server.URL)
+				t.Setenv(common.EnvSOMarkAPIBaseURL, server.URL)
+			}
+			p := NewPDFParser()
+			p.ConfigureFromSetup(map[string]any{"somark_enable_page_rotate": tc.on})
+			if _, err := soMarkSubmit(t.Context(), server.URL, "sample.pdf", []byte("%PDF"), p, "key"); err != nil {
+				t.Fatal(err)
+			}
+			if got := features["enable_page_rotate"]; got != tc.want {
+				t.Fatalf("enable_page_rotate = %v, want %v", got, tc.want)
+			}
+			if _, ok := features["enable_word_tracing"]; ok {
+				t.Fatal("word tracing was requested")
+			}
+		})
+	}
+}
+
+// TestSoMarkItemsKeepOrderOfTurnedPages keeps the reading order of a page that
+// was turned upright: its boxes run in another direction than its text.
+func TestSoMarkItemsKeepOrderOfTurnedPages(t *testing.T) {
+	page := func(num int, orientation any) map[string]any {
+		return map[string]any{"page_num": num, "page_size": map[string]any{"w": 100, "h": 100}, "orientation": orientation, "blocks": []any{
+			map[string]any{"type": "text", "content": "first", "bbox": []any{10, 60, 20, 90}},
+			map[string]any{"type": "text", "content": "second", "bbox": []any{30, 10, 40, 40}},
+		}}
+	}
+	result := map[string]any{"outputs": map[string]any{"json": map[string]any{"pages": []any{
+		page(0, nil),
+		page(1, map[string]any{"correction_degrees": 0.0}),
+		page(2, map[string]any{"correction_degrees": 90.0}),
+	}}}}
+	items, _, _ := soMarkItems(t.Context(), result, false, [][2]float64{{100, 100}, {100, 100}, {100, 100}})
+	if len(items) != 6 {
+		t.Fatalf("items = %d, want 6", len(items))
+	}
+	for i, item := range items {
+		if kept, turned := item["_preserve_order"] == true, i >= 4; kept != turned {
+			t.Errorf("item %d keeps its order = %v, want %v", i, kept, turned)
+		}
+		if item["positions"] == nil {
+			t.Errorf("item %d lost its position", i)
+		}
+	}
+}
+
 func TestSoMarkItemsUseEnclosingPageGeometry(t *testing.T) {
 	// The service omitted the middle page. A stray block-level page_idx points
 	// to a different, valid page with a different pixel-to-point scale.
@@ -246,6 +368,17 @@ func TestSoMarkPagePointSizesReadsPageBox(t *testing.T) {
 	}
 	if got := soMarkPagePointSizes([]byte("not a pdf")); got != nil {
 		t.Fatalf("unreadable PDF must yield nil (no rescale), got %v", got)
+	}
+}
+
+func TestSoMarkPagePointSizes_CorruptXrefDoesNotPanic(t *testing.T) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("soMarkPagePointSizes panicked on a corrupt xref stream: %v", r)
+		}
+	}()
+	if got := soMarkPagePointSizes(corruptXrefTestPDF()); got != nil {
+		t.Fatalf("soMarkPagePointSizes = %v, want nil for an unreadable PDF", got)
 	}
 }
 
@@ -604,6 +737,33 @@ func TestSoMarkPollFailsAfterConsecutiveTransientFailures(t *testing.T) {
 	}
 }
 
+// A busy SoMark still works on the task: giving it up would cost the user a
+// second one.
+func TestSoMarkPollWaitsForABusySoMark(t *testing.T) {
+	withSSRFBypass(t)
+	withSoMarkPollInterval(t, time.Millisecond)
+	for name, busy := range map[string]http.HandlerFunc{
+		"HTTP 429": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTooManyRequests) },
+		"its own code": func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"code":1101,"message":"busy"}`))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server, polls := soMarkPollServer(t, func(w http.ResponseWriter, poll int) {
+				if poll > maxSoMarkPollFailures+1 {
+					soMarkSuccessResponse(w, poll)
+				} else {
+					busy(w, nil)
+				}
+			})
+			result, err := soMarkPoll(t.Context(), server.URL, "task-1", "")
+			if err != nil || result == nil {
+				t.Fatalf("result = %v, err = %v after %d polls", result, err, *polls)
+			}
+		})
+	}
+}
+
 func TestSoMarkPollPollsDocumentedInProgressStatuses(t *testing.T) {
 	withSSRFBypass(t)
 	withSoMarkPollInterval(t, time.Millisecond)
@@ -778,5 +938,40 @@ func TestSoMarkPollCancelledErrorIncludesLastStatus(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), `last status="RUNNING"`) {
 		t.Fatalf("error = %v, want the cancelled message to carry the last status", err)
+	}
+}
+
+// TestPDFParser_ParseWithResult_SoMarkOXR covers ingestion through the OXR Free
+// API: it gets no credential, says that page rotation is ignored, and refuses a
+// PDF over the page limit before it is uploaded.
+func TestPDFParser_ParseWithResult_SoMarkOXR(t *testing.T) {
+	withSSRFBypass(t)
+	withSoMarkPollInterval(t, time.Millisecond)
+	requests := 0
+	address := testutil.UseSoMarkOXR(t, func(string) { requests++ })
+
+	parse := func(pages int, rotate bool) ParseResult {
+		p := NewPDFParser()
+		p.ConfigureFromSetup(map[string]any{"parse_method": "SoMark", "somark_enable_page_rotate": rotate})
+		p.UseTenantModelConfig = true
+		p.SoMarkBaseURL, p.SoMarkAPIKey = address+"/", "sk-test"
+		return p.ParseWithResult(t.Context(), "sample.pdf", buildSoMarkPDF(t, pages, "", "/MediaBox [0 0 612 792]"))
+	}
+	ignored := func(result ParseResult) bool {
+		return strings.Contains(strings.Join(result.Warnings, "\n"), "ignores page rotation")
+	}
+	for _, rotate := range []bool{false, true} {
+		if result := parse(1, rotate); result.Err != nil || ignored(result) != rotate {
+			t.Fatalf("rotate=%v: err = %v, warnings = %v", rotate, result.Err, result.Warnings)
+		}
+	}
+	if requests != 4 {
+		t.Fatalf("requests = %d, want a submission and a check per file", requests)
+	}
+	if result := parse(21, false); result.Err == nil || !strings.Contains(result.Err.Error(), "this PDF has 21") {
+		t.Fatalf("error = %v, want the page limit", result.Err)
+	}
+	if requests != 4 {
+		t.Fatal("a file over the limit was sent")
 	}
 }

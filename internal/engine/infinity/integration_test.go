@@ -1,5 +1,3 @@
-//go:build integration
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -15,6 +13,8 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 //
+
+//go:build integration
 
 package infinity
 
@@ -103,11 +103,9 @@ func TestDropMetadataStoreLogsAnActualDrop(t *testing.T) {
 	}
 }
 
-func TestSearchFractionalRankFeature(t *testing.T) {
-	ctx, eng := newTestEngine(t)
-	index := "ragflow_rank_test_" + common.GenerateUUID()
-	const dataset = "kb"
-	if err := eng.CreateChunkStore(ctx, index, dataset, 2, "naive", ""); err != nil {
+func createTestChunkStore(t *testing.T, ctx context.Context, eng *Engine, index, dataset, parser, language string) {
+	t.Helper()
+	if err := eng.CreateChunkStore(ctx, index, dataset, 2, parser, language); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -115,6 +113,13 @@ func TestSearchFractionalRankFeature(t *testing.T) {
 			t.Error(err)
 		}
 	})
+}
+
+func TestSearchFractionalRankFeature(t *testing.T) {
+	ctx, eng := newTestEngine(t)
+	index := "ragflow_rank_test_" + common.GenerateUUID()
+	const dataset = "kb"
+	createTestChunkStore(t, ctx, eng, index, dataset, "naive", "")
 	chunk := map[string]any{
 		"id": "chunk-1", "doc_id": "doc-1", "kb_id": dataset, "available_int": 1,
 		"content_with_weight": "zebra", "q_2_vec": []float64{0.1, 0.2},
@@ -152,4 +157,87 @@ func TestSearchFractionalRankFeature(t *testing.T) {
 			t.Errorf("query weight %g added %g to score, want %g", weight, got, want)
 		}
 	}
+}
+
+// Exercise an existing table before and after its first object write.
+func TestExistingChunkObjectColumns(t *testing.T) {
+	keys := types.ChunkObjectColumns()
+	if len(keys) == 0 {
+		t.Skip("no optional object columns")
+	}
+	ctx, eng := newTestEngine(t)
+	index := "ragflow_" + common.GenerateUUID()
+	const dataset = "kb"
+
+	createTestChunkStore(t, ctx, eng, index, dataset, "", "English")
+	checkMissingObjectColumns(t, ctx, eng, index, dataset, keys)
+	row := map[string]any{"id": "old", "doc_id": "doc", "kb_id": dataset, "q_2_vec": []float64{1, 0}, "extra": map[string]any{keys[0]: map[string]any{"id": "old"}}}
+	if _, err := eng.InsertChunks(ctx, []map[string]any{row}, index, dataset, ""); err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		t.Helper()
+		got, err := eng.Search(ctx, &types.SearchRequest{IndexNames: []string{index}, KbIDs: []string{dataset}, SelectFields: append([]string{"id", "extra"}, keys...), Filter: map[string]any{"id": "old"}, Limit: 2})
+		if err != nil || len(got.Chunks) != 1 || got.Chunks[0][keys[0]] != nil || got.Chunks[0]["extra"] == nil {
+			t.Fatalf("existing row: %+v %v", got, err)
+		}
+	}
+	check()
+	newRow := map[string]any{"id": "new", "doc_id": "doc", "kb_id": dataset, "q_2_vec": []float64{0, 1}, keys[0]: map[string]any{"id": "new"}}
+	if _, err := eng.InsertChunks(ctx, []map[string]any{newRow}, index, dataset, ""); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	key := keys[len(keys)-1]
+	if err := eng.UpdateChunks(ctx, map[string]any{"id": "new"}, map[string]any{key: map[string]any{"id": "updated"}}, index, dataset); err != nil {
+		t.Fatal(err)
+	}
+	got, err := eng.GetChunk(ctx, index, "new", []string{dataset})
+	if err != nil || got == nil {
+		t.Fatal(err)
+	}
+	if obj, _ := got.(map[string]any)[key].(map[string]any); obj["id"] != "updated" {
+		t.Fatalf("object update: %+v", obj)
+	}
+	check()
+}
+
+func checkMissingObjectColumns(t *testing.T, ctx context.Context, eng *Engine, index, dataset string, keys []string) {
+	t.Helper()
+	bad := map[string]any{"id": "bad", "doc_id": "doc", "q_2_vec": []float64{1, 0}, keys[0]: "invalid"}
+	db, release, err := eng.client.checkoutDatabase(ctx, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	table, err := db.GetTable(buildChunkTableName(index, dataset))
+	if err == nil {
+		_, err = table.DropColumns(keys)
+	}
+	release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.InsertChunks(ctx, []map[string]any{bad}, index, dataset, ""); err == nil {
+		t.Fatal("accepted invalid insert")
+	}
+	if err := eng.UpdateChunks(ctx, map[string]any{"id": "old"}, map[string]any{keys[0]: nil}, index, dataset); err == nil {
+		t.Fatal("accepted invalid update")
+	}
+	db, release, err = eng.client.checkoutDatabase(ctx, "check columns")
+	if err != nil {
+		t.Fatal(err)
+	}
+	table, err = db.GetTable(buildChunkTableName(index, dataset))
+	if err == nil {
+		var exists bool
+		exists, err = eng.columnExists(table, keys[0])
+		if exists {
+			t.Error("invalid writes added an object column")
+		}
+	}
+	release()
+	if err != nil {
+		t.Fatal(err)
+	}
+
 }

@@ -3,6 +3,9 @@
 //
 //  Licensed under the Apache License, Version 2.0 (the "License");
 //  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
 //  Unless required by applicable law or agreed to in writing, software
 //  distributed under the License is distributed on an "AS IS" BASIS,
@@ -30,6 +33,11 @@ import (
 
 	"github.com/gin-gonic/gin"
 )
+
+// graphArtifactPageType is the legacy dataset-level graph artifact page type.
+// Dataset-level graph editing was removed; graph edits target document-level
+// rows through the document structure graph endpoint.
+const graphArtifactPageType = "graph"
 
 // DatasetArtifactHandler exposes the knowledge-compilation artifact REST APIs
 // backed by DatasetArtifactService.
@@ -114,7 +122,7 @@ func (h *DatasetArtifactHandler) filterStructureSources(c *gin.Context, datasetI
 		template := &graph.Templates[ti]
 		groups := make([][]string, len(template.Entities))
 		for i := range template.Entities {
-			groups[i] = sourceIDsFromMap(template.Entities[i]["source_doc_ids"])
+			groups[i] = sourceIDsFromMap(template.Entities[i]["document_ids"])
 		}
 		visible, err := readableArtifactSources(c, datasetID, groups)
 		if err != nil {
@@ -131,13 +139,13 @@ func (h *DatasetArtifactHandler) filterStructureSources(c *gin.Context, datasetI
 					visibleNames[name] = struct{}{}
 				}
 			}
-			delete(node, "source_doc_ids")
+			delete(node, "document_ids")
 			entities = append(entities, node)
 		}
 		template.Entities = entities
 		relationGroups := make([][]string, len(template.Relations))
 		for i := range template.Relations {
-			relationGroups[i] = sourceIDsFromMap(template.Relations[i]["source_doc_ids"])
+			relationGroups[i] = sourceIDsFromMap(template.Relations[i]["document_ids"])
 		}
 		relationVisible, err := readableArtifactSources(c, datasetID, relationGroups)
 		if err != nil {
@@ -156,7 +164,7 @@ func (h *DatasetArtifactHandler) filterStructureSources(c *gin.Context, datasetI
 			if _, ok := visibleNames[to]; !ok {
 				continue
 			}
-			delete(relation, "source_doc_ids")
+			delete(relation, "document_ids")
 			relations = append(relations, relation)
 		}
 		template.Relations = relations
@@ -249,8 +257,7 @@ func (h *DatasetArtifactHandler) ListArtifacts(c *gin.Context) {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
 	}
-	// Python's list_wiki_pages returns {total, items}; align the Go port so the
-	// shared frontend (which reads data.items) stays compatible.
+	// Return {total, items} so the frontend (which reads data.items) receives the expected envelope.
 	common.RespondSuccess(c, gin.H{"total": total, "items": items}, "success")
 }
 
@@ -259,6 +266,11 @@ func (h *DatasetArtifactHandler) ListArtifacts(c *gin.Context) {
 func (h *DatasetArtifactHandler) UpdateArtifact(c *gin.Context) {
 	common.StartOperationLog(c, "update_dataset_artifact")
 	defer common.FinishOperationLog(c)
+
+	if c.Param("page_type") == graphArtifactPageType {
+		common.RespondError(c, common.CodeForbidden, "dataset-level graph editing is not supported; edit document-level graph rows instead")
+		return
+	}
 
 	user, tenantID, _ := h.datasetOwner(c, c.Param("dataset_id"))
 	if tenantID == "" {
@@ -332,6 +344,10 @@ func (h *DatasetArtifactHandler) UpdateArtifact(c *gin.Context) {
 // GetArtifact handles GET /artifacts/<page_type>/<slug> — single wiki page.
 // The slug may contain nested path segments, such as location/长社.
 func (h *DatasetArtifactHandler) GetArtifact(c *gin.Context) {
+	if c.Param("page_type") == graphArtifactPageType {
+		common.RespondError(c, common.CodeForbidden, "dataset-level graph artifact reading is not supported")
+		return
+	}
 	_, tenantID, _ := h.datasetOwner(c, c.Param("dataset_id"))
 	if tenantID == "" {
 		return
@@ -375,8 +391,7 @@ func (h *DatasetArtifactHandler) ListArtifactTopics(c *gin.Context) {
 		return
 	}
 	total := int64(len(items))
-	// Python's list_wiki_topics returns {total, items}; align the Go port so the
-	// shared frontend (which reads data.items) stays compatible.
+	// Return {total, items} so the frontend (which reads data.items) receives the expected envelope.
 	common.RespondSuccess(c, gin.H{"total": total, "items": items}, "success")
 }
 
@@ -512,9 +527,8 @@ func (h *DatasetArtifactHandler) GetArtifactGraph(c *gin.Context) {
 }
 
 // ListStructures handles GET /artifacts/structure?kind=<kind>&keywords=<query> —
-// the dataset-scope structure graph for a resolved kind (mirrors Python
-// get_dataset_structure). A non-empty keywords value returns the matching
-// entity subgraph.
+// the dataset-scope structure graph for a resolved kind. A non-empty keywords
+// value returns the matching entity subgraph.
 // kind is REQUIRED: missing or invalid → 400 ARGUMENT_ERROR.
 func (h *DatasetArtifactHandler) ListStructures(c *gin.Context) {
 	_, tenantID, _ := h.datasetOwner(c, c.Param("dataset_id"))
@@ -590,8 +604,7 @@ func (h *DatasetArtifactHandler) ListNavigation(c *gin.Context) {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
 	}
-	// Response key is "items" (not "nav") — the frontend DatasetNavList reads
-	// data.items and Python list_nav_clusters/_nav_search return {"total","items"}.
+	// Response key is "items" (not "nav") — the frontend DatasetNavList reads data.items.
 	common.RespondSuccess(c, gin.H{"total": total, "items": items}, "success")
 }
 
@@ -608,8 +621,8 @@ func (h *DatasetArtifactHandler) ListNavigationChildren(c *gin.Context) {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
 	}
-	// Same contract as the top-level nav list: Python list_nav_children returns
-	// {"total","items"} and the frontend reads data.items for child expansion.
+	// Same contract as the top-level nav list: return {"total", "items"} since
+	// the frontend reads data.items for child expansion.
 	common.RespondSuccess(c, gin.H{"total": total, "items": items}, "success")
 }
 
@@ -764,11 +777,152 @@ func (h *DatasetArtifactHandler) GetDocumentGraph(c *gin.Context) {
 	common.RespondSuccess(c, resp, "success")
 }
 
+// GetOntologyArtifacts handles GET /datasets/<dataset_id>/ontology/artifacts —
+// one page of the rows a compile produced in a scope.
+//
+// This is the ABox browser's only read. `kind` decides which half of the ABox
+// answers (instances vs assertions); `class` / `property` narrow it and are
+// absent for "everything". Both halves are engine-paged, and a page carries the
+// total, so the panel can say "12–30 of 240" instead of showing a window that
+// looks like the whole set.
+func (h *DatasetArtifactHandler) GetOntologyArtifacts(c *gin.Context) {
+	_, tenantID, _ := h.datasetOwner(c, c.Param("dataset_id"))
+	if tenantID == "" {
+		return
+	}
+	offset, _ := strconv.Atoi(c.Query("offset"))
+	limit, _ := strconv.Atoi(c.Query("limit"))
+	templateID := c.Query("template_id")
+	documentID := c.Query("document_id")
+
+	if c.Query("kind") == "relation" {
+		property := c.Query("property")
+		resp, err := h.svc.GetOntologyPropertyRelations(c.Request.Context(), datasetartifact.OntologyPropertyRelationsInput{
+			TenantID:  tenantID,
+			DatasetID: c.Param("dataset_id"),
+			Property:  property,
+			// No property named: the reader asked for the whole page, not for an
+			// unnamed one.
+			All:        property == "",
+			SourceType: c.Query("source_type"),
+			TargetType: c.Query("target_type"),
+			TemplateID: templateID,
+			DocumentID: documentID,
+			Offset:     offset,
+			Limit:      limit,
+		})
+		if err != nil {
+			common.RespondError(c, common.CodeDataError, err.Error())
+			return
+		}
+		if resp == nil {
+			resp = &datasetartifact.OntologyRelationPage{Relations: []datasetartifact.StructureGraphRelation{}}
+		}
+		common.RespondSuccess(c, resp, "success")
+		return
+	}
+
+	class := c.Query("class")
+	resp, err := h.svc.GetOntologyClassEntities(c.Request.Context(), datasetartifact.OntologyClassEntitiesInput{
+		TenantID:   tenantID,
+		DatasetID:  c.Param("dataset_id"),
+		Class:      class,
+		All:        class == "",
+		TemplateID: templateID,
+		DocumentID: documentID,
+		Offset:     offset,
+		Limit:      limit,
+	})
+	if err != nil {
+		common.RespondError(c, common.CodeDataError, err.Error())
+		return
+	}
+	if resp == nil {
+		resp = &datasetartifact.OntologyEntityPage{Entities: []datasetartifact.StructureGraphNode{}}
+	}
+	common.RespondSuccess(c, resp, "success")
+}
+
+// ExportOntologyInstances handles GET /datasets/<dataset_id>/ontology/instances.jsonl
+// — one model's compiled rows as JSON Lines.
+//
+// It streams instead of assembling the file: the output is bounded by the corpus,
+// not by anything a process should hold, and the reader is a download that can be
+// aborted mid-file. The Content-Disposition names the model and dataset so a
+// saved file says what it came from.
+func (h *DatasetArtifactHandler) ExportOntologyInstances(c *gin.Context) {
+	_, tenantID, _ := h.datasetOwner(c, c.Param("dataset_id"))
+	if tenantID == "" {
+		return
+	}
+	datasetID := c.Param("dataset_id")
+	templateID := c.Query("template_id")
+	if templateID == "" {
+		common.RespondError(c, common.CodeArgumentError, "template_id is required")
+		return
+	}
+	c.Header("Content-Type", "application/x-ndjson; charset=utf-8")
+	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-%s-instances.jsonl"`, templateID, datasetID))
+	c.Status(http.StatusOK)
+
+	_, err := h.svc.StreamModelInstances(c.Request.Context(), tenantID, datasetID, templateID, func(line []byte) error {
+		if _, writeErr := c.Writer.Write(line); writeErr != nil {
+			return writeErr
+		}
+		c.Writer.Flush()
+		return nil
+	})
+	if err != nil {
+		// The status line is already out, so the error has to travel as a line
+		// the reader can see. A truncated file with no explanation is the worst
+		// outcome of a streaming download.
+		_, _ = c.Writer.WriteString(`{"error":` + strconv.Quote(err.Error()) + "}\n")
+		c.Writer.Flush()
+	}
+}
+
+// GetOntologyGraph handles GET /datasets/<dataset_id>/ontology/graph — the
+// ABox canvas read.
+//
+// It is a separate endpoint from /ontology/artifacts because the two answer
+// different questions with different cost models: artifacts pages rows and can
+// reach the last one, while a canvas has to decide up front how much it draws.
+// Here the budget is the parameter (limit / hop) and the response says how much
+// was left out, so the UI can point at the list instead of implying it drew the
+// whole ABox.
+func (h *DatasetArtifactHandler) GetOntologyGraph(c *gin.Context) {
+	_, tenantID, _ := h.datasetOwner(c, c.Param("dataset_id"))
+	if tenantID == "" {
+		return
+	}
+	limit, _ := strconv.Atoi(c.Query("limit"))
+	hop, _ := strconv.Atoi(c.Query("hop"))
+
+	resp, err := h.svc.GetOntologyGraph(c.Request.Context(), datasetartifact.OntologyGraphInput{
+		TenantID:   tenantID,
+		DatasetID:  c.Param("dataset_id"),
+		Class:      c.Query("class"),
+		DocumentID: c.Query("document_id"),
+		TemplateID: c.Query("template_id"),
+		// node switches the canvas from "instances of a class" to "neighbours of
+		// one instance"; the canvas sends the row id it drew, and the service
+		// falls back to treating the value as a name when no row matches.
+		Node:      c.Query("node"),
+		Direction: c.Query("direction"),
+		Hop:       hop,
+		Limit:     limit,
+	})
+	if err != nil {
+		common.RespondError(c, common.CodeDataError, err.Error())
+		return
+	}
+	common.RespondSuccess(c, resp, "success")
+}
+
 // GetDocumentClaims handles GET /documents/<document_id>/structure/claims —
 // page one document's claim/evidence rows (entity_type_kwd="claim"). The tree
 // UI fetches them per leaf cluster on demand: chunk_ids carries the cluster's
-// members, template_id scopes the compilation template, limit is capped at 100
-// (mirrors Python chunk_api.get_document_structure_claims).
+// members, template_id scopes the compilation template, and limit is capped at 100.
 func (h *DatasetArtifactHandler) GetDocumentClaims(c *gin.Context) {
 	_, tenantID, _ := h.datasetOwner(c, c.Param("dataset_id"))
 	if tenantID == "" {
@@ -809,37 +963,4 @@ func (h *DatasetArtifactHandler) GetDocumentClaims(c *gin.Context) {
 		return
 	}
 	common.RespondSuccess(c, gin.H{"claims": claims, "total": total, "offset": offset, "limit": limit}, "success")
-}
-
-// DeleteDocumentGraph handles DELETE /documents/<document_id>/structure/graph — delete document structure graph.
-func (h *DatasetArtifactHandler) DeleteDocumentGraph(c *gin.Context) {
-	common.StartOperationLog(c, "delete_dataset_document_graph")
-	defer common.FinishOperationLog(c)
-
-	_, code, msg := GetUser(c)
-	if code != common.CodeSuccess {
-		common.RespondError(c, code, msg)
-		return
-	}
-	datasetID := c.Param("dataset_id")
-	documentID := c.Param("document_id")
-	kb, err := h.datasetSvc.GetKnowledgebaseByID(c.Request.Context(), datasetID)
-	if err != nil || kb == nil {
-		if err != nil && !dao.IsNotFoundErr(err) {
-			common.RespondError(c, common.CodeServerError, "failed to resolve dataset")
-		} else {
-			common.RespondError(c, common.CodeNotFound, "dataset not found")
-		}
-		return
-	}
-	if err := checkDocumentGraphWrite(c, documentID); err != nil {
-		respondPermissionError(c, err, true)
-		return
-	}
-	n, err := h.svc.DeleteDocumentGraph(c.Request.Context(), kb.TenantID, datasetID, documentID)
-	if err != nil {
-		common.RespondError(c, common.CodeDataError, err.Error())
-		return
-	}
-	common.RespondSuccess(c, gin.H{"deleted": n}, "success")
 }

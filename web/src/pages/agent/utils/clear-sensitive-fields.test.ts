@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 jest.mock('@/constants/agent', () => ({
   Operator: {
     TavilySearch: 'TavilySearch',
@@ -15,6 +31,8 @@ jest.mock('@/constants/agent', () => ({
     SearchApiSearch: 'SearchApiSearch',
     TinyFishSearch: 'TinyFishSearch',
     OctenSearch: 'OctenSearch',
+    ExaSearch: 'ExaSearch',
+    GainflowSearch: 'GainflowSearch',
     Begin: 'Begin',
     Agent: 'Agent',
     Retrieval: 'Retrieval',
@@ -316,6 +334,463 @@ describe('clearSensitiveFields', () => {
       expect(dsl.tools[0].params.api_key).toBe('searchapi-tool-secret');
     },
   );
+
+  it.each(['ExaSearch', 'exasearch', 'exa', 'exa_search', ' ExaSearch '])(
+    'clears a %s key from a canvas node and from a tool record',
+    (operator) => {
+      const dsl = {
+        graph: {
+          nodes: [
+            {
+              data: {
+                label: operator,
+                form: {
+                  api_key: 'exa-graph-secret',
+                  include_domains: ['ragflow.io'],
+                  top_n: 5,
+                },
+              },
+            },
+          ],
+        },
+        tools: [
+          {
+            component_name: operator,
+            params: {
+              api_key: 'exa-tool-secret',
+              include_domains: ['ragflow.io'],
+              top_n: 5,
+            },
+          },
+        ],
+      };
+
+      const sanitized = clearSensitiveFields(dsl);
+
+      expect(sanitized.graph.nodes[0].data.form.api_key).toBe('');
+      expect(sanitized.graph.nodes[0].data.form.include_domains).toEqual([
+        'ragflow.io',
+      ]);
+      expect(sanitized.graph.nodes[0].data.form.top_n).toBe(5);
+      expect(sanitized.tools[0].params.api_key).toBe('');
+      expect(sanitized.tools[0].params.top_n).toBe(5);
+      expect(dsl.graph.nodes[0].data.form.api_key).toBe('exa-graph-secret');
+      expect(dsl.tools[0].params.api_key).toBe('exa-tool-secret');
+    },
+  );
+
+  it.each([
+    ['tool_name', { tool_name: 'ExaSearch' }],
+    ['name', { name: 'exa_search' }],
+    [
+      'blank component_name then tool_name',
+      { component_name: '', tool_name: 'ExaSearch' },
+    ],
+  ])(
+    'clears an Exa tool record named through %s, like the backend resolves it',
+    (_label, discriminator) => {
+      const dsl = {
+        tools: [
+          {
+            ...discriminator,
+            params: { api_key: 'exa-tool-secret', top_n: 5 },
+          },
+        ],
+      };
+
+      const sanitized = clearSensitiveFields(dsl);
+
+      expect(sanitized.tools[0].params.api_key).toBe('');
+      expect(sanitized.tools[0].params.top_n).toBe(5);
+      expect(dsl.tools[0].params.api_key).toBe('exa-tool-secret');
+    },
+  );
+
+  it('clears nested credentials when a sub-Agent is named exa', () => {
+    const agent = {
+      component_name: 'Agent',
+      function_name: 'exa',
+      params: {
+        api_key: 'model-secret',
+        tools: [
+          {
+            component_name: 'TinyFishSearch',
+            params: { api_key: 'child-secret' },
+          },
+        ],
+      },
+    };
+    const { params } = clearSensitiveFields(agent);
+    expect(params.api_key).toBe('');
+    expect(params.tools[0].params.api_key).toBe('');
+  });
+
+  it('clears Exa keys in tool_params, including custom function names', () => {
+    const dsl = {
+      tools: ['exa', { component_name: 'ExaSearch', function_name: 'lookup' }],
+      tool_params: {
+        exa: { api_key: 'secret', top_n: 3 },
+        lookup: { api_key: 'secret' },
+      },
+    };
+
+    expect(clearSensitiveFields(dsl).tool_params).toEqual({
+      exa: { api_key: '', top_n: 3 },
+      lookup: { api_key: '' },
+    });
+    expect(dsl.tool_params.exa.api_key).toBe('secret');
+  });
+
+  it('falls back to the Exa tool name for unregistered tool_params components', () => {
+    const dsl = {
+      tools: ['exa', { component_name: 'ExaSearch', function_name: 'lookup' }],
+      tool_params: {
+        exa: { component_name: 'Agent', api_key: 'secret', top_n: 3 },
+        lookup: { component_name: 'CustomSearch', api_key: 'secret' },
+        exa_search: { component_name: 'Retrieval', api_key: 'other' },
+      },
+    };
+
+    expect(clearSensitiveFields(dsl).tool_params).toEqual({
+      exa: { component_name: 'Agent', api_key: '', top_n: 3 },
+      lookup: { component_name: 'CustomSearch', api_key: '' },
+      exa_search: { component_name: 'Retrieval', api_key: 'other' },
+    });
+    expect(dsl.tool_params.exa.api_key).toBe('secret');
+  });
+
+  it('uses the Exa function name only when the component is unregistered', () => {
+    const tools = [
+      {
+        component_name: 'CustomSearch',
+        function_name: 'exa',
+        params: { api_key: 'secret' },
+      },
+      {
+        component_name: 'CustomSearch',
+        params: { function_name: 'exa_search', api_key: 'secret' },
+      },
+      {
+        component_name: 'Retrieval',
+        function_name: 'exa',
+        params: { api_key: 'other' },
+      },
+    ];
+
+    expect(
+      clearSensitiveFields(tools).map((tool) => tool.params.api_key),
+    ).toEqual(['', '', 'other']);
+  });
+
+  it.each([
+    'ScrapeDoExtract',
+    'scrapedoextract',
+    'scrapedo_extract',
+    ' ScrapeDoExtract ',
+  ])(
+    'clears a %s key from a canvas node and from a tool record',
+    (operator) => {
+      const dsl = {
+        graph: {
+          nodes: [
+            {
+              data: {
+                label: operator,
+                form: { api_key: 'scrapedo-graph-secret', render: true },
+              },
+            },
+          ],
+        },
+        tools: [
+          {
+            component_name: operator,
+            params: { api_key: 'scrapedo-tool-secret', super: true },
+          },
+        ],
+      };
+
+      const sanitized = clearSensitiveFields(dsl);
+
+      expect(sanitized.graph.nodes[0].data.form).toEqual({
+        api_key: '',
+        render: true,
+      });
+      expect(sanitized.tools[0].params).toEqual({ api_key: '', super: true });
+      expect(JSON.stringify(sanitized)).not.toContain('secret');
+      expect(dsl.tools[0].params.api_key).toBe('scrapedo-tool-secret');
+    },
+  );
+
+  it.each([
+    ['tool_name', { tool_name: 'ScrapeDoExtract' }],
+    ['name', { name: 'scrapedo_extract' }],
+    [
+      'function_name of an unregistered component',
+      { component_name: 'CustomReader', function_name: 'scrapedo_extract' },
+    ],
+    [
+      'function_name of a record whose tool_name is Agent',
+      { tool_name: 'Agent', function_name: 'scrapedo_extract' },
+    ],
+    [
+      'function_name of a record whose name is Agent',
+      { name: 'Agent', function_name: 'scrapedo_extract' },
+    ],
+  ])('clears a Scrape.do tool record named through %s', (_label, record) => {
+    const dsl = { tools: [{ ...record, params: { api_key: 'secret' } }] };
+
+    expect(clearSensitiveFields(dsl).tools[0].params.api_key).toBe('');
+  });
+
+  it('clears Scrape.do keys in tool_params, including custom function names', () => {
+    const dsl = {
+      tools: [
+        'scrapedo_extract',
+        { component_name: 'ScrapeDoExtract', function_name: 'read_page' },
+      ],
+      tool_params: {
+        scrapedo_extract: { api_key: 'secret', render: true },
+        read_page: { api_key: 'secret' },
+      },
+    };
+
+    expect(clearSensitiveFields(dsl).tool_params).toEqual({
+      scrapedo_extract: { api_key: '', render: true },
+      read_page: { api_key: '' },
+    });
+  });
+
+  it.each([
+    'GainflowSearch',
+    'gainflowsearch',
+    'gainflow',
+    'gainflow_search',
+    ' GainflowSearch ',
+  ])(
+    'clears a %s key from a canvas node and from a tool record',
+    (operator) => {
+      const dsl = {
+        graph: {
+          nodes: [
+            {
+              data: {
+                label: operator,
+                form: {
+                  api_key: 'gainflow-graph-secret',
+                  top_n: 5,
+                },
+              },
+            },
+          ],
+        },
+        tools: [
+          {
+            component_name: operator,
+            params: {
+              api_key: 'gainflow-tool-secret',
+              top_n: 5,
+            },
+          },
+        ],
+      };
+
+      const sanitized = clearSensitiveFields(dsl);
+
+      expect(sanitized.graph.nodes[0].data.form.api_key).toBe('');
+      expect(sanitized.graph.nodes[0].data.form.top_n).toBe(5);
+      expect(sanitized.tools[0].params.api_key).toBe('');
+      expect(sanitized.tools[0].params.top_n).toBe(5);
+      expect(dsl.graph.nodes[0].data.form.api_key).toBe(
+        'gainflow-graph-secret',
+      );
+      expect(dsl.tools[0].params.api_key).toBe('gainflow-tool-secret');
+    },
+  );
+
+  it.each([
+    ['tool_name', { tool_name: 'GainflowSearch' }],
+    ['name', { name: 'gainflow_search' }],
+    [
+      'blank component_name then tool_name',
+      { component_name: '', tool_name: 'GainflowSearch' },
+    ],
+  ])(
+    'clears an Gainflow tool record named through %s, like the backend resolves it',
+    (_label, discriminator) => {
+      const dsl = {
+        tools: [
+          {
+            ...discriminator,
+            params: { api_key: 'gainflow-tool-secret', top_n: 5 },
+          },
+        ],
+      };
+
+      const sanitized = clearSensitiveFields(dsl);
+
+      expect(sanitized.tools[0].params.api_key).toBe('');
+      expect(sanitized.tools[0].params.top_n).toBe(5);
+      expect(dsl.tools[0].params.api_key).toBe('gainflow-tool-secret');
+    },
+  );
+
+  it('clears nested credentials when a sub-Agent is named gainflow', () => {
+    const agent = {
+      component_name: 'Agent',
+      function_name: 'gainflow',
+      params: {
+        api_key: 'model-secret',
+        tools: [
+          {
+            component_name: 'TinyFishSearch',
+            params: { api_key: 'child-secret' },
+          },
+        ],
+      },
+    };
+    const { params } = clearSensitiveFields(agent);
+    expect(params.api_key).toBe('');
+    expect(params.tools[0].params.api_key).toBe('');
+  });
+
+  it('clears Gainflow keys in tool_params, including custom function names', () => {
+    const dsl = {
+      tools: [
+        'gainflow',
+        { component_name: 'GainflowSearch', function_name: 'lookup' },
+      ],
+      tool_params: {
+        gainflow: { api_key: 'secret', top_n: 3 },
+        lookup: { api_key: 'secret' },
+      },
+    };
+
+    expect(clearSensitiveFields(dsl).tool_params).toEqual({
+      gainflow: { api_key: '', top_n: 3 },
+      lookup: { api_key: '' },
+    });
+    expect(dsl.tool_params.gainflow.api_key).toBe('secret');
+  });
+
+  it('falls back to the Gainflow tool name for unregistered tool_params components', () => {
+    const dsl = {
+      tools: [
+        'gainflow',
+        { component_name: 'GainflowSearch', function_name: 'lookup' },
+      ],
+      tool_params: {
+        gainflow: { component_name: 'Agent', api_key: 'secret', top_n: 3 },
+        lookup: { component_name: 'CustomSearch', api_key: 'secret' },
+        gainflow_search: { component_name: 'Retrieval', api_key: 'other' },
+      },
+    };
+
+    expect(clearSensitiveFields(dsl).tool_params).toEqual({
+      gainflow: { component_name: 'Agent', api_key: '', top_n: 3 },
+      lookup: { component_name: 'CustomSearch', api_key: '' },
+      gainflow_search: { component_name: 'Retrieval', api_key: 'other' },
+    });
+    expect(dsl.tool_params.gainflow.api_key).toBe('secret');
+  });
+
+  it('uses the Gainflow function name only when the component is unregistered', () => {
+    const tools = [
+      {
+        component_name: 'CustomSearch',
+        function_name: 'gainflow',
+        params: { api_key: 'secret' },
+      },
+      {
+        component_name: 'CustomSearch',
+        params: { function_name: 'gainflow_search', api_key: 'secret' },
+      },
+      {
+        component_name: 'Retrieval',
+        function_name: 'gainflow',
+        params: { api_key: 'other' },
+      },
+    ];
+
+    expect(
+      clearSensitiveFields(tools).map((tool) => tool.params.api_key),
+    ).toEqual(['', '', 'other']);
+  });
+
+  it('clears SerpWiz credentials across canvas nodes, tools, and tool_params without mutating input', () => {
+    const original = {
+      node: {
+        data: {
+          label: 'SerpWizSearch',
+          form: { api_key: 'sw-node', top_n: 10 },
+        },
+      },
+      tools: [
+        'serpwiz',
+        {
+          component_name: 'SerpWizSearch',
+          function_name: 'google_alt',
+          params: { api_key: 'sw-tool', top_n: 5 },
+        },
+      ],
+      tool_params: {
+        serpwiz: { api_key: 'sw-param', top_n: 5 },
+        google_alt: { api_key: 'sw-alias' },
+      },
+    };
+
+    const result = clearSensitiveFields(original);
+    expect(result.node.data.form).toEqual({ api_key: '', top_n: 10 });
+    expect((result.tools[1] as any).params).toEqual({ api_key: '', top_n: 5 });
+    expect(result.tool_params).toEqual({
+      serpwiz: { api_key: '', top_n: 5 },
+      google_alt: { api_key: '' },
+    });
+    expect(original.node.data.form.api_key).toBe('sw-node');
+  });
+
+  it('clears Automatio credentials from canvas nodes, tools, and tool_params', () => {
+    const original = {
+      node: {
+        data: { label: 'AutomatioSearch', form: { api_key: 'am-node' } },
+      },
+      tools: [
+        'automatio',
+        {
+          component_name: 'AutomatioSearch',
+          function_name: 'web_lookup',
+          params: { api_key: 'am-tool', top_n: 5 },
+        },
+      ],
+      tool_params: {
+        automatio: { api_key: 'am-param' },
+        web_lookup: { api_key: 'am-alias' },
+      },
+    };
+
+    const result = clearSensitiveFields(original);
+    expect(result.node.data.form).toEqual({ api_key: '' });
+    expect((result.tools[1] as any).params).toEqual({ api_key: '', top_n: 5 });
+    expect(result.tool_params).toEqual({
+      automatio: { api_key: '' },
+      web_lookup: { api_key: '' },
+    });
+    expect(original.node.data.form.api_key).toBe('am-node');
+  });
+
+  it('keeps the key of a tool that only mentions Exa in its domains', () => {
+    const dsl = {
+      tools: [
+        {
+          component_name: 'SomeOtherTool',
+          params: { api_key: 'other-secret', include_domains: ['exa.ai'] },
+        },
+      ],
+    };
+
+    expect(clearSensitiveFields(dsl).tools[0].params.api_key).toBe(
+      'other-secret',
+    );
+  });
 
   it.each([
     'OctenSearch',

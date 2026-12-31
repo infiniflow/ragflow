@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package main
 
 import (
@@ -216,7 +232,7 @@ func TestRenameObjectSharedNameRenamedOnce(t *testing.T) {
 
 // markDefined turns buildObject's N_EXT-only entries — an undefined reference —
 // into N_ABS|N_EXT definitions, which is what a listing has to report.
-func markDefined(t *testing.T, obj []byte) []byte {
+func markDefined(t testing.TB, obj []byte) []byte {
 	t.Helper()
 	const nAbs = 0x02
 	ncmds := int(binary.LittleEndian.Uint32(obj[16:20]))
@@ -301,4 +317,33 @@ func equal(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// The embedded engine has objects with thousands of symbol names in one string
+// table. Listing and rewriting should only copy each symbol's own bytes.
+func BenchmarkSymbolTable(b *testing.B) {
+	names := make([]string, 2048)
+	for i := range names {
+		names[i] = fmt.Sprintf("_example_symbol_%04d", i)
+	}
+	obj := markDefined(b, buildObject(names))
+	b.Run("list", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			got, err := objectSymbols(obj)
+			if err != nil || len(got) != len(names) {
+				b.Fatalf("listed %d names, want %d, err = %v", len(got), len(names), err)
+			}
+		}
+	})
+	b.Run("rename", func(b *testing.B) {
+		renames := map[string]string{names[0]: "_renamed"}
+		b.ReportAllocs()
+		for b.Loop() {
+			_, n, err := renameObject(obj, renames)
+			if err != nil || n != 1 {
+				b.Fatalf("renamed %d symbols, want 1, err = %v", n, err)
+			}
+		}
+	})
 }

@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { useFetchDatasetPipelineConfiguration } from '@/hooks/use-knowledge-request';
 import {
   ModelResourceAccessUserIdContext,
@@ -59,6 +75,7 @@ import { useFetchPipelineVersionList } from '@/hooks/use-pipeline-version-reques
 import { useRevealSubmitErrors } from './use-reveal-submit-errors';
 import { ApplyParserConfigDialog } from './apply-parser-config-dialog';
 import { hasManagePermissionPermission } from '@/ee/utils/permission-util';
+import { DocumentUploadPermissionConfig } from '@/ee/pages/dataset/setting/document-upload-permission-config';
 
 export default function DatasetSetting() {
   const { data, loading } = useFetchDatasetPipelineConfiguration();
@@ -434,6 +451,14 @@ function DatasetSettingForm() {
                   </div>
                   <GeneralForm></GeneralForm>
 
+                  <DocumentUploadPermissionConfig
+                    datasetId={knowledgeDetails?.id}
+                    datasetName={knowledgeDetails?.name}
+                    datasetAvatar={knowledgeDetails?.avatar}
+                    tenantId={knowledgeDetails?.tenant_id}
+                    readOnly={readOnly}
+                  />
+
                   {!IS_DESKTOP_BUILD && (
                     <>
                       <Divider />
@@ -461,7 +486,7 @@ function DatasetSettingForm() {
                     <FormLabel className="text-sm text-text-secondary whitespace-wrap w-1/4">
                       {t('knowledgeConfiguration.parsingMode')}
                     </FormLabel>
-                    <div className="text-muted-foreground w-3/4">
+                    <div className="text-text-secondary w-3/4">
                       <FormField
                         control={form.control}
                         name={
