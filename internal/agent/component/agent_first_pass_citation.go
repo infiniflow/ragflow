@@ -239,28 +239,28 @@ func hasCitationProse(text string) bool {
 var draftCitation = regexp.MustCompile(`\\?` + citationGroundingMarkerCaptureRe.String())
 var draftMarkdown = goldmark.DefaultParser()
 
-// Goldmark can split a prose marker across inline nodes, for example
-// at a hard break or <br>. Keep the source between text nodes in one pass,
-// but never cross a block boundary, a code span or a recognized link.
-// Link destinations, titles and reference definitions have no Text nodes.
+// Markers may span line breaks, inline markup or multiple paragraphs.
+// Keep their source intact, but never cross code or a recognized link.
 func citationProse(answer string) ([]text.Segment, bool) {
 	var spans []text.Segment
 	var literal, join bool
 	add := func(seg text.Segment) {
 		if join {
-			spans[len(spans)-1].Stop = seg.Stop
-		} else {
-			spans = append(spans, seg)
+			prev := &spans[len(spans)-1]
+			// An omitted reference definition can contain IDs in its URL
+			// or title. A marker can never span a bracket in the gap.
+			if !strings.ContainsAny(answer[prev.Stop:seg.Start], "[]") {
+				prev.Stop = seg.Stop
+				return
+			}
 		}
+		spans = append(spans, seg)
 		join = true
 	}
 	doc := draftMarkdown.Parse(text.NewReader([]byte(answer)))
 	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
 			return ast.WalkContinue, nil
-		}
-		if n.Type() == ast.TypeBlock {
-			join = false
 		}
 		switch node := n.(type) {
 		case *ast.CodeBlock, *ast.FencedCodeBlock, *ast.CodeSpan, *ast.Link, *ast.Image, *ast.AutoLink:
