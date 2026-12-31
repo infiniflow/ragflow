@@ -330,27 +330,36 @@ func (d *indexedEmbedDriver) Embed(_ context.Context, _ *string, request EmbedRe
 }
 
 func TestEmbedAttestsAcceptedTextOnlyWhenIndicesAlign(t *testing.T) {
-	t.Run("aligned_indices", func(t *testing.T) {
-		model := newEmbedModel(t, &indexedEmbedDriver{indices: []int{0, 1}}, "", 8192)
-		embeds, err := model.Embed(t.Context(), EmbedRequest{Texts: []string{"alpha", "beta"}}, nil, nil)
-		if err != nil {
-			t.Fatalf("Embed: %v", err)
-		}
-		if embeds[0].AcceptedText != "alpha" || embeds[1].AcceptedText != "beta" {
-			t.Fatalf("AcceptedText = [%q, %q], want [\"alpha\", \"beta\"]", embeds[0].AcceptedText, embeds[1].AcceptedText)
-		}
-	})
+	tests := []struct {
+		name    string
+		indices []int
+		want    [2]string
+	}{
+		{
+			name:    "aligned_indices",
+			indices: []int{0, 1},
+			want:    [2]string{"alpha", "beta"},
+		},
+		{
+			name:    "out_of_order_indices_withhold_provenance",
+			indices: []int{1, 0},
+			want:    [2]string{"", ""},
+		},
+	}
 
-	t.Run("out_of_order_indices_withhold_provenance", func(t *testing.T) {
-		model := newEmbedModel(t, &indexedEmbedDriver{indices: []int{1, 0}}, "", 8192)
-		embeds, err := model.Embed(t.Context(), EmbedRequest{Texts: []string{"alpha", "beta"}}, nil, nil)
-		if err != nil {
-			t.Fatalf("Embed: %v", err)
-		}
-		if embeds[0].AcceptedText != "" || embeds[1].AcceptedText != "" {
-			t.Fatalf("AcceptedText = [%q, %q], want empty when driver returns out-of-order indices", embeds[0].AcceptedText, embeds[1].AcceptedText)
-		}
-	})
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			model := newEmbedModel(t, &indexedEmbedDriver{indices: tc.indices}, "", 8192)
+			embeds, err := model.Embed(t.Context(), EmbedRequest{Texts: []string{"alpha", "beta"}}, nil, nil)
+			if err != nil {
+				t.Fatalf("Embed: %v", err)
+			}
+			got := [2]string{embeds[0].AcceptedText, embeds[1].AcceptedText}
+			if got != tc.want {
+				t.Fatalf("AcceptedText = %q, want %q", got, tc.want)
+			}
+		})
+	}
 }
 
 func TestEmbedModelCacheHitPreservesAcceptedText(t *testing.T) {

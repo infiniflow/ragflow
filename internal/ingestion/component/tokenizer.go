@@ -466,11 +466,7 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, targetID
 				refs.inputs[input.index] = *input
 			}
 		}
-		misses, err := run.lookup(ctx, inputs)
-		if err != nil {
-			return nil, 0, err
-		}
-		misses, err = run.reusePrecomputed(ctx, embdID, misses)
+		misses, err := run.lookup(ctx, embdID, inputs)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -550,11 +546,28 @@ func (r *chunkEmbeddingRun) initTitle(ctx context.Context, name string) (int, er
 	return results[0].TokenCount, nil
 }
 
-// lookup compacts this window in place, returning only inputs for the model.
-func (r *chunkEmbeddingRun) lookup(ctx context.Context, inputs []embeddingInput) ([]embeddingInput, error) {
+// lookup compacts this window in place, checking chunkcache and valid
+// compiler-precomputed vectors and returning only inputs for the model.
+func (r *chunkEmbeddingRun) lookup(ctx context.Context, embdID string, inputs []embeddingInput) ([]embeddingInput, error) {
+	var (
+		misses []embeddingInput
+		err    error
+	)
 	if r.refs != nil {
-		return r.refs.probe(ctx, inputs)
+		misses, err = r.refs.probe(ctx, inputs)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		misses, err = r.lookupCache(ctx, inputs)
+		if err != nil {
+			return nil, err
+		}
 	}
+	return r.reusePrecomputed(ctx, embdID, misses)
+}
+
+func (r *chunkEmbeddingRun) lookupCache(ctx context.Context, inputs []embeddingInput) ([]embeddingInput, error) {
 	misses := inputs[:0]
 	for _, input := range inputs {
 		raw, hit := chunkcache.Get(ctx, r.store, input.key)

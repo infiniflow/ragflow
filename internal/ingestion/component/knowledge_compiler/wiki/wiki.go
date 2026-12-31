@@ -277,7 +277,7 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 		if err := assignWikiProductVectors(products, vectors); err != nil {
 			return common.Outputs{}, err
 		}
-		assignWikiProductProvenance(products, acceptedTexts, modelID)
+		common.AssignProductEmbeddings(products, nil, acceptedTexts, modelID)
 	}
 	deps.Progress.Sub(4, 6).Report(ctx, 1)
 	store := common.NewMemStore()
@@ -326,18 +326,6 @@ func assignWikiProductVectors(products []common.Product, vectors [][]float32) er
 		products[i].Vector = vectors[i]
 	}
 	return nil
-}
-
-func assignWikiProductProvenance(products []common.Product, acceptedTexts []string, modelID string) {
-	if modelID == "" {
-		return
-	}
-	for i := range products {
-		if len(products[i].Vector) > 0 && i < len(acceptedTexts) && acceptedTexts[i] != "" {
-			products[i].EmbeddedModel = modelID
-			products[i].EmbeddedText = acceptedTexts[i]
-		}
-	}
 }
 
 // runKey returns a stable identity for this wiki run's log lines. In a

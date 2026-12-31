@@ -330,15 +330,7 @@ func buildTree(ctx context.Context, deps common.Deps, llmID, tenantID, docID str
 		if err != nil {
 			return err
 		}
-		var vec []float32
-		var embeddedModel, embeddedText string
-		if len(embedding) > 0 {
-			vec = embedding[0]
-			if modelID != "" && len(acceptedTexts) > 0 && acceptedTexts[0] != "" {
-				embeddedModel = modelID
-				embeddedText = acceptedTexts[0]
-			}
-		}
+		vec, embeddedModel, embeddedText := common.FirstEmbeddingWithProvenance(embedding, acceptedTexts, modelID)
 		*products = append(*products, common.Product{
 			ID:            nodeID,
 			DocID:         docID,
@@ -437,18 +429,14 @@ func buildTree(ctx context.Context, deps common.Deps, llmID, tenantID, docID str
 		rfcommon.Warn("tree: root embedding returned no vectors, skipping root node")
 		return nil
 	}
-	var rootEmbeddedModel, rootEmbeddedText string
-	if rootModelID != "" && len(rootAccepted) > 0 && rootAccepted[0] != "" {
-		rootEmbeddedModel = rootModelID
-		rootEmbeddedText = rootAccepted[0]
-	}
+	rootVec, rootEmbeddedModel, rootEmbeddedText := common.FirstEmbeddingWithProvenance(embedding, rootAccepted, rootModelID)
 	*products = append(*products, common.Product{
 		ID:            rootID,
 		DocID:         docID,
 		TenantID:      tenantID,
 		Variant:       common.VariantTree,
 		Content:       rootSummary,
-		Vector:        embedding[0],
+		Vector:        rootVec,
 		EmbeddedModel: rootEmbeddedModel,
 		EmbeddedText:  rootEmbeddedText,
 		ParentID:      "",

@@ -574,13 +574,7 @@ func productsToChunkDocs(products []common.Product, language string) []schema.Ch
 		if p.ParentID != "" {
 			doc.SetField("parent_kwd", p.ParentID)
 		}
-		if len(p.Vector) > 0 {
-			doc.SetField(clog.VectorColumnName(len(p.Vector)), p.Vector)
-			if p.EmbeddedModel != "" && p.EmbeddedText != "" {
-				doc.SetField(schema.PrecomputedVectorModelKey, p.EmbeddedModel)
-				doc.SetField(schema.PrecomputedVectorTextKey, p.EmbeddedText)
-			}
-		}
+		attachProductVector(&doc, p)
 		// Provenance columns shared by all compiled rows.
 		if ids := common.MetaStringSlice(p.Meta, "source_chunk_ids"); len(ids) > 0 {
 			doc.SetField("source_chunk_ids", ids)
@@ -605,6 +599,17 @@ func productsToChunkDocs(products []common.Product, language string) []schema.Ch
 		docs = append(docs, doc)
 	}
 	return docs
+}
+
+func attachProductVector(doc *schema.ChunkDoc, p common.Product) {
+	if len(p.Vector) == 0 {
+		return
+	}
+	doc.SetField(clog.VectorColumnName(len(p.Vector)), p.Vector)
+	if p.EmbeddedModel != "" && p.EmbeddedText != "" {
+		doc.SetField(schema.PrecomputedVectorModelKey, p.EmbeddedModel)
+		doc.SetField(schema.PrecomputedVectorTextKey, p.EmbeddedText)
+	}
 }
 
 // applyVariantColumns emits the compile-specific columns defined in

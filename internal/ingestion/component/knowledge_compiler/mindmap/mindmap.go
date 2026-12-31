@@ -110,15 +110,7 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 		if err != nil {
 			return common.Outputs{}, err
 		}
-		for i := range products {
-			if i < len(vectors) {
-				products[i].Vector = vectors[i]
-				if modelID != "" && i < len(acceptedTexts) && acceptedTexts[i] != "" {
-					products[i].EmbeddedModel = modelID
-					products[i].EmbeddedText = acceptedTexts[i]
-				}
-			}
-		}
+		common.AssignProductEmbeddings(products, vectors, acceptedTexts, modelID)
 	}
 
 	// Buffer every tree node in one slice; the component merges them into the
