@@ -98,11 +98,9 @@ var dedicatedBackends = []pdfBackend{
 		name:    "unlimited-ocr-2",
 		logName: "Unlimited-OCR-2",
 		match: func(s backendSelector) bool {
-			return s.methodLower() == "unlimited-ocr-2" || s.methodLower() == "unlimited-ocr" || s.methodLower() == "unlimited_ocr" ||
-				selectorNamesParser(s.methodLower(), false, parserPrefix("unlimited-ocr")) ||
-				selectorNamesParser(s.layoutLower(), true, func(segment string) bool {
-					return strings.Contains(strings.ReplaceAll(segment, "_", "-"), "unlimited-ocr")
-				})
+			return selectorNamesParser(s.layoutLower(), true, func(segment string) bool {
+				return strings.Contains(strings.ReplaceAll(segment, "_", "-"), "unlimited-ocr")
+			})
 		},
 		probe: func(ctx context.Context, db *gorm.DB, tenantID, selector string) bool {
 			return isUnlimitedOCRLayoutModelID(ctx, db, tenantID, selector)
@@ -196,7 +194,9 @@ func selectDedicatedBackend(ctx context.Context, db *gorm.DB, tenantID string, s
 		}
 		matched := backend.match(selector)
 		byUUID := false
-		if !matched && (!backend.probeNeedsTenant || tenantID != "") && selector.isUUIDProbeCandidate() {
+		if selector.explicitEngine != "" {
+			matched = backend.name == selector.explicitEngine
+		} else if !matched && (!backend.probeNeedsTenant || tenantID != "") && selector.isUUIDProbeCandidate() {
 			byUUID = backend.probe(ctx, db, tenantID, selector.candidate())
 		}
 		if !matched && !byUUID {

@@ -16,6 +16,7 @@
 
 import { useTranslate } from '@/hooks/common-hooks';
 import { LLMFactory } from '@/constants/llm';
+import type { IAddedModel } from '@/interfaces/database/llm';
 import { cn } from '@/lib/utils';
 import { parseModelValue } from '@/utils/llm-util';
 import { camelCase } from 'lodash';
@@ -45,6 +46,7 @@ export const enum ParseDocumentType {
 
 // Stable reference: useModelTree keys its memoized tree on its identity.
 const LayoutRecognizeModelTypes = ['ocr', 'vlm'];
+const UnlimitedOCREngine = LLMFactory.UnlimitedOCR.toLowerCase();
 
 function renderExperimentalLeaf(node: TreeSelectNode) {
   return (
@@ -104,7 +106,73 @@ function pdfEngineForProvider(provider: string): string | undefined {
     case LLMFactory.MinerU.toLowerCase():
     case LLMFactory.MinerUNet.toLowerCase():
       return 'mineru';
+    case UnlimitedOCREngine:
+    case 'unlimited-ocr':
+    case 'unlimited_ocr':
+      return UnlimitedOCREngine;
   }
+}
+
+function unlimitedOCRNodeID(
+  method: string,
+  layout: string,
+  models: IAddedModel[],
+  resourceTenantId?: string,
+) {
+  const reference = [layout, method].find(
+    (value) => value && pdfEngineForProvider(value) !== UnlimitedOCREngine,
+  );
+  if (!reference) return '';
+  const selector = parseModelValue(reference);
+  if (
+    !selector ||
+    reference.includes('#') ||
+    pdfEngineForProvider(selector.model_provider) !== UnlimitedOCREngine
+  ) {
+    return reference;
+  }
+  // Shared models can have identical names in different tenants.
+  const matches = models.filter(
+    (model) =>
+      (!resourceTenantId ||
+        !model.tenant_id ||
+        model.tenant_id === resourceTenantId) &&
+      pdfEngineForProvider(model.provider_name) === UnlimitedOCREngine &&
+      model.name === selector.model_name &&
+      model.instance_name === selector.model_instance,
+  );
+  return matches.length === 1 ? matches[0].model_id : reference;
+}
+
+function resolveLayoutSelection(
+  value: unknown,
+  models: IAddedModel[],
+  layout?: { reference: unknown; resourceTenantId?: string },
+) {
+  const reference =
+    typeof layout?.reference === 'string' ? layout.reference.trim() : '';
+  const method = typeof value === 'string' ? value : '';
+  const selection = method.trim() || reference;
+  const provider =
+    models.find((model) => model.model_id === selection)?.provider_name ??
+    parseModelValue(selection)?.model_provider ??
+    selection;
+  const engine = pdfEngineForProvider(provider);
+  const isUnlimitedOCR = engine === UnlimitedOCREngine;
+  return {
+    method: method.toLowerCase(),
+    isMinerU: !!value && engine === 'mineru',
+    isUnlimitedOCR,
+    unlimitedOCRNode:
+      layout && isUnlimitedOCR
+        ? unlimitedOCRNodeID(
+            selection,
+            reference,
+            models,
+            layout.resourceTenantId,
+          )
+        : undefined,
+  };
 }
 
 export function LayoutRecognizeFormField({
@@ -201,20 +269,15 @@ export function LayoutRecognizeFormField({
       control={form.control}
       name={name}
       render={({ field }) => {
-        const provider =
-          allAddedModels.find((model) => model.model_id === field.value)
-            ?.provider_name ??
-          parseModelValue(field.value)?.model_provider ??
-          field.value;
-        const isMinerU =
-          typeof provider === 'string' &&
-          pdfEngineForProvider(provider) === 'mineru';
-        const isUnlimitedOCR =
-          typeof provider === 'string' &&
-          provider.toLowerCase().replaceAll('_', '-').includes('unlimited-ocr');
+        const { method, isMinerU, isUnlimitedOCR, unlimitedOCRNode } =
+          resolveLayoutSelection(
+            field.value,
+            allAddedModels,
+            layoutRecognizerField
+              ? { reference: watchedLayoutRecognizer, resourceTenantId }
+              : undefined,
+          );
         const namePrefix = name.split('.').slice(0, -1).join('.');
-        const method =
-          typeof field.value === 'string' ? field.value.toLowerCase() : '';
         const isDeepDocMethod =
           method === ParseDocumentType.DeepDOC.toLowerCase();
         const hasBuiltInNode = allAddedModels.some(
@@ -354,7 +417,7 @@ export function LayoutRecognizeFormField({
                   <FormControl>
                     <TreeSelect
                       {...field}
-                      value={normalizedValue}
+                      value={unlimitedOCRNode ?? normalizedValue}
                       onChange={handleChange}
                       data={treeData}
                       testId={testId}

@@ -194,7 +194,8 @@ describe('transformParserParams MinerU settings', () => {
       setups: [
         {
           fileFormat: FileType.PDF,
-          parse_method: 'unlimited-ocr-model-id',
+          parse_method: 'unlimited-ocr-2',
+          layout_recognizer: 'unlimited-ocr-model-id',
           unlimited_ocr_crop_mode: 'gundam',
           unlimited_ocr_no_repeat_ngram_size: 40,
           unlimited_ocr_page_guard: false,
@@ -203,7 +204,8 @@ describe('transformParserParams MinerU settings', () => {
     } as any);
     const saved = JSON.parse(JSON.stringify(result)).pdf;
     expect(saved).toMatchObject({
-      parse_method: 'unlimited-ocr-model-id',
+      parse_method: 'unlimited-ocr-2',
+      layout_recognizer: 'unlimited-ocr-model-id',
       unlimited_ocr_crop_mode: 'gundam',
       unlimited_ocr_no_repeat_ngram_size: 40,
       unlimited_ocr_page_guard: false,

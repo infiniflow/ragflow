@@ -186,7 +186,7 @@ func TestPaddleOCRExplicitMethodNoFallback(t *testing.T) {
 }
 
 func TestPaddleOCRMethodRejectsConflictingParserID(t *testing.T) {
-	for _, provider := range []string{"SoMark", "OpenDataLoader"} {
+	for _, provider := range []string{"SoMark", "OpenDataLoader", "Unlimited-OCR-2"} {
 		t.Run(provider, func(t *testing.T) {
 			db, _, requests := tenantPDFParserFixture(t, provider)
 			setup := schema.ParserSetup{keyParseMethod: "paddleocr", keyLayoutRecognizer: "model-b"}

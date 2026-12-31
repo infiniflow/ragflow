@@ -202,14 +202,20 @@ func TestNormalizeImageParserConfig_Idempotent(t *testing.T) {
 	}
 }
 
-// TestNormalizeImageParserConfig_BothTables is adversarial: the migration must
-// rewrite stored image setups in BOTH tables. A single-table implementation
-// would pass the knowledgebase-only tests but leave document configs stale.
-func TestNormalizeImageParserConfig_BothTables(t *testing.T) {
+func openParserConfigTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
 	db := openMigrationTestDB(t)
 	if err := db.AutoMigrate(&entity.Knowledgebase{}, &entity.Document{}); err != nil {
 		t.Fatal(err)
 	}
+	return db
+}
+
+// TestNormalizeImageParserConfig_BothTables is adversarial: the migration must
+// rewrite stored image setups in BOTH tables. A single-table implementation
+// would pass the knowledgebase-only tests but leave document configs stale.
+func TestNormalizeImageParserConfig_BothTables(t *testing.T) {
+	db := openParserConfigTestDB(t)
 	legacy := `{"Parser:test":{"image":{"parse_method":"gpt-4o@OpenAI"}}}`
 	var raw map[string]any
 	if err := json.Unmarshal([]byte(legacy), &raw); err != nil {

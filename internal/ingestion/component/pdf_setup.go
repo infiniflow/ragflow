@@ -57,16 +57,37 @@ func resolvePDFDispatchSetup(setup schema.ParserSetup) pdfDispatchSetup {
 // backendSelector is the shared selector view: layout_recognizer takes
 // precedence over parse_method, with the latter as the legacy fallback.
 type backendSelector struct {
-	setup pdfDispatchSetup
+	setup          pdfDispatchSetup
+	explicitEngine string
+	explicitRef    string
 }
 
 func newBackendSelector(setup schema.ParserSetup) backendSelector {
-	return backendSelector{setup: resolvePDFDispatchSetup(setup)}
+	s := backendSelector{setup: resolvePDFDispatchSetup(setup)}
+	s.explicitEngine, s.explicitRef = unlimitedOCRSelection(s.setup.Method, s.setup.Layout)
+	return s
 }
 
 func (b backendSelector) method() string      { return b.setup.Method }
 func (b backendSelector) methodLower() string { return b.setup.MethodLower }
 func (b backendSelector) layoutLower() string { return b.setup.LayoutLower }
+
+// An explicit engine owns its selector even if the model is unavailable.
+// layout_recognizer takes precedence over a composite in parse_method.
+func unlimitedOCRSelection(method, layout string) (engine, ref string) {
+	method = strings.TrimSpace(method)
+	if !parser.IsUnlimitedOCRPDFMethod(method[strings.LastIndexByte(method, '@')+1:]) {
+		return "", ""
+	}
+	ref = strings.TrimSpace(layout)
+	if parser.IsUnlimitedOCRPDFMethod(ref) {
+		ref = ""
+	}
+	if ref == "" && strings.Contains(method, "@") {
+		ref = method
+	}
+	return "unlimited-ocr-2", ref
+}
 
 func (b backendSelector) candidate() string {
 	if strings.TrimSpace(b.setup.Layout) != "" {
@@ -90,9 +111,12 @@ func (b backendSelector) explicitPaddleOCRModelID() string {
 }
 
 // modelRef builds the model reference handed to a backend resolver. A
-// resolved UUID always wins; a composite selector is forwarded only for
-// backends that accept it (PaddleOCR deliberately accepts UUIDs only).
+// selected engine owns its reference. For inferred engines, forward a
+// resolved ID or a composite selector supported by the backend.
 func (b backendSelector) modelRef(byUUID, uuidOnly bool) string {
+	if b.explicitEngine != "" {
+		return b.explicitRef
+	}
 	candidate := b.candidate()
 	if byUUID {
 		return candidate

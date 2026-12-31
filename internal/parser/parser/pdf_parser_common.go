@@ -430,6 +430,11 @@ func IsPlainTextPDFMethod(raw string) bool {
 	return normalizePDFParseMethod(raw) == "plain_text"
 }
 
+// IsUnlimitedOCRPDFMethod recognizes the engine names accepted in PDF setups.
+func IsUnlimitedOCRPDFMethod(raw string) bool {
+	return normalizePDFParseMethod(raw) == "unlimited_ocr"
+}
+
 func normalizePDFParseMethod(raw string) string {
 	method := strings.ToLower(strings.TrimSpace(raw))
 	switch {
