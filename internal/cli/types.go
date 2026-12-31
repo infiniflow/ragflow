@@ -128,6 +128,7 @@ const (
 	TokenOCRDetect
 	TokenOCRRecognition
 	TokenDLA
+	TokenInfer
 	TokenWorker
 	TokenWorkers
 	TokenDevices
@@ -176,6 +177,7 @@ const (
 	TokenFile
 	TokenMetadata
 	TokenTable
+	TokenVLM
 	TokenGet
 	TokenUpdate
 	TokenRemove

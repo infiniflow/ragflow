@@ -16,8 +16,6 @@
 
 package entity
 
-import "time"
-
 // FieldWeight represents the weight configuration for a field
 type FieldWeight struct {
 	Enabled bool    `json:"enabled"`
@@ -89,7 +87,7 @@ func (s *SkillSearchConfig) ToMap() map[string]interface{} {
 		result["create_time"] = s.CreateTime
 	}
 	if s.UpdateTime != nil {
-		result["update_time"] = time.UnixMilli(*s.UpdateTime).Format("2006-01-02 15:04:05")
+		result["update_time"] = *s.UpdateTime
 	}
 
 	return result

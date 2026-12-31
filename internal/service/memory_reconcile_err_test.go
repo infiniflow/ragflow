@@ -33,7 +33,7 @@ func TestReconcileMemoryTasksNeverStrandsOnLookupFailure(t *testing.T) {
 	pinMemoryNow(t, now)
 	db := testutil.SetupTestDB(t, &entity.MemoryTask{})
 	if err := db.Create(&entity.MemoryTask{
-		TaskID: "due", MemoryID: "memory-broken", SourceID: 1,
+		TaskID: "due", MemoryID: "memory-broken", Kind: entity.MemoryTaskKindExtract, SourceID: 1,
 		Input: entity.JSONMap{}, State: entity.MemoryTaskStatePending,
 	}).Error; err != nil {
 		t.Fatalf("create memory task: %v", err)

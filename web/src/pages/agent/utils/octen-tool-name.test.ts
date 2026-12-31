@@ -59,6 +59,12 @@ describe('toolFormComponentName', () => {
     (name) => expect(toolFormComponentName(name)).toBe(Operator.SerpWizSearch),
   );
 
+  it.each(['AutomatioSearch', 'automatio', ' automatio_search '])(
+    'maps %s to the Automatio operator',
+    (name) =>
+      expect(toolFormComponentName(name)).toBe(Operator.AutomatioSearch),
+  );
+
   it('leaves other tool names unchanged', () => {
     expect(toolFormComponentName('TavilySearch')).toBe('TavilySearch');
     expect(toolFormComponentName(undefined)).toBeUndefined();

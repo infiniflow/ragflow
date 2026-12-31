@@ -122,6 +122,7 @@ export interface LlmSetting {
 
 export interface Variable {
   frequency_penalty?: number;
+  repetition_penalty?: number;
   max_tokens?: number;
   presence_penalty?: number;
   temperature?: number;

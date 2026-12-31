@@ -413,16 +413,22 @@ func isMetaScalarValue(value interface{}) bool {
 	}
 }
 
+// NormalizeMetaLogic returns "or" for any spelling of it and "and" for everything else: the filter also picks the
+// documents of batch updates, so an unknown value must not widen it.
+func NormalizeMetaLogic(logic string) string {
+	if strings.EqualFold(strings.TrimSpace(logic), "or") {
+		return "or"
+	}
+	return "and"
+}
+
 // MetaFilter applies filter conditions against metadata and returns matching doc IDs.
 func MetaFilter(metas MetaData, input *MetaFilterInput) []string {
 	if input == nil || len(input.Conditions) == 0 {
 		return nil
 	}
 
-	logic := input.Logic
-	if logic == "" {
-		logic = "and"
-	}
+	logic := NormalizeMetaLogic(input.Logic)
 
 	var docIDs *map[string]struct{}
 	vacuousAll := false

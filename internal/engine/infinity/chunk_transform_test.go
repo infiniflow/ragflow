@@ -59,7 +59,7 @@ func TestTransformChunkFields_IngestionShape(t *testing.T) {
 		"available_int":        int(0),
 	}
 
-	got := mustTransformChunkFields(t, chunk, nil)
+	got := mustTransformChunkFields(t, chunk)
 
 	want := map[string]interface{}{
 		"doc_id":               "doc-1",
@@ -107,15 +107,9 @@ func TestTransformChunkFieldsHexEncodesNativeIntSlices(t *testing.T) {
 		"top_int":      []int{30},
 	}
 
-	got := mustTransformChunkFields(t, chunk, nil)
+	got := mustTransformChunkFields(t, chunk)
 
-	// Python: "_".join(f"{num:08x}" for num in flattened positions).
-	if want := "00000001_0000000a_00000014_0000001e_00000028"; got["position_int"] != want {
-		t.Errorf("position_int = %v, want %v", got["position_int"], want)
-	}
-	if want := "00000001"; got["page_num_int"] != want {
-		t.Errorf("page_num_int = %v, want %v", got["page_num_int"], want)
-	}
+	checkChunkPosition(t, got)
 	if want := "0000001e"; got["top_int"] != want {
 		t.Errorf("top_int = %v, want %v", got["top_int"], want)
 	}
@@ -129,8 +123,13 @@ func TestTransformChunkFieldsHexEncodesJSONPositionShape(t *testing.T) {
 		"page_num_int": []interface{}{float64(1)},
 	}
 
-	got := mustTransformChunkFields(t, chunk, nil)
+	got := mustTransformChunkFields(t, chunk)
 
+	checkChunkPosition(t, got)
+}
+
+func checkChunkPosition(t *testing.T, got map[string]any) {
+	t.Helper()
 	if want := "00000001_0000000a_00000014_0000001e_00000028"; got["position_int"] != want {
 		t.Errorf("position_int = %v, want %v", got["position_int"], want)
 	}
@@ -146,7 +145,7 @@ func TestTransformChunkFieldsHexEncodesJSONPositionShape(t *testing.T) {
 func TestTransformChunkFieldsJoinsNativeKeywordSlice(t *testing.T) {
 	got := mustTransformChunkFields(t, map[string]interface{}{
 		"important_kwd": []string{"alpha", "", "beta"},
-	}, nil)
+	})
 
 	if want := "alpha,beta"; got["important_keywords"] != want {
 		t.Errorf("important_keywords = %v, want %v", got["important_keywords"], want)
@@ -189,7 +188,7 @@ func TestTransformChunkFieldsDropsTenantRoutingField(t *testing.T) {
 	got := mustTransformChunkFields(t, map[string]interface{}{
 		"tenant_id": "tenant-1",
 		"kb_id":     "kb-1",
-	}, nil)
+	})
 
 	if _, ok := got["tenant_id"]; ok {
 		t.Fatal("tenant_id must not be sent to Infinity")
@@ -249,7 +248,7 @@ func TestInsertValuesAreEncodableConstants(t *testing.T) {
 		}
 	}
 
-	transformed := mustTransformChunkFields(t, compiledRowForTransform(), nil)
+	transformed := mustTransformChunkFields(t, compiledRowForTransform())
 	for k, v := range transformed {
 		if _, err := infinitysdk.ParseConstantValue(v); err != nil {
 			t.Errorf("transformed %s = %#v cannot be encoded for the insert: %v", k, v, err)
@@ -279,7 +278,7 @@ func TestInsertValuesAreEncodableConstants(t *testing.T) {
 func TestTransformedCompiledRowNamesOnlyMappingColumns(t *testing.T) {
 	columns := chunkMappingColumns(t)
 	vectorColumn := regexp.MustCompile(`^q_\d+_vec$`)
-	for k := range mustTransformChunkFields(t, compiledRowForTransform(), nil) {
+	for k := range mustTransformChunkFields(t, compiledRowForTransform()) {
 		if columns[k] || vectorColumn.MatchString(k) {
 			continue
 		}
@@ -370,7 +369,7 @@ func TestTransformChunkFieldsSerializesJSONListColumns(t *testing.T) {
 		"entity_names_kwd":         []string{"刘备", "玄德"},
 		"outlinks_kwd":             []interface{}{"concept/三国演义"},
 		"related_kb_pages_kwd":     []string{"entity/person/刘备"},
-	}, nil)
+	})
 
 	want := map[string]string{
 		"source_chunk_ids":         `["c1","c2"]`,
@@ -394,7 +393,7 @@ func TestTransformChunkFieldsJSONListColumnEdgeCases(t *testing.T) {
 		"source_chunk_ids": []string{},
 		"source_doc_ids":   `["already"]`,
 		"outlinks_kwd":     nil,
-	}, nil)
+	})
 
 	if want := "[]"; got["source_chunk_ids"] != want {
 		t.Errorf("empty source_chunk_ids = %#v, want %q", got["source_chunk_ids"], want)
@@ -414,7 +413,7 @@ func TestTransformChunkFieldsJoinsGenericKeywordSlices(t *testing.T) {
 	got := mustTransformChunkFields(t, map[string]interface{}{
 		"children_kwd": []string{"c1", "c2"},
 		"raptor_kwd":   "root",
-	}, nil)
+	})
 
 	if want := "c1###c2"; got["children_kwd"] != want {
 		t.Errorf("children_kwd = %#v, want %q", got["children_kwd"], want)
@@ -424,9 +423,9 @@ func TestTransformChunkFieldsJoinsGenericKeywordSlices(t *testing.T) {
 	}
 }
 
-func mustTransformChunkFields(t *testing.T, doc map[string]any, cols [][2]any) map[string]any {
+func mustTransformChunkFields(t *testing.T, doc map[string]any) map[string]any {
 	t.Helper()
-	result, err := transformChunkFields(doc, cols)
+	result, err := transformChunkFields(doc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -443,7 +442,7 @@ func TestExtraVarcharColumn(t *testing.T) {
 		if err := decodeJSONFields(row); err != nil {
 			t.Fatal(err)
 		}
-		if got := mustTransformChunkFields(t, row, nil)["extra"]; got != raw {
+		if got := mustTransformChunkFields(t, row)["extra"]; got != raw {
 			t.Fatalf("extra=%v", got)
 		}
 	}
@@ -452,7 +451,7 @@ func TestExtraVarcharColumn(t *testing.T) {
 func TestTransformChunkFieldsSerializesMapColumns(t *testing.T) {
 	got := mustTransformChunkFields(t, map[string]interface{}{
 		"extra": map[string]interface{}{"raptor_method": "gmm"},
-	}, nil)
+	})
 
 	if want := `{"raptor_method":"gmm"}`; got["extra"] != want {
 		t.Errorf("extra = %#v, want %q", got["extra"], want)
@@ -465,12 +464,12 @@ func TestTransformChunkFieldsSerializesMapColumns(t *testing.T) {
 func TestTransformChunkFieldsSerializesObjectJSONColumn(t *testing.T) {
 	got := mustTransformChunkFields(t, map[string]interface{}{
 		"source_chunk_hashes": map[string]interface{}{"c1": "h1"},
-	}, nil)
+	})
 	if want := `{"c1":"h1"}`; got["source_chunk_hashes"] != want {
 		t.Errorf("source_chunk_hashes = %#v, want %q", got["source_chunk_hashes"], want)
 	}
 
-	got = mustTransformChunkFields(t, map[string]interface{}{"source_chunk_hashes": nil}, nil)
+	got = mustTransformChunkFields(t, map[string]interface{}{"source_chunk_hashes": nil})
 	if want := "{}"; got["source_chunk_hashes"] != want {
 		t.Errorf("nil source_chunk_hashes = %#v, want %q", got["source_chunk_hashes"], want)
 	}
@@ -540,7 +539,7 @@ func TestApplyFieldMappingsDecodesJSONList(t *testing.T) {
 // (transformChunkFields) and the read path (decodeJSONFields) agree on a json
 // column name regardless of its spelling.
 func TestJSONColumnsMatchCaseInsensitively(t *testing.T) {
-	got := mustTransformChunkFields(t, map[string]interface{}{"Source_Doc_IDs": []string{"d1"}}, nil)
+	got := mustTransformChunkFields(t, map[string]interface{}{"Source_Doc_IDs": []string{"d1"}})
 	if want := `["d1"]`; got["Source_Doc_IDs"] != want {
 		t.Errorf("Source_Doc_IDs = %#v, want %q", got["Source_Doc_IDs"], want)
 	}
@@ -556,7 +555,7 @@ func TestJSONColumnsMatchCaseInsensitively(t *testing.T) {
 // decode of tag_feas yields the map the write path marshaled.
 func TestDecodeVarcharJSONFieldsRoundTripsTagFeatures(t *testing.T) {
 	tags := map[string]int{"物流查询": 7, "售后服务": 8}
-	row := mustTransformChunkFields(t, map[string]interface{}{"tag_feas": tags}, nil)
+	row := mustTransformChunkFields(t, map[string]interface{}{"tag_feas": tags})
 	if _, ok := row["tag_feas"].(string); !ok {
 		t.Fatalf("write path should store tag_feas as JSON text, got %#v", row["tag_feas"])
 	}
@@ -629,7 +628,7 @@ func TestDecodeVarcharJSONFieldsEmptyAndPreDecoded(t *testing.T) {
 // text, so the same chunk changed type between the two endpoints and differed
 // from the Elasticsearch backend, whose rank_features source is an object.
 func TestTagFeasDecodesOnEveryReadPath(t *testing.T) {
-	stored := mustTransformChunkFields(t, map[string]interface{}{"tag_feas": map[string]int{"物流查询": 7}}, nil)["tag_feas"]
+	stored := mustTransformChunkFields(t, map[string]interface{}{"tag_feas": map[string]int{"物流查询": 7}})["tag_feas"]
 	if _, ok := stored.(string); !ok {
 		t.Fatalf("write path should store tag_feas as JSON text, got %#v", stored)
 	}
@@ -661,7 +660,7 @@ func TestTagFeasDecodesOnEveryReadPath(t *testing.T) {
 // (nav labels degraded to the description's first line and cluster merges never
 // matched, so each document opened a new root cluster).
 func TestTransformChunkFieldsKeepsTitleColumn(t *testing.T) {
-	got := mustTransformChunkFields(t, map[string]interface{}{"title_kwd": "忠臣进谏与托孤遗志 27577543"}, nil)
+	got := mustTransformChunkFields(t, map[string]interface{}{"title_kwd": "忠臣进谏与托孤遗志 27577543"})
 	if want := "忠臣进谏与托孤遗志 27577543"; got["title_kwd"] != want {
 		t.Errorf("title_kwd = %#v, want %q", got["title_kwd"], want)
 	}
@@ -675,7 +674,7 @@ func TestTransformChunkFieldsKeepsTitleColumn(t *testing.T) {
 	got = mustTransformChunkFields(t, map[string]interface{}{
 		"docnm_kwd": "出师表.txt",
 		"title_kwd": "wiki page title",
-	}, nil)
+	})
 	if want := "出师表.txt"; got["docnm"] != want {
 		t.Errorf("docnm = %#v, want %q", got["docnm"], want)
 	}
@@ -955,7 +954,7 @@ func TestTagKwdRoundTripsAsList(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			stored := mustTransformChunkFields(t, map[string]interface{}{"tag_kwd": tc.tags, "doc_type_kwd": "pdf"}, nil)
+			stored := mustTransformChunkFields(t, map[string]interface{}{"tag_kwd": tc.tags, "doc_type_kwd": "pdf"})
 
 			searched := []map[string]interface{}{{"tag_kwd": stored["tag_kwd"], "doc_type_kwd": stored["doc_type_kwd"]}}
 			applyFieldMappings(searched)
@@ -994,16 +993,16 @@ func TestDropUndeclaredFieldsKeepsColumnsAndDeclaredKeys(t *testing.T) {
 		mustTransformChunkFields(t, map[string]interface{}{
 			"id": "c1", "content_with_weight": "slide text", "docnm_kwd": "deck.pptx",
 			"slide_number": 2, "q_1024_vec": vector, "legacy_col": "kept",
-		}, nil),
+		}),
 		mustTransformChunkFields(t, map[string]interface{}{
 			"id": "c2", "content_with_weight": "pdf text", "__outline__": outline,
 			"important_kwd": []string{"a"}, "memory_id": "m1", "chunk_data": map[string]interface{}{"k": "v"},
-		}, nil),
+		}),
 	}
 	// The table lacks q_1024_vec, important_keywords, memory_id and chunk_data,
 	// but the engine or a mapping declares each one. They must reach the insert.
 	// legacy_col is a table column that no mapping declares.
-	columns := map[string]bool{"id": true, "content": true, "docnm": true, "legacy_col": true}
+	columns := columnSet{"id": {}, "content": {}, "docnm": {}, "legacy_col": {}}
 
 	if err := (&Engine{mappingFileName: "infinity_mapping.json"}).dropUndeclaredFields("ragflow_t_kb", rows, columns); err != nil {
 		t.Fatalf("dropUndeclaredFields: %v", err)
@@ -1044,7 +1043,7 @@ func TestDropUndeclaredFieldsKeepsEveryMappingColumn(t *testing.T) {
 	}
 	before := len(row)
 
-	if err := (&Engine{mappingFileName: "infinity_mapping.json"}).dropUndeclaredFields("ragflow_t_kb", []map[string]interface{}{row}, map[string]bool{}); err != nil {
+	if err := (&Engine{mappingFileName: "infinity_mapping.json"}).dropUndeclaredFields("ragflow_t_kb", []map[string]interface{}{row}, columnSet{}); err != nil {
 		t.Fatalf("dropUndeclaredFields: %v", err)
 	}
 	if len(row) != before {
@@ -1056,12 +1055,12 @@ func TestDropUndeclaredFieldsFailsWhenMappingIsMissing(t *testing.T) {
 	engine := &Engine{mappingFileName: "no_such_mapping.json"}
 
 	allColumns := []map[string]interface{}{{"id": "c1"}}
-	if err := engine.dropUndeclaredFields("ragflow_t_kb", allColumns, map[string]bool{"id": true}); err != nil {
+	if err := engine.dropUndeclaredFields("ragflow_t_kb", allColumns, columnSet{"id": {}}); err != nil {
 		t.Fatalf("a row with only table columns must not read the mapping: %v", err)
 	}
 
 	unknown := []map[string]interface{}{{"id": "c1", "slide_number": 2}}
-	if err := engine.dropUndeclaredFields("ragflow_t_kb", unknown, map[string]bool{"id": true}); err == nil {
+	if err := engine.dropUndeclaredFields("ragflow_t_kb", unknown, columnSet{"id": {}}); err == nil {
 		t.Fatal("expected an error when the mapping file cannot be read")
 	}
 	if _, ok := unknown[0]["slide_number"]; !ok {
@@ -1203,7 +1202,7 @@ func (orderedTagWeights) MarshalJSON() ([]byte, error) {
 // Infinity's rankfeatures analyzer can invert: a root object is rejected with
 // INCORRECT_TYPE, an array of single-key objects is not (#22454).
 func TestTransformChunkFieldsWritesTagFeaturesAsSingleKeyObjects(t *testing.T) {
-	row := mustTransformChunkFields(t, map[string]interface{}{"tag_feas": orderedTagWeights{}}, nil)
+	row := mustTransformChunkFields(t, map[string]interface{}{"tag_feas": orderedTagWeights{}})
 
 	text, ok := row["tag_feas"].(string)
 	if !ok {
@@ -1234,7 +1233,7 @@ func TestTransformChunkFieldsKeepsNonNumericTagFeaturesAsTheyWere(t *testing.T) 
 		{"string weight", map[string]interface{}{"finance": "high"}, `{"finance":"high"}`},
 	}
 	for _, tc := range cases {
-		row := mustTransformChunkFields(t, map[string]interface{}{"tag_feas": tc.payload}, nil)
+		row := mustTransformChunkFields(t, map[string]interface{}{"tag_feas": tc.payload})
 		text, ok := row["tag_feas"].(string)
 		if !ok {
 			t.Fatalf("%s: tag_feas stored as %T, want JSON text", tc.name, row["tag_feas"])
@@ -1294,8 +1293,57 @@ func TestRejectInvalidExtraColumn(t *testing.T) {
 		}
 	}
 	for _, value := range []any{`{"source":1}`, []int{1}, map[string]any{"bad": make(chan int)}} {
-		if _, err := transformChunkFields(map[string]any{"extra": value}, nil); err == nil {
+		if _, err := transformChunkFields(map[string]any{"extra": value}); err == nil {
 			t.Fatalf("accepted invalid extra %T", value)
 		}
+	}
+}
+
+func TestChunkObjectStorageBoundary(t *testing.T) {
+	for _, key := range types.ChunkObjectColumns() {
+		for _, v := range []any{nil, map[string]any(nil), []any{}, "note", 1, true} {
+			if _, err := transformChunkFields(map[string]any{key: v}); err == nil {
+				t.Errorf("accepted %s=%#v on write", key, v)
+			}
+		}
+		for _, v := range []any{nil, "null", []byte("null"), "{}"} {
+			row := map[string]any{key: v}
+			if err := decodeJSONFields(row); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := transformChunkFields(row); err != nil || got[key] != "{}" {
+				t.Errorf("clear %q=%#v round trip: %v %v", key, v, got, err)
+			}
+		}
+		for _, v := range []any{"", missingChunkObject, " [] ", []byte("[ ]")} {
+			row := map[string]any{key: v}
+			if err := decodeJSONFields(row); err != nil {
+				t.Error(err)
+			}
+			if _, ok := row[key]; ok {
+				t.Errorf("missing object %q retained: %#v", key, row)
+			}
+		}
+		for _, v := range []any{"note", `"{}"`, "[1]", "true"} {
+			if err := decodeJSONFields(map[string]any{key: v}); err == nil {
+				t.Errorf("accepted stored %s=%v", key, v)
+			}
+		}
+	}
+}
+
+func TestFillMissingChunkVectors(t *testing.T) {
+	columns := columnSet{"id": {Type: "Varchar"}, "q_2_vec": {Type: "Embedding(float,2)"}, "q_3_vec": {Type: "Embedding(float,3)"}}
+	rows := []map[string]any{{"q_2_vec": []float64{0.5, 1}}, {}}
+	columns.fillMissingVectors(rows)
+	if got := rows[0]["q_2_vec"].([]float64); len(got) != 2 || got[0] != 0.5 {
+		t.Fatal(got)
+	}
+	if len(rows[1]["q_2_vec"].([]float64)) != 2 || rows[1]["id"] != nil {
+		t.Fatal(rows)
+	}
+	rows[0]["q_3_vec"].([]float64)[2] = 1
+	if rows[1]["q_3_vec"].([]float64)[2] != 0 {
+		t.Fatal("rows share a vector")
 	}
 }

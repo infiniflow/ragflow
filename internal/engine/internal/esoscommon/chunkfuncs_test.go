@@ -20,14 +20,12 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"testing"
 
 	"ragflow/internal/engine/internal/esoscommon"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
-	"ragflow/internal/utility"
 )
 
 func TestIsASCIILetter(t *testing.T) {
@@ -90,7 +88,7 @@ func TestCopyFields(t *testing.T) {
 func TestChunkExtraTextEncoding(t *testing.T) {
 	row := map[string]any{"extra": map[string]any{"producer": "pdf", "image_refs": []any{}}}
 	for _, input := range []map[string]any{row, {"extra": entity.JSONMap{"producer": "pdf", "image_refs": []any{}}}} {
-		doc, err := esoscommon.CopyChunkFields(input)
+		doc, _, err := esoscommon.CopyChunkFields(input)
 		if err != nil || doc["extra"] != `{"image_refs":[],"producer":"pdf"}` {
 			t.Fatalf("extra = %#v, err = %v", doc["extra"], err)
 		}
@@ -98,7 +96,7 @@ func TestChunkExtraTextEncoding(t *testing.T) {
 	if _, ok := row["extra"].(map[string]any); !ok {
 		t.Fatal("encoding mutated the original chunk")
 	}
-	if _, err := esoscommon.CopyChunkFields(map[string]any{"extra": []any{}}); err == nil {
+	if _, _, err := esoscommon.CopyChunkFields(map[string]any{"extra": []any{}}); err == nil {
 		t.Fatal("non-object extra must fail the write")
 	}
 }
@@ -516,6 +514,11 @@ func TestChunkSourceDecodesStoredExtraOnlyOnRead(t *testing.T) {
 		if !ok || extra["handle"] != json.Number("18446744073709551615") || row["score"] != float64(1) {
 			t.Fatal(row)
 		}
+		row["id"] = "chunk"
+		fields := (esoscommon.ChunkResults{}).GetFields([]map[string]any{row}, []string{"extra"})
+		if got, _ := fields["chunk"]["extra"].(map[string]any); got["handle"] != extra["handle"] {
+			t.Fatalf("projected extra lost the handle: %v", got)
+		}
 	}
 	for _, value := range []string{`{"extra":"{bad"}`, `{"extra":[]}`} {
 		var row esoscommon.ChunkSource
@@ -523,7 +526,7 @@ func TestChunkSourceDecodesStoredExtraOnlyOnRead(t *testing.T) {
 			t.Fatalf("accepted %s", value)
 		}
 	}
-	if _, err := esoscommon.CopyChunkFields(map[string]any{"extra": object}); err == nil {
+	if _, _, err := esoscommon.CopyChunkFields(map[string]any{"extra": object}); err == nil {
 		t.Fatal("accepted text on write")
 	}
 }
@@ -563,7 +566,7 @@ func TestChunkExtraSingleUpdate(t *testing.T) {
 		{map[string]any{}, "{}"},
 		{nil, "{}"},
 	} {
-		fields, err := esoscommon.CopyChunkFields(map[string]any{"extra": tc.value})
+		fields, _, err := esoscommon.CopyChunkFields(map[string]any{"extra": tc.value})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -582,22 +585,96 @@ func TestChunkExtraSingleUpdate(t *testing.T) {
 
 func TestChunkExtraMappings(t *testing.T) {
 	for _, file := range []string{"mapping.json", "os_mapping.json"} {
-		path, err := utility.FindConfFileInProject(file)
+		body, err := esoscommon.BuildIndexTemplate("chunks", "ragflow_*", "", file)
 		if err != nil {
 			t.Fatal(err)
 		}
-		data, err := os.ReadFile(*path)
-		if err != nil {
-			t.Fatal(err)
+		if body.Priority != 1 || body.Template["settings"] == nil {
+			t.Fatalf("%s: expected chunk settings and default priority 1", file)
 		}
-		var config struct {
-			Mappings struct{ Properties map[string]map[string]any }
-		}
-		if err := json.Unmarshal(data, &config); err != nil {
-			t.Fatal(err)
-		}
-		if extra := config.Mappings.Properties["extra"]; extra["type"] != "text" || extra["index"] != false {
+		props := body.Template["mappings"].(map[string]any)["properties"].(map[string]any)
+		if extra, _ := props["extra"].(map[string]any); extra["type"] != "text" || extra["index"] != false {
 			t.Errorf("%s: expected unindexed text, got %v", file, extra)
+		}
+		for _, key := range types.ChunkObjectColumns() {
+			if field, _ := props[key].(map[string]any); field["type"] != "object" || field["enabled"] != false {
+				t.Errorf("%s: %s mapping = %v", file, key, field)
+			}
+		}
+	}
+}
+
+func TestMetadataIndexTemplate(t *testing.T) {
+	body, err := esoscommon.BuildIndexTemplate("metadata", "ragflow_doc_meta_*", "doc_meta_es_mapping.json", "mapping.json", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mapping := body.Template["mappings"].(map[string]any)
+	if body.Priority != 0 || mapping["dynamic"] != "runtime" {
+		t.Errorf("priority = %d, dynamic = %v", body.Priority, mapping["dynamic"])
+	}
+	props := mapping["properties"].(map[string]any)
+	for _, key := range types.ChunkObjectColumns() {
+		if _, ok := props[key]; ok {
+			t.Errorf("metadata template includes chunk column %q", key)
+		}
+	}
+}
+
+func TestChunkObjectColumns(t *testing.T) {
+	props := esoscommon.DefaultChunkMapping()["mappings"].(map[string]any)["properties"].(map[string]any)
+	for _, key := range types.ChunkObjectColumns() {
+		field, _ := props[key].(map[string]any)
+		if field["type"] != "object" || field["enabled"] != false {
+			t.Errorf("%s mapping = %v", key, field)
+		}
+		var src esoscommon.ChunkSource
+		if err := json.Unmarshal([]byte(`{"`+key+`":{"id":18446744073709551615}}`), &src); err != nil {
+			t.Fatal(err)
+		}
+		if v := src[key].(map[string]any)["id"]; v != json.Number("18446744073709551615") {
+			t.Errorf("%s.id = %v", key, v)
+		}
+		src["id"] = "chunk"
+		projected := (esoscommon.ChunkResults{}).GetFields([]map[string]any{src}, []string{key})
+		if obj, _ := projected["chunk"][key].(map[string]any); obj["id"] != json.Number("18446744073709551615") {
+			t.Errorf("projected %s = %#v", key, projected)
+		}
+		for _, query := range []map[string]any{nil, {"match_all": map[string]any{}}} {
+			body, err := esoscommon.ChunkUpdate(map[string]any{key: map[string]any{}}, query)
+			if err != nil || !strings.Contains(string(body), `"replace":["`+key+`"]`) {
+				t.Errorf("%s replacement: %s %v", key, body, err)
+			}
+		}
+	}
+}
+
+func TestChunkObjectWriteContract(t *testing.T) {
+	for _, key := range types.ChunkObjectColumns() {
+		for _, v := range []any{nil, map[string]any(nil), []any{1}, "note", json.RawMessage("null"), json.RawMessage("{"), 7, true} {
+			if _, _, err := esoscommon.CopyChunkFields(map[string]any{key: v}); err == nil {
+				t.Errorf("accepted %s=%#v", key, v)
+			}
+		}
+		for _, raw := range []string{`"note"`, `"{}"`, `[]`, `1`} {
+			var src esoscommon.ChunkSource
+			if err := json.Unmarshal([]byte(`{"`+key+`":`+raw+`}`), &src); err == nil {
+				t.Errorf("accepted source %s=%s", key, raw)
+			}
+		}
+		var src esoscommon.ChunkSource
+		if err := json.Unmarshal([]byte(`{"`+key+`":null}`), &src); err != nil {
+			t.Fatal(err)
+		}
+		if obj, _ := src[key].(map[string]any); obj == nil || len(obj) != 0 {
+			t.Errorf("clear lost: %#v", src)
+		}
+		for _, q := range []map[string]any{nil, {"match_all": map[string]any{}}} {
+			for _, v := range []any{nil, map[string]any(nil), "bad", []any{}} {
+				if _, err := esoscommon.ChunkUpdate(map[string]any{key: v, "available_int": 1}, q); err == nil {
+					t.Errorf("accepted invalid %q update %#v byQuery=%v", key, v, q != nil)
+				}
+			}
 		}
 	}
 }

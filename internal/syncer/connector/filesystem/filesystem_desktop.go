@@ -187,15 +187,15 @@ func (c *FilesystemConnector) OpenSync(ctx context.Context, request syncerconnec
 		emitted = append(emitted, entry)
 		totalBytes += entry.size
 	}
-	start := 0
-	if request.Resume != nil {
-		cursor := request.Resume.Cursor
-		start = sort.Search(len(emitted), func(i int) bool { return emitted[i].rel > cursor })
-	}
+	// Always enumerate from the start of the sorted snapshot. The scan above has
+	// already walked every file, so skipping ahead to a checkpoint cursor saves
+	// almost nothing — and a retry after a mid-run failure would otherwise miss
+	// files created behind the cursor until the next full sync cycle. Unchanged
+	// documents are cheaply skipped by the sink's fingerprint check.
 	return &filesystemSyncSession{
 		connector:  c,
 		emitted:    emitted,
-		index:      start,
+		index:      0,
 		totalBytes: totalBytes,
 		importMode: request.ImportMode,
 	}, nil
