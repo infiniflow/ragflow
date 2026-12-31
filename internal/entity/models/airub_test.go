@@ -53,8 +53,7 @@ func TestAirubOutputLimitPayload(t *testing.T) {
 	for i, tc := range cases {
 		for _, stream := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%d_%s_stream_%t", i, tc.model, stream), func(t *testing.T) {
-				gateway := newCompatibleGateway(t)
-				body := gateway.sentChatBody(t, airubSpec.driver(gateway.URL), tc.model, tc.cfg, stream)
+				body := newCompatibleGateway(t, airubSpec).sentChatBody(t, tc.model, tc.cfg, stream)
 				if body["max_tokens"] != tc.maxTokens || body["max_completion_tokens"] != tc.completionTokens {
 					t.Errorf("max_tokens=%v max_completion_tokens=%v, want %v and %v",
 						body["max_tokens"], body["max_completion_tokens"], tc.maxTokens, tc.completionTokens)

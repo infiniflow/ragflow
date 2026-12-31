@@ -421,8 +421,7 @@ func TestMemoryRecoveryElasticsearchWriteEntryPoints(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	db := rawEngineTestDB(t, tenant)
-	auth := serviceTestContext(t, tenant, tenant)
+	db, auth := rawEngineTestDB(t, tenant)
 	for _, entry := range []string{"http", "agent"} {
 		t.Run(entry, func(t *testing.T) {
 			memory := entity.Memory{ID: entry, Name: entry, UserID: tenant, TenantID: tenant, MemoryType: dao.MemoryTypeRaw,
@@ -470,7 +469,8 @@ func TestMemoryRecoveryElasticsearchWriteEntryPoints(t *testing.T) {
 	}
 }
 
-func rawEngineTestDB(t *testing.T, tenant string) *gorm.DB {
+func rawEngineTestDB(t *testing.T, tenant string) (*gorm.DB, context.Context) {
+	t.Helper()
 	setupMemoryMessageTestDB(t)
 	db := dao.DB
 	t.Setenv("ALLOW_ANY_HOST", "1")
@@ -492,7 +492,7 @@ func rawEngineTestDB(t *testing.T, tenant string) *gorm.DB {
 			t.Fatal(err)
 		}
 	}
-	return db
+	return db, serviceTestContext(t, tenant, tenant)
 }
 
 func TestMemoryRawEngine(t *testing.T) {
@@ -521,7 +521,7 @@ func TestMemoryRawEngine(t *testing.T) {
 			tenant := fmt.Sprintf("rawtest%d", time.Now().UnixNano())
 			index := MemoryIndexName(tenant)
 			const id = "rawtest"
-			db := rawEngineTestDB(t, tenant)
+			db, auth := rawEngineTestDB(t, tenant)
 			mem := entity.Memory{ID: id, Name: id, TenantID: tenant, UserID: tenant, MemoryType: dao.MemoryTypeRaw | dao.MemoryTypeFacts, EmbdID: "recovery-embedding", StorageType: "table", Permissions: "me", ForgettingPolicy: "FIFO"}
 			if err := db.Create(&mem).Error; err != nil {
 				t.Fatal(err)
@@ -603,7 +603,6 @@ func TestMemoryRawEngine(t *testing.T) {
 				}
 				time.Sleep(200 * time.Millisecond)
 			}
-			auth := serviceTestContext(t, tenant, tenant)
 			// Explicit and automatic raw-only recall should find the same source under a fixed scope.
 			for _, session := range []string{"s", "different"} {
 				explicit := MemorySearchRequest{MemoryIDs: []string{id}, Types: []string{"raw"}, SessionID: session, AgentID: "agent", UserID: "user", Limit: 5}

@@ -30,6 +30,7 @@ import (
 	syncerconnector "ragflow/internal/syncer/connector"
 	connectormock "ragflow/internal/syncer/connector/mock"
 	"ragflow/internal/testutil"
+	"ragflow/internal/transaction"
 	"strings"
 	"sync"
 	"testing"
@@ -2634,7 +2635,7 @@ func TestWebDAVResumedOlderTaskKeepsFreshScanRetry(t *testing.T) {
 		t.Fatalf("seed task-c retry set: %v", err)
 	}
 
-	if err := dao.NewConnectorDAO().ResumeFailedSyncTask(t.Context(), db, "conn-1", "kb-1", "task-a"); err != nil {
+	if err := transaction.ResumeFailedSyncTask(t.Context(), db, "conn-1", "kb-1", "task-a"); err != nil {
 		t.Fatalf("resume failed task: %v", err)
 	}
 	taskDAO := dao.NewSyncTaskDAO(db)

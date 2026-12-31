@@ -179,6 +179,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **AstraFlow** | Multi-provider aggregator |
 | **Avian** | Multi-provider aggregator |
 | **Baidu (Qianwen)** | Ernie + third-party models |
+| **BeatAPI** | Anthropic Messages for Claude and OpenAI Chat Completions for GPT, Gemini, DeepSeek, Grok, GLM, Kimi and Qwen |
 | **BF16** | OpenAI-compatible API (prompts and completions are not stored) for 1M-context uncensored open-weight models (DeepSeek V4.1 Flash, GLM-5.3, Kimi K3.1 Pro, Qwen4 35B-A3B) |
 | **cheapaimodel** | OpenAI-compatible gateway for open-weight models (DeepSeek, GLM, Kimi) plus Grok |
 | **CloudGPU** | GPU cloud with an OpenAI-compatible inference API for open models |
@@ -187,6 +188,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **DeepInfra** | Open-source model hosting |
 | **Demon Route** | OpenAI-compatible router |
 | **EmpirioLabs AI** | AI inference provider |
+| **Flatkey** | AI infrastructure platform with one API key for image, video and text models; RAGFlow uses the text models and TypeSafe's Jev decision model |
 | **FuturMix** | Multi-provider aggregator |
 | **GiteeAI** | Chinese aggregator |
 | **GreenNode** | VNG Cloud model-as-a-service: OpenAI-compatible chat, embedding and rerank for self-hosted (GLM, Qwen, Gemma) and third-party (DeepSeek, MiniMax, Kimi, Claude, GPT, etc.) models, with a 10 requests/minute default account limit |

@@ -154,6 +154,8 @@ export type ISetDefaultModelRequestBody =
  * Fields match the backend's available-model descriptor.
  */
 export interface IProviderModelItem {
+  /** The live request failed and the server returned the bundled catalog. */
+  catalog_fallback?: boolean;
   name: string;
   max_tokens: number;
   model_types: string[];

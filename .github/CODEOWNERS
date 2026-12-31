@@ -93,6 +93,7 @@
 /internal/ingestion/registry/ @6ba3i
 /internal/mcp/ @6ba3i
 /internal/mcp/client/ @6ba3i
+/internal/migration/ @wangq8
 /internal/modelcontext/ @buua436
 /internal/observability/ @yuzhichang
 /internal/parser/ @yuzhichang

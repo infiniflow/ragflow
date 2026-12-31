@@ -27,6 +27,19 @@ import (
 	"ragflow/internal/parser/parser"
 )
 
+func invokeGeneralChunker(t *testing.T, input map[string]any) map[string]any {
+	t.Helper()
+	component, err := NewGeneralChunker(map[string]any{"chunk_token_size": 512})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := component.Invoke(t.Context(), nil, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
 func TestGeneralChunkerPreservesRetrievalHandbookTables(t *testing.T) {
 	data, err := os.ReadFile("testdata/tables/retrieval_md_20_ret.md")
 	if err != nil {
@@ -48,16 +61,9 @@ func TestGeneralChunkerPreservesRetrievalHandbookTables(t *testing.T) {
 	if err := json.Unmarshal(wire, &items); err != nil {
 		t.Fatal(err)
 	}
-	component, err := NewGeneralChunker(map[string]any{"chunk_token_size": 512})
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := component.Invoke(t.Context(), nil, map[string]any{
+	out := invokeGeneralChunker(t, map[string]any{
 		"name": "retrieval_md_20_ret.md", "file_type": "md", "output_format": "json", "json": items,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	tables := 0
 	metadataCopies := 0
 	for _, chunk := range outputChunks(t, out) {
@@ -111,14 +117,7 @@ func TestGeneralChunkerPreservesEPUBParagraphBoundaries(t *testing.T) {
 	if parsed.Err != nil {
 		t.Fatal(parsed.Err)
 	}
-	component, err := NewGeneralChunker(map[string]any{"chunk_token_size": 512})
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := component.Invoke(t.Context(), nil, map[string]any{"name": "book.epub", "output_format": "json", "json": parsed.JSON})
-	if err != nil {
-		t.Fatal(err)
-	}
+	out := invokeGeneralChunker(t, map[string]any{"name": "book.epub", "output_format": "json", "json": parsed.JSON})
 	chunks := outputChunks(t, out)
 	if len(chunks) != 3 {
 		t.Fatalf("chunks=%#v", chunks)
