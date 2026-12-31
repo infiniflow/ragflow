@@ -716,8 +716,9 @@ func evalNumberOp(variable any, op string, value any) (bool, error) {
 	if !ok && !isNilOp(op) {
 		return false, fmt.Errorf("invalid operator: %s (number variable, non-numeric value)", op)
 	}
-	// Distinct checkpoint IDs can round to the same float64 from 2^53 on.
-	// In that case compare the exact ordering sign against zero.
+	// Distinct integers from 2^53 on can round to the same float64.
+	// When that happens, compare their exact decimal/integer values
+	// instead (json.Number, int64, and numeric strings all keep digits).
 	if n == cmp && math.Abs(n) >= 1<<53 {
 		n, cmp = float64(loopNumberTieBreak(variable, value)), 0
 	}
@@ -742,21 +743,48 @@ func evalNumberOp(variable any, op string, value any) (bool, error) {
 	return false, fmt.Errorf("invalid operator: %s (number variable)", op)
 }
 
+// maxExactLoopLiteral bounds the cost of exact rational parsing for
+// loop condition operands. Longer literals keep the float64 comparison.
+const maxExactLoopLiteral = 512
+
+// loopNumberTieBreak returns the exact ordering of two numeric operands
+// whose float64 values already collided. Unlike the earlier json.Number-
+// only path, native int64 values and decimal string constants also keep
+// their full digits — the same class of ID Switch already compares
+// exactly after #24485.
 func loopNumberTieBreak(a, b any) int {
-	_, aPreserved := a.(json.Number)
-	_, bPreserved := b.(json.Number)
-	if !aPreserved && !bPreserved {
-		return 0
-	}
-	ar, br := runtime.ExactNumberRatio(a), runtime.ExactNumberRatio(b)
-	// Numeric conditions also accept strings validated by common.ToFloat.
-	if text, ok := b.(string); ok {
-		br, _ = new(big.Rat).SetString(strings.TrimSpace(text))
-	}
+	ar, br := exactLoopNumber(a), exactLoopNumber(b)
 	if ar == nil || br == nil {
 		return 0
 	}
 	return ar.Cmp(br)
+}
+
+// exactLoopNumber returns the exact value of a loop condition operand.
+// Decimal strings and json.Number keep every digit; native integer kinds
+// go through runtime.ExactNumberRatio. It returns nil when the value
+// cannot be represented exactly, so the caller keeps the float64 result.
+func exactLoopNumber(v any) *big.Rat {
+	switch x := v.(type) {
+	case string:
+		text := strings.TrimSpace(x)
+		if len(text) > maxExactLoopLiteral {
+			return nil
+		}
+		ratio, ok := new(big.Rat).SetString(text)
+		if !ok {
+			return nil
+		}
+		return ratio
+	case json.Number:
+		if len(x) > maxExactLoopLiteral {
+			return nil
+		}
+		return runtime.ExactNumberRatio(x)
+	case uint64:
+		return new(big.Rat).SetUint64(x)
+	}
+	return runtime.ExactNumberRatio(v)
 }
 
 func evalDictOp(m map[string]any, op string, _ any) (bool, error) {
