@@ -71,7 +71,7 @@ func TestSnapTextBoundary(t *testing.T) {
 		{"outside column", 120, 130, 60, -1, 15, 60},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := snapTextBoundary(page, tc.x0, tc.x1, tc.y, tc.direction, tc.radius)
+			got := snapTextBoundary(page, tc.x0, tc.x1, tc.y, tc.direction, tc.radius, true)
 			if got != tc.want {
 				t.Fatalf("boundary = %d, want %d", got, tc.want)
 			}
@@ -198,8 +198,8 @@ func TestCropTextSectionPositionsKeepsColumnsSeparate(t *testing.T) {
 
 func TestCropTextSectionPositionsLimitedRejectsOversizedStitchBeforeCopy(t *testing.T) {
 	page := &accessCountingImage{bounds: image.Rect(0, 0, 400, 400)}
-	positions := []TextRegion{{Position: pdf.Position{PageNumbers: []int{0}, Left: 0, Right: 200, Top: 0, Bottom: 100}}}
-	got := CropTextSectionRaster(positions, map[int]image.Image{0: page}, 1, 5_000)
+	region := TextRegion{Position: pdf.Position{PageNumbers: []int{0}, Right: 200, Bottom: 100}}
+	got := CropTextSectionRaster([]TextCrop{region.PixelCrop(1, page.Bounds())}, map[int]image.Image{0: page}, 5_000)
 	if got != nil {
 		t.Fatalf("limited text crop = %v, want nil when stitched pixels exceed limit", got.Bounds())
 	}

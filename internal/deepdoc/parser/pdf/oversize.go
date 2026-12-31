@@ -94,7 +94,7 @@ const (
 
 // CropLargePage renders only the referenced rectangles for oversized pages.
 // Only (nil, nil) permits full-page rendering. Never return a partial figure.
-func CropLargePage(engine pdf.PDFEngine, positions []pdf.Position, text bool) (image.Image, error) {
+func CropLargePage(engine pdf.PDFEngine, positions []pdf.Position, text []util.TextRegion) (image.Image, error) {
 	renderer, ok := engine.(regionRenderer)
 	if !ok {
 		return nil, nil
@@ -113,10 +113,19 @@ func CropLargePage(engine pdf.PDFEngine, positions []pdf.Position, text bool) (i
 	if !large {
 		return nil, nil
 	}
+	// The source positions identify the pages. Only the merged text regions
+	// need a local render, even if several source boxes shared one region.
+	if text != nil {
+		positions = make([]pdf.Position, len(text))
+		for i, r := range text {
+			positions[i] = r.Position
+		}
+	}
+	var crops []util.TextCrop
 	var local []pdf.Position
 	pages := map[int]image.Image{}
 	budget := 16_000_000
-	for _, pos := range positions {
+	for i, pos := range positions {
 		for _, pn := range pos.PageNumbers {
 			w, h, _ := oversized(engine, pn)
 			x0, y0 := max(0., pos.Left), max(0., pos.Top)
@@ -124,8 +133,18 @@ func CropLargePage(engine pdf.PDFEngine, positions []pdf.Position, text bool) (i
 			if !(x1 > x0 && y1 > y0) {
 				return nil, fmt.Errorf("invalid PDF crop on page %d", pn+1)
 			}
-			scale := min(float64(pdf.DlaScale), 4096/max(x1-x0, y1-y0))
+			height := y1 - y0
+			if text != nil {
+				height += 2 * util.TextBoundaryRadius
+			}
+			scale := min(float64(pdf.DlaScale), 4096/max(x1-x0, height))
 			clip := image.Rect(int(x0*scale), int(y0*scale), int(math.Ceil(x1*scale)), int(math.Ceil(y1*scale)))
+			var crop util.TextCrop
+			if text != nil {
+				bounds := image.Rect(0, 0, int(math.Round(w*scale)), int(math.Round(h*scale)))
+				crop = text[i].PixelCrop(scale, bounds)
+				clip = crop.Window
+			}
 			if clip.Empty() || clip.Dx() > 4098 || clip.Dy() > 4098 {
 				return nil, fmt.Errorf("invalid PDF crop size on page %d", pn+1)
 			}
@@ -145,16 +164,19 @@ func CropLargePage(engine pdf.PDFEngine, positions []pdf.Position, text bool) (i
 			}
 			k := len(pages)
 			pages[k] = im
-			local = append(local, pdf.Position{PageNumbers: []int{k}, Right: float64(im.Bounds().Dx()), Bottom: float64(im.Bounds().Dy())})
+			if text != nil {
+				crop.Page = k
+				crop.Body = crop.Body.Sub(clip.Min)
+				crop.Window = im.Bounds()
+				crops = append(crops, crop)
+			} else {
+				local = append(local, pdf.Position{PageNumbers: []int{k}, Right: float64(im.Bounds().Dx()), Bottom: float64(im.Bounds().Dy())})
+			}
 		}
 	}
 	var raster image.Image
-	if text {
-		regions := make([]util.TextRegion, len(local))
-		for i, pos := range local {
-			regions[i].Position = pos
-		}
-		raster = util.CropTextSectionRaster(regions, pages, 1, MaxCropPixels)
+	if text != nil {
+		raster = util.CropTextSectionRaster(crops, pages, MaxCropPixels)
 	} else {
 		raster = util.CropMediaSectionRaster(local, pages, 1)
 	}

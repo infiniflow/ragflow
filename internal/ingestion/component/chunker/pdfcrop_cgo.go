@@ -218,13 +218,9 @@ func cropImageChunks(ctx context.Context, engine deepdoctype.PDFEngine, chunks [
 			var text []util.TextRegion
 			if !isMediaChunk(out[chunkIdx]) {
 				text = textPreviewRegions(positions, pageBoxes, chunkIdx)
-				positions = positions[:0]
-				for _, r := range text {
-					positions = append(positions, r.Position)
-				}
 			}
 			var img string
-			if raster, err := deepdocpdf.CropLargePage(engine, positions, text != nil); err != nil {
+			if raster, err := deepdocpdf.CropLargePage(engine, positions, text); err != nil {
 				common.WarnCtx(ctx, "PDF preview crop failed", zap.Int("chunk", chunkIdx), zap.Error(err))
 				return
 			} else if raster != nil {
@@ -345,7 +341,10 @@ func cropPositions(ck schema.ChunkDoc) []deepdoctype.Position {
 	media := isMediaChunk(ck)
 	var out []deepdoctype.Position
 	for _, raw := range []json.RawMessage{ck.PDFPositions, ck.Positions} {
-		rows, _ := decodePositionRows(raw)
+		rows, complete := decodePositionRows(raw)
+		if !complete {
+			continue
+		}
 		for _, p := range util.PositionsFromMatrix(rows) {
 			p.PageNumbers = slices.DeleteFunc(p.PageNumbers, func(pn int) bool { return pn < 0 })
 			if len(p.PageNumbers) > 0 && p.Right > p.Left && (p.Bottom > p.Top || !media && len(p.PageNumbers) > 1) {

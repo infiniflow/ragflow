@@ -77,6 +77,9 @@ func indexPreviewPositions(chunks []schema.ChunkDoc) ([][]pdf.Position, map[int]
 			}
 		}
 		var boxes []pdf.Position
+		// The two text fields can encode the same page as either 1 or [1].
+		// Deduplicate after splitting page spans, before building either index.
+		seen := make(map[[5]float64]bool)
 		for n, p := range raw {
 			for j, pn := range p.PageNumbers {
 				b := p
@@ -86,6 +89,13 @@ func indexPreviewPositions(chunks []schema.ChunkDoc) ([][]pdf.Position, map[int]
 				}
 				if j+1 < len(p.PageNumbers) {
 					b.Bottom = math.MaxFloat64
+				}
+				if !media && n < body {
+					key := [5]float64{float64(pn), b.Left, b.Right, b.Top, b.Bottom}
+					if seen[key] {
+						continue
+					}
+					seen[key] = true
 				}
 				pages[pn] = append(pages[pn], previewBox{b, i, media || n >= body})
 				if !media {
@@ -153,19 +163,18 @@ func textPreviewRegions(positions []pdf.Position, pages map[int][]previewBox, ow
 func padTextRegion(r pdf.Position, page []previewBox, owner int) util.TextRegion {
 	const margin = 4
 	p := util.TextRegion{Position: r, MaxBottom: math.MaxFloat64}
-	left, right := r.Left, r.Right
-	room := (r.Right - r.Left) / 10
-	p.Left, p.Right = max(0, r.Left-room-margin), r.Right+room+margin
+	sideMargin := func(b pdf.Position) float64 { return (b.Right-b.Left)/10 + margin }
+	room := sideMargin(r)
+	p.Left, p.Right = max(0, r.Left-room), r.Right+room
 	p.Top, p.Bottom = max(0, r.Top-margin), r.Bottom+margin
 	for _, b := range page {
-		left, right = min(left, b.Left), max(right, b.Right)
-		// A neighboring side-by-side region must keep its own horizontal gap.
+		// Keep the gap between adjacent boxes if their margins would overlap.
 		if b.Top < r.Bottom && b.Bottom > r.Top {
-			if b.Right <= r.Left {
+			if b.Right <= r.Left && b.Right+sideMargin(b.Position) >= p.Left {
 				p.Left = r.Left
 				continue
 			}
-			if b.Left >= r.Right {
+			if b.Left >= r.Right && b.Left-sideMargin(b.Position) <= p.Right {
 				p.Right = r.Right
 				continue
 			}
@@ -189,6 +198,5 @@ func padTextRegion(r pdf.Position, page []previewBox, owner int) util.TextRegion
 			return util.TextRegion{Position: r, MinTop: r.Top, MaxBottom: r.Bottom}
 		}
 	}
-	p.Left, p.Right = max(left-margin, p.Left), min(right+margin, p.Right)
 	return p
 }

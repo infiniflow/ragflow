@@ -30,41 +30,69 @@ type TextRegion struct {
 	MinTop, MaxBottom float64
 }
 
-// CropTextSectionPositions encodes the regions in their planned order.
-func CropTextSectionPositions(regions []TextRegion, pages map[int]image.Image, zoom float64) string {
-	return encodeCroppedImage(CropTextSectionRaster(regions, pages, zoom, defaultMaxChunkCropPixels))
+// TextBoundaryRadius is the maximum vertical search distance in PDF points.
+const TextBoundaryRadius = 12
+
+// TextCrop separates the requested pixels from the extra rows the renderer
+// needs to find a complete line. Each region can have a different scale.
+type TextCrop struct {
+	Page            int
+	Body, Window    image.Rectangle
+	atTop, atBottom bool
 }
 
-// CropTextSectionRaster keeps the regions separate even if their margins
-// touch. Joining them here could reintroduce content excluded by the chunker.
-func CropTextSectionRaster(regions []TextRegion, pages map[int]image.Image, zoom float64, maxPixels int64) image.Image {
-	if zoom <= 0 || math.IsNaN(zoom) || math.IsInf(zoom, 0) {
-		return nil
+// PixelCrop limits the search to 12 PDF points and the neighboring content.
+func (r TextRegion) PixelCrop(scale float64, bounds image.Rectangle) TextCrop {
+	if len(r.PageNumbers) != 1 {
+		return TextCrop{}
 	}
-	plan := &sectionRasterPlan{textPreview: true}
-	radius := int(math.Ceil(12 * zoom))
+	body := image.Rectangle{
+		Min: image.Pt(int(r.Left*scale), int(r.Top*scale)),
+		Max: image.Pt(int(min(float64(bounds.Max.X), r.Right*scale)), int(min(float64(bounds.Max.Y), r.Bottom*scale))),
+	}.Intersect(bounds)
+	window := body
+	radius := int(math.Ceil(TextBoundaryRadius * scale))
+	window.Min.Y = max(bounds.Min.Y, int(r.MinTop*scale), body.Min.Y-radius)
+	window.Max.Y = min(bounds.Max.Y, body.Max.Y+radius)
+	if r.MaxBottom > 0 {
+		window.Max.Y = int(min(float64(window.Max.Y), r.MaxBottom*scale))
+	}
+	return TextCrop{
+		Page: r.PageNumbers[0], Body: body, Window: window,
+		atTop: window.Min.Y == bounds.Min.Y, atBottom: window.Max.Y == bounds.Max.Y,
+	}
+}
+
+// CropTextSectionPositions encodes the regions in their planned order.
+func CropTextSectionPositions(regions []TextRegion, pages map[int]image.Image, zoom float64) string {
+	if zoom <= 0 || math.IsNaN(zoom) || math.IsInf(zoom, 0) {
+		return ""
+	}
+	crops := make([]TextCrop, 0, len(regions))
 	for _, r := range regions {
 		if len(r.PageNumbers) != 1 {
 			continue
 		}
-		page := r.PageNumbers[0]
-		img := pages[page]
-		if img == nil {
+		if img := pages[r.PageNumbers[0]]; img != nil {
+			crops = append(crops, r.PixelCrop(zoom, img.Bounds()))
+		}
+	}
+	return encodeCroppedImage(CropTextSectionRaster(crops, pages, defaultMaxChunkCropPixels))
+}
+
+// CropTextSectionRaster keeps the regions separate even if their margins
+// touch. Joining them here could reintroduce content excluded by the chunker.
+func CropTextSectionRaster(crops []TextCrop, pages map[int]image.Image, maxPixels int64) image.Image {
+	plan := &sectionRasterPlan{textPreview: true}
+	for _, c := range crops {
+		img := pages[c.Page]
+		if img == nil || c.Body.Empty() {
 			continue
 		}
-		b := img.Bounds()
-		x0, y0 := max(b.Min.X, int(r.Left*zoom)), max(b.Min.Y, int(r.Top*zoom))
-		x1, y1 := int(min(float64(b.Max.X), r.Right*zoom)), int(min(float64(b.Max.Y), r.Bottom*zoom))
-		if x1 <= x0 || y1 <= y0 {
-			continue
-		}
-		above, below := min(radius, y0-int(r.MinTop*zoom)), radius
-		if r.MaxBottom > 0 {
-			below = min(below, int(min(float64(b.Max.Y), r.MaxBottom*zoom))-y1)
-		}
-		y0 = snapTextBoundary(img, x0, x1, y0, -1, above)
-		y1 = snapTextBoundary(img, x0, x1, y1, 1, below)
-		plan.addCrop(page, x0, y0, x1, y1, false)
+		b := c.Body
+		y0 := snapTextBoundary(img, b.Min.X, b.Max.X, b.Min.Y, -1, b.Min.Y-c.Window.Min.Y, c.atTop)
+		y1 := snapTextBoundary(img, b.Min.X, b.Max.X, b.Max.Y, 1, c.Window.Max.Y-b.Max.Y, c.atBottom)
+		plan.addCrop(c.Page, b.Min.X, y0, b.Max.X, y1, false)
 	}
 	if !measureSectionRasterPlan(plan, pages) || rasterPlanExceedsLimit(plan, maxPixels) {
 		return nil
@@ -74,7 +102,7 @@ func CropTextSectionRaster(regions []TextRegion, pages map[int]image.Image, zoom
 
 // snapTextBoundary moves a cut outward to a nearby pair of clear rows. It
 // leaves safe, out-of-page, and unresolvable boundaries alone.
-func snapTextBoundary(img image.Image, x0, x1, y, direction, radius int) int {
+func snapTextBoundary(img image.Image, x0, x1, y, direction, radius int, pageEdge bool) int {
 	b := img.Bounds()
 	x0, x1 = max(x0, b.Min.X), min(x1, b.Max.X)
 	if radius <= 0 || x0 >= x1 || y <= b.Min.Y || y >= b.Max.Y {
@@ -98,7 +126,14 @@ func snapTextBoundary(img image.Image, x0, x1, y, direction, radius int) int {
 	}
 	for distance := 1; distance <= radius; distance++ {
 		candidate := y + direction*distance
-		if candidate == b.Min.Y || candidate == b.Max.Y || blank(candidate-1) && blank(candidate) {
+		if candidate == b.Min.Y || candidate == b.Max.Y {
+			// A local render can end in the middle of the same line.
+			if pageEdge {
+				return candidate
+			}
+			return y
+		}
+		if blank(candidate-1) && blank(candidate) {
 			return candidate
 		}
 	}
