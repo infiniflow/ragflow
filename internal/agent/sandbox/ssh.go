@@ -790,7 +790,7 @@ func (p *SSHProvider) collectArtifacts(ctx context.Context, client *ssh.Client, 
 			if err != nil {
 				return nil, err
 			}
-			out = append(out, sub...)
+			out = append(out, prefixArtifactNames(e.Name, sub)...)
 			continue
 		}
 		if e.Mode&0o170000 != 0o100000 {
@@ -818,6 +818,18 @@ func (p *SSHProvider) collectArtifacts(ctx context.Context, client *ssh.Client, 
 		})
 	}
 	return out, nil
+}
+
+// prefixArtifactNames keeps artifact names relative to the artifacts root:
+// a nested listing names its files relative to its own directory, so
+// a/chart.csv and b/chart.csv would otherwise both come back as chart.csv.
+func prefixArtifactNames(dir string, artifacts []map[string]any) []map[string]any {
+	for _, a := range artifacts {
+		if name, ok := a["name"].(string); ok {
+			a["name"] = path.Join(dir, name)
+		}
+	}
+	return artifacts
 }
 
 // shq single-quotes a string for POSIX shell inclusion. Embedded

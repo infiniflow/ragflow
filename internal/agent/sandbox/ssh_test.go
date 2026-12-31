@@ -564,3 +564,16 @@ func TestParseRemoteEntriesReadsFileType(t *testing.T) {
 		}
 	}
 }
+
+// TestPrefixArtifactNamesKeepsNestedPaths: files in different artifact
+// subdirectories must keep distinct, root-relative names.
+func TestPrefixArtifactNamesKeepsNestedPaths(t *testing.T) {
+	got := prefixArtifactNames("a", []map[string]any{{"name": "chart.csv"}, {"name": "deep/x.png"}})
+	if got[0]["name"] != "a/chart.csv" || got[1]["name"] != "a/deep/x.png" {
+		t.Fatalf("names = %v, %v", got[0]["name"], got[1]["name"])
+	}
+	nested := prefixArtifactNames("b", prefixArtifactNames("c", []map[string]any{{"name": "chart.csv"}}))
+	if nested[0]["name"] != "b/c/chart.csv" {
+		t.Fatalf("nested name = %v, want b/c/chart.csv", nested[0]["name"])
+	}
+}
