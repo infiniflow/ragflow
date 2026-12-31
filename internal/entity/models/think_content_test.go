@@ -57,6 +57,28 @@ func TestExtractThinkContent(t *testing.T) {
 			wantAnswer:    "answer mentions <think> literally",
 		},
 		{
+			// No closing tag: reasoning stays nil so the handler keeps
+			// whatever reasoning_content the provider sent.
+			name:          "empty completion",
+			content:       "",
+			wantReasoning: nil,
+			wantAnswer:    "",
+		},
+		{
+			// A closing tag is present, so reasoning is non-nil even when
+			// empty.
+			name:          "empty block",
+			content:       "<think></think>",
+			wantReasoning: new(""),
+			wantAnswer:    "",
+		},
+		{
+			name:          "nothing before a bare closing tag",
+			content:       "</think>answer",
+			wantReasoning: new(""),
+			wantAnswer:    "answer",
+		},
+		{
 			name:          "unclosed block is left alone",
 			content:       "<think>still thinking",
 			wantReasoning: nil,
@@ -104,6 +126,44 @@ func TestHandleNonStreamingResponsePrefilledThinkTag(t *testing.T) {
 	}
 	if got := thinkText(resp.ReasonContent); got != "The user asks about an invoice, so this is billing.\n" {
 		t.Fatalf("ReasonContent = %q", got)
+	}
+}
+
+// TestHandleNonStreamingResponseThinkEdgeCases pins the pointer contract the
+// handler gives callers: Answer and ReasonContent are always non-nil, and are
+// empty strings when there is nothing to report.
+func TestHandleNonStreamingResponseThinkEdgeCases(t *testing.T) {
+	tests := []struct {
+		name       string
+		content    string
+		wantAnswer string
+		wantReason string
+	}{
+		{name: "empty completion", content: "", wantAnswer: "", wantReason: ""},
+		{name: "empty block", content: "<think></think>", wantAnswer: "", wantReason: ""},
+		{name: "nothing before a bare closing tag", content: "</think>answer", wantAnswer: "answer", wantReason: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body, err := json.Marshal(map[string]any{
+				"choices": []any{map[string]any{
+					"message": map[string]any{"role": "assistant", "content": tt.content},
+				}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := HandleNonStreamingResponse(context.Background(), body, nil, nil, OpenAIParserConfig)
+			if err != nil {
+				t.Fatalf("HandleNonStreamingResponse: %v", err)
+			}
+			if resp.Answer == nil || *resp.Answer != tt.wantAnswer {
+				t.Fatalf("Answer = %v, want %q", thinkText(resp.Answer), tt.wantAnswer)
+			}
+			if resp.ReasonContent == nil || *resp.ReasonContent != tt.wantReason {
+				t.Fatalf("ReasonContent = %v, want %q", thinkText(resp.ReasonContent), tt.wantReason)
+			}
+		})
 	}
 }
 
