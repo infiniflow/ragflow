@@ -200,6 +200,9 @@ func sameOutboundOrigin(a, b *url.URL) bool {
 
 func outboundOriginPort(u *url.URL) string {
 	if p := u.Port(); p != "" {
+		if n, err := strconv.Atoi(p); err == nil && n > 0 && n <= 65535 {
+			return strconv.Itoa(n)
+		}
 		return p
 	}
 	if strings.EqualFold(u.Scheme, "https") {

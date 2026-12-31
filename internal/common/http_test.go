@@ -534,6 +534,24 @@ func TestCheckSSRFRedirect(t *testing.T) {
 		}
 	})
 
+	t.Run("normalizes equivalent numeric ports and rejects different ports", func(t *testing.T) {
+		t.Setenv(EnvAllowAnyHost, "1")
+		initial, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://127.0.0.1:08080/v1/models", nil)
+		initial.Header.Set("Authorization", "Bearer top-secret")
+		samePort, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://127.0.0.1:8080/v2/models", nil)
+		samePort.Header.Set("Authorization", "Bearer top-secret")
+
+		if err := CheckSSRFRedirect(samePort, []*http.Request{initial}); err != nil {
+			t.Fatalf("equivalent numeric port redirect 08080 -> 8080 failed: %v", err)
+		}
+
+		diffPort, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://127.0.0.1:8081/v2/models", nil)
+		diffPort.Header.Set("Authorization", "Bearer top-secret")
+		if err := CheckSSRFRedirect(diffPort, []*http.Request{initial}); err == nil || !strings.Contains(err.Error(), "refusing redirect") {
+			t.Fatalf("different port redirect 08080 -> 8081 err = %v, want cross-origin redirect refusal", err)
+		}
+	})
+
 	t.Run("blocks redirect to internal address by default", func(t *testing.T) {
 		t.Setenv(EnvAllowAnyHost, "")
 		initial, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://public.example.com/a", nil)
