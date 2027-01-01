@@ -274,16 +274,11 @@ func (a *AI302Model) Rerank(ctx context.Context, modelName *string, request Rera
 		return nil, err
 	}
 
-	var topN int
-	if rerankConfig != nil && rerankConfig.TopN != 0 {
-		topN = rerankConfig.TopN
-	}
-
 	reqBody := map[string]interface{}{
 		"model":     model,
 		"query":     strings.TrimSpace(query),
 		"documents": documents,
-		"top_n":     topN,
+		"top_n":     rerankTopN(rerankConfig, len(documents)),
 	}
 
 	jsonData, err := json.Marshal(reqBody)
