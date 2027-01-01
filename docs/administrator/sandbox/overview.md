@@ -27,7 +27,7 @@ Choose the provider that matches where you want code to run and who should manag
 | [**SSH**](./configure_ssh_and_cloud_providers.md#configure-ssh) | An existing remote Linux host | You already operate a suitable execution server with Python or Node.js and can manage its SSH access and host keys. |
 | [**Aliyun Code Interpreter**](./configure_ssh_and_cloud_providers.md#configure-aliyun-code-interpreter) | Alibaba Cloud Code Interpreter | Your organization uses Alibaba Cloud and wants a managed execution environment. |
 | [**E2B**](./configure_ssh_and_cloud_providers.md#configure-e2b) | E2B cloud sandboxes | You want an externally managed cloud sandbox without operating local Runner containers. |
-| [**Tenki**](./configure_ssh_and_cloud_providers.md#configure-tenki) | A disposable Tenki microVM created for each execution | You want each run to use an isolated, short-lived cloud microVM. |
+| [**Luxor**](./configure_ssh_and_cloud_providers.md#configure-luxor) | A disposable Luxor microVM created for each execution | You want each run to use an isolated, short-lived cloud microVM. |
 | [**UCloud Agent Sandbox**](./configure_ssh_and_cloud_providers.md#configure-ucloud-agent-sandbox) | A disposable UCloud Agent Sandbox | You want a managed cloud sandbox in a supported UCloud region. |
 | [**kosa8**](./configure_ssh_and_cloud_providers.md#configure-kosa8) | A disposable kosa8 microVM, on kosa8 Cloud or your own hosts | You want each run in an isolated microVM with a per-sandbox egress policy, hosted or self-hosted. |
 | [**Agent37**](./configure_ssh_and_cloud_providers.md#configure-agent37) | A disposable Agent37 cloud sandbox created for each execution | You want a managed cloud sandbox that runs Python and JavaScript from one template. |

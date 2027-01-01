@@ -26,7 +26,7 @@
 // shared between commands of a sandbox, so the per-instance working
 // directory and its artifacts directory live there. Artifacts are
 // collected with the files API using the same allowlist and result
-// shape as the local, ssh, tenki and ucloud providers.
+// shape as the local, ssh, Luxor and ucloud providers.
 
 package sandbox
 
@@ -182,7 +182,7 @@ func newKosa8ProviderFromConfig(cfg map[string]any) *Kosa8Provider {
 		baseURL:        strings.TrimRight(strings.TrimSpace(configString(cfg, "base_url")), "/"),
 		pythonTemplate: pythonTemplate,
 		nodeTemplate:   nodeTemplate,
-		// Outbound network is opt-in, as for tenki and ucloud: sandboxed
+		// Outbound network is opt-in, as for Luxor and ucloud: sandboxed
 		// code reaches nothing unless allow_internet is "true".
 		allowInternet:    strings.EqualFold(configString(cfg, "allow_internet"), "true"),
 		timeoutSec:       configInt(cfg, "timeout", kosa8DefaultTimeout),
