@@ -270,6 +270,61 @@ func TestWriteXLSX_CellsStayInTheirColumn(t *testing.T) {
 			want:    [][]string{{"A", "B", "C"}, {"1", "", "3"}},
 		},
 		{
+			name:    "single column with trailing pipes",
+			content: "SKU |\n--- |\nX |\nY |\n",
+			want:    [][]string{{"SKU"}, {"X"}, {"Y"}},
+		},
+		{
+			name:    "short row keeps subsequent rows in the same table",
+			content: "SKU | Amount\n--- | ---\nA | 1\n | 125\nC | 3\nD | 4\n|| 125\n| path\\\n",
+			want:    [][]string{{"SKU", "Amount"}, {"A", "1"}, {"125"}, {"C", "3"}, {"D", "4"}, {"", "125"}, {"path\\"}},
+		},
+		{
+			name:    "inline code at the start of a row",
+			content: "SKU | Amount\n--- | ---\nA | 8\n```B``` | 17\nC | 19\n",
+			want:    [][]string{{"SKU", "Amount"}, {"A", "8"}, {"```B```", "17"}, {"C", "19"}},
+		},
+		{
+			name:    "blockquote ends the table",
+			content: "| SKU | Amount |\n| --- | --- |\n| A | 100 |\n> Note | not a record\n",
+			want:    [][]string{{"SKU", "Amount"}, {"A", "100"}},
+		},
+		{
+			name:    "list ends the table but negative numbers do not",
+			content: "Delta | Price\n--- | ---\n-2 | 10\n- Note | not a record\n",
+			want:    [][]string{{"Delta", "Price"}, {"-2", "10"}},
+		},
+		{
+			name:    "short row without a pipe",
+			content: "SKU | Amount\n--- | ---\nA | 1\nB\nC | 3\nD | 4\n",
+			want:    [][]string{{"SKU", "Amount"}, {"A", "1"}, {"B"}, {"C", "3"}, {"D", "4"}},
+		},
+		{
+			name:    "indented marker before a real table",
+			content: "    ~~~\n\nSKU | Amount\n--- | ---\nQ | 73\n",
+			want:    [][]string{{"SKU", "Amount"}, {"Q", "73"}},
+		},
+		{
+			name:    "separator immediately after the table",
+			content: "SKU | Amount\n--- | ---\nQ | 73\n---\n",
+			want:    [][]string{{"SKU", "Amount"}, {"Q", "73"}},
+		},
+		{
+			name:    "real table after a link definition with indented body",
+			content: "[ref]: /url\nSKU | Amount\n--- | ---\n    X | 25\nY | 35\n",
+			want:    [][]string{{"SKU", "Amount"}, {"X", "25"}, {"Y", "35"}},
+		},
+		{
+			name:    "caption-like header before a row of placeholders",
+			content: "Table Name: Metric | Amount\n--- | ---\n| - | - |\nA | 1",
+			want:    [][]string{{"Table Name: Metric", "Amount"}, {"-", "-"}, {"A", "1"}},
+		},
+		{
+			name:    "data label before a row of placeholders",
+			content: "SKU | Amount\n--- | ---\nDept: Sales | 100\nA | 1\n| - | - |\nB | 2",
+			want:    [][]string{{"SKU", "Amount"}, {"Dept: Sales", "100"}, {"A", "1"}, {"-", "-"}, {"B", "2"}},
+		},
+		{
 			name:    "row of dashes is data",
 			content: "| A | B |\n|-|:-:|\n| - | - |\n| 1 | 2 |\n",
 			want:    [][]string{{"A", "B"}, {"-", "-"}, {"1", "2"}},
@@ -301,5 +356,74 @@ func TestWriteXLSX_CellsStayInTheirColumn(t *testing.T) {
 				t.Errorf("rows = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestWriteXLSX_OptionalOuterPipes(t *testing.T) {
+	content := `## Sales
+
+| SKU | Amount |
+| --- | ---: |
+| A | 100 |
+
+## Refunds
+
+SKU | Amount
+--- | ---:
+B | 125
+
+## Adjustments
+
+| SKU | Amount |
+:--- | ---:
+C | 25`
+	f := openXLSX(t, content)
+	want := []string{"Sales", "Refunds", "Adjustments"}
+	if got := f.GetSheetList(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("sheets = %v, want %v", got, want)
+	}
+	for i, amount := range []string{"100", "125", "25"} {
+		if got, err := f.GetCellValue(want[i], "B2"); err != nil || got != amount {
+			t.Errorf("%s!B2 = %q (%v), want %q", want[i], got, err, amount)
+		}
+	}
+}
+
+func TestWriteXLSX_TitleBetweenAdjacentTables(t *testing.T) {
+	for _, suffix := range []string{"", " | USD"} {
+		content := "Table 1: Sales\n| A | B |\n|---|---|\n| X | 1 |\nTable 2: Costs" + suffix + "\n| C | D |\n|---|---|\n| Y | 2 |"
+		f := openXLSX(t, content)
+		want := []string{"Table 1 Sales", "Table 2 Costs" + suffix}
+		if got := f.GetSheetList(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("sheets = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestWriteXLSX_HeadingWithPipeEndsTable(t *testing.T) {
+	content := "## Sales\n| A | B |\n|---|---|\n| 1 | 2 |\n## East | West\nC | D\n--- | ---\n#123 | 10"
+	f := openXLSX(t, content)
+	if got, err := f.GetCellValue("East | West", "A2"); err != nil || got != "#123" {
+		t.Errorf("second sheet A2 = %q (%v), want #123", got, err)
+	}
+}
+
+func TestWriteXLSX_UnframedTextStaysInDataSheet(t *testing.T) {
+	for _, content := range []string{
+		"alpha | beta\ngamma | delta",
+		"    SKU | Amount\n    --- | ---\n    B | 125",
+		"Intro:\n    SKU | Amount\n    --- | ---\n    B | 125",
+		"Intro:\nSKU | Amount\n\t--- | ---\nB | 125",
+		"[ref]: /url \"description\nSKU | Amount\n--- | ---\nA | 125\n\"\n\nSee [ref].",
+		"SKU | Amount\n--- | --- | ---\nB | 125",
+		"SKU | Name | Amount\n--- |  | ---\nB | C | 125",
+		"~~~use `text`\nSKU | Amount\n--- | ---\nB | 125\n~~~",
+		"```\n    ```\nSKU | Amount\n--- | ---\nA | 999\n```",
+		"```text\nSKU | Amount\n--- | ---\nB | 125\n```",
+	} {
+		f := openXLSX(t, content)
+		if got, err := f.GetCellValue("Data", "A1"); err != nil || got != content {
+			t.Errorf("Data!A1 = %q (%v), want %q", got, err, content)
+		}
 	}
 }
