@@ -44,5 +44,9 @@ it('finds a preset by id', () => {
     url: 'https://mcp.aimlapi.com/mcp',
     server_type: ServerType.StreamableHttp,
   });
+  expect(getMcpServerPreset('taskade')).toMatchObject({
+    url: 'https://www.taskade.com/mcp',
+    server_type: ServerType.StreamableHttp,
+  });
   expect(getMcpServerPreset('unknown')).toBeUndefined();
 });

@@ -43,6 +43,15 @@ export const McpServerPresets: McpServerPreset[] = [
     apiKeyUrl: 'https://aimlapi.com/app/keys',
     icon: 'llm/aimlapi',
   },
+  {
+    id: 'taskade',
+    label: 'Taskade',
+    name: 'taskade',
+    url: 'https://www.taskade.com/mcp',
+    server_type: ServerType.StreamableHttp,
+    apiKeyUrl: 'https://www.taskade.com/settings/api',
+    icon: 'data-source/taskade',
+  },
 ];
 
 export function getMcpServerPreset(id: string) {
