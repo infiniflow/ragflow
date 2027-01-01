@@ -25,6 +25,7 @@ import (
 	"ragflow/internal/entity"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // UserTenantDAO user tenant data access object
@@ -53,6 +54,38 @@ func (dao *UserTenantDAO) GetByID(ctx context.Context, db *gorm.DB, id string) (
 // Update user tenant relationship
 func (dao *UserTenantDAO) Update(ctx context.Context, db *gorm.DB, userTenant *entity.UserTenant) error {
 	return db.WithContext(ctx).Save(userTenant).Error
+}
+
+func decisionDefaultsForInstances(ctx context.Context, db *gorm.DB, tenantID string, instanceIDs []string) *gorm.DB {
+	modelIDs := db.WithContext(ctx).Model(&entity.TenantModel{}).
+		Select("id").Where("instance_id IN ?", instanceIDs)
+	return db.WithContext(ctx).Model(&entity.UserTenant{}).
+		Where("tenant_id = ? AND decision_id IN (?)", tenantID, modelIDs)
+}
+
+// HasJoinedDecisionDefaultForInstances locks every matching membership in the
+// deletion transaction, including invitations, so none can join before cleanup.
+func (dao *UserTenantDAO) HasJoinedDecisionDefaultForInstances(ctx context.Context, db *gorm.DB, tenantID string, instanceIDs []string) (bool, error) {
+	var matches []struct{ Status *string }
+	err := decisionDefaultsForInstances(ctx, db, tenantID, instanceIDs).
+		Clauses(clause.Locking{Strength: "UPDATE"}).
+		Select("status").Order("id").Find(&matches).Error
+	if err != nil {
+		return false, err
+	}
+	for _, match := range matches {
+		if match.Status != nil && *match.Status == entity.TenantMembershipStatusJoined {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// ClearInactiveDecisionDefaultsForInstances prevents a rejoin from restoring a deleted model.
+func (dao *UserTenantDAO) ClearInactiveDecisionDefaultsForInstances(ctx context.Context, db *gorm.DB, tenantID string, instanceIDs []string) error {
+	return decisionDefaultsForInstances(ctx, db, tenantID, instanceIDs).
+		Where("(status <> ? OR status IS NULL)", entity.TenantMembershipStatusJoined).
+		Updates(map[string]any{"decision_id": "", "tenant_decision_id": nil}).Error
 }
 
 // GetByUserID gets active user tenant relationships by user ID with context.
