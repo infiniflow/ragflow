@@ -122,7 +122,9 @@ func NewNatsEngine(host string, port int) *NatsEngine {
 func (n *NatsEngine) Init() error {
 	var err error
 	natsURL := fmt.Sprintf("nats://%s:%d", n.host, n.port)
-	n.nc, err = nats.Connect(natsURL)
+	// The default gives up after 60 attempts (about two minutes) and closes the
+	// connection for good; keep trying so a longer outage heals by itself.
+	n.nc, err = nats.Connect(natsURL, nats.MaxReconnects(-1))
 	if err != nil {
 		return fmt.Errorf("failed to connect to NATS at %s: %w", natsURL, err)
 	}
