@@ -66,7 +66,7 @@ func (s *DocumentService) BatchUpdateDocumentStatus(ctx context.Context, dataset
 	result := make(map[string]interface{}, len(documentIDs))
 	hasError := false
 
-	documents, err := s.documentDAO.GetByIDs(ctx, dao.DB, documentIDs)
+	documents, err := s.documentDAO.GetByIDs(ctx, dao.DB.Select("id", "kb_id", "status", "name", "chunk_num"), documentIDs)
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("failed to fetch documents: %w", err)
 	}
@@ -81,7 +81,7 @@ func (s *DocumentService) BatchUpdateDocumentStatus(ctx context.Context, dataset
 		}
 	}
 	checkWrite := service.PrepareDocumentWriteCheck(ctx, datasetID, inDataset, permission.OperationUpdate, permission.OperationUpdate)
-	accessibleDocuments := make(map[string]*entity.Document, len(documentIDs))
+	authorized := make([]*entity.Document, 0, len(inDataset))
 	var permissionDenied error
 	otherFailures := 0
 	for _, docID := range documentIDs {
@@ -103,9 +103,9 @@ func (s *DocumentService) BatchUpdateDocumentStatus(ctx context.Context, dataset
 			hasError = true
 			continue
 		}
-		accessibleDocuments[docID] = doc
+		authorized = append(authorized, doc)
 	}
-	if len(accessibleDocuments) == 0 {
+	if len(authorized) == 0 {
 		if hasError {
 			if permissionDenied != nil && otherFailures == 0 {
 				code, normalizedErr := permissionresponse.Normalize(permissionDenied)
@@ -120,21 +120,56 @@ func (s *DocumentService) BatchUpdateDocumentStatus(ctx context.Context, dataset
 		return result, common.CodeDataError, fmt.Errorf("dataset not found")
 	}
 
-	// switched collects the documents this call actually moves, so the dataset
-	// timeline records one version for the switch instead of one per document. A
-	// toggle into the status a document already holds is not a change and does not
-	// appear here.
-	switched := make([]DocumentStatusChange, 0, len(accessibleDocuments))
-	for _, docID := range documentIDs {
-		doc, ok := accessibleDocuments[docID]
-		if !ok {
+	if code, err := s.switchDocumentAvailability(ctx, kb, authorized, statusInt, result); err != nil {
+		return result, code, err
+	}
+	if hasError {
+		return result, common.CodeServerError, fmt.Errorf("partial failure: %v", result)
+	}
+	return result, common.CodeSuccess, nil
+}
+
+// switchDocumentAvailability runs after authorization on either endpoint.
+// A batch collects per-document errors and records one version for all changes.
+// A single PATCH passes no result map and returns its validation error directly.
+func (s *DocumentService) switchDocumentAvailability(ctx context.Context, kb *entity.Knowledgebase, documents []*entity.Document, statusInt int, result map[string]interface{}) (common.ErrorCode, error) {
+	datasetID, status := kb.ID, strconv.Itoa(statusInt)
+	documentIDs := make([]string, 0, len(documents))
+	for _, doc := range documents {
+		if doc == nil || doc.ID == "" || doc.KbID != datasetID {
+			return common.CodeDataError, errors.New("Document not found in this dataset.")
+		}
+		documentIDs = append(documentIDs, doc.ID)
+	}
+	if s.ingestionTaskDAO == nil {
+		return common.CodeServerError, errors.New("ingestion task DAO not initialized")
+	}
+	tasks, err := s.ingestionTaskDAO.GetLatestByDocumentIDs(ctx, dao.DB.Select("document_id", "status"), documentIDs)
+	if err != nil {
+		return common.CodeServerError, fmt.Errorf("failed to read document tasks: %w", err)
+	}
+
+	single := result == nil
+	if single {
+		result = make(map[string]interface{}, 1)
+	}
+	hasError, indexed := false, false
+	var unchanged []string
+	switched := make([]DocumentStatusChange, 0, len(documents))
+	for _, doc := range documents {
+		docID := doc.ID
+		if code, err := validateDocumentTask(tasks[docID]); err != nil {
+			if single {
+				return code, err
+			}
+			result[docID] = map[string]string{"error": err.Error()}
+			hasError = true
 			continue
 		}
-		currentStatus := ""
-		if doc.Status != nil {
-			currentStatus = *doc.Status
-		}
-		if currentStatus == status {
+		indexed = indexed || doc.ChunkNum > 0
+		previous := projectionRowValue(doc, entity.ProjectionKindAvailability)
+		if previous == status {
+			unchanged = append(unchanged, docID)
 			result[docID] = map[string]string{"status": status}
 			continue
 		}
@@ -145,17 +180,34 @@ func (s *DocumentService) BatchUpdateDocumentStatus(ctx context.Context, dataset
 			Status:     status,
 			// The row write only lands while the row still holds this, so a switch
 			// that raced another one fails instead of overwriting it.
-			PreviousStatus: projectionRowValue(doc, entity.ProjectionKindAvailability),
+			PreviousStatus: previous,
 		})
 	}
 
-	if len(switched) == 0 {
-		if hasError {
-			return result, common.CodeServerError, fmt.Errorf("partial failure: %v", result)
+	// Publication precedes the counter update, so zero counts alone cannot
+	// rule out indexed chunks. Probe the store once for the whole switch.
+	if !indexed && s.docEngine != nil && len(switched) > 0 {
+		indexed, err = s.docEngine.ChunkStoreExists(ctx, "ragflow_"+kb.TenantID, datasetID)
+		if err != nil {
+			return common.CodeServerError, fmt.Errorf("check document index: %w", err)
 		}
-		return result, common.CodeSuccess, nil
 	}
+	if len(unchanged) > 0 {
+		s.sweepProjectionIntentsForDocuments(ctx, unchanged)
+	}
+	if len(switched) > 0 {
+		if err := s.applyAvailabilityChanges(ctx, kb, switched, statusInt, indexed, result); err != nil {
+			return common.CodeServerError, err
+		}
+	}
+	if hasError {
+		return common.CodeServerError, fmt.Errorf("partial failure: %v", result)
+	}
+	return common.CodeSuccess, nil
+}
 
+func (s *DocumentService) applyAvailabilityChanges(ctx context.Context, kb *entity.Knowledgebase, switched []DocumentStatusChange, statusInt int, indexed bool, result map[string]interface{}) error {
+	datasetID := kb.ID
 	// The switch is written engine first, rows second: retrieval visibility and the
 	// status that owns it cannot commit together, and this order is the one that
 	// lets a failure be reported without a half-applied switch behind it. An error
@@ -166,7 +218,7 @@ func (s *DocumentService) BatchUpdateDocumentStatus(ctx context.Context, dataset
 	for _, change := range switched {
 		writes = append(writes, projectionWrite{
 			docID:  change.DocumentID,
-			before: projectionRowValue(accessibleDocuments[change.DocumentID], entity.ProjectionKindAvailability),
+			before: change.PreviousStatus,
 			after:  change.Status,
 		})
 		docIDs = append(docIDs, change.DocumentID)
@@ -182,8 +234,7 @@ func (s *DocumentService) BatchUpdateDocumentStatus(ctx context.Context, dataset
 		for _, change := range switched {
 			result[change.DocumentID] = map[string]string{"error": "the status switch could not be recorded"}
 		}
-		return result, common.CodeServerError,
-			fmt.Errorf("the status switch was not recorded: %w", intentErr)
+		return fmt.Errorf("the status switch was not recorded: %w", intentErr)
 	}
 
 	// The engine is written under the documents' projection lock, held until the
@@ -191,75 +242,52 @@ func (s *DocumentService) BatchUpdateDocumentStatus(ctx context.Context, dataset
 	// this write and the transaction that makes it visible.
 	unlock, lockErr := lockDocumentProjections(ctx, docIDs)
 	if lockErr != nil {
-		return result, common.CodeServerError, lockErr
+		s.discardProjectionIntents(ctx, intents)
+		return lockErr
 	}
 	defer unlock()
 
-	written := make([]projectionWrite, 0, len(writes))
-	writtenIntents := make([]string, 0, len(intents))
-	for i, write := range writes {
-		// A document with no chunks has nothing in retrieval to move, and searching
-		// the store for rows it cannot have is a write's worth of work for nothing.
-		if accessibleDocuments[write.docID].ChunkNum == 0 {
-			continue
+	// A failed store call may have already written some pages. Undo the
+	// attempted prefix even when the client disconnected during the write.
+	attempted := 0
+	rollback := func(cause error, message string) error {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupBatchTimeout)
+		defer cancel()
+		n := min(attempted, len(intents))
+		failures := s.undoProjectionWrites(cleanup, kb.TenantID, datasetID,
+			entity.ProjectionKindAvailability, writes[:attempted], intents[:n])
+		s.discardProjectionIntents(cleanup, intents[n:])
+		for _, change := range switched {
+			result[change.DocumentID] = map[string]string{"error": message}
 		}
-		if engineErr := s.refreshDocumentAvailability(ctx, kb.TenantID, datasetID, write.docID, statusInt); engineErr != nil {
-			// The store refused, and a refusal is not a promise that nothing moved:
-			// the availability write goes out in batches, so the failing document may
-			// hold a prefix of the new value. It is put back with the rest - an error
-			// from a switch has to mean a switch that did not happen, engine included.
-			undoWrites := append(append([]projectionWrite{}, written...), write)
-			undoIntents := append(append([]string{}, writtenIntents...), intentAt(intents, i))
-			failures := s.undoProjectionWrites(ctx, kb.TenantID, datasetID,
-				entity.ProjectionKindAvailability, undoWrites, undoIntents)
-			s.discardProjectionIntents(ctx, projectionIntentsExcept(intents, writtenIntents))
-			for _, change := range switched {
-				result[change.DocumentID] = map[string]string{"error": "the status switch could not be written to the document store"}
-			}
-			cause := fmt.Errorf("the status switch was not applied: %w", engineErr)
-			if len(failures) > 0 {
-				return result, common.CodeServerError,
-					fmt.Errorf("%w; %d documents could not be put back: %v", cause, len(failures), failures)
-			}
-			return result, common.CodeServerError, cause
+		if len(failures) > 0 {
+			cause = fmt.Errorf("%w; %d documents could not be put back: %v", cause, len(failures), failures)
 		}
-		written = append(written, write)
-		writtenIntents = append(writtenIntents, intentAt(intents, i))
+		return fmt.Errorf("the status switch was not applied: %w", cause)
+	}
+	if indexed {
+		for _, write := range writes {
+			attempted++
+			if err := s.refreshDocumentAvailability(ctx, kb.TenantID, datasetID, write.docID, statusInt); err != nil {
+				return rollback(err, "the status switch could not be written to the document store")
+			}
+		}
 	}
 
-	// The rows that say which status each document holds and the version that says
-	// when they moved are one write: a document hidden without a timeline entry is
-	// a state no restore can reach. The engine write above is marked recorded here,
-	// so the pair can never be left half-described.
-	if recordErr := ApplyDocumentStatusChangesEE(ctx, dao.DB, datasetID, switched, intents); recordErr != nil {
-		failures := s.undoProjectionWrites(ctx, kb.TenantID, datasetID,
-			entity.ProjectionKindAvailability, written, writtenIntents)
-		s.discardProjectionIntents(ctx, projectionIntentsExcept(intents, writtenIntents))
-		for _, change := range switched {
-			result[change.DocumentID] = map[string]string{"error": "the status switch could not be recorded"}
-		}
-		cause := fmt.Errorf("the status switch was not applied: %w", recordErr)
-		if len(failures) > 0 {
-			return result, common.CodeServerError,
-				fmt.Errorf("%w; %d documents could not be put back: %v", cause, len(failures), failures)
-		}
-		return result, common.CodeServerError, cause
+	if err := ApplyDocumentStatusChangesEE(ctx, dao.DB, datasetID, switched, intents); err != nil {
+		return rollback(err, "the status switch could not be recorded")
 	}
 
 	for _, change := range switched {
-		doc := accessibleDocuments[change.DocumentID]
-		result[change.DocumentID] = map[string]string{"status": status}
+		result[change.DocumentID] = map[string]string{"status": change.Status}
 		// A status transition changes document availability, not its parsed
 		// content. The status event handles dataset-level retraction/re-enable;
 		// scheduling a delayed Wiki recompilation here creates duplicate events
 		// and a visible 20-second oscillation.
-		s.publishKnowledgeCompileStatusChange(ctx, kb.TenantID, doc.KbID, change.DocumentID, statusInt)
+		s.publishKnowledgeCompileStatusChange(ctx, kb.TenantID, datasetID, change.DocumentID, statusInt)
 	}
 
-	if hasError {
-		return result, common.CodeServerError, fmt.Errorf("partial failure: %v", result)
-	}
-	return result, common.CodeSuccess, nil
+	return nil
 }
 
 // intentAt is the intent of the i-th write, or "" when the write carried none - a
@@ -272,28 +300,6 @@ func intentAt(intents []string, i int) string {
 	return intents[i]
 }
 
-// projectionIntentsExcept returns the intents that do not belong to the writes a
-// caller is putting back.
-func projectionIntentsExcept(all, except []string) []string {
-	if len(except) == 0 {
-		return all
-	}
-	kept := make([]string, 0, len(all))
-	skip := make(map[string]struct{}, len(except))
-	for _, id := range except {
-		skip[id] = struct{}{}
-	}
-	for _, id := range all {
-		if _, ok := skip[id]; ok {
-			continue
-		}
-		kept = append(kept, id)
-	}
-	return kept
-}
-
-// lockDocumentProjections takes the projection locks of a batch, in document order
-// so two batches can never take them in opposite orders.
 // uniqueDocumentIDs drops repeated ids, keeping the caller's order.
 func uniqueDocumentIDs(documentIDs []string) []string {
 	unique := make([]string, 0, len(documentIDs))
@@ -393,87 +399,6 @@ func writeDocumentStatusColumns(ctx context.Context, tx *gorm.DB, changes []Docu
 				len(ids)-int(result.RowsAffected), len(ids))
 		}
 	}
-	return nil
-}
-
-// applyDocumentStatusWithVersion toggles one document's visibility and records the
-// version that says when it moved, in one transaction (see
-// ApplyDocumentStatusChangesEE - the batch endpoint goes through the same write).
-//
-// The single-document path used to toggle and record nothing: the batch endpoint
-// wrote a timeline entry, this one left the switch invisible to a restore, which
-// made a hidden document a state no version could put back.
-//
-// Retrieval visibility is written before the row, not after it: that order is what
-// lets the switch report a failure without a half-applied state behind it (see
-// refreshDocumentAvailability and document_projection_intent.go).
-func (s *DocumentService) applyDocumentStatusWithVersion(ctx context.Context, datasetID string, doc *entity.Document, kb *entity.Knowledgebase, status int) error {
-	previous := ""
-	if doc.Status != nil {
-		previous = *doc.Status
-	}
-	if previous == strconv.Itoa(status) {
-		// The status does not move, but this is still the document's next touch: a
-		// switch an earlier request could not finish is repaired here.
-		s.sweepProjectionIntentsForDocuments(ctx, []string{doc.ID})
-		return nil
-	}
-	write := projectionWrite{
-		docID:  doc.ID,
-		before: projectionRowValue(doc, entity.ProjectionKindAvailability),
-		after:  strconv.Itoa(status),
-	}
-	s.sweepProjectionIntentsForDocuments(ctx, []string{doc.ID})
-	intents, intentErr := s.beginProjectionIntents(ctx, datasetID, kb.TenantID,
-		entity.ProjectionKindAvailability, []projectionWrite{write})
-	if intentErr != nil {
-		return fmt.Errorf("the status switch was not recorded: %w", intentErr)
-	}
-
-	unlock, lockErr := lockDocumentProjection(ctx, doc.ID)
-	if lockErr != nil {
-		return lockErr
-	}
-	defer unlock()
-
-	if doc.ChunkNum > 0 {
-		if err := s.refreshDocumentAvailability(ctx, kb.TenantID, doc.KbID, doc.ID, status); err != nil {
-			// The availability write goes out in batches, so a refusal can still leave
-			// a prefix of the chunks switched. The document is put back with the same
-			// write that would have done it before the switch existed, and its intent
-			// stays until that succeeds.
-			cause := fmt.Errorf("the status switch was not applied: %w", err)
-			if failures := s.undoProjectionWrites(ctx, kb.TenantID, datasetID,
-				entity.ProjectionKindAvailability, []projectionWrite{write}, intents); len(failures) > 0 {
-				return fmt.Errorf("%w; the document store also refused to put it back: %v", cause, failures)
-			}
-			return cause
-		}
-	}
-	change := DocumentStatusChange{
-		DocumentID:     doc.ID,
-		DatasetID:      datasetID,
-		Name:           documentNameOf(doc),
-		Status:         strconv.Itoa(status),
-		PreviousStatus: write.before,
-	}
-	if err := ApplyDocumentStatusChangesEE(ctx, dao.DB, datasetID, []DocumentStatusChange{change}, intents); err != nil {
-		cause := fmt.Errorf("the status switch was not applied: %w", err)
-		if doc.ChunkNum == 0 {
-			s.discardProjectionIntents(ctx, intents)
-			return cause
-		}
-		if failures := s.undoProjectionWrites(ctx, kb.TenantID, datasetID,
-			entity.ProjectionKindAvailability, []projectionWrite{write}, intents); len(failures) > 0 {
-			return fmt.Errorf("%w; the document store also refused to put it back: %v", cause, failures)
-		}
-		return cause
-	}
-	// A status transition changes document availability, not its parsed content.
-	// The status event handles dataset-level retraction/re-enable; scheduling a
-	// delayed Wiki recompilation here creates duplicate events and a visible
-	// 20-second oscillation.
-	s.publishKnowledgeCompileStatusChange(ctx, kb.TenantID, doc.KbID, doc.ID, status)
 	return nil
 }
 
@@ -776,6 +701,7 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 		if err = s.updateDocumentNameOnly(ctx, doc, kb, *req.Name); err != nil {
 			return nil, common.CodeDataError, err
 		}
+		doc.Name = req.Name
 	}
 	// A save resends the settings form, so parserUpdates is filled even when
 	// nothing moved. The write stays - it also reconciles the row with the current
@@ -801,8 +727,8 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 
 	statusSaved := present["enabled"] && req.Enabled != nil
 	if statusSaved {
-		if err = s.applyDocumentStatusWithVersion(ctx, datasetID, doc, kb, *req.Enabled); err != nil {
-			return nil, common.CodeServerError, err
+		if code, err := s.switchDocumentAvailability(ctx, kb, []*entity.Document{doc}, *req.Enabled, nil); err != nil {
+			return nil, code, err
 		}
 	}
 
@@ -871,7 +797,7 @@ func activeTaskStatusLabel(status string) string {
 	}
 }
 
-// validateDocumentModifiable rejects configuration edits while the document is
+// validateDocumentModifiable rejects edits while the document is
 // actively parsing or scheduled.
 func (s *DocumentService) validateDocumentModifiable(ctx context.Context, doc *entity.Document) (common.ErrorCode, error) {
 	if s.ingestionTaskDAO == nil {
@@ -884,13 +810,17 @@ func (s *DocumentService) validateDocumentModifiable(ctx context.Context, doc *e
 	if err != nil {
 		return common.CodeServerError, fmt.Errorf("failed to get ingestion task for document %s: %w", doc.ID, err)
 	}
+	return validateDocumentTask(task)
+}
+
+func validateDocumentTask(task *entity.IngestionTask) (common.ErrorCode, error) {
 	if task == nil {
 		return common.CodeSuccess, nil
 	}
 	switch {
 	case common.IsActiveTaskStatus(task.Status):
 		return common.CodeDataError, fmt.Errorf(
-			"document is currently %q and cannot be modified; stop parsing or wait for it to finish before updating its configuration", activeTaskStatusLabel(task.Status))
+			"document is currently %q and cannot be modified; stop parsing or wait for it to finish before updating it", activeTaskStatusLabel(task.Status))
 	case common.IsTerminalTaskStatus(task.Status):
 		return common.CodeSuccess, nil
 	default:
