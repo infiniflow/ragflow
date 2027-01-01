@@ -302,6 +302,15 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 		stats.DuplicatesDropped += dropped
 	}
 
+	// Pages dropped by in-run or historical deduplication are never indexed, so
+	// links and metadata that still point at them would render as dead links.
+	// A dropped page slug can still exist in the historical index (for example
+	// when historical dedup drops a refreshed version of an existing page); keep
+	// those links intact.
+	droppedPages := droppedWikiPageSlugs(prod, p.pages)
+	droppedPages = filterHistoricallyIndexedWikiPageSlugs(ctx, deps, p.tenantID, p.datasetID, droppedPages)
+	prod = removeLinksToDroppedWikiPages(prod, droppedPages, common.FirstNonEmpty(p.datasetID, p.docID))
+
 	// Buffer every product in one slice; the component merges them into the
 	// upstream chunk stream (matching , which appends compiled units onto
 	// the chunk list).
@@ -2825,6 +2834,178 @@ func transformWikiLinks(content, kbID string, pageTitles, slugToPageType map[str
 		zap.Strings("sample_resolved", firstN(outlinks, 5)),
 		zap.Strings("sample_raw", firstN(rawLinks, 5)))
 	return out, outlinks
+}
+
+// droppedWikiPageSlugs returns the canonical slugs of pages in this run that
+// have no surviving page product after deduplication.
+func droppedWikiPageSlugs(products []common.Product, pages []wikiPageResult) map[string]struct{} {
+	surviving := make(map[string]struct{}, len(products))
+	for i := range products {
+		if kind, _ := products[i].Meta["kind"].(string); kind != "page" {
+			continue
+		}
+		if slug := normalizeWikiSlugHyphens(common.MetaString(products[i].Meta, "slug")); slug != "" {
+			surviving[slug] = struct{}{}
+		}
+	}
+	dropped := make(map[string]struct{})
+	for _, page := range pages {
+		slug := normalizeWikiSlugHyphens(page.Slug)
+		if slug == "" {
+			continue
+		}
+		if _, ok := surviving[slug]; !ok {
+			dropped[slug] = struct{}{}
+		}
+	}
+	return dropped
+}
+
+// filterHistoricallyIndexedWikiPageSlugs removes slugs that still have a page
+// in the dataset's historical index. Historical dedup can drop a refreshed
+// version of a page while the previously indexed page with the same slug stays
+// queryable, so its links must not be unlinked.
+func filterHistoricallyIndexedWikiPageSlugs(ctx context.Context, deps common.Deps, tenantID, datasetID string, dropped map[string]struct{}) map[string]struct{} {
+	if len(dropped) == 0 || deps.WikiPages == nil {
+		return dropped
+	}
+	for slug := range dropped {
+		existing, err := deps.WikiPages.GetPageBySlug(ctx, tenantID, datasetID, slug)
+		if err != nil || existing != nil {
+			// On lookup failure keep the link rather than risk removing a
+			// reference to a page that still exists in the index.
+			delete(dropped, slug)
+		}
+	}
+	return dropped
+}
+
+// removeLinksToDroppedWikiPages reconciles links after page deduplication.
+// A page product dropped as a near-duplicate is no longer indexed, so surviving
+// Markdown bodies render links to it as plain text and drop the target from
+// outlinks/related_kb_pages metadata. Links to surviving pages, external URLs
+// and links into other datasets are left untouched.
+func removeLinksToDroppedWikiPages(products []common.Product, dropped map[string]struct{}, kbID string) []common.Product {
+	if len(dropped) == 0 {
+		return products
+	}
+	for i := range products {
+		product := &products[i]
+		product.Content = unlinkDeadWikiMarkdownLinks(product.Content, kbID, dropped)
+		if product.Meta == nil {
+			continue
+		}
+		for _, field := range []string{"outlinks", "related_kb_pages"} {
+			if links, ok := product.Meta[field].([]string); ok {
+				product.Meta[field] = removeDeadWikiSlugs(links, dropped)
+			}
+		}
+	}
+	return products
+}
+
+// unlinkDeadWikiMarkdownLinks mirrors transformWikiLinks' artifact href layout
+// so the dedup-time cleanup targets exactly the links that renderer emitted.
+// Link labels are scanned with balanced-bracket handling because generated page
+// titles can themselves contain brackets (for example "Beta [v1]").
+func unlinkDeadWikiMarkdownLinks(content, kbID string, dropped map[string]struct{}) string {
+	if strings.TrimSpace(content) == "" || len(dropped) == 0 {
+		return content
+	}
+	var out strings.Builder
+	out.Grow(len(content))
+	for i := 0; i < len(content); {
+		if content[i] != '[' {
+			out.WriteByte(content[i])
+			i++
+			continue
+		}
+		closeLabel := matchingSquareBracket(content, i)
+		if closeLabel < 0 || closeLabel+1 >= len(content) || content[closeLabel+1] != '(' {
+			out.WriteByte(content[i])
+			i++
+			continue
+		}
+		hrefStart := closeLabel + 2
+		closeHref := strings.IndexByte(content[hrefStart:], ')')
+		if closeHref < 0 {
+			out.WriteByte(content[i])
+			i++
+			continue
+		}
+		end := hrefStart + closeHref + 1
+		label := content[i+1 : closeLabel]
+		href := content[hrefStart : end-1]
+		if _, dead := dropped[deadWikiLinkTarget(href, kbID)]; dead {
+			out.WriteString(strings.TrimSpace(label))
+		} else {
+			out.WriteString(content[i:end])
+		}
+		i = end
+	}
+	return out.String()
+}
+
+// matchingSquareBracket returns the index of the ']' balancing the '[' at open,
+// skipping backslash-escaped characters, or -1 when the bracket is unclosed.
+func matchingSquareBracket(s string, open int) int {
+	depth := 0
+	for i := open; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			if i+1 < len(s) {
+				i++
+			}
+		case '[':
+			depth++
+		case ']':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func deadWikiLinkTarget(href, kbID string) string {
+	kbID = strings.TrimSpace(kbID)
+	if kbID == "" {
+		return ""
+	}
+	parsed, err := url.Parse(href)
+	if err != nil {
+		return ""
+	}
+	path := parsed.Path
+	if path == "" && parsed.Opaque != "" {
+		path = parsed.Opaque
+	}
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	var raw string
+	switch {
+	case len(parts) >= 3 && parts[0] == "artifact" && parts[1] == kbID:
+		raw = strings.Join(parts[2:], "/")
+	case len(parts) >= 2 && parts[0] == kbID:
+		raw = strings.Join(parts[1:], "/")
+	default:
+		return ""
+	}
+	return normalizeWikiSlugHyphens(raw)
+}
+
+func removeDeadWikiSlugs(links []string, dropped map[string]struct{}) []string {
+	if len(links) == 0 {
+		return links
+	}
+	kept := make([]string, 0, len(links))
+	for _, link := range links {
+		if _, dead := dropped[normalizeWikiSlugHyphens(link)]; dead {
+			continue
+		}
+		kept = append(kept, link)
+	}
+	return kept
 }
 
 // formatWikiRelatedKB renders the RelatedKB page list for the refine-writer
