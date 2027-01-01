@@ -219,6 +219,38 @@ func TestDOCXWriter_MarkdownTables(t *testing.T) {
 	}
 }
 
+func TestDOCXWriter_TableCellLineBreaks(t *testing.T) {
+	content := "| Task | Steps |\n|---|---|\n| Setup | 1. Install<br>2. Configure & run<BR/>3. Check |\n"
+	doc, err := WriteDOCX(content, DOCXOptions{})
+	if err != nil {
+		t.Fatalf("WriteDOCX: %v", err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(doc), int64(len(doc)))
+	if err != nil {
+		t.Fatalf("zip.NewReader: %v", err)
+	}
+	body, ok := readZipFile(t, zr, "word/document.xml")
+	if !ok {
+		t.Fatal("word/document.xml missing")
+	}
+	want := `<w:t xml:space="preserve">1. Install</w:t><w:br/><w:t xml:space="preserve">2. Configure &amp; run</w:t><w:br/><w:t xml:space="preserve">3. Check</w:t>`
+	if !strings.Contains(body, want) {
+		t.Errorf("cell lines are not separated by <w:br/>: %s", truncate(body, 1800))
+	}
+	if !strings.Contains(body, `<w:t xml:space="preserve">Setup</w:t></w:r>`) {
+		t.Error("single-line cell changed")
+	}
+}
+
+// TestDOCXWriter_HeadingEdgeLineBreaks: a break shows as a space in a Word
+// heading, so one at either end must not indent the heading.
+func TestDOCXWriter_HeadingEdgeLineBreaks(t *testing.T) {
+	blocks := markdownDOCXBlocks("# <br>one<br>two<br>")
+	if want := "one\ntwo"; len(blocks) != 1 || blocks[0].Text != want {
+		t.Errorf("blocks = %+v, want one heading with text %q", blocks, want)
+	}
+}
+
 // readZipFile returns the file body as a string, or ("", false) if the
 // file is not present.
 func readZipFile(t *testing.T, zr *zip.Reader, name string) (string, bool) {
