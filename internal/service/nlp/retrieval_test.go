@@ -847,6 +847,67 @@ func TestRetrievalVectorOnlyKeepsPagerank(t *testing.T) {
 	}
 }
 
+func TestRetrievalInfinityVectorOnlyScores(t *testing.T) {
+	newRetrievalTestDB(t, "doc-1")
+	oldQueryBuilder := globalQueryBuilder
+	globalQueryBuilder = NewQueryBuilder()
+	defer func() { globalQueryBuilder = oldQueryBuilder }()
+
+	embedding := &modelModule.EmbeddingModel{ModelDriver: &captureEmbeddingDriver{}}
+	// Infinity returns SCORE for both fusion and keyword-only searches.
+	scored := []map[string]any{{"id": "match", "doc_id": "doc-1", "_score": 0.75, "SCORE": 0.75}}
+	type scores struct {
+		id               string
+		sim, term, dense float64
+	}
+	for _, tc := range []struct {
+		name       string
+		vectorOnly bool
+		model      *modelModule.EmbeddingModel
+		rows       []map[string]any
+		want       []scores
+	}{
+		{
+			name: "vector only", vectorOnly: true, model: embedding,
+			// _score includes PageRank, while SIMILARITY is the raw dense score.
+			rows: []map[string]any{
+				{"id": "boosted", "doc_id": "doc-1", "_score": 3.5, "SIMILARITY": float32(0.5), common.PAGERANK_FLD: 3.0},
+				{"id": "plain", "doc_id": "doc-1", "_score": 0.75, "SIMILARITY": 0.75},
+			},
+			want: []scores{{"boosted", 3.5, 0, 0.5}, {"plain", 0.75, 0, 0.75}},
+		},
+		{
+			name: "hybrid", model: embedding, rows: scored,
+			want: []scores{{"match", 0.75, 0.75, 0.75}},
+		},
+		{
+			name: "vector only without embedding model", vectorOnly: true, rows: scored,
+			want: []scores{{"match", 0.75, 0.75, 0.75}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			docEngine := &infinityEvidenceEngine{retrievalCountEngine{rows: tc.rows}}
+			service := NewRetrievalService(docEngine, &dao.DocumentDAO{})
+			result, err := service.Retrieval(t.Context(), &RetrievalRequest{
+				Question: "alpha", TenantIDs: []string{"tenant-1"}, PageSize: 2,
+				VectorOnly: tc.vectorOnly, EmbeddingModel: tc.model,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(result.Chunks) != len(tc.want) {
+				t.Fatalf("got %d chunks, want %d", len(result.Chunks), len(tc.want))
+			}
+			for i, want := range tc.want {
+				chunk := result.Chunks[i]
+				if chunk["chunk_id"] != want.id || chunk["similarity"] != want.sim || chunk["term_similarity"] != want.term || chunk["vector_similarity"] != want.dense {
+					t.Errorf("chunk %d: got %v, want %+v", i, chunk, want)
+				}
+			}
+		})
+	}
+}
+
 func TestRetrievalReturnsRegexHighlightWithoutFallbackOrCleanup(t *testing.T) {
 	newRetrievalTestDB(t, "doc-1")
 	oldQueryBuilder := globalQueryBuilder
