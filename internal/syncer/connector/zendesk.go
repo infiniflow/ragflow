@@ -397,6 +397,10 @@ type zendeskSyncSession struct {
 	contentTags       map[string]string
 	contentTagsLoaded bool
 
+	// authors holds the users found so far, by ID. The same few people write
+	// most tickets and comments, and every lookup counts against the rate limit.
+	authors map[string]zendeskUser
+
 	lastDocAfterCursor string
 	lastDocStartTime   int64
 
@@ -439,6 +443,20 @@ func (s *zendeskSyncSession) NextBatch(ctx context.Context) (SyncBatch, error) {
 }
 
 func (s *zendeskSyncSession) Close() error { return nil }
+
+func (s *zendeskSyncSession) author(ctx context.Context, id json.Number) (zendeskUser, bool) {
+	if user, ok := s.authors[id.String()]; ok {
+		return user, true
+	}
+	user, ok := s.connector.fetchAuthor(ctx, id)
+	if ok {
+		if s.authors == nil {
+			s.authors = map[string]zendeskUser{}
+		}
+		s.authors[id.String()] = user
+	}
+	return user, ok
+}
 
 func (s *zendeskSyncSession) validateResume(ctx context.Context) error {
 	if s.resumeChecked || s.request.Resume == nil {
@@ -558,7 +576,7 @@ func (s *zendeskSyncSession) articleDocument(ctx context.Context, article zendes
 	if len(tagNames) > 0 {
 		metadata["content_tags"] = tagNames
 	}
-	if author, ok := s.connector.fetchAuthor(ctx, article.AuthorID); ok {
+	if author, ok := s.author(ctx, article.AuthorID); ok {
 		metadata["primary_owners"] = []map[string]string{zendeskOwnerMetadata(author)}
 	}
 	doc := SourceDocument{
@@ -688,7 +706,7 @@ func (s *zendeskSyncSession) ticketDocument(ctx context.Context, ticket zendeskT
 	if ticket.TicketType != "" {
 		metadata["ticket_type"] = ticket.TicketType
 	}
-	if author, ok := s.connector.fetchAuthor(ctx, ticket.Submitter); ok {
+	if author, ok := s.author(ctx, ticket.Submitter); ok {
 		metadata["primary_owners"] = []map[string]string{zendeskOwnerMetadata(author)}
 	}
 	doc := SourceDocument{
@@ -706,7 +724,7 @@ func (s *zendeskSyncSession) ticketDocument(ctx context.Context, ticket zendeskT
 
 func (s *zendeskSyncSession) commentText(ctx context.Context, comment zendeskComment) string {
 	header := "Comment"
-	if author, ok := s.connector.fetchAuthor(ctx, comment.AuthorID); ok && author.Name != "" {
+	if author, ok := s.author(ctx, comment.AuthorID); ok && author.Name != "" {
 		header += " by " + author.Name
 	}
 	if comment.CreatedAt != "" {
@@ -906,7 +924,7 @@ type zendeskTicket struct {
 	Priority   string      `json:"priority"`
 	Tags       []string    `json:"tags"`
 	TicketType string      `json:"type"`
-	Submitter  json.Number `json:"submitter"`
+	Submitter  json.Number `json:"submitter_id"`
 }
 
 type zendeskCommentsPage struct {
