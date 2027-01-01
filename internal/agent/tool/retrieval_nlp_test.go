@@ -737,7 +737,7 @@ func TestResolveRankFeature_ReturnsDetachedCopy(t *testing.T) {
 
 func TestImageDescriptionAgent(t *testing.T) {
 	c := translateChunk(map[string]any{"chunk_id": "p", "content_with_weight": "original", "matched_image_descriptions": []string{"ERR_10086"}, "image_refs": []entity.ChunkImageRef{{ImageID: "kb-A", MatchRank: 1}}})
-	out := renderChunks([]RetrievalChunk{c}, "ERR_10086")
+	out := RenderRetrievalChunks([]RetrievalChunk{c})
 	refs := referenceChunksFromRetrieval([]RetrievalChunk{c})
 	narrowed, _ := narrowByKeywords([]RetrievalChunk{c}, "ERR_10086")
 	result, err := marshalSearchResult(narrowed)

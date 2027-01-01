@@ -234,7 +234,7 @@ func (r *RetrievalTool) InvokableRun(ctx context.Context, argumentsInJSON string
 			Highlight:  c.Highlight,
 		})
 	}
-	formalizedContent := renderChunks(chunks, args.Query)
+	formalizedContent := RenderRetrievalChunks(chunks)
 	if args.RetrievalFrom == "memory" {
 		formalizedContent = renderMemoryChunks(chunks)
 	}
@@ -592,10 +592,9 @@ func resolveRetrievalValue(value any, state *runtime.CanvasState) (any, error) {
 	}
 }
 
-// renderChunks concatenates the retrieved chunks into a human-
-// readable content string, prefixing each chunk with its `[ID:...]` header
-// and, when it is known, the name of its document.
-func renderChunks(chunks []RetrievalChunk, query string) string {
+// RenderRetrievalChunks formats the evidence blocks used in formalized_content
+// and checked against the resolved Agent prompt before citation reuse.
+func RenderRetrievalChunks(chunks []RetrievalChunk) string {
 	var sb strings.Builder
 	lineBreaks := strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ")
 	for _, c := range chunks {
