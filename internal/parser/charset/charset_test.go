@@ -50,6 +50,7 @@ func TestCharsetEncodingSharedLabelContract(t *testing.T) {
 		"GB2312":     "gb2312",
 		"Shift_JIS":  "shift_jis",
 		"Shift-JIS":  "shift_jis",
+		"CP932":      "shift_jis",
 		"EUC-KR":     "euc-kr",
 		"ISO-8859-1": "iso-8859-1",
 		"ISO8859-1":  "iso-8859-1",
@@ -780,6 +781,15 @@ func TestDecodeToUTF8_KeepsNonLeadingZeroWidthNoBreakSpace(t *testing.T) {
 	out, _ := DecodeToUTF8([]byte(src), "text/plain")
 	if string(out) != src {
 		t.Errorf("got %q, want %q", out, src)
+	}
+}
+
+func TestDecodeToUTF8_CP932Hint(t *testing.T) {
+	// CP932 mail body with a Windows extension (0x8740 is ①).
+	raw := []byte{0x89, 0xef, 0x8b, 0x63, 0x87, 0x40}
+	got, label := DecodeToUTF8(raw, "cp932")
+	if string(got) != "会議①" || label != "cp932" {
+		t.Fatalf("got (%q, %q), want (会議①, cp932)", got, label)
 	}
 }
 

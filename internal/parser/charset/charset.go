@@ -80,7 +80,7 @@ func CharsetEncoding(charset string) (encoding.Encoding, bool) {
 		return simplifiedchinese.HZGB2312, true
 	case "big5":
 		return traditionalchinese.Big5, true
-	case "shiftjis", "sjis":
+	case "shiftjis", "sjis", "cp932":
 		return japanese.ShiftJIS, true
 	case "euckr", "cp949", "ms949", "uhc", "xwindows949":
 		return korean.EUCKR, true
