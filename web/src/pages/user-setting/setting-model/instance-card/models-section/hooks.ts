@@ -375,6 +375,24 @@ export function selectDraftModel(
     : model;
 }
 
+export function applyDraftEdit(
+  providerName: string,
+  previous: IProviderModelItem[],
+  item: IProviderModelItem,
+) {
+  const key = modelNameKey(item.name);
+  const index = previous.findIndex((m) => modelNameKey(m.name) === key);
+  if (index === -1) {
+    // Discovery may have pruned the selected fallback while its editor was open.
+    return providerName === LLMFactory.FunASR
+      ? [...previous, selectDraftModel(providerName, item)]
+      : previous;
+  }
+  const next = [...previous];
+  next[index] = selectDraftModel(providerName, { ...previous[index], ...item });
+  return next;
+}
+
 export function mergeDraftCatalog(
   previous: IProviderModelItem[],
   items: IProviderModelItem[],
@@ -1333,9 +1351,13 @@ export function useModelEdit({
   // Model currently being edited via AddCustomModelDialog (with `name`
   // pinned/disabled and the dialog initial values pre-populated from the
   // model's current config). `null` when the edit dialog is closed.
-  const [editingModel, setEditingModel] = useState<IProviderModelItem | null>(
-    null,
-  );
+  const [editing, setEditing] = useState<{
+    model: IProviderModelItem;
+    wasAdded: boolean;
+  } | null>(null);
+  const editingModel = editing?.model ?? null;
+  const setEditingModel = (model: IProviderModelItem | null) =>
+    setEditing(model ? { model, wasAdded: isModelAdded(model.name) } : null);
 
   // Field schema for the edit dialog — identical to the add schema
   // except the `name` field is locked (model name is the row's primary
@@ -1387,7 +1409,13 @@ export function useModelEdit({
     if (!editingModel) return;
     const targetName = editingModel.name;
 
-    if (isDraftInstance && updateDraftModel && isModelAdded(targetName)) {
+    const restoreDraft =
+      providerName === LLMFactory.FunASR && editing?.wasAdded;
+    if (
+      isDraftInstance &&
+      updateDraftModel &&
+      (isModelAdded(targetName) || restoreDraft)
+    ) {
       updateDraftModel(item);
       setEditingModel(null);
       return;

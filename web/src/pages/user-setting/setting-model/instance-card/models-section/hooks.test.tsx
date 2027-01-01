@@ -21,6 +21,7 @@ import { useRef } from 'react';
 import { modelNameKey } from '@/utils/llm-util';
 import { SAVED_CREDENTIAL_MASK, useInstanceSaveState } from '../hooks';
 import {
+  applyDraftEdit,
   buildModelInfo,
   mergeDraftCatalog,
   selectDraftModel,
@@ -229,6 +230,62 @@ describe('FunASR draft discovery', () => {
       expect(await refresh()).toEqual(['SenseVoiceSmall', 'Fun-ASR-MLT-Nano']);
       baseUrl = 'http://server.test/v1';
       expect(await refresh()).toEqual(['sensevoice', 'fun-asr-mlt-nano']);
+    },
+  );
+
+  it.each([true, false])(
+    'preserves draft membership when discovery finishes during editing (added=%s)',
+    async (added) => {
+      const client = new QueryClient();
+      const wrapper = ({ children }: { children: React.ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      );
+      const updateCatalogModel = jest.fn();
+      let draft: DraftModel[] = added ? [...fallback] : [];
+      const { result, rerender } = renderHook(
+        () => {
+          const { isModelAdded } = useModelsDerived({
+            catalog: [],
+            instanceModels: undefined,
+            instanceModelsLoading: false,
+            instanceModelsSucceeded: false,
+            onInstanceModelsChange: jest.fn(),
+            draftModels: draft,
+            isDraftInstance: true,
+          });
+          return useModelEdit({
+            providerName: 'FunASR',
+            instanceName: DRAFT_INSTANCE_SENTINEL,
+            isDraftInstance: true,
+            isModelAdded,
+            updateCatalogModel,
+            clearCatalogOverride: jest.fn(),
+            updateDraftModel: (item) => {
+              draft = applyDraftEdit('FunASR', draft, item);
+            },
+          });
+        },
+        { wrapper },
+      );
+      act(() => result.current.setEditingModel(bundled[0]));
+      draft = mergeDraftCatalog(draft, live, new Set(), true, 'FunASR');
+      rerender();
+      const edit = { ...bundled[0], max_tokens: 1024 };
+      await act(async () => result.current.handleEditSubmit(edit));
+      const refreshed = mergeDraftCatalog(
+        draft,
+        live,
+        new Set(),
+        false,
+        'FunASR',
+      );
+      const saved = buildModelInfo(refreshed, true).filter(
+        (m) => m.model_name === edit.name,
+      );
+      expect(updateCatalogModel).toHaveBeenCalledTimes(added ? 0 : 1);
+      expect(saved).toEqual(
+        added ? [expect.objectContaining({ max_tokens: 1024 })] : [],
+      );
     },
   );
 

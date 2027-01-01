@@ -51,6 +51,7 @@ import { ModelRow } from './components/model-row';
 import { TagFilterButton } from './components/tag-filter-button';
 import {
   DRAFT_INSTANCE_SENTINEL,
+  applyDraftEdit,
   mergeDraftCatalog,
   selectDraftModel,
   useModelEdit,
@@ -200,13 +201,12 @@ export function ModelsSection(props: ModelsSectionProps) {
   }, []);
   const updateDraftModel = useCallback(
     (item: IProviderModelItem) => {
-      setDraftModels((prev) =>
-        prev.map((m) =>
-          modelNameKey(m.name) === modelNameKey(item.name)
-            ? selectDraftModel(providerName, { ...m, ...item })
-            : m,
-        ),
-      );
+      if (
+        providerName === LLMFactory.FunASR &&
+        removedDraftModelsRef.current.has(modelNameKey(item.name))
+      )
+        return;
+      setDraftModels((prev) => applyDraftEdit(providerName, prev, item));
     },
     [providerName],
   );
