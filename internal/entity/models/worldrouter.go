@@ -23,6 +23,7 @@ import (
 
 var worldRouterNonChatModelPrefixes = []string{
 	"gpt-image-",
+	"happywan-",
 	"kling-",
 	"pixverse-",
 	"seedance-",
@@ -38,9 +39,17 @@ type WorldRouterModel struct {
 
 // NewWorldRouterModel creates a WorldRouter driver.
 func NewWorldRouterModel(baseURL map[string]string, urlSuffix URLSuffix) *WorldRouterModel {
-	return &WorldRouterModel{
-		OpenAIAPICompatibleModel: NewOpenAIAPICompatibleModel(baseURL, urlSuffix),
+	model := NewOpenAIAPICompatibleModel(baseURL, urlSuffix)
+	model.baseModel.AllowEmptyAPIKey = false
+	// WorldRouter rejects these vLLM thinking and sampling options.
+	// Supported reasoning_effort values vary by route, so keep the model default.
+	model.adaptChatBody = func(body map[string]any, _ *ChatConfig, _ []Message) {
+		delete(body, "thinking")
+		delete(body, "chat_template_kwargs")
+		delete(body, "do_sample")
+		delete(body, "repetition_penalty")
 	}
+	return &WorldRouterModel{OpenAIAPICompatibleModel: model}
 }
 
 // Name returns the driver name.

@@ -16,6 +16,7 @@
 
 import { DynamicFormRef } from '@/components/dynamic-form';
 import message from '@/components/ui/message';
+import { LLMFactory } from '@/constants/llm';
 import { IModelInfo } from '@/interfaces/request/llm';
 import { useTranslation } from 'react-i18next';
 import { LIST_MODEL_PROVIDERS } from '../provider-schema/constants';
@@ -229,6 +230,16 @@ const GenericProviderInstanceCard = forwardRef<
       return false;
     }
     const isValid = await formRef.current?.trigger();
+    // WorldRouter has no bundled models to fill an empty draft on the server.
+    if (
+      isValid &&
+      isDraft &&
+      providerName === LLMFactory.WorldRouter &&
+      modelInfoRef.current.length === 0
+    ) {
+      message.error(t('setting.selectModelBeforeSave'));
+      return false;
+    }
     return !!isValid;
   }, [isDraft, draftName, instanceDetails, providerName, t]);
 

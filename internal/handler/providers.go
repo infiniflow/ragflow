@@ -192,6 +192,14 @@ func (h *ProviderHandler) ListModels(c *gin.Context) {
 	}
 
 	apiKey, apiKeyProvided := c.GetQuery("api_key")
+	if strings.EqualFold(providerName, "WorldRouter") {
+		// Keep draft credentials out of the catalog URL. Older clients still
+		// send api_key in the query string.
+		c.Header("Cache-Control", "private, no-store")
+		if key := c.GetHeader("X-Provider-API-Key"); key != "" {
+			apiKey, apiKeyProvided = key, true
+		}
+	}
 	apiKey = strings.TrimSpace(apiKey)
 	baseURL := strings.TrimSpace(c.Query("base_url"))
 	region := strings.TrimSpace(c.Query("region"))

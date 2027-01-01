@@ -21,8 +21,10 @@ import {
   LlmKeys,
   useAddProviderInstance,
   useFetchInstanceModels,
+  useListProviderModels,
 } from '../use-llm-request';
 
+const mockListProviderModels = jest.fn();
 const mockListProviderInstances = jest.fn();
 const mockAddProvider = jest.fn();
 const mockAddProviderInstance = jest.fn();
@@ -31,6 +33,7 @@ const mockListInstanceModels = jest.fn();
 jest.mock('@/services/llm-service', () => ({
   __esModule: true,
   default: {
+    listProviderModels: (...args: unknown[]) => mockListProviderModels(...args),
     listProviderInstances: (...args: unknown[]) =>
       mockListProviderInstances(...args),
     addProvider: (...args: unknown[]) => mockAddProvider(...args),
@@ -39,6 +42,46 @@ jest.mock('@/services/llm-service', () => ({
     listInstanceModels: (...args: unknown[]) => mockListInstanceModels(...args),
   },
 }));
+
+describe('useListProviderModels', () => {
+  it('keeps WorldRouter draft keys out of URLs and preserves saved and other provider requests', async () => {
+    mockListProviderModels.mockResolvedValue({ data: { code: 0, data: [] } });
+    const client = new QueryClient();
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    const { result } = renderHook(() => useListProviderModels(), { wrapper });
+    await act(async () => {
+      await result.current.listProviderModels({
+        provider_name: 'WorldRouter',
+        api_key: ' draft-key ',
+      });
+      await result.current.listProviderModels({
+        provider_name: 'WorldRouter',
+        use_saved_credentials: true,
+        instance_name: 'saved',
+      });
+      await result.current.listProviderModels({
+        provider_name: 'OpenAI',
+        api_key: 'other-key',
+      });
+    });
+    expect(mockListProviderModels.mock.calls.map(([config]) => config)).toEqual(
+      [
+        {
+          provider_name: 'WorldRouter',
+          params: {},
+          headers: { 'X-Provider-API-Key': 'draft-key' },
+        },
+        {
+          provider_name: 'WorldRouter',
+          params: { instance_name: 'saved', use_saved_credentials: 'true' },
+        },
+        { provider_name: 'OpenAI', params: { api_key: 'other-key' } },
+      ],
+    );
+  });
+});
 
 describe('useFetchInstanceModels', () => {
   it('rejects a non-zero response code as a failed snapshot', async () => {

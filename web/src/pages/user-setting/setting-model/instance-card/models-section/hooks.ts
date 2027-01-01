@@ -14,8 +14,10 @@
  *  limitations under the License.
  */
 
+import message from '@/components/ui/message';
 import { LLMFactory } from '@/constants/llm';
 import { useQueryClient } from '@tanstack/react-query';
+import { useTranslation } from 'react-i18next';
 import {
   LlmKeys,
   useAddInstanceModel,
@@ -493,6 +495,7 @@ export function useModelsCatalog({
   instanceDetailsLoaded,
   onCatalogFetched,
 }: UseModelsCatalogArgs) {
+  const { t } = useTranslation();
   const { listProviderModels } = useListProviderModels();
   const {
     catalog,
@@ -513,6 +516,14 @@ export function useModelsCatalog({
   const handleListModels = async () => {
     const creds = resolveCreds();
     const { apiKey, hasStoredCredentials } = creds;
+    if (
+      providerName === LLMFactory.WorldRouter &&
+      !hasUnsavedProviderCredential(apiKey) &&
+      (!hasStoredCredentials || creds.credentialChanged)
+    ) {
+      message.error(t('setting.apiKeyMessage'));
+      return;
+    }
     if (
       providerName === LLMFactory.VolcEngine &&
       !hasUnsavedProviderCredential(apiKey) &&

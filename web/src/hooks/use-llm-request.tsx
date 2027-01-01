@@ -15,7 +15,7 @@
  */
 
 import message from '@/components/ui/message';
-import { ModelTypeToField } from '@/constants/llm';
+import { LLMFactory, ModelTypeToField } from '@/constants/llm';
 import { useAdditionalModelValidIds } from '@/ee/hooks/use-additional-model-valid-ids';
 import {
   IAddedModel,
@@ -498,13 +498,16 @@ export const useListProviderModels = () => {
         skipGlobalErrorNotification,
       } = params;
       // GET /api/v1/providers/<provider_name>/models
-      // The API accepts api_key and base_url as optional query parameters.
-      // api_key is expected as a string; values in {} object form must be
-      // JSON-stringified before being sent.
       const queryParams: Record<string, string> = {};
+      let headers: Record<string, string> | undefined;
       if (!use_saved_credentials && api_key !== undefined) {
-        queryParams.api_key =
+        const key =
           typeof api_key === 'string' ? api_key : JSON.stringify(api_key);
+        if (provider_name === LLMFactory.WorldRouter) {
+          headers = { 'X-Provider-API-Key': key.trim() };
+        } else {
+          queryParams.api_key = key;
+        }
       }
       if (base_url !== undefined) {
         queryParams.base_url = base_url;
@@ -529,6 +532,7 @@ export const useListProviderModels = () => {
         {
           provider_name,
           params: queryParams,
+          ...(headers && { headers }),
           ...(skipGlobalErrorNotification
             ? { skipGlobalErrorNotification }
             : {}),

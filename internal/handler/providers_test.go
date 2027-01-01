@@ -505,6 +505,44 @@ func (p *providerModelListProbe) NewInstance(map[string]string) modelModule.Mode
 	return p
 }
 
+func TestListModelsWorldRouterDraftKey(t *testing.T) {
+	db := setupProviderHandlerTestDB(t)
+	useProviderHandlerTestDB(t, db)
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, "tenant-1", "user-1"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ provider, query, header, want string }{
+		{"WorldRouter", "", "draft-key", "draft-key"},
+		{"WorldRouter", "?api_key=legacy-key", "", "legacy-key"},
+		{"OpenAI", "?api_key=other-key", "draft-key", "other-key"},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			provider := dao.GetModelProviderManager().FindProvider(tc.provider)
+			if provider == nil {
+				t.Fatalf("%s provider is not configured", tc.provider)
+			}
+			probe := &providerModelListProbe{DummyModel: modelModule.NewDummyModel(nil, modelModule.URLSuffix{})}
+			original := provider.ModelDriver
+			provider.ModelDriver = probe
+			t.Cleanup(func() { provider.ModelDriver = original })
+
+			ctx, recorder := newProviderHandlerRequest(t, nil, gin.Param{Key: "provider_id_or_name", Value: tc.provider})
+			ctx.Request = httptest.NewRequestWithContext(ctx.Request.Context(), http.MethodGet, "/providers/"+tc.provider+"/models"+tc.query, nil)
+			if tc.header != "" {
+				ctx.Request.Header.Set("X-Provider-API-Key", tc.header)
+			}
+			NewProviderHandler(nil, service.NewModelProviderService(), service.NewModelCallService()).ListModels(ctx)
+			body := decodeProviderHandlerResponse(t, recorder)
+			if tc.provider == "WorldRouter" && recorder.Header().Get("Cache-Control") != "private, no-store" {
+				t.Error("the key-specific catalog must not be cached")
+			}
+			if common.ErrorCode(body["code"].(float64)) != common.CodeSuccess || probe.calls != 1 || probe.apiKey != tc.want {
+				t.Fatalf("expected one successful lookup with the appropriate credential, got code=%v calls=%d", body["code"], probe.calls)
+			}
+		})
+	}
+}
+
 func TestListModelsSavedCredentialsUsesProviderCatalogMerge(t *testing.T) {
 	db := setupProviderHandlerTestDB(t)
 	useProviderHandlerTestDB(t, db)
