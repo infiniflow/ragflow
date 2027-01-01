@@ -35,6 +35,14 @@ import (
 	"ragflow/internal/agent/runtime"
 )
 
+// Decode the public envelope independently of the tool's row buffer.
+type decodedExeSQLResult struct {
+	Columns     []string         `json:"columns"`
+	Rows        []map[string]any `json:"rows"`
+	MessageRows []int            `json:"message_rows"`
+	Error       string           `json:"_ERROR"`
+}
+
 // testConn is a fully-populated connection params struct used by
 // every test that needs a "valid" tool. Tests that want to exercise
 // the no-credentials path zero it out. The Host is a literal public
@@ -383,8 +391,8 @@ func TestExeSQL_Info(t *testing.T) {
 	if !strings.Contains(params, `"sql"`) {
 		t.Fatalf("schema missing sql: %s", params)
 	}
-	if strings.Contains(params, `"database"`) {
-		t.Fatalf("schema leaked node-level database param: %s", params)
+	if strings.Contains(params, `"database"`) || strings.Contains(params, `"max_result_bytes"`) {
+		t.Fatalf("schema leaked node configuration: %s", params)
 	}
 	if !strings.Contains(params, `"required":["sql"]`) {
 		t.Fatalf("schema does not require sql: %s", params)
@@ -611,7 +619,7 @@ func TestExeSQL_ExecuteSelect_ReturnsRows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InvokableRun: %v", err)
 	}
-	var got exesqlResult
+	var got decodedExeSQLResult
 	if err := json.Unmarshal([]byte(out), &got); err != nil {
 		t.Fatalf("unmarshal: %v\nout=%s", err, out)
 	}
@@ -641,7 +649,7 @@ func TestExeSQL_ExecuteSelect_NoRowsReturnsSentinel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InvokableRun: %v", err)
 	}
-	var got exesqlResult
+	var got decodedExeSQLResult
 	if err = json.Unmarshal([]byte(out), &got); err != nil {
 		t.Fatalf("unmarshal: %v\nout=%s", err, out)
 	}
@@ -674,7 +682,7 @@ func TestExeSQL_ExecuteSelect_PerStatementErrorIsolated(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InvokableRun should not abort on a per-statement error: %v", err)
 	}
-	var got exesqlResult
+	var got decodedExeSQLResult
 	if err = json.Unmarshal([]byte(out), &got); err != nil {
 		t.Fatalf("unmarshal: %v\nout=%s", err, out)
 	}
@@ -708,7 +716,7 @@ func TestExeSQL_ExecuteSelect_NormalizesTimeAndBytes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InvokableRun: %v", err)
 	}
-	var got exesqlResult
+	var got decodedExeSQLResult
 	if err = json.Unmarshal([]byte(out), &got); err != nil {
 		t.Fatalf("unmarshal: %v\nout=%s", err, out)
 	}
@@ -766,7 +774,7 @@ func TestExeSQL_ResultRowLimit(t *testing.T) {
 			if check := mock.ExpectationsWereMet(); check != nil {
 				t.Fatal(check)
 			}
-			var got exesqlResult
+			var got decodedExeSQLResult
 			if decodeErr := json.Unmarshal([]byte(out), &got); decodeErr != nil {
 				t.Fatal(decodeErr)
 			}
@@ -778,6 +786,80 @@ func TestExeSQL_ResultRowLimit(t *testing.T) {
 				t.Fatalf("want two rows, got %s, %v", out, err)
 			}
 		})
+	}
+}
+
+func TestExeSQL_ResultByteLimit(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, query string
+		want        string
+	}{
+		{"escaped and duplicate keys", "SELECT mixed; SELECT more",
+			`{"columns":["x_1","x","id"],"rows":[{"x":"\u003c\u0026","x_1":"北\n京"},{"id":9007199254740993,"x":null}]}`},
+		{"no records", "SELECT empty",
+			`{"columns":["a\"b"],"rows":[{"content":"No record in the database!"}],"message_rows":[0]}`},
+		{"partial driver failure", "SELECT more; SELECT broken; SELECT more",
+			`{"columns":["id","x"],"rows":[{"id":9007199254740993,"x":null},{"content":"SQL Execution Failed: SELECT broken\nread error"},{"id":9007199254740993,"x":null}],"message_rows":[1]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, limit := range []int{len(tc.want) + 1, len(tc.want), len(tc.want) - 1} {
+				dialer, mock, cleanup := sqlmockDialer(t)
+				defer cleanup()
+				for stmt := range strings.SplitSeq(tc.query, "; ") {
+					var rows *sqlmock.Rows
+					switch stmt {
+					case "SELECT mixed":
+						rows = sqlmock.NewRows([]string{"x", "x"}).AddRow([]byte("北\n京"), "<&")
+					case "SELECT more":
+						rows = sqlmock.NewRows([]string{"id", "x"}).AddRow(int64(9007199254740993), nil)
+					case "SELECT empty":
+						rows = sqlmock.NewRows([]string{`a"b`})
+					case "SELECT broken":
+						rows = sqlmock.NewRows([]string{"discard"}).AddRow("lost").AddRow("bad").RowError(1, errors.New("read error"))
+					}
+					mock.ExpectQuery(stmt).WillReturnRows(rows).RowsWillBeClosed()
+				}
+				mock.ExpectClose()
+				conn, err := NewExeSQLConnParams(map[string]any{
+					"database": "test", "username": "u", "host": "1.1.1.1", "max_result_bytes": float64(limit),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				tool := NewExeSQLTool(conn).WithExeSQLDialer(dialer)
+				out, err := tool.InvokableRun(t.Context(), `{"sql":"`+tc.query+`","max_result_bytes":9999}`)
+				if check := mock.ExpectationsWereMet(); check != nil {
+					t.Fatal(check)
+				}
+				if limit < len(tc.want) {
+					if !errors.Is(err, errExeSQLByteLimit) || out != exesqlErrorResult(errExeSQLByteLimit) {
+						t.Fatalf("limit %d: want byte limit error, got %s, %v", limit, out, err)
+					}
+				} else if err != nil || out != tc.want {
+					t.Fatalf("limit %d: got %s, %v, want %s", limit, out, err, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestExeSQL_OversizedCellStopsBatch(t *testing.T) {
+	t.Parallel()
+	dialer, mock, cleanup := sqlmockDialer(t)
+	defer cleanup()
+	mock.ExpectQuery("SELECT val").WillReturnRows(sqlmock.NewRows([]string{"val"}).
+		AddRow([]byte(strings.Repeat("z", 128))).AddRow("unread")).RowsWillBeClosed()
+	mock.ExpectClose()
+
+	conn := testConn()
+	conn.MaxResultBytes = 64
+	out, err := NewExeSQLTool(conn).WithExeSQLDialer(dialer).InvokableRun(t.Context(), `{"sql":"SELECT val; SELECT unused"}`)
+	if !errors.Is(err, errExeSQLByteLimit) || out != exesqlErrorResult(errExeSQLByteLimit) {
+		t.Fatalf("want byte limit error, got %s, %v", out, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }
 

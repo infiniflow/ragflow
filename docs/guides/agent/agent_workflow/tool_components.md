@@ -939,7 +939,10 @@ Use a database address that the RAGFlow server can reach. If the connection is r
 | host | string | Yes | Empty | Database address reachable from the RAGFlow server. |
 | port | integer | Yes | 3306 | Database port. |
 | password | string | Conditionally required | Empty | Database password. It can be empty for Trino. |
-| max_records | integer | No | 1024 | Maximum number of records returned per statement. |
+| max_records | integer | No | 1024 | Maximum output rows across all statements in one call, including statement error messages. |
+| max_result_bytes | integer | No | 8388608 | Maximum size in bytes of the JSON result, including column names and message indexes. Set this positive integer in the node's DSL parameters. |
+
+Both limits apply to the complete result. For example, with `max_records` set to 10, two statements returning 6 and 4 rows fit the row limit. If the second returns 5 rows, Execute SQL stops and returns `_ERROR` naming the limit. It discards partial results and skips any remaining statements. If you previously relied on a separate allowance per statement, adjust the total or split the queries into separate nodes.
 
 #### Supported Values
 
