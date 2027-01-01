@@ -20,12 +20,14 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"hash"
 	"os"
 	"strconv"
 	"strings"
@@ -80,9 +82,9 @@ func checkScryptPassword(password, hashStr string) bool {
 	// This is the key difference from standard implementations
 	salt := []byte(saltB64)
 
-	// Decode hash from hex
+	// Decode hash from hex; scrypt.Key panics for an empty one
 	expectedHash, err := hex.DecodeString(hashHex)
-	if err != nil {
+	if err != nil || len(expectedHash) == 0 {
 		return false
 	}
 
@@ -95,7 +97,8 @@ func checkScryptPassword(password, hashStr string) bool {
 }
 
 // checkPBKDF2Password verifies password using PBKDF2 format
-// Format: pbkdf2:sha256:iterations$base64(salt)$base64(hash)
+// Format: pbkdf2:digest:iterations$salt$hex(hash)
+// As with scrypt, werkzeug uses the salt text itself as UTF-8 bytes
 func checkPBKDF2Password(password, hashStr string) bool {
 	parts := strings.Split(hashStr, "$")
 	if len(parts) != 3 {
@@ -107,26 +110,29 @@ func checkPBKDF2Password(password, hashStr string) bool {
 		return false
 	}
 
+	var newDigest func() hash.Hash
+	switch methodParts[1] {
+	case "sha256":
+		newDigest = sha256.New
+	case "sha512":
+		newDigest = sha512.New
+	default:
+		return false
+	}
+
 	iterations, err := strconv.Atoi(methodParts[2])
+	if err != nil || iterations <= 0 {
+		return false
+	}
+
+	expectedHash, err := hex.DecodeString(parts[2])
 	if err != nil {
 		return false
 	}
 
-	salt := parts[1]
-	expectedHash := parts[2]
+	computed := pbkdf2.Key([]byte(password), []byte(parts[1]), iterations, newDigest().Size(), newDigest)
 
-	saltBytes, err := base64.StdEncoding.DecodeString(salt)
-	if err != nil {
-		saltBytes, err = hex.DecodeString(salt)
-		if err != nil {
-			return false
-		}
-	}
-
-	key := pbkdf2.Key([]byte(password), saltBytes, iterations, 32, sha256.New)
-	computedHash := base64.StdEncoding.EncodeToString(key)
-
-	return computedHash == expectedHash
+	return constantTimeCompare(expectedHash, computed)
 }
 
 // constantTimeCompare performs constant time comparison
