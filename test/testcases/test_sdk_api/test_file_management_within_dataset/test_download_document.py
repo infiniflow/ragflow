@@ -14,14 +14,18 @@
 #  limitations under the License.
 #
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from io import BytesIO
 
 import pytest
 from ragflow_sdk.modules.document import Document
+from requests import HTTPError, Response
 
 
-class _DownloadResponse:
-    def __init__(self, content, payload, headers=None):
-        self.content = content
+class _DownloadResponse(Response):
+    def __init__(self, content, payload, headers=None, *, status_code=200):
+        super().__init__()
+        self.status_code = status_code
+        self.raw = BytesIO(content)
         self._payload = payload
         self.headers = headers or {}
 
@@ -56,6 +60,25 @@ def test_download_preserves_attached_json_bytes(monkeypatch, content, payload):
     monkeypatch.setattr(document, "get", lambda *_args, **_kwargs: response)
 
     assert document.download() == content
+
+
+@pytest.mark.p2
+@pytest.mark.parametrize(
+    "status,headers,body",
+    [
+        (404, {}, b"not found"),
+        (502, {"Content-Type": "text/html"}, b"<html>bad gateway</html>"),
+        (503, {"Content-Disposition": "attachment"}, b"unavailable"),
+    ],
+)
+def test_download_rejects_http_error_body(monkeypatch, status, headers, body):
+    response = _DownloadResponse(body, ValueError("not JSON"), headers, status_code=status)
+    document = Document(None, {"id": "doc", "dataset_id": "dataset"})
+    monkeypatch.setattr(document, "get", lambda *_args, **_kwargs: response)
+
+    with pytest.raises(HTTPError) as error:
+        document.download()
+    assert error.value.response is response
 
 
 @pytest.mark.p2
