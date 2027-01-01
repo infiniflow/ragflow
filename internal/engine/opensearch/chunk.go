@@ -512,50 +512,29 @@ func (e *Engine) updateChunksByQuery(ctx context.Context, indexName string, cond
 	common.Debug("OpenSearchConnection.updateChunksByQuery called", zap.String("indexName", indexName))
 	condition = types.CompilationFilter(condition)
 
-	// Build bool query from condition
+	boolQuery, err := buildChunkUpdateBoolQuery(indexName, condition)
+	if err != nil {
+		return err
+	}
+	return e.applyChunksUpdateByQuery(ctx, indexName, boolQuery, newValue)
+}
+
+func buildChunkUpdateBoolQuery(indexName string, condition map[string]interface{}) (map[string]interface{}, error) {
 	var mustClauses []map[string]interface{}
 	var mustNotClauses []map[string]interface{}
 	for k, v := range condition {
-		if k == "and" || k == "or" {
-			mustClauses = append(mustClauses, buildBoolQueryFromConditionRaw(map[string]interface{}{k: v}, nil, false, false))
+		must, not, skip := chunkConditionClauses(k, v)
+		if skip {
 			continue
 		}
-		if k == "exists" {
-			mustClauses = append(mustClauses, map[string]interface{}{
-				"exists": map[string]interface{}{"field": v},
-			})
-			continue
-		}
-		if k == "must_not" {
-			mustNotClauses = append(mustNotClauses, mustNotExistsClauses(v)...)
-			continue
-		}
-		if v == nil || v == "" {
-			continue
-		}
-		if items, ok := esoscommon.ConditionTermsList(v); ok {
-			mustClauses = append(mustClauses, map[string]interface{}{
-				"terms": map[string]interface{}{k: items},
-			})
-			continue
-		}
-		if _, ok := v.(string); ok {
-			mustClauses = append(mustClauses, map[string]interface{}{
-				"term": map[string]interface{}{k: v},
-			})
-			continue
-		}
-		if _, ok := v.(int); ok {
-			mustClauses = append(mustClauses, map[string]interface{}{
-				"term": map[string]interface{}{k: v},
-			})
-		}
+		mustClauses = append(mustClauses, must...)
+		mustNotClauses = append(mustNotClauses, not...)
 	}
 	if len(mustClauses) == 0 && len(mustNotClauses) == 0 && len(condition) > 0 {
 		// Every condition key was dropped (empty value or unsupported type).
 		// update-by-query without a filter rewrites the whole index, so refuse
 		// instead — mirrors DeleteChunks.
-		return fmt.Errorf("ES update aborted: non-empty condition yielded unfiltered update on index %s", indexName)
+		return nil, fmt.Errorf("ES update aborted: non-empty condition yielded unfiltered update on index %s", indexName)
 	}
 
 	boolClauses := map[string]interface{}{}
@@ -565,9 +544,42 @@ func (e *Engine) updateChunksByQuery(ctx context.Context, indexName string, cond
 	if len(mustNotClauses) > 0 {
 		boolClauses["must_not"] = mustNotClauses
 	}
-	boolQuery := map[string]interface{}{"bool": boolClauses}
+	return map[string]interface{}{"bool": boolClauses}, nil
+}
 
-	return esoscommon.UpdateChunksByQuery(ctx, e.client.Perform, indexName, boolQuery, newValue)
+func chunkConditionClauses(k string, v interface{}) (must []map[string]interface{}, not []map[string]interface{}, skip bool) {
+	if k == "and" || k == "or" {
+		return []map[string]interface{}{buildBoolQueryFromConditionRaw(map[string]interface{}{k: v}, nil, false, false)}, nil, false
+	}
+	if k == "exists" {
+		return []map[string]interface{}{{"exists": map[string]interface{}{"field": v}}}, nil, false
+	}
+	if k == "must_not" {
+		return nil, mustNotExistsClauses(v), false
+	}
+	if v == nil || v == "" {
+		return nil, nil, true
+	}
+	if items, ok := esoscommon.ConditionTermsList(v); ok {
+		return []map[string]interface{}{{"terms": map[string]interface{}{k: items}}}, nil, false
+	}
+	switch v.(type) {
+	case string, int:
+		return []map[string]interface{}{{"term": map[string]interface{}{k: v}}}, nil, false
+	}
+	return nil, nil, true
+}
+
+func (e *Engine) applyChunksUpdateByQuery(ctx context.Context, indexName string, boolQuery, newValue map[string]interface{}) error {
+	body, err := esoscommon.ChunkUpdate(newValue, boolQuery)
+	if err != nil {
+		return err
+	}
+	result, err := e.doUpdateByQuery(ctx, []string{indexName}, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	return esoscommon.ValidateUpdateByQueryResult(indexName, result)
 }
 
 // DeleteChunks deletes chunks from a dataset index by condition and refreshes.

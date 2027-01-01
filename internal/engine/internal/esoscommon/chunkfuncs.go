@@ -462,20 +462,42 @@ func UpdateChunksByQuery(ctx context.Context, perform func(*http.Request) (*http
 		data, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
 		return fmt.Errorf("update chunks in %s: %s: %s", index, res.Status, data)
 	}
-	var result struct {
-		Updated   *int64            `json:"updated"`
-		TimedOut  bool              `json:"timed_out"`
-		Conflicts int64             `json:"version_conflicts"`
-		Failures  []json.RawMessage `json:"failures"`
-	}
+	var result map[string]interface{}
 	if err := json.NewDecoder(res.Body).Decode(&result); err != nil {
 		return fmt.Errorf("decode update result for %s: %w", index, err)
 	}
-	if result.Updated == nil {
+	return ValidateUpdateByQueryResult(index, result)
+}
+
+// ValidateUpdateByQueryResult checks an update_by_query response for a missing
+// updated count, timeout, version conflicts, or per-document failures.
+func ValidateUpdateByQueryResult(index string, result map[string]interface{}) error {
+	rawUpdated, ok := result["updated"]
+	if !ok || rawUpdated == nil {
 		return fmt.Errorf("update result for %s missing updated count", index)
 	}
-	if result.TimedOut || result.Conflicts != 0 || len(result.Failures) > 0 {
-		return fmt.Errorf("incomplete update for %s: updated=%d timed_out=%t version_conflicts=%d failures=%d", index, *result.Updated, result.TimedOut, result.Conflicts, len(result.Failures))
+	switch rawUpdated.(type) {
+	case float64, int, int64, json.Number:
+	default:
+		return fmt.Errorf("update result for %s has invalid updated count %v", index, rawUpdated)
+	}
+	timedOut, _ := result["timed_out"].(bool)
+	conflicts := 0
+	switch c := result["version_conflicts"].(type) {
+	case float64:
+		conflicts = int(c)
+	case int:
+		conflicts = c
+	case int64:
+		conflicts = int(c)
+	case json.Number:
+		if n, err := c.Int64(); err == nil {
+			conflicts = int(n)
+		}
+	}
+	failures, _ := result["failures"].([]interface{})
+	if timedOut || conflicts != 0 || len(failures) > 0 {
+		return fmt.Errorf("incomplete update for %s: updated=%v timed_out=%t version_conflicts=%d failures=%d", index, rawUpdated, timedOut, conflicts, len(failures))
 	}
 	return nil
 }

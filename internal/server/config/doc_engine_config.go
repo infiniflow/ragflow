@@ -38,6 +38,15 @@ type OpenSearchConfig struct {
 	Hosts    string `mapstructure:"hosts"`
 	Username string `mapstructure:"username"`
 	Password string `mapstructure:"password"`
+	// AuthType selects the authentication mode: "basic" (default) uses
+	// Username/Password, "aws_sigv4" signs requests with the AWS default
+	// credential chain and ignores Username/Password.
+	AuthType string `mapstructure:"auth_type"`
+	// AWSRegion overrides the region used for aws_sigv4 signing. Empty uses
+	// the region resolved by the AWS default chain.
+	AWSRegion string `mapstructure:"aws_region"`
+	// AWSService overrides the SigV4 service name. Empty defaults to "es".
+	AWSService string `mapstructure:"aws_service"`
 	// InsecureSkipVerify disables TLS certificate verification. It is off by
 	// default; enable it only for a development cluster with a self-signed
 	// certificate.
@@ -394,6 +403,7 @@ func (c *Config) parseOpenSearchConfig(v *viper.Viper) {
 	c.docEngine.OpenSearch.Hosts = "http://localhost:1201"
 	c.docEngine.OpenSearch.Username = "admin"
 	c.docEngine.OpenSearch.Password = "infini_rag_flow_OS_01"
+	c.docEngine.OpenSearch.AuthType = "basic"
 
 	// Fully qualified parent keys, not v.Sub("os"): Sub drops the root
 	// AutomaticEnv (env prefix/replacer), and IsSet("os") cannot see
@@ -408,6 +418,15 @@ func (c *Config) parseOpenSearchConfig(v *viper.Viper) {
 	}
 	if v.IsSet("os.password") {
 		c.docEngine.OpenSearch.Password = v.GetString("os.password")
+	}
+	if v.IsSet("os.auth_type") {
+		c.docEngine.OpenSearch.AuthType = v.GetString("os.auth_type")
+	}
+	if v.IsSet("os.aws_region") {
+		c.docEngine.OpenSearch.AWSRegion = v.GetString("os.aws_region")
+	}
+	if v.IsSet("os.aws_service") {
+		c.docEngine.OpenSearch.AWSService = v.GetString("os.aws_service")
 	}
 	if v.IsSet("os.insecure_skip_verify") {
 		c.docEngine.OpenSearch.InsecureSkipVerify = v.GetBool("os.insecure_skip_verify")
@@ -432,6 +451,17 @@ func (o OpenSearchConfig) ExportConfigs() map[string]interface{} {
 	osConfigs["hosts"] = o.Hosts
 	osConfigs["username"] = o.Username
 	osConfigs["password"] = o.Password
+	authType := o.AuthType
+	if authType == "" {
+		authType = "basic"
+	}
+	osConfigs["auth_type"] = authType
+	if o.AWSRegion != "" {
+		osConfigs["aws_region"] = o.AWSRegion
+	}
+	if o.AWSService != "" {
+		osConfigs["aws_service"] = o.AWSService
+	}
 	osConfigs["insecure_skip_verify"] = o.InsecureSkipVerify
 	if o.CACertPath != "" {
 		osConfigs["ca_cert_path"] = o.CACertPath
