@@ -152,6 +152,83 @@ def test_update_uses_patch_for_partial_payload(sdk_client, wire, payload):
     assert args["json"] == payload
 
 
+@pytest.mark.parametrize("entry_point", ["create", "get", "list"])
+@pytest.mark.parametrize(
+    "keywords_weight, expected_vector_weight",
+    [
+        (0.2, 0.8),
+        (0.7, 0.3),
+        (0.0, 1.0),
+        (1.0, 0.0),
+        (0, 1.0),
+        (0.333333, 0.666667),
+    ],
+)
+def test_chat_derives_vector_similarity_weight_from_keywords_weight(sdk_client, wire, entry_point, keywords_weight, expected_vector_weight):
+    # Go chat endpoints return keywords_similarity_weight and omit vector_similarity_weight.
+    payload = {"id": "chat-1", "name": "weighted", "keywords_similarity_weight": keywords_weight}
+    if entry_point == "create":
+        wire["response"]["data"] = payload
+        chat = sdk_client.create_chat("weighted", vector_similarity_weight=expected_vector_weight)
+    elif entry_point == "get":
+        wire["response"]["data"] = payload
+        chat = sdk_client.get_chat("chat-1")
+    else:
+        wire["response"]["data"] = {"total": 1, "chats": [payload]}
+        chat = sdk_client.list_chats()[0]
+
+    assert chat.keywords_similarity_weight == keywords_weight
+    assert chat.vector_similarity_weight == expected_vector_weight
+    assert isinstance(chat.vector_similarity_weight, float)
+    assert chat.to_json()["vector_similarity_weight"] == expected_vector_weight
+
+
+def test_chat_similarity_weight_defaults_and_fallbacks(sdk_client):
+    default_chat = Chat(sdk_client, {"id": "chat-default"})
+    assert default_chat.vector_similarity_weight == 0.3
+    assert default_chat.keywords_similarity_weight == 0.7
+
+    vector_only = Chat(sdk_client, {"id": "chat-vector", "vector_similarity_weight": 0.8})
+    assert vector_only.vector_similarity_weight == 0.8
+    assert vector_only.keywords_similarity_weight == 0.2
+
+    both_present = Chat(sdk_client, {"id": "chat-both", "keywords_similarity_weight": 0.25, "vector_similarity_weight": 0.75})
+    assert both_present.keywords_similarity_weight == 0.25
+    assert both_present.vector_similarity_weight == 0.75
+
+    for invalid in (True, "bad", float("nan"), float("inf")):
+        malformed = Chat(sdk_client, {"id": "chat-bad", "keywords_similarity_weight": invalid})
+        assert malformed.vector_similarity_weight == 0.3
+
+
+def test_chat_update_syncs_local_fields_and_similarity_weights(sdk_client, wire):
+    chat = Chat(sdk_client, {"id": "chat-1", "name": "before", "top_n": 6, "keywords_similarity_weight": 0.7})
+    assert chat.vector_similarity_weight == 0.3
+
+    wire["response"]["data"] = {"id": "chat-1", "name": "after", "top_n": 9, "keywords_similarity_weight": 0.2}
+    assert chat.update({"name": "after", "top_n": 9, "keywords_similarity_weight": 0.2}) is None
+    assert (chat.name, chat.top_n) == ("after", 9)
+    assert chat.keywords_similarity_weight == 0.2
+    assert chat.vector_similarity_weight == 0.8
+
+    # Partial update response without similarity weight keys keeps prior weights intact.
+    wire["response"]["data"] = {"id": "chat-1", "name": "renamed"}
+    assert chat.update({"name": "renamed"}) is None
+    assert chat.name == "renamed"
+    assert (chat.keywords_similarity_weight, chat.vector_similarity_weight) == (0.2, 0.8)
+
+    # Null data payload does not crash or clear local state.
+    wire["response"]["data"] = None
+    assert chat.update({}) is None
+    assert (chat.name, chat.keywords_similarity_weight, chat.vector_similarity_weight) == ("renamed", 0.2, 0.8)
+
+    # Failed update raises without mutating local attributes.
+    wire["response"] = {"code": 102, "message": "update rejected"}
+    with pytest.raises(Exception, match="^update rejected$"):
+        chat.update({"name": "nope"})
+    assert (chat.name, chat.keywords_similarity_weight, chat.vector_similarity_weight) == ("renamed", 0.2, 0.8)
+
+
 @pytest.mark.parametrize("operation, options", [("list", {"page": "bad"}), ("list", {"page_size": []}), ("list", {"desc": "false"}), ("get", {"chat_id": 123}), ("delete", {"ids": "chat-1"})])
 def test_sdk_rejects_typed_arguments_before_http(sdk_client, operation, options):
     call = {"list": sdk_client.list_chats, "get": sdk_client.get_chat, "delete": sdk_client.delete_chats}[operation]

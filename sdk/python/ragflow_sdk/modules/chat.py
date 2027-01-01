@@ -15,8 +15,14 @@
 #
 
 
+import math
+
 from .base import Base
 from .session import Session
+
+
+def _is_finite_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 class Chat(Base):
@@ -29,11 +35,23 @@ class Chat(Base):
         self.llm_setting = {}
         self.prompt_config = {}
         self.similarity_threshold = 0.2
+        self.keywords_similarity_weight = 0.7
         self.vector_similarity_weight = 0.3
         self.top_n = 6
         self.top_k = 1024
         self.rerank_id = ""
         super().__init__(rag, res_dict)
+
+    def _update_from_dict(self, rag, res_dict):
+        super()._update_from_dict(rag, res_dict)
+        if not isinstance(res_dict, dict):
+            return
+        keywords_weight = res_dict.get("keywords_similarity_weight")
+        vector_weight = res_dict.get("vector_similarity_weight")
+        if vector_weight is None and _is_finite_number(keywords_weight):
+            self.vector_similarity_weight = round(1.0 - keywords_weight, 6)
+        elif keywords_weight is None and _is_finite_number(vector_weight):
+            self.keywords_similarity_weight = round(1.0 - vector_weight, 6)
 
     def update(self, update_message: dict):
         if not isinstance(update_message, dict):
@@ -42,6 +60,9 @@ class Chat(Base):
         res = res.json()
         if res.get("code") != 0:
             raise Exception(res["message"])
+        data = res.get("data")
+        if isinstance(data, dict):
+            self._update_from_dict(self.rag, data)
 
     def create_session(self, name: str = "New session") -> Session:
         res = self.post(f"/chats/{self.id}/sessions", {"name": name})
