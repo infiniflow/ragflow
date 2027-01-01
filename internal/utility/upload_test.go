@@ -40,6 +40,58 @@ func TestHtmlToReadableMarkdown(t *testing.T) {
 	}
 }
 
+func TestNormalizeUploadInfoContent_KeepsMarkupInNonHTMLFiles(t *testing.T) {
+	cases := []struct {
+		name, filename, contentType, body string
+	}{
+		{
+			name:        "markdown with an html banner",
+			filename:    "README.md",
+			contentType: "text/markdown",
+			body:        "<div align=\"center\">logo</div>\n\n```py\ndef f(a, b):\n    if a < b:\n        return a > 0\n```\n",
+		},
+		{
+			name:        "markdown sent as octet-stream",
+			filename:    "notes.md",
+			contentType: "application/octet-stream",
+			body:        "Use <div> for blocks and keep\n    indented code\n",
+		},
+		{
+			name:        "email with an html part",
+			filename:    "mail.eml",
+			contentType: "message/rfc822",
+			body:        "From: Alice <alice@example.com>\r\nSubject: hi\r\n\r\n<html><body>hi</body></html>\r\n",
+		},
+		{
+			name:        "pdf whose stream contains a div",
+			filename:    "report.pdf",
+			contentType: "application/pdf",
+			body:        "%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n(<div>)\n",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, _, data := NormalizeUploadInfoContent(c.filename, c.contentType, []byte(c.body))
+			if string(data) != c.body {
+				t.Fatalf("content was rewritten:\n got %q\nwant %q", data, c.body)
+			}
+		})
+	}
+}
+
+func TestNormalizeUploadInfoContent_ConvertsHTMLPages(t *testing.T) {
+	for _, c := range []struct{ filename, contentType string }{
+		{"page.html", "text/html; charset=utf-8"},
+		{"page", "text/plain"},
+		{"page.htm", "application/octet-stream"},
+	} {
+		_, _, data := NormalizeUploadInfoContent(c.filename, c.contentType, []byte("intro <div>hello</div>"))
+		if string(data) != "intro hello" {
+			t.Errorf("%s (%s): converted = %q, want %q", c.filename, c.contentType, data, "intro hello")
+		}
+	}
+}
+
 func TestFetchRemoteFileSafely_PDFAddsExtension(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/pdf")

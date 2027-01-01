@@ -23,6 +23,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"ragflow/internal/common"
 	"regexp"
 	"strings"
@@ -124,14 +125,24 @@ func NormalizeUploadInfoContent(filename, contentType string, data []byte) (stri
 			filename += ".pdf"
 		}
 		lowerCT = "application/pdf"
-	}
-	if lowerCT == "text/html" || lowerCT == "application/xhtml+xml" || LooksLikeHTML(data) {
+	} else if lowerCT == "text/html" || lowerCT == "application/xhtml+xml" || (mayHoldHTMLPage(filename) && LooksLikeHTML(data)) {
 		data = htmlToReadableMarkdown(data)
 		if lowerCT == "" {
 			lowerCT = "text/html"
 		}
 	}
 	return filename, lowerCT, data
+}
+
+// mayHoldHTMLPage reports whether filename leaves the format open to an HTML
+// sniff: no extension, or an HTML one. A name such as README.md or mail.eml
+// states its own format, so a <div> inside it is content, not a page.
+func mayHoldHTMLPage(filename string) bool {
+	switch strings.ToLower(path.Ext(filename)) {
+	case "", ".htm", ".html", ".xhtml":
+		return true
+	}
+	return false
 }
 
 // BytesLooksLikePDF reports whether data starts with the PDF magic bytes.
