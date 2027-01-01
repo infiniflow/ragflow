@@ -23,6 +23,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { SearchInput } from '@/components/ui/input';
+import { LLMFactory } from '@/constants/llm';
 import { useCommonTranslation, useTranslate } from '@/hooks/common-hooks';
 import { useFetchInstanceModels } from '@/hooks/use-llm-request';
 import { IProviderModelItem } from '@/interfaces/request/llm';
@@ -51,6 +52,7 @@ import { TagFilterButton } from './components/tag-filter-button';
 import {
   DRAFT_INSTANCE_SENTINEL,
   mergeDraftCatalog,
+  selectDraftModel,
   useModelEdit,
   useModelMutations,
   useModelVerify,
@@ -144,10 +146,16 @@ export function ModelsSection(props: ModelsSectionProps) {
     (items: IProviderModelItem[], connectionChanged: boolean) => {
       const removed = removedDraftModelsRef.current;
       setDraftModels((prev) =>
-        mergeDraftCatalog(prev, items, removed, connectionChanged),
+        mergeDraftCatalog(
+          prev,
+          items,
+          removed,
+          connectionChanged,
+          providerName,
+        ),
       );
     },
-    [],
+    [providerName],
   );
 
   // 3. Upstream catalog + auto-fetch on mount.
@@ -173,45 +181,62 @@ export function ModelsSection(props: ModelsSectionProps) {
     onCatalogFetched: isDraftInstance ? mergeCatalogIntoDraft : undefined,
   });
 
-  const addDraftModel = useCallback((model: IProviderModelItem) => {
-    removedDraftModelsRef.current.delete(modelNameKey(model.name));
-    setDraftModels((prev) =>
-      prev.some((m) => modelNameKey(m.name) === modelNameKey(model.name))
-        ? prev
-        : [...prev, model],
-    );
-  }, []);
+  const addDraftModel = useCallback(
+    (model: IProviderModelItem) => {
+      removedDraftModelsRef.current.delete(modelNameKey(model.name));
+      setDraftModels((prev) =>
+        prev.some((m) => modelNameKey(m.name) === modelNameKey(model.name))
+          ? prev
+          : [...prev, selectDraftModel(providerName, model)],
+      );
+    },
+    [providerName],
+  );
   const removeDraftModel = useCallback((name: string) => {
     removedDraftModelsRef.current.add(modelNameKey(name));
     setDraftModels((prev) =>
       prev.filter((m) => modelNameKey(m.name) !== modelNameKey(name)),
     );
   }, []);
-  const updateDraftModel = useCallback((item: IProviderModelItem) => {
-    setDraftModels((prev) =>
-      prev.map((m) =>
-        modelNameKey(m.name) === modelNameKey(item.name)
-          ? { ...m, ...item }
-          : m,
-      ),
-    );
-  }, []);
+  const updateDraftModel = useCallback(
+    (item: IProviderModelItem) => {
+      setDraftModels((prev) =>
+        prev.map((m) =>
+          modelNameKey(m.name) === modelNameKey(item.name)
+            ? selectDraftModel(providerName, { ...m, ...item })
+            : m,
+        ),
+      );
+    },
+    [providerName],
+  );
   // Batch toggle replaces the whole list. Diff the next list against the
   // current one so batch-removed names stay excluded from future catalog
   // merges and batch-added names are eligible again.
-  const applyDraftModelsList = useCallback((next: IProviderModelItem[]) => {
-    const removed = removedDraftModelsRef.current;
-    setDraftModels((prev) => {
-      const nextNames = new Set(next.map((m) => modelNameKey(m.name)));
-      prev.forEach((m) => {
-        if (!nextNames.has(modelNameKey(m.name))) {
-          removed.add(modelNameKey(m.name));
-        }
+  const applyDraftModelsList = useCallback(
+    (next: IProviderModelItem[]) => {
+      const removed = removedDraftModelsRef.current;
+      setDraftModels((prev) => {
+        const nextNames = new Set(next.map((m) => modelNameKey(m.name)));
+        prev.forEach((m) => {
+          if (!nextNames.has(modelNameKey(m.name))) {
+            removed.add(modelNameKey(m.name));
+          }
+        });
+        next.forEach((m) => removed.delete(modelNameKey(m.name)));
+        if (providerName !== LLMFactory.FunASR) return next;
+        // The displayed list omits catalog provenance. Keep untouched draft rows
+        // and mark only newly added rows as explicit selections.
+        const existing = new Map(prev.map((m) => [modelNameKey(m.name), m]));
+        return next.map(
+          (m) =>
+            existing.get(modelNameKey(m.name)) ??
+            selectDraftModel(providerName, m),
+        );
       });
-      next.forEach((m) => removed.delete(modelNameKey(m.name)));
-      return next;
-    });
-  }, []);
+    },
+    [providerName],
+  );
 
   // 4. Derived union list (instance ∪ catalog) + push to host.
   const { instanceItems, models, isModelAdded } = useModelsDerived({

@@ -365,14 +365,33 @@ function useDraftListing(providerName: string, instanceName: string) {
   };
 }
 
+// An explicit choice must survive rediscovery, even if it came from a fallback.
+export function selectDraftModel(
+  providerName: string,
+  model: IProviderModelItem,
+) {
+  return providerName === LLMFactory.FunASR && model.catalog_fallback
+    ? { ...model, catalog_fallback: false }
+    : model;
+}
+
 export function mergeDraftCatalog(
   previous: IProviderModelItem[],
   items: IProviderModelItem[],
   removed: Set<string>,
   connectionChanged: boolean,
+  providerName?: string,
 ) {
+  // A live FunASR listing supersedes automatic fallback rows, even when
+  // only the spelling differs. Use the exact ID accepted by the server.
+  const retained =
+    providerName === LLMFactory.FunASR &&
+    items.length > 0 &&
+    !items[0].catalog_fallback
+      ? previous.filter((model) => !model.catalog_fallback)
+      : previous;
   const listed = new Map(items.map((item) => [modelNameKey(item.name), item]));
-  const next = previous.map((model) => {
+  const next = retained.map((model) => {
     const key = modelNameKey(model.name);
     const incoming = listed.get(key);
     listed.delete(key);
@@ -527,7 +546,17 @@ export function useModelsCatalog({
         catalogRequest(providerName, instanceName, instance, creds),
       );
       if (ret?.code === 0) {
-        const items = (ret.data as IProviderModelItem[]) ?? [];
+        let items = (ret.data as IProviderModelItem[]) ?? [];
+        // Without an endpoint or key the server skips discovery and returns
+        // the bundled catalog without the failed-request flag.
+        if (
+          providerName === LLMFactory.FunASR &&
+          (!instanceName || instanceName === DRAFT_INSTANCE_SENTINEL) &&
+          !creds.baseUrl?.trim() &&
+          !hasProviderCredentialInput(apiKey)
+        ) {
+          items = items.map((item) => ({ ...item, catalog_fallback: true }));
+        }
         const action = acceptListing(creds, items);
         if (action === 'retain') return;
         const merged = applyCatalogOverrides(items);

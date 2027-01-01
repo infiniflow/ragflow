@@ -23,6 +23,7 @@ import { SAVED_CREDENTIAL_MASK, useInstanceSaveState } from '../hooks';
 import {
   buildModelInfo,
   mergeDraftCatalog,
+  selectDraftModel,
   DRAFT_INSTANCE_SENTINEL,
   useModelMutations,
   useModelsCatalog,
@@ -173,6 +174,91 @@ describe('draft connection changes', () => {
       expect(await refresh()).toEqual([true, false]);
     },
   );
+});
+
+describe('FunASR draft discovery', () => {
+  type DraftModel = import('@/interfaces/request/llm').IProviderModelItem;
+  const model = (name: string): DraftModel => ({
+    name,
+    max_tokens: 0,
+    model_types: ['asr'],
+    features: null,
+  });
+  const bundled = [model('SenseVoiceSmall'), model('Fun-ASR-MLT-Nano')];
+  const fallback = bundled.map((m) => ({ ...m, catalog_fallback: true }));
+  const live = [model('sensevoice'), model('fun-asr-mlt-nano')];
+
+  it.each([
+    { url: 'http://wrong.test/v1', initial: fallback },
+    { url: 'http://server.test/v1', initial: fallback },
+    { url: '', initial: bundled },
+  ])(
+    'saves the exact server IDs after listing at "$url"',
+    async ({ url, initial }) => {
+      let baseUrl = url;
+      let draft: DraftModel[] = [];
+      const providerName = 'FunASR';
+      mockListProviderModels
+        .mockReset()
+        .mockResolvedValueOnce({ code: 0, data: initial })
+        .mockResolvedValueOnce({ code: 0, data: live });
+      const { result } = renderHook(() =>
+        useModelsCatalog({
+          providerName,
+          instanceName: DRAFT_INSTANCE_SENTINEL,
+          hideActions: true,
+          resolveCreds: () => ({ apiKey: '', baseUrl }),
+          instanceModels: undefined,
+          apiKeyValue: '',
+          baseUrlValue: baseUrl,
+          onCatalogFetched: (items, changed) => {
+            draft = mergeDraftCatalog(
+              draft,
+              items,
+              new Set(),
+              changed,
+              providerName,
+            );
+          },
+        }),
+      );
+      const refresh = async () => {
+        await act(async () => result.current.handleListModels());
+        return buildModelInfo(draft, true).map((m) => m.model_name);
+      };
+      expect(await refresh()).toEqual(['SenseVoiceSmall', 'Fun-ASR-MLT-Nano']);
+      baseUrl = 'http://server.test/v1';
+      expect(await refresh()).toEqual(['sensevoice', 'fun-asr-mlt-nano']);
+    },
+  );
+
+  it('keeps explicit choices and skips removed models', () => {
+    const edited = selectDraftModel('FunASR', {
+      ...fallback[0],
+      max_tokens: 1024,
+    });
+    const picked = selectDraftModel('FunASR', {
+      ...model('manual'),
+      catalog_fallback: true,
+    });
+    const draft = [edited, picked, model('custom'), fallback[1]];
+    const next = mergeDraftCatalog(
+      draft,
+      live,
+      new Set(['sensevoice']),
+      true,
+      'FunASR',
+    );
+    expect(next).toEqual([edited, picked, model('custom'), live[1]]);
+  });
+
+  it('keeps fallback rows on empty or failed listings and for other providers', () => {
+    const refresh = (items: DraftModel[], provider = 'FunASR') =>
+      mergeDraftCatalog(fallback, items, new Set(), false, provider);
+    expect(refresh([])).toEqual(fallback);
+    expect(refresh([fallback[0]])).toEqual(fallback);
+    expect(refresh(live, 'OpenAI')).toEqual([...fallback, live[0]]);
+  });
 });
 
 describe('BeatAPI draft refresh', () => {
