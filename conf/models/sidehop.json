@@ -30,7 +30,27 @@
       }
     },
     {
+      "name": "kimi-k3.2-flash",
+      "context_length": 1048576,
+      "model_types": [
+        "chat"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
       "name": "deepseek-v4.1-flash",
+      "context_length": 1048576,
+      "model_types": [
+        "chat"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "deepseek-v4-pro-0813",
       "context_length": 1048576,
       "model_types": [
         "chat"
@@ -52,6 +72,26 @@
     {
       "name": "deepseek-v3.2",
       "context_length": 163840,
+      "model_types": [
+        "chat"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "deepseek-v4-flash-0731",
+      "context_length": 1048576,
+      "model_types": [
+        "chat"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "deepseek-v4-flash",
+      "context_length": 1048576,
       "model_types": [
         "chat"
       ],
@@ -110,6 +150,26 @@
       }
     },
     {
+      "name": "glm-5.2",
+      "context_length": 1048576,
+      "model_types": [
+        "chat"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "minimax-m4",
+      "context_length": 1000000,
+      "model_types": [
+        "chat"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
       "name": "minimax-m3.1-flash",
       "context_length": 1000000,
       "model_types": [
@@ -121,6 +181,16 @@
     },
     {
       "name": "muse-ember-1.1",
+      "context_length": 1048576,
+      "model_types": [
+        "chat"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "ergo-1.0",
       "context_length": 1048576,
       "model_types": [
         "chat"
@@ -200,6 +270,26 @@
       }
     },
     {
+      "name": "qwen3.8-27b",
+      "context_length": 262144,
+      "model_types": [
+        "chat"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "qwen3.8-flash",
+      "context_length": 1000000,
+      "model_types": [
+        "chat"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
       "name": "gemma-4-31b",
       "context_length": 262144,
       "model_types": [
@@ -220,8 +310,8 @@
       }
     },
     {
-      "name": "deepseek-v4.1-flash-uncensored",
-      "context_length": 1048576,
+      "name": "deepseek-v4.1-flash-1214-uncensored",
+      "context_length": 1000000,
       "model_types": [
         "chat"
       ],
@@ -232,6 +322,26 @@
     {
       "name": "glm-5.3-flash-uncensored",
       "context_length": 262144,
+      "model_types": [
+        "chat"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "glm-5.3-uncensored",
+      "context_length": 500000,
+      "model_types": [
+        "chat"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "glm-5.4-uncensored",
+      "context_length": 1000000,
       "model_types": [
         "chat"
       ],
@@ -290,6 +400,16 @@
       }
     },
     {
+      "name": "qwen4-35b-a3b-uncensored",
+      "context_length": 1048576,
+      "model_types": [
+        "chat"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
       "name": "gemma-4-26b-a4b-uncensored",
       "context_length": 262144,
       "model_types": [
@@ -323,6 +443,16 @@
     {
       "name": "kimi-k3.1-pro-abliterated",
       "context_length": 1048576,
+      "model_types": [
+        "chat"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "arlen-1",
+      "context_length": 1000000,
       "model_types": [
         "chat"
       ],
