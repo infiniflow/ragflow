@@ -40,15 +40,12 @@ export const normalizeEpubEncoding = async (
     const buffer = await entry.async('arraybuffer');
     // decodeBlobText: strict UTF-8 first, GBK fallback for GB2312/GBK files
     const text = await decodeBlobText(buffer);
-    const prolog = text.slice(0, 200);
-    const normalized =
-      /encoding\s*=\s*["']/.test(prolog) &&
-      !/encoding\s*=\s*["']utf-?8["']/i.test(prolog)
-        ? text.replace(
-            /(<\?xml[^>]*?)encoding\s*=\s*["'][^"']*["']/i,
-            '$1encoding="UTF-8"',
-          )
-        : text;
+    // Only the XML declaration describes the encoding of this entry.
+    const normalized = text.replace(
+      /^(\s*<\?xml\s[^>]*?\bencoding\s*=\s*["'])([^"']+)(["'])/i,
+      (match, prefix, encoding, quote) =>
+        /^utf-?8$/i.test(encoding) ? match : `${prefix}UTF-8${quote}`,
+    );
     const utf8 = new TextEncoder().encode(normalized);
     const original = new Uint8Array(buffer);
     if (
