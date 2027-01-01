@@ -105,14 +105,26 @@ type docxList struct {
 	Indent  int
 }
 
-// tmplFuncs registers the {{xml}} helper used to escape user content
-// before it lands in the document body. text/template doesn't have a
-// template.HTML type, so we return a string and rely on the template
-// engine's {{ }} interpolation (which auto-escapes by default for
-// strings — except we're explicitly using a non-default func that
-// returns a pre-escaped string).
+// text/template does not escape interpolated text. Replace characters that
+// XML 1.0 cannot represent before escaping markup for text and attributes.
+func escapeDOCXText(s string) string {
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case r == '\f':
+			// PDF text extractors commonly separate pages with a form feed.
+			return ' '
+		case r == '\t', r == '\n', r == '\r':
+			return r
+		case r < 0x20, r == 0xfffe, r == 0xffff:
+			return '\uFFFD'
+		}
+		return r
+	}, s)
+	return html.EscapeString(s)
+}
+
 var tmplFuncs = template.FuncMap{
-	"xml": func(s string) string { return html.EscapeString(s) },
+	"xml": escapeDOCXText,
 	"pt":  func(i int) string { return fmt.Sprintf("%d", i*2) }, // OOXML uses half-points for w:sz
 }
 

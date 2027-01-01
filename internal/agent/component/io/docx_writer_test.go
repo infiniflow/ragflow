@@ -92,8 +92,12 @@ func TestDOCXWriter_WithHeader(t *testing.T) {
 // XML-escaped in the produced document.xml — the writer must never
 // let raw user content break the OOXML topology.
 func TestDOCXWriter_XMLEscape(t *testing.T) {
-	in := `A < B & C > D "quoted"`
-	doc, err := WriteDOCX(in, DOCXOptions{})
+	in := `A < B & C > D "quoted"` + "\n\nPage one\fPage two\t中文 😀"
+	doc, err := WriteDOCX(in, DOCXOptions{
+		HeaderText:    "Head\x01er",
+		FooterText:    "Foot\ufffeer",
+		WatermarkText: "DRA\uffffFT",
+	})
 	if err != nil {
 		t.Fatalf("WriteDOCX: %v", err)
 	}
@@ -101,10 +105,25 @@ func TestDOCXWriter_XMLEscape(t *testing.T) {
 	if err != nil {
 		t.Fatalf("zip.NewReader: %v", err)
 	}
-	body, ok := readZipFile(t, zr, "word/document.xml")
-	if !ok {
-		t.Fatal("word/document.xml missing")
+	checkPart := func(part string, want ...string) string {
+		t.Helper()
+		data, found := readZipFile(t, zr, part)
+		if !found {
+			t.Fatalf("%s missing", part)
+		}
+		if err := xml.Unmarshal([]byte(data), &struct{}{}); err != nil {
+			t.Errorf("%s: %v", part, err)
+		}
+		for _, text := range want {
+			if !strings.Contains(data, text) {
+				t.Errorf("%s: missing %q", part, text)
+			}
+		}
+		return data
 	}
+	body := checkPart("word/document.xml", "Page one Page two\t中文 😀")
+	checkPart("word/header1.xml", "Head\uFFFDer", "DRA\uFFFDFT")
+	checkPart("word/footer1.xml", "Foot\uFFFDer")
 	// Escaped forms must appear. html.EscapeString produces the
 	// standard XML entity set: &lt; / &gt; / &amp; / &#34; (numeric
 	// for the double-quote, matching Go's stdlib contract).
