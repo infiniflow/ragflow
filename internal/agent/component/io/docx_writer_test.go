@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"encoding/xml"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -154,11 +155,8 @@ func TestDOCXWriter_EmptyContent(t *testing.T) {
 	}
 }
 
-func TestDOCXWriter_MarkdownTables(t *testing.T) {
-	content := "Before table\n\n| A | B | C |\n| --- | --- | --- |\n| one | two | three |\n| 1 | 2 | 3 |\n\n" +
-		"```markdown\n| X | Y | Z |\n| --- | --- | --- |\n| α & < | 二 | 3 |\n| x | y | z |\n```\n\n" +
-		"| L | M | N |\n| --- | --- |\n| four | five | six |\n| 4 | 5 | 6 |\n\n" +
-		"```text\n| not | a | table |\n| --- | --- | --- |\n```\nAfter table"
+func docxTestDocument(t *testing.T, content string) string {
+	t.Helper()
 	doc, err := WriteDOCX(content, DOCXOptions{})
 	if err != nil {
 		t.Fatalf("WriteDOCX: %v", err)
@@ -171,6 +169,15 @@ func TestDOCXWriter_MarkdownTables(t *testing.T) {
 	if !ok {
 		t.Fatal("word/document.xml missing")
 	}
+	return body
+}
+
+func TestDOCXWriter_MarkdownTables(t *testing.T) {
+	content := "Before table\n\n| A | B | C |\n| --- | --- | --- |\n| one | two | three |\n| 1 | 2 | 3 |\n\n" +
+		"```markdown\n| X | Y | Z |\n| --- | --- | --- |\n| α & < | 二 | 3 |\n| x | y | z |\n```\n\n" +
+		"| L | M | N |\n| --- | --- |\n| four | five | six |\n| 4 | 5 | 6 |\n\n" +
+		"```text\n| not | a | table |\n| --- | --- | --- |\n```\nAfter table"
+	body := docxTestDocument(t, content)
 	decoder := xml.NewDecoder(strings.NewReader(body))
 	var tables, rows, cells int
 	var inCell bool
@@ -214,8 +221,48 @@ func TestDOCXWriter_MarkdownTables(t *testing.T) {
 	if strings.Index(body, "Before table") > strings.Index(body, "<w:tbl>") || strings.Index(body, "<w:tbl>") > strings.Index(body, "After table") {
 		t.Error("table changed its order relative to surrounding paragraphs")
 	}
-	if !strings.Contains(body, "Before table") || !strings.Contains(body, "After table") || !strings.Contains(body, "```text\n| not | a | table |\n| --- | --- | --- |\n```") {
-		t.Errorf("paragraph or non-Markdown code content changed: %s", truncate(body, 1200))
+	if !strings.Contains(body, "Before table") || !strings.Contains(body, "After table") {
+		t.Errorf("missing text around table: %s", truncate(body, 1200))
+	}
+}
+
+func TestDOCXWriter_CodeBlockLineBreaks(t *testing.T) {
+	content := "```text\r\n| not | a | table |\r\n| --- | --- | --- |\r\n\r\n  A & B\r\n\r\n```\n\n" +
+		"    north-route\n    south-route\n\nOrdinary prose\ncontinues here."
+	var doc struct {
+		Paragraphs []struct {
+			Run struct {
+				Parts []struct {
+					XMLName xml.Name
+					Text    string `xml:",chardata"`
+				} `xml:",any"`
+			} `xml:"r"`
+		} `xml:"body>p"`
+	}
+	if err := xml.Unmarshal([]byte(docxTestDocument(t, content)), &doc); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{
+		{"```text", "| not | a | table |", "| --- | --- | --- |", "", "  A & B", "", "```"},
+		{"north-route", "south-route"},
+		{"Ordinary prose\ncontinues here."},
+	}
+	if len(doc.Paragraphs) != len(want) {
+		t.Fatalf("got %d paragraphs, want %d", len(doc.Paragraphs), len(want))
+	}
+	for i, p := range doc.Paragraphs {
+		lines := []string{""}
+		for _, part := range p.Run.Parts {
+			switch part.XMLName.Local {
+			case "br":
+				lines = append(lines, "")
+			case "t":
+				lines[len(lines)-1] += part.Text
+			}
+		}
+		if !slices.Equal(lines, want[i]) {
+			t.Errorf("paragraph %d lines = %q, want %q", i, lines, want[i])
+		}
 	}
 }
 
