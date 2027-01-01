@@ -325,7 +325,9 @@ type rdbmsSyncSession struct {
 	queryNames      []string
 	orderedFlags    []bool
 	fallbackQueries []string
+	queryBuilders   []func(context.Context, rdbmsSessionDB) (string, string, error)
 	lastDocQuery    int
+	lastDocIsAnchor bool
 	batchSize       int
 
 	orderColumn       string
@@ -333,6 +335,8 @@ type rdbmsSyncSession struct {
 	orderable         bool
 	resume            *rdbmsResumeCursor
 	resumePending     bool
+	resumeUpdatedAt   *time.Time
+	timeWindow        bool
 	isUnknownColumn   func(error) bool
 }
 
@@ -362,6 +366,7 @@ func openRDBMSSync(
 		orderColumn:       orderColumn,
 		checkpointEnabled: orderColumn != "",
 		lastDocQuery:      -1,
+		timeWindow:        mode == rdbmsTimeWindow,
 		isUnknownColumn:   isUnknownColumn,
 	}
 	for _, q := range queries {
@@ -369,6 +374,7 @@ func openRDBMSSync(
 		session.queryNames = append(session.queryNames, q.name)
 		session.orderedFlags = append(session.orderedFlags, q.ordered)
 		session.fallbackQueries = append(session.fallbackQueries, q.fallback)
+		session.queryBuilders = append(session.queryBuilders, q.build)
 	}
 	if err := session.applyResume(request.Resume); err != nil {
 		db.Close()
@@ -386,10 +392,13 @@ func (s *rdbmsSyncSession) queryNameAt(idx int) string {
 
 func (s *rdbmsSyncSession) consumeRow(row map[string]any, columns []string, idx int) (SourceDocument, bool) {
 	doc, ok := s.rowCfg.rowToSourceDocument(s.queryNameAt(idx), row, columns)
-	if !ok || !s.includeResumed(doc) {
+	if !ok || !s.includeResumed(doc, row) {
 		return SourceDocument{}, false
 	}
 	s.lastDocQuery = idx
+	// A resume cannot check an anchor without a timestamp, so it gets no checkpoint.
+	_, hasTimestamp := s.rowTimestamp(row)
+	s.lastDocIsAnchor = hasTimestamp || !s.timeWindow
 	return doc, true
 }
 
@@ -409,14 +418,21 @@ func (s *rdbmsSyncSession) NextBatch(ctx context.Context) (SyncBatch, error) {
 // configured ordering column, it falls back to the unordered query and stops
 // checkpointing. A pending resume never falls back.
 func (s *rdbmsSyncSession) openQuery(ctx context.Context, idx int) (*sql.Rows, error) {
-	rows, err := s.db.QueryContext(ctx, s.queries[idx])
+	query, fallback := s.queries[idx], s.fallbackQueries[idx]
+	if build := s.queryBuilders[idx]; build != nil {
+		var err error
+		if query, fallback, err = build(ctx, s.db); err != nil {
+			return nil, fmt.Errorf("%s query failed: %w", s.label, err)
+		}
+	}
+	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
 		if s.orderedFlags[idx] && s.isUnknownColumn(err) {
 			if s.resumePending {
 				return nil, fmt.Errorf("%s sync resume query lost its ordering column: %w", s.label, ErrSyncResumeInvalid)
 			}
 			s.checkpointEnabled = false
-			rows, err = s.db.QueryContext(ctx, s.fallbackQueries[idx])
+			rows, err = s.db.QueryContext(ctx, fallback)
 			if err != nil {
 				return nil, fmt.Errorf("%s query failed: %w", s.label, err)
 			}
@@ -456,23 +472,39 @@ func (s *rdbmsSyncSession) applyResume(checkpoint *SyncCheckpoint) error {
 	}
 	s.queryIndex = idx
 	s.resume = &cursor
+	s.resumeUpdatedAt = checkpoint.UpdatedAt
 	s.resumePending = true
 	return nil
 }
 
-func (s *rdbmsSyncSession) includeResumed(doc SourceDocument) bool {
+func (s *rdbmsSyncSession) includeResumed(doc SourceDocument, row map[string]any) bool {
 	if !s.resumePending {
 		return true
 	}
-	if s.resume != nil && doc.SourceID == s.resume.SourceID {
+	if s.resume != nil && doc.SourceID == s.resume.SourceID && !s.anchorMoved(row) {
 		s.resumePending = false
 		return false
 	}
 	return false
 }
 
+// anchorMoved reports whether the anchor changed after its checkpoint. It then
+// sorts later in the time window, so a resume would skip the rows that it passed.
+func (s *rdbmsSyncSession) anchorMoved(row map[string]any) bool {
+	if !s.timeWindow || s.resumeUpdatedAt == nil {
+		return false
+	}
+	updatedAt, ok := s.rowTimestamp(row)
+	return !ok || !updatedAt.Equal(*s.resumeUpdatedAt)
+}
+
+func (s *rdbmsSyncSession) rowTimestamp(row map[string]any) (time.Time, bool) {
+	updatedAt, ok := row[s.rowCfg.timestampColumn].(time.Time)
+	return updatedAt, ok
+}
+
 func (s *rdbmsSyncSession) batchCheckpoint(doc SourceDocument) *SyncCheckpoint {
-	if !s.checkpointEnabled || !s.orderable {
+	if !s.checkpointEnabled || !s.orderable || !s.lastDocIsAnchor {
 		return nil
 	}
 	updatedAt := doc.UpdatedAt

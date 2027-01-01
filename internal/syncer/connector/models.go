@@ -17,6 +17,7 @@
 package connector
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -185,6 +186,9 @@ type rdbmsSyncQuery struct {
 	sql      string
 	ordered  bool
 	fallback string
+	// build makes sql and fallback when the sync opens this query. It is set
+	// when the query text depends on a lookup in the source database.
+	build func(ctx context.Context, db rdbmsSessionDB) (sql, fallback string, err error)
 }
 
 // rdbmsResumeCursor identifies where a MySQL/PostgreSQL sync left off: the
