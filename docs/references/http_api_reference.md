@@ -1241,8 +1241,9 @@ curl --request PATCH \
      --data '
      {
           "name": "manual.txt",
-          "chunk_method": "manual",
-          "parser_config": {"chunk_token_num": 128}
+          "parser_config": {
+               "GeneralChunker:SixApplesFall": {"chunk_token_size": 128}
+          }
      }'
 
 ```
@@ -1269,11 +1270,8 @@ curl --request PATCH \
   - `"one"`: One
   - `"email"`: Email
 - `"parser_config"`: (*Body parameter*), `object`
-  The configuration settings for the dataset parser. The attributes in this JSON object vary with the selected `"chunk_method"`:
-  - If `"chunk_method"` is `"naive"`, the `"parser_config"` object contains the following attributes:
-    - `"chunk_token_num"`: Defaults to `256`.
-    - `"layout_recognize"`: Defaults to `"DeepDOC"`.
-    - `"delimiter"`: Defaults to `"\n"`.
+  The parser settings of the document. As for a dataset, RAGFlow stores them per ingestion-pipeline component: use the component-scoped keys (keys containing `:`) that the document's `"parser_config"` shows in [List documents](#list-documents), such as `"GeneralChunker:SixApplesFall"`, each with an object of that component's settings. Legacy flat keys such as `"chunk_token_num"`, `"layout_recognize"` or `"delimiter"` are dropped without an error, and change nothing.
+  The request example is for a document on the General built-in pipeline (`"chunk_method"`: `"naive"`), whose chunker is `"GeneralChunker:SixApplesFall"`. Other pipelines have other components, such as `"OneChunker:DryDrinksVisit"` for One, and a component that the document's pipeline does not have is dropped as well.
 - `"enabled"`: (*Body parameter*), `integer`
   Whether the document should be **available** in the Dataset.
   - `1` → （available）
@@ -1323,14 +1321,15 @@ Success:
     ],
 
     "parser_config": {
-      "chunk_token_num": 512,
-      "delimiter": "\n",
-      "auto_keywords": 0,
-      "auto_questions": 0,
-      "topn_tags": 3,
-      "layout_recognize": "DeepDOC",
-      "image_context_size": 0,
-      "table_context_size": 0
+      "GeneralChunker:SixApplesFall": {
+        "children_delimiters": [],
+        "chunk_token_size": 128,
+        "delimiters": ["\n", "!", "?", ";", "。", "；", "！", "？"],
+        "image_context_size": 0,
+        "image_strategy": "standard",
+        "overlapped_percent": 0,
+        "table_context_size": 0
+      }
     },
 
     "meta_fields": {},
@@ -1340,6 +1339,8 @@ Success:
 }
 
 ```
+
+In `"parser_config"`, the example shows only the chunker. A document has one object for each component of its pipeline, such as `"Parser:…"`, `"Tokenizer:…"` and `"Extractor:…"`.
 
 Failure:
 
@@ -1507,6 +1508,17 @@ Success (selected fields):
                 "id": "3bcfbf8a8a0c11ef8aba0242ac120006",
                 "dataset_id": "7898da028a0511efbf750242ac120005",
                 "name": "Test_2.txt",
+                "parser_config": {
+                    "GeneralChunker:SixApplesFall": {
+                        "children_delimiters": [],
+                        "chunk_token_size": 512,
+                        "delimiters": ["\n", "!", "?", ";", "。", "；", "！", "？"],
+                        "image_context_size": 0,
+                        "image_strategy": "standard",
+                        "overlapped_percent": 0,
+                        "table_context_size": 0
+                    }
+                },
                 "size": 7,
                 "type": "doc",
                 "chunk_count": 0,
@@ -1520,6 +1532,8 @@ Success (selected fields):
     }
 }
 ```
+
+In `"parser_config"`, the example shows only the chunker. A document has one object for each component of its pipeline, such as `"Parser:…"`, `"Tokenizer:…"` and `"Extractor:…"`.
 
 A caller without read access to the dataset can receive HTTP 200 with a nonzero `code`. Check `code` before reading `data.docs`. A permission error does not indicate an empty dataset.
 
