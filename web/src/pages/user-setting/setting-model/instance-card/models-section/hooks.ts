@@ -381,7 +381,12 @@ export function applyDraftEdit(
   item: IProviderModelItem,
 ) {
   const key = modelNameKey(item.name);
-  const index = previous.findIndex((m) => modelNameKey(m.name) === key);
+  const funASR = providerName === LLMFactory.FunASR;
+  const exact = funASR ? previous.findIndex((m) => m.name === item.name) : -1;
+  const index =
+    exact >= 0
+      ? exact
+      : previous.findIndex((m) => modelNameKey(m.name) === key);
   if (index === -1) {
     // Discovery may have pruned the selected fallback while its editor was open.
     return providerName === LLMFactory.FunASR
@@ -389,7 +394,13 @@ export function applyDraftEdit(
       : previous;
   }
   const next = [...previous];
-  next[index] = selectDraftModel(providerName, { ...previous[index], ...item });
+  // The locked name in the dialog can predate a live FunASR listing.
+  const current = previous[index];
+  next[index] = selectDraftModel(providerName, {
+    ...current,
+    ...item,
+    name: funASR ? current.name : item.name,
+  });
   return next;
 }
 
@@ -417,6 +428,18 @@ export function mergeDraftCatalog(
     // connection change, including declarations for now-unlisted models.
     const features =
       incoming?.features ?? (connectionChanged ? null : model.features);
+    // If the fallback was edited first, keep its settings but use the
+    // server's case-sensitive ID. Never guess between two advertised IDs.
+    if (
+      providerName === LLMFactory.FunASR &&
+      model.catalog_fallback === false &&
+      incoming &&
+      !incoming.catalog_fallback &&
+      incoming.name !== model.name &&
+      items.filter((m) => modelNameKey(m.name) === key).length === 1
+    ) {
+      return { ...model, name: incoming.name, features };
+    }
     return features === model.features ? model : { ...model, features };
   });
   for (const [key, item] of listed) {

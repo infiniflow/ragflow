@@ -289,6 +289,50 @@ describe('FunASR draft discovery', () => {
     },
   );
 
+  it.each([true, false])(
+    'keeps the exact FunASR server ID when editing a fallback (list first=%s)',
+    (listFirst) => {
+      const refresh = (draft: DraftModel[]) =>
+        mergeDraftCatalog(draft, live, new Set(), false, 'FunASR');
+      const edited = applyDraftEdit(
+        'FunASR',
+        listFirst ? refresh(fallback) : fallback,
+        {
+          ...bundled[1],
+          max_tokens: 1024,
+        },
+      );
+      const saved = listFirst ? edited : refresh(edited);
+      for (const rows of [saved, refresh(saved)]) {
+        expect(buildModelInfo(rows, true)).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              model_name: 'fun-asr-mlt-nano',
+              max_tokens: 1024,
+            }),
+          ]),
+        );
+        expect(rows).toHaveLength(live.length);
+      }
+    },
+  );
+
+  it('does not rename manual models or guess between distinct server IDs', () => {
+    const manual = bundled[1];
+    const selected = selectDraftModel('FunASR', fallback[1]);
+    const variants = [manual, live[1]];
+    const refresh = (
+      item: DraftModel,
+      items: DraftModel[],
+      provider = 'FunASR',
+    ) => mergeDraftCatalog([item], items, new Set(), false, provider)[0];
+    expect(refresh(manual, live)).toEqual(manual);
+    expect(refresh(selected, variants)).toEqual(selected);
+    expect(refresh(selected, live, 'OpenAI')).toEqual(selected);
+    const edit = { ...live[1], max_tokens: 512 };
+    expect(applyDraftEdit('FunASR', variants, edit)).toEqual([manual, edit]);
+  });
+
   it('keeps explicit choices and skips removed models', () => {
     const edited = selectDraftModel('FunASR', {
       ...fallback[0],
