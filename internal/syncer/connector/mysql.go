@@ -198,6 +198,24 @@ func (c *MySQLConnector) openQueries(ctx context.Context, wrapped bool) (rdbmsSe
 	return openRDBMSQueries(ctx, c.open, c.tableQueries, c.query, sqllex.MySQL, wrapped)
 }
 
+// hasTimestampType reports whether the timestamp column of base is a TIMESTAMP.
+// A missing column is left for the sync query to report.
+func (c *MySQLConnector) hasTimestampType(ctx context.Context, db rdbmsSessionDB, base string) (bool, error) {
+	rows, err := db.QueryContext(ctx, wrapRDBMSQuery(base, "ragflow_src."+c.timestampColumn)+" LIMIT 0")
+	if err != nil {
+		if isMySQLUnknownColumn(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	defer rows.Close()
+	types, err := rows.ColumnTypes()
+	if err != nil {
+		return false, err
+	}
+	return len(types) == 1 && types[0].DatabaseTypeName() == "TIMESTAMP", nil
+}
+
 // tableQueries returns a SELECT per table. Table names
 // are sorted so the sync stream order is stable across runs and a resume
 // cursor can reliably skip already-processed tables.
@@ -238,10 +256,16 @@ func (c *MySQLConnector) buildSyncQueries(bases []rdbmsQuery, request SyncReques
 		end := &request.WindowEnd
 		for _, base := range bases {
 			queries = append(queries, rdbmsSyncQuery{
-				name:     base.name,
-				sql:      c.buildTimeFilteredOrderedQuery(base.sql, start, end),
-				ordered:  true,
-				fallback: c.buildTimeFilteredQuery(base.sql, start, end),
+				name:    base.name,
+				ordered: true,
+				build: func(ctx context.Context, db rdbmsSessionDB) (string, string, error) {
+					timestampType, err := c.hasTimestampType(ctx, db, base.sql)
+					if err != nil {
+						return "", "", err
+					}
+					return c.buildTimeFilteredOrderedQuery(base.sql, timestampType, start, end),
+						c.buildTimeFilteredQuery(base.sql, timestampType, start, end), nil
+				},
 			})
 		}
 	case rdbmsOrderByID:
@@ -282,7 +306,10 @@ func (c *MySQLConnector) buildOrderedQuery(base, orderColumn string) string {
 }
 
 // buildTimeFilteredQuery wraps the base query and appends timestamp bounds.
-func (c *MySQLConnector) buildTimeFilteredQuery(base string, start, end *time.Time) string {
+func (c *MySQLConnector) buildTimeFilteredQuery(base string, timestampType bool, start, end *time.Time) string {
+	if timestampType && end != nil {
+		return wrapRDBMSQuery(base, "*") + " WHERE " + c.timestampTypeWindow(start, *end)
+	}
 	conditions := []string{}
 	if start != nil {
 		conditions = append(conditions, fmt.Sprintf("ragflow_src.%s >= %s", c.timestampColumn, c.formatDatetime(*start)))
@@ -301,8 +328,8 @@ func (c *MySQLConnector) buildTimeFilteredQuery(base string, start, end *time.Ti
 // ORDER BY on the timestamp and id columns, which resume relies on. Without a
 // configured id column the order is timestamp-only and the stream is not
 // checkpointed.
-func (c *MySQLConnector) buildTimeFilteredOrderedQuery(base string, start, end *time.Time) string {
-	query := c.buildTimeFilteredQuery(base, start, end) + " ORDER BY ragflow_src." + c.timestampColumn + " ASC"
+func (c *MySQLConnector) buildTimeFilteredOrderedQuery(base string, timestampType bool, start, end *time.Time) string {
+	query := c.buildTimeFilteredQuery(base, timestampType, start, end) + " ORDER BY ragflow_src." + c.timestampColumn + " ASC"
 	if c.idColumn != "" {
 		query += ", ragflow_src." + c.idColumn + " ASC"
 	}
@@ -325,6 +352,25 @@ func (c *MySQLConnector) buildSlimQuery(base string) string {
 		selects = append(selects, fmt.Sprintf("ragflow_src.%s", column))
 	}
 	return wrapRDBMSQuery(base, strings.Join(selects, ", "))
+}
+
+// timestampTypeWindow bounds a TIMESTAMP column. MySQL compares such a column
+// in the session time zone, so the bounds are converted to that zone.
+func (c *MySQLConnector) timestampTypeWindow(start *time.Time, end time.Time) string {
+	column := "ragflow_src." + c.timestampColumn
+	untilEnd := fmt.Sprintf("%s <= FROM_UNIXTIME(%d)", column, end.Unix())
+	if start == nil {
+		return untilEnd
+	}
+	// When the clock goes back, the same local times occur twice. Near such a
+	// change, start earlier by the same amount, so that no row is lost.
+	const nearby = 3 * 60 * 60
+	clockBack := fmt.Sprintf("GREATEST(0, %d - TIMESTAMPDIFF(SECOND, FROM_UNIXTIME(%d), FROM_UNIXTIME(%d)))",
+		2*nearby, max(start.Unix()-nearby, 0), start.Unix()+nearby)
+	// Older versions compared with UTC text, so east of UTC each change arrived
+	// late. This range still selects changes that were waiting at the upgrade.
+	waiting := fmt.Sprintf("%[1]s >= %[2]s AND %[1]s <= %[3]s", column, c.formatDatetime(*start), c.formatDatetime(end))
+	return fmt.Sprintf("(%s >= FROM_UNIXTIME(%d) - INTERVAL %s SECOND OR (%s)) AND %s", column, start.Unix(), clockBack, waiting, untilEnd)
 }
 
 // formatDatetime renders a UTC time as a MySQL datetime literal.

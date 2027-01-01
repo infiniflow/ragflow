@@ -19,6 +19,7 @@ package connector
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"io"
 	"net/url"
@@ -834,5 +835,138 @@ func TestPostgreSQLConnectorOpenSyncIncrementalResumeRejectsSingleOrder(t *testi
 	}
 	if session != nil {
 		t.Fatalf("OpenSync returned a session on invalid resume")
+	}
+}
+
+// An anchor that changed again sorts later in the window, so the rows that it
+// passed would be skipped. The full order has only the ID, which stays.
+func TestPostgreSQLConnectorOpenSyncResumeChecksAnchorTimestamp(t *testing.T) {
+	committed := mustTime(t, "2026-01-01T12:00:00Z")
+	for _, tc := range []struct {
+		name          string
+		fromBeginning bool
+		order         string
+		anchorNow     time.Time
+		wantErr       error
+	}{
+		{name: "incremental, same timestamp", order: "updated_at,id", anchorNow: committed},
+		{name: "incremental, later timestamp", order: "updated_at,id", anchorNow: committed.Add(time.Hour), wantErr: ErrSyncResumeInvalid},
+		{name: "full, later timestamp", fromBeginning: true, order: "id", anchorNow: committed.Add(time.Hour)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			connector := newFixturePostgresConnector(t, map[string]any{
+				"host":             "127.0.0.1",
+				"database":         "mydb",
+				"query":            "SELECT * FROM products",
+				"id_column":        "id",
+				"timestamp_column": "updated_at",
+			}, func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery("ORDER BY").WillReturnRows(
+					sqlmock.NewRows([]string{"id", "updated_at"}).
+						AddRow(1, tc.anchorNow).
+						AddRow(2, committed.Add(2*time.Hour)),
+				)
+			})
+			start := mustTime(t, "2026-01-01T00:00:00Z")
+			session, err := connector.OpenSync(t.Context(), SyncRequest{
+				FromBeginning: tc.fromBeginning,
+				WindowStart:   &start,
+				WindowEnd:     mustTime(t, "2026-01-02T00:00:00Z"),
+				Resume: &SyncCheckpoint{
+					Cursor:    encodeRDBMSCursor("", tc.order, "postgresql:mydb:1"),
+					SourceID:  "postgresql:mydb:1",
+					UpdatedAt: &committed,
+				},
+			})
+			if err != nil {
+				t.Fatalf("OpenSync failed: %v", err)
+			}
+			t.Cleanup(func() { session.Close() })
+
+			batch, err := session.NextBatch(t.Context())
+
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("NextBatch error = %v, want %v, documents = %+v", err, tc.wantErr, batch.Documents)
+			}
+			if tc.wantErr == nil {
+				assertSyncBatchSourceIDs(t, batch, "postgresql:mydb:2")
+			}
+		})
+	}
+}
+
+// A resume can only check the anchor when its timestamp was read from the row.
+func TestPostgreSQLConnectorOpenSyncIncrementalCheckpointNeedsTimestamp(t *testing.T) {
+	changed := mustTime(t, "2026-01-01T12:00:00Z")
+	for _, tc := range []struct {
+		name            string
+		timestampColumn string
+		value           driver.Value
+	}{
+		{name: "column in upper case", timestampColumn: "UPDATED_AT", value: changed},
+		{name: "quoted column", timestampColumn: `"updated_at"`, value: changed},
+		{name: "text timestamp", timestampColumn: "updated_at", value: "2026-01-01 12:00:00"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			connector := newFixturePostgresConnector(t, map[string]any{
+				"host":             "127.0.0.1",
+				"database":         "mydb",
+				"query":            "SELECT * FROM products",
+				"id_column":        "id",
+				"timestamp_column": tc.timestampColumn,
+			}, func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery("ORDER BY").WillReturnRows(
+					sqlmock.NewRows([]string{"id", "updated_at"}).AddRow(1, tc.value),
+				)
+			})
+			session, err := connector.OpenSync(t.Context(), SyncRequest{WindowEnd: mustTime(t, "2026-01-02T00:00:00Z")})
+			if err != nil {
+				t.Fatalf("OpenSync failed: %v", err)
+			}
+			t.Cleanup(func() { session.Close() })
+
+			batch, err := session.NextBatch(t.Context())
+			if err != nil {
+				t.Fatalf("NextBatch failed: %v", err)
+			}
+
+			assertSyncBatchSourceIDs(t, batch, "postgresql:mydb:1")
+			if batch.Checkpoint != nil {
+				t.Fatalf("checkpoint = %+v, want none", batch.Checkpoint)
+			}
+		})
+	}
+}
+
+// The empty table after the last document must not make that document an anchor.
+func TestPostgreSQLConnectorOpenSyncIncrementalCheckpointBeforeEmptyTable(t *testing.T) {
+	connector := newFixturePostgresConnector(t, map[string]any{
+		"host":             "127.0.0.1",
+		"database":         "mydb",
+		"id_column":        "id",
+		"timestamp_column": "UPDATED_AT",
+	}, func(mock sqlmock.Sqlmock) {
+		mock.ExpectQuery("information_schema.tables").WillReturnRows(
+			sqlmock.NewRows([]string{"table_name"}).AddRow("products").AddRow("returns"),
+		)
+		mock.ExpectQuery(`"products"`).WillReturnRows(
+			sqlmock.NewRows([]string{"id", "updated_at"}).AddRow(1, mustTime(t, "2026-01-01T12:00:00Z")),
+		)
+		mock.ExpectQuery(`"returns"`).WillReturnRows(sqlmock.NewRows([]string{"id", "updated_at"}))
+	})
+	session, err := connector.OpenSync(t.Context(), SyncRequest{WindowEnd: mustTime(t, "2026-01-02T00:00:00Z")})
+	if err != nil {
+		t.Fatalf("OpenSync failed: %v", err)
+	}
+	t.Cleanup(func() { session.Close() })
+
+	batch, err := session.NextBatch(t.Context())
+	if err != nil {
+		t.Fatalf("NextBatch failed: %v", err)
+	}
+
+	assertSyncBatchSourceIDs(t, batch, "postgresql-table:mydb:products:1")
+	if batch.Checkpoint != nil {
+		t.Fatalf("checkpoint = %+v, want none", batch.Checkpoint)
 	}
 }
