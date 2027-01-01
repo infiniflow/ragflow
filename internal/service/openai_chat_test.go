@@ -18,6 +18,7 @@ package service
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -25,6 +26,7 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 
 	"ragflow/internal/entity"
 	"ragflow/internal/tokenizer"
@@ -923,5 +925,122 @@ func TestStreamChatCompletionSSE_ChunkJSONShape(t *testing.T) {
 	}
 	if delta["content"] != "x" {
 		t.Errorf("delta.content: got %v, want x", delta["content"])
+	}
+}
+
+// runOpenAIChatCompletion drives OpenAIChatCompletions for chat-1 owned by
+// user-1 and returns the decoded non-streaming JSON response.
+func runOpenAIChatCompletion(t *testing.T, body string) map[string]interface{} {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/openai/chat-1/chat/completions",
+		strings.NewReader(body)).WithContext(serviceTestContext(t, "user-1", "user-1"))
+	NewOpenAIChatService().OpenAIChatCompletions(c, "chat-1", []byte(body))
+	var resp map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response %q: %v", w.Body.String(), err)
+	}
+	delete(resp, "created")
+	return resp
+}
+
+// setupOpenAIChatModel creates chat-1 for user-1. The chat selects chatRef and
+// the tenant defaults to defaultRef. A stub provider serves the saved model
+// "override" and answers with the name of the model it was asked for.
+func setupOpenAIChatModel(t *testing.T, chatRef, defaultRef string) *gorm.DB {
+	t.Helper()
+	db := setupChatListTestDB(t)
+	createChatListTestChat(t, db, "chat-1", "user-1", "openai_chat_model")
+	configureChatAssistantModel(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Model string }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode provider request: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":%q},"finish_reason":"stop"}]}`, req.Model)
+	})
+	for _, err := range []error{
+		db.Model(&entity.TenantModelProvider{}).Where("id = ?", "provider").Updates(map[string]any{"user_id": "user-1", "tenant_id": "user-1"}).Error,
+		db.Model(&entity.Chat{}).Where("id = ?", "chat-1").Update("llm_id", chatRef).Error,
+		db.Model(&entity.UserTenant{}).Where("tenant_id = ?", "user-1").Update("llm_id", defaultRef).Error,
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return db
+}
+
+// TestOpenAIChatCompletions_BlankModelUsesChatModel pins the documented
+// contract that `model` is optional: an omitted, null, empty or
+// whitespace-only model runs on the chat assistant's configured model and
+// produces the same response as the "model" placeholder, for every form in
+// which a usable model can be referenced.
+func TestOpenAIChatCompletions_BlankModelUsesChatModel(t *testing.T) {
+	for name, refs := range map[string][2]string{
+		"composite name":                {"override@test@OpenAI-API-Compatible", ""},
+		"model ID":                      {"override", ""},
+		"tenant default composite name": {"", "override@test@OpenAI-API-Compatible"},
+		"tenant default model ID":       {"", "override"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setupOpenAIChatModel(t, refs[0], refs[1])
+			placeholder := runOpenAIChatCompletion(t, `{"model":"model","messages":[{"role":"user","content":"hi"}]}`)
+			if raw, _ := json.Marshal(placeholder); !strings.Contains(string(raw), `"content":"override"`) {
+				t.Fatalf("placeholder response = %s, want an answer from the selected model", raw)
+			}
+			for _, field := range []string{``, `"model":null,`, `"model":"",`, `"model":"   ",`} {
+				got := runOpenAIChatCompletion(t, `{`+field+`"messages":[{"role":"user","content":"hi"}]}`)
+				if !reflect.DeepEqual(got, placeholder) {
+					t.Errorf("%q: response = %#v, want the placeholder response %#v", field, got, placeholder)
+				}
+			}
+		})
+	}
+}
+
+// TestOpenAIChatCompletions_BlankModelRejectsUnavailableChatModel covers a
+// chat whose model was removed after it was saved. Without the check a stream
+// ends with finish_reason "stop" and no answer. A bare name never resolves.
+func TestOpenAIChatCompletions_BlankModelRejectsUnavailableChatModel(t *testing.T) {
+	for name, tt := range map[string]struct{ chatRef, defaultRef, want string }{
+		"composite name": {"override@test@OpenAI-API-Compatible", "tenant-default", "override@test@OpenAI-API-Compatible"},
+		"model ID":       {"override", "tenant-default", "override"},
+		"tenant default": {"", "override", "override"},
+		"bare name":      {"bare", "tenant-default", "bare"},
+	} {
+		for _, stream := range []string{"false", "true"} {
+			t.Run(name+" stream="+stream, func(t *testing.T) {
+				db := setupOpenAIChatModel(t, tt.chatRef, tt.defaultRef)
+				if err := db.Delete(&entity.TenantModel{}, "id = ?", "override").Error; err != nil {
+					t.Fatal(err)
+				}
+				got := runOpenAIChatCompletion(t, `{"stream":`+stream+`,"messages":[{"role":"user","content":"hi"}]}`)
+				if got["code"] != float64(101) || got["message"] != "`llm_id` "+tt.want+" doesn't exist" {
+					t.Fatalf("response = %#v, want code 101 naming %q", got, tt.want)
+				}
+			})
+		}
+	}
+}
+
+// TestOpenAIChatCompletions_UnknownModelStillRejected keeps explicit model
+// names that do not resolve failing with the existing argument error.
+func TestOpenAIChatCompletions_UnknownModelStillRejected(t *testing.T) {
+	db := setupChatListTestDB(t)
+	createChatListTestChat(t, db, "chat-1", "user-1", "openai_unknown_model")
+
+	for _, model := range []string{"nope@x@y", " model "} {
+		raw, _ := json.Marshal(model)
+		got := runOpenAIChatCompletion(t, `{"model":`+string(raw)+`,"messages":[{"role":"user","content":"hi"}]}`)
+		want := map[string]interface{}{
+			"code":    float64(101),
+			"message": "`llm_id` " + model + " doesn't exist",
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("model %q: response = %#v, want %#v", model, got, want)
+		}
 	}
 }

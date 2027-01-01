@@ -79,19 +79,15 @@ func TestChatCompletions_RejectsMissingMessages(t *testing.T) {
 	}
 }
 
-// TestChatCompletions_DefaultsMissingModelToModel pins the
-// Go-specific behavior: `model` is OPTIONAL on the openai_chat
-// endpoint. If absent or empty, the handler injects the OpenAI
-// compat sentinel "model" (which the service resolves to the
-// dialog's default LLM). Python enforces the
-// OpenAI spec strictly via @validate_request("model", "messages")
-// at openai_api.py:237; the Go side intentionally relaxes that
-// so callers can use the dialog's default without typing
-// `"model": "model"` explicitly.
+// TestChatCompletions_DefaultsMissingModelToModel pins that the
+// handler does not reject a request without `model`, which is
+// optional on the openai_chat endpoint. The service resolves an
+// absent or blank model to the chat assistant's configured model;
+// that is covered by TestOpenAIChatCompletions_BlankModelUsesChatModel
+// in the service package.
 //
-// The handler's check is the "model" is defaulted, not the
-// service's success. We recover from the service's expected DB
-// panic and only assert on what the handler wrote.
+// We recover from the service's expected DB panic and only assert
+// on what the handler wrote.
 func TestChatCompletions_DefaultsMissingModelToModel(t *testing.T) {
 	h := NewOpenAIChatHandler(service.NewOpenAIChatService())
 	c, w := newOpenAITestContext(t, "c1",

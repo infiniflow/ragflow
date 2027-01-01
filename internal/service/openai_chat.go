@@ -267,19 +267,10 @@ func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, chatID string,
 		common.RespondError(c, code, permissionErr.Error())
 		return
 	}
-	resolvedModel := req.Model
-	if req.Model == "model" {
-		resolvedModel = dialog.LLMID
-		if resolvedModel == "" {
-			resolvedModel = "model"
-		}
-	}
-	if req.Model != "model" {
-		if _, mErr := s.pipeline.ModelFactory.ResolveInfo(permission.WithTenantID(ctx, dialog.TenantID), entity.ModelTypeChat, resolvedModel); mErr != nil {
-			s.writeArgError(c, fmt.Sprintf("`llm_id` %s doesn't exist", req.Model))
-			return
-		}
-		overrideDialogModel(permission.WithTenantID(ctx, dialog.TenantID), s.pipeline.ModelFactory, dialog, resolvedModel)
+	resolvedModel, err := resolveOpenAIChatModel(ctx, s.pipeline.ModelFactory, dialog, req.Model)
+	if err != nil {
+		s.writeArgError(c, err.Error())
+		return
 	}
 
 	genCfg := extractGenerationConfig(&req)
@@ -564,6 +555,36 @@ func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, chatID string,
 		})
 	}
 	common.Info("OpenAIChatCompletions completed", zap.String("chat_id", chatID))
+}
+
+// resolveOpenAIChatModel returns the model a completion runs on and switches
+// dialog to it when the request names one. An omitted or blank model selects
+// the chat assistant's configured model, like the "model" placeholder, but is
+// rejected when that model is unavailable: the pipeline would end a stream
+// normally without an answer.
+func resolveOpenAIChatModel(ctx context.Context, factory *ModelFactory, dialog *entity.Chat, requested string) (string, error) {
+	tenantCtx := permission.WithTenantID(ctx, dialog.TenantID)
+	if strings.TrimSpace(requested) == "" {
+		ref := strings.TrimSpace(dialog.LLMID)
+		if ref == "" {
+			ref, _ = factory.DefaultModelReference(tenantCtx, entity.ModelTypeChat)
+		}
+		if _, err := factory.NewChatModel(tenantCtx, ref); err != nil {
+			return "", fmt.Errorf("`llm_id` %s doesn't exist", ref)
+		}
+		requested = "model"
+	}
+	if requested == "model" {
+		if dialog.LLMID == "" {
+			return "model", nil
+		}
+		return dialog.LLMID, nil
+	}
+	if _, err := factory.ResolveInfo(tenantCtx, entity.ModelTypeChat, requested); err != nil {
+		return "", fmt.Errorf("`llm_id` %s doesn't exist", requested)
+	}
+	overrideDialogModel(tenantCtx, factory, dialog, requested)
+	return requested, nil
 }
 
 // MergeGenerationConfig merges request config into dialog.LLMSetting (mutating).
