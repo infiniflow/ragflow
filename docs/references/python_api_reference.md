@@ -498,6 +498,8 @@ A list of dictionaries representing the documents to upload, each containing the
 - Success: A list of uploaded `Document` objects.
 - Failure: `Exception`
 
+The upload response can include `pipeline_id` but omits `pipeline_version_id`. To check the version pinned to an uploaded document, call `dataset.list_documents(id=document.id)`.
+
 #### Examples
 
 ```python
@@ -681,6 +683,8 @@ A `Document` object contains the following attributes:
 - `name`: The document name. Defaults to `""`.
 - `thumbnail`: The thumbnail image of the document. Defaults to `None`.
 - `dataset_id`: The dataset ID associated with the document. Defaults to `None`.
+- `pipeline_id`: The document's ingestion pipeline ID.
+- `pipeline_version_id`: The version pinned to this document, which can differ from the dataset's current version. Both IDs keep the values returned by the server, including empty strings. An omitted ID defaults to `None` and resets to `None` when `Document.update()` returns a document without it.
 - `chunk_method`: The SDK's legacy name for the API's `parser_id` field. Defaults to `"naive"`. `list_documents` populates it from the API response; documents returned by `upload_documents` keep the default because the upload response carries only `parser_id`. `Document.update` does not refresh it because the update response also carries `parser_id` only.
 - `source_type`: The source type of the document. Defaults to `"local"`.
 - `type`: Type or category of the document. Defaults to `""`. Reserved for future use.
