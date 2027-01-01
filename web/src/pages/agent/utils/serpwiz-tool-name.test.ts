@@ -48,6 +48,8 @@ describe('isSerpWizToolRecord', () => {
       true,
     ],
     [{ component_name: 'Agent', function_name: 'serpwiz' }, false],
+    [{ tool_name: 'Agent', function_name: 'serpwiz' }, true],
+    [{ name: 'Agent', function_name: 'serpwiz' }, true],
     [{ component_name: 'Retrieval', function_name: 'serpwiz' }, false],
     [{ component_name: 'SearchApiSearch', function_name: 'serpwiz' }, false],
     [{ component_name: 'Bing', function_name: 'web_lookup' }, false],

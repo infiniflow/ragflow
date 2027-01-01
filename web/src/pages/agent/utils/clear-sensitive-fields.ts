@@ -271,8 +271,12 @@ function clearObjectSecrets(value: Record<string, any>) {
     });
   }
 
-  if (isEmbeddedApiKeyTool(value) && get(value, 'params.api_key')) {
-    return { ...value, params: { ...value.params, api_key: '' } };
+  if (isEmbeddedApiKeyTool(value) && value.params?.api_key) {
+    // cloneDeepWith does not visit a returned value, so sanitize the rest here.
+    return clearSensitiveFields({
+      ...value,
+      params: { ...value.params, api_key: '' },
+    });
   }
 
   if (
