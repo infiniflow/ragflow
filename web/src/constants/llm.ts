@@ -156,6 +156,7 @@ export enum LLMFactory {
   Airub = 'airub',
   Flatkey = 'Flatkey',
   BeatAPI = 'BeatAPI',
+  AnubisRouter = 'Anubis Router',
 }
 
 // Please lowercase the file name
@@ -377,6 +378,7 @@ export const APIMapUrl = {
   [LLMFactory.Flatkey]:
     'https://console.flatkey.ai/sign-up?redirect=/keys&utm_source=ragflow',
   [LLMFactory.BeatAPI]: 'https://beatapi.io/dashboard/apikeys',
+  [LLMFactory.AnubisRouter]: 'https://anubisrouter.com/console/keys',
   [LLMFactory.MWS]:
     'https://mws.ru/docs/cloud-platform/gpt/general/inference-text.html',
   [LLMFactory.Anthropic]: 'https://console.anthropic.com/settings/keys',

@@ -42,9 +42,7 @@ type OnomeoModel struct {
 // call, so the driver does not keep the embedded driver's allowance for an
 // empty API key.
 func NewOnomeoModel(baseURL map[string]string, urlSuffix URLSuffix) *OnomeoModel {
-	model := NewOpenAIAPICompatibleModel(baseURL, urlSuffix)
-	model.baseModel.AllowEmptyAPIKey = false
-	return &OnomeoModel{OpenAIAPICompatibleModel: model}
+	return &OnomeoModel{OpenAIAPICompatibleModel: newKeyedOpenAICompatibleModel(baseURL, urlSuffix)}
 }
 
 // Name returns the driver name.

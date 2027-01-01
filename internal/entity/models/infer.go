@@ -34,9 +34,7 @@ type InferModel struct {
 
 // NewInferModel creates an Infer driver.
 func NewInferModel(baseURL map[string]string, urlSuffix URLSuffix) *InferModel {
-	model := NewOpenAIAPICompatibleModel(baseURL, urlSuffix)
-	model.baseModel.AllowEmptyAPIKey = false
-	return &InferModel{OpenAIAPICompatibleModel: model}
+	return &InferModel{OpenAIAPICompatibleModel: newKeyedOpenAICompatibleModel(baseURL, urlSuffix)}
 }
 
 // Name returns the driver name.

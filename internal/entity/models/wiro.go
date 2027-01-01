@@ -42,9 +42,7 @@ type WiroModel struct {
 // call, so the driver does not keep the embedded driver's allowance for an
 // empty API key.
 func NewWiroModel(baseURL map[string]string, urlSuffix URLSuffix) *WiroModel {
-	model := NewOpenAIAPICompatibleModel(baseURL, urlSuffix)
-	model.baseModel.AllowEmptyAPIKey = false
-	return &WiroModel{OpenAIAPICompatibleModel: model}
+	return &WiroModel{OpenAIAPICompatibleModel: newKeyedOpenAICompatibleModel(baseURL, urlSuffix)}
 }
 
 // Name returns the driver name.

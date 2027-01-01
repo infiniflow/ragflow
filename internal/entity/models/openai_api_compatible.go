@@ -51,6 +51,14 @@ func NewOpenAIAPICompatibleModel(baseURL map[string]string, urlSuffix URLSuffix)
 	}
 }
 
+// newKeyedOpenAICompatibleModel creates the driver of an endpoint that
+// authenticates every call: an empty API key is refused before any request.
+func newKeyedOpenAICompatibleModel(baseURL map[string]string, urlSuffix URLSuffix) *OpenAIAPICompatibleModel {
+	model := NewOpenAIAPICompatibleModel(baseURL, urlSuffix)
+	model.baseModel.AllowEmptyAPIKey = false
+	return model
+}
+
 // newAttributedCompatibleModel creates the embedded driver of a provider that
 // authenticates every call, so an empty API key is refused, and that tells
 // RAGFlow's requests from others by a header.

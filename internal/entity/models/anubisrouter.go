@@ -1,0 +1,36 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+package models
+
+// AnubisRouterModel drives Anubis Router (https://api.anubisrouter.com/v1), an
+// OpenAI-compatible gateway. GET /models needs an API key too, so the driver
+// requires one.
+type AnubisRouterModel struct {
+	*OpenAIAPICompatibleModel
+}
+
+func NewAnubisRouterModel(baseURL map[string]string, urlSuffix URLSuffix) *AnubisRouterModel {
+	return &AnubisRouterModel{OpenAIAPICompatibleModel: newKeyedOpenAICompatibleModel(baseURL, urlSuffix)}
+}
+
+func (m *AnubisRouterModel) Name() string {
+	return "anubisrouter"
+}
+
+func (m *AnubisRouterModel) NewInstance(baseURL map[string]string) ModelDriver {
+	return NewAnubisRouterModel(baseURL, m.baseModel.URLSuffix)
+}

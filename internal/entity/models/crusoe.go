@@ -42,9 +42,7 @@ type CrusoeModel struct {
 // call, so the driver does not keep the embedded driver's allowance for an
 // empty API key.
 func NewCrusoeModel(baseURL map[string]string, urlSuffix URLSuffix) *CrusoeModel {
-	model := NewOpenAIAPICompatibleModel(baseURL, urlSuffix)
-	model.baseModel.AllowEmptyAPIKey = false
-	return &CrusoeModel{OpenAIAPICompatibleModel: model}
+	return &CrusoeModel{OpenAIAPICompatibleModel: newKeyedOpenAICompatibleModel(baseURL, urlSuffix)}
 }
 
 // Name returns the driver name.
