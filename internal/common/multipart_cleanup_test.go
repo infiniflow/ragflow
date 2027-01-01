@@ -32,6 +32,8 @@ import (
 
 type multipartCleanupTestKey struct{}
 
+const multipartCleanupTestPanic = "handler failed after parsing the upload"
+
 // TestMultipartFormCleanupRemovesSpilledParts uploads a file larger than the
 // in-memory limit through a gin chain whose first middleware swaps c.Request
 // for a WithContext copy, as the auth middleware does. Without the cleanup the
@@ -47,8 +49,13 @@ func TestMultipartFormCleanupRemovesSpilledParts(t *testing.T) {
 		t.Setenv("TMP", tmp)
 		t.Setenv("TEMP", tmp)
 
+		var parsed bool
+		var recovered any
 		engine := gin.New()
-		engine.Use(gin.CustomRecovery(func(c *gin.Context, _ any) { c.AbortWithStatus(http.StatusOK) }))
+		engine.Use(gin.CustomRecovery(func(c *gin.Context, err any) {
+			recovered = err
+			c.AbortWithStatus(http.StatusOK)
+		}))
 		if withCleanup {
 			engine.Use(MultipartFormCleanup())
 		}
@@ -61,8 +68,9 @@ func TestMultipartFormCleanupRemovesSpilledParts(t *testing.T) {
 				c.Status(http.StatusBadRequest)
 				return
 			}
+			parsed = true
 			if tc.panics {
-				panic("handler failed after parsing the upload")
+				panic(multipartCleanupTestPanic)
 			}
 			c.Status(http.StatusOK)
 		})
@@ -84,6 +92,15 @@ func TestMultipartFormCleanupRemovesSpilledParts(t *testing.T) {
 		srv.Close()
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("upload status = %d", resp.StatusCode)
+		}
+		if !parsed {
+			t.Fatalf("handler did not parse the upload (cleanup %v, panics %v)", withCleanup, tc.panics)
+		}
+		if tc.panics && recovered != multipartCleanupTestPanic {
+			t.Fatalf("recovered %v, want the handler panic %q", recovered, multipartCleanupTestPanic)
+		}
+		if !tc.panics && recovered != nil {
+			t.Fatalf("unexpected panic %v (cleanup %v)", recovered, withCleanup)
 		}
 
 		left, _ := filepath.Glob(filepath.Join(tmp, "multipart-*"))
