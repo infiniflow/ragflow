@@ -289,14 +289,12 @@ func applyMemoryRowBoosts(rows []*memoryFusionScore, params map[string]interface
 // is measured against. Without it the boost is skipped: measuring age against the
 // wall clock would make the same request rank differently tomorrow.
 func memoryQueryReference(params map[string]interface{}) time.Time {
-	for _, field := range []string{"query_date", "as_of"} {
-		value := strings.TrimSpace(memoryStringParam(params[field]))
-		if value == "" {
-			continue
-		}
-		if parsed, err := time.ParseInLocation(memoryTimeLayout, value, time.Local); err == nil {
-			return parsed
-		}
+	if parsed, ok := parseMemoryQueryDate(memoryStringParam(params["query_date"])); ok {
+		return parsed
+	}
+	asOf := strings.TrimSpace(memoryStringParam(params["as_of"]))
+	if parsed, err := memoryParseFilterTime(asOf); err == nil {
+		return parsed
 	}
 	return time.Time{}
 }

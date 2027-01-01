@@ -556,14 +556,21 @@ func TestOrderMemoryRerankKeepsTheFusedOrderOnASameDayTie(t *testing.T) {
 // rows the arms ranked equally are separated by how recent they are, and the
 // boost is small enough that a clear score gap still wins.
 func TestApplyMemoryRowBoostsPrefersTheNewerRow(t *testing.T) {
-	rows := []*memoryFusionScore{
-		{Row: map[string]interface{}{"content": "older", "valid_at": "2023-06-01 00:00:00"}, Score: 0.020},
-		{Row: map[string]interface{}{"content": "newer", "valid_at": "2024-04-01 00:00:00"}, Score: 0.020},
-	}
-	applyMemoryRowBoosts(rows, map[string]interface{}{"query_date": "2024-04-25 00:00:00", "boosts": "recency"})
-
-	if rows[0].Row["content"] != "newer" {
-		t.Fatalf("order = %v,%v, want the newer row first", rows[0].Row["content"], rows[1].Row["content"])
+	for _, tc := range []struct{ queryDate, asOf string }{
+		{"2024-04-25 00:00:00", ""},
+		{"2024-04-25", ""},
+		// query_date takes precedence even when both rows are old relative to as_of.
+		{"2024-04-25T08:00:00+08:00", "2026-04-25 00:00:00"},
+		{"", "2024-04-25T00:00:00Z"},
+	} {
+		rows := []*memoryFusionScore{
+			{Row: map[string]interface{}{"content": "older", "valid_at": "2023-06-01 00:00:00"}, Score: 0.020},
+			{Row: map[string]interface{}{"content": "newer", "valid_at": "2024-04-01 00:00:00"}, Score: 0.020},
+		}
+		applyMemoryRowBoosts(rows, map[string]interface{}{"query_date": tc.queryDate, "as_of": tc.asOf, "boosts": "recency"})
+		if rows[0].Row["content"] != "newer" {
+			t.Errorf("query_date=%q as_of=%q: got %v first, want newer", tc.queryDate, tc.asOf, rows[0].Row["content"])
+		}
 	}
 
 	clear := []*memoryFusionScore{
