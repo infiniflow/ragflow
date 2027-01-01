@@ -124,6 +124,8 @@ class Session(Base):
         effective_question = self._effective_question(question, kwargs)
         if self.__session_type == "agent":
             res = self._ask_agent(effective_question, stream, **kwargs)
+            if not effective_question:
+                effective_question = self._last_user_text(kwargs.get("messages"))
         elif self.__session_type == "chat":
             res = self._ask_chat(effective_question, stream, **kwargs)
         else:
@@ -155,6 +157,22 @@ class Session(Base):
         return question
 
     @staticmethod
+    def _last_user_text(messages):
+        """Mirror the agent endpoint's final user message fallback for local history."""
+        if not isinstance(messages, (list, tuple)) or not messages:
+            return ""
+        last = messages[-1]
+        if not isinstance(last, dict) or last.get("role") != "user":
+            return ""
+        content = last.get("content")
+        if isinstance(content, str):
+            return content
+        if not isinstance(content, (list, tuple)):
+            return ""
+        texts = (part.get("text") for part in content if isinstance(part, dict) and part.get("type") == "text")
+        return "\n".join(text for text in texts if isinstance(text, str) and text)
+
+    @staticmethod
     def _accumulate_streamed_content(last_content, message, session_type):
         if not message.content:
             return last_content
@@ -178,11 +196,8 @@ class Session(Base):
             return
         if not isinstance(self.messages, list):
             self.messages = []
-        if question:
-            last = self.messages[-1] if self.messages else None
-            already_recorded = isinstance(last, dict) and last.get("role") == "user" and last.get("content") == question
-            if not already_recorded:
-                self.messages.append({"role": "user", "content": question})
+        if question and self._last_user_text(self.messages) != question:
+            self.messages.append({"role": "user", "content": question})
         if answer_content:
             self.messages.append({"role": "assistant", "content": answer_content})
         self.message = self.messages

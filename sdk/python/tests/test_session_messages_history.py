@@ -15,6 +15,7 @@
 #
 from unittest.mock import MagicMock
 
+import pytest
 from ragflow_sdk.modules.session import Session
 
 HISTORY = [
@@ -117,7 +118,7 @@ def test_ask_records_effective_agent_query_override():
         "data": {"id": "m1", "content": "Reply", "reference": {}},
     }
     session = Session(rag, {"id": "session-1", "agent_id": "agent-1", "messages": []})
-    list(session.ask("original", query="actual", stream=False))
+    list(session.ask("original", query="actual", messages=[{"role": "user", "content": "ignored"}], stream=False))
     assert session.messages == [
         {"role": "user", "content": "actual"},
         {"role": "assistant", "content": "Reply"},
@@ -138,6 +139,43 @@ def test_ask_records_effective_agent_query_override():
         {"role": "user", "content": "only-kwarg"},
         {"role": "assistant", "content": "Streamed"},
     ]
+
+
+@pytest.mark.parametrize(
+    "stream, content, expected",
+    [
+        (False, "From messages", "From messages"),
+        (True, [{"type": "text", "text": "First"}, {"type": "image_url"}, {"type": "text", "text": ""}, {"type": "text", "text": "Second"}], "First\nSecond"),
+        (False, [{"type": "image_url"}], ""),
+    ],
+)
+def test_ask_records_final_agent_message_when_query_is_empty(stream, content, expected):
+    rag = MagicMock()
+    rag.post.return_value.json.return_value = {"code": 0, "data": {"content": "Reply"}}
+    rag.post.return_value.iter_lines.return_value = [b'data:{"event":"message","data":{"content":"Reply"}}', b"data:[DONE]"]
+    session = Session(rag, {"id": "session-1", "agent_id": "agent-1", "message": HISTORY})
+    messages = [*HISTORY, {"role": "user", "content": content}]
+
+    list(session.ask(messages=messages, stream=stream))
+
+    payload = rag.post.call_args.args[1]
+    assert payload["query"] == ""
+    assert payload["messages"] == messages
+    turn = [{"role": "user", "content": expected}] if expected else []
+    assert session.messages == [*HISTORY, *turn, {"role": "assistant", "content": "Reply"}]
+    assert session.message is session.messages
+
+
+def test_ask_does_not_duplicate_a_multipart_user_message_in_history():
+    rag = MagicMock()
+    rag.post.return_value.json.return_value = {"code": 0, "data": {"content": "Reply"}}
+    message = {"role": "user", "content": [{"type": "text", "text": "Hi again"}]}
+    history = [*HISTORY, {**message, "id": "server-id"}]
+    session = Session(rag, {"id": "session-1", "agent_id": "agent-1", "messages": history})
+
+    list(session.ask(messages=[message]))
+
+    assert session.messages == [*history, {"role": "assistant", "content": "Reply"}]
 
 
 def test_ask_skips_history_for_foreign_session_id():
