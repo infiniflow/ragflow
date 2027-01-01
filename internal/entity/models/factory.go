@@ -39,6 +39,7 @@ var modelDrivers = map[string]driverConstructor{
 	"xiaomiocr":             registerDriver(newXiaomiOCRModel),
 	"ovisocr3":              registerDriver(newOvisOCR3Model),
 	"anthropic":             registerDriver(NewAnthropicModel),
+	"droprouter":            registerDriver(NewDropRouterModel),
 	"zhipu-ai":              registerDriver(NewZhipuAIModel),
 	"deepseek":              registerDriver(NewDeepSeekModel),
 	"moonshot":              registerDriver(NewMoonshotModel),

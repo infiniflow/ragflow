@@ -187,6 +187,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **Crusoe** | Open-weight model hosting on its own GPU cloud, with an OpenAI-compatible API |
 | **DeepInfra** | Open-source model hosting |
 | **Demon Route** | OpenAI-compatible router |
+| **DropRouter** | Prepaid OpenAI-compatible API for models from several labs |
 | **EmpirioLabs AI** | AI inference provider |
 | **Flatkey** | AI infrastructure platform with one API key for image, video and text models; RAGFlow uses the text models and TypeSafe's Jev decision model |
 | **FuturMix** | Multi-provider aggregator |
