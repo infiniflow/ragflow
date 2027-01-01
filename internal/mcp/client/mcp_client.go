@@ -682,11 +682,13 @@ func newSSEReader(r io.Reader) *sseReader {
 func (s *sseReader) nextEvent(ctx context.Context) (*sseEvent, error) {
 	ev := &sseEvent{}
 	var dataLines []string
+	size := 0
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		line, err := s.rd.ReadString('\n')
+		line, err := s.readLine(maxResponseBytes - size)
+		size += len(line)
 		if err != nil {
 			if err == io.EOF {
 				if len(dataLines) > 0 || ev.event != "" {
@@ -700,6 +702,9 @@ func (s *sseReader) nextEvent(ctx context.Context) (*sseEvent, error) {
 		line = strings.TrimRight(line, "\r\n")
 		if line == "" {
 			if len(dataLines) == 0 && ev.event == "" {
+				// A blank line after comments only ends an empty block; the
+				// limit applies to each event, not to the whole stream.
+				size = 0
 				continue
 			}
 			ev.data = strings.Join(dataLines, "\n")
@@ -718,6 +723,24 @@ func (s *sseReader) nextEvent(ctx context.Context) (*sseEvent, error) {
 				dataLines = append(dataLines, value)
 			}
 		}
+	}
+}
+
+// readLine reads one line of at most limit bytes. bufio's ReadString would
+// buffer an arbitrarily long line before returning, so an endless data: line
+// from the server would grow without bound until the request timed out.
+func (s *sseReader) readLine(limit int) (string, error) {
+	var line []byte
+	for {
+		chunk, err := s.rd.ReadSlice('\n')
+		if len(line)+len(chunk) > limit {
+			return "", fmt.Errorf("MCP SSE event exceeds %d bytes", maxResponseBytes)
+		}
+		line = append(line, chunk...)
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		return string(line), err
 	}
 }
 
