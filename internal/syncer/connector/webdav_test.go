@@ -465,6 +465,234 @@ func TestWebDAVConnectorOpenSyncSelectsRetrySourcesOutsideTheWindow(t *testing.T
 	}
 }
 
+func TestWebDAVConnectorOpenSyncIncludesMovedOldFileOnce(t *testing.T) {
+	t.Setenv("BLOB_STORAGE_SIZE_THRESHOLD", "20")
+	oldModified := "Tue, 01 Oct 2025 00:00:00 GMT"
+	server, _, getRequests := newWebDAVTestServer(t, map[string]webdavTestFile{
+		"/":             {isDir: true},
+		"/original.txt": {content: "old known", size: 9, hasSize: true, modified: oldModified},
+		"/renamed.txt":  {content: "moved body", size: 10, hasSize: true, modified: oldModified},
+		"/ignored.bin":  {content: "bin", size: 3, hasSize: true, modified: oldModified},
+	})
+	connector := webDAVTestConnector(t, server.URL, false, 10)
+	start := mustTime(t, "2026-01-02T00:00:00Z")
+	request := SyncRequest{
+		ConnectorID: "connector-1",
+		KBID:        "kb-1",
+		WindowStart: &start,
+		WindowEnd:   mustTime(t, "2026-01-04T00:00:00Z"),
+	}
+	originalSourceID := connector.sourceID(server.URL + "/original.txt")
+	originalLegacyID, _ := ConnectorDocumentIDs(request.KBID, request.ConnectorID, originalSourceID)
+	request.Fingerprints = map[string]string{originalLegacyID: ""}
+
+	session, err := connector.OpenSync(t.Context(), request)
+	if err != nil {
+		t.Fatalf("OpenSync failed: %v", err)
+	}
+	batch, err := session.NextBatch(context.Background())
+	if err != nil {
+		t.Fatalf("NextBatch failed: %v", err)
+	}
+	if len(batch.Documents) != 1 || batch.Documents[0].SemanticIdentifier != "renamed.txt" {
+		t.Fatalf("documents = %+v, want only unseen renamed.txt", batch.Documents)
+	}
+	blob, err := session.(Fetcher).Fetch(context.Background(), *batch.Documents[0].FetchRef)
+	if err != nil {
+		t.Fatalf("Fetch moved file failed: %v", err)
+	}
+	if string(blob) != "moved body" {
+		t.Fatalf("moved body = %q", blob)
+	}
+	_ = session.Close()
+	if len(*getRequests) != 1 {
+		t.Fatalf("download requests = %v, want one GET", *getRequests)
+	}
+
+	renamedSourceID := batch.Documents[0].SourceID
+	_, renamedNewID := ConnectorDocumentIDs(request.KBID, request.ConnectorID, renamedSourceID)
+	request.Fingerprints[renamedNewID] = batch.Documents[0].Fingerprint
+	session, err = connector.OpenSync(t.Context(), request)
+	if err != nil {
+		t.Fatalf("OpenSync after persistence failed: %v", err)
+	}
+	defer func() { _ = session.Close() }()
+	batch, err = session.NextBatch(context.Background())
+	if !errors.Is(err, io.EOF) {
+		t.Fatalf("NextBatch after persistence = %+v, %v; want EOF", batch.Documents, err)
+	}
+	if len(*getRequests) != 1 {
+		t.Fatalf("download requests after persistence = %v, want unchanged", *getRequests)
+	}
+}
+
+func TestWebDAVConnectorOpenSyncSkipsKnownOldDocuments(t *testing.T) {
+	t.Setenv("BLOB_STORAGE_SIZE_THRESHOLD", "20")
+	server, _, _ := newWebDAVTestServer(t, map[string]webdavTestFile{
+		"/":        {isDir: true},
+		"/old.txt": {content: "old", size: 3, hasSize: true, modified: "Tue, 01 Oct 2025 00:00:00 GMT"},
+	})
+	connector := webDAVTestConnector(t, server.URL, false, 10)
+	start := mustTime(t, "2026-01-02T00:00:00Z")
+	sourceID := connector.sourceID(server.URL + "/old.txt")
+	legacyID, newID := ConnectorDocumentIDs("kb-1", "connector-1", sourceID)
+	pythonSourceID := "webdav:" + server.URL + ":old.txt"
+	for _, tc := range []struct {
+		name        string
+		fingerprint map[string]string
+	}{
+		{"nil snapshot", nil},
+		{"legacy empty hash", map[string]string{legacyID: ""}},
+		{"legacy hash", map[string]string{legacyID: "hash"}},
+		{"current empty hash", map[string]string{newID: ""}},
+		{"current hash", map[string]string{newID: "hash"}},
+		{"both", map[string]string{legacyID: "", newID: ""}},
+		{"python v0.25.1", map[string]string{contentFingerprint([]byte(pythonSourceID)): ""}},
+		{"python v0.25.6", map[string]string{contentFingerprint([]byte("connector-1:" + pythonSourceID)): ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session, err := connector.OpenSync(t.Context(), SyncRequest{
+				ConnectorID:  "connector-1",
+				KBID:         "kb-1",
+				Fingerprints: tc.fingerprint,
+				WindowStart:  &start,
+				WindowEnd:    mustTime(t, "2026-01-04T00:00:00Z"),
+			})
+			if err != nil {
+				t.Fatalf("OpenSync failed: %v", err)
+			}
+			defer func() { _ = session.Close() }()
+			batch, err := session.NextBatch(context.Background())
+			if !errors.Is(err, io.EOF) {
+				t.Fatalf("NextBatch = %+v, %v; want EOF", batch.Documents, err)
+			}
+		})
+	}
+}
+
+func TestWebDAVConnectorOpenSyncSkipsPythonLegacyOldEncodedPath(t *testing.T) {
+	t.Setenv("BLOB_STORAGE_SIZE_THRESHOLD", "20")
+	server, _, _ := newWebDAVTestServer(t, map[string]webdavTestFile{
+		"/":                 {isDir: true},
+		"/dir/":             {isDir: true},
+		"/dir/old file.txt": {content: "old", size: 3, hasSize: true, modified: "Tue, 01 Oct 2025 00:00:00 GMT"},
+	})
+	connector := webDAVTestConnector(t, server.URL, false, 10)
+	start := mustTime(t, "2026-01-02T00:00:00Z")
+	pythonSourceID := "webdav:" + server.URL + ":dir/old file.txt"
+	for name, id := range map[string]string{
+		"v0.25.1": contentFingerprint([]byte(pythonSourceID)),
+		"v0.25.6": contentFingerprint([]byte("connector-1:" + pythonSourceID)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			session, err := connector.OpenSync(t.Context(), SyncRequest{
+				ConnectorID:  "connector-1",
+				KBID:         "kb-1",
+				Fingerprints: map[string]string{id: ""},
+				WindowStart:  &start,
+				WindowEnd:    mustTime(t, "2026-01-04T00:00:00Z"),
+			})
+			if err != nil {
+				t.Fatalf("OpenSync failed: %v", err)
+			}
+			defer func() { _ = session.Close() }()
+			batch, err := session.NextBatch(context.Background())
+			if !errors.Is(err, io.EOF) {
+				t.Fatalf("NextBatch = %+v, %v; want EOF", batch.Documents, err)
+			}
+		})
+	}
+}
+
+func TestWebDAVConnectorOpenSyncSnapshotKeepsRetryAndFutureBounds(t *testing.T) {
+	t.Setenv("BLOB_STORAGE_SIZE_THRESHOLD", "20")
+	server, _, _ := newWebDAVTestServer(t, map[string]webdavTestFile{
+		"/":           {isDir: true},
+		"/retry.txt":  {content: "old retry", size: 9, hasSize: true, modified: "Tue, 01 Oct 2025 00:00:00 GMT"},
+		"/future.txt": {content: "future", size: 6, hasSize: true, modified: "Mon, 05 Jan 2026 00:00:00 GMT"},
+	})
+	connector := webDAVTestConnector(t, server.URL, false, 10)
+	start := mustTime(t, "2026-01-02T00:00:00Z")
+	retrySourceID := connector.sourceID(server.URL + "/retry.txt")
+	legacyID, newID := ConnectorDocumentIDs("kb-1", "connector-1", retrySourceID)
+	session, err := connector.OpenSync(t.Context(), SyncRequest{
+		ConnectorID:  "connector-1",
+		KBID:         "kb-1",
+		Fingerprints: map[string]string{legacyID: "", newID: "hash"},
+		WindowStart:  &start,
+		WindowEnd:    mustTime(t, "2026-01-04T00:00:00Z"),
+		RetrySources: []RetrySource{{SourceID: retrySourceID, Failures: 1}},
+	})
+	if err != nil {
+		t.Fatalf("OpenSync failed: %v", err)
+	}
+	defer func() { _ = session.Close() }()
+	batch, err := session.NextBatch(context.Background())
+	if err != nil {
+		t.Fatalf("NextBatch failed: %v", err)
+	}
+	if len(batch.Documents) != 1 || batch.Documents[0].SemanticIdentifier != "retry.txt" {
+		t.Fatalf("documents = %+v, want only retry.txt", batch.Documents)
+	}
+}
+
+func TestWebDAVConnectorOpenSyncResumeKeepsCommittedOldAnchorWithRefreshedSnapshot(t *testing.T) {
+	t.Setenv("BLOB_STORAGE_SIZE_THRESHOLD", "20")
+	oldModified := "Tue, 01 Oct 2025 00:00:00 GMT"
+	server, _, getRequests := newWebDAVTestServer(t, map[string]webdavTestFile{
+		"/":          {isDir: true},
+		"/moved.txt": {content: "moved", size: 5, hasSize: true, modified: oldModified},
+		"/next.txt":  {content: "next", size: 4, hasSize: true, modified: "Sat, 03 Jan 2026 00:00:00 GMT"},
+	})
+	connector := webDAVTestConnector(t, server.URL, false, 1)
+	start := mustTime(t, "2026-01-02T00:00:00Z")
+	windowEnd := mustTime(t, "2026-01-04T00:00:00Z")
+	request := SyncRequest{
+		ConnectorID:  "connector-1",
+		KBID:         "kb-1",
+		Fingerprints: map[string]string{},
+		WindowStart:  &start,
+		WindowEnd:    windowEnd,
+	}
+	session, err := connector.OpenSync(t.Context(), request)
+	if err != nil {
+		t.Fatalf("OpenSync failed: %v", err)
+	}
+	first, err := session.NextBatch(context.Background())
+	if err != nil {
+		t.Fatalf("NextBatch first failed: %v", err)
+	}
+	_ = session.Close()
+	if first.Checkpoint == nil || len(first.Documents) != 1 || first.Documents[0].SemanticIdentifier != "moved.txt" {
+		t.Fatalf("first batch = %+v, checkpoint = %+v", first.Documents, first.Checkpoint)
+	}
+	if len(*getRequests) != 0 {
+		t.Fatalf("OpenSync downloads = %v, want none", *getRequests)
+	}
+
+	_, movedNewID := ConnectorDocumentIDs(request.KBID, request.ConnectorID, first.Documents[0].SourceID)
+	request.Fingerprints[movedNewID] = first.Documents[0].Fingerprint
+	request.Resume = first.Checkpoint
+	resumed, err := connector.OpenSync(t.Context(), request)
+	if err != nil {
+		t.Fatalf("resume OpenSync with refreshed snapshot failed: %v", err)
+	}
+	defer func() { _ = resumed.Close() }()
+	second, err := resumed.NextBatch(context.Background())
+	if err != nil {
+		t.Fatalf("resume NextBatch failed: %v", err)
+	}
+	if len(second.Documents) != 1 || second.Documents[0].SemanticIdentifier != "next.txt" {
+		t.Fatalf("resumed documents = %+v, want only next.txt", second.Documents)
+	}
+
+	request.Resume = &SyncCheckpoint{SourceID: connector.sourceID(server.URL + "/missing.txt")}
+	missingSession, err := connector.OpenSync(t.Context(), request)
+	if missingSession != nil || !errors.Is(err, ErrSyncResumeInvalid) {
+		t.Fatalf("missing anchor OpenSync = session %v, err %v; want ErrSyncResumeInvalid", missingSession, err)
+	}
+}
+
 func TestWebDAVConnectorOpenSyncIncremental(t *testing.T) {
 	t.Setenv("BLOB_STORAGE_SIZE_THRESHOLD", "20")
 	server, _, _ := newWebDAVTestServer(t, webDAVTestTree())

@@ -237,14 +237,30 @@ func (c *WebDAVConnector) OpenSync(ctx context.Context, request SyncRequest) (Sy
 	for _, source := range request.RetrySources {
 		retrySources[source.SourceID] = struct{}{}
 	}
+	resumeAnchor := ""
+	if request.Resume != nil {
+		resumeAnchor = firstNonEmpty(request.Resume.SourceID, request.Resume.Cursor)
+	}
 	documents := make([]SourceDocument, 0, len(files))
 	for _, file := range files {
 		if !file.hasModified {
 			file.modified = end
 		}
-		_, retry := retrySources[c.sourceID(file.url)]
-		if !retry && (file.modified.Before(start) || file.modified.After(end)) {
+		sourceID := c.sourceID(file.url)
+		_, retry := retrySources[sourceID]
+		if !retry && file.modified.After(end) {
 			continue
+		}
+		if !retry && file.modified.Before(start) {
+			// An old path that was never seen in the stored snapshot may be a
+			// move or rename into this folder, which keeps its old mtime.
+			// Include it once; the refreshed snapshot holds its ID next poll.
+			// Full sync, nil snapshots, and known paths stay out, while a
+			// resumed anchor remains eligible for applyResume to consume.
+			if request.WindowStart == nil || request.Fingerprints == nil ||
+				(sourceID != resumeAnchor && c.storedDocumentKnown(request, file.url, sourceID)) {
+				continue
+			}
 		}
 		if !c.isAcceptedExtension(file) || !file.hasSize || file.size > c.syncSizeLimit {
 			continue
@@ -311,6 +327,40 @@ func webdavFingerprint(file webdavFile) string {
 
 func (c *WebDAVConnector) sourceID(fileURL string) string {
 	return "webdav:" + c.baseURL + ":" + fileURL
+}
+
+func (c *WebDAVConnector) storedDocumentKnown(request SyncRequest, fileURL, sourceID string) bool {
+	legacyID, newID := ConnectorDocumentIDs(request.KBID, request.ConnectorID, sourceID)
+	if _, ok := request.Fingerprints[legacyID]; ok {
+		return true
+	}
+	if _, ok := request.Fingerprints[newID]; ok {
+		return true
+	}
+	// Python stored the decoded path relative to the WebDAV mount. Some
+	// releases hashed that source ID alone, others included the connector ID.
+	pythonSourceID, ok := webdavPythonSourceID(c.baseURL, fileURL)
+	if !ok {
+		return false
+	}
+	if _, ok := request.Fingerprints[contentFingerprint([]byte(pythonSourceID))]; ok {
+		return true
+	}
+	_, ok = request.Fingerprints[contentFingerprint([]byte(request.ConnectorID+":"+pythonSourceID))]
+	return ok
+}
+
+func webdavPythonSourceID(baseURL, fileURL string) (string, bool) {
+	baseURL = strings.TrimRight(baseURL, "/")
+	encoded, ok := strings.CutPrefix(fileURL, baseURL+"/")
+	if !ok {
+		return "", false
+	}
+	relative, err := url.PathUnescape(encoded)
+	if err != nil {
+		return "", false
+	}
+	return "webdav:" + baseURL + ":" + relative, true
 }
 
 func (c *WebDAVConnector) isAcceptedExtension(file webdavFile) bool {

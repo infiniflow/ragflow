@@ -20,6 +20,8 @@ import (
 	"context"
 	"errors"
 	"strings"
+
+	syncerconnector "ragflow/internal/syncer/connector"
 )
 
 // ErrSyncDocumentDeleterNotConfigured reports a missing production delete service.
@@ -112,6 +114,7 @@ func RetainDocumentIDs(kbID, connectorID string, sourceIDs []string) map[string]
 
 // AddRetainDocumentID adds both legacy and current document IDs for one source ID.
 func AddRetainDocumentID(retain map[string]struct{}, kbID, connectorID, sourceID string) {
-	retain[Hash128(connectorID+":"+sourceID)] = struct{}{}
-	retain[Hash128(kbID+":"+connectorID+":"+sourceID)] = struct{}{}
+	legacyID, newID := syncerconnector.ConnectorDocumentIDs(kbID, connectorID, sourceID)
+	retain[legacyID] = struct{}{}
+	retain[newID] = struct{}{}
 }
