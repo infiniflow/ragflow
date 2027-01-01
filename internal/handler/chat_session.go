@@ -170,6 +170,19 @@ func addPenalties(genConfig map[string]interface{}, frequency, presence, repetit
 	return nil
 }
 
+func thinkingConfigValue(value string) (any, bool) {
+	switch value {
+	case "enabled":
+		return true, true
+	case "disabled":
+		return false, true
+	case "default":
+		return value, true
+	default:
+		return nil, false
+	}
+}
+
 // ChatCompletions chat completion
 // @Summary Chat Completion
 // @Description Send messages to the chat model and get a response.
@@ -229,13 +242,8 @@ func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
 
 	// Build generation config
 	genConfig := make(map[string]interface{})
-	if req.Thinking != "" {
-		switch req.Thinking {
-		case "enabled":
-			genConfig["thinking"] = true
-		case "disabled", "default":
-			genConfig["thinking"] = false
-		}
+	if thinking, ok := thinkingConfigValue(req.Thinking); ok {
+		genConfig["thinking"] = thinking
 	}
 	if req.Temperature != nil {
 		genConfig["temperature"] = *req.Temperature

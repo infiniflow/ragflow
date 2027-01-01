@@ -5401,8 +5401,10 @@ func BuildChatConfig(dialog *entity.Chat, config map[string]interface{}) *modelM
 		}
 		if v, ok := dialog.LLMSetting["thinking"].(bool); ok {
 			cfg.Thinking = &v
+			cfg.RequireThinkingOff = !v
 		} else if v, ok := dialog.LLMSetting["thinking"].(string); ok {
 			cfg.Thinking = new(v == "enabled")
+			cfg.RequireThinkingOff = v == "disabled"
 		}
 		if v, ok := chatConfigPositiveInt(dialog.LLMSetting["max_tokens"]); ok {
 			i := v
@@ -5444,8 +5446,10 @@ func BuildChatConfig(dialog *entity.Chat, config map[string]interface{}) *modelM
 		}
 		if v, ok := config["thinking"].(bool); ok {
 			cfg.Thinking = &v
+			cfg.RequireThinkingOff = !v
 		} else if v, ok := config["thinking"].(string); ok {
 			cfg.Thinking = new(v == "enabled")
+			cfg.RequireThinkingOff = v == "disabled"
 		}
 		if v, ok := chatConfigPositiveInt(config["max_tokens"]); ok {
 			i := v

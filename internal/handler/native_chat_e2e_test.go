@@ -25,7 +25,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -35,9 +34,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
-	"ragflow/internal/entity/models"
 	"ragflow/internal/service"
-	"ragflow/internal/tokenizer"
 )
 
 // Exercise the external consumers of chat completions with a live provider.
@@ -47,20 +44,11 @@ func TestNativeChatHTTP(t *testing.T) {
 	if base == "" || model == "" || key == "" {
 		t.Skip("requires a chat completions model")
 	}
-	engine, _ := setupChannelCompletionAPI(t)
-	if err := tokenizer.InitCL100KEncoder(); err != nil {
-		t.Fatal(err)
-	}
-	if err := models.InitProviderManager(filepath.Join("..", "..", "conf", "models")); err != nil {
-		t.Fatal(err)
-	}
-	extra, err := json.Marshal(map[string]string{"base_url": base})
-	if err != nil {
-		t.Fatal(err)
-	}
+	engine := setupModelChatCompletionAPI(t)
+	extra := modelFixtureExtra(t, base)
 	for _, row := range []any{
 		&entity.TenantModelProvider{ID: "provider", UserID: "user-1", TenantID: "user-1", ProviderName: "OpenAI-API-Compatible"},
-		&entity.TenantModelInstance{ID: "instance", ProviderID: "provider", InstanceName: "default", APIKey: key, Status: "active", Extra: string(extra)},
+		&entity.TenantModelInstance{ID: "instance", ProviderID: "provider", InstanceName: "default", APIKey: key, Status: "active", Extra: extra},
 		&entity.TenantModel{ID: "model", ProviderID: "provider", InstanceID: "instance", ModelName: model, ModelType: int(entity.ModelTypeChat), Status: "active"},
 		&entity.Chat{ID: "chat", UserID: "user-1", TenantID: "user-1", Name: new("Orchid"), Status: new("1"), LLMID: "model", LLMSetting: entity.JSONMap{}, PromptConfig: entity.JSONMap{"prologue": "Welcome"}, KBIDs: entity.JSONSlice{}},
 		&entity.ChatSession{ID: "session", DialogID: "chat", UserID: new("user-1"), Source: entity.ChatSessionSourceNormal},

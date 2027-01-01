@@ -1671,6 +1671,37 @@ func TestBuildChatConfigThinkingDefaults(t *testing.T) {
 	}
 }
 
+func TestBuildChatConfigThinkingOffPreservesEffort(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		saved    entity.JSONMap
+		request  map[string]interface{}
+		thinking bool
+		off      bool
+		effort   string
+	}{
+		{name: "no preference"},
+		{name: "saved effort only", saved: entity.JSONMap{"effort": "medium"}, effort: "medium"},
+		{name: "request effort only", request: map[string]interface{}{"effort": "high"}, effort: "high"},
+		{name: "saved bool off with effort", saved: entity.JSONMap{"thinking": false, "effort": "medium"}, off: true, effort: "medium"},
+		{name: "saved disabled with effort", saved: entity.JSONMap{"thinking": "disabled", "effort": "medium"}, off: true, effort: "medium"},
+		{name: "request bool off with effort", saved: entity.JSONMap{"thinking": true, "effort": "medium"}, request: map[string]interface{}{"thinking": false}, off: true, effort: "medium"},
+		{name: "request disabled with effort", request: map[string]interface{}{"thinking": "disabled", "effort": "high"}, off: true, effort: "high"},
+		{name: "request default clears saved off", saved: entity.JSONMap{"thinking": false, "effort": "medium"}, request: map[string]interface{}{"thinking": "default"}, effort: "medium"},
+		{name: "request enabled clears saved off", saved: entity.JSONMap{"thinking": "disabled", "effort": "medium"}, request: map[string]interface{}{"thinking": true}, thinking: true, effort: "medium"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := BuildChatConfig(&entity.Chat{LLMSetting: tc.saved}, tc.request)
+			if cfg.Thinking == nil || *cfg.Thinking != tc.thinking || cfg.RequireThinkingOff != tc.off {
+				t.Errorf("Thinking=%v RequireThinkingOff=%t, want thinking=%t off=%t", cfg.Thinking, cfg.RequireThinkingOff, tc.thinking, tc.off)
+			}
+			if cfg.Effort == nil && tc.effort != "" || cfg.Effort != nil && *cfg.Effort != tc.effort {
+				t.Errorf("Effort=%v, want %q", cfg.Effort, tc.effort)
+			}
+		})
+	}
+}
+
 // TestBuildChatConfig_FromEmptyDialog verifies the merger works even when
 // dialog.LLMSetting is nil.
 func TestBuildChatConfig_FromEmptyDialog(t *testing.T) {

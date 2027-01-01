@@ -199,15 +199,12 @@ func TestChatChannelCompletionRESTChatMemberKey(t *testing.T) {
 		fmt.Fprint(w, "data: [DONE]\n\n")
 	}))
 	t.Cleanup(llm.Close)
-	extra, err := json.Marshal(map[string]string{"base_url": llm.URL + "/v1"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	extra := modelFixtureExtra(t, llm.URL+"/v1")
 	for _, row := range []any{
 		&entity.User{ID: "member", AccessToken: new("member-access"), Nickname: "Member", Email: "member@example.com"},
 		&entity.UserTenant{ID: "member-membership", UserID: "member", TenantID: "user-1", Role: "normal", Status: new("1")},
 		&entity.TenantModelProvider{ID: "provider", UserID: "user-1", TenantID: "user-1", ProviderName: "OpenAI"},
-		&entity.TenantModelInstance{ID: "instance", ProviderID: "provider", InstanceName: "default", APIKey: "local-key", Status: "active", Extra: string(extra)},
+		&entity.TenantModelInstance{ID: "instance", ProviderID: "provider", InstanceName: "default", APIKey: "local-key", Status: "active", Extra: extra},
 		&entity.TenantModel{ID: "model", ProviderID: "provider", InstanceID: "instance", ModelName: "gpt-test", ModelType: int(entity.ModelTypeChat), Status: "active"},
 		&entity.Chat{ID: "chat", UserID: "member", TenantID: "user-1", Name: new("Chat"), Status: new("1"), LLMID: "model",
 			LLMSetting: entity.JSONMap{}, PromptConfig: entity.JSONMap{}, KBIDs: entity.JSONSlice{}},
