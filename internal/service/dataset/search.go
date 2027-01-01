@@ -430,7 +430,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		}
 
 		if includeMetadata, metadataFields := req.DocumentMetadataSelection(); includeMetadata {
-			attachDocumentMetadata(ctx, d.metadataEnricher, filteredChunks, kbRecords, metadataFields)
+			service.AttachDocumentMetadata(ctx, d.metadataEnricher, filteredChunks, kbRecords, metadataFields)
 		}
 
 		formatDatasetSearchChunks(filteredChunks, req.IncludeCompiledChunks)
@@ -500,32 +500,6 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		return nil, err
 	}
 	return result, nil
-}
-
-type docMetadataEnricher interface {
-	EnrichChunksWithDocMetadata(ctx context.Context, chunks []map[string]interface{}, tenantID string, metadataFields []string)
-}
-
-// attachDocumentMetadata sets document_metadata on retrieved chunks. Chunks are
-// enriched per owning tenant because each tenant has its own metadata index.
-func attachDocumentMetadata(ctx context.Context, enricher docMetadataEnricher, chunks []map[string]interface{}, kbRecords []*entity.Knowledgebase, metadataFields []string) {
-	if enricher == nil {
-		return
-	}
-	tenantByKB := make(map[string]string, len(kbRecords))
-	for _, kb := range kbRecords {
-		tenantByKB[kb.ID] = kb.TenantID
-	}
-	chunksByTenant := make(map[string][]map[string]interface{})
-	for _, chunk := range chunks {
-		kbID, _ := chunk["kb_id"].(string)
-		if tenantID, ok := tenantByKB[kbID]; ok {
-			chunksByTenant[tenantID] = append(chunksByTenant[tenantID], chunk)
-		}
-	}
-	for tenantID, tenantChunks := range chunksByTenant {
-		enricher.EnrichChunksWithDocMetadata(ctx, tenantChunks, tenantID, metadataFields)
-	}
 }
 
 // formatDatasetSearchChunks applies API field names and compilation visibility after parent promotion.

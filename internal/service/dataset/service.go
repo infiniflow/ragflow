@@ -52,7 +52,7 @@ type DatasetService struct {
 	// engine: the production one resolves the engine globally, which no test
 	// sets, and an enricher that silently does nothing would make a test that
 	// watches for absent metadata pass for the wrong reason.
-	metadataEnricher docMetadataEnricher
+	metadataEnricher service.DocMetadataEnricher
 	// tagVocabularyLoader resolves the selectable-tag vocabulary for a tag
 	// source file (parser_config.tags.tag_file_id). It is a field so tests can
 	// inject a fake; in production it defaults to

@@ -27,6 +27,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
+	"ragflow/internal/entity"
 
 	"go.uber.org/zap"
 )
@@ -785,6 +786,33 @@ func (s *MetadataService) EnrichChunksWithDocMetadata(ctx context.Context, chunk
 		return
 	}
 	AttachDocMetaToChunks(chunks, metaByDoc, metadataFields)
+}
+
+// DocMetadataEnricher attaches the document metadata of one tenant to chunks.
+type DocMetadataEnricher interface {
+	EnrichChunksWithDocMetadata(ctx context.Context, chunks []map[string]interface{}, tenantID string, metadataFields []string)
+}
+
+// AttachDocumentMetadata sets document_metadata on retrieved chunks. Chunks are
+// enriched per owning tenant because each tenant has its own metadata index.
+// Only kbs are read: a chunk naming any other dataset gets no metadata.
+func AttachDocumentMetadata(ctx context.Context, enricher DocMetadataEnricher, chunks []map[string]interface{}, kbs []*entity.Knowledgebase, metadataFields []string) {
+	if enricher == nil {
+		return
+	}
+	tenantByKB := make(map[string]string, len(kbs))
+	for _, kb := range kbs {
+		tenantByKB[kb.ID] = kb.TenantID
+	}
+	chunksByTenant := make(map[string][]map[string]interface{})
+	for _, chunk := range chunks {
+		if tenantID, ok := tenantByKB[extractKBID(chunk)]; ok {
+			chunksByTenant[tenantID] = append(chunksByTenant[tenantID], chunk)
+		}
+	}
+	for tenantID, tenantChunks := range chunksByTenant {
+		enricher.EnrichChunksWithDocMetadata(ctx, tenantChunks, tenantID, metadataFields)
+	}
 }
 
 // extractKBID extracts the KB ID from a chunk, checking common field names.

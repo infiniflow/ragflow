@@ -17,7 +17,11 @@
 package service
 
 import (
+	"reflect"
 	"testing"
+
+	"ragflow/internal/dao"
+	"ragflow/internal/entity"
 )
 
 // --- extractDocID ---
@@ -265,4 +269,97 @@ func TestEnrichChunksWithDocMetadata_EmptyChunks(t *testing.T) {
 	svc := NewMetadataService()
 	svc.EnrichChunksWithDocMetadata(ctx, []map[string]interface{}{}, "tenant-1", nil)
 	// Should not panic
+}
+
+// A chat can use its own datasets next to datasets shared by another tenant.
+// Each tenant has its own metadata index, so both must be read. A chunk that
+// names a dataset outside the chat must not reach that dataset's metadata.
+func TestChatMetadataReadsEachDatasetFromItsOwner(t *testing.T) {
+	pushServiceDB(t, setupServiceTestDB(t))
+	insertTestKB(t, "kb-own", "tenant-a", 0, 0, 0)
+	insertTestKB(t, "kb-shared", "tenant-b", 0, 0, 0)
+	insertTestKB(t, "kb-outside", "tenant-c", 0, 0, 0)
+	kbs := []*entity.Knowledgebase{{ID: "kb-own", TenantID: "tenant-a"}, {ID: "kb-shared", TenantID: "tenant-b"}}
+	chat := &entity.Chat{TenantID: "tenant-a", KBIDs: entity.JSONSlice{"kb-own", "kb-shared"}}
+	want := map[string]interface{}{"author": "Alice"}
+
+	newPipeline := func() (*ChatPipelineService, *tenantMetadataEngine) {
+		eng := &tenantMetadataEngine{}
+		return &ChatPipelineService{MetadataSvc: NewMetadataServiceForTest(nil, eng), kbDAO: dao.NewKnowledgebaseDAO()}, eng
+	}
+	checkRequests := func(t *testing.T, eng *tenantMetadataEngine) {
+		t.Helper()
+		got := map[string]interface{}{}
+		for _, req := range eng.requests {
+			got[req.TenantID] = req.Filter["kb_id"]
+		}
+		wantRequests := map[string]interface{}{"tenant-a": []string{"kb-own"}, "tenant-b": []string{"kb-shared"}}
+		if len(eng.requests) != 2 || !reflect.DeepEqual(got, wantRequests) {
+			t.Errorf("metadata requests = %v, want one per owner: %v", got, wantRequests)
+		}
+	}
+
+	t.Run("chat", func(t *testing.T) {
+		pipeline, eng := newPipeline()
+		chunks := []map[string]interface{}{
+			{"chunk_id": "c1", "doc_id": "doc-tenant-a", "kb_id": "kb-own"},
+			{"chunk_id": "c2", "doc_id": "doc-tenant-b", "kb_id": "kb-shared"},
+			{"chunk_id": "c3", "doc_id": "doc-tenant-c", "kb_id": "kb-outside"},
+			{"chunk_id": "web", "doc_id": "web"},
+		}
+		pipeline.enrichChunksWithMetadata(t.Context(), map[string]interface{}{"chunks": chunks}, kbs, nil)
+		for _, chunk := range chunks[:2] {
+			if !reflect.DeepEqual(chunk["document_metadata"], want) {
+				t.Errorf("%v document_metadata = %v, want %v", chunk["kb_id"], chunk["document_metadata"], want)
+			}
+		}
+		for _, chunk := range chunks[2:] {
+			if got, ok := chunk["document_metadata"]; ok {
+				t.Errorf("chunk %v got document_metadata %v, want none", chunk["chunk_id"], got)
+			}
+		}
+		checkRequests(t, eng)
+	})
+
+	t.Run("OpenAI-compatible chat", func(t *testing.T) {
+		pipeline, eng := newPipeline()
+		chunks := []FormattedChunk{
+			{DocumentID: "doc-tenant-a", DatasetID: "kb-own"},
+			{DocumentID: "doc-tenant-b", DatasetID: "kb-shared"},
+			{DocumentID: "doc-tenant-c", DatasetID: "kb-outside"},
+		}
+		(&OpenAIChatService{pipeline: pipeline}).enrichChunksWithDocumentMetadata(t.Context(), chunks, chat, true, nil)
+		for _, chunk := range chunks[:2] {
+			if !reflect.DeepEqual(chunk.DocumentMetadata, want) {
+				t.Errorf("%s document_metadata = %v, want %v", chunk.DatasetID, chunk.DocumentMetadata, want)
+			}
+		}
+		if got := chunks[2].DocumentMetadata; got != nil {
+			t.Errorf("kb-outside document_metadata = %v, want none", got)
+		}
+		checkRequests(t, eng)
+	})
+
+	t.Run("OpenAI-compatible chat, owner lookup fails", func(t *testing.T) {
+		if err := dao.DB.Migrator().DropTable(&entity.Knowledgebase{}); err != nil {
+			t.Fatal(err)
+		}
+		pipeline, eng := newPipeline()
+		chunks := []FormattedChunk{
+			{DocumentID: "doc-tenant-a", DatasetID: "kb-own"},
+			{DocumentID: "doc-tenant-b", DatasetID: "kb-shared"},
+		}
+		(&OpenAIChatService{pipeline: pipeline}).enrichChunksWithDocumentMetadata(t.Context(), chunks, chat, true, nil)
+		if !reflect.DeepEqual(chunks[0].DocumentMetadata, want) {
+			t.Errorf("kb-own document_metadata = %v, want %v", chunks[0].DocumentMetadata, want)
+		}
+		if got := chunks[1].DocumentMetadata; got != nil {
+			t.Errorf("kb-shared document_metadata = %v, want none", got)
+		}
+		for _, req := range eng.requests {
+			if req.TenantID != "tenant-a" {
+				t.Errorf("read the metadata index of %s without knowing the owner", req.TenantID)
+			}
+		}
+	})
 }
