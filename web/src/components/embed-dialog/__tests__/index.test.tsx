@@ -79,7 +79,13 @@ describe('EmbedDialog widget settings persistence', () => {
     const snippet = screen.getByText((content, element) =>
       element?.tagName === 'PRE' && content.includes('window.addEventListener'),
     );
-    const script = snippet.textContent?.match(/<script>([\\s\\S]*?)<\\/script>/)?.[1];
+    const snippetText = snippet.textContent ?? '';
+    const scriptStart = snippetText.indexOf('<script>');
+    const scriptEnd = snippetText.indexOf('</script>');
+    const script =
+      scriptStart >= 0 && scriptEnd > scriptStart
+        ? snippetText.slice(scriptStart + '<script>'.length, scriptEnd)
+        : undefined;
     expect(script).toBeDefined();
 
     let messageHandler: ((event: MessageEvent) => void) | undefined;
