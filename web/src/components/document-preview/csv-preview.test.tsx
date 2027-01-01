@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { Blob as NodeBlob } from 'node:buffer';
 import CSVFileViewer from './csv-preview';
 
@@ -37,6 +37,27 @@ beforeAll(() => {
 afterAll(() => {
   Object.defineProperty(globalThis, 'Blob', { value: OriginalBlob });
   globalThis.ResizeObserver = OriginalResizeObserver;
+});
+
+it('keeps the selected CSV when an earlier download finishes last', async () => {
+  let finish!: (response: { data: Blob }) => void;
+  const pending = new Promise((resolve) => {
+    finish = resolve;
+  });
+  mockRequest.mockReturnValueOnce(pending).mockResolvedValueOnce({
+    data: new Blob(['name\ncurrent']),
+  });
+  const { rerender } = render(<CSVFileViewer url="/old.csv" />);
+  rerender(<CSVFileViewer url="/current.csv" />);
+  await screen.findAllByText('current');
+
+  await act(async () => {
+    finish({ data: new Blob(['name\nprevious']) });
+    await pending;
+  });
+
+  expect(screen.queryAllByText('previous')).toHaveLength(0);
+  expect(screen.getAllByText('current').length).toBeGreaterThan(0);
 });
 
 it('previews TSV fields containing commas as single cells', async () => {
