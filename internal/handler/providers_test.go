@@ -274,6 +274,42 @@ func TestMergeProviderModelsInheritsCatalogFeatures(t *testing.T) {
 	}
 }
 
+func TestMergeProviderModelsPreservesExplicitEmptyRemoteFeatures(t *testing.T) {
+	static := []map[string]interface{}{
+		{"name": "tool-model", "model_types": []string{"chat"}, "features": []string{modelModule.FeatureTools}},
+	}
+	remote := []map[string]interface{}{
+		{"name": "tool-model", "model_types": []string{"chat"}, "features": []string{}, "features_declared": true},
+	}
+
+	got := indexProviderModels(t, mergeProviderModels(static, remote))
+	features, ok := got["tool-model"]["features"].([]string)
+	if !ok || len(features) != 0 {
+		t.Errorf("tool-model features = %#v, want explicit empty []string{}", got["tool-model"]["features"])
+	}
+}
+
+func TestFilterAinestraStaticModels(t *testing.T) {
+	static := []map[string]interface{}{
+		{"name": "claude-opus-5-6", "model_types": []string{"chat", "vision"}},
+		{"name": "deepseek-v4-pro", "model_types": []string{"chat"}},
+	}
+
+	prefixedRemote := []map[string]interface{}{
+		{"name": "claude-max/claude-opus-5-6", "model_types": []string{"chat", "vision"}},
+	}
+	if reconciled := filterAinestraStaticModels("Ainestra Cloud", static, prefixedRemote); len(reconciled) != 0 {
+		t.Fatalf("prefixed static = %v, want bare entries dropped", reconciled)
+	}
+
+	bareRemote := []map[string]interface{}{
+		{"name": "claude-opus-5-6", "model_types": []string{"chat", "vision"}},
+	}
+	if kept := filterAinestraStaticModels("Ainestra Cloud", static, bareRemote); len(kept) != len(static) {
+		t.Fatalf("bare static len = %d, want %d", len(kept), len(static))
+	}
+}
+
 func TestMergeProviderModelsKeepsCatalogTypesOverInferredTypes(t *testing.T) {
 	static := []map[string]interface{}{
 		{"name": "vision-chat", "model_types": []string{"chat", "vision"}},

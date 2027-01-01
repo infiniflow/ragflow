@@ -302,6 +302,8 @@ func FetchProviderModels(ctx context.Context, providerName, apiKey, baseURL, reg
 			return nil, common.NewCodedError(common.CodeDataError, "No Bedrock models were discovered")
 		}
 		staticModels = filterDiscoveredModels(staticModels, remoteModels)
+	} else if remoteModels != nil {
+		staticModels = filterAinestraStaticModels(providerName, staticModels, remoteModels)
 	}
 	result := mergeProviderModels(staticModels, remoteModels)
 	fillProviderModelMapTypes(result)
@@ -371,6 +373,32 @@ func filterDiscoveredModels(staticModels, remoteModels []map[string]interface{})
 			if _, exists := remoteNames[providerModelKey(name)]; exists {
 				filtered = append(filtered, model)
 			}
+		}
+	}
+	return filtered
+}
+
+func filterAinestraStaticModels(providerName string, staticModels, remoteModels []map[string]interface{}) []map[string]interface{} {
+	if !strings.EqualFold(providerName, "Ainestra Cloud") || !hasRoutePrefixedModel(remoteModels) {
+		return staticModels
+	}
+	return filterOutBareModels(staticModels)
+}
+
+func hasRoutePrefixedModel(modelsList []map[string]interface{}) bool {
+	for _, model := range modelsList {
+		if name, ok := model["name"].(string); ok && strings.Contains(strings.TrimSpace(name), "/") {
+			return true
+		}
+	}
+	return false
+}
+
+func filterOutBareModels(modelsList []map[string]interface{}) []map[string]interface{} {
+	filtered := make([]map[string]interface{}, 0, len(modelsList))
+	for _, model := range modelsList {
+		if name, ok := model["name"].(string); ok && strings.Contains(strings.TrimSpace(name), "/") {
+			filtered = append(filtered, model)
 		}
 	}
 	return filtered

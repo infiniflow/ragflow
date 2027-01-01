@@ -156,6 +156,7 @@ export enum LLMFactory {
   Airub = 'airub',
   Flatkey = 'Flatkey',
   BeatAPI = 'BeatAPI',
+  AinestraCloud = 'Ainestra Cloud',
 }
 
 // Please lowercase the file name
@@ -291,6 +292,7 @@ export const IconMap = {
   [LLMFactory.Airub]: 'airub',
   [LLMFactory.Flatkey]: 'flatkey',
   [LLMFactory.BeatAPI]: 'beatapi',
+  [LLMFactory.AinestraCloud]: 'ainestra',
 };
 
 /**
@@ -377,6 +379,8 @@ export const APIMapUrl = {
   [LLMFactory.Flatkey]:
     'https://console.flatkey.ai/sign-up?redirect=/keys&utm_source=ragflow',
   [LLMFactory.BeatAPI]: 'https://beatapi.io/dashboard/apikeys',
+  [LLMFactory.AinestraCloud]:
+    'https://ainestracloud.com/?utm_source=ragflow&utm_medium=provider',
   [LLMFactory.MWS]:
     'https://mws.ru/docs/cloud-platform/gpt/general/inference-text.html',
   [LLMFactory.Anthropic]: 'https://console.anthropic.com/settings/keys',

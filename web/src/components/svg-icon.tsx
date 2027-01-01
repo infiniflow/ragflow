@@ -170,6 +170,7 @@ const svgIcons = [
   LLMFactory.Airub,
   LLMFactory.Flatkey,
   LLMFactory.BeatAPI,
+  LLMFactory.AinestraCloud,
 ];
 
 export const LlmIcon = ({

@@ -172,6 +172,7 @@ The following providers are **aggregators** — they host models from multiple u
 | Aggregator | Notes |
 |---|---|
 | **302ai** | Hosts OpenAI, Anthropic, Google, etc. |
+| **Ainestra Cloud** | Unified OpenAI-compatible AI gateway for Claude, GPT, Gemini, DeepSeek, GLM, Kimi, Qwen, and MiniMax models, supporting single-group keys and multi-group aggregated keys (`<route_slug>/<model>`); chat models are read live from `/v1/models` |
 | **airub** | OpenAI-compatible API gateway available from Russia: one key for GPT, Claude, Gemini and Grok models |
 | **Alibaba Cloud (Bailian)** | Hosts Qwen and third-party models |
 | **Aliyun** | Chinese cloud platform |

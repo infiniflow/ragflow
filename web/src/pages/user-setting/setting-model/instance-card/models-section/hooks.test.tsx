@@ -18,9 +18,11 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { useRef } from 'react';
 
+import { LLMFactory } from '@/constants/llm';
 import { modelNameKey } from '@/utils/llm-util';
 import { SAVED_CREDENTIAL_MASK, useInstanceSaveState } from '../hooks';
 import {
+  API_KEY_GATED_LIST_PROVIDERS,
   buildModelInfo,
   mergeDraftCatalog,
   DRAFT_INSTANCE_SENTINEL,
@@ -957,5 +959,9 @@ describe('model name matching', () => {
       'embedding-1',
     ]);
     expect(result.current.isModelAdded('gpt-4o')).toBe(true);
+  });
+
+  it('gates Ainestra Cloud live model listing behind an API key', () => {
+    expect(API_KEY_GATED_LIST_PROVIDERS).toContain(LLMFactory.AinestraCloud);
   });
 });
