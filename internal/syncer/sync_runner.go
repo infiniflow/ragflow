@@ -71,12 +71,13 @@ type SyncRunner struct {
 	taskService *service.SyncTaskService
 	sink        service.DocumentSink
 	idResolver  *service.DocumentIDResolver
+	deleter     service.SyncDocumentDeleter
 	queue       *SyncJobQueue
 	checkpoints SyncCheckpointStore
 }
 
 // NewSyncRunner creates a SYNC runner.
-func NewSyncRunner(config SyncRunnerConfig, taskDAO *dao.SyncTaskDAO, taskService *service.SyncTaskService, sink service.DocumentSink, idResolver *service.DocumentIDResolver, queue *SyncJobQueue, checkpoints SyncCheckpointStore) *SyncRunner {
+func NewSyncRunner(config SyncRunnerConfig, taskDAO *dao.SyncTaskDAO, taskService *service.SyncTaskService, sink service.DocumentSink, idResolver *service.DocumentIDResolver, deleter service.SyncDocumentDeleter, queue *SyncJobQueue, checkpoints SyncCheckpointStore) *SyncRunner {
 	if config.ItemRetryCount <= 0 {
 		config.ItemRetryCount = 1
 	}
@@ -89,7 +90,7 @@ func NewSyncRunner(config SyncRunnerConfig, taskDAO *dao.SyncTaskDAO, taskServic
 	if checkpoints == nil {
 		checkpoints = newMemorySyncCheckpointStore()
 	}
-	return &SyncRunner{config: config, taskDAO: taskDAO, taskService: taskService, sink: sink, idResolver: idResolver, queue: queue, checkpoints: checkpoints}
+	return &SyncRunner{config: config, taskDAO: taskDAO, taskService: taskService, sink: sink, idResolver: idResolver, deleter: deleter, queue: queue, checkpoints: checkpoints}
 }
 
 // Run executes all sync batches and commits the final waterline.
@@ -766,6 +767,13 @@ func (r *SyncRunner) processDocument(ctx context.Context, taskContext dao.SyncTa
 		return service.DocumentUpsertResult{}, err
 	}
 	docID = resolved.DocID
+	if r.deleter != nil {
+		for _, obsoleteID := range resolved.ObsoleteIDs {
+			if err := r.deleter.DeleteDocument(service.WithDeletionScope(ctx, taskContext), obsoleteID); err != nil {
+				return service.DocumentUpsertResult{}, fmt.Errorf("delete obsolete document %s: %w", obsoleteID, err)
+			}
+		}
+	}
 	// The stored fingerprint is the cheap source revision when the document has
 	// one (zero-copy sources), and the content hash otherwise, which is exactly
 	// what every source compared before revision tracking existed. The address

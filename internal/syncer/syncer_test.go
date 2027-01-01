@@ -129,8 +129,10 @@ func (s fakeStore) GetSyncStatesByIDs(ctx context.Context, kbID, sourceType stri
 
 // fakeDeleter records document deletes.
 type fakeDeleter struct {
-	mu      sync.Mutex
-	deleted []string
+	mu       sync.Mutex
+	deleted  []string
+	err      error
+	onDelete func(ctx context.Context)
 }
 
 type fakeTaskHandle struct {
@@ -234,7 +236,10 @@ func (d *fakeDeleter) DeleteDocument(ctx context.Context, docID string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.deleted = append(d.deleted, docID)
-	return nil
+	if d.onDelete != nil {
+		d.onDelete(ctx)
+	}
+	return d.err
 }
 
 // setupSyncerDB creates a SQLite test database.
@@ -388,7 +393,7 @@ func newCoordinatorWithCheckpoints(taskDAO *dao.SyncTaskDAO, taskService *servic
 
 func newCoordinatorWithConfigAndCheckpoints(taskDAO *dao.SyncTaskDAO, taskService *service.SyncTaskService, registry *syncerconnector.Registry, sink service.DocumentSink, pruneService *service.SyncPruneService, store service.DocumentStore, checkpoints SyncCheckpointStore, syncRunnerConfig SyncRunnerConfig) *TaskCoordinator {
 	executor := NewSyncJobExecutor(SyncJobExecutorConfig{WorkerCount: 16})
-	return NewTaskCoordinator(syncRunnerConfig, taskDAO, taskService, registry, sink, pruneService, service.NewDocumentIDResolver(store), executor, checkpoints)
+	return NewTaskCoordinator(syncRunnerConfig, taskDAO, taskService, registry, sink, pruneService, service.NewDocumentIDResolver(store), nil, executor, checkpoints)
 }
 
 // TestClaimBlocksSameConnectorKBRunningTasks verifies DB-backed task mutual exclusion.
@@ -1134,6 +1139,59 @@ func TestFingerprintSkipsUnchangedDocument(t *testing.T) {
 	}
 }
 
+// TestProcessDocumentRetiresDuplicates verifies duplicates are deleted even when
+// the kept document is unchanged, and that a failed delete is retried.
+func TestProcessDocumentRetiresDuplicates(t *testing.T) {
+	keptID := service.Hash128("source-1")
+	duplicateID := service.Hash128("kb-1:conn-1:source-1")
+	store := fakeStore{fingerprints: map[string]string{keptID: "fp-1", duplicateID: "fp-1"}}
+	document := syncerconnector.SourceDocument{SourceID: "source-1", Fingerprint: "fp-1"}
+	deleteErr := errors.New("delete failed")
+
+	for _, tc := range []struct {
+		name         string
+		source       string
+		wantScoped   bool
+		wantRevision int64
+	}{
+		{"unscoped source", "s3", false, 0},
+		{"sharepoint", "sharepoint", true, 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			taskContext := dao.SyncTaskContext{
+				Connector:     entity.Connector{ID: "conn-1", Source: tc.source, ConfigRevision: 5},
+				Knowledgebase: entity.Knowledgebase{ID: "kb-1"},
+			}
+			sink := &fakeSink{}
+			deleter := &fakeDeleter{err: deleteErr, onDelete: func(ctx context.Context) {
+				_, revision, scoped := service.PruneRevision(ctx)
+				if scoped != tc.wantScoped || revision != tc.wantRevision {
+					t.Errorf("deletion scope = (%d, %v), want (%d, %v)", revision, scoped, tc.wantRevision, tc.wantScoped)
+				}
+			}}
+			runner := NewSyncRunner(SyncRunnerConfig{}, nil, nil, sink, service.NewDocumentIDResolver(store), deleter, nil, nil)
+
+			if _, err := runner.processDocument(t.Context(), taskContext, tc.source, nil, document); !errors.Is(err, deleteErr) {
+				t.Fatalf("error = %v, want %v", err, deleteErr)
+			}
+			deleter.err = nil
+			result, err := runner.processDocument(t.Context(), taskContext, tc.source, nil, document)
+			if err != nil {
+				t.Fatalf("process document: %v", err)
+			}
+			if result.DocID != keptID || result.Action != service.DocumentActionSkipped {
+				t.Fatalf("result = %+v, want %s skipped", result, keptID)
+			}
+			if len(deleter.deleted) != 2 || deleter.deleted[0] != duplicateID || deleter.deleted[1] != duplicateID {
+				t.Fatalf("deleted = %v, want two attempts on %s", deleter.deleted, duplicateID)
+			}
+			if sink.callCount() != 0 {
+				t.Fatalf("sink calls = %d, want 0", sink.callCount())
+			}
+		})
+	}
+}
+
 // TestAutoParseFlagFlowsToSink verifies connector2kb.auto_parse is preserved.
 func TestAutoParseFlagFlowsToSink(t *testing.T) {
 	db := setupSyncerDB(t)
@@ -1294,7 +1352,7 @@ func TestSyncRunnerResultWaitHonorsCancel(t *testing.T) {
 	}
 	connector := &connectormock.Connector{SyncBatches: []syncerconnector.SyncBatch{{Documents: []syncerconnector.SourceDocument{{SourceID: "source-1", Blob: []byte("x"), UpdatedAt: time.Now()}}}}}
 	queue := &SyncJobQueue{taskID: "task-1", jobs: make(chan *syncJob, 1)}
-	runner := NewSyncRunner(SyncRunnerConfig{ItemRetryCount: 1, ItemRetryBaseDelay: time.Millisecond}, taskDAO, taskService, &fakeSink{}, service.NewDocumentIDResolver(fakeStore{}), queue, newMemorySyncCheckpointStore())
+	runner := NewSyncRunner(SyncRunnerConfig{ItemRetryCount: 1, ItemRetryBaseDelay: time.Millisecond}, taskDAO, taskService, &fakeSink{}, service.NewDocumentIDResolver(fakeStore{}), nil, queue, newMemorySyncCheckpointStore())
 
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
@@ -1844,7 +1902,7 @@ func TestSyncRunnerStopsAfterRepeatedInvalidResumeAnchors(t *testing.T) {
 		ItemRetryCount:        1,
 		ItemRetryBaseDelay:    time.Millisecond,
 		MaxAnchorRestartCount: 1,
-	}, taskDAO, taskService, &fakeSink{}, service.NewDocumentIDResolver(fakeStore{}), queue, checkpoints)
+	}, taskDAO, taskService, &fakeSink{}, service.NewDocumentIDResolver(fakeStore{}), nil, queue, checkpoints)
 	if _, err := runner.Run(t.Context(), taskContext, connector); !errors.Is(err, syncerconnector.ErrSyncResumeInvalid) {
 		t.Fatalf("Run error = %v, want ErrSyncResumeInvalid", err)
 	}
