@@ -16,7 +16,10 @@
 
 package tokenizer
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestTokenize_KeepsAccentedLatinWordsWhole(t *testing.T) {
 	prepareCloseRaceTest(t)
@@ -94,6 +97,45 @@ func TestTokenize_LanguageWithoutStemmerResetsAnalyzerState(t *testing.T) {
 		}
 		if want := "bữa sáng run dog"; got != want {
 			t.Errorf("Tokenize(Vietnamese) after %s = %q, want %q", previous, got, want)
+		}
+	}
+}
+
+// Queries are lower-cased with strings.ToLower before they are tokenized, and
+// documents are not, so upper- and lower-case spellings must give the same
+// tokens. The analyzer alone splits a word at "İ" and never folds the letter.
+func TestTokenize_FoldsDottedCapitalI(t *testing.T) {
+	prepareCloseRaceTest(t)
+	if err := Init(smallPoolConfig()); err != nil {
+		t.Fatalf("Failed to initialize pool: %v", err)
+	}
+	defer Close()
+
+	tests := []struct {
+		lang  string
+		input string
+		want  string
+	}{
+		{"English", "İstanbul İZMİR", "istanbul izmir"},
+		{"English", "ŞİRKET İzin Politikası", "şirket izin politikası"},
+		{"Turkish", "İstanbul İZMİR", "istanbul izmir"},
+		// The stemmer gets the whole word: şirket, şirketi and ŞİRKETİ match.
+		{"Turkish", "ŞİRKET ŞİRKETİ", "şirket şirket"},
+		// Decomposed form, as in macOS file names.
+		{"English", "I\u0307zmir", "izmir"},
+		// Only the dotted capital is folded here; "ı" stays a letter of its own.
+		{"English", "ışık", "ışık"},
+	}
+	for _, tt := range tests {
+		// The document spelling, then the same text as a query.
+		for _, input := range []string{tt.input, strings.ToLower(tt.input)} {
+			got, err := New(tt.lang).Tokenize(input)
+			if err != nil {
+				t.Fatalf("Tokenize(%s, %q) unexpected error: %v", tt.lang, input, err)
+			}
+			if got != tt.want {
+				t.Errorf("Tokenize(%s, %+q) = %q, want %q", tt.lang, input, got, tt.want)
+			}
 		}
 	}
 }
