@@ -475,7 +475,7 @@ export default {
       folderBrowserLoading: '正在读取目录…',
       folderBrowserFailed: '无法读取该目录。',
       attachFolderFailed:
-        '数据集已创建，但文件夹关联失败；请进入数据集重新添加来源。',
+        '知识库已创建，但文件夹关联失败；请进入知识库重新添加来源。',
       folderPathRequired: '请先选择本地文件夹',
       localSource: {
         recursive: '包含子文件夹',
@@ -526,7 +526,7 @@ export default {
         skipReason_unsupported: '不支持格式',
         skipReason_cloud_placeholder: 'iCloud 云占位',
         attachRolledBack:
-          '本地文件夹关联失败，已自动删除刚创建的空数据集：{{reason}}',
+          '本地文件夹关联失败，已自动删除刚创建的空知识库：{{reason}}',
         rebuildTriggered: '已开始重建扫描',
         scanTriggered: '已开始扫描',
         shrinkPreviewHint:
@@ -554,7 +554,7 @@ export default {
       continueUpload: '继续上传',
       uploadPipelineDeletedTitle: '解析 Pipeline 不可用',
       uploadPipelineDeletedContent:
-        '该数据集配置的解析 Pipeline 已被删除或没有已发布版本，无法在上传时自动解析。请在数据集设置中重新配置 Pipeline，或继续上传后为文件单独配置解析方式。',
+        '该知识库配置的解析 Pipeline 已被删除或没有已发布版本，无法在上传时自动解析。请在知识库设置中重新配置 Pipeline，或继续上传后为文件单独配置解析方式。',
       reselectParser: '重新选择解析方法',
       goAddModel: '前往添加模型',
       uploadMissingModelsTitle: '部分文件缺少解析所需的模型',
@@ -1292,7 +1292,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       knowledgeLayerVersionCurrent: 'v{{version}}（当前已发布）',
       knowledgeLayerKnowledgeScope: '知识库',
       knowledgeLayerKnowledgeScopeTip:
-        '选择承载编译结果的数据集。它通常不同于上面的会话数据集：编译行写在这里，检索也只读这里。',
+        '选择承载编译结果的知识库。它通常不同于上面的会话知识库：编译行写在这里，检索也只读这里。',
       knowledgeLayerHypergraph: '超图召回（事实块）',
       knowledgeLayerHypergraphTip:
         '把编译好的事实块（hyperedge / hypernode 行）也组装进每次知识检索。它能让多跳问题拿到来自同一处的一组事实，但会增加检索开销；需要文档在超图层产出之后重新编译。',
@@ -2654,27 +2654,27 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       ontologyInspect: {
         open: '编译产物',
         openHint: '该模型抽出了什么，以及背后的源文本',
-        saveFirst: '请先保存模型：没有数据集编译过它，就没有产物可看',
+        saveFirst: '请先保存模型：没有知识库编译过它，就没有产物可看',
         title: '编译产物',
         intro:
-          '该模型在引用它的数据集上抽出的结果。每一行都带上来源数据集和背后的源文本。',
-        scopeDataset: '单个数据集',
-        scopeCorpus: '全部数据集',
-        datasetsLoading: '加载数据集…',
-        noDatasets: '还没有数据集使用该模型，暂无可查看的产物。',
+          '该模型在引用它的知识库上抽出的结果。每一行都带上来源知识库和背后的源文本。',
+        scopeDataset: '单个知识库',
+        scopeCorpus: '全部知识库',
+        datasetsLoading: '加载知识库…',
+        noDatasets: '还没有知识库使用该模型，暂无可查看的产物。',
         instances: '实例',
         assertions: '断言',
         allClasses: '全部实体',
         allProperties: '全部属性',
         summary:
-          '范围内 {{count}} 条 · {{datasets}} 个数据集 · 模型 v{{version}}',
+          '范围内 {{count}} 条 · {{datasets}} 个知识库 · 模型 v{{version}}',
         truncated:
-          '仅显示受限窗口，并非范围内全部。缩小数据集范围，或选中某一类/某个属性，可看到其余部分。',
+          '仅显示受限窗口，并非范围内全部。缩小知识库范围，或选中某一类/某个属性，可看到其余部分。',
         skipped: '未读取：{{ids}}',
         loading: '读取编译行…',
         empty: '该范围内没有内容。',
         emptyHint:
-          '可能是这些数据集还没有用该模型编译过，也可能当前筛选条件下没有匹配的内容。',
+          '可能是这些知识库还没有用该模型编译过，也可能当前筛选条件下没有匹配的内容。',
         staleVersion:
           '由 v{{version}} 抽取；模型当前为 v{{current}}，此行早于当前版本',
         evidence: '源文本（{{count}}）',
@@ -2711,7 +2711,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
         reviewProgress: '{{unreviewed}} 条未审核 · 本页 {{conflicts}} 条冲突',
         reviewSelectAll: '全选本页',
         reviewScopeDoc: '文档',
-        reviewScopeDataset: '数据集',
+        reviewScopeDataset: '知识库',
         conflict: '冲突',
         conflictTargets: '与之不一致：{{targets}}',
         conflictTypes: '分歧点：{{types}}',
@@ -2824,7 +2824,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
         actionReviewLink: '打开只看该类断言的审核队列',
         actionGroupRows: '{{rows}} 处断言 · {{judged}} 已判',
         actionScopeDoc: '文档级',
-        actionScopeDataset: '数据集级',
+        actionScopeDataset: '知识库级',
         reviewScopedToClass:
           '本队列只包含 {{class}} 类断言：列表与上方数字都按这一类计算。',
         actionAuditIntro:
@@ -2848,7 +2848,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       ontologyModel: {
         title: '模型库',
         description:
-          '每个模型显示当前生效的版本、由谁发布、以及有多少数据集正在使用它。语料库按已发布版本抽取，因此修改只在发布后生效。',
+          '每个模型显示当前生效的版本、由谁发布、以及有多少知识库正在使用它。语料库按已发布版本抽取，因此修改只在发布后生效。',
         loading: '加载中…',
         empty: '还没有模型，请先在模板编辑器中创建。',
         status: {
@@ -2865,13 +2865,13 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
         retire: '停用',
         versionLine: 'v{{version}} · {{at}} 由 {{by}} 发布',
         notPublished: '从未发布——编译使用当前草稿',
-        datasetCount: '{{count}} 个数据集正在使用',
-        impactTitle: '正在使用 {{name}} 的数据集',
+        datasetCount: '{{count}} 个知识库正在使用',
+        impactTitle: '正在使用 {{name}} 的知识库',
         impactDescription:
-          '发布新版本不会重新编译这些数据集。在有人重新编译之前，它们仍保留上一次运行所用版本提取出的知识。',
-        impactEmpty: '当前没有数据集使用该模型。',
+          '发布新版本不会重新编译这些知识库。在有人重新编译之前，它们仍保留上一次运行所用版本提取出的知识。',
+        impactEmpty: '当前没有知识库使用该模型。',
         impactDocs: '{{count}} 个文档',
-        openDataset: '打开数据集',
+        openDataset: '打开知识库',
         modelLibraryLink: '模型与版本',
         reviewNote: '评审意见',
         editModel: '编辑该模型',
@@ -2879,12 +2879,12 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
         changePath: '路径',
         changeKind: '类型',
         changeSource: '来源',
-        publishDrift: '发布后语料仍存在的偏差（{{datasets}} 个数据集）',
+        publishDrift: '发布后语料仍存在的偏差（{{datasets}} 个知识库）',
         driftUndeclared: '未声明类型 {{before}} → 下次编译后 {{after}}',
         driftUnusedClasses: '声明了但零实例的类：{{count}}',
         driftUnusedRelations: '声明了但零断言的关系：{{count}}',
         publishDriftNote:
-          '发布不会重写已有的行；数据集的偏差要等重新编译后才会变化。',
+          '发布不会重写已有的行；知识库的偏差要等重新编译后才会变化。',
         publishTitle: '发布 {{name}}',
         publishDescription:
           '发布会把当前草稿记录为 v{{next}}，并让编译改用该版本。当前生效版本为 v{{current}}。',
@@ -2973,7 +2973,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       ontologyDrilldownAllShown: '已显示全部 {{count}} 条',
       ontologyDrilldownCapped:
         '已显示前 {{shown}} / {{total}} 条 —— 想看完请在更小的范围内打开这个类',
-      // ABox 浏览：某个数据集范围内编译出的实例与断言。
+      // ABox 浏览：某个知识库范围内编译出的实例与断言。
       ontologyInstancesEntities: '实体',
       ontologyInstancesRelations: '关系',
       ontologyInstancesEmpty: '当前筛选下还没有编译结果。',
@@ -2992,7 +2992,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       ontologyQuestionsPage: '能力问题 — {{name}}',
       ontologyQuestionsSummary:
         '{{total}} 条中 {{answered}} 条可回答 · 检测于 {{asOf}}',
-      ontologyQuestionsUnmeasured: '这个数据集还没有对这个模型跑过检测。',
+      ontologyQuestionsUnmeasured: '这个知识库还没有对这个模型跑过检测。',
       ontologyQuestionsChecked:
         '已检测：{{total}} 条中 {{answered}} 条可回答。',
       ontologyInsightStale:
@@ -3054,10 +3054,10 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       ontologyChangeView: '查看变更',
       ontologyChangeSubmit: '提交评审',
       ontologyChangeRecompileNote:
-        '只发布还不够：这个数据集要重新编译，行才会更新。',
+        '只发布还不够：这个知识库要重新编译，行才会更新。',
       ontologyChangeTitle: '草稿中的变更',
       ontologyChangeDescription:
-        '与已发布版本的差异。发布后它才会成为下次编译读取的版本；这个数据集里仍然是上一版编出来的行。',
+        '与已发布版本的差异。发布后它才会成为下次编译读取的版本；这个知识库里仍然是上一版编出来的行。',
       ontologyChangeEmpty: '草稿没有未发布的变更。',
       ontologyChangePath: '路径',
       ontologyChangeKind: '类型',
@@ -3066,7 +3066,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       ontologyChangeSubmitFailed: '提交评审失败',
       ontologyDriftTruncated: '部分扫描',
       ontologyDriftUnmeasured:
-        '这个数据集还没有对这个模型跑过检测。检测会把已编译的行与声明逐项比对。',
+        '这个知识库还没有对这个模型跑过检测。检测会把已编译的行与声明逐项比对。',
       ontologyDriftRunning: '检测中…',
       ontologyDriftDraftPending:
         '草稿有未发布的改动。编译只读已发布版本，所以重新编译也不会变，必须先发布。',
@@ -3096,7 +3096,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       ontologyDriftFixHint:
         '这里的每个动作都写进草稿。上面的行描述的是已发布版本，发布并重新编译后才会变。',
       ontologyDriftFixApplied:
-        '已写入草稿。发布后重新编译这个数据集——上面的行描述的是已发布版本。',
+        '已写入草稿。发布后重新编译这个知识库——上面的行描述的是已发布版本。',
       ontologyDriftFixNoChange: '草稿里已经是这样，没有写入。',
       ontologyDriftRemoveConfirm: '从草稿删除',
       ontologyDriftTitle: 'Schema 漂移',
@@ -3116,7 +3116,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       ontologyDriftDismiss: '忽略并记原因',
       ontologyDriftDismissTitle: '搁置「{{name}}」',
       ontologyDriftDismissDescription:
-        '它仍留在检测结果里，只在当前数据集隐藏。重新编译不会清除该决定；在下方可撤销以重新看到这一行。',
+        '它仍留在检测结果里，只在当前知识库隐藏。重新编译不会清除该决定；在下方可撤销以重新看到这一行。',
       ontologyDriftDismissPlaceholder:
         '为什么这不算缺口？例如：这些行是合同里的发票，不是独立的类型',
       ontologyDriftDismissConfirm: '记录决定',
@@ -3125,7 +3125,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       ontologyDriftDismissFailed: '记录搁置失败',
       ontologyDriftDismissed: '已搁置',
       ontologyDriftDismissedHint:
-        '仍在检测结果里，只在当前数据集隐藏；重新编译不会清除。撤销后这一行会重新出现。',
+        '仍在检测结果里，只在当前知识库隐藏；重新编译不会清除。撤销后这一行会重新出现。',
       ontologyDriftRestore: '撤销',
       ontologyDriftReview: '跳到审核队列',
       ontologyDriftRestoreFailed: '撤销决定失败',
@@ -3145,13 +3145,13 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       ontologyExportSchema: '下载 schema.json',
       ontologyExportJsonl: '下载 instances.jsonl',
       ontologyExportInstancesHint:
-        '某个数据集的已编译行，JSON Lines 格式。文件由服务端边读边写，大小取决于语料而不是内存。',
+        '某个知识库的已编译行，JSON Lines 格式。文件由服务端边读边写，大小取决于语料而不是内存。',
       aboxRelationVia: '具化类',
       ontologyInstancesNoDataset:
-        '还没有数据集用这个模型编译过，暂时没有可读取的行。',
+        '还没有知识库用这个模型编译过，暂时没有可读取的行。',
       aboxAllClasses: '全部类',
       aboxAllProperties: '全部属性',
-      aboxNoDataset: '选择一个数据集来读取它编译出的行。',
+      aboxNoDataset: '选择一个知识库来读取它编译出的行。',
       aboxSourceQuotes: '原文引证（{{count}}）',
       aboxSourceText: '原文（{{count}}）',
       aboxClassesTab: '类',
@@ -3258,7 +3258,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
         '—— 模板自身的问题；在编辑器里改即可，不需要重跑编译。',
       ontologyQualityCoverage: '未被使用',
       ontologyQualityCoverageHint:
-        '— 本范围声明了 {{declared}} 个端点对，其中 {{exercised}} 个有线；下面列的是**一条断言都没有**的属性（单文档里大多正常，先看数据集范围再决定是否改）。',
+        '— 本范围声明了 {{declared}} 个端点对，其中 {{exercised}} 个有线；下面列的是**一条断言都没有**的属性（单文档里大多正常，先看知识库范围再决定是否改）。',
       ontologyQualityNoSubjects: '无需列出',
       fieldAliases: '别名（竖线分隔）',
       unsavedChanges: '未保存的更改',
@@ -3748,7 +3748,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
         delete: '删除版本',
         deleteConfirmTitle: '删除该版本？',
         deleteConfirmContent:
-          '若数据集或文件正绑定此版本，删除后将导致对应文件无法解析。此操作不可撤销。',
+          '若知识库或文件正绑定此版本，删除后将导致对应文件无法解析。此操作不可撤销。',
         deleteAgentConfirmContent:
           '若该智能体已嵌入网站或对外提供服务，删除最新发布版本将导致线上服务回退到更早的版本或中断。删除不影响当前画布内容，但操作不可撤销。',
         restore: '恢复为当前草稿',
@@ -5158,7 +5158,7 @@ Tokenizer 会根据所选方式将内容存储为对应的数据结构。`,
       none: '无',
 
       resourceType: {
-        dataset: '数据集',
+        dataset: '知识库',
         chat: '对话',
         agent: 'Agent',
         search: '搜索',
@@ -5326,3 +5326,9 @@ Tokenizer 会根据所选方式将内容存储为对应的数据结构。`,
     },
   },
 };
+
+/*
+ * Enterprise modifications - keep on sync from open-source ragflow.
+ * - Renamed the remaining "数据集" (dataset) terminology to "知识库" (knowledge base) so all zh UI labels are consistent.
+ *   This cannot live in locale overlay files because these are existing upstream keys, not new strings.
+ */
