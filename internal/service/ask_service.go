@@ -246,13 +246,22 @@ func (s *AskService) run(ctx context.Context, llm StreamingLLM, question string,
 	}
 
 	// Phase 3: Stream LLM output with think-tag processing.
-	var fullAnswer string
+	var visible string
+	inThink, sawMarker := false, false
 	for delta := range StreamThinkTagDelta(ctx, ch, s.minStreamTokens) {
 		switch delta.Kind {
 		case ThinkDeltaMarker:
+			if delta.Value == thinkClose && !sawMarker {
+				// The model omitted <think>, so the text so far was reasoning.
+				visible = ""
+			}
+			sawMarker = true
+			inThink = delta.Value == thinkOpen
 			s.sendOrCancel(out, AskDelta{Kind: AskDeltaMarker, Value: delta.Value}, ctx)
 		case ThinkDeltaText:
-			fullAnswer += delta.Value
+			if !inThink {
+				visible += delta.Value
+			}
 			s.sendOrCancel(out, AskDelta{Kind: AskDeltaAnswer, Value: delta.Value}, ctx)
 		}
 	}
@@ -272,7 +281,6 @@ func (s *AskService) run(ctx context.Context, llm StreamingLLM, question string,
 	}
 
 	// Phase 4: Finalize — citation insertion + reference formatting.
-	visible := ExtractVisibleAnswer(fullAnswer)
 	if strings.TrimSpace(visible) == "" {
 		common.Warn("AskService LLM stream completed without visible answer")
 		s.sendOrCancel(out, AskDelta{Kind: AskDeltaError, Value: "LLM call failed"}, ctx)
