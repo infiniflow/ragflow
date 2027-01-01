@@ -228,27 +228,27 @@ func (c *CLI) DeepDocInferModel(commandCount int, cmd *Command) (ResponseIf, err
 	case "dla":
 		url = "/deepdoc/inference/dla"
 		payload = map[string]interface{}{
-			"image": base64Content,
+			"images": []interface{}{base64Content},
 		}
 	case "ocr-det":
 		url = "/deepdoc/inference/ocr-det"
 		payload = map[string]interface{}{
-			"image": base64Content,
+			"images": []interface{}{base64Content},
 		}
 	case "ocr-rec":
 		url = "/deepdoc/inference/ocr-rec"
 		payload = map[string]interface{}{
 			"images": []interface{}{base64Content},
 		}
-	case "table":
-		url = "/deepdoc/inference/table"
+	case "tsr":
+		url = "/deepdoc/inference/tsr"
 		payload = map[string]interface{}{
-			"image": base64Content,
+			"images": []interface{}{base64Content},
 		}
 	case "vlm":
 		url = "/deepdoc/inference/vlm"
 		payload = map[string]interface{}{
-			"image": base64Content,
+			"images": []interface{}{base64Content},
 		}
 	default:
 		return nil, fmt.Errorf("unknown model type: %s", modelType)
@@ -259,11 +259,7 @@ func (c *CLI) DeepDocInferModel(commandCount int, cmd *Command) (ResponseIf, err
 		return nil, fmt.Errorf("failed to infer model: %w", err)
 	}
 
-	if modelType == "ocr-rec" {
-		return HandleCommonResponse(resp, fmt.Sprintf("infer model"))
-	}
-
-	return HandleCommonDataResponse(resp, fmt.Sprintf("infer model"))
+	return HandleCommonResponse(resp, fmt.Sprintf("infer model"))
 }
 
 func (c *CLI) DeepDocListDevices(commandCount int, cmd *Command) (ResponseIf, error) {

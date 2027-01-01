@@ -176,7 +176,7 @@ const (
 	TokenCat
 	TokenFile
 	TokenMetadata
-	TokenTable
+	TokenTSR
 	TokenVLM
 	TokenGet
 	TokenUpdate
