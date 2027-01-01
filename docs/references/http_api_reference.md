@@ -4693,6 +4693,8 @@ Standard mode non-stream:
 
 If one or more components produce structured output, set `return_trace=true` and inspect that component output from `trace`.
 
+If a run is cancelled with `stream=false`, the native API returns HTTP 200 with application code `409` and a cancellation message. It omits `data` even if the agent produced part of an answer.
+
 #### OpenAI-compatible mode
 
 Use the same endpoint and add `"openai-compatible": true`.

@@ -1369,6 +1369,10 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 	for ev := range events {
 		h.persistAgentToolInvocations(c.Request.Context(), req.AgentID, ev)
 		hasEvents = true
+		if ev.Type == "cancelled" {
+			common.RespondError(c, common.CodeConflict, agentRunEventMessage(ev, "Agent run was cancelled."))
+			return
+		}
 		if ev.Type == "error" {
 			if req.ChannelContext != nil {
 				common.RespondError(c, common.CodeServerError, canvas.InternalRunErrorMessage)
