@@ -136,6 +136,10 @@ func TestQuestionWindowReadsExplicitDates(t *testing.T) {
 		want     bool
 	}{
 		{"What did I ship in March 2026?", "2026-03-01", "2026-03-31", true},
+		{"What did I ship in Mar 2026?", "2026-03-01", "2026-03-31", true},
+		{"What happened in FEB 2024?", "2024-02-01", "2024-02-29", true},
+		{"What changed in Sept 2026?", "2026-09-01", "2026-09-30", true},
+		{"What happened between Dec 2025 and January 2026?", "2025-12-01", "2026-01-31", true},
 		{"What happened between 2019 and 2021?", "2019-01-01", "2021-12-31", true},
 		{"Where did we go on 2026-03-14?", "2026-03-14", "2026-03-14", true},
 		{"What did I do in 2020?", "2020-01-01", "2020-12-31", true},
