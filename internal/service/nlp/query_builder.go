@@ -167,8 +167,11 @@ func (qb *QueryBuilder) RmWWW(txt string) string {
 		re   *regexp.Regexp
 		repl string
 	}{
-		// Chinese stop words
-		{reStopWordsZH, ""},
+		// Chinese stop words. The replacement must keep a space so the
+		// neighbours stay separated: the index keeps these words, so glued
+		// neighbours produce phrases spanning the removed word that can
+		// never match.
+		{reStopWordsZH, " "},
 		// English stop words (case-insensitive)
 		{reStopWordsEN1, " "},
 		{reStopWordsEN2, " "},
@@ -177,7 +180,7 @@ func (qb *QueryBuilder) RmWWW(txt string) string {
 	for _, p := range patterns {
 		txt = p.re.ReplaceAllString(txt, p.repl)
 	}
-	if txt == "" {
+	if strings.TrimSpace(txt) == "" {
 		txt = original
 	}
 	return txt
