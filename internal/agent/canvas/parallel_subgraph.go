@@ -249,6 +249,11 @@ func buildParallelOuterWorkflow(
 			if err != nil || current == nil {
 				return fmt.Errorf("agent: parallel %q: no item state in context", key)
 			}
+			// The item has a separate checkpoint. Apply a replacement before
+			// decoding so each item keeps its own copy of the file list.
+			if meta := GetRunMeta(ctx); meta != nil && meta.NewUploads != nil {
+				saved.Canvas.SetSys("files", meta.NewUploads)
+			}
 			data, err := json.Marshal(saved.Canvas)
 			if err != nil {
 				return fmt.Errorf("agent: parallel %q: marshal item state: %w", key, err)
