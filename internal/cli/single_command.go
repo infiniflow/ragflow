@@ -67,11 +67,7 @@ func (c *CLI) SingleNewWorkspaceCommand(commandCount int, cmd *Command) (Respons
 }
 
 func (c *CLI) SingleDeleteWorkspaceCommand(commandCount int, cmd *Command) (ResponseIf, error) {
-	result := SimpleResponse{}
-	result.Code = 1
-	result.SetOutputFormat(c.Config.OutputFormat)
-	result.Message = fmt.Sprintf("Delete workspace %s", cmd.Params["workspace"])
-	return &result, nil
+	return nil, fmt.Errorf("delete workspace %s not implemented", cmd.Params["workspace"])
 }
 
 func (c *CLI) SingleSaveMessageCommand(commandCount int, cmd *Command) (ResponseIf, error) {
@@ -83,9 +79,5 @@ func (c *CLI) SingleSaveMessageCommand(commandCount int, cmd *Command) (Response
 }
 
 func (c *CLI) SingleShowCurrentWorkspaceCommand(commandCount int, cmd *Command) (ResponseIf, error) {
-	result := SimpleResponse{}
-	result.Code = 1
-	result.SetOutputFormat(c.Config.OutputFormat)
-	result.Message = "Show current workspace not implemented"
-	return &result, nil
+	return nil, fmt.Errorf("show current workspace not implemented")
 }

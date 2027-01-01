@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"ragflow/internal/common"
@@ -290,109 +291,42 @@ func ParseArgs(args []string) (*CommandLineConfig, error) {
 	}
 
 	var commandArgs []string
-	var foundCommand bool
 
 	switch commandLineConfig.CLIMode {
 	case CommandMode:
-		for i := 0; i < len(args); i++ {
-			arg := args[i]
-			commandArgs = append(commandArgs, arg)
+		defaultApiServerConfig := &APIServerConfig{}
+		_, positional, err := parseConnectionFlags(args, singleCommandFlagPolicy)
+		if err != nil {
+			return nil, err
 		}
+		commandArgs = positional
 
-		defaultApiServerConfig := &APIServerConfig{
-			UserName:     nil,
-			UserPassword: nil,
-			APIKey:       nil,
-		}
-
-		configFile := "rf.yml"
-		APIClientConfig, err := ReadAPIServerConfig(defaultApiServerConfig, configFile)
+		APIClientConfig, err := ReadAPIServerConfig(defaultApiServerConfig, "rf.yml")
 		if err != nil {
 			return nil, err
 		}
 
 		commandLineConfig.APIClientConfig = APIClientConfig
 	case APIMode:
-		defaultApiServerConfig := &APIServerConfig{
-			UserName:     nil,
-			UserPassword: nil,
-			APIKey:       nil,
+		defaultApiServerConfig := &APIServerConfig{}
+		flags, positional, err := parseConnectionFlags(args, apiFlagPolicy)
+		if err != nil {
+			return nil, err
 		}
-
+		commandArgs = positional
+		flags.apply(&defaultApiServerConfig.IP, &defaultApiServerConfig.Port, &defaultApiServerConfig.UserName, &defaultApiServerConfig.UserPassword)
+		if flags.apiKey != nil {
+			defaultApiServerConfig.APIKey = flags.apiKey
+		}
+		if flags.keyFile != nil {
+			defaultApiServerConfig.KeyFile = flags.keyFile
+		}
 		configFile := "rf.yml"
-		for i := 0; i < len(args); i++ {
-			arg := args[i]
-
-			// Handle known global flags (already parsed in first pass).
-			// Intercept here regardless of position so they are never
-			// mistaken for command args or unknown flags downstream.
-			switch arg {
-			case "-o", "--output":
-				if i+1 < len(args) {
-					i++
-				}
-				continue
-			case "-v", "--verbose", "--help", "-help", "--version", "-V":
-				continue
-			case "--admin", "--ingestor", "--syncer", "--chatter":
-				return nil, fmt.Errorf("unexpected parameter: %s", arg)
-			}
-
-			// If we've found the command, collect remaining args
-			if foundCommand {
-				commandArgs = append(commandArgs, arg)
-				continue
-			}
-
-			switch arg {
-			case "-h", "--host":
-				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-					hostVal := args[i+1]
-					h, port, err := parseHostPort(hostVal)
-					if err != nil {
-						return nil, fmt.Errorf("invalid host format: %w", err)
-					}
-					defaultApiServerConfig.IP = h
-					defaultApiServerConfig.Port = port
-					i++
-				}
-			case "-t", "--token":
-				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-					defaultApiServerConfig.APIKey = &args[i+1]
-					i++
-				}
-			case "-u", "--user":
-				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-					defaultApiServerConfig.UserName = &args[i+1]
-					i++
-				}
-			case "-p", "--password":
-				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-					defaultApiServerConfig.UserPassword = &args[i+1]
-					i++
-				}
-			case "-f", "--config":
-				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-					configFile = args[i+1]
-					// Convert to absolute path immediately
-					if !filepath.IsAbs(configFile) {
-						absPath, err := filepath.Abs(configFile)
-						if err == nil {
-							configFile = absPath
-						}
-					}
-					i++
-				}
-			case "-k", "--key":
-				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-					defaultApiServerConfig.KeyFile = &args[i+1]
-					i++
-				}
-			default:
-				// Non-flag argument (command)
-				if !strings.HasPrefix(arg, "-") {
-					commandArgs = append(commandArgs, arg)
-					foundCommand = true
+		if flags.configFile != "" {
+			configFile = flags.configFile
+			if !filepath.IsAbs(configFile) {
+				if absPath, err := filepath.Abs(configFile); err == nil {
+					configFile = absPath
 				}
 			}
 		}
@@ -407,68 +341,15 @@ func ParseArgs(args []string) (*CommandLineConfig, error) {
 		AdminConfig := &AdminModeConfig{
 			AdminHost: "127.0.0.1",
 			AdminPort: 9381,
-			//AdminName:     "admin@ragflow.io",
-			//AdminPassword: "admin",
 		}
-
-		for i := 0; i < len(args); i++ {
-			arg := args[i]
-
-			// Handle known global flags regardless of position
-			switch arg {
-			case "-o", "--output":
-				if i+1 < len(args) {
-					i++
-				}
-				continue
-			case "-v", "--verbose", "--admin", "--help", "-help", "--version", "-V":
-				continue
-			case "-t", "--token":
-				return nil, fmt.Errorf("token is invalid in admin mode")
-			case "-f", "--config":
-				return nil, fmt.Errorf("config is invalid in admin mode")
-			}
-
-			// If we've found the command, collect remaining args
-			if foundCommand {
-				commandArgs = append(commandArgs, arg)
-				continue
-			}
-
-			switch arg {
-			case "-h", "--host":
-				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-					hostVal := args[i+1]
-					h, port, err := parseHostPort(hostVal)
-					if err != nil {
-						return nil, fmt.Errorf("invalid host format: %w", err)
-					}
-					AdminConfig.AdminHost = h
-					AdminConfig.AdminPort = port
-					i++
-				}
-			case "-u", "--user":
-				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-					AdminConfig.AdminName = &args[i+1]
-					i++
-				}
-			case "-k", "--key":
-				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-					AdminConfig.KeyFile = &args[i+1]
-					i++
-				}
-			case "-p", "--password":
-				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-					AdminConfig.AdminPassword = &args[i+1]
-					i++
-				}
-			default:
-				// Non-flag argument (command)
-				if !strings.HasPrefix(arg, "-") {
-					commandArgs = append(commandArgs, arg)
-					foundCommand = true
-				}
-			}
+		flags, positional, err := parseConnectionFlags(args, adminFlagPolicy)
+		if err != nil {
+			return nil, err
+		}
+		commandArgs = positional
+		flags.apply(&AdminConfig.AdminHost, &AdminConfig.AdminPort, &AdminConfig.AdminName, &AdminConfig.AdminPassword)
+		if flags.keyFile != nil {
+			AdminConfig.KeyFile = flags.keyFile
 		}
 		commandLineConfig.AdminClientConfig = AdminConfig
 	case IngestorMode:
@@ -476,57 +357,12 @@ func ParseArgs(args []string) (*CommandLineConfig, error) {
 			IngestorHost: "127.0.0.1",
 			IngestorPort: 9383,
 		}
-
-		for i := 0; i < len(args); i++ {
-			arg := args[i]
-
-			// Handle known global flags regardless of position
-			switch arg {
-			case "-o", "--output":
-				if i+1 < len(args) {
-					i++
-				}
-				continue
-			case "-v", "--verbose", "--ingestor", "--help", "-help", "--version", "-V":
-				continue
-			case "-t", "--token":
-				return nil, fmt.Errorf("token is invalid in ingestor mode")
-			case "-f", "--config":
-				return nil, fmt.Errorf("config is invalid in ingestor mode")
-			case "--admin", "--api", "--syncer", "--chatter":
-				return nil, fmt.Errorf("unexpected parameter: %s", arg)
-			}
-
-			switch arg {
-			case "-h", "--host":
-				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-					hostVal := args[i+1]
-					h, port, err := parseHostPort(hostVal)
-					if err != nil {
-						return nil, fmt.Errorf("invalid host format: %w", err)
-					}
-					IngestorConfig.IngestorHost = h
-					IngestorConfig.IngestorPort = port
-					i++
-				}
-			case "-u", "--user":
-				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-					IngestorConfig.AdminName = &args[i+1]
-					i++
-				}
-			case "-p", "--password":
-				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-					IngestorConfig.AdminPassword = &args[i+1]
-					i++
-				}
-			default:
-				// Non-flag argument (command)
-				if !strings.HasPrefix(arg, "-") {
-					commandArgs = append(commandArgs, arg)
-					foundCommand = true
-				}
-			}
+		flags, positional, err := parseConnectionFlags(args, ingestorFlagPolicy)
+		if err != nil {
+			return nil, err
 		}
+		commandArgs = positional
+		flags.apply(&IngestorConfig.IngestorHost, &IngestorConfig.IngestorPort, &IngestorConfig.AdminName, &IngestorConfig.AdminPassword)
 		commandLineConfig.IngestorClientConfig = &IngestorModeConfig{
 			CurrentIngestorServer: DefaultIngestorServer,
 			IngestorServerMap:     map[string]*IngestorServerConfig{DefaultIngestorServer: IngestorConfig},
@@ -536,57 +372,12 @@ func ParseArgs(args []string) (*CommandLineConfig, error) {
 			SyncerHost: "127.0.0.1",
 			SyncerPort: 9384,
 		}
-
-		for i := 0; i < len(args); i++ {
-			arg := args[i]
-
-			// Handle known global flags regardless of position
-			switch arg {
-			case "-o", "--output":
-				if i+1 < len(args) {
-					i++
-				}
-				continue
-			case "-v", "--verbose", "--ingestor", "--help", "-help", "--version", "-V":
-				continue
-			case "-t", "--token":
-				return nil, fmt.Errorf("token is invalid in ingestor mode")
-			case "-f", "--config":
-				return nil, fmt.Errorf("config is invalid in ingestor mode")
-			case "--admin", "--api", "--chatter":
-				return nil, fmt.Errorf("unexpected parameter: %s", arg)
-			}
-
-			switch arg {
-			case "-h", "--host":
-				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-					hostVal := args[i+1]
-					h, port, err := parseHostPort(hostVal)
-					if err != nil {
-						return nil, fmt.Errorf("invalid host format: %w", err)
-					}
-					SyncerConfig.SyncerHost = h
-					SyncerConfig.SyncerPort = port
-					i++
-				}
-			case "-u", "--user":
-				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-					SyncerConfig.AdminName = &args[i+1]
-					i++
-				}
-			case "-p", "--password":
-				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-					SyncerConfig.AdminPassword = &args[i+1]
-					i++
-				}
-			default:
-				// Non-flag argument (command)
-				if !strings.HasPrefix(arg, "-") {
-					commandArgs = append(commandArgs, arg)
-					foundCommand = true
-				}
-			}
+		flags, positional, err := parseConnectionFlags(args, syncerFlagPolicy)
+		if err != nil {
+			return nil, err
 		}
+		commandArgs = positional
+		flags.apply(&SyncerConfig.SyncerHost, &SyncerConfig.SyncerPort, &SyncerConfig.AdminName, &SyncerConfig.AdminPassword)
 		commandLineConfig.FileSyncerClientConfig = &FileSyncerModeConfig{
 			CurrentFileSyncerServer: DefaultFileSyncerServer,
 			SyncerServerMap:         map[string]*FileSyncerServerConfig{DefaultFileSyncerServer: SyncerConfig},
@@ -596,57 +387,12 @@ func ParseArgs(args []string) (*CommandLineConfig, error) {
 			DeepDocHost: "127.0.0.1",
 			DeepDocPort: 9388,
 		}
-
-		for i := 0; i < len(args); i++ {
-			arg := args[i]
-
-			// Handle known global flags regardless of position
-			switch arg {
-			case "-o", "--output":
-				if i+1 < len(args) {
-					i++
-				}
-				continue
-			case "-v", "--verbose", "--ingestor", "--help", "-help", "--version", "-V":
-				continue
-			case "-t", "--token":
-				return nil, fmt.Errorf("token is invalid in ingestor mode")
-			case "-f", "--config":
-				return nil, fmt.Errorf("config is invalid in ingestor mode")
-			case "--admin", "--api", "--chatter":
-				return nil, fmt.Errorf("unexpected parameter: %s", arg)
-			}
-
-			switch arg {
-			case "-h", "--host":
-				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-					hostVal := args[i+1]
-					h, port, err := parseHostPort(hostVal)
-					if err != nil {
-						return nil, fmt.Errorf("invalid host format: %w", err)
-					}
-					DeepDocConfig.DeepDocHost = h
-					DeepDocConfig.DeepDocPort = port
-					i++
-				}
-			case "-u", "--user":
-				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-					DeepDocConfig.AdminName = &args[i+1]
-					i++
-				}
-			case "-p", "--password":
-				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-					DeepDocConfig.AdminPassword = &args[i+1]
-					i++
-				}
-			default:
-				// Non-flag argument (command)
-				if !strings.HasPrefix(arg, "-") {
-					commandArgs = append(commandArgs, arg)
-					foundCommand = true
-				}
-			}
+		flags, positional, err := parseConnectionFlags(args, deepDocFlagPolicy)
+		if err != nil {
+			return nil, err
 		}
+		commandArgs = positional
+		flags.apply(&DeepDocConfig.DeepDocHost, &DeepDocConfig.DeepDocPort, &DeepDocConfig.AdminName, &DeepDocConfig.AdminPassword)
 		commandLineConfig.DeepDocClientConfig = &DeepDocModeConfig{
 			CurrentDeepDocServer: DefaultDeepDocServer,
 			DeepDocServerMap:     map[string]*DeepDocServerConfig{DefaultDeepDocServer: DeepDocConfig},
@@ -666,6 +412,266 @@ func ParseArgs(args []string) (*CommandLineConfig, error) {
 	}
 
 	return commandLineConfig, nil
+}
+
+// connectionFlagKind names the setting a connection flag carries, so one
+// parser can serve every -h/--host style alias in every mode.
+type connectionFlagKind int
+
+const (
+	flagHost connectionFlagKind = iota
+	flagUser
+	flagPassword
+	flagAPIKey
+	flagKeyFile
+	flagConfig
+)
+
+var connectionFlagKinds = map[string]connectionFlagKind{
+	"-h": flagHost, "--host": flagHost,
+	"-u": flagUser, "--user": flagUser,
+	"-p": flagPassword, "--password": flagPassword,
+	"-t": flagAPIKey, "--token": flagAPIKey,
+	"-k": flagKeyFile, "--key": flagKeyFile,
+	"-f": flagConfig, "--config": flagConfig,
+}
+
+// connectionFlags holds the connection flags every mode shares, independent of
+// the mode-specific config struct they are copied into.
+type connectionFlags struct {
+	host       string
+	port       int
+	hasHost    bool
+	user       *string
+	password   *string
+	apiKey     *string
+	keyFile    *string
+	configFile string
+}
+
+// apply copies the parsed host and account settings into a mode config.
+func (f connectionFlags) apply(host *string, port *int, user, password **string) {
+	if f.hasHost {
+		*host = f.host
+		*port = f.port
+	}
+	if f.user != nil {
+		*user = f.user
+	}
+	if f.password != nil {
+		*password = f.password
+	}
+}
+
+// connectionFlagPolicy states which connection flags a mode accepts and how it
+// refuses the ones it does not take. A flag in neither map is ignored, which
+// is how every mode already treated flags it does not define. A mode that
+// rejects flags after the command word keeps rejecting them there, so a
+// scripted line cannot smuggle a connection flag past the command.
+type connectionFlagPolicy struct {
+	accepts             map[connectionFlagKind]bool
+	rejects             map[string]string
+	strictOutput        bool
+	rejectsAfterCommand bool
+}
+
+func acceptsConnectionFlags(kinds ...connectionFlagKind) map[connectionFlagKind]bool {
+	accepts := make(map[connectionFlagKind]bool, len(kinds))
+	for _, kind := range kinds {
+		accepts[kind] = true
+	}
+	return accepts
+}
+
+func rejectFlags(message string, names ...string) map[string]string {
+	rejects := make(map[string]string, len(names))
+	for _, name := range names {
+		rejects[name] = message
+	}
+	return rejects
+}
+
+func joinRejections(parts ...map[string]string) map[string]string {
+	joined := make(map[string]string)
+	for _, part := range parts {
+		for name, message := range part {
+			joined[name] = message
+		}
+	}
+	return joined
+}
+
+func rejectAllConnectionFlags(message string) map[string]string {
+	names := make([]string, 0, len(connectionFlagKinds))
+	for name := range connectionFlagKinds {
+		names = append(names, name)
+	}
+	return rejectFlags(message, names...)
+}
+
+var apiFlagPolicy = connectionFlagPolicy{
+	accepts:             acceptsConnectionFlags(flagHost, flagUser, flagPassword, flagAPIKey, flagKeyFile, flagConfig),
+	rejects:             rejectFlags("unexpected parameter: %s", "--admin", "--ingestor", "--syncer", "--chatter"),
+	strictOutput:        true,
+	rejectsAfterCommand: true,
+}
+
+var adminFlagPolicy = connectionFlagPolicy{
+	accepts: acceptsConnectionFlags(flagHost, flagUser, flagPassword, flagKeyFile),
+	rejects: joinRejections(
+		rejectFlags("token is invalid in admin mode", "-t", "--token"),
+		rejectFlags("config is invalid in admin mode", "-f", "--config"),
+	),
+	rejectsAfterCommand: true,
+}
+
+var ingestorFlagPolicy = connectionFlagPolicy{
+	accepts: acceptsConnectionFlags(flagHost, flagUser, flagPassword),
+	rejects: joinRejections(
+		rejectFlags("token is invalid in ingestor mode", "-t", "--token"),
+		rejectFlags("config is invalid in ingestor mode", "-f", "--config"),
+		rejectFlags("unexpected parameter: %s", "--admin", "--api", "--syncer", "--chatter"),
+	),
+	rejectsAfterCommand: true,
+}
+
+var syncerFlagPolicy = connectionFlagPolicy{
+	accepts: acceptsConnectionFlags(flagHost, flagUser, flagPassword),
+	rejects: joinRejections(
+		rejectFlags("token is invalid in syncer mode", "-t", "--token"),
+		rejectFlags("config is invalid in syncer mode", "-f", "--config"),
+		rejectFlags("unexpected parameter: %s", "--admin", "--api", "--chatter"),
+	),
+	rejectsAfterCommand: true,
+}
+
+var deepDocFlagPolicy = connectionFlagPolicy{
+	accepts: acceptsConnectionFlags(flagHost, flagUser, flagPassword),
+	rejects: joinRejections(
+		rejectFlags("token is invalid in deepdoc mode", "-t", "--token"),
+		rejectFlags("config is invalid in deepdoc mode", "-f", "--config"),
+		rejectFlags("unexpected parameter: %s", "--admin", "--api", "--chatter"),
+	),
+	rejectsAfterCommand: true,
+}
+
+// singleCommandFlagPolicy refuses every connection flag: single-command mode
+// reads its settings from rf.yml alone.
+var singleCommandFlagPolicy = connectionFlagPolicy{
+	rejects:      rejectAllConnectionFlags("single-command mode reads its settings from rf.yml; %s is not accepted"),
+	strictOutput: true,
+}
+
+// parseConnectionFlags is the single parser for the global and connection flags
+// every CLI mode shares. It returns the connection values the mode accepts and
+// the positional command words. A connection flag left in the command text
+// makes the parser reject the line with "expected command, got -", so flags are
+// consumed here; once the first positional word starts the command, every later
+// word belongs to the command, even if it looks like a flag.
+func parseConnectionFlags(args []string, policy connectionFlagPolicy) (connectionFlags, []string, error) {
+	var flags connectionFlags
+	var commandArgs []string
+	var foundCommand bool
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+
+		// Global flags are recognised at any position so they are never
+		// mistaken for command words or connection flags.
+		handled, err := parseGlobalFlag(args, &i, arg, policy.strictOutput)
+		if err != nil {
+			return flags, nil, err
+		}
+		if handled {
+			continue
+		}
+		if !foundCommand || policy.rejectsAfterCommand {
+			if message, rejected := policy.rejects[arg]; rejected {
+				return flags, nil, errors.New(strings.Replace(message, "%s", arg, 1))
+			}
+		}
+		if foundCommand {
+			commandArgs = append(commandArgs, arg)
+			continue
+		}
+		kind, isConnectionFlag := connectionFlagKinds[arg]
+		if !isConnectionFlag {
+			if !strings.HasPrefix(arg, "-") {
+				commandArgs = append(commandArgs, arg)
+				foundCommand = true
+			}
+			continue
+		}
+		if !policy.accepts[kind] {
+			continue
+		}
+		value, ok := nextFlagValue(args, &i)
+		if !ok {
+			continue
+		}
+		if err := flags.set(kind, value); err != nil {
+			return flags, nil, err
+		}
+	}
+
+	return flags, commandArgs, nil
+}
+
+// parseGlobalFlag consumes the output and informational switches that every
+// mode ignores in its argument list. Only the single-command and API modes
+// refuse an output switch without a value; the other modes keep their original
+// behaviour of skipping the token that follows.
+func parseGlobalFlag(args []string, i *int, arg string, strictOutput bool) (bool, error) {
+	switch arg {
+	case "-o", "--output":
+		if !strictOutput {
+			if *i+1 < len(args) {
+				*i++
+			}
+			return true, nil
+		}
+		if _, ok := nextFlagValue(args, i); !ok {
+			return false, fmt.Errorf("%s requires an output format", arg)
+		}
+		return true, nil
+	case "-v", "--verbose", "--help", "-help", "--version", "-V":
+		return true, nil
+	}
+	return false, nil
+}
+
+// nextFlagValue consumes the value of a flag when it is present and does not
+// itself look like a flag. A missing value leaves the index untouched.
+func nextFlagValue(args []string, i *int) (string, bool) {
+	if *i+1 >= len(args) || strings.HasPrefix(args[*i+1], "-") {
+		return "", false
+	}
+	*i++
+	return args[*i], true
+}
+
+// set stores one connection flag value. A host is split into host and port at
+// parse time so an invalid value fails the whole command line.
+func (f *connectionFlags) set(kind connectionFlagKind, value string) error {
+	switch kind {
+	case flagHost:
+		host, port, err := parseHostPort(value)
+		if err != nil {
+			return fmt.Errorf("invalid host format: %w", err)
+		}
+		f.host, f.port, f.hasHost = host, port, true
+	case flagUser:
+		f.user = &value
+	case flagPassword:
+		f.password = &value
+	case flagAPIKey:
+		f.apiKey = &value
+	case flagKeyFile:
+		f.keyFile = &value
+	case flagConfig:
+		f.configFile = value
+	}
+	return nil
 }
 
 // parseHostPort parses a host:port string and returns host and port
@@ -715,9 +721,11 @@ Authentication:
   Note: These two methods are mutually exclusive.
 
 Configuration File:
-  The CLI will automatically read rf.yml from the current directory if it exists.
-  Use -f or --config to specify a custom config file path.
-  Command line options override config file values.
+  The CLI reads rf.yml from the current directory when it exists.
+  Single-command mode takes the connection settings only from rf.yml: every
+  other argument is part of the command, and the connection flags
+  (-h/-t/-u/-p/-f/-k) are rejected there. Only API mode takes -f or --config to
+  select another file; the admin, ingestor and syncer modes reject it.
 
   Config file format:
     host: 127.0.0.1:9380
@@ -782,14 +790,6 @@ func NewCLIWithConfig(commandLineConfig *CommandLineConfig) (*CLI, error) {
 		cli.APIServerClientMap = map[string]*HTTPClient{
 			cli.Config.APIClientConfig.CurrentAPIServer: httpClient,
 		}
-		// Auto-login if user and password are provided (from config file)
-		if apiServerConfig.UserName != nil && apiServerConfig.UserPassword != nil && apiServerConfig.APIKey == nil {
-			if err := cli.LoginUserInteractive(*apiServerConfig.UserName, *apiServerConfig.UserPassword); err != nil {
-				line.Close()
-				return nil, fmt.Errorf("auto-login failed: %w", err)
-			}
-		}
-
 		cli.setFilesystemClient(httpClient)
 	case IngestorMode:
 		ingestorServerConfig := commandLineConfig.IngestorClientConfig.IngestorServerMap[commandLineConfig.IngestorClientConfig.CurrentIngestorServer]
@@ -799,13 +799,6 @@ func NewCLIWithConfig(commandLineConfig *CommandLineConfig) (*CLI, error) {
 
 		cli.IngestorServerClientMap = map[string]*HTTPClient{
 			cli.Config.IngestorClientConfig.CurrentIngestorServer: httpClient,
-		}
-		// Auto-login if user and password are provided (from config file)
-		if ingestorServerConfig.AdminName != nil && ingestorServerConfig.AdminPassword != nil {
-			if err := cli.LoginUserInteractive(*ingestorServerConfig.AdminName, *ingestorServerConfig.AdminPassword); err != nil {
-				line.Close()
-				return nil, fmt.Errorf("auto-login failed: %w", err)
-			}
 		}
 
 	case SyncerMode:
@@ -817,13 +810,6 @@ func NewCLIWithConfig(commandLineConfig *CommandLineConfig) (*CLI, error) {
 		cli.FileSyncerServerClientMap = map[string]*HTTPClient{
 			cli.Config.FileSyncerClientConfig.CurrentFileSyncerServer: httpClient,
 		}
-		// Auto-login if user and password are provided (from config file)
-		if fileSyncerServerConfig.AdminName != nil && fileSyncerServerConfig.AdminPassword != nil {
-			if err := cli.LoginUserInteractive(*fileSyncerServerConfig.AdminName, *fileSyncerServerConfig.AdminPassword); err != nil {
-				line.Close()
-				return nil, fmt.Errorf("auto-login failed: %w", err)
-			}
-		}
 
 	case DeepDocMode:
 		deepDocServerConfig := commandLineConfig.DeepDocClientConfig.DeepDocServerMap[commandLineConfig.DeepDocClientConfig.CurrentDeepDocServer]
@@ -834,33 +820,57 @@ func NewCLIWithConfig(commandLineConfig *CommandLineConfig) (*CLI, error) {
 		cli.DeepDocServerClientMap = map[string]*HTTPClient{
 			cli.Config.DeepDocClientConfig.CurrentDeepDocServer: httpClient,
 		}
-		// Auto-login if user and password are provided (from config file)
-		if deepDocServerConfig.AdminName != nil && deepDocServerConfig.AdminPassword != nil {
-			if err := cli.LoginUserInteractive(*deepDocServerConfig.AdminName, *deepDocServerConfig.AdminPassword); err != nil {
-				line.Close()
-				return nil, fmt.Errorf("auto-login failed: %w", err)
-			}
-		}
 
 	case AdminMode:
 		httpClient := NewHTTPClient()
 		httpClient.Host = commandLineConfig.AdminClientConfig.AdminHost
 		httpClient.Port = commandLineConfig.AdminClientConfig.AdminPort
 		cli.AdminServerClient = httpClient
-
-		adminServerConfig := commandLineConfig.AdminClientConfig
-		// Auto-login if user and password are provided (from config file)
-		if adminServerConfig.AdminName != nil && adminServerConfig.AdminPassword != nil {
-			if err := cli.LoginUserInteractive(*adminServerConfig.AdminName, *adminServerConfig.AdminPassword); err != nil {
-				line.Close()
-				return nil, fmt.Errorf("auto-login failed: %w", err)
-			}
-		}
 	default:
 		return nil, fmt.Errorf("invalid CLI mode: %s", commandLineConfig.CLIMode)
 	}
 
 	return cli, nil
+}
+
+// configuredLogin returns the account rf.yml configured for the active mode,
+// its stored password and, for API-backed modes, the API key that supersedes
+// the login.
+func (c *CLI) configuredLogin() (name *string, password *string, apiKey *string, err error) {
+	switch c.Config.CLIMode {
+	case APIMode, CommandMode:
+		cfg := c.Config.APIClientConfig.APIServerMap[c.Config.APIClientConfig.CurrentAPIServer]
+		return cfg.UserName, cfg.UserPassword, cfg.APIKey, nil
+	case AdminMode:
+		cfg := c.Config.AdminClientConfig
+		return cfg.AdminName, cfg.AdminPassword, nil, nil
+	case IngestorMode:
+		cfg := c.Config.IngestorClientConfig.IngestorServerMap[c.Config.IngestorClientConfig.CurrentIngestorServer]
+		return cfg.AdminName, cfg.AdminPassword, nil, nil
+	case SyncerMode:
+		cfg := c.Config.FileSyncerClientConfig.SyncerServerMap[c.Config.FileSyncerClientConfig.CurrentFileSyncerServer]
+		return cfg.AdminName, cfg.AdminPassword, nil, nil
+	case DeepDocMode:
+		cfg := c.Config.DeepDocClientConfig.DeepDocServerMap[c.Config.DeepDocClientConfig.CurrentDeepDocServer]
+		return cfg.AdminName, cfg.AdminPassword, nil, nil
+	default:
+		return nil, nil, nil, fmt.Errorf("invalid CLI mode: %s", c.Config.CLIMode)
+	}
+}
+
+// autoLogin signs in with the account configured in rf.yml, when it carries a
+// password. It runs after the requested command is classified rather than in
+// NewCLIWithConfig, so a stale configured password cannot block a LOGIN line
+// that supplies the credentials it runs with.
+func (c *CLI) autoLogin() error {
+	name, password, apiKey, err := c.configuredLogin()
+	if err != nil {
+		return err
+	}
+	if name == nil || password == nil || apiKey != nil {
+		return nil
+	}
+	return c.LoginUserInteractive(*name, *password)
 }
 
 func (c *CLI) setFilesystemClient(client *HTTPClient) {
@@ -922,159 +932,17 @@ func sanitizeCLIError(err error) string {
 
 // Run starts the interactive CLI
 func (c *CLI) Run() error {
-	// If username is provided without password, prompt for password
-	cliConfig := c.Config
-	switch cliConfig.CLIMode {
-	case APIMode:
-		apiConfig := c.Config.APIClientConfig.APIServerMap[c.Config.APIClientConfig.CurrentAPIServer]
-		if apiConfig.UserName != nil && apiConfig.UserPassword == nil && apiConfig.APIKey == nil {
-			// provider username but no password or api token
-			maxAttempts := 3
-			for attempt := 1; attempt <= maxAttempts; attempt++ {
-				password, err := ReadPassword()
-
-				if password == "" {
-					if attempt < maxAttempts {
-						fmt.Println("Password cannot be empty, please try again")
-						continue
-					}
-					return errors.New("no password provided after 3 attempts")
-				}
-
-				apiConfig.UserPassword = &password
-
-				if err = c.VerifyAuth(*apiConfig.UserName, *apiConfig.UserPassword); err != nil {
-					if attempt < maxAttempts {
-						fmt.Printf("Authentication failed (%d/%d attempts)\n", attempt, maxAttempts)
-						continue
-					}
-					return fmt.Errorf("authentication failed after %d attempts", maxAttempts)
-				}
-
-				break
-			}
-		}
-
-	case AdminMode:
-		adminConfig := c.Config.AdminClientConfig
-		if adminConfig.AdminName != nil && adminConfig.AdminPassword == nil {
-			// provider username but no password or api token
-			maxAttempts := 3
-			for attempt := 1; attempt <= maxAttempts; attempt++ {
-				password, err := ReadPassword()
-
-				if password == "" {
-					if attempt < maxAttempts {
-						fmt.Println("Password cannot be empty, please try again")
-						continue
-					}
-					return errors.New("no password provided after 3 attempts")
-				}
-
-				adminConfig.AdminPassword = &password
-
-				if err = c.VerifyAuth(*adminConfig.AdminName, *adminConfig.AdminPassword); err != nil {
-					if attempt < maxAttempts {
-						fmt.Printf("Authentication failed (%d/%d attempts)\n", attempt, maxAttempts)
-						continue
-					}
-					return fmt.Errorf("authentication failed after %d attempts", maxAttempts)
-				}
-
-				break
-			}
-		}
-	case IngestorMode:
-		ingestorConfig := c.Config.IngestorClientConfig.IngestorServerMap[c.Config.IngestorClientConfig.CurrentIngestorServer]
-		if ingestorConfig.AdminName != nil && ingestorConfig.AdminPassword == nil {
-			// provider username but no password or api token
-			maxAttempts := 3
-			for attempt := 1; attempt <= maxAttempts; attempt++ {
-				password, err := ReadPassword()
-
-				if password == "" {
-					if attempt < maxAttempts {
-						fmt.Println("Password cannot be empty, please try again")
-						continue
-					}
-					return errors.New("no password provided after 3 attempts")
-				}
-
-				ingestorConfig.AdminPassword = &password
-
-				if err = c.VerifyAuth(*ingestorConfig.AdminName, *ingestorConfig.AdminPassword); err != nil {
-					if attempt < maxAttempts {
-						fmt.Printf("Authentication failed (%d/%d attempts)\n", attempt, maxAttempts)
-						continue
-					}
-					return fmt.Errorf("authentication failed after %d attempts", maxAttempts)
-				}
-
-				break
-			}
-		}
-	case SyncerMode:
-		fileSyncerConfig := c.Config.FileSyncerClientConfig.SyncerServerMap[c.Config.FileSyncerClientConfig.CurrentFileSyncerServer]
-		if fileSyncerConfig.AdminName != nil && fileSyncerConfig.AdminPassword == nil {
-			// provider username but no password or api token
-			maxAttempts := 3
-			for attempt := 1; attempt <= maxAttempts; attempt++ {
-				password, err := ReadPassword()
-
-				if password == "" {
-					if attempt < maxAttempts {
-						fmt.Println("Password cannot be empty, please try again")
-						continue
-					}
-					return errors.New("no password provided after 3 attempts")
-				}
-
-				fileSyncerConfig.AdminPassword = &password
-
-				if err = c.VerifyAuth(*fileSyncerConfig.AdminName, *fileSyncerConfig.AdminPassword); err != nil {
-					if attempt < maxAttempts {
-						fmt.Printf("Authentication failed (%d/%d attempts)\n", attempt, maxAttempts)
-						continue
-					}
-					return fmt.Errorf("authentication failed after %d attempts", maxAttempts)
-				}
-
-				break
-			}
-		}
-
-	case DeepDocMode:
-		deepDocConfig := c.Config.DeepDocClientConfig.DeepDocServerMap[c.Config.DeepDocClientConfig.CurrentDeepDocServer]
-		if deepDocConfig.AdminName != nil && deepDocConfig.AdminPassword == nil {
-			// provider username but no password or api token
-			maxAttempts := 3
-			for attempt := 1; attempt <= maxAttempts; attempt++ {
-				password, err := ReadPassword()
-
-				if password == "" {
-					if attempt < maxAttempts {
-						fmt.Println("Password cannot be empty, please try again")
-						continue
-					}
-					return errors.New("no password provided after 3 attempts")
-				}
-
-				deepDocConfig.AdminPassword = &password
-
-				if err = c.VerifyAuth(*deepDocConfig.AdminName, *deepDocConfig.AdminPassword); err != nil {
-					if attempt < maxAttempts {
-						fmt.Printf("Authentication failed (%d/%d attempts)\n", attempt, maxAttempts)
-						continue
-					}
-					return fmt.Errorf("authentication failed after %d attempts", maxAttempts)
-				}
-
-				break
-			}
-		}
-
-	default:
-		return fmt.Errorf("unexpected CLI mode: %s", cliConfig.CLIMode)
+	// liner.NewLiner has already switched the terminal into raw mode, so the
+	// cleanup must be registered before authentication: a failed auto-login
+	// returns from Run and main exits without restoring the terminal otherwise.
+	if c.line != nil {
+		defer c.line.Close()
+	}
+	if err := c.autoLogin(); err != nil {
+		return fmt.Errorf("auto-login failed: %w", err)
+	}
+	if err := c.prepareAuth(); err != nil {
+		return err
 	}
 
 	c.running = true
@@ -1086,13 +954,12 @@ func (c *CLI) Run() error {
 		f.Close()
 	}
 
-	// Save history on exit
+	// Save history on exit; c.line.Close runs after it (defers are LIFO).
 	defer func() {
 		if f, err := os.Create(histFile); err == nil {
 			c.line.WriteHistory(f)
 			f.Close()
 		}
-		c.line.Close()
 	}()
 
 	fmt.Println("Welcome to RAGFlow CLI")
@@ -1101,7 +968,7 @@ func (c *CLI) Run() error {
 
 	for c.running {
 		var prompt string
-		switch cliConfig.CLIMode {
+		switch c.Config.CLIMode {
 		case APIMode:
 			prompt = fmt.Sprintf("RAGFlow(api/%s)> ", c.Config.APIClientConfig.CurrentAPIServer)
 		case AdminMode:
@@ -1110,13 +977,20 @@ func (c *CLI) Run() error {
 			prompt = fmt.Sprintf("RAGFlow(ingestor/%s)> ", c.Config.IngestorClientConfig.CurrentIngestorServer)
 		case SyncerMode:
 			prompt = fmt.Sprintf("RAGFlow(syncer/%s)> ", c.Config.FileSyncerClientConfig.CurrentFileSyncerServer)
+		case CommandMode:
+			prompt = "RAGFlow(user)> "
 		case DeepDocMode:
 			prompt = fmt.Sprintf("RAGFlow(deepdoc/%s)> ", c.Config.DeepDocClientConfig.CurrentDeepDocServer)
 		default:
-			return fmt.Errorf("unexpected CLI mode: %s", cliConfig.CLIMode)
+			return fmt.Errorf("unexpected CLI mode: %s", c.Config.CLIMode)
 		}
 		input, err := c.line.Prompt(prompt)
 		if err != nil {
+			// Ctrl-D and a closed stdin both surface as io.EOF; retrying would
+			// spin printing the same error forever.
+			if errors.Is(err, io.EOF) {
+				break
+			}
 			fmt.Printf("Error reading input: %v\n", err)
 			continue
 		}
@@ -1127,8 +1001,8 @@ func (c *CLI) Run() error {
 			continue
 		}
 
-		// Add to history (skip meta commands)
-		if !strings.HasPrefix(input, "\\") {
+		// Add to history (skip meta commands and credential-bearing input)
+		if recordsInHistory(input) {
 			c.line.AppendHistory(input)
 		}
 
@@ -1145,6 +1019,27 @@ func (c *CLI) Run() error {
 	return nil
 }
 
+// recordsInHistory reports whether input may be written to the history file.
+// LOGIN statements and statements carrying a PASSWORD clause contain
+// credentials, so they are never recorded.
+func recordsInHistory(input string) bool {
+	if strings.HasPrefix(input, "\\") {
+		return false
+	}
+	if fields := strings.Fields(input); len(fields) > 0 && strings.EqualFold(fields[0], "LOGIN") {
+		return false
+	}
+	lexer := NewLexer(input)
+	for {
+		switch tok := lexer.NextToken(); tok.Type {
+		case TokenPassword:
+			return false
+		case TokenEOF:
+			return true
+		}
+	}
+}
+
 func (c *CLI) execute(input string) error {
 	p := NewParser(input)
 	cmd, err := p.Parse(c.Config.CLIMode)
@@ -1156,6 +1051,11 @@ func (c *CLI) execute(input string) error {
 		return nil
 	}
 
+	return c.executeCommand(cmd)
+}
+
+// executeCommand runs an already parsed command.
+func (c *CLI) executeCommand(cmd *Command) error {
 	// Handle meta commands
 	if cmd.Type == "meta" {
 		return c.handleMetaCommand(1, cmd)
@@ -1163,7 +1063,7 @@ func (c *CLI) execute(input string) error {
 
 	// Execute the command using the client
 	var result ResponseIf
-	result, err = c.ExecuteCommand(1, cmd)
+	result, err := c.ExecuteCommand(1, cmd)
 	if result != nil {
 		result.PrintOut()
 	}
@@ -1263,11 +1163,12 @@ Filesystem Commands (no quotes):
                                  Note: cat datasets or cat datasets/kb1 will error
 
 Examples:
-  ragflow-cli -f rf.yml "LIST DATASETS"        # SQL mode (with quotes)
-  ragflow-cli -f rf.yml ls datasets            # Filesystem mode (no quotes)
-  ragflow-cli -f rf.yml ls files               # List files in root
-  ragflow-cli -f rf.yml cat datasets           # Error: datasets is a directory
-  ragflow-cli -f rf.yml ls files/myfolder      # List folder contents
+  ragflow-cli --api "LIST DATASETS"            # SQL mode (with quotes)
+  ragflow-cli ls datasets                      # Filesystem mode (no quotes)
+  ragflow-cli ls files                         # List files in root
+  ragflow-cli cat datasets                     # Error: datasets is a directory
+  ragflow-cli ls files/myfolder                # List folder contents
+  ragflow-cli -o json ws ls                    # JSON output
 
 For more information, see documentation.
 
@@ -1291,11 +1192,89 @@ func (c *CLI) RunSingleCommand(command *string) error {
 	// Ensure cleanup is called on exit to restore terminal settings
 	defer c.Cleanup()
 
-	// Execute the command
-	if err := c.execute(*command); err != nil {
+	p := NewParser(*command)
+	cmd, err := p.Parse(c.Config.CLIMode)
+	if err != nil {
 		return err
 	}
-	return nil
+	if cmd == nil {
+		return nil
+	}
+
+	// A LOGIN line establishes the credentials; it never consumes the ones
+	// already configured. Auto-login and preparation for it would prompt for
+	// the configured account's password first, which is not the credential
+	// the command needs and which a non-interactive run cannot answer.
+	if !establishesCredentials(cmd) {
+		if err := c.autoLogin(); err != nil {
+			return fmt.Errorf("auto-login failed: %w", err)
+		}
+		if err := c.prepareAuth(); err != nil {
+			return err
+		}
+	}
+
+	return c.executeCommand(cmd)
+}
+
+// establishesCredentials reports whether the parsed command supplies the
+// credentials it runs with, so configured-account authentication can be
+// skipped. Every mode parses LOGIN into its own *_login_user command, and each
+// handler asks for the target account's password.
+func establishesCredentials(cmd *Command) bool {
+	return strings.HasSuffix(cmd.Type, "_login_user")
+}
+
+// prepareAuth brings the client to an authenticated state before any command
+// runs, so the interactive loop and a single command share one login path: a
+// supplied username without a password prompts, and an API key needs no login.
+func (c *CLI) prepareAuth() error {
+	name, password, apiKey, err := c.configuredLogin()
+	if err != nil {
+		return err
+	}
+	if name == nil || password != nil || apiKey != nil {
+		return nil
+	}
+	return c.promptAndVerifyPassword(*name)
+}
+
+func (c *CLI) promptAndVerifyPassword(username string) error {
+	const maxAttempts = 3
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		fmt.Printf("Please input your password: ")
+
+		entered, err := c.readPassword()
+		if err != nil {
+			return err
+		}
+
+		if entered == "" {
+			if attempt < maxAttempts {
+				fmt.Println("Password cannot be empty, please try again")
+				continue
+			}
+			return errors.New("no password provided after 3 attempts")
+		}
+
+		if err = c.VerifyAuth(username, entered); err != nil {
+			if attempt < maxAttempts {
+				fmt.Printf("Authentication failed (%d/%d attempts)\n", attempt, maxAttempts)
+				continue
+			}
+			return fmt.Errorf("authentication failed after %d attempts", maxAttempts)
+		}
+
+		return nil
+	}
+	return errors.New("no password provided after 3 attempts")
+}
+
+func (c *CLI) readPassword() (string, error) {
+	if c.PasswordPrompt != nil {
+		return c.PasswordPrompt("")
+	}
+	return ReadPassword()
 }
 
 // VerifyAuth verifies authentication if needed
@@ -1319,7 +1298,7 @@ func (c *CLI) GetPublicKeyPEM() ([]byte, error) {
 	switch c.Config.CLIMode {
 	case AdminMode:
 		publicKeyFile = c.Config.AdminClientConfig.KeyFile
-	case APIMode:
+	case APIMode, CommandMode:
 		publicKeyFile = c.Config.APIClientConfig.APIServerMap[c.Config.APIClientConfig.CurrentAPIServer].KeyFile
 	}
 	if publicKeyFile == nil {

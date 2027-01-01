@@ -20,10 +20,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
-	"net"
 	"net/http"
-	"net/http/httptest"
-	"net/url"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -33,23 +30,7 @@ import (
 
 func newTestHTTPClient(t *testing.T, handler http.Handler) *HTTPClient {
 	t.Helper()
-
-	server := httptest.NewServer(handler)
-	t.Cleanup(server.Close)
-
-	serverURL, err := url.Parse(server.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	host, portText, err := net.SplitHostPort(serverURL.Host)
-	if err != nil {
-		t.Fatal(err)
-	}
-	port, err := strconv.Atoi(portText)
-	if err != nil {
-		t.Fatal(err)
-	}
-
+	server, host, port := startTestServer(t, handler)
 	client := NewHTTPClient()
 	client.Host = host
 	client.Port = port

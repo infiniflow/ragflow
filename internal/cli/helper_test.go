@@ -16,7 +16,13 @@
 
 package cli
 
-import "testing"
+import (
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"testing"
+)
 
 func TestAPIModeClient(t *testing.T) {
 	web := &HTTPClient{LoginToken: new("token")}
@@ -44,4 +50,21 @@ func TestAPIModeClient(t *testing.T) {
 			}
 		})
 	}
+}
+
+// startTestServer serves handler on a loopback port and returns the server
+// together with the host and port the CLI needs to reach it.
+func startTestServer(t *testing.T, handler http.Handler) (*httptest.Server, string, int) {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	host, portText, err := net.SplitHostPort(server.Listener.Addr().String())
+	if err != nil {
+		t.Fatalf("split listener address: %v", err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		t.Fatalf("parse port: %v", err)
+	}
+	return server, host, port
 }
