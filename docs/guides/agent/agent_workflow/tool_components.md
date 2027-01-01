@@ -1143,6 +1143,57 @@ MCP connects an Agent to tools provided by a configured MCP server. Add MCP tool
 
 The running user must have permission to use the selected server. Tool arguments and results follow each server's tool schema; downstream Agent output remains the Agent's response. If a call fails, check server access, authentication, and required arguments.
 
+### Famulor
+
+Famulor is a Voice AI platform (AgentOS: One AI agent. Every channel.). The Famulor tool lets an Agent or a workflow read a Famulor workspace through the [Famulor Platform API v1](https://docs.famulor.io): assistants, calls and their transcripts, campaigns, leads, phone numbers, knowledge bases, voices, conversation history, the account, and the balance. It is available as an Agent tool, under **Communication** in the Agent tool selector, and as a standalone **Famulor** component.
+
+The model chooses an operation by name. It never supplies a URL or an HTTP method, so only the curated operations below can be called. Write operations change data, and `create_call` places a real outbound phone call. They are refused unless **Allow write actions** is turned on for the node, which is off by default.
+
+1. In Famulor, open [app.famulor.io](https://app.famulor.io) and create an API key. It starts with `fam_`.
+2. Add **Famulor** to an Agent's tools, or add the **Famulor** component to the canvas, and paste the key into **API Key**.
+3. Pick a default **Operation**, or leave `list_operations` so the Agent discovers the operations itself.
+
+More Famulor integrations: [github.com/Famulor-SI](https://github.com/Famulor-SI) and [famulor.io](https://www.famulor.io).
+
+#### Parameter Description
+
+| Field | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| api_key | string | Yes | Empty | Famulor API key. It is cleared when the workflow is exported. |
+| operation | string | No | `list_operations` | Default operation. A model call can choose another operation. The standalone component offers every operation except `create_lead`, `add_campaign_leads`, and `update_campaign_lead`, whose payload only an Agent's model supplies. |
+| id | string | No | Empty | Prefills the argument when a call leaves it blank. Resource id for `get_*` operations, or the campaign id for the campaign lead operations. |
+| lead_id | string | No | Empty | Campaign lead id for `get_campaign_lead` and `update_campaign_lead`. |
+| assistant_id | string | No | Empty | Assistant id, required for `create_call`. |
+| to_number | string | No | Empty | Destination number in E.164 format for `create_call`. |
+| search | string | No | Empty | Free-text search for `list_calls`, `list_leads`, `list_voices`, and `list_history`. |
+| top_n | integer | No | 20 | Default maximum number of items for list operations (1-200). |
+| allow_write_actions | boolean | No | `false` | Allows `create_lead`, `add_campaign_leads`, `update_campaign_lead`, and `create_call`. |
+
+#### Supported Operations
+
+| Operation | API v1 call | Description |
+| --- | --- | --- |
+| `list_operations` | none | Lists the supported operations and their arguments. |
+| `get_account` | `GET /me` | Current credential, workspace, and plan. |
+| `get_balance` | `GET /balance` | Minutes and credits balance. |
+| `list_assistants`, `get_assistant` | `GET /assistants`, `GET /assistants/{id}` | Voice assistants. |
+| `list_calls`, `get_call` | `GET /calls`, `GET /calls/{id}` | Calls; one call includes its transcript and summary. |
+| `list_campaigns`, `get_campaign` | `GET /campaigns`, `GET /campaigns/{id}` | Campaigns. |
+| `list_campaign_leads`, `get_campaign_lead` | `GET /campaigns/{id}/leads`, `GET /campaigns/{id}/leads/{leadId}` | Leads of a campaign. |
+| `list_leads` | `GET /leads` | Audience contacts. |
+| `list_phone_numbers`, `get_phone_number` | `GET /phone-numbers`, `GET /phone-numbers/{id}` | Phone numbers. |
+| `list_knowledge_bases`, `get_knowledge_base` | `GET /knowledge-bases`, `GET /knowledge-bases/{id}` | Knowledge bases. |
+| `list_voices` | `GET /voices` | Available voices. |
+| `list_history` | `GET /history` | Conversation history across channels. |
+| `create_lead` (write) | `POST /leads` | Creates an Audience contact. Needs `phone` or `email`. |
+| `add_campaign_leads` (write) | `POST /campaigns/{id}/leads` | Adds leads to a campaign without starting it. |
+| `update_campaign_lead` (write) | `PATCH /campaigns/{id}/leads/{leadId}` | Updates one lead of a campaign. |
+| `create_call` (write) | `POST /calls` | Places a real outbound phone call. Needs `assistant_id` and `to_number`. |
+
+#### Output Result
+
+The tool returns a JSON object with the `operation`, the HTTP `status`, the response `data`, and `meta` (pagination) when the API sends it. `_ERROR` is set when the call could not be completed: the API key is missing, a write operation is disabled, an argument is missing or invalid, or the API returned an error. Redirects are not followed, and the API key is removed from the output if a response echoes it.
+
 ### OneCLI
 
 OneCLI lets an Agent call an API that needs a key without the key being stored in RAGFlow or shown to the model. The Agent sends an ordinary HTTPS request, the request goes through the [OneCLI](https://onecli.sh) gateway, and the gateway adds the credential from your OneCLI vault. OneCLI is available only as an Agent tool: add it through the **Agent** component's tool selector, under **Developer**.

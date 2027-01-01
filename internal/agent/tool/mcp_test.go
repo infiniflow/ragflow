@@ -209,14 +209,7 @@ func TestMCPToolAdapter_InfoPreservesRichJSONSchema(t *testing.T) {
 		},
 	}
 	a := NewMCPToolAdapter(mcp)
-	info, err := a.Info(t.Context())
-	if err != nil {
-		t.Fatalf("Info: %v", err)
-	}
-	js, err := info.ParamsOneOf.ToJSONSchema()
-	if err != nil {
-		t.Fatalf("ToJSONSchema: %v", err)
-	}
+	js := queryToolJSONSchema(t, a)
 
 	mode, ok := js.Properties.Get("mode")
 	if !ok {

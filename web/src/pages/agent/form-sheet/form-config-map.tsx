@@ -50,6 +50,7 @@ import ExaForm from '../form/exa-form';
 import AutomatioForm from '../form/automatio-form';
 import GainflowForm from '../form/gainflow-form';
 import BattleTrainingForm from '../form/battle-training-form';
+import FamulorForm from '../form/famulor-form';
 import ScrapeDoExtractForm from '../form/scrapedo-extract-form';
 import SpecStreamExtractForm from '../form/specstream-extract-form';
 import SpecStreamForm from '../form/specstream-form';
@@ -150,6 +151,9 @@ export const FormConfigMap: Partial<Record<Operator, OperatorFormConfig>> = {
   },
   [Operator.BattleTraining]: {
     component: BattleTrainingForm,
+  },
+  [Operator.Famulor]: {
+    component: FamulorForm,
   },
   [Operator.GainflowSearch]: {
     component: GainflowForm,

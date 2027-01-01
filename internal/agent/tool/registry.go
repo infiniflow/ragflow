@@ -57,6 +57,7 @@ var registry = map[string]Factory{
 	"email":                      buildEmailTool,
 	"exa":                        buildExaTool,
 	"execute_sql":                buildExeSQLTool,
+	"famulor":                    buildFamulorTool,
 	"exesql":                     buildExeSQLTool,
 	"gainflow":                   buildGainflowTool,
 	"github":                     buildGitHubTool,
@@ -339,14 +340,11 @@ func buildAutomatioTool(params map[string]any) (einotool.BaseTool, error) {
 
 func buildBattleTrainingTool(params map[string]any) (einotool.BaseTool, error) {
 	defaults := battleTrainingDefaults{}
-	if value, ok := params["operation"]; ok && value != nil {
-		operation, valid := value.(string)
-		normalized := strings.ToLower(strings.TrimSpace(operation))
-		if !valid || (normalized != "" && !slices.Contains(battleTrainingOperations, normalized)) {
-			return nil, fmt.Errorf("agent tool: tool %q requires operation to be ladder, bot, matches, live, or blank for the default", "battle_training")
-		}
-		defaults.Operation = normalized
+	operation, ok := nodeOperationParam(params, battleTrainingOperations)
+	if !ok {
+		return nil, fmt.Errorf("agent tool: tool %q requires operation to be ladder, bot, matches, live, or blank for the default", "battle_training")
 	}
+	defaults.Operation = operation
 	if value, ok := params["bot_name"]; ok && value != nil {
 		botName, valid := value.(string)
 		if !valid {
@@ -354,15 +352,11 @@ func buildBattleTrainingTool(params map[string]any) (einotool.BaseTool, error) {
 		}
 		defaults.BotName = strings.TrimSpace(botName)
 	}
-	for _, key := range []string{"top_n", "limit"} {
-		if value, ok := params[key]; ok && value != nil {
-			limit, valid := strictInt(value)
-			if !valid || limit <= 0 || limit > battleTrainingMaxLimit {
-				return nil, fmt.Errorf("agent tool: tool %q requires integer node-level param %s within [1, %d]", "battle_training", key, battleTrainingMaxLimit)
-			}
-			defaults.Limit = limit
-		}
+	limit, err := nodeLimitParam(params, "battle_training", battleTrainingMaxLimit)
+	if err != nil {
+		return nil, err
 	}
+	defaults.Limit = limit
 	return newBattleTrainingTool(nil, defaults), nil
 }
 
@@ -1226,6 +1220,41 @@ func buildOneCLITool(params map[string]any) (einotool.BaseTool, error) {
 	return NewOneCLITool(token, apiURL), nil
 }
 
+// buildFamulorTool reads the Famulor node's settings. The API key is stored
+// as api_key, the field every Canvas tool uses for its secret, so the shared
+// masking and export-clearing paths cover it. Write operations stay off
+// unless allow_write_actions is turned on. id, lead_id, assistant_id,
+// to_number, and search prefill the matching model arguments.
+func buildFamulorTool(params map[string]any) (einotool.BaseTool, error) {
+	const name = "famulor"
+	text, err := nodeStringParams(params, name, "api_key", "id", "lead_id", "assistant_id", "to_number", "search")
+	if err != nil {
+		return nil, err
+	}
+	operation, ok := nodeOperationParam(params, famulorOperationNames)
+	if !ok {
+		return nil, fmt.Errorf("agent tool: tool %q has unsupported operation %v", name, params["operation"])
+	}
+	limit, err := nodeLimitParam(params, name, famulorMaxLimit)
+	if err != nil {
+		return nil, err
+	}
+	allowWrites, err := nodeBoolParam(params, name, "allow_write_actions")
+	if err != nil {
+		return nil, err
+	}
+	return newFamulorTool(nil, text["api_key"], famulorDefaults{
+		Operation:         operation,
+		Limit:             limit,
+		AllowWriteActions: allowWrites,
+		ID:                text["id"],
+		LeadID:            text["lead_id"],
+		AssistantID:       text["assistant_id"],
+		ToNumber:          text["to_number"],
+		Search:            text["search"],
+	}), nil
+}
+
 func buildOctenTool(params map[string]any) (einotool.BaseTool, error) {
 	return NewOctenToolWith(nil, params)
 }
@@ -1764,6 +1793,69 @@ func strictInt(value any) (int, bool) {
 	default:
 		return 0, false
 	}
+}
+
+// nodeOperationParam reads an optional operation node param, lowercased and
+// trimmed. ok is false when it is not a string or not one of allowed; blank
+// means the tool's default.
+func nodeOperationParam(params map[string]any, allowed []string) (string, bool) {
+	value, present := params["operation"]
+	if !present || value == nil {
+		return "", true
+	}
+	operation, valid := value.(string)
+	normalized := strings.ToLower(strings.TrimSpace(operation))
+	if !valid || (normalized != "" && !slices.Contains(allowed, normalized)) {
+		return "", false
+	}
+	return normalized, true
+}
+
+// nodeLimitParam reads the optional top_n and limit node params (limit wins
+// when both are set) within [1, max]. 0 means unset.
+func nodeLimitParam(params map[string]any, toolName string, max int) (int, error) {
+	limit := 0
+	for _, key := range []string{"top_n", "limit"} {
+		value, present := params[key]
+		if !present || value == nil {
+			continue
+		}
+		n, valid := strictInt(value)
+		if !valid || n <= 0 || n > max {
+			return 0, fmt.Errorf("agent tool: tool %q requires integer node-level param %s within [1, %d]", toolName, key, max)
+		}
+		limit = n
+	}
+	return limit, nil
+}
+
+// nodeStringParams reads optional string node params, trimmed. Missing and
+// nil keys are left out; any other non-string value is an error.
+func nodeStringParams(params map[string]any, toolName string, keys ...string) (map[string]string, error) {
+	out := make(map[string]string, len(keys))
+	for _, key := range keys {
+		if value, present := params[key]; !present || value == nil {
+			continue
+		}
+		text, ok := stringParam(params, key)
+		if !ok {
+			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param %s", toolName, key)
+		}
+		out[key] = strings.TrimSpace(text)
+	}
+	return out, nil
+}
+
+// nodeBoolParam reads an optional boolean node param.
+func nodeBoolParam(params map[string]any, toolName, key string) (bool, error) {
+	if value, present := params[key]; !present || value == nil {
+		return false, nil
+	}
+	flag, ok := boolParam(params, key)
+	if !ok {
+		return false, fmt.Errorf("agent tool: tool %q requires boolean node-level param %s", toolName, key)
+	}
+	return flag, nil
 }
 
 func boolParam(params map[string]any, key string) (bool, bool) {

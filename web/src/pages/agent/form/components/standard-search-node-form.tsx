@@ -33,11 +33,13 @@ export function StandardSearchNodeForm({
   initialValues,
   partialSchema,
   validateOnChange = false,
+  hideQuery = false,
   children,
 }: INextOperatorForm & {
   initialValues: StandardSearchInitialValues;
   partialSchema: ZodRawShape;
   validateOnChange?: boolean;
+  hideQuery?: boolean;
   children: ReactNode;
 }) {
   const formValues = useFormValues(initialValues, node);
@@ -46,8 +48,12 @@ export function StandardSearchNodeForm({
     [formValues, initialValues.top_n],
   );
   const FormSchema = useMemo(
-    () => z.object({ query: z.string(), ...partialSchema }),
-    [partialSchema],
+    () =>
+      z.object({
+        ...(hideQuery ? {} : { query: z.string() }),
+        ...partialSchema,
+      }),
+    [partialSchema, hideQuery],
   );
 
   return (
@@ -58,7 +64,7 @@ export function StandardSearchNodeForm({
       outputs={initialValues.outputs}
       validateOnChange={validateOnChange}
     >
-      <QueryVariable></QueryVariable>
+      {!hideQuery && <QueryVariable></QueryVariable>}
       {children}
     </NodeFormShell>
   );

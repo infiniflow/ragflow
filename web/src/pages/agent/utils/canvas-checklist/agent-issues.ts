@@ -19,7 +19,7 @@ import { RAGFlowNodeType } from '@/interfaces/database/agent';
 import { Edge } from '@xyflow/react';
 import { NodeHandleId } from '../../constant';
 import { FormSchema as ExeSQLFormSchema } from '../../form/exesql-form/use-submit-form';
-import { isApiKeyRequiredTool, isBlankApiKey } from './api-key';
+import { collectEmbeddedApiKeyIssues } from './api-key';
 import { collectRetrievalBindingIssues } from './retrieval';
 import { collectSearchFilterIssues } from './search-filter';
 import { CanvasIssue, CanvasIssueType, IssueTarget } from './types';
@@ -99,7 +99,6 @@ export function collectAgentIssues(
     const toolNode = findToolCanvasNode(edges, nodeMap, node.id);
     for (const tool of form.tools) {
       const isRetrieval = tool?.component_name === Operator.Retrieval;
-      const needsApiKey = isApiKeyRequiredTool(tool);
       // Point at the concrete tool under the concrete agent — the Tool
       // canvas node's own name is just the operator label (legacy canvases
       // even carry the raw i18n key), which says nothing about which tool
@@ -135,13 +134,14 @@ export function collectAgentIssues(
           }),
         );
       }
-      if (needsApiKey && isBlankApiKey(tool?.params?.api_key)) {
-        issues.push({
-          ...toolTarget,
-          type: CanvasIssueType.MissingRequired,
-          messageKey: 'flow.apiKeyMissing',
-        });
-      }
+      issues.push(
+        ...collectEmbeddedApiKeyIssues(
+          tool,
+          form,
+          toolTarget,
+          node.data?.name ?? node.id,
+        ),
+      );
     }
   }
 

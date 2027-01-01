@@ -153,6 +153,7 @@ var toolComponentRegistrations = []struct {
 	{componentName: "Email", toolName: "email"},
 	{componentName: "ExaSearch", toolName: "exa"},
 	{componentName: "ExeSQL", toolName: "execute_sql"},
+	{componentName: "Famulor", toolName: "famulor"},
 	{componentName: "GainflowSearch", toolName: "gainflow"},
 	{componentName: "BattleTraining", toolName: "battle_training"},
 	{componentName: "Google", toolName: "google"},

@@ -4089,6 +4089,28 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       battleTrainingBotName: '机器人名称',
       battleTrainingBotNameTip:
         '机器人资料必填；近期比赛可选过滤；排行榜和实时比赛忽略。',
+      famulor: 'Famulor',
+      famulorDescription:
+        'Famulor 语音 AI（AgentOS: One AI agent. Every channel.）。通过 Famulor Platform API v1 读取助手、通话及通话记录文本、外呼活动、线索、电话号码、知识库和余额。写入操作（包括发起外呼）仅在开启“允许写入操作”时执行。',
+      famulorOperation: '操作',
+      famulorOperationTip:
+        '要执行的 Famulor 操作。list_operations 会列出所有支持的操作及其参数，不会调用 API。',
+      famulorId: 'ID',
+      famulorIdTip: 'get 类操作的资源 ID，或活动线索操作的活动 ID。',
+      famulorLeadId: '线索 ID',
+      famulorLeadIdTip:
+        'get_campaign_lead 和 update_campaign_lead 使用的活动线索 ID。',
+      famulorAssistantId: '助手 ID',
+      famulorAssistantIdTip:
+        '助手 ID，create_call 必填，也可用于筛选 list_calls 和 list_phone_numbers。',
+      famulorToNumber: '目标号码',
+      famulorToNumberTip: 'create_call 的目标电话号码，E.164 格式，例如 +4930123456。',
+      famulorSearch: '搜索',
+      famulorSearchTip:
+        '用于 list_calls、list_leads、list_voices 和 list_history 的全文搜索。',
+      famulorAllowWriteActions: '允许写入操作',
+      famulorAllowWriteActionsTip:
+        '默认关闭。开启后可执行 create_lead、add_campaign_leads、update_campaign_lead 和 create_call。create_call 会发起真实的外呼电话。',
       specStreamSearch: 'SpecStream',
       specStreamSearchDescription:
         '使用 SpecStream Search API 搜索实时网页，返回带有标题、链接和摘要的搜索结果。需要配置 API Key。',

@@ -25,6 +25,7 @@ import exaLogo from '@/assets/exa.png';
 import automatioLogo from '@/assets/svg/automatio.svg';
 import gainflowLogo from '@/assets/svg/gainflow.svg';
 import battleTrainingLogo from '@/assets/svg/battle-training.svg';
+import famulorLogo from '@/assets/svg/famulor.svg';
 import octenLogo from '@/assets/svg/octen.svg';
 import specstreamLogo from '@/assets/svg/specstream.svg';
 import onecliLogo from '@/assets/svg/onecli.svg';
@@ -103,6 +104,7 @@ export const SVGIconMap = {
   [Operator.AutomatioSearch]: 'automatio',
   [Operator.GainflowSearch]: 'gainflow',
   [Operator.BattleTraining]: 'battle-training',
+  [Operator.Famulor]: 'famulor',
   [Operator.SpecStreamSearch]: 'specstream',
   [Operator.SpecStreamExtract]: 'specstream',
   [Operator.ScrapeDoExtract]: 'scrapedo',
@@ -141,6 +143,7 @@ export const LogoIconMap: Partial<Record<Operator, string>> = {
   [Operator.ExaSearch]: exaLogo,
   [Operator.AutomatioSearch]: automatioLogo,
   [Operator.BattleTraining]: battleTrainingLogo,
+  [Operator.Famulor]: famulorLogo,
   [Operator.GainflowSearch]: gainflowLogo,
   [Operator.OctenSearch]: octenLogo,
   [Operator.TinyFishSearch]: tinyfishLogo,

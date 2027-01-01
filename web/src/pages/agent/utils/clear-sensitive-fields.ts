@@ -21,6 +21,10 @@ import {
   isAutomatioToolRecord,
 } from './automatio-tool-name';
 import { isExaOperator, isExaToolRecord } from './exa-tool-name';
+import {
+  isFamulorOperator,
+  isFamulorToolRecord,
+} from './famulor-tool-name';
 import { isGainflowOperator, isGainflowToolRecord } from './gainflow-tool-name';
 import { isOctenOperator } from './octen-tool-name';
 import { isOneCLIOperator, isOneCLIToolRecord } from './onecli-tool-name';
@@ -106,6 +110,7 @@ const nodeLabelApiKeyPredicates: Array<(value: string) => boolean> = [
   isTinyFishOperator,
   isExaOperator,
   isAutomatioOperator,
+  isFamulorOperator,
   isGainflowOperator,
   isScrapeDoOperator,
   isSerpWizOperator,
@@ -135,6 +140,7 @@ const embeddedApiKeyToolPredicates: Array<
   isOneCLIToolRecord,
   (value) => isSearchApiOperator(embeddedToolName(value)),
   isExaToolRecord,
+  isFamulorToolRecord,
   isGainflowToolRecord,
   isAutomatioToolRecord,
   isScrapeDoToolRecord,
@@ -182,6 +188,7 @@ type ToolParamsSecretOwner = {
 const toolParamsSecretOwners: ToolParamsSecretOwner[] = [
   { isOperator: isAutomatioOperator, isToolRecord: isAutomatioToolRecord },
   { isOperator: isExaOperator, isToolRecord: isExaToolRecord },
+  { isOperator: isFamulorOperator, isToolRecord: isFamulorToolRecord },
   { isOperator: isGainflowOperator, isToolRecord: isGainflowToolRecord },
   { isOperator: isScrapeDoOperator, isToolRecord: isScrapeDoToolRecord },
   { isOperator: isSerpWizOperator, isToolRecord: isSerpWizToolRecord },

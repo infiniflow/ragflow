@@ -4583,6 +4583,30 @@ Best for: Documents with flowing, contextually connected content — such as boo
       battleTrainingBotName: 'Bot name',
       battleTrainingBotNameTip:
         'Required for Bot profile; optional filter for Recent matches; ignored for Ladder and Live.',
+      famulor: 'Famulor',
+      famulorDescription:
+        'Famulor Voice AI (AgentOS: One AI agent. Every channel.). Read assistants, calls and transcripts, campaigns, leads, phone numbers, knowledge bases, and the balance through the Famulor Platform API v1. Write actions, including outbound calls, run only when Allow write actions is on.',
+      famulorOperation: 'Operation',
+      famulorOperationTip:
+        'The Famulor operation to run. list_operations lists every supported operation and its arguments without calling the API.',
+      famulorId: 'ID',
+      famulorIdTip:
+        'Resource id for get operations, or the campaign id for the campaign lead operations.',
+      famulorLeadId: 'Lead ID',
+      famulorLeadIdTip:
+        'Campaign lead id for get_campaign_lead and update_campaign_lead.',
+      famulorAssistantId: 'Assistant ID',
+      famulorAssistantIdTip:
+        'Assistant id, required for create_call and an optional filter for list_calls and list_phone_numbers.',
+      famulorToNumber: 'To number',
+      famulorToNumberTip:
+        'Destination phone number in E.164 format for create_call, for example +4930123456.',
+      famulorSearch: 'Search',
+      famulorSearchTip:
+        'Free-text search for list_calls, list_leads, list_voices, and list_history.',
+      famulorAllowWriteActions: 'Allow write actions',
+      famulorAllowWriteActionsTip:
+        'Off by default. When on, create_lead, add_campaign_leads, update_campaign_lead, and create_call may run. create_call places a real outbound phone call.',
       specStreamSearch: 'SpecStream',
       specStreamSearchDescription:
         'Search the live web with the SpecStream Search API and return ranked results with titles, URLs, and snippets. An API Key is required.',

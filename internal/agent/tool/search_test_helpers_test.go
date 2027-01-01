@@ -28,6 +28,7 @@ import (
 
 	einotool "github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
+	"github.com/eino-contrib/jsonschema"
 )
 
 type decodedToolSchemaProp struct {
@@ -125,6 +126,15 @@ func runSearchGuardrailCases(t *testing.T, provider string, newTool func(helper 
 			}
 		})
 	}
+}
+
+func toolJSONSchema(t *testing.T, info *schema.ToolInfo) *jsonschema.Schema {
+	t.Helper()
+	jsonSchema, err := info.ParamsOneOf.ToJSONSchema()
+	if err != nil {
+		t.Fatalf("ToJSONSchema: %v", err)
+	}
+	return jsonSchema
 }
 
 func marshalToolSchemaJSON(t *testing.T, info *schema.ToolInfo) []byte {

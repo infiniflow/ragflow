@@ -1270,6 +1270,129 @@ describe('collectCanvasIssues: required tool API key', () => {
     },
   );
 
+  // Builds an Agent node whose single embedded tool has the given alias, id,
+  // name, and params, and returns the checklist issues.
+  const collectEmbeddedToolIssues = (
+    alias: string,
+    toolId: string,
+    name: string,
+    params: Record<string, unknown>,
+  ) =>
+    collect({
+      nodes: [
+        makeNode('Agent:a1', 'Agent', {
+          llm_id: 'model-1',
+          tools: [{ component_name: alias, id: toolId, name, params }],
+        }),
+        makeNode('Tool:t1', 'Tool'),
+      ],
+      edges: [makeEdge('Agent:a1', 'Tool:t1', 'tool')],
+    });
+
+  it('flags embedded Famulor tools when api_key is blank', () => {
+    for (const alias of ['Famulor', 'famulor', ' famulor ']) {
+      expect(
+        collectEmbeddedToolIssues(alias, 'tool-fam', 'Famulor', {
+          api_key: '',
+          top_n: 20,
+        }),
+      ).toContainEqual(
+        expect.objectContaining({
+          nodeId: 'Tool:t1',
+          toolId: 'tool-fam',
+          nodeName: 'Agent:a1 / Famulor',
+          type: CanvasIssueType.MissingRequired,
+          messageKey: 'flow.apiKeyMissing',
+        }),
+      );
+    }
+  });
+
+  const missingFamulorApiKeyIssues = (tool: unknown, toolParams?: unknown) =>
+    collect({
+      nodes: [
+        makeNode('Agent:a1', 'Agent', {
+          llm_id: 'model-1',
+          tools: [tool],
+          ...(toolParams ? { tool_params: toolParams } : {}),
+        }),
+      ],
+      edges: [],
+    }).filter((issue) => issue.messageKey === 'flow.apiKeyMissing');
+
+  it('checks Famulor function names and the effective tool_params API key', () => {
+    const custom = {
+      component_name: 'CustomTool',
+      function_name: 'famulor',
+      params: { api_key: '' },
+    };
+    expect(missingFamulorApiKeyIssues(custom)).toHaveLength(1);
+    expect(
+      missingFamulorApiKeyIssues(custom, { famulor: { api_key: 'fam_test' } }),
+    ).toHaveLength(0);
+    expect(
+      missingFamulorApiKeyIssues(
+        { ...custom, params: { api_key: 'fam_inline' } },
+        { Famulor: { api_key: '' } },
+      ),
+    ).toHaveLength(1);
+    expect(
+      missingFamulorApiKeyIssues({
+        component_name: 'CustomTool',
+        function_name: 'other',
+      }),
+    ).toHaveLength(0);
+  });
+
+  it('checks effective Famulor components and string tool entries', () => {
+    const custom = {
+      component_name: 'CustomTool',
+      function_name: 'account_lookup',
+      params: { api_key: 'fam_inline' },
+    };
+    expect(
+      missingFamulorApiKeyIssues(custom, {
+        account_lookup: { component_name: 'Famulor', api_key: '' },
+      }),
+    ).toHaveLength(1);
+    expect(
+      missingFamulorApiKeyIssues(custom, {
+        account_lookup: { component_name: 'Famulor', api_key: 'fam_test' },
+      }),
+    ).toHaveLength(0);
+    expect(missingFamulorApiKeyIssues('famulor')).toHaveLength(1);
+    expect(
+      missingFamulorApiKeyIssues('famulor', { famulor: { api_key: ' ' } }),
+    ).toHaveLength(1);
+    expect(
+      missingFamulorApiKeyIssues('famulor', {
+        famulor: { api_key: 'fam_test' },
+      }),
+    ).toHaveLength(0);
+    expect(
+      missingFamulorApiKeyIssues('lookup', {
+        lookup: { component_name: 'Famulor' },
+      }),
+    ).toHaveLength(1);
+    expect(missingFamulorApiKeyIssues('retrieval')).toHaveLength(0);
+  });
+
+  it.each(['Agent', ' agent '])(
+    'does not apply Famulor overrides to child Agent %s',
+    (component) => {
+      const child = {
+        component_name: component,
+        function_name: 'lookup',
+        params: {},
+      };
+      expect(
+        missingFamulorApiKeyIssues(child, {
+          lookup: { component_name: 'Famulor' },
+        }),
+      ).toHaveLength(0);
+    },
+  );
+
   it('flags embedded SerpWiz aliases when api_key is blank', () => {
     for (const alias of [
       'SerpWizSearch',
@@ -1277,24 +1400,12 @@ describe('collectCanvasIssues: required tool API key', () => {
       'serpwizsearch',
       ' serpwiz_search ',
     ]) {
-      const issues = collect({
-        nodes: [
-          makeNode('Agent:a1', 'Agent', {
-            llm_id: 'model-1',
-            tools: [
-              {
-                component_name: alias,
-                id: 'tool-sw',
-                name: 'SerpWiz',
-                params: { api_key: '', top_n: 10 },
-              },
-            ],
-          }),
-          makeNode('Tool:t1', 'Tool'),
-        ],
-        edges: [makeEdge('Agent:a1', 'Tool:t1', 'tool')],
-      });
-      expect(issues).toContainEqual(
+      expect(
+        collectEmbeddedToolIssues(alias, 'tool-sw', 'SerpWiz', {
+          api_key: '',
+          top_n: 10,
+        }),
+      ).toContainEqual(
         expect.objectContaining({
           nodeId: 'Tool:t1',
           toolId: 'tool-sw',

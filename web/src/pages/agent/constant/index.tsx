@@ -131,6 +131,7 @@ export const SearchToolOperators = [
 
 export const CanvasToolOperators = [
   ...SearchToolOperators.filter((x) => x !== Operator.AnySearchDiscover),
+  Operator.Famulor,
   Operator.PerplexitySearch,
   Operator.ExeSQL,
   Operator.Email,
@@ -532,6 +533,54 @@ export const initialBattleTrainingValues = {
   operation: BattleTrainingOperation.Ladder,
   bot_name: '',
   top_n: 20,
+  outputs: {
+    formalized_content: { value: '', type: 'string' },
+    json: { value: {}, type: 'object' },
+  },
+};
+
+export enum FamulorOperation {
+  ListOperations = 'list_operations',
+  GetAccount = 'get_account',
+  GetBalance = 'get_balance',
+  ListAssistants = 'list_assistants',
+  GetAssistant = 'get_assistant',
+  ListCalls = 'list_calls',
+  GetCall = 'get_call',
+  ListCampaigns = 'list_campaigns',
+  GetCampaign = 'get_campaign',
+  ListCampaignLeads = 'list_campaign_leads',
+  GetCampaignLead = 'get_campaign_lead',
+  ListLeads = 'list_leads',
+  ListPhoneNumbers = 'list_phone_numbers',
+  GetPhoneNumber = 'get_phone_number',
+  ListKnowledgeBases = 'list_knowledge_bases',
+  GetKnowledgeBase = 'get_knowledge_base',
+  ListVoices = 'list_voices',
+  ListHistory = 'list_history',
+  CreateLead = 'create_lead',
+  AddCampaignLeads = 'add_campaign_leads',
+  UpdateCampaignLead = 'update_campaign_lead',
+  CreateCall = 'create_call',
+}
+
+// Lead writes need payload fields only the Agent's model supplies.
+export const FamulorAgentOnlyOperations: FamulorOperation[] = [
+  FamulorOperation.CreateLead,
+  FamulorOperation.AddCampaignLeads,
+  FamulorOperation.UpdateCampaignLead,
+];
+
+export const initialFamulorValues = {
+  api_key: '',
+  operation: FamulorOperation.ListOperations,
+  id: '',
+  lead_id: '',
+  assistant_id: '',
+  to_number: '',
+  search: '',
+  top_n: 20,
+  allow_write_actions: false,
   outputs: {
     formalized_content: { value: '', type: 'string' },
     json: { value: {}, type: 'object' },
@@ -1277,6 +1326,7 @@ export const RestrictedUpstreamMap = {
   [Operator.AutomatioSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.GainflowSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.BattleTraining]: [Operator.Begin, Operator.Retrieval],
+  [Operator.Famulor]: [Operator.Begin, Operator.Retrieval],
   [Operator.SpecStreamSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.SpecStreamExtract]: [Operator.Begin],
   [Operator.ScrapeDoExtract]: [Operator.Begin],
@@ -1352,6 +1402,7 @@ export const NodeMap = {
   [Operator.AutomatioSearch]: 'ragNode',
   [Operator.GainflowSearch]: 'ragNode',
   [Operator.BattleTraining]: 'ragNode',
+  [Operator.Famulor]: 'ragNode',
   [Operator.SpecStreamSearch]: 'ragNode',
   [Operator.SpecStreamExtract]: 'ragNode',
   [Operator.ScrapeDoExtract]: 'ragNode',

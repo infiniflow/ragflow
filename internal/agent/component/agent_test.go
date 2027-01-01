@@ -1295,20 +1295,7 @@ func TestAgent_NewAcceptsCodeExecCanvasToolObject(t *testing.T) {
 	if len(agent.param.Tools) != 1 || agent.param.Tools[0] != "CodeExec" {
 		t.Fatalf("agent.param.Tools = %#v, want [CodeExec]", agent.param.Tools)
 	}
-	tools, err := buildAgentTools(t.Context(), agent.param)
-	if err != nil {
-		t.Fatalf("buildAgentTools: %v", err)
-	}
-	if len(tools) != 1 {
-		t.Fatalf("len(tools) = %d, want 1", len(tools))
-	}
-	info, err := tools[0].Info(t.Context())
-	if err != nil {
-		t.Fatalf("CodeExec tool Info: %v", err)
-	}
-	if info.Name != "execute_code" {
-		t.Errorf("CodeExec tool Info().Name = %q, want execute_code", info.Name)
-	}
+	buildSingleAgentToolFromParam(t, agent.param, "execute_code")
 }
 
 type fakeToolCallingChatModel struct {
@@ -1416,22 +1403,7 @@ func TestAgent_CanvasSubAgentToolBuildsDynamicTool(t *testing.T) {
 	if len(agent.param.SubAgents) != 1 {
 		t.Fatalf("sub agents = %d, want 1", len(agent.param.SubAgents))
 	}
-	ctx := t.Context()
-
-	tools, err := buildAgentTools(ctx, agent.param)
-	if err != nil {
-		t.Fatalf("buildAgentTools: %v", err)
-	}
-	if len(tools) != 1 {
-		t.Fatalf("len(tools) = %d, want 1", len(tools))
-	}
-	info, err := tools[0].Info(ctx)
-	if err != nil {
-		t.Fatalf("tool.Info: %v", err)
-	}
-	if info.Name != "NewPumasLick" {
-		t.Fatalf("tool name = %q, want NewPumasLick", info.Name)
-	}
+	_, info := buildSingleAgentToolInfo(t, agent.param, "NewPumasLick")
 	if info.Desc != "child agent description" {
 		t.Fatalf("tool desc = %q, want child agent description", info.Desc)
 	}
@@ -2049,24 +2021,7 @@ func TestAgent_OneCLIToolBuildsFromCanvasToolRecord(t *testing.T) {
 	}
 	for name, params := range cases {
 		t.Run(name, func(t *testing.T) {
-			tools, err := buildAgentTools(t.Context(), agentParamFromMap(params))
-			if err != nil {
-				t.Fatalf("buildAgentTools: %v", err)
-			}
-			if len(tools) != 1 {
-				t.Fatalf("len(tools) = %d, want 1", len(tools))
-			}
-			info, err := tools[0].Info(t.Context())
-			if err != nil {
-				t.Fatalf("tool.Info: %v", err)
-			}
-			if info.Name != "onecli_request" {
-				t.Fatalf("tool name = %q, want onecli_request", info.Name)
-			}
-			invokable, ok := tools[0].(einotool.InvokableTool)
-			if !ok {
-				t.Fatalf("tool %T is not invokable", tools[0])
-			}
+			invokable := buildSingleAgentTool(t, params, "onecli_request")
 			// A plain http address fails after the token check and before any request.
 			out, err := invokable.InvokableRun(t.Context(), `{"url":"http://api.example.test/"}`)
 			if err != nil {
@@ -2077,6 +2032,95 @@ func TestAgent_OneCLIToolBuildsFromCanvasToolRecord(t *testing.T) {
 			}
 			if !strings.Contains(out, "must start with https://") {
 				t.Fatalf("output = %s, want the https error", out)
+			}
+		})
+	}
+}
+
+// buildSingleAgentToolFromParam builds the tools of an Agent parameter set and
+// checks that there is exactly one with the model-facing name wantName.
+func buildSingleAgentToolInfo(t *testing.T, param AgentParam, wantName string) (einotool.BaseTool, *schema.ToolInfo) {
+	t.Helper()
+	tools, err := buildAgentTools(t.Context(), param)
+	if err != nil {
+		t.Fatalf("buildAgentTools: %v", err)
+	}
+	if len(tools) != 1 {
+		t.Fatalf("len(tools) = %d, want 1", len(tools))
+	}
+	info, err := tools[0].Info(t.Context())
+	if err != nil {
+		t.Fatalf("tool.Info: %v", err)
+	}
+	if info.Name != wantName {
+		t.Fatalf("tool name = %q, want %s", info.Name, wantName)
+	}
+	return tools[0], info
+}
+
+func buildSingleAgentToolFromParam(t *testing.T, param AgentParam, wantName string) einotool.BaseTool {
+	t.Helper()
+	single, _ := buildSingleAgentToolInfo(t, param, wantName)
+	return single
+}
+
+// buildSingleAgentTool builds the Agent's tools from params, checks that
+// there is exactly one with the model-facing name wantName, and returns it.
+func buildSingleAgentTool(t *testing.T, params map[string]any, wantName string) einotool.InvokableTool {
+	t.Helper()
+	single := buildSingleAgentToolFromParam(t, agentParamFromMap(params), wantName)
+	invokable, ok := single.(einotool.InvokableTool)
+	if !ok {
+		t.Fatalf("tool %T is not invokable", single)
+	}
+	return invokable
+}
+
+func TestAgent_FamulorToolBuildsFromCanvasToolRecord(t *testing.T) {
+	cases := map[string]map[string]any{
+		// The shape the Agent form saves: the API key sits in the tool's
+		// own params under api_key.
+		"tool record params": {
+			"tools": []any{map[string]any{
+				"component_name": "Famulor",
+				"name":           "Famulor",
+				"params": map[string]any{
+					"api_key":             "fam_configured-key",
+					"operation":           "list_operations",
+					"allow_write_actions": false,
+				},
+			}},
+		},
+		// Settings stored under the registry name in tool_params.
+		"canonical tool_params": {
+			"tools": []any{map[string]any{"component_name": "Famulor"}},
+			"tool_params": map[string]any{
+				"famulor": map[string]any{"api_key": "fam_configured-key"},
+			},
+		},
+	}
+	for name, params := range cases {
+		t.Run(name, func(t *testing.T) {
+			invokable := buildSingleAgentTool(t, params, "famulor")
+			// A write stays blocked by the default node setting and sends nothing.
+			out, err := invokable.InvokableRun(t.Context(), `{"operation":"create_call","assistant_id":"a-1","to_number":"+4930123456"}`)
+			if err != nil {
+				t.Fatalf("InvokableRun: %v", err)
+			}
+			if !strings.Contains(out, "write actions are disabled") {
+				t.Fatalf("output = %s, want the write-disabled error", out)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			readOut, readErr := invokable.InvokableRun(ctx, `{"operation":"get_balance"}`)
+			if readErr != nil {
+				t.Fatalf("canceled read: %v", readErr)
+			}
+			if !strings.Contains(readOut, "the call was canceled") || strings.Contains(readOut, "API key is missing") {
+				t.Fatalf("read output = %s, want cancellation with the configured API key", readOut)
+			}
+			if strings.Contains(out, "fam_configured-key") {
+				t.Fatalf("output leaks the API key: %s", out)
 			}
 		})
 	}
