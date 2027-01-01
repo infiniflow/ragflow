@@ -105,8 +105,18 @@ func (o *OpenAIModel) realtimeSpeech(ctx context.Context, modelName, text *strin
 		"format": map[string]any{"type": "audio/pcm", "rate": openAIRealtimeSampleRate},
 		"voice":  voice,
 	}
+	// response.create takes a voice and a format but no speed, which is a session setting.
 	if speed, ok := params["speed"]; ok {
-		output["speed"] = speed
+		err = conn.WriteJSON(map[string]any{
+			"type": "session.update",
+			"session": map[string]any{
+				"type":  "realtime",
+				"audio": map[string]any{"output": map[string]any{"speed": speed}},
+			},
+		})
+		if err != nil {
+			return fmt.Errorf("OpenAI realtime TTS: send speed: %w", err)
+		}
 	}
 	err = conn.WriteJSON(map[string]any{
 		"type": "response.create",

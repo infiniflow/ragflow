@@ -45,13 +45,16 @@ func realtimeServer(t *testing.T, requests chan<- map[string]any, events ...map[
 			return
 		}
 		defer conn.Close()
-		var request map[string]any
-		if err := conn.ReadJSON(&request); err != nil {
-			t.Errorf("read request: %v", err)
-			return
-		}
-		if requests != nil {
-			requests <- request
+		for created := false; !created; {
+			var request map[string]any
+			if err := conn.ReadJSON(&request); err != nil {
+				t.Errorf("read request: %v", err)
+				return
+			}
+			created = request["type"] == "response.create"
+			if requests != nil {
+				requests <- request
+			}
 		}
 		for _, event := range events {
 			if err := conn.WriteJSON(event); err != nil {
@@ -87,8 +90,9 @@ func voiceConfig(format string) *TTSConfig {
 
 func TestOpenAIRealtimeTTSReturnsWAV(t *testing.T) {
 	withSSRFBypass(t)
-	requests := make(chan map[string]any, 1)
+	requests := make(chan map[string]any, 2)
 	srv := realtimeServer(t, requests,
+		map[string]any{"type": "session.updated"},
 		map[string]any{"type": "response.created"},
 		audioDelta("ab"), audioDelta("cd"), responseDone("completed"))
 
@@ -106,10 +110,23 @@ func TestOpenAIRealtimeTTSReturnsWAV(t *testing.T) {
 		t.Errorf("data size=%d, want 4", size)
 	}
 
+	update := <-requests
+	if update["type"] != "session.update" {
+		t.Fatalf("first event=%v, want session.update", update)
+	}
+	session := update["session"].(map[string]any)
+	speed := session["audio"].(map[string]any)["output"].(map[string]any)["speed"]
+	if session["type"] != "realtime" || speed != 1.25 {
+		t.Errorf("session=%v, want a realtime session with speed 1.25", session)
+	}
+
 	response := (<-requests)["response"].(map[string]any)
 	output := response["audio"].(map[string]any)["output"].(map[string]any)
-	if output["voice"] != "marin" || output["speed"] != 1.25 {
-		t.Errorf("output=%v, want voice marin and speed 1.25", output)
+	if output["voice"] != "marin" {
+		t.Errorf("output=%v, want voice marin", output)
+	}
+	if _, ok := output["speed"]; ok {
+		t.Errorf("output=%v, want no speed: response.create does not accept it", output)
 	}
 	if response["conversation"] != "none" || !strings.HasPrefix(response["instructions"].(string), openAIRealtimeReadAloud) {
 		t.Errorf("response=%v, want an out-of-band read-aloud request", response)
