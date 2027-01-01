@@ -73,74 +73,49 @@ func Fit(msgs []Message, budget int) (kept []Message, keptIdx []int, count int) 
 		return kept, keptIdx, total
 	}
 
-	// Step 2: keep all system + last non-system.
-	kept = make([]Message, 0, len(msgs))
+	// Step 2: keep all system messages and the last non-system message.
+	// Budget the system messages together, but remember how many came
+	// before the last turn so we can put it back in its original position.
+	sys := make([]Message, 0, len(msgs))
 	keptIdx = make([]int, 0, len(msgs))
-	lastNonSystem := -1
+	lastNonSystem, insertAt := -1, 0
 	for i := range msgs {
 		if msgs[i].Role == "system" {
-			kept = append(kept, msgs[i])
+			sys = append(sys, msgs[i])
 			keptIdx = append(keptIdx, i)
 		} else {
-			lastNonSystem = i
+			lastNonSystem, insertAt = i, len(sys)
 		}
 	}
-	if lastNonSystem >= 0 {
-		kept = append(kept, msgs[lastNonSystem])
-		keptIdx = append(keptIdx, lastNonSystem)
-	}
-	if len(kept) == 0 {
-		return nil, nil, 0
-	}
-	if total := countTokens(kept); total <= budget {
-		return kept, keptIdx, total
-	}
 
-	// Step 3: trim proportionally.
-	if len(kept) == 1 {
-		kept[0].Content = TrimContentToTokenLimit(kept[0].Content, budget)
-		return kept, keptIdx, countTokens(kept)
-	}
-
-	// Only system messages were retained (no non-system message): spread the
-	// whole budget across every retained system message.
-	if lastNonSystem < 0 {
-		counts := make([]int, len(kept))
-		for i := range kept {
-			counts[i] = NumTokensFromString(kept[i].Content)
-		}
-		trimSystems(kept, budget, counts)
-		return kept, keptIdx, countTokens(kept)
-	}
-
-	// kept[:len(kept)-1] are the retained system messages; the last entry
-	// is the final non-system message.
-	sys := kept[:len(kept)-1]
-	last := &kept[len(kept)-1]
 	sysCounts := make([]int, len(sys))
-	ll := 0
+	systemTokens := 0
 	for i := range sys {
 		sysCounts[i] = NumTokensFromString(sys[i].Content)
-		ll += sysCounts[i]
+		systemTokens += sysCounts[i]
 	}
-	ll2 := NumTokensFromString(last.Content)
-	total := ll + ll2
-	if total <= 0 {
-		return kept, keptIdx, 0
+	if lastNonSystem < 0 {
+		trimSystems(sys, budget, sysCounts)
+		return sys, keptIdx, countTokens(sys)
 	}
 
-	if float64(ll)/float64(total) > 0.8 {
-		// System dominates: preserve the last message and give the
-		// remaining budget to the system messages.
-		preserved := min(ll2, budget)
-		last.Content = TrimContentToTokenLimit(last.Content, preserved)
-		trimSystems(sys, max(0, budget-preserved), sysCounts)
-	} else {
-		preserved := min(ll, budget)
-		trimSystems(sys, preserved, sysCounts)
-		last.Content = TrimContentToTokenLimit(last.Content, max(0, budget-preserved))
+	last := msgs[lastNonSystem]
+	lastTokens := NumTokensFromString(last.Content)
+	total := systemTokens + lastTokens
+	if total > budget {
+		// Step 3: trim proportionally. Preserve the last turn first when
+		// system messages account for more than 80% of the tokens.
+		systemBudget := min(systemTokens, budget)
+		if float64(systemTokens)/float64(total) > 0.8 {
+			systemBudget = max(0, budget-lastTokens)
+		}
+		trimSystems(sys, systemBudget, sysCounts)
+		last.Content = TrimContentToTokenLimit(last.Content, budget-systemBudget)
+		total = countTokens(sys) + NumTokensFromString(last.Content)
 	}
-	return kept, keptIdx, countTokens(kept)
+	kept = slices.Insert(sys, insertAt, last)
+	keptIdx = slices.Insert(keptIdx, insertAt, lastNonSystem)
+	return kept, keptIdx, total
 }
 
 // trimSystems trims each system message so their combined token count fits

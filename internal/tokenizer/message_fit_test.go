@@ -79,6 +79,33 @@ func TestFit_Step2_DropsMiddle(t *testing.T) {
 	}
 }
 
+func TestFit_PreservesTrailingSystemOrder(t *testing.T) {
+	msgs := []Message{
+		{Role: "system", Content: "first"},
+		{Role: "user", Content: strings.Repeat("old ", 100)},
+		{Role: "user", Content: strings.Repeat("hello ", 20)},
+		{Role: "system", Content: "second"},
+		{Role: "system", Content: "third"},
+	}
+	// Drop the old turn in both cases. The smaller budget also trims the last user turn.
+	systemTokens := countTokens([]Message{msgs[0], msgs[3], msgs[4]})
+	for _, budget := range []int{32, 8} {
+		kept, idx, count := Fit(msgs, budget)
+		if !slices.Equal(idx, []int{0, 2, 3, 4}) {
+			t.Errorf("budget %d: kept indices %v, want [0 2 3 4]", budget, idx)
+			continue
+		}
+		if count > budget || count != countTokens(kept) {
+			t.Errorf("budget %d: reported %d tokens for %+v", budget, count, kept)
+		}
+		want := []Message{msgs[0], msgs[2], msgs[3], msgs[4]}
+		want[1].Content = TrimContentToTokenLimit(msgs[2].Content, budget-systemTokens)
+		if !slices.Equal(kept, want) {
+			t.Errorf("budget %d: kept %+v, want %+v", budget, kept, want)
+		}
+	}
+}
+
 func TestFit_ExactBudget(t *testing.T) {
 	// A total exactly equal to the budget counts as fitting.
 	msgs := []Message{
