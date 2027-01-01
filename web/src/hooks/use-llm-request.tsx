@@ -497,15 +497,29 @@ export const useListProviderModels = () => {
         instance_id,
         skipGlobalErrorNotification,
       } = params;
-      // GET /api/v1/providers/<provider_name>/models
-      // The API accepts api_key and base_url as optional query parameters.
-      // api_key is expected as a string; values in {} object form must be
+      // A key typed in the form goes in a POST body: access logs record the
+      // URL. api_key is expected as a string; values in {} object form must be
       // JSON-stringified before being sent.
-      const queryParams: Record<string, string> = {};
       if (!use_saved_credentials && api_key !== undefined) {
-        queryParams.api_key =
-          typeof api_key === 'string' ? api_key : JSON.stringify(api_key);
+        const { data } = await llmService.discoverProviderModels(
+          {
+            provider_name,
+            data: {
+              api_key:
+                typeof api_key === 'string' ? api_key : JSON.stringify(api_key),
+              base_url,
+              region,
+            },
+            ...(skipGlobalErrorNotification
+              ? { skipGlobalErrorNotification }
+              : {}),
+          },
+          true,
+        );
+        return data;
       }
+      // GET /api/v1/providers/<provider_name>/models
+      const queryParams: Record<string, string> = {};
       if (base_url !== undefined) {
         queryParams.base_url = base_url;
       }

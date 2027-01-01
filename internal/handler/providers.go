@@ -243,6 +243,39 @@ func (h *ProviderHandler) ListModels(c *gin.Context) {
 		}
 	}
 
+	respondProviderModels(c, providerName, apiKey, baseURL, region)
+}
+
+// DiscoverModelsRequest carries the connection settings of a provider instance
+// that has not been saved yet.
+type DiscoverModelsRequest struct {
+	APIKey  string `json:"api_key"`
+	BaseURL string `json:"base_url"`
+	Region  string `json:"region"`
+}
+
+// DiscoverModels lists a provider's models using credentials from the request
+// body, which keeps them out of access logs.
+func (h *ProviderHandler) DiscoverModels(c *gin.Context) {
+	providerName := c.Param("provider_id_or_name")
+	if providerName == "" {
+		common.Respond(c, http.StatusBadRequest, 400, nil, "Provider name is required")
+		return
+	}
+	if !h.requireModelProviderFeature(c) {
+		return
+	}
+
+	var req DiscoverModelsRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.Respond(c, http.StatusBadRequest, 400, nil, err.Error())
+		return
+	}
+
+	respondProviderModels(c, providerName, req.APIKey, req.BaseURL, req.Region)
+}
+
+func respondProviderModels(c *gin.Context, providerName, apiKey, baseURL, region string) {
 	result, err := FetchProviderModels(c.Request.Context(), providerName, apiKey, baseURL, region)
 	if err != nil {
 		var codedErr *common.CodedError

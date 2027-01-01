@@ -70,6 +70,10 @@ const methods = {
     url: listProviderModels,
     method: 'get',
   },
+  discoverProviderModels: {
+    url: listProviderModels,
+    method: 'post',
+  },
   listProviderInstances: {
     url: listProviderInstances,
     method: 'get',
