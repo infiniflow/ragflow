@@ -10,7 +10,7 @@ sidebar_custom_props: {
 
 # RAGFlow MCP Tools
 
-The Go MCP runtime registers three tools. Calls run as the user selected by the endpoint's authentication mode and have a 60-second server-side timeout.
+The Go MCP runtime registers five tools. Calls run as the user selected by the endpoint's authentication mode and have a 60-second server-side timeout.
 
 ## `ragflow_retrieval`
 
@@ -81,8 +81,48 @@ Lists chat assistants available to the authenticated user in descending creation
 
 The tool returns one text content item containing one JSON object per line. Each object contains `id`, `name`, and `description`. The text is empty when no chat assistants are available.
 
+## `ragflow_list_documents`
+
+Lists documents in an authorized dataset in descending creation-time order, along with document IDs, names, ingestion status, chunk counts, and metadata. Use this tool to discover `document_id` values before calling `ragflow_list_document_chunks` or passing `document_ids` to `ragflow_retrieval`.
+
+| Argument | Type | Required | Default | Valid values and behavior |
+| --- | --- | --- | --- | --- |
+| `dataset_id` | string | Yes | — | Authorized dataset ID from `ragflow_list_datasets`. |
+| `keywords` | string | No | Empty | Literal substring of the document name. `%` and `_` match themselves. |
+| `name` | string | No | Empty | Exact document name, including leading and trailing spaces. |
+| `page` | integer | No | `1` | Minimum `1`. |
+| `page_size` | integer | No | `30` | From `1` through `100`. |
+
+The tool returns one JSON text block in `content[0].text` containing:
+
+- `dataset_id`: the requested dataset ID.
+- `documents`: document entries with `id`, `dataset_id`, `name`, `type`, `suffix`, `size`, `chunk_count`, `token_count`, `ingestion_status`, `status`, `location`, `create_date`, `update_date`, and `meta_fields`.
+- `pagination`: `page`, `page_size`, `total_documents`, and `total_pages`.
+
+## `ragflow_list_document_chunks`
+
+Lists chunks of a specific document in document order without similarity filtering or rerank candidate caps. Use this tool to read a full document sequentially across pages. If a document has no chunks and parsing has not completed successfully, the tool returns an error with the ingestion status. A completed parse can return an empty list.
+
+| Argument | Type | Required | Default | Valid values and behavior |
+| --- | --- | --- | --- | --- |
+| `dataset_id` | string | Yes | — | Authorized dataset ID that owns the document. |
+| `document_id` | string | Yes | — | Authorized document ID from `ragflow_list_documents`. |
+| `page` | integer | No | `1` | Minimum `1`. |
+| `page_size` | integer | No | `20` | From `1` through `100`. |
+| `keywords` | string | No | Empty | Optional keyword filter within the document. Omit to preserve document order. |
+| `include_disabled` | boolean | No | `false` | When `false`, returns only enabled chunks. Set to `true` to also include disabled chunks. |
+| `max_chars` | integer | No | Unbounded | Optional limit on the entire JSON text from `512` through `100,000` Unicode code points, including metadata and escaping. Omit for full chunk text. |
+
+The tool returns one JSON text block in `content[0].text` containing:
+
+- `document`: summary metadata (`id`, `dataset_id`, and available fields such as `name`, `type`, `size`, `chunk_count`, `token_count`, `ingestion_status`).
+- `chunks`: ordered chunk objects with `id`, `content`, `available`, and non-empty optional fields (`positions`, `important_keywords`, `questions`, `image_id`, `source_image_id`, `image_refs`).
+- `pagination`: `page`, `page_size`, `total_chunks`, and `total_pages`. When `max_chars` is set, also includes `returned_count`, `omitted_chunks`, and `truncated`. If the document header and first chunk cannot fit within `max_chars`, the tool returns an error.
+
+If `truncated` is true, retry the same page with the same `page_size` and a larger budget or omit `max_chars`. Advancing immediately skips the rest of that page.
+
 ## Tool discovery
 
 `tools/list` returns the schemas above. Dataset and chat directories are read only when a tool needs them.
 
-For the authoritative implementation, see the [Go tool schemas](https://github.com/infiniflow/ragflow/blob/main/internal/mcp/tools.json), [tool registration](https://github.com/infiniflow/ragflow/blob/main/internal/mcp/server.go), [service connector](https://github.com/infiniflow/ragflow/blob/main/internal/mcp/connector.go), [MCP protocol handler](https://github.com/infiniflow/ragflow/blob/main/internal/handler/mcp_server.go), and [retrieval result handler](https://github.com/infiniflow/ragflow/blob/main/internal/handler/mcp_retrieval.go).
+For the authoritative implementation, see the [Go tool schemas](https://github.com/infiniflow/ragflow/blob/main/internal/mcp/tools.json), [tool registration](https://github.com/infiniflow/ragflow/blob/main/internal/mcp/server.go), [service connector](https://github.com/infiniflow/ragflow/blob/main/internal/mcp/connector.go), [MCP protocol handler](https://github.com/infiniflow/ragflow/blob/main/internal/handler/mcp_server.go), [document and chunk tool handlers](https://github.com/infiniflow/ragflow/blob/main/internal/handler/mcp_documents.go), and [retrieval result handler](https://github.com/infiniflow/ragflow/blob/main/internal/handler/mcp_retrieval.go).

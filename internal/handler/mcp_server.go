@@ -33,30 +33,32 @@ import (
 
 // MCPServerHandler handles MCP protocol requests (JSON-RPC over HTTP).
 // It exposes RAGFlow capabilities as MCP tools to external AI clients.
-type MCPServerHandler struct {
-	listDatasetsFunc func(ctx context.Context, page, pageSize int) ([]map[string]interface{}, int64, error)
-	listChatsFunc    func(ctx context.Context, page, pageSize int, orderby string, desc bool) ([]map[string]interface{}, int64, error)
-	retrievalFunc    func(ctx context.Context, req mcp.RetrievalRequest) (*mcp.RetrievalOutput, error)
-}
+type MCPServerHandler struct{ callbacks mcp.ServiceCallbacks }
 
 // NewMCPServerHandler shares the service callbacks between API and standalone transports.
-func NewMCPServerHandler(ds *dataset.DatasetService, chats *service.ChatService) *MCPServerHandler {
-	return &MCPServerHandler{
-		listDatasetsFunc: func(ctx context.Context, page, pageSize int) ([]map[string]interface{}, int64, error) {
+func NewMCPServerHandler(ds *dataset.DatasetService, chats *service.ChatService, docs mcpDocumentService, chunks mcpChunkService) *MCPServerHandler {
+	return &MCPServerHandler{callbacks: mcp.ServiceCallbacks{
+		ListDatasets: func(ctx context.Context, page, pageSize int) ([]map[string]interface{}, int64, error) {
 			return mcpListDatasets(ctx, ds, page, pageSize)
 		},
-		listChatsFunc: func(ctx context.Context, page, pageSize int, orderby string, desc bool) ([]map[string]interface{}, int64, error) {
+		ListChats: func(ctx context.Context, page, pageSize int, orderby string, desc bool) ([]map[string]interface{}, int64, error) {
 			return mcpListChats(ctx, chats, page, pageSize, orderby, desc)
 		},
-		retrievalFunc: func(ctx context.Context, req mcp.RetrievalRequest) (*mcp.RetrievalOutput, error) {
+		Retrieval: func(ctx context.Context, req mcp.RetrievalRequest) (*mcp.RetrievalOutput, error) {
 			return mcpRetrieval(ctx, ds, req)
 		},
-	}
+		ListDocuments: func(ctx context.Context, req mcp.ListDocumentsRequest) (*mcp.ListDocumentsOutput, error) {
+			return mcpListDocuments(ctx, docs, documentReadAccessScope, req)
+		},
+		ListDocumentChunks: func(ctx context.Context, req mcp.ListDocumentChunksRequest) (*mcp.DocumentChunksOutput, error) {
+			return mcpListDocumentChunks(ctx, chunks, req)
+		},
+	}}
 }
 
 func (h *MCPServerHandler) newTransport(resolveUser func(context.Context, string) (string, error), opts mcp.Options) *mcp.Handler {
 	return mcp.NewHandler(resolveUser, func() mcp.Connector {
-		return mcp.NewServiceConnector(h.listDatasetsFunc, h.listChatsFunc, h.retrievalFunc)
+		return mcp.NewServiceConnector(h.callbacks)
 	}, opts)
 }
 

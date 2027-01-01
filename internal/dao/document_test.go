@@ -154,6 +154,26 @@ func TestDocumentGetByKBIDOrdersByCreateTime(t *testing.T) {
 	}
 }
 
+func TestDocumentListLiteralKeywords(t *testing.T) {
+	db := setupDocumentTestDB(t)
+	for _, name := range []string{"Invoice_2026.pdf", "invoice-2026.pdf", "100%.pdf", "1000.pdf", "draft!.pdf", "draft.pdf"} {
+		if err := db.Create(&entity.Document{ID: name, KbID: "kb", Name: sp(name), CreatedBy: "user", ParserConfig: entity.JSONMap{}}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for keyword, want := range map[string]string{"invoice_2026": "Invoice_2026.pdf", "100%": "100%.pdf", "draft!": "draft!.pdf"} {
+		var names []string
+		opts := DocumentListOptions{KbID: "kb", Keywords: keyword}
+		query := applyDocumentListFilters(db.Model(&entity.Document{}), opts, true, "")
+		if err := query.Pluck("name", &names).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(names) != 1 || names[0] != want {
+			t.Errorf("keyword %q matched %v, want only %q", keyword, names, want)
+		}
+	}
+}
+
 func TestDocumentListIncludesScheduledIngestionStatus(t *testing.T) {
 	db := setupDocumentTestDB(t)
 	if err := db.AutoMigrate(
