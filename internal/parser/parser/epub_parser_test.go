@@ -254,6 +254,9 @@ func TestEPUBParser_IntactBookReadsEveryChapter(t *testing.T) {
 	if res.Err != nil {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
+	if len(res.Warnings) != 0 {
+		t.Errorf("intact book emitted warnings: %v", res.Warnings)
+	}
 	text := epubTestText(res)
 	for _, want := range []string{"ALPHA", "BRAVO"} {
 		if !strings.Contains(text, want) {
@@ -390,6 +393,9 @@ func TestEPUBParserUnreadableXHTMLFallback(t *testing.T) {
 			if res.Err != nil {
 				t.Fatal(res.Err)
 			}
+			if len(res.Warnings) != 0 {
+				t.Errorf("readable fallback emitted warnings: %v", res.Warnings)
+			}
 			if got := epubTestText(res); got != tc.want {
 				t.Errorf("chapter text = %q, want %q", got, tc.want)
 			}
@@ -428,6 +434,9 @@ func TestEPUBParser_OneUnreadableChapterKeepsTheRest(t *testing.T) {
 	}
 	if text := epubTestText(res); !strings.Contains(text, "ALPHA") {
 		t.Errorf("readable chapter lost: %q", text)
+	}
+	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "2 of 3 content items could not be read (ch2.xhtml: ") {
+		t.Errorf("warnings = %v, want one summary of both unreadable chapters", res.Warnings)
 	}
 }
 
