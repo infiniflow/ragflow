@@ -63,12 +63,40 @@ func assembleTable(ctx context.Context, scale float64, croppedImg image.Image, m
 		reportAssembleFailure(ctx, "TSR failed", pageNum, tsrErr)
 	}
 	boxInCrop := buildTableBoxInCrop(cells, boxes, match, scale, cropOffX, cropOffY, rot, tsrErr)
+	cells = mergeContinuationRows(cells, boxInCrop, croppedImg, rot, doctype.TableContinuationFrom(ctx), a)
 	positions := tableBoxPositions(boxes, match, pageNum)
 	grid, headerRows := buildTableGrid(cells, boxInCrop, croppedImg, rot, a)
 	item := buildTableItem(cells, grid, positions, scale, cropOffX, cropOffY, match, headerRows, pageNum)
 	writeTableAnnotations(boxes, match.BoxIdx, cells, scale, cropOffX, cropOffY, a.groupCells)
 	a.attachSpanInfo(&item)
 	return item
+}
+
+// mergeContinuationRows folds the phantom "table row" components that a
+// cross-page continuation emits once per wrapped text line back onto physical
+// rows before the grid is built, so per-box R/C annotations and the item's
+// cells see physical rows (issue #18569).
+//
+// Only a table that continues one from the previous page is touched: the flag
+// comes from the page orchestrator, which sets it when the table sits at the
+// top of a page after the first with no other text above it. Every other table
+// keeps the grid it has today. A rotated crop is skipped entirely, because its
+// bands are no longer upright and its rules are not readable, and a builder
+// that renders its own HTML keeps its cell stream untouched.
+func mergeContinuationRows(cells []pdf.TSRCell, boxInCrop []pdf.TextBox, croppedImg image.Image, rot doctype.TableRotation, continuation bool, a tableAssembler) []pdf.TSRCell {
+	if !continuation || len(cells) == 0 || len(boxInCrop) == 0 || a.rendersOwnHTML() {
+		return cells
+	}
+	// The cells are rotated back into the page frame before this point, so a
+	// corrected crop no longer carries upright row bands: a quarter turn runs
+	// them as vertical strips, and a half turn leaves the rendered rules and
+	// the text mirrored, which the separator scan cannot read. The merge needs
+	// both the bands and the rule evidence, so a rotated table keeps its TSR
+	// components untouched rather than risking a wrong merge.
+	if rot.Angle != 0 {
+		return cells
+	}
+	return MergeContinuationRowComponents(cells, boxInCrop, ImageGridlineSeparator(croppedImg, cells))
 }
 
 func withInferencePermit(ctx context.Context, fn func()) error {

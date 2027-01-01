@@ -38,6 +38,7 @@ const (
 	tableBuildPageNumKey tableBuildMetaCtxKey = iota
 	tableBuildRotationKey
 	tableBuildModelCallTrackerKey
+	tableBuildContinuationKey
 )
 
 // ModelCallTracker wraps one model operation (e.g. "TSR") and returns its
@@ -72,6 +73,20 @@ func TableBuildMetaFrom(ctx context.Context) (pageNum int, rot TableRotation) {
 	pageNum, _ = ctx.Value(tableBuildPageNumKey).(int)
 	rot, _ = ctx.Value(tableBuildRotationKey).(TableRotation)
 	return pageNum, rot
+}
+
+// WithTableContinuation stamps whether this table continues one the previous
+// page began. The phantom-row merge only applies to those tables.
+func WithTableContinuation(ctx context.Context, continuation bool) context.Context {
+	return context.WithValue(ctx, tableBuildContinuationKey, continuation)
+}
+
+// TableContinuationFrom reads the flag stamped by WithTableContinuation.
+// Missing values read as false, so a caller that never sets it keeps the
+// ordinary table path.
+func TableContinuationFrom(ctx context.Context) bool {
+	continuation, _ := ctx.Value(tableBuildContinuationKey).(bool)
+	return continuation
 }
 
 // NoopTableBuilder is a TableBuilder with no table capability. It lets

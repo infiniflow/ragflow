@@ -151,6 +151,10 @@ func (p *Parser) processOneTable(ctx context.Context, pageImg image.Image, boxes
 	tsrCtx := context.WithValue(ctx, cropOffXKey, cropOffX)
 	tsrCtx = context.WithValue(tsrCtx, cropOffYKey, cropOffY)
 	buildCtx := doctype.WithTableBuildMeta(tsrCtx, pageNum, rot)
+	// Only the tail of a table the previous page began may merge its phantom
+	// row components: that tail sits at the top of the page with no other text
+	// above it. Every other table keeps the grid it has today.
+	buildCtx = doctype.WithTableContinuation(buildCtx, tbl.ContinuesFromPreviousPage(pageNum, tm.Region, boxes, tm.BoxIdx, scale))
 	// Thread the existing model-call telemetry seam (Parser.trackModelCall)
 	// into the OCR-free builder. The builder opens the "TSR" span around
 	// detectCells, restoring the observation lost when inferTSR was removed.
