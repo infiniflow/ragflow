@@ -1015,6 +1015,30 @@ func TestRetrievalAggregatesDocumentsByID(t *testing.T) {
 	}
 }
 
+func TestAggregateDocumentsBreaksCountTiesByRank(t *testing.T) {
+	result := &RetrievalSearchResult{
+		IDs: []string{"a", "b1", "c", "b2", "d"},
+		Field: map[string]map[string]interface{}{
+			"a":  {"doc_id": "doc-a", "docnm_kwd": "report.pdf"},
+			"b1": {"doc_id": "doc-b", "docnm_kwd": "notes.pdf"},
+			"c":  {"doc_id": "doc-c", "docnm_kwd": "report.pdf"},
+			"b2": {"doc_id": "doc-b", "docnm_kwd": "notes.pdf"},
+			"d":  {"doc_id": "doc-d", "docnm_kwd": "guide.pdf"},
+		},
+	}
+	// The best hit belongs to c, ahead of a despite their identical names.
+	got := aggregateDocuments(result, []int{2, 1, 0, 3, 4})
+	want := []map[string]interface{}{
+		{"doc_id": "doc-b", "doc_name": "notes.pdf", "count": 2},
+		{"doc_id": "doc-c", "doc_name": "report.pdf", "count": 1},
+		{"doc_id": "doc-a", "doc_name": "report.pdf", "count": 1},
+		{"doc_id": "doc-d", "doc_name": "guide.pdf", "count": 1},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("doc_aggs=%v, want %v", got, want)
+	}
+}
+
 func TestAggregateDocumentsWithoutIDsByName(t *testing.T) {
 	result := &RetrievalSearchResult{
 		IDs: []string{"chunk-1", "chunk-2", "chunk-3", "chunk-4"},
@@ -1230,6 +1254,26 @@ func (e *parentChunkScopeEngine) Search(_ context.Context, req *types.SearchRequ
 	return &types.SearchResult{}, nil
 }
 
+func assertParentLookupSelectFields(
+	t *testing.T,
+	engineType engine.EngineType,
+	got []string,
+	want []string,
+	wantEmpty bool,
+) {
+	t.Helper()
+
+	for _, field := range want {
+		if !slices.Contains(got, field) {
+			t.Errorf("%s parent lookup missing requested field %q", engineType, field)
+		}
+	}
+
+	if wantEmpty && len(got) != 0 {
+		t.Errorf("%s parent lookup SelectFields = %v, want empty selection", engineType, got)
+	}
+}
+
 func TestRetrievalByChildrenScopesParentLookupToChildDocument(t *testing.T) {
 	docEngine := &parentChunkScopeEngine{engineType: engine.EngineElasticsearch}
 	child := map[string]interface{}{
@@ -1276,20 +1320,64 @@ func TestRetrievalByChildrenScopesParentLookupToChildDocument(t *testing.T) {
 		"term_similarity":   0.2,
 		"vector_similarity": 0.7,
 	}
+
 	for _, tc := range []struct {
-		engineType engine.EngineType
-		wantTerm   float64
-		wantVector float64
+		engineType      engine.EngineType
+		wantTerm        float64
+		wantVector      float64
+		wantFields      []string
+		wantEmptyFields bool
 	}{
-		{engineType: engine.EngineElasticsearch, wantTerm: 0.4, wantVector: 0.8},
-		{engineType: engine.EngineInfinity, wantTerm: 0.7, wantVector: 0.7},
-		{engineType: engine.EngineOpenSearch, wantTerm: 0.7, wantVector: 0.7},
+		{
+			engineType: engine.EngineElasticsearch,
+			wantTerm:   0.4,
+			wantVector: 0.8,
+		},
+		{
+			engineType: engine.EngineInfinity,
+			wantTerm:   0.7,
+			wantVector: 0.7,
+			wantFields: []string{"extra"},
+		},
+		{
+			engineType: engine.EngineOpenSearch,
+			wantTerm:   0.7,
+			wantVector: 0.7,
+		},
+		{
+			engineType:      engine.EngineOpenGauss,
+			wantTerm:        0.7,
+			wantVector:      0.7,
+			wantEmptyFields: true,
+		},
+		{
+			engineType: engine.EngineVastbase,
+			wantTerm:   0.7,
+			wantVector: 0.7,
+			wantFields: []string{
+				"content_with_weight",
+				"doc_id",
+				"docnm_kwd",
+				"kb_id",
+				"img_id",
+				"position_int",
+				"doc_type_kwd",
+				"extra",
+				"available_int",
+				"chunk_order_int",
+			},
+		},
 	} {
 		docEngine.engineType = tc.engineType
 		got = RetrievalByChildren([]map[string]interface{}{child, sibling}, []string{"tenant-1", "tenant-2"}, docEngine, t.Context())
-		if tc.engineType == engine.EngineInfinity && !slices.Contains(docEngine.parentSearch.SelectFields, "extra") {
-			t.Fatal("Infinity parent lookup must request stored image references")
-		}
+
+		assertParentLookupSelectFields(
+			t,
+			tc.engineType,
+			docEngine.parentSearch.SelectFields,
+			tc.wantFields,
+			tc.wantEmptyFields,
+		)
 		if len(got) != 1 || got[0]["chunk_id"] != "legacy-shared-parent-id" || got[0]["content_with_weight"] != "parent text" {
 			t.Fatalf("%s retrieval result = %#v, want aggregated parent", tc.engineType, got)
 		}

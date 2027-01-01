@@ -95,9 +95,9 @@ export interface IOntologyModel {
   /** Published version number; 0 means never published. */
   version: number;
   publish_status: OntologyModelPublishStatus | string;
-  published_at?: string;
+  published_at?: number;
   published_by?: string;
-  updated_at?: string;
+  updated_at?: number;
   review_note?: string;
   /**
    * True when the working config differs from the published version, so the
@@ -511,7 +511,7 @@ export interface IOntologyModelVersion {
   name: string;
   note?: string;
   published_by?: string;
-  published_at?: string;
+  published_at?: number;
   is_current: boolean;
 }
 

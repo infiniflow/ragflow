@@ -42,6 +42,7 @@ import (
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
+	"ragflow/internal/ingestion/knowledge_compile"
 	"ragflow/internal/permission"
 	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/service"
@@ -551,27 +552,32 @@ func (f *failingDeleteMetadataEngine) SearchMetadata(context.Context, *types.Sea
 	return &types.SearchMetadataResult{}, nil
 }
 
-// setupServiceTestDB initializes an in-memory SQLite database for service tests.
+var serviceTestDBID atomic.Uint64
+
 func setupServiceTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	// Use a cache=shared in-memory database keyed by the test name (same scheme
-	// as setupConcurrentServiceTestDB). An ordinary ":memory:" SQLite database is a
-	// separate database per connection, so the fire-and-forget ingest-log goroutine
-	// opens a second connection that sees an empty schema and fails with "no such
-	// table". cache=shared lets every connection reuse the migrated schema while
-	// still isolating each test by name.
-	dsn := "file:" + strings.ReplaceAll(t.Name(), "/", "_") + "?mode=memory&cache=shared"
+	// The asynchronous ingest log can open a second connection and outlive the
+	// test. Share a schema across its connections. Give each -count run a fresh name.
+	dsn := fmt.Sprintf("file:document-%d?mode=memory&cache=shared", serviceTestDBID.Add(1))
 	return setupServiceTestDBWithDSN(t, dsn)
 }
 
 func setupConcurrentServiceTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	dsn := "file:" + strings.ReplaceAll(t.Name(), "/", "_") + "?mode=memory&cache=shared"
-	return setupServiceTestDBWithDSN(t, dsn)
+	return setupServiceTestDB(t)
 }
 
 func setupServiceTestDBWithDSN(t *testing.T, dsn string) *gorm.DB {
 	t.Helper()
+
+	// NewDocumentService would otherwise bind the process-wide publisher to
+	// this test's database. Only expose Publish so SetScheduler leaves the
+	// worker's claimer alone.
+	if knowledge_compile.DefaultPublisher() == nil {
+		type publisherOnly struct{ knowledge_compile.Publisher }
+		knowledge_compile.SetScheduler(publisherOnly{knowledge_compile.NewFakeScheduler()})
+		t.Cleanup(func() { knowledge_compile.SetScheduler(nil) })
+	}
 
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
 		TranslateError: true,
@@ -5853,15 +5859,18 @@ func TestGetDocumentThumbnailAuthorizesBeforeStorage(t *testing.T) {
 	}
 }
 
-// TestStartParseDocuments_FailsBeforeClearing verifies that GetDocumentStorageAddress
-// runs before clearDocumentParseResults: when storage is invalid, we fail without
-// deleting existing parse results.
-func TestStartParseDocuments_FailsBeforeClearing(t *testing.T) {
+func setupStartParseRerunTest(t *testing.T, docUpdates map[string]interface{}) (context.Context, *gorm.DB, *entity.Document, *entity.Knowledgebase) {
+	t.Helper()
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
 	insertTestKB(t, "kb-1", "tenant-1", 0, 10, 5)
 	insertTestDoc(t, "doc-1", "kb-1", 10, 5)
 	insertTestIngestionTaskWithStatus(t, "task-1", "user-1", "doc-1", "kb-1", common.COMPLETED)
+	if len(docUpdates) > 0 {
+		if err := db.Model(&entity.Document{}).Where("id = ?", "doc-1").Updates(docUpdates).Error; err != nil {
+			t.Fatalf("update doc: %v", err)
+		}
+	}
 
 	ctx := documentTestContext(t.Context())
 	doc, err := dao.NewDocumentDAO().GetByID(ctx, db, "doc-1")
@@ -5872,14 +5881,47 @@ func TestStartParseDocuments_FailsBeforeClearing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get kb: %v", err)
 	}
+	return ctx, db, doc, kb
+}
+
+func TestStartParseDocuments_RetiredParserPreservesResults(t *testing.T) {
+	ctx, db, doc, kb := setupStartParseRerunTest(t, map[string]interface{}{
+		"location": "doc-1.txt", "parser_id": "knowledge_graph",
+	})
+
+	engine := &rerunDeleteDocEngine{}
+	svc := testDocumentService(t)
+	svc.docEngine = engine
+	parseErr := svc.StartParseDocuments(ctx, doc, kb, StartParseOptions{RerunWithDelete: true})
+	if engine.deleteCalls != 0 {
+		t.Errorf("deleted chunks %d times with an invalid parser", engine.deleteCalls)
+	}
+	remaining, err := svc.ingestionTaskDAO.GetByDocumentID(ctx, db, "doc-1")
+	if err != nil || remaining == nil || remaining.ID != "task-1" || remaining.Status != common.COMPLETED {
+		t.Fatalf("completed ingestion task was changed: task=%v, err=%v (parse error=%v)", remaining, err, parseErr)
+	}
+	current, err := dao.NewDocumentDAO().GetByID(ctx, db, "doc-1")
+	if err != nil || current == nil || current.ChunkNum != 5 || current.TokenNum != 10 {
+		t.Fatalf("document counters were changed: doc=%v, err=%v", current, err)
+	}
+	if !errors.Is(parseErr, service.ErrInvalidDocumentParser) || !strings.Contains(parseErr.Error(), "knowledge_graph") {
+		t.Fatalf("StartParseDocuments() error=%v; want ErrInvalidDocumentParser for knowledge_graph", parseErr)
+	}
+}
+
+// TestStartParseDocuments_FailsBeforeClearing verifies that GetDocumentStorageAddress
+// runs before clearDocumentParseResults: when storage is invalid, we fail without
+// deleting existing parse results.
+func TestStartParseDocuments_FailsBeforeClearing(t *testing.T) {
+	ctx, db, doc, kb := setupStartParseRerunTest(t, nil)
 
 	// Force GetDocumentStorageAddress to fail by clearing the document location.
-	if err = dao.DB.Model(&entity.Document{}).Where("id = ?", "doc-1").Update("location", "").Error; err != nil {
+	if err := db.Model(&entity.Document{}).Where("id = ?", "doc-1").Update("location", "").Error; err != nil {
 		t.Fatalf("clear location: %v", err)
 	}
 
 	svc := testDocumentService(t)
-	err = svc.StartParseDocuments(ctx, doc, kb, StartParseOptions{RerunWithDelete: true})
+	err := svc.StartParseDocuments(ctx, doc, kb, StartParseOptions{RerunWithDelete: true})
 	if err == nil {
 		t.Fatal("expected error from GetDocumentStorageAddress, got nil")
 	}
@@ -6146,7 +6188,7 @@ func TestIngest_CancelRunningTask_LifecycleToStopped(t *testing.T) {
 	}
 
 	// 3. Worker settlement: transitions STOPPING -> STOPPED
-	if err = svc.ingestionTaskSvc.MarkStopped(ctx, "task-1"); err != nil {
+	if err = svc.ingestionTaskSvc.MarkStopped(ctx, "task-1", ""); err != nil {
 		t.Fatalf("MarkStopped failed: %v", err)
 	}
 

@@ -41,6 +41,7 @@ import (
 	deepdoctype "ragflow/internal/deepdoc/parser/type"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
+	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/progress"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/parser/media"
@@ -514,9 +515,10 @@ func describeImage(
 		}, nil,
 		func(ctx context.Context, t *imageVisionTarget) error {
 			target = t
-			chatModel := modelModule.NewChatModel(t.driver, &t.modelName, t.apiConfig)
+			callCtx := withParserModelIdentity(ctx, tenantID, t.modelID)
+			chatModel := newParserChatModel(callCtx, t.driver, t.modelName, t.apiConfig)
 			finish := agentruntime.TrackIO(ctx, "Parser", "VLM", "media=image")
-			r, invErr := chatModel.ChatWithMessages(ctx, messages, &modelModule.ChatConfig{Vision: &visionFlag}, nil)
+			r, invErr := chatModel.ChatWithMessages(callCtx, messages, &modelModule.ChatConfig{Vision: &visionFlag}, nil, modelModule.ModelCallTaskMediaDescription)
 			finish()
 			resp = r
 			return invErr
@@ -558,7 +560,7 @@ func maybeDispatchAudio(
 	if !ok {
 		return parser.ParseResult{}, false, nil
 	}
-	tenantID := getStringOr(inputs, "tenant_id", "")
+	tenantID := globals.GlobalOrInput(ctx, inputs, "tenant_id", "")
 	if tenantID == "" {
 		return parser.ParseResult{}, true,
 			fmt.Errorf("parser: audio requires tenant_id")

@@ -56,6 +56,7 @@ export interface IProps {
   setWidthAndHeight?: (width: number, height: number) => void;
   url: string;
   className?: string;
+  pdfScaleValue?: string;
 }
 const HighlightPopup = ({
   comment,
@@ -105,6 +106,7 @@ const PdfPreview = ({
   setWidthAndHeight,
   url,
   className,
+  pdfScaleValue,
 }: IProps) => {
   // const url = useGetDocumentUrl();
 
@@ -252,6 +254,7 @@ const PdfPreview = ({
               <PdfHighlighter
                 ref={highlighterRef}
                 pdfDocument={pdfDocument}
+                pdfScaleValue={pdfScaleValue}
                 enableAreaSelection={(event) => event.altKey}
                 onScrollChange={resetHash}
                 scrollRef={(scrollTo) => {

@@ -50,6 +50,7 @@ import { ModelRow } from './components/model-row';
 import { TagFilterButton } from './components/tag-filter-button';
 import {
   DRAFT_INSTANCE_SENTINEL,
+  mergeDraftCatalog,
   useModelEdit,
   useModelMutations,
   useModelVerify,
@@ -139,20 +140,15 @@ export function ModelsSection(props: ModelsSectionProps) {
     removedDraftModelsRef.current = new Set();
   }, [providerName, instanceName]);
 
-  // Merge a freshly fetched catalog batch into the draft list, skipping
-  // already-added models and ones the user has previously removed.
-  const mergeCatalogIntoDraft = useCallback((items: IProviderModelItem[]) => {
-    const removed = removedDraftModelsRef.current;
-    setDraftModels((prev) => {
-      const existing = new Set(prev.map((m) => modelNameKey(m.name)));
-      const incoming = items.filter(
-        (m) =>
-          !existing.has(modelNameKey(m.name)) &&
-          !removed.has(modelNameKey(m.name)),
+  const mergeCatalogIntoDraft = useCallback(
+    (items: IProviderModelItem[], connectionChanged: boolean) => {
+      const removed = removedDraftModelsRef.current;
+      setDraftModels((prev) =>
+        mergeDraftCatalog(prev, items, removed, connectionChanged),
       );
-      return incoming.length === 0 ? prev : [...prev, ...incoming];
-    });
-  }, []);
+    },
+    [],
+  );
 
   // 3. Upstream catalog + auto-fetch on mount.
   const {

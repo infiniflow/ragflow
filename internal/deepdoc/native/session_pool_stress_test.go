@@ -36,7 +36,7 @@ type fakeSession struct {
 }
 
 func (f *fakeSession) Destroy()         { f.destroyed.Store(true) }
-func (f *fakeSession) isPoisoned() bool { return f.poisoned.Load() }
+func (f *fakeSession) IsPoisoned() bool { return f.poisoned.Load() }
 func (f *fakeSession) markPoisoned()    { f.poisoned.Store(true) }
 
 // TestSessionPoolConcurrentGetReleaseStress hammers a generic sessionPool from

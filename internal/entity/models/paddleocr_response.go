@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"strings"
 
 	"ragflow/internal/utility"
@@ -47,17 +48,21 @@ type paddleOCRPrunedResult struct {
 	RecBoxes []json.RawMessage `json:"rec_boxes"`
 }
 
+type paddleOCRLayoutPage struct {
+	Markdown struct {
+		Text string `json:"text"`
+	} `json:"markdown"`
+	PrunedResult paddleOCRPrunedResult `json:"prunedResult"`
+}
+
+type paddleOCRTextPage struct {
+	PrunedResult paddleOCRPrunedResult `json:"prunedResult"`
+}
+
 type paddleOCRResult struct {
-	LayoutParsingResults []struct {
-		Markdown struct {
-			Text string `json:"text"`
-		} `json:"markdown"`
-		PrunedResult paddleOCRPrunedResult `json:"prunedResult"`
-	} `json:"layoutParsingResults"`
-	OcrResults []struct {
-		PrunedResult paddleOCRPrunedResult `json:"prunedResult"`
-	} `json:"ocrResults"`
-	DataInfo struct {
+	LayoutParsingResults []paddleOCRLayoutPage `json:"layoutParsingResults"`
+	OcrResults           []paddleOCRTextPage   `json:"ocrResults"`
+	DataInfo             struct {
 		Pages []struct {
 			Width  float64 `json:"width"`
 			Height float64 `json:"height"`
@@ -67,9 +72,9 @@ type paddleOCRResult struct {
 
 // decodePaddleOCREntries accepts JSON arrays, objects and JSONL. Rejecting
 // malformed JSON prevents inferred page numbers from shifting silently.
-func decodePaddleOCREntries(body []byte) ([]paddleOCREntry, error) {
+func decodePaddleOCREntries[T any](body []byte) ([]T, error) {
 	decoder := json.NewDecoder(bytes.NewReader(body))
-	var entries []paddleOCREntry
+	var entries []T
 	for {
 		var raw json.RawMessage
 		if err := decoder.Decode(&raw); err == io.EOF {
@@ -78,13 +83,13 @@ func decodePaddleOCREntries(body []byte) ([]paddleOCREntry, error) {
 			return nil, fmt.Errorf("%w: paddleocr result: invalid JSON after byte %d: %w", ErrPaddleOCRNoReplay, decoder.InputOffset(), err)
 		}
 		if len(raw) > 0 && raw[0] == '[' {
-			var group []paddleOCREntry
+			var group []T
 			if err := json.Unmarshal(raw, &group); err != nil {
 				return nil, fmt.Errorf("%w: paddleocr result: invalid entries: %w", ErrPaddleOCRNoReplay, err)
 			}
 			entries = append(entries, group...)
 		} else {
-			var entry paddleOCREntry
+			var entry T
 			if err := json.Unmarshal(raw, &entry); err != nil {
 				return nil, fmt.Errorf("%w: paddleocr result: invalid entry: %w", ErrPaddleOCRNoReplay, err)
 			}
@@ -134,7 +139,7 @@ func emptyPaddleOCRResultError(warnings []string, firstFailedEntry string) error
 // Failed entries are omitted only while subsequent source page identity stays
 // known. The provider already processed the document, so no error permits replay.
 func parsePaddleOCRResultBody(body []byte) (*OCRFileResponse, error) {
-	entries, err := decodePaddleOCREntries(body)
+	entries, err := decodePaddleOCREntries[paddleOCREntry](body)
 	if err != nil {
 		return nil, err
 	}
@@ -180,6 +185,43 @@ func parsePaddleOCRResultBody(body []byte) (*OCRFileResponse, error) {
 	// the PDF media path.
 	response.Text = &content
 	return response, nil
+}
+
+// paddleOCRProbeEntry is the part of a paddleOCREntry that verification checks.
+// Pages are pointers so that a null page is not mistaken for an empty one.
+type paddleOCRProbeEntry struct {
+	LogID     string `json:"logId"`
+	ErrorCode int    `json:"errorCode"`
+	ErrorMsg  string `json:"errorMsg"`
+	Result    struct {
+		LayoutParsingResults []*paddleOCRLayoutPage `json:"layoutParsingResults"`
+		OcrResults           []*paddleOCRTextPage   `json:"ocrResults"`
+	} `json:"result"`
+}
+
+// verifyPaddleOCRProbeBody checks the response to a verification probe. A
+// blank probe legitimately yields no text, so unlike parsePaddleOCRResultBody
+// it requires only that every entry succeeded and holds at least one page, none
+// of them null: a body that is not a PaddleX OCR response (such as `{}` from an
+// unrelated service) still fails.
+func verifyPaddleOCRProbeBody(body []byte) error {
+	entries, err := decodePaddleOCREntries[paddleOCRProbeEntry](body)
+	if err != nil {
+		return err
+	}
+	for i, entry := range entries {
+		if entry.ErrorCode != 0 {
+			return fmt.Errorf("paddleocr result: entry %d (log_id=%q): errorCode %d: %s", i+1, entry.LogID, entry.ErrorCode, entry.ErrorMsg)
+		}
+		layouts, texts := entry.Result.LayoutParsingResults, entry.Result.OcrResults
+		if len(layouts)+len(texts) == 0 {
+			return fmt.Errorf("paddleocr result: entry %d (log_id=%q): contains no pages", i+1, entry.LogID)
+		}
+		if slices.Contains(layouts, nil) || slices.Contains(texts, nil) {
+			return fmt.Errorf("paddleocr result: entry %d (log_id=%q): contains a null page", i+1, entry.LogID)
+		}
+	}
+	return nil
 }
 
 func paddleOCRPages(result paddleOCRResult, nextPage int) []OCRPage {

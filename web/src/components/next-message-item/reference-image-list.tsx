@@ -19,6 +19,7 @@ import FileIcon from '@/components/file-icon';
 import PdfSheet from '@/components/pdf-drawer';
 import {
   Carousel,
+  type CarouselApi,
   CarouselContent,
   CarouselItem,
   CarouselNext,
@@ -28,14 +29,22 @@ import { ChunkReferenceImages } from '@/components/chunk-images';
 import { useSetModalState } from '@/hooks/common-hooks';
 import { IReferenceChunk } from '@/interfaces/database/chat';
 import { buildCitationDisplayMap, resolveCitationChunk } from '@/utils/chat';
-import { middleEllipsis } from '@/utils/common-util';
+import useSize from 'ahooks/lib/useSize';
+import clamp from 'lodash/clamp';
+import findLast from 'lodash/findLast';
 import { RotateCw, ZoomIn, ZoomOut } from 'lucide-react';
-import { useMemo, type MouseEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { PhotoProvider, PhotoView } from 'react-photo-view';
 import { Button } from '../ui/button';
+type ReferenceOpenHandler = (
+  documentId: string,
+  chunk: IReferenceChunk,
+) => void;
+
 type IProps = {
   referenceChunks?: IReferenceChunk[] | Record<string, IReferenceChunk>;
   messageContent: string;
+  onOpenReference?: ReferenceOpenHandler;
 };
 
 type ImageItem = {
@@ -46,16 +55,15 @@ type ImageItem = {
   chunk: IReferenceChunk;
 };
 
-const getButtonVisibilityClass = (imageCount: number) => {
-  const map: Record<number, string> = {
-    1: 'hidden',
-    2: '@sm:hidden',
-    3: '@md:hidden',
-    4: '@lg:hidden',
-    5: '@lg:hidden',
-  };
-  return map[imageCount] || (imageCount >= 6 ? '@2xl:hidden' : '');
-};
+// Default columns per breakpoint: 1 / 2 / 3 / 4 / 6, matching the item basis
+// classes below. When every image fits in one row, enlarge each card up to 2x.
+const ImageCarouselBreakpoints = [
+  { minWidth: 0, columns: 1 },
+  { minWidth: 384, columns: 2 },
+  { minWidth: 448, columns: 3 },
+  { minWidth: 512, columns: 4 },
+  { minWidth: 672, columns: 6 },
+];
 
 /**
  * ImagePhotoView renders an image with PhotoView preview wrapper.
@@ -72,12 +80,17 @@ function ImagePhotoView({
   documentName,
   index,
   chunk,
-}: ImageItem) {
+  onOpenReference,
+}: ImageItem & { onOpenReference?: ReferenceOpenHandler }) {
   const src = useDocumentImageUrl(id, documentId);
   const { visible, showModal, hideModal } = useSetModalState();
   const handlePreviewClick = (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
-    showModal();
+    if (onOpenReference) {
+      onOpenReference(documentId, chunk);
+    } else {
+      showModal();
+    }
   };
 
   const card = (
@@ -86,21 +99,22 @@ function ImagePhotoView({
         <Image
           id={id}
           documentId={documentId}
-          className="h-40 w-full"
+          className="h-40 w-full rounded-xs"
           label={`[${index + 1}]`}
         />
       </div>
       <Button
-        variant="secondary"
+        variant="outline"
+        size="auto"
         title={documentName}
         onClick={handlePreviewClick}
-        className="mt-2 h-auto w-full min-w-0 justify-start whitespace-normal text-left leading-tight"
+        className="mt-2 h-6 w-full min-w-0 justify-start gap-1 rounded-full border-border-button bg-bg-card px-1.5 text-xs font-normal text-text-secondary hover:border-border-button hover:bg-bg-base hover:text-text-primary hover:shadow-[0_2px_2px_0_rgba(0,0,0,0.15)] focus-visible:border-border-button focus-visible:bg-bg-base focus-visible:text-text-primary [&_img]:!size-3 [&_svg]:!size-3"
       >
-        <span className="shrink-0 [&>img]:h-4 [&>img]:w-4 [&>svg]:h-4 [&>svg]:w-4">
-          <FileIcon id={documentId} name={documentName} width={14}></FileIcon>
+        <span className="flex shrink-0 items-center">
+          <FileIcon id={documentId} name={documentName} width={12}></FileIcon>
         </span>
-        <span className="min-w-0 flex-1 break-all">
-          {middleEllipsis(documentName, 10, 6)}
+        <span className="min-w-0 flex-1 truncate text-left">
+          {documentName}
         </span>
       </Button>
     </div>
@@ -111,7 +125,7 @@ function ImagePhotoView({
       {/* Keep the sheet outside PhotoView: portal events still bubble through
           the React tree, so a close click inside the sheet would open preview. */}
       {src ? <PhotoView src={src}>{card}</PhotoView> : card}
-      {visible && (
+      {visible && !onOpenReference && (
         <PdfSheet
           visible={visible}
           hideModal={hideModal}
@@ -123,12 +137,44 @@ function ImagePhotoView({
   );
 }
 
-function ImageCarousel({ images }: { images: ImageItem[] }) {
-  const buttonVisibilityClass = getButtonVisibilityClass(images.length);
+function ImageCarousel({
+  images,
+  onOpenReference,
+}: {
+  images: ImageItem[];
+  onOpenReference?: ReferenceOpenHandler;
+}) {
+  const wrapperRef = useRef<HTMLDivElement>(null);
+  const wrapperWidth = useSize(wrapperRef)?.width ?? 0;
+  const [api, setApi] = useState<CarouselApi>();
+  const [canScroll, setCanScroll] = useState(false);
+
+  useEffect(() => {
+    if (!api) return;
+    const updateCanScroll = () => {
+      setCanScroll(api.canScrollPrev() || api.canScrollNext());
+    };
+    updateCanScroll();
+    api.on('reInit', updateCanScroll);
+    api.on('select', updateCanScroll);
+    return () => {
+      api.off('reInit', updateCanScroll);
+      api.off('select', updateCanScroll);
+    };
+  }, [api]);
+
+  const defaultBasis =
+    1 /
+    (findLast(ImageCarouselBreakpoints, (b) => wrapperWidth >= b.minWidth)
+      ?.columns ?? 1);
+  const itemStyle = wrapperWidth
+    ? {
+        flexBasis: `${clamp(1 / images.length, defaultBasis, 2 * defaultBasis) * 100}%`,
+      }
+    : undefined;
 
   return (
     <PhotoProvider
-      // className="[&_.PhotoView-Slider__toolbarIcon]:hidden"
       toolbarRender={({ rotate, onRotate, scale, onScale }) => {
         return (
           <>
@@ -144,42 +190,51 @@ function ImageCarousel({ images }: { images: ImageItem[] }) {
               className="cursor-pointer text-text-disabled hover:text-text-primary"
               onClick={() => onScale(scale - 1)}
             />
-            {/* <X className="cursor-pointer text-text-disabled hover:text-text-primary" /> */}
           </>
         );
       }}
     >
-      <Carousel
-        className="w-full"
-        opts={{
-          align: 'start',
-        }}
-      >
-        <CarouselContent>
-          {images.map(({ id, documentId, documentName, index, chunk }) => (
-            <CarouselItem
-              key={index}
-              className="
-              basis-full
-              @sm:basis-1/2
-              @md:basis-1/3
-              @lg:basis-1/4
-              @2xl:basis-1/6
-              "
-            >
-              <ImagePhotoView
-                id={id}
-                documentId={documentId}
-                documentName={documentName}
-                index={index}
-                chunk={chunk}
-              ></ImagePhotoView>
-            </CarouselItem>
-          ))}
-        </CarouselContent>
-        <CarouselPrevious className={buttonVisibilityClass} />
-        <CarouselNext className={buttonVisibilityClass} />
-      </Carousel>
+      <div ref={wrapperRef} className="w-full">
+        <Carousel
+          className="w-full"
+          setApi={setApi}
+          opts={{
+            align: 'start',
+            containScroll: 'trimSnaps',
+          }}
+        >
+          <CarouselContent>
+            {images.map(({ id, documentId, documentName, index, chunk }) => (
+              <CarouselItem
+                key={index}
+                style={itemStyle}
+                className="
+                basis-full
+                @sm:basis-1/2
+                @md:basis-1/3
+                @lg:basis-1/4
+                @2xl:basis-1/6
+                "
+              >
+                <ImagePhotoView
+                  id={id}
+                  documentId={documentId}
+                  documentName={documentName}
+                  index={index}
+                  chunk={chunk}
+                  onOpenReference={onOpenReference}
+                ></ImagePhotoView>
+              </CarouselItem>
+            ))}
+          </CarouselContent>
+          {canScroll && (
+            <>
+              <CarouselPrevious className="z-10 -left-3 top-20" />
+              <CarouselNext className="z-10 -right-3 top-20" />
+            </>
+          )}
+        </Carousel>
+      </div>
     </PhotoProvider>
   );
 }
@@ -187,6 +242,7 @@ function ImageCarousel({ images }: { images: ImageItem[] }) {
 export function ReferenceImageList({
   referenceChunks,
   messageContent,
+  onOpenReference,
 }: IProps) {
   const { images, cited } = useMemo(() => {
     // The marker itself selects the chunk: plain-chat numeric markers index
@@ -225,7 +281,7 @@ export function ReferenceImageList({
     <>
       {imageCount > 0 && (
         <section className="@container w-full">
-          <ImageCarousel images={images} />
+          <ImageCarousel images={images} onOpenReference={onOpenReference} />
         </section>
       )}
       <ChunkReferenceImages chunks={cited} />

@@ -26,6 +26,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
 	"ragflow/internal/common"
@@ -556,11 +557,9 @@ func TestStartRunningLeavesTerminalDocumentUntouched(t *testing.T) {
 	}
 }
 
-// TestStartRunningFinalizesStoppingTask locks in the redelivery path: a
-// STOPPING task (cancelled after being nacked, before any worker ran it) is
-// moved to STOPPED by StartRunning, so the task reaches a terminal state and
-// a later re-parse can transition it back to CREATED.
-func TestStartRunningFinalizesStoppingTask(t *testing.T) {
+// TestTransitionTaskToRunningLeavesStoppingTask: a redelivered STOPPING task may
+// still have a running worker, so admission must not finalize it.
+func TestTransitionTaskToRunningLeavesStoppingTask(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
 	insertTestIngestionTask(t, "task-1", "user-1", "doc-1", "kb-1")
@@ -573,10 +572,38 @@ func TestStartRunningFinalizesStoppingTask(t *testing.T) {
 	ctx := t.Context()
 	task, err := svc.TransitionTaskToRunning(ctx, "task-1")
 	if err != nil {
-		t.Fatalf("StartRunning failed: %v", err)
+		t.Fatalf("TransitionTaskToRunning failed: %v", err)
 	}
-	if task.Status != common.STOPPED {
-		t.Fatalf("status = %q, want %q", task.Status, common.STOPPED)
+	if task.Status != common.STOPPING {
+		t.Fatalf("status = %q, want %q", task.Status, common.STOPPING)
+	}
+}
+
+// TestMarkTerminalRejectsReplacedRun: a re-parse reuses the task ID, so a worker
+// of the previous run must not settle the new run in any status.
+func TestMarkTerminalRejectsReplacedRun(t *testing.T) {
+	svc := NewIngestionTaskService()
+	for name, mark := range map[string]func(context.Context) error{
+		"completed": func(ctx context.Context) error { return svc.MarkCompleted(ctx, "task-1", "run-old") },
+		"failed":    func(ctx context.Context) error { return svc.MarkFailed(ctx, "task-1", "run-old", "boom") },
+		"stopped":   func(ctx context.Context) error { return svc.MarkStopped(ctx, "task-1", "run-old") },
+	} {
+		for _, status := range []string{common.CREATED, common.SCHEDULED, common.RUNNING, common.STOPPING, common.COMPLETED} {
+			t.Run(name+"/"+status, func(t *testing.T) {
+				setupTaskBoundToRun(t, status, "run-new")
+
+				if err := mark(t.Context()); !errors.Is(err, ErrTaskRunReplaced) {
+					t.Fatalf("error = %v, want ErrTaskRunReplaced", err)
+				}
+				task, err := svc.GetTask(t.Context(), "task-1")
+				if err != nil {
+					t.Fatalf("load task: %v", err)
+				}
+				if task.Status != status {
+					t.Fatalf("status = %q, want unchanged %q", task.Status, status)
+				}
+			})
+		}
 	}
 }
 
@@ -623,7 +650,7 @@ func TestIngestionTaskServiceMarkCompletedRejectsNonRunningTask(t *testing.T) {
 	ctx := t.Context()
 
 	svc := NewIngestionTaskService()
-	if err := svc.MarkCompleted(ctx, "task-1"); err == nil {
+	if err := svc.MarkCompleted(ctx, "task-1", ""); err == nil {
 		t.Fatal("expected MarkCompleted to reject non-running task")
 	}
 	task, err := dao.NewIngestionTaskDAO().GetByID(ctx, db, "task-1")
@@ -645,7 +672,7 @@ func TestIngestionTaskServiceMarkCompletedUpdatesTaskStatus(t *testing.T) {
 	ctx := t.Context()
 
 	svc := NewIngestionTaskService()
-	if err := svc.MarkCompleted(ctx, "task-1"); err != nil {
+	if err := svc.MarkCompleted(ctx, "task-1", ""); err != nil {
 		t.Fatalf("MarkCompleted failed: %v", err)
 	}
 	task, err := dao.NewIngestionTaskDAO().GetByID(ctx, db, "task-1")
@@ -667,7 +694,7 @@ func TestIngestionTaskServiceMarkFailedUpdatesTaskStatus(t *testing.T) {
 	ctx := t.Context()
 
 	svc := NewIngestionTaskService()
-	if err := svc.MarkFailed(ctx, "task-1", ""); err != nil {
+	if err := svc.MarkFailed(ctx, "task-1", "", ""); err != nil {
 		t.Fatalf("MarkFailed failed: %v", err)
 	}
 	task, err := dao.NewIngestionTaskDAO().GetByID(ctx, db, "task-1")
@@ -706,7 +733,7 @@ func TestIngestionTaskServiceMarkCompletedReturnsTaskIDInTransitionError(t *test
 	ctx := t.Context()
 
 	svc := NewIngestionTaskService()
-	err := svc.MarkCompleted(ctx, "task-1")
+	err := svc.MarkCompleted(ctx, "task-1", "")
 	var transitionErr *InvalidTaskTransitionError
 	if !errors.As(err, &transitionErr) {
 		t.Fatalf("expected InvalidTaskTransitionError, got %T", err)
@@ -1822,7 +1849,7 @@ func TestIngestionTaskServiceMarkStoppedTransitionsStoppingTask(t *testing.T) {
 	ctx := t.Context()
 
 	svc := NewIngestionTaskService()
-	if err := svc.MarkStopped(ctx, "task-1"); err != nil {
+	if err := svc.MarkStopped(ctx, "task-1", ""); err != nil {
 		t.Fatalf("MarkStopped failed: %v", err)
 	}
 
@@ -1846,7 +1873,7 @@ func TestIngestionTaskServiceMarkStoppedIdempotentOnAlreadyStopped(t *testing.T)
 
 	svc := NewIngestionTaskService()
 	ctx := t.Context()
-	if err := svc.MarkStopped(ctx, "task-1"); err != nil {
+	if err := svc.MarkStopped(ctx, "task-1", ""); err != nil {
 		t.Fatalf("MarkStopped on already STOPPED task should be idempotent, got: %v", err)
 	}
 }
@@ -1901,7 +1928,7 @@ func TestIngestionTaskServiceMarkFailedIdempotentOnAlreadyTerminal(t *testing.T)
 
 	svc := NewIngestionTaskService()
 	ctx := t.Context()
-	if err := svc.MarkFailed(ctx, "task-1", ""); err != nil {
+	if err := svc.MarkFailed(ctx, "task-1", "", ""); err != nil {
 		t.Fatalf("MarkFailed on already COMPLETED task should be idempotent, got: %v", err)
 	}
 }
@@ -1917,7 +1944,7 @@ func TestIngestionTaskServiceMarkCompletedIdempotentOnAlreadyTerminal(t *testing
 
 	ctx := t.Context()
 	svc := NewIngestionTaskService()
-	if err := svc.MarkCompleted(ctx, "task-1"); err != nil {
+	if err := svc.MarkCompleted(ctx, "task-1", ""); err != nil {
 		t.Fatalf("MarkCompleted on already FAILED task should be idempotent, got: %v", err)
 	}
 }
@@ -2307,11 +2334,9 @@ func TestIngestionTaskServiceOpensPreTerminalLogBeforePublish(t *testing.T) {
 	}
 }
 
-// TestIngestionTaskServiceStartRunningClosingStoppingTaskClosesPreTerminalLog locks
-// the workerless STOPPING finalize: MQ redelivery of a STOPPING task stops it
-// without ever running a terminal pipeline-log writer, so StartRunning must
-// close the row itself.
-func TestIngestionTaskServiceStartRunningClosingStoppingTaskClosesPreTerminalLog(t *testing.T) {
+// TestFinalizeStoppingTaskClosesPreTerminalLog: a workerless stop never runs a
+// terminal pipeline-log writer, so the finalize must close the row itself.
+func TestFinalizeStoppingTaskClosesPreTerminalLog(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
 	insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
@@ -2337,9 +2362,12 @@ func TestIngestionTaskServiceStartRunningClosingStoppingTaskClosesPreTerminalLog
 	}
 
 	svc := NewIngestionTaskService()
-	task, err := svc.TransitionTaskToRunning(t.Context(), "task-1")
+	if err := svc.FinalizeStoppingTask(t.Context(), "task-1"); err != nil {
+		t.Fatalf("FinalizeStoppingTask failed: %v", err)
+	}
+	task, err := svc.GetTask(t.Context(), "task-1")
 	if err != nil {
-		t.Fatalf("StartRunning failed: %v", err)
+		t.Fatalf("load task: %v", err)
 	}
 	if task.Status != common.STOPPED {
 		t.Fatalf("status = %q, want %q", task.Status, common.STOPPED)
@@ -2543,12 +2571,7 @@ func TestIngestionTaskServiceAdvanceRejectsMissingIdentity(t *testing.T) {
 func TestIngestionTaskServiceCleanupMissingRun(t *testing.T) {
 	for _, status := range []string{common.STOPPED, common.COMPLETED, common.FAILED, common.CREATED, common.SCHEDULED, common.RUNNING, common.STOPPING} {
 		t.Run(status, func(t *testing.T) {
-			db := setupServiceTestDB(t)
-			pushServiceDB(t, db)
-			insertTestIngestionTaskWithStatus(t, "task-1", "user-1", "doc-1", "kb-1", status)
-			if err := db.Model(&entity.IngestionTask{}).Where("id = ?", "task-1").Update("pipeline_log_id", "deleted-run").Error; err != nil {
-				t.Fatal(err)
-			}
+			db := setupTaskBoundToRun(t, status, "deleted-run")
 			svc := NewIngestionTaskService()
 			svc.purgeTaskState = func(context.Context, string) error { return nil }
 			terminal := common.IsTerminalTaskStatus(status)
@@ -2632,7 +2655,7 @@ func TestIngestionTaskServiceMarkFailedCarriesReason(t *testing.T) {
 	svc := NewIngestionTaskService()
 	svc.SetEventEmitter(emitter)
 	const reason = "boom: nil deref"
-	if err := svc.MarkFailed(ctx, "task-1", reason); err != nil {
+	if err := svc.MarkFailed(ctx, "task-1", "", reason); err != nil {
 		t.Fatalf("MarkFailed failed: %v", err)
 	}
 	// The emit is fire-and-forget: it runs on a detached goroutine, so wait for
@@ -2929,5 +2952,60 @@ func TestStopRunningTaskTreatsTerminalAsIdempotent(t *testing.T) {
 	}
 	if got == nil || got.Status != common.COMPLETED {
 		t.Fatalf("expected live COMPLETED task, got %+v", got)
+	}
+}
+
+func TestIngestionTaskServiceConcurrentEventWritesOnWALSQLite(t *testing.T) {
+	dsn := "file:" + t.TempDir() + "/events.db?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{TranslateError: true})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.SetMaxOpenConns(6)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	if err := db.AutoMigrate(&entity.IngestionTask{}, &entity.IngestionTaskLog{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	pushServiceDB(t, db)
+	if err := db.Create(&entity.IngestionTask{
+		ID: "task-conc", UserID: "user-1", DocumentID: "doc-conc", DatasetID: "kb-conc", Status: common.RUNNING,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewIngestionTaskService()
+	const writers = 8
+	const perWriter = 15
+	errCh := make(chan error, writers*perWriter*2)
+	var wg sync.WaitGroup
+	for w := 0; w < writers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < perWriter; i++ {
+				if err := svc.RecordLifecycle(t.Context(), "run-conc", "task-conc", "Parser", 1, "Parser Done"); err != nil {
+					errCh <- err
+				}
+				if err := svc.RecordMessage(t.Context(), "run-conc", "task-conc", "detail"); err != nil {
+					errCh <- err
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Errorf("concurrent event write failed: %v", err)
+	}
+	var count int64
+	if err := db.Model(&entity.IngestionTaskLog{}).Where("task_id = ?", "task-conc").Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != writers*perWriter*2 {
+		t.Fatalf("persisted event rows = %d, want %d", count, writers*perWriter*2)
 	}
 }

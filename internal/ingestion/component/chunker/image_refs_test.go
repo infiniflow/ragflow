@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"image/color"
 	"image/png"
 	"maps"
 	"reflect"
@@ -127,6 +128,26 @@ func TestGeneralNoUsableFiguresKeepsStandardChunks(t *testing.T) {
 	}
 }
 
+func checkChildMarkers(t *testing.T, ctx context.Context, store storage.Storage, id string, child int) {
+	t.Helper()
+	// The first two markers lie outside the text boxes, in the
+	// referenced figures. Each child must show only its own marker.
+	data, err := store.Get(ctx, "kb", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	marks := previewMarks(img)
+	for j, c := range []color.RGBA{{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}} {
+		if _, ok := marks[c]; ok != (j == child) {
+			t.Errorf("child %d marker %d present = %v", child, j, ok)
+		}
+	}
+}
+
 func TestImageReferencesCropAndParent(t *testing.T) {
 	ctx := withIngestionGlobals(t, "kb", "doc")
 	store := useImageStorage(t)
@@ -157,7 +178,7 @@ func TestImageReferencesCropAndParent(t *testing.T) {
 		"name": "sample.pdf", "file_type": "pdf", "bucket": "kb", "path": "sample.pdf",
 		"json": []map[string]any{
 			block("段 A😊", "text", 210, 228), block("段 B", "text", 300, 325),
-			block("段 C", "text", 400, 429), figureOne, figureTwo,
+			block("段 C", "text", 440, 480), figureOne, figureTwo,
 		},
 	}
 	for _, tc := range []struct {
@@ -323,6 +344,7 @@ func TestImageReferencesCropAndParent(t *testing.T) {
 					if got := strings.TrimSpace(toString(chunks[i]["context_below"])); got != want {
 						t.Errorf("child %d context = %q, want %q", i, got, want)
 					}
+					checkChildMarkers(t, ctx, store, chunks[i]["id"].(string), i)
 				}
 			}
 			if _, err := indexdoc.ProcessChunksForPipeline(chunks, "doc", "sample.pdf", time.Now()); err != nil {
@@ -429,7 +451,7 @@ func TestPDFImageChunkerOwnership(t *testing.T) {
 		{"Hierarchy", NewHierarchyTitleChunker, items, []int{2}},
 		{"Manual", NewManualChunker, items, []int{2}},
 		{"QA", NewQAChunker, qa, []int{2, 1}},
-		{"QA separate", NewQAChunker, []map[string]any{text("问题：如何配置？", 1), figure("图1", 1), text("回答：打开设置", 2), figure("图2", 2)}, []int{0, 0}},
+		{"QA separate", NewQAChunker, []map[string]any{text("问题：如何配置？", 1), figure("图1", 1), text("回答：打开设置", 2), figure("图2", 2)}, []int{1, 0}},
 		{"QA ambiguous", NewQAChunker, []map[string]any{text("Q1\tA1\nQ2\tA2", 1), figure("图1", 1)}, []int{0, 0, 0}},
 		{"One", NewOneChunker, pages, []int{3}},
 		{"One figures only", NewOneChunker, []map[string]any{figure("图1", 1), figure("图2", 2)}, []int{2}},

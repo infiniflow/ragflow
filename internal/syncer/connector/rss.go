@@ -380,7 +380,21 @@ type atomEntry struct {
 }
 
 type atomText struct {
-	Text string `xml:",innerxml"`
+	Type     string     `xml:"type,attr"`
+	InnerXML string     `xml:",innerxml"`
+	CharData string     `xml:",chardata"`
+	Children []struct{} `xml:",any"`
+}
+
+// value returns the content passed to htmlToText. Atom stores HTML as
+// character data, either with XML escapes or in CDATA sections. Decode that XML
+// layer first so htmlToText can remove the HTML tags before unescaping entities
+// in the HTML itself. Other types retain their inner XML.
+func (a atomText) value() string {
+	if (a.Type == "html" || a.Type == "text/html") && len(a.Children) == 0 {
+		return a.CharData
+	}
+	return a.InnerXML
 }
 
 type atomLink struct {
@@ -466,8 +480,8 @@ func parseAtomXML(decoder *xml.Decoder, start *xml.StartElement) ([]rssEntry, er
 			title:      htmlToText(item.Title),
 			author:     strings.TrimSpace(item.Author.Name),
 			categories: atomCategories(item.Categories),
-			content:    item.Content.Text,
-			summary:    item.Summary.Text,
+			content:    item.Content.value(),
+			summary:    item.Summary.value(),
 			updatedAt:  parseFeedTime(firstNonEmpty(item.Updated, item.Published)),
 		}
 		entries = append(entries, entry.withDefaults())

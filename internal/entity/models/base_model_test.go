@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -75,6 +76,46 @@ func TestBaseModelEndpointURLUsesConfiguredBase(t *testing.T) {
 	}
 	if userURL != "https://api.minimax.io/v1/text/chatcompletion_v2" {
 		t.Errorf("EndpointURL(user base)=%q, want the user base without a duplicated version", userURL)
+	}
+}
+
+// fetchModelList returns the entries of "data". A missing URL suffix, a refused
+// key and an answer without a list are errors.
+func TestFetchModelList(t *testing.T) {
+	cases := []struct {
+		name    string
+		suffix  string
+		status  int
+		answer  string
+		want    []string
+		wantErr string
+	}{
+		{"list", " /models/ ", http.StatusOK, `{"data":[{"id":"a"},{"id":"b"}]}`, []string{"a", "b"}, ""},
+		{"empty list", "models", http.StatusOK, `{"data":[]}`, nil, ""},
+		{"no suffix", " / ", http.StatusOK, `{"data":[]}`, nil, "test: models URL suffix is not configured"},
+		{"refused key", "models", http.StatusUnauthorized, `{"data":[]}`, nil, "status 401"},
+		{"no list", "models", http.StatusOK, `{"success":true}`, nil, "invalid models list format"},
+		{"no JSON", "models", http.StatusOK, `<html></html>`, nil, "failed to parse response"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := newStaticServer(t, "GET /models", tc.status, tc.answer)
+			base := &BaseModel{BaseURL: map[string]string{"default": server.URL}, URLSuffix: URLSuffix{Models: tc.suffix}, httpClient: server.Client()}
+			items, err := fetchModelList[ModelListItem](t.Context(), base, "test", &APIConfig{ApiKey: &testAPIKey})
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err=%v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			var got []string
+			for _, item := range items {
+				got = append(got, item.ID)
+			}
+			if err != nil || !slices.Equal(got, tc.want) {
+				t.Errorf("models=%v err=%v, want %v", got, err, tc.want)
+			}
+		})
 	}
 }
 
@@ -176,6 +217,24 @@ func TestBuildRequestBodyJSONMode(t *testing.T) {
 		body := buildRequestBody(cfg, "m", []Message{{Role: "user", Content: "x"}}, false)
 		if _, present := body["response_format"]; present {
 			t.Errorf("%s: response_format must stay absent, got %v", name, body["response_format"])
+		}
+	}
+}
+
+func TestBuildRequestBodyRepetitionPenalty(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		for _, penalty := range []float64{1, 1.2} {
+			body := buildRequestBody(&ChatConfig{RepetitionPenalty: &penalty}, "m", nil, stream)
+			if got := body["repetition_penalty"]; got != penalty {
+				t.Errorf("stream=%t: repetition_penalty = %v, want %v", stream, got, penalty)
+			}
+			if _, present := body["frequency_penalty"]; present {
+				t.Errorf("stream=%t: unexpected frequency_penalty in %v", stream, body)
+			}
+		}
+		body := buildRequestBody(&ChatConfig{}, "m", nil, stream)
+		if got, present := body["repetition_penalty"]; present {
+			t.Errorf("stream=%t: repetition_penalty = %v, want omitted", stream, got)
 		}
 	}
 }

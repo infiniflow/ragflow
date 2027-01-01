@@ -18,9 +18,6 @@ package models
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 )
@@ -40,14 +37,9 @@ type AMDTokenLabModel struct {
 
 // NewAMDTokenLabModel creates an AMD Token Lab driver.
 func NewAMDTokenLabModel(baseURL map[string]string, urlSuffix URLSuffix) *AMDTokenLabModel {
-	model := NewOpenAIAPICompatibleModel(baseURL, urlSuffix)
-	model.baseModel.AllowEmptyAPIKey = false
-	model.baseModel.requestHeaders = setAMDTokenLabSource
-	return &AMDTokenLabModel{OpenAIAPICompatibleModel: model}
-}
-
-func setAMDTokenLabSource(req *http.Request) {
-	req.Header.Set("X-Source", amdTokenLabSource)
+	return &AMDTokenLabModel{
+		OpenAIAPICompatibleModel: newAttributedCompatibleModel(baseURL, urlSuffix, "X-Source", amdTokenLabSource),
+	}
 }
 
 // Name returns the driver name.
@@ -60,18 +52,16 @@ func (m *AMDTokenLabModel) NewInstance(baseURL map[string]string) ModelDriver {
 	return NewAMDTokenLabModel(baseURL, m.baseModel.URLSuffix)
 }
 
-// amdModelList is the GET /models response of AMD Token Lab and Radeon Cloud,
+// amdModelEntry describes a model from AMD Token Lab and Radeon Cloud,
 // which expose the same API. Each entry's architecture lists the modalities
 // the model takes and returns.
-type amdModelList struct {
-	Data []struct {
-		ID            string `json:"id"`
-		ContextLength *int   `json:"context_length"`
-		Architecture  struct {
-			InputModalities  []string `json:"input_modalities"`
-			OutputModalities []string `json:"output_modalities"`
-		} `json:"architecture"`
-	} `json:"data"`
+type amdModelEntry struct {
+	ID            string `json:"id"`
+	ContextLength *int   `json:"context_length"`
+	Architecture  struct {
+		InputModalities  []string `json:"input_modalities"`
+		OutputModalities []string `json:"output_modalities"`
+	} `json:"architecture"`
 }
 
 // ListModels lists the models the API key can call. A model that returns text
@@ -84,27 +74,12 @@ func (m *AMDTokenLabModel) ListModels(ctx context.Context, apiConfig *APIConfig)
 // listAMDModels reads GET /models through base, so the request carries the
 // calling driver's headers, and keeps the models that answer with text.
 func listAMDModels(ctx context.Context, base *BaseModel, apiConfig *APIConfig) ([]ListModelResponse, error) {
-	if err := base.APIConfigCheck(apiConfig); err != nil {
-		return nil, err
-	}
-
-	url, err := base.EndpointURL(apiConfig, base.URLSuffix.Models)
+	inventory, err := fetchModelEntries[amdModelEntry](ctx, base, apiConfig, allowMissingModelData)
 	if err != nil {
 		return nil, err
 	}
-
-	body, err := base.doGetRequest(ctx, url, apiConfig, nonStreamCallTimeout)
-	if err != nil {
-		return nil, err
-	}
-
-	var list amdModelList
-	if err = json.Unmarshal(body, &list); err != nil {
-		return nil, fmt.Errorf("failed to parse response: %w", err)
-	}
-
-	models := make([]ListModelResponse, 0, len(list.Data))
-	for _, item := range list.Data {
+	models := make([]ListModelResponse, 0, len(inventory))
+	for _, item := range inventory {
 		name := strings.TrimSpace(item.ID)
 		if name == "" || !slices.Contains(item.Architecture.OutputModalities, "text") {
 			continue

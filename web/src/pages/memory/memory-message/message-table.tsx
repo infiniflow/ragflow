@@ -172,10 +172,12 @@ export function MemoryTable({
   const [logInfo, setLogInfo] = useState<ILogInfo>();
   const showLog = (row: Row<IMessageInfo>) => {
     const task = row.original.task;
+    const events = task.progress_events;
     const logDetail = {
       startTime: formatDate(task.create_time),
       status: getTaskStatus(task.progress),
-      details: task.progress_msg,
+      details: events?.length ? '' : task.progress_msg,
+      events: events?.length ? events : undefined,
     } as unknown as ILogInfo;
     setLogInfo(logDetail);
     setIsModalVisible(true);
@@ -256,10 +258,15 @@ export function MemoryTable({
         accessorKey: 'valid_at',
         header: () => <span>{t('memory.messages.validDate')}</span>,
         cell: ({ row }) => {
-          const value = row.getValue<string>('valid_at');
+          const value = row.original.valid_at;
+          const time = row.original.valid_at_time;
           return (
             <div className="text-sm ">
-              {value && value !== 'None' ? formatDate(value) : value}
+              {time != null
+                ? formatDate(time)
+                : value && value !== 'None'
+                  ? formatDate(value)
+                  : value}
             </div>
           );
         },
@@ -268,10 +275,15 @@ export function MemoryTable({
         accessorKey: 'forget_at',
         header: () => <span>{t('memory.messages.forgetAt')}</span>,
         cell: ({ row }) => {
-          const value = row.getValue<string>('forget_at');
+          const value = row.original.forget_at;
+          const time = row.original.forget_at_time;
           return (
             <div className="text-sm ">
-              {value && value !== 'None' ? formatDate(value) : value}
+              {time != null
+                ? formatDate(time)
+                : value && value !== 'None'
+                  ? formatDate(value)
+                  : value}
             </div>
           );
         },

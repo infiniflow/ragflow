@@ -52,6 +52,8 @@ func (p *Parser) parseDeepDocListCommands() (*Command, error) {
 		return p.parseDeepDocListWorkers()
 	case TokenDevices:
 		return p.parseDeepDocListDevices()
+	case TokenFeatures:
+		return p.parseDeepDocListFeatures()
 	default:
 		return nil, fmt.Errorf("unknown LIST target: %s", p.curToken.Value)
 	}
@@ -141,6 +143,18 @@ func (p *Parser) parseDeepDocListWorkers() (*Command, error) {
 func (p *Parser) parseDeepDocListDevices() (*Command, error) {
 	cmd := NewCommand("deepdoc_list_devices")
 	p.nextToken() // consume DEVICES
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return cmd, nil
+}
+
+// syntax: list features
+func (p *Parser) parseDeepDocListFeatures() (*Command, error) {
+	cmd := NewCommand("deepdoc_list_features")
+	p.nextToken() // consume FEATURES
 
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {
@@ -953,6 +967,8 @@ func (p *Parser) parseDeepDocLoadModel() (*Command, error) {
 		cmd.Params["model_type"] = "dla"
 	case TokenTable:
 		cmd.Params["model_type"] = "table"
+	case TokenVLM:
+		cmd.Params["model_type"] = "vlm"
 	default:
 		return nil, fmt.Errorf("unknown model type: %s", p.curToken.Value)
 	}
@@ -994,6 +1010,38 @@ func (p *Parser) parseDeepDocUnloadModel() (*Command, error) {
 
 	cmd := NewCommand("deepdoc_unload_model")
 	cmd.Params["model_instance"] = modelInstance
+
+	return cmd, nil
+}
+
+// syntax: infer vlm 'filename'
+func (p *Parser) parseDeepDocInfer() (*Command, error) {
+	p.nextToken() // consume INFER
+
+	cmd := NewCommand("deepdoc_infer_model")
+	switch p.curToken.Type {
+	case TokenDLA:
+		cmd.Params["model_type"] = "dla"
+	case TokenOCRDetect:
+		cmd.Params["model_type"] = "ocr-det"
+	case TokenOCRRecognition:
+		cmd.Params["model_type"] = "ocr-rec"
+	case TokenTable:
+		cmd.Params["model_type"] = "table"
+	case TokenVLM:
+		cmd.Params["model_type"] = "vlm"
+	default:
+		return nil, fmt.Errorf("unknown infer model type: %s", p.curToken.Value)
+	}
+	p.nextToken()
+
+	path, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken()
+
+	cmd.Params["path"] = path
 
 	return cmd, nil
 }

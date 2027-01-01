@@ -14,7 +14,8 @@
  *  limitations under the License.
  */
 
-import { embeddedToolName, isSubAgentRecord } from './perplexity-tool-name';
+import { get, isString } from 'lodash';
+import { embeddedToolName } from './perplexity-tool-name';
 import { agentToolFunctionName, goAgentToolNames } from './tinyfish-tool-name';
 
 export function createToolNameMatchers(aliases: readonly string[]) {
@@ -29,7 +30,10 @@ export function createToolNameMatchers(aliases: readonly string[]) {
 
   // BuildByName prefers a registered component over the function name.
   function isToolRecord(tool: unknown): boolean {
-    if (isSubAgentRecord(tool)) {
+    // Only a record whose component is Agent is a sub-Agent. A legacy record can
+    // be named "Agent" and still run the tool its function name selects.
+    const component: unknown = get(tool, 'component_name');
+    if (isString(component) && component.trim().toLowerCase() === 'agent') {
       return false;
     }
     const componentName = embeddedToolName(tool);

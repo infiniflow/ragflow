@@ -26,7 +26,7 @@ func TestRestoredLoopNumberConditions(t *testing.T) {
 	state := NewCanvasState("run", "session")
 	ctx := WithState(t.Context(), state)
 	data := []byte(`{"id":11099848653006015581,"ids":[9007199254740992,9007199254740993,11099848653006015581],"count":2}`)
-	if err := restoreLoopVariables(ctx, "loop", data); err != nil {
+	if err := restoreLoopOutputs(ctx, "loop", nil, data); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -50,6 +50,43 @@ func TestRestoredLoopNumberConditions(t *testing.T) {
 	id, _ := state.GetVar("loop@id")
 	if id != json.Number("11099848653006015581") {
 		t.Fatalf("condition mutated ID: %v (%T)", id, id)
+	}
+}
+
+func TestLoopScalarConditionsComparePreservedNumbersExactly(t *testing.T) {
+	id := json.Number("9007199254740993")
+	for _, tc := range []struct {
+		left  any
+		op    string
+		right any
+		want  bool
+	}{
+		{id, "=", float64(9007199254740992), false},
+		{id, "≠", json.Number("9007199254740992"), true},
+		{id, ">", " 9007199254740992 ", true},
+		{json.Number("-9007199254740993"), "<", int64(-9007199254740992), true},
+		{float64(9007199254740992), "≥", id, false},
+		{id, "≤", int64(9007199254740992), false},
+		{int64(9007199254740993), "=", id, true},
+		{id, "=", "9007199254740993", true},
+		{id, ">", "9007199254740992.5", true},
+		{json.Number("0.1"), "=", 0.1, true},
+		{id, "empty", nil, true},
+		{id, "not empty", nil, false},
+	} {
+		got, err := evaluateCondition(tc.left, tc.op, tc.right)
+		if err != nil || got != tc.want {
+			t.Errorf("%v %s %v = %v (%v), want %v", tc.left, tc.op, tc.right, got, err, tc.want)
+		}
+	}
+	for _, tc := range []struct{ left, right any }{
+		{json.Number("invalid"), id},
+		{id, "9007199254740993/1"},
+		{id, json.Number("1e400")},
+	} {
+		if _, err := evaluateCondition(tc.left, "=", tc.right); err == nil {
+			t.Errorf("%v = %v: expected invalid number error", tc.left, tc.right)
+		}
 	}
 }
 

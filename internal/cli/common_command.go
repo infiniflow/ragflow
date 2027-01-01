@@ -2350,6 +2350,10 @@ func (c *CLI) CommonListFeaturesCommand(commandCount int, cmd *Command) (Respons
 		baseURL := fmt.Sprintf("/system/features")
 		httpClient = c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer]
 		resp, err = httpClient.Request(commandCount, "GET", baseURL, httpClient.AuthKind(), nil, nil)
+	case DeepDocMode:
+		baseURL := fmt.Sprintf("/deepdoc/system/features")
+		httpClient = c.DeepDocServerClientMap[c.Config.DeepDocClientConfig.CurrentDeepDocServer]
+		resp, err = httpClient.Request(commandCount, "GET", baseURL, httpClient.AuthKind(), nil, nil)
 	default:
 		return nil, fmt.Errorf("invalid server type")
 	}

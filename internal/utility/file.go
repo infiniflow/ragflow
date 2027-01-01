@@ -123,7 +123,7 @@ func GetFileType(filename string) FileType {
 		return FileTypeXLS
 	case "xlsx":
 		return FileTypeXLSX
-	case "csv":
+	case "csv", "tsv":
 		return FileTypeCSV
 	case "doc":
 		return FileTypeDOC
@@ -146,7 +146,7 @@ func GetFileType(filename string) FileType {
 		return FileTypeJSON
 	case "eml", "msg":
 		return FileTypeEMAIL
-	case "da", "wave", "wav", "mp3", "aac", "flac", "ogg",
+	case "da", "wave", "wav", "mp3", "m4a", "aac", "flac", "ogg",
 		"aiff", "au", "midi", "wma", "ape", "alac", "wv", "opus":
 		return FileTypeAURAL
 	case "png", "jpg", "jpeg", "gif", "bmp":
@@ -216,7 +216,7 @@ func FilenameType(filename string) FileType {
 
 	docExtensions := []string{
 		"msg", "eml", "doc", "docx", "ppt", "pptx", "yml", "xml", "htm", "json", "jsonl", "ldjson",
-		"csv", "txt", "ini", "xls", "xlsx", "rtf", "hlp", "pages", "numbers", "key",
+		"csv", "tsv", "txt", "ini", "xls", "xlsx", "rtf", "hlp", "pages", "numbers", "key",
 		"md", "markdown", "mdx", "py", "js", "java", "c", "cpp", "h", "php", "go", "ts", "sh", "cs", "kt",
 		"html", "sql", "epub",
 	}
@@ -227,7 +227,7 @@ func FilenameType(filename string) FileType {
 	}
 
 	audioExtensions := []string{
-		"wav", "flac", "ape", "alac", "wv", "mp3", "aac", "ogg", "vorbis", "opus",
+		"wav", "flac", "ape", "alac", "wv", "mp3", "m4a", "aac", "ogg", "vorbis", "opus",
 	}
 	for _, ext := range audioExtensions {
 		if strings.HasSuffix(normalized, "."+ext) {
@@ -370,6 +370,7 @@ var CONTENT_TYPE_MAP = map[string]string{
 	"doc":  "application/msword",
 	"pdf":  "application/pdf",
 	"csv":  "text/csv",
+	"tsv":  "text/tab-separated-values",
 	"xls":  "application/vnd.ms-excel",
 	"xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 	// Text/code
@@ -410,6 +411,8 @@ var CONTENT_TYPE_MAP = map[string]string{
 	// PPTX
 	"ppt":  "application/vnd.ms-powerpoint",
 	"pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+	// Audio formats
+	"m4a": "audio/mp4",
 	// Video formats
 	"mp4":  "video/mp4",
 	"mov":  "video/quicktime",

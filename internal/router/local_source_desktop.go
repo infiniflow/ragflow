@@ -32,8 +32,13 @@ func registerLocalSourceRoutes(v1 *gin.RouterGroup, datasets *gin.RouterGroup) {
 	h := handler.NewLocalSourceHandler()
 	datasets.POST("/:dataset_id/local-source", h.Create)
 	datasets.GET("/:dataset_id/local-source", h.Get)
+	datasets.PUT("/:dataset_id/local-source", h.Update)
 	datasets.POST("/:dataset_id/local-source/scan", h.Scan)
+	datasets.POST("/:dataset_id/local-source/rebuild", h.Rebuild)
 	datasets.DELETE("/:dataset_id/local-source", h.Delete)
+
+	// Pre-index folder preview: same walk/ignore/sniff rules, no writes.
+	v1.POST("/system/local-source/preview", h.Preview)
 
 	// The native folder dialog runs in this process, on the machine that owns
 	// the disk. It is a system route rather than a dataset one because the
@@ -48,4 +53,8 @@ func registerLocalSourceRoutes(v1 *gin.RouterGroup, datasets *gin.RouterGroup) {
 	settings := handler.NewDesktopSettingsHandler()
 	v1.GET("/system/desktop-settings", settings.Get)
 	v1.PUT("/system/desktop-settings", settings.Update)
+
+	// The window shell asks for a graceful shutdown (checkpoint + flush) over
+	// loopback HTTP before falling back to signals or SIGKILL.
+	v1.POST("/system/desktop-shutdown", handler.ShutdownDesktop)
 }

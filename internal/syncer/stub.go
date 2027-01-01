@@ -30,8 +30,8 @@ import (
 
 func recordTaskEvent(string, int, string, string) {}
 
-func SetupEERouter(engine *gin.Engine, service *Service) http.Handler { return engine }
+func SetupEERouter(engine *gin.Engine, _ *Service) http.Handler { return engine }
 
-func prepareSyncIdentity(ctx context.Context, _ dao.SyncTaskContext, _ syncerconnector.Connector) (context.Context, error) {
-	return ctx, nil
+func prepareSyncIdentity(ctx context.Context, taskContext dao.SyncTaskContext, connector syncerconnector.Connector) (context.Context, error) {
+	return prepareLocalSyncIdentity(ctx, taskContext, connector)
 }

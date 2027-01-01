@@ -264,6 +264,7 @@ export function adaptKnowledgeGraphToForceGraph(
         from: relation.from,
         to: relation.to,
         type: relation.type ?? '',
+        source_chunk_ids: relation.source_chunk_ids,
       })),
   };
 }
