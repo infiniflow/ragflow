@@ -150,6 +150,7 @@ export enum LLMFactory {
   Lunomi = 'Lunomi',
   RuAPI = 'RuAPI',
   Vuto = 'Vuto',
+  Voight = 'Voight',
   Infer = 'Infer',
   AMDTokenLab = 'AMD Token Lab',
   BF16 = 'BF16',
@@ -285,6 +286,7 @@ export const IconMap = {
   [LLMFactory.Lunomi]: 'lunomi',
   [LLMFactory.RuAPI]: 'ruapi',
   [LLMFactory.Vuto]: 'vuto',
+  [LLMFactory.Voight]: 'voight',
   [LLMFactory.Infer]: 'infer',
   [LLMFactory.AMDTokenLab]: 'amd-tokenlab',
   [LLMFactory.BF16]: 'bf16',
@@ -368,6 +370,7 @@ export const APIMapUrl = {
   [LLMFactory.Lunomi]: 'https://lunomi.io/keys',
   [LLMFactory.RuAPI]: 'https://www.ruapi.ai/register?lng=en&utm_source=ragflow',
   [LLMFactory.Vuto]: 'https://vuto.ai/console/keys',
+  [LLMFactory.Voight]: 'https://dashboard.voight.xyz/keys',
   [LLMFactory.Infer]: 'https://infer.flow7.org/app#/keys',
   [LLMFactory.AMDTokenLab]: 'https://notebooks.amd.com/tokenlab',
   [LLMFactory.RadeonCloud]:
