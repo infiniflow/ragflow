@@ -50,15 +50,13 @@ func (p *wikiPipeline) runVersionedMap() error {
 		return err
 	}
 	llmFingerprint := wikiMapHash(p.llmID)
-	activeKeyParts := []string{
+	// One active state holds the latest successfully stored plan regardless of
+	// the page scope. The snapshot records the scope that materialized it, so a
+	// scope round trip cannot reuse a stale plan from an earlier compile.
+	p.activeStateKey = wikiMapHash(strings.Join([]string{
 		p.tenantID, p.datasetID, p.docID, templateFingerprint, llmFingerprint,
 		wikiMapActiveStateSchemaVersion, "active",
-	}
-	if p.pageSelection.restricted() {
-		// The active state stores the plan, which the page scope changes.
-		activeKeyParts = append(activeKeyParts, string(p.pageSelection.scope))
-	}
-	p.activeStateKey = wikiMapHash(strings.Join(activeKeyParts, "\x00"))
+	}, "\x00"))
 	p.previousActiveState = wikiMapActiveSnapshot{Chunks: map[string]wikiMapActiveChunk{}}
 	if activeStore, ok := p.deps.WikiMapVersions.(common.WikiMapActiveStateStore); ok {
 		payload, err := activeStore.GetWikiMapActiveState(p.ctx, p.tenantID, p.datasetID, p.activeStateKey)
@@ -211,7 +209,10 @@ func (p *wikiPipeline) runVersionedMap() error {
 		}
 	}
 	p.mapExtracts = append(p.mapExtracts, uncachedExtracts...)
-	p.nextActiveState = wikiMapActiveSnapshot{Chunks: make(map[string]wikiMapActiveChunk, len(versions))}
+	p.nextActiveState = wikiMapActiveSnapshot{
+		Chunks:    make(map[string]wikiMapActiveChunk, len(versions)),
+		PageScope: p.materializedPageScope(),
+	}
 	currentChunkIDs := make(map[string]struct{}, len(versions))
 	for _, version := range versions {
 		currentChunkIDs[version.chunk.ID] = struct{}{}

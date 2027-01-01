@@ -65,15 +65,24 @@ func (c *pageScopeChat) Chat(_ context.Context, req common.ChatRequest) (*common
 
 func runPageScope(t *testing.T, chat common.ChatInvoker, store common.WikiMapVersionStore, plan bool, cfg map[string]any) (common.Outputs, error) {
 	t.Helper()
+	return runPageScopeWithChunks(t, chat, store, plan, cfg, []common.Chunk{{ID: "c1", Text: "Acme accepts returns."}}, false)
+}
+
+func runPageScopeWithChunks(t *testing.T, chat common.ChatInvoker, store common.WikiMapVersionStore, plan bool, cfg map[string]any, chunks []common.Chunk, incremental bool) (common.Outputs, error) {
+	t.Helper()
 	param := common.Param{}.Defaults()
 	param.TemplateID, param.LLMID, param.Language = "tpl-1", "llm-1", "English"
 	param.Plan = plan
 	param.TemplateConfig = cfg
+	variant := map[string]any{}
+	if incremental {
+		variant["wiki_incremental"] = true
+	}
 	return Run(t.Context(), common.Deps{
 		ModelContextLen: common.DefaultLLMContextLength,
 		TenantID:        "tenant-1", DatasetID: "kb-1",
 		Chat: chat, Embed: staticWikiEmbedder{}, WikiMapVersions: store,
-	}, param, common.Inputs{DocID: "doc-1", Chunks: []common.Chunk{{ID: "c1", Text: "Acme accepts returns."}}})
+	}, param, common.Inputs{DocID: "doc-1", Chunks: chunks, VariantSpecific: variant})
 }
 
 func plannedSlugs(t *testing.T, out common.Outputs) []string {
@@ -164,8 +173,78 @@ func TestWikiPageScopeChangeReusesMapExtracts(t *testing.T) {
 	if calls := chat.mapCalls.Load(); calls != 1 {
 		t.Fatalf("MAP calls = %d, want 1", calls)
 	}
-	if len(stateKeys) != 3 {
-		t.Fatalf("active state keys = %d, want one per scope", len(stateKeys))
+	if len(stateKeys) != 1 {
+		t.Fatalf("active state keys = %d, want one shared latest snapshot", len(stateKeys))
+	}
+}
+
+func TestWikiPageScopeRoundTripRegeneratesStalePagesAndReusesMap(t *testing.T) {
+	chat := &pageScopeChat{}
+	store := &claimGuidanceCacheStore{
+		memoryWikiMapVersionStore: memoryWikiMapVersionStore{payloads: map[string][]byte{}},
+		activeStates:              map[string][]byte{},
+	}
+	chunks := []common.Chunk{
+		{ID: "c1", Text: "Acme accepts returns."},
+		{ID: "c2", Text: "Warehouse note."},
+	}
+	run := func(scope string, current []common.Chunk) common.Outputs {
+		t.Helper()
+		out, err := runPageScopeWithChunks(t, chat, store, false, brandWikiConfig(scope, "brand"), current, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, state := range out.WikiActiveStates {
+			if err := store.PutWikiMapActiveState(t.Context(), state); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return out
+	}
+	wantAll := []string{"concept/return-period", "entity/brand/acme", "entity/brand/globex", "entity/other/depot-7"}
+	wantEntities := []string{"entity/brand/acme", "entity/brand/globex", "entity/other/depot-7"}
+
+	first := run("all", chunks)
+	if got := plannedSlugs(t, first); !slices.Equal(got, wantAll) {
+		t.Fatalf("all pages = %v, want %v", got, wantAll)
+	}
+	if got := first.AffectedPageSlugs; !slices.Equal(got, wantAll) {
+		t.Fatalf("initial affected pages = %v, want %v", got, wantAll)
+	}
+	if calls := chat.mapCalls.Load(); calls != 1 {
+		t.Fatalf("MAP calls after initial all compile = %d, want 1", calls)
+	}
+
+	narrowed := run("entities", chunks)
+	if got := plannedSlugs(t, narrowed); !slices.Equal(got, wantEntities) {
+		t.Fatalf("entity pages = %v, want %v", got, wantEntities)
+	}
+	if got, want := narrowed.RemovedPageSlugs, []string{"concept/return-period"}; !slices.Equal(got, want) {
+		t.Fatalf("removed slugs after narrowing = %v, want %v", got, want)
+	}
+	if got := narrowed.AffectedPageSlugs; !slices.Equal(got, wantAll) {
+		t.Fatalf("scope narrowing affected pages = %v, want %v", got, wantAll)
+	}
+	if calls := chat.mapCalls.Load(); calls != 1 {
+		t.Fatalf("MAP calls after narrowing scope = %d, want 1", calls)
+	}
+
+	edited := []common.Chunk{chunks[0], {ID: "c2", Text: "Warehouse is closed on holidays."}}
+	restored := run("all", edited)
+	if got := plannedSlugs(t, restored); !slices.Equal(got, wantAll) {
+		t.Fatalf("pages after returning to all = %v, want %v", got, wantAll)
+	}
+	if got := restored.AffectedPageSlugs; !slices.Equal(got, wantAll) {
+		t.Fatalf("scope restoration affected pages = %v, want %v", got, wantAll)
+	}
+	if len(restored.RemovedPageSlugs) != 0 {
+		t.Fatalf("scope restoration removed pages = %v, want none", restored.RemovedPageSlugs)
+	}
+	if calls := chat.mapCalls.Load(); calls != 2 {
+		t.Fatalf("MAP calls after unrelated chunk edit = %d, want 2 (only edited chunk remapped)", calls)
+	}
+	if len(store.activeStates) != 1 {
+		t.Fatalf("persisted active snapshots = %d, want one latest snapshot", len(store.activeStates))
 	}
 }
 

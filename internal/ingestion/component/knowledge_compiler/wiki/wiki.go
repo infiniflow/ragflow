@@ -96,8 +96,9 @@ type wikiExtract struct {
 }
 
 type wikiMapActiveSnapshot struct {
-	Chunks map[string]wikiMapActiveChunk `json:"chunks"`
-	Plan   []wikiPlanPage                `json:"plan"`
+	Chunks    map[string]wikiMapActiveChunk `json:"chunks"`
+	Plan      []wikiPlanPage                `json:"plan"`
+	PageScope common.WikiPageScope          `json:"page_scope,omitempty"`
 }
 
 type wikiMapActiveChunk struct {

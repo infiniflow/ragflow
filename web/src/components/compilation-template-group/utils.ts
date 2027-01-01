@@ -78,11 +78,26 @@ export const ConfigPassthroughKeys: string[] = ['guideline', 'base_uri'];
 export const isConfigPassthroughKey = (key: string) =>
   ConfigPassthroughKeys.includes(key);
 
+const normalizePageScope = (value: string): string => {
+  const normalized = value.trim().toLowerCase();
+  if (normalized === '') {
+    return WikiPageScope.All;
+  }
+  switch (normalized) {
+    case WikiPageScope.All:
+    case WikiPageScope.Entities:
+    case WikiPageScope.ConfiguredEntities:
+      return normalized;
+    default:
+      return value;
+  }
+};
+
 const pickPageScope = (
   config?: ICompilationTemplateConfig,
 ): Record<string, string> =>
   typeof config?.page_scope === 'string'
-    ? { page_scope: config.page_scope }
+    ? { page_scope: normalizePageScope(config.page_scope) }
     : {};
 
 export const createEmptyField = (keys: string[]) =>

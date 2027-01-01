@@ -578,15 +578,20 @@ func ValidateTemplatePayload(req map[string]interface{}, requireAll bool) error 
 				return err
 			}
 		}
-		if configMap["kind"] == "wiki" || req["kind"] == "wiki" {
-			scope, err := kccommon.ParseWikiPageScope(configMap)
-			if err != nil {
-				return err
-			}
-			if scope == kccommon.WikiPageScopeConfiguredEntities {
-				sec, _ := configMap["entity"].(map[string]interface{})
-				if fields, _ := sec["fields"].([]interface{}); len(fields) == 0 {
-					return errors.New("wiki page scope configured_entities requires at least one entity type")
+		configKind := strings.ToLower(strings.TrimSpace(yamlStr(configMap["kind"])))
+		requestKind := strings.ToLower(strings.TrimSpace(yamlStr(req["kind"])))
+		if configKind == "wiki" || requestKind == "wiki" {
+			mode := strings.ToLower(strings.TrimSpace(yamlStr(configMap["mode"])))
+			if mode == "" || mode == "entity" {
+				scope, err := kccommon.ParseWikiPageScope(configMap)
+				if err != nil {
+					return err
+				}
+				if scope == kccommon.WikiPageScopeConfiguredEntities {
+					sec, _ := configMap["entity"].(map[string]interface{})
+					if fields, _ := sec["fields"].([]interface{}); len(fields) == 0 {
+						return errors.New("wiki page scope configured_entities requires at least one entity type")
+					}
 				}
 			}
 			for _, group := range []string{"claim", "concept"} {

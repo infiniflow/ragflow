@@ -238,4 +238,46 @@ describe('wiki page scope', () => {
 
     expect(form.templates[0].config.page_scope).toBe('entities');
   });
+
+  it.each([
+    ['', 'all'],
+    [' Entities ', 'entities'],
+    [' CONFIGURED_ENTITIES ', 'configured_entities'],
+    [' ALL ', 'all'],
+  ])(
+    'normalizes accepted stored scope %j to %s when loading the form',
+    (raw, normalized) => {
+      const form = transformDetailToForm(
+        wikiTemplate({ mode: 'entity', page_scope: raw }),
+      );
+
+      expect(form.config.page_scope).toBe(normalized);
+      expect(transformTemplateToPayload(form).config.page_scope).toBe(
+        normalized === 'all' ? undefined : normalized,
+      );
+    },
+  );
+
+  it('normalizes accepted builtin scope when loading a locked template', () => {
+    for (const [raw, normalized] of [
+      ['', 'all'],
+      [' Entities ', 'entities'],
+      [' Configured_Entities ', 'configured_entities'],
+    ]) {
+      const form = buildFormFromLockedTemplate({
+        ...wikiTemplate({ mode: 'entity', page_scope: raw }),
+        display_name: 'Wiki',
+      });
+
+      expect(form.templates[0].config.page_scope).toBe(normalized);
+    }
+  });
+
+  it('preserves an unknown scope for the backend to reject', () => {
+    const form = transformDetailToForm(
+      wikiTemplate({ mode: 'entity', page_scope: ' Brands ' }),
+    );
+
+    expect(form.config.page_scope).toBe(' Brands ');
+  });
 });

@@ -59,6 +59,21 @@ func (p *wikiPipeline) addAffectedExtractTerms(extract wikiExtract) {
 	}
 }
 
+func (p *wikiPipeline) materializedPageScope() common.WikiPageScope {
+	if p.pageSelection.scope == "" {
+		return common.WikiPageScopeAll
+	}
+	return p.pageSelection.scope
+}
+
+func (p *wikiPipeline) pageScopeChanged() bool {
+	previous := p.previousActiveState.PageScope
+	if previous == "" {
+		previous = common.WikiPageScopeAll
+	}
+	return previous != p.materializedPageScope()
+}
+
 func (p *wikiPipeline) selectAffectedPages(current []wikiPlanPage) {
 	if p.affectedPageSlugs == nil {
 		p.affectedPageSlugs = make(map[string]struct{})
@@ -71,14 +86,15 @@ func (p *wikiPipeline) selectAffectedPages(current []wikiPlanPage) {
 		}
 		return
 	}
-	if !p.mapChanged {
+	scopeChanged := p.pageScopeChanged()
+	if !p.mapChanged && !scopeChanged {
 		return
 	}
 	previousBySlug := planPagesBySlug(p.previousActiveState.Plan)
 	currentBySlug := planPagesBySlug(current)
 	for slug, page := range currentBySlug {
 		previous, existed := previousBySlug[slug]
-		if !existed || planPageSignature(previous) != planPageSignature(page) || p.pageTouchesAffectedTerms(page) {
+		if scopeChanged || !existed || planPageSignature(previous) != planPageSignature(page) || p.pageTouchesAffectedTerms(page) {
 			p.affectedPageSlugs[slug] = struct{}{}
 		}
 	}
