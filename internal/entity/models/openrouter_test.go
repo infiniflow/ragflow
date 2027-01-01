@@ -75,6 +75,51 @@ func newOpenRouterForTest(baseURL string) *OpenRouterModel {
 	)
 }
 
+func TestOpenRouterListModelsEmbeddingDiscovery(t *testing.T) {
+	withSSRFBypass(t)
+	srv := newOpenRouterServer(t, "/api/v1/models", func(t *testing.T, r *http.Request, _ map[string]interface{}, w http.ResponseWriter) {
+		if r.Method != http.MethodGet {
+			t.Errorf("method=%s, want GET", r.Method)
+		}
+		if got := r.URL.Query().Get("output_modalities"); got != "text,embeddings,decisions" {
+			t.Errorf("output_modalities=%q, want text,embeddings,decisions", got)
+		}
+		_, _ = io.WriteString(w, `{"data":[
+			{"id":"example/chat","architecture":{"output_modalities":["text"]}},
+			{"id":"mongodb/voyage-4","context_length":32000,"architecture":{"output_modalities":["embeddings"]}},
+			{"id":"levanto/sage2","architecture":{"output_modalities":["decisions"]}},
+			{"id":"example/router","architecture":{"output_modalities":["text","decisions"]}},
+			{"id":"example/text-embedding-3"}
+		]}`)
+	})
+	defer srv.Close()
+
+	driver := newOpenRouterForTest(srv.URL + "/api/v1")
+	listed, err := driver.ListModels(t.Context(), &APIConfig{ApiKey: new("test-key")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{
+		"example/chat":             {"chat"},
+		"mongodb/voyage-4":         {"embedding"},
+		"levanto/sage2":            {"decision"},
+		"example/router":           {"chat", "decision"},
+		"example/text-embedding-3": {"embedding"},
+	}
+	for _, model := range listed {
+		if !reflect.DeepEqual(model.ModelTypes, want[model.Name]) {
+			t.Errorf("%s types=%v, want %v", model.Name, model.ModelTypes, want[model.Name])
+		}
+		if model.Name == "mongodb/voyage-4" && (model.ContextLength == nil || *model.ContextLength != 32000) {
+			t.Errorf("%s lost its context length", model.Name)
+		}
+		delete(want, model.Name)
+	}
+	if len(want) != 0 {
+		t.Errorf("missing models: %v", want)
+	}
+}
+
 func TestOpenRouterReasoningConfigPreservesThinkingChoice(t *testing.T) {
 	for _, tc := range []struct {
 		name string
