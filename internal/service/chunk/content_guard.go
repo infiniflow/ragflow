@@ -139,5 +139,7 @@ func shortImageSource(source string) string {
 	if len(source) <= maxReportedImageSource {
 		return source
 	}
-	return source[:maxReportedImageSource] + "…"
+	// Drop the character the cut splits: a URL can have non-ASCII path
+	// segments, and the rejection message has to stay valid UTF-8.
+	return strings.ToValidUTF8(source[:maxReportedImageSource], "") + "…"
 }

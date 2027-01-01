@@ -20,6 +20,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -86,6 +87,27 @@ func TestValidateEditedContentTruncatesLongSource(t *testing.T) {
 	}
 	if len(err.Error()) > maxReportedImageSource+200 {
 		t.Fatalf("error message is %d bytes, want the source truncated", len(err.Error()))
+	}
+}
+
+// A long image URL with non-ASCII path segments must be cut between
+// characters, so the rejection message stays valid UTF-8.
+func TestValidateEditedContentTruncatesSourceOnCharacterBoundary(t *testing.T) {
+	// The 20-byte prefix puts byte 96 inside a 3-byte character.
+	uri := "https://example.com/" + strings.Repeat("图", 60) + ".png"
+	err := validateEditedContent("", "![x]("+uri+")")
+	if err == nil {
+		t.Fatal("an external image must be rejected")
+	}
+	if !utf8.ValidString(err.Error()) {
+		t.Fatalf("rejection message is not valid UTF-8: %q", err.Error())
+	}
+	if got := shortImageSource(uri); got != "https://example.com/"+strings.Repeat("图", 25)+"…" {
+		t.Fatalf("shortImageSource = %q", got)
+	}
+	ascii := "https://example.com/" + strings.Repeat("a", 200)
+	if got := shortImageSource(ascii); got != ascii[:maxReportedImageSource]+"…" {
+		t.Fatalf("ASCII cut changed: %q", got)
 	}
 }
 
