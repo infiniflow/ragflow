@@ -47,14 +47,13 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	if req.Question == "" {
 		return nil, fmt.Errorf("question is required")
 	}
-	if len(req.DatasetIDs) == 0 {
-		return nil, fmt.Errorf("dataset_ids is required")
+	if req.DatasetIDs != nil && len(req.DatasetIDs) == 0 {
+		return nil, common.NewCodedError(common.CodeArgumentError, "dataset_ids array cannot be empty")
 	}
 	if err := service.ValidateKnowledgeCompilationScope(req.KnowledgeCompilationScope); err != nil {
 		return nil, err
 	}
 	userID := permission.UserIDFromContext(ctx)
-	common.Info("SearchDatasets started", zap.String("userID", userID), zap.Any("datasets", req.DatasetIDs), zap.String("question", req.Question))
 
 	page := common.DefaultPage
 	if req.Page != nil {
@@ -99,7 +98,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	}
 	searchID := ""
 	if req.SearchID != nil {
-		searchID = *req.SearchID
+		searchID = strings.TrimSpace(*req.SearchID)
 	}
 	rerankID := ""
 	if req.RerankID != nil {
@@ -107,7 +106,6 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	}
 
 	question := req.Question
-	datasetIDs := req.DatasetIDs
 	metadataFilter := req.MetadataFilter
 	if req.MetadataCondition != nil {
 		manual := make([]interface{}, 0)
@@ -121,11 +119,40 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		metadataFilter = map[string]interface{}{"method": "manual", "logic": req.MetadataCondition["logic"], "manual": manual}
 	}
 	crossLanguages := req.CrossLanguages
-	documentIDs := req.DocumentIDs
-	if documentIDs == nil {
-		documentIDs = req.DocIDs
+	executionCtx := ctx
+	var searchDetail, searchConfig map[string]any
+	if searchID != "" {
+		if d.searchService == nil {
+			common.Warn("Search service is not initialized for search_id", zap.String("searchID", searchID))
+			return nil, fmt.Errorf("invalid search_id")
+		}
+		var err error
+		executionCtx, searchDetail, err = d.searchService.ResolveExecution(ctx, searchID)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			var coded *common.CodedError
+			if errors.As(err, &coded) {
+				return nil, err
+			}
+			if permissionresponse.IsPermissionError(err) {
+				return nil, err
+			}
+			common.Warn("Invalid search_id", zap.String("searchID", searchID), zap.Error(err))
+			return nil, fmt.Errorf("invalid search_id")
+		}
+		searchConfig, _ = searchDetail["search_config"].(map[string]any)
+		if searchConfig == nil {
+			return nil, fmt.Errorf("invalid search_id")
+		}
+	}
+	datasetIDs, documentIDs := req.ResolveSearchScope(searchConfig)
+	if len(datasetIDs) == 0 {
+		return nil, common.NewCodedError(common.CodeArgumentError, "dataset_ids is required")
 	}
 
+	common.Info("SearchDatasets started", zap.String("userID", userID), zap.Any("datasets", datasetIDs), zap.String("question", req.Question))
 	modelFactory := service.NewModelFactory()
 
 	// Access check for all datasets in one batch, preserving request order and
@@ -157,86 +184,59 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		return nil, err
 	}
 
+	// Keep dataset authorization in the caller context before switching to the saved search.
+	ctx = executionCtx
+
 	// Override request fields with values from saved search config
 	var chatID string
 	rerankCtx := permission.WithTenantID(ctx, tenantIDs[0])
 	rerankFailoverTenantID := tenantIDs[0]
-	if searchID != "" {
-		if d.searchService == nil {
-			common.Warn("Search service is not initialized for search_id", zap.String("searchID", searchID))
-			return nil, fmt.Errorf("invalid search_id")
+	if searchConfig != nil {
+		rerankCandidatesCount = 100
+		if scMetadataFilter, ok := searchConfig["meta_data_filter"].(map[string]interface{}); ok {
+			metadataFilter = scMetadataFilter
 		}
-		executionCtx, searchDetail, err := d.searchService.ResolveExecution(ctx, searchID)
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			var coded *common.CodedError
-			if errors.As(err, &coded) {
-				return nil, err
-			}
-			if permissionresponse.IsPermissionError(err) {
-				return nil, err
-			}
-			common.Warn("Invalid search_id", zap.String("searchID", searchID), zap.Error(err))
-			return nil, fmt.Errorf("invalid search_id")
+		if scST, ok := searchConfig["similarity_threshold"].(float64); ok {
+			similarityThreshold = scST
 		}
-		ctx = executionCtx
-		rerankCtx = permission.WithTenantID(ctx, tenantIDs[0])
-		if searchDetail == nil || len(searchDetail) == 0 {
-			common.Warn("Invalid search_id", zap.String("searchID", searchID))
-			return nil, fmt.Errorf("invalid search_id")
+		if scVSW, ok := searchConfig["vector_similarity_weight"].(float64); ok {
+			vectorSimilarityWeight = scVSW
 		}
-		if searchConfig, ok := searchDetail["search_config"].(map[string]interface{}); ok && searchConfig != nil {
-			rerankCandidatesCount = 100
-			if scMetadataFilter, ok := searchConfig["meta_data_filter"].(map[string]interface{}); ok {
-				metadataFilter = scMetadataFilter
+		if scTopK, ok := searchConfig["top_k"].(float64); ok {
+			knnTopK = int(scTopK)
+			if knnTopK < 1 {
+				knnTopK = 1
+			} else if knnTopK > 2048 {
+				knnTopK = 2048
 			}
-			if scST, ok := searchConfig["similarity_threshold"].(float64); ok {
-				similarityThreshold = scST
-			}
-			if scVSW, ok := searchConfig["vector_similarity_weight"].(float64); ok {
-				vectorSimilarityWeight = scVSW
-			}
-			if scTopK, ok := searchConfig["top_k"].(float64); ok {
-				knnTopK = int(scTopK)
-				if knnTopK < 1 {
-					knnTopK = 1
-				} else if knnTopK > 2048 {
-					knnTopK = 2048
+		}
+		if scRerankCandidatesCount, ok := common.GetInt(searchConfig["rerank_candidates_count"]); ok {
+			rerankCandidatesCount = scRerankCandidatesCount
+		}
+		if scLangs, ok := searchConfig["cross_languages"].([]interface{}); ok {
+			crossLanguages = make([]string, len(scLangs))
+			for i, l := range scLangs {
+				if s, ok := l.(string); ok {
+					crossLanguages[i] = s
 				}
 			}
-			if scRerankCandidatesCount, ok := common.GetInt(searchConfig["rerank_candidates_count"]); ok {
-				rerankCandidatesCount = scRerankCandidatesCount
-			}
-			if scLangs, ok := searchConfig["cross_languages"].([]interface{}); ok {
-				crossLanguages = make([]string, len(scLangs))
-				for i, l := range scLangs {
-					if s, ok := l.(string); ok {
-						crossLanguages[i] = s
-					}
-				}
-			}
-			if scKeyword, ok := searchConfig["keyword"].(bool); ok {
-				keyword = scKeyword
-			}
-			if scRerankID, ok := searchConfig["rerank_id"].(string); ok {
-				rerankID = scRerankID
-				if rerankID != "" {
-					searchTenantID, _ := searchDetail["tenant_id"].(string)
-					searchTenantID = strings.TrimSpace(searchTenantID)
-					if searchTenantID == "" {
-						return nil, fmt.Errorf("search %s has no tenant", searchID)
-					}
-					rerankCtx = permission.WithIdentity(ctx, userID, searchTenantID)
-					rerankFailoverTenantID = searchTenantID
-				}
-			}
-			chatID, _ = searchConfig["chat_id"].(string)
-		} else {
-			common.Warn("Invalid search_id: search_config missing or invalid", zap.String("searchID", searchID))
-			return nil, fmt.Errorf("invalid search_id")
 		}
+		if scKeyword, ok := searchConfig["keyword"].(bool); ok {
+			keyword = scKeyword
+		}
+		if scRerankID, ok := searchConfig["rerank_id"].(string); ok {
+			rerankID = scRerankID
+			if rerankID != "" {
+				searchTenantID, _ := searchDetail["tenant_id"].(string)
+				searchTenantID = strings.TrimSpace(searchTenantID)
+				if searchTenantID == "" {
+					return nil, fmt.Errorf("search %s has no tenant", searchID)
+				}
+				rerankCtx = permission.WithIdentity(ctx, userID, searchTenantID)
+				rerankFailoverTenantID = searchTenantID
+			}
+		}
+		chatID, _ = searchConfig["chat_id"].(string)
 	}
 	knnNumCandidates = max(knnNumCandidates, knnTopK)
 

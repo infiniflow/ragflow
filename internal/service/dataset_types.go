@@ -63,7 +63,7 @@ type EmbeddingCheckResponse struct {
 type SearchDatasetsRequest struct {
 	DiversifyDatasets        bool                   `json:"-"`
 	BoostEvidence            bool                   `json:"-"`
-	DatasetIDs               []string               `json:"dataset_ids" binding:"required"`
+	DatasetIDs               []string               `json:"dataset_ids"`
 	Question                 string                 `json:"question" binding:"required"`
 	Page                     *int                   `json:"page,omitempty"`
 	PageSize                 *int                   `json:"page_size,omitempty"`
@@ -90,6 +90,25 @@ type SearchDatasetsRequest struct {
 	ReferenceMetadata        *ReferenceMetadata     `json:"reference_metadata,omitempty"`
 
 	KnowledgeCompilationScope string `json:"knowledge_compilation_scope,omitempty"`
+}
+
+// ResolveSearchScope applies saved defaults independently to datasets and documents.
+func (req *SearchDatasetsRequest) ResolveSearchScope(config map[string]any) ([]string, []string) {
+	datasets := req.DatasetIDs
+	if datasets == nil {
+		datasets = stringSliceFromSearchConfig(config["kb_ids"])
+	}
+	docs := req.DocumentIDs
+	if len(docs) == 0 {
+		docs = req.DocIDs
+	}
+	if len(docs) == 0 {
+		docs = stringSliceFromSearchConfig(config["doc_ids"])
+	}
+	if len(docs) == 0 {
+		docs = stringSliceFromSearchConfig(config["document_ids"])
+	}
+	return datasets, docs
 }
 
 // ReferenceMetadata selects the document metadata attached to retrieved chunks.

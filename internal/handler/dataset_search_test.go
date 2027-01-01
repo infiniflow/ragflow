@@ -304,6 +304,45 @@ func TestDatasetsHandlerSearchDatasetsIgnoresUnknownFields(t *testing.T) {
 	}
 }
 
+func TestSavedSearchDatasetScope(t *testing.T) {
+	for _, path := range []string{"/api/v1/retrieval", "/api/v1/datasets/search"} {
+		for _, tc := range []struct {
+			body       string
+			serviceErr error
+			code       common.ErrorCode
+			message    string
+		}{
+			{`{"question":"hello","search_id":"app"}`, nil, common.CodeSuccess, ""},
+			{`{"question":"hello","search_id":"app"}`, common.NewCodedError(common.CodeArgumentError, "dataset_ids is required"), common.CodeArgumentError, "dataset_ids is required"},
+			{`{"question":"hello","search_id":" "}`, nil, common.CodeArgumentError, "dataset_ids is required"},
+			{`{"question":"hello"}`, nil, common.CodeArgumentError, "dataset_ids is required"},
+			{`{"question":"hello","dataset_ids":[]}`, nil, common.CodeArgumentError, "dataset_ids array cannot be empty"},
+			{`{"question":"hello","search_id":"app","dataset_ids":[]}`, nil, common.CodeArgumentError, "dataset_ids array cannot be empty"},
+		} {
+			fake := &fakeSearchDatasetsService{resp: &service.SearchDatasetsResponse{}, err: tc.serviceErr}
+			h := &DatasetsHandler{searchDatasetsService: fake}
+			engine := gin.New()
+			engine.POST(path, func(c *gin.Context) {
+				c.Set("user", &entity.User{ID: "user-1"})
+				h.SearchDatasets(c)
+			})
+			rec := httptest.NewRecorder()
+			engine.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, strings.NewReader(tc.body)))
+			body := decodeSearchResponse(t, rec)
+			if rec.Code != http.StatusOK || body["code"] != float64(tc.code) || (tc.message != "" && body["message"] != tc.message) {
+				t.Fatalf("%s %s: got %s", path, tc.body, rec.Body.String())
+			}
+			if tc.code == common.CodeSuccess || tc.serviceErr != nil {
+				if fake.req == nil || fake.req.SearchID == nil || *fake.req.SearchID != "app" || fake.req.DatasetIDs != nil {
+					t.Fatalf("saved search request = %#v", fake.req)
+				}
+			} else if fake.req != nil {
+				t.Fatalf("invalid request reached service: %s", tc.body)
+			}
+		}
+	}
+}
+
 func TestDatasetsHandlerSearchDatasetsValidationErrorsUseArgumentEnvelope(t *testing.T) {
 	tests := []struct {
 		name string
