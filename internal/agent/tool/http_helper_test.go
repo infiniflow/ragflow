@@ -159,6 +159,97 @@ func TestHTTPHelper_PostDoesNotRetryAfterTransportError(t *testing.T) {
 	}
 }
 
+// TestHTTPHelper_DoPinnedRefusesCrossHostRedirect: the pinned dialer sends
+// every connection to the IP validated for the first host, so a redirect to
+// another host must not be followed (it would reach the wrong server under the
+// new Host header). A same-host redirect keeps working.
+func TestHTTPHelper_DoPinnedRefusesCrossHostRedirect(t *testing.T) {
+	t.Parallel()
+	var hosts []string
+	var mu = make(chan struct{}, 1)
+	mu <- struct{}{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-mu
+		hosts = append(hosts, r.Host)
+		mu <- struct{}{}
+		switch r.URL.Path {
+		case "/same":
+			http.Redirect(w, r, "/final", http.StatusFound)
+		case "/cross":
+			http.Redirect(w, r, "http://other.test"+r.Host[len("example.test"):]+"/final", http.StatusFound)
+		default:
+			_, _ = io.WriteString(w, "landed on "+r.Host)
+		}
+	}))
+	defer srv.Close()
+	u, err := neturl.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, port, err := net.SplitHostPort(u.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newTestHelper(1, time.Millisecond, 5*time.Millisecond)
+	pinned := net.ParseIP("127.0.0.1")
+
+	resp, err := h.DoPinned(t.Context(), http.MethodGet, "http://example.test:"+port+"/same", "", "", nil, "example.test", pinned)
+	if err != nil {
+		t.Fatalf("same-host redirect: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if string(body) != "landed on example.test:"+port {
+		t.Fatalf("same-host redirect body = %q", body)
+	}
+
+	<-mu
+	hosts = nil
+	mu <- struct{}{}
+	resp, err = h.DoPinned(t.Context(), http.MethodGet, "http://example.test:"+port+"/cross", "", "", nil, "example.test", pinned)
+	if err == nil {
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		t.Fatalf("cross-host redirect was followed through the pinned IP: body %q", body)
+	}
+	<-mu
+	defer func() { mu <- struct{}{} }()
+	for _, host := range hosts {
+		if host != "example.test:"+port {
+			t.Fatalf("pinned server received a request for %q", host)
+		}
+	}
+}
+
+// TestHTTPHelper_DoPinnedDoesNotRetryRefusedRedirect: refusing a cross-host
+// redirect is deterministic, so a helper configured with retries must send the
+// original request once instead of repeating it with backoff.
+func TestHTTPHelper_DoPinnedDoesNotRetryRefusedRedirect(t *testing.T) {
+	t.Parallel()
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.Redirect(w, r, "http://other.test"+r.Host[len("example.test"):]+"/final", http.StatusFound)
+	}))
+	defer srv.Close()
+	u, err := neturl.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, port, err := net.SplitHostPort(u.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newTestHelper(3, time.Millisecond, 5*time.Millisecond)
+	_, err = h.DoPinned(t.Context(), http.MethodGet, "http://example.test:"+port+"/", "", "", nil, "example.test", net.ParseIP("127.0.0.1"))
+	if err == nil {
+		t.Fatal("cross-host redirect was followed, want it refused")
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("server received %d requests, want 1 (the refusal was retried)", got)
+	}
+}
+
 func TestHTTPHelper_DoPinnedClosesConnectionAfterResponse(t *testing.T) {
 	t.Parallel()
 	closed := make(chan struct{}, 1)

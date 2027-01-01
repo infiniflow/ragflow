@@ -259,10 +259,30 @@ func (h *HTTPHelper) pinnedClient(pinnedIP net.IP) *http.Client {
 		},
 	}).DialContext
 	return &http.Client{
-		Timeout:   h.client.Timeout,
-		Transport: otelhttp.NewTransport(base),
+		Timeout:       h.client.Timeout,
+		Transport:     otelhttp.NewTransport(base),
+		CheckRedirect: pinnedRedirectPolicy,
 	}
 }
+
+// pinnedRedirectPolicy keeps redirects on the pinned host. The pinned dialer
+// sends every connection to the IP validated for the first host, so following
+// a redirect to another host would deliver that request, under the new Host
+// header and SNI, to the wrong server.
+func pinnedRedirectPolicy(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return fmt.Errorf("%w: stopped after 10 redirects", errPinnedRedirect)
+	}
+	if !strings.EqualFold(req.URL.Hostname(), via[0].URL.Hostname()) {
+		return fmt.Errorf("%w: refusing redirect from %q to %q: the connection is pinned to the first host",
+			errPinnedRedirect, via[0].URL.Hostname(), req.URL.Hostname())
+	}
+	return nil
+}
+
+// errPinnedRedirect marks a redirect the pinned client refused. The refusal is
+// deterministic, so the retry loop must not repeat the request.
+var errPinnedRedirect = errors.New("http_helper: pinned redirect refused")
 
 // pinnedDialer is a net.Dialer-compatible DialContext that rewrites the
 // destination address to pinnedIP:port. The host part of the dial
@@ -390,7 +410,7 @@ func isRetryableNetError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errPinnedRedirect) {
 		return false
 	}
 	return true
