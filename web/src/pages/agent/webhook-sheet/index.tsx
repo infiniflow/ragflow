@@ -31,7 +31,7 @@ import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router';
 import { BeginId } from '../constant';
 import { JsonViewer } from '../form/components/json-viewer';
-import { getWebhookTraceStatus } from './status';
+import { getTestWebhookTrace, getWebhookTraceStatus } from './status';
 import { WorkFlowTimeline } from './timeline';
 
 type RunSheetProps = IModalProps<any>;
@@ -46,7 +46,8 @@ const WebhookSheet = ({ hideModal }: RunSheetProps) => {
   const { id } = useParams();
   const text = `${location.protocol}//${location.host}/api/v1/agents/${id}/webhook/test`;
 
-  const { data } = useFetchWebhookTrace(true);
+  const { data: trace } = useFetchWebhookTrace(true);
+  const data = getTestWebhookTrace(trace);
 
   const firstInput = data?.events?.find(
     (event) =>
