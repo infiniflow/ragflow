@@ -1094,7 +1094,7 @@ func (s *ModelFactory) resolveTenantModel(ctx context.Context, modelType entity.
 	if err != nil {
 		return nil, fmt.Errorf("%w: decode model instance configuration: %v", errModelConfigUnavailable, err)
 	}
-	apiKey := instanceEntity.APIKey
+	apiKey := string(instanceEntity.APIKey)
 	region := extra.Region
 	baseURL := extra.BaseURL
 	driver, err := newModelDriverForBaseURL(providerInfo.ModelDriver, providerEntity.ProviderName, region, baseURL)
@@ -1141,7 +1141,7 @@ func modelTargetFromIdentity(identity *modelIdentity, modelType entity.ModelType
 		ModelInfo:     modelInfo,
 		ContextLength: contextLengthFromModelInfo(modelInfo),
 		MaxOutput:     maxOutputFromModelInfo(modelInfo),
-		SupportsTools: toolSupportFromEnrollment(modelExtra, instanceEntity.APIKey, providerEntity.ProviderName, identity.modelName),
+		SupportsTools: toolSupportFromEnrollment(modelExtra, string(instanceEntity.APIKey), providerEntity.ProviderName, identity.modelName),
 	}, nil
 }
 

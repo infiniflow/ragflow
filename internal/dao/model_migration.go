@@ -376,7 +376,7 @@ func migrateTenantModelInstances(ctx context.Context, db *gorm.DB) error {
 		for _, row := range rows {
 			id := modelMigrationNewID()
 			if err := tx.Exec("INSERT INTO tenant_model_instance (id, instance_name, provider_id, api_key, status, extra, create_time, create_date, update_time, update_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-				id, modelMigrationInstanceName, row.ProviderID, row.APIKey.String,
+				id, modelMigrationInstanceName, row.ProviderID, common.EncryptedString(row.APIKey.String),
 				modelStatusValue(row.Status.String), "{}", nowMs, now, nowMs, now,
 			).Error; err != nil {
 				return err
@@ -391,6 +391,20 @@ func migrateTenantModelInstances(ctx context.Context, db *gorm.DB) error {
 	return nil
 }
 
+// decryptStoredAPIKey returns the plaintext form of a stored api_key.
+// Values in the enc:v1: form must decrypt; a scan failure is returned so
+// callers never index ciphertext as if it were the key.
+func decryptStoredAPIKey(raw string) (string, error) {
+	if !strings.HasPrefix(raw, "enc:v1:") {
+		return raw, nil
+	}
+	var es common.EncryptedString
+	if err := es.Scan(raw); err != nil {
+		return "", err
+	}
+	return string(es), nil
+}
+
 // buildTenantModelInstanceCanonicalSet collects the canonical api_key already
 // stored for each provider so repeated runs do not insert duplicate instances.
 func buildTenantModelInstanceCanonicalSet(ctx context.Context, db *gorm.DB) (map[string]bool, error) {
@@ -403,7 +417,11 @@ func buildTenantModelInstanceCanonicalSet(ctx context.Context, db *gorm.DB) (map
 	}
 	existing := make(map[string]bool, len(rows))
 	for _, row := range rows {
-		existing[row.ProviderID+"\x00"+stripIsToolsFromAPIKey(row.APIKey.String)] = true
+		key, err := decryptStoredAPIKey(row.APIKey.String)
+		if err != nil {
+			return nil, err
+		}
+		existing[row.ProviderID+"\x00"+stripIsToolsFromAPIKey(key)] = true
 	}
 	return existing, nil
 }
@@ -469,7 +487,13 @@ const tenantModelInstanceAPIKeyMaxLen = 4096
 // is neither dropped from the database nor stored truncated here.
 func dropOverlengthTenantModelInstanceKeys(rows []tenantLLMSourceRecord) (kept, overlength []tenantLLMSourceRecord) {
 	for _, row := range rows {
-		if utf8.RuneCountInString(row.APIKey.String) > tenantModelInstanceAPIKeyMaxLen {
+		stored := row.APIKey.String
+		if v, err := common.EncryptedString(row.APIKey.String).Value(); err == nil {
+			if s, ok := v.(string); ok {
+				stored = s
+			}
+		}
+		if utf8.RuneCountInString(stored) > tenantModelInstanceAPIKeyMaxLen {
 			overlength = append(overlength, row)
 			continue
 		}
@@ -592,7 +616,11 @@ func buildTenantModelInstanceLookup(ctx context.Context, db *gorm.DB) (map[strin
 	}
 	lookup := make(map[string]string, len(rows))
 	for _, row := range rows {
-		lookup[row.ProviderID+"\x00"+stripIsToolsFromAPIKey(row.APIKey.String)] = row.ID
+		key, err := decryptStoredAPIKey(row.APIKey.String)
+		if err != nil {
+			return nil, err
+		}
+		lookup[row.ProviderID+"\x00"+stripIsToolsFromAPIKey(key)] = row.ID
 	}
 	return lookup, nil
 }

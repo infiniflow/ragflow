@@ -21,6 +21,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"ragflow/internal/common"
 	"ragflow/internal/entity"
 )
 
@@ -55,6 +56,48 @@ func (dao *TenantModelInstanceDAO) GetAllInstancesByProviderID(ctx context.Conte
 	return instances, nil
 }
 
+// ListInstancesByProviderID loads instances without the api_key column, so
+// listing works even when a stored key cannot be decrypted with the
+// currently configured connector key.
+func (dao *TenantModelInstanceDAO) ListInstancesByProviderID(ctx context.Context, db *gorm.DB, providerID string) ([]*entity.TenantModelInstance, error) {
+	var instances []*entity.TenantModelInstance
+	err := db.WithContext(ctx).Select("id", "instance_name", "provider_id", "status", "extra").Where("provider_id = ?", providerID).Order("create_time DESC").Find(&instances).Error
+	if err != nil {
+		return nil, err
+	}
+	return instances, nil
+}
+
+// ListInstanceIDsByProviderID returns only instance IDs for a provider.
+func (dao *TenantModelInstanceDAO) ListInstanceIDsByProviderID(ctx context.Context, db *gorm.DB, providerID string) ([]string, error) {
+	var ids []string
+	err := db.WithContext(ctx).Model(&entity.TenantModelInstance{}).Where("provider_id = ?", providerID).Pluck("id", &ids).Error
+	if err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+// GetByIDWithoutSecret loads one instance by primary key without api_key.
+func (dao *TenantModelInstanceDAO) GetByIDWithoutSecret(ctx context.Context, db *gorm.DB, id string) (*entity.TenantModelInstance, error) {
+	var instance entity.TenantModelInstance
+	err := db.WithContext(ctx).Select("id", "instance_name", "provider_id", "status", "extra").Take(&instance, "id = ?", id).Error
+	if err != nil {
+		return nil, err
+	}
+	return &instance, nil
+}
+
+// GetByProviderIDAndInstanceNameWithoutSecret loads one instance without api_key.
+func (dao *TenantModelInstanceDAO) GetByProviderIDAndInstanceNameWithoutSecret(ctx context.Context, db *gorm.DB, providerID, instanceName string) (*entity.TenantModelInstance, error) {
+	var instance entity.TenantModelInstance
+	err := db.WithContext(ctx).Select("id", "instance_name", "provider_id", "status", "extra").Where("provider_id = ? AND instance_name = ?", providerID, instanceName).First(&instance).Error
+	if err != nil {
+		return nil, err
+	}
+	return &instance, nil
+}
+
 // ListSummariesByProviderIDs loads only non-secret instance fields used by model lists.
 func (dao *TenantModelInstanceDAO) ListSummariesByProviderIDs(ctx context.Context, db *gorm.DB, providerIDs []string) ([]*TenantModelInstanceSummary, error) {
 	instances := make([]*TenantModelInstanceSummary, 0)
@@ -82,12 +125,16 @@ func (dao *TenantModelInstanceDAO) ListProviderIDsWithInstances(ctx context.Cont
 }
 
 func (dao *TenantModelInstanceDAO) GetInstanceByApiKey(ctx context.Context, db *gorm.DB, apiKey, providerID string) (*entity.TenantModelInstance, error) {
-	var instance entity.TenantModelInstance
-	err := db.WithContext(ctx).Where("api_key = ? AND provider_id = ?", apiKey, providerID).First(&instance).Error
-	if err != nil {
+	var instances []entity.TenantModelInstance
+	if err := db.WithContext(ctx).Where("provider_id = ?", providerID).Find(&instances).Error; err != nil {
 		return nil, err
 	}
-	return &instance, nil
+	for i := range instances {
+		if string(instances[i].APIKey) == apiKey {
+			return &instances[i], nil
+		}
+	}
+	return nil, gorm.ErrRecordNotFound
 }
 
 func (dao *TenantModelInstanceDAO) GetByProviderIDAndInstanceName(ctx context.Context, db *gorm.DB, providerID, instanceName string) (*entity.TenantModelInstance, error) {
@@ -111,6 +158,9 @@ func (dao *TenantModelInstanceDAO) GetByID(ctx context.Context, db *gorm.DB, id 
 
 // UpdateByID updates a tenant model instance by primary key.
 func (dao *TenantModelInstanceDAO) UpdateByID(ctx context.Context, db *gorm.DB, id string, updates map[string]interface{}) error {
+	if v, ok := updates["api_key"].(string); ok {
+		updates["api_key"] = common.EncryptedString(v)
+	}
 	return db.WithContext(ctx).Model(&entity.TenantModelInstance{}).Where("id = ?", id).Updates(updates).Error
 }
 

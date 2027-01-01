@@ -213,7 +213,7 @@ func resolveTenantModelInstanceCredentials(ctx context.Context, db *gorm.DB, tid
 		return "", baseURL, false
 	}
 
-	apiKey := instance.APIKey
+	apiKey := string(instance.APIKey)
 	if !savedKeyMayGoTo(provider.ProviderName, instance, baseURL) {
 		common.Debug("llm credentials: saved key not used with a base_url override of another origin", zap.String("provider", providerName))
 		return "", baseURL, false
@@ -553,7 +553,7 @@ func fillInstanceCredentials(providerName string, instance *entity.TenantModelIn
 		return apiKey, baseURL
 	}
 	if apiKey == "" && savedKeyMayGoTo(providerName, instance, baseURL) {
-		apiKey = instance.APIKey
+		apiKey = string(instance.APIKey)
 	}
 	if baseURL == "" && instance.Extra != "" {
 		var extra map[string]string

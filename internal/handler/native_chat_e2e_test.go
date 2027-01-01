@@ -60,7 +60,7 @@ func TestNativeChatHTTP(t *testing.T) {
 	}
 	for _, row := range []any{
 		&entity.TenantModelProvider{ID: "provider", UserID: "user-1", TenantID: "user-1", ProviderName: "OpenAI-API-Compatible"},
-		&entity.TenantModelInstance{ID: "instance", ProviderID: "provider", InstanceName: "default", APIKey: key, Status: "active", Extra: string(extra)},
+		&entity.TenantModelInstance{ID: "instance", ProviderID: "provider", InstanceName: "default", APIKey: common.EncryptedString(key), Status: "active", Extra: string(extra)},
 		&entity.TenantModel{ID: "model", ProviderID: "provider", InstanceID: "instance", ModelName: model, ModelType: int(entity.ModelTypeChat), Status: "active"},
 		&entity.Chat{ID: "chat", UserID: "user-1", TenantID: "user-1", Name: new("Orchid"), Status: new("1"), LLMID: "model", LLMSetting: entity.JSONMap{}, PromptConfig: entity.JSONMap{"prologue": "Welcome"}, KBIDs: entity.JSONSlice{}},
 		&entity.ChatSession{ID: "session", DialogID: "chat", UserID: new("user-1"), Source: entity.ChatSessionSourceNormal},

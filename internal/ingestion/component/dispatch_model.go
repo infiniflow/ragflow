@@ -290,7 +290,7 @@ func resolveModelConfigByID(ctx context.Context, db *gorm.DB, tenantID string, m
 func dispatchInstanceCredentials(instance *entity.TenantModelInstance) (apiKey, region, baseURL string) {
 	var extra map[string]string
 	_ = json.Unmarshal([]byte(instance.Extra), &extra)
-	return instance.APIKey, extra["region"], extra["base_url"]
+	return string(instance.APIKey), extra["region"], extra["base_url"]
 }
 
 // ID and composite references share driver construction and context limits

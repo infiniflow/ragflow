@@ -193,7 +193,7 @@ func storedSoMarkSession(db *gorm.DB, held *common.SoMarkSession) (*common.SoMar
 		}
 		return nil, fmt.Errorf("SoMark sign-in: %w", err)
 	}
-	session, ok := common.ParseSoMarkSession(instance.APIKey)
+	session, ok := common.ParseSoMarkSession(string(instance.APIKey))
 	if !ok || session.ID != held.ID {
 		return nil, common.ErrSoMarkSignInAgain
 	}
@@ -515,7 +515,7 @@ func (m *ModelProviderService) signInstanceIn(ctx context.Context, tx *gorm.DB, 
 	if err != nil {
 		return err
 	}
-	if existing, ok := common.ParseSoMarkSession(instance.APIKey); ok {
+	if existing, ok := common.ParseSoMarkSession(string(instance.APIKey)); ok {
 		if existing.SignInID == session.SignInID {
 			return nil // an earlier poll stored it, and its answer was lost
 		}
@@ -543,7 +543,7 @@ func (m *ModelProviderService) signInstanceIn(ctx context.Context, tx *gorm.DB, 
 // soMarkAuthentication identifies the credential and address of an instance. A
 // renewal leaves it as it is, and it does not reveal the credential.
 func soMarkAuthentication(instance *entity.TenantModelInstance) string {
-	credential := instance.APIKey
+	credential := string(instance.APIKey)
 	if session, ok := common.ParseSoMarkSession(credential); ok {
 		credential = session.SignInID
 	}
@@ -605,7 +605,7 @@ func (m *ModelProviderService) SoMarkInstanceAuthStatus(ctx context.Context, pro
 	if oxr := common.SoMarkOXRBaseURL(soMarkBaseURL(instance)); oxr != "" {
 		return &SoMarkAuthStatus{Method: SoMarkAuthOXR, BaseURL: oxr}, common.CodeSuccess, nil
 	}
-	if !strings.HasPrefix(instance.APIKey, common.SoMarkSessionPrefix) {
+	if !strings.HasPrefix(string(instance.APIKey), common.SoMarkSessionPrefix) {
 		method := SoMarkAuthByAPIKey
 		if instance.APIKey == "" {
 			method = SoMarkAuthNone
@@ -613,7 +613,7 @@ func (m *ModelProviderService) SoMarkInstanceAuthStatus(ctx context.Context, pro
 		return &SoMarkAuthStatus{Method: method}, common.CodeSuccess, nil
 	}
 	status := &SoMarkAuthStatus{Method: SoMarkAuthBySignIn}
-	session, ok := common.ParseSoMarkSession(instance.APIKey)
+	session, ok := common.ParseSoMarkSession(string(instance.APIKey))
 	if !ok {
 		return status, common.CodeSuccess, nil
 	}

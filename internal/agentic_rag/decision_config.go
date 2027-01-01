@@ -281,7 +281,7 @@ func buildDecisionBackendFromResolvedModel(ctx context.Context, scope decisionSc
 		}
 	}
 	baseURL := strings.TrimSpace(extra["base_url"])
-	key := strings.TrimSpace(instance.APIKey)
+	key := strings.TrimSpace(string(instance.APIKey))
 	driver, err := models.GetPreconfiguredDriver(provider.ProviderName, baseURL)
 	if err != nil {
 		common.WarnCtx(ctx, "agentic_rag: decision provider cannot be resolved",
