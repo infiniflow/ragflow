@@ -324,8 +324,8 @@ export const buildDslComponentsByGraph = (
           component_name: operatorName,
           params: buildOperatorParams(operatorName)(params) ?? {},
         },
-        downstream: buildComponentDownstreamOrUpstream(edges, id, true, nodes),
-        upstream: buildComponentDownstreamOrUpstream(edges, id, false, nodes),
+        downstream: buildComponentDownstreamOrUpstream(edges, x, true),
+        upstream: buildComponentDownstreamOrUpstream(edges, x, false),
         parent_id: x?.parentId,
       };
     });
