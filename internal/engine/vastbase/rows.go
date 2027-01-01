@@ -19,9 +19,10 @@ package vastbase
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"strconv"
 	"strings"
+
+	"ragflow/internal/engine/internal/sqltext"
 )
 
 // queryRows runs a query and shapes each row into a map keyed by column name.
@@ -133,7 +134,7 @@ func decodeColumnValue(kind, column string, value interface{}) interface{} {
 	}
 	switch {
 	case kind == "chunk" && column == "__outline__":
-		return decodeJSONText(text, "[")
+		return sqltext.DecodeJSON(text, "[")
 	case vectorColumnPattern.MatchString(column):
 		return parseFloatVectorText(text)
 	// Memory keyword-named columns (message_type_kwd, source_id) store plain
@@ -153,20 +154,9 @@ func decodeColumnValue(kind, column string, value interface{}) interface{} {
 	case integerArrayColumns[column]:
 		return parsePgIntArray(text)
 	case jsonTextColumns[column] || strings.HasSuffix(column, "_feas"):
-		return decodeJSONText(text, "{")
+		return sqltext.DecodeJSON(text, "{")
 	}
 	return value
-}
-
-func decodeJSONText(text, prefix string) any {
-	if !strings.HasPrefix(strings.TrimSpace(text), prefix) {
-		return text
-	}
-	var decoded any
-	if err := json.Unmarshal([]byte(text), &decoded); err != nil {
-		return text
-	}
-	return decoded
 }
 
 // regroupPositions converts the flat integer[] storage back into the original
