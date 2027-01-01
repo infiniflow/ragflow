@@ -1,3 +1,5 @@
+/** @jest-environment-options {"url":"http://localhost:8080/"} */
+
 /*
  *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
  *
@@ -71,6 +73,17 @@ beforeAll(() => {
 });
 
 describe('EmbedDialog widget settings persistence', () => {
+  it('checks widget messages against the actual iframe origin', () => {
+    renderAgentEmbedDialog({ initialWidgetSettings: { embedType: 'widget' } });
+
+    expect(
+      screen.getByText((content, element) =>
+        element?.tagName === 'PRE' &&
+        content.includes("if(e.origin!=='http://localhost:8080')return;"),
+      ),
+    ).toBeInTheDocument();
+  });
+
   it('saves the full dialog state including the Embed Setup fields', async () => {
     const onSaveWidgetSettings = jest.fn().mockResolvedValue(undefined);
     renderAgentEmbedDialog({ onSaveWidgetSettings });
