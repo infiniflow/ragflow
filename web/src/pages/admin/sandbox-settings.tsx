@@ -20,6 +20,7 @@ import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery } from '@tanstack/react-query';
 
 import {
+  LucideBox,
   LucideChevronDown,
   LucideCloud,
   LucideCloudLightning,
@@ -83,6 +84,7 @@ const PROVIDER_ICONS: Record<string, React.ElementType> = {
   ucloud_agent_sandbox: LucideCloud,
   kosa8: LucideCloudLightning,
   agent37: LucideCloud,
+  boxd: LucideBox,
 };
 
 const SandboxKeys = {
