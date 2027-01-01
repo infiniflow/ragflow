@@ -1367,6 +1367,9 @@ Bu otomatik etiketleme özelliği, mevcut datasete alanına özgü bilgi katman�
       keirolabsApiKeyTip:
         'Keirolabs seçildiğinde, web arama sonuçları dataset alımını tamamlar.',
       keirolabsApiKeyMessage: 'Lütfen Keirolabs API anahtarınızı girin',
+      olostepApiKeyTip:
+        'Olostep seçildiğinde, web arama sonuçları dataset alımını tamamlar.',
+      olostepApiKeyMessage: 'Lütfen Olostep API anahtarınızı girin',
       linkupApiKeyTip:
         'Linkup seçildiğinde, web arama sonuçları dataset alımını tamamlar.',
       linkupApiKeyMessage: 'Lütfen Linkup API anahtarınızı girin',
@@ -2527,6 +2530,7 @@ Bu otomatik etiketleme özelliği, mevcut datasete alanına özgü bilgi katman�
         enableTextCrossPage: 'Sayfalar Arası Metni Etkinleştir',
         enableTableCrossPage: 'Sayfalar Arası Tabloyu Etkinleştir',
         keepHeaderFooter: 'Üst Bilgi ve Alt Bilgiyi Koru',
+        enablePageRotate: 'Sayfa Döndürmeyi Etkinleştir',
       },
       modelTypes: {
         chat: 'Sohbet',

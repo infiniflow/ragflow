@@ -25,7 +25,6 @@ import { citationMarkerReg } from '@/utils/citation-utils';
 import { getExtension } from '@/utils/document-util';
 import { supportsSourceLocate } from '@/utils/source-locate';
 import { getDirAttribute } from '@/utils/text-direction';
-import * as HoverCardPrimitive from '@radix-ui/react-hover-card';
 import DOMPurify from 'dompurify';
 import {
   createContext,
@@ -69,6 +68,7 @@ import {
   HoverCardTrigger,
 } from '../ui/hover-card';
 import styles from './index.module.less';
+import { CitationBadgeClassName } from './reference-utils';
 import { ReasoningSegment, splitReasoningSegments } from './reasoning-segment';
 import { splitMarkdownBlocks } from './split-markdown-blocks';
 import { StreamingText } from './streaming-text';
@@ -134,8 +134,8 @@ const MarkdownCode = (props: any) => {
   );
 };
 
-// Context decouples citation rendering from MarkdownSegmentView's `components`
-// prop so completed prefix blocks keep identical prop references and skip
+// Context keeps citation updates out of MarkdownSegmentView's props so
+// completed prefix blocks keep identical prop references and skip
 // re-parsing DOMPurify/remark/rehype/KaTeX even when `reference.chunks` updates.
 const ReferenceRendererContext = createContext<
   ((text: string, animateTail: boolean) => ReactNode) | null
@@ -172,7 +172,7 @@ interface MarkdownSegmentViewProps {
   isSoleSegment: boolean;
   disableMath: boolean;
   rehypePlugins: any[];
-  components: Record<string, any>;
+  revealing?: boolean;
 }
 
 /**
@@ -187,7 +187,7 @@ const MarkdownSegmentView = memo(function MarkdownSegmentView({
   isSoleSegment,
   disableMath,
   rehypePlugins,
-  components,
+  revealing,
 }: MarkdownSegmentViewProps) {
   const { t } = useTranslation();
 
@@ -229,7 +229,9 @@ const MarkdownSegmentView = memo(function MarkdownSegmentView({
       remarkPlugins={
         disableMath ? MarkdownRemarkPluginsLite : MarkdownRemarkPlugins
       }
-      components={components}
+      components={
+        revealing ? StreamingMarkdownComponents : SettledMarkdownComponents
+      }
     >
       {prepared}
     </Markdown>
@@ -262,7 +264,11 @@ const MarkdownContent = ({
   const { setDocumentIds, data: fileThumbnails } =
     useFetchDocumentThumbnailsByIds();
 
-  const smoothContent = useSmoothStreamText(content, loading);
+  const {
+    text: smoothContent,
+    active,
+    revealing,
+  } = useSmoothStreamText(content, loading);
 
   const segments = useMemo(
     () =>
@@ -458,16 +464,12 @@ const MarkdownContent = ({
                     : undefined
                 }
               >
-                <bdi className="text-text-secondary bg-bg-card rounded-2xl px-1 mx-1 text-nowrap inline-block">
-                  [{chunkIndex + 1}]
-                </bdi>
+                <bdi className={CitationBadgeClassName}>[{chunkIndex + 1}]</bdi>
               </HoverCardTrigger>
               {hasReference && (
-                <HoverCardPrimitive.Portal>
-                  <HoverCardContent className="max-w-3xl">
-                    {getPopoverContent(chunkIndex)}
-                  </HoverCardContent>
-                </HoverCardPrimitive.Portal>
+                <HoverCardContent className="max-w-3xl">
+                  {getPopoverContent(chunkIndex)}
+                </HoverCardContent>
               )}
             </HoverCard>
           );
@@ -480,7 +482,7 @@ const MarkdownContent = ({
 
       return replacedText.map((part, idx) =>
         typeof part === 'string' ? (
-          <StreamingText key={`txt-${idx}`} text={part} streaming />
+          <StreamingText key={`txt-${idx}`} text={part} />
         ) : (
           part
         ),
@@ -515,7 +517,6 @@ const MarkdownContent = ({
         isSoleSegment={false}
         disableMath={disableMath}
         rehypePlugins={rehypePlugins}
-        components={SettledMarkdownComponents}
       />
     ),
     [disableMath, rehypePlugins],
@@ -530,7 +531,7 @@ const MarkdownContent = ({
           segment.kind === 'markdown' ? (
             segment.blocks.map((blockText, blockIdx) => {
               const isActiveTrailingBlock =
-                loading &&
+                active &&
                 segIdx === lastSegmentIdx &&
                 blockIdx === segment.blocks.length - 1;
               return (
@@ -544,11 +545,7 @@ const MarkdownContent = ({
                   }
                   disableMath={disableMath}
                   rehypePlugins={rehypePlugins}
-                  components={
-                    isActiveTrailingBlock
-                      ? StreamingMarkdownComponents
-                      : SettledMarkdownComponents
-                  }
+                  revealing={isActiveTrailingBlock && revealing}
                 />
               );
             })

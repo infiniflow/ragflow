@@ -15,6 +15,20 @@
  */
 
 import dayjs, { type ConfigType } from 'dayjs';
+import relativeTime from 'dayjs/plugin/relativeTime';
+
+dayjs.extend(relativeTime);
+
+export function formatRelativeTime(timestamp?: number) {
+  if (!timestamp) {
+    return '';
+  }
+  const date = dayjs(timestamp);
+  // Relative within 30 days like GitHub; show the concrete date beyond that.
+  return date.isBefore(dayjs().subtract(30, 'day'))
+    ? date.format('YYYY-MM-DD')
+    : date.fromNow();
+}
 
 export function formatDate(date: ConfigType) {
   if (!date) {

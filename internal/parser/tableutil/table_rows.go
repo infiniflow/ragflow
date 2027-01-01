@@ -46,6 +46,16 @@ const (
 	RowsQA
 )
 
+// Only QA interprets the source width. A real empty field still counts.
+func sourceRowForMode(row []entity.TableCell, mode RowMode) []entity.TableCell {
+	if mode == RowsQA {
+		for len(row) > 0 && row[len(row)-1].Padding {
+			row = row[:len(row)-1]
+		}
+	}
+	return row
+}
+
 // ResolveRows projects a TableData grid into row-major cell text according to
 // mode. It deliberately derives spans from RowSpan/ColSpan/Covered alone so a
 // caller does not depend on OriginRow/OriginCol bookkeeping; those fields are
@@ -63,6 +73,7 @@ func ResolveRows(td *entity.TableData, mode RowMode) [][]string {
 	active := map[int]*activeSpan{}
 
 	for r, row := range td.Grid {
+		row = sourceRowForMode(row, mode)
 		cells := make([]string, len(row))
 		colspanText := ""
 		colspanLeft := 0

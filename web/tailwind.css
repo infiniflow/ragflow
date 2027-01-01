@@ -173,7 +173,7 @@
     @apply border-border;
   }
   body {
-    @apply bg-bg-base text-text-primary;
+    @apply bg-bg-title text-text-primary dark:bg-bg-component;
     font-feature-settings:
       'rlig' 1,
       'calt' 1;

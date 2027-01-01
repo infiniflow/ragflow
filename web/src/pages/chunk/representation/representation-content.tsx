@@ -17,13 +17,14 @@
 import { ExpandableSearchInput } from '@/components/expandable-search-input';
 import { CompilationTemplateKind } from '@/constants/compilation';
 import { SelectWithSearch } from '@/components/originui/select-with-search';
-import { KnowledgeGraphView } from '@/components/structure-graph/knowledge-graph-view';
 import {
+  type ClickableEdge,
   type ClickableNode,
   RepresentationRenderer,
 } from '@/components/structure-graph/representation-renderer';
 import { OntologySummary } from '@/components/structure-graph/ontology-model-graph/ontology-summary';
 import { SkeletonCard } from '@/components/skeleton-card';
+import { GraphEditKnowledgeView } from '@/ee/pages/chunk/graph-edit-knowledge-view';
 import { cn } from '@/lib/utils';
 import { useTranslation } from 'react-i18next';
 import { type useGraphEntitySearch } from './hooks/use-graph-entity-search';
@@ -34,6 +35,8 @@ type RepresentationContentProps = {
   // The ontology ABox reads the index directly, so it needs the scope the page is
   // showing: one document, under one dataset. Without them the panel would list
   // rows from other documents under this document's heading.
+  onEdgeClick?: (edge: ClickableEdge) => void;
+  canEditDocument?: boolean;
   datasetId?: string;
   documentId?: string;
 };
@@ -41,6 +44,8 @@ type RepresentationContentProps = {
 export function RepresentationContent({
   graphSearch,
   onNodeClick,
+  onEdgeClick,
+  canEditDocument,
   datasetId,
   documentId,
 }: RepresentationContentProps) {
@@ -72,7 +77,7 @@ export function RepresentationContent({
       )}
     >
       {showGraphView ? (
-        <KnowledgeGraphView
+        <GraphEditKnowledgeView
           template={selectedTemplate}
           entityOptions={entityOptions}
           searchValue={graphSelectValue}
@@ -82,6 +87,10 @@ export function RepresentationContent({
           onSelectEntity={handleSelectEntity}
           onSearch={handleNoMatchEnter}
           onNodeClick={onNodeClick}
+          onEdgeClick={onEdgeClick}
+          canEditDocument={canEditDocument}
+          datasetId={datasetId}
+          documentId={documentId}
         />
       ) : (
         <>
@@ -125,6 +134,7 @@ export function RepresentationContent({
             <RepresentationRenderer
               template={selectedTemplate}
               onNodeClick={onNodeClick}
+              onEdgeClick={onEdgeClick}
               highlightNodeId={highlightNodeId}
               totalEntities={data?.total_entities}
               returnedEntities={data?.returned_entities}

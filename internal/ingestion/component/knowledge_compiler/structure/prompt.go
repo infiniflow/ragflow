@@ -371,7 +371,8 @@ func HypergraphPrompts(parserConfig map[string]any, lang string) (nodePrompt, ed
 	globalRules := common.Localize(common.Get(parserConfig, "global_rules"), lang)
 
 	observationTime, _ := common.Get(options, "observation_time").(string)
-	if strings.TrimSpace(observationTime) == "" {
+	hasObservationTime := strings.TrimSpace(observationTime) != ""
+	if !hasObservationTime {
 		observationTime = time.Now().Format("2006-01-02")
 	}
 	if strings.Contains(rulesT, "{observation_time}") {
@@ -418,6 +419,11 @@ func HypergraphPrompts(parserConfig map[string]any, lang string) (nodePrompt, ed
 	}
 	if rulesE != "" {
 		nodeParts = append(nodeParts, "## Entity Extraction Rules:\n"+rulesE)
+	}
+	// Memory facts supply an observation time for the node stage, which may
+	// be the only extraction call in the template.
+	if hasObservationTime && rulesT != "" {
+		nodeParts = append(nodeParts, "## Time Rules:\n"+rulesT)
 	}
 	if entDesc != "" {
 		nodeParts = append(nodeParts, "## Entity Description:\n"+entDesc)

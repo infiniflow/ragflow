@@ -199,6 +199,7 @@ func setupMemoryMessageTestDB(t *testing.T) {
 		&entity.TenantModel{},
 		&entity.Task{},
 		&entity.MemoryTask{},
+		&entity.MemoryConsolidation{},
 	); err != nil {
 		t.Fatalf("failed to migrate memory test tables: %v", err)
 	}
@@ -732,7 +733,8 @@ func TestSaveAgentMessageChecksMemoryAccess(t *testing.T) {
 		AgentResponse: "hello",
 	}
 
-	ok, detail, err := svc.AddMessage(t.Context(), []string{"mem-owned"}, msg)
+	res, detail, err := svc.AddMessage(t.Context(), []string{"mem-owned"}, msg, "")
+	ok := res != nil
 	if ok || !errors.Is(err, permission.ErrUnauthenticated) {
 		t.Fatalf("AddMessage with empty current user = (%v, %q, %v), want unauthenticated error", ok, detail, err)
 	}
@@ -749,11 +751,12 @@ func TestSaveAgentMessageChecksMemoryAccess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("saveAgentMessage as owner: %v", err)
 	}
-	if ok {
-		t.Fatal("saveAgentMessage as owner unexpectedly succeeded without a message store")
+	if !ok {
+		t.Fatal(detail)
 	}
-	if !strings.Contains(detail, "message store is not initialized") {
-		t.Fatalf("saveAgentMessage as owner detail = %q, want message-store failure after memory lookup", detail)
+	var work entity.MemoryTask
+	if err := dao.DB.Where("memory_id = ?", "mem-owned").Take(&work).Error; err != nil || work.State != entity.MemoryTaskStatePreparing || work.AttemptCount != 0 {
+		t.Fatalf("failed raw write %+v %v", work, err)
 	}
 }
 
@@ -827,10 +830,11 @@ func TestGetMessagesFiltersAccessibleMemoryAndBuildsRecentSearch(t *testing.T) {
 	if req.OrderBy == nil || len(req.OrderBy.Fields) != 1 || req.OrderBy.Fields[0].Field != "valid_at" || req.OrderBy.Fields[0].Type != enginetypes.SortDesc {
 		t.Fatalf("unexpected order by: %+v", req.OrderBy)
 	}
-	// The recent feed carries what a user or the agent said, plus the forgotten
-	// exclusion. Topic rows and transcript chunks are derived: the transcript
-	// re-renders turns the raw row already holds, so leaving it in listed the
-	// same conversation twice (test/api/memory_messages_api_test.go caught it).
+	if req.Filter["status"] != 1 {
+		t.Fatalf("status filter = %v, want 1", req.Filter["status"])
+	}
+	// The recent feed carries only active, non-forgotten non-derived rows:
+	// entity, link, topic, and transcript rows stay excluded.
 	exclusions, ok := req.Filter["must_not"].([]interface{})
 	if !ok || len(exclusions) != 2 {
 		t.Fatalf("must_not = %#v, want two exclusions", req.Filter["must_not"])
@@ -843,9 +847,9 @@ func TestGetMessagesFiltersAccessibleMemoryAndBuildsRecentSearch(t *testing.T) {
 		t.Fatalf("second exclusion = %#v", exclusions[1])
 	}
 	if types, ok := derived["message_type"].([]string); !ok || !reflect.DeepEqual(types, []string{
-		memoryTopicsMessageType, memoryTranscriptMessageType,
+		memoryEntityMessageType, memoryLinkMessageType, memoryTopicsMessageType, memoryTranscriptMessageType,
 	}) {
-		t.Fatalf("second exclusion = %#v, want the topic and transcript types", derived)
+		t.Fatalf("second exclusion = %#v, want the derived row types", derived)
 	}
 }
 
@@ -872,20 +876,18 @@ func TestSearchMessageFiltersAccessibleMemoryAndDefaultsStatus(t *testing.T) {
 		},
 	}
 	svc := &MemoryService{memoryDAO: dao.NewMemoryDAO(), db: dao.DB, docEngine: docEngine}
-	filter := map[string]interface{}{
-		"memory_id":  []string{"mem-owned", "mem-other"},
-		"agent_id":   "agent-1",
-		"session_id": "session-1",
-		"user_id":    "user-1",
-	}
-	params := map[string]interface{}{
-		"query":                      "",
-		"similarity_threshold":       0.2,
-		"keywords_similarity_weight": 0.7,
-		"top_n":                      5,
+	req := MemorySearchRequest{
+		MemoryIDs:                []string{"mem-owned", "mem-other"},
+		AgentID:                  "agent-1",
+		SessionID:                "session-1",
+		UserID:                   "user-1",
+		Query:                    "",
+		Limit:                    5,
+		SimilarityThreshold:      new(0.2),
+		KeywordsSimilarityWeight: new(0.7),
 	}
 
-	got, code, err := svc.SearchMessage(serviceTestContext(t, "user-1", "user-1"), filter, params)
+	got, code, err := svc.SearchMessages(serviceTestContext(t, "user-1", "user-1"), req)
 	if err != nil {
 		t.Fatalf("SearchMessage error: %v", err)
 	}
@@ -896,32 +898,32 @@ func TestSearchMessageFiltersAccessibleMemoryAndDefaultsStatus(t *testing.T) {
 		t.Fatalf("unexpected search result: %+v", got)
 	}
 
-	req := docEngine.searchReq
-	if req == nil {
+	searchReq := docEngine.searchReq
+	if searchReq == nil {
 		t.Fatal("expected doc engine search request")
 	}
-	if !reflect.DeepEqual(req.Filter["memory_id"], []string{"mem-owned"}) {
-		t.Fatalf("memory_id filter = %v, want [mem-owned]", req.Filter["memory_id"])
+	if !reflect.DeepEqual(searchReq.Filter["memory_id"], []string{"mem-owned"}) {
+		t.Fatalf("memory_id filter = %v, want [mem-owned]", searchReq.Filter["memory_id"])
 	}
-	if req.Filter["status"] != 1 {
-		t.Fatalf("status filter = %v, want 1", req.Filter["status"])
+	if searchReq.Filter["status"] != 1 {
+		t.Fatalf("status filter = %v, want 1", searchReq.Filter["status"])
 	}
-	if req.Filter["agent_id"] != "agent-1" || req.Filter["session_id"] != "session-1" || req.Filter["user_id"] != "user-1" {
-		t.Fatalf("unexpected filter: %+v", req.Filter)
+	if searchReq.Filter["agent_id"] != "agent-1" || searchReq.Filter["session_id"] != "session-1" || searchReq.Filter["user_id"] != "user-1" {
+		t.Fatalf("unexpected filter: %+v", searchReq.Filter)
 	}
-	if len(req.MatchExprs) != 0 {
-		t.Fatalf("empty query should not build match expressions, got %+v", req.MatchExprs)
+	if len(searchReq.MatchExprs) != 0 {
+		t.Fatalf("empty query should not build match expressions, got %+v", searchReq.MatchExprs)
 	}
-	if req.Limit != 5 {
-		t.Fatalf("Limit = %d, want 5", req.Limit)
+	if searchReq.Limit != 5 {
+		t.Fatalf("Limit = %d, want 5", searchReq.Limit)
 	}
 	// Two independent exclusions: forgotten messages, and the derived rows a
 	// recall that named no message type must not answer with (graph scaffolding,
 	// the session topic sequence and the transcript chunks). They stay separate elements because
 	// must_not negates a condition as a whole.
-	exclusions, ok := req.Filter["must_not"].([]interface{})
+	exclusions, ok := searchReq.Filter["must_not"].([]interface{})
 	if !ok || len(exclusions) != 2 {
-		t.Fatalf("must_not = %#v, want two exclusions", req.Filter["must_not"])
+		t.Fatalf("must_not = %#v, want two exclusions", searchReq.Filter["must_not"])
 	}
 	if forget, ok := exclusions[0].(map[string]interface{}); !ok || forget["exists"] != "forget_at" {
 		t.Fatalf("first exclusion = %#v, want exists forget_at", exclusions[0])
@@ -944,12 +946,8 @@ func TestSearchMessageKeepsForgottenExclusionWithTypedRecall(t *testing.T) {
 
 	docEngine := &memoryMessageDocEngine{searchResp: &enginetypes.SearchResult{}}
 	svc := &MemoryService{memoryDAO: dao.NewMemoryDAO(), db: dao.DB, docEngine: docEngine}
-	filter := map[string]interface{}{
-		"memory_id":    []string{"mem-owned"},
-		"message_type": "raw",
-	}
-	params := map[string]interface{}{"query": "", "top_n": 5, "similarity_threshold": 0.2, "keywords_similarity_weight": 0.7}
-	if _, code, err := svc.SearchMessage(serviceTestContext(t, "user-1", "user-1"), filter, params); err != nil {
+	searchReq := MemorySearchRequest{MemoryIDs: []string{"mem-owned"}, Types: []string{"raw"}, Query: "", Limit: 5}
+	if _, code, err := svc.SearchMessages(serviceTestContext(t, "user-1", "user-1"), searchReq); err != nil {
 		t.Fatalf("SearchMessage error: %v", err)
 	} else if code != common.CodeSuccess {
 		t.Fatalf("code = %v, want %v", code, common.CodeSuccess)
@@ -1030,8 +1028,15 @@ func TestUpdateMessageRejectsMissingAndFailedReads(t *testing.T) {
 
 func TestMemorySearchRejectsInvalidSimilarityBeforeStorage(t *testing.T) {
 	for _, field := range []string{"similarity_threshold", "keywords_similarity_weight"} {
-		for _, value := range []interface{}{-0.1, 1.1, "invalid", math.NaN(), math.Inf(1), nil} {
-			_, code, err := (&MemoryService{}).SearchMessage(t.Context(), nil, map[string]interface{}{field: value})
+		for _, value := range []float64{-0.1, 1.1, math.NaN(), math.Inf(1), math.Inf(-1)} {
+			number := value
+			req := MemorySearchRequest{}
+			if field == "similarity_threshold" {
+				req.SimilarityThreshold = &number
+			} else {
+				req.KeywordsSimilarityWeight = &number
+			}
+			_, code, err := (&MemoryService{}).SearchMessages(t.Context(), req)
 			if code != common.CodeArgumentError || err == nil {
 				t.Fatalf("%s=%v code=%v err=%v", field, value, code, err)
 			}
@@ -1109,16 +1114,19 @@ func ids(extracts []map[string]interface{}) []string {
 // off the recall path: asking for topic rows must not run four-arm fusion, while
 // asking for facts must.
 func TestMemoryDerivedTypeRequested(t *testing.T) {
-	if !memoryDerivedTypeRequested(map[string]interface{}{"message_type": []string{memoryTopicsMessageType}}) {
+	if !memoryDerivedTypeRequested([]string{memoryTopicsMessageType}) {
 		t.Fatal("topics is a derived type and must bypass recall")
 	}
-	if !memoryDerivedTypeRequested(map[string]interface{}{"message_type": []interface{}{memoryTranscriptMessageType}}) {
-		t.Fatal("transcript is a derived type and must bypass recall")
+	if !memoryDerivedTypeRequested([]string{"memory_facts", memoryTranscriptMessageType}) {
+		t.Fatal("mixed facts + transcript must bypass recall")
 	}
-	if memoryDerivedTypeRequested(map[string]interface{}{"message_type": []string{"memory_facts"}}) {
-		t.Fatal("facts must still use the recall arms")
+	if !memoryDerivedTypeRequested([]string{memoryEntityMessageType}) || !memoryDerivedTypeRequested([]string{memoryLinkMessageType}) {
+		t.Fatal("entity and link must bypass recall")
 	}
-	if memoryDerivedTypeRequested(map[string]interface{}{}) {
+	if memoryDerivedTypeRequested([]string{"memory_facts", "raw"}) {
+		t.Fatal("facts + raw must still use the recall arms")
+	}
+	if memoryDerivedTypeRequested(nil) {
 		t.Fatal("no requested type is not a derived request")
 	}
 }

@@ -44,7 +44,7 @@ func newSearchErrorEngine(t *testing.T, transport searchErrorTransport) *Engine 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &Engine{client: client}
+	return newEngineWithClient(client, nil)
 }
 
 // searchErrorResponse includes the product header required by the Elasticsearch

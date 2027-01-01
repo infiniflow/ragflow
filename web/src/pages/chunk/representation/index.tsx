@@ -14,7 +14,10 @@
  *  limitations under the License.
  */
 
-import { type ClickableNode } from '@/components/structure-graph/representation-renderer';
+import {
+  type ClickableEdge,
+  type ClickableNode,
+} from '@/components/structure-graph/representation-renderer';
 import { RepresentationContent } from './representation-content';
 import { CompilationTemplateKind } from '@/constants/compilation';
 import { useFetchDocumentClaims } from '@/hooks/use-document-request';
@@ -41,17 +44,28 @@ interface RepresentationProps {
   // decides where to render it.
   onClaimsPanelChange?: (panel: ClaimsPanelState | null) => void;
   onEvidencePanelChange?: (panel: EvidencePanelState | null) => void;
+  onEdgeClick?: (edge: ClickableEdge) => void;
+  canEditDocument?: boolean;
+  datasetId?: string;
+  documentId?: string;
 }
 
 function Representation({
   graphSearch,
   onClaimsPanelChange,
   onEvidencePanelChange,
+  onEdgeClick,
+  canEditDocument,
+  datasetId,
+  documentId,
 }: RepresentationProps) {
   // Both halves of the scope: the panel shows ONE document, so the ontology ABox
   // has to be narrowed the same way. Without the document id the panel would
   // list rows from other documents under this document's heading.
-  const { knowledgeId: datasetId, documentId } = useGetKnowledgeSearchParams();
+  const { knowledgeId, documentId: routeDocumentId } =
+    useGetKnowledgeSearchParams();
+  datasetId = datasetId ?? knowledgeId;
+  documentId = documentId ?? routeDocumentId;
 
   const [claimsLeaf, setClaimsLeaf] = useState<ClickableNode | null>(null);
   const [evidenceDetail, setEvidenceDetail] = useState<ClickableNode | null>(
@@ -197,6 +211,8 @@ function Representation({
     <RepresentationContent
       graphSearch={graphSearch}
       onNodeClick={handleNodeClickWithClaims}
+      onEdgeClick={onEdgeClick}
+      canEditDocument={canEditDocument}
       datasetId={datasetId}
       documentId={documentId}
     />
@@ -205,4 +221,4 @@ function Representation({
 
 export default memo(Representation);
 
-export type { ClickableNode };
+export type { ClickableEdge, ClickableNode };

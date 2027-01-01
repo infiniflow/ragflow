@@ -77,7 +77,7 @@ func TestMigratePermissions(t *testing.T) {
 	); err != nil {
 		t.Fatalf("auto-migrate shared permission migration entities: %v", err)
 	}
-	if err := db.AutoMigrate(permissionDataModelsEE()...); err != nil {
+	if err := db.AutoMigrate(PermissionDataModelsEE()...); err != nil {
 		t.Fatalf("auto-migrate enterprise permission entities: %v", err)
 	}
 	ctx := context.Background()
@@ -98,7 +98,7 @@ func TestMigratePermissions(t *testing.T) {
 			}
 		}
 	}
-	for _, model := range permissionDataModelsEE() {
+	for _, model := range PermissionDataModelsEE() {
 		if !db.Migrator().HasTable(model) {
 			t.Fatalf("permission migration did not create %T", model)
 		}

@@ -10,7 +10,7 @@ sidebar_custom_props: {
 
 # Deploy Local Models
 
-Deploy and run local models using Ollama or vLLM, then connect them to RAGFlow.
+Connect local chat models served by Ollama or vLLM and a TeleOCR model served by Xinference to RAGFlow.
 
 ---
 
@@ -295,3 +295,17 @@ Successful verification indicates that RAGFlow can reach the vLLM server and cal
 :::note
 You can use the vLLM chat model with an embedding model from another provider. For example, use `MiniCPM5-2B` from vLLM for chat and `qwen3-embedding:0.6b` from Ollama for Dataset embeddings.
 :::
+
+## Recognize images and scanned PDFs with TeleOCR
+
+[TeleOCR](https://huggingface.co/XingChen-AGI/TeleOCR) is an Apache-2.0-licensed OCR model. Use a running [Xinference server with TeleOCR support](https://inference.readthedocs.io/en/stable/models/model_abilities/image.html#teleocr-usage). On the server, launch the model and note the model UID:
+
+```bash
+xinference launch --model-name TeleOCR --model-type image --model-engine transformers
+```
+
+1. Open **Integrations > Models** and add or edit a **Xinference** instance. Enter a base URL reachable from RAGFlow, such as `http://host.docker.internal:9997` for a host service reachable from Docker. If authentication is enabled, enter the API key. Otherwise leave it empty.
+2. Add the served UID as an **OCR** model. Verify the model and save the instance. Verification sends a small test image.
+3. In the parser settings, select the instance's OCR model for images or PDFs. For a PDF, choose a page range to limit recognition to those pages.
+
+RAGFlow sends a PNG or JPEG to `POST /v1/images/ocr` as multipart fields `image` and `model` (the UID), with a bearer token when configured. The response is a JSON string containing the recognized text. For PDFs the server running RAGFlow needs native PDF rendering support. It sends each selected page as a separate PNG and retains its original page number for citations. This mode extracts text without layout coordinates or table structure.

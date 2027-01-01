@@ -14,14 +14,23 @@
  *  limitations under the License.
  */
 
-import { useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 
 const BaseCharsPerSecond = 85;
-const CatchupDivisor = 7;
+const CatchupTimeMs = 155;
 // Animate short initial chunks (e.g. first SSE flush after thinking/tool steps)
 // from character 0, while avoiding replaying long transcripts when switching
 // back into an already-streaming conversation.
 const InitialChunkAnimateMaxLen = 120;
+const FinishDurationMs = 144;
+// Flush a few trailing characters immediately instead of delaying a finished reply.
+const FinishThreshold = 6;
 
 /**
  * Advances `cursor` by at least `step` characters without splitting surrogate
@@ -76,127 +85,109 @@ export function advanceStreamCursor(
   return Math.min(text.length, next);
 }
 
-/**
- * Smooths bursty SSE text updates into a fluid 60fps character-by-character
- * reveal (Claude / Gemini style) with adaptive catch-up speed.
- *
- * - Historical messages (`loading === false`) render immediately with zero lag.
- * - Mounting mid-stream starts from the existing text length rather than
- *   replaying already-received text from character 0.
- */
-export function useSmoothStreamText(content: string, loading: boolean): string {
-  const initialLen =
-    loading &&
-    typeof requestAnimationFrame !== 'undefined' &&
-    content.length > 0 &&
-    content.length <= InitialChunkAnimateMaxLen
-      ? 0
-      : content.length;
-  const [displayedLen, setDisplayedLen] = useState<number>(initialLen);
+function useStreamMotion(active: boolean) {
+  const media = useMemo(
+    () =>
+      active
+        ? globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')
+        : undefined,
+    [active],
+  );
+  const subscribe = useCallback(
+    (notify: () => void) => {
+      media?.addEventListener('change', notify);
+      return () => media?.removeEventListener('change', notify);
+    },
+    [media],
+  );
+  const reduced = useSyncExternalStore(
+    subscribe,
+    () => media?.matches ?? false,
+    () => false,
+  );
+  return !reduced && typeof requestAnimationFrame !== 'undefined';
+}
+
+function streamProgress(
+  loading: boolean,
+  last: number,
+  now: number,
+  finishBy: number,
+) {
+  const dt = Math.min(64, Math.max(0, now - last));
+  const fraction = loading
+    ? 1 - Math.exp(-dt / CatchupTimeMs)
+    : now >= finishBy
+      ? 1
+      : dt / (finishBy - last);
+  return { dt, fraction };
+}
+
+// Pace short initial chunks and appends, leaving restored transcripts intact.
+export function useSmoothStreamText(content: string, loading: boolean) {
+  const [frame, setFrame] = useState(() => ({
+    source: content,
+    cursor:
+      loading && content.length <= InitialChunkAnimateMaxLen
+        ? 0
+        : content.length,
+    carry: 0,
+    live: loading,
+  }));
+
+  const canAnimate = useStreamMotion(loading || frame.live);
+
+  // A final snapshot can replace the draft. Its text boundaries need not
+  // match the old cursor, even when the new answer is longer.
+  const pending =
+    canAnimate &&
+    frame.live &&
+    content.startsWith(frame.source) &&
+    content.length - frame.cursor > (loading ? 0 : FinishThreshold);
   if (
-    (!loading && displayedLen !== content.length) ||
-    (loading && content.length < displayedLen)
+    frame.source !== content ||
+    (!pending && (frame.live !== loading || frame.cursor !== content.length))
   ) {
-    setDisplayedLen(content.length);
+    setFrame(
+      pending
+        ? { ...frame, source: content }
+        : { source: content, cursor: content.length, carry: 0, live: loading },
+    );
   }
-  const displayedLenRef = useRef<number>(initialLen);
-  const cursorRef = useRef<number>(initialLen);
-  const targetRef = useRef<string>(content);
-  const lastFrameRef = useRef<number>(0);
-  const rafIdRef = useRef<number | null>(null);
 
   useEffect(() => {
-    displayedLenRef.current = displayedLen;
-  }, [displayedLen]);
-
-  useEffect(() => {
-    targetRef.current = content;
-
-    const stopLoop = () => {
-      if (rafIdRef.current !== null) {
-        cancelAnimationFrame(rafIdRef.current);
-        rafIdRef.current = null;
-      }
-    };
-
-    if (!loading || typeof requestAnimationFrame === 'undefined') {
-      stopLoop();
-      cursorRef.current = content.length;
-      return;
-    }
-
-    if (content.length < cursorRef.current) {
-      stopLoop();
-      cursorRef.current = content.length;
-    }
-
-    // Demand-driven rAF: stay idle (zero frames) while caught up, and spin up
-    // only when unrevealed characters arrive (or to heal stale displayedLen
-    // after a loading false -> true transition).
-    if (cursorRef.current >= content.length) {
-      if (
-        displayedLenRef.current < content.length &&
-        rafIdRef.current === null
-      ) {
-        rafIdRef.current = requestAnimationFrame(() => {
-          rafIdRef.current = null;
-          setDisplayedLen(targetRef.current.length);
-        });
-      }
-      return;
-    }
-    if (rafIdRef.current !== null) {
-      return;
-    }
-
-    lastFrameRef.current = performance.now();
-
+    if (!pending) return;
+    let last = performance.now();
+    const finishBy = last + FinishDurationMs;
+    let id: number;
     const tick = (now: number) => {
-      rafIdRef.current = null;
-      const target = targetRef.current;
-      const current = Math.min(cursorRef.current, target.length);
-
-      if (current >= target.length) {
-        return;
-      }
-
-      const dt = Math.min(64, Math.max(8, now - lastFrameRef.current));
-      lastFrameRef.current = now;
-
-      const backlog = target.length - current;
-      const baseStep = Math.max(
-        1,
-        Math.round((BaseCharsPerSecond * dt) / 1000),
-      );
-      const adaptiveStep = Math.max(
-        baseStep,
-        Math.ceil(backlog / CatchupDivisor),
-      );
-      const next = advanceStreamCursor(target, current, adaptiveStep);
-
-      cursorRef.current = next;
-      setDisplayedLen(next);
-
-      if (next < targetRef.current.length) {
-        rafIdRef.current = requestAnimationFrame(tick);
-      }
+      const { dt, fraction } = streamProgress(loading, last, now, finishBy);
+      last = now;
+      setFrame((prev) => {
+        const { source, cursor, carry } = prev;
+        const distance =
+          carry +
+          Math.max(
+            (BaseCharsPerSecond * dt) / 1000,
+            (source.length - cursor) * fraction,
+          );
+        const step = Math.floor(distance);
+        return {
+          ...prev,
+          cursor: step ? advanceStreamCursor(source, cursor, step) : cursor,
+          carry: distance - step,
+        };
+      });
+      id = requestAnimationFrame(tick);
     };
+    id = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(id);
+  }, [loading, pending]);
 
-    rafIdRef.current = requestAnimationFrame(tick);
-  }, [content, loading]);
-
-  useEffect(() => {
-    return () => {
-      if (rafIdRef.current !== null) {
-        cancelAnimationFrame(rafIdRef.current);
-        rafIdRef.current = null;
-      }
-    };
-  }, []);
-
-  if (!loading || displayedLen >= content.length) {
-    return content;
-  }
-
-  return content.slice(0, displayedLen);
+  const active = loading || pending;
+  return {
+    text: pending ? content.slice(0, frame.cursor) : content,
+    active,
+    revealing: active && canAnimate,
+  };
 }

@@ -14,22 +14,6 @@
 //  limitations under the License.
 //
 
-// memory_extractor.go — async memory extraction worker.
-//
-// The worker covers the memory path:
-//
-//	handle_task (task_type == "memory")
-//	handle_save_to_memory_task / save_extracted_to_memory_only / extract_by_llm
-//
-// queueSaveToMemoryTask persists the raw message and publishes a
-// task_type="memory" TaskMessage on the NATS tasks.RAGFLOW subject. The
-// Ingestor's shared consumer + worker pool dispatches it by TaskType to
-// HandleSaveToMemoryTask (see internal/ingestion/service/handleAndExecute and
-// executeMemoryTask), which runs LLM extraction for the non-raw memory types
-// configured on the memory and persists the extracted messages with source_id
-// pointing at the raw message so listMemoryMessages can aggregate them under
-// `extract`. Publishing over NATS instead of a Redis stream keeps the worker
-// path isolated and removes cross-consumer contention.
 package service
 
 import (
@@ -39,13 +23,14 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/entity"
-	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/ingestion/component"
 	"ragflow/internal/permission"
 
 	"go.uber.org/zap"
@@ -56,31 +41,33 @@ import (
 // server-local wall-clock string ("YYYY-MM-DD HH:MM:SS"), never UTC-shifted.
 const memoryTimeLayout = "2006-01-02 15:04:05"
 
-// NormalizeConversationAt accepts the wire formats a client may use for the
-// moment a turn happened and returns it in memoryTimeLayout. Imported history
-// is the reason this exists: extraction resolves relative dates against the
-// turn time, and without it the model anchors "March 29" to its own clock.
-func NormalizeConversationAt(value string) (string, error) {
+// NormalizeConversationAt returns the server-local storage time and preserves
+// the original timestamp when the client supplied an RFC3339 offset.
+func NormalizeConversationAt(value string) (local, original string, err error) {
 	value = strings.TrimSpace(value)
 	if value == "" {
-		return "", nil
+		return "", "", nil
 	}
 	for _, layout := range []string{
 		memoryTimeLayout,
 		time.RFC3339Nano,
-		time.RFC3339,
 		"2006-01-02T15:04:05",
 		"2006-01-02",
 	} {
-		if parsed, err := time.ParseInLocation(layout, value, time.Local); err == nil && isValidMemoryTime(parsed) {
-			// A value that carries its own offset names an instant, not a wall
-			// clock: formatting the parsed value as-is kept the offset's wall
-			// time and dropped the offset, shifting the stored instant by the
-			// difference. Convert to the server zone the stored layout uses.
-			return parsed.In(time.Local).Format(memoryTimeLayout), nil
+		parsed, parseErr := time.ParseInLocation(layout, value, time.Local)
+		if parseErr != nil || !isValidMemoryTime(parsed) {
+			continue
 		}
+		stored := parsed.In(time.Local)
+		if !isValidMemoryTime(stored) {
+			continue
+		}
+		if layout == time.RFC3339Nano {
+			original = value
+		}
+		return stored.Format(memoryTimeLayout), original, nil
 	}
-	return "", fmt.Errorf("conversation_at %q is not a valid timestamp", value)
+	return "", "", fmt.Errorf("conversation_at %q is not a valid timestamp", value)
 }
 
 const (
@@ -181,38 +168,18 @@ type memoryFactSource struct {
 
 type memoryTurnSpan struct{ start, end, number int }
 
-func memoryWindowSources(taskID, conversation string, turns []MemoryTurn) map[string]memoryFactSource {
-	spans := make([]memoryTurnSpan, 0, len(turns))
-	pos := 0
-	for i, turn := range turns {
-		text := renderTranscript([]MemoryTurn{turn})
-		spans = append(spans, memoryTurnSpan{pos, pos + len(text), i + 1})
-		pos += len(text) + 1
+func memoryFactSourceFromInfo(info component.MemoryWindowSourceInfo) memoryFactSource {
+	source := memoryFactSource{
+		WindowID:    info.WindowID,
+		StartByte:   info.StartByte,
+		EndByte:     info.EndByte,
+		TurnNumbers: info.TurnNumbers,
+		windowText:  info.WindowText,
 	}
-	sources := make(map[string]memoryFactSource)
-	cursor := 0
-	for i, window := range splitMemoryWindows(conversation, memoryWindowCharBudget) {
-		if cursor > len(conversation) {
-			break
-		}
-		offset := strings.Index(conversation[cursor:], window)
-		if offset < 0 {
-			continue
-		}
-		start := cursor + offset
-		end := start + len(window)
-		id := fmt.Sprintf("%s#%d", taskID, i)
-		source := memoryFactSource{WindowID: id, StartByte: start, EndByte: end, windowText: window}
-		for _, turn := range spans {
-			if turn.start < end && start < turn.end {
-				source.TurnNumbers = append(source.TurnNumbers, turn.number)
-				source.turnSpans = append(source.turnSpans, turn)
-			}
-		}
-		sources[id] = source
-		cursor = end
+	for _, span := range info.TurnSpans {
+		source.turnSpans = append(source.turnSpans, memoryTurnSpan{start: span.Start, end: span.End, number: span.Number})
 	}
-	return sources
+	return source
 }
 
 type memoryExtractionCheckpoint struct {
@@ -236,28 +203,32 @@ func (s *MemoryMessageService) HandleSaveToMemoryTask(ctx context.Context, taskI
 	if taskID == "" || leaseOwner == "" {
 		return MemoryTaskLeaveUnsettled, errors.New("memory: task id and lease owner are required")
 	}
-	if s.memoryTaskDAO == nil {
-		s.memoryTaskDAO = dao.NewMemoryTaskDAO()
+	if s.memories == nil || s.memoryTaskDAO == nil || s.memories.db == nil {
+		return MemoryTaskLeaveUnsettled, errors.New("memory: missing task storage")
 	}
 
-	task, acquired, err := s.memoryTaskDAO.Claim(ctx, s.memories.db, taskID, leaseOwner, memoryNow(), memoryTaskLeaseTTL)
+	claim, acquired, err := s.memoryTaskDAO.Claim(ctx, s.memories.db, taskID, leaseOwner, memoryNow(), memoryTaskLeaseTTL, memoryTaskMaxAttempts)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return s.failTaskMissingDurableState(ctx, taskID)
 		}
 		return MemoryTaskLeaveUnsettled, fmt.Errorf("memory: claim task %s: %w", taskID, err)
 	}
+	task := claim.MemoryTask
 	if !acquired {
 		switch task.State {
 		case entity.MemoryTaskStateCompleted, entity.MemoryTaskStateFailed:
 			return MemoryTaskAcknowledge, nil
-		case entity.MemoryTaskStatePending, entity.MemoryTaskStateExtracted, entity.MemoryTaskStateStored:
+		case entity.MemoryTaskStatePreparing, entity.MemoryTaskStatePending, entity.MemoryTaskStateExtracted, entity.MemoryTaskStateStored:
 			return MemoryTaskLeaveUnsettled, nil
 		default:
 			return MemoryTaskAcknowledge, fmt.Errorf("memory: task %s has unknown state %q", taskID, task.State)
 		}
 	}
 
+	if claim.FinalizeOnly {
+		return s.finalizeMemoryTask(ctx, task, leaseOwner)
+	}
 	return s.runClaimedMemoryTask(ctx, task, leaseOwner)
 }
 
@@ -266,25 +237,21 @@ func (s *MemoryMessageService) runClaimedMemoryTask(ctx context.Context, task *e
 	if task.LeaseExpiresAt == nil {
 		return MemoryTaskLeaveUnsettled, fmt.Errorf("memory: claimed task %s has no lease expiration", task.TaskID)
 	}
-	leaseExpiresAt := *task.LeaseExpiresAt
-	runCtx, cancel := context.WithCancel(ctx)
-	renewErr := make(chan error, 1)
-	renewDone := make(chan struct{})
-	go func() {
-		defer close(renewDone)
-		s.renewMemoryTaskLease(runCtx, cancel, task.TaskID, leaseOwner, leaseExpiresAt, renewErr)
-	}()
-	defer func() {
-		cancel()
-		<-renewDone
-	}()
+	runCtx, stop, renewErr := s.startMemoryLease(ctx, task, leaseOwner)
+	defer stop()
 
 	resumeTask := s.resumeMemoryTask
 	if s.resumeTask != nil {
 		resumeTask = s.resumeTask
 	}
-	if memoryTaskKind(task) == entity.MemoryTaskKindConsolidate {
+	switch task.Kind {
+	case entity.MemoryTaskKindRaw:
+		resumeTask = s.resumeRawMemoryTask
+	case entity.MemoryTaskKindExtract:
+	case entity.MemoryTaskKindConsolidate:
 		resumeTask = s.resumeConsolidationTask
+	default:
+		return MemoryTaskLeaveUnsettled, errors.New("unknown memory task kind")
 	}
 	err := func() (err error) {
 		defer func() {
@@ -300,7 +267,7 @@ func (s *MemoryMessageService) runClaimedMemoryTask(ctx context.Context, task *e
 	select {
 	case leaseErr := <-renewErr:
 		if leaseErr != nil {
-			err = leaseErr
+			err = errors.Join(err, leaseErr)
 		}
 	default:
 	}
@@ -314,29 +281,21 @@ func (s *MemoryMessageService) persistMemoryTaskFailure(ctx context.Context, tas
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), memoryTaskFailureWriteTimeout)
 	defer cancel()
 
-	var (
-		updated bool
-		err     error
-		action  string
-	)
-	now := memoryNow()
+	// The stored checkpoint can finish its SQL handoff after the final lease.
+	if task.State == entity.MemoryTaskStateStored && task.AttemptCount >= memoryTaskMaxAttempts {
+		return MemoryTaskLeaveUnsettled, runErr
+	}
 	reportedErr := runErr
-	if !errors.Is(runErr, errPermanentMemoryTask) && task.AttemptCount >= memoryTaskMaxAttempts {
+	terminal := errors.Is(runErr, errPermanentMemoryTask) || task.AttemptCount >= memoryTaskMaxAttempts
+	if !errors.Is(runErr, errPermanentMemoryTask) && terminal {
 		reportedErr = fmt.Errorf("memory: task failed after %d attempts: %w", task.AttemptCount, runErr)
 	}
-	if errors.Is(runErr, errPermanentMemoryTask) || task.AttemptCount >= memoryTaskMaxAttempts {
-		action = "mark failed"
-		updated, err = s.memoryTaskDAO.MarkFailed(persistCtx, s.memories.db, task.TaskID, leaseOwner, reportedErr.Error(), now)
-	} else {
-		action = "schedule retry"
-		nextRetryAt := now.Add(memoryTaskRetryDelay(task.AttemptCount))
-		updated, err = s.memoryTaskDAO.ScheduleRetry(persistCtx, s.memories.db, task.TaskID, leaseOwner, now, nextRetryAt, reportedErr.Error())
-	}
-	if err != nil {
+	if err := s.recordMemoryFailure(persistCtx, task, leaseOwner, reportedErr.Error(), terminal); err != nil {
+		action := "schedule retry"
+		if terminal {
+			action = "mark failed"
+		}
 		return MemoryTaskLeaveUnsettled, errors.Join(reportedErr, fmt.Errorf("memory: %s for task %s: %w", action, task.TaskID, err))
-	}
-	if !updated {
-		return MemoryTaskLeaveUnsettled, errors.Join(reportedErr, fmt.Errorf("memory: %s for task %s: lease is no longer owned by this worker", action, task.TaskID))
 	}
 	return MemoryTaskAcknowledge, reportedErr
 }
@@ -344,9 +303,6 @@ func (s *MemoryMessageService) persistMemoryTaskFailure(ctx context.Context, tas
 // failTaskMissingDurableState makes an unfinished task visible as failed
 // instead of silently acknowledging a delivery that cannot resume.
 func (s *MemoryMessageService) failTaskMissingDurableState(ctx context.Context, taskID string) (MemoryTaskDisposition, error) {
-	if s.taskDAO == nil {
-		s.taskDAO = dao.NewTaskDAO()
-	}
 	task, err := s.taskDAO.GetByID(ctx, s.memories.db, taskID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -372,15 +328,6 @@ func (s *MemoryMessageService) failTaskMissingDurableState(ctx context.Context, 
 	return MemoryTaskAcknowledge, failure
 }
 
-// memoryTaskKind reads the task's state machine. Rows written before the kind
-// column existed are extraction tasks.
-func memoryTaskKind(task *entity.MemoryTask) string {
-	if task == nil || strings.TrimSpace(task.Kind) == "" {
-		return entity.MemoryTaskKindExtract
-	}
-	return task.Kind
-}
-
 // memoryTaskRetryDelay applies bounded exponential backoff using the attempt
 // count incremented when the task lease was claimed.
 func memoryTaskRetryDelay(attemptCount int) time.Duration {
@@ -394,6 +341,33 @@ func memoryTaskRetryDelay(attemptCount int) time.Duration {
 	return delay
 }
 
+type memoryLeaseKey struct{}
+
+func memoryTaskContextError(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if expiry, ok := ctx.Value(memoryLeaseKey{}).(*atomic.Int64); ok && memoryNow().UnixNano() >= expiry.Load() {
+		return dao.ErrMemoryTaskLeaseLost
+	}
+	return nil
+}
+
+// startMemoryLease keeps both source writes and worker passes fenced.
+func (s *MemoryMessageService) startMemoryLease(ctx context.Context, task *entity.MemoryTask, owner string) (context.Context, func(), <-chan error) {
+	runCtx, cancel := context.WithCancel(ctx)
+	expiry := &atomic.Int64{}
+	expiry.Store(task.LeaseExpiresAt.UnixNano())
+	runCtx = context.WithValue(runCtx, memoryLeaseKey{}, expiry)
+	done := make(chan struct{})
+	errCh := make(chan error, 1)
+	go func() {
+		defer close(done)
+		s.renewMemoryTaskLease(runCtx, cancel, task.TaskID, owner, *task.LeaseExpiresAt, errCh)
+	}()
+	return runCtx, func() { cancel(); <-done }, errCh
+}
+
 // renewMemoryTaskLease retries transient renewal failures while the last
 // confirmed lease has time for another attempt, and cancels execution when
 // ownership is lost or the lease is too close to expiry.
@@ -405,20 +379,19 @@ func (s *MemoryMessageService) renewMemoryTaskLease(ctx context.Context, cancel 
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			renewedAt := memoryNow()
 			renewCtx, renewCancel := context.WithTimeout(ctx, memoryTaskLeaseRenewTimeout)
-			renewed, err := s.memoryTaskDAO.RenewLease(renewCtx, s.memories.db, taskID, leaseOwner, renewedAt, memoryTaskLeaseTTL)
+			expiry, err := s.memoryTaskDAO.RenewLease(renewCtx, s.memories.db, taskID, leaseOwner, memoryNow, memoryTaskLeaseTTL)
 			renewCancel()
-			if err == nil && renewed {
-				leaseExpiresAt = renewedAt.Add(memoryTaskLeaseTTL)
+			if err == nil {
+				leaseExpiresAt = expiry
+				if deadline, ok := ctx.Value(memoryLeaseKey{}).(*atomic.Int64); ok {
+					deadline.Store(expiry.UnixNano())
+				}
 				continue
 			}
-			if err != nil && memoryNow().Add(memoryTaskLeaseRenewInterval).Before(leaseExpiresAt) {
+			if !errors.Is(err, dao.ErrMemoryTaskLeaseLost) && memoryNow().Add(memoryTaskLeaseRenewInterval).Before(leaseExpiresAt) {
 				common.Warn(fmt.Sprintf("memory: renew task %s lease failed, will retry", taskID), zap.Error(err))
 				continue
-			}
-			if err == nil {
-				err = errors.New("lease is no longer owned by this worker")
 			}
 			select {
 			case errCh <- fmt.Errorf("memory: renew task %s lease: %w", taskID, err):
@@ -430,28 +403,32 @@ func (s *MemoryMessageService) renewMemoryTaskLease(ctx context.Context, cancel 
 	}
 }
 
+func (s *MemoryMessageService) extractionInput(ctx context.Context, task *entity.MemoryTask) (MemoryMessage, error) {
+	if task.SourceID <= 0 {
+		return MemoryMessage{}, fmt.Errorf("%w: invalid source id", errPermanentMemoryTask)
+	}
+	mem, err := s.memoryConfigFn(ctx, task.MemoryID)
+	if err != nil {
+		return MemoryMessage{}, classifyMemoryTaskDependencyError(err)
+	}
+	return s.memories.readRawMemoryMessage(ctx, mem.TenantID, task.MemoryID, task.SourceID)
+}
+
 // resumeMemoryTask advances from the last durable checkpoint through
 // completion without consulting the generic task progress projection.
 func (s *MemoryMessageService) resumeMemoryTask(ctx context.Context, task *entity.MemoryTask, leaseOwner string) error {
-	var (
-		msg         MemoryMessage
-		inputLoaded bool
-	)
+	var msg MemoryMessage
 	loadInput := func() error {
-		if inputLoaded {
+		if msg.AgentID != "" {
 			return nil
 		}
 		var err error
-		msg, err = memoryMessageFromTaskInput(task.Input)
-		if err != nil {
-			return fmt.Errorf("%w: decode task %s input: %v", errPermanentMemoryTask, task.TaskID, err)
-		}
-		inputLoaded = true
-		return nil
+		msg, err = s.extractionInput(ctx, task)
+		return err
 	}
 
 	for {
-		if err := ctx.Err(); err != nil {
+		if err := memoryTaskContextError(ctx); err != nil {
 			return err
 		}
 		switch task.State {
@@ -467,7 +444,7 @@ func (s *MemoryMessageService) resumeMemoryTask(ctx context.Context, task *entit
 			if encodeErr != nil {
 				return fmt.Errorf("memory: encode task %s extraction: %w", task.TaskID, encodeErr)
 			}
-			updated, persistErr := s.memoryTaskDAO.PersistExtraction(ctx, s.memories.db, task.TaskID, leaseOwner, memoryNow(), encoded)
+			updated, persistErr := s.memoryTaskDAO.PersistExtraction(ctx, s.memories.db, task.TaskID, leaseOwner, memoryNow, encoded)
 			if persistErr != nil {
 				return fmt.Errorf("memory: persist task %s extraction: %w", task.TaskID, persistErr)
 			}
@@ -476,11 +453,13 @@ func (s *MemoryMessageService) resumeMemoryTask(ctx context.Context, task *entit
 			}
 			task.Extraction = encoded
 			task.State = entity.MemoryTaskStateExtracted
-			_ = s.updateTaskProgress(ctx, task.TaskID, 0.5, fmt.Sprintf("Extracted %d messages from raw dialogue.", len(extraction)))
+			_ = s.updateTaskProgress(ctx, task, 0.5, fmt.Sprintf("Extracted %d messages from raw dialogue.", len(extraction)))
 
 		case entity.MemoryTaskStateExtracted:
-			if err := loadInput(); err != nil {
-				return err
+			if len(task.Extraction) > 0 {
+				if err := loadInput(); err != nil {
+					return err
+				}
 			}
 			// Python raises when the extraction cannot be embedded, so the
 			// task fails (and retries while attempts remain) instead of
@@ -488,53 +467,17 @@ func (s *MemoryMessageService) resumeMemoryTask(ctx context.Context, task *entit
 			if err := s.storeMemoryTaskExtraction(ctx, task, msg); err != nil {
 				return err
 			}
-			updated, storeErr := s.memoryTaskDAO.MarkStored(ctx, s.memories.db, task.TaskID, leaseOwner, memoryNow())
+			updated, storeErr := s.memoryTaskDAO.MarkStored(ctx, s.memories.db, task.TaskID, leaseOwner, memoryNow)
 			if storeErr != nil {
 				return fmt.Errorf("memory: mark task %s stored: %w", task.TaskID, storeErr)
 			}
 			if !updated {
-				return fmt.Errorf("memory: task %s lost its lease before storage checkpoint", task.TaskID)
+				return fmt.Errorf("memory: task %s before storage checkpoint: %w", task.TaskID, dao.ErrMemoryTaskLeaseLost)
 			}
 			task.State = entity.MemoryTaskStateStored
-			mem, cfgErr := s.memories.getMemoryConfig(ctx, task.MemoryID)
-			if cfgErr == nil {
-				// The session's own order is a property no fact row carries: one
-				// statement is one claim, and a question about the order the user
-				// raised things cannot be answered from claims alone. Derive it
-				// here, where the transcript is in hand and the order is known.
-				s.storeSessionTopics(ctx, mem, msg, task)
-			}
-			if len(task.Extraction) > 0 {
-				// Extraction stored rows; merge them into observations. The pass
-				// runs on its own durable task, so a failure here only delays
-				// consolidation and never fails the extraction that just stored.
-				//
-				// Whether it is safe to queue that pass now depends on the rest
-				// of the memory's extraction: a pass started while another
-				// window is still being written folds a row set that is about to
-				// change, finds more work, and is owed another pass for as long
-				// as the extraction lasts. The row is parked as waiting instead,
-				// and the extraction that stores the last window promotes it.
-				if cfgErr == nil {
-					s.requestConsolidationAfterExtraction(ctx, mem, task)
-				} else {
-					common.Warn(fmt.Sprintf("memory: skip consolidation request for %s: %v", task.MemoryID, cfgErr))
-				}
-			}
 
 		case entity.MemoryTaskStateStored:
-			progressMsg := "Message saved successfully."
-			if len(task.Extraction) == 0 {
-				progressMsg = memoryNoExtractionProgress
-			}
-			completed, completeErr := s.memoryTaskDAO.Complete(ctx, s.memories.db, task.TaskID, leaseOwner, progressMsg, memoryNow())
-			if completeErr != nil {
-				return fmt.Errorf("memory: complete task %s: %w", task.TaskID, completeErr)
-			}
-			if !completed {
-				return fmt.Errorf("memory: task %s lost its lease before completion", task.TaskID)
-			}
-			return nil
+			return s.completeExtraction(ctx, task, leaseOwner)
 
 		case entity.MemoryTaskStateCompleted, entity.MemoryTaskStateFailed:
 			return nil
@@ -563,21 +506,11 @@ func (s *MemoryMessageService) extractMemoryTask(ctx context.Context, task *enti
 		memoryTypes = dao.GetMemoryTypeHuman(mem.Memory.MemoryType)
 	}
 	kinds := resolveMemoryCompileKinds(memoryTypes)
-	if len(kinds) == 0 && dao.MemoryTypeNeedsFactsBackfill(mem.Memory.MemoryType) {
-		// A row written before the pipelines were collapsed carries a notes bit
-		// and no facts bit. Decoding it yields no compile kind, and returning
-		// here marks the task complete with zero rows: the memory looks
-		// extracted while nothing was ever written. The migration backfills
-		// these rows; this keeps one working until it runs.
-		common.Warn(fmt.Sprintf("memory: %s carries a legacy memory_type (%d); extracting as memory_facts",
-			mem.ID, mem.Memory.MemoryType))
-		kinds = append([]string(nil), MemoryCompileKinds...)
-	}
 	if len(kinds) == 0 {
 		return []extractedMemory{}, nil
 	}
 
-	extracted, err := s.extractByLLM(ctx, mem, kinds, msg, task.TaskID)
+	extracted, err := s.extractByLLM(ctx, mem, kinds, msg, task)
 	if err != nil {
 		if errors.Is(err, errMemoryChatCall) {
 			// A failed model call says nothing about the conversation, and the
@@ -637,11 +570,18 @@ func (s *MemoryMessageService) storeMemoryTaskExtraction(ctx context.Context, ta
 	// Entity and link rows are stamped with the same clock as the facts they
 	// describe, so an imported turn does not scatter 2024 facts across a 2026
 	// graph.
-	now := memoryReferenceTime(msg).Format(memoryTimeLayout)
-	recent := s.loadRecentMemoryRows(ctx, mem, factTypesOf(extracted), memoryRecentRowWindow)
+	reference := memoryReferenceTime(msg)
+	now := reference.Format(memoryTimeLayout)
+	writeLinks := s.memories.effectiveGraphConfig().WriteLinks
+	var recent []memoryRecentRow
+	if writeLinks {
+		recent = s.loadRecentMemoryRows(ctx, mem, factTypesOf(extracted), memoryRecentRowWindow)
+	}
 	resolver := s.resolveMemoryEntities(ctx, mem, entityNamesOf(extracted), now)
-	s.upsertMemoryEntities(ctx, mem, msg, memoryEntitiesFromItems(extracted, resolver), now)
-	s.writeMemoryLinks(ctx, mem, msg, extracted, vectors, recent, now)
+	s.upsertMemoryEntities(ctx, mem, msg, memoryEntitiesFromItems(extracted, resolver), reference)
+	if writeLinks {
+		s.writeMemoryLinks(ctx, mem, msg, extracted, vectors, recent, now)
+	}
 	return nil
 }
 
@@ -653,93 +593,27 @@ func (s *MemoryMessageService) storeMemoryTaskExtraction(ctx context.Context, ta
 // conversation, the memory's model settings and the memory-level prompt
 // customization. Adding or retuning a memory type is a template change, not a
 // change here.
-func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemoryResponse, kinds []string, msg MemoryMessage, taskID string) ([]extractedMemory, error) {
-	// Every turn carries its own time: that is the reference for relative dates.
-	// Without it the template would have to guess "yesterday" from the model's
-	// clock. A batched session renders as one multi-turn transcript, so a later
-	// turn can refine or contradict an earlier one inside a single extraction.
-	conversation := renderTranscript(msg.turns())
-	// The compiler stamps provenance with the chunk id; the task id identifies
-	// the conversation, and each window adds its own index.
-	sourceID := taskID
-
-	// llm_id is authoritative (backfilled to a tenant_model UUID or gp- group
-	// reference); the legacy tenant_llm_id column is no longer read.
+func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemoryResponse, kinds []string, msg MemoryMessage, task *entity.MemoryTask) ([]extractedMemory, error) {
+	turns := msg.turns()
+	taskID := task.TaskID
 	llmRef := mem.LLMID
 	runCtx := permission.WithTenantID(ctx, mem.TenantID)
-	_ = s.updateTaskProgress(ctx, taskID, 0.15, "Prepared conversation and models.")
+	_ = s.updateTaskProgress(ctx, task, 0.15, "Prepared conversation and models.")
 
-	// The conversation is handed over as windows and each window gets its own
-	// extraction call (the compile stage is told ChunksPerBatch=1). Extraction
-	// volume is what decides whether a specific number, date or name survives:
-	// packing eighty windows into one call makes the model summarise the
-	// conversation instead of extracting it. Duplicates that per-window calls
-	// produce are merged afterwards by the compile stage's LLM-judged dedup and,
-	// across conversations, by consolidation.
-	chunks := memoryConversationChunks(sourceID, conversation, s.memorySessionContext(ctx, mem, msg), memoryScopeContext(mem))
-	windowSources := memoryWindowSources(sourceID, conversation, msg.turns())
+	clock := msg.lastTurnAt()
+	if !clock.valid {
+		clock.at = memoryNow()
+	}
+	earlier := s.memorySessionContext(ctx, mem, msg, task.SourceID)
 	collected := make([]extractedMemory, 0, len(kinds))
 	for _, kind := range kinds {
-		items, err := s.compileMemoryKind(runCtx, mem, kind, chunks, llmRef, sourceID, taskID, memoryReferenceTime(msg), windowSources)
+		items, err := s.compileMemoryKindViaPipeline(runCtx, mem, kind, llmRef, taskID, clock, turns, earlier)
 		if err != nil {
-			// A model that cannot be resolved (deleted, no access, malformed
-			// provider config) will never resolve on retry: keep it permanent.
-			if errors.Is(err, errModelConfigUnavailable) {
-				return nil, err
-			}
 			return nil, err
 		}
 		collected = append(collected, items...)
 	}
 	return collected, nil
-}
-
-// memoryEarlierContextPrelude marks text the compiler must read but not extract
-// from: the earlier turns of the same session, which are how a later turn's
-// "the same one" or "that approach" becomes a statement with a referent.
-const memoryEarlierContextPrelude = "Earlier conversation (context only — do not extract from it):\n"
-
-// memoryWindowHeader labels one window among several, so a batch the compiler
-// packs from two windows still shows which text is contiguous.
-const memoryWindowHeader = "Conversation window %d/%d:\n"
-
-// memoryScopeHeader labels the memory's own scope. hindsight's retain request
-// carries the same line ahead of the chunk ("Context: ..."), and it is what lets
-// the extractor read "the app" as the bank's subject instead of leaving the
-// reference in the statement for a reader who no longer has the conversation.
-const memoryScopeHeader = "Context: "
-
-// memoryConversationChunks cuts a conversation into the chunks the compiler
-// batches over: one per window, each cut at a turn or sentence boundary, with
-// the session's earlier turns attached to the first as read-only context and the
-// memory's scope carried on every window (hindsight's per-request `Context:`
-// line).
-//
-// The budget is hindsight's retain chunker (3000 characters): that is the size
-// its extraction prompt was tuned for, and the compiler's own PackBatches then
-// groups several windows into one model call when the window allows it.
-func memoryConversationChunks(sourceID, conversation, earlier, scope string) []kccommon.Chunk {
-	windows := splitMemoryWindows(conversation, memoryWindowCharBudget)
-	if len(windows) == 0 {
-		windows = []string{conversation}
-	}
-	if earlier = strings.TrimSpace(earlier); earlier != "" {
-		windows[0] = memoryEarlierContextPrelude + earlier + "\n\n" + windows[0]
-	}
-	chunks := make([]kccommon.Chunk, 0, len(windows))
-	for i, window := range windows {
-		if len(windows) > 1 {
-			window = fmt.Sprintf(memoryWindowHeader, i+1, len(windows)) + window
-		}
-		if scope != "" {
-			window = memoryScopeHeader + scope + "\n\n" + window
-		}
-		chunks = append(chunks, kccommon.Chunk{
-			ID:   fmt.Sprintf("%s#%d", sourceID, i),
-			Text: window,
-		})
-	}
-	return chunks
 }
 
 func materializeMemoryExtraction(ctx context.Context, extracted []extractedMemory, reference time.Time, kv *kvrocks.Client) []extractedMemory {
@@ -756,16 +630,8 @@ func materializeMemoryExtraction(ctx context.Context, extracted []extractedMemor
 		if parsed, err := time.ParseInLocation(memoryTimeLayout, item.ValidAt, time.Local); err == nil && parsed.After(reference) {
 			item.ValidAt = anchor
 		}
-		// Invalid or year-0000 occurred_start clears to "" rather than fabricating the
-		// conversation timestamp; a valid future occurrence still clamps to the turn.
-		if normalized, ok := normalizeMemoryTime(item.OccurredStart); ok {
-			item.OccurredStart = normalized
-			if parsed, err := time.ParseInLocation(memoryTimeLayout, item.OccurredStart, time.Local); err == nil && parsed.After(reference) {
-				item.OccurredStart = anchor
-			}
-		} else {
-			item.OccurredStart = ""
-		}
+		// A future occurrence still belongs to the event's own timeline.
+		item.OccurredStart, _ = normalizeMemoryTime(item.OccurredStart)
 		// An ended event keeps its end; a missing one stays missing (the event is
 		// still going on) and is not replaced by the extraction clock.
 		item.OccurredEnd, _ = normalizeMemoryTime(item.OccurredEnd)
@@ -783,10 +649,8 @@ func materializeMemoryExtraction(ctx context.Context, extracted []extractedMemor
 // own time when the client supplied one (imported history), otherwise the
 // moment extraction runs (a live turn).
 func memoryReferenceTime(msg MemoryMessage) time.Time {
-	if msg.CreatedAt != "" {
-		if parsed, err := time.ParseInLocation(memoryTimeLayout, msg.CreatedAt, time.Local); err == nil && isValidMemoryTime(parsed) {
-			return parsed
-		}
+	if clock := msg.lastTurnAt(); clock.valid {
+		return clock.at.In(time.Local)
 	}
 	return memoryNow()
 }
@@ -847,58 +711,6 @@ func decodeMemoryExtraction(encoded entity.JSONSlice) ([]extractedMemory, error)
 	return extracted, nil
 }
 
-// memoryMessageFromTaskInput reads the dialogue persisted with the durable task.
-func memoryMessageFromTaskInput(input entity.JSONMap) (MemoryMessage, error) {
-	msg := MemoryMessage{
-		UserID:        stringFromJSONMap(input, "user_id"),
-		AgentID:       stringFromJSONMap(input, "agent_id"),
-		SessionID:     stringFromJSONMap(input, "session_id"),
-		UserInput:     stringFromJSONMap(input, "user_input"),
-		AgentResponse: stringFromJSONMap(input, "agent_response"),
-		CreatedAt:     stringFromJSONMap(input, "conversation_at"),
-		Turns:         turnsFromTaskInput(input["turns"]),
-	}
-	if msg.AgentID == "" {
-		return MemoryMessage{}, errors.New("agent_id is required")
-	}
-	if anchor := msg.lastTurnAt(); anchor > msg.CreatedAt {
-		msg.CreatedAt = anchor
-	}
-	return msg, nil
-}
-
-// turnsFromTaskInput decodes the optional session batch carried by a task. The
-// value arrives either as the decoded JSON form ([]any of map[string]any) or as
-// the typed form a test builds, so both are accepted.
-func turnsFromTaskInput(value any) []MemoryTurn {
-	var raw []map[string]any
-	switch typed := value.(type) {
-	case nil:
-		return nil
-	case []map[string]any:
-		raw = typed
-	case []any:
-		raw = make([]map[string]any, 0, len(typed))
-		for _, item := range typed {
-			if turn, ok := item.(map[string]any); ok {
-				raw = append(raw, turn)
-			}
-		}
-	default:
-		return nil
-	}
-	turns := make([]MemoryTurn, 0, len(raw))
-	for _, turn := range raw {
-		turns = append(turns, MemoryTurn{
-			UserInput:     stringFromJSONMap(turn, "user_input"),
-			AgentResponse: stringFromJSONMap(turn, "agent_response"),
-			CreatedAt:     stringFromJSONMap(turn, "conversation_at"),
-		})
-	}
-	return turns
-}
-
-// stringFromJSONMap returns the named string value or an empty string.
 func stringFromJSONMap(values entity.JSONMap, key string) string {
 	value, _ := values[key].(string)
 	return value
@@ -1033,15 +845,13 @@ func normalizeMemoryTime(value string) (string, bool) {
 
 // updateTaskProgress stamps and persists the UI progress projection. Durable
 // execution decisions never read this value.
-func (s *MemoryMessageService) updateTaskProgress(ctx context.Context, taskID string, progress float64, msg string) error {
-	if s == nil || s.taskDAO == nil {
-		return errors.New("memory: nil task DAO")
+func (s *MemoryMessageService) updateTaskProgress(ctx context.Context, task *entity.MemoryTask, progress float64, msg string) error {
+	if s == nil || s.memoryTaskDAO == nil || task == nil || task.TaskID == "" || task.LeaseOwner == "" {
+		return errors.New("memory: missing task or lease")
 	}
-	if taskID == "" {
-		return errors.New("memory: empty task id")
-	}
-	stamped := time.Now().Format(memoryTimeLayout) + " " + msg
-	if err := s.taskDAO.UpdateProgress(ctx, s.memories.db, taskID, progress, stamped); err != nil {
+	now := memoryNow()
+	stamped := now.Format(memoryTimeLayout) + " " + msg
+	if err := s.memoryTaskDAO.UpdateProgress(ctx, s.memories.db, task.TaskID, task.LeaseOwner, memoryNow, progress, stamped); err != nil {
 		common.Warn("memory: update task progress failed", zap.Error(err))
 		return err
 	}

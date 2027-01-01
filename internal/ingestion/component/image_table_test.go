@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	imageparser "ragflow/internal/deepdoc/parser/image"
+	tbl "ragflow/internal/deepdoc/parser/pdf/table"
 	deepdoctype "ragflow/internal/deepdoc/parser/type"
 	"ragflow/internal/entity"
 	"ragflow/internal/parser/parser"
@@ -35,6 +36,10 @@ type pictureTableAnalyzer struct {
 }
 
 func (*pictureTableAnalyzer) Health() bool { return true }
+
+func (a *pictureTableAnalyzer) Table() deepdoctype.TableBuilder {
+	return tbl.NewDeepDocTableBuilder(a)
+}
 
 func (*pictureTableAnalyzer) DLA(context.Context, image.Image) ([]deepdoctype.DLARegion, error) {
 	return []deepdoctype.DLARegion{{X0: 0, Y0: 0, X1: 240, Y1: 120, Label: "table", Confidence: 0.9}}, nil

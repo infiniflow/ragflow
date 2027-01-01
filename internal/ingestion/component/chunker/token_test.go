@@ -1088,7 +1088,7 @@ func TestSplitByChildrenRecomputesTokenCounts(t *testing.T) {
 		Text:    parentText,
 		DocType: "text",
 		TKNums:  intPtr(tokenizeStr(parentText)),
-	}}, regexp.MustCompile(`\. `), true)
+	}}, nil, regexp.MustCompile(`\. `), true)
 
 	if len(children) != 2 {
 		t.Fatalf("children = %d, want 2", len(children))

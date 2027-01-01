@@ -181,6 +181,9 @@ func (r *Router) Setup(engine *gin.Engine) {
 		// searchbots
 		apiNoAuth.GET("/searchbots/detail", r.searchBotHandler.SearchBotDetail)
 
+		// SoMark sends the browser back here after a sign-in.
+		apiNoAuth.GET("/somark/oauth/callback", r.providerHandler.SoMarkSignInCallback)
+
 		apiNoAuth.GET("/dify/retrieval/health", r.difyRetrievalHandler.HealthCheck)
 
 		registerUnauthenticatedFeatureRoutes(apiNoAuth, r)
@@ -305,6 +308,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 				turns.GET("", r.chatSessionHandler.GetChatTurn)
 				turns.GET("/:turn_id", r.chatSessionHandler.GetChatTurn)
 				turns.GET("/:turn_id/view", r.chatSessionHandler.GetChatTurnView)
+				turns.POST("/:turn_id/prediction", r.chatSessionHandler.ChatPrediction)
 				turns.POST("/:turn_id/interrupt", r.chatSessionHandler.TurnAction("interrupt"))
 				chats.PATCH("/:chat_id/sessions/:session_id", r.chatSessionHandler.UpdateSession)
 				chats.DELETE("/:chat_id/sessions/:session_id/messages/:msg_id", r.chatSessionHandler.DeleteSessionMessage)
@@ -405,6 +409,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 				datasets.DELETE("/:dataset_id/documents/:document_id/chunks", r.chunkHandler.RemoveChunks)
 				datasets.PUT("/:dataset_id/documents/:document_id/metadata/config", r.datasetsHandler.UpdateDocumentMetadataConfig)
 				datasets.GET("/:dataset_id/documents/:document_id/structure/graph", r.datasetArtifactHandler.GetDocumentGraph)
+				datasets.PUT("/:dataset_id/documents/:document_id/structure/graph", r.datasetArtifactHandler.UpdateDocumentGraph)
 				datasets.GET("/:dataset_id/documents/:document_id/structure/claims", r.datasetArtifactHandler.GetDocumentClaims)
 				datasets.DELETE("/:dataset_id/documents/:document_id/structure/graph", r.datasetArtifactHandler.DeleteDocumentGraph)
 				registerDatasetOntologyRoutes(datasets, r)
@@ -446,22 +451,12 @@ func (r *Router) Setup(engine *gin.Engine) {
 				memory.DELETE("/:memory_id", r.memoryHandler.DeleteMemory)
 				memory.GET("", r.memoryHandler.ListMemories)
 				memory.GET("/:memory_id/config", r.memoryHandler.GetMemoryConfig)
-				memory.GET("/:memory_id/facts", r.memoryHandler.ListMemoryFacts)
 				memory.POST("/:memory_id/answer", r.memoryHandler.AnswerMemory)
 				memory.GET("/:memory_id/status", r.memoryHandler.GetMemoryStatus)
-				memory.POST("/:memory_id/retrieve", r.memoryHandler.RetrieveMemoryFacts)
 				memory.GET("/:memory_id/consolidation", r.memoryHandler.GetMemoryConsolidation)
 				memory.POST("/:memory_id/consolidate", r.memoryHandler.TriggerMemoryConsolidation)
 				memory.POST("/:memory_id/consolidation/reset", r.memoryHandler.ResetMemoryConsolidation)
 				memory.GET("/:memory_id", r.memoryHandler.GetMemoryMessages)
-			}
-
-			// Internal memory routes: the ablation knobs, kept off the public
-			// contract. They exist so an offline experiment can hold one variable
-			// still; their values are not stable API.
-			internalMemory := v1.Group("/internal/memories", ToggleMemory())
-			{
-				internalMemory.POST("/:memory_id/retrieve", r.memoryHandler.RetrieveMemoryFacts)
 			}
 
 			// Message routes
@@ -495,6 +490,14 @@ func (r *Router) Setup(engine *gin.Engine) {
 				skills.POST("/index", r.skillSearchHandler.IndexSkills)
 				skills.DELETE("/index", r.skillSearchHandler.DeleteSkillIndex)
 				skills.POST("/reindex", r.skillSearchHandler.Reindex)
+			}
+
+			// SoMark browser sign-in
+			somark := v1.Group("/somark/oauth", ToggleModel())
+			{
+				somark.POST("/start", r.providerHandler.StartSoMarkSignIn)
+				somark.POST("/result", r.providerHandler.PollSoMarkSignIn)
+				somark.POST("/status", r.providerHandler.SoMarkAuthStatus)
 			}
 
 			// provider pool route group

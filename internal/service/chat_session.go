@@ -28,6 +28,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/engine"
 	"ragflow/internal/permission"
+	"ragflow/internal/service/historycodec"
 	"ragflow/internal/storage"
 	"regexp"
 	"strings"
@@ -45,12 +46,12 @@ import (
 // Interfaces for testability — satisfied by the concrete DAO/pipeline types.
 
 type chatSessionStore interface {
-	GetByID(ctx context.Context, db *gorm.DB, id string, options ...entity.ConversationHistoryOptions) (*entity.ChatSession, error)
-	GetBySessionIDAndChatID(ctx context.Context, db *gorm.DB, sessionID, chatID string, options ...entity.ConversationHistoryOptions) (*entity.ChatSession, error)
+	GetByID(ctx context.Context, db *gorm.DB, id string, options ...historycodec.ConversationHistoryOptions) (*entity.ChatSession, error)
+	GetBySessionIDAndChatID(ctx context.Context, db *gorm.DB, sessionID, chatID string, options ...historycodec.ConversationHistoryOptions) (*entity.ChatSession, error)
 	Create(ctx context.Context, db *gorm.DB, conv *entity.ChatSession) error
 	UpdateByID(ctx context.Context, db *gorm.DB, id string, updates map[string]interface{}) error
 	DeleteByID(ctx context.Context, db *gorm.DB, id string) error
-	ListByResourceIDs(ctx context.Context, db *gorm.DB, chatID string, sessionIDs []string, sessionID, name, sessionUserID string, terms []dao.OrderTerm, page, pageSize int, options ...entity.ConversationHistoryOptions) ([]*entity.ChatSession, int64, error)
+	ListByResourceIDs(ctx context.Context, db *gorm.DB, chatID string, sessionIDs []string, sessionID, name, sessionUserID string, terms []dao.OrderTerm, page, pageSize int, options ...historycodec.ConversationHistoryOptions) ([]*entity.ChatSession, int64, error)
 	GetDialogByID(ctx context.Context, db *gorm.DB, chatID string) (*entity.Chat, error)
 }
 
@@ -70,6 +71,7 @@ type chatModelInfoResolver interface {
 	ResolveInfo(ctx context.Context, modelType entity.ModelType, modelRef string) (*modelModule.ModelInfo, error)
 	ResolveDefaultInfo(ctx context.Context, modelType entity.ModelType) (*modelModule.ModelInfo, error)
 	ResolveModelType(ctx context.Context, modelRef string) ([]entity.ModelType, error)
+	DefaultModelReference(ctx context.Context, modelType entity.ModelType) (string, error)
 }
 
 // chunkFeedbackApplier is the dispatch seam for chunk-level feedback
@@ -136,7 +138,7 @@ type ChatSessionPayload struct {
 }
 
 // ListChatSessions lists chat sessions for a dialog
-func (s *ChatSessionService) ListChatSessions(ctx context.Context, chatID, sessionID, name, sessionUserID string, terms []dao.OrderTerm, page, pageSize int, options ...entity.ConversationHistoryOptions) (*ListChatSessionsResponse, error) {
+func (s *ChatSessionService) ListChatSessions(ctx context.Context, chatID, sessionID, name, sessionUserID string, terms []dao.OrderTerm, page, pageSize int, options ...historycodec.ConversationHistoryOptions) (*ListChatSessionsResponse, error) {
 	if err := s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationRead); err != nil {
 		_, normalizedErr := permissionresponse.NormalizeHidden(err)
 		return nil, normalizedErr
@@ -184,7 +186,7 @@ func (s *ChatSessionService) ListChatSessions(ctx context.Context, chatID, sessi
 }
 
 // GetSession returns one chat session after ownership validation.
-func (s *ChatSessionService) GetSession(ctx context.Context, chatID, sessionID string, options ...entity.ConversationHistoryOptions) (*ChatSessionPayload, common.ErrorCode, error) {
+func (s *ChatSessionService) GetSession(ctx context.Context, chatID, sessionID string, options ...historycodec.ConversationHistoryOptions) (*ChatSessionPayload, common.ErrorCode, error) {
 	if err := s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationRead); err != nil {
 		code, normalizedErr := permissionresponse.NormalizeHidden(err)
 		return nil, code, normalizedErr
@@ -318,7 +320,7 @@ func (s *ChatSessionService) DeleteSessions(ctx context.Context, chatID string, 
 				code, normalizedErr := permissionresponse.NormalizeHidden(err)
 				return nil, "", code, normalizedErr
 			}
-			sessions, _, err := s.chatSessionDAO.ListByResourceIDs(ctx, dao.DB, chatID, nil, "", "", ownerFilter, []dao.OrderTerm{{Column: "create_time", Desc: true}}, 0, -1, entity.ConversationHistoryOptions{NoHistory: true})
+			sessions, _, err := s.chatSessionDAO.ListByResourceIDs(ctx, dao.DB, chatID, nil, "", "", ownerFilter, []dao.OrderTerm{{Column: "create_time", Desc: true}}, 0, -1, historycodec.ConversationHistoryOptions{NoHistory: true})
 			if err != nil {
 				return nil, "", common.CodeServerError, err
 			}
@@ -598,7 +600,7 @@ func (s *ChatSessionService) DeleteSessionMessage(ctx context.Context, chatID, s
 		return nil, common.CodeServerError, err
 	}
 	if err = s.chatSessionDAO.UpdateByID(ctx, dao.DB, session.ID, map[string]interface{}{
-		"history_update": dao.ConversationHistoryUpdate{DeleteMessageID: msgID},
+		"history_update": ConversationHistoryUpdate{DeleteMessageID: msgID},
 	}); err != nil {
 		if isChatSessionNotFound(err) {
 			return nil, common.CodeDataError, errors.New("message not found")
@@ -691,7 +693,7 @@ func (s *ChatSessionService) UpdateMessageFeedback(ctx context.Context, chatID, 
 	} else if messageIndex != -1 && messages[messageIndex]["feedback"] != nil {
 		feedbackUpdate["feedback"] = messages[messageIndex]["feedback"]
 	}
-	if err = s.chatSessionDAO.UpdateByID(ctx, dao.DB, session.ID, map[string]interface{}{"history_update": dao.ConversationHistoryUpdate{FeedbackMessageID: msgID, Feedback: feedbackUpdate}}); err != nil {
+	if err = s.chatSessionDAO.UpdateByID(ctx, dao.DB, session.ID, map[string]interface{}{"history_update": ConversationHistoryUpdate{FeedbackMessageID: msgID, Feedback: feedbackUpdate}}); err != nil {
 		return nil, common.CodeServerError, err
 	}
 	session.Message = messageRaw
@@ -1004,8 +1006,8 @@ func floatValue(value interface{}) (float64, bool) {
 	return common.ToFloat(value)
 }
 
-func sessionHistoryOptions(options ...entity.ConversationHistoryOptions) entity.ConversationHistoryOptions {
-	var result entity.ConversationHistoryOptions
+func sessionHistoryOptions(options ...historycodec.ConversationHistoryOptions) historycodec.ConversationHistoryOptions {
+	var result historycodec.ConversationHistoryOptions
 	if len(options) > 0 {
 		result = options[0]
 	}
@@ -1014,7 +1016,7 @@ func sessionHistoryOptions(options ...entity.ConversationHistoryOptions) entity.
 	return result
 }
 
-func (s *ChatSessionService) buildSessionPayload(ctx context.Context, session *entity.ChatSession, dialog *entity.Chat, includeAvatar bool, options ...entity.ConversationHistoryOptions) *ChatSessionPayload {
+func (s *ChatSessionService) buildSessionPayload(ctx context.Context, session *entity.ChatSession, dialog *entity.Chat, includeAvatar bool, options ...historycodec.ConversationHistoryOptions) *ChatSessionPayload {
 	var avatar *string
 	if includeAvatar {
 		value := ""
@@ -1165,6 +1167,10 @@ func (s *ChatSessionService) ChatCompletions(
 		return fail(common.NewCodedError(common.CodeUnauthorized, permission.ErrUnauthenticated.Error()))
 	}
 
+	if err := ctx.Err(); err != nil {
+		return fail(err)
+	}
+
 	// Correlate every log line this request emits (agent, delivery gate,
 	// auditor, tools, retrieval) with the conversation turn's session id.
 	ctx = common.WithSessionID(ctx, sessionID)
@@ -1190,8 +1196,8 @@ func (s *ChatSessionService) ChatCompletions(
 	var dialog *entity.Chat
 	var session *entity.ChatSession
 	if chatID != "" {
-		authorizedChannelSession, _ := ctx.Value(channelChatSessionContextKey{}).(string)
-		if sessionID == "" || authorizedChannelSession == sessionID {
+		channel, _ := ctx.Value(channelChatSessionContextKey{}).(channelChatSession)
+		if sessionID == "" || channel.sessionID == sessionID {
 			if err = s.permissionChecker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID}, permission.OperationRun); err != nil {
 				code, normalizedErr := permissionresponse.NormalizeHidden(err)
 				return fail(common.NewCodedError(code, normalizedErr.Error()))
@@ -1209,16 +1215,15 @@ func (s *ChatSessionService) ChatCompletions(
 		}
 
 		if sessionID != "" {
-			session, err = s.chatSessionDAO.GetByID(ctx, dao.DB, sessionID, entity.ConversationHistoryOptions{NoHistory: true})
+			session, err = s.chatSessionDAO.GetByID(ctx, dao.DB, sessionID, historycodec.ConversationHistoryOptions{NoHistory: true})
 			if err != nil {
 				return fail(common.NewCodedError(common.CodeDataError, "Session not found!"))
 			}
 			if session.DialogID != chatID {
 				return fail(common.NewCodedError(common.CodeDataError, "Session does not belong to this chat!"))
 			}
-			authorizedChannelSession, _ := ctx.Value(channelChatSessionContextKey{}).(string)
 			// The validated channel grants use of its conversation across API key rotations.
-			if authorizedChannelSession != sessionID || session.Source != entity.ChatSessionSourceChatChannel {
+			if channel.sessionID != sessionID || session.Source != entity.ChatSessionSourceChatChannel {
 				if err = authorizeChatSessionConversation(ctx, chatID, dialog.TenantID, session, s.permissionChecker); err != nil {
 					code, normalizedErr := permissionresponse.NormalizeHidden(err)
 					return fail(common.NewCodedError(code, normalizedErr.Error()))
@@ -1227,18 +1232,21 @@ func (s *ChatSessionService) ChatCompletions(
 			if session.Source == entity.ChatSessionSourceEmbedWeb || (writer.native && session.Source == entity.ChatSessionSourceChatChannel) {
 				return fail(common.NewCodedError(common.CodeForbidden, errEmbedWebSessionReadOnly.Error()))
 			}
-		} else {
-			if storeHistoryMessages {
-				session, err = s.createSessionForCompletion(ctx, chatID, dialog)
-				if err != nil {
-					return fail(err)
-				}
-				sessionID = session.ID
-				// Fresh-session requests (e.g. the benchmark) carry no session_id,
-				// so the correlation tag has to be (re)applied with the id the
-				// server just allocated.
-				ctx = common.WithSessionID(ctx, sessionID)
+		}
+		ctx, err = permission.AdmitBotExecution(ctx, dao.DB, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID})
+		if err != nil {
+			return fail(err)
+		}
+		if sessionID == "" && storeHistoryMessages {
+			session, err = s.createSessionForCompletion(ctx, chatID, dialog)
+			if err != nil {
+				return fail(err)
 			}
+			sessionID = session.ID
+			// Fresh-session requests (e.g. the benchmark) carry no session_id,
+			// so the correlation tag has to be (re)applied with the id the
+			// server just allocated.
+			ctx = common.WithSessionID(ctx, sessionID)
 		}
 
 		if !storeHistoryMessages {
@@ -1273,8 +1281,9 @@ func (s *ChatSessionService) ChatCompletions(
 		if err != nil || !hasKey {
 			return fail(common.NewCodedError(common.CodeDataError, fmt.Sprintf("Cannot use specified model %s.", llmID)))
 		}
+		setting := overrideSetting(ctx, s.modelRefs(), dialog, llmID, genConfig)
 		dialog.LLMID = llmID
-		dialog.LLMSetting = genConfig
+		dialog.LLMSetting = setting
 	} else if dialog.LLMID == "" {
 		modelCtx := permission.WithTenantID(ctx, dialog.TenantID)
 		// A gp- group default must stay un-picked: resolving it to a member
@@ -1330,7 +1339,7 @@ func (s *ChatSessionService) ChatCompletions(
 		}
 		prefix := session.Message
 		var replay map[string][]string
-		update := dao.ConversationHistoryUpdate{Message: question, Turn: turn, History: &prefix, Replay: &replay}
+		update := ConversationHistoryUpdate{Message: question, Turn: turn, History: &prefix, Replay: &replay}
 		var fileErr error
 		if options.Version == 1 {
 			fileErr = checkChatUploads(ctx, userID, question["files"])
@@ -1358,7 +1367,9 @@ func (s *ChatSessionService) ChatCompletions(
 		}
 		question["created_at"] = float64(time.Now().UnixNano()) / 1e9
 		question["turn_id"], question["status"] = turn.ID, turnStarting
+		question["turn_model_ref"] = dialog.LLMID
 		writer.turn = turn
+		writer.session = session
 		if s.control != nil {
 			turn.Owner = s.control.instance
 			s.recoverTurns(ctx, sessionID)
@@ -1542,6 +1553,11 @@ func (s *ChatSessionService) GetOrCreateForChannel(ctx context.Context, dialogID
 	return session, nil
 }
 
+type channelChatSession struct {
+	sessionID string
+	name      string
+}
+
 // channelSessionID derives the stable SHA-256 conversation ID for a channel chat.
 func channelSessionID(dialogID, channelID, chatID string) string {
 	sum := sha256.Sum256([]byte(dialogID + ":" + channelID + ":" + chatID))
@@ -1564,23 +1580,14 @@ var channelMentionMarkup = regexp.MustCompile(`<(?:@[!&]?|#)\d+>`)
 // ID-based name.
 func channelSessionName(firstQuery, channelName string) string {
 	query := normalizeChannelSessionNameText(channelMentionMarkup.ReplaceAllString(firstQuery, " "))
-	channel := normalizeChannelSessionNameText(channelName)
-	if channel == "" {
-		return common.TruncateRunes(query, channelSessionNameMaxRunes)
-	}
+	return common.TruncateRunes(strings.TrimSpace(channelSessionPrefix(channelName)+query), channelSessionNameMaxRunes)
+}
 
-	prefix := "(channel: " + channel + ") "
-	if query == "" {
-		return common.TruncateRunes(strings.TrimSpace(prefix), channelSessionNameMaxRunes)
+func channelSessionPrefix(name string) string {
+	if name = normalizeChannelSessionNameText(name); name == "" {
+		return ""
 	}
-	prefixRunes := []rune(prefix)
-	if len(prefixRunes) >= channelSessionNameMaxRunes {
-		return string(prefixRunes[:channelSessionNameMaxRunes])
-	}
-	if room := channelSessionNameMaxRunes - len(prefixRunes); len([]rune(query)) > room {
-		query = common.TruncateRunes(query, room)
-	}
-	return prefix + query
+	return "(channel: " + name + ") "
 }
 
 // normalizeChannelSessionNameText collapses every whitespace run, including

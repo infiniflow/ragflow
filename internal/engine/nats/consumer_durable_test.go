@@ -108,7 +108,7 @@ func TestInitConsumer_AdoptsEphemeralConsumerKeepingItsWork(t *testing.T) {
 		Name:          defaultConsumerName(),
 		AckPolicy:     jetstream.AckExplicitPolicy,
 		MaxDeliver:    4,
-		FilterSubject: common.TaskSubject,
+		FilterSubject: common.DefaultTierSubject(),
 		AckWait:       60 * time.Second,
 		// MaxWaiting is immutable, and an older release left one that is not
 		// the server default: an update that does not carry it back is
@@ -124,7 +124,7 @@ func TestInitConsumer_AdoptsEphemeralConsumerKeepingItsWork(t *testing.T) {
 	publishTask(t, queue, "in-flight")
 	deliverAndLeaveUnacked(t, ephemeral, 1)
 
-	if err := queue.InitConsumer(common.TaskSubject); err != nil {
+	if err := queue.InitConsumer(common.DefaultTierSubject()); err != nil {
 		t.Fatalf("InitConsumer over an ephemeral consumer: %v", err)
 	}
 
@@ -241,5 +241,28 @@ func TestTaskConsumerMaxDeliverMatchesIngestorLimit(t *testing.T) {
 	}
 	if got := consumer.CachedInfo().Config.MaxDeliver; got != common.TaskMaxDeliver {
 		t.Fatalf("MaxDeliver = %d, want common.TaskMaxDeliver = %d", got, common.TaskMaxDeliver)
+	}
+}
+
+// LastDelivery must be true on exactly the delivery after which the broker
+// gives up: earlier would fail a task that can still be retried, and never
+// would leave it RUNNING.
+func TestTaskHandleReportsLastDelivery(t *testing.T) {
+	queue := newTaskQueue(t)
+	publishTask(t, queue, "poison")
+	for delivery := 1; delivery <= common.TaskMaxDeliver; delivery++ {
+		handle := pollForTask(t, queue, 10*time.Second)
+		if handle == nil {
+			t.Fatalf("delivery %d never arrived", delivery)
+		}
+		if got, want := handle.LastDelivery(), delivery == common.TaskMaxDeliver; got != want {
+			t.Fatalf("delivery %d: LastDelivery() = %v, want %v", delivery, got, want)
+		}
+		if err := handle.Nack(); err != nil {
+			t.Fatalf("nack delivery %d: %v", delivery, err)
+		}
+	}
+	if handle := pollForTask(t, queue, 2*time.Second); handle != nil {
+		t.Fatal("the broker delivered the task again after its last delivery")
 	}
 }

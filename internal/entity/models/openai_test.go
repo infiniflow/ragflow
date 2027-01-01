@@ -19,6 +19,7 @@ package models
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -67,7 +68,7 @@ func TestOpenAIConfigAdvertisedAudioModelsHaveSuffixes(t *testing.T) {
 	var hasASR, hasTTS bool
 	for _, model := range cfg.Models {
 		for _, modelType := range model.ModelTypes {
-			if model.Name == "whisper-1" && modelType == "asr" {
+			if model.Name == "gpt-transcribe" && modelType == "asr" {
 				hasASR = true
 			}
 			if model.Name == "tts-1" && modelType == "tts" {
@@ -76,7 +77,7 @@ func TestOpenAIConfigAdvertisedAudioModelsHaveSuffixes(t *testing.T) {
 		}
 	}
 	if !hasASR {
-		t.Fatal("openai config should advertise whisper-1 as ASR")
+		t.Fatal("openai config should advertise gpt-transcribe as ASR")
 	}
 	if !hasTTS {
 		t.Fatal("openai config should advertise tts-1 as TTS")
@@ -105,14 +106,32 @@ func TestOpenAITranscribeAudioPostsMultipartToAudioEndpoint(t *testing.T) {
 			http.Error(w, "bad multipart", http.StatusBadRequest)
 			return
 		}
-		if got := r.FormValue("model"); got != "whisper-1" {
-			t.Errorf("model=%q, want whisper-1", got)
-		}
-		if got := r.FormValue("language"); got != "en" {
-			t.Errorf("language=%q, want en", got)
+
+		if got := r.FormValue("model"); got != "gpt-transcribe" {
+			t.Errorf("model=%q, want gpt-transcribe", got)
 		}
 		if got := r.FormValue("temperature"); got != "0.2" {
 			t.Errorf("temperature=%q, want 0.2", got)
+		}
+
+		languages := r.MultipartForm.Value["languages[]"]
+		if len(languages) != 3 {
+			t.Errorf("languages[]=%v, want 3 values", languages)
+		}
+
+		gotLanguages := map[string]bool{}
+		for _, language := range languages {
+			gotLanguages[language] = true
+		}
+		for _, want := range []string{"de", "en", "fr"} {
+			if !gotLanguages[want] {
+				t.Errorf("languages[]=%v, missing %q", languages, want)
+			}
+		}
+
+		keywords := r.MultipartForm.Value["keywords[]"]
+		if len(keywords) != 2 || keywords[0] != "RAGFlow" || keywords[1] != "OpenAI" {
+			t.Errorf("keywords[]=%v, want [RAGFlow OpenAI]", keywords)
 		}
 
 		file, _, err := r.FormFile("file")
@@ -122,6 +141,7 @@ func TestOpenAITranscribeAudioPostsMultipartToAudioEndpoint(t *testing.T) {
 			return
 		}
 		defer file.Close()
+
 		content, err := io.ReadAll(file)
 		if err != nil {
 			t.Errorf("read upload: %v", err)
@@ -142,15 +162,18 @@ func TestOpenAITranscribeAudioPostsMultipartToAudioEndpoint(t *testing.T) {
 	}
 
 	apiKey := "test-key"
-	model := "whisper-1"
+	model := "gpt-transcribe"
+
 	resp, err := newOpenAIForTest(srv.URL).TranscribeAudio(
 		ctx,
 		&model,
 		&audioPath,
 		&APIConfig{ApiKey: &apiKey},
 		&ASRConfig{Params: map[string]interface{}{
-			"language":    "en",
 			"temperature": 0.2,
+			"language":    "de",
+			"languages":   []interface{}{"en", "fr"},
+			"keywords":    []interface{}{"RAGFlow", "OpenAI"},
 		}},
 		nil,
 	)
@@ -159,6 +182,52 @@ func TestOpenAITranscribeAudioPostsMultipartToAudioEndpoint(t *testing.T) {
 	}
 	if resp.Text != "hello world" {
 		t.Fatalf("Text=%q, want hello world", resp.Text)
+	}
+}
+
+func TestOpenAITranscribeAudioRejectsUnsupportedSubtitleFormats(t *testing.T) {
+	withSSRFBypass(t)
+
+	requestReceived := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestReceived = true
+		http.Error(w, "unexpected request", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	audioPath := t.TempDir() + "/sample.wav"
+	if err := os.WriteFile(audioPath, []byte("audio-bytes"), 0600); err != nil {
+		t.Fatalf("write audio fixture: %v", err)
+	}
+
+	apiKey := "test-key"
+	model := "gpt-transcribe"
+
+	for _, format := range []string{"srt", "vtt"} {
+		t.Run(format, func(t *testing.T) {
+			requestReceived = false
+
+			_, err := newOpenAIForTest(srv.URL).TranscribeAudio(
+				t.Context(),
+				&model,
+				&audioPath,
+				&APIConfig{ApiKey: &apiKey},
+				&ASRConfig{Params: map[string]interface{}{
+					"response_format": format,
+				}},
+				nil,
+			)
+
+			if err == nil {
+				t.Fatalf("expected %q response format to be rejected", format)
+			}
+			if !strings.Contains(err.Error(), "not supported") {
+				t.Errorf("error=%q, want unsupported format error", err)
+			}
+			if requestReceived {
+				t.Errorf("HTTP request was sent for unsupported format %q", format)
+			}
+		})
 	}
 }
 
@@ -183,8 +252,8 @@ func TestOpenAITranscribeAudioWithSenderStreamsDeltas(t *testing.T) {
 		if got := r.FormValue("stream"); got != "true" {
 			t.Errorf("stream=%q, want true", got)
 		}
-		if got := r.FormValue("model"); got != "gpt-4o-mini-transcribe" {
-			t.Errorf("model=%q, want gpt-4o-mini-transcribe", got)
+		if got := r.FormValue("model"); got != "gpt-transcribe" {
+			t.Errorf("model=%q, want gpt-transcribe", got)
 		}
 
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -207,7 +276,7 @@ func TestOpenAITranscribeAudioWithSenderStreamsDeltas(t *testing.T) {
 	}
 
 	apiKey := "test-key"
-	model := "gpt-4o-mini-transcribe"
+	model := "gpt-transcribe"
 	var chunks []string
 	err := newOpenAIForTest(srv.URL).TranscribeAudioWithSender(
 		ctx,
@@ -428,6 +497,31 @@ func TestOpenAIAudioSpeechBoundsErrorResponseBody(t *testing.T) {
 	}
 }
 
+func openAIAudioSpeechChunks(t *testing.T, baseURL, model string, params map[string]interface{}) string {
+	t.Helper()
+	apiKey := "test-key"
+	input := "hello"
+	var chunks []string
+	err := newOpenAIForTest(baseURL).AudioSpeechWithSender(
+		t.Context(),
+		&model,
+		&input,
+		&APIConfig{ApiKey: &apiKey},
+		&TTSConfig{Params: params},
+		nil,
+		func(content, _ *string) error {
+			if content != nil {
+				chunks = append(chunks, *content)
+			}
+			return nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("AudioSpeechWithSender: %v", err)
+	}
+	return strings.Join(chunks, "")
+}
+
 func TestOpenAIAudioSpeechWithSenderStreamsRawAudio(t *testing.T) {
 	withSSRFBypass(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -465,37 +559,13 @@ func TestOpenAIAudioSpeechWithSenderStreamsRawAudio(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	apiKey := "test-key"
-	model := "tts-1"
-	input := "hello"
-	ctx := t.Context()
-
-	var chunks []string
-	err := newOpenAIForTest(srv.URL).AudioSpeechWithSender(
-		ctx,
-		&model,
-		&input,
-		&APIConfig{ApiKey: &apiKey},
-		&TTSConfig{Params: map[string]interface{}{"voice": "alloy"}},
-		nil,
-		func(content, _ *string) error {
-			if content != nil {
-				chunks = append(chunks, *content)
-			}
-			return nil
-		},
-	)
-	if err != nil {
-		t.Fatalf("AudioSpeechWithSender: %v", err)
-	}
-	if got := strings.Join(chunks, ""); got != "audio-bytes" {
+	if got := openAIAudioSpeechChunks(t, srv.URL, "tts-1", map[string]interface{}{"voice": "alloy"}); got != "audio-bytes" {
 		t.Fatalf("streamed audio=%q, want audio-bytes", got)
 	}
 }
 
 func TestOpenAIAudioSpeechWithSenderStreamsSSEAudioDeltas(t *testing.T) {
 	withSSRFBypass(t)
-	ctx := t.Context()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("Accept"); got != "text/event-stream" {
 			t.Errorf("Accept=%q, want text/event-stream", got)
@@ -517,31 +587,129 @@ func TestOpenAIAudioSpeechWithSenderStreamsSSEAudioDeltas(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	apiKey := "test-key"
-	model := "gpt-4o-mini-tts"
-	input := "hello"
-	var chunks []string
-	err := newOpenAIForTest(srv.URL).AudioSpeechWithSender(
-		ctx,
-		&model,
-		&input,
-		&APIConfig{ApiKey: &apiKey},
-		&TTSConfig{Params: map[string]interface{}{
-			"voice":         "alloy",
-			"stream_format": "sse",
-		}},
-		nil,
-		func(content, _ *string) error {
-			if content != nil {
-				chunks = append(chunks, *content)
-			}
-			return nil
-		},
-	)
-	if err != nil {
-		t.Fatalf("AudioSpeechWithSender: %v", err)
-	}
-	if got := strings.Join(chunks, ""); got != "audio-bytes" {
+	got := openAIAudioSpeechChunks(t, srv.URL, "gpt-4o-mini-tts", map[string]interface{}{
+		"voice":         "alloy",
+		"stream_format": "sse",
+	})
+	if got != "audio-bytes" {
 		t.Fatalf("streamed audio=%q, want audio-bytes", got)
+	}
+}
+
+func TestOpenAIReasoningModelsRejectLegacyParameters(t *testing.T) {
+	withSSRFBypass(t)
+	for _, model := range []string{"gpt-5", "gpt-5-mini", "gpt-5.6-luna", "gpt-6-luna", "o1", "o3-mini", "o4-mini"} {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/stream=%v", model, stream), func(t *testing.T) {
+				server := newReasoningFamilyChatServer(t, func(t *testing.T, body map[string]interface{}, w http.ResponseWriter) {
+					for _, key := range []string{"temperature", "top_p", "max_tokens"} {
+						if _, ok := body[key]; ok {
+							http.Error(w, "unsupported parameter: "+key, http.StatusBadRequest)
+							return
+						}
+					}
+					if body["max_completion_tokens"] != float64(512) {
+						t.Errorf("max_completion_tokens=%v", body["max_completion_tokens"])
+					}
+					if stream {
+						w.Header().Set("Content-Type", "text/event-stream")
+						_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+					} else {
+						_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}`)
+					}
+				})
+				defer server.Close()
+				temperature, topP, tokens := 0.2, 0.8, 512
+				runThinkingPayloadRequest(t, newOpenAIForTest(server.URL), model, stream, &ChatConfig{Temperature: &temperature, TopP: &topP, MaxTokens: &tokens})
+			})
+		}
+	}
+}
+
+type openAIRequestCompatibilityCase struct {
+	model, effort              string
+	sampling, completionTokens bool
+}
+
+func assertOpenAIRequestParameters(t *testing.T, body map[string]interface{}, tc openAIRequestCompatibilityCase, tokens int) {
+	t.Helper()
+	for _, key := range []string{"temperature", "top_p"} {
+		if _, ok := body[key]; ok != tc.sampling {
+			t.Errorf("%s present=%v, want %v", key, ok, tc.sampling)
+		}
+	}
+	tokenKey, absentKey := "max_tokens", "max_completion_tokens"
+	if tc.completionTokens {
+		tokenKey, absentKey = absentKey, tokenKey
+	}
+	if body[tokenKey] != float64(tokens) {
+		t.Errorf("%s=%v, want %d", tokenKey, body[tokenKey], tokens)
+	}
+	if _, ok := body[absentKey]; ok {
+		t.Errorf("unexpected %s", absentKey)
+	}
+	effort, sent := body["reasoning_effort"]
+	if want := tc.effort != "" && tc.completionTokens; sent != want {
+		t.Errorf("reasoning_effort present=%v, want %v", sent, want)
+	}
+	if sent && effort != tc.effort {
+		t.Errorf("reasoning_effort=%v, want %s", effort, tc.effort)
+	}
+}
+
+func TestOpenAIRequestParameterCompatibility(t *testing.T) {
+	withSSRFBypass(t)
+	cases := []openAIRequestCompatibilityCase{
+		{"gpt-4.1-mini", "", true, false},
+		{"gpt-4o-mini", "high", true, false},
+		{"gpt-5.1", "", true, true},
+		{"gpt-5.2", "", true, true},
+		{"gpt-5.2-pro", "", false, true},
+		{"gpt-5.4-mini", "", true, true},
+		{"gpt-5.4-nano", "high", false, true},
+		{"gpt-5.5", "", false, true},
+		{"gpt-5.6-luna", "none", true, true},
+		{"gpt-6-luna", "none", true, true},
+		{"gpt-5.2", "high", false, true},
+		{"gpt-5-chat-latest", "", true, true},
+		{"gpt-5.1-chat-latest", "", true, true},
+		{"gpt-5-mini-2025-08-07", "", false, true},
+		{"o3-mini-2025-01-31", "", false, true},
+		{"qwen3-8b", "", true, false},
+		{"gpt-50-custom", "", true, false},
+		{"o10-custom", "", true, false},
+	}
+	for _, tc := range cases {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/%s/stream=%v", tc.model, tc.effort, stream), func(t *testing.T) {
+				bodies := make(chan map[string]interface{}, 1)
+				server := newThinkingPayloadServer(t, bodies)
+				defer server.Close()
+				temperature, topP, tokens := 0.2, 0.8, 512
+				cfg := &ChatConfig{Temperature: &temperature, TopP: &topP, MaxTokens: &tokens}
+				if tc.effort != "" {
+					cfg.Effort = &tc.effort
+				}
+				runThinkingPayloadRequest(t, newOpenAIForTest(server.URL), tc.model, stream, cfg)
+				body := <-bodies
+				assertOpenAIRequestParameters(t, body, tc, tokens)
+				if *cfg.Temperature != temperature || *cfg.TopP != topP || *cfg.MaxTokens != tokens {
+					t.Error("request changed caller config")
+				}
+			})
+		}
+	}
+}
+
+func TestOpenAIRequestWithoutConfigOmitsOptionalParameters(t *testing.T) {
+	for _, model := range []string{"gpt-5", "gpt-5.6-luna", "gpt-6-luna", "o4-mini", "gpt-4o-mini"} {
+		for _, cfg := range []*ChatConfig{nil, {}} {
+			body := buildOpenAIRequestBody(cfg, model, []Message{{Role: "user", Content: "hello"}}, false)
+			for _, key := range []string{"temperature", "top_p", "max_tokens", "max_completion_tokens", "reasoning_effort"} {
+				if _, ok := body[key]; ok {
+					t.Errorf("%s: unexpected %s", model, key)
+				}
+			}
+		}
 	}
 }
