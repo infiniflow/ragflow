@@ -139,27 +139,32 @@ export function parseModelValue(val: string) {
   if (!val) return null;
   const lastAt = val.lastIndexOf('@');
   if (lastAt === -1) return null;
-  const hashIndex = val.indexOf('#');
   const secondLastAt = val.lastIndexOf('@', lastAt - 1);
-  const tenantId = hashIndex === -1 ? undefined : val.substring(hashIndex + 1);
   const providerPart = val.substring(lastAt + 1);
   const providerHash = providerPart.indexOf('#');
   const modelProvider =
     providerHash === -1
       ? providerPart
       : providerPart.substring(0, providerHash);
-  if (secondLastAt === -1) {
-    // 2-part form: "modelName@providerName" — instance defaults to "default".
-    return {
-      model_name: val.substring(0, lastAt),
-      model_instance: 'default',
-      model_provider: modelProvider,
-      tenant_id: tenantId,
-    };
-  }
+  // The tenant suffix hangs off the provider field only; a '#' inside the
+  // model name (left of the instance) is part of the name, not a tenant id.
+  const tenantId =
+    providerHash === -1
+      ? undefined
+      : providerPart.substring(providerHash + 1) || undefined;
+  const modelName =
+    secondLastAt === -1
+      ? val.substring(0, lastAt)
+      : val.substring(0, secondLastAt);
+  // 2-part form: "modelName@providerName" — instance defaults to "default".
+  const modelInstance =
+    secondLastAt === -1
+      ? 'default'
+      : val.substring(secondLastAt + 1, lastAt);
+  if (!modelName || !modelInstance || !modelProvider) return null;
   return {
-    model_name: val.substring(0, secondLastAt),
-    model_instance: val.substring(secondLastAt + 1, lastAt),
+    model_name: modelName,
+    model_instance: modelInstance,
     model_provider: modelProvider,
     tenant_id: tenantId,
   };
@@ -189,15 +194,18 @@ export function parseModelUuid(uuid: string): {
   modelName: string;
   factoryId: string;
 } {
-  const hashIndex = uuid.indexOf('#');
-  const core = hashIndex === -1 ? uuid : uuid.slice(0, hashIndex);
-  const lastAt = core.lastIndexOf('@');
+  const lastAt = uuid.lastIndexOf('@');
   if (lastAt === -1) {
-    return { modelName: core, factoryId: '' };
+    return { modelName: uuid, factoryId: '' };
   }
+  // The "#instance_name" suffix hangs off the factory field only; a '#'
+  // inside the model name is part of the name.
+  const factoryPart = uuid.substring(lastAt + 1);
+  const hashIndex = factoryPart.indexOf('#');
   return {
-    modelName: core.substring(0, lastAt),
-    factoryId: core.substring(lastAt + 1),
+    modelName: uuid.substring(0, lastAt),
+    factoryId:
+      hashIndex === -1 ? factoryPart : factoryPart.substring(0, hashIndex),
   };
 }
 
