@@ -726,6 +726,46 @@ func TestZendeskConnectorOpenSyncTicketsRejectsStuckCommentCursor(t *testing.T) 
 	}
 }
 
+func TestZendeskConnectorTicketOwnerFromAPIResponse(t *testing.T) {
+	requests := map[string]int{}
+	connector := newTestZendeskConnector(t, map[string]any{"zendesk_content_type": "tickets", "batch_size": 10})
+	connector.httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		endpoint := strings.TrimPrefix(req.URL.Path, "/api/v2/")
+		requests[endpoint]++
+		body, ok := map[string]string{
+			"incremental/tickets.json": `{"tickets":[{"id":1,"subject":"A","submitter_id":9},{"id":2,"subject":"B","submitter_id":9}],"end_of_stream":true}`,
+			"tickets/1/comments":       `{"comments":[{"body":"Hi","author_id":9},{"body":"Reply","author_id":8}]}`,
+			"tickets/2/comments":       `{"comments":[{"body":"Hi again","author_id":9}]}`,
+			"users/9":                  `{"user":{"name":"Alice","email":"alice@example.com"}}`,
+			"users/8":                  `{"user":{"name":"Bob","email":"bob@example.com"}}`,
+		}[endpoint]
+		if !ok {
+			t.Errorf("unexpected request %s", req.URL)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	session, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true})
+	if err != nil {
+		t.Fatalf("OpenSync: %v", err)
+	}
+	batch, err := session.NextBatch(t.Context())
+	if err != nil {
+		t.Fatalf("NextBatch: %v", err)
+	}
+	if len(batch.Documents) != 2 {
+		t.Fatalf("documents = %d, want 2", len(batch.Documents))
+	}
+	for _, document := range batch.Documents {
+		owners, _ := document.Metadata["primary_owners"].([]map[string]string)
+		if len(owners) != 1 || owners[0]["name"] != "Alice" || owners[0]["email"] != "alice@example.com" {
+			t.Errorf("%s owners = %v, want Alice", document.SourceID, document.Metadata["primary_owners"])
+		}
+	}
+	if requests["users/9"] != 1 || requests["users/8"] != 1 {
+		t.Errorf("user lookups = %v, want one per user", requests)
+	}
+}
+
 func TestZendeskConnectorOpenSyncResumeTickets(t *testing.T) {
 	connector := newTestZendeskConnector(t, map[string]any{"zendesk_content_type": "tickets", "batch_size": 1})
 	stub := &zendeskTestStub{
