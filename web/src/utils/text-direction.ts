@@ -65,6 +65,10 @@ export const getTextDirection = (text: string): 'rtl' | 'ltr' | 'neutral' => {
 
     // Check if RTL
     if (isRTLCharCode(code)) {
+      // Arabic-Indic digits have weak direction; the next letter decides.
+      if (/\p{Decimal_Number}/u.test(char)) {
+        continue;
+      }
       return 'rtl';
     }
 
