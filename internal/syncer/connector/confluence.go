@@ -298,6 +298,9 @@ func (c *ConfluenceConnector) attachmentDocument(ctx context.Context, page confl
 		return SourceDocument{}, false, nil
 	}
 	blob, err := c.download(ctx, c.documentURL(rawURL))
+	if errors.Is(err, errDownloadOverCap) {
+		return SourceDocument{}, false, nil
+	}
 	if err != nil {
 		return SourceDocument{}, false, err
 	}
@@ -415,7 +418,7 @@ func (cur *confluenceSearchCursor) next(ctx context.Context) (confluenceContent,
 }
 
 func (c *ConfluenceConnector) doJSON(ctx context.Context, path string, out any) error {
-	data, err := c.do(ctx, http.MethodGet, path)
+	data, err := c.do(ctx, http.MethodGet, path, maxConfluenceResponseSize)
 	if err != nil {
 		return err
 	}
@@ -426,10 +429,12 @@ func (c *ConfluenceConnector) doJSON(ctx context.Context, path string, out any) 
 }
 
 func (c *ConfluenceConnector) downloadURL(ctx context.Context, rawURL string) ([]byte, error) {
-	return c.do(ctx, http.MethodGet, rawURL)
+	return c.do(ctx, http.MethodGet, rawURL, c.attachmentThreshold)
 }
 
-func (c *ConfluenceConnector) do(ctx context.Context, method, rawURL string) ([]byte, error) {
+// do returns the response body, or errDownloadOverCap when it is longer than
+// limit bytes.
+func (c *ConfluenceConnector) do(ctx context.Context, method, rawURL string, limit int64) ([]byte, error) {
 	resolved, err := c.resolveURL(rawURL)
 	if err != nil {
 		return nil, err
@@ -451,17 +456,13 @@ func (c *ConfluenceConnector) do(ctx context.Context, method, rawURL string) ([]
 		return nil, err
 	}
 	defer func() { _ = res.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(res.Body, maxConfluenceResponseSize+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(body)) > maxConfluenceResponseSize {
-		return nil, fmt.Errorf("Confluence response exceeds %d bytes", maxConfluenceResponseSize)
-	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		// Checked before the size, so that a long error page stays a failure
+		// instead of passing for an oversized file.
+		body, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
 		return nil, &confluenceStatusError{status: res.StatusCode, body: string(body)}
 	}
-	return body, nil
+	return readCappedBody(res.Body, limit)
 }
 
 func (c *ConfluenceConnector) resolveURL(rawURL string) (string, error) {
