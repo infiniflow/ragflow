@@ -146,6 +146,27 @@ describe('collectCanvasIssues: orphan steps', () => {
     expect(orphans).not.toContain('Chunker:c1');
   });
 
+  it('flags memory pipeline nodes detached from MemoryMessage', () => {
+    const issues = collect({
+      nodes: [
+        makeNode('MemoryMessage:m1', 'MemoryMessage'),
+        makeNode('Compiler:c1', 'Compiler'),
+        makeNode('Extractor:e1', 'Extractor'),
+        makeNode('Tokenizer:t1', 'Tokenizer'),
+      ],
+      edges: [
+        makeEdge('MemoryMessage:m1', 'Compiler:c1'),
+        makeEdge('Extractor:e1', 'Tokenizer:t1'),
+      ],
+    });
+
+    expect(
+      issues
+        .filter((x) => x.type === CanvasIssueType.Orphan)
+        .map((x) => x.nodeId),
+    ).toEqual(['Extractor:e1', 'Tokenizer:t1']);
+  });
+
   it('flags no orphan on a fully connected pipeline', () => {
     const issues = collect({
       nodes: [
