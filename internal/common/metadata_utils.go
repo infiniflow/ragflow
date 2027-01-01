@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -253,6 +254,31 @@ func MetaConditionMaps(conditions []MetaCondition) []map[string]any {
 	return out
 }
 
+// IsWholeDayCondition reports whether a condition tests a date for equality or
+// membership, which covers every timestamp on that day. An engine that can only
+// compare exact values has to leave such a condition to MetaFilter.
+func IsWholeDayCondition(condition map[string]any) bool {
+	operator, _ := condition["op"].(string)
+	if !metaEqualityOperators[operator] && !metaSetOperators[operator] {
+		return false
+	}
+	if fieldType, _ := condition["field_type"].(string); fieldType != "" && fieldType != MetadataTypeTime {
+		return false
+	}
+	members := []interface{}{condition["value"]}
+	if metaSetOperators[operator] {
+		set, err := normalizeMetaSetValue(condition["value"])
+		if err != nil {
+			return false
+		}
+		members = set
+	}
+	return slices.ContainsFunc(members, func(member interface{}) bool {
+		text, ok := member.(string)
+		return ok && isDate(strings.TrimSpace(text))
+	})
+}
+
 // MetaConditionsNeedDocUniverse reports whether any condition is `empty` or
 // `not empty`, the only operators that read MetaFilterInput.DocIDs.
 func MetaConditionsNeedDocUniverse(conditions []MetaCondition) bool {
@@ -297,14 +323,14 @@ func normalizeMetaCondition(condition MetaCondition, fieldTypes map[string]strin
 		if err != nil {
 			return condition, err
 		}
-		condition.Value = members
+		condition.Value = normalizeMetaTimeMembers(members, fieldType)
 		return condition, nil
 	}
 
 	if metaEqualityOperators[condition.Operator] && fieldType == MetadataTypeList {
 		members, ok := metaListValue(condition.Value)
 		if !ok {
-			if !isMetaScalarValue(condition.Value) {
+			if !IsMetaScalarValue(condition.Value) {
 				return condition, fmt.Errorf("operator %q requires a scalar value", condition.Operator)
 			}
 			members = []interface{}{condition.Value}
@@ -328,12 +354,12 @@ func normalizeMetaCondition(condition MetaCondition, fieldTypes map[string]strin
 			} else {
 				condition.Operator = "not in"
 			}
-			condition.Value = members
+			condition.Value = normalizeMetaTimeMembers(members, fieldType)
 			return condition, nil
 		}
 		return condition, fmt.Errorf("operator %q requires a scalar value", condition.Operator)
 	}
-	if !isMetaScalarValue(condition.Value) {
+	if !IsMetaScalarValue(condition.Value) {
 		return condition, fmt.Errorf("operator %q requires a scalar value", condition.Operator)
 	}
 
@@ -348,14 +374,49 @@ func normalizeMetaCondition(condition MetaCondition, fieldTypes map[string]strin
 		}
 	}
 
-	if metaTextOperators[condition.Operator] {
-		text := strings.TrimSpace(fmt.Sprint(condition.Value))
+	value, err := normalizeMetaScalarValue(condition.Value, fieldType, condition.Operator)
+	condition.Value = value
+	return condition, err
+}
+
+// normalizeMetaScalarValue trims the value of a text operator and writes the
+// value for a time field the way that field stores it.
+func normalizeMetaScalarValue(value interface{}, fieldType, operator string) (interface{}, error) {
+	if metaTextOperators[operator] {
+		text := strings.TrimSpace(fmt.Sprint(value))
 		if text == "" {
-			return condition, fmt.Errorf("operator %q requires a non-empty value", condition.Operator)
+			return nil, fmt.Errorf("operator %q requires a non-empty value", operator)
 		}
-		condition.Value = text
+		return text, nil
 	}
-	return condition, nil
+	if fieldType == MetadataTypeTime {
+		return normalizeMetaTimeValue(value), nil
+	}
+	return value, nil
+}
+
+// normalizeMetaTimeValue writes a filter value the way a time field stores it.
+// A value that is not a date or timestamp is returned unchanged.
+func normalizeMetaTimeValue(value interface{}) interface{} {
+	if text, ok := value.(string); ok {
+		if normalized, ok := NormalizeMetadataTimeValue(text); ok {
+			return normalized
+		}
+	}
+	return value
+}
+
+// normalizeMetaTimeMembers applies normalizeMetaTimeValue to a copy of a time
+// field's set members. Members of other fields are returned as they are.
+func normalizeMetaTimeMembers(members []interface{}, fieldType string) []interface{} {
+	if fieldType != MetadataTypeTime {
+		return members
+	}
+	normalized := make([]interface{}, len(members))
+	for i, member := range members {
+		normalized[i] = normalizeMetaTimeValue(member)
+	}
+	return normalized
 }
 
 func normalizeMetaSetValue(value interface{}) ([]interface{}, error) {
@@ -369,7 +430,7 @@ func normalizeMetaSetValue(value interface{}) ([]interface{}, error) {
 		return nil, fmt.Errorf("set operator requires at least one value")
 	}
 	for _, member := range members {
-		if !isMetaScalarValue(member) {
+		if !IsMetaScalarValue(member) {
 			return nil, fmt.Errorf("set operator requires scalar members")
 		}
 	}
@@ -403,7 +464,8 @@ func metaListValue(value interface{}) ([]interface{}, bool) {
 	}
 }
 
-func isMetaScalarValue(value interface{}) bool {
+// IsMetaScalarValue reports whether value is a string, boolean or number.
+func IsMetaScalarValue(value interface{}) bool {
 	switch value.(type) {
 	case string, bool, int, int8, int16, int32, int64,
 		uint, uint8, uint16, uint32, uint64, float32, float64:
@@ -608,21 +670,41 @@ func metadataComparisonKey(value interface{}, fieldType string) string {
 	return strings.ToLower(s)
 }
 
+// metadataSetMatcher returns a test for whether a stored value is in the set.
+// Values compare case-insensitively. For a time or undeclared field a date in
+// the set covers every timestamp of that day, as it does for "=".
+func metadataSetMatcher(list []interface{}, fieldType string) func(string) bool {
+	lookup := make(map[string]bool, len(list))
+	for _, item := range list {
+		lookup[metadataComparisonKey(item, fieldType)] = true
+	}
+	// Parsing stored values is costly, so only do it for a set that has a date.
+	matchDays := (fieldType == "" || strings.EqualFold(fieldType, MetadataTypeTime)) &&
+		slices.ContainsFunc(list, func(item interface{}) bool { return isDate(toString(item)) })
+
+	return func(input string) bool {
+		if lookup[metadataComparisonKey(input, fieldType)] {
+			return true
+		}
+		if !matchDays {
+			return false
+		}
+		stored, ok := NormalizeMetadataTimeValue(input)
+		return ok && lookup[stored[:len("2006-01-02")]]
+	}
+}
+
 func filterSet(v2docs MetaValueDocs, operator string, value interface{}, fieldType string) []string {
 	list, ok := value.([]interface{})
 	if !ok {
 		return nil
 	}
-	ft := fieldType
+	inSet := metadataSetMatcher(list, fieldType)
 
 	if operator == "not in" {
-		lookup := make(map[string]bool, len(list))
-		for _, item := range list {
-			lookup[metadataComparisonKey(item, ft)] = true
-		}
 		excluded := make(map[string]struct{})
 		for input, docids := range v2docs {
-			if !lookup[metadataComparisonKey(input, ft)] {
+			if !inSet(input) {
 				continue
 			}
 			for _, id := range docids {
@@ -632,14 +714,9 @@ func filterSet(v2docs MetaValueDocs, operator string, value interface{}, fieldTy
 		return allDocsExcept(v2docs, excluded)
 	}
 
-	// "in": lower-case both sides so "abc" is in ["Abc"], matching Python and ES.
-	lookup := make(map[string]bool, len(list))
-	for _, item := range list {
-		lookup[metadataComparisonKey(item, ft)] = true
-	}
 	var ids []string
 	for input, docids := range v2docs {
-		if lookup[metadataComparisonKey(input, ft)] {
+		if inSet(input) {
 			ids = append(ids, docids...)
 		}
 	}
@@ -708,13 +785,18 @@ func compareValues(a, b, operator, fieldType string) bool {
 		return compareString(strings.ToLower(a), strings.ToLower(b), operator)
 	}
 
-	// If filter value (b) is a date, only compare if data (a) is also a date.
-	// Non-date values should not be compared against date filters (matching Python behavior).
+	// A date filter value (b) stands for the whole day, so only the day of the
+	// stored value (a) counts. A value that is not a date or timestamp matches
+	// nothing but ≠.
 	if isDate(b) {
-		if !isDate(a) {
+		if isDate(a) {
+			return compareString(a, b, operator)
+		}
+		stored, ok := NormalizeMetadataTimeValue(a)
+		if !ok {
 			return operator == "≠"
 		}
-		return compareString(a, b, operator)
+		return compareString(stored[:len(b)], b, operator)
 	}
 
 	// Try numeric comparison

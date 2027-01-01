@@ -2476,6 +2476,8 @@ A field has one type per dataset, checked for the whole batch before any documen
 
 A `time` value is normalized before it is stored: `2026-01-02 03:04:05` → `2026-01-02T03:04:05`, `2026/01/02` → `2026-01-02`, a zoned timestamp is converted to UTC, milliseconds are dropped. An unparseable value is rejected with code `102`; the extraction pipeline and connector sync drop such a value instead of failing the document.
 
+A `metadata_condition` reads a value for a `time` field the same way. A date without a time stands for the whole day: `= 2026-01-02` matches `2026-01-02T03:04:05`, and `> 2026-01-02` matches from `2026-01-03`. In retrieval and chat, the Infinity and OceanBase engines filter by range (`>`, `<`, `≥`, `≤`) on their own, and those ranges do not apply this whole-day rule to stored timestamps.
+
 ##### Request example
 
 ```bash

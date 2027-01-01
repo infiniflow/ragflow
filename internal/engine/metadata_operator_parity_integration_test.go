@@ -501,13 +501,19 @@ func metadataParityCases() []metadataParityCase {
 		{name: "or mix", conditions: []map[string]interface{}{{"key": "year", "op": "<", "value": 2024}, {"key": "title", "op": "end with", "value": "2025"}}, logic: "or", want: []string{"doc-1", "doc-2"}},
 
 		// Time fields: date-only (date-shaped range predicate) and timestamps.
-		{name: "equal time date", conditions: []map[string]interface{}{{"key": "published", "op": "=", "value": "2024-06-20", "field_type": "time"}}, logic: "and", want: []string{"doc-2"}},
+		{name: "equal time date", conditions: []map[string]interface{}{{"key": "published", "op": "=", "value": "2024-06-20", "field_type": "time"}}, logic: "and", want: []string{"doc-2"}, declines: []string{"infinity"}},
 		{name: "time range date greater equal", conditions: []map[string]interface{}{{"key": "published", "op": "≥", "value": "2024-06-20", "field_type": "time"}}, logic: "and", want: []string{"doc-2"}},
 		{name: "time range date less", conditions: []map[string]interface{}{{"key": "published", "op": "<", "value": "2024-06-20", "field_type": "time"}}, logic: "and", want: []string{"doc-1"}},
 		{name: "time empty", conditions: []map[string]interface{}{{"key": "published", "op": "empty", "field_type": "time"}}, logic: "and", want: []string{"doc-3"}},
 		{name: "time not empty", conditions: []map[string]interface{}{{"key": "published", "op": "not empty", "field_type": "time"}}, logic: "and", want: []string{"doc-1", "doc-2"}},
 		{name: "equal time timestamp", conditions: []map[string]interface{}{{"key": "updated_at", "op": "=", "value": "2024-06-20T12:30:00", "field_type": "time"}}, logic: "and", want: []string{"doc-2"}},
 		{name: "time range timestamp greater", conditions: []map[string]interface{}{{"key": "updated_at", "op": ">", "value": "2024-06-20T12:30:00", "field_type": "time"}}, logic: "and", want: []string{"doc-3"}},
+		// A date covers every timestamp on that day. Infinity compares exact
+		// values, so it leaves these to the in-memory filter.
+		{name: "equal time date on timestamp", conditions: []map[string]interface{}{{"key": "updated_at", "op": "=", "value": "2024-06-20", "field_type": "time"}}, logic: "and", want: []string{"doc-2"}, declines: []string{"infinity"}},
+		{name: "not equal time date on timestamp", conditions: []map[string]interface{}{{"key": "updated_at", "op": "≠", "value": "2024-06-20", "field_type": "time"}}, logic: "and", want: []string{"doc-1", "doc-3"}, declines: []string{"infinity"}},
+		{name: "in time date on timestamp", conditions: []map[string]interface{}{{"key": "updated_at", "op": "in", "value": []interface{}{"2024-06-20"}, "field_type": "time"}}, logic: "and", want: []string{"doc-2"}, declines: []string{"infinity"}},
+		{name: "not in time date on timestamp", conditions: []map[string]interface{}{{"key": "updated_at", "op": "not in", "value": []interface{}{"2024-06-20"}, "field_type": "time"}}, logic: "and", want: []string{"doc-1", "doc-3"}, declines: []string{"infinity"}},
 
 		// Number field with a missing value on one document.
 		{name: "equal number float", conditions: []map[string]interface{}{{"key": "rating", "op": "=", "value": 4.5, "field_type": "number"}}, logic: "and", want: []string{"doc-1"}},

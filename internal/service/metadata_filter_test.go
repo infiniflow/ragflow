@@ -151,6 +151,24 @@ func TestApplyMetaFilterSetValues(t *testing.T) {
 	}
 }
 
+// A push-down engine can hand a date filter to the in-memory filter along with
+// the other conditions, so number members have to survive the conversion.
+func TestApplyMetaFilterNumberMembers(t *testing.T) {
+	metas := common.MetaData{
+		"updated_at": {"2024-06-20T12:30:00": {"doc1", "doc2"}},
+		"year":       {"2024": {"doc1"}, "2025": {"doc2"}},
+	}
+	for op, want := range map[string]string{"in": "doc1", "not in": "doc2"} {
+		filters := []MetaFilterCondition{
+			{Key: "updated_at", Value: "2024-06-20", Op: "="},
+			{Key: "year", Value: []any{float64(2024)}, Op: op},
+		}
+		if got := ApplyMetaFilterWithDocUniverse(metas, filters, "and", metas.DocIDs()); !slices.Equal(got, []string{want}) {
+			t.Errorf("year %s [2024] = %v, want [%s]", op, got, want)
+		}
+	}
+}
+
 func TestApplyMetaDataFilterManualNotInArray(t *testing.T) {
 	metas := common.MetaData{
 		"category": {"A": {"doc1"}, "B": {"doc2"}, "C": {"doc3"}},

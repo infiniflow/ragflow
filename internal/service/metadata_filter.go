@@ -27,6 +27,7 @@ import (
 	"ragflow/internal/rag/prompts"
 	"regexp"
 
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -313,8 +314,8 @@ func ApplyMetaFilterWithDocUniverse(metaData common.MetaData, filters []MetaFilt
 //
 // Value conversion:
 //   - "in" / "not in": comma-separated strings become []interface{};
-//     arrays are preserved only when every member is a string. Arrays with
-//     non-string members become nil so the condition matches no documents.
+//     arrays are preserved when every member is a scalar. Arrays holding null,
+//     objects or arrays become nil so the condition matches no documents.
 //   - all other operators: passed through as-is.
 func convertToMetaCondition(f MetaFilterCondition) common.MetaCondition {
 	mc := common.MetaCondition{
@@ -326,11 +327,8 @@ func convertToMetaCondition(f MetaFilterCondition) common.MetaCondition {
 	switch f.Op {
 	case "in", "not in":
 		if values, ok := f.Value.([]interface{}); ok {
-			for _, value := range values {
-				if _, ok := value.(string); !ok {
-					mc.Value = nil
-					return mc
-				}
+			if slices.ContainsFunc(values, func(value interface{}) bool { return !common.IsMetaScalarValue(value) }) {
+				mc.Value = nil
 			}
 			return mc
 		}

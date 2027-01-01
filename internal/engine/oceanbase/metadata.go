@@ -301,8 +301,8 @@ func buildMetaPushdownPredicate(conditions []map[string]interface{}, logic strin
 		path := "$." + key
 		value := condition["value"]
 		expression := "JSON_EXTRACT(meta_fields, ?)"
-		if op == "≠" || op == "not in" {
-			return "", nil, fmt.Errorf("metadata operator %s is unsafe for multi-valued fields", op)
+		if err := checkPushdownOperator(op, condition); err != nil {
+			return "", nil, err
 		}
 		switch op {
 		case "=":
@@ -370,6 +370,18 @@ func buildMetaPushdownPredicate(conditions []map[string]interface{}, logic strin
 		return "", nil, fmt.Errorf("empty metadata predicate")
 	}
 	return strings.Join(parts, " "+strings.ToUpper(logic)+" "), args, nil
+}
+
+// checkPushdownOperator rejects a condition whose SQL predicate would not agree
+// with the in-memory filter.
+func checkPushdownOperator(op string, condition map[string]interface{}) error {
+	if op == "≠" || op == "not in" {
+		return fmt.Errorf("metadata operator %s is unsafe for multi-valued fields", op)
+	}
+	if common.IsWholeDayCondition(condition) {
+		return fmt.Errorf("metadata operator %s on a date covers the whole day", op)
+	}
+	return nil
 }
 
 func encodeJSONCandidate(value interface{}) (string, error) {

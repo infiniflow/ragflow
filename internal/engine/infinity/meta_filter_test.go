@@ -759,3 +759,32 @@ func TestStringEqualPredicateDoesNotLikeEscapeScalar(t *testing.T) {
 		t.Fatalf("equality must not LIKE-escape the value, got %q", got)
 	}
 }
+
+// A date filter for equality or membership covers the whole day, which the exact
+// comparison here cannot express, so the in-memory filter has to answer it.
+func TestTranslateDeclinesWholeDayDateConditions(t *testing.T) {
+	tr := NewMetaFilterTranslator()
+	for _, flt := range []map[string]interface{}{
+		{"op": "=", "key": "updated_at", "value": "2024-06-20", "field_type": "time"},
+		{"op": "≠", "key": "updated_at", "value": "2024-06-20", "field_type": "time"},
+		{"op": "in", "key": "updated_at", "value": []interface{}{"2024-06-20"}, "field_type": "time"},
+		{"op": "not in", "key": "updated_at", "value": []interface{}{"2024-06-20"}},
+	} {
+		if got, err := tr.Translate(flt); err == nil {
+			t.Errorf("%v: translated to %q, want a decline", flt, got)
+		}
+	}
+}
+
+func TestTranslateKeepsExactConditions(t *testing.T) {
+	tr := NewMetaFilterTranslator()
+	for _, flt := range []map[string]interface{}{
+		{"op": "=", "key": "updated_at", "value": "2024-06-20T12:30:00", "field_type": "time"},
+		{"op": "=", "key": "title", "value": "2024-06-20", "field_type": "string"},
+		{"op": ">", "key": "updated_at", "value": "2024-06-20", "field_type": "time"},
+	} {
+		if _, err := tr.Translate(flt); err != nil {
+			t.Errorf("%v: %v, want a push-down", flt, err)
+		}
+	}
+}
