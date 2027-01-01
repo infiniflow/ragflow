@@ -26,50 +26,66 @@ export type WikiPageType = 'concept' | 'entity' | 'topic';
  *   /{pageType}/{slug}
  *
  * entity/, concept/ and topic/ links are all considered wiki navigation links.
+ * Compiler artifact links store percent sequences verbatim. Plain links
+ * decode reserved escapes once. Use /concept/c%23 for C# when concept/c
+ * is also an outlink, since concept/c# then selects the base page.
  */
 export function parseWikiLinkHref(
   href: string,
+  outlinks: readonly string[] = [],
 ): { pageType: WikiPageType; slug: string } | null {
   const normalized = href.trim();
   if (!normalized) return null;
+
+  // Only the path can establish a wiki route. The compiler also supplies
+  // canonical outlinks for explicit slugs containing literal # or ?.
+  const [path] = normalized.split(/[?#]/, 1);
+  const pageFromMatch = (
+    match: RegExpMatchArray,
+    form: 'artifact' | 'plain',
+  ) => {
+    const pageType = match[1] as WikiPageType;
+    const raw = match[2];
+    const known = (value: string) => outlinks.includes(pageType + '/' + value);
+    const slug =
+      form === 'plain'
+        ? raw.replace(/%(?:23|3f|25)/gi, (escape) => decodeURIComponent(escape))
+        : raw;
+    if (path.length < normalized.length && path.endsWith(match[0])) {
+      const literal = slug + normalized.slice(path.length);
+      if (!known(slug) && known(literal)) {
+        return { pageType, slug: literal };
+      }
+    }
+    return slug ? { pageType, slug } : null;
+  };
 
   // Lexical's LinkNode renders scheme-less hrefs by prepending https://, so an
   // internal `artifact/{id}/{pageType}/{slug}` link surfaces in the DOM as
   // `https://artifact/{id}/{pageType}/{slug}` with a bogus "artifact" host.
   // Recognise that normalized form before rejecting URLs with a scheme.
-  const lexicalArtifactMatch = normalized.match(
-    /^https?:\/\/artifact\/[^/]+\/(entity|concept|topic)\/([^\s"']+)/i,
+  const lexicalArtifactMatch = path.match(
+    /^https?:\/\/artifact\/[^/]+\/(entity|concept|topic)\/([^\s"']*)/i,
   );
   if (lexicalArtifactMatch) {
-    return {
-      pageType: lexicalArtifactMatch[1] as WikiPageType,
-      slug: lexicalArtifactMatch[2],
-    };
+    return pageFromMatch(lexicalArtifactMatch, 'artifact');
   }
 
   // Leave URLs with a scheme or authority to normal link navigation.
   if (/^(?:[a-z][a-z\d+.-]*:|[\\/]{2})/i.test(normalized)) return null;
 
   // Prefer the artifact/{datasetId}/{pageType}/{slug} form.
-  const artifactMatch = normalized.match(
-    /(?:^|\/)artifact\/[^/]+\/(entity|concept|topic)\/([^\s"']+)/,
+  const artifactMatch = path.match(
+    /(?:^|\/)artifact\/[^/]+\/(entity|concept|topic)\/([^\s"']*)/,
   );
   if (artifactMatch) {
-    return {
-      pageType: artifactMatch[1] as WikiPageType,
-      slug: artifactMatch[2],
-    };
+    return pageFromMatch(artifactMatch, 'artifact');
   }
 
   // Fallback to a plain {pageType}/{slug} form.
-  const simpleMatch = normalized.match(
-    /(?:^|\/)(entity|concept|topic)\/([^\s"']+)/,
-  );
+  const simpleMatch = path.match(/(?:^|\/)(entity|concept|topic)\/([^\s"']*)/);
   if (simpleMatch) {
-    return {
-      pageType: simpleMatch[1] as WikiPageType,
-      slug: simpleMatch[2],
-    };
+    return pageFromMatch(simpleMatch, 'plain');
   }
 
   return null;

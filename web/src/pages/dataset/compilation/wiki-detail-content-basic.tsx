@@ -21,6 +21,7 @@ import {
 } from '@/hooks/use-knowledge-request';
 import type { Docagg } from '@/interfaces/database/chat';
 import type { IArtifact } from '@/interfaces/database/dataset';
+import { collectWikiOutlinks } from '@/lib/editor/wiki-outlinks';
 import { downloadMarkdownFile } from '@/utils/file-util';
 import type { WikiPageType } from '@/utils/wiki-link-util';
 import { useArtifactPermissions } from '@/ee/pages/dataset/compilation/use-artifact-permissions';
@@ -156,7 +157,11 @@ export function WikiDetailContentBasic({
     const result = await updateArtifactPage({
       pageType: pageData.page_type,
       slug: pageData.slug,
-      body: { content_md: editedContent, comments: '' },
+      body: {
+        content_md: editedContent,
+        comments: '',
+        outlinks: collectWikiOutlinks(editedContent, pageData.outlinks),
+      },
     });
     if (result?.code === 0) {
       handleMarkAsSaved();
@@ -277,6 +282,7 @@ export function WikiDetailContentBasic({
             <MarkdownEditor
               content={editedContent}
               onChange={handleContentChange}
+              wikiOutlinks={pageData?.outlinks}
               onWikiLinkClick={handleMarkdownLinkClick}
               readOnly={!canEdit}
             />
