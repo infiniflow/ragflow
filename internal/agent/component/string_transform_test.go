@@ -461,6 +461,63 @@ func TestStringTransform_MergeDoesNotRescanSubstitutedValues(t *testing.T) {
 	}
 }
 
+// TestStringTransform_MergeRendersStructuredValuesAsJSON: objects and numbers
+// that reach a merge script are written as JSON, the way runtime.ResolveTemplate
+// writes them into a prompt, not in Go's %v syntax. Lists are still joined with
+// the delimiter.
+func TestStringTransform_MergeRendersStructuredValuesAsJSON(t *testing.T) {
+	state := canvas.NewCanvasState("run-json", "task-json")
+	state.Outputs["Agent:A"] = map[string]any{"structured": map[string]any{
+		"buyer": map[string]any{"name": "Ada Lovelace", "city": "Köln"},
+		"total": float64(1234567),
+		"rows": []any{
+			map[string]any{"sku": "a&b", "qty": float64(2500000)},
+			map[string]any{"sku": "c", "qty": float64(1)},
+		},
+		"tags":  []any{"new", "vip"},
+		"empty": map[string]any{},
+		"ok":    true,
+		"note":  `say "hi"`,
+	}}
+	inputs := map[string]any{
+		"obj": map[string]any{"name": "Ada"},
+		"num": float64(1234567),
+	}
+
+	cases := []struct {
+		name   string
+		script string
+		want   string
+	}{
+		{"object", "Buyer: {{Agent:A@structured.buyer}}", `Buyer: {"city":"Köln","name":"Ada Lovelace"}`},
+		{"number", "Total: {{Agent:A@structured.total}}", "Total: 1234567"},
+		{"list of objects", "{{Agent:A@structured.rows}}", `{"qty":2500000,"sku":"a&b"}; {"qty":1,"sku":"c"}`},
+		{"list of strings", "{{Agent:A@structured.tags}}", "new; vip"},
+		{"empty object", "{{Agent:A@structured.empty}}", "{}"},
+		{"bool and string", "{{Agent:A@structured.ok}} {{Agent:A@structured.note}}", `true say "hi"`},
+		{"inputs placeholder", "{{obj}} {{num}}", `{"name":"Ada"} 1234567`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := NewStringTransformComponent(map[string]any{
+				"method":     "merge",
+				"delimiters": "; ",
+				"script":     tc.script,
+			})
+			if err != nil {
+				t.Fatalf("NewStringTransformComponent: %v", err)
+			}
+			out, err := c.Invoke(canvas.WithState(t.Context(), state), nil, inputs)
+			if err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			if got := out["result"]; got != tc.want {
+				t.Errorf("merge %q:\n got %q\nwant %q", tc.script, got, tc.want)
+			}
+		})
+	}
+}
+
 // TestStringTransform_MergeDoesNotRescanFirstPassValues: a value inserted by the
 // runtime-ref pass (here the iteration alias) is data too, so the placeholder
 // pass must not expand it a second time.

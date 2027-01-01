@@ -307,16 +307,18 @@ func (s *StringTransformComponent) doSplit(_ context.Context, state *runtime.Can
 // the resolved script.
 func (s *StringTransformComponent) doMerge(_ context.Context, state *runtime.CanvasState, inputs map[string]any) map[string]any {
 	script := s.param.Script
+	// Arrays join their elements with the delimiter; everything else renders
+	// like any other template value: strings as-is, objects and numbers as JSON.
 	formatValue := func(value any) string {
 		v := reflect.ValueOf(value)
 		if v.Kind() == reflect.Slice || v.Kind() == reflect.Array {
 			parts := make([]string, v.Len())
 			for i := range parts {
-				parts[i] = fmt.Sprintf("%v", v.Index(i).Interface())
+				parts[i] = runtime.FormatDisplayValue(v.Index(i).Interface())
 			}
 			return strings.Join(parts, s.param.Delimiters[0])
 		}
-		return fmt.Sprintf("%v", value)
+		return runtime.FormatDisplayValue(value)
 	}
 
 	// The declared inputs come from the authored script, which is also what
