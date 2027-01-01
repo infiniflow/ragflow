@@ -296,3 +296,23 @@ func TestJSONParser_PrettyPrintedStream(t *testing.T) {
 		})
 	}
 }
+
+func TestJSONParser_StreamFirstValue(t *testing.T) {
+	const array = "[\n  1,\n  2\n]"
+	const object = `{"z": 9007199254740993, "a": 1.50}`
+	const compact = `{"z":9007199254740993,"a":1.50}`
+	const broken = "[1,2]\n{\"id\":"
+	runJSONTextCases(t, []jsonTextCase{
+		{"object first", "values.json", object + "\n" + array, []string{compact, "[1,2]"}},
+		{"array first", "values.json", array + "\n" + object, []string{"[1,2]", compact}},
+		{"empty array first", "values.json", "[]\n[1]", []string{"[]", "[1]"}},
+		{"number first", "values.json", "1.50 9007199254740993", []string{"1.50", "9007199254740993"}},
+		{"string first", "values.json", "\"text\"\r\n" + array, []string{"text", "[1,2]"}},
+		{"scalars", "values.json", "null\tfalse 42", []string{"null", "false", "42"}},
+		{"single string", "values.json", `"text"`, []string{`"text"`}},
+		{"single empty array", "values.json", "[]", []string{""}},
+		{"truncated", "values.json", broken, []string{broken}},
+		{"invalid number", "values.json", "01", []string{"01"}},
+		{"missing separator", "values.json", "true false42", []string{"true false42"}},
+	})
+}

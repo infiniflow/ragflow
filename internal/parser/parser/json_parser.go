@@ -68,7 +68,7 @@ func (p *JSONParser) ParseWithResult(ctx context.Context, filename string, data 
 		// among compact lines is kept. When the stream has a malformed value,
 		// fall back to one value per line, which skips the lines that do not
 		// parse. A line can hold any JSON value, including an array or scalar.
-		items = parseJSONStream(text)
+		items = parseJSONStream(text, false)
 		if items == nil {
 			items = parseJSONLines(text)
 		}
@@ -92,21 +92,22 @@ func parseJSONContent(text string, file map[string]any) []map[string]any {
 		return nil
 	}
 
-	// 1. Try JSON array: [...]
+	// A single array expands into items. If another value follows, the
+	// entire array is the first record of a possible stream.
 	if strings.HasPrefix(trimmed, "[") {
-		return parseJSONArray(trimmed)
+		if value, err := decodeOrderedJSON([]byte(trimmed)); err == nil {
+			arr, _ := value.([]any)
+			return jsonArrayItems(arr)
+		}
 	}
 
-	// 2. Try single JSON object: {...}. Use a syntax-only framing check before
-	// building the map: a multi-object JSONL payload or trailing data is
-	// rejected here without allocating/decoding the trailing value (the old
-	// standard-library probe did this too, but by decoding twice).
+	// Check the framing before building a map for a single object.
 	if strings.HasPrefix(trimmed, "{") {
 		if !json.Valid([]byte(trimmed)) {
 			// Values written one after another, such as pretty-printed objects
 			// from `jq '.[]'`, span several lines each, so read them as a stream
 			// before trying one value per line.
-			if items := parseJSONStream(trimmed); items != nil {
+			if items := parseJSONStream(trimmed, false); items != nil {
 				return items
 			}
 			if isJSONL(trimmed) {
@@ -138,7 +139,11 @@ func parseJSONContent(text string, file map[string]any) []map[string]any {
 		return []map[string]any{jsonValueItem(value)}
 	}
 
-	// 3. Fallback: treat as text.
+	// The output of `jq '.[]'` can also start with an array or scalar.
+	// Keep a lone scalar or malformed input as written.
+	if items := parseJSONStream(trimmed, true); len(items) > 1 {
+		return items
+	}
 	return []map[string]any{{"text": trimmed, "doc_type_kwd": "text"}}
 }
 
@@ -161,15 +166,8 @@ func isJSONL(text string) bool {
 	return false
 }
 
-// parseJSONArray decodes a JSON array and emits one item per element.
-func parseJSONArray(text string) []map[string]any {
-	value, err := decodeOrderedJSON([]byte(text))
-	if err != nil {
-		// Fallback: emit as plain text.
-		return []map[string]any{{"text": text, "doc_type_kwd": "text"}}
-	}
-	// The text starts with '[', so a decoded value is an array.
-	arr, _ := value.([]any)
+// jsonArrayItems emits one item per element of a standalone array.
+func jsonArrayItems(arr []any) []map[string]any {
 	if len(arr) == 0 {
 		return nil
 	}
@@ -194,13 +192,19 @@ func parseSingleJSONObjectValue(text string) (map[string]any, bool) {
 // their line breaks, and emits one item per value. It returns nil when the
 // text is not such a stream. text is trimmed, so input left after a value
 // starts another value, and a value cut off by the end of the text is an error.
-func parseJSONStream(text string) []map[string]any {
+func parseJSONStream(text string, requireSeparator bool) []map[string]any {
 	decoder := json.NewDecoder(strings.NewReader(text))
 	decoder.UseNumber()
 	var items []map[string]any
 	for decoder.InputOffset() < int64(len(text)) {
 		val, err := decodeJSONValue(decoder)
 		if err != nil {
+			return nil
+		}
+		// The decoder accepts adjacent tokens. When inferring a stream from
+		// an array or scalar, don't split malformed input like 01 into records.
+		end := decoder.InputOffset()
+		if requireSeparator && end < int64(len(text)) && !strings.ContainsRune(" \t\r\n", rune(text[end])) {
 			return nil
 		}
 		items = append(items, jsonValueItem(val))
