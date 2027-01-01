@@ -333,6 +333,51 @@ func TestValidateTemplatePayloadCountsTextLimitsByRune(t *testing.T) {
 	}
 }
 
+func decodeAndValidateTemplateConfig(t *testing.T, raw string) error {
+	t.Helper()
+	var config map[string]interface{}
+	if err := json.Unmarshal([]byte(raw), &config); err != nil {
+		t.Fatal(err)
+	}
+	payload := map[string]interface{}{"name": "Template", "kind": "wiki", "config": config}
+	return ValidateTemplatePayload(payload, true)
+}
+
+func TestValidateTemplatePayloadChecksSectionShapes(t *testing.T) {
+	for _, section := range []string{"entity", "relation", "claim", "concept"} {
+		for _, tc := range []struct {
+			name, value, message string
+		}{
+			{"string", `"not-an-object"`, capitalizeTitle(section) + " must be an object"},
+			{"null", `null`, capitalizeTitle(section) + " must be an object"},
+			{"array", `[]`, capitalizeTitle(section) + " must be an object"},
+			{"fields_object", `{"fields":{}}`, capitalizeTitle(section) + " fields must be a list"},
+			{"fields_string", `{"fields":"not-a-list"}`, capitalizeTitle(section) + " fields must be a list"},
+			{"fields_null", `{"fields":null}`, capitalizeTitle(section) + " fields must be a list"},
+		} {
+			t.Run(section+"/"+tc.name, func(t *testing.T) {
+				err := decodeAndValidateTemplateConfig(t, `{"`+section+`":`+tc.value+`}`)
+				if err == nil || err.Error() != tc.message {
+					t.Fatalf("validation = %v, want %q", err, tc.message)
+				}
+			})
+		}
+	}
+}
+
+func TestValidateTemplatePayloadAllowsOptionalAndEmptySections(t *testing.T) {
+	for _, raw := range []string{
+		`{}`,
+		`{"entity":{},"relation":{},"claim":{},"concept":{}}`,
+		`{"entity":{"fields":[]},"relation":{"fields":[]},"claim":{"fields":[]},"concept":{"fields":[]}}`,
+		`{"entity":{"description":"Free-form extraction"},"relation":{"description":"Free-form relationships"},"synthesis":{"enabled":true}}`,
+	} {
+		if err := decodeAndValidateTemplateConfig(t, raw); err != nil {
+			t.Fatalf("valid config %s rejected: %v", raw, err)
+		}
+	}
+}
+
 // TestLoadWikiPresets_FrontendContract pins the Python API contract of
 // /v1/compilation-templates/wiki-presets: every preset must expose the
 // "example" JSON key filled from the yaml "example" key. The Go port once
@@ -606,5 +651,40 @@ func TestMemoryTemplatePromptsCarryTheirStructuredFields(t *testing.T) {
 		if !seen[id] {
 			t.Errorf("builtin template %q was not loaded", id)
 		}
+	}
+}
+
+// The shape validator must retain the ontology cross-reference checks after
+// splitting the validation paths into helpers.
+func TestValidateTemplatePayloadRetainsOntologyReferences(t *testing.T) {
+	for _, kindLocation := range []string{"config", "payload"} {
+		t.Run(kindLocation, func(t *testing.T) {
+			for _, parent := range []string{"missing", ""} {
+				t.Run("parent="+parent, func(t *testing.T) {
+					kind, configKind := "graph", "graph"
+					if kindLocation == "config" {
+						configKind = "ontology"
+					} else {
+						kind = "ontology"
+					}
+					config := map[string]interface{}{
+						"kind": configKind,
+						"entity": map[string]interface{}{"fields": []interface{}{
+							map[string]interface{}{"type": "person", "description": "a person", "parent": parent},
+						}},
+					}
+					err := ValidateTemplatePayload(map[string]interface{}{
+						"name": "references", "kind": kind, "config": config,
+					}, true)
+					if parent == "missing" {
+						if err == nil || !strings.Contains(err.Error(), "unknown parent") {
+							t.Fatalf("want unknown parent error, got %v", err)
+						}
+					} else if err != nil {
+						t.Fatalf("valid ontology rejected: %v", err)
+					}
+				})
+			}
+		})
 	}
 }

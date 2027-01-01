@@ -503,6 +503,17 @@ func templateBool(v interface{}) (value, reported bool) {
 // Python compilation_template_validation module. It returns an error describing
 // the first problem found.
 func ValidateTemplatePayload(req map[string]interface{}, requireAll bool) error {
+	if err := validateTemplateHeader(req, requireAll); err != nil {
+		return err
+	}
+	config, hasConfig := req["config"]
+	if !hasConfig {
+		return nil
+	}
+	return validateTemplateConfig(config, req["kind"])
+}
+
+func validateTemplateHeader(req map[string]interface{}, requireAll bool) error {
 	if requireAll {
 		for _, key := range []string{"name", "kind", "config"} {
 			if _, ok := req[key]; !ok {
@@ -526,96 +537,140 @@ func ValidateTemplatePayload(req map[string]interface{}, requireAll bool) error 
 			return errors.New("invalid template kind")
 		}
 	}
-	config, hasConfig := req["config"]
-	if hasConfig {
-		// config may arrive as map[string]interface{} (raw payloads) or as
-		// entity.JSONMap (payloads built from a typed GroupTemplate, whose Config
-		// field is JSONMap). A bare type assertion on the former would reject the
-		// latter because JSONMap is a distinct named type, so normalize both.
-		var configMap map[string]interface{}
-		switch c := config.(type) {
-		case map[string]interface{}:
-			configMap = c
-		case entity.JSONMap:
-			configMap = map[string]interface{}(c)
-		default:
-			return errors.New("invalid template config")
+	return nil
+}
+
+func validateTemplateConfig(config interface{}, kind interface{}) error {
+	// config may arrive as map[string]interface{} (raw payloads) or as
+	// entity.JSONMap (payloads built from a typed GroupTemplate, whose Config
+	// field is JSONMap). A bare type assertion on the former would reject the
+	// latter because JSONMap is a distinct named type, so normalize both.
+	var configMap map[string]interface{}
+	switch c := config.(type) {
+	case map[string]interface{}:
+		configMap = c
+	case entity.JSONMap:
+		configMap = map[string]interface{}(c)
+	default:
+		return errors.New("invalid template config")
+	}
+	if utf8.RuneCountInString(yamlStr(configMap["global_rules"])) > 4096 {
+		return errors.New("global compilation rules is too long")
+	}
+	if err := validateGraphTemplateSections(configMap); err != nil {
+		return err
+	}
+	// Ontology fields can also refer to other entities and properties.
+	if kccommon.IsOntologyKind(yamlStr(configMap["kind"])) || kccommon.IsOntologyKind(yamlStr(kind)) {
+		if err := ValidateOntologyTemplate(configMap); err != nil {
+			return err
 		}
-		if utf8.RuneCountInString(yamlStr(configMap["global_rules"])) > 4096 {
-			return errors.New("global compilation rules is too long")
+	}
+	if configMap["kind"] == "wiki" || kind == "wiki" {
+		return validateWikiTemplateSections(configMap)
+	}
+	return nil
+}
+
+func validateGraphTemplateSections(configMap map[string]interface{}) error {
+	for _, section := range []string{"entity", "relation"} {
+		if err := validateGraphTemplateSection(configMap, section); err != nil {
+			return err
 		}
-		for _, section := range []string{"entity", "relation"} {
-			sec, _ := configMap[section].(map[string]interface{})
-			fields, _ := sec["fields"].([]interface{})
-			seen := map[string]struct{}{}
-			for _, f := range fields {
-				fm, _ := f.(map[string]interface{})
-				fieldType := strings.TrimSpace(yamlStr(fm["type"]))
-				if fieldType == "" {
-					return fmt.Errorf("%s type is required", capitalizeTitle(section))
-				}
-				if _, dup := seen[fieldType]; dup {
-					return fmt.Errorf("%s type can not be duplicated", capitalizeTitle(section))
-				}
-				seen[fieldType] = struct{}{}
-				if strings.TrimSpace(yamlStr(fm["description"])) == "" {
-					return fmt.Errorf("%s field description is required", capitalizeTitle(section))
-				}
-				if utf8.RuneCountInString(yamlStr(fm["description"])) > 1024 {
-					return fmt.Errorf("%s field description is too long", capitalizeTitle(section))
-				}
-				if utf8.RuneCountInString(yamlStr(fm["rule"])) > 1024 {
-					return fmt.Errorf("%s field rule is too long", capitalizeTitle(section))
-				}
-			}
+	}
+	return nil
+}
+
+func validateGraphTemplateSection(configMap map[string]interface{}, section string) error {
+	fields, err := templateSectionFields(configMap, section)
+	if err != nil {
+		return err
+	}
+	seen := map[string]struct{}{}
+	for _, f := range fields {
+		fm, _ := f.(map[string]interface{})
+		fieldType := strings.TrimSpace(yamlStr(fm["type"]))
+		if fieldType == "" {
+			return fmt.Errorf("%s type is required", capitalizeTitle(section))
 		}
-		// Ontology templates additionally carry cross-references between fields
-		// (entity parent, property domain / range / datatype), which the per-field
-		// loop above cannot see.
-		if kccommon.IsOntologyKind(yamlStr(configMap["kind"])) || kccommon.IsOntologyKind(yamlStr(req["kind"])) {
-			if err := ValidateOntologyTemplate(configMap); err != nil {
-				return err
-			}
+		if _, dup := seen[fieldType]; dup {
+			return fmt.Errorf("%s type can not be duplicated", capitalizeTitle(section))
 		}
-		if configMap["kind"] == "wiki" || req["kind"] == "wiki" {
-			for _, group := range []string{"claim", "concept"} {
-				sec, _ := configMap[group].(map[string]interface{})
-				fields, _ := sec["fields"].([]interface{})
-				for _, f := range fields {
-					fm, _ := f.(map[string]interface{})
-					switch group {
-					case "claim":
-						if strings.TrimSpace(yamlStr(fm["statement"])) == "" {
-							return errors.New("claim statement is required")
-						}
-						if strings.TrimSpace(yamlStr(fm["subject"])) == "" {
-							return errors.New("claim subject is required")
-						}
-						if utf8.RuneCountInString(yamlStr(fm["statement"])) > 1024 {
-							return errors.New("claim statement is too long")
-						}
-						if utf8.RuneCountInString(yamlStr(fm["subject"])) > 1024 {
-							return errors.New("claim subject is too long")
-						}
-					case "concept":
-						if strings.TrimSpace(yamlStr(fm["term"])) == "" {
-							return errors.New("concept term is required")
-						}
-						if strings.TrimSpace(yamlStr(fm["definition_excerpt"])) == "" {
-							return errors.New("concept definition excerpt is required")
-						}
-						if utf8.RuneCountInString(yamlStr(fm["term"])) > 1024 {
-							return errors.New("concept term is too long")
-						}
-						if utf8.RuneCountInString(yamlStr(fm["definition_excerpt"])) > 1024 {
-							return errors.New("concept definition excerpt is too long")
-						}
-					}
+		seen[fieldType] = struct{}{}
+		if strings.TrimSpace(yamlStr(fm["description"])) == "" {
+			return fmt.Errorf("%s field description is required", capitalizeTitle(section))
+		}
+		if utf8.RuneCountInString(yamlStr(fm["description"])) > 1024 {
+			return fmt.Errorf("%s field description is too long", capitalizeTitle(section))
+		}
+		if utf8.RuneCountInString(yamlStr(fm["rule"])) > 1024 {
+			return fmt.Errorf("%s field rule is too long", capitalizeTitle(section))
+		}
+	}
+	return nil
+}
+
+func validateWikiTemplateSections(configMap map[string]interface{}) error {
+	for _, group := range []string{"claim", "concept"} {
+		fields, err := templateSectionFields(configMap, group)
+		if err != nil {
+			return err
+		}
+		for _, f := range fields {
+			fm, _ := f.(map[string]interface{})
+			switch group {
+			case "claim":
+				if strings.TrimSpace(yamlStr(fm["statement"])) == "" {
+					return errors.New("claim statement is required")
+				}
+				if strings.TrimSpace(yamlStr(fm["subject"])) == "" {
+					return errors.New("claim subject is required")
+				}
+				if utf8.RuneCountInString(yamlStr(fm["statement"])) > 1024 {
+					return errors.New("claim statement is too long")
+				}
+				if utf8.RuneCountInString(yamlStr(fm["subject"])) > 1024 {
+					return errors.New("claim subject is too long")
+				}
+			case "concept":
+				if strings.TrimSpace(yamlStr(fm["term"])) == "" {
+					return errors.New("concept term is required")
+				}
+				if strings.TrimSpace(yamlStr(fm["definition_excerpt"])) == "" {
+					return errors.New("concept definition excerpt is required")
+				}
+				if utf8.RuneCountInString(yamlStr(fm["term"])) > 1024 {
+					return errors.New("concept term is too long")
+				}
+				if utf8.RuneCountInString(yamlStr(fm["definition_excerpt"])) > 1024 {
+					return errors.New("concept definition excerpt is too long")
 				}
 			}
 		}
 	}
 	return nil
+}
+
+// templateSectionFields checks only sections that were supplied. Sections and
+// their fields may be omitted, but a supplied value must have the declared shape.
+func templateSectionFields(config map[string]interface{}, section string) ([]interface{}, error) {
+	raw, exists := config[section]
+	if !exists {
+		return nil, nil
+	}
+	sec, ok := raw.(map[string]interface{})
+	if !ok {
+		return nil, fmt.Errorf("%s must be an object", capitalizeTitle(section))
+	}
+	rawFields, exists := sec["fields"]
+	if !exists {
+		return nil, nil
+	}
+	fields, ok := rawFields.([]interface{})
+	if !ok {
+		return nil, fmt.Errorf("%s fields must be a list", capitalizeTitle(section))
+	}
+	return fields, nil
 }
 
 // sortBuiltins orders built-in templates with empty-kind entries first, then
