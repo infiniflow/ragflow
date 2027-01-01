@@ -28,6 +28,7 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -38,6 +39,13 @@ const (
 	notionRequestTimeout      = 60 * time.Second
 	notionAPIBaseURL          = "https://api.notion.com/v1"
 	notionVersion             = "2022-06-28"
+	notionRetryCount          = 5
+	notionRetryBaseDelay      = time.Second
+	// notionMaxRetryAfter is the longest wait Notion asks for when one
+	// connection exceeds its rate limit.
+	notionMaxRetryAfter = time.Minute
+	// notionStatusOverloaded is the non-standard status of an overloaded Notion.
+	notionStatusOverloaded = 529
 )
 
 // NotionConnector reads pages and attachments from Notion.
@@ -589,31 +597,61 @@ func (c *NotionConnector) file(ctx context.Context, rawURL string) ([]byte, erro
 	return data, nil
 }
 
+// doJSON sends one Notion API request and repeats it while Notion throttles it
+// or is unavailable. Every request only reads, so repeating it is safe.
 func (c *NotionConnector) doJSON(ctx context.Context, method, url string, body any, target any) error {
-	var reader io.Reader
+	var data []byte
 	if body != nil {
-		data, err := json.Marshal(body)
+		var err error
+		if data, err = json.Marshal(body); err != nil {
+			return err
+		}
+	}
+	for attempt := 1; ; attempt++ {
+		request, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(data))
 		if err != nil {
 			return err
 		}
-		reader = bytes.NewReader(data)
+		request.Header.Set("Authorization", "Bearer "+c.integrationKey)
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Notion-Version", notionVersion)
+		response, err := c.httpClient.Do(request)
+		if err != nil {
+			return err
+		}
+		if response.StatusCode >= 200 && response.StatusCode < 300 {
+			defer response.Body.Close()
+			return json.NewDecoder(response.Body).Decode(target)
+		}
+		_ = response.Body.Close()
+		err = notionHTTPError(response.StatusCode)
+		delay, retry := notionRetryDelay(response, time.Duration(attempt)*notionRetryBaseDelay)
+		if !retry || attempt == notionRetryCount {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%w: %w", err, ctx.Err())
+		case <-time.After(delay):
+		}
 	}
-	request, err := http.NewRequestWithContext(ctx, method, url, reader)
+}
+
+// notionRetryDelay reports whether to repeat a failed request, and after how
+// long. fallback is used when Notion sends no valid Retry-After.
+func notionRetryDelay(response *http.Response, fallback time.Duration) (time.Duration, bool) {
+	switch response.StatusCode {
+	case http.StatusTooManyRequests, notionStatusOverloaded, http.StatusInternalServerError,
+		http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+	default:
+		return 0, false
+	}
+	seconds, err := strconv.ParseUint(strings.TrimSpace(response.Header.Get("Retry-After")), 10, 31)
 	if err != nil {
-		return err
+		return fallback, true
 	}
-	request.Header.Set("Authorization", "Bearer "+c.integrationKey)
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Notion-Version", notionVersion)
-	response, err := c.httpClient.Do(request)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return notionHTTPError(response.StatusCode)
-	}
-	return json.NewDecoder(response.Body).Decode(target)
+	delay := time.Duration(seconds) * time.Second
+	return delay, delay <= notionMaxRetryAfter
 }
 
 type notionSyncSession struct {
