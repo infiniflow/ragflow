@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -607,7 +608,8 @@ func (s *mysqlScheduler) SetError(ctx context.Context, datasetID, token, errMsg 
 	}
 	msg := errMsg
 	if len(msg) > 4000 {
-		msg = msg[:4000]
+		// Drop the character the cut splits, so error_msg stays valid UTF-8.
+		msg = strings.ToValidUTF8(msg[:4000], "")
 	}
 	res := s.db.WithContext(ctx).Model(&entity.KnowledgeCompileDataset{}).
 		Where("dataset_id = ? AND claim_token = ?", datasetID, token).
