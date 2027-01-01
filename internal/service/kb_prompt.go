@@ -34,6 +34,9 @@ func ChunksFormat(chunks []SourcedChunk) []map[string]interface{} {
 	}
 	out := make([]map[string]interface{}, len(chunks))
 	for i, ck := range chunks {
+		if ck.Positions == nil {
+			ck.Positions = ""
+		}
 		out[i] = map[string]interface{}{
 			"id":                ck.ID,
 			"content":           ck.Content,
