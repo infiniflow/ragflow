@@ -136,11 +136,21 @@ func buildPageProducts(tenantID, docID, page string, sourceChunkIDs []string) []
 // Type and name use separate path segments so the identity is unambiguous.
 func entityPageSlug(name, entityType string) string {
 	nameSlug := slugify(strings.Join(strings.Fields(name), " "))
-	entityType = strings.Join(strings.Fields(entityType), " ")
-	if entityType == "" {
+	typeSlug := entityTypeSlug(entityType)
+	if typeSlug == "" {
 		return "entity/" + nameSlug
 	}
-	return "entity/" + slugify(entityType) + "/" + nameSlug
+	return "entity/" + typeSlug + "/" + nameSlug
+}
+
+// entityTypeSlug returns the type segment of an entity page slug, or "" when
+// the entity has no type.
+func entityTypeSlug(entityType string) string {
+	entityType = strings.Join(strings.Fields(entityType), " ")
+	if entityType == "" {
+		return ""
+	}
+	return slugify(entityType)
 }
 
 // buildWikiPageProducts turns multiple wiki page drafts into page + section

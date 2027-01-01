@@ -28,6 +28,7 @@ import (
 	"math"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -67,6 +68,8 @@ type wikiPipeline struct {
 	// planBudget is the resolved global page budget for the current planning
 	// run (target approx + hard cap).
 	planBudget wikiPlanBudget
+	// pageSelection limits which identities get a page in entity mode.
+	pageSelection wikiPageSelection
 	// planCapacityExcluded counts the planned pages dropped to fit the global
 	// hard cap; testable and reported for observability.
 	planCapacityExcluded int
@@ -93,8 +96,9 @@ type wikiExtract struct {
 }
 
 type wikiMapActiveSnapshot struct {
-	Chunks map[string]wikiMapActiveChunk `json:"chunks"`
-	Plan   []wikiPlanPage                `json:"plan"`
+	Chunks    map[string]wikiMapActiveChunk `json:"chunks"`
+	Plan      []wikiPlanPage                `json:"plan"`
+	PageScope common.WikiPageScope          `json:"page_scope,omitempty"`
 }
 
 type wikiMapActiveChunk struct {
@@ -225,6 +229,13 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 	}
 	if incremental, ok := inputs.VariantSpecific["wiki_incremental"].(bool); ok {
 		p.incremental = incremental
+	}
+	if p.wikiMode() == "entity" {
+		selection, err := newWikiPageSelection(p.templateConfig())
+		if err != nil {
+			return common.Outputs{}, err
+		}
+		p.pageSelection = selection
 	}
 	if err := p.run(); err != nil {
 		appcommon.Error("wiki: Run pipeline failed", err,
@@ -646,6 +657,14 @@ func (p *wikiPipeline) wikiMode() string {
 	return "entity"
 }
 
+// templateConfig returns the config the MAP prompt is built from.
+func (p *wikiPipeline) templateConfig() map[string]any {
+	if configured, ok := p.inputs.VariantSpecific["parser_config"].(map[string]any); ok {
+		return configured
+	}
+	return p.param.TemplateConfig
+}
+
 func runMapBatches(
 	ctx context.Context,
 	submit common.BatchSubmitter,
@@ -707,7 +726,7 @@ func (p *wikiPipeline) runPlan() (wikiPlan, error) {
 	return p.runTopicPlan()
 }
 
-// runEntityPlan builds one page for every reduced entity or concept. Entity
+// runEntityPlan builds one page for every selected entity or concept. Entity
 // mode already has a canonical identity from MAP/REDUCE, so a PLAN LLM call
 // would only repeat fields that the compiler can derive deterministically.
 func (p *wikiPipeline) runEntityPlan() (wikiPlan, error) {
@@ -715,7 +734,12 @@ func (p *wikiPipeline) runEntityPlan() (wikiPlan, error) {
 		return wikiPlan{}, err
 	}
 
-	plan := wikiPlan{Pages: buildWikiEntityPlanPages(p.reduced)}
+	plan := wikiPlan{Pages: buildWikiEntityPlanPages(p.reduced, p.pageSelection)}
+	if len(plan.Pages) == 0 && p.pageSelection.restricted() {
+		// Normalizing an empty plan falls back to a page per identity, which
+		// would bring back the pages the scope excludes.
+		return plan, nil
+	}
 	plan.Pages = assembleWikiPlanRelatedPages(plan.Pages, p.reduced.Relations)
 	plan.Pages = normalizeWikiPlanPages(plan.Pages, p.reduced)
 	plan.Pages = normalizeWikiPlanPageLinks(plan.Pages)
@@ -730,11 +754,11 @@ func (p *wikiPipeline) runEntityPlan() (wikiPlan, error) {
 // buildWikiEntityPlanPages projects MAP/REDUCE identities into deterministic
 // page metadata. Topic assignment uses source-chunk overlap with MAP topics;
 // the page itself remains one-to-one with the extracted entity or concept.
-func buildWikiEntityPlanPages(reduced wikiExtract) []wikiPlanPage {
+func buildWikiEntityPlanPages(reduced wikiExtract, selection wikiPageSelection) []wikiPlanPage {
 	pages := make([]wikiPlanPage, 0, len(reduced.Entities)+len(reduced.Concepts))
 	for _, entity := range reduced.Entities {
 		name := strings.TrimSpace(entity.Name)
-		if name == "" {
+		if name == "" || !selection.allowsEntityType(entity.Type) {
 			continue
 		}
 		pages = append(pages, wikiPlanPage{
@@ -746,6 +770,9 @@ func buildWikiEntityPlanPages(reduced wikiExtract) []wikiPlanPage {
 			EntityNames: appcommon.DeduplicateTrimmed(append([]string{name}, entity.Aliases...)),
 			Priority:    len(pages) + 1,
 		})
+	}
+	if selection.restricted() {
+		return pages
 	}
 	for _, concept := range reduced.Concepts {
 		term := strings.TrimSpace(concept.Term)
@@ -878,6 +905,9 @@ func wikiRefineAvailableSlugLines(planItem wikiPlanPage, allPages []wikiPlanPage
 }
 
 func (p *wikiPipeline) runRefine() ([]wikiPageResult, error) {
+	if len(p.plan.Pages) == 0 && p.pageSelection.restricted() {
+		return nil, nil
+	}
 	allPages := normalizeWikiPlanPages(p.plan.Pages, p.reduced)
 	if len(allPages) == 0 {
 		return nil, nil
@@ -1330,6 +1360,9 @@ func (p *wikiPipeline) reconcilePlanPage(page wikiPlanPage, queryVec []float32) 
 	// related page whose title is not embedding-similar can still be considered
 	// by the LLM route decision.
 	cands = p.expandTopicNeighborCandidates(page, cands)
+	cands = slices.DeleteFunc(cands, func(cand common.WikiPageCandidate) bool {
+		return !p.pageSelection.allowsCandidate(cand)
+	})
 	cands = rerankWikiPlanCandidates(page, cands)
 	targetNames := normalizedStringSet(page.EntityNames)
 	pageTitle := normKey(page.Title)

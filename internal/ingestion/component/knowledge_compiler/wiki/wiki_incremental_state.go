@@ -59,6 +59,21 @@ func (p *wikiPipeline) addAffectedExtractTerms(extract wikiExtract) {
 	}
 }
 
+func (p *wikiPipeline) materializedPageScope() common.WikiPageScope {
+	if p.pageSelection.scope == "" {
+		return common.WikiPageScopeAll
+	}
+	return p.pageSelection.scope
+}
+
+func (p *wikiPipeline) pageScopeChanged() bool {
+	previous := p.previousActiveState.PageScope
+	if previous == "" {
+		previous = common.WikiPageScopeAll
+	}
+	return previous != p.materializedPageScope()
+}
+
 func (p *wikiPipeline) selectAffectedPages(current []wikiPlanPage) {
 	if p.affectedPageSlugs == nil {
 		p.affectedPageSlugs = make(map[string]struct{})
@@ -71,14 +86,15 @@ func (p *wikiPipeline) selectAffectedPages(current []wikiPlanPage) {
 		}
 		return
 	}
-	if !p.mapChanged {
+	scopeChanged := p.pageScopeChanged()
+	if !p.mapChanged && !scopeChanged {
 		return
 	}
 	previousBySlug := planPagesBySlug(p.previousActiveState.Plan)
 	currentBySlug := planPagesBySlug(current)
 	for slug, page := range currentBySlug {
 		previous, existed := previousBySlug[slug]
-		if !existed || planPageSignature(previous) != planPageSignature(page) || p.pageTouchesAffectedTerms(page) {
+		if scopeChanged || !existed || planPageSignature(previous) != planPageSignature(page) || p.pageTouchesAffectedTerms(page) {
 			p.affectedPageSlugs[slug] = struct{}{}
 		}
 	}
@@ -118,7 +134,8 @@ func (p *wikiPipeline) buildActiveMapState(plan []wikiPlanPage) (*common.WikiMap
 	if p.activeStateKey == "" || p.deps.WikiMapVersions == nil {
 		return nil, nil
 	}
-	p.nextActiveState.Plan = append([]wikiPlanPage(nil), plan...)
+	// Non-nil even when no page is planned: an empty plan is still complete.
+	p.nextActiveState.Plan = append([]wikiPlanPage{}, plan...)
 	payload, err := json.Marshal(p.nextActiveState)
 	if err != nil {
 		return nil, fmt.Errorf("wiki: encode active MAP state: %w", err)

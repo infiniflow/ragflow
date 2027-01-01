@@ -29,6 +29,7 @@ import { useTranslation } from 'react-i18next';
 
 import {
   CompilationTemplateKind,
+  WikiPageScope,
   isMemoryCompilerKind,
 } from '@/constants/compilation';
 import { OntologyCanvasEditor } from '../ontology/canvas-editor';
@@ -83,6 +84,10 @@ export function TemplateConfiguration({
   const rechunk = useWatch({
     control: form.control,
     name: `templates.${selectedTemplateIndex}.config.rechunk`,
+  });
+  const wikiMode = useWatch({
+    control: form.control,
+    name: `templates.${selectedTemplateIndex}.config.mode`,
   });
 
   /**
@@ -331,6 +336,43 @@ export function TemplateConfiguration({
                 )}
               </RAGFlowFormItem>
             )}
+
+            {kind === CompilationTemplateKind.Artifacts &&
+              wikiMode === 'entity' && (
+                <RAGFlowFormItem
+                  name={`templates.${selectedTemplateIndex}.config.page_scope`}
+                  label={t('knowledgeCompilation.pageScope')}
+                  tooltip={t('knowledgeCompilation.pageScopeTip')}
+                >
+                  {(field) => (
+                    <SelectWithSearch
+                      value={
+                        typeof field.value === 'string'
+                          ? field.value
+                          : WikiPageScope.All
+                      }
+                      onChange={field.onChange}
+                      disabled={field.disabled}
+                      options={[
+                        {
+                          label: t('knowledgeCompilation.pageScopeAll'),
+                          value: WikiPageScope.All,
+                        },
+                        {
+                          label: t('knowledgeCompilation.pageScopeEntities'),
+                          value: WikiPageScope.Entities,
+                        },
+                        {
+                          label: t(
+                            'knowledgeCompilation.pageScopeConfiguredEntities',
+                          ),
+                          value: WikiPageScope.ConfiguredEntities,
+                        },
+                      ]}
+                    />
+                  )}
+                </RAGFlowFormItem>
+              )}
 
             {kind === CompilationTemplateKind.Tree ? (
               <TreeTemplateFields index={selectedTemplateIndex} />

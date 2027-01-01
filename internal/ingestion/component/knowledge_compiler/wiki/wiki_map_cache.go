@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -49,6 +50,9 @@ func (p *wikiPipeline) runVersionedMap() error {
 		return err
 	}
 	llmFingerprint := wikiMapHash(p.llmID)
+	// One active state holds the latest successfully stored plan regardless of
+	// the page scope. The snapshot records the scope that materialized it, so a
+	// scope round trip cannot reuse a stale plan from an earlier compile.
 	p.activeStateKey = wikiMapHash(strings.Join([]string{
 		p.tenantID, p.datasetID, p.docID, templateFingerprint, llmFingerprint,
 		wikiMapActiveStateSchemaVersion, "active",
@@ -205,7 +209,10 @@ func (p *wikiPipeline) runVersionedMap() error {
 		}
 	}
 	p.mapExtracts = append(p.mapExtracts, uncachedExtracts...)
-	p.nextActiveState = wikiMapActiveSnapshot{Chunks: make(map[string]wikiMapActiveChunk, len(versions))}
+	p.nextActiveState = wikiMapActiveSnapshot{
+		Chunks:    make(map[string]wikiMapActiveChunk, len(versions)),
+		PageScope: p.materializedPageScope(),
+	}
 	currentChunkIDs := make(map[string]struct{}, len(versions))
 	for _, version := range versions {
 		currentChunkIDs[version.chunk.ID] = struct{}{}
@@ -239,9 +246,11 @@ func wikiExtractHasContent(extract wikiExtract) bool {
 }
 
 func (p *wikiPipeline) wikiMapTemplateFingerprint() (string, error) {
-	mapConfig := p.param.TemplateConfig
-	if configured, ok := p.inputs.VariantSpecific["parser_config"].(map[string]any); ok {
-		mapConfig = configured
+	mapConfig := p.templateConfig()
+	if _, ok := mapConfig[common.WikiPageScopeKey]; ok {
+		// The page scope applies after MAP, so changing it reuses the extracts.
+		mapConfig = maps.Clone(mapConfig)
+		delete(mapConfig, common.WikiPageScopeKey)
 	}
 	// Existing MAP results used generic defaults for canonical claim fields.
 	// Refresh only configurations whose claim guidance now renders differently.

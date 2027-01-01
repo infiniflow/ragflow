@@ -29,7 +29,10 @@ import {
   IUpdateCompilationTemplateGroupRequestBody,
 } from '@/interfaces/request/compilation-template';
 
-import { CompilationTemplateKind } from '@/constants/compilation';
+import {
+  CompilationTemplateKind,
+  WikiPageScope,
+} from '@/constants/compilation';
 
 import { FormSchemaType, TemplateSchemaType } from './schema';
 import {
@@ -56,6 +59,7 @@ export const isConfigMetaKey = (key: string) =>
     'synthesis',
     'use_blueprint',
     'mode',
+    'page_scope',
     'rechunk',
     'rechunk_rules',
   ].includes(key);
@@ -73,6 +77,28 @@ export const ConfigPassthroughKeys: string[] = ['guideline', 'base_uri'];
 
 export const isConfigPassthroughKey = (key: string) =>
   ConfigPassthroughKeys.includes(key);
+
+const normalizePageScope = (value: string): string => {
+  const normalized = value.trim().toLowerCase();
+  if (normalized === '') {
+    return WikiPageScope.All;
+  }
+  switch (normalized) {
+    case WikiPageScope.All:
+    case WikiPageScope.Entities:
+    case WikiPageScope.ConfiguredEntities:
+      return normalized;
+    default:
+      return value;
+  }
+};
+
+const pickPageScope = (
+  config?: ICompilationTemplateConfig,
+): Record<string, string> =>
+  typeof config?.page_scope === 'string'
+    ? { page_scope: normalizePageScope(config.page_scope) }
+    : {};
 
 export const createEmptyField = (keys: string[]) =>
   Object.fromEntries(keys.map((key) => [key, '']));
@@ -136,6 +162,7 @@ export const buildConfigFromBuiltin = (
       typeof builtinTemplate.config?.mode === 'string'
         ? builtinTemplate.config.mode
         : '',
+    ...pickPageScope(builtinTemplate.config),
     ...(kind !== CompilationTemplateKind.Tree
       ? {
           rechunk: builtinTemplate.config?.rechunk === true,
@@ -226,6 +253,7 @@ export const transformDetailToForm = (
     use_blueprint:
       detail.kind === CompilationTemplateKind.Artifacts && hasBlueprintContent,
     mode: typeof config.mode === 'string' ? config.mode : '',
+    ...pickPageScope(config),
     ...(detail.kind !== CompilationTemplateKind.Tree
       ? {
           rechunk: config.rechunk === true,
@@ -319,6 +347,18 @@ export const transformTemplateToPayload = (template: TemplateSchemaType) => {
     }
     if (key === 'mode') {
       config.mode = value as ICompilationTemplateConfigRequest['mode'];
+      return;
+    }
+    if (key === 'page_scope') {
+      // Only entity mode reads the scope, and `all` is what an absent key means.
+      if (
+        template.kind === CompilationTemplateKind.Artifacts &&
+        template.config.mode === 'entity' &&
+        value !== WikiPageScope.All
+      ) {
+        config.page_scope =
+          value as ICompilationTemplateConfigRequest['page_scope'];
+      }
       return;
     }
     if (isConfigMetaKey(key)) {

@@ -3815,6 +3815,12 @@ Example: Virtual Hosted Style`,
       entityMode: 'Entity mode',
       topicMode: 'Topic mode',
       wikiModeRequired: 'Please select a Wiki mode',
+      pageScope: 'Page scope',
+      pageScopeAll: 'All entities and concepts',
+      pageScopeEntities: 'Entities only',
+      pageScopeConfiguredEntities: 'Configured entity types only',
+      pageScopeTip:
+        'Choose which extracted items get a Wiki page. "Configured entity types only" uses the types listed in Entity specification. Items without a page are still extracted and used as evidence.',
       wikiModeTip:
         'Entity mode: one Wiki page per entity or concept. Topic mode: let the LLM group related entities or concepts into the same Wiki page by topic.',
       raptorTreeSettings: 'RAPTOR tree settings',

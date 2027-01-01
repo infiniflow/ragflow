@@ -3330,6 +3330,12 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       entityMode: '实体模式',
       topicMode: '主题模式',
       wikiModeRequired: '请选择 Wiki 模式',
+      pageScope: '页面范围',
+      pageScopeAll: '所有实体和概念',
+      pageScopeEntities: '仅实体',
+      pageScopeConfiguredEntities: '仅已配置的实体类型',
+      pageScopeTip:
+        '选择哪些抽取结果会生成 Wiki 页面。“仅已配置的实体类型”使用实体规范中列出的类型。没有页面的抽取结果仍会保留并作为依据使用。',
       wikiModeTip:
         '实体模式：每个实体或概念对应一个 Wiki 页面。主题模式：让 LLM 按主题将相关实体或概念组合到同一个 Wiki 页面。',
       raptorTreeSettings: 'RAPTOR 树设置',

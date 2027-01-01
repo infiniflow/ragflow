@@ -193,3 +193,91 @@ describe('buildGroupUpdatePayload', () => {
     expect(payload.templates?.[1].config).toEqual({ kind: 'text' });
   });
 });
+
+describe('wiki page scope', () => {
+  const wikiTemplate = (config: Record<string, unknown>): any => ({
+    id: 'tpl-wiki',
+    name: 'Brand wiki',
+    description: '',
+    kind: 'wiki',
+    config: {
+      kind: 'wiki',
+      entity: { description: '', fields: [{ type: 'brand' }] },
+      ...config,
+    },
+  });
+  const save = (config: Record<string, unknown>) =>
+    transformTemplateToPayload(transformDetailToForm(wikiTemplate(config)))
+      .config;
+
+  it.each(['entities', 'configured_entities'])(
+    'keeps %s through a load and save in entity mode',
+    (scope) => {
+      expect(save({ mode: 'entity', page_scope: scope }).page_scope).toBe(
+        scope,
+      );
+    },
+  );
+
+  it.each([
+    ['the scope was never set', { mode: 'entity' }],
+    ['the scope is the default', { mode: 'entity', page_scope: 'all' }],
+    [
+      'the template uses topic mode',
+      { mode: 'topic', page_scope: 'configured_entities' },
+    ],
+  ])('sends no scope when %s', (_, config) => {
+    expect(save(config)).not.toHaveProperty('page_scope');
+  });
+
+  it('copies the scope of a builtin template as a plain value', () => {
+    const form = buildFormFromLockedTemplate({
+      ...wikiTemplate({ mode: 'entity', page_scope: 'entities' }),
+      display_name: 'Wiki',
+    });
+
+    expect(form.templates[0].config.page_scope).toBe('entities');
+  });
+
+  it.each([
+    ['', 'all'],
+    [' Entities ', 'entities'],
+    [' CONFIGURED_ENTITIES ', 'configured_entities'],
+    [' ALL ', 'all'],
+  ])(
+    'normalizes accepted stored scope %j to %s when loading the form',
+    (raw, normalized) => {
+      const form = transformDetailToForm(
+        wikiTemplate({ mode: 'entity', page_scope: raw }),
+      );
+
+      expect(form.config.page_scope).toBe(normalized);
+      expect(transformTemplateToPayload(form).config.page_scope).toBe(
+        normalized === 'all' ? undefined : normalized,
+      );
+    },
+  );
+
+  it('normalizes accepted builtin scope when loading a locked template', () => {
+    for (const [raw, normalized] of [
+      ['', 'all'],
+      [' Entities ', 'entities'],
+      [' Configured_Entities ', 'configured_entities'],
+    ]) {
+      const form = buildFormFromLockedTemplate({
+        ...wikiTemplate({ mode: 'entity', page_scope: raw }),
+        display_name: 'Wiki',
+      });
+
+      expect(form.templates[0].config.page_scope).toBe(normalized);
+    }
+  });
+
+  it('preserves an unknown scope for the backend to reject', () => {
+    const form = transformDetailToForm(
+      wikiTemplate({ mode: 'entity', page_scope: ' Brands ' }),
+    );
+
+    expect(form.config.page_scope).toBe(' Brands ');
+  });
+});
