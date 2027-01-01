@@ -26,8 +26,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -658,6 +661,144 @@ func TestWebDAVConnectorMountedUnderNonRootPath(t *testing.T) {
 	}
 	if _, err := session.NextBatch(context.Background()); !errors.Is(err, io.EOF) {
 		t.Fatalf("NextBatch EOF = %v", err)
+	}
+}
+
+// TestWebDAVConnectorRemotePathWithURLCharacters verifies remote_path is treated
+// as the folder name the user typed, not as a URL reference.
+func TestWebDAVConnectorRemotePathWithURLCharacters(t *testing.T) {
+	withConnectorLoopbackTestHook(t)
+	t.Setenv("BLOB_STORAGE_SIZE_THRESHOLD", "100")
+
+	// Decoded folder name to the single file it holds. "C", "FAQ" and the literal
+	// "My%20Docs" are decoys a misparsed remote_path would reach.
+	folders := map[string]string{
+		"/C# notes":    "hash.txt",
+		"/C":           "decoy-c.txt",
+		"/FAQ?":        "question.txt",
+		"/FAQ":         "decoy-faq.txt",
+		"/100% done":   "percent-space.txt",
+		"/100%":        "percent.txt",
+		"/Мои заметки": "cyrillic.txt",
+		"/My Docs":     "docs.txt",
+		"/My%20Docs":   "decoy-escaped.txt",
+	}
+
+	tests := []struct {
+		name       string
+		mount      string
+		remotePath string
+		folder     string
+	}{
+		{name: "hash", remotePath: "/C# notes", folder: "/C# notes"},
+		{name: "question mark", remotePath: "/FAQ?", folder: "/FAQ?"},
+		{name: "percent before space", remotePath: "/100% done", folder: "/100% done"},
+		{name: "trailing percent", remotePath: "/100%", folder: "/100%"},
+		{name: "cyrillic", remotePath: "/Мои заметки", folder: "/Мои заметки"},
+		{name: "percent-encoded", remotePath: "/My%20Docs", folder: "/My Docs"},
+		{name: "mounted hash", mount: "/dav", remotePath: "/C# notes", folder: "/C# notes"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			escape := func(p string) string { return (&url.URL{Path: p}).EscapedPath() }
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				apiPath := strings.TrimPrefix(r.URL.Path, tt.mount)
+				switch r.Method {
+				case "PROPFIND":
+					folder := strings.TrimSuffix(apiPath, "/")
+					name, ok := folders[folder]
+					if !ok {
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+					var body bytes.Buffer
+					body.WriteString(`<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:">`)
+					writeWebDAVTestResponse(&body, escape(tt.mount+folder+"/"), webdavTestFile{isDir: true})
+					writeWebDAVTestResponse(&body, escape(tt.mount+folder+"/"+name), webdavTestFile{size: int64(len(name)), hasSize: true, modified: "Fri, 02 Jan 2026 00:00:00 GMT"})
+					body.WriteString(`</D:multistatus>`)
+					w.Header().Set("Content-Type", "application/xml")
+					w.WriteHeader(http.StatusMultiStatus)
+					_, _ = io.WriteString(w, body.String())
+				case "GET":
+					folder, name := path.Split(apiPath)
+					if want, ok := folders[strings.TrimSuffix(folder, "/")]; !ok || want != name {
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+					// Each file's content is its own name.
+					_, _ = io.WriteString(w, name)
+				default:
+					w.WriteHeader(http.StatusMethodNotAllowed)
+				}
+			}))
+			t.Cleanup(server.Close)
+
+			connector, err := NewWebDAVConnector(map[string]any{
+				"base_url":    server.URL + tt.mount,
+				"remote_path": tt.remotePath,
+				"batch_size":  10,
+				"credentials": map[string]any{"username": "user", "password": "pass"},
+			})
+			if err != nil {
+				t.Fatalf("NewWebDAVConnector failed: %v", err)
+			}
+			if err := connector.Validate(t.Context()); err != nil {
+				t.Fatalf("Validate failed: %v", err)
+			}
+
+			fileName := folders[tt.folder]
+			baseURL := server.URL + tt.mount
+			want := []string{"webdav:" + baseURL + ":" + server.URL + escape(tt.mount+tt.folder+"/"+fileName)}
+
+			session, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true, WindowEnd: mustTime(t, "2026-01-07T00:00:00Z")})
+			if err != nil {
+				t.Fatalf("OpenSync failed: %v", err)
+			}
+			defer session.Close()
+			batch, err := session.NextBatch(t.Context())
+			if err != nil {
+				t.Fatalf("NextBatch failed: %v", err)
+			}
+			var synced []string
+			for _, doc := range batch.Documents {
+				synced = append(synced, doc.SourceID)
+			}
+			// A mounted root is currently listed twice, which is a separate issue.
+			if tt.mount != "" {
+				synced = slices.Compact(synced)
+			}
+			if !slices.Equal(synced, want) {
+				t.Errorf("synced source ids = %q, want %q", synced, want)
+			}
+			blob, err := session.(Fetcher).Fetch(t.Context(), *batch.Documents[0].FetchRef)
+			if err != nil {
+				t.Fatalf("Fetch failed: %v", err)
+			}
+			if string(blob) != fileName {
+				t.Errorf("fetched content = %q, want %q", blob, fileName)
+			}
+
+			prune, err := connector.OpenPrune(t.Context(), PruneRequest{})
+			if err != nil {
+				t.Fatalf("OpenPrune failed: %v", err)
+			}
+			defer prune.Close()
+			pruneBatch, err := prune.NextBatch(t.Context())
+			if err != nil {
+				t.Fatalf("prune NextBatch failed: %v", err)
+			}
+			var retained []string
+			for _, doc := range pruneBatch.Documents {
+				retained = append(retained, doc.SourceID)
+			}
+			if tt.mount != "" {
+				retained = slices.Compact(retained)
+			}
+			if !slices.Equal(retained, want) {
+				t.Errorf("prune source ids = %q, want %q", retained, want)
+			}
+		})
 	}
 }
 
