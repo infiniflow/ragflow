@@ -89,7 +89,7 @@ func recordTenantPermissionChange(ctx context.Context, tx *gorm.DB, tenantID, ev
 }
 
 func resolveTenantInviteRole(tx *gorm.DB, tenantID string) (tenantInviteRole, error) {
-	role, handled, err := resolveTenantInviteRoleEE(tx, tenantID)
+	role, handled, err := resolveTenantInviteRoleEE(tx, tenantID, nil)
 	if err != nil || handled {
 		return role, err
 	}
