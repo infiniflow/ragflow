@@ -706,36 +706,50 @@ func TestMoodleConnectorRESTResponseSizeCap(t *testing.T) {
 	}
 }
 
-func TestMoodleConnectorDownloadSizeCap(t *testing.T) {
+func TestMoodleConnectorSkipsOversizedFiles(t *testing.T) {
 	withMoodleTestHooks(t)
 	origMax := moodleMaxDownloadSize
 	moodleMaxDownloadSize = 10
 	defer func() { moodleMaxDownloadSize = origMax }()
 
 	server := newTestMoodleServer(t, func(serverURL string) moodleTestFixtures {
+		module := func(id int, name, modName, fileName, fileSize string) string {
+			return fmt.Sprintf(`{"id":%d,"name":%q,"modname":%q,"instance":%d,"visible":1,"timecreated":1000000000,"timemodified":1700000000,"contents":[{"type":"file","filename":%q,"filepath":"/",%s"fileurl":"%s/pluginfile.php/%d/%s","timemodified":1700000000}]}`,
+				id, name, modName, id, fileName, fileSize, serverURL, id, fileName)
+		}
 		return moodleTestFixtures{
-			courses: `[{"id":1,"fullname":"Course One","shortname":"c1"}]`,
+			courses: `[{"id":1,"fullname":"Course One","shortname":"c1"},{"id":2,"fullname":"Course Two","shortname":"c2"}]`,
 			contents: map[string]string{
-				"1": `[{"id":11,"name":"Week 1","section":0,"modules":[` +
-					`{"id":100,"name":"Guide","modname":"resource","instance":7,"visible":1,"groupmode":0,"timecreated":1000000000,"timemodified":1700000000,"contents":[{"type":"file","filename":"guide.pdf","filepath":"/","filesize":123,"fileurl":"` + serverURL + `/pluginfile.php/guides/guide.pdf","mimetype":"application/pdf","timemodified":1700000000}]}` +
-					`]}]`,
+				"1": `[{"id":11,"name":"Week 1","section":0,"modules":[` + strings.Join([]string{
+					// Not served: a file listed above the cap must not be requested.
+					module(100, "Lecture", "resource", "lecture.mp4", `"filesize":11,`),
+					module(101, "Unsized", "resource", "unsized.bin", ""),
+					module(102, "Understated", "page", "index.html", `"filesize":5,`),
+					module(103, "Book", "book", "index.html", ""),
+					module(104, "At cap", "resource", "atcap.txt", `"filesize":10,`),
+				}, ",") + `]}]`,
+				"2": `[{"id":21,"name":"Week 1","section":0,"modules":[` +
+					module(200, "Notes", "resource", "notes.txt", `"filesize":5,`) + `]}]`,
 			},
 			files: map[string]string{
-				"/pluginfile.php/guides/guide.pdf": "this content is longer than ten bytes",
+				"/pluginfile.php/101/unsized.bin": "12345678901",
+				"/pluginfile.php/102/index.html":  "12345678901",
+				"/pluginfile.php/103/index.html":  "12345678901",
+				"/pluginfile.php/104/atcap.txt":   "1234567890",
+				"/pluginfile.php/200/notes.txt":   "notes",
 			},
 		}
 	})
-	connector := mustMoodleConnector(t, server.URL)
-	session, err := connector.OpenSync(context.Background(), SyncRequest{FromBeginning: true})
+	session, err := mustMoodleConnector(t, server.URL).OpenSync(context.Background(), SyncRequest{FromBeginning: true})
 	if err != nil {
 		t.Fatalf("OpenSync: %v", err)
 	}
-	_, err = session.NextBatch(context.Background())
-	if err == nil {
-		t.Fatalf("expected oversize download error")
+	var got []string
+	for _, document := range collectMoodleDocuments(t, session) {
+		got = append(got, document.SourceID)
 	}
-	if !strings.Contains(err.Error(), "exceeds maximum size") {
-		t.Fatalf("expected oversize error, got: %v", err)
+	if want := "moodle_resource_104,moodle_resource_200"; strings.Join(got, ",") != want {
+		t.Fatalf("documents = %v, want %s", got, want)
 	}
 }
 

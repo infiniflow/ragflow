@@ -19,6 +19,7 @@ package connector
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -30,6 +31,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.uber.org/zap"
+
+	"ragflow/internal/common"
 )
 
 const (
@@ -338,6 +343,15 @@ func (c *MoodleConnector) getForumDiscussions(ctx context.Context, forumID int64
 	return result.Discussions, nil
 }
 
+// downloadContent downloads one module file. A file Moodle already lists above
+// the cap is rejected without requesting it.
+func (c *MoodleConnector) downloadContent(ctx context.Context, content moodleContent) ([]byte, error) {
+	if derefInt64(content.FileSize) > moodleMaxDownloadSize {
+		return nil, overCapError(moodleMaxDownloadSize)
+	}
+	return c.downloadFile(ctx, content.FileURL)
+}
+
 func (c *MoodleConnector) downloadFile(ctx context.Context, fileURL string) ([]byte, error) {
 	downloadURL := addMoodleToken(fileURL, c.token)
 	resp, err := c.moodleHTTPDo(ctx, http.MethodGet, downloadURL, nil, nil)
@@ -348,14 +362,7 @@ func (c *MoodleConnector) downloadFile(ctx context.Context, fileURL string) ([]b
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return nil, fmt.Errorf("Moodle file download failed with status %d for %s", resp.StatusCode, moodleRedactedURL(fileURL))
 	}
-	blob, err := io.ReadAll(io.LimitReader(resp.Body, moodleMaxDownloadSize+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(blob)) > moodleMaxDownloadSize {
-		return nil, fmt.Errorf("Moodle file download exceeds maximum size of %d bytes", moodleMaxDownloadSize)
-	}
-	return blob, nil
+	return readCappedBody(resp.Body, moodleMaxDownloadSize)
 }
 
 func addMoodleToken(fileURL, token string) string {
@@ -390,6 +397,15 @@ func (c *MoodleConnector) courseDocuments(ctx context.Context, request SyncReque
 	for _, section := range sections {
 		for _, module := range section.Modules {
 			docs, err := c.moduleDocuments(ctx, request, course, section, module)
+			if errors.Is(err, errDownloadOverCap) {
+				// The file stays too large until it is edited, so failing here
+				// would fail every later sync of this source as well.
+				common.Warn("moodle: skip oversized module",
+					zap.Int64("course_id", course.ID),
+					zap.Int64("module_id", module.ID),
+					zap.Error(err))
+				continue
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -435,7 +451,7 @@ func (c *MoodleConnector) resourceDocument(ctx context.Context, request SyncRequ
 	if !includeMoodleModule(request, ts) {
 		return nil, nil
 	}
-	blob, err := c.downloadFile(ctx, fileInfo.FileURL)
+	blob, err := c.downloadContent(ctx, fileInfo)
 	if err != nil {
 		return nil, err
 	}
@@ -468,7 +484,7 @@ func (c *MoodleConnector) pageDocument(ctx context.Context, request SyncRequest,
 	if !includeMoodleModule(request, ts) {
 		return nil, nil
 	}
-	blob, err := c.downloadFile(ctx, fileInfo.FileURL)
+	blob, err := c.downloadContent(ctx, fileInfo)
 	if err != nil {
 		return nil, err
 	}
@@ -599,7 +615,7 @@ func (c *MoodleConnector) bookDocument(ctx context.Context, request SyncRequest,
 	markdownParts := []string{"# " + module.Name + "\n"}
 	chapterMetadata := make([]map[string]any, 0, len(chapters))
 	for _, chapter := range chapters {
-		blob, err := c.downloadFile(ctx, chapter.FileURL)
+		blob, err := c.downloadContent(ctx, chapter)
 		if err != nil {
 			return nil, err
 		}
