@@ -15,12 +15,10 @@
  */
 
 import { useSetModalState } from '@/hooks/common-hooks';
-import { IRemoveMessageById, useSpeechWithSse } from '@/hooks/logic-hooks';
+import { IRemoveMessageById } from '@/hooks/logic-hooks';
 import { useDeleteMessage, useFeedback } from '@/hooks/use-chat-request';
 import { IFeedbackRequestBody } from '@/interfaces/request/chat';
-import { hexStringToUint8Array } from '@/utils/common-util';
-import { SpeechPlayer } from 'openai-speech-stream-player';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback } from 'react';
 
 export const useSendFeedback = (messageId: string) => {
   const { visible, hideModal, showModal } = useSetModalState();
@@ -65,68 +63,4 @@ export const useRemoveMessage = (
   }, [deleteMessage, messageId, removeMessageById]);
 
   return { onRemoveMessage, loading };
-};
-
-export const useSpeech = (content: string, audioBinary?: string) => {
-  const ref = useRef<HTMLAudioElement>(null);
-  const { read } = useSpeechWithSse();
-  const player = useRef<SpeechPlayer>();
-  const [isPlaying, setIsPlaying] = useState<boolean>(false);
-
-  const initialize = useCallback(async () => {
-    player.current = new SpeechPlayer({
-      audio: ref.current!,
-      onPlaying: () => {
-        setIsPlaying(true);
-      },
-      onPause: () => {
-        setIsPlaying(false);
-      },
-      onChunkEnd: () => {},
-      mimeType: MediaSource.isTypeSupported('audio/mpeg')
-        ? 'audio/mpeg'
-        : 'audio/mp4; codecs="mp4a.40.2"', // https://stackoverflow.com/questions/64079424/cannot-replay-mp3-in-firefox-using-mediasource-even-though-it-works-in-chrome
-    });
-    await player.current.init();
-  }, []);
-
-  const pause = useCallback(() => {
-    player.current?.pause();
-  }, []);
-
-  const speech = useCallback(async () => {
-    const response = await read({ text: content });
-    if (response) {
-      player?.current?.feedWithResponse(response);
-    }
-  }, [read, content]);
-
-  const handleRead = useCallback(async () => {
-    if (isPlaying) {
-      setIsPlaying(false);
-      pause();
-    } else {
-      setIsPlaying(true);
-      speech();
-    }
-  }, [setIsPlaying, speech, isPlaying, pause]);
-
-  useEffect(() => {
-    if (audioBinary) {
-      const units = hexStringToUint8Array(audioBinary);
-      if (units) {
-        try {
-          player.current?.feed(units);
-        } catch (error) {
-          console.warn(error);
-        }
-      }
-    }
-  }, [audioBinary]);
-
-  useEffect(() => {
-    initialize();
-  }, [initialize]);
-
-  return { ref, handleRead, isPlaying };
 };

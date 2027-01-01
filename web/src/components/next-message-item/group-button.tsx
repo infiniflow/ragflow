@@ -23,6 +23,7 @@ import {
 } from '@/components/ui/tooltip';
 import { useSetModalState } from '@/hooks/common-hooks';
 import { IRemoveMessageById } from '@/hooks/logic-hooks';
+import { useSpeech } from '@/hooks/use-speech';
 import { AgentChatContext } from '@/pages/agent/context';
 import { downloadAgentFile } from '@/services/file-manager-service';
 import { removeThinkSection } from '@/utils/chat';
@@ -41,7 +42,7 @@ import { useTranslation } from 'react-i18next';
 import FeedbackDialog from '../feedback-dialog';
 import { PromptDialog } from '../prompt-dialog';
 import { ToggleGroup, ToggleGroupItem } from '../ui/toggle-group';
-import { useRemoveMessage, useSendFeedback, useSpeech } from './hooks';
+import { useRemoveMessage, useSendFeedback } from './hooks';
 
 interface IProps {
   messageId: string;
