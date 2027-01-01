@@ -94,3 +94,21 @@ func requireNoSuchMethod(t *testing.T, name string, err error) {
 		t.Fatalf("%s: expected no such method error, got %v", name, err)
 	}
 }
+
+type errorTestCase struct {
+	name string
+	run  func() error
+	want string
+}
+
+func runErrorTests(t *testing.T, tests []errorTestCase) {
+	t.Helper()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.run()
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("expected %q error, got %v", tt.want, err)
+			}
+		})
+	}
+}

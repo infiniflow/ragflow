@@ -147,15 +147,7 @@ func (n *N1NModel) ChatStreamlyWithSender(ctx context.Context, modelName string,
 		return fmt.Errorf("stream must be true in ChatStreamlyWithSender")
 	}
 
-	reqBody := buildRequestBody(chatModelConfig, modelName, messages, true)
-	reqBody["stream_options"] = map[string]interface{}{"include_usage": true}
-	if chatModelConfig != nil && chatModelConfig.Thinking != nil {
-		thinkingType := "disabled"
-		if *chatModelConfig.Thinking {
-			thinkingType = "enabled"
-		}
-		reqBody["thinking"] = map[string]interface{}{"type": thinkingType}
-	}
+	reqBody := buildStreamRequestBodyWithThinking(chatModelConfig, modelName, messages)
 
 	return n.baseModel.doStreamRequest(ctx, endpoint, apiConfig, reqBody, streamCallTimeout, func(body io.ReadCloser) error {
 		return HandleStreamingResponse(body, modelUsage, chatModelConfig, OpenAIParserConfig, sender)

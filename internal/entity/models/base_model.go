@@ -751,6 +751,19 @@ func buildRequestBody(cfg *ChatConfig, modelName string, messages []Message, str
 	return reqBody
 }
 
+func buildStreamRequestBodyWithThinking(cfg *ChatConfig, modelName string, messages []Message) map[string]any {
+	reqBody := buildRequestBody(cfg, modelName, messages, true)
+	reqBody["stream_options"] = map[string]any{"include_usage": true}
+	if cfg != nil && cfg.Thinking != nil {
+		thinkingType := "disabled"
+		if *cfg.Thinking {
+			thinkingType = "enabled"
+		}
+		reqBody["thinking"] = map[string]any{"type": thinkingType}
+	}
+	return reqBody
+}
+
 func validateStreamConfig(cfg *ChatConfig) error {
 	if cfg != nil && cfg.Stream != nil && !*cfg.Stream {
 		return fmt.Errorf("stream must be true in ChatStreamlyWithSender")
