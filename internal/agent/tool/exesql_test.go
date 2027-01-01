@@ -24,6 +24,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/cloudwego/eino/components/model"
@@ -31,6 +32,7 @@ import (
 	"github.com/cloudwego/eino/compose"
 	"github.com/cloudwego/eino/flow/agent/react"
 	"github.com/cloudwego/eino/schema"
+	_ "github.com/glebarez/go-sqlite"
 
 	"ragflow/internal/agent/runtime"
 )
@@ -860,6 +862,49 @@ func TestExeSQL_OversizedCellStopsBatch(t *testing.T) {
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestExeSQL_ConnectionAvailableAfterAbort(t *testing.T) {
+	t.Parallel()
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+
+	for _, tc := range []struct {
+		name, query string
+		want        error
+	}{
+		{"rows", "SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3", errExeSQLRowLimit},
+		{"bytes", "SELECT zeroblob(128) AS val UNION ALL SELECT NULL", errExeSQLByteLimit},
+		{"cancelled", "SELECT 1; SELECT 2", context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.want == context.Canceled {
+				cancel()
+			}
+
+			res, err := exesqlExecute(ctx, db, tc.query, "mysql", 1, 64)
+			if !errors.Is(err, tc.want) || res != nil {
+				t.Fatalf("want %v and no result, got %v, %v", tc.want, res, err)
+			}
+			if n := db.Stats().InUse; n != 0 {
+				t.Fatalf("%d connections still in use", n)
+			}
+
+			// A leaked cursor would block the only connection.
+			next, stop := context.WithTimeout(t.Context(), 3*time.Second)
+			defer stop()
+			res, err = exesqlExecute(next, db, "SELECT 42 AS n", "mysql", 1, 64)
+			if err != nil || len(res.Rows) != 1 || string(res.Rows[0]) != `{"n":42}` {
+				t.Fatalf("subsequent query: %v, %v", res, err)
+			}
+		})
 	}
 }
 

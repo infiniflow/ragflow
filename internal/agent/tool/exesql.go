@@ -521,6 +521,11 @@ func exesqlExecute(ctx context.Context, db *sql.DB, sqlText, dbType string, maxR
 		// must discard both its rows and their charges, keeping prior results.
 		next := res
 		err := exesqlQueryOne(ctx, db, stmt, &next, seen, maxRows)
+		// A cancelled invocation must not turn into one message per
+		// remaining statement or mask cancellation with a limit error.
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if err != nil {
 			if errors.Is(err, errExeSQLByteLimit) {
 				return nil, errExeSQLByteLimit
@@ -552,11 +557,17 @@ func exesqlExecute(ctx context.Context, db *sql.DB, sqlText, dbType string, maxR
 // exesqlQueryOne appends a statement's columns and encoded rows. The caller
 // commits them only when the cursor completes successfully.
 func exesqlQueryOne(ctx context.Context, db *sql.DB, stmt string, res *exesqlResult, seen map[string]bool, maxRows int) error {
-	rows, err := db.QueryContext(ctx, stmt)
+	queryCtx, cancel := context.WithCancel(ctx)
+	rows, err := db.QueryContext(queryCtx, stmt)
 	if err != nil {
+		cancel()
 		return err
 	}
-	defer rows.Close()
+	defer func() {
+		// Signal the driver before closing a cursor with unread rows.
+		cancel()
+		rows.Close()
+	}()
 
 	cols, err := rows.Columns()
 	if err != nil {
