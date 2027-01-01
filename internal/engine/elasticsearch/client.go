@@ -405,12 +405,22 @@ func extractErrorReason(bodyBytes []byte) string {
 // GetIndexStats gets statistics for specified indices using the _cat/indices API
 // Returns index, health, status, docs.count, store.size, dataset.size for each index
 func (e *Engine) GetIndexStats(ctx context.Context, indices []string) ([]map[string]interface{}, error) {
+	return e.getIndexStats(ctx, indices, "")
+}
+
+// GetIndexStatsBytes returns store sizes in bytes for resource accounting.
+func (e *Engine) GetIndexStatsBytes(ctx context.Context, indices []string) ([]map[string]interface{}, error) {
+	return e.getIndexStats(ctx, indices, "b")
+}
+
+func (e *Engine) getIndexStats(ctx context.Context, indices []string, unit string) ([]map[string]interface{}, error) {
 	if len(indices) == 0 {
 		return []map[string]interface{}{}, nil
 	}
 
 	req := esapi.CatIndicesRequest{
 		Index:  indices,
+		Bytes:  unit,
 		Format: "json",
 		H:      []string{"index", "health", "status", "docs.count", "store.size", "dataset.size"},
 	}
@@ -435,4 +445,40 @@ func (e *Engine) GetIndexStats(ctx context.Context, indices []string) ([]map[str
 	}
 
 	return results, nil
+}
+
+// CountIndexDocuments counts matching documents without fetching their source.
+func (e *Engine) CountIndexDocuments(ctx context.Context, index, field string, ids []string) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	body, err := json.Marshal(map[string]any{"query": map[string]any{"terms": map[string]any{field: ids}}})
+	if err != nil {
+		return 0, err
+	}
+	req := esapi.CountRequest{Index: []string{index}, Body: bytes.NewReader(body)}
+	res, err := req.Do(ctx, e.client)
+	if err != nil {
+		return 0, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode == http.StatusNotFound {
+		return 0, nil
+	}
+	if res.IsError() {
+		return 0, fmt.Errorf("count index %s: %s", index, res.Status())
+	}
+	var result struct {
+		Count  int64 `json:"count"`
+		Shards struct {
+			Failed int `json:"failed"`
+		} `json:"_shards"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&result); err != nil {
+		return 0, err
+	}
+	if result.Shards.Failed > 0 {
+		return 0, fmt.Errorf("count index %s: %d shards failed", index, result.Shards.Failed)
+	}
+	return result.Count, nil
 }

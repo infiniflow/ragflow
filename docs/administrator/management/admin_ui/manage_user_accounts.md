@@ -88,17 +88,17 @@ When a user forgets their password or must be forced to change it, administrator
 
 ## Delete Users
 
-When a user no longer needs system access and related resources have been handed over, administrators can delete the user from **Actions** in the user list. Before deletion, the page displays a confirmation dialog and shows the `Email` of the user to be deleted.
+When a user no longer needs system access and related resources have been handed over, administrators can delete the user from **Actions** in the user list. Before deletion, the confirmation dialog scans the user’s resources and displays their email and a breakdown of SQL tables, object storage buckets, and Elasticsearch indexes. Expand each resource group to check its row or object count and estimated size.
 
 Before deleting a user, set their account status to **Inactive**. If their user type is **Superuser**, change it to **Normal** first. The backend rejects deletion of active accounts and Superuser accounts.
 
 1. Find the target user on the **Users** page and set **Status** to **Inactive**.
 2. If **User type** is **Superuser**, change it to **Normal**.
 3. Hover over the user row to display **Actions**, then click the delete button.
-4. Check the user's `Email` in the confirmation dialog.
+4. Wait for the resource scan to finish, then check the user's `Email` and review the reported resources.
 5. Click **Delete** to delete the user.
 
-![Delete Users](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/delete_users.jpg)
+The Admin API exposes `GET /api/v1/admin/users/{user_id}/delete-scan` for a read-only resource scan and `DELETE /api/v1/admin/users/{user_id}` for confirmed deletion. The deletion removes object storage and index data before committing SQL cleanup. If an external cleanup fails, the user record and SQL resource references remain available for a retry.
 
 **Caution:** The currently logged-in administrator cannot delete their own account through list **Actions**.
 

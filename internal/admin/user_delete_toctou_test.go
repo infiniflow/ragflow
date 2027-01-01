@@ -82,6 +82,7 @@ func (s *countingDeletionStorage) RemoveEmptyBucket(_ context.Context, bucket st
 // file object (:296) and folder bucket (:314).
 func deletionFixture() *userDeletionData {
 	return &userDeletionData{
+		userID:        "tenant-1",
 		ownedTenantID: "tenant-1",
 		datasetIDs:    []string{"dataset-1"},
 		datasets: []entity.Knowledgebase{
@@ -105,19 +106,16 @@ func TestDeleteExternalDataSkipsExistenceProbes(t *testing.T) {
 	if err := deletionFixture().deleteExternalData(t.Context(), &deletionEngine{}, store); err != nil {
 		t.Fatalf("deleteExternalData: %v", err)
 	}
-	// Object-level probes are gone; the two bucket-level guards remain for
+	// Object-level probes are gone; the three bucket-level guards remain for
 	// backends that refuse logical-bucket removal.
-	if store.existsCalls != 0 || store.bucketCalls != 2 {
-		t.Fatalf("existence probes = ObjectExists:%d BucketExists:%d, want 0/2", store.existsCalls, store.bucketCalls)
+	if store.existsCalls != 0 || store.bucketCalls != 3 {
+		t.Fatalf("existence probes = ObjectExists:%d BucketExists:%d, want 0/3", store.existsCalls, store.bucketCalls)
 	}
 	if want := []string{"dataset-1/doc.pdf", "dataset-1/file.pdf"}; !reflect.DeepEqual(store.removed, want) {
 		t.Fatalf("removed objects = %v, want %v", store.removed, want)
 	}
-	if want := []string{"dataset-1", "tenant-1-downloads"}; !reflect.DeepEqual(store.removedBuckets, want) {
+	if want := []string{"dataset-1", "tenant-1-downloads", "folder-1"}; !reflect.DeepEqual(store.removedBuckets, want) {
 		t.Fatalf("removed buckets = %v, want %v", store.removedBuckets, want)
-	}
-	if want := []string{"folder-1"}; !reflect.DeepEqual(store.removedEmpty, want) {
-		t.Fatalf("removed empty buckets = %v, want %v", store.removedEmpty, want)
 	}
 }
 

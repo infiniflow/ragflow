@@ -188,6 +188,17 @@ func (m *GCSStorage) ObjectExists(ctx context.Context, bucketName, objectName st
 
 // ListObjects lists the object names of a logical bucket.
 func (m *GCSStorage) ListObjects(ctx context.Context, bucket string, tenantID ...string) ([]string, error) {
+	var objects []string
+	err := m.WalkObjects(ctx, bucket, func(key string, _ int64) { objects = append(objects, key) })
+	if err != nil {
+		return nil, err
+	}
+	return objects, nil
+}
+
+func (m *GCSStorage) UsesSharedBucket() bool { return m.singleBucket() }
+
+func (m *GCSStorage) WalkObjects(ctx context.Context, bucket string, visit func(string, int64)) error {
 	var query *storage.Query
 	prefix := ""
 	if m.singleBucket() {
@@ -196,20 +207,19 @@ func (m *GCSStorage) ListObjects(ctx context.Context, bucket string, tenantID ..
 	}
 	it := m.client.Bucket(m.gcsBucket(bucket)).Objects(ctx, query)
 
-	var objects []string
 	for {
 		attrs, err := it.Next()
 		if errors.Is(err, iterator.Done) {
 			break
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 
-		objects = append(objects, strings.TrimPrefix(attrs.Name, prefix))
+		visit(strings.TrimPrefix(attrs.Name, prefix), attrs.Size)
 	}
 
-	return objects, nil
+	return nil
 }
 
 // GetPresignedURL generates a presigned URL for accessing an object

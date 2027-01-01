@@ -72,6 +72,7 @@ func (r *Router) Setup(engine *gin.Engine) http.Handler {
 			protected.POST("/users", r.handler.CreateUser)
 			protected.GET("/users/:username", r.handler.GetUser)
 			// Gin requires the same wildcard name for all DELETE routes under /users.
+			protected.GET("/users/:username/delete-scan", r.handler.ScanUserDeletion)
 			protected.DELETE("/users/:user", r.handler.DeleteUser)
 			protected.PUT("/users/:user_id/password", r.handler.ChangePassword)
 			protected.PUT("/users/:user_id/status", r.handler.UpdateUserActivateStatus)

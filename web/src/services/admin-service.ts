@@ -14,6 +14,7 @@
  *  limitations under the License.
  */
 
+import type { UserDeletionScan } from '@/interfaces/database/user-deletion';
 import { history } from '@/utils/simple-history-util';
 import axios from 'axios';
 
@@ -215,8 +216,18 @@ export const updateUserStatus = (userId: string, enabled: boolean) =>
   request.put(adminUpdateUserStatus(userId), { enabled });
 export const updateUserPassword = (userId: string, password: string) =>
   request.put(adminUpdateUserPassword(userId), { new_password: password });
-export const deleteUser = (userId: string) =>
-  request.delete(adminDeleteUser(userId));
+export const scanUserDeletion = async (userId: string) => {
+  const { data } = await request.get<ResponseData<UserDeletionScan>>(
+    `${adminDeleteUser(userId)}/delete-scan`,
+  );
+  if (data.code !== 0) throw new Error(data.message);
+  return data.data;
+};
+export const deleteUser = async (userId: string) => {
+  const response = await request.delete(adminDeleteUser(userId));
+  if (response.data.code !== 0) throw new Error(response.data.message);
+  return response;
+};
 
 export const listServices = async () => {
   const { data } =
