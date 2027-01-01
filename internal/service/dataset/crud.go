@@ -18,6 +18,7 @@ package dataset
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -1072,7 +1073,7 @@ func (d *DatasetService) ListDatasets(ctx context.Context, id, name string, page
 			operatorPermissions[ref.ID] = access.PermissionMask
 		}
 		return nil
-	})
+	}, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		if errors.Is(err, permission.ErrUnauthenticated) || errors.Is(err, permission.ErrPermissionDenied) ||
 			errors.Is(err, permission.ErrMembershipNotFound) || errors.Is(err, permission.ErrResourceNotFound) {
@@ -1166,7 +1167,7 @@ func (d *DatasetService) ListDatasetFilters(ctx context.Context) (map[string]int
 			}
 		}
 		return nil
-	})
+	}, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		if errors.Is(err, permission.ErrUnauthenticated) || errors.Is(err, permission.ErrPermissionDenied) ||
 			errors.Is(err, permission.ErrMembershipNotFound) || errors.Is(err, permission.ErrResourceNotFound) {

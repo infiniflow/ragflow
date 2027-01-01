@@ -18,6 +18,7 @@ package dataset
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 	"time"
@@ -107,7 +108,7 @@ func (d *DatasetService) GetDatasetCompilationStatus(ctx context.Context, datase
 		st.LastCompletedAt = row.LastCompletedAt
 		st.UpdatedAt = row.UpdatedAt
 		return nil
-	})
+	}, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return CompilationStatus{}, common.CodeServerError, err
 	}

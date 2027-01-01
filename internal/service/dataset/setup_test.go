@@ -34,7 +34,12 @@ import (
 // setupServiceTestDB initializes an in-memory SQLite database for tests.
 func setupServiceTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{
+	return setupServiceTestDBWithDSN(t, "file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared")
+}
+
+func setupServiceTestDBWithDSN(t *testing.T, dsn string) *gorm.DB {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
 		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})

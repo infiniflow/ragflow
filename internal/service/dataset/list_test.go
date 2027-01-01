@@ -19,11 +19,13 @@ package dataset
 import (
 	"encoding/json"
 	"math"
+	"path/filepath"
 	"testing"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 )
 
 func testDatasetListService(t *testing.T) *DatasetService {
@@ -306,5 +308,44 @@ func TestDatasetServiceListDatasetsReturnsEmptyForAllInaccessibleIDs(t *testing.
 	}
 	if data == nil || len(data) != 0 || total != 0 {
 		t.Fatalf("expected a non-nil empty result, got total=%d data=%#v", total, data)
+	}
+}
+
+// A read-only transaction must not compete for SQLite's single writer.
+func TestDatasetReadsDuringSQLiteWrite(t *testing.T) {
+	path := filepath.ToSlash(filepath.Join(t.TempDir(), "metadata.db"))
+	dsn := "file:" + path + "?_txlock=immediate&_pragma=busy_timeout(0)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+	db := setupServiceTestDBWithDSN(t, dsn)
+	if err := db.AutoMigrate(&entity.KnowledgeCompileDataset{}); err != nil {
+		t.Fatal(err)
+	}
+	pushServiceDB(t, db)
+	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Alpha")
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+	svc := testDatasetListService(t)
+
+	writer := db.Begin()
+	if writer.Error != nil {
+		t.Fatal(writer.Error)
+	}
+	defer writer.Rollback()
+	if err := writer.Model(&entity.Knowledgebase{}).Where("id = ?", "kb-1").Update("name", "uncommitted").Error; err != nil {
+		t.Fatal(err)
+	}
+
+	rows, total, _, err := svc.ListDatasets(ctx, "", "", 1, 30, nil, "", nil, "", "", nil, 0)
+	if err != nil || total != 1 || len(rows) != 1 || rows[0]["name"] != "Alpha" {
+		t.Errorf("ListDatasets = (%v, %d, %v), want the committed dataset", rows, total, err)
+	}
+	filters, _, err := svc.ListDatasetFilters(ctx)
+	if err != nil || filters["total"] != int64(1) {
+		t.Errorf("ListDatasetFilters = (%v, %v), want one dataset", filters, err)
+	}
+	status, _, err := svc.GetDatasetCompilationStatus(ctx, "kb-1", "graph")
+	if err != nil || status.State != entity.DatasetStateIdle {
+		t.Errorf("GetDatasetCompilationStatus = (%v, %v), want idle", status, err)
+	}
+	if _, _, err := permission.ListReadableDocumentScope(ctx, db, []string{"kb-1"}, nil); err != nil {
+		t.Errorf("ListReadableDocumentScope: %v", err)
 	}
 }
