@@ -621,7 +621,18 @@ func (dao *FileDAO) InitDatasetDocs(ctx context.Context, db *gorm.DB, rootID, te
 		}
 	}
 
+	pending, err := dao.datasetsNeedingSync(ctx, db, tenantID, datasetFolder.ID, datasets)
+	if err != nil {
+		return err
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+
 	for _, ds := range datasets {
+		if _, ok := pending[ds.ID]; !ok {
+			continue
+		}
 		ownerUserID := ds.UserID
 		if ownerUserID == "" {
 			ownerUserID = ds.CreatedBy
@@ -646,6 +657,121 @@ func (dao *FileDAO) InitDatasetDocs(ctx context.Context, db *gorm.DB, rootID, te
 	}
 
 	return nil
+}
+
+// datasetsNeedingSync returns the subset of datasets whose file-tree mirror is
+// missing or stale, using set-based queries instead of walking every dataset
+// and document. InitDatasetDocs runs on every root listing of the Files page,
+// so the steady state (everything already mirrored) must not issue per-row
+// queries or writes.
+func (dao *FileDAO) datasetsNeedingSync(ctx context.Context, db *gorm.DB, tenantID, datasetFolderID string, datasets []entity.Knowledgebase) (map[string]struct{}, error) {
+	pending := make(map[string]struct{})
+
+	// Datasets without a folder bound to them under .knowledgebase, or with a
+	// folder whose owner newAFileFromDataset would rewrite.
+	var folders []entity.File
+	if err := db.WithContext(ctx).
+		Select("dataset_id", "user_id").
+		Where("tenant_id = ? AND parent_id = ? AND type = ?", tenantID, datasetFolderID, "folder").
+		Find(&folders).Error; err != nil {
+		return nil, err
+	}
+	type folderKey struct{ datasetID, owner string }
+	have := make(map[folderKey]struct{}, len(folders))
+	owners := make(map[string]map[string]struct{}, len(folders))
+	for _, f := range folders {
+		if f.DatasetID == nil || *f.DatasetID == "" {
+			continue
+		}
+		have[folderKey{*f.DatasetID, f.UserID}] = struct{}{}
+		if owners[*f.DatasetID] == nil {
+			owners[*f.DatasetID] = make(map[string]struct{})
+		}
+		owners[*f.DatasetID][f.UserID] = struct{}{}
+	}
+	for _, ds := range datasets {
+		owner := ds.UserID
+		if owner == "" {
+			owner = ds.CreatedBy
+		}
+		if _, ok := have[folderKey{ds.ID, owner}]; !ok {
+			pending[ds.ID] = struct{}{}
+			continue
+		}
+		for got := range owners[ds.ID] {
+			if got != owner {
+				pending[ds.ID] = struct{}{}
+				break
+			}
+		}
+	}
+
+	// Datasets that still have documents without any file2document mapping.
+	var kbIDs []string
+	if err := db.WithContext(ctx).Raw(`
+		SELECT DISTINCT d.kb_id
+		FROM document d
+		JOIN knowledgebase k ON k.id = d.kb_id
+		WHERE k.tenant_id = ?
+		  AND NOT EXISTS (SELECT 1 FROM file2document f2d WHERE f2d.document_id = d.id)`,
+		tenantID).Scan(&kbIDs).Error; err != nil {
+		return nil, err
+	}
+	for _, id := range kbIDs {
+		pending[id] = struct{}{}
+	}
+
+	// Non-mirrored documents: mapped file rows must already sit under their
+	// dataset folder with the owner addFileFromKB would set.
+	kbIDs = nil
+	if err := db.WithContext(ctx).Raw(`
+		SELECT DISTINCT k.id
+		FROM file2document f2d
+		JOIN document d ON d.id = f2d.document_id
+		JOIN knowledgebase k ON k.id = d.kb_id
+		JOIN file f ON f.id = f2d.file_id
+		LEFT JOIN file df ON df.tenant_id = k.tenant_id
+			AND df.type = 'folder'
+			AND df.dataset_id = k.id
+			AND df.parent_id = ?
+		WHERE k.tenant_id = ?
+		  AND (d.source_locator IS NULL OR d.source_locator = '')
+		  AND f.tenant_id = k.tenant_id
+		  AND f.source_type = 'knowledgebase'
+		  AND (df.id IS NULL
+		       OR f.parent_id <> df.id
+		       OR f.user_id <> COALESCE(NULLIF(k.user_id, ''), k.created_by))`,
+		datasetFolderID, tenantID).Scan(&kbIDs).Error; err != nil {
+		return nil, err
+	}
+	for _, id := range kbIDs {
+		pending[id] = struct{}{}
+	}
+
+	// Mirrored documents: addFileFromKB only fills an empty owner on rows that
+	// match the mirror's source type; any such row means there is work to do.
+	kbIDs = nil
+	if err := db.WithContext(ctx).Raw(`
+		SELECT DISTINCT k.id
+		FROM file2document f2d
+		JOIN document d ON d.id = f2d.document_id
+		JOIN knowledgebase k ON k.id = d.kb_id
+		JOIN file f ON f.id = f2d.file_id
+		WHERE k.tenant_id = ?
+		  AND d.source_locator IS NOT NULL AND d.source_locator <> ''
+		  AND f.tenant_id = k.tenant_id
+		  AND f.source_type = d.source_type
+		  AND f.source_locator IS NOT NULL
+		  AND (f.user_id IS NULL OR f.user_id = '')
+		  AND COALESCE(NULLIF(k.user_id, ''), k.created_by) <> ''`,
+		tenantID).Scan(&kbIDs).Error; err != nil {
+		return nil, err
+	}
+	for _, id := range kbIDs {
+		pending[id] = struct{}{}
+	}
+
+	return pending, nil
 }
 
 // newAFileFromDataset resolves a dataset folder by identity, or the generated root by name.
