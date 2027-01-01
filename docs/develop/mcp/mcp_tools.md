@@ -10,7 +10,7 @@ sidebar_custom_props: {
 
 # RAGFlow MCP Tools
 
-The Go MCP runtime registers three tools. Calls run as the user selected by the endpoint's authentication mode and have a 60-second server-side timeout.
+The Go MCP runtime registers three core tools and, when the Context API runtime is attached, thirteen read-only context tools (`ragflow_context_*`). Calls run as the user selected by the endpoint's authentication mode and have a 60-second server-side timeout. The context tools are documented in [RAGFlow Context API](./context_api.md).
 
 ## `ragflow_retrieval`
 
@@ -81,8 +81,20 @@ Lists chat assistants available to the authenticated user in descending creation
 
 The tool returns one text content item containing one JSON object per line. Each object contains `id`, `name`, and `description`. The text is empty when no chat assistants are available.
 
+## Context tools (`ragflow_context_*`)
+
+The server projects every read-only Context API operation as an MCP tool with `readOnlyHint: true` and the same input schema the REST route uses:
+
+- `ragflow_context_knowledge_search`, `ragflow_context_knowledge_search_bm25`, `ragflow_context_knowledge_search_semantic`, `ragflow_context_knowledge_grep`
+- `ragflow_context_knowledge_chunks_read`, `ragflow_context_knowledge_metadata_query`
+- `ragflow_context_knowledge_graph_query`, `ragflow_context_knowledge_graph_outline`
+- `ragflow_context_knowledge_navigation_route`, `ragflow_context_knowledge_navigation_structure`
+- `ragflow_context_knowledge_ontology_query`, `ragflow_context_knowledge_ontology_traverse`, `ragflow_context_knowledge_actions_contract`
+
+Each dataset-scoped tool requires `dataset_ids`, and every dataset must grant the caller `use` access. Ontology tools require `model_id` and `knowledge_dataset_ids`. See [RAGFlow Context API](./context_api.md) for the full operation table, scope rules, and examples.
+
 ## Tool discovery
 
 `tools/list` returns the schemas above. Dataset and chat directories are read only when a tool needs them.
 
-For the authoritative implementation, see the [Go tool schemas](https://github.com/infiniflow/ragflow/blob/main/internal/mcp/tools.json), [tool registration](https://github.com/infiniflow/ragflow/blob/main/internal/mcp/server.go), [service connector](https://github.com/infiniflow/ragflow/blob/main/internal/mcp/connector.go), [MCP protocol handler](https://github.com/infiniflow/ragflow/blob/main/internal/handler/mcp_server.go), and [retrieval result handler](https://github.com/infiniflow/ragflow/blob/main/internal/handler/mcp_retrieval.go).
+For the authoritative implementation, see the [Go tool schemas](https://github.com/infiniflow/ragflow/blob/main/internal/mcp/tools.json), [tool registration](https://github.com/infiniflow/ragflow/blob/main/internal/mcp/server.go), [service connector](https://github.com/infiniflow/ragflow/blob/main/internal/mcp/connector.go), [MCP protocol handler](https://github.com/infiniflow/ragflow/blob/main/internal/handler/mcp_server.go), [retrieval result handler](https://github.com/infiniflow/ragflow/blob/main/internal/handler/mcp_retrieval.go), and the [Context API registry](https://github.com/infiniflow/ragflow/blob/main/internal/contextapi/registry.go).
