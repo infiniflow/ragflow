@@ -96,6 +96,40 @@ func TestQAChunkerMarkdownImageParagraphs(t *testing.T) {
 	}
 }
 
+func TestQAChunkerMarkdownImageFallback(t *testing.T) {
+	const good = "![good](data:image/png;base64," + pngBase64 + ")"
+	const bad = "![bad](data:image/png;base64,!)"
+	for _, tc := range []struct {
+		name, images, question string
+		resolved               int
+	}{
+		{"later failure", good + " " + bad, "Look  bad", 1},
+		{"first failure", bad + " " + good, "Look bad", 1},
+		{"both resolved", good + " " + good, "Look", 2},
+		{"neither resolved", bad + " " + bad, "Look bad bad", 0},
+	} {
+		for _, mode := range []string{schema.ImageStandard, schema.ImageReferences} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				rows := markdownQARows(t, mode, "Q: Look "+tc.images+"\n\nA: Yes")
+				want := "Question: " + tc.question + "\tAnswer: Yes"
+				if len(rows) != 1 || rows[0]["text"] != want {
+					t.Fatalf("want %q, got %v", want, rows)
+				}
+				if mode == schema.ImageStandard {
+					if (rows[0]["media_ref"] != nil) != (tc.resolved > 0) {
+						t.Errorf("unexpected Standard image: %v", rows)
+					}
+					return
+				}
+				figs, _ := rows[0][schema.ChunkFiguresKey].([]schema.ChunkFigure)
+				if len(figs) != tc.resolved {
+					t.Errorf("got %d images, want %d", len(figs), tc.resolved)
+				}
+			})
+		}
+	}
+}
+
 func TestQAChunkerMarkdownSharedParagraph(t *testing.T) {
 	const image = "![diagram](data:image/png;base64," + pngBase64 + ")"
 	for owner, source := range []string{

@@ -725,11 +725,7 @@ func walkMarkdownBlocksWithImages(ctx context.Context, doc ast.Node, out *[]map[
 		if !htmlState.skipImages {
 			if imgURL, ok := findBlockImage(child); ok {
 				if htmlState.refOnly {
-					// Media-ref mode stores the bytes in the run cache; the
-					// item carries only the reference.
-					if _, ref, ok := htmlState.imageSource(imgURL); ok && ref != nil {
-						setMarkdownBlockImage(item, child, ref)
-					}
+					setMarkdownBlockImage(item, child, imgURL, htmlState)
 				} else {
 					isRemote := strings.HasPrefix(imgURL, "http://") || strings.HasPrefix(imgURL, "https://")
 					if fetchRemoteImages || !isRemote {
@@ -755,36 +751,43 @@ func walkMarkdownBlocksWithImages(ctx context.Context, doc ast.Node, out *[]map[
 	return unresolvedImages
 }
 
-func setMarkdownBlockImage(item map[string]any, n ast.Node, ref *entity.MediaRef) {
-	item["media_ref"] = *ref
-	item[DocTypeKey] = DocTypeImage
+func setMarkdownBlockImage(item map[string]any, n ast.Node, src string, state *htmlWalkState) {
 	// PDF backends can also normalize fragments through this walker. Their
 	// image text is a caption, not a Markdown paragraph.
-	if ref.Format != "markdown" {
+	if state.mediaFormat != "markdown" {
+		if _, ref, ok := state.imageSource(src); ok && ref != nil {
+			item["media_ref"] = *ref
+			item[DocTypeKey] = DocTypeImage
+		}
 		return
 	}
-	// Standard resolves only the first image. Preserve its position
-	// without fetching the source again or matching on repeated alt text.
+	// Standard carries the first resolved image. Use the same fallback
+	// text as inline mode for every failed source, regardless of order.
 	first := -1
-	body := markdownImageText(n, func(img *ast.Image, offset int) bool {
+	body := markdownImageText(n, state, func(_ *ast.Image, ref *entity.MediaRef, offset int) {
 		if first < 0 {
 			first = offset
+			item["media_ref"] = *ref
+			item[DocTypeKey] = DocTypeImage
 		}
-		return !shouldPreserveImageReference(string(img.Destination))
 	})
 	if first >= 0 && strings.TrimSpace(body) != "" {
 		item[MarkdownImageTextKey] = []string{markdownHeadingPrefix(n) + body[:first], body[first:]}
 	}
 }
 
-// markdownImageText omits handled images from the body, retaining link labels.
-// The callback receives each image and its byte offset in the rendered text.
-func markdownImageText(n ast.Node, handle func(*ast.Image, int) bool) string {
+// markdownImageText omits resolved images from the body, retaining link
+// labels and the normal leaf text for sources that could not be resolved.
+func markdownImageText(n ast.Node, state *htmlWalkState, resolved func(*ast.Image, *entity.MediaRef, int)) string {
 	var text bytes.Buffer
 	var visit func(ast.Node, bool)
 	visit = func(node ast.Node, linked bool) {
+		if state.err != nil {
+			return
+		}
 		if img, ok := node.(*ast.Image); ok {
-			if handle(img, text.Len()) {
+			if _, ref, ok := state.imageSource(string(img.Destination)); ok && ref != nil {
+				resolved(img, ref, text.Len())
 				if linked {
 					for _, child := range img.GetChildren() {
 						walkLeaf(child, &text)
@@ -826,18 +829,13 @@ func appendMarkdownInlineImages(n ast.Node, out *[]map[string]any, state *htmlWa
 	}
 	var images []map[string]any
 	var offsets []int
-	raw := markdownImageText(n, func(img *ast.Image, offset int) bool {
-		_, ref, ok := state.imageSource(string(img.Destination))
-		if !ok || ref == nil {
-			return false
-		}
+	raw := markdownImageText(n, state, func(img *ast.Image, ref *entity.MediaRef, offset int) {
 		var alt bytes.Buffer
 		for _, child := range img.GetChildren() {
 			walkLeaf(child, &alt)
 		}
 		appendHTMLImageItem(&images, state, "", ref, alt.String(), "", 0, 0)
 		offsets = append(offsets, offset)
-		return true
 	})
 	body := strings.TrimSpace(raw)
 	if body != "" {
