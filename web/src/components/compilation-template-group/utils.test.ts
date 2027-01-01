@@ -17,9 +17,12 @@
 import {
   buildFormFromLockedTemplate,
   buildGroupUpdatePayload,
+  isUntouchedBlankTemplate,
+  nextAvailableTemplateKind,
   sortSectionNames,
   transformDetailToForm,
   transformTemplateToPayload,
+  unusedTemplateName,
 } from './utils';
 
 describe('buildFormFromLockedTemplate', () => {
@@ -191,5 +194,38 @@ describe('buildGroupUpdatePayload', () => {
       fields: [{ type: 'invoice' }],
     });
     expect(payload.templates?.[1].config).toEqual({ kind: 'text' });
+  });
+});
+
+describe('group template helpers', () => {
+  const kindOptions = [
+    { label: 'Graph', value: 'knowledge_graph' },
+    { label: 'Mind map', value: 'mind_map' },
+    { label: 'Wiki', value: 'wiki' },
+  ];
+
+  it('suffixes a template name that is already used', () => {
+    expect(unusedTemplateName('Graph', ['Graph'])).toBe('Graph(2)');
+    expect(unusedTemplateName('Graph', ['Graph', 'Graph(2)'])).toBe('Graph(3)');
+  });
+
+  it('treats a nameless template without a kind as untouched', () => {
+    expect(isUntouchedBlankTemplate({ name: '', kind: '' })).toBe(true);
+    expect(
+      isUntouchedBlankTemplate({ name: 'Graph', kind: 'knowledge_graph' }),
+    ).toBe(false);
+  });
+
+  it('picks the next unused kind and keeps wiki alone', () => {
+    expect(
+      nextAvailableTemplateKind([{ kind: 'knowledge_graph' }], kindOptions)
+        ?.value,
+    ).toBe('mind_map');
+    expect(
+      nextAvailableTemplateKind([{ kind: 'wiki' }], kindOptions),
+    ).toBeUndefined();
+    expect(nextAvailableTemplateKind([{ kind: '' }], kindOptions)?.value).toBe(
+      'knowledge_graph',
+    );
   });
 });

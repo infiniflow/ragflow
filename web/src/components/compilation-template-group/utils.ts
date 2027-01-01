@@ -421,3 +421,45 @@ export const getAvailableTypeOptions = (
     (option) => !usedTypes.has(option.value),
   );
 };
+
+export const unusedTemplateName = (label: string, names: string[]) => {
+  if (!names.includes(label)) {
+    return label;
+  }
+  let suffix = 2;
+  while (names.includes(`${label}(${suffix})`)) {
+    suffix += 1;
+  }
+  return `${label}(${suffix})`;
+};
+
+export const isUntouchedBlankTemplate = (template?: {
+  name?: string;
+  kind?: string;
+}) => !template?.name?.trim() && !template?.kind;
+
+// A wiki template stays alone in the group, and a kind already used cannot be
+// added again. Blank templates do not count as a used kind.
+export const nextAvailableTemplateKind = (
+  templates: { kind?: string }[],
+  kindOptions: { label: string; value: string }[],
+) => {
+  const usedKinds = new Set(
+    templates.map((item) => item.kind).filter((kind) => Boolean(kind)),
+  );
+  if (usedKinds.has(CompilationTemplateKind.Artifacts)) {
+    return undefined;
+  }
+  const hasOtherKind = templates.some(
+    (item) => item.kind && item.kind !== CompilationTemplateKind.Artifacts,
+  );
+  return kindOptions.find((option) => {
+    if (usedKinds.has(option.value)) {
+      return false;
+    }
+    if (hasOtherKind && option.value === CompilationTemplateKind.Artifacts) {
+      return false;
+    }
+    return true;
+  });
+};

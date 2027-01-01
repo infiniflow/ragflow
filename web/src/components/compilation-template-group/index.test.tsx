@@ -24,6 +24,34 @@ const mockUseForm = jest.fn();
 const mockSubmit = jest.fn();
 const mockSuccess = jest.fn();
 const mockCancel = jest.fn();
+const mockKindOptions = [
+  { label: 'Graph', value: 'knowledge_graph' },
+  { label: 'Mind map', value: 'mind_map' },
+  { label: 'Wiki', value: 'wiki' },
+];
+const mockBuiltins = [
+  {
+    id: 'knowledge_graph',
+    kind: 'knowledge_graph',
+    display_name: 'Graph',
+    description: '',
+    config: { global_rules: 'graph rules' },
+  },
+  {
+    id: 'mind_map',
+    kind: 'mind_map',
+    display_name: 'Mind map',
+    description: '',
+    config: { global_rules: 'mind map rules' },
+  },
+  {
+    id: 'wiki',
+    kind: 'wiki',
+    display_name: 'Wiki',
+    description: '',
+    config: { mode: 'entity' },
+  },
+];
 
 jest.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -32,8 +60,8 @@ jest.mock('react-i18next', () => ({
 jest.mock('./hooks/use-edit-next-compilation-template-group', () => ({
   useEditNextCompilationTemplateGroup: () => ({
     form: mockUseForm(),
-    kindOptions: [],
-    builtins: [],
+    kindOptions: mockKindOptions,
+    builtins: mockBuiltins,
     onSubmit: mockSubmit,
     isLoading: false,
   }),
@@ -45,15 +73,23 @@ jest.mock('./components/blueprint-section', () => ({
 
 jest.mock('./components/template-configuration', () => ({
   TemplateConfiguration: ({
+    selectedTemplateIndex,
     templateSelectionDisabled,
   }: {
+    selectedTemplateIndex: number;
     templateSelectionDisabled?: boolean;
   }) => {
     const { register } = jest.requireActual('react-hook-form').useFormContext();
 
     return (
       <>
-        <input aria-label="Template name" {...register('templates.0.name')} />
+        <input
+          aria-label="Template name"
+          {...register(`templates.${selectedTemplateIndex}.name`)}
+        />
+        <span data-testid="selected-template-index">
+          {selectedTemplateIndex}
+        </span>
         <span data-testid="template-selection-disabled">
           {String(templateSelectionDisabled)}
         </span>
@@ -74,6 +110,7 @@ function renderEditor({
   onSidebarCollapse,
   returnTo,
   lockedTemplate,
+  defaultTemplates,
 }: {
   sidebarCollapsed?: boolean;
   onSidebarCollapse?: () => void;
@@ -85,7 +122,22 @@ function renderEditor({
     description: string;
     config: { global_rules?: string };
   };
+  defaultTemplates?: {
+    name: string;
+    description?: string;
+    kind: string;
+    config?: Record<string, unknown>;
+  }[];
 } = {}) {
+  mockUseForm.mockImplementation(() =>
+    useForm({
+      defaultValues: {
+        templates: defaultTemplates ?? [
+          { name: '', description: '', kind: '', config: {} },
+        ],
+      },
+    }),
+  );
   return render(
     <MemoryRouter
       initialEntries={[
@@ -120,7 +172,13 @@ function renderEditor({
 describe('CompilationTemplateGroupEditor', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockUseForm.mockImplementation(useForm);
+    mockUseForm.mockImplementation(() =>
+      useForm({
+        defaultValues: {
+          templates: [{ name: '', description: '', kind: '', config: {} }],
+        },
+      }),
+    );
   });
 
   it('switches between configuration and live JSON without losing form values', () => {
@@ -255,6 +313,119 @@ describe('CompilationTemplateGroupEditor', () => {
     ).not.toBeInTheDocument();
     expect(
       screen.queryByRole('heading', { name: 'common.name' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('switches the configuration form between templates in the group', () => {
+    renderEditor({
+      defaultTemplates: [
+        {
+          name: 'Graph template',
+          kind: 'knowledge_graph',
+          config: {},
+        },
+        { name: 'Mind map template', kind: 'mind_map', config: {} },
+      ],
+    });
+
+    expect(screen.getByRole('textbox', { name: 'Template name' })).toHaveValue(
+      'Graph template',
+    );
+    expect(screen.getByTestId('selected-template-index')).toHaveTextContent(
+      '0',
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Mind map template' }));
+
+    expect(screen.getByRole('textbox', { name: 'Template name' })).toHaveValue(
+      'Mind map template',
+    );
+    expect(screen.getByTestId('selected-template-index')).toHaveTextContent(
+      '1',
+    );
+  });
+
+  it('adds the next unused kind and selects the new template', () => {
+    renderEditor({
+      defaultTemplates: [
+        { name: 'Graph template', kind: 'knowledge_graph', config: {} },
+      ],
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'common.add' }));
+
+    expect(screen.getByRole('button', { name: 'Mind map' })).toBeVisible();
+    expect(screen.getByRole('textbox', { name: 'Template name' })).toHaveValue(
+      'Mind map',
+    );
+    expect(screen.getByTestId('selected-template-index')).toHaveTextContent(
+      '1',
+    );
+  });
+
+  it('replaces an untouched blank template instead of leaving it behind', () => {
+    renderEditor();
+
+    fireEvent.click(screen.getByRole('button', { name: 'common.add' }));
+
+    expect(screen.getAllByRole('button', { name: 'Graph' })).toHaveLength(1);
+    expect(
+      screen.queryByRole('button', { name: 'Mind map' }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Template name' })).toHaveValue(
+      'Graph',
+    );
+  });
+
+  it('removes the selected template when the group has more than one', () => {
+    renderEditor({
+      defaultTemplates: [
+        { name: 'Graph template', kind: 'knowledge_graph', config: {} },
+        { name: 'Mind map template', kind: 'mind_map', config: {} },
+      ],
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Mind map template' }));
+    fireEvent.click(screen.getByRole('button', { name: 'common.remove' }));
+
+    expect(
+      screen.queryByRole('button', { name: 'Mind map template' }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Template name' })).toHaveValue(
+      'Graph template',
+    );
+  });
+
+  it('does not offer wiki as an extra template beside another kind', () => {
+    renderEditor({
+      defaultTemplates: [
+        { name: 'Graph template', kind: 'knowledge_graph', config: {} },
+      ],
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'common.add' }));
+
+    expect(
+      screen.queryByRole('button', { name: 'Wiki' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('hides group template actions for a home-page locked template', () => {
+    renderEditor({
+      lockedTemplate: {
+        id: 'general',
+        kind: 'general',
+        display_name: 'General compilation',
+        description: 'Compile documents',
+        config: {},
+      },
+    });
+
+    expect(
+      screen.queryByRole('button', { name: 'common.add' }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'common.remove' }),
     ).not.toBeInTheDocument();
   });
 });

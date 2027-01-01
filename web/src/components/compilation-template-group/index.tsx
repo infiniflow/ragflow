@@ -29,23 +29,24 @@ import {
   useRef,
   useState,
 } from 'react';
-import { useWatch } from 'react-hook-form';
+import { FieldErrors, useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 
 import { BlueprintSection } from './components/blueprint-section';
+import { GroupTemplateSwitcher } from './components/group-template-switcher';
 import { CompilationTemplateEditorSidebar } from './sidebar';
 import { JsonPreview } from './components/json-preview';
 import { TemplateConfiguration } from './components/template-configuration';
 import { CompilationTemplateEditorView } from './constant';
 import { CompilationTemplateGroupSaveResult } from './hooks/use-compilation-template-group-submit';
 import { useEditNextCompilationTemplateGroup } from './hooks/use-edit-next-compilation-template-group';
+import { useGroupTemplateEditor } from './hooks/use-group-template-editor';
+import { FormSchemaType } from './schema';
 import {
   draftFromSections,
   OntologySection,
   validateDraft,
 } from './ontology/model';
-
-const SelectedTemplateIndex = 0;
 
 /**
  * Form state the surrounding page needs to render its own header: the
@@ -102,14 +103,23 @@ export function CompilationTemplateGroupEditor({
   const [activeView, setActiveView] = useState(
     CompilationTemplateEditorView.Configuration,
   );
+  const {
+    templateList,
+    selectedTemplateIndex,
+    nextKind,
+    handleSelectTemplate,
+    handleAddTemplate,
+    handleRemoveTemplate,
+    revealInvalidTemplate,
+  } = useGroupTemplateEditor({ form, kindOptions, builtins });
 
   const selectedKind = useWatch({
     control: form.control,
-    name: `templates.${SelectedTemplateIndex}.kind`,
+    name: `templates.${selectedTemplateIndex}.kind`,
   });
   const templateName = useWatch({
     control: form.control,
-    name: `templates.${SelectedTemplateIndex}.name`,
+    name: `templates.${selectedTemplateIndex}.name`,
   });
   const allFormValues = useWatch({ control: form.control });
 
@@ -120,28 +130,38 @@ export function CompilationTemplateGroupEditor({
   // panel stays disabled until the form carries an id.
   const templateId = useWatch({
     control: form.control,
-    name: `templates.${SelectedTemplateIndex}.id`,
+    name: `templates.${selectedTemplateIndex}.id`,
   });
 
   // The service rejects an ontology template whose cross-references do not
   // resolve, and that rejection arrives with nothing on screen (see the schema
   // refinement). Computing the same findings here is what lets the footer say
-  // WHY the save is blocked instead of leaving a dead button.
+  // WHY the save is blocked instead of leaving a dead button. Scan every
+  // template so switching away from the ontology canvas cannot hide the block.
+  const ontologyIssues = useMemo(() => {
+    const ontologyTemplate = templateList.find(
+      (template) => template.kind === CompilationTemplateKind.Ontology,
+    );
+    if (!ontologyTemplate) {
+      return [];
+    }
+    return validateDraft(
+      draftFromSections(
+        ontologyTemplate.config?.entity as OntologySection | undefined,
+        ontologyTemplate.config?.relation as OntologySection | undefined,
+      ),
+    );
+  }, [templateList]);
+
+  // Undo still applies to the canvas currently on screen.
   const entitySection = useWatch({
     control: form.control,
-    name: `templates.${SelectedTemplateIndex}.config.entity`,
+    name: `templates.${selectedTemplateIndex}.config.entity`,
   }) as OntologySection | undefined;
   const relationSection = useWatch({
     control: form.control,
-    name: `templates.${SelectedTemplateIndex}.config.relation`,
+    name: `templates.${selectedTemplateIndex}.config.relation`,
   }) as OntologySection | undefined;
-  const ontologyIssues = useMemo(
-    () =>
-      isOntology
-        ? validateDraft(draftFromSections(entitySection, relationSection))
-        : [],
-    [entitySection, relationSection, isOntology],
-  );
 
   /**
    * Undo/redo over the two ontology sections.
@@ -199,18 +219,18 @@ export function CompilationTemplateGroupEditor({
       // concrete section is narrower than the field's type; the watched sections
       // are already asserted to OntologySection for the same reason.
       form.setValue(
-        `templates.${SelectedTemplateIndex}.config.entity`,
+        `templates.${selectedTemplateIndex}.config.entity`,
         snapshot.entity as never,
         { shouldDirty: true },
       );
       form.setValue(
-        `templates.${SelectedTemplateIndex}.config.relation`,
+        `templates.${selectedTemplateIndex}.config.relation`,
         snapshot.relation as never,
         { shouldDirty: true },
       );
       setHistoryCursor(index);
     },
-    [form],
+    [form, selectedTemplateIndex],
   );
 
   const handleUndo = useCallback(
@@ -226,9 +246,17 @@ export function CompilationTemplateGroupEditor({
   // has to appear the moment a field changes, not on the next unrelated render.
   const isDirty = form.formState.isDirty;
 
+  const handleInvalid = useCallback(
+    (errors: FieldErrors<FormSchemaType>) => {
+      revealInvalidTemplate(errors);
+      setActiveView(CompilationTemplateEditorView.Configuration);
+    },
+    [revealInvalidTemplate],
+  );
+
   const handleSave = useMemo(
-    () => form.handleSubmit(onSubmit),
-    [form, onSubmit],
+    () => form.handleSubmit(onSubmit, handleInvalid),
+    [form, handleInvalid, onSubmit],
   );
 
   const handleSubmit = useCallback(
@@ -274,6 +302,20 @@ export function CompilationTemplateGroupEditor({
                   // mostly hidden behind them. Every other kind keeps the
                   // reading column.
                   contentClassName={isOntology ? 'max-w-none' : undefined}
+                  header={
+                    lockedTemplate ? undefined : (
+                      <GroupTemplateSwitcher
+                        templates={templateList}
+                        kindOptions={kindOptions}
+                        selectedIndex={selectedTemplateIndex}
+                        canAdd={Boolean(nextKind)}
+                        canRemove={templateList.length > 1}
+                        onSelect={handleSelectTemplate}
+                        onAdd={handleAddTemplate}
+                        onRemove={handleRemoveTemplate}
+                      />
+                    )
+                  }
                   actions={
                     <>
                       {ontologyIssues.length > 0 && (
@@ -317,16 +359,17 @@ export function CompilationTemplateGroupEditor({
                     <JsonPreview value={allFormValues} />
                   ) : (
                     <TemplateConfiguration
+                      key={`${selectedTemplateIndex}-${selectedKind ?? ''}`}
                       form={form}
                       builtins={builtins}
                       kindOptions={kindOptions}
-                      selectedTemplateIndex={SelectedTemplateIndex}
+                      selectedTemplateIndex={selectedTemplateIndex}
                       templateSelectionDisabled={Boolean(lockedTemplate)}
                     >
                       {isArtifacts && (
                         <BlueprintSection
                           form={form}
-                          selectedTemplateIndex={SelectedTemplateIndex}
+                          selectedTemplateIndex={selectedTemplateIndex}
                           builtins={builtins}
                         />
                       )}
