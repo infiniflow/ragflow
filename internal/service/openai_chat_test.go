@@ -18,7 +18,7 @@ package service
 
 import (
 	"encoding/json"
-	"io"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -948,14 +948,18 @@ func runOpenAIChatCompletion(t *testing.T, body string) map[string]interface{} {
 
 // setupOpenAIChatModel creates chat-1 for user-1. The chat selects chatRef and
 // the tenant defaults to defaultRef. A stub provider serves the saved model
-// "override", which answers "pong".
+// "override" and answers with the name of the model it was asked for.
 func setupOpenAIChatModel(t *testing.T, chatRef, defaultRef string) *gorm.DB {
 	t.Helper()
 	db := setupChatListTestDB(t)
 	createChatListTestChat(t, db, "chat-1", "user-1", "openai_chat_model")
-	configureChatAssistantModel(t, func(w http.ResponseWriter, _ *http.Request) {
+	configureChatAssistantModel(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Model string }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode provider request: %v", err)
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"pong"},"finish_reason":"stop"}]}`)
+		_, _ = fmt.Fprintf(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":%q},"finish_reason":"stop"}]}`, req.Model)
 	})
 	for _, err := range []error{
 		db.Model(&entity.TenantModelProvider{}).Where("id = ?", "provider").Updates(map[string]any{"user_id": "user-1", "tenant_id": "user-1"}).Error,
@@ -984,8 +988,8 @@ func TestOpenAIChatCompletions_BlankModelUsesChatModel(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			setupOpenAIChatModel(t, refs[0], refs[1])
 			placeholder := runOpenAIChatCompletion(t, `{"model":"model","messages":[{"role":"user","content":"hi"}]}`)
-			if raw, _ := json.Marshal(placeholder); !strings.Contains(string(raw), `"content":"pong"`) {
-				t.Fatalf("placeholder response = %s, want the provider's answer", raw)
+			if raw, _ := json.Marshal(placeholder); !strings.Contains(string(raw), `"content":"override"`) {
+				t.Fatalf("placeholder response = %s, want an answer from the selected model", raw)
 			}
 			for _, field := range []string{``, `"model":null,`, `"model":"",`, `"model":"   ",`} {
 				got := runOpenAIChatCompletion(t, `{`+field+`"messages":[{"role":"user","content":"hi"}]}`)
