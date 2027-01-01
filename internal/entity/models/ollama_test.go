@@ -27,6 +27,7 @@ import (
 	"ragflow/internal/common"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -460,6 +461,110 @@ func TestOllamaListModels(t *testing.T) {
 	}
 	if models[0].Name != "llama3:latest" || models[1].Name != "qwen3:8b" {
 		t.Fatalf("names=%v, want [llama3:latest qwen3:8b]", []string{models[0].Name, models[1].Name})
+	}
+}
+
+func TestOllamaDiscoveryProtectsAPIKey(t *testing.T) {
+	const key = "test-key"
+	for _, tc := range []struct {
+		name, endpoint, redirect, apiKey, wantError string
+		wantCalls                                   int
+	}{
+		{"remote HTTP", "http://models.example", "", key, "HTTPS", 0},
+		{"HTTPS", "https://models.example", "", key, "", 1},
+		{"downgrade", "https://models.example", "http://models.example/api/tags", key, "refusing redirect", 1},
+		{"uppercase localhost", "http://LOCALHOST:11434", "", key, "HTTPS", 0},
+		{"mixed case localhost", "http://LocalHost", "", key, "HTTPS", 0},
+		{"case change redirect", "http://localhost:11434", "http://LOCALHOST:11434/next", key, "HTTPS", 1},
+		{"port change", "http://localhost", "http://localhost:81/next", key, "refusing redirect", 1},
+		{"localhost redirect", "http://localhost", "/next", key, "", 2},
+		{"IPv4 loopback", "http://127.0.0.2", "", key, "", 1},
+		{"IPv6 loopback", "http://[::1]", "", key, "", 1},
+		{"HTTPS case change", "https://localhost", "https://LocalHost/next", key, "", 2},
+		{"anonymous HTTP", "http://LOCALHOST", "/next", "  ", "", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			driver := newOllamaForListModelsTest(tc.endpoint)
+			calls := 0
+			client := &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				calls++
+				if !strings.HasPrefix(tc.endpoint, req.URL.Scheme+"://") {
+					t.Errorf("unexpected discovery scheme %q", req.URL.Scheme)
+				}
+				var wantAuth []string
+				if tc.apiKey == key {
+					wantAuth = []string{"Bearer test-key"}
+				}
+				if got := req.Header.Values("Authorization"); !reflect.DeepEqual(got, wantAuth) {
+					t.Errorf("Authorization=%q, want %q", got, wantAuth)
+				}
+				if tc.redirect != "" && calls == 1 {
+					return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {tc.redirect}}, Body: http.NoBody}, nil
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"models":[{"name":"llama3"}]}`))}, nil
+			})}
+			driver.baseModel.httpClient = client
+			err := driver.CheckConnection(t.Context(), &APIConfig{ApiKey: &tc.apiKey})
+			if driver.baseModel.httpClient != client || client.CheckRedirect != nil {
+				t.Error("discovery changed the shared client")
+			}
+			if calls != tc.wantCalls || (tc.wantError == "" && err != nil) || (tc.wantError != "" && (err == nil || !strings.Contains(err.Error(), tc.wantError))) {
+				t.Fatalf("calls=%d, err=%v; want %d calls and error substring %q", calls, err, tc.wantCalls, tc.wantError)
+			}
+		})
+	}
+}
+
+func TestOllamaDiscoveryAuthorization(t *testing.T) {
+	withSSRFBypass(t)
+	for _, tc := range []struct {
+		name            string
+		apiKey          string
+		checkConnection bool
+		wantAuth        []string
+	}{
+		{"ListModels with key", "test-key", false, []string{"Bearer test-key"}},
+		{"ListModels with whitespace key", "   ", false, nil},
+		{"CheckConnection with key", "test-key", true, []string{"Bearer test-key"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var requests [][]string
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /api/tags", func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				requests = append(requests, r.Header.Values("Authorization"))
+				mu.Unlock()
+				_, _ = io.WriteString(w, `{"models":[{"name":"llama3:latest"}]}`)
+			})
+			srv := httptest.NewServer(mux)
+			defer srv.Close()
+
+			driver := newOllamaForListModelsTest(srv.URL)
+			config := &APIConfig{ApiKey: &tc.apiKey}
+			if tc.checkConnection {
+				if err := driver.CheckConnection(t.Context(), config); err != nil {
+					t.Fatalf("CheckConnection: %v", err)
+				}
+			} else {
+				models, err := driver.ListModels(t.Context(), config)
+				if err != nil {
+					t.Fatalf("ListModels: %v", err)
+				}
+				if len(models) != 1 || models[0].Name != "llama3:latest" {
+					t.Fatalf("models=%v, want only llama3:latest", models)
+				}
+			}
+
+			mu.Lock()
+			defer mu.Unlock()
+			if len(requests) != 1 {
+				t.Fatalf("got %d requests to /api/tags, want 1", len(requests))
+			}
+			if got := requests[0]; !reflect.DeepEqual(got, tc.wantAuth) {
+				t.Errorf("Authorization=%q, want %q", got, tc.wantAuth)
+			}
+		})
 	}
 }
 
