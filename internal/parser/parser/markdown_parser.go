@@ -354,7 +354,8 @@ func parseWideMarkdownTable(data []byte) (ast.Node, []byte, int) {
 			next = len(data) - consumed - 1
 		}
 		line := string(data[consumed : consumed+next+1])
-		if !isMarkdownTableRow(line) {
+		// gomarkdown keeps body rows with any pipe, even one inside code.
+		if !strings.Contains(line, "|") {
 			break
 		}
 		lines = append(lines, line)
@@ -453,7 +454,7 @@ func dedentTopLevelTable(data []byte) []byte {
 }
 
 // balanceTableColumns pads the header row and its separator up to the widest row's cell
-// count, and returns the lines unchanged when no row is wider.
+// count, and returns the lines unchanged when both already match.
 //
 // This is a deliberate deviation from GFM, which ignores every cell beyond the header's
 // column count. The corpus is Wikipedia-derived and its rows carry unescaped pipes inside a
@@ -472,21 +473,23 @@ func balanceTableColumns(tableLines []string) []string {
 	}
 	cells := func(line string) int { return len(markdownTableCells(line)) }
 
-	head := cells(tableLines[0])
-	widest := head
-	for _, line := range tableLines[1:] {
+	head, sep := cells(tableLines[0]), cells(tableLines[1])
+	widest := max(head, sep)
+	for _, line := range tableLines[2:] {
 		if n := cells(line); n > widest {
 			widest = n
 		}
 	}
-	if widest <= head {
+	if widest == head && widest == sep {
 		return tableLines
 	}
-	add := widest - head
 
 	out := make([]string, len(tableLines))
 	copy(out, tableLines)
-	pad := func(line string, separator bool) string {
+	pad := func(line string, add int, separator bool) string {
+		if add == 0 {
+			return line
+		}
 		nl := ""
 		if strings.HasSuffix(line, "\n") {
 			nl, line = "\n", strings.TrimRight(line, "\n")
@@ -496,13 +499,15 @@ func balanceTableColumns(tableLines []string) []string {
 			cell = "---|"
 		}
 		line = strings.TrimRight(line, " \t")
-		if !strings.HasSuffix(line, "|") {
-			line += "|"
+		before, pipe := strings.CutSuffix(line, "|")
+		if !pipe || (len(before)-len(strings.TrimRight(before, "\\")))%2 != 0 {
+			// A trailing backslash must not escape the separator we add.
+			line += " |"
 		}
 		return line + strings.Repeat(cell, add) + nl
 	}
-	out[0] = pad(out[0], false)
-	out[1] = pad(out[1], true)
+	out[0] = pad(out[0], widest-head, false)
+	out[1] = pad(out[1], widest-sep, true)
 	return out
 }
 
@@ -528,43 +533,67 @@ func isMarkdownTableSeparator(line string) bool {
 	return true
 }
 
-// markdownTableCells follows the Markdown library's table-row rules: only
-// a code span at the start of a cell can hide its internal pipes.
+// When the full opener has no match, gomarkdown retries shorter suffixes.
+// The first of the longest later runs closes the span. Scan backwards once
+// to find it and bound any subsequent searches on this line.
+func markdownBacktickFallback(line string, from int) (int, map[int]int) {
+	best := from - 1 // no later backtick: leave the opener literal
+	longest := 1     // a single backtick never needs a shorter retry
+	var limits map[int]int
+	for i := len(line) - 1; i >= from; i-- {
+		if line[i] != '`' {
+			continue
+		}
+		end := i + 1
+		for i > from && line[i-1] == '`' {
+			i--
+		}
+		width := end - i
+		if width >= longest {
+			best = end - 1
+		}
+		if width > longest {
+			if limits == nil {
+				limits = make(map[int]int)
+			}
+			limits[end] = longest
+			longest = width
+		}
+	}
+	return best, limits
+}
+
+// Like gomarkdown, ignore escaped pipes and pipes inside inline code.
 func markdownTableCells(line string) []string {
 	line = strings.TrimSpace(line)
 	var cells []string
+	var maxClosingRun map[int]int
 	start := 0
-	atCellStart := true
 	for i := 0; i < len(line); i++ {
 		switch line[i] {
-		case ' ':
-			continue
 		case '\\':
 			i++
-			atCellStart = false
 		case '`':
-			if !atCellStart {
-				continue
-			}
-			atCellStart = false
 			end := i + 1
 			for end < len(line) && line[end] == '`' {
 				end++
 			}
 			marker := line[i:end]
+			i = end - 1
+			// A backslash or a preceding span can consume part of a run.
+			if limit, ok := maxClosingRun[end]; ok {
+				marker = marker[:min(len(marker), limit)]
+			}
 			if close := strings.Index(line[end:], marker); close >= 0 {
-				i = end + close + len(marker) - 1
-			} else {
-				i = end - 1
+				i += close + len(marker)
+			} else if len(marker) > 1 {
+				i, maxClosingRun = markdownBacktickFallback(line, end)
 			}
 		case '|':
 			if i > 0 || start > 0 {
 				cells = append(cells, line[start:i])
 			}
 			start = i + 1
-			atCellStart = true
-		default:
-			atCellStart = false
 		}
 	}
 	if start == 0 {
