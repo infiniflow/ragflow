@@ -547,6 +547,16 @@ func TestDebugComponent_SeedsDottedRefInputsIntoCanvasState(t *testing.T) {
 	}
 }
 
+func TestDebugComponent_SeedsEnvInputsIntoCanvasState(t *testing.T) {
+	data := debugWithTemplate(t,
+		"{env.base_url}/items",
+		`{"params":{"env.base_url":{"value":"https://example.com"}}}`,
+	)
+	if data["content"] != "https://example.com/items" {
+		t.Fatalf("data.content = %v, want 'https://example.com/items'", data["content"])
+	}
+}
+
 func TestDebugComponent_MalformedRefKeyIsIgnored(t *testing.T) {
 	data := debugWithTemplate(t,
 		"{{ok@ref}}",
