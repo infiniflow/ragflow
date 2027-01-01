@@ -69,6 +69,7 @@ type IToolIcon =
   | Operator.AnySearchExtract
   | Operator.OneCLIRequest
   | Operator.Datacircle
+  | Operator.SkipTheRest
   | Operator.Wikipedia
   | Operator.YahooFinance
   | Operator.WenCai

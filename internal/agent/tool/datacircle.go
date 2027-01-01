@@ -20,8 +20,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -142,7 +142,7 @@ func (d *DatacircleTool) InvokableRun(ctx context.Context, argsJSON string, _ ..
 		return d.listAPIs(ctx), nil
 	}
 
-	sortBy, err := datacircleSortArg(args.Sort, d.defaults.Sort)
+	sortBy, err := validateSearchEnumArg(datacircleToolName, "sort", args.Sort, datacircleSortValues, d.defaults.Sort, true)
 	if err != nil {
 		return datacircleErrJSON(err), nil
 	}
@@ -162,7 +162,7 @@ func (d *DatacircleTool) InvokableRun(ctx context.Context, argsJSON string, _ ..
 	}
 	plans := make([]map[string]any, 0, len(raw.Plans))
 	for _, plan := range raw.Plans {
-		plans = append(plans, datacircleTrimPlan(plan))
+		plans = append(plans, pickSearchFields(plan, datacirclePlanFields))
 	}
 	return datacircleJSON(map[string]any{"total": raw.Total, "plans": plans}), nil
 }
@@ -182,71 +182,14 @@ func (d *DatacircleTool) listAPIs(ctx context.Context) string {
 // answer other than 2xx carries the API's own error message, which says what
 // to change (an unknown api lists the names it takes).
 func (d *DatacircleTool) get(ctx context.Context, path string, out any) error {
-	resp, err := d.helper.Do(ctx, http.MethodGet, datacircleBaseURL+path, "", "",
-		map[string]string{
-			"Accept": "application/json",
-			// Identifies RAGFlow to Datacircle.
-			"User-Agent": "RAGFlow datacircle-integration/infiniflow-ragflow",
-		},
-	)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		var apiErr struct {
-			Error string `json:"error"`
-		}
-		if json.NewDecoder(resp.Body).Decode(&apiErr) == nil && strings.TrimSpace(apiErr.Error) != "" {
-			return fmt.Errorf("datacircle: upstream returned %d: %s", resp.StatusCode, apiErr.Error)
-		}
-		return fmt.Errorf("datacircle: upstream returned %d", resp.StatusCode)
-	}
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-		return fmt.Errorf("datacircle: decode response: %w", err)
-	}
-	return nil
-}
-
-// datacircleSortArg normalizes a model-supplied sort. Blank means the node's
-// sort; anything else must be a known value, because it is forwarded as-is.
-func datacircleSortArg(value, fallback string) (string, error) {
-	v := strings.ToLower(strings.TrimSpace(value))
-	if v == "" {
-		return fallback, nil
-	}
-	for _, s := range datacircleSortValues {
-		if v == s {
-			return v, nil
-		}
-	}
-	return "", fmt.Errorf("datacircle: sort %q is not supported, it should be one of %v", value, datacircleSortValues)
+	return getSearchJSON(ctx, d.helper, datacircleToolName, datacircleBaseURL+path,
+		"RAGFlow datacircle-integration/infiniflow-ragflow", out)
 }
 
 // datacircleMaxResultsArg returns the model's plan count if it gave a usable
 // one, else the node's Top N, clamped to [1, 50].
 func datacircleMaxResultsArg(value any, topN int) int {
-	n := topN
-	switch v := value.(type) {
-	case float64:
-		n = int(v)
-	case string:
-		if parsed, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
-			n = parsed
-		}
-	}
-	return min(max(n, 1), datacircleMaxResults)
-}
-
-func datacircleTrimPlan(plan map[string]any) map[string]any {
-	out := make(map[string]any, len(datacirclePlanFields))
-	for _, key := range datacirclePlanFields {
-		if value, ok := plan[key]; ok && value != nil {
-			out[key] = value
-		}
-	}
-	return out
+	return parseClampedIntArg(value, topN, 1, datacircleMaxResults, false)
 }
 
 // ComponentSpec returns the Datacircle Canvas surface.
@@ -293,18 +236,17 @@ func (d *DatacircleTool) BuildComponentOutputs(envelope map[string]any) map[stri
 // buildDatacircleReferences makes one reference per plan, linking the plan's
 // page on datacircle.dev, or one per API, linking its best page or its sheet.
 func buildDatacircleReferences(envelope map[string]any) ([]map[string]any, []map[string]any) {
-	type entry struct{ title, url, content string }
-	var entries []entry
+	var references []searchReference
 	for _, item := range envelopeSlice(envelope, "plans") {
 		plan, ok := item.(map[string]any)
 		if !ok {
 			continue
 		}
-		title := strings.Join(datacircleNonEmpty(datacircleText(plan["provider"]), datacircleText(plan["plan"])), ", ")
+		title := strings.Join(nonEmptySearchTexts(datacircleText(plan["provider"]), datacircleText(plan["plan"])), ", ")
 		if api := datacircleText(plan["api"]); api != "" {
 			title += " (" + api + ")"
 		}
-		entries = append(entries, entry{title, datacircleText(plan["page"]), datacirclePlanText(plan)})
+		references = append(references, searchReference{title, datacircleText(plan["page"]), datacirclePlanText(plan)})
 	}
 	for _, item := range envelopeSlice(envelope, "apis") {
 		api, ok := item.(map[string]any)
@@ -315,79 +257,54 @@ func buildDatacircleReferences(envelope map[string]any) ([]map[string]any, []map
 		if page == "" {
 			page = datacircleText(api["sheetPage"])
 		}
-		entries = append(entries, entry{datacircleText(api["api"]), page, datacircleAPIText(api)})
+		references = append(references, searchReference{datacircleText(api["api"]), page, datacircleAPIText(api)})
 	}
 
-	chunks := make([]map[string]any, 0, len(entries))
-	docAggs := make([]map[string]any, 0, len(entries))
-	for _, e := range entries {
-		if e.title == "" || e.content == "" {
-			continue
-		}
-		documentID, displayID := referenceIDs(e.url, e.content)
-		chunks = append(chunks, map[string]any{
-			"id":            displayID,
-			"chunk_id":      documentID,
-			"content":       e.content,
-			"doc_id":        documentID,
-			"document_id":   documentID,
-			"docnm_kwd":     e.title,
-			"document_name": e.title,
-			"similarity":    1,
-			"score":         1,
-			"url":           e.url,
-		})
-		docAggs = append(docAggs, map[string]any{
-			"doc_name": e.title,
-			"doc_id":   documentID,
-			"count":    1,
-			"url":      e.url,
-		})
-	}
-	return chunks, docAggs
+	references = slices.DeleteFunc(references, func(ref searchReference) bool { return ref.title == "" })
+	return buildReferenceChunks(references)
 }
 
 // datacirclePlanText renders a plan as the sentences a prompt reads.
 func datacirclePlanText(plan map[string]any) string {
-	parts := datacircleNonEmpty(
-		datacircleLabeled("API: ", datacircleText(plan["api"])),
-		datacircleLabeled("Provider: ", datacircleText(plan["provider"])),
-		datacircleLabeled("Plan: ", datacircleText(plan["plan"])),
-		datacircleLabeled("Call: ", datacircleText(plan["call"])),
-		datacircleLabeled("Rank: ", datacircleText(plan["rank"])),
-		datacircleLabeled("Score out of 100: ", datacircleText(plan["score"])),
-		datacircleLabeled("Price per 1,000 in USD: ", datacircleText(plan["perThousand"])),
-		datacircleLabeled("Price per 1,000 not found in USD: ", datacircleText(plan["notFoundPerThousand"])),
-		datacircleLabeled("Billing: ", datacircleText(plan["billing"])),
-		datacircleLabeled("Pay: ", datacirclePay(plan)),
-		datacircleLabeled("Calls: ", datacircleText(plan["calls"])),
-		datacircleLabeled("Renews: ", datacircleText(plan["renews"])),
-		datacircleLabeled("Freshness: ", datacircleText(plan["freshness"])),
-		datacircleLabeled("Median latency in ms: ", datacircleText(plan["latencyMs"])),
-		datacircleLabeled("Calls per second: ", datacircleText(plan["perSecond"])),
-		datacircleLabeled("Strengths: ", datacircleList(plan["strengths"])),
-		datacircleLabeled("Pitch: ", datacircleText(plan["pitch"])),
-		datacircleLabeled("Website: ", datacircleText(plan["website"])),
-		datacircleLabeled("Pricing page: ", datacircleText(plan["pricingPage"])),
-		datacircleLabeled("Docs: ", datacircleText(plan["docs"])),
+	parts := nonEmptySearchTexts(
+		labeledSearchText("API: ", datacircleText(plan["api"])),
+		labeledSearchText("Provider: ", datacircleText(plan["provider"])),
+		labeledSearchText("Plan: ", datacircleText(plan["plan"])),
+		labeledSearchText("Call: ", datacircleText(plan["call"])),
+		labeledSearchText("Rank: ", datacircleText(plan["rank"])),
+		labeledSearchText("Score out of 100: ", datacircleText(plan["score"])),
+		labeledSearchText("Price per 1,000 in USD: ", datacircleText(plan["perThousand"])),
+		labeledSearchText("Price per 1,000 not found in USD: ", datacircleText(plan["notFoundPerThousand"])),
+		labeledSearchText("Billing: ", datacircleText(plan["billing"])),
+		labeledSearchText("Pay: ", datacirclePay(plan)),
+		labeledSearchText("Calls: ", datacircleText(plan["calls"])),
+		labeledSearchText("Renews: ", datacircleText(plan["renews"])),
+		labeledSearchText("Freshness: ", datacircleText(plan["freshness"])),
+		labeledSearchText("Median latency in ms: ", datacircleText(plan["latencyMs"])),
+		labeledSearchText("Calls per second: ", datacircleText(plan["perSecond"])),
+		labeledSearchText("Strengths: ", datacircleList(plan["strengths"])),
+		labeledSearchText("Pitch: ", datacircleText(plan["pitch"])),
+		labeledSearchText("Website: ", datacircleText(plan["website"])),
+		labeledSearchText("Pricing page: ", datacircleText(plan["pricingPage"])),
+		labeledSearchText("Docs: ", datacircleText(plan["docs"])),
 	)
 	return strings.Join(parts, "\n")
 }
 
 // datacircleAPIText renders an API of the list with its best plan.
 func datacircleAPIText(api map[string]any) string {
-	parts := datacircleNonEmpty(
-		datacircleLabeled("API: ", datacircleText(api["api"])),
-		datacircleLabeled("Slug: ", datacircleText(api["slug"])),
-		datacircleLabeled("Plans: ", datacircleText(api["plans"])),
-		datacircleLabeled("Providers: ", datacircleText(api["providers"])),
+	parts := nonEmptySearchTexts(
+		labeledSearchText("API: ", datacircleText(api["api"])),
+		labeledSearchText("Slug: ", datacircleText(api["slug"])),
+		labeledSearchText("Plans: ", datacircleText(api["plans"])),
+		labeledSearchText("Providers: ", datacircleText(api["providers"])),
 	)
 	if best, ok := api["best"].(map[string]any); ok {
-		parts = append(parts, datacircleNonEmpty(
-			datacircleLabeled("Best provider: ", datacircleText(best["provider"])),
-			datacircleLabeled("Best plan: ", datacircleText(best["plan"])),
-			datacircleLabeled("Best score out of 100: ", datacircleText(best["score"])),
-			datacircleLabeled("Best price per 1,000 in USD: ", datacircleText(best["perThousand"])),
+		parts = append(parts, nonEmptySearchTexts(
+			labeledSearchText("Best provider: ", datacircleText(best["provider"])),
+			labeledSearchText("Best plan: ", datacircleText(best["plan"])),
+			labeledSearchText("Best score out of 100: ", datacircleText(best["score"])),
+			labeledSearchText("Best price per 1,000 in USD: ", datacircleText(best["perThousand"])),
 		)...)
 	}
 	return strings.Join(parts, "\n")
@@ -428,31 +345,10 @@ func datacircleList(value any) string {
 	return strings.Join(texts, ", ")
 }
 
-func datacircleLabeled(label, value string) string {
-	if value == "" {
-		return ""
-	}
-	return label + value
-}
-
-func datacircleNonEmpty(values ...string) []string {
-	out := make([]string, 0, len(values))
-	for _, v := range values {
-		if v != "" {
-			out = append(out, v)
-		}
-	}
-	return out
-}
-
 // datacircleJSON encodes the tool's result: {"apis": [...]} when it lists the
 // APIs, {"total": n, "plans": [...]} when it searches the plans, or {"_ERROR": "..."}.
 func datacircleJSON(env map[string]any) string {
-	b, err := json.Marshal(env)
-	if err != nil {
-		return fmt.Sprintf(`{"_ERROR":"datacircle: marshal result: %s"}`, err)
-	}
-	return string(b)
+	return marshalSearchEnvelope(datacircleToolName, env)
 }
 
 func datacircleErrJSON(err error) string {

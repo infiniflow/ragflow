@@ -41,6 +41,7 @@ import KeenableForm from '../form/keenable-form';
 import MemoryMessageForm from '../form/memory-message-form';
 import SofyaForm from '../form/sofya-form';
 import DatacircleForm from '../form/datacircle-form';
+import SkipTheRestForm from '../form/skip-the-rest-form';
 import Search1APICrawlForm from '../form/search1api-crawl-form';
 import Search1APIForm from '../form/search1api-form';
 import SearchApiForm from '../form/searchapi-form';
@@ -174,6 +175,9 @@ export const FormConfigMap: Partial<Record<Operator, OperatorFormConfig>> = {
   },
   [Operator.Datacircle]: {
     component: DatacircleForm,
+  },
+  [Operator.SkipTheRest]: {
+    component: SkipTheRestForm,
   },
   [Operator.Wikipedia]: {
     component: WikipediaForm,

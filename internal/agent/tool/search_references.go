@@ -68,36 +68,68 @@ func firstSearchReferenceText(record map[string]any, keys []string) string {
 	return ""
 }
 
+// labeledSearchText puts a label in front of a value; a blank value stays blank.
+func labeledSearchText(label, value string) string {
+	if value == "" {
+		return ""
+	}
+	return label + value
+}
+
+func nonEmptySearchTexts(values ...string) []string {
+	out := make([]string, 0, len(values))
+	for _, v := range values {
+		if v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// searchReference is what a citation is made of.
+type searchReference struct{ title, url, content string }
+
+// buildReferenceChunks turns references into citation chunks and document
+// aggregates, dropping those without content.
+func buildReferenceChunks(references []searchReference) ([]map[string]any, []map[string]any) {
+	chunks := make([]map[string]any, 0, len(references))
+	docAggs := make([]map[string]any, 0, len(references))
+	for _, ref := range references {
+		if ref.content == "" {
+			continue
+		}
+		docID, dispID := referenceIDs(ref.url, ref.content)
+		chunk := map[string]any{"id": dispID, "chunk_id": docID, "content": ref.content, "doc_id": docID, "document_id": docID}
+		chunk["docnm_kwd"] = ref.title
+		chunk["document_name"] = ref.title
+		chunk["similarity"] = 1
+		chunk["score"] = 1
+		chunk["url"] = ref.url
+		chunks = append(chunks, chunk)
+		docAggs = append(docAggs, map[string]any{"doc_name": ref.title, "doc_id": docID, "count": 1, "url": ref.url})
+	}
+	return chunks, docAggs
+}
+
 // buildSearchReferenceChunks converts search result maps in envelope["results"]
 // into citation chunks and document aggregates, dropping entries whose content
 // fields are blank.
 func buildSearchReferenceChunks(envelope map[string]any, contentKeys, urlKeys []string) ([]map[string]any, []map[string]any) {
 	items := envelopeSlice(envelope, "results")
-	chunks := make([]map[string]any, 0, len(items))
-	docAggs := make([]map[string]any, 0, len(items))
+	references := make([]searchReference, 0, len(items))
 	for _, raw := range items {
 		record, ok := raw.(map[string]any)
 		if !ok {
 			continue
 		}
 		text := strings.Join(strings.Fields(firstSearchReferenceText(record, contentKeys)), " ")
-		text = common.TruncateRunes(text, 10000)
-		if text == "" {
-			continue
-		}
-		title := searchReferenceText(record["title"])
-		link := firstSearchReferenceText(record, urlKeys)
-		docID, dispID := referenceIDs(link, text)
-		chunk := map[string]any{"id": dispID, "chunk_id": docID, "content": text, "doc_id": docID, "document_id": docID}
-		chunk["docnm_kwd"] = title
-		chunk["document_name"] = title
-		chunk["similarity"] = 1
-		chunk["score"] = 1
-		chunk["url"] = link
-		chunks = append(chunks, chunk)
-		docAggs = append(docAggs, map[string]any{"doc_name": title, "doc_id": docID, "count": 1, "url": link})
+		references = append(references, searchReference{
+			title:   searchReferenceText(record["title"]),
+			url:     firstSearchReferenceText(record, urlKeys),
+			content: common.TruncateRunes(text, 10000),
+		})
 	}
-	return chunks, docAggs
+	return buildReferenceChunks(references)
 }
 
 func buildSearchComponentOutputs(envelope map[string]any, contentKeys, urlKeys []string, maxTokens int) map[string]any {

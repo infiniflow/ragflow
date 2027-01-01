@@ -82,6 +82,7 @@ var registry = map[string]Factory{
 	"searchapi":                  buildSearchAPITool,
 	"searxng":                    buildSearXNGTool,
 	"serpwiz":                    buildSerpWizTool,
+	"skip_the_rest":              buildSkipTheRestTool,
 	"sofya":                      buildSofyaTool,
 	"specstream":                 buildSpecStreamTool,
 	"specstream_extract":         buildSpecStreamExtractTool,
@@ -128,6 +129,7 @@ var canvasToolNames = map[string]string{
 	"searchapisearch":   "searchapi",
 	"serpwizsearch":     "serpwiz",
 	"serpwiz_search":    "serpwiz",
+	"skiptherest":       "skip_the_rest",
 	"sofyasearch":       "sofya",
 	"specstreamextract": "specstream_extract",
 	"specstreamsearch":  "specstream",
@@ -1373,6 +1375,25 @@ func buildDatacircleTool(params map[string]any) (einotool.BaseTool, error) {
 		defaults.TopN = topN
 	}
 	return newDatacircleTool(nil, defaults), nil
+}
+
+func buildSkipTheRestTool(params map[string]any) (einotool.BaseTool, error) {
+	defaults := skipTheRestDefaults{}
+	if value, ok := params["operation"]; ok {
+		operation, valid := value.(string)
+		if !valid || !slices.Contains(skipTheRestOperations, operation) {
+			return nil, fmt.Errorf("agent tool: tool %q has unsupported operation %v", skipTheRestToolName, value)
+		}
+		defaults.Operation = operation
+	}
+	if value, ok := params["people"]; ok {
+		people, valid := strictInt(value)
+		if !valid || people < 0 || people > skipTheRestMaxPeople {
+			return nil, fmt.Errorf("agent tool: tool %q requires integer node-level param people within [0, %d]", skipTheRestToolName, skipTheRestMaxPeople)
+		}
+		defaults.People = people
+	}
+	return newSkipTheRestTool(nil, defaults), nil
 }
 
 func buildSearch1APITool(params map[string]any) (einotool.BaseTool, error) {

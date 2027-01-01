@@ -20,7 +20,7 @@ In the tables below, **No** means manual input is optional; keep any default sho
 | --- | --- | --- |
 | Web search | Tavily, Google, DuckDuckGo, SearXNG, Keenable, Sofya, Search1API, Perplexity, AnySearch, SpecStream, SearchApi, SerpWiz, Octen, TinyFish, Exa, Automatio, Gainflow, battle.training, Scrape.do | Retrieve web pages, news, public information, or content from specified sites. |
 | Academic search | Google Scholar, ArXiv, PubMed, BGPT | Retrieve papers, medical literature, and research materials. |
-| Data and financial queries | Execute SQL, Yahoo Finance, WenCai, Datacircle | Query databases, market data, financial screening results, or GTM API plans and prices. |
+| Data and financial queries | Execute SQL, Yahoo Finance, WenCai, Datacircle, Skip The Rest | Query databases, market data, financial screening results, GTM API plans and prices, or what business software costs a team. |
 | Content output | Email, Document Generator | Send emails or generate downloadable documents. |
 | Authenticated API calls | OneCLI | Let an Agent call an API that needs a key, without storing the key in RAGFlow. |
 
@@ -1084,6 +1084,32 @@ With no API and no query, it lists every API with its best plan (`GET /apis`). O
 #### Output Result
 
 The output lists the plans found, each with its provider, plan, score, price per 1,000, and a link to its page on datacircle.dev, or every API with its best plan. It can be summarized by the Agent or passed to subsequent nodes.
+
+### Skip The Rest
+
+Skip The Rest finds online business software, such as booking tools, CRMs, help desks, invoicing, and time tracking, and works out what it costs for a team of a given size. The price for the given team size comes with the page of the software's maker that shows it and the day it was last seen there, so an Agent can cite it. What the same software costs for other team sizes is listed for comparison, without a source of its own. It calls the public [Skip The Rest API](https://skiptherest.com/api), which needs no API key and takes 120 requests a minute.
+
+When it is added to an Agent as a tool, the node settings are only defaults: the Agent picks the query, the operation, and the team size for each call.
+
+#### Parameter Description
+
+| Field | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| query | string | Yes | `{sys.query}` | For `find`, the need in plain words, with the budget if there is one. For `cost`, the name of one tool. For `compare`, two to four names of tools of one kind, separated by commas. |
+| operation | string | No | find | `find` returns up to three tools that fit a need, `cost` what one tool costs, and `compare` puts named tools beside each other. |
+| people | integer | No | 0 | Number of people who will use the software. Most prices depend on it. `0` means unknown. |
+
+#### Configuration Example
+
+| Configuration Item | Example Value |
+| --- | --- |
+| Query | `booking tool for a salon, under $50 a month` |
+| Operation | find |
+| Team size | 6 |
+
+#### Output Result
+
+`json` contains the tools found, each with its price, how that price is made up, the maker's page that shows it with the day it was seen there, and what the tool lacks. `formalized_content` contains the same as text for downstream prompts, after one sentence that sums the answer up. Prices are in the currency the maker asks and are never converted.
 
 ## Communication and External Systems
 

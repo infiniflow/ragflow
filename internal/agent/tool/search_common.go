@@ -150,6 +150,56 @@ func parseClampedIntArg(value any, defaultVal, minVal, maxVal int, allowFloatStr
 	return int(min(max(n, float64(minVal)), float64(maxVal)))
 }
 
+// getSearchJSON calls an open JSON API and decodes its answer into out. An
+// answer other than 2xx carries the API's own error message when it sends one
+// as {"error": "..."}, because that message tells the model what to change. Use
+// formatSearchStatusError for an API whose errors may hold a key or a query.
+func getSearchJSON(ctx context.Context, h *HTTPHelper, provider, requestURL, userAgent string, out any) error {
+	resp, err := h.Do(ctx, http.MethodGet, requestURL, "", "", map[string]string{
+		"Accept":     "application/json",
+		"User-Agent": userAgent,
+	})
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		var apiErr struct {
+			Error string `json:"error"`
+		}
+		if json.NewDecoder(resp.Body).Decode(&apiErr) == nil && strings.TrimSpace(apiErr.Error) != "" {
+			return fmt.Errorf("%s: upstream returned %d: %s", provider, resp.StatusCode, apiErr.Error)
+		}
+		return fmt.Errorf("%s: upstream returned %d", provider, resp.StatusCode)
+	}
+	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		return fmt.Errorf("%s: decode response: %w", provider, err)
+	}
+	return nil
+}
+
+// pickSearchFields copies the named fields of a record that have a value.
+func pickSearchFields(record map[string]any, fields []string) map[string]any {
+	out := make(map[string]any, len(fields))
+	for _, key := range fields {
+		if value, ok := record[key]; ok && value != nil {
+			out[key] = value
+		}
+	}
+	return out
+}
+
+// marshalSearchEnvelope encodes the result of a tool whose envelope has keys of
+// its own instead of "results".
+func marshalSearchEnvelope(provider string, envelope map[string]any) string {
+	b, err := json.Marshal(envelope)
+	if err != nil {
+		return fmt.Sprintf(`{"_ERROR":"%s: marshal result: %s"}`, provider, err)
+	}
+	return string(b)
+}
+
 type searchJSONEnvelope struct {
 	Results []map[string]any `json:"results"`
 	Error   string           `json:"_ERROR,omitempty"`
