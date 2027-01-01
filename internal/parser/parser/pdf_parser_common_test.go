@@ -24,6 +24,8 @@ import (
 	"testing"
 
 	deepdoctype "ragflow/internal/deepdoc/parser/type"
+	"ragflow/internal/entity"
+	"ragflow/internal/entity/models"
 )
 
 func pdfParseResultToJSON(filename string, parsed *deepdoctype.ParseResult) ParseResult {
@@ -454,7 +456,7 @@ func TestIsPDFParseMethodLayoutSuffixes(t *testing.T) {
 // dispatcher-handled OCR methods remain recognized by the selector vocabulary.
 func TestPDFParseMethodTablesAgree(t *testing.T) {
 	const unsetSentinel = ""
-	dispatcherHandled := map[string]bool{"monkeyocr": true, "monkeyocrv2": true, "paddleocr": true, "unlimited_ocr": true, "xiaomiocr": true, "ovisocr3": true}
+	dispatcherHandled := map[string]bool{"monkeyocr": true, "monkeyocrv2": true, "paddleocr": true, "unlimited_ocr": true, "xiaomiocr": true, "ovisocr2": true, "ovisocr3": true}
 	reachable := make(map[string]bool, len(pdfParseMethodSpellings))
 	for spelling, canonical := range pdfParseMethodSpellings {
 		if canonical == unsetSentinel {
@@ -776,5 +778,54 @@ func TestPDFParserPaddleOCRRequiresTenantDispatch(t *testing.T) {
 	result := p.ParseWithResult(t.Context(), "document.pdf", []byte("%PDF-1.4"))
 	if result.Err == nil || !strings.Contains(result.Err.Error(), "unsupported PDF parse_method") {
 		t.Fatalf("standalone parser must not submit OCR jobs: %v", result.Err)
+	}
+}
+
+func assertProjectedTableCell(t *testing.T, items []DocItem, wantPage int, wantCell0, wantCell1 string) bool {
+	t.Helper()
+	for _, item := range items {
+		td, ok := item.ToMap()["table"].(*entity.TableData)
+		if !ok || td == nil {
+			continue
+		}
+		return td.Page == wantPage && len(td.Grid) == 2 && len(td.Grid[1]) == 2 &&
+			td.Grid[1][0].Text == wantCell0 && td.Grid[1][1].Text == wantCell1
+	}
+	return false
+}
+
+func TestOCRPDFResultOvisOCR2MarkdownProjection(t *testing.T) {
+	md := "# Analysis\n\nMass is $mc^2$.\n\n<img src=\"images/bbox_10_20_200_300.jpg\" />\n\n<table><tr><td>A</td><td>B</td></tr><tr><td>first</td><td>$x+y$</td></tr></table>"
+	resp := &models.OCRFileResponse{
+		Text: &md,
+		Pages: []models.OCRPage{{
+			Index:            1,
+			KeepPagePosition: true,
+			Blocks:           []models.OCRBlock{{Text: md}},
+		}},
+	}
+	res := OCRPDFResult(t.Context(), "OvisOCR2", "fixture.pdf", nil, resp)
+	if res.Err != nil {
+		t.Fatalf("OCRPDFResult: %v", res.Err)
+	}
+	var texts []string
+	for _, item := range res.JSON {
+		fields := item.ToMap()
+		if fields["page_number"] != 2 {
+			t.Errorf("wrong page_number: %v", fields)
+		}
+		if text, ok := fields["text"].(string); ok {
+			texts = append(texts, text)
+		}
+	}
+	joined := strings.Join(texts, "\n")
+	if strings.Contains(joined, "bbox_10_20_200_300") {
+		t.Fatalf("bbox image placeholder leaked into indexed text: %q", joined)
+	}
+	if !strings.Contains(joined, "Analysis") || !strings.Contains(joined, "mc^2") {
+		t.Fatalf("missing heading or formula in %q", joined)
+	}
+	if !assertProjectedTableCell(t, res.JSON, 2, "first", "$x+y$") {
+		t.Fatalf("missing expected projected table in %+v", res.JSON)
 	}
 }

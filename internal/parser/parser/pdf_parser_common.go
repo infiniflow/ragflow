@@ -411,6 +411,7 @@ var pdfParseMethodSpellings = map[string]string{
 	"paddleocr":       "paddleocr",
 	"somark":          "somark",
 	"xiaomiocr":       "xiaomiocr",
+	"ovisocr2":        "ovisocr2",
 	"ovisocr3":        "ovisocr3",
 }
 

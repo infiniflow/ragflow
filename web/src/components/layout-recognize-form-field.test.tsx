@@ -76,6 +76,12 @@ jest.mock('./model-tree-select', () => ({
         instance_name: 'default',
       },
       {
+        model_id: 'ovis2-uuid',
+        provider_name: 'OvisOCR2',
+        name: 'ATH-MaaS/OvisOCR2',
+        instance_name: 'default',
+      },
+      {
         model_id: 'ovis-uuid',
         provider_name: 'OvisOCR3',
         name: 'ATH-MaaS/OvisOCR3',
@@ -401,6 +407,7 @@ describe('Unified parse_method / layout_recognizer contract', () => {
       ...defaultModelTree(options),
       treeData: [
         { id: 'XiaomiOCR', title: 'XiaomiOCR' },
+        { id: 'OvisOCR2', title: 'OvisOCR2' },
         { id: 'OvisOCR3', title: 'OvisOCR3' },
         { id: 'MonkeyOCR', title: 'MonkeyOCR' },
         { id: 'Other', title: 'Other' },
@@ -429,6 +436,9 @@ describe('Unified parse_method / layout_recognizer contract', () => {
       expect.objectContaining({ id: 'XiaomiOCR' }),
     );
     expect(mockTreeProps.current.data).not.toContainEqual(
+      expect.objectContaining({ id: 'OvisOCR2' }),
+    );
+    expect(mockTreeProps.current.data).not.toContainEqual(
       expect.objectContaining({ id: 'OvisOCR3' }),
     );
     expect(mockTreeProps.current.data).toContainEqual(
@@ -441,6 +451,7 @@ describe('Unified parse_method / layout_recognizer contract', () => {
     ['monkey-uuid', 'monkeyocr'],
     ['monkey-v2-uuid', 'monkeyocrv2'],
     ['xiaomi-uuid', 'xiaomiocr'],
+    ['ovis2-uuid', 'ovisocr2'],
     ['ovis-uuid', 'ovisocr3'],
   ])(
     'writes %s as an engine token plus instance selector',
@@ -453,6 +464,9 @@ describe('Unified parse_method / layout_recognizer contract', () => {
       );
       expect(mockTreeProps.current.data).toContainEqual(
         expect.objectContaining({ id: 'XiaomiOCR' }),
+      );
+      expect(mockTreeProps.current.data).toContainEqual(
+        expect.objectContaining({ id: 'OvisOCR2' }),
       );
       expect(mockTreeProps.current.data).toContainEqual(
         expect.objectContaining({ id: 'OvisOCR3' }),
@@ -480,6 +494,8 @@ describe('Unified parse_method / layout_recognizer contract', () => {
     ],
     ['xiaomiocr', 'xiaomi-uuid', 'xiaomi-uuid'],
     ['xiaomiocr', 'SeerRay-Lab/Xiaomi-OCR-0@default@XiaomiOCR', 'xiaomi-uuid'],
+    ['ovisocr2', 'ovis2-uuid', 'ovis2-uuid'],
+    ['ovisocr2', 'ATH-MaaS/OvisOCR2@default@OvisOCR2', 'ovis2-uuid'],
     ['ovisocr3', 'ovis-uuid', 'ovis-uuid'],
     ['ovisocr3', 'ATH-MaaS/OvisOCR3@local@OvisOCR3', 'ovis-uuid'],
   ])(

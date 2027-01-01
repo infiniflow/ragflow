@@ -1879,7 +1879,7 @@ func classifyXinferenceOCREnrollment(uid string, models []*entity.TenantModel) (
 func dispatchSelectedOCRPDF(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID, selector, provider string, setup schema.ParserSetup) (parser.ParseResult, error) {
 	var options *modelModule.OCRConfig
 	switch provider {
-	case "XiaomiOCR", "OvisOCR3", "Nace", "Mistral OCR", "Xinference":
+	case "XiaomiOCR", "OvisOCR2", "OvisOCR3", "Nace", "Mistral OCR", "Xinference":
 		pages, err := utility.NormalizePDFPages(setup["pages"])
 		if err != nil {
 			return parser.ParseResult{}, fmt.Errorf("parser: %s pages: %w", provider, err)

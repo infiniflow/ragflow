@@ -217,9 +217,27 @@ func TestMonkeyOCRPDFRejectsConflictingEngine(t *testing.T) {
 }
 
 func TestPDFPlainTextIgnoresPageOCRLayoutReference(t *testing.T) {
-	for _, provider := range []string{"XiaomiOCR", "OvisOCR3"} {
+	for _, provider := range []string{"XiaomiOCR", "OvisOCR2", "OvisOCR3"} {
 		t.Run(provider, func(t *testing.T) {
 			checkPlainTextIgnoresPageOCR(t, provider)
+		})
+	}
+}
+
+func TestWholePageOCRPDFRequiresLayoutRecognizer(t *testing.T) {
+	for _, tc := range []struct{ method, provider string }{
+		{"xiaomiocr", "XiaomiOCR"},
+		{"ovisocr2", "OvisOCR2"},
+		{"ovisocr3", "OvisOCR3"},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			setups := map[string]schema.ParserSetup{
+				"pdf": {"parse_method": tc.method},
+			}
+			_, handled, err := maybeDispatchPDFVision(t.Context(), nil, utility.FileTypePDF, "fixture.pdf", makeTestPDF(1), map[string]any{"tenant_id": "tenant-1"}, setups)
+			if !handled || err == nil || !strings.Contains(err.Error(), tc.provider+" requires layout_recognizer") {
+				t.Fatalf("handled=%v, err=%v, want %s layout_recognizer error", handled, err, tc.provider)
+			}
 		})
 	}
 }

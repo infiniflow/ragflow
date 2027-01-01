@@ -77,6 +77,10 @@ func ovisOCR3RunesAfterTable(text string) int {
 
 func ovisOCR3Markdown(text string) string {
 	text = strings.TrimSpace(ovisOCR3Region.ReplaceAllString(text, ""))
+	return collapseOvisRepeatedTail("OvisOCR3", text)
+}
+
+func collapseOvisRepeatedTail(provider, text string) string {
 	// Use the model card's repeated-tail thresholds on Unicode characters.
 	if len(text) < 8000 {
 		return text
@@ -109,7 +113,7 @@ func ovisOCR3Markdown(text string) string {
 					return text
 				}
 			}
-			common.Info("OvisOCR3 collapsed a repeated tail",
+			common.Info(provider+" collapsed a repeated tail",
 				zap.Int("period_runes", period), zap.Int("removed_repeats", removed))
 			return string(chars[:n-removed*period])
 		}

@@ -259,6 +259,12 @@ func TestGolden_PDFBackendVisionTail(t *testing.T) {
 			t.Fatalf("handled=%v err=%v, want XiaomiOCR fall-through", handled, err)
 		}
 	})
+	t.Run("ovisocr2-sentinel", func(t *testing.T) {
+		_, _, handled, err := goldenRoute(t, "tenant", "parse_method", "ovis", nil, map[string]string{"ovis": "OvisOCR2"})
+		if err != nil || handled {
+			t.Fatalf("handled=%v err=%v, want OvisOCR2 fall-through", handled, err)
+		}
+	})
 	t.Run("generic-vlm-needs-tenant", func(t *testing.T) {
 		_, _, handled, err := goldenRoute(t, "", "parse_method", "custom-vlm", nil, nil)
 		if err == nil || !handled || !strings.Contains(err.Error(), "requires tenant_id to resolve VLM model") {

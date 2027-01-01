@@ -690,6 +690,7 @@ func TestImageOCRSelectedDrivers(t *testing.T) {
 		{"zhipu", "ZHIPU-AI", "/layout_parsing", `{"md_results":"zhipu text"}`, "zhipu text"},
 		{"ovisocr3", "OvisOCR3", "/v1/chat/completions", `{"choices":[{"message":{"content":"ovis text"}}]}`, "ovis text"},
 		{"xiaomi", "XiaomiOCR", "/v1/chat/completions", `{"choices":[{"message":{"content":"xiaomi text"}}]}`, "xiaomi text"},
+		{"ovisocr2", "OvisOCR2", "/v1/chat/completions", `{"choices":[{"message":{"content":"ovisocr2 text"}}]}`, "ovisocr2 text"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -718,6 +719,70 @@ func TestImageOCRSelectedDrivers(t *testing.T) {
 			}
 			if got, _ := res.JSON[0].ToMap()["text"].(string); got != tc.wantText {
 				t.Fatalf("%s OCR text = %q, want %q", tc.name, got, tc.wantText)
+			}
+		})
+	}
+}
+
+func TestImageOCROvisOCR2StripsBboxPlaceholders(t *testing.T) {
+	cases := []struct {
+		name        string
+		content     string
+		wantText    string
+		wantWarning string
+	}{
+		{
+			name:     "mixed text and bbox placeholder",
+			content:  `# Title\n\nEnergy \\(E=mc^2\\)\n\n<img src=\"images/bbox_10_20_300_400.jpg\" />`,
+			wantText: "# Title\n\nEnergy $E=mc^2$",
+		},
+		{
+			name:        "figure only warns no text",
+			content:     `<img src=\"images/bbox_10_20_300_400.jpg\" />`,
+			wantText:    "",
+			wantWarning: "image OCR returned no text",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			withSSRFBypass(t)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"choices":[{"finish_reason":"stop","message":{"content":"%s"}}]}`, tc.content)
+			}))
+			t.Cleanup(srv.Close)
+			db := seedImageOCRDB(t, "OvisOCR2", srv.URL, srv.URL)
+			setups := imageSwitchSetups(t, true)
+			setups["image"]["parse_method"] = "paddleocr"
+			setups["image"]["layout_recognizer"] = "model-b"
+			res, handled, err := maybeDispatchImage(t.Context(), parser.NewPictureParser(), db, utility.FileTypeVISUAL,
+				"figure.png", picturePNG(t), map[string]any{"tenant_id": "tenant-1"}, setups, false, visionSettings{})
+			if err != nil || !handled {
+				t.Fatalf("handled=%v err=%v", handled, err)
+			}
+			if len(res.JSON) == 0 {
+				t.Fatal("produced no result")
+			}
+			got, _ := res.JSON[0].ToMap()["text"].(string)
+			if got != tc.wantText {
+				t.Fatalf("text = %q, want %q", got, tc.wantText)
+			}
+			if strings.Contains(got, "images/bbox_") {
+				t.Fatalf("synthetic bbox tag leaked into image text: %q", got)
+			}
+			if tc.wantWarning != "" {
+				found := false
+				for _, w := range res.Warnings {
+					if strings.Contains(w, tc.wantWarning) {
+						found = true
+						break
+					}
+				}
+				if !found {
+					t.Fatalf("warnings = %v, want warning containing %q", res.Warnings, tc.wantWarning)
+				}
+			} else if len(res.Warnings) != 0 {
+				t.Fatalf("unexpected warnings: %v", res.Warnings)
 			}
 		})
 	}

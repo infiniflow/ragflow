@@ -64,6 +64,7 @@ const minerUProviderNames = ['MinerU', 'MinerU.Net'];
 // These PDF engines require a separate layout_recognizer model reference.
 const PdfOcrEngines = new Set([
   LLMFactory.XiaomiOCR.toLowerCase(),
+  LLMFactory.OvisOCR2.toLowerCase(),
   LLMFactory.OvisOCR3.toLowerCase(),
 ]);
 const MonkeyOCREngines = new Set([

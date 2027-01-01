@@ -53,6 +53,8 @@ func explicitPDFOCRProvider(name string) string {
 	switch strings.ToLower(name) {
 	case "xiaomiocr":
 		return "XiaomiOCR"
+	case "ovisocr2":
+		return "OvisOCR2"
 	case "ovisocr3":
 		return "OvisOCR3"
 	}
