@@ -312,7 +312,7 @@ func checkSavedRetrieval(t *testing.T, transport string) {
 			calls <- req
 			return &mcp.RetrievalOutput{Chunks: []map[string]any{}}, nil
 		})
-	}, mcp.Options{StreamableHTTP: true, JSONResponse: true, SSE: true})
+	}, nil, mcp.Options{StreamableHTTP: true, JSONResponse: true, SSE: true})
 	defer handler.Close()
 	srv := httptest.NewTLSServer(handler)
 	defer srv.Close()

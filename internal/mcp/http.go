@@ -28,6 +28,7 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"ragflow/internal/contextapi"
 	"ragflow/internal/permission"
 )
 
@@ -69,12 +70,12 @@ func Credential(headers http.Header) string {
 
 // NewHandler authenticates every request and binds legacy SSE sessions to their
 // owner. Wire framing, initialization and dispatch remain SDK responsibilities.
-func NewHandler(resolve func(context.Context, string) (string, error), connector func() Connector, opts Options) *Handler {
+func NewHandler(resolve func(context.Context, string) (string, error), connector func() Connector, contextRuntime *contextapi.Runtime, opts Options) *Handler {
 	lifetime, cancel := context.WithCancel(context.Background())
 	var mu sync.Mutex
 	sessions := make(map[string]sseSession)
 	streamable := sdk.NewStreamableHTTPHandler(func(r *http.Request) *sdk.Server {
-		return newServer(r.Context(), connector())
+		return newServer(r.Context(), connector(), contextRuntime)
 	}, &sdk.StreamableHTTPOptions{Stateless: true, JSONResponse: opts.JSONResponse, MaxRequestBodyBytes: 1 << 20, PropagateRequestCancellation: true})
 	mux := http.NewServeMux()
 	if opts.StreamableHTTP {
@@ -91,7 +92,7 @@ func NewHandler(resolve func(context.Context, string) (string, error), connector
 			// Hold the registry lock through Connect: it publishes the endpoint before
 			// returning, so a fast client's first POST must wait until it is ready.
 			mu.Lock()
-			session, err := newServer(r.Context(), connector()).Connect(r.Context(), transport, nil)
+			session, err := newServer(r.Context(), connector(), contextRuntime).Connect(r.Context(), transport, nil)
 			if err == nil {
 				sessions[id] = sseSession{owner, transport}
 			}

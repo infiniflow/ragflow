@@ -809,7 +809,7 @@ func Run(ctx context.Context, in Input) (RunOutput, error) {
 	instruction := tmpl.Content
 	var digest *OntologyDigest
 	if mode != ontologyModeOff {
-		binding := ontologyBinding{
+		binding := OntologyBinding{
 			UserID:   in.UserID,
 			TenantID: in.TenantID,
 			Config:   *in.Ontology,

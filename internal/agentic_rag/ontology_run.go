@@ -100,10 +100,10 @@ func TemplateOntologyFor(templateID string) *OntologyRunConfig {
 	}
 }
 
-// ontologyBinding is the resolved run context a knowledge-layer call needs:
+// OntologyBinding is the resolved run context a knowledge-layer call needs:
 // who is asking, under which model and scope, and which documents the caller
 // may read (for counting resolvable citations).
-type ontologyBinding struct {
+type OntologyBinding struct {
 	// UserID is the caller, for the knowledge datasets' access check.
 	UserID string
 	// TenantID scopes the model lookup.
@@ -123,13 +123,13 @@ type ontologyBindingKey struct{}
 // WithOntologyBinding installs the run's knowledge-layer binding. Tools read it
 // from the context rather than from their construction arguments: the binding
 // is per-run state, and the tool registry is process-wide.
-func WithOntologyBinding(ctx context.Context, b ontologyBinding) context.Context {
+func WithOntologyBinding(ctx context.Context, b OntologyBinding) context.Context {
 	return context.WithValue(ctx, ontologyBindingKey{}, b)
 }
 
 // ontologyBindingFrom returns the installed binding.
-func ontologyBindingFrom(ctx context.Context) (ontologyBinding, bool) {
-	b, ok := ctx.Value(ontologyBindingKey{}).(ontologyBinding)
+func ontologyBindingFrom(ctx context.Context) (OntologyBinding, bool) {
+	b, ok := ctx.Value(ontologyBindingKey{}).(OntologyBinding)
 	return b, ok
 }
 
@@ -260,7 +260,7 @@ func appendActionTools(ctx context.Context, tools []tool.BaseTool) []tool.BaseTo
 //
 // A failure here is logged and swallowed. An ontology nobody can read must not
 // make the corpus unsearchable.
-func ontologyPrefetch(ctx context.Context, mode ontologyMode, in Input, b ontologyBinding) *OntologyDigest {
+func ontologyPrefetch(ctx context.Context, mode ontologyMode, in Input, b OntologyBinding) *OntologyDigest {
 	if mode == ontologyModeOff {
 		return nil
 	}

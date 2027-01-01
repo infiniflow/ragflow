@@ -26,6 +26,7 @@ import (
 	_ "net/http/pprof"
 
 	"ragflow/internal/agentic_rag"
+	"ragflow/internal/contextapi"
 	"ragflow/internal/handler"
 	"ragflow/internal/router"
 	"ragflow/internal/service"
@@ -139,8 +140,11 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 	memoryHandler := handler.NewMemoryHandler(memoryService)
 	mcpHandler := handler.NewMCPHandler(mcpService)
 
+	// Read-only Context API and its MCP projection share one operation registry.
+	contextRuntime := contextapi.NewRuntime()
+	contextHandler := handler.NewContextHandler(contextRuntime)
 	// Expose RAGFlow tools to external MCP clients over HTTP.
-	mcpServerHandler := handler.NewMCPServerHandler(datasetsService, chatService)
+	mcpServerHandler := handler.NewMCPServerHandler(datasetsService, chatService, contextRuntime)
 	skillSearchHandler := handler.NewSkillSearchHandler(docEngine, documentService)
 	providerHandler := handler.NewProviderHandler(userService, modelProviderService, modelCallService)
 	agentService := agentServices.AgentService
@@ -198,6 +202,7 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 		langfuseHandler,
 		chatSessionHandler,
 		connectorHandler,
+		contextHandler,
 		searchHandler,
 		fileHandler,
 		memoryHandler,
