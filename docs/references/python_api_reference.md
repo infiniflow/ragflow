@@ -2487,6 +2487,23 @@ rag_object.delete_memory("your memory_id")
 
 
 
+### Check memory ingestion status
+
+```python
+Memory.get_status(task_id: str | None = None) -> dict
+```
+
+After submitting a message, call `memory_object.get_status()` to read the server's `settled` flag, row counts, outstanding tasks and consolidation status. An empty search result alone cannot tell you whether ingestion has finished.
+
+To check one write, pass the raw `task_id` from `data.tasks[]` in the HTTP response to `POST /api/v1/messages`. The Python `add_message` method returns only the acknowledgement string. The task response includes `state` (`processing`, `completed` or `failed`), `raw` and, when present, `extract`. A failed task is returned as data. An API error such as an unknown task ID raises `RuntimeError`.
+
+```python
+status = memory_object.get_status()
+print(status["settled"], status["tasks"]["outstanding"])
+```
+
+---
+
 ### List messages of a memory
 
 ```python

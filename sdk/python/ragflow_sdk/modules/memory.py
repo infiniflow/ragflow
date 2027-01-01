@@ -82,6 +82,14 @@ class Memory(Base):
         self._refresh_from_response(res.get("data"))
         return self
 
+    def get_status(self, task_id: str | None = None) -> dict:
+        """Return ingestion status for this memory or one accepted raw write."""
+        params = {"task_id": task_id} if task_id is not None else None
+        res = self.get(f"/memories/{self.id}/status", params).json()
+        if res.get("code") != 0:
+            raise RuntimeError(res["message"])
+        return res["data"]
+
     def list_memory_messages(self, agent_id: str | list[str] | None = None, keywords: str | None = None, page: int = 1, page_size: int = 50):
         params = {"agent_id": agent_id, "keywords": keywords, "page": page, "page_size": page_size}
         res = self.get(f"/memories/{self.id}", params)

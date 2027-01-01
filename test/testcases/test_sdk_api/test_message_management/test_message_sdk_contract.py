@@ -171,6 +171,27 @@ def test_composite_message_requests(sdk, mock_api, operation, method, path, body
     assert_request(calls, method, path, body=body)
 
 
+@pytest.mark.parametrize(
+    "options,query,data",
+    [
+        ({}, {}, {"memory_id": "memory", "settled": False, "tasks": {"outstanding": 1}}),
+        ({"task_id": "write-1"}, {"task_id": ["write-1"]}, {"task_id": "write-1", "raw": "completed", "extract": "stored", "state": "processing"}),
+    ],
+)
+def test_memory_ingestion_status(sdk, mock_api, options, query, data):
+    calls = mock_api({"code": 0, "data": data})
+    memory = Memory(sdk, {"id": "memory"})
+
+    assert memory.get_status(**options) == data
+    assert_request(calls, "GET", "/memories/memory/status", query=query)
+
+
+def test_unknown_memory_task_reports_server_error(sdk, mock_api):
+    mock_api({"code": 404, "message": "Memory task not found."}, status=404)
+    with pytest.raises(RuntimeError, match="Memory task not found"):
+        Memory(sdk, {"id": "memory"}).get_status(task_id="missing")
+
+
 def invoke(sdk, operation):
     memory = Memory(sdk, {"id": "memory"})
     if operation == "add":
