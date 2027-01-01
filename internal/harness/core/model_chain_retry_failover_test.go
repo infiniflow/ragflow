@@ -308,8 +308,7 @@ func TestBuildModelWrapperChain_RetryThenFailover_Integration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("wrapped chain: %v", err)
 	}
-	// BuildModelWrapperChain puts failover around base (not retry wrapper),
-	// so m1 retries exhaust then m2 (as failover) is tried
+	// BuildModelWrapperChain wraps each failover candidate with retry and event sender.
 	_ = resp
 	t.Log("wrapper chain integration completed")
 }

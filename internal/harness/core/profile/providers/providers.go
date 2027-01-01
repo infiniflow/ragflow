@@ -32,6 +32,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"ragflow/internal/harness/core"
@@ -134,6 +135,7 @@ type anthropicModel struct {
 	temperature float64
 	maxTokens   int
 	client      httpClient
+	mu          sync.RWMutex
 	tools       []*schema.ToolInfo
 }
 
@@ -204,7 +206,10 @@ func (m *anthropicModel) Stream(ctx context.Context, msgs []*schema.Message, opt
 }
 
 func (m *anthropicModel) BindTools(tools []*schema.ToolInfo) error {
-	m.tools = tools
+	copied := append([]*schema.ToolInfo(nil), tools...)
+	m.mu.Lock()
+	m.tools = copied
+	m.mu.Unlock()
 	return nil
 }
 
@@ -254,7 +259,10 @@ func (m *anthropicModel) buildRequest(msgs []*schema.Message) *anthropicRequest 
 	}
 
 	// Populate tools.
-	for _, t := range m.tools {
+	m.mu.RLock()
+	tools := m.tools
+	m.mu.RUnlock()
+	for _, t := range tools {
 		req.Tools = append(req.Tools, anthropicToolDef{
 			Name:        t.Name,
 			Description: t.Description,

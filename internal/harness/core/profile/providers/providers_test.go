@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 
 	"ragflow/internal/harness/core"
@@ -135,6 +136,67 @@ func TestAnthropicModel_ToolCalls(t *testing.T) {
 		t.Errorf("expected web_search, got %s", msg.ToolCalls[0].Function.Name)
 	}
 	t.Logf("tool call: %s -> %s", msg.ToolCalls[0].Function.Name, msg.ToolCalls[0].Function.Arguments)
+}
+
+func TestAnthropicModel_ConcurrentBindToolsAndGenerate(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		resp := map[string]any{
+			"content":     []map[string]any{{"type": "text", "text": "ok"}},
+			"stop_reason": "end_turn",
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(resp)
+	}))
+	defer server.Close()
+
+	m := newAnthropicModel("claude-sonnet-4-6", map[string]any{
+		"api_key":  "key",
+		"api_base": server.URL,
+	})
+
+	tools := []*schema.ToolInfo{{Name: "search", Description: "search tool"}}
+	if err := m.BindTools(tools); err != nil {
+		t.Fatalf("BindTools: %v", err)
+	}
+	// Mutating caller slice after BindTools must not affect bound tools.
+	tools[0] = &schema.ToolInfo{Name: "mutated", Description: "bad"}
+	if got := m.buildRequest([]*schema.Message{schema.UserMessage("hi")}).Tools; len(got) != 1 || got[0].Name != "search" {
+		t.Fatalf("request tools = %+v, want [{Name:search}]", got)
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 16)
+	for i := 0; i < 8; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 5; j++ {
+				if err := m.BindTools([]*schema.ToolInfo{{Name: "search", Description: "search tool"}}); err != nil {
+					errs <- err
+					return
+				}
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 5; j++ {
+				if _, err := m.Generate(t.Context(), []*schema.Message{schema.UserMessage("hi")}); err != nil {
+					errs <- err
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent error: %v", err)
+	}
 }
 
 // ---- OpenAI provider tests ----
