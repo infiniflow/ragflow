@@ -777,59 +777,57 @@ type remoteEntry struct {
 // the list of files as {name, content_b64, mime_type, size}.
 // Enforces the same limits the local provider does.
 func (p *SSHProvider) collectArtifacts(ctx context.Context, client *ssh.Client, root string) ([]map[string]any, error) {
-	entries, err := p.remoteListDir(ctx, client, root)
-	if err != nil {
+	var out []map[string]any
+	if err := p.collectArtifactsInto(ctx, client, root, "", &out); err != nil {
 		return nil, err
 	}
-	var out []map[string]any
+	return out, nil
+}
+
+// collectArtifactsInto adds the files under dir to out, named relative to the
+// artifacts root (rel is dir's path below it), so a/chart.csv and b/chart.csv
+// stay distinct. out is shared by the whole walk, so maxArtifacts bounds the
+// total and is checked before each file is read.
+func (p *SSHProvider) collectArtifactsInto(ctx context.Context, client *ssh.Client, dir, rel string, out *[]map[string]any) error {
+	entries, err := p.remoteListDir(ctx, client, dir)
+	if err != nil {
+		return err
+	}
 	for _, e := range entries {
-		remote := path.Join(root, e.Name)
+		remote := path.Join(dir, e.Name)
+		name := path.Join(rel, e.Name)
 		// Mode bits: S_ISDIR = 0o040000, S_ISREG = 0o100000.
 		if e.Mode&0o170000 == 0o040000 {
-			sub, err := p.collectArtifacts(ctx, client, remote)
-			if err != nil {
-				return nil, err
+			if err := p.collectArtifactsInto(ctx, client, remote, name, out); err != nil {
+				return err
 			}
-			out = append(out, prefixArtifactNames(e.Name, sub)...)
 			continue
 		}
 		if e.Mode&0o170000 != 0o100000 {
-			return nil, fmt.Errorf("unsupported artifact entry: %s", e.Name)
+			return fmt.Errorf("unsupported artifact entry: %s", name)
 		}
-		if len(out) >= p.maxArtifacts {
-			return nil, fmt.Errorf("ssh execution produced more than %d artifacts", p.maxArtifacts)
+		if len(*out) >= p.maxArtifacts {
+			return fmt.Errorf("ssh execution produced more than %d artifacts", p.maxArtifacts)
 		}
 		if e.Size > int64(p.maxArtifactBytes) {
-			return nil, fmt.Errorf("artifact exceeds %d bytes: %s", p.maxArtifactBytes, e.Name)
+			return fmt.Errorf("artifact exceeds %d bytes: %s", p.maxArtifactBytes, name)
 		}
 		ext := strings.ToLower(path.Ext(e.Name))
 		if _, ok := allowedArtifactExts[ext]; !ok {
-			return nil, fmt.Errorf("unsupported artifact type: %s", e.Name)
+			return fmt.Errorf("unsupported artifact type: %s", name)
 		}
 		body, err := p.remoteReadFile(ctx, client, remote)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		out = append(out, map[string]any{
-			"name":        e.Name,
+		*out = append(*out, map[string]any{
+			"name":        name,
 			"content_b64": base64.StdEncoding.EncodeToString([]byte(body)),
 			"mime_type":   mime.TypeByExtension(ext),
 			"size":        e.Size,
 		})
 	}
-	return out, nil
-}
-
-// prefixArtifactNames keeps artifact names relative to the artifacts root:
-// a nested listing names its files relative to its own directory, so
-// a/chart.csv and b/chart.csv would otherwise both come back as chart.csv.
-func prefixArtifactNames(dir string, artifacts []map[string]any) []map[string]any {
-	for _, a := range artifacts {
-		if name, ok := a["name"].(string); ok {
-			a["name"] = path.Join(dir, name)
-		}
-	}
-	return artifacts
+	return nil
 }
 
 // shq single-quotes a string for POSIX shell inclusion. Embedded

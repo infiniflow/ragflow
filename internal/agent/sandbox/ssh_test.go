@@ -27,8 +27,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -565,15 +567,63 @@ func TestParseRemoteEntriesReadsFileType(t *testing.T) {
 	}
 }
 
-// TestPrefixArtifactNamesKeepsNestedPaths: files in different artifact
-// subdirectories must keep distinct, root-relative names.
-func TestPrefixArtifactNamesKeepsNestedPaths(t *testing.T) {
-	got := prefixArtifactNames("a", []map[string]any{{"name": "chart.csv"}, {"name": "deep/x.png"}})
-	if got[0]["name"] != "a/chart.csv" || got[1]["name"] != "a/deep/x.png" {
-		t.Fatalf("names = %v, %v", got[0]["name"], got[1]["name"])
+// sshArtifactTree serves find and cat for a fake remote artifacts tree and
+// counts the files read.
+func sshArtifactTree(t *testing.T, dirs map[string][]string, reads *atomic.Int32) *ssh.Client {
+	t.Helper()
+	quoted := regexp.MustCompile(`^(find|cat) '([^']*)'`)
+	return newSSHExecTestClient(t, func(command string, stdio io.Reader) error {
+		w := stdio.(io.Writer)
+		m := quoted.FindStringSubmatch(command)
+		if m == nil {
+			return fmt.Errorf("unexpected command %q", command)
+		}
+		if m[1] == "cat" {
+			reads.Add(1)
+			_, err := io.WriteString(w, "x")
+			return err
+		}
+		for _, entry := range dirs[m[2]] {
+			kind := "f"
+			if strings.HasSuffix(entry, "/") {
+				kind, entry = "d", strings.TrimSuffix(entry, "/")
+			}
+			fmt.Fprintf(w, "%s/%s\t1\t%s\n", m[2], entry, kind)
+		}
+		return nil
+	})
+}
+
+// TestSSHCollectArtifactsNestedNamesAndLimit: files in different
+// subdirectories keep distinct, root-relative names, and maxArtifacts bounds
+// the whole tree, not each directory, before any extra file is read.
+func TestSSHCollectArtifactsNestedNamesAndLimit(t *testing.T) {
+	dirs := map[string][]string{
+		"/art":        {"a/", "b/"},
+		"/art/a":      {"chart.csv", "deep/"},
+		"/art/a/deep": {"x.png"},
+		"/art/b":      {"chart.csv"},
 	}
-	nested := prefixArtifactNames("b", prefixArtifactNames("c", []map[string]any{{"name": "chart.csv"}}))
-	if nested[0]["name"] != "b/c/chart.csv" {
-		t.Fatalf("nested name = %v, want b/c/chart.csv", nested[0]["name"])
+	var reads atomic.Int32
+	p := &SSHProvider{timeout: 5, maxOutputBytes: 1 << 20, maxArtifactBytes: 1 << 20, maxArtifacts: 3}
+	got, err := p.collectArtifacts(t.Context(), sshArtifactTree(t, dirs, &reads), "/art")
+	if err != nil {
+		t.Fatalf("collectArtifacts: %v", err)
+	}
+	var names []string
+	for _, a := range got {
+		names = append(names, a["name"].(string))
+	}
+	if want := "a/chart.csv,a/deep/x.png,b/chart.csv"; strings.Join(names, ",") != want {
+		t.Fatalf("names = %v, want %s", names, want)
+	}
+
+	reads.Store(0)
+	p.maxArtifacts = 2
+	if got, err := p.collectArtifacts(t.Context(), sshArtifactTree(t, dirs, &reads), "/art"); err == nil {
+		t.Fatalf("collectArtifacts returned %d artifacts with maxArtifacts 2, want an error", len(got))
+	}
+	if n := reads.Load(); n > 2 {
+		t.Fatalf("read %d files with maxArtifacts 2", n)
 	}
 }
