@@ -2859,6 +2859,55 @@ func TestSharePointUnscopedCheckpointStartsFresh(t *testing.T) {
 	}
 }
 
+func TestPromotedFullScanDiscardsIncrementalCheckpoint(t *testing.T) {
+	ctx := t.Context()
+	store, runner, task := newCheckpointMigrationFixture(entity.Connector{ID: "conn", Source: "notion", ConfigRevision: 1})
+	fromBeginning := "1"
+	task.Task.FromBeginning = &fromBeginning
+
+	oldStart := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+	oldEnd := oldStart.Add(time.Hour)
+	old := syncerconnector.SyncCheckpointState{
+		Version:        1,
+		TaskID:         "task",
+		ConnectorID:    "conn",
+		ConfigRevision: 1,
+		KBID:           "kb",
+		WindowStart:    &oldStart,
+		WindowEnd:      oldEnd,
+		NextCommitSeq:  4,
+		Added:          3,
+		RestartCount:   1,
+		Checkpoint:     &syncerconnector.SyncCheckpoint{SourceID: "inc-anchor", Cursor: "inc-cursor"},
+	}
+	if err := store.SaveSyncCheckpoint(ctx, "task", old); err != nil {
+		t.Fatal(err)
+	}
+
+	newEnd := time.Now().UTC().Truncate(time.Second)
+	got, err := runner.prepareCheckpoint(ctx, task, nil, newEnd)
+	if err != nil {
+		t.Fatalf("prepareCheckpoint failed: %v", err)
+	}
+	if got.WindowStart != nil || !got.WindowEnd.Equal(newEnd) || got.Checkpoint != nil || got.Added != 0 || got.NextCommitSeq != 1 || got.RestartCount != 0 {
+		t.Fatalf("expected fresh full-scan checkpoint, got %+v", got)
+	}
+
+	// A subsequent retry of the full scan itself (WindowStart == nil) still resumes.
+	got.Checkpoint = &syncerconnector.SyncCheckpoint{SourceID: "full-anchor", Cursor: "full-cursor"}
+	got.Added = 5
+	if err := store.SaveSyncCheckpoint(ctx, "task", got); err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := runner.prepareCheckpoint(ctx, task, nil, newEnd.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("prepareCheckpoint resume failed: %v", err)
+	}
+	if resumed.WindowStart != nil || !resumed.WindowEnd.Equal(newEnd) || resumed.Checkpoint == nil || resumed.Checkpoint.Cursor != "full-cursor" || resumed.Added != 5 {
+		t.Fatalf("expected full-scan checkpoint to resume, got %+v", resumed)
+	}
+}
+
 func TestOutlookReceiptOnlyCheckpointMigration(t *testing.T) {
 	store, runner, task := newCheckpointMigrationFixture(entity.Connector{ID: "mail", Source: "outlook", ConfigRevision: 2})
 	start := time.Now().UTC().Truncate(time.Second)

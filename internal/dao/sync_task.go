@@ -21,6 +21,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
+
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"sort"
@@ -153,16 +155,26 @@ func (t ScheduledSyncTask) Cursor() ScheduledSyncTaskCursor {
 	return ScheduledSyncTaskCursor{UpdateTime: updateTime, ID: t.ID}
 }
 
-// ListScheduledTasks returns one page of scheduled tasks with connector scheduling settings.
-func (d *SyncTaskDAO) ListScheduledTasks(ctx context.Context, limit int, cursor *ScheduledSyncTaskCursor) ([]ScheduledSyncTask, error) {
-	var rows []dueSyncTaskRow
-	query := d.db.WithContext(ctx).
+// scheduledTasksQuery builds the shared eligibility query for scheduled tasks.
+// The connector status is deliberately not required to be SCHEDULE: a sibling
+// task of the same connector can claim and mark the connector RUNNING before a
+// handoff lookup or startup scan reaches this scheduled row. Only a paused
+// (CANCEL) connector, a removed binding, or a removed dataset makes the row
+// ineligible.
+func (d *SyncTaskDAO) scheduledTasksQuery(ctx context.Context) *gorm.DB {
+	return d.db.WithContext(ctx).
 		Model(&entity.SyncLogs{}).
 		Select("sync_logs.*, connector.refresh_freq AS connector_refresh_freq, connector.prune_freq AS connector_prune_freq, connector.config AS connector_config, connector.source AS connector_source").
 		Joins("JOIN connector ON sync_logs.connector_id = connector.id").
 		Joins("JOIN connector2kb ON sync_logs.connector_id = connector2kb.connector_id AND sync_logs.kb_id = connector2kb.kb_id").
 		Joins("JOIN knowledgebase ON sync_logs.kb_id = knowledgebase.id").
-		Where("sync_logs.status = ? AND connector.status = ? AND sync_logs.task_type IN ?", SyncStatusSchedule, SyncStatusSchedule, []string{TaskTypeSync, TaskTypePrune})
+		Where("sync_logs.status = ? AND connector.status <> ? AND sync_logs.task_type IN ?", SyncStatusSchedule, SyncStatusCancel, []string{TaskTypeSync, TaskTypePrune})
+}
+
+// ListScheduledTasks returns one page of scheduled tasks with connector scheduling settings.
+func (d *SyncTaskDAO) ListScheduledTasks(ctx context.Context, limit int, cursor *ScheduledSyncTaskCursor) ([]ScheduledSyncTask, error) {
+	var rows []dueSyncTaskRow
+	query := d.scheduledTasksQuery(ctx)
 	if cursor != nil {
 		query = query.Where("COALESCE(sync_logs.update_time, 0) < ? OR (COALESCE(sync_logs.update_time, 0) = ? AND sync_logs.id < ?)", cursor.UpdateTime, cursor.UpdateTime, cursor.ID)
 	}
@@ -188,13 +200,8 @@ func (d *SyncTaskDAO) ListScheduledTasks(ctx context.Context, limit int, cursor 
 // GetScheduledTask returns one scheduled task with connector scheduling settings.
 func (d *SyncTaskDAO) GetScheduledTask(ctx context.Context, taskID string) (ScheduledSyncTask, error) {
 	var row dueSyncTaskRow
-	if err := d.db.WithContext(ctx).
-		Model(&entity.SyncLogs{}).
-		Select("sync_logs.*, connector.refresh_freq AS connector_refresh_freq, connector.prune_freq AS connector_prune_freq, connector.config AS connector_config, connector.source AS connector_source").
-		Joins("JOIN connector ON sync_logs.connector_id = connector.id").
-		Joins("JOIN connector2kb ON sync_logs.connector_id = connector2kb.connector_id AND sync_logs.kb_id = connector2kb.kb_id").
-		Joins("JOIN knowledgebase ON sync_logs.kb_id = knowledgebase.id").
-		Where("sync_logs.id = ? AND sync_logs.status = ? AND connector.status = ? AND sync_logs.task_type IN ?", taskID, SyncStatusSchedule, SyncStatusSchedule, []string{TaskTypeSync, TaskTypePrune}).
+	if err := d.scheduledTasksQuery(ctx).
+		Where("sync_logs.id = ?", taskID).
 		First(&row).Error; err != nil {
 		return ScheduledSyncTask{}, err
 	}
@@ -469,12 +476,19 @@ func settleConnectorStatus(ctx context.Context, tx *gorm.DB, connectorID, termin
 // class-scoped retry counter resets whenever the class changes, so failures of
 // one class never consume another class's retry budget. ErrorCount is kept as
 // the total failure count for diagnostics.
-func (d *SyncTaskDAO) HandleTransientFailure(ctx context.Context, taskID, connectorID, message, errorClass string, maxRetries int64) (int64, bool, error) {
+//
+// When the budget is exhausted the failed round stays FAIL in the sync history.
+// For a periodic binding that is still enabled, the next round is created in
+// the same transaction from the failed round's own window, and its ID is
+// returned so the worker can hand it to the scheduler.
+func (d *SyncTaskDAO) HandleTransientFailure(ctx context.Context, taskID, connectorID, message, errorClass string, maxRetries int64) (int64, bool, string, error) {
 	var attempts int64
 	var failed bool
+	var nextTaskID string
 	err := RetryWrite(ctx, func() error {
 		attempts = 0
 		failed = false
+		nextTaskID = ""
 		return d.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			if err := lockSyncTaskRowForWrite(tx, taskID); err != nil {
 				return err
@@ -518,10 +532,103 @@ func (d *SyncTaskDAO) HandleTransientFailure(ctx context.Context, taskID, connec
 				return err
 			}
 
-			return settleConnectorStatus(ctx, tx, connectorID, connectorStatus)
+			// A paused connector is latched CANCEL; settling or chaining a round
+			// must not lift that latch, so read it before settlement.
+			paused := false
+			if failed {
+				lock := tx.WithContext(ctx)
+				if tx.Dialector.Name() != "sqlite" {
+					lock = lock.Clauses(clause.Locking{Strength: "UPDATE"})
+				}
+				var connector entity.Connector
+				if err := lock.Select("status").Where("id = ?", task.ConnectorID).
+					Take(&connector).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+					return err
+				}
+				paused = connector.Status == SyncStatusCancel
+			}
+			if !paused {
+				if err := settleConnectorStatus(ctx, tx, connectorID, connectorStatus); err != nil {
+					return err
+				}
+			}
+			if !failed || paused {
+				return nil
+			}
+			var err error
+			nextTaskID, err = scheduleNextPeriodicRoundAfterFailure(ctx, tx, task)
+			return err
 		})
 	})
-	return attempts, failed, err
+	return attempts, failed, nextTaskID, err
+}
+
+// scheduleNextPeriodicRoundAfterFailure creates the next scheduled round for a
+// periodic sync/prune binding whose round just exhausted its retries, so a
+// temporary source outage does not stop periodic sync for good.
+//
+// The next round reuses the failed round's window (from_beginning and
+// poll_range_start): partial ingestion in the failed round must not skip
+// source records that were never committed. It returns "" when the binding is
+// not periodic, is paused (connector CANCEL), or was removed.
+func scheduleNextPeriodicRoundAfterFailure(ctx context.Context, tx *gorm.DB, task entity.SyncLogs) (string, error) {
+	var connector entity.Connector
+	lock := tx.WithContext(ctx)
+	if tx.Dialector.Name() != "sqlite" {
+		lock = lock.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	if err := lock.Select("id", "status", "source", "config", "refresh_freq", "prune_freq").
+		Where("id = ?", task.ConnectorID).Take(&connector).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", nil
+		}
+		return "", err
+	}
+	if connector.Status == SyncStatusCancel {
+		return "", nil
+	}
+	switch task.TaskType {
+	case TaskTypeSync:
+		if connector.RefreshFreq <= 0 {
+			return "", nil
+		}
+	case TaskTypePrune:
+		if connector.PruneFreq <= 0 || !SyncDeletedFilesEnabled(connector.Source, connector.Config) {
+			return "", nil
+		}
+	default:
+		return "", nil
+	}
+
+	var binding entity.Connector2Kb
+	if err := tx.WithContext(ctx).Select("id").
+		Where("connector_id = ? AND kb_id = ?", task.ConnectorID, task.KbID).
+		Take(&binding).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", nil
+		}
+		return "", err
+	}
+	var knowledgebase entity.Knowledgebase
+	if err := tx.WithContext(ctx).Select("id").Where("id = ?", task.KbID).
+		Take(&knowledgebase).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", nil
+		}
+		return "", err
+	}
+
+	var pollRangeStart *time.Time
+	if task.PollRangeStart != nil {
+		start := task.PollRangeStart.Time()
+		pollRangeStart = &start
+	}
+	fromBeginning := task.FromBeginning != nil && strings.TrimSpace(*task.FromBeginning) == "1"
+	nextTaskID, err := createScheduledTask(ctx, tx, task.ConnectorID, task.KbID, task.TaskType, fromBeginning, pollRangeStart, task.PollScope, task.FetchRetrySet, task.TotalDocsIndexed, true)
+	if err != nil {
+		return "", err
+	}
+	return nextTaskID, nil
 }
 
 // CompleteSyncTask marks SYNC done and creates the next schedule task. The
@@ -585,7 +692,7 @@ func (d *SyncTaskDAO) CompleteSyncTask(ctx context.Context, taskContext SyncTask
 				return err
 			}
 
-			nextTaskID, err = createScheduledTask(ctx, tx, taskContext.Connector.ID, taskContext.Knowledgebase.ID, TaskTypeSync, false, &pollRangeEnd, taskContext.Task.PollScope, mergedRetrySet, taskContext.Task.TotalDocsIndexed+totalDocs)
+			nextTaskID, err = createScheduledTask(ctx, tx, taskContext.Connector.ID, taskContext.Knowledgebase.ID, TaskTypeSync, false, &pollRangeEnd, taskContext.Task.PollScope, mergedRetrySet, taskContext.Task.TotalDocsIndexed+totalDocs, false)
 			return err
 		})
 	})
@@ -694,7 +801,7 @@ func (d *SyncTaskDAO) CompletePruneTask(ctx context.Context, taskContext SyncTas
 				return nil
 			}
 			var err error
-			nextTaskID, err = createScheduledTask(ctx, tx, taskContext.Connector.ID, taskContext.Knowledgebase.ID, TaskTypePrune, false, nil, "", "", taskContext.Task.TotalDocsIndexed)
+			nextTaskID, err = createScheduledTask(ctx, tx, taskContext.Connector.ID, taskContext.Knowledgebase.ID, TaskTypePrune, false, nil, "", "", taskContext.Task.TotalDocsIndexed, false)
 			return err
 		})
 	})
@@ -764,7 +871,7 @@ func (d *SyncTaskDAO) RecoverRunning(ctx context.Context) (int64, error) {
 }
 
 // createScheduledTask creates the next scheduled task row in sync_logs.
-func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, taskType string, fromBeginning bool, pollRangeStart *time.Time, pollScope, fetchRetrySet string, totalDocsIndexed int64) (string, error) {
+func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, taskType string, fromBeginning bool, pollRangeStart *time.Time, pollScope, fetchRetrySet string, totalDocsIndexed int64, preserveExistingRetries bool) (string, error) {
 	var existing entity.SyncLogs
 	err := tx.WithContext(ctx).
 		Where("connector_id = ? AND kb_id = ? AND task_type = ? AND status = ?", connectorID, kbID, taskType, SyncStatusSchedule).
@@ -789,12 +896,29 @@ func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, ta
 		}
 		// The scheduled row is reused, so it must carry this run's retry set:
 		// leaving the previous value would re-select documents that already
-		// succeeded, and dropping the update would lose the new failures.
-		updates := map[string]any{"fetch_retry_set": fetchRetrySet}
+		// succeeded, and dropping the update would lose the new failures. When
+		// an exhausted failure reuses a newer scheduled row, it resolved none
+		// of that row's pending retries, so merge both retry sets under the
+		// scheduled-row lock.
+		nextRetrySet := fetchRetrySet
+		if preserveExistingRetries {
+			var mergeErr error
+			nextRetrySet, mergeErr = mergePendingFetchRetrySet(fetchRetrySet, existing.FetchRetrySet, nil)
+			if mergeErr != nil {
+				return "", mergeErr
+			}
+		}
+		updates := map[string]any{"fetch_retry_set": nextRetrySet}
 		// A prune following this completion can invalidate the older selection's
 		// lower bound, even if the user restores that selection before the next run.
 		if existing.PollScope != pollScope {
 			updates["poll_scope"] = ""
+			updates["poll_range_start"] = nil
+		}
+		// An exhausted full scan hands its full-scan request to a reused
+		// incremental sibling so older uncommitted records are not skipped.
+		if preserveExistingRetries && fromBeginning {
+			updates["from_beginning"] = "1"
 			updates["poll_range_start"] = nil
 		}
 		if updateErr := tx.WithContext(ctx).Model(&entity.SyncLogs{}).

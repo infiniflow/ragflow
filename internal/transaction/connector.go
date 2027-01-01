@@ -92,10 +92,14 @@ func RemoveDatasetConnector(ctx context.Context, db *gorm.DB, kbID, connectorID 
 }
 
 func unlinkDatasetConnectorTx(ctx context.Context, tx *gorm.DB, kbID, connectorID string) error {
-	if err := dao.NewConnectorDAO().DeleteBinding(ctx, tx, kbID, connectorID); err != nil {
+	// Cancel the binding's active sync_logs rows before deleting the
+	// connector2kb row. Failure handling and completion lock the task row
+	// before createScheduledTask locks the binding, so deleting the binding
+	// first would let unbind and those paths wait on each other and deadlock.
+	if err := dao.NewConnectorDAO().CancelConnectorTasks(ctx, tx, connectorID, kbID); err != nil {
 		return err
 	}
-	return dao.NewConnectorDAO().CancelConnectorTasks(ctx, tx, connectorID, kbID)
+	return dao.NewConnectorDAO().DeleteBinding(ctx, tx, kbID, connectorID)
 }
 
 // linkDatasetConnectorTx adds or updates one binding. It is shared by the full

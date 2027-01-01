@@ -110,7 +110,7 @@ func TestHandleTransientFailureExhaustionKeepsSiblingDiscoverable(t *testing.T) 
 	settleTaskRunning(t, db, "task-1", "conn-1")
 
 	taskDAO := dao.NewSyncTaskDAO(db)
-	_, failed, err := taskDAO.HandleTransientFailure(t.Context(), "task-1", "conn-1", "boom", "transient", 1)
+	_, failed, _, err := taskDAO.HandleTransientFailure(t.Context(), "task-1", "conn-1", "boom", "transient", 1)
 	if err != nil {
 		t.Fatalf("handle transient failure: %v", err)
 	}
