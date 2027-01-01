@@ -82,6 +82,10 @@ func (s *SkillsShSource) TrustLevel(identifier string) string {
 	return "community"
 }
 
+func hasSkillManifest(files map[string][]byte) bool {
+	return skillManifestPath(files) != ""
+}
+
 // Fetch retrieves a skill from skills.sh
 func (s *SkillsShSource) Fetch(identifier string) (*SkillBundle, error) {
 	canonical := s.normalizeIdentifier(identifier)
@@ -97,8 +101,7 @@ func (s *SkillsShSource) Fetch(identifier string) (*SkillBundle, error) {
 	for _, candidate := range s.candidateIdentifiers(canonical) {
 		bundle, err := s.github.Fetch(candidate)
 		if err == nil && bundle != nil {
-			// Validate SKILL.md exists
-			if _, ok := bundle.Files["SKILL.md"]; !ok {
+			if !hasSkillManifest(bundle.Files) {
 				continue
 			}
 			// Update bundle with skills.sh info
@@ -117,8 +120,7 @@ func (s *SkillsShSource) Fetch(identifier string) (*SkillBundle, error) {
 	if err == nil && resolved != "" {
 		bundle, err := s.github.Fetch(resolved)
 		if err == nil && bundle != nil {
-			// Validate SKILL.md exists
-			if _, ok := bundle.Files["SKILL.md"]; !ok {
+			if !hasSkillManifest(bundle.Files) {
 				return nil, fmt.Errorf("skill missing required SKILL.md file")
 			}
 			bundle.Source = "skills-sh"

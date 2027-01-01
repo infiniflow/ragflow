@@ -24,6 +24,8 @@ import (
 	"net/http"
 	"path"
 	"strings"
+
+	"ragflow/internal/cli/utils"
 )
 
 // GitHubSource handles GitHub repository skills
@@ -53,6 +55,26 @@ func (s *GitHubSource) TrustLevel(identifier string) string {
 	return "community"
 }
 
+// Prefer the root manifest, or a single wrapped skill. Multiple nested
+// manifests can represent different skills in the same repository.
+func skillManifestPath(files map[string][]byte) string {
+	var nested string
+	count := 0
+	for name := range files {
+		if strings.EqualFold(name, "SKILL.md") {
+			return name
+		}
+		if strings.EqualFold(path.Base(name), "SKILL.md") && !utils.IsMacJunkPath(name) {
+			nested = name
+			count++
+		}
+	}
+	if count == 1 {
+		return nested
+	}
+	return ""
+}
+
 // Fetch retrieves a skill from GitHub
 func (s *GitHubSource) Fetch(identifier string) (*SkillBundle, error) {
 	owner, repo, pathStr, err := parseGitHubURL(identifier)
@@ -65,26 +87,21 @@ func (s *GitHubSource) Fetch(identifier string) (*SkillBundle, error) {
 		pathStr = "."
 	}
 
-	// Try to get SKILL.md first to determine skill name
+	files, err := s.fetchDirectoryContents(owner, repo, pathStr)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch directory contents: %w", err)
+	}
+
+	// Read the same file that will be installed, including its original casing.
 	skillName := repo
 	meta := &SkillMetadata{Version: "1.0.0"}
-
-	skillMdContent, err := s.fetchFileContent(owner, repo, path.Join(pathStr, "SKILL.md"))
-	if err == nil {
-		parsedMeta, parseErr := parseSkillFrontmatter(skillMdContent)
-		if parseErr == nil {
-			meta = parsedMeta
+	if manifest := skillManifestPath(files); manifest != "" {
+		if parsed, err := parseSkillFrontmatter(string(files[manifest])); err == nil {
+			meta = parsed
 			if meta.Name != "" {
 				skillName = meta.Name
 			}
 		}
-		// If parsing fails, use default meta and skillName
-	}
-
-	// Fetch all files in the directory
-	files, err := s.fetchDirectoryContents(owner, repo, pathStr)
-	if err != nil {
-		return nil, fmt.Errorf("failed to fetch directory contents: %w", err)
 	}
 
 	return &SkillBundle{
@@ -209,7 +226,7 @@ func (s *GitHubSource) fetchDirectoryContents(owner, repo, dirPath string) (map[
 		if strings.HasPrefix(item.Name, ".") {
 			continue
 		}
-		if item.Name == "node_modules" || item.Name == "__pycache__" {
+		if strings.EqualFold(item.Name, "node_modules") || item.Name == "__pycache__" {
 			continue
 		}
 
@@ -232,11 +249,7 @@ func (s *GitHubSource) fetchDirectoryContents(owner, repo, dirPath string) (map[
 				continue
 			}
 			for subPath, content := range subFiles {
-				relPath := subPath
-				if dirPath != "" && dirPath != "." {
-					relPath = strings.TrimPrefix(subPath, dirPath+"/")
-				}
-				files[relPath] = content
+				files[path.Join(item.Name, subPath)] = content
 			}
 		}
 	}

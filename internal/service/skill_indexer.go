@@ -21,7 +21,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"path/filepath"
+	"slices"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -35,6 +37,7 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	"gopkg.in/yaml.v3"
 )
 
 // SkillVersionInfo represents a skill version in the file system
@@ -542,7 +545,9 @@ func (s *SkillIndexerService) getSkillsFromFileSystem(ctx context.Context, tenan
 	common.Info(fmt.Sprintf("getSkillsFromFileSystem: found %d skill folders in space %s", len(skillFolders), spaceID))
 
 	for _, skillFolder := range skillFolders {
-		if skillFolder.Type != "folder" {
+		// Forced CLI installs stage a replacement and backup under temporary
+		// sibling names. Neither should be published by a concurrent rebuild.
+		if skillFolder.Type != "folder" || strings.HasPrefix(skillFolder.Name, ".ragflow-install-") {
 			continue
 		}
 
@@ -619,43 +624,54 @@ func (s *SkillIndexerService) findLatestVersion(versions []*entity.File) *entity
 
 // getSkillContentFromFolder reads skill content from the version folder
 func (s *SkillIndexerService) getSkillContentFromFolder(ctx context.Context, tenantID string, skillFolder, versionFolder *entity.File, spaceID string) (*SkillInfo, error) {
-	// Get all files in the version folder
-	files, err := s.fileDAO.ListByParentID(ctx, dao.DB, versionFolder.ID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list files in version folder: %w", err)
-	}
-
 	var contentBuilder strings.Builder
 	var skillMdContent string
-
-	for _, file := range files {
-		if file.Type == "folder" {
-			continue
+	seen := make(map[string]bool)
+	var walk func(string, string) error
+	walk = func(folderID, prefix string) error {
+		if seen[folderID] {
+			return fmt.Errorf("cycle in skill folder at %q", prefix)
 		}
-
-		// Check if it's a text file
-		if !isTextFileForSkill(file.Name) {
-			continue
-		}
-
-		// Get file content (this might need to be implemented based on your storage system)
-		fileContent, err := s.getFileContent(ctx, tenantID, file)
+		seen[folderID] = true
+		files, err := s.fileDAO.ListByParentID(ctx, dao.DB, folderID)
 		if err != nil {
-			common.Warn(fmt.Sprintf("failed to get content for file %s: %v", file.Name, err))
-			continue
+			return fmt.Errorf("failed to list skill folder %q: %w", prefix, err)
 		}
-
-		if len(fileContent) == 0 {
-			continue
+		// Match the CLI's lexical walk and prefer the root manifest even
+		// when a nested example is encountered first.
+		slices.SortFunc(files, func(a, b *entity.File) int { return strings.Compare(a.Name, b.Name) })
+		for _, file := range files {
+			if file.TenantID != tenantID {
+				continue
+			}
+			rel := path.Join(prefix, file.Name)
+			if file.Type == "folder" {
+				if err := walk(file.ID, rel); err != nil {
+					return err
+				}
+				continue
+			}
+			if !isTextFileForSkill(file.Name) {
+				continue
+			}
+			content, err := s.getFileContent(ctx, tenantID, file)
+			if err != nil {
+				common.Warn(fmt.Sprintf("failed to get content for file %s: %v", rel, err))
+				continue
+			}
+			if len(content) == 0 {
+				continue
+			}
+			if strings.EqualFold(file.Name, "SKILL.md") && (prefix == "" || skillMdContent == "") {
+				skillMdContent = string(content)
+			}
+			fmt.Fprintf(&contentBuilder, "\n=== %s ===\n", rel)
+			contentBuilder.Write(content)
 		}
-
-		// Check if this is SKILL.md
-		if strings.ToLower(file.Name) == "skill.md" {
-			skillMdContent = string(fileContent)
-		}
-
-		contentBuilder.WriteString(fmt.Sprintf("\n=== %s ===\n", file.Name))
-		contentBuilder.Write(fileContent)
+		return nil
+	}
+	if err := walk(versionFolder.ID, ""); err != nil {
+		return nil, err
 	}
 
 	// Parse SKILL.md for metadata
@@ -770,27 +786,27 @@ func (s *SkillIndexerService) parseSkillMetadata(content, defaultName string) (n
 		return name, "", nil
 	}
 
-	// Parse frontmatter lines
-	for i := 1; i < endIndex; i++ {
-		line := lines[i]
-		if strings.HasPrefix(line, "name:") {
-			name = strings.TrimSpace(strings.TrimPrefix(line, "name:"))
-		} else if strings.HasPrefix(line, "description:") {
-			description = strings.TrimSpace(strings.TrimPrefix(line, "description:"))
-		} else if strings.HasPrefix(line, "tags:") {
-			// Parse tags array
-			tagsLine := strings.TrimSpace(strings.TrimPrefix(line, "tags:"))
-			if strings.HasPrefix(tagsLine, "[") && strings.HasSuffix(tagsLine, "]") {
-				// Array format: [tag1, tag2]
-				tagsStr := strings.Trim(tagsLine, "[]")
-				tags = strings.Split(tagsStr, ",")
-				for i, tag := range tags {
-					tags[i] = strings.TrimSpace(tag)
-				}
-			} else if tagsLine != "" {
-				// Single tag or dash list
-				tags = []string{tagsLine}
-			}
+	var meta struct {
+		Name        string    `yaml:"name"`
+		Description string    `yaml:"description"`
+		Tags        yaml.Node `yaml:"tags"`
+	}
+	if err := yaml.Unmarshal([]byte(strings.Join(lines[1:endIndex], "\n")), &meta); err != nil {
+		return defaultName, "", nil
+	}
+	if meta.Name != "" {
+		name = meta.Name
+	}
+	description = meta.Description
+	// Older manifests also allow a single tag instead of a YAML list.
+	switch meta.Tags.Kind {
+	case yaml.ScalarNode:
+		if meta.Tags.Tag != "!!null" && meta.Tags.Value != "" {
+			tags = []string{meta.Tags.Value}
+		}
+	case yaml.SequenceNode:
+		if err := meta.Tags.Decode(&tags); err != nil {
+			tags = nil
 		}
 	}
 
