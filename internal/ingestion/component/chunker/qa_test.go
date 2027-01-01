@@ -18,6 +18,8 @@ package chunker
 
 import (
 	"encoding/json"
+	goruntime "runtime"
+	"strings"
 	"testing"
 
 	"ragflow/internal/agent/runtime"
@@ -557,5 +559,44 @@ func TestQAChunkerPositionsRequireSpreadsheetIdentityAndFiveFields(t *testing.T)
 				t.Errorf("RowNum = %d, want %d", pairs[0].RowNum, tc.wantRowNum)
 			}
 		})
+	}
+}
+
+// TestQAContinuationRowsAllocateLinearly: rows that are not a Q/A pair are
+// appended to the previous answer. Growing the answer with += copied it for
+// every row, so a few thousand continuation lines allocated hundreds of MiB
+// and a large upload took quadratic time.
+func TestQAContinuationRowsAllocateLinearly(t *testing.T) {
+	const n = 5000
+	line := "a continuation line that carries no separator at all\n"
+	measure := func(f func()) uint64 {
+		var before, after goruntime.MemStats
+		goruntime.GC()
+		goruntime.ReadMemStats(&before)
+		f()
+		goruntime.ReadMemStats(&after)
+		return after.TotalAlloc - before.TotalAlloc
+	}
+	for _, head := range []string{"question,answer\n", "question\tanswer\n"} {
+		text := head + strings.Repeat(line, n)
+		var pairs []qaPair
+		if got := measure(func() { pairs = extractQAText(text) }); got > 32<<20 {
+			t.Fatalf("head %q: extractQAText allocated %d MiB for a %d KiB input", head, got>>20, len(text)>>10)
+		}
+		if len(pairs) != 1 || strings.Count(pairs[0].Answer, "continuation line") != n {
+			t.Fatalf("head %q: got %d pairs, want 1 holding all %d continuation lines", head, len(pairs), n)
+		}
+	}
+
+	rows := [][]string{{"q", "a"}}
+	for i := 0; i < n; i++ {
+		rows = append(rows, []string{"continuation", "row", "with three cells"})
+	}
+	var pairs []qaPair
+	if got := measure(func() { pairs = qaPairsFromRows(rows, ",", nil, false) }); got > 32<<20 {
+		t.Fatalf("qaPairsFromRows allocated %d MiB for %d continuation rows", got>>20, n)
+	}
+	if len(pairs) != 1 || !strings.HasPrefix(pairs[0].Answer, "a\ncontinuation,row,with three cells\n") || strings.Count(pairs[0].Answer, "\n") != n {
+		t.Fatalf("qaPairsFromRows: got %d pairs, answer prefix %q", len(pairs), pairs[0].Answer[:min(60, len(pairs[0].Answer))])
 	}
 }
