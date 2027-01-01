@@ -324,55 +324,6 @@ func (s *Service) getUserForMutation(ctx context.Context, identifier string) (*e
 	return user, nil
 }
 
-// DeleteUser delete user with cascade delete of all related data
-// Parameters:
-//   - identifier: user ID or email address to delete
-//
-// Returns:
-//   - *servicepkg.DeleteUserResult
-//   - error: error message
-func (s *Service) DeleteUser(ctx context.Context, identifier string) (*servicepkg.DeleteUserResult, error) {
-	user, err := s.getUserForMutation(ctx, identifier)
-	if err != nil {
-		return nil, err
-	}
-
-	// Check if user is active - cannot delete active users
-	if user.IsActive == "1" {
-		return nil, fmt.Errorf("user '%s' is active and can't be deleted. Please deactivate the user first", user.Email)
-	}
-
-	// Check if user is superuser - cannot delete admin accounts
-	if user.IsSuperuser != nil && *user.IsSuperuser {
-		return nil, fmt.Errorf("user '%s' is admin account and cannot be deleted", user.Email)
-	}
-
-	deletion := servicepkg.UserDeletionService{}
-	snapshot, result, err := deletion.DeleteTx(ctx, dao.DB, user)
-	if err != nil {
-		return nil, err
-	}
-	// dao.DB is a standalone handle: DeleteTx committed on return, so it is safe
-	// to clean up the external resources captured in the snapshot now.
-	warnings := deletion.CleanupUserExternal(ctx, snapshot)
-	if len(warnings) > 0 {
-		details := result.DeletedDetails
-		doneIndex := len(details)
-		for i, detail := range details {
-			if detail == "Delete done!" {
-				doneIndex = i
-				break
-			}
-		}
-		merged := make([]string, 0, len(details)+len(warnings))
-		merged = append(merged, details[:doneIndex]...)
-		merged = append(merged, warnings...)
-		merged = append(merged, details[doneIndex:]...)
-		result.DeletedDetails = merged
-	}
-	return result, nil
-}
-
 // ChangePassword change user password
 // Parameters:
 //   - actorID: ID of the administrator making the change

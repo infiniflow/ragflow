@@ -530,14 +530,6 @@ func checkSearchUpdatePermission(ctx context.Context, searchID string) error {
 	}, permission.OperationUpdate)
 }
 
-func deleteEvaluationsEE(context.Context, *gorm.DB, string, string, *DeleteUserResult) error {
-	return nil
-}
-
-func deleteFileCommitsEE(context.Context, *gorm.DB, string, []string, []string, *DeleteUserResult) error {
-	return nil
-}
-
 func ingestionMessageType(*entity.IngestionTask) string { return common.TaskTypeIngestionTask }
 
 func (s *IngestionTaskService) hasDatasetRunIdentity(context.Context, *entity.IngestionTask) (bool, error) {
@@ -553,7 +545,3 @@ func lockDatasetForDocumentIngestion(context.Context, *gorm.DB, string) error { 
 func CheckDatasetReembedding(context.Context, *gorm.DB, string) error { return nil }
 
 func RejectDatasetWriteDuringOwnershipTransfer(context.Context, *gorm.DB, string) error { return nil }
-
-func deleteUserBotExecutionAccessEE(context.Context, *gorm.DB, []string, []string, []string) error {
-	return nil
-}
