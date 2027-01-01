@@ -73,15 +73,43 @@ beforeAll(() => {
 });
 
 describe('EmbedDialog widget settings persistence', () => {
-  it('checks widget messages against the actual iframe origin', () => {
+  it('accepts widget messages only from the actual iframe origin', () => {
     renderAgentEmbedDialog({ initialWidgetSettings: { embedType: 'widget' } });
 
-    expect(
-      screen.getByText((content, element) =>
-        element?.tagName === 'PRE' &&
-        content.includes("if(e.origin!=='http://localhost:8080')return;"),
-      ),
-    ).toBeInTheDocument();
+    const snippet = screen.getByText((content, element) =>
+      element?.tagName === 'PRE' && content.includes('window.addEventListener'),
+    );
+    const script = snippet.textContent?.match(/<script>([\\s\\S]*?)<\\/script>/)?.[1];
+    expect(script).toBeDefined();
+
+    let messageHandler: ((event: MessageEvent) => void) | undefined;
+    const mockWindow = {
+      addEventListener: jest.fn((event: string, handler: (event: MessageEvent) => void) => {
+        if (event === 'message') messageHandler = handler;
+      }),
+    };
+    const mockIframe = { style: { cssText: '' } };
+    const mockDocument = {
+      getElementById: jest.fn(() => null),
+      createElement: jest.fn(() => mockIframe),
+      body: { appendChild: jest.fn() },
+    };
+
+    new Function('window', 'document', script!)(mockWindow, mockDocument);
+
+    expect(messageHandler).toBeDefined();
+    messageHandler!({
+      origin: 'http://localhost:9090',
+      data: { type: 'CREATE_CHAT_WINDOW', src: 'http://localhost:8080/chat' },
+    } as MessageEvent);
+    expect(mockDocument.body.appendChild).not.toHaveBeenCalled();
+
+    messageHandler!({
+      origin: 'http://localhost:8080',
+      data: { type: 'CREATE_CHAT_WINDOW', src: 'http://localhost:8080/chat' },
+    } as MessageEvent);
+    expect(mockDocument.createElement).toHaveBeenCalledWith('iframe');
+    expect(mockDocument.body.appendChild).toHaveBeenCalledWith(mockIframe);
   });
 
   it('saves the full dialog state including the Embed Setup fields', async () => {
