@@ -104,6 +104,58 @@ describe('useSpeech', () => {
     );
   });
 
+  it('keeps an in-flight MP3 read pausable when the message text updates', async () => {
+    mockRead.mockResolvedValueOnce(response('audio/mpeg'));
+    let finish!: () => void;
+    jest.mocked(SpeechPlayer.prototype.feedWithResponse).mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const { result, rerender } = renderHook((text) => useSpeech(text), {
+      initialProps: 'First',
+    });
+    await act(async () => {
+      void result.current.handleRead();
+    });
+    expect(SpeechPlayer.prototype.feedWithResponse).toHaveBeenCalledTimes(1);
+    const signal = mockRead.mock.calls[0][1];
+
+    rerender('First sentence');
+    expect(result.current.isPlaying).toBe(true);
+    expect(signal.aborted).toBe(false);
+
+    await act(() => result.current.handleRead());
+    finish();
+    expect(signal.aborted).toBe(true);
+    expect(SpeechPlayer.prototype.pause).toHaveBeenCalledTimes(1);
+    expect(result.current.isPlaying).toBe(false);
+    expect(mockRead).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a blocked WAV on the next click without synthesizing again', async () => {
+    mockRead.mockResolvedValueOnce(response('audio/wav'));
+    const play = jest.mocked(HTMLMediaElement.prototype.play);
+    play.mockRejectedValueOnce(new DOMException('Blocked', 'NotAllowedError'));
+    const { result, rerender } = renderHook((text) => useSpeech(text), {
+      initialProps: 'Hello',
+    });
+
+    await act(() => result.current.handleRead());
+    expect(result.current.isPlaying).toBe(false);
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+
+    await act(() => result.current.handleRead());
+    expect(result.current.isPlaying).toBe(true);
+    expect(mockRead).toHaveBeenCalledTimes(1);
+    expect(play).toHaveBeenCalledTimes(2);
+    expect(play.mock.contexts[1]).toBe(play.mock.contexts[0]);
+
+    rerender('Updated');
+    expect(result.current.isPlaying).toBe(false);
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:speech');
+  });
+
   it('cleans up after the browser rejects WAV playback', async () => {
     mockRead.mockResolvedValueOnce(response('audio/wav'));
     jest

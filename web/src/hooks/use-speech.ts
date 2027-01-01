@@ -24,7 +24,7 @@ export const useSpeech = (content: string, audioBinary?: string) => {
   const { read } = useSpeechWithSse();
   const player = useRef<Promise<SpeechPlayer>>();
   const wav = useRef<HTMLAudioElement>();
-  const pending = useRef<AbortController>();
+  const pending = useRef<{ controller: AbortController; streaming: boolean }>();
   const [isPlaying, setIsPlaying] = useState(false);
 
   const getPlayer = useCallback(() => {
@@ -47,7 +47,7 @@ export const useSpeech = (content: string, audioBinary?: string) => {
   const stopRead = useCallback(() => {
     const audio = wav.current;
     if (!pending.current && !audio) return;
-    pending.current?.abort();
+    pending.current?.controller.abort();
     pending.current = undefined;
     if (audio) {
       wav.current = undefined;
@@ -58,12 +58,18 @@ export const useSpeech = (content: string, audioBinary?: string) => {
     setIsPlaying(false);
   }, []);
 
-  useEffect(() => stopRead, [content, stopRead]);
+  useEffect(() => stopRead, [stopRead]);
+
+  useEffect(() => {
+    // Text can grow while the player is still buffering a read-aloud response.
+    // Keep the stream and its pause control together until the user stops it.
+    if (!pending.current?.streaming) stopRead();
+  }, [content, stopRead]);
 
   const handleRead = useCallback(async () => {
     if (isPlaying) {
       setIsPlaying(false);
-      pending.current?.abort();
+      pending.current?.controller.abort();
       if (wav.current) {
         wav.current.pause();
       } else {
@@ -74,9 +80,9 @@ export const useSpeech = (content: string, audioBinary?: string) => {
     }
 
     setIsPlaying(true);
-    const controller = new AbortController();
-    pending.current = controller;
-    const { signal } = controller;
+    const request = { controller: new AbortController(), streaming: false };
+    pending.current = request;
+    const { signal } = request.controller;
     try {
       if (wav.current) {
         await wav.current.play();
@@ -95,7 +101,9 @@ export const useSpeech = (content: string, audioBinary?: string) => {
       }
       if (type !== 'audio/wav') {
         const stream = await getPlayer();
-        if (!signal.aborted) await stream.feedWithResponse(response);
+        if (signal.aborted) return;
+        request.streaming = true;
+        await stream.feedWithResponse(response);
         return;
       }
 
@@ -110,11 +118,20 @@ export const useSpeech = (content: string, audioBinary?: string) => {
       await audio.play();
     } catch (error) {
       if (!signal.aborted) {
+        if (
+          wav.current &&
+          error instanceof DOMException &&
+          error.name === 'NotAllowedError'
+        ) {
+          // Retry play() directly on the next click, without another TTS request.
+          setIsPlaying(false);
+          return;
+        }
         stopRead();
         console.warn(error);
       }
     } finally {
-      if (pending.current === controller) pending.current = undefined;
+      if (pending.current === request) pending.current = undefined;
     }
   }, [content, isPlaying, read, getPlayer, stopRead]);
 
