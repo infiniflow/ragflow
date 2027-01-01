@@ -14,6 +14,7 @@
 #  limitations under the License.
 #
 from collections.abc import Iterator
+from itertools import batched
 from typing import Any
 
 from .base import Base
@@ -180,6 +181,25 @@ class DataSet(Base):
         if res.get("code") != 0:
             raise Exception(res["message"])
 
+    def _pending_documents(self, pending: set[str]) -> Iterator[tuple[str, Document]]:
+        # The caller removes finished IDs while polling. Snapshot one round.
+        page_size = 100  # Maximum page size of the document list endpoint.
+        for batch in batched(list(pending), page_size):
+            by_id = {}
+            if len(batch) > 1:
+                for doc in self.list_documents(ids=list(batch), page_size=page_size):
+                    by_id.setdefault(doc.id, doc)
+            for doc_id in batch:
+                doc = by_id.get(doc_id)
+                if doc is None:
+                    # Multiple file links can fill a page with the same document.
+                    # Look up only the missing IDs instead of paging through every link.
+                    docs = self.list_documents(id=doc_id)
+                    if not docs:
+                        raise RuntimeError(f"Document {doc_id} not found while waiting for parsing to finish")
+                    doc = docs[0]
+                yield doc_id, doc
+
     def _get_documents_status(self, document_ids):
         import time
 
@@ -189,11 +209,7 @@ class DataSet(Base):
         pending = set(document_ids)
         finished = []
         while pending:
-            for doc_id in list(pending):
-                docs = self.list_documents(id=doc_id)
-                if not docs:
-                    raise RuntimeError(f"Document {doc_id} not found while waiting for parsing to finish")
-                doc = docs[0]
+            for doc_id, doc in self._pending_documents(pending):
                 status = ingestion_terminal_states.get(doc.ingestion_status)
                 if status:
                     finished.append((doc_id, status, doc.chunk_count, doc.token_count))
