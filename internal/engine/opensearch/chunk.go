@@ -56,68 +56,15 @@ func (e *Engine) CreateChunkStore(ctx context.Context, baseName, datasetID strin
 		return fmt.Errorf("failed to check index existence: %w", err)
 	}
 	if exists {
-		if strings.HasPrefix(baseName, "memory_") {
-			if err := e.ensureMemoryMessageVectorMapping(ctx, baseName, vectorSize); err != nil {
-				return fmt.Errorf("failed to ensure memory vector mapping: %w", err)
-			}
-			common.Info("Memory index already exists, ensured vector mapping", zap.String("index_name", baseName), zap.Int("vector_size", vectorSize))
-			return nil
-		}
-		if datasetID == "skill" || strings.HasPrefix(baseName, "skill_") {
-			if err := e.ensureSkillVectorMappings(ctx, baseName); err != nil {
-				return fmt.Errorf("failed to ensure skill vector mappings: %w", err)
-			}
-			if vectorSize > 0 {
-				if err := e.ensureSkillVectorMapping(ctx, baseName, vectorSize); err != nil {
-					return fmt.Errorf("failed to ensure skill vector mapping for dimension %d: %w", vectorSize, err)
-				}
-			}
-			common.Info("Skill index already exists, ensured vector mappings", zap.String("index_name", baseName))
-			return nil
-		}
-		common.Info("Index already exists, skipping creation", zap.String("index_name", baseName))
-		return nil
+		return e.ensureExistingChunkIndex(ctx, baseName, datasetID, vectorSize)
 	}
 
-	// Load mapping based on index type
-	var mapping map[string]interface{}
-	var overrides config.OpenSearchIndexSettings
-	if strings.HasPrefix(baseName, "memory_") {
-		overrides = e.indexSettings().Memory
-		mapping = esoscommon.GetMemoryMessageMapping(vectorSize, esoscommon.OSVectorField)
-	} else if datasetID == "skill" {
-		overrides = e.indexSettings().Skill
-		// Load skill-specific mapping
-		skillMapping, err := esoscommon.LoadSkillMapping("conf/skill_os_mapping.json", esoscommon.OSVectorField)
-		if err != nil {
-			return fmt.Errorf("failed to load skill mapping: %w", err)
-		}
-		mapping = skillMapping
-	} else {
-		overrides = e.indexSettings().Chunk
-		// Default mapping for dataset: the full OpenSearch mapping
-		// (settings.index.knn=true, knn_vector dynamic templates, scripted_sim).
-		// Loading the whole file is required because an explicit index-create
-		// body replaces the ragflow_* index template's mappings — the
-		// tag_feas-only mapping would otherwise drop the knn_vector dynamic
-		// templates and every q_*_vec field would be unmapped.
-		osMapping, err := loadOSMapping()
-		if err != nil {
-			return fmt.Errorf("failed to load os mapping: %w", err)
-		}
-		mapping = osMapping
+	data, err := e.loadChunkIndexMapping(baseName, datasetID, vectorSize)
+	if err != nil {
+		return err
 	}
-
-	// Prepare request body
 	var body io.Reader
-	if mapping != nil {
-		if err := applyIndexSettings(mapping, overrides); err != nil {
-			return fmt.Errorf("failed to apply index settings to %q: %w", baseName, err)
-		}
-		data, err := json.Marshal(mapping)
-		if err != nil {
-			return fmt.Errorf("failed to marshal mapping: %w", err)
-		}
+	if data != nil {
 		body = bytes.NewReader(data)
 	}
 
@@ -134,6 +81,75 @@ func (e *Engine) CreateChunkStore(ctx context.Context, baseName, datasetID strin
 
 	common.Info("Successfully created OpenSearch index", zap.String("index_name", baseName))
 	return nil
+}
+
+// ensureExistingChunkIndex repairs vector mappings on an index that already
+// exists, leaving its shard and replica settings untouched.
+func (e *Engine) ensureExistingChunkIndex(ctx context.Context, baseName, datasetID string, vectorSize int) error {
+	if strings.HasPrefix(baseName, "memory_") {
+		if err := e.ensureMemoryMessageVectorMapping(ctx, baseName, vectorSize); err != nil {
+			return fmt.Errorf("failed to ensure memory vector mapping: %w", err)
+		}
+		common.Info("Memory index already exists, ensured vector mapping", zap.String("index_name", baseName), zap.Int("vector_size", vectorSize))
+		return nil
+	}
+	if datasetID == "skill" || strings.HasPrefix(baseName, "skill_") {
+		if err := e.ensureSkillVectorMappings(ctx, baseName); err != nil {
+			return fmt.Errorf("failed to ensure skill vector mappings: %w", err)
+		}
+		if vectorSize > 0 {
+			if err := e.ensureSkillVectorMapping(ctx, baseName, vectorSize); err != nil {
+				return fmt.Errorf("failed to ensure skill vector mapping for dimension %d: %w", vectorSize, err)
+			}
+		}
+		common.Info("Skill index already exists, ensured vector mappings", zap.String("index_name", baseName))
+		return nil
+	}
+	common.Info("Index already exists, skipping creation", zap.String("index_name", baseName))
+	return nil
+}
+
+// loadChunkIndexMapping builds the index-create body for a chunk, skill or
+// memory index with that index type's configured shard and replica overrides.
+func (e *Engine) loadChunkIndexMapping(baseName, datasetID string, vectorSize int) ([]byte, error) {
+	var mapping map[string]interface{}
+	var overrides config.OpenSearchIndexSettings
+	if strings.HasPrefix(baseName, "memory_") {
+		overrides = e.indexSettings().Memory
+		mapping = esoscommon.GetMemoryMessageMapping(vectorSize, esoscommon.OSVectorField)
+	} else if datasetID == "skill" {
+		overrides = e.indexSettings().Skill
+		// Load skill-specific mapping
+		skillMapping, err := esoscommon.LoadSkillMapping("conf/skill_os_mapping.json", esoscommon.OSVectorField)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load skill mapping: %w", err)
+		}
+		mapping = skillMapping
+	} else {
+		overrides = e.indexSettings().Chunk
+		// Default mapping for dataset: the full OpenSearch mapping
+		// (settings.index.knn=true, knn_vector dynamic templates, scripted_sim).
+		// Loading the whole file is required because an explicit index-create
+		// body replaces the ragflow_* index template's mappings — the
+		// tag_feas-only mapping would otherwise drop the knn_vector dynamic
+		// templates and every q_*_vec field would be unmapped.
+		osMapping, err := loadOSMapping()
+		if err != nil {
+			return nil, fmt.Errorf("failed to load os mapping: %w", err)
+		}
+		mapping = osMapping
+	}
+	if mapping == nil {
+		return nil, nil
+	}
+	if err := applyIndexSettings(mapping, overrides); err != nil {
+		return nil, fmt.Errorf("failed to apply index settings to %q: %w", baseName, err)
+	}
+	data, err := json.Marshal(mapping)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal mapping: %w", err)
+	}
+	return data, nil
 }
 
 // InsertChunks inserts chunks into a chunk index

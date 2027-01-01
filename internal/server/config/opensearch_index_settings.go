@@ -135,24 +135,35 @@ func parseOpenSearchIndexSettings(v *viper.Viper) (OpenSearchIndexSettingsByType
 		if effective == nil {
 			continue
 		}
-		var n int
-		switch value := effective.(type) {
-		case int:
-			n = value
-		case string:
-			n, err = strconv.Atoi(strings.TrimSpace(value))
-			if err != nil {
-				return parsed, fmt.Errorf("%s must be an integer, got %q from the environment", key, value)
-			}
-		default:
-			return parsed, fmt.Errorf("%s must be an integer, got %v (%T)", key, value, value)
-		}
-		if n < f.minimum {
-			return parsed, fmt.Errorf("%s must be at least %d, got %d", key, f.minimum, n)
+		n, err := coerceIndexSettingValue(key, f.minimum, effective)
+		if err != nil {
+			return parsed, err
 		}
 		*f.target = &n
 	}
 	return parsed, nil
+}
+
+// coerceIndexSettingValue converts an effective value and enforces its minimum.
+// Environment overrides arrive as strings; file values were type-checked above.
+func coerceIndexSettingValue(key string, minimum int, effective interface{}) (int, error) {
+	var n int
+	switch value := effective.(type) {
+	case int:
+		n = value
+	case string:
+		parsed, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil {
+			return 0, fmt.Errorf("%s must be an integer, got %q from the environment", key, value)
+		}
+		n = parsed
+	default:
+		return 0, fmt.Errorf("%s must be an integer, got %v (%T)", key, effective, effective)
+	}
+	if n < minimum {
+		return 0, fmt.Errorf("%s must be at least %d, got %d", key, minimum, n)
+	}
+	return n, nil
 }
 
 // configMapping returns raw as a mapping. An absent or empty section is nil.

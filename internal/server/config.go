@@ -151,14 +151,8 @@ func Init(configPath string) error {
 		return fmt.Errorf("parse SMTP config error: %w", err)
 	}
 
-	err = globalConfig.GetEnvironments()
-	if err != nil {
-		return fmt.Errorf("get environments error: %w", err)
-	}
-
-	err = globalConfig.ParseOpenSearchIndexSettings(v)
-	if err != nil {
-		return fmt.Errorf("parse OpenSearch index settings error: %w", err)
+	if err := loadRuntimeConfig(globalConfig, v); err != nil {
+		return err
 	}
 
 	err = globalConfig.ParseStorageEngineConfig(v)
@@ -196,6 +190,18 @@ func Init(configPath string) error {
 		return fmt.Errorf("parse memory config error: %w", err)
 	}
 
+	return nil
+}
+
+// loadRuntimeConfig resolves the effective document engine and loads the
+// configuration that depends on it.
+func loadRuntimeConfig(c *config.Config, v *viper.Viper) error {
+	if err := c.GetEnvironments(); err != nil {
+		return fmt.Errorf("get environments error: %w", err)
+	}
+	if err := c.ParseOpenSearchIndexSettings(v); err != nil {
+		return fmt.Errorf("parse OpenSearch index settings error: %w", err)
+	}
 	return nil
 }
 
