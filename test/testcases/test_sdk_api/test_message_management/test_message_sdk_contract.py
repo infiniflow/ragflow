@@ -156,6 +156,90 @@ def test_search_request_expands_overrides_and_keeps_zero(sdk, mock_api):
     )
 
 
+def test_search_request_joins_sequence_overrides_for_single_value_server_parser(sdk, mock_api):
+    calls = mock_api({"code": 0, "data": []})
+    assert (
+        sdk.search_message(
+            "coriander leaves?",
+            ["m1"],
+            overrides={
+                "arms": ["semantic", "bm25"],
+                "boosts": ("recency", "temporal"),
+                "fusion": "rrf",
+                "evidence_floor": 0.1,
+                "topic_quota": 0,
+                "superseded_last": "on",
+                "empty_list": [],
+                "empty_tuple": (),
+                "blank_items": [None, "", "   "],
+            },
+        )
+        == []
+    )
+    assert_request(
+        calls,
+        "GET",
+        "/messages/search",
+        query={
+            "query": ["coriander leaves?"],
+            "memory_id": ["m1"],
+            "similarity_threshold": ["0.2"],
+            "keywords_similarity_weight": ["0.7"],
+            "top_n": ["20"],
+            "overrides[arms]": ["semantic,bm25"],
+            "overrides[boosts]": ["recency,temporal"],
+            "overrides[fusion]": ["rrf"],
+            "overrides[evidence_floor]": ["0.1"],
+            "overrides[topic_quota]": ["0"],
+            "overrides[superseded_last]": ["on"],
+        },
+    )
+    # Mirror Go parseMemoryOverrideQuery, which keeps only items[0] per overrides[<name>] key.
+    parsed = parse_qs(urlsplit(calls[0].url).query, keep_blank_values=True)
+    server_overrides = {key[len("overrides[") : -1]: values[0] for key, values in parsed.items() if key.startswith("overrides[") and key.endswith("]")}
+    assert server_overrides["arms"] == "semantic,bm25"
+    assert server_overrides["boosts"] == "recency,temporal"
+
+
+def test_search_request_cleans_sequence_overrides_and_keeps_scalars_intact(sdk, mock_api):
+    calls = mock_api({"code": 0, "data": []})
+    assert (
+        sdk.search_message(
+            "coriander leaves?",
+            ["m1"],
+            overrides={
+                "arms": [" semantic ", None, "", "  ", "bm25 "],
+                "boosts": "recency,temporal",
+                "fusion": b"rrf",
+                "superseded_last": "off",
+                "observation_quota": 0.0,
+                "entity_quota": 0,
+                "enabled": False,
+            },
+        )
+        == []
+    )
+    assert_request(
+        calls,
+        "GET",
+        "/messages/search",
+        query={
+            "query": ["coriander leaves?"],
+            "memory_id": ["m1"],
+            "similarity_threshold": ["0.2"],
+            "keywords_similarity_weight": ["0.7"],
+            "top_n": ["20"],
+            "overrides[arms]": ["semantic,bm25"],
+            "overrides[boosts]": ["recency,temporal"],
+            "overrides[fusion]": ["rrf"],
+            "overrides[superseded_last]": ["off"],
+            "overrides[observation_quota]": ["0.0"],
+            "overrides[entity_quota]": ["0"],
+            "overrides[enabled]": ["False"],
+        },
+    )
+
+
 @pytest.mark.parametrize(
     "operation,method,path,body,data,expected",
     [

@@ -497,8 +497,15 @@ class RAGFlow:
                 params[key] = value
         if overrides is not None:
             for key, value in overrides.items():
-                if value is not None:
-                    params[f"overrides[{key}]"] = value
+                if value is None:
+                    continue
+                if isinstance(value, (list, tuple)):
+                    # The server reads a single value per overrides[<name>] query key and splits multi-value overrides on commas.
+                    items = [part for item in value if item is not None and (part := str(item).strip())]
+                    if not items:
+                        continue
+                    value = ",".join(items)
+                params[f"overrides[{key}]"] = value
         res = self.get("/messages/search", params)
         res = res.json()
         if res.get("code") != 0:
