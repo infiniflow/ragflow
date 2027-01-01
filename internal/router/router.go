@@ -622,7 +622,6 @@ func (r *Router) Setup(engine *gin.Engine) {
 				config := system.Group("/config")
 				{
 					config.GET("/log", r.systemHandler.GetLogLevel)
-					config.PUT("/log", r.systemHandler.SetLogLevel)
 				}
 
 				// Environments

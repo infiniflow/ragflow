@@ -68,29 +68,6 @@ func (c *CLI) APIShowVersionCommand(commandCount int, cmd *Command) (ResponseIf,
 	return &result, nil
 }
 
-func (c *CLI) APISetLogLevelCommand(commandCount int, cmd *Command) (ResponseIf, error) {
-	httpClient, err := c.apiModeClient()
-	if err != nil {
-		return nil, err
-	}
-
-	logLevel, ok := cmd.Params["level"].(string)
-	if !ok {
-		return nil, fmt.Errorf("no log level")
-	}
-
-	payload := map[string]interface{}{
-		"level": logLevel,
-	}
-
-	resp, err := httpClient.Request(commandCount, "PUT", "/system/config/log", "admin", nil, payload)
-	if err != nil {
-		return nil, fmt.Errorf("failed to change log level: %w", err)
-	}
-
-	return HandleSimpleResponse(resp, "change log level")
-}
-
 func (c *CLI) RegisterUser(commandCount int, cmd *Command) (ResponseIf, error) {
 	httpClient, err := c.apiModeClient()
 	if err != nil {

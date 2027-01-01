@@ -21,7 +21,6 @@ package api
 import (
 	"fmt"
 	"net/http"
-	"reflect"
 	"strings"
 	"testing"
 )
@@ -145,25 +144,15 @@ func TestRESTSystemTokenLifecycleAndRedaction(t *testing.T) {
 	}
 }
 
-func TestRESTSystemLogConfigurationRestoresValue(t *testing.T) {
+func TestRESTSystemLogConfigurationIsReadOnly(t *testing.T) {
 	original := object(t, restOK(t, restCall(t, TestConfig, http.MethodGet, "/system/config/log", nil, nil))["data"])
 	level, ok := original["level"].(string)
 	if !ok || level == "" {
 		t.Fatalf("log config missing level: %v", original)
 	}
-	t.Cleanup(func() {
-		result := restCall(t, TestConfig, http.MethodPut, "/system/config/log", apiObject{"pkg_name": "", "level": level}, nil)
-		if result.Status != http.StatusOK || result.JSON["code"] != float64(0) {
-			t.Errorf("failed to restore log level: %v", result.JSON)
-		}
-	})
-	missing := restCall(t, TestConfig, http.MethodPut, "/system/config/log", apiObject{}, nil)
-	restCode(t, missing, http.StatusOK, 102)
-	invalid := restCall(t, TestConfig, http.MethodPut, "/system/config/log", apiObject{"pkg_name": "rag", "level": "NOT_A_LEVEL"}, nil)
-	restCode(t, invalid, http.StatusOK, 102)
-	valid := restOK(t, restCall(t, TestConfig, http.MethodPut, "/system/config/log", apiObject{"pkg_name": "rag", "level": level}, nil))
-	if !reflect.DeepEqual(object(t, valid["data"])["level"], level) {
-		t.Fatalf("log update response=%v want level=%s", valid, level)
+	result := restCall(t, TestConfig, http.MethodPut, "/system/config/log", apiObject{"level": level}, nil)
+	if result.Status != http.StatusNotFound {
+		t.Fatalf("PUT log config status=%d, want 404", result.Status)
 	}
 }
 

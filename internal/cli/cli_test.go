@@ -27,6 +27,12 @@ import (
 	"testing"
 )
 
+func TestAPIRejectsSetLogLevel(t *testing.T) {
+	if cmd, err := NewParser("SET LOG LEVEL INFO;").Parse(APIMode); err == nil {
+		t.Fatalf("API mode accepted %v", cmd)
+	}
+}
+
 func TestParseSyncerSetLogLevel(t *testing.T) {
 	cmd, err := NewParser("SET LOG LEVEL DEBUG;").Parse(SyncerMode)
 	if err != nil {
