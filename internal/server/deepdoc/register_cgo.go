@@ -54,6 +54,9 @@ func RegisterNativeDeepDoc(arguments *bootstrap.ServerArgs) error {
 	// value device policy (CPU) without reading any runtime device parameter.
 	native.SetDevice(native.DeviceConfig{})
 
+	if err := infnative.SelectTableBuilder(server.GetConfig().GetDeepDocServerConfig().TableBuilder, modelDir); err != nil {
+		return fmt.Errorf("deepdoc.table_builder: %w", err)
+	}
 	if err := infnative.Register(modelDir, dropScore); err != nil {
 		common.Warn("in-process DeepDoc backend unavailable",
 			zap.String("reason", err.Error()))

@@ -36,6 +36,10 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"os"
+	"path/filepath"
+
+	"go.uber.org/zap"
 
 	"ragflow/internal/common"
 	"ragflow/internal/deepdoc/native"
@@ -82,7 +86,45 @@ func NewAnalyzer(modelDir string, dropScore float64) (*NativeAnalyzer, error) {
 	}
 	a := &NativeAnalyzer{modelDir: modelDir, dropScore: dropScore}
 	a.table = tbl.NewDeepDocTableBuilder(a)
+	if tableBuilder == TableBuilderLynxTSR {
+		a.table = tbl.NewLynxTSRTableBuilder(a, a.table)
+	}
 	return a, nil
+}
+
+// The table builders the deepdoc.table_builder setting can name.
+const (
+	TableBuilderDeepDoc = "deepdoc" // the default: DeepDoc's own detection model
+	TableBuilderLynxTSR = "lynxtsr" // LynxTSR, whose model files are installed separately
+)
+
+// tableBuilder is set once at startup, before any analyzer is built.
+var tableBuilder = TableBuilderDeepDoc
+
+// SelectTableBuilder chooses the table builder of every analyzer built after
+// it. An empty name means the default, and so does an unknown one, with a
+// warning. It fails when the chosen model's files are missing.
+func SelectTableBuilder(name, modelDir string) error {
+	switch name {
+	case TableBuilderLynxTSR:
+		for _, file := range []string{native.LynxTSRSplitterFile, native.LynxTSRMergerFile} {
+			info, err := os.Stat(filepath.Join(modelDir, file))
+			if err != nil {
+				return fmt.Errorf("table builder %q: %w (deps/download_deps.py --lynxtsr downloads its model files)", name, err)
+			}
+			if !info.Mode().IsRegular() {
+				return fmt.Errorf("table builder %q: %s is not a file", name, filepath.Join(modelDir, file))
+			}
+		}
+		tableBuilder = TableBuilderLynxTSR
+		return nil
+	case "", TableBuilderDeepDoc:
+	default:
+		common.Warn("unknown deepdoc.table_builder, using the default",
+			zap.String("table_builder", name), zap.String("default", TableBuilderDeepDoc))
+	}
+	tableBuilder = TableBuilderDeepDoc
+	return nil
 }
 
 // NewAnalyzerWithTable builds a NativeAnalyzer with an injected table builder.
@@ -226,6 +268,23 @@ func (a *NativeAnalyzer) TSR(ctx context.Context, img image.Image) ([]deepdoctyp
 		return nil, err
 	}
 	return tsrCells(res), nil
+}
+
+// TableGrid reads the structure of a cropped table image with LynxTSR.
+func (a *NativeAnalyzer) TableGrid(ctx context.Context, img image.Image) (tbl.StructureGrid, error) {
+	ni, err := native.FromImage(img)
+	if err != nil {
+		return tbl.StructureGrid{}, err
+	}
+	res, err := native.RunLynxTSR(ctx, a.modelDir, ni)
+	if err != nil {
+		return tbl.StructureGrid{}, err
+	}
+	grid := tbl.StructureGrid{RowEdges: res.RowEdges, ColEdges: res.ColEdges, Cells: make([]tbl.StructureCell, len(res.Cells))}
+	for i, c := range res.Cells {
+		grid.Cells[i] = tbl.StructureCell(c)
+	}
+	return grid, nil
 }
 
 // OCRDetect detects text regions (quad boxes) in a cropped image.

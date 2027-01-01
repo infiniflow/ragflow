@@ -105,6 +105,14 @@ def noto_cjk_font_url() -> str:
 DEEPDOC_REPO = "InfiniFlow/deepdoc"
 DEEPDOC_MODEL_FILES = ["det.ort", "layout.ort", "tsr.ort", "rec.ort", "ocr.res"]
 
+# LynxTSR, the optional table-structure model (deepdoc.table_builder: 'lynxtsr').
+# Only fetched with --lynxtsr, and not part of the dependency image.
+LYNXTSR_REPO = "Torvexlabs/lynxtsr"
+LYNXTSR_SHA256 = {
+    "ragflow/lynxtsr_splitter.ort": "91a8c76634002e7b53172ce161e382d79f8d2fdde18fc3ebcaecf78d9eacf15b",
+    "ragflow/lynxtsr_merger.ort": "c232f03870c9ecb812029e4123fdb7413f7e03e393636f3e971e52eae997a966",
+}
+
 
 # Embedding tokenizer assets the Go counters load. Inlined here (no separate
 # manifest file) as the single source of truth this script reads directly; the
@@ -206,6 +214,31 @@ def _verify_font_checksum(font):
     with open(sidecar, "w") as file:
         file.write(actual + "\n")
     print(f"  >>> PIN THIS HASH in download_deps.py NOTO_CJK_FONT_SHA256: {actual}")
+
+
+def download_lynxtsr_models(use_china_mirrors=False):
+    """Download LynxTSR's two `.ort` files next to the DeepDoc weights, and check
+    their SHA-256. The server needs them only when deepdoc.table_builder is
+    'lynxtsr'."""
+    if use_china_mirrors:
+        os.environ["HF_ENDPOINT"] = "https://hf-mirror.com"
+    # Imported lazily, as in download_go_models.
+    from huggingface_hub import hf_hub_download
+
+    target_dir = os.path.join(REPO_ROOT, "internal", "rag", "res", "deepdoc")
+    os.makedirs(target_dir, exist_ok=True)
+    for path, sha256 in LYNXTSR_SHA256.items():
+        dest = os.path.join(target_dir, os.path.basename(path))
+        if os.path.isfile(dest) and _sha256_of(dest) == sha256:
+            print(f"  ✓ {os.path.basename(path)} already present")
+            continue
+        print(f"Downloading {LYNXTSR_REPO}/{path}...")
+        with tempfile.TemporaryDirectory(dir=target_dir) as temporary:
+            file = hf_hub_download(repo_id=LYNXTSR_REPO, filename=path, local_dir=temporary)
+            if _sha256_of(file) != sha256:
+                raise RuntimeError(f"{path}: checksum mismatch")
+            os.replace(file, dest)
+    print(f"  ✓ LynxTSR models ready under {target_dir}")
 
 
 def load_tokenizer_assets(assets=None):
@@ -352,6 +385,7 @@ def download_tokenizer_assets(use_china_mirrors=False):
 def main():
     parser = argparse.ArgumentParser(description="Download the runtime / image resources with optional China mirror support")
     parser.add_argument("--china-mirrors", action="store_true", help="Use China-accessible mirrors for downloads")
+    parser.add_argument("--lynxtsr", action="store_true", help="Also download LynxTSR, the optional table-structure model (48 MB)")
     args = parser.parse_args()
 
     # Anchor archives, the BPE table, and tokenizer assets to deps/.
@@ -393,6 +427,9 @@ def main():
     # Go dev's runtime resources: models (below) from a single invocation.
     print("== DeepDoc models ==")
     download_go_models(args.china_mirrors)
+    if args.lynxtsr:
+        print("== LynxTSR models ==")
+        download_lynxtsr_models(args.china_mirrors)
 
     # Same one-stop idea for the token counters: their tokenizer files, in the layout
     # the loaders search and deps/Dockerfile ships.

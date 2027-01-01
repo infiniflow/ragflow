@@ -18,8 +18,11 @@ package table
 
 import (
 	"math"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
+	"unicode"
 
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
 )
@@ -103,12 +106,12 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 			jt := items[next]
 			right := &tables[jt.idx]
 			if !pageEdgeTablesMatch(it.region, jt.region, pageHeights, medianHeights) ||
-				anchor.RenderVH != right.RenderVH ||
+				!sameGridHandling(&anchor, right) ||
 				hasTableBoundary(boxesByPage[it.page], it.region, jt.region) ||
 				hasTableBoundary(boxesByPage[jt.page], it.region, jt.region) {
 				break
 			}
-			candidateHeader, candidateHeaderOK := tableHeaderOf(right)
+			candidateHeader, candidateHeaderOK := continuationHeaderOf(right, anchorHeader)
 			if !canMergeTableHeader(anchorHeader, anchorHeaderOK, candidateHeader, candidateHeaderOK) ||
 				!pageColumnsMatch(tables[it.idx], *right, it.region, jt.region) {
 				break
@@ -117,8 +120,10 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 			// repeats the anchor's header must not contribute a second header
 			// block to the merged grid.
 			cells, grid := right.Cells, right.Grid
-			if anchorHeaderOK && candidateHeaderOK && candidateHeader.hasText &&
-				candidateHeader.text == anchorHeader.text {
+			switch {
+			case !candidateHeaderOK:
+				cells, grid = headerRowsAsData(*right)
+			case anchorHeaderOK && candidateHeader.hasText && candidateHeader.text == anchorHeader.text:
 				cells, grid = dropTableHeaderRows(*right, candidateHeader.rows)
 			}
 			contStart := len(anchor.Cells)
@@ -192,22 +197,7 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 					anchor.Grid = padGridCols(rebuilt, uniCols)
 				}
 			}
-			// Re-run the post-GroupCells cleanup that processOneTable would
-			// otherwise have applied per-page: stackGrids rebuilds the grid
-			// from raw (un-cleaned) per-page cells, so the empty / orphan
-			// cleanup done inside ConstructTable never runs on the merged
-			// grid. Without it, an extra "table row" detected next to a
-			// "table projected row header" on a cross-page continuation
-			// page leaks into the merged grid as a row of empty cells,
-			// inflating item.Grid with a spurious empty row that R-based
-			// grouping never produces. See table_construct.go DropAllEmptyRows
-			// for the matching per-page fix.
-			if len(anchor.Grid) > 0 && HasText(anchor.Grid) {
-				anchor.Grid = DropAllEmptyRows(anchor.Grid)
-				anchor.Grid = CleanupOrphanColumns(anchor.Grid)
-				anchor.Grid = CleanupOrphanRows(anchor.Grid)
-				anchor.Rows = RowsToStrings(anchor.Grid)
-			}
+			cleanMergedGrid(&anchor)
 		}
 		if hasContSpan {
 			anchor.VHPageSpans = vhSpans
@@ -222,6 +212,38 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 		}
 	}
 	return result
+}
+
+// sameGridHandling reports whether two parts of a table are cleaned and rendered
+// in the same way, so that one grid can hold both.
+func sameGridHandling(anchor, right *pdf.TableItem) bool {
+	return anchor.RenderVH == right.RenderVH && anchor.KeepGrid == right.KeepGrid
+}
+
+// cleanMergedGrid finishes a grid joined from several pages.
+//
+// Re-run the post-GroupCells cleanup that processOneTable would
+// otherwise have applied per-page: stackGrids rebuilds the grid
+// from raw (un-cleaned) per-page cells, so the empty / orphan
+// cleanup done inside ConstructTable never runs on the merged
+// grid. Without it, an extra "table row" detected next to a
+// "table projected row header" on a cross-page continuation
+// page leaks into the merged grid as a row of empty cells,
+// inflating item.Grid with a spurious empty row that R-based
+// grouping never produces. See table_construct.go DropAllEmptyRows
+// for the matching per-page fix.
+//
+// A complete grid (KeepGrid) keeps its empty rows and columns.
+func cleanMergedGrid(anchor *pdf.TableItem) {
+	if len(anchor.Grid) == 0 || !HasText(anchor.Grid) {
+		return
+	}
+	if !anchor.KeepGrid {
+		anchor.Grid = DropAllEmptyRows(anchor.Grid)
+		anchor.Grid = CleanupOrphanColumns(anchor.Grid)
+		anchor.Grid = CleanupOrphanRows(anchor.Grid)
+	}
+	anchor.Rows = RowsToStrings(anchor.Grid)
 }
 
 func tableRegionPositions(item pdf.TableItem) []pdf.Position {
@@ -310,6 +332,102 @@ func tableHeaderOf(item *pdf.TableItem) (tableHeaderSignature, bool) {
 		text:    strings.Join(headerRows, "\x1e"),
 		hasText: hasText,
 	}, true
+}
+
+// continuationHeaderOf is tableHeaderOf for the part on the next page. The first
+// row of a complete grid (KeepGrid) is called the header without a detection. So
+// when it does not repeat the anchor's header and reads like the rows under it,
+// the part has no header.
+func continuationHeaderOf(item *pdf.TableItem, anchor tableHeaderSignature) (tableHeaderSignature, bool) {
+	header, ok := tableHeaderOf(item)
+	if ok && item.KeepGrid && header.text != anchor.text && startsWithData(item.Grid) {
+		return tableHeaderSignature{}, false
+	}
+	return header, ok
+}
+
+// startsWithData compares the first row with its columns: a header has words or
+// years over amounts, and a row of data has amounts there too. Columns of words
+// tell nothing, and a table of only those counts as going on.
+func startsWithData(grid [][]pdf.TSRCell) bool {
+	like, unlike := 0, 0
+	for c, top := range grid[0] {
+		kinds, filled := map[cellKind]int{}, 0
+		for _, row := range grid[1:] {
+			if kind := cellKindOf(row[c].Text); kind != cellEmpty {
+				kinds[kind]++
+				filled++
+			}
+		}
+		kind := cellKindOf(top.Text)
+		for _, column := range []cellKind{cellNumber, cellQuantity, cellYear} {
+			switch {
+			case kind == cellEmpty || 2*kinds[column] <= filled:
+			case kind == column || kind == cellNumber && column == cellQuantity:
+				like++
+			default:
+				unlike++
+			}
+		}
+	}
+	return like >= unlike
+}
+
+type cellKind int
+
+const (
+	cellEmpty cellKind = iota // also a dash alone
+	cellWords
+	cellNumber   // digits and no letters, so also "$ 7" and "7%"
+	cellQuantity // an amount with letters: "7 kg", "USD 500"
+	cellYear     // also at the end of a date: "FY 2025", "31 Dec 2025"
+)
+
+var (
+	yearText     = regexp.MustCompile(`(?:^|[\s\pL/]|[0-9][-–])(?:19|20)[0-9]{2}年?$`)
+	quantityText = regexp.MustCompile(`^(?:\p{Sc}|[A-Z]{3}|Rs\.?|[-+(~<>\s])*[0-9]`)
+)
+
+func cellKindOf(text string) cellKind {
+	text = strings.TrimSpace(text)
+	digits, letters := strings.ContainsFunc(text, unicode.IsDigit), strings.ContainsFunc(text, unicode.IsLetter)
+	switch {
+	case !digits && !letters:
+		return cellEmpty
+	case yearText.MatchString(text):
+		return cellYear
+	case !letters:
+		return cellNumber
+	case quantityText.MatchString(text):
+		return cellQuantity
+	}
+	return cellWords
+}
+
+// headerRowsAsData is a continuation part without a header: the rows called its
+// header are ordinary rows. The part itself is not changed.
+func headerRowsAsData(item pdf.TableItem) ([]pdf.TSRCell, [][]pdf.TSRCell) {
+	if !item.KeepGrid || item.HeaderRows <= 0 {
+		return item.Cells, item.Grid
+	}
+	plain := func(cells []pdf.TSRCell) []pdf.TSRCell {
+		out := slices.Clone(cells)
+		for i := range out {
+			switch out[i].Label {
+			case labelHeader:
+				out[i].Label = ""
+			case labelSpanHeader:
+				out[i].Label = labelSpan
+			}
+		}
+		return out
+	}
+	grid := slices.Clone(item.Grid)
+	for r := range grid[:item.HeaderRows] {
+		grid[r] = plain(grid[r])
+	}
+	cells := slices.DeleteFunc(slices.Clone(item.Cells), func(c pdf.TSRCell) bool { return c.Label == labelHeader })
+	return cells, grid
 }
 
 // canMergeTableHeader rejects a geometry-only cross-page candidate when both
