@@ -164,21 +164,7 @@ func runOCRRecBatch(ctx context.Context, sess InferenceSession, chars []string, 
 
 	shape := []int64{int64(n), 3, recH, int64(imgW)}
 
-	{
-		bsum := 0.0
-		for _, v := range batch {
-			bsum += math.Abs(float64(v))
-		}
-		println("DEBUG runOCRRecBatch pre-Run: blobSum=", bsum, "batchN=", shape[0], "imgW=", shape[3])
-	}
 	out, err := sess.Run(ctx, ModelInput{Data: batch, Shape: shape})
-	{
-		osum := 0.0
-		for _, v := range out {
-			osum += math.Abs(float64(v))
-		}
-		println("DEBUG runOCRRecBatch: outSum=", osum)
-	}
 	if err != nil {
 		return nil, err
 	}
