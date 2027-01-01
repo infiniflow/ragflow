@@ -46,7 +46,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -58,6 +60,7 @@ import (
 	"ragflow/internal/storage"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/alicebob/miniredis/v2/server"
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 )
@@ -748,7 +751,35 @@ func TestRunAgent_InterruptPersistsPartialAssistantHistory(t *testing.T) {
 	}
 }
 
+type waitForUserCase struct {
+	name            string
+	resumeElsewhere bool
+	localIDOnly     bool
+	dropReply       bool
+	failExpiry      bool
+	failReadback    bool
+	cancelAfter     int
+}
+
 func TestRunAgent_RealCanvas_WaitForUserResume_EventSemantics(t *testing.T) {
+	for _, tc := range []waitForUserCase{
+		{name: "same runner"},
+		{name: "local ID only", localIDOnly: true},
+		{name: "local pause without readback", localIDOnly: true, failReadback: true},
+		{name: "cancelled after local pause", localIDOnly: true, cancelAfter: 1},
+		{name: "resume on another runner", resumeElsewhere: true},
+		{name: "resume remotely after lost write reply", resumeElsewhere: true, dropReply: true},
+		{name: "resume remotely after expiry failure", resumeElsewhere: true, failExpiry: true},
+		{name: "cancelled after remote completion", resumeElsewhere: true, cancelAfter: 2},
+		{name: "cancelled after remote completion and expiry failure", resumeElsewhere: true, failExpiry: true, cancelAfter: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testWaitForUserTurns(t, tc)
+		})
+	}
+}
+
+func testWaitForUserTurns(t *testing.T, tc waitForUserCase) {
 	testDB := setupServiceTestDB(t)
 	if err := testDB.AutoMigrate(
 		&entity.UserCanvas{},
@@ -800,6 +831,41 @@ func TestRunAgent_RealCanvas_WaitForUserResume_EventSemantics(t *testing.T) {
 	cp := canvas.NewKvrocksCheckPointStoreWithClient(cpClient, 30*24*time.Hour)
 	svc := NewAgentServiceWithOptions(cp, nil, tracker)
 
+	runID := runIDFor("canvas-fillup-events", map[string]any{"session_id": "session-fillup-events"})
+	if tc.cancelAfter == 1 {
+		// A previous turn left a completion marker.
+		if err := tracker.MarkSucceeded(t.Context(), runID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var failedWrite atomic.Bool
+	if tc.localIDOnly || tc.failExpiry || tc.dropReply {
+		mr.Server().SetPreHook(func(peer *server.Peer, command string, args ...string) bool {
+			if len(args) == 0 || args[0] != "agent:run:"+runID {
+				return false
+			}
+			if tc.failExpiry && strings.EqualFold(command, "EXPIRE") {
+				peer.WriteError("ERR cannot refresh expiry")
+				return true
+			}
+			if (tc.localIDOnly || tc.dropReply) && strings.EqualFold(command, "HSET") && slices.Contains(args[1:], "interrupt_id") {
+				failedWrite.Store(true)
+				if tc.dropReply {
+					// Apply the write, then drop the connection on every retry.
+					mr.HSet(args[0], args[1:]...)
+					peer.Close()
+					return true
+				}
+				peer.WriteError("ERR cannot store interrupt ID")
+				return true
+			}
+			if tc.cancelAfter == 1 && strings.EqualFold(command, "HDEL") {
+				peer.WriteError("ERR cannot remove earlier marker")
+				return true
+			}
+			return false
+		})
+	}
 	events1, err := svc.RunAgent(
 		WithAgentSessionID(serviceTestContext(t, "user-1", "tenant-1"), "session-fillup-events"),
 		"canvas-fillup-events",
@@ -822,7 +888,44 @@ func TestRunAgent_RealCanvas_WaitForUserResume_EventSemantics(t *testing.T) {
 		t.Fatalf("run 1: tail events = %v, want ... waiting_for_user", types1)
 	}
 
-	events2, err := svc.RunAgent(
+	if tc.dropReply {
+		mr.Server().SetPreHook(nil)
+		if !failedWrite.Load() || mr.HGet("agent:run:"+runID, "interrupt_id") == "" {
+			t.Fatal("expected a persisted ID with no write reply")
+		}
+	}
+	if tc.localIDOnly {
+		mr.Server().SetPreHook(nil)
+		if !failedWrite.Load() {
+			t.Fatal("expected the interrupt ID write to fail")
+		}
+		if id, allowLocal, err := tracker.GetInterruptState(t.Context(), runID); err != nil || id != "" || !allowLocal {
+			t.Fatalf("expected waiting with only a local ID, got (%q, %v, %v)", id, allowLocal, err)
+		}
+	}
+	// The wrapper records a disconnect after draining the runner's events.
+	if tc.cancelAfter == 1 {
+		if err := tracker.MarkCancelled(t.Context(), runID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resumer := svc
+	if tc.resumeElsewhere {
+		resumer = NewAgentServiceWithOptions(cp, nil, tracker)
+	}
+	var failedReadback atomic.Bool
+	if tc.failReadback {
+		// Fail the resume lookup, not the test's check of the stored marker.
+		mr.Server().SetPreHook(func(peer *server.Peer, command string, args ...string) bool {
+			if len(args) == 0 || args[0] != "agent:run:"+runID || !strings.EqualFold(command, "HMGET") {
+				return false
+			}
+			failedReadback.Store(true)
+			peer.WriteError("ERR cannot read back interrupt ID")
+			return true
+		})
+	}
+	events2, err := resumer.RunAgent(
 		serviceTestContext(t, "user-1", "tenant-1"),
 		"canvas-fillup-events",
 		"session-fillup-events",
@@ -832,6 +935,10 @@ func TestRunAgent_RealCanvas_WaitForUserResume_EventSemantics(t *testing.T) {
 		t.Fatalf("RunAgent run 2: %v", err)
 	}
 	types2 := collectEventTypes(t, events2)
+	mr.Server().SetPreHook(nil)
+	if tc.failReadback && !failedReadback.Load() {
+		t.Fatal("resume never attempted to read the unavailable interrupt state")
+	}
 	for _, typ := range types2 {
 		if typ == "workflow_started" {
 			t.Fatalf("run 2: unexpected workflow_started on resume, events=%v", types2)
@@ -839,6 +946,24 @@ func TestRunAgent_RealCanvas_WaitForUserResume_EventSemantics(t *testing.T) {
 	}
 	if len(types2) == 0 || types2[len(types2)-1] != "workflow_finished" {
 		t.Fatalf("run 2: tail events = %v, want ... workflow_finished", types2)
+	}
+	if tc.cancelAfter == 2 {
+		if err := tracker.MarkCancelled(t.Context(), runID); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The original runner must start a new turn even if a different runner
+	// consumed the checkpoint and finished the workflow.
+	events3, err := svc.RunAgent(
+		serviceTestContext(t, "user-1", "tenant-1"),
+		"canvas-fillup-events", "session-fillup-events", "", "new question", nil)
+	if err != nil {
+		t.Fatalf("RunAgent run 3: %v", err)
+	}
+	types3 := collectEventTypes(t, events3)
+	if len(types3) == 0 || types3[0] != "workflow_started" || types3[len(types3)-1] != "waiting_for_user" {
+		t.Fatalf("run 3: expected a fresh workflow and form, events=%v", types3)
 	}
 }
 
