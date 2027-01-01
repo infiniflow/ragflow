@@ -39,6 +39,18 @@ func TestWritePDF_UsesGoLibrary(t *testing.T) {
 	}
 }
 
+func TestMarkdownPDFBlocksPreserveAutolinks(t *testing.T) {
+	const content = "See <https://example.org/report> or email <ops@example.org> for [details](https://example.org/help)."
+	const want = "See https://example.org/report or email ops@example.org for details."
+	blocks := markdownPDFBlocks(content, 12)
+	if len(blocks) != 1 {
+		t.Fatalf("got %d blocks, want one paragraph", len(blocks))
+	}
+	if got := blocks[0].text; got != want {
+		t.Errorf("paragraph text = %q, want %q", got, want)
+	}
+}
+
 func TestWritePDF_RendersVisibleText(t *testing.T) {
 	requirePDFLatinFont(t)
 	if _, err := exec.LookPath("pdftoppm"); err != nil {

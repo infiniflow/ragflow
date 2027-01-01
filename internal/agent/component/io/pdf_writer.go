@@ -416,6 +416,8 @@ func inlinePDFText(node ast.Node, source []byte) string {
 			}
 		case *ast.String:
 			text.Write(n.Text(source))
+		case *ast.AutoLink:
+			text.Write(n.Label(source))
 		}
 		return ast.WalkContinue, nil
 	})
