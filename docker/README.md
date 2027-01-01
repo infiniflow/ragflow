@@ -111,16 +111,16 @@ The [.env](./.env) file is the user-facing environment file for the Go deploymen
 - `MYSQL_PASSWORD`
   The password for MySQL. Required only when `DB_TYPE=mysql` starts the in-cluster MySQL metadata database.
 - `MYSQL_PORT`
-  The MySQL port published on the Docker host. Defaults to `3306`. RAGFlow containers connect to MySQL on port `3306`.
+  The MySQL port published on the Docker host. Defaults to `3306` on `127.0.0.1` (override the host bind address with `MYSQL_BIND_ADDR`, e.g. `0.0.0.0`). RAGFlow containers connect to MySQL on port `3306`.
 - `MYSQL_MAX_PACKET`
   The maximum MySQL communication packet size in bytes. Defaults to `1073741824` bytes (`1 GiB`). Keep the MySQL server's `max_allowed_packet` setting compatible when using an external database.
 
 ### MinIO
 
 - `MINIO_CONSOLE_PORT`
-  The port used to expose the MinIO console interface to the host machine, allowing **external** access to the web-based console running inside the Docker container. Defaults to `9001`
+  The port used to expose the MinIO console interface to the host machine. Defaults to `9001` on `127.0.0.1` (set `MINIO_BIND_ADDR=0.0.0.0` or a specific interface IP for remote access).
 - `MINIO_PORT`
-  The port used to expose the MinIO API service to the host machine, allowing **external** access to the MinIO object storage service running inside the Docker container. Defaults to `9000`.
+  The port used to expose the MinIO API service to the host machine. Defaults to `9000` on `127.0.0.1` (set `MINIO_BIND_ADDR=0.0.0.0` or a specific interface IP for remote access).
 - `MINIO_USER`
   The username for MinIO.
 - `MINIO_PASSWORD`
@@ -133,7 +133,7 @@ The Go services use Kvrocks as their Redis-compatible cache. NATS JetStream prov
 - `KVROCKS_HOST`
   The hostname used by the Go services. Keep the default `kvrocks` for the Compose deployment.
 - `KVROCKS_PORT`
-  The host-published Kvrocks port. Defaults to `6379`.
+  The host-published Kvrocks port. Defaults to `6379` on `127.0.0.1` (override the host bind address with `KVROCKS_BIND_ADDR`, e.g. `0.0.0.0`).
 - `REDIS_PASSWORD`
   The password shared with the Kvrocks service.
 
@@ -144,9 +144,12 @@ The Go services use NATS JetStream for ingestion, synchronization, memory, and k
 - `NATS_HOST`
   The NATS hostname used inside the Compose network. Defaults to `nats`.
 - `NATS_PORT`
-  The NATS client port published on the Docker host. Defaults to `4222`. RAGFlow containers connect to NATS on port `4222`.
+  The NATS client port published on the Docker host. Defaults to `4222` on `127.0.0.1` (override the host bind address with `NATS_BIND_ADDR`, e.g. `0.0.0.0`). RAGFlow containers connect to NATS on port `4222`.
 - `NATS_MONITORING_PORT`
-  The NATS monitoring port published on the Docker host. Defaults to `8222`.
+  The NATS monitoring port published on the Docker host. Defaults to `8222` on `127.0.0.1` (override the host bind address with `NATS_BIND_ADDR`).
+
+> [!NOTE]
+> NATS JetStream and its HTTP monitoring endpoint run without authentication. On Docker Engine versions earlier than `28.0.0`, neighboring hosts on the same layer-2 network can still reach loopback-published container ports unless blocked by a host firewall. Use Docker Engine `>= 28.0.0` or add a host firewall rule blocking external/L2 access to ports `4222` and `8222`.
 
 ### ClickHouse
 
