@@ -391,17 +391,17 @@ func TestAuthorizeBedrockRequestAPIKey(t *testing.T) {
 		t.Fatalf("parse key: %v", err)
 	}
 	for _, tc := range []struct {
-		name    string
-		method  string
-		url     string
-		service string
+		name   string
+		method string
+		url    string
+		plane  bedrockEndpointPlane
 	}{
-		{name: "runtime", method: http.MethodPost, url: "https://bedrock-runtime.us-east-1.amazonaws.com/model/test/converse", service: bedrockRuntimeService},
-		{name: "control", method: http.MethodGet, url: "https://bedrock.us-east-1.amazonaws.com/foundation-models", service: bedrockControlService},
+		{name: "runtime", method: http.MethodPost, url: "https://bedrock-runtime.us-east-1.amazonaws.com/model/test/converse", plane: bedrockPlaneRuntime},
+		{name: "control", method: http.MethodGet, url: "https://bedrock.us-east-1.amazonaws.com/foundation-models", plane: bedrockPlaneControl},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req, _ := http.NewRequest(tc.method, tc.url, nil)
-			if err = authorizeBedrockRequest(t.Context(), req, nil, key, tc.service, "us-east-1"); err != nil {
+			if err = authorizeBedrockRequest(t.Context(), req, nil, key, tc.plane, "us-east-1"); err != nil {
 				t.Fatalf("authorize request: %v", err)
 			}
 			if got := req.Header.Get("Authorization"); got != "Bearer bedrock-test-key" {
@@ -410,10 +410,180 @@ func TestAuthorizeBedrockRequestAPIKey(t *testing.T) {
 		})
 	}
 
+	mismatchedControl, _ := http.NewRequest(http.MethodPost, "https://bedrock.us-east-1.amazonaws.com/model/test/converse", nil)
+	if err = authorizeBedrockRequest(t.Context(), mismatchedControl, nil, key, bedrockPlaneRuntime, "us-east-1"); err == nil {
+		t.Fatal("expected control-plane host to be rejected for runtime API-key request")
+	}
+
+	mismatchedRuntime, _ := http.NewRequest(http.MethodGet, "https://bedrock-runtime.us-east-1.amazonaws.com/foundation-models", nil)
+	if err = authorizeBedrockRequest(t.Context(), mismatchedRuntime, nil, key, bedrockPlaneControl, "us-east-1"); err == nil {
+		t.Fatal("expected runtime-plane host to be rejected for control API-key request")
+	}
+
 	untrusted, _ := http.NewRequest(http.MethodPost, "https://attacker.example.com/model/test/converse", nil)
-	if err = authorizeBedrockRequest(t.Context(), untrusted, nil, key, bedrockRuntimeService, "us-east-1"); err == nil {
+	if err = authorizeBedrockRequest(t.Context(), untrusted, nil, key, bedrockPlaneRuntime, "us-east-1"); err == nil {
 		t.Fatal("expected an untrusted endpoint to be rejected")
 	}
+}
+
+func TestAuthorizeBedrockRequestRejectsUnknownPlane(t *testing.T) {
+	apiKey, err := parseBedrockKey(validBedrockAPIKey())
+	if err != nil {
+		t.Fatalf("parse api key: %v", err)
+	}
+	sigV4Key, err := parseBedrockKey(validBedrockKey())
+	if err != nil {
+		t.Fatalf("parse sigv4 key: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		key   *bedrockKey
+		plane bedrockEndpointPlane
+	}{
+		{name: "api_key_zero_value", key: apiKey, plane: bedrockEndpointPlane(0)},
+		{name: "api_key_unknown", key: apiKey, plane: bedrockEndpointPlane(99)},
+		{name: "sigv4_zero_value", key: sigV4Key, plane: bedrockEndpointPlane(0)},
+		{name: "sigv4_unknown", key: sigV4Key, plane: bedrockEndpointPlane(99)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, _ := http.NewRequest(http.MethodPost, "https://bedrock-runtime.us-east-1.amazonaws.com/model/test/converse", nil)
+			err := authorizeBedrockRequest(t.Context(), req, nil, tc.key, tc.plane, "us-east-1")
+			if err == nil || !strings.Contains(err.Error(), "unsupported endpoint plane") {
+				t.Fatalf("plane=%d: want unsupported endpoint plane error, got %v", tc.plane, err)
+			}
+		})
+	}
+}
+
+func TestBedrockSigV4SignsRuntimeAndControlWithBedrockService(t *testing.T) {
+	withSSRFBypass(t)
+	ctx := t.Context()
+	key := validBedrockKey()
+
+	checkScope := func(t *testing.T, auth string) {
+		t.Helper()
+		if !strings.HasPrefix(auth, "AWS4-HMAC-SHA256 ") {
+			t.Fatalf("Authorization=%q, want SigV4 header", auth)
+		}
+		if !strings.Contains(auth, "/us-east-1/bedrock/aws4_request") {
+			t.Errorf("Authorization=%q, want credential scope for service \"bedrock\"", auth)
+		}
+		if strings.Contains(auth, "/bedrock-runtime/aws4_request") {
+			t.Errorf("Authorization=%q, must not sign with \"bedrock-runtime\"", auth)
+		}
+	}
+
+	t.Run("default_host_and_signing_scope", func(t *testing.T) {
+		parsedKey, err := parseBedrockKey(key)
+		if err != nil {
+			t.Fatalf("parse key: %v", err)
+		}
+		defaultModel := NewBedrockModel(nil, URLSuffix{})
+
+		runtimeURL := defaultModel.bedrockRuntimeURL("us-east-1", "amazon.nova-lite-v1:0", defaultModel.chatSuffix())
+		runtimeReq, err := http.NewRequestWithContext(ctx, http.MethodPost, runtimeURL, bytes.NewReader([]byte(`{}`)))
+		if err != nil {
+			t.Fatalf("new runtime request: %v", err)
+		}
+		if runtimeReq.URL.Host != "bedrock-runtime.us-east-1.amazonaws.com" {
+			t.Fatalf("runtime host=%q, want bedrock-runtime.us-east-1.amazonaws.com", runtimeReq.URL.Host)
+		}
+		if err := authorizeBedrockRequest(ctx, runtimeReq, []byte(`{}`), parsedKey, bedrockPlaneRuntime, "us-east-1"); err != nil {
+			t.Fatalf("authorize runtime request: %v", err)
+		}
+		checkScope(t, runtimeReq.Header.Get("Authorization"))
+
+		controlURL := defaultModel.bedrockControlURL("us-east-1", defaultModel.modelsSuffix())
+		controlReq, err := http.NewRequestWithContext(ctx, http.MethodGet, controlURL, nil)
+		if err != nil {
+			t.Fatalf("new control request: %v", err)
+		}
+		if controlReq.URL.Host != "bedrock.us-east-1.amazonaws.com" {
+			t.Fatalf("control host=%q, want bedrock.us-east-1.amazonaws.com", controlReq.URL.Host)
+		}
+		if err := authorizeBedrockRequest(ctx, controlReq, nil, parsedKey, bedrockPlaneControl, "us-east-1"); err != nil {
+			t.Fatalf("authorize control request: %v", err)
+		}
+		checkScope(t, controlReq.Header.Get("Authorization"))
+	})
+
+	t.Run("chat", func(t *testing.T) {
+		var gotAuth string
+		srv := newBedrockServer(t, http.MethodPost, "/model/amazon.nova-lite-v1:0/converse", func(w http.ResponseWriter, r *http.Request) {
+			gotAuth = r.Header.Get("Authorization")
+			resp := bedrockConverseResponse{}
+			resp.Output.Message.Role = "assistant"
+			resp.Output.Message.Content = []bedrockContentBlock{{Text: "ok"}}
+			resp.StopReason = "end_turn"
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(resp)
+		})
+		defer srv.Close()
+
+		m := newBedrockForTest(srv.URL)
+		if _, err := m.ChatWithMessages(ctx, "amazon.nova-lite-v1:0", []Message{{Role: "user", Content: "hi"}}, &APIConfig{ApiKey: &key}, nil, nil); err != nil {
+			t.Fatalf("ChatWithMessages: %v", err)
+		}
+		checkScope(t, gotAuth)
+	})
+
+	t.Run("chat_stream", func(t *testing.T) {
+		var gotAuth string
+		frames := encodeBedrockEventFrames(t, []struct {
+			eventType   string
+			messageType string
+			payload     []byte
+		}{
+			{eventType: "contentBlockDelta", payload: []byte(`{"delta":{"text":"ok"},"contentBlockIndex":0}`)},
+			{eventType: "messageStop", payload: []byte(`{"stopReason":"end_turn"}`)},
+		})
+		srv := newBedrockServer(t, http.MethodPost, "/model/amazon.nova-lite-v1:0/converse-stream", func(w http.ResponseWriter, r *http.Request) {
+			gotAuth = r.Header.Get("Authorization")
+			w.Header().Set("Content-Type", "application/vnd.amazon.eventstream")
+			_, _ = w.Write(frames)
+		})
+		defer srv.Close()
+
+		m := newBedrockForTest(srv.URL)
+		if err := m.ChatStreamlyWithSender(ctx, "amazon.nova-lite-v1:0", []Message{{Role: "user", Content: "hi"}}, &APIConfig{ApiKey: &key}, nil, nil, func(*string, *string) error { return nil }); err != nil {
+			t.Fatalf("ChatStreamlyWithSender: %v", err)
+		}
+		checkScope(t, gotAuth)
+	})
+
+	t.Run("embed", func(t *testing.T) {
+		var gotAuth string
+		srv := newBedrockServer(t, http.MethodPost, "/model/amazon.titan-embed-text-v2:0/invoke", func(w http.ResponseWriter, r *http.Request) {
+			gotAuth = r.Header.Get("Authorization")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"embedding":[0.1,0.2],"inputTextTokenCount":2}`))
+		})
+		defer srv.Close()
+
+		m := newBedrockForTest(srv.URL)
+		model := "amazon.titan-embed-text-v2:0"
+		if _, err := m.Embed(ctx, &model, EmbedRequest{Texts: []string{"hi"}}, &APIConfig{ApiKey: &key}, nil, nil); err != nil {
+			t.Fatalf("Embed: %v", err)
+		}
+		checkScope(t, gotAuth)
+	})
+
+	t.Run("list_models", func(t *testing.T) {
+		var gotAuth string
+		srv := newBedrockServer(t, http.MethodGet, "/foundation-models", func(w http.ResponseWriter, r *http.Request) {
+			gotAuth = r.Header.Get("Authorization")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"modelSummaries":[]}`))
+		})
+		defer srv.Close()
+
+		m := newBedrockForTest(srv.URL)
+		if _, err := m.ListModels(ctx, &APIConfig{ApiKey: &key}); err != nil {
+			t.Fatalf("ListModels: %v", err)
+		}
+		checkScope(t, gotAuth)
+	})
 }
 
 func TestBedrockChatRequiresAPIKey(t *testing.T) {
