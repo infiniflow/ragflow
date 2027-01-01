@@ -26,6 +26,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -691,6 +692,17 @@ func (s *zendeskSyncSession) ticketDocument(ctx context.Context, ticket zendeskT
 	if author, ok := s.connector.fetchAuthor(ctx, ticket.Submitter); ok {
 		metadata["primary_owners"] = []map[string]string{zendeskOwnerMetadata(author)}
 	}
+	// Ticket fields can change without a new comment. Keep optional owner
+	// metadata and timestamps out of the source revision.
+	tags := append([]string{}, ticket.Tags...)
+	slices.Sort(tags)
+	fingerprint := stableFingerprint(map[string]any{
+		"content":     contentFingerprint(blob),
+		"status":      ticket.Status,
+		"priority":    ticket.Priority,
+		"tags":        tags,
+		"ticket_type": ticket.TicketType,
+	})
 	doc := SourceDocument{
 		SourceID:           zendeskTicketSourceID(ticket),
 		SemanticIdentifier: fmt.Sprintf("Ticket #%s: %s", ticket.ID.String(), subject),
@@ -699,7 +711,7 @@ func (s *zendeskSyncSession) ticketDocument(ctx context.Context, ticket zendeskT
 		UpdatedAt:          parseZendeskTime(ticket.UpdatedAt),
 		SizeBytes:          int64(len(blob)),
 		Metadata:           metadata,
-		Fingerprint:        contentFingerprint(blob),
+		Fingerprint:        fingerprint,
 	}
 	return doc, true, nil
 }

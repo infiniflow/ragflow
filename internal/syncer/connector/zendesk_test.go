@@ -23,6 +23,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -984,4 +985,128 @@ func zendeskSlimSourceIDs(documents []SlimDocument) []string {
 		out = append(out, document.SourceID)
 	}
 	return out
+}
+
+func TestZendeskTicketMetadataRevision(t *testing.T) {
+	base := zendeskTicket{ID: json.Number("7"), Subject: "Printer offline", UpdatedAt: "2026-01-01T00:00:00Z", Status: "open", Priority: "normal", Tags: []string{"office", "printer"}, TicketType: "incident", Submitter: json.Number("42")}
+	for _, tc := range []struct {
+		name    string
+		change  func(*zendeskTicket)
+		changed bool
+	}{
+		{"status", func(ticket *zendeskTicket) { ticket.Status = "solved" }, true},
+		{"priority", func(ticket *zendeskTicket) { ticket.Priority = "urgent" }, true},
+		{"tags", func(ticket *zendeskTicket) { ticket.Tags = []string{"office", "hardware"} }, true},
+		{"type", func(ticket *zendeskTicket) { ticket.TicketType = "problem" }, true},
+		{"tags removed", func(ticket *zendeskTicket) { ticket.Tags = nil }, true},
+		{"priority removed", func(ticket *zendeskTicket) { ticket.Priority = "" }, true},
+		{"timestamp only", func(ticket *zendeskTicket) { ticket.UpdatedAt = "2026-01-02T00:00:00Z" }, false},
+		{"tag order", func(ticket *zendeskTicket) { ticket.Tags = []string{"printer", "office"} }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			connector := newTestZendeskConnector(t, map[string]any{"zendesk_content_type": "tickets"})
+			stub := &zendeskTestStub{t: t, ticketPages: map[int64]zendeskTicketPage{0: {Tickets: []zendeskTicket{base}, EndOfStream: true}}, comments: map[string]zendeskCommentsPage{"tickets/7/comments": {Comments: []zendeskComment{{Body: "Same comment", AuthorID: json.Number("-1")}}}}}
+			connector.doJSON = stub.doJSON
+			load := func(request SyncRequest) SyncBatch {
+				t.Helper()
+				session, err := connector.OpenSync(context.Background(), request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer session.Close()
+				batch, err := session.NextBatch(context.Background())
+				if err != nil && !errors.Is(err, io.EOF) {
+					t.Fatal(err)
+				}
+				return batch
+			}
+			first := load(SyncRequest{FromBeginning: true})
+			if len(first.Documents) != 1 {
+				t.Fatalf("first documents = %d", len(first.Documents))
+			}
+			original := first.Documents[0]
+			next := base
+			next.Tags = append([]string(nil), base.Tags...)
+			tc.change(&next)
+			wantTags := append([]string(nil), next.Tags...)
+			stub.ticketPages[0] = zendeskTicketPage{Tickets: []zendeskTicket{next}, EndOfStream: true}
+			batch := load(SyncRequest{Fingerprints: map[string]string{original.SourceID: original.Fingerprint}})
+			if !reflect.DeepEqual(next.Tags, wantTags) {
+				t.Fatalf("fingerprinting reordered source tags: got %v, want %v", next.Tags, wantTags)
+			}
+			want := 0
+			if tc.changed {
+				want = 1
+			}
+			if len(batch.Documents) != want {
+				t.Fatalf("documents after %s = %d, want %d", tc.name, len(batch.Documents), want)
+			}
+			if tc.changed {
+				doc := batch.Documents[0]
+				for key, value := range map[string]string{"status": next.Status, "priority": next.Priority, "ticket_type": next.TicketType} {
+					got, present := doc.Metadata[key]
+					if value == "" && present || value != "" && got != value {
+						t.Fatalf("metadata[%s] = %v (present %v), want %q", key, got, present, value)
+					}
+				}
+				if got, present := doc.Metadata["tags"]; len(wantTags) == 0 && present || len(wantTags) > 0 && !reflect.DeepEqual(got, wantTags) {
+					t.Fatalf("tag metadata = %v (present %v), want %v", got, present, wantTags)
+				}
+				if doc.SourceID != original.SourceID || string(doc.Blob) != string(original.Blob) || doc.Fingerprint == original.Fingerprint {
+					t.Fatalf("metadata change must preserve identity/body and advance fingerprint: %#v", doc)
+				}
+			}
+		})
+	}
+}
+
+func TestZendeskTicketOwnerLookupDoesNotChangeRevision(t *testing.T) {
+	connector := newTestZendeskConnector(t, map[string]any{"zendesk_content_type": "tickets"})
+	stub := &zendeskTestStub{t: t, comments: map[string]zendeskCommentsPage{"tickets/7/comments": {}}, users: map[string]zendeskUser{"42": {Name: "Alice", Email: "alice@example.test"}}}
+	connector.doJSON = stub.doJSON
+	session := &zendeskSyncSession{connector: connector}
+	ticket := zendeskTicket{ID: json.Number("7"), Subject: "Printer offline", Status: "open", Submitter: json.Number("42")}
+	first, _, err := session.ticketDocument(context.Background(), ticket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connector.doJSON = func(ctx context.Context, endpoint string, query url.Values, out any) error {
+		if strings.HasPrefix(endpoint, "users/") {
+			return errors.New("temporary user lookup failure")
+		}
+		return stub.doJSON(ctx, endpoint, query, out)
+	}
+	second, _, err := session.ticketDocument(context.Background(), ticket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := first.Metadata["primary_owners"]; !ok {
+		t.Fatal("expected owner in first document")
+	}
+	if _, ok := second.Metadata["primary_owners"]; ok {
+		t.Fatal("expected missing owner on lookup failure")
+	}
+	if first.Fingerprint != second.Fingerprint {
+		t.Fatal("optional owner lookup changed source revision")
+	}
+}
+
+func TestZendeskTicketEmptyTagsHaveSameRevision(t *testing.T) {
+	connector := newTestZendeskConnector(t, map[string]any{"zendesk_content_type": "tickets"})
+	stub := &zendeskTestStub{t: t, comments: map[string]zendeskCommentsPage{"tickets/7/comments": {}}}
+	connector.doJSON = stub.doJSON
+	session := &zendeskSyncSession{connector: connector}
+	ticket := zendeskTicket{ID: json.Number("7"), Subject: "Printer offline", Status: "open"}
+	first, _, err := session.ticketDocument(context.Background(), ticket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.Tags = []string{}
+	second, _, err := session.ticketDocument(context.Background(), ticket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Fingerprint != second.Fingerprint {
+		t.Fatal("nil and empty tags changed source revision")
+	}
 }
