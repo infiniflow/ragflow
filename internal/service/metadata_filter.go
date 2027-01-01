@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
@@ -313,8 +314,9 @@ func ApplyMetaFilterWithDocUniverse(metaData common.MetaData, filters []MetaFilt
 //
 // Value conversion:
 //   - "in" / "not in": comma-separated strings become []interface{};
-//     arrays are preserved only when every member is a string. Arrays with
-//     non-string members become nil so the condition matches no documents.
+//     arrays are preserved only when every member is a scalar (string, bool,
+//     or finite number). Arrays with non-scalar members become nil so the
+//     condition matches no documents.
 //   - all other operators: passed through as-is.
 func convertToMetaCondition(f MetaFilterCondition) common.MetaCondition {
 	mc := common.MetaCondition{
@@ -327,7 +329,7 @@ func convertToMetaCondition(f MetaFilterCondition) common.MetaCondition {
 	case "in", "not in":
 		if values, ok := f.Value.([]interface{}); ok {
 			for _, value := range values {
-				if _, ok := value.(string); !ok {
+				if !isScalarMetaSetMember(value) {
 					mc.Value = nil
 					return mc
 				}
@@ -348,6 +350,21 @@ func convertToMetaCondition(f MetaFilterCondition) common.MetaCondition {
 		mc.Value = arr
 	}
 	return mc
+}
+
+func isScalarMetaSetMember(value interface{}) bool {
+	switch v := value.(type) {
+	case string, bool, int, int8, int16, int32, int64,
+		uint, uint8, uint16, uint32, uint64:
+		return true
+	case float32:
+		f := float64(v)
+		return !math.IsNaN(f) && !math.IsInf(f, 0)
+	case float64:
+		return !math.IsNaN(v) && !math.IsInf(v, 0)
+	default:
+		return false
+	}
 }
 
 // applySingleCondition applies a single filter condition and returns matching doc IDs

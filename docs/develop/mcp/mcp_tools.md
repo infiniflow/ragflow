@@ -33,6 +33,7 @@ After upgrading, run an existing canvas with a known dataset and check the tool 
 | `shared_source` | boolean | No | `true` | Applies only when `compact=true`. If there are at least two hits and all hits share the same nonempty document and dataset IDs and names, read these four fields from the top-level `source` once. Otherwise read them from each chunk. |
 | `max_chars` | integer | No | 1,600 in compact mode | Limit the entire JSON text to 512–100,000 Unicode code points, including escaping and metadata. |
 | `document_ids` | array of strings | No | All documents in the selected datasets | Limits retrieval to the specified documents. |
+| `metadata_condition` | object | No | None | Filters chunks by document metadata using the `POST /api/v1/retrieval` shape: `logic` (`"and"` default, or `"or"`) and non-empty `conditions` (`name`, `comparison_operator`, optional `value`). |
 | `page` | integer | No | `1` | Minimum `1`. |
 | `page_size` | integer | No | `10` | From `1` through `100`; `50` or fewer is recommended to limit response size. |
 | `similarity_threshold` | number | No | `0.2` | From `0.0` through `1.0`. |

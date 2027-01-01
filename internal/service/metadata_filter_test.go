@@ -19,6 +19,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"reflect"
 	"slices"
 	"sort"
@@ -140,10 +141,41 @@ func TestApplyMetaFilterSetValues(t *testing.T) {
 		{"invalid_not_in", "not in", float64(123), nil},
 		{"null_not_in", "not in", []any{"A", nil}, nil},
 		{"object_not_in", "not in", []any{"A", map[string]any{"value": "B"}}, nil},
+		{"nested_array_not_in", "not in", []any{"A", []any{"B"}}, nil},
+		{"nan_not_in", "not in", []any{math.NaN()}, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			filters := []MetaFilterCondition{{Key: "category", Value: tt.value, Op: tt.op}}
+			if got := asSortedIDs(ApplyMetaFilterWithDocUniverse(metas, filters, "and", metas.DocIDs())); !slices.Equal(got, tt.want) {
+				t.Errorf("ApplyMetaFilterWithDocUniverse() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestApplyMetaFilterSetScalarValues(t *testing.T) {
+	metas := common.MetaData{
+		"year":      {"2025": {"doc1"}, "2024": {"doc2"}},
+		"published": {"true": {"doc1"}, "false": {"doc2"}},
+	}
+	tests := []struct {
+		name      string
+		key       string
+		op        string
+		value     any
+		fieldType string
+		want      []string
+	}{
+		{"numeric_in", "year", "in", []any{float64(2025)}, common.MetadataTypeNumber, []string{"doc1"}},
+		{"numeric_in_untyped", "year", "in", []any{float64(2025)}, "", []string{"doc1"}},
+		{"numeric_not_in", "year", "not in", []any{float64(2025)}, common.MetadataTypeNumber, []string{"doc2"}},
+		{"bool_in", "published", "in", []any{true}, "", []string{"doc1"}},
+		{"bool_not_in", "published", "not in", []any{true}, "", []string{"doc2"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			filters := []MetaFilterCondition{{Key: tt.key, Value: tt.value, Op: tt.op, FieldType: tt.fieldType}}
 			if got := asSortedIDs(ApplyMetaFilterWithDocUniverse(metas, filters, "and", metas.DocIDs())); !slices.Equal(got, tt.want) {
 				t.Errorf("ApplyMetaFilterWithDocUniverse() = %v, want %v", got, tt.want)
 			}

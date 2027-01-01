@@ -306,3 +306,159 @@ func TestMCPRetrievalRankingModes(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPRetrievalForwardsMetadataCondition(t *testing.T) {
+	t.Run("omitted stays nil", func(t *testing.T) {
+		ds := &recordingDatasetService{}
+		_, err := mcpRetrievalWithDocs(permission.WithIdentity(t.Context(), "u", ""), ds, nil, mcp.RetrievalRequest{
+			DatasetIDs: []string{"ds-1"},
+			Question:   "travel",
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if ds.request.MetadataCondition != nil {
+			t.Fatalf("expected nil MetadataCondition, got %#v", ds.request.MetadataCondition)
+		}
+	})
+
+	t.Run("defaults logic to and and preserves SearchDatasets map shape", func(t *testing.T) {
+		ds := &recordingDatasetService{}
+		_, err := mcpRetrievalWithDocs(permission.WithIdentity(t.Context(), "u", ""), ds, nil, mcp.RetrievalRequest{
+			DatasetIDs: []string{"ds-1"},
+			Question:   "travel",
+			MetadataCondition: &mcp.MetadataCondition{
+				Conditions: []mcp.MetadataFilterEntry{
+					{Name: " department ", ComparisonOperator: "=", Value: "finance"},
+					{Name: "year", ComparisonOperator: ">=", Value: 2025},
+					{Name: "archived", ComparisonOperator: "empty", Value: "ignored"},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		mc := ds.request.MetadataCondition
+		if mc == nil {
+			t.Fatal("expected MetadataCondition to be forwarded")
+		}
+		if mc["logic"] != "and" {
+			t.Fatalf("logic = %#v, want \"and\"", mc["logic"])
+		}
+		// DatasetService.SearchDatasets asserts []interface{} and map[string]interface{}.
+		rawConds, ok := mc["conditions"].([]interface{})
+		if !ok || len(rawConds) != 3 {
+			t.Fatalf("conditions = %#v, want []interface{} of len 3", mc["conditions"])
+		}
+		c0, ok := rawConds[0].(map[string]interface{})
+		if !ok || c0["name"] != "department" || c0["comparison_operator"] != "=" || c0["value"] != "finance" {
+			t.Fatalf("unexpected condition[0]: %#v", rawConds[0])
+		}
+		c2, ok := rawConds[2].(map[string]interface{})
+		if !ok || c2["name"] != "archived" || c2["comparison_operator"] != "empty" {
+			t.Fatalf("unexpected condition[2]: %#v", rawConds[2])
+		}
+		if _, hasVal := c2["value"]; hasVal {
+			t.Fatalf("empty operator must not forward value: %#v", c2)
+		}
+
+		parsed := common.ParseAndConvert(mc)
+		if parsed == nil || parsed.Logic != "and" || len(parsed.Conditions) != 3 {
+			t.Fatalf("ParseAndConvert failed to decode forwarded condition: %#v", parsed)
+		}
+		if parsed.Conditions[1].Operator != "≥" || parsed.Conditions[1].Value != 2025 {
+			t.Fatalf("unexpected normalized condition[1]: %+v", parsed.Conditions[1])
+		}
+	})
+
+	t.Run("preserves explicit or logic", func(t *testing.T) {
+		ds := &recordingDatasetService{}
+		_, err := mcpRetrievalWithDocs(permission.WithIdentity(t.Context(), "u", ""), ds, nil, mcp.RetrievalRequest{
+			DatasetIDs: []string{"ds-1"},
+			Question:   "travel",
+			MetadataCondition: &mcp.MetadataCondition{
+				Logic: "OR",
+				Conditions: []mcp.MetadataFilterEntry{
+					{Name: "tags", ComparisonOperator: "in", Value: []any{"a", "b"}},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if ds.request.MetadataCondition["logic"] != "or" {
+			t.Fatalf("logic = %#v, want \"or\"", ds.request.MetadataCondition["logic"])
+		}
+	})
+}
+
+func TestMCPRetrievalRejectsInvalidMetadataConditionBeforeDownstreamCall(t *testing.T) {
+	cases := []struct {
+		name string
+		mc   *mcp.MetadataCondition
+		want string
+	}{
+		{
+			name: "invalid logic",
+			mc: &mcp.MetadataCondition{
+				Logic:      "xor",
+				Conditions: []mcp.MetadataFilterEntry{{Name: "author", ComparisonOperator: "=", Value: "alice"}},
+			},
+			want: `metadata_condition.logic must be "and" or "or"`,
+		},
+		{
+			name: "empty conditions",
+			mc:   &mcp.MetadataCondition{Logic: "and"},
+			want: "metadata_condition.conditions must not be empty",
+		},
+		{
+			name: "blank condition name",
+			mc: &mcp.MetadataCondition{
+				Conditions: []mcp.MetadataFilterEntry{{Name: "  ", ComparisonOperator: "=", Value: "alice"}},
+			},
+			want: "name must not be empty",
+		},
+		{
+			name: "blank operator",
+			mc: &mcp.MetadataCondition{
+				Conditions: []mcp.MetadataFilterEntry{{Name: "author", ComparisonOperator: " ", Value: "alice"}},
+			},
+			want: "comparison_operator must not be empty",
+		},
+		{
+			name: "unsupported operator",
+			mc: &mcp.MetadataCondition{
+				Conditions: []mcp.MetadataFilterEntry{{Name: "author", ComparisonOperator: "regex", Value: ".*"}},
+			},
+			want: "is not supported",
+		},
+		{
+			name: "missing value for non-empty operator",
+			mc: &mcp.MetadataCondition{
+				Conditions: []mcp.MetadataFilterEntry{{Name: "author", ComparisonOperator: "="}},
+			},
+			want: "value is required",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ds := &recordingDatasetService{}
+			out, err := mcpRetrievalWithDocs(permission.WithIdentity(t.Context(), "u", ""), ds, nil, mcp.RetrievalRequest{
+				DatasetIDs:        []string{"ds-1"},
+				Question:          "travel",
+				MetadataCondition: tc.mc,
+			})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want substring %q", err, tc.want)
+			}
+			if out != nil {
+				t.Fatalf("expected nil output on error, got %+v", out)
+			}
+			if ds.listCalls != 0 || ds.searchCalls != 0 || ds.getCalls != 0 {
+				t.Fatalf("invalid metadata_condition reached downstream services: list=%d search=%d get=%d",
+					ds.listCalls, ds.searchCalls, ds.getCalls)
+			}
+		})
+	}
+}

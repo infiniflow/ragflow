@@ -23,6 +23,89 @@
           },
           "description": "Optional array of document IDs to search within."
         },
+        "metadata_condition": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Optional document metadata filter matching POST /api/v1/retrieval.",
+          "properties": {
+            "logic": {
+              "type": "string",
+              "enum": [
+                "and",
+                "or"
+              ],
+              "description": "Combine conditions with 'and' (default) or 'or'."
+            },
+            "conditions": {
+              "type": "array",
+              "minItems": 1,
+              "description": "One or more metadata filter predicates.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "\\S",
+                    "description": "Metadata field name to filter by, e.g. \"author\" or \"year\"."
+                  },
+                  "comparison_operator": {
+                    "type": "string",
+                    "enum": [
+                      "=",
+                      "≠",
+                      "!=",
+                      "==",
+                      "is",
+                      "not is",
+                      ">",
+                      "<",
+                      "≥",
+                      "≤",
+                      ">=",
+                      "<=",
+                      "contains",
+                      "not contains",
+                      "contain",
+                      "not contain",
+                      "start with",
+                      "end with",
+                      "in",
+                      "not in",
+                      "empty",
+                      "not empty"
+                    ],
+                    "description": "Comparison operator, e.g. \"=\", \"contains\", \">=\", \"in\", \"empty\"."
+                  },
+                  "value": {
+                    "description": "Comparison value (omit for 'empty' and 'not empty').",
+                    "type": [
+                      "string",
+                      "number",
+                      "boolean",
+                      "array"
+                    ],
+                    "items": {
+                      "type": [
+                        "string",
+                        "number",
+                        "boolean"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "name",
+                  "comparison_operator"
+                ]
+              }
+            }
+          },
+          "required": [
+            "conditions"
+          ]
+        },
         "question": {
           "type": "string",
           "description": "The question to retrieve, e.g. \"Which receipts are required?\"",
