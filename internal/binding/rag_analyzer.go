@@ -40,6 +40,8 @@ import "C"
 import (
 	"fmt"
 	"unsafe"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // Token represents a single token from the analyzer
@@ -157,13 +159,16 @@ func parseTokens(result string) []Token {
 	return tokens
 }
 
-// Tokenize analyzes text and returns a space-separated string of tokens
+// Tokenize analyzes text and returns a space-separated string of tokens.
+// The text is composed to NFC first: the analyzer splits words at combining
+// marks, so decomposed (NFD) input such as "tiếng" typed as e + U+0302 + U+0301
+// would otherwise be split at each mark and never match its composed form.
 func (a *Analyzer) Tokenize(text string) (string, error) {
 	if a.handle == nil {
 		return "", fmt.Errorf("analyzer is not initialized")
 	}
 
-	cText := C.CString(text)
+	cText := C.CString(norm.NFC.String(text))
 	defer C.free(unsafe.Pointer(cText))
 
 	cResult := C.RAGAnalyzer_Tokenize(a.handle, cText)
@@ -175,7 +180,8 @@ func (a *Analyzer) Tokenize(text string) (string, error) {
 	return C.GoString(cResult), nil
 }
 
-// TokenizeWithPosition analyzes text and returns tokens with position information
+// TokenizeWithPosition analyzes text and returns tokens with position information.
+// Unlike Tokenize, the text is not composed to NFC, so offsets refer to its bytes.
 func (a *Analyzer) TokenizeWithPosition(text string) ([]TokenWithPosition, error) {
 	if a.handle == nil {
 		return nil, fmt.Errorf("analyzer is not initialized")
@@ -223,12 +229,13 @@ func (a *Analyzer) Close() {
 // FineGrainedTokenize performs fine-grained tokenization on space-separated tokens
 // Input: space-separated tokens (e.g., "hello world 测试")
 // Output: space-separated fine-grained tokens (e.g., "hello world 测 试")
+// The input is composed to NFC first, as in Tokenize.
 func (a *Analyzer) FineGrainedTokenize(tokens string) (string, error) {
 	if a.handle == nil {
 		return "", fmt.Errorf("analyzer is not initialized")
 	}
 
-	cTokens := C.CString(tokens)
+	cTokens := C.CString(norm.NFC.String(tokens))
 	defer C.free(unsafe.Pointer(cTokens))
 
 	cResult := C.RAGAnalyzer_FineGrainedTokenize(a.handle, cTokens)
