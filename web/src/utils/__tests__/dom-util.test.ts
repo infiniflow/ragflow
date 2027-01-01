@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-import { sanitizeChunkText } from '../dom-util';
+import { isTableChunk, sanitizeChunkText } from '../dom-util';
 
 describe('sanitizeChunkText', () => {
   it('keeps angle-bracket text that is not a rendered tag', () => {
@@ -93,11 +93,50 @@ describe('sanitizeChunkText', () => {
     ).toBe('&lt;img src="https://evil.example/pixel.png">');
   });
 
+  it('does not turn markup inside an escaped img into live elements', () => {
+    expect(
+      sanitizeChunkText(
+        '<table><tr><td><img alt="<svg><image href=https://evil.example/a.gif></image></svg>"></td></tr></table>',
+      ),
+    ).toBe(
+      '<table><tbody><tr><td>&lt;img alt=""&gt;</td></tr></tbody></table>',
+    );
+  });
+
+  it('drops elements and styles in a table chunk that fetch remote resources', () => {
+    expect(
+      sanitizeChunkText(
+        '<table><tr><td><video src="https://evil.example/v.mp4"></video><audio src="https://evil.example/a.mp3"></audio></td></tr></table>',
+      ),
+    ).toBe('<table><tbody><tr><td></td></tr></tbody></table>');
+    expect(
+      sanitizeChunkText(
+        '<table><tr><td style="background:url(https://evil.example/b.gif)">x</td></tr></table>',
+      ),
+    ).toBe('<table><tbody><tr><td>x</td></tr></tbody></table>');
+  });
+
   it('strips unsafe attributes from rendered tags', () => {
     expect(
       sanitizeChunkText(
         '<table><tr><td onclick="alert(1)" colspan="2">A</td></tr></table>',
       ),
     ).toBe('<table><tbody><tr><td colspan="2">A</td></tr></tbody></table>');
+  });
+});
+
+describe('isTableChunk', () => {
+  it('needs an opening and a later closing table tag', () => {
+    expect(isTableChunk('a<table>b</table>')).toBe(true);
+    expect(isTableChunk('<table >x</table >')).toBe(true);
+    expect(isTableChunk('<table x')).toBe(false);
+    expect(isTableChunk('</table><table>')).toBe(false);
+    expect(isTableChunk('<tablex></table>')).toBe(false);
+  });
+
+  it('checks many unclosed table tags in linear time', () => {
+    const started = Date.now();
+    expect(isTableChunk('<table '.repeat(20000) + 'x')).toBe(false);
+    expect(Date.now() - started).toBeLessThan(500);
   });
 });
