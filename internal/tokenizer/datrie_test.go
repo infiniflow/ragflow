@@ -195,6 +195,33 @@ func TestDATrieRejectsUnusableKeys(t *testing.T) {
 	}
 }
 
+func TestDATrieRejectsNULTransitions(t *testing.T) {
+	keys := []string{"a", "ab", "▁a", "▁b"}
+	values := []int32{0, 1, 2, 3}
+	trie, err := newDATrie(keys, values)
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	naive := newNaiveTrie(keys, values)
+
+	if next, ok := trie.child(0, 0); ok {
+		t.Fatalf("child(0, 0) = (%d, true), want false", next)
+	}
+	nodeA, ok := trie.child(0, 'a')
+	if !ok {
+		t.Fatalf("child(0, 'a') failed")
+	}
+	if next, ok := trie.child(nodeA, 0); ok {
+		t.Fatalf("child(nodeA, 0) = (%d, true), want false", next)
+	}
+
+	for _, text := range []string{"\x00a", "\x00\x00a", "\x00\x00▁a", "a\x00\x00b", "▁a\x00\x00▁b"} {
+		for i := 0; i <= len(text); i++ {
+			sameMatches(t, naive.matches(text, i), daMatches(trie, text, i))
+		}
+	}
+}
+
 // TestDATrieRandomLookups fuzzes the structure with random keys and random text
 // over the same alphabet, which is what exercises the slot-reuse logic (a wrong
 // base/child pairing shows up as a spurious or missing match).

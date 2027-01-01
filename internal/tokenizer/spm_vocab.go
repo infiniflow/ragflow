@@ -133,12 +133,16 @@ func (v *spmVocab) hasPieceAt(s string, i int) bool {
 	last := uint32(len(units)) - 1
 	base := units[0] >> daBaseShift
 	for j := i; j < len(s); j++ {
-		next := base + uint32(s[j])
+		c := s[j]
+		if c == 0 {
+			return false
+		}
+		next := base + uint32(c)
 		if next > last {
 			return false
 		}
 		u := units[next]
-		if u&daValueFlag != 0 || byte(u) != s[j] {
+		if u&daValueFlag != 0 || byte(u) != c {
 			return false
 		}
 		base = u >> daBaseShift
@@ -185,12 +189,16 @@ func (v *spmVocab) viterbi(s string, wantIDs bool) (int, []int32) {
 		matched := false
 		base := units[0] >> daBaseShift
 		for j := i; j < n; j++ {
-			next := base + uint32(s[j])
+			c := s[j]
+			if c == 0 {
+				break
+			}
+			next := base + uint32(c)
 			if next > last {
 				break
 			}
 			u := units[next]
-			if u&daValueFlag != 0 || byte(u) != s[j] {
+			if u&daValueFlag != 0 || byte(u) != c {
 				break
 			}
 			base = u >> daBaseShift
