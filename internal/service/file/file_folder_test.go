@@ -19,6 +19,7 @@ package file
 import (
 	"context"
 	"errors"
+	"fmt"
 	"mime/multipart"
 	"strings"
 	"testing"
@@ -273,6 +274,63 @@ func insertFolderTestFile(t *testing.T, id, parentID, name string) {
 	}
 	if err := dao.DB.Create(f).Error; err != nil {
 		t.Fatalf("insert test file: %v", err)
+	}
+}
+
+func TestFileService_ListFilesRootBatchesDatasetDocs(t *testing.T) {
+	db := setupFolderTestDB(t)
+	ctx := fileTestContext(t, "tenant-1", "tenant-1")
+	kb := &entity.Knowledgebase{ID: "kb", Name: "Reports", TenantID: "tenant-1", CreatedBy: "tenant-1"}
+	if err := db.Create(kb).Error; err != nil {
+		t.Fatal(err)
+	}
+	// Cross the 500-ID batch boundary and include a mirror with an existing owner.
+	docs := make([]entity.Document, 501)
+	for i := range docs {
+		id := fmt.Sprintf("doc-%d", i)
+		docs[i] = entity.Document{
+			ID: id, KbID: kb.ID, CreatedBy: kb.CreatedBy, Name: &id, Type: "md",
+			ParserID: "naive", ParserConfig: entity.JSONMap{},
+		}
+	}
+	docs[500].SourceType = "filesystem/conn"
+	docs[500].SourceLocator = sptr("report.md")
+	if err := db.CreateInBatches(&docs, 20).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := testFileService()
+	listRoot := func() {
+		t.Helper()
+		list, err := svc.ListFilesForTenant(ctx, kb.TenantID, kb.TenantID, "", 1, 10, nil, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(list.Files) != 1 || list.Files[0]["name"] != dao.DatasetFolderName {
+			t.Fatalf("unexpected root listing: %v", list.Files)
+		}
+	}
+	listRoot()
+	var links int64
+	if err := db.Model(&entity.File2Document{}).Count(&links).Error; err != nil || links != int64(len(docs)) {
+		t.Fatalf("first listing created %d links, want %d: %v", links, len(docs), err)
+	}
+
+	var selects, updates, inserts int
+	if err := db.Callback().Query().After("gorm:query").Register("test:selects", func(*gorm.DB) { selects++ }); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Callback().Update().After("gorm:update").Register("test:updates", func(*gorm.DB) { updates++ }); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Callback().Create().After("gorm:create").Register("test:inserts", func(*gorm.DB) { inserts++ }); err != nil {
+		t.Fatal(err)
+	}
+	listRoot()
+	t.Logf("second listing of %d documents: %d SELECT, %d UPDATE, %d INSERT", len(docs), selects, updates, inserts)
+	// Allow for root, permission, folder size and pagination queries plus two
+	// batches each of links and files, well below one query per document.
+	if selects > 25 || updates != 0 || inserts != 0 {
+		t.Fatal("unchanged root listing should use bounded reads and no writes")
 	}
 }
 

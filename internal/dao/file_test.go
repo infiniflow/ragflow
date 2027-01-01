@@ -317,6 +317,138 @@ func TestFileDAO_GetByIDAndTenant(t *testing.T) {
 	}
 }
 
+func setupDatasetFiles(t *testing.T, docs ...entity.Document) *gorm.DB {
+	t.Helper()
+	db := setupFileTestDB(t)
+	if err := db.AutoMigrate(&entity.Knowledgebase{}, &entity.Document{}, &entity.File2Document{}); err != nil {
+		t.Fatal(err)
+	}
+	kb := &entity.Knowledgebase{ID: "kb", TenantID: "tenant", Name: "Reports", CreatedBy: "creator", UserID: "owner"}
+	if err := db.Create(kb).Error; err != nil {
+		t.Fatal(err)
+	}
+	for i := range docs {
+		docs[i].KbID = kb.ID
+		docs[i].CreatedBy = "author"
+		docs[i].ParserConfig = entity.JSONMap{}
+	}
+	if err := db.Create(&docs).Error; err != nil {
+		t.Fatal(err)
+	}
+	return db
+}
+
+func TestFileDAO_InitDatasetDocsCreatesMissingLinks(t *testing.T) {
+	locator := "2024/report.md"
+	db := setupDatasetFiles(t,
+		entity.Document{ID: "copy", Name: stringPtr("notes.pdf"), Type: "pdf", Size: 42, Location: stringPtr("blob")},
+		entity.Document{ID: "mirror", Name: stringPtr("report.md"), Type: "md", SourceType: "filesystem/conn", SourceLocator: &locator},
+	)
+	files := NewFileDAO()
+	links := NewFile2DocumentDAO()
+	ctx := t.Context()
+	if err := files.InitDatasetDocs(ctx, db, "root", "tenant", links); err != nil {
+		t.Fatal(err)
+	}
+	var folder entity.File
+	if err := db.Where("dataset_id = ? AND name = ?", "kb", "Reports").Take(&folder).Error; err != nil {
+		t.Fatal(err)
+	}
+	linkedFile := func(docID string) *entity.File {
+		t.Helper()
+		rows, err := links.GetByDocumentID(ctx, db, docID)
+		if err != nil || len(rows) != 1 || rows[0].FileID == nil {
+			t.Fatalf("expected one file link for %s, got %v: %v", docID, rows, err)
+		}
+		file, err := files.GetByID(ctx, db, *rows[0].FileID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if file.UserID != "owner" || file.CreatedBy != "author" || file.TenantID != "tenant" {
+			t.Fatalf("wrong attribution for %s: %+v", docID, file)
+		}
+		return file
+	}
+	copyFile := linkedFile("copy")
+	if copyFile.ParentID != folder.ID || copyFile.SourceType != "knowledgebase" || copyFile.Location == nil || *copyFile.Location != "blob" ||
+		copyFile.Name != "notes.pdf" || copyFile.Type != "pdf" || copyFile.Size != 42 {
+		t.Fatalf("unexpected copied file: %+v", copyFile)
+	}
+	mirror := linkedFile("mirror")
+	if mirror.SourceType != "filesystem/conn" || mirror.SourceLocator == nil || *mirror.SourceLocator != locator ||
+		mirror.SourceIdentity == nil || *mirror.SourceIdentity != "path:"+locator || mirror.Location != nil {
+		t.Fatalf("unexpected mirrored file: %+v", mirror)
+	}
+	parent, err := files.GetByID(ctx, db, mirror.ParentID)
+	if err != nil || parent.Name != "2024" || parent.ParentID != folder.ID {
+		t.Fatalf("unexpected mirror parent: %+v, %v", parent, err)
+	}
+}
+
+func TestFileDAO_InitDatasetDocsRepairsLinkedFiles(t *testing.T) {
+	locator := "2024/report.md"
+	db := setupDatasetFiles(t,
+		entity.Document{ID: "copy", SourceLocator: stringPtr("")},
+		entity.Document{ID: "mirror", SourceType: "filesystem/conn", SourceLocator: &locator},
+		entity.Document{ID: "unresolved"},
+	)
+	folders := []entity.File{
+		{ID: "shared", ParentID: "root", TenantID: "tenant", UserID: "old", Name: DatasetFolderName, Type: "folder", SourceType: "knowledgebase", DatasetID: stringPtr("old")},
+		{ID: "dataset", ParentID: "shared", TenantID: "tenant", UserID: "old", Name: "Reports", Type: "folder", SourceType: "knowledgebase", DatasetID: stringPtr("kb")},
+	}
+	if err := db.Create(&folders).Error; err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		id, docID, tenant, source, owner string
+		locator                          *string
+		wantParent, wantOwner            string
+	}{
+		{"managed", "copy", "tenant", "knowledgebase", "old", nil, "dataset", "owner"},
+		{"uploaded", "copy", "tenant", "local", "old", nil, "original", "old"},
+		{"foreign", "copy", "other", "knowledgebase", "old", nil, "original", "old"},
+		{"owned", "mirror", "tenant", "filesystem/conn", "other", &locator, "original", "other"},
+		{"unowned", "mirror", "tenant", "filesystem/conn", "", &locator, "original", "owner"},
+		{"other-source", "mirror", "tenant", "filesystem/other", "", &locator, "original", ""},
+		{"no-locator", "mirror", "tenant", "filesystem/conn", "", nil, "original", ""},
+	}
+	for _, tc := range cases {
+		file := &entity.File{ID: tc.id, ParentID: "original", TenantID: tc.tenant, UserID: tc.owner, SourceType: tc.source, SourceLocator: tc.locator}
+		if err := db.Create(file).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Create(&entity.File2Document{ID: tc.id, DocumentID: &tc.docID, FileID: &tc.id}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An existing mapping suppresses creation even when it has no usable file.
+	if err := db.Create(&entity.File2Document{ID: "incomplete", DocumentID: stringPtr("unresolved")}).Error; err != nil {
+		t.Fatal(err)
+	}
+	files := NewFileDAO()
+	if err := files.InitDatasetDocs(t.Context(), db, "root", "tenant", NewFile2DocumentDAO()); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range cases {
+		got, err := files.GetByID(t.Context(), db, tc.id)
+		if err != nil || got.ParentID != tc.wantParent || got.UserID != tc.wantOwner {
+			t.Errorf("%s: got %+v, %v, want parent %q owner %q", tc.id, got, err, tc.wantParent, tc.wantOwner)
+		}
+	}
+	root, err := files.GetByID(t.Context(), db, "shared")
+	if err != nil || root.UserID != "" || root.DatasetID == nil || *root.DatasetID != "" {
+		t.Errorf("shared root not cleared: %+v, %v", root, err)
+	}
+	folder, err := files.GetByID(t.Context(), db, "dataset")
+	if err != nil || folder.UserID != "owner" {
+		t.Errorf("dataset owner not updated: %+v, %v", folder, err)
+	}
+	var count int64
+	if err := db.Model(&entity.File2Document{}).Count(&count).Error; err != nil || count != int64(len(cases)+1) {
+		t.Fatalf("unexpected link count: %d, %v", count, err)
+	}
+}
+
 // A mirrored file row shared with a second dataset must keep its originating
 // owner when the secondary dataset's repair path runs.
 func TestMirroredFileRowOwnerIsPreserved(t *testing.T) {
@@ -345,7 +477,7 @@ func TestMirroredFileRowOwnerIsPreserved(t *testing.T) {
 	}
 	doc := &entity.Document{ID: docID, KbID: "kb-b", Type: "md", SourceType: "filesystem/conn-1", SourceLocator: &locator}
 	fileDAO := NewFileDAO()
-	if err := fileDAO.addFileFromKB(context.Background(), db, doc, "dataset-folder-b", "tenant-1", "owner-B", NewFile2DocumentDAO()); err != nil {
+	if err := fileDAO.AddMirroredFile(t.Context(), db, doc, "dataset-folder-b", "tenant-1", "owner-B"); err != nil {
 		t.Fatalf("repair secondary link: %v", err)
 	}
 	reloaded, err := fileDAO.GetByID(context.Background(), db, file.ID)

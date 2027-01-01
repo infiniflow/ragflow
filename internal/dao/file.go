@@ -20,9 +20,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
-	"strings"
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
@@ -594,26 +597,23 @@ func (dao *FileDAO) InitDatasetDocs(ctx context.Context, db *gorm.DB, rootID, te
 		return err
 	}
 
+	var datasetFolder *entity.File
 	if len(existing) > 0 {
+		datasetFolder = existing[0]
 		if len(existing) > 1 {
 			common.Warn("Found duplicate folders under root, keeping only the first",
 				zap.Int("duplicates", len(existing)), zap.String("name", DatasetFolderName), zap.String("root_id", rootID))
-			keepID := existing[0].ID
 			for _, dup := range existing[1:] {
-				if err := reparentAndDeleteFolder(ctx, db, dup.ID, keepID); err != nil {
+				if err := reparentAndDeleteFolder(ctx, db, dup.ID, datasetFolder.ID); err != nil {
 					common.Error("Failed to deduplicate folder", err, zap.String("folder_id", dup.ID))
 				}
 			}
 		}
-		if err := db.WithContext(ctx).Model(&entity.File{}).Where("id = ?", existing[0].ID).Updates(map[string]interface{}{"user_id": "", "dataset_id": ""}).Error; err != nil {
-			return err
+		if datasetFolder.UserID != "" || datasetFolder.DatasetID == nil || *datasetFolder.DatasetID != "" {
+			if err := dao.UpdateByID(ctx, db, datasetFolder.ID, map[string]interface{}{"user_id": "", "dataset_id": ""}); err != nil {
+				return err
+			}
 		}
-		existing[0].UserID = ""
-	}
-
-	var datasetFolder *entity.File
-	if len(existing) > 0 {
-		datasetFolder = existing[0]
 	} else {
 		datasetFolder, err = dao.newAFileFromDataset(ctx, db, tenantID, "", DatasetFolderName, rootID, "")
 		if err != nil {
@@ -632,16 +632,16 @@ func (dao *FileDAO) InitDatasetDocs(ctx context.Context, db *gorm.DB, rootID, te
 			continue
 		}
 
-		var documents []entity.Document
-		err = db.WithContext(ctx).Where("kb_id = ?", ds.ID).Find(&documents).Error
+		var documents []*entity.Document
+		err = db.WithContext(ctx).
+			Select("id", "kb_id", "created_by", "name", "type", "size", "location", "source_type", "source_locator").
+			Where("kb_id = ?", ds.ID).Find(&documents).Error
 		if err != nil {
 			continue
 		}
 
-		for _, doc := range documents {
-			if err = dao.addFileFromKB(ctx, db, &doc, datasetFolderForDataset.ID, tenantID, ownerUserID, file2DocumentDAO); err != nil {
-				return err
-			}
+		if err := dao.syncDatasetFiles(ctx, db, documents, datasetFolderForDataset.ID, tenantID, ownerUserID, file2DocumentDAO); err != nil {
+			return err
 		}
 	}
 
@@ -691,52 +691,99 @@ func (dao *FileDAO) newAFileFromDataset(ctx context.Context, db *gorm.DB, tenant
 	return file, nil
 }
 
-// addFileFromKB adds a file record from knowledgebase document.
-//
-// A mirrored document (one whose bytes stay at a zero-copy source) keeps the
-// folder that mirrors its source path: re-parenting it to the dataset folder on
-// every listing would flatten the tree. Everything else keeps the historical
-// behaviour of living directly under the dataset folder.
-func (dao *FileDAO) addFileFromKB(ctx context.Context, db *gorm.DB, doc *entity.Document, datasetFolderID, tenantID, ownerUserID string, file2DocumentDAO *File2DocumentDAO) error {
-	mirrored := doc.SourceLocator != nil && *doc.SourceLocator != ""
+const datasetFileBatchSize = 500
 
-	var f2dCount int64
-	err := db.WithContext(ctx).Model(&entity.File2Document{}).
-		Where("document_id = ?", doc.ID).
-		Count(&f2dCount).Error
-	if err != nil {
-		return err
-	}
-
-	if f2dCount > 0 {
-		mappings, err := file2DocumentDAO.GetByDocumentID(ctx, db, doc.ID)
+func (dao *FileDAO) syncDatasetFiles(ctx context.Context, db *gorm.DB, docs []*entity.Document, datasetFolderID, tenantID, ownerUserID string, file2DocumentDAO *File2DocumentDAO) error {
+	for batch := range slices.Chunk(docs, datasetFileBatchSize) {
+		linked, err := loadLinkedFiles(ctx, db, tenantID, batch)
 		if err != nil {
 			return err
 		}
-		for _, mapping := range mappings {
-			if mapping.FileID == nil {
+		for _, doc := range batch {
+			if err := dao.addFileFromKB(ctx, db, doc, linked[doc.ID], datasetFolderID, tenantID, ownerUserID, file2DocumentDAO); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// loadLinkedFiles resolves one batch of documents. A document can link to
+// several files, so file IDs need their own batch limit.
+func loadLinkedFiles(ctx context.Context, db *gorm.DB, tenantID string, docs []*entity.Document) (map[string][]*entity.File, error) {
+	docIDs := make([]string, len(docs))
+	for i, doc := range docs {
+		docIDs[i] = doc.ID
+	}
+	var links []struct {
+		DocumentID string
+		FileID     *string
+	}
+	if err := db.WithContext(ctx).Model(&entity.File2Document{}).
+		Select("document_id", "file_id").Where("document_id IN ?", docIDs).Find(&links).Error; err != nil {
+		return nil, err
+	}
+
+	files := make(map[string]*entity.File, len(links))
+	for _, link := range links {
+		if link.FileID != nil {
+			files[*link.FileID] = nil
+		}
+	}
+	for ids := range slices.Chunk(slices.Collect(maps.Keys(files)), datasetFileBatchSize) {
+		var rows []*entity.File
+		if err := db.WithContext(ctx).Select("id", "parent_id", "user_id", "source_type", "source_locator").
+			Where("tenant_id = ? AND id IN ?", tenantID, ids).Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, file := range rows {
+			files[file.ID] = file
+		}
+	}
+	byDoc := make(map[string][]*entity.File, len(links))
+	for _, link := range links {
+		// Even a null or dangling link counts as mapped and prevents a duplicate.
+		var file *entity.File
+		if link.FileID != nil {
+			file = files[*link.FileID]
+		}
+		byDoc[link.DocumentID] = append(byDoc[link.DocumentID], file)
+	}
+	return byDoc, nil
+}
+
+func (dao *FileDAO) addFileFromKB(ctx context.Context, db *gorm.DB, doc *entity.Document, linked []*entity.File, datasetFolderID, tenantID, ownerUserID string, file2DocumentDAO *File2DocumentDAO) error {
+	mirrored := doc.SourceLocator != nil && *doc.SourceLocator != ""
+	if len(linked) > 0 {
+		for _, file := range linked {
+			if file == nil {
 				continue
 			}
 			if mirrored {
-				// A mirrored row belongs to the dataset whose source created it
-				// (its folder, source_type and owner). A second dataset that
-				// links the same file must not re-parent it or take its
-				// ownership; only fill an empty owner.
+				// A second dataset must not take ownership or flatten the source path.
+				if file.SourceType != doc.SourceType || file.SourceLocator == nil || file.UserID != "" || ownerUserID == "" {
+					continue
+				}
 				if err := db.WithContext(ctx).Model(&entity.File{}).
 					Where("id = ? AND tenant_id = ? AND source_type = ? AND source_locator IS NOT NULL AND (user_id IS NULL OR user_id = '')",
-						*mapping.FileID, tenantID, doc.SourceType).
+						file.ID, tenantID, doc.SourceType).
 					Update("user_id", ownerUserID).Error; err != nil {
 					return err
 				}
+				file.UserID = ownerUserID
 				continue
 			}
 			// Linking an uploaded file must preserve its folder and owner.
+			if file.SourceType != string(entity.FileSourceKnowledgebase) || (file.UserID == ownerUserID && file.ParentID == datasetFolderID) {
+				continue
+			}
 			updates := map[string]interface{}{"user_id": ownerUserID, "parent_id": datasetFolderID}
 			if err := db.WithContext(ctx).Model(&entity.File{}).
-				Where("id = ? AND tenant_id = ? AND source_type = ?", *mapping.FileID, tenantID, string(entity.FileSourceKnowledgebase)).
+				Where("id = ? AND tenant_id = ? AND source_type = ?", file.ID, tenantID, string(entity.FileSourceKnowledgebase)).
 				Updates(updates).Error; err != nil {
 				return err
 			}
+			file.UserID, file.ParentID = ownerUserID, datasetFolderID
 		}
 		return nil
 	}
@@ -775,7 +822,7 @@ func (dao *FileDAO) addFileFromKB(ctx context.Context, db *gorm.DB, doc *entity.
 	}
 	file.ParentID = parentID
 
-	if err = db.WithContext(ctx).Create(file).Error; err != nil {
+	if err := db.WithContext(ctx).Create(file).Error; err != nil {
 		return err
 	}
 
@@ -786,11 +833,7 @@ func (dao *FileDAO) addFileFromKB(ctx context.Context, db *gorm.DB, doc *entity.
 		DocumentID: &doc.ID,
 	}
 
-	if err = file2DocumentDAO.Create(ctx, db, f2d); err != nil {
-		return err
-	}
-
-	return nil
+	return file2DocumentDAO.Create(ctx, db, f2d)
 }
 
 // AddMirroredFile creates the file row (and its folder chain) for a document
@@ -803,7 +846,7 @@ func (dao *FileDAO) AddMirroredFile(ctx context.Context, db *gorm.DB, doc *entit
 // AddMirroredFileTx is AddMirroredFile inside the caller's transaction, which is
 // how an upload commits its document, file row and dataset version together.
 func (dao *FileDAO) AddMirroredFileTx(ctx context.Context, db *gorm.DB, doc *entity.Document, datasetFolderID, tenantID, ownerUserID string) error {
-	return dao.addFileFromKB(ctx, db, doc, datasetFolderID, tenantID, ownerUserID, NewFile2DocumentDAO())
+	return dao.syncDatasetFiles(ctx, db, []*entity.Document{doc}, datasetFolderID, tenantID, ownerUserID, NewFile2DocumentDAO())
 }
 
 // IsMirrorRow reports whether a file-manager row was created to mirror a
