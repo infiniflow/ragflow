@@ -701,6 +701,10 @@ func runParallelFanout[I, O any](
 	// input length.
 	if options.maxConcurrency <= 1 {
 		for _, idx := range indices {
+			if err := ctx.Err(); err != nil {
+				resultCh <- parallelTaskResult{index: idx, err: err}
+				break
+			}
 			runOne(idx)
 		}
 		close(resultCh)

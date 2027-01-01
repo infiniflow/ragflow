@@ -333,6 +333,49 @@ func TestParallel_Concurrent_BoundsWaitingGoroutines(t *testing.T) {
 	}
 }
 
+func TestParallel_SequentialCancellationStopsItemPreparation(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		limit        int
+		cancelBefore bool
+		wantPrepared int
+	}{
+		{"default", 0, false, 1},
+		{"one worker", 1, false, 1},
+		{"already cancelled", 0, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.cancelBefore {
+				cancel()
+			}
+
+			prepared := 0
+			opts := getParallelOptions([]ParallelOption{
+				WithParallelMaxConcurrency(tc.limit),
+				WithParallelEnableSubCheckpoint(false),
+				WithParallelContextBuilder(func(ctx context.Context, _ any, _ int) (context.Context, error) {
+					prepared++
+					return ctx, nil
+				}),
+			})
+			runner := testCountingRunnable{fn: func(_ context.Context, in int, _ ...compose.Option) (int, error) {
+				// Cancellation can arrive as the admitted item returns a successful result.
+				cancel()
+				return in, nil
+			}}
+			_, err := runParallelInvoke(ctx, "par", runner, []int{1, 2, 3}, opts, newParallelBridgeState(nil))
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("got %v, want cancellation", err)
+			}
+			if prepared != tc.wantPrepared {
+				t.Errorf("prepared %d items, want %d", prepared, tc.wantPrepared)
+			}
+		})
+	}
+}
+
 func TestParallel_Concurrent_CancelSkipsQueuedItems(t *testing.T) {
 	const count = 128
 	ctx, cancel := context.WithCancel(t.Context())
