@@ -14,7 +14,7 @@
 //  limitations under the License.
 //
 
-package service
+package admin
 
 import (
 	"context"
@@ -88,10 +88,10 @@ func deletionFixture() *userDeletionData {
 			{ID: "dataset-1", TenantID: "tenant-1", Name: "Dataset"},
 		},
 		documents: []entity.Document{
-			{ID: "doc-1", KbID: "dataset-1", Name: sptr("Doc"), Location: sptr("doc.pdf")},
+			{ID: "doc-1", KbID: "dataset-1", Name: new("Doc"), Location: new("doc.pdf")},
 		},
 		files: []entity.File{
-			{ID: "file-1", ParentID: "dataset-1", TenantID: "tenant-1", Name: "file.pdf", Location: sptr("file.pdf"), Type: "file"},
+			{ID: "file-1", ParentID: "dataset-1", TenantID: "tenant-1", Name: "file.pdf", Location: new("file.pdf"), Type: "file"},
 			{ID: "folder-1", ParentID: "folder-1", TenantID: "tenant-1", Name: "/", Type: "folder"},
 		},
 		datasetNames: map[string]string{"dataset-1": "Dataset"},
