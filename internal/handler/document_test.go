@@ -224,6 +224,10 @@ type fakeDocumentService struct {
 	uploadLocalStatus      string
 	uploadLocalErrs        []string
 	uploadLocalKB          *entity.Knowledgebase
+	ingestCalled           bool
+	ingestDatasetID        string
+	ingestDocIDs           []string
+	ingestResults          []*service.ParseDocumentResponse
 	uploadLocalPath        string
 	uploadOverride         map[string]interface{}
 	uploadWebData          map[string]interface{}
@@ -498,7 +502,10 @@ func (f *fakeDocumentService) ListIngestionTasks(ctx context.Context, datasetID 
 	return nil, nil
 }
 func (f *fakeDocumentService) IngestDocuments(ctx context.Context, datasetID string, docIDs []string) ([]*service.ParseDocumentResponse, error) {
-	return nil, nil
+	f.ingestCalled = true
+	f.ingestDatasetID = datasetID
+	f.ingestDocIDs = append([]string(nil), docIDs...)
+	return f.ingestResults, f.ingestErr
 }
 func (f *fakeDocumentService) StopIngestionTasks(ctx context.Context, tasks []string) ([]*entity.IngestionTask, error) {
 	return f.stopIngestionTasks, f.stopIngestionTaskErr
