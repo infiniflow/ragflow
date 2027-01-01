@@ -462,9 +462,25 @@ func mustTime(t *testing.T, value string) time.Time {
 }
 
 func TestRSSConnectorAtomHTMLContentAndSummary(t *testing.T) {
+	const content = `<content type="html">&lt;p&gt;Post &amp;amp; details&lt;/p&gt;</content>`
+	const media = `<media:content url="https://example.com/post.png" type="image/png"/>`
+	const caption = `<media:content url="https://example.com/post.png"><media:title>Screenshot</media:title></media:content>`
+	const summary = `<summary>Release notes</summary>`
+	const extension = `<x:summary>Preview</x:summary>`
 	tests := []struct {
 		name, body, want string
 	}{
+		{"media after content", content + media, "Post & details"},
+		{"media before content", media + content, "Post & details"},
+		{"nested caption after content", content + caption, "Post & details"},
+		{"caption before summary", caption + summary, "Release notes"},
+		{"summary before extension", summary + extension, "Release notes"},
+		{"extension only", extension, "Preview"},
+		{"extension before content", `<x:content type="text">Noise</x:content>` + content, "Post & details"},
+		{"extension after summary", summary + caption, "Release notes"},
+		{"empty own content", caption + `<content/>` + summary, "Release notes"},
+		{"alternate prefix", `<a:content xmlns:a="http://www.w3.org/2005/Atom">Main</a:content>` + caption, "Main"},
+		{"content before summary", content + summary + media, "Post & details"},
 		{"escaped content", `<content type="html">&lt;p&gt;Hello &amp;amp; welcome&lt;/p&gt;&lt;p&gt;Second&lt;/p&gt;</content>`, "Hello & welcome\n\nSecond"},
 		{"escaped summary", `<summary type="html">&lt;p&gt;Summary &amp;amp; details&lt;/p&gt;</summary>`, "Summary & details"},
 		{"CDATA content", `<content type="html"><![CDATA[<p>Hello &amp; welcome</p>]]></content>`, "Hello & welcome"},
@@ -480,7 +496,7 @@ func TestRSSConnectorAtomHTMLContentAndSummary(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			feed := `<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>entry</id><title>Title</title>` + tc.body + `</entry></feed>`
+			feed := `<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/" xmlns:x="urn:example"><entry><id>entry</id><title>Title</title>` + tc.body + `</entry></feed>`
 			doc, err := syncSingleRSSItem(t, feed)
 			if err != nil {
 				t.Fatalf("OpenSync failed: %v", err)
@@ -492,5 +508,23 @@ func TestRSSConnectorAtomHTMLContentAndSummary(t *testing.T) {
 				t.Errorf("source ID = %q, want %q", doc.SourceID, expectedRSSSourceID("entry"))
 			}
 		})
+	}
+}
+
+func TestRSSConnectorAtomMediaKeepsBodyFingerprint(t *testing.T) {
+	read := func(feed string) SourceDocument {
+		t.Helper()
+		doc, err := syncSingleRSSItem(t, feed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	const entry = `<id>post</id><title>Post</title><content>Full text</content>`
+	const media = `<media:content xmlns:media="http://search.yahoo.com/mrss/" url="https://example.com/photo.jpg"/>`
+	plain := read("<feed><entry>" + entry + "</entry></feed>")
+	illustrated := read("<feed><entry>" + entry + media + "</entry></feed>")
+	if plain.Fingerprint == "" || illustrated.Fingerprint != plain.Fingerprint {
+		t.Fatalf("adding media changed the entry fingerprint from %q to %q", plain.Fingerprint, illustrated.Fingerprint)
 	}
 }
