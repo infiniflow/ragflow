@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	"gopkg.in/yaml.v3"
 )
 
 // SkillVersionInfo represents a skill version in the file system
@@ -759,7 +760,7 @@ func (s *SkillIndexerService) parseSkillMetadata(content, defaultName string) (n
 	var endIndex int
 	found := false
 	for i := 1; i < len(lines); i++ {
-		if strings.TrimSpace(lines[i]) == "---" {
+		if strings.TrimRight(lines[i], " \t\r") == "---" {
 			endIndex = i
 			found = true
 			break
@@ -777,6 +778,17 @@ func (s *SkillIndexerService) parseSkillMetadata(content, defaultName string) (n
 			name = strings.TrimSpace(strings.TrimPrefix(line, "name:"))
 		} else if strings.HasPrefix(line, "description:") {
 			description = strings.TrimSpace(strings.TrimPrefix(line, "description:"))
+			if strings.HasPrefix(description, ">") || strings.HasPrefix(description, "|") {
+				start := i
+				for i+1 < endIndex && (strings.HasPrefix(lines[i+1], " ") || strings.TrimSpace(lines[i+1]) == "") {
+					i++
+				}
+				// Keep the final newline so YAML can apply the block's chomping indicator.
+				var block struct{ Description string }
+				if yaml.Unmarshal([]byte(strings.Join(lines[start:i+1], "\n")+"\n"), &block) == nil {
+					description = block.Description
+				}
+			}
 		} else if strings.HasPrefix(line, "tags:") {
 			// Parse tags array
 			tagsLine := strings.TrimSpace(strings.TrimPrefix(line, "tags:"))

@@ -62,3 +62,19 @@ func TestRecreateSkillIndexDropsBeforeCreating(t *testing.T) {
 		t.Fatalf("drop/create = %d/%d, want 1/1", e.dropCalls, e.createCalls)
 	}
 }
+
+func TestParseSkillMetadata(t *testing.T) {
+	s := &SkillIndexerService{}
+	for _, tc := range []struct{ value, want string }{
+		{">-\n  Use these tools: search\n  and retrieve.", "Use these tools: search and retrieve."},
+		{">\n  First\n  line\n\n  Next", "First line\nNext\n"},
+		{"|\n  One\n  ---\n  name: still text", "One\n---\nname: still text\n"},
+		{"Search documents", "Search documents"},
+	} {
+		content := "---\nname: demo\ndescription: " + tc.value + "\ntags: [docs]\n---\n# Body"
+		name, description, tags := s.parseSkillMetadata(content, "folder")
+		if name != "demo" || description != tc.want || len(tags) != 1 || tags[0] != "docs" {
+			t.Errorf("description %q: got (%q, %q, %q), want (demo, %q, [docs])", tc.value, name, description, tags, tc.want)
+		}
+	}
+}

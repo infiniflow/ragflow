@@ -16,6 +16,7 @@
 
 // Skill validation utilities
 
+import { parseDocument } from 'yaml';
 import type {
   SkillFileEntry,
   SkillMetadata,
@@ -195,7 +196,7 @@ export function parseFrontmatter(content: string): {
   }
 
   // Find end of frontmatter
-  const endIndex = lines.slice(1).findIndex((line) => line.trim() === '---');
+  const endIndex = lines.slice(1).findIndex((line) => line.trimEnd() === '---');
   if (endIndex === -1) {
     return {
       metadata,
@@ -212,7 +213,8 @@ export function parseFrontmatter(content: string): {
   let currentKey = '';
   let currentIndent = 0;
 
-  for (const line of metaLines) {
+  for (let i = 0; i < metaLines.length; i++) {
+    const line = metaLines[i];
     if (!line.trim() || line.trim().startsWith('#')) continue;
 
     const indent = line.search(/\S/);
@@ -224,6 +226,20 @@ export function parseFrontmatter(content: string): {
       const [, key, value] = colonMatch;
       currentKey = key;
       currentIndent = indent;
+
+      if (indent === 0 && key === 'description' && /^[>|]/.test(value)) {
+        // Consume the whole block so indented text like "name:" stays in the description.
+        const start = i;
+        while (i + 1 < metaLines.length && !/^\S/.test(metaLines[i + 1])) i++;
+        const block = parseDocument(
+          metaLines.slice(start, i + 1).join('\n') + '\n',
+        );
+        const description = block.get('description');
+        if (!block.errors.length && typeof description === 'string') {
+          metadata.description = description;
+          continue;
+        }
+      }
 
       if (value) {
         // Parse value
