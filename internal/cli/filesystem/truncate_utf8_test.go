@@ -27,14 +27,14 @@ import (
 func TestTruncateStringKeepsUTF8Valid(t *testing.T) {
 	s := "中文测试文本名称"
 	for _, max := range []int{4, 6, 8, 12, 20} {
-		got := truncateString(s, max)
+		got := TruncateString(s, max)
 		if !utf8.ValidString(got) {
-			t.Errorf("truncateString(%q, %d) = %q, invalid UTF-8", s, max, got)
+			t.Errorf("TruncateString(%q, %d) = %q, invalid UTF-8", s, max, got)
 		}
 	}
 
 	// A multibyte string within the byte budget is returned untouched.
-	if got := truncateString("中文", 8); got != "中文" {
+	if got := TruncateString("中文", 8); got != "中文" {
 		t.Errorf("truncateString within budget = %q, want 中文", got)
 	}
 }
@@ -42,7 +42,7 @@ func TestTruncateStringKeepsUTF8Valid(t *testing.T) {
 // TestTruncateStringKeepsEllipsis pins the visible ellipsis contract after the
 // switch to rune-safe truncation.
 func TestTruncateStringKeepsEllipsis(t *testing.T) {
-	got := truncateString("abcdefghij", 6)
+	got := TruncateString("abcdefghij", 6)
 	if !strings.HasSuffix(got, "...") {
 		t.Fatalf("truncated string %q must end with ellipsis", got)
 	}
@@ -54,15 +54,15 @@ func TestTruncateStringKeepsEllipsis(t *testing.T) {
 // took the truncate branch and appended "..." to a name that already fit.
 func TestTruncateStringRuneGuard(t *testing.T) {
 	fitting := strings.Repeat("中", 14) // 14 runes, 42 bytes, budget 40
-	if got := truncateString(fitting, 40); got != fitting {
+	if got := TruncateString(fitting, 40); got != fitting {
 		t.Errorf("fitting multibyte name was altered: got %q (%d runes), want unchanged", got, len([]rune(got)))
 	}
-	if strings.HasSuffix(truncateString(fitting, 40), "...") {
+	if strings.HasSuffix(TruncateString(fitting, 40), "...") {
 		t.Error("fitting multibyte name must not get an ellipsis")
 	}
 
 	tooLong := strings.Repeat("中", 41) // 41 runes > 40
-	got := truncateString(tooLong, 40)
+	got := TruncateString(tooLong, 40)
 	if !strings.HasSuffix(got, "...") {
 		t.Fatalf("over-budget name %q must end with ellipsis", got)
 	}
