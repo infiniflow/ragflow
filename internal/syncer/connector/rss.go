@@ -368,18 +368,20 @@ type atomFeed struct {
 }
 
 type atomEntry struct {
+	XMLName    xml.Name
 	ID         string         `xml:"id"`
 	Title      string         `xml:"title"`
 	Updated    string         `xml:"updated"`
 	Published  string         `xml:"published"`
-	Summary    atomText       `xml:"summary"`
-	Content    atomText       `xml:"content"`
+	Summary    []atomText     `xml:"summary"`
+	Content    []atomText     `xml:"content"`
 	Links      []atomLink     `xml:"link"`
 	Author     atomPerson     `xml:"author"`
 	Categories []atomCategory `xml:"category"`
 }
 
 type atomText struct {
+	XMLName  xml.Name
 	Type     string     `xml:"type,attr"`
 	InnerXML string     `xml:",innerxml"`
 	CharData string     `xml:",chardata"`
@@ -395,6 +397,28 @@ func (a atomText) value() string {
 		return a.CharData
 	}
 	return a.InnerXML
+}
+
+// body prefers the entry's own content, then its summary. XML tags without a
+// namespace also match extensions such as media:content. Keep those as a
+// fallback only when the entry provides neither text field.
+func (e atomEntry) body() string {
+	var fallback string
+	for _, elements := range [][]atomText{e.Content, e.Summary} {
+		for _, element := range elements {
+			value := strings.TrimSpace(element.value())
+			if value == "" {
+				continue
+			}
+			if element.XMLName.Space == e.XMLName.Space {
+				return value
+			}
+			if fallback == "" {
+				fallback = value
+			}
+		}
+	}
+	return fallback
 }
 
 type atomLink struct {
@@ -480,8 +504,7 @@ func parseAtomXML(decoder *xml.Decoder, start *xml.StartElement) ([]rssEntry, er
 			title:      htmlToText(item.Title),
 			author:     strings.TrimSpace(item.Author.Name),
 			categories: atomCategories(item.Categories),
-			content:    item.Content.value(),
-			summary:    item.Summary.value(),
+			content:    item.body(),
 			updatedAt:  parseFeedTime(firstNonEmpty(item.Updated, item.Published)),
 		}
 		entries = append(entries, entry.withDefaults())
