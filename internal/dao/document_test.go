@@ -154,6 +154,60 @@ func TestDocumentGetByKBIDOrdersByCreateTime(t *testing.T) {
 	}
 }
 
+func TestDocumentListPagesBreakTiesWithoutDroppingFileLinks(t *testing.T) {
+	db := setupDocumentTestDB(t)
+	if err := db.AutoMigrate(&entity.User{}, &entity.UserCanvas{}, &entity.File{}, &entity.File2Document{}, &entity.IngestionTask{}); err != nil {
+		t.Fatalf("migrate document-list dependencies: %v", err)
+	}
+	create := func(value any) {
+		t.Helper()
+		if err := db.Create(value).Error; err != nil {
+			t.Fatalf("create %T: %v", value, err)
+		}
+	}
+	// Insert the tied documents out of ID order. The earlier document must
+	// still sort by time, and two file links must still yield two rows.
+	for _, doc := range []struct {
+		id      string
+		created int64
+	}{{"b", 20}, {"a", 20}, {"z", 10}} {
+		create(&entity.Document{
+			ID: doc.id, KbID: "kb", Name: sp("same.txt"), CreatedBy: "user", ParserConfig: entity.JSONMap{},
+			BaseModel: entity.BaseModel{CreateTime: &doc.created},
+		})
+	}
+	for _, link := range []struct {
+		file, doc string
+	}{{"first", "b"}, {"second", "a"}, {"third", "z"}, {"fourth", "b"}} {
+		create(&entity.File{ID: link.file, ParentID: "root", TenantID: "tenant", CreatedBy: "user", Name: link.file, Type: "document"})
+		create(&entity.File2Document{ID: "link-" + link.file, FileID: sp(link.file), DocumentID: sp(link.doc)})
+	}
+
+	dao := NewDocumentDAO()
+	for _, test := range []struct {
+		desc bool
+		want []string
+	}{
+		{false, []string{"z", "a", "b", "b"}},
+		{true, []string{"b", "b", "a", "z"}},
+	} {
+		for offset, want := range test.want {
+			rows, total, err := dao.ListByKBIDWithOptions(t.Context(), db, DocumentListOptions{
+				KbID: "kb", OrderBy: "create_time", Desc: test.desc, Offset: offset, Limit: 1,
+			})
+			if err != nil {
+				t.Fatalf("desc=%t offset=%d: %v", test.desc, offset, err)
+			}
+			if total != int64(len(test.want)) || len(rows) != 1 {
+				t.Fatalf("desc=%t offset=%d: got %d rows, total %d", test.desc, offset, len(rows), total)
+			}
+			if rows[0].ID != want {
+				t.Errorf("desc=%t offset=%d: got %q, want %q", test.desc, offset, rows[0].ID, want)
+			}
+		}
+	}
+}
+
 func TestDocumentListIncludesScheduledIngestionStatus(t *testing.T) {
 	db := setupDocumentTestDB(t)
 	if err := db.AutoMigrate(
