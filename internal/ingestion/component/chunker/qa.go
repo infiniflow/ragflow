@@ -740,6 +740,20 @@ var (
 	qaAnswerLabelRe   = regexp.MustCompile(`(?i)^\s*(?:回答|答案|答|answer|a)\s*[:：]\s*`)
 )
 
+// Standard Markdown can carry the entire paragraph on an image item.
+// Keep its prose and the line containing the image. A standalone figure
+// carries only a caption, which must not start or continue a pair.
+func qaLabelledText(item schema.ChunkDoc) (text string, imageLine int) {
+	if !isDocumentFigure(item) {
+		return item.Text, -1
+	}
+	parts, _ := item.StringsField(parser.MarkdownImageTextKey)
+	if len(parts) != 2 {
+		return "", -1
+	}
+	return parts[0] + parts[1], strings.Count(parts[0], "\n")
+}
+
 // hasLabelledQABlocks reports whether the items hold both a
 // question-labelled and an answer-labelled line and no tab anywhere.
 // A tab means delimiter rows, which keep the delimiter path even when
@@ -747,13 +761,10 @@ var (
 func hasLabelledQABlocks(items []schema.ChunkDoc) bool {
 	question, answer := false, false
 	for _, item := range items {
-		if isDocumentFigure(item) {
-			continue
-		}
 		if tableDataOf(item) != nil {
 			return false
 		}
-		txt, _ := itemText(item)
+		txt, _ := qaLabelledText(item)
 		if strings.Contains(txt, "\t") {
 			return false
 		}
@@ -790,14 +801,48 @@ func appendPositionRows(existing, add json.RawMessage) json.RawMessage {
 	return merged
 }
 
+func (p *qaPair) keepMedia(item schema.ChunkDoc, index, line, imageLine int) {
+	// Standard has a single media slot. A block may also start the next
+	// question, so take its image only on the line that owns it.
+	if p.Image != "" || p.MediaRef != nil {
+		return
+	}
+	if line == imageLine || imageLine < 0 && index == p.source {
+		p.Image, p.MediaRef = item.Image, item.MediaRef
+	}
+}
+
+// Keep the rendered length alongside the field so inline offsets stay in
+// visible characters even when a label or a whole line disappears.
+type qaField struct {
+	strings.Builder
+	length int
+}
+
+func (f *qaField) appendLine(text string) int {
+	if text == "" {
+		// A label-only or image-only line anchors at the current field end.
+		return f.length
+	}
+	if f.Len() > 0 {
+		f.WriteByte('\n')
+		f.length++
+	}
+	start := f.length
+	f.WriteString(text)
+	f.length += visibleLength(text)
+	return start
+}
+
 // extractQALabelledBlocks pairs labelled question/answer blocks in order.
 // Unlabelled blocks continue the current question or answer; text before
 // the first question and a trailing question with no answer are dropped.
 func extractQALabelledBlocks(items []schema.ChunkDoc) []qaPair {
 	var pairs []qaPair
 	var current *qaPair
-	var question, answer strings.Builder
-	lastItem, fieldLength := -1, 0
+	var question, answer qaField
+	field := &question
+	lastItem := -1
 	flush := func() {
 		if current != nil && question.Len() > 0 && answer.Len() > 0 {
 			current.Question = question.String()
@@ -806,43 +851,20 @@ func extractQALabelledBlocks(items []schema.ChunkDoc) []qaPair {
 			pairs = append(pairs, *current)
 		}
 		current = nil
-		question.Reset()
-		answer.Reset()
+		question, answer = qaField{}, qaField{}
+		field = &question
 		lastItem = -1
-		fieldLength = 0
-	}
-	appendText := func(itemIndex int, raw, text string, inline []qaInlineFigure) {
-		if itemIndex != lastItem {
-			item := items[itemIndex]
-			current.PDFPositions = appendPositionRows(current.PDFPositions, item.PDFPositions)
-			current.Positions = appendPositionRows(current.Positions, item.Positions)
-			lastItem = itemIndex
-		}
-		if text == "" {
-			return
-		}
-		field := &question
-		if current.answerSource >= 0 {
-			field = &answer
-		}
-		if field.Len() > 0 {
-			field.WriteString("\n")
-			fieldLength++
-		}
-		current.recordInline(inline, itemIndex, raw, text, fieldLength)
-		field.WriteString(text)
-		fieldLength += visibleLength(text)
 	}
 	for i, item := range items {
-		if isDocumentFigure(item) || tableDataOf(item) != nil {
+		if tableDataOf(item) != nil {
 			continue
 		}
-		txt, _ := itemText(item)
+		txt, imageLine := qaLabelledText(item)
 		lines := strings.Split(txt, "\n")
 		inline := qaInlineLines(lines, item.Figures)
 		for n, raw := range lines {
 			line := strings.TrimSpace(raw)
-			if line == "" {
+			if line == "" && len(inline[n]) == 0 && n != imageLine {
 				continue
 			}
 			if loc := qaQuestionLabelRe.FindStringIndex(line); loc != nil {
@@ -854,8 +876,6 @@ func extractQALabelledBlocks(items []schema.ChunkDoc) []qaPair {
 					afterUnanswered: afterUnanswered,
 					Sheet:           item.Sheet,
 					SheetIndex:      item.SheetIndex,
-					Image:           item.Image,
-					MediaRef:        item.MediaRef,
 				}
 				line = strings.TrimSpace(line[loc[1]:])
 			} else if current == nil {
@@ -863,11 +883,18 @@ func extractQALabelledBlocks(items []schema.ChunkDoc) []qaPair {
 			} else if loc := qaAnswerLabelRe.FindStringIndex(line); loc != nil {
 				if current.answerSource < 0 {
 					current.answerSource = i
-					fieldLength = 0
+					field = &answer
 				}
 				line = strings.TrimSpace(line[loc[1]:])
 			}
-			appendText(i, raw, line, inline[n])
+			if i != lastItem {
+				current.PDFPositions = appendPositionRows(current.PDFPositions, item.PDFPositions)
+				current.Positions = appendPositionRows(current.Positions, item.Positions)
+				lastItem = i
+			}
+			current.keepMedia(item, i, n, imageLine)
+			start := field.appendLine(line)
+			current.recordInline(inline[n], i, raw, line, start)
 		}
 	}
 	flush()

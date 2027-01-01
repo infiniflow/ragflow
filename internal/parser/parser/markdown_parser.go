@@ -56,6 +56,10 @@ const dataURIPrefix = "data:image/"
 // GoMarkdown is the lib_type identifier for the pure-Go Markdown backend.
 const GoMarkdown = "go_markdown"
 
+// MarkdownImageTextKey holds the text before and after the image carried by
+// a Standard paragraph. Its regular text field still includes the alt text.
+const MarkdownImageTextKey = "_markdown_image_text"
+
 type MarkdownParser struct {
 	charsetLanguage
 	libType     string
@@ -723,8 +727,7 @@ func walkMarkdownBlocksWithImages(ctx context.Context, doc ast.Node, out *[]map[
 					// Media-ref mode stores the bytes in the run cache; the
 					// item carries only the reference.
 					if _, ref, ok := htmlState.imageSource(imgURL); ok && ref != nil {
-						item["media_ref"] = *ref
-						item["doc_type_kwd"] = "image"
+						setMarkdownBlockImage(item, child, ref)
 					}
 				} else {
 					isRemote := strings.HasPrefix(imgURL, "http://") || strings.HasPrefix(imgURL, "https://")
@@ -751,29 +754,43 @@ func walkMarkdownBlocksWithImages(ctx context.Context, doc ast.Node, out *[]map[
 	return unresolvedImages
 }
 
-// Keep each block intact and anchor resolved images in its visible text.
-func appendMarkdownInlineImages(n ast.Node, out *[]map[string]any, state *htmlWalkState, prefix, layout string) bool {
-	if _, ok := findBlockImage(n); !ok {
-		return false
+func setMarkdownBlockImage(item map[string]any, n ast.Node, ref *entity.MediaRef) {
+	item["media_ref"] = *ref
+	item[DocTypeKey] = DocTypeImage
+	// PDF backends can also normalize fragments through this walker. Their
+	// image text is a caption, not a Markdown paragraph.
+	if ref.Format != "markdown" {
+		return
 	}
+	switch n.(type) {
+	case *ast.Paragraph, *ast.BlockQuote:
+		// Standard resolves only the first image. Preserve its position
+		// without fetching the source again or matching on repeated alt text.
+		first := -1
+		body := markdownImageText(n, func(img *ast.Image, offset int) bool {
+			if first < 0 {
+				first = offset
+			}
+			return !shouldPreserveImageReference(string(img.Destination))
+		})
+		if first >= 0 && strings.TrimSpace(body) != "" {
+			item[MarkdownImageTextKey] = []string{body[:first], body[first:]}
+		}
+	}
+}
+
+// markdownImageText omits handled images from the body, retaining link labels.
+// The callback receives each image and its byte offset in the rendered text.
+func markdownImageText(n ast.Node, handle func(*ast.Image, int) bool) string {
 	var text bytes.Buffer
-	var images []map[string]any
-	var offsets []int
 	var visit func(ast.Node, bool)
 	visit = func(node ast.Node, linked bool) {
-		if state.err != nil {
-			return
-		}
 		if img, ok := node.(*ast.Image); ok {
-			if _, ref, ok := state.imageSource(string(img.Destination)); ok && ref != nil {
-				var alt bytes.Buffer
-				for _, child := range img.GetChildren() {
-					walkLeaf(child, &alt)
-				}
-				appendHTMLImageItem(&images, state, "", ref, alt.String(), "", 0, 0)
-				offsets = append(offsets, text.Len())
+			if handle(img, text.Len()) {
 				if linked {
-					text.Write(alt.Bytes())
+					for _, child := range img.GetChildren() {
+						walkLeaf(child, &text)
+					}
 				}
 				return
 			}
@@ -801,7 +818,29 @@ func appendMarkdownInlineImages(n ast.Node, out *[]map[string]any, state *htmlWa
 		walkLeaf(node, &text)
 	}
 	visit(n, false)
-	raw := text.String()
+	return text.String()
+}
+
+// Keep each block intact and anchor resolved images in its visible text.
+func appendMarkdownInlineImages(n ast.Node, out *[]map[string]any, state *htmlWalkState, prefix, layout string) bool {
+	if _, ok := findBlockImage(n); !ok {
+		return false
+	}
+	var images []map[string]any
+	var offsets []int
+	raw := markdownImageText(n, func(img *ast.Image, offset int) bool {
+		_, ref, ok := state.imageSource(string(img.Destination))
+		if !ok || ref == nil {
+			return false
+		}
+		var alt bytes.Buffer
+		for _, child := range img.GetChildren() {
+			walkLeaf(child, &alt)
+		}
+		appendHTMLImageItem(&images, state, "", ref, alt.String(), "", 0, 0)
+		offsets = append(offsets, offset)
+		return true
+	})
 	body := strings.TrimSpace(raw)
 	if body != "" {
 		appendHTMLTextItem(out, prefix+body, layout, false)

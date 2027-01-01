@@ -683,6 +683,26 @@ func TestMarkdownParserIngestionTranscodesInlineAndRemoteSVG(t *testing.T) {
 	}
 }
 
+func TestMarkdownImageParagraphBody(t *testing.T) {
+	ctx, cache := recordingMediaContext()
+	const img = "![diagram](" + markdownMediaDataURI + ")"
+	res := markdownIngestionParser(t).ParseWithResult(ctx, "doc.md", []byte("Look "+img+" here\n\n"+img))
+	if res.Err != nil {
+		t.Fatal(res.Err)
+	}
+	items := ItemsToMaps(res.JSON)
+	if len(items) != 2 || len(cache.puts) != 1 {
+		t.Fatalf("items=%v, cache writes=%d", items, len(cache.puts))
+	}
+	parts, _ := items[0][MarkdownImageTextKey].([]string)
+	if items[0]["text"] != "Look diagram here" || len(parts) != 2 || parts[0] != "Look " || parts[1] != " here" {
+		t.Errorf("lost original text or prose: %v", items[0])
+	}
+	if _, ok := items[1][MarkdownImageTextKey]; ok || items[1]["text"] != "diagram" {
+		t.Errorf("standalone image treated as prose: %v", items[1])
+	}
+}
+
 func TestMarkdownInlineImagesPreserveSourceOrder(t *testing.T) {
 	ctx, cache := recordingMediaContext()
 	source := "A🙂 ![first](" + markdownMediaDataURI + ") **B** ![second](" + markdownMediaDataURI + ") C"

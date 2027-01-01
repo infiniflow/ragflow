@@ -635,9 +635,10 @@ func TestProcessChunksForPipeline_StripsPipelineOnlyFields(t *testing.T) {
 		// Every bookkeeping key the chunkers/parsers can leave on a chunk.
 		"tk_nums": 3, "layout": "text", "layout_type": "text",
 		"layoutno": "0", "image": "data:image/png;base64,AAAA",
-		"media_ref":     mediaRef,
-		"img_id":        "kb-1-chunk-1",
-		"context_above": "above", "context_below": "below", "page_number": 2,
+		"_markdown_image_text": []string{"before", "after"},
+		"media_ref":            mediaRef,
+		"img_id":               "kb-1-chunk-1",
+		"context_above":        "above", "context_below": "below", "page_number": 2,
 		"table_id": "t1", "sheet": "s1", "sheet_index": 0,
 		"headers": []string{"h"}, "cells": []string{"c"},
 		"row_start": 0, "row_end": 1, "col_start": 0, "col_end": 1,
@@ -665,9 +666,9 @@ func TestProcessChunksForPipeline_StripsPipelineOnlyFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal processed chunk: %v", err)
 	}
-	for _, leaked := range []string{mediaRef.Scope, mediaRef.SHA256} {
+	for _, leaked := range []string{mediaRef.Scope, mediaRef.SHA256, "_markdown_image_text"} {
 		if strings.Contains(string(encoded), leaked) {
-			t.Errorf("processed chunk leaks media cache bookkeeping %q: %s", leaked, encoded)
+			t.Errorf("processed chunk leaks media bookkeeping %q: %s", leaked, encoded)
 		}
 	}
 }
