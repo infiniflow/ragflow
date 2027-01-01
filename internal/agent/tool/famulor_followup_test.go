@@ -44,14 +44,75 @@ func famulorTestJSON(v any) string {
 	return string(b)
 }
 
+type famulorPostDispatchCase struct {
+	name      string
+	status    int
+	body      func() io.ReadCloser
+	transport error
+}
+
+func famulorPostDispatchClient(tc famulorPostDispatchCase, status int, hits *int) *http.Client {
+	return &http.Client{Transport: famulorRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		(*hits)++
+		if tc.transport != nil {
+			return nil, tc.transport
+		}
+		var body io.ReadCloser = io.NopCloser(strings.NewReader("{}"))
+		if tc.body != nil {
+			body = tc.body()
+		}
+		return &http.Response{StatusCode: status, Header: make(http.Header), Body: body, Request: r}, nil
+	})}
+}
+
+func famulorPostDispatchPayload(write bool) map[string]any {
+	if write {
+		return map[string]any{"operation": "create_call", "assistant_id": "a-1", "to_number": "+4930123456"}
+	}
+	return map[string]any{"operation": "get_balance"}
+}
+
+func assertFamulorPostDispatchError(t *testing.T, errText string, gotStatus, wantStatus, hits int, write bool) {
+	t.Helper()
+	if errText == "" {
+		t.Fatal("expected an error")
+	}
+	if gotStatus != wantStatus {
+		t.Errorf("status = %d, want %d; error=%s", gotStatus, wantStatus, errText)
+	}
+	assertFamulorStatusText(t, errText, wantStatus)
+	warned := strings.Contains(errText, "may already have been applied") && strings.Contains(errText, "do not repeat it")
+	if warned != write {
+		t.Errorf("error = %q, write warning want %t", errText, write)
+	}
+	if write && hits != 1 {
+		t.Errorf("write requests = %d, want 1", hits)
+	}
+}
+
+func assertFamulorStatusText(t *testing.T, errText string, status int) {
+	t.Helper()
+	if status != 0 && !strings.Contains(errText, fmt.Sprintf("HTTP %d", status)) {
+		t.Errorf("error %q does not include HTTP %d", errText, status)
+	}
+}
+
+func runFamulorPostDispatchCase(t *testing.T, tc famulorPostDispatchCase, write bool) {
+	t.Helper()
+	status := tc.status
+	if !write && status == 201 {
+		status = 200
+	}
+	hits := 0
+	client := famulorPostDispatchClient(tc, status, &hits)
+	helper := NewHTTPHelperWithRetry(RetryConfig{MaxAttempts: 1}).WithClient(client)
+	f := newFamulorTool(helper, "fam_test-key", famulorDefaults{AllowWriteActions: true})
+	env := runFamulor(t, f, famulorTestJSON(famulorPostDispatchPayload(write)))
+	assertFamulorPostDispatchError(t, env.Error, env.Status, status, hits, write)
+}
+
 func TestFamulor_PostDispatchErrorsWarnAboutWrites(t *testing.T) {
-	cases := []struct {
-		name      string
-		status    int
-		body      func() io.ReadCloser
-		transport error
-	}{
-		{name: "body deadline", status: 201, body: func() io.ReadCloser { return famulorFailingBody{context.DeadlineExceeded} }},
+	cases := []famulorPostDispatchCase{{name: "body deadline", status: 201, body: func() io.ReadCloser { return famulorFailingBody{context.DeadlineExceeded} }},
 		{name: "body disconnect", status: 201, body: func() io.ReadCloser { return famulorFailingBody{io.ErrUnexpectedEOF} }},
 		{name: "oversized", status: 201, body: func() io.ReadCloser {
 			return io.NopCloser(strings.NewReader(strings.Repeat("x", famulorMaxResponseBytes+1)))
@@ -64,46 +125,7 @@ func TestFamulor_PostDispatchErrorsWarnAboutWrites(t *testing.T) {
 	for _, tc := range cases {
 		for _, write := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/write=%t", tc.name, write), func(t *testing.T) {
-				status := tc.status
-				if !write && status == 201 {
-					status = 200
-				}
-				hits := 0
-				client := &http.Client{Transport: famulorRoundTripFunc(func(r *http.Request) (*http.Response, error) {
-					hits++
-					if tc.transport != nil {
-						return nil, tc.transport
-					}
-					var body io.ReadCloser = io.NopCloser(strings.NewReader("{}"))
-					if tc.body != nil {
-						body = tc.body()
-					}
-					return &http.Response{StatusCode: status, Header: make(http.Header), Body: body, Request: r}, nil
-				})}
-				helper := NewHTTPHelperWithRetry(RetryConfig{MaxAttempts: 1}).WithClient(client)
-				f := newFamulorTool(helper, "fam_test-key", famulorDefaults{AllowWriteActions: true})
-				payload := map[string]any{"operation": "get_balance"}
-				if write {
-					payload = map[string]any{"operation": "create_call", "assistant_id": "a-1", "to_number": "+4930123456"}
-				}
-				env := runFamulor(t, f, famulorTestJSON(payload))
-				if env.Error == "" {
-					t.Fatal("expected an error")
-				}
-				wantStatus := status
-				if env.Status != wantStatus {
-					t.Errorf("status = %d, want %d; error=%s", env.Status, wantStatus, env.Error)
-				}
-				if wantStatus != 0 && !strings.Contains(env.Error, fmt.Sprintf("HTTP %d", status)) {
-					t.Errorf("error %q does not include HTTP %d", env.Error, status)
-				}
-				warned := strings.Contains(env.Error, "may already have been applied") && strings.Contains(env.Error, "do not repeat it")
-				if warned != write {
-					t.Errorf("error = %q, write warning want %t", env.Error, write)
-				}
-				if write && hits != 1 {
-					t.Errorf("write requests = %d, want 1", hits)
-				}
+				runFamulorPostDispatchCase(t, tc, write)
 			})
 		}
 	}

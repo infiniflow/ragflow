@@ -15,6 +15,7 @@
  */
 
 import { Operator } from '@/constants/agent';
+import { CanvasIssue, CanvasIssueType, IssueTarget } from './types';
 import {
   isAutomatioOperator,
   isAutomatioToolRecord,
@@ -83,98 +84,138 @@ export function isBlankApiKey(value: unknown): boolean {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-// The Agent replaces Famulor's whole parameter map when tool_params contains
-// an entry for the function name. Other tools keep their existing checklist.
-export function embeddedToolApiKey(
-  tool: Record<string, any>,
-  form: Record<string, any> | undefined,
-): unknown {
-  if (!isFamulorToolRecord(tool)) {
-    return tool?.params?.api_key;
-  }
-  const key = (agentToolFunctionName(tool) || embeddedToolName(tool) || '')
-    .trim()
-    .toLowerCase();
-  const tools: unknown[] = Array.isArray(form?.tools) ? form.tools : [];
-  const ownedByString = tools.some(
-    (item) => typeof item === 'string' && item.trim().toLowerCase() === key,
-  );
-  const first = tools.find((item) => {
-    if (!isRecord(item)) return false;
-    const name = agentToolFunctionName(item) || embeddedToolName(item) || '';
-    return name.trim().toLowerCase() === key;
-  });
-  if (!ownedByString && first === tool && isRecord(form?.tool_params)) {
-    for (const [name, value] of Object.entries(form.tool_params)) {
-      if (
-        name.trim().toLowerCase() === key &&
-        isRecord(value) &&
-        Object.keys(value).length > 0
-      ) {
-        return value.api_key;
-      }
-    }
-  }
-  return tool?.params?.api_key;
+type AgentForm = Record<string, any> | undefined;
+type ToolRecord = Record<string, unknown>;
+type EffectiveAgentTool = {
+  component: unknown;
+  params?: ToolRecord;
+  overridden: boolean;
+};
+
+const lookupKey = (name: string) => name.trim().toLowerCase();
+
+function objectLookupKey(tool: ToolRecord): string {
+  return lookupKey(agentToolFunctionName(tool) || embeddedToolName(tool) || '');
 }
 
-// Resolve imported Famulor entries, including string entries and objects whose
-// tool_params select Famulor through a different function name.
-export function resolvedFamulorApiKeyCheck(
-  tool: unknown,
-  form: Record<string, any> | undefined,
-): { required: boolean; apiKey: unknown } | undefined {
-  const isString = typeof tool === 'string';
-  if (!isString && !isRecord(tool)) return undefined;
-  const record = isRecord(tool) ? tool : undefined;
-  const name = isString
-    ? tool
-    : agentToolFunctionName(record) || embeddedToolName(record) || '';
-  const key = name.trim().toLowerCase();
-  if (!key) return undefined;
+function isChildAgent(tool: ToolRecord): boolean {
+  return (
+    typeof tool.component_name === 'string' &&
+    lookupKey(tool.component_name) === 'agent'
+  );
+}
+
+function toolOverride(form: AgentForm, key: string): ToolRecord | undefined {
+  if (!isRecord(form?.tool_params)) return undefined;
+  const found = Object.entries(form.tool_params).find(
+    ([name, value]) =>
+      lookupKey(name) === key &&
+      isRecord(value) &&
+      Object.keys(value).length > 0,
+  );
+  return found?.[1] as ToolRecord | undefined;
+}
+
+// String entries own their overrides. Otherwise the first static object with
+// the same lookup key receives the override; child Agents are handled separately.
+function objectOverride(
+  tool: ToolRecord,
+  form: AgentForm,
+  key: string,
+): ToolRecord | undefined {
   const tools: unknown[] = Array.isArray(form?.tools) ? form.tools : [];
-  let override: Record<string, unknown> | undefined;
-  if (isRecord(form?.tool_params)) {
-    for (const [n, value] of Object.entries(form.tool_params)) {
-      if (
-        n.trim().toLowerCase() === key &&
-        isRecord(value) &&
-        Object.keys(value).length > 0
-      ) {
-        override = value;
-        break;
-      }
-    }
+  const stringOwnsOverride = tools.some(
+    (item) => typeof item === 'string' && lookupKey(item) === key,
+  );
+  if (stringOwnsOverride) return undefined;
+  const first = tools.find(
+    (item) =>
+      isRecord(item) && !isChildAgent(item) && objectLookupKey(item) === key,
+  );
+  return first === tool ? toolOverride(form, key) : undefined;
+}
+
+function resolveStringTool(
+  name: string,
+  form: AgentForm,
+): EffectiveAgentTool | undefined {
+  const key = lookupKey(name);
+  if (!key) return undefined;
+  const override = toolOverride(form, key);
+  const component =
+    typeof override?.component_name === 'string' && override.component_name
+      ? override.component_name
+      : name;
+  return { component, params: override, overridden: !!override };
+}
+
+function resolveObjectTool(
+  tool: ToolRecord,
+  form: AgentForm,
+): EffectiveAgentTool | undefined {
+  if (isChildAgent(tool)) return undefined;
+  const component = embeddedToolName(tool);
+  const params = isRecord(tool.params) ? tool.params : undefined;
+  const key = objectLookupKey(tool);
+  const override = key ? objectOverride(tool, form, key) : undefined;
+  if (!override || component?.trim().toLowerCase() === 'retrieval') {
+    return { component, params, overridden: false };
   }
-  if (isString) {
-    const component =
-      typeof override?.component_name === 'string' && override.component_name
-        ? override.component_name
-        : tool;
-    if (isFamulorOperator(component)) {
-      return { required: true, apiKey: override?.api_key };
-    }
-    return undefined;
-  }
-  if (!record || !override) return undefined;
-  if (
-    tools.some(
-      (item) => typeof item === 'string' && item.trim().toLowerCase() === key,
-    )
-  ) {
-    return undefined;
-  }
-  const first = tools.find((item) => {
-    if (!isRecord(item)) return false;
-    const n = agentToolFunctionName(item) || embeddedToolName(item) || '';
-    return n.trim().toLowerCase() === key;
-  });
-  if (first !== tool) return undefined;
-  if (embeddedToolName(record)?.trim().toLowerCase() === 'retrieval') {
-    return undefined;
-  }
-  if (isFamulorOperator(override.component_name)) {
-    return { required: true, apiKey: override.api_key };
-  }
+  return {
+    component: override.component_name,
+    params: override,
+    overridden: true,
+  };
+}
+
+// Mirrors agentToolsFrom in internal/agent/component/agent.go.
+function resolveEffectiveAgentTool(
+  tool: unknown,
+  form: AgentForm,
+): EffectiveAgentTool | undefined {
+  if (typeof tool === 'string') return resolveStringTool(tool, form);
+  if (isRecord(tool)) return resolveObjectTool(tool, form);
   return undefined;
+}
+
+function isFamulorEffective(
+  tool: unknown,
+  effective?: EffectiveAgentTool,
+): boolean {
+  if (!effective) return false;
+  if (isFamulorOperator(effective.component)) return true;
+  return typeof tool !== 'string' && isFamulorToolRecord(tool);
+}
+
+function missingEmbeddedApiKey(
+  tool: Record<string, any>,
+  form: AgentForm,
+): boolean {
+  if (isRecord(tool) && isChildAgent(tool)) return false;
+  const effective = resolveEffectiveAgentTool(tool, form);
+  if (isFamulorEffective(tool, effective)) {
+    return isBlankApiKey(effective?.params?.api_key);
+  }
+  return isApiKeyRequiredTool(tool) && isBlankApiKey(tool?.params?.api_key);
+}
+
+export function collectEmbeddedApiKeyIssues(
+  tool: Record<string, any>,
+  form: AgentForm,
+  toolTarget: IssueTarget,
+  agentName: string,
+): CanvasIssue[] {
+  if (!missingEmbeddedApiKey(tool, form)) return [];
+  const stringTarget =
+    typeof tool === 'string'
+      ? { nodeName: agentName + ' / ' + tool, operatorLabel: 'Famulor' }
+      : {};
+  return [
+    {
+      ...toolTarget,
+      ...stringTarget,
+      type: CanvasIssueType.MissingRequired,
+      messageKey: 'flow.apiKeyMissing',
+    },
+  ];
 }

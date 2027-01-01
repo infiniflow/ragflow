@@ -1308,77 +1308,90 @@ describe('collectCanvasIssues: required tool API key', () => {
     }
   });
 
-  it('checks Famulor function names and the effective tool_params API key', () => {
-    const missing = (tool: Record<string, unknown>, toolParams?: unknown) =>
-      collect({
-        nodes: [
-          makeNode('Agent:a1', 'Agent', {
-            llm_id: 'model-1',
-            tools: [tool],
-            ...(toolParams ? { tool_params: toolParams } : {}),
-          }),
-        ],
-        edges: [],
-      }).filter((issue) => issue.messageKey === 'flow.apiKeyMissing');
+  const missingFamulorApiKeyIssues = (tool: unknown, toolParams?: unknown) =>
+    collect({
+      nodes: [
+        makeNode('Agent:a1', 'Agent', {
+          llm_id: 'model-1',
+          tools: [tool],
+          ...(toolParams ? { tool_params: toolParams } : {}),
+        }),
+      ],
+      edges: [],
+    }).filter((issue) => issue.messageKey === 'flow.apiKeyMissing');
 
+  it('checks Famulor function names and the effective tool_params API key', () => {
     const custom = {
       component_name: 'CustomTool',
       function_name: 'famulor',
       params: { api_key: '' },
     };
-    expect(missing(custom)).toHaveLength(1);
-    expect(missing(custom, { famulor: { api_key: 'fam_test' } })).toHaveLength(
-      0,
-    );
+    expect(missingFamulorApiKeyIssues(custom)).toHaveLength(1);
     expect(
-      missing(
+      missingFamulorApiKeyIssues(custom, { famulor: { api_key: 'fam_test' } }),
+    ).toHaveLength(0);
+    expect(
+      missingFamulorApiKeyIssues(
         { ...custom, params: { api_key: 'fam_inline' } },
         { Famulor: { api_key: '' } },
       ),
     ).toHaveLength(1);
     expect(
-      missing({ component_name: 'CustomTool', function_name: 'other' }),
+      missingFamulorApiKeyIssues({
+        component_name: 'CustomTool',
+        function_name: 'other',
+      }),
     ).toHaveLength(0);
   });
 
   it('checks effective Famulor components and string tool entries', () => {
-    const missing = (tool: unknown, toolParams?: unknown) =>
-      collect({
-        nodes: [
-          makeNode('Agent:a1', 'Agent', {
-            llm_id: 'model-1',
-            tools: [tool],
-            ...(toolParams ? { tool_params: toolParams } : {}),
-          }),
-        ],
-        edges: [],
-      }).filter((issue) => issue.messageKey === 'flow.apiKeyMissing');
-
     const custom = {
       component_name: 'CustomTool',
       function_name: 'account_lookup',
       params: { api_key: 'fam_inline' },
     };
     expect(
-      missing(custom, {
+      missingFamulorApiKeyIssues(custom, {
         account_lookup: { component_name: 'Famulor', api_key: '' },
       }),
     ).toHaveLength(1);
     expect(
-      missing(custom, {
+      missingFamulorApiKeyIssues(custom, {
         account_lookup: { component_name: 'Famulor', api_key: 'fam_test' },
       }),
     ).toHaveLength(0);
-    expect(missing('famulor')).toHaveLength(1);
-    expect(missing('famulor', { famulor: { api_key: ' ' } })).toHaveLength(1);
+    expect(missingFamulorApiKeyIssues('famulor')).toHaveLength(1);
     expect(
-      missing('famulor', { famulor: { api_key: 'fam_test' } }),
+      missingFamulorApiKeyIssues('famulor', { famulor: { api_key: ' ' } }),
+    ).toHaveLength(1);
+    expect(
+      missingFamulorApiKeyIssues('famulor', {
+        famulor: { api_key: 'fam_test' },
+      }),
     ).toHaveLength(0);
     expect(
-      missing('lookup', { lookup: { component_name: 'Famulor' } }),
+      missingFamulorApiKeyIssues('lookup', {
+        lookup: { component_name: 'Famulor' },
+      }),
     ).toHaveLength(1);
-    expect(missing('retrieval')).toHaveLength(0);
+    expect(missingFamulorApiKeyIssues('retrieval')).toHaveLength(0);
   });
+
+  it.each(['Agent', ' agent '])(
+    'does not apply Famulor overrides to child Agent %s',
+    (component) => {
+      const child = {
+        component_name: component,
+        function_name: 'lookup',
+        params: {},
+      };
+      expect(
+        missingFamulorApiKeyIssues(child, {
+          lookup: { component_name: 'Famulor' },
+        }),
+      ).toHaveLength(0);
+    },
+  );
 
   it('flags embedded SerpWiz aliases when api_key is blank', () => {
     for (const alias of [
