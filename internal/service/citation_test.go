@@ -334,15 +334,39 @@ func TestInsertCitationsWithVectors_CodeBlockKeepsClosingFence(t *testing.T) {
 // the newline is a Markdown hard break, so the marker must not land between
 // the backslash and the newline.
 func TestInsertCitationsWithVectors_KeepsMarkdownHardBreak(t *testing.T) {
-	answer := "First line here\\\nSecond line here"
-	sentences, idx := splitAnswer(answer)
-	if len(sentences) != 2 {
-		t.Fatalf("unexpected split %q", sentences)
+	for _, eol := range []string{"\n", "\r\n"} {
+		answer := "First line here\\" + eol + "Second line here"
+		sentences, idx := splitAnswer(answer)
+		if len(sentences) != 2 {
+			t.Fatalf("unexpected split %q", sentences)
+		}
+		got, _ := InsertCitationsWithVectors(answer, []SourcedChunk{{ID: "c0"}},
+			[][]float64{{1, 0}, {0, 1}}, [][]float64{{1, 0}}, sentences, idx)
+		if want := "First line here [ID:0]\\" + eol + "Second line here"; got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
 	}
-	got, _ := InsertCitationsWithVectors(answer, []SourcedChunk{{ID: "c0"}},
-		[][]float64{{1, 0}, {0, 1}}, [][]float64{{1, 0}}, sentences, idx)
-	if want := "First line here [ID:0]\\\nSecond line here"; got != want {
-		t.Fatalf("got %q, want %q", got, want)
+}
+
+// TestInsertCitationsWithVectors_KeepsNumbersWhole: the '.' in 3.5 and the ','
+// in 1,000 do not end a sentence, so the marker never lands inside a number.
+func TestInsertCitationsWithVectors_KeepsNumbersWhole(t *testing.T) {
+	cases := []struct{ answer, want string }{
+		{"Revenue grew 3.5 percent this year. Costs fell.", "Revenue grew 3.5 percent this year. [ID:0] Costs fell."},
+		{"本季度收入增长了3.5%。利润下降了。", "本季度收入增长了3.5%。 [ID:0]利润下降了。"},
+		{"Total revenue was 1,000 dollars. Costs fell.", "Total revenue was 1,000 dollars. [ID:0] Costs fell."},
+	}
+	for _, c := range cases {
+		sentences, idx := splitAnswer(c.answer)
+		if len(sentences) != 2 {
+			t.Errorf("%q: got %d sentences %q, want 2", c.answer, len(sentences), sentences)
+			continue
+		}
+		got, _ := InsertCitationsWithVectors(c.answer, []SourcedChunk{{ID: "c0"}},
+			[][]float64{{1, 0}, {0, 1}}, [][]float64{{1, 0}}, sentences, idx)
+		if got != c.want {
+			t.Errorf("%q:\n got %q\nwant %q", c.answer, got, c.want)
+		}
 	}
 }
 

@@ -181,6 +181,9 @@ func sentenceSplit(text string) []string {
 	var result []string
 	prev := 0
 	for _, idx := range indices {
+		if isNumberSeparator(text, idx[1]-1) {
+			continue
+		}
 		result = append(result, text[prev:idx[1]])
 		prev = idx[1]
 	}
@@ -188,6 +191,16 @@ func sentenceSplit(text string) []string {
 		result = append(result, text[prev:])
 	}
 	return result
+}
+
+// isNumberSeparator reports whether text[i] is a '.' or ',' with a digit on
+// both sides, as in 3.5 or 1,000. Splitting there would cut the number in two.
+func isNumberSeparator(text string, i int) bool {
+	if i < 1 || i+1 >= len(text) || (text[i] != '.' && text[i] != ',') {
+		return false
+	}
+	isDigit := func(c byte) bool { return c >= '0' && c <= '9' }
+	return isDigit(text[i-1]) && isDigit(text[i+1])
 }
 
 // applyCitations rebuilds the answer text with [ID:n] markers inserted after
@@ -237,7 +250,7 @@ func applyCitations(answer string, sentences []string, sentenceIdx []int, cites 
 			body = strings.TrimRight(p, " \t\r\n")
 			// A backslash right before the newline is a Markdown hard break;
 			// keep the backslash-newline pair together, marker in front.
-			if rest := p[len(body):]; strings.HasPrefix(rest, "\n") && endsWithUnescapedBackslash(body) {
+			if rest := p[len(body):]; (strings.HasPrefix(rest, "\n") || strings.HasPrefix(rest, "\r\n")) && endsWithUnescapedBackslash(body) {
 				body = body[:len(body)-1]
 			}
 		}
