@@ -112,6 +112,11 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 	}
 
 	identifier := identifierColumn(kind)
+	// A batch can repeat an id because common.ChunkID hashes only the text and
+	// the document id. openGauss upserts, so repeated ids converge on the last
+	// document; a plain multi-row INSERT here would instead hit the primary
+	// key. Collapse duplicates to their last occurrence before the delete.
+	normalized = dedupeByIdentifier(normalized, identifier)
 	ids := make([]string, 0, len(normalized))
 	for _, document := range normalized {
 		if id := stringValue(document[identifier]); id != "" {
@@ -166,6 +171,29 @@ func (e *Engine) backfillVectorColumns(ctx context.Context, tableName string, do
 		}
 	}
 	return nil
+}
+
+// dedupeByIdentifier keeps the last document for each non-empty identifier,
+// matching the last-write-wins result of the openGauss upsert for repeated ids
+// in one batch.
+func dedupeByIdentifier(documents []map[string]interface{}, identifier string) []map[string]interface{} {
+	last := make(map[string]int, len(documents))
+	for index, document := range documents {
+		if id := stringValue(document[identifier]); id != "" {
+			last[id] = index
+		}
+	}
+	if len(last) == len(documents) {
+		return documents
+	}
+	result := make([]map[string]interface{}, 0, len(last))
+	for index, document := range documents {
+		id := stringValue(document[identifier])
+		if id == "" || last[id] == index {
+			result = append(result, document)
+		}
+	}
+	return result
 }
 
 // groupByColumnSet buckets documents by their sorted column set so each bucket
