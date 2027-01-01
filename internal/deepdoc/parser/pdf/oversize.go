@@ -17,13 +17,11 @@
 package pdf
 
 import (
-	"context"
 	"fmt"
 	"image"
 	"math"
 	"sync"
 
-	lyt "ragflow/internal/deepdoc/parser/pdf/layout"
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
 	"ragflow/internal/deepdoc/parser/pdf/util"
 )
@@ -35,6 +33,13 @@ func fitsInference(w, h float64) bool {
 }
 
 type pageWindow struct{ core, clip image.Rectangle }
+
+// tileOwnsBox reports whether a whole-page PDF-point box belongs to this
+// tile's core, so words detected twice in the overlap band are kept once.
+func tileOwnsBox(b pdf.TextBox, tile pageWindow) bool {
+	center := image.Pt(int((b.X0+b.X1)*pdf.DlaScale/2), int((b.Top+b.Bottom)*pdf.DlaScale/2))
+	return center.In(tile.core)
+}
 
 func pageWindows(w, h int) ([]pageWindow, error) {
 	const stride = 1920
@@ -70,76 +75,15 @@ func oversized(engine pdf.PDFEngine, pg int) (float64, float64, bool) {
 	return 0, 0, false
 }
 
-type issueKey struct{}
 type pageIssue struct {
 	once sync.Once
 	err  error
 }
 
-func (i *pageIssue) record(err error) {
+func (i *pageIssue) Record(err error) {
 	if err != nil {
 		i.once.Do(func() { i.err = err })
 	}
-}
-
-// Use a small layout overview and recognize each full-resolution region
-// independently. Core ownership avoids repeating words in the overlap.
-func (p *Parser) oversizedPage(ctx context.Context, engine pdf.PDFEngine, doc pdf.DocAnalyzer, tb pdf.TableBuilder, res pageResult, issue *pageIssue) pageResult {
-	pg, chars := res.PageNumber, res.Chars
-	w, h := res.PageWidth, res.PageHeight
-	zoom := 4096 / math.Max(w, h)
-	if len(chars) > 0 && !res.IsScanNoise && !util.IsGarbledPage(chars) {
-		res.Boxes = lyt.CharsToBoxes(chars, pg, p.Config.SortByTop)
-	} else {
-		tiles, err := pageWindows(int(math.Round(w*pdf.DlaScale)), int(math.Round(h*pdf.DlaScale)))
-		renderer, ok := engine.(regionRenderer)
-		if err != nil {
-			res.Issue = err
-			return res
-		}
-		if !ok || doc == nil || !doc.Health() {
-			res.Issue = fmt.Errorf("regional OCR unavailable")
-			return res
-		}
-		for _, tile := range tiles {
-			if err := ctx.Err(); err != nil {
-				res.Err = err
-				return res
-			}
-			im, err := renderer.RenderRegion(pg, pdf.DlaDPI, tile.clip)
-			if err != nil {
-				issue.record(fmt.Errorf("render %v: %w", tile.clip, err))
-				continue
-			}
-			boxes := p.ocrDetectAndRecognize(ctx, im, doc, pg, "region", pdf.DlaScale)
-			dx, dy := float64(tile.clip.Min.X)/pdf.DlaScale, float64(tile.clip.Min.Y)/pdf.DlaScale
-			for _, b := range boxes {
-				b.X0 += dx
-				b.X1 += dx
-				b.Top += dy
-				b.Bottom += dy
-				center := image.Pt(int((b.X0+b.X1)*pdf.DlaScale/2), int((b.Top+b.Bottom)*pdf.DlaScale/2))
-				if !center.In(tile.core) {
-					continue
-				}
-				b.IsOCR = true
-				res.Boxes = append(res.Boxes, b)
-				res.OCRUsed = true
-			}
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		res.Err = err
-		return res
-	}
-	overview, err := engine.RenderPageImage(pg, zoom*72)
-	if err != nil {
-		issue.record(err)
-	} else if overview != nil {
-		res.Boxes, res.Tables, res.DLARegions = p.enrichOnePageWithDeepDoc(ctx, overview, res.Boxes, pg, nil, doc, tb, zoom)
-	}
-	res.Issue = issue.err
-	return res
 }
 
 // Bound full-page work in figure, vision and chunk-preview renderers.
@@ -150,67 +94,135 @@ const (
 
 // CropLargePage renders only the referenced rectangles for oversized pages.
 // Only (nil, nil) permits full-page rendering. Never return a partial figure.
-func CropLargePage(engine pdf.PDFEngine, positions []pdf.Position, text bool) (image.Image, error) {
+func CropLargePage(engine pdf.PDFEngine, positions []pdf.Position, text []util.TextRegion) (image.Image, error) {
 	renderer, ok := engine.(regionRenderer)
 	if !ok {
 		return nil, nil
 	}
-	large := false
+	plan, crops, err := planLargePage(engine, positions, text)
+	if err != nil || len(plan) == 0 {
+		return nil, err
+	}
+	var local []pdf.Position
+	pages := make(map[int]image.Image, len(plan))
+	for i, r := range plan {
+		im, err := renderer.RenderRegion(r.page, 72*r.scale, r.clip)
+		if err != nil {
+			return nil, fmt.Errorf("render PDF region on page %d: %w", r.page+1, err)
+		}
+		if im == nil || im.Bounds().Empty() {
+			return nil, fmt.Errorf("empty PDF region on page %d", r.page+1)
+		}
+		pages[i] = im
+		if text != nil {
+			crops[i].Page = i
+			crops[i].Body = crops[i].Body.Sub(r.clip.Min)
+			crops[i].Window = im.Bounds()
+		} else {
+			local = append(local, pdf.Position{PageNumbers: []int{i}, Right: float64(im.Bounds().Dx()), Bottom: float64(im.Bounds().Dy())})
+		}
+	}
+	var raster image.Image
+	if text != nil {
+		raster = util.CropTextSectionRaster(crops, pages, MaxCropPixels)
+	} else {
+		raster = util.CropMediaSectionRaster(local, pages, 1)
+	}
+	if raster == nil {
+		return nil, fmt.Errorf("cannot assemble PDF crop within raster limits")
+	}
+	return raster, nil
+}
+
+type regionRender struct {
+	page                 int
+	width, height, scale float64
+	clip                 image.Rectangle
+}
+
+func needsRegionRender(engine pdf.PDFEngine, positions []pdf.Position) bool {
 	for _, pos := range positions {
 		for _, pn := range pos.PageNumbers {
 			w, h, _ := oversized(engine, pn)
 			width, height := math.Ceil(w*pdf.DlaScale), math.Ceil(h*pdf.DlaScale)
 			if width > MaxCropEdge || height > MaxCropEdge || width*height > MaxCropPixels {
-				large = true
-				break
+				return true
 			}
 		}
 	}
-	if !large {
-		return nil, nil
+	return false
+}
+
+func planLargePage(engine pdf.PDFEngine, positions []pdf.Position, text []util.TextRegion) ([]regionRender, []util.TextCrop, error) {
+	if text != nil {
+		positions = make([]pdf.Position, len(text))
+		for i, r := range text {
+			if len(r.PageNumbers) != 1 {
+				return nil, nil, fmt.Errorf("text region must span one page")
+			}
+			positions[i] = r.Position
+		}
 	}
-	var local []pdf.Position
-	pages := map[int]image.Image{}
-	pad := 0.
-	if text {
-		pad = 120
+	if !needsRegionRender(engine, positions) {
+		return nil, nil, nil
 	}
-	budget := 16_000_000
+	var plan []regionRender
 	for _, pos := range positions {
 		for _, pn := range pos.PageNumbers {
+			if len(plan) >= 32 {
+				return nil, nil, fmt.Errorf("PDF crop exceeds 32 regions")
+			}
 			w, h, _ := oversized(engine, pn)
-			x0, y0 := max(0., pos.Left), max(0., pos.Top-pad)
-			x1, y1 := min(w, pos.Right), min(h, pos.Bottom+pad)
+			x0, y0 := max(0., pos.Left), max(0., pos.Top)
+			x1, y1 := min(w, pos.Right), min(h, pos.Bottom)
 			if !(x1 > x0 && y1 > y0) {
-				return nil, fmt.Errorf("invalid PDF crop on page %d", pn+1)
+				return nil, nil, fmt.Errorf("invalid PDF crop on page %d", pn+1)
 			}
-			scale := min(float64(pdf.DlaScale), 4096/max(x1-x0, y1-y0))
-			clip := image.Rect(int(x0*scale), int(y0*scale), int(math.Ceil(x1*scale)), int(math.Ceil(y1*scale)))
-			if clip.Empty() || clip.Dx() > 4098 || clip.Dy() > 4098 {
-				return nil, fmt.Errorf("invalid PDF crop size on page %d", pn+1)
+			height := y1 - y0
+			if text != nil {
+				height += 2 * util.TextBoundaryRadius
 			}
-			if len(pages) >= 32 {
-				return nil, fmt.Errorf("PDF crop exceeds 32 regions")
+			scale := min(float64(pdf.DlaScale), 4096/max(x1-x0, height))
+			r := regionRender{page: pn, width: w, height: h, scale: scale}
+			if text == nil {
+				r.clip = image.Rect(int(x0*scale), int(y0*scale), int(math.Ceil(x1*scale)), int(math.Ceil(y1*scale)))
 			}
-			budget -= clip.Dx() * clip.Dy()
-			if budget < 0 {
-				return nil, fmt.Errorf("PDF crop exceeds 16 million pixels")
-			}
-			im, err := renderer.RenderRegion(pn, 72*scale, clip)
-			if err != nil {
-				return nil, fmt.Errorf("render PDF region on page %d: %w", pn+1, err)
-			}
-			if im == nil || im.Bounds().Empty() {
-				return nil, fmt.Errorf("empty PDF region on page %d", pn+1)
-			}
-			k := len(pages)
-			pages[k] = im
-			local = append(local, pdf.Position{PageNumbers: []int{k}, Right: float64(im.Bounds().Dx()), Bottom: float64(im.Bounds().Dy())})
+			plan = append(plan, r)
 		}
 	}
-	raster := util.CropMediaSectionRaster(local, pages, 1)
-	if raster == nil {
-		return nil, fmt.Errorf("cannot assemble PDF crop within raster limits")
+
+	return fitRenderBudget(plan, text)
+}
+
+// Reserve correction rows and stitch gaps before rendering any region.
+func fitRenderBudget(plan []regionRender, text []util.TextRegion) ([]regionRender, []util.TextCrop, error) {
+	const budget = 16_000_000
+	crops := make([]util.TextCrop, len(text))
+	factor := 1.0
+	for {
+		pixels := 0
+		for i := range plan {
+			r := &plan[i]
+			if text != nil {
+				r.scale *= factor
+				bounds := image.Rect(0, 0, int(math.Round(r.width*r.scale)), int(math.Round(r.height*r.scale)))
+				crops[i] = text[i].PixelCrop(r.scale, bounds)
+				r.clip = crops[i].Window
+			}
+			if r.clip.Empty() || r.clip.Dx() > 4098 || r.clip.Dy() > 4098 {
+				return nil, nil, fmt.Errorf("invalid PDF crop size on page %d", r.page+1)
+			}
+			pixels += r.clip.Dx() * r.clip.Dy()
+		}
+		canvas := util.TextCanvasPixels(crops)
+		if pixels <= budget && canvas <= MaxCropPixels {
+			return plan, crops, nil
+		}
+		if text == nil {
+			return nil, nil, fmt.Errorf("PDF crop exceeds 16 million pixels")
+		}
+		// Shrink by at least one percent so pixel rounding cannot stall the fit.
+		ratio := min(float64(budget)/float64(pixels), float64(MaxCropPixels)/float64(canvas))
+		factor = min(0.99, math.Sqrt(ratio))
 	}
-	return raster, nil
 }

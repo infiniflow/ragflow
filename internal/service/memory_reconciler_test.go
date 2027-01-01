@@ -36,9 +36,9 @@ func TestReconcileMemoryTasksPublishesDueWakeups(t *testing.T) {
 	db := testutil.SetupTestDB(t, &entity.MemoryTask{})
 	future := now.Add(time.Minute)
 	for _, task := range []*entity.MemoryTask{
-		{TaskID: "due", MemoryID: "memory-1", SourceID: 1, Input: entity.JSONMap{}, State: entity.MemoryTaskStatePending},
-		{TaskID: "future", MemoryID: "memory-1", SourceID: 2, Input: entity.JSONMap{}, State: entity.MemoryTaskStatePending, NextRetryAt: &future},
-		{TaskID: "completed", MemoryID: "memory-1", SourceID: 3, Input: entity.JSONMap{}, State: entity.MemoryTaskStateCompleted},
+		{TaskID: "due", MemoryID: "memory-1", Kind: entity.MemoryTaskKindExtract, SourceID: 1, Input: entity.JSONMap{}, State: entity.MemoryTaskStatePending},
+		{TaskID: "future", MemoryID: "memory-1", Kind: entity.MemoryTaskKindExtract, SourceID: 2, Input: entity.JSONMap{}, State: entity.MemoryTaskStatePending, NextRetryAt: &future},
+		{TaskID: "completed", MemoryID: "memory-1", Kind: entity.MemoryTaskKindExtract, SourceID: 3, Input: entity.JSONMap{}, State: entity.MemoryTaskStateCompleted},
 	} {
 		if err := db.Create(task).Error; err != nil {
 			t.Fatalf("create memory task %s: %v", task.TaskID, err)
@@ -78,7 +78,7 @@ func TestReconcileMemoryConsolidationsRecoversAStuckRunningState(t *testing.T) {
 	if err := stateDAO.Request(t.Context(), db, "mem-1", staleAt); err != nil {
 		t.Fatalf("Request: %v", err)
 	}
-	if acquired, err := stateDAO.MarkRunning(t.Context(), db, "mem-1", "task-dead", staleAt); err != nil || !acquired {
+	if acquired, err := stateDAO.MarkRunning(t.Context(), db, "mem-1", "task-dead", 1, staleAt); err != nil || !acquired {
 		t.Fatalf("MarkRunning = %v, %v", acquired, err)
 	}
 	if err := db.Create(&entity.MemoryTask{
@@ -94,7 +94,7 @@ func TestReconcileMemoryConsolidationsRecoversAStuckRunningState(t *testing.T) {
 	}
 
 	publisher := &recordingTaskPublisher{}
-	svc := NewMemoryMessageService(NewMemoryService(db, nil))
+	svc := NewMemoryMessageService(NewMemoryService(db, &consolidationDocEngine{rows: consolidationTestRows(1)}))
 	svc.taskPublisher = publisher
 	svc.tierResolver = (&fakeTierResolver{tier: common.TierDefault}).resolve
 	if err := svc.ReconcileMemoryConsolidations(t.Context(), 10); err != nil {
@@ -127,7 +127,7 @@ func TestReconcileMemoryConsolidationsRecoversAStuckRunningState(t *testing.T) {
 	if err := stateDAO.Request(t.Context(), db, "mem-2", staleAt); err != nil {
 		t.Fatalf("Request mem-2: %v", err)
 	}
-	if acquired, err := stateDAO.MarkRunning(t.Context(), db, "mem-2", "task-live", staleAt); err != nil || !acquired {
+	if acquired, err := stateDAO.MarkRunning(t.Context(), db, "mem-2", "task-live", 1, staleAt); err != nil || !acquired {
 		t.Fatalf("MarkRunning mem-2 = %v, %v", acquired, err)
 	}
 	if err := db.Model(&entity.MemoryConsolidation{}).
@@ -152,7 +152,7 @@ func TestReconcileMemoryTasksStopsPublishingWhenCanceled(t *testing.T) {
 	db := testutil.SetupTestDB(t, &entity.MemoryTask{})
 	for _, taskID := range []string{"due-1", "due-2"} {
 		if err := db.Create(&entity.MemoryTask{
-			TaskID: taskID, MemoryID: "memory-1", SourceID: 1,
+			TaskID: taskID, MemoryID: "memory-1", Kind: entity.MemoryTaskKindExtract, SourceID: 1,
 			Input: entity.JSONMap{}, State: entity.MemoryTaskStatePending,
 		}).Error; err != nil {
 			t.Fatalf("create memory task %s: %v", taskID, err)

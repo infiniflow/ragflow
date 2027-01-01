@@ -126,8 +126,9 @@ func (f *fakeCacheStore) members(key string) []string {
 	return out
 }
 
-// cacheTaskCtx returns a ctx carrying a CanvasState with taskID, mirroring the
-// pipeline so cache writes get recorded on the task manifest.
+// cacheTaskCtx returns a ctx carrying a CanvasState with taskID, mirroring a
+// pipeline run context. Reusable caches are content-keyed and do not depend on
+// the task id.
 func cacheTaskCtx(taskID string) context.Context {
 	ctx := runtime.WithState(context.Background(), runtime.NewCanvasState("", ""))
 	globals.SetTaskID(ctx, taskID)
@@ -202,10 +203,10 @@ func TestCallTextCached_DifferentChunkIDMisses(t *testing.T) {
 	}
 }
 
-// TestCallTextCached_WriteUsesSharedTTLAndManifest asserts a fresh extraction
-// is cached under the shared 7-day TTL and recorded on the task manifest, so
-// the persist stage can reclaim it immediately instead of leaving it to expire.
-func TestCallTextCached_WriteUsesSharedTTLAndManifest(t *testing.T) {
+// TestCallTextCached_WriteUsesSharedTTL asserts a fresh extraction is cached
+// under the shared 7-day TTL and is not recorded on a task manifest, so it
+// survives task completion/cancellation for later reparses.
+func TestCallTextCached_WriteUsesSharedTTL(t *testing.T) {
 	withStubChatInvoker(t, stubResponse{Content: "generated"})
 	store := newFakeCacheStore()
 	c := &ExtractorComponent{}
@@ -221,9 +222,6 @@ func TestCallTextCached_WriteUsesSharedTTLAndManifest(t *testing.T) {
 	}
 	if got := store.ttl[key]; got != chunkcache.TTL {
 		t.Errorf("cache TTL = %v, want %v", got, chunkcache.TTL)
-	}
-	if members := store.members("kc:manifest:task-9"); len(members) != 1 || members[0] != key {
-		t.Errorf("manifest = %v, want [%s]", members, key)
 	}
 }
 
@@ -248,9 +246,6 @@ func TestCallTextCached_NoChunkIDBypassesCache(t *testing.T) {
 	}
 	if len(store.kv) != 0 {
 		t.Errorf("cache writes = %v, want none without a chunk id", store.kv)
-	}
-	if len(store.sets) != 0 {
-		t.Errorf("manifest writes = %v, want none without a chunk id", store.sets)
 	}
 }
 
@@ -448,7 +443,7 @@ func TestTaggerLLMCacheFiltersUnindexableScores(t *testing.T) {
 }
 
 // TestTaggerLLMCache_RoundTripsUnderSharedTTL asserts the tagger cache uses the
-// same store/TTL/manifest contract as the other per-chunk caches.
+// same persistent store/TTL contract as the other per-chunk caches.
 func TestTaggerLLMCache_RoundTripsUnderSharedTTL(t *testing.T) {
 	store := newFakeCacheStore()
 	ctx := cacheTaskCtx("task-9")
@@ -460,9 +455,6 @@ func TestTaggerLLMCache_RoundTripsUnderSharedTTL(t *testing.T) {
 	key := taggerCacheKey("llm-1", "chunk-1", "the body", allTags, nil, 3)
 	if got := store.ttl[key]; got != chunkcache.TTL {
 		t.Errorf("tagger cache TTL = %v, want %v", got, chunkcache.TTL)
-	}
-	if members := store.members("kc:manifest:task-9"); len(members) != 1 || members[0] != key {
-		t.Errorf("manifest = %v, want [%s]", members, key)
 	}
 	got := getTaggerLLMCache(ctx, store, "llm-1", "chunk-1", "the body", allTags, nil, 3)
 	if got == nil || got["a"] != want["a"] {

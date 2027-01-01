@@ -6,7 +6,8 @@
   },
   "url_suffix": {
     "ocr": "parse/async",
-    "tasks": "parse/async_check"
+    "tasks": "parse/async_check",
+    "balance": "usage"
   },
   "class": "somark",
   "models": [

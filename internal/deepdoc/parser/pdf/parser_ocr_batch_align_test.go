@@ -287,7 +287,7 @@ func TestOCRCropsFallback(t *testing.T) {
 	a := &retryCropAnalyzer{recordingBatchAnalyzer{healthy: true, failOnCall: 1}}
 	crops := []image.Image{image.NewGray(image.Rect(0, 0, 12, 4)), image.NewGray(image.Rect(0, 0, 4, 4))}
 	issue := &pageIssue{}
-	rows, err := RecognizeCrops(context.WithValue(t.Context(), issueKey{}, issue), a, 1, crops)
+	rows, err := RecognizeCrops(doctype.WithPageIssue(t.Context(), issue), a, 1, crops)
 	if issue.err != nil {
 		t.Fatalf("successful per-crop retry marked the page as failed: %v", issue.err)
 	}
@@ -303,11 +303,29 @@ func TestOCRCropsFallback(t *testing.T) {
 
 func TestOCRCropsFailedRetryMarksPage(t *testing.T) {
 	issue := &pageIssue{}
-	ctx := context.WithValue(t.Context(), issueKey{}, issue)
+	ctx := doctype.WithPageIssue(t.Context(), issue)
 	analyzer := &recordingBatchAnalyzer{healthy: true, failOnCall: 1}
 	failure := errors.New("crop failed")
 	(&Parser{}).ocrRecognizeBatchAligned(ctx, analyzer, 1, makeCrops([]float64{1, 2}), func(int, image.Image) ([]pdf.OCRText, error) { return nil, failure })
 	if !errors.Is(issue.err, failure) {
 		t.Fatalf("missing retry failure: %v", issue.err)
+	}
+}
+
+func (*nonBatchAnalyzer) Table() pdf.TableBuilder { return pdf.NoopTableBuilder{} }
+
+func (*recordingBatchAnalyzer) Table() pdf.TableBuilder { return pdf.NoopTableBuilder{} }
+
+// TestInferOCRRecognizeBatchEmptyCropsShortCircuits pins that an empty crop
+// slice must not invoke the analyzer's batch path.
+func TestInferOCRRecognizeBatchEmptyCropsShortCircuits(t *testing.T) {
+	a := &recordingBatchAnalyzer{healthy: true}
+	p := &Parser{}
+	got, err := p.inferOCRRecognizeBatch(context.Background(), a, nil)
+	if err != nil || got != nil {
+		t.Fatalf("inferOCRRecognizeBatch(nil) = %+v, %v, want nil, nil", got, err)
+	}
+	if a.callCount != 0 {
+		t.Fatalf("batch OCRRecognizeBatch callCount = %d, want 0", a.callCount)
 	}
 }

@@ -60,7 +60,7 @@ func (c *pdfFigureCropper) crop(ctx context.Context, source []byte, positions []
 		return nil, err
 	}
 	defer release()
-	if raster, err := deepdocpdf.CropLargePage(c.engine, positions, false); err != nil {
+	if raster, err := deepdocpdf.CropLargePage(c.engine, positions, nil); err != nil {
 		return nil, err
 	} else if raster != nil {
 		return util.EncodePNG(raster)

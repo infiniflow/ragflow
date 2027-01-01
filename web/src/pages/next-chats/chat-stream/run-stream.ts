@@ -492,6 +492,30 @@ async function drainQueue(id: string, key?: string) {
   }
 }
 
+async function settleChatTurn(
+  item: QueuedMessage,
+  turn: TurnStream,
+  completed?: ChatTurn,
+) {
+  const { sessionId: id, chatId, refreshTitle, userId } = item;
+  if (session(id)?.ownerId !== userId || !owns(id)) return;
+  if (completed?.turn_id) {
+    if (session(id).messages.at(-1)?.turn_id === completed.turn_id)
+      store().patchSession(id, { prediction: { turnId: completed.turn_id } });
+    if (completed.title_pending) refreshTitle(chatId);
+  }
+  if (turn.canAdvance) await resumeAfterTurn(id, turn.turnId);
+}
+
+function canRestoreHistory(receipt: ChatTurn, turnId?: string) {
+  return (
+    receipt.creation === 'deleted' ||
+    (receipt.creation === 'created' &&
+      receipt.released &&
+      (!turnId || receipt.turn_id === turnId))
+  );
+}
+
 async function reconcile(
   item: QueuedMessage,
   controller: AbortController,
@@ -503,31 +527,26 @@ async function reconcile(
     () => ({ creation: 'unknown' }) as ChatTurn,
   );
   if (!active()) return;
-  if (
-    receipt.creation === 'deleted' ||
-    (receipt.creation === 'created' &&
-      receipt.released &&
-      (!turnId || receipt.turn_id === turnId))
-  ) {
+  if (canRestoreHistory(receipt, turnId)) {
     const messages = await fetchSessionHistory(chatId, id).catch(
       () => undefined,
     );
     if (messages && active()) {
+      const created = receipt.creation === 'created';
       const idAliases =
-        receipt.creation === 'created' && receipt.id
-          ? { [receipt.id]: clientMessageId }
-          : undefined;
+        created && receipt.id ? { [receipt.id]: clientMessageId } : undefined;
       store().patchSession(id, {
         messages: mergeLocalFiles(
           buildMessageListWithUuid(messages) as IMessage[],
-          session(id)?.messages ?? [],
+          session(id).messages,
           idAliases,
         ),
         paused: true,
         priority: undefined,
-        dispatchBlocked: receipt.creation === 'created' && !receipt.saved,
+        dispatchBlocked: created && !receipt.saved,
       });
-      return receipt.phase === 'completed' && !!receipt.saved;
+      if (!created || !receipt.saved) return;
+      return receipt.phase === 'completed' ? receipt : undefined;
     }
   }
   if (!active()) return;
@@ -569,7 +588,7 @@ export async function runChatCompletionStream({
   let duplicate = false;
   let deleted = false;
   let settledHere = false;
-  let reconciled = false;
+  let completed: ChatTurn | undefined;
   const flush = () => {
     clearTimeout(timer);
     timer = undefined;
@@ -578,6 +597,16 @@ export async function runChatCompletionStream({
     store().applyAnswer(id, turn.snapshot(), controller);
     lastFlush = Date.now();
   };
+  const failDenied = (message: string) => {
+    turn.push({
+      id: item.clientMessageId,
+      answer: `403: ${message}`,
+      phase: 'failed',
+      final: true,
+    });
+    dirty = true;
+    if (active()) store().patchSession(id, { paused: true });
+  };
   try {
     const response = await requestChatCompletionStream(item, controller.signal);
     if (
@@ -585,7 +614,11 @@ export async function runChatCompletionStream({
       response.headers.get('Content-Type')?.includes('application/json')
     ) {
       const payload = await response.json();
-      rejected = payload?.data?.creation === 'rejected';
+      if (response.status === 403 || payload?.code === 403) {
+        failDenied(payload?.message || response.statusText);
+      } else {
+        rejected = payload?.data?.creation === 'rejected';
+      }
       if (payload?.data?.error_code === 'attachment_unavailable')
         rejection = 'attachment_unavailable';
     } else {
@@ -595,6 +628,10 @@ export async function runChatCompletionStream({
         if (frame.creation === 'deleted') {
           if (turn.turnId && frame.turn_id !== turn.turnId) continue;
           deleted = true;
+          break;
+        }
+        if (frame.code === 403) {
+          failDenied(frame.message || frame.answer || 'Forbidden');
           break;
         }
         if (frame.creation === 'rejected') {
@@ -620,6 +657,7 @@ export async function runChatCompletionStream({
           flush();
         else timer ??= setTimeout(flush, delay);
         if (turn.finished) {
+          if (turn.persisted && turn.phase === 'completed') completed = frame;
           if (turn.native && active())
             store().patchSession(id, {
               dispatchBlocked:
@@ -636,40 +674,31 @@ export async function runChatCompletionStream({
   } finally {
     flush();
     try {
-      if (active() && deleted) {
-        const entry = session(id);
-        store().patchSession(id, {
-          paused: true,
-          priority: undefined,
-          messages: entry.messages.slice(0, -2),
-        });
-      } else if (active() && rejected) {
+      if (active() && (deleted || rejected)) {
         const entry = session(id);
         store().patchSession(id, {
           paused: true,
           messages: entry.messages.slice(0, -2),
-          queue: [{ ...item, state: rejection }, ...(entry.queue ?? [])],
+          ...(deleted
+            ? { priority: undefined }
+            : {
+                queue: [{ ...item, state: rejection }, ...(entry.queue ?? [])],
+              }),
         });
       } else if (active() && (duplicate || turn.incomplete || !turn.finished)) {
-        reconciled = !!(await reconcile(item, controller, turn.turnId));
+        completed = await reconcile(item, controller, turn.turnId);
       }
     } finally {
       settledHere = active();
       store().endStream(id, controller);
     }
   }
-  if (
-    settledHere &&
-    session(id)?.ownerId === item.userId &&
-    owns(id) &&
-    turn.canAdvance &&
-    !controller.signal.aborted
-  )
-    await resumeAfterTurn(id, turn.turnId);
+  if (settledHere && !controller.signal.aborted)
+    await settleChatTurn(item, turn, completed);
   return {
     ok:
       deleted ||
-      reconciled ||
+      !!completed ||
       (!rejected &&
         !duplicate &&
         !turn.incomplete &&

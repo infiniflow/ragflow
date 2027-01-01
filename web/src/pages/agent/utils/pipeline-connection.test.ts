@@ -92,6 +92,9 @@ describe('isValidPipelineConnection', () => {
 
   it('routes a memory pipeline from the conversation to the extractor', () => {
     expect(
+      isValidPipelineConnection(Operator.Begin, Operator.MemoryMessage),
+    ).toBe(true);
+    expect(
       isValidPipelineConnection(Operator.MemoryMessage, Operator.Compiler),
     ).toBe(true);
     expect(
@@ -103,8 +106,6 @@ describe('isValidPipelineConnection', () => {
   });
 
   it('does not feed the memory entry from a document node', () => {
-    // MemoryMessage is the memory pipeline's begin node, so a document entry
-    // cannot precede it — a canvas would otherwise start twice.
     expect(
       isValidPipelineConnection(Operator.File, Operator.MemoryMessage),
     ).toBe(false);

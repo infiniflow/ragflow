@@ -811,6 +811,13 @@ func TestChunkHandlerAddChunkSuccess(t *testing.T) {
 	if resp["code"] != float64(common.CodeSuccess) {
 		t.Fatalf("expected success code, got %v", resp["code"])
 	}
+	data, _ := resp["data"].(map[string]any)
+	chunk, _ := data["chunk"].(map[string]any)
+	for _, field := range []string{"important_keywords", "tag_kwd", "questions"} {
+		if !reflect.DeepEqual(chunk[field], []any{}) {
+			t.Errorf("expected data.chunk.%s to be an empty array, got %s", field, w.Body.String())
+		}
+	}
 }
 
 func TestChunkHandlerAddChunkPathIDsOverrideBody(t *testing.T) {

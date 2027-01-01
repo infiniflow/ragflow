@@ -21,6 +21,7 @@ package syncer
 import (
 	"context"
 	"path/filepath"
+	fsconnector "ragflow/internal/syncer/connector/filesystem"
 	"testing"
 	"time"
 
@@ -28,7 +29,6 @@ import (
 
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
-	syncerconnector "ragflow/internal/syncer/connector"
 )
 
 // A local source whose last scan failed must stay in the watch list. The watcher
@@ -156,7 +156,7 @@ func TestObserveEventHonorsIgnoreAndRecursive(t *testing.T) {
 func TestReconcileTracksVolumeReplacementState(t *testing.T) {
 	db := setupSyncerDB(t)
 	root := t.TempDir()
-	identity := syncerconnector.RootIdentity(root)
+	identity := fsconnector.RootIdentity(root)
 	if identity == "" {
 		t.Skip("temporary directory has no identifiable volume")
 	}
@@ -191,5 +191,30 @@ func TestReconcileTracksVolumeReplacementState(t *testing.T) {
 	}
 	if healthy.SourceState != "" {
 		t.Fatalf("restored volume state = %q, want cleared", healthy.SourceState)
+	}
+}
+
+func TestWatcherDegradedStatusOnAddFailureAndRecovery(t *testing.T) {
+	w, err := fsnotify.NewWatcher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+
+	root := t.TempDir()
+	missing := filepath.Join(root, "does-not-exist-dir")
+	sources := []localSourceRecord{{id: "conn-deg", root: root, recursive: true}}
+	localSourceWatchDegraded.Delete("conn-deg")
+	defer localSourceWatchDegraded.Delete("conn-deg")
+
+	diffSourceWatches(w, sources, map[string]struct{}{missing: {}})
+	if deg, reason := LocalSourceWatchDegradedStatus("conn-deg"); !deg || reason == "" {
+		t.Fatalf("expected degraded watcher status after failed watch Add, got deg=%v reason=%q", deg, reason)
+	}
+
+	// Reconcile with a healthy watch set (no failed Adds for this source) clears it.
+	diffSourceWatches(w, sources, map[string]struct{}{root: {}})
+	if deg, reason := LocalSourceWatchDegradedStatus("conn-deg"); deg {
+		t.Fatalf("expected degraded status to clear once watches healthy, still: %s", reason)
 	}
 }

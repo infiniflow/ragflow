@@ -52,6 +52,7 @@ const languageImports: Record<string, () => Promise<{ default: any }>> = {
   [LanguageAbbreviation.Az]: () => import('./az'),
   [LanguageAbbreviation.Uz]: () => import('./uz'),
   [LanguageAbbreviation.Sv]: () => import('./sv'),
+  [LanguageAbbreviation.El]: () => import('./el'),
 };
 
 const supportedLanguageCodes: Intl.UnicodeBCP47LocaleIdentifier[] =

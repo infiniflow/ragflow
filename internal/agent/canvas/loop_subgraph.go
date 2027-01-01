@@ -35,9 +35,12 @@
 package canvas
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
+	"math/big"
 	"ragflow/internal/common"
 	"slices"
 	"strings"
@@ -116,10 +119,10 @@ func buildLoopExpansion(ctx context.Context, c *Canvas, loopID string) (*loopExp
 		MaxIters:   maxIters,
 		Members:    members,
 		snapshot: func(ctx context.Context) ([]byte, error) {
-			return snapshotLoopVariables(ctx, loopID)
+			return snapshotLoopOutputs(ctx, loopID, members)
 		},
 		restore: func(ctx context.Context, data []byte) error {
-			return restoreLoopVariables(ctx, loopID, data)
+			return restoreLoopOutputs(ctx, loopID, members, data)
 		},
 	}, nil
 }
@@ -265,58 +268,23 @@ func buildSubWorkflow(
 		)
 	}
 
-	// Wire edges. The synthetic init node connects to every body node
-	// that has no upstream within the sub-graph (the body's "entry"
-	// nodes). For diamond / merge topologies within the body, we use
-	// the same eino one-data-input rule as BuildWorkflow: the first
-	// upstream carries data, the rest are exec-only AddDependency.
-	for cpnID := range members {
-		upstreams := c.Components[cpnID].Upstream
-		first := true
-		wireMember := func(up string) {
-			if !members[up] {
-				return
-			}
-			if first {
-				nodes[cpnID].AddInput(up)
-				first = false
-			} else {
-				nodes[cpnID].AddDependency(up)
-			}
-		}
-		for _, up := range upstreams {
-			if up == loopID {
-				if first {
-					nodes[cpnID].AddInput(loopInitKey)
-					first = false
-				} else {
-					nodes[cpnID].AddDependency(loopInitKey)
-				}
-				continue
-			}
-			if messageEdgeIsOrderingOnly(c, up) {
-				continue
-			}
-			wireMember(up)
-		}
-		for _, up := range upstreams {
-			if !members[up] || !messageEdgeIsOrderingOnly(c, up) {
-				continue
-			}
-			nodes[cpnID].AddDependency(up)
-		}
-		if first {
-			// No in-subgraph data upstream. The loop input stays the
-			// data source, including when the only body predecessor is
-			// a Message. That edge only orders execution.
-			nodes[cpnID].AddInput(loopInitKey)
-		}
-	}
+	branchTargets := wireMultiBranches(sub, subCanvasForMembers(c, members), nil)
 
-	// Loop body sub-graphs need the same runtime MultiBranch wiring as the
-	// outer workflow, otherwise in-body Switch/Categorize nodes fan out to
-	// every declared child and loop exit/continue semantics diverge.
-	wireMultiBranches(sub, subCanvasForMembers(c, members), nil)
+	for id := range members {
+		// The loop's own edge enters through the synthetic initializer.
+		// Other external nodes do not belong to this workflow.
+		upstreams := c.Components[id].Upstream
+		sources := make([]string, 0, len(upstreams))
+		for _, up := range upstreams {
+			switch {
+			case up == loopID:
+				sources = append(sources, loopInitKey)
+			case members[up]:
+				sources = append(sources, up)
+			}
+		}
+		wireNodeInputs(c, nodes[id], id, sources, branchTargets, loopInitKey)
+	}
 
 	// Wire END: every member that has no downstream within the
 	// sub-graph is a sub-graph terminal. Multi-terminal loop bodies
@@ -358,25 +326,58 @@ func buildSubWorkflow(
 	return sub, nil
 }
 
-func snapshotLoopVariables(ctx context.Context, loopID string) ([]byte, error) {
+// A variables-only snapshot is an arbitrary JSON object or null. Tag the
+// component map outside the JSON so no user variable can be mistaken for it.
+const loopOutputsPrefix = "outputs:"
+
+func snapshotLoopOutputs(ctx context.Context, loopID string, members map[string]bool) ([]byte, error) {
 	state, err := GetStateFromContext(ctx)
 	if err != nil || state == nil {
 		return nil, err
 	}
-	return json.Marshal(state.Snapshot()[loopID])
+	// Completed body nodes won't run again when the sub-workflow resumes.
+	outputs := state.Snapshot()
+	for id, values := range outputs {
+		if id != loopID && !members[id] {
+			delete(outputs, id)
+			continue
+		}
+		// An unopened stream is a request-local callback, not a completed result.
+		if members[id] && runtime.IsDeferredStream(values["content"]) {
+			delete(values, "content")
+		}
+	}
+	data, err := json.Marshal(outputs)
+	if err != nil {
+		return nil, err
+	}
+	return append([]byte(loopOutputsPrefix), data...), nil
 }
 
-func restoreLoopVariables(ctx context.Context, loopID string, data []byte) error {
+func restoreLoopOutputs(ctx context.Context, loopID string, members map[string]bool, data []byte) error {
 	state, err := GetStateFromContext(ctx)
 	if err != nil || state == nil {
 		return err
 	}
-	var values map[string]any
-	if err := runtime.UnmarshalCheckpointJSON(data, &values); err != nil {
-		return err
+	var outputs map[string]map[string]any
+	if payload, ok := bytes.CutPrefix(data, []byte(loopOutputsPrefix)); ok {
+		if err := runtime.UnmarshalCheckpointJSON(payload, &outputs); err != nil {
+			return err
+		}
+	} else {
+		var values map[string]any
+		if err := runtime.UnmarshalCheckpointJSON(data, &values); err != nil {
+			return err
+		}
+		outputs = map[string]map[string]any{loopID: values}
 	}
-	for name, value := range values {
-		state.SetVar(loopID, name, value)
+	for id, values := range outputs {
+		if id != loopID && !members[id] {
+			continue
+		}
+		for name, value := range values {
+			state.SetVar(id, name, value)
+		}
 	}
 	return nil
 }
@@ -653,22 +654,8 @@ func evaluateCondition(varVal any, op string, value any) (bool, error) {
 		return evalStringOp(v, op, value)
 	case bool:
 		return evalBoolOp(v, op, value)
-	case int:
-		return evalNumberOp(float64(v), op, value)
-	case int32:
-		return evalNumberOp(float64(v), op, value)
-	case int64:
-		return evalNumberOp(float64(v), op, value)
-	case float32:
-		return evalNumberOp(float64(v), op, value)
-	case float64:
+	case int, int32, int64, float32, float64, json.Number:
 		return evalNumberOp(v, op, value)
-	case json.Number:
-		n, ok := common.ToFloat(v)
-		if !ok {
-			return false, fmt.Errorf("invalid loop condition number %q", v)
-		}
-		return evalNumberOp(n, op, value)
 	case map[string]any:
 		return evalDictOp(v, op, value)
 	case []any:
@@ -720,10 +707,19 @@ func evalBoolOp(b bool, op string, value any) (bool, error) {
 	return false, fmt.Errorf("invalid operator: %s (bool variable)", op)
 }
 
-func evalNumberOp(n float64, op string, value any) (bool, error) {
+func evalNumberOp(variable any, op string, value any) (bool, error) {
+	n, ok := common.ToFloat(variable)
+	if !ok {
+		return false, fmt.Errorf("invalid loop condition number %q", variable)
+	}
 	cmp, ok := common.ToFloat(value)
 	if !ok && !isNilOp(op) {
 		return false, fmt.Errorf("invalid operator: %s (number variable, non-numeric value)", op)
+	}
+	// Distinct checkpoint IDs can round to the same float64 from 2^53 on.
+	// In that case compare the exact ordering sign against zero.
+	if n == cmp && math.Abs(n) >= 1<<53 {
+		n, cmp = float64(loopNumberTieBreak(variable, value)), 0
 	}
 	switch op {
 	case "=":
@@ -744,6 +740,23 @@ func evalNumberOp(n float64, op string, value any) (bool, error) {
 		return value != nil, nil
 	}
 	return false, fmt.Errorf("invalid operator: %s (number variable)", op)
+}
+
+func loopNumberTieBreak(a, b any) int {
+	_, aPreserved := a.(json.Number)
+	_, bPreserved := b.(json.Number)
+	if !aPreserved && !bPreserved {
+		return 0
+	}
+	ar, br := runtime.ExactNumberRatio(a), runtime.ExactNumberRatio(b)
+	// Numeric conditions also accept strings validated by common.ToFloat.
+	if text, ok := b.(string); ok {
+		br, _ = new(big.Rat).SetString(strings.TrimSpace(text))
+	}
+	if ar == nil || br == nil {
+		return 0
+	}
+	return ar.Cmp(br)
 }
 
 func evalDictOp(m map[string]any, op string, _ any) (bool, error) {

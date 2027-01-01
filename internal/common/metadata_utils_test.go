@@ -18,6 +18,7 @@ package common
 
 import (
 	"reflect"
+	"slices"
 	"sort"
 	"testing"
 )
@@ -490,6 +491,29 @@ func TestMetaFilter_OrLogic(t *testing.T) {
 	result := MetaFilter(metas, input)
 	if len(result) != 2 {
 		t.Errorf("expected 2 docs, got %d: %v", len(result), result)
+	}
+}
+
+// Only "or" in any spelling may widen the result. Everything else narrows it: batch updates run on this filter.
+func TestMetaFilter_LogicSpelling(t *testing.T) {
+	metas := MetaData{
+		"author": {"Luo": {"doc1", "doc2"}},
+		"year":   {"2024": {"doc2", "doc3"}},
+	}
+	all := []string{"doc1", "doc2", "doc3"}
+	both := []string{"doc2"}
+	for logic, want := range map[string][]string{"AND": both, "And": both, " and ": both, "": both, "xor": both, "OR": all, " Or ": all} {
+		got := MetaFilter(metas, ParseAndConvert(map[string]interface{}{
+			"logic": logic,
+			"conditions": []interface{}{
+				map[string]interface{}{"name": "author", "comparison_operator": "is", "value": "Luo"},
+				map[string]interface{}{"name": "year", "comparison_operator": "is", "value": "2024"},
+			},
+		}))
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("logic %q matched %v, want %v", logic, got, want)
+		}
 	}
 }
 

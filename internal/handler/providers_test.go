@@ -249,6 +249,31 @@ func TestMergeProviderModelsInheritsCatalogTypesOnConflict(t *testing.T) {
 	}
 }
 
+// A catalog model keeps its tool capability when the live listing returns the
+// same model without declaring features, so adding it from a saved instance
+// leaves Tool Call enabled.
+func TestMergeProviderModelsInheritsCatalogFeatures(t *testing.T) {
+	static := []map[string]interface{}{
+		{"name": "tool-model", "model_types": []string{"chat"}, "features": []string{modelModule.FeatureTools}},
+		{"name": "plain-model", "model_types": []string{"chat"}},
+	}
+	remote := []map[string]interface{}{
+		{"name": "Tool-Model", "model_types": []string{"chat"}},
+		{"name": "plain-model", "model_types": []string{"chat"}},
+		{"name": "remote-tool-model", "model_types": []string{"chat"}, "features": []string{modelModule.FeatureTools}},
+	}
+
+	got := indexProviderModels(t, mergeProviderModels(static, remote))
+	for _, name := range []string{"tool-model", "remote-tool-model"} {
+		if features := got[name]["features"]; !reflect.DeepEqual(features, []string{modelModule.FeatureTools}) {
+			t.Errorf("%s features = %v, want [%s]", name, features, modelModule.FeatureTools)
+		}
+	}
+	if features, ok := got["plain-model"]["features"]; ok {
+		t.Errorf("plain-model features = %v, want none", features)
+	}
+}
+
 func TestMergeProviderModelsKeepsCatalogTypesOverInferredTypes(t *testing.T) {
 	static := []map[string]interface{}{
 		{"name": "vision-chat", "model_types": []string{"chat", "vision"}},
@@ -304,6 +329,96 @@ func TestMergeProviderModelsKeepsExplicitRemoteTypes(t *testing.T) {
 	got := indexProviderModels(t, mergeProviderModels(static, remote))
 	if types := providerModelMapTypes(got["multi"]); !reflect.DeepEqual(types, []string{"chat", "vision"}) {
 		t.Errorf("multi model_types = %v, want remote [chat vision]", types)
+	}
+}
+
+func TestMergeProviderModelsPreservesCatalogTools(t *testing.T) {
+	static := []map[string]interface{}{
+		{
+			"name":           "claude-sonnet-5-5",
+			"model_types":    []string{"chat", "vision"},
+			"context_length": 1000000,
+			"max_output":     128000,
+			"tools":          "supported",
+			"thinking":       "supported",
+		},
+	}
+	remote := []map[string]interface{}{
+		{
+			"name":           "claude-sonnet-5-5",
+			"model_types":    []string{"chat", "vision"},
+			"context_length": 1000000,
+			"max_output":     128000,
+			"max_tokens":     1000000,
+		},
+	}
+
+	got := indexProviderModels(t, mergeProviderModels(static, remote))
+	merged, ok := got["claude-sonnet-5-5"]
+	if !ok {
+		t.Fatalf("merged = %v, want claude-sonnet-5-5 entry", got)
+	}
+	if merged["tools"] != "supported" {
+		t.Errorf("tools = %v, want supported", merged["tools"])
+	}
+	if merged["thinking"] != "supported" {
+		t.Errorf("thinking = %v, want supported", merged["thinking"])
+	}
+}
+
+func TestProviderCatalogFallbackAfterFailedRefresh(t *testing.T) {
+	t.Setenv(common.EnvAllowAnyHost, "")
+	for _, tc := range []struct {
+		provider string
+		baseURL  string
+		fallback bool
+	}{
+		{"BeatAPI", "", false},
+		{"BeatAPI", "http://127.0.0.1/v1", true},
+		{"OpenAI", "http://127.0.0.1/v1", true},
+	} {
+		items, err := FetchProviderModels(t.Context(), tc.provider, "", tc.baseURL, "")
+		if err != nil || len(items) == 0 {
+			t.Fatalf("catalog = %v, err = %v", items, err)
+		}
+		for _, item := range items {
+			if (item["catalog_fallback"] == true) != tc.fallback {
+				t.Fatalf("unexpected catalog source for %v: %v", tc, item)
+			}
+		}
+	}
+}
+
+func TestMergeProviderModelsRespectsExplicitRemoteNoTools(t *testing.T) {
+	static := []map[string]interface{}{
+		{
+			"name":        "deepseek-v4-pro-0813",
+			"model_types": []string{"chat"},
+			"tools":       "supported",
+			"features":    []string{modelModule.FeatureTools},
+		},
+	}
+	remote := []map[string]interface{}{
+		{
+			"name":              "deepseek-v4-pro-0813",
+			"model_types":       []string{"chat"},
+			"features_declared": true,
+		},
+	}
+
+	got := indexProviderModels(t, mergeProviderModels(static, remote))
+	merged, ok := got["deepseek-v4-pro-0813"]
+	if !ok {
+		t.Fatalf("merged = %v, want deepseek-v4-pro-0813 entry", got)
+	}
+	if _, hasTools := merged["tools"]; hasTools {
+		t.Errorf("tools = %v, want none when remote explicitly declared no tools", merged["tools"])
+	}
+	if features, err := json.Marshal(merged["features"]); err != nil || string(features) != "[]" {
+		t.Errorf("features = %s, err = %v, want an explicit empty array", features, err)
+	}
+	if _, hasHint := merged["features_declared"]; hasHint {
+		t.Errorf("internal features_declared hint should be stripped from merged output")
 	}
 }
 

@@ -57,6 +57,7 @@ func newMemoryTaskPair(taskID string) (*entity.Task, *entity.MemoryTask) {
 	memoryTask := &entity.MemoryTask{
 		TaskID:   taskID,
 		MemoryID: "memory-1",
+		Kind:     entity.MemoryTaskKindExtract,
 		SourceID: 42,
 		Input: entity.JSONMap{
 			"user_id":    "user-1",
@@ -103,7 +104,7 @@ func TestMemoryTaskDAOClaimRenewAndRetry(t *testing.T) {
 	}
 
 	now := time.Date(2026, 9, 10, 12, 0, 0, 0, time.UTC)
-	claimed, acquired, err := dao.Claim(t.Context(), db, task.ID, "worker-1", now, time.Minute)
+	claimed, acquired, err := dao.Claim(t.Context(), db, task.ID, "worker-1", now, time.Minute, 10)
 	if err != nil || !acquired {
 		t.Fatalf("Claim acquired=%v err=%v, want acquired", acquired, err)
 	}
@@ -111,10 +112,10 @@ func TestMemoryTaskDAOClaimRenewAndRetry(t *testing.T) {
 		t.Fatalf("claimed task = %+v, want attempt 1 owned by worker-1", claimed)
 	}
 
-	if _, acquired, err = dao.Claim(t.Context(), db, task.ID, "worker-2", now.Add(30*time.Second), time.Minute); err != nil || acquired {
+	if _, acquired, err = dao.Claim(t.Context(), db, task.ID, "worker-2", now.Add(30*time.Second), time.Minute, 10); err != nil || acquired {
 		t.Fatalf("duplicate Claim acquired=%v err=%v, want live lease rejection", acquired, err)
 	}
-	if renewed, renewErr := dao.RenewLease(t.Context(), db, task.ID, "worker-1", now.Add(30*time.Second), time.Minute); renewErr != nil || !renewed {
+	if renewed, renewErr := dao.RenewLease(t.Context(), db, task.ID, "worker-1", func() time.Time { return now.Add(30 * time.Second) }, time.Minute); renewErr != nil || renewed.IsZero() {
 		t.Fatalf("RenewLease renewed=%v err=%v, want renewed", renewed, renewErr)
 	}
 
@@ -122,10 +123,10 @@ func TestMemoryTaskDAOClaimRenewAndRetry(t *testing.T) {
 	if scheduled, scheduleErr := dao.ScheduleRetry(t.Context(), db, task.ID, "worker-1", now.Add(30*time.Second), retryAt, "temporary failure"); scheduleErr != nil || !scheduled {
 		t.Fatalf("ScheduleRetry scheduled=%v err=%v, want scheduled", scheduled, scheduleErr)
 	}
-	if _, acquired, err = dao.Claim(t.Context(), db, task.ID, "worker-2", retryAt.Add(-time.Second), time.Minute); err != nil || acquired {
+	if _, acquired, err = dao.Claim(t.Context(), db, task.ID, "worker-2", retryAt.Add(-time.Second), time.Minute, 10); err != nil || acquired {
 		t.Fatalf("early retry Claim acquired=%v err=%v, want not due", acquired, err)
 	}
-	claimed, acquired, err = dao.Claim(t.Context(), db, task.ID, "worker-2", retryAt, time.Minute)
+	claimed, acquired, err = dao.Claim(t.Context(), db, task.ID, "worker-2", retryAt, time.Minute, 10)
 	if err != nil || !acquired {
 		t.Fatalf("due retry Claim acquired=%v err=%v, want acquired", acquired, err)
 	}
@@ -146,13 +147,13 @@ func TestMemoryTaskDAOClaimAfterLeaseExpiry(t *testing.T) {
 
 	now := time.Date(2026, 9, 10, 12, 0, 0, 0, time.UTC)
 	leaseTTL := time.Minute
-	if _, acquired, err := dao.Claim(t.Context(), db, task.ID, "worker-1", now, leaseTTL); err != nil || !acquired {
+	if _, acquired, err := dao.Claim(t.Context(), db, task.ID, "worker-1", now, leaseTTL, 10); err != nil || !acquired {
 		t.Fatalf("first Claim acquired=%v err=%v, want acquired", acquired, err)
 	}
-	if _, acquired, err := dao.Claim(t.Context(), db, task.ID, "worker-2", now.Add(leaseTTL-time.Second), leaseTTL); err != nil || acquired {
+	if _, acquired, err := dao.Claim(t.Context(), db, task.ID, "worker-2", now.Add(leaseTTL-time.Second), leaseTTL, 10); err != nil || acquired {
 		t.Fatalf("live-lease Claim acquired=%v err=%v, want rejected", acquired, err)
 	}
-	claimed, acquired, err := dao.Claim(t.Context(), db, task.ID, "worker-2", now.Add(leaseTTL), leaseTTL)
+	claimed, acquired, err := dao.Claim(t.Context(), db, task.ID, "worker-2", now.Add(leaseTTL), leaseTTL, 10)
 	if err != nil || !acquired {
 		t.Fatalf("expired-lease Claim acquired=%v err=%v, want acquired", acquired, err)
 	}
@@ -173,7 +174,7 @@ func TestMemoryTaskDAOExpiredLeaseCannotRecordFailure(t *testing.T) {
 
 	now := time.Date(2026, 9, 10, 12, 0, 0, 0, time.UTC)
 	leaseTTL := time.Minute
-	if _, acquired, err := dao.Claim(t.Context(), db, task.ID, "worker-1", now, leaseTTL); err != nil || !acquired {
+	if _, acquired, err := dao.Claim(t.Context(), db, task.ID, "worker-1", now, leaseTTL, 10); err != nil || !acquired {
 		t.Fatalf("Claim acquired=%v err=%v, want acquired", acquired, err)
 	}
 	expiredAt := now.Add(leaseTTL)
@@ -211,19 +212,19 @@ func TestMemoryTaskDAOCheckpointAndComplete(t *testing.T) {
 	}
 
 	now := time.Date(2026, 9, 10, 12, 0, 0, 0, time.UTC)
-	if _, acquired, err := dao.Claim(t.Context(), db, task.ID, "worker-1", now, time.Minute); err != nil || !acquired {
+	if _, acquired, err := dao.Claim(t.Context(), db, task.ID, "worker-1", now, time.Minute, 10); err != nil || !acquired {
 		t.Fatalf("Claim acquired=%v err=%v, want acquired", acquired, err)
 	}
 	extraction := entity.JSONSlice{
 		map[string]interface{}{"message_id": float64(7), "content": "remembered"},
 	}
-	if updated, err := dao.PersistExtraction(t.Context(), db, task.ID, "worker-1", now, extraction); err != nil || !updated {
+	if updated, err := dao.PersistExtraction(t.Context(), db, task.ID, "worker-1", func() time.Time { return now }, extraction); err != nil || !updated {
 		t.Fatalf("PersistExtraction updated=%v err=%v, want updated", updated, err)
 	}
-	if updated, err := dao.MarkStored(t.Context(), db, task.ID, "worker-1", now); err != nil || !updated {
+	if updated, err := dao.MarkStored(t.Context(), db, task.ID, "worker-1", func() time.Time { return now }); err != nil || !updated {
 		t.Fatalf("MarkStored updated=%v err=%v, want updated", updated, err)
 	}
-	if completed, err := dao.Complete(t.Context(), db, task.ID, "worker-1", "complete", now); err != nil || !completed {
+	if completed, err := dao.Complete(t.Context(), db, memoryTask, "worker-1", "complete", now); err != nil || !completed {
 		t.Fatalf("Complete completed=%v err=%v, want completed", completed, err)
 	}
 
@@ -267,7 +268,7 @@ func TestMemoryTaskDAOCompleteRollsBackWhenProgressUpdateFails(t *testing.T) {
 		t.Fatalf("create update trigger: %v", err)
 	}
 
-	completed, err := dao.Complete(t.Context(), db, task.ID, "worker-1", "complete", expiresAt.Add(-time.Second))
+	completed, err := dao.Complete(t.Context(), db, memoryTask, "worker-1", "complete", expiresAt.Add(-time.Second))
 	if err == nil || completed {
 		t.Fatalf("Complete completed=%v err=%v, want transaction failure", completed, err)
 	}
@@ -301,7 +302,7 @@ func TestMemoryTaskDAOCompleteWithoutGenericTask(t *testing.T) {
 		t.Fatalf("create memory task: %v", err)
 	}
 
-	completed, err := dao.Complete(t.Context(), db, memoryTask.TaskID, "worker-1", "complete", expiresAt.Add(-time.Second))
+	completed, err := dao.Complete(t.Context(), db, memoryTask, "worker-1", "complete", expiresAt.Add(-time.Second))
 	if err != nil || !completed {
 		t.Fatalf("Complete completed=%v err=%v, want completed", completed, err)
 	}
@@ -323,14 +324,18 @@ func TestMemoryTaskDAOListDueExcludesFutureLeasedAndTerminalTasks(t *testing.T) 
 	future := now.Add(time.Minute)
 
 	for _, task := range []*entity.MemoryTask{
-		{TaskID: "due", MemoryID: "memory-1", SourceID: 1, Input: entity.JSONMap{}, State: entity.MemoryTaskStatePending, LastError: ""},
-		{TaskID: "future", MemoryID: "memory-1", SourceID: 2, Input: entity.JSONMap{}, State: entity.MemoryTaskStatePending, NextRetryAt: &future, LastError: ""},
-		{TaskID: "leased", MemoryID: "memory-1", SourceID: 3, Input: entity.JSONMap{}, State: entity.MemoryTaskStateExtracted, LeaseOwner: "worker-1", LeaseExpiresAt: &future, LastError: ""},
-		{TaskID: "completed", MemoryID: "memory-1", SourceID: 4, Input: entity.JSONMap{}, State: entity.MemoryTaskStateCompleted, LastError: ""},
+		{TaskID: "due", MemoryID: "memory-1", Kind: entity.MemoryTaskKindExtract, SourceID: 1, Input: entity.JSONMap{}, State: entity.MemoryTaskStatePending, LastError: ""},
+		{TaskID: "future", MemoryID: "memory-1", Kind: entity.MemoryTaskKindExtract, SourceID: 2, Input: entity.JSONMap{}, State: entity.MemoryTaskStatePending, NextRetryAt: &future, LastError: ""},
+		{TaskID: "leased", MemoryID: "memory-1", Kind: entity.MemoryTaskKindExtract, SourceID: 3, Input: entity.JSONMap{}, State: entity.MemoryTaskStateExtracted, LeaseOwner: "worker-1", LeaseExpiresAt: &future, LastError: ""},
+		{TaskID: "completed", MemoryID: "memory-1", Kind: entity.MemoryTaskKindExtract, SourceID: 4, Input: entity.JSONMap{}, State: entity.MemoryTaskStateCompleted, LastError: ""},
+		{TaskID: "empty-kind", MemoryID: "memory-1", Kind: entity.MemoryTaskKindExtract, SourceID: 5, Input: entity.JSONMap{}, State: entity.MemoryTaskStatePending, LastError: ""},
 	} {
 		if err := db.Create(task).Error; err != nil {
 			t.Fatalf("create task %s: %v", task.TaskID, err)
 		}
+	}
+	if err := db.Model(&entity.MemoryTask{}).Where("task_id = ?", "empty-kind").UpdateColumn("kind", "").Error; err != nil {
+		t.Fatalf("clear empty-kind row kind: %v", err)
 	}
 
 	tasks, err := dao.ListDue(t.Context(), db, now, 10)
@@ -339,6 +344,13 @@ func TestMemoryTaskDAOListDueExcludesFutureLeasedAndTerminalTasks(t *testing.T) 
 	}
 	if len(tasks) != 1 || tasks[0].TaskID != "due" {
 		t.Fatalf("ListDue = %+v, want only due task", tasks)
+	}
+	count, err := dao.CountOutstanding(t.Context(), db, "memory-1")
+	if err != nil || count != 3 {
+		t.Fatalf("CountOutstanding = %d, %v; want 3 runnable unfinished tasks (due, future, leased)", count, err)
+	}
+	if _, acquired, err := dao.Claim(t.Context(), db, "empty-kind", "worker-1", now, time.Minute, 10); err != nil || acquired {
+		t.Fatalf("Claim empty kind acquired=%v err=%v, want rejected", acquired, err)
 	}
 }
 
@@ -365,6 +377,8 @@ func TestCountOutstandingTreatsEveryUnfinishedStateAsOutstanding(t *testing.T) {
 			t.Fatalf("seed %s: %v", id, err)
 		}
 	}
+	seed("t-preparing", entity.MemoryTaskKindRaw, entity.MemoryTaskStatePreparing)
+	seed("invalid-extract", entity.MemoryTaskKindExtract, entity.MemoryTaskStatePreparing)
 	seed("t-pending", entity.MemoryTaskKindExtract, entity.MemoryTaskStatePending)
 	seed("t-extracted", entity.MemoryTaskKindExtract, entity.MemoryTaskStateExtracted)
 	seed("t-stored", entity.MemoryTaskKindExtract, entity.MemoryTaskStateStored)
@@ -378,8 +392,8 @@ func TestCountOutstandingTreatsEveryUnfinishedStateAsOutstanding(t *testing.T) {
 	if err != nil {
 		t.Fatalf("count outstanding: %v", err)
 	}
-	if count != 4 {
-		t.Fatalf("outstanding = %d, want 4 (pending, extracted, stored, consolidate)", count)
+	if count != 5 {
+		t.Fatalf("outstanding = %d, want 5 (preparing, pending, extracted, stored, consolidate)", count)
 	}
 
 	if _, err := dao.CountOutstanding(t.Context(), db, ""); err == nil {
@@ -387,5 +401,32 @@ func TestCountOutstandingTreatsEveryUnfinishedStateAsOutstanding(t *testing.T) {
 	}
 	if count, err := dao.CountOutstanding(t.Context(), db, "mem-2"); err != nil || count != 0 {
 		t.Fatalf("another memory = %d, %v; want 0, nil", count, err)
+	}
+}
+
+func TestMemoryTaskDAODeleteByMemoryID(t *testing.T) {
+	db := setupMemoryTaskTestDB(t)
+	d := NewMemoryTaskDAO()
+
+	_, mem1Task := newMemoryTaskPair("task-mem-1")
+	_, mem2Task := newMemoryTaskPair("task-mem-2")
+	mem2Task.MemoryID = "memory-2"
+	for _, row := range []*entity.MemoryTask{mem1Task, mem2Task} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatalf("seed %s: %v", row.TaskID, err)
+		}
+	}
+	if err := d.DeleteByMemoryID(t.Context(), db, "   "); err != nil {
+		t.Fatalf("blank memory id should be a no-op, got %v", err)
+	}
+	if err := d.DeleteByMemoryID(t.Context(), db, "memory-1"); err != nil {
+		t.Fatalf("DeleteByMemoryID: %v", err)
+	}
+	var remaining []entity.MemoryTask
+	if err := db.Find(&remaining).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(remaining) != 1 || remaining[0].TaskID != "task-mem-2" {
+		t.Fatalf("remaining memory tasks = %+v, want only task-mem-2", remaining)
 	}
 }

@@ -45,6 +45,11 @@ func WithInlineImages(ctx context.Context) context.Context {
 	return context.WithValue(ctx, inlineImagesKey{}, true)
 }
 
+// InlineImagesEnabled reports whether ctx requested inline image preservation.
+func InlineImagesEnabled(ctx context.Context) bool {
+	return ctx.Value(inlineImagesKey{}) == true
+}
+
 // dataURIPrefix is the MIME prefix for data URI images.
 const dataURIPrefix = "data:image/"
 
@@ -52,6 +57,7 @@ const dataURIPrefix = "data:image/"
 const GoMarkdown = "go_markdown"
 
 type MarkdownParser struct {
+	charsetLanguage
 	libType     string
 	ParseMethod string
 	// FetchRemoteImages controls whether HTTP(S) Markdown images are
@@ -143,7 +149,7 @@ func splitMarkdownFrontMatter(data []byte) (prefix, body []byte) {
 // parseWithState keeps media identity and budget across fragments of one document.
 // Its warnings describe this fragment; the caller adds state.warnings once.
 func (p *MarkdownParser) parseWithState(ctx context.Context, filename string, data []byte, state *htmlWalkState) ParseResult {
-	decoded, _ := charset.DecodeToUTF8(data, "text/markdown")
+	decoded, _ := charset.DecodeToUTF8(data, "text/markdown", p.language)
 	// The final blank line also terminates a raw HTML block at EOF.
 	rawText := string(decoded) + "\n\n"
 	body := mdparser.NormalizeNewlines([]byte(rawText))

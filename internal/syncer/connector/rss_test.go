@@ -102,16 +102,11 @@ func TestRSSConnectorFingerprintTracksMetadata(t *testing.T) {
 				fields + `</item></channel></rss>`), nil
 		}
 		start := mustTime(t, "2026-01-02T00:00:00Z")
-		session, err := c.OpenSync(t.Context(), SyncRequest{WindowStart: &start})
-		if err != nil {
-			t.Fatal(err)
+		documents := firstSyncBatch(t, c, SyncRequest{WindowStart: &start})
+		if len(documents) != 1 {
+			t.Fatalf("documents = %+v, want one", documents)
 		}
-		defer session.Close()
-		batch, err := session.NextBatch(t.Context())
-		if err != nil || len(batch.Documents) != 1 {
-			t.Fatalf("batch = %+v, err = %v", batch, err)
-		}
-		return batch.Documents[0]
+		return documents[0]
 	}
 
 	const fields = `<category>beta</category><link>https://example.com/v1</link><author>Lee</author>`
@@ -295,15 +290,7 @@ func TestRSSConnectorReadsDeclaredXMLEncoding(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			connector, err := NewRSSConnector(map[string]any{"feed_url": "https://example.com/feed.xml"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			feed := []byte(tc.declaration + fmt.Sprintf(tc.feed, tc.title, tc.body))
-			connector.fetchFeed = func(context.Context, string) ([]byte, error) {
-				return feed, nil
-			}
-			session, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true})
+			doc, err := syncSingleRSSItem(t, tc.declaration+fmt.Sprintf(tc.feed, tc.title, tc.body))
 			if tc.wantError != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
 					t.Fatalf("OpenSync error = %v, want %q", err, tc.wantError)
@@ -313,12 +300,68 @@ func TestRSSConnectorReadsDeclaredXMLEncoding(t *testing.T) {
 			if err != nil {
 				t.Fatalf("OpenSync failed: %v", err)
 			}
-			batch, err := session.NextBatch(t.Context())
-			if err != nil || len(batch.Documents) != 1 {
-				t.Fatalf("NextBatch = %+v, %v, want one document", batch, err)
-			}
-			if doc := batch.Documents[0]; doc.SourceID != expectedRSSSourceID("entry") || string(doc.Blob) != tc.want {
+			if doc.SourceID != expectedRSSSourceID("entry") || string(doc.Blob) != tc.want {
 				t.Fatalf("document ID or text incorrect: %q, %q; want %q, %q", doc.SourceID, doc.Blob, expectedRSSSourceID("entry"), tc.want)
+			}
+		})
+	}
+}
+
+func TestRSSConnectorPrefersItemElementsOverExtensions(t *testing.T) {
+	const feed = `<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:g="http://base.google.com/ns/1.0" xmlns:media="http://search.yahoo.com/mrss/"%s><channel><item>%s</item></channel></rss>`
+	const own = `<title>Release 2.1</title><link>https://example.com/2.1</link><description>Faster imports.</description>`
+	const caption = `<media:title>Screenshot</media:title><media:description>The import page.</media:description>`
+	const extension = `<g:title>Release 2.1</g:title><g:link>https://example.com/2.1</g:link><g:description>Faster imports.</g:description>`
+	tests := []struct {
+		name, xmlns, item string
+	}{
+		{"link", "", own + `<atom:link href="https://example.com/2.1" rel="standout"/>`},
+		{"title", "", own + `<media:title>Screenshot</media:title>`},
+		{"description", "", own + `<media:description>The import page.</media:description>`},
+		{"empty extension", "", own + `<media:description/>`},
+		{"unknown extension", "", own + `<x:title xmlns:x="https://example.com/ns">Screenshot</x:title>`},
+		{"default namespace", ` xmlns="http://backend.userland.com/rss2"`, own + caption},
+		{"extension first", "", caption + own},
+		{"repeated element", "", `<title>Draft</title>` + own + `<title/>`},
+		{"extension only", "", extension},
+		{"own elements empty", "", `<title/><link/><description/>` + extension},
+		{"padded text", "", "<title>\n Release 2.1\n</title><link>\n https://example.com/2.1\n</link><description>\n Faster imports.\n</description>"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, err := syncSingleRSSItem(t, fmt.Sprintf(feed, tc.xmlns, tc.item))
+			if err != nil {
+				t.Fatalf("OpenSync failed: %v", err)
+			}
+			if doc.Metadata["link"] != "https://example.com/2.1" {
+				t.Errorf("link metadata = %v", doc.Metadata["link"])
+			}
+			if string(doc.Blob) != "Release 2.1\n\nFaster imports." {
+				t.Errorf("blob = %q", doc.Blob)
+			}
+		})
+	}
+}
+
+// A new ID for a stored document would import its item a second time.
+func TestRSSConnectorKeepsSourceIDWithoutGUID(t *testing.T) {
+	const own = `<title>Release 2.1</title><link>https://example.com/2.1</link>`
+	tests := []struct {
+		name, item, idText string
+	}{
+		{"own link", own, "https://example.com/2.1"},
+		{"cleared link", own + `<atom:link xmlns:atom="http://www.w3.org/2005/Atom" href="https://example.com/2.1"/>`, "Release 2.1"},
+		{"replaced title", `<title>Release 2.1</title><media:title xmlns:media="http://search.yahoo.com/mrss/">Screenshot</media:title>`, "Screenshot"},
+		{"cleared link and title", own + `<x:link xmlns:x="https://example.com/ns"/><x:title xmlns:x="https://example.com/ns"/>`, "https://example.com/2.1"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, err := syncSingleRSSItem(t, `<rss><channel><item>`+tc.item+`</item></channel></rss>`)
+			if err != nil {
+				t.Fatalf("OpenSync failed: %v", err)
+			}
+			if doc.SourceID != expectedRSSSourceID(tc.idText) {
+				t.Errorf("source ID %s is not made from %q", doc.SourceID, tc.idText)
 			}
 		})
 	}
@@ -346,6 +389,28 @@ func TestRSSConnectorValidateConnectorSetting(t *testing.T) {
 	if err := connector.ValidateConnectorSetting(t.Context(), nil); err != nil {
 		t.Fatalf("ValidateConnectorSetting failed: %v", err)
 	}
+}
+
+// syncSingleRSSItem runs a full sync of a feed with one item. It returns the
+// item's document, or the error from OpenSync.
+func syncSingleRSSItem(t *testing.T, feed string) (SourceDocument, error) {
+	t.Helper()
+	connector, err := NewRSSConnector(map[string]any{"feed_url": "https://example.com/feed.xml"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	connector.fetchFeed = func(context.Context, string) ([]byte, error) {
+		return []byte(feed), nil
+	}
+	session, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true})
+	if err != nil {
+		return SourceDocument{}, err
+	}
+	batch, err := session.NextBatch(t.Context())
+	if err != nil || len(batch.Documents) != 1 {
+		t.Fatalf("NextBatch = %+v, %v, want one document", batch, err)
+	}
+	return batch.Documents[0], nil
 }
 
 // staticRSSFeed returns a fixed RSS feed for tests.
@@ -394,4 +459,38 @@ func mustTime(t *testing.T, value string) time.Time {
 		t.Fatalf("parse time %q: %v", value, err)
 	}
 	return parsed
+}
+
+func TestRSSConnectorAtomHTMLContentAndSummary(t *testing.T) {
+	tests := []struct {
+		name, body, want string
+	}{
+		{"escaped content", `<content type="html">&lt;p&gt;Hello &amp;amp; welcome&lt;/p&gt;&lt;p&gt;Second&lt;/p&gt;</content>`, "Hello & welcome\n\nSecond"},
+		{"escaped summary", `<summary type="html">&lt;p&gt;Summary &amp;amp; details&lt;/p&gt;</summary>`, "Summary & details"},
+		{"CDATA content", `<content type="html"><![CDATA[<p>Hello &amp; welcome</p>]]></content>`, "Hello & welcome"},
+		{"CDATA summary", `<summary type="html"><![CDATA[<p>Summary</p>]]></summary>`, "Summary"},
+		{"text/html", `<content type="text/html">&lt;b&gt;Bold&lt;/b&gt;</content>`, "Bold"},
+		{"script", `<content type="html">&lt;script&gt;hidden()&lt;/script&gt;&lt;p&gt;Visible&lt;/p&gt;</content>`, "Visible"},
+		{"literal markup", `<content type="html">&lt;p&gt;Use &amp;lt;String&amp;gt;&lt;/p&gt;</content>`, "Use <String>"},
+		{"numeric references", `<content type="html">&#x3C;p&#x3E;First&#x3C;/p&#x3E;<![CDATA[<p>Second</p>]]></content>`, "First\n\nSecond"},
+		{"xhtml", `<content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><p>Hello &amp; welcome</p></div></content>`, "Hello & welcome"},
+		{"plain text", `<content type="text">Use &lt;token&gt; &amp; &amp;amp;</content>`, "Use <token> & &amp;"},
+		{"default text", `<summary>Tom &amp; Jerry</summary>`, "Tom & Jerry"},
+		{"empty content falls back", `<content type="html"/><summary type="html">&lt;p&gt;Fallback&lt;/p&gt;</summary>`, "Fallback"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			feed := `<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>entry</id><title>Title</title>` + tc.body + `</entry></feed>`
+			doc, err := syncSingleRSSItem(t, feed)
+			if err != nil {
+				t.Fatalf("OpenSync failed: %v", err)
+			}
+			if want := "Title\n\n" + tc.want; string(doc.Blob) != want {
+				t.Errorf("blob = %q, want %q", doc.Blob, want)
+			}
+			if doc.SourceID != expectedRSSSourceID("entry") {
+				t.Errorf("source ID = %q, want %q", doc.SourceID, expectedRSSSourceID("entry"))
+			}
+		})
+	}
 }

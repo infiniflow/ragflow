@@ -33,7 +33,7 @@ import { useValues } from '../use-values';
 import { useWatchFormChange } from '../use-watch-change';
 
 const FormSchema = z.object({
-  searxng_url: z.string().min(1),
+  searxng_url: z.string().optional(),
   top_n: z.string(),
 });
 

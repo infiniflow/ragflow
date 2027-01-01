@@ -220,6 +220,7 @@ func (h *FileHandler) UploadFile(c *gin.Context) {
 	ctx := c.Request.Context()
 
 	if strings.Contains(contentType, "multipart/form-data") {
+		defer cleanupMultipartForm(c)
 		uploadLimit := file.DeploymentUploadMaxBytes()
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, uploadLimit)
 		if cl := c.Request.ContentLength; cl > uploadLimit {
@@ -242,7 +243,7 @@ func (h *FileHandler) UploadFile(c *gin.Context) {
 				totalSize += header.Size
 			}
 		}
-		if !billingEnforceStorage(c, userID, totalSize) {
+		if !billingEnforceStorage(c, activeRequestTenantID(c, userID), totalSize) {
 			return
 		}
 		parentID := c.PostForm("parent_id")

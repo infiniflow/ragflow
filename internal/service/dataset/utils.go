@@ -19,9 +19,6 @@ package dataset
 import (
 	"context"
 	"encoding/json"
-	"math"
-	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -29,8 +26,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
-	modelModule "ragflow/internal/entity/models"
-	"ragflow/internal/service"
+	pipelinepkg "ragflow/internal/ingestion/pipeline"
 )
 
 // pipelineVersionOutdated reports whether a dataset pinned pipeline version is
@@ -115,7 +111,7 @@ func datasetListItemToMap(latestByCanvas map[string]string, kb *entity.Knowledge
 		"similarity_threshold":       kb.SimilarityThreshold,
 		"keywords_similarity_weight": 1 - kb.VectorSimilarityWeight,
 		"parser_id":                  datasetParserIDForResponse(kb.ParserID),
-		"parser_config":              jsonMapValue(kb.ParserConfig),
+		"parser_config":              jsonMapValue(pipelinepkg.NormalizeBuiltinParserConfig(kb.ParserID, kb.PipelineID, kb.ParserConfig)),
 		"pagerank":                   kb.Pagerank,
 		"embedding_model":            kb.EmbdID,
 		"nickname":                   kb.Nickname,
@@ -156,7 +152,7 @@ func datasetToMap(ctx context.Context, kb *entity.Knowledgebase) map[string]inte
 		"similarity_threshold":       kb.SimilarityThreshold,
 		"keywords_similarity_weight": 1 - kb.VectorSimilarityWeight,
 		"parser_id":                  datasetParserIDForResponse(kb.ParserID),
-		"parser_config":              kb.ParserConfig,
+		"parser_config":              pipelinepkg.NormalizeBuiltinParserConfig(kb.ParserID, kb.PipelineID, kb.ParserConfig),
 		"pagerank":                   kb.Pagerank,
 		"create_time":                kb.CreateTime,
 		// The dataset header shows "Updated <date> · v<version>"; the version is
@@ -167,7 +163,7 @@ func datasetToMap(ctx context.Context, kb *entity.Knowledgebase) map[string]inte
 		item["update_time"] = *kb.UpdateTime
 	}
 	if kb.UpdateDate != nil {
-		item["update_date"] = kb.UpdateDate.Format("2006-01-02 15:04:05")
+		item["update_date"] = kb.UpdateDate.Format(time.RFC3339)
 	}
 	if kb.Avatar != nil {
 		item["avatar"] = *kb.Avatar
@@ -191,19 +187,22 @@ func datasetToMap(ctx context.Context, kb *entity.Knowledgebase) map[string]inte
 		item["graphrag_task_id"] = *kb.GraphragTaskID
 	}
 	if kb.GraphragTaskFinishAt != nil {
-		item["graphrag_task_finish_at"] = kb.GraphragTaskFinishAt.Format("2006-01-02 15:04:05")
+		item["graphrag_task_finish_at"] = kb.GraphragTaskFinishAt.Format(time.RFC3339)
+		item["graphrag_task_finish_time"] = kb.GraphragTaskFinishAt.UnixMilli()
 	}
 	if kb.RaptorTaskID != nil {
 		item["raptor_task_id"] = *kb.RaptorTaskID
 	}
 	if kb.RaptorTaskFinishAt != nil {
-		item["raptor_task_finish_at"] = kb.RaptorTaskFinishAt.Format("2006-01-02 15:04:05")
+		item["raptor_task_finish_at"] = kb.RaptorTaskFinishAt.Format(time.RFC3339)
+		item["raptor_task_finish_time"] = kb.RaptorTaskFinishAt.UnixMilli()
 	}
 	if kb.MindmapTaskID != nil {
 		item["mindmap_task_id"] = *kb.MindmapTaskID
 	}
 	if kb.MindmapTaskFinishAt != nil {
-		item["mindmap_task_finish_at"] = kb.MindmapTaskFinishAt.Format("2006-01-02 15:04:05")
+		item["mindmap_task_finish_at"] = kb.MindmapTaskFinishAt.Format(time.RFC3339)
+		item["mindmap_task_finish_time"] = kb.MindmapTaskFinishAt.UnixMilli()
 	}
 	if kb.UpdateTime != nil {
 		item["update_time"] = *kb.UpdateTime
@@ -236,7 +235,14 @@ func timePointerValue(t *time.Time) interface{} {
 	if t == nil {
 		return nil
 	}
-	return t.Format("2006-01-02 15:04:05")
+	return t.Format(time.RFC3339)
+}
+
+func timeMillisValue(t *time.Time) interface{} {
+	if t == nil {
+		return int64(0)
+	}
+	return t.UnixMilli()
 }
 
 func jsonMapValue(m entity.JSONMap) interface{} {
@@ -337,86 +343,6 @@ func datasetAsFloatVec(v interface{}) []float64 {
 		return vec
 	}
 	return nil
-}
-
-func datasetCosSim(a, b []float64) float64 {
-	if len(a) != len(b) || len(a) == 0 {
-		return 0
-	}
-	var dot, na, nb float64
-	for i := range a {
-		dot += a[i] * b[i]
-		na += a[i] * a[i]
-		nb += b[i] * b[i]
-	}
-	if na == 0 || nb == 0 {
-		return 0
-	}
-	return dot / (math.Sqrt(na) * math.Sqrt(nb))
-}
-
-var htmlTagRe = regexp.MustCompile(`<[^>]*>`)
-
-func datasetCleanEmbeddingText(s string) string {
-	return htmlTagRe.ReplaceAllString(s, "")
-}
-
-func datasetEncodeEmbedding(ctx context.Context, embeddingModel *modelModule.EmbeddingModel, texts []string) ([][]float64, error) {
-	if len(texts) == 0 {
-		return nil, nil
-	}
-	cleaned := make([]string, len(texts))
-	for i, t := range texts {
-		cleaned[i] = datasetCleanEmbeddingText(t)
-	}
-	embeddingConfig := &modelModule.EmbeddingConfig{Dimension: 0}
-	// Embed inside the model's window: this path takes whatever text the API handed
-	// it, and the provider rejects an over-window input with 400/20015 instead of
-	// truncating it.
-	embeddings, err := embeddingModel.Embed(ctx, modelModule.EmbedRequest{Texts: cleaned}, embeddingConfig, nil)
-	if err != nil {
-		return nil, err
-	}
-	vectors := make([][]float64, len(embeddings))
-	for i, embedding := range embeddings {
-		vectors[i] = embedding.Embedding
-	}
-	return vectors, nil
-}
-
-func datasetEmbeddingCheckSummary(datasetID, embeddingID string, sampled int, similarities []float64, matchMode string) service.EmbeddingCheckSummary {
-	if len(similarities) == 0 {
-		return service.EmbeddingCheckSummary{
-			KbID:      datasetID,
-			Model:     embeddingID,
-			Sampled:   sampled,
-			Valid:     0,
-			AvgCosSim: 0,
-			MinCosSim: 0,
-			MaxCosSim: 0,
-			MatchMode: matchMode,
-		}
-	}
-	sort.Float64s(similarities)
-	var sum float64
-	for _, v := range similarities {
-		sum += v
-	}
-	return service.EmbeddingCheckSummary{
-		KbID:      datasetID,
-		Model:     embeddingID,
-		Sampled:   sampled,
-		Valid:     len(similarities),
-		AvgCosSim: datasetRoundFloat(sum/float64(len(similarities)), 4),
-		MinCosSim: datasetRoundFloat(similarities[0], 4),
-		MaxCosSim: datasetRoundFloat(similarities[len(similarities)-1], 4),
-		MatchMode: matchMode,
-	}
-}
-
-func datasetRoundFloat(value float64, places int) float64 {
-	shift := math.Pow(10, float64(places))
-	return math.Round(value*shift) / shift
 }
 
 func datasetChunkID(chunk map[string]interface{}) string {

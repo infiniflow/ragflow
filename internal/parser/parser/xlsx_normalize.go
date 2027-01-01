@@ -19,6 +19,7 @@ package parser
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -26,41 +27,34 @@ import (
 	"unicode/utf16"
 )
 
-const (
-	xlsxWorkbookXML       = "xl/workbook.xml"
-	maxXLSXSheetNameUnits = 31
-)
+const maxXLSXSheetNameUnits = 31
 
 // normalizeXLSXForRead rewrites only invalid workbook sheet names so Excelize
 // can read otherwise intact sheet data. It leaves every non-workbook ZIP entry
 // untouched and returns changed=false when no name needs normalization.
-func normalizeXLSXForRead(data []byte) ([]byte, []string, bool, error) {
+func normalizeXLSXForRead(ctx context.Context, data []byte) ([]byte, []string, bool, error) {
 	src, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("open XLSX archive: %w", err)
 	}
 
-	var workbook []byte
-	for _, file := range src.File {
-		if file.Name != xlsxWorkbookXML {
-			continue
-		}
-		r, err := file.Open()
-		if err != nil {
-			return nil, nil, false, fmt.Errorf("open %s: %w", xlsxWorkbookXML, err)
-		}
-		workbook, err = io.ReadAll(r)
-		closeErr := r.Close()
-		if err != nil {
-			return nil, nil, false, fmt.Errorf("read %s: %w", xlsxWorkbookXML, err)
-		}
-		if closeErr != nil {
-			return nil, nil, false, fmt.Errorf("close %s: %w", xlsxWorkbookXML, closeErr)
-		}
-		break
+	rels, err := src.Open("_rels/.rels")
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("open XLSX root relationships: %w", err)
 	}
-	if workbook == nil {
-		return nil, nil, false, fmt.Errorf("XLSX archive is missing %s", xlsxWorkbookXML)
+	book, err := xlsxWorkbookPart(xml.NewDecoder(rels))
+	_ = rels.Close()
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("read XLSX root relationships: %w", err)
+	}
+	r, err := src.Open(book)
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("open %s: %w", book, err)
+	}
+	workbook, err := io.ReadAll(r)
+	_ = r.Close()
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("read %s: %w", book, err)
 	}
 
 	normalizedWorkbook, warnings, changed, err := normalizeWorkbookSheetNames(workbook)
@@ -71,27 +65,22 @@ func normalizeXLSXForRead(data []byte) ([]byte, []string, bool, error) {
 	var out bytes.Buffer
 	zw := zip.NewWriter(&out)
 	for _, file := range src.File {
-		w, err := zw.CreateHeader(&zip.FileHeader{Name: file.Name, Method: zip.Deflate})
-		if err != nil {
-			return nil, nil, false, fmt.Errorf("write XLSX entry %q: %w", file.Name, err)
+		if err := ctx.Err(); err != nil {
+			return nil, nil, false, err
 		}
-		if file.Name == xlsxWorkbookXML {
-			if _, err := w.Write(normalizedWorkbook); err != nil {
-				return nil, nil, false, fmt.Errorf("write %s: %w", xlsxWorkbookXML, err)
+		if file.Name != book {
+			// Keep sheets and media compressed when only workbook names change.
+			if err := zw.Copy(file); err != nil {
+				return nil, nil, false, fmt.Errorf("copy XLSX entry %q: %w", file.Name, err)
 			}
 			continue
 		}
-		r, err := file.Open()
+		w, err := zw.Create(book)
 		if err != nil {
-			return nil, nil, false, fmt.Errorf("open XLSX entry %q: %w", file.Name, err)
+			return nil, nil, false, fmt.Errorf("create %s: %w", book, err)
 		}
-		_, copyErr := io.Copy(w, r)
-		closeErr := r.Close()
-		if copyErr != nil {
-			return nil, nil, false, fmt.Errorf("copy XLSX entry %q: %w", file.Name, copyErr)
-		}
-		if closeErr != nil {
-			return nil, nil, false, fmt.Errorf("close XLSX entry %q: %w", file.Name, closeErr)
+		if _, err := w.Write(normalizedWorkbook); err != nil {
+			return nil, nil, false, fmt.Errorf("write %s: %w", book, err)
 		}
 	}
 	if err := zw.Close(); err != nil {
@@ -329,7 +318,7 @@ func xmlLocalName(name []byte) string {
 
 func normalizedXLSXSheetName(name string, used []string) string {
 	var b strings.Builder
-	for _, r := range strings.Trim(name, "'") {
+	for _, r := range strings.TrimLeft(name, "'") {
 		switch r {
 		case ':', '\\', '/', '?', '*', '[', ']':
 			b.WriteByte('_')
@@ -337,7 +326,7 @@ func normalizedXLSXSheetName(name string, used []string) string {
 			b.WriteRune(r)
 		}
 	}
-	base := truncateSheetName(b.String(), maxXLSXSheetNameUnits)
+	base := strings.TrimRight(truncateSheetName(b.String(), maxXLSXSheetNameUnits), "'")
 	if base == "" {
 		base = "Sheet"
 	}
