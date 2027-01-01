@@ -30,6 +30,10 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"go.uber.org/zap"
+
+	"ragflow/internal/common"
 )
 
 const (
@@ -258,6 +262,12 @@ func (c *NotionConnector) readBlocks(ctx context.Context, blockID, pageLastEdite
 					break
 				}
 				doc, label, err := c.attachmentDocument(ctx, block, blockObject, pageLastEditedTime, pagePath)
+				if errors.Is(err, errDownloadOverCap) {
+					// The file stays too large until it is replaced, so failing
+					// here would fail every later sync of this source as well.
+					common.Warn("notion: skip oversized attachment", zap.String("block_id", block.ID), zap.Error(err))
+					break
+				}
 				if err != nil {
 					return nil, nil, nil, err
 				}
@@ -577,16 +587,9 @@ func (c *NotionConnector) file(ctx context.Context, rawURL string) ([]byte, erro
 		return nil, fmt.Errorf("notion file download failed with HTTP %d", response.StatusCode)
 	}
 	if response.ContentLength > c.fileMaxBytes {
-		return nil, fmt.Errorf("notion file exceeds maximum size: %d > %d bytes", response.ContentLength, c.fileMaxBytes)
+		return nil, overCapError(c.fileMaxBytes)
 	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, c.fileMaxBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > c.fileMaxBytes {
-		return nil, fmt.Errorf("notion file exceeds maximum size: > %d bytes", c.fileMaxBytes)
-	}
-	return data, nil
+	return readCappedBody(response.Body, c.fileMaxBytes)
 }
 
 func (c *NotionConnector) doJSON(ctx context.Context, method, url string, body any, target any) error {
