@@ -14,25 +14,17 @@
  *  limitations under the License.
  */
 
-import { useContext, useLayoutEffect, useMemo, useState } from 'react';
+import { useContext, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router';
 
 import {
   createColumnHelper,
   getCoreRowModel,
-  getFilteredRowModel,
-  getPaginationRowModel,
-  getSortedRowModel,
   useReactTable,
 } from '@tanstack/react-table';
 
-import {
-  keepPreviousData,
-  useMutation,
-  useQuery,
-  useQueryClient,
-} from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 
 import {
   LucideClipboardList,
@@ -84,18 +76,12 @@ import {
   createUser,
   deleteUser,
   grantSuperuser,
-  listUsers,
   revokeSuperuser,
   updateUserPassword,
   updateUserStatus,
 } from '@/services/admin-service';
 
-import {
-  createColumnFilterFn,
-  createFuzzySearchFn,
-  EMPTY_DATA,
-  parseBooleanish,
-} from './utils';
+import { EMPTY_DATA, parseBooleanish } from './utils';
 
 import {
   Select,
@@ -104,20 +90,38 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { AdminUserKeys, useAdminUsers } from './use-admin-users';
 import EnterpriseFeature from './components/enterprise-feature';
 import { CurrentUserInfoContext } from './layouts/root-layout';
 
 const columnHelper = createColumnHelper<AdminService.ListUsersItem>();
-const globalFilterFn = createFuzzySearchFn<AdminService.ListUsersItem>([
-  'email',
-  'nickname',
-]);
-
-const STATUS_FILTER_OPTIONS = [
-  { value: '', label: 'admin.all' },
-  { value: 'active', label: 'admin.active' },
-  { value: 'inactive', label: 'admin.inactive' },
-];
+const UserFilters = [
+  {
+    key: 'status',
+    label: 'admin.status',
+    options: [
+      { value: '', label: 'admin.all' },
+      { value: 'active', label: 'admin.active' },
+      { value: 'inactive', label: 'admin.inactive' },
+    ],
+  },
+  {
+    key: 'order',
+    label: 'flow.sortBy',
+    options: [
+      { value: 'create_time', label: 'admin.createTime' },
+      { value: 'last_login_time', label: 'admin.lastLoginTime' },
+    ],
+  },
+  {
+    key: 'sort',
+    label: 'admin.sortDirection',
+    options: [
+      { value: 'desc', label: 'skills.sortDesc' },
+      { value: 'asc', label: 'skills.sortAsc' },
+    ],
+  },
+] as const;
 
 function AdminUserManagement() {
   const [{ userInfo }] = useContext(CurrentUserInfoContext);
@@ -135,19 +139,29 @@ function AdminUserManagement() {
   const changePasswordForm = useChangePasswordForm();
   const createUserForm = useCreateUserForm();
 
-  const { data: usersList } = useQuery({
-    queryKey: ['admin/listUsers'],
-    queryFn: async () => (await listUsers()).data.data,
-    retry: false,
-    placeholderData: keepPreviousData,
-  });
+  const {
+    params,
+    users,
+    total,
+    changePage,
+    changeFilters,
+    resetFilters,
+    search,
+    isLoading,
+    isError,
+  } = useAdminUsers();
+  const [searchText, setSearchText] = useState('');
+  function handleSearch(event: React.ChangeEvent<HTMLInputElement>) {
+    setSearchText(event.target.value);
+    search(event.target.value);
+  }
 
   // Delete user mutation
   const deleteUserMutation = useMutation({
     mutationFn: deleteUser,
     onSuccess: () => {
       // message.success(t('admin.userDeletedSuccessfully'));
-      queryClient.invalidateQueries({ queryKey: ['admin/listUsers'] });
+      queryClient.invalidateQueries({ queryKey: AdminUserKeys.all() });
       setDeleteModalOpen(false);
       setUserToMakeAction(null);
     },
@@ -181,7 +195,7 @@ function AdminUserManagement() {
     },
     onSuccess: () => {
       // message.success(t('admin.userCreatedSuccessfully'));
-      queryClient.invalidateQueries({ queryKey: ['admin/listUsers'] });
+      queryClient.invalidateQueries({ queryKey: AdminUserKeys.all() });
       setCreateUserModalOpen(false);
       createUserForm.form.reset();
     },
@@ -201,7 +215,7 @@ function AdminUserManagement() {
         : revokeSuperuser(userId);
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['admin/listUsers'] });
+      queryClient.invalidateQueries({ queryKey: AdminUserKeys.all() });
     },
     retry: false,
   });
@@ -211,7 +225,7 @@ function AdminUserManagement() {
     mutationFn: ({ userId, isActive }: { userId: string; isActive: boolean }) =>
       updateUserStatus(userId, isActive),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['admin/listUsers'] });
+      queryClient.invalidateQueries({ queryKey: AdminUserKeys.all() });
     },
     retry: false,
   });
@@ -278,14 +292,6 @@ function AdminUserManagement() {
             </Select>
           );
         },
-        filterFn: createColumnFilterFn(
-          (row, id, filterValue) => row.getValue(id) === filterValue,
-          {
-            autoRemove: (v) => !v,
-            resolveFilterValue: (v) =>
-              v ? (v === 'active' ? '1' : '0') : null,
-          },
-        ),
       }),
 
       columnHelper.accessor('is_superuser', {
@@ -386,44 +392,14 @@ function AdminUserManagement() {
     ],
   );
 
-  // Pin the current user to the top of the list
-  const orderedUsersList = useMemo(() => {
-    if (!usersList) {
-      return EMPTY_DATA;
-    }
-
-    const currentUserIndex = usersList.findIndex(
-      (user) => user.email === userInfo?.email,
-    );
-
-    if (currentUserIndex <= 0) {
-      return usersList;
-    }
-
-    const rest = usersList.filter((_, index) => index !== currentUserIndex);
-
-    return [usersList[currentUserIndex], ...rest];
-  }, [usersList, userInfo?.email]);
-
   const table = useReactTable({
-    data: orderedUsersList,
+    data: users ?? EMPTY_DATA,
     columns: columnDefs,
-
-    globalFilterFn,
-
     getCoreRowModel: getCoreRowModel(),
-    getFilteredRowModel: getFilteredRowModel(),
-    getSortedRowModel: getSortedRowModel(),
-    getPaginationRowModel: getPaginationRowModel(),
-
-    autoResetPageIndex: false,
+    manualPagination: true,
+    manualFiltering: true,
+    manualSorting: true,
   });
-
-  useLayoutEffect(() => {
-    if (table.getState().pagination.pageIndex > table.getPageCount()) {
-      table.setPageIndex(Math.max(0, table.getPageCount() - 1));
-    }
-  }, [usersList, table]);
 
   return (
     <>
@@ -447,40 +423,41 @@ function AdminUserManagement() {
                   className="bg-bg-base text-text-secondary"
                 >
                   <div className="p-2 space-y-6">
-                    <section>
-                      <div className="font-bold mb-3">{t('admin.status')}</div>
-
-                      <RadioGroup
-                        value={
-                          (table
-                            .getColumn('is_active')
-                            ?.getFilterValue() as string) ?? ''
-                        }
-                        onValueChange={(value) =>
-                          table.getColumn('is_active')?.setFilterValue(value)
-                        }
-                      >
-                        {STATUS_FILTER_OPTIONS.map(({ label, value }) => (
-                          <Label
-                            key={value}
-                            className="flex items-center space-x-2"
+                    {UserFilters.map(({ key, label, options }) => {
+                      function handleChange(value: string) {
+                        changeFilters({ [key]: value || undefined });
+                      }
+                      return (
+                        <section key={key}>
+                          <div className="font-bold mb-3">{t(label)}</div>
+                          <RadioGroup
+                            aria-label={t(label)}
+                            value={params[key] ?? ''}
+                            onValueChange={handleChange}
                           >
-                            <RadioGroupItem
-                              className="bg-bg-input border-border-button"
-                              value={value}
-                            />
-                            <span>{t(label)}</span>
-                          </Label>
-                        ))}
-                      </RadioGroup>
-                    </section>
+                            {options.map((option) => (
+                              <Label
+                                key={option.value}
+                                className="flex items-center space-x-2"
+                              >
+                                <RadioGroupItem
+                                  className="bg-bg-input border-border-button"
+                                  value={option.value}
+                                />
+                                <span>{t(option.label)}</span>
+                              </Label>
+                            ))}
+                          </RadioGroup>
+                        </section>
+                      );
+                    })}
                   </div>
 
                   <div className="pt-4 flex justify-end">
                     <Button
                       variant="outline"
                       className="dark:bg-bg-input dark:border-border-button text-text-secondary"
-                      onClick={() => table.resetColumnFilters()}
+                      onClick={resetFilters}
                     >
                       {t('admin.reset')}
                     </Button>
@@ -494,8 +471,8 @@ function AdminUserManagement() {
                 <Input
                   className="pl-10 h-10 bg-bg-input border-border-button"
                   placeholder={t('header.search')}
-                  value={table.getState().globalFilter}
-                  onChange={(e) => table.setGlobalFilter(e.target.value)}
+                  value={searchText}
+                  onChange={handleSearch}
                 />
               </div>
 
@@ -510,7 +487,12 @@ function AdminUserManagement() {
           </CardHeader>
 
           <CardContent>
-            <Table>
+            {isError && (
+              <p role="alert" className="mb-4 text-sm text-state-error">
+                {t('admin.usersLoadFailed')}
+              </p>
+            )}
+            <Table aria-busy={isLoading}>
               <colgroup>
                 <col width="*" />
                 <col className="w-[22%]" />
@@ -526,6 +508,8 @@ function AdminUserManagement() {
 
               <DataTableContent
                 table={table}
+                loading={isLoading && !users}
+                emptyContent={isError ? null : undefined}
                 columnsLength={columnDefs.length}
                 rowClassName="group/row"
               />
@@ -534,15 +518,10 @@ function AdminUserManagement() {
 
           <CardFooter className="flex items-center justify-end">
             <RAGFlowPagination
-              total={table.getFilteredRowModel().rows.length}
-              current={table.getState().pagination.pageIndex + 1}
-              pageSize={table.getState().pagination.pageSize}
-              onChange={(page, pageSize) => {
-                table.setPagination({
-                  pageIndex: page - 1,
-                  pageSize,
-                });
-              }}
+              total={total}
+              current={params.page}
+              pageSize={params.page_size}
+              onChange={changePage}
             />
           </CardFooter>
         </ScrollArea>

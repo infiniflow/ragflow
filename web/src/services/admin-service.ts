@@ -14,6 +14,7 @@
  *  limitations under the License.
  */
 
+import type { ListUsersParams } from '@/interfaces/request/admin';
 import { history } from '@/utils/simple-history-util';
 import axios from 'axios';
 
@@ -179,8 +180,11 @@ type ResponseData<D = NonNullable<unknown>> = {
 export const login = (params: { email: string; password: string }) =>
   request.post<ResponseData<AdminService.LoginData>>(adminLogin, params);
 export const logout = () => request.post<ResponseData<void>>(adminLogout);
-export const listUsers = () =>
-  request.get<ResponseData<AdminService.ListUsersItem[]>>(adminListUsers, {});
+export const listUsers = (params: ListUsersParams) =>
+  request.get<ResponseData<AdminService.ListUsersItem[]> & { total: number }>(
+    adminListUsers,
+    { params },
+  );
 
 export const createUser = (
   email: string,
