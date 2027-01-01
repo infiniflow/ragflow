@@ -21,6 +21,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -457,5 +458,50 @@ func TestConfluenceWindowKeepsWhatTheCQLAlreadyReturned(t *testing.T) {
 	before := mustTime(t, "2026-10-27T10:04:59Z")
 	if inConfluenceWindow(before, &start, end) {
 		t.Fatalf("page updated at %v belongs to the previous window", before)
+	}
+}
+
+func TestConfluenceAttachmentDownloadFollowsThreshold(t *testing.T) {
+	const threshold = maxConfluenceResponseSize + 1024
+	tests := []struct {
+		name       string
+		threshold  string
+		listedSize int64
+		bodySize   int64
+		status     int
+		accepted   bool
+		wantErr    bool
+	}{
+		{name: "threshold above the JSON response cap", threshold: fmt.Sprint(threshold), listedSize: threshold, bodySize: threshold, status: http.StatusOK, accepted: true},
+		{name: "unlisted size over the threshold", threshold: "1024", bodySize: 1025, status: http.StatusOK},
+		{name: "unlisted size at the threshold", threshold: "1024", bodySize: 1024, status: http.StatusOK, accepted: true},
+		{name: "error page longer than the threshold", threshold: "1024", bodySize: 2048, status: http.StatusInternalServerError, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			withConnectorLoopbackTestHook(t)
+			t.Setenv("CONFLUENCE_CONNECTOR_ATTACHMENT_SIZE_THRESHOLD", tt.threshold)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = w.Write(make([]byte, tt.bodySize))
+			}))
+			defer server.Close()
+			connector := newTestConfluenceConnector(t, server.URL, nil)
+
+			attachment := confluenceContent{Title: "file.txt"}
+			attachment.Extensions.FileSize = tt.listedSize
+			attachment.Metadata.MediaType = "text/plain"
+			attachment.Links.Download = "/download/attachments/file.txt"
+			document, accepted, err := connector.attachmentDocument(context.Background(), confluenceContent{}, attachment)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("attachmentDocument() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if accepted != tt.accepted {
+				t.Fatalf("accepted = %v, want %v", accepted, tt.accepted)
+			}
+			if tt.accepted && document.SizeBytes != tt.bodySize {
+				t.Fatalf("size = %d, want %d", document.SizeBytes, tt.bodySize)
+			}
+		})
 	}
 }
