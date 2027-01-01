@@ -5766,6 +5766,8 @@ Important structured information may include: names, dates, locations, events, k
     empty: {
       noMCP: 'No MCP servers available',
       agentTitle: 'No agent app created yet',
+      compilationTitle: 'No compilation operator created yet',
+      notFoundCompilation: 'Compilation operator not found',
       notFoundAgent: 'Agent app not found',
       datasetTitle: 'No dataset created yet',
       notFoundDataset: 'Dataset not found',

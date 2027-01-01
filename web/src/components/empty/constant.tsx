@@ -24,6 +24,7 @@ export enum EmptyType {
 
 export enum EmptyCardType {
   Agent = 'agent',
+  Compilation = 'compilation',
   Dataset = 'dataset',
   Chat = 'chat',
   Search = 'search',
@@ -36,6 +37,11 @@ export const EmptyCardData = {
     icon: <HomeIcon name="agents" width={'24'} />,
     titleKey: 'empty.agentTitle',
     notFoundKey: 'empty.notFoundAgent',
+  },
+  [EmptyCardType.Compilation]: {
+    icon: <HomeIcon name="agents" width={'24'} />,
+    titleKey: 'empty.compilationTitle',
+    notFoundKey: 'empty.notFoundCompilation',
   },
   [EmptyCardType.Dataset]: {
     icon: <HomeIcon name="datasets" width={'24'} />,

@@ -3092,6 +3092,8 @@ Mémoire procédurale : compétences acquises, habitudes et procédures automati
     empty: {
       noMCP: 'Aucun serveur MCP disponible',
       agentTitle: 'Aucun agent créé pour le moment',
+      compilationTitle: 'Aucun opérateur de compilation créé pour le moment',
+      notFoundCompilation: 'Aucun opérateur de compilation trouvé',
       notFoundAgent: 'Agent introuvable',
       datasetTitle: 'Aucune base de connaissances créée pour le moment',
       notFoundDataset: 'Base de connaissances introuvable',

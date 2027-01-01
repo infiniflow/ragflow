@@ -152,6 +152,11 @@ export default function Agents() {
     setFilterValue,
   });
 
+  const emptyCardType =
+    activeType === FlowType.Compiler
+      ? EmptyCardType.Compilation
+      : EmptyCardType.Agent;
+
   const { navigateToCompilationEditor } = useNavigatePage();
 
   const handleCreateCompilation = useCallback(() => {
@@ -273,7 +278,7 @@ export default function Agents() {
               className="w-[480px] p-14"
               isSearch
               testId="agents-search-empty"
-              type={EmptyCardType.Agent}
+              type={emptyCardType}
               onClick={showCreatingModal}
             />
           </div>
@@ -283,7 +288,7 @@ export default function Agents() {
               showIcon
               size="large"
               className="w-[480px] p-14 !cursor-default"
-              type={EmptyCardType.Agent}
+              type={emptyCardType}
               tabIndex={-1}
             >
               <AgentsEmptyStateActions actions={createActions} />
