@@ -734,20 +734,11 @@ func (a *AnthropicModel) listModelsPage(ctx context.Context, endpoint, apiKey, a
 	if afterID != "" {
 		query.Set("after_id", afterID)
 	}
-	pageURL := endpoint
-	if strings.Contains(pageURL, "?") {
-		pageURL += "&" + query.Encode()
-	} else {
-		pageURL += "?" + query.Encode()
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, nonStreamCallTimeout)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
+	req, cancel, err := newTimedGETRequest(ctx, endpoint, query)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return nil, err
 	}
+	defer cancel()
 	setAnthropicHeaders(req, apiKey, false)
 
 	resp, err := a.baseModel.httpClient.Do(req)

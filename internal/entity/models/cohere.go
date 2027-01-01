@@ -20,10 +20,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"path/filepath"
 	"ragflow/internal/common"
@@ -181,22 +183,9 @@ func (c *CoHereModel) ChatWithMessages(ctx context.Context, modelName string, me
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Authorization", fmt.Sprintf("bearer %s", strings.TrimSpace(*apiConfig.ApiKey)))
-
-	resp, err := c.baseModel.httpClient.Do(req)
+	body, err := c.doJSONRequest(req, apiConfig, "cohere chat API error: %d %s")
 	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response body: %w", err)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("cohere chat API error: %d %s", resp.StatusCode, string(body))
+		return nil, err
 	}
 
 	return parseChatCompletionResponse(body, chatModelConfig, modelUsage, func(body []byte, chatConfig *ChatConfig) (chatResponseParts, error) {
@@ -677,63 +666,95 @@ func (c *CoHereModel) ParseFile(ctx context.Context, modelName *string, content 
 	return nil, fmt.Errorf("%s: no such method: ParseFile", c.Name())
 }
 
+// cohereModelsPageSize is the largest page the models endpoint allows; the
+// default is 20, which silently truncated the list for accounts with more.
+const cohereModelsPageSize = 1000
+
+// cohereModelsMaxPages bounds the pagination loop so a server that keeps
+// returning a fresh cursor cannot make ListModels (and CheckConnection) run forever.
+const cohereModelsMaxPages = 100
+
+type cohereModelsPage struct {
+	Models []struct {
+		ModelName string `json:"name"`
+	} `json:"models"`
+	NextPageToken string `json:"next_page_token"`
+}
+
 func (c *CoHereModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
 	if err := c.baseModel.APIConfigCheck(apiConfig); err != nil {
 		return nil, err
 	}
 
-	url, err := c.baseModel.EndpointURL(apiConfig, c.baseModel.URLSuffix.Models)
+	endpoint, err := c.baseModel.EndpointURL(apiConfig, c.baseModel.URLSuffix.Models)
 	if err != nil {
 		return nil, err
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, nonStreamCallTimeout)
+	models := make([]ModelListItem, 0)
+	pageToken := ""
+	for pageNum := 0; pageNum < cohereModelsMaxPages; pageNum++ {
+		page, err := c.listModelsPage(ctx, endpoint, apiConfig, pageToken)
+		if err != nil {
+			return nil, err
+		}
+		for _, model := range page.Models {
+			if model.ModelName != "" {
+				models = append(models, ModelListItem{
+					ID:      model.ModelName,
+					OwnedBy: c.Name(),
+				})
+			}
+		}
+		if page.NextPageToken == "" {
+			return ParseListModel(ModelList{Models: models}), nil
+		}
+		if page.NextPageToken == pageToken {
+			return nil, fmt.Errorf("models list returned a repeated page token")
+		}
+		pageToken = page.NextPageToken
+	}
+	return nil, fmt.Errorf("models list exceeded %d pages", cohereModelsMaxPages)
+}
+
+func (c *CoHereModel) listModelsPage(ctx context.Context, endpoint string, apiConfig *APIConfig, pageToken string) (*cohereModelsPage, error) {
+	query := neturl.Values{}
+	query.Set("page_size", strconv.Itoa(cohereModelsPageSize))
+	if pageToken != "" {
+		query.Set("page_token", pageToken)
+	}
+	req, cancel, err := newTimedGETRequest(ctx, endpoint, query)
+	if err != nil {
+		return nil, err
+	}
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	body, err := c.doJSONRequest(req, apiConfig, "cohere API request failed with status %d: %s")
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return nil, err
 	}
 
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Authorization", fmt.Sprintf("bearer %s", strings.TrimSpace(*apiConfig.ApiKey)))
-
-	resp, err := c.baseModel.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response body: %w", err)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("cohere API request failed with status %d: %s", resp.StatusCode, string(body))
-	}
-
-	// Parse response
-	var result struct {
-		Models []struct {
-			ModelName string `json:"name"`
-		} `json:"models"`
-	}
+	var result cohereModelsPage
 	if err := json.Unmarshal(body, &result); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal response: %w", err)
 	}
+	return &result, nil
+}
 
-	models := make([]ModelListItem, 0, len(result.Models))
-	for _, model := range result.Models {
-		if model.ModelName != "" {
-			models = append(models, ModelListItem{
-				ID:      model.ModelName,
-				OwnedBy: c.Name(),
-			})
+func (c *CoHereModel) doJSONRequest(req *http.Request, apiConfig *APIConfig, statusErrFormat string) ([]byte, error) {
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Authorization", fmt.Sprintf("bearer %s", strings.TrimSpace(*apiConfig.ApiKey)))
+
+	body, err := c.baseModel.sendRequest(req)
+	if err != nil {
+		var statusErr *APIStatusError
+		if errors.As(err, &statusErr) {
+			return nil, fmt.Errorf(statusErrFormat, statusErr.Status, statusErr.Body)
 		}
+		return nil, err
 	}
 
-	return ParseListModel(ModelList{Models: models}), nil
+	return body, nil
 }
 
 func (c *CoHereModel) Balance(ctx context.Context, apiConfig *APIConfig) (map[string]interface{}, error) {
