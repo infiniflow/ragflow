@@ -507,11 +507,15 @@ func (f dropboxFileMetadata) downloadPath() string {
 	return f.ID
 }
 
+// updatedAt prefers server_modified, the last time the file changed on Dropbox.
+// client_modified is whatever time the uploading client reports, so a file that
+// is copied, moved or uploaded with an old timestamp keeps an old
+// client_modified and would never fall inside an incremental sync window.
 func (f dropboxFileMetadata) updatedAt() time.Time {
-	if parsed := parseDropboxTime(f.ClientModified); !parsed.IsZero() {
+	if parsed := parseDropboxTime(f.ServerModified); !parsed.IsZero() {
 		return parsed
 	}
-	if parsed := parseDropboxTime(f.ServerModified); !parsed.IsZero() {
+	if parsed := parseDropboxTime(f.ClientModified); !parsed.IsZero() {
 		return parsed
 	}
 	return time.Unix(0, 0).UTC()

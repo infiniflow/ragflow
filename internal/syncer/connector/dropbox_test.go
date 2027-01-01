@@ -396,3 +396,39 @@ func TestDropboxSyncDownloadFailureKeepsBatchRetryable(t *testing.T) {
 		})
 	}
 }
+
+func TestDropboxConnectorIncrementalWindowFollowsServerModified(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/2/files/list_folder":
+			writeDropboxTestListResponse(w, []map[string]any{
+				// Copied into Dropbox inside the window, keeping its original old client time.
+				{".tag": "file", "id": "id:copied", "name": "copied.txt", "path_display": "/copied.txt", "client_modified": "2020-01-01T00:00:00Z", "server_modified": "2026-01-03T10:00:00Z", "size": 6},
+				// Edited long ago on Dropbox; only the client clock claims a recent time.
+				{".tag": "file", "id": "id:stale", "name": "stale.txt", "path_display": "/stale.txt", "client_modified": "2026-01-03T00:00:00Z", "server_modified": "2025-12-01T00:00:00Z", "size": 5},
+				// No server_modified: falls back to client_modified.
+				{".tag": "file", "id": "id:legacy", "name": "legacy.txt", "path_display": "/legacy.txt", "client_modified": "2026-01-02T00:00:00Z", "size": 6},
+			}, "", false)
+		case "/2/files/download":
+			_, _ = io.WriteString(w, "content")
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	connector := newDropboxTestConnector(t, &dropboxTestServer{server: server}, false)
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	var got []string
+	for _, batch := range collectSyncBatches(t, connector, SyncRequest{
+		WindowStart: &start,
+		WindowEnd:   time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC),
+	}) {
+		for _, document := range batch.Documents {
+			got = append(got, document.SourceID)
+		}
+	}
+	if want := "dropbox:id:copied,dropbox:id:legacy"; strings.Join(got, ",") != want {
+		t.Fatalf("synced documents = %q, want %q", got, want)
+	}
+}
