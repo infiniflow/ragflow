@@ -71,7 +71,7 @@ func TestOpenAIConfigAdvertisedAudioModelsHaveSuffixes(t *testing.T) {
 			if model.Name == "gpt-transcribe" && modelType == "asr" {
 				hasASR = true
 			}
-			if model.Name == "tts-1" && modelType == "tts" {
+			if model.Name == "gpt-realtime-2.1-mini" && modelType == "tts" {
 				hasTTS = true
 			}
 		}
@@ -80,7 +80,7 @@ func TestOpenAIConfigAdvertisedAudioModelsHaveSuffixes(t *testing.T) {
 		t.Fatal("openai config should advertise gpt-transcribe as ASR")
 	}
 	if !hasTTS {
-		t.Fatal("openai config should advertise tts-1 as TTS")
+		t.Fatal("openai config should advertise gpt-realtime-2.1-mini as TTS")
 	}
 }
 

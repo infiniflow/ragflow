@@ -144,6 +144,12 @@ func newSSRFHTTPClient() *http.Client {
 	return &http.Client{Transport: rt}
 }
 
+// SSRFDialContext is the dialer of the SSRF client, for protocols that do not go
+// through an http.Client, such as WebSocket. It applies the same address check.
+func SSRFDialContext() func(ctx context.Context, network, address string) (net.Conn, error) {
+	return newSSRFTransport().DialContext
+}
+
 // newSSRFTransport builds the transport the SSRF client uses: the standard
 // dialer with the address check in its Control hook, and no proxy, because a
 // proxy resolves the target itself.

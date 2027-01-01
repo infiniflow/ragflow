@@ -523,6 +523,10 @@ func (o *OpenAIModel) AudioSpeech(ctx context.Context, modelName *string, audioC
 	ctx, cancel := context.WithTimeout(ctx, nonStreamCallTimeout)
 	defer cancel()
 
+	if o.usesRealtimeTTS(modelName) {
+		return o.realtimeAudio(ctx, modelName, audioContent, apiConfig, ttsConfig)
+	}
+
 	req, _, err := o.newOpenAITTSRequest(ctx, modelName, audioContent, apiConfig, ttsConfig, false)
 	if err != nil {
 		return nil, err
@@ -559,6 +563,22 @@ func (o *OpenAIModel) AudioSpeech(ctx context.Context, modelName *string, audioC
 func (o *OpenAIModel) AudioSpeechWithSender(ctx context.Context, modelName *string, audioContent *string, apiConfig *APIConfig, ttsConfig *TTSConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
 	if sender == nil {
 		return fmt.Errorf("sender is required")
+	}
+
+	if o.usesRealtimeTTS(modelName) {
+		send := func(audio []byte) error {
+			chunk := string(audio)
+			return sender(&chunk, nil)
+		}
+		if wantsRawPCM(ttsConfig) {
+			return o.realtimeSpeech(ctx, modelName, audioContent, apiConfig, ttsConfig, send)
+		}
+		// A WAV header carries the length, so the whole response comes first.
+		response, err := o.realtimeAudio(ctx, modelName, audioContent, apiConfig, ttsConfig)
+		if err != nil {
+			return err
+		}
+		return send(response.Audio)
 	}
 
 	req, streamFormat, err := o.newOpenAITTSRequest(ctx, modelName, audioContent, apiConfig, ttsConfig, true)
