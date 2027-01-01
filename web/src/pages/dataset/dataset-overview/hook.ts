@@ -79,6 +79,7 @@ const useFetchFileLogList = () => {
       if (tab === active) return;
       const params = new URLSearchParams(searchParams);
       params.set('type', tab);
+      params.set('page', '1');
       setSearchParams(params);
     },
     [active, searchParams, setSearchParams],
