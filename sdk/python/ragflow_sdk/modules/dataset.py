@@ -201,7 +201,7 @@ class DataSet(Base):
                 elif isinstance(doc.run, str) and doc.run.upper() in terminal_states:
                     finished.append((doc_id, doc.run, doc.chunk_count, doc.token_count))
                     pending.discard(doc_id)
-                elif float(doc.progress or 0.0) >= 1.0:
+                elif float(doc.progress or 0.0) >= 1.0 and str(doc.ingestion_status or "").upper() not in {"RUNNING", "SCHEDULED"}:
                     finished.append((doc_id, "DONE", doc.chunk_count, doc.token_count))
                     pending.discard(doc_id)
             if pending:
