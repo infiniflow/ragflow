@@ -31,7 +31,7 @@ func (f fakePooledSession) Destroy() {
 		*f.destroyed = true
 	}
 }
-func (f fakePooledSession) isPoisoned() bool { return false }
+func (f fakePooledSession) IsPoisoned() bool { return false }
 func (f fakePooledSession) markPoisoned()    {}
 
 // saveIdleBudgetForTest snapshots the process-wide idle budget so a test can
@@ -136,7 +136,7 @@ func TestForcePruneUsesIdleKeep(t *testing.T) {
 	}
 	alive := 0
 	for _, s := range sessions {
-		if !s.isPoisoned() && !s.destroyed.Load() {
+		if !s.IsPoisoned() && !s.destroyed.Load() {
 			alive++
 		}
 	}

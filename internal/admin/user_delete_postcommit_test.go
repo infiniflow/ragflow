@@ -14,7 +14,7 @@
 //  limitations under the License.
 //
 
-package service
+package admin
 
 import (
 	"errors"
@@ -46,7 +46,7 @@ func TestDeleteUserTxDefersExternalCleanupUntilCommit(t *testing.T) {
 	db := setupUserDeletionDB(t)
 	seedPostcommitUser(t, db)
 	store := &deletionStorage{}
-	svc := UserDeletionService{engine: &deletionEngine{}, storage: store}
+	svc := userDeletionService{engine: &deletionEngine{}, storage: store}
 	user := &entity.User{ID: "user-1", Email: "user@example.com"}
 
 	var snapshot *userDeletionData
@@ -57,7 +57,7 @@ func TestDeleteUserTxDefersExternalCleanupUntilCommit(t *testing.T) {
 		if e := tx.Exec("INSERT INTO document (id, kb_id, parser_id, parser_config, type, created_by, suffix, location) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", "doc-tx", "dataset", "general", "{}", "pdf", "user-1", "pdf", "tx.pdf").Error; e != nil {
 			return e
 		}
-		data, _, e := svc.DeleteTx(t.Context(), tx, user)
+		data, _, e := svc.deleteTx(t.Context(), tx, user)
 		if e != nil {
 			return e
 		}
@@ -68,7 +68,7 @@ func TestDeleteUserTxDefersExternalCleanupUntilCommit(t *testing.T) {
 		t.Fatalf("expected forced rollback, got %v", err)
 	}
 	if snapshot == nil {
-		t.Fatal("DeleteTx must return a cleanup snapshot even when the caller rolls back")
+		t.Fatal("deleteTx must return a cleanup snapshot even when the caller rolls back")
 	}
 	// Rollback must restore every DB row the delete touched.
 	for _, item := range [][2]string{{"user", "user-1"}, {"knowledgebase", "dataset"}, {"document", "doc"}} {
@@ -82,7 +82,7 @@ func TestDeleteUserTxDefersExternalCleanupUntilCommit(t *testing.T) {
 	if e := db.Table("document").Where("id = ?", "doc-tx").Count(&txDocCount).Error; e != nil || txDocCount != 0 {
 		t.Fatalf("uncommitted document survived rollback: count=%d, err=%v", txDocCount, e)
 	}
-	// The distinguishing assertion: no external cleanup happened inside DeleteTx.
+	// The distinguishing assertion: no external cleanup happened inside deleteTx.
 	// If the implementation still called deleteExternalData eagerly, the snapshot
 	// would already be emptied and the storage would show removals despite rollback.
 	if len(store.files) != 0 || len(store.buckets) != 0 {
@@ -121,18 +121,18 @@ func TestDeleteUserTxThenCleanupUserExternal(t *testing.T) {
 	db := setupUserDeletionDB(t)
 	seedPostcommitUser(t, db)
 	store := &deletionStorage{}
-	svc := UserDeletionService{engine: &deletionEngine{}, storage: store}
+	svc := userDeletionService{engine: &deletionEngine{}, storage: store}
 	user := &entity.User{ID: "user-1", Email: "user@example.com"}
 
-	snapshot, result, err := svc.DeleteTx(t.Context(), dao.DB, user)
+	snapshot, result, err := svc.deleteTx(t.Context(), dao.DB, user)
 	if err != nil {
-		t.Fatalf("DeleteTx: %v", err)
+		t.Fatalf("deleteTx: %v", err)
 	}
 	if result == nil || result.UserCount != 1 {
 		t.Fatalf("unexpected result: %+v", result)
 	}
-	// dao.DB is standalone: DeleteTx committed on return. Now run external cleanup.
-	warnings := svc.CleanupUserExternal(t.Context(), snapshot)
+	// dao.DB is standalone: deleteTx committed on return. Now run external cleanup.
+	warnings := svc.cleanupUserExternal(t.Context(), snapshot)
 	if len(warnings) != 0 {
 		t.Fatalf("unexpected cleanup warnings: %v", warnings)
 	}
@@ -148,17 +148,17 @@ func TestCleanupUserExternalIsIdempotent(t *testing.T) {
 	db := setupUserDeletionDB(t)
 	seedPostcommitUser(t, db)
 	store := &deletionStorage{}
-	svc := UserDeletionService{engine: &deletionEngine{}, storage: store}
+	svc := userDeletionService{engine: &deletionEngine{}, storage: store}
 	user := &entity.User{ID: "user-1", Email: "user@example.com"}
 
-	snapshot, _, err := svc.DeleteTx(t.Context(), dao.DB, user)
+	snapshot, _, err := svc.deleteTx(t.Context(), dao.DB, user)
 	if err != nil {
-		t.Fatalf("DeleteTx: %v", err)
+		t.Fatalf("deleteTx: %v", err)
 	}
 	// Replaying cleanup against an already-cleaned snapshot must be safe: missing
 	// objects are tolerated and no error/panic escapes.
-	_ = svc.CleanupUserExternal(t.Context(), snapshot)
-	second := svc.CleanupUserExternal(t.Context(), snapshot)
+	_ = svc.cleanupUserExternal(t.Context(), snapshot)
+	second := svc.cleanupUserExternal(t.Context(), snapshot)
 	if len(second) != 0 {
 		t.Fatalf("replayed cleanup returned warnings: %v", second)
 	}

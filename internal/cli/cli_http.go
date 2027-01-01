@@ -899,6 +899,8 @@ func (c *CLI) ExecuteDeepDocCommand(commandCount int, cmd *Command) (ResponseIf,
 		return c.DeepDocAddWorker(commandCount, cmd)
 	case "deepdoc_remove_worker":
 		return c.DeepDocRemoveWorker(commandCount, cmd)
+	case "deepdoc_list_features":
+		return c.CommonListFeaturesCommand(commandCount, cmd)
 
 	default:
 		return nil, fmt.Errorf("command '%s' would be executed with API", cmd.Type)

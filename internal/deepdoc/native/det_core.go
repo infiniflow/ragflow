@@ -130,14 +130,21 @@ func getDetSession(ctx context.Context, modelPath string) (*session, func(), err
 // the detected text-box quads. Post-processing runs inline; the contour
 // extraction uses the pure-Go connected-components backend.
 func RunDet(ctx context.Context, modelDir string, img *Image) (DetResult, error) {
-	blob, rh, rw, sh, sw := detPreprocess(img)
-	shape := []int64{1, 3, int64(rh), int64(rw)}
 	sess, release, e := getDetSession(ctx, filepath.Join(modelDir, modelFileDet))
 	if e != nil {
 		return DetResult{}, e
 	}
 	defer release()
+	return RunDetWithSession(ctx, sess, img)
+}
 
+func RunDetWithSession(ctx context.Context, sess InferenceSession, img *Image) (DetResult, error) {
+	return RunDeepDocDetWithSession(ctx, sess, img)
+}
+
+func RunDeepDocDetWithSession(ctx context.Context, sess InferenceSession, img *Image) (DetResult, error) {
+	blob, rh, rw, sh, sw := detPreprocess(img)
+	shape := []int64{1, 3, int64(rh), int64(rw)}
 	out, e := sess.Run(ctx, ModelInput{Data: blob, Shape: shape})
 	if e != nil {
 		return DetResult{}, e

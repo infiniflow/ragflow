@@ -138,6 +138,7 @@ var modelDrivers = map[string]driverConstructor{
 	"cheapaimodel":     registerDriver(NewCheapaimodelModel),
 	"new api":          registerDriver(NewNewAPIModel),
 	"hostinger router": registerDriver(NewHostingerRouterModel),
+	"lebrel":           registerDriver(NewLebrelModel),
 	"wally":            registerDriver(NewWallyModel),
 	"onomeo":           registerDriver(NewOnomeoModel),
 	"synap":            registerDriver(NewSynapModel),
@@ -162,6 +163,7 @@ var modelDrivers = map[string]driverConstructor{
 	"airub":            registerDriver(NewAirubModel),
 	"flatkey":          registerDriver(NewFlatkeyModel),
 	"beatapi":          registerDriver(NewBeatAPIModel),
+	"guts verse":       registerDriver(NewGutsVerseModel),
 	"voight":           registerDriver(NewVoightModel),
 }
 
