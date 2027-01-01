@@ -219,7 +219,7 @@ func (e *Engine) DeleteMetadataKeys(ctx context.Context, docID, datasetID string
 		return err
 	}
 	fields := make(map[string]interface{})
-	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
+	if err := common.UnmarshalJSONWithNumber([]byte(raw), &fields); err != nil {
 		return fmt.Errorf("decode metadata for document %s: %w", docID, err)
 	}
 	for _, key := range keys {

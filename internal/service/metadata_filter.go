@@ -264,13 +264,13 @@ func GenMetaFilter(ctx context.Context, chatModel *modelModule.ChatModel, metaDa
 
 	// Parse JSON with repair — try standard parsing first, then attempt repairs
 	var result MetaFilterResult
-	if err := json.Unmarshal([]byte(responseStr), &result); err != nil {
+	if err := common.UnmarshalJSONWithNumber([]byte(responseStr), &result); err != nil {
 		// Attempt JSON repair for common LLM output issues
 		repaired, rerr := jsonrepair.Repair(responseStr)
 		if rerr != nil {
 			repaired = responseStr
 		}
-		if err2 := json.Unmarshal([]byte(repaired), &result); err2 != nil {
+		if err2 := common.UnmarshalJSONWithNumber([]byte(repaired), &result); err2 != nil {
 			common.Warn("Failed to parse meta filter response after repair",
 				zap.String("raw", responseStr[:min(len(responseStr), 200)]),
 				zap.Error(err))
@@ -313,8 +313,8 @@ func ApplyMetaFilterWithDocUniverse(metaData common.MetaData, filters []MetaFilt
 //
 // Value conversion:
 //   - "in" / "not in": comma-separated strings become []interface{};
-//     arrays are preserved only when every member is a string. Arrays with
-//     non-string members become nil so the condition matches no documents.
+//     arrays are preserved only when every member is a scalar value. Arrays
+//     with non-scalar members become nil so the condition matches no documents.
 //   - all other operators: passed through as-is.
 func convertToMetaCondition(f MetaFilterCondition) common.MetaCondition {
 	mc := common.MetaCondition{
@@ -327,7 +327,7 @@ func convertToMetaCondition(f MetaFilterCondition) common.MetaCondition {
 	case "in", "not in":
 		if values, ok := f.Value.([]interface{}); ok {
 			for _, value := range values {
-				if _, ok := value.(string); !ok {
+				if !isMetaFilterScalar(value) {
 					mc.Value = nil
 					return mc
 				}
@@ -357,7 +357,7 @@ func applySingleCondition(metaData map[string]interface{}, condition MetaFilterC
 	op := condition.Op
 
 	// For most operators, value is a single string; only "in" / "not in" accept lists.
-	strValue := fmt.Sprintf("%v", rawValue)
+	strValue := common.MetadataValueString(rawValue)
 
 	valueMap, ok := metaData[key].(map[string]interface{})
 	if !ok {
@@ -605,9 +605,9 @@ func metaFilterValues(value interface{}) []string {
 	case []interface{}:
 		result := make([]string, 0, len(v))
 		for _, item := range v {
-			if s, ok := item.(string); ok {
-				s = strings.TrimSpace(s)
-				if s != "" {
+			s, ok := metadataFilterScalarString(item)
+			if ok {
+				if s = strings.TrimSpace(s); s != "" {
 					result = append(result, s)
 				}
 			}
@@ -623,7 +623,36 @@ func metaFilterValues(value interface{}) []string {
 		}
 		return result
 	default:
-		return []string{fmt.Sprintf("%v", v)}
+		if s, ok := metadataFilterScalarString(v); ok {
+			return []string{s}
+		}
+		return nil
+	}
+}
+
+func isMetaFilterScalar(value interface{}) bool {
+	switch value.(type) {
+	case string, json.Number, bool, float32, float64,
+		int, int8, int16, int32, int64,
+		uint, uint8, uint16, uint32, uint64:
+		return true
+	default:
+		return false
+	}
+}
+
+// metadataFilterScalarString renders a scalar filter member as its string form.
+// Numbers keep their exact json.Number literal instead of passing through float64.
+func metadataFilterScalarString(value interface{}) (string, bool) {
+	switch v := value.(type) {
+	case string:
+		return v, true
+	case json.Number, bool, float32, float64,
+		int, int8, int16, int32, int64,
+		uint, uint8, uint16, uint32, uint64:
+		return common.MetadataValueString(v), true
+	default:
+		return "", false
 	}
 }
 

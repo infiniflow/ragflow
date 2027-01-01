@@ -17,8 +17,10 @@
 package common
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
+	"math/big"
 	"regexp"
 	"strconv"
 	"strings"
@@ -349,7 +351,7 @@ func normalizeMetaCondition(condition MetaCondition, fieldTypes map[string]strin
 	}
 
 	if metaTextOperators[condition.Operator] {
-		text := strings.TrimSpace(fmt.Sprint(condition.Value))
+		text := strings.TrimSpace(MetadataValueString(condition.Value))
 		if text == "" {
 			return condition, fmt.Errorf("operator %q requires a non-empty value", condition.Operator)
 		}
@@ -406,7 +408,7 @@ func metaListValue(value interface{}) ([]interface{}, bool) {
 func isMetaScalarValue(value interface{}) bool {
 	switch value.(type) {
 	case string, bool, int, int8, int16, int32, int64,
-		uint, uint8, uint16, uint32, uint64, float32, float64:
+		uint, uint8, uint16, uint32, uint64, float32, float64, json.Number:
 		return true
 	default:
 		return false
@@ -554,8 +556,10 @@ func filterOut(v2docs MetaValueDocs, operator string, value interface{}, fieldTy
 		return allDocsExcept(v2docs, excluded)
 	}
 	var ids []string
+	valStr := toString(value)
+	operand := parseMetadataNumberOperand(valStr)
 	for input, docids := range v2docs {
-		if matchValue(input, operator, value, fieldType) {
+		if matchValueString(input, operator, valStr, fieldType, operand) {
 			ids = append(ids, docids...)
 		}
 	}
@@ -601,11 +605,186 @@ func allDocsExcept(v2docs MetaValueDocs, excluded map[string]struct{}) []string 
 func metadataComparisonKey(value interface{}, fieldType string) string {
 	s := toString(value)
 	if strings.EqualFold(fieldType, MetadataTypeNumber) {
-		if f, err := strconv.ParseFloat(s, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
-			return strconv.FormatFloat(f, 'f', -1, 64)
+		if canonical, ok := canonicalMetadataNumber(s); ok {
+			return canonical
 		}
 	}
 	return strings.ToLower(s)
+}
+
+const (
+	// maxMetadataNumberDigits bounds the digits a numeric metadata literal may
+	// expand to before exact comparison refuses it and falls back to string
+	// comparison. The bound covers ordinary external IDs (19-20 digits) while
+	// preventing huge exponent literals from allocating large integers.
+	maxMetadataNumberDigits   = 128
+	maxMetadataNumberExponent = 128
+	maxMetadataNumberLiteral  = maxMetadataNumberDigits*2 + 16
+	maxMetadataNumberResult   = maxMetadataNumberDigits*3 + 16
+)
+
+// canonicalMetadataNumber renders a finite decimal numeric string in a
+// canonical positional form: no exponent, no leading zeros, no trailing
+// fractional zeros (1, 1.0 and 1e0 all become "1"), while large integers keep
+// every digit exactly. Literals over the digit/exponent budget are rejected so
+// callers can fall back without expanding huge values.
+func canonicalMetadataNumber(s string) (string, bool) {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" || len(trimmed) > maxMetadataNumberLiteral {
+		return "", false
+	}
+	i := 0
+	negative := false
+	if trimmed[i] == '+' || trimmed[i] == '-' {
+		negative = trimmed[i] == '-'
+		i++
+	}
+	digits := make([]byte, 0, len(trimmed))
+	pointPos := -1
+	seenDot := false
+	for i < len(trimmed) {
+		c := trimmed[i]
+		switch {
+		case c == '.':
+			if seenDot {
+				return "", false
+			}
+			seenDot = true
+			pointPos = len(digits)
+			i++
+		case c >= '0' && c <= '9':
+			if len(digits) >= maxMetadataNumberDigits {
+				return "", false
+			}
+			digits = append(digits, c)
+			i++
+		default:
+			goto exponent
+		}
+	}
+exponent:
+	if len(digits) == 0 {
+		return "", false
+	}
+	if pointPos < 0 {
+		pointPos = len(digits)
+	}
+	exp := 0
+	if i < len(trimmed) {
+		if trimmed[i] != 'e' && trimmed[i] != 'E' {
+			return "", false
+		}
+		i++
+		if i >= len(trimmed) {
+			return "", false
+		}
+		expText := trimmed[i:]
+		if expText[0] == '+' || expText[0] == '-' {
+			expText = expText[1:]
+		}
+		if expText == "" {
+			return "", false
+		}
+		for j := 0; j < len(expText); j++ {
+			if expText[j] < '0' || expText[j] > '9' {
+				return "", false
+			}
+		}
+		parsedExp, err := strconv.Atoi(trimmed[i:])
+		if err != nil || parsedExp > maxMetadataNumberExponent || parsedExp < -maxMetadataNumberExponent {
+			return "", false
+		}
+		exp = parsedExp
+	}
+	// Drop leading zeros; pointPos still counts digits before the decimal point.
+	lead := 0
+	for lead < len(digits) && digits[lead] == '0' {
+		lead++
+	}
+	if lead == len(digits) {
+		return "0", true
+	}
+	digits = digits[lead:]
+	pointPos -= lead
+	// Drop trailing zeros; keeping pointPos preserves the value.
+	end := len(digits)
+	for end > 0 && digits[end-1] == '0' {
+		end--
+	}
+	digits = digits[:end]
+	pointPos += exp
+
+	var b strings.Builder
+	if negative {
+		b.WriteByte('-')
+	}
+	if pointPos <= 0 {
+		b.WriteString("0.")
+		b.WriteString(strings.Repeat("0", -pointPos))
+		b.Write(digits)
+	} else if pointPos >= len(digits) {
+		b.Write(digits)
+		b.WriteString(strings.Repeat("0", pointPos-len(digits)))
+	} else {
+		b.Write(digits[:pointPos])
+		b.WriteByte('.')
+		b.Write(digits[pointPos:])
+	}
+	result := b.String()
+	if len(result) > maxMetadataNumberResult {
+		return "", false
+	}
+	return result, true
+}
+
+// metadataNumberOperand is a numeric comparison operand parsed once outside
+// the per-bucket loop. Its rational is built only from the bounded canonical
+// decimal form, never from a raw exponent literal.
+type metadataNumberOperand struct {
+	canonical string
+	rat       *big.Rat
+	ok        bool
+}
+
+func parseMetadataNumberOperand(s string) metadataNumberOperand {
+	canonical, ok := canonicalMetadataNumber(s)
+	if !ok {
+		return metadataNumberOperand{}
+	}
+	rat, ok := new(big.Rat).SetString(canonical)
+	if !ok {
+		return metadataNumberOperand{}
+	}
+	return metadataNumberOperand{canonical: canonical, rat: rat, ok: true}
+}
+
+// compareMetadataNumberValues compares a stored value string against a
+// pre-parsed operand exactly. ok=false means either side is not a bounded
+// finite number and callers should keep their existing string/float fallback.
+func compareMetadataNumberValues(a string, b metadataNumberOperand, operator string) (matched, ok bool) {
+	if !b.ok {
+		return false, false
+	}
+	left := parseMetadataNumberOperand(a)
+	if !left.ok {
+		return false, false
+	}
+	cmp := left.rat.Cmp(b.rat)
+	switch operator {
+	case "=":
+		return cmp == 0, true
+	case "≠":
+		return cmp != 0, true
+	case ">":
+		return cmp > 0, true
+	case "<":
+		return cmp < 0, true
+	case "≥":
+		return cmp >= 0, true
+	case "≤":
+		return cmp <= 0, true
+	}
+	return false, true
 }
 
 func filterSet(v2docs MetaValueDocs, operator string, value interface{}, fieldType string) []string {
@@ -661,18 +840,14 @@ func metaContainsValue(input, needle, fieldType string) bool {
 	return strings.Contains(strings.ToLower(input), strings.ToLower(needle))
 }
 
-// matchValue checks if a single metadata value matches the operator+value.
-func matchValue(input string, operator string, value interface{}, fieldType string) bool {
+// matchValueString checks if a single metadata value matches the operator and
+// pre-rendered value string. The numeric operand is parsed once by the caller.
+func matchValueString(input string, operator string, valStr string, fieldType string, operand metadataNumberOperand) bool {
 	switch operator {
 	case "empty":
 		return input == ""
 	case "not empty":
 		return input != ""
-	}
-
-	valStr := toString(value)
-
-	switch operator {
 	case "contains":
 		return metaContainsValue(input, valStr, fieldType)
 	// "not contains" is handled by filterOut as the complement of
@@ -682,24 +857,26 @@ func matchValue(input string, operator string, value interface{}, fieldType stri
 	case "end with":
 		return strings.HasSuffix(strings.ToLower(input), strings.ToLower(valStr))
 
-		// "in" and "not in" are intentionally omitted from matchValue.
-		// filterOut (line 177) intercepts these operators and delegates
-		// them to filterSet for O(n+m) hash-map-based filtering, so they
-		// never reach this function through normal call paths.
+		// "in" and "not in" are intentionally omitted here.
+		// filterOut intercepts these operators and delegates them to
+		// filterSet for O(n+m) hash-map-based filtering.
 	}
 
 	// Comparison operators: =, ≠, >, <, ≥, ≤
-	return compareValues(input, valStr, operator, fieldType)
+	return compareValues(input, valStr, operator, fieldType, operand)
 }
 
 // compareValues handles numeric/date/string comparison. A declared string
 // field never falls back to numeric parsing: "01" and "1" are different
 // strings. Unknown/list fields keep the historical numeric-first behavior.
-func compareValues(a, b, operator, fieldType string) bool {
+func compareValues(a, b, operator, fieldType string, operand metadataNumberOperand) bool {
 	switch strings.ToLower(fieldType) {
 	case MetadataTypeString:
 		return compareString(strings.ToLower(a), strings.ToLower(b), operator)
 	case MetadataTypeNumber:
+		if matched, ok := compareMetadataNumberValues(a, operand, operator); ok {
+			return matched
+		}
 		af, errA := strconv.ParseFloat(a, 64)
 		bf, errB := strconv.ParseFloat(b, 64)
 		if errA == nil && errB == nil && !math.IsNaN(af) && !math.IsNaN(bf) && !math.IsInf(af, 0) && !math.IsInf(bf, 0) {
@@ -717,7 +894,10 @@ func compareValues(a, b, operator, fieldType string) bool {
 		return compareString(a, b, operator)
 	}
 
-	// Try numeric comparison
+	// Try exact numeric comparison before falling back to float64.
+	if matched, ok := compareMetadataNumberValues(a, operand, operator); ok {
+		return matched
+	}
 	af, errA := strconv.ParseFloat(a, 64)
 	bf, errB := strconv.ParseFloat(b, 64)
 	if errA == nil && errB == nil {
@@ -788,23 +968,14 @@ func toString(v interface{}) string {
 	if v == nil {
 		return ""
 	}
-	switch s := v.(type) {
-	case string:
-		return s
-	case float64:
-		return strconv.FormatFloat(s, 'f', -1, 64)
-	case float32:
-		return strconv.FormatFloat(float64(s), 'f', -1, 32)
-	case int, int8, int16, int32, int64,
+	switch v.(type) {
+	case string, json.Number, bool, float32, float64,
+		int, int8, int16, int32, int64,
 		uint, uint8, uint16, uint32, uint64:
-		// Callers hand over JSON numbers (float64) as well as typed ints from
-		// Go-built conditions; both must compare against flattened "2024".
-		return fmt.Sprint(v)
-	case bool:
-		if s {
-			return "true"
-		}
-		return "false"
+		// Callers hand over JSON numbers (json.Number / float64) as well as
+		// typed ints from Go-built conditions; all must compare against the
+		// flattened string form.
+		return MetadataValueString(v)
 	default:
 		return ""
 	}
@@ -1028,7 +1199,7 @@ func splitCombinedAnyList(items []any) any {
 	out := make([]any, 0, len(items))
 	seen := make(map[string]struct{}, len(items))
 	add := func(v any) {
-		key := fmt.Sprintf("%v", v)
+		key := MetadataValueString(v)
 		if _, ok := seen[key]; ok {
 			return
 		}

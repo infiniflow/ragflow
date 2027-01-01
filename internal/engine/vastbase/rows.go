@@ -22,6 +22,8 @@ import (
 	"encoding/json"
 	"strconv"
 	"strings"
+
+	"ragflow/internal/common"
 )
 
 // queryRows runs a query and shapes each row into a map keyed by column name.
@@ -161,7 +163,13 @@ func decodeColumnValue(kind, column string, value interface{}) interface{} {
 	case jsonTextColumns[column] || strings.HasSuffix(column, "_feas"):
 		if isText && strings.HasPrefix(strings.TrimSpace(text), "{") {
 			var decoded interface{}
-			if err := json.Unmarshal([]byte(text), &decoded); err == nil {
+			var err error
+			if column == "meta_fields" || kind == "metadata" {
+				err = common.UnmarshalJSONWithNumber([]byte(text), &decoded)
+			} else {
+				err = json.Unmarshal([]byte(text), &decoded)
+			}
+			if err == nil {
 				return decoded
 			}
 		}

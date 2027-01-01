@@ -5667,6 +5667,9 @@ func asInt64(v interface{}) (int64, bool) {
 		if n, err := t.Int64(); err == nil {
 			return n, true
 		}
+		if f, err := t.Float64(); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && math.Trunc(f) == f {
+			return int64(f), true
+		}
 	case string:
 		var n int64
 		if _, err := fmt.Sscanf(t, "%d", &n); err == nil {

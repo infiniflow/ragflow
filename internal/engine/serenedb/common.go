@@ -23,6 +23,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"ragflow/internal/common"
 )
 
 var esBoostRe = regexp.MustCompile(`\^[0-9.]+`)
@@ -46,6 +48,8 @@ func escapeLiteral(v interface{}) string {
 		return strconv.FormatInt(val, 10)
 	case float64:
 		return strconv.FormatFloat(val, 'f', -1, 64)
+	case json.Number:
+		return val.String()
 	case string:
 		return "'" + strings.ReplaceAll(val, "'", "''") + "'"
 	case []string, []interface{}, map[string]interface{}:
@@ -304,7 +308,13 @@ func decodeValue(column string, raw interface{}) interface{} {
 	if isJSONColumn(column) {
 		if s, ok := asBytes(); ok {
 			var v interface{}
-			if err := json.Unmarshal([]byte(s), &v); err == nil {
+			var err error
+			if column == "meta_fields" {
+				err = common.UnmarshalJSONWithNumber([]byte(s), &v)
+			} else {
+				err = json.Unmarshal([]byte(s), &v)
+			}
+			if err == nil {
 				return v
 			}
 			return s
