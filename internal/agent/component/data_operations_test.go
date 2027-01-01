@@ -213,6 +213,40 @@ func TestDataOperations_LiteralEval(t *testing.T) {
 	}
 }
 
+// TestDataOperations_LiteralEvalLargeIntegers: integers above 2^53 keep
+// their digits.
+func TestDataOperations_LiteralEvalLargeIntegers(t *testing.T) {
+	c, err := NewDataOperationsComponent(map[string]any{
+		"query":      []string{"cpn_0@items"},
+		"operations": "literal_eval",
+	})
+	if err != nil {
+		t.Fatalf("NewDataOperationsComponent: %v", err)
+	}
+	state := canvas.NewCanvasState("run-bigint", "task-bigint")
+	state.Outputs["cpn_0"] = map[string]any{"items": []any{
+		map[string]any{
+			"code":    "7e4125",
+			"id":      "12345678901234567890",
+			"payload": `{"order_id": 9007199254740993, "ids": [-1234567890123456789], "qty": 3}`,
+		},
+	}}
+	ctx := canvas.WithState(t.Context(), state)
+
+	out, err := c.Invoke(ctx, nil, nil)
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	got, err := json.Marshal(out["result"])
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	want := `[{"code":"7e4125","id":12345678901234567890,"payload":{"ids":[-1234567890123456789],"order_id":9007199254740993,"qty":3}}]`
+	if string(got) != want {
+		t.Errorf("result = %s, want %s", got, want)
+	}
+}
+
 // TestDataOperations_FilterValues: keep dicts that match the rule.
 func TestDataOperations_FilterValues(t *testing.T) {
 	c, _ := NewDataOperationsComponent(map[string]any{
