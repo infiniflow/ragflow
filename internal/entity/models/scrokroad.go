@@ -16,20 +16,31 @@
 
 package models
 
+import "ragflow/internal/common"
+
+// ScrokroadModel uses Scrokroad's OpenAI-compatible API.
 type ScrokroadModel struct {
 	*OpenAIAPICompatibleModel
 }
 
+// NewScrokroadModel creates a Scrokroad driver.
 func NewScrokroadModel(baseURL map[string]string, urlSuffix URLSuffix) *ScrokroadModel {
-	return &ScrokroadModel{
+	model := &ScrokroadModel{
 		OpenAIAPICompatibleModel: NewOpenAIAPICompatibleModel(baseURL, urlSuffix),
 	}
+	// The embedded driver allows blank keys and private hosts for local
+	// servers. Scrokroad is a hosted service that needs a key.
+	model.baseModel.AllowEmptyAPIKey = false
+	model.baseModel.httpClient = common.GetSSRFHTTPClient()
+	return model
 }
 
+// Name returns the driver name.
 func (m *ScrokroadModel) Name() string {
 	return "scrokroad"
 }
 
+// NewInstance returns a driver bound to the given base URL.
 func (m *ScrokroadModel) NewInstance(baseURL map[string]string) ModelDriver {
 	return NewScrokroadModel(baseURL, m.baseModel.URLSuffix)
 }
