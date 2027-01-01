@@ -19,9 +19,10 @@ package vastbase
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"strconv"
 	"strings"
+
+	"ragflow/internal/engine/internal/sqltext"
 )
 
 // queryRows runs a query and shapes each row into a map keyed by column name.
@@ -124,47 +125,36 @@ func decodeLogicalRow(row map[string]interface{}, kind string) map[string]interf
 }
 
 // decodeColumnValue converts one physical column value to its logical form:
-// vector text to float slices, keyword joins back to lists, JSON columns to
-// maps.
+// vector text to float slices, keyword joins back to lists, and JSON text
+// to maps or PDF outlines.
 func decodeColumnValue(kind, column string, value interface{}) interface{} {
-	if value == nil {
-		return nil
+	text, ok := value.(string)
+	if !ok {
+		return value
 	}
-	text, isText := value.(string)
 	switch {
+	case kind == "chunk" && column == "__outline__":
+		return sqltext.DecodeJSON(text, "[")
 	case vectorColumnPattern.MatchString(column):
-		if isText {
-			return parseFloatVectorText(text)
-		}
+		return parseFloatVectorText(text)
 	// Memory keyword-named columns (message_type_kwd, source_id) store plain
 	// scalars — the Python memory connector read them back without the ###
 	// split reserved for chunk keyword lists.
 	case fieldKeyword(column) && kind != "memory":
-		if isText {
-			parts := strings.Split(text, keywordSeparator)
-			keywords := make([]string, 0, len(parts))
-			for _, part := range parts {
-				if part != "" {
-					keywords = append(keywords, part)
-				}
+		parts := strings.Split(text, keywordSeparator)
+		keywords := make([]string, 0, len(parts))
+		for _, part := range parts {
+			if part != "" {
+				keywords = append(keywords, part)
 			}
-			return keywords
 		}
+		return keywords
 	case column == "position_int":
-		if isText {
-			return regroupPositions(parsePgIntArray(text))
-		}
+		return regroupPositions(parsePgIntArray(text))
 	case integerArrayColumns[column]:
-		if isText {
-			return parsePgIntArray(text)
-		}
+		return parsePgIntArray(text)
 	case jsonTextColumns[column] || strings.HasSuffix(column, "_feas"):
-		if isText && strings.HasPrefix(strings.TrimSpace(text), "{") {
-			var decoded interface{}
-			if err := json.Unmarshal([]byte(text), &decoded); err == nil {
-				return decoded
-			}
-		}
+		return sqltext.DecodeJSON(text, "{")
 	}
 	return value
 }
