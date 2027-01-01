@@ -42,12 +42,16 @@ type performRequest func(*http.Request) (*http.Response, error)
 
 // ChunkWalker uses the engine's transport and filter dialect for cursor scans.
 type ChunkWalker struct {
-	Perform         performRequest
-	BuildQuery      func(map[string]any, []string, bool, bool) map[string]any
-	AddVectorFields func(map[string]any, []string)
+	Perform            performRequest
+	BuildQuery         func(map[string]any, []string, bool, bool) map[string]any
+	BuildMetadataQuery func(map[string]any) map[string]any
+	AddVectorFields    func(map[string]any, []string)
 }
 
-var _ types.RowWalker = ChunkWalker{}
+var (
+	_ types.RowWalker         = ChunkWalker{}
+	_ types.MetadataRowWalker = ChunkWalker{}
+)
 
 // Walk reads a filter-only snapshot across pages, even when the logical ID
 // cannot be sorted on.
@@ -61,6 +65,23 @@ func (w ChunkWalker) Walk(ctx context.Context, req *types.SearchRequest, visit f
 	skill, memory := classifyIndexRoles(req.IndexNames)
 	query := w.BuildQuery(req.Filter, req.KbIDs, skill, memory)
 	return w.Scroll(ctx, req.IndexNames, query, req.SelectFields, visit)
+}
+
+// WalkMetadata scrolls through every row of one tenant's document-metadata
+// index, scoped to kbIDs. Scroll avoids the from/size result window that
+// SearchMetadata hits on large stores; a missing index yields an empty walk.
+func (w ChunkWalker) WalkMetadata(ctx context.Context, tenantID string, kbIDs []string, visit func(rows []map[string]any) error) error {
+	if tenantID == "" {
+		return fmt.Errorf("walk metadata: empty tenant id")
+	}
+	if visit == nil {
+		return fmt.Errorf("walk metadata: nil visitor")
+	}
+	var query map[string]any
+	if w.BuildMetadataQuery != nil {
+		query = w.BuildMetadataQuery(map[string]any{"kb_id": kbIDs})
+	}
+	return w.Scroll(ctx, []string{BuildMetadataIndexName(tenantID)}, query, nil, visit)
 }
 
 // Scroll visits one page at a time and clears the last cursor even on failure.

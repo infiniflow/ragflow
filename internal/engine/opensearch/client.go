@@ -48,13 +48,23 @@ type Engine struct {
 	config        *config.OpenSearchConfig
 }
 
+var (
+	_ types.RowWalker         = (*Engine)(nil)
+	_ types.MetadataRowWalker = (*Engine)(nil)
+)
+
 func newEngineWithClient(client *opensearch.Client, apiClient *opensearchapi.Client, cfg *config.OpenSearchConfig) *Engine {
-	return &Engine{
-		ChunkWalker: esoscommon.ChunkWalker{Perform: client.Perform, BuildQuery: buildBoolQueryFromCondition},
-		client:      client,
-		apiClient:   apiClient,
-		config:      cfg,
+	engine := &Engine{
+		client:    client,
+		apiClient: apiClient,
+		config:    cfg,
 	}
+	engine.ChunkWalker = esoscommon.ChunkWalker{
+		Perform:            client.Perform,
+		BuildQuery:         buildBoolQueryFromCondition,
+		BuildMetadataQuery: engine.buildMetadataQueryFromCondition,
+	}
+	return engine
 }
 
 func NewEngine(ctx context.Context, osConfig config.OpenSearchConfig) (*Engine, error) {
