@@ -128,9 +128,13 @@ func NewTTSDispatchFunc(d TTSDispatcher) ModelProviderFunc {
 		if resp == nil || len(resp.Audio) == 0 {
 			return nil, ErrSynthesizeEmpty
 		}
+		mediaType := resp.MediaType
+		if mediaType == "" {
+			mediaType = "audio/mpeg"
+		}
 		return &SynthesizeResponse{
 			Audio:     resp.Audio,
-			MediaType: "audio/mpeg",
+			MediaType: mediaType,
 		}, nil
 	}
 }
