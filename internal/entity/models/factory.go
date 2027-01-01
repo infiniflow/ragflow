@@ -139,6 +139,7 @@ var modelDrivers = map[string]driverConstructor{
 	"new api":          registerDriver(NewNewAPIModel),
 	"hostinger router": registerDriver(NewHostingerRouterModel),
 	"lebrel":           registerDriver(NewLebrelModel),
+	"oaklm":            registerDriver(NewOaklmModel),
 	"wally":            registerDriver(NewWallyModel),
 	"onomeo":           registerDriver(NewOnomeoModel),
 	"synap":            registerDriver(NewSynapModel),
