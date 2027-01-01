@@ -1580,7 +1580,7 @@ Esempio: Virtual Hosted Style`,
       baseUrlTip:
         'Se la tua chiave API è da OpenAI, ignoralo. Qualsiasi altro fornitore intermedio fornirà questo URL base con la chiave API.',
       tongyiBaseUrlTip:
-        'Per utenti cinesi, non è necessario compilare o usare https://dashscope.aliyuncs.com/compatible-mode/v1. Per utenti internazionali, usa https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
+        'Per utenti cinesi, non è necessario compilare o usare https://dashscope.aliyuncs.com. Per utenti internazionali, usa https://dashscope-intl.aliyuncs.com',
       siliconBaseUrlTip:
         'Per utenti cinesi, non è necessario compilare o usare https://api.siliconflow.cn/v1. Per utenti internazionali, usa https://api.siliconflow.com/v1',
       tongyiBaseUrlPlaceholder:

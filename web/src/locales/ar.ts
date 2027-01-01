@@ -1268,7 +1268,7 @@ export default {
       baseUrlTip:
         'إذا كان مفتاح API الخاص بك من OpenAI، فما عليك سوى تجاهله. سيعطي أي مقدمي خدمة وسيطين آخرين عنوان URL الأساسي هذا مع مفتاح واجهة برمجة التطبيقات (API).',
       tongyiBaseUrlTip:
-        'بالنسبة للمستخدمين الصينيين، لا حاجة لملء أو استخدام https://dashscope.aliyuncs.com/compatible-mode/v1. للمستخدمين الدوليين، استخدم https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
+        'بالنسبة للمستخدمين الصينيين، لا حاجة لملء أو استخدام https://dashscope.aliyuncs.com. للمستخدمين الدوليين، استخدم https://dashscope-intl.aliyuncs.com',
       tongyiBaseUrlPlaceholder:
         '(للمستخدمين الدوليين فقط، يرجى الاطلاع على النصيحة)',
       minimaxBaseUrlTip:

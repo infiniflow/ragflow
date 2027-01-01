@@ -2198,7 +2198,7 @@ export default {
       baseUrlTip:
         '如果您的 API 密鑰來自 OpenAI，請忽略它。任何其他中間供应商都會提供帶有 API 密鑰的基本 URL。',
       tongyiBaseUrlTip:
-        '中國用戶無需填寫或使用 https://dashscope.aliyuncs.com/compatible-mode/v1。國際用戶請使用 https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
+        '中國用戶無需填寫或使用 https://dashscope.aliyuncs.com。國際用戶請使用 https://dashscope-intl.aliyuncs.com',
       siliconBaseUrlTip:
         '中國用戶無需填寫或使用 https://api.siliconflow.cn/v1。國際用戶請使用 https://api.siliconflow.com/v1',
       tongyiBaseUrlPlaceholder: '（僅國際用戶，請參閱提示）',

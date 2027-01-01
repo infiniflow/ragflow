@@ -2249,7 +2249,7 @@ export default {
       baseUrlTip:
         'اگر کلید API شما از OpenAI است، این مورد را نادیده بگیرید. سایر ارائه‌دهندگان واسط نشانی پایه را همراه کلید API ارائه می‌کنند.',
       tongyiBaseUrlTip:
-        'کاربران چین نیازی به تکمیل ندارند یا از https://dashscope.aliyuncs.com/compatible-mode/v1 استفاده کنند. کاربران بین‌المللی از https://dashscope-intl.aliyuncs.com/compatible-mode/v1 استفاده کنند.',
+        'کاربران چین نیازی به تکمیل ندارند یا از https://dashscope.aliyuncs.com استفاده کنند. کاربران بین‌المللی از https://dashscope-intl.aliyuncs.com استفاده کنند.',
       siliconBaseUrlTip:
         'کاربران چین نیازی به تکمیل ندارند یا از https://api.siliconflow.cn/v1 استفاده کنند. کاربران بین‌المللی از https://api.siliconflow.com/v1 استفاده کنند.',
       tongyiBaseUrlPlaceholder:

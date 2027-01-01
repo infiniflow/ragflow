@@ -2009,7 +2009,7 @@ export default {
       baseUrlTip:
         'Agar API Key’ingiz OpenAI’dan bo‘lsa, shunchaki e’tiborsiz qoldiring. Boshqa oraliq provayderlar bu Base URL’ni API Key bilan birga beradi.',
       tongyiBaseUrlTip:
-        'Xitoy foydalanuvchilari uchun to‘ldirish shart emas yoki https://dashscope.aliyuncs.com/compatible-mode/v1 ishlatiladi. Xalqaro foydalanuvchilar uchun https://dashscope-intl.aliyuncs.com/compatible-mode/v1 ishlatiladi',
+        'Xitoy foydalanuvchilari uchun to‘ldirish shart emas yoki https://dashscope.aliyuncs.com ishlatiladi. Xalqaro foydalanuvchilar uchun https://dashscope-intl.aliyuncs.com ishlatiladi',
       siliconBaseUrlTip:
         'Xitoy foydalanuvchilari uchun to‘ldirish shart emas yoki https://api.siliconflow.cn/v1 ishlatiladi. Xalqaro foydalanuvchilar uchun https://api.siliconflow.com/v1 ishlatiladi',
       tongyiBaseUrlPlaceholder:

@@ -1276,7 +1276,7 @@ export default {
       baseUrlTip:
         'Если ваш API ключ от OpenAI, просто проигнорируйте это. Любые другие промежуточные провайдеры дадут этот базовый url вместе с API ключом.',
       tongyiBaseUrlTip:
-        'Для китайских пользователей не нужно заполнять или используйте https://dashscope.aliyuncs.com/compatible-mode/v1. Для международных пользователей используйте https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
+        'Для китайских пользователей не нужно заполнять или используйте https://dashscope.aliyuncs.com. Для международных пользователей используйте https://dashscope-intl.aliyuncs.com',
       siliconBaseUrlTip:
         'Для китайских пользователей не нужно заполнять или используйте https://api.siliconflow.cn/v1. Для международных пользователей используйте https://api.siliconflow.com/v1',
       tongyiBaseUrlPlaceholder:

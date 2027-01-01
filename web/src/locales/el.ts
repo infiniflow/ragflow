@@ -2664,7 +2664,7 @@ export default {
       baseUrlTip:
         'Εάν το API Key σας είναι από το OpenAI, απλώς αγνοήστε το. Κάθε άλλος ενδιάμεσος πάροχος θα δώσει αυτό το Base URL μαζί με το API Key.',
       tongyiBaseUrlTip:
-        'Για Κινέζους χρήστες, δεν χρειάζεται συμπλήρωση ή χρήση του https://dashscope.aliyuncs.com/compatible-mode/v1. Για διεθνείς χρήστες, χρησιμοποιήστε το https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
+        'Για Κινέζους χρήστες, δεν χρειάζεται συμπλήρωση ή χρήση του https://dashscope.aliyuncs.com. Για διεθνείς χρήστες, χρησιμοποιήστε το https://dashscope-intl.aliyuncs.com',
       siliconBaseUrlTip:
         'Για Κινέζους χρήστες, δεν χρειάζεται συμπλήρωση ή χρήση του https://api.siliconflow.cn/v1. Για διεθνείς χρήστες, χρησιμοποιήστε το https://api.siliconflow.com/v1',
       tongyiBaseUrlPlaceholder:

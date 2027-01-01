@@ -2238,7 +2238,8 @@ Bu otomatik etiketleme özelliği, mevcut datasete alanına özgü bilgi katman�
       hideModels: 'Modelleri gizle',
       baseUrl: 'Temel URL',
       baseUrlTip: "API anahtarınız OpenAI'dandaysa, bunu yoksayabilirsiniz.",
-      tongyiBaseUrlTip: 'Çin kullanıcıları için doldurmanıza gerek yok.',
+      tongyiBaseUrlTip:
+        'Çin kullanıcılarının doldurması gerekmez veya https://dashscope.aliyuncs.com kullanabilirler. Uluslararası kullanıcılar https://dashscope-intl.aliyuncs.com kullanmalıdır',
       siliconBaseUrlTip: 'Çin kullanıcıları için doldurmanıza gerek yok.',
       tongyiBaseUrlPlaceholder: '(Yalnızca uluslararası kullanıcılar için)',
       minimaxBaseUrlTip:

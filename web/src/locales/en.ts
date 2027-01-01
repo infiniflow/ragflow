@@ -2683,7 +2683,7 @@ Example: Virtual Hosted Style`,
       baseUrlTip:
         'If your API Key is from OpenAI, just ignore it. Any other intermediate providers will give this Base URL with the API Key.',
       tongyiBaseUrlTip:
-        'For Chinese users, no need to fill in or use https://dashscope.aliyuncs.com/compatible-mode/v1. For international users, use https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
+        'For Chinese users, no need to fill in or use https://dashscope.aliyuncs.com. For international users, use https://dashscope-intl.aliyuncs.com',
       siliconBaseUrlTip:
         'For Chinese users, no need to fill in or use https://api.siliconflow.cn/v1. For international users, use https://api.siliconflow.com/v1',
       tongyiBaseUrlPlaceholder: '(International users only, please see tip)',
