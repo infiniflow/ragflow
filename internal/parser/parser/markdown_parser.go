@@ -57,7 +57,7 @@ const dataURIPrefix = "data:image/"
 const GoMarkdown = "go_markdown"
 
 // MarkdownImageTextKey holds the text before and after the image carried by
-// a Standard paragraph. Its regular text field still includes the alt text.
+// a Standard block. Its regular text field still includes the alt text.
 const MarkdownImageTextKey = "_markdown_image_text"
 
 type MarkdownParser struct {
@@ -632,7 +632,10 @@ func walkMarkdownBlocksWithImages(ctx context.Context, doc ast.Node, out *[]map[
 			walkHTMLBlocksWithState(tableDoc, out, htmlState)
 			continue
 		case *ast.Heading:
-			txt = headingText(n)
+			if inlineImages && appendMarkdownInlineImages(n, out, htmlState, markdownHeadingPrefix(n), "heading") {
+				continue
+			}
+			txt = strings.TrimSpace(markdownHeadingPrefix(n) + leafText(n))
 			layout = "heading"
 			docTypeKwd = "text"
 		case *ast.Paragraph:
@@ -712,9 +715,7 @@ func walkMarkdownBlocksWithImages(ctx context.Context, doc ast.Node, out *[]map[
 		if layout != "" {
 			item["layout"] = layout
 		}
-		if nHeading, ok := child.(*ast.Heading); ok && nHeading.Level > 0 {
-			item["heading_level"] = nHeading.Level
-		}
+		setMarkdownHeadingLevel(item, child)
 
 		// Resolve Markdown images from the AST node of THIS block only, so
 		// the image payload (and doc_type_kwd:"image") is attached to the
@@ -762,20 +763,17 @@ func setMarkdownBlockImage(item map[string]any, n ast.Node, ref *entity.MediaRef
 	if ref.Format != "markdown" {
 		return
 	}
-	switch n.(type) {
-	case *ast.Paragraph, *ast.BlockQuote:
-		// Standard resolves only the first image. Preserve its position
-		// without fetching the source again or matching on repeated alt text.
-		first := -1
-		body := markdownImageText(n, func(img *ast.Image, offset int) bool {
-			if first < 0 {
-				first = offset
-			}
-			return !shouldPreserveImageReference(string(img.Destination))
-		})
-		if first >= 0 && strings.TrimSpace(body) != "" {
-			item[MarkdownImageTextKey] = []string{body[:first], body[first:]}
+	// Standard resolves only the first image. Preserve its position
+	// without fetching the source again or matching on repeated alt text.
+	first := -1
+	body := markdownImageText(n, func(img *ast.Image, offset int) bool {
+		if first < 0 {
+			first = offset
 		}
+		return !shouldPreserveImageReference(string(img.Destination))
+	})
+	if first >= 0 && strings.TrimSpace(body) != "" {
+		item[MarkdownImageTextKey] = []string{markdownHeadingPrefix(n) + body[:first], body[first:]}
 	}
 }
 
@@ -844,6 +842,7 @@ func appendMarkdownInlineImages(n ast.Node, out *[]map[string]any, state *htmlWa
 	body := strings.TrimSpace(raw)
 	if body != "" {
 		appendHTMLTextItem(out, prefix+body, layout, false)
+		setMarkdownHeadingLevel((*out)[len(*out)-1], n)
 		start := strings.Index(raw, body)
 		cursor, offset := start, utf8.RuneCountInString(prefix)
 		for i, pos := range offsets {
@@ -963,19 +962,19 @@ func resolveImageURL(ctx context.Context, imageURL string, budget *media.Budget)
 	return encoded, raw, false, true
 }
 
-// headingText returns a canonical ATX heading (marker plus inline text).
-// Keeping the marker in the parser payload preserves the Markdown structure
-// for GeneralChunker and downstream LLM prompts; layout alone does not carry
-// the heading level.
-func headingText(h *ast.Heading) string {
-	text := leafText(h)
-	if h.Level <= 0 {
-		return text
+// Keep the ATX marker for GeneralChunker and include it when measuring
+// inline positions in headings.
+func markdownHeadingPrefix(n ast.Node) string {
+	if h, ok := n.(*ast.Heading); ok && h.Level > 0 {
+		return strings.Repeat("#", h.Level) + " "
 	}
-	if text == "" {
-		return strings.Repeat("#", h.Level)
+	return ""
+}
+
+func setMarkdownHeadingLevel(item map[string]any, n ast.Node) {
+	if h, ok := n.(*ast.Heading); ok && h.Level > 0 {
+		item["heading_level"] = h.Level
 	}
-	return strings.Repeat("#", h.Level) + " " + text
 }
 
 // leafText mirrors gomarkdown's leaf walker: walks every descendant

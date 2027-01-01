@@ -52,6 +52,30 @@ func markdownQARows(t *testing.T, mode, source string) []map[string]any {
 	return outputChunks(t, out)
 }
 
+func checkMarkdownQAPair(t *testing.T, mode, source, want string, offset int) {
+	t.Helper()
+	rows := markdownQARows(t, mode, source)
+	if len(rows) != 1 || rows[0]["text"] != want {
+		t.Fatalf("want one pair %q, got %v", want, rows)
+	}
+	figs, _ := rows[0][schema.ChunkFiguresKey].([]schema.ChunkFigure)
+	if offset < 0 {
+		if rows[0]["media_ref"] != nil || len(figs) != 0 {
+			t.Errorf("unexpected media on plain text: %v", rows)
+		}
+		return
+	}
+	if mode == schema.ImageStandard {
+		if rows[0]["media_ref"] == nil {
+			t.Error("lost Markdown media")
+		}
+		return
+	}
+	if len(figs) != 1 || figs[0].Offset != offset || figs[0].Source.Text != "diagram" {
+		t.Errorf("expected one diagram at %d, got %+v", offset, figs)
+	}
+}
+
 func TestQAChunkerMarkdownImageParagraphs(t *testing.T) {
 	const image = "![diagram](data:image/png;base64," + pngBase64 + ")"
 	for _, mode := range []string{schema.ImageStandard, schema.ImageReferences} {
@@ -66,23 +90,7 @@ func TestQAChunkerMarkdownImageParagraphs(t *testing.T) {
 			{"question label only", "Q: " + image + "\nLook\nA: Yes", "Question: Look\tAnswer: Yes", len("Question: ")},
 		} {
 			t.Run(mode+"/"+tc.name, func(t *testing.T) {
-				rows := markdownQARows(t, mode, tc.source)
-				if len(rows) != 1 || rows[0]["text"] != tc.want {
-					t.Fatalf("want one pair %q, got %v", tc.want, rows)
-				}
-				if mode == schema.ImageStandard {
-					if rows[0]["media_ref"] == nil {
-						t.Error("lost Markdown media")
-					}
-					return
-				}
-				figs, _ := rows[0][schema.ChunkFiguresKey].([]schema.ChunkFigure)
-				if len(figs) != 1 || figs[0].Source.Text != "diagram" {
-					t.Fatalf("expected one diagram, got %+v", figs)
-				}
-				if figs[0].Offset != tc.offset {
-					t.Errorf("diagram at %d, want %d", figs[0].Offset, tc.offset)
-				}
+				checkMarkdownQAPair(t, mode, tc.source, tc.want, tc.offset)
 			})
 		}
 	}
@@ -104,12 +112,36 @@ func TestQAChunkerMarkdownSharedParagraph(t *testing.T) {
 	}
 }
 
-func TestQAChunkerMarkdownFigureCaption(t *testing.T) {
-	const source = "Q: Look\n\n![Q: caption](data:image/png;base64," + pngBase64 + ")\n\nA: Yes"
+func TestQAChunkerMarkdownHeadings(t *testing.T) {
+	const image = "![diagram](data:image/png;base64," + pngBase64 + ")"
+	const question = "Question: What is shown?"
+	const pair = question + "\tAnswer: A circuit."
 	for _, mode := range []string{schema.ImageStandard, schema.ImageReferences} {
-		rows := markdownQARows(t, mode, source)
-		if len(rows) != 1 || rows[0]["text"] != "Question: Look\tAnswer: Yes" {
-			t.Errorf("%s: a standalone caption changed the pair: %v", mode, rows)
+		for _, tc := range []struct {
+			name, source, want string
+			offset             int
+		}{
+			{"plain", "# Q: What is shown?\n\nA: A circuit.", pair, -1},
+			{"question", "# Q: What is shown? " + image + "\n\nA: A circuit.", pair, len(question)},
+			{"answer", "Q: What is shown?\n\n## A: A circuit. " + image, pair, len(pair)},
+			{"inline", "### Q: What " + image + "is shown?\n\nA: A circuit.", pair, len("Question: What ")},
+			{"continuation", "Q: What is shown?\n\n## Detail " + image + "\n\nA: A circuit.", question + "\n## Detail\tAnswer: A circuit.", len(question + "\n## Detail")},
+		} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				checkMarkdownQAPair(t, mode, tc.source, tc.want, tc.offset)
+			})
+		}
+	}
+}
+
+func TestQAChunkerMarkdownFigureCaption(t *testing.T) {
+	const image = "![Q: caption](data:image/png;base64," + pngBase64 + ")"
+	for _, mode := range []string{schema.ImageStandard, schema.ImageReferences} {
+		for _, caption := range []string{image, "# " + image} {
+			rows := markdownQARows(t, mode, "Q: Look\n\n"+caption+"\n\nA: Yes")
+			if len(rows) != 1 || rows[0]["text"] != "Question: Look\tAnswer: Yes" {
+				t.Errorf("%s: a standalone caption changed the pair: %v", mode, rows)
+			}
 		}
 	}
 }

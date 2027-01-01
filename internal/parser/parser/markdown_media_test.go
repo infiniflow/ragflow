@@ -731,6 +731,7 @@ func TestMarkdownInlineImageContainers(t *testing.T) {
 	}{
 		{"- Alpha " + img + " Beta " + img + " Gamma", "- Alpha  Beta  Gamma", 8},
 		{"> Alpha " + img + " Beta " + img + " Gamma", "Alpha  Beta  Gamma", 6},
+		{"## Alpha " + img + " Beta " + img + " Gamma", "## Alpha  Beta  Gamma", 9},
 		{"Before [" + img + "](manual.pdf) after " + img, "Before [D](manual.pdf) after", 8},
 	} {
 		ctx, _ := recordingMediaContext()
@@ -742,6 +743,9 @@ func TestMarkdownInlineImageContainers(t *testing.T) {
 		}
 		if got, ok := numericItemInt(items[1]["text_offset"]); !ok || got != tc.first {
 			t.Errorf("offset=%v in %v", got, tc.body)
+		}
+		if strings.HasPrefix(tc.source, "## ") && (items[0]["layout"] != "heading" || items[0]["heading_level"] != 2) {
+			t.Errorf("lost heading metadata: %v", items[0])
 		}
 	}
 }

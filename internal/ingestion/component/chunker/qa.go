@@ -740,7 +740,7 @@ var (
 	qaAnswerLabelRe   = regexp.MustCompile(`(?i)^\s*(?:回答|答案|答|answer|a)\s*[:：]\s*`)
 )
 
-// Standard Markdown can carry the entire paragraph on an image item.
+// Standard Markdown can carry the entire block on an image item.
 // Keep its prose and the line containing the image. A standalone figure
 // carries only a caption, which must not start or continue a pair.
 func qaLabelledText(item schema.ChunkDoc) (text string, imageLine int) {
@@ -752,6 +752,18 @@ func qaLabelledText(item schema.ChunkDoc) (text string, imageLine int) {
 		return "", -1
 	}
 	return parts[0] + parts[1], strings.Count(parts[0], "\n")
+}
+
+// Strip a heading marker only for a labelled line. Keep the raw line for
+// measuring figure offsets and preserve unlabelled continuation headings.
+func qaLabelledLine(raw, layout string) string {
+	if isHeadingLayout(layout) {
+		content := markdownHeadingContent(raw)
+		if qaQuestionLabelRe.MatchString(content) || qaAnswerLabelRe.MatchString(content) {
+			return content
+		}
+	}
+	return strings.TrimSpace(raw)
 }
 
 // hasLabelledQABlocks reports whether the items hold both a
@@ -769,7 +781,7 @@ func hasLabelledQABlocks(items []schema.ChunkDoc) bool {
 			return false
 		}
 		for _, line := range strings.Split(txt, "\n") {
-			line = strings.TrimSpace(line)
+			line = qaLabelledLine(line, item.Layout)
 			if qaQuestionLabelRe.MatchString(line) {
 				question = true
 			} else if qaAnswerLabelRe.MatchString(line) {
@@ -863,7 +875,7 @@ func extractQALabelledBlocks(items []schema.ChunkDoc) []qaPair {
 		lines := strings.Split(txt, "\n")
 		inline := qaInlineLines(lines, item.Figures)
 		for n, raw := range lines {
-			line := strings.TrimSpace(raw)
+			line := qaLabelledLine(raw, item.Layout)
 			if line == "" && len(inline[n]) == 0 && n != imageLine {
 				continue
 			}
