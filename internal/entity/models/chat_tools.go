@@ -35,6 +35,29 @@ func WithToolProgress(ctx context.Context, report func(id, name, status string, 
 	return context.WithValue(ctx, toolProgressKey{}, report)
 }
 
+// warnIfTruncated logs a warning when a model reply was cut off at
+// max_tokens (finish_reason "length"). Truncated replies used to be
+// indistinguishable from complete ones because no driver surfaced the
+// stop reason (#23050 item 1); the tool loops are where answers are
+// finalized, so this is the natural detection point. The answer itself
+// is unchanged — detection, not correction, is the goal here.
+func warnIfTruncated(ctx context.Context, finishReason *string, streamFinishReason string) {
+	fr := ""
+	if finishReason != nil {
+		fr = *finishReason
+	} else {
+		fr = streamFinishReason
+	}
+	if fr != "length" {
+		return
+	}
+	if ctx != nil {
+		common.WarnCtx(ctx, "model reply truncated at max_tokens (finish_reason=length); the answer may be incomplete")
+		return
+	}
+	common.Warn("model reply truncated at max_tokens (finish_reason=length); the answer may be incomplete")
+}
+
 // recordCallUsage feeds ONE chat call's token split to the context-level run sink (if
 // installed). The caller passes the numbers it already holds: the ChatModel is shared
 // by every call on it, so a per-call field would let a concurrent call's tokens be
@@ -175,6 +198,7 @@ func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsLis
 			if resp.Usage == nil || resp.Usage.TotalTokens == 0 {
 				totalTokens += tokenizer.NumTokensFromString(answer)
 			}
+			warnIfTruncated(ctx, resp.FinishReason, "")
 			return answer, totalTokens, nil
 		}
 
@@ -221,6 +245,7 @@ func runToolLoop(ctx context.Context, cm *ChatModel, history []Message, toolsLis
 	if resp.Usage == nil || resp.Usage.TotalTokens == 0 {
 		totalTokens += tokenizer.NumTokensFromString(*resp.Answer)
 	}
+	warnIfTruncated(ctx, resp.FinishReason, "")
 	return *resp.Answer, totalTokens, nil
 }
 
@@ -322,6 +347,8 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 		cfg.ToolCallsResult = &tcs
 		var roundUsage TokenUsage
 		cfg.UsageResult = &roundUsage
+		var roundFinishReason string
+		cfg.FinishReasonResult = &roundFinishReason
 
 		reasoningStarted := false
 		var answer string
@@ -382,6 +409,11 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 		}
 
 		if answer != "" && len(toolCalls) == 0 {
+			// This round's streamed answer is the final one; warn here, not on
+			// every round, so a mid-loop round that ended at max_tokens but
+			// still emitted tool calls (the loop continues) does not claim the
+			// final answer may be incomplete. Mirrors the non-streaming loop.
+			warnIfTruncated(ctx, nil, roundFinishReason)
 			return totalTokens, nil
 		}
 		if len(toolCalls) == 0 {
@@ -425,6 +457,8 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 	cfg.Stream = boolPtr(true)
 	var exceedUsage TokenUsage
 	cfg.UsageResult = &exceedUsage
+	var exceedFinishReason string
+	cfg.FinishReasonResult = &exceedFinishReason
 	var exceedTokens int
 	reasoningStarted := false
 	pendingThinkClose := false
@@ -461,6 +495,11 @@ func runStreamToolLoop(ctx context.Context, cm *ChatModel, history []Message, to
 		}
 	}
 	commitRound(&cfg, exceedTokens)
+	if err == nil {
+		// Only a successfully delivered final answer can be described as
+		// truncated; a failed attempt may be retried by the caller.
+		warnIfTruncated(ctx, nil, exceedFinishReason)
+	}
 	return totalTokens, err
 }
 
