@@ -84,9 +84,11 @@ describe('EmbedDialog widget settings persistence', () => {
 
     let messageHandler: ((event: MessageEvent) => void) | undefined;
     const mockWindow = {
-      addEventListener: jest.fn((event: string, handler: (event: MessageEvent) => void) => {
-        if (event === 'message') messageHandler = handler;
-      }),
+      addEventListener: jest.fn(
+        (event: string, handler: (event: MessageEvent) => void) => {
+          if (event === 'message') messageHandler = handler;
+        },
+      ),
     };
     const mockIframe = { style: { cssText: '' } };
     const mockDocument = {
