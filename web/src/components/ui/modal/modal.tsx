@@ -15,6 +15,7 @@
  */
 
 // src/components/ui/modal.tsx
+import { PersianDirectionProvider } from '@/components/persian-direction-provider';
 import { cn } from '@/lib/utils';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { AlertCircle, CheckCircle, Info, Loader, X } from 'lucide-react';
@@ -326,19 +327,21 @@ const createStaticModal = (type: ModalProps['type']) => {
     };
 
     root.render(
-      <Modal
-        {...props}
-        open={true}
-        type={type}
-        onOk={handleOk}
-        onCancel={handleCancel}
-        onOpenChange={(open) => {
-          if (!open) {
-            handleCancel();
-          }
-        }}
-        maskClosable={false}
-      />,
+      <PersianDirectionProvider>
+        <Modal
+          {...props}
+          open={true}
+          type={type}
+          onOk={handleOk}
+          onCancel={handleCancel}
+          onOpenChange={(open) => {
+            if (!open) {
+              handleCancel();
+            }
+          }}
+          maskClosable={false}
+        />
+      </PersianDirectionProvider>,
     );
   };
 };

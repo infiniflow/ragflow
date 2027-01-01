@@ -1,0 +1,6 @@
+/* Radix portals carry their own direction, which may override the page. */
+[data-radix-menu-content]
+  [role='menuitem'][aria-haspopup='menu']:dir(rtl)
+  > svg.lucide-chevron-right:last-child {
+  transform: rotate(180deg);
+}
