@@ -31,7 +31,10 @@ import (
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
 )
 
-const wikiMapActiveStateSchemaVersion = "topic-path-v2"
+const (
+	wikiMapActiveStateSchemaVersion = "topic-path-v2"
+	wikiMapLLMFingerprintVersion    = "chat-settings-v1"
+)
 
 type wikiMapChunkVersion struct {
 	index       int
@@ -48,9 +51,15 @@ func (p *wikiPipeline) runVersionedMap() error {
 	if err != nil {
 		return err
 	}
-	llmFingerprint := wikiMapHash(p.llmID)
+	llmFingerprint, err := p.wikiMapLLMFingerprint()
+	if err != nil {
+		return err
+	}
+	// Active state tracks the last committed configuration, not a historical
+	// MAP version. Keep the existing template/model scope so switching settings
+	// back still compares against the most recently committed plan.
 	p.activeStateKey = wikiMapHash(strings.Join([]string{
-		p.tenantID, p.datasetID, p.docID, templateFingerprint, llmFingerprint,
+		p.tenantID, p.datasetID, p.docID, templateFingerprint, wikiMapHash(p.llmID),
 		wikiMapActiveStateSchemaVersion, "active",
 	}, "\x00"))
 	p.previousActiveState = wikiMapActiveSnapshot{Chunks: map[string]wikiMapActiveChunk{}}
@@ -236,6 +245,33 @@ func (p *wikiPipeline) runVersionedMap() error {
 
 func wikiExtractHasContent(extract wikiExtract) bool {
 	return len(extract.Entities) > 0 || len(extract.Concepts) > 0 || len(extract.Claims) > 0 || len(extract.Relations) > 0 || len(extract.Topics) > 0
+}
+
+// wikiMapLLMFingerprint includes the explicit compiler settings that alter
+// MAP model requests. The versioned MAP cache sits above the raw LLM response
+// cache, so it must not replay results generated with different settings.
+func (p *wikiPipeline) wikiMapLLMFingerprint() (string, error) {
+	settings := p.param.ChatSettings
+	if !settings.ThinkingSet {
+		// WithChatSettings ignores Thinking unless ThinkingSet is true.
+		settings.Thinking = nil
+	}
+	// Legacy MAP rows did not distinguish generation settings, so even when
+	// no overrides are configured, their provenance is ambiguous. Version all
+	// new immutable cache keys while retaining active-state comparison.
+	payload, err := json.Marshal(struct {
+		Version  string              `json:"version"`
+		LLMID    string              `json:"llm_id"`
+		Settings common.ChatSettings `json:"chat_settings"`
+	}{
+		Version:  wikiMapLLMFingerprintVersion,
+		LLMID:    p.llmID,
+		Settings: settings,
+	})
+	if err != nil {
+		return "", fmt.Errorf("wiki: fingerprint MAP model settings: %w", err)
+	}
+	return wikiMapHash(string(payload)), nil
 }
 
 func (p *wikiPipeline) wikiMapTemplateFingerprint() (string, error) {
