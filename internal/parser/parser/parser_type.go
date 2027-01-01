@@ -58,7 +58,7 @@ func selectParser(fileType utility.FileType, data []byte, textOnly bool) (ParseR
 	return p, fileType, nil
 }
 
-// newParser checks parserFactories before its built-in file type switch.
+// newParser checks parserFactories before builtinParserFactories.
 var parserFactories = map[utility.FileType]func(textOnly bool) (ParseResultProducer, error){}
 
 // parseMethodFactories holds parser overrides keyed by file type and method.
@@ -114,46 +114,51 @@ func RegisterParserFactory(ft utility.FileType, factory func(textOnly bool) (Par
 	parserFactories[ft] = factory
 }
 
-// newParser owns the format routes for both ingestion and text extraction.
-func newParser(fileType utility.FileType, textOnly bool) (ParseResultProducer, error) {
-	if factory, ok := parserFactories[fileType]; ok {
-		return factory(textOnly)
-	}
-	switch fileType {
-	case utility.FileTypePPTX:
+// builtinParserFactories holds the community parser for each file type.
+var builtinParserFactories = map[utility.FileType]func(textOnly bool) (ParseResultProducer, error){
+	utility.FileTypePPTX: func(textOnly bool) (ParseResultProducer, error) {
 		p := NewPPTXParser()
 		p.textOnly = textOnly
 		return p, nil
-	case utility.FileTypePPT:
+	},
+	utility.FileTypePPT: func(textOnly bool) (ParseResultProducer, error) {
 		p := NewPPTParser()
 		p.pptx.textOnly = textOnly
 		return p, nil
-	case utility.FileTypeXLSX:
+	},
+	utility.FileTypeXLSX: func(textOnly bool) (ParseResultProducer, error) {
 		p, err := NewXLSXParser("")
 		if err != nil {
 			return nil, err
 		}
 		p.textOnly = textOnly
 		return p, nil
-	case utility.FileTypeXLS:
+	},
+	utility.FileTypeXLS: func(_ bool) (ParseResultProducer, error) {
 		return NewXLSParser("")
-	case utility.FileTypeCSV:
+	},
+	utility.FileTypeCSV: func(_ bool) (ParseResultProducer, error) {
 		return NewCSVParser(), nil
-	case utility.FileTypeDOCX:
+	},
+	utility.FileTypeDOCX: func(textOnly bool) (ParseResultProducer, error) {
 		p := NewDOCXParser()
 		p.textOnly = textOnly
 		return p, nil
-	case utility.FileTypeDOC:
+	},
+	utility.FileTypeDOC: func(textOnly bool) (ParseResultProducer, error) {
 		p := NewDOCParser()
 		p.textOnly = textOnly
 		return p, nil
-	case utility.FileTypePDF:
+	},
+	utility.FileTypePDF: func(_ bool) (ParseResultProducer, error) {
 		return NewPDFParser(), nil
-	case utility.FileTypeHTML:
+	},
+	utility.FileTypeHTML: func(textOnly bool) (ParseResultProducer, error) {
 		p := NewHTMLParser()
 		p.textOnly = textOnly
 		return p, nil
-	case utility.FileTypeMarkdown:
+	},
+	utility.FileTypeMarkdown: func(textOnly bool) (ParseResultProducer, error) {
 		p, err := NewMarkdownParser(GoMarkdown)
 		if err != nil {
 			return nil, err
@@ -162,21 +167,39 @@ func newParser(fileType utility.FileType, textOnly bool) (ParseResultProducer, e
 		p.mediaRefs = !textOnly
 		p.keepFrontMatter = true
 		return p, nil
-	case utility.FileTypeTXT:
+	},
+	utility.FileTypeTXT: func(_ bool) (ParseResultProducer, error) {
 		return NewTextParser(), nil
-	case utility.FileTypeEPUB:
+	},
+	utility.FileTypeEPUB: func(textOnly bool) (ParseResultProducer, error) {
 		p := NewEPUBParser()
 		p.textOnly = textOnly
 		return p, nil
-	case utility.FileTypeJSON:
+	},
+	utility.FileTypeJSON: func(_ bool) (ParseResultProducer, error) {
 		return NewJSONParser(), nil
-	case utility.FileTypeEMAIL:
+	},
+	utility.FileTypeXML: func(_ bool) (ParseResultProducer, error) {
+		return NewXMLParser(), nil
+	},
+	utility.FileTypeEMAIL: func(_ bool) (ParseResultProducer, error) {
 		return NewEmailParser(), nil
-	case utility.FileTypeVISUAL:
+	},
+	utility.FileTypeVISUAL: func(_ bool) (ParseResultProducer, error) {
 		return NewPictureParser(), nil
-	case utility.FileTypeAURAL:
+	},
+	utility.FileTypeAURAL: func(_ bool) (ParseResultProducer, error) {
 		return NewAudioParser(), nil
-	default:
-		return nil, fmt.Errorf("unsupported file type: %s", fileType)
+	},
+}
+
+// newParser owns the format routes for both ingestion and text extraction.
+func newParser(fileType utility.FileType, textOnly bool) (ParseResultProducer, error) {
+	if factory, ok := parserFactories[fileType]; ok {
+		return factory(textOnly)
 	}
+	if factory, ok := builtinParserFactories[fileType]; ok {
+		return factory(textOnly)
+	}
+	return nil, fmt.Errorf("unsupported file type: %s", fileType)
 }

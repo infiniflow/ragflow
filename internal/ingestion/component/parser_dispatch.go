@@ -53,7 +53,7 @@ func resolveParserFamily(fileType utility.FileType) string {
 		return "spreadsheet"
 	case utility.FileTypeMarkdown:
 		return "markdown"
-	case utility.FileTypeTXT:
+	case utility.FileTypeTXT, utility.FileTypeXML:
 		return "text&code"
 	case utility.FileTypeVISUAL:
 		return "image"
@@ -286,40 +286,35 @@ func fileTypeFromInputs(inputs map[string]any) utility.FileType {
 	return utility.FileTypeOTHER
 }
 
+// familyFileTypes maps a setup family hint to its parser type.
+var familyFileTypes = map[string]utility.FileType{
+	"pdf":         utility.FileTypePDF,
+	"doc":         utility.FileTypeDOC,
+	"docx":        utility.FileTypeDOCX,
+	"slides":      utility.FileTypePPTX,
+	"pages":       utility.FileTypePPTX,
+	"spreadsheet": utility.FileTypeXLSX,
+	"csv":         utility.FileTypeCSV,
+	"html":        utility.FileTypeHTML,
+	"markdown":    utility.FileTypeMarkdown,
+	"text&code":   utility.FileTypeTXT,
+	"epub":        utility.FileTypeEPUB,
+	"json":        utility.FileTypeJSON,
+	"xml":         utility.FileTypeXML,
+	"video":       utility.FileTypeVIDEO,
+	"email":       utility.FileTypeEMAIL,
+	"audio":       utility.FileTypeAURAL,
+	"aural":       utility.FileTypeAURAL,
+	"picture":     utility.FileTypeVISUAL,
+	"image":       utility.FileTypeVISUAL,
+	"visual":      utility.FileTypeVISUAL,
+}
+
 // familyToExt maps a setup family hint to its parser type. Unknown hints
 // return FileTypeOTHER.
 func familyToExt(family string) utility.FileType {
-	switch family {
-	case "pdf":
-		return utility.FileTypePDF
-	case "doc":
-		return utility.FileTypeDOC
-	case "docx":
-		return utility.FileTypeDOCX
-	case "slides", "pages":
-		return utility.FileTypePPTX
-	case "spreadsheet":
-		return utility.FileTypeXLSX
-	case "csv":
-		return utility.FileTypeCSV
-	case "html":
-		return utility.FileTypeHTML
-	case "markdown":
-		return utility.FileTypeMarkdown
-	case "text&code":
-		return utility.FileTypeTXT
-	case "epub":
-		return utility.FileTypeEPUB
-	case "json":
-		return utility.FileTypeJSON
-	case "video":
-		return utility.FileTypeVIDEO
-	case "email":
-		return utility.FileTypeEMAIL
-	case "audio", "aural":
-		return utility.FileTypeAURAL
-	case "picture", "image", "visual":
-		return utility.FileTypeVISUAL
+	if ft, ok := familyFileTypes[family]; ok {
+		return ft
 	}
 	return utility.FileTypeOTHER
 }

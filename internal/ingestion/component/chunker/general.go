@@ -207,7 +207,7 @@ func generalStrategyForFileType(fileType string) generalStrategy {
 func isKnownGeneralFileType(fileType string) bool {
 	switch strings.ToLower(strings.TrimSpace(fileType)) {
 	case "pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "csv", "tsv",
-		"html", "md", "txt", "epub", "json", "video", "email", "visual",
+		"html", "md", "txt", "epub", "json", "xml", "video", "email", "visual",
 		"aural", "folder", "other":
 		return true
 	default:

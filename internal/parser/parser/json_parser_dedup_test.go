@@ -43,7 +43,7 @@ func TestJSONParserSinglePassEquivalence(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			assertJSONTexts(t, p.ParseWithResult(context.Background(), "a.json", []byte(tc.data)), tc.want...)
+			assertItemTexts(t, p.ParseWithResult(context.Background(), "a.json", []byte(tc.data)), tc.want...)
 		})
 	}
 }
@@ -80,7 +80,7 @@ func TestJSONParserOutOfFloat64Range(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			assertJSONTexts(t, p.ParseWithResult(context.Background(), "a.json", []byte(tc.data)), tc.want...)
+			assertItemTexts(t, p.ParseWithResult(context.Background(), "a.json", []byte(tc.data)), tc.want...)
 		})
 	}
 }
@@ -107,7 +107,7 @@ func TestJSONParserNumberLikeStringNotRejected(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			assertJSONTexts(t, p.ParseWithResult(context.Background(), "a.json", []byte(tc.data)), tc.want)
+			assertItemTexts(t, p.ParseWithResult(context.Background(), "a.json", []byte(tc.data)), tc.want)
 		})
 	}
 }
@@ -125,7 +125,7 @@ func TestJSONParserFloat64RangeBoundary(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			assertJSONTexts(t, p.ParseWithResult(context.Background(), "a.json", []byte(tc.data)), tc.want)
+			assertItemTexts(t, p.ParseWithResult(context.Background(), "a.json", []byte(tc.data)), tc.want)
 		})
 	}
 }

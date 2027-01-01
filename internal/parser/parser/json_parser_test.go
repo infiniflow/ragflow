@@ -25,28 +25,6 @@ import (
 	"golang.org/x/text/encoding/unicode"
 )
 
-func jsonTexts(res ParseResult) []string {
-	texts := make([]string, 0, len(res.JSON))
-	for _, item := range ItemsToMaps(res.JSON) {
-		text, _ := item["text"].(string)
-		texts = append(texts, text)
-	}
-	return texts
-}
-
-func assertJSONTexts(t *testing.T, res ParseResult, want ...string) {
-	t.Helper()
-	got := jsonTexts(res)
-	if len(got) != len(want) {
-		t.Fatalf("got %d items %q, want %q", len(got), got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("item %d = %q, want %q", i, got[i], want[i])
-		}
-	}
-}
-
 type jsonTextCase struct {
 	name, file, data string
 	want             []string
@@ -56,7 +34,7 @@ func runJSONTextCases(t *testing.T, cases []jsonTextCase) {
 	p := NewJSONParser()
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			assertJSONTexts(t, p.ParseWithResult(context.Background(), tc.file, []byte(tc.data)), tc.want...)
+			assertItemTexts(t, p.ParseWithResult(context.Background(), tc.file, []byte(tc.data)), tc.want...)
 		})
 	}
 }
@@ -64,10 +42,10 @@ func runJSONTextCases(t *testing.T, cases []jsonTextCase) {
 func TestJSONParser_SplitsArrayAndLines(t *testing.T) {
 	p := NewJSONParser()
 	res := p.ParseWithResult(context.Background(), "a.json", []byte(`[{"q":"a"},{"q":"b"}]`))
-	assertJSONTexts(t, res, `{"q":"a"}`, `{"q":"b"}`)
+	assertItemTexts(t, res, `{"q":"a"}`, `{"q":"b"}`)
 
 	res = p.ParseWithResult(context.Background(), "a.jsonl", []byte("{\"q\":\"a\"}\n{\"q\":\"b\"}\n"))
-	assertJSONTexts(t, res, `{"q":"a"}`, `{"q":"b"}`)
+	assertItemTexts(t, res, `{"q":"a"}`, `{"q":"b"}`)
 }
 
 func TestJSONParser_LongJSONLRecord(t *testing.T) {
@@ -78,10 +56,7 @@ func TestJSONParser_LongJSONLRecord(t *testing.T) {
 	}
 	data := []byte(strings.Join(want, "\r\n"))
 	res := NewJSONParser().ParseWithResult(t.Context(), "records.jsonl", data)
-	if res.Err != nil {
-		t.Fatal(res.Err)
-	}
-	got := jsonTexts(res)
+	got := itemTexts(t, res)
 	if len(got) != len(want) {
 		t.Fatalf("got %d records, want %d", len(got), len(want))
 	}
@@ -152,10 +127,10 @@ func TestJSONParser_UTF8BOM(t *testing.T) {
 	bom := "\xef\xbb\xbf"
 
 	res := p.ParseWithResult(context.Background(), "a.json", []byte(bom+`[{"q":"a"},{"q":"b"}]`))
-	assertJSONTexts(t, res, `{"q":"a"}`, `{"q":"b"}`)
+	assertItemTexts(t, res, `{"q":"a"}`, `{"q":"b"}`)
 
 	res = p.ParseWithResult(context.Background(), "a.jsonl", []byte(bom+"{\"q\":\"a\"}\n{\"q\":\"b\"}\n"))
-	assertJSONTexts(t, res, `{"q":"a"}`, `{"q":"b"}`)
+	assertItemTexts(t, res, `{"q":"a"}`, `{"q":"b"}`)
 }
 
 // Non-UTF-8 files are decoded before json.Unmarshal, which would otherwise
@@ -181,7 +156,7 @@ func TestJSONParser_DecodesNonUTF8(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			res := NewJSONParser().ParseWithResult(context.Background(), "a.json", tc.data)
-			assertJSONTexts(t, res, `{"q":"中文问题"}`)
+			assertItemTexts(t, res, `{"q":"中文问题"}`)
 			if res.File["encoding"] != tc.encoding {
 				t.Errorf("encoding = %v, want %q", res.File["encoding"], tc.encoding)
 			}
@@ -227,7 +202,7 @@ func TestJSONParser_JSONLinesKeepOneValuePerRecord(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			result := NewJSONParser().ParseWithResult(t.Context(), test.filename, []byte(test.input))
-			assertJSONTexts(t, result, test.want...)
+			assertItemTexts(t, result, test.want...)
 		})
 	}
 }
@@ -292,7 +267,7 @@ func TestJSONParser_PrettyPrintedStream(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			result := NewJSONParser().ParseWithResult(t.Context(), test.filename, []byte(test.input))
-			assertJSONTexts(t, result, test.want...)
+			assertItemTexts(t, result, test.want...)
 		})
 	}
 }

@@ -269,6 +269,8 @@ func TestFileTypeFromInputs_ResolutionOrder(t *testing.T) {
 		{"name wins over conflicting file.name", map[string]any{"name": "report.txt", "file": map[string]any{"name": "report.pdf"}}, "txt"},
 		{"file.name docx", map[string]any{"file": map[string]any{"name": "report.docx"}}, "docx"},
 		{"name fallback md", map[string]any{"name": "notes.md"}, "md"},
+		{"name xml", map[string]any{"name": "catalog.xml"}, "xml"},
+		{"explicit xml", map[string]any{"file_type": "xml"}, "xml"},
 		{"unrelated inputs", map[string]any{"binary": []byte("x"), "doc_id": "abc"}, "other"},
 		{"unknown family hint", map[string]any{"file_type": "image/xyz"}, "other"},
 		{"nil inputs", nil, "other"},
@@ -2068,6 +2070,12 @@ func TestParserFileFamilyPresentationExtensions(t *testing.T) {
 	}
 }
 
+func TestParserFileFamilyXMLUsesTextAndCode(t *testing.T) {
+	if got := ParserFileFamily("xml"); got != "text&code" {
+		t.Errorf("ParserFileFamily(%q) = %q, want text&code", "xml", got)
+	}
+}
+
 // TestResolveParserFamilyFileTypes checks that parser types select the setup
 // keys declared by defaultSetups.
 func TestResolveParserFamilyFileTypes(t *testing.T) {
@@ -2086,6 +2094,7 @@ func TestResolveParserFamilyFileTypes(t *testing.T) {
 		{utility.FileTypeHTML, "html"},
 		{utility.FileTypeMarkdown, "markdown"},
 		{utility.FileTypeTXT, "text&code"},
+		{utility.FileTypeXML, "text&code"},
 		{utility.FileTypeEPUB, "epub"},
 		{utility.FileTypeJSON, "json"},
 		{utility.FileTypeVISUAL, "image"},
@@ -2161,6 +2170,7 @@ func TestConfigureParserLanguage_DecodesLegacyText(t *testing.T) {
 		utility.FileTypeTXT:      "가능",
 		utility.FileTypeCSV:      "가능\n",
 		utility.FileTypeJSON:     `{"status":"가능"}`,
+		utility.FileTypeXML:      `<status>가능</status>`,
 		utility.FileTypeMarkdown: "가능",
 		utility.FileTypeHTML:     "<p>가능</p>",
 	} {
