@@ -70,17 +70,6 @@
       }
     },
     {
-      "name": "glm-5.3-uncensored",
-      "context_length": 1048576,
-      "max_output": 131072,
-      "model_types": [
-        "chat"
-      ],
-      "tools": {
-        "support": true
-      }
-    },
-    {
       "name": "glm-5.4-uncensored",
       "context_length": 1048576,
       "max_output": 131072,
