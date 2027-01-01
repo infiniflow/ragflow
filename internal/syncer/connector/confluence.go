@@ -31,7 +31,12 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
+	// Confluence reports its time zone as an IANA name and the sync formats the
+	// CQL bounds in it, so the zone database has to be present even in a runtime
+	// image without /usr/share/zoneinfo.
+	_ "time/tzdata"
 
 	xhtml "golang.org/x/net/html"
 )
@@ -42,6 +47,21 @@ const (
 	confluenceRequestTimeout             = 60 * time.Second
 	maxConfluenceResponseSize            = 32 * 1024 * 1024
 	maxConfluenceSearchPages             = 1000
+	// maxConfluenceSearchCandidates is the ceiling for a search whose CQL bounds
+	// are only approximate, in candidates rather than pages: the same 32,000
+	// candidates 1000 pages cover at the default batch size, so a small
+	// batch_size does not shrink how far the padded fallback can reach. See
+	// (*ConfluenceConnector).pageBudget.
+	maxConfluenceSearchCandidates = maxConfluenceSearchPages * defaultConfluenceBatchSize
+	// confluenceCQLLayout is the CQL date literal format: wall clock, no offset.
+	confluenceCQLLayout = "2006-01-02 15:04"
+	// confluenceCQLZonePadding is the fallback widening for the CQL
+	// lastmodified bounds. It is only used when the instance does not report its
+	// time zone: it covers every possible UTC offset, so the query still contains
+	// the intended absolute window when Confluence reads the offset-less
+	// literals in its own zone. When the zone is known the bounds are exact; see
+	// (*ConfluenceConnector).syncCQL.
+	confluenceCQLZonePadding = 24 * time.Hour
 )
 
 var (
@@ -64,6 +84,9 @@ type ConfluenceConnector struct {
 	batchSize           int
 	attachmentThreshold int64
 	client              *http.Client
+
+	cqlZoneOnce sync.Once
+	cqlZone     *time.Location
 
 	getJSON        func(ctx context.Context, path string, out any) error
 	download       func(ctx context.Context, rawURL string) ([]byte, error)
@@ -181,13 +204,20 @@ func (c *ConfluenceConnector) OpenSync(ctx context.Context, request SyncRequest)
 	if end.IsZero() {
 		end = time.Now().UTC()
 	}
+	// CQL date literals carry no offset, so an incremental window is only
+	// correct when its bounds are formatted in the zone Confluence reads them
+	// in. A full scan sends no bounds and needs no zone.
+	if !request.FromBeginning {
+		c.resolveCQLZone(ctx)
+	}
 	session := &confluenceSyncSession{
 		connector:     c,
 		batchSize:     c.batchSize,
+		pageBudget:    c.pageBudget(request.FromBeginning),
 		windowStart:   request.WindowStart,
 		windowEnd:     end,
 		fromBeginning: request.FromBeginning,
-		pageCursor:    newConfluenceSearchCursor(c, c.pageCQL(request.WindowStart, end, request.FromBeginning), strings.Join(confluencePageExpansionFields, ",")),
+		pageCursor:    newConfluenceSearchCursor(c, c.pageCQL(request.WindowStart, end, request.FromBeginning), strings.Join(confluencePageExpansionFields, ","), c.pageBudget(request.FromBeginning)),
 	}
 	if err := session.applyResume(request.Resume); err != nil {
 		return nil, err
@@ -230,7 +260,7 @@ func (c *ConfluenceConnector) loadSlimDocuments(ctx context.Context) ([]SlimDocu
 	return documents, nil
 }
 
-func (c *ConfluenceConnector) pageDocument(ctx context.Context, page confluenceContent) (SourceDocument, error) {
+func (c *ConfluenceConnector) pageDocument(ctx context.Context, page confluenceContent, updatedAt time.Time) (SourceDocument, error) {
 	pageURL := c.documentURL(page.Links.WebUI)
 	content := confluenceHTMLText(page.bodyHTML())
 	comments, err := c.pageComments(ctx, page.ID.String())
@@ -241,10 +271,6 @@ func (c *ConfluenceConnector) pageDocument(ctx context.Context, page confluenceC
 		content = strings.TrimSpace(content + "\n\nComments:\n" + comments)
 	}
 	blob := []byte(content)
-	updatedAt := parseConfluenceTime(page.Version.When)
-	if updatedAt.IsZero() {
-		updatedAt = time.Now().UTC()
-	}
 	metadata := map[string]any{}
 	if page.Space.Name != "" {
 		metadata["space"] = page.Space.Name
@@ -286,7 +312,7 @@ func (c *ConfluenceConnector) pageComments(ctx context.Context, pageID string) (
 	return strings.Join(parts, "\n"), nil
 }
 
-func (c *ConfluenceConnector) attachmentDocument(ctx context.Context, page confluenceContent, attachment confluenceContent) (SourceDocument, bool, error) {
+func (c *ConfluenceConnector) attachmentDocument(ctx context.Context, page, attachment confluenceContent, updatedAt time.Time) (SourceDocument, bool, error) {
 	if !isConfluenceAttachmentAccepted(attachment) {
 		return SourceDocument{}, false, nil
 	}
@@ -303,13 +329,6 @@ func (c *ConfluenceConnector) attachmentDocument(ctx context.Context, page confl
 	}
 	if len(blob) == 0 {
 		return SourceDocument{}, false, nil
-	}
-	updatedAt := parseConfluenceTime(attachment.Version.When)
-	if updatedAt.IsZero() {
-		updatedAt = parseConfluenceTime(page.Version.When)
-	}
-	if updatedAt.IsZero() {
-		updatedAt = time.Now().UTC()
 	}
 	metadata := map[string]any{"parent_page_id": c.documentURL(page.Links.WebUI)}
 	if firstNonEmpty(attachment.Space.Name, page.Space.Name) != "" {
@@ -355,7 +374,7 @@ func confluenceAttachmentTitle(attachment confluenceContent) string {
 }
 
 func (c *ConfluenceConnector) searchAll(ctx context.Context, cql, expand string) ([]confluenceContent, error) {
-	cursor := newConfluenceSearchCursor(c, cql, expand)
+	cursor := newConfluenceSearchCursor(c, cql, expand, maxConfluenceSearchPages)
 	var out []confluenceContent
 	for {
 		item, ok, err := cursor.next(ctx)
@@ -376,15 +395,17 @@ type confluenceSearchCursor struct {
 	nextPath  string
 	seen      map[string]struct{}
 	pages     int
+	maxPages  int
 	results   []confluenceContent
 	index     int
 }
 
-func newConfluenceSearchCursor(connector *ConfluenceConnector, cql, expand string) *confluenceSearchCursor {
+func newConfluenceSearchCursor(connector *ConfluenceConnector, cql, expand string, maxPages int) *confluenceSearchCursor {
 	return &confluenceSearchCursor{
 		connector: connector,
 		nextPath:  confluenceCQLPath(cql, expand, connector.batchSize),
 		seen:      map[string]struct{}{},
+		maxPages:  maxPages,
 	}
 }
 
@@ -398,8 +419,8 @@ func (cur *confluenceSearchCursor) next(ctx context.Context) (confluenceContent,
 		}
 		cur.seen[cur.nextPath] = struct{}{}
 		cur.pages++
-		if cur.pages > maxConfluenceSearchPages {
-			return confluenceContent{}, false, fmt.Errorf("confluence search exceeded %d pages", maxConfluenceSearchPages)
+		if cur.pages > cur.maxPages {
+			return confluenceContent{}, false, fmt.Errorf("confluence search exceeded %d pages", cur.maxPages)
 		}
 		var page confluenceSearchResponse
 		if err := cur.connector.getJSON(ctx, cur.nextPath, &page); err != nil {
@@ -522,39 +543,137 @@ func (c *ConfluenceConnector) basePageCQL() string {
 }
 
 func (c *ConfluenceConnector) pageCQL(start *time.Time, end time.Time, fromBeginning bool) string {
-	query := c.basePageCQL()
-	if !fromBeginning {
-		if lower := confluenceQueryLowerBound(start); lower != nil {
-			query += " and lastmodified >= '" + confluenceCQLTime(*lower) + "'"
-		}
-	}
-	if !end.IsZero() {
-		// CQL timestamps carry minute granularity, so an inclusive `<=` on the
-		// truncated end drops everything updated in the rest of that minute and
-		// the next window's lower bound skips it for good. Bound with an
-		// exclusive comparison against the next minute tick; inConfluenceWindow
-		// drops the rows that lie past the window end.
-		query += " and lastmodified < '" + confluenceCQLTime(end.Add(time.Minute)) + "'"
-	}
-	return query + " order by lastmodified asc"
+	return c.syncCQL(c.basePageCQL(), start, end, fromBeginning)
 }
 
 func (c *ConfluenceConnector) attachmentCQL(pageID string, start *time.Time, end time.Time, fromBeginning bool) string {
 	query := fmt.Sprintf("type=attachment and container='%s'", confluenceCQLQuote(pageID))
+	return c.syncCQL(query, start, end, fromBeginning)
+}
+
+// syncCQL adds the `lastmodified` bounds both Confluence searches use.
+//
+// CQL date literals carry no offset and Confluence reads them in the time zone
+// of the account that runs the search, which defaults to the instance zone, so
+// a literal formatted from the UTC clock moves the window by that zone's
+// offset. When the zone is known the bounds are formatted in it and the query is
+// the exact window; a bound inside a DST transition is widened so both
+// occurrences of a repeated wall clock are covered (confluenceCQLLocalBound).
+// When the zone is not known, both bounds fall back to
+// confluenceCQLZonePadding, which covers every offset, and inConfluenceWindow
+// keeps only the rows inside the intended absolute window.
+//
+// CQL carries minute precision, so the upper bound is exclusive at the next
+// minute tick: an inclusive bound would drop the rest of that minute and the
+// next window's lower bound skips it for good.
+func (c *ConfluenceConnector) syncCQL(query string, start *time.Time, end time.Time, fromBeginning bool) string {
+	zone := c.cqlZone
+	padding := time.Duration(0)
+	if zone == nil {
+		padding = confluenceCQLZonePadding
+	}
 	if !fromBeginning {
 		if lower := confluenceQueryLowerBound(start); lower != nil {
-			query += " and lastmodified >= '" + confluenceCQLTime(*lower) + "'"
+			query += " and lastmodified >= '" + confluenceCQLLocalBound(lower.Add(-padding), zone, true) + "'"
 		}
 	}
 	if !end.IsZero() {
-		query += " and lastmodified < '" + confluenceCQLTime(end.Add(time.Minute)) + "'"
+		query += " and lastmodified < '" + confluenceCQLLocalBound(end.Add(padding+time.Minute), zone, false) + "'"
 	}
 	return query + " order by lastmodified asc"
+}
+
+// pageBudget is the page ceiling for the searches of one sync session.
+//
+// The padded fallback asks for every candidate in the offset envelope around
+// the window, so its traversal carries up to the padding on each side of the
+// window's own candidates and is capped by candidates rather than pages; with
+// an exact window, and for a full scan, the page ceiling stands.
+func (c *ConfluenceConnector) pageBudget(fromBeginning bool) int {
+	if fromBeginning || c.cqlZone != nil {
+		return maxConfluenceSearchPages
+	}
+	batch := c.batchSize
+	if batch < 1 {
+		batch = 1
+	}
+	if pages := maxConfluenceSearchCandidates / batch; pages > maxConfluenceSearchPages {
+		return pages
+	}
+	return maxConfluenceSearchPages
+}
+
+// resolveCQLZone reads the time zone Confluence interprets an offset-less CQL
+// date in. It is the zone of the account the sync runs as, which falls back to
+// the instance default when the account inherits it, so both are tried once per
+// connector. A nil result means the effective zone is unknown and the bounds
+// stay padded.
+func (c *ConfluenceConnector) resolveCQLZone(ctx context.Context) *time.Location {
+	c.cqlZoneOnce.Do(func() {
+		c.cqlZone = c.lookupCQLZone(ctx)
+	})
+	return c.cqlZone
+}
+
+// lookupCQLZone resolves the zone CQL literals are read in: the search account's
+// own zone, or the instance default when that account reports none.
+//
+// The instance default is only used when the account response succeeded and left
+// the zone empty, which is how an account that inherits it answers. An account
+// with its own zone reads the literals there, so a failed or unparseable account
+// lookup says nothing about the zone in use and returns nil: the caller keeps the
+// padded bounds instead of assuming the instance default.
+func (c *ConfluenceConnector) lookupCQLZone(ctx context.Context) *time.Location {
+	var user struct {
+		TimeZone string `json:"timeZone"`
+	}
+	if err := c.getJSON(ctx, "rest/api/user/current", &user); err != nil {
+		return nil
+	}
+	if name := strings.TrimSpace(user.TimeZone); name != "" {
+		return confluenceLocation(name)
+	}
+	var info struct {
+		DefaultTimeZone string `json:"defaultTimeZone"`
+	}
+	if err := c.getJSON(ctx, "rest/api/settings/systemInfo", &info); err != nil {
+		return nil
+	}
+	return confluenceLocation(info.DefaultTimeZone)
+}
+
+// confluenceLocation turns a Confluence time zone setting into a location. It
+// accepts IANA names and plain UTC offsets such as "+05:30" or "GMT-0800". An
+// empty or unrecognized value returns nil so the caller keeps the padded
+// bounds instead of querying in the wrong zone.
+func confluenceLocation(name string) *time.Location {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil
+	}
+	if zone, err := time.LoadLocation(name); err == nil {
+		return zone
+	}
+	offset := name
+	for _, prefix := range []string{"GMT", "UTC", "UT"} {
+		if len(offset) > len(prefix) && strings.EqualFold(offset[:len(prefix)], prefix) {
+			offset = strings.TrimSpace(offset[len(prefix):])
+			break
+		}
+	}
+	for _, layout := range []string{"-07:00", "-0700", "-07"} {
+		if parsed, err := time.Parse(layout, offset); err == nil {
+			_, seconds := parsed.Zone()
+			return time.FixedZone(name, seconds)
+		}
+	}
+	return nil
 }
 
 type confluenceSyncSession struct {
 	connector     *ConfluenceConnector
 	batchSize     int
+	pageBudget    int
 	windowStart   *time.Time
 	windowEnd     time.Time
 	fromBeginning bool
@@ -619,20 +738,21 @@ func (s *confluenceSyncSession) nextDocument(ctx context.Context) (*SourceDocume
 			s.currentPage = page
 			s.hasCurrentPage = true
 			s.pageDocPending = true
-			s.attachCursor = newConfluenceSearchCursor(s.connector, s.connector.attachmentCQL(page.ID.String(), s.windowStart, s.windowEnd, s.fromBeginning), strings.Join(confluenceAttachmentExpansionFields, ","))
+			s.attachCursor = newConfluenceSearchCursor(s.connector, s.connector.attachmentCQL(page.ID.String(), s.windowStart, s.windowEnd, s.fromBeginning), strings.Join(confluenceAttachmentExpansionFields, ","), s.pageBudget)
 		}
 
 		if s.pageDocPending {
 			s.pageDocPending = false
-			doc, err := s.connector.pageDocument(ctx, s.currentPage)
+			updatedAt := confluenceUpdatedAt(s.currentPage.Version.When)
+			if !s.fromBeginning && !inConfluenceWindow(updatedAt, s.windowStart, s.windowEnd) {
+				continue
+			}
+			doc, err := s.connector.pageDocument(ctx, s.currentPage, updatedAt)
 			if err != nil {
 				return nil, err
 			}
-			if s.fromBeginning || inConfluenceWindow(doc.UpdatedAt, s.windowStart, s.windowEnd) {
-				doc.SemanticIdentifier = confluenceSemanticIdentifier(s.currentPage.Space.Name, s.currentPage.ancestorTitles(), s.currentPage.Title)
-				return &doc, nil
-			}
-			continue
+			doc.SemanticIdentifier = confluenceSemanticIdentifier(s.currentPage.Space.Name, s.currentPage.ancestorTitles(), s.currentPage.Title)
+			return &doc, nil
 		}
 
 		attachment, ok, err := s.attachCursor.next(ctx)
@@ -643,18 +763,31 @@ func (s *confluenceSyncSession) nextDocument(ctx context.Context) (*SourceDocume
 			s.hasCurrentPage = false
 			continue
 		}
-		doc, accepted, err := s.connector.attachmentDocument(ctx, s.currentPage, attachment)
+		updatedAt := confluenceUpdatedAt(attachment.Version.When, s.currentPage.Version.When)
+		if !s.fromBeginning && !inConfluenceWindow(updatedAt, s.windowStart, s.windowEnd) {
+			continue
+		}
+		doc, accepted, err := s.connector.attachmentDocument(ctx, s.currentPage, attachment, updatedAt)
 		if err != nil {
 			return nil, err
 		}
 		if !accepted {
 			continue
 		}
-		if s.fromBeginning || inConfluenceWindow(doc.UpdatedAt, s.windowStart, s.windowEnd) {
-			doc.SemanticIdentifier = confluenceSemanticIdentifier(firstNonEmpty(s.currentPage.Space.Name, attachment.Space.Name), s.currentPage.ancestorTitles(), s.currentPage.Title+" / "+confluenceAttachmentTitle(attachment))
-			return &doc, nil
+		doc.SemanticIdentifier = confluenceSemanticIdentifier(firstNonEmpty(s.currentPage.Space.Name, attachment.Space.Name), s.currentPage.ancestorTitles(), s.currentPage.Title+" / "+confluenceAttachmentTitle(attachment))
+		return &doc, nil
+	}
+}
+
+// confluenceUpdatedAt returns the first parseable Confluence version
+// timestamp, falling back to the current time when the source omits it.
+func confluenceUpdatedAt(values ...string) time.Time {
+	for _, value := range values {
+		if updatedAt := parseConfluenceTime(value); !updatedAt.IsZero() {
+			return updatedAt
 		}
 	}
+	return time.Now().UTC()
 }
 
 func (s *confluenceSyncSession) includeResumed(doc SourceDocument) bool {
@@ -841,7 +974,88 @@ func confluenceCQLQuote(value string) string {
 }
 
 func confluenceCQLTime(value time.Time) string {
-	return value.UTC().Format("2006-01-02 15:04")
+	return value.UTC().Format(confluenceCQLLayout)
+}
+
+// confluenceCQLLocalBound formats a CQL date in the zone Confluence reads the
+// literal in. A nil zone keeps UTC, which is the padded fallback's clock.
+//
+// CQL literals carry no offset, so the zone reads them as wall-clock time. A
+// wall clock that a fall-back transition repeats, or that a spring-forward
+// transition skips, does not name one instant, and Confluence resolves it to a
+// single occurrence. Inside the repeated hour that can put a lower bound after
+// an upper bound, and it can move a bound past the rows it should contain. Such
+// a bound is widened past the transition: a lower bound to the last wall clock
+// before it, an upper bound to the first wall clock after it, so both
+// occurrences of the repeated hour are covered. inConfluenceWindow still keeps
+// only the intended rows.
+func confluenceCQLLocalBound(value time.Time, zone *time.Location, lower bool) string {
+	if zone == nil {
+		return confluenceCQLTime(value)
+	}
+	local := value.In(zone)
+	wallClock := confluenceWallClock(local)
+	span := confluenceTransitionSpan(local, zone)
+	// Two steps cover a repeated or skipped hour in every zone in the database;
+	// the loop stops as soon as the wall clock names exactly one instant.
+	for step := 0; step < 2 && len(confluenceWallClockInstants(wallClock, local, zone)) != 1; step++ {
+		if lower {
+			wallClock = wallClock.Add(-span)
+		} else {
+			wallClock = wallClock.Add(span)
+		}
+	}
+	return wallClock.Format(confluenceCQLLayout)
+}
+
+// confluenceWallClock is the wall clock of t in its own location, carried as a
+// UTC time so it can be shifted without the zone moving it again.
+func confluenceWallClock(t time.Time) time.Time {
+	year, month, day := t.Date()
+	return time.Date(year, month, day, t.Hour(), t.Minute(), 0, 0, time.UTC)
+}
+
+// confluenceWallClockInstants returns the instants whose wall clock in zone is
+// wallClock's, at CQL's minute precision: one normally, two inside a repeated
+// hour, none inside a skipped hour. reference is an instant near wallClock whose
+// zone offsets stand in for the ones the wall clock can be read with.
+func confluenceWallClockInstants(wallClock time.Time, reference time.Time, zone *time.Location) []time.Time {
+	instants := make([]time.Time, 0, 2)
+	seen := make(map[int64]struct{}, 2)
+	for _, probe := range []time.Duration{-24 * time.Hour, 0, 24 * time.Hour} {
+		_, offset := reference.Add(probe).Zone()
+		instant := wallClock.Add(-time.Duration(offset) * time.Second)
+		if _, ok := seen[instant.Unix()]; ok {
+			continue
+		}
+		seen[instant.Unix()] = struct{}{}
+		if confluenceSameWallClock(instant.In(zone), wallClock) {
+			instants = append(instants, instant)
+		}
+	}
+	return instants
+}
+
+// confluenceSameWallClock reports whether t shows wallClock's fields in its own
+// location, at CQL's minute precision.
+func confluenceSameWallClock(t time.Time, wallClock time.Time) bool {
+	return t.Year() == wallClock.Year() && t.Month() == wallClock.Month() &&
+		t.Day() == wallClock.Day() && t.Hour() == wallClock.Hour() && t.Minute() == wallClock.Minute()
+}
+
+// confluenceTransitionSpan is the size of the offset change around local, which
+// bounds how far a repeated or skipped wall clock can move a bound.
+func confluenceTransitionSpan(local time.Time, zone *time.Location) time.Duration {
+	_, before := local.Add(-24 * time.Hour).Zone()
+	_, after := local.Add(24 * time.Hour).Zone()
+	span := before - after
+	if span < 0 {
+		span = -span
+	}
+	if span == 0 {
+		return time.Hour
+	}
+	return time.Duration(span) * time.Second
 }
 
 func inConfluenceWindow(updatedAt time.Time, start *time.Time, end time.Time) bool {
