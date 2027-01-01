@@ -23,6 +23,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"ragflow/internal/contextapi"
 	"ragflow/internal/dao"
 	"ragflow/internal/mcp"
 	"ragflow/internal/permission"
@@ -37,10 +38,11 @@ type MCPServerHandler struct {
 	listDatasetsFunc func(ctx context.Context, page, pageSize int) ([]map[string]interface{}, int64, error)
 	listChatsFunc    func(ctx context.Context, page, pageSize int, orderby string, desc bool) ([]map[string]interface{}, int64, error)
 	retrievalFunc    func(ctx context.Context, req mcp.RetrievalRequest) (*mcp.RetrievalOutput, error)
+	contextRuntime   *contextapi.Runtime
 }
 
 // NewMCPServerHandler shares the service callbacks between API and standalone transports.
-func NewMCPServerHandler(ds *dataset.DatasetService, chats *service.ChatService) *MCPServerHandler {
+func NewMCPServerHandler(ds *dataset.DatasetService, chats *service.ChatService, contextRuntime *contextapi.Runtime) *MCPServerHandler {
 	return &MCPServerHandler{
 		listDatasetsFunc: func(ctx context.Context, page, pageSize int) ([]map[string]interface{}, int64, error) {
 			return mcpListDatasets(ctx, ds, page, pageSize)
@@ -51,13 +53,14 @@ func NewMCPServerHandler(ds *dataset.DatasetService, chats *service.ChatService)
 		retrievalFunc: func(ctx context.Context, req mcp.RetrievalRequest) (*mcp.RetrievalOutput, error) {
 			return mcpRetrieval(ctx, ds, req)
 		},
+		contextRuntime: contextRuntime,
 	}
 }
 
 func (h *MCPServerHandler) newTransport(resolveUser func(context.Context, string) (string, error), opts mcp.Options) *mcp.Handler {
 	return mcp.NewHandler(resolveUser, func() mcp.Connector {
 		return mcp.NewServiceConnector(h.listDatasetsFunc, h.listChatsFunc, h.retrievalFunc)
-	}, opts)
+	}, h.contextRuntime, opts)
 }
 
 // NewStandalone validates the configured identity before creating transport sessions.

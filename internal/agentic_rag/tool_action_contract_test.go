@@ -48,7 +48,7 @@ func (f *fakeActionService) InvokeAction(_ context.Context, req ActionInvokeRequ
 // actionTestCtx is a chat turn with a knowledge layer bound, which is the state
 // the action tools require.
 func actionTestCtx() context.Context {
-	return WithOntologyBinding(context.Background(), ontologyBinding{
+	return WithOntologyBinding(context.Background(), OntologyBinding{
 		UserID:   "u-1",
 		TenantID: "u-1",
 		Config: OntologyRunConfig{

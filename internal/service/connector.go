@@ -1558,25 +1558,6 @@ func (s *ConnectorService) listScopedSyncLogs(ctx context.Context, scope permiss
 }
 
 // ListConnectorSyncLogsByTaskIDs counts and pages logs for authorized task IDs.
-func ListConnectorSyncLogsByTaskIDs(ctx context.Context, connectorDAO *dao.ConnectorDAO, taskIDs []string, datasetID string, offset, limit int) ([]*entity.ConnectorSyncLog, int64, error) {
-	if len(taskIDs) == 0 {
-		return []*entity.ConnectorSyncLog{}, 0, nil
-	}
-	return listConnectorSyncLogs(ctx, connectorDAO, dao.SyncLogTaskIDs(taskIDs), datasetID, offset, limit)
-}
-
-func listConnectorSyncLogs(ctx context.Context, connectorDAO *dao.ConnectorDAO, applyScope func(*gorm.DB) *gorm.DB, datasetID string, offset, limit int) ([]*entity.ConnectorSyncLog, int64, error) {
-	total, err := connectorDAO.CountLogs(ctx, dao.DB, applyScope, datasetID)
-	if err != nil {
-		return nil, 0, err
-	}
-	logs, err := connectorDAO.ListLogs(ctx, dao.DB, applyScope, datasetID, offset, limit)
-	if err != nil {
-		return nil, 0, err
-	}
-	return logs, total, nil
-}
-
 func (s *ConnectorService) StartBoxWebOAuth(ctx context.Context, req *StartBoxWebOAuthRequest) (*StartBoxWebOAuthResponse, common.ErrorCode, error) {
 	userID := strings.TrimSpace(permission.UserIDFromContext(ctx))
 	if userID == "" {

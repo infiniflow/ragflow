@@ -26,6 +26,8 @@ import (
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"ragflow/internal/contextapi"
 )
 
 // Connector is the service boundary shared by both MCP transports.
@@ -79,7 +81,7 @@ func jsonResult(value any, err error) (*sdk.CallToolResult, any, error) {
 	return textResult(string(b)), nil, nil
 }
 
-func newServer(ctx context.Context, connector Connector) *sdk.Server {
+func newServer(ctx context.Context, connector Connector, contextRuntime *contextapi.Runtime) *sdk.Server {
 	server := sdk.NewServer(&sdk.Implementation{Name: "ragflow-mcp-server", Version: "1.0.0"}, &sdk.ServerOptions{
 		SetCacheable:              func(_ context.Context, _ sdk.Request, c *sdk.Cacheable) { c.CacheScope = "private" },
 		Capabilities:              &sdk.ServerCapabilities{Tools: &sdk.ToolCapabilities{}},
@@ -107,6 +109,31 @@ func newServer(ctx context.Context, connector Connector) *sdk.Server {
 		text, err := connector.ListChats(ctx, input.Page, input.PageSize, "create_time", true)
 		return textResult(text), nil, err
 	})
+	knownTools := make([]string, 0, len(tools))
+	for _, t := range tools {
+		knownTools = append(knownTools, t.Name)
+	}
+	if contextRuntime != nil {
+		for _, op := range contextRuntime.Operations() {
+			op := op
+			contextTool := &sdk.Tool{
+				Name:        op.MCPName,
+				Description: op.Description,
+				InputSchema: json.RawMessage(op.InputSchema),
+				Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
+			}
+			sdk.AddTool(server, contextTool, func(ctx context.Context, _ *sdk.CallToolRequest, input map[string]any) (*sdk.CallToolResult, any, error) {
+				result, err := contextRuntime.Invoke(ctx, op.ID, input)
+				if err != nil {
+					text := textResult(err.Error())
+					text.IsError = true
+					return text, nil, nil
+				}
+				return textResult(result.Content), nil, nil
+			})
+			knownTools = append(knownTools, op.MCPName)
+		}
+	}
 	requestContext := ctx
 	server.AddReceivingMiddleware(func(next sdk.MethodHandler) sdk.MethodHandler {
 		return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
@@ -116,7 +143,7 @@ func newServer(ctx context.Context, connector Connector) *sdk.Server {
 			defer stop()
 			if method == "tools/call" {
 				call := req.(*sdk.CallToolRequest)
-				if !slices.ContainsFunc(tools, func(t *sdk.Tool) bool { return t.Name == call.Params.Name }) {
+				if !slices.Contains(knownTools, call.Params.Name) {
 					result := textResult(fmt.Sprintf("Tool not found: %s", call.Params.Name))
 					result.IsError = true
 					return result, nil

@@ -39,6 +39,7 @@ type Router struct {
 	openaiChatHandler    *handler.OpenAIChatHandler
 	chatSessionHandler   *handler.ChatSessionHandler
 	connectorHandler     *handler.ConnectorHandler
+	contextHandler       *handler.ContextHandler
 	searchHandler        *handler.SearchHandler
 	fileHandler          *handler.FileHandler
 	memoryHandler        *handler.MemoryHandler
@@ -77,6 +78,7 @@ func NewRouter(
 	langfuseHandler *handler.LangfuseHandler,
 	chatSessionHandler *handler.ChatSessionHandler,
 	connectorHandler *handler.ConnectorHandler,
+	contextHandler *handler.ContextHandler,
 	searchHandler *handler.SearchHandler,
 	fileHandler *handler.FileHandler,
 	memoryHandler *handler.MemoryHandler,
@@ -114,6 +116,7 @@ func NewRouter(
 		openaiChatHandler:    openaiChatHandler,
 		chatSessionHandler:   chatSessionHandler,
 		connectorHandler:     connectorHandler,
+		contextHandler:       contextHandler,
 		searchHandler:        searchHandler,
 		fileHandler:          fileHandler,
 		memoryHandler:        memoryHandler,
@@ -593,6 +596,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 			v1.DELETE("/compilation-template-groups/:group_id", r.compilationTemplateGroupHandler.Delete)
 
 			registerConnectorRoutes(v1, r)
+			registerContextRoutes(v1, r)
 
 			// MCP endpoint exposing RAGFlow capabilities as MCP tools. Its
 			// tools act with the caller's full identity, so it sits behind the
