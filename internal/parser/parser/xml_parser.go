@@ -266,7 +266,12 @@ func xmlSoleElemChild(el *xmlElem) *xmlElem {
 
 func appendXMLDataAttrs(dst, attrs []xml.Attr) []xml.Attr {
 	for _, attr := range attrs {
-		if !isXMLNSAttr(attr) {
+		if isXMLNSAttr(attr) {
+			continue
+		}
+		attr.Name.Local = strings.TrimSpace(attr.Name.Local)
+		attr.Value = strings.TrimSpace(attr.Value)
+		if attr.Name.Local != "" && attr.Value != "" {
 			dst = append(dst, attr)
 		}
 	}
@@ -281,7 +286,7 @@ func appendXMLDataAttrs(dst, attrs []xml.Attr) []xml.Attr {
 //
 // A unique child that is only a named leaf is not a wrapper: flattening the
 // parent keeps that name as a `name: value` line. The second result holds the
-// non-namespace attributes of the unwrapped elements, outermost first, which
+// emitting attributes of the unwrapped elements, outermost first, which
 // belong to every item so identifying fields are not lost.
 func xmlRecords(root *xmlElem) ([]*xmlElem, []xml.Attr) {
 	var inherited []xml.Attr
@@ -400,12 +405,10 @@ func flattenXMLElem(inherited []xml.Attr, el *xmlElem, n *int) (string, error) {
 		return strings.Join(own.lines, "\n"), nil
 	}
 	acc := xmlFlatAcc{n: own.n}
-	if err := writeXMLAttrs("", inherited, &acc); err != nil {
-		return "", err
-	}
-	if len(acc.lines) == 0 {
-		*n = own.n
-		return strings.Join(own.lines, "\n"), nil
+	for _, attr := range inherited {
+		if err := acc.add(attr.Name.Local + ": " + attr.Value); err != nil {
+			return "", err
+		}
 	}
 	if acc.n+1 > maxXMLFlatBytes {
 		return "", errXMLFlatTooLarge

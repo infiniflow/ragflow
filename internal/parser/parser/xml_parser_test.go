@@ -541,3 +541,27 @@ func TestXMLParser_InheritedAttrsCountTowardFlatLimit(t *testing.T) {
 	res = NewXMLParser().ParseWithResult(t.Context(), "over.xml", []byte(data))
 	assertItemTexts(t, res, data)
 }
+
+func TestXMLRecordsCollectsOnlyEmittingAttrs(t *testing.T) {
+	const records = 100
+	var doc strings.Builder
+	doc.WriteString("<root")
+	for i := 0; i < 1000; i++ {
+		doc.WriteString(" empty" + strconv.Itoa(i) + `="" blank` + strconv.Itoa(i) + `="  "`)
+	}
+	doc.WriteString(` xmlns:p="urn:test"><list source="feed">`)
+	doc.WriteString(strings.Repeat("<r>value</r>", records))
+	doc.WriteString("</list></root>")
+
+	root, err := parseXMLTree([]byte(doc.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs, inherited := xmlRecords(root)
+	if len(recs) != records || len(inherited) != 1 {
+		t.Fatalf("xmlRecords = (%d records, %d inherited), want (%d, 1)", len(recs), len(inherited), records)
+	}
+	if attr := inherited[0]; attr.Name.Local != "source" || attr.Value != "feed" {
+		t.Fatalf("unexpected inherited attribute %v", attr)
+	}
+}
