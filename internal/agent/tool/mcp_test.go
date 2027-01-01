@@ -28,6 +28,11 @@ import (
 	"testing"
 	"time"
 
+	einotool "github.com/cloudwego/eino/components/tool"
+	"github.com/cloudwego/eino/compose"
+	"github.com/cloudwego/eino/flow/agent/react"
+	"github.com/cloudwego/eino/schema"
+
 	mcpclient "ragflow/internal/mcp/client"
 )
 
@@ -361,29 +366,12 @@ func TestMarshalArguments_ValidJSON(t *testing.T) {
 func TestMCPToolAdapter_InvokableRunDispatchesCallTool(t *testing.T) {
 	ctx := t.Context()
 	defer mcpLoopbackOverride(t)()
-	var calls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		var req struct {
-			Method string `json:"method"`
+	srv, calls := newMCPStubServer(t, func(n int32) string {
+		if n == 2 {
+			return `{"structuredContent":{"id":42}}`
 		}
-		_ = json.Unmarshal(body, &req)
-		w.Header().Set("Content-Type", "application/json")
-		switch req.Method {
-		case "initialize":
-			w.Header().Set("Mcp-Session-Id", "test-session")
-			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":0,"result":{}}`))
-		case "tools/call":
-			if calls.Add(1) == 2 {
-				_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"result":{"structuredContent":{"id":42}}}`))
-				return
-			}
-			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"ok from mcp"}],"isError":false}}`))
-		default:
-			w.WriteHeader(http.StatusAccepted)
-		}
-	}))
-	defer srv.Close()
+		return `{"content":[{"type":"text","text":"ok from mcp"}],"isError":false}`
+	})
 
 	a := NewMCPToolAdapterFull(mcpclient.Tool{Name: "echo"}, srv.URL, nil, 2*time.Second, srv.Client())
 	out, err := a.InvokableRun(ctx, `{"msg":"hi"}`)
@@ -402,10 +390,72 @@ func TestMCPToolAdapter_InvokableRunDispatchesCallTool(t *testing.T) {
 }
 
 // TestMCPToolAdapter_InvokableRunIsError: a tools/call response
-// with isError=true surfaces as a Go error.
+// with isError=true comes back as the tool's output in an _ERROR envelope.
 func TestMCPToolAdapter_InvokableRunIsError(t *testing.T) {
 	ctx := t.Context()
 	defer mcpLoopbackOverride(t)()
+	srv, _ := newMCPStubServer(t, func(int32) string {
+		return `{"content":[{"type":"text","text":"bad input"}],"isError":true}`
+	})
+
+	a := NewMCPToolAdapterFull(mcpclient.Tool{Name: "echo"}, srv.URL, nil, 2*time.Second, srv.Client())
+	out, err := a.InvokableRun(ctx, `{}`)
+	if err != nil {
+		t.Fatalf("isError must reach the model as output, got Go error %v", err)
+	}
+	var envelope map[string]string
+	if json.Unmarshal([]byte(out), &envelope) != nil || !strings.Contains(envelope["_ERROR"], "isError") || !strings.Contains(envelope["_ERROR"], "bad input") {
+		t.Errorf("output should be an _ERROR envelope carrying the tool error, got %q", out)
+	}
+}
+
+// TestMCPToolAdapter_IsErrorReachesModel drives a real ReAct agent whose MCP
+// tool answers isError=true. The error is a tool result the model can act on
+// (fix the arguments, pick another tool), so the loop must hand it back as a
+// ToolMessage instead of aborting the run.
+func TestMCPToolAdapter_IsErrorReachesModel(t *testing.T) {
+	ctx := t.Context()
+	defer mcpLoopbackOverride(t)()
+	srv, _ := newMCPStubServer(t, func(int32) string {
+		return `{"content":[{"type":"text","text":"unknown floor: attic"}],"isError":true}`
+	})
+
+	adapter := NewMCPToolAdapterFull(mcpclient.Tool{Name: "play_media"}, srv.URL, nil, 2*time.Second, srv.Client())
+	mdl := newReactScriptedModel("play_media", `{"floor":"attic"}`, "there is no attic floor")
+	agent, err := react.NewAgent(ctx, &react.AgentConfig{
+		ToolCallingModel: mdl,
+		ToolsConfig:      compose.ToolsNodeConfig{Tools: []einotool.BaseTool{adapter}},
+		MaxStep:          5,
+	})
+	if err != nil {
+		t.Fatalf("react.NewAgent: %v", err)
+	}
+
+	out, err := agent.Generate(ctx, []*schema.Message{schema.UserMessage("play music upstairs")})
+	if err != nil {
+		t.Fatalf("agent.Generate aborted on a tool-level MCP error: %v", err)
+	}
+	if out.Content != "there is no attic floor" || mdl.turn != 2 {
+		t.Fatalf("content = %q after %d model turns, want the final answer after 2", out.Content, mdl.turn)
+	}
+	var sawToolError bool
+	for _, msg := range mdl.rounds[1] {
+		if msg.Role == schema.Tool && strings.Contains(msg.Content, "unknown floor: attic") {
+			sawToolError = true
+		}
+	}
+	if !sawToolError {
+		t.Errorf("round 2 input has no ToolMessage carrying the MCP error text")
+	}
+}
+
+// newMCPStubServer serves a minimal streamable-HTTP MCP endpoint: initialize
+// succeeds, and the n-th tools/call (1-based) answers with the JSON-RPC result
+// toolsCall(n) returns. The returned counter reports how many tools/call
+// requests arrived.
+func newMCPStubServer(t *testing.T, toolsCall func(n int32) string) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	calls := &atomic.Int32{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var req struct {
@@ -415,23 +465,16 @@ func TestMCPToolAdapter_InvokableRunIsError(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch req.Method {
 		case "initialize":
+			w.Header().Set("Mcp-Session-Id", "test-session")
 			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":0,"result":{}}`))
 		case "tools/call":
-			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"bad input"}],"isError":true}}`))
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"result":` + toolsCall(calls.Add(1)) + `}`))
 		default:
 			w.WriteHeader(http.StatusAccepted)
 		}
 	}))
-	defer srv.Close()
-
-	a := NewMCPToolAdapterFull(mcpclient.Tool{Name: "echo"}, srv.URL, nil, 2*time.Second, srv.Client())
-	_, err := a.InvokableRun(ctx, `{}`)
-	if err == nil {
-		t.Fatalf("expected error for isError response")
-	}
-	if !strings.Contains(err.Error(), "isError") {
-		t.Errorf("error should mention isError, got %v", err)
-	}
+	t.Cleanup(srv.Close)
+	return srv, calls
 }
 
 // mcpLoopbackOverride swaps the SSRF guard's resolver for the

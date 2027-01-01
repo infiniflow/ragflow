@@ -167,10 +167,18 @@ func (m *MCPToolAdapter) InvokableRun(ctx context.Context, argumentsInJSON strin
 		return "", nil
 	}
 	if res.IsError {
-		// Surface the structured tool error under a known prefix
-		// so the ReAct loop can route it as a tool-level error
-		// rather than a transport failure.
-		return "", fmt.Errorf("mcp tool %q returned isError: %s", m.mcpTool.Name, res.Text)
+		// isError is a tool-level result, not a transport failure: hand it to
+		// the model as the tool's output so it can correct the arguments or try
+		// another tool. A Go error here would abort the whole ReAct run. The
+		// {"_ERROR": ...} envelope is what the other tools return for a handled
+		// failure, so invocation records still mark the call as failed.
+		envelope, mErr := json.Marshal(map[string]string{
+			"_ERROR": fmt.Sprintf("mcp tool %q returned isError: %s", m.mcpTool.Name, res.Text),
+		})
+		if mErr != nil {
+			return "", mErr
+		}
+		return string(envelope), nil
 	}
 	return res.Text, nil
 }
