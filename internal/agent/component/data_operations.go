@@ -344,19 +344,17 @@ func recursiveEval(v any) any {
 			return x
 		}
 		// Detect likely JSON literal: starts with one of { [ ( " '
-		// digit, or is a known scalar literal (true/false/null).
+		// a signed or unsigned number, or a known scalar literal.
 		first := s[0]
 		lower := strings.ToLower(s)
 		isLiteral := false
 		switch first {
 		case '{', '[', '(', '"', '\'':
 			isLiteral = true
-		}
-		if !isLiteral {
-			// digit
-			if first >= '0' && first <= '9' {
-				isLiteral = true
-			}
+		case '-':
+			isLiteral = len(s) > 1 && s[1] >= '0' && s[1] <= '9'
+		default:
+			isLiteral = first >= '0' && first <= '9'
 		}
 		if !isLiteral && (lower == "true" || lower == "false" || lower == "null" || lower == "none") {
 			isLiteral = true
