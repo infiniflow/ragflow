@@ -182,8 +182,11 @@ func TestMySQLConnectorOpenSyncIncrementalWindow(t *testing.T) {
 			"password": "secret",
 		},
 	}, func(mock sqlmock.Sqlmock) {
+		expectMySQLTimestampType(mock, "TIMESTAMP")
 		expected := "SELECT * FROM (SELECT * FROM products ) AS ragflow_src " +
-			"WHERE ragflow_src.updated_at >= '2026-01-01 00:00:00' AND ragflow_src.updated_at <= '2026-01-02 00:00:00' " +
+			"WHERE (ragflow_src.updated_at >= FROM_UNIXTIME(1767225600) - INTERVAL GREATEST(0, 21600 - TIMESTAMPDIFF(SECOND, FROM_UNIXTIME(1767214800), FROM_UNIXTIME(1767236400))) SECOND " +
+			"OR (ragflow_src.updated_at >= '2026-01-01 00:00:00' AND ragflow_src.updated_at <= '2026-01-02 00:00:00')) " +
+			"AND ragflow_src.updated_at <= FROM_UNIXTIME(1767312000) " +
 			"ORDER BY ragflow_src.updated_at ASC, ragflow_src.id ASC"
 		mock.ExpectQuery(regexp.QuoteMeta(expected)).WillReturnRows(
 			sqlmock.NewRows([]string{"updated_at"}).AddRow(mustTime(t, "2026-01-01T12:00:00Z")),
@@ -451,6 +454,7 @@ func TestMySQLConnectorOpenSyncCheckpointEmitted(t *testing.T) {
 			"password": "secret",
 		},
 	}, func(mock sqlmock.Sqlmock) {
+		expectMySQLTimestampType(mock, "DATETIME")
 		expected := "SELECT * FROM (SELECT * FROM products ) AS ragflow_src " +
 			"WHERE ragflow_src.updated_at >= '2026-01-01 00:00:00' AND ragflow_src.updated_at <= '2026-01-02 00:00:00' " +
 			"ORDER BY ragflow_src.updated_at ASC, ragflow_src.id ASC"
@@ -792,6 +796,7 @@ func TestMySQLConnectorOpenSyncIncrementalResumeComposite(t *testing.T) {
 			"password": "secret",
 		},
 	}, func(mock sqlmock.Sqlmock) {
+		expectMySQLTimestampType(mock, "DATETIME")
 		expected := "SELECT * FROM (SELECT * FROM products ) AS ragflow_src " +
 			"WHERE ragflow_src.updated_at >= '2026-01-01 00:00:00' AND ragflow_src.updated_at <= '2026-01-02 00:00:00' " +
 			"ORDER BY ragflow_src.updated_at ASC, ragflow_src.id ASC"
@@ -858,4 +863,75 @@ func TestMySQLConnectorOpenSyncIncrementalResumeRejectsSingleOrder(t *testing.T)
 	if session != nil {
 		t.Fatalf("OpenSync returned a session on invalid resume")
 	}
+}
+
+func TestMySQLConnectorOpenSyncTimestampTypeLookupFailure(t *testing.T) {
+	lost := errors.New("connection lost")
+	connector := newFixtureMySQLConnector(t, map[string]any{
+		"host":             "127.0.0.1",
+		"database":         "mydb",
+		"query":            "SELECT * FROM products",
+		"timestamp_column": "updated_at",
+	}, func(mock sqlmock.Sqlmock) {
+		mock.ExpectQuery(regexp.QuoteMeta(mysqlTimestampTypeQuery)).WillReturnError(lost)
+	})
+	session, err := connector.OpenSync(t.Context(), SyncRequest{WindowEnd: mustTime(t, "2026-01-02T00:00:00Z")})
+	if err != nil {
+		t.Fatalf("OpenSync failed: %v", err)
+	}
+	t.Cleanup(func() { session.Close() })
+
+	_, err = session.NextBatch(t.Context())
+
+	if !errors.Is(err, lost) {
+		t.Fatalf("NextBatch error = %v, want %v", err, lost)
+	}
+}
+
+// A finished table can be locked or broken by now, so the resume must not query it.
+func TestMySQLConnectorOpenSyncIncrementalResumeSkipsFinishedTable(t *testing.T) {
+	connector := newFixtureMySQLConnector(t, map[string]any{
+		"host":             "127.0.0.1",
+		"database":         "mydb",
+		"id_column":        "id",
+		"timestamp_column": "updated_at",
+	}, func(mock sqlmock.Sqlmock) {
+		mock.ExpectQuery("SHOW TABLES").WillReturnRows(sqlmock.NewRows([]string{"table"}).AddRow("archived_products").AddRow("products"))
+		mock.ExpectQuery("FROM `products`").WillReturnRows(
+			mock.NewRowsWithColumnDefinition(sqlmock.NewColumn("updated_at").OfType("TIMESTAMP", time.Time{})),
+		)
+		mock.ExpectQuery("FROM `products`").WillReturnRows(
+			sqlmock.NewRows([]string{"id", "updated_at"}).
+				AddRow(1, mustTime(t, "2026-01-01T12:00:00Z")).
+				AddRow(2, mustTime(t, "2026-01-01T13:00:00Z")),
+		)
+	})
+	start := mustTime(t, "2026-01-01T00:00:00Z")
+	session, err := connector.OpenSync(t.Context(), SyncRequest{
+		WindowStart: &start,
+		WindowEnd:   mustTime(t, "2026-01-02T00:00:00Z"),
+		Resume: &SyncCheckpoint{
+			Cursor:   encodeRDBMSCursor("products", "updated_at,id", "mysql-table:mydb:products:1"),
+			SourceID: "mysql-table:mydb:products:1",
+		},
+	})
+	if err != nil {
+		t.Fatalf("OpenSync failed: %v", err)
+	}
+	t.Cleanup(func() { session.Close() })
+
+	batch, err := session.NextBatch(t.Context())
+	if err != nil {
+		t.Fatalf("NextBatch failed: %v", err)
+	}
+
+	assertSyncBatchSourceIDs(t, batch, "mysql-table:mydb:products:2")
+}
+
+const mysqlTimestampTypeQuery = "SELECT ragflow_src.updated_at FROM (SELECT * FROM products ) AS ragflow_src LIMIT 0"
+
+func expectMySQLTimestampType(mock sqlmock.Sqlmock, databaseType string) {
+	mock.ExpectQuery(regexp.QuoteMeta(mysqlTimestampTypeQuery)).WillReturnRows(
+		mock.NewRowsWithColumnDefinition(sqlmock.NewColumn("updated_at").OfType(databaseType, time.Time{})),
+	)
 }
