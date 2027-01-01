@@ -17,7 +17,6 @@
 package parser
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"strings"
@@ -53,7 +52,7 @@ func (p *XLSParser) ParseWithResult(ctx context.Context, filename string, data [
 	if err := checkWPSLicense(ctx, filename); err != nil {
 		return ParseResult{Err: err}
 	}
-	items, sheetsCount, err := parseBIFF8Bytes(ctx, data)
+	items, sheetsCount, err := parseBIFF8Bytes(ctx, NormalizeXLSStreamNames(data))
 	if err := ctx.Err(); err != nil {
 		return ParseResult{Err: err}
 	}
@@ -68,7 +67,7 @@ func (p *XLSParser) ParseWithResult(ctx context.Context, filename string, data [
 }
 
 func parseBIFF8Bytes(ctx context.Context, data []byte) ([]map[string]any, int, error) {
-	reader, err := excel.OpenXLS(bytes.NewReader(data), excel.WithErrorValues(true))
+	reader, err := OpenBIFF8(ctx, data)
 	if err != nil {
 		return nil, 0, fmt.Errorf("open BIFF workbook: %w", err)
 	}

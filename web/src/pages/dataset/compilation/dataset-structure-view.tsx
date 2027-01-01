@@ -15,13 +15,13 @@
  */
 
 import { type SelectWithSearchFlagOptionType } from '@/components/originui/select-with-search';
-import { KnowledgeGraphView } from '@/components/structure-graph/knowledge-graph-view';
 import {
   findEntityDisplayNameByKeyword,
   getEntityDisplayName,
 } from '@/components/structure-graph/adapters';
 import { OntologySummary } from '@/components/structure-graph/ontology-model-graph/ontology-summary';
 import { RepresentationRenderer } from '@/components/structure-graph/representation-renderer';
+import { GraphDetailContent } from '@/ee/pages/dataset/compilation/graph-detail-content';
 import {
   useGenerateStatus,
   useTraceRunData,
@@ -147,7 +147,7 @@ export function DatasetStructureView({
           </div>
         )}
         {kind === ViewMode.Graph ? (
-          <KnowledgeGraphView
+          <GraphDetailContent
             template={template}
             entityOptions={entityOptions}
             searchValue={selectedEntityName || graphKeywords}

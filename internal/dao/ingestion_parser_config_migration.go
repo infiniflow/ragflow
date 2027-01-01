@@ -19,6 +19,7 @@ package dao
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -32,13 +33,14 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
+	"ragflow/internal/migration/progress"
 	parserchunk "ragflow/internal/parser/chunk"
 	parserpkg "ragflow/internal/parser/parser"
 	"ragflow/internal/utility"
 )
 
-// Use the project version shared with the dataset parser config cleanup.
-const ingestionParserConfigTargetVersion = knowledgebaseParserConfigTargetVersion
+// This version records both the flat-key conversion and the dataset cleanup.
+const ingestionParserConfigTargetVersion = "v1.0.0-rc2.dev1"
 
 // Python v0.27.2 stored component settings at the parser_config root. Convert
 // them to Go's component-scoped shape before the API discards unscoped keys.
@@ -233,6 +235,24 @@ type ingestionConfigMigrationRow struct {
 	ParserConfig *string `gorm:"column:parser_config"`
 }
 
+type ingestionConfigUpdate struct {
+	id, config string
+}
+
+type ingestionConfigCacheKey struct {
+	raw, parserID  string
+	customPipeline bool
+}
+
+type ingestionConfigConversion struct {
+	config  string
+	changed bool
+}
+
+// Bound the combined parameter payload. Larger configs are sent individually.
+const ingestionConfigUpdateBatchBytes = 512 * 1024
+const ingestionConfigCacheBytes = 16 * 1024 * 1024
+
 func migrateIngestionParserConfigs(ctx context.Context, db *gorm.DB) error {
 	version, err := GetDatabaseMigrationVersion(ctx, db)
 	if err != nil {
@@ -252,7 +272,7 @@ func migrateIngestionParserConfigs(ctx context.Context, db *gorm.DB) error {
 			continue
 		}
 		found = true
-		count, err := migrateIngestionConfigRows(ctx, db, target.model, target.table)
+		count, err := migrateIngestionParserConfigRows(ctx, db, target.model, target.table, false)
 		if err != nil {
 			return fmt.Errorf("migrate %s parser configs: %w", target.table, err)
 		}
@@ -262,68 +282,160 @@ func migrateIngestionParserConfigs(ctx context.Context, db *gorm.DB) error {
 	if !found {
 		return nil
 	}
-	// Cleanup shares this version: run it only after both conversions succeed.
-	if err := migrateKnowledgebaseParserConfig(ctx, db); err != nil {
-		return err
-	}
 	return setDatabaseMigrationVersion(ctx, db, ingestionParserConfigTargetVersion)
 }
 
-func migrateIngestionConfigRows(ctx context.Context, db *gorm.DB, model any, table string) (int, error) {
-	return migrateIngestionParserConfigRows(ctx, db, model, table, false)
-}
-
-// migrateIngestionParserConfigRows runs the flat-key converters and optionally
-// the component-node normalizer over one parser_config table.
+// migrateIngestionParserConfigRows converts flat keys and removes retired
+// dataset sections in the initial pass. The later pass also normalizes nodes.
 func migrateIngestionParserConfigRows(ctx context.Context, db *gorm.DB, model any, table string, normalizeNodes bool) (int, error) {
+	cleanDatasetConfig := table == "knowledgebase" && !normalizeNodes
 	count := 0
+	// Most documents reuse a small set of configurations. Cache successful
+	// conversions across pages, bounded by both input and output size.
+	cache := make(map[ingestionConfigCacheKey]ingestionConfigConversion)
+	cacheBytes := 0
+	cacheEnabled := common.Logger == nil || !common.Logger.Core().Enabled(zap.DebugLevel)
 	var rows []ingestionConfigMigrationRow
-	result := db.WithContext(ctx).Model(model).
-		Select("id", "parser_id", "pipeline_id", "parser_config").Order("id").
-		FindInBatches(&rows, parserConfigMigrationBatchSize, func(batch *gorm.DB, _ int) error {
-			return batch.Transaction(func(tx *gorm.DB) error {
-				for _, row := range rows {
+	query := db.WithContext(ctx).Model(model).Select("id", "parser_id", "pipeline_id", "parser_config").Order("id")
+	result := progress.FindInBatches(query, table, &rows, parserConfigMigrationBatchSize, func(batchDB *gorm.DB, _ int) error {
+		changedRows := 0
+		err := batchDB.Transaction(func(tx *gorm.DB) error {
+			updates := make([]ingestionConfigUpdate, 0, len(rows))
+			batchBytes := 0
+			for _, row := range rows {
+				if row.ParserConfig == nil {
+					continue
+				}
+				key := ingestionConfigCacheKey{
+					raw:            *row.ParserConfig,
+					parserID:       row.ParserID,
+					customPipeline: row.PipelineID != nil && strings.TrimSpace(*row.PipelineID) != "",
+				}
+				conversion, cached := cache[key]
+				if !cached {
+					logRow := ingestionConfigRow{table: table, rowID: row.ID}
 					config, ok := DecodeMigrationParserConfig(row.ParserConfig)
 					if !ok {
-						// An empty or absent payload carries nothing to migrate;
-						// a malformed one is rejected so the batch rolls back
-						// with the offending row named.
-						if row.ParserConfig == nil || strings.TrimSpace(*row.ParserConfig) == "" {
-							continue
+						if strings.TrimSpace(*row.ParserConfig) != "" {
+							logRow.logSkipped(errors.New("invalid parser_config JSON object"))
 						}
-						return fmt.Errorf("row %s: invalid parser_config JSON", row.ID)
-					}
-					changed := false
-					extractorChanged, err := migrateExtractorConfig(config, row.ParserID, row.PipelineID)
-					if err != nil {
-						return fmt.Errorf("row %s: %w", row.ID, err)
-					}
-					changed = changed || extractorChanged
-					ingestionChanged, err := migrateParserChunkerTokenizerConfig(config, row.ParserID, row.PipelineID, table, row.ID)
-					if err != nil {
-						return fmt.Errorf("row %s: %w", row.ID, err)
-					}
-					changed = changed || ingestionChanged
-					if normalizeNodes {
-						nodeChanged, err := normalizeLegacyIngestionNodes(config, ingestionConfigRow{table: table, rowID: row.ID})
-						if err != nil {
-							return fmt.Errorf("row %s: %w", row.ID, err)
-						}
-						changed = changed || nodeChanged
-					}
-					if !changed {
 						continue
 					}
-					if err := tx.Model(model).Where("id = ?", row.ID).
-						Update("parser_config", entity.JSONMap(config)).Error; err != nil {
-						return fmt.Errorf("row %s: update parser_config: %w", row.ID, err)
+					changed, err := row.convertParserConfig(config, logRow, normalizeNodes)
+					if err != nil {
+						logRow.logSkipped(err)
+						if !cleanDatasetConfig {
+							continue
+						}
+						// Keep the original config when conversion fails, even if
+						// the converter already edited its decoded map.
+						config, _ = DecodeMigrationParserConfig(row.ParserConfig)
 					}
-					count++
+					if cleanDatasetConfig && removeRetiredDatasetParserConfigSections(config) {
+						changed = true
+					}
+					conversion.changed = changed
+					if changed {
+						encoded, encodeErr := json.Marshal(config)
+						if encodeErr != nil {
+							return fmt.Errorf("row %s: encode parser_config: %w", row.ID, encodeErr)
+						}
+						conversion.config = string(encoded)
+					}
+					entryBytes := len(key.raw) + len(key.parserID) + len(conversion.config)
+					if cacheEnabled && err == nil && entryBytes <= ingestionConfigCacheBytes {
+						if len(cache) >= 4096 || cacheBytes+entryBytes > ingestionConfigCacheBytes {
+							clear(cache)
+							cacheBytes = 0
+						}
+						cache[key] = conversion
+						cacheBytes += entryBytes
+					}
 				}
-				return nil
-			})
+				if !conversion.changed {
+					continue
+				}
+				// The UPDATE uses each ID in both CASE and WHERE.
+				rowBytes := len(conversion.config) + 2*len(row.ID)
+				if len(updates) > 0 && batchBytes+rowBytes > ingestionConfigUpdateBatchBytes {
+					if _, err := updateIngestionConfigs(tx, model, "parser_config", updates); err != nil {
+						return err
+					}
+					updates = updates[:0]
+					batchBytes = 0
+				}
+				updates = append(updates, ingestionConfigUpdate{id: row.ID, config: conversion.config})
+				batchBytes += rowBytes
+				changedRows++
+			}
+			_, err := updateIngestionConfigs(tx, model, "parser_config", updates)
+			return err
 		})
+		if err == nil {
+			count += changedRows
+		}
+		return err
+	})
 	return count, result.Error
+}
+
+func updateIngestionConfigs(tx *gorm.DB, model any, column string, updates []ingestionConfigUpdate) (int64, error) {
+	switch len(updates) {
+	case 0:
+		return 0, nil
+	case 1:
+		row := updates[0]
+		result := tx.Model(model).Where("id = ?", row.id).Update(column, row.config)
+		if result.Error != nil {
+			return 0, fmt.Errorf("row %s: update %s: %w", row.id, column, result.Error)
+		}
+		return result.RowsAffected, nil
+	}
+
+	var value strings.Builder
+	value.WriteString("CASE id")
+	args := make([]any, 0, 2*len(updates))
+	ids := make([]string, 0, len(updates))
+	for _, update := range updates {
+		value.WriteString(" WHEN ? THEN ?")
+		args = append(args, update.id, update.config)
+		ids = append(ids, update.id)
+	}
+	value.WriteString(" ELSE " + column + " END")
+	result := tx.Model(model).Where("id IN ?", ids).
+		Update(column, gorm.Expr(value.String(), args...))
+	if result.Error != nil {
+		return 0, fmt.Errorf("rows %s through %s: update %s: %w", ids[0], ids[len(ids)-1], column, result.Error)
+	}
+	return result.RowsAffected, nil
+}
+
+func (row ingestionConfigMigrationRow) convertParserConfig(config entity.JSONMap, logRow ingestionConfigRow, normalizeNodes bool) (bool, error) {
+	extractorChanged, err := migrateExtractorConfig(config, row.ParserID, row.PipelineID)
+	if err != nil {
+		return false, err
+	}
+	ingestionChanged, err := migrateParserChunkerTokenizerConfig(config, row.ParserID, row.PipelineID, logRow.table, row.ID)
+	if err != nil {
+		return false, err
+	}
+	if !normalizeNodes {
+		return extractorChanged || ingestionChanged, nil
+	}
+	nodeChanged, err := normalizeLegacyIngestionNodes(config, logRow)
+	if err != nil {
+		return false, err
+	}
+	return extractorChanged || ingestionChanged || nodeChanged, nil
+}
+
+// removeRetiredDatasetParserConfigSections removes settings for RAPTOR and GraphRAG.
+func removeRetiredDatasetParserConfigSections(config entity.JSONMap) bool {
+	_, raptor := config["raptor"]
+	_, graphrag := config["graphrag"]
+	delete(config, "raptor")
+	delete(config, "graphrag")
+	return raptor || graphrag
 }
 
 // migrateParserChunkerTokenizerConfig rewrites one row's Python-era flat Parser / Chunker /
@@ -389,9 +501,16 @@ type ingestionConfigRow struct {
 	rowID string
 }
 
+func (r ingestionConfigRow) logSkipped(err error) {
+	common.Debug("Skipping ingestion parser config the migration cannot convert",
+		zap.String("table", r.table),
+		zap.String("row_id", r.rowID),
+		zap.Error(err))
+}
+
 // retire records that a Python setting with an actual value has no Go target.
 func (r ingestionConfigRow) retire(field, reason string) {
-	common.Warn("Ingestion parser config: dropping setting with no Go consumer",
+	common.Debug("Ingestion parser config: dropping setting with no Go consumer",
 		zap.String("table", r.table),
 		zap.String("row_id", r.rowID),
 		zap.String("field", field),
@@ -626,9 +745,7 @@ func convertIngestionLayoutRecognize(config map[string]any, target builtinIngest
 	return method, nil
 }
 
-// convertIngestionParserPages moves the flat page range onto the PDF family. An
-// unparseable range fails the batch, exactly as the same invalid range would
-// fail a write through the API, rather than being silently dropped.
+// convertIngestionParserPages moves the flat page range onto the PDF family.
 func convertIngestionParserPages(config map[string]any, target builtinIngestionTarget, writes nodeWrites, row ingestionConfigRow) error {
 	raw, ok := config["pages"]
 	if !ok {
@@ -638,7 +755,7 @@ func convertIngestionParserPages(config map[string]any, target builtinIngestionT
 		row.retire("pages", "the targeted pipeline has no PDF file family")
 		return nil
 	}
-	pages, err := utility.NormalizePDFPages(raw)
+	pages, err := utility.NormalizeLegacyPDFPages(raw)
 	if err != nil {
 		return fmt.Errorf("pages: %w", err)
 	}

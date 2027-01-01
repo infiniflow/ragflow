@@ -620,6 +620,18 @@ func (c *SlackConnector) joinChannel(ctx context.Context, channel slackChannel) 
 	return nil
 }
 
+// compileSlackChannelPattern anchors a channel regex to the whole channel name.
+// The pattern is grouped so a top-level alternation such as "general|random"
+// stays anchored on every branch instead of becoming "^general" or "random$".
+func compileSlackChannelPattern(pattern string) (*regexp.Regexp, error) {
+	// Validate the pattern on its own first: wrapping can turn a malformed
+	// pattern such as "a)|(?:b" into a valid expression with different meaning.
+	if _, err := regexp.Compile(pattern); err != nil {
+		return nil, err
+	}
+	return regexp.Compile("^(?:" + pattern + ")$")
+}
+
 // slackChannelSelected reports whether a channel is part of the configured
 // channels selection (exact names, or regex patterns when enabled). An empty
 // selection matches every channel.
@@ -629,7 +641,7 @@ func slackChannelSelected(channel slackChannel, configured []string, regexEnable
 	}
 	for _, pattern := range configured {
 		if regexEnabled {
-			re, err := regexp.Compile("^" + pattern + "$")
+			re, err := compileSlackChannelPattern(pattern)
 			if err != nil {
 				continue
 			}
@@ -675,25 +687,33 @@ func (c *SlackConnector) displayName(ctx context.Context, userID string) (string
 	return name, nil
 }
 
+// filterSlackChannelsByRegex returns the channels whose whole name matches any
+// pattern, each channel once even when several patterns match it.
+func filterSlackChannelsByRegex(all []slackChannel, patterns []string) ([]slackChannel, error) {
+	var out []slackChannel
+	seen := map[string]bool{}
+	for _, pattern := range patterns {
+		re, err := compileSlackChannelPattern(pattern)
+		if err != nil {
+			return nil, &ConnectorValidationError{Message: fmt.Sprintf("Invalid Slack channel regex %q", pattern)}
+		}
+		for _, channel := range all {
+			if re.MatchString(channel.Name) && !seen[channel.ID] {
+				seen[channel.ID] = true
+				out = append(out, channel)
+			}
+		}
+	}
+	return out, nil
+}
+
 // filterSlackChannels narrows the workspace channels to the configured set.
 func filterSlackChannels(all []slackChannel, channels []string, regexEnabled bool) ([]slackChannel, error) {
 	if len(channels) == 0 {
 		return all, nil
 	}
 	if regexEnabled {
-		var out []slackChannel
-		for _, pattern := range channels {
-			re, err := regexp.Compile("^" + pattern + "$")
-			if err != nil {
-				return nil, &ConnectorValidationError{Message: fmt.Sprintf("Invalid Slack channel regex %q", pattern)}
-			}
-			for _, channel := range all {
-				if re.MatchString(channel.Name) {
-					out = append(out, channel)
-				}
-			}
-		}
-		return out, nil
+		return filterSlackChannelsByRegex(all, channels)
 	}
 
 	available := map[string]slackChannel{}

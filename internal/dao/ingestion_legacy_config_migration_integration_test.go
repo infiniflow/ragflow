@@ -22,6 +22,7 @@ package dao
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 
 	"ragflow/internal/entity"
@@ -29,8 +30,8 @@ import (
 
 // TestMigrateIngestionLegacyConfigs_Integration runs the legacy ingestion
 // migration against real MySQL. The SQLite unit tests cannot catch dialect
-// differences in the JSON columns or the per-batch transactions, so this seeds
-// one row per table and verifies the same shape the unit tests expect.
+// differences in the JSON columns or the per-batch transactions. Two datasets
+// with different settings exercise the multi-row write.
 //
 // Run with:
 //
@@ -61,8 +62,10 @@ func TestMigrateIngestionLegacyConfigs_Integration(t *testing.T) {
 			},
 		}
 	}
-	if err := db.WithContext(ctx).Create(&entity.Knowledgebase{
-		ID: "kb-legacy", ParserID: "general", ParserConfig: parserConfig("summary"),
+	if err := db.WithContext(ctx).Create([]entity.Knowledgebase{
+		{ID: "kb-legacy", ParserID: "general", ParserConfig: parserConfig("summary")},
+		{ID: "kb-legacy-2", ParserID: "general", ParserConfig: parserConfig("keywords")},
+		{ID: "kb-rejected", ParserID: "general", ParserConfig: parserConfig("keywords")},
 	}).Error; err != nil {
 		t.Fatalf("seed knowledgebase: %v", err)
 	}
@@ -125,6 +128,11 @@ func TestMigrateIngestionLegacyConfigs_Integration(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatalf("seed canvas version: %v", err)
 	}
+	// Escaped component names still need normalization even when the raw
+	// payload contains no literal supported component name.
+	insertCanvasDSL(t, db, "user_canvas", "canvas-escaped", `{"dsl":{"components":{"\u0045xtractor:X":{"obj":{"params":{"auto_keywords":2}}}}}}`)
+	insertCanvasDSL(t, db, "user_canvas", "canvas-unrelated", `{"components":{"Answer:X":{"obj":{"params":{"content":"untouched"}}}}}`)
+	insertCanvasDSL(t, db, "user_canvas", "canvas-invalid", "not-json")
 	if err := db.WithContext(ctx).Create(&entity.UserCanvas{
 		ID: "canvas-bad", CanvasCategory: "dataflow_canvas", Title: strPtr("bad"),
 		DSL: entity.JSONMap{
@@ -141,6 +149,27 @@ func TestMigrateIngestionLegacyConfigs_Integration(t *testing.T) {
 		t.Fatalf("seed bad canvas: %v", err)
 	}
 
+	if err := db.Exec(`CREATE TRIGGER reject_parser_config_migration BEFORE UPDATE ON knowledgebase
+		FOR EACH ROW BEGIN
+			IF OLD.id = 'kb-rejected' THEN
+				SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'rejected parser config';
+			END IF;
+		END`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateIngestionLegacyConfigs(ctx, db); err == nil || !strings.Contains(err.Error(), "rejected parser config") {
+		t.Fatalf("expected rejected parser config error, got %v", err)
+	}
+	if got, err := GetDatabaseMigrationVersion(ctx, db); err != nil || got != "v1.0.0.1" {
+		t.Fatalf("failed migration changed version to %q, err = %v", got, err)
+	}
+	rolledBack := readLegacyParserConfig(t, db, "knowledgebase", "kb-legacy")
+	if rolledBack["Extractor:AutoExtractDefault"].(map[string]any)["field_name"] != "summary" {
+		t.Fatalf("failed batch changed a dataset: %v", rolledBack)
+	}
+	if err := db.Exec("DROP TRIGGER reject_parser_config_migration").Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := migrateIngestionLegacyConfigs(ctx, db); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -157,6 +186,14 @@ func TestMigrateIngestionLegacyConfigs_Integration(t *testing.T) {
 			table: "knowledgebase", id: "kb-legacy",
 			want: `{
 				"Extractor:AutoExtractDefault": {"summary": {"enabled": true, "system_prompt": "summary prompt"}, "tags": {"top_n": 1}},
+				"TitleChunker:GrumpyGarlicsBake": {"method": "group", "levels": [["^#"]]},
+				"TokenChunker:WarmBreadSmells": {"delimiter_mode": "delimiter"}
+			}`,
+		},
+		{
+			table: "knowledgebase", id: "kb-legacy-2",
+			want: `{
+				"Extractor:AutoExtractDefault": {"keywords": {"system_prompt": "keywords prompt"}, "tags": {"top_n": 1}},
 				"TitleChunker:GrumpyGarlicsBake": {"method": "group", "levels": [["^#"]]},
 				"TokenChunker:WarmBreadSmells": {"delimiter_mode": "delimiter"}
 			}`,
@@ -202,6 +239,21 @@ func TestMigrateIngestionLegacyConfigs_Integration(t *testing.T) {
 	badParams := badCanvas["components"].(map[string]any)["Extractor:Bad"].(map[string]any)["obj"].(map[string]any)["params"].(map[string]any)
 	if badParams["auto_keywords"] != "many" {
 		t.Fatalf("bad canvas was modified: %#v", badParams)
+	}
+	escaped := readCanvasDSL(t, db, "user_canvas", "canvas-escaped")
+	escapedParams := escaped["dsl"].(map[string]any)["components"].(map[string]any)["Extractor:X"].(map[string]any)["obj"].(map[string]any)["params"].(map[string]any)
+	keywords, ok := escapedParams["keywords"].(map[string]any)
+	if !ok || keywords["top_n"] != float64(2) {
+		t.Fatalf("escaped component was not migrated: %#v", escapedParams)
+	}
+	for id, want := range map[string]string{
+		"canvas-unrelated": `{"components":{"Answer:X":{"obj":{"params":{"content":"untouched"}}}}}`,
+		"canvas-invalid":   "not-json",
+	} {
+		var raw string
+		if err := db.Table("user_canvas").Select("dsl").Where("id = ?", id).Row().Scan(&raw); err != nil || raw != want {
+			t.Fatalf("canvas %s changed: %q, error: %v", id, raw, err)
+		}
 	}
 
 	// The marker makes the second run a no-op; clearing it proves the

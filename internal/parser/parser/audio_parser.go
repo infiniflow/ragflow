@@ -26,10 +26,9 @@ import (
 	"strings"
 )
 
-// audioExtensions lists the audio file suffixes accepted by AudioParser
-// (kept in sync with schema.ParserParam.Defaults()).
+// audioExtensions lists the audio file suffixes accepted by AudioParser.
 var audioExtensions = map[string]bool{
-	"da": true, "wave": true, "wav": true, "mp3": true,
+	"da": true, "wave": true, "wav": true, "mp3": true, "m4a": true,
 	"aac": true, "flac": true, "ogg": true, "aiff": true,
 	"au": true, "midi": true, "wma": true, "realaudio": true,
 	"vqf": true, "oggvorbis": true, "ape": true,
@@ -53,7 +52,7 @@ func (p *AudioParser) ParseWithResult(ctx context.Context, filename string, data
 	}
 	if ext == "" || !audioExtensions[ext] {
 		return ParseResult{
-			Err: fmt.Errorf("audio: unsupported extension %q (filename: %s); accepted: .da/.wav/.wave/.mp3/.aac/.flac/.ogg/.aiff/.au/.midi/.wma/.realaudio/.vqf/.oggvorbis/.ape", ext, filename),
+			Err: fmt.Errorf("audio: unsupported extension %q (filename: %s); accepted: .da/.wav/.wave/.mp3/.m4a/.aac/.flac/.ogg/.aiff/.au/.midi/.wma/.realaudio/.vqf/.oggvorbis/.ape", ext, filename),
 		}
 	}
 

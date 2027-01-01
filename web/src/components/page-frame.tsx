@@ -28,7 +28,7 @@ export function PageFrame({ children, className }: PageFrameProps) {
       <Card
         as="article"
         className={cn(
-          'h-full bg-transparent shadow-none flex flex-col min-h-0 overflow-hidden',
+          'h-full bg-bg-base shadow-none flex flex-col min-h-0 overflow-hidden rounded-4xl',
           className,
         )}
       >

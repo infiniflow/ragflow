@@ -98,8 +98,10 @@ type Request struct {
 	TopP             *float64
 	PresencePenalty  *float64
 	FrequencyPenalty *float64
-	MaxTokens        *int
-	Thinking         string // "enabled" | "disabled" | ""
+	// RepetitionPenalty is sent only when set; some providers reject it.
+	RepetitionPenalty *float64
+	MaxTokens         *int
+	Thinking          string // "enabled" | "disabled" | ""
 	// Tools, when non-nil, switches the call from prompt-based tool parsing to
 	// native provider tool calling. ToolChoice constrains the provider's use of
 	// them (see ToolChoice). Nil means no tools are declared.

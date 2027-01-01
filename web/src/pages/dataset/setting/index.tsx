@@ -75,6 +75,7 @@ import { useFetchPipelineVersionList } from '@/hooks/use-pipeline-version-reques
 import { useRevealSubmitErrors } from './use-reveal-submit-errors';
 import { ApplyParserConfigDialog } from './apply-parser-config-dialog';
 import { hasManagePermissionPermission } from '@/ee/utils/permission-util';
+import { DocumentUploadPermissionConfig } from '@/ee/pages/dataset/setting/document-upload-permission-config';
 
 export default function DatasetSetting() {
   const { data, loading } = useFetchDatasetPipelineConfiguration();
@@ -449,6 +450,14 @@ function DatasetSettingForm() {
                     {t('knowledgeConfiguration.baseInfo')}
                   </div>
                   <GeneralForm></GeneralForm>
+
+                  <DocumentUploadPermissionConfig
+                    datasetId={knowledgeDetails?.id}
+                    datasetName={knowledgeDetails?.name}
+                    datasetAvatar={knowledgeDetails?.avatar}
+                    tenantId={knowledgeDetails?.tenant_id}
+                    readOnly={readOnly}
+                  />
 
                   {!IS_DESKTOP_BUILD && (
                     <>

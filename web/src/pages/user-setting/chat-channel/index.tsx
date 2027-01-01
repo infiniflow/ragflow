@@ -14,10 +14,10 @@
  *  limitations under the License.
  */
 
+import { PageFrame } from '@/components/page-frame';
 import { useVisibleRoleIntegrationItems } from '@/ee/hooks/use-visible-role-integration-items';
 import { useTranslation } from 'react-i18next';
 import { AvailableIntegrationCard } from '../components/available-integration-card';
-import { ProfileSettingWrapperCard } from '../components/user-setting-header';
 import AddChatChannelModal from './add-channel-modal';
 import { AddedChannelCard } from './component/added-channel-card';
 import { ChatChannelKey, useChatChannelInfo } from './constant';
@@ -63,19 +63,17 @@ const ChatChannel = () => {
   } = useAddChatChannel();
 
   return (
-    <ProfileSettingWrapperCard
-      header={
-        <header>
-          <h2 className="text-2xl font-medium text-text-primary">
-            {t('setting.chatChannels')}
-          </h2>
-          <p className="mt-1 text-sm text-text-secondary">
-            {t('setting.chatChannelsDescription')}
-          </p>
-        </header>
-      }
-    >
-      <div className="h-full p-5 overflow-x-hidden overflow-y-auto">
+    <PageFrame>
+      <header className="shrink-0 border-b-0.5 border-border-button p-5">
+        <h2 className="text-2xl font-medium text-text-primary">
+          {t('setting.chatChannels')}
+        </h2>
+        <p className="mt-1 text-sm text-text-secondary">
+          {t('setting.chatChannelsDescription')}
+        </p>
+      </header>
+
+      <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-5">
         <section className="flex flex-col gap-3">
           {categorizedList?.length <= 0 && (
             <div className="text-text-secondary w-full flex justify-center items-center h-20">
@@ -122,7 +120,7 @@ const ChatChannel = () => {
           record={editingRecord}
         />
       )}
-    </ProfileSettingWrapperCard>
+    </PageFrame>
   );
 };
 

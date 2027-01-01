@@ -15,6 +15,7 @@
  */
 
 import { Button } from '@/components/ui/button';
+import { formatDate } from '@/utils/date';
 import { t } from 'i18next';
 import {
   IMemoryConsolidation,
@@ -120,8 +121,10 @@ export function ObservationPanel({
             {t('memory.messages.consolidatedAt')}
           </dt>
           <dd>
-            {consolidation?.consolidated_at ??
-              t('memory.messages.neverConsolidated')}
+            {consolidation?.consolidated_at_time != null
+              ? formatDate(consolidation.consolidated_at_time)
+              : (consolidation?.consolidated_at ??
+                t('memory.messages.neverConsolidated'))}
           </dd>
         </div>
         {!!consolidation?.attempt_count && (
@@ -168,7 +171,11 @@ export function ObservationPanel({
                     count: observation.source_count,
                   })}
                 </span>
-                <span>{observation.consolidated_at}</span>
+                <span>
+                  {observation.consolidated_at_time != null
+                    ? formatDate(observation.consolidated_at_time)
+                    : observation.consolidated_at}
+                </span>
               </div>
             </li>
           ))}

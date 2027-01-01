@@ -22,6 +22,9 @@ import (
 	"testing"
 
 	"github.com/glebarez/sqlite"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 	"gorm.io/gorm"
 
 	"ragflow/internal/common"
@@ -39,6 +42,15 @@ const (
 	testRoleActionEnable        int32 = 1
 	testRoleActionRead          int32 = 2
 )
+
+func captureServiceLogs(t *testing.T, level zapcore.Level) *observer.ObservedLogs {
+	t.Helper()
+	core, logs := observer.New(level)
+	previous := common.Logger
+	common.Logger = zap.New(core)
+	t.Cleanup(func() { common.Logger = previous })
+	return logs
+}
 
 // sptr returns a pointer to the given string.
 func sptr(s string) *string { return &s }
@@ -152,7 +164,7 @@ func serviceTestContext(t testing.TB, userID, tenantID string, additionalMemberI
 
 func getAPIConversationForTest(t *testing.T, db *gorm.DB, id string) *entity.API4Conversation {
 	t.Helper()
-	conversation, err := dao.NewAPI4ConversationDAO().GetByID(t.Context(), db, id)
+	conversation, err := NewAPIConversationHistoryStore().GetByID(t.Context(), db, id)
 	if err != nil {
 		t.Fatalf("failed to load API conversation %s: %v", id, err)
 	}
@@ -308,4 +320,18 @@ func insertTestIngestionTaskWithStatus(t *testing.T, id, userID, docID, datasetI
 	if err := dao.DB.Create(task).Error; err != nil {
 		t.Fatalf("insert test ingestion task: %v", err)
 	}
+}
+
+// setupTaskBoundToRun opens a test DB holding "task-1" in the given status,
+// bound to the given pipeline run.
+func setupTaskBoundToRun(t *testing.T, status, runID string) *gorm.DB {
+	t.Helper()
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestIngestionTaskWithStatus(t, "task-1", "user-1", "doc-1", "kb-1", status)
+	if err := db.Model(&entity.IngestionTask{}).Where("id = ?", "task-1").
+		Update("pipeline_log_id", runID).Error; err != nil {
+		t.Fatalf("bind task to run %s: %v", runID, err)
+	}
+	return db
 }

@@ -34,6 +34,7 @@ export const LanguageList = [
   'Dutch',
   'Slovak',
   'Czech',
+  'Greek',
 ];
 export const LanguageMap = {
   English: 'English',
@@ -55,6 +56,7 @@ export const LanguageMap = {
   Dutch: 'Nederlands',
   Slovak: 'Slovenčina',
   Czech: 'Čeština',
+  Greek: 'Ελληνικά',
 };
 
 export enum LanguageAbbreviation {
@@ -79,6 +81,7 @@ export enum LanguageAbbreviation {
   Az = 'az',
   Uz = 'uz',
   Sv = 'sv',
+  El = 'el',
 }
 
 export const LanguageAbbreviationMap = {
@@ -103,6 +106,7 @@ export const LanguageAbbreviationMap = {
   [LanguageAbbreviation.Az]: 'Azərbaycanca',
   [LanguageAbbreviation.Uz]: 'O‘zbekcha',
   [LanguageAbbreviation.Sv]: 'Svenska',
+  [LanguageAbbreviation.El]: 'Ελληνικά',
 };
 
 export const LanguageTranslationMap = {
@@ -221,6 +225,7 @@ export const ExceptiveType = [
   'mdx',
   'txt',
   'csv',
+  'tsv',
   'pptx',
   'html',
   'htm',

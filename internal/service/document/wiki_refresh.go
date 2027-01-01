@@ -115,7 +115,7 @@ func (s *DocumentService) updateDocumentChunkAvailability(ctx context.Context, t
 // availability follows the document status: source chunks (no compile_kwd) and
 // final compiled products (a compile_kwd mapping to a non-wiki variant). Skipped:
 // the wiki variant (wiki_page / wiki_section), whose per-document rows are
-// staging for the dataset-level merge, and unknown-kwd rows such as the
+// staging for the dataset-level merge, retired PageIndex TOC chunks, and unknown-kwd rows such as the
 // wiki_map_active state row or the legacy, KB-scoped wiki_page_graph blob.
 func (s *DocumentService) loadAvailabilityToggleChunkIDs(ctx context.Context, indexName, datasetID, documentID string) ([]string, error) {
 	ids := make([]string, 0)
@@ -126,7 +126,7 @@ func (s *DocumentService) loadAvailabilityToggleChunkIDs(ctx context.Context, in
 			KbIDs:        []string{datasetID},
 			Offset:       offset,
 			Limit:        sourceChunkAvailabilityBatchSize,
-			SelectFields: []string{"id", "compile_kwd", "type_kwd"},
+			SelectFields: []string{"id", "compile_kwd", "type_kwd", "toc_kwd"},
 			Filter:       map[string]any{"doc_id": []string{documentID}},
 		})
 		cancel()
@@ -137,7 +137,7 @@ func (s *DocumentService) loadAvailabilityToggleChunkIDs(ctx context.Context, in
 			break
 		}
 		for _, row := range result.Chunks {
-			if enginetypes.IsNavigationRow(row) {
+			if enginetypes.IsNavigationRow(row) || enginetypes.IsRetiredPageIndexRow(row) {
 				continue
 			}
 			if kwd := strings.TrimSpace(documentStoreString(row["compile_kwd"])); kwd != "" {
@@ -157,20 +157,56 @@ func (s *DocumentService) loadAvailabilityToggleChunkIDs(ctx context.Context, in
 	return ids, nil
 }
 
+type noRefreshChunkDeleter interface {
+	DeleteChunksNoRefresh(ctx context.Context, condition map[string]interface{}, baseName string, datasetID string) (int64, error)
+}
+
+type chunkIndexRefresher interface {
+	RefreshChunkIndex(ctx context.Context, index string) error
+}
+
 func (s *DocumentService) deleteSourceChunks(ctx context.Context, indexName, datasetID string, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	noRefresh, hasNoRefresh := s.docEngine.(noRefreshChunkDeleter)
+	refresher, hasRefresher := s.docEngine.(chunkIndexRefresher)
+	multiBatch := len(ids) > sourceChunkAvailabilityBatchSize
+	unflushed := false
+	refreshUnflushed := func() error {
+		if !unflushed || !hasRefresher {
+			return nil
+		}
+		refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupBatchTimeout)
+		defer cancel()
+		return refresher.RefreshChunkIndex(refreshCtx, indexName)
+	}
 	for start := 0; start < len(ids); start += sourceChunkAvailabilityBatchSize {
 		end := min(start+sourceChunkAvailabilityBatchSize, len(ids))
 		batchCtx, cancel := context.WithTimeout(ctx, cleanupBatchTimeout)
-		_, err := s.docEngine.DeleteChunks(batchCtx, map[string]any{
+		cond := map[string]any{
 			"id":    ids[start:end],
 			"kb_id": datasetID,
-		}, indexName, datasetID)
+		}
+		var err error
+		if hasNoRefresh && multiBatch && (hasRefresher || end < len(ids)) {
+			// Mark unflushed before dispatching: ES/OpenSearch delete_by_query
+			// can partially delete chunks and still return a timeout/failure error.
+			unflushed = true
+			_, err = noRefresh.DeleteChunksNoRefresh(batchCtx, cond, indexName, datasetID)
+		} else {
+			_, err = s.docEngine.DeleteChunks(batchCtx, cond, indexName, datasetID)
+		}
 		cancel()
 		if err != nil {
+			if refreshErr := refreshUnflushed(); refreshErr != nil {
+				common.Warn("document: failed to refresh index after partial chunk delete",
+					zap.String("index", indexName), zap.Error(refreshErr))
+			}
 			return err
 		}
 	}
-	return nil
+	return refreshUnflushed()
 }
 
 // deleteDocumentGeneratedChunks removes document-scoped compiler products

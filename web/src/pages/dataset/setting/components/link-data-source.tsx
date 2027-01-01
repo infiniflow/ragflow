@@ -230,27 +230,28 @@ const LinkDataSource = (props: ILinkDataSourceProps) => {
 
   return (
     <div className="flex flex-col gap-2">
-      <section className="flex flex-col">
-        <div className="text-base font-medium text-text-primary">
-          {t('knowledgeConfiguration.dataSource')}
-        </div>
-        <div className="flex justify-between items-center">
-          <div className="text-center text-xs text-text-secondary">
+      <section className="flex items-center justify-between gap-3">
+        <div className="flex min-w-0 flex-col">
+          <div className="text-base font-medium text-text-primary">
+            {t('knowledgeConfiguration.dataSource')}
+          </div>
+          <div className="text-xs text-text-secondary">
             {t('knowledgeConfiguration.linkSourceSetTip')}
           </div>
-          <Button
-            type="button"
-            variant={'transparent'}
-            onClick={() => {
-              openLinkModalFunc?.(true);
-            }}
-          >
-            <Link />
-            <span className="text-xs text-text-primary">
-              {t('knowledgeConfiguration.linkDataSource')}
-            </span>
-          </Button>
         </div>
+        <Button
+          type="button"
+          variant={'transparent'}
+          className="shrink-0"
+          onClick={() => {
+            openLinkModalFunc?.(true);
+          }}
+        >
+          <Link />
+          <span className="text-xs text-text-primary">
+            {t('knowledgeConfiguration.linkDataSource')}
+          </span>
+        </Button>
       </section>
       <section className="flex flex-col gap-2">
         {pipelineNode.map(

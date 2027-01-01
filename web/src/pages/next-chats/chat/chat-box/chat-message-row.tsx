@@ -79,12 +79,14 @@ export const ChatMessageRow = memo(function ChatMessageRow({
   // server-turn polling) is tracking this turn; otherwise a disconnected stream
   // whose reconciliation failed would leave the working bar stuck running.
   const isTurnLive =
-    isLiveAnswer || (isRestoringTurn && isLiveTurnPhase(message.phase));
+    (isLiveAnswer || isRestoringTurn) &&
+    (!message.turn_id || isLiveTurnPhase(message.phase ?? message.status));
 
   const processView = showProcessView ? (
     <ChatTurnView
       key={`${userId}/${sessionId}/${message.turn_id}/${canSend}`}
       item={message}
+      live={isTurnLive}
       chatId={chatId}
       sessionId={sessionId}
       userId={userId}
