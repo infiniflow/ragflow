@@ -683,6 +683,27 @@ func TestMarkdownParserIngestionTranscodesInlineAndRemoteSVG(t *testing.T) {
 	}
 }
 
+func TestMarkdownImageParagraphBody(t *testing.T) {
+	ctx, cache := recordingMediaContext()
+	const img = "![diagram](" + markdownMediaDataURI + ")"
+	const broken = "![broken](data:image/png;base64,!)"
+	res := markdownIngestionParser(t).ParseWithResult(ctx, "doc.md", []byte("Look "+img+" here "+broken+"\n\n"+img))
+	if res.Err != nil {
+		t.Fatal(res.Err)
+	}
+	items := ItemsToMaps(res.JSON)
+	if len(items) != 2 || len(cache.puts) != 1 {
+		t.Fatalf("items=%v, cache writes=%d", items, len(cache.puts))
+	}
+	parts, _ := items[0][MarkdownImageTextKey].([]string)
+	if items[0]["text"] != "Look diagram here broken" || len(parts) != 2 || parts[0] != "Look " || parts[1] != " here broken" {
+		t.Errorf("lost original text or prose: %v", items[0])
+	}
+	if _, ok := items[1][MarkdownImageTextKey]; ok || items[1]["text"] != "diagram" {
+		t.Errorf("standalone image treated as prose: %v", items[1])
+	}
+}
+
 func TestMarkdownInlineImagesPreserveSourceOrder(t *testing.T) {
 	ctx, cache := recordingMediaContext()
 	source := "A🙂 ![first](" + markdownMediaDataURI + ") **B** ![second](" + markdownMediaDataURI + ") C"
@@ -711,6 +732,7 @@ func TestMarkdownInlineImageContainers(t *testing.T) {
 	}{
 		{"- Alpha " + img + " Beta " + img + " Gamma", "- Alpha  Beta  Gamma", 8},
 		{"> Alpha " + img + " Beta " + img + " Gamma", "Alpha  Beta  Gamma", 6},
+		{"## Alpha " + img + " Beta " + img + " Gamma", "## Alpha  Beta  Gamma", 9},
 		{"Before [" + img + "](manual.pdf) after " + img, "Before [D](manual.pdf) after", 8},
 	} {
 		ctx, _ := recordingMediaContext()
@@ -722,6 +744,9 @@ func TestMarkdownInlineImageContainers(t *testing.T) {
 		}
 		if got, ok := numericItemInt(items[1]["text_offset"]); !ok || got != tc.first {
 			t.Errorf("offset=%v in %v", got, tc.body)
+		}
+		if strings.HasPrefix(tc.source, "## ") && (items[0]["layout"] != "heading" || items[0]["heading_level"] != 2) {
+			t.Errorf("lost heading metadata: %v", items[0])
 		}
 	}
 }

@@ -56,6 +56,10 @@ const dataURIPrefix = "data:image/"
 // GoMarkdown is the lib_type identifier for the pure-Go Markdown backend.
 const GoMarkdown = "go_markdown"
 
+// MarkdownImageTextKey holds the text before and after the image carried by
+// a Standard block. Its regular text field still includes the alt text.
+const MarkdownImageTextKey = "_markdown_image_text"
+
 type MarkdownParser struct {
 	charsetLanguage
 	libType     string
@@ -628,7 +632,10 @@ func walkMarkdownBlocksWithImages(ctx context.Context, doc ast.Node, out *[]map[
 			walkHTMLBlocksWithState(tableDoc, out, htmlState)
 			continue
 		case *ast.Heading:
-			txt = headingText(n)
+			if inlineImages && appendMarkdownInlineImages(n, out, htmlState, markdownHeadingPrefix(n), "heading") {
+				continue
+			}
+			txt = strings.TrimSpace(markdownHeadingPrefix(n) + leafText(n))
 			layout = "heading"
 			docTypeKwd = "text"
 		case *ast.Paragraph:
@@ -708,9 +715,7 @@ func walkMarkdownBlocksWithImages(ctx context.Context, doc ast.Node, out *[]map[
 		if layout != "" {
 			item["layout"] = layout
 		}
-		if nHeading, ok := child.(*ast.Heading); ok && nHeading.Level > 0 {
-			item["heading_level"] = nHeading.Level
-		}
+		setMarkdownHeadingLevel(item, child)
 
 		// Resolve Markdown images from the AST node of THIS block only, so
 		// the image payload (and doc_type_kwd:"image") is attached to the
@@ -720,12 +725,7 @@ func walkMarkdownBlocksWithImages(ctx context.Context, doc ast.Node, out *[]map[
 		if !htmlState.skipImages {
 			if imgURL, ok := findBlockImage(child); ok {
 				if htmlState.refOnly {
-					// Media-ref mode stores the bytes in the run cache; the
-					// item carries only the reference.
-					if _, ref, ok := htmlState.imageSource(imgURL); ok && ref != nil {
-						item["media_ref"] = *ref
-						item["doc_type_kwd"] = "image"
-					}
+					setMarkdownBlockImage(item, child, imgURL, htmlState)
 				} else {
 					isRemote := strings.HasPrefix(imgURL, "http://") || strings.HasPrefix(imgURL, "https://")
 					if fetchRemoteImages || !isRemote {
@@ -751,14 +751,35 @@ func walkMarkdownBlocksWithImages(ctx context.Context, doc ast.Node, out *[]map[
 	return unresolvedImages
 }
 
-// Keep each block intact and anchor resolved images in its visible text.
-func appendMarkdownInlineImages(n ast.Node, out *[]map[string]any, state *htmlWalkState, prefix, layout string) bool {
-	if _, ok := findBlockImage(n); !ok {
-		return false
+func setMarkdownBlockImage(item map[string]any, n ast.Node, src string, state *htmlWalkState) {
+	// PDF backends can also normalize fragments through this walker. Their
+	// image text is a caption, not a Markdown paragraph.
+	if state.mediaFormat != "markdown" {
+		if _, ref, ok := state.imageSource(src); ok && ref != nil {
+			item["media_ref"] = *ref
+			item[DocTypeKey] = DocTypeImage
+		}
+		return
 	}
+	// Standard carries the first resolved image. Use the same fallback
+	// text as inline mode for every failed source, regardless of order.
+	first := -1
+	body := markdownImageText(n, state, func(_ *ast.Image, ref *entity.MediaRef, offset int) {
+		if first < 0 {
+			first = offset
+			item["media_ref"] = *ref
+			item[DocTypeKey] = DocTypeImage
+		}
+	})
+	if first >= 0 && strings.TrimSpace(body) != "" {
+		item[MarkdownImageTextKey] = []string{markdownHeadingPrefix(n) + body[:first], body[first:]}
+	}
+}
+
+// markdownImageText omits resolved images from the body, retaining link
+// labels and the normal leaf text for sources that could not be resolved.
+func markdownImageText(n ast.Node, state *htmlWalkState, resolved func(*ast.Image, *entity.MediaRef, int)) string {
 	var text bytes.Buffer
-	var images []map[string]any
-	var offsets []int
 	var visit func(ast.Node, bool)
 	visit = func(node ast.Node, linked bool) {
 		if state.err != nil {
@@ -766,14 +787,11 @@ func appendMarkdownInlineImages(n ast.Node, out *[]map[string]any, state *htmlWa
 		}
 		if img, ok := node.(*ast.Image); ok {
 			if _, ref, ok := state.imageSource(string(img.Destination)); ok && ref != nil {
-				var alt bytes.Buffer
-				for _, child := range img.GetChildren() {
-					walkLeaf(child, &alt)
-				}
-				appendHTMLImageItem(&images, state, "", ref, alt.String(), "", 0, 0)
-				offsets = append(offsets, text.Len())
+				resolved(img, ref, text.Len())
 				if linked {
-					text.Write(alt.Bytes())
+					for _, child := range img.GetChildren() {
+						walkLeaf(child, &text)
+					}
 				}
 				return
 			}
@@ -801,10 +819,28 @@ func appendMarkdownInlineImages(n ast.Node, out *[]map[string]any, state *htmlWa
 		walkLeaf(node, &text)
 	}
 	visit(n, false)
-	raw := text.String()
+	return text.String()
+}
+
+// Keep each block intact and anchor resolved images in its visible text.
+func appendMarkdownInlineImages(n ast.Node, out *[]map[string]any, state *htmlWalkState, prefix, layout string) bool {
+	if _, ok := findBlockImage(n); !ok {
+		return false
+	}
+	var images []map[string]any
+	var offsets []int
+	raw := markdownImageText(n, state, func(img *ast.Image, ref *entity.MediaRef, offset int) {
+		var alt bytes.Buffer
+		for _, child := range img.GetChildren() {
+			walkLeaf(child, &alt)
+		}
+		appendHTMLImageItem(&images, state, "", ref, alt.String(), "", 0, 0)
+		offsets = append(offsets, offset)
+	})
 	body := strings.TrimSpace(raw)
 	if body != "" {
 		appendHTMLTextItem(out, prefix+body, layout, false)
+		setMarkdownHeadingLevel((*out)[len(*out)-1], n)
 		start := strings.Index(raw, body)
 		cursor, offset := start, utf8.RuneCountInString(prefix)
 		for i, pos := range offsets {
@@ -924,19 +960,19 @@ func resolveImageURL(ctx context.Context, imageURL string, budget *media.Budget)
 	return encoded, raw, false, true
 }
 
-// headingText returns a canonical ATX heading (marker plus inline text).
-// Keeping the marker in the parser payload preserves the Markdown structure
-// for GeneralChunker and downstream LLM prompts; layout alone does not carry
-// the heading level.
-func headingText(h *ast.Heading) string {
-	text := leafText(h)
-	if h.Level <= 0 {
-		return text
+// Keep the ATX marker for GeneralChunker and include it when measuring
+// inline positions in headings.
+func markdownHeadingPrefix(n ast.Node) string {
+	if h, ok := n.(*ast.Heading); ok && h.Level > 0 {
+		return strings.Repeat("#", h.Level) + " "
 	}
-	if text == "" {
-		return strings.Repeat("#", h.Level)
+	return ""
+}
+
+func setMarkdownHeadingLevel(item map[string]any, n ast.Node) {
+	if h, ok := n.(*ast.Heading); ok && h.Level > 0 {
+		item["heading_level"] = h.Level
 	}
-	return strings.Repeat("#", h.Level) + " " + text
 }
 
 // leafText mirrors gomarkdown's leaf walker: walks every descendant
