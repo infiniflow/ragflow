@@ -47,6 +47,11 @@ describe('parseDelimitersForDisplay', () => {
     expect(got).toEqual(expected);
   });
 
+  it('counts Unicode code points and keeps input order for ties', () => {
+    const got = parseDelimitersForDisplay('!😀`##`').map((d) => d.raw);
+    expect(got).toEqual(['##', '!', '😀']);
+  });
+
   it('sorts longest-first', () => {
     const got = parseDelimitersForDisplay('`#``##``###`').map((d) => d.raw);
     expect(got).toEqual(['###', '##', '#']);
@@ -67,6 +72,13 @@ describe('parseDelimitersForDisplay', () => {
 });
 
 describe('parseDelimiterListForDisplay', () => {
+  it('sorts wrapped and bare rows by code point count', () => {
+    const got = parseDelimiterListForDisplay(['`😀😀`', 'abc', '##'], {
+      keepBare: true,
+    });
+    expect(got.map((d) => d.raw)).toEqual(['abc', '😀😀', '##']);
+  });
+
   it('returns empty for undefined, empty or blank rows', () => {
     expect(parseDelimiterListForDisplay(undefined, { keepBare: true })).toEqual(
       [],
