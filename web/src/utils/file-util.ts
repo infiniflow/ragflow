@@ -183,8 +183,15 @@ export const formatBytes = (x: string | number) => {
   let l = 0,
     n = (typeof x === 'string' ? parseInt(x, 10) : x) || 0;
 
-  while (n >= 1024 && ++l) {
+  while (n >= 1024 && l < Units.length - 1 && ++l) {
     n = n / 1024;
+  }
+
+  // A value just under a unit boundary (e.g. 1023.999 KB) rounds up to
+  // 1024 of that unit; show it in the next unit instead (1.0 MB).
+  if (l < Units.length - 1 && Math.round(n) >= 1024) {
+    n = n / 1024;
+    ++l;
   }
 
   return n.toFixed(n < 10 && l > 0 ? 1 : 0) + ' ' + Units[l];

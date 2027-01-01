@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-import { decodeBlobText } from '../file-util';
+import { decodeBlobText, formatBytes } from '../file-util';
 
 // decodeBlobText routes a Blob through one of five decoder branches based on
 // the first up-to-3 bytes. The branches, in order:
@@ -113,5 +113,19 @@ describe('decodeBlobText', () => {
     // and did not leave a leading U+FEFF in the output.
     expect(got.length).toBe(1);
     expect(got.charCodeAt(0)).not.toBe(0xfeff);
+  });
+});
+
+describe('formatBytes', () => {
+  it('moves to the next unit when rounding reaches 1024', () => {
+    expect(formatBytes(1048575)).toBe('1.0 MB');
+    expect(formatBytes(1073741823)).toBe('1.0 GB');
+    expect(formatBytes('1048575')).toBe('1.0 MB');
+  });
+
+  it('keeps sizes that round below 1024 in their unit', () => {
+    expect(formatBytes(1023 * 1024)).toBe('1023 KB');
+    expect(formatBytes(1024)).toBe('1.0 KB');
+    expect(formatBytes(0)).toBe('0 bytes');
   });
 });
