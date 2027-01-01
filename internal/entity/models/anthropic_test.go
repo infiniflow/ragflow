@@ -1090,6 +1090,25 @@ func TestAnthropicUnsupportedMethods(t *testing.T) {
 	}
 }
 
+// TestAnthropicImageURLBlockAcceptsUnpaddedBase64 checks that an unpadded
+// base64 data URL, which the ingestion side may produce, is sent to Anthropic
+// as padded standard base64 instead of being rejected, and that a padded
+// payload is forwarded unchanged.
+func TestAnthropicImageURLBlockAcceptsUnpaddedBase64(t *testing.T) {
+	for _, url := range []string{"data:image/png;base64,aGVsbG8", "data:image/png;base64,aGVsbG8="} {
+		block, err := anthropicImageURLBlock(map[string]interface{}{
+			"image_url": map[string]interface{}{"url": url},
+		})
+		if err != nil {
+			t.Fatalf("anthropicImageURLBlock(%q): %v", url, err)
+		}
+		source, _ := block["source"].(map[string]interface{})
+		if source["type"] != "base64" || source["media_type"] != "image/png" || source["data"] != "aGVsbG8=" {
+			t.Errorf("anthropicImageURLBlock(%q) source = %v, want padded base64 aGVsbG8=", url, source)
+		}
+	}
+}
+
 // Large integers (>2^53) sent by the model in tool input must survive the
 // decode → re-marshal round trips in both directions; a plain json.Unmarshal
 // widens every number to float64 and silently corrupts the value.

@@ -21,6 +21,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"mime"
+	"net/url"
+	"path"
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"strings"
@@ -194,8 +197,12 @@ func googleSystemInstruction(messages []Message) (*genai.Content, error) {
 		if msg.Role != "system" {
 			continue
 		}
-		for _, part := range googleMessageParts(msg.Content) {
-			if part.FileData != nil {
+		msgParts, err := googleMessageParts(msg.Content)
+		if err != nil {
+			return nil, err
+		}
+		for _, part := range msgParts {
+			if part.FileData != nil || part.InlineData != nil {
 				return nil, fmt.Errorf("gemini: system message must be text only, got image content")
 			}
 			parts = append(parts, part)
@@ -207,7 +214,7 @@ func googleSystemInstruction(messages []Message) (*genai.Content, error) {
 	return &genai.Content{Parts: parts}, nil
 }
 
-func googleChatContents(messages []Message) []*genai.Content {
+func googleChatContents(messages []Message) ([]*genai.Content, error) {
 	var contents []*genai.Content
 	toolCallNames := make(map[string]string)
 
@@ -241,7 +248,10 @@ func googleChatContents(messages []Message) []*genai.Content {
 			role = genai.RoleUser
 		}
 
-		parts := googleMessageParts(msg.Content)
+		parts, err := googleMessageParts(msg.Content)
+		if err != nil {
+			return nil, err
+		}
 		for _, toolCall := range msg.ToolCalls {
 			id, _ := toolCall["id"].(string)
 			fn, _ := toolCall["function"].(map[string]interface{})
@@ -267,16 +277,16 @@ func googleChatContents(messages []Message) []*genai.Content {
 		}
 	}
 
-	return contents
+	return contents, nil
 }
 
-func googleMessageParts(content interface{}) []*genai.Part {
+func googleMessageParts(content interface{}) ([]*genai.Part, error) {
 	switch c := content.(type) {
 	case string:
 		if c == "" {
-			return nil
+			return nil, nil
 		}
-		return []*genai.Part{genai.NewPartFromText(c)}
+		return []*genai.Part{genai.NewPartFromText(c)}, nil
 	case []interface{}:
 		var parts []*genai.Part
 		for _, item := range c {
@@ -292,16 +302,45 @@ func googleMessageParts(content interface{}) []*genai.Part {
 				}
 			case "image_url":
 				if imgMap, ok := itemMap["image_url"].(map[string]interface{}); ok {
-					if url, ok := imgMap["url"].(string); ok && url != "" {
-						parts = append(parts, genai.NewPartFromURI(url, "image/jpeg"))
+					if imageURL, ok := imgMap["url"].(string); ok && imageURL != "" {
+						part, err := googleImagePart(imageURL)
+						if err != nil {
+							return nil, err
+						}
+						parts = append(parts, part)
 					}
 				}
 			}
 		}
-		return parts
+		return parts, nil
 	default:
-		return nil
+		return nil, nil
 	}
+}
+
+// googleImagePart converts an OpenAI-style image URL into a Gemini part. A
+// base64 data URL, which is what the ingestion VLM paths send, becomes
+// inlineData with the data URL's own MIME type: Gemini cannot fetch a data:
+// URI as fileData. Any other URL stays a fileData reference, typed from its
+// extension.
+func googleImagePart(imageURL string) (*genai.Part, error) {
+	if !strings.HasPrefix(imageURL, "data:") {
+		return genai.NewPartFromURI(imageURL, googleImageURLMIMEType(imageURL)), nil
+	}
+	mimeType, data, err := decodeDataImageURL(imageURL)
+	if err != nil {
+		return nil, fmt.Errorf("gemini: %w", err)
+	}
+	return genai.NewPartFromBytes(data, mimeType), nil
+}
+
+func googleImageURLMIMEType(imageURL string) string {
+	if parsed, err := url.Parse(imageURL); err == nil {
+		if mimeType := mime.TypeByExtension(strings.ToLower(path.Ext(parsed.Path))); strings.HasPrefix(mimeType, "image/") {
+			return mimeType
+		}
+	}
+	return "image/jpeg"
 }
 
 func googleFunctionResponse(content interface{}) map[string]any {
@@ -474,16 +513,25 @@ func googleUsageFromMetadata(m *genai.GenerateContentResponseUsageMetadata) *Tok
 	}
 }
 
-func (g *GoogleModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+// googleChatRequest is a validated Gemini chat request ready to send.
+type googleChatRequest struct {
+	client   *genai.Client
+	contents []*genai.Content
+	config   *genai.GenerateContentConfig
+}
+
+// prepareChatRequest validates the inputs shared by ChatWithMessages and
+// ChatStreamlyWithSender, creates the client and converts the messages and
+// chat config into a Gemini request.
+func (g *GoogleModel) prepareChatRequest(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig) (*googleChatRequest, error) {
 	if err := g.baseModel.APIConfigCheck(apiConfig); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(modelName) == "" {
-		return nil, fmt.Errorf("model name is empty")
-	}
-
 	if len(messages) == 0 {
 		return nil, fmt.Errorf("messages is empty")
+	}
+	if strings.TrimSpace(modelName) == "" {
+		return nil, fmt.Errorf("model name is empty")
 	}
 
 	client, err := genai.NewClient(ctx, g.clientConfig(strings.TrimSpace(*apiConfig.ApiKey), apiConfig))
@@ -491,7 +539,10 @@ func (g *GoogleModel) ChatWithMessages(ctx context.Context, modelName string, me
 		return nil, err
 	}
 
-	contents := googleChatContents(messages)
+	contents, err := googleChatContents(messages)
+	if err != nil {
+		return nil, err
+	}
 	if len(contents) == 0 {
 		return nil, fmt.Errorf("gemini: no conversational message after excluding system messages")
 	}
@@ -503,9 +554,17 @@ func (g *GoogleModel) ChatWithMessages(ctx context.Context, modelName string, me
 	if err != nil {
 		return nil, err
 	}
+	return &googleChatRequest{client: client, contents: contents, config: generateContentConfig}, nil
+}
+
+func (g *GoogleModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
+	req, err := g.prepareChatRequest(ctx, modelName, messages, apiConfig, chatModelConfig)
+	if err != nil {
+		return nil, err
+	}
 
 	// Generate content (non-streaming)
-	response, err := client.Models.GenerateContent(ctx, modelName, contents, generateContentConfig)
+	response, err := req.client.Models.GenerateContent(ctx, modelName, req.contents, req.config)
 	if err != nil {
 		return nil, err
 	}
@@ -519,37 +578,15 @@ func (g *GoogleModel) ChatWithMessages(ctx context.Context, modelName string, me
 
 // ChatStreamlyWithSender sends messages and streams response via sender function (best performance, no channel)
 func (g *GoogleModel) ChatStreamlyWithSender(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
-	if err := g.baseModel.APIConfigCheck(apiConfig); err != nil {
-		return err
-	}
-
-	if len(messages) == 0 {
-		return fmt.Errorf("messages is empty")
-	}
-	if strings.TrimSpace(modelName) == "" {
-		return fmt.Errorf("model name is empty")
-	}
 	if sender == nil {
 		return fmt.Errorf("sender is nil")
 	}
-
-	client, err := genai.NewClient(ctx, g.clientConfig(strings.TrimSpace(*apiConfig.ApiKey), apiConfig))
+	req, err := g.prepareChatRequest(ctx, modelName, messages, apiConfig, chatModelConfig)
 	if err != nil {
 		return err
 	}
 
-	contents := googleChatContents(messages)
-	if len(contents) == 0 {
-		return fmt.Errorf("gemini: no conversational message after excluding system messages")
-	}
-	systemInstruction, err := googleSystemInstruction(messages)
-	if err != nil {
-		return err
-	}
-	generateContentConfig, err := googleGenerateContentConfig(chatModelConfig, systemInstruction)
-	if err != nil {
-		return err
-	}
+	thinking := chatModelConfig != nil && chatModelConfig.Thinking != nil && *chatModelConfig.Thinking
 	var toolCalls []map[string]interface{}
 
 	// Capture the most recent UsageMetadata across the stream so we
@@ -557,11 +594,11 @@ func (g *GoogleModel) ChatStreamlyWithSender(ctx context.Context, modelName stri
 	// carry partial counts; the SDK's authoritative total is in the
 	// final chunk's UsageMetadata.
 	var streamUsage *TokenUsage
-	for response, err := range client.Models.GenerateContentStream(
+	for response, err := range req.client.Models.GenerateContentStream(
 		ctx,
 		modelName,
-		contents,
-		generateContentConfig,
+		req.contents,
+		req.config,
 	) {
 		if err != nil {
 			return err
@@ -569,29 +606,8 @@ func (g *GoogleModel) ChatStreamlyWithSender(ctx context.Context, modelName stri
 
 		toolCalls = append(toolCalls, googleToolCalls(response.FunctionCalls())...)
 
-		content := response.Text()
-
-		var responseContent string
-		if chatModelConfig != nil && chatModelConfig.Thinking != nil && *chatModelConfig.Thinking {
-			if len(response.Candidates) > 0 &&
-				response.Candidates[0].Content != nil &&
-				len(response.Candidates[0].Content.Parts) > 0 {
-				responseContent = response.Candidates[0].Content.Parts[0].Text
-			}
-		}
-
-		if responseContent != "" {
-			common.Info(fmt.Sprintf("Thinking: %s", responseContent))
-			if err = sender(nil, &responseContent); err != nil {
-				return err
-			}
-		}
-
-		if content != "" {
-			common.Info(fmt.Sprintf("Answer: %s", content))
-			if err = sender(&content, nil); err != nil {
-				return err
-			}
+		if err := googleSendStreamChunk(response, thinking, sender); err != nil {
+			return err
 		}
 
 		if u := googleUsageFromMetadata(response.UsageMetadata); u != nil {
@@ -615,7 +631,37 @@ func (g *GoogleModel) ChatStreamlyWithSender(ctx context.Context, modelName stri
 		chatModelConfig.ToolCallsResult = &toolCalls
 	}
 
-	return err
+	return nil
+}
+
+// googleSendStreamChunk forwards one streamed response to sender: the first
+// part's text as reasoning when thinking is enabled, then the answer text.
+func googleSendStreamChunk(response *genai.GenerateContentResponse, thinking bool, sender func(*string, *string) error) error {
+	if thinking {
+		if reasoning := googleFirstPartText(response); reasoning != "" {
+			common.Info(fmt.Sprintf("Thinking: %s", reasoning))
+			if err := sender(nil, &reasoning); err != nil {
+				return err
+			}
+		}
+	}
+
+	if content := response.Text(); content != "" {
+		common.Info(fmt.Sprintf("Answer: %s", content))
+		if err := sender(&content, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func googleFirstPartText(response *genai.GenerateContentResponse) string {
+	if len(response.Candidates) == 0 ||
+		response.Candidates[0].Content == nil ||
+		len(response.Candidates[0].Content.Parts) == 0 {
+		return ""
+	}
+	return response.Candidates[0].Content.Parts[0].Text
 }
 
 // googleEmbeddingTaskType returns the embedContent task type for one side of

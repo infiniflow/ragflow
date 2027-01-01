@@ -578,20 +578,14 @@ func anthropicImageURLBlock(block map[string]interface{}) (map[string]interface{
 	}, nil
 }
 
+// parseDataImageURL returns a data URL's media type and its payload as
+// padded standard base64, the form Anthropic's base64 image source takes.
 func parseDataImageURL(url string) (string, string, error) {
-	const marker = ";base64,"
-	if !strings.HasPrefix(url, "data:") || !strings.Contains(url, marker) {
-		return "", "", fmt.Errorf("anthropic: unsupported data image url")
+	mediaType, data, err := decodeDataImageURL(url)
+	if err != nil {
+		return "", "", fmt.Errorf("anthropic: %w", err)
 	}
-	trimmed := strings.TrimPrefix(url, "data:")
-	parts := strings.SplitN(trimmed, marker, 2)
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		return "", "", fmt.Errorf("anthropic: invalid data image url")
-	}
-	if _, err := base64.StdEncoding.DecodeString(parts[1]); err != nil {
-		return "", "", fmt.Errorf("anthropic: invalid base64 image data: %w", err)
-	}
-	return parts[0], parts[1], nil
+	return mediaType, base64.StdEncoding.EncodeToString(data), nil
 }
 
 func parseAnthropicChatResponse(body []byte, _ *ChatConfig) (chatResponseParts, error) {
