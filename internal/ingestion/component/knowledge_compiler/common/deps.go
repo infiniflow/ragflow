@@ -134,6 +134,53 @@ type Embedder interface {
 	Dimensions() int
 }
 
+// ProvenanceEmbedder is an optional extension of Embedder implemented by
+// adapters that can attest both the concrete serving model ID (excluding
+// failover group references) and the exact accepted input text for each
+// returned vector (after any over-limit retry trimming).
+type ProvenanceEmbedder interface {
+	EncodeWithProvenance(ctx context.Context, texts []string) (vectors [][]float32, acceptedTexts []string, modelID string, err error)
+}
+
+// EncodeWithProvenance encodes texts and returns verified provenance only when
+// the embedder explicitly attests it. Embedders that do not implement
+// ProvenanceEmbedder return empty provenance so downstream callers fail closed.
+func EncodeWithProvenance(ctx context.Context, embed Embedder, texts []string) ([][]float32, []string, string, error) {
+	if pe, ok := embed.(ProvenanceEmbedder); ok {
+		return pe.EncodeWithProvenance(ctx, texts)
+	}
+	vecs, err := embed.Encode(ctx, texts)
+	return vecs, nil, "", err
+}
+
+// AssignProductEmbeddings attaches vectors (when provided) and attested
+// embedding provenance to products by index. Provenance is stamped only when
+// modelID, the product's vector, and acceptedTexts[i] are all non-empty.
+func AssignProductEmbeddings(products []Product, vectors [][]float32, acceptedTexts []string, modelID string) {
+	for i := range products {
+		if i < len(vectors) {
+			products[i].Vector = vectors[i]
+		}
+		if len(products[i].Vector) > 0 && modelID != "" && i < len(acceptedTexts) && acceptedTexts[i] != "" {
+			products[i].EmbeddedModel = modelID
+			products[i].EmbeddedText = acceptedTexts[i]
+		}
+	}
+}
+
+// FirstEmbeddingWithProvenance extracts the first vector and its attested
+// model/text provenance from a single-text EncodeWithProvenance result.
+func FirstEmbeddingWithProvenance(vectors [][]float32, acceptedTexts []string, modelID string) (vec []float32, embeddedModel, embeddedText string) {
+	if len(vectors) == 0 {
+		return nil, "", ""
+	}
+	vec = vectors[0]
+	if len(vec) > 0 && modelID != "" && len(acceptedTexts) > 0 && acceptedTexts[0] != "" {
+		return vec, modelID, acceptedTexts[0]
+	}
+	return vec, "", ""
+}
+
 // Tokenizer estimates token counts for budget packing.
 type Tokenizer interface {
 	NumTokens(text string) int
