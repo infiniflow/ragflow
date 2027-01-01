@@ -563,8 +563,14 @@ func TestDiscordOpenSyncWindowFilter(t *testing.T) {
 	if len(batch.Documents) != 1 {
 		t.Fatalf("documents = %d, want 1", len(batch.Documents))
 	}
-	if string(batch.Documents[0].Blob) != "mid-1\n\nmid-2" {
-		t.Fatalf("blob = %q, want mid-1 + mid-2", batch.Documents[0].Blob)
+	// m2 and m3 were created inside the window, so their merged group is
+	// emitted whole, including m1 (at the exclusive end) and m4 (older), the
+	// same grouping the prune snapshot uses.
+	if batch.Documents[0].SourceID != "DISCORD_m1" {
+		t.Fatalf("SourceID = %q, want DISCORD_m1", batch.Documents[0].SourceID)
+	}
+	if string(batch.Documents[0].Blob) != "new\n\nmid-1\n\nmid-2\n\nold" {
+		t.Fatalf("blob = %q, want the whole merged group", batch.Documents[0].Blob)
 	}
 	if _, err := session.NextBatch(context.Background()); !errors.Is(err, io.EOF) {
 		t.Fatalf("NextBatch EOF = %v, want io.EOF", err)
@@ -1147,5 +1153,144 @@ func TestDiscordFingerprintStable(t *testing.T) {
 	edited.message.Content = "hello world"
 	if changed := discordMessageDocument(edited); changed.Fingerprint == first.Fingerprint {
 		t.Fatalf("fingerprint did not change with content")
+	}
+}
+
+// discordCollectDocs drains a sync session and returns the emitted documents.
+func discordCollectDocs(t *testing.T, session SyncSession) []SourceDocument {
+	t.Helper()
+	var docs []SourceDocument
+	for {
+		batch, err := session.NextBatch(context.Background())
+		if errors.Is(err, io.EOF) {
+			return docs
+		}
+		if err != nil {
+			t.Fatalf("NextBatch: %v", err)
+		}
+		docs = append(docs, batch.Documents...)
+	}
+}
+
+func TestDiscordIncrementalSyncKeepsOlderGroupMessages(t *testing.T) {
+	fixture := newDiscordFixture()
+	base := mustTime(t, "2026-08-14T10:00:00Z")
+	fixture.setMessages("ch-1",
+		fixtureMessage("m2", "mid-1", "bob", base.Add(-3*time.Hour)),
+		fixtureMessage("m3", "mid-2", "carol", base.Add(-4*time.Hour)),
+	)
+	server := httptest.NewServer(fixture.handler())
+	defer server.Close()
+	connector := newDiscordTestConnector(t, map[string]any{
+		"credentials": map[string]any{"discord_bot_token": "token"},
+	})
+	connector.baseURL = server.URL
+
+	full, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true})
+	if err != nil {
+		t.Fatalf("OpenSync: %v", err)
+	}
+	before := discordCollectDocs(t, full)
+	full.Close()
+	if len(before) != 1 || before[0].SourceID != "DISCORD_m2" {
+		t.Fatalf("initial docs = %+v, want one DISCORD_m2", before)
+	}
+
+	// A new message arrives inside the next incremental window.
+	fixture.setMessages("ch-1",
+		fixtureMessage("m1", "brand new", "alice", base.Add(-time.Minute)),
+		fixtureMessage("m2", "mid-1", "bob", base.Add(-3*time.Hour)),
+		fixtureMessage("m3", "mid-2", "carol", base.Add(-4*time.Hour)),
+	)
+	start := base.Add(-2 * time.Hour)
+	incr, err := connector.OpenSync(t.Context(), SyncRequest{WindowStart: &start, WindowEnd: base})
+	if err != nil {
+		t.Fatalf("OpenSync: %v", err)
+	}
+	got := discordCollectDocs(t, incr)
+	incr.Close()
+	if len(got) != 1 || got[0].SourceID != "DISCORD_m1" {
+		t.Fatalf("incremental docs = %+v, want one DISCORD_m1", got)
+	}
+	if string(got[0].Blob) != "brand new\n\nmid-1\n\nmid-2" {
+		t.Fatalf("incremental blob = %q, want the new message followed by the older ones", got[0].Blob)
+	}
+
+	fixture.archivedBefores = nil // the fixture caps archived-thread listings per test
+	prune, err := connector.OpenPrune(t.Context(), PruneRequest{})
+	if err != nil {
+		t.Fatalf("OpenPrune: %v", err)
+	}
+	defer prune.Close()
+	var ids []string
+	for {
+		b, err := prune.NextBatch(context.Background())
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("prune NextBatch: %v", err)
+		}
+		for _, d := range b.Documents {
+			ids = append(ids, d.SourceID)
+		}
+	}
+	if len(ids) != 1 || ids[0] != got[0].SourceID {
+		t.Fatalf("prune ids = %v, want [%s]", ids, got[0].SourceID)
+	}
+}
+
+func TestDiscordIncrementalSyncRebuildsGroupWithEditedOldMessage(t *testing.T) {
+	fixture := newDiscordFixture()
+	base := mustTime(t, "2026-08-14T10:00:00Z")
+	edited := fixtureMessage("m3", "mid-2 edited", "carol", base.Add(-4*time.Hour))
+	edited["edited_timestamp"] = base.Add(-time.Hour).Format("2006-01-02T15:04:05.000000+00:00")
+	fixture.setMessages("ch-1",
+		fixtureMessage("m2", "mid-1", "bob", base.Add(-3*time.Hour)),
+		edited,
+	)
+	server := httptest.NewServer(fixture.handler())
+	defer server.Close()
+	connector := newDiscordTestConnector(t, map[string]any{
+		"credentials": map[string]any{"discord_bot_token": "token"},
+	})
+	connector.baseURL = server.URL
+
+	start := base.Add(-2 * time.Hour)
+	session, err := connector.OpenSync(t.Context(), SyncRequest{WindowStart: &start, WindowEnd: base})
+	if err != nil {
+		t.Fatalf("OpenSync: %v", err)
+	}
+	defer session.Close()
+	got := discordCollectDocs(t, session)
+	if len(got) != 1 || got[0].SourceID != "DISCORD_m2" || string(got[0].Blob) != "mid-1\n\nmid-2 edited" {
+		t.Fatalf("incremental docs = %+v, want DISCORD_m2 with the edited text", got)
+	}
+}
+
+func TestDiscordIncrementalSyncSkipsUnchangedGroups(t *testing.T) {
+	fixture := newDiscordFixture()
+	base := mustTime(t, "2026-08-14T10:00:00Z")
+	fixture.setMessages("ch-1",
+		fixtureMessage("m1", "one", "alice", base.Add(-3*time.Hour)),
+		fixtureMessage("m2", "two", "bob", base.Add(-4*time.Hour)),
+		fixtureMessage("m3", "three", "carol", base.Add(-5*time.Hour)),
+	)
+	server := httptest.NewServer(fixture.handler())
+	defer server.Close()
+	connector := newDiscordTestConnector(t, map[string]any{
+		"credentials": map[string]any{"discord_bot_token": "token"},
+		"batch_size":  2,
+	})
+	connector.baseURL = server.URL
+
+	start := base.Add(-2 * time.Hour)
+	session, err := connector.OpenSync(t.Context(), SyncRequest{WindowStart: &start, WindowEnd: base})
+	if err != nil {
+		t.Fatalf("OpenSync: %v", err)
+	}
+	defer session.Close()
+	if got := discordCollectDocs(t, session); len(got) != 0 {
+		t.Fatalf("incremental docs = %+v, want none", got)
 	}
 }
