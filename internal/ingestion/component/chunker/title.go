@@ -396,6 +396,21 @@ func beforeAt(s string) string {
 	return strings.TrimSpace(s)
 }
 
+// assertedHeadingLevel returns the heading level for a record carrying an
+// asserted "heading" layout (e.g. Word outlineLvl, Markdown, or structured
+// PDF headings). When a positive integer heading_level is attached, it is
+// placed below any matched regex family (len(group) + level) so configured
+// levels retain precedence while native heading depth (H1 < H2 < H3) is
+// preserved. Records without a valid heading_level keep fallbackLevel.
+func assertedHeadingLevel(rec lineRecord, fallbackLevel int) int {
+	if raw, ok := rec.fields["heading_level"]; ok {
+		if v, ok := schema.NumericFromAny(raw); ok && v >= 1 && v < float64(bodyLevel-fallbackLevel) && v == math.Trunc(v) {
+			return fallbackLevel - 1 + int(v)
+		}
+	}
+	return fallbackLevel
+}
+
 // matchLayoutLevel promotes a record to fallback_level when its layout field
 // flags it as a section/title/head and the text is title-like (not not_title);
 // otherwise it stays BODY_LEVEL. fallback_level is len(level_group) + 1.
@@ -472,7 +487,7 @@ func resolveTitleLevels(records []lineRecord, p *titleChunkerParam) []int {
 		// Only the asserted "heading" marker bypasses the notTitle guard;
 		// model heuristics use "title" and go through matchLayoutLevel below.
 		if isHeadingLayout(rec.layout) {
-			out[i] = fallbackLevel
+			out[i] = assertedHeadingLevel(rec, fallbackLevel)
 			continue
 		}
 		// make_colon_as_title: promote lines ending with colon
