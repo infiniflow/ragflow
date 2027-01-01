@@ -66,6 +66,12 @@ func (c *Config) ParseSMTPConfig(v *viper.Viper) error {
 		c.smtp.MailPassword = sub.GetString("mail_password")
 	}
 
+	// [display name, address], the form documented in service_conf.yaml.
+	if sender := sub.GetStringSlice("mail_default_sender"); len(sender) >= 2 {
+		c.smtp.MailFromName = sender[0]
+		c.smtp.MailFromAddress = sender[1]
+	}
+
 	if sub.IsSet("mail_from_name") {
 		c.smtp.MailFromName = sub.GetString("mail_from_name")
 	}
