@@ -156,6 +156,7 @@ export enum LLMFactory {
   Airub = 'airub',
   Flatkey = 'Flatkey',
   BeatAPI = 'BeatAPI',
+  Wafer = 'Wafer',
 }
 
 // Please lowercase the file name
@@ -291,6 +292,7 @@ export const IconMap = {
   [LLMFactory.Airub]: 'airub',
   [LLMFactory.Flatkey]: 'flatkey',
   [LLMFactory.BeatAPI]: 'beatapi',
+  [LLMFactory.Wafer]: 'wafer',
 };
 
 /**
@@ -377,6 +379,7 @@ export const APIMapUrl = {
   [LLMFactory.Flatkey]:
     'https://console.flatkey.ai/sign-up?redirect=/keys&utm_source=ragflow',
   [LLMFactory.BeatAPI]: 'https://beatapi.io/dashboard/apikeys',
+  [LLMFactory.Wafer]: 'https://app.wafer.ai',
   [LLMFactory.MWS]:
     'https://mws.ru/docs/cloud-platform/gpt/general/inference-text.html',
   [LLMFactory.Anthropic]: 'https://console.anthropic.com/settings/keys',

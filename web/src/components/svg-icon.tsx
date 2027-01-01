@@ -90,6 +90,7 @@ const themeIcons = [
   LLMFactory.Sarvam,
   LLMFactory.Scaleway,
   LLMFactory.AMDTokenLab,
+  LLMFactory.Wafer,
 ];
 
 const svgIcons = [
@@ -170,6 +171,7 @@ const svgIcons = [
   LLMFactory.Airub,
   LLMFactory.Flatkey,
   LLMFactory.BeatAPI,
+  LLMFactory.Wafer,
 ];
 
 export const LlmIcon = ({
