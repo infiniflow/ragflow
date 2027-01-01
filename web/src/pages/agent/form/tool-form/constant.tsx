@@ -29,8 +29,13 @@ import SofyaForm from './sofya-form';
 import DatacircleForm from './datacircle-form';
 import Search1APIForm from './search1api-form';
 import SearchApiForm from './searchapi-form';
+import AutomatioForm from './automatio-form';
+import SerpWizForm from './serpwiz-form';
 import OctenForm from './octen-form';
 import ExaForm from './exa-form';
+import GainflowForm from './gainflow-form';
+import ScrapeDoExtractForm from './scrapedo-extract-form';
+import BattleTrainingForm from './battle-training-form';
 import SpecStreamForm from './specstream-form';
 import TinyFishSearchForm from './tinyfish-form';
 import AnySearchDiscoverForm from './anysearch-discover-form';
@@ -78,11 +83,16 @@ export const ToolFormConfigMap = {
   [Operator.Search1APISearch]: Search1APIForm,
   [Operator.Search1APICrawl]: ApiKeyToolForm,
   [Operator.SearchApiSearch]: SearchApiForm,
+  [Operator.SerpWizSearch]: SerpWizForm,
+  [Operator.AutomatioSearch]: AutomatioForm,
   [Operator.TinyFishSearch]: TinyFishSearchForm,
   [Operator.OctenSearch]: OctenForm,
   [Operator.ExaSearch]: ExaForm,
+  [Operator.GainflowSearch]: GainflowForm,
+  [Operator.BattleTraining]: BattleTrainingForm,
   [Operator.SpecStreamSearch]: SpecStreamForm,
   [Operator.SpecStreamExtract]: ApiKeyToolForm,
+  [Operator.ScrapeDoExtract]: ScrapeDoExtractForm,
   [Operator.AnySearchSearch]: AnySearchSearchForm,
   [Operator.AnySearchDiscover]: AnySearchDiscoverForm,
   [Operator.OneCLIRequest]: OneCLIRequestForm,

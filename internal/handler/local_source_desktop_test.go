@@ -25,19 +25,22 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	fsconnector "ragflow/internal/syncer/connector/filesystem"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
+	"sync"
+
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/engine"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/service/document"
-	syncerconnector "ragflow/internal/syncer/connector"
 	"ragflow/internal/testutil"
 )
 
@@ -95,7 +98,7 @@ func seedLocalSource(t *testing.T, db *gorm.DB, kbID, connectorID, root string) 
 	if err := db.Create(&entity.Connector{
 		ID: connectorID, TenantID: "tenant-1", UserID: "user-1", Name: "notes",
 		Source: "filesystem", InputType: "local", Status: "schedule",
-		RootIdentity: syncerconnector.RootIdentity(root),
+		RootIdentity: fsconnector.RootIdentity(root),
 		SourceState:  "replaced",
 		Config:       entity.ConnectorConfig{"root": root},
 	}).Error; err != nil {
@@ -159,7 +162,7 @@ func TestLocalSourceGetRequiresReadAccess(t *testing.T) {
 	}
 	if allowedBody.Code != int(common.CodeSuccess) ||
 		allowedBody.Data["root"] != root ||
-		allowedBody.Data["root_identity"] != syncerconnector.RootIdentity(root) ||
+		allowedBody.Data["root_identity"] != fsconnector.RootIdentity(root) ||
 		allowedBody.Data["source_state"] != "replaced" {
 		t.Fatalf("authorized read = %s", allowedRecorder.Body.String())
 	}
@@ -249,5 +252,56 @@ func TestLocalSourceScanClearsReplacedStateOnMatchingVolume(t *testing.T) {
 	}
 	if connector.SourceState != "" {
 		t.Fatalf("source_state = %q after matching volume scan, want empty", connector.SourceState)
+	}
+}
+
+type scanRecordingSyncMQ struct {
+	engine.MessageQueue
+	mu      sync.Mutex
+	publish []string
+	wakeup  []string
+}
+
+func (m *scanRecordingSyncMQ) PublishSyncerTask(taskID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.publish = append(m.publish, taskID)
+	return nil
+}
+
+func (m *scanRecordingSyncMQ) PublishSyncerTaskWakeup(taskID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.wakeup = append(m.wakeup, taskID)
+	return nil
+}
+
+func TestLocalSourceScanUsesNonDeduplicatedWakeup(t *testing.T) {
+	db := setupLocalSourceHandlerDB(t)
+	root := t.TempDir()
+	seedLocalSource(t, db, "kb-1", "conn-1", root)
+
+	mq := &scanRecordingSyncMQ{}
+	orig := engine.GetMessageQueueEngine()
+	engine.SetMessageQueueEngine(mq)
+	t.Cleanup(func() { engine.SetMessageQueueEngine(orig) })
+
+	h := &LocalSourceHandler{documents: document.NewDocumentService()}
+	c, w := localSourceContext(t, http.MethodPost, "/api/v1/datasets/kb-1/local-source/scan", "user-1", "tenant-1")
+	h.Scan(c)
+
+	var body struct {
+		Code int `json:"code"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Code != int(common.CodeSuccess) {
+		t.Fatalf("scan failed: %s (err=%v)", w.Body.String(), err)
+	}
+	mq.mu.Lock()
+	defer mq.mu.Unlock()
+	if len(mq.wakeup) == 0 {
+		t.Fatal("manual scan did not publish a non-deduplicated task wakeup")
+	}
+	if len(mq.publish) != 0 {
+		t.Fatalf("manual scan used deduplicated publish for tasks: %v", mq.publish)
 	}
 }

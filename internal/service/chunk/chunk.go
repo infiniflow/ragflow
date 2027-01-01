@@ -60,6 +60,7 @@ import (
 	"ragflow/internal/engine/types"
 	"ragflow/internal/ingestion/component"
 	"ragflow/internal/ingestion/knowledge_compile"
+	pipelinepkg "ragflow/internal/ingestion/pipeline"
 	"ragflow/internal/service/document"
 	"ragflow/internal/service/nlp"
 	"ragflow/internal/storage"
@@ -244,10 +245,11 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 		if s.searchService == nil {
 			return nil, fmt.Errorf("search service not configured")
 		}
-		searchDetail, err := s.searchService.GetDetail(ctx, *req.SearchID)
+		executionCtx, searchDetail, err := s.searchService.ResolveExecution(ctx, *req.SearchID)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get search app %s: %w", *req.SearchID, err)
 		}
+		ctx = executionCtx
 		if cfg, ok := searchConfigMap(searchDetail["search_config"]); ok && cfg != nil {
 			searchConfig = cfg
 			searchTenantID, _ = searchDetail["tenant_id"].(string)
@@ -681,17 +683,15 @@ func (s *ChunkService) Get(ctx context.Context, req *service.GetChunkRequest) (*
 		return nil, chunkNotFoundError{message: "chunk not found"}
 	}
 
+	return chunkResponse(chunk)
+}
+
+func chunkResponse(chunk map[string]any) (*service.GetChunkResponse, error) {
 	// Return the stored row without tokenized/vector runtime fields.
 	result := make(map[string]interface{}, len(chunk))
 	for k, v := range chunk {
 		if isChunkRuntimeField(k) {
 			continue
-		}
-		if k == "extra" && v != nil {
-			v = types.StripChunkEmbeddingInput(v)
-			if v == nil {
-				continue
-			}
 		}
 		result[k] = v
 	}
@@ -706,6 +706,10 @@ func (s *ChunkService) Get(ctx context.Context, req *service.GetChunkRequest) (*
 	if _, ok := result["content_with_weight"]; ok {
 		delete(result, "content")
 	}
+	if err := entity.NormalizeChunkMetadata(result); err != nil {
+		return nil, err
+	}
+	types.StripChunkEmbeddingInput(result)
 	entity.ProjectChunkImageRefs(result)
 	return &service.GetChunkResponse{Chunk: result}, nil
 }
@@ -838,6 +842,44 @@ func (s *ChunkService) getDocumentsByIDs(ctx context.Context, docIDs []string) (
 	return s.documentDAO.GetByIDs(ctx, dao.DB, docIDs)
 }
 
+func validateParseDocuments(ctx context.Context, datasetID string, docIDs []string, docByID map[string]*entity.Document) (common.ErrorCode, error) {
+	notFound := make([]string, 0)
+	for _, docID := range docIDs {
+		doc := docByID[docID]
+		if doc == nil || doc.KbID != datasetID {
+			notFound = append(notFound, docID)
+			continue
+		}
+		if err := service.CheckDocumentWrite(ctx, docID, datasetID, permission.OperationRun, ""); err != nil {
+			code, permissionErr := permissionresponse.Normalize(err)
+			return code, permissionErr
+		}
+	}
+	if len(notFound) > 0 {
+		return common.CodeDataError, fmt.Errorf("documents not found: %v", notFound)
+	}
+	for _, docID := range docIDs {
+		if err := document.RequireDocumentParserFeature(ctx, docByID[docID]); err != nil {
+			if errors.Is(err, license.ErrFeatureDisabled) {
+				return common.CodeForbidden, err
+			}
+			return common.CodeServerError, err
+		}
+	}
+
+	// Batch pre-check: refuse the whole request if any document's ingestion
+	// task is non-terminal (RUNNING/STOPPING), so we never partially clean.
+	if err := document.NewDocumentService().AssertIngestionTasksTerminal(ctx, docIDs); err != nil {
+		return common.CodeDataError, err
+	}
+	for _, docID := range docIDs {
+		if err := document.ValidateDocumentParseSelection(docByID[docID]); err != nil {
+			return common.CodeDataError, err
+		}
+	}
+	return common.CodeSuccess, nil
+}
+
 func (s *ChunkService) Parse(ctx context.Context, datasetID string, req *service.ParseFileRequest) (map[string]interface{}, common.ErrorCode, error) {
 	if req == nil || len(req.DocumentIDs) == 0 {
 		return nil, common.CodeDataError, fmt.Errorf("`document_ids` is required")
@@ -849,8 +891,6 @@ func (s *ChunkService) Parse(ctx context.Context, datasetID string, req *service
 	}
 
 	docIDs, duplicateMessages := checkDuplicateIDs(req.DocumentIDs, "document")
-	notFound := make([]string, 0)
-
 	docs, err := s.getDocumentsByIDs(ctx, docIDs)
 	if err != nil {
 		return nil, common.CodeServerError, err
@@ -859,33 +899,8 @@ func (s *ChunkService) Parse(ctx context.Context, datasetID string, req *service
 	for _, doc := range docs {
 		docByID[doc.ID] = doc
 	}
-	for _, docID := range docIDs {
-		doc := docByID[docID]
-		if doc == nil || doc.KbID != datasetID {
-			notFound = append(notFound, docID)
-			continue
-		}
-		if err := service.CheckDocumentWrite(ctx, docID, datasetID, permission.OperationRun, ""); err != nil {
-			code, permissionErr := permissionresponse.Normalize(err)
-			return nil, code, permissionErr
-		}
-	}
-	if len(notFound) > 0 {
-		return nil, common.CodeDataError, fmt.Errorf("documents not found: %v", notFound)
-	}
-	for _, docID := range docIDs {
-		if err := document.RequireDocumentParserFeature(ctx, docByID[docID]); err != nil {
-			if errors.Is(err, license.ErrFeatureDisabled) {
-				return nil, common.CodeForbidden, err
-			}
-			return nil, common.CodeServerError, err
-		}
-	}
-
-	// Batch pre-check: refuse the whole request if any document's ingestion
-	// task is non-terminal (RUNNING/STOPPING), so we never partially clean.
-	if err = (document.NewDocumentService().AssertIngestionTasksTerminal(ctx, docIDs)); err != nil {
-		return nil, common.CodeDataError, err
+	if code, err := validateParseDocuments(ctx, datasetID, docIDs, docByID); err != nil {
+		return nil, code, err
 	}
 
 	startParse := s.startParseDocumentsFunc
@@ -1173,14 +1188,14 @@ func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest)
 	// Build document info using API response field names:
 	// kb_id→dataset_id, parser_id→chunk_method, token_num→token_count,
 	// chunk_num→chunk_count.
-	timeFormat := "2006-01-02T15:04:05"
+	timeFormat := time.RFC3339
 	docInfo := map[string]interface{}{
 		"id":               doc.ID,
 		"thumbnail":        doc.Thumbnail,
 		"dataset_id":       doc.KbID,
 		"chunk_method":     doc.ParserID,
 		"pipeline_id":      doc.PipelineID,
-		"parser_config":    doc.ParserConfig,
+		"parser_config":    pipelinepkg.NormalizeBuiltinParserConfig(doc.ParserID, doc.PipelineID, doc.ParserConfig),
 		"source_type":      doc.SourceType,
 		"type":             doc.Type,
 		"created_by":       doc.CreatedBy,
@@ -1504,20 +1519,8 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 	// Build update dict
 	d := make(map[string]interface{})
 
-	// Content - use new value or existing. A new value must not smuggle in an
-	// image reference the platform cannot serve (remote URL or data URI): the
-	// upload path below is the only way an image enters a chunk.
-	if req.Content != nil {
-		if err := validateEditedContent(chunkStoredContent(existing), *req.Content); err != nil {
-			return err
-		}
-		if err := validateChunkContentLength(*req.Content); err != nil {
-			return err
-		}
-		d["content_with_weight"] = *req.Content
-		reanchorChunkImages(existing, d)
-	} else {
-		d["content_with_weight"] = chunkStoredContent(existing)
+	if err := applyChunkContentEdit(existing, d, req.Content); err != nil {
+		return err
 	}
 
 	// Blank terms are dropped here so a list that is blank-only counts as an
@@ -1689,6 +1692,22 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 	// removed-document cleanup.
 
 	return nil
+}
+
+func applyChunkContentEdit(existing, update map[string]any, content *string) error {
+	stored := chunkStoredContent(existing)
+	if content == nil {
+		update["content_with_weight"] = stored
+		return nil
+	}
+	if err := validateEditedContent(stored, *content); err != nil {
+		return err
+	}
+	if err := validateChunkContentLength(*content); err != nil {
+		return err
+	}
+	update["content_with_weight"] = *content
+	return reanchorChunkImages(existing, update)
 }
 
 // chunkStringSlice normalizes a list field into the []string shape the engine

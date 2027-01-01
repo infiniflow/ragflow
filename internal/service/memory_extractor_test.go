@@ -21,8 +21,14 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	enginetypes "ragflow/internal/engine/types"
+	"ragflow/internal/server/config"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -103,7 +109,7 @@ func TestNormalizeMemoryTimeRejectsOutOfRangeYear(t *testing.T) {
 		if got, ok := normalizeMemoryTime(value); ok || got != "" {
 			t.Fatalf("normalizeMemoryTime(%q) = (%q, %t), want (\"\", false)", value, got, ok)
 		}
-		if got, err := NormalizeConversationAt(value); err == nil || got != "" {
+		if got, _, err := NormalizeConversationAt(value); err == nil || got != "" {
 			t.Fatalf("NormalizeConversationAt(%q) = (%q, %v), want error", value, got, err)
 		}
 	}
@@ -117,7 +123,7 @@ func TestNormalizeMemoryTimeRejectsOutOfRangeYear(t *testing.T) {
 		if got, ok := normalizeMemoryTime(tc.value); !ok || got != tc.want {
 			t.Fatalf("normalizeMemoryTime(%q) = (%q, %t), want (%q, true)", tc.value, got, ok, tc.want)
 		}
-		if got, err := NormalizeConversationAt(tc.value); err != nil || got != tc.want {
+		if got, original, err := NormalizeConversationAt(tc.value); err != nil || got != tc.want || original != "" {
 			t.Fatalf("NormalizeConversationAt(%q) = (%q, %v), want (%q, nil)", tc.value, got, err, tc.want)
 		}
 	}
@@ -253,6 +259,18 @@ func TestMaterializeMemoryExtractionDropsInvalidOccurredWindow(t *testing.T) {
 	}
 }
 
+func TestMaterializeMemoryExtractionPreservesFutureOccurrences(t *testing.T) {
+	now := time.Date(2026, 3, 1, 10, 0, 0, 0, time.Local)
+	result := materializeMemoryExtraction(t.Context(), []extractedMemory{{
+		ValidAt: "2026-04-10", OccurredStart: "2026-04-10", OccurredEnd: "2026-04-15", InvalidAt: "2026-05-01",
+	}}, now, nil)
+	got := result[0]
+	if got.ValidAt != now.Format(memoryTimeLayout) || got.OccurredStart != "2026-04-10 00:00:00" ||
+		got.OccurredEnd != "2026-04-15 00:00:00" || got.InvalidAt != "2026-05-01 00:00:00" {
+		t.Fatalf("future plan times = %+v", got)
+	}
+}
+
 // TestBuildExtractedMessageUsesStandardDocumentID ensures extracted items
 // use the standard memoryID_messageID identity expected by GetMessageContent.
 func TestBuildExtractedMessageUsesStandardDocumentID(t *testing.T) {
@@ -334,7 +352,7 @@ func TestExtractByLLMMarksMissingModelPermanent(t *testing.T) {
 		TenantID: "tenant-1",
 		LLMID:    "deleted-model-id",
 	}}
-	_, err := svc.extractByLLM(t.Context(), mem, resolveMemoryCompileKinds([]string{"memory_facts"}), MemoryMessage{}, "task-X")
+	_, err := svc.extractByLLM(t.Context(), mem, resolveMemoryCompileKinds([]string{"memory_facts"}), MemoryMessage{}, &entity.MemoryTask{TaskID: "task-X"})
 	if !errors.Is(err, errPermanentMemoryTask) || !errors.Is(err, errModelConfigUnavailable) {
 		t.Fatalf("extractByLLM error = %v, want permanent missing-model error", err)
 	}
@@ -374,7 +392,7 @@ func TestExtractByLLMMarksInvalidModelConfigPermanent(t *testing.T) {
 		TenantID: "tenant-1",
 		LLMID:    "gpt-4o@default@OpenAI",
 	}}
-	_, err := svc.extractByLLM(t.Context(), mem, resolveMemoryCompileKinds([]string{"memory_facts"}), MemoryMessage{}, "task-X")
+	_, err := svc.extractByLLM(t.Context(), mem, resolveMemoryCompileKinds([]string{"memory_facts"}), MemoryMessage{}, &entity.MemoryTask{TaskID: "task-X"})
 	if !errors.Is(err, errPermanentMemoryTask) || !errors.Is(err, errModelConfigUnavailable) {
 		t.Fatalf("extractByLLM error = %v, want permanent invalid-model-config error", err)
 	}
@@ -384,7 +402,7 @@ func TestExtractByLLMMarksInvalidModelConfigPermanent(t *testing.T) {
 // rather than stale UI progress, determines where execution resumes.
 func TestHandleSaveToMemoryTaskResumesStoredCheckpoint(t *testing.T) {
 	pinMemoryNow(t, time.Date(2026, 8, 20, 10, 5, 0, 0, time.UTC))
-	db := testutil.SetupTestDB(t, &entity.Task{}, &entity.MemoryTask{})
+	db := testutil.SetupTestDB(t, &entity.Task{}, &entity.MemoryTask{}, &entity.Memory{}, &entity.MemoryConsolidation{})
 	cleanup := testutil.ReplaceDBForTest(t, db)
 	defer cleanup()
 
@@ -401,6 +419,7 @@ func TestHandleSaveToMemoryTaskResumesStoredCheckpoint(t *testing.T) {
 	if err := db.Create(&entity.MemoryTask{
 		TaskID:   "task-1",
 		MemoryID: "memory-1",
+		Kind:     entity.MemoryTaskKindExtract,
 		SourceID: 42,
 		Input:    entity.JSONMap{},
 		State:    entity.MemoryTaskStateStored,
@@ -438,7 +457,7 @@ func TestHandleSaveToMemoryTaskRetriesCompletionFromStored(t *testing.T) {
 	memoryNow = func() time.Time { return now }
 	t.Cleanup(func() { memoryNow = originalNow })
 
-	db := testutil.SetupTestDB(t, &entity.Task{}, &entity.MemoryTask{})
+	db := testutil.SetupTestDB(t, &entity.Task{}, &entity.MemoryTask{}, &entity.Memory{}, &entity.MemoryConsolidation{})
 	cleanup := testutil.ReplaceDBForTest(t, db)
 	defer cleanup()
 
@@ -455,6 +474,7 @@ func TestHandleSaveToMemoryTaskRetriesCompletionFromStored(t *testing.T) {
 	if err := db.Create(&entity.MemoryTask{
 		TaskID:   "task-completion-retry",
 		MemoryID: "memory-1",
+		Kind:     entity.MemoryTaskKindExtract,
 		SourceID: 42,
 		Input:    entity.JSONMap{},
 		State:    entity.MemoryTaskStateStored,
@@ -505,7 +525,7 @@ func TestHandleSaveToMemoryTaskRetriesCompletionFromStored(t *testing.T) {
 // checkpoint skips extraction even when no memory/LLM dependency is available.
 func TestHandleSaveToMemoryTaskResumesExtractedWithoutLLM(t *testing.T) {
 	pinMemoryNow(t, time.Date(2026, 8, 20, 10, 5, 0, 0, time.UTC))
-	db := testutil.SetupTestDB(t, &entity.Task{}, &entity.MemoryTask{})
+	db := testutil.SetupTestDB(t, &entity.Task{}, &entity.MemoryTask{}, &entity.Memory{}, &entity.MemoryConsolidation{})
 	cleanup := testutil.ReplaceDBForTest(t, db)
 	defer cleanup()
 
@@ -522,6 +542,7 @@ func TestHandleSaveToMemoryTaskResumesExtractedWithoutLLM(t *testing.T) {
 	if err := db.Create(&entity.MemoryTask{
 		TaskID:     "task-extracted-resume",
 		MemoryID:   "memory-1",
+		Kind:       entity.MemoryTaskKindExtract,
 		SourceID:   42,
 		Input:      entity.JSONMap{"agent_id": "agent-1"},
 		State:      entity.MemoryTaskStateExtracted,
@@ -556,6 +577,7 @@ func TestHandleSaveToMemoryTaskLeavesActiveLeaseUnsettled(t *testing.T) {
 	if err := db.Create(&entity.MemoryTask{
 		TaskID:   "task-live-lease",
 		MemoryID: "memory-1",
+		Kind:     entity.MemoryTaskKindExtract,
 		SourceID: 42,
 		Input:    entity.JSONMap{},
 		State:    entity.MemoryTaskStatePending,
@@ -563,7 +585,7 @@ func TestHandleSaveToMemoryTaskLeavesActiveLeaseUnsettled(t *testing.T) {
 		t.Fatalf("create memory task: %v", err)
 	}
 	svc := NewMemoryMessageService(NewMemoryService(dao.DB, engine.Get()))
-	if _, acquired, err := svc.memoryTaskDAO.Claim(t.Context(), db, "task-live-lease", "worker-1", now, memoryTaskLeaseTTL); err != nil || !acquired {
+	if _, acquired, err := svc.memoryTaskDAO.Claim(t.Context(), db, "task-live-lease", "worker-1", now, memoryTaskLeaseTTL, memoryTaskMaxAttempts); err != nil || !acquired {
 		t.Fatalf("Claim acquired=%v err=%v, want acquired", acquired, err)
 	}
 
@@ -652,6 +674,7 @@ func TestHandleSaveToMemoryTaskDoesNotReportUnpersistedExtraction(t *testing.T) 
 	if err := db.Create(&entity.MemoryTask{
 		TaskID:   "task-checkpoint-failure",
 		MemoryID: "memory-raw",
+		Kind:     entity.MemoryTaskKindExtract,
 		SourceID: 42,
 		Input:    entity.JSONMap{"agent_id": "agent-1"},
 		State:    entity.MemoryTaskStatePending,
@@ -695,6 +718,7 @@ func TestPersistMemoryTaskFailureSchedulesRetry(t *testing.T) {
 	if err := db.Create(&entity.MemoryTask{
 		TaskID:   "task-retry",
 		MemoryID: "memory-1",
+		Kind:     entity.MemoryTaskKindExtract,
 		SourceID: 42,
 		Input:    entity.JSONMap{},
 		State:    entity.MemoryTaskStatePending,
@@ -703,11 +727,11 @@ func TestPersistMemoryTaskFailureSchedulesRetry(t *testing.T) {
 	}
 
 	svc := NewMemoryMessageService(NewMemoryService(dao.DB, engine.Get()))
-	claimed, acquired, err := svc.memoryTaskDAO.Claim(t.Context(), db, "task-retry", "worker-1", now, memoryTaskLeaseTTL)
+	claimed, acquired, err := svc.memoryTaskDAO.Claim(t.Context(), db, "task-retry", "worker-1", now, memoryTaskLeaseTTL, memoryTaskMaxAttempts)
 	if err != nil || !acquired {
 		t.Fatalf("Claim acquired=%v err=%v, want acquired", acquired, err)
 	}
-	disposition, err := svc.persistMemoryTaskFailure(t.Context(), claimed, "worker-1", errors.New("temporary failure"))
+	disposition, err := svc.persistMemoryTaskFailure(t.Context(), claimed.MemoryTask, "worker-1", errors.New("temporary failure"))
 	if err == nil || disposition != MemoryTaskAcknowledge {
 		t.Fatalf("persistMemoryTaskFailure disposition=%v err=%v, want acknowledged failure", disposition, err)
 	}
@@ -735,7 +759,7 @@ func TestPersistMemoryTaskFailureSchedulesRetry(t *testing.T) {
 func TestPersistMemoryTaskFailureStopsAtMaxAttempts(t *testing.T) {
 	now := time.Date(2026, 8, 20, 10, 5, 0, 0, time.UTC)
 	pinMemoryNow(t, now)
-	db := testutil.SetupTestDB(t, &entity.Task{}, &entity.MemoryTask{})
+	db := testutil.SetupTestDB(t, &entity.Task{}, &entity.MemoryTask{}, &entity.Memory{}, &entity.MemoryConsolidation{})
 	cleanup := testutil.ReplaceDBForTest(t, db)
 	defer cleanup()
 
@@ -751,6 +775,7 @@ func TestPersistMemoryTaskFailureStopsAtMaxAttempts(t *testing.T) {
 	if err := db.Create(&entity.MemoryTask{
 		TaskID:       "task-max-attempts",
 		MemoryID:     "memory-1",
+		Kind:         entity.MemoryTaskKindExtract,
 		SourceID:     42,
 		Input:        entity.JSONMap{},
 		State:        entity.MemoryTaskStatePending,
@@ -760,11 +785,11 @@ func TestPersistMemoryTaskFailureStopsAtMaxAttempts(t *testing.T) {
 	}
 
 	svc := NewMemoryMessageService(NewMemoryService(dao.DB, engine.Get()))
-	claimed, acquired, err := svc.memoryTaskDAO.Claim(t.Context(), db, "task-max-attempts", "worker-1", now, memoryTaskLeaseTTL)
+	claimed, acquired, err := svc.memoryTaskDAO.Claim(t.Context(), db, "task-max-attempts", "worker-1", now, memoryTaskLeaseTTL, memoryTaskMaxAttempts)
 	if err != nil || !acquired {
 		t.Fatalf("Claim acquired=%v err=%v, want acquired", acquired, err)
 	}
-	disposition, err := svc.persistMemoryTaskFailure(t.Context(), claimed, "worker-1", errors.New("empty response from chat model"))
+	disposition, err := svc.persistMemoryTaskFailure(t.Context(), claimed.MemoryTask, "worker-1", errors.New("empty response from chat model"))
 	if err == nil || disposition != MemoryTaskAcknowledge || !strings.Contains(err.Error(), "failed after 10 attempts") {
 		t.Fatalf("persistMemoryTaskFailure disposition=%v err=%v, want acknowledged terminal failure", disposition, err)
 	}
@@ -798,6 +823,7 @@ func TestPersistMemoryTaskFailureLeavesDeliveryUnsettledWhenRetryWriteFails(t *t
 	if err := db.Create(&entity.MemoryTask{
 		TaskID:   "task-retry-write-failure",
 		MemoryID: "memory-1",
+		Kind:     entity.MemoryTaskKindExtract,
 		SourceID: 42,
 		Input:    entity.JSONMap{},
 		State:    entity.MemoryTaskStatePending,
@@ -806,7 +832,7 @@ func TestPersistMemoryTaskFailureLeavesDeliveryUnsettledWhenRetryWriteFails(t *t
 	}
 
 	svc := NewMemoryMessageService(NewMemoryService(dao.DB, engine.Get()))
-	claimed, acquired, err := svc.memoryTaskDAO.Claim(t.Context(), db, "task-retry-write-failure", "worker-1", now, memoryTaskLeaseTTL)
+	claimed, acquired, err := svc.memoryTaskDAO.Claim(t.Context(), db, "task-retry-write-failure", "worker-1", now, memoryTaskLeaseTTL, memoryTaskMaxAttempts)
 	if err != nil || !acquired {
 		t.Fatalf("Claim acquired=%v err=%v, want acquired", acquired, err)
 	}
@@ -820,7 +846,7 @@ func TestPersistMemoryTaskFailureLeavesDeliveryUnsettledWhenRetryWriteFails(t *t
 		t.Fatalf("create retry trigger: %v", err)
 	}
 
-	disposition, err := svc.persistMemoryTaskFailure(t.Context(), claimed, "worker-1", errors.New("temporary failure"))
+	disposition, err := svc.persistMemoryTaskFailure(t.Context(), claimed.MemoryTask, "worker-1", errors.New("temporary failure"))
 	if err == nil || disposition != MemoryTaskLeaveUnsettled {
 		t.Fatalf("persistMemoryTaskFailure disposition=%v err=%v, want unsettled failure", disposition, err)
 	}
@@ -840,6 +866,7 @@ func TestRunClaimedMemoryTaskPersistsPanic(t *testing.T) {
 	task := &entity.MemoryTask{
 		TaskID:         "task-panic-cleanup",
 		MemoryID:       "memory-1",
+		Kind:           entity.MemoryTaskKindExtract,
 		SourceID:       42,
 		Input:          entity.JSONMap{},
 		State:          entity.MemoryTaskStatePending,
@@ -886,6 +913,7 @@ func TestRenewMemoryTaskLeaseRetriesTransientError(t *testing.T) {
 	if err := db.Create(&entity.MemoryTask{
 		TaskID:         "task-renew-transient",
 		MemoryID:       "memory-1",
+		Kind:           entity.MemoryTaskKindExtract,
 		SourceID:       42,
 		Input:          entity.JSONMap{},
 		State:          entity.MemoryTaskStatePending,
@@ -963,6 +991,7 @@ func TestRenewMemoryTaskLeaseTimesOutNearExpiry(t *testing.T) {
 	if err := db.Create(&entity.MemoryTask{
 		TaskID:         "task-renew-timeout",
 		MemoryID:       "memory-1",
+		Kind:           entity.MemoryTaskKindExtract,
 		SourceID:       42,
 		Input:          entity.JSONMap{},
 		State:          entity.MemoryTaskStatePending,
@@ -1010,7 +1039,7 @@ func TestRenewMemoryTaskLeaseTimesOutNearExpiry(t *testing.T) {
 // input reaches the terminal state and updates the UI progress projection.
 func TestHandleSaveToMemoryTaskMarksInvalidInputFailed(t *testing.T) {
 	pinMemoryNow(t, time.Date(2026, 8, 20, 10, 5, 0, 0, time.UTC))
-	db := testutil.SetupTestDB(t, &entity.Task{}, &entity.MemoryTask{})
+	db := testutil.SetupTestDB(t, &entity.Task{}, &entity.MemoryTask{}, &entity.Memory{}, &entity.MemoryConsolidation{})
 	cleanup := testutil.ReplaceDBForTest(t, db)
 	defer cleanup()
 
@@ -1027,7 +1056,8 @@ func TestHandleSaveToMemoryTaskMarksInvalidInputFailed(t *testing.T) {
 	if err := db.Create(&entity.MemoryTask{
 		TaskID:   "task-invalid",
 		MemoryID: "memory-1",
-		SourceID: 42,
+		Kind:     entity.MemoryTaskKindExtract,
+		SourceID: 0,
 		Input:    entity.JSONMap{},
 		State:    entity.MemoryTaskStatePending,
 	}).Error; err != nil {
@@ -1050,7 +1080,7 @@ func TestHandleSaveToMemoryTaskMarksInvalidInputFailed(t *testing.T) {
 	if err = db.First(&task, "id = ?", "task-invalid").Error; err != nil {
 		t.Fatalf("load generic task: %v", err)
 	}
-	if task.Progress != -1 || task.ProgressMsg == nil || !strings.Contains(*task.ProgressMsg, "agent_id is required") {
+	if task.Progress != -1 || task.ProgressMsg == nil || !strings.Contains(*task.ProgressMsg, "invalid source id") {
 		t.Fatalf("generic task progress/message = %v/%v, want terminal input error", task.Progress, task.ProgressMsg)
 	}
 }
@@ -1076,13 +1106,16 @@ func TestMemoryTaskRetryDelay(t *testing.T) {
 // TestUpdateTaskProgressReturnsPersistenceError verifies UI projection writes
 // surface persistence failures without becoming execution checkpoints.
 func TestUpdateTaskProgressReturnsPersistenceError(t *testing.T) {
-	db := testutil.SetupTestDB(t, &entity.IngestionTask{})
-	cleanup := testutil.ReplaceDBForTest(t, db)
-	defer cleanup()
-
-	svc := &MemoryMessageService{taskDAO: dao.NewTaskDAO(), memories: NewMemoryService(db, nil)}
-	if err := svc.updateTaskProgress(t.Context(), "mem-task-1", 1.0, "completed"); err == nil {
-		t.Fatal("updateTaskProgress() error = nil, want persistence error")
+	db := testutil.SetupTestDB(t, &entity.MemoryTask{})
+	svc := NewMemoryMessageService(NewMemoryService(db, nil))
+	until := memoryNow().Add(time.Minute)
+	task := &entity.MemoryTask{TaskID: "mem-task-1", MemoryID: "mem-1", Kind: entity.MemoryTaskKindExtract, LeaseOwner: "test", LeaseExpiresAt: &until, Input: entity.JSONMap{}}
+	if err := db.Create(task).Error; err != nil {
+		t.Fatal(err)
+	}
+	// The lease is valid, but there is no task projection table.
+	if err := svc.updateTaskProgress(t.Context(), task, 0.5, "checkpoint"); err == nil || !strings.Contains(err.Error(), "no such table: task") {
+		t.Fatalf("updateTaskProgress error %v, want persistence error", err)
 	}
 }
 
@@ -1090,11 +1123,119 @@ func TestUpdateTaskProgressReturnsPersistenceError(t *testing.T) {
 // that carries an offset names an instant, and formatting it as-is kept the
 // offset's wall clock while dropping the offset, shifting the stored time.
 func TestNormalizeTimeKeepsOffsetBearingInstants(t *testing.T) {
-	want := time.Date(2024, 5, 10, 10, 0, 0, 0, time.Local).Format(memoryTimeLayout)
-	if got, err := NormalizeConversationAt("2024-05-10T02:00:00Z"); err != nil || got != want {
-		t.Fatalf("NormalizeConversationAt(Z) = (%q, %v), want %q", got, err, want)
+	const original = "2024-05-10T02:00:00Z"
+	want := time.Date(2024, 5, 10, 2, 0, 0, 0, time.UTC).In(time.Local).Format(memoryTimeLayout)
+	if got, captured, err := NormalizeConversationAt(original); err != nil || got != want || captured != original {
+		t.Fatalf("NormalizeConversationAt(Z) = (%q, %q, %v), want %q and %q", got, captured, err, want, original)
 	}
 	if got, ok := normalizeMemoryTime("2024-05-10T02:00:00Z"); !ok || got != want {
 		t.Fatalf("normalizeMemoryTime(Z) = (%q, %v), want %q", got, ok, want)
+	}
+}
+
+func setupMemoryGraphExtractionFixture(t *testing.T, tenant string) (*entity.Memory, *entity.MemoryTask, MemoryMessage) {
+	t.Helper()
+	setupMemoryMessageTestDB(t)
+	t.Setenv("ALLOW_ANY_HOST", "1")
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Input []string `json:"input"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		var data []map[string]any
+		for i := range request.Input {
+			data = append(data, map[string]any{
+				"object": "embedding", "index": i, "embedding": []float64{0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8},
+			})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"object": "list", "model": "graph-embedding", "data": data,
+			"usage": map[string]int{"prompt_tokens": 1, "total_tokens": 1},
+		})
+	}))
+	t.Cleanup(provider.Close)
+	extra, err := json.Marshal(map[string]string{"base_url": provider.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem := &entity.Memory{
+		ID: "mem-graph", Name: "Graph fixture", UserID: tenant, TenantID: tenant,
+		EmbdID: "graph-embedding", MemoryType: dao.MemoryTypeFacts, StorageType: "table", Permissions: "me",
+	}
+	for _, record := range []any{
+		mem,
+		&entity.TenantModelProvider{ID: "graph-provider", UserID: tenant, TenantID: tenant, ProviderName: "OpenAI-API-Compatible"},
+		&entity.TenantModelInstance{ID: "graph-instance", ProviderID: "graph-provider", InstanceName: "graph", APIKey: "fixture-key", Status: "active", Extra: string(extra)},
+		&entity.TenantModel{ID: mem.EmbdID, ModelName: mem.EmbdID, ProviderID: "graph-provider", InstanceID: "graph-instance", ModelType: int(entity.ModelTypeEmbedding), Status: "active", Extra: "{}"},
+	} {
+		if err := dao.DB.Create(record).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	const occurredAt = "2026-12-22 10:00:00"
+	result, err := encodeMemoryExtraction([]extractedMemory{
+		{MessageID: 51, MessageType: "memory_facts", ValidAt: occurredAt, Content: "Aurora tests passed.",
+			Meta: memoryRowMeta{Entities: []string{"Aurora"}}},
+		{MessageID: 52, MessageType: "memory_facts", ValidAt: occurredAt, Content: "Aurora deployed.",
+			Meta: memoryRowMeta{Entities: []string{"Aurora"}, CausedBy: []string{"Aurora tests passed."}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := &entity.MemoryTask{TaskID: "graph-extraction", MemoryID: mem.ID, SourceID: 50, Extraction: result}
+	msg := MemoryMessage{UserID: tenant, AgentID: "agent", SessionID: "session", CreatedAt: occurredAt}
+	return mem, task, msg
+}
+
+func memoryGraphRecentSearchCount(requests []*enginetypes.SearchRequest) int {
+	count := 0
+	for _, req := range requests {
+		if req.Limit == memoryRecentRowWindow && slices.Contains(req.SelectFields, "invalid_at") {
+			count++
+		}
+	}
+	return count
+}
+
+func TestStoreMemoryTaskExtractionHonorsWriteLinks(t *testing.T) {
+	tenant := "graph-tenant"
+	mem, task, msg := setupMemoryGraphExtractionFixture(t, tenant)
+	for _, tc := range []struct {
+		name         string
+		enabled      bool
+		wantSearches int
+	}{
+		{name: "default"},
+		{name: "enabled", enabled: true, wantSearches: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &memoryGraphDocEngine{}
+			svc := NewMemoryMessageService(NewMemoryService(dao.DB, store,
+				WithMemoryConfig(config.MemoryConfig{Graph: config.MemoryGraphConfig{WriteLinks: tc.enabled}})))
+			if err := svc.storeMemoryTaskExtraction(serviceTestContext(t, tenant, tenant), task, msg); err != nil {
+				t.Fatal(err)
+			}
+			var facts, entities, links int
+			for _, row := range store.inserted {
+				switch row["message_type"] {
+				case "memory_facts":
+					facts++
+				case memoryEntityMessageType:
+					entities++
+				case memoryLinkMessageType:
+					links++
+				}
+			}
+			if facts != 2 || entities != 1 || (links > 0) != tc.enabled {
+				t.Fatalf("wrote %d facts, %d entities and %d links for memory %s", facts, entities, links, mem.ID)
+			}
+			if calls := memoryGraphRecentSearchCount(store.searches); calls != tc.wantSearches {
+				t.Fatalf("recent searches = %d, want %d", calls, tc.wantSearches)
+			}
+		})
 	}
 }

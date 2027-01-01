@@ -16,9 +16,7 @@
 
 package models
 
-import (
-	"strings"
-)
+import "strings"
 
 // ModelFactory creates ModelDriver instances based on provider name
 type ModelFactory struct {
@@ -29,251 +27,150 @@ func NewModelFactory() *ModelFactory {
 	return &ModelFactory{}
 }
 
-// CreateModelDriver creates a ModelDriver for the given provider and model
+type driverConstructor func(map[string]string, URLSuffix) ModelDriver
+
+// Adapt constructors returning concrete driver types to the registry signature.
+func registerDriver[T ModelDriver](newDriver func(map[string]string, URLSuffix) T) driverConstructor {
+	return func(urls map[string]string, suffix URLSuffix) ModelDriver { return newDriver(urls, suffix) }
+}
+
+var modelDrivers = map[string]driverConstructor{
+	"deepdoc":               registerDriver(NewDeepDocModel),
+	"xiaomiocr":             registerDriver(newXiaomiOCRModel),
+	"ovisocr3":              registerDriver(newOvisOCR3Model),
+	"anthropic":             registerDriver(NewAnthropicModel),
+	"zhipu-ai":              registerDriver(NewZhipuAIModel),
+	"deepseek":              registerDriver(NewDeepSeekModel),
+	"moonshot":              registerDriver(NewMoonshotModel),
+	"minimax":               registerDriver(NewMinimaxModel),
+	"giteeai":               registerDriver(NewGiteeModel),
+	"siliconflow":           registerDriver(NewSiliconflowModel),
+	"gemini":                registerDriver(NewGoogleModel),
+	"tongyi-qianwen":        registerDriver(NewAliyunModel),
+	"volcengine":            registerDriver(NewVolcEngine),
+	"vllm":                  registerDriver(NewVllmModel),
+	"openai-api-compatible": registerDriver(NewOpenAIAPICompatibleModel),
+	// Not chat-completions-shaped: this provider speaks TypeSafe System One,
+	// where one request carries many questions and the answer is a labelled
+	// verdict per question rather than a message.
+	"systemone":         registerDriver(NewSystemOneModel),
+	"mws":               registerDriver(NewMWSModel),
+	"xai":               registerDriver(NewXAIModel),
+	"hubris":            registerDriver(NewHubrisModel),
+	"lm-studio":         registerDriver(NewLmStudioModel),
+	"llmman":            registerDriver(NewLlmmanModel),
+	"ollama":            registerDriver(NewOllamaModel),
+	"openai":            registerDriver(NewOpenAIModel),
+	"groq":              registerDriver(NewGroqModel),
+	"azure-openai":      registerDriver(NewAzureOpenAIModel),
+	"nvidia":            registerDriver(NewNvidiaModel),
+	"openrouter":        registerDriver(NewOpenRouterModel),
+	"huggingface":       registerDriver(NewHuggingFaceModel),
+	"baiduyiyan":        registerDriver(NewBaiduModel),
+	"cheaper inference": registerDriver(NewCheaperInferenceModel),
+	"cohere":            registerDriver(NewCoHereModel),
+	"aimlapi.com":       registerDriver(NewAimlapiModel),
+	"cometapi":          registerDriver(NewCometAPIModel),
+	"daoxe":             registerDriver(NewDaoxeModel),
+	"fish audio":        registerDriver(NewFishAudioModel),
+	"mistral":           registerDriver(NewMistralModel),
+	"upstage":           registerDriver(NewUpstageModel),
+	"stepfun":           registerDriver(NewStepFunModel),
+	"baichuan":          registerDriver(NewBaichuanModel),
+	"jina":              registerDriver(NewJinaModel),
+	"localai":           registerDriver(NewLocalAIModel),
+	"xinference":        registerDriver(NewXinferenceModel),
+	"astraflow":         registerDriver(NewAstraflowModel),
+	"modelscope":        registerDriver(NewModelScopeModel),
+	"longcat":           registerDriver(NewLongCatModel),
+	"tencent hunyuan":   registerDriver(NewHunyuanModel),
+	"tokenpony":         registerDriver(NewTokenPonyModel),
+	"tokenhub":          registerDriver(NewTokenHubModel),
+	"demon route":       registerDriver(NewDemonRouteModel),
+	"trustedrouter":     registerDriver(NewTrustedRouterModel),
+	"ai stupid level":   registerDriver(NewAIStupidLevelModel),
+	"novitaai":          registerDriver(NewNovitaModel),
+	"avian":             registerDriver(NewAvianModel),
+	"ragcon":            registerDriver(NewRAGconModel),
+	"replicate":         registerDriver(NewReplicateModel),
+	"togetherai":        registerDriver(NewTogetherAIModel),
+	"ppio":              registerDriver(NewPPIOModel),
+	"voyage ai":         registerDriver(NewVoyageModel),
+	"paddleocr":         registerDriver(NewPaddleOCRModel),
+	"somark":            registerDriver(NewSoMarkModel),
+	"xunfei spark":      registerDriver(NewXunFeiModel),
+	"deepinfra":         registerDriver(NewDeepInfraModel),
+	"mineru.net":        registerDriver(NewMinerUModel),
+	"jiekou.ai":         registerDriver(NewJieKouAIModel),
+	"302.ai":            registerDriver(NewAI302Model),
+	"mineru":            registerDriver(NewMinerLocalUModel),
+	"monkeyocrv2":       registerDriver(NewMonkeyOCRv2Model),
+	// MonkeyOCR's RAGFlow adapter uses the same /file_parse ZIP protocol as MinerU.
+	"monkeyocr":       registerDriver(NewMonkeyOCRModel),
+	"unlimited_ocr":   registerDriver(NewUnlimitedOCRModel),
+	"unlimited-ocr-2": registerDriver(NewUnlimitedOCRModel),
+	"futurmix":        registerDriver(NewFuturMixModel),
+	"perplexity":      registerDriver(NewPerplexityModel),
+	"gpustack":        registerDriver(NewGPUStackModel),
+	"n1n":             registerDriver(NewN1NModel),
+	"bedrock":         registerDriver(NewBedrockModel),
+	"paddleocr.local": registerDriver(NewPaddleOCRLocalModel),
+	"minicpm-ocr":     registerDriver(NewMiniCPMOCRModel),
+	"orcarouter":      registerDriver(NewOrcaRouterModel),
+	"huaweicloud":     registerDriver(NewHuaweiCloudModel),
+	"qiniu":           registerDriver(NewQiniuModel),
+	"xiaomi":          registerDriver(NewXiaomiModel),
+	"funasr":          registerDriver(NewFunASRModel),
+	"greenpt":         registerDriver(NewGreenPTModel),
+	"synthorai":       registerDriver(NewSynthoraiModel),
+	"radeon cloud":    registerDriver(NewRadeonCloudModel),
+	"anonrouter":      registerDriver(NewAnonRouterModel),
+	"api-route":       registerDriver(NewApiRouteModel),
+	"shengsuanyun":    registerDriver(NewShengsuanyunModel),
+	"opper":           registerDriver(NewOpperModel),
+	"empiriolabs ai":  registerDriver(NewEmpirioLabsModel),
+	"runcrate":        registerDriver(NewRuncrateModel),
+	// System One protocol, like "systemone", with Nace's own model catalog.
+	"nace":             registerDriver(NewNaceModel),
+	"worldrouter":      registerDriver(NewWorldRouterModel),
+	"cloudgpu":         registerDriver(NewCloudGPUModel),
+	"obscurify.ai":     registerDriver(NewObscurifyModel),
+	"cheapaimodel":     registerDriver(NewCheapaimodelModel),
+	"new api":          registerDriver(NewNewAPIModel),
+	"hostinger router": registerDriver(NewHostingerRouterModel),
+	"lebrel":           registerDriver(NewLebrelModel),
+	"wally":            registerDriver(NewWallyModel),
+	"onomeo":           registerDriver(NewOnomeoModel),
+	"synap":            registerDriver(NewSynapModel),
+	"wiro ai":          registerDriver(NewWiroModel),
+	"crusoe":           registerDriver(NewCrusoeModel),
+	"martllm":          registerDriver(NewMartLLMModel),
+	"hopbase":          registerDriver(NewHopBaseModel),
+	"greennode":        registerDriver(NewGreenNodeModel),
+	"morse":            registerDriver(NewMorseModel),
+	"scaleway":         registerDriver(NewScalewayModel),
+	"teamorouter":      registerDriver(NewTeamoRouterModel),
+	"straitly":         registerDriver(NewStraitlyModel),
+	"sarvam":           registerDriver(NewSarvamModel),
+	"uncensoredlabs":   registerDriver(NewUncensoredLabsModel),
+	"lunomi":           registerDriver(NewLunomiModel),
+	"ruapi":            registerDriver(NewRuAPIModel),
+	"vuto":             registerDriver(NewVutoModel),
+	"infer":            registerDriver(NewInferModel),
+	"atmorouter":       registerDriver(NewAtmoRouterModel),
+	"amd token lab":    registerDriver(NewAMDTokenLabModel),
+	"bf16":             registerDriver(NewBF16Model),
+	"airub":            registerDriver(NewAirubModel),
+	"flatkey":          registerDriver(NewFlatkeyModel),
+	"beatapi":          registerDriver(NewBeatAPIModel),
+	"guts verse":       registerDriver(NewGutsVerseModel),
+	"sidehop":          registerDriver(NewSidehopModel),
+}
+
+// CreateModelDriver creates a driver for a registered provider.
 func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string]string, urlSuffix URLSuffix) (ModelDriver, error) {
-	providerLower := strings.ToLower(providerName)
-	if providerLower == "deepdoc" {
-		return NewDeepDocModel(baseURL, urlSuffix), nil
+	if create := modelDrivers[strings.ToLower(providerName)]; create != nil {
+		return create(baseURL, urlSuffix), nil
 	}
-	switch providerLower {
-	case "anthropic":
-		return NewAnthropicModel(baseURL, urlSuffix), nil
-	case "zhipu-ai":
-		return NewZhipuAIModel(baseURL, urlSuffix), nil
-	case "deepseek":
-		return NewDeepSeekModel(baseURL, urlSuffix), nil
-	case "moonshot":
-		return NewMoonshotModel(baseURL, urlSuffix), nil
-	case "minimax":
-		return NewMinimaxModel(baseURL, urlSuffix), nil
-	case "giteeai":
-		return NewGiteeModel(baseURL, urlSuffix), nil
-	case "siliconflow":
-		return NewSiliconflowModel(baseURL, urlSuffix), nil
-	case "gemini":
-		return NewGoogleModel(baseURL, urlSuffix), nil
-	case "tongyi-qianwen":
-		return NewAliyunModel(baseURL, urlSuffix), nil
-	case "volcengine":
-		return NewVolcEngine(baseURL, urlSuffix), nil
-	case "vllm":
-		return NewVllmModel(baseURL, urlSuffix), nil
-	case "openai-api-compatible":
-		return NewOpenAIAPICompatibleModel(baseURL, urlSuffix), nil
-	case "systemone":
-		// Not chat-completions-shaped: this provider speaks TypeSafe System One,
-		// where one request carries many questions and the answer is a labelled
-		// verdict per question rather than a message.
-		return NewSystemOneModel(baseURL, urlSuffix), nil
-	case "mws":
-		return NewMWSModel(baseURL, urlSuffix), nil
-	case "xai":
-		return NewXAIModel(baseURL, urlSuffix), nil
-	case "hubris":
-		return NewHubrisModel(baseURL, urlSuffix), nil
-	case "lm-studio":
-		return NewLmStudioModel(baseURL, urlSuffix), nil
-	case "llmman":
-		return NewLlmmanModel(baseURL, urlSuffix), nil
-	case "ollama":
-		return NewOllamaModel(baseURL, urlSuffix), nil
-	case "openai":
-		return NewOpenAIModel(baseURL, urlSuffix), nil
-	case "groq":
-		return NewGroqModel(baseURL, urlSuffix), nil
-	case "azure-openai":
-		return NewAzureOpenAIModel(baseURL, urlSuffix), nil
-	case "nvidia":
-		return NewNvidiaModel(baseURL, urlSuffix), nil
-	case "openrouter":
-		return NewOpenRouterModel(baseURL, urlSuffix), nil
-	case "huggingface":
-		return NewHuggingFaceModel(baseURL, urlSuffix), nil
-	case "baiduyiyan":
-		return NewBaiduModel(baseURL, urlSuffix), nil
-	case "cheaper inference":
-		return NewCheaperInferenceModel(baseURL, urlSuffix), nil
-	case "cohere":
-		return NewCoHereModel(baseURL, urlSuffix), nil
-	case "aimlapi.com":
-		return NewAimlapiModel(baseURL, urlSuffix), nil
-	case "cometapi":
-		return NewCometAPIModel(baseURL, urlSuffix), nil
-	case "daoxe":
-		return NewDaoxeModel(baseURL, urlSuffix), nil
-	case "fish audio":
-		return NewFishAudioModel(baseURL, urlSuffix), nil
-	case "mistral":
-		return NewMistralModel(baseURL, urlSuffix), nil
-	case "upstage":
-		return NewUpstageModel(baseURL, urlSuffix), nil
-	case "stepfun":
-		return NewStepFunModel(baseURL, urlSuffix), nil
-	case "baichuan":
-		return NewBaichuanModel(baseURL, urlSuffix), nil
-	case "jina":
-		return NewJinaModel(baseURL, urlSuffix), nil
-	case "localai":
-		return NewLocalAIModel(baseURL, urlSuffix), nil
-	case "xinference":
-		return NewXinferenceModel(baseURL, urlSuffix), nil
-	case "astraflow":
-		return NewAstraflowModel(baseURL, urlSuffix), nil
-	case "modelscope":
-		return NewModelScopeModel(baseURL, urlSuffix), nil
-	case "longcat":
-		return NewLongCatModel(baseURL, urlSuffix), nil
-	case "tencent hunyuan":
-		return NewHunyuanModel(baseURL, urlSuffix), nil
-	case "tokenpony":
-		return NewTokenPonyModel(baseURL, urlSuffix), nil
-	case "tokenhub":
-		return NewTokenHubModel(baseURL, urlSuffix), nil
-	case "demon route":
-		return NewDemonRouteModel(baseURL, urlSuffix), nil
-	case "trustedrouter":
-		return NewTrustedRouterModel(baseURL, urlSuffix), nil
-	case "ai stupid level":
-		return NewAIStupidLevelModel(baseURL, urlSuffix), nil
-	case "novitaai":
-		return NewNovitaModel(baseURL, urlSuffix), nil
-	case "avian":
-		return NewAvianModel(baseURL, urlSuffix), nil
-	case "ragcon":
-		return NewRAGconModel(baseURL, urlSuffix), nil
-	case "replicate":
-		return NewReplicateModel(baseURL, urlSuffix), nil
-	case "togetherai":
-		return NewTogetherAIModel(baseURL, urlSuffix), nil
-	case "ppio":
-		return NewPPIOModel(baseURL, urlSuffix), nil
-	case "voyage ai":
-		return NewVoyageModel(baseURL, urlSuffix), nil
-	case "paddleocr":
-		return NewPaddleOCRModel(baseURL, urlSuffix), nil
-	case "somark":
-		return NewSoMarkModel(baseURL, urlSuffix), nil
-	case "xunfei spark":
-		return NewXunFeiModel(baseURL, urlSuffix), nil
-	case "deepinfra":
-		return NewDeepInfraModel(baseURL, urlSuffix), nil
-	case "mineru.net":
-		return NewMinerUModel(baseURL, urlSuffix), nil
-	case "jiekou.ai":
-		return NewJieKouAIModel(baseURL, urlSuffix), nil
-	case "302.ai":
-		return NewAI302Model(baseURL, urlSuffix), nil
-	case "mineru":
-		return NewMinerLocalUModel(baseURL, urlSuffix), nil
-	case "xiaomiocr":
-		return &xiaomiOCRModel{NewVllmModel(baseURL, urlSuffix)}, nil
-	case "monkeyocrv2":
-		return NewMonkeyOCRv2Model(baseURL, urlSuffix), nil
-	case "monkeyocr":
-		// MonkeyOCR's RAGFlow adapter uses the same /file_parse ZIP protocol as MinerU.
-		return NewMonkeyOCRModel(baseURL, urlSuffix), nil
-	case "unlimited_ocr", "unlimited-ocr-2":
-		return NewUnlimitedOCRModel(baseURL, urlSuffix), nil
-	case "futurmix":
-		return NewFuturMixModel(baseURL, urlSuffix), nil
-	case "perplexity":
-		return NewPerplexityModel(baseURL, urlSuffix), nil
-	case "gpustack":
-		return NewGPUStackModel(baseURL, urlSuffix), nil
-	case "n1n":
-		return NewN1NModel(baseURL, urlSuffix), nil
-	case "bedrock":
-		return NewBedrockModel(baseURL, urlSuffix), nil
-	case "paddleocr.local":
-		return NewPaddleOCRLocalModel(baseURL, urlSuffix), nil
-	case "minicpm-ocr":
-		return NewMiniCPMOCRModel(baseURL, urlSuffix), nil
-	case "orcarouter":
-		return NewOrcaRouterModel(baseURL, urlSuffix), nil
-	case "huaweicloud":
-		return NewHuaweiCloudModel(baseURL, urlSuffix), nil
-	case "qiniu":
-		return NewQiniuModel(baseURL, urlSuffix), nil
-	case "xiaomi":
-		return NewXiaomiModel(baseURL, urlSuffix), nil
-	case "funasr":
-		return NewFunASRModel(baseURL, urlSuffix), nil
-	case "greenpt":
-		return NewGreenPTModel(baseURL, urlSuffix), nil
-	case "synthorai":
-		return NewSynthoraiModel(baseURL, urlSuffix), nil
-	case "radeon cloud":
-		return NewRadeonCloudModel(baseURL, urlSuffix), nil
-	case "anonrouter":
-		return NewAnonRouterModel(baseURL, urlSuffix), nil
-	case "api-route":
-		return NewApiRouteModel(baseURL, urlSuffix), nil
-	case "shengsuanyun":
-		return NewShengsuanyunModel(baseURL, urlSuffix), nil
-	case "opper":
-		return NewOpperModel(baseURL, urlSuffix), nil
-	case "empiriolabs ai":
-		return NewEmpirioLabsModel(baseURL, urlSuffix), nil
-	case "runcrate":
-		return NewRuncrateModel(baseURL, urlSuffix), nil
-	case "nace":
-		// System One protocol, like "systemone", with Nace's own model catalog.
-		return NewNaceModel(baseURL, urlSuffix), nil
-	case "worldrouter":
-		return NewWorldRouterModel(baseURL, urlSuffix), nil
-	case "cloudgpu":
-		return NewCloudGPUModel(baseURL, urlSuffix), nil
-	case "obscurify.ai":
-		return NewObscurifyModel(baseURL, urlSuffix), nil
-	case "cheapaimodel":
-		return NewCheapaimodelModel(baseURL, urlSuffix), nil
-	case "new api":
-		return NewNewAPIModel(baseURL, urlSuffix), nil
-	case "hostinger router":
-		return NewHostingerRouterModel(baseURL, urlSuffix), nil
-	case "wally":
-		return NewWallyModel(baseURL, urlSuffix), nil
-	case "onomeo":
-		return NewOnomeoModel(baseURL, urlSuffix), nil
-	case "synap":
-		return NewSynapModel(baseURL, urlSuffix), nil
-	case "wiro ai":
-		return NewWiroModel(baseURL, urlSuffix), nil
-	case "crusoe":
-		return NewCrusoeModel(baseURL, urlSuffix), nil
-	case "hopbase":
-		return NewHopBaseModel(baseURL, urlSuffix), nil
-	case "greennode":
-		return NewGreenNodeModel(baseURL, urlSuffix), nil
-	case "morse":
-		return NewMorseModel(baseURL, urlSuffix), nil
-	case "scaleway":
-		return NewScalewayModel(baseURL, urlSuffix), nil
-	case "teamorouter":
-		return NewTeamoRouterModel(baseURL, urlSuffix), nil
-	case "straitly":
-		return NewStraitlyModel(baseURL, urlSuffix), nil
-	case "sarvam":
-		return NewSarvamModel(baseURL, urlSuffix), nil
-	case "uncensoredlabs":
-		return NewUncensoredLabsModel(baseURL, urlSuffix), nil
-	case "lunomi":
-		return NewLunomiModel(baseURL, urlSuffix), nil
-	case "ruapi":
-		return NewRuAPIModel(baseURL, urlSuffix), nil
-	case "vuto":
-		return NewVutoModel(baseURL, urlSuffix), nil
-	case "infer":
-		return NewInferModel(baseURL, urlSuffix), nil
-	case "atmorouter":
-		return NewAtmoRouterModel(baseURL, urlSuffix), nil
-	case "amd token lab":
-		return NewAMDTokenLabModel(baseURL, urlSuffix), nil
-	case "bf16":
-		return NewBF16Model(baseURL, urlSuffix), nil
-	case "sidehop":
-		return NewSidehopModel(baseURL, urlSuffix), nil
-	default:
-		return NewDummyModel(baseURL, urlSuffix), nil
-	}
+	return NewDummyModel(baseURL, urlSuffix), nil
 }

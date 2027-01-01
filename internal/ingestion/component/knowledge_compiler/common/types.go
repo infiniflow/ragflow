@@ -25,6 +25,7 @@
 package common
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -73,7 +74,8 @@ type Param struct {
 	CompilationTemplateGroupID string
 	// BuiltinCompilerID selects one of the compiler definitions shipped with
 	// the product (the YAML files under
-	// internal/ingestion/knowledge_compile/templates, named by their file stem).
+	// internal/ingestion/knowledge_compile/templates, named by their file stem
+	// without the edition suffix).
 	// It resolves through the built-in compiler seam only — never through the
 	// tenant's compilation_template table — so the same id compiles the same way
 	// for every tenant and cannot be shadowed by a user template of the same
@@ -100,13 +102,10 @@ type Param struct {
 	ChunksPerBatch int
 	// SimilarityThreshold defaults to 0.99 when not provided (see Defaults).
 	SimilarityThreshold   float64
-	MaxWorkers            int
 	EnableHistoricalDedup bool
-	// Plan selects the wiki compilation mode. nil means the DSL did not specify a
-	// mode, so template config may decide; the effective default is false
-	// (entity mode). true selects topic mode, which allows related identities to
-	// be merged during PLAN; both modes assign pages to MAP topics.
-	Plan *bool
+	// Plan is the wiki mode flag derived from the template's `mode` setting:
+	// entity mode means no plan (false), topic mode means plan (true).
+	Plan bool
 	// Extra carries arbitrary caller-provided overrides merged into the
 	// resolved template config.
 	Extra map[string]any
@@ -124,12 +123,20 @@ type Param struct {
 	// TemplateConfig is the resolved template's config blob (the template
 	// "content"), plumbed to the variant for prompt/structure extraction.
 	TemplateConfig map[string]any
+	// ResolvedTemplate, when set by a run-level override, bypasses resolver
+	// lookup and drives this run with the supplied template spec directly.
+	ResolvedTemplate *TemplateInfo
+	// MapCheckpointAttempt varies the memory MAP checkpoint key on an empty
+	// extraction re-read so the retry calls the model again.
+	MapCheckpointAttempt int
+	// EmitCompiledProducts returns the raw compiled products alongside the
+	// normal chunk output (used by the memory extraction pipeline).
+	EmitCompiledProducts bool
 }
 
 // Defaults returns a Param populated with safe production fallbacks.
 func (p Param) Defaults() Param {
 	p.SimilarityThreshold = 0.99
-	p.MaxWorkers = 4
 	p.Extra = map[string]any{}
 	return p
 }
@@ -271,13 +278,37 @@ func ParseParam(m map[string]any) (Param, error) {
 	if v, ok := m["enable_historical_dedup"].(bool); ok {
 		p.EnableHistoricalDedup = v
 	}
-	// Keep presence separate from the boolean value: nil means template config may
-	// supply the mode, while an explicit false still overrides template plan:true.
-	if v, ok := m["plan"].(bool); ok {
-		p.Plan = &v
-	}
 	if raw, ok := m["extra"].(map[string]any); ok {
 		p.Extra = raw
+	}
+	if raw, ok := m["chunks_per_batch"]; ok && raw != nil {
+		value, ok := numericValue(raw)
+		if !ok || value < 0 || math.Trunc(value) != value {
+			return p, fmt.Errorf("knowledge_compiler: chunks_per_batch must be a non-negative integer")
+		}
+		p.ChunksPerBatch = int(value)
+	}
+	if raw, ok := m["map_checkpoint_attempt"]; ok && raw != nil {
+		value, ok := numericValue(raw)
+		if !ok || value < 0 || math.Trunc(value) != value {
+			return p, fmt.Errorf("knowledge_compiler: map_checkpoint_attempt must be a non-negative integer")
+		}
+		p.MapCheckpointAttempt = int(value)
+	}
+	if v, ok := m["emit_compiled_products"].(bool); ok {
+		p.EmitCompiledProducts = v
+	}
+	if raw, ok := m["resolved_template"]; ok && raw != nil {
+		switch value := raw.(type) {
+		case TemplateInfo:
+			copied := value
+			p.ResolvedTemplate = &copied
+		case *TemplateInfo:
+			if value != nil {
+				copied := *value
+				p.ResolvedTemplate = &copied
+			}
+		}
 	}
 	return p, nil
 }
@@ -378,15 +409,34 @@ func numericValue(value any) (float64, bool) {
 		return float64(value), true
 	case int32:
 		return float64(value), true
+	case json.Number:
+		parsed, err := value.Float64()
+		if err != nil {
+			return 0, false
+		}
+		return parsed, true
 	default:
 		return 0, false
 	}
 }
 
-// PlanEnabled reports whether wiki topic mode is selected. An unset value
-// defaults to entity mode.
-func (p Param) PlanEnabled() bool {
-	return p.Plan != nil && *p.Plan
+// KindOntology is the compilation-template kind that declares a domain
+// ontology — the model layer the compiled assertions are held to.
+const KindOntology = "ontology"
+
+// IsOntologyKind reports whether a compilation-template kind names an ontology
+// template.
+//
+// The comparison is spelled once here because four layers ask the same question
+// of a raw kind string — template validation, the structure variant's prompt and
+// hypergraph selection, retrieval's structure filter, and the artifacts graph.
+// When any two of them disagree, an ontology template that passes validation
+// quietly stops narrowing retrieval or stops compiling as a hypergraph, and
+// nothing on screen says which layer disagreed. Kind is matched
+// case-insensitively after trimming, since it reaches these call sites both from
+// a stored config and from a request payload.
+func IsOntologyKind(kind string) bool {
+	return strings.EqualFold(strings.TrimSpace(kind), KindOntology)
 }
 
 // KindToVariant maps a compilation_template.kind to the Go compiler Variant.
@@ -398,8 +448,9 @@ func (p Param) PlanEnabled() bool {
 //	tree                            -> tree
 //	mind_map                        -> mindmap
 //	wiki                            -> wiki
-//	page_index / memory_facts /   -> structure (the graph/knowledge-graph path)
-//	knowledge_graph                 ->
+//	page_index / session_essence /  -> structure (the graph/knowledge-graph path)
+//	session_graph / memory_facts /  ->
+//	knowledge_graph / ontology      ->
 //
 // The canonical variant names are also accepted as identity (so a template kind
 // may equal the variant). Unknown kinds return ErrUnknownVariant; the caller
@@ -416,8 +467,8 @@ func KindToVariant(kind string) (Variant, error) {
 		return VariantMindmap, nil
 	case "wiki":
 		return VariantWiki, nil
-	case "page_index", "memory_facts",
-		"knowledge_graph", "structure", "knowledgegraph", "graph":
+	case "page_index", "session_essence", "session_graph",
+		"memory_facts", "knowledge_graph", "ontology", "structure", "knowledgegraph", "graph":
 		return VariantStructure, nil
 	default:
 		if _, ok := additionalKindTaskTypes[strings.ToLower(strings.TrimSpace(kind))]; ok {
@@ -437,7 +488,7 @@ func KindToTaskType(kind string) (string, error) {
 		return TaskTypeWiki, nil
 	case "tree":
 		return TaskTypeTree, nil
-	case "knowledge_graph", "knowledgegraph", "graph":
+	case "knowledge_graph", "knowledgegraph", "graph", "ontology":
 		return TaskTypeGraph, nil
 	case "mind_map", "mindmap":
 		return TaskTypeMindmap, nil
@@ -478,16 +529,20 @@ func FirstNonEmpty(vals ...string) string {
 	return appcommon.FirstNonEmpty(vals...)
 }
 
-// MetaInt extracts an integer from a Product.Meta value that may be boxed as
-// int64, int, float64 (JSON number), or even a numeric string — the
-// engine/JSON round-trip does not guarantee a single numeric type. It returns
-// (0, false) when the key is absent or not a parseable number. The int64 form
-// is the canonical one so callers can store it directly without a narrowing
-// conversion.
+// MetaString returns the string value of a product metadata field.
+func MetaString(meta map[string]any, key string) string {
+	value, _ := meta[key].(string)
+	return value
+}
+
+// MetaInt reads an integer from document engine values, JSON numbers or
+// numeric strings. It returns (0, false) for missing or invalid values.
 func MetaInt(meta map[string]any, key string) (int64, bool) {
 	switch v := meta[key].(type) {
 	case int64:
 		return v, true
+	case int32:
+		return int64(v), true
 	case int:
 		return int64(v), true
 	case float64:
@@ -531,9 +586,9 @@ func MetaStringSlice(meta map[string]any, key string) []string {
 // VectorFromChunkMap extracts a pre-computed embedding from a chunk map. The
 // upstream pipeline (and the knowledge-compile store) carry the vector under a
 // dimension-specific column key "q_<dim>_vec" — set by the tokenizer via
-// SetExtraValue and flattened into the map by ChunkDoc.ToMap. The value may
-// arrive as []float32 (store read) or []float64 (pipeline map); both are
-// normalised to []float32. A nil result means the chunk has no embedding yet.
+// SetField and flattened into the map by ChunkDoc.ToMap. Typed and boxed
+// float slices are normalised to []float32. A nil result means the chunk has
+// no embedding yet.
 //
 // dim selects the exact "q_<dim>_vec" key when the embedding dimension is known
 // (dim > 0); otherwise every "q_*_vec" key is considered. A chunk must carry at
@@ -562,9 +617,6 @@ func VectorFromChunkMap(m map[string]any, dim int) ([]float32, error) {
 	}
 }
 
-// toFloat32Slice normalises a numeric slice (any of []float32, []float64, or
-// []any of float64) to []float32, returning nil when the value is not a usable
-// vector.
 func toFloat32Slice(v any) []float32 {
 	switch arr := v.(type) {
 	case []float32:
@@ -578,7 +630,10 @@ func toFloat32Slice(v any) []float32 {
 	case []any:
 		out := make([]float32, 0, len(arr))
 		for _, e := range arr {
-			if f, ok := e.(float64); ok {
+			switch f := e.(type) {
+			case float32:
+				out = append(out, f)
+			case float64:
 				out = append(out, float32(f))
 			}
 		}

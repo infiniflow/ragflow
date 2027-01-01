@@ -2547,6 +2547,7 @@ export default {
         enableTextCrossPage: 'فعال‌سازی متن چندصفحه‌ای',
         enableTableCrossPage: 'فعال‌سازی جدول چندصفحه‌ای',
         keepHeaderFooter: 'حفظ سربرگ و پابرگ',
+        enablePageRotate: 'فعال‌سازی چرخش صفحه',
       },
       modelTypes: {
         chat: 'گفتگو',

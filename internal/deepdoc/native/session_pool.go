@@ -66,7 +66,7 @@ import (
 // after a termination, so the pool must Destroy rather than re-Put).
 type pooledSession interface {
 	Destroy()
-	isPoisoned() bool
+	IsPoisoned() bool
 	markPoisoned()
 }
 
@@ -215,7 +215,7 @@ func (p *sessionPool[K, V]) Get(ctx context.Context, key K, newFn func() (V, err
 
 	release := func() {
 		defer returnSlot()
-		if s.isPoisoned() {
+		if s.IsPoisoned() {
 			s.Destroy()
 			return
 		}

@@ -50,6 +50,8 @@ type visionEnhanceFakeDriver struct {
 	modelModule.ModelDriver
 }
 
+func (*visionEnhanceFakeDriver) Name() string { return "vision-enhancement-test" }
+
 type failingVisionImageCropper struct{ err error }
 
 func (failingVisionImageCropper) Prepare(context.Context, map[string]any) error { return nil }
@@ -1292,6 +1294,8 @@ type deadlineCaptureDriver struct {
 	remaining   time.Duration
 	config      *modelModule.ChatConfig
 }
+
+func (*deadlineCaptureDriver) Name() string { return "deadline-capture-test" }
 
 func (d *deadlineCaptureDriver) ChatWithMessages(
 	ctx context.Context,

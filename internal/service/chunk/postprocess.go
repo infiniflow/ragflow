@@ -26,6 +26,7 @@ import (
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component"
 	"ragflow/internal/ingestion/pipeline"
@@ -236,11 +237,6 @@ func ProjectEngineRowToChunk(row map[string]any) map[string]any {
 		}
 	}
 	out["text"] = engineText(row)
-	if id := entity.SourceImageID(row); id != "" {
-		extra := cloneChunkExtra(row["extra"])
-		extra["source_image_id"] = id
-		out["extra"] = extra
-	}
 	// The Extractor's skip check looks for the keys themselves, so only feed
 	// keywords/questions the caller explicitly supplied. A stale stored value
 	// must not trip the skip check and block re-derivation from the new body;
@@ -255,24 +251,6 @@ func ProjectEngineRowToChunk(row map[string]any) map[string]any {
 	return out
 }
 
-func cloneChunkExtra(value any) map[string]any {
-	var extra map[string]any
-	switch value := value.(type) {
-	case map[string]any:
-		extra = value
-	case entity.JSONMap:
-		extra = map[string]any(value)
-	case string:
-		_ = json.Unmarshal([]byte(value), &extra)
-	case []byte:
-		_ = json.Unmarshal(value, &extra)
-	}
-	if extra == nil {
-		return map[string]any{}
-	}
-	return maps.Clone(extra)
-}
-
 // componentInputField reports whether an engine column is safe and useful to
 // hand to an ingestion component. Geometry/ordering/visibility columns are
 // engine-owned (see isEngineOwned) and are excluded; so are stale derived
@@ -280,7 +258,7 @@ func cloneChunkExtra(value any) map[string]any {
 func componentInputField(key string) bool {
 	switch key {
 	case "id", "docnm_kwd", "doc_type_kwd", "img_id",
-		"summary", "extra", "content_ltks", "content_sm_ltks",
+		"summary", "content_ltks", "content_sm_ltks",
 		"title_tks", "title_sm_tks":
 		return true
 	}
@@ -288,7 +266,7 @@ func componentInputField(key string) bool {
 	// component input (and in ES can be a string that ChunkDoc cannot decode),
 	// so it is deliberately excluded here. isDerivedColumn still recognizes
 	// vector fields so the freshly computed vector is written back.
-	return false
+	return entity.IsChunkObject(key)
 }
 
 func engineText(row map[string]any) string {
@@ -604,18 +582,9 @@ func (s *ChunkService) deriveFieldsFromDSL(
 			return nil
 		}
 	}
-	row := make(map[string]any, len(existing)+len(d))
-	for k, v := range existing {
-		if bodyChanged && isDerivedColumn(k) {
-			if k == "extra" && entity.SourceImageID(existing) != "" {
-				row[k] = v
-			}
-			continue
-		}
-		row[k] = v
-	}
-	for k, v := range d {
-		row[k] = v
+	row, err := chunkEditRow(existing, d, bodyChanged)
+	if err != nil {
+		return err
 	}
 	// Skip placeholders added for absent stored columns on a metadata-only edit.
 	// They exist only in the component row (to short-circuit the Extractor) and
@@ -643,31 +612,7 @@ func (s *ChunkService) deriveFieldsFromDSL(
 	if len(updated) != 1 {
 		return fmt.Errorf("post-process: unexpected row count %d", len(updated))
 	}
-	for key, value := range updated[0] {
-		if !isDerivedColumn(key) {
-			continue
-		}
-		// A skip placeholder exists only to short-circuit the Extractor; it is
-		// not a value to write to the engine.
-		if skipInputs[key] {
-			continue
-		}
-		// The tagger has no skip check: on an unchanged body it re-runs and
-		// regenerates tags from text. A manual tag edit is not in d (it was
-		// made in an earlier edit), so it would be overwritten by copyback.
-		// Keep the stored/manual tag when the body did not change.
-		if !bodyChanged && key == common.TAG_FLD {
-			continue
-		}
-		// d is assembled only from fields the caller explicitly submitted.
-		// A derived column already in d is a user edit, not a stale value to
-		// be recomputed from the pipeline; copying the derived value over it
-		// would silently revert what the user just saved.
-		if _, edited := d[key]; edited {
-			continue
-		}
-		d[key] = value
-	}
+	copyDerivedFields(d, existing, updated[0], skipInputs, bodyChanged)
 	// On a body change the stored derived columns were dropped from the input
 	// row. If the pipeline then produced no replacement for one of them, the
 	// partial engine update would otherwise keep the stale stored value. Clear
@@ -733,6 +678,62 @@ func (s *ChunkService) deriveFieldsFromDSL(
 	return nil
 }
 
+func copyDerivedFields(d, existing, updated map[string]any, skipInputs map[string]bool, bodyChanged bool) {
+	for key, value := range updated {
+		// Copy newly separated objects with the extra patch. Existing columns stay in place.
+		if entity.IsChunkObject(key) && (key == "extra" || existing[key] == nil) {
+			d[key] = value
+			continue
+		}
+		if !isDerivedColumn(key) {
+			continue
+		}
+		// A skip placeholder exists only to short-circuit the Extractor; it is
+		// not a value to write to the engine.
+		if skipInputs[key] {
+			continue
+		}
+		// The tagger has no skip check: on an unchanged body it re-runs and
+		// regenerates tags from text. A manual tag edit is not in d (it was
+		// made in an earlier edit), so it would be overwritten by copyback.
+		// Keep the stored/manual tag when the body did not change.
+		if !bodyChanged && key == common.TAG_FLD {
+			continue
+		}
+		// d is assembled only from fields the caller explicitly submitted.
+		// A derived column already in d is a user edit, not a stale value to
+		// be recomputed from the pipeline; copying the derived value over it
+		// would silently revert what the user just saved.
+		if _, edited := d[key]; edited {
+			continue
+		}
+		d[key] = value
+	}
+}
+
+func chunkEditRow(existing, d map[string]any, bodyChanged bool) (map[string]any, error) {
+	row := make(map[string]any, len(existing)+len(d))
+	for k, v := range existing {
+		if bodyChanged && isDerivedColumn(k) {
+			continue
+		}
+		row[k] = v
+	}
+	maps.Copy(row, d)
+	hadExtra := row["extra"] != nil
+	if err := entity.NormalizeChunkMetadata(row); err != nil {
+		return nil, err
+	}
+	if bodyChanged {
+		types.StripChunkEmbeddingInput(row)
+	}
+	if hadExtra && row["extra"] == nil {
+		// An omitted field would leave stale metadata in a partial update.
+		row["extra"] = map[string]any{}
+	}
+	return row, nil
+}
+
 // extractorDisabledFields reports which derived fields no enabled Extractor
 // phase is responsible for. Such fields must not be cleared on a body change:
 // the phase never re-derived them, so their stored values remain current.
@@ -775,13 +776,9 @@ func extractorDisabledFields(dsl, componentParams entity.JSONMap) (map[string]bo
 	if extractorParams == nil {
 		return all, nil
 	}
-	comp, err := component.NewExtractorComponent(extractorParams)
+	ext, err := component.NewExtractorForEdit(extractorParams)
 	if err != nil {
 		return nil, err
-	}
-	ext, ok := comp.(*component.ExtractorComponent)
-	if !ok {
-		return nil, fmt.Errorf("post-process: unexpected Extractor component type %T", comp)
 	}
 	p := ext.Param
 	return map[string]bool{
@@ -796,7 +793,7 @@ func isDerivedColumn(key string) bool {
 	switch key {
 	case "content_ltks", "content_sm_ltks", "title_tks", "title_sm_tks",
 		"important_tks", "question_tks", "summary", "important_kwd", "question_kwd",
-		"extra", common.TAG_FLD:
+		common.TAG_FLD:
 		return true
 	}
 	return common.IsVectorColumn(key)

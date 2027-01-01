@@ -41,7 +41,6 @@ import { getExtension } from '@/utils/document-util';
 import { supportsSourceLocate } from '@/utils/source-locate';
 import { getDirAttribute } from '@/utils/text-direction';
 import { InfoCircleOutlined } from '@ant-design/icons';
-import * as HoverCardPrimitive from '@radix-ui/react-hover-card';
 import classNames from 'classnames';
 import DOMPurify from 'dompurify';
 import 'katex/dist/katex.min.css';
@@ -320,14 +319,12 @@ const FloatingChatWidgetMarkdown = ({
             <HoverCardTrigger asChild>
               <InfoCircleOutlined className={styles.referenceIcon} />
             </HoverCardTrigger>
-            <HoverCardPrimitive.Portal>
-              <HoverCardContent
-                collisionPadding={8}
-                className="max-h-[var(--radix-hover-card-content-available-height)]"
-              >
-                {getPopoverContent(chunkKey)}
-              </HoverCardContent>
-            </HoverCardPrimitive.Portal>
+            <HoverCardContent
+              collisionPadding={8}
+              className="max-h-[var(--radix-hover-card-content-available-height)]"
+            >
+              {getPopoverContent(chunkKey)}
+            </HoverCardContent>
           </HoverCard>
         );
       });

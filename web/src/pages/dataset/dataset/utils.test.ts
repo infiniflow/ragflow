@@ -178,6 +178,7 @@ describe('getDocumentRunningStatus', () => {
 describe('getFileTypeByExtension', () => {
   it('maps media extensions to their file types', () => {
     expect(getFileTypeByExtension('mp3')).toBe(FileType.Audio);
+    expect(getFileTypeByExtension('M4A')).toBe(FileType.Audio);
     expect(getFileTypeByExtension('wav')).toBe(FileType.Audio);
     expect(getFileTypeByExtension('mp4')).toBe(FileType.Video);
     expect(getFileTypeByExtension('mov')).toBe(FileType.Video);
@@ -380,6 +381,7 @@ describe('builtinParserSwitchTarget', () => {
     expect(switchTarget('clip.asf')).toBe('picture');
     expect(switchTarget('clip.mpa')).toBe('picture');
     expect(switchTarget('song.mp3')).toBe('audio');
+    expect(switchTarget('Voice Memo.M4A')).toBe('audio');
     expect(switchTarget('song.opus')).toBe('audio');
     expect(switchTarget('deck.ppt')).toBe('presentation');
     expect(switchTarget('deck.pptx')).toBe('presentation');
@@ -566,6 +568,32 @@ describe('getSavedParserConfig', () => {
     expect(config?.setups).toEqual([
       { fileFormat: FileType.Video, vlm: { llm_id: 'gpt-4o@OpenAI' } },
     ]);
+  });
+
+  // The shape the settings form actually saves: the per-format map sits under
+  // the form field's name. Treating the wrapper as the map makes `setups` a file
+  // format, and then every type — including the ones declared right there — is
+  // reported unsupported (a false block, reproduced from a real dataset).
+  it('unwraps the form-shaped Parser entry (per-format map under `setups`)', () => {
+    const knowledgeBase = {
+      parser_config: {
+        'Parser:HipSignsRhyme': {
+          setups: {
+            pdf: { parse_method: 'DeepDOC' },
+            markdown: { parse_method: 'naive' },
+          },
+        },
+        File: {},
+      },
+    };
+    const config = getSavedParserConfig(knowledgeBase);
+    expect(config?.setups.map((x) => x.fileFormat).sort()).toEqual([
+      'markdown',
+      'pdf',
+    ]);
+    // The declared family is what the parse-click check reads, so a markdown
+    // document must not be blocked.
+    expect(findFilesParserGaps(['series.md'], config!)).toEqual([]);
   });
 
   it('ignores non-parser operator entries', () => {

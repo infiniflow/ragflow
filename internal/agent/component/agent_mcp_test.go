@@ -62,6 +62,10 @@ func TestAgentMCPModelDispatch(t *testing.T) {
 	lookup := common.LookupHost
 	common.LookupHost = func(string) ([]string, error) { return []string{"8.8.8.8"}, nil }
 	t.Cleanup(func() { common.LookupHost = lookup })
+	// The model endpoint below is a loopback test server and the SSRF dial hook
+	// refuses non-public addresses unless the deployment opts in. Opt in here so
+	// this test exercises MCP dispatch rather than the address guard.
+	t.Setenv(common.EnvAllowAnyHost, "1")
 	var dispatched atomic.Bool
 	const authToken = "ragflow-secret"
 	// TLS server: CallTool refuses to send credential headers over http.
@@ -93,7 +97,7 @@ func TestAgentMCPModelDispatch(t *testing.T) {
 			w.WriteHeader(202)
 		case "tools/call":
 			dispatched.Store(true)
-			if req.Params.Name != "route" || req.Params.Arguments["origin"] != "大连路站" {
+			if req.Params.Name != "route.plan" || req.Params.Arguments["origin"] != "大连路站" {
 				t.Errorf("unexpected dispatch: %+v", req)
 			}
 			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"content":[{"type":"text","text":"metro route"}]}}`, req.ID)
@@ -112,7 +116,7 @@ func TestAgentMCPModelDispatch(t *testing.T) {
 	state.Sys["user_id"] = "tenant"
 	state.Sys["canvas_id"] = "canvas"
 	ctx := permission.WithIdentity(withStateForTest(t.Context(), state), "tenant", "tenant")
-	p := mergeAgentParam(AgentParam{}, map[string]any{"mcp": []any{map[string]any{"mcp_id": "mcp", "tools": map[string]any{"route": map[string]any{"name": "route", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"origin": map[string]any{"type": "string"}}, "required": []string{"origin"}}}}}}})
+	p := mergeAgentParam(AgentParam{}, map[string]any{"mcp": []any{map[string]any{"mcp_id": "mcp", "tools": map[string]any{"route.plan": map[string]any{"name": "route.plan", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"origin": map[string]any{"type": "string"}}, "required": []string{"origin"}}}}}}})
 	tools, err := buildAgentTools(ctx, p)
 	if err != nil {
 		t.Fatal(err)
@@ -138,7 +142,7 @@ func TestAgentMCPModelDispatch(t *testing.T) {
 			Messages   []models.Message `json:"messages"`
 		}
 		json.Unmarshal(body, &req)
-		if len(req.Tools) != 1 || req.Tools[0].Function.Name != "route_0" || req.ToolChoice != "auto" {
+		if len(req.Tools) != 1 || req.Tools[0].Function.Name != "route_plan_0" || req.ToolChoice != "auto" {
 			t.Errorf("tools missing from model request: %+v", req)
 		}
 		if len(req.Tools) == 1 {
@@ -149,7 +153,7 @@ func TestAgentMCPModelDispatch(t *testing.T) {
 		}
 		if requests.Add(1) == 1 {
 			w.Header().Set("Content-Type", "application/json")
-			io.WriteString(w, `{"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"call1","type":"function","function":{"name":"route_0","arguments":"{\"origin\":\"大连路站\"}"}}]}}]}`)
+			io.WriteString(w, `{"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"call1","type":"function","function":{"name":"route_plan_0","arguments":"{\"origin\":\"大连路站\"}"}}]}}]}`)
 		} else {
 			raw, _ := json.Marshal(req.Messages)
 			if !strings.Contains(string(raw), "metro route") {
@@ -211,15 +215,33 @@ func TestAgentMCPToolNamesDoNotCollide(t *testing.T) {
 	state.Sys["user_id"] = "tenant"
 	state.Sys["canvas_id"] = "canvas"
 	ctx := permission.WithIdentity(withStateForTest(t.Context(), state), "tenant", "tenant")
+	prefix := strings.Repeat("z", 62)
 	p := AgentParam{Tools: nil, MCP: []any{
-		map[string]any{"mcp_id": "first", "tools": map[string]any{"search": map[string]any{"name": "web_search"}}},
-		map[string]any{"mcp_id": "second", "tools": map[string]any{"search": map[string]any{"name": "web_search"}}},
+		map[string]any{"mcp_id": "first", "tools": map[string]mcpclient.Tool{
+			"search":    {Name: "web_search"},
+			"search-by": {},
+			"search.by": {},
+			"search_by": {},
+		}},
+		map[string]any{"mcp_id": "second", "tools": map[string]mcpclient.Tool{
+			"2D_Map-":                        {},
+			"search":                         {Name: "web_search"},
+			"search.by":                      {},
+			"search_by":                      {},
+			prefix:                           {},
+			prefix + "a":                     {},
+			prefix + strings.Repeat("b", 66): {},
+		}},
 	}}
 	tools, err := buildAgentTools(ctx, p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"search_0", "search_1"}
+	want := []string{
+		"search_0", "search-by_1", "search_by_2", "search_by_3",
+		"2D_Map-_4", "search_5", "search_by_6", "search_by_7",
+		prefix + "_8", prefix + "_9", strings.Repeat("z", 61) + "_10",
+	}
 	if len(tools) != len(want) {
 		t.Fatalf("got %d tools, want %d", len(tools), len(want))
 	}
@@ -271,6 +293,10 @@ func checkSavedRetrieval(t *testing.T, transport string) {
 	lookup, pinned := common.LookupHost, utility.PinnedHTTPClient
 	t.Cleanup(func() { common.LookupHost, utility.PinnedHTTPClient = lookup, pinned })
 	common.LookupHost = func(string) ([]string, error) { return []string{"8.8.8.8"}, nil }
+	// The saved-retrieval path reaches a loopback test server, and the SSRF dial
+	// hook refuses non-public addresses unless the deployment opts in. Opt in
+	// here so this test exercises retrieval rather than the address guard.
+	t.Setenv(common.EnvAllowAnyHost, "1")
 
 	calls := make(chan mcp.RetrievalRequest, 3)
 	var deny atomic.Bool
@@ -286,7 +312,7 @@ func checkSavedRetrieval(t *testing.T, transport string) {
 			calls <- req
 			return &mcp.RetrievalOutput{Chunks: []map[string]any{}}, nil
 		})
-	}, mcp.Options{StreamableHTTP: true, JSONResponse: true, SSE: true})
+	}, nil, mcp.Options{StreamableHTTP: true, JSONResponse: true, SSE: true})
 	defer handler.Close()
 	srv := httptest.NewTLSServer(handler)
 	defer srv.Close()

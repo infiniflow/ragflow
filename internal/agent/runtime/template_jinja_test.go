@@ -29,6 +29,9 @@
 package runtime
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -256,6 +259,58 @@ func TestResolveTemplateAutoIterationAliasScope(t *testing.T) {
 	}
 }
 
+// TestResolveTemplateAuto_NoFileAccess: canvas templates are written by
+// ordinary users, so no statement or filter may read the server's files.
+func TestResolveTemplateAuto_NoFileAccess(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "secret.txt")
+	if err := os.WriteFile(file, []byte("SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// fileset resolves its pattern against the working directory.
+	relDir, err := filepath.Rel(wd, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := NewCanvasState("run-1", "task-1")
+	state.SetVar("cpn_0", "path", file)
+
+	for _, tpl := range []string{
+		`{% include "` + file + `" %}`,
+		`{% include cpn_0.path %}`,
+		`{% extends "` + file + `" %}`,
+		`{% import "` + file + `" as m %}`,
+		`{% import cpn_0.path as m %}`,
+		`{% from "` + file + `" import m %}`,
+		`{{ "` + file + `" | file }}`,
+		`{{ cpn_0.path | file }}`,
+		`{{ "` + relDir + `/*" | fileset }}`,
+		`{% filter file %}` + file + `{% endfilter %}`,
+	} {
+		got, err := ResolveTemplateAuto(tpl, state)
+		if err == nil {
+			t.Errorf("ResolveTemplateAuto(%q): got %q, want an error", tpl, got)
+		}
+		if strings.Contains(got, "SECRET") || strings.Contains(got, "secret.txt") {
+			t.Errorf("ResolveTemplateAuto(%q) read the filesystem: %q", tpl, got)
+		}
+	}
+
+	// map reports a missing filter in its output rather than as an error.
+	if got, _ := ResolveTemplateAuto(`{{ ["`+file+`"] | map("file") | join }}`, state); strings.Contains(got, "SECRET") {
+		t.Errorf("map(\"file\") read the filesystem: %q", got)
+	}
+
+	got, err := ResolveTemplateAuto(`{% include "`+file+`" ignore missing %}ok`, state)
+	if err != nil || got != "ok" {
+		t.Errorf("include ignore missing: got %q, err %v, want \"ok\"", got, err)
+	}
+}
+
 // TestFlattenMap_ShallowNesting: nested maps flatten to dotted
 // keys; scalars pass through. Slices are passed through as-is
 // (compared with reflect.DeepEqual because []any is not
@@ -285,5 +340,20 @@ func TestFlattenMap_ShallowNesting(t *testing.T) {
 	// "comparing uncomparable type" panic.
 	if !reflect.DeepEqual(out["f"], []any{1, 2, 3}) {
 		t.Errorf("out[f] = %v, want [1 2 3]", out["f"])
+	}
+}
+
+// TestResolveTemplateJinja_JSONNumber: a number that a tool preserved is rendered
+// digit for digit, also where float64 would round it.
+func TestResolveTemplateJinja_JSONNumber(t *testing.T) {
+	for _, number := range []string{"11099848653006015581", "9007199254740993", "0.000000000001", "1.50"} {
+		state := NewCanvasState("r1", "t1")
+		state.SetVar("search_0", "json", map[string]any{"id": json.Number(number)})
+		got, err := ResolveTemplateJinja("{# id #}{{ search_0.json.id }}", state)
+		if err != nil {
+			t.Errorf("ResolveTemplateJinja(%s): %v", number, err)
+		} else if got != number {
+			t.Errorf("ResolveTemplateJinja(%s) = %q", number, got)
+		}
 	}
 }

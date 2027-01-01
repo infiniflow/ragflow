@@ -18,6 +18,12 @@
 
 package entity
 
+// IsChunkObject reports whether a chunk field holds a metadata object.
+func IsChunkObject(key string) bool { return key == "extra" }
+
+// NormalizeChunkMetadata converts a stored row to the logical chunk shape.
+func NormalizeChunkMetadata(row map[string]any) error { return DecodeStoredChunkExtra(row) }
+
 // Tenant permission bits. The OSS build only ships the built-in tenant roles,
 // so these are accepted by shared call sites and never granted.
 const (

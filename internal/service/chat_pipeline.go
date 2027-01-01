@@ -49,6 +49,7 @@ import (
 	"ragflow/internal/dao"
 
 	"go.uber.org/zap"
+	serviceontology "ragflow/internal/service/ontology"
 )
 
 // bindToolSession validates the same binding on the initial model and on failover.
@@ -63,6 +64,22 @@ func bindToolSession(model *modelModule.ChatModel, kwargs map[string]interface{}
 	}
 	model.BindTools(bound, tools)
 	return nil
+}
+
+func invokeChatStreamWithFailover(
+	ctx context.Context,
+	tenantID, llmID string,
+	initial *modelModule.ChatModel,
+	resolveNext func(context.Context) (*modelModule.ChatModel, error),
+	stream func(context.Context, *modelModule.ChatModel) error,
+	canRetry func(error) bool,
+) error {
+	return dao.InvokeWithGroupFailover(ctx, dao.DB, tenantID, entity.ModelTypeChat, llmID,
+		func(context.Context) (*modelModule.ChatModel, error) { return initial, nil },
+		resolveNext,
+		stream,
+		func(model *modelModule.ChatModel) string { return model.ModelID },
+		canRetry)
 }
 
 // Fields defined by the chat-completions message schema. Stored messages also
@@ -346,6 +363,13 @@ func (s *ChatPipelineService) AsyncChat(
 	if role, _ := lastMsg["role"].(string); role != "user" {
 		return nil, fmt.Errorf("the last content of this conversation is not from user")
 	}
+	if chat.ID != "" {
+		var err error
+		ctx, err = permission.AdmitBotExecution(ctx, dao.DB, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chat.ID})
+		if err != nil {
+			return nil, err
+		}
+	}
 	if err := validateChatDatasetAccess(ctx, chat.KBIDs); err != nil {
 		return nil, err
 	}
@@ -408,14 +432,34 @@ func (s *ChatPipelineService) AsyncChat(
 	// an agentic level therefore keeps that engine when the request omits the
 	// level, and the dispatch stays ahead of the solo-chat short-circuit below so
 	// a level-selected turn is never diverted to a plain LLM answer.
+	//
+	// A dialog with neither knowledge bases nor a knowledge layer is NOT
+	// agentic-eligible. The agent resolves a citation with an explicit kb_id
+	// scope, and an empty scope drops that term from the ES query
+	// (buildBoolQueryFromCondition), which would let a cited chunk resolve out
+	// of any KB in the tenant. Falling through keeps an empty scope unreachable
+	// instead of trusting every citation path to defend itself; grep_chunks and
+	// fetchChunksByIDs each refuse an empty scope for the same reason.
+	//
+	// A bound knowledge layer is a scope in its own right, so it replaces the
+	// knowledge-base requirement: a turn with a knowledge layer has exactly one
+	// way to be answered — the agent, reading the compiled assertions before the
+	// document loop (guide mode with KBs, direct mode without). The naive
+	// pipeline never reads the knowledge layer, so letting a turn with a bound
+	// layer fall through to it would make the setting silently do nothing. Its
+	// citations are scoped to the knowledge datasets: the reference lookup starts
+	// from the conversation's datasets and falls back to the binding's when there
+	// are none, so an ontology-only turn still resolves against the chunks its
+	// assertions were compiled from.
+	ontology := serviceontology.OntologyBindingFor(kwargs, chat.PromptConfig, agenticTemplateIDFor(kwargs))
 	level := resolveReasoningLevel(kwargs, map[string]interface{}(chat.PromptConfig))
-	selectedEngine := selectAgenticEngine(level, hasKBs)
+	selectedEngine := selectAgenticEngine(level, hasKBs, ontology != nil)
 	// The engine dispatch hands the caller's identity to the engine runs below;
 	// the regular pipeline phases read it from ctx themselves.
 	userID := permission.UserIDFromContext(ctx)
 	if selectedEngine == engineCodex {
 		var fallback *chatModeFallback
-		selectedEngine, fallback = s.selectProEngine(ctx, userID, chat, hasKBs)
+		selectedEngine, fallback = s.selectProEngine(ctx, userID, chat, hasKBs, ontology != nil)
 		if report, _ := ctx.Value(reportChatModeFallbackKey{}).(func(*chatModeFallback)); fallback != nil && report != nil {
 			report(fallback)
 		}
@@ -1527,8 +1571,7 @@ func (s *ChatPipelineService) AsyncChat(
 			// its current member inactive and retries once on the next
 			// member. Once deltas have streamed the answer cannot be replayed
 			// on another model, so the error surfaces as-is.
-			driverErr = dao.InvokeWithGroupFailover(ctx, dao.DB, chat.TenantID, entity.ModelTypeChat, chat.LLMID,
-				func(context.Context) (*modelModule.ChatModel, error) { return chatDriver, nil },
+			driverErr = invokeChatStreamWithFailover(ctx, chat.TenantID, chat.LLMID, chatDriver,
 				func(ctx context.Context) (*modelModule.ChatModel, error) {
 					blocks.retry()
 					fresh, rerr := s.ModelFactory.NewChatModel(permission.WithTenantID(ctx, chat.TenantID), chat.LLMID)
@@ -1542,12 +1585,11 @@ func (s *ChatPipelineService) AsyncChat(
 					thinkState = &ThinkStreamState{}
 					if model.ToolConfig != nil {
 						inThink = false
-						_, err := model.ChatStreamlyWithTools(ctx, prompt+prompt4citation, chatMessages, chatCfg, onToolDelta)
+						_, err := model.ChatStreamlyWithTools(ctx, prompt+prompt4citation, chatMessages, chatCfg, onToolDelta, modelModule.ModelCallTaskInteractiveChat)
 						return err
 					}
-					return model.ChatStreamlyWithSender(ctx, chatMessages, chatCfg, nil, onDelta)
+					return model.ChatStreamlyWithSender(ctx, chatMessages, chatCfg, nil, onDelta, modelModule.ModelCallTaskInteractiveChat)
 				},
-				func(m *modelModule.ChatModel) string { return m.ModelID },
 				func(error) bool { return fullAnswer == "" })
 			if driverErr != nil {
 				if ctx.Err() != nil {
@@ -1630,11 +1672,11 @@ func (s *ChatPipelineService) AsyncChat(
 				},
 				func(ctx context.Context, model *modelModule.ChatModel) error {
 					if model.ToolConfig != nil {
-						a, _, callErr := model.ChatWithTools(ctx, prompt+prompt4citation, chatMessages, chatCfg)
+						a, _, callErr := model.ChatWithTools(ctx, prompt+prompt4citation, chatMessages, chatCfg, modelModule.ModelCallTaskInteractiveChat)
 						answer = a
 						return callErr
 					}
-					resp, callErr := model.ChatWithMessages(ctx, chatMessages, chatCfg, nil)
+					resp, callErr := model.ChatWithMessages(ctx, chatMessages, chatCfg, nil, modelModule.ModelCallTaskInteractiveChat)
 					if callErr != nil {
 						return callErr
 					}
@@ -1964,8 +2006,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 			// and retries once on the next member. Once deltas have streamed
 			// the answer cannot be replayed on another model, so the error
 			// surfaces as-is.
-			driverErr := dao.InvokeWithGroupFailover(ctx, dao.DB, chat.TenantID, entity.ModelTypeChat, chat.LLMID,
-				func(context.Context) (*modelModule.ChatModel, error) { return chatModel, nil },
+			driverErr := invokeChatStreamWithFailover(ctx, chat.TenantID, chat.LLMID, chatModel,
 				func(ctx context.Context) (*modelModule.ChatModel, error) {
 					blocks.retry()
 					return s.ModelFactory.NewChatModel(modelCtx, chat.LLMID)
@@ -1973,9 +2014,8 @@ func (s *ChatPipelineService) AsyncChatSolo(
 				func(ctx context.Context, model *modelModule.ChatModel) error {
 					thinkState = &ThinkStreamState{}
 					fullAnswer = ""
-					return model.ChatStreamlyWithSender(ctx, chatMessages, chatCfg, nil, onDelta)
+					return model.ChatStreamlyWithSender(ctx, chatMessages, chatCfg, nil, onDelta, modelModule.ModelCallTaskInteractiveChat)
 				},
-				func(m *modelModule.ChatModel) string { return m.ModelID },
 				func(error) bool { return fullAnswer == "" })
 			if driverErr != nil {
 				if ctx.Err() != nil {
@@ -2053,7 +2093,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 				},
 				func(ctx context.Context, model *modelModule.ChatModel) error {
 					timer.Enter(common.PhaseGenerateAnswer)
-					r, callErr := model.ChatWithMessages(ctx, chatMessages, chatCfg, nil)
+					r, callErr := model.ChatWithMessages(ctx, chatMessages, chatCfg, nil, modelModule.ModelCallTaskInteractiveChat)
 					timer.Exit(common.PhaseGenerateAnswer)
 					if callErr != nil {
 						return callErr
@@ -3099,24 +3139,18 @@ func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens
 	return result
 }
 
-// formatPrompt substitutes {key} placeholders in a prompt string.
+// formatPrompt substitutes {key} placeholders in the template in a single pass.
 func (s *ChatPipelineService) formatPrompt(template string, kwargs map[string]interface{}) string {
-	result := template
+	replacements := make([]string, 0, 2*(len(kwargs)+2))
 	for key, value := range kwargs {
 		placeholder := "{" + key + "}"
-		if strings.Contains(result, placeholder) {
-			strVal := fmt.Sprintf("%v", value)
-			result = strings.ReplaceAll(result, placeholder, strVal)
+		if strings.Contains(template, placeholder) {
+			replacements = append(replacements, placeholder, fmt.Sprintf("%v", value))
 		}
 	}
-	// Replace any remaining {unknown} placeholders with empty string.
-	for _, key := range []string{"knowledge", "quote"} {
-		placeholder := "{" + key + "}"
-		if strings.Contains(result, placeholder) {
-			result = strings.ReplaceAll(result, placeholder, " ")
-		}
-	}
-	return result
+	// Explicit values take priority over these defaults.
+	replacements = append(replacements, "{knowledge}", " ", "{quote}", " ")
+	return strings.NewReplacer(replacements...).Replace(template)
 }
 
 // messageFitIn trims messages to fit within a token budget.
@@ -3455,7 +3489,7 @@ func (e *embeddingModelEmbedder) Encode(ctx context.Context, texts []string) ([]
 	// Embed inside the model's window: the caller supplies arbitrary text and the
 	// provider rejects an over-window input with 400/20015 instead of truncating it.
 	embed := func(c context.Context, m *modelModule.EmbeddingModel) error {
-		embeds, err := m.Embed(c, modelModule.EmbedRequest{Texts: texts}, config, nil)
+		embeds, err := m.Embed(c, modelModule.EmbedRequest{Texts: texts}, config, nil, modelModule.ModelCallTaskRetrievalEmbedding)
 		if err != nil {
 			return err
 		}
@@ -4742,7 +4776,7 @@ func (s *ChatPipelineService) chatForSQL(
 		modelModule.Message{Role: "user", Content: userPrompt},
 	}
 	call := func(c context.Context, m *modelModule.ChatModel) (string, error) {
-		resp, err := m.ChatWithMessages(c, msgs, cfg, nil)
+		resp, err := m.ChatWithMessages(c, msgs, cfg, nil, modelModule.ModelCallTaskQuestionRewrite)
 		if err != nil {
 			return "", err
 		}
@@ -5380,6 +5414,7 @@ func BuildChatConfig(dialog *entity.Chat, config map[string]interface{}) *modelM
 		if v, ok := chatConfigFloat(dialog.LLMSetting["top_p"]); ok {
 			cfg.TopP = &v
 		}
+		setRepetitionPenalty(cfg, dialog.LLMSetting["repetition_penalty"])
 		if v, ok := dialog.LLMSetting["do_sample"].(bool); ok {
 			cfg.DoSample = &v
 		}
@@ -5422,6 +5457,7 @@ func BuildChatConfig(dialog *entity.Chat, config map[string]interface{}) *modelM
 		if v, ok := chatConfigFloat(config["top_p"]); ok {
 			cfg.TopP = &v
 		}
+		setRepetitionPenalty(cfg, config["repetition_penalty"])
 		if v, ok := config["do_sample"].(bool); ok {
 			cfg.DoSample = &v
 		}
@@ -5515,6 +5551,23 @@ func chatConfigPositiveInt(value interface{}) (int, bool) {
 
 func chatConfigInt(value interface{}) (int, bool) {
 	return common.ToIntNum(value)
+}
+
+// setRepetitionPenalty overrides cfg's penalty when value is a usable one.
+func setRepetitionPenalty(cfg *modelModule.ChatConfig, value any) {
+	if v, ok := chatConfigRepetitionPenalty(value); ok {
+		cfg.RepetitionPenalty = &v
+	}
+}
+
+func chatConfigRepetitionPenalty(value any) (float64, bool) {
+	switch value.(type) {
+	case float64, float32, int, int32, int64, json.Number:
+		v, ok := common.ToFloat(value)
+		return v, ok && v > 0 && v <= math.MaxFloat64
+	default:
+		return 0, false
+	}
 }
 
 func chatConfigFloat(value interface{}) (float64, bool) {
@@ -5698,20 +5751,31 @@ const (
 // test cannot drift apart: the mapping below IS the contract, and a test that
 // re-derived it would pass while the production branch said something else.
 //
-// No knowledge bases means NO mode-5 engine: it resolves citations against an
+// No scope at all means NO mode-5 engine: it resolves citations against an
 // explicit kb_id scope, and an empty scope drops that term from the ES query
 // (buildBoolQueryFromCondition), letting a cited chunk resolve out of any KB in
 // the tenant. Falling through to the regular pipeline keeps the empty-scope
 // query unconstructible instead of trusting every citation path to defend
 // itself.
 //
+// A bound knowledge layer is a scope in its own right, so it replaces the
+// knowledge-base requirement: a turn with a knowledge layer and no documents
+// has exactly one way to be answered, and its citations resolve against the
+// binding's datasets (see referenceDatasets) rather than an empty kb_id term.
+// The same holds when the dialog also has KBs: the knowledge layer is read in
+// guide mode, and the naive pipeline never reads it — so a bound layer always
+// selects mode 5, regardless of the reasoning level or the KB scope.
+//
 // mode 8 is deliberately exempt from that gate: Codex is a general assistant
 // that can converse without a KB, and its MCP retrieval tools return an error on
 // a no-scope call (never an empty/default scope query). So level 8 is handled
 // BEFORE the !hasKBs return.
-func selectAgenticEngine(level int, hasKBs bool) agenticEngine {
+func selectAgenticEngine(level int, hasKBs, hasKnowledgeLayer bool) agenticEngine {
 	if level == reasoningLevelCodex {
 		return engineCodex
+	}
+	if hasKnowledgeLayer {
+		return engineAgenticRAG
 	}
 	if !hasKBs {
 		return ""

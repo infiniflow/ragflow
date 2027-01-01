@@ -40,6 +40,7 @@ type DataItem = { label: ReactNode; value: string; parentLabel?: ReactNode };
 
 type StructuredOutputSecondaryMenuProps = {
   className?: string;
+  contentClassName?: string;
   data: DataItem;
   click(option: { label: ReactNode; value: string }): void;
   types?: (JsonSchemaDataType | VariableType)[];
@@ -47,7 +48,13 @@ type StructuredOutputSecondaryMenuProps = {
 
 export const StructuredOutputSecondaryMenu = forwardRef(
   function StructuredOutputSecondaryMenu(
-    { className, data, click, types = [] }: StructuredOutputSecondaryMenuProps,
+    {
+      className,
+      contentClassName,
+      data,
+      click,
+      types = [],
+    }: StructuredOutputSecondaryMenuProps,
     ref: ForwardedRef<HTMLLIElement>,
   ) {
     const { t } = useTranslation();
@@ -163,7 +170,10 @@ export const StructuredOutputSecondaryMenu = forwardRef(
         <HoverCardContent
           side="left"
           align="start"
-          className="min-w-72 bg-bg-base border-0.5 border-border rounded-md shadow-lg p-0 overflow-hidden"
+          className={cn(
+            'min-w-72 bg-bg-base border-0.5 border-border rounded-md shadow-lg p-0 overflow-hidden',
+            contentClassName,
+          )}
         >
           <ScrollArea className="p-2">
             <section>

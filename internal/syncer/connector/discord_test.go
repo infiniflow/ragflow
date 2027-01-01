@@ -44,6 +44,14 @@ type discordFixture struct {
 	failArchivedThreads   bool
 	failActiveThreads     bool
 
+	// messagesPageSize caps how many messages a page returns, so a thread can
+	// span more than one page.
+	messagesPageSize int
+	// forbidMessagesAfterFirstPage answers 403 from the second message page of
+	// these channels on, as losing permission mid-read does.
+	forbidMessagesAfterFirstPage map[string]bool
+	// messagePageCount counts the message pages served per channel.
+	messagePageCount map[string]int
 	// archivedPageSize caps how many archived threads a page returns, whatever
 	// limit the caller asked for, so paging can be exercised with a small set.
 	archivedPageSize int
@@ -82,7 +90,9 @@ func newDiscordFixture() *discordFixture {
 				fixtureArchivedThread("thread-b", "ch-1", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
 			},
 		},
-		messages: map[string][]map[string]any{},
+		messages:                     map[string][]map[string]any{},
+		forbidMessagesAfterFirstPage: map[string]bool{},
+		messagePageCount:             map[string]int{},
 	}
 }
 
@@ -161,6 +171,11 @@ func (f *discordFixture) handler() http.Handler {
 				http.Error(w, "forbidden", http.StatusForbidden)
 				return
 			}
+			f.messagePageCount[channelID]++
+			if f.forbidMessagesAfterFirstPage[channelID] && f.messagePageCount[channelID] > 1 {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
 			all := f.messages[channelID]
 			start := 0
 			if before := query.Get("before"); before != "" {
@@ -172,6 +187,9 @@ func (f *discordFixture) handler() http.Handler {
 				}
 			}
 			limit := 100
+			if f.messagesPageSize > 0 {
+				limit = f.messagesPageSize
+			}
 			end := start + limit
 			if end > len(all) {
 				end = len(all)
@@ -627,6 +645,104 @@ func TestDiscordThreadListErrorsPropagate(t *testing.T) {
 			}
 		})
 	}
+}
+
+// fixtureUnreadableThread sets up a thread whose messages span two pages and
+// whose second page answers 403, as losing permission mid-read does.
+func fixtureUnreadableThread(f *discordFixture) time.Time {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	f.setMessages("thread-b",
+		fixtureMessage("m1", "one", "alice", base),
+		fixtureMessage("m2", "two", "bob", base.Add(-time.Minute)),
+		fixtureMessage("m3", "three", "carol", base.Add(-2*time.Minute)),
+	)
+	f.messagesPageSize = 2
+	f.forbidMessagesAfterFirstPage["thread-b"] = true
+	return base
+}
+
+// TestDiscordPruneRefusesAnUnreadableMessagePage stops the prune snapshot with an
+// error when a thread's message read answers 403, instead of returning a
+// snapshot that is missing the rest of that thread: prune deletes documents
+// absent from its snapshot, so an unreadable page must not look like absence.
+func TestDiscordPruneRefusesAnUnreadableMessagePage(t *testing.T) {
+	fixture := newDiscordFixture()
+	fixtureUnreadableThread(fixture)
+	server := httptest.NewServer(fixture.handler())
+	defer server.Close()
+	connector := newDiscordTestConnector(t, map[string]any{
+		"credentials": map[string]any{"discord_bot_token": "token"},
+	})
+	connector.baseURL = server.URL
+
+	session, err := connector.OpenPrune(t.Context(), PruneRequest{})
+	if err != nil {
+		t.Fatalf("OpenPrune: %v", err)
+	}
+	defer session.Close()
+
+	var sawError error
+	for i := 0; i < 10; i++ {
+		if _, err := session.NextBatch(t.Context()); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			sawError = err
+			break
+		}
+	}
+	if sawError == nil {
+		t.Fatal("want an error when a thread's message read answers 403, so the prune snapshot is not silently incomplete")
+	}
+	if !strings.Contains(sawError.Error(), "403") {
+		t.Fatalf("err = %v, want the unreadable-messages error", sawError)
+	}
+}
+
+// TestDiscordPruneRefusesAnIncompleteTargetListing stops the prune snapshot when
+// a thread listing is unreadable, since those threads would look absent.
+func TestDiscordPruneRefusesAnIncompleteTargetListing(t *testing.T) {
+	fixture := newDiscordFixture()
+	fixture.forbidPrivateArchived = true
+	server := httptest.NewServer(fixture.handler())
+	defer server.Close()
+	connector := newDiscordTestConnector(t, map[string]any{
+		"credentials": map[string]any{"discord_bot_token": "token"},
+	})
+	connector.baseURL = server.URL
+
+	if _, err := connector.OpenPrune(t.Context(), PruneRequest{}); err == nil {
+		t.Fatal("want an error when a thread listing answers 403, so the prune snapshot is not silently incomplete")
+	}
+}
+
+// TestDiscordSyncToleratesAnUnreadableMessagePage keeps sync as it was: it
+// indexes what it can read and deletes nothing, so a skipped page is not an
+// error there.
+func TestDiscordSyncToleratesAnUnreadableMessagePage(t *testing.T) {
+	fixture := newDiscordFixture()
+	fixtureUnreadableThread(fixture)
+	server := httptest.NewServer(fixture.handler())
+	defer server.Close()
+	connector := newDiscordTestConnector(t, map[string]any{
+		"credentials": map[string]any{"discord_bot_token": "token"},
+	})
+	connector.baseURL = server.URL
+
+	session, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true})
+	if err != nil {
+		t.Fatalf("OpenSync: %v", err)
+	}
+	defer session.Close()
+	for i := 0; i < 10; i++ {
+		if _, err := session.NextBatch(t.Context()); err != nil {
+			if errors.Is(err, io.EOF) {
+				return
+			}
+			t.Fatalf("sync NextBatch: %v", err)
+		}
+	}
+	t.Fatal("sync did not reach EOF")
 }
 
 func TestDiscordResumeSameTarget(t *testing.T) {

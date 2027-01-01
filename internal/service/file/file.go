@@ -33,7 +33,7 @@ var (
 
 // DocRemover is the narrow interface FileService needs from the document domain.
 type DocRemover interface {
-	RemoveDocumentKeepFile(ctx context.Context, docID string) error
+	RemoveLinkedDocument(ctx context.Context, docID string) error
 }
 
 // FileService file service
@@ -41,7 +41,6 @@ type FileService struct {
 	fileDAO          *dao.FileDAO
 	file2DocumentDAO *dao.File2DocumentDAO
 	userTenantDAO    *dao.UserTenantDAO
-	documentDAO      *dao.DocumentDAO
 	documentService  DocRemover
 }
 
@@ -52,7 +51,6 @@ func NewFileService(dr DocRemover) *FileService {
 		fileDAO:          dao.NewFileDAO(),
 		file2DocumentDAO: dao.NewFile2DocumentDAO(),
 		userTenantDAO:    dao.NewUserTenantDAO(),
-		documentDAO:      dao.NewDocumentDAO(),
 		documentService:  dr,
 	}
 }

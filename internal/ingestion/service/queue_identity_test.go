@@ -44,6 +44,7 @@ func (h *subjectTaskHandle) Ack() error                     { h.acks.Add(1); ret
 func (h *subjectTaskHandle) Nack() error                    { h.nacks.Add(1); return nil }
 func (h *subjectTaskHandle) InProgress() error              { h.progress.Add(1); return nil }
 func (h *subjectTaskHandle) Subject() string                { return h.subject }
+func (h *subjectTaskHandle) LastDelivery() bool             { return false }
 
 func setupRunningTaskForQueueIdentity(t *testing.T, emitter *runningEventRecorder, ingestor *Ingestor) string {
 	t.Helper()

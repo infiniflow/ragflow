@@ -368,3 +368,31 @@ func joinItemTexts(items []map[string]any) string {
 	}
 	return strings.Join(parts, "\n")
 }
+
+func TestDOCXParser_KeepsNotes(t *testing.T) {
+	const word = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+	const rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+	data := writeDOCX(t, `
+		<w:p><w:r><w:t>Booking terms</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r></w:p>
+		<w:p><w:r><w:t>Pay by the deadline</w:t></w:r><w:r><w:endnoteReference w:id="2"/></w:r><w:r><w:t>.</w:t></w:r></w:p>`, map[string]string{
+		"word/_rels/document.xml.rels": `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+			<Relationship Id="rId1" Type="` + rel + `/footnotes" Target="footnotes.xml"/>
+			<Relationship Id="rId2" Type="` + rel + `/endnotes" Target="endnotes.xml"/>
+		</Relationships>`,
+		"word/footnotes.xml": `<w:footnotes xmlns:w="` + word + `">
+			<w:footnote w:id="2"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t xml:space="preserve"> Refundable</w:t></w:r></w:p>
+			<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Half price</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:footnote>
+		</w:footnotes>`,
+		"word/endnotes.xml": `<w:endnotes xmlns:w="` + word + `">
+			<w:endnote w:id="2"><w:p><w:r><w:endnoteRef/></w:r><w:r><w:t xml:space="preserve"> Friday</w:t></w:r></w:p></w:endnote>
+		</w:endnotes>`,
+	})
+	const want = "Booking terms\n(Refundable Half price)\nPay by the deadline (Friday)."
+	res := NewDOCXParser().ParseWithResult(t.Context(), "terms.docx", data)
+	if res.Err != nil {
+		t.Fatal(res.Err)
+	}
+	if got := joinItemTexts(ItemsToMaps(res.JSON)); got != want {
+		t.Errorf("document text = %q, want %q", got, want)
+	}
+}

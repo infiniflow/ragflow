@@ -19,6 +19,7 @@ package dao
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -32,13 +33,14 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
+	"ragflow/internal/migration/progress"
 	parserchunk "ragflow/internal/parser/chunk"
 	parserpkg "ragflow/internal/parser/parser"
 	"ragflow/internal/utility"
 )
 
-// Use the project version shared with the dataset parser config cleanup.
-const ingestionParserConfigTargetVersion = knowledgebaseParserConfigTargetVersion
+// This version records both the flat-key conversion and the dataset cleanup.
+const ingestionParserConfigTargetVersion = "v1.0.0-rc2.dev1"
 
 // Python v0.27.2 stored component settings at the parser_config root. Convert
 // them to Go's component-scoped shape before the API discards unscoped keys.
@@ -55,17 +57,6 @@ type builtinIngestionTarget struct {
 	chunkerNode   string
 	tokenizerNode string
 	extractorNode string
-}
-
-func (t builtinIngestionTarget) hasFamily(family string) bool {
-	switch family {
-	case "pdf":
-		return t.pdf
-	case "spreadsheet":
-		return t.spreadsheet
-	default:
-		return false
-	}
 }
 
 // acceptsChunkParams reports whether the chunker accepts delimiter, overlap,
@@ -244,6 +235,24 @@ type ingestionConfigMigrationRow struct {
 	ParserConfig *string `gorm:"column:parser_config"`
 }
 
+type ingestionConfigUpdate struct {
+	id, config string
+}
+
+type ingestionConfigCacheKey struct {
+	raw, parserID  string
+	customPipeline bool
+}
+
+type ingestionConfigConversion struct {
+	config  string
+	changed bool
+}
+
+// Bound the combined parameter payload. Larger configs are sent individually.
+const ingestionConfigUpdateBatchBytes = 512 * 1024
+const ingestionConfigCacheBytes = 16 * 1024 * 1024
+
 func migrateIngestionParserConfigs(ctx context.Context, db *gorm.DB) error {
 	version, err := GetDatabaseMigrationVersion(ctx, db)
 	if err != nil {
@@ -263,7 +272,7 @@ func migrateIngestionParserConfigs(ctx context.Context, db *gorm.DB) error {
 			continue
 		}
 		found = true
-		count, err := migrateIngestionConfigRows(ctx, db, target.model, target.table)
+		count, err := migrateIngestionParserConfigRows(ctx, db, target.model, target.table, false)
 		if err != nil {
 			return fmt.Errorf("migrate %s parser configs: %w", target.table, err)
 		}
@@ -273,68 +282,160 @@ func migrateIngestionParserConfigs(ctx context.Context, db *gorm.DB) error {
 	if !found {
 		return nil
 	}
-	// Cleanup shares this version: run it only after both conversions succeed.
-	if err := migrateKnowledgebaseParserConfig(ctx, db); err != nil {
-		return err
-	}
 	return setDatabaseMigrationVersion(ctx, db, ingestionParserConfigTargetVersion)
 }
 
-func migrateIngestionConfigRows(ctx context.Context, db *gorm.DB, model any, table string) (int, error) {
-	return migrateIngestionParserConfigRows(ctx, db, model, table, false)
-}
-
-// migrateIngestionParserConfigRows runs the flat-key converters and optionally
-// the component-node normalizer over one parser_config table.
+// migrateIngestionParserConfigRows converts flat keys and removes retired
+// dataset sections in the initial pass. The later pass also normalizes nodes.
 func migrateIngestionParserConfigRows(ctx context.Context, db *gorm.DB, model any, table string, normalizeNodes bool) (int, error) {
+	cleanDatasetConfig := table == "knowledgebase" && !normalizeNodes
 	count := 0
+	// Most documents reuse a small set of configurations. Cache successful
+	// conversions across pages, bounded by both input and output size.
+	cache := make(map[ingestionConfigCacheKey]ingestionConfigConversion)
+	cacheBytes := 0
+	cacheEnabled := common.Logger == nil || !common.Logger.Core().Enabled(zap.DebugLevel)
 	var rows []ingestionConfigMigrationRow
-	result := db.WithContext(ctx).Model(model).
-		Select("id", "parser_id", "pipeline_id", "parser_config").Order("id").
-		FindInBatches(&rows, parserConfigMigrationBatchSize, func(batch *gorm.DB, _ int) error {
-			return batch.Transaction(func(tx *gorm.DB) error {
-				for _, row := range rows {
+	query := db.WithContext(ctx).Model(model).Select("id", "parser_id", "pipeline_id", "parser_config").Order("id")
+	result := progress.FindInBatches(query, table, &rows, parserConfigMigrationBatchSize, func(batchDB *gorm.DB, _ int) error {
+		changedRows := 0
+		err := batchDB.Transaction(func(tx *gorm.DB) error {
+			updates := make([]ingestionConfigUpdate, 0, len(rows))
+			batchBytes := 0
+			for _, row := range rows {
+				if row.ParserConfig == nil {
+					continue
+				}
+				key := ingestionConfigCacheKey{
+					raw:            *row.ParserConfig,
+					parserID:       row.ParserID,
+					customPipeline: row.PipelineID != nil && strings.TrimSpace(*row.PipelineID) != "",
+				}
+				conversion, cached := cache[key]
+				if !cached {
+					logRow := ingestionConfigRow{table: table, rowID: row.ID}
 					config, ok := DecodeMigrationParserConfig(row.ParserConfig)
 					if !ok {
-						// An empty or absent payload carries nothing to migrate;
-						// a malformed one is rejected so the batch rolls back
-						// with the offending row named.
-						if row.ParserConfig == nil || strings.TrimSpace(*row.ParserConfig) == "" {
-							continue
+						if strings.TrimSpace(*row.ParserConfig) != "" {
+							logRow.logSkipped(errors.New("invalid parser_config JSON object"))
 						}
-						return fmt.Errorf("row %s: invalid parser_config JSON", row.ID)
-					}
-					changed := false
-					extractorChanged, err := migrateExtractorConfig(config, row.ParserID, row.PipelineID)
-					if err != nil {
-						return fmt.Errorf("row %s: %w", row.ID, err)
-					}
-					changed = changed || extractorChanged
-					ingestionChanged, err := migrateParserChunkerTokenizerConfig(config, row.ParserID, row.PipelineID, table, row.ID)
-					if err != nil {
-						return fmt.Errorf("row %s: %w", row.ID, err)
-					}
-					changed = changed || ingestionChanged
-					if normalizeNodes {
-						nodeChanged, err := normalizeLegacyIngestionNodes(config, ingestionConfigRow{table: table, rowID: row.ID})
-						if err != nil {
-							return fmt.Errorf("row %s: %w", row.ID, err)
-						}
-						changed = changed || nodeChanged
-					}
-					if !changed {
 						continue
 					}
-					if err := tx.Model(model).Where("id = ?", row.ID).
-						Update("parser_config", entity.JSONMap(config)).Error; err != nil {
-						return fmt.Errorf("row %s: update parser_config: %w", row.ID, err)
+					changed, err := row.convertParserConfig(config, logRow, normalizeNodes)
+					if err != nil {
+						logRow.logSkipped(err)
+						if !cleanDatasetConfig {
+							continue
+						}
+						// Keep the original config when conversion fails, even if
+						// the converter already edited its decoded map.
+						config, _ = DecodeMigrationParserConfig(row.ParserConfig)
 					}
-					count++
+					if cleanDatasetConfig && removeRetiredDatasetParserConfigSections(config) {
+						changed = true
+					}
+					conversion.changed = changed
+					if changed {
+						encoded, encodeErr := json.Marshal(config)
+						if encodeErr != nil {
+							return fmt.Errorf("row %s: encode parser_config: %w", row.ID, encodeErr)
+						}
+						conversion.config = string(encoded)
+					}
+					entryBytes := len(key.raw) + len(key.parserID) + len(conversion.config)
+					if cacheEnabled && err == nil && entryBytes <= ingestionConfigCacheBytes {
+						if len(cache) >= 4096 || cacheBytes+entryBytes > ingestionConfigCacheBytes {
+							clear(cache)
+							cacheBytes = 0
+						}
+						cache[key] = conversion
+						cacheBytes += entryBytes
+					}
 				}
-				return nil
-			})
+				if !conversion.changed {
+					continue
+				}
+				// The UPDATE uses each ID in both CASE and WHERE.
+				rowBytes := len(conversion.config) + 2*len(row.ID)
+				if len(updates) > 0 && batchBytes+rowBytes > ingestionConfigUpdateBatchBytes {
+					if _, err := updateIngestionConfigs(tx, model, "parser_config", updates); err != nil {
+						return err
+					}
+					updates = updates[:0]
+					batchBytes = 0
+				}
+				updates = append(updates, ingestionConfigUpdate{id: row.ID, config: conversion.config})
+				batchBytes += rowBytes
+				changedRows++
+			}
+			_, err := updateIngestionConfigs(tx, model, "parser_config", updates)
+			return err
 		})
+		if err == nil {
+			count += changedRows
+		}
+		return err
+	})
 	return count, result.Error
+}
+
+func updateIngestionConfigs(tx *gorm.DB, model any, column string, updates []ingestionConfigUpdate) (int64, error) {
+	switch len(updates) {
+	case 0:
+		return 0, nil
+	case 1:
+		row := updates[0]
+		result := tx.Model(model).Where("id = ?", row.id).Update(column, row.config)
+		if result.Error != nil {
+			return 0, fmt.Errorf("row %s: update %s: %w", row.id, column, result.Error)
+		}
+		return result.RowsAffected, nil
+	}
+
+	var value strings.Builder
+	value.WriteString("CASE id")
+	args := make([]any, 0, 2*len(updates))
+	ids := make([]string, 0, len(updates))
+	for _, update := range updates {
+		value.WriteString(" WHEN ? THEN ?")
+		args = append(args, update.id, update.config)
+		ids = append(ids, update.id)
+	}
+	value.WriteString(" ELSE " + column + " END")
+	result := tx.Model(model).Where("id IN ?", ids).
+		Update(column, gorm.Expr(value.String(), args...))
+	if result.Error != nil {
+		return 0, fmt.Errorf("rows %s through %s: update %s: %w", ids[0], ids[len(ids)-1], column, result.Error)
+	}
+	return result.RowsAffected, nil
+}
+
+func (row ingestionConfigMigrationRow) convertParserConfig(config entity.JSONMap, logRow ingestionConfigRow, normalizeNodes bool) (bool, error) {
+	extractorChanged, err := migrateExtractorConfig(config, row.ParserID, row.PipelineID)
+	if err != nil {
+		return false, err
+	}
+	ingestionChanged, err := migrateParserChunkerTokenizerConfig(config, row.ParserID, row.PipelineID, logRow.table, row.ID)
+	if err != nil {
+		return false, err
+	}
+	if !normalizeNodes {
+		return extractorChanged || ingestionChanged, nil
+	}
+	nodeChanged, err := normalizeLegacyIngestionNodes(config, logRow)
+	if err != nil {
+		return false, err
+	}
+	return extractorChanged || ingestionChanged || nodeChanged, nil
+}
+
+// removeRetiredDatasetParserConfigSections removes settings for RAPTOR and GraphRAG.
+func removeRetiredDatasetParserConfigSections(config entity.JSONMap) bool {
+	_, raptor := config["raptor"]
+	_, graphrag := config["graphrag"]
+	delete(config, "raptor")
+	delete(config, "graphrag")
+	return raptor || graphrag
 }
 
 // migrateParserChunkerTokenizerConfig rewrites one row's Python-era flat Parser / Chunker /
@@ -400,9 +501,16 @@ type ingestionConfigRow struct {
 	rowID string
 }
 
+func (r ingestionConfigRow) logSkipped(err error) {
+	common.Debug("Skipping ingestion parser config the migration cannot convert",
+		zap.String("table", r.table),
+		zap.String("row_id", r.rowID),
+		zap.Error(err))
+}
+
 // retire records that a Python setting with an actual value has no Go target.
 func (r ingestionConfigRow) retire(field, reason string) {
-	common.Warn("Ingestion parser config: dropping setting with no Go consumer",
+	common.Debug("Ingestion parser config: dropping setting with no Go consumer",
 		zap.String("table", r.table),
 		zap.String("row_id", r.rowID),
 		zap.String("field", field),
@@ -494,10 +602,9 @@ func applyNodeWrites(config map[string]any, writes nodeWrites) (bool, error) {
 // convertIngestionParser moves the flat PDF-parser settings onto the row's
 // Parser node. An unsupported engine stops migration before the source is lost.
 func convertIngestionParser(config map[string]any, target builtinIngestionTarget, writes nodeWrites, row ingestionConfigRow) error {
-	if raw, ok := config["layout_recognize"]; ok {
-		if err := convertIngestionLayoutRecognize(raw, config, target, writes, row); err != nil {
-			return err
-		}
+	pdfMethod, err := convertIngestionLayoutRecognize(config, target, writes, row)
+	if err != nil {
+		return err
 	}
 	for _, key := range []string{"mineru_parse_method", "mineru_lang"} {
 		if raw, exists := config[key]; exists && raw != nil {
@@ -505,7 +612,7 @@ func convertIngestionParser(config map[string]any, target builtinIngestionTarget
 			if !ok {
 				return fmt.Errorf("%s must be a string, got %T", key, raw)
 			}
-			if target.hasFamily("pdf") {
+			if target.pdf {
 				writes.setSetup(target.parserNode, "pdf", key, value)
 			} else {
 				row.retire(key, "the targeted pipeline has no PDF file family")
@@ -514,7 +621,7 @@ func convertIngestionParser(config map[string]any, target builtinIngestionTarget
 	}
 	for _, key := range []string{"mineru_formula_enable", "mineru_table_enable"} {
 		if raw, exists := config[key]; exists && raw != nil {
-			if !target.hasFamily("pdf") {
+			if !target.pdf {
 				row.retire(key, "the targeted pipeline has no PDF file family")
 				continue
 			}
@@ -528,7 +635,7 @@ func convertIngestionParser(config map[string]any, target builtinIngestionTarget
 	if err := convertIngestionParserPages(config, target, writes, row); err != nil {
 		return err
 	}
-	if err := convertIngestionTCADPOptions(config, target, writes, row); err != nil {
+	if err := convertIngestionTCADPOptions(config, target, writes, row, pdfMethod); err != nil {
 		return err
 	}
 	if err := convertIngestionTableColumns(config, target, writes, row); err != nil {
@@ -560,62 +667,45 @@ func ingestionPDFParseMethod(raw string) (string, bool) {
 	if !parserpkg.IsPDFParseMethod(method) {
 		return "", false
 	}
-	switch method {
-	case "tcadp parser":
-		method = "tcadp"
-	case "plaintext", "plain text":
+	if method == "plaintext" || method == "plain text" {
 		method = "plain_text"
 	}
 	return method, true
 }
 
-// Resolve the flat engine choice without overriding an existing selector.
-func convertIngestionLayoutRecognize(raw any, config map[string]any, target builtinIngestionTarget, writes nodeWrites, row ingestionConfigRow) error {
-	// An existing selector owns the engine choice as a whole: filling its
-	// sibling could change which dispatcher wins, even if the old value stays.
-	if node, ok := config[target.parserNode].(map[string]any); ok {
-		if setup, ok := node["pdf"].(map[string]any); ok {
-			_, hasMethod := setup["parse_method"]
-			_, hasModel := setup["layout_recognizer"]
-			if hasMethod || hasModel {
-				// A PDF selector does not own the spreadsheet family's engine.
-				if value, ok := raw.(string); ok && target.hasFamily("spreadsheet") {
-					if method, known := ingestionPDFParseMethod(value); known && method == "tcadp" {
-						writes.setSetup(target.parserNode, "spreadsheet", "parse_method", method)
-						return nil
-					}
-				}
-				return nil
-			}
-		}
+// convertIngestionLayoutRecognize returns the effective PDF method for engine-specific options.
+func convertIngestionLayoutRecognize(config map[string]any, target builtinIngestionTarget, writes nodeWrites, row ingestionConfigRow) (string, error) {
+	node, _ := config[target.parserNode].(map[string]any)
+	pdf, _ := node["pdf"].(map[string]any)
+	if raw, exists := pdf["parse_method"]; exists {
+		value, _ := raw.(string)
+		method, _ := ingestionPDFParseMethod(value)
+		return method, nil
 	}
-	switch value := raw.(type) {
+	// An explicit model excludes the flat selector and is not a method name.
+	if _, exists := pdf["layout_recognizer"]; exists {
+		return "", nil
+	}
+
+	var method string
+	switch value := config["layout_recognize"].(type) {
 	case nil:
-		// A null engine means "unset": nothing to derive, nothing lost.
-		return nil
+		return "", nil
 	case bool:
 		// The dataset UI stored the DeepDOC toggle as a boolean.
-		method := "plain_text"
+		method = "plain_text"
 		if value {
 			method = "deepdoc"
 		}
-		if !target.hasFamily("pdf") {
-			row.retire("layout_recognize", "the targeted pipeline has no PDF file family")
-			return nil
-		}
-		writes.setSetup(target.parserNode, "pdf", "parse_method", method)
-		return nil
 	case string:
 		trimmed := strings.TrimSpace(value)
 		if trimmed == "" {
-			// layout_recognize requires a non-empty string when provided, so an
-			// empty string is malformed rather than unset.
-			return fmt.Errorf("layout_recognize must not be empty")
+			return "", fmt.Errorf("layout_recognize must not be empty")
 		}
 		if ingestionLayoutModelReference(trimmed) {
-			if !target.hasFamily("pdf") {
+			if !target.pdf {
 				row.retire("layout_recognize", "the targeted pipeline has no PDF file family")
-				return nil
+				return "", nil
 			}
 			switch ingestionModelReferenceEngine(trimmed) {
 			case "paddleocr":
@@ -624,60 +714,48 @@ func convertIngestionLayoutRecognize(raw any, config map[string]any, target buil
 				// and instance segments are not dispatch selectors there. Store the
 				// engine name that branch reads instead of failing the migration.
 				writes.setSetup(target.parserNode, "pdf", "parse_method", "paddleocr")
-				return nil
+				return "paddleocr", nil
 			case "mistral ocr":
 				if !models.IsMistralOCRModelReference(trimmed) {
-					return fmt.Errorf("layout_recognize %q is not a Mistral OCR model reference", trimmed)
+					return "", fmt.Errorf("layout_recognize %q is not a Mistral OCR model reference", trimmed)
 				}
 			case "somark", "opendataloader":
 				// These OCR selectors cannot be resolved by the Go ingestion
 				// dispatcher. Preserve them by stopping rather than sending them to
 				// generic VLM chat.
-				return fmt.Errorf("layout_recognize %q has no supported Go model-reference dispatch", trimmed)
+				return "", fmt.Errorf("layout_recognize %q has no supported Go model-reference dispatch", trimmed)
 			}
 			// Keep supported OCR and VLM model references whole.
 			writes.setSetup(target.parserNode, "pdf", "layout_recognizer", trimmed)
-			return nil
+			return "", nil
 		}
-		method, known := ingestionPDFParseMethod(trimmed)
+		var known bool
+		method, known = ingestionPDFParseMethod(trimmed)
 		if !known {
-			return fmt.Errorf("layout_recognize %q is not a supported Go parse method", trimmed)
+			return "", fmt.Errorf("layout_recognize %q is not a supported Go parse method", trimmed)
 		}
-		if target.pdf {
-			pdfMethod := method
-			// The existing PDF dispatcher recognizes the full TCADP spelling.
-			if method == "tcadp" {
-				pdfMethod = "tcadp parser"
-			}
-			writes.setSetup(target.parserNode, "pdf", "parse_method", pdfMethod)
-		}
-		if method == "tcadp" && target.hasFamily("spreadsheet") {
-			// Python applied one layout_recognizer to every file type, and
-			// Go's TCADP engine serves the spreadsheet family too.
-			writes.setSetup(target.parserNode, "spreadsheet", "parse_method", "tcadp")
-		}
-		if !target.hasFamily("pdf") && !(method == "tcadp" && target.hasFamily("spreadsheet")) {
-			row.retire("layout_recognize", "the targeted pipeline has no file family this engine serves")
-		}
-		return nil
 	default:
-		return fmt.Errorf("layout_recognize must be a string or a boolean, got %T", raw)
+		return "", fmt.Errorf("layout_recognize must be a string or a boolean, got %T", value)
 	}
+	if !target.pdf {
+		row.retire("layout_recognize", "the targeted pipeline has no PDF file family")
+		return "", nil
+	}
+	writes.setSetup(target.parserNode, "pdf", "parse_method", method)
+	return method, nil
 }
 
-// convertIngestionParserPages moves the flat page range onto the PDF family. An
-// unparseable range fails the batch, exactly as the same invalid range would
-// fail a write through the API, rather than being silently dropped.
+// convertIngestionParserPages moves the flat page range onto the PDF family.
 func convertIngestionParserPages(config map[string]any, target builtinIngestionTarget, writes nodeWrites, row ingestionConfigRow) error {
 	raw, ok := config["pages"]
 	if !ok {
 		return nil
 	}
-	if !target.hasFamily("pdf") {
+	if !target.pdf {
 		row.retire("pages", "the targeted pipeline has no PDF file family")
 		return nil
 	}
-	pages, err := utility.NormalizePDFPages(raw)
+	pages, err := utility.NormalizeLegacyPDFPages(raw)
 	if err != nil {
 		return fmt.Errorf("pages: %w", err)
 	}
@@ -694,79 +772,29 @@ func convertIngestionParserPages(config map[string]any, target builtinIngestionT
 	return nil
 }
 
-// convertIngestionTCADPOptions moves the TCADP response options onto every
-// family whose effective engine is TCADP. Both keys are read from the family
-// setup a parser configures itself with
-// (internal/parser/parser/{csv,xls,xlsx,ppt,pptx}_parser.go and
-// pdf_parser_common.go), so they follow the engine rather than the file type.
-func convertIngestionTCADPOptions(config map[string]any, target builtinIngestionTarget, writes nodeWrites, row ingestionConfigRow) error {
-	keys := []string{"table_result_type", "markdown_image_response_type"}
-	present := make(map[string]string, len(keys))
-	for _, key := range keys {
-		raw, ok := config[key]
-		if !ok || raw == nil {
+// convertIngestionTCADPOptions moves the TCADP response options onto the PDF
+// family when its effective engine is TCADP. Spreadsheet parsing is local and
+// does not consume these options.
+func convertIngestionTCADPOptions(config map[string]any, target builtinIngestionTarget, writes nodeWrites, row ingestionConfigRow, pdfMethod string) error {
+	for _, key := range []string{"table_result_type", "markdown_image_response_type"} {
+		raw := config[key]
+		if raw == nil {
 			continue
 		}
 		text, ok := raw.(string)
 		if !ok {
 			return fmt.Errorf("%s must be a string, got %T", key, raw)
 		}
-		if text != "" {
-			present[key] = text
-		}
-	}
-	if len(present) == 0 {
-		return nil
-	}
-	families := make([]string, 0, 2)
-	for _, family := range []string{"pdf", "spreadsheet"} {
-		if !target.hasFamily(family) {
+		if text == "" {
 			continue
 		}
-		if ingestionEffectiveFamilyEngine(config, writes, target.parserNode, family) == "tcadp" {
-			families = append(families, family)
+		if !target.pdf || pdfMethod != "tcadp parser" {
+			row.retire(key, "the targeted pipeline does not parse PDF with TCADP")
+			continue
 		}
-	}
-	if len(families) == 0 {
-		for key := range present {
-			row.retire(key, "no file family of the targeted pipeline parses with TCADP")
-		}
-		return nil
-	}
-	for key, text := range present {
-		for _, family := range families {
-			writes.setSetup(target.parserNode, family, key, text)
-		}
+		writes.setSetup(target.parserNode, "pdf", key, text)
 	}
 	return nil
-}
-
-// ingestionEffectiveFamilyEngine resolves the engine a family will actually run
-// with, mirroring the runtime precedence: an explicit param on the row wins over
-// the value this migration derives.
-func ingestionEffectiveFamilyEngine(config map[string]any, writes nodeWrites, parserNode, family string) string {
-	if node, ok := config[parserNode].(map[string]any); ok {
-		if setup, ok := node[family].(map[string]any); ok {
-			if existing, ok := setup["parse_method"].(string); ok && existing != "" {
-				if canonical, known := ingestionPDFParseMethod(existing); known {
-					return canonical
-				}
-				return strings.ToLower(existing)
-			}
-			if model, ok := setup["layout_recognizer"].(string); ok && model != "" {
-				return strings.ToLower(model)
-			}
-		}
-	}
-	if setup, ok := writes[parserNode][family].(map[string]any); ok {
-		if derived, ok := setup["parse_method"].(string); ok && derived != "" {
-			if method, known := ingestionPDFParseMethod(derived); known {
-				return method
-			}
-			return strings.ToLower(derived)
-		}
-	}
-	return ""
 }
 
 // convertIngestionTableColumns moves the table column role settings onto the
@@ -782,7 +810,7 @@ func convertIngestionTableColumns(config map[string]any, target builtinIngestion
 	if !hasMode && !hasRoles && !hasNames {
 		return nil
 	}
-	if !target.hasFamily("spreadsheet") {
+	if !target.spreadsheet {
 		row.retire(modeKey, "the targeted pipeline has no spreadsheet file family")
 		return nil
 	}
@@ -912,8 +940,7 @@ func convertIngestionChunkTokenNum(config map[string]any, target builtinIngestio
 	}
 	switch target.chunker {
 	case "GeneralChunker":
-		// 0 is legal here and means "no split window", the same thing Python
-		// set for spreadsheet and TCADP files at parse time.
+		// 0 is legal here and means "no split window".
 		if size < 0 {
 			row.retire("chunk_token_num", fmt.Sprintf("%d is negative", size))
 			return

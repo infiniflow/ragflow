@@ -13,8 +13,13 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 #
-
 from .base import Base
+
+
+def _first_str(value):
+    if isinstance(value, (list, tuple)):
+        return next((item for item in value if isinstance(item, str) and item), "")
+    return value if isinstance(value, str) else ""
 
 
 class ChunkUpdateError(Exception):
@@ -28,6 +33,7 @@ class ChunkUpdateError(Exception):
 class Chunk(Base):
     def __init__(self, rag, res_dict):
         self.id = ""
+        self.chunk_id = ""
         self.content = ""
         self.image_id = ""
         self.important_keywords = []
@@ -45,16 +51,24 @@ class Chunk(Base):
         self.vector_similarity = 0.0
         self.term_similarity = 0.0
         self.positions = []
-        doc_type = res_dict.get("doc_type_kwd")
-        self.doc_type = doc_type if isinstance(doc_type, str) else ""
+        # list-chunks sends the document name as docnm_kwd (str or list);
+        # pop it before the whitelist below drops unknown keys.
+        docnm = _first_str(res_dict.pop("docnm_kwd", ""))
+        self.docnm_kwd = docnm
+        self.doc_type = _first_str(res_dict.pop("doc_type_kwd", ""))
+        optional_fields = ("compile_kwd", "source_doc_ids", "image_refs", "matched_image_descriptions", "highlight")
+        # Retrieval also sends mom_id for ordinary text chunks.
+        if res_dict.get("source_image_id"):
+            optional_fields += ("source_image_id", "mom_id")
         for k in list(res_dict.keys()):
-            if k not in self.__dict__:
+            if k not in self.__dict__ and k not in optional_fields:
                 res_dict.pop(k)
         super().__init__(rag, res_dict)
-
-        # for backward compatibility
-        if not self.document_name:
-            self.document_name = self.document_keyword
+        # Retrieval returns "id"; list-chunks returns "chunk_id".
+        self.id = self.id or self.chunk_id
+        self.chunk_id = self.chunk_id or self.id
+        self.document_keyword = _first_str(self.document_keyword) or docnm
+        self.document_name = _first_str(self.document_name) or self.document_keyword
 
     def update(self, update_message: dict):
         res = self.patch(f"/datasets/{self.dataset_id}/documents/{self.document_id}/chunks/{self.id}", update_message)

@@ -16,7 +16,7 @@
 
 export interface IngestionEventItem {
   id: number;
-  ts: string;
+  ts: string | number;
   event_type: number;
   component: string;
   phase: number;

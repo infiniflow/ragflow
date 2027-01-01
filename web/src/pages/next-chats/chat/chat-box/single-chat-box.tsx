@@ -15,6 +15,7 @@
  */
 
 import { NextMessageInput } from '@/components/message-input/next';
+import { ontologyBindingActive } from '@/pages/next-chats/chat/app-settings/ontology-binding';
 import { useChatSessionAccess } from '@/ee/pages/next-chats/chat-session-access';
 import PdfSheet from '@/components/pdf-drawer';
 import { useClickDrawer } from '@/components/pdf-drawer/hooks';
@@ -22,7 +23,11 @@ import { VirtualMessageList } from '@/components/virtual-message-list';
 import { ChatSessionSource, MessageType } from '@/constants/chat';
 import { useFetchChat, useGetChatSearchParams } from '@/hooks/use-chat-request';
 import { useFetchUserInfo } from '@/hooks/use-user-setting-request';
-import { IClientConversation, IMessage } from '@/interfaces/database/chat';
+import {
+  IClientConversation,
+  IMessage,
+  IReferenceChunk,
+} from '@/interfaces/database/chat';
 import {
   useCallback,
   useEffect,
@@ -30,11 +35,14 @@ import {
   useRef,
   useState,
 } from 'react';
+import { Info } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import {
   useGetSendButtonDisabled,
   useSendButtonDisabled,
 } from '../../hooks/use-button-disabled';
 import { useCreateConversationBeforeUploadDocument } from '../../hooks/use-create-conversation';
+import { useChatPrediction } from '../../hooks/use-chat-prediction';
 import { useSendMessage } from '../../hooks/use-send-chat-message';
 import { useMessageReferences } from '../../hooks/use-message-references';
 import { EmptyReference } from '../../utils';
@@ -53,14 +61,18 @@ import { ScrollToBottomButton } from './scroll-to-bottom-button';
 
 interface IProps {
   conversation: IClientConversation;
+  onOpenReference?: (documentId: string, chunk: IReferenceChunk) => void;
 }
 
-export function SingleChatBox({ conversation }: IProps) {
+export function SingleChatBox({ conversation, onOpenReference }: IProps) {
+  const { t } = useTranslation();
   const { data: userInfo } = useFetchUserInfo();
   const composerWrapperRef = useRef<HTMLDivElement>(null);
   const trailingSpacerRef = useRef<HTMLDivElement>(null);
   const {
     value,
+    setValue,
+    hasAttachments,
     virtualizer,
     messageContainerRef,
     sendLoading,
@@ -86,6 +98,9 @@ export function SingleChatBox({ conversation }: IProps) {
     trailingSpacerRef,
   );
   const { data: currentDialog } = useFetchChat();
+  const knowledgeLayerActive = ontologyBindingActive(
+    currentDialog.prompt_config?.ontology,
+  );
   const { conversationId, isNew } = useGetChatSearchParams();
   const hasQueue = useChatStreamStore(
     (state) => !!state.sessions[conversationId]?.queue?.length,
@@ -107,6 +122,7 @@ export function SingleChatBox({ conversation }: IProps) {
     conversation.source === ChatSessionSource.ChatChannel;
   const { visible, hideModal, documentId, selectedChunk, clickDocumentButton } =
     useClickDrawer();
+  const handleOpenReference = onOpenReference ?? clickDocumentButton;
 
   const showInternet = useShowInternet();
 
@@ -116,6 +132,23 @@ export function SingleChatBox({ conversation }: IProps) {
     !disabled &&
     !isReadOnlyConversation &&
     sessionAccess.canSend;
+
+  const draft = useChatPrediction({
+    setValue,
+    chatId: currentDialog.id,
+    sessionId: conversationId,
+    lastTurnId: messages.at(-1)?.turn_id,
+    disabled: [
+      value,
+      isUploading,
+      hasAttachments,
+      conversation.id !== conversationId,
+      !canSend,
+      restoring,
+      sendLoading,
+      hasQueue,
+    ].some(Boolean),
+  });
 
   const [highlightedTarget, setHighlightedTarget] = useState<{
     conversationId: string;
@@ -239,6 +272,7 @@ export function SingleChatBox({ conversation }: IProps) {
     if (!canSend) {
       state.patchSession(conversationId, {
         queue: [],
+        prediction: undefined,
         paused: true,
         expanded: {},
       });
@@ -383,7 +417,7 @@ export function SingleChatBox({ conversation }: IProps) {
           avatar={userInfo.avatar}
           avatarDialog={currentDialog.icon}
           reference={messageReferences.get(message) ?? EmptyReference}
-          clickDocumentButton={clickDocumentButton}
+          clickDocumentButton={handleOpenReference}
           canSend={canSend}
           showLikeButton={showLikeButton}
           removeMessageById={effectiveRemoveMessageById}
@@ -407,7 +441,7 @@ export function SingleChatBox({ conversation }: IProps) {
       userInfo.nickname,
       userInfo.avatar,
       messageReferences,
-      clickDocumentButton,
+      handleOpenReference,
       canSend,
       showLikeButton,
       effectiveRemoveMessageById,
@@ -417,11 +451,11 @@ export function SingleChatBox({ conversation }: IProps) {
   );
 
   return (
-    <section className="relative flex h-full min-w-0 flex-col">
+    <section className="relative flex h-full w-full min-w-[400px] flex-col">
       <div className="relative flex min-h-0 flex-1 flex-col">
         <div
           ref={messageContainerRef}
-          className="min-h-0 flex-1 overflow-auto px-5 pt-4 pb-8 scrollbar-auto xl:pr-10"
+          className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-5 pt-4 pb-8 scrollbar-auto xl:pr-10"
         >
           <VirtualMessageList
             className="mx-auto w-full max-w-[clamp(780px,60%,1120px)]"
@@ -470,7 +504,17 @@ export function SingleChatBox({ conversation }: IProps) {
               userId={userInfo.id}
             />
           )}
+          {knowledgeLayerActive && (
+            <p
+              data-testid="chat-ontology-agentic-hint"
+              className="mb-1.5 flex items-center gap-1.5 px-1 text-xs text-text-secondary"
+            >
+              <Info className="size-3.5 shrink-0" />
+              <span>{t('chat.knowledgeLayerActiveHint')}</span>
+            </p>
+          )}
           <NextMessageInput
+            {...draft}
             allowDraft
             allowQueue={
               queueReady &&
@@ -504,7 +548,7 @@ export function SingleChatBox({ conversation }: IProps) {
             showInternet={showInternet}
           />
         </div>
-        {visible && (
+        {!onOpenReference && visible && (
           <PdfSheet
             visible={visible}
             hideModal={hideModal}

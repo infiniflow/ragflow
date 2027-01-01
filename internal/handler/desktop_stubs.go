@@ -31,6 +31,13 @@ type ComponentsHandler struct{}
 
 type ConnectorHandler struct{}
 
+// Ontology model/action and ABox retrieval endpoints are server-only. These
+// empty types keep the shared router shape compiling while the route helpers
+// are no-ops on desktop.
+type OntologyModelHandler struct{}
+
+type OntologyABoxRetrievalHandler struct{}
+
 // agentChatCompletionsRequest is referenced by the community-edition
 // AgentHandler stub methods; the real type lives in the excluded agent file.
 type agentChatCompletionsRequest struct{}

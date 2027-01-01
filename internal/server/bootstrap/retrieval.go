@@ -14,8 +14,6 @@
 //  limitations under the License.
 //
 
-//go:build !desktop
-
 package bootstrap
 
 import (
@@ -35,8 +33,12 @@ import (
 	"ragflow/internal/service/nlp"
 )
 
-// InitializeRetrievalServices installs corpus tools for API and ingestor processes.
+// InitializeRetrievalServices installs corpus tools for API, desktop and
+// ingestor processes.
 func InitializeRetrievalServices(metadataService *service.MetadataService, memoryService *service.MemoryService, modelFactory *service.ModelFactory) {
+	if metadataService != nil {
+		agentic_rag.SetMetadataService(metadataService)
+	}
 	docEngine := engine.Get()
 	documentDAO := dao.NewDocumentDAO()
 	retrievalEnhancer := retrievalbridge.NewEnhancer(docEngine, metadataService)

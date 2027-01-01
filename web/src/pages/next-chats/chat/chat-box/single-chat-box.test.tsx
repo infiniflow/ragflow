@@ -24,6 +24,10 @@ import {
   fetchSessionHistory,
 } from '@/services/chat-completion-stream';
 
+const mockTurnText = jest.fn();
+jest.mock('@/services/next-chat-service', () => ({
+  requestChatTurnText: (...args: unknown[]) => mockTurnText(...args),
+}));
 const mockHydrateFromServer = jest.fn();
 jest.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -82,8 +86,11 @@ jest.mock('@/components/pdf-drawer/hooks', () => ({
     clickDocumentButton: jest.fn(),
   }),
 }));
+const mockUseFetchChat = jest.fn<{ data: Record<string, unknown> }, []>(() => ({
+  data: { icon: '' },
+}));
 jest.mock('@/hooks/use-chat-request', () => ({
-  useFetchChat: () => ({ data: { icon: '' } }),
+  useFetchChat: () => mockUseFetchChat(),
   useGetChatSearchParams: () => mockUseGetChatSearchParams(),
 }));
 jest.mock('@/hooks/use-user-setting-request', () => ({
@@ -102,13 +109,26 @@ jest.mock('../../hooks/use-create-conversation', () => ({
     createConversationBeforeUploadDocument: jest.fn(),
   }),
 }));
+const mockSetValue = jest.fn();
+let mockCompletedTurn: { sessionId: string; turnId: string } | undefined;
 jest.mock('../../hooks/use-send-chat-message', () => ({
   useSendMessage: () => ({
     value: '',
+
+    setValue: mockSetValue,
     scrollRef: { current: null },
     messageContainerRef: { current: null },
     sendLoading: false,
-    messages: mockMessages,
+    messages: mockCompletedTurn
+      ? [
+          {
+            role: 'assistant',
+            id: 'done',
+            turn_id: mockCompletedTurn.turnId,
+            content: 'Done',
+          },
+        ]
+      : mockMessages,
     isUploading: false,
     handleInputChange: jest.fn(),
     handlePressEnter: jest.fn(),
@@ -154,8 +174,46 @@ describe('SingleChatBox conversation hydration', () => {
     useChatStreamStore.setState({ sessions: {} });
     mockHydrateFromServer.mockClear();
     mockUseGetChatSearchParams.mockReset();
+    mockUseFetchChat.mockReturnValue({ data: { icon: '' } });
     mockNextMessageInput.mockClear();
     mockMessageItem.mockClear();
+  });
+
+  it('offers an editable draft in normal Chat without any setup', async () => {
+    jest.useFakeTimers();
+    try {
+      mockCompletedTurn = { sessionId: 'normal', turnId: 'turn' };
+      useChatStreamStore.getState().ensureSession('normal', 'chat-id');
+      useChatStreamStore
+        .getState()
+        .patchSession('normal', { prediction: { turnId: 'turn' } });
+      mockUseGetChatSearchParams.mockReturnValue({ conversationId: 'normal' });
+      mockUseFetchChat.mockReturnValue({ data: { id: 'chat-id' } });
+      mockTurnText.mockResolvedValueOnce('Add a table');
+      render(<SingleChatBox conversation={buildConversation('normal')} />);
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(301);
+      });
+      expect(mockTurnText).toHaveBeenCalledWith(
+        'chat-id',
+        'normal',
+        'turn',
+        'prediction',
+      );
+      const input = mockNextMessageInput.mock.calls.at(-1)![0];
+      expect(input.promptSuggestion).toBe('Add a table');
+      expect(mockSetValue).not.toHaveBeenCalled();
+      act(() => {
+        (input.onAcceptSuggestion as () => void)();
+      });
+      expect(mockSetValue).toHaveBeenCalledWith('Add a table');
+      expect(
+        useChatStreamStore.getState().sessions.normal.prediction?.text,
+      ).toBe('Add a table');
+    } finally {
+      mockCompletedTurn = undefined;
+      jest.useRealTimers();
+    }
   });
 
   it('checks a restored turn until release and loads the saved reply', async () => {
@@ -194,6 +252,56 @@ describe('SingleChatBox conversation hydration', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it('tells the reader that an active knowledge layer runs this turn in agentic mode', () => {
+    mockUseGetChatSearchParams.mockReturnValue({
+      conversationId: 'current-conversation',
+    });
+    mockUseFetchChat.mockReturnValue({
+      data: {
+        icon: '',
+        prompt_config: {
+          ontology: {
+            enabled: true,
+            model_id: 'tpl-1',
+            knowledge_dataset_ids: ['kb-1'],
+          },
+        },
+      },
+    });
+
+    const { getByTestId } = render(
+      <SingleChatBox
+        conversation={buildConversation('current-conversation')}
+      />,
+    );
+
+    expect(getByTestId('chat-ontology-agentic-hint')).toHaveTextContent(
+      'chat.knowledgeLayerActiveHint',
+    );
+  });
+
+  it('does not claim the knowledge layer is active for a partial or disabled binding', () => {
+    mockUseGetChatSearchParams.mockReturnValue({
+      conversationId: 'current-conversation',
+    });
+    mockUseFetchChat.mockReturnValue({
+      data: {
+        icon: '',
+        prompt_config: {
+          ontology: { enabled: true, model_id: 'tpl-1' },
+        },
+      },
+    });
+
+    const { queryByTestId } = render(
+      <SingleChatBox
+        conversation={buildConversation('current-conversation')}
+      />,
+    );
+
+    expect(queryByTestId('chat-ontology-agentic-hint')).not.toBeInTheDocument();
   });
 
   it('ignores stale messages while the URL points to a new conversation', () => {

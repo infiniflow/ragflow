@@ -32,6 +32,7 @@ import (
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
 	"ragflow/internal/service"
+	"ragflow/internal/transaction"
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
@@ -103,7 +104,7 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 		simpleUpdates["avatar"] = *req.Avatar
 	}
 	if req.Description != nil {
-		if len(*req.Description) > 65535 {
+		if utf8.RuneCountInString(*req.Description) > 65535 {
 			return nil, common.CodeDataError, errors.New("String should have at most 65535 characters")
 		}
 		simpleUpdates["description"] = *req.Description
@@ -311,6 +312,11 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 
 		if pipelineID != nil {
 			updates["pipeline_id"] = *pipelineID
+			// Mirror the BuiltIn switch below, which clears pipeline_id and
+			// pipeline_version_id: a Pipeline dataset stores no parser_id
+			// (CreateDataset stores ""), so leaving the previous BuiltIn
+			// parser_id in the row makes datasetToMap report both modes.
+			updates["parser_id"] = ""
 		}
 		if parserIDProvided {
 			updates["parser_id"] = parserID
@@ -613,6 +619,18 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 				txCode = common.CodeServerError
 				return fmt.Errorf("dataset update error. (database error): %w", err)
 			}
+			// This path writes parser_config inside its own transaction rather
+			// than through the knowledgebase DAO, so the ontology-model
+			// references the config implies are refreshed here too. Leaving
+			// them to the DAO would skip every edit made through this path, and
+			// the model library would keep counting datasets that no longer
+			// compile against the model.
+			if config, writesConfig := updates["parser_config"]; writesConfig {
+				if err = dao.ReplaceDatasetModelRefs(ctx, tx, lockedKB.ID, lockedKB.TenantID, config); err != nil {
+					txCode = common.CodeServerError
+					return fmt.Errorf("failed to index dataset compilation models: %w", err)
+				}
+			}
 		}
 
 		// A relink overwrites the bindings the version writer has to record as
@@ -626,7 +644,7 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 				txCode = common.CodeServerError
 				return errors.New("database operation failed")
 			}
-			scheduledTaskIDs, err = d.connectorDAO.LinkDatasetConnectorsTx(ctx, tx, lockedKB.ID, lockedKB.TenantID, connectorLinks)
+			scheduledTaskIDs, err = transaction.LinkDatasetConnectorsTx(ctx, tx, lockedKB.ID, lockedKB.TenantID, connectorLinks)
 			if err != nil {
 				if dao.IsConnectorNotAccessibleErr(err) {
 					txCode = common.CodeDataError
@@ -698,21 +716,22 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 // renameDatasetFolder updates an existing dataset folder in the caller's
 // transaction. Datasets without a folder do not create one during a rename.
 func renameDatasetFolder(ctx context.Context, tx *gorm.DB, kb *entity.Knowledgebase, newName string) (common.ErrorCode, error) {
-	var root entity.File
-	err := tx.WithContext(ctx).
-		Where("tenant_id = ? AND parent_id = id AND type = ?", kb.TenantID, "folder").
-		Take(&root).Error
+	fileDAO := dao.NewFileDAO()
+	root, err := fileDAO.FindRootFolder(ctx, tx, kb.TenantID)
 	if dao.IsNotFoundErr(err) {
 		return common.CodeSuccess, nil
 	}
 	if err != nil {
 		return common.CodeServerError, err
 	}
+	if root.Type != "folder" {
+		return common.CodeSuccess, nil
+	}
 
 	var kbRoot entity.File
 	err = tx.WithContext(ctx).
-		Where("tenant_id = ? AND parent_id = ? AND name = ?",
-			kb.TenantID, root.ID, dao.DatasetFolderName).
+		Where("tenant_id = ? AND parent_id = ? AND dataset_id = ?",
+			kb.TenantID, root.ID, "").
 		Take(&kbRoot).Error
 	if dao.IsNotFoundErr(err) {
 		return common.CodeSuccess, nil
@@ -723,15 +742,14 @@ func renameDatasetFolder(ctx context.Context, tx *gorm.DB, kb *entity.Knowledgeb
 	if kbRoot.Type != "folder" {
 		return common.CodeDataError, errors.New("Knowledgebase root is not a folder")
 	}
-	fileDAO := dao.NewFileDAO()
 
 	entries := func() *gorm.DB {
 		return tx.WithContext(ctx).Model(&entity.File{}).
 			Where("tenant_id = ? AND parent_id = ?", kb.TenantID, kbRoot.ID)
 	}
 	var original entity.File
-	// Uploads reuse entries by tenant, parent and name, regardless of source.
-	err = entries().Where("name = ?", kb.Name).
+	// Generated folders retain their dataset identity across renames.
+	err = entries().Where("dataset_id = ?", kb.ID).
 		Take(&original).Error
 	if err != nil && !dao.IsNotFoundErr(err) {
 		return common.CodeServerError, err

@@ -15,9 +15,11 @@
  */
 
 import ArtifactForceGraph from '@/components/artifact-force-graph';
+import { OntologyAboxPanel } from '@/components/ontology-abox';
 import { TreeView, type TreeDataItem } from '@/components/ui/tree-view';
 import { CompilationTemplateKind } from '@/constants/compilation';
 import { renderRepresentation } from '@/ee/components/structure-graph/representation-renderer';
+import { graphEditEnabled } from '@/ee/constants/feature-flags';
 import {
   type IArtifactGraph,
   type IArtifactGraphEntity,
@@ -53,14 +55,35 @@ export interface ClickableNode {
   evidence?: IClaimEvidence[];
 }
 
+export interface ClickableEdge {
+  from: string;
+  to: string;
+  type?: string;
+  source_chunk_ids?: string[];
+}
+
 const EmptyForceGraphData: IArtifactGraph = { entities: [], relations: [] };
 
 export interface RepresentationRendererProps {
   template?: IStructureGraphTemplate;
   onNodeClick?: (node: ClickableNode) => void;
+  onEdgeClick?: (edge: ClickableEdge) => void;
   highlightNodeId?: string | null;
   totalEntities?: number;
   returnedEntities?: number;
+  /**
+   * Scope for the ontology model graph's drill-down (only that representation
+   * queries the index directly). Without it the graph still renders, but its
+   * class and property panels do not offer the drill-down.
+   */
+  datasetId?: string;
+  /**
+   * The document the page is showing, when it is a document page. Passed through
+   * so the ontology drill-down counts and lists the SAME scope the graph's
+   * numbers came from.
+   */
+  documentId?: string;
+  templateId?: string;
 }
 
 function UnsupportedPlaceholder({ kind }: { kind: StructureTemplateKind }) {
@@ -84,9 +107,13 @@ function UnsupportedPlaceholder({ kind }: { kind: StructureTemplateKind }) {
 export function RepresentationRenderer({
   template,
   onNodeClick,
+  onEdgeClick,
   highlightNodeId,
   totalEntities,
   returnedEntities,
+  datasetId,
+  documentId,
+  templateId,
 }: RepresentationRendererProps) {
   const getKnowledgeGraphNodeColor = useKnowledgeGraphNodeColor();
   const handleTreeItemClick = useCallback(
@@ -108,17 +135,39 @@ export function RepresentationRenderer({
     [onNodeClick],
   );
 
+  // In the enterprise graph editor, entities without source chunks still emit
+  // a click so downstream clears the chunk filter (or opens the editor). The
+  // community view keeps the original inert behavior.
   const handleArtifactNodeClick = useCallback(
     (node: IArtifactGraphEntity) => {
-      if (node.source_chunk_ids?.length) {
-        onNodeClick?.({
-          id: node.slug,
-          name: node.name,
-          source_chunk_ids: node.source_chunk_ids,
-        });
+      if (!graphEditEnabled && !node.source_chunk_ids?.length) {
+        return;
       }
+      onNodeClick?.({
+        id: node.slug,
+        name: node.name,
+        source_chunk_ids: node.source_chunk_ids ?? [],
+        description: node.description,
+      });
     },
     [onNodeClick],
+  );
+
+  const handleArtifactEdgeClick = useCallback(
+    (link: {
+      source: string;
+      target: string;
+      type?: string;
+      source_chunk_ids?: string[];
+    }) => {
+      onEdgeClick?.({
+        from: link.source,
+        to: link.target,
+        type: link.type,
+        source_chunk_ids: link.source_chunk_ids,
+      });
+    },
+    [onEdgeClick],
   );
 
   const handleMindMapNodeClick = useCallback(
@@ -191,9 +240,28 @@ export function RepresentationRenderer({
             getNodeColor={getKnowledgeGraphNodeColor}
             getNodeLabel={getKnowledgeGraphNodeLabel}
             onNodeClick={handleArtifactNodeClick}
+            onLinkClick={graphEditEnabled ? handleArtifactEdgeClick : undefined}
             highlightNodeId={highlightNodeId}
             totalEntities={totalEntities}
             returnedEntities={returnedEntities}
+          />
+        </div>
+      );
+    case CompilationTemplateKind.Ontology:
+      // The ABox of this scope: the instances and assertions the model
+      // actually produced, as pages of rows with the source text behind each
+      // one. It is a list rather than a graph on purpose — the graph answered
+      // "what does the model declare", which is the template editor's job, and
+      // it left the rows of a class reachable only through a drill-down that
+      // could not say how much of them was on screen.
+      return (
+        <div className="mt-6 flex-1 min-h-0">
+          <OntologyAboxPanel
+            datasetId={datasetId ?? ''}
+            documentId={documentId}
+            templateId={templateId ?? template?.template_id}
+            classes={template.ontology?.classes}
+            properties={template.ontology?.properties}
           />
         </div>
       );

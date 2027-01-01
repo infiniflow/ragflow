@@ -21,12 +21,32 @@ import {
 } from '@/constants/chat';
 import { IAttachment } from '@/hooks/use-send-message';
 import type { IChunkImageRef } from './dataset';
+import { IOntologyReceipt } from './ontology-retrieval';
 
 export interface IDocumentDownloadInfo {
   doc_id: string;
   filename: string;
   mime_type: string;
   size?: number;
+}
+
+/**
+ * The assistant's knowledge-layer setting.
+ *
+ * It is one of three layers that may declare the binding — request, agentic
+ * template, assistant — and this is the assistant's, so it can only ever be an
+ * override. `enabled: false` is not the same state as the key being absent: it
+ * blocks a binding a deployment declared on the template, which is the only way
+ * to turn the layer off for one assistant. `null` is the wire form of "no
+ * assistant-level setting at all".
+ */
+export interface IOntologyBinding {
+  model_id?: string;
+  model_version?: number;
+  knowledge_dataset_ids?: string[];
+  enabled?: boolean;
+  /** Adds the compiled hyperedge/fact-block section to each knowledge lookup. */
+  hypergraph_recall?: boolean;
 }
 
 export interface AgenticRagOverride {
@@ -71,6 +91,8 @@ export interface PromptConfig {
   firecrawl_api_key?: string;
   keirolabs_api_key?: string;
   linkup_api_key?: string;
+  octen_api_key?: string;
+  olostep_api_key?: string;
   parallel_api_key?: string;
   perplexity_api_key?: string;
   querit_api_key?: string;
@@ -78,9 +100,12 @@ export interface PromptConfig {
   searchapi_api_key?: string;
   serply_api_key?: string;
   specstream_api_key?: string;
+  tapline_api_key?: string;
   tavily_api_key?: string;
   youcom_api_key?: string;
   web_search_provider?: WebSearchProvider;
+  /** The knowledge layer to read, or null to leave the template's default in force. */
+  ontology?: IOntologyBinding | null;
 }
 
 export interface Parameter {
@@ -97,6 +122,7 @@ export interface LlmSetting {
 
 export interface Variable {
   frequency_penalty?: number;
+  repetition_penalty?: number;
   max_tokens?: number;
   presence_penalty?: number;
   temperature?: number;
@@ -235,6 +261,7 @@ export interface TurnView {
 }
 
 export interface ChatTurn {
+  title_pending?: boolean;
   id?: string;
   mode_fallback?: { reason: string; actual_mode: string };
   queue_enabled?: boolean;
@@ -298,6 +325,11 @@ export interface IReference {
   chunks: IReferenceChunk[];
   doc_aggs: Docagg[];
   total: number;
+  /**
+   * The knowledge layer's receipt for this answer, when the turn read one.
+   * Absent means the turn ran without the layer, never "nothing to report".
+   */
+  ontology?: IOntologyReceipt | null;
 }
 
 export interface IReferenceObject {
@@ -351,6 +383,7 @@ export interface Docagg {
 // }
 
 export interface IToken {
+  key_id: string;
   create_date: string;
   create_time: number;
   tenant_id: string;

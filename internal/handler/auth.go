@@ -74,77 +74,18 @@ func NewAuthHandler() *AuthHandler {
 	}
 }
 
-// BetaAuthMiddleware resolves a user token, API token, or beta API token
-// from the Authorization header and sets the user on the gin.Context.
+// BetaAuthMiddleware is defined per build target: beta_auth_default.go on
+// server (strict token resolution) and beta_auth_desktop.go on desktop (local
+// loopback owner fallback for browser previews that carry no valid session
+// token).
 //
-// A beta endpoint also accepts user and regular API tokens. Order of
-// precedence:
-//
-//  1. User token             → ResolveAccessToken
-//  2. API token              → ResolveAPIToken
-//  3. Beta API token         → ResolveBetaAPIToken
-//  4. Fall through           → code 102 "Authorization is not valid!"
-//
-// The user-token branch accepts either a raw token or a Bearer token.
-func (h *AuthHandler) BetaAuthMiddleware() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		ctx := c.Request.Context()
-		auth := c.GetHeader("Authorization")
-		if auth == "" {
-			if cookie, err := c.Cookie(oauthAuthCookie); err == nil {
-				auth = cookie
-			}
-		}
-
-		if auth == "" {
-			// Any auth failure on beta endpoints returns a business error, not an HTTP 401.
-			common.RespondError(c, common.CodeDataError, "Authorization is not valid!")
-			c.Abort()
-			return
-		}
-		if identity, code, err := h.userService.ResolveAccessToken(ctx, auth); err == nil && code == common.CodeSuccess {
-			setAuthIdentity(c, identity)
-			c.Next()
-			return
-		}
-		// Then try a regular API token (non-beta public bot flow).
-		if identity, code, err := h.userService.ResolveAPIToken(ctx, auth); err == nil && code == common.CodeSuccess {
-			if allowed, err := billing.Get().APIAuthAllowed(ctx, identity.TenantID); !allowed {
-				if err == nil {
-					err = errors.New("access is not allowed")
-				}
-				common.RespondError(c, common.CodeForbidden, err.Error())
-				c.Abort()
-				return
-			}
-			setAuthIdentity(c, identity)
-			c.Set("auth_via_api_token", true)
-			c.Next()
-			return
-		}
-		// Fall back to beta API token (public bot access).
-		if identity, code, err := h.userService.ResolveBetaAPIToken(ctx, auth); err == nil && code == common.CodeSuccess {
-			if allowed, err := billing.Get().APIAuthAllowed(ctx, identity.TenantID); !allowed {
-				if err == nil {
-					err = errors.New("access is not allowed")
-				}
-				common.RespondError(c, common.CodeForbidden, err.Error())
-				c.Abort()
-				return
-			}
-			setAuthIdentity(c, identity)
-			c.Set("auth_via_beta_token", true)
-			if identity.APIToken != nil && identity.APIToken.DialogID != nil {
-				c.Set("agent_id", *identity.APIToken.DialogID)
-			}
-			c.Next()
-			return
-		}
-		// Reject unresolved credentials with a business error rather than HTTP 401.
-		common.RespondError(c, common.CodeDataError, "Authorization is not valid!")
-		c.Abort()
-	}
-}
+// Naming note: "Beta" is historical, not a beta build quality label or a
+// desktop/server build tag. It refers to the legacy api_token.beta column
+// (originally Python's AUTH_BETA credential type), which holds the share-link /
+// embedded-bot token rather than a session JWT. Routes sit behind this
+// middleware (document preview, thumbnails, images, searchbot endpoints) when
+// they must be reachable by share/embedded pages carrying that beta token as
+// well as by logged-in users; see router.go's apiBetaAuth group.
 
 // AuthMiddleware authenticates API requests and rejects system admins from
 // using the tenant API surface.
@@ -153,5 +94,5 @@ func setAuthIdentity(c *gin.Context, identity *service.AuthIdentity) {
 	c.Set("user", identity.User)
 	c.Set("user_id", identity.User.ID)
 	c.Set("tenant_id", identity.TenantID)
-	c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), identity.User.ID, identity.TenantID))
+	c.Request = c.Request.WithContext(permission.WithRequestCache(permission.WithIdentity(c.Request.Context(), identity.User.ID, identity.TenantID)))
 }

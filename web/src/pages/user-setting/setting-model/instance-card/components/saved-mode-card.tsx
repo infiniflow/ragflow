@@ -36,7 +36,9 @@ import { useTranslation } from 'react-i18next';
 import { ModelInstanceOwnerBadge } from '@/ee/components/model-instance-owner-badge';
 import { DRAFT_INSTANCE_SENTINEL, SavedModeCardProps } from '../interface';
 import { ModelsSection } from '../models-section';
+import { useSoMarkCard } from '../use-somark-card';
 import { InstanceSaveButton } from './instance-save-button';
+import { SoMarkSection } from './somark-section';
 import { cn } from '@/lib/utils';
 
 /**
@@ -125,6 +127,14 @@ export function SavedModeCard({
 
   const displayName = editedInstanceName || instanceName;
 
+  const soMark = useSoMarkCard({
+    providerName,
+    instanceName,
+    canManage,
+    formFields,
+    handleSave,
+  });
+
   return (
     <Collapsible
       open={open}
@@ -204,19 +214,26 @@ export function SavedModeCard({
               </ConfirmDeleteDialog>
             )}
             {canManage && (
-              <InstanceSaveButton onSave={handleSave} saving={saving} />
+              <InstanceSaveButton onSave={soMark.onSave} saving={saving} />
             )}
           </div>
         </div>
       </CollapsibleTrigger>
       <CollapsibleContent forceMount className="data-[state=closed]:hidden">
         <div className="pb-4 flex flex-col gap-4">
+          <SoMarkSection
+            card={soMark}
+            providerName={providerName}
+            instanceName={instanceName}
+            formRef={formRef}
+          />
+
           <DynamicForm.Root
             key={`${providerName}-${instanceName}-false`}
             ref={formRef as RefObject<DynamicFormRef>}
             fields={
               canManage
-                ? formFields
+                ? soMark.fields
                 : formFields.map((field) => ({ ...field, disabled: true }))
             }
             onSubmit={() => undefined}

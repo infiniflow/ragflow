@@ -95,9 +95,40 @@ type RetrievalRequest struct {
 	// bridge a wording gap the query's own words cannot cross; the scoring pass
 	// then uses the engine's kNN score directly instead of re-scoring tokens.
 	VectorOnly bool
+	// SelectFields adds columns to the engine's _source projection, on top of the
+	// defaults the search builds for itself. It EXTENDS rather than replaces: the
+	// default list carries what the rerank pass and the result projection read
+	// (content_with_weight, content_ltks, docnm_kwd, ...), so a replacement would
+	// blank the text a caller displays and re-score every candidate as if no term
+	// had matched. Callers use it for columns their own reader reads off the
+	// returned chunk maps — e.g. the ontology digest's compiled-row columns,
+	// which the default projection does not carry.
+	SelectFields []string
 	// Language is the dataset language ("" = English); diacritic-folding
 	// languages (Slovak, Czech) fold the query so its tokens match index tokens.
 	Language string
+}
+
+// appendSelectFields returns base plus the extra columns, keeping base's order
+// and dropping duplicates: the engine receives this list as its _source filter,
+// where a repeated column only inflates the request.
+func appendSelectFields(base, extra []string) []string {
+	if len(extra) == 0 {
+		return base
+	}
+	seen := make(map[string]struct{}, len(base)+len(extra))
+	out := make([]string, 0, len(base)+len(extra))
+	for _, name := range append(append([]string{}, base...), extra...) {
+		if name == "" {
+			continue
+		}
+		if _, ok := seen[name]; ok {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+	return out
 }
 
 func diversifyDatasets(indices []int, ids []string, fields map[string]map[string]any) []int {
@@ -457,6 +488,7 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		AllowDenseFallback:     req.AllowDenseFallback,
 		VectorOnly:             req.VectorOnly,
 		Filter:                 req.Filter,
+		SelectFields:           req.SelectFields,
 		Language:               req.Language,
 	}
 	searchResult, err := s.Search(ctx, searchReq)
@@ -468,7 +500,7 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 	if err != nil {
 		return nil, fmt.Errorf("PruneDeletedChunks failed: %w", err)
 	}
-	if searchResult.Total == 0 {
+	if searchResult.Total == 0 || len(searchResult.IDs) == 0 {
 		return &RetrievalResult{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Total: 0}, nil
 	}
 	// Generated image descriptions must pass owner visibility before they are
@@ -693,6 +725,21 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 				resultChunk["highlight"] = highlightText
 			}
 		}
+		// A caller that projected extra columns asked the engine for them and must
+		// get them back. The field-by-field view above mirrors the Python response
+		// shape, so it would otherwise silently drop columns the engine did return:
+		// the ABox digest reads type_kwd, name_kwd, prop_kwd, attr and
+		// source_chunk_ids out of these rows, and losing them there empties the
+		// digest's assertions and its citation counts. Only columns the caller
+		// projected are passed through, so the default view is unchanged.
+		for _, field := range req.SelectFields {
+			if _, present := resultChunk[field]; present {
+				continue
+			}
+			if v, ok := chunk[field]; ok {
+				resultChunk[field] = v
+			}
+		}
 		filteredChunks = append(filteredChunks, resultChunk)
 	}
 
@@ -715,10 +762,13 @@ func aggregateDocuments(searchResult *RetrievalSearchResult, validIdx []int) []m
 		docID   string
 		docName string
 	}
-	docAggsMap := make(map[docAggKey]struct {
+	type docAggEntry struct {
 		docName string
+		docID   string
 		count   int
-	})
+	}
+	positions := make(map[docAggKey]int)
+	var docAggsList []docAggEntry
 	for _, i := range validIdx {
 		if i < 0 || i >= len(searchResult.IDs) {
 			continue
@@ -744,28 +794,16 @@ func aggregateDocuments(searchResult *RetrievalSearchResult, validIdx []int) []m
 			// Preserve name-based grouping for chunks without a document ID.
 			key.docName = docName
 		}
-		if entry, exists := docAggsMap[key]; exists {
-			entry.count++
-			docAggsMap[key] = entry
-		} else {
-			docAggsMap[key] = struct {
-				docName string
-				count   int
-			}{docName: docName, count: 1}
+		if pos, exists := positions[key]; exists {
+			docAggsList[pos].count++
+			continue
 		}
+		positions[key] = len(docAggsList)
+		docAggsList = append(docAggsList, docAggEntry{docName: docName, docID: docID, count: 1})
 	}
 
-	// Sort by count descending
-	type docAggEntry struct {
-		docName string
-		docID   string
-		count   int
-	}
-	docAggsList := make([]docAggEntry, 0, len(docAggsMap))
-	for key, entry := range docAggsMap {
-		docAggsList = append(docAggsList, docAggEntry{docName: entry.docName, docID: key.docID, count: entry.count})
-	}
-	sort.Slice(docAggsList, func(i, j int) bool {
+	// validIdx is ranked by relevance. Keep the first hit's rank on count ties.
+	sort.SliceStable(docAggsList, func(i, j int) bool {
 		return docAggsList[i].count > docAggsList[j].count
 	})
 
@@ -952,6 +990,9 @@ type RetrievalSearchRequest struct {
 	EmbeddingModel         *models.EmbeddingModel
 	VectorSimilarityWeight *float64
 	AllowDenseFallback     *bool
+	// SelectFields extends the engine's _source projection; see
+	// RetrievalRequest.SelectFields for the contract.
+	SelectFields []string
 	// Language is the dataset language ("" = English).
 	Language string
 }
@@ -1089,7 +1130,7 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 		// displays, doc_type_kwd marks image/table chunks, mom_id is what promotes
 		// child fragments to their parent, row_id() the table row identity.
 		"content_with_weight", "doc_type_kwd", "mom_id", "row_id()",
-		"compile_kwd", "scope_kwd", "source_doc_ids",
+		"compile_kwd", "scope_kwd", "source_doc_ids", "toc_kwd",
 		// Generated questions: question_tks feeds the reranker's term input (×6),
 		// question_kwd is what the dataset search API reports as "questions".
 		"question_tks", "question_kwd",
@@ -1100,6 +1141,9 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 		common.PAGERANK_FLD, common.TAG_FLD,
 		"_score",
 	}
+	// Caller-requested columns ride along with the defaults; see
+	// RetrievalRequest.SelectFields for why this extends rather than replaces.
+	src = appendSelectFields(src, req.SelectFields)
 
 	kwds := make(map[string]struct{})
 
@@ -1173,7 +1217,8 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 				fusionExpr = buildRetrievalFusionExpr(s.docEngine.GetType(), knnTopK, req.VectorSimilarityWeight)
 			}
 
-			// Build source with vector column for ES
+			// Non-Infinity engines need the stored vector for local rerank scoring;
+			// Infinity ranks via SIMILARITY and projects vectors only when requested.
 			searchSrc := make([]string, len(searchRequest.SelectFields))
 			copy(searchSrc, searchRequest.SelectFields)
 			driverType := s.docEngine.GetType()
@@ -1295,6 +1340,11 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 			zap.Strings("docIDs", req.DocIDs),
 			zap.Int("knnTopN", knnTopN), zap.Any("knnExtra", knnExtra))
 	}
+	// Python PageIndex TOC chunks were stored as unavailable, but an older
+	// document status update may have made them searchable.
+	hitCount := len(searchResult.Chunks)
+	searchResult.Chunks = slices.DeleteFunc(searchResult.Chunks, types.IsRetiredPageIndexRow)
+	searchResult.Total = max(0, searchResult.Total-int64(hitCount-len(searchResult.Chunks)))
 	hits := searchResult.Chunks
 	var originalIDs map[string]string
 	if s.docEngine.GetType() == string(engine.EngineOpenGauss) {
@@ -1368,7 +1418,7 @@ func (s *RetrievalService) GetVector(ctx context.Context, txt string, embModel *
 	// Voyage query / Jina retrieval.query / NVIDIA query). Embedding the search
 	// text as a document would place the query vector in the wrong space for
 	// those providers.
-	embeddings, err := embModel.Embed(ctx, models.EmbedRequest{Texts: []string{txt}, Query: true}, embeddingConfig, nil)
+	embeddings, err := embModel.Embed(ctx, models.EmbedRequest{Texts: []string{txt}, Query: true}, embeddingConfig, nil, models.ModelCallTaskRetrievalEmbedding)
 	if err != nil {
 		return nil, fmt.Errorf("%w: query embedding failed: %w", ErrEmbeddingModelSide, err)
 	}
@@ -1655,9 +1705,21 @@ func retrievalByChildren(chunks []map[string]interface{}, tenantIDs []string, do
 	useElasticsearch := docEngine.GetType() == string(engine.EngineElasticsearch)
 	vectorSize := 1024
 	var parentFields []string
-	if engine.Type(docEngine) == engine.EngineInfinity {
-		// Infinity's default projection omits extra, where parent images live.
-		parentFields = []string{"id", "content_with_weight", "doc_id", "docnm_kwd", "kb_id", "img_id", "position_int", "doc_type_kwd", "extra", "available_int", "chunk_order_int"}
+	switch engine.Type(docEngine) {
+	case engine.EngineInfinity, engine.EngineVastbase:
+		parentFields = []string{
+			"id",
+			"content_with_weight",
+			"doc_id",
+			"docnm_kwd",
+			"kb_id",
+			"img_id",
+			"position_int",
+			"doc_type_kwd",
+			"extra",
+			"available_int",
+			"chunk_order_int",
+		}
 	}
 	for key, indices := range momChunks {
 		momID := key.momID

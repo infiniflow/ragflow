@@ -182,6 +182,9 @@ curl --request POST \
 - `stream` (*Body parameter*) `boolean`
   Whether to receive the response as a stream. Set this to `false` explicitly if you prefer to receive the entire response in one go instead of as a stream.
 
+- `repetition_penalty` (*Body parameter*) `float`
+  Optional positive multiplier applied to repeated tokens by providers that support the field, such as vLLM. A value above `1.0` discourages repetition, and `1.0` is neutral. When omitted, the assistant's saved value applies if the request uses the assistant's own model. Models whose driver uses its own request format (Anthropic, Gemini, Bedrock, Azure OpenAI, MWS and Replicate) ignore it. Leave both values unset for other providers that do not accept this parameter.
+
 - `extra_body` (*Body parameter*) `object`
   Extra request parameters:
   - `reference`: `boolean` - include reference in the final chunk (stream) or in the final message (non-stream).
@@ -1463,7 +1466,7 @@ curl --request GET \
     - `5` / `SCHEDULE`: Document is scheduled and waiting to be processed
   Defaults to all statuses.
 - `metadata_condition`: (*Query parameter*), `object` (JSON in query)
-  Optional metadata filter applied to documents when `document_ids` is not provided. Uses the same structure as retrieval:
+  Optional metadata filter. Combined with other filters, including `id`, it lists only documents that match all of them. Uses the same structure as retrieval:
   - `logic`: `"and"` (default) or `"or"`
   - `conditions`: array of `{ "name": string, "comparison_operator": string, "value": string }`
     - `comparison_operator` supports: `is`, `not is`, `contains`, `not contains`, `in`, `not in`, `start with`, `end with`, `>`, `<`, `≥`, `≤`, `empty`, `not empty`
@@ -1489,7 +1492,11 @@ curl -G \
 
 #### Response
 
-Success:
+On success, `data.docs` contains the current page and `data.total` counts list rows across pages. A document linked to multiple files can appear more than once, with each row contributing to `data.total`. Use the document ID to identify distinct documents. `data.has_active_tasks` indicates whether to keep polling for ingestion activity in the dataset.
+
+The server applies `create_time_from` and `create_time_to` after counting and paging. With either filter, `data.total` includes documents outside the time range. A later page can still contain matches even when `data.docs` is empty. Use `page`, `page_size`, and `data.total` to decide when to stop.
+
+Success (selected fields):
 
 ```json
 {
@@ -1497,46 +1504,29 @@ Success:
     "data": {
         "docs": [
             {
-                "chunk_count": 0,
-                "create_date": "Mon, 14 Oct 2024 09:11:01 GMT",
-                "create_time": 1728897061948,
-                "created_by": "69736c5e723611efb51b0242ac120007",
                 "id": "3bcfbf8a8a0c11ef8aba0242ac120006",
-                "knowledgebase_id": "7898da028a0511efbf750242ac120005",
-                "location": "Test_2.txt",
+                "dataset_id": "7898da028a0511efbf750242ac120005",
                 "name": "Test_2.txt",
-                "parser_config": {
-                    "chunk_token_count": 128,
-                    "delimiter": "\n",
-                    "layout_recognize": "DeepDOC"
-                },
-                "chunk_method": "naive",
-                "process_begin_at": null,
-                "process_duration": 0.0,
-                "progress": 0.0,
-                "progress_msg": "",
-                "run": "UNSTART",
                 "size": 7,
-                "source_type": "local",
-                "status": "1",
-                "thumbnail": null,
-                "token_count": 0,
                 "type": "doc",
-                "update_date": "Mon, 14 Oct 2024 09:11:01 GMT",
+                "chunk_count": 0,
+                "ingestion_status": "UNSTART",
+                "create_time": 1728897061948,
                 "update_time": 1728897061948
             }
         ],
-        "total_datasets": 1
+        "total": 1,
+        "has_active_tasks": false
     }
 }
 ```
 
-Failure:
+A caller without read access to the dataset can receive HTTP 200 with a nonzero `code`. Check `code` before reading `data.docs`. A permission error does not indicate an empty dataset.
 
 ```json
 {
-    "code": 102,
-    "message": "You don't own the dataset 7898da028a0511efbf750242ac1220005. "
+    "code": 403,
+    "message": "Permission denied"
 }
 ```
 
@@ -1816,7 +1806,7 @@ Failure:
 
 **POST** `/api/v1/datasets/{dataset_id}/documents/{document_id}/chunks`
 
-Adds a chunk to a specified document in a specified dataset.
+Queues a chunk for addition to a document in a dataset.
 
 #### Request
 
@@ -1868,20 +1858,21 @@ curl --request POST \
 
 #### Response
 
-Success:
+After validation, the server returns `data.status` set to `"processing"` and the pending chunk's ID. The background write can still fail. Pass `data.chunk.id` as the `id` filter to [List chunks](#list-chunks) to read the currently stored chunk.
+
+Adding the same text to the same document reuses the chunk ID, even if you change the image. A match can return the previous `image_id`, so the ID alone cannot confirm that the latest write succeeded.
 
 ```json
 {
     "code": 0,
+    "message": "Processing, please check the chunk content later",
     "data": {
+        "status": "processing",
         "chunk": {
             "content": "who are you",
-            "create_time": "2024-12-30 16:59:55",
-            "create_timestamp": 1735549195.969164,
             "dataset_id": "72f36e1ebdf411efb7250242ac120006",
             "document_id": "61d68474be0111ef98dd0242ac120006",
             "id": "12ccdc56e59837e5",
-            "image_id": "",
             "important_keywords": [],
             "tag_kwd": [],
             "questions": []
@@ -2569,6 +2560,9 @@ Retrieves chunks from specified datasets.
   - `"metadata_condition"`: `object`
   - `"include_knowledge_compilation"`: `boolean`
   - `"knowledge_compilation_scope"`: `string`
+  - `"include_metadata"`: `boolean`
+  - `"metadata_fields"`: `list[string]`
+  - `"reference_metadata"`: `object`
 
 ##### Request example
 
@@ -2668,8 +2662,18 @@ curl --request POST \
       - `"≥"`
       - `"≤"`
     - `"value"`: `string` - The value to compare.
+- `"include_metadata"`: `boolean`
+  Whether to attach a `document_metadata` object to each returned chunk. Defaults to `false`, and a `search_id` does not change it: the selection is read from the request alone. Takes precedence over `"reference_metadata.include"`.
+- `"metadata_fields"`: `list[string]`
+  The metadata keys to keep in `document_metadata`. Omit it or use an empty list to keep every key. Takes precedence over `"reference_metadata.fields"`.
+- `"reference_metadata"`: `object`
+  The nested form of the two parameters above:
+  - `"include"`: `boolean` - Whether to attach `document_metadata`.
+  - `"fields"`: `list[string]` - The metadata keys to keep. Omit it or use an empty list to keep every key.
 
 #### Response
+
+When document metadata is requested, each chunk whose document has metadata, restricted to the requested keys, carries a `document_metadata` object, for example `"document_metadata": {"author": "Jane Doe", "year": 2024}`. Other chunks have no `document_metadata` key.
 
 Success:
 
@@ -2782,6 +2786,8 @@ curl --request POST \
     This discourages the model from repeating the same information by penalizing words that have already appeared in the conversation. Defaults to `0.4`.
   - `"frequency penalty"`: `float`
     Similar to the presence penalty, this reduces the model's tendency to repeat the same words frequently. Defaults to `0.7`.
+  - `"repetition_penalty"`: `float`
+    Optional positive multiplier for models served by providers that accept this field, such as vLLM. Values above `1.0` discourage repetition, and `1.0` is neutral. RAGFlow omits the field from model requests when neither the assistant nor the completion request sets it. Models whose driver uses its own request format (Anthropic, Gemini, Bedrock, Azure OpenAI, MWS and Replicate) ignore it.
 - `"prompt_config"`: `object`
   Instructions for the LLM to follow. A `prompt_config` object may contain the following attributes:
   - `"system"`: `string` The prompt content.
@@ -2795,7 +2801,7 @@ curl --request POST \
   - `"refine_multiturn"`: `boolean`
   - `"reasoning"`: `boolean`
   - `"cross_languages"`: `list[string]`
-  - `"web_search_provider"`: `string` The web search service to use. Supported values are `"anysearch"`, `"brave"`, `"exa"`, `"firecrawl"`, `"keirolabs"`, `"linkup"`, `"parallel"`, `"perplexity"`, `"querit"`, `"search1api"`, `"searchapi"`, `"serply"`, `"specstream"`, `"tavily"`, and `"youcom"`. If omitted, Tavily is selected only when `"tavily_api_key"` is configured; otherwise web search is disabled.
+  - `"web_search_provider"`: `string` The web search service to use. Supported values are `"anysearch"`, `"brave"`, `"exa"`, `"firecrawl"`, `"keirolabs"`, `"linkup"`, `"octen"`, `"olostep"`, `"parallel"`, `"perplexity"`, `"querit"`, `"search1api"`, `"searchapi"`, `"serply"`, `"specstream"`, `"tapline"`, `"tavily"`, and `"youcom"`. If omitted, Tavily is selected only when `"tavily_api_key"` is configured; otherwise web search is disabled.
   - `"anysearch_api_key"`: `string` The optional [AnySearch](https://anysearch.com/console/api-keys) API key. Set `web_search_provider` to `"anysearch"` when using this field. Omit it or leave it blank for anonymous search; service limits apply.
   - `"tavily_api_key"`: `string`
   - `"brave_api_key"`: `string` The Brave Search API key. Set `web_search_provider` to `"brave"` when using this field.
@@ -2803,6 +2809,8 @@ curl --request POST \
   - `"firecrawl_api_key"`: `string` The [Firecrawl](https://www.firecrawl.dev/search) API key. Set `web_search_provider` to `"firecrawl"` when using this field. See the [Firecrawl Search API reference](https://docs.firecrawl.dev/api-reference/endpoint/search) for details.
   - `"keirolabs_api_key"`: `string` The [Keirolabs](https://www.keirolabs.cloud) API key. Set `web_search_provider` to `"keirolabs"` when using this field.
   - `"linkup_api_key"`: `string` The Linkup API key. Set `web_search_provider` to `"linkup"` when using this field.
+  - `"octen_api_key"`: `string` The [Octen](https://octen.ai/platform/api-keys) API key. Set `web_search_provider` to `"octen"` when using this field. See the [Octen Web Search documentation](https://docs.octen.ai/api-reference/search) for details.
+  - `"olostep_api_key"`: `string` The [Olostep](https://www.olostep.com/dashboard/api-keys) API key. Set `web_search_provider` to `"olostep"` when using this field. See the [Olostep Search API reference](https://docs.olostep.com/features/search) for details.
   - `"parallel_api_key"`: `string` The Parallel API key. Set `web_search_provider` to `"parallel"` when using this field.
   - `"perplexity_api_key"`: `string` The [Perplexity](https://www.perplexity.ai/account/api/keys) API key. Set `web_search_provider` to `"perplexity"` when using this field. Results come from the Perplexity Search API. See the [Perplexity Search API documentation](https://docs.perplexity.ai/docs/search/quickstart) for details.
   - `"querit_api_key"`: `string` The Querit API key. Set `web_search_provider` to `"querit"` when using this field.
@@ -2810,6 +2818,7 @@ curl --request POST \
   - `"searchapi_api_key"`: `string` The [SearchApi](https://www.searchapi.io) API key. Set `web_search_provider` to `"searchapi"` when using this field. Results come from its Google engine. See the [SearchApi Google documentation](https://www.searchapi.io/docs/google) for details.
   - `"serply_api_key"`: `string` The [Serply](https://serply.io) API key. Set `web_search_provider` to `"serply"` when using this field. See the [Serply documentation](https://serply.io/docs) for details.
   - `"specstream_api_key"`: `string` The [SpecStream](https://specstream.ai) API key. Set `web_search_provider` to `"specstream"` when using this field. See the [SpecStream Search API documentation](https://specstream.ai/search-api) for details.
+  - `"tapline_api_key"`: `string` The [Tapline](https://tapline.sh) API key. Set `web_search_provider` to `"tapline"` when using this field. Results come from Brave Search.
   - `"youcom_api_key"`: `string` The You.com API key. Set `web_search_provider` to `"youcom"` when using this field. Optional: You.com serves a rate-limited keyless endpoint, so `"youcom"` works with this field omitted, and a key lifts those limits.
 - `"similarity_threshold"`: `float`
 - `"keywords_similarity_weight"`: `float`
@@ -2959,6 +2968,8 @@ curl --request PUT \
     This discourages the model from repeating the same information by penalizing words that have already appeared in the conversation. Defaults to `0.4`.
   - `"frequency penalty"`: `float`
     Similar to the presence penalty, this reduces the model's tendency to repeat the same words frequently. Defaults to `0.7`.
+  - `"repetition_penalty"`: `float`
+    Optional positive multiplier for models served by providers that accept this field, such as vLLM. Values above `1.0` discourage repetition, and `1.0` is neutral. RAGFlow omits the field from model requests when neither the assistant nor the completion request sets it. Models whose driver uses its own request format (Anthropic, Gemini, Bedrock, Azure OpenAI, MWS and Replicate) ignore it.
 - `"prompt_config"`: (*Body parameter*), `object`
 - `"similarity_threshold"`: (*Body parameter*), `float`
 - `"keywords_similarity_weight"`: (*Body parameter*), `float`
@@ -3973,6 +3984,7 @@ Starts a chat completion request. The same endpoint supports three modes:
   - `"stream"`: `boolean`
   - `"chat_id"`: `string` (optional)
   - `"session_id"`: `string` (optional)
+  - `"repetition_penalty"`: `float` (optional). A positive value overrides the assistant's setting for this request. Set it only when the model provider supports this parameter. Models whose driver uses its own request format (Anthropic, Gemini, Bedrock, Azure OpenAI, MWS and Replicate) ignore it. This is a reserved request field: it cannot be used as the name of a prompt variable.
   - `"llm_id"`: `string` (optional)
   - `"reasoning"`: `integer` (optional)
   - `"legacy"`: `boolean` (optional)
@@ -5729,7 +5741,7 @@ code `102`; the current agent and its history remain unchanged.
 
 **POST** `/api/v1/memories`
 
-Create a new memory.
+Create a new memory with an extraction temperature of `0.1`. Use [Update Memory](#update-memory) to change the temperature for subsequent extractions.
 
 #### Request
 
@@ -5752,7 +5764,7 @@ curl --location 'http://{address}/api/v1/memories' \
 --header 'Authorization: Bearer <YOUR_API_KEY>' \
 --data-raw '{
     "name": "new_memory_1",
-    "memory_type": ["raw", "memory_facts"],
+    "memory_type": ["memory_facts"],
     "embd_id": "BAAI/bge-large-zh-v1.5@BAAI",
     "llm_id": "glm-4-flash@ZHIPU-AI"
 }'
@@ -5767,14 +5779,14 @@ curl --location 'http://{address}/api/v1/memories' \
   - Basic Multilingual Plane (BMP) only
   - Maximum 128 characters
 
-- `memory_type`: `list[enum<string>]`,  *Required*
+- `memory_type`: `list[enum<string>]`, *Optional*
 
   Specifies the types of memory to extract. Available options:
 
   - `raw`: The raw dialogue content between the user and the agent. *Always stored.*
   - `memory_facts`: The fact graph — one row per durable statement, with `fact_type` (`world` / `assistant`), `fact_kind` (`event` / `conversation`), an occurrence window for events, and the entities it names.
 
-  `memory_facts` is the only extraction pipeline. (The former `semantic` / `episodic` / `procedural` shapes were one pipeline with three prompt sections and are no longer accepted; rows created under them are migrated to `memory_facts` at startup.)
+  An omitted or empty list selects `["raw", "memory_facts"]`. Explicit selections also include `raw` automatically. Specify `["raw"]` to store only dialogue.
 
 - `embd_id`: `string`, *Required*
 
@@ -5879,10 +5891,18 @@ curl --location --request PUT 'http://{address}/api/v1/memories/d6775d4eeada11f0
 
 - `llm_id`: (*Body parameter*), `string`, *Optional*
 
-  The name of the chat model to use. For example: `"glm-4-flash@ZHIPU-AI"`
+  The name or ID of the chat model to use. When updated, `llm_id` is authoritative and synced with `tenant_llm_id`; a `gp-` group reference is preserved verbatim and clears any old `tenant_llm_id`. If `llm_id` is supplied without resolving to a model row ID, `tenant_llm_id` is cleared. If both `llm_id` and a non-empty `tenant_llm_id` are supplied and disagree after resolution, the request fails.
 
   - Maximum 255 characters
   - Must follow `model_name@model_factory` format
+
+- `decision_id` / `tenant_decision_id`: (*Body parameter*), `string`, *Optional*
+
+  The optional decision model used for triage and reranking. Passing an empty string for either clears both columns. Passing only `tenant_decision_id` validates it and syncs `decision_id`. Passing both with conflicting resolved IDs fails. A `gp-` group reference is preserved verbatim and clears `tenant_decision_id`.
+
+- `rerank_id` / `tenant_rerank_id`: (*Body parameter*), `string`, *Optional*
+
+  The optional reranking model. Follows the same sync, clear, validation, conflict, and `gp-` group reference rules as `decision_id` / `tenant_decision_id`.
 
 - `description`: (*Body parameter*), `string`, *Optional*
 
@@ -5902,7 +5922,7 @@ curl --location --request PUT 'http://{address}/api/v1/memories/d6775d4eeada11f0
 
 - `temperature`: (*Body parameter*), `float`, *Optional*
 
-  Adjusts output randomness. Lower = more deterministic; higher = more creative.
+  Controls the randomness of the model when it extracts facts from newly written messages. Consolidation and answer generation use temperature `0`.
 
   - Range [0, 1]
 
@@ -5941,14 +5961,14 @@ Failure:
 
 ### List Memory
 
-**GET** `/api/v1/memories?tenant_id={tenant_ids}&memory_type={memory_types}&storage_type={storage_type}&keywords={keywords}&page={page}&page_size={page_size}`
+**GET** `/api/v1/memories?owner_ids={owner_ids}&memory_type={memory_types}&storage_type={storage_type}&keywords={keywords}&page={page}&page_size={page_size}`
 
 List memories.
 
 #### Request
 
 - Method: GET
-- URL:  `/api/v1/memories?tenant_id={tenant_ids}&memory_type={memory_types}&storage_type={storage_type}&keywords={keywords}&page={page}&page_size={page_size}`
+- URL:  `/api/v1/memories?owner_ids={owner_ids}&memory_type={memory_types}&storage_type={storage_type}&keywords={keywords}&page={page}&page_size={page_size}`
 - Headers:
   - `'Content-Type: application/json'`
   - `'Authorization: Bearer <YOUR_API_KEY>'`
@@ -5962,9 +5982,9 @@ curl --location 'http://{address}/api/v1/memories?keywords=&page_size=50&page=1&
 
 ##### Query parameters
 
-- `tenant_id`: `string` or `list[string]`, *Optional*
+- `owner_ids`: `string` or `list[string]`, *Optional*
 
-  The owner's ID, supports search multiple IDs.
+  Resource owner user IDs (supports repeated keys and comma-separated values). Matches `memory.user_id`, falling back to `memory.tenant_id` when `user_id` is empty.
 
 - `memory_type`: `enum<string>` or `list[enum<string>]`, *Optional*
 
@@ -6088,7 +6108,7 @@ Success
         "permissions": "me",
         "storage_type": "table",
         "system_prompt": ...your prompt here,
-        "temperature": 0.5,
+        "temperature": 0.1,
         "tenant_id": "55777efac9df11f09cd07f49bd527ade",
         "update_date": null,
         "update_time": null,
@@ -6297,7 +6317,9 @@ Failure
 
 **POST** `/api/v1/messages`
 
-Add a message to specified memories.
+Submit one turn or an ordered batch. Each authorized target receives an independent raw write task. HTTP 202 confirms durable acceptance. Search results may still be empty. Poll `GET /api/v1/memories/{memory_id}/status` for readiness.
+
+The optional `Idempotency-Key` header is scoped to the authenticated tenant, caller and target memory. Repeating the same input returns the original raw task and current state while the task is retained. Changing the input returns HTTP 409. Without a key, each submission starts a new batch. Targets commit independently. On partial failure, inspect the error message and `data.tasks` for accepted targets. Retry with the same key.
 
 #### Request
 
@@ -6307,12 +6329,14 @@ Add a message to specified memories.
   - `'Content-Type: application/json'`
   - `'Authorization: Bearer <YOUR_API_KEY>'`
 - Body:
-  - `"memory_id"`: `list[string]`
+  - `"memory_id"`: `string | list[string]`
   - `"agent_id"`: `string`
   - `"session_id"`: `string`
   - `"user_id"`: `string`
   - `"user_input"`: `string`
   - `"agent_response"`: `string`
+  - `"conversation_at"`: `string`
+  - `"messages"`: `list[object]`
 
 ##### Request example
 
@@ -6333,9 +6357,9 @@ curl --location 'http://{address}/api/v1/messages' \
 
 ##### Body parameters
 
-- `memory_id`: `list[string]`, *Required*
+- `memory_id`: `string | list[string]`, *Required*
 
-  The IDs of the memories to save messages.
+  The target memory IDs. Comma-separated IDs are accepted in a string or within array elements. The server trims whitespace and counts each distinct ID once.
 
 - `agent_id`: `string`, *Required*
 
@@ -6349,13 +6373,57 @@ curl --location 'http://{address}/api/v1/messages' \
 
   The user participating in the conversation with the agent. Honored only when the request is authenticated with an API key. For API key authentication, this field must be a non-empty string; surrounding whitespace is stripped, and a missing, blank, or non-string value causes the request to fail. Any other authentication, whether a JWT bearer token or a browser session, ignores this field and attributes the message to the authenticated user.
 
-- `user_input`: `string`, *Required*
+- `user_input`: `string`, *Required for a single turn*
 
   The text input provided by the user.
 
-- `agent_response`: `string`, *Required*
+- `agent_response`: `string`, *Required for a single turn*
 
   The text response generated by the AI agent.
+
+- `conversation_at`: `string`, *Optional*
+
+  The conversation time for historical imports. The server accepts RFC 3339, local timestamps such as `2026-03-01 20:00:00`, and dates such as `2026-03-01`. RFC 3339 inputs retain their calendar date and offset in the extraction prompt. Stored time fields use server-local `YYYY-MM-DD HH:MM:SS`.
+
+- `messages`: `list[object]`, *Optional*
+
+  Submit a nonempty array to process several turns together. Each turn has `user_input`, `agent_response`, and an optional `conversation_at`. Every turn needs text in at least one of its two text fields. A batch takes its text from the array. Extraction uses the newest timed turn by actual instant as its observation time and falls back to the top-level timestamp when the turns have no timestamps.
+
+#### Deployment settings
+
+The server reads Memory settings from environment variables at startup. Character limits count Unicode code points (Go runes).
+
+| Environment variable | Default | Behavior |
+| --- | --- | --- |
+| `RAGFLOW_MEMORY_INGEST_WRITE_TOPICS` | `false` | Enable ordered topic rows for each accepted raw conversation |
+| `RAGFLOW_MEMORY_INGEST_WRITE_TRANSCRIPT` | `false` | Enable transcript chunks for each accepted raw conversation, including raw-only memories |
+| `RAGFLOW_MEMORY_GRAPH_WRITE_LINKS` | `false` | Enable automatic temporal, semantic, and causal edge writes for eligible extraction batches |
+
+Each extraction request carries the original RFC 3339 timestamps of the turns whose text appears in its window. Prompts can also include the memory scope and earlier context. Writes that exceed a target, turn, or character limit return business code `101` before creating tasks or storing messages.
+
+| Environment variable | Default | Behavior |
+| --- | --- | --- |
+| `RAGFLOW_MEMORY_INGEST_MAX_MEMORY_IDS` | `16` | Maximum distinct target memories per request |
+| `RAGFLOW_MEMORY_INGEST_MAX_BATCH_TURNS` | `200` | Maximum turns per request, including one for a single turn |
+| `RAGFLOW_MEMORY_INGEST_MAX_BATCH_CHARS` | `768000` | Maximum total length of the turns' `user_input` and `agent_response` |
+| `RAGFLOW_MEMORY_ANSWER_MAX_CONTEXT_TOKENS` | `16384` | Answer context budget in tokens (minimum 8) |
+| `RAGFLOW_MEMORY_INGEST_TRANSCRIPT_WINDOW_CHARS` | `3000` | Transcript chunk budget frozen at acceptance. Applies to raw-only memories when transcript writes are enabled. |
+| `RAGFLOW_MEMORY_INGEST_EARLIER_CONTEXT_CHARS` | `6000` | Size limit for prior conversation context. `0` disables the lookup. |
+| `RAGFLOW_MEMORY_CONSOLIDATION_BATCH_SIZE` | `200` | Maximum source rows loaded per consolidation pass |
+| `RAGFLOW_MEMORY_CONSOLIDATION_MERGE_BATCH_SIZE` | `12` | Maximum source rows in one merge request, at most `batch_size` |
+| `RAGFLOW_MEMORY_CONSOLIDATION_OBSERVATION_SCAN` | `300` | Maximum recent observation rows scanned before selecting the merge group |
+| `RAGFLOW_MEMORY_CONSOLIDATION_OBSERVATION_LIMIT` | `60` | Maximum recent observations selected for the merge group, at most `observation_scan`. Supplemental vector recall can add up to 15 more observations. |
+| `RAGFLOW_MEMORY_GRAPH_ENTITY_CANDIDATE_SCAN` | `200` | Maximum entity candidates examined during name resolution |
+| `RAGFLOW_MEMORY_GRAPH_ENTITY_MENTION_LIMIT` | `200` | Maximum distinct source message IDs stored per entity |
+| `RAGFLOW_MEMORY_RETRIEVAL_ARM_CANDIDATE_CAP` | `120` | Candidate limit per recall arm |
+| `RAGFLOW_MEMORY_RETRIEVAL_FUSION_POOL_CAP` | `300` | Maximum fused candidate pool size |
+| `RAGFLOW_MEMORY_RETRIEVAL_RERANK_POOL_CAP` | `300` | Maximum rerank pool size, at most the fusion pool size |
+
+Limits require positive integers except for the earlier-context limit, which also accepts zero. Write switches accept `true` and `false` (case-insensitive). Invalid settings prevent startup. When upgrading, check `RAGFLOW_MEMORY_CONSOLIDATION_MERGE_BATCH_SIZE`. Empty, invalid, nonpositive or oversized values now fail startup. Unset the variable to use the default.
+
+Facts extraction windowing is configured on the `MemoryMessage` node in the memory pipeline canvas (default 3000 characters, 30 turns, 30 minutes); it is not a deployment environment variable.
+
+Entity rows store the latest batch mention as a UTC timestamp. Entity extraction and entity-based recall operate with the default `RAGFLOW_MEMORY_GRAPH_WRITE_LINKS=false`. Explicit `link` queries can still read older edges. New CJK entities merge automatically on normalized exact spelling. Previously stored aliases continue to participate in exact matching. Simultaneous extraction tasks may update the same entity from the same stored version.
 
 #### Response
 
@@ -6364,11 +6432,19 @@ Success
 ```json
 {
     "code": 0,
-    "message": "All add to task."
+    "message": "All add to task.",
+    "data": {"tasks": [{"memory_id": "m01", "task_id": "69302f91c79f4c4bb950b888d02df325", "state": "preparing"}]}
 }
 ```
 
 Failure
+
+```json
+{
+    "code": 101,
+    "message": "message exceeds memory.ingest.max_batch_turns (200)"
+}
+```
 
 ```json
 {
@@ -6383,7 +6459,9 @@ Failure
 
 **DELETE** `/api/v1/messages/{memory_id}:{message_id}`
 
-Forget a specified message. After forgetting, this message will not be retrieved by agents, and it will also be prioritized for cleanup by the forgetting policy.
+Forget a specified message. After forgetting, this message will not be retrieved by agents, and it will also be prioritized for cleanup by the forgetting policy. Forgetting a `raw` message cascades `forget_at` to `memory_facts`, `memory_topics`, and `memory_transcript` rows linked by the same `source_id`; `observation`, `entity`, `link`, and legacy `source_id = 0` transcript rows are left untouched.
+
+If the raw write or fact extraction for this source is still in progress or waiting for a retry, forgetting returns HTTP 409 (`code: 409`) without modifying any rows. Completed, failed, consolidation, or other-source tasks never block it.
 
 #### Request
 
@@ -6436,7 +6514,9 @@ Failure
 
 **PUT** `/api/v1/messages/{memory_id}:{message_id}`
 
-Update message status, enable or disable a message. Once a message is disabled, it will not be retrieved by agents.
+Update message status, enable or disable a message. Once a message is disabled, it will not be retrieved by agents. Disabling a `raw` message (`"status": false`) cascades `status = 0` to `memory_facts`, `memory_topics`, and `memory_transcript` rows linked by the same `source_id` (`observation`, `entity`, `link`, and legacy `source_id = 0` transcript rows are untouched). Re-enabling (`"status": true`) updates only the target row and does not reverse-cascade.
+
+Disabling a `raw` row (`"status": false`) while its raw write or fact extraction is unfinished (including retry waits) is rejected with HTTP 409 (`code: 409`). Re-enabling, non-raw rows, and completed, failed, consolidation, or other-source tasks are unaffected.
 
 #### Request
 
@@ -6498,6 +6578,11 @@ Failure
 **GET** `/api/v1/messages/search?query={query}&memory_id={memory_id}&similarity_threshold={similarity_threshold}&keywords_similarity_weight={keywords_similarity_weight}&top_n={top_n}`
 
 Searches and retrieves messages from memory based on the provided `query` and other configuration parameters.
+This is also the unified memory recall endpoint: it replaces the former `POST /api/v1/memories/{memory_id}/retrieve`. With a non-empty `query`, recall automatically follows each memory's configured policy; when `message_type` is omitted, a Facts-enabled memory searches its fact rows and observations, while a raw-only memory searches `raw` plus any transcript and topic rows enabled by its ingest switches.
+
+An empty or whitespace-only `query` browses rows by the supplied filters, ordered by `valid_at` descending, without checking embedding models or calling them. Without `message_type`, it excludes `memory_entity`, `link`, `memory_topics`, and `memory_transcript` rows, and Raw content is returned in full.
+
+For a non-empty query, Raw content defaults to `1200` characters per row; pass `raw_agent_chars=0` to return the stored text in full.
 
 #### Request
 
@@ -6510,15 +6595,27 @@ Searches and retrieves messages from memory based on the provided `query` and ot
 ##### Request example
 
 ```bash
-curl --location 'http://{address}/api/v1/messages/search?query=%22who%20are%20you%3F%22&memory_id=6c8983badede11f083f184ba59bc53c7&similarity_threshold=0.2&keywords_similarity_weight=0.7&top_n=10' \
+curl --location 'http://{address}/api/v1/messages/search?query=%22who%20are%20you%3F%22&memory_id=6c8983badede11f083f184ba59bc53c7&similarity_threshold=0.2&keywords_similarity_weight=0.7&top_n=20' \
+--header 'Authorization: Bearer <YOUR_API_KEY>'
+```
+
+With experimental overrides in bracketed query form:
+
+```bash
+curl --location --get 'http://{address}/api/v1/messages/search' \
+--data-urlencode 'memory_id=6c8983badede11f083f184ba59bc53c7' \
+--data-urlencode 'query=Where did the user travel?' \
+--data-urlencode 'top_n=60' \
+--data-urlencode 'overrides[fusion]=rrf' \
+--data-urlencode 'overrides[transcript_quota]=0' \
 --header 'Authorization: Bearer <YOUR_API_KEY>'
 ```
 
 ##### Query parameters
 
-- `query`: `string`, *Required*
+- `query`: `string`, *Optional*
 
-  The search term or natural language question used to find relevant messages.
+  The search term or natural language question used to find relevant messages. An empty or whitespace-only value performs condition browsing without embedding-model validation or calls.
 
 - `memory_id`: `string` or `list[string]`, *Required*
 
@@ -6538,35 +6635,59 @@ curl --location 'http://{address}/api/v1/messages/search?query=%22who%20are%20yo
 
 - `similarity_threshold`: `float`, *Optional*
 
-  The minimum cosine similarity score required for a message to be considered a match. A higher value  yields more precise but fewer results. Defaults to `0.2`.
+  Threshold used by the embedding match and the text query. Defaults to `0.2`.
 
-  - Range [0.0, 1.0]
+  - Range [0.0, 1.0]. Values outside the range, `NaN`, infinities, or non-numeric strings are rejected with code `101`.
 
 - `keywords_similarity_weight`: `float`, *Optional*
 
-  Controls the influence of keyword matching versus semantic (embedding-based) matching in the final relevance score. A value of 0.5 gives them equal weight. Defaults to `0.7`.
+  Keyword weight in the hybrid search. The embedding weight is `1 - keywords_similarity_weight`. Defaults to `0.7`.
 
-  - Range [0.0, 1.0]
+  - Range [0.0, 1.0]. Values outside the range, `NaN`, infinities, or non-numeric strings are rejected with code `101`.
 
 - `top_n`: `int`, *Optional*
 
-  The maximum number of most relevant messages to return. This limits the result set size for efficiency. Defaults to `5`.
+  The maximum number of messages to return. Defaults to `20`. This also matches the Python SDK default.
+
+  - Range `1`–`100`. Values outside the range or non-numeric values are rejected with code `101` and message `top_n must be between 1 and 100`.
 
 - `offset`: `int`, *Optional*
 
-  The number of matching messages to skip. Defaults to `0`.
+  The number of matching messages to skip. Defaults to `0`. Negative or non-integer values are rejected with code `101`.
 
 - `message_type`: `string` or `list[string]`, *Optional*
 
-  Restricts the result to certain message types. Rows are stored under the type they were extracted as, so the accepted values are `raw`, `memory_facts`, `memory_transcript`, `memory_topics` and `observation` (the consolidated rows). Omitting it returns every extracted type, so a raw-only search must pass `raw` (see [List Memory Facts](#list-memory-facts)). Raw rows are truncated to 1200 characters unless `raw_agent_chars` asks for a different bound; an explicit `0` returns the full text.
+  Restricts the result by stored message type. Supported canonical lowercase values are `raw`, `memory_facts`, `observation`, `memory_topics`, `memory_transcript`, `entity`, and `link`. Uppercase and unknown values are rejected with code `101`. Query strings accept repeated keys and comma-separated values. By default, the search excludes transcript, topic, entity, and link rows. Pass `raw` for a raw-only search.
 
 - `as_of`: `timestamp`, *Optional*
 
-  Returns only the messages that were true at that instant. A message is true when its `valid_at` is not later than `as_of` and its `invalid_at` is either empty or later than `as_of`. Accepts `YYYY-MM-DD HH:MM:SS` or RFC 3339.
+  Returns only the messages that were true at that instant. A message is true when its `valid_at` is not later than `as_of` and its `invalid_at` is either empty or later than `as_of`. Accepts RFC 3339 or `YYYY-MM-DD HH:MM:SS` in the server's local time. The same timestamp formats apply to `valid_at_from` and `valid_at_to`.
 
 - `valid_at_from` / `valid_at_to`: `timestamp`, *Optional*
 
   Restricts the result to messages whose validity started inside the window. Items without `valid_at` are excluded by `valid_at_to`.
+
+- `query_date`: `string`, *Optional*
+
+  An explicit question date for Temporal recall, supplied to [Answer Memory](#answer-memory) as the question date. Accepts `YYYY-MM-DD`, server-local `YYYY-MM-DD HH:MM:SS`, or RFC 3339. A relative period in the question restricts the Temporal arm to that window; explicit `valid_at_from`/`valid_at_to` take precedence. An omitted or unparseable value leaves retrieval unchanged.
+
+- `raw_agent_chars`: `int`, *Optional*
+
+  Maximum characters kept per row for `raw` messages when `query` is non-empty. Defaults to `1200`; `0` returns the full stored text. An empty query never trims Raw rows. Negative, non-integer, or empty values return HTTP `400` with code `101` and message `raw_agent_chars must be a non-negative integer`.
+
+- `overrides[<name>]`: `string`, *Optional*
+
+  Experimental settings in bracketed query form, for example `overrides[fusion]=rrf&overrides[transcript_quota]=0`. Explicit zero values are preserved. Unknown keys and invalid values return code `101`.
+
+  - `arms`, `boosts` select recall channels and ranking adjustments using comma-separated names.
+  - `fusion` selects `rrf` (default) or `weighted_sum`.
+  - `topic_quota`, `overview_quota`, `entity_quota`, `transcript_quota` take non-negative integers.
+  - `observation_quota` and `evidence_floor` take ratios from 0 to 1.
+  - `superseded_last` accepts `on` or `off`.
+
+  Supplemental channels are off (`0`) by default. `overview_quota > 0` enables session topic outlines with lazy raw lead excerpts for visible rows only and cannot be combined with `topic_quota > 0` (code `101`). Explicit `*_quota > 0` values that conflict with `message_type` return code `101` (`topic_quota`/`overview_quota` require `memory_topics`, `transcript_quota` requires `memory_transcript`, `entity_quota` requires `entity`); explicit `0` is allowed. Unknown override names are rejected with code `101` (`unknown override: <name>`).
+
+  Headers also accept `X-RAGFlow-Fact-Trace: <trace-id>` (*Optional*, writes a retrieval trace when `RAGFLOW_MEMORY_TRACE_DIR` is set, the ID matches `^[A-Za-z0-9_-]{1,100}$`, and recall runs on the four-arm RRF path).
 
 Success
 
@@ -6609,7 +6730,7 @@ Failure
 
 **GET** `/api/v1/memories/{memory_id}/consolidation`
 
-Report the observation consolidation state of a memory. Extraction stores rows; consolidation folds those rows into observations. The response also appears as `consolidation` in the list-messages response, next to `observations`.
+Report the observation consolidation state of a memory. Consolidation folds extracted rows into observations. The response also appears as `consolidation` in the list-messages response, next to `observations`.
 
 #### Request
 
@@ -6642,21 +6763,26 @@ Success
     "data": {
         "status": "idle",
         "consolidated_at": "2026-11-28 10:00:00",
-        "attempt_count": 1,
+        "attempt_count": 0,
+        "failed_rows": 0,
         "last_error": ""
     }
 }
 ```
 
-- `status`: `idle` (every stored row has been folded), `pending` (rows await a pass), `running` (a worker holds the memory), or `failed` (the last pass failed; the durable task retries it).
-- `consolidated_at`: when the last successful pass finished, or `null` before the first pass.
-- `last_error`: the last pass's error, when `status` is `failed`.
+| Field | Meaning |
+| --- | --- |
+| `status` | `idle` means there is no pass due. `waiting` means extraction is still in progress. `pending` indicates queued work. `running` indicates an active pass. `failed` indicates a failed pass awaiting retry. `exhausted` requires new facts or a manual retry. |
+| `consolidated_at` | Time of the last successful pass, or `null` before the first success. |
+| `attempt_count` | Attempts in the current sequence, including the first attempt. Both extraction and consolidation allow up to 10 attempts. A successful pass resets this count. |
+| `failed_rows` | Rows isolated after a malformed response persisted on a single-row retry. A pass can finish with isolated rows. |
+| `last_error` | The most recent pass error, including the reason automatic retries stopped. |
 
 ### Trigger memory consolidation
 
 **POST** `/api/v1/memories/{memory_id}/consolidate`
 
-Queue one consolidation pass for a memory. Extraction queues the same pass after it stores rows, so this is the manual entry point used when a pass failed or when the current rows should be folded immediately.
+Request a pass for the current rows or restart an exhausted pass. An existing task is reused. A successful response means the request is durable. If the queue notification fails, a background scan delivers it again.
 
 #### Request
 
@@ -6687,7 +6813,7 @@ The response has the same shape as Get memory consolidation, and reports the sta
 
 **POST** `/api/v1/memories/{memory_id}/consolidation/reset`
 
-Clears the consolidation failure marks from a memory's stored rows and queues a pass. A row a pass could not merge is skipped by every later pass until it is reset, so this is the exit from "this row cannot be merged"; it is also what the messages page's *Retry failed rows* action calls.
+Clear row-level failure marks and request a pass. The *Retry failed rows* action uses this endpoint. If scheduling fails after the marks are cleared, retry the request.
 
 #### Request
 
@@ -6714,109 +6840,6 @@ curl --location --request POST 'http://{address}/api/v1/memories/6c8983badede11f
 
 The response has the same shape as Get memory consolidation, and reports the state after the memory was queued again.
 
-### List Memory Facts
-
-**GET** `/api/v1/memories/{memory_id}/facts?limit={limit}&offset={offset}&query={query}`
-
-Lists or searches only the facts one memory has extracted. Raw conversations are excluded, so this is the entry point for recalling what a memory knows rather than what was said.
-
-#### Request
-
-- Method: GET
-- URL: `/api/v1/memories/{memory_id}/facts?limit={limit}&offset={offset}&query={query}`
-- Headers:
-  - `'Authorization: Bearer <YOUR_API_KEY>'`
-
-##### Request example
-
-```bash
-curl --location 'http://{address}/api/v1/memories/6c8983badede11f083f184ba59bc53c7/facts?limit=10&offset=0&query=where%20does%20the%20user%20live' \
---header 'Authorization: Bearer <YOUR_API_KEY>'
-```
-
-##### Query parameters
-
-- `memory_id`: `string`, *Required* (path)
-
-  The memory whose facts are listed.
-
-- `query`: `string`, *Optional*
-
-  A natural language question. When empty, facts are listed newest first by `valid_at`.
-
-- `message_type`: `string` or `list[string]`, *Optional*
-
-  Restricts the result to specific row types: `memory_facts`, `memory_transcript`, `memory_topics` and `observation`. Defaults to the memory's fact types (see [Retrieve Memory Facts](#retrieve-memory-facts)).
-
-- `limit`: `int`, *Optional*
-
-  Page size, `1`–`100`. Defaults to `10`.
-
-- `offset`: `int`, *Optional*
-
-  Number of facts to skip. Defaults to `0`.
-
-- `as_of` / `valid_at_from` / `valid_at_to`: `timestamp`, *Optional*
-
-  Temporal filters over the fact's `valid_at`/`invalid_at` window; same semantics as [Search Message](#search-message).
-
-- `similarity_threshold`, `keywords_similarity_weight`: *Optional*
-
-  Hybrid retrieval knobs, same meaning and defaults (`0.2`, `0.7`) as [Search Message](#search-message).
-
-#### Response
-
-Success
-
-```json
-{
-    "code": 0,
-    "data": [
-        {
-            "agent_id": "8db9c8eddfcc11f0b5da84ba59bc53c7",
-            "content": "The user lives in Berlin.",
-            "invalid_at": "",
-            "memory_id": "6c8983badede11f083f184ba59bc53c7",
-            "message_type": "semantic",
-            "source_id": "a1b2c3d4e5f6",
-            "status": true,
-            "valid_at": "2026-02-11 09:12:03",
-            "score": 0.83,
-            "retrieval": "semantic,bm25",
-            "context": "Planning a move to Berlin",
-            "fact_kind": "event"
-        }
-    ],
-    "message": "success"
-}
-```
-
-Optional fields appear only when the row carries them:
-
-- `score`: `float`. The fused relevance of this row for the question. Omitted when the request had no `query`.
-- `rerank_score`: `float`. The reranker's own score, present only when a reranker is configured on the memory and it judged this row.
-- `retrieval`: `string`. Comma-separated names of the recall arms that surfaced the row (`semantic`, `bm25`, `graph`, `temporal`).
-- `conflict_of`: `string`. The id of the row this one contradicts, when the memory paired two opposing statements.
-- `sources`: `list[object]`. Where the row was extracted from:
-
-  - `raw_message_id`: `string`. The message the evidence came from.
-  - `window_id`: `string`. The extraction window the row was produced in.
-  - `start_byte` / `end_byte`: `int`. The byte span of the evidence inside that window.
-  - `turn_numbers` / `evidence_turn_numbers`: `list[int]`. The turns the window and the evidence cover.
-  - `evidence`: `string`. The extractor's quoted evidence for the statement.
-- `extraction_description`: `string`. The extractor's own note on the statement.
-- `context`: `string`. The scope the memory was written under (for example the project a preference belongs to). This is the memory's description at write time, not the surrounding conversation.
-- `fact_kind`: `string`. `event`, `preference`, or another extractor kind; distinguishes "an event with no date" from "a preference".
-
-Failure
-
-```json
-{
-    "code": 400,
-    "message": "message_type 'facts' is not supported."
-}
-```
-
 ### Get Memory Status
 
 **GET** `/api/v1/memories/{memory_id}/status`
@@ -6829,77 +6852,78 @@ Reports whether a memory has finished ingesting, without returning its rows. Pol
 - URL: `/api/v1/memories/{memory_id}/status`
 - Headers:
   - `'Authorization: Bearer <YOUR_API_KEY>'`
+- Query parameter (optional):
+  - `task_id`: `string`. Raw task ID from `POST /api/v1/messages` (`data.tasks[].task_id`). Omit for the memory-wide status below; pass to track one raw write and its extraction child without counting document rows.
 
-##### Response
+With `task_id`, `GET /api/v1/memories/{memory_id}/status?task_id=69302f91c79f4c4bb950b888d02df325` returns the same envelope:
+
+```json
+{
+    "code": 0,
+    "data": {
+        "task_id": "69302f91c79f4c4bb950b888d02df325",
+        "source_id": 1024,
+        "state": "processing",
+        "raw": "completed",
+        "extract": "stored"
+    },
+    "message": "success"
+}
+```
+
+- `task_id` and `source_id`: the raw task ID and its raw message ID (integer `number`, matching other message/task payloads).
+- `raw` / `extract`: stored task states (`preparing`, `pending`, `extracted`, `stored`, `completed`, `failed`). `extract` is present only when the extraction task row exists.
+- `state`: `failed` if either task failed; otherwise `completed` only when `raw` is `completed` and no extract row exists or `extract` is `completed`; otherwise `processing` (including `stored` and retry waits). Derived from task rows, not current memory type config.
+- `error`: only present when `state` is `failed`, a generic stage message without task input or backend errors.
+
+Memory access is checked the same as the whole-memory endpoint. Empty, unknown, cross-memory, or direct extract child `task_id` values return HTTP 404 with `code: 404` and `"Memory task not found."`.
+
+#### Response
 
 ```json
 {
     "code": 0,
     "data": {
         "memory_id": "6c8983badede11f083f184ba59bc53c7",
-        "rows": {"facts": 1140, "transcript": 181, "topics": 63, "observations": 819},
+        "rows": {"raw": 60, "facts": 1140, "transcript": 181, "topics": 63, "observations": 819},
         "tasks": {"outstanding": 0},
-        "consolidation": {"status": "idle", "attempt_count": 3, "failed_rows": 0, "last_error": ""},
+        "consolidation": {"status": "idle", "attempt_count": 0, "failed_rows": 0, "last_error": "", "consolidated_at": "2026-11-28 10:00:00"},
         "settled": true
     },
     "message": "success"
 }
 ```
 
-- `rows`: `object`. Live row counts per family: extracted `facts`, the `transcript` channel, the `topics` channel, and merged `observations`.
-- `tasks.outstanding`: `int`. Extraction tasks that have not reached a terminal state.
-- `consolidation.status`: `string`. One of `idle`, `pending`, `running`, `waiting`, `exhausted`. `waiting` means a pass is parked because extraction still owns rows; `exhausted` means the pass failed often enough that it is no longer scheduled and needs `POST /memories/{memory_id}/consolidation` or new input.
-- `settled`: `bool`. The server's verdict: no outstanding task and no consolidation state above. Use this rather than recomputing the rule.
+- `rows`: `object`. Live row counts include enabled, unforgotten parent `raw` rows, extracted `facts`, the `transcript` channel, the `topics` channel, and merged `observations`.
+- `tasks.outstanding` counts unfinished extraction and consolidation tasks, including raw writes in progress and retries.
+- `consolidation.status` is one of `idle`, `pending`, `running`, `waiting`, `failed` or `exhausted`. Use `POST /api/v1/memories/{memory_id}/consolidate` to restart an exhausted pass. Use `POST /api/v1/memories/{memory_id}/consolidation/reset` to retry the isolated rows counted by `failed_rows`.
+- `settled` is true when no tasks are outstanding, consolidation is idle, and either derived output exists (excluding raw, transcript, and topic rows) or a task has completed for the configured mode (raw write for raw-only memories, extraction otherwise) (even if all completed source `raw` messages were later forgotten or disabled). A raw-only memory or a successful extraction with zero facts can settle. Check `rows.facts` for fact availability. An unused memory or a memory with only failed writes remains unsettled. Isolated rows alone do not prevent readiness. If required counters or state cannot be read, the endpoint returns an error.
 
-### Retrieve Memory Facts
+### Migrating from Retrieve Memory Facts
 
-**POST** `/api/v1/memories/{memory_id}/retrieve`
+`POST /api/v1/memories/{memory_id}/retrieve` has been removed. Use [Search Message](#search-message) instead. Existing scripts that call the old endpoint must be upgraded separately; the old request body maps as follows:
 
-The same recall as [List Memory Facts](#list-memory-facts), addressed as a request body. Prefer it when the query has structure (a list of row types, a validity window); `GET /facts` remains supported for simple calls.
+| Old POST body / path | GET `/api/v1/messages/search` |
+| --- | --- |
+| path `{memory_id}` | `memory_id={memory_id}` |
+| `query`, `limit`, `offset` | `query`, `top_n`, `offset` |
+| `types` | `message_type` (repeatable or comma-separated; canonical values only) |
+| `agent_id`, `session_id`, `user_id` | same query parameters |
+| `as_of`, `valid_at_from`, `valid_at_to`, `query_date` | same query parameters |
+| `similarity_threshold`, `keywords_similarity_weight` | same query parameters |
+| `raw_agent_chars` | `raw_agent_chars` (default `1200` for non-empty queries; `0` returns full text) |
+| `overrides` object, e.g. `{"fusion":"rrf","transcript_quota":6}` | bracketed parameters, e.g. `overrides[fusion]=rrf&overrides[transcript_quota]=6` |
+| `X-RAGFlow-Fact-Trace` header | same header |
 
-#### Request
-
-- Method: POST
-- URL: `/api/v1/memories/{memory_id}/retrieve`
-- Headers:
-  - `'Authorization: Bearer <YOUR_API_KEY>'`
-  - `'Content-Type: application/json'`
-
-##### Body
-
-```json
-{
-    "query": "where does the user live",
-    "limit": 20,
-    "offset": 0,
-    "types": ["memory_facts"],
-    "as_of": "2026-02-11T09:12:03+08:00",
-    "valid_at_from": "2026-01-01T00:00:00+08:00",
-    "valid_at_to": "2026-03-01T00:00:00+08:00",
-    "query_date": "2026-02-11T09:12:03+08:00",
-    "profile": "default",
-    "similarity_threshold": 0.2,
-    "keywords_similarity_weight": 0.7
-}
-```
-
-- `query`: `string`, *Optional*. A natural-language question. Empty lists facts newest first.
-- `limit`: `int`, *Optional*. Page size, default `20`. Values above `100` are clamped to `100` and never fail the request.
-- `offset`: `int`, *Optional*. Rows to skip. Default `0`.
-- `types`: `list[string]`, *Optional*. Row types to return: `memory_facts`, `memory_transcript`, `memory_topics`, `observation`. Defaults to the memory's fact types.
-- `as_of`, `valid_at_from`, `valid_at_to`, `query_date`: `timestamp` with a zone (`2026-02-11T09:12:03+08:00`), *Optional*. Temporal filters, same semantics as [List Memory Facts](#list-memory-facts). A value without a zone is read as UTC.
-- `profile`: `string`, *Optional*. A server-side retrieval preset. Selecting a name is the supported way to change retrieval behaviour.
-- `similarity_threshold`, `keywords_similarity_weight`: `float`, *Optional*. Hybrid retrieval knobs, defaults `0.2` and `0.7`.
-
-The response is the same row shape as [List Memory Facts](#list-memory-facts).
-
-> **Internal endpoint.** `POST /api/v1/internal/memories/{memory_id}/retrieve` accepts the same body plus an `overrides` object (`arms`, `boosts`, `fusion`, `pool`, `topic_quota`, `entity_quota`, `raw_quota`, `observation_quota`, `evidence_floor`, `superseded_last`). These are experiment controls, not API: their names, defaults and effects can change without notice, and a public request that names one is rejected with code `101`.
+`raw_quota` was renamed to `transcript_quota`; the old name is not accepted. When `types` is omitted, recall still follows the memory's configured policy, and combining raw-only and Facts-enabled memories performs a single unified recall (with a shared reranker when all accessible memories configure the same valid Reranker reference, otherwise a common-base-type fallback with reranking disabled).
 
 ### Answer Memory
 
 **POST** `/api/v1/memories/{memory_id}/answer`
 
-Answers one question from one memory. Recall is the same four-arm path [List Memory Facts](#list-memory-facts) uses (semantic, BM25, graph, temporal), followed by the memory's reranker; the rows are then cut to a token budget and a chat model answers from those rows alone. When nothing is recalled the endpoint says so instead of letting the model fill the gap from its own knowledge, and `context_truncated` separates "the memory does not record it" from "the budget left it out".
+Answers one question from one memory using the same recall and reranking as [Search Message](#search-message). The context presents facts first, then observations, then other rows, preserving recall order within each group. The memory's description, when present, is included in the system prompt.
+
+The context skips oversized rows so shorter ones can fit. When every whole row exceeds the budget, the endpoint includes a numbered fragment of the highest-priority row. When recall finds no usable rows, the endpoint skips the chat call and returns a Chinese message for a question containing Han characters, or an English message otherwise.
 
 #### Request
 
@@ -6934,15 +6958,35 @@ curl --location --request POST 'http://{address}/api/v1/memories/6c8983badede11f
 
 - `top_n`: `int`, *Optional*
 
-  How many recalled rows to consider, `1`–`50`. Defaults to `8`.
+  How many recalled rows to consider. Defaults to `8`; values above `100` are clamped to `100` and values `<= 0` fall back to the default.
 
 - `max_tokens`: `int`, *Optional*
 
-  Context budget handed to the answer model. Rows are taken in ranked order until the budget is spent. Defaults to `4096`.
+  Input budget for the rendered memory rows, measured in `cl100k_base` tokens. Omitted and non-positive values default to `4096`. Positive requests between `1` and `7` return code `101`. The server caps both default and explicit values at the limit set by `RAGFLOW_MEMORY_ANSWER_MAX_CONTEXT_TOKENS` (default `16384`). The deployment limit must be an integer of at least `8`, enough for a numbered UTF-8 fragment.
+
+- `raw_agent_chars`: `int`, *Optional*
+
+  Maximum characters kept per reply when rendering a `raw` row. Defaults to `500`. The endpoint applies this limit during answer rendering, and can shorten an oversized raw row as a whole. Use `0` to keep the stored text subject to the context token budget. Negative and non-integer values, including `null`, return HTTP 400 with code `101`.
+
+- `include_source_snippets`: `bool`, *Optional*
+
+  Defaults to `false`. When enabled, selected facts can include a source excerpt of up to 600 characters. The server reuses stored evidence when available and otherwise looks up at most eight distinct raw messages. It skips forgotten, disabled, and out-of-scope raw messages, and applies the explicit validity filters to lookups. Unavailable sources are skipped. An excerpt appears in the prompt and its matching reference when it fits the same `max_tokens` budget.
+
+- `agent_id`, `session_id`, `user_id`: `string`, *Optional*
+
+  Restrict recall to rows associated with the given agent, session, and user.
+
+- `as_of`, `valid_at_from`, `valid_at_to`: `timestamp`, *Optional*
+
+  Filter rows as described in [Search Message](#search-message). Accepts RFC 3339 or `YYYY-MM-DD HH:MM:SS` in the server's local time. Invalid values return code `101`.
+
+- `types`: `list[string]`, *Optional*
+
+  A whitelist for every recalled row. When omitted, recall uses the same automatic default scope as [Search Message](#search-message). Uses the same canonical types and validation as [Search Message](#search-message). Invalid values return code `101`.
 
 - `query_date`: `string`, *Optional*
 
-  Anchors relative dates in the question ("last March") and the temporal arm to a date instead of today.
+  Date supplied to the answer model as the question date. The prompt defaults to the server's current date. An explicitly supplied `query_date` also anchors Temporal recall as described in [Search Message](#search-message).
 
 - `llm_id`: `string`, *Optional*
 
@@ -6965,7 +7009,7 @@ Success
             {
                 "message_id": "a1b2c3d4e5f6",
                 "source_id": "9f8e7d6c5b4a",
-                "message_type": "semantic",
+                "message_type": "memory_facts",
                 "text": "The user lives in Berlin.",
                 "valid_at": "2026-02-11 09:12:03",
                 "score": 0.83,
@@ -6985,15 +7029,15 @@ Success
 ```
 
 - `answer`: the grounded answer.
-- `based_on`: the rows the context was built from, in the order the model saw them; `rerank_score` is present only when the reranker scored the row.
-- `context_truncated`: `true` when rows were left out for the budget.
+- `based_on` contains the rows sent to the model in the order shown by `[1]`, `[2]`, and subsequent labels. `rerank_score` appears when the reranker scored the row. `source_snippet` contains the exact excerpt shown on that fact's `Source excerpt:` line when one was included.
+- `context_truncated` is `true` when the context budget omits or shortens a row or omits an available excerpt.
 - `usage`: the answer model's token usage, when the provider reports it.
 
 ### Get Recent Messages
 
 **GET** `/api/v1/messages?memory_id={memory_id}&agent_id={agent_id}&session_id={session_id}&limit={limit}`
 
-Retrieves the most recent messages from specified memories. Typically, accepts a `limit` parameter to control the number of messages returned.
+Retrieves the most recent messages from specified memories. Typically, accepts a `limit` parameter to control the number of messages returned. Disabled (`status = 0`), forgotten (`forget_at` set), and derived rows (`memory_topics`, `memory_transcript`, `entity`, `link`) are excluded.
 
 #### Request
 
@@ -7026,7 +7070,7 @@ curl --location 'http://{address}/api/v1/messages?memory_id=6c8983badede11f083f1
 
 - `limit`: `int`, *Optional*
 
-  Control the number of messages returned. Defaults to `10`.
+  Control the number of messages returned. Defaults to `10`. Range `1`–`100`; values outside the range or non-numeric values are rejected with code `101`.
 
 #### Response
 
@@ -7946,7 +7990,7 @@ or
 
 **POST** `/api/v1/files/link-to-datasets`
 
-Converts files to documents and links them to specified datasets.
+Converts files to documents and links them to specified datasets. The request waits for conversion to finish; cancellation or a later failure can leave earlier document removals committed. Retrying a partially completed request is supported.
 
 :::caution REMOVED ALIAS
 `POST /api/v1/file/convert` is not available in 1.0. Use this endpoint instead.
@@ -7982,6 +8026,9 @@ curl --request POST \
   The IDs of the files to convert. If a folder ID is provided, all files within that folder will be converted.
 - `"kb_ids"`: `list[string]`, *Required*
   The IDs of the target datasets.
+  With the default `mode=replace`, omitted `remove_kb_ids` replaces the existing links with this set; an empty list unlinks all datasets. Use `?mode=add` to keep existing links.
+- `"remove_kb_ids"`: `list[string]`, *Optional*
+  In replace mode, explicitly lists datasets to unlink instead of deriving removals from `kb_ids`. An explicit empty list removes nothing. Datasets cannot appear in both lists; add mode rejects nonempty removals. The caller must have permission to delete content from every affected existing document before any conversion begins.
 
 #### Response
 
