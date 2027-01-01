@@ -16,6 +16,7 @@
  *  limitations under the License.
  */
 
+import { runInNewContext } from 'node:vm';
 import { SharedFrom } from '@/constants/chat';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -103,7 +104,7 @@ describe('EmbedDialog widget settings persistence', () => {
       body: { appendChild: jest.fn() },
     };
 
-    new Function('window', 'document', script!)(mockWindow, mockDocument);
+    runInNewContext(script!, { window: mockWindow, document: mockDocument });
 
     expect(messageHandler).toBeDefined();
     messageHandler!({
