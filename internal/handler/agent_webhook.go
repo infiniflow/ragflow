@@ -158,7 +158,13 @@ func (h *AgentHandler) Webhook(c *gin.Context) {
 
 	// 2. Reject DataFlow. DataFlow canvases are ingestion pipelines, not
 	// interactive agents, and must not be triggered by an external webhook.
-	if cv.CanvasCategory == "dataflow_canvas" {
+	// The decision reads the component set, not the category column alone.
+	// canvas_category is caller supplied (POST /agents takes it from the request
+	// body and DSL imports carry whatever the file said), so a pipeline canvas
+	// saved without the label nevertheless must be refused here. Resolving
+	// through the runtime registry also covers a newly added ingestion
+	// component without editing a name list here.
+	if service.IsIngestionCanvas(cv) {
 		common.RespondError(c, common.CodeDataError, "Dataflow can not be triggered by webhook.")
 		return
 	}
