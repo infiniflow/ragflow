@@ -238,4 +238,45 @@ describe('useAddNode', () => {
       targetHandle: NodeHandleId.End,
     });
   });
+
+  it('adds TableChunker as a chunkerNode with default table chunker form values', () => {
+    const parserNode = {
+      id: 'Parser:0',
+      type: 'parserNode',
+      position: { x: 0, y: 0 },
+      data: { label: Operator.Parser, name: 'Parser', form: {} },
+    };
+    useGraphStore.setState({ nodes: [parserNode], edges: [] });
+
+    const { result } = renderHook(() => useAddNode());
+
+    let tableNodeId: string | undefined;
+    act(() => {
+      tableNodeId = result.current.addCanvasNode(Operator.TableChunker, {
+        nodeId: 'Parser:0',
+        id: NodeHandleId.Start,
+        position: Position.Right,
+        isFromConnectionDrag: false,
+      })();
+    });
+
+    const { nodes, edges } = useGraphStore.getState();
+    const tableNode = nodes.find((x) => x.id === tableNodeId);
+    expect(tableNode).toBeDefined();
+    expect(tableNode!.type).toBe('chunkerNode');
+    expect(tableNode!.data).toMatchObject({
+      label: Operator.TableChunker,
+      form: {
+        rows_per_chunk: 1,
+        include_header: true,
+      },
+    });
+    expect(edges).toHaveLength(1);
+    expect(edges[0]).toMatchObject({
+      source: 'Parser:0',
+      target: tableNodeId,
+      sourceHandle: NodeHandleId.Start,
+      targetHandle: NodeHandleId.End,
+    });
+  });
 });

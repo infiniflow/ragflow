@@ -31,6 +31,7 @@ import OperatorIcon from '@/components/operator-icon';
 import { Operator } from '@/constants/agent';
 import {
   ChunkTextMode,
+  isChunkerTimelineNodeType,
   PipelineResultSearchParams,
   TimelineNodeType,
 } from './constant';
@@ -202,10 +203,7 @@ export const useTimelineDataFlow = (data: IPipelineFileLogDetail) => {
           tempType = TimelineNodeType.parser;
         } else if (name === TimelineNodeType.tokenizer) {
           tempType = TimelineNodeType.tokenizer;
-        } else if (
-          name === TimelineNodeType.tokenChunker ||
-          name === TimelineNodeType.titleChunker
-        ) {
+        } else if (isChunkerTimelineNodeType(name)) {
           tempType = name;
         }
         const operatorName = upperFirst(name) as keyof typeof Operator;

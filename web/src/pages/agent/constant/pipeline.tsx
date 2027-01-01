@@ -365,11 +365,15 @@ export const NoDebugOperatorsList = [Operator.File, Operator.MemoryMessage];
 
 // Chunker operators available on the Go pipeline canvas. GeneralChunker is a
 // legacy Python operator and is deliberately excluded.
-export const ChunkerOperators = [Operator.TokenChunker, Operator.TitleChunker];
+export const ChunkerOperators = [
+  Operator.TokenChunker,
+  Operator.TitleChunker,
+  Operator.TableChunker,
+];
 
-// Pipeline operators limited to a single instance per canvas. Title/Token
-// chunkers are separate entries here (each blocks its own duplication) but
-// also share one slot: see the chunker group rule in buildPipelineNextOperators.
+// Pipeline operators limited to a single instance per canvas. Canvas chunkers
+// are separate entries here (each blocks its own duplication) but also share
+// one slot: see the chunker group rule in buildPipelineNextOperators.
 export const SingleOperators = [
   Operator.Tokenizer,
   Operator.Compiler,
@@ -378,5 +382,6 @@ export const SingleOperators = [
   Operator.GeneralChunker,
   Operator.TokenChunker,
   Operator.TitleChunker,
+  Operator.TableChunker,
   Operator.Parser,
 ];

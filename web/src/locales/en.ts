@@ -5350,8 +5350,9 @@ This process aggregates variables from multiple branches into a single variable 
         'A chunking method for manual-style documents such as product manuals and user guides, with structure-aware splitting that preserves relevant context.',
       oneChunkerDescription: 'Keep the document in one chunk.',
       qAChunkerDescription: 'Create a chunk for each question and answer.',
+      tableChunker: 'Table Chunker',
       tableChunkerDescription:
-        'No additional configuration is required for this chunker.',
+        'Split tables into chunks by data rows, with configurable rows per chunk and optional header and caption repetition.',
       pageChunkerDescription:
         'Keep the page or slide boundaries provided by the parser.',
       extractor: 'Extractor',

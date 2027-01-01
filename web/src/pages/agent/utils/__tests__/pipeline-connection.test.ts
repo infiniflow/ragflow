@@ -56,6 +56,7 @@ describe('buildPipelineNextOperators', () => {
     expect(operators).not.toContain(Operator.Extractor);
     expect(operators).not.toContain(Operator.TokenChunker);
     expect(operators).not.toContain(Operator.TitleChunker);
+    expect(operators).not.toContain(Operator.TableChunker);
   });
 });
 

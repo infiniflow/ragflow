@@ -34,7 +34,7 @@ import { useGetKnowledgeSearchParams } from '@/hooks/route-hook';
 import { IKnowledgeFile } from '@/interfaces/database/dataset';
 import { LucideArrowBigLeft } from 'lucide-react';
 import TimelineDataFlow from './components/time-line';
-import { TimelineNodeType } from './constant';
+import { isChunkerTimelineNodeType, TimelineNodeType } from './constant';
 import styles from './index.module.less';
 import { IDslComponent, IPipelineFileLogDetail } from './interface';
 import ParserContainer from './parser';
@@ -139,8 +139,7 @@ export function PipelineResultView({
             )} */}
             {/* {currentTimeNode?.type === TimelineNodeType.parser && ( */}
             {(currentTimeNode?.type === TimelineNodeType.parser ||
-              currentTimeNode?.type === TimelineNodeType.tokenChunker ||
-              currentTimeNode?.type === TimelineNodeType.titleChunker ||
+              isChunkerTimelineNodeType(currentTimeNode?.type) ||
               currentTimeNode?.type === TimelineNodeType.contextGenerator) && (
               <ParserContainer
                 isReadonly={isReadOnly}

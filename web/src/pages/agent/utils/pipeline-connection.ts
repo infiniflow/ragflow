@@ -35,6 +35,12 @@ export interface PipelineNextOperators {
   operators: Operator[];
 }
 
+const chunkerNextOperators: Operator[] = [
+  Operator.Extractor,
+  Operator.Compiler,
+  Operator.Tokenizer,
+];
+
 const pipelineNextOperators: Partial<Record<Operator, Operator[]>> = {
   // Two families share one canvas: a document pipeline starts at a stored
   // document (File), a memory pipeline starts at Begin, whose input is the
@@ -45,16 +51,9 @@ const pipelineNextOperators: Partial<Record<Operator, Operator[]>> = {
   [Operator.File]: [Operator.Parser],
   [Operator.MemoryMessage]: [Operator.Compiler],
   [Operator.Parser]: ChunkerOperators,
-  [Operator.TokenChunker]: [
-    Operator.Extractor,
-    Operator.Compiler,
-    Operator.Tokenizer,
-  ],
-  [Operator.TitleChunker]: [
-    Operator.Extractor,
-    Operator.Compiler,
-    Operator.Tokenizer,
-  ],
+  [Operator.TokenChunker]: chunkerNextOperators,
+  [Operator.TitleChunker]: chunkerNextOperators,
+  [Operator.TableChunker]: chunkerNextOperators,
   [Operator.Extractor]: [Operator.Compiler, Operator.Tokenizer],
   [Operator.Compiler]: [Operator.Tokenizer],
 };

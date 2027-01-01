@@ -25,9 +25,22 @@ export enum TimelineNodeType {
   contextGenerator = 'extractor',
   titleChunker = 'titleChunker',
   tokenChunker = 'tokenChunker',
+  tableChunker = 'tableChunker',
   tokenizer = 'tokenizer',
   compiler = 'compiler',
   end = 'end',
+}
+
+export const ChunkerTimelineNodeTypes: readonly TimelineNodeType[] = [
+  TimelineNodeType.tokenChunker,
+  TimelineNodeType.titleChunker,
+  TimelineNodeType.tableChunker,
+];
+
+export function isChunkerTimelineNodeType(
+  type?: string,
+): type is TimelineNodeType {
+  return ChunkerTimelineNodeTypes.includes(type as TimelineNodeType);
 }
 
 export enum PipelineResultSearchParams {
