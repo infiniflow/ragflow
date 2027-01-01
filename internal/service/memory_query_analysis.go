@@ -27,6 +27,7 @@ package service
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -296,10 +297,13 @@ func memoryQuestionWindow(question string, validity memoryValidityFilter) (memor
 		}
 	}
 	for _, match := range memoryMonthYear.FindAllStringSubmatch(question, -1) {
-		value := memoryCapitalizeMonth(match[1]) + " " + match[2]
-		if start, err := time.ParseInLocation("January 2006", value, time.Local); err == nil {
-			record(start, memoryPeriodEnd(start, "January 2006"))
+		month, ok := memoryMonthFromName(strings.ToLower(match[1]))
+		if !ok {
+			continue
 		}
+		year, _ := strconv.Atoi(match[2])
+		start := time.Date(year, month, 1, 0, 0, 0, 0, time.Local)
+		record(start, memoryPeriodEnd(start, "2006-01"))
 	}
 	if !hasFrom && !hasTo {
 		for _, match := range memoryBareYear.FindAllStringSubmatch(question, -1) {
@@ -451,20 +455,9 @@ func memoryPeriodEnd(start time.Time, layout string) time.Time {
 		return time.Date(start.Year(), time.December, 31, 23, 59, 59, 0, start.Location())
 	case "2006-01":
 		return start.AddDate(0, 1, 0).Add(-time.Second)
-	case "January 2006":
-		return start.AddDate(0, 1, 0).Add(-time.Second)
 	default:
 		return start.AddDate(0, 0, 1).Add(-time.Second)
 	}
-}
-
-// memoryCapitalizeMonth turns "march" into "March" so time.Parse accepts it.
-func memoryCapitalizeMonth(value string) string {
-	value = strings.ToLower(strings.TrimSpace(value))
-	if value == "" {
-		return value
-	}
-	return strings.ToUpper(value[:1]) + value[1:]
 }
 
 // padMemoryMonth makes "3" parse as "03" so one regexp can serve both.
