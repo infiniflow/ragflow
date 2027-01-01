@@ -25,6 +25,7 @@ import (
 	"image/png"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -39,6 +40,11 @@ const (
 	lingeeOCRVerifyTimeout          = 60 * time.Second
 	lingeeOCRVerifyMaxBytes   int64 = 4 << 20
 	lingeeOCRDefaultAPIKey          = "dummy"
+	// lingeeOXRInvalidParamCode is the validation-error code in the pinned
+	// OXR /v1/parse/sync contract (SoMarkAI/OXR b2ee4ac). OXR reports document
+	// decode failures and upstream processing failures alike as code 1137,
+	// so 1137 stays retryable.
+	lingeeOXRInvalidParamCode = 1133
 )
 
 // LingeeOCRModel drives the self-hosted Lingee-OCR model served by the
@@ -132,13 +138,13 @@ func (m *LingeeOCRModel) parseEndpoint(apiConfig *APIConfig) (string, error) {
 	return joinURL(baseURL, suffix), nil
 }
 
-func lingeeOCRAPIKey(apiConfig *APIConfig) string {
+func lingeeOCRAPIKey(apiConfig *APIConfig) (key string, configured bool) {
 	if apiConfig != nil && apiConfig.ApiKey != nil {
-		if key := strings.TrimSpace(*apiConfig.ApiKey); key != "" {
-			return key
+		if key = strings.TrimSpace(*apiConfig.ApiKey); key != "" {
+			return key, key != lingeeOCRDefaultAPIKey
 		}
 	}
-	return lingeeOCRDefaultAPIKey
+	return lingeeOCRDefaultAPIKey, false
 }
 
 type lingeeOCRResponse struct {
@@ -162,6 +168,13 @@ func (m *LingeeOCRModel) parse(ctx context.Context, content []byte, apiConfig *A
 	if err != nil {
 		return "", nil, err
 	}
+	apiKey, configuredKey := lingeeOCRAPIKey(apiConfig)
+	if configuredKey {
+		parsed, parseErr := url.Parse(endpoint)
+		if parseErr != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Hostname() == "" {
+			return "", nil, fmt.Errorf("Lingee-OCR requires HTTPS when an API key is configured; use a TLS proxy for credentialed HTTP deployments")
+		}
+	}
 
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
@@ -172,7 +185,7 @@ func (m *LingeeOCRModel) parse(ctx context.Context, content []byte, apiConfig *A
 	if _, err = part.Write(content); err != nil {
 		return "", nil, fmt.Errorf("Lingee-OCR write file: %w", err)
 	}
-	if err = writer.WriteField("api_key", lingeeOCRAPIKey(apiConfig)); err != nil {
+	if err = writer.WriteField("api_key", apiKey); err != nil {
 		return "", nil, fmt.Errorf("Lingee-OCR write api_key: %w", err)
 	}
 	if err = writer.WriteField("output_formats", "markdown"); err != nil {
@@ -216,7 +229,11 @@ func (m *LingeeOCRModel) parse(ctx context.Context, content []byte, apiConfig *A
 		if message == "" {
 			message = "request failed"
 		}
-		return "", nil, fmt.Errorf("Lingee-OCR error code %d: %s", payload.Code, message)
+		err := fmt.Errorf("Lingee-OCR error code %d: %s", payload.Code, message)
+		if payload.Code == lingeeOXRInvalidParamCode {
+			return "", nil, &localInputError{err}
+		}
+		return "", nil, err
 	}
 	if payload.Data == nil {
 		return "", nil, fmt.Errorf("Lingee-OCR returned no data")

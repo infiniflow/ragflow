@@ -37,7 +37,7 @@ func TestVerifyProviderModelWithLingeeOCR(t *testing.T) {
 	t.Setenv(common.EnvAllowAnyHost, "true")
 	const alias = "Lingee-OCR"
 	var keys []string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/parse/sync" {
 			t.Errorf("request = %s %s, want POST /v1/parse/sync", r.Method, r.URL.Path)
 		}
@@ -52,6 +52,10 @@ func TestVerifyProviderModelWithLingeeOCR(t *testing.T) {
 		_, _ = io.WriteString(w, lingeeTestSuccess)
 	}))
 	defer server.Close()
+	client := common.GetSchemeSafeLongCallHTTPClient()
+	previousTransport := client.Transport
+	client.Transport = server.Client().Transport
+	t.Cleanup(func() { client.Transport = previousTransport })
 
 	driver, err := modelModule.NewModelFactory().CreateModelDriver("Lingee-OCR", nil, modelModule.URLSuffix{OCR: "parse/sync"})
 	if err != nil {

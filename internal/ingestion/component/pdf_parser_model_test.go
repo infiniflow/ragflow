@@ -50,13 +50,23 @@ type pdfParserRequest struct {
 	Features      string
 }
 
+// trustLingeeOCRTestServer makes the shared long-call client trust the
+// temporary TLS certificate of a Lingee-OCR fixture server.
+func trustLingeeOCRTestServer(t *testing.T, server *httptest.Server) {
+	t.Helper()
+	client := common.GetSchemeSafeLongCallHTTPClient()
+	previous := client.Transport
+	client.Transport = server.Client().Transport
+	t.Cleanup(func() { client.Transport = previous })
+}
+
 // tenantPDFParserFixture uses real DAO records and local parser HTTP protocols,
 // with a separate decoy instance that must never be selected.
 func tenantPDFParserFixture(t *testing.T, provider string) (*gorm.DB, string, chan pdfParserRequest) {
 	t.Helper()
 	withSSRFBypass(t)
 	requests := make(chan pdfParserRequest, 8)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.Header.Get("Content-Type"), "multipart") {
 			if err := r.ParseMultipartForm(1 << 20); err != nil {
 				t.Errorf("multipart: %v", err)
@@ -84,7 +94,14 @@ func tenantPDFParserFixture(t *testing.T, provider string) (*gorm.DB, string, ch
 			t.Errorf("unexpected parser route %s", r.URL.Path)
 			http.Error(w, "unexpected fixture route", http.StatusNotFound)
 		}
-	}))
+	})
+	var server *httptest.Server
+	if provider == "Lingee-OCR" {
+		server = httptest.NewTLSServer(handler)
+		trustLingeeOCRTestServer(t, server)
+	} else {
+		server = httptest.NewServer(handler)
+	}
 	t.Cleanup(server.Close)
 	decoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("another instance was selected: %s", r.URL.Path)

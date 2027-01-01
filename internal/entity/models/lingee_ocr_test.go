@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -128,6 +129,104 @@ func TestLingeeOCRImageParsesUpstreamContract(t *testing.T) {
 	}
 	if result == nil || result.Text == nil || *result.Text != "# Invoice\n\nbody" || len(result.Pages) != 0 {
 		t.Fatalf("unexpected image result: %+v", result)
+	}
+}
+
+func TestLingeeOCRRequiresHTTPSForConfiguredKey(t *testing.T) {
+	withSSRFBypass(t)
+	image := paddleOCRProbePNG()
+	model := "Lingee-OCR"
+	key := "lingee-secret"
+
+	t.Run("configured key over HTTP sends nothing", func(t *testing.T) {
+		var hits atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			_, _ = io.WriteString(w, lingeeSuccessResponse("should not be reached"))
+		}))
+		defer server.Close()
+		driver := NewLingeeOCRModel(map[string]string{"default": server.URL}, URLSuffix{OCR: "parse/sync"})
+		config := &APIConfig{ApiKey: &key}
+		if _, err := driver.OCRFile(t.Context(), &model, image, nil, config, nil, nil); err == nil || !strings.Contains(err.Error(), "HTTPS") {
+			t.Fatalf("OCRFile error = %v, want HTTPS requirement", err)
+		}
+		if err := driver.VerifyOCRConnection(t.Context(), config); err == nil || !strings.Contains(err.Error(), "HTTPS") {
+			t.Fatalf("VerifyOCRConnection error = %v, want HTTPS requirement", err)
+		}
+		if hits.Load() != 0 {
+			t.Fatalf("rejected HTTP requests reached server: %d", hits.Load())
+		}
+	})
+
+	t.Run("keyless HTTP remains available", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if got := r.FormValue("api_key"); got != "dummy" {
+				t.Errorf("api_key = %q, want dummy placeholder", got)
+			}
+			_, _ = io.WriteString(w, lingeeSuccessResponse("keyless"))
+		}))
+		defer server.Close()
+		driver := NewLingeeOCRModel(map[string]string{"default": server.URL}, URLSuffix{OCR: "parse/sync"})
+		for _, configured := range []string{"", "   ", "dummy", " dummy "} {
+			config := &APIConfig{ApiKey: &configured}
+			if _, err := driver.OCRFile(t.Context(), &model, image, nil, config, nil, nil); err != nil {
+				t.Fatalf("keyless APIKey %q over HTTP: %v", configured, err)
+			}
+		}
+		if _, err := driver.OCRFile(t.Context(), &model, image, nil, &APIConfig{}, nil, nil); err != nil {
+			t.Fatalf("keyless HTTP: %v", err)
+		}
+	})
+
+	t.Run("configured key over HTTPS is accepted", func(t *testing.T) {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if got := r.FormValue("api_key"); got != key {
+				t.Errorf("api_key = %q, want configured key", got)
+			}
+			_, _ = io.WriteString(w, lingeeSuccessResponse("secure"))
+		}))
+		defer server.Close()
+		driver := NewLingeeOCRModel(map[string]string{"default": server.URL}, URLSuffix{OCR: "parse/sync"})
+		driver.baseModel.httpClient.Transport = server.Client().Transport
+		result, err := driver.OCRFile(t.Context(), &model, image, nil, &APIConfig{ApiKey: &key}, nil, nil)
+		if err != nil || result == nil || result.Text == nil || *result.Text != "secure" {
+			t.Fatalf("HTTPS with key: result=%+v err=%v", result, err)
+		}
+	})
+}
+
+func TestLingeeOCRErrorCodeClassification(t *testing.T) {
+	withSSRFBypass(t)
+	image := paddleOCRProbePNG()
+	model := "Lingee-OCR"
+	for _, tc := range []struct {
+		name     string
+		code     int
+		rejected bool
+	}{
+		{name: "invalid parameter rejection", code: 1133, rejected: true},
+		{name: "document parse failure remains retryable", code: 1137, rejected: false},
+		{name: "rate limit remains retryable", code: 1101, rejected: false},
+		{name: "concurrency limit remains retryable", code: 1124, rejected: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = fmt.Fprintf(w, `{"code":%d,"message":"fixture failure","data":null}`, tc.code)
+			}))
+			defer server.Close()
+			driver := NewLingeeOCRModel(map[string]string{"default": server.URL}, URLSuffix{OCR: "parse/sync"})
+			_, err := driver.OCRFile(t.Context(), &model, image, nil, &APIConfig{}, nil, nil)
+			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("code %d", tc.code)) {
+				t.Fatalf("error = %v, want code %d", err, tc.code)
+			}
+			var inputErr *localInputError
+			if got := errors.As(err, &inputErr); got != tc.rejected {
+				t.Fatalf("localInputError = %v, want %v", got, tc.rejected)
+			}
+			if got := IsRequestRejected(err); got != tc.rejected {
+				t.Fatalf("IsRequestRejected = %v, want %v", got, tc.rejected)
+			}
+		})
 	}
 }
 

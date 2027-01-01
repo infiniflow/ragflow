@@ -31,34 +31,42 @@ import (
 )
 
 func makeTestPDF(pages int) []byte {
+	pageSizes := make([][2]int, pages)
+	for i := range pageSizes {
+		pageSizes[i] = [2]int{612, 792}
+	}
+	return makeTestPDFWithPageSizes(pageSizes)
+}
+
+func makeTestPDFWithPageSizes(pageSizes [][2]int) []byte {
 	var buf []byte
 	buf = append(buf, []byte("%PDF-1.4\n")...)
 
-	offsets := make([]int, 3+pages)
+	offsets := make([]int, 3+len(pageSizes))
 
 	offsets[1] = len(buf)
 	buf = append(buf, []byte("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")...)
 
 	kids := ""
-	for i := 0; i < pages; i++ {
+	for i := range pageSizes {
 		kids += fmt.Sprintf("%d 0 R ", 3+i)
 	}
 
 	offsets[2] = len(buf)
-	buf = append(buf, []byte(fmt.Sprintf("2 0 obj\n<< /Type /Pages /Kids [%s] /Count %d >>\nendobj\n", kids, pages))...)
+	buf = append(buf, []byte(fmt.Sprintf("2 0 obj\n<< /Type /Pages /Kids [%s] /Count %d >>\nendobj\n", kids, len(pageSizes)))...)
 
-	for i := 0; i < pages; i++ {
+	for i, size := range pageSizes {
 		offsets[3+i] = len(buf)
-		buf = append(buf, []byte(fmt.Sprintf("%d 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n", 3+i))...)
+		buf = append(buf, []byte(fmt.Sprintf("%d 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] >>\nendobj\n", 3+i, size[0], size[1]))...)
 	}
 
 	xrefStart := len(buf)
-	buf = append(buf, []byte(fmt.Sprintf("xref\n0 %d\n", 3+pages))...)
+	buf = append(buf, []byte(fmt.Sprintf("xref\n0 %d\n", 3+len(pageSizes)))...)
 	buf = append(buf, []byte("0000000000 65535 f \n")...)
-	for i := 1; i < 3+pages; i++ {
+	for i := 1; i < 3+len(pageSizes); i++ {
 		buf = append(buf, []byte(fmt.Sprintf("%010d 00000 n \n", offsets[i]))...)
 	}
-	buf = append(buf, []byte(fmt.Sprintf("trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", 3+pages, xrefStart))...)
+	buf = append(buf, []byte(fmt.Sprintf("trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", 3+len(pageSizes), xrefStart))...)
 	return buf
 }
 
