@@ -75,6 +75,7 @@ describe('useFetchDataOnMount', () => {
     expect(mockSetGraphInfo).toHaveBeenCalledWith({
       nodes: [{ id: 'begin:0' }],
       edges: [],
+      canvasBackground: { mode: 'default' },
     });
   });
 
@@ -124,6 +125,10 @@ describe('useFetchDataOnMount', () => {
     });
     rerender();
 
-    expect(mockSetGraphInfo).toHaveBeenLastCalledWith({ nodes: [], edges: [] });
+    expect(mockSetGraphInfo).toHaveBeenLastCalledWith({
+      nodes: [],
+      edges: [],
+      replaceCanvasBackground: true,
+    });
   });
 });

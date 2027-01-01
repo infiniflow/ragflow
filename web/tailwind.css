@@ -98,6 +98,13 @@
     /* --*-inverse: colors in dark mode */
     --text-primary-inverse: 246 246 247;
     --text-secondary-inverse: 178 181 183;
+
+    /* Canvas header contrast pair. Fixed in both app themes: the bar sits on
+       the chosen canvas surface, so these must not follow --text-primary. */
+    --canvas-header-ink-on-light: 22 22 24;
+    --canvas-header-ink-on-dark: 246 246 247;
+    --canvas-header-plate-on-light: rgb(255 255 255 / 92%);
+    --canvas-header-plate-on-dark: rgb(0 0 0 / 55%);
   }
 
   .dark {

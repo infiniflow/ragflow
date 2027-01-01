@@ -14,9 +14,16 @@
  *  limitations under the License.
  */
 
+import {
+  DefaultCanvasBackground,
+  parseCanvasBackground,
+} from '@/components/canvas/canvas-background';
 import { withChunkerImageDefaults } from '@/components/chunker-image-schema';
 import type { IAgentForm } from '@/interfaces/database/agent';
-import { RAGFlowNodeType } from '@/interfaces/database/agent';
+import {
+  CanvasBackgroundSetting,
+  RAGFlowNodeType,
+} from '@/interfaces/database/agent';
 import type {} from '@redux-devtools/extension';
 import {
   Connection,
@@ -247,6 +254,33 @@ export type RFState = {
   // never blocks a save the user did not cause.
   editedNodeFormIds: string[];
   markNodeFormEdited: (nodeId: string) => void;
+  canvasBackground: CanvasBackgroundSetting;
+  // Last background applied from a fetched DSL. A detail refresh adopts the
+  // server value only while the editor still matches it, so a newer local
+  // choice is not painted over.
+  canvasBackgroundServer: CanvasBackgroundSetting;
+  // Local edits are counted, not compared by value. Choosing the previous
+  // server color again is still a local edit until that edit is acknowledged.
+  canvasBackgroundEdit: number;
+  canvasBackgroundAck: number;
+  // Bumped when the canvas id changes and the store is emptied. An in-flight
+  // background save from the previous canvas must not PUT that empty store.
+  canvasLoadEpoch: number;
+  // Set to canvasLoadEpoch once a fetched graph replaces that empty store.
+  // Equal epochs mean the editor is showing a loaded canvas, even if the user
+  // has deleted every node.
+  canvasAppliedEpoch: number;
+  markCanvasApplied: () => void;
+  setCanvasBackground: (next: CanvasBackgroundSetting) => void;
+  resetCanvasBackground: () => void;
+  adoptServerCanvasBackground: (next: CanvasBackgroundSetting) => void;
+  acknowledgeCanvasBackground: (edit: number) => void;
+  // Puts a save that is still in flight back on screen without counting a new
+  // edit. Returns false when a newer local edit already owns the store.
+  holdSubmittedCanvasBackground: (
+    next: CanvasBackgroundSetting,
+    edit: number,
+  ) => boolean;
 };
 
 // this is our useStore hook that we can use in our components to get parts of the store and call actions
@@ -261,6 +295,61 @@ const useGraphStore = create<RFState>()(
       clickedNodeId: '',
       clickedToolId: '',
       editedNodeFormIds: [] as string[],
+      canvasBackground: DefaultCanvasBackground,
+      canvasBackgroundServer: DefaultCanvasBackground,
+      canvasBackgroundEdit: 0,
+      canvasBackgroundAck: 0,
+      canvasLoadEpoch: 0,
+      canvasAppliedEpoch: 0,
+      markCanvasApplied: () => {
+        set((state) => {
+          state.canvasAppliedEpoch = state.canvasLoadEpoch;
+        });
+      },
+      setCanvasBackground: (next: CanvasBackgroundSetting) => {
+        set({
+          canvasBackground: parseCanvasBackground(next),
+          canvasBackgroundEdit: (get().canvasBackgroundEdit ?? 0) + 1,
+        });
+      },
+      resetCanvasBackground: () => {
+        set((state) => {
+          state.canvasBackground = DefaultCanvasBackground;
+          state.canvasBackgroundServer = DefaultCanvasBackground;
+          state.canvasBackgroundEdit = 0;
+          state.canvasBackgroundAck = 0;
+          state.canvasLoadEpoch += 1;
+        });
+      },
+      adoptServerCanvasBackground: (next: CanvasBackgroundSetting) => {
+        const parsed = parseCanvasBackground(next);
+        const edit = get().canvasBackgroundEdit ?? 0;
+        const ack = get().canvasBackgroundAck ?? 0;
+        if (edit === ack) {
+          set({
+            canvasBackground: parsed,
+            canvasBackgroundServer: parsed,
+          });
+          return;
+        }
+        set({ canvasBackgroundServer: parsed });
+      },
+      acknowledgeCanvasBackground: (edit: number) => {
+        if ((get().canvasBackgroundEdit ?? 0) !== edit) return;
+        set({
+          canvasBackgroundAck: edit,
+          canvasBackgroundServer: get().canvasBackground,
+        });
+      },
+      holdSubmittedCanvasBackground: (next, edit) => {
+        const currentEdit = get().canvasBackgroundEdit ?? 0;
+        if (currentEdit !== 0 && currentEdit !== edit) return false;
+        set({
+          canvasBackground: parseCanvasBackground(next),
+          canvasBackgroundEdit: edit,
+        });
+        return true;
+      },
       markNodeFormEdited: (nodeId: string) => {
         if (get().editedNodeFormIds.includes(nodeId)) {
           return;

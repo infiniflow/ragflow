@@ -14,6 +14,12 @@
  *  limitations under the License.
  */
 
+import { parseCanvasBackground } from '@/components/canvas/canvas-background';
+import {
+  CanvasBackgroundMode,
+  CanvasBackgroundSetting,
+} from '@/interfaces/database/agent';
+
 const CanvasBackgroundStyle = {
   backgroundColor: 'rgb(var(--bg-canvas))',
 };
@@ -25,7 +31,35 @@ const CanvasDotsStyle = {
   filter: 'blur(1px)',
 };
 
-export function AgentBackground() {
+export function AgentBackground({
+  setting,
+}: {
+  setting?: CanvasBackgroundSetting;
+}) {
+  const parsed = parseCanvasBackground(setting);
+  if (parsed.mode === CanvasBackgroundMode.Color && parsed.color) {
+    return (
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-0 z-0 rounded-lg"
+        style={{ backgroundColor: parsed.color }}
+      />
+    );
+  }
+  if (parsed.mode === CanvasBackgroundMode.Image && parsed.image) {
+    return (
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-0 z-0 rounded-lg"
+        style={{
+          backgroundColor: parsed.color ?? 'rgb(var(--bg-canvas))',
+          backgroundImage: `url("${parsed.image}")`,
+          backgroundPosition: 'center',
+          backgroundSize: 'cover',
+        }}
+      />
+    );
+  }
   return (
     <>
       <div
