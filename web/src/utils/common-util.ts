@@ -16,7 +16,7 @@
 
 import { LLMFactory } from '@/constants/llm';
 import { IFactory } from '@/interfaces/database/llm';
-import isObject from 'lodash/isObject';
+import isPlainObject from 'lodash/isPlainObject';
 import snakeCase from 'lodash/snakeCase';
 
 export const isFormData = (data: unknown): data is FormData => {
@@ -35,8 +35,15 @@ const isExcludedField = (key: string) => {
   );
 };
 
-export const convertTheKeysOfTheObjectToSnake = (data: unknown) => {
-  if (isObject(data) && !isFormData(data)) {
+export const convertTheKeysOfTheObjectToSnake = (data: unknown): unknown => {
+  // Request interceptors run this over every payload, so non-plain shapes
+  // must survive intact: an array body stays an array (each element
+  // converted), and Date/File/FormData values pass through instead of
+  // collapsing to `{}` via Object.keys.
+  if (Array.isArray(data)) {
+    return data.map((item) => convertTheKeysOfTheObjectToSnake(item));
+  }
+  if (isPlainObject(data)) {
     return Object.keys(data).reduce<Record<string, any>>((pre, cur) => {
       const value = (data as Record<string, any>)[cur];
       pre[isFormData(value) || isExcludedField(cur) ? cur : snakeCase(cur)] =
