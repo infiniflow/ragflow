@@ -2673,7 +2673,7 @@ Compito
 Estrai le parole chiave/frasi più importanti di un dato contenuto di testo.
 
 Requisiti
-- Riassumi il contenuto del testo, e fornisci le 5 parole chiave/frasi più importanti.
+- Riassumi il contenuto del testo, e fornisci le {{ topn }} parole chiave/frasi più importanti.
 - Le parole chiave DEVONO essere nella stessa lingua del contenuto di testo dato.
 - Le parole chiave sono delimitate da VIRGOLA INGLESE.
 - Output SOLO parole chiave.`,
@@ -2681,10 +2681,10 @@ Requisiti
 Sei un analizzatore di testo.
 
 Compito
-Proponi 3 domande su un dato contenuto di testo.
+Proponi {{ topn }} domande su un dato contenuto di testo.
 
 Requisiti
-- Comprendi e riassumi il contenuto del testo, e proponi le 3 domande più importanti.
+- Comprendi e riassumi il contenuto del testo, e proponi le {{ topn }} domande più importanti.
 - Le domande NON DEVONO avere significati sovrapposti.
 - Le domande DOVREBBERO coprire il contenuto principale del testo il più possibile.
 - Le domande DEVONO essere nella stessa lingua del contenuto di testo dato.
