@@ -35,6 +35,8 @@ When present, **API Key** is used for authentication and **Base URL** specifies 
 
 For official providers, keep the default **Base URL** in most cases. For proxies, gateways, local models, or compatible APIs, enter the actual service address.
 
+To use Jarbird, choose an OpenAI-API-Compatible provider, set **Base URL** to `https://jarbird.com/api/v1`, enter your Jarbird API key, and add a model such as `anthropic/claude-sonnet-5.6` or `openai/gpt-6.3-astra`. Ordinary relays can see non-ZDR prompts, while `provider.zdr: true` pins sensitive calls to OpenRouter. See [Jarbird safety](https://jarbird.com/safety/).
+
 To configure a model provider:
 
 1. Select the provider you want to configure.
