@@ -28,6 +28,7 @@ import (
 	"ragflow/internal/service"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 // SetupEERouter returns the community admin handler.
@@ -84,3 +85,15 @@ func CheckServicePeriodically() {
 }
 
 func startMetrics(context.Context) func() { return func() {} }
+
+func deleteEvaluationsEE(context.Context, *gorm.DB, string, string, *DeleteUserResult) error {
+	return nil
+}
+
+func deleteFileCommitsEE(context.Context, *gorm.DB, string, []string, []string, *DeleteUserResult) error {
+	return nil
+}
+
+func deleteUserBotExecutionAccessEE(context.Context, *gorm.DB, []string, []string, []string) error {
+	return nil
+}

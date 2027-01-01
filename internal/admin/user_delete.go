@@ -14,7 +14,7 @@
 //  limitations under the License.
 //
 
-package service
+package admin
 
 import (
 	"context"
@@ -26,6 +26,7 @@ import (
 	"ragflow/internal/engine"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/knowledge_compile"
+	servicepkg "ragflow/internal/service"
 	"ragflow/internal/storage"
 
 	"go.uber.org/zap"
@@ -44,8 +45,8 @@ type DeleteUserResult struct {
 	DeletedDetails  []string `json:"deleted_details"`
 }
 
-// UserDeletionService removes a user and their associated data. Its zero value uses configured backends.
-type UserDeletionService struct {
+// userDeletionService removes a user and their associated data. Its zero value uses configured backends.
+type userDeletionService struct {
 	engine  engine.DocEngine
 	storage storage.Storage
 }
@@ -63,6 +64,49 @@ type userDeletionData struct {
 	datasetNames  map[string]string
 }
 
+// DeleteUser permanently deletes an inactive user and their associated data.
+func (s *Service) DeleteUser(ctx context.Context, identifier string) (*DeleteUserResult, error) {
+	user, err := s.getUserForMutation(ctx, identifier)
+	if err != nil {
+		return nil, err
+	}
+
+	// Check if user is active - cannot delete active users
+	if user.IsActive == "1" {
+		return nil, fmt.Errorf("user '%s' is active and can't be deleted. Please deactivate the user first", user.Email)
+	}
+
+	// Check if user is superuser - cannot delete admin accounts
+	if user.IsSuperuser != nil && *user.IsSuperuser {
+		return nil, fmt.Errorf("user '%s' is admin account and cannot be deleted", user.Email)
+	}
+
+	deletion := userDeletionService{}
+	snapshot, result, err := deletion.deleteTx(ctx, dao.DB, user)
+	if err != nil {
+		return nil, err
+	}
+	// dao.DB is a standalone handle: deleteTx committed on return, so it is safe
+	// to clean up the external resources captured in the snapshot now.
+	warnings := deletion.cleanupUserExternal(ctx, snapshot)
+	if len(warnings) > 0 {
+		details := result.DeletedDetails
+		doneIndex := len(details)
+		for i, detail := range details {
+			if detail == "Delete done!" {
+				doneIndex = i
+				break
+			}
+		}
+		merged := make([]string, 0, len(details)+len(warnings))
+		merged = append(merged, details[:doneIndex]...)
+		merged = append(merged, warnings...)
+		merged = append(merged, details[doneIndex:]...)
+		result.DeletedDetails = merged
+	}
+	return result, nil
+}
+
 func namedID(name, id string) string {
 	if name == "" {
 		return id
@@ -77,15 +121,15 @@ func namedDocument(document entity.Document) string {
 	return namedID(*document.Name, document.ID)
 }
 
-// DeleteTx deletes a user's database rows through the caller-supplied db handle
+// deleteTx deletes a user's database rows through the caller-supplied db handle
 // and returns a snapshot of the external resources to clean up. It performs DB
 // mutations only — storage objects, engine data and deletion events are left to
-// CleanupUserExternal, which the caller must invoke after db has really committed.
+// cleanupUserExternal, which the caller must invoke after db has really committed.
 // Pass dao.DB for a standalone delete (committed on return), or a transaction
 // handle to join a larger unit of work; if the caller rolls back, discard the
 // snapshot so no external cleanup runs. This keeps a rolled-back delete from
 // leaving external data removed while the DB rows survive.
-func (s UserDeletionService) DeleteTx(ctx context.Context, db *gorm.DB, user *entity.User) (*userDeletionData, *DeleteUserResult, error) {
+func (s userDeletionService) deleteTx(ctx context.Context, db *gorm.DB, user *entity.User) (*userDeletionData, *DeleteUserResult, error) {
 	data, err := loadUserDeletionData(ctx, db, user.ID)
 	if err != nil {
 		return nil, nil, err
@@ -105,14 +149,14 @@ func (s UserDeletionService) DeleteTx(ctx context.Context, db *gorm.DB, user *en
 	return data, result, nil
 }
 
-// CleanupUserExternal removes the non-transactional resources of a deleted
+// cleanupUserExternal removes the non-transactional resources of a deleted
 // user: storage objects and buckets, engine chunks/metadata, and deletion
-// events. The snapshot comes from DeleteTx. Call this only after the handle
+// events. The snapshot comes from deleteTx. Call this only after the handle
 // behind the snapshot has really committed. The operation is idempotent —
 // already-missing objects and buckets are tolerated — so a caller may replay it.
 // Failures are logged and returned as warnings rather than errors: the DB delete
 // is already committed and cannot be undone.
-func (s UserDeletionService) CleanupUserExternal(ctx context.Context, data *userDeletionData) []string {
+func (s userDeletionService) cleanupUserExternal(ctx context.Context, data *userDeletionData) []string {
 	var warnings []string
 	docEngine := s.engine
 	if docEngine == nil {
@@ -336,10 +380,10 @@ func (data *userDeletionData) deleteExternalData(ctx context.Context, docEngine 
 				ownedDatasetIDs = append(ownedDatasetIDs, dataset.ID)
 			}
 		}
-		if err := dropUserChunkStore(ctx, docEngine, IndexName(data.ownedTenantID), ownedDatasetIDs); err != nil {
+		if err := dropUserChunkStore(ctx, docEngine, servicepkg.IndexName(data.ownedTenantID), ownedDatasetIDs); err != nil {
 			return fmt.Errorf("remove tenant chunks: %w", err)
 		}
-		if err := dropUserChunkStore(ctx, docEngine, MemoryIndexName(data.ownedTenantID), memoryIDs(data.memories)); err != nil {
+		if err := dropUserChunkStore(ctx, docEngine, servicepkg.MemoryIndexName(data.ownedTenantID), memoryIDs(data.memories)); err != nil {
 			return fmt.Errorf("remove memory messages: %w", err)
 		}
 		if err := docEngine.DropMetadataStore(ctx, data.ownedTenantID); err != nil {
@@ -348,7 +392,7 @@ func (data *userDeletionData) deleteExternalData(ctx context.Context, docEngine 
 	}
 	for _, dataset := range data.datasets {
 		if dataset.TenantID != data.ownedTenantID {
-			indexName := IndexName(dataset.TenantID)
+			indexName := servicepkg.IndexName(dataset.TenantID)
 			exists, err := docEngine.ChunkStoreExists(ctx, indexName, dataset.ID)
 			if err != nil {
 				return fmt.Errorf("check dataset chunks %s: %w", dataset.ID, err)
@@ -372,7 +416,7 @@ func (data *userDeletionData) deleteExternalData(ctx context.Context, docEngine 
 		if tenantID == "" {
 			return fmt.Errorf("dataset %s for documents not found", kbID)
 		}
-		indexName := IndexName(tenantID)
+		indexName := servicepkg.IndexName(tenantID)
 		exists, err := docEngine.ChunkStoreExists(ctx, indexName, kbID)
 		if err != nil {
 			return fmt.Errorf("check document chunks for dataset %s: %w", kbID, err)
@@ -717,7 +761,7 @@ func (data *userDeletionData) deleteDatabaseRows(ctx context.Context, tx *gorm.D
 			return err
 		}
 		result.LangfuseCount = int(langfuseCount)
-		result.MetadataTable = BuildMetadataIndexName(owner)
+		result.MetadataTable = servicepkg.BuildMetadataIndexName(owner)
 		ownerMemberships, err := remove("tenant memberships", &entity.UserTenant{}, "tenant_id = ?", owner)
 		if err != nil {
 			return err

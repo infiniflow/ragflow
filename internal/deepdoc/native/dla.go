@@ -73,7 +73,6 @@ var modelFileLayout = "layout.ort"
 
 // RunDLA runs layout detection on a page image.
 func RunDLA(ctx context.Context, modelDir string, img *Image) (DLAResult, error) {
-	blob, sf := dlaPreprocess(img)
 	shape := []int64{1, 3, dlaInputSize, dlaInputSize}
 	sess, release, err := getModelSession(ctx, dlaSessions, filepath.Join(modelDir, modelFileLayout), "images",
 		shape, "output0")
@@ -81,7 +80,16 @@ func RunDLA(ctx context.Context, modelDir string, img *Image) (DLAResult, error)
 		return DLAResult{}, err
 	}
 	defer release()
+	return RunDLAWithSession(ctx, sess, img)
+}
 
+func RunDLAWithSession(ctx context.Context, sess InferenceSession, img *Image) (DLAResult, error) {
+	return RunDeepDocDLAWithSession(ctx, sess, img)
+}
+
+func RunDeepDocDLAWithSession(ctx context.Context, sess InferenceSession, img *Image) (DLAResult, error) {
+	blob, sf := dlaPreprocess(img)
+	shape := []int64{1, 3, dlaInputSize, dlaInputSize}
 	out, err := sess.Run(ctx, ModelInput{Data: blob, Shape: shape})
 	if err != nil {
 		return DLAResult{}, err
