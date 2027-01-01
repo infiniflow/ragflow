@@ -354,12 +354,12 @@ func TOCPages(boxes []pdf.TextBox, outlinePages map[int]bool, firstParsedPage, t
 // return a paragraph as one item would otherwise contribute a single long box,
 // too little for the prose guard to protect the page.
 func TextLineBoxes(page int, text string) []pdf.TextBox {
+	const width = tocMaxProseRunes + 1
 	var boxes []pdf.TextBox
 	add := func(text string) {
 		boxes = append(boxes, pdf.TextBox{Text: text, PageNumber: page})
 	}
 	wrap := func(text string) {
-		const width = tocMaxProseRunes + 1
 		runes := []rune(text)
 		for len(runes) >= 2*width {
 			add(string(runes[:width]))
@@ -374,19 +374,28 @@ func TextLineBoxes(page int, text string) []pdf.TextBox {
 		}
 		shape := shapeOfPage([]pdf.TextBox{{Text: line}}, []int{0})
 		switch {
-		case shape.merged:
-			// Entry titles are short. A longer stretch between two leader
-			// runs is a paragraph sharing the line with the entries, and it
-			// must still count as prose.
+		case shape.merged || shape.entries > 0:
+			// Entry titles are short. A longer stretch before a leader run is
+			// a paragraph sharing the line with the entries, and it must
+			// still count as prose. A line with a single entry may have a
+			// long title, so there the stretch has to fill two lines.
+			limit := tocMaxProseRunes
+			if !shape.merged {
+				limit = 2*width - 1
+			}
 			parts := tocEntryRunPattern.Split(line, -1)
+			for i, part := range parts {
+				// A leader split by spaces leaves its first segments here.
+				parts[i] = strings.Trim(part, ".…⋯· \t")
+			}
 			if !slices.ContainsFunc(parts, func(part string) bool {
-				return utf8.RuneCountInString(strings.TrimSpace(part)) > tocMaxProseRunes
+				return utf8.RuneCountInString(part) > limit
 			}) {
 				add(line)
 				continue
 			}
 			for _, part := range parts {
-				wrap(strings.TrimSpace(part))
+				wrap(part)
 			}
 		case shape.prose > 0:
 			wrap(line)

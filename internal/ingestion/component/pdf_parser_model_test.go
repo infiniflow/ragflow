@@ -800,3 +800,61 @@ func TestTenantPDFParserFailureDoesNotFallback(t *testing.T) {
 		})
 	}
 }
+
+// TestTenantPDFParserRemovesTOCOnce covers both ways a tenant SoMark instance
+// is reached. Removing the TOC twice would read page 3, a list of chapter
+// headings, as a second TOC once the real one is gone.
+func TestTenantPDFParserRemovesTOCOnce(t *testing.T) {
+	pages := [][]string{
+		{"Contents", "1 Introduction ........ 3", "2 Installation ........ 5", "3 Operation ........ 9", "4 Troubleshooting ........ 14"},
+		{"Part I"},
+		{"Chapter 1", "Chapter 2", "Chapter 3", "Chapter 4"},
+		{strings.Repeat("The service reads its configuration at startup. ", 6)},
+	}
+	var payload []any
+	total := 0
+	for i, texts := range pages {
+		var blocks []any
+		for _, text := range texts {
+			blocks = append(blocks, map[string]any{"type": "text", "content": text})
+		}
+		total += len(texts)
+		payload = append(payload, map[string]any{"page_num": i, "blocks": blocks})
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data := map[string]any{"task_id": "local-task"}
+		if r.URL.Path == "/parse/async_check" {
+			data = map[string]any{"status": "SUCCESS", "result": map[string]any{"outputs": map[string]any{"json": map[string]any{"pages": payload}}}}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": data})
+	}))
+	defer server.Close()
+	db, ref, _ := tenantPDFParserFixture(t, "SoMark")
+	if err := db.Model(&entity.TenantModelInstance{}).Where("provider_id = ?", "provider").
+		Update("extra", fmt.Sprintf(`{"base_url":%q}`, server.URL)).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range []string{ref, "somark"} {
+		t.Run(method, func(t *testing.T) {
+			setup := schema.ParserSetup{"parse_method": method, "remove_toc": true}
+			// Chapters of a split PDF go through dispatchSinglePDF, where page
+			// numbers are still local to the chapter.
+			single, handled, err := dispatchSinglePDF(t.Context(), db, "sample.pdf", []byte("pdf"), "tenant-1", setup)
+			if err != nil || !handled {
+				t.Fatalf("dispatchSinglePDF: handled=%v err=%v", handled, err)
+			}
+			if len(single.JSON) != total {
+				t.Errorf("dispatchSinglePDF kept %d of %d items, want all", len(single.JSON), total)
+			}
+			result, handled, err := maybeDispatchPDFVision(t.Context(), db, utility.FileTypePDF, "sample.pdf", []byte("pdf"),
+				map[string]any{"tenant_id": "tenant-1"}, map[string]schema.ParserSetup{"pdf": setup})
+			if err != nil || !handled {
+				t.Fatalf("maybeDispatchPDFVision: handled=%v err=%v", handled, err)
+			}
+			if want := total - len(pages[0]); len(result.JSON) != want {
+				t.Errorf("kept %d items, want %d: only the TOC page goes", len(result.JSON), want)
+			}
+		})
+	}
+}

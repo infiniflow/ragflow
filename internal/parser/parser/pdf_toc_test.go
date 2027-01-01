@@ -91,6 +91,7 @@ func TestRemovePDFTOC(t *testing.T) {
 		{"one item per page", nil, []map[string]any{title, pageItem(2, strings.Join(tocLines, "\n")), body}, 3, true, []string{"Service handbook", "configuration"}},
 		{"TOC page that also holds one long paragraph", bookmarks, append(append([]map[string]any{pageItem(2, bodyParagraph)}, tocItems(2)...), body), 3, false, nil},
 		{"entries and a paragraph on one line", bookmarks, []map[string]any{pageItem(2, bodyParagraph+strings.Join(tocLines, " ")), body}, 3, false, nil},
+		{"paragraph ending in a single entry", bookmarks, append(append([]map[string]any{title}, tocItems(2)...), pageItem(2, bodyParagraph+"Glossary ........ 21"), body), 3, false, nil},
 		{"document that is only a TOC", bookmarks, tocItems(2), 1, false, nil},
 		{"table and page-spanning items stay", bookmarks, append(append([]map[string]any{table, spanning}, tocItems(2)...), body), 3, true, []string{"<table>", "Preface note", "configuration"}},
 	}
@@ -136,6 +137,11 @@ func TestRemovePDFTOCWithoutPages(t *testing.T) {
 	}
 	if got := RemovePDFTOC(pdfTOCResult(0, nil, text("Contents"))); len(got.JSON) != 1 {
 		t.Fatalf("a document holding only a TOC was emptied")
+	}
+	table := map[string]any{"text": "<table><tr><td>a</td></tr></table>", "doc_type_kwd": "table"}
+	got = RemovePDFTOC(pdfTOCResult(0, nil, text("目录"), text("第一章 总则"), table, text("第一章 总则"), text("本法自公布之日起施行。")))
+	if texts := resultTexts(got); len(texts) != 3 || texts[0] != table["text"] || texts[1] != "第一章 总则" {
+		t.Fatalf("texts = %q, want the table, the chapter heading and its body", texts)
 	}
 }
 

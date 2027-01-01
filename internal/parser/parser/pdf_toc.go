@@ -53,10 +53,7 @@ func RemovePDFTOC(result ParseResult) ParseResult {
 		}
 	}
 	if firstPage < 0 {
-		if kept := removeContentsTable(fields, isEnglishItems(fields)); len(kept) > 0 {
-			result.JSON = MapsToItems(kept)
-		}
-		return result
+		return removePagelessPDFTOC(result, fields)
 	}
 
 	pageCount := int(numberValue(result.File["page_count"]))
@@ -70,6 +67,34 @@ func RemovePDFTOC(result ParseResult) ParseResult {
 			continue
 		}
 		kept = append(kept, item)
+	}
+	result.JSON = kept
+	return result
+}
+
+// removePagelessPDFTOC runs the heading heuristic on the text items alone: it
+// deletes whole ranges, which would take a table or an image with them.
+func removePagelessPDFTOC(result ParseResult, fields []map[string]any) ParseResult {
+	var texts []map[string]any
+	for i, item := range fields {
+		if isPDFTextItem(item) {
+			texts = append(texts, map[string]any{"text": item["text"], "index": i})
+		}
+	}
+	textCount := len(texts)
+	texts = removeContentsTable(texts, isEnglishItems(texts))
+	if len(texts) == 0 || len(texts) == textCount {
+		return result
+	}
+	keep := make(map[int]bool, len(texts))
+	for _, item := range texts {
+		keep[item["index"].(int)] = true
+	}
+	kept := make([]DocItem, 0, len(result.JSON))
+	for i, item := range result.JSON {
+		if keep[i] || !isPDFTextItem(fields[i]) {
+			kept = append(kept, item)
+		}
 	}
 	result.JSON = kept
 	return result

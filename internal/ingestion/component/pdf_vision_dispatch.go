@@ -158,6 +158,8 @@ func maybeDispatchPDFVision(
 	normalize := func(result parser.ParseResult) parser.ParseResult {
 		pdf := parser.PDFParser{}
 		result = parser.AttachPDFOutlines(pdf.NormalizeResult(ctx, filename, result), binary)
+		// Exactly once, after split chapters are joined: a second pass could
+		// take the first pages left behind for another TOC.
 		if getBoolOr(setup, "remove_toc", false) {
 			result = parser.RemovePDFTOC(result)
 		}
@@ -3273,6 +3275,7 @@ func dispatchSoMarkPDF(
 		p := parser.NewPDFParser()
 		p.ConfigureFromSetup(setup)
 		p.ParseMethod = "somark"
+		p.RemoveTOC = false // maybeDispatchPDFVision removes it from the whole document
 		memberURL := ""
 		if somarkDriver, ok := driver.(interface {
 			GetBaseURL(*modelModule.APIConfig) (string, error)
