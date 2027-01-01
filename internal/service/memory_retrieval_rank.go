@@ -122,7 +122,8 @@ func fuseMemoryArms(arms []memoryArmResult, k int, limit int, trace *memoryFactT
 		if scores[i].Score != scores[j].Score {
 			return scores[i].Score > scores[j].Score
 		}
-		return memoryRowSortKey(scores[i].Row) > memoryRowSortKey(scores[j].Row)
+		// Prefer the newest row on a tie.
+		return memoryRowBefore(scores[j].Row, scores[i].Row)
 	})
 
 	out := memoryFusionPool(scores, limit, limit)
@@ -158,15 +159,19 @@ func memoryRowKey(row map[string]interface{}) string {
 	return ""
 }
 
-// memoryRowSortKey is the deterministic tiebreak: newest first, then the larger
-// message id, so two rows with the same fused score never swap between runs.
-func memoryRowSortKey(row map[string]interface{}) string {
-	return memoryRowSortKeyOf(row)
-}
-
-func memoryRowSortKeyOf(row map[string]interface{}) string {
-	validAt := strings.TrimSpace(memoryStringParam(row["valid_at"]))
-	return validAt + "\x00" + memoryStringParam(row["message_id"])
+// memoryRowBefore orders rows sharing a timestamp by numeric write order.
+func memoryRowBefore(left, right map[string]interface{}) bool {
+	leftAt := strings.TrimSpace(memoryStringParam(left["valid_at"]))
+	rightAt := strings.TrimSpace(memoryStringParam(right["valid_at"]))
+	if leftAt != rightAt {
+		return leftAt < rightAt
+	}
+	leftID, rightID := memoryInt64Param(left["message_id"]), memoryInt64Param(right["message_id"])
+	if leftID != rightID {
+		return leftID < rightID
+	}
+	// Keep the previous deterministic order for non-numeric IDs.
+	return memoryStringParam(left["message_id"]) < memoryStringParam(right["message_id"])
 }
 
 // memoryRowAnchor is when the row happened: valid_at, else mentioned_at.

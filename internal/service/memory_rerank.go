@@ -632,7 +632,7 @@ func groupMemoryPageByChronology(rows []*memoryFusionScore, limit int) []*memory
 	for _, key := range order {
 		bucket := buckets[key].rows
 		sort.SliceStable(bucket, func(i, j int) bool {
-			return memoryRowSortKey(bucket[i].Row) < memoryRowSortKey(bucket[j].Row)
+			return memoryRowBefore(bucket[i].Row, bucket[j].Row)
 		})
 		grouped = append(grouped, bucket...)
 	}
