@@ -19,11 +19,22 @@ package source
 import (
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
 )
+
+// ignoreDirs are left out of a skill bundle at any depth.
+var ignoreDirs = []string{".git", ".svn", ".hg", "node_modules", "__MACOSX", ".vscode", ".idea"}
+
+// ignorePatterns are matched against "/"-separated paths relative to the skill directory.
+var ignorePatterns = []string{
+	".DS_Store", "._*", "*.log", "*.tmp", "*.temp", "*.swp", "*.swo", "*~",
+	".env", ".env.*", "Thumbs.db", "desktop.ini",
+}
 
 // LocalSource handles local filesystem skills
 type LocalSource struct{}
@@ -73,17 +84,23 @@ func (s *LocalSource) Fetch(identifier string) (*SkillBundle, error) {
 
 	// Collect all files
 	files := make(map[string][]byte)
-	ignorePatterns := []string{
-		".git/", ".svn/", ".hg/", "node_modules/", "__MACOSX/",
-		".DS_Store", "._*", "*.log", "*.tmp", "*.temp", "*.swp", "*.swo", "*~",
-		".env", ".env.*", ".vscode/", ".idea/", "Thumbs.db", "desktop.ini",
-	}
 
-	err = filepath.Walk(identifier, func(path string, info os.FileInfo, err error) error {
+	err = filepath.Walk(identifier, func(filename string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
+
+		relPath, err := filepath.Rel(identifier, filename)
+		if err != nil {
+			return err
+		}
+		// The ignore rules and bundle keys use "/" on every platform.
+		relPath = filepath.ToSlash(relPath)
+
 		if info.IsDir() {
+			if shouldSkipDir(relPath) {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 
@@ -92,27 +109,16 @@ func (s *LocalSource) Fetch(identifier string) (*SkillBundle, error) {
 			return nil
 		}
 
-		relPath, err := filepath.Rel(identifier, path)
-		if err != nil {
-			return err
-		}
-
-		// Check ignore patterns
-		for _, pattern := range ignorePatterns {
-			if matched, _ := filepath.Match(pattern, relPath); matched {
-				return nil
-			}
-			if strings.Contains(relPath, pattern) {
-				return nil
-			}
-		}
-
-		// Only include text files based on extension
-		if !isTextFile(path) {
+		if isIgnoredRelPath(relPath) {
 			return nil
 		}
 
-		data, err := os.ReadFile(path)
+		// Only include text files based on extension
+		if !isTextFile(filename) {
+			return nil
+		}
+
+		data, err := os.ReadFile(filename)
 		if err != nil {
 			return err
 		}
@@ -131,6 +137,22 @@ func (s *LocalSource) Fetch(identifier string) (*SkillBundle, error) {
 		TrustLevel: s.TrustLevel(identifier),
 		Metadata:   meta,
 	}, nil
+}
+
+// shouldSkipDir reports whether a directory below the skill directory is ignored.
+// The skill directory itself has the relative path ".", so its own name never matters.
+func shouldSkipDir(relPath string) bool {
+	return slices.Contains(ignoreDirs, path.Base(relPath))
+}
+
+// isIgnoredRelPath reports whether a file matches one of the ignore patterns.
+func isIgnoredRelPath(relPath string) bool {
+	for _, pattern := range ignorePatterns {
+		if matched, _ := path.Match(pattern, relPath); matched || strings.Contains(relPath, pattern) {
+			return true
+		}
+	}
+	return false
 }
 
 // Inspect retrieves metadata without reading all files
