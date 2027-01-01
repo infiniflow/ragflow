@@ -24,6 +24,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"sort"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -585,8 +586,34 @@ func (d *SyncTaskDAO) CompleteSyncTask(ctx context.Context, taskContext SyncTask
 				return err
 			}
 
-			nextTaskID, err = createScheduledTask(ctx, tx, taskContext.Connector.ID, taskContext.Knowledgebase.ID, TaskTypeSync, false, &pollRangeEnd, taskContext.Task.PollScope, mergedRetrySet, taskContext.Task.TotalDocsIndexed+totalDocs)
-			return err
+			fromBeginning := false
+			nextPollRangeStart := &pollRangeEnd
+			nextPollScope := taskContext.Task.PollScope
+			var backfillRevision int64
+			var pendingBackfill bool
+			if taskContext.Connector.ID != "" {
+				latestConnector, connErr := NewConnectorDAO().GetByIDForUpdate(ctx, tx, taskContext.Connector.ID)
+				if connErr != nil && !errors.Is(connErr, gorm.ErrRecordNotFound) {
+					return connErr
+				}
+				if latestConnector != nil && confluencePendingBackfillForKB(latestConnector, taskContext.Knowledgebase.ID) {
+					pendingBackfill = true
+					backfillRevision = latestConnector.ConfigRevision
+					fromBeginning = true
+					nextPollRangeStart = nil
+					nextPollScope = ""
+				}
+			}
+
+			var fullScheduled bool
+			nextTaskID, fullScheduled, err = createScheduledTask(ctx, tx, taskContext.Connector.ID, taskContext.Knowledgebase.ID, TaskTypeSync, fromBeginning, nextPollRangeStart, nextPollScope, mergedRetrySet, taskContext.Task.TotalDocsIndexed+totalDocs)
+			if err != nil {
+				return err
+			}
+			if pendingBackfill && fullScheduled {
+				return updatePendingConfluenceFullBackfill(ctx, tx, taskContext.Connector.ID, backfillRevision, []string{taskContext.Knowledgebase.ID})
+			}
+			return nil
 		})
 	})
 	return nextTaskID, err
@@ -694,7 +721,7 @@ func (d *SyncTaskDAO) CompletePruneTask(ctx context.Context, taskContext SyncTas
 				return nil
 			}
 			var err error
-			nextTaskID, err = createScheduledTask(ctx, tx, taskContext.Connector.ID, taskContext.Knowledgebase.ID, TaskTypePrune, false, nil, "", "", taskContext.Task.TotalDocsIndexed)
+			nextTaskID, _, err = createScheduledTask(ctx, tx, taskContext.Connector.ID, taskContext.Knowledgebase.ID, TaskTypePrune, false, nil, "", "", taskContext.Task.TotalDocsIndexed)
 			return err
 		})
 	})
@@ -764,14 +791,14 @@ func (d *SyncTaskDAO) RecoverRunning(ctx context.Context) (int64, error) {
 }
 
 // createScheduledTask creates the next scheduled task row in sync_logs.
-func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, taskType string, fromBeginning bool, pollRangeStart *time.Time, pollScope, fetchRetrySet string, totalDocsIndexed int64) (string, error) {
+func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, taskType string, fromBeginning bool, pollRangeStart *time.Time, pollScope, fetchRetrySet string, totalDocsIndexed int64) (string, bool, error) {
 	var existing entity.SyncLogs
 	err := tx.WithContext(ctx).
 		Where("connector_id = ? AND kb_id = ? AND task_type = ? AND status = ?", connectorID, kbID, taskType, SyncStatusSchedule).
 		Order("update_time DESC").
 		First(&existing).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return "", err
+		return "", false, err
 	}
 	if err == nil {
 		// Lock the reused row before the connector-to-KB mapping. ClaimTask
@@ -782,38 +809,49 @@ func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, ta
 			lockQuery = lockQuery.Clauses(clause.Locking{Strength: "UPDATE"})
 		}
 		if err := lockQuery.Where("id = ?", existing.ID).First(&existing).Error; err != nil {
-			return "", err
+			return "", false, err
 		}
-		if err := lockConnectorKbMapping(ctx, tx, connectorID, kbID); err != nil {
-			return "", err
+		if existing.Status == SyncStatusSchedule {
+			if err := lockConnectorKbMapping(ctx, tx, connectorID, kbID); err != nil {
+				return "", false, err
+			}
+			// The scheduled row is reused, so it must carry this run's retry set:
+			// leaving the previous value would re-select documents that already
+			// succeeded, and dropping the update would lose the new failures.
+			updates := map[string]any{"fetch_retry_set": fetchRetrySet}
+			// A prune following this completion can invalidate the older selection's
+			// lower bound, even if the user restores that selection before the next run.
+			if existing.PollScope != pollScope {
+				updates["poll_scope"] = ""
+				updates["poll_range_start"] = nil
+			}
+			needsPromotion := fromBeginning && taskType == TaskTypeSync && (existing.FromBeginning == nil || strings.TrimSpace(*existing.FromBeginning) != "1")
+			if needsPromotion {
+				updates["from_beginning"] = "1"
+				updates["poll_range_start"] = nil
+			}
+			result := tx.WithContext(ctx).Model(&entity.SyncLogs{}).
+				Where("id = ? AND status = ?", existing.ID, SyncStatusSchedule).
+				Updates(updates)
+			if result.Error != nil {
+				return "", false, result.Error
+			}
+			if result.RowsAffected > 0 {
+				isFull := taskType == TaskTypeSync && (needsPromotion || (existing.FromBeginning != nil && strings.TrimSpace(*existing.FromBeginning) == "1"))
+				return existing.ID, isFull, nil
+			}
 		}
-		// The scheduled row is reused, so it must carry this run's retry set:
-		// leaving the previous value would re-select documents that already
-		// succeeded, and dropping the update would lose the new failures.
-		updates := map[string]any{"fetch_retry_set": fetchRetrySet}
-		// A prune following this completion can invalidate the older selection's
-		// lower bound, even if the user restores that selection before the next run.
-		if existing.PollScope != pollScope {
-			updates["poll_scope"] = ""
-			updates["poll_range_start"] = nil
-		}
-		if updateErr := tx.WithContext(ctx).Model(&entity.SyncLogs{}).
-			Where("id = ?", existing.ID).
-			Updates(updates).Error; updateErr != nil {
-			return "", updateErr
-		}
-		return existing.ID, nil
 	}
 
 	// No scheduled row can be claimed yet, so the mapping lock alone serializes
 	// the create against a concurrent scheduler.
 	if err := lockConnectorKbMapping(ctx, tx, connectorID, kbID); err != nil {
-		return "", err
+		return "", false, err
 	}
 
 	identities, err := LoadSyncLogIdentities(ctx, tx, connectorID, []string{kbID})
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 
 	reindex := "0"
@@ -825,10 +863,10 @@ func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, ta
 	if err := tx.WithContext(ctx).Model(&entity.Connector{}).
 		Where("id = ?", connectorID).
 		Update("status", SyncStatusSchedule).Error; err != nil {
-		return "", err
+		return "", false, err
 	}
 	taskID := common.GenerateToken()
-	return taskID, CreateSyncLog(ctx, tx, &entity.SyncLogs{
+	if err := CreateSyncLog(ctx, tx, &entity.SyncLogs{
 		ID:               taskID,
 		ConnectorID:      connectorID,
 		KbID:             kbID,
@@ -841,7 +879,10 @@ func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, ta
 		ErrorMsg:         "",
 		FetchRetrySet:    fetchRetrySet,
 		TotalDocsIndexed: totalDocsIndexed,
-	}, identities[kbID])
+	}, identities[kbID]); err != nil {
+		return "", false, err
+	}
+	return taskID, taskType == TaskTypeSync && fromBeginning, nil
 }
 
 // lockConnectorKbMapping serializes task creation for one connector/KB pair by

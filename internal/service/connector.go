@@ -357,7 +357,7 @@ func (s *ConnectorService) CreateConnector(ctx context.Context, req *CreateConne
 		Name:        req.Name,
 		Source:      req.Source,
 		InputType:   connectorInputTypePoll,
-		Config:      entity.ConnectorConfig(req.Config),
+		Config:      dao.StripServerOwnedConnectorConfigKeys(req.Config),
 		RefreshFreq: refreshFreq,
 		PruneFreq:   pruneFreq,
 		TimeoutSecs: timeoutSecs,
@@ -1126,6 +1126,8 @@ func (s *ConnectorService) UpdateConnector(ctx context.Context, connectorID stri
 				return nil, common.CodeDataError, ErrConnectorEncryptedCredentials
 			}
 			// GORM writes map update values as given, so the value itself must be the type that encrypts.
+			// transaction.UpdateConnectorByID strips server-owned keys and compares Confluence scope
+			// against the locked revision before persisting.
 			updates["config"] = entity.ConnectorConfig(req.Config)
 		}
 		if req.TimeoutSecs != nil {
@@ -1144,9 +1146,15 @@ func (s *ConnectorService) UpdateConnector(ctx context.Context, connectorID stri
 			if err = s.cancelConnectorTasks(ctx, connectorID); err != nil {
 				return nil, common.CodeServerError, err
 			}
-			taskIDs, err := transaction.ScheduleConnectorTasks(ctx, dao.DB, connectorID)
+			taskIDs, promotedTaskIDs, err := transaction.ScheduleConnectorTasksWithPromoted(ctx, dao.DB, connectorID)
 			if err != nil {
 				return nil, common.CodeServerError, err
+			}
+			if len(promotedTaskIDs) > 0 {
+				if delErr := deleteSyncCheckpoints(ctx, promotedTaskIDs); delErr != nil {
+					common.Warn("delete sync checkpoints failed after task promotion",
+						zap.String("connector_id", connectorID), zap.Error(delErr))
+				}
 			}
 			publishSyncerTasks(taskIDs)
 		} else if isConnectorCancelStatus(req.Status) {
@@ -1154,9 +1162,15 @@ func (s *ConnectorService) UpdateConnector(ctx context.Context, connectorID stri
 				return nil, common.CodeServerError, err
 			}
 		} else if isConnectorScheduleStatus(req.Status) {
-			taskIDs, err := transaction.ScheduleConnectorTasks(ctx, dao.DB, connectorID)
+			taskIDs, promotedTaskIDs, err := transaction.ScheduleConnectorTasksWithPromoted(ctx, dao.DB, connectorID)
 			if err != nil {
 				return nil, common.CodeServerError, err
+			}
+			if len(promotedTaskIDs) > 0 {
+				if delErr := deleteSyncCheckpoints(ctx, promotedTaskIDs); delErr != nil {
+					common.Warn("delete sync checkpoints failed after task promotion",
+						zap.String("connector_id", connectorID), zap.Error(delErr))
+				}
 			}
 			publishSyncerTasks(taskIDs)
 		}

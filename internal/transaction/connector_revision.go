@@ -67,6 +67,9 @@ func UpdateConnectorByID(ctx context.Context, db *gorm.DB, id string, updates ma
 		for key, value := range updates {
 			values[key] = value
 		}
+		if nextConfig, ok := dao.PrepareConnectorConfigUpdate(connector, values["config"]); ok {
+			values["config"] = nextConfig
+		}
 		values["config_revision"] = connector.ConfigRevision + 1
 		return dao.NewConnectorDAO().UpdateByID(tx.Statement.Context, tx, id, values)
 	})
