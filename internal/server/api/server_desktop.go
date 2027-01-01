@@ -24,6 +24,8 @@ import (
 	"net"
 	"net/http"
 	_ "net/http/pprof"
+	"ragflow/internal/agentic_rag"
+	"ragflow/internal/contextapi"
 	"ragflow/internal/handler"
 	"ragflow/internal/router"
 	"ragflow/internal/service"
@@ -33,6 +35,7 @@ import (
 	"ragflow/internal/service/document"
 	"ragflow/internal/service/file"
 	"ragflow/internal/service/nlp"
+	serviceontology "ragflow/internal/service/ontology"
 	"strconv"
 	"time"
 
@@ -124,7 +127,18 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 	// MCP server endpoint — exposes RAGFlow capabilities as MCP tools
 	// (ragflow_retrieval, ragflow_list_datasets, ragflow_list_chats) to
 	// external AI clients via JSON-RPC over HTTP.
-	mcpServerHandler := handler.NewMCPServerHandler(datasetsService, chatService)
+	ontologyABoxRetrieval := serviceontology.NewOntologyABoxRetrievalService(
+		docEngine,
+		documentDAO,
+		service.FetchChunksByIDs,
+		service.ValidateDatasetEmbeddingModels,
+		service.NewModelFactory().NewEmbeddingModel,
+	)
+	agentic_rag.SetOntologyService(serviceontology.NewOntologyAdapter(ontologyABoxRetrieval))
+	agentic_rag.SetActionService(serviceontology.NewOntologyActionAdapter(nil))
+	contextRuntime := contextapi.NewRuntime()
+	contextHandler := handler.NewContextHandler(contextRuntime)
+	mcpServerHandler := handler.NewMCPServerHandler(datasetsService, chatService, contextRuntime)
 	skillSearchHandler := handler.NewSkillSearchHandler(docEngine, documentService)
 	providerHandler := handler.NewProviderHandler(userService, modelProviderService, modelCallService)
 
@@ -170,6 +184,7 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 		langfuseHandler,
 		chatSessionHandler,
 		&handler.ConnectorHandler{},
+		contextHandler,
 		searchHandler,
 		fileHandler,
 		memoryHandler,
