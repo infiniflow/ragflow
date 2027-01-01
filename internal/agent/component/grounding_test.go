@@ -82,17 +82,38 @@ func (g *groundingTestInvoker) Invoke(_ context.Context, _ *gorm.DB, req ChatInv
 	return &ChatInvokeResponse{Content: g.responses[idx]}, nil
 }
 
+// groundingHarness installs a streaming invoker returning responses and a
+// first-pass agentRunner returning firstPass for the duration of t.
+func groundingHarness(t *testing.T, responses []string, firstPass string) *groundingStreamingInvoker {
+	t.Helper()
+	inv := &groundingStreamingInvoker{groundingTestInvoker: groundingTestInvoker{responses: responses}}
+	prev := getDefaultChatInvoker()
+	SetDefaultChatInvoker(inv)
+	t.Cleanup(func() { SetDefaultChatInvoker(prev) })
+	withAgentRunner(t, func(_ context.Context, _ AgentParam) (*schema.Message, error) {
+		return &schema.Message{Role: schema.Assistant, Content: firstPass}, nil
+	})
+	return inv
+}
+
+// structuredIDOutputs returns the structured-output schema shared by the
+// grounding structured-output tests.
+func structuredIDOutputs() map[string]any {
+	return map[string]any{
+		"structured": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"id": map[string]any{"type": "integer"},
+			},
+			"required": []any{"id"},
+		},
+	}
+}
+
 // TestGrounding_Applied: Cite=true + state has chunks → second
 // LLM call is made and the grounded content replaces the original.
 func TestGrounding_Applied(t *testing.T) {
-	inv := &groundingStreamingInvoker{groundingTestInvoker: groundingTestInvoker{responses: []string{"grounded answer [ID:0]"}}}
-	prev := getDefaultChatInvoker()
-	SetDefaultChatInvoker(inv)
-	defer SetDefaultChatInvoker(prev)
-
-	withAgentRunner(t, func(_ context.Context, _ AgentParam) (*schema.Message, error) {
-		return &schema.Message{Role: schema.Assistant, Content: "original answer"}, nil
-	})
+	inv := groundingHarness(t, []string{"grounded answer [ID:0]"}, "original answer")
 
 	state := canvas.NewCanvasState("r1", "t1")
 	state.SetRetrievalChunks([]map[string]any{
@@ -160,15 +181,7 @@ func TestGrounding_OriginalInstructions(t *testing.T) {
 			systemPrompt: "Keep the user's language. {{sys.locale}}",
 			firstPass:    "```json\n{\"id\":1}\n```",
 			grounded:     `{"id":1}`,
-			outputs: map[string]any{
-				"structured": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"id": map[string]any{"type": "integer"},
-					},
-					"required": []any{"id"},
-				},
-			},
+			outputs:      structuredIDOutputs(),
 			wantInSystem: []string{
 				"<original_instructions>",
 				"Keep the user's language. 简洁清晰",
@@ -178,14 +191,7 @@ func TestGrounding_OriginalInstructions(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			inv := &groundingStreamingInvoker{groundingTestInvoker: groundingTestInvoker{responses: []string{tc.grounded}}}
-			prev := getDefaultChatInvoker()
-			SetDefaultChatInvoker(inv)
-			defer SetDefaultChatInvoker(prev)
-
-			withAgentRunner(t, func(_ context.Context, _ AgentParam) (*schema.Message, error) {
-				return &schema.Message{Role: schema.Assistant, Content: tc.firstPass}, nil
-			})
+			inv := groundingHarness(t, []string{tc.grounded}, tc.firstPass)
 
 			state := canvas.NewCanvasState("r1", "t1")
 			state.Sys["locale"] = "简洁清晰"
@@ -234,16 +240,7 @@ func TestGrounding_OriginalInstructions(t *testing.T) {
 }
 
 func TestGrounding_StructuredEmitsCleanedContentOnce(t *testing.T) {
-	inv := &groundingStreamingInvoker{groundingTestInvoker: groundingTestInvoker{
-		responses: []string{"```json\n{\"id\":1}\n```"},
-	}}
-	prev := getDefaultChatInvoker()
-	SetDefaultChatInvoker(inv)
-	defer SetDefaultChatInvoker(prev)
-
-	withAgentRunner(t, func(_ context.Context, _ AgentParam) (*schema.Message, error) {
-		return &schema.Message{Role: schema.Assistant, Content: "```json\n{\"id\":1}\n```"}, nil
-	})
+	groundingHarness(t, []string{"```json\n{\"id\":1}\n```"}, "```json\n{\"id\":1}\n```")
 
 	state := canvas.NewCanvasState("r1", "t1")
 	state.SetRetrievalChunks([]map[string]any{
@@ -260,15 +257,7 @@ func TestGrounding_StructuredEmitsCleanedContentOnce(t *testing.T) {
 	c := NewAgentComponent(agentParamFromMap(map[string]any{
 		"model_id": "stub",
 		"cite":     true,
-		"outputs": map[string]any{
-			"structured": map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"id": map[string]any{"type": "integer"},
-				},
-				"required": []any{"id"},
-			},
-		},
+		"outputs":  structuredIDOutputs(),
 	}))
 	out, err := c.Invoke(ctx, nil, map[string]any{"user_prompt": "q"})
 	if err != nil {
@@ -715,4 +704,33 @@ func contains(haystack, needle string) bool {
 		}
 	}
 	return false
+}
+
+// TestGrounding_OverflowSkips: a grounding request that cannot fit the
+// model's context budget is skipped without calling the model or changing the
+// first-pass answer.
+func TestGrounding_OverflowSkips(t *testing.T) {
+	inv := groundingHarness(t, []string{"grounded answer [ID:0]"}, "original answer")
+
+	state := canvas.NewCanvasState("r1", "t1")
+	state.SetRetrievalChunks([]map[string]any{
+		{"id": "0", "content": "the source content"},
+	})
+	ctx := runtime.WithState(t.Context(), state)
+	ctx = runtime.WithAgentMessageEmitter(ctx, func(string, string) {})
+
+	params := AgentParam{ModelID: "stub", Cite: true, SystemPrompt: strings.Repeat("instruction ", 20000)}
+	out, err := NewAgentComponent(params).Invoke(ctx, nil, map[string]any{"user_prompt": "q"})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if got, want := out["content"], "original answer"; got != want {
+		t.Errorf("content=%v, want %v", got, want)
+	}
+	if inv.calls != 0 {
+		t.Errorf("grounding calls = %d, want 0", inv.calls)
+	}
+	if got := out["grounding_status"]; got == "applied" {
+		t.Errorf("grounding_status=%v, want not applied", got)
+	}
 }

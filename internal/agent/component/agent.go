@@ -844,14 +844,16 @@ func citationGroundingHasSubstantiveText(s string) bool {
 // the final answer using the supplied sources.
 //
 // Streams grounded deltas when the invoker supports streaming. Returns the
-// original content when no chunks are available or the call fails before
-// emitting anything. Marker-only grounding responses fall back to the
+// original content when no chunks are available, the rendered request with
+// instructions and answer exceeds the grounding budget, or the call fails
+// before emitting anything. Marker-only grounding responses fall back to the
 // original answer; if invalid deltas were already streamed, an error is
 // returned so the caller does not append the first-pass text afterward.
 //
 // p.SystemPrompt is already template-resolved and carries the JSON output
 // rule for structured output. Passing it keeps the answer's language, tone
-// and format through the grounding rewrite.
+// and format through the grounding rewrite; its rendered tokens count
+// against the grounding budget alongside the answer and sources.
 func applyCitationGrounding(ctx context.Context, db *gorm.DB, p AgentParam, content, thinking string, chunks []prompts.CitationSource) (string, error) {
 	if !p.Cite {
 		return content, nil
@@ -862,7 +864,10 @@ func applyCitationGrounding(ctx context.Context, db *gorm.DB, p AgentParam, cont
 	if strings.TrimSpace(content) == "" {
 		return content, nil
 	}
-	systemPrompt, ids := prompts.CitationPlusPrompt(chunks, p.SystemPrompt)
+	systemPrompt, ids, ok := fitCitationGroundingPrompt(p.SystemPrompt, content, chunks, p.contextLength)
+	if !ok {
+		return content, nil
+	}
 	inv := getDefaultChatInvoker()
 	req := ChatInvokeRequest{
 		Driver:    p.Driver,
