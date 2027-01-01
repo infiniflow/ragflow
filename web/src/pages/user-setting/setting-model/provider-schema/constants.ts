@@ -46,6 +46,7 @@ export const LIST_MODEL_PROVIDERS = new Set<string>([
   LLMFactory.Xinference,
   LLMFactory.LocalAI,
   LLMFactory.Lebrel,
+  LLMFactory.OakLM,
   LLMFactory.FunASR,
   LLMFactory.BaiduYiYan,
   LLMFactory.NewAPI,

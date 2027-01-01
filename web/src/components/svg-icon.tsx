@@ -95,6 +95,7 @@ const themeIcons = [
 const svgIcons = [
   LLMFactory.LocalAI,
   LLMFactory.Lebrel,
+  LLMFactory.OakLM,
   // LLMFactory.VolcEngine,
   // LLMFactory.MiniMax,
   LLMFactory.Gemini,

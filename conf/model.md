@@ -206,6 +206,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **Morse** | Private, OpenAI-compatible inference: 80+ open-weight models at a privacy tier chosen per request (Private, TEE or E2EE), from an open-source, attestable enclave |
 | **N1N** | Multi-provider aggregator |
 | **Novita** | Open-source model hosting |
+| **OakLM** | Prepaid OpenAI- and Anthropic-compatible API that buys capacity from other providers (DeepSeek, GLM, Kimi, Qwen, MiniMax and more) |
 | **Obscurify.ai** | Privacy-focused OpenAI-compatible API, 200+ models |
 | **onomeo** | OpenAI-compatible gateway for Claude, GPT, DeepSeek and other models |
 | **OpenRouter** | Multi-provider router |

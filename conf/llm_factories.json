@@ -1849,6 +1849,14 @@
             "url": "https://attested.lebrel.ai/v1"
         },
         {
+            "name": "OakLM",
+            "logo": "",
+            "tags": "LLM,IMAGE2TEXT",
+            "status": "1",
+            "llm": [],
+            "url": "https://api.oaklm.com/v1"
+        },
+        {
             "name": "OpenAI-API-Compatible",
             "logo": "",
             "tags": "LLM,TEXT EMBEDDING,SPEECH2TEXT,MODERATION",
