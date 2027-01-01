@@ -457,10 +457,7 @@ func withSSESession[T any](ctx context.Context, endpoint string, headers map[str
 	}
 
 	pending := newPendingResponses()
-	streamDone := make(chan error, 1)
-	go func() {
-		streamDone <- stream.dispatch(ctx, pending)
-	}()
+	go stream.dispatch(ctx, pending)
 
 	postOnce := func(payload jsonRPCRequest) error {
 		body, err := json.Marshal(payload)
@@ -500,7 +497,7 @@ func withSSESession[T any](ctx context.Context, endpoint string, headers map[str
 			pending.cancel(req.ID)
 			return nil, err
 		}
-		return pending.await(ctx, waiter, streamDone)
+		return pending.await(ctx, waiter)
 	}
 	initRes, err := send(jsonRPCRequest{JSONRPC: jsonRPCVersion, ID: 0, Method: "initialize", Params: initializeParams()})
 	if err != nil {
@@ -575,12 +572,17 @@ func sseTimeoutFrom(ctx context.Context) time.Duration {
 // pendingResponses correlates outstanding JSON-RPC ids with channels that
 // receive the corresponding response from the SSE dispatcher.
 type pendingResponses struct {
-	mu      sync.Mutex
-	waiters map[string]chan *jsonRPCResponse
+	mu        sync.Mutex
+	waiters   map[string]chan *jsonRPCResponse
+	done      chan struct{}
+	streamErr error // Written by dispatch and read only after done closes.
 }
 
 func newPendingResponses() *pendingResponses {
-	return &pendingResponses{waiters: map[string]chan *jsonRPCResponse{}}
+	return &pendingResponses{
+		waiters: make(map[string]chan *jsonRPCResponse),
+		done:    make(chan struct{}),
+	}
 }
 
 // pendingWaiter is the handle returned by register; the caller passes it to
@@ -613,7 +615,7 @@ func (p *pendingResponses) cancel(id interface{}) {
 
 // await blocks until the registered waiter's response arrives, the SSE
 // stream closes, or ctx expires.
-func (p *pendingResponses) await(ctx context.Context, w pendingWaiter, streamDone <-chan error) (*jsonRPCResponse, error) {
+func (p *pendingResponses) await(ctx context.Context, w pendingWaiter) (*jsonRPCResponse, error) {
 	defer func() {
 		p.mu.Lock()
 		delete(p.waiters, w.key)
@@ -622,11 +624,17 @@ func (p *pendingResponses) await(ctx context.Context, w pendingWaiter, streamDon
 	select {
 	case res := <-w.ch:
 		return res, nil
-	case err := <-streamDone:
-		if err == nil {
-			return nil, errors.New("MCP SSE stream closed before response arrived")
+	case <-p.done:
+		// The dispatcher may have delivered this reply before the POST returned.
+		select {
+		case res := <-w.ch:
+			return res, nil
+		default:
 		}
-		return nil, err
+		if p.streamErr != nil {
+			return nil, p.streamErr
+		}
+		return nil, errors.New("MCP SSE stream closed before response arrived")
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -723,14 +731,13 @@ func (s *sseReader) nextEvent(ctx context.Context) (*sseEvent, error) {
 
 // dispatch reads events off the SSE stream and forwards JSON-RPC responses
 // to the matching waiter. It returns when the stream closes.
-func (s *sseReader) dispatch(ctx context.Context, pending *pendingResponses) error {
+func (s *sseReader) dispatch(ctx context.Context, pending *pendingResponses) {
+	defer close(pending.done)
 	for {
 		ev, err := s.nextEvent(ctx)
-		if err != nil {
-			return err
-		}
-		if ev == nil {
-			return nil
+		if err != nil || ev == nil {
+			pending.streamErr = err
+			return
 		}
 		if ev.event != "" && ev.event != "message" {
 			continue
