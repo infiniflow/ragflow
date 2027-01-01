@@ -620,7 +620,11 @@ DataSet.list_documents(
     orderby: str = "create_time",
     desc: bool = True,
     create_time_from: int = 0,
-    create_time_to: int = 0
+    create_time_to: int = 0,
+    *,
+    suffix: str | list[str] | None = None,
+    run: str | list[str] | None = None,
+    metadata_condition: dict[str, Any] | None = None,
 )
 ```
 
@@ -669,6 +673,27 @@ Unix timestamp for filtering documents created after this time. 0 means no filte
 
 ##### create_time_to: `int`
 Unix timestamp for filtering documents created before this time. 0 means no filter. Defaults to 0.
+
+##### suffix: `str | list[str] | None`
+
+Match one or more file suffixes without a leading dot, for example `"pdf"` or `["pdf", "docx"]`.
+
+##### run: `str | list[str] | None`
+
+Match one or more ingestion statuses, for example `"COMPLETED"` or `["RUNNING", "SCHEDULED"]`. See [List documents](./http_api_reference.md#list-documents) for the accepted values.
+
+##### metadata_condition: `dict[str, Any] | None`
+
+Pass a [metadata filter](./http_api_reference.md#list-documents) as a dictionary, not a JSON string. The server applies it together with the other filters. For example, to list completed PDF and Word reports from one team:
+
+```python
+reports = dataset.list_documents(
+    keywords="report",
+    suffix=["pdf", "docx"],
+    run="COMPLETED",
+    metadata_condition={"conditions": [{"name": "team", "comparison_operator": "is", "value": "sales"}]},
+)
+```
 
 #### Returns
 
@@ -739,7 +764,7 @@ for doc in dataset.iter_documents(keywords="report", page_size=20, orderby="name
     print(doc.id, doc.name)
 ```
 
-The iterator copies the selected document IDs when you call it and requests pages as needed. The server applies `create_time_from` and `create_time_to` after paging, so a short or empty page can precede a match. The iterator uses the [row count](./http_api_reference.md#list-documents) to decide when to stop. It preserves repeated rows for documents linked to multiple files. As with offset pagination in `list_documents`, ties in the sort field or changes to the dataset between requests can cause rows to repeat or be skipped. A failed request raises an exception during iteration.
+The iterator captures the selected IDs, suffixes, statuses and metadata condition when you call it and requests pages as needed. The server applies `create_time_from` and `create_time_to` after paging, so a short or empty page can precede a match. The iterator uses the [row count](./http_api_reference.md#list-documents) to decide when to stop. It preserves repeated rows for documents linked to multiple files. As with offset pagination in `list_documents`, ties in the sort field or changes to the dataset between requests can cause rows to repeat or be skipped. A failed request raises an exception during iteration.
 
 ---
 
