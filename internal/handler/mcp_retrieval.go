@@ -98,6 +98,10 @@ func mcpRetrievalWithDocs(ctx context.Context, ds mcpDatasetService, docs mcpDoc
 			return nil, fmt.Errorf("dataset_ids must not contain empty IDs")
 		}
 	}
+	metadataCondition, err := buildMCPMetadataCondition(req.MetadataCondition)
+	if err != nil {
+		return nil, err
+	}
 	datasetIDs := common.AppendUnique(nil, req.DatasetIDs)
 	if req.SearchAll {
 		ids, err := fetchAllDatasetIDs(func(page, pageSize int) ([]map[string]interface{}, int64, error) {
@@ -124,6 +128,7 @@ func mcpRetrievalWithDocs(ctx context.Context, ds mcpDatasetService, docs mcpDoc
 		DiversifyDatasets: diversify,
 		Question:          req.Question,
 		DocumentIDs:       req.DocumentIDs,
+		MetadataCondition: metadataCondition,
 	}
 
 	if req.Page > 0 {
@@ -351,4 +356,62 @@ func mcpRetrievalResult(req mcp.RetrievalRequest, datasetIDs []string, resp *ser
 		Pagination: map[string]any{"page": page, "page_size": size, "total_chunks": resp.Total, "total_pages": (resp.Total + int64(size) - 1) / int64(size)},
 		QueryInfo:  info,
 	}
+}
+
+var allowedMCPMetadataOperators = map[string]bool{
+	"=": true, "≠": true, ">": true, "<": true, "≥": true, "≤": true,
+	"in": true, "not in": true,
+	"contains": true, "not contains": true,
+	"start with": true, "end with": true,
+	"empty": true, "not empty": true,
+}
+
+// buildMCPMetadataCondition validates the MCP metadata_condition payload and
+// encodes it into the map[string]any shape expected by SearchDatasetsRequest.
+func buildMCPMetadataCondition(mc *mcp.MetadataCondition) (map[string]any, error) {
+	if mc == nil {
+		return nil, nil
+	}
+	logic := strings.ToLower(strings.TrimSpace(mc.Logic))
+	if logic == "" {
+		logic = "and"
+	}
+	if logic != "and" && logic != "or" {
+		return nil, fmt.Errorf("metadata_condition.logic must be \"and\" or \"or\"")
+	}
+	if len(mc.Conditions) == 0 {
+		return nil, fmt.Errorf("metadata_condition.conditions must not be empty")
+	}
+	// SearchDatasets asserts MetadataCondition["conditions"].([]interface{}), so
+	// preserve []any with map[string]any elements rather than typed slices.
+	rawConditions := make([]any, 0, len(mc.Conditions))
+	for i, cond := range mc.Conditions {
+		name := strings.TrimSpace(cond.Name)
+		if name == "" {
+			return nil, fmt.Errorf("metadata_condition.conditions[%d].name must not be empty", i)
+		}
+		rawOp := strings.TrimSpace(cond.ComparisonOperator)
+		if rawOp == "" {
+			return nil, fmt.Errorf("metadata_condition.conditions[%d].comparison_operator must not be empty", i)
+		}
+		canonicalOp := common.NormalizeOperator(rawOp)
+		if !allowedMCPMetadataOperators[canonicalOp] {
+			return nil, fmt.Errorf("metadata_condition.conditions[%d].comparison_operator %q is not supported", i, rawOp)
+		}
+		entry := map[string]any{
+			"name":                name,
+			"comparison_operator": rawOp,
+		}
+		if canonicalOp != "empty" && canonicalOp != "not empty" {
+			if cond.Value == nil {
+				return nil, fmt.Errorf("metadata_condition.conditions[%d].value is required for operator %q", i, rawOp)
+			}
+			entry["value"] = cond.Value
+		}
+		rawConditions = append(rawConditions, entry)
+	}
+	return map[string]any{
+		"logic":      logic,
+		"conditions": rawConditions,
+	}, nil
 }

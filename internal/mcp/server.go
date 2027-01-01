@@ -43,21 +43,35 @@ type RetrievalOutput struct {
 	QueryInfo  map[string]any   `json:"query_info"`
 }
 
+// MetadataCondition filters retrieved chunks by document metadata.
+type MetadataCondition struct {
+	Logic      string                `json:"logic,omitempty"`
+	Conditions []MetadataFilterEntry `json:"conditions"`
+}
+
+// MetadataFilterEntry is a single document metadata filter predicate.
+type MetadataFilterEntry struct {
+	Name               string `json:"name"`
+	ComparisonOperator string `json:"comparison_operator"`
+	Value              any    `json:"value,omitempty"`
+}
+
 type RetrievalRequest struct {
-	SharedSource           bool     `json:"shared_source"`
-	Compact                bool     `json:"compact"`
-	MaxChars               int      `json:"max_chars"`
-	SearchAll              bool     `json:"search_all"`
-	DatasetIDs             []string `json:"dataset_ids"`
-	DocumentIDs            []string `json:"document_ids"`
-	Question               string   `json:"question"`
-	Page                   int      `json:"page"`
-	PageSize               int      `json:"page_size"`
-	SimilarityThreshold    float64  `json:"similarity_threshold"`
-	VectorSimilarityWeight float64  `json:"vector_similarity_weight"`
-	TopK                   int      `json:"top_k"`
-	RerankID               string   `json:"rerank_id,omitempty"`
-	Keyword                bool     `json:"keyword"`
+	SharedSource           bool               `json:"shared_source"`
+	Compact                bool               `json:"compact"`
+	MaxChars               int                `json:"max_chars"`
+	SearchAll              bool               `json:"search_all"`
+	DatasetIDs             []string           `json:"dataset_ids"`
+	DocumentIDs            []string           `json:"document_ids"`
+	MetadataCondition      *MetadataCondition `json:"metadata_condition,omitempty"`
+	Question               string             `json:"question"`
+	Page                   int                `json:"page"`
+	PageSize               int                `json:"page_size"`
+	SimilarityThreshold    float64            `json:"similarity_threshold"`
+	VectorSimilarityWeight float64            `json:"vector_similarity_weight"`
+	TopK                   int                `json:"top_k"`
+	RerankID               string             `json:"rerank_id,omitempty"`
+	Keyword                bool               `json:"keyword"`
 }
 
 //go:embed tools.json
@@ -92,6 +106,9 @@ func newServer(ctx context.Context, connector Connector) *sdk.Server {
 	sdk.AddTool(server, tools[0], func(ctx context.Context, _ *sdk.CallToolRequest, input RetrievalRequest) (*sdk.CallToolResult, any, error) {
 		if input.Compact && input.MaxChars == 0 {
 			input.MaxChars = 1600
+		}
+		if input.MetadataCondition != nil && input.MetadataCondition.Logic == "" {
+			input.MetadataCondition.Logic = "and"
 		}
 		return jsonResult(connector.Retrieval(ctx, input))
 	})

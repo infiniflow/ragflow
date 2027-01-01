@@ -428,6 +428,107 @@ func TestTransportsRejectLoopbackDNSRebinding(t *testing.T) {
 	}
 }
 
+func TestRetrievalMetadataConditionSchema(t *testing.T) {
+	var got RetrievalRequest
+	var calls atomic.Int32
+	factory := func() Connector {
+		return NewServiceConnector(nil, nil, func(_ context.Context, req RetrievalRequest) (*RetrievalOutput, error) {
+			calls.Add(1)
+			got = req
+			return &RetrievalOutput{Chunks: []map[string]any{}, QueryInfo: map[string]any{}, Pagination: map[string]any{}}, nil
+		})
+	}
+	h := NewHandler(func(_ context.Context, key string) (string, error) { return key, nil }, factory, Options{true, true, true})
+	hs := httptest.NewServer(h)
+	defer hs.Close()
+	defer h.Close()
+
+	ss := clientSession(t, hs.URL, "json", "alice")
+
+	// Valid payload: explicit logic, multi-type values, and valueless empty operator.
+	validArgs := map[string]any{
+		"question":    "travel limits",
+		"dataset_ids": []string{"ds-1"},
+		"metadata_condition": map[string]any{
+			"logic": "or",
+			"conditions": []map[string]any{
+				{"name": "department", "comparison_operator": "=", "value": "finance"},
+				{"name": "year", "comparison_operator": ">=", "value": 2025},
+				{"name": "tags", "comparison_operator": "in", "value": []any{"policy", "travel"}},
+				{"name": "archived", "comparison_operator": "empty"},
+			},
+		},
+	}
+	result, err := ss.CallTool(t.Context(), &sdk.CallToolParams{Name: "ragflow_retrieval", Arguments: validArgs})
+	if err != nil || result.IsError {
+		t.Fatalf("valid metadata_condition rejected: result=%+v err=%v", result, err)
+	}
+	if calls.Load() != 1 || got.MetadataCondition == nil {
+		t.Fatalf("expected connector call with MetadataCondition, calls=%d req=%+v", calls.Load(), got)
+	}
+	if got.MetadataCondition.Logic != "or" || len(got.MetadataCondition.Conditions) != 4 {
+		t.Fatalf("unexpected decoded metadata_condition: %+v", got.MetadataCondition)
+	}
+	if got.MetadataCondition.Conditions[0].Name != "department" || got.MetadataCondition.Conditions[0].ComparisonOperator != "=" || got.MetadataCondition.Conditions[0].Value != "finance" {
+		t.Fatalf("unexpected condition[0]: %+v", got.MetadataCondition.Conditions[0])
+	}
+	if got.MetadataCondition.Conditions[1].Value != float64(2025) {
+		t.Fatalf("unexpected numeric value: %#v", got.MetadataCondition.Conditions[1].Value)
+	}
+	if !reflect.DeepEqual(got.MetadataCondition.Conditions[2].Value, []any{"policy", "travel"}) {
+		t.Fatalf("unexpected array value: %#v", got.MetadataCondition.Conditions[2].Value)
+	}
+	if got.MetadataCondition.Conditions[3].Value != nil {
+		t.Fatalf("expected nil value for empty operator, got %#v", got.MetadataCondition.Conditions[3].Value)
+	}
+
+	// Default logic when omitted.
+	result, err = ss.CallTool(t.Context(), &sdk.CallToolParams{
+		Name: "ragflow_retrieval",
+		Arguments: map[string]any{
+			"question":    "travel limits",
+			"dataset_ids": []string{"ds-1"},
+			"metadata_condition": map[string]any{
+				"conditions": []map[string]any{
+					{"name": "author", "comparison_operator": "contains", "value": "alice"},
+				},
+			},
+		},
+	})
+	if err != nil || result.IsError || got.MetadataCondition == nil || got.MetadataCondition.Logic != "and" {
+		t.Fatalf("default logic check failed: req=%+v result=%+v err=%v", got.MetadataCondition, result, err)
+	}
+
+	beforeInvalid := calls.Load()
+	invalidPayloads := []map[string]any{
+		{},
+		{"conditions": []any{}},
+		{"logic": "xor", "conditions": []map[string]any{{"name": "a", "comparison_operator": "=", "value": "1"}}},
+		{"extra": true, "conditions": []map[string]any{{"name": "a", "comparison_operator": "=", "value": "1"}}},
+		{"conditions": []map[string]any{{"comparison_operator": "=", "value": "1"}}},
+		{"conditions": []map[string]any{{"name": " ", "comparison_operator": "=", "value": "1"}}},
+		{"conditions": []map[string]any{{"name": "a", "comparison_operator": "regex", "value": ".*"}}},
+		{"conditions": []map[string]any{{"name": "a", "comparison_operator": "=", "value": map[string]any{"nested": 1}}}},
+		{"conditions": []map[string]any{{"name": "a", "comparison_operator": "=", "value": "1", "unknown": true}}},
+	}
+	for _, mc := range invalidPayloads {
+		result, err := ss.CallTool(t.Context(), &sdk.CallToolParams{
+			Name: "ragflow_retrieval",
+			Arguments: map[string]any{
+				"question":           "x",
+				"dataset_ids":        []string{"ds-1"},
+				"metadata_condition": mc,
+			},
+		})
+		if err != nil || !result.IsError {
+			t.Fatalf("invalid metadata_condition accepted: %#v result=%+v err=%v", mc, result, err)
+		}
+	}
+	if calls.Load() != beforeInvalid {
+		t.Fatalf("invalid metadata_condition reached connector: calls=%d want=%d", calls.Load(), beforeInvalid)
+	}
+}
+
 func BenchmarkMCPLoopbackRequest(b *testing.B) {
 	h := NewHandler(func(context.Context, string) (string, error) { return "user", nil }, nil, Options{true, true, true})
 	defer h.Close()
