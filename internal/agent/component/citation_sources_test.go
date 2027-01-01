@@ -17,6 +17,7 @@
 package component
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -55,7 +56,7 @@ func TestLimitCitationSources_OverlappingSearchAndRetrieval(t *testing.T) {
 	if !slices.Equal(kept, []prompts.CitationSource{a, b}) {
 		t.Fatalf("kept = %v, want a and b once each", kept)
 	}
-	_, ids := prompts.CitationPlusPrompt(kept)
+	_, ids := prompts.CitationPlusPrompt(kept, "")
 	if got := filterCitationMarkers("answer [ID:b][ID:unknown]", ids); got != "answer [ID:b]" {
 		t.Fatalf("filtered answer = %q", got)
 	}
@@ -262,4 +263,194 @@ func TestApplyCitationGrounding_FiltersUnknownIDs(t *testing.T) {
 	if streamed != got {
 		t.Fatalf("streamed = %q, want the filtered content %q", streamed, got)
 	}
+}
+
+func TestFitCitationGroundingPrompt_SkipsWhenInstructionsOrAnswerFillBudget(t *testing.T) {
+	const contextLength = 4000
+	sources := []prompts.CitationSource{{ID: "s1", Content: "source body"}}
+	for _, tc := range []struct {
+		name         string
+		instructions string
+		answer       string
+	}{
+		{"instructions fill budget", strings.Repeat("instruction ", 5000), "answer"},
+		{"answer fills budget", "Keep the answer short.", strings.Repeat("answer ", 5000)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, _, ok := fitCitationGroundingPrompt(tc.instructions, tc.answer, sources, contextLength); ok {
+				t.Fatal("fitCitationGroundingPrompt reported fit for an oversized request")
+			}
+		})
+	}
+}
+
+func TestFitCitationGroundingPrompt_LimitsSourcesToRemainingBudget(t *testing.T) {
+	const contextLength = 4000
+	budget := citationGroundingBudget(contextLength)
+	instructions := "Keep the user's language."
+	answer := "original answer"
+	small := prompts.CitationSource{ID: "a", Content: "alpha source"}
+	large := prompts.CitationSource{ID: "b", Content: strings.Repeat("beta ", 5000)}
+
+	rendered, ids, ok := fitCitationGroundingPrompt(instructions, answer, []prompts.CitationSource{small, large}, contextLength)
+	if !ok {
+		t.Fatal("fitCitationGroundingPrompt skipped despite the first source fitting")
+	}
+	if !slices.Equal(ids, []string{"a"}) {
+		t.Fatalf("ids = %v, want [a]", ids)
+	}
+	if !strings.Contains(rendered, "ID: a") || strings.Contains(rendered, "ID: b") {
+		t.Fatalf("rendered prompt included the wrong sources")
+	}
+	total := tokenizer.NumTokensFromString(rendered) + tokenizer.NumTokensFromString(answer)
+	if total > budget {
+		t.Fatalf("rendered request = %d tokens, budget = %d", total, budget)
+	}
+}
+
+func TestFitCitationGroundingPrompt_DropsTailWhenFormattingOverflowsRawFit(t *testing.T) {
+	const contextLength = 4000
+	budget := citationGroundingBudget(contextLength)
+	answer := "original answer"
+	base, _ := prompts.CitationPlusPrompt(nil, "")
+	remaining := budget - tokenizer.NumTokensFromString(base) - tokenizer.NumTokensFromString(answer)
+	if remaining <= 0 {
+		t.Fatalf("test setup has no source budget: remaining = %d", remaining)
+	}
+
+	// Fill the raw source budget exactly: limitCitationSources sees only ID
+	// and content tokens, so it keeps every source below.
+	body := "alpha beta gamma delta epsilon"
+	var sources []prompts.CitationSource
+	rawUsed := 0
+	for i := 0; ; i++ {
+		source := prompts.CitationSource{ID: fmt.Sprintf("s%d", i), Content: body}
+		rawTokens := tokenizer.NumTokensFromString(source.ID) + tokenizer.NumTokensFromString(source.Content)
+		if rawUsed+rawTokens > remaining {
+			break
+		}
+		sources = append(sources, source)
+		rawUsed += rawTokens
+	}
+	if len(sources) < 2 {
+		t.Fatalf("test setup needs multiple sources, got %d", len(sources))
+	}
+	if kept := limitCitationSources(sources, remaining); len(kept) != len(sources) {
+		t.Fatalf("raw token budget kept %d/%d sources, want all", len(kept), len(sources))
+	}
+	allRendered, _ := prompts.CitationPlusPrompt(sources, "")
+	if total := tokenizer.NumTokensFromString(allRendered) + tokenizer.NumTokensFromString(answer); total <= budget {
+		t.Fatalf("test setup did not overflow with formatting: total = %d, budget = %d", total, budget)
+	}
+
+	rendered, ids, ok := fitCitationGroundingPrompt("", answer, sources, contextLength)
+	if !ok {
+		t.Fatal("fitCitationGroundingPrompt skipped despite a fitting prefix")
+	}
+	if len(ids) == 0 || len(ids) >= len(sources) {
+		t.Fatalf("kept %d/%d sources, want a non-empty proper prefix", len(ids), len(sources))
+	}
+	for i, id := range ids {
+		if id != sources[i].ID {
+			t.Fatalf("ids[%d] = %q, want %q", i, id, sources[i].ID)
+		}
+	}
+	if total := tokenizer.NumTokensFromString(rendered) + tokenizer.NumTokensFromString(answer); total > budget {
+		t.Fatalf("rendered request = %d tokens, budget = %d", total, budget)
+	}
+	nextRendered, _ := prompts.CitationPlusPrompt(sources[:len(ids)+1], "")
+	if total := tokenizer.NumTokensFromString(nextRendered) + tokenizer.NumTokensFromString(answer); total <= budget {
+		t.Fatalf("next prefix also fits (%d <= %d), want the longest fitting prefix", total, budget)
+	}
+}
+
+func TestFitCitationGroundingPrompt_SkipsOversizedOnlySource(t *testing.T) {
+	sources := []prompts.CitationSource{{ID: "a", Content: strings.Repeat("x ", 5000)}}
+	if _, _, ok := fitCitationGroundingPrompt("", "answer", sources, 4000); ok {
+		t.Fatal("fitCitationGroundingPrompt kept an oversized only source instead of skipping")
+	}
+}
+
+func TestApplyCitationGrounding_SkipsOversizedRequest(t *testing.T) {
+	inv := &groundingTestInvoker{responses: []string{"grounded"}}
+	prev := getDefaultChatInvoker()
+	SetDefaultChatInvoker(inv)
+	defer SetDefaultChatInvoker(prev)
+
+	got, err := applyCitationGrounding(t.Context(), nil, AgentParam{
+		ModelID:       "stub",
+		Cite:          true,
+		SystemPrompt:  strings.Repeat("instruction ", 5000),
+		contextLength: 4000,
+	}, "original answer", "", []prompts.CitationSource{{ID: "0", Content: "source body"}})
+	if err != nil {
+		t.Fatalf("applyCitationGrounding: %v", err)
+	}
+	if got != "original answer" {
+		t.Fatalf("content = %q, want original answer", got)
+	}
+	if inv.calls != 0 {
+		t.Fatalf("grounding calls = %d, want 0", inv.calls)
+	}
+}
+
+func TestApplyCitationGrounding_TrimsSourcesForBudget(t *testing.T) {
+	inv := &groundingTestInvoker{responses: []string{"grounded answer [ID:a]"}}
+	prev := getDefaultChatInvoker()
+	SetDefaultChatInvoker(inv)
+	defer SetDefaultChatInvoker(prev)
+
+	const contextLength = 4000
+	answer := "original answer"
+	got, err := applyCitationGrounding(t.Context(), nil, AgentParam{
+		ModelID:       "stub",
+		Cite:          true,
+		SystemPrompt:  "Keep the user's language.",
+		contextLength: contextLength,
+	}, answer, "", []prompts.CitationSource{
+		{ID: "a", Content: "alpha source"},
+		{ID: "b", Content: strings.Repeat("beta ", 5000)},
+	})
+	if err != nil {
+		t.Fatalf("applyCitationGrounding: %v", err)
+	}
+	if got != "grounded answer [ID:a]" {
+		t.Fatalf("content = %q", got)
+	}
+	if inv.calls != 1 {
+		t.Fatalf("grounding calls = %d, want 1", inv.calls)
+	}
+	systemPrompt := inv.lastReq.Messages[0].Content
+	if !strings.Contains(systemPrompt, "ID: a") || strings.Contains(systemPrompt, "ID: b") {
+		t.Fatalf("grounding prompt included the wrong sources")
+	}
+	total := tokenizer.NumTokensFromString(systemPrompt) + tokenizer.NumTokensFromString(inv.lastReq.Messages[1].Content)
+	if budget := citationGroundingBudget(contextLength); total > budget {
+		t.Fatalf("grounding request = %d tokens, budget = %d", total, budget)
+	}
+}
+
+func TestFitCitationGroundingPrompt_CountsRenderedInstructions(t *testing.T) {
+	const contextLength = 4000
+	budget := citationGroundingBudget(contextLength)
+	base, _ := prompts.CitationPlusPrompt(nil, "")
+	baseTokens := tokenizer.NumTokensFromString(base)
+	target := budget - baseTokens + 10
+	instructions := tokenizer.TrimContentToTokenLimit(strings.Repeat("keep ", budget*2), target)
+	if got := tokenizer.NumTokensFromString(instructions); got > budget {
+		t.Fatalf("instruction text uses %d tokens, want at most budget %d", got, budget)
+	}
+	if got := tokenizer.NumTokensFromString(mustCitationPrompt(t, instructions)); got <= budget {
+		t.Fatalf("rendered prompt uses %d tokens, want over budget %d", got, budget)
+	}
+	sources := []prompts.CitationSource{{ID: "a", Content: "small source"}}
+	if _, _, ok := fitCitationGroundingPrompt(instructions, "answer", sources, contextLength); ok {
+		t.Fatal("fitCitationGroundingPrompt ignored the rendered instructions wrapper in the budget")
+	}
+}
+
+func mustCitationPrompt(t *testing.T, instructions string) string {
+	t.Helper()
+	rendered, _ := prompts.CitationPlusPrompt(nil, instructions)
+	return rendered
 }

@@ -20,15 +20,70 @@ import (
 	"regexp"
 	"strings"
 
+	"ragflow/internal/agent/chat"
 	"ragflow/internal/agent/component/prompts"
 	"ragflow/internal/tokenizer"
 )
 
-// citationGroundingSourceTokenBudget caps the sources injected into the
-// post-stream citation prompt. A multi-search Agent run can accumulate dozens
-// of chunks; without a cap the second LLM call eventually overflows the
-// model's context window.
+// citationGroundingSourceTokenBudget caps the complete post-stream citation
+// grounding request: template and rendered instructions, answer, and injected
+// sources. A multi-search Agent run can accumulate dozens of chunks; without
+// a cap the second LLM call eventually overflows the model's context window.
 const citationGroundingSourceTokenBudget = 30000
+
+// citationGroundingBudget returns the token limit for a complete grounding
+// request, bounded by both the fixed request cap and the model's context
+// window.
+func citationGroundingBudget(contextLength int) int {
+	return min(citationGroundingSourceTokenBudget, chat.ContextFitBudget(contextLength))
+}
+
+// fitCitationGroundingPrompt renders the grounding prompt with only the
+// sources that keep the complete request (rendered system prompt with
+// template, instructions and sources, plus the answer) within the grounding
+// budget. It reports false when no source can fit, so grounding is skipped
+// rather than sending an oversized request.
+func fitCitationGroundingPrompt(agentInstructions, answer string, sources []prompts.CitationSource, contextLength int) (string, []string, bool) {
+	budget := citationGroundingBudget(contextLength)
+	base, _ := prompts.CitationPlusPrompt(nil, agentInstructions)
+	answerTokens := tokenizer.NumTokensFromString(answer)
+	remaining := budget - tokenizer.NumTokensFromString(base) - answerTokens
+	if remaining <= 0 {
+		return "", nil, false
+	}
+	chunks := limitCitationSources(sources, remaining)
+	if len(chunks) == 0 {
+		return "", nil, false
+	}
+	rendered, ids := prompts.CitationPlusPrompt(chunks, agentInstructions)
+	if tokenizer.NumTokensFromString(rendered)+answerTokens <= budget {
+		return rendered, ids, true
+	}
+	// Source separators and wrappers add tokens beyond the raw ID and
+	// content tokens limitCitationSources checked, so the full set can
+	// overflow. Rendered token counts grow with a prefix, so binary search
+	// for the longest prefix that fits instead of re-rendering every shorter
+	// prefix.
+	lo, hi, best := 1, len(chunks)-1, 0
+	var bestRendered string
+	var bestIDs []string
+	for lo <= hi {
+		mid := lo + (hi-lo)/2
+		rendered, ids := prompts.CitationPlusPrompt(chunks[:mid], agentInstructions)
+		if tokenizer.NumTokensFromString(rendered)+answerTokens <= budget {
+			best = mid
+			bestRendered = rendered
+			bestIDs = ids
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	if best == 0 {
+		return "", nil, false
+	}
+	return bestRendered, bestIDs, true
+}
 
 // citationMarkerMaxLength bounds a citation marker's full text length. It is
 // far above [ID:<chunk id>] for any real chunk id, so a candidate longer than
