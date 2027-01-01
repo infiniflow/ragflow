@@ -379,11 +379,9 @@ func (h *OntologyModelHandler) ListContractEdits(c *gin.Context) {
 	}
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
-	if page < 1 {
-		page = 1
-	}
+	offset, limit := datasetartifact.ContractEditWindow(page, pageSize)
 	rows, total, err := h.governance.ListActionContractEdits(c.Request.Context(), dao.DB, tenantID,
-		c.Param("template_id"), c.Param("action_name"), (page-1)*pageSize, pageSize)
+		c.Param("template_id"), c.Param("action_name"), offset, limit)
 	if err != nil {
 		respondActionError(c, err)
 		return
