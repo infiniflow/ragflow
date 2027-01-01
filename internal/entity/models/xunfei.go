@@ -34,8 +34,7 @@ func NewXunFeiModel(baseURL map[string]string, urlSuffix URLSuffix) *XunFeiModel
 			BaseURL:    baseURL,
 			URLSuffix:  urlSuffix,
 			httpClient: common.GetSSRFHTTPClient(),
-			// The Spark HTTP API authenticates with the credential bundle's
-			// spark_api_password, not the raw stored key.
+			// The MaaS Chat API uses a single Bearer API key.
 			authHeader: func(cfg *APIConfig) (string, string) {
 				return "Authorization", "Bearer " + *cfg.ApiKey
 			},
@@ -64,21 +63,7 @@ func (x *XunFeiModel) ChatWithMessages(ctx context.Context, modelName string, me
 	if err != nil {
 		return nil, err
 	}
-	reqBody := buildRequestBody(chatModelConfig, modelName, messages, false)
-
-	if chatModelConfig != nil {
-		if chatModelConfig.Thinking != nil {
-			if *chatModelConfig.Thinking {
-				reqBody["thinking"] = map[string]interface{}{
-					"type": "enabled",
-				}
-			} else {
-				reqBody["thinking"] = map[string]interface{}{
-					"type": "disabled",
-				}
-			}
-		}
-	}
+	reqBody := buildXunFeiRequestBody(chatModelConfig, modelName, messages, false)
 
 	body, err := x.baseModel.doRequest(ctx, url, apiConfig, reqBody, nonStreamCallTimeout)
 	if err != nil {
@@ -102,21 +87,7 @@ func (x *XunFeiModel) ChatStreamlyWithSender(ctx context.Context, modelName stri
 		return err
 	}
 
-	reqBody := buildRequestBody(modelConfig, modelName, messages, true)
-
-	if modelConfig != nil {
-		if modelConfig.Thinking != nil {
-			if *modelConfig.Thinking {
-				reqBody["thinking"] = map[string]interface{}{
-					"type": "enabled",
-				}
-			} else {
-				reqBody["thinking"] = map[string]interface{}{
-					"type": "disabled",
-				}
-			}
-		}
-	}
+	reqBody := buildXunFeiRequestBody(modelConfig, modelName, messages, true)
 
 	// XunFei's OpenAI-compatible endpoint does not document support for
 	// stream_options.include_usage, but its streaming responses carry a
@@ -125,6 +96,30 @@ func (x *XunFeiModel) ChatStreamlyWithSender(ctx context.Context, modelName stri
 	return x.baseModel.doStreamRequest(ctx, url, apiConfig, reqBody, streamCallTimeout, func(body io.ReadCloser) error {
 		return HandleStreamingResponse(body, modelUsage, modelConfig, OpenAIParserConfig, sender)
 	})
+}
+
+func buildXunFeiRequestBody(cfg *ChatConfig, modelName string, messages []Message, stream bool) map[string]any {
+	reqBody := buildRequestBody(cfg, modelName, messages, stream)
+	if cfg != nil && cfg.Thinking != nil {
+		thinkingType := "disabled"
+		if *cfg.Thinking {
+			thinkingType = "enabled"
+		}
+		reqBody["thinking"] = map[string]any{"type": thinkingType}
+	}
+	if modelName == "spark-x2.6" || modelName == "spark-x2.6-4b" {
+		// X2.6 fixes sampling at temperature=1 and top_p=0.95. Omit the
+		// application settings so the API uses its documented defaults.
+		delete(reqBody, "temperature")
+		delete(reqBody, "top_p")
+		// max_tokens is deprecated and cannot express the full X2.6 output
+		// limit. max_completion_tokens includes both reasoning and output.
+		if maxTokens, ok := reqBody["max_tokens"]; ok {
+			reqBody["max_completion_tokens"] = maxTokens
+			delete(reqBody, "max_tokens")
+		}
+	}
+	return reqBody
 }
 
 func (x *XunFeiModel) Embed(ctx context.Context, modelName *string, request EmbedRequest, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
