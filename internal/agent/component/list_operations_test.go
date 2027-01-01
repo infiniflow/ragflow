@@ -181,6 +181,56 @@ func TestListOperations_NthPositive(t *testing.T) {
 	}
 }
 
+// TestListOperations_NthNegative: a negative n counts from the end.
+func TestListOperations_NthNegative(t *testing.T) {
+	abcd := []any{"a", "b", "c", "d"}
+	for _, tc := range []struct {
+		name    string
+		items   []any
+		n       int
+		strict  bool
+		want    []any
+		wantErr bool
+	}{
+		{name: "last", items: abcd, n: -1, want: []any{"d"}},
+		{name: "first", items: abcd, n: -4, want: []any{"a"}},
+		{name: "out of range", items: abcd, n: -5, want: []any{}},
+		{name: "empty list", items: []any{}, n: -1, want: []any{}},
+		{name: "strict first", items: abcd, n: -4, strict: true, want: []any{"a"}},
+		{name: "strict out of range", items: abcd, n: -5, strict: true, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := NewListOperationsComponent(map[string]any{
+				"query":      "cpn_0@xs",
+				"operations": "nth",
+				"n":          tc.n,
+				"strict":     tc.strict,
+			})
+			if err != nil {
+				t.Fatalf("build: %v", err)
+			}
+			state := canvas.NewCanvasState("run-nth-neg", "task-nth-neg")
+			state.Outputs["cpn_0"] = map[string]any{"xs": tc.items}
+			ctx := canvas.WithState(t.Context(), state)
+
+			out, err := c.Invoke(ctx, nil, nil)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected a strict-mode range error, got %v", out)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			got, _ := out["result"].([]any)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestListOperations_SortDesc: numeric sort with sort_method=desc.
 func TestListOperations_SortDesc(t *testing.T) {
 	c, _ := NewListOperationsComponent(map[string]any{
