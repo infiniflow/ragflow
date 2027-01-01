@@ -450,37 +450,44 @@ describe('API-key-gated model listing (SystemOne / RAGcon)', () => {
     mockListProviderModels.mockReset().mockResolvedValue({ code: 0, data: [] });
   });
 
-  it('defers the SystemOne auto-fetch until an api_key is available', async () => {
-    let apiKey = '';
-    const resolveCreds = () => ({ apiKey, baseUrl: undefined });
+  it.each(['SystemOne', 'OakLM'])(
+    'defers the %s auto-fetch until an api_key is available',
+    async (providerName) => {
+      let apiKey = '';
+      const resolveCreds = () => ({ apiKey, baseUrl: undefined });
 
-    const { rerender } = renderHook(
-      ({ apiKeyValue }) =>
-        useModelsCatalog({
-          providerName: 'SystemOne',
-          instanceName: DRAFT_INSTANCE_SENTINEL,
-          hideActions: false,
-          resolveCreds,
-          instanceModels: undefined,
-          apiKeyValue,
-          baseUrlValue: undefined,
+      const { rerender } = renderHook(
+        ({ apiKeyValue }) =>
+          useModelsCatalog({
+            providerName,
+            instanceName: DRAFT_INSTANCE_SENTINEL,
+            hideActions: false,
+            resolveCreds,
+            instanceModels: undefined,
+            apiKeyValue,
+            baseUrlValue: undefined,
+          }),
+        { initialProps: { apiKeyValue: apiKey } },
+      );
+
+      // The auto-fetch runs in an animation frame, so let one pass first.
+      await act(
+        () => new Promise((resolve) => requestAnimationFrame(resolve)),
+      );
+      expect(mockListProviderModels).not.toHaveBeenCalled();
+
+      apiKey = 'draft-key';
+      rerender({ apiKeyValue: apiKey });
+
+      await waitFor(() =>
+        expect(mockListProviderModels).toHaveBeenCalledWith({
+          provider_name: providerName,
+          api_key: apiKey,
+          base_url: undefined,
         }),
-      { initialProps: { apiKeyValue: apiKey } },
-    );
-
-    expect(mockListProviderModels).not.toHaveBeenCalled();
-
-    apiKey = 'draft-key';
-    rerender({ apiKeyValue: apiKey });
-
-    await waitFor(() =>
-      expect(mockListProviderModels).toHaveBeenCalledWith({
-        provider_name: 'SystemOne',
-        api_key: apiKey,
-        base_url: undefined,
-      }),
-    );
-  });
+      );
+    },
+  );
 
   it.each(['RAGcon'])(
     'defers the %s draft auto-fetch without an API key',
