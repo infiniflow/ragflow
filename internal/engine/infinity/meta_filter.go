@@ -564,7 +564,7 @@ func coerceScalar(value interface{}, flt map[string]interface{}) interface{} {
 		return parsed
 	}
 	// Then try float
-	if parsed, err := strconv.ParseFloat(s, 64); err == nil {
+	if parsed, err := strconv.ParseFloat(s, 64); err == nil && !math.IsNaN(parsed) && !math.IsInf(parsed, 0) {
 		return parsed
 	}
 
@@ -591,7 +591,7 @@ func coerceRangeValue(value interface{}, flt map[string]interface{}) interface{}
 		return parsed
 	}
 	// Then try float
-	if parsed, err := strconv.ParseFloat(s, 64); err == nil {
+	if parsed, err := strconv.ParseFloat(s, 64); err == nil && !math.IsNaN(parsed) && !math.IsInf(parsed, 0) {
 		return parsed
 	}
 
