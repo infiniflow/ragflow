@@ -662,6 +662,16 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
         changesAffectNewParses: 'Changes affect new parses only.',
         // editMetadataForDataset: 'View and edit metadata for ',
         restrictDefinedValues: 'Restrict to defined values',
+        timePrecision: 'Time precision',
+        timePrecisionTip:
+          'New and edited values are stored with this precision. A more precise value is cut to it, and a less precise value is refused. Existing values do not change until you edit them or parse the documents again.',
+        timePrecisions: {
+          none: 'Not set',
+          year: 'Year (2025)',
+          month: 'Month (2025-07)',
+          day: 'Day (2025-07-31)',
+          datetime: 'Date and time (2025-07-31T08:00:00)',
+        },
         metadataGenerationSettings: 'Metadata generation settings',
         // manageMetadataForDataset: 'Manage metadata for this dataset',
         manageMetadata: 'Manage metadata',

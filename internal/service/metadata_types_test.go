@@ -142,7 +142,7 @@ func TestDeclaredMetadataTypesResolvesAcrossDatasets(t *testing.T) {
 		map[string]interface{}{"key": "year", "type": common.MetadataTypeString})
 	svc := NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), nil)
 
-	got, err := svc.declaredMetadataTypes(t.Context(), []string{"kb-1", "kb-2"})
+	got, err := svc.GetMetadataFieldTypeNames(t.Context(), []string{"kb-1", "kb-2"})
 	if err != nil {
 		t.Fatalf("declaredMetadataTypes: %v", err)
 	}
@@ -155,7 +155,7 @@ func TestDeclaredMetadataTypesResolvesAcrossDatasets(t *testing.T) {
 		t.Fatalf("year = %q, want the first requested dataset's number", got["year"])
 	}
 
-	reversed, err := svc.declaredMetadataTypes(t.Context(), []string{"kb-2", "kb-1"})
+	reversed, err := svc.GetMetadataFieldTypeNames(t.Context(), []string{"kb-2", "kb-1"})
 	if err != nil {
 		t.Fatalf("declaredMetadataTypes (reversed): %v", err)
 	}
@@ -167,7 +167,7 @@ func TestDeclaredMetadataTypesResolvesAcrossDatasets(t *testing.T) {
 	}
 
 	// An unknown dataset is skipped, not an error.
-	missing, err := svc.declaredMetadataTypes(t.Context(), []string{"kb-missing"})
+	missing, err := svc.GetMetadataFieldTypeNames(t.Context(), []string{"kb-missing"})
 	if err != nil {
 		t.Fatalf("declaredMetadataTypes (unknown dataset): %v", err)
 	}
@@ -229,7 +229,7 @@ func TestGetMetadataFieldTypesReadsTheRegistry(t *testing.T) {
 		TenantID: "tenant-a", KBID: "kb-1",
 		Key: "note", Type: common.MetadataTypeString,
 	}}
-	if err := dao.NewDatasetMetadataFieldDAO().InsertIfAbsent(t.Context(), dao.DB, rows); err != nil {
+	if _, err := dao.NewDatasetMetadataFieldDAO().InsertIfAbsent(t.Context(), dao.DB, rows); err != nil {
 		t.Fatalf("InsertIfAbsent: %v", err)
 	}
 	svc := NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), nil)
@@ -251,7 +251,7 @@ func TestCanPushDownMetaFiltersUsesFieldTypes(t *testing.T) {
 		{TenantID: "tenant-a", KBID: "kb-1", Key: "author", Type: common.MetadataTypeString},
 		{TenantID: "tenant-a", KBID: "kb-1", Key: "tags", Type: common.MetadataTypeList},
 	}
-	if err := dao.NewDatasetMetadataFieldDAO().InsertIfAbsent(t.Context(), dao.DB, rows); err != nil {
+	if _, err := dao.NewDatasetMetadataFieldDAO().InsertIfAbsent(t.Context(), dao.DB, rows); err != nil {
 		t.Fatalf("InsertIfAbsent: %v", err)
 	}
 	svc := NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), nil)

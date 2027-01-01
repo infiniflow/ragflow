@@ -811,6 +811,10 @@ func (e *Engine) execDeleteByQuery(ctx context.Context, indexName string, bodyBy
 
 // SearchResponse Elasticsearch search response
 type SearchResponse struct {
+	TimedOut bool `json:"timed_out"`
+	Shards   struct {
+		Failed int `json:"failed"`
+	} `json:"_shards"`
 	Hits struct {
 		Total struct {
 			Value int64 `json:"value"`

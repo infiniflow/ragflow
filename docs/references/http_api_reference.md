@@ -2392,17 +2392,31 @@ Success:
   "code": 0,
   "data": {
     "tags": {
-      "type": "list"
+      "type": "list",
+      "contract_met": true,
+      "range_filterable": false
+    },
+    "published": {
+      "type": "time",
+      "time_precision": "month",
+      "contract_met": true,
+      "range_filterable": true
     },
     "author": {
-      "type": "string"
-    },
-    "labels": {
-      "type": "list"
+      "type": "string",
+      "contract_met": false,
+      "range_filterable": false
     }
   }
 }
 ```
+
+- `"type"`: `string` The value type of the field.
+- `"time_precision"`: `string` `year`, `month`, `day` or `datetime`. Present for a `time` field when every selected dataset that knows the field declares the same precision.
+- `"contract_met"`: `boolean` Whether every stored value was checked and meets the field's contract: its type, its time precision and its defined values. `false` also means that the check has not run yet.
+- `"range_filterable"`: `boolean` Whether the values can be compared by order. It is `true` only for a `number` field, or a `time` field with a precision, whose contract is met in all selected datasets.
+
+The stored values are checked in the background: once for each dataset that existed before the upgrade, and again after the metadata settings are saved, a new field appears, or a field that does not meet its contract is edited. A check does not change stored values. A re-parse does not start a check, so save the metadata settings after a re-parse that corrects old values.
 
 A type is fixed once the dataset holds values for that field: a settings save declaring another type is refused with code `102` instead of converting them. Delete the field's values, or use a new key, to give it another type.
 
@@ -2415,6 +2429,14 @@ A type is fixed once the dataset holds values for that field: a settings save de
 Batch update or delete document-level metadata within a specified dataset. If both `document_ids` and `metadata_condition` are omitted, all documents within that dataset are selected. When both are provided, the intersection is used.
 
 A field has one type per dataset, checked for the whole batch before any document is written. A `value_type` that differs from the field's fails with code `102`; without `value_type`, only the list/scalar split is enforced and the value is coerced (a numeric string becomes a number). A new key takes its type from its first write; an existing field's type can only be changed in the dataset settings.
+
+A value must also meet the time precision and the defined values that the dataset settings declare for the field:
+
+- Spaces around a value are removed, and a value that differs from a defined value only in case takes the defined spelling.
+- A time that is more precise than the field is cut: `2025-07-31` becomes `2025-07` in a `month` field. A time that is less precise is rejected.
+- A value outside the defined values is rejected. A list is rejected if one of its items is outside.
+
+A rejected value fails the whole request with code `102`, and no document is changed. When you [update a document](#update-document) with the full `meta_fields` object, a field that you send back unchanged is kept even if its old value does not meet the contract.
 
 `"value": null` (or `""`, `[]`) clears the field: the key is removed from the documents, and its recorded type is dropped once no document holds it. Omitting `"value"` is a malformed update, not a clear, and is rejected with code `102`.
 

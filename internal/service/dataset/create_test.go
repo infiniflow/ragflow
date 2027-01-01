@@ -272,6 +272,46 @@ func TestCreateDataset_ComponentParamsPopulated(t *testing.T) {
 	}
 }
 
+func TestCreateDatasetRejectsAnUnknownTimePrecision(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertCreateDatasetTenant(t, "tenant-1")
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+
+	parseType := 1
+	_, code, err := testDatasetCreateService(t).CreateDataset(ctx, &service.CreateDatasetRequest{
+		Name:      "ds-precision",
+		ParserID:  sptr("general"),
+		ParseType: &parseType,
+		ParserConfig: map[string]any{"Extractor:AutoExtractDefault": map[string]any{"metadata": map[string]any{
+			"metadata": []any{map[string]any{"key": "published", "type": "time", "time_precision": "week"}},
+		}}},
+	})
+	if code != common.CodeDataError || err == nil {
+		t.Fatalf("code=%v err=%v, want a data error", code, err)
+	}
+}
+
+func TestValidateDeclaredTimePrecisionsChecksEveryExtractor(t *testing.T) {
+	extractor := func(precision string) map[string]any {
+		return map[string]any{"metadata": map[string]any{
+			"built_in_metadata": []any{map[string]any{"key": "update_time", "type": "time", "time_precision": precision}},
+		}}
+	}
+	empty := map[string]any{"metadata": map[string]any{}}
+	if err := validateDeclaredTimePrecisions(map[string]any{"Extractor:A": empty, "Extractor:B": extractor("day")}); err != nil {
+		t.Fatalf("a valid second extractor: %v", err)
+	}
+	for name, config := range map[string]map[string]any{
+		"second extractor":         {"Extractor:A": empty, "Extractor:B": extractor("week")},
+		"next to dataset metadata": {"metadata": map[string]any{}, "Extractor:A": extractor("week")},
+	} {
+		if err := validateDeclaredTimePrecisions(config); err == nil {
+			t.Errorf("%s: want the unknown precision refused", name)
+		}
+	}
+}
+
 func seedCreateDatasetDefaultChatModel(t *testing.T, db *gorm.DB, tenantID string) {
 	t.Helper()
 	if err := db.Model(&entity.UserTenant{}).

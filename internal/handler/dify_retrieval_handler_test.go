@@ -866,7 +866,7 @@ func TestDifyRetrieval_MembershipConditionSkipsDocumentUniverse(t *testing.T) {
 // condition is a 400 and must not charge a metadata read.
 func TestDifyRetrieval_InvalidMetadataConditionIsBadRequestWithoutMetadataRead(t *testing.T) {
 	h, r := setupDifyTest(t, "user1")
-	if err := dao.DB.AutoMigrate(&entity.DatasetMetadataField{}); err != nil {
+	if err := dao.DB.AutoMigrate(&entity.DatasetMetadataField{}, &entity.DatasetMetadataCheck{}); err != nil {
 		t.Fatalf("migrate metadata field table: %v", err)
 	}
 	mock := &mockMetadataUniverseService{}

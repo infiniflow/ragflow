@@ -811,13 +811,15 @@ func toString(v interface{}) string {
 }
 
 // MetadataFieldDef describes one auto-metadata field, matching the
-// {key, type, description, enum} shape stored in parser_config.metadata /
-// built_in_metadata.
+// {key, type, time_precision, description, enum} shape stored in
+// parser_config.metadata / built_in_metadata.
 type MetadataFieldDef struct {
-	Key         string   `json:"key"`
-	Type        string   `json:"type,omitempty"`
-	Description string   `json:"description,omitempty"`
-	Enum        []string `json:"enum,omitempty"`
+	Key  string `json:"key"`
+	Type string `json:"type,omitempty"`
+	// TimePrecision is one of the MetadataPrecision constants, for a time field.
+	TimePrecision string   `json:"time_precision,omitempty"`
+	Description   string   `json:"description,omitempty"`
+	Enum          []string `json:"enum,omitempty"`
 }
 
 // Turn2JSONSchema converts a metadata field list into a JSON-Schema object.
@@ -838,6 +840,9 @@ func Turn2JSONSchema(fields []MetadataFieldDef) map[string]any {
 			prop["type"] = "string"
 		} else if f.Type != "" {
 			prop["type"] = f.Type
+			if contract, ok := NewMetadataFieldContract(f); ok && contract.TimePrecision != "" {
+				prop["format"] = metadataPrecisionFormats[metadataPrecisionRank(contract.TimePrecision)].hint
+			}
 		}
 		properties[f.Key] = prop
 	}
@@ -915,7 +920,7 @@ func MetadataRawFieldList(value any) []any {
 	return nil
 }
 
-// MetadataFieldDefsFromRaw parses a raw {key, type, description, enum} field list into
+// MetadataFieldDefsFromRaw parses a raw {key, type, time_precision, description, enum} field list into
 // typed defs. Entries without a key are dropped, so a malformed entry cannot become a
 // field nobody can filter on.
 func MetadataFieldDefsFromRaw(value any) []MetadataFieldDef {
@@ -943,10 +948,16 @@ func MetadataFieldDefsFromRaw(value any) []MetadataFieldDef {
 		if t, ok := m["type"].(string); ok {
 			def.Type = t
 		}
+		if p, ok := m["time_precision"].(string); ok {
+			def.TimePrecision = p
+		}
 		if d, ok := m["description"].(string); ok {
 			def.Description = d
 		}
-		if e, ok := m["enum"].([]any); ok {
+		switch e := m["enum"].(type) {
+		case []string:
+			def.Enum = append(def.Enum, e...)
+		case []any:
 			for _, ev := range e {
 				if s, ok := ev.(string); ok {
 					def.Enum = append(def.Enum, s)

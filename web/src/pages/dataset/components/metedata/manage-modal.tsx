@@ -178,6 +178,7 @@ export const ManageMetadataModal = (props: IManageModalProps) => {
           };
         }
         return {
+          ...item,
           key: item.key,
           type: (item.type ||
             builtInTypeByKey.get(item.key) ||

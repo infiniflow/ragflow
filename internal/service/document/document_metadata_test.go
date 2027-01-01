@@ -109,8 +109,8 @@ func TestBatchUpdateDocumentMetadatasTreatsBlankOnlyListAsAClear(t *testing.T) {
 	svc := testDocumentService(t)
 	svc.docEngine = engine
 	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
-	if err := svc.registerMetadataFieldTypes(context.Background(), "kb-1", "tenant-1",
-		map[string]string{"tags": "list"}); err != nil {
+	if err := svc.registerMetadataFields(context.Background(), "kb-1", "tenant-1",
+		contractsOf(map[string]string{"tags": "list"})); err != nil {
 		t.Fatalf("register field types: %v", err)
 	}
 
@@ -149,8 +149,8 @@ func TestBatchUpdateDocumentMetadatasTreatsNullAsAClear(t *testing.T) {
 	svc := testDocumentService(t)
 	svc.docEngine = engine
 	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
-	if err := svc.registerMetadataFieldTypes(context.Background(), "kb-1", "tenant-1",
-		map[string]string{"author": "string"}); err != nil {
+	if err := svc.registerMetadataFields(context.Background(), "kb-1", "tenant-1",
+		contractsOf(map[string]string{"author": "string"})); err != nil {
 		t.Fatalf("register field types: %v", err)
 	}
 
@@ -298,8 +298,8 @@ func TestBatchUpdateDocumentMetadatasDropsClearedFieldType(t *testing.T) {
 	svc := testDocumentService(t)
 	svc.docEngine = engine
 	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
-	if err := svc.registerMetadataFieldTypes(context.Background(), "kb-1", "tenant-1",
-		map[string]string{"character": "list", "year": "number"}); err != nil {
+	if err := svc.registerMetadataFields(context.Background(), "kb-1", "tenant-1",
+		contractsOf(map[string]string{"character": "list", "year": "number"})); err != nil {
 		t.Fatalf("register field types: %v", err)
 	}
 
@@ -345,8 +345,8 @@ func TestBatchUpdateDocumentMetadatasKeepsFieldTypeWhileAnotherDocumentHoldsIt(t
 	svc := testDocumentService(t)
 	svc.docEngine = engine
 	svc.metadataSvc = service.NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), engine)
-	if err := svc.registerMetadataFieldTypes(context.Background(), "kb-1", "tenant-1",
-		map[string]string{"character": "list"}); err != nil {
+	if err := svc.registerMetadataFields(context.Background(), "kb-1", "tenant-1",
+		contractsOf(map[string]string{"character": "list"})); err != nil {
 		t.Fatalf("register field types: %v", err)
 	}
 

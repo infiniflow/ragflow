@@ -707,14 +707,6 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 		// so it is repaired before the values are read: otherwise the pre-image would
 		// carry a change nobody recorded, and this edit would write it back for good.
 		s.sweepMetadataIntentsForDocuments(ctx, []string{doc.ID})
-		// A field has one type per dataset, so the submitted values are first
-		// normalized to the type the dataset declares (or already stores).
-		if err = s.coerceDocumentMetadataValues(ctx, doc.KbID, req.MetaFields); err != nil {
-			if isMetadataDataError(err) {
-				return nil, common.CodeDataError, err
-			}
-			return nil, common.CodeServerError, err
-		}
 		// The metadata values live in the metadata store, not on the document row, so
 		// the state being replaced is read from there - and an edit that cannot read
 		// it is refused rather than written over: the values read here are the only
@@ -722,6 +714,14 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 		beforeMetadata, tracked, readErr := s.documentMetadataBeforeWrite(ctx, doc.ID)
 		if readErr != nil {
 			return nil, common.CodeServerError, fmt.Errorf("failed to read the current metadata: %w", readErr)
+		}
+		// A field has one type per dataset, so the submitted values are first
+		// normalized to the contract the dataset declares (or already stores).
+		if err = s.coerceDocumentMetadataValues(ctx, doc.KbID, req.MetaFields, beforeMetadata); err != nil {
+			if isMetadataDataError(err) {
+				return nil, common.CodeDataError, err
+			}
+			return nil, common.CodeServerError, err
 		}
 		// The intent goes in before the values leave the metadata database: the
 		// compensation below runs in this process, and the row is what a process
@@ -771,6 +771,13 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 		} else {
 			s.discardMetadataIntents(ctx, intents)
 		}
+		edited := clearedMetadataKeys(beforeMetadata, req.MetaFields)
+		for key, value := range req.MetaFields {
+			if !sameMetadataJSON(beforeMetadata[key], value) {
+				edited = append(edited, key)
+			}
+		}
+		s.reviewWrittenMetadata(ctx, doc.KbID, []map[string]any{req.MetaFields}, edited)
 	}
 	if present["name"] && req.Name != nil && (doc.Name == nil || *req.Name != *doc.Name) {
 		if err = s.updateDocumentNameOnly(ctx, doc, kb, *req.Name); err != nil {

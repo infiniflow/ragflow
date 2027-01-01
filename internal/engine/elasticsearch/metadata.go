@@ -672,6 +672,7 @@ func (e *Engine) SearchMetadata(ctx context.Context, req *types.SearchMetadataRe
 	return &types.SearchMetadataResult{
 		MetadataRecords: searchChunks,
 		Total:           totalHits,
+		Incomplete:      esResp.TimedOut || esResp.Shards.Failed > 0,
 	}, nil
 }
 

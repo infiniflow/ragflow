@@ -134,6 +134,9 @@ type RegexpSearchRequest struct {
 type SearchMetadataResult struct {
 	MetadataRecords []map[string]interface{} // Metadata search results
 	Total           int64                    // Total number of matches
+	// Incomplete reports that the engine timed out or lost a shard, so matches can
+	// be missing from the records.
+	Incomplete bool
 }
 
 // SearchMetadataRequest unified search request for metadata indices

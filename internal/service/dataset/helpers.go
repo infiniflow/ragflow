@@ -573,14 +573,82 @@ func normalizeMetadataConfigFields(fields []service.MetadataConfigField, fieldNa
 		if field.Description != nil && utf8.RuneCountInString(*field.Description) > 65535 {
 			return nil, fmt.Errorf("%s[%d].description should have at most 65535 characters", fieldName, i)
 		}
-		normalizedFields = append(normalizedFields, map[string]interface{}{
+		precision, err := declaredTimePrecision(key, fieldType, field.TimePrecision)
+		if err != nil {
+			return nil, err
+		}
+		normalized := map[string]interface{}{
 			"key":         key,
 			"type":        fieldType,
 			"description": field.Description,
 			"enum":        field.Enum,
-		})
+		}
+		if precision != "" {
+			normalized["time_precision"] = precision
+		}
+		normalizedFields = append(normalizedFields, normalized)
 	}
 	return normalizedFields, nil
+}
+
+// declaredTimePrecision returns the canonical precision a field declares, or an
+// error for one that does not exist or that its type cannot have.
+func declaredTimePrecision(key, fieldType, raw string) (string, error) {
+	precision, ok := common.NormalizeMetadataTimePrecision(raw)
+	if !ok {
+		return "", fmt.Errorf("metadata field %q: time_precision should be one of 'year', 'month', 'day' or 'datetime'", key)
+	}
+	if precision != "" && !strings.EqualFold(strings.TrimSpace(fieldType), common.MetadataTypeTime) {
+		return "", fmt.Errorf("metadata field %q: only a 'time' field can have a time_precision", key)
+	}
+	return precision, nil
+}
+
+// validateDeclaredTimePrecisions checks a parser_config that did not go through
+// normalizeMetadataConfigFields. The config keeps the metadata of each extractor,
+// so every one is checked, not only the one that sets the dataset's contract.
+func validateDeclaredTimePrecisions(parserConfig map[string]any) error {
+	configs := make([]map[string]any, 0, 1)
+	if config, ok := common.DatasetMetadataConfig(parserConfig); ok {
+		configs = append(configs, config)
+	}
+	for _, key := range common.SortedExtractorKeys(parserConfig) {
+		if config, ok := common.DatasetMetadataConfig(parserConfigJSONMap(parserConfig[key])); ok {
+			configs = append(configs, config)
+		}
+	}
+	for _, config := range configs {
+		for _, raw := range []any{config["metadata"], config["built_in_metadata"]} {
+			for _, field := range common.MetadataFieldDefsFromRaw(raw) {
+				if _, err := declaredTimePrecision(field.Key, field.Type, field.TimePrecision); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// recordDeclaredMetadataContracts brings the registry to a declaration that is
+// being saved: the precision of recorded time fields, and a check of the stored
+// values against the new contracts. It runs in the transaction of the save. The
+// request goes first: a check that ends locks its request and then the rows, and
+// the other order could deadlock with it.
+func recordDeclaredMetadataContracts(ctx context.Context, tx *gorm.DB, datasetID string, parserConfig map[string]any) error {
+	fieldDAO := dao.NewDatasetMetadataFieldDAO()
+	precisions := map[string]string{}
+	for key, contract := range common.DeclaredMetadataContracts(parserConfig) {
+		if contract.Type == common.MetadataTypeTime {
+			precisions[key] = contract.TimePrecision
+		}
+	}
+	if err := fieldDAO.RequestCheck(ctx, tx, datasetID); err != nil {
+		return fmt.Errorf("failed to queue the metadata contract check: %w", err)
+	}
+	if err := fieldDAO.SetTimePrecisions(ctx, tx, datasetID, precisions); err != nil {
+		return fmt.Errorf("failed to record the metadata time precisions: %w", err)
+	}
+	return nil
 }
 
 // validateMetadataConfigTypes rejects a metadata config that declares the same

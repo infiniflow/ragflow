@@ -160,6 +160,9 @@ export const util = {
       return {
         key: item.field,
         type: item.valueType?.toLowerCase(),
+        ...(item.valueType === metadataValueTypeEnum.time && item.timePrecision
+          ? { time_precision: item.timePrecision }
+          : {}),
         description: item.description,
         enum: item.restrictDefinedValues === false ? [] : item.values,
       };
@@ -178,6 +181,9 @@ export const util = {
           values: item.enum || [],
           restrictDefinedValues: !!item.enum?.length,
           valueType: item.type || DEFAULT_VALUE_TYPE,
+          ...(item.time_precision
+            ? { timePrecision: item.time_precision }
+            : {}),
         } as IMetaDataTableData;
       });
     }

@@ -71,6 +71,7 @@ func setupServiceTestDB(t *testing.T) *gorm.DB {
 		// A dataset delete drops its recorded metadata field types in the same
 		// transaction, so the table has to exist here.
 		&entity.DatasetMetadataField{},
+		&entity.DatasetMetadataCheck{},
 	}
 	models = append(models, datasetTestExtraModels()...)
 	if err = db.AutoMigrate(models...); err != nil {

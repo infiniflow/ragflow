@@ -41,6 +41,9 @@ type docStateSvc interface {
 	GetDocumentMetadataByID(ctx context.Context, docID string) (map[string]any, error)
 	SetDocumentMetadata(ctx context.Context, docID string, meta map[string]any) error
 	ApplyDocCounts(ctx context.Context, docID, kbID string, chunkNum, tokenNum int, duration float64) error
+	// ConformProducedMetadata holds the values a run produced to the dataset's
+	// field contracts and drops the ones they cannot represent.
+	ConformProducedMetadata(ctx context.Context, datasetID string, meta map[string]any) map[string]any
 	// RecordMetadataFieldTypes records the metadata fields a run leaves in the
 	// dataset: a declared key gets its declared type, an undeclared one its value's.
 	RecordMetadataFieldTypes(ctx context.Context, kbID, tenantID string, meta map[string]any) error
@@ -90,12 +93,15 @@ func (u *docStateUpdater) apply(ctx context.Context, r *taskpkg.PipelineResult) 
 	// touched.
 	ctx = datasetversion.WithStateSink(ctx)
 	if len(r.Metadata) > 0 || len(r.ManagedMetadataKeys) > 0 {
-		if err := mergeDocMetadata(ctx, u.docSvc, r.DocID, r.Metadata, r.ManagedMetadataKeys); err != nil {
+		// The extractor holds each chunk to the declaration, but the chunks are
+		// merged after it, and parsers add keys of their own.
+		metadata := u.docSvc.ConformProducedMetadata(ctx, r.KbID, r.Metadata)
+		if err := mergeDocMetadata(ctx, u.docSvc, r.DocID, metadata, r.ManagedMetadataKeys); err != nil {
 			common.Warn(fmt.Sprintf("failed to update document metadata: %v", err))
-		} else if len(r.Metadata) > 0 {
+		} else if len(metadata) > 0 {
 			// Only what the run actually produced is recorded, so a declared field
 			// no document holds yet stays out of the registry.
-			if err := u.docSvc.RecordMetadataFieldTypes(ctx, r.KbID, r.TenantID, r.Metadata); err != nil {
+			if err := u.docSvc.RecordMetadataFieldTypes(ctx, r.KbID, r.TenantID, metadata); err != nil {
 				common.Warn(fmt.Sprintf("failed to record metadata field types: %v", err))
 			}
 		}
@@ -105,9 +111,9 @@ func (u *docStateUpdater) apply(ctx context.Context, r *taskpkg.PipelineResult) 
 	// auto-metadata is enabled and built-in fields are configured, and its
 	// values overwrite whatever is already stored.
 	if r.AutoMetadataEnabled && len(r.BuiltInMetadataConfig) > 0 {
-		if err := applyBuiltInMetadata(ctx, u.docSvc, r.DocID, r.DocName, r.BuiltInMetadataConfig); err != nil {
+		if builtIn, err := applyBuiltInMetadata(ctx, u.docSvc, r.KbID, r.DocID, r.DocName, r.BuiltInMetadataConfig); err != nil {
 			common.Warn(fmt.Sprintf("failed to apply built-in metadata: %v", err))
-		} else if builtIn := builtInMetadataKeys(r.BuiltInMetadataConfig); len(builtIn) > 0 {
+		} else if len(builtIn) > 0 {
 			if err := u.docSvc.RecordMetadataFieldTypes(ctx, r.KbID, r.TenantID, builtIn); err != nil {
 				common.Warn(fmt.Sprintf("failed to record built-in metadata field types: %v", err))
 			}
@@ -126,21 +132,6 @@ func (u *docStateUpdater) apply(ctx context.Context, r *taskpkg.PipelineResult) 
 	}
 	u.removeDroppedChunks(ctx, r, dropped)
 	return nil
-}
-
-// builtInMetadataKeys names the built-in fields a run writes, so their declared
-// types are recorded once the values are in place. The values stay nil: the type
-// comes from the dataset's declaration, which is where built-in metadata is
-// configured.
-func builtInMetadataKeys(config []any) map[string]any {
-	defs := common.MetadataFieldDefsFromRaw(config)
-	keys := make(map[string]any, len(defs))
-	for _, def := range defs {
-		if key := strings.TrimSpace(def.Key); key != "" {
-			keys[key] = nil
-		}
-	}
-	return keys
 }
 
 // removeDroppedChunks deletes the engine rows of the chunks a re-parse did not
@@ -360,7 +351,11 @@ func mergeDocMetadata(ctx context.Context, svc docStateSvc, docID string, metada
 // document's metadata, overwriting existing values. The fields are:
 //   - update_time -> current timestamp "2006-01-02 15:04:05"
 //   - file_name   -> the document name
-func applyBuiltInMetadata(ctx context.Context, svc docStateSvc, docID, docName string, config []any) error {
+//
+// The values follow the dataset's contract like any other: update_time is cut to
+// the precision the field declares. It returns the values it wrote, without the
+// ones the contract refused.
+func applyBuiltInMetadata(ctx context.Context, svc docStateSvc, kbID, docID, docName string, config []any) (map[string]any, error) {
 	builtIn := make(map[string]any, 2)
 	for _, raw := range config {
 		item, ok := raw.(map[string]any)
@@ -377,10 +372,11 @@ func applyBuiltInMetadata(ctx context.Context, svc docStateSvc, docID, docName s
 			}
 		}
 	}
+	builtIn = svc.ConformProducedMetadata(ctx, kbID, builtIn)
 	if len(builtIn) == 0 {
-		return nil
+		return nil, nil
 	}
-	return mergeDocMetadata(ctx, svc, docID, builtIn, nil)
+	return builtIn, mergeDocMetadata(ctx, svc, docID, builtIn, nil)
 }
 
 // builtInUpdateTime renders the timestamp a run stamps on the document.

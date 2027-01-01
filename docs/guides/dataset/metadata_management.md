@@ -46,6 +46,16 @@ If the Dataset uses a custom ingestion pipeline, configure metadata in that pipe
 
 Changes to auto metadata configuration only affect newly parsed documents. If you need to apply new metadata rules to existing documents, parse the relevant documents again.
 
+### Field rules
+
+The type, the time precision and the defined values of a field apply to every value written to it, by a person, the API, a data source or the model.
+
+- A time that is more precise than the field is cut to its precision. A time that is less precise is not accepted.
+- With **Restrict to defined values** on, only the defined values are accepted. Spaces around a value and differences in case are corrected.
+- A manual edit with a value that is not accepted returns an error. A value from parsing or from a data source is left out, and the document is processed without it.
+
+Values stored before a rule existed are not changed. Edit them, or parse the documents again.
+
 ## Use Metadata to Filter Documents
 
 On the document list page, you can use **Metadata field** to filter documents. The available fields and values depend on the metadata already present in the current dataset.
