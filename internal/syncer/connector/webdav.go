@@ -179,7 +179,7 @@ func (c *WebDAVConnector) Validate(ctx context.Context) error {
 	if testPath != "/" {
 		testPath = strings.TrimRight(testPath, "/") + "/"
 	}
-	_, err := c.client.propfind(ctx, testPath)
+	_, err := c.client.propfind(ctx, webdavPathReference(testPath))
 	if err == nil {
 		return nil
 	}
@@ -206,7 +206,7 @@ func (c *WebDAVConnector) ValidateConnectorSetting(ctx context.Context, request 
 
 // OpenSync opens one WebDAV sync session.
 func (c *WebDAVConnector) OpenSync(ctx context.Context, request SyncRequest) (SyncSession, error) {
-	files, err := c.listFiles(ctx, c.remotePath)
+	files, err := c.listFiles(ctx, webdavPathReference(c.remotePath))
 	if err != nil {
 		return nil, err
 	}
@@ -267,7 +267,7 @@ func (c *WebDAVConnector) SeedsRetries() bool { return true }
 
 // OpenPrune opens one complete WebDAV prune snapshot session.
 func (c *WebDAVConnector) OpenPrune(ctx context.Context, request PruneRequest) (PruneSession, error) {
-	files, err := c.listFiles(ctx, c.remotePath)
+	files, err := c.listFiles(ctx, webdavPathReference(c.remotePath))
 	if err != nil {
 		return nil, err
 	}
@@ -777,6 +777,17 @@ func normalizeWebDAVPath(remotePath string) string {
 		remotePath = strings.TrimRight(remotePath, "/")
 	}
 	return remotePath
+}
+
+// webdavPathReference turns the configured remote path into a URL reference.
+// The path is typed as plain text, so "#" and "?" belong to a folder name. A
+// path whose percent signs all form valid escapes stays as is, because an
+// already encoded path is accepted too.
+func webdavPathReference(remotePath string) string {
+	if _, err := url.PathUnescape(remotePath); err != nil {
+		remotePath = strings.ReplaceAll(remotePath, "%", "%25")
+	}
+	return strings.NewReplacer("#", "%23", "?", "%3F").Replace(remotePath)
 }
 
 // webDAVSizeThreshold returns the configured blob size threshold. Prune uses it
