@@ -725,6 +725,62 @@ func TestExeSQL_ExecuteSelect_NormalizesTimeAndBytes(t *testing.T) {
 	}
 }
 
+func TestExeSQL_ResultRowLimit(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, query string
+		over        bool
+	}{
+		{"single statement", "SELECT two", false},
+		{"exact across statements", "SELECT one; SELECT one; SELECT empty", false},
+		{"extra row", "SELECT three", true},
+		{"extra statement", "SELECT one; SELECT two; SELECT unused", true},
+		{"error fits", "SELECT one; SELECT broken", false},
+		{"error over", "SELECT two; SELECT broken", true},
+		{"error then data", "SELECT broken; SELECT two", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dialer, mock, cleanup := sqlmockDialer(t)
+			defer cleanup()
+			for stmt := range strings.SplitSeq(tc.query, "; ") {
+				if stmt == "SELECT unused" {
+					break
+				}
+				expect := mock.ExpectQuery(stmt)
+				if stmt == "SELECT broken" {
+					expect.WillReturnError(errors.New("bad column"))
+					continue
+				}
+				rows := sqlmock.NewRows([]string{"x"})
+				for i := range map[string]int{"SELECT one": 1, "SELECT two": 2, "SELECT three": 3}[stmt] {
+					rows.AddRow(i)
+				}
+				expect.WillReturnRows(rows).RowsWillBeClosed()
+			}
+			mock.ExpectClose()
+			conn := testConn()
+			conn.MaxRecords = 2
+			tool := NewExeSQLTool(conn).WithExeSQLDialer(dialer)
+			out, err := tool.InvokableRun(t.Context(), `{"sql":"`+tc.query+`"}`)
+			if check := mock.ExpectationsWereMet(); check != nil {
+				t.Fatal(check)
+			}
+			var got exesqlResult
+			if decodeErr := json.Unmarshal([]byte(out), &got); decodeErr != nil {
+				t.Fatal(decodeErr)
+			}
+			if tc.over {
+				if err == nil || !strings.Contains(got.Error, "max_records") || len(got.Rows) != 0 {
+					t.Fatalf("want max_records error without partial rows, got %s, %v", out, err)
+				}
+			} else if err != nil || len(got.Rows) != 2 {
+				t.Fatalf("want two rows, got %s, %v", out, err)
+			}
+		})
+	}
+}
+
 func TestExeSQL_UnsupportedDB(t *testing.T) {
 	ctx := t.Context()
 	t.Parallel()

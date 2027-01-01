@@ -73,6 +73,7 @@ import (
 //   - ErrExeSQLUnsupportedDB: db_type is one we have not ported yet
 //     (trino, IBM DB2).
 var (
+	errExeSQLRowLimit  = errors.New("ExeSQL: result exceeds max_records")
 	ErrExeSQLNotSelect = errors.New(
 		"ExeSQL: only SELECT statements are allowed; " +
 			"INSERT/UPDATE/DELETE/DDL is rejected for safety",
@@ -233,7 +234,7 @@ func NewExeSQLTool(conn exesqlConnParams) *ExeSQLTool {
 	if conn.Port == 0 {
 		conn.Port = defaults.Port
 	}
-	if conn.MaxRecords == 0 {
+	if conn.MaxRecords <= 0 {
 		conn.MaxRecords = defaults.MaxRecords
 	}
 	return &ExeSQLTool{
@@ -462,7 +463,8 @@ func exesqlRowColumns(columnNames []string, row map[string]any) []string {
 // each statement independently. A failing statement is recorded as an
 // error entry but does not abort subsequent statements — this is
 // the same isolation guarantee the Python tool provides so that
-// earlier results survive a bad statement later in the batch.
+// earlier results survive a bad statement later in the batch. The result
+// limit applies to the entire invocation, including statement errors.
 func exesqlExecute(ctx context.Context, db *sql.DB, sqlText, dbType string, maxRows int) (*exesqlResult, error) {
 	stmts := splitSQLStatements(sqlText, dbType)
 	res := &exesqlResult{}
@@ -472,8 +474,12 @@ func exesqlExecute(ctx context.Context, db *sql.DB, sqlText, dbType string, maxR
 		if stmt == "" {
 			continue
 		}
-		cols, rows, err := exesqlQueryOne(ctx, db, stmt, maxRows)
+		remaining := maxRows - len(res.Rows)
+		cols, rows, err := exesqlQueryOne(ctx, db, stmt, remaining)
 		if err != nil {
+			if errors.Is(err, errExeSQLRowLimit) || remaining == 0 {
+				return nil, errExeSQLRowLimit
+			}
 			// Keep going; the Python tool appends {"content": msg}
 			// and continues with the next statement.
 			res.addMessage("SQL Execution Failed: " + stmt + "\n" + err.Error())
@@ -518,8 +524,10 @@ func exesqlQueryOne(ctx context.Context, db *sql.DB, stmt string, maxRows int) (
 
 	out := make([]map[string]any, 0, 16)
 	for rows.Next() {
+		// An empty result after the last allowed row still fits. Only
+		// reject the batch if the driver actually has another row.
 		if len(out) >= maxRows {
-			break
+			return nil, nil, errExeSQLRowLimit
 		}
 		raw := make([]any, len(cols))
 		ptrs := make([]any, len(cols))
