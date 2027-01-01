@@ -138,15 +138,28 @@ export function mergeAnswerChunk(
 const BLOCK_MATH_RE = /\\\[([\s\S]*?)(?<![a-zA-Z])\\\]/g;
 const INLINE_MATH_RE = /\\\(([\s\S]*?)(?<![a-zA-Z])\\\)/g;
 
-export const preprocessLaTeX = (content: string) => {
+// A fenced code block, closed or still streaming, optionally in a list or quote.
+const FENCED_CODE_RE =
+  /^[ \t]*(?:(?:>|[-*+][ \t]|\d+[.)][ \t])[ \t]*)*(?<fence>`{3,}(?!`)(?!.*`)|~{3,})[\s\S]*?(?:^[ \t>]*\k<fence>[`~]*[ \t]*$|$(?![\s\S]))/;
+
+// An inline code span. It ends at a blank line or where a new block starts.
+const INLINE_CODE_RE =
+  /(?<!`)(?<!(?<!\\)(?:\\\\)*\\)(?<ticks>`+)(?!`)(?:(?!\n[ \t]*(?:\n|#{1,6}[ \t]|[-*+][ \t]|\d+[.)][ \t]|[>|]|`{3}|~{3}))[\s\S])+?(?<!`)\k<ticks>(?!`)/;
+
+const CODE_MARKER_RE = /\u27E8CODE(\d+)\u27E9/g;
+
+// Markers that are already in the text are masked too, so they come back as is.
+const CODE_RE = new RegExp(
+  `${FENCED_CODE_RE.source}|${INLINE_CODE_RE.source}|${CODE_MARKER_RE.source}`,
+  'gm',
+);
+
+const convertMathDelimiters = (content: string) => {
   const normalizedContent = content
     .replace(/\\\\\[/g, '\\[')
     .replace(/\\\\\(/g, '\\(')
     .replace(/\\\\\]/g, '\\]')
-    .replace(/\\\\\)/g, '\\)')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&amp;/g, '&');
+    .replace(/\\\\\)/g, '\\)');
 
   const blockProcessedContent = normalizedContent.replace(
     BLOCK_MATH_RE,
@@ -159,6 +172,25 @@ export const preprocessLaTeX = (content: string) => {
   );
 
   return inlineProcessedContent;
+};
+
+export const preprocessLaTeX = (content: string) => {
+  const decodedContent = content
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+
+  // Convert around the code, so that an equation can still contain backticks.
+  const codes: string[] = [];
+  const maskedContent = decodedContent.replace(
+    CODE_RE,
+    (code) => `\u27E8CODE${codes.push(code) - 1}\u27E9`,
+  );
+
+  return convertMathDelimiters(maskedContent).replace(
+    CODE_MARKER_RE,
+    (_, index) => codes[index],
+  );
 };
 
 export function replaceThinkToSection(
