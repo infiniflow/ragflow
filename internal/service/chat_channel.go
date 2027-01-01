@@ -25,6 +25,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"strings"
 	"sync"
@@ -218,6 +219,13 @@ func (s *ChatChannelService) UpdateChatChannel(ctx context.Context, channelID st
 			config, ok := value.(map[string]interface{})
 			if !ok {
 				return nil, common.CodeDataError, errors.New("config must be object")
+			}
+			// Older WeCom forms omit rag_mode. Only an explicit choice should reset it.
+			if _, supplied := config["rag_mode"]; channel.Channel == "wecom" && !supplied {
+				if mode, saved := channel.Config["rag_mode"]; saved {
+					config = maps.Clone(config)
+					config["rag_mode"] = mode
+				}
 			}
 			updates["config"] = entity.JSONMap(config)
 		}
