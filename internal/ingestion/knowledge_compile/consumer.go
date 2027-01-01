@@ -373,7 +373,7 @@ func (c *Consumer) reportProgress(ctx context.Context, tenant, datasetID, token 
 		zap.String("tenant_id", tenant),
 		zap.Float64("progress", progress),
 		zap.String("phase", phase),
-		zap.String("message", message))
+		zap.String("progress_message", message))
 }
 
 var errClaimSuperseded = errors.New("knowledge_compile: claim superseded by rewrite")

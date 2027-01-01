@@ -18,7 +18,14 @@ package common
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
@@ -88,5 +95,53 @@ func TestLogRequestResponseWarnColorsResponseByOutcome(t *testing.T) {
 				t.Errorf("encoded line = %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+func TestInitLoggerJSONFormat(t *testing.T) {
+	previousLogger, previousSugar, previousLevel, previousJSON := Logger, Sugar, atomicLevel, jsonLogs
+	t.Cleanup(func() {
+		Logger, Sugar, atomicLevel, jsonLogs = previousLogger, previousSugar, previousLevel, previousJSON
+	})
+
+	dir := t.TempDir()
+	InitLogger("debug", FileOutput{Format: LogFormatJSON, Path: dir, Filename: "server.log"}, "api")
+	Debug("d")
+	Info("i")
+	Warn(cyanLogMarker+"w"+resetLogMarker, zap.String("key", "value"))
+	Error("e", errors.New("boom"))
+
+	data, err := os.ReadFile(filepath.Join(dir, "server.log"))
+	if err != nil {
+		t.Fatalf("read log file: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	want := []struct{ severity, msg string }{{"DEBUG", "d"}, {"INFO", "i"}, {"WARNING", "w"}, {"ERROR", "e, boom"}}
+	if len(lines) != len(want) {
+		t.Fatalf("got %d lines, want %d:\n%s", len(lines), len(want), data)
+	}
+	for i, line := range lines {
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("line %q is not JSON: %v", line, err)
+		}
+		if entry["severity"] != want[i].severity || entry["message"] != want[i].msg || entry["service"] != "api" {
+			t.Errorf("entry = %v, want severity %s, message %q, service api", entry, want[i].severity, want[i].msg)
+		}
+		if _, err := time.Parse(time.RFC3339Nano, fmt.Sprint(entry["time"])); err != nil {
+			t.Errorf("time = %v, want RFC 3339: %v", entry["time"], err)
+		}
+	}
+}
+
+func TestEncodeSeverityAboveError(t *testing.T) {
+	for _, level := range []zapcore.Level{zapcore.DPanicLevel, zapcore.PanicLevel, zapcore.FatalLevel} {
+		buf, err := newJSONLogEncoder(zapcore.EncoderConfig{}).EncodeEntry(zapcore.Entry{Level: level}, nil)
+		if err != nil {
+			t.Fatalf("EncodeEntry(%s): %v", level, err)
+		}
+		if !strings.Contains(buf.String(), `"severity":"CRITICAL"`) {
+			t.Errorf("%s encoded as %s, want severity CRITICAL", level, buf)
+		}
 	}
 }

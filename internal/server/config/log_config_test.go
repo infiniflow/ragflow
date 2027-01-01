@@ -172,3 +172,28 @@ func TestParseLogConfigReadsEnv(t *testing.T) {
 		t.Fatalf("MaxSize = %d, want 200 (env override dropped?)", got)
 	}
 }
+
+func TestParseLogConfigFormat(t *testing.T) {
+	for _, tc := range []struct {
+		env, want string
+		wantErr   bool
+	}{
+		{env: "", want: "text"},
+		{env: "text", want: "text"},
+		{env: "json", want: "json"},
+		{env: " JSON ", want: "json"},
+		{env: "xml", wantErr: true},
+	} {
+		t.Run("format="+tc.env, func(t *testing.T) {
+			t.Setenv("RAGFLOW_LOG_FORMAT", tc.env)
+			c := &Config{}
+			err := c.ParseLogConfig(newEnvViper())
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("ParseLogConfig() error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if !tc.wantErr && c.GetLogConfig().Format != tc.want {
+				t.Fatalf("Format = %q, want %q", c.GetLogConfig().Format, tc.want)
+			}
+		})
+	}
+}

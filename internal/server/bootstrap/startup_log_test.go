@@ -73,3 +73,29 @@ func TestStartupLoggerKeepsInfoVisibleUntilRuntimeLevel(t *testing.T) {
 		})
 	}
 }
+
+func TestSetLoggerAppliesConfiguredFormat(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "service_conf.yaml")
+	if err := os.WriteFile(configPath, []byte("log:\n  format: json\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RAGFLOW_LOG_PATH", dir)
+	t.Setenv("RAGFLOW_LOG_FORMAT", "")
+	if err := server.Init(configPath); err != nil {
+		t.Fatal(err)
+	}
+	logger, sugar := common.Logger, common.Sugar
+	t.Cleanup(func() { common.Logger, common.Sugar = logger, sugar })
+
+	SetLogger("startup", "info")
+	common.Warn("runtime warning")
+
+	data, err := os.ReadFile(filepath.Join(dir, "startup.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(data), `{"severity":"WARNING",`) {
+		t.Fatalf("log line = %s, want JSON", data)
+	}
+}

@@ -456,6 +456,11 @@ The log level defaults to `warn`. Override it with `log.level`,
 For `warn` and `error`, startup logs remain at `info` until all services are ready,
 then switch to the selected level. `debug` and `info` apply throughout startup.
 
+The log format defaults to `text`. Set `log.format` or `RAGFLOW_LOG_FORMAT` to `json`
+for one JSON object per line, on stdout and in the log file, with the `time`,
+`severity` and `message` fields that log collectors recognize. Use the environment
+variable to cover the lines written before the configuration file is read.
+
 Validate startup and shutdown against isolated test dependencies with:
 
 ```bash

@@ -451,7 +451,7 @@ func (s *PipelineExecutor) withProgressMessageReporter(ctx context.Context) cont
 			zap.String("component", component),
 			zap.String("task_id", taskID),
 			zap.String("document_id", documentID),
-			zap.String("message", message),
+			zap.String("progress_message", message),
 		)
 		if !hasSink {
 			return

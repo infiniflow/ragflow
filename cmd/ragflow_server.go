@@ -291,7 +291,11 @@ func main() {
 
 	if err = runServer(ctx, cancel, arguments); err != nil {
 		desktop.ReportDesktopStartupError(arguments, err)
-		fmt.Fprintf(os.Stderr, "Failed to start RAGFlow: %v\n", err)
+		if common.IsJSONLogFormat() {
+			common.Error("Failed to start RAGFlow", err)
+		} else {
+			fmt.Fprintf(os.Stderr, "Failed to start RAGFlow: %v\n", err)
+		}
 		os.Exit(1)
 	}
 }
@@ -315,7 +319,9 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 	if common.LogLevelHigherThanInfo(logLevel) {
 		logLevel = "info"
 	}
-	common.InitLogger(logLevel, common.FileOutput{}, serverName)
+	// The configuration is not loaded yet, so only the environment can select
+	// the format of the first lines.
+	common.InitLogger(logLevel, common.FileOutput{Format: strings.ToLower(strings.TrimSpace(os.Getenv("RAGFLOW_LOG_FORMAT")))}, serverName)
 	defer common.SyncLog()
 
 	var configPath string

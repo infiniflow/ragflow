@@ -518,7 +518,7 @@ func (p *Pipeline) componentProgressCallback(ctx context.Context) runtime.Progre
 			// error-derived text, and a newline in it could forge a log record
 			// (CWE-117). Pass msg and the phase as structured fields instead.
 			common.Info("component progress",
-				zap.String("message", msg),
+				zap.String("progress_message", msg),
 				zap.Int("phase", int(ev.Phase)),
 				zap.String("component", ev.Component),
 				zap.String("task_id", p.taskID),
@@ -615,7 +615,7 @@ func (p *Pipeline) componentProgressMessageCallback(ctx context.Context) runtime
 			zap.String("component", component),
 			zap.String("task_id", p.taskID),
 			zap.String("document_id", p.documentID),
-			zap.String("message", message))
+			zap.String("progress_message", message))
 		sinkCtx, cancel := progressSinkContext(ctx)
 		defer cancel()
 		sink.OnComponentMessage(sinkCtx, p.taskID, p.documentID, component, message)
