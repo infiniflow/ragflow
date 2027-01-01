@@ -388,8 +388,61 @@ func TestNotionConnectorFileRejectsOversizedBody(t *testing.T) {
 	connector := newTestNotionConnector(t)
 	connector.fileMaxBytes = 4
 	_, err := connector.file(t.Context(), server.URL)
-	if err == nil || !strings.Contains(err.Error(), "exceeds maximum size") {
-		t.Fatalf("file err = %v, want maximum size error", err)
+	if !errors.Is(err, errDownloadOverCap) {
+		t.Fatalf("file err = %v, want errDownloadOverCap", err)
+	}
+}
+
+func TestNotionConnectorSyncSkipsOversizedAttachment(t *testing.T) {
+	withConnectorLoopbackTestHook(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/streamed.mp4":
+			w.(http.Flusher).Flush() // no Content-Length
+			_, _ = io.WriteString(w, "12345")
+		case "/large.mp4":
+			_, _ = io.WriteString(w, "12345")
+		default:
+			_, _ = io.WriteString(w, "1234")
+		}
+	}))
+	defer server.Close()
+
+	connector := newTestNotionConnector(t)
+	connector.fileMaxBytes = 4
+	connector.rootPageID = "page-1"
+	connector.fetchPage = func(_ context.Context, pageID string) (notionPage, error) {
+		return notionTestPage(pageID, pageID, "2026-01-03T00:00:00Z"), nil
+	}
+	connector.fetchChildBlocks = func(_ context.Context, blockID, _ string) (notionBlockPage, error) {
+		if blockID != "page-1" {
+			return notionBlockPage{Results: []notionBlock{notionTestTextBlock("block-2", "paragraph", "Later page")}}, nil
+		}
+		return notionBlockPage{Results: []notionBlock{
+			notionTestFileBlock("large", "large.mp4", server.URL+"/large.mp4"),
+			notionTestFileBlock("streamed", "streamed.mp4", server.URL+"/streamed.mp4"),
+			notionTestFileBlock("at-limit", "small.pdf", server.URL+"/small.pdf"),
+			notionTestTextBlock("block-1", "paragraph", "Kept text"),
+			notionTestChildPageBlock("child-1"),
+		}}, nil
+	}
+	session, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true})
+	if err != nil {
+		t.Fatalf("OpenSync: %v", err)
+	}
+	batch, err := session.NextBatch(t.Context())
+	if err != nil {
+		t.Fatalf("NextBatch: %v", err)
+	}
+	var got []string
+	for _, document := range batch.Documents {
+		got = append(got, document.SourceID)
+	}
+	if strings.Join(got, ",") != "page-1,at-limit,child-1" {
+		t.Fatalf("documents = %v, want page-1, at-limit and child-1", got)
+	}
+	if !strings.Contains(string(batch.Documents[0].Blob), "Kept text") {
+		t.Fatalf("page body = %q, want the text after the skipped files", batch.Documents[0].Blob)
 	}
 }
 
