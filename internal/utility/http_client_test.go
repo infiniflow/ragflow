@@ -161,3 +161,65 @@ func TestHTTPClientPostJSONConcurrentRequests(t *testing.T) {
 		t.Errorf("concurrent requests changed client headers: got %v, want %v", got, originalHeaders)
 	}
 }
+
+func TestHTTPClientIPv6Host(t *testing.T) {
+	ln, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("IPv6 loopback unavailable: %v", err)
+	}
+	server := &httptest.Server{
+		Listener: ln,
+		Config: &http.Server{
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("ipv6-ok"))
+			}),
+		},
+	}
+	server.Start()
+	defer server.Close()
+
+	addr := ln.Addr().(*net.TCPAddr)
+	client := NewHTTPClientBuilder().WithHost(addr.IP.String()).WithPort(addr.Port).WithTimeout(5 * time.Second).Build()
+
+	resp, err := client.Get("/health")
+	if err != nil {
+		t.Fatalf("Get over IPv6 host failed: %v (baseURL=%q)", err, client.GetBaseURL())
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	if string(body) != "ipv6-ok" {
+		t.Fatalf("body = %q, want %q", string(body), "ipv6-ok")
+	}
+
+	// Already-bracketed IPv6 host must not double-bracket.
+	bracketed := NewHTTPClientBuilder().WithHost("[::1]").WithPort(8080).Build()
+	if got := bracketed.GetBaseURL(); got != "http://[::1]:8080" {
+		t.Fatalf("GetBaseURL() = %q, want %q", got, "http://[::1]:8080")
+	}
+}
+
+func TestHTTPClientSetSSLUpdatesTLSConfig(t *testing.T) {
+	client := NewHTTPClientBuilder().Build()
+	client.SetSSL(true)
+
+	tr, ok := client.httpClient.Transport.(*http.Transport)
+	if !ok || tr.TLSClientConfig == nil {
+		t.Fatalf("expected *http.Transport with TLSClientConfig")
+	}
+	if tr.TLSClientConfig.InsecureSkipVerify {
+		t.Fatalf("SetSSL(true) left InsecureSkipVerify=true")
+	}
+}
+
+func TestHTTPClientSetHeadersNilAllowsSubsequentSetHeader(t *testing.T) {
+	client := NewHTTPClientBuilder().Build()
+	client.SetHeaders(nil)
+	client.SetHeader("X-Test", "1")
+	if got := client.GetHeaders()["X-Test"]; got != "1" {
+		t.Fatalf("X-Test = %q, want %q", got, "1")
+	}
+}
