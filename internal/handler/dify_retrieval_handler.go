@@ -20,8 +20,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
-	"strconv"
+	"net/url"
 	"strings"
 
 	"ragflow/internal/common"
@@ -37,6 +38,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/gin-gonic/gin"
+	"github.com/gin-gonic/gin/binding"
 )
 
 // --- Interfaces (for testability) ---
@@ -78,17 +80,42 @@ type DocumentDAOIface interface {
 
 // --- Request / Response types ---
 
-// difyRetrievalRequest is the JSON body / query params for the Dify retrieval endpoint.
+// POST nests retrieval options under retrieval_setting. For GET, Gin binds
+// the form tags in difyRetrievalSetting directly from flat query parameters.
 type difyRetrievalRequest struct {
 	KnowledgeID       string                 `json:"knowledge_id" form:"knowledge_id"`
 	Query             string                 `json:"query" form:"query"`
-	RetrievalSetting  *difyRetrievalSetting  `json:"retrieval_setting"`
+	RetrievalSetting  difyRetrievalSetting   `json:"retrieval_setting"`
 	MetadataCondition *difyMetadataCondition `json:"metadata_condition"`
 }
 
 type difyRetrievalSetting struct {
-	TopK           *int     `json:"top_k" form:"top_k"`
-	ScoreThreshold *float64 `json:"score_threshold" form:"score_threshold"`
+	TopK                   *int     `json:"top_k" form:"top_k"`
+	ScoreThreshold         *float64 `json:"score_threshold" form:"score_threshold"`
+	VectorSimilarityWeight *float64 `json:"vector_similarity_weight" form:"vector_similarity_weight"`
+}
+
+// bindQuery applies nonempty flat parameters over any serialized settings.
+// Gin otherwise converts empty numeric fields to zero and skips nested form
+// tags when it finds a value for the enclosing RetrievalSetting field.
+func (req *difyRetrievalRequest) bindQuery(query url.Values) error {
+	for _, name := range []string{"score_threshold", "vector_similarity_weight"} {
+		if query.Get(name) == "" {
+			query.Del(name)
+		}
+	}
+	if err := binding.MapFormWithTag(req, query, "form"); err != nil {
+		return err
+	}
+	if query.Has("RetrievalSetting") {
+		// A blank override keeps the serialized limit. A standalone blank
+		// top_k still fails the existing 1-1024 range check.
+		if query.Get("top_k") == "" {
+			query.Del("top_k")
+		}
+		return binding.MapFormWithTag(&req.RetrievalSetting, query, "form")
+	}
+	return nil
 }
 
 // difyCondition is a Dify-format metadata filter condition.
@@ -179,26 +206,9 @@ func (h *DifyRetrievalHandler) Retrieval(c *gin.Context) {
 
 	var req difyRetrievalRequest
 	if c.Request.Method == http.MethodGet {
-		if err := c.ShouldBindQuery(&req); err != nil {
+		if err := req.bindQuery(c.Request.URL.Query()); err != nil {
 			common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, "invalid query parameters: "+err.Error())
 			return
-		}
-		// Manually extract top_k and score_threshold from query (flat params, not nested)
-		if v := c.Query("top_k"); v != "" {
-			if parsed, err := strconv.Atoi(v); err == nil {
-				if req.RetrievalSetting == nil {
-					req.RetrievalSetting = &difyRetrievalSetting{}
-				}
-				req.RetrievalSetting.TopK = &parsed
-			}
-		}
-		if v := c.Query("score_threshold"); v != "" {
-			if parsed, err := strconv.ParseFloat(v, 64); err == nil {
-				if req.RetrievalSetting == nil {
-					req.RetrievalSetting = &difyRetrievalSetting{}
-				}
-				req.RetrievalSetting.ScoreThreshold = &parsed
-			}
 		}
 	} else {
 		if err := c.ShouldBindJSON(&req); err != nil {
@@ -232,15 +242,20 @@ func (h *DifyRetrievalHandler) Retrieval(c *gin.Context) {
 		return
 	}
 
-	// Parse retrieval options (nil means service uses defaults)
-	var topK *int
-	if req.RetrievalSetting != nil && req.RetrievalSetting.TopK != nil {
-		topK = req.RetrievalSetting.TopK
+	// Default each omitted option independently. The retrieval service applies
+	// its own candidate and final score thresholds, including for zero values.
+	settings := req.RetrievalSetting
+	if settings.ScoreThreshold == nil {
+		settings.ScoreThreshold = &kb.SimilarityThreshold
 	}
-	var scoreThreshold *float64
-	if req.RetrievalSetting != nil && req.RetrievalSetting.ScoreThreshold != nil {
-		scoreThreshold = req.RetrievalSetting.ScoreThreshold
+	if settings.VectorSimilarityWeight == nil {
+		settings.VectorSimilarityWeight = &kb.VectorSimilarityWeight
 	}
+	if weight := *settings.VectorSimilarityWeight; math.IsNaN(weight) || weight < 0 || weight > 1 {
+		common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, "vector_similarity_weight must be between 0 and 1")
+		return
+	}
+	topK := settings.TopK
 	pageSize := 1024
 	if topK != nil {
 		if *topK < 1 || *topK > 1024 {
@@ -337,7 +352,8 @@ func (h *DifyRetrievalHandler) Retrieval(c *gin.Context) {
 		PageSize:                   pageSize,
 		RerankCandidatesCount:      &rerankWindow,
 		KNNTopK:                    topK,
-		SimilarityThreshold:        scoreThreshold,
+		SimilarityThreshold:        settings.ScoreThreshold,
+		VectorSimilarityWeight:     settings.VectorSimilarityWeight,
 		EmbeddingModel:             embModel,
 		Language:                   entity.KnowledgebasesLanguage(kbs),
 	}

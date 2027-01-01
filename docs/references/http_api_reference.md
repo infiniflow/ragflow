@@ -2725,6 +2725,44 @@ Failure:
 
 ---
 
+### Retrieve records for Dify
+
+**POST** or **GET** `/api/v1/dify/retrieval`
+
+Use a RAGFlow dataset as an external knowledge base in Dify. Send the dataset ID as `knowledge_id` and the search text as `query`. Authenticate with `Authorization: Bearer <YOUR_API_KEY>`.
+
+For POST, put optional retrieval settings in `retrieval_setting`. For example, this request returns up to five records and keeps the dataset's vector weight.
+
+```json
+{
+  "knowledge_id": "<DATASET_ID>",
+  "query": "How do I change my delivery address?",
+  "retrieval_setting": {
+    "top_k": 5,
+    "score_threshold": 0
+  }
+}
+```
+
+For GET, send `knowledge_id`, `query` and any retrieval settings as flat query parameters. An empty `score_threshold` or `vector_similarity_weight` uses the dataset default. Omit `top_k` to use its default. A standalone `top_k=` is invalid.
+
+If a client also sends a serialized `RetrievalSetting` object, each nonempty flat parameter overrides the corresponding field. Blank overrides leave the serialized values in place. An explicit `0` must satisfy the range below.
+
+| Setting | When omitted | When supplied |
+| --- | --- | --- |
+| `top_k` | 1024 | An integer from 1 to 1024 |
+| `score_threshold` | The dataset's `similarity_threshold` | A score threshold for this request, including `0` |
+| `vector_similarity_weight` | The dataset's `vector_similarity_weight` | A number from `0` to `1` that sets the vector share of hybrid scoring |
+
+The handler fills each missing setting independently. The retrieval service still applies its usual search rules.
+
+- With `score_threshold=0`, dense candidate selection can still use a minimum similarity of `0.1`.
+- With `vector_similarity_weight=0`, the service skips the final score threshold. If hybrid search returns no matches, a dense-only retry can still return vector scores on Infinity.
+
+The response contains a `records` array with `content`, `score`, `title` and `metadata` for each match.
+
+---
+
 ## CHAT ASSISTANT MANAGEMENT
 
 ---
