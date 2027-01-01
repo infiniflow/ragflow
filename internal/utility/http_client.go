@@ -21,8 +21,11 @@ import (
 	"crypto/tls"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -126,6 +129,11 @@ func (c *HTTPClient) SetPort(port int) {
 // SetSSL enables or disables SSL
 func (c *HTTPClient) SetSSL(useSSL bool) {
 	c.useSSL = useSSL
+	if c.httpClient != nil {
+		if tr, ok := c.httpClient.Transport.(*http.Transport); ok && tr.TLSClientConfig != nil {
+			tr.TLSClientConfig.InsecureSkipVerify = !useSSL
+		}
+	}
 }
 
 // SetTimeout sets the timeout duration
@@ -141,7 +149,10 @@ func (c *HTTPClient) SetHeader(key, value string) {
 
 // SetHeaders sets multiple headers
 func (c *HTTPClient) SetHeaders(headers map[string]string) {
-	c.headers = headers
+	c.headers = make(map[string]string, len(headers))
+	for k, v := range headers {
+		c.headers[k] = v
+	}
 }
 
 // AddHeader adds a header without removing existing ones
@@ -164,7 +175,8 @@ func (c *HTTPClient) GetBaseURL() string {
 	if c.useSSL {
 		scheme = "https"
 	}
-	return fmt.Sprintf("%s://%s:%d", scheme, c.host, c.port)
+	host := strings.Trim(c.host, "[]")
+	return fmt.Sprintf("%s://%s", scheme, net.JoinHostPort(host, strconv.Itoa(c.port)))
 }
 
 // GetFullURL returns the full URL for a given path
