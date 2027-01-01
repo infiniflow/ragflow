@@ -54,6 +54,7 @@ import (
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.uber.org/zap"
+	"golang.org/x/net/html"
 	"gorm.io/gorm"
 
 	"ragflow/internal/utility"
@@ -744,36 +745,51 @@ func (i *InvokeComponent) Outputs() map[string]string {
 	}
 }
 
-// stripHTMLTags removes HTML tags from the input string. This is a
-// best-effort implementation — it uses a simple regexp to remove
-// everything between < and >. It is NOT a full HTML sanitizer and
-// should only be used for cleaning up response text for consumption
-// by downstream LLM nodes.
+// stripHTMLTags returns the text of an HTML document without tags, comments, or
+// script and style content. Entities are left as written. This is a best-effort
+// cleanup of response text for downstream LLM nodes, NOT a full HTML sanitizer.
 func stripHTMLTags(s string) string {
-	// Simple regexp-based approach: remove everything between < and >
-	re := strings.NewReplacer(
-		"<script", "\n<script",
-		"</script>", "</script>\n",
-		"<style", "\n<style",
-		"</style>", "</style>\n",
-	)
-	s = re.Replace(s)
+	tokens := html.NewTokenizer(strings.NewReader(s))
+	var out strings.Builder
+	hidden := false
+loop:
 	for {
-		start := strings.Index(s, "<")
-		if start == -1 {
-			break
+		switch tokens.Next() {
+		case html.ErrorToken:
+			break loop
+		case html.TextToken:
+			if !hidden {
+				out.Write(tokens.Raw())
+			}
+		case html.StartTagToken:
+			name, _ := tokens.TagName()
+			switch string(name) {
+			case "script", "style":
+				hidden = true
+				out.WriteByte('\n')
+			case "noscript", "noframes", "noembed", "iframe":
+				// These hold fallback markup, so keep tokenizing inside them.
+				// In title and textarea a tag is plain text.
+				tokens.NextIsNotRawText()
+			}
+		case html.EndTagToken:
+			name, _ := tokens.TagName()
+			switch string(name) {
+			case "script", "style":
+				hidden = false
+				out.WriteByte('\n')
+			}
+		case html.SelfClosingTagToken:
+			// XHTML and SVG allow <script/>, which has no content to skip.
+			tokens.NextIsNotRawText()
 		}
-		end := strings.Index(s[start:], ">")
-		if end == -1 {
-			break
-		}
-		s = s[:start] + s[start+end+1:]
 	}
+	text := out.String()
 	// Collapse multiple newlines
-	for strings.Contains(s, "\n\n\n") {
-		s = strings.ReplaceAll(s, "\n\n\n", "\n\n")
+	for strings.Contains(text, "\n\n\n") {
+		text = strings.ReplaceAll(text, "\n\n\n", "\n\n")
 	}
-	return strings.TrimSpace(s)
+	return strings.TrimSpace(text)
 }
 
 // netHTTPImports is a no-op reference to keep `net` in the import set

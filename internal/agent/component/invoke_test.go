@@ -1347,6 +1347,37 @@ func TestCloneInvokeParamsDetaches(t *testing.T) {
 	}
 }
 
+// TestInvoke_CleanHTMLDropsHiddenContent verifies that clean_html returns the
+// page text without script bodies, style rules or comments.
+func TestInvoke_CleanHTMLDropsHiddenContent(t *testing.T) {
+	setupAllowAnyHost(t, true)
+
+	const page = `<html><head><style>body { color: red; }</style>
+<SCRIPT type="text/javascript">var token = "<b>x</b>";</SCRIPT></head>
+<body><!-- old > hidden --><p>a < b</p>
+<noscript><i>Enable JavaScript</i></noscript>
+<textarea>type <script> here</textarea>
+<script /><p>done</p></body></html>`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(page))
+	}))
+	defer srv.Close()
+
+	c, err := NewInvokeComponent(map[string]any{"method": "GET", "url": srv.URL, "clean_html": true})
+	if err != nil {
+		t.Fatalf("NewInvokeComponent: %v", err)
+	}
+	out, err := c.Invoke(context.Background(), nil, nil)
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	got, _ := out["result"].(string)
+	want := []string{"a", "<", "b", "Enable", "JavaScript", "type", "<script>", "here", "done"}
+	if fields := strings.Fields(got); !reflect.DeepEqual(fields, want) {
+		t.Errorf("result words = %q, want %q", fields, want)
+	}
+}
+
 // Variable refs resolve from canvas state during normal runs, while an
 // explicit input (debug run) overrides the state value.
 func TestInvoke_VariableRefResolvesFromCanvasState(t *testing.T) {
