@@ -57,6 +57,71 @@ func TestVariableAssigner_Append(t *testing.T) {
 	}
 }
 
+// TestVariableAssigner_CopiedListsStayIndependent: overwrite copies a list
+// variable, and growing one copy must not change an item of the other.
+func TestVariableAssigner_CopiedListsStayIndependent(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		steps []map[string]any
+		want  map[string]any
+	}{
+		{
+			name: "append to both copies",
+			steps: []map[string]any{
+				{"variable": "env.a", "operator": "overwrite", "parameter": "cpn_0@xs"},
+				{"variable": "env.b", "operator": "overwrite", "parameter": "cpn_0@xs"},
+				{"variable": "env.a", "operator": "append", "parameter": "for a"},
+				{"variable": "env.b", "operator": "append", "parameter": "for b"},
+			},
+			want: map[string]any{"a": []any{"x", "y", "z", "for a"}, "b": []any{"x", "y", "z", "for b"}},
+		},
+		{
+			name: "extend both copies",
+			steps: []map[string]any{
+				{"variable": "env.a", "operator": "overwrite", "parameter": "cpn_0@xs"},
+				{"variable": "env.b", "operator": "overwrite", "parameter": "cpn_0@xs"},
+				{"variable": "env.a", "operator": "extend", "parameter": []any{"for a"}},
+				{"variable": "env.b", "operator": "extend", "parameter": []any{"for b"}},
+			},
+			want: map[string]any{"a": []any{"x", "y", "z", "for a"}, "b": []any{"x", "y", "z", "for b"}},
+		},
+		{
+			name: "replace the last item of one copy",
+			steps: []map[string]any{
+				{"variable": "env.a", "operator": "overwrite", "parameter": "cpn_0@xs"},
+				{"variable": "env.a", "operator": "remove_last"},
+				{"variable": "env.a", "operator": "append", "parameter": "new"},
+			},
+			want: map[string]any{"a": []any{"x", "y", "new"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Decoded from JSON, as a component output or a saved variable is.
+			var xs any
+			if err := json.Unmarshal([]byte(`["x", "y", "z"]`), &xs); err != nil {
+				t.Fatal(err)
+			}
+			state := canvas.NewCanvasState("run-copy", "task-copy")
+			state.Outputs["cpn_0"] = map[string]any{"xs": xs}
+			c, err := NewVariableAssignerComponent(map[string]any{"variables": tc.steps})
+			if err != nil {
+				t.Fatalf("NewVariableAssignerComponent: %v", err)
+			}
+			if _, err := c.Invoke(canvas.WithState(t.Context(), state), nil, nil); err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			for name, want := range tc.want {
+				if got := state.Env[name]; !reflect.DeepEqual(got, want) {
+					t.Errorf("env.%s = %v, want %v", name, got, want)
+				}
+			}
+			if got, want := state.Outputs["cpn_0"]["xs"], []any{"x", "y", "z"}; !reflect.DeepEqual(got, want) {
+				t.Errorf("source list = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 // TestVariableAssigner_Overwrite: variable="cpn_0@x", operator="overwrite",
 // parameter="cpn_1@y" → cpn_0@x = cpn_1@y value.
 func TestVariableAssigner_Overwrite(t *testing.T) {
