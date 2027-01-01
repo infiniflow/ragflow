@@ -516,7 +516,18 @@ func (d *TermWeightDealer) Weights(tks []string, preprocess bool, lang string) [
 	} else {
 		// With preprocessing
 		for _, tk := range tks {
-			tokens := d.Pretoken(tk, true, true, lang)
+			tokens := d.Pretoken(tk, true, false, lang)
+			// TokenMerge treats empty tokens as phrase boundaries. Removing stop
+			// words before merging would make non-adjacent neighbors look adjacent.
+			for i, token := range tokens {
+				if _, stop := d.stopWords[token]; stop {
+					tokens[i] = ""
+				}
+			}
+			// Trim leading boundaries so TokenMerge's first-token rule still applies.
+			for len(tokens) > 0 && tokens[0] == "" {
+				tokens = tokens[1:]
+			}
 			tt := d.TokenMerge(tokens)
 			if len(tt) == 0 {
 				continue
